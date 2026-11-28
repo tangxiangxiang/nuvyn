@@ -5,6 +5,7 @@ import {
   createLedgerTransaction,
   getLedgerAccountBalanceTrend,
   getLedgerAccountTransactions,
+  getLedgerAnalysisExport,
   getLedgerOverview,
   getLedgerSettings,
   listLedgerTransactions,
@@ -74,6 +75,24 @@ describe('Ledger frontend API boundary', () => {
       mockedAuthFetch.mockResolvedValueOnce(response(body))
       await expect(getLedgerSettings()).rejects.toMatchObject({ code: 'ledger-malformed-response' })
     }
+  })
+
+  it('requests and validates the single server-side analysis export snapshot', async () => {
+    const snapshot = {
+      version: 1,
+      exportedAt: '2026-11-29T04:00:00.000Z',
+      currency: 'CNY',
+      timezone: 'Asia/Shanghai',
+      accounts: [{ id: 'account-1', name: '银行', currentBalanceMinor: 100 }],
+      transactions: [{ id: 'transfer-1', type: 'transfer', excludedFromStatistics: false }],
+    }
+    mockedAuthFetch.mockResolvedValue(response(snapshot))
+
+    await expect(getLedgerAnalysisExport()).resolves.toEqual(snapshot)
+    expect(mockedAuthFetch).toHaveBeenCalledWith('/api/ledger/analysis-export', {})
+
+    mockedAuthFetch.mockResolvedValue(response({ ...snapshot, version: 2 }))
+    await expect(getLedgerAnalysisExport()).rejects.toMatchObject({ code: 'ledger-malformed-response' })
   })
 
   it('encodes query parameters and sends a stable idempotency key', async () => {

@@ -1100,6 +1100,11 @@ function transactionQueryFilter(
           )
       ))
       ${options.searchAmountMinor !== undefined ? 'OR amount_minor = @searchAmountMinor\n      OR amount_minor = -@searchAmountMinor' : ''}
+      ${options.searchAmountMinor !== undefined ? `OR (
+        type = 'transfer'
+        AND group_id IS NOT NULL
+        AND ABS(${transactionPresentationAmountSql()}) = @searchAmountMinor
+      )` : ''}
       ${typeSearchClauses.length > 0 ? `OR ${typeSearchClauses.join('\n      OR ')}` : ''}
     )`)
   }
@@ -1125,10 +1130,27 @@ function transactionQueryFilter(
   return { clauses, params }
 }
 
+/** Keep SQL sorting/search aligned with the grouped amount shown by the client. */
+function transactionPresentationAmountSql(): string {
+  return `CASE
+    WHEN ledger_transactions.type = 'expense' THEN -ledger_transactions.amount_minor
+    WHEN ledger_transactions.type = 'transfer' AND ledger_transactions.group_id IS NOT NULL THEN
+      ledger_transactions.amount_minor + COALESCE((
+        SELECT SUM(CASE WHEN presentation_charge.type = 'income'
+          THEN -presentation_charge.amount_minor ELSE presentation_charge.amount_minor END)
+        FROM ledger_transactions AS presentation_charge
+        WHERE presentation_charge.group_id = ledger_transactions.group_id
+          AND presentation_charge.deleted_at IS NULL
+          AND presentation_charge.type IN ('expense', 'income')
+      ), 0)
+    ELSE ledger_transactions.amount_minor
+  END`
+}
+
 function transactionOrderBy(options: LedgerTransactionQueryOptions): string {
   const direction = options.sortDirection === 'asc' ? 'ASC' : 'DESC'
   if (options.sortBy === 'amount') {
-    return `CASE WHEN type = 'expense' THEN -amount_minor ELSE amount_minor END ${direction}, occurred_at DESC, created_at DESC, id DESC`
+    return `${transactionPresentationAmountSql()} ${direction}, occurred_at DESC, created_at DESC, id DESC`
   }
   return `occurred_at ${direction}, created_at DESC, id DESC`
 }

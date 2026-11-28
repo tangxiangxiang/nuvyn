@@ -1193,22 +1193,56 @@ describe('Ledger live dashboard', () => {
     expect(fills[2].classes()).toContain('is-expense')
   })
 
-  it('renders a zero-width bar when a period has no category total to divide', async () => {
+  it('omits shares and bars for zero and negative categories without changing row geometry', async () => {
     api.getLedgerOverview.mockResolvedValue({
       ...overview(),
       categoryBreakdown: {
         income: [],
-        expense: [{ categoryId: 'food', name: '餐饮', kind: 'expense', amountMinor: 0 }],
+        expense: [
+          { categoryId: 'food', name: '餐饮', kind: 'expense', amountMinor: 0 },
+          { categoryId: 'interest', name: '利息', kind: 'expense', amountMinor: -50 },
+        ],
       },
     })
     const wrapper = mount(LedgerView)
     wrappers.push(wrapper)
     await flushPromises()
 
-    const row = wrapper.get('[data-testid="ledger-category-breakdown"]').get('.ledger-breakdown-row')
-    expect(row.get('.ledger-breakdown-name').text()).toBe('餐饮')
-    expect(row.get('.ledger-breakdown-share').text()).toBe('0%')
-    expect(row.get('.ledger-breakdown-bar-fill').attributes('style')).toBe('width: 0%;')
+    const rows = wrapper.get('[data-testid="ledger-category-breakdown"]').findAll('.ledger-breakdown-row')
+    expect(rows.map((row) => row.get('.ledger-breakdown-name').text())).toEqual(['餐饮', '利息'])
+    for (const row of rows) {
+      expect(row.find('.ledger-breakdown-share').exists()).toBe(false)
+      expect(row.find('.ledger-breakdown-bar').exists()).toBe(false)
+      expect(row.find('.ledger-breakdown-bar-fill').exists()).toBe(false)
+      expect(row.find('.ledger-breakdown-bar-placeholder').exists()).toBe(true)
+    }
+    await vi.waitFor(() => expect(rows[1]!.get('.ledger-breakdown-amount').text()).toContain('-¥0.50'), { timeout: 2_500 })
+  })
+
+  it('uses only positive net categories as the denominator for expense shares', async () => {
+    api.getLedgerOverview.mockResolvedValue({
+      ...overview(),
+      categoryBreakdown: {
+        income: [],
+        expense: [
+          { categoryId: 'food', name: '餐饮', kind: 'expense', amountMinor: 10_000 },
+          { categoryId: 'transport', name: '交通', kind: 'expense', amountMinor: 10_000 },
+          { categoryId: 'interest', name: '利息', kind: 'expense', amountMinor: -5_000 },
+        ],
+      },
+    })
+    const wrapper = mount(LedgerView)
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    const rows = wrapper.get('[data-testid="ledger-category-breakdown"]').findAll('.ledger-breakdown-row')
+    expect(rows.slice(0, 2).map((row) => row.get('.ledger-breakdown-share').text())).toEqual(['50%', '50%'])
+    expect(rows[0]!.get('.ledger-breakdown-bar-fill').attributes('style')).toBe('width: 50%;')
+    expect(rows[1]!.get('.ledger-breakdown-bar-fill').attributes('style')).toBe('width: 50%;')
+    expect(rows[2]!.find('.ledger-breakdown-share').exists()).toBe(false)
+    expect(rows[2]!.find('.ledger-breakdown-bar').exists()).toBe(false)
+    expect(rows[2]!.find('.ledger-breakdown-bar-placeholder').exists()).toBe(true)
+    await vi.waitFor(() => expect(rows[2]!.get('.ledger-breakdown-amount').text()).toContain('-¥50.00'), { timeout: 2_500 })
   })
 
   it('labels the trend window only while it is anchored to today', async () => {

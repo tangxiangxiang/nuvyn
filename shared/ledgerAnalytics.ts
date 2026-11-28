@@ -13,3 +13,26 @@ export function ledgerTransactionContributesToStatistics(transaction: {
     || transaction.type === 'expense'
     || (transaction.type === 'transfer' && transaction.transferKind === 'repayment')
 }
+
+/** Category shares use only positive net categories as their denominator. */
+export function ledgerPositiveCategoryTotalMinor(
+  categories: Iterable<{ readonly amountMinor: number }>,
+): bigint {
+  let total = 0n
+  for (const { amountMinor } of categories) {
+    if (!Number.isSafeInteger(amountMinor)) throw new RangeError('category amount must be a safe integer')
+    if (amountMinor > 0) total += BigInt(amountMinor)
+  }
+  return total
+}
+
+/** Negative and zero categories have no ordinary share; their amounts remain visible. */
+export function ledgerCategoryShareBasisPoints(
+  amountMinor: number,
+  positiveTotalMinor: bigint,
+): number | null {
+  if (!Number.isSafeInteger(amountMinor)) throw new RangeError('category amount must be a safe integer')
+  if (amountMinor <= 0 || positiveTotalMinor <= 0n) return null
+  const basisPoints = BigInt(amountMinor) * 10_000n / positiveTotalMinor
+  return Number.isSafeInteger(Number(basisPoints)) ? Number(basisPoints) : null
+}

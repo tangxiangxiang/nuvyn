@@ -697,3 +697,81 @@ test('tablet account detail places the actions beside the identity and wraps saf
   }
   expect(actions.x + actions.width).toBeLessThanOrEqual((await header.boundingBox())!.x + 400)
 })
+
+test('grouped repayment amount search and sorting follow the displayed net amount', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+
+  const suffix = Date.now()
+  const createAccount = async (name: string, type: 'bank' | 'loan', nature: 'asset' | 'liability', openingBalanceMinor: number) => {
+    const response = await request.post('/api/ledger/accounts', {
+      data: {
+        name, type, nature, openingBalanceMinor, openingDate: '2026-01-01', currency: 'CNY', note: '',
+      },
+      headers: { 'Idempotency-Key': `grouped-amount-e2e-account-${suffix}-${type}` },
+    })
+    expect(response.status(), await response.text()).toBe(201)
+    return await response.json() as { id: string }
+  }
+  const bank = await createAccount(`金额排序账户-${suffix}`, 'bank', 'asset', 2_000_000)
+  const loan = await createAccount(`金额排序负债-${suffix}`, 'loan', 'liability', 0)
+  const note = `Grouped amount E2E ${suffix}`
+  const createRepayment = async (key: string, amountMinor: number, feeMinor: number) => {
+    const response = await request.post('/api/ledger/transactions', {
+      data: {
+        type: 'transfer', transferKind: 'repayment', amountMinor, feeMinor,
+        fromAccountId: bank.id, toAccountId: loan.id, occurredAt: Date.now(), note,
+      },
+      headers: { 'Idempotency-Key': `${key}-${suffix}` },
+    })
+    expect(response.status(), await response.text()).toBe(201)
+    return await response.json() as { id: string }
+  }
+
+  // The higher principal has the lower displayed total after its rebate.
+  const lowerDisplayed = await createRepayment('grouped-amount-rebate', 1_000_000, -500_000)
+  const higherDisplayed = await createRepayment('grouped-amount-interest', 900_000, 50_000)
+  await page.goto(`/ledger/transactions?type=transfer&search=${encodeURIComponent(note)}`)
+  const rows = page.locator('.ledger-transaction-row')
+  await expect(rows).toHaveCount(2)
+
+  const amountHeader = page.getByRole('columnheader', { name: '金额' })
+  const readOrderedIds = () => rows.evaluateAll((elements) => elements.map((element) => element.getAttribute('data-testid')))
+  const descending = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/ledger/transactions'
+      && url.searchParams.get('sortBy') === 'amount'
+      && url.searchParams.get('sortDirection') === 'desc'
+  })
+  await amountHeader.click()
+  await descending
+  await expect.poll(readOrderedIds).toEqual([
+    `ledger-transaction-row-${higherDisplayed.id}`,
+    `ledger-transaction-row-${lowerDisplayed.id}`,
+  ])
+
+  const ascending = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/ledger/transactions'
+      && url.searchParams.get('sortBy') === 'amount'
+      && url.searchParams.get('sortDirection') === 'asc'
+  })
+  await amountHeader.click()
+  await ascending
+  await expect.poll(readOrderedIds).toEqual([
+    `ledger-transaction-row-${lowerDisplayed.id}`,
+    `ledger-transaction-row-${higherDisplayed.id}`,
+  ])
+
+  await page.goto('/ledger/transactions?type=transfer&search=9500.00')
+  await expect(page.getByTestId(`ledger-transaction-row-${higherDisplayed.id}`)).toBeVisible()
+  await expect(page.getByTestId(`ledger-transaction-row-${lowerDisplayed.id}`)).toHaveCount(0)
+
+  await page.goto('/ledger')
+  await expect(page.getByTestId('ledger-dashboard')).toBeVisible()
+  const interestRow = page.locator('.ledger-breakdown-row').filter({ hasText: '利息' })
+  await expect(interestRow).toBeVisible()
+  await expect(interestRow.locator('.ledger-breakdown-amount')).toContainText('-¥')
+  await expect(interestRow.locator('.ledger-breakdown-share')).toHaveCount(0)
+  await expect(interestRow.locator('.ledger-breakdown-bar')).toHaveCount(0)
+  await expect(interestRow.locator('.ledger-breakdown-bar-placeholder')).toHaveCount(1)
+})

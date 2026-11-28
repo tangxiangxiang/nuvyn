@@ -20,7 +20,7 @@ Ledger → What happens to my money
 - src/features/ledger/：API client、store、金额/时间适配、错误和新建恢复。
 - src/components/ledger/：初始化、账户、交易表单、统一交易详情、图标和选择器渲染。
 - src/views/LedgerView.vue、LedgerTransactionsView.vue、LedgerAccountsView.vue、LedgerAccountDetailView.vue：四个页面级入口。
-- server/migrations/ 中 0013_*–0029_* 以及 0035_ledger_transaction_statistics_exclusions：Ledger SQLite schema 演进；0030_*–0034_* 属于其他模块。
+- server/migrations/ 中 0013_*–0029_*、0035_* 和 0052_*–0056_*：Ledger SQLite schema 演进；0030_*–0034_* 与 0057_*–0058_* 属于其他模块。
 
 ## 2. Domain Model
 
@@ -69,6 +69,8 @@ withdrawal = transfer(requested amount, adjusted by feeMode) + optional expense(
 
 利息、手续费从不直接加进 transfer.amountMinor。group 的编辑会校验并同步更新 companion row；group 的删除会把仍有效的相关 rows 一起 soft-delete。
 
+正 repayment fee 作为 companion Expense 计入利息支出；负 repayment fee（优惠 / 抵扣）保存为 companion Income row，以正确恢复转出账户余额。统计投影、分类分析与分析导出会将该 group Income 解释为负支出，而不是普通收入；因此它抵扣利息，但不会增加收入指标。负 fee 只允许用于 repayment。
+
 ## 6. Interest / Fee
 
 系统分类是 expense kind 的受保护 Category：
@@ -92,6 +94,8 @@ deducted 必须保证扣费后 transfer 金额仍为正数。读取时 bundle.to
 ## 8. Read Projection / Bundle
 
 LedgerTransferBundleSummary 提供 chargeMinor 和 totalMinor，只属于读取投影，不改变原子交易的 amountMinor。交易表格和详情可以把 parent Transfer 渲染成一行完整业务；账户余额仍逐行通过 balance engine 计算。对 repayment，目标负债只受本金 Transfer 影响；对 withdrawal，目标资产只受 transfer 金额影响。
+
+分类金额仍是类别在当前筛选范围内的净额。Dashboard 占比仅以正值分类净额之和为分母，正值分类显示百分比和进度条；零值与负值分类保留真实金额，但不显示普通占比或进度条，并使用占位区域维持行高。该展示规则不改变 `expenseMinor` 的净额。趋势图保留服务端 signed `expenseMinor`：负利息净额画在零轴下方，tooltip、流出和结余按 signed 值计算。
 
 Overview 投影提供当前资产、负债、净资产、收支、账户、分类切片、四个固定期间、趋势和最近交易。固定期间按 Ledger 时区计算，过去日期可以作为 anchor；趋势是 anchor 所在月份及其前 11 个连续日历月。Overview cashflow、四个 period summary 和 trend 都由同一套 cashflow 聚合 authority 输出 `incomeMinor`、`expenseMinor`、`repaymentMinor` 与 `balanceMinor`：`repaymentMinor` 只统计 repayment transfer principal，`expenseMinor` 继续统计普通 Expense 及利息 / 手续费 companion，`balanceMinor` 始终是 `incomeMinor - expenseMinor`，不减 repayment。Dashboard 在 presentation 层由这些字段计算流出和含还款的“结余”（`incomeMinor - expenseMinor - repaymentMinor`）。Transaction query summary 也在 repository 的同一筛选 SQL 上返回完整结果集的 `incomeMinor`、`expenseMinor` 和 `repaymentMinor`，不受分页影响。Dashboard 最近交易、Account Detail 最近交易和 Transactions View 的交易行都复用 `LedgerTransactionDetailSheet.vue`，页面只负责选中交易与刷新自己的 projection，不复制详情或 grouped transaction 逻辑。current snapshot 与期间收支是不同语义，系统没有把历史期间伪装成历史资产负债表快照。
 
@@ -119,7 +123,9 @@ transaction query 支持 type、accountId、categoryId、groupId、from、to、s
 
 交易记录页当前使用服务端 offset 分页，UI 页大小为 5、25、50、100。repository 会多取一行判断 nextCursor；默认返回未删除的 transaction rows，包括 grouped companion Expense。
 
-search 在 repository / SQL 层完成，采用文本模糊、结构化类型展示语义和精确金额语义的 OR 关系：至少匹配持久化的 `location`、`payee`、`note`，并通过关联账户和分类匹配 `account.name`、`fromAccount.name`、`toAccount.name` 与分类名称；展示类型词汇映射为 `收入` → `income`、`支出` → `expense`、`还款` → `transfer + repayment`、`提现` → `transfer + withdrawal`、`转账` → `transfer + general`、`余额调整` → `adjustment`。金额按当前 Ledger `baseCurrency` 通过 `parseDecimalToMinor()` 解析后，按 minor-unit magnitude 精确匹配，例如 CNY 的 `38`、`38.00`、`+38`、`-38` 都匹配 magnitude `3800`，包括 signed Adjustment；这不是 `CAST(amount_minor AS TEXT) LIKE` 或 substring search。因此搜索“微信”可以命中“微信零钱 → 招商银行储蓄卡” transfer，也可以通过 persisted payee 命中“微信零钱提现手续费”；搜索“招商”可以命中该 transfer。`queryTransactions()` 与 `summarizeTransactions()` 继续共用 `transactionQueryFilter()`，所以 rows、total、incomeMinor、expenseMinor 和 repaymentMinor 来自同一完整筛选结果集，不受分页影响。
+金额排序由服务端按交易行的有符号展示金额排序，并在完整筛选结果上完成后再分页。普通支出按负数排序；有 companion 的 Transfer 按 principal 加 signed companion charge 排序，与 `bundle.totalMinor` 一致；其它交易保持原展示金额语义，并以发生时间、创建时间和 ID 做确定性次级排序。presentation amount 仅用于查询，不写入原始交易。
+
+search 在 repository / SQL 层完成，采用文本模糊、结构化类型展示语义和精确金额语义的 OR 关系：至少匹配持久化的 `location`、`payee`、`note`，并通过关联账户和分类匹配 `account.name`、`fromAccount.name`、`toAccount.name` 与分类名称；展示类型词汇映射为 `收入` → `income`、`支出` → `expense`、`还款` → `transfer + repayment`、`提现` → `transfer + withdrawal`、`转账` → `transfer + general`、`余额调整` → `adjustment`。金额按当前 Ledger `baseCurrency` 通过 `parseDecimalToMinor()` 解析后，按 minor-unit magnitude 精确匹配，例如 CNY 的 `38`、`38.00`、`+38`、`-38` 都匹配 magnitude `3800`，包括 signed Adjustment；grouped Transfer 还匹配本金、companion charge 和 signed 展示总额。匹配仍返回原子交易行，不会重复创建或合并记录；这不是 `CAST(amount_minor AS TEXT) LIKE` 或 substring search。因此搜索“微信”可以命中“微信零钱 → 招商银行储蓄卡” transfer，也可以通过 persisted payee 命中“微信零钱提现手续费”；搜索“招商”可以命中该 transfer。`queryTransactions()` 与 `summarizeTransactions()` 继续共用 `transactionQueryFilter()`，所以 rows、total、incomeMinor、expenseMinor 和 repaymentMinor 来自同一完整筛选结果集，不受分页影响。
 
 ## 11. Lifecycle
 
@@ -178,11 +184,11 @@ POST settings、accounts、categories 和 transactions 通过 operation scope、
 
 页面 canonical routes 是 /ledger、/ledger/transactions、/ledger/accounts 和 /ledger/accounts/:id。旧 /bills、/bills/transactions 只在 router 层重定向到相应 Ledger 页面。
 
-API 以 /api/ledger 为前缀，包含 settings、accounts、categories、transactions、overview 和 trend；账户还提供 /:id/transactions、/:id/balance-trend、/:id/adjust、archive 和 restore。交易还提供 `PUT/DELETE /transactions/:id/statistics-exclusion`，用于设置或恢复 analytics sidecar，不要求 Idempotency-Key 或 expectedVersion。账户详情的最近流水、服务端计算的逐笔余额、余额趋势和 `hasHistory` 由服务端 projection 提供。`hasHistory` 直接来自 `repository.hasAccountHistory(accountId)`，表示持久化交易表中是否曾经有任何交易引用该账户，包括 soft-deleted transaction；它不受最近流水分页、`includeDeleted` 默认值或当前页面是否为空影响。Ledger route 统一使用 no-store，并继承服务端 owner-auth 边界。
+API 以 /api/ledger 为前缀，包含 settings、accounts、categories、transactions、overview、trend 和 `GET /analysis-export`；账户还提供 /:id/transactions、/:id/balance-trend、/:id/adjust、archive 和 restore。交易还提供 `PUT/DELETE /transactions/:id/statistics-exclusion`，用于设置或恢复 analytics sidecar，不要求 Idempotency-Key 或 expectedVersion。`/analysis-export` 在单个 SQLite deferred read transaction 中读取 settings、全部账户、分类、有效交易和统计排除状态，并由这些原子交易重建与同一快照一致的账户余额。它返回现有 v1 JSON contract，保留归档账户、原始 group rows 和 exclusion 标记，不包含删除交易、bundle 展示总额或银行卡号，也不依赖 AI 配置、模型请求或缓存。账户详情的最近流水、服务端计算的逐笔余额、余额趋势和 `hasHistory` 由服务端 projection 提供。`hasHistory` 直接来自 `repository.hasAccountHistory(accountId)`，表示持久化交易表中是否曾经有任何交易引用该账户，包括 soft-deleted transaction；它不受最近流水分页、`includeDeleted` 默认值或当前页面是否为空影响。Ledger route 统一使用 no-store，并继承服务端 owner-auth 边界。
 
 ## 14. Schema Evolution
 
-当前仓库 Ledger schema version 为 35，迁移顺序如下：
+当前全局 SQLite schema version 为 58；Ledger 最新 migration 为 0056。Ledger migration 序列如下（0057–0058 是 Diary migrations）：
 
 ~~~text
 0013_ledger_foundation
@@ -208,11 +214,16 @@ API 以 /api/ledger 为前缀，包含 settings、accounts、categories、transa
 0033_board_folders
 0034_board_materials
 0035_ledger_transaction_statistics_exclusions
+0052_ledger_repayment_rebate_groups
+0053_ledger_ai_revision
+0054_ai_finance_memory
+0055_ai_finance_memory_revision
+0056_ai_finance_custom_skills
 ~~~
 
 `0029_ledger_companion_payees` 回填历史 repayment / withdrawal companion Expense 的 payee。它只处理明确的 legacy representation（空 payee，以及 repayment 中只保存 destination name 的旧格式），不覆盖已经存在的历史 snapshot；只有实际被修改的 row 才递增 version。
 
-当前仓库已经有 0030–0034 的其他模块迁移，因此 Statistics Exclusion 使用新的 0035，不回写已执行 migration。
+0030–0034 和 0057–0058 属于其他模块。0052 引入 repayment rebate group；0053 建立 AI Ledger Revision 日志；0054–0056 分别增加财务 Memory、Memory revision 与自定义 Skills。当前正确性修复不新增数据库迁移。
 
 后续 schema 变更必须新增迁移，不应回写已执行文件；领域字段仍需同步 shared protocol、repository、service、projection 和测试。
 

@@ -66,6 +66,7 @@ describe('Ledger API auth inheritance', () => {
     const accountTransactionRead = await request('/api/ledger/accounts/account/transactions')
     const overviewRead = await request('/api/ledger/overview')
     const trendRead = await request('/api/ledger/trend')
+    const analysisExportRead = await request('/api/ledger/analysis-export')
     const mutation = await request('/api/ledger/settings', {
       method: 'POST',
       body: { baseCurrency: 'CNY', timezone: 'UTC' },
@@ -96,6 +97,7 @@ describe('Ledger API auth inheritance', () => {
     expect(accountTransactionRead.status).toBe(401)
     expect(overviewRead.status).toBe(401)
     expect(trendRead.status).toBe(401)
+    expect(analysisExportRead.status).toBe(401)
     expect(mutation.status).toBe(401)
     expect(transactionMutation.status).toBe(401)
     expect(adjustmentMutation.status).toBe(401)
@@ -104,6 +106,7 @@ describe('Ledger API auth inheritance', () => {
     expect(await accountTransactionRead.json()).toMatchObject({ code: 'auth-session-required' })
     expect(await overviewRead.json()).toMatchObject({ code: 'auth-session-required' })
     expect(await trendRead.json()).toMatchObject({ code: 'auth-session-required' })
+    expect(await analysisExportRead.json()).toMatchObject({ code: 'auth-session-required' })
     expect(await mutation.json()).toMatchObject({ code: 'auth-session-required' })
     expect(await transactionMutation.json()).toMatchObject({ code: 'auth-session-required' })
     expect(await adjustmentMutation.json()).toMatchObject({ code: 'auth-session-required' })

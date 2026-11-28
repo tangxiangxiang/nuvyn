@@ -1013,6 +1013,62 @@ describe('Ledger query and projection API', () => {
     expect(income.type).toBe('income')
   })
 
+  it('serves the analysis export as one owner-scoped DTO without account card numbers', async () => {
+    await initialize()
+    const accountResponse = await authenticated('/api/ledger/accounts', {
+      method: 'POST',
+      body: accountBody({ name: 'Export account', openingBalanceMinor: 1_000, cardNumber: '6222000012345678' }),
+      idempotencyKey: 'analysis-export-account',
+    })
+    expect(accountResponse.status).toBe(201)
+    const account = await json(accountResponse)
+    const categories = await json(await authenticated('/api/ledger/categories'))
+    const expenseCategory = categories.find((candidate: any) => candidate.kind === 'expense')
+    const transactionResponse = await authenticated('/api/ledger/transactions', {
+      method: 'POST',
+      body: {
+        type: 'expense', amountMinor: 100, accountId: account.id,
+        categoryId: expenseCategory.id, occurredAt: Date.now(), payee: 'Export expense',
+      },
+      idempotencyKey: 'analysis-export-expense',
+    })
+    expect(transactionResponse.status).toBe(201)
+    const transaction = await json(transactionResponse)
+    const excluded = await authenticated(`/api/ledger/transactions/${transaction.id}/statistics-exclusion`, {
+      method: 'PUT', body: {},
+    })
+    expect(excluded.status).toBe(200)
+    const deletedResponse = await authenticated('/api/ledger/transactions', {
+      method: 'POST',
+      body: {
+        type: 'expense', amountMinor: 20, accountId: account.id,
+        categoryId: expenseCategory.id, occurredAt: Date.now(), payee: 'Deleted expense',
+      },
+      idempotencyKey: 'analysis-export-deleted-expense',
+    })
+    const deletedTransaction = await json(deletedResponse)
+    const deleted = await authenticated(`/api/ledger/transactions/${deletedTransaction.id}`, {
+      method: 'DELETE', body: { expectedVersion: deletedTransaction.version },
+    })
+    expect(deleted.status).toBe(200)
+
+    const response = await authenticated('/api/ledger/analysis-export')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    const snapshot = await json(response)
+    expect(Object.keys(snapshot)).toEqual(['version', 'exportedAt', 'currency', 'timezone', 'accounts', 'transactions'])
+    expect(snapshot.accounts).toHaveLength(1)
+    expect(snapshot.accounts[0]).toMatchObject({ id: account.id, currentBalanceMinor: 900 })
+    expect(snapshot.accounts[0]).not.toHaveProperty('cardNumber')
+    expect(snapshot.transactions).toEqual([
+      expect.objectContaining({
+        id: transaction.id, amountMinor: 100, excludedFromStatistics: true,
+        categoryName: expenseCategory.name,
+      }),
+    ])
+    expect(snapshot.transactions.find((row: any) => row.id === deletedTransaction.id)).toBeUndefined()
+  })
+
   it('serves live Overview and custom calendar-month trend projections', async () => {
     await initialize()
     const accountResponse = await authenticated('/api/ledger/accounts', {

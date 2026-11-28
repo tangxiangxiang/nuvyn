@@ -191,9 +191,8 @@ test('leaving Ledger invalidates a pending export even if Ledger is reopened bef
   let started!: () => void
   const readStarted = new Promise<void>((resolve) => { started = resolve })
   let intercepted = false
-  await page.route('**/api/ledger/transactions?**', async (route) => {
-    const query = new URL(route.request().url()).searchParams
-    if (intercepted || query.get('limit') !== '200' || query.get('includeDeleted') !== 'true') {
+  await page.route('**/api/ledger/analysis-export', async (route) => {
+    if (intercepted) {
       await route.continue()
       return
     }
@@ -221,7 +220,7 @@ test('leaving Ledger invalidates a pending export even if Ledger is reopened bef
     expect(downloads).toBe(1)
   } finally {
     release()
-    await page.unroute('**/api/ledger/transactions?**')
+    await page.unroute('**/api/ledger/analysis-export')
   }
 })
 

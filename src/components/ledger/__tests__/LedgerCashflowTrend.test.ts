@@ -202,6 +202,21 @@ describe('LedgerCashflowTrend', () => {
     expect(text).toContain('-¥3,400.00')
   })
 
+  it('keeps a negative expense visible below zero and formats its net outflow correctly', () => {
+    mountTrend([point('2026-09', 100, -50, 100)])
+    const option = lastOption()
+    const text = option.tooltip.formatter([{ dataIndex: 0 }]).replace(/<[^>]*>/g, ' ')
+
+    expect(option.series[1]?.data).toEqual([-50])
+    expect(option.series[2]?.data).toEqual([100])
+    expect(text).toContain('支出')
+    expect(text).toContain('-¥0.50')
+    expect(text).toContain('流出')
+    expect(text).toContain('¥0.50')
+    expect(text).toContain('结余')
+    expect(text).toContain('+¥0.50')
+  })
+
   it('formats axis ticks with the Ledger money formatter and rejects unusable ticks', () => {
     mountTrend(sixMonths)
     const formatter = lastOption().yAxis.axisLabel.formatter

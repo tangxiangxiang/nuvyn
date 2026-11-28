@@ -30,7 +30,7 @@ export interface LedgerAiAnalysisSnapshot {
   readonly expenseCategories?: readonly {
     readonly name: string
     readonly amountMinor: number
-    /** Signed percentage in hundredths of a percent, relative to net expense. */
+    /** Positive categories' share in hundredths of a percent; non-positive categories have no ordinary share. */
     readonly shareBasisPoints: number | null
   }[]
   readonly omittedExpenseCategoryCount?: number

@@ -5,12 +5,19 @@ import {
   parseTrendMonths,
 } from '../validation.js'
 import {
+  ledgerAnalysisExportForRequest,
   withLedgerErrors,
+  type LedgerAnalysisExportFactory,
   type LedgerProjectionFactory,
 } from './shared.js'
 
-export function createProjectionRoutes(getProjections: LedgerProjectionFactory): Hono {
+export function createProjectionRoutes(
+  getProjections: LedgerProjectionFactory,
+  getAnalysisExport: LedgerAnalysisExportFactory = ledgerAnalysisExportForRequest,
+): Hono {
   const routes = new Hono()
+
+  routes.get('/analysis-export', (c) => withLedgerErrors(c, () => c.json(getAnalysisExport())))
 
   routes.get('/overview', (c) => withLedgerErrors(c, () => c.json(
     getProjections().getOverview({

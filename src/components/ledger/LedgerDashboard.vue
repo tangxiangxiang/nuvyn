@@ -9,6 +9,7 @@ import type {
   LedgerTransactionDto,
   LedgerTrendPoint,
 } from '../../../shared/ledgerProtocol'
+import { ledgerPositiveCategoryTotalMinor } from '../../../shared/ledgerAnalytics'
 import { getLedgerOverview, getLedgerTrend } from '../../features/ledger/api'
 import { currencyExponentFor, formatLedgerMoney, formatLedgerSignedMoney } from '../../features/ledger/money'
 import { ledgerPresentationBalanceMinor, ledgerTransactionPresentationKind } from '../../features/ledger/presentation'
@@ -257,15 +258,17 @@ function periodPickerTestId(period: LedgerPeriodName): string {
  * Presentation-only share of the period total. The bar next to each row reads
  * from the same number, so the width can never disagree with the label.
  */
-function categorySharePercent(items: readonly { amountMinor: number }[], amountMinor: number): number {
-  const total = items.reduce((sum, item) => sum + BigInt(item.amountMinor), 0n)
-  if (total === 0n) return 0
+function categorySharePercent(items: readonly { amountMinor: number }[], amountMinor: number): number | null {
+  if (amountMinor <= 0) return null
+  const total = ledgerPositiveCategoryTotalMinor(items)
+  if (total === 0n) return null
   const roundedPercent = (BigInt(amountMinor) * 100n + total / 2n) / total
   return Math.min(100, Math.max(0, Number(roundedPercent)))
 }
 
-function categoryShare(items: readonly { amountMinor: number }[], amountMinor: number): string {
-  return `${categorySharePercent(items, amountMinor)}%`
+function categoryShare(items: readonly { amountMinor: number }[], amountMinor: number): string | null {
+  const percent = categorySharePercent(items, amountMinor)
+  return percent === null ? null : `${percent}%`
 }
 
 function transactionTitle(transaction: LedgerTransactionDto): string {
@@ -822,15 +825,16 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
                     >
                       <span class="ledger-breakdown-label">
                         <span class="ledger-breakdown-name">{{ item.name }}</span>
-                        <span class="ledger-breakdown-share">{{ categoryShare(selectedPeriods.income, item.amountMinor) }}</span>
+                        <span v-if="categoryShare(selectedPeriods.income, item.amountMinor) !== null" class="ledger-breakdown-share">{{ categoryShare(selectedPeriods.income, item.amountMinor) }}</span>
                       </span>
                       <strong class="ledger-breakdown-amount"><LedgerAnimatedMoney :minor="item.amountMinor" :currency="overview.currency" /></strong>
-                      <span class="ledger-breakdown-bar" aria-hidden="true">
+                      <span v-if="item.amountMinor > 0" class="ledger-breakdown-bar" aria-hidden="true">
                         <span
                           class="ledger-breakdown-bar-fill is-income"
-                          :style="{ width: `${categorySharePercent(selectedPeriods.income, item.amountMinor)}%` }"
+                          :style="{ width: `${categorySharePercent(selectedPeriods.income, item.amountMinor) ?? 0}%` }"
                         />
                       </span>
+                      <span v-else class="ledger-breakdown-bar-placeholder" aria-hidden="true" />
                     </div>
                   </NListItem>
                 </NList>
@@ -853,15 +857,16 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
                     >
                       <span class="ledger-breakdown-label">
                         <span class="ledger-breakdown-name">{{ item.name }}</span>
-                        <span class="ledger-breakdown-share">{{ categoryShare(selectedPeriods.expense, item.amountMinor) }}</span>
+                        <span v-if="categoryShare(selectedPeriods.expense, item.amountMinor) !== null" class="ledger-breakdown-share">{{ categoryShare(selectedPeriods.expense, item.amountMinor) }}</span>
                       </span>
                       <strong class="ledger-breakdown-amount"><LedgerAnimatedMoney :minor="item.amountMinor" :currency="overview.currency" /></strong>
-                      <span class="ledger-breakdown-bar" aria-hidden="true">
+                      <span v-if="item.amountMinor > 0" class="ledger-breakdown-bar" aria-hidden="true">
                         <span
                           class="ledger-breakdown-bar-fill is-expense"
-                          :style="{ width: `${categorySharePercent(selectedPeriods.expense, item.amountMinor)}%` }"
+                          :style="{ width: `${categorySharePercent(selectedPeriods.expense, item.amountMinor) ?? 0}%` }"
                         />
                       </span>
+                      <span v-else class="ledger-breakdown-bar-placeholder" aria-hidden="true" />
                     </div>
                   </NListItem>
                 </NList>
@@ -1685,6 +1690,11 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
   height: 4px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--text-muted) 13%, transparent);
+}
+
+.ledger-breakdown-bar-placeholder {
+  grid-column: 1 / -1;
+  height: 4px;
 }
 
 .ledger-breakdown-bar-fill {

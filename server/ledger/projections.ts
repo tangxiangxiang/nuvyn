@@ -36,7 +36,11 @@ import type {
   LedgerTransferBundleSummary,
   LedgerTrendPoint,
 } from '../../shared/ledgerProtocol.js'
-import { ledgerTransactionContributesToStatistics } from '../../shared/ledgerAnalytics.js'
+import {
+  ledgerCategoryShareBasisPoints,
+  ledgerPositiveCategoryTotalMinor,
+  ledgerTransactionContributesToStatistics,
+} from '../../shared/ledgerAnalytics.js'
 import {
   deriveCurrentBalance,
   transactionEffectForAccount,
@@ -795,6 +799,7 @@ export function projectLedgerAnalysis(
   const transactions = statisticsTransactions(rows, excludedIds)
   const cashflow = cashflowForTransactions(transactions)
   const expense = categorySlicesForTransactions(transactions, categories).expense
+  const positiveExpenseTotalMinor = ledgerPositiveCategoryTotalMinor(expense)
   const { repaymentInterestNetMinor, withdrawalFeeMinor } = transferChargesMinor(transactions, categories)
   const snapshot: LedgerAiAnalysisSnapshot = {
     version: 1,
@@ -874,13 +879,10 @@ export function projectLedgerAnalysis(
   return {
     ...snapshot,
     expenseCategories: expense.slice(0, 30).map(({ name, amountMinor }) => {
-      const share = cashflow.expenseMinor > 0
-        ? BigInt(amountMinor) * 10_000n / BigInt(cashflow.expenseMinor)
-        : null
       return {
         name: name.slice(0, 80),
         amountMinor,
-        shareBasisPoints: share !== null && Number.isSafeInteger(Number(share)) ? Number(share) : null,
+        shareBasisPoints: ledgerCategoryShareBasisPoints(amountMinor, positiveExpenseTotalMinor),
       }
     }),
     omittedExpenseCategoryCount: Math.max(0, expense.length - 30),

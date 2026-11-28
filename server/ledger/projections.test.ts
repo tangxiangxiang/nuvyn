@@ -675,6 +675,58 @@ describe('Ledger transaction query projections', () => {
     expect(descending.page.nextCursor).toBeNull()
     expect(ascending.page.nextCursor).toBeNull()
   })
+
+  it('sorts and searches grouped transfers by their exact displayed amounts', () => {
+    const fixture = freshFixture()
+    const bank = account(fixture, 'grouped-amount-bank')
+    const loan = account(fixture, 'grouped-amount-loan', {
+      name: 'Grouped amount loan', type: 'loan', nature: 'liability',
+    })
+    const wallet = account(fixture, 'grouped-amount-wallet', { name: 'Grouped amount wallet', type: 'wallet' })
+    const interest = transaction(fixture, 'grouped-amount-interest', {
+      type: 'transfer', transferKind: 'repayment', amountMinor: 1_500, feeMinor: 300,
+      fromAccountId: bank.id, toAccountId: loan.id,
+    })
+    const noCharge = transaction(fixture, 'grouped-amount-no-charge', {
+      type: 'transfer', transferKind: 'repayment', amountMinor: 1_700,
+      fromAccountId: bank.id, toAccountId: loan.id,
+    })
+    const rebate = transaction(fixture, 'grouped-amount-rebate', {
+      type: 'transfer', transferKind: 'repayment', amountMinor: 1_800, feeMinor: -1,
+      fromAccountId: bank.id, toAccountId: loan.id,
+    })
+    const ordinary = transaction(fixture, 'grouped-amount-ordinary', {
+      type: 'transfer', transferKind: 'general', amountMinor: 1_200,
+      fromAccountId: bank.id, toAccountId: wallet.id,
+    })
+    const extraWithdrawal = transaction(fixture, 'grouped-amount-extra-withdrawal', {
+      type: 'transfer', transferKind: 'withdrawal', amountMinor: 1_000, feeMinor: 100, feeMode: 'extra',
+      fromAccountId: bank.id, toAccountId: wallet.id,
+    })
+    const deductedWithdrawal = transaction(fixture, 'grouped-amount-deducted-withdrawal', {
+      type: 'transfer', transferKind: 'withdrawal', amountMinor: 1_000, feeMinor: 100, feeMode: 'deducted',
+      fromAccountId: bank.id, toAccountId: wallet.id,
+    })
+
+    const page = (offset: number) => fixture.projections.listTransactions(query({
+      type: 'transfer', sortBy: 'amount', sortDirection: 'desc', limit: '2', offset: String(offset),
+    }))
+    expect(page(0).transactions.map(({ id }) => id)).toEqual([interest.id, rebate.id])
+    expect(page(2).transactions.map(({ id }) => id)).toEqual([noCharge.id, ordinary.id])
+    expect(page(4).transactions.map(({ id }) => id)).toEqual([extraWithdrawal.id, deductedWithdrawal.id])
+    expect(page(4).page.total).toBe(6)
+
+    const matchingIds = (search: string) => fixture.projections
+      .listTransactions(query({ search, limit: '50' })).transactions.map(({ id }) => id)
+    expect(matchingIds('18.00').filter((id) => id === interest.id)).toHaveLength(1)
+    expect(matchingIds('17.99').filter((id) => id === rebate.id)).toHaveLength(1)
+    expect(matchingIds('3.00').filter((id) => id === interest.id)).toHaveLength(1)
+    expect(matchingIds('0.01').filter((id) => id === rebate.id)).toHaveLength(1)
+    expect(matchingIds('-0.01').filter((id) => id === rebate.id)).toHaveLength(1)
+    expect(matchingIds('11.00').filter((id) => id === extraWithdrawal.id)).toHaveLength(1)
+    expect(matchingIds('10.00').filter((id) => id === deductedWithdrawal.id)).toHaveLength(1)
+    expect(ordinary.amountMinor).toBe(1_200)
+  })
 })
 
 describe('Ledger Account Detail projections', () => {
@@ -1576,6 +1628,38 @@ describe('Ledger AI analysis snapshot', () => {
     const repayment = fixture.projections.getAnalysisSnapshot({ kind: 'repayment', ...period })
     expect(repayment.summary.actualRepaymentOutflowMinor).toBe(181_019)
     expect(repayment).not.toHaveProperty('largestExpenses')
+  })
+
+  it('shares AI expense categories across positive net classes only', () => {
+    const fixture = freshFixture()
+    const bank = account(fixture, 'ai-category-share-bank')
+    const loan = account(fixture, 'ai-category-share-loan', {
+      name: 'AI category share loan', type: 'loan', nature: 'liability',
+    })
+    const food = category(fixture, 'ai-category-share-food')
+    const transport = category(fixture, 'ai-category-share-transport')
+    const interest = fixture.repository.listCategories({ includeArchived: true }).find(({ systemKey }) => systemKey === 'interest')!
+
+    transaction(fixture, 'ai-category-share-food', {
+      type: 'expense', amountMinor: 10_000, accountId: bank.id, categoryId: food.id,
+    })
+    transaction(fixture, 'ai-category-share-transport', {
+      type: 'expense', amountMinor: 10_000, accountId: bank.id, categoryId: transport.id,
+    })
+    transaction(fixture, 'ai-category-share-rebate', {
+      type: 'transfer', transferKind: 'repayment', amountMinor: 10_000, feeMinor: -5_000,
+      fromAccountId: bank.id, toAccountId: loan.id,
+    })
+
+    const snapshot = fixture.projections.getAnalysisSnapshot({
+      kind: 'spending', from: '2026-09-01', to: '2026-09-30',
+    })
+    const categories = new Map(snapshot.expenseCategories?.map((item) => [item.name, item]))
+
+    expect(snapshot.summary.expenseMinor).toBe(15_000)
+    expect(categories.get(food.name)).toMatchObject({ amountMinor: 10_000, shareBasisPoints: 5_000 })
+    expect(categories.get(transport.name)).toMatchObject({ amountMinor: 10_000, shareBasisPoints: 5_000 })
+    expect(categories.get(interest.name)).toMatchObject({ amountMinor: -5_000, shareBasisPoints: null })
   })
 
   it('uses six Ledger-local months across the year boundary and clips partial endpoints', () => {

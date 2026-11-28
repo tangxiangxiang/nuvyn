@@ -1,79 +1,18 @@
 import { Temporal } from '@js-temporal/polyfill'
-import type { LedgerTransactionDto } from '../../../shared/ledgerProtocol'
-import { toLedgerAnalysisTransaction, type LedgerAnalysisExportDto } from '../../../shared/ledgerAnalysis'
-import { getLedgerSettings, listLedgerAccounts, listLedgerCategories, listLedgerTransactions } from './api'
+import type { LedgerAnalysisExportDto } from '../../../shared/ledgerAnalysis'
+import { getLedgerAnalysisExport } from './api'
 
 export type { LedgerAnalysisAccountDto, LedgerAnalysisExportDto, LedgerAnalysisTransactionDto } from '../../../shared/ledgerAnalysis'
 
-async function readAllLedgerTransactions(): Promise<LedgerTransactionDto[]> {
-  const transactions: LedgerTransactionDto[] = []
-  const cursors = new Set<string>()
-  let cursor: string | undefined
-  let total: number | undefined
-
-  do {
-    const result = await listLedgerTransactions({
-      limit: 200,
-      includeDeleted: true,
-      ...(cursor === undefined ? {} : { cursor }),
-    })
-    if (cursor === undefined) total = result.page.total
-    transactions.push(...result.transactions)
-
-    const nextCursor = result.page.nextCursor
-    if (nextCursor === null) break
-    if (typeof nextCursor !== 'string' || nextCursor.length === 0 || cursors.has(nextCursor)) {
-      throw new Error('Ledger analysis export received an invalid transaction cursor')
-    }
-    cursors.add(nextCursor)
-    cursor = nextCursor
-  } while (true)
-
-  if ((total !== undefined && transactions.length !== total)
-    || new Set(transactions.map(({ id }) => id)).size !== transactions.length) {
-    throw new Error('Ledger analysis export could not read a complete transaction history')
-  }
-  return transactions
-}
-
 export async function loadLedgerAnalysisExport(): Promise<LedgerAnalysisExportDto> {
-  const [settings, accounts, categories] = await Promise.all([
-    getLedgerSettings(),
-    listLedgerAccounts(true),
-    listLedgerCategories(undefined, true),
-  ])
-  if (settings === null) throw new Error('Ledger analysis export requires initialized settings')
-
-  const transactions = await readAllLedgerTransactions()
-  const accountNames = new Map(accounts.map(({ id, name }) => [id, name]))
-  const categoryNames = new Map(categories.map(({ id, name }) => [id, name]))
-
-  return {
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    currency: settings.baseCurrency,
-    timezone: settings.timezone,
-    accounts: accounts.map((account) => ({
-      id: account.id,
-      name: account.name,
-      nature: account.nature,
-      type: account.type,
-      openingBalanceMinor: account.openingBalanceMinor,
-      openingDate: account.openingDate,
-      currentBalanceMinor: account.currentBalanceMinor,
-      currency: account.currency,
-      currencyExponent: account.currencyExponent,
-      note: account.note,
-      archivedAt: account.archivedAt,
-    })),
-    transactions: transactions
-      .filter(({ deletedAt }) => deletedAt === null)
-      .map((transaction) => toLedgerAnalysisTransaction(transaction, accountNames, categoryNames)),
-  }
+  return getLedgerAnalysisExport()
 }
 
 /** Module-owned lifetime guard; no gesture, route or UI ownership here. */
-export function createLedgerAnalysisExportCommand(isCurrent: () => boolean): () => Promise<void> {
+export function createLedgerAnalysisExportCommand(
+  isCurrent: () => boolean,
+  onError: () => void = () => undefined,
+): () => Promise<void> {
   let running = false
   return async () => {
     if (running || !isCurrent()) return
@@ -82,7 +21,7 @@ export function createLedgerAnalysisExportCommand(isCurrent: () => boolean): () 
       const data = await loadLedgerAnalysisExport()
       if (isCurrent()) downloadLedgerAnalysisExport(data)
     } catch {
-      console.error('Ledger analysis export failed')
+      if (isCurrent()) onError()
     } finally {
       running = false
     }

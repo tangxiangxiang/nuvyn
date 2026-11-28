@@ -1,4 +1,5 @@
 import { authFetch } from '../../lib/auth-session'
+import type { LedgerAnalysisExportDto } from '../../../shared/ledgerAnalysis'
 import type {
   LedgerAccountBalanceTrendDto,
   LedgerAccountBalanceTrendRange,
@@ -230,6 +231,30 @@ function overviewResponse(value: unknown): LedgerOverviewDto {
   return value as unknown as LedgerOverviewDto
 }
 
+function ledgerAnalysisExportResponse(value: unknown): LedgerAnalysisExportDto {
+  if (!isRecord(value)
+    || value.version !== 1
+    || typeof value.exportedAt !== 'string'
+    || !Number.isFinite(Date.parse(value.exportedAt))
+    || typeof value.currency !== 'string'
+    || typeof value.timezone !== 'string'
+    || !Array.isArray(value.accounts)
+    || !Array.isArray(value.transactions)) {
+    throw malformed('Ledger analysis export')
+  }
+  for (const account of value.accounts) {
+    if (!isRecord(account)
+      || typeof account.id !== 'string'
+      || typeof account.name !== 'string'
+      || typeof account.currentBalanceMinor !== 'number'
+      || !Number.isSafeInteger(account.currentBalanceMinor)) {
+      throw malformed('Ledger analysis export')
+    }
+  }
+  value.transactions.forEach(transactionResponse)
+  return value as unknown as LedgerAnalysisExportDto
+}
+
 function errorDetails(value: unknown): LedgerErrorDetails | null {
   if (!isRecord(value)) return null
   return value as LedgerErrorDetails
@@ -331,6 +356,10 @@ function queryString(query: Record<string, string | number | boolean | undefined
 
 export function getLedgerSettings(): Promise<LedgerSettingsDto | null> {
   return request('/api/ledger/settings', {}, settingsOrNullResponse)
+}
+
+export function getLedgerAnalysisExport(): Promise<LedgerAnalysisExportDto> {
+  return request('/api/ledger/analysis-export', {}, ledgerAnalysisExportResponse)
 }
 
 export function createLedgerSettings(

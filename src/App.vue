@@ -227,7 +227,10 @@ watch([isLedgerRoute, () => auth.state.value, () => auth.user.value?.username ??
     return
   }
   let current = true
-  const command = createLedgerAnalysisExportCommand(() => current)
+  const command = createLedgerAnalysisExportCommand(
+    () => current,
+    () => toast.error('账本分析数据导出失败，请稍后重试。'),
+  )
   ledgerAnalysisExportCommand.value = command
   onCleanup(() => {
     current = false
