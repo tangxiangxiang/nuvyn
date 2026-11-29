@@ -17,6 +17,7 @@ import type {
   LedgerOverviewDto,
   LedgerOverviewScope,
   LedgerTrendPoint,
+  LedgerWealthTrendDto,
   LedgerSettingsCreateRequest,
   LedgerSettingsDto,
   LedgerAccountIconConfig,
@@ -28,6 +29,7 @@ import type {
   LedgerTransferFeeMode,
   LedgerTransferCreateRequest,
 } from '../../../shared/ledgerProtocol'
+import { currencyExponentFor } from '../../../shared/ledgerCurrency'
 import { LedgerApiError, type LedgerErrorDetails } from './ledgerErrors'
 import { parseLedgerRouteDate } from './periodNavigation'
 
@@ -209,6 +211,34 @@ function accountBalanceTrendResponse(value: unknown): LedgerAccountBalanceTrendD
     }
   }
   return value as unknown as LedgerAccountBalanceTrendDto
+}
+
+function wealthTrendResponse(value: unknown): LedgerWealthTrendDto {
+  const invalid = () => malformed('Wealth trend response')
+  if (!isRecord(value)
+    || typeof value.currency !== 'string'
+    || typeof value.timezone !== 'string'
+    || !parseLedgerRouteDate(value.anchorDate)
+    || !Array.isArray(value.points)) throw invalid()
+  try {
+    if (value.currencyExponent !== currencyExponentFor(value.currency)) throw invalid()
+    new Intl.DateTimeFormat('zh-CN', { timeZone: value.timezone })
+  } catch {
+    throw invalid()
+  }
+  for (const point of value.points) {
+    if (!isRecord(point)
+      || typeof point.month !== 'string'
+      || !parseLedgerRouteDate(`${point.month}-01`)
+      || !Number.isSafeInteger(point.asOf)
+      || typeof point.isPartial !== 'boolean'
+      || typeof point.hasData !== 'boolean') throw invalid()
+    const amounts = [point.assetTotalMinor, point.liabilityTotalMinor, point.netWorthMinor]
+    if (point.hasData ? !amounts.every(Number.isSafeInteger) : !amounts.every((amount) => amount === null)) {
+      throw invalid()
+    }
+  }
+  return value as unknown as LedgerWealthTrendDto
 }
 
 function isOverviewScope(value: unknown): value is LedgerOverviewScope {
@@ -548,6 +578,10 @@ export function getLedgerOverview(input: {
     {},
     overviewResponse,
   )
+}
+
+export function getLedgerWealthTrend(months = 12, anchorDate?: string): Promise<LedgerWealthTrendDto> {
+  return request(`/api/ledger/wealth-trend${queryString({ months, anchorDate })}`, {}, wealthTrendResponse)
 }
 
 export function getLedgerTrend(months = 12, anchorDate?: string): Promise<readonly LedgerTrendPoint[]> {

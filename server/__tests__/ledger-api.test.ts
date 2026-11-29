@@ -1214,4 +1214,23 @@ describe('Ledger query and projection API', () => {
     expect(invalidMonths.status).toBe(400)
     expect(await json(invalidMonths)).toMatchObject({ code: 'ledger-validation-failed' })
   })
+  it('exposes an owner-only, validated and uncached wealth projection', async () => {
+    expect((await request('/api/ledger/wealth-trend')).status).toBe(401)
+    expect((await authenticated('/api/ledger/wealth-trend')).status).toBe(404)
+    await initialize()
+    for (const query of ['months=0', 'months=1.5', 'anchorDate=2024-02-30', 'anchorDate=2999-01-01']) {
+      expect((await authenticated(`/api/ledger/wealth-trend?${query}`)).status).toBe(400)
+    }
+    const response = await authenticated('/api/ledger/wealth-trend?months=1&anchorDate=2024-02-29')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(await json(response)).toEqual({
+      currency: 'CNY', currencyExponent: 2, timezone: 'Asia/Shanghai', anchorDate: '2024-02-29',
+      points: [{
+        month: '2024-02', asOf: Date.parse('2024-03-01T00:00:00+08:00') - 1, isPartial: false,
+        hasData: false, assetTotalMinor: null, liabilityTotalMinor: null, netWorthMinor: null,
+      }],
+    })
+  })
+
 })

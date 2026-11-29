@@ -35,6 +35,8 @@ import type {
   LedgerTransactionQuery,
   LedgerTransferBundleSummary,
   LedgerTrendPoint,
+  LedgerWealthTrendDto,
+  LedgerWealthTrendPoint,
 } from '../../shared/ledgerProtocol.js'
 import {
   ledgerCategoryShareBasisPoints,
@@ -105,6 +107,7 @@ export interface LedgerProjections {
   ): LedgerAccountBalanceTrendDto
   getAnalysisSnapshot(scope: LedgerAiAnalysisScope): LedgerAiAnalysisSnapshot
   getOverview(input: LedgerOverviewInput): LedgerOverviewDto
+  getWealthTrend(months: number, anchorDate?: string): LedgerWealthTrendDto
   getTrend(months: number, anchorDate?: string): readonly LedgerTrendPoint[]
 }
 
@@ -775,6 +778,73 @@ export function createLedgerProjections(
     )
   }
 
+  function getWealthTrend(months: number, anchorDate?: string): LedgerWealthTrendDto {
+    return repository.readSnapshot(() => {
+      const nowMs = captureNow()
+      const settings = requireSettings()
+      const { baseCurrency: currency, timezone } = settings
+      const today = ledgerLocalDateForInstant(nowMs, timezone)
+      const anchor = anchorDate === undefined ? today : parseLedgerLocalDate(anchorDate, 'anchorDate')
+      if (anchor > today) {
+        throw ledgerValidationError('anchorDate cannot be in the future', { field: 'anchorDate' })
+      }
+      const [year, month] = anchor.split('-')
+      if (months > Number(year) * 12 + Number(month)) {
+        throw ledgerValidationError('months extends beyond the supported YYYY-MM range', { field: 'months' })
+      }
+      const ranges = calendarMonthRangesForLocalDate(months, anchor, timezone)
+      const end = anchor === today ? exclusiveInstant(nowMs) : localDateRange(anchor, timezone).endMs
+      const accounts = new Map(repository.listAccounts({ includeArchived: true }).map((account) => [
+        account.id,
+        { account, effectMinor: 0 },
+      ]))
+      const points: LedgerWealthTrendPoint[] = []
+
+      function appendPoint(): void {
+        const range = ranges[points.length]!
+        const cutoff = Math.min(range.endMs, end)
+        const asOf = cutoff - 1
+        const date = ledgerLocalDateForInstant(asOf, timezone)
+        let hasData = false
+        let assets = 0
+        let liabilities = 0
+        for (const { account, effectMinor } of accounts.values()) {
+          if (account.openingDate > date) continue
+          hasData = true
+          const balance = checkedAddMinor(account.openingBalanceMinor, effectMinor)
+          if (account.nature === 'asset') assets = checkedAddMinor(assets, balance)
+          else liabilities = checkedAddMinor(liabilities, balance)
+        }
+        points.push({
+          month: range.month,
+          asOf,
+          isPartial: cutoff < range.endMs,
+          hasData,
+          assetTotalMinor: hasData ? assets : null,
+          liabilityTotalMinor: hasData ? liabilities : null,
+          netWorthMinor: hasData ? checkedSubMinor(assets, liabilities) : null,
+        })
+      }
+
+      // Replay each active atomic row once, including rows before the window.
+      // The iterator stops at the final cutoff and holds no transaction history in memory.
+      if (accounts.size > 0) {
+        for (const row of repository.iterateActiveTransactionsBefore(end)) {
+          while (row.occurredAt >= ranges[points.length]!.endMs) appendPoint()
+          const ids = row.type === 'transfer' ? [row.fromAccountId, row.toAccountId] : [row.accountId]
+          for (const id of ids) {
+            const state = accounts.get(id)
+            if (state) {
+              state.effectMinor = checkedAddMinor(state.effectMinor, transactionEffectForAccount(row, state.account))
+            }
+          }
+        }
+      }
+      while (points.length < ranges.length) appendPoint()
+      return { currency, currencyExponent: currencyExponentFor(currency), timezone, anchorDate: anchor, points }
+    })
+  }
+
   return {
     listTransactions,
     getAccountTransactions,
@@ -782,6 +852,7 @@ export function createLedgerProjections(
     getOverview,
     getAnalysisSnapshot,
     getTrend,
+    getWealthTrend,
   }
 }
 

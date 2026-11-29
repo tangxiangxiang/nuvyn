@@ -412,7 +412,6 @@ const SELECT_ACTIVE_TRANSACTIONS_BEFORE = `
   FROM ledger_transactions
   WHERE deleted_at IS NULL
     AND occurred_at < @to
-  ORDER BY occurred_at DESC, created_at DESC, id DESC
 `
 
 const SELECT_RECENT_ACTIVE_TRANSACTIONS_BEFORE = `
@@ -540,6 +539,9 @@ export interface LedgerTransactionRangeOptions {
 export type LedgerAccountBalanceQueryAccount = Pick<LedgerAccount, 'id' | 'nature' | 'openingBalanceMinor'>
 
 export interface LedgerRepository {
+  readSnapshot<T>(read: () => T): T
+  iterateActiveTransactionsBefore(to: number): Iterable<LedgerTransaction>
+
   getSettings(): LedgerSettings | null
   insertSettings(settings: LedgerSettings): void
   updateSettings(input: LedgerSettingsUpdateInput): number
@@ -1252,7 +1254,7 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
       SELECT_ACTIVE_TRANSACTIONS_IN_RANGE,
     ),
     listActiveTransactionsBefore: db.prepare<{ readonly to: number }>(
-      SELECT_ACTIVE_TRANSACTIONS_BEFORE,
+      `${SELECT_ACTIVE_TRANSACTIONS_BEFORE} ORDER BY occurred_at DESC, created_at DESC, id DESC`,
     ),
     listRecentActiveTransactionsBefore: db.prepare<{ readonly to: number; readonly limit: number }>(
       SELECT_RECENT_ACTIVE_TRANSACTIONS_BEFORE,
@@ -1262,6 +1264,17 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
   }
 
   return {
+    readSnapshot<T>(read: () => T): T {
+      return db.transaction(read).deferred()
+    },
+
+    *iterateActiveTransactionsBefore(to: number): IterableIterator<LedgerTransaction> {
+      const statement = db.prepare<{ readonly to: number }>(
+        `${SELECT_ACTIVE_TRANSACTIONS_BEFORE} ORDER BY occurred_at, created_at, id`,
+      )
+      for (const row of statement.iterate({ to })) yield ledgerTransactionFromRow(row)
+    },
+
     getSettings(): LedgerSettings | null {
       const row = statements.getSettings.get()
       return row === undefined ? null : ledgerSettingsFromRow(row)

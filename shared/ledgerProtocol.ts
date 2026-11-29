@@ -354,6 +354,25 @@ export interface LedgerPeriodSummary {
   readonly balanceMinor: number
 }
 
+export interface LedgerWealthTrendPoint {
+  readonly month: string
+  /** Inclusive UTC epoch millisecond of the projected balance. */
+  readonly asOf: number
+  readonly isPartial: boolean
+  readonly hasData: boolean
+  readonly assetTotalMinor: number | null
+  readonly liabilityTotalMinor: number | null
+  readonly netWorthMinor: number | null
+}
+
+export interface LedgerWealthTrendDto {
+  readonly currency: string
+  readonly currencyExponent: number
+  readonly timezone: string
+  readonly anchorDate: string
+  readonly points: readonly LedgerWealthTrendPoint[]
+}
+
 export interface LedgerTrendPoint {
   readonly month: string
   readonly startAt: number

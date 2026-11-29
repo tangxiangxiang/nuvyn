@@ -9,6 +9,7 @@ import type {
   LedgerOverviewDto,
   LedgerSettingsDto,
   LedgerTransactionDto,
+  LedgerWealthTrendDto,
 } from '../../../../shared/ledgerProtocol'
 import { LedgerApiError } from '../../../features/ledger/ledgerErrors'
 import { resetLedgerStoreForTesting, useLedgerStore } from '../../../features/ledger/ledgerStore'
@@ -25,6 +26,7 @@ const api = vi.hoisted(() => ({
   listLedgerCategories: vi.fn(),
   getLedgerOverview: vi.fn(),
   getLedgerTrend: vi.fn(),
+  getLedgerWealthTrend: vi.fn(),
   listLedgerTransactions: vi.fn(),
 }))
 const analysisExport = vi.hoisted(() => ({
@@ -650,6 +652,61 @@ describe('Ledger live dashboard', () => {
     first.resolve(firstTrend)
     await flushPromises()
     expect(wrapper.findComponent(LedgerCashflowTrend).props('trend')).toEqual(secondTrend)
+  })
+
+  it('loads wealth only on demand, shares its year with cashflow and keeps stale requests isolated', async () => {
+    const wrapper = mount(LedgerView)
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    const pending = deferred<LedgerWealthTrendDto>()
+    const anchorDate = '2025-12-31'
+    const data: LedgerWealthTrendDto = {
+      anchorDate, currency: 'CNY', currencyExponent: 2, timezone: 'Asia/Shanghai',
+      points: [
+        { month: '2025-10', asOf: 0, isPartial: false, hasData: false, assetTotalMinor: null, liabilityTotalMinor: null, netWorthMinor: null },
+        { month: '2025-11', asOf: 1, isPartial: false, hasData: true, assetTotalMinor: 0, liabilityTotalMinor: 0, netWorthMinor: 0 },
+        { month: '2025-12', asOf: 2, isPartial: false, hasData: true, assetTotalMinor: 0, liabilityTotalMinor: 120, netWorthMinor: -120 },
+      ],
+    }
+    const [cashflow, wealth] = wrapper.findAll('#ledger-trend-title button')
+    expect(cashflow!.attributes('aria-pressed')).toBe('true')
+    expect(api.getLedgerWealthTrend).not.toHaveBeenCalled()
+    api.getLedgerWealthTrend.mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new Error('Projection unavailable'))
+      .mockResolvedValue(data)
+
+    await wealth!.trigger('click')
+    expect(api.getLedgerWealthTrend).toHaveBeenNthCalledWith(1, 12, overview().context.todayDate)
+    const picker = datePickerFor(wrapper, 'ledger-trend-date')
+    picker.vm.$emit('update:modelValue', '2025-01-01')
+    await flushPromises()
+    expect(api.getLedgerWealthTrend).toHaveBeenNthCalledWith(2, 12, anchorDate)
+    const section = wrapper.get('#ledger-trend-title').element.closest('.ledger-dashboard-section')!
+    expect(section.textContent).toContain('趋势数据暂时无法加载')
+    const retry = Array.from(section.querySelectorAll('button')).find((button) => button.textContent?.trim() === '重试')
+    expect(retry).toBeDefined()
+    retry!.click()
+    await flushPromises()
+
+    const tableSelector = '[data-testid="ledger-wealth-trend"] table'
+    await vi.waitFor(() => expect(wrapper.find(tableSelector).exists()).toBe(true))
+    const table = wrapper.get(tableSelector)
+    expect(table.text()).toContain('暂无账务历史')
+    expect(table.text()).toContain('¥0.00')
+    expect(table.text()).toContain('-¥1.20')
+    pending.resolve({ ...data, points: [] })
+    await flushPromises()
+    expect(table.findAll('tbody tr')).toHaveLength(3)
+
+    const store = useLedgerStore()
+    await store.refreshOverview()
+    await flushPromises()
+    expect(api.getLedgerWealthTrend).toHaveBeenCalledTimes(4)
+    await cashflow!.trigger('click')
+    expect(wrapper.find('[data-testid="ledger-wealth-trend"]').exists()).toBe(false)
+    expect(wrapper.findComponent(LedgerCashflowTrend).props('trend')).toEqual(sixMonthTrend)
+    expect(picker.props('modelValue')).toBe(anchorDate)
   })
 
   it('distinguishes an empty category response from a category request failure', async () => {

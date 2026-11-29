@@ -33,5 +33,12 @@ export function createProjectionRoutes(
     ),
   )))
 
+  routes.get('/wealth-trend', (c) => withLedgerErrors(c, () => c.json(
+    getProjections().getWealthTrend(
+      parseTrendMonths(c.req.query('months')),
+      parseOverviewAnchorDate(c.req.query('anchorDate')),
+    ),
+  )))
+
   return routes
 }

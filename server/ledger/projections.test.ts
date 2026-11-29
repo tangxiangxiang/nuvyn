@@ -2036,3 +2036,193 @@ describe('Ledger AI analysis snapshot', () => {
     expect(query).toHaveBeenCalledWith(expect.objectContaining({ limit: 10_001 }))
   })
 })
+
+describe('Ledger wealth trend', () => {
+  it('separates absent history from zero and uses inclusive Ledger-local cutoffs', () => {
+    const now = Date.parse('2024-03-01T03:00:00Z')
+    const fixture = freshFixture('Asia/Shanghai', now)
+    const bank = account(fixture, 'wealth-boundary-bank', { openingDate: '2024-01-15' })
+    const income = firstCategory(fixture, 'income')
+    const credit = (key: string, occurredAt: number) => transaction(fixture, key, {
+      type: 'income', accountId: bank.id, categoryId: income.id, amountMinor: 100, occurredAt,
+    })
+    const february = Date.parse('2024-02-01T00:00:00+08:00')
+    const march = Date.parse('2024-03-01T00:00:00+08:00')
+    credit('feb-start', february)
+    credit('feb-leap-end', march - 1)
+    credit('mar-start', march)
+    credit('at-now', now)
+    credit('after-now', now + 1)
+    account(fixture, 'wealth-future-account', { openingDate: '2024-03-02', openingBalanceMinor: 500 })
+
+    const trend = fixture.projections.getWealthTrend(4)
+    expect(trend).toMatchObject({ timezone: 'Asia/Shanghai', currency: 'CNY', currencyExponent: 2, anchorDate: '2024-03-01' })
+    expect(trend.points.map(({ month, asOf, isPartial, hasData, assetTotalMinor, liabilityTotalMinor, netWorthMinor }) =>
+      [month, asOf, isPartial, hasData, assetTotalMinor, liabilityTotalMinor, netWorthMinor])).toEqual([
+      ['2023-12', Date.parse('2024-01-01T00:00:00+08:00') - 1, false, false, null, null, null],
+      ['2024-01', february - 1, false, true, 0, 0, 0],
+      ['2024-02', march - 1, false, true, 200, 0, 200],
+      ['2024-03', now, true, true, 400, 0, 400],
+    ])
+    expect(fixture.projections.getWealthTrend(1, '2024-02-15').points[0]).toMatchObject({
+      asOf: Date.parse('2024-02-16T00:00:00+08:00') - 1, isPartial: true, netWorthMinor: 100,
+    })
+    expect(fixture.projections.getOverview({ scope: 'all' }).netWorthMinor).toBe(1000)
+    expectLedgerCode(() => fixture.projections.getWealthTrend(1, '2024-03-02'), 'ledger-validation-failed')
+    expectLedgerCode(() => fixture.projections.getWealthTrend(2, '0000-01-01'), 'ledger-validation-failed')
+  })
+
+  it.each(['UTC', 'America/New_York'])('observes calendar month cutoffs in %s', (timezone) => {
+    const fixture = freshFixture(timezone, Date.parse('2024-05-15T12:00:00Z'))
+    const points = fixture.projections.getWealthTrend(12, '2024-04-30').points
+    const aprilStart = timezone === 'UTC' ? '2024-04-01T00:00:00Z' : '2024-04-01T04:00:00Z'
+    const marchStart = timezone === 'UTC' ? '2024-03-01T00:00:00Z' : '2024-03-01T05:00:00Z'
+    expect(points).toHaveLength(12)
+    expect(points[0]?.month).toBe('2023-05')
+    expect(points.at(-3)).toMatchObject({ month: '2024-02', asOf: Date.parse(marchStart) - 1 })
+    expect(points.at(-2)).toMatchObject({ month: '2024-03', asOf: Date.parse(aprilStart) - 1 })
+    expect(points.at(-1)).toMatchObject({ month: '2024-04', isPartial: false, hasData: false })
+    expect(fixture.projections.getWealthTrend(12, '2023-12-31').points.map(({ month }) => month))
+      .toEqual(Array.from({ length: 12 }, (_, i) => `2023-${String(i + 1).padStart(2, '0')}`))
+  })
+
+  it('replays original account effects, excludes deleted rows and recomputes past balances after edits', () => {
+    const fixture = freshFixture()
+    const bank = account(fixture, 'wealth-bank', { openingBalanceMinor: 500, openingDate: '2025-01-01' })
+    const cash = account(fixture, 'wealth-cash', { name: 'Cash', type: 'cash', openingBalanceMinor: -50 })
+    const loan = account(fixture, 'wealth-loan', { name: 'Loan', type: 'loan', nature: 'liability', openingBalanceMinor: 600 })
+    const debt = account(fixture, 'wealth-debt', { name: 'Debt', type: 'credit_card', nature: 'liability' })
+    const income = firstCategory(fixture, 'income').id
+    const expense = firstCategory(fixture, 'expense').id
+    const trend = () => fixture.projections.getWealthTrend(12)
+    const last = () => trend().points.at(-1)!
+    expect(last()).toMatchObject({ assetTotalMinor: 450, liabilityTotalMinor: 600, netWorthMinor: -150 })
+    const salary = transaction(fixture, 'wealth-pay', {
+      type: 'income', accountId: bank.id, categoryId: income, amountMinor: 400,
+      occurredAt: Date.parse('2026-08-15T00:00:00Z'),
+    })
+    expect(last().netWorthMinor).toBe(250)
+    const spend = (key: string, accountId: string) => transaction(fixture, key, {
+      type: 'expense', accountId, categoryId: expense, amountMinor: 100,
+    })
+    fixture.service.excludeTransactionFromStatistics(spend('wealth-spend', bank.id).id)
+    expect(last().netWorthMinor).toBe(150)
+    spend('wealth-credit-spend', debt.id)
+    expect(last().netWorthMinor).toBe(50)
+    transaction(fixture, 'wealth-refund', { type: 'income', accountId: debt.id, categoryId: income, amountMinor: 120 })
+    expect(last().netWorthMinor).toBe(170)
+    expect(last().liabilityTotalMinor).toBe(580)
+    for (const [from, to] of [[bank, cash], [loan, bank], [loan, debt], [cash, loan]] as const) {
+      transaction(fixture, `wealth-transfer-${from.id}-${to.id}`, {
+        type: 'transfer', amountMinor: 100, fromAccountId: from.id, toAccountId: to.id,
+      })
+      expect(last().netWorthMinor).toBe(170)
+    }
+    for (const [feeMinor, netWorthMinor] of [[0, 170], [10, 160], [-1, 161]] as const) {
+      transaction(fixture, `wealth-repay-${feeMinor}`, {
+        type: 'transfer', transferKind: 'repayment', amountMinor: 100, feeMinor,
+        fromAccountId: bank.id, toAccountId: loan.id,
+      })
+      expect(last().netWorthMinor).toBe(netWorthMinor)
+    }
+    for (const [feeMode, netWorthMinor] of [['extra', 159], ['deducted', 157]] as const) {
+      transaction(fixture, `wealth-withdraw-${feeMode}`, {
+        type: 'transfer', transferKind: 'withdrawal', amountMinor: 100, feeMinor: 2,
+        fromAccountId: bank.id, toAccountId: cash.id, feeMode,
+      })
+      expect(last().netWorthMinor).toBe(netWorthMinor)
+    }
+    const accounts = fixture.repository.listAccounts({ includeArchived: true })
+    const currentCash = fixture.repository.getAccountBalanceBefore(accounts.find(({ id }) => id === cash.id)!, TEST_NOW + 1)
+    adjustment(fixture, 'wealth-adjust', cash.id, currentCash + 50, currentCash)
+    expect(last().netWorthMinor).toBe(207)
+    const beforeEdits = trend()
+    for (const point of beforeEdits.points) {
+      const [assets, liabilities] = ['asset', 'liability'].map((nature) => accounts
+        .filter((account) => account.nature === nature && account.openingDate.slice(0, 7) <= point.month)
+        .reduce((sum, account) => sum + fixture.repository.getAccountBalanceBefore(account, point.asOf + 1), 0))
+      expect(point).toMatchObject({ assetTotalMinor: assets, liabilityTotalMinor: liabilities, netWorthMinor: assets! - liabilities! })
+    }
+    expect(last().netWorthMinor).toBe(fixture.projections.getOverview({ scope: 'all' }).netWorthMinor)
+    fixture.service.patchTransaction(salary.id, { expectedVersion: 1, amountMinor: 450 })
+    expect(trend().points.at(-2)?.netWorthMinor).toBe(beforeEdits.points.at(-2)!.netWorthMinor! + 50)
+    fixture.service.deleteTransaction(salary.id, { expectedVersion: 2 })
+    expect(last().netWorthMinor).toBe(-193)
+  })
+
+  it('includes archived account history, including across a restore', () => {
+    const fixture = freshFixture()
+    const bank = account(fixture, 'wealth-archived', { openingBalanceMinor: 100 })
+    const withdrawal = transaction(fixture, 'wealth-cleared', {
+      type: 'expense', accountId: bank.id, categoryId: firstCategory(fixture, 'expense').id, amountMinor: 100,
+    })
+    expect(withdrawal.id).toBeTruthy()
+    fixture.service.archiveAccount(bank.id, { expectedVersion: 1 })
+    const archived = fixture.projections.getWealthTrend(3)
+    expect(archived.points.map(({ netWorthMinor }) => netWorthMinor)).toEqual([100, 100, 0])
+    fixture.service.restoreAccount(bank.id, { expectedVersion: 2 })
+    expect(fixture.projections.getWealthTrend(3)).toEqual(archived)
+  })
+
+  it('reads accounts and transactions from the same snapshot during a concurrent write', () => {
+    const fixture = freshFixture()
+    const bank = account(fixture, 'wealth-snapshot-bank', { openingBalanceMinor: 100 })
+    const connection = fixture.database.openConnection()
+    const second = createLedgerRepository(connection)
+    const service = createLedgerService(connection, second, { now: () => TEST_NOW })
+    const categoryId = firstCategory(fixture, 'income').id
+    const read = fixture.repository.listAccounts.bind(fixture.repository)
+    vi.spyOn(fixture.repository, 'listAccounts').mockImplementationOnce((options) => {
+      const accounts = read(options)
+      service.createTransaction(parseTransactionCreateRequest({
+        type: 'income', accountId: bank.id, categoryId, occurredAt: TEST_NOW, amountMinor: 50,
+      }), 'snapshot-new-income')
+      return accounts
+    })
+    expect(fixture.projections.getWealthTrend(1).points[0]?.netWorthMinor).toBe(100)
+    expect(fixture.projections.getWealthTrend(1).points[0]?.netWorthMinor).toBe(150)
+  })
+
+  it('rejects unsafe aggregation without truncation', () => {
+    const fixture = freshFixture()
+    account(fixture, 'wealth-big-bank', { openingBalanceMinor: Number.MAX_SAFE_INTEGER })
+    account(fixture, 'wealth-big-cash', { name: 'Cash', openingBalanceMinor: 1 })
+    expectLedgerCode(() => fixture.projections.getWealthTrend(1), 'ledger-money-overflow')
+  })
+
+  it('streams a multiyear ledger once, without per-account or per-month transaction queries', () => {
+    const fixture = freshFixture()
+    const bank = account(fixture, 'wealth-scale-bank', { openingDate: '2020-01-01' })
+    const seed = transaction(fixture, 'wealth-scale-seed', {
+      type: 'income', accountId: bank.id, categoryId: firstCategory(fixture, 'income').id,
+      occurredAt: Date.parse('2020-01-01T00:00:00Z'), amountMinor: 1,
+    })
+    const original = fixture.repository.getTransaction(seed.id)!
+    const totalRows = 24_000
+    fixture.database.db.transaction(() => {
+      for (let index = 1; index < totalRows; index += 1) {
+        fixture.repository.insertTransaction({
+          ...original,
+          id: `wealth-scale-${index}`,
+          occurredAt: original.occurredAt + index * 8_000_000,
+        })
+      }
+    })()
+    const prepare = vi.spyOn(fixture.database.db, 'prepare')
+    const iterate = vi.spyOn(fixture.repository, 'iterateActiveTransactionsBefore')
+    const start = performance.now()
+    const trend = fixture.projections.getWealthTrend(12)
+    console.info(`Ledger wealth trend: ${totalRows} rows, 12 points, ${(performance.now() - start).toFixed(1)} ms`)
+    expect(trend.points).toHaveLength(12)
+    expect(trend.points[0]!.netWorthMinor).toBeGreaterThan(15_000)
+    expect(trend.points.at(-1)?.netWorthMinor).toBe(totalRows)
+    expect(iterate).toHaveBeenCalledTimes(1)
+    expect(prepare).toHaveBeenCalledTimes(1)
+    const sql = prepare.mock.calls[0]![0]
+    prepare.mockRestore()
+    const plan = fixture.database.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all({ to: TEST_NOW + 1 })
+    expect(plan).toEqual(expect.arrayContaining([
+      expect.objectContaining({ detail: expect.stringContaining('idx_ledger_transactions_active_order') }),
+    ]))
+  })
+})

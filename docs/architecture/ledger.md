@@ -188,6 +188,14 @@ POST settings、accounts、categories 和 transactions 通过 operation scope、
 
 API 以 /api/ledger 为前缀，包含 settings、accounts、categories、transactions、overview、trend 和 `GET /analysis-export`；账户还提供 /:id/transactions、/:id/balance-trend、/:id/adjust、archive 和 restore。交易还提供 `PUT/DELETE /transactions/:id/statistics-exclusion`，用于设置或恢复 analytics sidecar，不要求 Idempotency-Key 或 expectedVersion。`/analysis-export` 在单个 SQLite deferred read transaction 中读取 settings、全部账户、分类、有效交易和统计排除状态，并由这些原子交易重建与同一快照一致的账户余额。它返回现有 v1 JSON contract，保留归档账户、原始 group rows 和 exclusion 标记，不包含删除交易、bundle 展示总额或银行卡号，也不依赖 AI 配置、模型请求或缓存。账户详情的最近流水、服务端计算的逐笔余额、余额趋势和 `hasHistory` 由服务端 projection 提供。`hasHistory` 直接来自 `repository.hasAccountHistory(accountId)`，表示持久化交易表中是否曾经有任何交易引用该账户，包括 soft-deleted transaction；它不受最近流水分页、`includeDeleted` 默认值或当前页面是否为空影响。Ledger route 统一使用 no-store，并继承服务端 owner-auth 边界。
 
+### 历史资产趋势
+
+Owner-only `GET /api/ledger/wealth-trend?months=12&anchorDate=YYYY-MM-DD` 复用趋势参数校验和 Ledger 时区。响应包含币种、精度、时区、实际 anchor 与连续月份的数据点。每点包含 `month`、含该毫秒的 `asOf`、`isPartial`、`hasData` 及三项 minor-unit 金额。已结束月份截止到下月开始前一毫秒，当前月截止到请求捕获的时刻，历史月中 anchor 截止到该 Ledger 本地日结束。账户在 Ledger 期初日期进入投影。尚无任何账户的月份返回 `hasData: false` 及三个 `null`，有账户的真实零余额则返回整数零。
+
+投影在单个 SQLite deferred read snapshot 中获取设置与全部账户，按发生时间、创建时间和 ID 流式读取最终截止点之前的有效原子交易，每笔最多应用到两个账户。窗口前的交易建立历史起始余额，同一批累计值用于各月截止点，之后按账户性质聚合并计算资产减负债。计算复用 `transactionEffectForAccount()` 与安全整数运算，包含已归档账户和不计入统计的交易。已删除交易不参与计算。历史趋势依据当前有效账务事实重建，补记、修改或删除历史交易会改变相关月份。现有总览余额计入所有有效交易和账户期初余额，在存在未来交易或未来期初时可与当前月趋势不同。
+
+Dashboard 在切换到资产趋势后才请求此投影，两种趋势共享年份。现有 `/overview`、`/trend`、AI 上下文和 analysis export v1 契约沿用原定义。
+
 ## 14. Schema Evolution
 
 当前全局 SQLite schema version 为 58；Ledger 最新 migration 为 0056。Ledger migration 序列如下（0057–0058 是 Diary migrations）：

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { NAlert, NButton, NCard, NEmpty, NFlex, NIcon, NList, NListItem, NNumberAnimation, NSelect, NSpin, NStatistic, type SelectOption } from 'naive-ui'
 import { CreditCard, Scale, Wallet } from '@vicons/tabler'
 import type {
@@ -8,9 +8,10 @@ import type {
   LedgerPeriodName,
   LedgerTransactionDto,
   LedgerTrendPoint,
+  LedgerWealthTrendDto,
 } from '../../../shared/ledgerProtocol'
 import { ledgerPositiveCategoryTotalMinor } from '../../../shared/ledgerAnalytics'
-import { getLedgerOverview, getLedgerTrend } from '../../features/ledger/api'
+import { getLedgerOverview, getLedgerTrend, getLedgerWealthTrend } from '../../features/ledger/api'
 import { currencyExponentFor, formatLedgerMoney, formatLedgerSignedMoney } from '../../features/ledger/money'
 import { ledgerPresentationBalanceMinor, ledgerTransactionPresentationKind } from '../../features/ledger/presentation'
 import { formatLedgerDate, formatLedgerDateTime, formatLedgerPeriodPickerLabel, ledgerDateFilterRangeFromPeriod } from '../../features/ledger/time'
@@ -22,6 +23,8 @@ import LedgerDatePicker from './LedgerDatePicker.vue'
 import LedgerAnimatedMoney from './LedgerAnimatedMoney.vue'
 import LedgerModuleEyebrow from './LedgerModuleEyebrow.vue'
 import LedgerAccountIcon from './LedgerAccountIcon.vue'
+
+const LedgerWealthTrend = defineAsyncComponent(() => import('./LedgerWealthTrend.vue'))
 
 type LedgerTransactionNavigationFilters = {
   readonly categoryId?: string
@@ -114,6 +117,9 @@ const categoryOverview = computed(() => categoryDataReady.value ? categoryProjec
 let categoryRequestEpoch = 0
 
 const trendDateInput = ref('')
+const trendMode = ref<'cashflow' | 'wealth'>('cashflow')
+const wealthProjection = reactive<LocalProjectionState<LedgerWealthTrendDto>>(createProjectionState())
+let wealthRequestEpoch = 0
 const trendProjection = reactive<LocalProjectionState<readonly LedgerTrendPoint[]>>(createProjectionState())
 const trendDataReady = computed(() => projectionIsReady(trendProjection))
 const trendData = computed<readonly LedgerTrendPoint[]>(() => trendDataReady.value ? trendProjection.data ?? [] : [])
@@ -404,7 +410,7 @@ async function refreshCategory(scope: LedgerOverviewScope, anchorDate: string): 
 }
 
 let lastMainProjectionKey: string | null = null
-watch([dateInputValue, () => store.overviewScope.value, overview], ([value, scope, currentOverview]) => {
+watch([dateInputValue, () => store.overviewScope.value, overview], ([value, scope, currentOverview], [, , previousOverview]) => {
   if (!value || !currentOverview) return
 
   const requestedAnchor = store.overviewRequestedAnchorDate.value
@@ -446,6 +452,8 @@ watch([dateInputValue, () => store.overviewScope.value, overview], ([value, scop
   } else if (trendDateInput.value === value && trendProjection.requestedKey === mainTrendKey) {
     trendRequestEpoch += 1
     setProjectionReady(trendProjection, mainTrendKey, currentOverview.trend)
+  } else if (!mainContextChanged && currentOverview !== previousOverview) {
+    void refreshTrend(trendDateInput.value)
   }
 
   lastMainProjectionKey = mainProjectionKey
@@ -480,6 +488,33 @@ async function refreshTrend(anchorDate: string): Promise<void> {
 
 watch(trendDateInput, (value, previous) => {
   if (value && previous && value !== previous) void refreshTrend(value)
+})
+
+async function refreshWealthTrend(anchorDate: string): Promise<void> {
+  const key = trendProjectionKey(anchorDate)
+  const epoch = ++wealthRequestEpoch
+  startProjection(wealthProjection, key)
+  try {
+    const result = await getLedgerWealthTrend(12, anchorDate)
+    if (epoch !== wealthRequestEpoch) return
+    if (result.anchorDate === anchorDate) setProjectionReady(wealthProjection, key, result)
+    else setProjectionError(wealthProjection, key, new Error('Ledger wealth trend response did not match the requested date.'))
+  } catch (error) {
+    if (epoch === wealthRequestEpoch) setProjectionError(wealthProjection, key, error)
+  }
+}
+
+const wealthAnchor = computed(() => {
+  const year = trendDateInput.value.slice(0, 4)
+  return year === dateMax.value.slice(0, 4) ? dateMax.value : `${year}-12-31`
+})
+
+watch([trendMode, wealthAnchor, overview], ([mode, anchor, currentOverview]) => {
+  if (mode === 'wealth' && currentOverview && trendDateInput.value) {
+    void refreshWealthTrend(anchor)
+  } else {
+    wealthRequestEpoch += 1
+  }
 })
 
 function updateScope(value: string | number | null): void {
@@ -576,6 +611,8 @@ watch(overview, (next, previous) => {
 })
 
 onBeforeUnmount(() => {
+  wealthRequestEpoch += 1
+  trendRequestEpoch += 1
   if (metricAnimationResetTimer) clearTimeout(metricAnimationResetTimer)
 })
 
@@ -952,10 +989,15 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
 
       <template v-if="periodDataReady">
       <NCard class="ledger-dashboard-section" :bordered="false" size="small" aria-labelledby="ledger-trend-title">
-        <NFlex class="ledger-section-heading" align="flex-start" justify="space-between" :size="18">
+        <div class="ledger-section-heading ledger-trend-heading">
           <div>
-            <h2 id="ledger-trend-title">收支趋势</h2>
-            <p v-if="trendDataReady && trendData.length">最近 {{ trendData.length }} 个月</p>
+            <h2 id="ledger-trend-title" class="ledger-trend-switch">
+              <button type="button" :aria-pressed="trendMode === 'cashflow'" @click="trendMode = 'cashflow'">收支趋势</button>
+              <button type="button" :aria-pressed="trendMode === 'wealth'" @click="trendMode = 'wealth'">资产趋势</button>
+            </h2>
+            <p v-if="trendMode === 'cashflow' ? trendData.length : wealthProjection.data?.points.length">
+              最近 {{ trendMode === 'cashflow' ? trendData.length : wealthProjection.data?.points.length }} 个月
+            </p>
           </div>
           <LedgerDatePicker
             class="ledger-trend-date"
@@ -968,15 +1010,27 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
             :is-date-disabled="isDashboardDateDisabled"
             @update:model-value="updateTrendDate"
           />
-        </NFlex>
-        <div v-if="trendRefreshing" class="ledger-period-analysis-loading" data-testid="ledger-trend-loading" role="status" aria-live="polite">
-          <NSpin size="medium" description="正在加载趋势数据…" />
         </div>
-        <NAlert v-else-if="trendError" class="ledger-inline-error" data-testid="ledger-trend-error" type="error" :show-icon="false" role="alert">
-          <span>趋势数据暂时无法加载。</span>
-          <NButton class="ledger-link-button" attr-type="button" size="small" text :bordered="false" @click="retryTrend">重试</NButton>
-        </NAlert>
-        <LedgerCashflowTrend v-show="trendDataReady" :trend="trendData" :currency="overview.currency" />
+        <template v-if="trendMode === 'cashflow'">
+          <div v-if="trendRefreshing" class="ledger-period-analysis-loading" data-testid="ledger-trend-loading" role="status" aria-live="polite">
+            <NSpin size="medium" description="正在加载趋势数据…" />
+          </div>
+          <NAlert v-else-if="trendError" class="ledger-inline-error" data-testid="ledger-trend-error" type="error" :show-icon="false" role="alert">
+            <span>趋势数据暂时无法加载。</span>
+            <NButton class="ledger-link-button" attr-type="button" size="small" text :bordered="false" @click="retryTrend">重试</NButton>
+          </NAlert>
+          <LedgerCashflowTrend v-show="trendDataReady" :trend="trendData" :currency="overview.currency" />
+        </template>
+        <template v-else>
+          <div v-if="wealthProjection.status === 'loading'" class="ledger-period-analysis-loading" role="status">
+            <NSpin size="medium" description="正在加载趋势数据…" />
+          </div>
+          <NAlert v-else-if="wealthProjection.status === 'error'" class="ledger-inline-error" type="error" :show-icon="false" role="alert">
+            <span>趋势数据暂时无法加载。</span>
+            <NButton class="ledger-link-button" attr-type="button" size="small" text :bordered="false" @click="refreshWealthTrend(wealthAnchor)">重试</NButton>
+          </NAlert>
+          <LedgerWealthTrend v-else-if="wealthProjection.data" :trend="wealthProjection.data" :today="dateMax" />
+        </template>
       </NCard>
       </template>
     </template>
@@ -1271,16 +1325,19 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
   opacity: 1;
 }
 .ledger-category-date :deep(.n-input) { width: 148px; }
-.ledger-trend-date {
-  width: 96px;
-  opacity: 0;
-  pointer-events: auto;
-  transition: opacity .14s ease;
+.ledger-trend-heading { gap: 8px; }
+.ledger-trend-switch { display: flex; gap: 10px; }
+.ledger-trend-switch button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
 }
-.ledger-trend-date:hover,
-.ledger-trend-date:focus-within {
-  opacity: 1;
-}
+.ledger-trend-switch button[aria-pressed='true'] { color: var(--accent); }
+.ledger-trend-date { flex: 0 0 96px; width: 96px; }
 .ledger-trend-date :deep(.n-input) { width: 96px; }
 .ledger-period-toolbar :deep(.ledger-period-scope .n-base-selection) { width: 96px; }
 

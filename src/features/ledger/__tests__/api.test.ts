@@ -7,6 +7,7 @@ import {
   getLedgerAccountTransactions,
   getLedgerAnalysisExport,
   getLedgerOverview,
+  getLedgerWealthTrend,
   getLedgerSettings,
   listLedgerTransactions,
   setLedgerTransactionStatisticsExcluded,
@@ -287,4 +288,27 @@ describe('Ledger frontend API boundary', () => {
       requiresIdempotentReplay: true,
     })
   })
+})
+
+it('validates wealth trend amounts and distinguishes null history from zero', async () => {
+  const point = {
+    month: '2026-08', asOf: 1, isPartial: false, hasData: true,
+    assetTotalMinor: 0, liabilityTotalMinor: 10, netWorthMinor: -10,
+  }
+  const body = { anchorDate: '2026-08-31', timezone: 'Asia/Shanghai', currency: 'CNY', currencyExponent: 2 }
+  mockedAuthFetch.mockResolvedValueOnce(response({ ...body, points: [point] }))
+  await expect(getLedgerWealthTrend(1, body.anchorDate)).resolves.toMatchObject({ points: [point] })
+  expect(mockedAuthFetch).toHaveBeenLastCalledWith(
+    '/api/ledger/wealth-trend?months=1&anchorDate=2026-08-31',
+    expect.anything(),
+  )
+  for (const invalid of [
+    { ...point, netWorthMinor: Number.MAX_SAFE_INTEGER + 1 },
+    { ...point, assetTotalMinor: null },
+    { ...point, hasData: false },
+    { ...point, month: '2026-13' },
+  ]) {
+    mockedAuthFetch.mockResolvedValueOnce(response({ ...body, points: [invalid] }))
+    await expect(getLedgerWealthTrend(1)).rejects.toMatchObject({ code: 'ledger-malformed-response' })
+  }
 })

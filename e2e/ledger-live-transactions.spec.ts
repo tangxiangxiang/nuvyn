@@ -788,3 +788,87 @@ test('grouped repayment amount search and sorting follow the displayed net amoun
   await expect(interestRow.locator('.ledger-breakdown-bar')).toHaveCount(0)
   await expect(interestRow.locator('.ledger-breakdown-bar-placeholder')).toHaveCount(1)
 })
+
+test.describe('Ledger wealth trend', () => {
+  test.use({ hasTouch: true })
+
+  test('loads on demand and keeps chart, keyboard controls and tooltip within the viewport', async ({ page, request }) => {
+    await ensureLedgerDashboardFixtures(request)
+    const requests: string[] = []
+    page.on('request', (event) => {
+      if (new URL(event.url()).pathname === '/api/ledger/wealth-trend') requests.push(event.url())
+    })
+    await page.addInitScript(() => {
+      localStorage.setItem('nuvyn.theme', localStorage.getItem('nuvyn.theme') ?? 'light')
+    })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/ledger')
+    const cashflow = page.getByRole('button', { name: '收支趋势', exact: true })
+    const wealth = page.getByRole('button', { name: '资产趋势', exact: true })
+    const date = page.getByTestId('ledger-trend-date')
+    const plot = page.getByTestId('ledger-wealth-trend-canvas')
+    await expect(page.getByTestId('ledger-cashflow-trend-canvas')).toBeVisible()
+    await expect(cashflow).toHaveAttribute('aria-pressed', 'true')
+    expect(requests).toEqual([])
+    await wealth.focus()
+    await page.keyboard.press('Enter')
+    await expect(wealth).toHaveAttribute('aria-pressed', 'true')
+    await expect(plot.locator('canvas')).toBeVisible()
+    expect(requests).toHaveLength(1)
+    await expect(page.getByRole('table', { name: /每月账面资产/ }).locator('tbody tr')).toHaveCount(12)
+
+    for (const [width, height] of [[1440, 900], [1024, 900], [768, 900], [430, 860], [390, 844], [320, 700]]) {
+      await page.setViewportSize({ width: width!, height: height! })
+      await plot.scrollIntoViewIfNeeded()
+      const bounds = (await plot.boundingBox())!
+      const dateBox = (await date.boundingBox())!
+      const wealthBox = (await wealth.boundingBox())!
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(width!)
+      expect(wealthBox.x + wealthBox.width).toBeLessThanOrEqual(dateBox.x)
+      expect(Math.abs(dateBox.y - wealthBox.y)).toBeLessThan(24)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width!)
+      await expect.poll(() => plot.locator('canvas').first().evaluate((canvas) => canvas.getBoundingClientRect().width))
+        .toBeCloseTo(bounds.width, 0)
+    }
+
+    await plot.tap()
+    const tooltip = page.locator('.ledger-wealth-tooltip')
+    await expect(tooltip).toBeVisible()
+    await expect(tooltip).toContainText(/\d{4}年\d{1,2}月/)
+    await expect(tooltip).toContainText(/暂无账务历史|净资产/)
+    const tooltipBox = (await tooltip.boundingBox())!
+    expect(tooltipBox.x).toBeGreaterThanOrEqual(0)
+    expect(tooltipBox.x + tooltipBox.width).toBeLessThanOrEqual(320)
+
+    const year = date.locator('input')
+    await year.fill('2000')
+    await year.press('Enter')
+    await expect.poll(() => new URL(requests.at(-1)!).searchParams.get('anchorDate')).toBe('2000-12-31')
+    await expect(plot.locator('canvas')).toBeVisible()
+    await plot.tap()
+    await expect(tooltip).toHaveText(/2000年\d{1,2}月暂无账务历史/)
+    await cashflow.click()
+    await expect(year).toHaveValue('2000')
+    await expect(page.getByTestId('ledger-cashflow-trend-canvas')).toBeVisible()
+
+    await page.evaluate(() => localStorage.setItem('nuvyn.theme', 'dark'))
+    await page.reload()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await wealth.click()
+    await expect(plot.locator('canvas')).toBeVisible()
+    await plot.tap()
+    await expect(tooltip).toBeVisible()
+    const expectedBackground = await plot.evaluate((element) => {
+      const probe = document.createElement('span')
+      probe.style.backgroundColor = 'var(--bg)'
+      element.append(probe)
+      const background = getComputedStyle(probe).backgroundColor
+      probe.remove()
+      return background
+    })
+    await expect(tooltip).toHaveCSS('background-color', expectedBackground)
+    await cashflow.click()
+    await expect(plot).toHaveCount(0)
+    await expect(page.getByTestId('ledger-cashflow-trend-canvas')).toBeVisible()
+  })
+})
