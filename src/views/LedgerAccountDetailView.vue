@@ -23,7 +23,7 @@ import LedgerTransactionSheet from '../components/ledger/LedgerTransactionSheet.
 import { ledgerAccountTypeOptionsForNature } from '../features/ledger/accountPresentation'
 import { isLedgerApiError, ledgerErrorMessage } from '../features/ledger/ledgerErrors'
 import { formatLedgerMoney } from '../features/ledger/money'
-import { ledgerTransactionPresentationKind } from '../features/ledger/presentation'
+import { ledgerAccountTransactionDisplayMinor, ledgerTransactionPresentationKind } from '../features/ledger/presentation'
 import { formatLedgerDateTime, formatLedgerTransactionDateTime } from '../features/ledger/time'
 import { useLedgerStore } from '../features/ledger/ledgerStore'
 import { useLedgerTransactionSheets } from '../features/ledger/useLedgerTransactionSheets'
@@ -287,14 +287,8 @@ function presentationKind(transaction: LedgerTransactionDto): string {
 }
 
 function transactionAmountMinor(transaction: LedgerTransactionDto): number | null {
-  const amount = transaction.amountMinor
-  if (!Number.isSafeInteger(amount)) return null
-  if (transaction.type === 'income') return amount
-  if (transaction.type === 'expense') return -amount
-  if (transaction.type === 'transfer' && transaction.fromAccountId === accountId.value) {
-    return -amount
-  }
-  return amount
+  const amount = ledgerAccountTransactionDisplayMinor(transaction, accountId.value)
+  return Number.isSafeInteger(amount) ? amount : null
 }
 
 function formatTimestamp(timestamp: number): string {
@@ -329,6 +323,10 @@ const balanceTrend = computed(() => balanceTrendPoints.value.map((point) => ({
   ...point,
   label: point.date,
 })))
+const balanceTrendValueCount = computed(() =>
+  balanceTrend.value.filter((point) => point.balanceMinor !== null).length)
+const balanceTrendIsEmpty = computed(() =>
+  balanceTrend.value.length > 0 && balanceTrendValueCount.value === 0)
 
 async function reloadBalanceTrend(range: 7 | 30 | 90 | 365): Promise<void> {
   const id = accountId.value
@@ -360,7 +358,7 @@ function balanceTooltip(params: unknown): string {
   const dataIndex = (entry as { dataIndex?: unknown } | null | undefined)?.dataIndex
   if (typeof dataIndex !== 'number') return ''
   const point = balanceTrend.value[dataIndex]
-  if (point === undefined) return ''
+  if (point === undefined || point.balanceMinor === null) return ''
   return `<strong>${point.label}</strong><br/>余额：${formatLedgerMoney(point.balanceMinor, account.value?.currency ?? 'CNY')}`
 }
 
@@ -377,7 +375,7 @@ function buildBalanceChartOption(): LedgerBalanceChartOption {
   const labelStep = labelCount > 1 ? lastPointIndex / (labelCount - 1) : 1
   return {
     animation: false,
-    grid: { top: 14, left: 0, right: 0, bottom: 28, containLabel: false },
+    grid: { top: 14, left: 0, right: balanceTrendValueCount.value === 1 ? 5 : 0, bottom: 28, containLabel: false },
     tooltip: {
       trigger: 'axis',
       axisPointer: { type: 'line', lineStyle: { color: border, type: 'dashed' } },
@@ -423,7 +421,8 @@ function buildBalanceChartOption(): LedgerBalanceChartOption {
         smooth: 0.5,
         symbol: 'circle',
         symbolSize: 7,
-        showSymbol: false,
+        showSymbol: balanceTrendValueCount.value === 1,
+        connectNulls: false,
         lineStyle: { color: accent, width: 2.5 },
         itemStyle: { color: surface, borderColor: accent, borderWidth: 2 },
         areaStyle: { color: accent, opacity: .12 },
@@ -494,7 +493,7 @@ async function replayBalanceChart(): Promise<void> {
   destroyBalanceChart()
   await nextTick()
   if (sequence !== balanceChartRenderSequence) return
-  if (balanceTrend.value.length === 0) {
+  if (balanceTrendValueCount.value === 0) {
     destroyBalanceChart()
     return
   }
@@ -602,8 +601,8 @@ const netMovement = computed(() => {
         <div class="ledger-detail-main-column">
           <section class="ledger-detail-card ledger-balance-trend" aria-labelledby="ledger-balance-trend-title">
             <div class="ledger-section-heading">
-              <h2 id="ledger-balance-trend-title">余额趋势</h2>
-              <NSelect
+              <h2 class="ledger-card-title" id="ledger-balance-trend-title">余额趋势</h2>
+              <NSelect :menu-props="{ class: 'ledger-scroll-scope' }"
                 v-model:value="trendRange"
                 class="ledger-trend-range"
                 size="small"
@@ -615,7 +614,10 @@ const netMovement = computed(() => {
               <span>{{ trendError }}</span>
               <NButton class="ledger-link-button" attr-type="button" size="small" text :bordered="false" @click="reloadBalanceTrend(trendRange)">重试</NButton>
             </NAlert>
-            <div class="ledger-trend-chart" role="img" aria-label="账户余额变化趋势图">
+            <div v-if="balanceTrendIsEmpty" class="ledger-trend-chart ledger-trend-empty">
+              所选范围内暂无余额数据。
+            </div>
+            <div v-else class="ledger-trend-chart" role="img" aria-label="账户余额变化趋势图">
               <div ref="balanceTrendReveal" class="ledger-balance-trend-reveal">
                 <div ref="balanceTrendPlot" class="ledger-balance-trend-plot" data-testid="ledger-balance-trend-chart" aria-hidden="true" />
               </div>
@@ -623,8 +625,8 @@ const netMovement = computed(() => {
           </section>
 
           <section class="ledger-detail-card ledger-recent-transactions" aria-labelledby="ledger-recent-title">
-            <div class="ledger-section-heading"><h2 id="ledger-recent-title">最近交易</h2><RouterLink :to="{ name: 'ledger-transactions', query: { accountId: account.id } }">查看更多</RouterLink></div>
-            <div v-if="recentTransactions.length" class="ledger-recent-table">
+            <div class="ledger-section-heading"><h2 class="ledger-card-title" id="ledger-recent-title">最近交易</h2><RouterLink :to="{ name: 'ledger-transactions', query: { accountId: account.id } }">查看更多</RouterLink></div>
+            <div v-if="recentTransactions.length" class="ledger-recent-table ledger-scroll-area">
               <div class="ledger-recent-table-head"><span>日期</span><span>类型</span><span>分类</span><span>摘要</span><span>金额</span><span>余额</span></div>
               <div v-for="transaction in recentTransactions" :key="transaction.id" v-bind="recentTransactionRowProps(transaction)">
                 <time>{{ formatTransactionTimestamp(transaction.occurredAt) }}</time>
@@ -644,7 +646,7 @@ const netMovement = computed(() => {
 
         <aside class="ledger-detail-side-column">
           <section class="ledger-detail-card ledger-account-info" aria-labelledby="ledger-account-info-title">
-            <div class="ledger-side-heading"><h2 id="ledger-account-info-title">账户信息</h2></div>
+            <div class="ledger-side-heading"><h2 class="ledger-card-title" id="ledger-account-info-title">账户信息</h2></div>
             <dl>
               <div><dt>账户名称</dt><dd>{{ account.name }}</dd></div>
               <div><dt>账户类型</dt><dd>{{ typeLabel(account.type) }}</dd></div>
@@ -659,7 +661,7 @@ const netMovement = computed(() => {
           </section>
 
           <section class="ledger-detail-card ledger-detail-note" aria-labelledby="ledger-account-note-title">
-            <div class="ledger-side-heading"><h2 id="ledger-account-note-title">备注</h2></div>
+            <div class="ledger-side-heading"><h2 class="ledger-card-title" id="ledger-account-note-title">备注</h2></div>
             <p>{{ account.note || '暂无备注' }}</p>
           </section>
 
@@ -678,7 +680,7 @@ const netMovement = computed(() => {
       :on-update-show="(show) => { if (!show) editing = false }"
     >
       <NCard
-        class="ledger-account-edit-modal-card"
+        class="ledger-account-edit-modal-card ledger-scroll-area"
         :bordered="false"
         size="small"
         role="dialog"
@@ -726,7 +728,6 @@ const netMovement = computed(() => {
   width: min(620px, calc(100vw - 32px));
   max-height: min(90vh, 760px);
   overflow: auto;
-  scrollbar-width: none;
   border: 1px solid color-mix(in srgb, var(--border) 76%, transparent);
   border-radius: 16px;
   background:
@@ -736,7 +737,6 @@ const netMovement = computed(() => {
   -webkit-backdrop-filter: saturate(145%) blur(18px);
   backdrop-filter: saturate(145%) blur(18px);
 }
-.ledger-account-edit-modal-card::-webkit-scrollbar { display: none; }
 .ledger-account-edit-modal-card :deep(.n-card__content) { padding: 28px; }
 .ledger-account-edit-modal-card :deep(.ledger-account-edit-form) { width: 100%; padding: 0; border: 0; background: transparent; }
 .ledger-primary-button,
@@ -751,7 +751,7 @@ const netMovement = computed(() => {
 .ledger-form-error :deep(.n-alert-body) { color: #b42318; }
 .ledger-action-trigger { display: inline-flex; margin: 0; padding: 0; }
 .ledger-detail-account-icon { display: grid; flex: 0 0 auto; width: 58px; height: 58px; place-items: center; border-radius: 15px; background: color-mix(in srgb, var(--accent) 11%, var(--bg)); color: var(--accent); }
-.ledger-detail-account-icon.is-liability { background: color-mix(in srgb, var(--ledger-expense, #dc3f4d) 11%, var(--bg)); color: var(--ledger-expense, #dc3f4d); }
+.ledger-detail-account-icon.is-liability { background: color-mix(in srgb, var(--nuvyn-negative) 11%, var(--bg)); color: var(--nuvyn-negative); }
 .ledger-account-hero-balance { min-width: 190px; text-align: right; }
 .ledger-account-hero-balance :deep(.n-statistic-label) { color: var(--text-muted); font-size: .78rem; }
 .ledger-account-hero-balance :deep(.n-statistic-value) { color: var(--text-h); font-size: 2.15rem; font-weight: 700; }
@@ -762,13 +762,12 @@ const netMovement = computed(() => {
 .ledger-detail-card :deep(.n-card__content), .ledger-detail-movement :deep(.n-card__content) { padding: 20px; box-sizing: border-box; }
 .ledger-detail-movement { margin: 0 0 16px; }
 .ledger-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
-.ledger-section-heading h2 { margin: 0; color: var(--text-h); font-size: .98rem; }
 .ledger-section-heading a { color: var(--accent); font-size: .78rem; text-decoration: none; }
 .ledger-movement-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
 .ledger-movement-grid > div { display: grid; gap: 7px; }
 .ledger-movement-grid span { color: var(--text-muted); font-size: .76rem; }
 .ledger-movement-grid strong { color: var(--text-h); font-size: 1rem; }
-.ledger-movement-grid strong.is-negative, .ledger-recent-row strong.is-expense { color: var(--ledger-expense, #dc3f4d); }
+.ledger-movement-grid strong.is-negative, .ledger-recent-row strong.is-expense { color: var(--nuvyn-negative); }
 .ledger-recent-transactions { min-height: 250px; }
 .ledger-recent-list { display: grid; }
 .ledger-recent-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); cursor: pointer; outline-offset: -1px; }
@@ -778,7 +777,7 @@ const netMovement = computed(() => {
 .ledger-recent-row strong { color: var(--text-h); font-size: .86rem; }
 .ledger-recent-row small { overflow: hidden; color: var(--text-muted); font-size: .74rem; text-overflow: ellipsis; white-space: nowrap; }
 .ledger-recent-row > strong { flex: 0 0 auto; }
-.ledger-recent-row strong.is-income { color: var(--nuvyn-positive, #15803d); }
+.ledger-recent-row strong.is-income { color: var(--nuvyn-positive); }
 .ledger-empty-copy { margin: 34px 0; color: var(--text-muted); font-size: .82rem; text-align: center; }
 .ledger-account-info h2 { margin: 0 0 17px; color: var(--text-h); font-size: .98rem; }
 .ledger-account-info dl { display: grid; gap: 12px; margin: 0; }
@@ -816,15 +815,15 @@ const netMovement = computed(() => {
 .ledger-detail-card :deep(.n-card__content), .ledger-detail-movement :deep(.n-card__content), .ledger-detail-note :deep(.n-card__content) { padding: 16px; }
 .ledger-movement-grid { padding: 14px; border-radius: 8px; background: var(--bg); }
 .ledger-movement-grid > div + div { padding-left: 18px; border-left: 1px solid var(--border); }
-.ledger-movement-grid > div:last-child strong, .is-positive { color: var(--nuvyn-positive, #15803d); }
-.ledger-movement-grid > div:last-child strong.is-negative, .is-negative { color: var(--ledger-expense, #dc3f4d); }
+.ledger-movement-grid > div:last-child strong, .is-positive { color: var(--nuvyn-positive); }
+.ledger-movement-grid > div:last-child strong.is-negative, .is-negative { color: var(--nuvyn-negative); }
 .ledger-recent-list { padding: 0 12px; border-radius: 8px; background: var(--bg); }
 .ledger-recent-row { gap: 12px; padding: 10px 0; }
 .ledger-recent-row:first-child { border-top: 0; }
 .ledger-recent-row > span { flex: 1; overflow-wrap: anywhere; }
 .ledger-transaction-symbol { flex: 0 0 30px; height: 30px; display: grid; place-items: center; border-radius: 9px; font-size: 1.2rem; font-style: normal; color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
-.ledger-transaction-symbol.is-income { color: var(--nuvyn-positive, #15803d); background: color-mix(in srgb, var(--nuvyn-positive, #15803d) 10%, transparent); }
-.ledger-transaction-symbol.is-expense { color: var(--ledger-expense, #dc3f4d); background: color-mix(in srgb, var(--ledger-expense, #dc3f4d) 10%, transparent); }
+.ledger-transaction-symbol.is-income { color: var(--nuvyn-positive); background: color-mix(in srgb, var(--nuvyn-positive) 10%, transparent); }
+.ledger-transaction-symbol.is-expense { color: var(--nuvyn-negative); background: color-mix(in srgb, var(--nuvyn-negative) 10%, transparent); }
 .ledger-account-info dl { gap: 0; }
 .ledger-account-info dl div { padding: 11px 0; border-bottom: 1px solid var(--border); }
 .ledger-account-info dl div:last-child { border-bottom: 0; }
@@ -918,8 +917,8 @@ const netMovement = computed(() => {
 .ledger-primary-button:hover:not(:disabled) { background: var(--accent-hover); }
 .ledger-secondary-button { border: 1px solid var(--border); background: color-mix(in srgb, var(--bg) 76%, transparent); color: var(--text-h); }
 .ledger-secondary-button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
-.ledger-danger-button { border-color: color-mix(in srgb, var(--ledger-expense, #dc3f4d) 45%, var(--border)); color: var(--ledger-expense, #dc3f4d); }
-.ledger-danger-button:hover:not(:disabled) { border-color: var(--ledger-expense, #dc3f4d); background: color-mix(in srgb, var(--ledger-expense, #dc3f4d) 7%, transparent); color: var(--ledger-expense, #dc3f4d); }
+.ledger-danger-button { border-color: color-mix(in srgb, #dc3f4d 45%, var(--border)); color: #dc3f4d; }
+.ledger-danger-button:hover:not(:disabled) { border-color: #dc3f4d; background: color-mix(in srgb, #dc3f4d 7%, transparent); color: #dc3f4d; }
 .ledger-primary-button:disabled,
 .ledger-secondary-button:disabled { cursor: wait; opacity: .65; }
 .ledger-form-error { margin: 0 0 14px; }
@@ -935,18 +934,16 @@ const netMovement = computed(() => {
 .ledger-metric-item > div { display: grid; min-width: 0; gap: 8px; }
 .ledger-metric-item > div > span { overflow: hidden; color: var(--text-muted); font-size: .78rem; text-overflow: ellipsis; white-space: nowrap; }
 .ledger-metric-item strong { color: var(--text-h); font-size: 1.12rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.ledger-metric-item strong.is-income { color: var(--nuvyn-positive, #15803d); }
-.ledger-metric-item strong.is-expense { color: var(--ledger-expense, #dc3f4d); }
+.ledger-metric-item strong.is-income { color: var(--nuvyn-positive); }
+.ledger-metric-item strong.is-expense { color: var(--nuvyn-negative); }
 .ledger-metric-item strong small { color: var(--text-muted); font-size: .68rem; font-weight: 500; }
 .ledger-metric-icon { display: grid; width: 44px; height: 44px; flex: 0 0 auto; place-items: center; border-radius: 13px; background: color-mix(in srgb, var(--accent) 9%, transparent); color: var(--accent); font-size: 1.42rem; font-weight: 500; }
-.ledger-metric-icon.is-income { background: color-mix(in srgb, #2da76e 9%, transparent); color: #2da76e; }
-.ledger-metric-icon.is-expense { background: color-mix(in srgb, #d94a58 9%, transparent); color: #d94a58; }
+.ledger-metric-icon.is-income { background: color-mix(in srgb, var(--nuvyn-positive) 9%, transparent); color: var(--nuvyn-positive); }
+.ledger-metric-icon.is-expense { background: color-mix(in srgb, var(--nuvyn-negative) 9%, transparent); color: var(--nuvyn-negative); }
 .ledger-metric-icon.is-net { background: color-mix(in srgb, var(--accent) 9%, transparent); color: var(--accent); }
 .ledger-metric-icon.is-count { background: color-mix(in srgb, #7f75ee 9%, transparent); color: #7f75ee; }
 .ledger-balance-trend { padding: 18px 20px 14px; }
 .ledger-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
-.ledger-section-heading h2,
-.ledger-side-heading h2 { margin: 0; color: var(--text-h); font-size: .98rem; }
 .ledger-section-heading a,
 .ledger-side-heading button { color: var(--accent); font: inherit; font-size: .78rem; text-decoration: none; }
 .ledger-side-heading button { padding: 0; border: 0; background: transparent; cursor: pointer; }
@@ -955,6 +952,7 @@ const netMovement = computed(() => {
 .ledger-balance-trend:hover .ledger-trend-range,
 .ledger-balance-trend:focus-within .ledger-trend-range { visibility: visible; opacity: 1; }
 .ledger-trend-chart { min-height: 205px; padding-left: 0; }
+.ledger-trend-empty { display: grid; place-items: center; color: var(--text-muted); font-size: .78rem; }
 .ledger-balance-trend-reveal { width: 100%; height: 205px; overflow: hidden; }
 .ledger-balance-trend-plot { width: 100%; height: 205px; }
 .ledger-recent-transactions { overflow: hidden; padding: 18px 20px 14px; }
@@ -965,8 +963,8 @@ const netMovement = computed(() => {
 .ledger-recent-row { min-height: 48px; padding: 8px 10px; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); color: var(--text); font-size: .76rem; }
 .ledger-recent-row time { color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .ledger-recent-row strong { color: var(--text-h); font-size: .8rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.ledger-recent-row strong.is-income { color: var(--nuvyn-positive, #15803d); }
-.ledger-recent-row strong.is-expense { color: var(--ledger-expense, #dc3f4d); }
+.ledger-recent-row strong.is-income { color: var(--nuvyn-positive); }
+.ledger-recent-row strong.is-expense { color: var(--nuvyn-negative); }
 .ledger-recent-table-head > :nth-child(5),
 .ledger-recent-table-head > :nth-child(6),
 .ledger-recent-row > :nth-child(5),
@@ -974,8 +972,8 @@ const netMovement = computed(() => {
 .ledger-recent-table-head > :nth-child(2),
 .ledger-recent-row > :nth-child(2) { justify-self: center; text-align: center; }
 .ledger-transaction-badge { justify-self: start; padding: 3px 8px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); font-size: .68rem; white-space: nowrap; }
-.ledger-transaction-badge.is-income { background: color-mix(in srgb, #2da76e 13%, transparent); color: #168451; }
-.ledger-transaction-badge.is-expense { background: color-mix(in srgb, #d94a58 13%, transparent); color: #c43443; }
+.ledger-transaction-badge.is-income { background: color-mix(in srgb, var(--nuvyn-positive) 13%, transparent); color: var(--nuvyn-positive); }
+.ledger-transaction-badge.is-expense { background: color-mix(in srgb, var(--nuvyn-negative) 13%, transparent); color: var(--nuvyn-negative); }
 .ledger-transaction-badge.is-repayment { background: color-mix(in srgb, var(--ledger-repayment) 13%, transparent); color: var(--ledger-repayment); }
 .ledger-transaction-badge.is-transfer { background: color-mix(in srgb, var(--nuvyn-info, #005fb8) 11%, transparent); color: var(--nuvyn-info, #005fb8); }
 .ledger-transaction-category,
@@ -994,8 +992,8 @@ const netMovement = computed(() => {
 .ledger-account-info dd { overflow: hidden; margin: 0; color: var(--text-h); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
 .ledger-detail-note { min-height: 0; }
 .ledger-detail-note p { margin: 0; color: var(--text-muted); font-size: .82rem; line-height: 1.6; white-space: pre-wrap; }
-.is-positive { color: var(--nuvyn-positive, #15803d) !important; }
-.is-negative { color: var(--ledger-expense, #dc3f4d) !important; }
+.is-positive { color: var(--nuvyn-positive) !important; }
+.is-negative { color: var(--nuvyn-negative) !important; }
 .ledger-recent-row strong.is-repayment { color: var(--ledger-repayment); }
 @media (max-width: 1120px) {
   .ledger-detail-hero { grid-template-columns: minmax(270px, 1fr) minmax(180px, .75fr); }

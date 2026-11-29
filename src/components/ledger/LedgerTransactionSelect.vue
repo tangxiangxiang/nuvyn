@@ -84,7 +84,7 @@ function selectOption(option: SelectOption): void {
 </script>
 
 <template>
-  <NSelect
+  <NSelect :menu-props="{ class: 'ledger-scroll-scope' }"
     v-model:value="selectedValue"
     class="ledger-form-control"
     size="medium"
@@ -115,7 +115,7 @@ function selectOption(option: SelectOption): void {
           <NIcon :size="18" aria-hidden="true"><X /></NIcon>
         </button>
       </header>
-      <div class="ledger-option-picker-list" role="listbox" :aria-label="props.label">
+      <div class="ledger-option-picker-list ledger-scroll-area" role="listbox" :aria-label="props.label">
         <section v-for="group in optionGroups" :key="group.key" class="ledger-option-picker-group" role="group" :aria-label="group.label || undefined">
           <h3 v-if="group.label" class="ledger-select-group-label">{{ group.label }}</h3>
           <button

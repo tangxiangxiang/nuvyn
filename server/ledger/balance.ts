@@ -16,8 +16,8 @@ import {
   assertPositiveMinor,
   assertSafeMinor,
   checkedAddMinor,
+  checkedNetSumMinor,
   checkedSubMinor,
-  checkedSumMinor,
 } from './money.js'
 
 export type LedgerAccountReference = Pick<LedgerAccount, 'id' | 'nature'>
@@ -148,6 +148,6 @@ export function deriveCurrentBalance(
     }
   })()
 
-  const transactionTotal = checkedSumMinor(effects)
+  const transactionTotal = checkedNetSumMinor(effects)
   return checkedAddMinor(account.openingBalanceMinor, transactionTotal)
 }

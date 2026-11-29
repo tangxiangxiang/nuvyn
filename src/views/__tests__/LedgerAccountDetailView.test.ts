@@ -32,9 +32,19 @@ const api = vi.hoisted(() => ({
   deleteLedgerTransaction: vi.fn(),
 }))
 const confirm = vi.hoisted(() => vi.fn())
+const echarts = vi.hoisted(() => ({
+  setOption: vi.fn(),
+  init: vi.fn((element: HTMLElement) => ({
+    getDom: () => element,
+    setOption: echarts.setOption,
+    resize: vi.fn(),
+    dispose: vi.fn(),
+  })),
+}))
 
 vi.mock('../../features/ledger/api', () => api)
 vi.mock('../../composables/useConfirm', () => ({ useConfirm: () => ({ confirm }) }))
+vi.mock('echarts/core', () => ({ init: echarts.init, use: vi.fn() }))
 
 const settings: LedgerSettingsDto = {
   baseCurrency: 'CNY',
@@ -203,6 +213,48 @@ describe('Ledger account detail lifecycle', () => {
 
     expect(api.getLedgerAccountBalanceTrend).toHaveBeenCalledTimes(2)
     expect(wrapper.find('[data-testid="ledger-balance-trend-error"]').exists()).toBe(false)
+  })
+
+  it.each([
+    { balances: [null, null, null], showSymbol: false },
+    { balances: [null, null, 0], showSymbol: true },
+    { balances: [null, -500, 0], showSymbol: false },
+  ])('displays balance trend values $balances without filling gaps', async ({ balances, showSymbol }) => {
+    setup(account())
+    api.getLedgerAccountBalanceTrend.mockResolvedValue({
+      range: 30,
+      points: balances.map((balanceMinor, index) => ({
+        date: `2026-09-0${index + 1}`, timestamp: index + 1, balanceMinor,
+      })),
+    })
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(400)
+    const animate = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate')
+    Object.defineProperty(HTMLElement.prototype, 'animate', {
+      configurable: true,
+      value: () => ({ cancel: vi.fn(), addEventListener: vi.fn() }),
+    })
+    try {
+      const router = createTestRouter()
+      await router.push('/ledger/accounts/bank-1')
+      const wrapper = mount(LedgerAccountDetailView, { global: { plugins: [router] } })
+      wrappers.push(wrapper)
+      await flushPromises()
+
+      if (balances.every((balance) => balance === null)) {
+        expect(wrapper.get('.ledger-trend-empty').text()).toBe('所选范围内暂无余额数据。')
+        expect(echarts.init).not.toHaveBeenCalled()
+        return
+      }
+      const [option] = echarts.setOption.mock.lastCall!
+      expect(option.series[0]).toMatchObject({ data: balances, showSymbol, connectNulls: false })
+      expect(option.tooltip.formatter([{ dataIndex: 0 }])).toBe('')
+      expect(option.tooltip.formatter([{ dataIndex: 2 }])).toContain('¥0.00')
+      if (balances[1] !== null) expect(option.tooltip.formatter([{ dataIndex: 1 }])).toContain('-¥5.00')
+    } finally {
+      width.mockRestore()
+      if (animate) Object.defineProperty(HTMLElement.prototype, 'animate', animate)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'animate')
+    }
   })
 
   it('submits the default wallet icon when resetting a custom account icon', async () => {
@@ -528,7 +580,7 @@ describe('Ledger account detail lifecycle', () => {
     expect(api.getLedgerAccountTransactions).toHaveBeenCalledWith('bank-1', { limit: 5 })
   })
 
-  it('counts a bundled charge only once when it is listed beside the outgoing transfer', async () => {
+  it('displays a logical repayment with its outgoing charge and final running balance', async () => {
     const original = account({ currentBalanceMinor: 470_000 })
     const repayment: LedgerTransactionDto = {
       id: 'repayment-1',
@@ -548,25 +600,8 @@ describe('Ledger account detail lifecycle', () => {
       createdAt: 3,
       updatedAt: 3,
     }
-    const interest: LedgerTransactionDto = {
-      id: 'interest-1',
-      type: 'expense',
-      excludedFromStatistics: false,
-      amountMinor: 30_000,
-      groupId: 'repayment-group',
-      accountId: 'bank-1',
-      categoryId: 'interest',
-      payee: '分期账单',
-      note: '',
-      occurredAt: 3,
-      deletedAt: null,
-      version: 1,
-      createdAt: 4,
-      updatedAt: 4,
-    }
-    setup(original, [interest, repayment], [
-      { transactionId: 'interest-1', balanceMinor: 470_000 },
-      { transactionId: 'repayment-1', balanceMinor: 500_000 },
+    setup(original, [repayment], [
+      { transactionId: 'repayment-1', balanceMinor: 470_000 },
     ])
     const nextRouter = createTestRouter()
     await nextRouter.push('/ledger/accounts/bank-1')
@@ -576,14 +611,12 @@ describe('Ledger account detail lifecycle', () => {
     await flushPromises()
 
     const rows = wrapper.findAll('.ledger-recent-row')
-    expect(rows).toHaveLength(2)
-    expect(rows[0]!.text()).toContain('-¥300.00')
-    expect(rows[0]!.text()).toContain('¥4,700.00')
-    expect(rows[1]!.text()).toContain('-¥5,000.00')
-    expect(rows[1]!.text()).toContain('¥5,000.00')
-    expect(rows[1]!.get('.ledger-transaction-badge').classes()).toContain('is-repayment')
-    expect(rows[1]!.get('strong').classes()).toContain('is-repayment')
-    expect(rows[1]!.get('.ledger-transaction-badge').classes()).not.toContain('is-transfer')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.get('strong').text()).toBe('-¥5,300.00')
+    expect(rows[0]!.get('.ledger-transaction-balance').text()).toBe('¥4,700.00')
+    expect(rows[0]!.get('.ledger-transaction-badge').classes()).toContain('is-repayment')
+    expect(rows[0]!.get('strong').classes()).toContain('is-repayment')
+    expect(rows[0]!.get('.ledger-transaction-badge').classes()).not.toContain('is-transfer')
   })
 
   it('renders server-provided running balances for recent transactions', async () => {

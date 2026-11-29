@@ -55,7 +55,7 @@ const toast = useToast()
 const route = useRoute()
 const desktopTableFlexHeight = useMediaQuery('(min-width: 651px)')
 const phoneLayout = useMediaQuery('(max-width: 600px)')
-const phoneAccountMenuProps = { class: 'ledger-phone-account-menu', style: { width: 'min(280px, calc(100vw - 64px))' } }
+const phoneAccountMenuProps = { class: 'ledger-phone-account-menu ledger-scroll-scope', style: { width: 'min(280px, calc(100vw - 64px))' } }
 const compactTableScroll = useMediaQuery('(max-width: 720px)')
 const tabletTable = useMediaQuery('(min-width: 601px) and (max-width: 1199px)')
 const paginationPageSlot = computed(() => phoneLayout.value ? 3 : compactTableScroll.value ? 5 : 7)
@@ -806,7 +806,7 @@ const visibleTransactionColumns = computed(() => {
                   :render-label="renderAccountLabel"
                   :node-props="ledgerSelectNodeProps"
                   :consistent-menu-width="!phoneLayout"
-                  :menu-props="phoneLayout ? phoneAccountMenuProps : undefined"
+                  :menu-props="phoneLayout ? phoneAccountMenuProps : { class: 'ledger-scroll-scope' }"
                   :input-props="{ id: 'ledger-filter-account', name: 'accountId' }"
                   role="combobox"
                   aria-haspopup="listbox"
@@ -819,14 +819,14 @@ const visibleTransactionColumns = computed(() => {
               <span class="ledger-filter-icon" aria-hidden="true"><NIcon :size="18"><Tag /></NIcon></span>
               <div class="ledger-filter-select-copy">
                 <span class="ledger-filter-label">分类</span>
-                <NSelect v-model:value="filterCategoryId" class="ledger-filter-control ledger-filter-category-select" size="small" :options="categoryOptions" :render-label="renderCategoryLabel" :node-props="ledgerSelectNodeProps" :input-props="{ id: 'ledger-filter-category', name: 'categoryId' }" role="combobox" aria-haspopup="listbox" aria-label="分类" @update:value="refreshAfterFilterChange" />
+                <NSelect :menu-props="{ class: 'ledger-scroll-scope' }" v-model:value="filterCategoryId" class="ledger-filter-control ledger-filter-category-select" size="small" :options="categoryOptions" :render-label="renderCategoryLabel" :node-props="ledgerSelectNodeProps" :input-props="{ id: 'ledger-filter-category', name: 'categoryId' }" role="combobox" aria-haspopup="listbox" aria-label="分类" @update:value="refreshAfterFilterChange" />
               </div>
             </div>
             <div class="ledger-filter-select-card ledger-filter-date-card">
               <span class="ledger-filter-icon" aria-hidden="true"><NIcon :size="18"><Calendar /></NIcon></span>
               <div class="ledger-filter-select-copy">
                 <span class="ledger-filter-label">日期</span>
-                <NSelect
+                <NSelect :menu-props="{ class: 'ledger-scroll-scope' }"
                   v-model:value="filterDatePreset"
                   class="ledger-filter-control"
                   size="small"
@@ -968,7 +968,7 @@ const visibleTransactionColumns = computed(() => {
       </ul>
       <NDataTable
         v-else-if="transactions.length"
-        class="ledger-transaction-table"
+        class="ledger-transaction-table ledger-scroll-scope"
         data-testid="ledger-transaction-list"
         aria-label="交易记录表格"
         :data="visibleTransactions"
@@ -1462,7 +1462,8 @@ const visibleTransactionColumns = computed(() => {
   from { opacity: .45; transform: translateY(2px) scale(.96); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
-.ledger-transaction-history :deep(.n-card__content) { overflow-x: auto; }
+.ledger-transaction-history :deep(.n-card__content) { overflow-x: auto; scrollbar-width: none; }
+.ledger-transaction-history :deep(.n-card__content)::-webkit-scrollbar { display: none; }
 .ledger-transaction-table {
   width: 100%;
   min-width: 0;

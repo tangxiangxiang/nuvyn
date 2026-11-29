@@ -270,7 +270,7 @@ async function onFileSelected(event: Event): Promise<void> {
         <p v-if="createError" class="settings-ledger-category-error" role="alert">{{ createError }}</p>
       </div>
     </header>
-    <div class="settings-section-body">
+    <div class="settings-section-body ledger-scroll-area">
       <p v-if="operationError" class="settings-ledger-category-error" role="alert">{{ operationError }}</p>
       <div class="settings-ledger-category-groups">
         <div
@@ -280,7 +280,7 @@ async function onFileSelected(event: Event): Promise<void> {
           :data-category-kind="group.kind"
         >
           <h4 class="settings-card-title">{{ group.title }}</h4>
-          <div class="settings-ledger-category-options" role="list" aria-live="polite" @click.self="stopManaging">
+          <div class="settings-ledger-category-options ledger-scroll-area" tabindex="0" role="list" aria-live="polite" @click.self="stopManaging">
             <div
               v-for="category in group.categories"
               :key="category.id"
@@ -345,7 +345,7 @@ async function onFileSelected(event: Event): Promise<void> {
         <NButton class="settings-ledger-archived-close" quaternary circle size="small" aria-label="关闭回收站" @click="showArchivedModal = false">×</NButton>
       </template>
       <p class="settings-ledger-archived-hint">已删除分类可恢复或永久删除。</p>
-      <div class="settings-ledger-archived-content">
+      <div class="settings-ledger-archived-content ledger-scroll-area">
         <template v-if="archivedCategoryGroups.length">
           <div v-for="group in archivedCategoryGroups" :key="group.kind" class="settings-ledger-archived-group">
             <h5>{{ group.title }}</h5>
@@ -400,11 +400,7 @@ async function onFileSelected(event: Event): Promise<void> {
 .settings-ledger-category-groups { display: grid; height: 100%; min-height: 360px; flex: 1 1 0; grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 12px; overflow: hidden; }
 .settings-ledger-category-card { display: flex; min-height: 0; flex-direction: column; box-sizing: border-box; overflow: hidden; }
 .settings-ledger-category-file-input { display: none; }
-.settings-ledger-category-options { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); min-height: 0; flex: 1 1 auto; align-content: start; gap: 10px; box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 8px 10px 12px 2px; }
-.settings-ledger-category-options::-webkit-scrollbar { width: 8px; }
-.settings-ledger-category-options::-webkit-scrollbar-track { background: transparent; }
-.settings-ledger-category-options::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 999px; background: color-mix(in srgb, var(--settings-muted, var(--text-muted)) 42%, transparent); background-clip: padding-box; }
-.settings-ledger-category-options::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--settings-muted, var(--text-muted)) 62%, transparent); background-clip: padding-box; }
+.settings-ledger-category-options { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); min-height: 0; flex: 1 1 auto; align-content: start; gap: 10px; box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain; padding: 8px 10px 12px 2px; }
 .settings-ledger-category-option { position: relative; display: inline-flex; width: 100%; min-width: 0; min-height: 40px; box-sizing: border-box; align-items: center; justify-content: flex-start; gap: 7px; padding: 6px 12px; overflow: visible; border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text-muted); cursor: pointer; font: inherit; text-align: left; transform-origin: 50% 55%; }
 .settings-ledger-category-glyph { display: grid; width: 22px; height: 22px; flex: 0 0 22px; place-items: center; }
 .settings-ledger-category-glyph > img { width: 20px; height: 20px; object-fit: contain; }

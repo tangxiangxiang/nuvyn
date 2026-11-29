@@ -261,6 +261,24 @@ function invalidTransactionPatchField(field: string): never {
   throw ledgerValidationError(`Field ${field} is not applicable to this Transaction type`, { field })
 }
 
+function transferPrincipalMinor(
+  requestedAmountMinor: number,
+  transferKind: LedgerTransferKind,
+  feeMinor: number,
+  feeMode: LedgerTransferFeeMode | undefined,
+): number {
+  if (transferKind === 'repayment') {
+    assertPositiveMinor(checkedAddMinor(requestedAmountMinor, feeMinor), 'actual repayment debit')
+  } else if (feeMode === 'deducted') {
+    const received = checkedSubMinor(requestedAmountMinor, feeMinor)
+    assertPositiveMinor(received, 'amountMinor after fee')
+    return received
+  } else if (feeMode === 'extra') {
+    checkedAddMinor(requestedAmountMinor, feeMinor)
+  }
+  return requestedAmountMinor
+}
+
 function toSettingsDto(settings: LedgerSettings): LedgerSettingsDto {
   return {
     baseCurrency: settings.baseCurrency,
@@ -509,6 +527,14 @@ export function createLedgerService(
 
   function transactionAccounts(transaction: LedgerTransaction): LedgerAccount[] {
     return transactionAccountIds(transaction).map(requireAccount)
+  }
+
+  function assertCurrentBalances(accountIds: Iterable<string>): void {
+    // Reuse the same effects and arithmetic as the current balance projection. Call
+    // after writing the complete mutation, including any grouped companion.
+    for (const id of new Set(accountIds)) {
+      deriveCurrentBalance(requireAccount(id), repository.iterateActiveTransactionsForAccount(id))
+    }
   }
 
   function assertTransactionAccountsNotArchived(transaction: LedgerTransaction): void {
@@ -1005,6 +1031,7 @@ export function createLedgerService(
               updatedAt: timestamp,
             }
             repository.insertTransaction(transaction)
+            assertCurrentBalances([account.id])
             return {
               resultStatus: 'committed',
               responseStatus: 201,
@@ -1036,6 +1063,7 @@ export function createLedgerService(
               updatedAt: timestamp,
             }
             repository.insertTransaction(transaction)
+            assertCurrentBalances([account.id])
             return {
               resultStatus: 'committed',
               responseStatus: 201,
@@ -1080,10 +1108,8 @@ export function createLedgerService(
             const feeCategory = feeMinor !== 0
               ? requireSystemCategory(transferKind === 'repayment' ? 'interest' : 'fee')
               : null
-            let transferAmountMinor = request.amountMinor
             let feeMode: LedgerTransferFeeMode | undefined
             if (feeMinor !== 0 && transferKind === 'repayment') {
-              assertPositiveMinor(checkedAddMinor(request.amountMinor, feeMinor), 'actual repayment debit')
               if (request.feeMode !== undefined) {
                 throw ledgerValidationError('Repayment fees do not support a feeMode', {
                   field: 'feeMode',
@@ -1091,11 +1117,8 @@ export function createLedgerService(
               }
             } else if (feeMinor > 0 && transferKind === 'withdrawal') {
               feeMode = request.feeMode ?? 'extra'
-              if (feeMode === 'deducted') {
-                transferAmountMinor = checkedSubMinor(request.amountMinor, feeMinor)
-                assertPositiveMinor(transferAmountMinor, 'amountMinor after fee')
-              }
             }
+            const transferAmountMinor = transferPrincipalMinor(request.amountMinor, transferKind, feeMinor, feeMode)
             const groupId = feeMinor !== 0 ? generatedId(createId) : undefined
 
             const transaction: TransferTransaction = {
@@ -1138,6 +1161,7 @@ export function createLedgerService(
                 : { ...companionBase, type: 'expense' }
               repository.insertTransaction(fee)
             }
+            assertCurrentBalances([fromAccount.id, toAccount.id])
             return {
               resultStatus: 'committed',
               responseStatus: 201,
@@ -1205,6 +1229,9 @@ export function createLedgerService(
             transaction: updated,
             expectedVersion: transaction.version,
           }) !== 1) versionConflict()
+          if (updated.amountMinor !== transaction.amountMinor || updated.accountId !== transaction.accountId) {
+            assertCurrentBalances([transaction.accountId, updated.accountId])
+          }
           return toTransactionDto(updated, repository.isTransactionExcludedFromStatistics(updated.id))
         }
 
@@ -1238,6 +1265,9 @@ export function createLedgerService(
             transaction: updated,
             expectedVersion: transaction.version,
           }) !== 1) versionConflict()
+          if (updated.amountMinor !== transaction.amountMinor || updated.accountId !== transaction.accountId) {
+            assertCurrentBalances([transaction.accountId, updated.accountId])
+          }
           return toTransactionDto(updated, repository.isTransactionExcludedFromStatistics(updated.id))
         }
 
@@ -1327,10 +1357,6 @@ export function createLedgerService(
 
           let feeMode: LedgerTransferFeeMode | undefined
           if (feeMinor !== 0 && transferKind === 'repayment') {
-            assertPositiveMinor(checkedAddMinor(
-              hasOwn(patch, 'amountMinor') ? patch.amountMinor! : transaction.amountMinor,
-              feeMinor,
-            ), 'actual repayment debit')
             if (hasOwn(patch, 'feeMode')) {
               throw ledgerValidationError('Repayment fees do not support a feeMode', {
                 field: 'feeMode',
@@ -1350,11 +1376,7 @@ export function createLedgerService(
               && existingCompanion?.type === 'expense'
               ? checkedAddMinor(transaction.amountMinor, existingCompanion.amountMinor)
               : transaction.amountMinor
-          let transferAmountMinor = requestedAmountMinor
-          if (feeMinor > 0 && transferKind === 'withdrawal' && feeMode === 'deducted') {
-            transferAmountMinor = checkedSubMinor(requestedAmountMinor, feeMinor)
-            assertPositiveMinor(transferAmountMinor, 'amountMinor after fee')
-          }
+          const transferAmountMinor = transferPrincipalMinor(requestedAmountMinor, transferKind, feeMinor, feeMode)
 
           const nextGroupId = feeMinor !== 0
             ? transaction.groupId ?? generatedId(createId)
@@ -1436,6 +1458,15 @@ export function createLedgerService(
             }) !== 1) versionConflict()
           }
 
+          if (updated.amountMinor !== transaction.amountMinor || feeMinor !== existingFeeMinor
+            || fromAccount.id !== transaction.fromAccountId || toAccount.id !== transaction.toAccountId
+            || (existingCompanion && existingCompanion.accountId !== fromAccount.id)) {
+            assertCurrentBalances([
+              ...transactionAccountIds(transaction),
+              ...transactionAccountIds(updated),
+              ...(existingCompanion ? [existingCompanion.accountId] : []),
+            ])
+          }
           return toTransactionDto(updated, repository.isTransactionExcludedFromStatistics(updated.id))
         }
 
@@ -1498,6 +1529,7 @@ export function createLedgerService(
       })
       const deleted = deletedMembers.find((member) => member.id === transaction.id)!
       transactionRecovery.recordDeletion(deleted, deletedMembers)
+      assertCurrentBalances(members.flatMap(transactionAccountIds))
       return toTransactionDto(deleted, repository.isTransactionExcludedFromStatistics(deleted.id))
     })
   }

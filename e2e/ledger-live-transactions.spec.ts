@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures/auth'
-import type { LedgerTransactionDto, LedgerTransactionPageDto } from '../shared/ledgerProtocol'
+import type { LedgerAccountTransactionsDto, LedgerTransactionDto, LedgerTransactionPageDto } from '../shared/ledgerProtocol'
 import {
   ensureLedgerDashboardFixtures,
   ensurePeriodNavigationFixtures,
@@ -251,6 +251,12 @@ test('mobile overview uses compact metric and cashflow summaries without changin
 
 test('Accounts cards and lists use the desktop workspace height without mobile regression', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
+  const headingStyle = (element: Element) => {
+    const { fontSize, fontWeight, letterSpacing, color } = getComputedStyle(element)
+    return { fontSize, fontWeight, letterSpacing, color }
+  }
+  await page.goto('/ledger')
+  const sectionTypography = await page.locator('#ledger-dashboard-accounts-title').evaluate(headingStyle)
 
   const desktopViewports: Viewport[] = [
     { width: 1280, height: 720 },
@@ -265,6 +271,10 @@ test('Accounts cards and lists use the desktop workspace height without mobile r
     await expect(page.getByTestId('ledger-accounts-page')).toBeVisible()
     await expect(page.getByTestId('ledger-active-account-list').or(page.getByTestId('ledger-active-account-empty'))).toBeVisible()
     await expect(page.getByTestId('ledger-archived-account-list').or(page.getByTestId('ledger-archived-account-empty'))).toBeVisible()
+    for (const heading of await page.locator('.ledger-account-section h2').all()) {
+      expect(await heading.evaluate(headingStyle)).toEqual(sectionTypography)
+    }
+    await expect(page.getByTestId('ledger-active-account-list')).toHaveCSS('scrollbar-width', 'none')
     const metrics = await readAccountLayoutMetrics(page)
     assertDesktopContainment(metrics, viewport)
     const rowPresentations = await readAccountRowPresentation(page)
@@ -582,6 +592,8 @@ test.describe('tablet transaction table scrolling', () => {
       await expect(table).toBeVisible()
       const scroller = table.locator('.n-data-table-base-table-body .n-scrollbar-container')
       await expect(scroller).toBeVisible()
+      await expect(scroller).toHaveCSS('scrollbar-width', 'none')
+      await expect(table.locator('.n-scrollbar-rail:visible')).toHaveCount(0)
       const bounds = await table.boundingBox()
       expect(bounds!.x + bounds!.width, `${width}px table fits viewport`).toBeLessThanOrEqual(width)
       const extent = await scroller.evaluate((element) => element.scrollWidth - element.clientWidth)
@@ -699,6 +711,62 @@ test('tablet account detail places the actions beside the identity and wraps saf
   expect(actions.x + actions.width).toBeLessThanOrEqual((await header.boundingBox())!.x + 400)
 })
 
+test('account balance trend renders nullable samples across viewports and themes', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  const account = (await getAccounts(request)).find((item) => item.archivedAt === null)!
+  await page.addInitScript(() => {
+    localStorage.setItem('nuvyn.theme', localStorage.getItem('nuvyn.theme') ?? 'light')
+  })
+  await page.route('**/api/ledger/accounts/*/balance-trend?*', async (route) => {
+    const range = Number(new URL(route.request().url()).searchParams.get('range'))
+    const balances = range === 7 ? Array.from({ length: 7 }, () => null) : [
+      ...Array.from({ length: 29 }, () => null), 0,
+    ]
+    await route.fulfill({
+      json: {
+        range,
+        points: balances.map((balanceMinor, index) => {
+          const timestamp = Date.UTC(2026, 8, index + 1)
+          return { date: new Date(timestamp).toISOString().slice(0, 10), timestamp, balanceMinor }
+        }),
+      },
+    })
+  })
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await page.goto(`/ledger/accounts/${account.id}`)
+  const card = page.locator('.ledger-balance-trend')
+  const plot = page.getByTestId('ledger-balance-trend-chart')
+  const empty = card.getByText('所选范围内暂无余额数据。')
+  async function chooseRange(label: string): Promise<void> {
+    await card.hover()
+    await card.locator('[aria-label="趋势时间范围"] [tabindex="0"]').click()
+    await page.locator('.n-base-select-menu').getByText(label, { exact: true }).click()
+  }
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await expect(plot.locator('canvas')).toBeVisible()
+
+  for (const width of [1440, 768, 430]) {
+    await page.setViewportSize({ width, height: 960 })
+    await chooseRange('近7天')
+    await expect(empty).toBeVisible()
+    await expect(plot).toHaveCount(0)
+    await chooseRange('近30天')
+    await expect(plot.locator('canvas')).toBeVisible()
+    await expect(empty).toHaveCount(0)
+    const bounds = (await card.boundingBox())!
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width + 1)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1)
+  }
+
+  await page.evaluate(() => localStorage.setItem('nuvyn.theme', 'dark'))
+  await page.reload()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await expect(plot.locator('canvas')).toBeVisible()
+  await chooseRange('近7天')
+  await expect(empty).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(431)
+})
+
 test('grouped repayment amount search and sorting follow the displayed net amount', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
 
@@ -788,6 +856,102 @@ test('grouped repayment amount search and sorting follow the displayed net amoun
   await expect(interestRow.locator('.ledger-breakdown-share')).toHaveCount(0)
   await expect(interestRow.locator('.ledger-breakdown-bar')).toHaveCount(0)
   await expect(interestRow.locator('.ledger-breakdown-bar-placeholder')).toHaveCount(1)
+})
+
+test('account detail shows actual grouped cash movement with server running balances', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  const suffix = Date.now()
+  const createAccount = async (key: string, type: 'bank' | 'loan', openingBalanceMinor: number) => {
+    const response = await request.post('/api/ledger/accounts', {
+      data: {
+        name: `金额验收-${key}-${suffix}`, type, nature: type === 'loan' ? 'liability' : 'asset',
+        openingBalanceMinor, openingDate: '2026-01-01', currency: 'CNY',
+      },
+      headers: { 'Idempotency-Key': `account-flow-${key}-${suffix}` },
+    })
+    expect(response.status(), await response.text()).toBe(201)
+    return (await response.json() as { id: string }).id
+  }
+  const source = await createAccount('source', 'bank', 1_000_000)
+  const loan = await createAccount('loan', 'loan', 500_000)
+  const bank = await createAccount('bank', 'bank', 0)
+  const cases = [
+    { to: loan, kind: 'repayment', amount: 150_000, fee: 30_000, principal: 150_000, total: 180_000, fromBalance: 820_000, toBalance: 350_000 },
+    { to: loan, kind: 'repayment', amount: 180_000, fee: -1, principal: 180_000, total: 179_999, fromBalance: 640_001, toBalance: 170_000 },
+    { to: loan, kind: 'repayment', amount: 1_000, fee: 0, principal: 1_000, total: 1_000, fromBalance: 639_001, toBalance: 169_000 },
+    { to: bank, kind: 'withdrawal', amount: 10_000, fee: 200, feeMode: 'extra', principal: 10_000, total: 10_200, fromBalance: 628_801, toBalance: 10_000 },
+    { to: bank, kind: 'withdrawal', amount: 10_000, fee: 200, feeMode: 'deducted', principal: 9_800, total: 10_000, fromBalance: 618_801, toBalance: 19_800 },
+    { to: bank, kind: 'general', amount: 2_000, fee: 0, principal: 2_000, total: 2_000, fromBalance: 616_801, toBalance: 21_800 },
+  ]
+  const transactions: LedgerTransactionDto[] = []
+  for (const [index, entry] of cases.entries()) {
+    const response = await request.post('/api/ledger/transactions', {
+      data: {
+        type: 'transfer', transferKind: entry.kind, amountMinor: entry.amount, feeMinor: entry.fee,
+        feeMode: entry.feeMode, fromAccountId: source, toAccountId: entry.to, occurredAt: suffix - 10_000 + index,
+      },
+      headers: { 'Idempotency-Key': `account-flow-tx-${suffix}-${index}` },
+    })
+    expect(response.status(), await response.text()).toBe(201)
+    transactions.push(await response.json() as LedgerTransactionDto)
+  }
+
+  for (const accountId of [source, loan, bank]) {
+    const relevant = cases.map((entry, index) => ({ ...entry, id: transactions[index]!.id }))
+      .filter((entry) => accountId === source || accountId === entry.to)
+    const response = await request.get(`/api/ledger/accounts/${accountId}/transactions?limit=20`)
+    expect(response.status(), await response.text()).toBe(200)
+    const data = await response.json() as LedgerAccountTransactionsDto
+    expect(data.transactions.map(({ id }) => id)).toEqual(relevant.map(({ id }) => id).reverse())
+    for (const entry of relevant) {
+      expect(data.transactions.find(({ id }) => id === entry.id)).toMatchObject({
+        type: 'transfer', amountMinor: entry.principal,
+        ...(entry.fee === 0 ? {} : { bundle: { chargeMinor: entry.fee, totalMinor: entry.total } }),
+      })
+      expect(data.transactionBalances).toContainEqual({
+        transactionId: entry.id, balanceMinor: accountId === source ? entry.fromBalance : entry.toBalance,
+      })
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 })
+    await page.goto(`/ledger/accounts/${accountId}`)
+    const table = page.locator('.ledger-recent-transactions')
+    const recent = relevant.slice(-5)
+    await expect(table.locator('.ledger-recent-row')).toHaveCount(recent.length)
+    if (accountId === source) {
+      const screenshots = process.env.NUVYN_LEDGER_UI_SCREENSHOT_DIR
+      if (screenshots) await table.screenshot({ path: `${screenshots}/account-transactions.png`, animations: 'disabled' })
+      await page.getByTestId(`ledger-account-recent-transaction-row-${transactions[1]!.id}`).click()
+      const detail = page.getByTestId('ledger-transaction-detail-sheet')
+      await expect(detail).toBeVisible()
+      const heroAmount = detail.locator('.n-statistic-value__content')
+      await expect(heroAmount).toHaveText('¥1,799.99')
+      const repaymentColor = await table.locator('strong.is-repayment').first().evaluate((element) => getComputedStyle(element).color)
+      await expect(heroAmount).toHaveCSS('color', repaymentColor)
+      if (screenshots) await detail.screenshot({ path: `${screenshots}/transaction-detail.png`, animations: 'disabled' })
+      await detail.getByRole('button', { name: '关闭交易详情' }).click()
+      await expect(detail).toBeHidden()
+    }
+    for (const entry of recent) {
+      const row = table.getByTestId(`ledger-account-recent-transaction-row-${entry.id}`)
+      const value = (accountId === source ? entry.total : entry.principal) / 100
+      await expect(row.locator('strong')).toHaveText(`${accountId === source ? '-' : '+'}¥${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`)
+    }
+  }
+
+  const groupResponse = await request.get(`/api/ledger/accounts/${source}/transactions?groupId=${transactions[0]!.groupId}`)
+  expect(groupResponse.status(), await groupResponse.text()).toBe(200)
+  const group = await groupResponse.json() as LedgerAccountTransactionsDto
+  expect(group.transactions).toHaveLength(2)
+  expect(group.transactions).toEqual(expect.arrayContaining([
+    expect.objectContaining({ type: 'transfer', amountMinor: 150_000 }),
+    expect.objectContaining({ type: 'expense', amountMinor: 30_000 }),
+  ]))
+  let balance = 1_000_000
+  for (const member of [...group.transactions].reverse()) {
+    expect(member).not.toHaveProperty('bundle')
+    balance -= member.amountMinor
+    expect(group.transactionBalances).toContainEqual({ transactionId: member.id, balanceMinor: balance })
+  }
 })
 
 test('quick entry copies a history expense across all three views and recovers one independent create', async ({ browser, page, request, storageState, baseURL }) => {

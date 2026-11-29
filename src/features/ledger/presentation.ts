@@ -23,6 +23,17 @@ export function ledgerTransactionDisplayMinor(transaction: LedgerTransactionDto)
   return transaction.amountMinor
 }
 
+/** Cash direction in a logical account history. Atomic rows have no bundle. */
+export function ledgerAccountTransactionDisplayMinor(
+  transaction: LedgerTransactionDto,
+  accountId: string,
+): number {
+  if (transaction.type !== 'transfer') return ledgerTransactionDisplayMinor(transaction)
+  return transaction.fromAccountId === accountId
+    ? -ledgerTransactionDisplayMinor(transaction)
+    : transaction.amountMinor
+}
+
 function assertSafeMinor(value: number, label: string): void {
   if (!Number.isSafeInteger(value)) throw new RangeError(`${label} must be a safe integer`)
 }

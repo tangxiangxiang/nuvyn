@@ -417,14 +417,6 @@ async function submit(): Promise<void> {
 .ledger-form-info { margin: 0; padding: 9px 10px; border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border)); border-radius: 8px; background: color-mix(in srgb, var(--accent) 6%, transparent); color: var(--text-muted); font-size: .8rem; line-height: 1.5; }
 .ledger-form-error { margin: 0; color: #b42318; font-size: .81rem; }
 .ledger-form-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: -8px; padding: 12px 0 0; border-top: 1px solid color-mix(in srgb, var(--border) 42%, transparent); }
-.ledger-primary-button,
-.ledger-secondary-button { min-height: 32px; padding: 6px 12px; border-radius: 7px; font: inherit; font-size: .78rem; font-weight: 650; cursor: pointer; }
-.ledger-primary-button { border: 1px solid var(--accent); background: var(--accent); color: #fff; }
-.ledger-primary-button:hover:not(:disabled) { background: var(--accent-hover); }
-.ledger-secondary-button { border: 1px solid color-mix(in srgb, var(--border) 86%, transparent); background: color-mix(in srgb, var(--bg) 34%, transparent); color: var(--text-h); }
-.ledger-secondary-button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
-.ledger-primary-button:disabled,
-.ledger-secondary-button:disabled { cursor: wait; opacity: .65; }
 @media (max-width: 620px) {
   .ledger-transaction-edit-form { padding: 0 2px 4px; }
   .ledger-form-actions > * { flex: 1 1 140px; }

@@ -195,7 +195,7 @@ async function clearBin(): Promise<void> {
       </div>
       <NButton size="small" quaternary :disabled="!canClear" @click="clearBin">清空</NButton>
     </header>
-    <div class="settings-section-body recycle-bin-body" tabindex="0">
+    <div class="settings-section-body recycle-bin-body ledger-scroll-area" tabindex="0">
       <NAlert v-if="operationError" type="error">{{ operationError }}</NAlert>
       <NAlert v-if="cleanupResult?.failures.length" type="warning">
         已彻底删除 {{ cleanupResult.purgedCount }} 笔，{{ cleanupResult.failures.length }} 笔未清理。
@@ -276,8 +276,7 @@ async function clearBin(): Promise<void> {
 
 <style scoped>
 .settings-section { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.recycle-bin-body { display: flex; min-height: 0; flex-direction: column; gap: 12px; overflow-y: auto; scrollbar-width: none; }
-.recycle-bin-body::-webkit-scrollbar { display: none; }
+.recycle-bin-body { display: flex; min-height: 0; flex-direction: column; gap: 12px; overflow-y: auto; }
 .recycle-bin-group { min-width: 0; }
 .recycle-bin-group summary { cursor: pointer; color: var(--text-h); }
 .recycle-bin-muted, .recycle-bin-info > span { color: var(--text-muted); font-size: .78rem; }

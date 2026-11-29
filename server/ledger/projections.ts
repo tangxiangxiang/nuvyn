@@ -66,6 +66,7 @@ import {
 import {
   calendarMonthRangesForLocalDate,
   calendarDayPointsForInstant,
+  openingBoundaryMs,
   ledgerLocalDateForInstant,
   localDateRange,
   monthRange,
@@ -82,6 +83,7 @@ import type {
   LedgerRepository,
   LedgerTransactionQueryOptions,
 } from './repository.js'
+import { isLogicalTransactionQuery } from './repository.js'
 
 const PERIOD_ORDER = ['today', 'week', 'month', 'year'] as const
 const RECENT_TRANSACTION_LIMIT = 5
@@ -400,7 +402,7 @@ function accountBalanceTrend(
       // half-open cutoff above makes this the end-of-day balance without
       // manufacturing a 23:59:59.999 instant (which is not DST-safe).
       timestamp: isToday ? nowMs : cutoff,
-      balanceMinor: balance,
+      balanceMinor: calendarPoint.date < account.openingDate ? null : balance,
     })
   }
 
@@ -582,9 +584,10 @@ export function createLedgerProjections(
     const nowMs = captureNow()
     const currentBalanceMinor = repository.getAccountBalanceBefore(account, exclusiveInstant(nowMs))
     const page = transactionPage({ ...query, accountId }, settings.baseCurrency, { includeSummary: false })
+    const logical = isLogicalTransactionQuery(query)
     const balancePositionByTransactionId = new Map<string, LedgerTransaction>()
     for (const transaction of page.rows) {
-      const groupedPosition = transaction.type === 'transfer' && transaction.groupId !== undefined
+      const groupedPosition = logical && transaction.type === 'transfer' && transaction.groupId !== undefined
         ? repository.listTransactionsByGroupId(transaction.groupId)[0]
         : undefined
       balancePositionByTransactionId.set(transaction.id, groupedPosition ?? transaction)
@@ -611,7 +614,9 @@ export function createLedgerProjections(
         balanceMinor: balancesByPositionId.get(balancePositionByTransactionId.get(transaction.id)!.id)
           ?? projectionInvariant(`missing balance for transaction ${transaction.id}`),
       })),
-      transactions: page.rows.map((transaction) => transactionDtoWithBundle(transaction, page.excludedIds)),
+      transactions: page.rows.map((transaction) => logical
+        ? transactionDtoWithBundle(transaction, page.excludedIds)
+        : transactionDto(transaction, page.excludedIds.has(transaction.id))),
       page: page.page,
     }
   }
@@ -633,16 +638,15 @@ export function createLedgerProjections(
       nowMs,
       settings.timezone,
     )
-    const trendTransactions = repository.listActiveTransactionsForAccountInRange(
-      account.id,
-      {
-        from: calendarPoints[0]!.startMs,
-        to: nowExclusive,
-      },
-    )
+    const firstPoint = calendarPoints[0]!
+    const hasPrefix = account.openingDate < firstPoint.date
+    const from = hasPrefix ? firstPoint.startMs : openingBoundaryMs(account.openingDate, settings.timezone)
+    const trendTransactions = from < nowExclusive
+      ? repository.listActiveTransactionsForAccountInRange(account.id, { from, to: nowExclusive })
+      : []
     return accountBalanceTrend(
       account,
-      repository.getAccountBalanceBefore(account, calendarPoints[0]!.startMs),
+      hasPrefix ? repository.getAccountBalanceBefore(account, from) : account.openingBalanceMinor,
       trendTransactions,
       range,
       calendarPoints,

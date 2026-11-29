@@ -9,9 +9,8 @@ Ledger 采用 compact、calm、personal finance 和 high information density 的
 
 ## 2. Semantic Colors
 
-- 收入使用绿色。
-- 支出使用红色。
-- 转账、还款、提现共用紫色系；子类型通过文案和箭头区分，不另造业务颜色。
+- 收入使用 `--nuvyn-positive`，支出使用 `--nuvyn-negative`，还款使用 `--ledger-repayment`。金额颜色按交易类型确定，同一笔还款在两个账户中的方向符号不同，仍使用同一种紫色。
+- 普通转账和提现沿用现有样式，例如 `--nuvyn-info` 类型标记与主文字色金额。余额调整使用中性色。
 - 警告和错误使用控件的语义色，不借用收入/支出颜色表达无关状态。
 
 ## 3. Action Button Size
@@ -19,6 +18,8 @@ Ledger 采用 compact、calm、personal finance 和 high information density 的
 Ledger 的普通 action NButton 统一使用 size="small"，形成约 32px 的 compact rhythm。适用范围包括返回概览、新增账户、记一笔、保存、取消、编辑、删除、恢复、重试、重新加载和清除筛选。
 
 这条规则只约束 action button，不要求 Input、Select、DatePicker 或 Loading 也使用 small；表单控件可根据信息密度使用 medium。icon-only close button 可以保留独立的方形几何，但仍使用小尺寸和明确 aria-label。
+
+交易弹窗普通按钮沿用创建表单的 7px 圆角、.78rem 字号和 650 字重。日期时间弹窗的确认和取消使用 small，手机端保持至少 44px 的触摸高度。
 
 按钮语义保持简单：primary 用于主要提交或创建，基础/secondary 用于取消、编辑和次要动作，danger 只用于删除或归档等破坏性操作。不要在同一组操作中混用 default、medium、large 的 action 高度。
 
@@ -30,7 +31,7 @@ Ledger 的普通 action NButton 统一使用 size="small"，形成约 32px 的 c
 
 一级交易类型始终是支出、收入、转账。普通转账、还款和提现只属于 Transfer 的二级业务子类型，不能升级为顶层 tab 或独立的 Transaction type。
 
-交易记录类型 badge 保留轻量方向箭头：收入向上、支出向下、转账向右；“全部”使用上下箭头符号表示混合方向。还款/提现沿用转账紫色系。
+交易记录类型 badge 保留轻量方向箭头：收入向上、支出向下、转账向右、还款向右下。“全部”使用上下箭头符号表示混合方向。
 
 ## 6. Account Select
 
@@ -52,7 +53,11 @@ Ledger 的普通 action NButton 统一使用 size="small"，形成约 32px 的 c
 
 Transactions workspace 使用 data table + pagination，而不是 timeline 或 infinite scrolling。主要列保持交易、类型、分类、账户、备注、时间和金额。桌面表格用固定高度区域承载滚动数据和固定表头，分页区独立固定在底部；当前控件通过 NDataTable 的 max-height 约束数据区。
 
-表格不使用 vertical gridline；用轻量 horizontal separation、留白和 hover/selected surface 建立行层级。金额列右对齐，正负金额使用收入/支出语义色；时间显示 Ledger 时区下的完整年份、日期和时间。
+表格不使用 vertical gridline；用轻量 horizontal separation、留白和 hover/selected surface 建立行层级。金额列右对齐，颜色按交易类型；时间显示 Ledger 时区下的完整年份、日期和时间。
+
+全局交易以本金加带符号的费用或优惠展示组合金额。账户详情中，转出方展示实际扣款，转入方展示实际到账。负债账户中的正号表示资金转入，负债自然余额仍按本金减少。组合记录只占一行，流水余额使用服务端计算的组合完成后余额。查询原子记录时，本金和费用作为独立行展示。
+
+Ledger 的页面、独立列表、表格、弹窗、下拉菜单和设置区域始终隐藏滚动条。滚轮、触控板、触屏和键盘仍可滚动。表格保留固定表头和独立分页；弹窗内较长内容可以滚到操作按钮。
 
 ## 9. Transfer Badges
 
@@ -60,7 +65,7 @@ Transactions workspace 使用 data table + pagination，而不是 timeline 或 i
 
 ~~~text
 → 转账
-→ 还款
+↘ 还款
 → 提现
 ~~~
 
@@ -68,7 +73,9 @@ Transactions workspace 使用 data table + pagination，而不是 timeline 或 i
 
 ## 10. Modal / Sheet
 
-Ledger modal/sheet 保持 compact、centered 和 clear hierarchy。标题只保留一层产品上下文和一层当前操作标题；详情与编辑复用相同的容器、关闭按钮、footer 对齐和 focus/trap 行为。桌面使用居中 surface，窄屏允许转为 bottom-sheet 式布局。内容较长时只让内容区滚动，不能让操作按钮漂移或被裁切。
+Ledger 弹窗保留操作上下文与当前操作标题。详情与编辑复用同一个容器、关闭按钮和焦点管理。桌面居中，窄屏使用底部弹窗。内容较长时在弹窗内部滚动，底部操作始终可以到达。
+
+新建、详情及编辑使用同一套交易弹窗外壳，桌面最大宽度 620px，标题 1.35rem，玻璃模糊 22px。保留各自的字段和阅读间距。Dashboard、Accounts 和 Account Detail 的同级卡片标题使用 `1rem / 680 / -.01em` 和 `--text-h`；页面一级标题、内部小标题及弹窗标题沿用各自层级。
 
 ## 11. Empty / Loading / Error
 

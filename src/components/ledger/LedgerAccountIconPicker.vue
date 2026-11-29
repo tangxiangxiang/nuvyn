@@ -42,7 +42,7 @@ function select(icon: AccountIcon): void {
           <NIcon :size="18" aria-hidden="true"><X /></NIcon>
         </button>
       </header>
-      <div class="ledger-icon-picker-grid" role="radiogroup" aria-label="账户图标">
+      <div class="ledger-icon-picker-grid ledger-scroll-area" role="radiogroup" aria-label="账户图标">
         <button v-for="option in options" :key="option.value" type="button" class="ledger-icon-picker-option" :class="{ 'is-selected': modelValue === option.value }" role="radio" :aria-checked="modelValue === option.value" @click="select(option.value)">
           <LedgerAccountIcon :icon="option.value" :size="27" />
           <span>{{ option.label }}</span>

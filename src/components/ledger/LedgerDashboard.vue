@@ -221,18 +221,6 @@ const liabilityAccounts = computed(() => accountsByBalance('liability'))
 const dashboardAccountIcon = (account: { readonly id: string; readonly icon?: import('../../../shared/ledgerProtocol').LedgerAccountIcon }) =>
   account.icon ?? store.accounts.value.find((candidate) => candidate.id === account.id)?.icon
 
-const scrollbarHideTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>()
-function showScrollbarWhileScrolling(event: Event): void {
-  const viewport = event.currentTarget as HTMLElement
-  viewport.classList.add('is-scrolling')
-  const timer = scrollbarHideTimers.get(viewport)
-  if (timer) clearTimeout(timer)
-  scrollbarHideTimers.set(viewport, setTimeout(() => {
-    viewport.classList.remove('is-scrolling')
-    scrollbarHideTimers.delete(viewport)
-  }, 700))
-}
-
 function isCurrentPeriod(period: LedgerPeriodName): boolean {
   const anchorDate = periodDateInputs.value[period]
   const todayDate = dateMax.value
@@ -699,7 +687,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
       <NCard class="ledger-dashboard-section ledger-cashflow-section" :bordered="false" size="small" aria-labelledby="ledger-dashboard-cashflow-title">
         <NFlex class="ledger-section-heading ledger-period-heading" align="flex-start" justify="space-between" :size="18">
           <div class="ledger-period-heading-copy">
-            <h2 id="ledger-dashboard-cashflow-title">{{ selectedPeriodLabel }}概览</h2>
+            <h2 class="ledger-card-title" id="ledger-dashboard-cashflow-title">{{ selectedPeriodLabel }}概览</h2>
             <p v-if="historicalMode" class="ledger-historical-hint" role="note">
               {{ formatLedgerDate(dateInputValue, ledgerTimezone) }} · 账户余额为当前值
             </p>
@@ -749,7 +737,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
       <NCard class="ledger-dashboard-section" data-testid="ledger-dashboard-accounts" :bordered="false" size="small" aria-labelledby="ledger-dashboard-accounts-title">
         <NFlex class="ledger-section-heading" align="flex-start" justify="space-between" :size="18">
           <div>
-            <h2 id="ledger-dashboard-accounts-title">账户</h2>
+            <h2 class="ledger-card-title" id="ledger-dashboard-accounts-title">账户</h2>
           </div>
           <RouterLink :to="{ name: 'ledger-accounts' }">查看全部</RouterLink>
         </NFlex>
@@ -760,7 +748,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
                 <span><i class="is-asset" aria-hidden="true" />资产账户 <small>(<NNumberAnimation :from="0" :to="assetAccounts.length" :duration="2000" />)</small></span>
                 <strong><LedgerAnimatedMoney :minor="overview.assetTotalMinor" :currency="overview.currency" animate-on-mount /></strong>
               </h3>
-              <div v-if="assetAccounts.length" class="ledger-dashboard-account-list-viewport" data-testid="ledger-dashboard-assets-viewport" @scroll="showScrollbarWhileScrolling">
+              <div v-if="assetAccounts.length" class="ledger-dashboard-account-list-viewport ledger-scroll-area" data-testid="ledger-dashboard-assets-viewport" tabindex="0">
                 <NList class="ledger-dashboard-accounts" :show-divider="false" hoverable>
                   <NListItem v-for="account in assetAccounts" :key="account.id" class="ledger-dashboard-account-item">
                       <RouterLink class="ledger-dashboard-account" :to="{ name: 'ledger-account', params: { id: account.id }, query: { from: 'overview' } }">
@@ -785,7 +773,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
                 <span><i class="is-liability" aria-hidden="true" />负债账户 <small>(<NNumberAnimation :from="0" :to="liabilityAccounts.length" :duration="2000" />)</small></span>
                 <strong><LedgerAnimatedMoney :minor="overview.liabilityTotalMinor" :currency="overview.currency" animate-on-mount /></strong>
               </h3>
-              <div v-if="liabilityAccounts.length" class="ledger-dashboard-account-list-viewport" data-testid="ledger-dashboard-liabilities-viewport" @scroll="showScrollbarWhileScrolling">
+              <div v-if="liabilityAccounts.length" class="ledger-dashboard-account-list-viewport ledger-scroll-area" data-testid="ledger-dashboard-liabilities-viewport" tabindex="0">
                 <NList class="ledger-dashboard-accounts" :show-divider="false" hoverable>
                   <NListItem v-for="account in liabilityAccounts" :key="account.id" class="ledger-dashboard-account-item">
                       <RouterLink class="ledger-dashboard-account" :to="{ name: 'ledger-account', params: { id: account.id }, query: { from: 'overview' } }">
@@ -813,7 +801,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
       <div class="ledger-dashboard-two-column">
         <NCard class="ledger-dashboard-section" :bordered="false" size="small" aria-labelledby="ledger-category-breakdown-title">
           <NFlex class="ledger-section-heading" align="flex-start" justify="space-between" :size="18">
-            <h2 id="ledger-category-breakdown-title">收支分类</h2>
+            <h2 class="ledger-card-title" id="ledger-category-breakdown-title">收支分类</h2>
             <NFlex class="ledger-category-toolbar" align="center" :wrap="true" :size="10">
               <NSelect
                 class="ledger-category-scope"
@@ -853,7 +841,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
           <div v-else-if="categoryDataReady" class="ledger-breakdown-columns" data-testid="ledger-category-breakdown">
             <div>
               <h3><i class="is-income" aria-hidden="true" />收入分类</h3>
-              <div v-if="selectedPeriods.income.length" class="ledger-breakdown-list-viewport" data-testid="ledger-income-breakdown-viewport" @scroll="showScrollbarWhileScrolling">
+              <div v-if="selectedPeriods.income.length" class="ledger-breakdown-list-viewport ledger-scroll-area" data-testid="ledger-income-breakdown-viewport" tabindex="0">
                 <NList class="ledger-breakdown-list" :show-divider="false">
                   <NListItem v-for="item in selectedPeriods.income" :key="item.categoryId" class="ledger-breakdown-list-item">
                     <div
@@ -885,7 +873,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
             </div>
             <div>
               <h3><i class="is-expense" aria-hidden="true" />支出分类</h3>
-              <div v-if="selectedPeriods.expense.length" class="ledger-breakdown-list-viewport" data-testid="ledger-expense-breakdown-viewport" @scroll="showScrollbarWhileScrolling">
+              <div v-if="selectedPeriods.expense.length" class="ledger-breakdown-list-viewport ledger-scroll-area" data-testid="ledger-expense-breakdown-viewport" tabindex="0">
                 <NList class="ledger-breakdown-list" :show-divider="false">
                   <NListItem v-for="item in selectedPeriods.expense" :key="item.categoryId" class="ledger-breakdown-list-item">
                     <div
@@ -921,7 +909,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
         <NCard class="ledger-dashboard-section" :bordered="false" size="small" aria-labelledby="ledger-recent-title">
           <NFlex class="ledger-section-heading" align="flex-start" justify="space-between" :size="18">
             <div>
-              <h2 id="ledger-recent-title">最近交易</h2>
+              <h2 class="ledger-card-title" id="ledger-recent-title">最近交易</h2>
               <p v-if="historicalMode">截至 {{ formatLedgerDate(dateInputValue, ledgerTimezone) }}</p>
             </div>
             <NButton class="ledger-link-button" attr-type="button" size="small" text :bordered="false" @click="emit('viewTransactions')">查看全部</NButton>
@@ -949,7 +937,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
 
       <NCard class="ledger-dashboard-section" :bordered="false" size="small" aria-labelledby="ledger-periods-title">
         <NFlex class="ledger-section-heading" align="flex-start" justify="space-between" :size="18">
-          <h2 id="ledger-periods-title">期间摘要</h2>
+          <h2 class="ledger-card-title" id="ledger-periods-title">期间摘要</h2>
         </NFlex>
         <div v-if="periodDataReady" class="ledger-period-grid" data-testid="ledger-period-summaries">
           <NCard v-for="period in (['today', 'week', 'month', 'year'] as const)" :key="period" class="ledger-period-card" :data-testid="`ledger-period-${period}`" :bordered="false" size="small">
@@ -996,7 +984,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
       <NCard class="ledger-dashboard-section ledger-trend-card" :bordered="false" size="small" aria-labelledby="ledger-trend-title">
         <NFlex class="ledger-section-heading" align="flex-start" justify="space-between" :size="18">
           <div>
-            <h2 id="ledger-trend-title">
+            <h2 class="ledger-card-title" id="ledger-trend-title">
               <button
                 type="button"
                 class="ledger-trend-title-button"
@@ -1053,8 +1041,8 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
   --ledger-glass-highlight: color-mix(in srgb, var(--text-h) 9%, transparent);
   --ledger-glass-shadow: color-mix(in srgb, var(--text-h) 8%, transparent);
   --ledger-row-hover: color-mix(in srgb, var(--accent) 5%, transparent);
-  --ledger-income: color-mix(in srgb, #15945f 82%, var(--text-h));
-  --ledger-expense: color-mix(in srgb, #dc3f4d 82%, var(--text-h));
+  --ledger-income: var(--nuvyn-positive);
+  --ledger-expense: var(--nuvyn-negative);
   --ledger-transfer: var(--nuvyn-info, #005fb8);
   --ledger-balance: var(--nuvyn-info);
   width: min(100%, 1240px);
@@ -1259,14 +1247,6 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
   justify-content: space-between;
   gap: 18px;
   margin-bottom: 15px;
-}
-
-.ledger-section-heading h2 {
-  margin: 0;
-  color: var(--text-h);
-  font-size: 1rem;
-  font-weight: 680;
-  letter-spacing: -.01em;
 }
 
 .ledger-section-heading p {
@@ -1475,45 +1455,11 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
   min-width: 0;
 }
 
-.ledger-dashboard-account-list-viewport {
-  max-height: 280px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-  scrollbar-color: transparent transparent;
-  scrollbar-width: thin;
-}
-
-.ledger-dashboard-account-list-viewport.is-scrolling {
-  scrollbar-color: color-mix(in srgb, var(--text-muted) 34%, transparent) transparent;
-}
-
-.ledger-dashboard-account-list-viewport::-webkit-scrollbar,
-.ledger-breakdown-list-viewport::-webkit-scrollbar {
-  width: 6px;
-}
-
-.ledger-dashboard-account-list-viewport::-webkit-scrollbar-thumb,
-.ledger-breakdown-list-viewport::-webkit-scrollbar-thumb {
-  background: transparent;
-  transition: background .18s ease;
-}
-
-.ledger-dashboard-account-list-viewport.is-scrolling::-webkit-scrollbar-thumb,
-.ledger-breakdown-list-viewport.is-scrolling::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--text-muted) 34%, transparent);
-}
-
+.ledger-dashboard-account-list-viewport,
 .ledger-breakdown-list-viewport {
   max-height: 280px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-color: transparent transparent;
-  scrollbar-width: thin;
-}
-
-.ledger-breakdown-list-viewport.is-scrolling {
-  scrollbar-color: color-mix(in srgb, var(--text-muted) 34%, transparent) transparent;
 }
 
 .ledger-dashboard-account-groups {
@@ -1543,26 +1489,6 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
   color: var(--text-muted);
   font-size: .75rem;
   font-weight: 550;
-}
-
-/* Classic scrollbars (notably on Windows) take space out of the account
-   list, while macOS overlay scrollbars do not. Reserve the same gutter for
-   the group heading so its total stays aligned with the row amounts. */
-@media (min-width: 621px) {
-  .ledger-dashboard-account-group h3 {
-    overflow-y: auto;
-    scrollbar-gutter: stable;
-    scrollbar-color: transparent transparent;
-    scrollbar-width: thin;
-  }
-
-  .ledger-dashboard-account-group h3::-webkit-scrollbar {
-    width: 6px;
-  }
-
-  .ledger-dashboard-account-group h3::-webkit-scrollbar-thumb {
-    background: transparent;
-  }
 }
 
 .ledger-dashboard-account-group h3 > span {
@@ -2196,7 +2122,6 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
     max-height: none;
     overflow-y: visible;
     overscroll-behavior: auto;
-    scrollbar-gutter: auto;
   }
 
   /* Four cashflow values fit naturally into a two-by-two mobile grid. */

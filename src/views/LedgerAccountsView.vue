@@ -39,19 +39,6 @@ const visibleActiveAccounts = computed(() => {
 const sortedArchivedAccounts = computed(() => [...store.archivedAccounts.value]
   .filter((account) => archivedAccountTypeFilter.value === 'all' || account.nature === archivedAccountTypeFilter.value)
   .sort((left, right) => right.currentBalanceMinor - left.currentBalanceMinor))
-const scrollbarHideTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>()
-
-function showScrollbarWhileScrolling(event: Event): void {
-  const viewport = event.currentTarget as HTMLElement
-  viewport.classList.add('is-scrolling')
-  const timer = scrollbarHideTimers.get(viewport)
-  if (timer) clearTimeout(timer)
-  scrollbarHideTimers.set(viewport, setTimeout(() => {
-    viewport.classList.remove('is-scrolling')
-    scrollbarHideTimers.delete(viewport)
-  }, 700))
-}
-
 const pullAvailable = computed(() => (
   store.workspaceState.value === 'READY'
   && !loading.value && !createOpen.value && !store.recoveryGateVisible.value
@@ -136,13 +123,12 @@ function onAccountSaved(): void {
       :on-update-show="(show) => { if (!show) createOpen = false }"
     >
       <NCard
-        class="ledger-account-create-modal-card"
+        class="ledger-account-create-modal-card ledger-scroll-area"
         :bordered="false"
         size="small"
         role="dialog"
         aria-modal="true"
         aria-labelledby="ledger-create-account-title"
-        @scroll="showScrollbarWhileScrolling"
       >
         <LedgerFirstAccountForm :first-account="false" cancelable @cancel="createOpen = false" @saved="onAccountSaved" />
       </NCard>
@@ -152,12 +138,12 @@ function onAccountSaved(): void {
         <NCard class="ledger-account-section" :bordered="false" size="small" aria-labelledby="ledger-active-accounts-title">
           <div class="ledger-section-heading">
             <div>
-              <h2 id="ledger-active-accounts-title">可用账户 <span class="ledger-count"><NNumberAnimation :from="0" :to="visibleActiveAccounts.length" :duration="2000" /></span></h2>
+              <h2 class="ledger-card-title" id="ledger-active-accounts-title">可用账户 <span class="ledger-count"><NNumberAnimation :from="0" :to="visibleActiveAccounts.length" :duration="2000" /></span></h2>
               <p>新增交易时只能选择这些账户。</p>
             </div>
-            <NSelect v-model:value="activeAccountTypeFilter" class="ledger-account-type-filter" size="small" :options="accountTypeOptions" :consistent-menu-width="false" aria-label="可用账户类型" />
+            <NSelect :menu-props="{ class: 'ledger-scroll-scope' }" v-model:value="activeAccountTypeFilter" class="ledger-account-type-filter" size="small" :options="accountTypeOptions" :consistent-menu-width="false" aria-label="可用账户类型" />
           </div>
-          <NList v-if="visibleActiveAccounts.length" class="ledger-account-list" data-testid="ledger-active-account-list" :show-divider="false" hoverable @scroll="showScrollbarWhileScrolling">
+          <NList v-if="visibleActiveAccounts.length" class="ledger-account-list ledger-scroll-area" data-testid="ledger-active-account-list" :show-divider="false" hoverable tabindex="0">
             <NListItem v-for="account in visibleActiveAccounts" :key="account.id" class="ledger-account-list-item">
               <RouterLink
                 class="ledger-account-row"
@@ -185,12 +171,12 @@ function onAccountSaved(): void {
         <NCard class="ledger-account-section" :bordered="false" size="small" aria-labelledby="ledger-archived-accounts-title">
           <div class="ledger-section-heading">
             <div>
-              <h2 id="ledger-archived-accounts-title">已归档账户 <span class="ledger-count"><NNumberAnimation :from="0" :to="sortedArchivedAccounts.length" :duration="2000" /></span></h2>
+              <h2 class="ledger-card-title" id="ledger-archived-accounts-title">已归档账户 <span class="ledger-count"><NNumberAnimation :from="0" :to="sortedArchivedAccounts.length" :duration="2000" /></span></h2>
               <p>历史记录保留，恢复后可继续记账。</p>
             </div>
-            <NSelect v-model:value="archivedAccountTypeFilter" class="ledger-account-type-filter" size="small" :options="accountTypeOptions" :consistent-menu-width="false" aria-label="已归档账户类型" />
+            <NSelect :menu-props="{ class: 'ledger-scroll-scope' }" v-model:value="archivedAccountTypeFilter" class="ledger-account-type-filter" size="small" :options="accountTypeOptions" :consistent-menu-width="false" aria-label="已归档账户类型" />
           </div>
-          <NList v-if="sortedArchivedAccounts.length" class="ledger-account-list" data-testid="ledger-archived-account-list" :show-divider="false" @scroll="showScrollbarWhileScrolling">
+          <NList v-if="sortedArchivedAccounts.length" class="ledger-account-list ledger-scroll-area" data-testid="ledger-archived-account-list" :show-divider="false" tabindex="0">
             <NListItem v-for="account in sortedArchivedAccounts" :key="account.id" class="ledger-account-list-item">
               <RouterLink class="ledger-account-row is-archived" :to="{ name: 'ledger-account', params: { id: account.id }, query: { from: 'list' } }">
                 <span class="ledger-account-name">
@@ -274,7 +260,6 @@ function onAccountSaved(): void {
   width: min(620px, calc(100vw - 32px));
   max-height: min(90vh, 820px);
   overflow: auto;
-  scrollbar-width: none;
   border: 1px solid color-mix(in srgb, var(--border) 76%, transparent);
   border-radius: 16px;
   background:
@@ -286,13 +271,11 @@ function onAccountSaved(): void {
   -webkit-backdrop-filter: saturate(145%) blur(18px);
   backdrop-filter: saturate(145%) blur(18px);
 }
-.ledger-account-create-modal-card::-webkit-scrollbar { display: none; }
 .ledger-account-create-modal-card :deep(.n-card__content) { padding: 28px; }
 .ledger-account-create-modal-card :deep(.ledger-onboarding-card) { width: 100%; padding: 0; border: 0; background: transparent; box-shadow: none; }
 .ledger-account-sections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .ledger-account-sections .ledger-account-section { min-width: 0; margin-top: 0; }
 .ledger-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
-.ledger-section-heading h2 { margin: 0; color: var(--text-h); font-size: 1.08rem; }
 .ledger-section-heading h2 .ledger-count { margin-left: 5px; vertical-align: middle; }
 .ledger-section-heading p { margin: 4px 0 0; color: var(--text-muted); font-size: .78rem; }
 .ledger-count { display: inline-grid; min-width: 25px; height: 25px; place-items: center; border-radius: 999px; background: var(--bg-soft); color: var(--text-muted); font-size: .76rem; }
@@ -307,11 +290,7 @@ function onAccountSaved(): void {
 .ledger-account-type-filter:focus-within {
   opacity: 1;
 }
-.ledger-account-list { display: grid; grid-auto-rows: max-content; align-content: start; height: 395px; min-height: 0; flex: 0 0 395px; overflow-y: auto; overscroll-behavior: contain; scrollbar-color: transparent transparent; scrollbar-width: thin; }
-.ledger-account-list.is-scrolling { scrollbar-color: color-mix(in srgb, var(--text-muted) 34%, transparent) transparent; }
-.ledger-account-list::-webkit-scrollbar { width: 6px; }
-.ledger-account-list::-webkit-scrollbar-thumb { background: transparent; transition: background .18s ease; }
-.ledger-account-list.is-scrolling::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--text-muted) 34%, transparent); }
+.ledger-account-list { display: grid; grid-auto-rows: max-content; align-content: start; height: 395px; min-height: 0; flex: 0 0 395px; overflow-y: auto; overscroll-behavior: contain; }
 .ledger-account-list :deep(.n-list-item) { padding: 0; }
 .ledger-account-list :deep(.n-list-item__main) { width: 100%; }
 .ledger-account-list-item { padding: 0; }

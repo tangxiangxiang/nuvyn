@@ -243,8 +243,7 @@ function accountBalanceTrendResponse(value: unknown): LedgerAccountBalanceTrendD
       || !/^\d{4}-\d{2}-\d{2}$/.test(point.date)
       || typeof point.timestamp !== 'number'
       || !Number.isSafeInteger(point.timestamp)
-      || typeof point.balanceMinor !== 'number'
-      || !Number.isSafeInteger(point.balanceMinor)) {
+      || (point.balanceMinor !== null && !Number.isSafeInteger(point.balanceMinor))) {
       throw malformed('Account balance trend response')
     }
   }

@@ -48,6 +48,8 @@ server/ledger/balance.ts 的 transactionEffectForAccount 是 TypeScript/domain �
 
 因此资产 → 负债的 repayment 会同时得到资产减少和负债减少。还款本金不会进入 Expense；若有利息，利息 Expense 另行作用于转出资产账户。删除的交易效果为零，调整记录的 amountMinor 必须等于目标余额减计算余额。
 
+创建和编辑组合转账时，用最终请求金额校验还款实际扣款、额外付费提现总扣款或内扣提现到账额。会改变余额的交易变更在原 SQLite 写入事务内验证账户余额。整组写入完成后，每个受影响账户仅流式读取一次有效交易，并复用 `deriveCurrentBalance()`。有效交易的影响以精确整数累加，净额及加入期初后的余额都必须在安全整数范围内，判定与读取顺序无关。超限会回滚本次变更，删除批次、统计排除记录、AI revision 及本次创建的幂等记录也随事务回滚。此校验不重算全部历史截止点或跨账户统计汇总，极端金额仍可能使这些投影独立报告溢出。
+
 ## 4. Transfer Semantics
 
 服务端 assertTransferKindAccounts 是最终校验，前端只负责根据子类型收窄选择项：
@@ -201,6 +203,8 @@ POST settings、accounts、categories 和 transactions 通过 operation scope、
 API 以 /api/ledger 为前缀，包含 settings、accounts、categories、transactions、overview、trend 和 `GET /analysis-export`；账户还提供 /:id/transactions、/:id/balance-trend、/:id/adjust、archive 和 restore。交易还提供 `PUT/DELETE /transactions/:id/statistics-exclusion`，用于设置或恢复 analytics sidecar，不要求 Idempotency-Key 或 expectedVersion。`/analysis-export` 在单个 SQLite deferred read transaction 中读取 settings、全部账户、分类、有效交易和统计排除状态，并由这些原子交易重建与同一快照一致的账户余额。它返回现有 v1 JSON contract，保留归档账户、原始 group rows 和 exclusion 标记，不包含删除交易、bundle 展示总额或银行卡号，也不依赖 AI 配置、模型请求或缓存。账户详情的最近流水、服务端计算的逐笔余额、余额趋势和 `hasHistory` 由服务端 projection 提供。`hasHistory` 直接来自 `repository.hasAccountHistory(accountId)`，表示持久化交易表中是否曾经有任何交易引用该账户，包括 soft-deleted transaction；它不受最近流水分页、`includeDeleted` 默认值或当前页面是否为空影响。Ledger route 统一使用 no-store，并继承服务端 owner-auth 边界。
 
 ### 历史资产趋势
+
+单账户余额趋势在每个采样点按 Ledger 本地日期判断账户是否已到期初日期。期初日期之前返回 `balanceMinor: null`，真实零余额返回 `0`。历史点取本地日末，今天取请求捕获时刻，包含当时已生效的交易。当前账户余额采用已有的全量有效交易口径，允许与趋势在处理未来期初或未来交易时不同。余额趋势 API 的路径、范围及采样数量保持原样，JSON v1 分析导出不受影响。
 
 Owner-only `GET /api/ledger/wealth-trend?months=12&anchorDate=YYYY-MM-DD` 复用趋势参数校验和 Ledger 时区。响应包含币种、精度、时区、实际 anchor 与连续月份的数据点。每点包含 `month`、含该毫秒的 `asOf`、`isPartial`、`hasData` 及三项 minor-unit 金额。已结束月份截止到下月开始前一毫秒，当前月截止到请求捕获的时刻，历史月中 anchor 截止到该 Ledger 本地日结束。账户在 Ledger 期初日期进入投影。尚无任何账户的月份返回 `hasData: false` 及三个 `null`，有账户的真实零余额则返回整数零。
 

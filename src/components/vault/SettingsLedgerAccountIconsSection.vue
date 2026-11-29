@@ -150,7 +150,7 @@ async function onFileChange({ file }: { file: UploadFileInfo }): Promise<void> {
     <div class="settings-section-body">
       <div class="settings-card settings-ledger-icon-card">
         <h4 class="settings-card-title">账户图标</h4>
-        <div class="settings-ledger-icon-options" role="radiogroup" aria-label="默认账户图标" @click.self="stopManaging">
+        <div class="settings-ledger-icon-options ledger-scroll-area" role="radiogroup" aria-label="默认账户图标" @click.self="stopManaging">
           <button v-for="option in allOptions" v-show="enabled(option.value)" :key="option.value" type="button" class="settings-ledger-icon-option" :class="{ managing, 'is-system': isProtected(option.value) }" :aria-label="option.label" :aria-checked="preferences.defaultIcon.value === option.value" role="radio" @pointerdown="startHold" @pointerup="cancelHold" @pointerleave="cancelHold" @pointercancel="cancelHold" @contextmenu.prevent="enterManaging" @click="cancelHold(); preferences.defaultIcon.value = option.value; void preferences.persist()">
             <span class="settings-ledger-icon-glyph" aria-hidden="true">
               <LedgerAccountIcon :icon="option.value" :size="20" />
@@ -184,7 +184,7 @@ async function onFileChange({ file }: { file: UploadFileInfo }): Promise<void> {
         <NButton class="settings-ledger-icon-recycle-close" quaternary circle size="small" aria-label="关闭回收站" @click="showRecycleBin = false">×</NButton>
       </template>
       <p class="settings-ledger-icon-recycle-hint">已删除图标可恢复或永久删除。</p>
-      <div class="settings-ledger-icon-recycle-content">
+      <div class="settings-ledger-icon-recycle-content ledger-scroll-area">
         <div v-if="archivedOptions.length" class="settings-ledger-icon-recycle-options" role="list">
           <div v-for="option in archivedOptions" :key="option.value" class="settings-ledger-icon-recycle-option" role="listitem">
             <span class="settings-ledger-icon-glyph" aria-hidden="true"><LedgerAccountIcon :icon="option.value" :size="20" /></span>

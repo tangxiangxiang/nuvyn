@@ -1252,7 +1252,7 @@ describe('Ledger Account Detail projections', () => {
     const fixture = freshFixture('America/Los_Angeles', now)
     const asset = account(fixture, 'dst-trend-asset', {
       openingBalanceMinor: 1_000,
-      openingDate: '2026-01-01',
+      openingDate: '2026-03-08',
     })
     const expenseCategory = firstCategory(fixture, 'expense')
     const incomeCategory = firstCategory(fixture, 'income')
@@ -1272,12 +1272,80 @@ describe('Ledger Account Detail projections', () => {
       '2026-03-08', '2026-03-09', '2026-03-10',
     ])
     const balances = new Map(trend.points.map((point) => [point.date, point]))
+    expect(balances.get('2026-03-07')?.balanceMinor).toBeNull()
     expect(balances.get('2026-03-08')?.balanceMinor).toBe(900)
     expect(balances.get('2026-03-09')?.balanceMinor).toBe(950)
     expect(balances.get('2026-03-10')?.balanceMinor).toBe(950)
     expect(balances.get('2026-03-08')?.timestamp).toBe(
       Date.parse('2026-03-09T00:00:00.000-07:00'),
     )
+  })
+
+  it.each([7, 30, 90, 365] as const)('uses the represented local date at each %s-day sample', (range) => {
+    const now = Date.parse('2024-03-01T00:30:00+08:00')
+    const fixture = freshFixture('Asia/Shanghai', now)
+    const openingDates = ['2023-01-01', '2024-02-24', '2024-02-27', '2024-02-29', '2024-03-01', '2024-03-02']
+    for (const [index, openingDate] of openingDates.entries()) {
+      const openingBalanceMinor = index === 2 ? -100 : index === 3 ? 0 : 100
+      const target = account(fixture, `trend-boundary-${index}`, {
+        name: `Trend account ${index}`, openingDate, openingBalanceMinor,
+        ...(index === 2 ? { type: 'loan', nature: 'liability' } : {}),
+      })
+      const trend = fixture.projections.getAccountBalanceTrend(target.id, range)
+      expect(trend.points).toHaveLength(range <= 30 ? range : 12)
+      expect(trend.points[0]?.date).toBe({ 7: '2024-02-24', 30: '2024-02-01', 90: '2023-12-03', 365: '2023-03-03' }[range])
+      expect(trend.points.at(-1)).toMatchObject({ date: '2024-03-01', timestamp: now })
+      for (const point of trend.points) {
+        expect(point.balanceMinor, `opening ${openingDate}, sample ${point.date}`).toBe(
+          point.date < openingDate ? null : openingBalanceMinor,
+        )
+      }
+    }
+  })
+
+  it('shows the opening-day balance, actual zero and archived history using the wealth cutoff semantics', () => {
+    const now = Date.parse('2024-03-01T00:30:00+08:00')
+    const fixture = freshFixture('Asia/Shanghai', now)
+    const openingDate = '2024-02-28'
+    const asset = account(fixture, 'trend-history', { openingDate, openingBalanceMinor: 200 })
+    const categoryId = firstCategory(fixture, 'expense').id
+    const debit = transaction(fixture, 'opening-day-debit', {
+      type: 'expense', accountId: asset.id, categoryId, amountMinor: 50,
+      occurredAt: Date.parse('2024-02-28T00:00:00+08:00'),
+    })
+    fixture.service.excludeTransactionFromStatistics(debit.id)
+    const leapDay = transaction(fixture, 'leap-day-debit', {
+      type: 'expense', accountId: asset.id, categoryId, amountMinor: 150,
+      occurredAt: Date.parse('2024-02-29T23:59:59.999+08:00'),
+    })
+    const balances = () => fixture.projections.getAccountBalanceTrend(asset.id, 7)
+      .points.slice(-4).map((point) => point.balanceMinor)
+    expect(balances()).toEqual([null, 150, 0, 0])
+    expect(fixture.projections.getWealthTrend(2).points.map((point) => point.netWorthMinor)).toEqual([0, 0])
+    fixture.service.deleteTransaction(leapDay.id, { expectedVersion: leapDay.version })
+    expect(balances()).toEqual([null, 150, 150, 150])
+    const entry = fixture.service.listTransactionRecycleBin({ legacy: false, limit: 10, offset: 0 }).entries[0]!
+    const restored = fixture.service.restoreDeletedTransaction(leapDay.id, {
+      expectedVersion: entry.transaction.version, batchId: entry.batchId,
+    })
+    fixture.service.patchTransaction(leapDay.id, {
+      expectedVersion: restored.version, occurredAt: Date.parse('2024-02-28T12:00:00+08:00'),
+    })
+    expect(balances()).toEqual([null, 0, 0, 0])
+    // Create at a later instant, then move the read clock back to exercise today's cutoff.
+    fixture.clock.value = now + 1
+    const later = transaction(fixture, 'later-today', {
+      type: 'expense', accountId: asset.id, categoryId, amountMinor: 10, occurredAt: now + 1,
+    })
+    fixture.clock.value = now
+    expect(balances()).toEqual([null, 0, 0, 0])
+    expect(fixture.service.getAccount(asset.id).currentBalanceMinor).toBe(-10)
+    fixture.clock.value = now + 1
+    expect(balances()).toEqual([null, 0, 0, -10])
+    expect(fixture.projections.getWealthTrend(1).points[0]?.netWorthMinor).toBe(-10)
+    fixture.service.deleteTransaction(later.id, { expectedVersion: later.version })
+    fixture.service.archiveAccount(asset.id, { expectedVersion: asset.version })
+    expect(balances()).toEqual([null, 0, 0, 0])
   })
 
   it('uses bounded account queries instead of replaying full account history', () => {
@@ -1324,6 +1392,37 @@ describe('Ledger Account Detail projections', () => {
 
     expect(detail.transactions).toEqual([])
     expect(detail.hasHistory).toBe(true)
+  })
+
+  it('uses grouped balances for logical account rows and individual balances for atomic queries', () => {
+    const fixture = freshFixture()
+    const asset = account(fixture, 'grouped-source', { openingBalanceMinor: 200_000 })
+    const liability = account(fixture, 'grouped-destination', {
+      name: 'Loan', type: 'loan', nature: 'liability', openingBalanceMinor: 150_000,
+    })
+    const parent = transaction(fixture, 'grouped-transaction', {
+      type: 'transfer', transferKind: 'repayment', amountMinor: 150_000, feeMinor: 30_000,
+      fromAccountId: asset.id, toAccountId: liability.id,
+    })
+    for (const { id, balanceMinor } of [{ id: asset.id, balanceMinor: 20_000 }, { id: liability.id, balanceMinor: 0 }]) {
+      const logical = fixture.projections.getAccountTransactions(id, query())
+      expect(logical.transactions).toEqual([expect.objectContaining({
+        id: parent.id, amountMinor: 150_000, bundle: { chargeMinor: 30_000, totalMinor: 180_000 },
+      })])
+      expect(logical.transactionBalances).toEqual([{ transactionId: parent.id, balanceMinor }])
+    }
+    for (const options of [{ groupId: parent.groupId! }, { includeDeleted: 'true' }]) {
+      const atomic = fixture.projections.getAccountTransactions(asset.id, query(options))
+      const [companion, transfer] = atomic.transactions
+      expect(atomic.transactions).toHaveLength(2)
+      expect(companion).toMatchObject({ type: 'expense', amountMinor: 30_000 })
+      expect(transfer).toMatchObject({ id: parent.id, amountMinor: 150_000 })
+      expect(transfer).not.toHaveProperty('bundle')
+      expect(atomic.transactionBalances).toEqual([
+        { transactionId: companion!.id, balanceMinor: 20_000 },
+        { transactionId: parent.id, balanceMinor: 50_000 },
+      ])
+    }
   })
 
   it('reverse-projects recent balances for asset and liability accounts', () => {

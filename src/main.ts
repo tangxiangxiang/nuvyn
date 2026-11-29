@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import './ui/tokens.css'
 import './style.css'
+import './features/ledger/ledgerUi.css'
 import './shiki.css'
 import 'katex/dist/katex.min.css'
 import NuvynUiRoot from './ui/NuvynUiRoot.vue'

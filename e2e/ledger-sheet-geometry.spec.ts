@@ -27,7 +27,7 @@ type Viewport = {
   height: number
 }
 
-async function ensureLedgerFixture(request: APIRequestContext, newerTransactions = 0): Promise<LedgerTransaction> {
+async function ensureLedgerFixture(request: APIRequestContext, newerTransactions = 0, note = ''): Promise<LedgerTransaction> {
   const fixtureId = crypto.randomUUID()
   const openingDate = '2026-01-01'
 
@@ -90,7 +90,7 @@ async function ensureLedgerFixture(request: APIRequestContext, newerTransactions
       categoryId: category.id,
       occurredAt: instantFromLocalDateTime(`${openingDate}T12:00`, settings.timezone),
       payee: `Closure geometry fixture ${fixtureId}`,
-      note: '',
+      note,
     },
     headers: { 'Idempotency-Key': `closure-transaction-${fixtureId}` },
   })
@@ -176,6 +176,90 @@ test('Ledger create sheet keeps full-width bottom-anchored mobile geometry', asy
   await assertMobileGeometry(page.getByTestId('ledger-transaction-sheet'), viewport)
   await dialog.getByRole('button', { name: '取消' }).click()
   await expect(dialog).toBeHidden()
+})
+
+test('transaction sheets share typography, controls and scroll styling', async ({ page, request }) => {
+  const transaction = await ensureLedgerFixture(request, 0, `${'较长的交易备注。\n'.repeat(35)}备注末行`)
+  await page.addInitScript(() => {
+    localStorage.setItem('nuvyn.theme', localStorage.getItem('nuvyn.theme') ?? 'light')
+  })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const create = await openCreateSheet(page, request)
+  const readStyle = (locator: import('@playwright/test').Locator, properties: string[]) => locator.evaluate(
+    (element, keys) => keys.map((key) => getComputedStyle(element).getPropertyValue(key)),
+    properties,
+  )
+  const titleKeys = ['font-size', 'font-weight', 'letter-spacing', 'line-height', 'color']
+  const shellKeys = ['width', 'max-height', 'border-radius', 'border-color', 'background-image', 'backdrop-filter', 'scrollbar-width']
+  const buttonKeys = ['height', 'font-size', 'font-weight', 'border-radius', 'padding-inline-start']
+  const title = await readStyle(create.getByRole('heading', { level: 2 }), titleKeys)
+  const shell = await readStyle(create, shellKeys)
+  const button = await readStyle(create.getByRole('button', { name: '取消', exact: true }), buttonKeys)
+  const close = await readStyle(create.getByRole('button', { name: '关闭记账窗口' }), buttonKeys)
+  expect(shell.at(-1)).toBe('none')
+  await create.locator('.ledger-date-time-picker-trigger').click()
+  const date = page.locator('.ledger-date-time-dialog')
+  const desktopActions = date.getByRole('button', { name: /^(取消|确认)$/ })
+  await expect(desktopActions).toHaveCount(2)
+  for (const action of await desktopActions.all()) {
+    const height = await action.evaluate((element) => parseFloat(getComputedStyle(element).height))
+    expect(height).toBeLessThanOrEqual(32)
+  }
+  await date.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(date).toBeHidden()
+  await create.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(create).toBeHidden()
+
+  await page.goto(`/ledger/transactions?search=${encodeURIComponent(transaction.payee)}`)
+  const row = page.getByTestId(`ledger-transaction-row-${transaction.id}`)
+  await row.click()
+  const detail = page.getByTestId('ledger-transaction-detail-sheet')
+  await expect(detail).toBeVisible()
+  expect(await readStyle(detail.getByRole('heading', { level: 2 }), titleKeys)).toEqual(title)
+  expect(await readStyle(detail, shellKeys)).toEqual(shell)
+  expect(await readStyle(detail.getByRole('button', { name: '编辑交易' }), buttonKeys)).toEqual(button)
+  expect(await readStyle(detail.getByRole('button', { name: '关闭交易详情' }), buttonKeys)).toEqual(close)
+  await expect(detail.locator('.n-statistic-value__content')).toHaveCSS('color',
+    await row.locator('.ledger-transaction-amount').evaluate((element) => getComputedStyle(element).color))
+  await expect(detail.getByText(/备注末行/)).toBeAttached()
+  await expect(detail.locator('.ledger-detail-content')).toBeFocused()
+  await detail.hover()
+  await detail.evaluate((element) => { element.scrollTop = 0 })
+  await page.mouse.wheel(0, 120)
+  await expect.poll(() => detail.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+  await detail.locator('.ledger-detail-content').press('End')
+  await expect(detail.getByRole('button', { name: '删除记录' })).toBeInViewport()
+  await expect(detail).toHaveCSS('scrollbar-width', 'none')
+  await detail.getByRole('button', { name: '关闭交易详情' }).click()
+  await expect(detail).toBeHidden()
+
+  await page.evaluate(() => localStorage.setItem('nuvyn.theme', 'dark'))
+  await page.reload()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await row.click()
+  await expect(detail.locator('.n-statistic-value__content')).toHaveCSS('color',
+    await row.locator('.ledger-transaction-amount').evaluate((element) => getComputedStyle(element).color))
+  await detail.getByRole('button', { name: '关闭交易详情' }).click()
+
+  for (const width of [430, 320]) {
+    const viewport = { width, height: 700 }
+    await page.setViewportSize(viewport)
+    const sheet = await openCreateSheet(page, request)
+    await assertMobileGeometry(sheet, viewport)
+    await sheet.locator('.ledger-date-time-picker-trigger').click()
+    await expect(date).toBeVisible()
+    const touchActions = date.getByRole('button', { name: /^(取消|确认)$/ })
+    await expect(touchActions).toHaveCount(2)
+    for (const action of await touchActions.all()) {
+      await expect(action).toHaveCSS('min-height', '44px')
+      await expect.poll(async () => (await action.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1)
+    await date.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(date).toBeHidden()
+    await sheet.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(sheet).toBeHidden()
+  }
 })
 
 test('Ledger groups and selects frequently used categories across desktop, tablet and mobile', async ({ page, request }) => {

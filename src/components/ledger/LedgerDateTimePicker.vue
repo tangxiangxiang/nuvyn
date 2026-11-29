@@ -142,7 +142,7 @@ defineExpose({
   </NInput>
   <NModal v-model:show="show">
     <section
-      class="ledger-date-time-dialog"
+      class="ledger-date-time-dialog ledger-scroll-area ledger-scroll-scope"
       role="dialog"
       aria-modal="true"
       :aria-label="props.label"
@@ -160,8 +160,8 @@ defineExpose({
         @update:formatted-value="updateValue"
       />
       <div class="ledger-date-time-actions">
-        <NButton attr-type="button" @click="show = false">取消</NButton>
-        <NButton attr-type="button" type="primary" :disabled="!draftValue || props.disabled" @click="confirmValue">确认</NButton>
+        <NButton attr-type="button" size="small" @click="show = false">取消</NButton>
+        <NButton attr-type="button" size="small" type="primary" :disabled="!draftValue || props.disabled" @click="confirmValue">确认</NButton>
       </div>
     </section>
   </NModal>

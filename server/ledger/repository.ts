@@ -580,6 +580,7 @@ export interface LedgerRepository {
     positions: readonly { readonly occurredAt: number; readonly createdAt: number; readonly id: string }[],
   ): ReadonlyMap<string, number>
   listActiveTransactionsForAccount(accountId: string): LedgerTransaction[]
+  iterateActiveTransactionsForAccount(accountId: string): Iterable<LedgerTransaction>
   listActiveTransactionsForAccountInRange(
     accountId: string,
     options: { readonly from: number; readonly to: number },
@@ -1044,7 +1045,7 @@ function transactionSearchPredicate(
   )`
 }
 
-function isLogicalTransactionQuery(options: LedgerTransactionQueryOptions): boolean {
+export function isLogicalTransactionQuery(options: Pick<LedgerTransactionQueryOptions, 'groupId' | 'includeDeleted'>): boolean {
   return options.groupId === undefined && options.includeDeleted !== true
 }
 
@@ -1455,6 +1456,12 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
       return statements.listActiveTransactionsForAccount
         .all({ accountId })
         .map(ledgerTransactionFromRow)
+    },
+
+    *iterateActiveTransactionsForAccount(accountId: string): Iterable<LedgerTransaction> {
+      for (const row of statements.listActiveTransactionsForAccount.iterate({ accountId })) {
+        yield ledgerTransactionFromRow(row)
+      }
     },
 
     listActiveTransactionsForAccountInRange(

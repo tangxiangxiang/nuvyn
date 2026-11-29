@@ -3322,20 +3322,6 @@ main.container.auth-page-shell {
   backdrop-filter: saturate(120%) blur(6px);
 }
 
-/* Keep the transaction sheet's modal mask glassy without changing the
-   appearance of unrelated Naive UI dialogs. */
-body:has(.ledger-sheet-card) .n-modal-mask {
-  background: color-mix(in srgb, var(--bg) 24%, rgba(15, 23, 42, 0.38));
-  -webkit-backdrop-filter: saturate(125%) blur(8px);
-  backdrop-filter: saturate(125%) blur(8px);
-}
-
-body:has(.ledger-detail-sheet-card) .n-modal-mask {
-  background: color-mix(in srgb, var(--bg) 30%, rgba(15, 23, 42, 0.42));
-  -webkit-backdrop-filter: saturate(130%) blur(10px);
-  backdrop-filter: saturate(130%) blur(10px);
-}
-
 /* Scope the Diary glass mask to the Naive UI modal that owns its dialog card.
    Confirm dialogs live in sibling modal containers and keep their own mask. */
 .n-modal-container:has(.diary-life-dialog) > .n-modal-mask {

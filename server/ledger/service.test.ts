@@ -1551,6 +1551,254 @@ describe('Ledger Transaction and Adjustment service lifecycle', () => {
   })
 })
 
+describe('Ledger financial write safety', () => {
+  const max = Number.MAX_SAFE_INTEGER
+
+  function setup() {
+    const fixture = freshService()
+    initialize(fixture.service)
+    const income = createCategory(fixture.service, 'safe-income', { kind: 'income', name: 'Test income' })
+    const expense = createCategory(fixture.service, 'safe-expense')
+    const { db } = fixture.database
+    const snapshot = () => ({
+      transactions: db.prepare('SELECT * FROM ledger_transactions ORDER BY id').all(),
+      exclusions: db.prepare('SELECT * FROM ledger_transaction_statistics_exclusions').all(),
+      batches: db.prepare('SELECT * FROM ledger_transaction_deletion_batches').all(),
+      members: db.prepare('SELECT * FROM ledger_transaction_deletion_members').all(),
+      revisions: db.prepare('SELECT * FROM ledger_ai_changes ORDER BY revision').all(),
+      idempotency: db.prepare('SELECT * FROM ledger_idempotency ORDER BY operation_scope, idempotency_key').all(),
+    })
+    return { ...fixture, income, expense, snapshot }
+  }
+
+  it.each([
+    { type: 'income', nature: 'asset', openingBalanceMinor: max },
+    { type: 'expense', nature: 'asset', openingBalanceMinor: -max },
+    { type: 'expense', nature: 'liability', openingBalanceMinor: max },
+  ] as const)('rolls back an overflowing $type for a $nature account', ({ type, nature, openingBalanceMinor }) => {
+    const { service, income, expense, snapshot } = setup()
+    const account = createAccount(service, 'safe-account', {
+      nature, type: nature === 'asset' ? 'bank' : 'loan', openingBalanceMinor,
+    })
+    const request = transactionRequest({
+      type, accountId: account.id, categoryId: (type === 'income' ? income : expense).id, amountMinor: 1,
+    })
+    const before = snapshot()
+    expectLedgerError(() => service.createTransaction(request, 'safe-create'), 'ledger-money-overflow')
+    expect(snapshot()).toEqual(before)
+    expect(service.getAccount(account.id).currentBalanceMinor).toBe(openingBalanceMinor)
+    const retry = transactionRequest({ ...request, type: type === 'income' ? 'expense' : 'income', categoryId: (type === 'income' ? expense : income).id })
+    expect(service.createTransaction(retry, 'safe-create').responseStatus).toBe(201)
+    expect(service.getAccount(account.id).currentBalanceMinor).toBe(openingBalanceMinor - Math.sign(openingBalanceMinor))
+  })
+
+  it('rolls back a transfer when only the destination overflows', () => {
+    const { service, snapshot } = setup()
+    const source = createAccount(service, 'safe-source')
+    const destination = createAccount(service, 'safe-destination', { name: 'Destination', openingBalanceMinor: max })
+    const before = snapshot()
+    expectLedgerError(() => service.createTransaction(transactionRequest({
+      type: 'transfer', fromAccountId: source.id, toAccountId: destination.id, amountMinor: 1,
+    }), 'safe-transfer'), 'ledger-money-overflow')
+    expect(snapshot()).toEqual(before)
+    expect(service.getAccount(source.id).currentBalanceMinor).toBe(0)
+    expect(service.getAccount(destination.id).currentBalanceMinor).toBe(max)
+  })
+
+  it('checks withdrawal totals and restores the requested amount before editing', () => {
+    const { service, repository, snapshot } = setup()
+    // Both account balances would fit even if the actual debit did not.
+    const source = createAccount(service, 'safe-source', { openingBalanceMinor: max })
+    const destination = createAccount(service, 'safe-destination', { name: 'Destination' })
+    const request = transactionRequest({
+      type: 'transfer', transferKind: 'withdrawal', fromAccountId: source.id,
+      toAccountId: destination.id, amountMinor: max, feeMinor: 1, feeMode: 'extra',
+    })
+    const before = snapshot()
+    expectLedgerError(() => service.createTransaction(request, 'safe-withdrawal'), 'ledger-money-overflow')
+    expect(snapshot()).toEqual(before)
+    const deducted = transactionFromResult(service.createTransaction(
+      transactionRequest({ ...request, feeMode: 'deducted' }), 'safe-withdrawal',
+    ))
+    expect(deducted.amountMinor).toBe(max - 1)
+    expect(service.getAccount(source.id).currentBalanceMinor).toBe(0)
+    const deductedState = snapshot()
+    expectLedgerError(() => service.patchTransaction(deducted.id, {
+      expectedVersion: deducted.version, feeMode: 'extra',
+    }), 'ledger-money-overflow')
+    expect(snapshot()).toEqual(deductedState)
+    const extra = service.patchTransaction(deducted.id, {
+      expectedVersion: deducted.version, feeMode: 'extra', amountMinor: max - 1,
+    })
+    expect(extra).toMatchObject({ amountMinor: max - 1, feeMode: 'extra' })
+    const back = service.patchTransaction(deducted.id, { expectedVersion: extra.version, feeMode: 'deducted' })
+    expect(back).toMatchObject({ amountMinor: max - 2, feeMode: 'deducted' })
+    expect(repository.listTransactionsByGroupId(deducted.groupId!)).toHaveLength(2)
+  })
+
+  it('validates a converted repayment using the original withdrawal request amount', () => {
+    const { service, snapshot } = setup()
+    const source = createAccount(service, 'safe-source')
+    const destination = createAccount(service, 'safe-destination', { name: 'Destination' })
+    const loan = createAccount(service, 'safe-loan', { name: 'Loan', type: 'loan', nature: 'liability' })
+    const request = {
+      type: 'transfer', fromAccountId: source.id, toAccountId: loan.id,
+      transferKind: 'repayment', amountMinor: max, feeMinor: 1,
+    }
+    expectLedgerError(() => service.createTransaction(transactionRequest(request), 'safe-repayment'), 'ledger-money-overflow')
+    expectLedgerError(() => service.createTransaction(transactionRequest({
+      ...request, feeMinor: -max,
+    }), 'safe-repayment'), 'ledger-money-non-positive')
+    const deducted = transactionFromResult(service.createTransaction(transactionRequest({
+      ...request, toAccountId: destination.id, transferKind: 'withdrawal', feeMode: 'deducted',
+    }), 'safe-repayment'))
+    const before = snapshot()
+    const patch = { expectedVersion: deducted.version, transferKind: 'repayment', toAccountId: loan.id }
+    expectLedgerError(() => service.patchTransaction(deducted.id, patch), 'ledger-money-overflow')
+    expect(snapshot()).toEqual(before)
+    const rebate = service.patchTransaction(deducted.id, { ...patch, feeMinor: -(max - 1) })
+    expect(rebate.amountMinor).toBe(max)
+    expect(service.getAccount(source.id).currentBalanceMinor).toBe(-1)
+  })
+
+  it('checks the final grouped balance and rolls back companion and exclusion edits', () => {
+    const { service, snapshot } = setup()
+    const source = createAccount(service, 'safe-source', { openingBalanceMinor: -max + 1 })
+    const destination = createAccount(service, 'safe-destination', { name: 'Destination' })
+    const loan = createAccount(service, 'safe-loan', { name: 'Loan', type: 'loan', nature: 'liability' })
+    const request = {
+      type: 'transfer', fromAccountId: source.id, toAccountId: loan.id,
+      transferKind: 'repayment', amountMinor: 2,
+    }
+    const beforeCreate = snapshot()
+    expectLedgerError(() => service.createTransaction(transactionRequest({
+      ...request, feeMinor: 1,
+    }), 'safe-bundle'), 'ledger-money-overflow')
+    expect(snapshot()).toEqual(beforeCreate)
+    const repayment = transactionFromResult(service.createTransaction(transactionRequest({
+      ...request, feeMinor: -1,
+    }), 'safe-bundle'))
+    expect(service.getAccount(source.id).currentBalanceMinor).toBe(-max)
+    service.excludeTransactionFromStatistics(repayment.id)
+    const beforePatch = snapshot()
+    expectLedgerError(() => service.patchTransaction(repayment.id, {
+      expectedVersion: repayment.version, transferKind: 'withdrawal', toAccountId: destination.id, feeMinor: 1,
+    }), 'ledger-money-overflow')
+    expect(snapshot()).toEqual(beforePatch)
+    expectLedgerError(() => service.patchTransaction(repayment.id, {
+      expectedVersion: repayment.version, feeMinor: 1,
+    }), 'ledger-money-overflow')
+    expect(snapshot()).toEqual(beforePatch)
+  })
+
+  it('accepts a safe final balance despite an out-of-range partial sum in reverse transaction order', () => {
+    const { service, income, expense } = setup()
+    const source = createAccount(service, 'safe-source', { openingDate: '2025-12-31' })
+    const loan = createAccount(service, 'safe-loan', { name: 'Loan', type: 'loan', nature: 'liability' })
+    service.createTransaction(transactionRequest({
+      type: 'income', accountId: source.id, categoryId: income.id, amountMinor: max,
+      occurredAt: TEST_NOW - 2,
+    }), 'safe-earlier-credit')
+    service.createTransaction(transactionRequest({
+      type: 'expense', accountId: source.id, categoryId: expense.id, amountMinor: max,
+      occurredAt: TEST_NOW - 1,
+    }), 'safe-later-debit')
+    expect(service.getAccount(source.id).currentBalanceMinor).toBe(0)
+    transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'transfer', transferKind: 'repayment', fromAccountId: source.id, toAccountId: loan.id,
+      amountMinor: 2, feeMinor: -1,
+    }), 'safe-final-balance'))
+    expect(service.getAccount(source.id).currentBalanceMinor).toBe(-1)
+  })
+
+  it('validates both the original and new account on an edit and rolls back an unsafe deletion', () => {
+    const { service, income, expense, snapshot } = setup()
+    const original = createAccount(service, 'safe-original', { openingBalanceMinor: max })
+    const other = createAccount(service, 'safe-other', { name: 'Other', openingBalanceMinor: -max })
+    const third = createAccount(service, 'safe-third', { name: 'Third' })
+    const debit = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'expense', accountId: original.id, categoryId: expense.id, amountMinor: 2,
+    }), 'safe-debit'))
+    const credit = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'income', accountId: original.id, categoryId: income.id, amountMinor: 1,
+    }), 'safe-credit'))
+    const before = snapshot()
+    expectLedgerError(() => service.patchTransaction(debit.id, {
+      expectedVersion: debit.version, accountId: third.id, amountMinor: 1,
+    }), 'ledger-money-overflow')
+    expect(snapshot()).toEqual(before)
+    expectLedgerError(() => service.deleteTransaction(debit.id, { expectedVersion: debit.version }), 'ledger-money-overflow')
+    expect(snapshot()).toEqual(before)
+    expect(service.getAccount(original.id).currentBalanceMinor).toBe(max - 1)
+    service.deleteTransaction(credit.id, { expectedVersion: credit.version })
+    const beforeNewAccount = snapshot()
+    expectLedgerError(() => service.patchTransaction(debit.id, {
+      expectedVersion: debit.version, accountId: other.id,
+    }), 'ledger-money-overflow')
+    expect(snapshot()).toEqual(beforeNewAccount)
+    expect(service.deleteTransaction(debit.id, { expectedVersion: debit.version }).deletedAt).toBe(TEST_NOW)
+  })
+
+  it('checks only affected account histories once and keeps opening edits and adjustments guarded', () => {
+    const { service, income, repository, snapshot } = setup()
+    const account = createAccount(service, 'safe-adjustment')
+    const updated = service.patchAccount(account.id, { expectedVersion: account.version, openingBalanceMinor: -max })
+    expect(updated.currentBalanceMinor).toBe(-max)
+    expectLedgerError(() => service.patchAccount(account.id, {
+      expectedVersion: updated.version, openingBalanceMinor: max + 1,
+    }), 'ledger-validation-failed')
+    const destination = createAccount(service, 'safe-destination', { name: 'Destination' })
+    const unrelated = createAccount(service, 'safe-unrelated', { name: 'Unrelated' })
+    const credit = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'income', accountId: account.id, categoryId: income.id, amountMinor: max,
+    }), 'safe-adjustment-credit'))
+    const iterate = vi.spyOn(repository, 'iterateActiveTransactionsForAccount')
+    const transfer = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'transfer', fromAccountId: account.id, toAccountId: destination.id, amountMinor: 2,
+      transferKind: 'withdrawal', feeMinor: 1, feeMode: 'deducted',
+    }), 'safe-source-withdrawal'))
+    expect(transfer.amountMinor).toBe(1)
+    expect(iterate.mock.calls).toEqual([[account.id], [destination.id]])
+    expect(iterate).not.toHaveBeenCalledWith(unrelated.id)
+    expect(service.getAccount(account.id).currentBalanceMinor).toBe(-2)
+    const before = snapshot()
+    expectLedgerError(() => service.adjustAccount(account.id, {
+      expectedCalculatedBalanceMinor: -2, targetBalanceMinor: 1, occurredAt: TEST_NOW, note: 'Safe delta only',
+    }, 'safe-adjustment-request'), 'ledger-money-overflow')
+    expect(snapshot()).toEqual(before)
+    expectLedgerError(() => service.patchAccount(account.id, {
+      expectedVersion: updated.version, openingBalanceMinor: 0,
+    }), 'ledger-validation-failed')
+    expect(service.getTransaction(credit.id).amountMinor).toBe(max)
+  })
+
+  it('keeps both members and the deletion batch intact when a grouped restore would overflow', () => {
+    const { service, expense, snapshot } = setup()
+    const source = createAccount(service, 'safe-source', { openingBalanceMinor: -max + 3 })
+    const loan = createAccount(service, 'safe-loan', { name: 'Loan', type: 'loan', nature: 'liability' })
+    const parent = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'transfer', transferKind: 'repayment', fromAccountId: source.id, toAccountId: loan.id,
+      amountMinor: 2, feeMinor: 1,
+    }), 'safe-restore'))
+    service.excludeTransactionFromStatistics(parent.id)
+    service.deleteTransaction(parent.id, { expectedVersion: parent.version })
+    const entry = service.listTransactionRecycleBin({ legacy: false, limit: 20, offset: 0 }).entries[0]!
+    const debit = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'expense', accountId: source.id, categoryId: expense.id, amountMinor: 1,
+    }), 'safe-restore-blocker'))
+    const command = { batchId: entry.batchId, expectedVersion: entry.transaction.version }
+    const before = snapshot()
+    expectLedgerError(() => service.restoreDeletedTransaction(parent.id, command), 'ledger-money-overflow')
+    expect(snapshot()).toEqual(before)
+    expect(service.getAccount(source.id).currentBalanceMinor).toBe(-max + 2)
+    service.deleteTransaction(debit.id, { expectedVersion: debit.version })
+    expect(service.restoreDeletedTransaction(parent.id, command)).toMatchObject({
+      deletedAt: null, excludedFromStatistics: true,
+    })
+    expect(service.getAccount(source.id).currentBalanceMinor).toBe(-max)
+  })
+})
+
 describe('Ledger Category service lifecycle', () => {
   it('uses normalized identity for create/rename/kind changes, including archived rows', () => {
     const { service } = freshService()

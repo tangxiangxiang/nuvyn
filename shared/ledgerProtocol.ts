@@ -490,7 +490,8 @@ export interface LedgerAccountBalanceTrendPoint {
   readonly date: string
   /** Next local-day start for historical points; the captured instant for today. */
   readonly timestamp: number
-  readonly balanceMinor: number
+  /** Null when the represented local date precedes the account opening date. */
+  readonly balanceMinor: number | null
 }
 
 export interface LedgerAccountBalanceTrendDto {

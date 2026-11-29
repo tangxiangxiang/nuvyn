@@ -155,12 +155,17 @@ describe('Ledger frontend API boundary', () => {
   })
 
   it('requests and validates the account balance trend projection', async () => {
+    const points = [
+      { date: '2026-09-04', timestamp: 1_700_000_000_000, balanceMinor: null },
+      { date: '2026-09-05', timestamp: 1_700_086_400_000, balanceMinor: 0 },
+      { date: '2026-09-06', timestamp: 1_700_172_800_000, balanceMinor: -12_300 },
+    ]
     mockedAuthFetch.mockResolvedValue(response({
       range: 7,
-      points: [{ date: '2026-09-06', timestamp: 1_700_000_000_000, balanceMinor: 12_300 }],
+      points,
     }))
 
-    await expect(getLedgerAccountBalanceTrend('account 1', 7)).resolves.toMatchObject({ range: 7 })
+    await expect(getLedgerAccountBalanceTrend('account 1', 7)).resolves.toEqual({ range: 7, points })
     expect(mockedAuthFetch).toHaveBeenCalledWith(
       '/api/ledger/accounts/account%201/balance-trend?range=7',
       {},
@@ -170,6 +175,12 @@ describe('Ledger frontend API boundary', () => {
     await expect(getLedgerAccountBalanceTrend('account-1', 7)).rejects.toMatchObject({
       code: 'ledger-malformed-response',
     })
+    for (const balanceMinor of [undefined, '0', 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      mockedAuthFetch.mockResolvedValue(response({ range: 7, points: [{ ...points[0], balanceMinor }] }))
+      await expect(getLedgerAccountBalanceTrend('account-1', 7)).rejects.toMatchObject({
+        code: 'ledger-malformed-response',
+      })
+    }
   })
 
   it('validates server-projected running balances for Account Detail', async () => {

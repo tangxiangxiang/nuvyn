@@ -8,6 +8,7 @@ import { useConfirm, type CancellableConfirm } from '../../composables/useConfir
 import { useToast } from '../../composables/useToast'
 import { ledgerErrorMessage } from '../../features/ledger/ledgerErrors'
 import { formatLedgerMoney } from '../../features/ledger/money'
+import { ledgerTransactionPresentationKind } from '../../features/ledger/presentation'
 import { formatLedgerDateTime } from '../../features/ledger/time'
 import { useLedgerStore } from '../../features/ledger/ledgerStore'
 import { createLedgerTransactionPrefill, readLedgerTransferGroup, type LedgerTransactionPrefill } from '../../features/ledger/transactionPrefill'
@@ -68,9 +69,12 @@ const repeatPrefill = computed(() => {
 const groupedFee = computed(() => groupTransactions.value.find((item) => item.type === 'expense' || item.type === 'income') ?? null)
 const groupedTotalMinor = computed(() => {
   const value = transaction.value
+  if (value?.type !== 'transfer') return null
+  if (value.bundle) return value.bundle.totalMinor
   const fee = groupedFee.value
-  if (!value || value.type !== 'transfer' || !fee || (fee.type !== 'expense' && fee.type !== 'income')) return null
-  return value.amountMinor + (fee.type === 'income' ? -fee.amountMinor : fee.amountMinor)
+  if (!fee) return null
+  const totalMinor = value.amountMinor + (fee.type === 'income' ? -fee.amountMinor : fee.amountMinor)
+  return Number.isSafeInteger(totalMinor) ? totalMinor : null
 })
 const canDelete = computed(() => canEdit.value && archivedAccounts.value.length === 0)
 const canUpdateStatistics = computed(() => !groupedCompanion.value && transaction.value?.deletedAt === null
@@ -306,7 +310,7 @@ async function remove(): Promise<void> {
     :on-after-leave="() => emit('afterLeave')"
   >
     <NCard
-      class="ledger-detail-sheet-card ledger-detail-sheet"
+      class="ledger-detail-sheet-card ledger-detail-sheet ledger-transaction-modal ledger-scroll-area"
       data-testid="ledger-transaction-detail-sheet"
       :bordered="false"
       size="small"
@@ -317,7 +321,7 @@ async function remove(): Promise<void> {
       <template #header>
           <div>
             <p class="ledger-eyebrow">交易详情</p>
-            <h2 id="ledger-transaction-detail-title">{{ typeLabel(transaction) }}</h2>
+            <h2 class="ledger-transaction-modal-title" id="ledger-transaction-detail-title">{{ typeLabel(transaction) }}</h2>
           </div>
       </template>
       <template #header-extra>
@@ -328,7 +332,7 @@ async function remove(): Promise<void> {
         <LedgerTransactionEditForm v-if="editSession" :key="editSession.transaction.id" :transaction="editSession.transaction" :group-transactions="editSession.group" @saved="onSaved" @dirty="editDirty = $event" @cancel="requestEditCancel" />
         <template v-else>
           <NCard class="ledger-transaction-hero" :bordered="false" size="small">
-            <NStatistic label="金额" :value="amountLabel(transaction)" :class="`is-${transaction.type}`" />
+            <NStatistic label="金额" :value="amountLabel(transaction)" :class="`is-${ledgerTransactionPresentationKind(transaction)}`" />
             <small>{{ formatLedgerDateTime(transaction.occurredAt, store.settings.value?.timezone ?? 'UTC') }}</small>
           </NCard>
 
@@ -383,7 +387,7 @@ async function remove(): Promise<void> {
             <NButton v-if="canEdit || groupedCompanion" class="ledger-secondary-button" attr-type="button" size="small" :bordered="false" :disabled="Boolean(restoringId) || updatingStatistics || !editReady" :loading="canEdit && groupStatus === 'loading'" :title="groupedCompanion ? '请从关联的还款记录中统一操作' : undefined" @click="startEdit">编辑交易</NButton>
             <NButton v-if="canUpdateStatistics" class="ledger-secondary-button" attr-type="button" size="small" :bordered="false" :loading="updatingStatistics" :disabled="updatingStatistics || Boolean(restoringId)" @click="toggleStatistics">{{ transaction.excludedFromStatistics ? '恢复计入统计' : '不计入统计' }}</NButton>
             <NButton v-if="canDelete" class="ledger-danger-button" attr-type="button" size="small" :bordered="false" :disabled="Boolean(restoringId) || updatingStatistics" @click="remove">删除记录</NButton>
-            <NButton v-else-if="canEdit && archivedAccounts.length" class="ledger-secondary-button ledger-wide-action" attr-type="button" size="small" :bordered="false" disabled>恢复账户后可删除</NButton>
+            <NButton v-else-if="canEdit && archivedAccounts.length" class="ledger-secondary-button" attr-type="button" size="small" :bordered="false" disabled>恢复账户后可删除</NButton>
             <NButton v-else-if="groupedCompanion" class="ledger-danger-button" attr-type="button" size="small" :bordered="false" disabled title="请从关联的还款记录中统一操作">删除记录</NButton>
           </div>
         </template>
@@ -393,37 +397,17 @@ async function remove(): Promise<void> {
 </template>
 
 <style scoped>
-.ledger-detail-sheet-card {
-  align-self: center;
-  width: min(100%, 620px);
-  max-height: min(92vh, 820px);
-  margin: auto;
-  overflow: auto;
-  box-sizing: border-box;
-  border: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
-  border-radius: 18px 18px 12px 12px;
-  background:
-    linear-gradient(135deg, color-mix(in srgb, var(--accent) 7%, transparent), transparent 46%),
-    color-mix(in srgb, var(--bg-soft) 78%, transparent);
-  box-shadow: 0 24px 70px color-mix(in srgb, #0f172a 30%, transparent), inset 0 1px 0 color-mix(in srgb, #fff 28%, transparent);
-  -webkit-backdrop-filter: saturate(150%) blur(24px);
-  backdrop-filter: saturate(150%) blur(24px);
-  color: var(--text);
-}
 .ledger-detail-sheet-card :deep(.n-card__content) { display: grid; gap: 16px; }
-.ledger-detail-sheet-card :deep(.n-card__header) { align-items: flex-start; gap: 16px; padding-bottom: 2px; }
 .ledger-eyebrow { margin: 0 0 5px; color: var(--accent); font-size: .72rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
-.ledger-detail-sheet-card h2 { margin: 0; color: var(--text-h); font-size: 1.45rem; letter-spacing: -.02em; line-height: 1.25; }
-.ledger-close-button { width: 36px; height: 36px; padding: 0; border: 1px solid color-mix(in srgb, var(--border) 86%, transparent); border-radius: 9px; background: color-mix(in srgb, var(--bg) 42%, transparent); color: var(--text-muted); font-size: 1.3rem; line-height: 1; cursor: pointer; transition: border-color .18s ease, background-color .18s ease, color .18s ease; }
-.ledger-close-button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
-.ledger-close-button:disabled { cursor: wait; opacity: .65; }
 .ledger-detail-content { display: grid; gap: 16px; outline: none; }
 .ledger-transaction-hero { border: 1px solid color-mix(in srgb, var(--accent) 16%, var(--border)); border-radius: 12px; background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 10%, transparent), transparent 68%), color-mix(in srgb, var(--bg-soft) 58%, transparent); }
 .ledger-transaction-hero :deep(.n-card__content) { display: grid; gap: 6px; padding: 18px; }
 .ledger-transaction-hero :deep(.n-statistic-label) { color: var(--text-muted); font-size: .76rem; }
 .ledger-transaction-hero :deep(.n-statistic-value) { color: var(--text-h); font-size: 1.8rem; font-variant-numeric: tabular-nums; letter-spacing: -.025em; }
-.ledger-transaction-hero :deep(.n-statistic.is-income .n-statistic-value) { color: #18794e; }
-.ledger-transaction-hero :deep(.n-statistic.is-expense .n-statistic-value) { color: #b42318; }
+.ledger-transaction-hero :deep(.n-statistic-value__content) { color: inherit; }
+.ledger-transaction-hero :deep(.n-statistic.is-income .n-statistic-value) { color: var(--nuvyn-positive); }
+.ledger-transaction-hero :deep(.n-statistic.is-expense .n-statistic-value) { color: var(--nuvyn-negative); }
+.ledger-transaction-hero :deep(.n-statistic.is-repayment .n-statistic-value) { color: var(--ledger-repayment); }
 .ledger-transaction-hero small { color: var(--text-muted); font-size: .75rem; }
 .ledger-detail-list { display: grid; margin: 0; padding: 5px 14px; border: 1px solid color-mix(in srgb, var(--border) 48%, transparent); border-radius: 11px; background: color-mix(in srgb, var(--bg) 18%, transparent); }
 .ledger-detail-row { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 16px; align-items: baseline; padding: 10px 0; }
@@ -442,21 +426,9 @@ async function remove(): Promise<void> {
 .ledger-form-error { margin: 0; color: #b42318; font-size: .81rem; }
 .ledger-form-error :deep(.n-alert-body) { color: #b42318; }
 .ledger-form-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
-.ledger-primary-button,
-.ledger-secondary-button,
-.ledger-danger-button { display: inline-flex; width: 88px; min-width: 88px; height: 32px; min-height: 32px; align-items: center; justify-content: center; padding: 6px 12px; box-sizing: border-box; border-radius: 8px; font: inherit; font-size: .78rem; font-weight: 650; cursor: pointer; }
-.ledger-wide-action { width: auto; min-width: 132px; }
-.ledger-primary-button { border: 1px solid var(--accent); background: var(--accent); color: #fff; }
-.ledger-primary-button:hover { background: var(--accent-hover); }
-.ledger-secondary-button { border: 1px solid color-mix(in srgb, var(--border) 86%, transparent); background: color-mix(in srgb, var(--bg) 34%, transparent); color: var(--text-h); }
-.ledger-secondary-button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .ledger-danger-button { border: 1px solid color-mix(in srgb, #b42318 55%, var(--border)); background: transparent; color: #b42318; }
 .ledger-danger-button:hover:not(:disabled) { background: color-mix(in srgb, #b42318 8%, transparent); }
-.ledger-primary-button:disabled,
-.ledger-secondary-button:disabled,
-.ledger-danger-button:disabled { cursor: wait; opacity: .65; }
 @media (max-width: 600px) {
-  .ledger-detail-sheet-card { align-self: flex-end; width: 100%; max-height: 100%; margin: auto 0 0; border-radius: 16px 16px 0 0; }
   .ledger-form-actions > * { flex: 1 1 88px; }
 }
 </style>

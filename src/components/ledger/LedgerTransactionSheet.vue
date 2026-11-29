@@ -450,7 +450,7 @@ async function retryPending(): Promise<void> {
     :on-after-enter="focusInitialInput"
   >
     <NCard
-      class="ledger-sheet-card ledger-sheet"
+      class="ledger-sheet-card ledger-sheet ledger-transaction-modal ledger-scroll-area"
       data-testid="ledger-transaction-sheet"
       :bordered="false"
       size="small"
@@ -460,7 +460,7 @@ async function retryPending(): Promise<void> {
     >
       <template #header>
           <div>
-            <h2 id="ledger-sheet-title">{{ formTitle }}</h2>
+            <h2 class="ledger-transaction-modal-title" id="ledger-sheet-title">{{ formTitle }}</h2>
           </div>
       </template>
       <template #header-extra>
@@ -544,13 +544,7 @@ async function retryPending(): Promise<void> {
 </template>
 
 <style scoped>
-.ledger-sheet-card { align-self: center; width: min(100%, 620px); max-height: min(92vh, 820px); margin: auto; overflow: auto; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--border) 68%, transparent); border-radius: 18px 18px 12px 12px; background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 5%, transparent), transparent 48%), color-mix(in srgb, var(--bg-soft) 68%, transparent); box-shadow: 0 24px 70px color-mix(in srgb, #0f172a 30%, transparent), inset 0 1px 0 color-mix(in srgb, #fff 32%, transparent); -webkit-backdrop-filter: saturate(145%) blur(22px); backdrop-filter: saturate(145%) blur(22px); color: var(--text); }
 .ledger-sheet-card :deep(.n-card__content) { display: grid; gap: 14px; }
-.ledger-sheet-card :deep(.n-card__header) { align-items: flex-start; gap: 16px; padding-bottom: 2px; }
-.ledger-sheet-card h2 { margin: 0; color: var(--text-h); font-size: 1.35rem; line-height: 1.25; }
-.ledger-close-button { width: 36px; height: 36px; padding: 0; border: 1px solid color-mix(in srgb, var(--border) 86%, transparent); border-radius: 9px; background: color-mix(in srgb, var(--bg) 58%, transparent); color: var(--text-muted); font-size: 1.3rem; line-height: 1; cursor: pointer; transition: border-color .18s ease, background-color .18s ease, color .18s ease; }
-.ledger-close-button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
-.ledger-close-button:disabled { cursor: wait; opacity: .6; }
 .ledger-entry-types { width: 100%; }
 .ledger-entry-types :deep(.n-tabs-rail) { padding: 3px; border: 1px solid color-mix(in srgb, var(--border) 82%, transparent); border-radius: 9px; background: color-mix(in srgb, var(--bg) 54%, transparent); }
 .ledger-entry-types :deep(.n-tabs-tab) { min-height: 30px; padding: 0 12px; border-radius: 7px; color: var(--text-muted); font: inherit; font-size: .78rem; transition: background-color .18s ease, color .18s ease; }
@@ -567,17 +561,8 @@ async function retryPending(): Promise<void> {
 .ledger-quick-create-row { display: flex; gap: 7px; }
 .ledger-quick-create-row :deep(.ledger-form-control) { flex: 1; min-width: 0; }
 .ledger-form-actions { display: flex; justify-content: flex-end; gap: 9px; margin: 2px -4px -4px; padding: 4px 4px 0; border-top: 1px solid color-mix(in srgb, var(--border) 72%, transparent); }
-.ledger-primary-button,
-.ledger-secondary-button { min-height: 32px; padding: 6px 12px; border-radius: 7px; font: inherit; font-size: .78rem; font-weight: 650; cursor: pointer; }
-.ledger-primary-button { border: 1px solid var(--accent); background: var(--accent); color: #fff; }
-.ledger-primary-button:hover:not(:disabled) { background: var(--accent-hover); }
-.ledger-secondary-button { border: 1px solid var(--border); background: var(--bg); color: var(--text-h); }
-.ledger-secondary-button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
-.ledger-primary-button:disabled,
-.ledger-secondary-button:disabled { cursor: wait; opacity: .65; }
 .ledger-form-error { margin: 0; color: #b42318; font-size: .81rem; line-height: 1.45; }
 @media (max-width: 600px) {
-  .ledger-sheet-card { align-self: flex-end; width: 100%; max-height: 100%; margin: auto 0 0; border-radius: 16px 16px 0 0; }
   .ledger-form-actions > * { flex: 1 1 140px; }
 }
 </style>
