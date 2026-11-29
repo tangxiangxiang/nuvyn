@@ -325,6 +325,63 @@ test('Accounts cards and lists use the desktop workspace height without mobile r
     expect(row.amountInsideRow).toBe(true)
     expect(row.nameBeforeAmount).toBe(true)
   }
+
+  const accountFixture = (await getAccounts(request)).find((item) => item.archivedAt === null)
+  expect(accountFixture).toBeTruthy()
+  if (!accountFixture) throw new Error('No active account available for the Dashboard scroll fixture')
+  const fixtureId = `ledger-dashboard-scroll-${Date.now()}`
+  for (let index = 0; index < 9; index += 1) {
+    const createAccount = await request.post('/api/ledger/accounts', {
+      data: {
+        name: `${fixtureId}-${index}`,
+        type: 'bank',
+        nature: 'asset',
+        openingBalanceMinor: 0,
+        openingDate: accountFixture.openingDate,
+        currency: accountFixture.currency,
+        note: '',
+      },
+      headers: { 'Idempotency-Key': `${fixtureId}-${index}` },
+    })
+    expect(createAccount.status(), await createAccount.text()).toBe(201)
+  }
+
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto('/ledger')
+  await expect(page.getByTestId('ledger-dashboard')).toBeVisible()
+  const assetsViewport = page.getByTestId('ledger-dashboard-assets-viewport')
+  await expect(assetsViewport).toHaveCSS('max-height', '280px')
+  await expect(assetsViewport).toHaveCSS('overflow-y', 'auto')
+  await expect(assetsViewport).toHaveCSS('scrollbar-width', 'none')
+  expect(await assetsViewport.evaluate((element) => getComputedStyle(element, '::-webkit-scrollbar').display)).toBe('none')
+  await expect.poll(() => assetsViewport.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true)
+
+  const accountAlignment = await page.getByTestId('ledger-dashboard-assets').evaluate((group) => {
+    const headingLabel = group.querySelector<HTMLElement>('h3 > span')
+    const headingAmount = group.querySelector<HTMLElement>('h3 > strong')
+    const firstRow = group.querySelector<HTMLElement>('.ledger-dashboard-account')
+    const firstIdentity = firstRow?.querySelector<HTMLElement>('.ledger-account-identity')
+    const firstAmount = firstRow?.querySelector<HTMLElement>('.ledger-account-amount')
+    if (!headingLabel || !headingAmount || !firstIdentity || !firstAmount) {
+      throw new Error('Dashboard asset group alignment nodes are missing')
+    }
+    return {
+      headingLabelLeft: headingLabel.getBoundingClientRect().left,
+      firstIdentityLeft: firstIdentity.getBoundingClientRect().left,
+      headingAmountRight: headingAmount.getBoundingClientRect().right,
+      firstAmountRight: firstAmount.getBoundingClientRect().right,
+    }
+  })
+  expect(Math.abs(accountAlignment.headingLabelLeft - accountAlignment.firstIdentityLeft)).toBeLessThanOrEqual(1)
+  expect(Math.abs(accountAlignment.headingAmountRight - accountAlignment.firstAmountRight)).toBeLessThanOrEqual(1)
+  expect(await assetsViewport.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+
+  await assetsViewport.hover()
+  await page.mouse.wheel(0, 360)
+  await expect.poll(() => assetsViewport.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+  await assetsViewport.focus()
+  await assetsViewport.press('Home')
+  await expect.poll(() => assetsViewport.evaluate((element) => element.scrollTop)).toBe(0)
 })
 
 test('transaction statistics exclusion keeps the row visible and is reversible from the context menu', async ({ page, request }) => {
@@ -709,6 +766,64 @@ test('tablet account detail places the actions beside the identity and wraps saf
     if (index > 0) expect(box.left).toBeGreaterThanOrEqual(boxes[index - 1]!.right)
   }
   expect(actions.x + actions.width).toBeLessThanOrEqual((await header.boundingBox())!.x + 400)
+
+  const titleIds = [
+    'ledger-balance-trend-title',
+    'ledger-recent-title',
+    'ledger-account-info-title',
+    'ledger-account-note-title',
+  ]
+  for (const theme of ['light', 'dark'] as const) {
+    await page.goto('/ledger')
+    await expect(page.getByTestId('ledger-dashboard')).toBeVisible()
+    const html = page.locator('html')
+    if (await html.getAttribute('data-theme') !== theme) {
+      await page.locator('.theme-toggle').click()
+    }
+    await expect(html).toHaveAttribute('data-theme', theme)
+    const dashboardTitleStyle = await page.locator('#ledger-dashboard-accounts-title').evaluate((element) => {
+      const style = getComputedStyle(element)
+      return {
+        fontSize: style.fontSize,
+        fontWeight: style.fontWeight,
+        letterSpacing: style.letterSpacing,
+        color: style.color,
+      }
+    })
+
+    await page.goto(`/ledger/accounts/${account.id}`)
+    await expect(page.locator('.ledger-detail-header')).toBeVisible()
+    for (const width of [1280, 768, 390]) {
+      await page.setViewportSize({ width, height: 1000 })
+      const titleStyles = await page.evaluate((ids) => ids.map((id) => {
+        const title = document.getElementById(id)
+        if (!title) throw new Error(`Account detail title #${id} is missing`)
+        const style = getComputedStyle(title)
+        const containerStyle = getComputedStyle(title.parentElement!)
+        return {
+          id,
+          typography: {
+            fontSize: style.fontSize,
+            fontWeight: style.fontWeight,
+            letterSpacing: style.letterSpacing,
+            color: style.color,
+          },
+          marginTop: style.marginTop,
+          marginBottom: style.marginBottom,
+          containerMarginBottom: containerStyle.marginBottom,
+        }
+      }), titleIds)
+
+      expect(titleStyles).toHaveLength(titleIds.length)
+      for (const title of titleStyles) {
+        expect(title.typography, `${theme} ${width}px #${title.id} typography`).toEqual(dashboardTitleStyle)
+        expect(title.marginTop, `${theme} ${width}px #${title.id} top margin`).toBe('0px')
+        expect(title.marginBottom, `${theme} ${width}px #${title.id} bottom margin`).toBe('0px')
+        expect(Number.parseFloat(title.containerMarginBottom), `${theme} ${width}px #${title.id} container spacing`).toBeGreaterThan(0)
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), `${theme} ${width}px title layout overflow`).toBeLessThanOrEqual(1)
+    }
+  }
 })
 
 test('account balance trend renders nullable samples across viewports and themes', async ({ page, request }) => {

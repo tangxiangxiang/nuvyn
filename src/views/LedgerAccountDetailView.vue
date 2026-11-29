@@ -779,14 +779,12 @@ const netMovement = computed(() => {
 .ledger-recent-row > strong { flex: 0 0 auto; }
 .ledger-recent-row strong.is-income { color: var(--nuvyn-positive); }
 .ledger-empty-copy { margin: 34px 0; color: var(--text-muted); font-size: .82rem; text-align: center; }
-.ledger-account-info h2 { margin: 0 0 17px; color: var(--text-h); font-size: .98rem; }
 .ledger-account-info dl { display: grid; gap: 12px; margin: 0; }
 .ledger-account-info dl div { display: flex; justify-content: space-between; gap: 12px; font-size: .78rem; }
 .ledger-account-info dt { color: var(--text-muted); }
 .ledger-account-info dd { margin: 0; color: var(--text-h); text-align: right; }
 .ledger-detail-note { margin: 0; }
 .ledger-detail-note :deep(.n-card__content) { padding: 20px; }
-.ledger-detail-note h2 { margin: 0 0 7px; color: var(--text-h); font-size: .95rem; }
 .ledger-detail-note p { margin: 0; color: var(--text-muted); font-size: .84rem; white-space: pre-wrap; }
 .ledger-state-panel { display: grid; min-height: 300px; align-content: center; gap: 10px; color: var(--text-muted); }
 .ledger-loading-state { place-items: center; text-align: center; }
