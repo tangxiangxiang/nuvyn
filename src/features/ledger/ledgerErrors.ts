@@ -22,6 +22,8 @@ export type LedgerClientErrorCode =
   | 'ledger-settings-already-initialized'
   | 'ledger-transaction-type-immutable'
   | 'ledger-transaction-deleted'
+  | 'ledger-transaction-purged'
+  | 'ledger-transaction-recovery-blocked'
   | 'ledger-adjustment-immutable'
   | 'ledger-idempotency-conflict'
   | 'ledger-invalid-currency'
@@ -133,6 +135,22 @@ export function shouldKeepPendingCreate(error: unknown): boolean {
     && (error.transportOutcomeUnknown || error.requiresIdempotentReplay)
 }
 
+export function ledgerTransactionRecoveryBlockedMessage(reason: unknown): string {
+  switch (reason) {
+    case 'adjustment-history': return '余额调整记录须保留在账户历史中。'
+    case 'inconsistent-batch': return '删除批次不完整或成员已变化，无法安全操作。'
+    case 'inconsistent-group': return '组合交易的成员不一致或仍有有效记录，无法安全删除。'
+    case 'group-parent-required': return '请从对应的组合转账发起彻底删除。'
+    case 'legacy-deletion': return '这条历史记录缺少可验证的删除批次，无法恢复。'
+    case 'recovery-window-expired': return '这笔交易已超过 30 天恢复期限。'
+    case 'active-transaction': return '这笔交易当前有效，请刷新回收站。'
+    case 'changed': return '记录已变更，请刷新后再试。'
+    case 'write-busy': return '账本暂时繁忙，请稍后重试。'
+    case 'write-failed': return '数据库未能删除该记录，可以稍后重试。'
+    default: return '无法安全操作这条回收站记录。'
+  }
+}
+
 /** User-facing copy stays specific enough to offer a useful recovery action. */
 export function ledgerErrorMessage(error: unknown, fallback = '账本操作暂时无法完成。'): string {
   const normalized = normalizeLedgerError(error)
@@ -162,6 +180,10 @@ export function ledgerErrorMessage(error: unknown, fallback = '账本操作暂�
       return '有历史记录的分类不能被永久删除。'
     case 'ledger-version-conflict':
       return '这项数据已被更新，请刷新后再试。'
+    case 'ledger-transaction-purged':
+      return '这次请求创建的交易已被彻底删除。'
+    case 'ledger-transaction-recovery-blocked':
+      return ledgerTransactionRecoveryBlockedMessage(normalized.details?.reason)
     case 'ledger-balance-conflict':
       return '账户余额已发生变化，请刷新后再试。'
     case 'ledger-duplicate-category':

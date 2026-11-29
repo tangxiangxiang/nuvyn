@@ -569,6 +569,15 @@ export function parseExpectedVersionCommand(value: unknown): number {
   return parseExpectedVersion(record)
 }
 
+export function parseTransactionRecoveryCommand(value: unknown) {
+  const record = asRecord(value)
+  assertExactKeys(record, ['expectedVersion', 'batchId'], ['expectedVersion', 'batchId'])
+  return {
+    expectedVersion: parseExpectedVersion(record),
+    batchId: record.batchId === null ? null : requireNonEmptyId(record, 'batchId'),
+  }
+}
+
 export function parseLimit(value: unknown): number {
   if (value === undefined) return LEDGER_LIST_LIMIT_DEFAULT
   const numeric = typeof value === 'number'
@@ -714,6 +723,15 @@ function parseQueryOffset(record: UnknownRecord): number | undefined {
     throw ledgerValidationError('offset must be a non-negative safe integer', { field: 'offset' })
   }
   return Number(numeric)
+}
+
+export function parseTransactionRecycleBinQuery(value: UnknownRecord) {
+  assertExactKeys(value, ['legacy', 'limit', 'offset'], [])
+  return {
+    legacy: parseBooleanQuery(value.legacy, 'legacy', false),
+    limit: parseLimit(value.limit),
+    offset: parseQueryOffset(value) ?? 0,
+  }
 }
 
 /** Parse the complete, shared transaction-list query contract. */

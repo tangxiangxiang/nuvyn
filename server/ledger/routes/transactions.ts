@@ -3,6 +3,7 @@ import {
   parseIdempotencyKey,
   parseTransactionCreateRequest,
   parseTransactionQuery,
+  parseTransactionRecycleBinQuery,
 } from '../validation.js'
 import {
   ledgerProjectionsForRequest,
@@ -27,6 +28,24 @@ export function createTransactionRoutes(
     const request = parseTransactionCreateRequest(await readLedgerJson(c))
     const idempotencyKey = parseIdempotencyKey(c.req.header('Idempotency-Key'))
     return ledgerReplayResponse(c, getService().createTransaction(request, idempotencyKey))
+  }))
+
+  routes.get('/recycle-bin', (c) => withLedgerErrors(c, () => c.json(
+    getService().listTransactionRecycleBin(parseTransactionRecycleBinQuery(c.req.query())),
+  )))
+
+  routes.delete('/recycle-bin', (c) => withLedgerErrors(c, () => c.json(
+    getService().clearTransactionRecycleBin(),
+  )))
+
+  routes.post('/:id/restore', (c) => withLedgerErrors(c, async () => {
+    const body = await readLedgerJson(c)
+    return c.json(getService().restoreDeletedTransaction(c.req.param('id'), body))
+  }))
+
+  routes.delete('/:id/permanent', (c) => withLedgerErrors(c, async () => {
+    const body = await readLedgerJson(c)
+    return c.json(getService().purgeDeletedTransaction(c.req.param('id'), body))
   }))
 
   routes.put('/:id/statistics-exclusion', (c) => withLedgerErrors(c, () => c.json(

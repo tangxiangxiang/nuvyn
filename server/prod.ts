@@ -28,6 +28,7 @@ import { loadAuthConfig } from './auth/config.ts'
 import { initializeAuthRuntime } from './auth/runtime.ts'
 import { AttachmentTrash } from './attachments/trash.ts'
 import { withVaultMutation } from './vaultMutation.ts'
+import { startLedgerRecycleBinMaintenance } from './ledger/recycleBinMaintenance.ts'
 
 const PORT = Number(process.env.PORT ?? 3000)
 const HOST = resolveServerHost()
@@ -74,6 +75,7 @@ app.get('*', async (c) => {
 
 // Lifetime ownership is acquired before any startup mutation or listener.
 const writerOwnership = await acquireVaultWriterOwnership(CONTENT_DIR)
+let stopLedgerMaintenance: (() => void) | undefined
 try {
   // Seed the four vault root folders (inbox / literature / archive / diary)
   // before the HTTP server starts accepting requests. Idempotent — existing
@@ -116,21 +118,27 @@ try {
   console.log(`[nuvyn] tag identity health: ${JSON.stringify(tagIdentityHealth)}`)
   const tagUndoFoundationHealth = initializeTagUndoFoundationHealth(getDb())
   console.log(`[nuvyn] tag Undo foundation health: ${JSON.stringify(tagUndoFoundationHealth)}`)
+  stopLedgerMaintenance = startLedgerRecycleBinMaintenance(getDb())
 
   const server = serve({ fetch: app.fetch, port: PORT, hostname: HOST }, (info) => {
     console.log(`[nuvyn] listening on http://${info.address}:${info.port}`)
   })
   const removeSignalHandlers = installVaultWriterShutdownHandlers(
     writerOwnership,
-    () => new Promise<void>((resolve, reject) => {
-      server.close((error) => error ? reject(error) : resolve())
-    }),
+    () => {
+      stopLedgerMaintenance?.()
+      return new Promise<void>((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve())
+      })
+    },
   )
   server.once('close', () => {
+    stopLedgerMaintenance?.()
     removeSignalHandlers()
     void writerOwnership.release()
   })
 } catch (error) {
+  stopLedgerMaintenance?.()
   await writerOwnership.release()
   throw error
 }

@@ -20,7 +20,7 @@ Ledger → What happens to my money
 - src/features/ledger/：API client、store、金额/时间适配、错误和新建恢复。
 - src/components/ledger/：初始化、账户、交易表单、统一交易详情、图标和选择器渲染。
 - src/views/LedgerView.vue、LedgerTransactionsView.vue、LedgerAccountsView.vue、LedgerAccountDetailView.vue：四个页面级入口。
-- server/migrations/ 中 0013_*–0029_*、0035_* 和 0052_*–0056_*：Ledger SQLite schema 演进；0030_*–0034_* 与 0057_*–0058_* 属于其他模块。
+- server/migrations/ 中 0013_*–0029_*、0035_*、0052_*–0056_* 和 0059_*：Ledger SQLite schema 演进；0030_*–0034_* 与 0057_*–0058_* 属于其他模块。
 
 ## 2. Domain Model
 
@@ -175,7 +175,17 @@ repository.hasAccountHistory(accountId) === true
 如果 Account Detail 初始显示无历史，但另一个页面或标签页随后创建了新的交易，删除请求会由 backend 拒绝并返回 `ledger-account-has-history`。Account Detail 随后重新读取 authoritative state，将 `hasHistory` 更新为 true 并隐藏删除入口；UI 不通过本地猜测覆盖服务端 projection。
 
 - Category 可创建、改名、换图标、移入回收站、恢复或永久删除；已有交易记录的分类不能移入回收站或永久删除，所有内置默认分类受保护。当前设置 UI 将无历史分类的删除操作放入回收站，并在回收站提供恢复和永久删除入口；服务端负责最终历史记录校验。旧版本误归档且已有历史的分类会在迁移时恢复。
-- Income、Expense、Transfer 可创建和 PATCH；Adjustment 只能通过 account adjust endpoint 产生。Transaction 删除是 terminal soft delete；带 groupId 的操作按 group 原子删除。
+- Income、Expense、Transfer 可创建和 PATCH。Adjustment 只能通过 account adjust endpoint 产生。Transaction 先软删除，组合交易按有效成员原子删除。
+
+### Transaction recovery
+
+账本设置中的交易回收站通过 `GET /transactions/recycle-bin` 分页读取。软删除在同一写入事务内保存删除批次、根交易 ID、成员 ID 及删除后的成员版本。`POST /transactions/:id/restore` 和 `DELETE /transactions/:id/permanent` 使用批次 ID 与根交易版本校验请求，再检查全部批次成员。恢复重新激活批次成员并保留统计排除状态，需要先恢复涉及的归档账户和分类。
+
+0059 前软删除的数据没有可信恢复批次，迁移不会为它们推断恢复身份。服务端仅在确认不存在有效引用冲突时允许彻底删除历史组合或编辑产生的失效 companion。彻底删除仅作用于软删除行，在同一写入事务中清理交易、统计排除 sidecar、删除批次及成员。创建请求的幂等键与指纹继续保留，原成功快照被清除，同一请求重放返回 HTTP 410。
+
+恢复窗口从服务端 `deletedAt` 起算 30 × 24 小时。到期即停止恢复，恢复后再次删除会取得新批次及新的删除时间。服务启动及之后每 24 小时清理过期记录，历史记录继续使用原有 `deletedAt`。旧组合交易在全部待删除成员均到期后一起清理。`DELETE /transactions/recycle-bin` 使用同一清理规则处理整个回收站，包括历史记录，返回成功数量及逐条失败原因。清理在逐笔写入事务中复核记录状态、版本与组合成员。单笔失败不影响其他记录，失败数据供后续重试。
+
+`hasAccountHistory()` 与 `hasCategoryHistory()` 仍检查所有持久化交易引用。有效或已软删除的余额调整继续保护账户历史。彻底删除已经退出账务计算的行不会改变余额、收支统计或资产趋势。
 - PATCH、archive、restore、delete 使用 expectedVersion 做乐观并发控制。
 
 ## 12. Idempotency / Recovery
@@ -200,7 +210,7 @@ Dashboard 在切换到资产趋势后才请求此投影，两种趋势共享年�
 
 ## 14. Schema Evolution
 
-当前全局 SQLite schema version 为 58；Ledger 最新 migration 为 0056。Ledger migration 序列如下（0057–0058 是 Diary migrations）：
+当前全局 SQLite schema version 为 59；Ledger 最新 migration 为 0059。Ledger migration 序列如下（0057–0058 是 Diary migrations）：
 
 ~~~text
 0013_ledger_foundation
@@ -231,11 +241,12 @@ Dashboard 在切换到资产趋势后才请求此投影，两种趋势共享年�
 0054_ai_finance_memory
 0055_ai_finance_memory_revision
 0056_ai_finance_custom_skills
+0059_ledger_transaction_recovery
 ~~~
 
 `0029_ledger_companion_payees` 回填历史 repayment / withdrawal companion Expense 的 payee。它只处理明确的 legacy representation（空 payee，以及 repayment 中只保存 destination name 的旧格式），不覆盖已经存在的历史 snapshot；只有实际被修改的 row 才递增 version。
 
-0030–0034 和 0057–0058 属于其他模块。0052 引入 repayment rebate group；0053 建立 AI Ledger Revision 日志；0054–0056 分别增加财务 Memory、Memory revision 与自定义 Skills。当前正确性修复不新增数据库迁移。
+0030–0034 和 0057–0058 属于其他模块。0052 引入 repayment rebate group；0053 建立 AI Ledger Revision 日志；0054–0056 分别增加财务 Memory、Memory revision 与自定义 Skills。0059 建立交易删除批次及成员表，并为回收站分页与幂等键查询建立索引，不改写旧交易。
 
 后续 schema 变更必须新增迁移，不应回写已执行文件；领域字段仍需同步 shared protocol、repository、service、projection 和测试。
 

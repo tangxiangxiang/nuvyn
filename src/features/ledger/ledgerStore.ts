@@ -14,8 +14,10 @@ import type {
   LedgerSettingsCreateRequest,
   LedgerSettingsDto,
   LedgerTransactionDto,
+  LedgerTransactionCleanupResult,
   LedgerTransactionPageDto,
   LedgerTransactionQuery,
+  LedgerTransactionRecoveryCommand,
   LedgerTransactionStatisticsExclusionDto,
   LedgerTransferCreateRequest,
 } from '../../../shared/ledgerProtocol'
@@ -26,6 +28,7 @@ import { recordCategoryUsage } from './categoryUsage'
 import {
   archiveLedgerAccount,
   archiveLedgerCategory,
+  clearLedgerTransactionRecycleBin,
   createLedgerAccount,
   createLedgerCategory,
   createLedgerSettings,
@@ -46,8 +49,10 @@ import {
   patchLedgerCategory,
   patchLedgerSettings,
   patchLedgerTransaction,
+  purgeLedgerDeletedTransaction,
   restoreLedgerAccount,
   restoreLedgerCategory,
+  restoreLedgerDeletedTransaction,
   setLedgerTransactionStatisticsExcluded,
   type LedgerAccountPatchInput,
   type LedgerCategoryPatchInput,
@@ -181,6 +186,7 @@ const state = reactive<LedgerStoreState>({
 
 const ownerIdentity = ref<string | null>(null)
 const authUser = useAuth().user
+const transactionRecoveryRevision = ref(0)
 let bootstrapPromise: Promise<LedgerOverviewRefreshResult | undefined> | null = null
 let workspaceRecoveryGeneration = 0
 
@@ -546,6 +552,14 @@ async function refreshData(): Promise<void> {
   }
 }
 
+async function refreshAfterTransactionRecovery(owner: AuthUser | null): Promise<void> {
+  if (owner !== authUser.value) return
+  state.accountDetail = null
+  state.accountTransactions = null
+  transactionRecoveryRevision.value += 1
+  await refreshData()
+}
+
 async function refreshOverview(): Promise<LedgerOverviewRefreshResult> {
   const epoch = beginOverviewRequest()
   const request = currentOverviewRequest()
@@ -839,6 +853,9 @@ export interface LedgerStore {
   readonly createTransaction: (body: LedgerIncomeCreateRequest | LedgerExpenseCreateRequest | LedgerTransferCreateRequest) => Promise<LedgerTransactionDto>
   readonly patchTransaction: (id: string, body: LedgerTransactionPatchInput) => Promise<LedgerTransactionDto>
   readonly deleteTransaction: (id: string, expectedVersion: number) => Promise<LedgerTransactionDto>
+  readonly transactionRecoveryRevision: ComputedRef<number>
+  readonly recoverDeletedTransaction: (id: string, command: LedgerTransactionRecoveryCommand, action: 'restore' | 'purge') => Promise<void>
+  readonly clearTransactionRecycleBin: () => Promise<LedgerTransactionCleanupResult>
   readonly retryPendingCreate: () => Promise<unknown>
   readonly dismissRecoveryGate: () => void
   readonly setOwnerIdentity: (identity: string | null) => void
@@ -926,6 +943,19 @@ const store: LedgerStore = {
   },
   patchTransaction: async (id, body) => { const result = await patchLedgerTransaction(id, body); await refreshData(); return result },
   deleteTransaction: async (id, version) => { const result = await deleteLedgerTransaction(id, version); await refreshData(); return result },
+  transactionRecoveryRevision: computed(() => transactionRecoveryRevision.value),
+  recoverDeletedTransaction: async (id, command, action) => {
+    const owner = authUser.value
+    const mutate = action === 'restore' ? restoreLedgerDeletedTransaction : purgeLedgerDeletedTransaction
+    await mutate(id, command)
+    await refreshAfterTransactionRecovery(owner)
+  },
+  clearTransactionRecycleBin: async () => {
+    const owner = authUser.value
+    const result = await clearLedgerTransactionRecycleBin()
+    if (result.purgedCount > 0) await refreshAfterTransactionRecovery(owner)
+    return result
+  },
   retryPendingCreate,
   dismissRecoveryGate,
   setOwnerIdentity,

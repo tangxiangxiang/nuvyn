@@ -314,6 +314,52 @@ export interface LedgerTransactionStatisticsExclusionDto {
   readonly excludedFromStatistics: boolean
 }
 
+export type LedgerTransactionRecoveryBlockedReason =
+  | 'adjustment-history'
+  | 'inconsistent-batch'
+  | 'inconsistent-group'
+  | 'group-parent-required'
+
+export interface LedgerTransactionRecycleBinEntry {
+  readonly transaction: LedgerTransactionDto & { readonly deletedAt: number }
+  readonly batchId: string | null
+  readonly accountNames: readonly string[]
+  readonly categoryName: string | null
+  readonly companionTombstone: boolean
+  readonly relatedCount: number
+  readonly remainingDays: number
+  readonly purgeBlockedReason: LedgerTransactionRecoveryBlockedReason | null
+}
+
+export interface LedgerTransactionRecycleBinPage {
+  readonly entries: readonly LedgerTransactionRecycleBinEntry[]
+  readonly total: number
+  readonly canClear: boolean
+  readonly currency: string
+  readonly timezone: string
+}
+
+export interface LedgerTransactionRecycleBinQuery {
+  readonly legacy: boolean
+  readonly limit: number
+  readonly offset: number
+}
+
+export interface LedgerTransactionRecoveryCommand {
+  readonly batchId: string | null
+  readonly expectedVersion: number
+}
+
+export interface LedgerTransactionCleanupFailure {
+  readonly transactionId: string
+  readonly reason: LedgerTransactionRecoveryBlockedReason | 'changed' | 'write-busy' | 'write-failed'
+}
+
+export interface LedgerTransactionCleanupResult {
+  readonly purgedCount: number
+  readonly failures: readonly LedgerTransactionCleanupFailure[]
+}
+
 /** The decoded keyset position used by the Ledger transaction query. */
 export interface LedgerTransactionCursor {
   readonly occurredAt: number

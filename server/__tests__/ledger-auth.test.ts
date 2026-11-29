@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import Database from 'better-sqlite3'
 import app from '../index.js'
 import { __setDbForTesting, applyMigrations } from '../db.js'
+import { createSession } from '../auth/session.js'
 import {
   closeAuthTestContext,
   createAuthenticatedTestContext,
@@ -60,6 +61,77 @@ function request(
 }
 
 describe('Ledger API auth inheritance', () => {
+  it('only lets the instance owner read, restore and purge deleted transactions', async () => {
+    const owner = (path: string, options: Parameters<typeof request>[1] = {}) => request(path, { ...options, cookie: auth.cookie })
+    const settings = await owner('/api/ledger/settings', {
+      method: 'POST', idempotencyKey: 'recovery-settings', body: { baseCurrency: 'CNY', timezone: 'UTC' },
+    })
+    expect(settings.status).toBe(201)
+    const account = await owner('/api/ledger/accounts', {
+      method: 'POST', idempotencyKey: 'recovery-owner-account', body: {
+        name: 'Private account', nature: 'asset', type: 'bank', openingDate: '2025-01-01', openingBalanceMinor: 0, currency: 'CNY',
+      },
+    })
+    expect(account.status).toBe(201)
+    const category = (await (await owner('/api/ledger/categories?kind=expense')).json())[0]
+    const body = {
+      type: 'expense', amountMinor: 50, occurredAt: Date.now(), accountId: (await account.json()).id,
+      categoryId: category.id, payee: 'Private transaction',
+    }
+    const create = () => owner('/api/ledger/transactions', { method: 'POST', idempotencyKey: 'recovery-owner-expense', body })
+    const created = await create()
+    expect(created.status).toBe(201)
+    const { id, version } = await created.json()
+    const transactionPath = `/api/ledger/transactions/${id}`
+    const listPath = '/api/ledger/transactions/recycle-bin'
+    expect((await owner(transactionPath, { method: 'DELETE', body: { expectedVersion: version } })).status).toBe(200)
+    const list = await owner(listPath)
+    expect(list.headers.get('cache-control')).toBe('no-store')
+    const page = await list.json()
+    expect(page).toMatchObject({ total: 1, entries: [{ transaction: { id, deletedAt: expect.any(Number) } }] })
+    const command = { batchId: page.entries[0].batchId, expectedVersion: version + 1 }
+
+    const other = db.prepare(`
+      INSERT INTO users (username, username_normalized, password_hash, disabled, created_at, updated_at)
+      SELECT 'other-ledger-user', 'other-ledger-user', password_hash, 0, created_at, updated_at FROM users WHERE id = ?
+    `).run(auth.userId)
+    const session = createSession(db, Number(other.lastInsertRowid))
+    for (const cookie of [undefined, `${auth.runtime.config.cookie.name}=${session.rawToken}`]) {
+      expect((await request(listPath, { cookie })).status).toBe(401)
+      expect((await request(listPath, { cookie, method: 'DELETE' })).status).toBe(401)
+      expect((await request(`${transactionPath}/restore`, { cookie, method: 'POST', body: command })).status).toBe(401)
+      expect((await request(`${transactionPath}/permanent`, { cookie, method: 'DELETE', body: command })).status).toBe(401)
+    }
+    expect(await (await owner(listPath)).json()).toEqual(page)
+    expect((await owner(listPath, { method: 'DELETE', origin: 'http://evil.example' })).status).toBe(403)
+    expect((await owner(`${transactionPath}/permanent`, { method: 'DELETE', body: command, origin: 'http://evil.example' })).status).toBe(403)
+    const restore = await owner(`${transactionPath}/restore`, { method: 'POST', body: command })
+    expect(restore.status).toBe(200)
+    expect(await restore.json()).toMatchObject({ id, deletedAt: null, version: version + 2 })
+    expect((await owner(transactionPath, { method: 'DELETE', body: { expectedVersion: version + 2 } })).status).toBe(200)
+    const second = (await (await owner(listPath)).json()).entries[0]
+    const purgeCommand = { batchId: second.batchId, expectedVersion: second.transaction.version }
+    const purge = await owner(`${transactionPath}/permanent`, { method: 'DELETE', body: purgeCommand })
+    expect(purge.status).toBe(200)
+    expect(await purge.json()).toEqual({ id, deleted: true })
+    expect((await owner(`${transactionPath}/restore`, { method: 'POST', body: purgeCommand })).status).toBe(404)
+    const replay = await create()
+    expect(replay.status).toBe(410)
+    expect(await replay.json()).toMatchObject({ code: 'ledger-transaction-purged' })
+
+    const bulkCreated = await owner('/api/ledger/transactions', { method: 'POST', idempotencyKey: 'clear-owner-expense', body })
+    expect(bulkCreated.status).toBe(201)
+    const bulkTransaction = await bulkCreated.json()
+    const bulkPath = `/api/ledger/transactions/${bulkTransaction.id}`
+    expect((await owner(bulkPath, { method: 'DELETE', body: { expectedVersion: bulkTransaction.version } })).status).toBe(200)
+    expect(await (await owner(listPath)).json()).toMatchObject({ canClear: true, total: 1 })
+    const cleared = await owner(listPath, { method: 'DELETE' })
+    expect(cleared.status).toBe(200)
+    expect(await cleared.json()).toEqual({ purgedCount: 1, failures: [] })
+    expect(await (await owner(listPath)).json()).toMatchObject({ canClear: false, total: 0 })
+    expect((await owner(bulkPath)).status).toBe(404)
+  })
+
   it('rejects anonymous reads and mutations through the existing owner boundary', async () => {
     const read = await request('/api/ledger/settings')
     const transactionRead = await request('/api/ledger/transactions')

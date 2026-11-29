@@ -22,8 +22,12 @@ import type {
   LedgerSettingsDto,
   LedgerAccountIconConfig,
   LedgerTransactionDto,
+  LedgerTransactionCleanupResult,
   LedgerTransactionPageDto,
   LedgerTransactionQuery,
+  LedgerTransactionRecycleBinPage,
+  LedgerTransactionRecycleBinQuery,
+  LedgerTransactionRecoveryCommand,
   LedgerTransactionStatisticsExclusionDto,
   LedgerTransferKind,
   LedgerTransferFeeMode,
@@ -162,6 +166,35 @@ function transactionPageResponse(value: unknown): LedgerTransactionPageDto {
   }
   value.transactions.forEach(transactionResponse)
   return value as unknown as LedgerTransactionPageDto
+}
+
+function transactionRecycleBinResponse(value: unknown): LedgerTransactionRecycleBinPage {
+  if (!isRecord(value) || !Array.isArray(value.entries)
+    || !Number.isSafeInteger(value.total) || typeof value.canClear !== 'boolean'
+    || typeof value.currency !== 'string' || typeof value.timezone !== 'string') {
+    throw malformed('Transaction recycle bin response')
+  }
+  for (const entry of value.entries) {
+    if (!isRecord(entry) || (entry.batchId !== null && typeof entry.batchId !== 'string')
+      || !Array.isArray(entry.accountNames) || (entry.categoryName !== null && typeof entry.categoryName !== 'string')
+      || !Number.isSafeInteger(entry.remainingDays)
+      || !isRecord(entry.transaction) || !Number.isSafeInteger(entry.transaction.deletedAt)
+      || !Number.isSafeInteger(entry.transaction.version) || !Number.isSafeInteger(entry.transaction.amountMinor)
+      || !Number.isSafeInteger(entry.transaction.occurredAt)) {
+      throw malformed('Transaction recycle bin entry')
+    }
+    transactionResponse(entry.transaction)
+  }
+  return value as unknown as LedgerTransactionRecycleBinPage
+}
+
+function transactionCleanupResponse(value: unknown): LedgerTransactionCleanupResult {
+  if (!isRecord(value) || !Number.isSafeInteger(value.purgedCount) || !Array.isArray(value.failures)
+    || value.failures.some((failure) => !isRecord(failure)
+      || typeof failure.transactionId !== 'string' || typeof failure.reason !== 'string')) {
+    throw malformed('Transaction cleanup response')
+  }
+  return value as unknown as LedgerTransactionCleanupResult
 }
 
 function accountTransactionsResponse(value: unknown): LedgerAccountTransactionsDto {
@@ -510,6 +543,29 @@ export function patchLedgerTransaction(id: string, body: LedgerTransactionPatchI
 
 export function deleteLedgerTransaction(id: string, expectedVersion: number): Promise<LedgerTransactionDto> {
   return request(`/api/ledger/transactions/${encodeURIComponent(id)}`, jsonInit('DELETE', { expectedVersion }), transactionResponse)
+}
+
+export function listLedgerTransactionRecycleBin(
+  query: LedgerTransactionRecycleBinQuery,
+  signal?: AbortSignal,
+): Promise<LedgerTransactionRecycleBinPage> {
+  return request(`/api/ledger/transactions/recycle-bin${queryString({ ...query })}`, { signal }, transactionRecycleBinResponse)
+}
+
+export function restoreLedgerDeletedTransaction(id: string, body: LedgerTransactionRecoveryCommand): Promise<LedgerTransactionDto> {
+  return request(`/api/ledger/transactions/${encodeURIComponent(id)}/restore`, jsonInit('POST', body), transactionResponse)
+}
+
+export function purgeLedgerDeletedTransaction(id: string, body: LedgerTransactionRecoveryCommand): Promise<LedgerDeletedResponse> {
+  return request(
+    `/api/ledger/transactions/${encodeURIComponent(id)}/permanent`,
+    jsonInit('DELETE', body),
+    objectResponse<LedgerDeletedResponse>('Permanent transaction delete response'),
+  )
+}
+
+export function clearLedgerTransactionRecycleBin(): Promise<LedgerTransactionCleanupResult> {
+  return request('/api/ledger/transactions/recycle-bin', { method: 'DELETE' }, transactionCleanupResponse)
 }
 
 export function listLedgerTransactions(query: LedgerTransactionQuery = {}): Promise<LedgerTransactionPageDto> {

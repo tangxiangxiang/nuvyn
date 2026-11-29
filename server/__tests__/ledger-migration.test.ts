@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import Database from 'better-sqlite3'
 import { applyMigrations, LATEST_SCHEMA_VERSION } from '../db.js'
 import { DEFAULT_LEDGER_CATEGORIES_V2 } from '../ledger/defaultCategories.js'
+import { createLedgerService } from '../ledger/service.js'
 
 const databases: Database.Database[] = []
 
@@ -675,5 +676,36 @@ describe('Ledger 0013 foundation migration', () => {
 
     applyMigrations(db)
     expect((db.prepare('SELECT COUNT(*) AS count FROM ledger_categories').get() as { count: number }).count).toBe(DEFAULT_LEDGER_CATEGORIES_V2.length)
+  })
+})
+
+describe('Ledger transaction recycle bin migration', () => {
+  it('preserves pre-batch soft deletes during v58 upgrade and permits only their verified purge', () => {
+    const db = freshDb()
+    applyMigrations(db, 58)
+    const occurredAt = Date.UTC(2026, 0, 1)
+    const before = createLedgerService(db, undefined, { now: () => occurredAt })
+    before.createSettings({ baseCurrency: 'CNY', timezone: 'UTC' }, 'recovery-settings')
+    insertAccount(db, 'legacy-account')
+    insertCategory(db, 'legacy-category', 'income')
+    insertIncome(db, 'legacy-active', 'legacy-account', 'legacy-category', { occurredAt })
+    insertIncome(db, 'legacy-deleted', 'legacy-account', 'legacy-category', {
+      occurredAt, deletedAt: occurredAt, version: 7,
+    })
+    db.prepare('INSERT INTO ledger_transaction_statistics_exclusions VALUES (?, ?)').run('legacy-deleted', occurredAt)
+
+    applyMigrations(db)
+    const service = createLedgerService(db, undefined, { now: () => occurredAt })
+    expect(db.prepare('SELECT version FROM schema_version').pluck().get()).toBe(59)
+    expect(service.listTransactionRecycleBin({ legacy: false, limit: 20, offset: 0 }).entries).toEqual([])
+    expect(service.listTransactionRecycleBin({ legacy: true, limit: 20, offset: 0 }).entries).toMatchObject([{
+      batchId: null, transaction: { id: 'legacy-deleted', version: 7, excludedFromStatistics: true },
+    }])
+    const command = { batchId: null, expectedVersion: 7 }
+    expect(() => service.restoreDeletedTransaction('legacy-deleted', command)).toThrow(/no verifiable recovery batch/)
+    expect(service.purgeDeletedTransaction('legacy-deleted', command)).toEqual({ id: 'legacy-deleted', deleted: true })
+    expect(service.getTransaction('legacy-active')).toMatchObject({ deletedAt: null, version: 1 })
+    expect(db.prepare('SELECT COUNT(*) FROM ledger_transaction_statistics_exclusions').pluck().get()).toBe(0)
+    expect(db.pragma('foreign_key_check')).toEqual([])
   })
 })

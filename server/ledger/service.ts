@@ -19,7 +19,10 @@ import type {
   LedgerSettingsCreateRequest,
   LedgerSettingsDto,
   LedgerTransactionCreateRequest,
+  LedgerTransactionCleanupResult,
   LedgerTransactionDto,
+  LedgerTransactionRecycleBinPage,
+  LedgerTransactionRecycleBinQuery,
   LedgerTransactionStatisticsExclusionDto,
   LedgerTransferFeeMode,
   LedgerTransferKind,
@@ -61,6 +64,7 @@ import {
   parseExpectedVersion,
   parseExpectedVersionCommand,
   parseSettingsPatchRequest,
+  parseTransactionRecoveryCommand,
   parseTransactionPatchRequest,
   type LedgerAccountPatchRequest,
   type LedgerCategoryPatchRequest,
@@ -70,6 +74,13 @@ import {
 import { assertUtcMilliseconds, openingBoundaryMs, validateOccurredAt } from './time.js'
 import { runLedgerWrite } from './writeTransaction.js'
 import { seedDefaultLedgerCategories } from './defaultCategories.js'
+import {
+  assertTransactionDeletionMembers,
+  createLedgerTransactionRecovery,
+  LEDGER_TRANSACTION_RETENTION_MS,
+  purgeBlockedReason,
+  remainingTransactionRetentionDays,
+} from './transactionRecovery.js'
 
 export interface LedgerServiceDependencies {
   readonly now?: () => number
@@ -114,6 +125,11 @@ export interface LedgerService {
   ): LedgerReplayResult
   patchTransaction(id: string, value: unknown): LedgerTransactionDto
   deleteTransaction(id: string, value: unknown): LedgerTransactionDto
+  listTransactionRecycleBin(query: LedgerTransactionRecycleBinQuery): LedgerTransactionRecycleBinPage
+  restoreDeletedTransaction(id: string, value: unknown): LedgerTransactionDto
+  purgeDeletedTransaction(id: string, value: unknown): LedgerDeletedResponse
+  clearTransactionRecycleBin(): LedgerTransactionCleanupResult
+  purgeExpiredTransactions(): LedgerTransactionCleanupResult
   adjustAccount(
     id: string,
     request: LedgerAdjustmentEndpointRequest,
@@ -343,6 +359,7 @@ export function createLedgerService(
   dependencies: LedgerServiceDependencies = {},
 ): LedgerService {
   const now = dependencies.now ?? Date.now
+  const transactionRecovery = createLedgerTransactionRecovery(db, repository)
   const createId = dependencies.createId ?? randomUUID
 
   function requireSettings(): LedgerSettings {
@@ -1453,24 +1470,17 @@ export function createLedgerService(
         return toTransactionDto(transaction, repository.isTransactionExcludedFromStatistics(transaction.id))
       }
 
-      const groupTransactions = transaction.groupId
-        ? repository.listTransactionsByGroupId(transaction.groupId, true)
+      const members = transaction.groupId
+        ? repository.listTransactionsByGroupId(transaction.groupId)
         : [transaction]
-      const deleted = groupTransactions.find((item) => item.id === transaction.id)
-      if (!deleted) notFound('Ledger Transaction')
-      for (const item of groupTransactions) {
-        if (item.deletedAt === null) assertTransactionAccountsNotArchived(item)
-      }
-
+      for (const item of members) assertTransactionAccountsNotArchived(item)
       const expectedVersion = parseExpectedVersionCommand(value)
       assertExpectedVersion(transaction.version, expectedVersion)
-
+      assertTransactionDeletionMembers(transaction, members)
       const timestamp = generatedTimestamp(now)
 
-      let returnDto: LedgerTransaction | null = null
-      for (const item of groupTransactions) {
-        if (item.deletedAt !== null) continue
-        const deletedItem: LedgerTransaction = {
+      const deletedMembers = members.map((item) => {
+        const deletedItem = {
           ...item,
           deletedAt: timestamp,
           version: nextVersion(item.version),
@@ -1481,15 +1491,98 @@ export function createLedgerService(
           deletedAt: timestamp,
           version: deletedItem.version,
           updatedAt: timestamp,
-          expectedVersion: item.id === transaction.id ? transaction.version : item.version,
+          expectedVersion: item.version,
         }) !== 1) versionConflict()
-        if (item.id === transaction.id) {
-          returnDto = deletedItem
-        }
-      }
-      const returned = returnDto ?? deleted
-      return toTransactionDto(returned, repository.isTransactionExcludedFromStatistics(returned.id))
+        return deletedItem
+      })
+      const deleted = deletedMembers.find((member) => member.id === transaction.id)!
+      transactionRecovery.recordDeletion(deleted, deletedMembers)
+      return toTransactionDto(deleted, repository.isTransactionExcludedFromStatistics(deleted.id))
     })
+  }
+
+  function listTransactionRecycleBin(query: LedgerTransactionRecycleBinQuery): LedgerTransactionRecycleBinPage {
+    // Keep the page, count, and batch/member checks on the same read snapshot.
+    return db.transaction(() => {
+      const { baseCurrency: currency, timezone } = requireSettings()
+      const timestamp = generatedTimestamp(now)
+      const { targets, total, canClear } = transactionRecovery.list(query)
+      const entries = targets.map((target) => {
+        const { transaction, batchId, members } = target
+        return {
+          transaction: {
+            ...toTransactionDto(transaction, repository.isTransactionExcludedFromStatistics(transaction.id)),
+            deletedAt: transaction.deletedAt,
+          },
+          batchId,
+          accountNames: transactionAccounts(transaction).map((account) => account.name),
+          categoryName: transaction.type === 'income' || transaction.type === 'expense'
+            ? requireCategory(transaction.categoryId).name : null,
+          companionTombstone: transaction.groupId !== undefined
+            && (transaction.type === 'income' || transaction.type === 'expense'),
+          relatedCount: Math.max(members.length - 1, 0),
+          remainingDays: remainingTransactionRetentionDays(target, timestamp),
+          purgeBlockedReason: purgeBlockedReason(target),
+        }
+      })
+      return { entries, total, canClear, currency, timezone }
+    })()
+  }
+
+  function restoreDeletedTransaction(id: string, value: unknown): LedgerTransactionDto {
+    return runLedgerWrite(db, () => {
+      const settings = requireSettings()
+      const command = parseTransactionRecoveryCommand(value)
+      const target = transactionRecovery.requireTarget(id, command)
+      if (target.batchId === null) {
+        throw new LedgerError('ledger-transaction-recovery-blocked', 409, 'Historical deletions have no verifiable recovery batch', { reason: 'legacy-deletion' })
+      }
+
+      const timestamp = generatedTimestamp(now)
+      if (remainingTransactionRetentionDays(target, timestamp) === 0) {
+        throw new LedgerError('ledger-transaction-recovery-blocked', 409, 'The 30-day transaction recovery window has expired', { reason: 'recovery-window-expired' })
+      }
+      const affectedAccounts = new Map<string, LedgerAccount>()
+      for (const member of target.members) {
+        const accounts = transactionAccounts(member)
+        for (const account of accounts) {
+          if (account.archivedAt !== null) archivedAccount()
+          assertTransactionCurrency(settings, account)
+          affectedAccounts.set(account.id, account)
+        }
+        assertTransactionTime(settings, accounts, member.occurredAt, timestamp)
+        if (member.type === 'transfer') {
+          assertTransferKindAccounts(member.transferKind, requireAccount(member.fromAccountId), requireAccount(member.toAccountId))
+        }
+        if (member.type === 'income' || member.type === 'expense') {
+          assertCandidateCategory(member.categoryId, member.type === 'income' && member.groupId ? 'expense' : member.type)
+        }
+        transactionRecovery.restoreMember(member, nextVersion(member.version), timestamp)
+      }
+      for (const account of affectedAccounts.values()) {
+        deriveCurrentBalance(account, repository.listActiveTransactionsForAccount(account.id))
+      }
+      transactionRecovery.removeBatch(target.batchId)
+      return getTransaction(id)
+    })
+  }
+
+  function purgeDeletedTransaction(id: string, value: unknown): LedgerDeletedResponse {
+    return runLedgerWrite(db, () => {
+      requireSettings()
+      const target = transactionRecovery.requireTarget(id, parseTransactionRecoveryCommand(value))
+      transactionRecovery.purge(target)
+      return { deleted: true, id }
+    })
+  }
+
+  function clearTransactionRecycleBin(): LedgerTransactionCleanupResult {
+    requireSettings()
+    return transactionRecovery.cleanup(null)
+  }
+
+  function purgeExpiredTransactions(): LedgerTransactionCleanupResult {
+    return transactionRecovery.cleanup(generatedTimestamp(now) - LEDGER_TRANSACTION_RETENTION_MS)
   }
 
   function adjustAccount(
@@ -1780,6 +1873,11 @@ export function createLedgerService(
     createTransaction,
     patchTransaction,
     deleteTransaction,
+    listTransactionRecycleBin,
+    restoreDeletedTransaction,
+    purgeDeletedTransaction,
+    clearTransactionRecycleBin,
+    purgeExpiredTransactions,
     adjustAccount,
   }
 }

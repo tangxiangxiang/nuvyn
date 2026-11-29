@@ -18,12 +18,14 @@ import { recoverInterruptedOperations } from './crashRecovery.ts'
 import { reconcileHistoryMetadata } from './history/metadataRevisions.ts'
 import { AttachmentTrash } from './attachments/trash.ts'
 import { withVaultMutation } from './vaultMutation.ts'
+import { startLedgerRecycleBinMaintenance } from './ledger/recycleBinMaintenance.ts'
 import {
   acquireVaultWriterOwnership,
   installVaultWriterShutdownHandlers,
 } from './vaultWriterOwnership.ts'
 
 export function serverPlugin(): Plugin {
+  let stopLedgerMaintenance: (() => void) | undefined
   return {
     name: 'nuvyn-server',
     async configureServer(server) {
@@ -60,6 +62,7 @@ export function serverPlugin(): Plugin {
         console.log(`[nuvyn] tag identity health: ${JSON.stringify(tagIdentityHealth)}`)
         const tagUndoFoundationHealth = initializeTagUndoFoundationHealth(getDb())
         console.log(`[nuvyn] tag Undo foundation health: ${JSON.stringify(tagUndoFoundationHealth)}`)
+        stopLedgerMaintenance = startLedgerRecycleBinMaintenance(getDb())
         server.middlewares.use(async (req, res, next) => {
           if (!req.url?.startsWith('/api/')) return next()
           const url = `http://localhost${req.url}`
@@ -99,16 +102,24 @@ export function serverPlugin(): Plugin {
           : async () => {}
         const removeSignalHandlers = installVaultWriterShutdownHandlers(
           writerOwnership,
-          stopServing,
+          () => {
+            stopLedgerMaintenance?.()
+            return stopServing()
+          },
         )
         server.httpServer?.once('close', () => {
+          stopLedgerMaintenance?.()
           removeSignalHandlers()
           void writerOwnership.release()
         })
       } catch (error) {
+        stopLedgerMaintenance?.()
         await writerOwnership.release()
         throw error
       }
+    },
+    closeBundle() {
+      stopLedgerMaintenance?.()
     },
   }
 }

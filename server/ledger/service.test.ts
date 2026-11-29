@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   LedgerAccountDto,
   LedgerAccountCreateRequest,
@@ -10,6 +10,11 @@ import type {
 import { LEDGER_BUILTIN_CATEGORY_ICONS } from '../../shared/ledgerProtocol.js'
 import { DEFAULT_LEDGER_CATEGORIES_V2 } from './defaultCategories.js'
 import { LedgerError } from './errors.js'
+import { createLedgerProjections } from './projections.js'
+import { LEDGER_IDEMPOTENCY_OPERATION_SCOPES } from './idempotency.js'
+import { runLedgerWrite } from './writeTransaction.js'
+import { startLedgerRecycleBinMaintenance } from './recycleBinMaintenance.js'
+import { LEDGER_RECYCLE_BIN_DAY_MS, LEDGER_TRANSACTION_RETENTION_MS } from './transactionRecovery.js'
 import { createLedgerRepository, type LedgerRepository } from './repository.js'
 import { createLedgerService, type LedgerService } from './service.js'
 import {
@@ -1698,5 +1703,486 @@ describe('Ledger service error priority', () => {
       () => service.createAccount(accountRequest({ currency: 'USD' }), 'bad-currency'),
       'ledger-currency-mismatch',
     )
+  })
+})
+
+describe('Ledger transaction recycle bin', () => {
+  function setupRecovery() {
+    const fixture = freshService()
+    const { service } = fixture
+    initialize(service)
+    const source = createAccount(service, 'recovery-source', { name: 'Recovery source' })
+    const destination = createAccount(service, 'recovery-destination', { name: 'Recovery destination' })
+    const liability = createAccount(service, 'recovery-liability', { name: 'Recovery loan', nature: 'liability', type: 'loan' })
+    const category = createCategory(service, 'recovery-category')
+    const expenseRequest = transactionRequest({
+      type: 'expense', amountMinor: 75, accountId: source.id, categoryId: category.id, payee: 'Test expense',
+    })
+    return { ...fixture, source, destination, liability, category, expenseRequest }
+  }
+
+  function bin(service: LedgerService, legacy = false) {
+    return service.listTransactionRecycleBin({ legacy, limit: 20, offset: 0 })
+  }
+
+  function recoveryCommand(service: LedgerService, id: string, legacy = false) {
+    const entry = bin(service, legacy).entries.find((item) => item.transaction.id === id)
+    expect(entry).toBeDefined()
+    return { batchId: entry!.batchId, expectedVersion: entry!.transaction.version }
+  }
+
+  it('enforces the 30-day boundary, preserves statistics exclusion and resets retention after re-deletion', () => {
+    const { service, database, repository, source, expenseRequest } = setupRecovery()
+    const transaction = transactionFromResult(service.createTransaction(expenseRequest, 'retention-restore'))
+    service.excludeTransactionFromStatistics(transaction.id)
+    service.deleteTransaction(transaction.id, { expectedVersion: transaction.version })
+    const first = recoveryCommand(service, transaction.id)
+    expect(first.batchId).toEqual(expect.any(String))
+    expect(service.getAccount(source.id).currentBalanceMinor).toBe(0)
+
+    let timestamp = TEST_NOW + LEDGER_TRANSACTION_RETENTION_MS - 1
+    const laterService = createLedgerService(database.db, repository, { now: () => timestamp })
+    expect(bin(laterService).entries[0]?.remainingDays).toBe(1)
+    expect(laterService.purgeExpiredTransactions()).toEqual({ purgedCount: 0, failures: [] })
+    const restored = laterService.restoreDeletedTransaction(transaction.id, first)
+    expect(restored).toMatchObject({ deletedAt: null, version: 3, excludedFromStatistics: true })
+    expect(laterService.getAccount(source.id).currentBalanceMinor).toBe(-75)
+    expect(bin(service).total).toBe(0)
+
+    laterService.deleteTransaction(transaction.id, { expectedVersion: restored.version })
+    const second = recoveryCommand(laterService, transaction.id)
+    expect(bin(laterService).entries[0]?.remainingDays).toBe(30)
+    expect(second.batchId).not.toBe(first.batchId)
+    expectLedgerError(() => laterService.restoreDeletedTransaction(transaction.id, {
+      batchId: first.batchId, expectedVersion: second.expectedVersion,
+    }), 'ledger-version-conflict')
+    timestamp += LEDGER_TRANSACTION_RETENTION_MS
+    expect(bin(laterService).entries[0]?.remainingDays).toBe(0)
+    expect(expectLedgerError(() => laterService.restoreDeletedTransaction(transaction.id, second),
+      'ledger-transaction-recovery-blocked').details).toEqual({ reason: 'recovery-window-expired' })
+    expect(laterService.purgeExpiredTransactions()).toEqual({ purgedCount: 1, failures: [] })
+    expect(laterService.purgeExpiredTransactions()).toEqual({ purgedCount: 0, failures: [] })
+    expect(repository.getTransaction(transaction.id)).toBeNull()
+  })
+
+  it('only releases account and category protection after all persisted references are gone', () => {
+    const { service, repository, database, source, destination, category, expenseRequest } = setupRecovery()
+    const projections = createLedgerProjections(repository, { now: () => TEST_NOW })
+    const expense = transactionFromResult(service.createTransaction(expenseRequest, 'lifecycle-expense'))
+    const other = transactionFromResult(service.createTransaction(expenseRequest, 'lifecycle-other-expense'))
+    const transfer = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'transfer', amountMinor: 100, fromAccountId: source.id, toAccountId: destination.id,
+    }), 'lifecycle-transfer'))
+    const returnTransfer = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'transfer', amountMinor: 100, fromAccountId: destination.id, toAccountId: source.id,
+    }), 'lifecycle-return-transfer'))
+    const deleteAndPurge = (transaction: typeof expense) => {
+      service.deleteTransaction(transaction.id, { expectedVersion: transaction.version })
+      service.purgeDeletedTransaction(transaction.id, recoveryCommand(service, transaction.id))
+    }
+
+    service.deleteTransaction(expense.id, { expectedVersion: expense.version })
+    expect(projections.getAccountTransactions(source.id, {}).hasHistory).toBe(true)
+    expectLedgerError(() => service.deleteAccount(source.id, { expectedVersion: source.version }), 'ledger-account-has-history')
+    expectLedgerError(() => service.archiveCategory(category.id, { expectedVersion: category.version }), 'ledger-category-has-history')
+    service.purgeDeletedTransaction(expense.id, recoveryCommand(service, expense.id))
+
+    expect(projections.getAccountTransactions(source.id, {}).hasHistory).toBe(true)
+    expect(repository.hasCategoryHistory(category.id)).toBe(true)
+    service.deleteTransaction(other.id, { expectedVersion: other.version })
+    expect(repository.hasCategoryHistory(category.id)).toBe(true)
+    service.purgeDeletedTransaction(other.id, recoveryCommand(service, other.id))
+    expect(repository.hasCategoryHistory(category.id)).toBe(false)
+
+    expect(service.getAccount(source.id).currentBalanceMinor).toBe(0)
+    const temporarilyArchived = service.archiveAccount(source.id, { expectedVersion: source.version })
+    expectLedgerError(() => service.deleteAccount(source.id, { expectedVersion: temporarilyArchived.version }), 'ledger-account-has-history')
+    const active = service.restoreAccount(source.id, { expectedVersion: temporarilyArchived.version })
+    deleteAndPurge(transfer)
+    expect(projections.getAccountTransactions(source.id, {}).hasHistory).toBe(true)
+    service.deleteTransaction(returnTransfer.id, { expectedVersion: returnTransfer.version })
+    const archived = service.archiveAccount(source.id, { expectedVersion: active.version })
+    expectLedgerError(() => service.deleteAccount(source.id, { expectedVersion: archived.version }), 'ledger-account-has-history')
+    service.purgeDeletedTransaction(returnTransfer.id, recoveryCommand(service, returnTransfer.id))
+
+    expect(projections.getAccountTransactions(source.id, {}).hasHistory).toBe(false)
+    expect(projections.getAccountTransactions(destination.id, {}).hasHistory).toBe(false)
+    expect(service.deleteAccount(source.id, { expectedVersion: archived.version })).toEqual({ deleted: true, id: source.id })
+    const archivedCategory = service.archiveCategory(category.id, { expectedVersion: category.version })
+    expect(service.deleteCategory(category.id, { expectedVersion: archivedCategory.version })).toEqual({ deleted: true, id: category.id })
+    expect(database.db.pragma('foreign_key_check')).toEqual([])
+  })
+
+  it.each([
+    { transferKind: 'repayment', feeMinor: 20 },
+    { transferKind: 'repayment', feeMinor: -1 },
+    { transferKind: 'withdrawal', feeMinor: 20, feeMode: 'extra' },
+    { transferKind: 'withdrawal', feeMinor: 20, feeMode: 'deducted' },
+  ].flatMap((options) => [
+    { options, action: 'manual' }, { options, action: 'automatic' },
+  ] as const))('restores and purges complete $options.transferKind groups with fee $options.feeMinor ($options.feeMode, $action)', ({ options, action }) => {
+    const { service, repository, database, source, liability, destination } = setupRecovery()
+    const recipient = options.transferKind === 'repayment' ? liability : destination
+    const request = transactionRequest({
+      type: 'transfer', amountMinor: 180_000, fromAccountId: source.id, toAccountId: recipient.id, ...options,
+    })
+    const parent = transactionFromResult(service.createTransaction(request, 'group-recovery'))
+    const groupId = parent.groupId!
+    const originalMembers = repository.listTransactionsByGroupId(groupId)
+    const companion = originalMembers.find((member) => member.id !== parent.id)!
+    if (options.transferKind === 'repayment') service.excludeTransactionFromStatistics(parent.id)
+    service.excludeTransactionFromStatistics(companion.id)
+
+    const projections = createLedgerProjections(repository, { now: () => TEST_NOW })
+    const financials = () => ({
+      overview: projections.getOverview({ scope: 'month' }),
+      transactions: projections.listTransactions({}),
+      cashflow: projections.getTrend(12),
+      wealth: projections.getWealthTrend(12),
+      accountTrends: [source, recipient].map((account) => projections.getAccountBalanceTrend(account.id, 30)),
+      accountBalances: service.listAccounts(true).map((account) => account.currentBalanceMinor),
+    })
+
+    service.deleteTransaction(parent.id, { expectedVersion: parent.version })
+    const first = recoveryCommand(service, parent.id)
+    expect(bin(service).entries).toMatchObject([{ transaction: { id: parent.id }, relatedCount: 1 }])
+    const restored = service.restoreDeletedTransaction(parent.id, first)
+    expect(repository.listTransactionsByGroupId(groupId)).toMatchObject(
+      originalMembers.map((member) => ({ id: member.id, type: member.type, amountMinor: member.amountMinor, version: 3 })),
+    )
+    expect(repository.isTransactionExcludedFromStatistics(companion.id)).toBe(true)
+
+    service.deleteTransaction(parent.id, { expectedVersion: restored.version })
+    const second = recoveryCommand(service, parent.id)
+    const beforePurge = financials()
+    if (action === 'manual') {
+      expect(service.purgeDeletedTransaction(parent.id, second)).toEqual({ deleted: true, id: parent.id })
+    } else {
+      const laterService = createLedgerService(database.db, repository, {
+        now: () => TEST_NOW + LEDGER_TRANSACTION_RETENTION_MS + LEDGER_RECYCLE_BIN_DAY_MS,
+      })
+      expect(laterService.purgeExpiredTransactions()).toEqual({ purgedCount: 1, failures: [] })
+    }
+    expect(financials()).toEqual(beforePurge)
+    expect(repository.listTransactionsByGroupId(groupId, true)).toEqual([])
+    expect(repository.isTransactionExcludedFromStatistics(companion.id)).toBe(false)
+    expect(repository.isTransactionExcludedFromStatistics(parent.id)).toBe(false)
+    expect(bin(service).total).toBe(0)
+    expect(database.db.prepare('SELECT COUNT(*) FROM ledger_transaction_deletion_members').pluck().get()).toBe(0)
+    expect(database.db.prepare('SELECT COUNT(*) FROM ledger_transaction_deletion_batches').pluck().get()).toBe(0)
+    expectLedgerError(() => service.restoreDeletedTransaction(parent.id, second), 'ledger-not-found')
+    expect(expectLedgerError(() => service.createTransaction(request, 'group-recovery'), 'ledger-transaction-purged').status).toBe(410)
+    expect(repository.getIdempotencyRecord(LEDGER_IDEMPOTENCY_OPERATION_SCOPES.transactions, 'group-recovery')).toMatchObject({
+      responseBodyJson: '{}', resultId: null, responseStatus: 410,
+    })
+    expect(database.db.pragma('foreign_key_check')).toEqual([])
+  })
+
+  it('purges a historical group and an edit tombstone without restoring either or touching the live transfer', () => {
+    const { service, repository, database, source, liability } = setupRecovery()
+    const request = transactionRequest({
+      type: 'transfer', transferKind: 'repayment', amountMinor: 180_000,
+      feeMinor: -1, fromAccountId: source.id, toAccountId: liability.id,
+    })
+    const edited = transactionFromResult(service.createTransaction(request, 'legacy-edited'))
+    const live = service.patchTransaction(edited.id, { expectedVersion: edited.version, feeMinor: 0 })
+    const tombstone = repository.listTransactionsByGroupId(edited.groupId!, true)[0]!
+    const historical = transactionFromResult(service.createTransaction(request, 'legacy-repayment'))
+    // Simulate the pre-batch delete path while leaving the live edit tombstone independent.
+    database.db.prepare('UPDATE ledger_transactions SET deleted_at = ?, version = 2 WHERE group_id = ?')
+      .run(TEST_NOW, historical.groupId!)
+    const legacy = bin(service, true)
+    expect(legacy.total).toBe(2)
+    expect(legacy.entries).toEqual(expect.arrayContaining([
+      expect.objectContaining({ transaction: expect.objectContaining({ id: tombstone.id }), companionTombstone: true, batchId: null }),
+      expect.objectContaining({ transaction: expect.objectContaining({ id: historical.id }), relatedCount: 1, batchId: null }),
+    ]))
+    expect(service.listTransactionRecycleBin({ legacy: true, limit: 1, offset: 1 })).toMatchObject({
+      entries: [legacy.entries[1]], total: 2,
+    })
+    for (const id of [tombstone.id, historical.id]) {
+      const command = recoveryCommand(service, id, true)
+      expect(expectLedgerError(() => service.restoreDeletedTransaction(id, command), 'ledger-transaction-recovery-blocked').details)
+        .toEqual({ reason: 'legacy-deletion' })
+      service.purgeDeletedTransaction(id, command)
+    }
+    expect(service.getTransaction(live.id)).toEqual(live)
+    expect(repository.listTransactionsByGroupId(historical.groupId!, true)).toEqual([])
+    expect(repository.getTransaction(tombstone.id)).toBeNull()
+    expectLedgerError(() => service.createTransaction(request, 'legacy-repayment'), 'ledger-transaction-purged')
+  })
+
+  it('purges an obsolete companion independently of the active or batched group members', () => {
+    const { service, repository, source, liability } = setupRecovery()
+    const parent = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'transfer', transferKind: 'repayment', amountMinor: 100, feeMinor: 3,
+      fromAccountId: source.id, toAccountId: liability.id,
+    }), 'group-with-obsolete-companions'))
+    const active = repository.listTransactionsByGroupId(parent.groupId!)
+    const companion = active.find((member) => member.id !== parent.id)!
+    const older = { ...companion, id: 'older-companion', occurredAt: TEST_NOW - 10, deletedAt: TEST_NOW }
+    const old = { ...companion, id: 'old-companion', occurredAt: TEST_NOW - 5, deletedAt: TEST_NOW }
+    repository.insertTransaction(older)
+    repository.insertTransaction(old)
+
+    service.purgeDeletedTransaction(older.id, recoveryCommand(service, older.id, true))
+    expect(repository.listTransactionsByGroupId(parent.groupId!)).toEqual(active)
+    service.deleteTransaction(parent.id, { expectedVersion: parent.version })
+    const batch = recoveryCommand(service, parent.id)
+    service.purgeDeletedTransaction(old.id, recoveryCommand(service, old.id, true))
+    expect(repository.listTransactionsByGroupId(parent.groupId!, true).map((member) => member.id)).toEqual(active.map((member) => member.id))
+    expect(service.restoreDeletedTransaction(parent.id, batch).deletedAt).toBeNull()
+    expect(repository.listTransactionsByGroupId(parent.groupId!, true)).toHaveLength(2)
+  })
+
+  it('keeps the batch intact when a restored transaction would affect an archived account', () => {
+    const { service, repository, source, expenseRequest } = setupRecovery()
+    const expense = transactionFromResult(service.createTransaction(expenseRequest, 'archived-account-restore'))
+    service.deleteTransaction(expense.id, { expectedVersion: expense.version })
+    const command = recoveryCommand(service, expense.id)
+    const archived = service.archiveAccount(source.id, { expectedVersion: source.version })
+    expectLedgerError(() => service.restoreDeletedTransaction(expense.id, command), 'ledger-archived-account')
+    expect(recoveryCommand(service, expense.id)).toEqual(command)
+    expect(repository.listActiveTransactionsForAccount(source.id)).toEqual([])
+    service.restoreAccount(source.id, { expectedVersion: archived.version })
+    expect(service.restoreDeletedTransaction(expense.id, command).deletedAt).toBeNull()
+  })
+
+  it('blocks purging an active transaction or an incomplete batch and preserves balance adjustment history', () => {
+    const { service, repository, database, source, liability, expenseRequest } = setupRecovery()
+    const expense = transactionFromResult(service.createTransaction(expenseRequest, 'active-purge'))
+    expect(expectLedgerError(() => service.purgeDeletedTransaction(expense.id, { batchId: null, expectedVersion: 1 }),
+      'ledger-transaction-recovery-blocked').details).toEqual({ reason: 'active-transaction' })
+    expect(service.getTransaction(expense.id).deletedAt).toBeNull()
+
+    const parent = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'transfer', transferKind: 'repayment', amountMinor: 100, feeMinor: 3,
+      fromAccountId: source.id, toAccountId: liability.id,
+    }), 'malformed-group'))
+    const companion = repository.listTransactionsByGroupId(parent.groupId!).find((member) => member.id !== parent.id)!
+    service.deleteTransaction(parent.id, { expectedVersion: parent.version })
+    const command = recoveryCommand(service, parent.id)
+    database.db.prepare('UPDATE ledger_transactions SET version = version + 1 WHERE id = ?').run(companion.id)
+    expect(bin(service).entries[0]?.purgeBlockedReason).toBe('inconsistent-batch')
+    for (const mutate of [service.restoreDeletedTransaction, service.purgeDeletedTransaction]) {
+      expect(expectLedgerError(() => mutate(parent.id, command), 'ledger-transaction-recovery-blocked').details)
+        .toEqual({ reason: 'inconsistent-batch' })
+    }
+    expect(repository.listTransactionsByGroupId(parent.groupId!, true)).toHaveLength(2)
+
+    const adjustment = JSON.parse(service.adjustAccount(source.id, {
+      occurredAt: TEST_NOW, targetBalanceMinor: 0, expectedCalculatedBalanceMinor: -75, note: '',
+    }, 'protected-adjustment').responseBodyJson).adjustment
+    const deleted = service.deleteTransaction(adjustment.id, { expectedVersion: adjustment.version })
+    expect(expectLedgerError(() => service.purgeDeletedTransaction(deleted.id, recoveryCommand(service, deleted.id)),
+      'ledger-transaction-recovery-blocked').details).toEqual({ reason: 'adjustment-history' })
+    expect(repository.hasAccountHistory(source.id)).toBe(true)
+  })
+
+  it('reports unsafe historical groups and leaves every active member alone', () => {
+    const { service, repository, database, source, liability } = setupRecovery()
+    const parent = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'transfer', transferKind: 'repayment', amountMinor: 100, feeMinor: 3,
+      fromAccountId: source.id, toAccountId: liability.id,
+    }), 'mixed-historical-group'))
+    database.db.prepare('UPDATE ledger_transactions SET deleted_at = ?, version = 2 WHERE id = ?')
+      .run(TEST_NOW, parent.id)
+    expect(bin(service, true).entries[0]?.purgeBlockedReason).toBe('inconsistent-group')
+    const command = recoveryCommand(service, parent.id, true)
+    expect(expectLedgerError(() => service.purgeDeletedTransaction(parent.id, command),
+      'ledger-transaction-recovery-blocked').details).toEqual({ reason: 'inconsistent-group' })
+    expect(repository.listTransactionsByGroupId(parent.groupId!)).toHaveLength(1)
+    expect(repository.listTransactionsByGroupId(parent.groupId!, true)).toHaveLength(2)
+  })
+
+  it('clears both sections in one request and reports each record that remains protected', () => {
+    const { service, repository, database, source, destination, liability, expenseRequest } = setupRecovery()
+    const legacy = transactionFromResult(service.createTransaction(expenseRequest, 'clear-legacy'))
+    const current = transactionFromResult(service.createTransaction(expenseRequest, 'clear-current'))
+    const active = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'transfer', amountMinor: 50, fromAccountId: destination.id, toAccountId: source.id,
+    }), 'clear-keep-active'))
+    const unsafe = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'transfer', transferKind: 'repayment', amountMinor: 100, feeMinor: 3,
+      fromAccountId: destination.id, toAccountId: liability.id,
+    }), 'clear-keep-inconsistent'))
+    database.db.prepare('UPDATE ledger_transactions SET deleted_at = ?, version = 2 WHERE id IN (?, ?)')
+      .run(TEST_NOW, legacy.id, unsafe.id)
+    expect(bin(service)).toMatchObject({ entries: [], canClear: true })
+    service.deleteTransaction(current.id, { expectedVersion: current.version })
+    const adjustment = JSON.parse(service.adjustAccount(source.id, {
+      occurredAt: TEST_NOW, targetBalanceMinor: 0, expectedCalculatedBalanceMinor: 50, note: '',
+    }, 'clear-keep-adjustment').responseBodyJson).adjustment
+    service.deleteTransaction(adjustment.id, { expectedVersion: adjustment.version })
+
+    expect(service.clearTransactionRecycleBin()).toEqual({
+      purgedCount: 2,
+      failures: expect.arrayContaining([
+        { transactionId: adjustment.id, reason: 'adjustment-history' },
+        { transactionId: unsafe.id, reason: 'inconsistent-group' },
+      ]),
+    })
+    expect(repository.getTransaction(legacy.id)).toBeNull()
+    expect(repository.getTransaction(current.id)).toBeNull()
+    expect(repository.getTransaction(active.id)?.deletedAt).toBeNull()
+    expect(repository.listTransactionsByGroupId(unsafe.groupId!)).toHaveLength(1)
+    expect(service.clearTransactionRecycleBin()).toMatchObject({ purgedCount: 0 })
+    expect(bin(service)).toMatchObject({ total: 1, canClear: false })
+    expect(bin(service, true)).toMatchObject({ total: 1, canClear: false })
+  })
+
+  it('uses original historical deletion ages and waits for the youngest member before purging a legacy group', () => {
+    const { service, repository, database, source, liability, expenseRequest } = setupRecovery()
+    const expense = transactionFromResult(service.createTransaction(expenseRequest, 'old-expense'))
+    const groupedRequest = transactionRequest({
+      type: 'transfer', transferKind: 'repayment', amountMinor: 1000, feeMinor: -1,
+      fromAccountId: source.id, toAccountId: liability.id,
+    })
+    const legacy = transactionFromResult(service.createTransaction(groupedRequest, 'legacy-mixed-ages'))
+    const edited = transactionFromResult(service.createTransaction(groupedRequest, 'old-rebate-tombstone'))
+    const live = service.patchTransaction(edited.id, { expectedVersion: edited.version, feeMinor: 0 })
+    const tombstone = repository.listTransactionsByGroupId(edited.groupId!, true)[0]!
+    const markDeleted = database.db.prepare('UPDATE ledger_transactions SET deleted_at = ?, version = 2 WHERE id = ?')
+    markDeleted.run(TEST_NOW - 1, expense.id)
+    markDeleted.run(TEST_NOW, legacy.id)
+    const companion = repository.listTransactionsByGroupId(legacy.groupId!)[0]!
+    markDeleted.run(TEST_NOW + LEDGER_RECYCLE_BIN_DAY_MS, companion.id)
+
+    let timestamp = TEST_NOW + LEDGER_TRANSACTION_RETENTION_MS
+    const maintenance = createLedgerService(database.db, repository, { now: () => timestamp })
+    expect(maintenance.purgeExpiredTransactions()).toEqual({ purgedCount: 2, failures: [] })
+    expect(repository.getTransaction(expense.id)).toBeNull()
+    expect(repository.getTransaction(tombstone.id)).toBeNull()
+    expect(service.getTransaction(live.id)).toEqual(live)
+    expect(repository.listTransactionsByGroupId(legacy.groupId!, true)).toHaveLength(2)
+    expect(bin(maintenance, true).entries[0]).toMatchObject({ transaction: { deletedAt: TEST_NOW }, remainingDays: 1 })
+    timestamp += LEDGER_RECYCLE_BIN_DAY_MS
+    expect(maintenance.purgeExpiredTransactions()).toEqual({ purgedCount: 1, failures: [] })
+    expect(repository.listTransactionsByGroupId(legacy.groupId!, true)).toEqual([])
+  })
+
+  it('runs maintenance on startup and each 24 hours, stops cleanly and catches up after reopening SQLite', () => {
+    const { service, repository, database, source, expenseRequest } = setupRecovery()
+    const earliest = transactionFromResult(service.createTransaction(expenseRequest, 'maintenance-first'))
+    const tomorrow = transactionFromResult(service.createTransaction(expenseRequest, 'maintenance-next'))
+    const offline = transactionFromResult(service.createTransaction(expenseRequest, 'maintenance-offline'))
+    service.deleteTransaction(earliest.id, { expectedVersion: earliest.version })
+    const deleteAt = (id: string, offset: number) => createLedgerService(database.db, repository, {
+      now: () => TEST_NOW + offset,
+    }).deleteTransaction(id, { expectedVersion: 1 })
+    deleteAt(tomorrow.id, LEDGER_RECYCLE_BIN_DAY_MS)
+    deleteAt(offline.id, 2 * LEDGER_RECYCLE_BIN_DAY_MS)
+
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    let stop: (() => void) | undefined
+    try {
+      vi.setSystemTime(TEST_NOW + LEDGER_TRANSACTION_RETENTION_MS)
+      stop = startLedgerRecycleBinMaintenance(database.db)
+      expect(repository.getTransaction(earliest.id)).toBeNull()
+      expect(startLedgerRecycleBinMaintenance(database.db)).toBe(stop)
+      vi.advanceTimersByTime(LEDGER_RECYCLE_BIN_DAY_MS - 1)
+      expect(repository.getTransaction(tomorrow.id)).not.toBeNull()
+      vi.advanceTimersByTime(1)
+      expect(repository.getTransaction(tomorrow.id)).toBeNull()
+      stop()
+      vi.advanceTimersByTime(3 * LEDGER_RECYCLE_BIN_DAY_MS)
+      expect(repository.getTransaction(offline.id)).not.toBeNull()
+      database.close()
+      const reopened = database.openConnection()
+      expect(createLedgerProjections(createLedgerRepository(reopened)).getAccountTransactions(source.id, {}).hasHistory).toBe(true)
+      stop = startLedgerRecycleBinMaintenance(reopened)
+      const recoveredService = createLedgerService(reopened)
+      expect(createLedgerProjections(createLedgerRepository(reopened)).getAccountTransactions(source.id, {}).hasHistory).toBe(false)
+      const archived = recoveredService.archiveAccount(source.id, { expectedVersion: source.version })
+      expect(recoveredService.deleteAccount(source.id, { expectedVersion: archived.version })).toEqual({ id: source.id, deleted: true })
+      expect(info).toHaveBeenCalledTimes(3)
+    } finally {
+      stop?.()
+      vi.useRealTimers()
+      info.mockRestore()
+    }
+  })
+
+  it('rolls back a partially completed physical purge, including batch, sidecar and idempotency changes', () => {
+    const { service, repository, database, source, liability } = setupRecovery()
+    const request = transactionRequest({
+      type: 'transfer', transferKind: 'repayment', amountMinor: 100, feeMinor: -1,
+      fromAccountId: source.id, toAccountId: liability.id,
+    })
+    const parent = transactionFromResult(service.createTransaction(request, 'rollback-group'))
+    service.excludeTransactionFromStatistics(parent.id)
+    service.deleteTransaction(parent.id, { expectedVersion: parent.version })
+    const command = recoveryCommand(service, parent.id)
+    const members = repository.listTransactionsByGroupId(parent.groupId!, true)
+    database.db.exec(`
+      CREATE TEMP TRIGGER fail_last_purge BEFORE DELETE ON ledger_transactions
+      WHEN (SELECT COUNT(*) FROM ledger_transactions WHERE group_id = OLD.group_id) = 1
+      BEGIN SELECT RAISE(ABORT, 'injected purge failure'); END;
+    `)
+    expect(() => service.purgeDeletedTransaction(parent.id, command)).toThrow('injected purge failure')
+    expect(repository.listTransactionsByGroupId(parent.groupId!, true)).toEqual(members)
+    expect(recoveryCommand(service, parent.id)).toEqual(command)
+    expect(repository.isTransactionExcludedFromStatistics(parent.id)).toBe(true)
+    expect(service.createTransaction(request, 'rollback-group').replayed).toBe(true)
+    const later = createLedgerService(database.db, repository, { now: () => TEST_NOW + LEDGER_TRANSACTION_RETENTION_MS })
+    expect(later.purgeExpiredTransactions()).toEqual({ purgedCount: 0, failures: [{ transactionId: parent.id, reason: 'write-failed' }] })
+    expect(service.clearTransactionRecycleBin()).toEqual({ purgedCount: 0, failures: [{ transactionId: parent.id, reason: 'write-failed' }] })
+    expect(repository.listTransactionsByGroupId(parent.groupId!, true)).toEqual(members)
+    expect(recoveryCommand(service, parent.id)).toEqual(command)
+    expect(repository.isTransactionExcludedFromStatistics(parent.id)).toBe(true)
+    database.db.exec('DROP TRIGGER fail_last_purge')
+    expect(later.purgeExpiredTransactions()).toEqual({ purgedCount: 1, failures: [] })
+    expect(later.purgeExpiredTransactions()).toEqual({ purgedCount: 0, failures: [] })
+  })
+
+  it('serializes restore and purge across SQLite connections in both orders', () => {
+    const { service, database, expenseRequest } = setupRecovery()
+    const connection = database.openConnection({ timeout: 0 })
+    const other = createLedgerService(connection, createLedgerRepository(connection), { now: () => TEST_NOW })
+    const transaction = transactionFromResult(service.createTransaction(expenseRequest, 'race'))
+    service.deleteTransaction(transaction.id, { expectedVersion: transaction.version })
+    const first = recoveryCommand(other, transaction.id)
+    runLedgerWrite(database.db, () => {
+      service.restoreDeletedTransaction(transaction.id, first)
+      expectLedgerError(() => other.purgeDeletedTransaction(transaction.id, first), 'ledger-write-busy')
+    })
+    expectLedgerError(() => other.purgeDeletedTransaction(transaction.id, first), 'ledger-transaction-recovery-blocked')
+    service.deleteTransaction(transaction.id, { expectedVersion: 3 })
+    const second = recoveryCommand(other, transaction.id)
+    runLedgerWrite(database.db, () => {
+      service.purgeDeletedTransaction(transaction.id, second)
+      expectLedgerError(() => other.restoreDeletedTransaction(transaction.id, second), 'ledger-write-busy')
+    })
+    expectLedgerError(() => other.restoreDeletedTransaction(transaction.id, second), 'ledger-not-found')
+  })
+
+  it('serializes a restore at the deadline with automatic cleanup through SQLite write locks', () => {
+    const { service, database, repository, expenseRequest } = setupRecovery()
+    const connection = database.openConnection({ timeout: 0 })
+    const other = createLedgerService(connection, undefined, { now: () => TEST_NOW + LEDGER_TRANSACTION_RETENTION_MS })
+    const expense = transactionFromResult(service.createTransaction(expenseRequest, 'auto-restore-race'))
+    service.deleteTransaction(expense.id, { expectedVersion: expense.version })
+    const first = recoveryCommand(service, expense.id)
+    runLedgerWrite(database.db, () => {
+      service.restoreDeletedTransaction(expense.id, first)
+      expect(other.purgeExpiredTransactions()).toEqual({ purgedCount: 0, failures: [{ transactionId: expense.id, reason: 'write-busy' }] })
+    })
+    expect(other.purgeExpiredTransactions()).toEqual({ purgedCount: 0, failures: [] })
+    expect(service.getTransaction(expense.id).deletedAt).toBeNull()
+
+    service.deleteTransaction(expense.id, { expectedVersion: 3 })
+    const second = recoveryCommand(service, expense.id)
+    const otherRestore = createLedgerService(connection, undefined, { now: () => TEST_NOW })
+    const trigger = vi.fn(() => {
+      expectLedgerError(() => otherRestore.restoreDeletedTransaction(expense.id, second), 'ledger-write-busy')
+      return 0
+    })
+    database.db.function('try_concurrent_restore', trigger)
+    database.db.exec('CREATE TEMP TRIGGER concurrent_restore BEFORE DELETE ON ledger_transactions BEGIN SELECT try_concurrent_restore(); END;')
+    const maintenance = createLedgerService(database.db, repository, { now: () => TEST_NOW + LEDGER_TRANSACTION_RETENTION_MS })
+    expect(maintenance.purgeExpiredTransactions()).toEqual({ purgedCount: 1, failures: [] })
+    expect(trigger).toHaveBeenCalledOnce()
+    expectLedgerError(() => otherRestore.restoreDeletedTransaction(expense.id, second), 'ledger-not-found')
   })
 })

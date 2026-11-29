@@ -1157,3 +1157,164 @@ test.describe('Ledger wealth trend', () => {
     await expect(page.getByTestId('ledger-cashflow-trend-canvas')).toBeVisible()
   })
 })
+
+test('transaction recycle bin restores a deleted entry and lets the owner fully clean up a test account', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  const suffix = Date.now()
+  const accountName = `回收站账户 ${suffix}`
+  const payee = `回收站测试交易 ${suffix}`
+  const settingsResponse = await request.get('/api/ledger/settings')
+  const { baseCurrency } = await settingsResponse.json()
+  const accountCreate = await request.post('/api/ledger/accounts', {
+    headers: { 'Idempotency-Key': `recycle-bin-account-${suffix}` },
+    data: {
+      name: accountName, type: 'bank', nature: 'asset', openingBalanceMinor: 0,
+      openingDate: '2025-01-01', currency: baseCurrency,
+    },
+  })
+  expect(accountCreate.status(), await accountCreate.text()).toBe(201)
+  const account = await accountCreate.json()
+  const categories = await request.get('/api/ledger/categories?kind=expense&includeArchived=false')
+  const [category] = await categories.json()
+  const created = await request.post('/api/ledger/transactions', {
+    headers: { 'Idempotency-Key': `recycle-bin-transaction-${suffix}` },
+    data: { type: 'expense', accountId: account.id, categoryId: category.id, amountMinor: 75, occurredAt: Date.now(), payee },
+  })
+  expect(created.status(), await created.text()).toBe(201)
+  const transaction = await created.json() as LedgerTransactionDto
+  const accountApi = `/api/ledger/accounts/${account.id}`
+  const transactionApi = `/api/ledger/transactions/${transaction.id}`
+  const softDelete = (expectedVersion: number) => request.delete(transactionApi, { data: { expectedVersion } })
+  const history = async () => {
+    const response = await request.get(`${accountApi}/transactions`)
+    expect(response.status()).toBe(200)
+    return response.json()
+  }
+  expect((await softDelete(transaction.version)).status()).toBe(200)
+  expect(await history()).toMatchObject({ hasHistory: true, transactions: [] })
+  const blocked = await request.delete(accountApi, { data: { expectedVersion: account.version } })
+  expect(blocked.status()).toBe(409)
+  expect(await blocked.json()).toMatchObject({ code: 'ledger-account-has-history' })
+
+  await page.goto('/vault')
+  await page.locator('.navbar [data-testid="account-button"]').click()
+  await page.getByTestId('account-settings').click()
+  const settings = page.locator('.settings-modal')
+  await settings.getByRole('button', { name: '账本', exact: true }).click()
+  const binNav = settings.getByRole('button', { name: /交易回收站|Transaction recycle bin/i })
+  await binNav.click()
+  const row = settings.getByRole('listitem').filter({ hasText: payee })
+  await expect(row).toContainText(accountName)
+  await expect(row).toContainText('剩余 30 天')
+  const restoredResponse = page.waitForResponse((response) =>
+    response.url().endsWith(`${transactionApi}/restore`) && response.status() === 200)
+  await row.getByRole('button', { name: `恢复交易：${payee}` }).click()
+  const restored = await (await restoredResponse).json()
+  expect(restored).toMatchObject({ id: transaction.id, deletedAt: null, version: transaction.version + 2 })
+  await expect(row).toHaveCount(0)
+
+  expect((await softDelete(restored.version)).status()).toBe(200)
+  await settings.getByRole('button', { name: /交易分类|Transaction categories/i }).click()
+  await binNav.click()
+  await page.setViewportSize({ width: 430, height: 850 })
+  await expect(row).toBeVisible()
+  await expect.poll(() => row.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+  const purgeButton = row.getByRole('button', { name: `彻底删除交易：${payee}` })
+  await purgeButton.click()
+  const confirm = page.getByRole('dialog', { name: `彻底删除「${payee}」？` })
+  await expect(confirm).toBeVisible()
+  await expect(confirm).toContainText('此操作不可撤销，交易将永久从账本中移除。')
+  await confirm.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(row).toBeVisible()
+
+  await purgeButton.click()
+  const purgeResponse = page.waitForResponse((response) => response.url().endsWith(`${transactionApi}/permanent`))
+  await confirm.getByRole('button', { name: '彻底删除', exact: true }).click()
+  expect((await purgeResponse).status()).toBe(200)
+  await expect(row).toHaveCount(0)
+  expect(await history()).toMatchObject({ hasHistory: false, account: { currentBalanceMinor: 0 } })
+
+  await page.setViewportSize({ width: 1280, height: 850 })
+  await page.goto(`/ledger/accounts/${account.id}`)
+  await page.getByRole('button', { name: '归档账户', exact: true }).click()
+  await page.getByRole('dialog', { name: `归档账户“${accountName}”？` }).getByRole('button', { name: /^(确定|确认|Confirm)$/i }).click()
+  await expect(page.getByRole('button', { name: '删除账户', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '删除账户', exact: true }).click()
+  const deleteResponse = page.waitForResponse((response) =>
+    response.url().endsWith(accountApi) && response.request().method() === 'DELETE')
+  await page.getByRole('dialog', { name: `永久删除“${accountName}”？` }).getByRole('button', { name: '永久删除', exact: true }).click()
+  expect((await deleteResponse).status()).toBe(200)
+  expect((await request.get(accountApi)).status()).toBe(404)
+})
+
+test('transaction recycle bin confirms clear once and reports retained records', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  const occurredAt = Date.now() - 86_400_000
+  const failedId = 'recycle-bin-protected-fixture'
+  const safeId = 'recycle-bin-clear-fixture'
+  let clearCalls = 0
+
+  // Keep the shared browser suite's other transactions untouched. Owner API
+  // integration tests separately exercise a real clear against SQLite.
+  await page.route(/\/api\/ledger\/transactions\/recycle-bin(?:\?|$)/, async (route) => {
+    if (route.request().method() === 'DELETE') {
+      clearCalls += 1
+      await route.fulfill({ json: { purgedCount: 1, failures: [{ transactionId: failedId, reason: 'adjustment-history' }] } })
+      return
+    }
+    const legacy = new URL(route.request().url()).searchParams.get('legacy') === 'true'
+    const common = {
+      accountNames: ['清理测试账户'], categoryName: null, companionTombstone: false,
+      relatedCount: 0, remainingDays: 29,
+    }
+    const commonTransaction = {
+      amountMinor: 100, occurredAt, deletedAt: occurredAt, version: 2,
+      createdAt: occurredAt, updatedAt: occurredAt, excludedFromStatistics: false,
+      accountId: 'recycle-bin-account-fixture', location: '', note: '',
+    }
+    const safe = {
+      ...common,
+      batchId: 'clear-fixture-batch',
+      purgeBlockedReason: null,
+      transaction: { ...commonTransaction, type: 'expense', id: safeId, categoryId: 'fixture-category', payee: '待清理交易' },
+    }
+    const protectedAdjustment = {
+      ...common,
+      batchId: null,
+      purgeBlockedReason: 'adjustment-history',
+      transaction: {
+        ...commonTransaction, type: 'adjustment', id: failedId,
+        adjustmentCalculatedBalanceMinor: 0, adjustmentTargetBalanceMinor: 100,
+      },
+    }
+    const entries = legacy ? [protectedAdjustment] : clearCalls === 0 ? [safe] : []
+    await route.fulfill({ json: {
+      entries, total: entries.length, canClear: clearCalls === 0, currency: 'CNY', timezone: 'Asia/Shanghai',
+    } })
+  })
+
+  await page.goto('/vault')
+  await page.locator('.navbar [data-testid="account-button"]').click()
+  await page.getByTestId('account-settings').click()
+  const settings = page.locator('.settings-modal')
+  await settings.getByRole('button', { name: '账本', exact: true }).click()
+  await settings.getByRole('button', { name: /交易回收站|Transaction recycle bin/i }).click()
+  await expect(settings.getByText('已删除的交易将在 30 天后自动彻底删除。')).toBeVisible()
+  await expect(settings.getByText('剩余 29 天', { exact: false })).toBeVisible()
+  const clear = settings.getByRole('button', { name: '清空', exact: true })
+  const dialog = page.getByRole('dialog', { name: '清空交易回收站？' })
+  await clear.click()
+  await expect(dialog).toContainText('回收站中的可清理交易将被永久删除，此操作不可撤销。')
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  expect(clearCalls).toBe(0)
+  await clear.click()
+  await dialog.getByRole('button', { name: '清空', exact: true }).click()
+  await expect(settings.getByText('已彻底删除 1 笔，1 笔未清理。', { exact: false })).toBeVisible()
+  await expect(settings.getByRole('listitem').filter({ hasText: '待清理交易' })).toHaveCount(0)
+  await expect(clear).toBeDisabled()
+  expect(clearCalls).toBe(1)
+  await settings.getByText('历史删除记录', { exact: true }).click()
+  const protectedRow = settings.getByRole('listitem').filter({ hasText: '余额调整' })
+  await expect(protectedRow).toContainText('余额调整记录须保留在账户历史中。')
+  await expect(protectedRow.getByRole('button', { name: '彻底删除交易：余额调整' })).toBeDisabled()
+})

@@ -163,6 +163,7 @@ watch(accountId, () => {
   resetTransactionSheets()
   void load()
 }, { immediate: true })
+watch(() => store.transactionRecoveryRevision.value, () => { void load() })
 onMounted(() => { void store.bootstrap() })
 
 async function archive(): Promise<void> {

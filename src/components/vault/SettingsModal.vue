@@ -24,6 +24,7 @@ import SettingsMetadataSection from './SettingsMetadataSection.vue'
 import SettingsTagsSection from './SettingsTagsSection.vue'
 import SettingsLedgerAccountIconsSection from './SettingsLedgerAccountIconsSection.vue'
 import SettingsLedgerCategoriesSection from './SettingsLedgerCategoriesSection.vue'
+import SettingsLedgerTransactionRecycleBin from './SettingsLedgerTransactionRecycleBin.vue'
 import SettingsDiaryMoodIconsSection from './SettingsDiaryMoodIconsSection.vue'
 import SettingsAttachmentManagerSection from './SettingsAttachmentManagerSection.vue'
 import type { AttachmentReference } from '../../../shared/attachmentProtocol'
@@ -69,6 +70,7 @@ const CATEGORIES = {
   ledger: { workspaceName: 'ledger', icon: Wallet, sections: [
     { id: 'ledger-categories', label: 'settings.ledger_categories' },
     { id: 'ledger-account-icons', label: 'settings.ledger_account_icons' },
+    { id: 'ledger-transaction-recycle-bin', label: 'settings.ledger_transaction_recycle_bin' },
   ] },
   maintenance: { label: 'settings.category_maintenance', icon: Settings, sections: [
     { id: 'metadata', label: 'settings.metadata' },
@@ -351,6 +353,7 @@ onBeforeUnmount(() => {
               />
               <SettingsLedgerAccountIconsSection v-else-if="active === 'ledger-account-icons'" />
               <SettingsLedgerCategoriesSection v-else-if="active === 'ledger-categories'" />
+              <SettingsLedgerTransactionRecycleBin v-else-if="active === 'ledger-transaction-recycle-bin'" />
               <SettingsDiaryMoodIconsSection v-else-if="active === 'diary-mood-icons'" />
               <SettingsTagsSection v-else>
                 <slot name="tags" />

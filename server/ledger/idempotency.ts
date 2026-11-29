@@ -645,6 +645,8 @@ export interface LedgerReplayResult {
   readonly replayed: boolean
 }
 
+export const PURGED_TRANSACTION_REPLAY_STATUS = 410
+
 type NonPromiseResult<T> = T extends PromiseLike<unknown> ? never : T
 
 export interface ExecuteIdempotentLedgerCreateInput {
@@ -722,6 +724,9 @@ export function executeIdempotentLedgerCreate(
           409,
           'Idempotency-Key was already used for a different Ledger request',
         )
+      }
+      if (existing.responseStatus === PURGED_TRANSACTION_REPLAY_STATUS) {
+        throw new LedgerError('ledger-transaction-purged', 410, 'The transaction created by this request was permanently deleted')
       }
       return replayResult(existing)
     }

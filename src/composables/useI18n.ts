@@ -743,6 +743,7 @@ const STRINGS: Strings = {
   'settings.editor': { zh: '编辑器', en: 'Editor' },
   'settings.ledger_account_icons': { zh: '账户图标', en: 'Account icons' },
   'settings.ledger_categories': { zh: '交易分类', en: 'Transaction categories' },
+  'settings.ledger_transaction_recycle_bin': { zh: '交易回收站', en: 'Transaction recycle bin' },
   'settings.diary_mood_icons': { zh: '表情图标', en: 'Mood icons' },
   'settings.editor_subtitle': { zh: '此设备上的 Monaco 偏好设置', en: 'Device-local Monaco preferences' },
   'settings.editor_configuration': { zh: '编辑器偏好', en: 'Editor preferences' },

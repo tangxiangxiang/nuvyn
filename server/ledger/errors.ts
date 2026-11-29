@@ -41,6 +41,8 @@ export type LedgerErrorCode =
   | 'ledger-transaction-not-found'
   | 'ledger-category-kind-mismatch'
   | 'ledger-write-busy'
+  | 'ledger-transaction-recovery-blocked'
+  | 'ledger-transaction-purged'
 
 export type LedgerErrorDetail =
   | string
