@@ -74,7 +74,7 @@ describe('Diary Life Period migration', () => {
       expect(db.prepare('SELECT version FROM schema_version').get()).toEqual({ version: 57 })
       expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'diary_event_attachments'").get()).toBeDefined()
 
-      applyMigrations(db)
+      applyMigrations(db, 58)
 
       expect(db.prepare('SELECT version FROM schema_version').get()).toEqual({ version: 58 })
       expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'diary_event_attachments'").get()).toBeUndefined()
@@ -118,7 +118,7 @@ describe('Diary Life Period migration', () => {
         // This models the operator completing export and cleanup in v57;
         // the failed migration left the database intact and can be retried.
         db.prepare('DELETE FROM diary_event_attachments WHERE id = ?').run(attachmentId)
-        applyMigrations(db)
+        applyMigrations(db, 58)
         expect(db.prepare('SELECT version FROM schema_version').get()).toEqual({ version: 58 })
         expect(db.pragma('foreign_key_check')).toEqual([])
       } finally {

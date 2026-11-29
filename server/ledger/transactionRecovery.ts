@@ -6,10 +6,12 @@ import type {
   LedgerTransactionRecycleBinQuery,
   LedgerTransactionRecoveryBlockedReason,
   LedgerTransactionRecoveryCommand,
+  LedgerTransferBundleSummary,
 } from '../../shared/ledgerProtocol.js'
 import type { LedgerTransaction, TransferTransaction } from './domain.js'
 import { LedgerError } from './errors.js'
 import { PURGED_TRANSACTION_REPLAY_STATUS } from './idempotency.js'
+import { projectTransferBundle } from './projections.js'
 import type { LedgerRepository } from './repository.js'
 import { runLedgerWrite } from './writeTransaction.js'
 
@@ -90,6 +92,20 @@ function latestDeletionTime(target: RecoveryTarget): number {
 
 export function remainingTransactionRetentionDays(target: RecoveryTarget, now: number): number {
   return Math.max(0, Math.ceil((latestDeletionTime(target) - now + LEDGER_TRANSACTION_RETENTION_MS) / LEDGER_RECYCLE_BIN_DAY_MS))
+}
+
+export function projectDeletedTransferBundle(target: RecoveryTarget): LedgerTransferBundleSummary | undefined {
+  const { transaction, batchId, blockedReason, members } = target
+  // Historical cleanup membership does not prove which charge was paid.
+  if (!isGroupTransfer(transaction) || batchId === null || blockedReason !== null) return undefined
+  try {
+    const bundle = projectTransferBundle(transaction, members)
+    return bundle && bundle.totalMinor > 0 ? bundle : undefined
+  } catch (error) {
+    // An unrepresentable total should not stop the owner from reading the bin.
+    if (!(error instanceof LedgerError) || error.code !== 'ledger-money-overflow') throw error
+    return undefined
+  }
 }
 
 function isCompanion(transaction: LedgerTransaction): boolean {

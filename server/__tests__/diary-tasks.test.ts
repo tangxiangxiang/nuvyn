@@ -20,6 +20,16 @@ let tempRoot: string
 const base = '/api/diary/life'
 const accessPassword = 'diary-access-test-password'
 
+// The historical upgrade fixtures start from a current DB and rewind its schema.
+function removeLedgerRecoverySchemaFromFixture() {
+  db.exec(`
+    DROP TABLE ledger_transaction_deletion_members;
+    DROP TABLE ledger_transaction_deletion_batches;
+    DROP INDEX idx_ledger_transactions_deleted_order;
+    DROP INDEX idx_ledger_idempotency_transaction_result;
+  `)
+}
+
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void
   const promise = new Promise<T>((done) => { resolve = done })
@@ -1254,6 +1264,7 @@ describe('Diary task API', () => {
       showCountdown: true, isPrimary: false, expectedVersion: 0,
     })).status).toBe(200)
 
+    removeLedgerRecoverySchemaFromFixture()
     db.exec('DROP TRIGGER IF EXISTS diary_events_mark_attachments_deleting; DROP TABLE IF EXISTS diary_event_attachments; DROP TABLE diary_task_occurrences; DROP TABLE diary_task_series_deleted_records; DROP TABLE diary_task_series; DROP TABLE diary_task_list_cursor_key; DROP TABLE diary_task_list_revisions; DROP TABLE diary_task_deleted_records; DROP TABLE diary_tasks; DROP TABLE IF EXISTS ai_finance_skill_tombstones; DROP TABLE IF EXISTS ai_finance_skills; DROP TABLE IF EXISTS ai_finance_memory_tombstones; DROP TABLE IF EXISTS ai_finance_memory; UPDATE schema_version SET version = 46')
     database.applyMigrations(db)
 
@@ -1279,6 +1290,7 @@ describe('Diary task API', () => {
     const before = db.prepare('SELECT owner_user_id, id, due_date, encrypted_fields, version FROM diary_tasks WHERE owner_user_id = ? AND id = ?')
       .get(auth.userId, id) as { owner_user_id: number; id: string; due_date: string; encrypted_fields: Buffer; version: number }
 
+    removeLedgerRecoverySchemaFromFixture()
     db.exec('DROP TRIGGER IF EXISTS diary_events_mark_attachments_deleting; DROP TABLE IF EXISTS diary_event_attachments; DROP TABLE diary_task_occurrences; DROP TABLE diary_task_series_deleted_records; DROP TABLE diary_task_series; DROP TABLE diary_task_list_cursor_key; DROP TABLE diary_task_list_revisions; DROP TABLE IF EXISTS ai_finance_skill_tombstones; DROP TABLE IF EXISTS ai_finance_skills; DROP TABLE IF EXISTS ai_finance_memory_tombstones; DROP TABLE IF EXISTS ai_finance_memory; UPDATE schema_version SET version = 47')
     database.applyMigrations(db)
 

@@ -11,7 +11,8 @@ import { useToast } from '../../composables/useToast'
 import { listLedgerTransactionRecycleBin } from '../../features/ledger/api'
 import { isLedgerApiError, ledgerErrorMessage, ledgerTransactionRecoveryBlockedMessage } from '../../features/ledger/ledgerErrors'
 import { useLedgerStore } from '../../features/ledger/ledgerStore'
-import { formatLedgerMoney } from '../../features/ledger/money'
+import { formatLedgerMoney, formatLedgerSignedMoney } from '../../features/ledger/money'
+import { ledgerTransactionDisplayMinor, ledgerTransactionPresentationKind } from '../../features/ledger/presentation'
 import { formatLedgerTransactionDateTime } from '../../features/ledger/time'
 
 const PAGE_SIZE = 20
@@ -104,9 +105,18 @@ function description(entry: LedgerTransactionRecycleBinEntry): string {
   if (entry.companionTombstone) return '历史费用记录'
   if (transaction.type === 'transfer') {
     const kind = { general: '转账', repayment: '还款', withdrawal: '提现' }[transaction.transferKind]
-    return entry.relatedCount > 0 ? `${kind} · 含关联费用或优惠` : kind
+    if (transaction.bundle) return `${kind} · 含关联费用或优惠`
+    if (transaction.groupId) return `${kind} · 仅显示${transaction.transferKind === 'repayment' ? '本金' : '原始金额'}`
+    return kind
   }
   return entry.accountNames[0] ?? ''
+}
+
+function amount(entry: LedgerTransactionRecycleBinEntry, currency: string): string {
+  const minor = ledgerTransactionDisplayMinor(entry.transaction)
+  return entry.transaction.type === 'transfer'
+    ? formatLedgerMoney(minor, currency)
+    : formatLedgerSignedMoney(minor, currency)
 }
 
 async function confirmRemoval(title: string, detail: string, confirmLabel: string): Promise<boolean> {
@@ -185,7 +195,7 @@ async function clearBin(): Promise<void> {
       </div>
       <NButton size="small" quaternary :disabled="!canClear" @click="clearBin">清空</NButton>
     </header>
-    <div class="settings-section-body recycle-bin-body">
+    <div class="settings-section-body recycle-bin-body" tabindex="0">
       <NAlert v-if="operationError" type="error">{{ operationError }}</NAlert>
       <NAlert v-if="cleanupResult?.failures.length" type="warning">
         已彻底删除 {{ cleanupResult.purgedCount }} 笔，{{ cleanupResult.failures.length }} 笔未清理。
@@ -212,7 +222,10 @@ async function clearBin(): Promise<void> {
               <ul v-if="section.state.data.entries.length" class="recycle-bin-entries">
                 <li v-for="entry in section.state.data.entries" :key="entry.transaction.id" class="recycle-bin-row">
                   <div class="recycle-bin-info">
-                    <strong>{{ title(entry) }} · {{ formatLedgerMoney(entry.transaction.amountMinor, section.state.data.currency) }}</strong>
+                    <strong>
+                      {{ title(entry) }} ·
+                      <span class="recycle-bin-amount" :class="`is-${ledgerTransactionPresentationKind(entry.transaction)}`">{{ amount(entry, section.state.data.currency) }}</span>
+                    </strong>
                     <span>{{ [description(entry), formatLedgerTransactionDateTime(entry.transaction.occurredAt, section.state.data.timezone)].filter(Boolean).join(' · ') }}</span>
                     <span>
                       删除于 {{ formatLedgerTransactionDateTime(entry.transaction.deletedAt, section.state.data.timezone) }}
@@ -263,10 +276,14 @@ async function clearBin(): Promise<void> {
 
 <style scoped>
 .settings-section { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.recycle-bin-body { display: flex; min-height: 0; flex-direction: column; gap: 12px; overflow-y: auto; }
+.recycle-bin-body { display: flex; min-height: 0; flex-direction: column; gap: 12px; overflow-y: auto; scrollbar-width: none; }
+.recycle-bin-body::-webkit-scrollbar { display: none; }
 .recycle-bin-group { min-width: 0; }
 .recycle-bin-group summary { cursor: pointer; color: var(--text-h); }
-.recycle-bin-muted, .recycle-bin-info span { color: var(--text-muted); font-size: .78rem; }
+.recycle-bin-muted, .recycle-bin-info > span { color: var(--text-muted); font-size: .78rem; }
+.recycle-bin-amount.is-income { color: var(--nuvyn-positive, var(--accent)); }
+.recycle-bin-amount.is-expense { color: var(--nuvyn-negative, var(--text-h)); }
+.recycle-bin-amount.is-repayment { color: var(--ledger-repayment); }
 .recycle-bin-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .recycle-bin-entries { margin: 0; padding: 0; list-style: none; }
 .recycle-bin-row { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 10px 0; }

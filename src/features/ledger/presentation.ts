@@ -17,6 +17,12 @@ export function ledgerTransactionPresentationKind(
   return transaction.type
 }
 
+export function ledgerTransactionDisplayMinor(transaction: LedgerTransactionDto): number {
+  if (transaction.type === 'expense') return -transaction.amountMinor
+  if (transaction.type === 'transfer') return transaction.bundle?.totalMinor ?? transaction.amountMinor
+  return transaction.amountMinor
+}
+
 function assertSafeMinor(value: number, label: string): void {
   if (!Number.isSafeInteger(value)) throw new RangeError(`${label} must be a safe integer`)
 }

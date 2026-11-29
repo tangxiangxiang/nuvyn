@@ -183,6 +183,11 @@ function transactionRecycleBinResponse(value: unknown): LedgerTransactionRecycle
       || !Number.isSafeInteger(entry.transaction.occurredAt)) {
       throw malformed('Transaction recycle bin entry')
     }
+    const bundle = entry.transaction.bundle
+    if (bundle !== undefined && (entry.transaction.type !== 'transfer' || !isRecord(bundle)
+      || !Number.isSafeInteger(bundle.chargeMinor) || !Number.isSafeInteger(bundle.totalMinor))) {
+      throw malformed('Transaction recycle bin entry')
+    }
     transactionResponse(entry.transaction)
   }
   return value as unknown as LedgerTransactionRecycleBinPage

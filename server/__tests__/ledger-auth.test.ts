@@ -3,6 +3,7 @@ import Database from 'better-sqlite3'
 import app from '../index.js'
 import { __setDbForTesting, applyMigrations } from '../db.js'
 import { createSession } from '../auth/session.js'
+import { syncLedgerAiContext } from '../ledger/aiContext.js'
 import {
   closeAuthTestContext,
   createAuthenticatedTestContext,
@@ -111,9 +112,14 @@ describe('Ledger API auth inheritance', () => {
     expect((await owner(transactionPath, { method: 'DELETE', body: { expectedVersion: version + 2 } })).status).toBe(200)
     const second = (await (await owner(listPath)).json()).entries[0]
     const purgeCommand = { batchId: second.batchId, expectedVersion: second.transaction.version }
+    const aiBeforePurge = syncLedgerAiContext(db, auth.userId)
+    expect(aiBeforePurge.transactions.has(id)).toBe(false)
     const purge = await owner(`${transactionPath}/permanent`, { method: 'DELETE', body: purgeCommand })
     expect(purge.status).toBe(200)
     expect(await purge.json()).toEqual({ id, deleted: true })
+    const aiAfterPurge = syncLedgerAiContext(db, auth.userId)
+    expect(aiAfterPurge.transactions).toEqual(aiBeforePurge.transactions)
+    expect(aiAfterPurge.excluded).toEqual(aiBeforePurge.excluded)
     expect((await owner(`${transactionPath}/restore`, { method: 'POST', body: purgeCommand })).status).toBe(404)
     const replay = await create()
     expect(replay.status).toBe(410)

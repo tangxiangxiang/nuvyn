@@ -1211,6 +1211,7 @@ test('transaction recycle bin restores a deleted entry and lets the owner fully 
   await row.getByRole('button', { name: `恢复交易：${payee}` }).click()
   const restored = await (await restoredResponse).json()
   expect(restored).toMatchObject({ id: transaction.id, deletedAt: null, version: transaction.version + 2 })
+  await expect(page.getByRole('dialog', { name: /恢复交易/ })).toHaveCount(0)
   await expect(row).toHaveCount(0)
 
   expect((await softDelete(restored.version)).status()).toBe(200)
@@ -1317,4 +1318,87 @@ test('transaction recycle bin confirms clear once and reports retained records',
   const protectedRow = settings.getByRole('listitem').filter({ hasText: '余额调整' })
   await expect(protectedRow).toContainText('余额调整记录须保留在账户历史中。')
   await expect(protectedRow.getByRole('button', { name: '彻底删除交易：余额调整' })).toBeDisabled()
+})
+
+test('transaction recycle bin presents verified totals and scrolls without a visible scrollbar', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  const deletedAt = Date.now()
+  const transfer = {
+    id: 'display-repayment', type: 'transfer', transferKind: 'repayment', groupId: 'display-group',
+    fromAccountId: 'display-bank', toAccountId: 'display-loan',
+    amountMinor: 180_000, occurredAt: deletedAt, deletedAt, version: 2, excludedFromStatistics: false,
+  }
+  const row = {
+    transaction: { ...transfer, bundle: { chargeMinor: -1, totalMinor: 179_999 } },
+    batchId: 'display-batch', accountNames: ['展示账户', '展示贷款'], categoryName: null,
+    companionTombstone: false, relatedCount: 1, remainingDays: 29, purgeBlockedReason: null,
+  }
+  await page.route(/\/api\/ledger\/transactions\/recycle-bin\?/, async (route) => {
+    const query = new URL(route.request().url()).searchParams
+    const legacy = query.get('legacy') === 'true'
+    const entries = legacy ? [{ ...row, batchId: null, transaction: { ...transfer, id: 'legacy-repayment' } }]
+      : Array.from({ length: query.get('offset') === '20' ? 1 : 20 }, (_, index) => ({
+        ...row, transaction: { ...row.transaction, id: `repayment-${query.get('offset')}-${index}` },
+      }))
+    await route.fulfill({ json: { entries, total: legacy ? 1 : 21, canClear: true, currency: 'CNY', timezone: 'Asia/Shanghai' } })
+  })
+
+  await page.goto('/vault')
+  const openBin = async () => {
+    await page.locator('.navbar [data-testid="account-button"]').click()
+    await page.getByTestId('account-settings').click()
+    const settings = page.locator('.settings-modal')
+    await settings.getByRole('button', { name: '账本', exact: true }).click()
+    await settings.getByRole('button', { name: /交易回收站|Transaction recycle bin/i }).click()
+  }
+  await openBin()
+  const body = page.locator('.recycle-bin-body')
+  const amount = body.locator('section .recycle-bin-amount').first()
+  await expect(amount).toHaveText('¥1,799.99')
+  await expect(amount).toHaveClass(/\bis-repayment\b/)
+  const initialTheme = await page.locator('html').getAttribute('data-theme')
+  expect(initialTheme).not.toBe('dark')
+  await expect(body).toHaveCSS('scrollbar-width', 'none')
+  await expect(body).toHaveCSS('overflow-y', 'auto')
+  await body.hover()
+  await page.mouse.wheel(0, 480)
+  await expect.poll(() => body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+  await body.focus()
+  await body.press('Home')
+  await expect.poll(() => body.evaluate((el) => el.scrollTop)).toBe(0)
+  for (const width of [1280, 768, 430]) {
+    await page.setViewportSize({ width, height: 760 })
+    await expect.poll(() => body.evaluate((el) =>
+      el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight)).toBe(true)
+  }
+  const touch = await page.context().newCDPSession(page)
+  await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+  const bounds = (await body.boundingBox())!
+  await touch.send('Input.synthesizeScrollGesture', {
+    x: bounds.x + bounds.width / 2,
+    y: bounds.y + bounds.height / 2,
+    yDistance: -280,
+    gestureSourceType: 'touch',
+  })
+  await expect.poll(() => body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+  await touch.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+  await touch.detach()
+  await page.setViewportSize({ width: 1280, height: 760 })
+
+  await body.press('End')
+  await expect.poll(() => body.evaluate((el) => el.scrollTop)).toBeGreaterThan(480)
+  await body.locator('.n-pagination').getByText('2', { exact: true }).click()
+  await expect(body.locator('section li')).toHaveCount(1)
+  await body.getByText('历史删除记录', { exact: true }).click()
+  const legacy = body.locator('details li')
+  await expect(legacy).toContainText('仅显示本金')
+  await expect(legacy.locator('.recycle-bin-amount')).toHaveText('¥1,800.00')
+
+  await page.evaluate(() => localStorage.setItem('nuvyn.theme', 'dark'))
+  await page.reload()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await openBin()
+  await expect(amount).toHaveText('¥1,799.99')
+  await expect(amount).toHaveCSS('color', 'rgb(167, 139, 250)')
+  await expect(body).toHaveCSS('scrollbar-width', 'none')
 })

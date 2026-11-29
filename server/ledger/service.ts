@@ -78,6 +78,7 @@ import {
   assertTransactionDeletionMembers,
   createLedgerTransactionRecovery,
   LEDGER_TRANSACTION_RETENTION_MS,
+  projectDeletedTransferBundle,
   purgeBlockedReason,
   remainingTransactionRetentionDays,
 } from './transactionRecovery.js'
@@ -1509,9 +1510,12 @@ export function createLedgerService(
       const { targets, total, canClear } = transactionRecovery.list(query)
       const entries = targets.map((target) => {
         const { transaction, batchId, members } = target
+        const dto = toTransactionDto(transaction, repository.isTransactionExcludedFromStatistics(transaction.id))
+        const bundle = projectDeletedTransferBundle(target)
         return {
           transaction: {
-            ...toTransactionDto(transaction, repository.isTransactionExcludedFromStatistics(transaction.id)),
+            ...dto,
+            ...(bundle !== undefined ? { bundle } : {}),
             deletedAt: transaction.deletedAt,
           },
           batchId,

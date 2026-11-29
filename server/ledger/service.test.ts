@@ -11,6 +11,7 @@ import { LEDGER_BUILTIN_CATEGORY_ICONS } from '../../shared/ledgerProtocol.js'
 import { DEFAULT_LEDGER_CATEGORIES_V2 } from './defaultCategories.js'
 import { LedgerError } from './errors.js'
 import { createLedgerProjections } from './projections.js'
+import { createLedgerAnalysisExportSnapshot } from './analysisExport.js'
 import { LEDGER_IDEMPOTENCY_OPERATION_SCOPES } from './idempotency.js'
 import { runLedgerWrite } from './writeTransaction.js'
 import { startLedgerRecycleBinMaintenance } from './recycleBinMaintenance.js'
@@ -1707,13 +1708,13 @@ describe('Ledger service error priority', () => {
 })
 
 describe('Ledger transaction recycle bin', () => {
-  function setupRecovery() {
+  function setupRecovery(currency = 'CNY') {
     const fixture = freshService()
     const { service } = fixture
-    initialize(service)
-    const source = createAccount(service, 'recovery-source', { name: 'Recovery source' })
-    const destination = createAccount(service, 'recovery-destination', { name: 'Recovery destination' })
-    const liability = createAccount(service, 'recovery-liability', { name: 'Recovery loan', nature: 'liability', type: 'loan' })
+    expect(service.createSettings(settingsRequest({ baseCurrency: currency }), 'settings-init').responseStatus).toBe(201)
+    const source = createAccount(service, 'recovery-source', { name: 'Recovery source', currency })
+    const destination = createAccount(service, 'recovery-destination', { name: 'Recovery destination', currency })
+    const liability = createAccount(service, 'recovery-liability', { name: 'Recovery loan', nature: 'liability', type: 'loan', currency })
     const category = createCategory(service, 'recovery-category')
     const expenseRequest = transactionRequest({
       type: 'expense', amountMinor: 75, accountId: source.id, categoryId: category.id, payee: 'Test expense',
@@ -1730,6 +1731,64 @@ describe('Ledger transaction recycle bin', () => {
     expect(entry).toBeDefined()
     return { batchId: entry!.batchId, expectedVersion: entry!.transaction.version }
   }
+
+  it.each([
+    { currency: 'CNY', kind: 'general', amountMinor: 10_000, storedMinor: 10_000 },
+    { currency: 'CNY', kind: 'repayment', amountMinor: 10_000, storedMinor: 10_000 },
+    { currency: 'CNY', kind: 'withdrawal', amountMinor: 10_000, storedMinor: 10_000 },
+    { currency: 'CNY', kind: 'repayment', amountMinor: 150_000, storedMinor: 150_000, feeMinor: 30_000, totalMinor: 180_000 },
+    { currency: 'CNY', kind: 'repayment', amountMinor: 180_000, storedMinor: 180_000, feeMinor: -1, totalMinor: 179_999 },
+    { currency: 'CNY', kind: 'withdrawal', amountMinor: 10_000, storedMinor: 10_000, feeMinor: 200, feeMode: 'extra', totalMinor: 10_200 },
+    { currency: 'CNY', kind: 'withdrawal', amountMinor: 10_000, storedMinor: 9_800, feeMinor: 200, feeMode: 'deducted', totalMinor: 10_000 },
+    { currency: 'JPY', kind: 'repayment', amountMinor: 1_500, storedMinor: 1_500, feeMinor: 300, totalMinor: 1_800 },
+    { currency: 'KWD', kind: 'repayment', amountMinor: Number.MAX_SAFE_INTEGER - 1, storedMinor: Number.MAX_SAFE_INTEGER - 1, feeMinor: 1, totalMinor: Number.MAX_SAFE_INTEGER },
+  ])('projects the pre-deletion amount for $currency $kind $amountMinor ($feeMinor, $feeMode)', ({
+    currency, kind, amountMinor, storedMinor, feeMinor, feeMode, totalMinor,
+  }) => {
+    const { service, repository, source, destination, liability } = setupRecovery(currency)
+    const parent = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'transfer', transferKind: kind, amountMinor,
+      ...(feeMinor !== undefined ? { feeMinor } : {}),
+      ...(feeMode !== undefined ? { feeMode } : {}),
+      fromAccountId: source.id, toAccountId: (kind === 'repayment' ? liability : destination).id,
+    }), 'deleted-display-transfer'))
+    const projections = createLedgerProjections(repository, { now: () => TEST_NOW })
+    const [active] = projections.listTransactions({}).transactions
+    service.deleteTransaction(parent.id, { expectedVersion: parent.version })
+    const page = bin(service)
+    const [deleted] = page.entries
+    expect(page.currency).toBe(currency)
+    expect(deleted?.transaction).toMatchObject({ id: parent.id, type: 'transfer', amountMinor: storedMinor })
+    const bundle = totalMinor === undefined ? undefined : { chargeMinor: feeMinor, totalMinor }
+    expect(active?.type === 'transfer' && active.bundle).toEqual(bundle)
+    expect(deleted?.transaction.type === 'transfer' && deleted.transaction.bundle).toEqual(bundle)
+  })
+
+  it.each(['income', 'expense'] as const)('keeps the raw minor amount of a deleted standalone %s', (type) => {
+    const { service, source, category } = setupRecovery()
+    const categoryId = type === 'expense' ? category.id
+      : createCategory(service, 'recovery-income-category', { kind: 'income' }).id
+    const transaction = transactionFromResult(service.createTransaction(transactionRequest({
+      type, amountMinor: 10_000, accountId: source.id, categoryId,
+    }), 'deleted-display-standalone'))
+    service.deleteTransaction(transaction.id, { expectedVersion: transaction.version })
+    expect(bin(service).entries[0]?.transaction).toMatchObject({ id: transaction.id, type, amountMinor: 10_000 })
+  })
+
+  it('still lists a deletion batch when its total exceeds safe minor units', () => {
+    const { service, database, source, destination } = setupRecovery()
+    const parent = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'transfer', transferKind: 'withdrawal', amountMinor: 100, feeMinor: 1,
+      fromAccountId: source.id, toAccountId: destination.id,
+    }), 'deleted-overflow'))
+    service.deleteTransaction(parent.id, { expectedVersion: parent.version })
+    database.db.prepare('UPDATE ledger_transactions SET amount_minor = ? WHERE id = ?')
+      .run(Number.MAX_SAFE_INTEGER, parent.id)
+    const [entry] = bin(service).entries
+    expect(entry).toMatchObject({ purgeBlockedReason: null, transaction: { id: parent.id, amountMinor: Number.MAX_SAFE_INTEGER } })
+    expect(entry?.transaction).not.toHaveProperty('bundle')
+    expect(service.purgeDeletedTransaction(parent.id, recoveryCommand(service, parent.id))).toEqual({ deleted: true, id: parent.id })
+  })
 
   it('enforces the 30-day boundary, preserves statistics exclusion and resets retention after re-deletion', () => {
     const { service, database, repository, source, expenseRequest } = setupRecovery()
@@ -1821,7 +1880,8 @@ describe('Ledger transaction recycle bin', () => {
   ].flatMap((options) => [
     { options, action: 'manual' }, { options, action: 'automatic' },
   ] as const))('restores and purges complete $options.transferKind groups with fee $options.feeMinor ($options.feeMode, $action)', ({ options, action }) => {
-    const { service, repository, database, source, liability, destination } = setupRecovery()
+    const { service, repository, database, source, liability, destination, expenseRequest } = setupRecovery()
+    service.createTransaction(expenseRequest, 'group-recovery-unrelated-active-expense')
     const recipient = options.transferKind === 'repayment' ? liability : destination
     const request = transactionRequest({
       type: 'transfer', amountMinor: 180_000, fromAccountId: source.id, toAccountId: recipient.id, ...options,
@@ -1841,6 +1901,9 @@ describe('Ledger transaction recycle bin', () => {
       wealth: projections.getWealthTrend(12),
       accountTrends: [source, recipient].map((account) => projections.getAccountBalanceTrend(account.id, 30)),
       accountBalances: service.listAccounts(true).map((account) => account.currentBalanceMinor),
+      accountRunningBalances: [source, recipient].map(({ id }) => projections.getAccountTransactions(id, {}).transactions),
+      export: createLedgerAnalysisExportSnapshot(database.db, { now: () => TEST_NOW }),
+      aiAnalysis: projections.getAnalysisSnapshot({ kind: 'cashflow', from: '2026-01-01', to: '2026-01-31' }),
     })
 
     service.deleteTransaction(parent.id, { expectedVersion: parent.version })
@@ -1894,9 +1957,10 @@ describe('Ledger transaction recycle bin', () => {
     const legacy = bin(service, true)
     expect(legacy.total).toBe(2)
     expect(legacy.entries).toEqual(expect.arrayContaining([
-      expect.objectContaining({ transaction: expect.objectContaining({ id: tombstone.id }), companionTombstone: true, batchId: null }),
-      expect.objectContaining({ transaction: expect.objectContaining({ id: historical.id }), relatedCount: 1, batchId: null }),
+      expect.objectContaining({ transaction: expect.objectContaining({ id: tombstone.id, amountMinor: 1 }), companionTombstone: true, batchId: null }),
+      expect.objectContaining({ transaction: expect.objectContaining({ id: historical.id, amountMinor: 180_000 }), relatedCount: 1, batchId: null }),
     ]))
+    expect(legacy.entries.find(({ transaction }) => transaction.id === historical.id)?.transaction).not.toHaveProperty('bundle')
     expect(service.listTransactionRecycleBin({ legacy: true, limit: 1, offset: 1 })).toMatchObject({
       entries: [legacy.entries[1]], total: 2,
     })
@@ -1921,13 +1985,15 @@ describe('Ledger transaction recycle bin', () => {
     const active = repository.listTransactionsByGroupId(parent.groupId!)
     const companion = active.find((member) => member.id !== parent.id)!
     const older = { ...companion, id: 'older-companion', occurredAt: TEST_NOW - 10, deletedAt: TEST_NOW }
-    const old = { ...companion, id: 'old-companion', occurredAt: TEST_NOW - 5, deletedAt: TEST_NOW }
+    const old = { ...companion, id: 'old-companion', amountMinor: 90, deletedAt: TEST_NOW }
     repository.insertTransaction(older)
     repository.insertTransaction(old)
 
     service.purgeDeletedTransaction(older.id, recoveryCommand(service, older.id, true))
     expect(repository.listTransactionsByGroupId(parent.groupId!)).toEqual(active)
     service.deleteTransaction(parent.id, { expectedVersion: parent.version })
+    expect(bin(service).entries[0]?.transaction).toMatchObject({ bundle: { chargeMinor: 3, totalMinor: 103 } })
+    expect(bin(service, true).entries[0]).toMatchObject({ companionTombstone: true, transaction: { id: old.id, amountMinor: 90 } })
     const batch = recoveryCommand(service, parent.id)
     service.purgeDeletedTransaction(old.id, recoveryCommand(service, old.id, true))
     expect(repository.listTransactionsByGroupId(parent.groupId!, true).map((member) => member.id)).toEqual(active.map((member) => member.id))
@@ -1964,6 +2030,10 @@ describe('Ledger transaction recycle bin', () => {
     const command = recoveryCommand(service, parent.id)
     database.db.prepare('UPDATE ledger_transactions SET version = version + 1 WHERE id = ?').run(companion.id)
     expect(bin(service).entries[0]?.purgeBlockedReason).toBe('inconsistent-batch')
+    expect(bin(service).entries[0]?.transaction).not.toHaveProperty('bundle')
+    database.db.prepare('DELETE FROM ledger_transaction_deletion_members WHERE transaction_id = ?').run(companion.id)
+    expect(bin(service).entries[0]).toMatchObject({ purgeBlockedReason: 'inconsistent-batch', transaction: { amountMinor: 100 } })
+    expect(bin(service).entries[0]?.transaction).not.toHaveProperty('bundle')
     for (const mutate of [service.restoreDeletedTransaction, service.purgeDeletedTransaction]) {
       expect(expectLedgerError(() => mutate(parent.id, command), 'ledger-transaction-recovery-blocked').details)
         .toEqual({ reason: 'inconsistent-batch' })

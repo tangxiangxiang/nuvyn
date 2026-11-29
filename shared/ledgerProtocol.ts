@@ -321,6 +321,7 @@ export type LedgerTransactionRecoveryBlockedReason =
   | 'group-parent-required'
 
 export interface LedgerTransactionRecycleBinEntry {
+  /** A transfer's optional bundle is projected from a verified deletion batch. */
   readonly transaction: LedgerTransactionDto & { readonly deletedAt: number }
   readonly batchId: string | null
   readonly accountNames: readonly string[]

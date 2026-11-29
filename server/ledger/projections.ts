@@ -56,6 +56,7 @@ import type {
   LedgerCategory,
   LedgerSettings,
   LedgerTransaction,
+  TransferTransaction,
 } from './domain.js'
 import {
   checkedAddMinor,
@@ -85,6 +86,19 @@ import type {
 const PERIOD_ORDER = ['today', 'week', 'month', 'year'] as const
 const RECENT_TRANSACTION_LIMIT = 5
 const TRANSACTION_AMOUNT_SEARCH_RE = /^([+-]?)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?$/
+
+export function projectTransferBundle(
+  transfer: TransferTransaction,
+  members: readonly LedgerTransaction[],
+): LedgerTransferBundleSummary | undefined {
+  const chargeMinor = checkedSumMinor(
+    members
+      .filter((member) => member.type === 'expense' || member.type === 'income')
+      .map((member) => member.type === 'income' ? -member.amountMinor : member.amountMinor),
+  )
+  if (chargeMinor === 0) return undefined
+  return { chargeMinor, totalMinor: checkedAddMinor(transfer.amountMinor, chargeMinor) }
+}
 
 export interface LedgerOverviewInput {
   readonly scope: LedgerOverviewScope
@@ -533,19 +547,9 @@ export function createLedgerProjections(
     excludedIds: ReadonlySet<string>,
   ): LedgerTransactionDto {
     const dto = transactionDto(transaction, excludedIds.has(transaction.id))
-    if (transaction.type !== 'transfer' || transaction.groupId === undefined) return dto
-    const chargeMinor = checkedSumMinor(
-      repository
-        .listTransactionsByGroupId(transaction.groupId)
-        .filter((item) => item.type === 'expense' || item.type === 'income')
-        .map((item) => item.type === 'income' ? -item.amountMinor : item.amountMinor),
-    )
-    if (chargeMinor === 0 || dto.type !== 'transfer') return dto
-    const summary: LedgerTransferBundleSummary = {
-      chargeMinor,
-      totalMinor: checkedAddMinor(transaction.amountMinor, chargeMinor),
-    }
-    return { ...dto, bundle: summary }
+    if (dto.type !== 'transfer' || transaction.type !== 'transfer' || transaction.groupId === undefined) return dto
+    const bundle = projectTransferBundle(transaction, repository.listTransactionsByGroupId(transaction.groupId))
+    return bundle === undefined ? dto : { ...dto, bundle }
   }
 
   function encodeCursor(transaction: LedgerTransaction): string {

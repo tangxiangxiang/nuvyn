@@ -38,7 +38,7 @@ import LedgerPendingCreateGate from '../components/ledger/LedgerPendingCreateGat
 import LedgerTransactionSheet from '../components/ledger/LedgerTransactionSheet.vue'
 import { ledgerErrorMessage, ledgerWorkspaceReadErrorMessage } from '../features/ledger/ledgerErrors'
 import { formatLedgerDateTime, formatLedgerTransactionDateTime, instantFromLedgerDate } from '../features/ledger/time'
-import { ledgerTransactionPresentationKind } from '../features/ledger/presentation'
+import { ledgerTransactionDisplayMinor, ledgerTransactionPresentationKind } from '../features/ledger/presentation'
 import { ledgerTransactionQueryKey, useLedgerStore } from '../features/ledger/ledgerStore'
 import { useLedgerTransactionSheets } from '../features/ledger/useLedgerTransactionSheets'
 import { useToast } from '../composables/useToast'
@@ -539,12 +539,6 @@ function phoneTransactionTime(transaction: LedgerTransactionDto): string {
   return formatLedgerTransactionDateTime(transaction.occurredAt, store.settings.value?.timezone ?? 'UTC')
 }
 
-function signedAmountMinor(transaction: LedgerTransactionDto): number {
-  if (transaction.type === 'expense') return -transaction.amountMinor
-  if (transaction.type === 'transfer') return transaction.bundle?.totalMinor ?? transaction.amountMinor
-  return transaction.amountMinor
-}
-
 function buildQuery(pageNumber = tablePage.value): LedgerTransactionQuery {
   const timezone = store.settings.value?.timezone ?? 'UTC'
   const offset = (pageNumber - 1) * tablePageSize.value
@@ -737,7 +731,7 @@ const transactionColumns = computed<DataTableColumns<LedgerTransactionDto>>(() =
     render: (transaction) => {
       return h('strong', { class: ['ledger-transaction-amount', `is-${presentationKind(transaction)}`] }, [
         h(LedgerAnimatedMoney, {
-          minor: signedAmountMinor(transaction),
+          minor: ledgerTransactionDisplayMinor(transaction),
           currency: store.settings.value?.baseCurrency ?? 'CNY',
           signed: transaction.type !== 'transfer',
           animateOnMount: false,
@@ -955,7 +949,7 @@ const visibleTransactionColumns = computed(() => {
           >
             <strong class="ledger-phone-transaction-title">{{ phoneTransactionTitle(transaction) }}</strong>
             <strong class="ledger-transaction-amount" :class="`is-${presentationKind(transaction)}`">
-              <LedgerAnimatedMoney :minor="signedAmountMinor(transaction)" :currency="store.settings.value?.baseCurrency ?? 'CNY'" :signed="transaction.type !== 'transfer'" :animate-on-mount="false" :animate-on-change="false" />
+              <LedgerAnimatedMoney :minor="ledgerTransactionDisplayMinor(transaction)" :currency="store.settings.value?.baseCurrency ?? 'CNY'" :signed="transaction.type !== 'transfer'" :animate-on-mount="false" :animate-on-change="false" />
             </strong>
             <span class="ledger-phone-transaction-meta">
               <template v-if="transaction.type === 'income' || transaction.type === 'expense'">
