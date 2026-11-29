@@ -391,9 +391,6 @@ onBeforeUnmount(destroyChart)
   --ledger-trend-repayment: #a78bfa;
   --ledger-trend-grid: #2b3442;
 }
-.ledger-cashflow-trend-plot { width: 100%; height: 280px; }
+.ledger-cashflow-trend-plot { width: 100%; height: var(--ledger-trend-plot-height); }
 .ledger-inline-empty { margin: 0; color: var(--text-muted); font-size: .78rem; line-height: 1.45; }
-@media (max-width: 760px) {
-  .ledger-cashflow-trend-plot { height: 230px; }
-}
 </style>

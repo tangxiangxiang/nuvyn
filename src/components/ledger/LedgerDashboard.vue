@@ -118,11 +118,16 @@ let categoryRequestEpoch = 0
 
 const trendDateInput = ref('')
 const trendMode = ref<'cashflow' | 'wealth'>('cashflow')
+const trendTitles = { cashflow: '收支趋势', wealth: '资产趋势' }
+const alternateTrendMode = computed(() => trendMode.value === 'cashflow' ? 'wealth' : 'cashflow')
 const wealthProjection = reactive<LocalProjectionState<LedgerWealthTrendDto>>(createProjectionState())
 let wealthRequestEpoch = 0
 const trendProjection = reactive<LocalProjectionState<readonly LedgerTrendPoint[]>>(createProjectionState())
 const trendDataReady = computed(() => projectionIsReady(trendProjection))
 const trendData = computed<readonly LedgerTrendPoint[]>(() => trendDataReady.value ? trendProjection.data ?? [] : [])
+const trendMonthCount = computed(() => trendMode.value === 'cashflow'
+  ? trendData.value.length
+  : wealthProjection.data?.points.length ?? 0)
 const trendRefreshing = computed(() => trendProjection.status === 'loading')
 const trendError = computed(() => trendProjection.status === 'error' ? trendProjection.error : null)
 let trendRequestEpoch = 0
@@ -988,16 +993,18 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
       </NCard>
 
       <template v-if="periodDataReady">
-      <NCard class="ledger-dashboard-section" :bordered="false" size="small" aria-labelledby="ledger-trend-title">
-        <div class="ledger-section-heading ledger-trend-heading">
+      <NCard class="ledger-dashboard-section ledger-trend-card" :bordered="false" size="small" aria-labelledby="ledger-trend-title">
+        <NFlex class="ledger-section-heading" align="flex-start" justify="space-between" :size="18">
           <div>
-            <h2 id="ledger-trend-title" class="ledger-trend-switch">
-              <button type="button" :aria-pressed="trendMode === 'cashflow'" @click="trendMode = 'cashflow'">收支趋势</button>
-              <button type="button" :aria-pressed="trendMode === 'wealth'" @click="trendMode = 'wealth'">资产趋势</button>
+            <h2 id="ledger-trend-title">
+              <button
+                type="button"
+                class="ledger-trend-title-button"
+                :aria-label="`${trendTitles[trendMode]}，切换到${trendTitles[alternateTrendMode]}`"
+                @click="trendMode = alternateTrendMode"
+              >{{ trendTitles[trendMode] }}</button>
             </h2>
-            <p v-if="trendMode === 'cashflow' ? trendData.length : wealthProjection.data?.points.length">
-              最近 {{ trendMode === 'cashflow' ? trendData.length : wealthProjection.data?.points.length }} 个月
-            </p>
+            <p class="ledger-trend-window"><template v-if="trendMonthCount">最近 {{ trendMonthCount }} 个月</template></p>
           </div>
           <LedgerDatePicker
             class="ledger-trend-date"
@@ -1010,9 +1017,9 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
             :is-date-disabled="isDashboardDateDisabled"
             @update:model-value="updateTrendDate"
           />
-        </div>
+        </NFlex>
         <template v-if="trendMode === 'cashflow'">
-          <div v-if="trendRefreshing" class="ledger-period-analysis-loading" data-testid="ledger-trend-loading" role="status" aria-live="polite">
+          <div v-if="trendRefreshing" class="ledger-period-analysis-loading ledger-trend-loading" data-testid="ledger-trend-loading" role="status" aria-live="polite">
             <NSpin size="medium" description="正在加载趋势数据…" />
           </div>
           <NAlert v-else-if="trendError" class="ledger-inline-error" data-testid="ledger-trend-error" type="error" :show-icon="false" role="alert">
@@ -1021,8 +1028,8 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
           </NAlert>
           <LedgerCashflowTrend v-show="trendDataReady" :trend="trendData" :currency="overview.currency" />
         </template>
-        <template v-else>
-          <div v-if="wealthProjection.status === 'loading'" class="ledger-period-analysis-loading" role="status">
+        <div v-else class="ledger-wealth-trend-body">
+          <div v-if="wealthProjection.status === 'loading'" class="ledger-period-analysis-loading ledger-trend-loading" role="status">
             <NSpin size="medium" description="正在加载趋势数据…" />
           </div>
           <NAlert v-else-if="wealthProjection.status === 'error'" class="ledger-inline-error" type="error" :show-icon="false" role="alert">
@@ -1030,7 +1037,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
             <NButton class="ledger-link-button" attr-type="button" size="small" text :bordered="false" @click="refreshWealthTrend(wealthAnchor)">重试</NButton>
           </NAlert>
           <LedgerWealthTrend v-else-if="wealthProjection.data" :trend="wealthProjection.data" :today="dateMax" />
-        </template>
+        </div>
       </NCard>
       </template>
     </template>
@@ -1325,19 +1332,35 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
   opacity: 1;
 }
 .ledger-category-date :deep(.n-input) { width: 148px; }
-.ledger-trend-heading { gap: 8px; }
-.ledger-trend-switch { display: flex; gap: 10px; }
-.ledger-trend-switch button {
+.ledger-trend-card { --ledger-trend-plot-height: 280px; }
+.ledger-trend-title-button {
+  display: block;
   padding: 0;
   border: 0;
   background: none;
-  color: var(--text-muted);
+  color: inherit;
   font: inherit;
+  letter-spacing: inherit;
   white-space: nowrap;
   cursor: pointer;
 }
-.ledger-trend-switch button[aria-pressed='true'] { color: var(--accent); }
-.ledger-trend-date { flex: 0 0 96px; width: 96px; }
+.ledger-trend-title-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.ledger-trend-window { min-height: 1lh; }
+.ledger-trend-date {
+  width: 96px;
+  opacity: 0;
+  pointer-events: auto;
+  transition: opacity .14s ease;
+}
+.ledger-trend-date:hover,
+.ledger-trend-date:focus-within,
+/* Naive UI keeps this input state active while its teleported panel is open. */
+.ledger-trend-date:has(.n-input--focus) {
+  opacity: 1;
+}
 .ledger-trend-date :deep(.n-input) { width: 96px; }
 .ledger-period-toolbar :deep(.ledger-period-scope .n-base-selection) { width: 96px; }
 
@@ -1357,6 +1380,13 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
   border-radius: 10px;
   color: var(--text-muted);
   font-size: .8rem;
+}
+
+.ledger-trend-loading,
+.ledger-wealth-trend-body { min-height: var(--ledger-trend-plot-height); }
+.ledger-trend-loading {
+  box-sizing: border-box;
+  margin-top: 0;
 }
 
 .ledger-cashflow-grid {
@@ -2053,6 +2083,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
 }
 
 @media (max-width: 760px) {
+  .ledger-trend-card { --ledger-trend-plot-height: 230px; }
   .ledger-dashboard { padding: 30px 16px 24px; }
   .ledger-dashboard-header {
     grid-template-columns: 1fr;

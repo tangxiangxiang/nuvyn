@@ -165,8 +165,5 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.ledger-wealth-plot { width: 100%; height: 280px; }
-@media (max-width: 760px) {
-  .ledger-wealth-plot { height: 230px; }
-}
+.ledger-wealth-plot { width: 100%; height: var(--ledger-trend-plot-height); }
 </style>

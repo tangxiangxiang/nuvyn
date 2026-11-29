@@ -669,14 +669,19 @@ describe('Ledger live dashboard', () => {
         { month: '2025-12', asOf: 2, isPartial: false, hasData: true, assetTotalMinor: 0, liabilityTotalMinor: 120, netWorthMinor: -120 },
       ],
     }
-    const [cashflow, wealth] = wrapper.findAll('#ledger-trend-title button')
-    expect(cashflow!.attributes('aria-pressed')).toBe('true')
+    const heading = wrapper.get('h2#ledger-trend-title')
+    expect(heading.findAll('button')).toHaveLength(1)
+    const toggle = heading.get('button')
+    expect(heading.text()).toBe('收支趋势')
+    expect(toggle.attributes('aria-label')).toBe('收支趋势，切换到资产趋势')
     expect(api.getLedgerWealthTrend).not.toHaveBeenCalled()
     api.getLedgerWealthTrend.mockReturnValueOnce(pending.promise)
       .mockRejectedValueOnce(new Error('Projection unavailable'))
       .mockResolvedValue(data)
 
-    await wealth!.trigger('click')
+    await toggle.trigger('click')
+    expect(heading.text()).toBe('资产趋势')
+    expect(toggle.attributes('aria-label')).toBe('资产趋势，切换到收支趋势')
     expect(api.getLedgerWealthTrend).toHaveBeenNthCalledWith(1, 12, overview().context.todayDate)
     const picker = datePickerFor(wrapper, 'ledger-trend-date')
     picker.vm.$emit('update:modelValue', '2025-01-01')
@@ -703,10 +708,12 @@ describe('Ledger live dashboard', () => {
     await store.refreshOverview()
     await flushPromises()
     expect(api.getLedgerWealthTrend).toHaveBeenCalledTimes(4)
-    await cashflow!.trigger('click')
+    await wrapper.get('#ledger-trend-title button').trigger('click')
+    expect(wrapper.get('#ledger-trend-title').text()).toBe('收支趋势')
+    expect(wrapper.get('#ledger-trend-title button').attributes('aria-label')).toBe('收支趋势，切换到资产趋势')
     expect(wrapper.find('[data-testid="ledger-wealth-trend"]').exists()).toBe(false)
     expect(wrapper.findComponent(LedgerCashflowTrend).props('trend')).toEqual(sixMonthTrend)
-    expect(picker.props('modelValue')).toBe(anchorDate)
+    expect(datePickerFor(wrapper, 'ledger-trend-date').props('modelValue')).toBe(anchorDate)
   })
 
   it('distinguishes an empty category response from a category request failure', async () => {

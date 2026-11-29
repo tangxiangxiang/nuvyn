@@ -789,6 +789,84 @@ test('grouped repayment amount search and sorting follow the displayed net amoun
   await expect(interestRow.locator('.ledger-breakdown-bar-placeholder')).toHaveCount(1)
 })
 
+test('Ledger trend title matches the section heading and reveals the year picker on hover or focus', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/ledger')
+
+  const title = page.locator('h2#ledger-trend-title')
+  const toggle = title.getByRole('button')
+  const header = page.locator('.ledger-section-heading').filter({ has: title })
+  const card = page.locator('.ledger-dashboard-section').filter({ has: title })
+  const date = header.locator('.ledger-trend-date')
+  const year = date.locator('input')
+  await expect(header.locator('p')).toHaveText('最近 12 个月')
+  await card.evaluate((element) => element.scrollIntoView({ block: 'end' }))
+
+  let releaseWealth!: () => void
+  const wealthPending = new Promise<void>((resolve) => { releaseWealth = resolve })
+  await page.route(/\/api\/ledger\/wealth-trend\?/, async (route) => {
+    await wealthPending
+    await route.continue()
+  }, { times: 1 })
+
+  const typography = (element: Element) => {
+    const { color, fontFamily, fontSize, fontWeight, letterSpacing, lineHeight } = getComputedStyle(element)
+    return { color, fontFamily, fontSize, fontWeight, letterSpacing, lineHeight }
+  }
+  const readCardBounds = () => card.evaluate((element) => {
+    const { x, y, width, height } = element.getBoundingClientRect()
+    return [x, y, width, height].map(Math.round)
+  })
+  const sectionTypography = await page.locator('h2#ledger-periods-title').evaluate(typography)
+  const headerHeight = await header.evaluate((element) => element.getBoundingClientRect().height)
+  const cardBounds = await readCardBounds()
+  const restingDateBox = await date.boundingBox()
+  await expect(date).toHaveCSS('opacity', '0')
+  await date.hover()
+  await expect(date).toHaveCSS('opacity', '1')
+  expect(await date.boundingBox()).toEqual(restingDateBox)
+  await page.mouse.move(0, 0)
+  await expect(date).toHaveCSS('opacity', '0')
+
+  await expect(title).toHaveText('收支趋势')
+  expect(await toggle.evaluate(typography)).toEqual(sectionTypography)
+  await toggle.hover()
+  await expect(toggle).toHaveCSS('cursor', 'pointer')
+  expect(await toggle.evaluate(typography)).toEqual(sectionTypography)
+  try {
+    await toggle.click()
+    await expect(title).toHaveText('资产趋势')
+    await expect(card.getByRole('status')).toContainText('正在加载趋势数据')
+    expect(await readCardBounds()).toEqual(cardBounds)
+  } finally {
+    releaseWealth()
+  }
+  await expect(page.getByTestId('ledger-wealth-trend-canvas').locator('canvas')).toBeVisible()
+  expect(await readCardBounds()).toEqual(cardBounds)
+  expect(await toggle.evaluate(typography)).toEqual(sectionTypography)
+  expect(await header.evaluate((element) => element.getBoundingClientRect().height)).toBe(headerHeight)
+
+  await toggle.press('Space')
+  await expect(title).toHaveText('收支趋势')
+  expect(await readCardBounds()).toEqual(cardBounds)
+  await expect(toggle).toHaveCSS('outline-style', 'solid')
+  await page.keyboard.press('Tab')
+  await expect(date).toHaveCSS('opacity', '1')
+  await expect(year).toHaveValue(/\d{4}/)
+  expect(await date.boundingBox()).toEqual(restingDateBox)
+
+  await date.getByRole('button', { name: '选择选择趋势时间' }).click()
+  const panel = page.locator('.n-date-panel--month')
+  await expect(panel).toBeVisible()
+  await panel.hover()
+  await panel.focus()
+  await expect(date).toHaveCSS('opacity', '1')
+  await page.getByTestId('ledger-dashboard').locator('h1').click()
+  await expect(panel).toBeHidden()
+  await expect(date).toHaveCSS('opacity', '0')
+})
+
 test.describe('Ledger wealth trend', () => {
   test.use({ hasTouch: true })
 
@@ -803,16 +881,17 @@ test.describe('Ledger wealth trend', () => {
     })
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/ledger')
-    const cashflow = page.getByRole('button', { name: '收支趋势', exact: true })
-    const wealth = page.getByRole('button', { name: '资产趋势', exact: true })
+    const title = page.locator('h2#ledger-trend-title')
+    const toggle = title.getByRole('button')
     const date = page.getByTestId('ledger-trend-date')
     const plot = page.getByTestId('ledger-wealth-trend-canvas')
     await expect(page.getByTestId('ledger-cashflow-trend-canvas')).toBeVisible()
-    await expect(cashflow).toHaveAttribute('aria-pressed', 'true')
+    await expect(title).toHaveText('收支趋势')
+    await expect(toggle).toHaveAccessibleName('收支趋势，切换到资产趋势')
     expect(requests).toEqual([])
-    await wealth.focus()
-    await page.keyboard.press('Enter')
-    await expect(wealth).toHaveAttribute('aria-pressed', 'true')
+    await toggle.press('Enter')
+    await expect(title).toHaveText('资产趋势')
+    await expect(toggle).toHaveAccessibleName('资产趋势，切换到收支趋势')
     await expect(plot.locator('canvas')).toBeVisible()
     expect(requests).toHaveLength(1)
     await expect(page.getByRole('table', { name: /每月账面资产/ }).locator('tbody tr')).toHaveCount(12)
@@ -822,10 +901,10 @@ test.describe('Ledger wealth trend', () => {
       await plot.scrollIntoViewIfNeeded()
       const bounds = (await plot.boundingBox())!
       const dateBox = (await date.boundingBox())!
-      const wealthBox = (await wealth.boundingBox())!
+      const titleBox = (await toggle.boundingBox())!
       expect(bounds.x + bounds.width).toBeLessThanOrEqual(width!)
-      expect(wealthBox.x + wealthBox.width).toBeLessThanOrEqual(dateBox.x)
-      expect(Math.abs(dateBox.y - wealthBox.y)).toBeLessThan(24)
+      expect(titleBox.x + titleBox.width).toBeLessThanOrEqual(dateBox.x)
+      expect(Math.abs(dateBox.y - titleBox.y)).toBeLessThan(24)
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width!)
       await expect.poll(() => plot.locator('canvas').first().evaluate((canvas) => canvas.getBoundingClientRect().width))
         .toBeCloseTo(bounds.width, 0)
@@ -841,20 +920,35 @@ test.describe('Ledger wealth trend', () => {
     expect(tooltipBox.x + tooltipBox.width).toBeLessThanOrEqual(320)
 
     const year = date.locator('input')
+    await page.setViewportSize({ width: 430, height: 860 })
+    const dateControl = page.locator('.ledger-trend-date')
+    const previousYear = Number(await year.inputValue()) - 1
+    await expect(dateControl).toHaveCSS('opacity', '0')
+    await dateControl.getByRole('button', { name: '选择选择趋势时间' }).tap()
+    const panel = page.locator('.n-date-panel--month')
+    await expect(panel).toBeVisible()
+    await expect(dateControl).toHaveCSS('opacity', '1')
+    await panel.locator('[data-n-date]').filter({ hasText: new RegExp(`^${previousYear}年?$`) }).tap()
+    await expect(year).toHaveValue(String(previousYear))
+    await expect.poll(() => new URL(requests.at(-1)!).searchParams.get('anchorDate')).toBe(`${previousYear}-12-31`)
+
     await year.fill('2000')
     await year.press('Enter')
     await expect.poll(() => new URL(requests.at(-1)!).searchParams.get('anchorDate')).toBe('2000-12-31')
     await expect(plot.locator('canvas')).toBeVisible()
     await plot.tap()
     await expect(tooltip).toHaveText(/2000年\d{1,2}月暂无账务历史/)
-    await cashflow.click()
+    await toggle.tap()
+    await expect(title).toHaveText('收支趋势')
     await expect(year).toHaveValue('2000')
     await expect(page.getByTestId('ledger-cashflow-trend-canvas')).toBeVisible()
 
     await page.evaluate(() => localStorage.setItem('nuvyn.theme', 'dark'))
     await page.reload()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
-    await wealth.click()
+    await toggle.tap()
+    await expect(title).toHaveText('资产趋势')
+    await expect(toggle).toHaveCSS('color', await page.locator('h2#ledger-periods-title').evaluate((element) => getComputedStyle(element).color))
     await expect(plot.locator('canvas')).toBeVisible()
     await plot.tap()
     await expect(tooltip).toBeVisible()
@@ -867,7 +961,7 @@ test.describe('Ledger wealth trend', () => {
       return background
     })
     await expect(tooltip).toHaveCSS('background-color', expectedBackground)
-    await cashflow.click()
+    await toggle.tap()
     await expect(plot).toHaveCount(0)
     await expect(page.getByTestId('ledger-cashflow-trend-canvas')).toBeVisible()
   })
