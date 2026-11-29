@@ -14,6 +14,33 @@ afterEach(() => {
 })
 
 describe('Ledger Naive temporal controls', () => {
+  it('preserves empty date edits and exposes only the calendar action', async () => {
+    const wrapper = mount(LedgerDatePicker, {
+      props: { modelValue: '2026-09-05', label: '开始日期' },
+    })
+    const picker = wrapper.findComponent(NDatePicker)
+
+    expect(wrapper.findAll('.ledger-date-picker-action')).toHaveLength(1)
+    expect(wrapper.find('button[aria-label="清除开始日期"]').exists()).toBe(false)
+    expect(picker.props('clearable')).toBe(false)
+    await picker.vm.$emit('update:formatted-value', null)
+    expect(wrapper.emitted('update:modelValue')).toEqual([['']])
+  })
+
+  it.each([
+    ['date', 'yyyy-MM-dd'],
+    ['week', 'YYYY-w周'],
+    ['month', 'yyyy-MM'],
+    ['year', 'yyyy'],
+  ] as const)('keeps the %s display mode and format', (type, format) => {
+    const wrapper = mount(LedgerDatePicker, {
+      props: { modelValue: '2026-09-05', label: '选择日期', type, format },
+    })
+
+    expect(wrapper.findComponent(NDatePicker).props('type')).toBe(type)
+    expect(wrapper.findComponent(NDatePicker).props('format')).toBe(format)
+  })
+
   it('keeps a canonical date string in the public date picker contract', async () => {
     const wrapper = mount(LedgerDatePicker, {
       props: { modelValue: '2026-09-05', label: '查看日期', testId: 'ledger-date-test' },

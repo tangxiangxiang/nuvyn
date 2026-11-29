@@ -27,6 +27,8 @@ Ledger 的普通 action NButton 统一使用 size="small"，形成约 32px 的 c
 
 桌面表单优先采用两列布局：金额等核心字段占满宽度，账户/分类和时间/地点并列，交易对象与备注按需占满宽度。label 紧凑但清晰，必填和可选状态直观可见。移动端降为单列；交易 sheet 是表单间距、按钮和焦点行为的 reference。
 
+Ledger 日期选择器只显示日历图标，保留 date、week、month、year 等调用方指定的格式。输入框允许手动编辑和清空，不为清除按钮预留空间。
+
 ## 5. Transaction Type Hierarchy
 
 一级交易类型始终是支出、收入、转账。普通转账、还款和提现只属于 Transfer 的二级业务子类型，不能升级为顶层 tab 或独立的 Transaction type。

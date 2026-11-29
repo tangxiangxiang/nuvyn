@@ -711,6 +711,7 @@ const transactionColumns = computed<DataTableColumns<LedgerTransactionDto>>(() =
   {
     key: 'time',
     title: '时间',
+    className: 'ledger-transaction-time-column',
     width: 175,
     sorter: true,
     sortOrder: tableSortOrder('time'),
@@ -723,6 +724,7 @@ const transactionColumns = computed<DataTableColumns<LedgerTransactionDto>>(() =
   {
     key: 'amount',
     title: '金额',
+    className: 'ledger-transaction-amount-column',
     width: 145,
     align: 'right',
     sorter: true,
@@ -779,9 +781,9 @@ const visibleTransactionColumns = computed(() => {
           :class="{ 'is-visible': filterDatePreset === 'custom' }"
           :aria-hidden="filterDatePreset === 'custom' ? 'false' : 'true'"
         >
-          <LedgerDatePicker v-model="filterFrom" label="从日期" test-id="ledger-filter-from" size="small" clearable placeholder="开始日期" @update:model-value="refreshAfterFilterChange" />
+          <LedgerDatePicker v-model="filterFrom" label="从日期" test-id="ledger-filter-from" size="small" placeholder="开始日期" @update:model-value="refreshAfterFilterChange" />
           <span aria-hidden="true">至</span>
-          <LedgerDatePicker v-model="filterTo" label="到日期" test-id="ledger-filter-to" size="small" clearable placeholder="结束日期" @update:model-value="refreshAfterFilterChange" />
+          <LedgerDatePicker v-model="filterTo" label="到日期" test-id="ledger-filter-to" size="small" placeholder="结束日期" @update:model-value="refreshAfterFilterChange" />
         </div>
         <RouterLink class="ledger-secondary-button" :to="{ name: 'ledger' }" data-testid="ledger-transactions-overview-button">返回总览</RouterLink>
         <NButton class="ledger-primary-button" attr-type="button" type="primary" size="small" :bordered="false" :disabled="workspaceState !== 'READY' || loading || store.hasUnresolvedCreate.value || !store.activeAccounts.value.length" data-testid="ledger-transactions-record-button" @click="openTransactionSheet">＋ 记一笔</NButton>
@@ -1499,6 +1501,23 @@ const visibleTransactionColumns = computed(() => {
 }
 .ledger-transaction-table :deep(.n-data-table-th:last-child),
 .ledger-transaction-table :deep(.n-data-table-td:last-child) { text-align: right; }
+.ledger-transaction-table :deep(.ledger-transaction-time-column .n-data-table-th__title-wrapper),
+.ledger-transaction-table :deep(.ledger-transaction-amount-column .n-data-table-th__title-wrapper) {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 5px;
+}
+.ledger-transaction-table :deep(.ledger-transaction-time-column .n-data-table-th__title-wrapper) { justify-content: flex-start; }
+.ledger-transaction-table :deep(.ledger-transaction-amount-column .n-data-table-th__title-wrapper) { justify-content: flex-end; }
+.ledger-transaction-table :deep(.ledger-transaction-time-column .n-data-table-th__title),
+.ledger-transaction-table :deep(.ledger-transaction-amount-column .n-data-table-th__title) { flex: 0 1 auto; }
+.ledger-transaction-table :deep(.ledger-transaction-time-column .n-data-table-sorter),
+.ledger-transaction-table :deep(.ledger-transaction-amount-column .n-data-table-sorter) {
+  flex: none;
+  margin-left: 0;
+  vertical-align: middle;
+}
 .ledger-transaction-table :deep(.n-data-table-tr:last-child .n-data-table-td) { border-bottom: 0; }
 .ledger-transaction-table :deep(.ledger-transaction-row.is-statistics-excluded .n-data-table-td) { background: color-mix(in srgb, var(--bg-soft) 55%, transparent); }
 .ledger-transaction-table :deep(.n-data-table-tr:hover .n-data-table-td) { background: color-mix(in srgb, var(--accent) 4%, transparent); }

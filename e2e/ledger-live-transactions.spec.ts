@@ -41,6 +41,53 @@ type AccountRowPresentation = {
   nameBeforeAmount: boolean
 }
 
+type SortableHeaderMetrics = {
+  textLeft: number
+  textRight: number
+  textTop: number
+  textBottom: number
+  sorterLeft: number
+  sorterRight: number
+  sorterTop: number
+  sorterBottom: number
+  headerLeft: number
+  headerRight: number
+  paddingLeft: number
+  paddingRight: number
+}
+
+async function readSortableHeaderMetrics(
+  page: import('@playwright/test').Page,
+  columnClass: string,
+): Promise<SortableHeaderMetrics> {
+  return await page.locator(`.ledger-transaction-table .n-data-table-th.${columnClass}`).evaluate((header) => {
+    const title = header.querySelector<HTMLElement>('.n-data-table-th__title')
+    const sorter = header.querySelector<HTMLElement>('.n-data-table-sorter')
+    if (!title || !sorter) throw new Error('Sortable transaction header is missing its title or sorter')
+
+    const range = document.createRange()
+    range.selectNodeContents(title)
+    const textRect = range.getBoundingClientRect()
+    const sorterRect = sorter.getBoundingClientRect()
+    const headerRect = header.getBoundingClientRect()
+    const headerStyle = getComputedStyle(header)
+    return {
+      textLeft: textRect.left,
+      textRight: textRect.right,
+      textTop: textRect.top,
+      textBottom: textRect.bottom,
+      sorterLeft: sorterRect.left,
+      sorterRight: sorterRect.right,
+      sorterTop: sorterRect.top,
+      sorterBottom: sorterRect.bottom,
+      headerLeft: headerRect.left,
+      headerRight: headerRect.right,
+      paddingLeft: Number.parseFloat(headerStyle.paddingLeft),
+      paddingRight: Number.parseFloat(headerStyle.paddingRight),
+    }
+  })
+}
+
 async function readAccountLayoutMetrics(page: import('@playwright/test').Page): Promise<AccountLayoutMetrics> {
   return await page.evaluate(() => {
     function box(element: Element): Box {
@@ -918,11 +965,58 @@ test('grouped repayment amount search and sorting follow the displayed net amoun
   const lowerDisplayed = await createRepayment('grouped-amount-rebate', rebatePrincipalMinor, -500_000)
   const higherDisplayed = await createRepayment('grouped-amount-interest', interestPrincipalMinor, interestMinor)
   await page.goto(`/ledger/transactions?type=transfer&search=${encodeURIComponent(note)}`)
+  await page.setViewportSize({ width: 1280, height: 900 })
   const rows = page.locator('.ledger-transaction-row')
   await expect(rows).toHaveCount(2)
 
   const amountHeader = page.getByRole('columnheader', { name: '金额' })
+  const timeHeader = page.getByRole('columnheader', { name: '时间' })
+  const timeHeaderBefore = await readSortableHeaderMetrics(page, 'ledger-transaction-time-column')
+  const amountHeaderBefore = await readSortableHeaderMetrics(page, 'ledger-transaction-amount-column')
+  for (const metrics of [timeHeaderBefore, amountHeaderBefore]) {
+    const gap = metrics.sorterLeft - metrics.textRight
+    const textCenter = (metrics.textTop + metrics.textBottom) / 2
+    const sorterCenter = (metrics.sorterTop + metrics.sorterBottom) / 2
+    expect(gap).toBeGreaterThanOrEqual(4)
+    expect(gap).toBeLessThanOrEqual(6)
+    expect(Math.abs(textCenter - sorterCenter)).toBeLessThanOrEqual(1)
+  }
+  expect(timeHeaderBefore.textLeft).toBeCloseTo(timeHeaderBefore.headerLeft + timeHeaderBefore.paddingLeft, 0)
+  expect(amountHeaderBefore.sorterRight).toBeCloseTo(amountHeaderBefore.headerRight - amountHeaderBefore.paddingRight, 0)
+
+  const expectHeaderPositionsStable = async () => {
+    const [time, amount] = await Promise.all([
+      readSortableHeaderMetrics(page, 'ledger-transaction-time-column'),
+      readSortableHeaderMetrics(page, 'ledger-transaction-amount-column'),
+    ])
+    for (const [before, after] of [[timeHeaderBefore, time], [amountHeaderBefore, amount]] as const) {
+      for (const key of ['textLeft', 'textRight', 'sorterLeft', 'sorterRight', 'sorterTop', 'sorterBottom'] as const) {
+        expect(Math.abs(after[key] - before[key])).toBeLessThan(0.5)
+      }
+    }
+  }
   const readOrderedIds = () => rows.evaluateAll((elements) => elements.map((element) => element.getAttribute('data-testid')))
+  const timeAscending = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/ledger/transactions'
+      && url.searchParams.get('sortBy') === 'occurredAt'
+      && url.searchParams.get('sortDirection') === 'asc'
+  })
+  await timeHeader.click()
+  await timeAscending
+  await expectHeaderPositionsStable()
+
+  const timeDescending = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/ledger/transactions'
+      && url.searchParams.get('search') === note
+      && !url.searchParams.has('sortBy')
+      && !url.searchParams.has('sortDirection')
+  })
+  await timeHeader.click()
+  await timeDescending
+  await expectHeaderPositionsStable()
+
   const descending = page.waitForResponse((response) => {
     const url = new URL(response.url())
     return url.pathname === '/api/ledger/transactions'
@@ -931,6 +1025,7 @@ test('grouped repayment amount search and sorting follow the displayed net amoun
   })
   await amountHeader.click()
   await descending
+  await expectHeaderPositionsStable()
   await expect.poll(readOrderedIds).toEqual([
     `ledger-transaction-row-${higherDisplayed.id}`,
     `ledger-transaction-row-${lowerDisplayed.id}`,
@@ -944,6 +1039,7 @@ test('grouped repayment amount search and sorting follow the displayed net amoun
   })
   await amountHeader.click()
   await ascending
+  await expectHeaderPositionsStable()
   await expect.poll(readOrderedIds).toEqual([
     `ledger-transaction-row-${lowerDisplayed.id}`,
     `ledger-transaction-row-${higherDisplayed.id}`,

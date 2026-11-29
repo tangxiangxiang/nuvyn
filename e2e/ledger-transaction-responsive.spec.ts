@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext } from './fixtures/auth'
-import { ensureLedgerDashboardFixtures, getAccounts } from './helpers/ledger-live'
+import { ensureLedgerDashboardFixtures, getAccounts, selectOptionContaining } from './helpers/ledger-live'
 
 type LedgerCategory = {
   id: string
@@ -134,6 +134,247 @@ test('phone transaction filters fit on one row', async ({ page, request }) => {
   await page.getByRole('option', { name: '自定义' }).click()
   await expect(page.getByTestId('ledger-filter-from')).toBeVisible()
   await expect(page.getByTestId('ledger-filter-to')).toBeVisible()
+})
+
+test('custom transaction date filters keep a calendar-only control across viewports', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto('/ledger/transactions?from=2026-01-01&to=2026-11-01')
+  await page.evaluate(() => localStorage.setItem('nuvyn.theme', 'light'))
+  await page.reload()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+
+  const fromPicker = page.getByTestId('ledger-filter-from')
+  const toPicker = page.getByTestId('ledger-filter-to')
+  const fromInput = fromPicker.locator('input')
+  const toInput = toPicker.locator('input')
+  const fromControl = page.locator('.ledger-date-picker-control').filter({ has: fromPicker })
+  const fromCalendar = page.getByRole('button', { name: '选择从日期' })
+  const toCalendar = page.getByRole('button', { name: '选择到日期' })
+  const datePickers = [fromPicker, toPicker]
+  const dateValues = ['2026-01-01', '2026-11-01']
+  const assertQuerySummary = async (response: import('@playwright/test').Response) => {
+    expect(response.status()).toBe(200)
+    const result = await response.json() as {
+      page?: { incomeMinor?: number; expenseMinor?: number; repaymentMinor?: number }
+    }
+    const summary = result.page
+    expect(summary).toEqual(expect.objectContaining({
+      incomeMinor: expect.any(Number),
+      expenseMinor: expect.any(Number),
+      repaymentMinor: expect.any(Number),
+    }))
+    const formatCurrency = (minor: number) => `¥${new Intl.NumberFormat('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(minor / 100)}`
+    const uiSummary = page.locator('.ledger-history-summary')
+    const compact = await page.evaluate(() => window.innerWidth <= 720)
+    for (const [selector, key] of [
+      ['.is-income', 'incomeMinor'],
+      ['.is-expense', 'expenseMinor'],
+      ['.is-repayment', 'repaymentMinor'],
+    ] as const) {
+      const amount = formatCurrency(summary![key]!)
+      const value = uiSummary.locator(selector)
+      if (compact) await expect(value.locator('[role="button"]')).toHaveAttribute('aria-label', `金额 ${amount}`)
+      else await expect(value).toHaveText(amount)
+    }
+  }
+  const readControlPositions = (picker: import('@playwright/test').Locator) => picker.evaluate((element) => {
+    const input = element.querySelector<HTMLElement>('input')
+    const calendar = element.parentElement?.querySelector<HTMLElement>('.ledger-date-picker-action')
+    if (!input || !calendar) throw new Error('Date picker layout nodes are missing')
+    const inputRect = input.getBoundingClientRect()
+    const calendarRect = calendar.getBoundingClientRect()
+    return {
+      input: [inputRect.left, inputRect.top, inputRect.width, inputRect.height, getComputedStyle(input).paddingRight],
+      calendar: [calendarRect.left, calendarRect.top, calendarRect.width, calendarRect.height],
+    }
+  })
+  const readDateTextLayout = (picker: import('@playwright/test').Locator) => picker.evaluate((element) => {
+    const input = element.querySelector<HTMLInputElement>('input')
+    const icon = element.parentElement?.querySelector<SVGElement>('.ledger-date-picker-action svg')
+    if (!input || !icon) throw new Error('Date input text measurement nodes are missing')
+    const style = getComputedStyle(input)
+    const context = document.createElement('canvas').getContext('2d')!
+    context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`
+    const textWidth = context.measureText(input.value).width
+      + (style.letterSpacing === 'normal' ? 0 : Number.parseFloat(style.letterSpacing)) * Math.max(input.value.length - 1, 0)
+    const inputRect = input.getBoundingClientRect()
+    const iconRect = icon.getBoundingClientRect()
+    const borderLeft = Number.parseFloat(style.borderLeftWidth)
+    const borderRight = Number.parseFloat(style.borderRightWidth)
+    const paddingLeft = Number.parseFloat(style.paddingLeft)
+    const paddingRight = Number.parseFloat(style.paddingRight)
+    const textLeft = inputRect.left + borderLeft + paddingLeft
+    return {
+      value: input.value,
+      fontSize: style.fontSize,
+      textWidth,
+      availableTextWidth: input.clientWidth - paddingLeft - paddingRight,
+      textToContentEndGap: inputRect.right - borderRight - paddingRight - (textLeft + textWidth),
+      textToIconGap: iconRect.left - (textLeft + textWidth),
+      iconWidth: iconRect.width,
+      inputWidth: inputRect.width,
+      paddingRight: style.paddingRight,
+    }
+  })
+
+  const assertDateTextFits = async (width: number) => {
+    await expect(page.locator('.ledger-header-date-range')).toBeVisible()
+    for (const [index, picker] of datePickers.entries()) {
+      const input = picker.locator('input')
+      await expect(input).toHaveValue(dateValues[index]!)
+      await expect(picker.locator('xpath=..').locator('.ledger-date-picker-action')).toHaveCount(1)
+      await expect(picker.locator('.n-date-picker-icon')).toBeHidden()
+      const layout = await readDateTextLayout(picker)
+      expect(layout.fontSize).toBe('14px')
+      expect(layout.paddingRight).toBe('24px')
+      expect(layout.textWidth + 4).toBeLessThanOrEqual(layout.availableTextWidth)
+      expect(layout.textToContentEndGap).toBeGreaterThanOrEqual(4)
+      expect(layout.textToIconGap).toBeGreaterThanOrEqual(4)
+      expect(layout.iconWidth).toBe(16)
+      expect(layout.inputWidth).toBeGreaterThan(0)
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1)
+  }
+
+  await expect(fromInput).toHaveValue('2026-01-01')
+  await expect(toInput).toHaveValue('2026-11-01')
+  for (const width of [1440, 1280, 1024, 768, 430, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect(fromPicker).toBeVisible()
+    await expect(toPicker).toBeVisible()
+    await expect(fromInput).toHaveValue('2026-01-01')
+    await expect(toInput).toHaveValue('2026-11-01')
+    await expect(page.getByRole('button', { name: '清除从日期' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '清除到日期' })).toHaveCount(0)
+    await expect(fromCalendar).toBeVisible()
+    await expect(toCalendar).toBeVisible()
+    const fromPositions = await readControlPositions(fromPicker)
+    const toPositions = await readControlPositions(toPicker)
+    expect(fromPositions.input[4]).toBe('24px')
+    expect(toPositions.input[4]).toBe('24px')
+    const [fromBox, toBox, separatorBox] = await Promise.all([
+      fromInput.boundingBox(),
+      toInput.boundingBox(),
+      page.locator('.ledger-header-date-range > span').boundingBox(),
+    ])
+    if (!fromBox || !toBox || !separatorBox) throw new Error('Custom date range layout nodes are not measurable')
+    expect(Math.abs(fromBox.width - toBox.width)).toBeLessThanOrEqual(1)
+    const separatorCenter = separatorBox.y + separatorBox.height / 2
+    expect(Math.abs(separatorCenter - (fromBox.y + fromBox.height / 2))).toBeLessThanOrEqual(2)
+    expect(Math.abs(separatorCenter - (toBox.y + toBox.height / 2))).toBeLessThanOrEqual(2)
+    await assertDateTextFits(width)
+
+    await fromControl.hover()
+    expect(await readControlPositions(fromPicker)).toEqual(fromPositions)
+    expect(await readControlPositions(toPicker)).toEqual(toPositions)
+    await fromInput.focus()
+    await page.keyboard.press('Tab')
+    await expect(fromCalendar).toBeFocused()
+    expect(await readControlPositions(fromPicker)).toEqual(fromPositions)
+    expect(await readControlPositions(toPicker)).toEqual(toPositions)
+    await expect(page.locator('.n-date-panel:visible')).toHaveCount(0)
+    await assertDateTextFits(width)
+
+    if (width !== 1440) {
+      const reloadWithDates = page.goto('/ledger/transactions?from=2026-01-01&to=2026-11-01')
+      await reloadWithDates
+      await expect(fromInput).toHaveValue('2026-01-01')
+      await expect(toInput).toHaveValue('2026-11-01')
+    }
+  }
+
+  await page.goto('/ledger/transactions?from=2026-01-01&to=2026-11-01')
+  await expect(fromInput).toHaveValue('2026-01-01')
+  await expect(toInput).toHaveValue('2026-11-01')
+  await page.locator('.theme-toggle').click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await expect(fromInput).toHaveValue('2026-01-01')
+  await expect(toInput).toHaveValue('2026-11-01')
+  await expect(page.getByRole('button', { name: '清除从日期' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '清除到日期' })).toHaveCount(0)
+  await expect(fromInput).not.toHaveAttribute('readonly', '')
+  for (const width of [1440, 1280, 1024, 768, 430, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect(fromPicker).toBeVisible()
+    await expect(toPicker).toBeVisible()
+    await assertDateTextFits(width)
+  }
+
+  await fromCalendar.click()
+  await expect(page.locator('.n-date-panel:visible')).toBeVisible()
+  await page.locator('.ledger-transactions-header h1').click()
+  await expect(page.locator('.n-date-panel:visible')).toHaveCount(0)
+
+  const manuallyEdited = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/ledger/transactions'
+      && url.searchParams.has('from')
+      && url.searchParams.has('to')
+  })
+  await fromInput.fill('2026-02-01')
+  await page.keyboard.press('Tab')
+  await assertQuerySummary(await manuallyEdited)
+  await expect(fromInput).toHaveValue('2026-02-01')
+
+  const manuallyCleared = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/ledger/transactions'
+      && !url.searchParams.has('from')
+      && url.searchParams.has('to')
+  })
+  await fromInput.fill('')
+  await page.keyboard.press('Tab')
+  await assertQuerySummary(await manuallyCleared)
+  await expect(fromInput).toHaveValue('')
+
+  const restoredStartDate = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/ledger/transactions'
+      && url.searchParams.has('from')
+      && url.searchParams.has('to')
+  })
+  await fromInput.fill('2026-01-01')
+  await page.keyboard.press('Tab')
+  await assertQuerySummary(await restoredStartDate)
+  await expect(fromInput).toHaveValue('2026-01-01')
+
+  const manuallyClearedEnd = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/ledger/transactions'
+      && url.searchParams.has('from')
+      && !url.searchParams.has('to')
+  })
+  await toInput.fill('')
+  await page.keyboard.press('Tab')
+  await assertQuerySummary(await manuallyClearedEnd)
+  await expect(toInput).toHaveValue('')
+
+  const restoredEndDate = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/ledger/transactions'
+      && url.searchParams.has('from')
+      && url.searchParams.has('to')
+  })
+  await toInput.fill('2026-11-01')
+  await page.keyboard.press('Tab')
+  await assertQuerySummary(await restoredEndDate)
+  await expect(toInput).toHaveValue('2026-11-01')
+
+  const allCleared = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/ledger/transactions'
+      && !url.searchParams.has('from')
+      && !url.searchParams.has('to')
+  })
+  await selectOptionContaining(page, '日期', '全部')
+  await assertQuerySummary(await allCleared)
+  await expect(fromInput).toHaveValue('')
+  await expect(toInput).toHaveValue('')
+  await expect(page.locator('.ledger-header-date-range')).toBeHidden()
 })
 
 test('transaction table grows with desktop viewport height and keeps pagination at the card bottom', async ({ page, request }) => {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { NDatePicker, NIcon, type DatePickerInst, type DatePickerProps } from 'naive-ui'
-import { Calendar, X } from '@vicons/tabler'
+import { Calendar } from '@vicons/tabler'
 
 type LedgerIsDateDisabled = NonNullable<DatePickerProps['isDateDisabled']>
 type LedgerDatePickerType = 'date' | 'week' | 'month' | 'year'
@@ -14,7 +14,6 @@ const props = withDefaults(defineProps<{
   size?: DatePickerProps['size']
   testId?: string
   disabled?: boolean
-  clearable?: boolean
   placeholder?: string
   isDateDisabled?: LedgerIsDateDisabled
 }>(), {
@@ -23,7 +22,6 @@ const props = withDefaults(defineProps<{
   size: 'medium',
   testId: undefined,
   disabled: false,
-  clearable: false,
   placeholder: undefined,
   isDateDisabled: undefined,
 })
@@ -46,10 +44,6 @@ function updatePickerShow(value: boolean): void {
   if (!value) show.value = false
 }
 
-function clearValue(): void {
-  emit('update:modelValue', '')
-}
-
 defineExpose({
   focus: () => picker.value?.focus(),
   blur: () => picker.value?.blur(),
@@ -57,7 +51,7 @@ defineExpose({
 </script>
 
 <template>
-  <div class="ledger-date-picker-control" :class="{ 'ledger-date-picker-control--clearable': props.clearable && props.modelValue }">
+  <div class="ledger-date-picker-control">
     <NDatePicker
       ref="picker"
       class="ledger-date-picker"
@@ -78,16 +72,6 @@ defineExpose({
     />
     <div class="ledger-date-picker-actions">
       <button
-        v-if="props.clearable && props.modelValue"
-        type="button"
-        class="ledger-date-picker-action"
-        :aria-label="`清除${props.label}`"
-        :disabled="props.disabled"
-        @click.stop="clearValue"
-      >
-        <NIcon :size="15" aria-hidden="true"><X /></NIcon>
-      </button>
-      <button
         type="button"
         class="ledger-date-picker-action"
         :aria-label="`选择${props.label}`"
@@ -105,8 +89,7 @@ defineExpose({
 .ledger-date-picker-control { position: relative; width: 100%; min-width: 0; }
 .ledger-date-picker { width: 100%; }
 .ledger-date-picker :deep(.n-date-picker-icon) { display: none; }
-.ledger-date-picker :deep(.n-input__input-el) { padding-right: 38px; }
-.ledger-date-picker-control--clearable .ledger-date-picker :deep(.n-input__input-el) { padding-right: 68px; }
+.ledger-date-picker :deep(.n-input__input-el) { padding-right: 24px; }
 .ledger-date-picker-actions {
   position: absolute;
   z-index: 1;
