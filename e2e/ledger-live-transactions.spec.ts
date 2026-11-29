@@ -1373,16 +1373,22 @@ test('transaction recycle bin presents verified totals and scrolls without a vis
   }
   const touch = await page.context().newCDPSession(page)
   await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true })
-  const bounds = (await body.boundingBox())!
-  await touch.send('Input.synthesizeScrollGesture', {
-    x: bounds.x + bounds.width / 2,
-    y: bounds.y + bounds.height / 2,
-    yDistance: -280,
-    gestureSourceType: 'touch',
-  })
-  await expect.poll(() => body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
-  await touch.send('Emulation.setTouchEmulationEnabled', { enabled: false })
-  await touch.detach()
+  try {
+    const bounds = (await body.boundingBox())!
+    const x = bounds.x + bounds.width / 2
+    const y = bounds.y + bounds.height / 2
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 1, x, y }] })
+    for (let step = 1; step <= 10; step++) {
+      await touch.send('Input.dispatchTouchEvent', {
+        type: 'touchMove', touchPoints: [{ id: 1, x, y: y - step * 24 }],
+      })
+    }
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await expect.poll(() => body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+  } finally {
+    await touch.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+    await touch.detach()
+  }
   await page.setViewportSize({ width: 1280, height: 760 })
 
   await body.press('End')
