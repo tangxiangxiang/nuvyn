@@ -99,13 +99,15 @@ LedgerTransferBundleSummary 提供 chargeMinor 和 totalMinor，只属于读取�
 
 Overview 投影提供当前资产、负债、净资产、收支、账户、分类切片、四个固定期间、趋势和最近交易。固定期间按 Ledger 时区计算，过去日期可以作为 anchor；趋势是 anchor 所在月份及其前 11 个连续日历月。Overview cashflow、四个 period summary 和 trend 都由同一套 cashflow 聚合 authority 输出 `incomeMinor`、`expenseMinor`、`repaymentMinor` 与 `balanceMinor`：`repaymentMinor` 只统计 repayment transfer principal，`expenseMinor` 继续统计普通 Expense 及利息 / 手续费 companion，`balanceMinor` 始终是 `incomeMinor - expenseMinor`，不减 repayment。Dashboard 在 presentation 层由这些字段计算流出和含还款的“结余”（`incomeMinor - expenseMinor - repaymentMinor`）。Transaction query summary 也在 repository 的同一筛选 SQL 上返回完整结果集的 `incomeMinor`、`expenseMinor` 和 `repaymentMinor`，不受分页影响。Dashboard 最近交易、Account Detail 最近交易和 Transactions View 的交易行都复用 `LedgerTransactionDetailSheet.vue`，页面只负责选中交易与刷新自己的 projection，不复制详情或 grouped transaction 逻辑。current snapshot 与期间收支是不同语义，系统没有把历史期间伪装成历史资产负债表快照。
 
-## 9. Companion Expense Visibility
+## 9. Grouped Transaction Visibility
 
-grouped companion Expense 是真实的 transaction row，在普通 transaction query 和交易记录 read model 中也 intentionally visible。还款利息和提现手续费可以与 parent Transfer 同时出现在交易记录中，并可按 expense、系统分类、账户或 groupId 查询；按账户筛选时，相关 transfer 与 companion Expense 可以同时命中。某些 Overview projection 可以按产品语义折叠或隐藏 companion。
+还款 / 提现 group 在数据库中保留真实的 atomic accounting rows：parent Transfer 与可选 companion Income / Expense 共享 `groupId`。普通交易记录页按 logical transaction 展示，隐藏 companion row，并将 parent 显示为一笔组合交易；因此列表 `total` 是可见业务交易数，不是数据库原子行数。搜索命中 parent 或 companion 的有效字段 / 金额时，普通列表返回 parent 一次，不重复展示 companion。
 
-read visibility 不等于 independent mutation ownership：companion Expense 不作为独立业务对象编辑或删除。用户修改或删除还款 / 提现 grouped operation 时，由 parent Transfer 原子维护整个 group；direct get、patch、delete companion 仍受保护。includeDeleted 可用于内部一致性检查。
+按 `groupId` 的内部查询会显式返回 group 内的原子行，供组合投影、内部检查和需要原始账务事实的调用使用。`includeDeleted` 也是内部完整性读取选项，不改变普通页面的 grouped presentation。`/analysis-export` 保留原始 atomic rows、groupId 与 exclusion state，由消费方按账务规则重建结果，不导出 UI 的合并展示金额。
 
-行可见性也不等于聚合规则：cashflow、category breakdown、账户余额和账户 movement 都会统计 companion Expense；分页和汇总对显式筛选条件保持一致。
+搜索决定哪个 logical transaction 可见；它不直接决定每条原子行是否贡献汇总。列表 summary 通过同一组过滤条件识别搜索命中的 group，再逐原子行应用显式 type、account、category、date、group 与 statistics-exclusion 条件。这样搜索“实际扣款”“本金”或 companion 的利息 / 手续费，都可以找到同一 parent，但例如只筛选目标负债账户时，不会把源资产账户的利息支出无条件加入汇总。`total`、收入、支出、还款和 exclusion count 均是完整筛选集的结果，不受排序或分页影响；每个 atomic contribution 最多聚合一次。账户余额和账户 movement 始终按原子记录计算，不受搜索影响。
+
+companion Expense 不作为独立业务对象编辑或删除。用户通过 parent Transfer 修改或删除 grouped operation 时，服务端在同一事务中维护整个 group；direct get、patch、delete companion 仍受保护。companion 的 category、历史 payee 等字段仍参与账务分类与 logical transaction 搜索。
 
 companion Expense 的 payee 是写入 `ledger_transactions.payee`、并在交易发生时固定下来的 snapshot：withdrawal fee 使用 `${fromAccount.name}提现手续费`，repayment interest 使用 `${toAccount.name}还款利息`。账户改名不会修改已有 snapshot。普通的 note、location、amount、feeMinor 或 feeMode 修改也保留现有 payee；只有 transferKind、fromAccountId 或 toAccountId 真正改变交易 identity 时，才根据新的交易事实重新生成 snapshot。
 
@@ -113,19 +115,19 @@ companion Expense 的 payee 是写入 `ledger_transactions.payee`、并在交易
 
 “不计入统计”是持久化、可逆的 analytics sidecar，不是 `LedgerTransaction` 的财务字段。`ledger_transaction_statistics_exclusions` 以 `transaction_id` 关联交易；存在 row 表示排除，不存在表示计入。它不修改 amount、类型、账户关系、时间、删除状态、version 或 updatedAt，且通过外键随交易物理删除级联清理。
 
-只有 `income`、`expense` 和 `transfer + repayment` 允许设置 exclusion。普通 transfer、withdrawal、Adjustment 原本就不进入 income / expense / repayment 指标，因此服务端拒绝对它们设置 exclusion；还款 parent 与利息 companion Expense 则按 atomic row 独立控制。查询 rows、search、total、pagination、账户余额、账户 movement、running balance 和 account trend 不受影响；transaction summary、cashflow、category breakdown、period summary、12 个月 trend 和 `/trend` 会从匹配全集中排除 eligible sidecar rows，并返回完整筛选集的 `statisticsExcludedCount`。
+只有 `income`、`expense` 和 `transfer + repayment` 原子行允许设置 exclusion。普通 transfer、withdrawal、Adjustment 原本就不进入 income / expense / repayment 指标，因此服务端拒绝对它们设置 exclusion。还款 parent 与正利息 / 负利息 companion 分别保存 exclusion sidecar；排除状态不在 group 内传播。服务端 API 可独立设置 eligible companion 的状态；但它不是普通列表中的独立交易行。查询 rows、search、total、pagination、账户余额、账户 movement、running balance 和 account trend 不受 exclusion 影响；transaction summary、cashflow、category breakdown、period summary、12 个月 trend 和 `/trend` 会从匹配全集中逐 atomic row 排除 eligible sidecar rows。
 
-Transactions 页面通过右键、Shift+F10 或 ContextMenu key 提供“不计入统计 / 恢复计入统计”入口。排除记录仍显示在 transaction rows 中，并通过 muted / 灰化 row presentation 表达状态，不额外在 row 内显示“不计统计”文字；当前筛选集的 `statisticsExcludedCount` 显示在列表 footer 左侧，与 total 并列，例如“共 145 条 · 已排除 1 笔”，顶部 financial summary 只展示收入、支出和还款。排除记录仍可搜索、分页、打开详情和右键操作；详情 sheet 只展示状态说明，不复制 mutation 入口。PUT/DELETE set-state endpoint 天然幂等，成功后前端从服务端刷新 projection。
+可见 eligible row 的详情 sheet 和 Transactions 页面右键、Shift+F10 或 ContextMenu key 都提供“不计入统计 / 恢复计入统计”入口。排除记录仍显示在 transaction rows 中，并通过 muted / 灰化 row presentation 表达状态，不额外在 row 内显示状态文字。footer 的 `statisticsExcludedCount` 统计当前筛选集中可见的 eligible business rows；隐藏的 grouped companion 不单独增加该显示计数，但它自己的 exclusion 仍会影响对应 analytics contribution。计数显示在列表 footer 左侧，与 total 并列，例如“共 145 条 · 已排除 1 笔”；顶部 financial summary 只展示收入、支出和还款。排除记录仍可搜索、分页和打开详情。PUT/DELETE set-state endpoint 天然幂等，成功后前端从服务端刷新 projection。
 
 ## 10. Transaction Query & Pagination
 
 transaction query 支持 type、accountId、categoryId、groupId、from、to、search、includeDeleted、limit、cursor 和 offset。cursor 是按 occurredAt、createdAt、id 排序的 keyset cursor；offset 供页码式读取使用，两者不能同时提供。服务端默认 limit 为 50，最大为 200。全局交易列表的 page summary 由同一组筛选条件在 repository 中聚合完整结果，包含 total、incomeMinor、expenseMinor 和 repaymentMinor；repaymentMinor 只统计 transfer + repayment 的本金。
 
-交易记录页当前使用服务端 offset 分页，UI 页大小为 5、25、50、100。repository 会多取一行判断 nextCursor；默认返回未删除的 transaction rows，包括 grouped companion Expense。
+交易记录页当前使用服务端 offset 分页，UI 页大小为 5、10、25、50、100；桌面默认 25 条，手机默认 10 条。repository 会多取一行判断 nextCursor。普通页面返回未删除的 logical transactions，并隐藏 grouped companion；指定 `groupId` 或内部 `includeDeleted` 查询可读取原子 rows。
 
 金额排序由服务端按交易行的有符号展示金额排序，并在完整筛选结果上完成后再分页。普通支出按负数排序；有 companion 的 Transfer 按 principal 加 signed companion charge 排序，与 `bundle.totalMinor` 一致；其它交易保持原展示金额语义，并以发生时间、创建时间和 ID 做确定性次级排序。presentation amount 仅用于查询，不写入原始交易。
 
-search 在 repository / SQL 层完成，采用文本模糊、结构化类型展示语义和精确金额语义的 OR 关系：至少匹配持久化的 `location`、`payee`、`note`，并通过关联账户和分类匹配 `account.name`、`fromAccount.name`、`toAccount.name` 与分类名称；展示类型词汇映射为 `收入` → `income`、`支出` → `expense`、`还款` → `transfer + repayment`、`提现` → `transfer + withdrawal`、`转账` → `transfer + general`、`余额调整` → `adjustment`。金额按当前 Ledger `baseCurrency` 通过 `parseDecimalToMinor()` 解析后，按 minor-unit magnitude 精确匹配，例如 CNY 的 `38`、`38.00`、`+38`、`-38` 都匹配 magnitude `3800`，包括 signed Adjustment；grouped Transfer 还匹配本金、companion charge 和 signed 展示总额。匹配仍返回原子交易行，不会重复创建或合并记录；这不是 `CAST(amount_minor AS TEXT) LIKE` 或 substring search。因此搜索“微信”可以命中“微信零钱 → 招商银行储蓄卡” transfer，也可以通过 persisted payee 命中“微信零钱提现手续费”；搜索“招商”可以命中该 transfer。`queryTransactions()` 与 `summarizeTransactions()` 继续共用 `transactionQueryFilter()`，所以 rows、total、incomeMinor、expenseMinor 和 repaymentMinor 来自同一完整筛选结果集，不受分页影响。
+search 在 repository / SQL 层完成，采用文本模糊、结构化类型展示语义和精确金额语义的 OR 关系：至少匹配持久化的 `location`、`payee`、`note`，并通过关联账户和分类匹配 `account.name`、`fromAccount.name`、`toAccount.name` 与分类名称；展示类型词汇映射为 `收入` → `income`、`支出` → `expense`、`还款` → `transfer + repayment`、`提现` → `transfer + withdrawal`、`转账` → `transfer + general`、`余额调整` → `adjustment`。金额按当前 Ledger `baseCurrency` 通过 `parseDecimalToMinor()` 解析后，按 minor-unit magnitude 精确匹配，例如 CNY 的 `38`、`38.00`、`+38`、`-38` 都匹配 magnitude `3800`，包括 signed Adjustment；grouped Transfer 还匹配本金、companion charge 和 signed 展示总额。匹配逻辑定位完整 logical transaction，普通列表只返回 parent 一次；summary 则对该 group 中满足显式筛选与 exclusion 规则的原子贡献聚合一次。这不是 `CAST(amount_minor AS TEXT) LIKE` 或 substring search。因此搜索“微信”可以命中“微信零钱 → 招商银行储蓄卡” transfer，也可以通过 companion 的 persisted payee 命中该组合交易；搜索“招商”可以命中该 transfer。`queryTransactions()` 与 `summarizeTransactions()` 共用筛选语义，summary 来自完整结果而不受排序及分页影响。
 
 ## 11. Lifecycle
 
@@ -234,9 +236,9 @@ API 以 /api/ledger 为前缀，包含 settings、accounts、categories、transa
 - Transfer principal 不属于 income 或 expense；repayment principal 不会污染支出。
 - interest 和 fee 是 Expense，且分别绑定受保护 system category。
 - grouped companion payee 是持久化的 transaction-time snapshot；projection 和 UI 不创造数据库中不存在的 companion business label。
-- companion Expense 对 transaction query / transaction list read model 可见；某些 Overview projection 可以按产品语义折叠或隐藏它，但它不拥有独立 mutation ownership。
+- 普通 transaction list 将 grouped Transfer 作为一笔 logical transaction 展示并隐藏 companion；按 groupId 的内部查询与 analysis export 保留原子交易事实。
 - composite group 的写入、修改和删除保持原子性。
-- search 同时覆盖持久化 transaction fields、结构化账户/分类关系、presentation type vocabulary 和按 baseCurrency 解析的精确金额语义。
+- search 同时覆盖持久化 transaction fields、结构化账户/分类关系、presentation type vocabulary 和按 baseCurrency 解析的精确金额语义；命中 grouped member 后显示完整 parent，并按原子筛选规则计算汇总。
 - Statistics Exclusion 是独立 sidecar：rows / pagination / accounting truth 与 analytics inclusion 分离；parent repayment 与 companion Expense 可独立排除，且 exclusion 不递增 transaction version 或 updatedAt。
 - 服务端拥有账户性质、transfer kind、货币、时间和生命周期校验。
 - Entity mutation 遵循 expectedVersion；create 遵循幂等重放。

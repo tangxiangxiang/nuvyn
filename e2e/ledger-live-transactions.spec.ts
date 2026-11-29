@@ -727,9 +727,12 @@ test('grouped repayment amount search and sorting follow the displayed net amoun
     return await response.json() as { id: string }
   }
 
+  const rebatePrincipalMinor = 1_000_000 + (suffix % 10_000)
+  const interestPrincipalMinor = 900_000 + (suffix % 10_000)
+  const interestMinor = 50_000
   // The higher principal has the lower displayed total after its rebate.
-  const lowerDisplayed = await createRepayment('grouped-amount-rebate', 1_000_000, -500_000)
-  const higherDisplayed = await createRepayment('grouped-amount-interest', 900_000, 50_000)
+  const lowerDisplayed = await createRepayment('grouped-amount-rebate', rebatePrincipalMinor, -500_000)
+  const higherDisplayed = await createRepayment('grouped-amount-interest', interestPrincipalMinor, interestMinor)
   await page.goto(`/ledger/transactions?type=transfer&search=${encodeURIComponent(note)}`)
   const rows = page.locator('.ledger-transaction-row')
   await expect(rows).toHaveCount(2)
@@ -762,9 +765,19 @@ test('grouped repayment amount search and sorting follow the displayed net amoun
     `ledger-transaction-row-${higherDisplayed.id}`,
   ])
 
-  await page.goto('/ledger/transactions?type=transfer&search=9500.00')
+  const displayedAmountSearch = ((interestPrincipalMinor + interestMinor) / 100).toFixed(2)
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto(`/ledger/transactions?search=${displayedAmountSearch}`)
   await expect(page.getByTestId(`ledger-transaction-row-${higherDisplayed.id}`)).toBeVisible()
   await expect(page.getByTestId(`ledger-transaction-row-${lowerDisplayed.id}`)).toHaveCount(0)
+  await expect(rows).toHaveCount(1)
+  const summary = page.locator('.ledger-history-summary')
+  const formatCurrency = (minor: number) => `¥${new Intl.NumberFormat('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(minor / 100)}`
+  await expect(summary.locator('.is-expense')).toHaveText(formatCurrency(interestMinor))
+  await expect(summary.locator('.is-repayment')).toHaveText(formatCurrency(interestPrincipalMinor))
 
   await page.goto('/ledger')
   await expect(page.getByTestId('ledger-dashboard')).toBeVisible()

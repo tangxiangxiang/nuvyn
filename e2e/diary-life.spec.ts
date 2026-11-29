@@ -1182,7 +1182,8 @@ test('clears the date highlight on Escape after opening with a pointer', async (
   await expect(lunarTrigger).toBeFocused()
   await expect(page.getByTestId('diary-day-dialog')).toHaveCount(0)
 
-  await dateAction.focus()
+  await page.keyboard.press('Shift+Tab')
+  await expect(dateAction).toBeFocused()
   await expect.poll(focusRing).toBe('solid')
   await dateAction.press('Enter')
   await expect(page.getByTestId('diary-day-dialog')).toBeVisible()

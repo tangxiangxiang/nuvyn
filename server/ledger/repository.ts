@@ -962,33 +962,92 @@ const LEDGER_TRANSACTION_SEARCH_TYPE_TERMS = {
   adjustment: '余额调整',
 } as const
 
-function transactionTypeSearchClauses(search: string): string[] {
+function transactionTypeSearchClauses(
+  search: string,
+  alias = 'ledger_transactions',
+): string[] {
   const clauses: string[] = []
   if (LEDGER_TRANSACTION_SEARCH_TYPE_TERMS.income.includes(search)) {
-    clauses.push("type = 'income'")
+    clauses.push(`${alias}.type = 'income'`)
   }
   if (LEDGER_TRANSACTION_SEARCH_TYPE_TERMS.expense.includes(search)) {
-    clauses.push("type = 'expense'")
+    clauses.push(`${alias}.type = 'expense'`)
   }
   if (LEDGER_TRANSACTION_SEARCH_TYPE_TERMS.repayment.includes(search)) {
-    clauses.push("(type = 'transfer' AND transfer_kind = 'repayment')")
+    clauses.push(`(${alias}.type = 'transfer' AND ${alias}.transfer_kind = 'repayment')`)
   }
   if (LEDGER_TRANSACTION_SEARCH_TYPE_TERMS.withdrawal.includes(search)) {
-    clauses.push("(type = 'transfer' AND transfer_kind = 'withdrawal')")
+    clauses.push(`(${alias}.type = 'transfer' AND ${alias}.transfer_kind = 'withdrawal')`)
   }
   if (LEDGER_TRANSACTION_SEARCH_TYPE_TERMS.transfer.includes(search)) {
-    clauses.push("(type = 'transfer' AND transfer_kind = 'general')")
+    clauses.push(`(${alias}.type = 'transfer' AND ${alias}.transfer_kind = 'general')`)
   }
   if (LEDGER_TRANSACTION_SEARCH_TYPE_TERMS.adjustment.includes(search)) {
-    clauses.push("type = 'adjustment'")
+    clauses.push(`${alias}.type = 'adjustment'`)
   }
   return clauses
+}
+
+function transactionSearchPredicate(
+  options: LedgerTransactionQueryOptions,
+  alias: 'ledger_transactions' | 'search_match' = 'ledger_transactions',
+): string {
+  const search = options.search ?? ''
+  const amountSearch = options.searchAmountMinor !== undefined
+  const typeSearchClauses = transactionTypeSearchClauses(search, alias)
+  const companionTypeSearchClauses = transactionTypeSearchClauses(search, 'companion')
+    .filter(clause => clause === "companion.type = 'expense'")
+  return `(
+    ${alias}.location LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
+    OR ${alias}.payee LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
+    OR ${alias}.note LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
+    OR EXISTS (
+      SELECT 1
+      FROM ledger_accounts
+      WHERE ledger_accounts.name LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
+        AND ledger_accounts.id IN (${alias}.account_id, ${alias}.from_account_id, ${alias}.to_account_id)
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM ledger_categories
+      WHERE ledger_categories.name LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
+        AND ledger_categories.id = ${alias}.category_id
+    )
+    OR (${alias}.type = 'transfer' AND ${alias}.group_id IS NOT NULL AND EXISTS (
+      SELECT 1
+      FROM ledger_transactions AS companion
+      WHERE companion.group_id = ${alias}.group_id
+        AND companion.deleted_at IS NULL
+        AND (
+          companion.location LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
+          OR companion.payee LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
+          OR companion.note LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
+          OR EXISTS (
+            SELECT 1
+            FROM ledger_categories AS companion_category
+            WHERE companion_category.name LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
+              AND companion_category.id = companion.category_id
+          )
+          ${companionTypeSearchClauses.length > 0 ? `OR ${companionTypeSearchClauses.join('\n          OR ')}` : ''}
+          ${amountSearch ? 'OR companion.amount_minor = @searchAmountMinor\n          OR companion.amount_minor = -@searchAmountMinor' : ''}
+        )
+    ))
+    ${amountSearch ? `OR ${alias}.amount_minor = @searchAmountMinor
+    OR ${alias}.amount_minor = -@searchAmountMinor` : ''}
+    ${amountSearch ? `OR (
+      ${alias}.type = 'transfer'
+      AND ${alias}.group_id IS NOT NULL
+      AND ABS(${transactionPresentationAmountSql(alias)}) = @searchAmountMinor
+    )` : ''}
+    ${typeSearchClauses.length > 0 ? `OR ${typeSearchClauses.join('\n    OR ')}` : ''}
+  )`
 }
 
 function transactionQueryFilter(
   options: LedgerTransactionQueryOptions,
   includeCursor: boolean,
   hideGroupedCompanions = false,
+  expandGroupedSearch = false,
 ): { clauses: string[]; params: Record<string, string | number> } {
   const clauses: string[] = []
   const params: Record<string, string | number> = {}
@@ -1064,49 +1123,24 @@ function transactionQueryFilter(
     if (options.searchAmountMinor !== undefined) {
       params.searchAmountMinor = options.searchAmountMinor
     }
-    const typeSearchClauses = transactionTypeSearchClauses(options.search)
-    clauses.push(`(
-      location LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
-      OR payee LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
-      OR note LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
-      OR EXISTS (
-        SELECT 1
-        FROM ledger_accounts
-        WHERE ledger_accounts.name LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
-          AND ledger_accounts.id IN (account_id, from_account_id, to_account_id)
-      )
-      OR EXISTS (
-        SELECT 1
-        FROM ledger_categories
-        WHERE ledger_categories.name LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
-          AND ledger_categories.id = category_id
-      )
-      OR (type = 'transfer' AND group_id IS NOT NULL AND EXISTS (
-        SELECT 1
-        FROM ledger_transactions AS companion
-        WHERE companion.group_id = ledger_transactions.group_id
-          AND companion.deleted_at IS NULL
-          AND (
-            companion.location LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
-            OR companion.payee LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
-            OR companion.note LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
-            OR EXISTS (
-              SELECT 1
-              FROM ledger_categories AS companion_category
-              WHERE companion_category.name LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
-                AND companion_category.id = companion.category_id
-            )
-            ${options.searchAmountMinor !== undefined ? 'OR companion.amount_minor = @searchAmountMinor\n            OR companion.amount_minor = -@searchAmountMinor' : ''}
+    const searchPredicate = transactionSearchPredicate(options)
+    if (expandGroupedSearch) {
+      clauses.push(`(
+        ${searchPredicate}
+        OR (
+          ledger_transactions.group_id IS NOT NULL
+          AND EXISTS (
+            SELECT 1
+            FROM ledger_transactions AS search_match
+            WHERE search_match.group_id = ledger_transactions.group_id
+              AND search_match.deleted_at IS NULL
+              AND ${transactionSearchPredicate(options, 'search_match')}
           )
-      ))
-      ${options.searchAmountMinor !== undefined ? 'OR amount_minor = @searchAmountMinor\n      OR amount_minor = -@searchAmountMinor' : ''}
-      ${options.searchAmountMinor !== undefined ? `OR (
-        type = 'transfer'
-        AND group_id IS NOT NULL
-        AND ABS(${transactionPresentationAmountSql()}) = @searchAmountMinor
-      )` : ''}
-      ${typeSearchClauses.length > 0 ? `OR ${typeSearchClauses.join('\n      OR ')}` : ''}
-    )`)
+        )
+      )`)
+    } else {
+      clauses.push(searchPredicate)
+    }
   }
 
   if (includeCursor && options.cursor !== undefined) {
@@ -1131,19 +1165,19 @@ function transactionQueryFilter(
 }
 
 /** Keep SQL sorting/search aligned with the grouped amount shown by the client. */
-function transactionPresentationAmountSql(): string {
+function transactionPresentationAmountSql(alias = 'ledger_transactions'): string {
   return `CASE
-    WHEN ledger_transactions.type = 'expense' THEN -ledger_transactions.amount_minor
-    WHEN ledger_transactions.type = 'transfer' AND ledger_transactions.group_id IS NOT NULL THEN
-      ledger_transactions.amount_minor + COALESCE((
+    WHEN ${alias}.type = 'expense' THEN -${alias}.amount_minor
+    WHEN ${alias}.type = 'transfer' AND ${alias}.group_id IS NOT NULL THEN
+      ${alias}.amount_minor + COALESCE((
         SELECT SUM(CASE WHEN presentation_charge.type = 'income'
           THEN -presentation_charge.amount_minor ELSE presentation_charge.amount_minor END)
         FROM ledger_transactions AS presentation_charge
-        WHERE presentation_charge.group_id = ledger_transactions.group_id
+        WHERE presentation_charge.group_id = ${alias}.group_id
           AND presentation_charge.deleted_at IS NULL
           AND presentation_charge.type IN ('expense', 'income')
       ), 0)
-    ELSE ledger_transactions.amount_minor
+    ELSE ${alias}.amount_minor
   END`
 }
 
@@ -1490,7 +1524,10 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
     },
 
     summarizeTransactions(options: LedgerTransactionQueryOptions): LedgerTransactionQuerySummary {
-      const { clauses, params } = transactionQueryFilter(options, false)
+      const { clauses, params } = transactionQueryFilter(options, false, false, true)
+      const analyticsCategoryFilter = options.categoryId === undefined
+        ? ''
+        : 'AND category_id = @categoryId'
       const totalCount = options.includeDeleted !== true && options.groupId === undefined
         ? "COUNT(CASE WHEN NOT (group_id IS NOT NULL AND type IN ('expense', 'income')) THEN 1 END)"
         : 'COUNT(*)'
@@ -1498,6 +1535,7 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
         SELECT
           ${totalCount} AS total,
           COALESCE(SUM(CASE WHEN type = 'income' AND group_id IS NULL
+            ${analyticsCategoryFilter}
             AND NOT EXISTS (
               SELECT 1
               FROM ledger_transaction_statistics_exclusions AS exclusion
@@ -1505,12 +1543,12 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
             )
             THEN amount_minor ELSE 0 END), 0) AS income_minor,
           COALESCE(SUM(CASE
-            WHEN type = 'expense' AND NOT EXISTS (
+            WHEN type = 'expense' ${analyticsCategoryFilter} AND NOT EXISTS (
               SELECT 1
               FROM ledger_transaction_statistics_exclusions AS exclusion
               WHERE exclusion.transaction_id = ledger_transactions.id
             ) THEN amount_minor
-            WHEN type = 'income' AND group_id IS NOT NULL AND NOT EXISTS (
+            WHEN type = 'income' AND group_id IS NOT NULL ${analyticsCategoryFilter} AND NOT EXISTS (
               SELECT 1
               FROM ledger_transaction_statistics_exclusions AS exclusion
               WHERE exclusion.transaction_id = ledger_transactions.id
@@ -1518,6 +1556,7 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
             ELSE 0
           END), 0) AS expense_minor,
           COALESCE(SUM(CASE WHEN type = 'transfer' AND transfer_kind = 'repayment'
+            ${analyticsCategoryFilter}
             AND NOT EXISTS (
               SELECT 1
               FROM ledger_transaction_statistics_exclusions AS exclusion
@@ -1527,7 +1566,7 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
           COUNT(CASE WHEN (
             ((type = 'income' OR type = 'expense') AND group_id IS NULL)
             OR (type = 'transfer' AND transfer_kind = 'repayment')
-          ) AND EXISTS (
+          ) ${analyticsCategoryFilter} AND EXISTS (
             SELECT 1
             FROM ledger_transaction_statistics_exclusions AS exclusion
             WHERE exclusion.transaction_id = ledger_transactions.id

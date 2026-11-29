@@ -400,6 +400,228 @@ describe('Ledger transaction query projections', () => {
     expect(idsForSearch('1,245.84')).toEqual([transfer1245.id])
   })
 
+  it('summarizes every accounting row when search matches a grouped repayment member or displayed total', () => {
+    const fixture = freshFixture()
+    const bank = account(fixture, 'grouped-search-repayment-bank', { openingBalanceMinor: 500_000 })
+    const loan = account(fixture, 'grouped-search-repayment-loan', {
+      name: 'Grouped search loan', type: 'loan', nature: 'liability',
+    })
+    const repayment = transaction(fixture, 'grouped-search-repayment', {
+      type: 'transfer', transferKind: 'repayment', amountMinor: 150_000, feeMinor: 30_000,
+      fromAccountId: bank.id, toAccountId: loan.id, note: 'Shared grouped repayment note',
+    })
+    const interestCategory = fixture.service.listCategories('expense', false)
+      .find((item) => item.systemKey === 'interest')!
+    const interest = fixture.repository.listTransactionsByGroupId(repayment.groupId!)
+      .find((row) => row.type === 'expense')!
+
+    for (const search of ['1800.00', '1500.00', '300.00', 'Grouped search loan', 'Shared grouped repayment note', '支出']) {
+      const page = fixture.projections.listTransactions(query({ search, limit: '1' }))
+      expect(page.transactions.map((row) => row.id)).toEqual([repayment.id])
+      expect(page.page).toMatchObject({
+        total: 1,
+        incomeMinor: 0,
+        expenseMinor: 30_000,
+        repaymentMinor: 150_000,
+        statisticsExcludedCount: 0,
+      })
+    }
+
+    const paged = fixture.projections.listTransactions(query({
+      search: '1500.00', limit: '1', offset: '1', sortBy: 'amount', sortDirection: 'asc',
+    }))
+    expect(paged.transactions).toEqual([])
+    expect(paged.page).toMatchObject({
+      total: 1,
+      expenseMinor: 30_000,
+      repaymentMinor: 150_000,
+    })
+
+    const scoped = [
+      { query: { accountId: bank.id }, expected: { total: 1, expenseMinor: 30_000, repaymentMinor: 150_000 } },
+      { query: { accountId: loan.id }, expected: { total: 1, expenseMinor: 0, repaymentMinor: 150_000 } },
+      { query: { categoryId: interestCategory.id }, expected: { total: 1, expenseMinor: 30_000, repaymentMinor: 0 } },
+      { query: { type: 'transfer' }, expected: { total: 1, expenseMinor: 0, repaymentMinor: 150_000 } },
+      { query: { type: 'expense' }, expected: { total: 1, expenseMinor: 30_000, repaymentMinor: 150_000 } },
+      { query: { from: String(TEST_NOW + 1) }, expected: { total: 0, expenseMinor: 0, repaymentMinor: 0 } },
+    ] as const
+    for (const item of scoped) {
+      const result = fixture.projections.listTransactions(query({ search: '1800.00', ...item.query }))
+      expect(result.page).toMatchObject(item.expected)
+    }
+
+    const internalGroup = fixture.projections.listTransactions(query({
+      groupId: repayment.groupId,
+      search: 'Shared grouped repayment note',
+    }))
+    expect(internalGroup.transactions.map((row) => row.type).sort()).toEqual(['expense', 'transfer'])
+    expect(internalGroup.page).toMatchObject({
+      total: 2,
+      expenseMinor: 30_000,
+      repaymentMinor: 150_000,
+    })
+
+    fixture.service.excludeTransactionFromStatistics(interest.id)
+    const excludedCompanion = fixture.projections.listTransactions(query({ search: '1800.00' }))
+    expect(excludedCompanion.transactions.map((row) => row.id)).toEqual([repayment.id])
+    expect(excludedCompanion.page).toMatchObject({
+      total: 1,
+      expenseMinor: 0,
+      repaymentMinor: 150_000,
+      statisticsExcludedCount: 0,
+    })
+
+    fixture.service.excludeTransactionFromStatistics(repayment.id)
+    const excludedParent = fixture.projections.listTransactions(query({ search: '1800.00' }))
+    expect(excludedParent.page).toMatchObject({
+      total: 1,
+      expenseMinor: 0,
+      repaymentMinor: 0,
+      statisticsExcludedCount: 1,
+    })
+
+    const overviewBeforeSearch = fixture.projections.getOverview({ scope: 'all', anchorDate: undefined })
+    for (const search of ['1800.00', '1500.00', '300.00']) {
+      fixture.projections.listTransactions(query({ search }))
+    }
+    const overviewAfterSearch = fixture.projections.getOverview({ scope: 'all', anchorDate: undefined })
+    expect(overviewAfterSearch.accounts).toEqual(overviewBeforeSearch.accounts)
+  })
+
+  it('keeps grouped repayment rebates signed when any grouped amount matches', () => {
+    const fixture = freshFixture()
+    const bank = account(fixture, 'grouped-search-rebate-bank')
+    const loan = account(fixture, 'grouped-search-rebate-loan', {
+      name: 'Rebate loan', type: 'loan', nature: 'liability',
+    })
+    const repayment = transaction(fixture, 'grouped-search-rebate', {
+      type: 'transfer', transferKind: 'repayment', amountMinor: 180_000, feeMinor: -1,
+      fromAccountId: bank.id, toAccountId: loan.id,
+    })
+
+    for (const search of ['1800', '1799.99', '0.01', '-0.01']) {
+      const result = fixture.projections.listTransactions(query({ search }))
+      expect(result.transactions.map((row) => row.id)).toEqual([repayment.id])
+      expect(result.page).toMatchObject({
+        total: 1,
+        incomeMinor: 0,
+        expenseMinor: -1,
+        repaymentMinor: 180_000,
+        statisticsExcludedCount: 0,
+      })
+    }
+    expect(fixture.projections.listTransactions(query({ search: '收入' })).transactions).toEqual([])
+  })
+
+  it('counts multiple grouped repayments once each and keeps zero-fee repayments atomic', () => {
+    const fixture = freshFixture()
+    const bank = account(fixture, 'grouped-search-multiple-bank')
+    const loan = account(fixture, 'grouped-search-multiple-loan', {
+      name: 'Multiple repayment loan', type: 'loan', nature: 'liability',
+    })
+    const first = transaction(fixture, 'grouped-search-multiple-first', {
+      type: 'transfer', transferKind: 'repayment', amountMinor: 150_000, feeMinor: 30_000,
+      fromAccountId: bank.id, toAccountId: loan.id,
+    })
+    const second = transaction(fixture, 'grouped-search-multiple-second', {
+      type: 'transfer', transferKind: 'repayment', amountMinor: 150_000, feeMinor: 30_000,
+      fromAccountId: bank.id, toAccountId: loan.id,
+    })
+    const ungrouped = transaction(fixture, 'grouped-search-zero-fee', {
+      type: 'transfer', transferKind: 'repayment', amountMinor: 20_000,
+      fromAccountId: bank.id, toAccountId: loan.id,
+    })
+
+    const groupedMatches = fixture.projections.listTransactions(query({ search: '300.00' }))
+    expect(new Set(groupedMatches.transactions.map((row) => row.id))).toEqual(new Set([first.id, second.id]))
+    expect(groupedMatches.page).toMatchObject({
+      total: 2,
+      expenseMinor: 60_000,
+      repaymentMinor: 300_000,
+      statisticsExcludedCount: 0,
+    })
+
+    const noFeeMatch = fixture.projections.listTransactions(query({ search: '200.00' }))
+    expect(noFeeMatch.transactions.map((row) => row.id)).toEqual([ungrouped.id])
+    expect(noFeeMatch.page).toMatchObject({
+      total: 1,
+      expenseMinor: 0,
+      repaymentMinor: 20_000,
+      statisticsExcludedCount: 0,
+    })
+  })
+
+  it('matches grouped withdrawals by displayed amount, principal, and fee in both fee modes', () => {
+    const fixture = freshFixture()
+    const bank = account(fixture, 'grouped-search-withdrawal-bank')
+    const wallet = account(fixture, 'grouped-search-withdrawal-wallet')
+    const extra = transaction(fixture, 'grouped-search-withdrawal-extra', {
+      type: 'transfer', transferKind: 'withdrawal', amountMinor: 10_000, feeMinor: 100, feeMode: 'extra',
+      fromAccountId: bank.id, toAccountId: wallet.id,
+    })
+    const deducted = transaction(fixture, 'grouped-search-withdrawal-deducted', {
+      type: 'transfer', transferKind: 'withdrawal', amountMinor: 10_000, feeMinor: 100, feeMode: 'deducted',
+      fromAccountId: bank.id, toAccountId: wallet.id,
+    })
+
+    const expectSummary = (search: string, ids: string[], expenseMinor: number) => {
+      const result = fixture.projections.listTransactions(query({ search }))
+      expect(new Set(result.transactions.map((row) => row.id))).toEqual(new Set(ids))
+      expect(result.page).toMatchObject({
+        total: ids.length,
+        incomeMinor: 0,
+        expenseMinor,
+        repaymentMinor: 0,
+        statisticsExcludedCount: 0,
+      })
+    }
+
+    expectSummary('101.00', [extra.id], 100)
+    expectSummary('100.00', [extra.id, deducted.id], 200)
+    expectSummary('99.00', [deducted.id], 100)
+    expectSummary('1.00', [extra.id, deducted.id], 200)
+
+    const feeCategory = fixture.service.listCategories('expense', false)
+      .find((item) => item.systemKey === 'fee')!
+    const categoryResult = fixture.projections.listTransactions(query({
+      categoryId: feeCategory.id,
+      search: '101.00',
+    }))
+    expect(categoryResult.transactions.map((row) => row.id)).toEqual([extra.id])
+    expect(categoryResult.page).toMatchObject({
+      total: 1,
+      expenseMinor: 100,
+      repaymentMinor: 0,
+    })
+  })
+
+  it('keeps category-filtered analytics limited to accounting rows in that category', () => {
+    const fixture = freshFixture()
+    const bank = account(fixture, 'grouped-search-category-bank')
+    const loan = account(fixture, 'grouped-search-category-loan', {
+      name: 'Category loan', type: 'loan', nature: 'liability',
+    })
+    const interestCategory = fixture.service.listCategories('expense', false)
+      .find((item) => item.systemKey === 'interest')!
+    const repayment = transaction(fixture, 'grouped-search-category-repayment', {
+      type: 'transfer', transferKind: 'repayment', amountMinor: 150_000, feeMinor: 30_000,
+      fromAccountId: bank.id, toAccountId: loan.id,
+    })
+
+    const result = fixture.projections.listTransactions(query({
+      categoryId: interestCategory.id,
+      search: '1800.00',
+    }))
+    expect(result.transactions.map((row) => row.id)).toEqual([repayment.id])
+    expect(result.page).toMatchObject({
+      total: 1,
+      incomeMinor: 0,
+      expenseMinor: 30_000,
+      repaymentMinor: 0,
+      statisticsExcludedCount: 0,
+    })
+  })
+
   it('searches signed Adjustment amounts by exact magnitude', () => {
     const fixture = freshFixture()
     const asset = account(fixture, 'adjustment-amount-search-asset', { openingBalanceMinor: 10_000 })

@@ -1013,6 +1013,72 @@ describe('Ledger query and projection API', () => {
     expect(income.type).toBe('income')
   })
 
+  it('returns full grouped repayment analytics when any visible amount matches search', async () => {
+    await initialize()
+    const bank = await json(await authenticated('/api/ledger/accounts', {
+      method: 'POST',
+      body: accountBody({ name: 'Grouped summary bank', openingBalanceMinor: 500_000 }),
+      idempotencyKey: 'grouped-summary-api-bank',
+    }))
+    const loan = await json(await authenticated('/api/ledger/accounts', {
+      method: 'POST',
+      body: accountBody({ name: 'Grouped summary loan', type: 'loan', nature: 'liability' }),
+      idempotencyKey: 'grouped-summary-api-loan',
+    }))
+    const categories = await json(await authenticated('/api/ledger/categories'))
+    const interestCategory = categories.find((item: any) => item.systemKey === 'interest')
+    const repayment = await json(await authenticated('/api/ledger/transactions', {
+      method: 'POST',
+      body: {
+        type: 'transfer', transferKind: 'repayment', amountMinor: 150_000, feeMinor: 30_000,
+        fromAccountId: bank.id, toAccountId: loan.id, occurredAt: Date.now(),
+      },
+      idempotencyKey: 'grouped-summary-api-repayment',
+    }))
+
+    const expectedSummary = {
+      total: 1,
+      incomeMinor: 0,
+      expenseMinor: 30_000,
+      repaymentMinor: 150_000,
+      statisticsExcludedCount: 0,
+    }
+    const before = await json(await authenticated('/api/ledger/accounts'))
+    for (const amount of ['1800.00', '1500.00', '300.00', '支出']) {
+      const response = await authenticated(`/api/ledger/transactions?search=${encodeURIComponent(amount)}&limit=1`)
+      expect(response.status).toBe(200)
+      expect(await json(response)).toMatchObject({
+        transactions: [expect.objectContaining({ id: repayment.id })],
+        page: expectedSummary,
+      })
+    }
+
+    const paged = await json(await authenticated(
+      '/api/ledger/transactions?search=1500.00&limit=1&offset=1&sortBy=amount&sortDirection=asc',
+    ))
+    expect(paged.transactions).toEqual([])
+    expect(paged.page).toMatchObject(expectedSummary)
+
+    const destinationAccount = await json(await authenticated(
+      `/api/ledger/transactions?search=1800.00&accountId=${encodeURIComponent(loan.id)}`,
+    ))
+    expect(destinationAccount).toMatchObject({
+      transactions: [expect.objectContaining({ id: repayment.id })],
+      page: { total: 1, expenseMinor: 0, repaymentMinor: 150_000 },
+    })
+
+    const category = await json(await authenticated(
+      `/api/ledger/transactions?search=1800.00&categoryId=${encodeURIComponent(interestCategory.id)}`,
+    ))
+    expect(category).toMatchObject({
+      transactions: [expect.objectContaining({ id: repayment.id })],
+      page: { total: 1, expenseMinor: 30_000, repaymentMinor: 0 },
+    })
+
+    const after = await json(await authenticated('/api/ledger/accounts'))
+    expect(after).toEqual(before)
+  })
+
   it('serves the analysis export as one owner-scoped DTO without account card numbers', async () => {
     await initialize()
     const accountResponse = await authenticated('/api/ledger/accounts', {
