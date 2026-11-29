@@ -229,11 +229,15 @@ test('custom transaction date filters keep a calendar-only control across viewpo
       await expect(picker.locator('xpath=..').locator('.ledger-date-picker-action')).toHaveCount(1)
       await expect(picker.locator('.n-date-picker-icon')).toBeHidden()
       const layout = await readDateTextLayout(picker)
+      const field = index === 0 ? 'start date' : 'end date'
+      const diagnostic = `viewport=${width}px, field=${field}, inputWidth=${layout.inputWidth}px, textWidth=${layout.textWidth}px, availableTextWidth=${layout.availableTextWidth}px, paddingRight=${layout.paddingRight}, iconWidth=${layout.iconWidth}px`
       expect(layout.fontSize).toBe('14px')
       expect(layout.paddingRight).toBe('24px')
-      expect(layout.textWidth + 4).toBeLessThanOrEqual(layout.availableTextWidth)
-      expect(layout.textToContentEndGap).toBeGreaterThanOrEqual(4)
-      expect(layout.textToIconGap).toBeGreaterThanOrEqual(4)
+      expect(layout.textWidth + 4, diagnostic).toBeLessThanOrEqual(layout.availableTextWidth)
+      expect(layout.textToContentEndGap, `${diagnostic}, textToContentEndGap=${layout.textToContentEndGap}px`)
+        .toBeGreaterThanOrEqual(4)
+      expect(layout.textToIconGap, `${diagnostic}, textToIconGap=${layout.textToIconGap}px`)
+        .toBeGreaterThanOrEqual(4)
       expect(layout.iconWidth).toBe(16)
       expect(layout.inputWidth).toBeGreaterThan(0)
     }

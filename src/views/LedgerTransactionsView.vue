@@ -1265,7 +1265,7 @@ const visibleTransactionColumns = computed(() => {
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   width: 320px;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   visibility: hidden;
   opacity: 0;
   transform: translateY(2px);

@@ -6,7 +6,7 @@ Nuvyn server persistence spans the vault, the data directory, and any externally
 | --- | --- | --- |
 | Markdown notes | `src/content/**/*.md` | Required. |
 | Vault versions and identity | `src/content/.git/`, `src/content/.nuvyn/`, vault dotfiles | Required if History must survive. |
-| SQLite metadata, AI data, Authentication v1 state, and Ledger financial state | `data/nuvyn.db` plus active WAL/SHM files | Required for titles, summaries, tags, document IDs, migration records, `users`, `auth_instance`, `auth_sessions`, AI settings, encrypted credentials, sessions, messages, and Ledger's `ledger_settings`, `ledger_accounts`, `ledger_categories`, `ledger_transactions`, and `ledger_idempotency` tables. |
+| SQLite metadata, AI data, Authentication v1 state, and Ledger financial state | `data/nuvyn.db` plus active WAL/SHM files | Required for titles, summaries, tags, document IDs, migration records, `users`, `auth_instance`, `auth_sessions`, AI settings, encrypted credentials, sessions, messages, and Ledger settings, accounts, categories, transactions, idempotency, exclusion, revision and recovery metadata. |
 | Diary private attachment ciphertext | `data/diary-attachments/` (Docker: `/app/data/diary-attachments/` in the `nuvyn-data` volume) | Required alongside SQLite. Copy this directory together with the database and active WAL/SHM files at one consistent point; neither side can restore the attachment relation alone. |
 | AI master key | `data/.nuvyn-master-key` or an external environment/secret file | Required to decrypt stored AI credentials. |
 | Unsaved drafts | Browser IndexedDB `nuvyn-draft-recovery` | Browser-local; not included in server or Docker backups. |
@@ -14,12 +14,12 @@ Nuvyn server persistence spans the vault, the data directory, and any externally
 A complete server backup includes the full vault, the full data directory (including `diary-attachments/`), and the master key when it is managed outside `data/`.
 
 Ledger has no separate database and does not store financial records in
-Markdown. Its five `ledger_*` tables are server-owned structured state in the
-same SQLite database as metadata, authentication, and AI. The
-`ledger_idempotency` table is create-mutation retry-safety state: it is not a
-financial business record, but it must be backed up and restored together
-with the Ledger business rows. Do not clear it as a normal restore step, or a
-response-loss retry could execute a mutation a second time.
+Markdown. Its server-owned structured state shares the SQLite database with
+metadata, authentication, and AI. The `ledger_idempotency` table is
+create-mutation retry-safety state: it is not a financial business record, but
+it must be backed up and restored together with the Ledger business rows. Do
+not clear it as a normal restore step, or a response-loss retry could execute a
+mutation a second time.
 
 ## Authentication State
 
@@ -50,6 +50,14 @@ ciphertext, or change other AI settings.
 ## Consistency Rule
 
 Stop Nuvyn before copying `data/` and the vault. This closes SQLite cleanly and prevents a document mutation from spanning the two backup copies.
+
+Starting with Alpha.18, Ledger permanently deletes eligible soft-deleted
+transactions after 30 days. The service checks for expired records on startup
+and every 24 hours; historical soft-deleted rows use their original deletion
+time, so some may be permanently removed during the first startup after an
+upgrade. Take and verify the matched pre-upgrade Content and `nuvyn-data`
+backup before starting the new image. An image-only rollback cannot restore
+purged transactions or reverse the database migration.
 
 Before upgrading to a release with unified Diary plans, make a matched backup
 of the SQLite data directory and the complete encrypted vault while the service

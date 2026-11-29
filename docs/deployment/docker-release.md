@@ -67,24 +67,34 @@ Back up both persistent stores before changing the image. Then change only the
 `NUVYN_IMAGE` value in `.env` to the next exact release tag:
 
 ```dotenv
-NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.17
+NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.18
 ```
 
-For Alpha.17, record the current image tag and digest first. Stop the service
+For Alpha.18, first record the current image tag and digest. Stop the service
 and back up the complete Content directory and `nuvyn-data` volume, including
-SQLite, WAL/SHM files and attachments. Preserve the matching configuration and
-master-key material. Alpha.17 advances the SQLite schema from v52 to v56; the
-upgrade applies each migration and its schema-version update transactionally.
-The migrations add Ledger change tracking and Finance Memory/Skills tables and
-do not rewrite existing Ledger transaction rows.
+SQLite, WAL/SHM files and attachments. Preserve the matching `.env`, external
+secrets and master-key material. Alpha.18 advances the SQLite schema from v56
+to v59 through migrations `0057`–`0059`; each migration and its schema-version
+update run transactionally. Migration 0057 makes Event end dates nullable for
+life periods, migration 0058 safely removes the Events-only attachment store,
+and migration 0059 adds Ledger transaction-recovery metadata and indexes.
+
+The Ledger recycle-bin service purges eligible soft-deleted transactions after
+30 days, checking once at startup and every 24 hours. Historical rows use their
+original deletion time, so expired rows that pass safety checks may be
+permanently removed at the first Alpha.18 startup. Permanent deletion cannot
+be undone. A database already at v57 with Events attachment records will fail
+closed at migration 0058; use the v57 application to export and clean those
+records before retrying the upgrade.
 
 Apply the upgrade without a source checkout, npm install, or Docker build:
 
 ```bash
-docker compose -f compose.production.yml pull
-docker compose -f compose.production.yml up -d
-docker compose -f compose.production.yml ps
+docker compose --env-file .env -f compose.production.yml pull
+docker compose --env-file .env -f compose.production.yml up -d
+docker compose --env-file .env -f compose.production.yml ps
 curl --fail http://127.0.0.1:3000/api/health
+docker compose --env-file .env -f compose.production.yml logs --tail=200 nuvyn
 ```
 
 Review container logs and the health status before treating the upgrade as
@@ -93,17 +103,18 @@ complete. The named `nuvyn-data` volume and the content bind mount are reused.
 ## Rollback
 
 Do not assume that changing only the image tag is a safe rollback after a
-database migration. For an Alpha.17 rollback, stop Nuvyn and restore the
-matching pre-upgrade Content directory, `nuvyn-data` volume and key material
-from the backup. Then set the previous image tag in `.env`:
+database migration or recycle-bin cleanup. For an Alpha.18 rollback, stop
+Nuvyn and restore the matching pre-upgrade Content directory, `nuvyn-data`
+volume and key material from the backup. Then set the previous image tag in
+`.env`:
 
 ```dotenv
-NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.16
+NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.17
 ```
 
 ```bash
-docker compose -f compose.production.yml pull
-docker compose -f compose.production.yml up -d
+docker compose --env-file .env -f compose.production.yml pull
+docker compose --env-file .env -f compose.production.yml up -d
 ```
 
 Start the previous image only after restoring the matching backup. Keep the

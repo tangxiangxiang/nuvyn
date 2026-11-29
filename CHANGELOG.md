@@ -3,6 +3,50 @@
 All notable changes to Nuvyn are documented in this file. Entries dated before
 the Nuvyn brand baseline may refer to Nuvyn as the historical product name.
 
+## Nuvyn v0.1.0-alpha.18 — 2026-11-30
+
+Changes since `v0.1.0-alpha.17`.
+
+### Added
+
+#### Ledger Wealth Analysis
+
+- Added historical monthly asset, liability and net-worth trends. The projection respects account opening dates and distinguishes months before any account existed from months with a real zero balance.
+
+#### Ledger Quick Entry
+
+- Added a repeat-entry action that opens a new transaction prefilled from an existing income, expense, transfer, repayment or withdrawal. The new transaction has an independent identity and preserves the source transaction's interest, rebate and fee semantics.
+
+#### Ledger Transaction Recovery
+
+- Added a transaction recycle bin with restore, permanent deletion and a one-confirmation clear action. Grouped transactions are recovered and permanently deleted atomically.
+- Added automatic permanent deletion after 30 days. The service checks on startup and every 24 hours; historical soft-deleted records use their original deletion time. Records blocked by safety rules, including balance adjustments, remain protected.
+
+#### Diary Life Periods
+
+- Added ongoing life-period events with a required start date and optional end date. Their duration updates dynamically in the selected-day event list, while the calendar marks only the start and end dates. Events now focus on birthdays, anniversaries, life moments and life periods.
+
+### Changed
+
+- Unified Ledger transaction amount presentation, card headings, dialog styling and hidden-scrollbar behavior across Dashboard, Transactions, Accounts, account details and Settings.
+- Refined transaction date filters and sorting controls. Date filters retain manual editing, one-sided ranges and full `yyyy-MM-dd` display without a custom clear icon.
+- Simplified Diary event creation and editing around the four life-event types; removed ordinary schedules and Events-specific attachments.
+
+### Fixed
+
+- Aligned grouped transaction search, amount sorting, list rows and summaries, including positive and negative repayment interest and withdrawal fees.
+- Hardened Ledger writes with checked integer arithmetic and atomic rollback when grouped amounts or affected account balances cannot be represented safely.
+- Kept transaction query summaries and analysis exports consistent with the same financial facts and read snapshot.
+- Corrected historical opening-date boundaries and no-account versus zero-balance handling in wealth trends.
+- Prevented retries of permanently deleted transactions from recreating them, and retained account-history protections until soft-deleted history is safely removed.
+- Improved Ledger responsive layouts and regression coverage across desktop, tablet and phone sizes.
+
+### Migration
+
+- SQLite schema advances from v56 to v59 through migrations `0057`–`0059`. Migration 0057 allows life-period events to have no end date. Migration 0058 removes the Events-only attachment store and aborts if attachment records still exist; a database already at v57 with such records must export and clean them using the v57 application before retrying. Migration 0059 adds Ledger deletion-batch metadata and supporting indexes without rewriting active transaction rows.
+- Deleted transactions are retained for 30 days. On the first Alpha.18 startup, historical soft-deleted rows whose original `deleted_at` is at least 30 days old and pass the recovery safety checks may be physically deleted; the same cleanup then runs every 24 hours. Permanently deleted transactions cannot be restored.
+- **Before upgrading production, stop Nuvyn and make a consistent backup of the complete Content directory and `nuvyn-data` volume, including SQLite WAL/SHM files, attachments and the matching key material.** An image-only downgrade is not a safe rollback after migration or automatic cleanup; restore the matching pre-upgrade data and Content backup before starting the previous image.
+
 ## Nuvyn v0.1.0-alpha.17 — 2026-11-28
 
 Changes since `v0.1.0-alpha.16`.
