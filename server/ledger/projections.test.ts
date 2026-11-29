@@ -510,7 +510,131 @@ describe('Ledger transaction query projections', () => {
         statisticsExcludedCount: 0,
       })
     }
-    expect(fixture.projections.listTransactions(query({ search: '收入' })).transactions).toEqual([])
+    const income = fixture.projections.listTransactions(query({ search: '收入' }))
+    expect(income.transactions).toEqual([])
+    expect.soft(income.page).toEqual({
+      nextCursor: null,
+      total: 0,
+      incomeMinor: 0,
+      expenseMinor: 0,
+      repaymentMinor: 0,
+      statisticsExcludedCount: 0,
+    })
+
+    const expense = fixture.projections.listTransactions(query({ search: '支出' }))
+    expect.soft(expense.transactions.map((row) => row.id)).toEqual([repayment.id])
+    expect(expense.page).toEqual({
+      nextCursor: null,
+      total: 1,
+      incomeMinor: 0,
+      expenseMinor: -1,
+      repaymentMinor: 180_000,
+      statisticsExcludedCount: 0,
+    })
+  })
+
+  it('preserves ordinary income, literal text matches, and exclusion rules for repayment rebates', () => {
+    const fixture = freshFixture()
+    const bank = account(fixture, 'rebate-types-bank')
+    const loan = account(fixture, 'rebate-types-loan', {
+      name: 'Rebate loan', type: 'loan', nature: 'liability',
+    })
+    const income = transaction(fixture, 'rebate-types-income', {
+      type: 'income', amountMinor: 900, accountId: bank.id, categoryId: firstCategory(fixture, 'income').id,
+    })
+    const rebate = transaction(fixture, 'rebate-types-repayment', {
+      type: 'transfer', transferKind: 'repayment', amountMinor: 180_000, feeMinor: -1,
+      fromAccountId: bank.id, toAccountId: loan.id, note: '收入核对',
+    })
+    const companion = fixture.repository.listTransactionsByGroupId(rebate.groupId!)
+      .find((row) => row.type === 'income')!
+
+    const expectPage = (
+      filter: Record<string, unknown>,
+      ids: string[],
+      incomeMinor: number,
+      expenseMinor: number,
+      repaymentMinor: number,
+      statisticsExcludedCount = 0,
+    ) => {
+      const result = fixture.projections.listTransactions(query(filter))
+      expect(result.transactions.map((row) => row.id).sort()).toEqual([...ids].sort())
+      expect(result.page).toEqual({
+        nextCursor: null, total: ids.length, incomeMinor, expenseMinor, repaymentMinor, statisticsExcludedCount,
+      })
+    }
+
+    expectPage({ search: '收入', type: 'income' }, [income.id], 900, 0, 0)
+    expectPage({ search: '支出', type: 'income' }, [], 0, 0, 0)
+    expectPage({ search: '支出', type: 'expense' }, [rebate.id], 0, -1, 180_000)
+    expectPage({ search: '收入' }, [income.id, rebate.id], 900, -1, 180_000)
+    fixture.service.excludeTransactionFromStatistics(companion.id)
+    expectPage({ search: '支出' }, [rebate.id], 0, 0, 180_000)
+    fixture.service.excludeTransactionFromStatistics(rebate.id)
+    expectPage({ search: '支出' }, [rebate.id], 0, 0, 0, 1)
+  })
+
+  it.each([
+    { feeMinor: 30_000, displayed: '2100.00', charge: '300.00' },
+    { feeMinor: -1, displayed: '1799.99', charge: '0.01' },
+  ])('keeps atomic repayment search and summary aligned for a $feeMinor charge', ({ feeMinor, displayed, charge }) => {
+    const fixture = freshFixture()
+    const bank = account(fixture, 'atomic-search-bank')
+    const loan = account(fixture, 'atomic-search-loan', {
+      name: 'Atomic loan', type: 'loan', nature: 'liability',
+    })
+    const repayment = transaction(fixture, 'atomic-search-repayment', {
+      type: 'transfer', transferKind: 'repayment', amountMinor: 180_000, feeMinor,
+      fromAccountId: bank.id, toAccountId: loan.id, payee: 'External reference',
+    })
+    const groupId = repayment.groupId!
+    const companion = fixture.repository.listTransactionsByGroupId(groupId)
+      .find((row) => row.type === 'expense' || row.type === 'income')!
+    const deletedScope = { includeDeleted: 'true' }
+    const expectPage = (
+      filter: Record<string, unknown>,
+      ids: string[],
+      expenseMinor: number,
+      repaymentMinor: number,
+      total = ids.length,
+    ) => {
+      const result = fixture.projections.listTransactions(query(filter))
+      expect(result.transactions.map((row) => row.id).sort()).toEqual([...ids].sort())
+      expect.soft(result.page).toMatchObject({
+        total, incomeMinor: 0, expenseMinor, repaymentMinor, statisticsExcludedCount: 0,
+      })
+      return result
+    }
+
+    expectPage({ groupId }, [repayment.id, companion.id], feeMinor, 180_000)
+    for (const search of ['1800.00', displayed, 'External reference']) {
+      expectPage({ groupId, search }, [repayment.id], 0, 180_000)
+    }
+    for (const scope of [{ groupId }, deletedScope]) {
+      expectPage({ ...scope, search: charge }, [repayment.id, companion.id], feeMinor, 180_000)
+    }
+    expectPage({ ...deletedScope, search: displayed }, [repayment.id], 0, 180_000)
+    expectPage({ ...deletedScope, search: 'External reference' }, [repayment.id], 0, 180_000)
+
+    const firstPage = expectPage({ groupId, search: charge, limit: '1' }, [companion.id], feeMinor, 180_000, 2)
+    expect(firstPage.page.nextCursor).not.toBeNull()
+    const lastPage = expectPage(
+      { groupId, search: charge, limit: '1', cursor: firstPage.page.nextCursor },
+      [repayment.id], feeMinor, 180_000, 2,
+    )
+    expect(lastPage.page.nextCursor).toBeNull()
+
+    fixture.service.deleteTransaction(repayment.id, { expectedVersion: repayment.version })
+    expectPage({ groupId }, [], 0, 0)
+    const deleted = expectPage({ groupId, ...deletedScope }, [repayment.id, companion.id], feeMinor, 180_000)
+    expect(deleted.transactions.map((row) => row.deletedAt)).toEqual([TEST_NOW, TEST_NOW])
+    for (const search of ['1800.00', 'External reference']) {
+      expectPage({ ...deletedScope, search }, [repayment.id], 0, 180_000)
+    }
+    for (const search of [charge, companion.payee]) {
+      expectPage({ ...deletedScope, search }, [companion.id], feeMinor, 0)
+    }
+    expectPage({ ...deletedScope, search: displayed }, [], 0, 0)
   })
 
   it('counts multiple grouped repayments once each and keeps zero-fee repayments atomic', () => {

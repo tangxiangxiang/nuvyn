@@ -968,10 +968,10 @@ function transactionTypeSearchClauses(
 ): string[] {
   const clauses: string[] = []
   if (LEDGER_TRANSACTION_SEARCH_TYPE_TERMS.income.includes(search)) {
-    clauses.push(`${alias}.type = 'income'`)
+    clauses.push(`(${alias}.type = 'income' AND ${alias}.group_id IS NULL)`)
   }
   if (LEDGER_TRANSACTION_SEARCH_TYPE_TERMS.expense.includes(search)) {
-    clauses.push(`${alias}.type = 'expense'`)
+    clauses.push(`(${alias}.type = 'expense' OR (${alias}.type = 'income' AND ${alias}.group_id IS NOT NULL))`)
   }
   if (LEDGER_TRANSACTION_SEARCH_TYPE_TERMS.repayment.includes(search)) {
     clauses.push(`(${alias}.type = 'transfer' AND ${alias}.transfer_kind = 'repayment')`)
@@ -995,8 +995,7 @@ function transactionSearchPredicate(
   const search = options.search ?? ''
   const amountSearch = options.searchAmountMinor !== undefined
   const typeSearchClauses = transactionTypeSearchClauses(search, alias)
-  const companionTypeSearchClauses = transactionTypeSearchClauses(search, 'companion')
-    .filter(clause => clause === "companion.type = 'expense'")
+  const matchesExpenseType = LEDGER_TRANSACTION_SEARCH_TYPE_TERMS.expense.includes(search)
   return `(
     ${alias}.location LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
     OR ${alias}.payee LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
@@ -1028,7 +1027,7 @@ function transactionSearchPredicate(
             WHERE companion_category.name LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
               AND companion_category.id = companion.category_id
           )
-          ${companionTypeSearchClauses.length > 0 ? `OR ${companionTypeSearchClauses.join('\n          OR ')}` : ''}
+          ${matchesExpenseType ? "OR companion.type IN ('expense', 'income')" : ''}
           ${amountSearch ? 'OR companion.amount_minor = @searchAmountMinor\n          OR companion.amount_minor = -@searchAmountMinor' : ''}
         )
     ))
@@ -1041,6 +1040,10 @@ function transactionSearchPredicate(
     )` : ''}
     ${typeSearchClauses.length > 0 ? `OR ${typeSearchClauses.join('\n    OR ')}` : ''}
   )`
+}
+
+function isLogicalTransactionQuery(options: LedgerTransactionQueryOptions): boolean {
+  return options.groupId === undefined && options.includeDeleted !== true
 }
 
 function transactionQueryFilter(
@@ -1101,7 +1104,7 @@ function transactionQueryFilter(
     params.groupId = options.groupId
   }
 
-  if (hideGroupedCompanions && options.groupId === undefined && options.includeDeleted !== true) {
+  if (hideGroupedCompanions && isLogicalTransactionQuery(options)) {
     clauses.push("NOT (group_id IS NOT NULL AND type IN ('expense', 'income'))")
   }
 
@@ -1524,11 +1527,12 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
     },
 
     summarizeTransactions(options: LedgerTransactionQueryOptions): LedgerTransactionQuerySummary {
-      const { clauses, params } = transactionQueryFilter(options, false, false, true)
+      const logicalQuery = isLogicalTransactionQuery(options)
+      const { clauses, params } = transactionQueryFilter(options, false, false, logicalQuery)
       const analyticsCategoryFilter = options.categoryId === undefined
         ? ''
         : 'AND category_id = @categoryId'
-      const totalCount = options.includeDeleted !== true && options.groupId === undefined
+      const totalCount = logicalQuery
         ? "COUNT(CASE WHEN NOT (group_id IS NOT NULL AND type IN ('expense', 'income')) THEN 1 END)"
         : 'COUNT(*)'
       const row = db.prepare(`
