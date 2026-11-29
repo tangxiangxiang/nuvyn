@@ -180,6 +180,8 @@ repository.hasAccountHistory(accountId) === true
 
 ## 12. Idempotency / Recovery
 
+交易详情的“再记一笔”使用一次性前端 prefill 打开原有新建表单。转账组合使用详情同一次 group read 的有效 parent 和 companion：还款使用本金及带正负号的利息或优惠，额外支付手续费的提现使用 parent 金额，扣除手续费的提现以 parent 到账金额加手续费还原请求金额。预填充保留业务字段，失效账户及分类留空；时间按 Ledger 时区取当前时间。详情退场后才打开新建表单。保存沿用标准创建及待确认意图恢复流程，生成独立的交易 ID、组合 ID 和幂等键，统计排除状态及历史元数据不进入新建请求。
+
 POST settings、accounts、categories 和 transactions 通过 operation scope、规范化请求指纹和 Idempotency-Key 保护。客户端把新建 intent 暂存于当前标签页 sessionStorage；结果不明确时进入 UNCERTAIN，必须用原 intent 和原 key 重试或确认，不能直接创建第二笔相同操作。服务端事务边界保证 parent 与 companion 一起提交或回滚。
 
 ## 13. Routes

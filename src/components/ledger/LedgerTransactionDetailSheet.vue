@@ -10,14 +10,18 @@ import { ledgerErrorMessage } from '../../features/ledger/ledgerErrors'
 import { formatLedgerMoney } from '../../features/ledger/money'
 import { formatLedgerDateTime } from '../../features/ledger/time'
 import { useLedgerStore } from '../../features/ledger/ledgerStore'
+import { createLedgerTransactionPrefill, readLedgerTransferGroup, type LedgerTransactionPrefill } from '../../features/ledger/transactionPrefill'
 import LedgerTransactionEditForm from './LedgerTransactionEditForm.vue'
 
 const props = defineProps<{
   open: boolean
   transaction: LedgerTransactionDto | null
+  leavingForRepeat?: boolean
 }>()
 const emit = defineEmits<{
   close: []
+  repeat: [prefill: LedgerTransactionPrefill]
+  afterLeave: []
   updated: [transaction: LedgerTransactionDto]
   deleted: [transaction: LedgerTransactionDto]
 }>()
@@ -55,6 +59,12 @@ const canEdit = computed(() => ordinaryTransaction.value && !deleted.value && !g
 const editReady = computed(() => canEdit.value && (
   transaction.value?.type !== 'transfer' || !transaction.value.groupId || groupStatus.value === 'ready'
 ))
+const repeatPrefill = computed(() => {
+  const current = transaction.value
+  const settings = store.settings.value
+  if (!props.open || !current || !settings || !editReady.value || store.hasUnresolvedCreate.value) return null
+  return createLedgerTransactionPrefill(current, groupTransactions.value, settings.baseCurrency)
+})
 const groupedFee = computed(() => groupTransactions.value.find((item) => item.type === 'expense' || item.type === 'income') ?? null)
 const groupedTotalMinor = computed(() => {
   const value = transaction.value
@@ -99,10 +109,7 @@ async function loadGroup(value: LedgerTransactionDto | null): Promise<void> {
   try {
     const group = await store.getTransactionGroup(value.groupId)
     if (serial !== groupRequestSerial) return
-    if (value.type === 'transfer' && value.deletedAt === null && (
-      !group.some((item) => item.id === value.id && item.type === 'transfer' && item.deletedAt === null)
-      || !group.some((item) => (item.type === 'expense' || item.type === 'income') && item.deletedAt === null)
-    )) {
+    if (value.type === 'transfer' && value.deletedAt === null && !readLedgerTransferGroup(value, group)) {
       groupStatus.value = 'error'
       return
     }
@@ -122,8 +129,18 @@ watch(() => props.transaction, (value, previous) => {
   }
 }, { immediate: true })
 
-watch([() => props.open, transaction], ([open, value]) => {
-  void loadGroup(open ? value : null)
+watch([
+  () => props.open,
+  () => transaction.value?.id,
+  () => transaction.value?.groupId,
+  () => transaction.value?.version,
+], ([open]) => {
+  if (!open && props.leavingForRepeat && transaction.value) {
+    // Keep the loaded amounts visible through the modal's leave transition.
+    groupRequestSerial++
+    return
+  }
+  void loadGroup(open ? transaction.value : null)
 }, { immediate: true })
 
 watch(() => props.open, async (open) => {
@@ -144,12 +161,19 @@ function startEdit(): void {
   editSession.value = { transaction: primary, group }
 }
 
+function repeatTransaction(): void {
+  if (repeatPrefill.value && !restoringId.value && !updatingStatistics.value) emit('repeat', repeatPrefill.value)
+}
+
 function focusInitialDetail(): void {
   void nextTick(() => detailFocusTarget.value?.focus())
 }
 
 watch(editSession, () => pendingDiscard?.cancel(), { flush: 'sync' })
-onBeforeUnmount(() => pendingDiscard?.cancel())
+onBeforeUnmount(() => {
+  groupRequestSerial++
+  pendingDiscard?.cancel()
+})
 
 async function requestExit(destination: 'read' | 'close'): Promise<void> {
   if (!props.open || pendingDiscard || restoringId.value) return
@@ -270,7 +294,7 @@ async function remove(): Promise<void> {
 
 <template>
   <NModal
-    v-if="props.open && transaction"
+    v-if="transaction && (props.open || props.leavingForRepeat)"
     :show="props.open && Boolean(transaction)"
     :mask-closable="false"
     :close-on-esc="false"
@@ -279,6 +303,7 @@ async function remove(): Promise<void> {
     :on-esc="requestClose"
     :on-mask-click="handleMaskClick"
     :on-after-enter="focusInitialDetail"
+    :on-after-leave="() => emit('afterLeave')"
   >
     <NCard
       class="ledger-detail-sheet-card ledger-detail-sheet"
@@ -354,6 +379,7 @@ async function remove(): Promise<void> {
             <NButton class="ledger-secondary-button" attr-type="button" size="small" text @click="loadGroup(transaction)">重试</NButton>
           </NAlert>
           <div class="ledger-form-actions">
+            <NButton v-if="canEdit" class="ledger-secondary-button" attr-type="button" size="small" :bordered="false" :disabled="!repeatPrefill || Boolean(restoringId) || updatingStatistics" @click="repeatTransaction">再记一笔</NButton>
             <NButton v-if="canEdit || groupedCompanion" class="ledger-secondary-button" attr-type="button" size="small" :bordered="false" :disabled="Boolean(restoringId) || updatingStatistics || !editReady" :loading="canEdit && groupStatus === 'loading'" :title="groupedCompanion ? '请从关联的还款记录中统一操作' : undefined" @click="startEdit">编辑交易</NButton>
             <NButton v-if="canUpdateStatistics" class="ledger-secondary-button" attr-type="button" size="small" :bordered="false" :loading="updatingStatistics" :disabled="updatingStatistics || Boolean(restoringId)" @click="toggleStatistics">{{ transaction.excludedFromStatistics ? '恢复计入统计' : '不计入统计' }}</NButton>
             <NButton v-if="canDelete" class="ledger-danger-button" attr-type="button" size="small" :bordered="false" :disabled="Boolean(restoringId) || updatingStatistics" @click="remove">删除记录</NButton>
@@ -431,6 +457,6 @@ async function remove(): Promise<void> {
 .ledger-danger-button:disabled { cursor: wait; opacity: .65; }
 @media (max-width: 600px) {
   .ledger-detail-sheet-card { align-self: flex-end; width: 100%; max-height: 100%; margin: auto 0 0; border-radius: 16px 16px 0 0; }
-  .ledger-form-actions > * { flex: 1 1 110px; }
+  .ledger-form-actions > * { flex: 1 1 88px; }
 }
 </style>

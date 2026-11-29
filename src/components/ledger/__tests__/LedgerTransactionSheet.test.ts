@@ -7,9 +7,11 @@ import type { SelectOption } from 'naive-ui'
 import type {
   LedgerAccountDto,
   LedgerCategoryDto,
+  LedgerExpenseTransactionDto,
   LedgerOverviewDto,
   LedgerSettingsDto,
   LedgerTransactionDto,
+  LedgerTransferTransactionDto,
 } from '../../../../shared/ledgerProtocol'
 import { LedgerApiError } from '../../../features/ledger/ledgerErrors'
 import { useConfirm } from '../../../composables/useConfirm'
@@ -17,9 +19,11 @@ import { useAuth } from '../../../composables/useAuth'
 import { useToast } from '../../../composables/useToast'
 import { resetLedgerStoreForTesting, useLedgerStore } from '../../../features/ledger/ledgerStore'
 import { recordCategoryUsage } from '../../../features/ledger/categoryUsage'
+import { localDateTimeInputFromInstant } from '../../../features/ledger/time'
 import LedgerView from '../../../views/LedgerView.vue'
 import LedgerDateTimePicker from '../LedgerDateTimePicker.vue'
 import LedgerTransactionFormFields from '../LedgerTransactionFormFields.vue'
+import LedgerTransactionDetailSheet from '../LedgerTransactionDetailSheet.vue'
 import { getNaiveSelect, naiveSelectValue, setNaiveSelect } from './selectTestUtils'
 
 const api = vi.hoisted(() => ({
@@ -91,6 +95,16 @@ const overview = (): LedgerOverviewDto => ({
 })
 
 const savedTransaction = { id: 'tx-1', type: 'expense', accountId: 'bank-1', categoryId: 'food' } as const
+const historicalExpense: LedgerExpenseTransactionDto = {
+  ...savedTransaction, amountMinor: 3800, occurredAt: Date.UTC(2025, 2, 1), location: '上海',
+  payee: '便利店', note: '补给', deletedAt: null, createdAt: 1, updatedAt: 2, version: 3, excludedFromStatistics: true,
+}
+const historicalTransfer: LedgerTransferTransactionDto = {
+  ...historicalExpense, id: 'withdrawal', type: 'transfer', transferKind: 'withdrawal',
+  amountMinor: 9800, feeMode: 'deducted', groupId: 'withdrawal-group',
+  fromAccountId: 'bank-1', toAccountId: 'wallet-1',
+}
+const historicalFee = { ...historicalExpense, id: 'fee', groupId: 'withdrawal-group', amountMinor: 200 }
 const recentAccountKey = 'nuvyn.ledger.recent-transaction-account:1:test-owner'
 const owner = { id: 1, username: 'test-owner' }
 const testUser = useAuth().user as Ref<AuthUser | null>
@@ -113,6 +127,32 @@ async function openSheet(): Promise<VueWrapper> {
   await wrapper.get('[data-testid="ledger-record-button"]').trigger('click')
   await flushPromises()
   return wrapper
+}
+
+async function inspectHistoricalTransaction(transaction: LedgerTransactionDto): Promise<VueWrapper> {
+  api.getLedgerOverview.mockResolvedValue({ ...overview(), recentTransactions: [transaction] })
+  const wrapper = mount(LedgerView)
+  wrappers.push(wrapper)
+  await flushPromises()
+  await wrapper.get(`[data-testid="ledger-recent-transaction-row-${transaction.id}"]`).trigger('click')
+  await flushPromises()
+  return wrapper
+}
+
+function repeatButton() {
+  return new DOMWrapper(document.body).get('[data-testid="ledger-transaction-detail-sheet"]')
+    .findAll('button').find((button) => button.text() === '再记一笔')!
+}
+
+async function openPrefilledSheet(wrapper: VueWrapper): Promise<InstanceType<typeof DOMWrapper>> {
+  await repeatButton().trigger('click')
+  const detail = wrapper.getComponent(LedgerTransactionDetailSheet)
+  expect(detail.props('open')).toBe(false)
+  expect(document.body.querySelector('.ledger-sheet')).toBeNull()
+  // Vue Test Utils stubs transitions. The browser test exercises the actual leave hook.
+  detail.vm.$emit('afterLeave')
+  await flushPromises()
+  return getSheet()
 }
 
 function getSheet(): InstanceType<typeof DOMWrapper> {
@@ -168,6 +208,131 @@ describe('Ledger transaction creation sheet', () => {
 
   afterEach(() => {
     for (const wrapper of wrappers.splice(0)) wrapper.unmount()
+  })
+
+  it('prefills once, sets the current Ledger time, and cancels a clean copy without writing', async () => {
+    localStorage.setItem(recentAccountKey, 'wallet-1')
+    const timezone = 'Pacific/Honolulu'
+    api.getLedgerSettings.mockResolvedValue({ ...settings, timezone })
+    const wrapper = await inspectHistoricalTransaction(historicalExpense)
+    const before = Date.now()
+    const sheet = await openPrefilledSheet(wrapper)
+    expect([before, Date.now()].map((time) => localDateTimeInputFromInstant(time, timezone))).toContain(ledgerDateTimeValue(sheet))
+    expect(naiveSelectValue(sheet, '账户')).toBe('bank-1')
+    expect(naiveSelectValue(sheet, '分类')).toBe('food')
+    expect((sheet.get('input[name="amount"]').element as HTMLInputElement).value).toBe('38.00')
+    expect((sheet.get('input[name="location"]').element as HTMLInputElement).value).toBe('上海')
+    expect((sheet.get('input[name="payee"]').element as HTMLInputElement).value).toBe('便利店')
+    expect((sheet.get('textarea[name="note"]').element as HTMLTextAreaElement).value).toBe('补给')
+    await sheet.get('.ledger-form-actions .ledger-secondary-button').trigger('click')
+    expect(useConfirm().queue.value).toHaveLength(0)
+    expect(api.createLedgerTransaction).not.toHaveBeenCalled()
+    expect(document.body.querySelector('.ledger-sheet')).toBeNull()
+    await wrapper.get('[data-testid="ledger-record-button"]').trigger('click')
+    expect(naiveSelectValue(getSheet(), '账户')).toBe('wallet-1')
+    expect(naiveSelectValue(getSheet(), '分类')).toBe('')
+    expect((getSheet().get('input[name="amount"]').element as HTMLInputElement).value).toBe('')
+    expect((getSheet().get('textarea[name="note"]').element as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('leaves invalid copied choices empty and requires valid choices after a catalog refresh', async () => {
+    const bank = account('bank-1', '招商银行')
+    const wallet = account('wallet-1', '现金钱包')
+    localStorage.setItem(recentAccountKey, 'wallet-1')
+    setup([{ ...bank, archivedAt: 1 }, wallet])
+    categories = [{ ...expense, archivedAt: 1 }, income]
+    const sheet = await openPrefilledSheet(await inspectHistoricalTransaction(historicalExpense))
+    expect(naiveSelectValue(sheet, '账户')).toBe('')
+    expect(naiveSelectValue(sheet, '分类')).toBe('')
+    await sheet.get('form').trigger('submit')
+    expect(api.createLedgerTransaction).not.toHaveBeenCalled()
+
+    const replacement = category('restaurant', 'expense', '外食')
+    categories = [replacement, income]
+    await useLedgerStore().bootstrap()
+    await setNaiveSelect(sheet, '账户', wallet.id)
+    await setNaiveSelect(sheet, '分类', replacement.id)
+    api.listLedgerAccounts.mockResolvedValue([bank, { ...wallet, archivedAt: 5 }])
+    categories = [expense, income, { ...replacement, archivedAt: 5 }]
+    await useLedgerStore().bootstrap()
+    expect(naiveSelectValue(sheet, '账户')).toBe('')
+    expect(naiveSelectValue(sheet, '分类')).toBe('')
+    expect((sheet.get('input[name="amount"]').element as HTMLInputElement).value).toBe('38.00')
+    await sheet.get('form').trigger('submit')
+    expect(api.createLedgerTransaction).not.toHaveBeenCalled()
+  })
+
+  it('keeps the withdrawal mode through form initialization and discards a modified copy on owner change', async () => {
+    const parent = { ...historicalTransfer, feeMode: 'extra' as const, amountMinor: 10_000 }
+    api.listLedgerTransactions.mockImplementation(async (query) => ({
+      transactions: query?.groupId ? [parent, historicalFee] : [], page: { nextCursor: null },
+    }))
+    const wrapper = await inspectHistoricalTransaction(parent)
+    const sheet = await openPrefilledSheet(wrapper)
+    expect(api.listLedgerTransactions.mock.calls.filter(([query]) => query?.groupId)).toHaveLength(1)
+    expect(sheet.get('[role="tab"][aria-selected="true"]').text()).toBe('转账')
+    expect(naiveSelectValue(sheet, '转出账户')).toBe('bank-1')
+    expect(naiveSelectValue(sheet, '转入账户')).toBe('wallet-1')
+    expect(sheet.find('[aria-label="修改手续费方式：额外扣除"]').exists()).toBe(true)
+    expect((sheet.get('input[name="feeAmount"]').element as HTMLInputElement).value).toBe('2.00')
+    await sheet.get('input[name="amount"]').setValue('110')
+    await sheet.get('.ledger-form-actions .ledger-secondary-button').trigger('click')
+    expect(useConfirm().queue.value).toHaveLength(1)
+    testUser.value = { ...owner, id: 2, username: 'other-owner' }
+    await flushPromises()
+    expect(useConfirm().queue.value).toHaveLength(0)
+    expect(document.body.querySelector('.ledger-sheet')).toBeNull()
+    expect(api.createLedgerTransaction).not.toHaveBeenCalled()
+  })
+
+  it('clears each unavailable transfer account independently and keeps valid choices and fees', async () => {
+    const bank = account('bank-1', '招商银行')
+    const wallet = account('wallet-1', '现金钱包')
+    const alternative = account('alternative', '备用账户')
+    setup([{ ...bank, archivedAt: 1 }, wallet, alternative])
+    localStorage.setItem(recentAccountKey, alternative.id)
+    api.listLedgerTransactions.mockImplementation(async (query) => ({
+      transactions: query?.groupId ? [historicalTransfer, historicalFee] : [], page: { nextCursor: null },
+    }))
+    const sheet = await openPrefilledSheet(await inspectHistoricalTransaction(historicalTransfer))
+    expect(naiveSelectValue(sheet, '转出账户')).toBe('')
+    expect(naiveSelectValue(sheet, '转入账户')).toBe(wallet.id)
+    await setNaiveSelect(sheet, '转出账户', alternative.id)
+    api.listLedgerAccounts.mockResolvedValue([bank, alternative, { ...wallet, archivedAt: 5 }])
+    await useLedgerStore().bootstrap()
+    expect(naiveSelectValue(sheet, '转出账户')).toBe(alternative.id)
+    expect(naiveSelectValue(sheet, '转入账户')).toBe('')
+    expect((sheet.get('input[name="amount"]').element as HTMLInputElement).value).toBe('100.00')
+    expect((sheet.get('input[name="feeAmount"]').element as HTMLInputElement).value).toBe('2.00')
+    expect(sheet.find('[aria-label="修改手续费方式：从提现金额中扣除"]').exists()).toBe(true)
+  })
+
+  it('ignores a stale group response and keeps a failed group unavailable until retry succeeds', async () => {
+    await useLedgerStore().bootstrap()
+    let resolveOldGroup!: (result: { transactions: LedgerTransactionDto[] }) => void
+    const oldGroup = new Promise<{ transactions: LedgerTransactionDto[] }>((resolve) => { resolveOldGroup = resolve })
+    const next = { ...historicalTransfer, id: 'next-withdrawal', groupId: 'next-group' }
+    const nextFee = { ...historicalFee, groupId: 'next-group' }
+    api.listLedgerTransactions
+      .mockReturnValueOnce(oldGroup)
+      .mockRejectedValueOnce(new Error('group unavailable'))
+      .mockResolvedValueOnce({ transactions: [next, nextFee] })
+    const detail = mount(LedgerTransactionDetailSheet, { props: { open: true, transaction: historicalTransfer } })
+    wrappers.push(detail)
+    await flushPromises()
+    expect(repeatButton().attributes('disabled')).toBeDefined()
+    await detail.setProps({ transaction: next })
+    await flushPromises()
+    resolveOldGroup({ transactions: [historicalTransfer, historicalFee] })
+    await flushPromises()
+    expect(repeatButton().attributes('disabled')).toBeDefined()
+    const retry = new DOMWrapper(document.body).findAll('button').find((button) => button.text() === '重试')!
+    await retry.trigger('click')
+    await flushPromises()
+    await repeatButton().trigger('click')
+    expect(detail.emitted('repeat')).toEqual([[expect.objectContaining({ amount: '100.00', transferFeeAmount: '2.00', transferFeeMode: 'deducted' })]])
+    expect(api.listLedgerTransactions.mock.calls.filter(([query]) => query?.groupId).map(([query]) => query.groupId))
+      .toEqual(['withdrawal-group', 'next-group', 'next-group'])
   })
 
   it('saves an expense, remembers its account across mounts, and resets the draft without marking it dirty', async () => {

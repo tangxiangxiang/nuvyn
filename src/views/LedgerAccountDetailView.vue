@@ -19,12 +19,14 @@ import LedgerAccountIcon from '../components/ledger/LedgerAccountIcon.vue'
 import LedgerAccountEditForm from '../components/ledger/LedgerAccountEditForm.vue'
 import LedgerPendingCreateGate from '../components/ledger/LedgerPendingCreateGate.vue'
 import LedgerTransactionDetailSheet from '../components/ledger/LedgerTransactionDetailSheet.vue'
+import LedgerTransactionSheet from '../components/ledger/LedgerTransactionSheet.vue'
 import { ledgerAccountTypeOptionsForNature } from '../features/ledger/accountPresentation'
 import { isLedgerApiError, ledgerErrorMessage } from '../features/ledger/ledgerErrors'
 import { formatLedgerMoney } from '../features/ledger/money'
 import { ledgerTransactionPresentationKind } from '../features/ledger/presentation'
 import { formatLedgerDateTime, formatLedgerTransactionDateTime } from '../features/ledger/time'
 import { useLedgerStore } from '../features/ledger/ledgerStore'
+import { useLedgerTransactionSheets } from '../features/ledger/useLedgerTransactionSheets'
 import type {
   LedgerAccountBalanceTrendPoint,
   LedgerAccountDto,
@@ -57,8 +59,11 @@ const trendError = ref('')
 const loading = ref(false)
 const editing = ref(false)
 const deleting = ref(false)
-const detailOpen = ref(false)
-const selectedTransaction = ref<LedgerTransactionDto | null>(null)
+const {
+  transactionSheetOpen, detailOpen, selectedTransaction, prefill, handoffPending,
+  closeTransactionSheet, inspectTransaction, repeatTransaction,
+  finishTransactionHandoff, resetTransactionSheets,
+} = useLedgerTransactionSheets()
 const actionError = ref('')
 const trendRange = ref<7 | 30 | 90 | 365>(30)
 const trendOptions: Array<{ value: 7 | 30 | 90 | 365; label: string }> = [
@@ -144,6 +149,7 @@ const pullAvailable = computed(() => (
   store.workspaceState.value === 'READY' && !loading.value
   && Boolean(account.value)
   && !editing.value && !deleting.value && !detailOpen.value
+  && !transactionSheetOpen.value && !handoffPending.value
   && !store.recoveryGateVisible.value
 ))
 const {
@@ -153,7 +159,10 @@ const {
 // The template ref is consumed by Vue's runtime and has no script-side reads.
 void pullRoot
 
-watch(accountId, () => { void load() }, { immediate: true })
+watch(accountId, () => {
+  resetTransactionSheets()
+  void load()
+}, { immediate: true })
 onMounted(() => { void store.bootstrap() })
 
 async function archive(): Promise<void> {
@@ -218,11 +227,6 @@ function onSaved(next: LedgerAccountDto): void {
   editing.value = false
 }
 
-function inspectTransaction(transaction: LedgerTransactionDto): void {
-  selectedTransaction.value = transaction
-  detailOpen.value = true
-}
-
 async function onTransactionUpdated(transaction: LedgerTransactionDto): Promise<void> {
   selectedTransaction.value = transaction
   await load()
@@ -239,8 +243,8 @@ function closeTransactionDetail(): void {
 }
 
 function onRecoveryResolved(): void {
-  detailOpen.value = false
-  selectedTransaction.value = null
+  resetTransactionSheets()
+  void load()
 }
 
 function recentTransactionRowProps(transaction: LedgerTransactionDto) {
@@ -684,11 +688,21 @@ const netMovement = computed(() => {
       </NCard>
     </NModal>
 
+    <LedgerTransactionSheet
+      v-if="!store.recoveryGateVisible.value"
+      :open="transactionSheetOpen"
+      :prefill="prefill"
+      @close="closeTransactionSheet"
+      @saved="load"
+    />
     <LedgerTransactionDetailSheet
       v-if="!store.recoveryGateVisible.value"
       :open="detailOpen"
       :transaction="selectedTransaction"
+      :leaving-for-repeat="handoffPending"
       @close="closeTransactionDetail"
+      @repeat="repeatTransaction"
+      @after-leave="finishTransactionHandoff"
       @updated="onTransactionUpdated"
       @deleted="onTransactionDeleted"
     />

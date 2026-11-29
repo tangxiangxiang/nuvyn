@@ -40,6 +40,7 @@ import { ledgerErrorMessage, ledgerWorkspaceReadErrorMessage } from '../features
 import { formatLedgerDateTime, formatLedgerTransactionDateTime, instantFromLedgerDate } from '../features/ledger/time'
 import { ledgerTransactionPresentationKind } from '../features/ledger/presentation'
 import { ledgerTransactionQueryKey, useLedgerStore } from '../features/ledger/ledgerStore'
+import { useLedgerTransactionSheets } from '../features/ledger/useLedgerTransactionSheets'
 import { useToast } from '../composables/useToast'
 import { usePagePullRefresh } from '../composables/usePagePullRefresh'
 import PagePullRefreshIndicator from '../components/PagePullRefreshIndicator.vue'
@@ -58,9 +59,11 @@ const phoneAccountMenuProps = { class: 'ledger-phone-account-menu', style: { wid
 const compactTableScroll = useMediaQuery('(max-width: 720px)')
 const tabletTable = useMediaQuery('(min-width: 601px) and (max-width: 1199px)')
 const paginationPageSlot = computed(() => phoneLayout.value ? 3 : compactTableScroll.value ? 5 : 7)
-const transactionSheetOpen = ref(false)
-const detailOpen = ref(false)
-const selectedTransaction = ref<LedgerTransactionDto | null>(null)
+const {
+  transactionSheetOpen, detailOpen, selectedTransaction, prefill, handoffPending,
+  openTransactionSheet, closeTransactionSheet, inspectTransaction: inspect, repeatTransaction,
+  finishTransactionHandoff, resetTransactionSheets,
+} = useLedgerTransactionSheets()
 const filterType = ref<LedgerTransactionFilterType | 'all'>('all')
 const filterAccountId = ref('')
 const filterCategoryId = ref('')
@@ -354,7 +357,7 @@ function initializeFiltersFromRoute(): void {
 
 const pullAvailable = computed(() => (
   historyAvailable.value && !loading.value
-  && !transactionSheetOpen.value && !detailOpen.value
+  && !transactionSheetOpen.value && !detailOpen.value && !handoffPending.value
   && !contextMenuOpen.value && !store.recoveryGateVisible.value
 ))
 const {
@@ -618,11 +621,6 @@ onBeforeUnmount(() => {
   cancelSearch()
 })
 
-function inspect(transaction: LedgerTransactionDto): void {
-  selectedTransaction.value = transaction
-  detailOpen.value = true
-}
-
 async function onTransactionUpdated(transaction: LedgerTransactionDto): Promise<void> {
   selectedTransaction.value = transaction
   await reconcilePageAfterMutation()
@@ -634,8 +632,7 @@ async function onTransactionDeleted(): Promise<void> {
 }
 
 function onRecoveryResolved(): void {
-  transactionSheetOpen.value = false
-  detailOpen.value = false
+  resetTransactionSheets()
 }
 
 function transactionRowElement(event: Event): HTMLElement {
@@ -793,7 +790,7 @@ const visibleTransactionColumns = computed(() => {
           <LedgerDatePicker v-model="filterTo" label="到日期" test-id="ledger-filter-to" size="small" clearable placeholder="结束日期" @update:model-value="refreshAfterFilterChange" />
         </div>
         <RouterLink class="ledger-secondary-button" :to="{ name: 'ledger' }" data-testid="ledger-transactions-overview-button">返回总览</RouterLink>
-        <NButton class="ledger-primary-button" attr-type="button" type="primary" size="small" :bordered="false" :disabled="workspaceState !== 'READY' || loading || store.hasUnresolvedCreate.value || !store.activeAccounts.value.length" data-testid="ledger-transactions-record-button" @click="transactionSheetOpen = true">＋ 记一笔</NButton>
+        <NButton class="ledger-primary-button" attr-type="button" type="primary" size="small" :bordered="false" :disabled="workspaceState !== 'READY' || loading || store.hasUnresolvedCreate.value || !store.activeAccounts.value.length" data-testid="ledger-transactions-record-button" @click="openTransactionSheet">＋ 记一笔</NButton>
       </div>
     </header>
 
@@ -1005,7 +1002,7 @@ const visibleTransactionColumns = computed(() => {
           <div class="ledger-empty-extra">
             <p>{{ hasFilters ? '可以清除筛选，或尝试其他日期、账户和分类。' : '保存第一笔收入、支出或转账后，它会显示在这里。' }}</p>
             <NButton v-if="hasFilters" class="ledger-secondary-button" attr-type="button" size="small" :bordered="false" @click="clearFilters">清除筛选</NButton>
-            <NButton v-else class="ledger-primary-button" attr-type="button" type="primary" size="small" :bordered="false" :disabled="!store.activeAccounts.value.length" @click="transactionSheetOpen = true">记下第一笔</NButton>
+            <NButton v-else class="ledger-primary-button" attr-type="button" type="primary" size="small" :bordered="false" :disabled="!store.activeAccounts.value.length" @click="openTransactionSheet">记下第一笔</NButton>
           </div>
         </template>
       </NEmpty>
@@ -1060,8 +1057,17 @@ const visibleTransactionColumns = computed(() => {
       </div>
     </Teleport>
 
-    <LedgerTransactionSheet v-if="!store.recoveryGateVisible.value" :open="transactionSheetOpen" @close="transactionSheetOpen = false" />
-    <LedgerTransactionDetailSheet :open="detailOpen" :transaction="selectedTransaction" @close="detailOpen = false" @updated="onTransactionUpdated" @deleted="onTransactionDeleted" />
+    <LedgerTransactionSheet v-if="!store.recoveryGateVisible.value" :open="transactionSheetOpen" :prefill="prefill" @close="closeTransactionSheet" />
+    <LedgerTransactionDetailSheet
+      :open="detailOpen"
+      :transaction="selectedTransaction"
+      :leaving-for-repeat="handoffPending"
+      @close="detailOpen = false"
+      @repeat="repeatTransaction"
+      @after-leave="finishTransactionHandoff"
+      @updated="onTransactionUpdated"
+      @deleted="onTransactionDeleted"
+    />
   </main>
 </template>
 

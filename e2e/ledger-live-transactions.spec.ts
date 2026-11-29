@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures/auth'
+import type { LedgerTransactionDto, LedgerTransactionPageDto } from '../shared/ledgerProtocol'
 import {
   ensureLedgerDashboardFixtures,
   ensurePeriodNavigationFixtures,
@@ -787,6 +788,196 @@ test('grouped repayment amount search and sorting follow the displayed net amoun
   await expect(interestRow.locator('.ledger-breakdown-share')).toHaveCount(0)
   await expect(interestRow.locator('.ledger-breakdown-bar')).toHaveCount(0)
   await expect(interestRow.locator('.ledger-breakdown-bar-placeholder')).toHaveCount(1)
+})
+
+test('quick entry copies a history expense across all three views and recovers one independent create', async ({ browser, page, request, storageState, baseURL }) => {
+  await ensureLedgerDashboardFixtures(request)
+  const { categoryId, currency } = await ensurePeriodNavigationFixtures(request)
+  const key = `quick-expense-${Date.now()}`
+  const accountResponse = await request.post('/api/ledger/accounts', {
+    data: { name: key, type: 'bank', nature: 'asset', openingBalanceMinor: 50_000, openingDate: '2026-01-01', currency, note: '' },
+    headers: { 'Idempotency-Key': `${key}-account` },
+  })
+  expect(accountResponse.status(), await accountResponse.text()).toBe(201)
+  const account = await accountResponse.json() as { id: string }
+  const sourceResponse = await request.post('/api/ledger/transactions', {
+    data: { type: 'expense', amountMinor: 3800, accountId: account.id, categoryId, occurredAt: Date.now(), payee: key, note: '原始备注', location: '上海' },
+    headers: { 'Idempotency-Key': `${key}-source` },
+  })
+  expect(sourceResponse.status(), await sourceResponse.text()).toBe(201)
+  const source = await sourceResponse.json() as LedgerTransactionDto
+  const excluded = await request.put(`/api/ledger/transactions/${source.id}/statistics-exclusion`, { data: {} })
+  expect(excluded.status(), await excluded.text()).toBe(200)
+
+  let committed = 0
+  const attempts: Array<{ key: string; payload: unknown }> = []
+  await page.route('**/api/ledger/transactions', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    attempts.push({ key: route.request().headers()['idempotency-key']!, payload: route.request().postDataJSON() })
+    if (attempts.length !== 1) return route.continue()
+    const response = await route.fetch()
+    committed = response.status()
+    await route.abort('connectionreset')
+  })
+
+  for (const viewport of [{ width: 768, height: 1024 }, { width: 430, height: 850 }]) {
+    const touchContext = await browser.newContext({ baseURL, storageState, viewport, hasTouch: true })
+    try {
+      const touchPage = await touchContext.newPage()
+      const dashboard = viewport.width === 768
+      await touchPage.goto(dashboard ? '/ledger' : `/ledger/accounts/${account.id}`)
+      const row = touchPage.getByTestId(`ledger-${dashboard ? '' : 'account-'}recent-transaction-row-${source.id}`)
+      await row.focus()
+      await row.tap()
+      const detail = touchPage.getByTestId('ledger-transaction-detail-sheet')
+      await expect(detail).toBeVisible()
+      await detail.getByRole('button', { name: '再记一笔' }).tap()
+      const sheet = touchPage.getByTestId('ledger-transaction-sheet')
+      await expect(sheet).toBeVisible()
+      await expect(detail).toHaveCount(0)
+      await expect(touchPage.locator('.n-modal-mask:visible')).toHaveCount(1)
+      await expect(sheet.locator('input[name="amount"]')).toBeFocused()
+      await expect(sheet.locator('input[name="amount"]')).toHaveValue('38.00')
+      expect(await sheet.evaluate((element) => {
+        const box = element.getBoundingClientRect()
+        return Math.max(-box.left, box.right - innerWidth, element.scrollWidth - element.clientWidth)
+      })).toBeLessThanOrEqual(1)
+      await sheet.getByRole('button', { name: '取消', exact: true }).tap()
+      await expect(sheet).toHaveCount(0)
+      await expect(row).toBeFocused()
+      if (dashboard) {
+        await touchPage.getByTestId('ledger-record-button').tap()
+        await expect(sheet.locator('input[name="amount"]')).toHaveValue('')
+        await expect(sheet.locator('textarea[name="note"]')).toHaveValue('')
+      }
+    } finally {
+      await touchContext.close()
+    }
+  }
+
+  const search = encodeURIComponent(key)
+  const path = `/ledger/transactions?search=${search}`
+  await page.goto(path)
+  const row = page.getByTestId(`ledger-transaction-row-${source.id}`)
+  const detail = page.getByTestId('ledger-transaction-detail-sheet')
+  const sheet = page.getByTestId('ledger-transaction-sheet')
+  await row.press('Enter')
+  await detail.getByRole('button', { name: '再记一笔' }).click()
+  await expect(sheet.locator('input[name="amount"]')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(sheet).toHaveCount(0)
+  await expect(row).toBeFocused()
+  expect(attempts).toEqual([])
+
+  await row.press('Enter')
+  await detail.getByRole('button', { name: '再记一笔' }).click()
+  await expect(sheet.locator('input[name="payee"]')).toHaveValue(key)
+  await sheet.locator('input[name="amount"]').fill('42')
+  await sheet.locator('form').evaluate((form: HTMLFormElement) => {
+    form.requestSubmit()
+    form.requestSubmit()
+  })
+  const recovery = page.getByTestId('ledger-recovery')
+  await expect(recovery).toBeVisible()
+  expect(committed).toBe(201)
+  expect(attempts).toHaveLength(1)
+  expect(attempts[0]!.key).toBeTruthy()
+  expect(attempts[0]!.key).not.toBe(`${key}-source`)
+  expect(attempts[0]!.payload).toEqual({
+    type: 'expense', amountMinor: 4200, accountId: account.id, categoryId,
+    occurredAt: expect.any(Number), payee: key, note: '原始备注', location: '上海',
+  })
+
+  await recovery.getByRole('button', { name: '用同一内容重试' }).click()
+  await expect(recovery).toBeHidden()
+  expect(attempts).toEqual([attempts[0], attempts[0]])
+  await expect(page.locator('.ledger-transaction-row')).toHaveCount(2)
+  await expect(page).toHaveURL(new RegExp(`/ledger/transactions\\?search=${search}$`))
+  const results = await request.get(`/api/ledger/transactions?search=${search}`)
+  expect(results.status(), await results.text()).toBe(200)
+  const result = await results.json() as LedgerTransactionPageDto
+  expect(result.page).toMatchObject({ total: 2, expenseMinor: 4200, statisticsExcludedCount: 1 })
+  expect(result.transactions).toEqual(expect.arrayContaining([
+    { ...source, excludedFromStatistics: true },
+    expect.objectContaining({ amountMinor: 4200, excludedFromStatistics: false }),
+  ]))
+  expect(new Set(result.transactions.map((transaction) => transaction.id)).size).toBe(2)
+  expect((await getAccounts(request)).find((item) => item.id === account.id)?.currentBalanceMinor).toBe(42_000)
+})
+
+test('quick entry keeps repayment charges and both withdrawal modes in independent groups', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  const { currency } = await ensurePeriodNavigationFixtures(request)
+  const key = `quick-transfer-${Date.now()}`
+  async function createAccount(role: string, type: 'bank' | 'loan', nature: 'asset' | 'liability') {
+    const response = await request.post('/api/ledger/accounts', {
+      data: { name: `${key}-${role}`, type, nature, openingBalanceMinor: 500_000, openingDate: '2026-01-01', currency, note: '' },
+      headers: { 'Idempotency-Key': `${key}-${role}` },
+    })
+    expect(response.status(), await response.text()).toBe(201)
+    return await response.json() as { id: string }
+  }
+  const bank = await createAccount('sender', 'bank', 'asset')
+  const wallet = await createAccount('receiver', 'bank', 'asset')
+  const loan = await createAccount('loan', 'loan', 'liability')
+  const cases = [
+    { kind: 'repayment', fee: 30000, request: 150000, stored: 150000, amount: '1500.00', charge: '300.00' },
+    { kind: 'repayment', fee: -1, request: 180000, stored: 180000, amount: '1800.00', charge: '-0.01' },
+    { kind: 'withdrawal', fee: 200, request: 10000, stored: 10000, amount: '100.00', charge: '2.00', mode: 'extra', modeLabel: '额外扣除' },
+    { kind: 'withdrawal', fee: 200, request: 10000, stored: 9800, amount: '100.00', charge: '2.00', mode: 'deducted', modeLabel: '从提现金额中扣除' },
+  ] as const
+
+  const sources = []
+  for (const [index, scenario] of cases.entries()) {
+    const response = await request.post('/api/ledger/transactions', {
+      data: {
+        type: 'transfer', transferKind: scenario.kind, amountMinor: scenario.request, feeMinor: scenario.fee,
+        feeMode: 'mode' in scenario ? scenario.mode : undefined, fromAccountId: bank.id,
+        toAccountId: scenario.kind === 'repayment' ? loan.id : wallet.id, occurredAt: Date.now(), note: `${key} ${index}`,
+      },
+      headers: { 'Idempotency-Key': `${key}-source-${index}` },
+    })
+    expect(response.status(), await response.text()).toBe(201)
+    sources.push(await response.json() as LedgerTransactionDto)
+  }
+
+  const transactionsPath = `/ledger/transactions?search=${encodeURIComponent(key)}`
+  await page.goto(transactionsPath)
+  for (const [index, scenario] of cases.entries()) {
+    const source = sources[index]!
+    const fromAccountDetail = index === cases.length - 1
+    const accountPath = `/ledger/accounts/${bank.id}`
+    if (fromAccountDetail) await page.goto(accountPath)
+    const rowPrefix = fromAccountDetail ? 'ledger-account-recent-transaction-row' : 'ledger-transaction-row'
+    await page.getByTestId(`${rowPrefix}-${source.id}`).click()
+    await page.getByTestId('ledger-transaction-detail-sheet').getByRole('button', { name: '再记一笔' }).click()
+    const sheet = page.getByTestId('ledger-transaction-sheet')
+    await expect(sheet.locator('input[name="amount"]')).toHaveValue(scenario.amount)
+    await expect(sheet.locator('input[name="feeAmount"]')).toHaveValue(scenario.charge)
+    if ('modeLabel' in scenario) await expect(sheet.getByRole('button', { name: `修改手续费方式：${scenario.modeLabel}` })).toBeVisible()
+    const created = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/ledger/transactions' && response.request().method() === 'POST')
+    await sheet.getByRole('button', { name: '保存', exact: true }).click()
+    const result = await created
+    expect(result.status(), await result.text()).toBe(201)
+    const duplicate = await result.json() as LedgerTransactionDto
+    expect(duplicate).toMatchObject({ type: 'transfer', transferKind: scenario.kind, amountMinor: scenario.stored, note: `${key} ${index}` })
+    expect(duplicate.id).not.toBe(source.id)
+    expect(duplicate.groupId).toBeTruthy()
+    expect(duplicate.groupId).not.toBe(source.groupId)
+    const group = await request.get(`/api/ledger/transactions?groupId=${duplicate.groupId}&includeDeleted=true`)
+    expect(group.status(), await group.text()).toBe(200)
+    expect((await group.json() as LedgerTransactionPageDto).transactions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: duplicate.id, amountMinor: scenario.stored }),
+      expect.objectContaining({ type: scenario.fee < 0 ? 'income' : 'expense', amountMinor: Math.abs(scenario.fee) }),
+    ]))
+    await expect(sheet).toHaveCount(0)
+    if (fromAccountDetail) {
+      await expect(page).toHaveURL(new RegExp(`${accountPath}$`))
+      await expect(page.getByTestId(`${rowPrefix}-${duplicate.id}`)).toBeVisible()
+    }
+  }
+  await page.goto(transactionsPath)
+  await expect(page.locator('.ledger-transaction-row')).toHaveCount(8)
 })
 
 test('Ledger trend title matches the section heading and reveals the year picker on hover or focus', async ({ page, request }) => {

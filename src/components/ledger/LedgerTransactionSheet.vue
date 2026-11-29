@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import {
   NButton,
@@ -18,7 +18,7 @@ import type {
   LedgerTransferKind,
   LedgerTransactionDto,
 } from '../../../shared/ledgerProtocol'
-import { useConfirm } from '../../composables/useConfirm'
+import { useConfirm, type CancellableConfirm } from '../../composables/useConfirm'
 import { useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
 import { recentCategoryIds } from '../../features/ledger/categoryUsage'
@@ -27,17 +27,18 @@ import { currencyExponentFor, evaluateLedgerAmountExpression, parseLedgerMoney }
 import { useLedgerStore } from '../../features/ledger/ledgerStore'
 import { readRecentTransactionAccount } from '../../features/ledger/recentTransactionAccount'
 import { instantFromLocalDateTime, localDateTimeInputFromInstant } from '../../features/ledger/time'
+import type { LedgerTransactionPrefill } from '../../features/ledger/transactionPrefill'
 import LedgerPendingCreateRecovery from './LedgerPendingCreateRecovery.vue'
 import LedgerTransactionFormFields from './LedgerTransactionFormFields.vue'
 import { ledgerAccountSelectOptions, ledgerCategorySelectOptions, renderLedgerAccountLabel, renderLedgerCategoryLabel } from './ledgerSelectRenderers'
 
-const props = defineProps<{ open: boolean }>()
+const props = defineProps<{ open: boolean; prefill?: LedgerTransactionPrefill | null }>()
 const emit = defineEmits<{ close: []; saved: [transaction: LedgerTransactionDto] }>()
 
 const store = useLedgerStore()
 const { user } = useAuth()
 const toast = useToast()
-const { confirm } = useConfirm()
+const { confirmCancellable } = useConfirm()
 const transactionFields = ref<{ focusAmount: () => void } | null>(null)
 const phoneLayout = useMediaQuery('(max-width: 600px)')
 
@@ -64,8 +65,10 @@ const formError = ref('')
 const saving = ref(false)
 const submitted = ref(false)
 const dirty = ref(false)
-const closeRequestPending = ref(false)
 const closing = ref(false)
+const showCopiedTransferPayee = ref(false)
+let pendingDiscard: CancellableConfirm | null = null
+let copiedDraft = false
 let resetting = false
 
 const settings = computed(() => store.settings.value)
@@ -91,7 +94,7 @@ const pendingTransaction = computed(() => {
   return store.mutationState.value === 'UNCERTAIN' && pending?.operation === 'transaction' ? pending : null
 })
 const recoveryBusy = computed(() => store.mutationState.value === 'SUBMITTING')
-const canSubmit = computed(() => activeAccounts.value.length > 0 && !saving.value)
+const canSubmit = computed(() => activeAccounts.value.length > 0 && !saving.value && !store.hasUnresolvedCreate.value)
 const formTitle = computed(() => type.value === 'expense' ? '记一笔支出' : type.value === 'income' ? '记一笔收入' : '记一笔转账')
 
 function renderAccountLabel(option: SelectOption | SelectGroupOption) {
@@ -121,38 +124,56 @@ function selectAccount(id: string): void {
   dirty.value = true
 }
 
-function resetForm(): void {
+function clearUnavailableSelections(): void {
+  const accounts = activeAccounts.value
+  if (type.value !== 'transfer') {
+    if (!accounts.some((account) => account.id === accountId.value)) {
+      accountId.value = copiedDraft ? '' : defaultAccountId()
+    }
+    if (copiedDraft && !applicableCategories.value.some((category) => category.id === categoryId.value)) categoryId.value = ''
+    return
+  }
+  const from = accounts.find((account) => account.id === fromAccountId.value)
+  const to = accounts.find((account) => account.id === toAccountId.value)
+  if (!from || (transferKind.value !== 'general' && from.nature !== 'asset')) fromAccountId.value = ''
+  if (!to || (transferKind.value === 'repayment' && to.nature !== 'liability')
+    || (transferKind.value === 'withdrawal' && to.nature !== 'asset')) toAccountId.value = ''
+}
+
+function resetForm(prefill: LedgerTransactionPrefill | null = null): void {
   resetting = true
+  copiedDraft = prefill !== null
+  showCopiedTransferPayee.value = prefill?.type === 'transfer' && Boolean(prefill.payee)
   closing.value = false
-  type.value = 'expense'
-  amount.value = ''
-  accountId.value = defaultAccountId()
-  categoryId.value = ''
-  fromAccountId.value = ''
-  toAccountId.value = ''
-  transferKind.value = 'general'
-  transferFeeAmount.value = ''
-  transferFeeMode.value = null
+  type.value = prefill?.type ?? 'expense'
+  amount.value = prefill?.amount ?? ''
+  accountId.value = prefill ? (prefill.type === 'transfer' ? '' : prefill.accountId) : defaultAccountId()
+  categoryId.value = prefill && prefill.type !== 'transfer' ? prefill.categoryId : ''
+  fromAccountId.value = prefill?.type === 'transfer' ? prefill.fromAccountId : ''
+  toAccountId.value = prefill?.type === 'transfer' ? prefill.toAccountId : ''
+  transferKind.value = prefill?.type === 'transfer' ? prefill.transferKind : 'general'
+  transferFeeAmount.value = prefill?.type === 'transfer' ? prefill.transferFeeAmount : ''
+  transferFeeMode.value = prefill?.type === 'transfer' ? prefill.transferFeeMode : null
   occurredAt.value = defaultOccurredAt()
-  location.value = ''
-  payee.value = ''
-  note.value = ''
+  location.value = prefill?.location ?? ''
+  payee.value = prefill?.payee ?? ''
+  note.value = prefill?.note ?? ''
+  if (prefill) clearUnavailableSelections()
   formError.value = ''
   submitted.value = false
   dirty.value = false
   void nextTick(() => {
     resetting = false
-    dirty.value = false
   })
 }
 
 watch(() => props.open, (open) => {
   if (open) {
-    resetForm()
+    resetForm(props.prefill)
     // NModal owns trapping and restoration. The shared field component
     // supplies the sheet's initial amount focus after its content is mounted.
     focusInitialInput()
-  }
+  } else pendingDiscard?.cancel()
 }, { immediate: true })
 
 watch([amount, categoryId, fromAccountId, toAccountId, transferKind, transferFeeAmount, transferFeeMode, occurredAt, location, payee, note, type], () => {
@@ -163,7 +184,7 @@ watch(type, (nextType, previousType) => {
   if (resetting || nextType === previousType) return
   if (nextType === 'transfer') accountId.value = ''
   else if (previousType === 'transfer' || !activeAccounts.value.some((account) => account.id === accountId.value)) {
-    accountId.value = defaultAccountId()
+    accountId.value = copiedDraft ? '' : defaultAccountId()
   }
   categoryId.value = ''
   payee.value = ''
@@ -176,11 +197,7 @@ watch(type, (nextType, previousType) => {
 
 watch(transferKind, () => {
   if (resetting || type.value !== 'transfer') return
-  const from = activeAccounts.value.find((account) => account.id === fromAccountId.value)
-  const to = activeAccounts.value.find((account) => account.id === toAccountId.value)
-  if (transferKind.value !== 'general' && from?.nature !== 'asset') fromAccountId.value = ''
-  if (transferKind.value === 'repayment' && to?.nature !== 'liability') toAccountId.value = ''
-  if (transferKind.value === 'withdrawal' && to?.nature !== 'asset') toAccountId.value = ''
+  clearUnavailableSelections()
   if (transferKind.value === 'general') {
     transferFeeAmount.value = ''
     transferFeeMode.value = null
@@ -189,19 +206,21 @@ watch(transferKind, () => {
   }
 })
 
-watch(activeAccounts, (accounts) => {
-  if (!props.open) return
-  if (type.value !== 'transfer') {
-    if (!accounts.some((account) => account.id === accountId.value)) accountId.value = defaultAccountId()
-    return
-  }
-  if (fromAccountId.value && !accounts.some((account) => account.id === fromAccountId.value)) fromAccountId.value = ''
-  if (toAccountId.value && !accounts.some((account) => account.id === toAccountId.value)) toAccountId.value = ''
+watch(activeAccounts, () => {
+  if (props.open) clearUnavailableSelections()
+})
+watch(activeCategories, () => {
+  if (props.open && copiedDraft && type.value !== 'transfer'
+    && !applicableCategories.value.some((category) => category.id === categoryId.value)) categoryId.value = ''
 })
 
 watch(user, (owner, previous) => {
-  if (props.open && (owner?.id !== previous?.id || owner?.username !== previous?.username)) resetForm()
+  if (props.open && (owner?.id !== previous?.id || owner?.username !== previous?.username)) {
+    pendingDiscard?.cancel()
+    resetForm()
+  }
 })
+onBeforeUnmount(() => pendingDiscard?.cancel())
 
 function onTypeTabKeydown(event: KeyboardEvent, selectedType: EntryType): void {
   const current = event.currentTarget as HTMLElement | null
@@ -226,19 +245,19 @@ function onTypeTabKeydown(event: KeyboardEvent, selectedType: EntryType): void {
 }
 
 async function requestClose(): Promise<void> {
-  if (saving.value || closeRequestPending.value) return
-  closeRequestPending.value = true
-  try {
-    if (dirty.value) {
-      const leave = await confirm('放弃这笔尚未保存的记录？', '已填写的内容将不会保存。')
-      if (!leave) return
+  if (!props.open || closing.value || saving.value || pendingDiscard) return
+  if (dirty.value) {
+    const request = confirmCancellable('放弃这笔尚未保存的记录？', '已填写的内容将不会保存。')
+    pendingDiscard = request
+    try {
+      if (!await request.promise || !props.open) return
+    } finally {
+      pendingDiscard = null
     }
-    dirty.value = false
-    closing.value = true
-    emit('close')
-  } finally {
-    closeRequestPending.value = false
   }
+  dirty.value = false
+  closing.value = true
+  emit('close')
 }
 
 function handleVisibilityChange(value: boolean): void {
@@ -247,7 +266,7 @@ function handleVisibilityChange(value: boolean): void {
 
 function focusInitialInput(): void {
   void nextTick(() => {
-    if (props.open && !phoneLayout.value) transactionFields.value?.focusAmount()
+    if (props.open && (copiedDraft || !phoneLayout.value)) transactionFields.value?.focusAmount()
   })
 }
 
@@ -311,10 +330,11 @@ function validate(): { amountMinor: number; occurredAtMs: number; feeMinor: numb
     }
     const from = activeAccounts.value.find((account) => account.id === fromAccountId.value)
     const to = activeAccounts.value.find((account) => account.id === toAccountId.value)
-    if (transferKind.value === 'repayment' && (from?.nature !== 'asset' || to?.nature !== 'liability')) {
+    if (!from || !to) return validationFailure('请选择有效的转出账户和转入账户。')
+    if (transferKind.value === 'repayment' && (from.nature !== 'asset' || to.nature !== 'liability')) {
       return validationFailure('还款必须从资产账户转入负债账户。')
     }
-    if (transferKind.value === 'withdrawal' && (from?.nature !== 'asset' || to?.nature !== 'asset')) {
+    if (transferKind.value === 'withdrawal' && (from.nature !== 'asset' || to.nature !== 'asset')) {
       return validationFailure('提现必须在两个资产账户之间进行。')
     }
     if (transferKind.value !== 'general') {
@@ -340,10 +360,10 @@ function validate(): { amountMinor: number; occurredAtMs: number; feeMinor: numb
       }
     }
   } else {
-    if (!accountId.value) {
+    if (!activeAccounts.value.some((account) => account.id === accountId.value)) {
       return validationFailure('请选择账户。')
     }
-    if (!categoryId.value) {
+    if (!applicableCategories.value.some((category) => category.id === categoryId.value)) {
       return validationFailure('请选择分类，或先新建一个分类。')
     }
   }
@@ -508,7 +528,7 @@ async function retryPending(): Promise<void> {
               :render-account-label="renderAccountLabel"
               :render-category-label="renderCategoryLabel"
               :allow-amount-input="allowAmountInput"
-              :show-payee="type !== 'transfer'"
+              :show-payee="type !== 'transfer' || showCopiedTransferPayee"
             />
 
             <p v-if="!activeAccounts.length" class="ledger-form-error" role="alert">请先创建一个可用账户，再记账。</p>

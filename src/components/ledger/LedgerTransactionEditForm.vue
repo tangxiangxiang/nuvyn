@@ -10,6 +10,7 @@ import { ledgerErrorMessage } from '../../features/ledger/ledgerErrors'
 import { evaluateLedgerAmountExpression, ledgerDecimalFromMinor, parseLedgerMoney } from '../../features/ledger/money'
 import { useLedgerStore } from '../../features/ledger/ledgerStore'
 import { instantFromLocalDateTime, localDateTimeInputFromInstant } from '../../features/ledger/time'
+import { ledgerTransferFormAmounts } from '../../features/ledger/transactionPrefill'
 import LedgerTransactionFormFields from './LedgerTransactionFormFields.vue'
 import { ledgerAccountSelectOptions, renderLedgerAccountLabel, renderLedgerCategoryLabel } from './ledgerSelectRenderers'
 
@@ -123,16 +124,9 @@ async function refreshAssociatedAccounts(): Promise<void> {
 
 function reset(): void {
   const value = transaction.value
-  const fee = value.type === 'transfer' ? groupedFee.value : null
-  const requestedAmountMinor = value.type === 'transfer'
-    && value.transferKind === 'withdrawal'
-    && value.feeMode === 'deducted'
-    && fee?.type === 'expense'
-    ? value.amountMinor + fee.amountMinor
-    : value.type === 'adjustment' ? null : value.amountMinor
-  amount.value = requestedAmountMinor === null
-    ? ''
-    : ledgerDecimalFromMinor(requestedAmountMinor, store.settings.value?.baseCurrency ?? 'CNY')
+  const currency = store.settings.value?.baseCurrency ?? 'CNY'
+  const transferAmounts = value.type === 'transfer' ? ledgerTransferFormAmounts(value, groupedFee.value, currency) : null
+  amount.value = transferAmounts?.amount ?? (value.type === 'adjustment' ? '' : ledgerDecimalFromMinor(value.amountMinor, currency))
   occurredAt.value = store.settings.value?.timezone
     ? localDateTimeInputFromInstant(value.occurredAt, store.settings.value.timezone)
     : ''
@@ -146,12 +140,8 @@ function reset(): void {
   resetting = true
   transferKind.value = value.type === 'transfer' ? value.transferKind : 'general'
   resetting = false
-  transferFeeAmount.value = fee
-    ? ledgerDecimalFromMinor(fee.type === 'income' ? -fee.amountMinor : fee.amountMinor, store.settings.value?.baseCurrency ?? 'CNY')
-    : ''
-  transferFeeMode.value = value.type === 'transfer'
-    ? value.feeMode ?? (value.transferKind === 'withdrawal' ? (fee ? 'extra' : 'deducted') : null)
-    : null
+  transferFeeAmount.value = transferAmounts?.transferFeeAmount ?? ''
+  transferFeeMode.value = transferAmounts?.transferFeeMode ?? null
   error.value = ''
   initialSnapshot.value = snapshot()
 }

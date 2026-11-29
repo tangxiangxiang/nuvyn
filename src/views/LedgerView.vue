@@ -15,6 +15,7 @@ import LedgerTransactionSheet from '../components/ledger/LedgerTransactionSheet.
 import type { LedgerTransactionDto } from '../../shared/ledgerProtocol'
 import { ledgerWorkspaceReadErrorMessage } from '../features/ledger/ledgerErrors'
 import { useLedgerStore, type LedgerOverviewRefreshResult } from '../features/ledger/ledgerStore'
+import { useLedgerTransactionSheets } from '../features/ledger/useLedgerTransactionSheets'
 import { parseLedgerRouteDate } from '../features/ledger/periodNavigation'
 import { workspaceDisplayNames } from '../lib/workspace'
 
@@ -27,9 +28,11 @@ const router = useRouter() as ReturnType<typeof useRouter> | undefined
 const route = useRoute() as RouteLocationNormalizedLoaded | undefined
 const store = useLedgerStore()
 const newAccountOpen = ref(false)
-const transactionSheetOpen = ref(false)
-const detailOpen = ref(false)
-const selectedTransaction = ref<LedgerTransactionDto | null>(null)
+const {
+  transactionSheetOpen, detailOpen, selectedTransaction, prefill, handoffPending,
+  openTransactionSheet, closeTransactionSheet, inspectTransaction, repeatTransaction,
+  finishTransactionHandoff, resetTransactionSheets,
+} = useLedgerTransactionSheets()
 
 // The Workspace lifecycle now completes independently of the Overview
 // request, so a period navigation can no longer strand it in BOOTSTRAPPING.
@@ -143,7 +146,7 @@ const pullAvailable = computed(() => (
   store.workspaceState.value === 'READY'
   && !bootstrapping.value
   && !store.recoveryGateVisible.value
-  && !newAccountOpen.value && !transactionSheetOpen.value && !detailOpen.value
+  && !newAccountOpen.value && !transactionSheetOpen.value && !detailOpen.value && !handoffPending.value
 ))
 const {
   root: pullRoot, distance: pullDistance, refreshing: pullRefreshing,
@@ -170,11 +173,6 @@ function openTransactions(filters?: LedgerTransactionNavigationFilters): void {
   })
 }
 
-function inspectTransaction(transaction: LedgerTransactionDto): void {
-  selectedTransaction.value = transaction
-  detailOpen.value = true
-}
-
 function onTransactionUpdated(transaction: LedgerTransactionDto): void {
   selectedTransaction.value = transaction
 }
@@ -185,14 +183,8 @@ function onTransactionDeleted(): void {
 }
 
 function onRecoveryResolved(): void {
-  transactionSheetOpen.value = false
-  detailOpen.value = false
-  selectedTransaction.value = null
+  resetTransactionSheets()
   newAccountOpen.value = false
-}
-
-function closeTransactionSheet(): void {
-  transactionSheetOpen.value = false
 }
 
 function closeTransactionDetail(): void {
@@ -245,17 +237,20 @@ function closeTransactionDetail(): void {
 
     <LedgerDashboard
       v-else
-      @record="transactionSheetOpen = true"
+      @record="openTransactionSheet"
       @view-transactions="openTransactions"
       @inspect-transaction="inspectTransaction"
     />
 
-    <LedgerTransactionSheet v-if="!store.recoveryGateVisible.value" :open="transactionSheetOpen" @close="closeTransactionSheet" />
+    <LedgerTransactionSheet v-if="!store.recoveryGateVisible.value" :open="transactionSheetOpen" :prefill="prefill" @close="closeTransactionSheet" />
     <LedgerTransactionDetailSheet
       v-if="!store.recoveryGateVisible.value"
       :open="detailOpen"
       :transaction="selectedTransaction"
+      :leaving-for-repeat="handoffPending"
       @close="closeTransactionDetail"
+      @repeat="repeatTransaction"
+      @after-leave="finishTransactionHandoff"
       @updated="onTransactionUpdated"
       @deleted="onTransactionDeleted"
     />
