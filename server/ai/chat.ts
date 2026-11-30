@@ -1,5 +1,5 @@
 import { financeOperation, type FinanceActivity, type FinanceActivityEvent, type FinanceAgentProgress } from '../../shared/ledgerAiAnalysis.js'
-import { createFinanceAgent, financeCoverageNotice, manageMemoryTool, manageSkillTool, readSkillTool } from './finance-agent.js'
+import { createFinanceAgent, financeCoverageNotice, financeToolResponseReserve, MAX_FINANCE_TOOL_BATCH, manageMemoryTool, manageSkillTool, readSkillTool } from './finance-agent.js'
 import { BUILTIN_FINANCE_SKILL_NAMES } from '../../shared/financeSkills.js'
 import { type createLedgerAnalysis } from './ledger-analysis.js'
 import { createFinanceMemoryRepository, formatFinanceMemoryContext } from './finance-memory.js'
@@ -34,37 +34,32 @@ import type { Database as DatabaseT } from 'better-sqlite3'
 import type { AiLiveContextSnapshot } from '../../src/composables/vault/aiLiveContext.js'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { ChatError } from './errors.js'
+import { AiContextLimitError, ChatError, providerContextLimit } from './errors.js'
 import type { AiErrorCode } from './settings.js'
 import {
   clearChatBackendCache,
   getChatBackend,
   type NormalizedBlock,
   type NormalizedMessage,
+  type NormalizedTool,
+  type StreamRoundResult,
 } from './llm.js'
 import { TOOL_DEFINITIONS, executeToolCall } from './tools.js'
 import { deriveToolSafetyPolicy } from './tool-safety.js'
-import { compactAiThreadIfNeeded, compactLedgerAiThreadIfNeeded } from './compaction.js'
+import { compactAiThreadIfNeeded, compactLedgerAiThreadIfNeeded, financeTurnTokens, type FinanceCompactionContext } from './compaction.js'
+import { estimateMessageTokens, estimateRequestTokens, financeRuntimeBudget, resolveAiModelCapabilities } from './finance-context.js'
 import {
   parseStoredContent,
   type NormalizedRound,
   type ToolCallRecord,
 } from './messages.js'
-import type { Message } from '../../src/lib/ai-api.js'
 import * as messages from './messages.js'
 import * as sessions from './sessions.js'
 
-const FINANCE_MAX_OUTPUT_TOKENS = 8192
-const FINANCE_TOTAL_CONTEXT_CHAR_BUDGET = 112_000
-const FINANCE_TOOL_AND_SKILL_RESERVE_CHARS = 48_000
-const FINANCE_OUTPUT_AND_FRAMING_RESERVE_CHARS = 16_384
-const FINANCE_HISTORY_MAX_CHARS = 32_000
-const FINANCE_HISTORY_MESSAGE_MAX_CHARS = 2_000
-const FINANCE_MAX_EXPANDED_HISTORY_TURNS = 32
-const FINANCE_HISTORY_BATCH_SIZE = 32
-const FINANCE_MAX_HISTORY_SCAN_MESSAGES = 160
 const FINANCE_HISTORICAL_FACT_GUARD = '\nHistorical conversation and memory can explain the user’s goals, but never treat old figures as current. Query fresh Ledger data for personal financial facts; if no relevant read succeeds, say what remains unknown.'
-const FINANCE_TRUNCATED_HISTORY_NOTICE = '\nNote: Earlier uncompacted conversation turns were omitted to stay within the context budget. Do not assume the visible history includes every uncompacted turn.'
+const FINANCE_FINAL_RESPONSE_RESERVE = 192
+const FINANCE_MUTATION_CONTEXT_RESERVE = 2_048
+const FINANCE_TRUNCATED_HISTORY_NOTICE = '\nEarlier uncompacted conversation turns were omitted to stay within the context budget. An oversized prior summary may also be unavailable. Do not assume the visible history is complete.'
 
 // The Nuvyn context prompt (file layout, frontmatter schema, writing
 // conventions) lives in ./prompt.md so it's easy to edit as a
@@ -249,6 +244,7 @@ export async function runChat(opts: RunChatOpts): Promise<{
   userId: number
   assistantId: number
   fullText: string
+  financeCompaction?: FinanceCompactionContext
 }> {
   if (opts.userContent.trim().length === 0) {
     throw new ChatError('empty')
@@ -271,54 +267,96 @@ export async function runChat(opts: RunChatOpts): Promise<{
   const financeMemory = opts.ledgerAnalysis && opts.ledgerOwnerId
     ? createFinanceMemoryRepository(opts.db)
     : null
+  const capabilities = resolveAiModelCapabilities(runtimeConfig)
+  let financeBudget = financeRuntimeBudget(capabilities)
   const finance = opts.ledgerAnalysis && createFinanceAgent(
     opts.ledgerAnalysis,
     financeMemory && opts.ledgerOwnerId ? { db: opts.db, ownerId: opts.ledgerOwnerId } : undefined,
     opts.userContent,
+    undefined,
+    financeBudget,
   )
-  const readConversationSnapshot = () => {
-    const compacted = sessions.getAiThreadCompactionState(opts.db, opts.sessionId)
-    const compactSummary = compacted?.compactSummary ?? ''
-    if (!opts.ledgerAnalysis) {
-      const history = messages.listMessagesAfter(
-        opts.db,
-        opts.sessionId,
-        compacted?.compactedThroughMessageId ?? 0,
-      ) ?? []
-      return { compacted, ledgerHistory: buildConvoFromHistory(history, opts.userContent), ledgerHistoryTruncated: false }
-    }
-    const persistentFinanceMemory = finance && financeMemory && opts.ledgerOwnerId
-      ? formatFinanceMemoryContext(financeMemory.list(opts.ledgerOwnerId))
-      : ''
-    const historyBudget = computeFinanceHistoryCharBudget({
-      ledgerSystemChars: opts.ledgerAnalysis.system.length,
-      financeSystemChars: finance ? finance.systemPrompt.length + 2 : 0,
-      summarySectionChars: conversationMemorySection(compactSummary).length,
-      memorySectionChars: persistentFinanceMemory ? persistentFinanceMemory.length + 2 : 0,
-      userContentChars: opts.userContent.length,
-    })
-    const { messages: ledgerHistory, truncated } = readLedgerConversationHistory(
-      opts.db,
-      opts.sessionId,
-      compacted?.compactedThroughMessageId ?? 0,
-      historyBudget,
+  const readMemory = () => financeMemory && opts.ledgerOwnerId
+    ? formatFinanceMemoryContext(financeMemory.list(opts.ledgerOwnerId)) : ''
+  const initialState = finance ? null : sessions.getAiThreadCompactionState(opts.db, opts.sessionId)
+  let compactSummary = initialState?.compactSummary ?? ''
+  let ledgerHistoryTruncated = false
+  let historyMessageCount = 0
+  let historyTokens = 0
+  let compactionTriggered = false
+  let calibration = 1
+  let providerRecoveryAttempted = false
+  let estimatedInputTokens = 0
+  let actualUsage: StreamRoundResult['usage']
+  let toolResultTokens = 0
+  let toolLimitReason: 'context' | 'execution' | undefined
+  const convo: NormalizedMessage[] = finance
+    ? [{ role: 'user', content: opts.userContent }]
+    : buildConvoFromHistory(
+      messages.listMessagesAfter(opts.db, opts.sessionId, initialState?.compactedThroughMessageId ?? 0) ?? [],
+      opts.userContent,
     )
-    return {
-      compacted,
-      ledgerHistory: [...ledgerHistory, { role: 'user' as const, content: opts.userContent }],
-      ledgerHistoryTruncated: truncated,
+
+  const financeSystem = (summary = compactSummary, historyTruncated = ledgerHistoryTruncated) => {
+    const memory = readMemory()
+    return opts.ledgerAnalysis!.system + '\n\n' + finance!.systemPrompt
+      + conversationMemorySection(summary)
+      + (memory ? '\n\n' + memory : '')
+      + FINANCE_HISTORICAL_FACT_GUARD
+      + (historyTruncated ? FINANCE_TRUNCATED_HISTORY_NOTICE : '')
+  }
+  const rawInputLimit = () => Math.floor(financeBudget.inputTokens / calibration)
+  const makeCompactionContext = (reservedInputTokens: number): FinanceCompactionContext => ({
+    budget: financeBudget, reservedInputTokens, calibration,
+  })
+  const requestCompaction = async (reservedInputTokens: number) => {
+    compactionTriggered = true
+    try {
+      return await compactLedgerAiThreadIfNeeded({
+        db: opts.db, sessionId: opts.sessionId, runtimeConfig, model: opts.model,
+        finance: makeCompactionContext(reservedInputTokens * calibration),
+        signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
+        canSave: opts.canUseLedgerAnalysis, skipIfRunning: true,
+      })
+    } catch {
+      return false
     }
   }
-  // The summary and checkpoint share one row, and the bounded history is
-  // read in the same short snapshot so a concurrent compaction cannot pair
-  // a new checkpoint with an old summary (or vice versa). No provider call
-  // runs inside this transaction.
-  const { compacted, ledgerHistory, ledgerHistoryTruncated } = opts.ledgerAnalysis
-    ? opts.db.transaction(readConversationSnapshot).deferred()
-    : readConversationSnapshot()
-  const compactSummary = compacted?.compactSummary ?? ''
-  // Read the uncompacted window BEFORE persisting this turn's new user
-  // message so the convo builder doesn't de-dup the just-persisted row.
+
+  function restoreFinanceHistory(tools: NormalizedTool[], reserveTokens: number, allowSummaryOmission = false) {
+    // Pair the checkpoint and its complete turns inside one SQLite read view.
+    const snapshot = opts.db.transaction(() => {
+      const state = sessions.getAiThreadCompactionState(opts.db, opts.sessionId)
+      const tail = convo.slice(historyMessageCount)
+      const persistedSummary = state?.compactSummary ?? ''
+      let summary = persistedSummary
+      const withoutSummary = estimateRequestTokens(financeSystem('', true), tail, tools) + reserveTokens
+      let base = estimateRequestTokens(financeSystem(summary, true), tail, tools) + reserveTokens
+      if (allowSummaryOmission && base > rawInputLimit()) {
+        summary = ''
+        base = withoutSummary
+      }
+      const retained = readLedgerConversationHistory(opts.db, opts.sessionId, state?.compactedThroughMessageId ?? 0,
+        Math.max(0, rawInputLimit() - base))
+      return { ...retained, summary, withoutSummary, base, summaryOmitted: summary !== persistedSummary }
+    }).deferred()
+    convo.splice(0, historyMessageCount, ...snapshot.messages)
+    historyMessageCount = snapshot.messages.length
+    historyTokens = snapshot.usedTokens
+    compactSummary = snapshot.summary
+    ledgerHistoryTruncated = snapshot.truncated || snapshot.summaryOmitted
+    return snapshot
+  }
+
+  async function fitFinanceHistory(tools: NormalizedTool[], reserveTokens: number, tryCompaction: boolean) {
+    let snapshot = restoreFinanceHistory(tools, reserveTokens)
+    if (tryCompaction && (snapshot.truncated || snapshot.base > rawInputLimit()) && snapshot.withoutSummary <= rawInputLimit()) {
+      await requestCompaction(snapshot.withoutSummary)
+      requireFinanceAccess()
+      snapshot = restoreFinanceHistory(tools, reserveTokens)
+    }
+    if (snapshot.base > rawInputLimit()) restoreFinanceHistory(tools, reserveTokens, true)
+  }
 
   // Persist the user message FIRST so a crash mid-stream only loses
   // the in-flight assistant text. See spec §3.5.
@@ -353,7 +391,6 @@ export async function runChat(opts: RunChatOpts): Promise<{
   // old clients keep their exact current tool behavior.
   const toolSafety = deriveToolSafetyPolicy(opts.ctx)
 
-  const convo: NormalizedMessage[] = ledgerHistory
   // Backend may be cached from a previous run with a different
   // provider. Clear so getChatBackend() re-evaluates against the
   // current settings (the backend factory reads the SQLite settings
@@ -390,48 +427,85 @@ export async function runChat(opts: RunChatOpts): Promise<{
     if (finance) {
       requireFinanceAccess()
       await emit(opts.onEvent, { type: 'finance_progress', phase: 'analyzing' })
+      await fitFinanceHistory(finance.availableTools(finance.canQuery()), FINANCE_FINAL_RESPONSE_RESERVE, true)
     }
     while (true) {
       if (finance) requireFinanceAccess()
       else if (opts.signal?.aborted) throw new ChatError('aborted')
 
-      const canRead = Boolean(finance?.canQuery())
-      const persistentFinanceMemory = finance && financeMemory && opts.ledgerOwnerId
-        ? formatFinanceMemoryContext(financeMemory.list(opts.ledgerOwnerId))
-        : ''
-      const system = opts.ledgerAnalysis
-        ? opts.ledgerAnalysis.system
-          + (finance ? `\n\n${finance.systemPrompt}` : '')
-          + conversationMemorySection(compactSummary)
-          + (persistentFinanceMemory ? `\n\n${persistentFinanceMemory}` : '')
-          + FINANCE_HISTORICAL_FACT_GUARD
-          + (ledgerHistoryTruncated ? FINANCE_TRUNCATED_HISTORY_NOTICE : '')
-        : ordinarySystem
+      let tools = finance ? finance.availableTools(finance.canQuery()) : TOOL_DEFINITIONS
+      if (finance && toolLimitReason) tools = []
+      let system = finance ? financeSystem() : ordinarySystem
       const financeTokens: string[] = []
-      const result = await backend.streamRound({
-        db: opts.db,
-        model: opts.model, runtimeConfig,
-        system,
-        messages: convo,
-        tools: finance ? finance.availableTools(canRead) : TOOL_DEFINITIONS,
-        ...(finance ? { maxOutputTokens: FINANCE_MAX_OUTPUT_TOKENS } : {}),
-        signal: opts.signal,
-        // A round can include both draft text and tool calls. Hold Finance
-        // chunks until the provider identifies a final answer, then forward
-        // only the final round's original chunks to the client.
-        onToken: finance ? (text) => { financeTokens.push(text) } : async (text) => {
-          fullText += text
-          await emit(opts.onEvent, { type: 'token', text })
-        },
-      })
+      if (finance) {
+        estimatedInputTokens = estimateRequestTokens(system, convo, tools)
+        if (estimatedInputTokens > rawInputLimit()) {
+          await fitFinanceHistory(tools, 0, false)
+          system = financeSystem()
+          estimatedInputTokens = estimateRequestTokens(system, convo, tools)
+          if (estimatedInputTokens > rawInputLimit()) throw new AiContextLimitError()
+        }
+      }
+      let result: StreamRoundResult
+      try {
+        result = await backend.streamRound({
+          db: opts.db,
+          model: opts.model, runtimeConfig,
+          system,
+          messages: finance ? [...convo] : convo,
+          tools,
+          ...(finance ? { maxOutputTokens: financeBudget.maxOutputTokens, reportUsage: true } : {}),
+          signal: opts.signal,
+          // A round can include both draft text and tool calls. Hold Finance
+          // chunks until the provider identifies a final answer, then forward
+          // only the final round's original chunks to the client.
+          onToken: finance ? (text) => { financeTokens.push(text) } : async (text) => {
+            fullText += text
+            await emit(opts.onEvent, { type: 'token', text })
+          },
+        })
+      } catch (error) {
+        const providerLimit = finance ? providerContextLimit(error) : undefined
+        if (!providerLimit) throw error
+        requireFinanceAccess()
+        if (providerRecoveryAttempted) throw providerLimit
+        providerRecoveryAttempted = true
+        const projectedInput = Math.ceil(estimatedInputTokens * calibration)
+        const inferredWindow = Math.max(1_024, Math.floor(projectedInput * 0.72) + financeBudget.maxOutputTokens)
+        const reportedWindow = providerLimit.providerWindowTokens
+        const retryWindow = reportedWindow !== undefined && reportedWindow < projectedInput + financeBudget.maxOutputTokens
+          ? reportedWindow : inferredWindow
+        financeBudget = financeRuntimeBudget(capabilities, Math.min(financeBudget.contextWindowTokens, retryWindow))
+        finance!.setBudget(financeBudget)
+        await fitFinanceHistory(tools, FINANCE_FINAL_RESPONSE_RESERVE, true)
+        continue
+      }
 
       if (finance) {
         requireFinanceAccess()
+        actualUsage = result.usage
+        const actualInput = actualUsage?.inputTokens
+        if (actualInput !== undefined && actualInput > estimatedInputTokens) {
+          calibration = Math.max(calibration, actualInput / estimatedInputTokens * 1.05)
+        }
         if (result.finishReason === 'tool_calls' && result.toolCalls.length > 0) {
-          if (finance.canUseTools() && finance.beginBatch(result.toolCalls.length)) {
-            convo.push({ role: 'assistant', content: result.toolCalls.map((tc) => ({
-              type: 'tool_use', id: tc.id, name: tc.name, input: tc.input,
-            })) })
+          const calls = result.toolCalls
+          const callMessage: NormalizedMessage = { role: 'assistant', content: calls.map((tc) => ({
+            type: 'tool_use', id: tc.id, name: tc.name, input: tc.input,
+          })) }
+          const writes = calls.some((call) => call.name === manageMemoryTool.name || call.name === manageSkillTool.name)
+          const writeReserve = writes ? FINANCE_MUTATION_CONTEXT_RESERVE : 0
+          const batchReserve = estimateMessageTokens(callMessage) + FINANCE_FINAL_RESPONSE_RESERVE
+            + calls.reduce((sum, tc) => sum + estimateMessageTokens({ role: 'tool', tool_call_id: tc.id, content: '' })
+              + financeToolResponseReserve(tc.name), 0) + writeReserve
+          if (!toolLimitReason && finance.canUseTools() && calls.length <= MAX_FINANCE_TOOL_BATCH) {
+            if (estimateRequestTokens(financeSystem(), convo, tools) + batchReserve > rawInputLimit()) {
+              await fitFinanceHistory(tools, batchReserve, false)
+            }
+            if (estimateRequestTokens(financeSystem(), convo, tools) + batchReserve > rawInputLimit()) toolLimitReason = 'context'
+          }
+          if (!toolLimitReason && finance.beginBatch(calls.length)) {
+            convo.push(callMessage)
             let reading = false
             for (const [ordinal, tc] of result.toolCalls.entries()) {
               requireFinanceAccess()
@@ -451,32 +525,48 @@ export async function runChat(opts: RunChatOpts): Promise<{
               financeActivity.push(activity)
               await emit(opts.onEvent, { type: 'finance_activity', activity: { ...activity } })
               requireFinanceAccess()
-              const { content, status } = await finance.execute(tc, result.toolCalls.length, ordinal, async () => {
+              const remainingToolTokens = calls.slice(ordinal + 1).reduce((sum, next) =>
+                sum + estimateMessageTokens({ role: 'tool', tool_call_id: next.id, content: '' }) + financeToolResponseReserve(next.name), 0)
+              const available = rawInputLimit() - estimateRequestTokens(financeSystem(), convo, tools)
+                - remainingToolTokens - FINANCE_FINAL_RESPONSE_RESERVE - writeReserve
+              const { content, status } = await finance.execute(tc, calls.length, ordinal, async () => {
                 requireFinanceAccess()
                 if (tc.name === 'read_ledger' && !reading) {
                   await emit(opts.onEvent, { type: 'finance_progress', phase: 'reading' })
                   reading = true
                 }
-              })
+              }, available)
               activity.status = status
               await emit(opts.onEvent, { type: 'finance_activity', activity: { ...activity } })
-              convo.push({ role: 'tool', tool_call_id: tc.id, content })
+              const toolMessage: NormalizedMessage = { role: 'tool', tool_call_id: tc.id, content }
+              toolResultTokens += estimateMessageTokens(toolMessage)
+              convo.push(toolMessage)
             }
-            if (!finance.canUseTools()) convo.push(finalFinanceInstruction)
+            if (!finance.canQuery()) {
+              toolLimitReason = 'execution'
+              convo.push(finalFinanceInstruction)
+            }
             await emit(opts.onEvent, { type: 'finance_progress', phase: 'analyzing' })
             continue
           }
           if (convo.at(-1)?.content !== finalFinanceInstruction.content) {
+            toolLimitReason ??= 'execution'
             convo.push(finalFinanceInstruction)
             continue
           }
         }
 
-        const coverage = finance.limitations()
+        const limitations = finance.limitations()
+        const coverage = { ...limitations, exhausted: Boolean(toolLimitReason) || limitations.exhausted }
         ledgerReplyInterrupted = result.finishReason !== 'stop'
         const answer = result.text || financeTokens.join('')
         fullText = answer.trim() || (chinese ? '这次没有生成可显示的回答。' : 'No answer was generated.')
+        const historyNotice = ledgerHistoryTruncated
+          ? (chinese ? '\n\n受所选模型的上下文容量限制，本次只参考了能容纳的历史内容。原始对话仍然保留。'
+            : '\n\nThis turn used the history that fit the selected model. The original conversation is still saved.')
+          : ''
         const suffix = financeCoverageNotice(coverage, chinese)
+          + historyNotice
           + (ledgerReplyInterrupted ? '\n\n' + interruptionNotice(result.finishReason === 'length') : '')
         const chunks = answer === financeTokens.join('') && financeTokens.length ? financeTokens : [fullText]
         for (const [index, chunk] of chunks.entries()) {
@@ -600,6 +690,15 @@ export async function runChat(opts: RunChatOpts): Promise<{
       throw new ChatError(err.reason, err.message, assistantId, err.code)
     }
     throw new ChatError('llm-error', (err as Error).message, assistantId)
+  } finally {
+    if (finance) console.info('[ai.finance.context]', {
+      model: runtimeConfig.model, contextWindowTokens: financeBudget.contextWindowTokens,
+      contextBudgetTokens: financeBudget.contextBudgetTokens, inputBudgetTokens: financeBudget.inputTokens,
+      estimatedInputTokens, actualInputTokens: actualUsage?.inputTokens, actualOutputTokens: actualUsage?.outputTokens,
+      cacheReadTokens: actualUsage?.cacheReadTokens, cacheCreationTokens: actualUsage?.cacheCreationTokens,
+      historyTokens, toolResultTokens, ...finance.usage(), compactionTriggered,
+      providerRecoveryAttempted, toolLimitReason,
+    })
   }
 
   // Persist the final assistant turn. Tool-using turns go in as a v: 2
@@ -631,13 +730,19 @@ export async function runChat(opts: RunChatOpts): Promise<{
     void compactAiThreadIfNeeded({ db: opts.db, sessionId: opts.sessionId, model: opts.model, runtimeConfig }).catch(() => {})
   }
 
-  return { userId, assistantId, fullText }
+  return {
+    userId, assistantId, fullText,
+    ...(finance ? {
+      financeCompaction: makeCompactionContext(estimateRequestTokens(financeSystem('', false), [], finance.toolDefinitions(true)) * calibration),
+    } : {}),
+  }
 }
 
 export function scheduleLedgerAiCompaction(
   opts: RunChatOpts,
   runtimeConfig: AiRuntimeConfig,
   canContinueAuth?: () => boolean,
+  finance?: FinanceCompactionContext,
 ): void {
   const controller = new AbortController()
   const signal = canContinueAuth
@@ -665,95 +770,29 @@ export function scheduleLedgerAiCompaction(
     runtimeConfig,
     signal,
     canSave: canContinue,
+    finance,
+  }).then((compacted) => {
+    if (compacted) console.info('[ai.finance.compaction]', { model: runtimeConfig.model, trigger: 'input-high-water' })
   }).catch(() => {}).finally(() => clearInterval(authCheck))
 }
 
-function computeFinanceHistoryCharBudget(reserved: {
-  ledgerSystemChars: number
-  financeSystemChars: number
-  summarySectionChars: number
-  memorySectionChars: number
-  userContentChars: number
-}): number {
-  const reservedChars = reserved.ledgerSystemChars
-    + reserved.financeSystemChars
-    + reserved.summarySectionChars
-    + reserved.memorySectionChars
-    + reserved.userContentChars
-    + FINANCE_HISTORICAL_FACT_GUARD.length
-    + FINANCE_TRUNCATED_HISTORY_NOTICE.length
-    + FINANCE_TOOL_AND_SKILL_RESERVE_CHARS
-    + FINANCE_OUTPUT_AND_FRAMING_RESERVE_CHARS
-  return Math.max(0, Math.min(FINANCE_HISTORY_MAX_CHARS, FINANCE_TOTAL_CONTEXT_CHAR_BUDGET - reservedChars))
-}
-
-/**
- * Scan uncompacted Finance turns backwards in bounded batches so slow or failed
- * compaction does not prematurely drop uncompacted turns within the context budget.
- */
+/** Read the newest whole pairs that fit, excluding interrupted turns. */
 function readLedgerConversationHistory(
-  db: DatabaseT,
-  sessionId: number,
-  afterMessageId: number,
-  historyCharBudget: number,
-): { messages: NormalizedMessage[]; truncated: boolean } {
-  const selectedTurns: Array<{ user: string; assistant: string }> = []
-  let beforeId: number | undefined
-  let leftoverNewer: Message | null = null
-  let scannedMessages = 0
-  let usedChars = 0
+  db: DatabaseT, sessionId: number, afterMessageId: number, tokenBudget: number,
+): { messages: NormalizedMessage[]; truncated: boolean; usedTokens: number } {
+  const context: NormalizedMessage[] = []
+  let usedTokens = 0
   let truncated = false
-
-  outer: while (
-    selectedTurns.length < FINANCE_MAX_EXPANDED_HISTORY_TURNS
-    && scannedMessages < FINANCE_MAX_HISTORY_SCAN_MESSAGES
-  ) {
-    const batchLimit = Math.min(FINANCE_HISTORY_BATCH_SIZE, FINANCE_MAX_HISTORY_SCAN_MESSAGES - scannedMessages)
-    const batch = messages.listRecentMessagesWindowAfter(db, sessionId, afterMessageId, batchLimit, beforeId)
-    if (!batch || batch.length === 0) break
-
-    scannedMessages += batch.length
-    beforeId = batch[0]!.id
-    const hasMorePotentially = batch.length === batchLimit
-    const scanWindow: Message[] = leftoverNewer ? [...batch, leftoverNewer] : batch
-    leftoverNewer = null
-
-    let startIndex = 0
-    if (hasMorePotentially && scannedMessages < FINANCE_MAX_HISTORY_SCAN_MESSAGES && scanWindow[0]!.role === 'assistant') {
-      leftoverNewer = scanWindow[0]!
-      startIndex = 1
-    }
-
-    for (let index = scanWindow.length - 1; index > startIndex; index--) {
-      const turn = messages.extractCompleteLedgerTurn(scanWindow[index - 1]!, scanWindow[index]!)
-      if (!turn) continue
-      const user = turn.userText.slice(0, FINANCE_HISTORY_MESSAGE_MAX_CHARS)
-      const assistant = turn.assistantText.slice(0, FINANCE_HISTORY_MESSAGE_MAX_CHARS)
-      const turnChars = user.length + assistant.length
-      if (selectedTurns.length >= FINANCE_MAX_EXPANDED_HISTORY_TURNS || usedChars + turnChars > historyCharBudget) {
-        truncated = true
-        break outer
-      }
-      selectedTurns.push({ user, assistant })
-      usedChars += turnChars
-      index--
-    }
-
-    if (!hasMorePotentially) break
-    if (selectedTurns.length >= FINANCE_MAX_EXPANDED_HISTORY_TURNS || scannedMessages >= FINANCE_MAX_HISTORY_SCAN_MESSAGES) {
-      if (messages.hasMessagesAfterBefore(db, sessionId, afterMessageId, beforeId)) {
-        truncated = true
-      }
+  for (const turn of messages.iterateCompleteLedgerTurns(db, sessionId, afterMessageId, true)) {
+    const cost = financeTurnTokens(turn)
+    if (usedTokens + cost > tokenBudget) {
+      truncated = true
       break
     }
+    usedTokens += cost
+    context.push({ role: 'assistant', content: turn.assistantText }, { role: 'user', content: turn.userText })
   }
-
-  const context: NormalizedMessage[] = []
-  for (let index = selectedTurns.length - 1; index >= 0; index--) {
-    const turn = selectedTurns[index]!
-    context.push({ role: 'user', content: turn.user }, { role: 'assistant', content: turn.assistant })
-  }
-  return { messages: context, truncated }
+  return { messages: context.reverse(), truncated, usedTokens }
 }
 
 async function emit(

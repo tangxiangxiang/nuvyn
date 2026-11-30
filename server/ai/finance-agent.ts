@@ -1,3 +1,4 @@
+import { estimateMessageTokens, financeRuntimeBudget, type FinanceRuntimeBudget } from './finance-context.js'
 import { ledgerReadTool, type createLedgerAnalysis } from './ledger-analysis.js'
 import type { NormalizedToolCall } from './llm.js'
 import type { Database as DatabaseT } from 'better-sqlite3'
@@ -5,12 +6,8 @@ import { createFinanceMemoryRepository, FINANCE_MEMORY_LIMITS, type FinanceMemor
 import { createFinanceCustomSkillRepository, FINANCE_CUSTOM_SKILL_LIMITS, isValidFinanceCustomSkillName } from './finance-custom-skills.js'
 import { FINANCE_SKILL_LIMITS, financeSkillsDirectory, getFinanceSkillRegistryState, readFinanceSkill, type FinanceSkillRegistryState } from './finance-skills.js'
 
-const MAX_ROUNDS = 8
-const MAX_CALLS = 24
-const MAX_BATCH = 8
-const MAX_RESULT_BYTES = 12_000
+export const MAX_FINANCE_TOOL_BATCH = 8
 const MAX_SKILL_RESULT_BYTES = 25_000
-const MAX_CONTEXT_BYTES = 48_000
 const MAX_MEMORY_RESULT_BYTES = 3_000
 const MAX_MEMORY_WRITES_PER_TURN = 3
 const MAX_SKILL_WRITES_PER_TURN = FINANCE_CUSTOM_SKILL_LIMITS.writesPerRequest
@@ -18,7 +15,14 @@ const MAX_SKILL_WRITE_RESULT_BYTES = 2_000
 // Leave space for a small error response to every tool call in the current batch.
 const budgetError = 'Ledger tool budget exhausted. Explain the missing coverage.'
 const encodeError = (error: string, observation: number) => JSON.stringify({ error, observation })
-const errorBytes = Buffer.byteLength(encodeError(budgetError, MAX_CALLS))
+const errorBytes = Buffer.byteLength(encodeError(budgetError, 999))
+
+export function financeToolResponseReserve(name: string): number {
+  if (name === 'manage_memory') return MAX_MEMORY_RESULT_BYTES + 64
+  if (name === 'manage_skill') return MAX_SKILL_WRITE_RESULT_BYTES + 64
+  if (name === 'read_ledger') return 1_500
+  return 192
+}
 
 type Query = ReturnType<ReturnType<typeof createLedgerAnalysis>['normalize']>
 type Result = ReturnType<ReturnType<typeof createLedgerAnalysis>['readQuery']>
@@ -184,6 +188,7 @@ export function createFinanceAgent(
   memory?: FinanceMemoryRuntime,
   currentUserMessage = '',
   skillRegistry?: FinanceSkillRegistryState,
+  budget: FinanceRuntimeBudget = financeRuntimeBudget(),
 ) {
   const memoryRepository = memory ? createFinanceMemoryRepository(memory.db) : null
   const customSkillRepository = memory ? createFinanceCustomSkillRepository(memory.db) : null
@@ -196,26 +201,31 @@ export function createFinanceAgent(
   const observations = new Map<string, number>()
   const attempts = new Map<string, number>()
   const failures = new Map<string, Failure>()
-  const pages = new Map<string, { total: number; sizes: Map<number, number>; coveredPrefix: number }>()
+  const pages = new Map<string, {
+    kind: 'accounts' | 'categories' | 'details'
+    total: number
+    sizes: Map<number, number>
+    coveredPrefix: number
+  }>()
   let omittedCategories = false
   let rounds = 0
   let calls = 0
-  let remaining = MAX_CONTEXT_BYTES
-  let exhausted = false
+  let deliveredBytes = 0
+  let remaining = budget.maxCumulativeToolResultBytes
+  let stopReason: 'rounds' | 'calls' | 'batch' | 'transport' | 'context' | undefined
   let memoryWrites = 0
   let skillWrites = 0
   const loadedSkillIdentities = new Map<string, { id: number | undefined; revision: number | undefined }>()
 
   function canQuery() {
-    return canUseTools() && remaining > MAX_BATCH * errorBytes
+    return canUseTools() && remaining > MAX_FINANCE_TOOL_BATCH * errorBytes
   }
 
   function canUseTools() {
-    return !exhausted && rounds < MAX_ROUNDS && calls < MAX_CALLS
+    return stopReason === undefined && rounds < budget.maxToolRounds && calls < budget.maxToolCalls
   }
 
-  function availableTools(canRead: boolean) {
-    if (!canUseTools()) return []
+  function toolDefinitions(canRead: boolean) {
     const skills = currentSkillRegistry().available
     const names = skills.map(({ name }) => name)
     const requestReadSkillTool = names.length ? {
@@ -234,8 +244,9 @@ export function createFinanceAgent(
   }
 
   function beginBatch(size: number) {
-    if (!canUseTools() || size < 1 || size > MAX_BATCH || calls + size > MAX_CALLS) {
-      exhausted = true
+    if (!canUseTools() || size < 1 || size > MAX_FINANCE_TOOL_BATCH || calls + size > budget.maxToolCalls) {
+      stopReason ??= size < 1 || size > MAX_FINANCE_TOOL_BATCH ? 'batch'
+        : rounds >= budget.maxToolRounds ? 'rounds' : 'calls'
       return false
     }
     rounds++
@@ -245,9 +256,12 @@ export function createFinanceAgent(
 
   function pageCoverage(query: Query, result: Result) {
     if (!('nextOffset' in result) || typeof result.nextOffset === 'undefined') return
-    const key = JSON.stringify({ ...query, offset: 0 })
+    if (query.kind !== 'accounts' && query.kind !== 'categories' && query.kind !== 'details') return
+    const pageQuery = query.kind === 'details' ? { ...query, limit: undefined } : query
+    const key = JSON.stringify({ ...pageQuery, offset: 0 })
     const page = pages.get(key) ?? { total: result.count, sizes: new Map<number, number>() }
-    const size = 'accounts' in result ? result.accounts.length : result.transactions.length
+    const size = 'accounts' in result ? result.accounts.length
+      : 'categories' in result ? result.categories.length : result.transactions.length
     // Stage the observation until its result fits the context budget.
     const sizes = new Map(page.sizes).set(query.offset, size)
     let coveredPrefix = 0
@@ -257,8 +271,12 @@ export function createFinanceAgent(
     }
     return {
       key,
-      page: { total: page.total, sizes, coveredPrefix },
+      page: { kind: query.kind, total: page.total, sizes, coveredPrefix },
       coverage: {
+        ...('coverage' in result && result.coverage ? {
+          ...result.coverage,
+          detailsComplete: coveredPrefix >= result.count,
+        } : {}),
         offset: query.offset,
         returned: size,
         total: result.count,
@@ -268,8 +286,47 @@ export function createFinanceAgent(
     }
   }
 
-  async function execute(call: NormalizedToolCall, batchSize: number, ordinal: number, beforeAction: () => Promise<void>) {
+  function resizablePage(query: Query, result: Result) {
+    if (!('nextOffset' in result) || result.nextOffset === undefined) return
+    const rows = result.count
+    const next = (length: number) => query.offset + length < rows ? query.offset + length : null
+    if ('transactions' in result && result.transactions) {
+      return {
+        length: result.transactions.length,
+        withRows: (length: number): Result => {
+          const nextOffset = next(length)
+          return {
+            ...result, nextOffset,
+            coverage: {
+              ...result.coverage,
+              returnedCount: length,
+              detailsComplete: query.offset === 0 && nextOffset === null,
+              nextOffset,
+            },
+            transactions: result.transactions.slice(0, length),
+          }
+        },
+      }
+    }
+    if ('accounts' in result && result.accounts) return {
+      length: result.accounts.length,
+      withRows: (length: number): Result => ({ ...result, nextOffset: next(length), accounts: result.accounts.slice(0, length) }),
+    }
+    if ('categories' in result && result.categories) return {
+      length: result.categories.length,
+      withRows: (length: number): Result => ({ ...result, nextOffset: next(length), categories: result.categories.slice(0, length) }),
+    }
+  }
+
+  async function execute(
+    call: NormalizedToolCall, batchSize: number, ordinal: number, beforeAction: () => Promise<void>,
+    availableInputTokens = Infinity,
+  ) {
     const observation = calls - batchSize + ordinal + 1
+    const later = batchSize - ordinal - 1
+    const fitsTokens = (value: string) => estimateMessageTokens({ role: 'tool', tool_call_id: call.id, content: value }) <= availableInputTokens
+    const fitsTransport = (value: string) => Buffer.byteLength(value) + later * errorBytes <= remaining
+    const canWrite = (maxBytes: number) => remaining >= maxBytes + later * errorBytes && availableInputTokens >= maxBytes + 64
     let delivery: { key: string; query: Query; result: DeliveredResult; page: ReturnType<typeof pageCoverage> } | undefined
     let content: string
     let reused = false
@@ -281,7 +338,7 @@ export function createFinanceAgent(
     let skillName: string | null = null
     let deliveredSkillIdentity: { id: number | undefined; revision: number | undefined } | undefined
     let skillReused = false
-    if (exhausted) {
+    if (stopReason) {
       content = encodeError(budgetError, observation)
     } else if (call.name === manageMemoryTool.name) {
       const input = parseMemoryToolInput(call.input)
@@ -289,7 +346,7 @@ export function createFinanceAgent(
         content = JSON.stringify({ ok: false, error: memoryRepository ? 'Invalid memory action.' : 'manage_memory is unavailable.' })
       } else if (memoryWrites >= MAX_MEMORY_WRITES_PER_TURN) {
         content = JSON.stringify({ ok: false, error: 'Memory write budget exhausted. Finish without additional memory changes.' })
-      } else if (remaining < MAX_MEMORY_RESULT_BYTES + (batchSize - ordinal - 1) * errorBytes) {
+      } else if (!canWrite(MAX_MEMORY_RESULT_BYTES)) {
         content = JSON.stringify({ ok: false, error: 'Finance tool result budget is too low for a safe memory update. Do not retry this action.' })
       } else {
         const supported = input.action === 'delete'
@@ -336,7 +393,7 @@ export function createFinanceAgent(
         content = JSON.stringify({ ok: false, error: customSkillRepository ? 'Invalid custom skill action.' : 'manage_skill is unavailable.' })
       } else if (skillWriteBudgetExceeded) {
         content = JSON.stringify({ ok: false, error: 'Custom skill write budget exhausted. Finish without additional skill changes.' })
-      } else if (remaining < MAX_SKILL_WRITE_RESULT_BYTES + (batchSize - ordinal - 1) * errorBytes) {
+      } else if (!canWrite(MAX_SKILL_WRITE_RESULT_BYTES)) {
         content = JSON.stringify({ ok: false, error: 'Finance tool result budget is too low for a safe skill update. Do not retry this action.' })
       } else if (!currentMessageSupportsSkill(input.evidence, currentUserMessage)) {
         content = JSON.stringify({ ok: false, error: 'Custom skill writes require an exact quote from the current user message.' })
@@ -420,7 +477,7 @@ export function createFinanceAgent(
       try { query = analysis.normalize(call.input) } catch { /* invalid input */ }
       if (!query) {
         failures.set('invalid-input', { kind: 'invalid' })
-        content = encodeError('Invalid Ledger query. Check the requested kind, dates and page.', observation)
+        content = encodeError('Invalid Ledger query. Check the kind, applicable filters, stable IDs, dates and offset.', observation)
       } else {
         const key = JSON.stringify(query)
         const previous = observations.get(key)
@@ -437,14 +494,35 @@ export function createFinanceAgent(
           await beforeAction()
           attempts.set(key, (attempts.get(key) ?? 0) + 1)
           try {
-            const result = analysis.readQuery(query)
+            let result = analysis.readQuery(query, {
+              maxRows: budget.maxDetailRows,
+              maxBytes: Math.min(budget.maxToolResultBytes, remaining - later * errorBytes),
+            })
             if ('error' in result && typeof result.error === 'string') {
               failures.set(key, { kind: 'invalid', query })
               content = encodeError(result.error, observation)
             } else {
-              const page = pageCoverage(query, result)
-              content = JSON.stringify({ ...result, observation, ...(page ? { coverage: page.coverage } : {}) })
-              delivery = { key, query, result: result as DeliveredResult, page }
+              const encode = (value: Result) => {
+                const page = pageCoverage(query, value)
+                return { page, content: JSON.stringify({ ...value, observation, ...(page ? { coverage: page.coverage } : {}) }) }
+              }
+              let encoded = encode(result)
+              const fitsRead = (value: string) => Buffer.byteLength(value) <= budget.maxToolResultBytes
+                && fitsTransport(value) && fitsTokens(value)
+              const page = resizablePage(query, result)
+              if (page && !fitsRead(encoded.content)) {
+                let low = 0
+                let high = page.length
+                while (low < high) {
+                  const middle = Math.ceil((low + high) / 2)
+                  if (fitsRead(encode(page.withRows(middle)).content)) low = middle
+                  else high = middle - 1
+                }
+                result = page.withRows(low)
+                encoded = encode(result)
+              }
+              content = encoded.content
+              delivery = { key, query, result: result as DeliveredResult, page: encoded.page }
             }
           } catch {
             failures.set(key, { kind: 'retryable', query })
@@ -455,7 +533,7 @@ export function createFinanceAgent(
     }
     const resultLimit = memoryMutationSucceeded !== null ? MAX_MEMORY_RESULT_BYTES
       : skillMutationSucceeded !== null ? MAX_SKILL_WRITE_RESULT_BYTES
-        : skillResult ? MAX_SKILL_RESULT_BYTES : MAX_RESULT_BYTES
+        : skillResult ? MAX_SKILL_RESULT_BYTES : budget.maxToolResultBytes
     if (Buffer.byteLength(content) > resultLimit) {
       content = encodeError(skillResult ? 'Finance skill is too large to load.' : 'Ledger result is too large. Try a shorter period or a more focused kind of query.', observation)
       if (delivery) failures.set(delivery.key, { kind: 'oversized', query: delivery.query })
@@ -463,8 +541,8 @@ export function createFinanceAgent(
       skillResult = false
       skillName = null
     }
-    if (Buffer.byteLength(content) + (batchSize - ordinal - 1) * errorBytes > remaining) {
-      exhausted = true
+    if (!fitsTransport(content) || !fitsTokens(content)) {
+      stopReason = fitsTransport(content) ? 'context' : 'transport'
       reused = false
       content = encodeError(budgetError, observation)
       if (delivery) failures.set(delivery.key, { kind: 'budget', query: delivery.query })
@@ -472,7 +550,8 @@ export function createFinanceAgent(
       skillResult = false
       skillName = null
     }
-    remaining -= Buffer.byteLength(content)
+    deliveredBytes += Buffer.byteLength(content)
+    remaining = Math.max(0, budget.maxCumulativeToolResultBytes - deliveredBytes)
     if (delivery) {
       const { key, query, result, page } = delivery
       observations.set(key, observation)
@@ -493,10 +572,12 @@ export function createFinanceAgent(
   }
 
   function limitations() {
-    const partialPages = [...pages.values()].some(({ total, coveredPrefix }) => coveredPrefix < total)
+    const incomplete = [...pages.values()].filter(({ total, coveredPrefix }) => coveredPrefix < total)
+    const partialDetails = incomplete.some(({ kind }) => kind === 'details')
+    const partialMetadata = incomplete.some(({ kind }) => kind !== 'details')
     const failedScopes = [...failures.values()].flatMap(({ query }) => query ? [query] : [])
     return {
-      partialPages, omittedCategories, noEvidence: delivered.size === 0,
+      partialPages: incomplete.length > 0, partialDetails, partialMetadata, omittedCategories, noEvidence: delivered.size === 0,
       queried: rounds > 0, failedQueries: failures.size > 0, failedScopes,
       partialMonths: [...delivered.values()].some(({ result }) => 'partialMonths' in result && Boolean(result.partialMonths?.length)),
       exhausted: !canQuery(),
@@ -505,8 +586,19 @@ export function createFinanceAgent(
 
   return {
     canQuery,
+    usage: () => ({
+      toolRounds: rounds, toolCalls: calls, toolResultBytes: deliveredBytes,
+      toolBudgetStopReason: stopReason ?? (rounds >= budget.maxToolRounds ? 'rounds'
+        : calls >= budget.maxToolCalls ? 'calls'
+        : remaining <= MAX_FINANCE_TOOL_BATCH * errorBytes ? 'transport' : undefined),
+    }),
+    setBudget: (next: FinanceRuntimeBudget) => {
+      budget = next
+      remaining = Math.max(0, next.maxCumulativeToolResultBytes - deliveredBytes)
+    },
     canUseTools,
-    availableTools,
+    toolDefinitions,
+    availableTools: (canRead: boolean) => canUseTools() ? toolDefinitions(canRead) : [],
     get systemPrompt() {
       const skills = currentSkillRegistry()
       const hasSkills = skills.available.length > 0
@@ -524,23 +616,26 @@ export function createFinanceAgent(
 
 export function financeCoverageNotice(limits: ReturnType<ReturnType<typeof createFinanceAgent>['limitations']>, chinese: boolean) {
   const scopeLabels = {
-    accounts: ['账户余额', 'account balances'], details: ['交易明细', 'transaction details'],
+    accounts: ['账户余额', 'account balances'], categories: ['交易分类', 'categories'], details: ['交易明细', 'transaction details'],
     cashflow: ['收支', 'cashflow'], spending: ['支出', 'spending'],
     trend: ['趋势', 'trend'], repayment: ['还款', 'repayment'],
+    wealth: ['历史资产负债', 'historical wealth'],
   } as const
   const failedScopes = [...new Set(limits.failedScopes.map((query) => {
     const kind = scopeLabels[query.kind][chinese ? 0 : 1]
-    return 'from' in query ? `${kind} (${query.from} → ${query.to})` : kind
+    return 'from' in query || 'to' in query ? `${kind} (${query.from ?? '…'} → ${query.to ?? '…'})` : kind
   }))].slice(0, 3)
   const scopes = failedScopes.length ? ' (' + failedScopes.join(', ') + ')' : ''
   const notes = chinese ? [
-    limits.partialPages && '部分账户或交易明细未逐页查完',
+    limits.partialDetails && '交易汇总覆盖全部匹配记录，部分明细未返回',
+    limits.partialMetadata && '部分账户或分类明细未返回',
     limits.omittedCategories && '分类汇总仅列出部分分类',
     limits.partialMonths && '部分趋势月份只覆盖了月内部分日期',
     limits.failedQueries && '有查询未能完成' + scopes,
     limits.exhausted && '本轮查询已达到执行预算',
   ] : [
-    limits.partialPages && 'some account or transaction lists were only partially reviewed',
+    limits.partialDetails && 'totals cover all matching transactions; some transaction details were not returned',
+    limits.partialMetadata && 'some account or category details were not returned',
     limits.omittedCategories && 'the category breakdown includes only the leading categories',
     limits.partialMonths && 'some trend months cover only part of the calendar month',
     limits.failedQueries && 'some queries could not be completed' + scopes,

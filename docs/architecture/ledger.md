@@ -210,11 +210,11 @@ Owner-only `GET /api/ledger/wealth-trend?months=12&anchorDate=YYYY-MM-DD` 复用
 
 投影在单个 SQLite deferred read snapshot 中获取设置与全部账户，按发生时间、创建时间和 ID 流式读取最终截止点之前的有效原子交易，每笔最多应用到两个账户。窗口前的交易建立历史起始余额，同一批累计值用于各月截止点，之后按账户性质聚合并计算资产减负债。计算复用 `transactionEffectForAccount()` 与安全整数运算，包含已归档账户和不计入统计的交易。已删除交易不参与计算。历史趋势依据当前有效账务事实重建，补记、修改或删除历史交易会改变相关月份。现有总览余额计入所有有效交易和账户期初余额，在存在未来交易或未来期初时可与当前月趋势不同。
 
-Dashboard 在切换到资产趋势后才请求此投影，两种趋势共享年份。现有 `/overview`、`/trend`、AI 上下文和 analysis export v1 契约沿用原定义。
+Dashboard 在切换到资产趋势后才请求此投影，两种趋势共享年份。AI 的 `wealth` 查询复用同一计算核心，从本轮快照提供有序原子交易。Dashboard 继续从 SQLite 流式读取。现有 `/overview`、`/trend` 和 analysis export v1 契约沿用原定义。
 
 ## 14. Schema Evolution
 
-当前全局 SQLite schema version 为 59；Ledger 最新 migration 为 0059。Ledger migration 序列如下（0057–0058 是 Diary migrations）：
+当前全局 SQLite schema version 为 60（0060 不涉及 Ledger 账务结构）。Ledger 最新 migration 为 0059。Ledger migration 序列如下（0057–0058 是 Diary migrations）：
 
 ~~~text
 0013_ledger_foundation
@@ -283,6 +283,6 @@ Dashboard 在切换到资产趋势后才请求此投影，两种趋势共享年�
 
 迁移 0053 通过 SQLite 触发器记录影响分析的实体 ID 和 Revision，保留最近 16,384 条变更。日志与账本写入处于同一事务，统计排除 sidecar 和组合交易也适用。第一次在一致性读事务内读取完整状态；后续比较 Revision，并以 256 条为一页读取日志。对同一实体合并变更后，按 ID 读取它在该 Revision 下的最终状态。软删除或实体已不存在时，从基线移除该记录。出现缺口时，在同一读视图内重建基线。
 
-每轮分析固定在发送时同步到的 Revision。模型使用只读工具查询现有财务投影，可取完整历史汇总、指定日期或分批的月度趋势，以及有限的账户余额或交易明细。明细沿用分析导出的还款抵扣转换。工具结果只在本轮模型请求中使用，聊天记录仅保存用户消息和模型回答。其他工作区的请求不带账本工具、交易或该分析轮的聊天内容。
+每轮分析固定在发送时同步到的 Revision。关键词搜索在快照内检索完整有效交易，分页只限制明细传输，统计口径沿用 Ledger 投影。组合交易以父记录展示，利息、抵扣和手续费作为组内信息，资金流按实际扣款和到账金额分别给出。账户总览用 Balance Engine 计算全部账户的自然余额，与 Dashboard 一样纳入有效的未来日期交易，`asOf` 表示捕获时间。历史财富趋势按 Ledger 时区回放到每个截止点，今天的点以请求时间为上限。参见 [Finance Agent 查询协议](./ai.md#finance-agent-data-access)。
 
-AI 财务使用按所有者隔离的固定会话，沿用 AI 会话表的唯一线程键。旧会话保留在原有历史中。手动 `/compact` 仅总结已完成的财务对话，保留最近两轮和原始消息，全部摘要批次成功后写入 checkpoint。当前财务事实仍以本轮账本工具结果为准。`/clear` 在同一事务中删除固定会话的消息并重置摘要和 checkpoint。两种操作只触及 AI 会话数据，共用服务进程内的会话锁，与该会话的流式响应互斥。
+工具结果只在本轮模型请求中使用，聊天记录保存用户消息、模型回答和活动元数据。AI 财务使用按所有者隔离的固定会话，自动压缩已完成的较早对话。当前财务事实以本轮账本工具结果为准。`/clear` 在同一事务中删除固定会话的消息并重置摘要和 checkpoint。

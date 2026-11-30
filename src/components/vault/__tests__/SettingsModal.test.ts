@@ -617,6 +617,25 @@ describe('SettingsModal', () => {
     expect(activateAiProfile).not.toHaveBeenCalled()
   })
 
+  it('saves model context and output overrides through the existing Profile editor', async () => {
+    const wrapper = mountSettings()
+    await flushPromises()
+    const advanced = document.body.querySelector<HTMLDetailsElement>('.settings-ai-model-capabilities')!
+    expect(advanced.open).toBe(false)
+    advanced.open = true
+    const [contextSize, outputSize] = wrapper.findAllComponents(NInputNumber)
+    contextSize!.vm.$emit('update:value', 128_000)
+    outputSize!.vm.$emit('update:value', 8_192)
+    await flushPromises()
+    findButton('保存').click()
+    await flushPromises()
+    expect(updateAiProfile).toHaveBeenCalledWith('openai-profile', expect.objectContaining({
+      contextWindowTokens: 128_000, maxOutputTokens: 8_192,
+    }), expect.any(AbortSignal))
+    expect(updateAiProfile.mock.calls.at(-1)![1]).not.toHaveProperty('apiKey')
+    expect(activateAiProfile).not.toHaveBeenCalled()
+  })
+
   it('creates a named profile without implicitly activating it', async () => {
     mountSettings()
     await flushPromises()

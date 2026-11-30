@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { NButton, NInput, NSelect } from 'naive-ui'
+import { NButton, NInput, NInputNumber, NSelect } from 'naive-ui'
+import { AI_MODEL_CAPABILITY_LIMITS } from '../../../shared/aiProfiles'
 import { useI18n } from '../../composables/useI18n'
 import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
@@ -27,7 +28,7 @@ const saving = ref(false)
 const confirming = ref(false)
 const loadError = ref(false)
 const migrationError = ref<string | undefined>()
-const form = reactive({ name: '', provider: 'anthropic' as AiProvider, apiKey: '', baseURL: '', model: '' })
+const form = reactive({ name: '', provider: 'anthropic' as AiProvider, apiKey: '', baseURL: '', model: '', contextWindowTokens: null as number | null, maxOutputTokens: null as number | null })
 const initial = ref(JSON.stringify(form))
 const emit = defineEmits<{ loaded: [] }>()
 const dirty = computed(() => JSON.stringify(form) !== initial.value)
@@ -55,7 +56,10 @@ watch(form, resetTest, { flush: 'sync' })
 function select(profile?: AiProfile) {
   resetTest()
   selectedId.value = profile?.id ?? null
-  Object.assign(form, { name: profile?.name ?? '', provider: profile?.provider ?? 'anthropic', apiKey: '', baseURL: profile?.baseURL ?? '', model: profile?.model ?? '' })
+  Object.assign(form, { name: profile?.name ?? '', provider: profile?.provider ?? 'anthropic', apiKey: '', baseURL: profile?.baseURL ?? '', model: profile?.model ?? '',
+    contextWindowTokens: profile?.modelCapabilities?.contextWindowTokens ?? null,
+    maxOutputTokens: profile?.modelCapabilities?.maxOutputTokens ?? null,
+  })
   initial.value = JSON.stringify(form)
 }
 async function canLeave(): Promise<boolean> {
@@ -108,6 +112,10 @@ async function protocolConsent(): Promise<boolean> {
 function input(): AiProfileInput {
   return { name: form.name, provider: form.provider, baseURL: form.baseURL, model: form.model,
     ...(form.apiKey.trim() ? { apiKey: form.apiKey } : {}),
+    ...(form.contextWindowTokens !== (selected.value?.modelCapabilities?.contextWindowTokens ?? null)
+      ? { contextWindowTokens: form.contextWindowTokens } : {}),
+    ...(form.maxOutputTokens !== (selected.value?.modelCapabilities?.maxOutputTokens ?? null)
+      ? { maxOutputTokens: form.maxOutputTokens } : {}),
     ...(selected.value && selected.value.provider !== form.provider ? { confirmProviderChange: true } : {}) }
 }
 async function save() {
@@ -281,6 +289,23 @@ defineExpose({ canLeave })
             <NInput v-model:value="form.model" :disabled="blocked || loadError" :placeholder="form.provider === 'openai' ? 'gpt-4o' : 'claude-sonnet-4-6'" />
           </label>
         </div>
+        <details class="settings-ai-model-capabilities">
+          <summary>{{ t('settings.profile_model_capabilities') }}</summary>
+          <div class="settings-field-grid">
+            <label class="settings-field">
+              <span class="settings-field-label">{{ t('settings.profile_context_window') }}</span>
+              <NInputNumber v-model:value="form.contextWindowTokens" :show-button="false"
+                :min="AI_MODEL_CAPABILITY_LIMITS.contextWindowTokens.min" :max="AI_MODEL_CAPABILITY_LIMITS.contextWindowTokens.max"
+                :placeholder="t('settings.profile_capability_auto')" :disabled="blocked || loadError" />
+            </label>
+            <label class="settings-field">
+              <span class="settings-field-label">{{ t('settings.profile_max_output') }}</span>
+              <NInputNumber v-model:value="form.maxOutputTokens" :show-button="false"
+                :min="AI_MODEL_CAPABILITY_LIMITS.maxOutputTokens.min" :max="AI_MODEL_CAPABILITY_LIMITS.maxOutputTokens.max"
+                :placeholder="t('settings.profile_capability_auto')" :disabled="blocked || loadError" />
+            </label>
+          </div>
+        </details>
         <div class="settings-section-actions settings-ai-profile-actions">
           <NButton v-if="selected?.configured" :disabled="blocked" @click="clearKey">{{ t('settings.clear_key') }}</NButton>
           <NButton v-if="selected" :disabled="blocked || dirty || !selected.configured || !!selected.credentialError || activeId === selectedId" @click="activate">{{ t('settings.profile_activate') }}</NButton>
@@ -306,3 +331,11 @@ defineExpose({ canLeave })
     </div>
   </section>
 </template>
+
+<style scoped>
+.settings-ai-model-capabilities > summary {
+  color: var(--text-muted);
+  cursor: pointer;
+  margin: 12px 0;
+}
+</style>

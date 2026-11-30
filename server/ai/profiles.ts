@@ -1,4 +1,4 @@
-import { DEFAULT_SPEECH_VOICE, isSpeechVoiceId, type AiSpeechSettings } from '../../shared/aiProfiles.js'
+import { AI_MODEL_CAPABILITY_LIMITS, DEFAULT_SPEECH_VOICE, isSpeechVoiceId, type AiSpeechSettings } from '../../shared/aiProfiles.js'
 import { randomUUID } from 'node:crypto'
 import type { Database } from 'better-sqlite3'
 import type { AiProfile, AiProfileInput, AiProfileList, AiProvider } from '../../shared/aiProfiles.js'
@@ -21,6 +21,8 @@ interface ProfileRow {
   model: string
   created_at: number
   updated_at: number
+  context_window_tokens: number | null
+  max_output_tokens: number | null
 }
 
 export class AiProfileError extends Error {
@@ -111,6 +113,15 @@ function decrypt(row: ProfileRow): string {
     throw new AiKeyConfigurationError('master-key-invalid', 'The AI master key does not match this credential')
   }
 }
+function capabilityOverrides(value: ProfileRow) {
+  return value.context_window_tokens != null || value.max_output_tokens != null ? {
+    modelCapabilities: {
+      ...(value.context_window_tokens == null ? {} : { contextWindowTokens: value.context_window_tokens }),
+      ...(value.max_output_tokens == null ? {} : { maxOutputTokens: value.max_output_tokens }),
+    },
+  } : {}
+}
+
 function view(value: ProfileRow): AiProfile {
   let credentialError: string | undefined
   try { decrypt(value) } catch (error) {
@@ -125,6 +136,7 @@ function view(value: ProfileRow): AiProfile {
     maskedKey: value.encrypted_api_key ? '••••••••' : '',
     createdAt: value.created_at, updatedAt: value.updated_at,
     ...(credentialError ? { credentialError } : {}),
+    ...capabilityOverrides(value),
   }
 }
 export function listAiProfiles(db: Database): AiProfileList {
@@ -145,7 +157,7 @@ export function listAiProfiles(db: Database): AiProfileList {
   return { profiles: rows(db).map(view), activeProfileId: setting(db, ACTIVE) || null }
 }
 
-function validate(input: AiProfileInput, existing?: ProfileRow): { name: string; provider: AiProvider; baseURL: string; model: string } {
+function validate(input: AiProfileInput, existing?: ProfileRow) {
   const name = (input.name ?? existing?.name ?? '').trim()
   const provider = input.provider ?? existing?.provider
   const baseURL = (input.baseURL ?? existing?.base_url ?? '').trim()
@@ -161,7 +173,22 @@ function validate(input: AiProfileInput, existing?: ProfileRow): { name: string;
       if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error()
     } catch { throw new AiProfileError('ai-profile-invalid', 'Base URL must be an http(s) API root without credentials, query or fragment') }
   }
-  return { name, provider, model, baseURL: provider === 'openai' ? normalizeOpenAiBaseURL(baseURL) : baseURL }
+  const endpoint = provider === 'openai' ? normalizeOpenAiBaseURL(baseURL) : baseURL
+  const sameModel = existing && existing.provider === provider && existing.base_url === endpoint && existing.model === model
+  const contextWindowTokens = input.contextWindowTokens === undefined
+    ? (sameModel ? existing.context_window_tokens : null) : input.contextWindowTokens
+  const maxOutputTokens = input.maxOutputTokens === undefined
+    ? (sameModel ? existing.max_output_tokens : null) : input.maxOutputTokens
+  for (const [field, value] of [['contextWindowTokens', contextWindowTokens], ['maxOutputTokens', maxOutputTokens]] as const) {
+    const { min, max } = AI_MODEL_CAPABILITY_LIMITS[field]
+    if (value !== null && (!Number.isSafeInteger(value) || value < min || value > max)) {
+      throw new AiProfileError('ai-profile-invalid', `${field} must be an integer from ${min} to ${max}`)
+    }
+  }
+  if (contextWindowTokens !== null && maxOutputTokens !== null && maxOutputTokens >= contextWindowTokens) {
+    throw new AiProfileError('ai-profile-invalid', 'Maximum output must be smaller than the context window')
+  }
+  return { name, provider, model, baseURL: endpoint, contextWindowTokens, maxOutputTokens }
 }
 
 function newCiphertext(db: Database, input: AiProfileInput, existing?: ProfileRow): string {
@@ -179,8 +206,10 @@ export function createAiProfile(db: Database, input: AiProfileInput): AiProfile 
   const id = randomUUID()
   const now = Date.now()
   db.transaction(() => {
-    db.prepare('INSERT INTO ai_profiles VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
-      id, values.name, values.provider, newCiphertext(db, input), values.baseURL, values.model, now, now,
+    db.prepare(`INSERT INTO ai_profiles
+      (id, name, provider, encrypted_api_key, base_url, model, created_at, updated_at, context_window_tokens, max_output_tokens)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      id, values.name, values.provider, newCiphertext(db, input), values.baseURL, values.model, now, now, values.contextWindowTokens, values.maxOutputTokens,
     )
   })()
   return view(row(db, id))
@@ -206,8 +235,8 @@ export function updateAiProfile(db: Database, id: string, input: AiProfileInput)
     throw new AiProfileError('ai-profile-protocol-confirmation-required', 'Confirm credential reuse when changing the protocol', 409)
   }
   db.transaction(() => {
-    db.prepare(`UPDATE ai_profiles SET name=?, provider=?, encrypted_api_key=?, base_url=?, model=?, updated_at=? WHERE id=?`).run(
-      values.name, values.provider, newCiphertext(db, input, current), values.baseURL, values.model, Date.now(), id,
+    db.prepare(`UPDATE ai_profiles SET name=?, provider=?, encrypted_api_key=?, base_url=?, model=?, updated_at=?, context_window_tokens=?, max_output_tokens=? WHERE id=?`).run(
+      values.name, values.provider, newCiphertext(db, input, current), values.baseURL, values.model, Date.now(), values.contextWindowTokens, values.maxOutputTokens, id,
     )
   })()
   return view(row(db, id))
@@ -216,7 +245,7 @@ export function profileRuntime(db: Database, id: string): AiRuntimeConfig {
   const profile = row(db, id)
   const apiKey = decrypt(profile)
   return { provider: profile.provider, apiKey: apiKey || undefined, baseURL: profile.base_url || undefined,
-    model: profile.model || (profile.provider === 'openai' ? DEFAULT_OPENAI_MODEL : DEFAULT_ANTHROPIC_MODEL), source: apiKey ? 'db' : 'none' }
+    model: profile.model || (profile.provider === 'openai' ? DEFAULT_OPENAI_MODEL : DEFAULT_ANTHROPIC_MODEL), source: apiKey ? 'db' : 'none', ...capabilityOverrides(profile) }
 }
 export function profileProbeConfig(db: Database, id: string | undefined, input: AiProfileInput) {
   initializeAiProfiles(db)

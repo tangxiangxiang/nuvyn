@@ -94,6 +94,31 @@ describe('OpenAI Chat Completions backend', () => {
     expect(result).toMatchObject({ text: 'partial text', finishReason: expected })
   })
 
+  it('reads usage from the terminal chunk with no choices', async () => {
+    createRef.value = vi.fn(async () => [
+      { choices: [{ delta: { content: 'Answer' }, finish_reason: 'stop' }] },
+      { choices: [], usage: { prompt_tokens: 10_000, completion_tokens: 7, prompt_tokens_details: { cached_tokens: 8_000 } } },
+    ])
+    const result = await getChatBackend(db, 'openai').streamRound({
+      db, model: 'test-model', system: 'system', messages: [], tools: [], onToken: () => {}, reportUsage: true,
+    })
+    expect(createRef.value.mock.calls[0][0]).toMatchObject({ stream_options: { include_usage: true } })
+    expect(result.usage).toMatchObject({ inputTokens: 10_000, cacheReadTokens: 8_000, outputTokens: 7 })
+    expect(result.text).toBe('Answer')
+  })
+
+  it('uses one stream compatibility retry only when the gateway rejects usage reporting', async () => {
+    createRef.value = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('unsupported parameter: stream_options'), { status: 400 }))
+      .mockResolvedValueOnce([{ choices: [{ delta: { content: 'Answer' }, finish_reason: 'stop' }] }])
+    const result = await getChatBackend(db, 'openai').streamRound({
+      db, model: 'test-model', system: 'system', messages: [], tools: [], onToken: () => {}, reportUsage: true,
+    })
+    expect(createRef.value).toHaveBeenCalledTimes(2)
+    expect(createRef.value.mock.calls[1][0]).not.toHaveProperty('stream_options')
+    expect(result.usage).toBeUndefined()
+  })
+
   it('persists a plain OpenAI response through runChat', async () => {
     const session = sessions.createSession(db)
     const result = await runChat({

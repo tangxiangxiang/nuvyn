@@ -1,5 +1,15 @@
 export type AiProvider = 'anthropic' | 'openai'
 
+export interface AiModelCapabilities {
+  contextWindowTokens: number
+  maxOutputTokens: number
+}
+
+export const AI_MODEL_CAPABILITY_LIMITS = {
+  contextWindowTokens: { min: 16_384, max: 4_000_000 },
+  maxOutputTokens: { min: 256, max: 262_144 },
+} as const
+
 export interface AiProfile {
   id: string
   name: string
@@ -11,6 +21,7 @@ export interface AiProfile {
   createdAt: number
   updatedAt: number
   credentialError?: string
+  modelCapabilities?: Partial<AiModelCapabilities>
 }
 
 export interface AiProfileList {
@@ -39,6 +50,8 @@ export interface AiProfileInput {
   clearKey?: boolean
   baseURL?: string
   model?: string
+  contextWindowTokens?: number | null
+  maxOutputTokens?: number | null
   /** Explicit consent to reuse this profile's key with a different protocol. */
   confirmProviderChange?: boolean
 }

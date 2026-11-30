@@ -44,6 +44,19 @@ describe('AI Profile HTTP contract', () => {
     expect((await call('POST', '/profiles', data)).status).toBe(400)
     expect((await (await call('GET', '/profiles')).json()).profiles).toHaveLength(0)
   })
+  it('accepts numeric model overrides and resets them with null', async () => {
+    const profile = add('Capabilities', 'openai')
+    const url = `/profiles/${profile.id}`
+    expect((await call('PATCH', url, { contextWindowTokens: '128000' })).status).toBe(400)
+    const saved = await call('PATCH', url, { contextWindowTokens: 128_000, maxOutputTokens: 8_192 })
+    expect(await saved.json()).toMatchObject({
+      modelCapabilities: { contextWindowTokens: 128_000, maxOutputTokens: 8_192 },
+      configured: true,
+    })
+    const cleared = await call('PATCH', url, { contextWindowTokens: null, maxOutputTokens: null })
+    expect(await cleared.json()).not.toHaveProperty('modelCapabilities')
+    expect((await (await call('GET', '/profiles')).json()).activeProfileId).toBeNull()
+  })
   it('activates explicitly, rejects default deletion, and only disables default with consent', async () => {
     const a = add('A'), b = add('B')
     expect((await call('PUT', `/profiles/${a.id}/activate`)).status).toBe(200)

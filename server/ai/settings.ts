@@ -1,3 +1,4 @@
+import type { AiModelCapabilities } from '../../shared/aiProfiles.js'
 // AI provider settings stored in SQLite.
 //
 // API keys are encrypted with AES-256-GCM. SQLite only stores the ciphertext,
@@ -35,6 +36,7 @@ export interface StoredAiSettings {
 }
 
 export interface AiRuntimeConfig {
+  modelCapabilities?: Partial<AiModelCapabilities>
   apiKey?: string
   baseURL?: string
   model: string

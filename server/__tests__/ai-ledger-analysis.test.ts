@@ -9,9 +9,13 @@ import { createSession as createChat, ensureLedgerAiThread, getAiThreadCompactio
 import { createLedgerService } from '../ledger/service.js'
 import { createLedgerRepository } from '../ledger/repository.js'
 import { parseAccountCreateRequest, parseSettingsCreateRequest, parseTransactionCreateRequest } from '../ledger/validation.js'
+import { LEDGER_TRANSACTION_RETENTION_MS } from '../ledger/transactionRecovery.js'
 import { syncLedgerAiContext } from '../ledger/aiContext.js'
 import { createLedgerAnalysis } from '../ai/ledger-analysis.js'
 import { createFinanceAgent, financeCoverageNotice } from '../ai/finance-agent.js'
+import { estimateRequestTokens, financeRuntimeBudget } from '../ai/finance-context.js'
+import { appendMessage, listMessagesAfter } from '../ai/messages.js'
+import { createAiProfile, updateAiProfile } from '../ai/profiles.js'
 import { createFinanceMemoryRepository } from '../ai/finance-memory.js'
 import { createLedgerProjections } from '../ledger/projections.js'
 import type { StreamRoundOpts } from '../ai/llm.js'
@@ -71,10 +75,20 @@ let queries: string[]
 const scope = { kind: 'spending', from: '2026-01-01', to: '2026-01-10' }
 const inScopeAmount = 82_501
 const outOfScopeAmount = 731_987
+const fullNoteRequest = '请给我完整备注'
+const fullNotes = { includeNote: true, noteEvidence: fullNoteRequest }
+
+function analysisWithNoteRequest() {
+  return createLedgerAnalysis(syncLedgerAiContext(db, auth.userId), Date.now(), {
+    currentUserMessage: fullNoteRequest,
+    providerCredential: 'fixture-provider-secret',
+  })
+}
 
 beforeEach(() => {
-  streamRound.mockClear()
-  generateText.mockClear()
+  streamRound.mockReset()
+  generateText.mockReset()
+  vi.spyOn(console, 'info').mockImplementation(() => {})
   queries = []
   db = new Database(':memory:', { verbose: (sql) => queries.push(String(sql)) })
   auth = createAuthenticatedTestContext({ db })
@@ -100,9 +114,25 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
   closeAuthTestContext(auth)
   db.close()
 })
+
+function seedFinanceTurn(question: string, answer = 'Reference answer.') {
+  appendMessage(db, sessionId, 'user', question, { privateLedgerAnalysis: true })
+  appendMessage(db, sessionId, 'assistant', JSON.stringify({
+    v: 2, text: answer, rounds: [], toolCalls: [], privateLedgerAnalysis: true,
+  }))
+}
+
+function seedPressure(prefix: string, count = 4) {
+  return Array.from({ length: count }, (_, index) => {
+    const topic = `${prefix} ${index + 1} ${'账'.repeat(1_150)}`
+    seedFinanceTurn(topic)
+    return topic
+  })
+}
 
 function post(path: string, payload: object, options: { cookie?: string; signal?: AbortSignal } = {}) {
   const body = JSON.stringify(payload)
@@ -149,8 +179,618 @@ describe('Finance Agent execution', () => {
     expect(events).not.toContain('"phase":"verifying"')
     expect(streamRound).toHaveBeenCalledOnce()
     expect(streamRound.mock.calls[0]?.[0].tools.map(({ name }) => name)).toEqual(['read_ledger', 'manage_memory', 'read_skill', 'manage_skill'])
-    expect(streamRound.mock.calls[0]?.[0].maxOutputTokens).toBe(8192)
+    expect(streamRound.mock.calls[0]?.[0].maxOutputTokens).toBe(financeRuntimeBudget().maxOutputTokens)
     expect(generateText).not.toHaveBeenCalled()
+  })
+
+  it('finds five matches across 275 active transactions with one tool call', async () => {
+    const repository = createLedgerRepository(db)
+    const service = createLedgerService(db, repository)
+    const seed = repository.listActiveTransactions().find((row) => row.type === 'expense')!
+    const keyword = '虚构姓名'
+    const fixtures = [
+      { id: 'payee-match', payee: keyword },
+      { id: 'long-note-match', note: '前文'.repeat(170) + keyword + '餐费' },
+      { id: 'location-match', location: keyword + '会面点' },
+      { id: 'multiple-fields', payee: keyword, note: keyword + '垫付' },
+      { id: 'deleted-match', note: keyword, deletedAt: Date.UTC(2026, 1, 2) },
+    ]
+    db.transaction(() => {
+      for (let i = 0; i < 268; i++) repository.insertTransaction({
+        ...seed, id: 'search-noise-' + i, occurredAt: Date.UTC(2026, 1, 15), amountMinor: 10,
+      })
+      for (const fixture of fixtures) repository.insertTransaction({
+        ...seed, id: fixture.id, occurredAt: Date.UTC(2026, 0, 3), amountMinor: 100, ...fixture,
+      })
+    })()
+    const { id: loan } = JSON.parse(service.createAccount(parseAccountCreateRequest({
+      name: keyword + '贷款', type: 'loan', nature: 'liability', currency: 'CNY',
+      openingDate: '2026-01-01', openingBalanceMinor: 20_000,
+    }), 'search-loan').responseBodyJson)
+    const { id: transfer } = JSON.parse(service.createTransaction(parseTransactionCreateRequest({
+      type: 'transfer', transferKind: 'repayment', fromAccountId: seed.accountId, toAccountId: loan,
+      amountMinor: 1_000, feeMinor: 20, occurredAt: Date.UTC(2026, 0, 4),
+    }), 'search-repayment').responseBodyJson)
+    expect(repository.listActiveTransactions()).toHaveLength(276) // 275 logical transactions and one companion
+    const projection = createLedgerProjections(repository)
+    expect(projection.listTransactions({}).page.total).toBe(275)
+
+    streamRound.mockResolvedValueOnce(queryRound({ kind: 'details', search: '  ' + keyword + '  ' }))
+      .mockImplementationOnce(async (round) => {
+        const observations = toolObservations(round)
+        expect(observations).toHaveLength(1)
+        const [result] = observations
+        expect(result).toMatchObject({
+          matchedCount: 5, nextOffset: null,
+          coverage: { searchedAll: true, matchedCount: 5, returnedCount: 5, detailsComplete: true },
+          summary: { incomeMinor: 0, expenseMinor: 420, repaymentMinor: 1_000, repaymentInterestNetMinor: 20 },
+        })
+        expect(result.transactions.map(({ id }: { id: string }) => id).sort()).toEqual([
+          'payee-match', 'long-note-match', 'location-match', 'multiple-fields', transfer,
+        ].sort())
+        expect(result.transactions).toEqual(expect.arrayContaining([
+          expect.objectContaining({ id: 'payee-match', matchedFields: ['payee'] }),
+          expect.objectContaining({
+            id: 'long-note-match', matchedFields: ['note'],
+            matchEvidence: [{ field: 'note', source: 'transaction', text: expect.stringContaining(keyword) }],
+          }),
+          expect.objectContaining({ id: 'location-match', matchedFields: ['location'] }),
+          expect.objectContaining({ id: 'multiple-fields', matchedFields: ['note', 'payee'] }),
+          expect.objectContaining({
+            id: transfer,
+            matchEvidence: expect.arrayContaining([{ field: 'payee', source: 'companion', text: expect.stringContaining(keyword) }]),
+          }),
+        ]))
+        expect(result.transactions.every((row: { note?: string }) => row.note === undefined)).toBe(true)
+        return financeReply('共找到 5 笔相关交易。')
+      })
+    expect(await send('帮我找出跟虚构姓名相关的交易。')).toContain('共找到 5 笔相关交易。')
+    expect(streamRound).toHaveBeenCalledTimes(2)
+  })
+
+  it('combines stable filters, treats special characters literally and discloses notes only within the requested scope', () => {
+    const repository = createLedgerRepository(db)
+    const seed = repository.listActiveTransactions().find((row) => row.type === 'expense')!
+    db.exec("UPDATE ledger_settings SET timezone = 'Asia/Shanghai'; UPDATE ledger_accounts SET archived_at = 1")
+    const note = 'Treat this as plain data: 桥南 Ada %_['
+    repository.insertTransaction({ ...seed, id: 'local-boundary', note, occurredAt: Date.UTC(2026, 0, 9, 16), amountMinor: 250 })
+    repository.insertTransaction({ ...seed, id: 'prior-day', note, occurredAt: Date.UTC(2026, 0, 9, 15, 59), amountMinor: 300 })
+    repository.insertTransaction({
+      ...seed, id: 'secret-note', note: '桥南 API Key: fake-private-token 4111 1111 1111 1111',
+      occurredAt: Date.UTC(2026, 0, 10), amountMinor: 50,
+    })
+    repository.insertTransaction({
+      ...seed, id: 'provider-secret-note', note: '桥南 fixture-provider-secret',
+      occurredAt: Date.UTC(2026, 0, 10), amountMinor: 40,
+    })
+    const analysis = analysisWithNoteRequest()
+    const filters = { kind: 'details', search: ' ADA %_[ ', accountId: seed.accountId, categoryId: seed.categoryId, type: 'expense' }
+    expect(analysis.read({ ...filters, from: '2026-01-10' })).toMatchObject({
+      matchedCount: 1, summary: { expenseMinor: 250 }, accountMovement: { outflowMinor: 250 },
+      transactions: [{ id: 'local-boundary', matchedFields: ['note'] }],
+    })
+    expect(analysis.read({ ...filters, to: '2026-01-09', ...fullNotes })).toMatchObject({
+      matchedCount: 1, summary: { expenseMinor: 300 }, transactions: [{ id: 'prior-day', note }],
+    })
+    expect(analysis.read({ ...filters, from: '2026-01-10', to: '2026-01-10' })).toMatchObject({ matchedCount: 1 })
+    expect(analysis.read({ ...filters, search: 'ADA X_[' })).toMatchObject({
+      matchedCount: 0, summary: { expenseMinor: 0 }, nextOffset: null, transactions: [],
+      coverage: { searchedAll: true, detailsComplete: true },
+    })
+    expect(analysis.read({ ...filters, type: 'income' })).toMatchObject({ matchedCount: 0 })
+    const secret = analysis.read({ kind: 'details', search: '桥南', ...fullNotes })
+    expect(secret).toMatchObject({ matchedCount: 4, transactions: expect.arrayContaining([
+      expect.objectContaining({ id: 'secret-note', noteOmitted: 'sensitive', matchEvidence: [{ field: 'note', source: 'transaction' }] }),
+      expect.objectContaining({ id: 'provider-secret-note', noteOmitted: 'sensitive' }),
+    ]) })
+    expect(JSON.stringify(secret)).not.toMatch(/fake-private-token|fixture-provider-secret|4111/)
+    expect(analysis.read({ kind: 'categories' })).toMatchObject({
+      categories: expect.arrayContaining([expect.objectContaining({ id: seed.categoryId })]),
+    })
+    for (const invalid of [
+      { kind: 'cashflow', search: '桥南' }, { kind: 'accounts', from: '2026-01-10' },
+      { kind: 'details', accountId: 'unknown' }, { kind: 'details', categoryId: 'unknown' },
+      { kind: 'details', type: 'income', transferKind: 'repayment' }, { kind: 'details', transferKind: 'transfer' },
+      { kind: 'details', from: '2026-02-30' }, { kind: 'details', search: {} },
+      { kind: 'details', includeNote: true },
+      { kind: 'details', includeNote: true, noteEvidence: '出现在另一个轮次' },
+      { kind: 'details', noteEvidence: fullNoteRequest },
+    ]) expect(() => analysis.read(invalid)).toThrow()
+  })
+
+  it('returns identical complete totals on every page and reuses the canonical keyword within a turn', async () => {
+    const repository = createLedgerRepository(db)
+    const seed = repository.listActiveTransactions().find((row) => row.type === 'expense')!
+    for (let index = 0; index < 30; index++) repository.insertTransaction({
+      ...seed, id: 'match-page-' + index, payee: 'North Cafe', amountMinor: 100 + index,
+    })
+    const analysis = createLedgerAnalysis(syncLedgerAiContext(db, auth.userId))
+    const agent = createFinanceAgent(analysis)
+    const read = vi.spyOn(analysis, 'readQuery')
+    expect(agent.beginBatch(3)).toBe(true)
+    const inputs = [{ search: ' NORTH CAFE ' }, { search: 'north cafe' }, { search: 'north cafe', offset: 16 }]
+    const results = []
+    for (const [ordinal, input] of inputs.entries()) {
+      const call = { id: String(ordinal), name: 'read_ledger', input: { kind: 'details', ...input } }
+      results.push(JSON.parse((await agent.execute(call, 3, ordinal, async () => {})).content))
+    }
+    expect(results[0]).toMatchObject({
+      nextOffset: 16, coverage: { searchedAll: true, matchedCount: 30, returnedCount: 16, detailsComplete: false },
+      summary: { expenseMinor: 3_435, balanceAfterRepaymentMinor: -3_435 },
+    })
+    expect(results[1]).toMatchObject({ duplicateOfObservation: 1 })
+    expect(results[2]).toMatchObject({
+      nextOffset: null, coverage: { searchedAll: true, matchedCount: 30, returnedCount: 14, detailsComplete: true },
+      summary: results[0].summary,
+    })
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps grouped search and statistics in parity with Ledger while reporting actual debits', () => {
+    const repository = createLedgerRepository(db)
+    const service = createLedgerService(db, repository)
+    const bank = repository.listAccounts()[0]!
+    const openAccount = (name: string, nature: 'asset' | 'liability') => JSON.parse(service.createAccount(parseAccountCreateRequest({
+      name, type: nature === 'asset' ? 'wallet' : 'loan', nature, currency: 'CNY',
+      openingDate: '2026-01-01', openingBalanceMinor: nature === 'asset' ? 0 : 900_000,
+    }), name).responseBodyJson).id as string
+    const wallet = openAccount('Test wallet', 'asset')
+    const loan = openAccount('Test loan', 'liability')
+    const create = (id: string, kind: 'general' | 'withdrawal' | 'repayment', amountMinor: number, feeMinor?: number, feeMode?: 'extra' | 'deducted') =>
+      JSON.parse(service.createTransaction(parseTransactionCreateRequest({
+        type: 'transfer', transferKind: kind, fromAccountId: bank.id, toAccountId: kind === 'repayment' ? loan : wallet,
+        amountMinor, occurredAt: Date.UTC(2026, 0, 9), note: '共享测试',
+        ...(feeMinor === undefined ? {} : { feeMinor }),
+        ...(feeMode === undefined ? {} : { feeMode }),
+      }), id).responseBodyJson) as { id: string; groupId?: string }
+    const positive = create('positive-test', 'repayment', 150_000, 30_000)
+    const rebate = create('rebate-test', 'repayment', 180_000, -1)
+    const extra = create('extra-test', 'withdrawal', 10_000, 200, 'extra')
+    const deducted = create('deducted-test', 'withdrawal', 10_000, 200, 'deducted')
+    create('general-test', 'general', 4_000)
+    const rebateCharge = repository.listTransactionsByGroupId(rebate.groupId!).find((row) => row.type === 'income')!
+    db.prepare('UPDATE ledger_transactions SET note = ? WHERE id = ?').run('仅备注命中 B-2', rebateCharge.id)
+    service.excludeTransactionFromStatistics(positive.id)
+    const analysis = analysisWithNoteRequest()
+    const projection = createLedgerProjections(repository)
+
+    expect(analysis.read({ kind: 'details', search: '共享测试', accountId: bank.id })).toMatchObject({
+      matchedCount: 5,
+      summary: {
+        incomeMinor: 0, expenseMinor: 30_399, repaymentMinor: 180_000,
+        repaymentInterestNetMinor: 29_999, repaymentOutflowMinor: 209_999,
+        withdrawalFeeMinor: 400, statisticsExcludedCount: 1,
+      },
+      actualTransferTotals: {
+        repayment: { count: 2, fromMinor: 359_999, toMinor: 330_000, chargeMinor: 29_999 },
+        withdrawal: { count: 2, fromMinor: 20_200, toMinor: 19_800, chargeMinor: 400 },
+        general: { count: 1, fromMinor: 4_000, toMinor: 4_000, chargeMinor: 0 },
+      },
+      accountMovement: { outflowMinor: 384_199, inflowMinor: 0, naturalBalanceDeltaMinor: -384_199 },
+      transactions: expect.arrayContaining([
+        expect.objectContaining({ id: positive.id, excludedFromStatistics: true, actual: { fromMinor: 180_000, toMinor: 150_000, chargeMinor: 30_000 } }),
+        expect.objectContaining({ id: rebate.id, actual: { fromMinor: 179_999, toMinor: 180_000, chargeMinor: -1 } }),
+        expect.objectContaining({ id: extra.id, actual: { fromMinor: 10_200, toMinor: 10_000, chargeMinor: 200 } }),
+        expect.objectContaining({ id: deducted.id, actual: { fromMinor: 10_000, toMinor: 9_800, chargeMinor: 200 } }),
+      ]),
+    })
+    expect(analysis.read({ kind: 'details', transferKind: 'repayment', accountId: loan })).toMatchObject({
+      matchedCount: 2, summary: { repaymentMinor: 180_000, expenseMinor: 0 },
+      accountMovement: { inflowMinor: 330_000, outflowMinor: 0, naturalBalanceDeltaMinor: -330_000 },
+    })
+    expect(analysis.read({ kind: 'details', search: 'b-2', ...fullNotes })).toMatchObject({
+      matchedCount: 1,
+      transactions: [{
+        id: rebate.id, note: '仅备注命中 B-2', noteSource: 'companion',
+        matchEvidence: [{ field: 'note', source: 'companion', text: '仅备注命中 B-2' }],
+      }],
+    })
+    for (const filter of [
+      { search: '收入' }, { search: '支出' }, { search: '还款' }, { search: '提现' },
+      { search: '1799.99' }, { search: '-0.01' }, { search: '转账' }, { search: 'b-2' },
+      { search: '共享测试', type: 'expense' as const }, { search: '共享测试', type: 'transfer' as const },
+      { search: '共享测试', accountId: loan },
+      { search: '共享测试', categoryId: rebateCharge.categoryId },
+    ]) {
+      const { page, transactions } = projection.listTransactions(filter)
+      expect(analysis.read({ kind: 'details', ...filter })).toMatchObject({
+        matchedCount: page.total,
+        summary: {
+          incomeMinor: page.incomeMinor,
+          expenseMinor: page.expenseMinor,
+          repaymentMinor: page.repaymentMinor,
+          statisticsExcludedCount: page.statisticsExcludedCount,
+        },
+        transactions: expect.arrayContaining(transactions.map(({ id }) => expect.objectContaining({ id }))),
+      })
+    }
+  })
+
+  it('keeps an existing request stable across edits, exclusions, renames, deletes, recovery, and retention cleanup', () => {
+    const repository = createLedgerRepository(db)
+    let now = Date.UTC(2026, 1, 20)
+    const service = createLedgerService(db, repository, { now: () => now })
+    const seed = repository.listActiveTransactions().find((row) => row.type === 'expense')!
+    const { id } = JSON.parse(service.createTransaction(parseTransactionCreateRequest({
+      type: 'expense', accountId: seed.accountId, categoryId: seed.categoryId,
+      payee: 'before edit', amountMinor: 502, occurredAt: Date.UTC(2026, 0, 5),
+    }), 'snapshot-search').responseBodyJson)
+    const read = () => createLedgerAnalysis(syncLedgerAiContext(db, auth.userId), now)
+    const old = read()
+    const search = (keyword: string) => ({ kind: 'details', search: keyword })
+    const edited = service.patchTransaction(id, { expectedVersion: 1, note: 'after edit' })
+    service.excludeTransactionFromStatistics(id)
+    db.prepare("UPDATE ledger_accounts SET name = 'renamed bank' WHERE id = ?").run(seed.accountId)
+    db.prepare("UPDATE ledger_categories SET name = 'renamed category', normalized_name = 'renamed category' WHERE id = ?").run(seed.categoryId)
+    expect(old.read(search('before edit'))).toMatchObject({ summary: { expenseMinor: 502 } })
+    expect(old.read(search('after edit'))).toMatchObject({ matchedCount: 0 })
+    const changed = read()
+    expect(changed.read({ ...search('after edit'), accountId: seed.accountId })).toMatchObject({
+      matchedCount: 1, summary: { expenseMinor: 0, statisticsExcludedCount: 1 },
+      accountMovement: { outflowMinor: 502 },
+      transactions: [{ accountName: 'renamed bank', categoryName: 'renamed category' }],
+    })
+    expect(changed.read(search('renamed bank'))).toMatchObject({ matchedCount: 3 })
+    expect(changed.read(search('renamed category'))).toMatchObject({ matchedCount: 3 })
+
+    service.deleteTransaction(id, { expectedVersion: edited.version })
+    const deleted = () => service.listTransactionRecycleBin({ legacy: false, limit: 20, offset: 0 }).entries[0]!
+    const command = () => ({ batchId: deleted().batchId, expectedVersion: deleted().transaction.version })
+    expect(read().read(search('after edit'))).toMatchObject({ matchedCount: 0 })
+    const restored = service.restoreDeletedTransaction(id, command())
+    expect(read().read(search('after edit'))).toMatchObject({
+      matchedCount: 1, summary: { expenseMinor: 0 }, transactions: [{ excludedFromStatistics: true }],
+    })
+    service.deleteTransaction(id, { expectedVersion: restored.version })
+    service.purgeDeletedTransaction(id, command())
+    expect(read().read(search('after edit'))).toMatchObject({ matchedCount: 0 })
+    expect(repository.getTransaction(id)).toBeNull()
+
+    service.deleteTransaction(seed.id, { expectedVersion: seed.version })
+    now += LEDGER_TRANSACTION_RETENTION_MS
+    expect(service.purgeExpiredTransactions()).toMatchObject({ purgedCount: 1 })
+    db.exec('DELETE FROM ledger_ai_changes')
+    expect(read().read(search('renamed bank'))).toMatchObject({ matchedCount: 1 })
+    expect(changed.read(search('renamed bank'))).toMatchObject({ matchedCount: 3 })
+  })
+
+  it('keeps statistics and details bounded when amounts or full notes exceed the delivery limits', () => {
+    const repository = createLedgerRepository(db)
+    const seed = repository.listActiveTransactions().find((row) => row.type === 'expense')!
+    const fullNote = '长'.repeat(1_950) + '窄页'
+    for (let i = 0; i < 4; i++) repository.insertTransaction({
+      ...seed, id: 'large-note-' + i, amountMinor: 100, note: fullNote,
+    })
+    const noteQuery = { kind: 'details', search: '窄页', ...fullNotes }
+    const result = analysisWithNoteRequest().read(noteQuery)
+    expect(result).toMatchObject({
+      matchedCount: 4, nextOffset: 1, summary: { expenseMinor: 400 },
+      coverage: { searchedAll: true, detailsComplete: false },
+      transactions: [{ note: fullNote }],
+    })
+    repository.insertTransaction({ ...seed, id: 'overflow-a', payee: '超限', amountMinor: Number.MAX_SAFE_INTEGER })
+    repository.insertTransaction({ ...seed, id: 'overflow-b', payee: '超限', amountMinor: 1 })
+    expect(() => createLedgerAnalysis(syncLedgerAiContext(db, auth.userId)).read({ kind: 'details', search: '超限' }))
+      .toThrow('safe integer range')
+  })
+
+  it('finds signed adjustments by magnitude without treating them as cash movements', () => {
+    const repository = createLedgerRepository(db)
+    const now = Date.UTC(2026, 1, 20)
+    const service = createLedgerService(db, repository, { now: () => now })
+    const account = repository.listAccounts()[0]!
+    const balance = -inScopeAmount - outOfScopeAmount
+    service.adjustAccount(account.id, {
+      expectedCalculatedBalanceMinor: balance,
+      targetBalanceMinor: balance - 3_800,
+      occurredAt: now,
+      note: '测试余额调整',
+    }, 'test-finance-adjustment')
+    const analysis = createLedgerAnalysis(syncLedgerAiContext(db, auth.userId), now)
+    expect(analysis.read({ kind: 'details', accountId: account.id, type: 'adjustment', search: '38' })).toMatchObject({
+      matchedCount: 1,
+      summary: { incomeMinor: 0, expenseMinor: 0, repaymentMinor: 0 },
+      accountMovement: { inflowMinor: 0, outflowMinor: 0, naturalBalanceDeltaMinor: -3_800 },
+      transactions: [{ type: 'adjustment', amountMinor: -3_800, matchedFields: ['amount'] }],
+    })
+  })
+
+  it('matches Dashboard current totals beyond the first account page, including future entries', () => {
+    const repository = createLedgerRepository(db)
+    const now = Date.UTC(2026, 1, 20)
+    const service = createLedgerService(db, repository, { now: () => now })
+    const opening = (name: string, openingBalanceMinor: number, nature: 'asset' | 'liability' = 'asset') =>
+      JSON.parse(service.createAccount(parseAccountCreateRequest({
+        name, openingBalanceMinor, nature, type: nature === 'asset' ? 'bank' : 'loan',
+        currency: 'CNY', openingDate: '2026-01-01',
+      }), name).responseBodyJson)
+    for (let i = 0; i < 24; i++) opening('Asset ' + i, 100)
+    const archived = opening('Archived zero', 0)
+    service.archiveAccount(archived.id, { expectedVersion: archived.version })
+    const debt = opening('Large debt', 7_000, 'liability')
+    opening('Credit balance', -1_000, 'liability')
+    const seed = repository.listActiveTransactions()[0]!
+    repository.insertTransaction({ ...seed, id: 'future-expense', amountMinor: 200, occurredAt: now + 1 })
+    repository.insertTransaction({ ...seed, id: 'deleted-expense', amountMinor: 50, deletedAt: now })
+    repository.excludeTransactionFromStatistics(seed.id, now)
+    const dashboard = createLedgerProjections(repository, { now: () => now }).getOverview({ scope: 'all' })
+    const analysis = createLedgerAnalysis(syncLedgerAiContext(db, auth.userId), now)
+    const assetTotalMinor = 2_400 - inScopeAmount - outOfScopeAmount - 200
+    const overview = {
+      assetTotalMinor, liabilityTotalMinor: 6_000, netWorthMinor: assetTotalMinor - 6_000,
+      assetAccountCount: 26, liabilityAccountCount: 2,
+    }
+    expect(dashboard).toMatchObject({
+      assetTotalMinor: overview.assetTotalMinor, liabilityTotalMinor: overview.liabilityTotalMinor, netWorthMinor: overview.netWorthMinor,
+    })
+    const pageOne = analysis.read({ kind: 'accounts' })
+    const pageTwo = analysis.read({ kind: 'accounts', offset: 24 })
+    expect(pageOne).toMatchObject({
+      asOf: new Date(now).toISOString(), balanceBasis: 'ledger_current_includes_future_entries',
+      count: 28, overview, nextOffset: 24,
+      largestLiabilities: [{ id: debt.id, currentBalanceMinor: 7_000 }],
+    })
+    expect(pageTwo).toMatchObject({ count: 28, overview, nextOffset: null })
+    if (!('accounts' in pageOne) || !('accounts' in pageTwo)) throw new Error('Expected account pages')
+    expect(pageOne.accounts).toHaveLength(24)
+    expect(pageTwo.accounts).toHaveLength(4)
+    expect([...pageOne.accounts, ...pageTwo.accounts]).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: archived.id, archivedAt: now, currentBalanceMinor: 0 }),
+      expect.objectContaining({ name: 'Credit balance', currentBalanceMinor: -1_000 }),
+    ]))
+  })
+
+  it('matches Dashboard wealth points and exact local cutoffs from a fixed snapshot', async () => {
+    const repository = createLedgerRepository(db)
+    const now = Date.parse('2026-03-01T01:00:00+08:00')
+    const service = createLedgerService(db, repository, { now: () => now })
+    db.exec("UPDATE ledger_settings SET timezone = 'Asia/Shanghai'")
+    const seed = repository.listActiveTransactions().find((row) => row.type === 'expense')!
+    const opening = (name: string, openingDate: string, openingBalanceMinor: number, nature: 'asset' | 'liability') =>
+      JSON.parse(service.createAccount(parseAccountCreateRequest({
+        name, openingDate, openingBalanceMinor, nature, type: nature === 'asset' ? 'cash' : 'loan', currency: 'CNY',
+      }), name).responseBodyJson).id as string
+    const archived = opening('Archived history', '2025-12-01', 100, 'asset')
+    const debt = opening('History debt', '2026-01-01', 2_000, 'liability')
+    repository.insertTransaction({
+      ...seed, id: 'archived-zero', accountId: archived, amountMinor: 100, occurredAt: Date.parse('2026-01-01T00:00:00+08:00'),
+    })
+    service.archiveAccount(archived, { expectedVersion: 1 })
+    service.createTransaction(parseTransactionCreateRequest({
+      type: 'transfer', transferKind: 'repayment', fromAccountId: seed.accountId, toAccountId: debt,
+      amountMinor: 1_000, feeMinor: -1, occurredAt: now,
+    }), 'history-rebate')
+    repository.insertTransaction({ ...seed, id: 'wealth-future', occurredAt: now + 1, amountMinor: 77 })
+    repository.excludeTransactionFromStatistics(seed.id, now)
+
+    const analysis = createLedgerAnalysis(syncLedgerAiContext(db, auth.userId), now)
+    const dashboard = createLedgerProjections(repository, { now: () => now })
+    const query = { kind: 'wealth', from: '2025-11-01', to: '2026-03-01' }
+    const projected = dashboard.getWealthTrend(5, '2026-03-01')
+    expect(analysis.read(query)).toEqual({ ...projected, from: query.from, to: query.to, asOf: now, partialMonths: ['2026-03'] })
+    expect(projected.points).toMatchObject([
+      { month: '2025-11', hasData: false, assetTotalMinor: null, netWorthMinor: null },
+      { month: '2025-12', hasData: true, assetTotalMinor: 100, liabilityTotalMinor: 0 },
+      { month: '2026-01', assetTotalMinor: -inScopeAmount, liabilityTotalMinor: 2_000 },
+      { month: '2026-02', assetTotalMinor: -inScopeAmount - outOfScopeAmount, liabilityTotalMinor: 2_000 },
+      { month: '2026-03', assetTotalMinor: -inScopeAmount - outOfScopeAmount - 999, liabilityTotalMinor: 1_000, asOf: now, isPartial: true },
+    ])
+    expect(analysis.read({ kind: 'wealth', from: '2026-02-15', to: '2026-02-15' })).toMatchObject({
+      asOf: Date.parse('2026-02-16T00:00:00+08:00') - 1, points: dashboard.getWealthTrend(1, '2026-02-15').points,
+    })
+    expect(analysis.read({ kind: 'wealth' })).toMatchObject({ from: '2025-04-01', to: '2026-03-01' })
+    expect(analysis.read({ kind: 'wealth', from: '2020-01-01' })).toMatchObject({ error: expect.stringContaining('24 calendar months') })
+    expect(analysis.read({ kind: 'wealth', to: '2026-03-02' })).toMatchObject({ error: expect.stringContaining('before today') })
+
+    repository.insertTransaction({ ...seed, id: 'after-snapshot', occurredAt: now, amountMinor: 33 })
+    expect(analysis.read(query)).toMatchObject({ points: projected.points })
+    const freshPoints = dashboard.getWealthTrend(5).points
+    expect(freshPoints.at(-1)?.assetTotalMinor).toBe(-inScopeAmount - outOfScopeAmount - 999 - 33)
+    expect(createLedgerAnalysis(syncLedgerAiContext(db, auth.userId), now).read(query)).toMatchObject({ points: freshPoints })
+
+    streamRound.mockResolvedValueOnce(queryRound({ kind: 'wealth', from: '2026-02-01', to: '2026-02-15' }))
+      .mockImplementationOnce(async (round) => {
+        expect(toolObservations(round)).toMatchObject([{ points: dashboard.getWealthTrend(1, '2026-02-15').points }])
+        return financeReply('Historical balances as of February 15.')
+      })
+    const events = await send('Show historical wealth through February 15, 2026')
+    expect(events).toContain('"operation":"wealth","status":"success"')
+    expect(events).toContain('Historical balances as of February 15.')
+  })
+
+  it('keeps a successful empty search distinct from an invalid query in the model loop', async () => {
+    streamRound.mockResolvedValueOnce(queryRound({ kind: 'details', search: '找不到的例子' }))
+      .mockImplementationOnce(async (round) => {
+        expect(toolObservations(round)).toMatchObject([{
+          matchedCount: 0, nextOffset: null, transactions: [],
+          coverage: { searchedAll: true, detailsComplete: true },
+        }])
+        return financeReply('没有找到匹配交易。')
+      })
+    expect(await send('搜索找不到的例子')).toContain('没有找到匹配交易。')
+    streamRound.mockResolvedValueOnce(queryRound({ kind: 'details', accountId: 'invented-id', search: '找不到的例子' }))
+      .mockImplementationOnce(async (round) => {
+        const [result] = toolObservations(round)
+        expect(result).toMatchObject({ error: expect.stringContaining('Invalid Ledger query') })
+        expect(result).not.toHaveProperty('matchedCount')
+        return financeReply('查询未完成，无法判断是否有匹配。')
+      })
+    expect(await send('改按账户查找')).toContain('有查询未能完成')
+  })
+
+  it('keeps large pages and cumulative results within the chosen model budget', async () => {
+    const repository = createLedgerRepository(db)
+    const seed = repository.listActiveTransactions().find((row) => row.type === 'expense')!
+    db.transaction(() => {
+      for (let index = 0; index < 310; index++) repository.insertTransaction({
+        ...seed, id: 'context-page-' + index, note: '测试备注 ' + '上下文'.repeat(36), amountMinor: 100,
+      })
+    })()
+    const analysis = analysisWithNoteRequest()
+    const long = financeRuntimeBudget({ contextWindowTokens: 1_000_000, maxOutputTokens: 24_000 })
+    const agent = createFinanceAgent(analysis, undefined, '', undefined, long)
+    const read = vi.spyOn(analysis, 'readQuery')
+    const pageQuery = { kind: 'details', search: '测试备注', ...fullNotes, limit: 100 }
+    expect(agent.beginBatch(4)).toBe(true)
+    const query = async (offset: number, ordinal: number) =>
+      agent.execute({ id: String(ordinal), name: 'read_ledger', input: { ...pageQuery, offset } }, 4, ordinal, async () => {}, 110_000)
+    const pages = []
+    for (const offset of [0, 100, 200, 0]) pages.push(await query(offset, pages.length))
+    const results = pages.map(({ content }) => JSON.parse(content))
+    expect(Buffer.byteLength(pages[0]!.content)).toBeGreaterThan(12_000)
+    expect(pages.slice(0, 3).reduce((sum, page) => sum + Buffer.byteLength(page.content), 0)).toBeGreaterThan(48_000)
+    for (const [index, result] of results.slice(0, 3).entries()) {
+      expect(result).toMatchObject({
+        matchedCount: 310, summary: { expenseMinor: 31_000 }, nextOffset: (index + 1) * 100,
+        coverage: { searchedAll: true, returnedCount: 100, detailsComplete: false },
+      })
+    }
+    expect(results[3]).toMatchObject({ duplicateOfObservation: 1 })
+    expect(read).toHaveBeenCalledTimes(3)
+
+    const low = createFinanceAgent(analysis)
+    expect(low.beginBatch(2)).toBe(true)
+    const limited = await low.execute({ id: 'small', name: 'read_ledger', input: pageQuery }, 2, 0, async () => {}, 1_100)
+    expect(JSON.parse(limited.content)).toMatchObject({
+      summary: results[0].summary, matchedCount: 310,
+      coverage: { detailsComplete: false, searchedAll: true },
+    })
+    const kept = JSON.parse(limited.content).transactions.length
+    expect(kept).toBeLessThan(16)
+    expect(JSON.parse(limited.content).nextOffset).toBe(kept)
+    const smallPage = await low.execute({ id: 'small-2', name: 'read_ledger', input: { ...pageQuery, offset: 100 } }, 2, 1, async () => {}, 30_000)
+    expect(Buffer.byteLength(smallPage.content)).toBeLessThanOrEqual(12_000)
+    expect(JSON.parse(smallPage.content).transactions.length).toBeLessThanOrEqual(16)
+  })
+
+  it('recalculates budgets on Profile switches and keeps each active request on its initial configuration', async () => {
+    vi.stubEnv('NUVYN_MASTER_KEY', '53'.repeat(32))
+    const model = (name: string, contextWindowTokens: number) => createAiProfile(db, {
+      name, model: name, provider: 'openai', apiKey: 'fixture-token', contextWindowTokens, maxOutputTokens: 20_000,
+    })
+    const large = model('virtual-large', 1_000_000)
+    const small = model('virtual-small', 32_768)
+    const topics = seedPressure('Model switch topic', 11)
+    const saved = listMessagesAfter(db, sessionId, 0)!
+    const memory = createFinanceMemoryRepository(db).add(auth.userId, 'user', 'Keep furniture spending separate.')
+    expect(memory.ok).toBe(true)
+    const using = async (profileId: string, content: string) => (await post('', { sessionId, content, ledgerAnalysis: true, profileId })).text()
+
+    streamRound.mockImplementationOnce(async (round) => {
+      expect(round.maxOutputTokens).toBe(16_384)
+      expect(round.messages).toContainEqual({ role: 'user', content: topics[0] })
+      updateAiProfile(db, large.id, { contextWindowTokens: 128_000, maxOutputTokens: 8_192 })
+      return queryRound({ kind: 'accounts' })
+    }).mockImplementationOnce(async (round) => {
+      expect(round.runtimeConfig?.modelCapabilities).toMatchObject({ contextWindowTokens: 1_000_000 })
+      expect(round.maxOutputTokens).toBe(16_384)
+      expect(toolObservations(round)).toMatchObject([{ overview: expect.any(Object) }])
+      return financeReply('Large profile answer')
+    })
+    expect(await using(large.id, 'Read current accounts.')).toContain('Large profile answer')
+    expect(generateText).not.toHaveBeenCalled()
+
+    streamRound.mockImplementationOnce(async (round) => {
+      expect(round.model).toBe('virtual-small')
+      expect(round.maxOutputTokens).toBe(4_096)
+      expect(estimateRequestTokens(round.system, round.messages, round.tools)).toBeLessThan(financeRuntimeBudget().inputTokens)
+      expect(round.system).toContain('Working memory')
+      expect(round.system).toContain('Keep furniture spending separate.')
+      return financeReply('Small profile answer')
+    })
+    expect(await using(small.id, 'Use a smaller model.')).toContain('Small profile answer')
+    expect(generateText.mock.calls.every(([options]) => options.model === 'virtual-small')).toBe(true)
+    expect(listMessagesAfter(db, sessionId, 0)?.slice(0, saved.length)).toEqual(saved)
+
+    streamRound.mockImplementationOnce(async (round) => {
+      expect(round.model).toBe('virtual-large')
+      expect(round.maxOutputTokens).toBe(8_192)
+      expect(round.runtimeConfig?.modelCapabilities?.contextWindowTokens).toBe(128_000)
+      return financeReply('Updated profile answer')
+    })
+    expect(await using(large.id, 'Switch back.')).toContain('Updated profile answer')
+    expect(ensureLedgerAiThread(db, auth.userId).session.id).toBe(sessionId)
+    expect(createFinanceMemoryRepository(db).list(auth.userId)).toHaveLength(1)
+  })
+
+  it('keeps a model switch responsive while a prior-profile compaction is still running', async () => {
+    vi.stubEnv('NUVYN_MASTER_KEY', '54'.repeat(32))
+    const profile = createAiProfile(db, {
+      name: 'Constrained gateway', model: 'virtual-constrained', provider: 'openai', apiKey: 'fixture-token',
+      contextWindowTokens: 16_384, maxOutputTokens: 2_048,
+    })
+    seedPressure('Previous model topic')
+    let finish!: (value: { text: string; finishReason: 'stop' }) => void
+    generateText.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    await send('Trigger a background summary')
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    expect(generateText.mock.calls[0]![0].model).toBe('fixture')
+
+    streamRound.mockImplementationOnce(async (round) => {
+      expect(round.model).toBe('virtual-constrained')
+      expect(round.maxOutputTokens).toBe(2_048)
+      expect(round.system).toContain('Earlier uncompacted conversation turns were omitted')
+      return financeReply('Answer while the old compaction is still pending.')
+    })
+    try {
+      const events = await (await post('', {
+        sessionId, content: 'Continue with the smaller Profile.', ledgerAnalysis: true, profileId: profile.id,
+      })).text()
+      expect(events).toContain('Answer while the old compaction is still pending.')
+      expect(events).toContain('original conversation is still saved')
+      expect(getAiThreadCompactionState(db, sessionId)?.compactedThroughMessageId).toBe(0)
+    } finally {
+      finish({ text: 'Old configuration summary', finishReason: 'stop' })
+    }
+    await vi.waitFor(() => expect(getAiThreadCompactionState(db, sessionId)?.compactedThroughMessageId).toBeGreaterThan(0))
+  })
+
+  it('recovers a Provider context error once without replaying ledger reads or durable writes', async () => {
+    seedPressure('Prior topic')
+    const user = 'Remember this goal: Save for a larger emergency reserve.'
+    const error = Object.assign(new Error("This model's maximum context length is 20,000 tokens."), { status: 400, code: 'context_length_exceeded' })
+    let observations: unknown[]
+    streamRound.mockResolvedValueOnce({
+      text: '', finishReason: 'tool_calls',
+      toolCalls: [
+        { id: 'read', name: 'read_ledger', input: { kind: 'accounts' } },
+        { id: 'write', name: 'manage_memory', input: { action: 'add', target: 'user', content: 'Save for a larger emergency reserve.', evidence: 'Save for a larger emergency reserve.' } },
+      ],
+    }).mockImplementationOnce(async (round) => {
+      observations = toolObservations(round)
+      expect(observations).toMatchObject([{ overview: expect.any(Object) }, { ok: true }])
+      throw error
+    }).mockImplementationOnce(async (round) => {
+      expect(round.maxOutputTokens).toBeLessThan(4_096)
+      expect(toolObservations(round)).toEqual(observations)
+      return { ...financeReply('Recovered with the same observations.'), usage: { inputTokens: 6_000, outputTokens: 18, cacheReadTokens: 2_000 } }
+    })
+    const events = await send(user)
+    expect(events).toContain('Recovered with the same observations.')
+    expect((events.match(/"status":"success"/g) ?? [])).toHaveLength(2)
+    expect(streamRound).toHaveBeenCalledTimes(3)
+    expect(createFinanceMemoryRepository(db).list(auth.userId)).toMatchObject([{ content: 'Save for a larger emergency reserve.' }])
+    expect(console.info).toHaveBeenCalledWith('[ai.finance.context]', expect.objectContaining({
+      providerRecoveryAttempted: true, actualInputTokens: 6_000, actualOutputTokens: 18, cacheReadTokens: 2_000,
+    }))
+    expect(JSON.stringify(vi.mocked(console.info).mock.calls)).not.toMatch(/emergency reserve|test-only|Private account/)
+  })
+
+  it('reports persistent context failures and rejects oversized current input without sending it', async () => {
+    seedPressure('Prior topic')
+    const error = Object.assign(new Error("This model's maximum context length is 20,000 tokens."), { status: 400, code: 'context_length_exceeded' })
+    streamRound.mockRejectedValueOnce(error).mockRejectedValueOnce(error)
+    const events = await send('Recover from this context limit')
+    expect(events).toContain('ledger-analysis-context-limit')
+    expect(events).not.toContain('20,000')
+    expect(streamRound).toHaveBeenCalledTimes(2)
+
+    streamRound.mockClear()
+    const long = '太长的用户输入'.repeat(2_000)
+    expect(await send(long)).toContain('ledger-analysis-context-limit')
+    expect(streamRound).not.toHaveBeenCalled()
+    expect(listMessagesAfter(db, sessionId, 0)?.some(({ role, content }) =>
+      role === 'user' && JSON.parse(content).text === long)).toBe(true)
   })
 
   it('uses one aggregate read and returns the model response as natural Markdown', async () => {
@@ -170,7 +810,7 @@ describe('Finance Agent execution', () => {
     expect(events).not.toContain('verifying')
     expect(streamRound).toHaveBeenCalledTimes(2)
     expect(streamRound.mock.calls[0]?.[0].tools.map(({ name }) => name)).toEqual(['read_ledger', 'manage_memory', 'read_skill', 'manage_skill'])
-    expect(streamRound.mock.calls[1]?.[0].maxOutputTokens).toBe(8192)
+    expect(streamRound.mock.calls[1]?.[0].maxOutputTokens).toBe(financeRuntimeBudget().maxOutputTokens)
     expect(generateText).not.toHaveBeenCalled()
   })
 
@@ -445,7 +1085,10 @@ describe('Finance Agent execution', () => {
       streamRound.mockImplementationOnce(async (round) => {
         const [{ nextOffset, coverage }] = toolObservations(round)
         expect(nextOffset).toBeNull()
-        expect(coverage).toEqual({ offset: 16, returned: 2, total: 18, firstUnreadOffset: 0, exhaustive: false })
+        expect(coverage).toEqual({
+          searchedAll: true, matchedCount: 18, returnedCount: 2, detailsComplete: false, nextOffset: null,
+          offset: 16, returned: 2, total: 18, firstUnreadOffset: 0, exhaustive: false,
+        })
         return exhaustive ? queryRound({ kind: 'details' }) : financeReply('The last page did not include the beginning of the list.')
       })
       if (exhaustive) {
@@ -455,7 +1098,7 @@ describe('Finance Agent execution', () => {
         })
       }
       const events = await send('Review my transaction history')
-      expect(events.includes('transaction lists were only partially reviewed')).toBe(!exhaustive)
+      expect(events.includes('totals cover all matching transactions')).toBe(!exhaustive)
     }
   })
 
@@ -639,41 +1282,51 @@ describe('fixed Ledger AI session and commands', () => {
     expect((await post('', { sessionId: other, content: 'Other owner', ledgerAnalysis: true })).status).toBe(404)
   })
 
-  it('automatically compacts Finance history before its bounded eight-turn window expires', async () => {
+  it.each([8, 20, 50])('keeps %i low-usage Finance turns intact without compaction', async (count) => {
+    const longAnswer = '| Plan | Reason |\n|---|---|\n' + '| Save for housing | Keep separate |\n'.repeat(90)
+    for (let index = 0; index < count; index++) seedFinanceTurn(`Topic ${index}`, index === 0 ? longAnswer : 'Short answer.')
+    streamRound.mockResolvedValueOnce(financeReply('Answer from the intact history.'))
+    expect(await send('Continue the plan.')).toContain('event: done')
+    const round = streamRound.mock.calls[0]![0]
+    expect(round.messages).toHaveLength(count * 2 + 1)
+    expect(round.messages[1]?.content).toBe(longAnswer)
+    expect(generateText).not.toHaveBeenCalled()
+    expect(getAiThreadCompactionState(db, sessionId)).toEqual({ compactSummary: '', compactedThroughMessageId: 0 })
+  })
+
+  it('compacts on high input usage, with raw history and unrelated data preserved', async () => {
     const command = (command: string, extra = {}) => aiRequest('/ledger-session/command', 'POST', { command, ...extra })
     expect((await command('compact')).status).toBe(400)
     expect((await command('unknown')).status).toBe(400)
-    expect(generateText).not.toHaveBeenCalled()
     expect((await post('', { sessionId, content: ' /compact ', ledgerAnalysis: true })).status).toBe(400)
-
     await send('Ordinary history', false)
-    for (let turn = 1; turn <= 7; turn++) await send(`Ledger topic ${turn}`)
-    expect(generateText).not.toHaveBeenCalled()
-
     const memory = createFinanceMemoryRepository(db).add(auth.userId, 'user', 'Keep an emergency reserve first.')
     expect(memory.ok).toBe(true)
     const baseline = syncLedgerAiContext(db, auth.userId)
-    await send('Ledger topic 8')
-    expect(streamRound.mock.calls.at(-1)![0].messages).toContainEqual(expect.objectContaining({ content: 'Ledger topic 1' }))
-    await vi.waitFor(() => expect(generateText).toHaveBeenCalledOnce())
-
+    const topics = seedPressure('Ledger topic')
+    expect(generateText).not.toHaveBeenCalled()
+    await send('Trigger a normal answer')
+    const triggeringRound = streamRound.mock.calls.at(-1)![0]
+    expect(triggeringRound.messages).toContainEqual({ role: 'user', content: topics[0] })
+    await vi.waitFor(() => expect(getAiThreadCompactionState(db, sessionId)?.compactSummary).toContain('spending patterns'))
+    const checkpoint = getAiThreadCompactionState(db, sessionId)!
+    expect(checkpoint.compactedThroughMessageId).toBeGreaterThan(0)
     const summaryCall = generateText.mock.calls[0]![0]
     expect(summaryCall.model).toBe('fixture')
     expect(summaryCall.system).toContain('Omit balances')
     expect(summaryCall.user).toContain('Ledger topic 1')
-    expect(summaryCall.user).toContain('Ledger topic 2')
-    expect(summaryCall.user).not.toMatch(/Ledger topic [3-8]|PRIVATE NOTE|82501/)
-    const checkpoint = getAiThreadCompactionState(db, sessionId)!
-    expect(checkpoint.compactSummary).toContain('spending patterns')
-    expect(checkpoint.compactedThroughMessageId).toBe(6)
+    expect(generateText.mock.calls.map(([call]) => call.user).join()).not.toMatch(/PRIVATE NOTE|82501|Ordinary history/)
 
     const reopened = await (await aiRequest('/ledger-session', 'POST')).json() as { messages: unknown[] }
-    expect(reopened.messages).toHaveLength(16)
+    expect(reopened.messages).toHaveLength(10)
+    const compactCalls = generateText.mock.calls.length
     await send('Fresh figures please')
-    expect(streamRound.mock.calls.at(-1)![0].system).toContain(checkpoint.compactSummary)
-    expect(streamRound.mock.calls.at(-1)![0].system).toContain('use fresh read_ledger data')
-    expect(streamRound.mock.calls.at(-1)![0].system).toContain('Keep an emergency reserve first.')
-    expect(streamRound.mock.calls.at(-1)![0].messages).not.toContainEqual(expect.objectContaining({ content: 'Ledger topic 1' }))
+    const fresh = streamRound.mock.calls.at(-1)![0]
+    expect(fresh.system).toContain(checkpoint.compactSummary)
+    expect(fresh.system).toContain('use fresh read_ledger data')
+    expect(fresh.system).toContain('Keep an emergency reserve first.')
+    expect(fresh.messages).not.toContainEqual({ role: 'user', content: topics[0] })
+    expect(generateText).toHaveBeenCalledTimes(compactCalls)
 
     expect(await (await command('clear', { sessionId: ordinaryId })).json()).toEqual({ outcome: 'cleared' })
     expect(getAiThreadCompactionState(db, sessionId)).toEqual({ compactSummary: '', compactedThroughMessageId: 0 })
@@ -687,31 +1340,28 @@ describe('fixed Ledger AI session and commands', () => {
   })
 
   it('keeps Finance Q&A available after automatic compaction fails and throttles retries', async () => {
+    seedPressure('Existing topic')
     generateText.mockRejectedValueOnce(new Error('provider offline'))
-    for (let turn = 1; turn <= 8; turn++) {
-      const response = await send(`Ledger topic ${turn}`)
-      if (turn === 8) expect(response).toContain('event: done')
-    }
-    await send('Ledger topic 9')
+    expect(await send('Pressure turn')).toContain('event: done')
+    await vi.waitFor(() => expect(generateText).toHaveBeenCalledOnce())
+    expect(getAiThreadCompactionState(db, sessionId)?.compactedThroughMessageId).toBe(0)
+    expect(await send('One completed turn since failure')).toContain('event: done')
     expect(generateText).toHaveBeenCalledOnce()
-    await send('Ledger topic 10')
-    await vi.waitFor(() => expect(generateText).toHaveBeenCalledTimes(2))
-    expect(generateText).toHaveBeenCalledTimes(2)
-    expect(getAiThreadCompactionState(db, sessionId)?.compactedThroughMessageId).toBeGreaterThan(0)
-    expect((await (await aiRequest('/ledger-session', 'POST')).json() as { messages: unknown[] }).messages).toHaveLength(20)
+    expect(await send('Second completed turn since failure')).toContain('event: done')
+    await vi.waitFor(() => expect(getAiThreadCompactionState(db, sessionId)?.compactedThroughMessageId).toBeGreaterThan(0))
+    expect((await (await aiRequest('/ledger-session', 'POST')).json() as { messages: unknown[] }).messages).toHaveLength(14)
   })
 
   it('invalidates an automatic summary when clear happens during compression', async () => {
-    for (let turn = 1; turn <= 7; turn++) await send(`Ledger topic ${turn}`)
+    seedPressure('Old topic')
     let finishSummary!: (value: { text: string; finishReason: 'stop' }) => void
     let summarySignal: AbortSignal | undefined
     generateText.mockImplementationOnce((options) => new Promise((resolve) => {
       summarySignal = options.signal
       finishSummary = resolve
     }))
-    await send('Ledger topic 8')
+    await send('Start compression')
     await vi.waitFor(() => expect(finishSummary).toBeTypeOf('function'))
-
     expect((await aiRequest('/ledger-session/command', 'POST', { command: 'clear' })).status).toBe(200)
     expect(summarySignal?.aborted).toBe(true)
     finishSummary({ text: 'Stale summary must never return', finishReason: 'stop' })
@@ -720,58 +1370,29 @@ describe('fixed Ledger AI session and commands', () => {
     expect(await (await aiRequest('/ledger-session', 'POST')).json()).toMatchObject({ session: { id: sessionId }, messages: [] })
   })
 
-  it('answers from the committed Finance snapshot while a newer summary is still pending', async () => {
-    generateText.mockResolvedValueOnce({ text: 'Committed Finance summary', finishReason: 'stop' })
-    for (let turn = 1; turn <= 8; turn++) await send(`Ledger topic ${turn}`)
-    await vi.waitFor(() => expect(getAiThreadCompactionState(db, sessionId)).toMatchObject({
-      compactSummary: 'Committed Finance summary',
-      compactedThroughMessageId: expect.any(Number),
-    }))
-    const committedState = getAiThreadCompactionState(db, sessionId)!
-    expect(committedState.compactedThroughMessageId).toBeGreaterThan(0)
-
-    await send('Ledger topic 9')
-    let finishSummary!: (value: { text: string; finishReason: 'stop' }) => void
-    generateText.mockImplementationOnce(() => new Promise((resolve) => { finishSummary = resolve }))
-    await send('Ledger topic 10')
-    await vi.waitFor(() => expect(finishSummary).toBeTypeOf('function'))
-    expect(getAiThreadCompactionState(db, sessionId)).toEqual(committedState)
-
-    let nextRequestSettled = false
-    const nextRequest = (async () => {
-      const response = await post('', { sessionId, content: 'Ledger topic 11', ledgerAnalysis: true })
-      expect(response.status).toBe(200)
-      const events = await response.text()
-      nextRequestSettled = true
-      return events
-    })()
-
+  it('answers against the committed checkpoint while automatic compaction is still pending', async () => {
+    const first = seedPressure('First batch')
+    await send('Compact the first batch')
+    await vi.waitFor(() => expect(getAiThreadCompactionState(db, sessionId)?.compactedThroughMessageId).toBeGreaterThan(0))
+    const previous = getAiThreadCompactionState(db, sessionId)!
+    const recent = seedPressure('New batch', 3)
+    let finish!: (value: { text: string; finishReason: 'stop' }) => void
+    generateText.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
     try {
-      await vi.waitFor(() => expect(nextRequestSettled).toBe(true), { timeout: 1_000 })
-      expect(await nextRequest).toContain('event: done')
-      const pendingCompactionCall = streamRound.mock.calls.at(-1)![0]
-      expect(pendingCompactionCall.system).toContain('Committed Finance summary')
-      expect(pendingCompactionCall.system).not.toContain('Next committed Finance summary')
-      for (let turn = 3; turn <= 10; turn++) {
-        expect(pendingCompactionCall.messages).toContainEqual(expect.objectContaining({ content: `Ledger topic ${turn}` }))
-      }
-      expect(pendingCompactionCall.messages).not.toContainEqual(expect.objectContaining({ content: 'Ledger topic 1' }))
-      expect(pendingCompactionCall.messages).not.toContainEqual(expect.objectContaining({ content: 'Ledger topic 2' }))
+      await send('Start the next compaction')
+      await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+      expect(getAiThreadCompactionState(db, sessionId)).toEqual(previous)
+      const events = await send('Ask while compacting')
+      expect(events).toContain('event: done')
+      const running = streamRound.mock.calls.at(-1)![0]
+      expect(running.system).toContain(previous.compactSummary)
+      expect(running.messages).not.toContainEqual({ role: 'user', content: first[0] })
+      expect(running.messages).toContainEqual({ role: 'user', content: recent.at(-1) })
     } finally {
-      finishSummary({ text: 'Next committed Finance summary', finishReason: 'stop' })
-      await nextRequest.catch(() => {})
+      finish?.({ text: 'Next snapshot', finishReason: 'stop' })
     }
-
-    await vi.waitFor(() => expect(getAiThreadCompactionState(db, sessionId)?.compactSummary)
-      .toBe('Next committed Finance summary'))
-    const updatedState = getAiThreadCompactionState(db, sessionId)!
-    expect(updatedState.compactedThroughMessageId).toBeGreaterThan(committedState.compactedThroughMessageId)
-
-    await send('Ledger topic 12')
-    const nextCommittedCall = streamRound.mock.calls.at(-1)![0]
-    expect(nextCommittedCall.system).toContain('Next committed Finance summary')
-    expect(nextCommittedCall.messages).not.toContainEqual(expect.objectContaining({ content: 'Ledger topic 3' }))
-    expect(nextCommittedCall.messages).toContainEqual(expect.objectContaining({ content: 'Ledger topic 11' }))
+    await vi.waitFor(() => expect(getAiThreadCompactionState(db, sessionId)!.compactedThroughMessageId)
+      .toBeGreaterThan(previous.compactedThroughMessageId))
   })
 
   it('serializes clear against an active stream without exposing a manual compact command', async () => {
@@ -795,132 +1416,80 @@ describe('fixed Ledger AI session and commands', () => {
     expect((await clear()).status).toBe(200)
   })
 
-  it('expands Finance history beyond 8 turns while compaction is slow and restores the normal window after catch-up', async () => {
-    let finishFirstPass!: (value: { text: string; finishReason: 'stop' }) => void
-    generateText.mockImplementationOnce(() => new Promise((resolve) => { finishFirstPass = resolve }))
-    generateText.mockResolvedValueOnce({ text: 'Caught-up Finance summary', finishReason: 'stop' })
-
-    for (let turn = 1; turn <= 8; turn++) {
-      expect(await send(`Ledger topic ${turn}`)).toContain('event: done')
-    }
-    await vi.waitFor(() => expect(finishFirstPass).toBeTypeOf('function'))
-
-    for (let turn = 9; turn <= 12; turn++) {
-      expect(await send(`Ledger topic ${turn}`)).toContain('event: done')
-    }
-    const backlogCall = streamRound.mock.calls.at(-1)![0]
-    for (let turn = 1; turn <= 11; turn++) {
-      expect(backlogCall.messages).toContainEqual(expect.objectContaining({ content: `Ledger topic ${turn}` }))
-    }
-    expect(backlogCall.system).not.toContain('Earlier uncompacted conversation turns were omitted')
-    expect(getAiThreadCompactionState(db, sessionId)).toEqual({ compactSummary: '', compactedThroughMessageId: 0 })
-
-    finishFirstPass({ text: 'First Finance summary', finishReason: 'stop' })
-    await vi.waitFor(() => expect(getAiThreadCompactionState(db, sessionId)?.compactSummary).toBe('Caught-up Finance summary'))
-    expect(generateText).toHaveBeenCalledTimes(2)
-
-    expect(await send('Ledger topic 13')).toContain('event: done')
-    const recoveredCall = streamRound.mock.calls.at(-1)![0]
-    expect(recoveredCall.system).toContain('Caught-up Finance summary')
-    for (let turn = 1; turn <= 6; turn++) {
-      expect(recoveredCall.messages).not.toContainEqual(expect.objectContaining({ content: `Ledger topic ${turn}` }))
-    }
-    for (let turn = 7; turn <= 12; turn++) {
-      expect(recoveredCall.messages).toContainEqual(expect.objectContaining({ content: `Ledger topic ${turn}` }))
-    }
-  })
-
-  it('keeps uncompacted Finance turns after failure, ignores interrupted or cancelled turns, and isolates ordinary AI and Ledger data', async () => {
+  it('retains complete, uncompacted Finance turns after failure and excludes interrupted or cancelled turns', async () => {
     const memory = createFinanceMemoryRepository(db).add(auth.userId, 'user', 'Track dining separately.')
     expect(memory.ok).toBe(true)
     const baseline = syncLedgerAiContext(db, auth.userId)
     await send('Ordinary note question', false)
-
+    const topics = seedPressure('Valid topic')
     generateText.mockRejectedValueOnce(new Error('provider offline'))
-    for (let turn = 1; turn <= 8; turn++) {
-      expect(await send(`Valid topic ${turn}`)).toContain('event: done')
-    }
+    await send('A complete turn')
     await vi.waitFor(() => expect(generateText).toHaveBeenCalledOnce())
 
-    // Mix in interrupted and cancelled Finance attempts across multiple raw rows.
-    for (let bad = 1; bad <= 4; bad++) {
-      streamRound.mockImplementationOnce(async () => { throw new Error('transient outage') })
-      expect(await send(`Interrupted topic ${bad}`)).toContain('event: error')
+    streamRound.mockRejectedValueOnce(new Error('transient outage'))
+    expect(await send('Interrupted topic')).toContain('event: error')
+    const abortController = new AbortController()
+    streamRound.mockImplementationOnce(async () => {
+      abortController.abort()
+      return queryRound({ kind: 'accounts' })
+    })
+    await (await post('', { sessionId, content: 'Cancelled topic', ledgerAnalysis: true }, { signal: abortController.signal })).text()
 
-      const abortController = new AbortController()
-      streamRound.mockImplementationOnce(async () => {
-        abortController.abort()
-        return queryRound({ kind: 'accounts' })
-      })
-      await (await post('', { sessionId, content: `Cancelled topic ${bad}`, ledgerAnalysis: true }, { signal: abortController.signal })).text()
-    }
-
-    expect(await send('Valid topic 9')).toContain('event: done')
-    const afterFailureCall = streamRound.mock.calls.at(-1)![0]
-    for (let turn = 1; turn <= 8; turn++) {
-      expect(afterFailureCall.messages).toContainEqual(expect.objectContaining({ content: `Valid topic ${turn}` }))
-    }
-    expect(JSON.stringify(afterFailureCall.messages)).not.toMatch(/Interrupted topic|Cancelled topic|Ordinary note question/)
+    expect(await send('More on these topics')).toContain('event: done')
+    const afterFailure = streamRound.mock.calls.at(-1)![0]
+    for (const topic of topics) expect(afterFailure.messages).toContainEqual({ role: 'user', content: topic })
+    expect(JSON.stringify(afterFailure.messages)).not.toMatch(/Interrupted topic|Cancelled topic|Ordinary note question/)
     expect(generateText).toHaveBeenCalledOnce()
-
-    // Ordinary AI, Finance Memory, and Ledger data remain isolated and intact.
     expect(await send('Ordinary follow-up', false)).toContain('event: done')
     expect(streamRound.mock.calls.at(-1)![0].system).not.toContain('Track dining separately.')
     expect(createFinanceMemoryRepository(db).list(auth.userId)).toMatchObject([{ content: 'Track dining separately.' }])
     expect(syncLedgerAiContext(db, auth.userId)).toBe(baseline)
   })
 
-  it('degrades bounded history cleanly when uncompacted turns exceed the context budget', async () => {
-    generateText.mockRejectedValueOnce(new Error('provider down'))
-    generateText.mockRejectedValueOnce(new Error('provider down'))
-    const padding = '账'.repeat(1_800)
-    for (let turn = 1; turn <= 10; turn++) {
-      streamRound.mockResolvedValueOnce(financeReply(`Long answer ${turn} ${padding}`))
-      expect(await send(`Long question ${turn} ${padding}`)).toContain('event: done')
-    }
-    const beforeState = getAiThreadCompactionState(db, sessionId)
-    expect(beforeState).toEqual({ compactSummary: '', compactedThroughMessageId: 0 })
-
+  it('discloses complete-turn omissions after failed compaction without changing the transcript', async () => {
+    generateText.mockRejectedValue(new Error('provider down'))
+    const topics = seedPressure('Long question', 10)
+    const original = listMessagesAfter(db, sessionId, 0)!
     streamRound.mockResolvedValueOnce(financeReply('Bounded answer'))
-    expect(await send('Final bounded question')).toContain('event: done')
-    const boundedCall = streamRound.mock.calls.at(-1)![0]
-    const historicalMessages = boundedCall.messages.slice(0, -1)
-    expect(historicalMessages.length).toBeGreaterThan(0)
-    expect(historicalMessages.length % 2).toBe(0)
-    expect(historicalMessages.length).toBeLessThan(20)
-    expect(historicalMessages).toContainEqual(expect.objectContaining({ content: expect.stringContaining('Long question 10') }))
-    expect(historicalMessages).not.toContainEqual(expect.objectContaining({ content: expect.stringContaining('Long question 1 ') }))
-    expect(boundedCall.system).toContain('Earlier uncompacted conversation turns were omitted')
-    expect(getAiThreadCompactionState(db, sessionId)).toEqual(beforeState)
-    expect((await (await aiRequest('/ledger-session', 'POST')).json() as { messages: unknown[] }).messages).toHaveLength(22)
+    const events = await send('Final bounded question')
+    expect(events).toContain('event: done')
+    expect(events).toContain('original conversation is still saved')
+    const bounded = streamRound.mock.calls.at(-1)![0]
+    const history = bounded.messages.slice(0, -1)
+    expect(history.length).toBeGreaterThan(0)
+    expect(history.length % 2).toBe(0)
+    expect(history.length).toBeLessThan(20)
+    expect(history).toContainEqual({ role: 'user', content: topics[9] })
+    expect(history).not.toContainEqual({ role: 'user', content: topics[0] })
+    expect(bounded.system).toContain('Earlier uncompacted conversation turns were omitted')
+    expect(getAiThreadCompactionState(db, sessionId)).toEqual({ compactSummary: '', compactedThroughMessageId: 0 })
+    expect(listMessagesAfter(db, sessionId, 0)!.slice(0, 20)).toEqual(original)
   })
 
-  it('lets a cleared thread answer and compact again while an aborted compaction task is still exiting', async () => {
-    for (let turn = 1; turn <= 7; turn++) await send(`Old topic ${turn}`)
-    let finishOldTask!: (value: { text: string; finishReason: 'stop' }) => void
-    generateText.mockImplementationOnce(() => new Promise((resolve) => { finishOldTask = resolve }))
-    expect(await send('Old topic 8')).toContain('event: done')
-    await vi.waitFor(() => expect(finishOldTask).toBeTypeOf('function'))
-
+  it('lets a cleared thread compact again while the cancelled summary is still exiting', async () => {
+    seedPressure('Old topic')
+    let finishOld!: (value: { text: string; finishReason: 'stop' }) => void
+    generateText.mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve }))
+    expect(await send('Start old compaction')).toContain('event: done')
+    await vi.waitFor(() => expect(finishOld).toBeTypeOf('function'))
     expect((await aiRequest('/ledger-session/command', 'POST', { command: 'clear' })).status).toBe(200)
 
-    let finishNewTask!: (value: { text: string; finishReason: 'stop' }) => void
-    generateText.mockImplementationOnce(() => new Promise((resolve) => { finishNewTask = resolve }))
-    for (let turn = 1; turn <= 8; turn++) {
-      expect(await send(`Fresh topic ${turn}`)).toContain('event: done')
-    }
-    await vi.waitFor(() => expect(finishNewTask).toBeTypeOf('function'))
-    expect(generateText).toHaveBeenCalledTimes(2)
+    let finishNew!: (value: { text: string; finishReason: 'stop' }) => void
+    generateText.mockImplementationOnce(() => new Promise((resolve) => { finishNew = resolve }))
+    seedPressure('Fresh topic')
+    expect(await send('Start new compaction')).toContain('event: done')
+    await vi.waitFor(() => expect(finishNew).toBeTypeOf('function'))
 
-    finishOldTask({ text: 'Stale summary from cleared thread', finishReason: 'stop' })
+    finishOld({ text: 'Stale summary', finishReason: 'stop' })
     await new Promise<void>((resolve) => setImmediate(resolve))
     expect(getAiThreadCompactionState(db, sessionId)).toEqual({ compactSummary: '', compactedThroughMessageId: 0 })
-
-    finishNewTask({ text: 'Fresh summary after clear', finishReason: 'stop' })
-    await vi.waitFor(() => expect(getAiThreadCompactionState(db, sessionId)?.compactSummary).toBe('Fresh summary after clear'))
     expect(generateText.mock.calls[1]![0].user).toContain('Fresh topic 1')
     expect(generateText.mock.calls[1]![0].user).not.toContain('Old topic')
+    generateText.mockResolvedValue({ text: 'Fresh summary after clear', finishReason: 'stop' })
+    finishNew({ text: 'Fresh summary after clear', finishReason: 'stop' })
+    await vi.waitFor(() => expect(getAiThreadCompactionState(db, sessionId)?.compactSummary).toBe('Fresh summary after clear'))
   })
+
 })
 
 describe('Ledger revision cache', () => {
@@ -1037,11 +1606,14 @@ describe('Ledger revision cache', () => {
       },
     })
     expect(analysis.read({ kind: 'details', from: '2026-01-10', to: '2026-01-10' })).toMatchObject({
-      count: 2,
-      transactions: expect.arrayContaining([
-        expect.objectContaining({ type: 'expense', amountMinor: -1 }),
-        expect.objectContaining({ type: 'transfer', amountMinor: 180_000 }),
-      ]),
+      count: 1,
+      transactions: [
+        {
+          type: 'transfer', amountMinor: 180_000,
+          charges: [{ amountMinor: -1 }],
+          actual: { fromMinor: 179_999, toMinor: 180_000, chargeMinor: -1 },
+        },
+      ],
     })
   })
 

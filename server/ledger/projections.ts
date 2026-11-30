@@ -9,10 +9,7 @@
 import { Temporal } from '@js-temporal/polyfill'
 import { toLedgerAnalysisTransaction } from '../../shared/ledgerAnalysis.js'
 import type { LedgerAiAnalysisScope, LedgerAiAnalysisSnapshot } from '../../shared/ledgerAiAnalysis.js'
-import {
-  currencyExponentFor,
-  parseDecimalToMinor,
-} from '../../shared/ledgerCurrency.js'
+import { currencyExponentFor } from '../../shared/ledgerCurrency.js'
 import type {
   LedgerAccountDto,
   LedgerAccountBalanceTrendDto,
@@ -84,10 +81,10 @@ import type {
   LedgerTransactionQueryOptions,
 } from './repository.js'
 import { isLogicalTransactionQuery } from './repository.js'
+import { transactionAmountSearchMinor } from './transactionSearch.js'
 
 const PERIOD_ORDER = ['today', 'week', 'month', 'year'] as const
 const RECENT_TRANSACTION_LIMIT = 5
-const TRANSACTION_AMOUNT_SEARCH_RE = /^([+-]?)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?$/
 
 export function projectTransferBundle(
   transfer: TransferTransaction,
@@ -229,6 +226,23 @@ function accountDto(
   }
 }
 
+/** Current Ledger balances include every active entry, even future-dated ones. */
+export function projectLedgerAccountOverview(
+  states: readonly { account: LedgerAccount; currentBalanceMinor: number }[],
+) {
+  const assets = states.filter(({ account }) => account.nature === 'asset')
+  const liabilities = states.filter(({ account }) => account.nature === 'liability')
+  const assetTotalMinor = checkedSumMinor(assets.map(({ currentBalanceMinor }) => currentBalanceMinor))
+  const liabilityTotalMinor = checkedSumMinor(liabilities.map(({ currentBalanceMinor }) => currentBalanceMinor))
+  return {
+    assetTotalMinor,
+    liabilityTotalMinor,
+    netWorthMinor: checkedSubMinor(assetTotalMinor, liabilityTotalMinor),
+    assetAccountCount: assets.length,
+    liabilityAccountCount: liabilities.length,
+  }
+}
+
 function isWithinRange(value: number, range: { readonly startMs: number; readonly endMs: number }): boolean {
   return value >= range.startMs && value < range.endMs
 }
@@ -343,6 +357,26 @@ function transferChargesMinor(
   }
 }
 
+export function projectLedgerStatistics(
+  rows: readonly LedgerTransaction[],
+  excludedIds: ReadonlySet<string>,
+  categories: ReadonlyMap<string, LedgerCategory>,
+) {
+  const transactions = statisticsTransactions(rows, excludedIds)
+  const cashflow = cashflowForTransactions(transactions)
+  const { repaymentInterestNetMinor, withdrawalFeeMinor } = transferChargesMinor(transactions, categories)
+  return {
+    transactions,
+    summary: {
+      ...cashflow,
+      balanceAfterRepaymentMinor: checkedSubMinor(cashflow.balanceMinor, cashflow.repaymentMinor),
+      repaymentInterestNetMinor,
+      repaymentOutflowMinor: checkedAddMinor(cashflow.repaymentMinor, repaymentInterestNetMinor),
+      withdrawalFeeMinor,
+    },
+  }
+}
+
 function movementForAccount(
   account: LedgerAccount,
   transactions: readonly LedgerTransaction[],
@@ -438,25 +472,6 @@ function trendForRanges(
       ...cashflowForTransactions(monthTransactions),
     }
   })
-}
-
-function transactionAmountSearchMinor(
-  search: string | undefined,
-  currency: string,
-): number | undefined {
-  if (search === undefined) return undefined
-  const match = TRANSACTION_AMOUNT_SEARCH_RE.exec(search)
-  if (!match) return undefined
-
-  const integer = match[2].replaceAll(',', '')
-  const sign = match[1] === '-' ? '-' : ''
-  const normalized = `${sign}${integer}${match[3] === undefined ? '' : `.${match[3]}`}`
-  try {
-    const parsed = parseDecimalToMinor(normalized, currency)
-    return parsed < 0 ? -parsed : parsed
-  } catch {
-    return undefined
-  }
 }
 
 function normalizeTransactionQuery(
@@ -698,16 +713,7 @@ export function createLedgerProjections(
       : null
     const excludedIds = new Set(repository.listStatisticsExcludedTransactionIds())
 
-    const assetTotalMinor = checkedSumMinor(
-      accountStates
-        .filter((state) => state.account.nature === 'asset')
-        .map((state) => state.currentBalanceMinor),
-    )
-    const liabilityTotalMinor = checkedSumMinor(
-      accountStates
-        .filter((state) => state.account.nature === 'liability')
-        .map((state) => state.currentBalanceMinor),
-    )
+    const { assetTotalMinor, liabilityTotalMinor, netWorthMinor } = projectLedgerAccountOverview(accountStates)
 
     const scopedTransactions = scope === 'all'
       ? allTransactions!
@@ -735,7 +741,7 @@ export function createLedgerProjections(
       currencyExponent: currencyExponentFor(settings.baseCurrency),
       assetTotalMinor,
       liabilityTotalMinor,
-      netWorthMinor: checkedSubMinor(assetTotalMinor, liabilityTotalMinor),
+      netWorthMinor,
       accounts,
       cashflow: cashflowForTransactions(analyticsScopedTransactions),
       categoryBreakdown: categorySlicesForTransactions(analyticsScopedTransactions, categories),
@@ -789,67 +795,10 @@ export function createLedgerProjections(
   function getWealthTrend(months: number, anchorDate?: string): LedgerWealthTrendDto {
     return repository.readSnapshot(() => {
       const nowMs = captureNow()
-      const settings = requireSettings()
-      const { baseCurrency: currency, timezone } = settings
-      const today = ledgerLocalDateForInstant(nowMs, timezone)
-      const anchor = anchorDate === undefined ? today : parseLedgerLocalDate(anchorDate, 'anchorDate')
-      if (anchor > today) {
-        throw ledgerValidationError('anchorDate cannot be in the future', { field: 'anchorDate' })
-      }
-      const [year, month] = anchor.split('-')
-      if (months > Number(year) * 12 + Number(month)) {
-        throw ledgerValidationError('months extends beyond the supported YYYY-MM range', { field: 'months' })
-      }
-      const ranges = calendarMonthRangesForLocalDate(months, anchor, timezone)
-      const end = anchor === today ? exclusiveInstant(nowMs) : localDateRange(anchor, timezone).endMs
-      const accounts = new Map(repository.listAccounts({ includeArchived: true }).map((account) => [
-        account.id,
-        { account, effectMinor: 0 },
-      ]))
-      const points: LedgerWealthTrendPoint[] = []
-
-      function appendPoint(): void {
-        const range = ranges[points.length]!
-        const cutoff = Math.min(range.endMs, end)
-        const asOf = cutoff - 1
-        const date = ledgerLocalDateForInstant(asOf, timezone)
-        let hasData = false
-        let assets = 0
-        let liabilities = 0
-        for (const { account, effectMinor } of accounts.values()) {
-          if (account.openingDate > date) continue
-          hasData = true
-          const balance = checkedAddMinor(account.openingBalanceMinor, effectMinor)
-          if (account.nature === 'asset') assets = checkedAddMinor(assets, balance)
-          else liabilities = checkedAddMinor(liabilities, balance)
-        }
-        points.push({
-          month: range.month,
-          asOf,
-          isPartial: cutoff < range.endMs,
-          hasData,
-          assetTotalMinor: hasData ? assets : null,
-          liabilityTotalMinor: hasData ? liabilities : null,
-          netWorthMinor: hasData ? checkedSubMinor(assets, liabilities) : null,
-        })
-      }
-
-      // Replay each active atomic row once, including rows before the window.
-      // The iterator stops at the final cutoff and holds no transaction history in memory.
-      if (accounts.size > 0) {
-        for (const row of repository.iterateActiveTransactionsBefore(end)) {
-          while (row.occurredAt >= ranges[points.length]!.endMs) appendPoint()
-          const ids = row.type === 'transfer' ? [row.fromAccountId, row.toAccountId] : [row.accountId]
-          for (const id of ids) {
-            const state = accounts.get(id)
-            if (state) {
-              state.effectMinor = checkedAddMinor(state.effectMinor, transactionEffectForAccount(row, state.account))
-            }
-          }
-        }
-      }
-      while (points.length < ranges.length) appendPoint()
-      return { currency, currencyExponent: currencyExponentFor(currency), timezone, anchorDate: anchor, points }
+      return projectLedgerWealthTrend(
+        requireSettings(), repository.listAccounts({ includeArchived: true }),
+        (cutoff) => repository.iterateActiveTransactionsBefore(cutoff), nowMs, months, anchorDate,
+      )
     })
   }
 
@@ -864,6 +813,76 @@ export function createLedgerProjections(
   }
 }
 
+/** Replay active accounting rows ordered by occurredAt, createdAt, then id. */
+export function projectLedgerWealthTrend(
+  settings: LedgerSettings,
+  accountRows: Iterable<LedgerAccount>,
+  transactionsBefore: (exclusiveEnd: number) => Iterable<LedgerTransaction>,
+  nowMs: number,
+  months: number,
+  anchorDate?: string,
+): LedgerWealthTrendDto {
+  const { baseCurrency: currency, timezone } = settings
+  const today = ledgerLocalDateForInstant(nowMs, timezone)
+  const anchor = anchorDate === undefined ? today : parseLedgerLocalDate(anchorDate, 'anchorDate')
+  if (anchor > today) {
+    throw ledgerValidationError('anchorDate cannot be in the future', { field: 'anchorDate' })
+  }
+  const [year, month] = anchor.split('-')
+  if (months > Number(year) * 12 + Number(month)) {
+    throw ledgerValidationError('months extends beyond the supported YYYY-MM range', { field: 'months' })
+  }
+  const ranges = calendarMonthRangesForLocalDate(months, anchor, timezone)
+  const end = anchor === today ? exclusiveInstant(nowMs) : localDateRange(anchor, timezone).endMs
+  const accounts = new Map(Array.from(accountRows, (account) => [
+    account.id,
+    { account, effectMinor: 0 },
+  ]))
+  const points: LedgerWealthTrendPoint[] = []
+
+  function appendPoint(): void {
+    const range = ranges[points.length]!
+    const cutoff = Math.min(range.endMs, end)
+    const asOf = cutoff - 1
+    const date = ledgerLocalDateForInstant(asOf, timezone)
+    let hasData = false
+    let assets = 0
+    let liabilities = 0
+    for (const { account, effectMinor } of accounts.values()) {
+      if (account.openingDate > date) continue
+      hasData = true
+      const balance = checkedAddMinor(account.openingBalanceMinor, effectMinor)
+      if (account.nature === 'asset') assets = checkedAddMinor(assets, balance)
+      else liabilities = checkedAddMinor(liabilities, balance)
+    }
+    points.push({
+      month: range.month,
+      asOf,
+      isPartial: cutoff < range.endMs,
+      hasData,
+      assetTotalMinor: hasData ? assets : null,
+      liabilityTotalMinor: hasData ? liabilities : null,
+      netWorthMinor: hasData ? checkedSubMinor(assets, liabilities) : null,
+    })
+  }
+
+  // Replay each active atomic row once, including rows before the window.
+  if (accounts.size > 0) {
+    for (const row of transactionsBefore(end)) {
+      while (row.occurredAt >= ranges[points.length]!.endMs) appendPoint()
+      const ids = row.type === 'transfer' ? [row.fromAccountId, row.toAccountId] : [row.accountId]
+      for (const id of ids) {
+        const state = accounts.get(id)
+        if (state) {
+          state.effectMinor = checkedAddMinor(state.effectMinor, transactionEffectForAccount(row, state.account))
+        }
+      }
+    }
+  }
+  while (points.length < ranges.length) appendPoint()
+  return { currency, currencyExponent: currencyExponentFor(currency), timezone, anchorDate: anchor, points }
+}
+
 /** Shared finance projection for database queries and the revisioned AI context. */
 export function projectLedgerAnalysis(
   settings: LedgerSettings,
@@ -872,14 +891,13 @@ export function projectLedgerAnalysis(
   excludedIds: ReadonlySet<string>,
   categories: ReadonlyMap<string, LedgerCategory>,
   nowMs: number,
+  displayLabel = (value: string) => value.slice(0, 80),
 ): LedgerAiAnalysisSnapshot {
   const startMs = localDateRange(scope.from, settings.timezone).startMs
   const endMs = localDateRange(scope.to, settings.timezone).endMs
-  const transactions = statisticsTransactions(rows, excludedIds)
-  const cashflow = cashflowForTransactions(transactions)
+  const { transactions, summary } = projectLedgerStatistics(rows, excludedIds, categories)
   const expense = categorySlicesForTransactions(transactions, categories).expense
   const positiveExpenseTotalMinor = ledgerPositiveCategoryTotalMinor(expense)
-  const { repaymentInterestNetMinor, withdrawalFeeMinor } = transferChargesMinor(transactions, categories)
   const snapshot: LedgerAiAnalysisSnapshot = {
     version: 1,
     generatedAt: new Date(nowMs).toISOString(),
@@ -889,13 +907,7 @@ export function projectLedgerAnalysis(
     scope,
     activeTransactionCount: rows.length,
     excludedFromStatisticsCount: rows.length - transactions.length,
-    summary: {
-      ...cashflow,
-      balanceAfterRepaymentMinor: checkedSubMinor(cashflow.balanceMinor, cashflow.repaymentMinor),
-      repaymentInterestNetMinor,
-      repaymentOutflowMinor: checkedAddMinor(cashflow.repaymentMinor, repaymentInterestNetMinor),
-      withdrawalFeeMinor,
-    },
+    summary,
   }
   if (scope.kind === 'trend') {
     const first = Temporal.PlainYearMonth.from(scope.from.slice(0, 7))
@@ -935,9 +947,9 @@ export function projectLedgerAnalysis(
     .map((row) => toLedgerAnalysisTransaction(transactionDto(row, false), accountNames, categoryNames))
     .flatMap((row) => row.type === 'expense' ? [{
       occurredAt: row.occurredAt,
-      category: row.categoryName?.slice(0, 80) ?? null,
+      category: row.categoryName == null ? null : displayLabel(row.categoryName),
       amountMinor: row.amountMinor,
-      ...(scope.kind === 'spending' && row.payee ? { payee: row.payee.slice(0, 80) } : {}),
+      ...(scope.kind === 'spending' && row.payee ? { payee: displayLabel(row.payee) } : {}),
     }] : [])
 
   const repeated = new Map<string, { payee: string; category: string; count: number; totalMinor: number }>()
@@ -947,8 +959,8 @@ export function projectLedgerAnalysis(
       const key = JSON.stringify([payee.trim().toLowerCase(), categoryId])
       const existing = repeated.get(key)
       repeated.set(key, {
-        payee: payee.slice(0, 80),
-        category: (categoryNames.get(categoryId) ?? '').slice(0, 80),
+        payee: displayLabel(payee),
+        category: displayLabel(categoryNames.get(categoryId) ?? ''),
         count: (existing?.count ?? 0) + 1,
         totalMinor: checkedAddMinor(existing?.totalMinor ?? 0, amountMinor),
       })
@@ -959,7 +971,7 @@ export function projectLedgerAnalysis(
     ...snapshot,
     expenseCategories: expense.slice(0, 30).map(({ name, amountMinor }) => {
       return {
-        name: name.slice(0, 80),
+        name: displayLabel(name),
         amountMinor,
         shareBasisPoints: ledgerCategoryShareBasisPoints(amountMinor, positiveExpenseTotalMinor),
       }

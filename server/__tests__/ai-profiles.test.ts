@@ -36,6 +36,35 @@ afterEach(() => {
   else process.env.NUVYN_MASTER_KEY_FILE = originalEnv.file
 })
 
+it('upgrades v59 Profile metadata in place and saves or clears overrides without touching the key', () => {
+  const legacy = new Database(':memory:')
+  try {
+    applyMigrations(legacy, 59)
+    const key = encryptApiKey('fixture-secret', Buffer.from(KEY, 'hex'))
+    legacy.prepare('INSERT INTO ai_profiles VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+      'before-upgrade', 'Before', 'openai', key, 'https://gateway.example/v1', 'gpt-4.1', 1, 1,
+    )
+    legacy.prepare('INSERT OR REPLACE INTO settings VALUES (?, ?)').run('ai.profiles.imported.v1', '1')
+    legacy.prepare('INSERT OR REPLACE INTO settings VALUES (?, ?)').run('ai.active.profileId', 'before-upgrade')
+    applyMigrations(legacy)
+    expect(listAiProfiles(legacy)).toMatchObject({ activeProfileId: 'before-upgrade', profiles: [{ id: 'before-upgrade', configured: true }] })
+    expect(profileRuntime(legacy, 'before-upgrade').modelCapabilities).toBeUndefined()
+    const edited = updateAiProfile(legacy, 'before-upgrade', { contextWindowTokens: 128_000, maxOutputTokens: 8_192 })
+    expect(edited.modelCapabilities).toEqual({ contextWindowTokens: 128_000, maxOutputTokens: 8_192 })
+    expect(profileRuntime(legacy, 'before-upgrade').modelCapabilities).toEqual(edited.modelCapabilities)
+    expect(() => updateAiProfile(legacy, 'before-upgrade', { contextWindowTokens: 1 })).toThrow()
+    expect(() => updateAiProfile(legacy, 'before-upgrade', { maxOutputTokens: 1.5 })).toThrow()
+    expect(() => updateAiProfile(legacy, 'before-upgrade', { maxOutputTokens: 128_000 })).toThrow()
+    expect(updateAiProfile(legacy, 'before-upgrade', { name: 'Renamed' }).modelCapabilities).toEqual(edited.modelCapabilities)
+    expect(updateAiProfile(legacy, 'before-upgrade', { maxOutputTokens: null }).modelCapabilities).toEqual({ contextWindowTokens: 128_000 })
+    expect(updateAiProfile(legacy, 'before-upgrade', { model: 'other-model' }).modelCapabilities).toBeUndefined()
+    expect(legacy.prepare("SELECT encrypted_api_key FROM ai_profiles WHERE id='before-upgrade'").pluck().get()).toBe(key)
+    expect(listAiProfiles(legacy).activeProfileId).toBe('before-upgrade')
+  } finally {
+    legacy.close()
+  }
+})
+
 describe('AI Profile import', () => {
   it.each([[], ['anthropic'], ['openai'], ['anthropic', 'openai']] as const)('preserves configured slots %j with idempotent restart import', (...args) => {
     const providers = args as unknown as string[]

@@ -1431,7 +1431,10 @@ ai.post('/chat', async (c) => {
         await writeEvent({ type: 'finance_progress', phase: 'preparing' })
         if (!ledgerSessionIsCurrent()) throw new ChatError('aborted')
         try {
-          ledgerAnalysis = createLedgerAnalysis(syncLedgerAiContext(db, ledgerUser.id))
+          ledgerAnalysis = createLedgerAnalysis(syncLedgerAiContext(db, ledgerUser.id), Date.now(), {
+            providerCredential: runtimeConfig.apiKey,
+            currentUserMessage: userContent,
+          })
         } catch (error) {
           const reason = error instanceof LedgerError && error.code === 'ledger-not-found'
             ? 'ledger-analysis-uninitialized'
@@ -1459,11 +1462,11 @@ ai.post('/chat', async (c) => {
         signal,
         onEvent: writeEvent,
       }
-      await runChat(runChatOptions)
+      const result = await runChat(runChatOptions)
       if (ledgerRequested) {
         release?.()
         release = null
-        scheduleLedgerAiCompaction(runChatOptions, runtimeConfig, ledgerAuthValid)
+        scheduleLedgerAiCompaction(runChatOptions, runtimeConfig, ledgerAuthValid, result.financeCompaction)
       }
     } catch (err) {
       if (err instanceof ChatError && err.reason === 'aborted') return

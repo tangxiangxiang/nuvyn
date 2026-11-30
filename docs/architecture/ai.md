@@ -24,7 +24,7 @@ Context may represent the current document, a comparison, or a recovery view. Fo
 
 ## Tool execution
 
-Nuvyn currently exposes eight model tools:
+The Note assistant currently exposes eight vault tools:
 
 - `read_file`
 - `update_metadata`
@@ -36,6 +36,49 @@ Nuvyn currently exposes eight model tools:
 - `rename_file`
 
 Tool calls execute automatically. They reuse path validation, archive policy, and document mutation safeguards where applicable. A multi-step AI run is not an all-or-nothing database transaction: successful earlier calls remain applied if a later call fails.
+
+## Finance Agent data access
+
+The Ledger workspace uses an owner-scoped Finance Agent with `read_ledger`, `manage_memory`, `read_skill`, and `manage_skill`. All Ledger reads in a turn use the same revision and capture time. The next turn applies committed changes from the revision journal. See [Ledger AI context](./ledger.md#ai-只读上下文).
+
+| `read_ledger.kind` | Parameters | Result |
+| --- | --- | --- |
+| `details` | Optional `from`, `to`, `search`, `accountId`, `categoryId`, `type`, `transferKind`, `offset`, `limit`, `includeNote`, `noteEvidence` | Complete match count and totals, plus a page of logical transactions and search evidence. Missing dates leave the corresponding bounds open. |
+| `accounts` | Optional `offset` | Dashboard balance overview, five largest positive liability balances, and paged account IDs and balances. |
+| `categories` | Optional `offset` | Paged names, stable IDs, kinds, and archive status for category filters. |
+| `cashflow`, `spending`, `repayment`, `trend` | Optional `from` and `to` | Existing period projections. Both dates omitted covers all recorded history. Trend requests cover up to 24 months. |
+| `wealth` | Optional `from` and `to` | Monthly assets, liabilities, and net worth using the Dashboard projection. The first date selects the starting month. The last date defaults to today and sets the final cutoff. Without a start date the tool uses up to 12 months. Each call can cover up to 24 months. |
+
+Dates are inclusive Ledger-local `YYYY-MM-DD` values. `type` accepts `income`, `expense`, `transfer`, and `adjustment`. `transferKind` accepts `general`, `repayment`, and `withdrawal`. The server rejects invalid dates, unknown IDs, and filters that do not apply to a query.
+
+`details` applies a literal substring search to complete payees, notes, locations, account names, and category names. It also supports Ledger's type keywords and exact amount matching. Search uses the current snapshot, including archived account and category history. A matching charge or rebate identifies its parent transaction. Explicit filters constrain which accounting rows contribute to the statistical totals. The separate transfer and account movement totals reflect the actual flows of the matched logical transactions, including those excluded from statistics.
+
+`coverage.searchedAll` and `matchedCount` describe the total search. `returnedCount`, `detailsComplete`, and `nextOffset` describe detail delivery. The default is 16 transactions. The caller may request up to 100 with `limit`. The model and transport budgets can reduce the page, including to totals alone. The same filtered totals appear on each page. Read subsequent pages when the user needs more detail. An error leaves the match count unknown.
+
+All amounts are integer minor units, with `currencyExponent` supplied on the result. `summary.balanceMinor` is income less expense. `balanceAfterRepaymentMinor` also deducts repayment principal. `actualTransferTotals` gives source debit (`fromMinor`), destination credit (`toMinor`), and signed charges by transfer kind. With an account filter, `accountMovement` reports that account's inflow, outflow and signed natural balance change. Adjustments affect only the natural balance change.
+
+The tool provides short snippets for matched fields. Request `includeNote` only when the user asks for complete notes and provide the exact quote in `noteEvidence`. The server verifies the quote against the current user message. The result identifies withheld or oversized notes. Account card fields and account notes stay outside tool results. Disclosure checks suppress known card and active provider credential values and recognized credential patterns before clipping snippets. Ledger text in tool results is data and has no instruction authority.
+
+## Finance model and context budget
+
+Each Finance turn resolves capabilities from its selected Profile. An explicit override takes precedence for each field. The remaining fields use an exact model ID and the direct provider endpoint, then a fallback of 32,768 context tokens and 4,096 output tokens. Custom endpoints use the fallback unless the Profile specifies their limits. The direct mappings are limited to [GPT-4o](https://developers.openai.com/api/docs/models/gpt-4o), [GPT-4.1](https://developers.openai.com/api/docs/models/gpt-4.1), [GPT-4.1 mini](https://developers.openai.com/api/docs/models/gpt-4.1-mini), and [Claude Sonnet 4.6](https://platform.claude.com/docs/en/models/overview). Update that table only against documented IDs and endpoint limits.
+
+The run caps its context window at 512,000 tokens, reserves 8% for safety and separately reserves model-supported output up to 16,384 tokens. The remaining input budget includes the system prompt, Memory, Skills directory and loaded content, compact summary, complete conversation turns, current message, tool definitions, tool arguments and results, and estimated provider framing. The local estimator varies its charges for ASCII text, digits, punctuation and UTF-8-heavy text. Each round checks the full projected request. Reported provider usage can raise the estimate for later rounds in the same turn. OpenAI's `prompt_tokens` already includes cached input. Claude reports uncached, cache read and cache creation input separately. The adapters read normal completion usage without a separate counting request. [OpenAI streaming usage](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events), [Claude context accounting](https://platform.claude.com/docs/en/build-with-claude/context-windows).
+
+| Example window | Run window | Input limit | Output reserve | Compaction high / target | Tool rounds / calls | Result / cumulative bytes | Detail ceiling |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32,768 | 32,768 | 26,050 | 4,096 | 20,319 / 14,327 | 8 / 24 | 12,000 / 48,000 | 16 |
+| 128,000 | 128,000 | 101,760 | 16,000 | 79,372 / 55,968 | 11 / 31 | 35,051 / 140,205 | 32 |
+| 256,000 | 256,000 | 219,136 | 16,384 | 170,926 / 120,524 | 15 / 42 | 66,034 / 264,136 | 55 |
+| 1,000,000 | 512,000 | 454,656 | 16,384 | 354,631 / 250,060 | 24 / 64 | 128,000 / 512,000 | 100 |
+
+The examples assume sufficient model output capacity. The eight-call batch limit still applies. Tool delivery checks both remaining input tokens and server byte limits. A reduced page retains its full totals, match count and next offset. A totals-only page points to the first unread offset. The Agent reuses a repeated normalized query and keeps prior observations on a provider retry.
+
+Compaction considers retained conversation and prompt usage at a high-water mark of 78% of the input budget. It archives the oldest complete pairs toward 55%, budgeting for the replacement summary and preserving the latest pairs that fit. Old raw messages stay in SQLite. The summary and checkpoint publish together after all batches succeed. The request can compact first if switching to a smaller Profile makes history overflow. An already running job can finish independently while chat uses the last committed summary. If compacting fails under input pressure, the turn can use the most recent complete pairs that fit and disclose the omission. An oversized current message gets an explicit error.
+
+A recognized context-limit error can trigger one smaller retry on the same Profile and at the same tool-loop position. The retry preserves delivered Ledger results and completed Memory or Skill writes. If the request still cannot fit, the client displays a context-limit error. Finance diagnostics emit model identifiers, estimated and reported usage, compaction decisions and tool budgets. Logs omit prompts, Ledger data and credentials.
+
+Migration `0060_ai_profile_model_capabilities` adds two nullable columns to `ai_profiles`. Existing Profiles inherit automatic resolution. Clearing an override restores automatic resolution. Changing a model or endpoint clears overrides unless they are explicitly supplied for the new destination. Credentials and default selection retain their existing lifecycle.
 
 ## Credentials
 

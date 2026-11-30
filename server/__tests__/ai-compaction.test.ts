@@ -16,7 +16,8 @@ const { generateTextMock } = vi.hoisted(() => ({
 
 vi.mock('../ai/llm.js', () => ({ generateText: generateTextMock }))
 
-import { compactAiThreadIfNeeded, compactLedgerAiThreadIfNeeded } from '../ai/compaction'
+import { financeRuntimeBudget } from '../ai/finance-context'
+import { compactAiThreadIfNeeded, compactLedgerAiThreadIfNeeded, financeTurnTokens } from '../ai/compaction'
 
 describe('AI thread compaction', () => {
   let db: Database.Database
@@ -80,117 +81,86 @@ describe('AI thread compaction', () => {
     expect(messages.listMessages(db, session.id)).toHaveLength(40)
   })
 
-  it('automatically archives older Ledger turns with the triggering model and keeps six recent turns', async () => {
+  function financeTurn(threadId: number, topic: string, padding = '', interrupted = false) {
+    messages.appendMessage(db, threadId, 'user', `${topic} ${padding}`, { privateLedgerAnalysis: true })
+    return messages.appendMessage(db, threadId, 'assistant', JSON.stringify({
+      v: 2, text: `Answer: ${topic}`, rounds: [], toolCalls: [], privateLedgerAnalysis: true,
+      ...(interrupted ? { interrupted: true, cancelled: true } : {}),
+    }))
+  }
+
+  it('uses input pressure and keeps a complete recent suffix with the triggering model', async () => {
     const thread = sessions.ensureLedgerAiThread(db, 41)
-    for (let index = 1; index <= 8; index++) {
-      messages.appendMessage(db, thread.session.id, 'user', `Finance topic ${index}`, { privateLedgerAnalysis: true })
-      messages.appendMessage(db, thread.session.id, 'assistant', JSON.stringify({
-        v: 2,
-        text: `Finance answer ${index}`,
-        rounds: [],
-        toolCalls: [],
-        privateLedgerAnalysis: true,
-      }))
-    }
+    const sessionId = thread.session.id
     const runtimeConfig = { provider: 'openai' as const, source: 'db' as const, model: 'selected-model', apiKey: 'test-key' }
+    const options = { db, sessionId, model: 'selected-model', runtimeConfig }
+    for (let index = 1; index <= 8; index++) financeTurn(sessionId, `Finance topic ${index}`)
+    await expect(compactLedgerAiThreadIfNeeded(options)).resolves.toBe(false)
+    expect(generateTextMock).not.toHaveBeenCalled()
 
-    await compactLedgerAiThreadIfNeeded({
-      db,
-      sessionId: thread.session.id,
-      model: 'selected-model',
-      runtimeConfig,
-    })
-
-    expect(generateTextMock).toHaveBeenCalledOnce()
+    for (let index = 1; index <= 5; index++) financeTurn(sessionId, `Detailed topic ${index}`, '账'.repeat(1_500))
+    const original = messages.listMessagesAfter(db, sessionId, 0)
+    await expect(compactLedgerAiThreadIfNeeded(options)).resolves.toBe(true)
     expect(generateTextMock.mock.calls[0]![0].model).toBe('selected-model')
     expect(generateTextMock.mock.calls[0]![0].runtimeConfig).toBe(runtimeConfig)
     expect(generateTextMock.mock.calls[0]![0].user).toContain('Finance topic 1')
-    expect(generateTextMock.mock.calls[0]![0].user).toContain('Finance topic 2')
-    expect(generateTextMock.mock.calls[0]![0].user).not.toContain('Finance topic 3')
-
-    const state = sessions.getAiThreadCompactionState(db, thread.session.id)
-    expect(state?.compactedThroughMessageId).toBe(4)
-    expect(messages.listMessages(db, thread.session.id)).toHaveLength(16)
-    expect(messages.listMessagesAfter(db, thread.session.id, state?.compactedThroughMessageId ?? 0)).toHaveLength(12)
+    const state = sessions.getAiThreadCompactionState(db, sessionId)!
+    const remaining = messages.listMessagesAfter(db, sessionId, state.compactedThroughMessageId) ?? []
+    const retained = messages.extractCompleteLedgerTurns(remaining)
+    expect(retained.length).toBeGreaterThan(0)
+    expect(retained.at(-1)?.userText).toContain('Detailed topic 5')
+    expect(remaining).toHaveLength(retained.length * 2)
+    expect(retained.reduce((sum, turn) => sum + financeTurnTokens(turn), 0))
+      .toBeLessThanOrEqual(financeRuntimeBudget().compactionTargetTokens)
+    expect(messages.listMessagesAfter(db, sessionId, 0)).toEqual(original)
+    const calls = generateTextMock.mock.calls.length
+    await expect(compactLedgerAiThreadIfNeeded(options)).resolves.toBe(false)
+    expect(generateTextMock).toHaveBeenCalledTimes(calls)
   })
 
-  it('deduplicates simultaneous automatic Ledger compaction requests', async () => {
+  it('deduplicates simultaneous compaction requests under token pressure', async () => {
     const thread = sessions.ensureLedgerAiThread(db, 42)
-    for (let index = 1; index <= 8; index++) {
-      messages.appendMessage(db, thread.session.id, 'user', `Finance topic ${index}`, { privateLedgerAnalysis: true })
-      messages.appendMessage(db, thread.session.id, 'assistant', JSON.stringify({
-        v: 2,
-        text: `Finance answer ${index}`,
-        rounds: [],
-        toolCalls: [],
-        privateLedgerAnalysis: true,
-      }))
-    }
+    for (let index = 1; index <= 5; index++) financeTurn(thread.session.id, `Finance topic ${index}`, '账'.repeat(1_500))
     let finish!: (value: { text: string; finishReason: 'stop' }) => void
     generateTextMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
     const options = { db, sessionId: thread.session.id, model: 'test-model' }
     const first = compactLedgerAiThreadIfNeeded(options)
     const second = compactLedgerAiThreadIfNeeded(options)
     await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    expect(generateTextMock).toHaveBeenCalledOnce()
     finish({ text: 'One durable memory', finishReason: 'stop' })
     await expect(Promise.all([first, second])).resolves.toEqual([true, true])
-    expect(generateTextMock).toHaveBeenCalledOnce()
+    const archived = generateTextMock.mock.calls.filter(([call]) => call.user.includes('Finance topic 1'))
+    expect(archived).toHaveLength(1)
   })
 
-  it('uses the effective text threshold before the eight-turn window is full', async () => {
+  it('compacts before eight turns when a few large messages reach the high-water mark', async () => {
     const thread = sessions.ensureLedgerAiThread(db, 43)
-    for (let index = 1; index <= 7; index++) {
-      const long = index > 2 ? 'x'.repeat(3_500) : 'short'
-      messages.appendMessage(db, thread.session.id, 'user', `Finance topic ${index} ${long}`, { privateLedgerAnalysis: true })
-      messages.appendMessage(db, thread.session.id, 'assistant', JSON.stringify({
-        v: 2,
-        text: `Finance answer ${index} ${long}`,
-        rounds: [],
-        toolCalls: [],
-        privateLedgerAnalysis: true,
-      }))
-    }
-
-    await compactLedgerAiThreadIfNeeded({ db, sessionId: thread.session.id, model: 'test-model' })
-
-    expect(generateTextMock).toHaveBeenCalledOnce()
-    expect(generateTextMock.mock.calls[0]![0].user).toContain('Finance topic 1')
-    expect(generateTextMock.mock.calls[0]![0].user).not.toContain('Finance topic 2')
-    expect(sessions.getAiThreadCompactionState(db, thread.session.id)?.compactedThroughMessageId).toBe(2)
+    for (let index = 1; index <= 4; index++) financeTurn(thread.session.id, `Large topic ${index}`, '账'.repeat(1_800))
+    await expect(compactLedgerAiThreadIfNeeded({ db, sessionId: thread.session.id, model: 'test-model' })).resolves.toBe(true)
+    expect(generateTextMock.mock.calls[0]![0].user).toContain('Large topic 1')
+    expect(sessions.getAiThreadCompactionState(db, thread.session.id)?.compactedThroughMessageId).toBeGreaterThan(0)
   })
 
-  it('skips interrupted or cancelled Ledger turns and catches up multi-batch backlogs', async () => {
+  it('publishes the checkpoint only after every batch succeeds, ignoring interrupted turns', async () => {
     const thread = sessions.ensureLedgerAiThread(db, 44)
-    for (let index = 1; index <= 14; index++) {
-      messages.appendMessage(db, thread.session.id, 'user', `Backlog topic ${index}`, { privateLedgerAnalysis: true })
-      messages.appendMessage(db, thread.session.id, 'assistant', JSON.stringify({
-        v: 2,
-        text: `Backlog answer ${index}`,
-        rounds: [],
-        toolCalls: [],
-        privateLedgerAnalysis: true,
-      }))
-      if (index === 3 || index === 9) {
-        messages.appendMessage(db, thread.session.id, 'user', `Bad topic ${index}`, { privateLedgerAnalysis: true })
-        messages.appendMessage(db, thread.session.id, 'assistant', JSON.stringify({
-          v: 2,
-          text: '',
-          rounds: [],
-          toolCalls: [],
-          privateLedgerAnalysis: true,
-          cancelled: true,
-          interrupted: true,
-        }))
-      }
+    const sessionId = thread.session.id
+    for (let index = 1; index <= 12; index++) {
+      financeTurn(sessionId, `Backlog topic ${index}`, '账'.repeat(900))
+      if (index === 3 || index === 9) financeTurn(sessionId, `Bad topic ${index}`, '账'.repeat(2_000), true)
     }
-
-    await compactLedgerAiThreadIfNeeded({ db, sessionId: thread.session.id, model: 'test-model' })
-
-    const state = sessions.getAiThreadCompactionState(db, thread.session.id)
-    expect(state?.compactSummary).toBe('Durable memory')
-    expect(generateTextMock).toHaveBeenCalledOnce()
-    expect(generateTextMock.mock.calls[0]![0].user).not.toContain('Bad topic')
-    const remaining = messages.listMessagesAfter(db, thread.session.id, state?.compactedThroughMessageId ?? 0) ?? []
-    expect(messages.extractCompleteLedgerTurns(remaining)).toHaveLength(6)
+    const original = messages.listMessagesAfter(db, sessionId, 0)!
+    generateTextMock.mockResolvedValueOnce({ text: 'First batch only', finishReason: 'stop' })
+      .mockRejectedValueOnce(new Error('Second batch failed'))
+    const options = { db, sessionId, model: 'test-model' }
+    await expect(compactLedgerAiThreadIfNeeded(options)).rejects.toThrow('Second batch failed')
+    expect(sessions.getAiThreadCompactionState(db, sessionId)).toEqual({ compactSummary: '', compactedThroughMessageId: 0 })
+    expect(messages.listMessagesAfter(db, sessionId, 0)).toEqual(original)
+    expect(generateTextMock.mock.calls.map(([call]) => call.user).join()).not.toContain('Bad topic')
+    financeTurn(sessionId, 'First turn after failure')
+    financeTurn(sessionId, 'Second turn after failure')
+    await expect(compactLedgerAiThreadIfNeeded(options)).resolves.toBe(true)
+    expect(sessions.getAiThreadCompactionState(db, sessionId)).toMatchObject({ compactSummary: 'Durable memory' })
+    expect(messages.listMessagesAfter(db, sessionId, 0)?.slice(0, original.length)).toEqual(original)
   })
 })

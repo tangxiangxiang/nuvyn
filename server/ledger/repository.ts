@@ -9,6 +9,7 @@ import {
   type LedgerSettings,
   type LedgerTransaction,
 } from './domain.js'
+import { transactionSearchTypes } from './transactionSearch.js'
 import { ledgerValidationError } from './errors.js'
 import {
   assertSafeMinor,
@@ -956,39 +957,18 @@ function idempotencyParams(record: LedgerIdempotencyRecord): IdempotencyParams {
   }
 }
 
-const LEDGER_TRANSACTION_SEARCH_TYPE_TERMS = {
-  income: '收入',
-  expense: '支出',
-  repayment: '还款',
-  withdrawal: '提现',
-  transfer: '转账',
-  adjustment: '余额调整',
-} as const
-
-function transactionTypeSearchClauses(
-  search: string,
-  alias = 'ledger_transactions',
-): string[] {
-  const clauses: string[] = []
-  if (LEDGER_TRANSACTION_SEARCH_TYPE_TERMS.income.includes(search)) {
-    clauses.push(`(${alias}.type = 'income' AND ${alias}.group_id IS NULL)`)
-  }
-  if (LEDGER_TRANSACTION_SEARCH_TYPE_TERMS.expense.includes(search)) {
-    clauses.push(`(${alias}.type = 'expense' OR (${alias}.type = 'income' AND ${alias}.group_id IS NOT NULL))`)
-  }
-  if (LEDGER_TRANSACTION_SEARCH_TYPE_TERMS.repayment.includes(search)) {
-    clauses.push(`(${alias}.type = 'transfer' AND ${alias}.transfer_kind = 'repayment')`)
-  }
-  if (LEDGER_TRANSACTION_SEARCH_TYPE_TERMS.withdrawal.includes(search)) {
-    clauses.push(`(${alias}.type = 'transfer' AND ${alias}.transfer_kind = 'withdrawal')`)
-  }
-  if (LEDGER_TRANSACTION_SEARCH_TYPE_TERMS.transfer.includes(search)) {
-    clauses.push(`(${alias}.type = 'transfer' AND ${alias}.transfer_kind = 'general')`)
-  }
-  if (LEDGER_TRANSACTION_SEARCH_TYPE_TERMS.adjustment.includes(search)) {
-    clauses.push(`${alias}.type = 'adjustment'`)
-  }
-  return clauses
+function transactionTypeSearchClauses(search: string, alias: string): string[] {
+  return transactionSearchTypes(search).map((type) => {
+    switch (type) {
+      case 'income': return `(${alias}.type = 'income' AND ${alias}.group_id IS NULL)`
+      case 'expense': return `(${alias}.type = 'expense' OR (${alias}.type = 'income' AND ${alias}.group_id IS NOT NULL))`
+      case 'adjustment': return `${alias}.type = 'adjustment'`
+      case 'general':
+      case 'repayment':
+      case 'withdrawal':
+        return `(${alias}.type = 'transfer' AND ${alias}.transfer_kind = '${type}')`
+    }
+  })
 }
 
 function transactionSearchPredicate(
@@ -998,7 +978,7 @@ function transactionSearchPredicate(
   const search = options.search ?? ''
   const amountSearch = options.searchAmountMinor !== undefined
   const typeSearchClauses = transactionTypeSearchClauses(search, alias)
-  const matchesExpenseType = LEDGER_TRANSACTION_SEARCH_TYPE_TERMS.expense.includes(search)
+  const matchesExpenseType = transactionSearchTypes(search).includes('expense')
   return `(
     ${alias}.location LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
     OR ${alias}.payee LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE

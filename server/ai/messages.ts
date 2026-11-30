@@ -213,6 +213,28 @@ export function extractCompleteLedgerTurns(input: readonly Message[]): CompleteL
   return turns
 }
 
+/** Stream adjacent complete Finance pairs without reading the whole transcript into memory. */
+export function* iterateCompleteLedgerTurns(
+  db: DatabaseT,
+  sessionId: number,
+  afterMessageId: number,
+  newestFirst = false,
+): IterableIterator<CompleteLedgerTurn> {
+  const rows = db.prepare(`
+    SELECT id, session_id, role, content, created_at
+    FROM messages
+    WHERE session_id = ? AND id > ?
+    ORDER BY id ${newestFirst ? 'DESC' : 'ASC'}
+  `).iterate(sessionId, afterMessageId)
+  let last: Message | undefined
+  for (const row of rows) {
+    const current = rowToMessage(row)
+    const turn = last && (newestFirst ? extractCompleteLedgerTurn(current, last) : extractCompleteLedgerTurn(last, current))
+    if (turn) yield turn
+    last = turn ? undefined : current
+  }
+}
+
 const MAX_TITLE_CODEPOINTS = 30
 
 /**

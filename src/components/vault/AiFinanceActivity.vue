@@ -9,11 +9,13 @@ const props = defineProps<{ activity: FinanceActivity[]; streaming: boolean }>()
 const { t } = useI18n()
 const operations: Record<FinanceActivity['operation'], string> = {
   accounts: 'ai.finance_accounts',
+  categories: 'ai.finance_categories',
   details: 'ai.finance_details',
   cashflow: 'ai.finance_cashflow',
   spending: 'ai.finance_spending',
   trend: 'ai.finance_trend',
   repayment: 'ai.finance_repayment',
+  wealth: 'ai.finance_wealth',
   memory_add: 'ai.finance_activity_memory_add',
   memory_update: 'ai.finance_activity_memory_update',
   memory_delete: 'ai.finance_activity_memory_delete',

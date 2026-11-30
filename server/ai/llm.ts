@@ -25,7 +25,8 @@
 import Anthropic from '@anthropic-ai/sdk'
 import type { Message } from '@anthropic-ai/sdk/resources/messages/messages'
 import OpenAI from 'openai'
-import { ChatError } from './errors.js'
+import { ChatError, providerContextLimit } from './errors.js'
+import { anthropicTokenUsage, openAiTokenUsage, type AiTokenUsage } from './provider-usage.js'
 import { getDb } from '../db.js'
 import {
   AiKeyConfigurationError,
@@ -97,7 +98,7 @@ async function createOpenAiCompletion(
   try {
     return await create(first, { signal })
   } catch (error) {
-    if (!isOpenAiMaxTokensUnsupported(error)) throw error
+    if (providerContextLimit(error) || !isOpenAiMaxTokensUnsupported(error)) throw error
     // Exactly one compatibility retry. Remove max_tokens rather than sending
     // both fields because several gateways reject a request containing both.
     const { max_tokens: _ignored, ...withoutLegacyLimit } = first
@@ -304,10 +305,12 @@ export interface StreamRoundOpts {
   onToken: (text: string) => void
   /** Optional per-request output cap. Omitted requests keep the shared default. */
   maxOutputTokens?: number
+  reportUsage?: boolean
   signal?: AbortSignal
 }
 
 export interface StreamRoundResult {
+  usage?: AiTokenUsage
   text: string
   toolCalls: NormalizedToolCall[]
   /* Why the round stopped. 'stop' = model produced a final answer,
@@ -369,7 +372,7 @@ class AnthropicBackend implements ChatBackend {
       system: opts.system,
       messages: anthropicMessages,
       ...(tools.length > 0 ? { tools, tool_choice: { type: 'auto' as const } } : {}),
-    })
+    }, { signal: opts.signal })
 
     const result = await pumpStream(
       stream as unknown as Parameters<typeof pumpStream>[0],
@@ -392,7 +395,8 @@ class AnthropicBackend implements ChatBackend {
     const finishReason: StreamRoundResult['finishReason'] =
       result.finalMessage.stop_reason === 'tool_use' ? 'tool_calls'
       : normalizeAnthropicFinishReason(result.finalMessage.stop_reason)
-    return { text, toolCalls, finishReason }
+    const usage = anthropicTokenUsage(result.finalMessage.usage)
+    return { text, toolCalls, finishReason, ...(usage ? { usage } : {}) }
   }
 }
 
@@ -470,16 +474,30 @@ class OpenAIBackend implements ChatBackend {
       },
     }))
 
+    const createStream = (includeUsage: boolean) => createOpenAiCompletion(client, {
+      model: opts.model,
+      messages: openaiMessages,
+      ...(tools.length > 0 ? { tools, tool_choice: 'auto' as const } : {}),
+      stream: true,
+      ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
+    }, opts.maxOutputTokens ?? MAX_TOKENS, opts.signal) as Promise<AsyncIterable<OpenAI.ChatCompletionChunk>>
     let response
     try {
-      response = await createOpenAiCompletion(client, {
-        model: opts.model,
-        messages: openaiMessages,
-        ...(tools.length > 0 ? { tools, tool_choice: 'auto' as const } : {}),
-        stream: true,
-      }, opts.maxOutputTokens ?? MAX_TOKENS, opts.signal) as AsyncIterable<OpenAI.ChatCompletionChunk>
+      try {
+        response = await createStream(opts.reportUsage === true)
+      } catch (err) {
+        const status = (err as { status?: number })?.status
+        const message = errorMessage(err)
+        const rejectsUsage = (status === 400 || status === 422)
+          && /stream_options|include_usage/i.test(message)
+          && /unsupported|not supported|unknown|unrecognized|invalid|extra|not allowed/i.test(message)
+        if (!opts.reportUsage || opts.signal?.aborted || providerContextLimit(err) || !rejectsUsage) throw err
+        response = await createStream(false)
+      }
     } catch (err) {
       if (opts.signal?.aborted) throw new ChatError('aborted')
+      const contextFailure = providerContextLimit(err)
+      if (contextFailure) throw contextFailure
       if (tools.length > 0 && isOpenAiToolsUnsupported(err)) {
         throw new ChatError(
           'llm-error',
@@ -500,7 +518,9 @@ class OpenAIBackend implements ChatBackend {
     let text = ''
     const toolCallAccum = new Map<number, { id?: string; name?: string; arguments: string }>()
     let finishReason: StreamRoundResult['finishReason'] = 'other'
+    let usage: AiTokenUsage | undefined
     for await (const chunk of response) {
+      if (chunk.usage) usage = openAiTokenUsage(chunk.usage)
       const choice = chunk.choices?.[0]
       if (!choice) continue
       const delta = choice.delta
@@ -537,7 +557,7 @@ class OpenAIBackend implements ChatBackend {
       }
       toolCalls.push({ id: entry.id, name: entry.name, input: parsed })
     }
-    return { text, toolCalls, finishReason }
+    return { text, toolCalls, finishReason, ...(usage ? { usage } : {}) }
   }
 }
 
@@ -604,11 +624,11 @@ export async function pumpStream(
       onToken(text)
     })
     stream.on('error', (err: Error) => {
-      reject(new ChatError('llm-error', err.message))
+      reject(providerContextLimit(err) ?? new ChatError('llm-error', err.message))
     })
     stream.finalMessage()
       .then((m) => resolve({ text: fullText, finalMessage: m as Message }))
-      .catch((err: Error) => reject(new ChatError('llm-error', err.message)))
+      .catch((err: Error) => reject(providerContextLimit(err) ?? new ChatError('llm-error', err.message)))
     signal?.addEventListener('abort', () => {
       reject(new ChatError('aborted'))
     })

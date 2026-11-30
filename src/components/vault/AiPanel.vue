@@ -683,7 +683,9 @@ onBeforeUnmount(() => {
           type="warning"
           :show-icon="false"
           class="ai-ledger-status"
-        >{{ t(history.errorState.value === 'ledger-analysis-uninitialized' ? 'ai.ledger_uninitialized' : 'ai.ledger_unavailable') }}</NAlert>
+        >{{ t(history.errorState.value === 'ledger-analysis-uninitialized' ? 'ai.ledger_uninitialized'
+          : history.errorState.value === 'ledger-analysis-context-limit' ? 'ai.ledger_context_limit'
+          : 'ai.ledger_unavailable') }}</NAlert>
         <p v-if="isLedger && ledgerLoadFailed" class="ai-ledger-status" role="status">{{ t('ai.ledger_unavailable') }}</p>
       </template>
 

@@ -1,11 +1,21 @@
 # AI
 
+## Ask about your Ledger
+
+Open the assistant in Ledger to look up a person, merchant, place, or keyword in a transaction note. You can narrow the search by date, account, category, or transaction type. The totals cover all matches even when the answer shows only the first page. Ask for the remaining transactions or complete notes if you need them. The assistant can quote short matching snippets, and it withholds recognized payment and credential data.
+
+Try “Find transfers mentioning North Cafe and tell me how much left my account,” “Show my total assets, liabilities, and net worth,” or “Compare my month-end net worth for the past six months.” Current totals follow the Ledger dashboard, including active future-dated entries. Historical points use Ledger-local cutoffs and mark an unfinished month as partial.
+
 ## Manage AI Profiles
 
 Open **Settings → AI**, click **Add profile**, and enter a name, protocol
 (Anthropic or OpenAI), API key, optional HTTP(S) API root and model. Multiple
 profiles may use the same protocol. The name identifies your configuration;
 protocol specifies the API format, not the service brand.
+
+Open **Advanced model capabilities** to enter the context window and maximum output in tokens for AI Finance. Leave the fields blank for automatic limits. For a compatible gateway, use the limits documented for your specific endpoint and model. Each new turn uses the selected Profile's settings and stays in the same Finance conversation when you switch models.
+
+Finance keeps complete recent messages while they fit. It summarizes older turns as the model window fills, and the original conversation remains available. If a smaller model or gateway cannot fit a request, shorten the current question or select a Profile with a larger context window.
 
 Click **Save**, then explicitly choose **Set as default** when the profile should
 serve Chat and document/metadata generation. Adding or selecting a profile for

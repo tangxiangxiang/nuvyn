@@ -1,7 +1,28 @@
-import type { LedgerCashflowSummary, LedgerTrendPoint } from './ledgerProtocol.js'
+import type { LedgerCashflowSummary, LedgerTransactionType, LedgerTransferKind, LedgerTrendPoint } from './ledgerProtocol.js'
 
 export const LEDGER_AI_ANALYSIS_KINDS = ['cashflow', 'spending', 'trend', 'repayment'] as const
 export type LedgerAiAnalysisKind = typeof LEDGER_AI_ANALYSIS_KINDS[number]
+export const LEDGER_FINANCE_READ_KINDS = ['accounts', 'categories', 'details', 'wealth', ...LEDGER_AI_ANALYSIS_KINDS] as const
+
+export interface LedgerFinanceDetailsQuery {
+  readonly kind: 'details'
+  /** Inclusive Ledger-local dates. Omitted bounds are open. */
+  readonly from?: string
+  readonly to?: string
+  readonly search?: string
+  readonly accountId?: string
+  readonly categoryId?: string
+  readonly type?: LedgerTransactionType
+  readonly transferKind?: LedgerTransferKind
+  readonly offset: number
+  readonly limit?: number
+  readonly includeNote: boolean
+}
+
+export type LedgerFinanceQuery = LedgerFinanceDetailsQuery
+  | { kind: 'accounts'; offset: number }
+  | { kind: 'categories'; offset: number }
+  | { kind: LedgerAiAnalysisKind | 'wealth'; from: string; to: string; offset: 0 }
 
 export interface LedgerAiAnalysisScope {
   readonly kind: LedgerAiAnalysisKind
@@ -56,7 +77,7 @@ export type FinanceAgentProgress = { type: 'finance_progress'; phase: FinanceAge
 
 /** Display metadata only. Never includes a tool's arguments or result. */
 const financeOperations = [
-  'accounts', 'details', ...LEDGER_AI_ANALYSIS_KINDS,
+  ...LEDGER_FINANCE_READ_KINDS,
   'memory_add', 'memory_update', 'memory_delete',
   'skill_monthly_review', 'skill_spending_analysis', 'skill_debt_analysis', 'skill_cashflow_analysis', 'skill_financial_planning',
   'skill_read', 'skill_create', 'skill_update',
