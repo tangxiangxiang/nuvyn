@@ -7,6 +7,7 @@ import type { AiLiveContextCapture, AiDocumentContext, AiLiveContextSnapshot } f
 import { useAiHistory, useLedgerAiHistory } from '../../../composables/vault/useAiHistory'
 import { useI18n } from '../../../composables/useI18n'
 import { useToast } from '../../../composables/useToast'
+import type { WorkspaceKind } from '../../../lib/workspace'
 import AiPanel from '../AiPanel.vue'
 import AiChatMessages from '../AiChatMessages.vue'
 import AiComposer from '../AiComposer.vue'
@@ -83,8 +84,14 @@ function documentCapture(path = 'notes/a.md'): AiLiveContextCapture {
 function mountPanel(
   capture: () => AiLiveContextCapture = () => ({ status: 'none' }),
   panelProps: Record<string, unknown> = {},
-): { wrapper: VueWrapper; bridge: Ref<NoteAiContextBridge | null>; publishFileChange: ReturnType<typeof vi.fn> } {
+): {
+  wrapper: VueWrapper
+  bridge: Ref<NoteAiContextBridge | null>
+  publishFileChange: ReturnType<typeof vi.fn>
+  setWorkspaceKind: (kind: WorkspaceKind) => void
+} {
   const publishFileChange = vi.fn()
+  const workspaceKind = ref<WorkspaceKind>((panelProps.workspaceKind as WorkspaceKind | undefined) ?? null)
   const bridge = ref<NoteAiContextBridge | null>({
     capture,
     publishFileChange,
@@ -97,10 +104,10 @@ function mountPanel(
         settingsRequestTick: ref(0),
         noteAiContext: bridge,
       })
-      return () => h(AiPanel, { open: true, ...panelProps })
+      return () => h(AiPanel, { open: true, ...panelProps, workspaceKind: workspaceKind.value })
     },
   }))
-  return { wrapper, bridge, publishFileChange }
+  return { wrapper, bridge, publishFileChange, setWorkspaceKind: (kind: WorkspaceKind) => { workspaceKind.value = kind } }
 }
 
 async function typeAndSend(wrapper: VueWrapper, text: string): Promise<void> {
@@ -161,6 +168,45 @@ describe('global AI panel', () => {
     await nextTick()
     expect(history.loadActive).toHaveBeenCalledOnce()
     expect(history.loadThread).not.toHaveBeenCalled()
+  })
+
+  it('maximizes and restores the existing panel without resetting its draft or conversation', async () => {
+    const messages = [{ id: 42, sessionId: 2, role: 'assistant' as const, content: 'Existing answer', createdAt: 1 }]
+    history.messages.value = messages
+    const { wrapper, setWorkspaceKind } = mountPanel(undefined, { workspaceKind: 'vault' })
+    const panel = wrapper.get('[data-testid="global-ai-panel"]')
+    await wrapper.get('textarea').setValue('Draft to keep')
+
+    const toggle = wrapper.get('[data-testid="global-ai-maximize"]')
+    expect(toggle.attributes('aria-label')).toBe(useI18n().t('ai.maximize'))
+    expect(panel.classes()).not.toContain('is-maximized')
+
+    await toggle.trigger('click')
+    await flushPromises()
+
+    expect(panel.classes()).toContain('is-maximized')
+    expect(toggle.attributes('aria-label')).toBe(useI18n().t('ai.restore_window'))
+    expect(toggle.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('textarea').element.value).toBe('Draft to keep')
+    expect(history.messages.value).toEqual(messages)
+    expect(history.sendAndStream).not.toHaveBeenCalled()
+
+    setWorkspaceKind('ledger')
+    await nextTick()
+    await flushPromises()
+    expect(panel.classes()).toContain('is-maximized')
+    expect(panel.get('.ai-floating-title').text()).toBe(useI18n().t('ai.finance'))
+    setWorkspaceKind('vault')
+    await nextTick()
+    expect(panel.classes()).toContain('is-maximized')
+
+    await toggle.trigger('click')
+    await flushPromises()
+
+    expect(panel.classes()).not.toContain('is-maximized')
+    expect(toggle.attributes('aria-label')).toBe(useI18n().t('ai.maximize'))
+    expect(wrapper.get('textarea').element.value).toBe('Draft to keep')
+    expect(history.messages.value).toEqual(messages)
   })
 
   it('does not flash the ordinary welcome while history is loading', async () => {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NAlert, NButton, NIcon } from 'naive-ui'
-import { History, MessagePlus, X } from '@vicons/tabler'
+import { NAlert, NButton, NIcon, NTooltip } from 'naive-ui'
+import { History, Maximize, MessagePlus, Minimize, X } from '@vicons/tabler'
 import { useAiHistory, useLedgerAiHistory } from '../../composables/vault/useAiHistory'
 import type { AiLiveContextCapture } from '../../composables/vault/aiLiveContext'
 import { AppShellContextKey } from '../../composables/appShellContext'
@@ -69,12 +69,14 @@ const showSessionPicker = ref(false)
 const showFinanceMemory = ref(false)
 const showFinanceSkills = ref(false)
 const isDragging = ref(false)
+const isMaximized = ref(false)
 const isMobileViewport = ref(typeof window !== 'undefined' && window.innerWidth <= 640)
 const blockingOverlay = ref(false)
 const panelObscured = computed(() => blockingOverlay.value || showSessionPicker.value || showFinanceMemory.value)
 const visualViewport = ref<{ top: number; height: number } | null>(null)
 const panelWidth = 720
 const position = ref<{ left: number; top: number } | null>(null)
+const workspaceChromeOffset = ref(0)
 const aiProfiles = ref<AiModelOption[]>([])
 const profilesLoaded = ref(false)
 const profilesLoading = ref(false)
@@ -184,11 +186,14 @@ const panelStyle = computed(() => {
       ? { '--ai-viewport-top': `${visualViewport.value.top}px`, '--ai-viewport-height': `${visualViewport.value.height}px` }
       : undefined
   }
+  const chromeOffset = workspaceChromeOffset.value
+  if (isMaximized.value) return { '--ai-workspace-top': `${chromeOffset}px` }
   if (!position.value) return undefined
   return {
     left: `${position.value.left}px`,
     top: `${position.value.top}px`,
-    '--ai-floating-chrome-bottom': `${workspaceChromeBottom()}px`,
+    '--ai-floating-chrome-bottom': `${chromeOffset}px`,
+    '--ai-workspace-top': `${chromeOffset}px`,
   }
 })
 
@@ -217,6 +222,10 @@ function workspaceChromeBottom(): number {
     navRect && navRect.height > 0 ? navRect.bottom : 0,
     triggerRect && triggerRect.height > 0 ? triggerRect.bottom : 0,
   )
+}
+
+function updateWorkspaceChromeOffset(): void {
+  workspaceChromeOffset.value = workspaceChromeBottom()
 }
 
 function defaultPosition(): { left: number; top: number } {
@@ -272,17 +281,40 @@ function syncVisualViewport(): void {
 function syncViewport(): void {
   syncVisualViewport()
   isMobileViewport.value = window.innerWidth <= 640
-  if (isMobileViewport.value) return
+  updateWorkspaceChromeOffset()
+  if (isMobileViewport.value || isMaximized.value) return
   position.value = clampPosition(position.value ?? defaultPosition())
   persistPosition()
 }
 
 async function normalizePosition(): Promise<void> {
   await nextTick()
-  if (!isMobileViewport.value) {
+  if (!isMobileViewport.value && !isMaximized.value) {
     position.value = clampPosition(position.value ?? defaultPosition())
     persistPosition()
   }
+}
+
+async function toggleMaximized(): Promise<void> {
+  if (isMobileViewport.value) return
+  if (isMaximized.value) {
+    isMaximized.value = false
+    await nextTick()
+    if (isMobileViewport.value) return
+    position.value = clampPosition(position.value ?? defaultPosition())
+    persistPosition()
+    return
+  }
+
+  updateWorkspaceChromeOffset()
+  if (drag) {
+    try {
+      if (drag.element.hasPointerCapture(drag.pointerId)) drag.element.releasePointerCapture(drag.pointerId)
+    } catch { /* the browser may already have released pointer capture */ }
+    drag = null
+    isDragging.value = false
+  }
+  isMaximized.value = true
 }
 
 function isInteractiveTarget(target: EventTarget | null): boolean {
@@ -291,7 +323,7 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
 }
 
 function onDragStart(event: PointerEvent): void {
-  if (isMobileViewport.value || isInteractiveTarget(event.target)) return
+  if (isMobileViewport.value || isMaximized.value || isInteractiveTarget(event.target)) return
   if (event.pointerType === 'mouse' && event.button !== 0) return
   const element = event.currentTarget
   if (!(element instanceof HTMLElement)) return
@@ -406,6 +438,11 @@ watch(isLedger, (ledger) => {
     showSessionPicker.value = false
     historyTrigger = null
   }
+})
+
+watch(() => props.workspaceKind, async () => {
+  await nextTick()
+  updateWorkspaceChromeOffset()
 })
 
 function loadAvailableWorkspaceAiData(): void {
@@ -575,7 +612,12 @@ onBeforeUnmount(() => {
       ref="panelRef"
       v-show="props.open"
       class="ai-panel ai-floating-panel"
-      :class="{ 'is-dragging': isDragging, 'is-mobile': isMobileViewport, 'is-obscured': panelObscured }"
+      :class="{
+        'is-dragging': isDragging,
+        'is-mobile': isMobileViewport,
+        'is-maximized': isMaximized && !isMobileViewport && props.open,
+        'is-obscured': panelObscured,
+      }"
       :style="panelStyle"
       :aria-label="title"
       :aria-hidden="panelObscured || undefined"
@@ -591,7 +633,7 @@ onBeforeUnmount(() => {
           @pointerup="finishDrag"
           @pointercancel="finishDrag"
           @lostpointercapture="finishDrag"
-          @dblclick="!isInteractiveTarget($event.target) && !isMobileViewport && restoreDefaultPosition()"
+          @dblclick="!isInteractiveTarget($event.target) && !isMobileViewport && !isMaximized && restoreDefaultPosition()"
         >
           <span class="ai-floating-title">{{ title }}</span>
         </div>
@@ -619,6 +661,22 @@ onBeforeUnmount(() => {
             data-testid="global-ai-history"
             @click="openSessionPicker"
           ><NIcon aria-hidden="true"><History /></NIcon></NButton>
+          <NTooltip v-if="!isMobileViewport" :show-arrow="false" placement="bottom">
+            <template #trigger>
+              <NButton
+                class="ai-header-btn ai-floating-maximize"
+                attr-type="button"
+                text
+                :bordered="false"
+                :title="t(isMaximized ? 'ai.restore_window' : 'ai.maximize')"
+                :aria-label="t(isMaximized ? 'ai.restore_window' : 'ai.maximize')"
+                :aria-pressed="isMaximized"
+                data-testid="global-ai-maximize"
+                @click="toggleMaximized"
+              ><NIcon aria-hidden="true"><Minimize v-if="isMaximized" /><Maximize v-else /></NIcon></NButton>
+            </template>
+            {{ t(isMaximized ? 'ai.restore_window' : 'ai.maximize') }}
+          </NTooltip>
           <NButton
             class="ai-header-btn ai-floating-close"
             attr-type="button"

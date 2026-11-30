@@ -202,6 +202,120 @@ test('global AI drag position persists, stays in view, and resets on title doubl
   expect(reset.top).toBeLessThan(moved.top)
 })
 
+test('global AI maximizes below the navbar and restores its floating position and state', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await gotoVaultReady(page)
+  const trigger = page.getByTestId('global-ai-trigger')
+  await trigger.click()
+  const panel = page.getByTestId('global-ai-panel')
+  const input = panel.locator('textarea')
+  await expect(panel).toBeVisible()
+  await expect(panel).not.toHaveClass(/\bis-maximized\b/)
+  await expect(panel.getByTestId('global-ai-maximize')).toHaveAttribute('aria-label', /最大化|Maximize/)
+  await input.fill('Draft survives display changes')
+  await expect(panel).toHaveCSS('transform', 'none')
+  await expect(panel).toHaveCSS('opacity', '1')
+  await page.screenshot({ path: testInfo.outputPath('ai-panel-floating.png') })
+  const documentWidthBeforeMaximize = await page.evaluate(() => document.documentElement.scrollWidth)
+
+  await panel.getByTestId('global-ai-maximize').click()
+  await expect(panel).toHaveClass(/\bis-maximized\b/)
+  await expect(panel.getByTestId('global-ai-maximize')).toHaveAttribute('aria-label', /还原窗口|Restore window/)
+  await page.screenshot({ path: testInfo.outputPath('ai-panel-maximized.png') })
+  const lightBackground = await panel.evaluate(element => getComputedStyle(element).backgroundColor)
+  await page.locator('.navbar .theme-toggle').click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await expect.poll(() => panel.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(lightBackground)
+  await page.locator('.navbar .theme-toggle').click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+
+  for (const width of [1920, 1440, 1280, 1024, 768]) {
+    await page.setViewportSize({ width, height: 960 })
+    await expect.poll(async () => panel.evaluate(element => element.getBoundingClientRect().width)).toBe(width)
+    const layout = await panel.evaluate((element) => {
+      const panelRect = element.getBoundingClientRect()
+      const navbar = document.querySelector('.navbar')!.getBoundingClientRect()
+      const triggerRect = document.querySelector('[data-testid="immersive-global-ai-trigger"]')?.getBoundingClientRect()
+      const messageList = element.querySelector('.ai-message-list')!.getBoundingClientRect()
+      const composerCard = element.querySelector('.ai-composer-card')!.getBoundingClientRect()
+      return {
+        left: panelRect.left,
+        right: panelRect.right,
+        top: panelRect.top,
+        bottom: panelRect.bottom,
+        chromeBottom: Math.max(navbar.bottom, triggerRect?.bottom ?? 0),
+        borderRadius: getComputedStyle(element).borderRadius,
+        boxShadow: getComputedStyle(element).boxShadow,
+        messageLeft: messageList.left,
+        messageRight: messageList.right,
+        composerLeft: composerCard.left,
+        composerRight: composerCard.right,
+        messageWidth: messageList.width,
+        composerWidth: composerCard.width,
+        panelWidth: panelRect.width,
+        panelScrollWidth: element.scrollWidth,
+        panelClientWidth: element.clientWidth,
+      }
+    })
+    expect(layout.left).toBe(0)
+    expect(layout.right).toBe(width)
+    expect(layout.top).toBeCloseTo(layout.chromeBottom, 0)
+    expect(layout.bottom).toBe(960)
+    expect(layout.borderRadius).toBe('0px')
+    expect(layout.boxShadow).toBe('none')
+    expect(layout.messageWidth).toBeLessThanOrEqual(860)
+    expect(layout.composerWidth).toBeLessThanOrEqual(860)
+    expect(layout.panelScrollWidth).toBeLessThanOrEqual(layout.panelClientWidth)
+    expect(Math.abs(layout.messageLeft - layout.composerLeft)).toBeLessThanOrEqual(1)
+    expect(Math.abs(layout.messageRight - layout.composerRight)).toBeLessThanOrEqual(1)
+    expect(await page.evaluate(() => getComputedStyle(document.body).overflowX)).toBe('hidden')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(Math.max(width, documentWidthBeforeMaximize))
+  }
+
+  for (const width of [430, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect(panel).toHaveClass(/\bis-mobile\b/)
+    await expect(panel).not.toHaveClass(/\bis-maximized\b/)
+    await expect(panel.getByTestId('global-ai-maximize')).toHaveCount(0)
+    await expect(panel).toHaveCSS('width', `${width}px`)
+    const mobileWidths = await panel.evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth }))
+    expect(mobileWidths.scroll).toBeLessThanOrEqual(mobileWidths.client)
+  }
+
+  await page.setViewportSize({ width: 1024, height: 768 })
+  await expect(panel).toHaveClass(/\bis-maximized\b/)
+  await expect.poll(async () => panel.evaluate(element => element.getBoundingClientRect().bottom)).toBe(768)
+  expect(await input.inputValue()).toBe('Draft survives display changes')
+
+  await panel.getByTestId('global-ai-close').click()
+  await expect(panel).toBeHidden()
+  await expect(panel).not.toHaveClass(/\bis-maximized\b/)
+  expect(await page.evaluate(() => document.body.matches(':has(.ai-panel.is-maximized)'))).toBe(false)
+  await trigger.click()
+  await expect(panel).toBeVisible()
+  await expect(panel).toHaveClass(/\bis-maximized\b/)
+  expect(await page.evaluate(() => document.body.matches(':has(.ai-panel.is-maximized)'))).toBe(true)
+  expect(await input.inputValue()).toBe('Draft survives display changes')
+
+  await panel.getByTestId('global-ai-maximize').click()
+  await expect(panel).not.toHaveClass(/\bis-maximized\b/)
+  await expect.poll(async () => panel.evaluate((element) => {
+    const navbarBottom = document.querySelector('.navbar')!.getBoundingClientRect().bottom
+    const immersiveTriggerBottom = document.querySelector('[data-testid="immersive-global-ai-trigger"]')?.getBoundingClientRect().bottom ?? 0
+    return element.getBoundingClientRect().top - Math.max(navbarBottom, immersiveTriggerBottom) - 8
+  })).toBeGreaterThanOrEqual(0)
+  const restored = await panel.evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    const navbarBottom = document.querySelector('.navbar')!.getBoundingClientRect().bottom
+    return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, navbarBottom }
+  })
+  expect(restored.left).toBeGreaterThanOrEqual(8)
+  expect(restored.right).toBeLessThanOrEqual(1024 - 8)
+  expect(restored.top).toBeGreaterThanOrEqual(restored.navbarBottom + 8)
+  expect(restored.bottom).toBeLessThanOrEqual(768 - 8)
+  expect(await input.inputValue()).toBe('Draft survives display changes')
+})
+
 test('model selection uses configured Profiles, preserves drafts, and persists by workspace', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 })
   const chatBodies: AnyRecord[] = []
@@ -966,6 +1080,7 @@ test.describe('mobile global AI panel', () => {
     const panel = page.getByTestId('global-ai-panel')
     await expect(panel).toBeVisible()
     await expect(panel).toHaveCSS('position', 'fixed')
+    await expect(panel.getByTestId('global-ai-maximize')).toHaveCount(0)
     await expect(panel.locator('.ai-quick-prompt')).toHaveCount(3)
     await expect(panel.locator('.ai-floating-drag-region')).toHaveCSS('cursor', 'default')
     await panel.getByTestId('global-ai-close').tap()

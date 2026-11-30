@@ -413,6 +413,8 @@ const STRINGS: Strings = {
   'ai.quick_prompts': { zh: '快捷提示', en: 'Quick prompts' },
   'ai.sessions': { zh: 'AI 对话', en: 'AI sessions' },
   'ai.session_list': { zh: '对话列表', en: 'Sessions' },
+  'ai.maximize': { zh: '最大化', en: 'Maximize' },
+  'ai.restore_window': { zh: '还原窗口', en: 'Restore window' },
   'ai.close': { zh: '关闭', en: 'Close' },
   'ai.rename': { zh: '重命名', en: 'Rename' },
   'ai.delete': { zh: '删除', en: 'Delete' },
