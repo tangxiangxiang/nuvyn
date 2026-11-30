@@ -696,7 +696,7 @@ describe('Ledger transaction recycle bin migration', () => {
 
     applyMigrations(db)
     const service = createLedgerService(db, undefined, { now: () => occurredAt })
-    expect(db.prepare('SELECT version FROM schema_version').pluck().get()).toBe(59)
+    expect(db.prepare('SELECT version FROM schema_version').pluck().get()).toBe(LATEST_SCHEMA_VERSION)
     expect(service.listTransactionRecycleBin({ legacy: false, limit: 20, offset: 0 }).entries).toEqual([])
     expect(service.listTransactionRecycleBin({ legacy: true, limit: 20, offset: 0 }).entries).toMatchObject([{
       batchId: null, transaction: { id: 'legacy-deleted', version: 7, excludedFromStatistics: true },
