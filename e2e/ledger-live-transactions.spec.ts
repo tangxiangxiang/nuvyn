@@ -1,5 +1,7 @@
 import { expect, test } from './fixtures/auth'
 import type { LedgerAccountTransactionsDto, LedgerTransactionDto, LedgerTransactionPageDto } from '../shared/ledgerProtocol'
+import { formatLedgerCalendarAmountCandidates, formatLedgerMoney } from '../src/features/ledger/money'
+import { ledgerPresentationOutflowMinor } from '../src/features/ledger/presentation'
 import {
   ensureLedgerDashboardFixtures,
   ensurePeriodNavigationFixtures,
@@ -1784,30 +1786,87 @@ test('transaction recycle bin presents verified totals and scrolls without a vis
   await expect(body).toHaveCSS('scrollbar-width', 'none')
 })
 
-test('Finance Calendar shows server totals and hands day transactions to the existing detail sheet', async ({ page, request }, testInfo) => {
+test('Finance Calendar isolates server totals and preserves day transaction handoff', async ({ page, request }, testInfo) => {
   await ensureLedgerDashboardFixtures(request)
-  const { categoryId, timezone } = await ensurePeriodNavigationFixtures(request)
-  const account = (await getAccounts(request)).find((candidate) => candidate.archivedAt === null)
-  expect(account).toBeTruthy()
-  if (!account) throw new Error('Finance Calendar fixture has no active account')
-
-  const key = `finance-calendar-${Date.now()}`
+  const { categoryId, timezone, currency } = await ensurePeriodNavigationFixtures(request)
+  const suffix = Date.now()
+  const key = `finance-calendar-${suffix}`
   const occurredAt = Date.now()
   const dateParts = new Intl.DateTimeFormat('en-CA', {
     timeZone: timezone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
+    year: 'numeric', month: '2-digit', day: '2-digit',
   }).formatToParts(new Date(occurredAt))
-  const date = `${dateParts.find((part) => part.type === 'year')!.value}-${dateParts.find((part) => part.type === 'month')!.value}-${dateParts.find((part) => part.type === 'day')!.value}`
-  await createPeriodExpense(request, {
-    accountId: account.id,
-    categoryId,
-    amountMinor: 12_345,
-    occurredAt,
-    payee: key,
-    key,
-  })
+  const date = `${dateParts.find(part => part.type === 'year')!.value}-${dateParts.find(part => part.type === 'month')!.value}-${dateParts.find(part => part.type === 'day')!.value}`
+  const month = date.slice(0, 7)
+  type CalendarDay = { date: string; incomeMinor: number; expenseMinor: number; repaymentMinor: number }
+  type CalendarProjection = {
+    month: string; currency: string; incomeMinor: number; expenseMinor: number; repaymentMinor: number; days: CalendarDay[]
+  }
+  const loadProjection = async (): Promise<CalendarProjection> => {
+    const response = await request.get(`/api/ledger/finance-calendar?month=${month}`)
+    expect(response.status(), await response.text()).toBe(200)
+    return await response.json() as CalendarProjection
+  }
+  const baseline = await loadProjection()
+  const baselineDay = baseline.days.find(candidate => candidate.date === date)
+    ?? { date, incomeMinor: 0, expenseMinor: 0, repaymentMinor: 0 }
+
+  const createAccount = async (role: string, type: 'bank' | 'loan', nature: 'asset' | 'liability') => {
+    const response = await request.post('/api/ledger/accounts', {
+      data: {
+        name: `${key}-${role}`, type, nature, openingBalanceMinor: 1_000_000,
+        openingDate: '2026-01-01', currency, note: '',
+      },
+      headers: { 'Idempotency-Key': `${key}-account-${role}` },
+    })
+    expect(response.status(), await response.text()).toBe(201)
+    return await response.json() as { id: string }
+  }
+  const source = await createAccount('source', 'bank', 'asset')
+  const recipient = await createAccount('recipient', 'bank', 'asset')
+  const loan = await createAccount('loan', 'loan', 'liability')
+  const incomeCategoriesResponse = await request.get('/api/ledger/categories?kind=income')
+  expect(incomeCategoriesResponse.status()).toBe(200)
+  const incomeCategories = await incomeCategoriesResponse.json() as Array<{ id: string; archivedAt: number | null }>
+  let incomeCategoryId = incomeCategories.find(candidate => candidate.archivedAt === null)?.id
+  if (!incomeCategoryId) {
+    const response = await request.post('/api/ledger/categories', {
+      data: { kind: 'income', name: `${key}-income-category` },
+      headers: { 'Idempotency-Key': `${key}-income-category` },
+    })
+    expect(response.status(), await response.text()).toBe(201)
+    incomeCategoryId = (await response.json() as { id: string }).id
+  }
+  const createTransaction = async (data: Record<string, unknown>, id: string) => {
+    const response = await request.post('/api/ledger/transactions', {
+      data,
+      headers: { 'Idempotency-Key': `${key}-${id}` },
+    })
+    expect(response.status(), await response.text()).toBe(201)
+    return await response.json() as LedgerTransactionDto
+  }
+  const createdTransactions = [
+    await createTransaction({ type: 'income', amountMinor: 50_000, accountId: source.id, categoryId: incomeCategoryId, occurredAt, payee: `${key}-income`, note: '' }, 'income'),
+    await createTransaction({ type: 'expense', amountMinor: 12_345, accountId: source.id, categoryId, occurredAt, payee: `${key}-expense`, note: '' }, 'expense'),
+    await createTransaction({ type: 'transfer', transferKind: 'repayment', amountMinor: 30_000, feeMinor: 425, fromAccountId: source.id, toAccountId: loan.id, occurredAt, payee: `${key}-repayment`, note: '' }, 'repayment-interest'),
+    await createTransaction({ type: 'transfer', transferKind: 'repayment', amountMinor: 18_000, feeMinor: -1, fromAccountId: source.id, toAccountId: loan.id, occurredAt, payee: `${key}-repayment-rebate`, note: '' }, 'repayment-rebate'),
+    await createTransaction({ type: 'transfer', transferKind: 'withdrawal', amountMinor: 10_000, feeMinor: 200, feeMode: 'extra', fromAccountId: source.id, toAccountId: recipient.id, occurredAt, payee: `${key}-withdrawal-extra`, note: '' }, 'withdrawal-extra'),
+    await createTransaction({ type: 'transfer', transferKind: 'withdrawal', amountMinor: 10_000, feeMinor: 200, feeMode: 'deducted', fromAccountId: source.id, toAccountId: recipient.id, occurredAt, payee: `${key}-withdrawal-deducted`, note: '' }, 'withdrawal-deducted'),
+    await createTransaction({ type: 'transfer', transferKind: 'general', amountMinor: 8_825, fromAccountId: source.id, toAccountId: recipient.id, occurredAt, payee: `${key}-transfer`, note: '' }, 'transfer'),
+  ]
+
+  const projection = await loadProjection()
+  const day = projection.days.find(candidate => candidate.date === date)
+  expect(day).toBeTruthy()
+  if (!day) throw new Error('Finance Calendar projection omitted the fixture date')
+  const expectedDelta = { incomeMinor: 50_000, expenseMinor: 13_169, repaymentMinor: 48_000 }
+  expect(projection.incomeMinor - baseline.incomeMinor).toBe(expectedDelta.incomeMinor)
+  expect(projection.expenseMinor - baseline.expenseMinor).toBe(expectedDelta.expenseMinor)
+  expect(projection.repaymentMinor - baseline.repaymentMinor).toBe(expectedDelta.repaymentMinor)
+  expect(day.incomeMinor - baselineDay.incomeMinor).toBe(expectedDelta.incomeMinor)
+  expect(day.expenseMinor - baselineDay.expenseMinor).toBe(expectedDelta.expenseMinor)
+  expect(day.repaymentMinor - baselineDay.repaymentMinor).toBe(expectedDelta.repaymentMinor)
+  expect((day.expenseMinor + day.repaymentMinor) - (baselineDay.expenseMinor + baselineDay.repaymentMinor)).toBe(61_169)
 
   await page.goto('/ledger')
   await expect(page.getByTestId('ledger-page')).toBeVisible()
@@ -1817,34 +1876,131 @@ test('Finance Calendar shows server totals and hands day transactions to the exi
   await expect(page).toHaveURL(/\/ledger\/calendar$/)
 
   const calendar = page.getByTestId('ledger-finance-calendar-page')
-  await expect(calendar.getByTestId('ledger-finance-calendar-month-summary')).toBeVisible()
+  await expect(calendar.getByTestId('ledger-finance-calendar-month-summary')).toHaveCount(0)
   await expect(calendar.locator('.ledger-finance-month-calendar .life-date')).toHaveCount(42)
-  const outflow = page.locator(`.ledger-finance-month-calendar [data-date="${date}"] .ledger-finance-calendar-day-values .is-outflow`)
-  await expect(outflow).toHaveText('-123.45')
-  for (const width of [1440, 1280, 1024, 768, 430, 390, 320]) {
-    await page.setViewportSize({ width, height: 760 })
-    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${width}px Finance Calendar must not overflow`).toBe(true)
-    await expect(calendar.locator('.ledger-finance-month-calendar .life-date')).toHaveCount(42)
+  const headerGeometry = await calendar.locator('.ledger-finance-month-calendar .n-calendar-header').evaluate(header => {
+    const title = header.querySelector<HTMLElement>('.n-calendar-header__title')!
+    return { height: getComputedStyle(header).flexBasis, rows: getComputedStyle(title).gridTemplateRows }
+  })
+  expect(headerGeometry).toEqual({ height: '98px', rows: '72px 26px' })
+  await page.setViewportSize({ width: 1280, height: 760 })
+  const calendarViewport = await page.evaluate(() => {
+    const page = document.querySelector<HTMLElement>('.ledger-finance-calendar-page')!
+    const host = document.querySelector<HTMLElement>('.ledger-finance-calendar-host')!
+    return {
+      viewport: window.innerHeight,
+      document: document.documentElement.scrollHeight,
+      page: { top: page.getBoundingClientRect().top, bottom: page.getBoundingClientRect().bottom, height: page.getBoundingClientRect().height },
+      host: { top: host.getBoundingClientRect().top, bottom: host.getBoundingClientRect().bottom, height: host.getBoundingClientRect().height },
+      header: document.querySelector<HTMLElement>('.ledger-finance-month-calendar .n-calendar-header')!.getBoundingClientRect().height,
+      dates: document.querySelector<HTMLElement>('.ledger-finance-month-calendar .n-calendar-dates')!.getBoundingClientRect().height,
+    }
+  })
+  expect(calendarViewport.host.bottom, JSON.stringify(calendarViewport)).toBeLessThanOrEqual(calendarViewport.viewport)
+
+  const setTheme = async (theme: 'light' | 'dark') => {
+    if (await page.locator('html').getAttribute('data-theme') !== theme) await page.locator('.theme-toggle').click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+  }
+  const selectedCell = page.locator(`.ledger-finance-month-calendar [data-date="${date}"]`)
+  const expectedCalendarLabels = (minor: number) => {
+    if (minor === 0) return ['']
+    const prefix = minor > 0 ? '+' : ''
+    return ['zh-CN', 'en-US'].flatMap(locale => (
+      formatLedgerCalendarAmountCandidates(minor, currency, locale).map(candidate => `${prefix}${candidate}`)
+    ))
+  }
+  const expectedIncomeLabels = expectedCalendarLabels(day.incomeMinor)
+  const expectedOutflowLabels = expectedCalendarLabels(-ledgerPresentationOutflowMinor(day))
+  const measureAmountGeometry = async () => selectedCell.evaluate(cell => {
+    const slot = cell.querySelector<HTMLElement>('.life-marker-slot')!
+    const slotRect = slot.getBoundingClientRect()
+    const values = [...cell.querySelectorAll<HTMLElement>('.ledger-finance-calendar-day-values > span')]
+    const measured = values.map(element => {
+      const range = document.createRange()
+      range.selectNodeContents(element)
+      const rect = range.getBoundingClientRect()
+      const maxWidth = Number.parseFloat(getComputedStyle(element).maxWidth)
+      return {
+        text: element.textContent?.trim() ?? '', left: rect.left, right: rect.right,
+        width: rect.width, maxWidth,
+        withinSlot: rect.left >= slotRect.left - 1 && rect.right <= slotRect.right + 1,
+        noEllipsis: !element.textContent?.includes('…') && !element.textContent?.includes('...'),
+        validAmount: /^[+-]?(?:<1|\d[\d,]*(?:\.\d{1,2}[KMB]|[KMB])?)$/.test(element.textContent?.trim() ?? ''),
+      }
+    })
+    const income = values.find(element => element.classList.contains('is-income'))
+    const outflow = values.find(element => element.classList.contains('is-outflow'))
+    const rangeOf = (element: HTMLElement | undefined) => {
+      if (!element) return null
+      const range = document.createRange()
+      range.selectNodeContents(element)
+      return range.getBoundingClientRect()
+    }
+    const incomeBounds = rangeOf(income)
+    const outflowBounds = rangeOf(outflow)
+    return {
+      measured,
+      incomeText: income?.textContent?.trim() ?? '',
+      outflowText: outflow?.textContent?.trim() ?? '',
+      overlap: Boolean(incomeBounds && outflowBounds && incomeBounds.right > outflowBounds.left),
+    }
+  })
+
+  for (const theme of ['light', 'dark'] as const) {
+    await setTheme(theme)
+    for (const width of [1920, 1440, 1280, 1024, 768, 430, 390, 320]) {
+      await page.setViewportSize({ width, height: width < 600 ? 844 : 760 })
+      await expect(calendar.locator('.ledger-finance-month-calendar .life-date')).toHaveCount(42)
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${theme} ${width}px Finance Calendar must not overflow`).toBe(true)
+      await expect.poll(async () => {
+        const geometry = await measureAmountGeometry()
+        const result = {
+          valid: geometry.measured.every(value => value.withinSlot && value.noEllipsis && value.validAmount && value.width <= value.maxWidth + 1)
+            && !geometry.overlap
+            && expectedIncomeLabels.includes(geometry.incomeText)
+            && expectedOutflowLabels.includes(geometry.outflowText),
+          ...geometry,
+        }
+        return JSON.stringify(result)
+      }, `${theme} ${width}px calendar amount geometry`).toContain('"valid":true')
+      const geometry = await measureAmountGeometry()
+      expect(geometry.measured.every(value => value.withinSlot && value.noEllipsis && value.validAmount && value.width <= value.maxWidth + 1), `${theme} ${width}px: ${JSON.stringify(geometry.measured)}`).toBe(true)
+      expect(geometry.overlap, `${theme} ${width}px: ${JSON.stringify(geometry.measured)}`).toBe(false)
+      if ([1440, 768, 390].includes(width)) {
+        await testInfo.attach(`ledger-finance-calendar-${theme}-${width}.png`, { body: await page.screenshot(), contentType: 'image/png' })
+      }
+    }
   }
   await page.setViewportSize({ width: 1280, height: 760 })
+  await setTheme('light')
   await page.screenshot({ path: testInfo.outputPath('ledger-finance-calendar.png'), fullPage: true, animations: 'disabled' })
 
-  await page.locator(`.ledger-finance-month-calendar [data-date="${date}"] .life-date-action`).click()
+  await selectedCell.locator('.life-date-action').click()
   const dayDialog = page.getByTestId('ledger-finance-day-dialog')
   await expect(dayDialog).toBeVisible()
-  const row = dayDialog.locator(`[data-transaction-id]`).filter({ hasText: key })
-  await expect(row).toBeVisible()
+  await expect(selectedCell).not.toHaveClass(/\bselected\b/)
+  const daySummary = dayDialog.getByTestId('ledger-finance-day-summary')
+  await expect(daySummary.locator('.is-income strong')).toHaveText(formatLedgerMoney(day.incomeMinor, currency))
+  await expect(daySummary.locator('.is-expense strong')).toHaveText(formatLedgerMoney(day.expenseMinor, currency))
+  await expect(daySummary.locator('.is-repayment strong')).toHaveText(formatLedgerMoney(day.repaymentMinor, currency))
+  const row = dayDialog.locator('[data-transaction-id]').filter({ hasText: key })
+  await expect(row).toHaveCount(createdTransactions.length)
+  await expect(row.filter({ hasText: `${key}-transfer` })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('ledger-finance-calendar-day.png'), fullPage: true, animations: 'disabled' })
-  await row.click()
+  await row.filter({ hasText: `${key}-expense` }).click()
 
   const detail = page.getByTestId('ledger-transaction-detail-sheet')
   await expect(detail).toBeVisible()
-  await expect(detail.getByText(key, { exact: true })).toBeVisible()
+  await expect(detail.getByText(`${key}-expense`, { exact: true })).toBeVisible()
   await detail.getByRole('button', { name: '关闭交易详情' }).click()
   await expect(detail).toBeHidden()
   await expect(dayDialog).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(dayDialog).toBeHidden()
+  await expect(selectedCell).not.toHaveClass(/\bselected\b/)
+  await expect(selectedCell.locator('.life-date-action')).toHaveAttribute('aria-pressed', 'false')
+  await expect(selectedCell).toHaveClass(/\btoday\b/)
 
   const adjacentDateCell = page.locator('.ledger-finance-month-calendar .life-date[data-in-current-month="false"]').first()
   const adjacentDate = (await adjacentDateCell.getAttribute('data-date'))!
@@ -1855,6 +2011,12 @@ test('Finance Calendar shows server totals and hands day transactions to the exi
   await page.keyboard.press('Escape')
   await expect(dayDialog).toBeHidden()
 
+  const monthLabel = calendar.locator('.life-month-label')
+  await calendar.locator('.n-calendar-header__extra .n-button:last-child').click()
+  const monthToRetain = await monthLabel.getAttribute('data-month')
   await toggle.click()
   await expect(page).toHaveURL(/\/ledger$/)
+  await toggle.click()
+  await expect(page).toHaveURL(/\/ledger\/calendar$/)
+  await expect(monthLabel).toHaveAttribute('data-month', monthToRetain ?? '')
 })

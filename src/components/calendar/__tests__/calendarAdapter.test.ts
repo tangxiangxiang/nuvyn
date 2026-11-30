@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { calendarDateForInstant, calendarHourForInstant, calendarSupplementalDates, nextCalendarClockBoundary } from '../calendarAdapter'
+import { calendarDateForInstant, calendarHourForInstant, calendarNativeGridCellCount, calendarSupplementalDates, nextCalendarClockBoundary } from '../calendarAdapter'
 
 describe('calendar time zone helpers', () => {
   it('uses the requested calendar time zone for local dates and hours', () => {
@@ -26,5 +26,23 @@ describe('calendar time zone helpers', () => {
     expect(calendarSupplementalDates('2026-11-01', 'en')).toHaveLength(7)
     expect(calendarSupplementalDates('2026-02', 'en')).toHaveLength(14)
     expect(calendarSupplementalDates('2026-11', 'zh')).toHaveLength(0)
+  })
+
+  it.each([
+    ['2021-02', 'zh', 28],
+    ['2021-03', 'zh', 35],
+    ['2026-11', 'zh', 42],
+    ['2026-02', 'en', 28],
+    ['2026-03', 'en', 35],
+    ['2026-08', 'en', 42],
+  ] as const)('completes %s (%s locale) from %s native date cells', (month, locale, nativeCount) => {
+    expect(calendarNativeGridCellCount(month, locale)).toBe(nativeCount)
+    expect(nativeCount + calendarSupplementalDates(month, locale).length).toBe(42)
+  })
+
+  it('uses locale-specific week starts when calculating a month grid', () => {
+    expect(calendarNativeGridCellCount('2026-11', 'zh')).toBe(42)
+    expect(calendarNativeGridCellCount('2026-11', 'en')).toBe(35)
+    expect(calendarNativeGridCellCount('invalid', 'en')).toBe(0)
   })
 })

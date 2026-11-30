@@ -300,7 +300,7 @@ async function remove(): Promise<void> {
 
 <template>
   <NModal
-    v-if="transaction && (props.open || props.leavingForRepeat)"
+    v-if="transaction"
     :show="props.open && Boolean(transaction)"
     :mask-closable="false"
     :close-on-esc="false"

@@ -290,6 +290,7 @@ watch(
       : null
     if (nextOwner === globalAiOwner) return
     globalAiOwner = nextOwner
+    ledgerFinanceCalendarMonth.value = null
     resetLegacyAiHistory()
     noteAiContext.value = null
     globalAiOpen.value = false

@@ -1,12 +1,13 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 import { unlockDiary } from './diary-life'
 
-export async function prepareDiaryCalendarGrid(page: Page) {
+export async function prepareDiaryCalendarGrid(page: Page, language = 'zh-CN') {
   await page.clock.install({ time: new Date(2026, 10, 16, 12) })
   await page.setViewportSize({ width: 1280, height: 900 })
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, 'language', { configurable: true, value: 'zh-CN' })
-  })
+  await page.addInitScript((locale) => {
+    Object.defineProperty(navigator, 'language', { configurable: true, value: locale })
+    Object.defineProperty(navigator, 'languages', { configurable: true, value: [locale] })
+  }, language)
   await page.route('**/api/diary/life/**', async route => {
     const request = route.request()
     const pathname = new URL(request.url()).pathname
@@ -39,8 +40,11 @@ export async function prepareDiaryCalendarGrid(page: Page) {
 export async function inspectCalendarGrid(calendar: Locator) {
   return calendar.evaluate(root => {
     const grid = root.querySelector<HTMLElement>('.n-calendar-dates')!
-    const cells = [...grid.querySelectorAll<HTMLElement>('.n-calendar-cell')]
-    const gridBounds = grid.getBoundingClientRect()
+    const nativeCells = [...grid.querySelectorAll<HTMLElement>('.n-calendar-cell')]
+    const supplementalCells = [...root.querySelectorAll<HTMLElement>('.shared-month-calendar-supplement-cell')]
+    const cells = [...nativeCells, ...supplementalCells]
+    const firstCellBounds = cells[0]!.getBoundingClientRect()
+    const lastCellBounds = cells[cells.length - 1]!.getBoundingClientRect()
     const weekdayLabels = [...root.querySelectorAll<HTMLElement>('.life-weekdays span')]
       .map(label => {
         const { x, y, width, height } = label.getBoundingClientRect()
@@ -50,6 +54,12 @@ export async function inspectCalendarGrid(calendar: Locator) {
       const { x, y, width, height } = cell.getBoundingClientRect()
       return { x, y, width, height }
     })
+    const gridBounds = {
+      x: firstCellBounds.x,
+      y: firstCellBounds.y,
+      width: Math.max(...cellBounds.map(cell => cell.x + cell.width)) - firstCellBounds.x,
+      height: lastCellBounds.y + lastCellBounds.height - firstCellBounds.y,
+    }
     const borders = cells.map(cell => {
       const style = getComputedStyle(cell, '::before')
       return {
@@ -70,18 +80,19 @@ export async function inspectCalendarGrid(calendar: Locator) {
       }
     })
     const todayBadge = root.querySelector<HTMLElement>('.life-date.today .life-date-badge')
-    const todayCell = todayBadge?.closest<HTMLElement>('.n-calendar-cell')
+    const todayCell = todayBadge?.closest<HTMLElement>('.n-calendar-cell, .shared-month-calendar-supplement-cell')
     const todayCellBounds = todayCell?.getBoundingClientRect()
     const todayCellStyle = todayCell ? getComputedStyle(todayCell) : null
     const content = root.querySelector<HTMLElement>('.life-date-content')
     const contentStyle = content ? getComputedStyle(content) : null
     const dateCells = cells.map(cell => {
-      const button = cell.querySelector<HTMLElement>('.life-date')
-      const lunar = button?.querySelector<HTMLElement>('.life-date-lunar')
-      const gregorian = button?.querySelector<HTMLElement>('.life-date-badge')
-      const number = button?.querySelector<HTMLElement>('.life-date-number')
-      const markerSlot = button?.querySelector<HTMLElement>('.life-marker-slot')
-      const marker = button?.querySelector<HTMLElement>('.life-event-marker, .life-task-marker')
+      const dateRoot = cell.classList.contains('life-date') ? cell : cell.querySelector<HTMLElement>('.life-date')
+      const button = dateRoot?.querySelector<HTMLElement>('.life-date-action')
+      const lunar = dateRoot?.querySelector<HTMLElement>('.life-date-lunar')
+      const gregorian = dateRoot?.querySelector<HTMLElement>('.life-date-badge')
+      const number = dateRoot?.querySelector<HTMLElement>('.life-date-number')
+      const markerSlot = dateRoot?.querySelector<HTMLElement>('.life-marker-slot')
+      const marker = dateRoot?.querySelector<HTMLElement>('.life-event-marker, .life-task-marker')
       const cellRect = cell.getBoundingClientRect()
       const lunarRect = lunar?.getBoundingClientRect()
       const gregorianRect = gregorian?.getBoundingClientRect()
@@ -89,7 +100,7 @@ export async function inspectCalendarGrid(calendar: Locator) {
       const markerSlotRect = markerSlot?.getBoundingClientRect()
       const markerRect = marker?.getBoundingClientRect()
       return button && lunar && gregorian && number && markerSlot && lunarRect && gregorianRect && numberRect && markerSlotRect ? {
-        date: button.dataset.date ?? '',
+        date: dateRoot?.dataset.date ?? '',
         lunarText: lunar.textContent?.trim() ?? '',
         gregorianText: number.textContent?.trim() ?? '',
         cell: { x: cellRect.x, y: cellRect.y, width: cellRect.width, height: cellRect.height },
@@ -104,6 +115,8 @@ export async function inspectCalendarGrid(calendar: Locator) {
     return {
       grid: { width: gridBounds.width, height: gridBounds.height },
       cells: cellBounds,
+      nativeCellCount: nativeCells.length,
+      supplementalCellCount: supplementalCells.length,
       borders,
       weekdayLabels,
       weekdayGap: gridBounds.y - Math.max(...weekdayLabels.map(label => label.y + label.height)),
@@ -127,9 +140,12 @@ export async function inspectCalendarGrid(calendar: Locator) {
 
 export function assertCalendarGrid(metrics: Awaited<ReturnType<typeof inspectCalendarGrid>>) {
   const { cells, borders } = metrics
-  expect(cells.length).toBeGreaterThanOrEqual(28)
-  expect(cells.length).toBeLessThanOrEqual(42)
-  expect(cells.length % 7).toBe(0)
+  expect(metrics.nativeCellCount).toBeGreaterThanOrEqual(28)
+  expect(metrics.nativeCellCount).toBeLessThanOrEqual(42)
+  expect(metrics.nativeCellCount % 7).toBe(0)
+  expect(cells).toHaveLength(42)
+  expect(metrics.supplementalCellCount).toBe(42 - metrics.nativeCellCount)
+  expect(cells.length / 7).toBe(6)
   expect(metrics.horizontalOverflow).toBe(false)
   expect(borders).toHaveLength(cells.length)
   expect(metrics.dateCells).toHaveLength(cells.length)
@@ -137,6 +153,14 @@ export function assertCalendarGrid(metrics: Awaited<ReturnType<typeof inspectCal
   expect(metrics.weekdayGap).toBeLessThanOrEqual(14)
   expect(metrics.weekdayLabels).toHaveLength(7)
   expect(metrics.content).toMatchObject({ display: 'grid', paddingTop: '8px', paddingBottom: '8px' })
+
+  const dates = metrics.dateCells.map(day => day?.date)
+  expect(new Set(dates).size).toBe(42)
+  for (let index = 1; index < dates.length; index += 1) {
+    const previous = Date.parse(`${dates[index - 1]}T00:00:00Z`)
+    const current = Date.parse(`${dates[index]}T00:00:00Z`)
+    expect(current - previous).toBe(86_400_000)
+  }
 
   const first = cells[0]!
   for (const [index, label] of metrics.weekdayLabels.entries()) {

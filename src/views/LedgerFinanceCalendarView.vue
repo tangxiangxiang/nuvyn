@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { NResult, NSpin } from 'naive-ui'
 import { useRouter } from 'vue-router'
 import type { LedgerFinanceCalendarDto, LedgerTransactionDto } from '../../shared/ledgerProtocol'
@@ -12,7 +12,7 @@ import { useAuth } from '../composables/useAuth'
 import { useI18n } from '../composables/useI18n'
 import { ledgerErrorMessage } from '../features/ledger/ledgerErrors'
 import { getLedgerFinanceCalendar } from '../features/ledger/api'
-import { formatLedgerCalendarAmount, formatLedgerMoney } from '../features/ledger/money'
+import { formatLedgerCalendarAmountCandidates, formatLedgerMoney } from '../features/ledger/money'
 import { ledgerPresentationOutflowMinor } from '../features/ledger/presentation'
 import { openingDateInputFromInstant } from '../features/ledger/time'
 import { useLedgerStore } from '../features/ledger/ledgerStore'
@@ -34,6 +34,9 @@ const pendingDateOpen = ref<string | null>(null)
 const dayDialogOpen = ref(false)
 const pendingInspection = ref<LedgerTransactionDto | null>(null)
 const pendingDayReopen = ref(false)
+const calendarHost = ref<HTMLElement | null>(null)
+const dayMarkerWidth = ref(0)
+let amountMeasureContext: CanvasRenderingContext2D | null = null
 const transactionDetail = ref<InstanceType<typeof LedgerTransactionDetailSheet> | null>(null)
 const transactionEntry = ref<InstanceType<typeof LedgerTransactionSheet> | null>(null)
 let leavingViaNavigation = false
@@ -51,6 +54,7 @@ const {
   inspectTransaction,
   repeatTransaction,
   finishTransactionHandoff,
+  resetTransactionSheets,
 } = useLedgerTransactionSheets()
 
 const currentMonth = computed(() => {
@@ -105,18 +109,21 @@ async function loadCalendar(month: string): Promise<void> {
   }
 }
 
-watch(() => auth.user.value?.username ?? null, async (identity) => {
+watch([() => auth.user.value?.id ?? null, () => auth.user.value?.username ?? null], async ([userId, username]) => {
   const owner = ++ownerSerial
   abortCalendarRequest()
   workspaceReady.value = false
   calendar.value = null
-  retainedMonth.value = null
   selectedDate.value = null
   pendingDateOpen.value = null
+  pendingInspection.value = null
+  pendingDayReopen.value = false
   dayDialogOpen.value = false
+  leavingViaNavigation = false
+  resetTransactionSheets()
   loadError.value = ''
-  store.setOwnerIdentity(identity)
-  if (!identity) return
+  store.setOwnerIdentity(username)
+  if (!userId || !username) return
 
   try {
     await store.bootstrap()
@@ -138,25 +145,58 @@ watch([retainedMonth, workspaceReady], ([month, ready]) => {
   if (ready && month) void loadCalendar(month)
 })
 
-watch(detailOpen, (open, wasOpen) => {
-  if (open || !wasOpen || leavingViaNavigation || handoffPending.value
-    || !pendingDayReopen.value || !selectedDate.value) return
-  pendingDayReopen.value = false
-  dayDialogOpen.value = true
+let calendarResizeObserver: ResizeObserver | null = null
+async function measureDayMarkerWidth(): Promise<void> {
+  await nextTick()
+  const marker = calendarHost.value?.querySelector<HTMLElement>('.life-marker-slot')
+  if (marker) dayMarkerWidth.value = marker.getBoundingClientRect().width
+}
+
+function dayAmountWidth(day: LedgerFinanceCalendarDto['days'][number]): number {
+  const hasIncome = day.incomeMinor !== 0
+  const hasOutflow = ledgerPresentationOutflowMinor(day) !== 0
+  return hasIncome && hasOutflow ? Math.max(0, (dayMarkerWidth.value - 2) / 2) : dayMarkerWidth.value
+}
+
+const dayAmountLabels = computed(() => Object.fromEntries((calendar.value?.days ?? []).map(day => {
+  const width = dayAmountWidth(day)
+  return [day.date, {
+    width,
+    income: amountLabel(day.incomeMinor, calendar.value!.currency, width, 'income'),
+    outflow: amountLabel(ledgerPresentationOutflowMinor(day), calendar.value!.currency, width, 'outflow'),
+  }]
+})))
+
+watch([calendar, calendarMonth], () => { void measureDayMarkerWidth() }, { flush: 'post' })
+watch(calendarHost, host => {
+  calendarResizeObserver?.disconnect()
+  calendarResizeObserver = null
+  if (host && typeof ResizeObserver !== 'undefined') {
+    calendarResizeObserver = new ResizeObserver(() => { void measureDayMarkerWidth() })
+    calendarResizeObserver.observe(host)
+  }
+  void measureDayMarkerWidth()
 }, { flush: 'post' })
 
 onBeforeUnmount(() => {
   leavingViaNavigation = false
   workspaceReady.value = false
+  calendarResizeObserver?.disconnect()
+  calendarResizeObserver = null
   abortCalendarRequest()
   selectedDate.value = null
   pendingDateOpen.value = null
+  pendingInspection.value = null
+  pendingDayReopen.value = false
+  dayDialogOpen.value = false
   calendar.value = null
 })
 
 function changeMonth(firstDate: string): void {
   const month = firstDate.slice(0, 7)
-  if (/^\d{4}-\d{2}$/.test(month) && month !== retainedMonth.value) retainedMonth.value = month
+  if (!/^\d{4}-\d{2}$/.test(month)) return
+  if (pendingDateOpen.value && pendingDateOpen.value.slice(0, 7) !== month) pendingDateOpen.value = null
+  if (month !== retainedMonth.value) retainedMonth.value = month
 }
 
 function selectDate(date: string): void {
@@ -184,6 +224,7 @@ function dayDialogAfterLeave(): void {
 }
 
 function inspectDayTransaction(transaction: LedgerTransactionDto): void {
+  if (store.recoveryGateVisible.value || store.hasUnresolvedCreate.value) return
   pendingInspection.value = transaction
   dayDialogOpen.value = false
 }
@@ -204,8 +245,13 @@ function closeTransactionDetail(): void {
 }
 
 function transactionDetailAfterLeave(): void {
+  const wasHandoff = handoffPending.value
   finishTransactionHandoff()
   if (leavingViaNavigation) return
+  if (wasHandoff) {
+    pendingDayReopen.value = true
+    return
+  }
   if (!handoffPending.value && pendingDayReopen.value && selectedDate.value) {
     pendingDayReopen.value = false
     dayDialogOpen.value = true
@@ -249,6 +295,9 @@ async function allowFinanceCalendarNavigation(): Promise<boolean> {
     }
   }
   pendingDayReopen.value = false
+  pendingDateOpen.value = null
+  pendingInspection.value = null
+  selectedDate.value = null
   return true
 }
 
@@ -260,11 +309,31 @@ function viewTransactions(): void {
   void router.push({ name: 'ledger-transactions', query: date ? { from: date, to: date } : {} })
 }
 
-function amountLabel(value: number, currency: string, signed: 'income' | 'outflow'): string {
+function amountLabel(value: number, currency: string, width: number, signed: 'income' | 'outflow'): string {
   if (value === 0) return ''
   const minor = signed === 'income' ? value : -value
-  const amount = formatLedgerCalendarAmount(minor, currency, locale.value === 'zh' ? 'zh-CN' : 'en-US')
-  return signed === 'income' && minor > 0 ? `+${amount}` : amount
+  const prefix = minor > 0 ? '+' : ''
+  const candidates = formatLedgerCalendarAmountCandidates(
+    minor,
+    currency,
+    locale.value === 'zh' ? 'zh-CN' : 'en-US',
+  ).map(value => `${prefix}${value}`)
+  const host = calendarHost.value
+  const style = host ? getComputedStyle(host) : null
+  const fontSize = Number.parseFloat(style?.getPropertyValue('--finance-calendar-amount-font-size') ?? '') || 10
+  if (!amountMeasureContext && typeof document !== 'undefined') {
+    amountMeasureContext = document.createElement('canvas').getContext('2d')
+  }
+  const context = amountMeasureContext
+  if (context) context.font = `${fontSize}px ${style?.fontFamily || 'system-ui'}`
+  const letterSpacing = Number.parseFloat(style?.getPropertyValue('--finance-calendar-amount-letter-spacing') ?? '') || 0
+  const fits = (candidate: string) => {
+    // Canvas does not apply the tabular-number feature used by the rendered
+    // labels, so keep a small safety margin against their actual glyph width.
+    if (!context) return candidate.length * fontSize * 0.56 + 2 <= width
+    return context.measureText(candidate).width + Math.max(0, candidate.length - 1) * letterSpacing + 2 <= width
+  }
+  return candidates.find(fits) ?? candidates.at(-1) ?? ''
 }
 
 function fullDayLabel(day: LedgerFinanceCalendarDto['days'][number]): string {
@@ -319,33 +388,35 @@ async function retryWorkspace(): Promise<void> {
       <div v-else-if="loading && !calendar" class="ledger-finance-calendar-loading" role="status">
         <NSpin size="small" :description="t('ledger.finance_calendar.loading_month')" />
       </div>
-      <SharedMonthCalendar
-        v-else-if="calendar"
-        calendar-class="ledger-finance-month-calendar"
-        modal-id="ledger-finance-lunar-calendar-modal"
-        :today="today"
-        :timezone="calendar.timezone"
-        :selected-date="selectedDate"
-        :month="calendarMonth"
-        :revision="0"
-        :date-labels="dateLabels()"
-        @month="changeMonth"
-        @select="selectDate"
-      >
-        <template #month-summary>
-          <div class="ledger-finance-calendar-month-summary" data-testid="ledger-finance-calendar-month-summary">
-            <div class="is-income"><span>{{ t('ledger.finance_calendar.income') }}</span><strong>{{ formatLedgerMoney(calendar.incomeMinor, calendar.currency) }}</strong></div>
-            <div class="is-expense"><span>{{ t('ledger.finance_calendar.expense') }}</span><strong>{{ formatLedgerMoney(calendar.expenseMinor, calendar.currency) }}</strong></div>
-            <div class="is-repayment"><span>{{ t('ledger.finance_calendar.repayment') }}</span><strong>{{ formatLedgerMoney(calendar.repaymentMinor, calendar.currency) }}</strong></div>
-          </div>
-        </template>
-        <template #day-marker="{ date }">
-          <span v-if="calendar.days[Number(date.slice(-2)) - 1]?.date === date" class="ledger-finance-calendar-day-values" aria-hidden="true">
-            <span v-if="calendar.days[Number(date.slice(-2)) - 1]!.incomeMinor !== 0" class="is-income">{{ amountLabel(calendar.days[Number(date.slice(-2)) - 1]!.incomeMinor, calendar.currency, 'income') }}</span>
-            <span v-if="ledgerPresentationOutflowMinor(calendar.days[Number(date.slice(-2)) - 1]!) !== 0" class="is-outflow">{{ amountLabel(ledgerPresentationOutflowMinor(calendar.days[Number(date.slice(-2)) - 1]!), calendar.currency, 'outflow') }}</span>
-          </span>
-        </template>
-      </SharedMonthCalendar>
+      <div v-else-if="calendar" ref="calendarHost" class="ledger-finance-calendar-host">
+        <SharedMonthCalendar
+          calendar-class="ledger-finance-month-calendar"
+          modal-id="ledger-finance-lunar-calendar-modal"
+          :today="today"
+          :timezone="calendar.timezone"
+          :selected-date="null"
+          :month="calendarMonth"
+          :revision="0"
+          :date-labels="dateLabels()"
+          @month="changeMonth"
+          @select="selectDate"
+        >
+          <template #day-marker="{ date }">
+            <span v-if="dayAmountLabels[date]" class="ledger-finance-calendar-day-values" aria-hidden="true">
+              <span
+                v-if="dayAmountLabels[date]!.income"
+                class="is-income"
+                :style="{ maxWidth: `${dayAmountLabels[date]!.width}px` }"
+              >{{ dayAmountLabels[date]!.income }}</span>
+              <span
+                v-if="dayAmountLabels[date]!.outflow"
+                class="is-outflow"
+                :style="{ maxWidth: `${dayAmountLabels[date]!.width}px` }"
+              >{{ dayAmountLabels[date]!.outflow }}</span>
+            </span>
+          </template>
+        </SharedMonthCalendar>
+      </div>
     </section>
 
     <LedgerFinanceDayDialog
@@ -369,6 +440,7 @@ async function retryWorkspace(): Promise<void> {
       @after-leave="transactionEntryAfterLeave"
     />
     <LedgerTransactionDetailSheet
+      v-if="selectedTransaction && (detailOpen || pendingDayReopen || handoffPending)"
       ref="transactionDetail"
       :open="detailOpen"
       :transaction="selectedTransaction"
@@ -385,35 +457,25 @@ async function retryWorkspace(): Promise<void> {
 <style scoped>
 .ledger-page { min-height: calc(100vh - var(--navbar-h, 52px)); box-sizing: border-box; background: var(--bg); }
 .ledger-finance-calendar-page {
-  --ledger-income: var(--nuvyn-positive, #15945f);
-  --ledger-expense: var(--nuvyn-negative, #dc3f4d);
-  --ledger-repayment: #8454e8;
   width: min(100%, 920px);
   margin: 0 auto;
   padding: 28px 24px 52px;
 }
 .ledger-finance-calendar-content { min-width: 0; }
-.ledger-finance-calendar-month-summary { display: grid; width: 100%; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
-.ledger-finance-calendar-month-summary > div { display: grid; min-width: 0; gap: 5px; text-align: center; }
-.ledger-finance-calendar-month-summary span { color: var(--text-muted); font-size: .78rem; }
-.ledger-finance-calendar-month-summary strong { overflow: hidden; color: var(--text-h); font-size: .94rem; font-weight: 680; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
-.ledger-finance-calendar-month-summary .is-income strong { color: var(--ledger-income); }
-.ledger-finance-calendar-month-summary .is-expense strong { color: var(--ledger-expense); }
-.ledger-finance-calendar-month-summary .is-repayment strong { color: var(--ledger-repayment); }
+.ledger-finance-calendar-host { width: 100%; min-width: 0; }
 .ledger-finance-calendar-day-values { position: absolute; inset: 0; display: block; pointer-events: none; }
-.ledger-finance-calendar-day-values > span { position: absolute; bottom: 1px; max-width: calc(50% - 5px); overflow: hidden; font-size: 10px; font-variant-numeric: tabular-nums; line-height: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.ledger-finance-calendar-day-values > span { position: absolute; bottom: 1px; overflow: visible; font-size: var(--finance-calendar-amount-font-size, 10px); font-variant-numeric: tabular-nums; line-height: 14px; white-space: nowrap; }
 .ledger-finance-calendar-day-values .is-income { left: 0; color: var(--ledger-income); }
 .ledger-finance-calendar-day-values .is-outflow { right: 0; color: var(--ledger-expense); }
 .ledger-finance-calendar-state { display: grid; min-height: min(70vh, 620px); place-items: center; color: var(--text-muted); }
 .ledger-finance-calendar-loading { display: grid; min-height: 440px; place-items: center; }
 .ledger-finance-calendar-error { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 120px; color: var(--text-muted); font-size: .84rem; }
 .ledger-finance-calendar-error button { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
-.ledger-finance-month-calendar { --ledger-income: var(--nuvyn-positive, #15945f); --ledger-expense: var(--nuvyn-negative, #dc3f4d); }
+.ledger-finance-month-calendar { --ledger-income: var(--nuvyn-positive); --ledger-expense: var(--nuvyn-negative); }
+.ledger-finance-calendar-page { --ledger-income: var(--nuvyn-positive); --ledger-expense: var(--nuvyn-negative); --ledger-transfer: var(--nuvyn-info); }
 @media (max-width: 600px) {
   .ledger-finance-calendar-page { padding: 20px 10px 32px; }
-  .ledger-finance-calendar-month-summary { gap: 8px; }
-  .ledger-finance-calendar-month-summary span { font-size: .7rem; }
-  .ledger-finance-calendar-month-summary strong { font-size: .78rem; }
-  .ledger-finance-calendar-day-values > span { font-size: 8px; line-height: 12px; }
+  .ledger-finance-calendar-host { --finance-calendar-amount-font-size: 8px; }
+  .ledger-finance-calendar-day-values > span { line-height: 12px; }
 }
 </style>

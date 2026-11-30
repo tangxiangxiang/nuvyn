@@ -22,8 +22,8 @@ export function calendarMonthFromFields(value: unknown): CalendarMonthFields | n
   return { year: fields.year as number, month: fields.month as number }
 }
 
-export function calendarSupplementalDates(month: string, locale: string): string[] {
-  if (!/^\d{4}-\d{2}(?:-\d{2})?$/.test(month)) return []
+export function calendarNativeGridCellCount(month: string, locale: string): 28 | 35 | 42 | 0 {
+  if (!/^\d{4}-\d{2}(?:-\d{2})?$/.test(month)) return 0
   try {
     const [year, monthNumber] = month.slice(0, 7).split('-').map(Number)
     const first = Temporal.PlainDate.from({ year: year!, month: monthNumber!, day: 1 }, { overflow: 'reject' })
@@ -31,7 +31,21 @@ export function calendarSupplementalDates(month: string, locale: string): string
     const weekdaySundayFirst = first.dayOfWeek % 7
     const leadingDays = (weekdaySundayFirst - weekStartsOn + 7) % 7
     const monthSpan = leadingDays + first.daysInMonth
-    const renderedCellCount = monthSpan <= 28 ? 28 : monthSpan <= 35 ? 35 : 42
+    return monthSpan <= 28 ? 28 : monthSpan <= 35 ? 35 : 42
+  } catch {
+    return 0
+  }
+}
+
+export function calendarSupplementalDates(month: string, locale: string): string[] {
+  const renderedCellCount = calendarNativeGridCellCount(month, locale)
+  if (!renderedCellCount) return []
+  try {
+    const [year, monthNumber] = month.slice(0, 7).split('-').map(Number)
+    const first = Temporal.PlainDate.from({ year: year!, month: monthNumber!, day: 1 }, { overflow: 'reject' })
+    const weekStartsOn = locale === 'zh' ? 1 : 0
+    const weekdaySundayFirst = first.dayOfWeek % 7
+    const leadingDays = (weekdaySundayFirst - weekStartsOn + 7) % 7
     const firstGridDate = first.subtract({ days: leadingDays })
     return Array.from({ length: 42 - renderedCellCount }, (_, index) => (
       firstGridDate.add({ days: renderedCellCount + index }).toString()

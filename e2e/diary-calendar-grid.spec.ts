@@ -174,16 +174,27 @@ test('keeps the calendar grid continuous through dates, markers, and month chang
     .not.toBe('rgba(0, 0, 0, 0)')
   await page.getByRole('button', { name: '关闭日记' }).click()
 
-  const rowCounts = new Set<number>()
-  for (let index = 0; index < 12; index += 1) {
+  const nativeRowCounts = new Set<number>()
+  for (let index = 0; index < 15; index += 1) {
     const monthBefore = await monthLabel.getAttribute('data-month')
     await calendar.locator('.n-calendar-header__extra .n-button:last-child').click()
     await expect(monthLabel).not.toHaveAttribute('data-month', monthBefore ?? '')
     const metrics = await inspectCalendarGrid(calendar)
     assertCalendarGrid(metrics)
-    rowCounts.add(metrics.cells.length / 7)
+    nativeRowCounts.add(metrics.nativeCellCount / 7)
   }
-  expect(rowCounts.size).toBeGreaterThanOrEqual(2)
+  expect([...nativeRowCounts]).toEqual(expect.arrayContaining([4, 5, 6]))
+})
+
+test('uses a continuous 42-cell grid for the English Sunday-first calendar', async ({ page }) => {
+  const { calendar } = await prepareDiaryCalendarGrid(page, 'en-US')
+  await page.getByTestId('diary-view-mode-diary').click()
+  const metrics = await inspectCalendarGrid(calendar)
+  assertCalendarGrid(metrics)
+  expect(metrics.nativeCellCount).toBe(35)
+  expect(metrics.dateCells[0]?.date).toBe('2026-11-01')
+  expect(metrics.weekdayLabels.map(label => label.x).sort((a, b) => a - b)[0]).toBeLessThan(metrics.dateCells[0]!.cell.x + 1)
+  expect(await calendar.locator('.life-weekdays').allTextContents()).toEqual(['SunMonTueWedThuFriSat'])
 })
 
 for (const theme of ['light', 'dark'] as const) {

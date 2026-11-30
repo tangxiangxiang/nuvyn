@@ -171,6 +171,7 @@ function inspect(transaction: LedgerTransactionDto): void {
           :key="transaction.id"
           type="button"
           class="ledger-finance-day-transaction"
+          :class="{ 'is-statistics-excluded': transaction.excludedFromStatistics }"
           :data-transaction-id="transaction.id"
           @click="inspect(transaction)"
         >
@@ -193,11 +194,11 @@ function inspect(transaction: LedgerTransactionDto): void {
 
 <style scoped>
 .ledger-finance-day-content { display: grid; gap: 18px; min-width: 0; }
-.ledger-finance-day-dialog { --ledger-income: var(--nuvyn-positive, #15945f); --ledger-expense: var(--nuvyn-negative, #dc3f4d); --ledger-repayment: #8454e8; }
+.ledger-finance-day-dialog { --ledger-income: var(--nuvyn-positive); --ledger-expense: var(--nuvyn-negative); }
 .ledger-finance-day-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .ledger-finance-day-summary > div { display: grid; gap: 4px; min-width: 0; }
 .ledger-finance-day-summary span { color: var(--text-muted); font-size: .76rem; }
-.ledger-finance-day-summary strong { overflow: hidden; color: var(--text-h); font-size: .9rem; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.ledger-finance-day-summary strong { min-width: 0; color: var(--text-h); font-size: .9rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; white-space: normal; }
 .ledger-finance-day-summary .is-income strong { color: var(--ledger-income); }
 .ledger-finance-day-summary .is-expense strong { color: var(--ledger-expense); }
 .ledger-finance-day-summary .is-repayment strong,
@@ -212,10 +213,15 @@ function inspect(transaction: LedgerTransactionDto): void {
 .ledger-finance-day-transaction-copy { display: grid; min-width: 0; gap: 4px; }
 .ledger-finance-day-transaction-copy strong { overflow: hidden; color: var(--text-h); font-size: .86rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .ledger-finance-day-transaction-copy small { overflow: hidden; color: var(--text-muted); font-size: .73rem; text-overflow: ellipsis; white-space: nowrap; }
-.ledger-finance-day-transaction-amount { flex: none; color: var(--text-h); font-size: .84rem; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ledger-finance-day-transaction-amount { flex: 0 1 auto; min-width: 0; max-width: 48%; color: var(--text-h); font-size: .84rem; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; text-align: right; white-space: normal; }
 .ledger-finance-day-transaction-amount.is-income { color: var(--ledger-income); }
 .ledger-finance-day-transaction-amount.is-expense { color: var(--ledger-expense); }
 .ledger-finance-day-transaction-amount.is-repayment { color: var(--ledger-repayment); }
+.ledger-finance-day-transaction-amount.is-transfer { color: var(--nuvyn-info); }
+.ledger-finance-day-transaction-amount.is-adjustment { color: var(--text-muted); }
+.ledger-finance-day-transaction.is-statistics-excluded .ledger-finance-day-transaction-copy strong,
+.ledger-finance-day-transaction.is-statistics-excluded .ledger-finance-day-transaction-copy small { color: var(--text-muted); }
+.ledger-finance-day-transaction.is-statistics-excluded .ledger-finance-day-transaction-amount { opacity: .58; }
 .ledger-finance-day-state { padding: 22px 4px; color: var(--text-muted); font-size: .84rem; text-align: center; }
 .ledger-finance-day-state.is-error { color: var(--text-muted); }
 .ledger-finance-day-link { justify-self: start; color: var(--accent); }

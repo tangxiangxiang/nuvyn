@@ -232,52 +232,77 @@ export function formatLedgerCompactMoney(
   }
 }
 
-/** Format a compact Ledger calendar amount without a currency symbol. */
-export function formatLedgerCalendarAmount(
+/** Calendar labels ordered from full precision to compact width candidates. */
+export function formatLedgerCalendarAmountCandidates(
   minor: number,
   currency: string,
   locale = 'zh-CN',
-): string {
+): string[] {
   const exponent = currencyExponentFor(currency)
   if (!Number.isSafeInteger(minor)) throw new RangeError('minor amount must be a safe integer')
 
   const negative = minor < 0
   const magnitude = BigInt(negative ? -minor : minor)
+  if (magnitude === 0n) return []
+
   const unit = 10n ** BigInt(exponent)
-  if (magnitude >= 10_000n * unit) {
-    const major = magnitude / unit
-    const formatter = new Intl.NumberFormat(locale, {
-      notation: 'compact',
-      compactDisplay: 'short',
-      maximumFractionDigits: 1,
-    })
-    return formatter.format(negative ? -major : major)
+  if (magnitude < unit) return [negative ? '-<1' : '<1']
+
+  // Round the minor-unit value to the nearest whole major unit without a
+  // floating-point conversion. Applying the sign afterward makes negative
+  // half values round away from zero as well.
+  const rounded = (magnitude + unit / 2n) / unit
+  const sign = negative ? '-' : ''
+  const formatInteger = (value: bigint, useGrouping: boolean) => new Intl.NumberFormat(locale, {
+    useGrouping,
+    maximumFractionDigits: 0,
+  }).format(value)
+  const candidates = new Set<string>([
+    `${sign}${formatInteger(rounded, true)}`,
+    `${sign}${formatInteger(rounded, false)}`,
+  ])
+  const scales = [
+    { value: 1_000n, suffix: 'K' },
+    { value: 1_000_000n, suffix: 'M' },
+    { value: 1_000_000_000n, suffix: 'B' },
+  ]
+  const initialScaleIndex = scales.reduce(
+    (index, scale, candidateIndex) => rounded >= scale.value ? candidateIndex : index,
+    0,
+  )
+  const decimalSeparator = new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+    .formatToParts(1.1)
+    .find(part => part.type === 'decimal')?.value ?? '.'
+
+  function compactAtPrecision(precision: number): string {
+    const factor = 10n ** BigInt(precision)
+    let scaleIndex = initialScaleIndex
+    let scale = scales[scaleIndex]!
+    let compact = (rounded * factor + scale.value / 2n) / scale.value
+
+    // Promote values that round to 1,000 of the current suffix.
+    while (compact >= 1_000n * factor && scaleIndex < scales.length - 1) {
+      scale = scales[++scaleIndex]!
+      compact = (rounded * factor + scale.value / 2n) / scale.value
+    }
+
+    const whole = compact / factor
+    const rawFraction = precision
+      ? (compact % factor).toString().padStart(precision, '0').replace(/0+$/, '')
+      : ''
+    const localizedFraction = rawFraction
+      ? new Intl.NumberFormat(locale, {
+        useGrouping: false,
+        minimumIntegerDigits: rawFraction.length,
+        maximumFractionDigits: 0,
+      }).format(BigInt(rawFraction))
+      : ''
+    return `${sign}${formatInteger(whole, false)}${localizedFraction ? `${decimalSeparator}${localizedFraction}` : ''}${scale.suffix}`
   }
 
-  const digits = magnitude.toString().padStart(exponent + 1, '0')
-  const integerDigits = exponent === 0 ? digits : digits.slice(0, -exponent)
-  const fractionDigits = exponent === 0 ? '' : digits.slice(-exponent)
-  const integerMagnitude = BigInt(integerDigits)
-  const patternValue = negative
-    ? integerMagnitude === 0n ? -1n : -integerMagnitude
-    : integerMagnitude
-  const formatter = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 })
-  const localizedZero = integerMagnitude === 0n
-    ? formatter.formatToParts(0n).find((part) => part.type === 'integer')?.value
-    : undefined
-  const parts = formatter.formatToParts(patternValue)
-  const lastIntegerIndex = parts.reduce((last, part, index) => part.type === 'integer' ? index : last, -1)
-  const decimalSeparator = exponent > 0
-    ? new Intl.NumberFormat(locale, { minimumFractionDigits: 1 }).formatToParts(1.1).find((part) => part.type === 'decimal')?.value ?? '.'
-    : ''
-  const localizedFraction = exponent > 0
-    ? new Intl.NumberFormat(locale, { useGrouping: false, minimumIntegerDigits: exponent, maximumFractionDigits: 0 }).format(BigInt(fractionDigits))
-    : ''
+  for (const precision of [2, 1, 0]) candidates.add(compactAtPrecision(precision))
 
-  return parts.map((part, index) => {
-    const value = part.type === 'integer' && localizedZero !== undefined ? localizedZero : part.value
-    return `${value}${index === lastIntegerIndex && exponent > 0 ? `${decimalSeparator}${localizedFraction}` : ''}`
-  }).join('')
+  return [...candidates]
 }
 
 export function formatLedgerSignedMoney(

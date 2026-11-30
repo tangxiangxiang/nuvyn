@@ -37,14 +37,9 @@ const activeLunarModalDetails = computed(() => activeLunarModalDate.value
   ? lunarDateDetails(activeLunarModalDate.value)
   : null)
 const lunarModalId = computed(() => props.modalId ?? 'shared-lunar-calendar-modal')
-const slots = defineSlots<{
+defineSlots<{
   'day-marker'?: (props: { date: string; day: number }) => unknown
-  'month-summary'?: () => unknown
 }>()
-const calendarRootClass = computed(() => [
-  'shared-month-calendar',
-  { 'has-month-summary': Boolean(slots['month-summary']) },
-])
 const calendarShellClass = computed(() => [
   'shared-month-calendar-shell',
   props.calendarClass,
@@ -290,7 +285,7 @@ function selectDate(date: string, event: MouseEvent) {
     <NCalendar
       :key="calendarKey"
       ref="calendarRef"
-      :class="calendarRootClass"
+      class="shared-month-calendar"
       :default-value="initialMonthTimestamp"
       @panel-change="onPanelChange"
     >
@@ -310,9 +305,6 @@ function selectDate(date: string, event: MouseEvent) {
           @update:formatted-value="onMonthPickerUpdate"
         />
       </div>
-      <div v-if="$slots['month-summary']" class="life-month-summary">
-        <slot name="month-summary" />
-      </div>
       <div class="life-weekdays">
         <span v-for="label in weekdays" :key="label">{{ label }}</span>
       </div>
@@ -324,6 +316,7 @@ function selectDate(date: string, event: MouseEvent) {
           type="button"
           class="life-date-action"
           :aria-label="dateLabels?.[dateFor(year, month, date)] ?? dateFor(year, month, date)"
+          :title="dateLabels?.[dateFor(year, month, date)]"
           :aria-pressed="selectedDate === dateFor(year, month, date)"
           @click.stop="selectCalendarDate(dateFor(year, month, date), $event)"
         >
@@ -363,6 +356,7 @@ function selectDate(date: string, event: MouseEvent) {
           type="button"
           class="life-date-action"
           :aria-label="dateLabels?.[date] ?? date"
+          :title="dateLabels?.[date]"
           :aria-pressed="selectedDate === date"
           @click.stop="selectCalendarDate(date, $event)"
         >
@@ -423,14 +417,6 @@ function selectDate(date: string, event: MouseEvent) {
   align-self: stretch;
   width: 100%;
   color: var(--text);
-}
-
-.shared-month-calendar.has-month-summary :deep(.n-calendar-header) {
-  flex-basis: 164px;
-}
-
-.shared-month-calendar.has-month-summary :deep(.n-calendar-header__title) {
-  grid-template-rows: 72px 66px 26px;
 }
 
 .life-month-control {
@@ -511,14 +497,6 @@ function selectDate(date: string, event: MouseEvent) {
   font-weight: 600;
   letter-spacing: 0.04em;
   text-align: center;
-}
-
-.life-month-summary {
-  display: flex;
-  width: min(100%, 520px);
-  min-width: 0;
-  align-items: center;
-  justify-self: center;
 }
 
 .shared-month-calendar :deep(.n-calendar-header__extra) {
@@ -854,8 +832,6 @@ function selectDate(date: string, event: MouseEvent) {
 @media (max-width: 600px) {
   .shared-month-calendar :deep(.n-calendar-header) { flex-basis: 72px; }
   .shared-month-calendar :deep(.n-calendar-header__title) { grid-template-rows: 48px 24px; }
-  .shared-month-calendar.has-month-summary :deep(.n-calendar-header) { flex-basis: 146px; }
-  .shared-month-calendar.has-month-summary :deep(.n-calendar-header__title) { grid-template-rows: 48px 74px 24px; }
   .life-month-control { width: 200px; height: 40px; }
   .life-month-label { font-size: 22px; }
   .life-month-picker :deep(.n-input),

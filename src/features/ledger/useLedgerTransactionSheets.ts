@@ -25,7 +25,7 @@ export function useLedgerTransactionSheets() {
   }
 
   function inspectTransaction(transaction: LedgerTransactionDto): void {
-    if (transactionSheetOpen.value || handoffPending.value || store.recoveryGateVisible.value) return
+    if (transactionSheetOpen.value || handoffPending.value || store.recoveryGateVisible.value || store.hasUnresolvedCreate.value) return
     selectedTransaction.value = transaction
     detailOpen.value = true
   }

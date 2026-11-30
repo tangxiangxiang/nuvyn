@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { evaluateLedgerAmountExpression, formatLedgerCalendarAmount, formatLedgerCompactMoney, formatLedgerMoney, formatLedgerWholeMoney, parseLedgerMoney } from '../money'
+import { evaluateLedgerAmountExpression, formatLedgerCalendarAmountCandidates, formatLedgerCompactMoney, formatLedgerMoney, formatLedgerWholeMoney, parseLedgerMoney } from '../money'
 
 describe('Ledger money presentation boundary', () => {
   it.each([
@@ -24,14 +24,40 @@ describe('Ledger money presentation boundary', () => {
     expect(formatLedgerMoney(38000, 'KWD')).toContain('38.000')
   })
 
-  it('formats compact calendar values without currency symbols and keeps small amounts exact', () => {
-    expect(formatLedgerCalendarAmount(1, 'CNY')).toBe('0.01')
-    expect(formatLedgerCalendarAmount(-1, 'CNY')).toBe('-0.01')
-    expect(formatLedgerCalendarAmount(38, 'JPY')).toBe('38')
-    expect(formatLedgerCalendarAmount(38000, 'KWD')).toBe('38.000')
-    expect(formatLedgerCalendarAmount(1_000_000, 'CNY')).toBe('1万')
-    expect(formatLedgerCalendarAmount(Number.MAX_SAFE_INTEGER, 'CNY')).not.toContain('¥')
-    expect(() => formatLedgerCalendarAmount(Number.MAX_SAFE_INTEGER + 1, 'CNY')).toThrow(RangeError)
+  it('rounds calendar labels to whole major units and keeps nonzero subunits visible', () => {
+    expect(formatLedgerCalendarAmountCandidates(240_000, 'CNY', 'en-US')[0]).toBe('2,400')
+    expect(formatLedgerCalendarAmountCandidates(-12_850, 'CNY', 'en-US')[0]).toBe('-129')
+    expect(formatLedgerCalendarAmountCandidates(-420_032, 'CNY', 'en-US')[0]).toBe('-4,200')
+    expect(formatLedgerCalendarAmountCandidates(1_580_000, 'CNY', 'en-US')[0]).toBe('15,800')
+    expect(formatLedgerCalendarAmountCandidates(12_849, 'CNY', 'en-US')[0]).toBe('128')
+    expect(formatLedgerCalendarAmountCandidates(12_850, 'CNY', 'en-US')[0]).toBe('129')
+    expect(formatLedgerCalendarAmountCandidates(-12_850, 'CNY', 'en-US')[0]).toBe('-129')
+    expect(formatLedgerCalendarAmountCandidates(1, 'CNY', 'en-US')).toContain('<1')
+    expect(formatLedgerCalendarAmountCandidates(-1, 'CNY', 'en-US')).toContain('-<1')
+    expect(formatLedgerCalendarAmountCandidates(0, 'CNY', 'en-US')).toEqual([])
+    expect(formatLedgerCalendarAmountCandidates(38, 'JPY', 'en-US')[0]).toBe('38')
+    expect(formatLedgerCalendarAmountCandidates(499, 'KWD', 'en-US')[0]).toBe('<1')
+    expect(formatLedgerCalendarAmountCandidates(500, 'KWD', 'en-US')[0]).toBe('<1')
+    expect(formatLedgerCalendarAmountCandidates(1_500, 'KWD', 'en-US')[0]).toBe('2')
+    expect(() => formatLedgerCalendarAmountCandidates(Number.MAX_SAFE_INTEGER + 1, 'CNY')).toThrow(RangeError)
+  })
+
+  it('offers ungrouped then K/M/B candidates with up to two useful decimals', () => {
+    const medium = formatLedgerCalendarAmountCandidates(1_580_000, 'CNY', 'en-US')
+    expect(medium.slice(0, 2)).toEqual(['15,800', '15800'])
+    expect(medium).toContain('15.8K')
+    expect(medium).toContain('16K')
+    expect(formatLedgerCalendarAmountCandidates(128_000, 'CNY', 'en-US')).toContain('1.28K')
+    expect(formatLedgerCalendarAmountCandidates(420_000, 'CNY', 'en-US')).toContain('4.2K')
+    expect(formatLedgerCalendarAmountCandidates(10_000_000, 'CNY', 'en-US')).toContain('100K')
+    expect(formatLedgerCalendarAmountCandidates(125_000_000, 'CNY', 'en-US')).toContain('1.25M')
+    expect(formatLedgerCalendarAmountCandidates(12_800_000, 'CNY', 'en-US')).toContain('128K')
+    expect(formatLedgerCalendarAmountCandidates(50_000, 'CNY', 'en-US')).toContain('0.5K')
+    expect(formatLedgerCalendarAmountCandidates(-61_200, 'CNY', 'en-US')).toContain('-0.61K')
+    expect(formatLedgerCalendarAmountCandidates(Number.MAX_SAFE_INTEGER, 'CNY', 'en-US')
+      .some(candidate => candidate.endsWith('B'))).toBe(true)
+    expect(medium.every(candidate => !/[kmbt]/.test(candidate))).toBe(true)
+    expect(medium.every(candidate => !/\.(?:\d{3,})[KMB]$/.test(candidate))).toBe(true)
   })
 
   it('rounds compact money values to whole major units', () => {
