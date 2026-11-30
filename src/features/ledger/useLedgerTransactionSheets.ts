@@ -36,13 +36,14 @@ export function useLedgerTransactionSheets() {
     detailOpen.value = false
   }
 
-  function finishTransactionHandoff(): void {
+  function finishTransactionDetailLeave(): void {
+    if (detailOpen.value) return
+    selectedTransaction.value = null
     if (!handoffPending.value) return
     if (!store.settings.value || store.hasUnresolvedCreate.value) {
       closeTransactionSheet()
       return
     }
-    selectedTransaction.value = null
     transactionSheetOpen.value = true
   }
 
@@ -64,6 +65,6 @@ export function useLedgerTransactionSheets() {
   return {
     transactionSheetOpen, detailOpen, selectedTransaction, prefill, handoffPending,
     openTransactionSheet, closeTransactionSheet, inspectTransaction, repeatTransaction,
-    finishTransactionHandoff, resetTransactionSheets,
+    finishTransactionDetailLeave, resetTransactionSheets,
   }
 }

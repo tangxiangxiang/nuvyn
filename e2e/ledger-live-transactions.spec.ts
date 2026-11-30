@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures/auth'
+import { currencyExponentFor } from '../shared/ledgerCurrency'
 import type { LedgerAccountTransactionsDto, LedgerTransactionDto, LedgerTransactionPageDto } from '../shared/ledgerProtocol'
 import { formatLedgerCalendarAmountCandidates, formatLedgerMoney } from '../src/features/ledger/money'
 import { ledgerPresentationOutflowMinor } from '../src/features/ledger/presentation'
@@ -1868,6 +1869,20 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
   expect(day.repaymentMinor - baselineDay.repaymentMinor).toBe(expectedDelta.repaymentMinor)
   expect((day.expenseMinor + day.repaymentMinor) - (baselineDay.expenseMinor + baselineDay.repaymentMinor)).toBe(61_169)
 
+  // Exercise uneven widths independently of transactions seeded by earlier shard tests.
+  const unevenDate = date.endsWith('-01') ? `${month}-02` : `${month}-01`
+  await page.route(`**/api/ledger/finance-calendar?month=${month}`, async route => {
+    const response = await route.fetch()
+    const data = await response.json() as CalendarProjection
+    const unit = 10 ** currencyExponentFor(currency)
+    const unevenDay = {
+      date: unevenDate, incomeMinor: 1000 * unit, expenseMinor: 437_000 * unit, repaymentMinor: 0,
+    }
+    await route.fulfill({ response, json: {
+      ...data, days: data.days.map(candidate => candidate.date === unevenDate ? unevenDay : candidate),
+    } })
+  })
+
   await page.goto('/ledger')
   await expect(page.getByTestId('ledger-page')).toBeVisible()
   const toggle = page.getByTestId('ledger-finance-calendar-toggle')
@@ -1912,7 +1927,7 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
   }
   const expectedIncomeLabels = expectedCalendarLabels(day.incomeMinor)
   const expectedOutflowLabels = expectedCalendarLabels(-ledgerPresentationOutflowMinor(day))
-  const measureAmountGeometry = async () => selectedCell.evaluate(cell => {
+  const measureAmountGeometry = async (cellLocator = selectedCell) => cellLocator.evaluate(cell => {
     const slot = cell.querySelector<HTMLElement>('.life-marker-slot')!
     const slotRect = slot.getBoundingClientRect()
     const values = [...cell.querySelectorAll<HTMLElement>('.ledger-finance-calendar-day-values > span')]
@@ -1920,10 +1935,10 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
       const range = document.createRange()
       range.selectNodeContents(element)
       const rect = range.getBoundingClientRect()
-      const maxWidth = Number.parseFloat(getComputedStyle(element).maxWidth)
+      const labelWidth = element.getBoundingClientRect().width
       return {
         text: element.textContent?.trim() ?? '', left: rect.left, right: rect.right,
-        width: rect.width, maxWidth,
+        width: rect.width, labelWidth,
         withinSlot: rect.left >= slotRect.left - 1 && rect.right <= slotRect.right + 1,
         noEllipsis: !element.textContent?.includes('…') && !element.textContent?.includes('...'),
         validAmount: /^[+-]?(?:<1|\d[\d,]*(?:\.\d{1,2}[KMB]|[KMB])?)$/.test(element.textContent?.trim() ?? ''),
@@ -1956,17 +1971,38 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
       await expect.poll(async () => {
         const geometry = await measureAmountGeometry()
         const result = {
-          valid: geometry.measured.every(value => value.withinSlot && value.noEllipsis && value.validAmount && value.width <= value.maxWidth + 1)
+          valid: geometry.measured.every(value => value.withinSlot && value.noEllipsis && value.validAmount && value.width <= value.labelWidth + 1)
             && !geometry.overlap
-            && expectedIncomeLabels.includes(geometry.incomeText)
-            && expectedOutflowLabels.includes(geometry.outflowText),
+            && (day.incomeMinor === 0 && ledgerPresentationOutflowMinor(day) === 0
+              || Boolean(geometry.incomeText || geometry.outflowText))
+            && (!geometry.incomeText || expectedIncomeLabels.includes(geometry.incomeText))
+            && (!geometry.outflowText || expectedOutflowLabels.includes(geometry.outflowText))
+            && (width <= 390 || (expectedIncomeLabels.includes(geometry.incomeText)
+              && expectedOutflowLabels.includes(geometry.outflowText))),
           ...geometry,
         }
         return JSON.stringify(result)
       }, `${theme} ${width}px calendar amount geometry`).toContain('"valid":true')
       const geometry = await measureAmountGeometry()
-      expect(geometry.measured.every(value => value.withinSlot && value.noEllipsis && value.validAmount && value.width <= value.maxWidth + 1), `${theme} ${width}px: ${JSON.stringify(geometry.measured)}`).toBe(true)
+      expect(geometry.measured.every(value => value.withinSlot && value.noEllipsis && value.validAmount && value.width <= value.labelWidth + 1), `${theme} ${width}px: ${JSON.stringify(geometry.measured)}`).toBe(true)
       expect(geometry.overlap, `${theme} ${width}px: ${JSON.stringify(geometry.measured)}`).toBe(false)
+      if (width === 390 || width === 320) {
+        const unevenCell = calendar.locator(`.life-date[data-date="${unevenDate}"]`)
+        await expect.poll(async () => {
+          const { incomeText, outflowText, measured, overlap } = await measureAmountGeometry(unevenCell)
+          return {
+            incomeText,
+            outflowFits: width === 390
+              ? outflowText === '-437K'
+              : ['-437,000', '-437000', '-437K'].includes(outflowText),
+            fits: !overlap && measured.every(value => value.withinSlot && value.width <= value.labelWidth + 1),
+          }
+        }, `${theme} ${width}px uneven amounts`).toEqual({
+          incomeText: width === 390 ? '+1K' : '',
+          outflowFits: true,
+          fits: true,
+        })
+      }
       if ([1440, 768, 390].includes(width)) {
         await testInfo.attach(`ledger-finance-calendar-${theme}-${width}.png`, { body: await page.screenshot(), contentType: 'image/png' })
       }
@@ -1994,7 +2030,17 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
   await expect(detail).toBeVisible()
   await expect(detail.getByText(`${key}-expense`, { exact: true })).toBeVisible()
   await detail.getByRole('button', { name: '关闭交易详情' }).click()
-  await expect(detail).toBeHidden()
+  await expect(detail).toHaveCount(0)
+  await expect(dayDialog).toBeVisible()
+  await row.filter({ hasText: `${key}-expense` }).click()
+  await detail.getByRole('button', { name: '再记一笔' }).click()
+  const entry = page.getByTestId('ledger-transaction-sheet')
+  await expect(entry).toBeVisible()
+  await expect(detail).toHaveCount(0)
+  await expect(dayDialog).toBeHidden()
+  await expect(entry.locator('input[name="amount"]')).toHaveValue('123.45')
+  await page.keyboard.press('Escape')
+  await expect(entry).toBeHidden()
   await expect(dayDialog).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(dayDialog).toBeHidden()

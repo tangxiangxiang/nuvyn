@@ -53,7 +53,7 @@ const {
   closeTransactionSheet,
   inspectTransaction,
   repeatTransaction,
-  finishTransactionHandoff,
+  finishTransactionDetailLeave,
   resetTransactionSheets,
 } = useLedgerTransactionSheets()
 
@@ -148,24 +148,63 @@ watch([retainedMonth, workspaceReady], ([month, ready]) => {
 let calendarResizeObserver: ResizeObserver | null = null
 async function measureDayMarkerWidth(): Promise<void> {
   await nextTick()
-  const marker = calendarHost.value?.querySelector<HTMLElement>('.life-marker-slot')
-  if (marker) dayMarkerWidth.value = marker.getBoundingClientRect().width
+  const markers = calendarHost.value?.querySelectorAll<HTMLElement>('.life-marker-slot')
+  dayMarkerWidth.value = markers?.length
+    ? Math.min(...Array.from(markers, marker => marker.getBoundingClientRect().width))
+    : 0
 }
 
-function dayAmountWidth(day: LedgerFinanceCalendarDto['days'][number]): number {
-  const hasIncome = day.incomeMinor !== 0
-  const hasOutflow = ledgerPresentationOutflowMinor(day) !== 0
-  return hasIncome && hasOutflow ? Math.max(0, (dayMarkerWidth.value - 2) / 2) : dayMarkerWidth.value
-}
+const dayAmountLabels = computed(() => {
+  const data = calendar.value
+  const host = calendarHost.value
+  const width = dayMarkerWidth.value
+  if (!data || !host || width <= 0) return {}
 
-const dayAmountLabels = computed(() => Object.fromEntries((calendar.value?.days ?? []).map(day => {
-  const width = dayAmountWidth(day)
-  return [day.date, {
-    width,
-    income: amountLabel(day.incomeMinor, calendar.value!.currency, width, 'income'),
-    outflow: amountLabel(ledgerPresentationOutflowMinor(day), calendar.value!.currency, width, 'outflow'),
-  }]
-})))
+  const style = getComputedStyle(host)
+  const fontSize = Number.parseFloat(style.getPropertyValue('--finance-calendar-amount-font-size')) || 10
+  amountMeasureContext ??= document.createElement('canvas').getContext('2d')
+  const context = amountMeasureContext
+  if (context) context.font = `${fontSize}px ${style.fontFamily}`
+  const { currency } = data
+  const numberLocale = locale.value === 'zh' ? 'zh-CN' : 'en-US'
+  const widths = new Map<string, number>()
+
+  function candidates(minor: number) {
+    return formatLedgerCalendarAmountCandidates(minor, currency, numberLocale).map(amount => {
+      const label = minor > 0 ? `+${amount}` : amount
+      let width = widths.get(label)
+      if (width === undefined) {
+        // Allow for differences between canvas glyphs and the rendered tabular digits.
+        width = (context?.measureText(label).width ?? label.length * fontSize * 0.7) + 1
+        widths.set(label, width)
+      }
+      return { label, width }
+    })
+  }
+
+  return Object.fromEntries(data.days.map(day => {
+    const outflowMinor = -ledgerPresentationOutflowMinor(day)
+    const income = candidates(day.incomeMinor)
+    const outflow = candidates(outflowMinor)
+    const gap = 2
+    const shortestOutflow = Math.min(...outflow.map(candidate => candidate.width))
+    const pairedIncome = income.find(candidate => candidate.width + gap + shortestOutflow <= width)
+    const pairedOutflow = pairedIncome && outflow.find(candidate => pairedIncome.width + gap + candidate.width <= width)
+    if (pairedIncome && pairedOutflow) {
+      return [day.date, { income: pairedIncome.label, outflow: pairedOutflow.label }]
+    }
+
+    // If only one side can fit, keep the larger movement when possible.
+    // Both exact values are still accessible in the day label and detail.
+    const singleIncome = income.find(candidate => candidate.width <= width)
+    const singleOutflow = outflow.find(candidate => candidate.width <= width)
+    const showIncome = singleIncome && (!singleOutflow || Math.abs(day.incomeMinor) >= Math.abs(outflowMinor))
+    return [day.date, {
+      income: showIncome ? singleIncome.label : '',
+      outflow: showIncome ? '' : singleOutflow?.label ?? '',
+    }]
+  }))
+})
 
 watch([calendar, calendarMonth], () => { void measureDayMarkerWidth() }, { flush: 'post' })
 watch(calendarHost, host => {
@@ -246,7 +285,7 @@ function closeTransactionDetail(): void {
 
 function transactionDetailAfterLeave(): void {
   const wasHandoff = handoffPending.value
-  finishTransactionHandoff()
+  finishTransactionDetailLeave()
   if (leavingViaNavigation) return
   if (wasHandoff) {
     pendingDayReopen.value = true
@@ -258,12 +297,10 @@ function transactionDetailAfterLeave(): void {
   }
 }
 
-function transactionEntryClosed(): void {
+async function transactionEntryClosed(): Promise<void> {
   closeTransactionSheet()
-  pendingDayReopen.value = true
-}
-
-function transactionEntryAfterLeave(): void {
+  // The entry sheet unmounts on close. Let it release focus before reopening the day.
+  await nextTick()
   if (leavingViaNavigation) return
   if (pendingDayReopen.value && selectedDate.value && !transactionSheetOpen.value) {
     pendingDayReopen.value = false
@@ -307,33 +344,6 @@ function viewTransactions(): void {
   const date = selectedDate.value
   dayDialogOpen.value = false
   void router.push({ name: 'ledger-transactions', query: date ? { from: date, to: date } : {} })
-}
-
-function amountLabel(value: number, currency: string, width: number, signed: 'income' | 'outflow'): string {
-  if (value === 0) return ''
-  const minor = signed === 'income' ? value : -value
-  const prefix = minor > 0 ? '+' : ''
-  const candidates = formatLedgerCalendarAmountCandidates(
-    minor,
-    currency,
-    locale.value === 'zh' ? 'zh-CN' : 'en-US',
-  ).map(value => `${prefix}${value}`)
-  const host = calendarHost.value
-  const style = host ? getComputedStyle(host) : null
-  const fontSize = Number.parseFloat(style?.getPropertyValue('--finance-calendar-amount-font-size') ?? '') || 10
-  if (!amountMeasureContext && typeof document !== 'undefined') {
-    amountMeasureContext = document.createElement('canvas').getContext('2d')
-  }
-  const context = amountMeasureContext
-  if (context) context.font = `${fontSize}px ${style?.fontFamily || 'system-ui'}`
-  const letterSpacing = Number.parseFloat(style?.getPropertyValue('--finance-calendar-amount-letter-spacing') ?? '') || 0
-  const fits = (candidate: string) => {
-    // Canvas does not apply the tabular-number feature used by the rendered
-    // labels, so keep a small safety margin against their actual glyph width.
-    if (!context) return candidate.length * fontSize * 0.56 + 2 <= width
-    return context.measureText(candidate).width + Math.max(0, candidate.length - 1) * letterSpacing + 2 <= width
-  }
-  return candidates.find(fits) ?? candidates.at(-1) ?? ''
 }
 
 function fullDayLabel(day: LedgerFinanceCalendarDto['days'][number]): string {
@@ -406,12 +416,10 @@ async function retryWorkspace(): Promise<void> {
               <span
                 v-if="dayAmountLabels[date]!.income"
                 class="is-income"
-                :style="{ maxWidth: `${dayAmountLabels[date]!.width}px` }"
               >{{ dayAmountLabels[date]!.income }}</span>
               <span
                 v-if="dayAmountLabels[date]!.outflow"
                 class="is-outflow"
-                :style="{ maxWidth: `${dayAmountLabels[date]!.width}px` }"
               >{{ dayAmountLabels[date]!.outflow }}</span>
             </span>
           </template>
@@ -437,14 +445,12 @@ async function retryWorkspace(): Promise<void> {
       :prefill="prefill"
       @close="transactionEntryClosed"
       @saved="transactionEntrySaved"
-      @after-leave="transactionEntryAfterLeave"
     />
     <LedgerTransactionDetailSheet
-      v-if="selectedTransaction && (detailOpen || pendingDayReopen || handoffPending)"
+      v-if="selectedTransaction"
       ref="transactionDetail"
       :open="detailOpen"
       :transaction="selectedTransaction"
-      :leaving-for-repeat="handoffPending"
       @close="closeTransactionDetail"
       @repeat="repeatTransaction"
       @after-leave="transactionDetailAfterLeave"

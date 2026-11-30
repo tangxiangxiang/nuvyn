@@ -17,7 +17,6 @@ import LedgerTransactionEditForm from './LedgerTransactionEditForm.vue'
 const props = defineProps<{
   open: boolean
   transaction: LedgerTransactionDto | null
-  leavingForRepeat?: boolean
 }>()
 const emit = defineEmits<{
   close: []
@@ -139,7 +138,7 @@ watch([
   () => transaction.value?.groupId,
   () => transaction.value?.version,
 ], ([open]) => {
-  if (!open && props.leavingForRepeat && transaction.value) {
+  if (!open && transaction.value) {
     // Keep the loaded amounts visible through the modal's leave transition.
     groupRequestSerial++
     return

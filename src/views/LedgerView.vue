@@ -34,7 +34,7 @@ const transactionDetailRef = ref<InstanceType<typeof LedgerTransactionDetailShee
 const {
   transactionSheetOpen, detailOpen, selectedTransaction, prefill, handoffPending,
   openTransactionSheet, closeTransactionSheet, inspectTransaction, repeatTransaction,
-  finishTransactionHandoff, resetTransactionSheets,
+  finishTransactionDetailLeave, resetTransactionSheets,
 } = useLedgerTransactionSheets()
 
 // The Workspace lifecycle now completes independently of the Overview
@@ -180,11 +180,6 @@ function onTransactionUpdated(transaction: LedgerTransactionDto): void {
   selectedTransaction.value = transaction
 }
 
-function onTransactionDeleted(): void {
-  detailOpen.value = false
-  selectedTransaction.value = null
-}
-
 function onRecoveryResolved(): void {
   resetTransactionSheets()
   newAccountOpen.value = false
@@ -266,12 +261,10 @@ registerFinanceCalendarNavigationGuard(allowFinanceCalendarNavigation)
       v-if="!store.recoveryGateVisible.value"
       :open="detailOpen"
       :transaction="selectedTransaction"
-      :leaving-for-repeat="handoffPending"
       @close="closeTransactionDetail"
       @repeat="repeatTransaction"
-      @after-leave="finishTransactionHandoff"
+      @after-leave="finishTransactionDetailLeave"
       @updated="onTransactionUpdated"
-      @deleted="onTransactionDeleted"
     />
   </main>
 </template>

@@ -65,7 +65,7 @@ const transactionDetailRef = ref<InstanceType<typeof LedgerTransactionDetailShee
 const {
   transactionSheetOpen, detailOpen, selectedTransaction, prefill, handoffPending,
   closeTransactionSheet, inspectTransaction, repeatTransaction,
-  finishTransactionHandoff, resetTransactionSheets,
+  finishTransactionDetailLeave, resetTransactionSheets,
 } = useLedgerTransactionSheets()
 async function allowFinanceCalendarNavigation(): Promise<boolean> {
   if (transactionSheetOpen.value) {
@@ -250,8 +250,6 @@ async function onTransactionUpdated(transaction: LedgerTransactionDto): Promise<
 }
 
 async function onTransactionDeleted(): Promise<void> {
-  detailOpen.value = false
-  selectedTransaction.value = null
   await load()
 }
 
@@ -720,10 +718,9 @@ const netMovement = computed(() => {
       v-if="!store.recoveryGateVisible.value"
       :open="detailOpen"
       :transaction="selectedTransaction"
-      :leaving-for-repeat="handoffPending"
       @close="closeTransactionDetail"
       @repeat="repeatTransaction"
-      @after-leave="finishTransactionHandoff"
+      @after-leave="finishTransactionDetailLeave"
       @updated="onTransactionUpdated"
       @deleted="onTransactionDeleted"
     />

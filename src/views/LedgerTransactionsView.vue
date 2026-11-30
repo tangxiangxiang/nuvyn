@@ -65,7 +65,7 @@ const paginationPageSlot = computed(() => phoneLayout.value ? 3 : compactTableSc
 const {
   transactionSheetOpen, detailOpen, selectedTransaction, prefill, handoffPending,
   openTransactionSheet, closeTransactionSheet, inspectTransaction: inspect, repeatTransaction,
-  finishTransactionHandoff, resetTransactionSheets,
+  finishTransactionDetailLeave, resetTransactionSheets,
 } = useLedgerTransactionSheets()
 
 async function allowFinanceCalendarNavigation(): Promise<boolean> {
@@ -640,7 +640,6 @@ async function onTransactionUpdated(transaction: LedgerTransactionDto): Promise<
 }
 
 async function onTransactionDeleted(): Promise<void> {
-  selectedTransaction.value = null
   await reconcilePageAfterMutation()
 }
 
@@ -1077,10 +1076,9 @@ const visibleTransactionColumns = computed(() => {
       ref="transactionDetailRef"
       :open="detailOpen"
       :transaction="selectedTransaction"
-      :leaving-for-repeat="handoffPending"
       @close="detailOpen = false"
       @repeat="repeatTransaction"
-      @after-leave="finishTransactionHandoff"
+      @after-leave="finishTransactionDetailLeave"
       @updated="onTransactionUpdated"
       @deleted="onTransactionDeleted"
     />

@@ -292,7 +292,7 @@ function setup(
   confirm.mockResolvedValue(true)
 }
 
-async function mountView(path = '/ledger/transactions'): Promise<VueWrapper> {
+async function mountView(path = '/ledger/transactions', useRealTransitions = false): Promise<VueWrapper> {
   const nextRouter = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -303,7 +303,10 @@ async function mountView(path = '/ledger/transactions'): Promise<VueWrapper> {
   })
   await nextRouter.push(path)
   await nextRouter.isReady()
-  const wrapper = mount(LedgerTransactionsView, { attachTo: document.body, global: { plugins: [nextRouter] } })
+  const wrapper = mount(LedgerTransactionsView, {
+    attachTo: document.body,
+    global: { plugins: [nextRouter], stubs: { transition: !useRealTransitions } },
+  })
   wrappers.push(wrapper)
   await flushPromises()
   return wrapper
@@ -1129,7 +1132,7 @@ describe('Ledger live transaction history workspace', () => {
   })
 
   it('guards every detail close path when an edit is dirty', async () => {
-    const wrapper = await mountView()
+    const wrapper = await mountView('/ledger/transactions', true)
     await wrapper.find('[data-testid="ledger-transaction-row-tx-expense"]').trigger('click')
     await flushPromises()
 
@@ -1149,7 +1152,8 @@ describe('Ledger live transaction history workspace', () => {
     await getDetail().find('.ledger-close-button').trigger('click')
     await flushPromises()
 
-    expect(document.body.querySelector('.ledger-detail-sheet')).toBeNull()
+    // Vue Test Utils' transition stub does not invoke Naive UI's after-leave hook.
+    await vi.waitFor(() => expect(document.body.querySelector('.ledger-detail-sheet')).toBeNull())
   })
 
   it('restricts financial edits for an archived-account transaction to payee and note', async () => {
@@ -1224,7 +1228,7 @@ describe('Ledger live transaction history workspace', () => {
   })
 
   it('keeps Adjustment read-only and soft-deletes ordinary transactions only after confirmation', async () => {
-    const wrapper = await mountView()
+    const wrapper = await mountView('/ledger/transactions', true)
     const rows = wrapper.findAll('.ledger-transaction-row')
     await rows.find((row) => row.text().includes('余额调整'))!.trigger('click')
     await flushPromises()
@@ -1234,6 +1238,7 @@ describe('Ledger live transaction history workspace', () => {
     expect(detail.text()).not.toContain('删除记录')
 
     await detail.find('.ledger-close-button').trigger('click')
+    await vi.waitFor(() => expect(document.body.querySelector('.ledger-detail-sheet')).toBeNull())
     await rows.find((row) => row.text().includes('午餐'))!.trigger('click')
     await flushPromises()
     detail = getDetail()
@@ -1246,6 +1251,6 @@ describe('Ledger live transaction history workspace', () => {
       expect.objectContaining({ destructive: true }),
     )
     expect(api.deleteLedgerTransaction).toHaveBeenCalledWith('tx-expense', 3)
-    expect(document.body.querySelector('.ledger-detail-sheet')).toBeNull()
+    await vi.waitFor(() => expect(document.body.querySelector('.ledger-detail-sheet')).toBeNull())
   })
 })
