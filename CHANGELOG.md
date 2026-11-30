@@ -3,6 +3,43 @@
 All notable changes to Nuvyn are documented in this file. Entries dated before
 the Nuvyn brand baseline may refer to Nuvyn as the historical product name.
 
+## Nuvyn v0.1.0-alpha.19 — 2026-11-30
+
+Changes since `v0.1.0-alpha.18`.
+
+### Added
+
+#### Ledger Finance Calendar
+
+- Added a dedicated financial month calendar with daily inflow and outflow markers. Outflow includes expenses and repayment principal, using the existing Ledger projections and statistics rules for negative interest and transactions excluded from statistics.
+- Added adaptive amount labels: rounded integers when they fit, followed by K/M/B compact values as space requires. Exact income, expense and repayment totals remain available in the daily detail dialog.
+- Added daily income, expense, repayment and transaction details. Calendar rows reuse the existing transaction detail, edit, delete and repeat-entry flows.
+
+#### Shared Calendar
+
+- Extracted the month-grid presentation into a shared calendar component used by Diary and Ledger. Workspace data and business state remain independent; Diary, Events and Todo retain their existing calendar behavior and visual language.
+
+#### AI Finance
+
+- Expanded the Ledger Finance Agent with transaction search, financial detail, cashflow, spending, repayment, trend and wealth queries, using snapshot-consistent facts and bounded incremental context.
+- Added model-aware context and output budgets. AI Profiles can override the context window and maximum output token limits; blank values use automatic model capabilities or the documented fallback.
+- Added maximize and restore controls to the global AI panel.
+
+### Changed
+
+- Kept the Finance Calendar focused on daily visualization by removing its monthly summary block and persistent date-selection highlight.
+- Refined daily amount fitting across narrow calendar cells while retaining the left-inflow/right-outflow layout and Ledger semantic colors.
+
+### Fixed
+
+- Preserved Finance Calendar transaction-detail and quick-entry handoffs, including closing and returning to the selected day without leaving stale detail state mounted.
+- Improved calendar and AI regression coverage, and aligned migration test fixtures with the current schema.
+
+### Migration
+
+- SQLite schema advances from v59 to v60 through `0060_ai_profile_model_capabilities.sql`. It adds nullable `context_window_tokens` and `max_output_tokens` columns to `ai_profiles`, with range checks. Existing data is retained; Ledger transaction rows are not rewritten. The migration and schema-version update run transactionally.
+- **Before upgrading production, stop Nuvyn and make a consistent backup of the complete Content directory and `nuvyn-data` volume, including SQLite WAL/SHM files, attachments and matching key material.** After the schema advances to v60, do not treat switching only to the Alpha.18 image as a safe rollback. Restore the matching pre-upgrade database, Content and key backup before starting Alpha.18.
+
 ## Nuvyn v0.1.0-alpha.18 — 2026-11-30
 
 Changes since `v0.1.0-alpha.17`.

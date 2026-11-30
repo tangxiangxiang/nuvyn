@@ -63,29 +63,24 @@ The application still listens inside the container on `0.0.0.0:3000`.
 
 ## Upgrade
 
-Back up both persistent stores before changing the image. Then change only the
-`NUVYN_IMAGE` value in `.env` to the next exact release tag:
+This release upgrades Alpha.18 to Alpha.19. Record the current image tag and
+digest, then stop Nuvyn and make a consistent backup before changing the image.
+Set `NUVYN_IMAGE` in `.env` to the exact Alpha.19 tag:
 
 ```dotenv
-NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.18
+NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.19
 ```
 
-For Alpha.18, first record the current image tag and digest. Stop the service
-and back up the complete Content directory and `nuvyn-data` volume, including
-SQLite, WAL/SHM files and attachments. Preserve the matching `.env`, external
-secrets and master-key material. Alpha.18 advances the SQLite schema from v56
-to v59 through migrations `0057`–`0059`; each migration and its schema-version
-update run transactionally. Migration 0057 makes Event end dates nullable for
-life periods, migration 0058 safely removes the Events-only attachment store,
-and migration 0059 adds Ledger transaction-recovery metadata and indexes.
+Alpha.19 advances the SQLite schema from v59 to v60 with
+`0060_ai_profile_model_capabilities.sql`. The migration adds nullable
+`context_window_tokens` and `max_output_tokens` columns to `ai_profiles`; it
+does not delete existing data or rewrite Ledger transactions. The migration
+and schema-version update are applied transactionally.
 
-The Ledger recycle-bin service purges eligible soft-deleted transactions after
-30 days, checking once at startup and every 24 hours. Historical rows use their
-original deletion time, so expired rows that pass safety checks may be
-permanently removed at the first Alpha.18 startup. Permanent deletion cannot
-be undone. A database already at v57 with Events attachment records will fail
-closed at migration 0058; use the v57 application to export and clean those
-records before retrying the upgrade.
+Back up the complete Content directory and `nuvyn-data` volume, including
+SQLite, WAL/SHM files and attachments. Preserve the matching `.env`, external
+secrets and master-key material. See [Backup Before Upgrade](#backup-before-upgrade)
+for a consistent stop-and-copy procedure.
 
 Apply the upgrade without a source checkout, npm install, or Docker build:
 
@@ -103,13 +98,12 @@ complete. The named `nuvyn-data` volume and the content bind mount are reused.
 ## Rollback
 
 Do not assume that changing only the image tag is a safe rollback after a
-database migration or recycle-bin cleanup. For an Alpha.18 rollback, stop
-Nuvyn and restore the matching pre-upgrade Content directory, `nuvyn-data`
-volume and key material from the backup. Then set the previous image tag in
-`.env`:
+database migration. To roll back Alpha.19 to Alpha.18, stop Nuvyn and restore
+the matching pre-upgrade Content directory, `nuvyn-data` volume and key
+material from the backup. Then set the previous image tag in `.env`:
 
 ```dotenv
-NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.17
+NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.18
 ```
 
 ```bash
@@ -117,9 +111,10 @@ docker compose --env-file .env -f compose.production.yml pull
 docker compose --env-file .env -f compose.production.yml up -d
 ```
 
-Start the previous image only after restoring the matching backup. Keep the
+Start the Alpha.18 image only after restoring the matching backup. Keep the
 pre-upgrade image digest and backup together so the database, Content and key
-material return to the same point in time.
+material return to the same point in time. Alpha.18 cannot safely open the v60
+database as a downgrade path.
 
 ## Backup Before Upgrade
 
