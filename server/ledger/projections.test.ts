@@ -2325,3 +2325,63 @@ describe('Ledger wealth trend', () => {
     ]))
   })
 })
+
+describe('Ledger Finance Calendar projection', () => {
+  it('groups full month cash flow by Ledger-local date and keeps grouped transactions atomic', () => {
+    const fixture = freshFixture('Asia/Shanghai', Date.parse('2026-09-02T04:00:00.000Z'))
+    const bank = account(fixture, 'finance-calendar-bank', { openingDate: '2026-09-01' })
+    const loan = account(fixture, 'finance-calendar-loan', {
+      name: 'Finance calendar loan', type: 'loan', nature: 'liability', openingDate: '2026-09-01',
+    })
+    const incomeCategory = firstCategory(fixture, 'income')
+    const expenseCategory = firstCategory(fixture, 'expense')
+
+    transaction(fixture, 'finance-calendar-income', {
+      type: 'income', amountMinor: 1_000, accountId: bank.id, categoryId: incomeCategory.id,
+      occurredAt: Date.parse('2026-08-31T16:00:00.000Z'),
+    })
+    const excludedExpense = transaction(fixture, 'finance-calendar-excluded-expense', {
+      type: 'expense', amountMinor: 300, accountId: bank.id, categoryId: expenseCategory.id,
+      occurredAt: Date.parse('2026-09-01T15:59:59.999Z'),
+    })
+    fixture.service.excludeTransactionFromStatistics(excludedExpense.id)
+
+    transaction(fixture, 'finance-calendar-repayment-positive-interest', {
+      type: 'transfer', transferKind: 'repayment', amountMinor: 5_000, feeMinor: 200,
+      fromAccountId: bank.id, toAccountId: loan.id,
+      occurredAt: Date.parse('2026-09-01T16:00:00.000Z'),
+    })
+    transaction(fixture, 'finance-calendar-repayment-rebate', {
+      type: 'transfer', transferKind: 'repayment', amountMinor: 10_000, feeMinor: -1,
+      fromAccountId: bank.id, toAccountId: loan.id,
+      occurredAt: Date.parse('2026-09-01T16:00:00.000Z'),
+    })
+    const deletedIncome = transaction(fixture, 'finance-calendar-deleted-income', {
+      type: 'income', amountMinor: 999, accountId: bank.id, categoryId: incomeCategory.id,
+      occurredAt: Date.parse('2026-09-02T02:00:00.000Z'),
+    })
+    fixture.service.deleteTransaction(deletedIncome.id, { expectedVersion: deletedIncome.version })
+
+    const rowsSpy = vi.spyOn(fixture.repository, 'listActiveTransactionsInRange')
+    const exclusionsSpy = vi.spyOn(fixture.repository, 'listStatisticsExcludedTransactionIds')
+    const result = fixture.projections.getFinanceCalendar('2026-09')
+
+    expect(rowsSpy).toHaveBeenCalledTimes(1)
+    expect(exclusionsSpy).toHaveBeenCalledTimes(1)
+    expect(result).toMatchObject({
+      month: '2026-09', currency: 'CNY', currencyExponent: 2, timezone: 'Asia/Shanghai',
+      incomeMinor: 1_000, expenseMinor: 199, repaymentMinor: 15_000,
+    })
+    expect(result.days).toHaveLength(30)
+    expect(result.days[0]).toEqual({ date: '2026-09-01', incomeMinor: 1_000, expenseMinor: 0, repaymentMinor: 0 })
+    expect(result.days[1]).toEqual({ date: '2026-09-02', incomeMinor: 0, expenseMinor: 199, repaymentMinor: 15_000 })
+    expect(result.days[2]).toEqual({ date: '2026-09-03', incomeMinor: 0, expenseMinor: 0, repaymentMinor: 0 })
+  })
+
+  it('rejects malformed month strings before querying the repository', () => {
+    const fixture = freshFixture()
+    const rowsSpy = vi.spyOn(fixture.repository, 'listActiveTransactionsInRange')
+    expectLedgerCode(() => fixture.projections.getFinanceCalendar('2026-13'), 'ledger-validation-failed')
+    expect(rowsSpy).not.toHaveBeenCalled()
+  })
+})

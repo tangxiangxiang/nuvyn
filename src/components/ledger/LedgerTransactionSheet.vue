@@ -260,6 +260,8 @@ async function requestClose(): Promise<void> {
   emit('close')
 }
 
+defineExpose({ requestClose })
+
 function handleVisibilityChange(value: boolean): void {
   if (!value && props.open) void requestClose()
 }

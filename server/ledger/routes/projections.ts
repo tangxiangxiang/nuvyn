@@ -3,6 +3,7 @@ import {
   parseOverviewScope,
   parseOverviewAnchorDate,
   parseTrendMonths,
+  parseLedgerCalendarMonth,
 } from '../validation.js'
 import {
   ledgerAnalysisExportForRequest,
@@ -38,6 +39,10 @@ export function createProjectionRoutes(
       parseTrendMonths(c.req.query('months')),
       parseOverviewAnchorDate(c.req.query('anchorDate')),
     ),
+  )))
+
+  routes.get('/finance-calendar', (c) => withLedgerErrors(c, () => c.json(
+    getProjections().getFinanceCalendar(parseLedgerCalendarMonth(c.req.query('month'))),
   )))
 
   return routes

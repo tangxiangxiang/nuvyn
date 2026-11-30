@@ -16,6 +16,7 @@ import type {
   LedgerIncomeCreateRequest,
   LedgerOverviewDto,
   LedgerOverviewScope,
+  LedgerFinanceCalendarDto,
   LedgerTrendPoint,
   LedgerWealthTrendDto,
   LedgerSettingsCreateRequest,
@@ -276,6 +277,28 @@ function wealthTrendResponse(value: unknown): LedgerWealthTrendDto {
     }
   }
   return value as unknown as LedgerWealthTrendDto
+}
+
+function financeCalendarResponse(value: unknown): LedgerFinanceCalendarDto {
+  if (!isRecord(value) || typeof value.month !== 'string' || !/^\d{4}-\d{2}$/.test(value.month)
+    || typeof value.currency !== 'string' || typeof value.currencyExponent !== 'number'
+    || value.currencyExponent !== currencyExponentFor(value.currency)
+    || typeof value.timezone !== 'string'
+    || !Number.isSafeInteger(value.incomeMinor) || !Number.isSafeInteger(value.expenseMinor)
+    || !Number.isSafeInteger(value.repaymentMinor) || !Array.isArray(value.days)
+    || value.days.length < 28 || value.days.length > 31) {
+    throw malformed('Finance calendar response')
+  }
+  for (const [index, day] of value.days.entries()) {
+    const expectedDay = `${value.month}-${String(index + 1).padStart(2, '0')}`
+    if (!isRecord(day) || day.date !== expectedDay
+      || !Number.isSafeInteger(day.incomeMinor)
+      || !Number.isSafeInteger(day.expenseMinor)
+      || !Number.isSafeInteger(day.repaymentMinor)) {
+      throw malformed('Finance calendar day')
+    }
+  }
+  return value as unknown as LedgerFinanceCalendarDto
 }
 
 function isOverviewScope(value: unknown): value is LedgerOverviewScope {
@@ -572,7 +595,7 @@ export function clearLedgerTransactionRecycleBin(): Promise<LedgerTransactionCle
   return request('/api/ledger/transactions/recycle-bin', { method: 'DELETE' }, transactionCleanupResponse)
 }
 
-export function listLedgerTransactions(query: LedgerTransactionQuery = {}): Promise<LedgerTransactionPageDto> {
+export function listLedgerTransactions(query: LedgerTransactionQuery = {}, signal?: AbortSignal): Promise<LedgerTransactionPageDto> {
   return request(
     `/api/ledger/transactions${queryString({
       type: query.type,
@@ -589,7 +612,7 @@ export function listLedgerTransactions(query: LedgerTransactionQuery = {}): Prom
       sortBy: query.sortBy,
       sortDirection: query.sortDirection,
     })}`,
-    {},
+    { signal },
     transactionPageResponse,
   )
 }
@@ -642,6 +665,10 @@ export function getLedgerOverview(input: {
 
 export function getLedgerWealthTrend(months = 12, anchorDate?: string): Promise<LedgerWealthTrendDto> {
   return request(`/api/ledger/wealth-trend${queryString({ months, anchorDate })}`, {}, wealthTrendResponse)
+}
+
+export function getLedgerFinanceCalendar(month: string, signal?: AbortSignal): Promise<LedgerFinanceCalendarDto> {
+  return request(`/api/ledger/finance-calendar${queryString({ month })}`, { signal }, financeCalendarResponse)
 }
 
 export function getLedgerTrend(months = 12, anchorDate?: string): Promise<readonly LedgerTrendPoint[]> {

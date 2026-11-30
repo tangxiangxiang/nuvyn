@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { evaluateLedgerAmountExpression, formatLedgerCompactMoney, formatLedgerMoney, formatLedgerWholeMoney, parseLedgerMoney } from '../money'
+import { evaluateLedgerAmountExpression, formatLedgerCalendarAmount, formatLedgerCompactMoney, formatLedgerMoney, formatLedgerWholeMoney, parseLedgerMoney } from '../money'
 
 describe('Ledger money presentation boundary', () => {
   it.each([
@@ -22,6 +22,16 @@ describe('Ledger money presentation boundary', () => {
     expect(formatLedgerMoney(3800, 'CNY')).toContain('38.00')
     expect(formatLedgerMoney(38, 'JPY')).not.toContain('.00')
     expect(formatLedgerMoney(38000, 'KWD')).toContain('38.000')
+  })
+
+  it('formats compact calendar values without currency symbols and keeps small amounts exact', () => {
+    expect(formatLedgerCalendarAmount(1, 'CNY')).toBe('0.01')
+    expect(formatLedgerCalendarAmount(-1, 'CNY')).toBe('-0.01')
+    expect(formatLedgerCalendarAmount(38, 'JPY')).toBe('38')
+    expect(formatLedgerCalendarAmount(38000, 'KWD')).toBe('38.000')
+    expect(formatLedgerCalendarAmount(1_000_000, 'CNY')).toBe('1万')
+    expect(formatLedgerCalendarAmount(Number.MAX_SAFE_INTEGER, 'CNY')).not.toContain('¥')
+    expect(() => formatLedgerCalendarAmount(Number.MAX_SAFE_INTEGER + 1, 'CNY')).toThrow(RangeError)
   })
 
   it('rounds compact money values to whole major units', () => {

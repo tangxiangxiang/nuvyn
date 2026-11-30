@@ -432,6 +432,24 @@ export interface LedgerTrendPoint {
   readonly balanceMinor: number
 }
 
+export interface LedgerFinanceCalendarDayDto {
+  readonly date: string
+  readonly incomeMinor: number
+  readonly expenseMinor: number
+  readonly repaymentMinor: number
+}
+
+export interface LedgerFinanceCalendarDto {
+  readonly month: string
+  readonly currency: string
+  readonly currencyExponent: number
+  readonly timezone: string
+  readonly incomeMinor: number
+  readonly expenseMinor: number
+  readonly repaymentMinor: number
+  readonly days: readonly LedgerFinanceCalendarDayDto[]
+}
+
 export interface LedgerCategorySlice {
   readonly categoryId: string
   readonly name: string

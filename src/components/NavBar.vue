@@ -100,6 +100,8 @@ const isLedger = computed(() => (
   effectiveWorkspaceKind.value === 'ledger'
   || (props.workspaceKind === null && props.isVault && route?.path?.startsWith('/ledger') === true)
 ))
+const isLedgerFinanceCalendar = computed(() => route?.name === 'ledger-finance-calendar')
+const ledgerFinanceCalendarTitle = computed(() => t(isLedgerFinanceCalendar.value ? 'nav.finance_calendar_return' : 'nav.finance_calendar'))
 const isBoard = computed(() => effectiveWorkspaceKind.value === 'board')
 const isImmersive = computed(() => props.chromeStyle === 'immersive')
 const showSearchButton = computed(() => (
@@ -305,6 +307,13 @@ function onScopeClick(scope: ScopeKey): void {
   selectScope(scope)
   navigationSelectedScope.value = scope
   if (isBoard.value) void router.push({ name: 'vault' })
+}
+
+async function toggleLedgerFinanceCalendar(): Promise<void> {
+  if (!isLedger.value) return
+  const canLeave = await appShell?.ledgerFinanceCalendarNavigationGuard?.value?.()
+  if (canLeave === false) return
+  await router.push({ name: isLedgerFinanceCalendar.value ? 'ledger' : 'ledger-finance-calendar' })
 }
 
 /* Right-rail toggle. This button owns only the rail's expanded/collapsed
@@ -1123,6 +1132,22 @@ onBeforeUnmount(() => {
           @click="requestGlobalSearch"
         >
           <NIcon class="nav-search-icon" aria-hidden="true"><Search /></NIcon>
+        </NButton>
+        <NButton
+          v-if="isLedger"
+          class="diary-view-toggle ledger-finance-calendar-toggle"
+          :class="{ 'is-active': isLedgerFinanceCalendar }"
+          attr-type="button"
+          size="small"
+          quaternary
+          :bordered="false"
+          :title="ledgerFinanceCalendarTitle"
+          :aria-label="ledgerFinanceCalendarTitle"
+          :aria-pressed="isLedgerFinanceCalendar"
+          data-testid="ledger-finance-calendar-toggle"
+          @click="toggleLedgerFinanceCalendar"
+        >
+          <NIcon aria-hidden="true"><CalendarEvent /></NIcon>
         </NButton>
         <NButton
           v-if="isWorkspace && !isImmersive"

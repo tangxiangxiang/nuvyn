@@ -31,6 +31,13 @@ preserves its month. Only the view preference is stored in browser storage,
 scoped to the signed-in owner. Dialogs are centered on larger screens and use
 the existing bottom-sheet layout on phones.
 
+`SharedMonthCalendar.vue` owns presentation-only month navigation, the fixed
+six-row date grid, lunar labels and the shared lunar detail modal. Diary wraps
+it and supplies Diary-only day markers and selection. The shared calendar has
+no Diary or Ledger API dependency; Ledger supplies its own financial day
+values through a slot. Diary does not load or depend on Ledger data, settings,
+or projections.
+
 ## Search
 
 Global search calls `POST /api/diary/life/search` only while Diary access is

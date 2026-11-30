@@ -1233,4 +1233,26 @@ describe('Ledger query and projection API', () => {
     })
   })
 
+  it('exposes an owner-only, validated and uncached finance calendar projection', async () => {
+    expect((await request('/api/ledger/finance-calendar?month=2026-09')).status).toBe(401)
+    expect((await authenticated('/api/ledger/finance-calendar?month=2026-09')).status).toBe(404)
+    await initialize()
+
+    for (const month of ['', '2026-9', '2026-13', '2026-02-30']) {
+      expect((await authenticated(`/api/ledger/finance-calendar?month=${month}`)).status).toBe(400)
+    }
+
+    const response = await authenticated('/api/ledger/finance-calendar?month=2026-09')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    const result = await json(response)
+    expect(result).toMatchObject({
+      month: '2026-09', currency: 'CNY', currencyExponent: 2, timezone: 'Asia/Shanghai',
+      incomeMinor: 0, expenseMinor: 0, repaymentMinor: 0,
+    })
+    expect(result.days).toHaveLength(30)
+    expect(result.days[0]).toEqual({ date: '2026-09-01', incomeMinor: 0, expenseMinor: 0, repaymentMinor: 0 })
+    expect(result.days.at(-1)).toEqual({ date: '2026-09-30', incomeMinor: 0, expenseMinor: 0, repaymentMinor: 0 })
+  })
+
 })

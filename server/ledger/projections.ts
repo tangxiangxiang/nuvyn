@@ -20,6 +20,7 @@ import type {
   LedgerCategoryKind,
   LedgerCategorySlice,
   LedgerCashflowSummary,
+  LedgerFinanceCalendarDto,
   LedgerPageInfo,
   LedgerMovementSummary,
   LedgerOverviewContext,
@@ -120,6 +121,7 @@ export interface LedgerProjections {
   ): LedgerAccountBalanceTrendDto
   getAnalysisSnapshot(scope: LedgerAiAnalysisScope): LedgerAiAnalysisSnapshot
   getOverview(input: LedgerOverviewInput): LedgerOverviewDto
+  getFinanceCalendar(month: string): LedgerFinanceCalendarDto
   getWealthTrend(months: number, anchorDate?: string): LedgerWealthTrendDto
   getTrend(months: number, anchorDate?: string): readonly LedgerTrendPoint[]
 }
@@ -792,6 +794,53 @@ export function createLedgerProjections(
     )
   }
 
+  function getFinanceCalendar(month: string): LedgerFinanceCalendarDto {
+    if (!/^\d{4}-\d{2}$/.test(month)) {
+      throw ledgerValidationError('month must use YYYY-MM', { field: 'month' })
+    }
+    const firstDate = parseLedgerLocalDate(`${month}-01`, 'month')
+
+    return repository.readSnapshot(() => {
+      const settings = requireSettings()
+      const range = calendarMonthRangesForLocalDate(1, firstDate, settings.timezone)[0]
+      if (!range) return projectionInvariant('missing finance calendar month range')
+      const transactions = repository.listActiveTransactionsInRange({ from: range.startMs, to: range.endMs })
+      const excludedIds = new Set(repository.listStatisticsExcludedTransactionIds({ from: range.startMs, to: range.endMs }))
+      const rowsByDate = new Map<string, LedgerTransaction[]>()
+
+      for (const transaction of transactions) {
+        const date = ledgerLocalDateForInstant(transaction.occurredAt, settings.timezone)
+        const rows = rowsByDate.get(date) ?? []
+        rows.push(transaction)
+        rowsByDate.set(date, rows)
+      }
+
+      const plainMonth = Temporal.PlainDate.from(firstDate)
+      let incomeMinor = 0
+      let expenseMinor = 0
+      let repaymentMinor = 0
+      const days = Array.from({ length: plainMonth.daysInMonth }, (_, index) => {
+        const date = plainMonth.add({ days: index }).toString()
+        const summary = cashflowForTransactions(statisticsTransactions(rowsByDate.get(date) ?? [], excludedIds))
+        incomeMinor = checkedAddMinor(incomeMinor, summary.incomeMinor)
+        expenseMinor = checkedAddMinor(expenseMinor, summary.expenseMinor)
+        repaymentMinor = checkedAddMinor(repaymentMinor, summary.repaymentMinor)
+        return { date, incomeMinor: summary.incomeMinor, expenseMinor: summary.expenseMinor, repaymentMinor: summary.repaymentMinor }
+      })
+
+      return {
+        month,
+        currency: settings.baseCurrency,
+        currencyExponent: currencyExponentFor(settings.baseCurrency),
+        timezone: settings.timezone,
+        incomeMinor,
+        expenseMinor,
+        repaymentMinor,
+        days,
+      }
+    })
+  }
+
   function getWealthTrend(months: number, anchorDate?: string): LedgerWealthTrendDto {
     return repository.readSnapshot(() => {
       const nowMs = captureNow()
@@ -810,6 +859,7 @@ export function createLedgerProjections(
     getAnalysisSnapshot,
     getTrend,
     getWealthTrend,
+    getFinanceCalendar,
   }
 }
 

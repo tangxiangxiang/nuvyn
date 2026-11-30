@@ -46,6 +46,10 @@ export interface AppShellContext {
   readonly diaryViewToggleCommand?: Ref<((mode: DiaryCalendarMode) => void) | null>
   /** Read-only mirror of the Diary view mode used for the toggle affordance. */
   readonly diaryViewMode?: Ref<DiaryCalendarMode>
+  /** In-memory Ledger calendar month retained while switching Ledger views. */
+  readonly ledgerFinanceCalendarMonth?: Ref<string | null>
+  /** Lets the Ledger toolbar close active overlays safely before changing Ledger views. */
+  readonly ledgerFinanceCalendarNavigationGuard?: Ref<(() => Promise<boolean>) | null>
   /** Vault-owned capability for the decorative brand animation to enter Zen Mode. */
   readonly zenModeBrandEntry?: Ref<{
     canEnter: () => boolean

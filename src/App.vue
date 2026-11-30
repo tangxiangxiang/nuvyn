@@ -62,6 +62,8 @@ const ledgerAnalysisExportCommand = ref<(() => Promise<void>) | null>(null)
 const vaultScopeChangeCommand = ref<((scope: 'note' | 'diary') => Promise<boolean>) | null>(null)
 const diaryViewToggleCommand = ref<((mode: 'diary' | 'events' | 'tasks') => void) | null>(null)
 const diaryViewMode = ref<'diary' | 'events' | 'tasks'>('diary')
+const ledgerFinanceCalendarMonth = ref<string | null>(null)
+const ledgerFinanceCalendarNavigationGuard = ref<(() => Promise<boolean>) | null>(null)
 const zenModeBrandEntry = ref<{ canEnter: () => boolean; enter: () => boolean } | null>(null)
 const noteSpeechReadAllCommand = ref<(() => void) | null>(null)
 const noteSpeechReadSelectionCommand = ref<(() => void) | null>(null)
@@ -126,6 +128,8 @@ provide(AppShellContextKey, {
   vaultScopeChangeCommand,
   diaryViewToggleCommand,
   diaryViewMode,
+  ledgerFinanceCalendarMonth,
+  ledgerFinanceCalendarNavigationGuard,
   zenModeBrandEntry,
   noteSpeechReadAllCommand,
   noteSpeechReadSelectionCommand,

@@ -2,13 +2,15 @@
 import { computed, onBeforeUnmount, ref, watch, type CSSProperties } from 'vue'
 import { NModal } from 'naive-ui'
 import { lunarDayLabel, lunarMonthLabel, solarToLunarTimePillars, type LunarCalendarDetails } from '../../../shared/lunarCalendar'
-import { localToday } from '../../../shared/diaryLife'
+import { calendarDateForInstant, calendarHourForInstant, nextCalendarClockBoundary } from './calendarAdapter'
 
 const props = defineProps<{
+  id?: string
   show: boolean
   date: string
   details: LunarCalendarDetails | null
   today: string
+  timezone?: string
 }>()
 const emit = defineEmits<{ close: [] }>()
 
@@ -17,7 +19,7 @@ const currentToday = ref(props.today)
 const timePillars = computed(() => props.show ? solarToLunarTimePillars(props.date) : null)
 const currentPillarKey = computed(() => {
   if (!props.show || props.date !== currentToday.value) return null
-  const hour = new Date(currentTimestamp.value).getHours()
+  const hour = calendarHourForInstant(currentTimestamp.value, props.timezone)
   const pillarIndex = Math.ceil(hour / 2) % 12
   return timePillars.value?.[pillarIndex]?.key ?? null
 })
@@ -36,7 +38,6 @@ const modalContentStyle: CSSProperties = {
 }
 
 let boundaryTimer: ReturnType<typeof setTimeout> | null = null
-const TIME_BOUNDARY_HOURS = [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 24]
 
 function clearBoundaryTimer() {
   if (boundaryTimer) clearTimeout(boundaryTimer)
@@ -47,16 +48,11 @@ function updateCurrentTimeAndSchedule() {
   clearBoundaryTimer()
   if (!props.show) return
 
-  const now = new Date()
-  currentTimestamp.value = now.getTime()
-  currentToday.value = localToday()
+  const now = Date.now()
+  currentTimestamp.value = now
+  currentToday.value = calendarDateForInstant(now, props.timezone)
 
-  const nextBoundary = TIME_BOUNDARY_HOURS
-    .map(hour => hour === 24
-      ? new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
-      : new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour))
-    .find(boundary => boundary.getTime() > now.getTime())
-  const delay = Math.max(1, (nextBoundary?.getTime() ?? now.getTime() + 60_000) - now.getTime())
+  const delay = Math.max(1, nextCalendarClockBoundary(now, props.timezone) - now)
   boundaryTimer = setTimeout(updateCurrentTimeAndSchedule, delay)
 }
 
@@ -67,7 +63,7 @@ function preventBackdropClickThrough(event: MouseEvent) {
   }
 }
 
-watch(() => [props.show, props.date] as const, ([show]) => {
+watch(() => [props.show, props.date, props.timezone] as const, ([show]) => {
   clearBoundaryTimer()
   if (show) updateCurrentTimeAndSchedule()
 }, { immediate: true })
@@ -100,7 +96,7 @@ onBeforeUnmount(() => {
   >
     <section
       v-if="details && timePillars"
-      id="diary-lunar-calendar-modal"
+      :id="id ?? 'shared-lunar-calendar-modal-content'"
       class="lunar-calendar-modal-content"
     >
       <header class="lunar-calendar-modal-header">

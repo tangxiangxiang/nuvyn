@@ -1783,3 +1783,78 @@ test('transaction recycle bin presents verified totals and scrolls without a vis
   await expect(amount).toHaveCSS('color', 'rgb(167, 139, 250)')
   await expect(body).toHaveCSS('scrollbar-width', 'none')
 })
+
+test('Finance Calendar shows server totals and hands day transactions to the existing detail sheet', async ({ page, request }, testInfo) => {
+  await ensureLedgerDashboardFixtures(request)
+  const { categoryId, timezone } = await ensurePeriodNavigationFixtures(request)
+  const account = (await getAccounts(request)).find((candidate) => candidate.archivedAt === null)
+  expect(account).toBeTruthy()
+  if (!account) throw new Error('Finance Calendar fixture has no active account')
+
+  const key = `finance-calendar-${Date.now()}`
+  const occurredAt = Date.now()
+  const dateParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(occurredAt))
+  const date = `${dateParts.find((part) => part.type === 'year')!.value}-${dateParts.find((part) => part.type === 'month')!.value}-${dateParts.find((part) => part.type === 'day')!.value}`
+  await createPeriodExpense(request, {
+    accountId: account.id,
+    categoryId,
+    amountMinor: 12_345,
+    occurredAt,
+    payee: key,
+    key,
+  })
+
+  await page.goto('/ledger')
+  await expect(page.getByTestId('ledger-page')).toBeVisible()
+  const toggle = page.getByTestId('ledger-finance-calendar-toggle')
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  await toggle.click()
+  await expect(page).toHaveURL(/\/ledger\/calendar$/)
+
+  const calendar = page.getByTestId('ledger-finance-calendar-page')
+  await expect(calendar.getByTestId('ledger-finance-calendar-month-summary')).toBeVisible()
+  await expect(calendar.locator('.ledger-finance-month-calendar .life-date')).toHaveCount(42)
+  const outflow = page.locator(`.ledger-finance-month-calendar [data-date="${date}"] .ledger-finance-calendar-day-values .is-outflow`)
+  await expect(outflow).toHaveText('-123.45')
+  for (const width of [1440, 1280, 1024, 768, 430, 390, 320]) {
+    await page.setViewportSize({ width, height: 760 })
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${width}px Finance Calendar must not overflow`).toBe(true)
+    await expect(calendar.locator('.ledger-finance-month-calendar .life-date')).toHaveCount(42)
+  }
+  await page.setViewportSize({ width: 1280, height: 760 })
+  await page.screenshot({ path: testInfo.outputPath('ledger-finance-calendar.png'), fullPage: true, animations: 'disabled' })
+
+  await page.locator(`.ledger-finance-month-calendar [data-date="${date}"] .life-date-action`).click()
+  const dayDialog = page.getByTestId('ledger-finance-day-dialog')
+  await expect(dayDialog).toBeVisible()
+  const row = dayDialog.locator(`[data-transaction-id]`).filter({ hasText: key })
+  await expect(row).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('ledger-finance-calendar-day.png'), fullPage: true, animations: 'disabled' })
+  await row.click()
+
+  const detail = page.getByTestId('ledger-transaction-detail-sheet')
+  await expect(detail).toBeVisible()
+  await expect(detail.getByText(key, { exact: true })).toBeVisible()
+  await detail.getByRole('button', { name: '关闭交易详情' }).click()
+  await expect(detail).toBeHidden()
+  await expect(dayDialog).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dayDialog).toBeHidden()
+
+  const adjacentDateCell = page.locator('.ledger-finance-month-calendar .life-date[data-in-current-month="false"]').first()
+  const adjacentDate = (await adjacentDateCell.getAttribute('data-date'))!
+  await adjacentDateCell.locator('.life-date-action').click()
+  await expect(calendar.locator('.life-month-label')).toHaveAttribute('data-month', adjacentDate.slice(0, 7))
+  await expect(dayDialog).toBeVisible()
+  await expect(dayDialog.getByTestId('ledger-finance-day-summary')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dayDialog).toBeHidden()
+
+  await toggle.click()
+  await expect(page).toHaveURL(/\/ledger$/)
+})

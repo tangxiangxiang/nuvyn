@@ -27,6 +27,7 @@ import { ledgerAccountTransactionDisplayMinor, ledgerTransactionPresentationKind
 import { formatLedgerDateTime, formatLedgerTransactionDateTime } from '../features/ledger/time'
 import { useLedgerStore } from '../features/ledger/ledgerStore'
 import { useLedgerTransactionSheets } from '../features/ledger/useLedgerTransactionSheets'
+import { registerFinanceCalendarNavigationGuard } from '../features/ledger/registerFinanceCalendarNavigationGuard'
 import type {
   LedgerAccountBalanceTrendPoint,
   LedgerAccountDto,
@@ -59,11 +60,26 @@ const trendError = ref('')
 const loading = ref(false)
 const editing = ref(false)
 const deleting = ref(false)
+const transactionSheetRef = ref<InstanceType<typeof LedgerTransactionSheet> | null>(null)
+const transactionDetailRef = ref<InstanceType<typeof LedgerTransactionDetailSheet> | null>(null)
 const {
   transactionSheetOpen, detailOpen, selectedTransaction, prefill, handoffPending,
   closeTransactionSheet, inspectTransaction, repeatTransaction,
   finishTransactionHandoff, resetTransactionSheets,
 } = useLedgerTransactionSheets()
+async function allowFinanceCalendarNavigation(): Promise<boolean> {
+  if (transactionSheetOpen.value) {
+    await transactionSheetRef.value?.requestClose()
+    if (transactionSheetOpen.value) return false
+  }
+  if (detailOpen.value) {
+    await transactionDetailRef.value?.requestClose()
+    if (detailOpen.value) return false
+  }
+  if (editing.value) editing.value = false
+  return true
+}
+registerFinanceCalendarNavigationGuard(allowFinanceCalendarNavigation)
 const actionError = ref('')
 const trendRange = ref<7 | 30 | 90 | 365>(30)
 const trendOptions: Array<{ value: 7 | 30 | 90 | 365; label: string }> = [
@@ -692,6 +708,7 @@ const netMovement = computed(() => {
     </NModal>
 
     <LedgerTransactionSheet
+      ref="transactionSheetRef"
       v-if="!store.recoveryGateVisible.value"
       :open="transactionSheetOpen"
       :prefill="prefill"
@@ -699,6 +716,7 @@ const netMovement = computed(() => {
       @saved="load"
     />
     <LedgerTransactionDetailSheet
+      ref="transactionDetailRef"
       v-if="!store.recoveryGateVisible.value"
       :open="detailOpen"
       :transaction="selectedTransaction"

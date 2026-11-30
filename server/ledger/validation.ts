@@ -789,6 +789,14 @@ export function parseTrendMonths(value: unknown): number {
   return numeric
 }
 
+export function parseLedgerCalendarMonth(value: unknown): string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}$/.test(value)) {
+    throw ledgerValidationError('month must use YYYY-MM', { field: 'month' })
+  }
+  parseLedgerLocalDate(`${value}-01`, 'month')
+  return value
+}
+
 export function parseOverviewScope(value: unknown): 'today' | 'week' | 'month' | 'year' | 'all' {
   if (value === undefined || value === 'all') return 'all'
   if (value === 'today' || value === 'week' || value === 'month' || value === 'year') return value

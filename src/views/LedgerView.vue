@@ -16,6 +16,7 @@ import type { LedgerTransactionDto } from '../../shared/ledgerProtocol'
 import { ledgerWorkspaceReadErrorMessage } from '../features/ledger/ledgerErrors'
 import { useLedgerStore, type LedgerOverviewRefreshResult } from '../features/ledger/ledgerStore'
 import { useLedgerTransactionSheets } from '../features/ledger/useLedgerTransactionSheets'
+import { registerFinanceCalendarNavigationGuard } from '../features/ledger/registerFinanceCalendarNavigationGuard'
 import { parseLedgerRouteDate } from '../features/ledger/periodNavigation'
 import { workspaceDisplayNames } from '../lib/workspace'
 
@@ -28,6 +29,8 @@ const router = useRouter() as ReturnType<typeof useRouter> | undefined
 const route = useRoute() as RouteLocationNormalizedLoaded | undefined
 const store = useLedgerStore()
 const newAccountOpen = ref(false)
+const transactionSheetRef = ref<InstanceType<typeof LedgerTransactionSheet> | null>(null)
+const transactionDetailRef = ref<InstanceType<typeof LedgerTransactionDetailSheet> | null>(null)
 const {
   transactionSheetOpen, detailOpen, selectedTransaction, prefill, handoffPending,
   openTransactionSheet, closeTransactionSheet, inspectTransaction, repeatTransaction,
@@ -190,6 +193,21 @@ function onRecoveryResolved(): void {
 function closeTransactionDetail(): void {
   detailOpen.value = false
 }
+
+async function allowFinanceCalendarNavigation(): Promise<boolean> {
+  if (transactionSheetOpen.value) {
+    await transactionSheetRef.value?.requestClose()
+    if (transactionSheetOpen.value) return false
+  }
+  if (detailOpen.value) {
+    await transactionDetailRef.value?.requestClose()
+    if (detailOpen.value) return false
+  }
+  if (newAccountOpen.value) closeNewAccount()
+  return true
+}
+
+registerFinanceCalendarNavigationGuard(allowFinanceCalendarNavigation)
 </script>
 
 <template>
@@ -242,8 +260,9 @@ function closeTransactionDetail(): void {
       @inspect-transaction="inspectTransaction"
     />
 
-    <LedgerTransactionSheet v-if="!store.recoveryGateVisible.value" :open="transactionSheetOpen" :prefill="prefill" @close="closeTransactionSheet" />
+    <LedgerTransactionSheet ref="transactionSheetRef" v-if="!store.recoveryGateVisible.value" :open="transactionSheetOpen" :prefill="prefill" @close="closeTransactionSheet" />
     <LedgerTransactionDetailSheet
+      ref="transactionDetailRef"
       v-if="!store.recoveryGateVisible.value"
       :open="detailOpen"
       :transaction="selectedTransaction"

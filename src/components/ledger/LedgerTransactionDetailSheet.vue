@@ -206,6 +206,8 @@ function requestClose(): Promise<void> {
   return requestExit('close')
 }
 
+defineExpose({ requestClose })
+
 function requestEditCancel(): Promise<void> {
   return requestExit('read')
 }

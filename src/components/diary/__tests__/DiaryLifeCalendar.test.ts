@@ -2,7 +2,7 @@
 import { mount, enableAutoUnmount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import DiaryLifeCalendar from '../DiaryLifeCalendar.vue'
-import LunarCalendarModal from '../LunarCalendarModal.vue'
+import LunarCalendarModal from '../../calendar/LunarCalendarModal.vue'
 import { alarmClockAsset, BOMB_ANIMATED_ASSET, BOMB_STATIC_ASSET, PARTY_POPPER_ASSET } from '../../../features/diary/deadlineReminderAssets'
 import { useI18n } from '../../../composables/useI18n'
 

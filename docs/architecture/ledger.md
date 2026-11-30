@@ -19,7 +19,7 @@ Ledger → What happens to my money
 - server/ledger/：validation 负责边界解析，repository 负责 SQLite，service 负责写入与生命周期，balance 负责自然余额，projections 负责读模型，routes/ 暴露 HTTP API，idempotency 与 writeTransaction 负责可靠写入。
 - src/features/ledger/：API client、store、金额/时间适配、错误和新建恢复。
 - src/components/ledger/：初始化、账户、交易表单、统一交易详情、图标和选择器渲染。
-- src/views/LedgerView.vue、LedgerTransactionsView.vue、LedgerAccountsView.vue、LedgerAccountDetailView.vue：四个页面级入口。
+- src/views/LedgerView.vue、LedgerTransactionsView.vue、LedgerAccountsView.vue、LedgerAccountDetailView.vue、LedgerFinanceCalendarView.vue：Ledger 页面级入口。
 - server/migrations/ 中 0013_*–0029_*、0035_*、0052_*–0056_* 和 0059_*：Ledger SQLite schema 演进；0030_*–0034_* 与 0057_*–0058_* 属于其他模块。
 
 ## 2. Domain Model
@@ -100,6 +100,10 @@ LedgerTransferBundleSummary 提供 chargeMinor 和 totalMinor，只属于读取�
 分类金额仍是类别在当前筛选范围内的净额。Dashboard 占比仅以正值分类净额之和为分母，正值分类显示百分比和进度条；零值与负值分类保留真实金额，但不显示普通占比或进度条，并使用占位区域维持行高。该展示规则不改变 `expenseMinor` 的净额。趋势图保留服务端 signed `expenseMinor`：负利息净额画在零轴下方，tooltip、流出和结余按 signed 值计算。
 
 Overview 投影提供当前资产、负债、净资产、收支、账户、分类切片、四个固定期间、趋势和最近交易。固定期间按 Ledger 时区计算，过去日期可以作为 anchor；趋势是 anchor 所在月份及其前 11 个连续日历月。Overview cashflow、四个 period summary 和 trend 都由同一套 cashflow 聚合 authority 输出 `incomeMinor`、`expenseMinor`、`repaymentMinor` 与 `balanceMinor`：`repaymentMinor` 只统计 repayment transfer principal，`expenseMinor` 继续统计普通 Expense 及利息 / 手续费 companion，`balanceMinor` 始终是 `incomeMinor - expenseMinor`，不减 repayment。Dashboard 在 presentation 层由这些字段计算流出和含还款的“结余”（`incomeMinor - expenseMinor - repaymentMinor`）。Transaction query summary 也在 repository 的同一筛选 SQL 上返回完整结果集的 `incomeMinor`、`expenseMinor` 和 `repaymentMinor`，不受分页影响。Dashboard 最近交易、Account Detail 最近交易和 Transactions View 的交易行都复用 `LedgerTransactionDetailSheet.vue`，页面只负责选中交易与刷新自己的 projection，不复制详情或 grouped transaction 逻辑。current snapshot 与期间收支是不同语义，系统没有把历史期间伪装成历史资产负债表快照。
+
+Finance Calendar is a Ledger view, not a Diary feature. `GET /api/ledger/finance-calendar?month=YYYY-MM` returns an owner-scoped, `no-store` monthly projection from one deferred SQLite read snapshot. It reads the month’s active atomic transactions and exclusion sidecars in bounded range queries, groups by Ledger-local date, then uses the shared cashflow authority. Income, expense and repayment principal follow the same semantics as Dashboard projections; ordinary transfers, withdrawal principal and adjustments do not contribute. Deleted and excluded statistical rows are omitted according to existing Ledger rules. The response includes currency, exponent and timezone, monthly totals, and one entry per local calendar day. No schema or API persistence changes are involved.
+
+The Finance Calendar reuses the presentation-only `SharedMonthCalendar.vue` with Diary. Ledger provides financial labels and markers; the generic calendar owns no workspace data. The global Ledger toolbar calendar control switches between Dashboard and Finance Calendar. A selected day opens its server-projected totals and a logical transaction list; selecting a row hands off to the existing transaction detail sheet and lifecycle. Day rows are queried only on demand in the Ledger timezone. The selected month is retained in memory while switching Ledger views and is cleared with loaded projection data when the view unmounts or the owner changes.
 
 ## 9. Grouped Transaction Visibility
 

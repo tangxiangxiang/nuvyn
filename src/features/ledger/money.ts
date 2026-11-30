@@ -232,6 +232,54 @@ export function formatLedgerCompactMoney(
   }
 }
 
+/** Format a compact Ledger calendar amount without a currency symbol. */
+export function formatLedgerCalendarAmount(
+  minor: number,
+  currency: string,
+  locale = 'zh-CN',
+): string {
+  const exponent = currencyExponentFor(currency)
+  if (!Number.isSafeInteger(minor)) throw new RangeError('minor amount must be a safe integer')
+
+  const negative = minor < 0
+  const magnitude = BigInt(negative ? -minor : minor)
+  const unit = 10n ** BigInt(exponent)
+  if (magnitude >= 10_000n * unit) {
+    const major = magnitude / unit
+    const formatter = new Intl.NumberFormat(locale, {
+      notation: 'compact',
+      compactDisplay: 'short',
+      maximumFractionDigits: 1,
+    })
+    return formatter.format(negative ? -major : major)
+  }
+
+  const digits = magnitude.toString().padStart(exponent + 1, '0')
+  const integerDigits = exponent === 0 ? digits : digits.slice(0, -exponent)
+  const fractionDigits = exponent === 0 ? '' : digits.slice(-exponent)
+  const integerMagnitude = BigInt(integerDigits)
+  const patternValue = negative
+    ? integerMagnitude === 0n ? -1n : -integerMagnitude
+    : integerMagnitude
+  const formatter = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 })
+  const localizedZero = integerMagnitude === 0n
+    ? formatter.formatToParts(0n).find((part) => part.type === 'integer')?.value
+    : undefined
+  const parts = formatter.formatToParts(patternValue)
+  const lastIntegerIndex = parts.reduce((last, part, index) => part.type === 'integer' ? index : last, -1)
+  const decimalSeparator = exponent > 0
+    ? new Intl.NumberFormat(locale, { minimumFractionDigits: 1 }).formatToParts(1.1).find((part) => part.type === 'decimal')?.value ?? '.'
+    : ''
+  const localizedFraction = exponent > 0
+    ? new Intl.NumberFormat(locale, { useGrouping: false, minimumIntegerDigits: exponent, maximumFractionDigits: 0 }).format(BigInt(fractionDigits))
+    : ''
+
+  return parts.map((part, index) => {
+    const value = part.type === 'integer' && localizedZero !== undefined ? localizedZero : part.value
+    return `${value}${index === lastIntegerIndex && exponent > 0 ? `${decimalSeparator}${localizedFraction}` : ''}`
+  }).join('')
+}
+
 export function formatLedgerSignedMoney(
   minor: number,
   currency: string,

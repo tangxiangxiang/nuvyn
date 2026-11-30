@@ -9,6 +9,7 @@ import LedgerAnimatedMoney from '../components/ledger/LedgerAnimatedMoney.vue'
 import LedgerPendingCreateGate from '../components/ledger/LedgerPendingCreateGate.vue'
 import LedgerAccountIcon from '../components/ledger/LedgerAccountIcon.vue'
 import { ledgerAccountTypeOptionsForNature } from '../features/ledger/accountPresentation'
+import { registerFinanceCalendarNavigationGuard } from '../features/ledger/registerFinanceCalendarNavigationGuard'
 import { ledgerWorkspaceReadErrorMessage } from '../features/ledger/ledgerErrors'
 import { useLedgerStore } from '../features/ledger/ledgerStore'
 
@@ -16,6 +17,10 @@ const store = useLedgerStore()
 const createOpen = ref(false)
 const activeAccountTypeFilter = ref<'all' | 'asset' | 'liability'>('all')
 const archivedAccountTypeFilter = ref<'all' | 'asset' | 'liability'>('all')
+registerFinanceCalendarNavigationGuard(async () => {
+  createOpen.value = false
+  return true
+})
 const accountTypeOptions = [
   { label: '全部', value: 'all' },
   { label: '资产', value: 'asset' },

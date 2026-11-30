@@ -893,6 +893,7 @@ body.brand-constellation-active * {
   gap: 6px;
 }
 .diary-view-switch .diary-view-toggle.is-active { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.ledger-finance-calendar-toggle.is-active { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .nav-search,
 .global-ai-trigger,
 .diary-view-toggle,

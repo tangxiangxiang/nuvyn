@@ -41,6 +41,7 @@ import { formatLedgerDateTime, formatLedgerTransactionDateTime, instantFromLedge
 import { ledgerTransactionDisplayMinor, ledgerTransactionPresentationKind } from '../features/ledger/presentation'
 import { ledgerTransactionQueryKey, useLedgerStore } from '../features/ledger/ledgerStore'
 import { useLedgerTransactionSheets } from '../features/ledger/useLedgerTransactionSheets'
+import { registerFinanceCalendarNavigationGuard } from '../features/ledger/registerFinanceCalendarNavigationGuard'
 import { useToast } from '../composables/useToast'
 import { usePagePullRefresh } from '../composables/usePagePullRefresh'
 import PagePullRefreshIndicator from '../components/PagePullRefreshIndicator.vue'
@@ -53,6 +54,8 @@ import { ledgerAccountSelectOptions, renderLedgerAccountLabel, renderLedgerCateg
 const store = useLedgerStore()
 const toast = useToast()
 const route = useRoute()
+const transactionSheetRef = ref<InstanceType<typeof LedgerTransactionSheet> | null>(null)
+const transactionDetailRef = ref<InstanceType<typeof LedgerTransactionDetailSheet> | null>(null)
 const desktopTableFlexHeight = useMediaQuery('(min-width: 651px)')
 const phoneLayout = useMediaQuery('(max-width: 600px)')
 const phoneAccountMenuProps = { class: 'ledger-phone-account-menu ledger-scroll-scope', style: { width: 'min(280px, calc(100vw - 64px))' } }
@@ -64,6 +67,22 @@ const {
   openTransactionSheet, closeTransactionSheet, inspectTransaction: inspect, repeatTransaction,
   finishTransactionHandoff, resetTransactionSheets,
 } = useLedgerTransactionSheets()
+
+async function allowFinanceCalendarNavigation(): Promise<boolean> {
+  if (transactionSheetOpen.value) {
+    await transactionSheetRef.value?.requestClose()
+    if (transactionSheetOpen.value) return false
+  }
+  if (detailOpen.value) {
+    await transactionDetailRef.value?.requestClose()
+    if (detailOpen.value) return false
+  }
+  contextMenuOpen.value = false
+  phoneSortOpen.value = false
+  return true
+}
+
+registerFinanceCalendarNavigationGuard(allowFinanceCalendarNavigation)
 const filterType = ref<LedgerTransactionFilterType | 'all'>('all')
 const filterAccountId = ref('')
 const filterCategoryId = ref('')
@@ -1053,8 +1072,9 @@ const visibleTransactionColumns = computed(() => {
       </div>
     </Teleport>
 
-    <LedgerTransactionSheet v-if="!store.recoveryGateVisible.value" :open="transactionSheetOpen" :prefill="prefill" @close="closeTransactionSheet" />
+    <LedgerTransactionSheet ref="transactionSheetRef" v-if="!store.recoveryGateVisible.value" :open="transactionSheetOpen" :prefill="prefill" @close="closeTransactionSheet" />
     <LedgerTransactionDetailSheet
+      ref="transactionDetailRef"
       :open="detailOpen"
       :transaction="selectedTransaction"
       :leaving-for-repeat="handoffPending"
