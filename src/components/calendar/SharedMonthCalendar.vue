@@ -25,12 +25,13 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ select: [date: string]; month: [date: string] }>()
 const { locale } = useI18n()
+const visibleMonth = ref(props.month)
 const lunarDateDetailsCache = new Map<string, LunarCalendarDetails | null>()
 const activeLunarModalDate = ref<string | null>(null)
 const activeLunarTrigger = ref<HTMLButtonElement | null>(null)
 const calendarContext = computed(() => `${props.month}:${props.revision}:${props.contextKey ?? ''}`)
 const supplementalWeeks = computed(() => {
-  const dates = calendarSupplementalDates(props.month, locale.value)
+  const dates = calendarSupplementalDates(visibleMonth.value, locale.value)
   return Array.from({ length: dates.length / 7 }, (_, index) => dates.slice(index * 7, index * 7 + 7))
 })
 const activeLunarModalDetails = computed(() => activeLunarModalDate.value
@@ -98,6 +99,7 @@ function selectCalendarDate(date: string, event: MouseEvent) {
 }
 
 watch(calendarContext, () => closeLunarModal())
+watch(() => props.month, month => { visibleMonth.value = month })
 const calendarRef = ref<InstanceType<typeof NCalendar> | null>(null)
 const calendarPickerRevision = ref(0)
 const calendarKey = computed(() => `${props.revision}-${calendarPickerRevision.value}`)
@@ -224,15 +226,26 @@ function onPanelChange(value: { year: number; month: number }) {
   const month = calendarMonthFromFields(value)
   if (!month) return
   const firstDay = dateFor(month.year, month.month, 1)
-  if (firstDay) emit('month', firstDay)
+  if (firstDay) {
+    visibleMonth.value = firstDay
+    emit('month', firstDay)
+  }
 }
 
 function calendarMonthValue(year: number, month: number): string {
   return `${year}-${String(month).padStart(2, '0')}`
 }
 
-function monthValue(year: number, month: number): string {
-  return calendarMonthValue(year, month)
+function isDateInCalendarMonth(date: string, month: string): boolean {
+  return date.slice(0, 7) === month.slice(0, 7)
+}
+
+function dateCellClass(date: string, month: string) {
+  return {
+    today: date === props.today,
+    selected: props.selectedDate === date,
+    'is-adjacent-month': !isDateInCalendarMonth(date, month),
+  }
 }
 
 function calendarMonthLabel(year: number, month: number): string {
@@ -251,6 +264,7 @@ function onMonthPickerUpdate(value: string | null) {
   const firstDay = dateFor(year, month, 1)
   if (!firstDay || firstDay.slice(0, 7) === props.month.slice(0, 7)) return
   calendarPickerRevision.value += 1
+  visibleMonth.value = firstDay
   emit('month', firstDay)
 }
 
@@ -310,8 +324,12 @@ function selectDate(date: string, event: MouseEvent) {
       </div>
     </template>
     <template #default="{ year, month, date }">
-      <div class="life-date" :class="{ today: dateFor(year, month, date) === today, selected: selectedDate === dateFor(year, month, date) }"
-        :data-date="dateFor(year, month, date)" :data-in-current-month="dateFor(year, month, date).slice(0, 7) === monthValue(year, month)">
+      <div
+        class="life-date"
+        :class="dateCellClass(dateFor(year, month, date), visibleMonth)"
+        :data-date="dateFor(year, month, date)"
+        :data-in-current-month="isDateInCalendarMonth(dateFor(year, month, date), visibleMonth)"
+      >
         <button
           type="button"
           class="life-date-action"
@@ -348,9 +366,9 @@ function selectDate(date: string, event: MouseEvent) {
         v-for="date in week"
         :key="date"
         class="life-date shared-month-calendar-supplement-cell"
-        :class="{ today: date === today, selected: selectedDate === date }"
+        :class="dateCellClass(date, visibleMonth)"
         :data-date="date"
-        :data-in-current-month="date.slice(0, 7) === month.slice(0, 7)"
+        :data-in-current-month="isDateInCalendarMonth(date, visibleMonth)"
       >
         <button
           type="button"
@@ -386,27 +404,27 @@ function selectDate(date: string, event: MouseEvent) {
 <style scoped>
 .shared-month-calendar-shell {
   --calendar-grid-line: color-mix(in srgb, var(--nuvyn-border) 65%, transparent);
+  display: grid;
   width: min(100%, 800px);
   max-width: 800px;
   min-width: 0;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-rows: 102px repeat(6, 80px);
   margin-inline: auto;
+  touch-action: pan-x;
 }
 
 .shared-month-calendar {
-  flex: 0 0 auto;
-  align-self: center;
-  width: 100%;
-  max-width: none;
-  min-width: 0;
-  height: auto;
-  margin-inline: auto;
+  display: contents;
   color: var(--text);
-  background: transparent;
-  touch-action: pan-x;
 }
 
 .shared-month-calendar :deep(.n-calendar-header) {
   position: relative;
+  grid-column: 1 / -1;
+  align-self: start;
+  width: 100%;
+  height: 98px;
   flex: 0 0 98px;
   padding: 0;
 }
@@ -545,14 +563,8 @@ function selectDate(date: string, event: MouseEvent) {
 }
 
 .shared-month-calendar :deep(.n-calendar-dates) {
-  grid-auto-rows: 80px;
-  height: auto;
-  min-height: 0;
-  margin-top: 4px;
+  display: contents;
   border: 0;
-  border-radius: 12px;
-  overflow: hidden;
-  background: transparent;
 }
 
 .shared-month-calendar :deep(.n-calendar-cell),
@@ -560,6 +572,8 @@ function selectDate(date: string, event: MouseEvent) {
 .shared-month-calendar :deep(.n-calendar-cell--selected) {
   position: relative;
   min-width: 0;
+  min-height: 0;
+  height: 100%;
   padding: 0;
   border: 0;
   border-radius: 0;
@@ -610,15 +624,14 @@ function selectDate(date: string, event: MouseEvent) {
 }
 
 .shared-month-calendar-supplement {
-  display: grid;
-  width: 100%;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  grid-auto-rows: 80px;
+  display: contents;
 }
 
 .shared-month-calendar-supplement-cell {
   position: relative;
   min-width: 0;
+  min-height: 0;
+  height: 100%;
   background: transparent;
 }
 
@@ -652,7 +665,7 @@ function selectDate(date: string, event: MouseEvent) {
   background: color-mix(in srgb, var(--accent) 4%, transparent);
 }
 
-.shared-month-calendar-supplement-cell[data-in-current-month='false'] .life-date {
+.life-date.is-adjacent-month {
   color: var(--text-muted);
   opacity: .7;
 }
@@ -746,11 +759,6 @@ function selectDate(date: string, event: MouseEvent) {
   border-radius: 2px;
 }
 
-.shared-month-calendar :deep(.n-calendar-cell--other-month) .life-date {
-  color: var(--text-muted);
-  opacity: 0.7;
-}
-
 .life-date-badge {
   position: relative;
   display: grid;
@@ -820,6 +828,11 @@ function selectDate(date: string, event: MouseEvent) {
   font-weight: 400;
 }
 
+.life-date.is-adjacent-month .life-date-number {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
 .life-marker-slot {
   position: relative;
   display: grid;
@@ -830,7 +843,8 @@ function selectDate(date: string, event: MouseEvent) {
 }
 
 @media (max-width: 600px) {
-  .shared-month-calendar :deep(.n-calendar-header) { flex-basis: 72px; }
+  .shared-month-calendar-shell { grid-template-rows: 80px repeat(6, 68px); }
+  .shared-month-calendar :deep(.n-calendar-header) { height: 72px; flex-basis: 72px; }
   .shared-month-calendar :deep(.n-calendar-header__title) { grid-template-rows: 48px 24px; }
   .life-month-control { width: 200px; height: 40px; }
   .life-month-label { font-size: 22px; }
@@ -839,13 +853,6 @@ function selectDate(date: string, event: MouseEvent) {
   .life-month-picker :deep(.n-input__input-el) { font-size: 22px; line-height: 40px; }
   .shared-month-calendar :deep(.n-calendar-header__extra) { inset: 0 0 auto; }
   .shared-month-calendar :deep(.n-calendar-header__extra .n-button) { width: 40px; height: 40px; }
-  .shared-month-calendar :deep(.n-calendar-dates) {
-    grid-auto-rows: 68px;
-    height: auto;
-    min-height: 0;
-    margin-top: 8px;
-  }
-  .shared-month-calendar-supplement { grid-auto-rows: 68px; }
   .life-date-content { padding-inline: 4px; }
   .life-date-heading { gap: 0; }
   .life-date-lunar-placeholder,

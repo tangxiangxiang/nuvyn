@@ -1924,15 +1924,21 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
   const calendarViewport = await page.evaluate(() => {
     const page = document.querySelector<HTMLElement>('.ledger-finance-calendar-page')!
     const host = document.querySelector<HTMLElement>('.ledger-finance-calendar-host')!
+    const cells = [...document.querySelectorAll<HTMLElement>(
+      '.ledger-finance-month-calendar .n-calendar-cell, .ledger-finance-month-calendar .shared-month-calendar-supplement-cell',
+    )]
+    const firstDateCell = cells[0]!.getBoundingClientRect()
+    const lastDateCell = cells[cells.length - 1]!.getBoundingClientRect()
     return {
       viewport: window.innerHeight,
       document: document.documentElement.scrollHeight,
       page: { top: page.getBoundingClientRect().top, bottom: page.getBoundingClientRect().bottom, height: page.getBoundingClientRect().height },
       host: { top: host.getBoundingClientRect().top, bottom: host.getBoundingClientRect().bottom, height: host.getBoundingClientRect().height },
       header: document.querySelector<HTMLElement>('.ledger-finance-month-calendar .n-calendar-header')!.getBoundingClientRect().height,
-      dates: document.querySelector<HTMLElement>('.ledger-finance-month-calendar .n-calendar-dates')!.getBoundingClientRect().height,
+      dates: lastDateCell.bottom - firstDateCell.top,
     }
   })
+  expect(calendarViewport.dates).toBe(480)
   expect(calendarViewport.host.bottom, JSON.stringify(calendarViewport)).toBeLessThanOrEqual(calendarViewport.viewport)
 
   const setTheme = async (theme: 'light' | 'dark') => {

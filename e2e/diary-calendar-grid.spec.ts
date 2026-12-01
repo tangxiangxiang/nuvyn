@@ -1,9 +1,27 @@
-import { expect, test } from './fixtures/auth'
+import { expect, test, type Locator } from './fixtures/auth'
 import {
   assertCalendarGrid,
+  assertCalendarGridGeometryAndBorders,
   inspectCalendarGrid,
   prepareDiaryCalendarGrid,
 } from './helpers/diary-calendar-grid'
+
+async function navigateCalendarToMonth(calendar: Locator, monthLabel: Locator, targetMonth: string) {
+  const currentMonth = await monthLabel.getAttribute('data-month')
+  expect(currentMonth).not.toBeNull()
+  const [currentYear, currentNumber] = currentMonth!.split('-').map(Number)
+  const [targetYear, targetNumber] = targetMonth.split('-').map(Number)
+  const delta = (targetYear! - currentYear!) * 12 + targetNumber! - currentNumber!
+  const button = calendar.locator(`.n-calendar-header__extra .n-button:${delta > 0 ? 'last-child' : 'first-child'}`)
+  const step = Math.sign(delta)
+
+  for (let index = 1; index <= Math.abs(delta); index += 1) {
+    const monthIndex = currentYear! * 12 + currentNumber! - 1 + step * index
+    const nextMonth = `${Math.floor(monthIndex / 12)}-${String(monthIndex % 12 + 1).padStart(2, '0')}`
+    await button.click()
+    await expect(monthLabel).toHaveAttribute('data-month', nextMonth)
+  }
+}
 
 test('shows the lunar calendar modal centered at supported viewport sizes', async ({ page }, testInfo) => {
   const { calendar, setTheme } = await prepareDiaryCalendarGrid(page)
@@ -184,6 +202,53 @@ test('keeps the calendar grid continuous through dates, markers, and month chang
     nativeRowCounts.add(metrics.nativeCellCount / 7)
   }
   expect([...nativeRowCounts]).toEqual(expect.arrayContaining([4, 5, 6]))
+})
+
+test('keeps adjacent dates and all six grid rows consistent in short months', async ({ page }) => {
+  test.setTimeout(45_000)
+  const { calendar, monthLabel, setTheme } = await prepareDiaryCalendarGrid(page)
+  await page.getByTestId('diary-view-mode-events').click()
+
+  const cases = [
+    { month: '2026-10', nativeCellCount: 35, firstDate: '2026-09-28', lastDate: '2026-11-08' },
+    { month: '2026-11', nativeCellCount: 42, firstDate: '2026-10-26', lastDate: '2026-12-06' },
+    { month: '2026-12', nativeCellCount: 35, firstDate: '2026-11-30', lastDate: '2027-01-10' },
+    { month: '2027-02', nativeCellCount: 28, firstDate: '2027-02-01', lastDate: '2027-03-14' },
+  ] as const
+
+  for (const theme of ['light', 'dark'] as const) {
+    await setTheme(theme)
+    await page.setViewportSize({ width: 1280, height: 900 })
+    for (const { month, nativeCellCount, firstDate, lastDate } of cases) {
+      await navigateCalendarToMonth(calendar, monthLabel, month)
+      const metrics = await inspectCalendarGrid(calendar)
+      assertCalendarGrid(metrics)
+      expect(metrics.month).toBe(month)
+      expect(metrics.nativeCellCount).toBe(nativeCellCount)
+      expect(metrics.dateCells[0]?.date).toBe(firstDate)
+      expect(metrics.dateCells.at(-1)?.date).toBe(lastDate)
+
+      if (month === '2026-10') {
+        const markerCell = calendar.locator('.life-date[data-date="2026-11-08"]')
+        await expect(markerCell.locator('.life-event-marker')).toBeVisible()
+        await expect(markerCell).toHaveClass(/\bis-adjacent-month\b/)
+        expect(await markerCell.evaluate(element => getComputedStyle(element).opacity)).toBe('0.7')
+      }
+
+      if (month === '2026-10' || month === '2027-02') {
+        for (const width of [320, 390, 430, 768, 1280]) {
+          await page.setViewportSize({ width, height: width < 600 ? 844 : 900 })
+          assertCalendarGrid(await inspectCalendarGrid(calendar))
+        }
+      }
+    }
+  }
+
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await navigateCalendarToMonth(calendar, monthLabel, '2026-10')
+  await page.evaluate(() => { document.documentElement.style.zoom = '125%' })
+  assertCalendarGridGeometryAndBorders(await inspectCalendarGrid(calendar))
+  await page.evaluate(() => { document.documentElement.style.zoom = '' })
 })
 
 test('uses a continuous 42-cell grid for the English Sunday-first calendar', async ({ page }) => {

@@ -12,12 +12,20 @@ export async function prepareDiaryCalendarGrid(page: Page, language = 'zh-CN') {
     const request = route.request()
     const pathname = new URL(request.url()).pathname
     if (request.method() === 'GET' && pathname === '/api/diary/life/events') {
-      await route.fulfill({ json: { items: [{
-        id: 'calendar-grid-birthday', title: '生日', description: '', emoji: '🎂', type: 'birthday',
-        startDate: '2026-11-15', endDate: '2026-11-15', startTime: null, endTime: null,
-        allDay: true, recurrence: 'none', showCountdown: false, isPrimary: false,
-        version: 1, createdAt: 1, updatedAt: 1,
-      }], next: null } })
+      await route.fulfill({ json: { items: [
+        {
+          id: 'calendar-grid-birthday', title: '生日', description: '', emoji: '🎂', type: 'birthday',
+          startDate: '2026-11-15', endDate: '2026-11-15', startTime: null, endTime: null,
+          allDay: true, recurrence: 'none', showCountdown: false, isPrimary: false,
+          version: 1, createdAt: 1, updatedAt: 1,
+        },
+        {
+          id: 'calendar-grid-adjacent-birthday', title: '相邻月份生日', description: '', emoji: '🎂', type: 'birthday',
+          startDate: '2026-11-08', endDate: '2026-11-08', startTime: null, endTime: null,
+          allDay: true, recurrence: 'none', showCountdown: false, isPrimary: false,
+          version: 1, createdAt: 1, updatedAt: 1,
+        },
+      ], next: null } })
     } else if (request.method() === 'GET' && pathname === '/api/diary/life/task-occurrences') {
       await route.fulfill({ json: { items: [], nextCursor: null } })
     } else await route.continue()
@@ -40,6 +48,7 @@ export async function prepareDiaryCalendarGrid(page: Page, language = 'zh-CN') {
 export async function inspectCalendarGrid(calendar: Locator) {
   return calendar.evaluate(root => {
     const grid = root.querySelector<HTMLElement>('.n-calendar-dates')!
+    const month = root.querySelector<HTMLElement>('.life-month-label')?.dataset.month ?? ''
     const nativeCells = [...grid.querySelectorAll<HTMLElement>('.n-calendar-cell')]
     const supplementalCells = [...root.querySelectorAll<HTMLElement>('.shared-month-calendar-supplement-cell')]
     const cells = [...nativeCells, ...supplementalCells]
@@ -97,10 +106,19 @@ export async function inspectCalendarGrid(calendar: Locator) {
       const lunarRect = lunar?.getBoundingClientRect()
       const gregorianRect = gregorian?.getBoundingClientRect()
       const numberRect = number?.getBoundingClientRect()
+      const dateStyle = dateRoot ? getComputedStyle(dateRoot) : null
+      const lunarPlaceholder = dateRoot?.querySelector<HTMLElement>('.life-date-lunar-placeholder')
+      const numberStyle = number ? getComputedStyle(number) : null
+      const lunarStyle = lunarPlaceholder ? getComputedStyle(lunarPlaceholder) : null
       const markerSlotRect = markerSlot?.getBoundingClientRect()
       const markerRect = marker?.getBoundingClientRect()
       return button && lunar && gregorian && number && markerSlot && lunarRect && gregorianRect && numberRect && markerSlotRect ? {
         date: dateRoot?.dataset.date ?? '',
+        inCurrentMonth: dateRoot?.dataset.inCurrentMonth === 'true',
+        adjacentMonthClass: dateRoot?.classList.contains('is-adjacent-month') ?? false,
+        dateOpacity: dateStyle?.opacity ?? '',
+        numberColor: numberStyle?.color ?? '',
+        lunarColor: lunarStyle?.color ?? '',
         lunarText: lunar.textContent?.trim() ?? '',
         gregorianText: number.textContent?.trim() ?? '',
         cell: { x: cellRect.x, y: cellRect.y, width: cellRect.width, height: cellRect.height },
@@ -113,6 +131,8 @@ export async function inspectCalendarGrid(calendar: Locator) {
     })
 
     return {
+      month,
+      zoom: Number.parseFloat(getComputedStyle(document.documentElement).zoom) || 1,
       grid: { width: gridBounds.width, height: gridBounds.height },
       cells: cellBounds,
       nativeCellCount: nativeCells.length,
@@ -162,6 +182,15 @@ export function assertCalendarGrid(metrics: Awaited<ReturnType<typeof inspectCal
     expect(current - previous).toBe(86_400_000)
   }
 
+  for (const day of metrics.dateCells) {
+    expect(day).not.toBeNull()
+    const inCurrentMonth = day!.date.slice(0, 7) === metrics.month
+    expect(day!.inCurrentMonth, `${day!.date} month=${metrics.month}`).toBe(inCurrentMonth)
+    expect(day!.adjacentMonthClass, `${day!.date} month=${metrics.month}`).toBe(!inCurrentMonth)
+    expect(day!.dateOpacity, `${day!.date} month=${metrics.month}`).toBe(inCurrentMonth ? '1' : '0.7')
+    if (!inCurrentMonth) expect(day!.numberColor).toBe(day!.lunarColor)
+  }
+
   const first = cells[0]!
   for (const [index, label] of metrics.weekdayLabels.entries()) {
     expect(Math.abs(label.x + label.width / 2 - (first.x + (index + 0.5) * first.width))).toBeLessThan(0.75)
@@ -176,14 +205,14 @@ export function assertCalendarGrid(metrics: Awaited<ReturnType<typeof inspectCal
 
     const border = borders[index]!
     expect(border.position).toBe('relative')
-    expect(border.rightWidth).toBe('1px')
+    expect(Number.parseFloat(border.rightWidth) * metrics.zoom).toBeCloseTo(1, 2)
     expect(border.rightStyle).toBe('solid')
-    expect(border.bottomWidth).toBe('1px')
+    expect(Number.parseFloat(border.bottomWidth) * metrics.zoom).toBeCloseTo(1, 2)
     expect(border.bottomStyle).toBe('solid')
     expect(border.color).not.toBe('rgba(0, 0, 0, 0)')
-    expect(border.topWidth).toBe(index < 7 ? '1px' : '0px')
+    expect(Number.parseFloat(border.topWidth) * metrics.zoom).toBeCloseTo(index < 7 ? 1 : 0, 2)
     expect(border.topStyle).toBe(index < 7 ? 'solid' : 'none')
-    expect(border.leftWidth).toBe(index % 7 === 0 ? '1px' : '0px')
+    expect(Number.parseFloat(border.leftWidth) * metrics.zoom).toBeCloseTo(index % 7 === 0 ? 1 : 0, 2)
     expect(border.leftStyle).toBe(index % 7 === 0 ? 'solid' : 'none')
     expect(border.topLeftRadius).toBe(index === 0 ? '12px' : '0px')
     expect(border.topRightRadius).toBe(index === 6 ? '12px' : '0px')
@@ -209,5 +238,32 @@ export function assertCalendarGrid(metrics: Awaited<ReturnType<typeof inspectCal
     expect(metrics.today.width).toBeCloseTo(first.width, 2)
     expect(metrics.today.height).toBeCloseTo(first.height, 2)
     expect(metrics.today.background).not.toBe('rgba(0, 0, 0, 0)')
+  }
+}
+
+export function assertCalendarGridGeometryAndBorders(metrics: Awaited<ReturnType<typeof inspectCalendarGrid>>) {
+  const { cells, borders, zoom } = metrics
+  expect(cells).toHaveLength(42)
+  expect(metrics.horizontalOverflow).toBe(false)
+  const first = cells[0]!
+  const tolerance = Math.max(0.75, zoom * 0.75)
+
+  for (const [index, cell] of cells.entries()) {
+    const row = Math.floor(index / 7)
+    const column = index % 7
+    expect(Math.abs(cell.x - (first.x + column * first.width))).toBeLessThan(tolerance)
+    expect(Math.abs(cell.y - (first.y + row * first.height))).toBeLessThan(tolerance)
+    expect(Math.abs(cell.width - first.width)).toBeLessThan(0.1 * zoom)
+    expect(Math.abs(cell.height - first.height)).toBeLessThan(0.1 * zoom)
+
+    const border = borders[index]!
+    expect(Number.parseFloat(border.rightWidth) * zoom).toBeCloseTo(1, 2)
+    expect(Number.parseFloat(border.bottomWidth) * zoom).toBeCloseTo(1, 2)
+    expect(Number.parseFloat(border.topWidth) * zoom).toBeCloseTo(index < 7 ? 1 : 0, 2)
+    expect(Number.parseFloat(border.leftWidth) * zoom).toBeCloseTo(index % 7 === 0 ? 1 : 0, 2)
+    expect(border.topLeftRadius).toBe(index === 0 ? '12px' : '0px')
+    expect(border.topRightRadius).toBe(index === 6 ? '12px' : '0px')
+    expect(border.bottomLeftRadius).toBe(index === 35 ? '12px' : '0px')
+    expect(border.bottomRightRadius).toBe(index === 41 ? '12px' : '0px')
   }
 }
