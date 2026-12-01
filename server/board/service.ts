@@ -233,7 +233,7 @@ export class BoardService {
     const boardId = assertBoardId(input.boardId)
     const expectedRevision = assertExpectedRevision(input.expectedRevision)
     assertSupportedBoardSceneContract(input.engine, input.sceneVersion)
-    const scene = normalizeBoardScene(input.scene)
+    const scene = normalizeBoardScene(input.scene, input.sceneVersion)
     await this.assets.assertAssetReferencesReadable(scene.assetRefs)
 
     const saved = this.repository.saveBoardScene({

@@ -1,10 +1,12 @@
-import type { BoardScene } from '../../../../shared/boardProtocol'
+import type { BoardScene, BoardViewport } from '../../../../shared/boardProtocol'
 
 /** Engine runtime data kept outside Vue's deep reactivity graph. */
 export interface ExcalidrawRuntimeScene {
   readonly elements: readonly unknown[]
   readonly appState: Readonly<Record<string, unknown>>
   readonly files: Readonly<Record<string, unknown>>
+  /** Nuvyn viewport reference; intentionally excluded from native Excalidraw files. */
+  readonly viewport?: BoardViewport
 }
 
 /** Runtime asset data exchanged across the engine boundary. */

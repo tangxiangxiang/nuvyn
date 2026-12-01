@@ -438,7 +438,7 @@ export class SqliteBoardRepository implements BoardRepository {
     const boardId = assertBoardId(input.boardId)
     const expectedRevision = assertExpectedRevision(input.expectedRevision)
     assertSupportedBoardSceneContract(input.engine, input.sceneVersion)
-    const scene = normalizeBoardScene(input.scene)
+    const scene = normalizeBoardScene(input.scene, input.sceneVersion)
     if (expectedRevision >= Number.MAX_SAFE_INTEGER) {
       throw new BoardError('BOARD_VALIDATION_ERROR', 400, 'Board scene revision cannot be incremented safely')
     }
@@ -478,7 +478,7 @@ export class SqliteBoardRepository implements BoardRepository {
         `).run({
           boardId,
           engine: input.engine,
-          sceneVersion: input.sceneVersion,
+          sceneVersion: CURRENT_BOARD_SCENE_VERSION,
           engineDataJson,
           persistentAppStateJson,
           expectedRevision,
@@ -586,7 +586,7 @@ export class SqliteBoardRepository implements BoardRepository {
     })
     const scene = migrateBoardScene(
       row.scene_version,
-      parseStoredBoardScene(row.engine_data_json, row.persistent_app_state_json, assetRefs),
+      parseStoredBoardScene(row.engine_data_json, row.persistent_app_state_json, assetRefs, row.scene_version),
     )
     return {
       boardId: row.board_id,

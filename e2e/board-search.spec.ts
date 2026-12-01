@@ -10,6 +10,30 @@ import {
   waitForEditorReady,
 } from './helpers/board'
 
+interface BoardRuntimeViewport {
+  centerX: number
+  centerY: number
+  zoom: number
+  viewportWidth: number
+  viewportHeight: number
+}
+
+async function readBoardRuntimeViewport(page: import('@playwright/test').Page): Promise<BoardRuntimeViewport> {
+  let viewport: BoardRuntimeViewport | null = null
+  await expect.poll(async () => {
+    const raw = await page.locator('[data-board-excalidraw-root]').getAttribute('data-board-viewport')
+    if (!raw) return null
+    try {
+      viewport = JSON.parse(raw) as BoardRuntimeViewport
+      return viewport
+    } catch {
+      return null
+    }
+  }).not.toBeNull()
+  if (!viewport) throw new Error('Board runtime viewport was not reported')
+  return viewport
+}
+
 function savedTextScene(text: string, elementId: string) {
   return {
     engineData: {
@@ -109,6 +133,31 @@ test('Board global search finds saved text, opens the canvas, and tracks saved r
     await expect.poll(async () => revealedRoot.getAttribute('data-search-reveal-geometry')).not.toBeNull()
     const checkpointAfterReveal = await readCheckpoint(page, boardId)
     expect(checkpointAfterReveal).toEqual(checkpointBeforeSearch)
+
+    const originalSize = page.viewportSize()
+    if (!originalSize) throw new Error('Expected a CSS viewport size')
+    const currentBoard = await getBoard(request, boardId)
+    const currentElements = (currentBoard.sceneRecord.scene.engineData as { elements: Array<Record<string, unknown>> }).elements
+    const searchedElement = currentElements.find((element) => element.text === '死锁的四个必要条件')
+    expect(searchedElement).toBeTruthy()
+    const targetCenterX = Number(searchedElement?.x) + Number(searchedElement?.width) / 2
+    const targetCenterY = Number(searchedElement?.y) + Number(searchedElement?.height) / 2
+    const beforeResize = await readBoardRuntimeViewport(page)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect.poll(async () => {
+      const viewport = await readBoardRuntimeViewport(page)
+      return Math.abs(viewport.viewportWidth - beforeResize.viewportWidth)
+    }).toBeGreaterThan(5)
+    const resizedSearchViewport = await readBoardRuntimeViewport(page)
+    expect(Math.abs(resizedSearchViewport.centerX - targetCenterX)).toBeLessThan(100)
+    expect(Math.abs(resizedSearchViewport.centerY - targetCenterY)).toBeLessThan(100)
+    expect(await readCheckpoint(page, boardId)).toEqual(checkpointBeforeSearch)
+    expect((await getBoard(request, boardId)).sceneRecord.revision).toBe(savedBoard.sceneRecord.revision)
+    await page.setViewportSize(originalSize)
+    await expect.poll(async () => {
+      const viewport = await readBoardRuntimeViewport(page)
+      return Math.abs(viewport.viewportWidth - beforeResize.viewportWidth)
+    }).toBeLessThan(5)
 
     await page.reload()
     await waitForEditorReady(page)

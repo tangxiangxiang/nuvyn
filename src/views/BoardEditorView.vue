@@ -15,6 +15,7 @@ import {
   saveBoardScene,
   type BoardAggregate,
 } from '../features/board/api'
+import { CURRENT_BOARD_SCENE_VERSION } from '../../shared/boardProtocol'
 import { boardMetadataSource } from '../features/board/boardMetadataSource'
 import { boardFolderSource } from '../features/board/folderSource'
 import {
@@ -372,7 +373,7 @@ async function mountScene(
     )
     const scheduler = createBoardCheckpointScheduler<ExcalidrawRuntimeScene>({
       boardId: id,
-      sceneVersion: record.sceneVersion,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       initialRuntimeScene: nextRuntimeScene,
       initialLocalRevision: checkpoint?.localRevision,
       initialBaseRevision: checkpoint?.baseRevision ?? record.revision,
@@ -407,7 +408,7 @@ async function mountScene(
     const coordinator = createBoardSaveCoordinator<ExcalidrawRuntimeScene>({
       boardId: id,
       engine: record.engine,
-      sceneVersion: record.sceneVersion,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       currentServerRevision: record.revision,
       initialBaseRevision: checkpoint?.baseRevision,
       initialLocalRevision: checkpoint?.localRevision,
@@ -971,7 +972,7 @@ async function copyCurrentBoard(): Promise<void> {
     const saved = await saveBoardScene(createdId, {
       expectedRevision: copied.sceneRecord.revision,
       engine: copied.sceneRecord.engine,
-      sceneVersion: copied.sceneRecord.sceneVersion,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       scene: serializedScene,
     })
     boardMetadataSource.upsert({ ...copied.metadata, updatedAt: saved.updatedAt })

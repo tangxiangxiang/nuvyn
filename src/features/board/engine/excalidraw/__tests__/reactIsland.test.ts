@@ -230,7 +230,16 @@ describe('mountExcalidrawIsland', () => {
     }
     const renderedBoundary = renderedContent.type(renderedContent.props)
     const excalidrawProps = renderedBoundary.props.children.props
-    const api = { id: 'excalidraw-api-1' }
+    const api = {
+      id: 'excalidraw-api-1',
+      isDestroyed: false,
+      getAppState: () => ({
+        zoom: { value: 1 }, scrollX: 0, scrollY: 0, width: 800, height: 600, offsetLeft: 0, offsetTop: 0,
+      }),
+      getSceneElementsIncludingDeleted: () => [],
+      getFiles: () => ({}),
+      getViewportOffsets: () => ({ left: 0, top: 0, right: 0, bottom: 0 }),
+    }
 
     expect(libraryMocks.useHandleLibrary).toHaveBeenCalledWith({
       excalidrawAPI: null,
@@ -240,7 +249,7 @@ describe('mountExcalidrawIsland', () => {
     expect(excalidrawProps.onLibraryChange).toEqual(expect.any(Function))
     ;(excalidrawProps.onExcalidrawAPI as (value: unknown) => void)(api)
     expect(onReady).not.toHaveBeenCalled()
-    ;(excalidrawProps.onInitialize as (value: unknown) => void)(api)
+    await (excalidrawProps.onInitialize as (value: unknown) => Promise<void>)(api)
     expect(onReady).toHaveBeenCalledOnce()
   })
 
@@ -318,6 +327,85 @@ describe('mountExcalidrawIsland', () => {
     island.unmount()
   })
 
+  it('fits legacy content only when the saved device viewport leaves it outside the visible area', async () => {
+    reactMocks.createRoot.mockReturnValue({ render: reactMocks.render, unmount: reactMocks.unmount })
+    const container = document.createElement('div')
+    const element = { id: 'legacy-offscreen', x: 16000, y: -12000, width: 120, height: 80, isDeleted: false }
+    const setViewport = vi.fn()
+    const api = {
+      isDestroyed: false,
+      getSceneElements: () => [element],
+      getSceneElementsIncludingDeleted: () => [element],
+      getSceneElementsMapIncludingDeleted: () => new Map([[element.id, element]]),
+      getAppState: () => ({
+        zoom: { value: 1 }, scrollX: 0, scrollY: 0, width: 800, height: 600, offsetLeft: 0, offsetTop: 0,
+      }),
+      getViewportOffsets: () => ({ left: 0, top: 0, right: 0, bottom: 0 }),
+      getFiles: () => ({}),
+      setViewport,
+      onScrollChange: () => () => {},
+    }
+    const island = await mountExcalidrawIsland({
+      container,
+      initialScene: {
+        elements: [element],
+        appState: { zoom: 1, scrollX: 0, scrollY: 0 },
+        files: {},
+      },
+      theme: 'light',
+      langCode: 'en',
+    })
+    const props = getRenderedExcalidrawProps()
+    ;(props.onExcalidrawAPI as (api: unknown) => void)(api)
+    excalidrawMocks.getCommonBounds.mockReturnValueOnce([16000, -12000, 16120, -11920])
+    await (props.onInitialize as (api: unknown) => Promise<void>)(api)
+
+    expect(setViewport).toHaveBeenCalledWith({
+      target: [element],
+      fit: 'scale-down',
+      offsets: { ui: true },
+      animation: false,
+    })
+    expect(container.dataset.boardViewport).toBeTruthy()
+    island.unmount()
+  })
+
+  it('preserves a visible legacy viewport instead of fitting all content', async () => {
+    reactMocks.createRoot.mockReturnValue({ render: reactMocks.render, unmount: reactMocks.unmount })
+    const container = document.createElement('div')
+    const element = { id: 'legacy-visible', x: 100, y: 40, width: 80, height: 50, isDeleted: false }
+    const setViewport = vi.fn()
+    const api = {
+      isDestroyed: false,
+      getSceneElements: () => [element],
+      getSceneElementsIncludingDeleted: () => [element],
+      getSceneElementsMapIncludingDeleted: () => new Map([[element.id, element]]),
+      getAppState: () => ({
+        zoom: { value: 1 }, scrollX: 12, scrollY: -8, width: 800, height: 600, offsetLeft: 0, offsetTop: 0,
+      }),
+      getViewportOffsets: () => ({ left: 0, top: 0, right: 0, bottom: 0 }),
+      getFiles: () => ({}),
+      setViewport,
+      onScrollChange: () => () => {},
+    }
+    const island = await mountExcalidrawIsland({
+      container,
+      initialScene: {
+        elements: [element],
+        appState: { zoom: 1, scrollX: 12, scrollY: -8 },
+        files: {},
+      },
+      theme: 'light',
+      langCode: 'en',
+    })
+    const props = getRenderedExcalidrawProps()
+    ;(props.onExcalidrawAPI as (api: unknown) => void)(api)
+    await (props.onInitialize as (api: unknown) => Promise<void>)(api)
+
+    expect(setViewport).not.toHaveBeenCalled()
+    island.unmount()
+  })
+
   it('filters search-only viewport changes but keeps real edits and later manual navigation persistent', async () => {
     reactMocks.createRoot.mockReturnValue({ render: reactMocks.render, unmount: reactMocks.unmount })
     const container = document.createElement('div')
@@ -355,10 +443,20 @@ describe('mountExcalidrawIsland', () => {
     const onChange = vi.fn()
     const onAssetsChanged = vi.fn()
     const island = await mountExcalidrawIsland({
-      container, initialScene, theme: 'light', langCode: 'en', onChange, onAssetsChanged,
+      container,
+      initialScene: {
+        elements,
+        appState: originalViewport,
+        files,
+      },
+      theme: 'light',
+      langCode: 'en',
+      onChange,
+      onAssetsChanged,
     })
     const props = getRenderedExcalidrawProps()
     ;(props.onExcalidrawAPI as (api: unknown) => void)(api)
+    await (props.onInitialize as (api: unknown) => Promise<void>)(api)
     await island.revealSearchElement('target-text', 12)
     const handleChange = props.onChange as (elements: unknown[], appState: Record<string, unknown>, files: unknown) => void
     const searchViewport = { zoom: { value: 0.7 }, scrollX: 510, scrollY: -240, gridSize: 20, viewBackgroundColor: '#ffffff' }
@@ -380,11 +478,14 @@ describe('mountExcalidrawIsland', () => {
     expect(onAssetsChanged).toHaveBeenCalledOnce()
 
     container.dispatchEvent(new Event('wheel'))
-    handleChange(editedElements, searchViewport, files)
+    const manualViewport = { zoom: { value: 0.55 }, scrollX: 550, scrollY: -260, gridSize: 20, viewBackgroundColor: '#ffffff' }
+    appState = { ...appState, ...manualViewport }
+    handleChange(editedElements, manualViewport, files)
 
     expect(onChange).toHaveBeenCalledTimes(2)
     expect(onChange.mock.calls[1]?.[0]).toEqual(expect.objectContaining({
-      appState: expect.objectContaining(searchViewport),
+      appState: expect.objectContaining(manualViewport),
+      viewport: expect.objectContaining({ zoom: 0.55 }),
     }))
     scrollSubscription.listener?.()
     island.unmount()

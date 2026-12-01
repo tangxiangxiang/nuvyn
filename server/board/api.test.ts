@@ -493,7 +493,7 @@ describe('Board HTTP API', () => {
     expect(created.sceneRecord).toMatchObject({
       boardId: created.metadata.id,
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: 2,
       revision: 0,
       scene: {
         engineData: { elements: [], fileMap: {} },

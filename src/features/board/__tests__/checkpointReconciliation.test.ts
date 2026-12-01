@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { reconcileBoardCheckpoint } from '../checkpointReconciliation'
+import { CURRENT_BOARD_SCENE_VERSION } from '../../../../shared/boardProtocol'
 import type { BoardCheckpoint } from '../recoveryTypes'
 import type { BoardSceneRecord } from '../../../../shared/boardProtocol'
 
@@ -31,8 +32,15 @@ describe('Board checkpoint reconciliation', () => {
     expect(reconcileBoardCheckpoint({ serverRecord: record(), checkpoint: checkpoint(), validateScene: () => { throw new Error('bad') } })).toEqual({ kind: 'invalid', reason: 'scene-invalid' })
   })
 
-  it('rejects future scene versions and malformed revisions', () => {
-    expect(reconcileBoardCheckpoint({ serverRecord: record(), checkpoint: checkpoint({ sceneVersion: 2 }) })).toEqual({ kind: 'invalid', reason: 'scene-version-invalid' })
+  it('reconciles a legacy checkpoint with a current scene after additive schema evolution', () => {
+    expect(reconcileBoardCheckpoint({
+      serverRecord: { ...record(), sceneVersion: CURRENT_BOARD_SCENE_VERSION },
+      checkpoint: checkpoint(),
+    })).toMatchObject({ kind: 'recover-local' })
+  })
+
+  it('rejects unsupported scene versions and malformed revisions', () => {
+    expect(reconcileBoardCheckpoint({ serverRecord: record(), checkpoint: checkpoint({ sceneVersion: CURRENT_BOARD_SCENE_VERSION + 1 }) })).toEqual({ kind: 'invalid', reason: 'scene-version-invalid' })
     expect(reconcileBoardCheckpoint({ serverRecord: record(), checkpoint: checkpoint({ localRevision: -1 }) })).toEqual({ kind: 'invalid', reason: 'revision-invalid' })
   })
 })

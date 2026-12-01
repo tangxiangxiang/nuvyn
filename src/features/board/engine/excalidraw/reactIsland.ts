@@ -21,6 +21,8 @@ import type {
 } from '@excalidraw/excalidraw/types'
 import type { FileId, OrderedExcalidrawElement } from '@excalidraw/excalidraw/element/types'
 import '@excalidraw/excalidraw/index.css'
+import type { BoardViewport } from '../../../../../shared/boardProtocol'
+import { boardViewportTargetRect, resolveResponsiveBoardViewport, viewportDimensionsMatch } from '../../viewport'
 import { BoardReactErrorBoundary } from './ReactErrorBoundary'
 import type { BoardRuntimeAsset, ExcalidrawRuntimeScene } from '../types'
 import type { BoardMaterial } from '../../../../../shared/boardMaterialProtocol'
@@ -87,6 +89,7 @@ export interface ExcalidrawIslandMountOptions {
   onAssetError?: (error: unknown) => void
   onLibrarySaveError?: (error: unknown) => void
   onApiReady?: (api: ExcalidrawImperativeAPI) => void
+  onInitialize?: (api: ExcalidrawImperativeAPI) => void | Promise<void>
   onReady?: () => void
   onError?: (error: unknown) => void
 }
@@ -104,13 +107,23 @@ interface SearchViewportPersistenceGuard {
   elementsFingerprint: string
   filesFingerprint: string
   nonViewportAppStateFingerprint: string
-  viewport: Pick<AppState, 'zoom' | 'scrollX' | 'scrollY'>
+  viewport: Pick<AppState, 'zoom' | 'scrollX' | 'scrollY'> | null
+  boardViewport: BoardViewport | null
   viewportInteractionSequence: number
 }
 
 interface SearchNavigationContext {
   guard: SearchViewportPersistenceGuard | null
   viewportInteractionSequence: number
+  lastHandledInteractionSequence: number
+  interactionBaseline: BoardViewport | null
+  pointerNavigationActive: boolean
+  boardViewport: BoardViewport | null
+  legacyViewport: Pick<AppState, 'zoom' | 'scrollX' | 'scrollY'> | null
+  responsiveReference: BoardViewport | null
+  activeSearchElementId: string | null
+  lastEffectiveViewport: Pick<BoardViewport, 'viewportWidth' | 'viewportHeight'> | null
+  captureCurrentViewport: (() => BoardViewport | null) | null
   initialRuntimeChangeHandled: boolean
 }
 
@@ -189,6 +202,109 @@ function fingerprintPersistentAppState(appState: Readonly<{
   })
 }
 
+type EffectiveViewport = {
+  boardViewport: BoardViewport
+  offsets: { left: number; top: number; right: number; bottom: number }
+}
+
+function effectiveViewport(api: ExcalidrawImperativeAPI): EffectiveViewport | null {
+  const appState = api.getAppState()
+  const offsets = api.getViewportOffsets?.() ?? { left: 0, top: 0, right: 0, bottom: 0 }
+  const left = Math.max(0, offsets.left ?? 0)
+  const top = Math.max(0, offsets.top ?? 0)
+  const right = Math.max(0, offsets.right ?? 0)
+  const bottom = Math.max(0, offsets.bottom ?? 0)
+  const viewportWidth = appState.width - left - right
+  const viewportHeight = appState.height - top - bottom
+  const zoom = appState.zoom.value
+  if (!Number.isFinite(viewportWidth) || !Number.isFinite(viewportHeight)
+    || viewportWidth <= 0 || viewportHeight <= 0 || !Number.isFinite(zoom) || zoom <= 0) return null
+
+  const center = viewportCoordsToSceneCoords({
+    clientX: appState.offsetLeft + left + viewportWidth / 2,
+    clientY: appState.offsetTop + top + viewportHeight / 2,
+  }, appState)
+  if (!Number.isFinite(center.x) || !Number.isFinite(center.y)) return null
+  return {
+    boardViewport: { centerX: center.x, centerY: center.y, zoom, viewportWidth, viewportHeight },
+    offsets: { left, top, right, bottom },
+  }
+}
+
+function legacyViewportFromAppState(value: Readonly<Record<string, unknown>>): Pick<AppState, 'zoom' | 'scrollX' | 'scrollY'> | null {
+  if (!('zoom' in value || 'scrollX' in value || 'scrollY' in value)) return null
+  const zoomState = value.zoom && typeof value.zoom === 'object' && !Array.isArray(value.zoom)
+    ? value.zoom as Record<string, unknown>
+    : null
+  const zoomValue = zoomState ? zoomState.value : value.zoom
+  const zoom = typeof zoomValue === 'number' && Number.isFinite(zoomValue) ? { value: zoomValue } as AppState['zoom'] : undefined
+  const scrollX = typeof value.scrollX === 'number' && Number.isFinite(value.scrollX) ? value.scrollX : undefined
+  const scrollY = typeof value.scrollY === 'number' && Number.isFinite(value.scrollY) ? value.scrollY : undefined
+  return { zoom, scrollX, scrollY } as Pick<AppState, 'zoom' | 'scrollX' | 'scrollY'>
+}
+
+function viewportChanged(left: BoardViewport | null, right: BoardViewport | null): boolean {
+  if (!left || !right) return false
+  const zoomChanged = Math.abs(left.zoom - right.zoom) > 0.001
+  const centerChanged = Math.hypot(left.centerX - right.centerX, left.centerY - right.centerY)
+    * Math.max(left.zoom, right.zoom) > 2
+  return zoomChanged || centerChanged
+}
+
+function hasReasonablyVisibleSceneContent(api: ExcalidrawImperativeAPI): boolean {
+  const appState = api.getAppState()
+  const offsets = api.getViewportOffsets?.() ?? { left: 0, top: 0, right: 0, bottom: 0 }
+  const view = {
+    left: offsets.left ?? 0,
+    top: offsets.top ?? 0,
+    right: appState.width - (offsets.right ?? 0),
+    bottom: appState.height - (offsets.bottom ?? 0),
+  }
+  const elements = api.getSceneElements()
+  if (elements.length === 0) return true
+  const sceneMap = api.getSceneElementsMapIncludingDeleted()
+  return elements.some((element) => {
+    const [left, top, right, bottom] = getCommonBounds([element], sceneMap)
+    const topLeft = sceneCoordsToViewportCoords({ sceneX: left, sceneY: top }, appState)
+    const bottomRight = sceneCoordsToViewportCoords({ sceneX: right, sceneY: bottom }, appState)
+    const elementLeft = Math.min(topLeft.x, bottomRight.x) - appState.offsetLeft
+    const elementTop = Math.min(topLeft.y, bottomRight.y) - appState.offsetTop
+    const elementRight = Math.max(topLeft.x, bottomRight.x) - appState.offsetLeft
+    const elementBottom = Math.max(topLeft.y, bottomRight.y) - appState.offsetTop
+    const width = Math.max(1, elementRight - elementLeft)
+    const height = Math.max(1, elementBottom - elementTop)
+    const overlapWidth = Math.max(0, Math.min(elementRight, view.right) - Math.max(elementLeft, view.left))
+    const overlapHeight = Math.max(0, Math.min(elementBottom, view.bottom) - Math.max(elementTop, view.top))
+    return overlapWidth * overlapHeight / (width * height) >= 0.1
+  })
+}
+
+function acceptManualViewport(
+  navigation: SearchNavigationContext,
+  viewport: BoardViewport | null,
+  keepInteractionOpen = false,
+): boolean {
+  if (!viewport
+    || navigation.viewportInteractionSequence <= navigation.lastHandledInteractionSequence
+    || !viewportChanged(viewport, navigation.interactionBaseline)) return false
+  if (!keepInteractionOpen) navigation.lastHandledInteractionSequence = navigation.viewportInteractionSequence
+  navigation.interactionBaseline = viewport
+  navigation.boardViewport = viewport
+  navigation.legacyViewport = null
+  navigation.responsiveReference = viewport
+  navigation.activeSearchElementId = null
+  navigation.guard = null
+  return true
+}
+
+function consumeViewportInteraction(
+  navigation: SearchNavigationContext,
+  viewport: BoardViewport | null,
+): void {
+  navigation.lastHandledInteractionSequence = navigation.viewportInteractionSequence
+  if (viewport) navigation.interactionBaseline = viewport
+}
+
 interface SearchRevealGeometry {
   elementId: string
   zoom: number
@@ -226,6 +342,21 @@ function readSearchRevealGeometry(
       bottom: appState.height - (offsets.bottom ?? 0),
     },
   }
+}
+
+function searchRevealFit(api: ExcalidrawImperativeAPI, element: OrderedExcalidrawElement): 'scale-down' | 'none' {
+  const appState = api.getAppState()
+  const bounds = getCommonBounds([element], api.getSceneElementsMapIncludingDeleted())
+  const offsets = api.getViewportOffsets?.() ?? { left: 0, top: 0, right: 0, bottom: 0 }
+  const usableWidth = Math.max(1, appState.width - (offsets.left ?? 0) - (offsets.right ?? 0))
+  const usableHeight = Math.max(1, appState.height - (offsets.top ?? 0) - (offsets.bottom ?? 0))
+  const projectedWidth = (bounds[2] - bounds[0]) * appState.zoom.value
+  const projectedHeight = (bounds[3] - bounds[1]) * appState.zoom.value
+  return appState.zoom.value < 0.45
+    || projectedWidth > usableWidth * 0.84
+    || projectedHeight > usableHeight * 0.84
+    ? 'scale-down'
+    : 'none'
 }
 
 function BoardEditorMainMenu({ menu }: { menu: BoardEditorMenuOptions }): React.ReactNode {
@@ -552,6 +683,7 @@ function ExcalidrawIslandContent({
   onAssetsChanged,
   onAssetError,
   onLibrarySaveError,
+  onInitialize,
   onReady,
   onError,
   editorMenu,
@@ -564,11 +696,16 @@ function ExcalidrawIslandContent({
     setExcalidrawAPI((currentAPI) => currentAPI === api ? currentAPI : api)
     if (api) onApiReady?.(api)
   }, [onApiReady])
-  const handleExcalidrawInitialize = React.useCallback((api: ExcalidrawImperativeAPI): void => {
+  const handleExcalidrawInitialize = React.useCallback(async (api: ExcalidrawImperativeAPI): Promise<void> => {
     setExcalidrawAPI((currentAPI) => currentAPI === api ? currentAPI : api)
     onApiReady?.(api)
-    onReady?.()
-  }, [onApiReady, onReady])
+    try {
+      await onInitialize?.(api)
+      onReady?.()
+    } catch (error) {
+      onError?.(error)
+    }
+  }, [onApiReady, onError, onInitialize, onReady])
   const handleLibraryChange = React.useCallback((libraryItems: LibraryItems): void => {
     // The official adapter also receives Library updates through
     // useHandleLibrary. This callback is the full-snapshot safety net for
@@ -595,26 +732,23 @@ function ExcalidrawIslandContent({
       if (matchesInitialScene) return
     }
 
+    const currentViewport = searchNavigation.captureCurrentViewport?.() ?? null
+    acceptManualViewport(searchNavigation, currentViewport, searchNavigation.pointerNavigationActive)
     const guard = searchNavigation.guard
     let guardToAdvance: SearchViewportPersistenceGuard | null = null
+    let persistedViewport = searchNavigation.boardViewport ?? currentViewport ?? undefined
     if (guard) {
-      if (searchNavigation.viewportInteractionSequence > guard.viewportInteractionSequence) {
-        // Input capture runs before Excalidraw's state callbacks. Stop filtering
-        // immediately so a user pan/zoom persists even if its scroll event
-        // notification arrives later.
-        searchNavigation.guard = null
-      } else {
-        const elementsFingerprint = fingerprintElements(elements)
-        const filesFingerprint = fingerprintFiles(files)
-        const nonViewportAppStateFingerprint = fingerprintNonViewportAppState(appState)
-        const sameContent = elementsFingerprint === guard.elementsFingerprint
-          && filesFingerprint === guard.filesFingerprint
-        if (sameContent && nonViewportAppStateFingerprint === guard.nonViewportAppStateFingerprint) return
+      const elementsFingerprint = fingerprintElements(elements)
+      const filesFingerprint = fingerprintFiles(files)
+      const nonViewportAppStateFingerprint = fingerprintNonViewportAppState(appState)
+      const sameContent = elementsFingerprint === guard.elementsFingerprint
+        && filesFingerprint === guard.filesFingerprint
+      if (sameContent && nonViewportAppStateFingerprint === guard.nonViewportAppStateFingerprint) return
 
-        // Save real edits while retaining the user's pre-search viewport.
-        guardToAdvance = guard
-        appState = { ...appState, ...guard.viewport }
-      }
+      // Save real edits while retaining the user's persisted reference view.
+      guardToAdvance = guard
+      if (guard.viewport) appState = { ...appState, ...guard.viewport }
+      persistedViewport = guard.boardViewport ?? undefined
     }
     try {
       // This callback runs before the Vue bridge receives the scene. The
@@ -629,6 +763,7 @@ function ExcalidrawIslandContent({
       elements: [...elements],
       appState: appState as unknown as Readonly<Record<string, unknown>>,
       files: files as unknown as Readonly<Record<string, unknown>>,
+      ...(persistedViewport ? { viewport: persistedViewport } : {}),
     })
     if (guardToAdvance && searchNavigation.guard === guardToAdvance) {
       guardToAdvance.elementsFingerprint = fingerprintElements(elements)
@@ -706,6 +841,7 @@ export async function mountExcalidrawIsland(
 ): Promise<ExcalidrawIslandHandle> {
   const root = createRoot(options.container)
   let mounted = true
+  const view = options.container.ownerDocument.defaultView
   let currentTheme = options.theme
   let currentLangCode = options.langCode
   let currentEditorMenu = options.editorMenu
@@ -714,33 +850,243 @@ export async function mountExcalidrawIsland(
   let resolveAPI: ((api: ExcalidrawImperativeAPI) => void) | null = null
   let unsubscribeScrollChange: (() => void) | null = null
   let latestSearchRevealRequestId = 0
+  let viewportInitialized = false
+  let resizeObserver: ResizeObserver | null = null
+  let firstViewportFrame = 0
+  let secondViewportFrame = 0
+  let scheduleResponsiveViewportSync: () => void = () => {}
   const searchNavigation: SearchNavigationContext = {
     guard: null,
     viewportInteractionSequence: 0,
+    lastHandledInteractionSequence: 0,
+    interactionBaseline: null,
+    pointerNavigationActive: false,
+    boardViewport: options.initialScene.viewport ?? null,
+    legacyViewport: legacyViewportFromAppState(options.initialScene.appState),
+    responsiveReference: options.initialScene.viewport ?? null,
+    activeSearchElementId: null,
+    lastEffectiveViewport: null,
+    captureCurrentViewport: null,
     initialRuntimeChangeHandled: false,
   }
   const revealTimers = new Set<ReturnType<typeof setTimeout>>()
-  const markViewportInteraction = (): void => { searchNavigation.viewportInteractionSequence += 1 }
+  let spacePanActive = false
+  const markViewportInteraction = (): void => {
+    searchNavigation.viewportInteractionSequence += 1
+    searchNavigation.interactionBaseline = searchNavigation.captureCurrentViewport?.() ?? searchNavigation.interactionBaseline
+  }
+  const finishPointerNavigation = (): void => {
+    if (!searchNavigation.pointerNavigationActive) return
+    const current = searchNavigation.captureCurrentViewport?.() ?? null
+    searchNavigation.pointerNavigationActive = false
+    if (!acceptManualViewport(searchNavigation, current)) {
+      searchNavigation.lastHandledInteractionSequence = searchNavigation.viewportInteractionSequence
+      if (current) searchNavigation.interactionBaseline = current
+    }
+    scheduleResponsiveViewportSync()
+  }
   const onPointerDown = (event: PointerEvent): void => {
     const target = event.target instanceof Element ? event.target : null
     const button = target?.closest('button')
     const buttonLabel = `${button?.getAttribute('aria-label') ?? ''} ${button?.getAttribute('title') ?? ''} ${button?.textContent ?? ''}`
     const zoomControl = /zoom|fit|缩放|放大|缩小|适合|适应|100%/iu.test(buttonLabel)
     const handPan = currentAPI?.getAppState().activeTool.type === 'hand'
-    if (event.button !== 0 || zoomControl || handPan) markViewportInteraction()
+    const isViewportGesture = event.button !== 0 || zoomControl || handPan || spacePanActive
+    if (!isViewportGesture) return
+    if (!spacePanActive) markViewportInteraction()
+    searchNavigation.pointerNavigationActive = true
   }
   const onKeyDown = (event: KeyboardEvent): void => {
-    if (event.key === ' ' || ['+', '-', '=', '0'].includes(event.key)) markViewportInteraction()
+    if (event.key === ' ') {
+      if (!spacePanActive) markViewportInteraction()
+      spacePanActive = true
+      return
+    }
+    if (['+', '-', '=', '0'].includes(event.key)) markViewportInteraction()
+  }
+  const onKeyUp = (event: KeyboardEvent): void => {
+    if (event.key !== ' ') return
+    spacePanActive = false
+    if (!searchNavigation.pointerNavigationActive) finishPointerNavigation()
+  }
+  const onTouchStart = (): void => {
+    if (!searchNavigation.pointerNavigationActive) markViewportInteraction()
+    searchNavigation.pointerNavigationActive = true
+  }
+  const onTouchMove = (): void => {
+    if (!searchNavigation.pointerNavigationActive) markViewportInteraction()
   }
   options.container.addEventListener('wheel', markViewportInteraction, true)
-  options.container.addEventListener('touchmove', markViewportInteraction, true)
+  options.container.addEventListener('touchstart', onTouchStart, true)
+  options.container.addEventListener('touchmove', onTouchMove, true)
   options.container.addEventListener('pointerdown', onPointerDown, true)
   options.container.addEventListener('keydown', onKeyDown, true)
+  options.container.addEventListener('keyup', onKeyUp, true)
+  view?.addEventListener('pointerup', finishPointerNavigation)
+  view?.addEventListener('pointercancel', finishPointerNavigation)
+  view?.addEventListener('touchend', finishPointerNavigation)
+  view?.addEventListener('touchcancel', finishPointerNavigation)
   const apiReady = new Promise<ExcalidrawImperativeAPI>((resolve) => {
     resolveAPI = resolve
   })
   const libraryReturnUrl = options.libraryReturnUrl ?? currentBoardLibraryReturnUrl()
   const libraryInstallHashGuard = createBoardLibraryInstallHashGuard()
+
+  function updateViewportDataAttribute(api: ExcalidrawImperativeAPI): void {
+    if (!viewportInitialized) return
+    const current = effectiveViewport(api)?.boardViewport
+    if (current) options.container.dataset.boardViewport = JSON.stringify(current)
+  }
+
+  function refreshPersistenceGuard(api: ExcalidrawImperativeAPI): void {
+    const appState = api.getAppState()
+    searchNavigation.guard = {
+      elementsFingerprint: fingerprintElements(api.getSceneElementsIncludingDeleted()),
+      filesFingerprint: fingerprintFiles(api.getFiles()),
+      nonViewportAppStateFingerprint: fingerprintNonViewportAppState(appState),
+      viewport: searchNavigation.legacyViewport,
+      boardViewport: searchNavigation.boardViewport,
+      viewportInteractionSequence: searchNavigation.viewportInteractionSequence,
+    }
+  }
+
+  function applyResponsiveViewport(api: ExcalidrawImperativeAPI, source: BoardViewport, current: BoardViewport): void {
+    const resolved = resolveResponsiveBoardViewport(source, current.viewportWidth, current.viewportHeight)
+    if (!resolved) return
+    const target = viewportDimensionsMatch(source, current)
+      ? { ...resolved, zoom: source.zoom }
+      : resolved
+    consumeViewportInteraction(searchNavigation, current)
+    api.setViewport({
+      target: boardViewportTargetRect(target),
+      fit: 'contain',
+      offsets: { ui: true },
+      animation: false,
+    })
+    searchNavigation.lastEffectiveViewport = {
+      viewportWidth: current.viewportWidth,
+      viewportHeight: current.viewportHeight,
+    }
+    updateViewportDataAttribute(api)
+  }
+
+  function syncResponsiveViewport(): void {
+    const api = currentAPI
+    if (!mounted || !viewportInitialized || !api || api.isDestroyed) return
+    const current = effectiveViewport(api)?.boardViewport
+    if (!current) return
+    if (searchNavigation.pointerNavigationActive) {
+      updateViewportDataAttribute(api)
+      return
+    }
+    acceptManualViewport(searchNavigation, current)
+    const previousSize = searchNavigation.lastEffectiveViewport
+    const changedSize = !previousSize
+      || Math.abs(previousSize.viewportWidth - current.viewportWidth) > 1
+      || Math.abs(previousSize.viewportHeight - current.viewportHeight) > 1
+    if (!changedSize) {
+      updateViewportDataAttribute(api)
+      return
+    }
+    searchNavigation.lastEffectiveViewport = {
+      viewportWidth: current.viewportWidth,
+      viewportHeight: current.viewportHeight,
+    }
+    if (searchNavigation.activeSearchElementId) {
+      const searchTarget = api.getSceneElements().find((element) => element.id === searchNavigation.activeSearchElementId)
+      if (searchTarget) {
+        consumeViewportInteraction(searchNavigation, current)
+        api.setViewport({ target: searchTarget, fit: searchRevealFit(api, searchTarget), offsets: { ui: true }, animation: false })
+        updateViewportDataAttribute(api)
+        return
+      }
+      searchNavigation.activeSearchElementId = null
+    }
+    const reference = searchNavigation.responsiveReference ?? current
+    if (!viewportDimensionsMatch(reference, current)) applyResponsiveViewport(api, reference, current)
+    else updateViewportDataAttribute(api)
+  }
+
+  scheduleResponsiveViewportSync = (): void => {
+    const view = options.container.ownerDocument.defaultView
+    if (!view || !mounted || firstViewportFrame || secondViewportFrame) return
+    firstViewportFrame = view.requestAnimationFrame(() => {
+      firstViewportFrame = 0
+      secondViewportFrame = view.requestAnimationFrame(() => {
+        secondViewportFrame = 0
+        syncResponsiveViewport()
+      })
+    })
+  }
+
+  async function initializeViewport(api: ExcalidrawImperativeAPI): Promise<void> {
+    const view = options.container.ownerDocument.defaultView
+    for (let attempt = 0; attempt < 10 && mounted; attempt += 1) {
+      if (effectiveViewport(api)) break
+      await new Promise<void>((resolve) => {
+        if (view?.requestAnimationFrame) view.requestAnimationFrame(() => resolve())
+        else setTimeout(resolve, 0)
+      })
+    }
+    if (!mounted || currentAPI !== api || api.isDestroyed) return
+    const current = effectiveViewport(api)?.boardViewport
+    if (!current) return
+
+    if (!searchNavigation.boardViewport && !searchNavigation.legacyViewport) {
+      // New or canonical empty Boards acquire a portable default reference in
+      // memory; it is only written together with a later user content change.
+      searchNavigation.boardViewport = current
+    }
+    searchNavigation.responsiveReference = options.initialScene.viewport ?? current
+    searchNavigation.lastEffectiveViewport = {
+      viewportWidth: current.viewportWidth,
+      viewportHeight: current.viewportHeight,
+    }
+    refreshPersistenceGuard(api)
+
+    if (options.initialScene.viewport) {
+      applyResponsiveViewport(api, options.initialScene.viewport, current)
+    } else if (searchNavigation.legacyViewport && !hasReasonablyVisibleSceneContent(api)) {
+      const elements = api.getSceneElements()
+      if (elements.length > 0) {
+        consumeViewportInteraction(searchNavigation, current)
+        api.setViewport({ target: elements, fit: 'scale-down', offsets: { ui: true }, animation: false })
+        await new Promise<void>((resolve) => {
+          if (view?.requestAnimationFrame) view.requestAnimationFrame(() => resolve())
+          else setTimeout(resolve, 0)
+        })
+        const fitted = effectiveViewport(api)?.boardViewport
+        if (fitted) searchNavigation.responsiveReference = fitted
+      }
+    }
+    const actual = effectiveViewport(api)?.boardViewport
+    if (actual && options.initialScene.viewport) {
+      const previousSize = searchNavigation.lastEffectiveViewport
+      if (previousSize
+        && (Math.abs(previousSize.viewportWidth - actual.viewportWidth) > 1
+          || Math.abs(previousSize.viewportHeight - actual.viewportHeight) > 1)) {
+        applyResponsiveViewport(api, options.initialScene.viewport, actual)
+      }
+    }
+    const settled = effectiveViewport(api)?.boardViewport ?? actual
+    if (settled) {
+      searchNavigation.lastEffectiveViewport = {
+        viewportWidth: settled.viewportWidth,
+        viewportHeight: settled.viewportHeight,
+      }
+    }
+    viewportInitialized = true
+    if (settled) searchNavigation.interactionBaseline = settled
+    if (settled) searchNavigation.responsiveReference = options.initialScene.viewport ?? searchNavigation.responsiveReference ?? settled
+    updateViewportDataAttribute(api)
+  }
+
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(scheduleResponsiveViewportSync)
+    resizeObserver.observe(options.container)
+  }
+  view?.addEventListener('resize', scheduleResponsiveViewportSync)
+  view?.addEventListener('orientationchange', scheduleResponsiveViewportSync)
 
   const render = (): void => {
     renderIsland(root, {
@@ -755,17 +1101,22 @@ export async function mountExcalidrawIsland(
       onAssetsChanged: options.onAssetsChanged,
       onAssetError: options.onAssetError,
       onLibrarySaveError: options.onLibrarySaveError,
+      onInitialize: initializeViewport,
       onReady: options.onReady,
       onError: options.onError,
       onApiReady: (api) => {
         currentAPI = api
+        searchNavigation.captureCurrentViewport = () => (
+          currentAPI === api && !api.isDestroyed ? effectiveViewport(api)?.boardViewport ?? null : null
+        )
         unsubscribeScrollChange?.()
         unsubscribeScrollChange = api.onScrollChange?.(() => {
-          const guard = searchNavigation.guard
-          if (guard && searchNavigation.viewportInteractionSequence > guard.viewportInteractionSequence) {
-            searchNavigation.guard = null
-          }
+          const current = effectiveViewport(api)?.boardViewport ?? null
+          acceptManualViewport(searchNavigation, current, searchNavigation.pointerNavigationActive)
+          updateViewportDataAttribute(api)
+          scheduleResponsiveViewportSync()
         }) ?? null
+        updateViewportDataAttribute(api)
         resolveAPI?.(api)
         resolveAPI = null
       },
@@ -809,40 +1160,44 @@ export async function mountExcalidrawIsland(
       if (!target) return 'missing'
 
       const appState = api.getAppState()
-      const sceneMap = api.getSceneElementsMapIncludingDeleted()
-      const initialBounds = getCommonBounds([target], sceneMap)
-      const offsets = api.getViewportOffsets()
-      const usableWidth = Math.max(1, appState.width - (offsets.left ?? 0) - (offsets.right ?? 0))
-      const usableHeight = Math.max(1, appState.height - (offsets.top ?? 0) - (offsets.bottom ?? 0))
-      const projectedWidth = (initialBounds[2] - initialBounds[0]) * appState.zoom.value
-      const projectedHeight = (initialBounds[3] - initialBounds[1]) * appState.zoom.value
-      const fit = appState.zoom.value < 0.45
-        || projectedWidth > usableWidth * 0.84
-        || projectedHeight > usableHeight * 0.84
-        ? 'scale-down' as const
-        : 'none' as const
+      acceptManualViewport(searchNavigation, effectiveViewport(api)?.boardViewport ?? null)
       const previousGuard = searchNavigation.guard
       searchNavigation.guard = {
         elementsFingerprint: fingerprintElements(api.getSceneElementsIncludingDeleted()),
         filesFingerprint: fingerprintFiles(api.getFiles()),
         nonViewportAppStateFingerprint: fingerprintNonViewportAppState(appState),
-        viewport: previousGuard?.viewport ?? { zoom: appState.zoom, scrollX: appState.scrollX, scrollY: appState.scrollY },
+        viewport: previousGuard ? previousGuard.viewport : searchNavigation.legacyViewport,
+        boardViewport: previousGuard ? previousGuard.boardViewport : searchNavigation.boardViewport,
         viewportInteractionSequence: previousGuard?.viewportInteractionSequence ?? searchNavigation.viewportInteractionSequence,
       }
 
       const reducedMotion = options.container.ownerDocument.defaultView
         ?.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
       const animationMs = reducedMotion ? 0 : 260
+      searchNavigation.activeSearchElementId = elementId
+      const fit = searchRevealFit(api, target)
+      consumeViewportInteraction(searchNavigation, effectiveViewport(api)?.boardViewport ?? null)
       api.setViewport({
         target,
         fit,
         offsets: { ui: true },
         animation: reducedMotion ? false : { duration: animationMs },
       })
+      const revealViewport = effectiveViewport(api)?.boardViewport
+      if (revealViewport) searchNavigation.responsiveReference = revealViewport
       const writeGeometry = (): void => {
         if (!mounted || revealSequence !== latestSearchRevealRequestId || currentAPI !== api || api.isDestroyed) return
         const geometry = readSearchRevealGeometry(api, elementId)
         if (geometry) options.container.dataset.searchRevealGeometry = JSON.stringify(geometry)
+        const settledViewport = effectiveViewport(api)?.boardViewport
+        if (settledViewport && searchNavigation.guard?.viewportInteractionSequence === searchNavigation.viewportInteractionSequence) {
+          searchNavigation.responsiveReference = settledViewport
+          searchNavigation.lastEffectiveViewport = {
+            viewportWidth: settledViewport.viewportWidth,
+            viewportHeight: settledViewport.viewportHeight,
+          }
+        }
+        updateViewportDataAttribute(api)
       }
       if (animationMs > 0) {
         const timer = setTimeout(() => {
@@ -862,6 +1217,7 @@ export async function mountExcalidrawIsland(
         elements: [...api.getSceneElementsIncludingDeleted()],
         appState: { ...api.getAppState() },
         files: { ...api.getFiles() },
+        ...(searchNavigation.boardViewport ? { viewport: searchNavigation.boardViewport } : {}),
       }
     },
     unmount(): void {
@@ -870,15 +1226,30 @@ export async function mountExcalidrawIsland(
       searchNavigation.guard = null
       for (const timer of revealTimers) clearTimeout(timer)
       revealTimers.clear()
+      resizeObserver?.disconnect()
+      resizeObserver = null
+      if (view && firstViewportFrame) view.cancelAnimationFrame(firstViewportFrame)
+      if (view && secondViewportFrame) view.cancelAnimationFrame(secondViewportFrame)
+      firstViewportFrame = 0
+      secondViewportFrame = 0
+      view?.removeEventListener('resize', scheduleResponsiveViewportSync)
+      view?.removeEventListener('orientationchange', scheduleResponsiveViewportSync)
       unsubscribeScrollChange?.()
       unsubscribeScrollChange = null
       options.container.removeEventListener('wheel', markViewportInteraction, true)
-      options.container.removeEventListener('touchmove', markViewportInteraction, true)
+      options.container.removeEventListener('touchstart', onTouchStart, true)
+      options.container.removeEventListener('touchmove', onTouchMove, true)
       options.container.removeEventListener('pointerdown', onPointerDown, true)
       options.container.removeEventListener('keydown', onKeyDown, true)
+      options.container.removeEventListener('keyup', onKeyUp, true)
+      view?.removeEventListener('pointerup', finishPointerNavigation)
+      view?.removeEventListener('pointercancel', finishPointerNavigation)
+      view?.removeEventListener('touchend', finishPointerNavigation)
+      view?.removeEventListener('touchcancel', finishPointerNavigation)
       delete options.container.dataset.searchRevealRequestId
       delete options.container.dataset.searchRevealElementId
       delete options.container.dataset.searchRevealGeometry
+      delete options.container.dataset.boardViewport
       currentAPI = null
       libraryInstallHashGuard.dispose()
       root.unmount()

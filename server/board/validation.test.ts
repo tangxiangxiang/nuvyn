@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { CURRENT_BOARD_SCENE_VERSION, LEGACY_BOARD_SCENE_VERSION } from '../../shared/boardProtocol.js'
 import { normalizeBoardScene } from './validation.js'
 
 const ASSET_A = '11111111-1111-4111-8111-111111111111'
@@ -73,5 +74,42 @@ describe('Board Scene Asset integrity validation', () => {
       persistentAppState: {},
       assetRefs: [],
     })).toMatchObject({ assetRefs: [] })
+  })
+
+  it('accepts a validated device-independent viewport only in the current scene version', () => {
+    const value = {
+      engineData: { elements: [], fileMap: {} },
+      persistentAppState: {
+        viewport: { centerX: -1200.5, centerY: 480, zoom: 0.75, viewportWidth: 1200, viewportHeight: 800 },
+      },
+      assetRefs: [],
+    }
+    expect(normalizeBoardScene(value, CURRENT_BOARD_SCENE_VERSION).persistentAppState.viewport)
+      .toEqual(value.persistentAppState.viewport)
+    expect(() => normalizeBoardScene(value, LEGACY_BOARD_SCENE_VERSION)).toThrow('Unsupported persistentAppState field: viewport')
+  })
+
+  it.each([
+    { centerX: Number.NaN, centerY: 0, zoom: 1, viewportWidth: 800, viewportHeight: 600 },
+    { centerX: 0, centerY: 0, zoom: 0.01, viewportWidth: 800, viewportHeight: 600 },
+    { centerX: 0, centerY: 0, zoom: 31, viewportWidth: 800, viewportHeight: 600 },
+    { centerX: 0, centerY: 0, zoom: 1, viewportWidth: 0, viewportHeight: 600 },
+    { centerX: 0, centerY: 0, zoom: 1, viewportWidth: 800, viewportHeight: -1 },
+  ])('rejects invalid viewport values %#', (viewport) => {
+    expect(() => normalizeBoardScene({
+      engineData: { elements: [], fileMap: {} },
+      persistentAppState: { viewport },
+      assetRefs: [],
+    }, CURRENT_BOARD_SCENE_VERSION)).toThrow('persistentAppState.viewport')
+  })
+
+  it('rejects unrecognized fields in the portable viewport contract', () => {
+    expect(() => normalizeBoardScene({
+      engineData: { elements: [], fileMap: {} },
+      persistentAppState: {
+        viewport: { centerX: 0, centerY: 0, zoom: 1, viewportWidth: 800, viewportHeight: 600, devicePixelRatio: 2 },
+      },
+      assetRefs: [],
+    }, CURRENT_BOARD_SCENE_VERSION)).toThrow('Unsupported persistentAppState.viewport field: devicePixelRatio')
   })
 })

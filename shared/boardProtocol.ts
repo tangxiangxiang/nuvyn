@@ -9,7 +9,11 @@
 export const BOARD_ENGINE_EXCALIDRAW = 'excalidraw' as const
 export type BoardEngine = typeof BOARD_ENGINE_EXCALIDRAW
 
-export const CURRENT_BOARD_SCENE_VERSION = 1 as const
+export const CURRENT_BOARD_SCENE_VERSION = 2 as const
+export const LEGACY_BOARD_SCENE_VERSION = 1 as const
+/** Mirrors the supported zoom limits in the pinned Excalidraw engine. */
+export const BOARD_MIN_ZOOM = 0.1
+export const BOARD_MAX_ZOOM = 30
 export const DEFAULT_BOARD_TITLE = 'Untitled Board' as const
 export const BOARD_SCENE_MAX_JSON_BYTES = 5 * 1024 * 1024
 
@@ -37,11 +41,22 @@ export interface BoardFolderSummary extends BoardFolder {
 }
 
 export interface BoardPersistentAppState {
+  /** Device-independent viewport reference introduced in Board Scene V2. */
+  viewport?: BoardViewport
+  /** Legacy device-specific Excalidraw viewport fields; retained for V1 reads. */
   zoom?: number
   scrollX?: number
   scrollY?: number
   gridSize?: number | null
   viewBackgroundColor?: string
+}
+
+export interface BoardViewport {
+  centerX: number
+  centerY: number
+  zoom: number
+  viewportWidth: number
+  viewportHeight: number
 }
 
 export interface BoardScene {

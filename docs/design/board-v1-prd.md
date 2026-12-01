@@ -838,6 +838,8 @@ editingElement
 
 `persistentAppState` 必须保持为 Nuvyn 通用 Canvas 状态。如果未来出现 Excalidraw 专有字段，应放回 `engineData`，而不是让领域模型依赖 Excalidraw AppState。`theme` 不属于 Scene 持久状态；Canvas Background 等 Board-owned 字段可以保留。
 
+当前 Board Scene V2 使用设备无关的 `viewport`（画布中心 Scene Coordinate、缩放比例及保存时的 CSS 像素视口尺寸）作为视口恢复依据。V1 中已有的 `zoom`、`scrollX`、`scrollY` 只作为兼容读取字段保留；新视口写入不再依赖设备偏移量。跨尺寸适配、旧场景回退以及搜索导航优先级见第 59 节。
+
 ### 18.3 Loading / Hydration
 
 打开 Board 时必须明确区分：
@@ -2000,3 +2002,38 @@ Board
 ```
 
 在这个空间中真正产生连接。
+
+---
+
+## 59. Responsive Viewport（已实现）
+
+Board Scene V2 在 `persistentAppState.viewport` 中保存设备无关的视口参考：
+
+```text
+centerX / centerY  → 画布中心的 Scene Coordinate
+zoom              → 保存时的缩放比例
+viewportWidth     → 保存时有效视口宽度（CSS px）
+viewportHeight    → 保存时有效视口高度（CSS px）
+```
+
+恢复时使用 Excalidraw 的公开坐标转换及视口控制 API。相近尺寸恢复原中心和缩放；不同尺寸保持 Scene Coordinate 中心，并按宽高比例中较小值缩放，最终限制在引擎支持范围内。当前编辑器发生尺寸变化时，重复以稳定参考视口计算，不累乘缩放。
+
+V1 场景及旧 Checkpoint 仍可读取。旧场景有可见内容时保留原视口；没有合理可见内容时仅在本次运行中用 Excalidraw Fit to Content 恢复可见性，不修改元素坐标或自动写回。新旧场景版本在读取、保存和 Checkpoint reconciliation 中保持兼容，无数据库迁移。
+
+正文搜索导航优先于保存视口恢复和尺寸适配；搜索目标在尺寸变化时继续保持可见。程序化恢复、适配、旧场景回退和搜索定位不产生内容保存、revision、Checkpoint 或缩略图更新。用户主动平移或缩放时才更新持久化视口；独立内容编辑继续保存场景，同时保留参考视口。
+
+## 60. Future Candidate Capabilities（未实现）
+
+以下仅为后续产品候选方向，不属于已交付能力，也没有承诺的开发时间：
+
+- Frame 独立导出。
+- Note 引用指定 Frame。
+- 白板回收站。
+- 白板历史版本。
+- 收藏跨设备同步。
+- Presentation 演示模式。
+- PDF / PPTX 导出。
+- Note 与 Board 深度连接。
+- Board AI / MCP 能力。
+
+这些候选能力在正式排期前不创建数据库结构、占位按钮或空白页面。

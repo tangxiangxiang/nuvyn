@@ -14,6 +14,7 @@ import {
 import { excalidrawAdapter } from './engine/excalidrawAdapter'
 import type { ExcalidrawRuntimeScene } from './engine/types'
 import {
+  CURRENT_BOARD_SCENE_VERSION,
   BOARD_SCENE_MAX_JSON_BYTES,
   DEFAULT_BOARD_TITLE,
   type BoardScene,
@@ -159,7 +160,7 @@ function matchesImportedBoard(
     && aggregate.metadata.title === (expected.title.trim() || DEFAULT_BOARD_TITLE)
     && aggregate.metadata.folderId === expected.folderId
     && aggregate.sceneRecord.engine === 'excalidraw'
-    && aggregate.sceneRecord.sceneVersion === 1
+    && aggregate.sceneRecord.sceneVersion === CURRENT_BOARD_SCENE_VERSION
     && stableStringify({
       ...aggregate.sceneRecord.scene,
       assetRefs: [...aggregate.sceneRecord.scene.assetRefs].sort(),

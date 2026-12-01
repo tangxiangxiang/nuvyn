@@ -2,10 +2,14 @@ import type { BinaryFileData, DataURL } from '@excalidraw/excalidraw/types'
 import type { FileId } from '@excalidraw/excalidraw/element/types'
 import {
   BOARD_ENGINE_EXCALIDRAW,
+  BOARD_MAX_ZOOM,
+  BOARD_MIN_ZOOM,
   CURRENT_BOARD_SCENE_VERSION,
+  LEGACY_BOARD_SCENE_VERSION,
   type BoardPersistentAppState,
   type BoardScene,
 } from '../../../../shared/boardProtocol'
+import { isBoardViewport } from '../viewport'
 import {
   BoardEngineCompatibilityError,
   type BoardEngineAdapter,
@@ -44,11 +48,17 @@ function finiteNumber(value: unknown, field: string): number | undefined {
 
 function validatePersistentAppState(value: unknown): BoardPersistentAppState {
   if (!isPlainRecord(value)) invalid('persistentAppState must be a plain object')
-  const allowed = new Set(['zoom', 'scrollX', 'scrollY', 'gridSize', 'viewBackgroundColor'])
+  const allowed = new Set(['viewport', 'zoom', 'scrollX', 'scrollY', 'gridSize', 'viewBackgroundColor'])
   for (const key of Object.keys(value)) {
     if (!allowed.has(key)) invalid(`Unsupported persistentAppState field: ${key}`)
   }
   const state: BoardPersistentAppState = {}
+  if (value.viewport !== undefined) {
+    if (!isBoardViewport(value.viewport)) {
+      invalid(`persistentAppState.viewport must contain finite coordinates, positive dimensions, and zoom from ${BOARD_MIN_ZOOM} to ${BOARD_MAX_ZOOM}`)
+    }
+    state.viewport = value.viewport
+  }
   const zoom = finiteNumber(value.zoom, 'persistentAppState.zoom')
   const scrollX = finiteNumber(value.scrollX, 'persistentAppState.scrollX')
   const scrollY = finiteNumber(value.scrollY, 'persistentAppState.scrollY')
@@ -230,9 +240,11 @@ export function runtimePersistenceFingerprint(runtime: ExcalidrawRuntimeScene): 
   // when the hydrated domain scene omitted them. Treating them as absent
   // keeps initial hydration from becoming a false user mutation.
   const persistentAppState = fingerprintValue({
-    zoom: zoom === 1 ? undefined : zoom,
-    scrollX: appState.scrollX === 0 ? undefined : appState.scrollX,
-    scrollY: appState.scrollY === 0 ? undefined : appState.scrollY,
+    ...(runtime.viewport ? { viewport: runtime.viewport } : {
+      zoom: zoom === 1 ? undefined : zoom,
+      scrollX: appState.scrollX === 0 ? undefined : appState.scrollX,
+      scrollY: appState.scrollY === 0 ? undefined : appState.scrollY,
+    }),
     gridSize: appState.gridSize === 20 ? undefined : appState.gridSize,
     viewBackgroundColor: appState.viewBackgroundColor === '#ffffff' ? undefined : appState.viewBackgroundColor,
   })
@@ -244,7 +256,7 @@ export function assertSupportedExcalidrawScene(engine: unknown, sceneVersion: un
   if (engine !== BOARD_ENGINE_EXCALIDRAW) {
     throw new BoardEngineCompatibilityError('BOARD_ENGINE_UNSUPPORTED', `Unsupported Board engine: ${String(engine)}`)
   }
-  if (sceneVersion !== CURRENT_BOARD_SCENE_VERSION) {
+  if (sceneVersion !== CURRENT_BOARD_SCENE_VERSION && sceneVersion !== LEGACY_BOARD_SCENE_VERSION) {
     throw new BoardEngineCompatibilityError(
       'BOARD_SCENE_VERSION_UNSUPPORTED',
       `Unsupported Board scene version: ${String(sceneVersion)}`,
@@ -308,19 +320,26 @@ export const excalidrawAdapter: BoardEngineAdapter<ExcalidrawRuntimeScene> = {
     }
 
     const appState: Record<string, unknown> = {}
-    if (validated.persistentAppState.zoom !== undefined) {
+    if (!validated.persistentAppState.viewport && validated.persistentAppState.zoom !== undefined) {
       // Excalidraw 0.18.1 represents zoom as { value }, while the Nuvyn
       // domain intentionally stores the portable numeric value.
       appState.zoom = { value: validated.persistentAppState.zoom }
     }
-    for (const key of ['scrollX', 'scrollY', 'gridSize', 'viewBackgroundColor'] as const) {
+    for (const key of ['gridSize', 'viewBackgroundColor'] as const) {
       const value = validated.persistentAppState[key]
       if (value !== undefined) appState[key] = value
+    }
+    if (!validated.persistentAppState.viewport) {
+      for (const key of ['scrollX', 'scrollY'] as const) {
+        const value = validated.persistentAppState[key]
+        if (value !== undefined) appState[key] = value
+      }
     }
     return {
       elements: [...validated.elements],
       appState,
       files,
+      ...(validated.persistentAppState.viewport ? { viewport: validated.persistentAppState.viewport } : {}),
     }
   },
 
@@ -353,12 +372,21 @@ export const excalidrawAdapter: BoardEngineAdapter<ExcalidrawRuntimeScene> = {
       }
     }
 
+    const persistentAppState = persistentAppStateFromRuntime(runtime.appState)
+    if (runtime.viewport !== undefined) {
+      if (!isBoardViewport(runtime.viewport)) invalid('runtime viewport is invalid')
+      delete persistentAppState.zoom
+      delete persistentAppState.scrollX
+      delete persistentAppState.scrollY
+      persistentAppState.viewport = runtime.viewport
+    }
+
     return {
       engineData: {
         elements: [...runtime.elements],
         fileMap,
       },
-      persistentAppState: persistentAppStateFromRuntime(runtime.appState),
+      persistentAppState,
       assetRefs,
     }
   },

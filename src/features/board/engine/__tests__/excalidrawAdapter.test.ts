@@ -150,6 +150,18 @@ describe('excalidrawAdapter', () => {
     })
   })
 
+  it('hydrates the portable viewport without restoring device-specific scroll offsets', async () => {
+    const viewport = { centerX: -900, centerY: 240, zoom: 0.75, viewportWidth: 1200, viewportHeight: 800 }
+    await expect(excalidrawAdapter.hydrate(scene({
+      persistentAppState: { viewport, zoom: 2, scrollX: 50, scrollY: -20, gridSize: 8 },
+    }))).resolves.toEqual({
+      elements: [],
+      appState: { gridSize: 8 },
+      files: {},
+      viewport,
+    })
+  })
+
   it('serializes only the domain-owned app state whitelist', () => {
     expect(excalidrawAdapter.serialize({
       elements: [{ id: 'rectangle-1', type: 'rectangle', version: 2 }],
@@ -177,6 +189,24 @@ describe('excalidrawAdapter', () => {
       },
       assetRefs: [],
     })
+  })
+
+  it('serializes a semantic viewport instead of the temporary runtime zoom and scroll offsets', () => {
+    const viewport = { centerX: 3400, centerY: -1500, zoom: 0.65, viewportWidth: 1440, viewportHeight: 820 }
+    expect(excalidrawAdapter.serialize({
+      elements: [],
+      appState: { zoom: { value: 0.3 }, scrollX: 1200, scrollY: -800, gridSize: 12 },
+      files: {},
+      viewport,
+    })).toMatchObject({
+      persistentAppState: { viewport, gridSize: 12 },
+    })
+    expect(excalidrawAdapter.serialize({
+      elements: [],
+      appState: { zoom: { value: 0.3 }, scrollX: 1200, scrollY: -800, gridSize: 12 },
+      files: {},
+      viewport,
+    }).persistentAppState).not.toHaveProperty('scrollX')
   })
 
   it('ignores Excalidraw default app state when fingerprinting initial hydration', () => {
@@ -301,6 +331,15 @@ describe('excalidrawAdapter', () => {
 
     expect(runtimePersistenceFingerprint(base)).not.toBe(runtimePersistenceFingerprint(recolored))
     expect(runtimePersistenceFingerprint(base)).not.toBe(runtimePersistenceFingerprint(panned))
+  })
+
+  it('fingerprints the portable viewport rather than device-specific runtime offsets', () => {
+    const viewport = { centerX: 40, centerY: 20, zoom: 1, viewportWidth: 1200, viewportHeight: 800 }
+    const first = { elements: [], files: {}, viewport, appState: { zoom: { value: 1 }, scrollX: 0, scrollY: 0 } }
+    const adapted = { ...first, appState: { zoom: { value: 0.5 }, scrollX: -500, scrollY: 250 } }
+    const moved = { ...first, viewport: { ...viewport, centerX: 41 } }
+    expect(runtimePersistenceFingerprint(first)).toBe(runtimePersistenceFingerprint(adapted))
+    expect(runtimePersistenceFingerprint(first)).not.toBe(runtimePersistenceFingerprint(moved))
   })
 
   it('rejects unsupported engine and scene versions explicitly', async () => {

@@ -1,4 +1,5 @@
 import type { BoardScene, BoardSceneRecord } from '../../../shared/boardProtocol'
+import { CURRENT_BOARD_SCENE_VERSION, LEGACY_BOARD_SCENE_VERSION } from '../../../shared/boardProtocol'
 import type { BoardCheckpoint } from './recoveryTypes'
 
 export interface ReconcileBoardCheckpointInput {
@@ -32,7 +33,11 @@ export function reconcileBoardCheckpoint(
   if (!checkpoint) return { kind: 'server', scene: serverRecord.scene }
 
   if (checkpoint.boardId !== serverRecord.boardId) return { kind: 'invalid', reason: 'board-id-mismatch' }
-  if (checkpoint.sceneVersion !== serverRecord.sceneVersion) return { kind: 'invalid', reason: 'scene-version-invalid' }
+  const supportedVersions = new Set<number>([LEGACY_BOARD_SCENE_VERSION, CURRENT_BOARD_SCENE_VERSION])
+  if (!supportedVersions.has(checkpoint.sceneVersion)
+    || !supportedVersions.has(serverRecord.sceneVersion)) {
+    return { kind: 'invalid', reason: 'scene-version-invalid' }
+  }
   if (!isNonNegativeInteger(checkpoint.baseRevision)
     || !isNonNegativeInteger(checkpoint.localRevision)) {
     return { kind: 'invalid', reason: 'revision-invalid' }

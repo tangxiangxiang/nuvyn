@@ -1,6 +1,9 @@
 import {
   BOARD_ENGINE_EXCALIDRAW,
+  BOARD_MAX_ZOOM,
+  BOARD_MIN_ZOOM,
   CURRENT_BOARD_SCENE_VERSION,
+  LEGACY_BOARD_SCENE_VERSION,
   DEFAULT_BOARD_TITLE,
   type BoardPersistentAppState,
   type BoardScene,
@@ -89,7 +92,7 @@ export function assertSupportedBoardSceneContract(engine: unknown, sceneVersion:
   if (engine !== BOARD_ENGINE_EXCALIDRAW) {
     throw new BoardError('BOARD_SCENE_ENGINE_UNSUPPORTED', 409, `Unsupported Board engine: ${String(engine)}`)
   }
-  if (sceneVersion !== CURRENT_BOARD_SCENE_VERSION) {
+  if (sceneVersion !== CURRENT_BOARD_SCENE_VERSION && sceneVersion !== LEGACY_BOARD_SCENE_VERSION) {
     throw new BoardError(
       'BOARD_SCENE_VERSION_UNSUPPORTED',
       409,
@@ -145,9 +148,10 @@ function validateEngineData(value: unknown): ValidatedEngineData {
   return value as ValidatedEngineData
 }
 
-function validatePersistentAppState(value: unknown): BoardPersistentAppState {
+function validatePersistentAppState(value: unknown, sceneVersion: number): BoardPersistentAppState {
   if (!isRecord(value)) validationError('Board scene persistentAppState must be an object')
   const allowed = new Set(['zoom', 'scrollX', 'scrollY', 'gridSize', 'viewBackgroundColor'])
+  if (sceneVersion >= CURRENT_BOARD_SCENE_VERSION) allowed.add('viewport')
   for (const key of Object.keys(value)) {
     if (!allowed.has(key)) validationError(`Unsupported persistentAppState field: ${key}`)
   }
@@ -164,10 +168,29 @@ function validatePersistentAppState(value: unknown): BoardPersistentAppState {
   if ('viewBackgroundColor' in value && typeof value.viewBackgroundColor !== 'string') {
     validationError('persistentAppState.viewBackgroundColor must be a string')
   }
+  if ('viewport' in value) {
+    if (!isPlainRecord(value.viewport)) validationError('persistentAppState.viewport must be an object')
+    const viewport = value.viewport
+    const viewportFields = new Set(['centerX', 'centerY', 'zoom', 'viewportWidth', 'viewportHeight'])
+    for (const key of Object.keys(viewport)) {
+      if (!viewportFields.has(key)) validationError(`Unsupported persistentAppState.viewport field: ${key}`)
+    }
+    for (const key of ['centerX', 'centerY', 'zoom', 'viewportWidth', 'viewportHeight']) {
+      if (typeof viewport[key] !== 'number' || !Number.isFinite(viewport[key])) {
+        validationError(`persistentAppState.viewport.${key} must be a finite number`)
+      }
+    }
+    if ((viewport.zoom as number) < BOARD_MIN_ZOOM || (viewport.zoom as number) > BOARD_MAX_ZOOM) {
+      validationError(`persistentAppState.viewport.zoom must be between ${BOARD_MIN_ZOOM} and ${BOARD_MAX_ZOOM}`)
+    }
+    if ((viewport.viewportWidth as number) <= 0 || (viewport.viewportHeight as number) <= 0) {
+      validationError('persistentAppState.viewport dimensions must be positive')
+    }
+  }
   return value as BoardPersistentAppState
 }
 
-export function normalizeBoardScene(value: unknown): BoardScene {
+export function normalizeBoardScene(value: unknown, sceneVersion: number = CURRENT_BOARD_SCENE_VERSION): BoardScene {
   if (!isRecord(value)) validationError('Board scene must be an object')
   const engineData = validateEngineData(value.engineData)
   const assetRefs = normalizeAssetReferences(value.assetRefs)
@@ -177,7 +200,7 @@ export function normalizeBoardScene(value: unknown): BoardScene {
   }
   return {
     engineData,
-    persistentAppState: validatePersistentAppState(value.persistentAppState),
+    persistentAppState: validatePersistentAppState(value.persistentAppState, sceneVersion),
     assetRefs,
   }
 }
@@ -186,6 +209,7 @@ export function parseStoredBoardScene(
   engineDataJson: string,
   persistentAppStateJson: string,
   assetRefs: readonly string[],
+  sceneVersion: number = CURRENT_BOARD_SCENE_VERSION,
 ): BoardScene {
   let engineData: unknown
   let persistentAppState: unknown
@@ -197,7 +221,7 @@ export function parseStoredBoardScene(
   }
 
   try {
-    return normalizeBoardScene({ engineData, persistentAppState, assetRefs })
+    return normalizeBoardScene({ engineData, persistentAppState, assetRefs }, sceneVersion)
   } catch (error) {
     if (error instanceof BoardError && error.code === 'BOARD_VALIDATION_ERROR') {
       throw new BoardError('BOARD_SCENE_CORRUPT', 500, error.message, { cause: error })
@@ -208,7 +232,7 @@ export function parseStoredBoardScene(
 
 /** Minimal future-version seam; V1 has no migration step yet. */
 export function migrateBoardScene(sceneVersion: number, scene: BoardScene): BoardScene {
-  if (sceneVersion !== CURRENT_BOARD_SCENE_VERSION) {
+  if (sceneVersion !== CURRENT_BOARD_SCENE_VERSION && sceneVersion !== LEGACY_BOARD_SCENE_VERSION) {
     throw new BoardError(
       'BOARD_SCENE_VERSION_UNSUPPORTED',
       409,
