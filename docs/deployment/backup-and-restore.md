@@ -8,7 +8,7 @@ Nuvyn server persistence spans the vault, the data directory, and any externally
 | Vault versions and identity | `src/content/.git/`, `src/content/.nuvyn/`, vault dotfiles | Required if History must survive. |
 | SQLite metadata, AI data, Authentication v1 state, and Ledger financial state | `data/nuvyn.db` plus active WAL/SHM files | Required for titles, summaries, tags, document IDs, migration records, `users`, `auth_instance`, `auth_sessions`, AI settings, encrypted credentials, sessions, messages, and Ledger settings, accounts, categories, transactions, idempotency, exclusion, revision and recovery metadata. |
 | Diary private attachment ciphertext | `data/diary-attachments/` (Docker: `/app/data/diary-attachments/` in the `nuvyn-data` volume) | Required alongside SQLite. Copy this directory together with the database and active WAL/SHM files at one consistent point; neither side can restore the attachment relation alone. |
-| AI master key | `data/.nuvyn-master-key` or an external environment/secret file | Required to decrypt stored AI credentials. |
+| Nuvyn master key | `data/.nuvyn-master-key` or an external environment/secret file | Required to decrypt stored AI credentials and to unwrap the Diary DEK in Standard Mode. |
 | Unsaved drafts | Browser IndexedDB `nuvyn-draft-recovery` | Browser-local; not included in server or Docker backups. |
 
 A complete server backup includes the full vault, the full data directory (including `diary-attachments/`), and the master key when it is managed outside `data/`.
@@ -43,9 +43,15 @@ editing `auth_sessions`, `users`, or `auth_instance` directly.
 
 In fallback mode, `data/nuvyn.db` and `data/.nuvyn-master-key` are a recovery
 pair and must be backed up and restored together. Restoring only SQLite leaves
-AI credentials encrypted with that fallback key unreadable. Nuvyn reports
-`master-key-required`; it does not create a replacement key, rewrite the
-ciphertext, or change other AI settings.
+AI credentials encrypted with that fallback key unreadable and makes a
+Standard Mode Diary unavailable. Nuvyn does not create a replacement key or
+rewrite existing ciphertext. Restore the original key; do not initialize a
+replacement while encrypted data still depends on it.
+
+Schema migration `0061_diary_access_modes.sql` is forward-only. Do not treat an
+older application image as a safe in-place rollback after it has run. To return
+to a pre-migration release, stop Nuvyn and restore the matching pre-upgrade
+SQLite/WAL state, vault and master-key backup together.
 
 ## Consistency Rule
 
@@ -87,7 +93,7 @@ docker compose start nuvyn
 
 On systems without `rsync`, use an archive tool that includes hidden files. Confirm that `backups/vault/.git/` and `backups/vault/.nuvyn/` exist when those features have been initialized.
 
-The `backups/data/` copy includes the auto-managed master key. If `NUVYN_MASTER_KEY` / `NUVYN_MASTER_KEY_FILE` is used instead, back up that secret separately in a protected secret store.
+The `backups/data/` copy includes the auto-managed master key. If `NUVYN_MASTER_KEY` / `NUVYN_MASTER_KEY_FILE` is used instead, back up that secret separately in a protected secret store. This key is needed for Standard Mode Diary access as well as encrypted AI credentials.
 
 ## Bare-Metal Backup
 
@@ -105,7 +111,7 @@ Store the external master key separately if it is not under `data/`.
 1. Stop Nuvyn.
 2. Restore the complete vault, including hidden `.git/` and `.nuvyn/` content.
 3. Restore the complete `data/` directory or Docker volume contents, not only `nuvyn.db`.
-4. Restore the same external master key configuration used when the AI credentials were encrypted.
+4. Restore the same external master key configuration used when the AI credentials were encrypted or a Standard Mode Diary was configured.
 5. Ensure the runtime user can read and write the restored paths.
 6. If the restore should force reauthentication, set `NUVYN_AUTH_REVOKE_SESSIONS_ON_START=1` before starting Nuvyn.
 7. Start Nuvyn and inspect startup logs; reset the flag to `0` after the one-shot invalidation has run.
@@ -130,7 +136,7 @@ The `--delete` flag makes the restored vault match the backup and removes newer 
 - A vault-only restore cannot restore Ledger Settings, Accounts, Categories, Transactions, current projections, or idempotency replay state.
 - A SQLite restore includes Ledger rows and replay state, but restoring it without the matching vault can still leave the document side of the Nuvyn instance inconsistent.
 - SQLite without the matching vault contains metadata identities for missing files and is not a useful document restore.
-- SQLite without the matching master key preserves encrypted credentials but cannot decrypt them. Restore the original key. If the credentials are intentionally abandoned, the old credential rows must be explicitly cleared before reconfiguration; Nuvyn does not clear or replace them during the failed read.
+- SQLite without the matching master key preserves encrypted credentials and Standard Mode Diary data but cannot decrypt or access them. Restore the original key. Nuvyn does not clear or replace it during a failed read.
 - If the original key cannot be recovered, Settings can explicitly forget one provider credential at a time. This destructive action removes only the selected encrypted row; it does not decrypt, rewrite, or remove the other provider's row or the master-key file. Once all unrecoverable rows are cleared, a new API key can be saved and a new fallback key will be created.
 - Vault files without `.git/` lose History even though current Markdown remains.
 - Clearing browser storage loses unsaved recovery drafts but does not delete server-saved notes.

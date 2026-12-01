@@ -8,11 +8,13 @@ const props = withDefaults(defineProps<{
   username?: string | null
   logoutBusy?: boolean
   diaryUnlocked?: boolean
+  diaryLockEnabled?: boolean
   diaryLockBusy?: boolean
 }>(), {
   username: '',
   logoutBusy: false,
   diaryUnlocked: false,
+  diaryLockEnabled: true,
   diaryLockBusy: false,
 })
 
@@ -86,7 +88,7 @@ async function handleSettings(): Promise<void> {
 }
 
 function handleLockDiary(): void {
-  if (props.logoutBusy || props.diaryLockBusy || !props.diaryUnlocked) return
+  if (props.logoutBusy || props.diaryLockBusy || !props.diaryUnlocked || !props.diaryLockEnabled) return
   closeAccountMenu(true)
   emit('lock-diary')
 }
@@ -205,7 +207,7 @@ onBeforeUnmount(() => {
         <span>{{ t('activity.settings') }}</span>
       </NButton>
       <NButton
-        v-if="props.diaryUnlocked"
+        v-if="props.diaryUnlocked && props.diaryLockEnabled"
         attr-type="button"
         size="small"
         text

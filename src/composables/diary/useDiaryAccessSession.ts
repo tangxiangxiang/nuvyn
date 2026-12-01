@@ -1,6 +1,7 @@
 import { computed, readonly, ref, watch, type Ref } from 'vue'
 import {
   getDiaryAccessStatus,
+  initializeStandardDiaryAccess,
   lockDiaryAccess,
   resumeDiaryAccess,
   setupDiaryAccess,
@@ -13,6 +14,7 @@ import { useAuth } from '../useAuth'
 
 export interface DiaryAccessSession {
   readonly state: Readonly<Ref<DiaryAccessState>>
+  readonly mode: Readonly<Ref<'protected' | 'standard'>>
   readonly epoch: Readonly<Ref<number | null>>
   readonly isUnlocked: Readonly<Ref<boolean>>
   /** True once this browser process has received an authoritative access
@@ -40,6 +42,7 @@ export type DiaryTeardownEvent = {
 }
 
 const state = ref<DiaryAccessState>('UNINITIALIZED')
+const mode = ref<'protected' | 'standard'>('standard')
 const epoch = ref<number | null>(null)
 const statusResolved = ref(false)
 const isUnlocked = computed(() => state.value === 'UNLOCKED')
@@ -74,6 +77,9 @@ async function ensureStatus(): Promise<DiaryAccessState> {
   const requestGeneration = generation
   const pending = getDiaryAccessStatus()
     .then(async (status) => {
+      if (status.state === 'UNINITIALIZED' && status.mode === 'standard') {
+        status = await initializeStandardDiaryAccess()
+      }
       // Only a fresh, locked bootstrap can restore a remembered device.
       // A previously unlocked state becoming LOCKED is an invalidation:
       // never silently re-open it with an old browser cookie.
@@ -97,7 +103,9 @@ async function ensureStatus(): Promise<DiaryAccessState> {
       if (state.value === 'UNLOCKED' && status.state !== 'UNLOCKED') {
         notifyTeardown('auth-invalidated')
       }
+      if (status.state === 'UNLOCKED' && status.capability) setDiaryCapability(status.capability)
       state.value = status.state
+      mode.value = status.mode ?? mode.value
       epoch.value = status.epoch ?? null
       statusResolved.value = true
       if (status.state !== 'UNLOCKED') clearDiaryCapability()
@@ -120,6 +128,7 @@ async function setup(password: string, rememberDevice = false): Promise<void> {
   if (requestGeneration !== generation) return
   setDiaryCapability(result.capability)
   state.value = result.state
+  mode.value = 'protected'
   epoch.value = result.epoch
   statusResolved.value = true
 }
@@ -133,6 +142,7 @@ async function unlock(password: string, rememberDevice = false): Promise<void> {
   if (requestGeneration !== generation) return
   setDiaryCapability(result.capability)
   state.value = result.state
+  mode.value = 'protected'
   epoch.value = result.epoch
   statusResolved.value = true
 }
@@ -152,6 +162,7 @@ async function lock(): Promise<void> {
 
 const coordinator: DiaryAccessSession = {
   state: readonly(state),
+  mode: readonly(mode),
   epoch: readonly(epoch),
   isUnlocked: readonly(isUnlocked),
   statusResolved: readonly(statusResolved),
@@ -175,6 +186,20 @@ export function useDiaryAccessSession(): DiaryAccessSession {
   void expiryUnsubscribe
   void serverLockUnsubscribe
   return coordinator
+}
+
+/** Refresh the shared capability state after a server-side access-policy change. */
+export function refreshDiaryAccessSession(): Promise<DiaryAccessState> {
+  // A policy change is a global capability boundary. Fence any status or
+  // remembered-device response that started before the server transition,
+  // clear derived Diary holders, then reconcile against the new server mode.
+  notifyTeardown('capability-replaced')
+  statusRequest = null
+  clearDiaryCapability()
+  epoch.value = null
+  state.value = 'LOCKED'
+  statusResolved.value = false
+  return coordinator.ensureStatus()
 }
 
 /** Subscribe to the authoritative session owner's synchronous teardown.

@@ -2,7 +2,7 @@ import { copyFile, readFile } from 'node:fs/promises'
 import type { Page } from '@playwright/test'
 import type { DiaryAnalysisExport } from '../shared/diaryAnalysis'
 import { test, expect } from './fixtures/auth'
-import { unlockDiary } from './helpers/diary-life'
+import { setDiaryAccessLock, unlockDiary } from './helpers/diary-life'
 import { selectWorkspace } from './helpers/workspace-navigation'
 
 const exportPath = '**/api/diary/life/analysis-export'
@@ -27,7 +27,9 @@ test('opens with the real Diary shortcut in all views and downloads scoped UTF-8
   })
   expect(locked.status()).toBe(423)
   await page.goto('/diary')
-  await expect(page.locator('#diary-access-password')).toBeVisible()
+  await unlockDiary(page)
+  await setDiaryAccessLock(page, true, 'e2e-diary-access-password-strong-123')
+  await expect(page.getByRole('button', { name: '解锁日程', exact: true })).toBeVisible()
   await page.keyboard.press('e')
   await expect(modal(page)).toBeHidden()
 

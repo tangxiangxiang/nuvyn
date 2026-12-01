@@ -10,6 +10,7 @@ function mountAccount(props: {
   username?: string
   logoutBusy?: boolean
   diaryUnlocked?: boolean
+  diaryLockEnabled?: boolean
   diaryLockBusy?: boolean
 } = {}) {
   const wrapper = mount(AccountMenu, {
@@ -179,6 +180,14 @@ describe('AccountMenu', () => {
     expect(busyLock.attributes('aria-busy')).toBe('true')
     await busyLock.trigger('click')
     expect(wrapper.emitted('lock-diary')).toHaveLength(1)
+  })
+
+  it('hides the Diary lock action when Standard Mode is active', async () => {
+    const wrapper = mountAccount({ diaryUnlocked: true, diaryLockEnabled: false })
+    await wrapper.get('[data-testid="account-button"]').trigger('click')
+
+    expect(wrapper.find('[data-testid="account-lock-diary"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="account-settings"]').exists()).toBe(true)
   })
 
   it('disables the account entry and prevents duplicate logout intents while busy', async () => {

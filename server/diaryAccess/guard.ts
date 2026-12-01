@@ -84,11 +84,11 @@ export function rejectManagedDiaryPrivateMetadata(c: any, documentPath?: string)
  * Diary access configuration is intentionally allowed; once configured, the
  * whole scan requires the same capability as a managed Diary body read.
  */
-export function requireDiaryVaultBodyAccess(c: any): Response | null {
+export async function requireDiaryVaultBodyAccess(c: any): Promise<Response | null> {
   const runtime = getAuthRuntime()
   if (!runtime) return null
   try {
-    const status = runtime.diaryAccess.status(
+    const status = await runtime.diaryAccess.status(
       c.get('authSessionId'),
       readDiaryAccessCapability(c.req.raw.headers),
     )

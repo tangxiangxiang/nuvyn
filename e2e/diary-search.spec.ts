@@ -1,5 +1,5 @@
 import { test, expect } from './fixtures/auth'
-import { diaryMonthLabel, unlockDiary } from './helpers/diary-life'
+import { diaryMonthLabel, setDiaryAccessLock, unlockDiary } from './helpers/diary-life'
 
 const currentDate = '2024-06-08'
 const longDate = '2025-06-12'
@@ -110,8 +110,7 @@ test('Diary lock clears search results and locked search does not query private 
   await page.keyboard.press('Escape')
   await expect(page.locator('.palette')).toHaveCount(0)
 
-  await page.getByTestId('account-button').click()
-  await page.getByTestId('account-lock-diary').click()
+  await setDiaryAccessLock(page, true, 'e2e-diary-access-password-strong-123')
   await expect(page.getByRole('button', { name: '解锁日程', exact: true })).toBeVisible()
 
   let privateSearchRequests = 0

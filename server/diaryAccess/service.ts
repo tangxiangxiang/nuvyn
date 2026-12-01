@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import { getVaultId } from '../vaultIdentity.js'
 import { isValidPassword } from '../auth/password.js'
+import { resolveExistingMasterKey, resolveOrCreateMasterKey } from '../ai/settings.js'
 import type { KdfGuard } from '../auth/kdfGuard.js'
 import type { AuthRateLimiter } from '../auth/rateLimit.js'
 import {
@@ -23,7 +24,9 @@ import {
   DiaryAccessCryptoError,
   deriveDiaryKek,
   unwrapDiaryDek,
+  unwrapDiaryDekWithMasterKey,
   wrapDiaryDek,
+  wrapDiaryDekWithMasterKey,
 } from './crypto.js'
 import {
   decryptDiaryBody,
@@ -44,6 +47,14 @@ export function readDiaryAccessCapability(headers: Headers): string | undefined 
 }
 
 export type DiaryAccessState = 'UNINITIALIZED' | 'LOCKED' | 'UNLOCKED'
+export type DiaryAccessMode = 'protected' | 'standard'
+
+export type DiaryAccessStatus = {
+  readonly state: DiaryAccessState
+  readonly mode: DiaryAccessMode
+  readonly epoch?: number
+  readonly capability?: string
+}
 
 export type DiaryAccessErrorCode =
   | 'diary-access-invalid-password'
@@ -76,25 +87,32 @@ export class DiaryAccessServiceError extends Error {
 type DiaryAccessRow = {
   id: number
   format_version: number
-  kdf_algorithm: string
-  kdf_version: number
-  kdf_n: number
-  kdf_r: number
-  kdf_p: number
-  kdf_maxmem: number
-  salt: Buffer | Uint8Array
-  wrap_algorithm: string
-  wrap_version: number
-  wrap_nonce: Buffer | Uint8Array
-  wrapped_dek: Buffer | Uint8Array
-  wrap_tag: Buffer | Uint8Array
+  kdf_algorithm: string | null
+  kdf_version: number | null
+  kdf_n: number | null
+  kdf_r: number | null
+  kdf_p: number | null
+  kdf_maxmem: number | null
+  access_mode: DiaryAccessMode
+  salt: Buffer | Uint8Array | null
+  wrap_algorithm: string | null
+  wrap_version: number | null
+  wrap_nonce: Buffer | Uint8Array | null
+  wrapped_dek: Buffer | Uint8Array | null
+  wrap_tag: Buffer | Uint8Array | null
+  server_wrap_algorithm: string | null
+  server_wrap_version: number | null
+  server_wrap_nonce: Buffer | Uint8Array | null
+  server_wrapped_dek: Buffer | Uint8Array | null
+  server_wrap_tag: Buffer | Uint8Array | null
   vault_id: string
   created_at: number
   updated_at: number
 }
 
 type DiaryAccessConfig = {
-  readonly salt: Buffer
+  readonly mode: DiaryAccessMode
+  readonly salt?: Buffer
   readonly nonce: Buffer
   readonly wrappedDek: Buffer
   readonly tag: Buffer
@@ -107,6 +125,7 @@ type Capability = {
   readonly epoch: number
   readonly expiresAt: number
   readonly dek: Buffer
+  readonly mode: DiaryAccessMode
   rememberTokenHash?: string
   expiryTimer?: ReturnType<typeof setTimeout>
 }
@@ -174,30 +193,60 @@ function isPersistedVaultId(value: unknown): value is string {
  */
 function configFromRow(row: DiaryAccessRow | undefined): DiaryAccessConfig | null {
   if (!row) return null
-  const salt = asBuffer(row.salt)
-  const nonce = asBuffer(row.wrap_nonce)
-  const wrappedDek = asBuffer(row.wrapped_dek)
-  const tag = asBuffer(row.wrap_tag)
   if (
     row.id !== 1
     || row.format_version !== DIARY_ACCESS_FORMAT_VERSION
-    || row.kdf_algorithm !== DIARY_ACCESS_KDF_ALGORITHM
-    || row.kdf_version !== DIARY_ACCESS_KDF_VERSION
-    || row.kdf_n !== SCRYPT_N
-    || row.kdf_r !== SCRYPT_R
-    || row.kdf_p !== SCRYPT_P
-    || row.kdf_maxmem !== SCRYPT_MAXMEM
-    || row.wrap_algorithm !== DIARY_ACCESS_WRAP_ALGORITHM
-    || row.wrap_version !== DIARY_ACCESS_WRAP_VERSION
-    || !salt || salt.length !== SCRYPT_SALT_BYTES
-    || !nonce || nonce.length !== DIARY_ACCESS_NONCE_BYTES
-    || !wrappedDek || wrappedDek.length !== SCRYPT_KEY_BYTES
-    || !tag || tag.length !== DIARY_ACCESS_TAG_BYTES
     || !isPersistedVaultId(row.vault_id)
     || !isFiniteInteger(row.created_at)
     || !isFiniteInteger(row.updated_at)
   ) return null
-  return { salt, nonce, wrappedDek, tag, vaultId: row.vault_id }
+
+  if (row.access_mode === 'protected') {
+    const salt = asBuffer(row.salt)
+    const nonce = asBuffer(row.wrap_nonce)
+    const wrappedDek = asBuffer(row.wrapped_dek)
+    const tag = asBuffer(row.wrap_tag)
+    if (
+      row.kdf_algorithm !== DIARY_ACCESS_KDF_ALGORITHM
+      || row.kdf_version !== DIARY_ACCESS_KDF_VERSION
+      || row.kdf_n !== SCRYPT_N
+      || row.kdf_r !== SCRYPT_R
+      || row.kdf_p !== SCRYPT_P
+      || row.kdf_maxmem !== SCRYPT_MAXMEM
+      || row.wrap_algorithm !== DIARY_ACCESS_WRAP_ALGORITHM
+      || row.wrap_version !== DIARY_ACCESS_WRAP_VERSION
+      || !salt || salt.length !== SCRYPT_SALT_BYTES
+      || !nonce || nonce.length !== DIARY_ACCESS_NONCE_BYTES
+      || !wrappedDek || wrappedDek.length !== SCRYPT_KEY_BYTES
+      || !tag || tag.length !== DIARY_ACCESS_TAG_BYTES
+      || row.server_wrap_algorithm !== null
+      || row.server_wrap_version !== null
+      || row.server_wrap_nonce !== null
+      || row.server_wrapped_dek !== null
+      || row.server_wrap_tag !== null
+    ) return null
+    return { mode: 'protected', salt, nonce, wrappedDek, tag, vaultId: row.vault_id }
+  }
+
+  if (row.access_mode === 'standard') {
+    const nonce = asBuffer(row.server_wrap_nonce)
+    const wrappedDek = asBuffer(row.server_wrapped_dek)
+    const tag = asBuffer(row.server_wrap_tag)
+    if (
+      row.kdf_algorithm !== null || row.kdf_version !== null
+      || row.kdf_n !== null || row.kdf_r !== null || row.kdf_p !== null
+      || row.kdf_maxmem !== null || row.salt !== null
+      || row.wrap_algorithm !== null || row.wrap_version !== null
+      || row.wrap_nonce !== null || row.wrapped_dek !== null || row.wrap_tag !== null
+      || row.server_wrap_algorithm !== DIARY_ACCESS_WRAP_ALGORITHM
+      || row.server_wrap_version !== DIARY_ACCESS_WRAP_VERSION
+      || !nonce || nonce.length !== DIARY_ACCESS_NONCE_BYTES
+      || !wrappedDek || wrappedDek.length !== SCRYPT_KEY_BYTES
+      || !tag || tag.length !== DIARY_ACCESS_TAG_BYTES
+    ) return null
+    return { mode: 'standard', nonce, wrappedDek, tag, vaultId: row.vault_id }
+  }
+  return null
 }
 
 function capabilityToken(): string {
@@ -211,6 +260,8 @@ export type DiaryAccessServiceOptions = {
   readonly getVaultId?: () => string
   readonly resolveAuthSession?: (sessionId: number) => DiaryAccessAuthSession
   readonly unlockLimiter?: AuthRateLimiter
+  readonly getExistingMasterKey?: () => Buffer | undefined
+  readonly getOrCreateMasterKey?: () => Buffer
   /** Test seam for deterministic issuance-race barriers. Production uses the
    *  real unwrap implementation and never supplies this override. */
   readonly unwrapDek?: typeof unwrapDiaryDek
@@ -224,6 +275,8 @@ export class DiaryAccessService {
   readonly resolveAuthSession: (sessionId: number) => DiaryAccessAuthSession
   readonly unlockLimiter?: AuthRateLimiter
   readonly unwrapDek: typeof unwrapDiaryDek
+  readonly getExistingMasterKey: () => Buffer | undefined
+  readonly getOrCreateMasterKey: () => Buffer
   private readonly sessionEpochs = new Map<number, number>()
   private readonly capabilities = new Map<string, Capability>()
   // Process-local, single-session remembered grants. No Diary DEK, password,
@@ -234,6 +287,9 @@ export class DiaryAccessService {
   private readonly sessionLifecycleGenerations = new Map<number, number>()
   private readonly sessionIssuanceSequences = new Map<number, number>()
   private readonly sessionIssuanceTails = new Map<number, Promise<void>>()
+  private accessModeTransition = false
+  private activeOperationDrain: Promise<void> | null = null
+  private resolveActiveOperationDrain: (() => void) | null = null
 
   constructor(options: DiaryAccessServiceOptions) {
     this.db = options.db
@@ -243,6 +299,8 @@ export class DiaryAccessService {
     this.resolveAuthSession = options.resolveAuthSession ?? (() => ({ valid: true, expiresAt: Number.MAX_SAFE_INTEGER }))
     this.unlockLimiter = options.unlockLimiter
     this.unwrapDek = options.unwrapDek ?? unwrapDiaryDek
+    this.getExistingMasterKey = options.getExistingMasterKey ?? resolveExistingMasterKey
+    this.getOrCreateMasterKey = options.getOrCreateMasterKey ?? resolveOrCreateMasterKey
   }
 
   private loadConfig(): DiaryAccessConfig | null {
@@ -319,7 +377,7 @@ export class DiaryAccessService {
    */
   private beginCapabilityIssuance(sessionId: number): CapabilityIssuance {
     this.requireCurrentAuthSession(sessionId)
-    if (this.sessionQuiescences.has(sessionId)) {
+    if (this.accessModeTransition || this.sessionQuiescences.has(sessionId)) {
       throw new DiaryAccessServiceError(
         'diary-access-issuance-invalidated',
         409,
@@ -375,6 +433,7 @@ export class DiaryAccessService {
     issuance: CapabilityIssuance,
     vaultId: string,
     dek: Buffer,
+    mode: DiaryAccessMode,
   ): Promise<{ capability: string; epoch: number }> {
     return this.withIssuanceLock(issuance.sessionId, async () => {
       this.assertCapabilityIssuanceCurrent(issuance)
@@ -406,6 +465,7 @@ export class DiaryAccessService {
         epoch,
         expiresAt: currentAuthSession.expiresAt!,
         dek,
+        mode,
       })
       this.scheduleCapabilityExpiry(capability)
       return { capability, epoch }
@@ -435,21 +495,43 @@ export class DiaryAccessService {
     }
   }
 
-  status(sessionId: number, presentedCapability?: string | null): { state: DiaryAccessState; epoch?: number } {
+  accessPolicy(sessionId: number): { mode: DiaryAccessMode } {
     this.assertSessionId(sessionId)
-    const config = this.loadConfig()
-    if (!config) return { state: 'UNINITIALIZED' }
-    if (presentedCapability && this.isCapabilityValid(sessionId, presentedCapability, config)) {
-      return { state: 'UNLOCKED', epoch: this.capabilities.get(presentedCapability)?.epoch }
+    this.requireCurrentAuthSession(sessionId)
+    if (this.accessModeTransition) {
+      throw new DiaryAccessServiceError('diary-access-invalid-state', 409, 'Diary access settings are being updated.')
     }
-    return { state: 'LOCKED' }
+    return { mode: this.loadConfig()?.mode ?? 'standard' }
+  }
+
+  async status(sessionId: number, presentedCapability?: string | null): Promise<DiaryAccessStatus> {
+    this.assertSessionId(sessionId)
+    this.requireCurrentAuthSession(sessionId)
+    if (this.accessModeTransition) {
+      throw new DiaryAccessServiceError('diary-access-invalid-state', 409, 'Diary access settings are being updated.')
+    }
+    const config = this.loadConfig()
+    if (!config) return { state: 'UNINITIALIZED', mode: 'standard' }
+    if (presentedCapability && this.isCapabilityValid(sessionId, presentedCapability, config)) {
+      return {
+        state: 'UNLOCKED',
+        mode: config.mode,
+        epoch: this.capabilities.get(presentedCapability)?.epoch,
+        ...(config.mode === 'standard' ? { capability: presentedCapability } : {}),
+      }
+    }
+    if (config.mode === 'standard') {
+      const grant = await this.ensureStandardCapability(sessionId, config)
+      return { state: 'UNLOCKED', mode: 'standard', ...grant }
+    }
+    return { state: 'LOCKED', mode: 'protected' }
   }
 
   isCapabilityValid(sessionId: number, presentedCapability: unknown, config?: DiaryAccessConfig | null): boolean {
     // A quiescing session rejects new leases immediately. Existing leases do
     // not call this method; their operation-local lease remains current until
     // the quiescing transition drains and drops the capability.
-    if (this.sessionQuiescences.has(sessionId)) return false
+    if (this.accessModeTransition || this.sessionQuiescences.has(sessionId)) return false
     let resolvedConfig: DiaryAccessConfig | null
     try {
       resolvedConfig = config === undefined ? this.loadConfig() : config
@@ -469,9 +551,111 @@ export class DiaryAccessService {
       capability
       && capability.sessionId === sessionId
       && capability.vaultId === resolvedConfig.vaultId
+      && capability.mode === resolvedConfig.mode
       && capability.epoch === this.sessionEpochs.get(sessionId)
       && capability.dek.length === SCRYPT_KEY_BYTES,
     )
+  }
+
+  private async ensureStandardCapability(
+    sessionId: number,
+    config: DiaryAccessConfig,
+  ): Promise<{ capability: string; epoch: number }> {
+    const existing = [...this.capabilities.entries()].find(([, capability]) =>
+      capability.sessionId === sessionId
+      && capability.mode === 'standard'
+      && capability.expiresAt > this.now()
+      && !this.sessionQuiescences.has(sessionId),
+    )
+    if (existing && this.isCapabilityValid(sessionId, existing[0], config)) {
+      return { capability: existing[0], epoch: existing[1].epoch }
+    }
+
+    const masterKey = this.getExistingMasterKey()
+    if (!masterKey) {
+      throw new DiaryAccessServiceError(
+        'diary-access-unavailable', 503,
+        'The Nuvyn master key is unavailable; restore the configured master key from backup.',
+      )
+    }
+    let dek: Buffer | null = null
+    const issuance = this.beginCapabilityIssuance(sessionId)
+    try {
+      try {
+        dek = unwrapDiaryDekWithMasterKey(masterKey, config)
+      } finally {
+        masterKey.fill(0)
+      }
+      const issued = await this.issueCapability(issuance, config.vaultId, dek, 'standard')
+      return issued
+    } finally {
+      masterKey.fill(0)
+      if (dek && ![...this.capabilities.values()].some((entry) => entry.dek === dek)) dek.fill(0)
+    }
+  }
+
+  async initializeStandard(sessionId: number): Promise<DiaryAccessStatus> {
+    this.assertSessionId(sessionId)
+    this.requireCurrentAuthSession(sessionId)
+    if (this.accessModeTransition) {
+      throw new DiaryAccessServiceError('diary-access-invalid-state', 409, 'Diary access settings are being updated.')
+    }
+    const existing = this.loadConfig()
+    if (existing) {
+      if (existing.mode === 'protected') return { state: 'LOCKED', mode: 'protected' }
+      const grant = await this.ensureStandardCapability(sessionId, existing)
+      return { state: 'UNLOCKED', mode: 'standard', ...grant }
+    }
+
+    const issuance = this.beginCapabilityIssuance(sessionId)
+    const masterKey = this.getOrCreateMasterKey()
+    const vaultId = this.getVaultId()
+    const dek = randomBytes(SCRYPT_KEY_BYTES)
+    try {
+      const wrapped = wrapDiaryDekWithMasterKey(masterKey, dek, vaultId)
+      this.assertCapabilityIssuanceCurrent(issuance)
+      const now = this.now()
+      const transaction = this.db.transaction(() => {
+        const current = this.db.prepare('SELECT id FROM diary_access_config WHERE id = 1 LIMIT 1').get()
+        if (current) return false
+        this.db.prepare(`
+          INSERT INTO diary_access_config (
+            id, format_version, access_mode,
+            kdf_algorithm, kdf_version, kdf_n, kdf_r, kdf_p, kdf_maxmem, salt,
+            wrap_algorithm, wrap_version, wrap_nonce, wrapped_dek, wrap_tag,
+            server_wrap_algorithm, server_wrap_version, server_wrap_nonce,
+            server_wrapped_dek, server_wrap_tag, vault_id, created_at, updated_at
+          ) VALUES (1, ?, 'standard', NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+            NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          DIARY_ACCESS_FORMAT_VERSION,
+          DIARY_ACCESS_WRAP_ALGORITHM,
+          DIARY_ACCESS_WRAP_VERSION,
+          wrapped.nonce,
+          wrapped.wrappedDek,
+          wrapped.tag,
+          vaultId,
+          now,
+          now,
+        )
+        return true
+      })
+      const inserted = transaction.immediate()
+      if (!inserted) {
+        const winner = this.loadConfig()
+        if (!winner || winner.mode !== 'standard') return { state: 'LOCKED', mode: 'protected' }
+        const grant = await this.ensureStandardCapability(sessionId, winner)
+        return { state: 'UNLOCKED', mode: 'standard', ...grant }
+      }
+      const grant = await this.issueCapability(issuance, vaultId, dek, 'standard')
+      return { state: 'UNLOCKED', mode: 'standard', ...grant }
+    } catch (error) {
+      if (error instanceof DiaryAccessServiceError) throw error
+      throw new DiaryAccessServiceError('diary-access-unavailable', 503, 'Diary access initialization is unavailable.')
+    } finally {
+      masterKey.fill(0)
+      if (![...this.capabilities.values()].some((entry) => entry.dek === dek)) dek.fill(0)
+    }
   }
 
   /**
@@ -480,7 +664,8 @@ export class DiaryAccessService {
    * owner session. It never unwraps a DEK or extends either expiry.
    */
   rememberDevice(sessionId: number, capabilityToken: string): { token: string; expiresAt: number } {
-    if (!this.isCapabilityValid(sessionId, capabilityToken)) {
+    const config = this.loadConfig()
+    if (config?.mode !== 'protected' || !this.isCapabilityValid(sessionId, capabilityToken, config)) {
       throw new DiaryAccessServiceError('diary-access-invalid-state', 409, 'Diary is not unlocked for this session.')
     }
     const capability = this.capabilities.get(capabilityToken)!
@@ -518,8 +703,36 @@ export class DiaryAccessService {
       return
     }
     this.activeBodyOperations.delete(sessionId)
+    if ([...this.activeBodyOperations.values()].reduce((total, count) => total + count, 0) === 0) {
+      this.resolveActiveOperationDrain?.()
+      this.resolveActiveOperationDrain = null
+      this.activeOperationDrain = null
+    }
     const quiescence = this.sessionQuiescences.get(sessionId)
     if (quiescence) quiescence.resolveDrained()
+  }
+
+  private async withAccessModeTransition<T>(sessionId: number, callback: () => Promise<T>): Promise<T> {
+    this.requireCurrentAuthSession(sessionId)
+    if (this.accessModeTransition) {
+      throw new DiaryAccessServiceError('diary-access-invalid-state', 409, 'Diary access settings are already being updated.')
+    }
+    this.accessModeTransition = true
+    // Fence password unlocks and standard-mode grants that started before the
+    // transition, including ones still waiting on scrypt.
+    for (const [id, sequence] of this.sessionIssuanceSequences) {
+      this.sessionIssuanceSequences.set(id, sequence + 1)
+    }
+    if ([...this.activeBodyOperations.values()].reduce((total, count) => total + count, 0) > 0) {
+      this.activeOperationDrain ??= new Promise<void>((resolve) => { this.resolveActiveOperationDrain = resolve })
+    }
+    try {
+      if (this.activeOperationDrain) await this.activeOperationDrain
+      this.requireCurrentAuthSession(sessionId)
+      return await callback()
+    } finally {
+      this.accessModeTransition = false
+    }
   }
 
   private beginQuiescence(sessionId: number): SessionQuiescence {
@@ -579,11 +792,14 @@ export class DiaryAccessService {
     presentedCapability: unknown,
     callback: (operation: DiaryBodyOperation) => Promise<T> | T,
   ): Promise<T | null> {
-    if (this.sessionQuiescences.has(sessionId) || !this.isCapabilityValid(sessionId, presentedCapability)) return null
+    if (this.accessModeTransition || this.sessionQuiescences.has(sessionId) || !this.isCapabilityValid(sessionId, presentedCapability)) return null
     const token = String(presentedCapability)
     const capability = this.capabilities.get(token)
     if (!capability) return null
     const epoch = capability.epoch
+    if ([...this.activeBodyOperations.values()].reduce((total, count) => total + count, 0) === 0) {
+      this.activeOperationDrain = new Promise<void>((resolve) => { this.resolveActiveOperationDrain = resolve })
+    }
     let leaseOpen = true
     this.activeBodyOperations.set(sessionId, (this.activeBodyOperations.get(sessionId) ?? 0) + 1)
     const isCurrent = () => (
@@ -675,11 +891,13 @@ export class DiaryAccessService {
           if (existing) throw new DiaryAccessServiceError('diary-access-invalid-state', 409, 'Diary access is already initialized.')
           this.db.prepare(`
             INSERT INTO diary_access_config (
-              id, format_version, kdf_algorithm, kdf_version,
+              id, format_version, access_mode, kdf_algorithm, kdf_version,
               kdf_n, kdf_r, kdf_p, kdf_maxmem, salt,
               wrap_algorithm, wrap_version, wrap_nonce, wrapped_dek,
-              wrap_tag, vault_id, created_at, updated_at
-            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              wrap_tag, server_wrap_algorithm, server_wrap_version,
+              server_wrap_nonce, server_wrapped_dek, server_wrap_tag,
+              vault_id, created_at, updated_at
+            ) VALUES (1, ?, 'protected', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)
           `).run(
             DIARY_ACCESS_FORMAT_VERSION,
             DIARY_ACCESS_KDF_ALGORITHM,
@@ -704,7 +922,7 @@ export class DiaryAccessService {
         if (error instanceof DiaryAccessServiceError) throw error
         throw new DiaryAccessServiceError('diary-access-unavailable', 503, 'Diary access setup could not be saved.')
       }
-      const issued = await this.issueCapability(issuance, vaultId, dek)
+      const issued = await this.issueCapability(issuance, vaultId, dek, 'protected')
       return { state: 'UNLOCKED', ...issued }
     } catch (error) {
       if (error instanceof DiaryAccessServiceError) throw error
@@ -727,6 +945,9 @@ export class DiaryAccessService {
     }
     const config = this.loadConfig()
     if (!config) throw new DiaryAccessServiceError('diary-access-invalid-state', 409, 'Diary access is not initialized.')
+    if (config.mode !== 'protected' || !config.salt) {
+      throw new DiaryAccessServiceError('diary-access-invalid-state', 409, 'Diary access is not password protected.')
+    }
     const limiterKey = this.limiterKey(sessionId, config.vaultId)
     const retryAfterMs = this.unlockLimiter?.retryAfter(limiterKey, this.now()) ?? 0
     if (retryAfterMs > 0) {
@@ -740,12 +961,18 @@ export class DiaryAccessService {
     let dek: Buffer | null = null
     const issuance = this.beginCapabilityIssuance(sessionId)
     try {
-      dek = await this.unwrapDek(password, config, this.kdfGuard, signal)
+      dek = await this.unwrapDek(password, {
+        salt: config.salt!,
+        nonce: config.nonce,
+        wrappedDek: config.wrappedDek,
+        tag: config.tag,
+        vaultId: config.vaultId,
+      }, this.kdfGuard, signal)
       if (dek.length !== SCRYPT_KEY_BYTES) {
         dek.fill(0)
         throw new DiaryAccessServiceError('diary-access-unavailable', 503, 'Diary access configuration is unavailable.')
       }
-      const issued = await this.issueCapability(issuance, config.vaultId, dek)
+      const issued = await this.issueCapability(issuance, config.vaultId, dek, 'protected')
       this.unlockLimiter?.reset(limiterKey)
       return { state: 'UNLOCKED', ...issued }
     } catch (error) {
@@ -766,6 +993,193 @@ export class DiaryAccessService {
     } finally {
       if (dek && ![...this.capabilities.values()].some((entry) => entry.dek === dek)) dek.fill(0)
     }
+  }
+
+  async changeAccessMode(
+    sessionId: number,
+    targetMode: DiaryAccessMode,
+    password: unknown,
+    signal?: AbortSignal,
+  ): Promise<{ mode: DiaryAccessMode }> {
+    this.assertSessionId(sessionId)
+    this.requireCurrentAuthSession(sessionId)
+    if (targetMode !== 'protected' && targetMode !== 'standard') {
+      throw new DiaryAccessServiceError('diary-access-invalid-input', 400, 'Diary access mode is invalid.')
+    }
+
+    return this.withAccessModeTransition(sessionId, async () => {
+      const config = this.loadConfig()
+      const currentMode = config?.mode ?? 'standard'
+      if (currentMode === targetMode) return { mode: currentMode }
+
+      let dek: Buffer | null = null
+      let passwordKek: Buffer | null = null
+      let masterKey: Buffer | undefined
+      let success = false
+      try {
+        if (targetMode === 'standard') {
+          if (!config || config.mode !== 'protected' || !config.salt) {
+            throw new DiaryAccessServiceError('diary-access-invalid-state', 409, 'Protected Diary configuration is unavailable.')
+          }
+          if (!isValidPassword(password)) {
+            throw new DiaryAccessServiceError('diary-access-invalid-password', 401, 'Diary access password is invalid.')
+          }
+          const limiterKey = this.limiterKey(sessionId, config.vaultId)
+          const retryAfterMs = this.unlockLimiter?.retryAfter(limiterKey, this.now()) ?? 0
+          if (retryAfterMs > 0) {
+            throw new DiaryAccessServiceError('diary-access-rate-limited', 429, 'Too many Diary password attempts. Please try again later.', retryAfterMs)
+          }
+          try {
+            dek = await this.unwrapDek(password, {
+              salt: config.salt,
+              nonce: config.nonce,
+              wrappedDek: config.wrappedDek,
+              tag: config.tag,
+              vaultId: config.vaultId,
+            }, this.kdfGuard, signal)
+          } catch (error) {
+            if (error instanceof DiaryAccessCryptoError && error.code === 'invalid-password') {
+              const failure = this.unlockLimiter?.recordFailure(limiterKey, this.now())
+              if (failure && failure.retryAfterMs > 0) {
+                throw new DiaryAccessServiceError('diary-access-rate-limited', 429, 'Too many Diary password attempts. Please try again later.', failure.retryAfterMs)
+              }
+              throw new DiaryAccessServiceError('diary-access-invalid-password', 401, 'Diary access password is invalid.')
+            }
+            throw error
+          }
+          this.unlockLimiter?.reset(limiterKey)
+          masterKey = this.getOrCreateMasterKey()
+          const wrapped = wrapDiaryDekWithMasterKey(masterKey, dek, config.vaultId)
+          this.requireCurrentAuthSession(sessionId)
+          const transaction = this.db.transaction(() => {
+            const result = this.db.prepare(`
+              UPDATE diary_access_config SET
+                access_mode = 'standard',
+                kdf_algorithm = NULL, kdf_version = NULL, kdf_n = NULL, kdf_r = NULL,
+                kdf_p = NULL, kdf_maxmem = NULL, salt = NULL,
+                wrap_algorithm = NULL, wrap_version = NULL, wrap_nonce = NULL,
+                wrapped_dek = NULL, wrap_tag = NULL,
+                server_wrap_algorithm = ?, server_wrap_version = ?, server_wrap_nonce = ?,
+                server_wrapped_dek = ?, server_wrap_tag = ?, updated_at = ?
+              WHERE id = 1 AND access_mode = 'protected'
+            `).run(
+              DIARY_ACCESS_WRAP_ALGORITHM,
+              DIARY_ACCESS_WRAP_VERSION,
+              wrapped.nonce,
+              wrapped.wrappedDek,
+              wrapped.tag,
+              this.now(),
+            )
+            if (result.changes !== 1) {
+              throw new DiaryAccessServiceError('diary-access-invalid-state', 409, 'Diary access mode changed concurrently.')
+            }
+          })
+          transaction.immediate()
+        } else {
+          if (!isValidPassword(password)) {
+            throw new DiaryAccessServiceError('diary-access-invalid-input', 400, 'Diary access password is invalid.')
+          }
+          const vaultId = config?.vaultId ?? this.getVaultId()
+          if (config?.mode === 'standard') {
+            masterKey = this.getExistingMasterKey()
+            if (!masterKey) {
+              throw new DiaryAccessServiceError('diary-access-unavailable', 503, 'The Nuvyn master key is unavailable; restore it from backup before changing Diary access.')
+            }
+            dek = unwrapDiaryDekWithMasterKey(masterKey, config)
+          } else {
+            dek = randomBytes(SCRYPT_KEY_BYTES)
+          }
+          const salt = randomBytes(SCRYPT_SALT_BYTES)
+          passwordKek = await deriveDiaryKek(password, salt, this.kdfGuard, signal)
+          const wrapped = wrapDiaryDek(passwordKek, dek, vaultId)
+          this.requireCurrentAuthSession(sessionId)
+          const transaction = this.db.transaction(() => {
+            if (!config) {
+              const existing = this.db.prepare('SELECT id FROM diary_access_config WHERE id = 1 LIMIT 1').get()
+              if (existing) throw new DiaryAccessServiceError('diary-access-invalid-state', 409, 'Diary access mode changed concurrently.')
+              this.db.prepare(`
+                INSERT INTO diary_access_config (
+                  id, format_version, access_mode,
+                  kdf_algorithm, kdf_version, kdf_n, kdf_r, kdf_p, kdf_maxmem, salt,
+                  wrap_algorithm, wrap_version, wrap_nonce, wrapped_dek, wrap_tag,
+                  server_wrap_algorithm, server_wrap_version, server_wrap_nonce,
+                  server_wrapped_dek, server_wrap_tag, vault_id, created_at, updated_at
+                ) VALUES (1, ?, 'protected', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)
+              `).run(
+                DIARY_ACCESS_FORMAT_VERSION,
+                DIARY_ACCESS_KDF_ALGORITHM,
+                DIARY_ACCESS_KDF_VERSION,
+                SCRYPT_N,
+                SCRYPT_R,
+                SCRYPT_P,
+                SCRYPT_MAXMEM,
+                salt,
+                DIARY_ACCESS_WRAP_ALGORITHM,
+                DIARY_ACCESS_WRAP_VERSION,
+                wrapped.nonce,
+                wrapped.wrappedDek,
+                wrapped.tag,
+                vaultId,
+                this.now(),
+                this.now(),
+              )
+            } else {
+              const result = this.db.prepare(`
+                UPDATE diary_access_config SET
+                  access_mode = 'protected',
+                  kdf_algorithm = ?, kdf_version = ?, kdf_n = ?, kdf_r = ?,
+                  kdf_p = ?, kdf_maxmem = ?, salt = ?,
+                  wrap_algorithm = ?, wrap_version = ?, wrap_nonce = ?, wrapped_dek = ?, wrap_tag = ?,
+                  server_wrap_algorithm = NULL, server_wrap_version = NULL, server_wrap_nonce = NULL,
+                  server_wrapped_dek = NULL, server_wrap_tag = NULL, updated_at = ?
+                WHERE id = 1 AND access_mode = 'standard'
+              `).run(
+                DIARY_ACCESS_KDF_ALGORITHM,
+                DIARY_ACCESS_KDF_VERSION,
+                SCRYPT_N,
+                SCRYPT_R,
+                SCRYPT_P,
+                SCRYPT_MAXMEM,
+                salt,
+                DIARY_ACCESS_WRAP_ALGORITHM,
+                DIARY_ACCESS_WRAP_VERSION,
+                wrapped.nonce,
+                wrapped.wrappedDek,
+                wrapped.tag,
+                this.now(),
+              )
+              if (result.changes !== 1) {
+                throw new DiaryAccessServiceError('diary-access-invalid-state', 409, 'Diary access mode changed concurrently.')
+              }
+            }
+          })
+          transaction.immediate()
+        }
+
+        this.requireCurrentAuthSession(sessionId)
+        const affectedSessions = new Set([
+          sessionId,
+          ...[...this.capabilities.values()].map((capability) => capability.sessionId),
+        ])
+        this.dropAllCapabilities()
+        this.rememberedDevices.clear()
+        for (const affectedSession of affectedSessions) {
+          this.sessionEpochs.set(affectedSession, (this.sessionEpochs.get(affectedSession) ?? 0) + 1)
+        }
+        success = true
+        return { mode: targetMode }
+      } catch (error) {
+        if (error instanceof DiaryAccessServiceError) throw error
+        if (error instanceof DiaryAccessCryptoError && error.code === 'invalid-password') {
+          throw new DiaryAccessServiceError('diary-access-invalid-password', 401, 'Diary access password is invalid.')
+        }
+        throw new DiaryAccessServiceError('diary-access-unavailable', 503, 'Diary access mode could not be changed.')
+      } finally {
+        passwordKek?.fill(0)
+        masterKey?.fill(0)
+        if (dek && (!success || ![...this.capabilities.values()].some((entry) => entry.dek === dek))) dek.fill(0)
+      }
+    })
   }
 
   lock(sessionId: number): Promise<{ state: 'LOCKED' }> {

@@ -66,13 +66,48 @@ export async function openEmptyDiaryDay(page: Page, cell: Locator, open = () => 
 export async function unlockDiary(page: Page) {
   const password = page.locator('#diary-access-password')
   const calendar = page.locator('.diary-life-calendar')
-  await expect(password.or(calendar).first()).toBeVisible()
+  const unlockButton = page.getByRole('button', { name: /解锁日程|Unlock Diary/i })
+  await expect(password.or(calendar).or(unlockButton).first()).toBeVisible()
   if (await calendar.isVisible()) return
+  if (!await password.isVisible()) {
+    await unlockButton.click()
+    await expect(password).toBeVisible()
+  }
   await password.fill('e2e-diary-access-password-strong-123')
   const confirmation = page.locator('#diary-access-confirm')
   if (await confirmation.count()) await confirmation.fill('e2e-diary-access-password-strong-123')
   await page.locator('.diary-access-dialog').getByRole('button', { name: /Set up and unlock|Unlock|设置并解锁|解锁/, exact: true }).click()
   await expect(calendar).toBeVisible()
+}
+
+export async function setDiaryAccessLock(page: Page, enabled: boolean, password: string): Promise<void> {
+  await page.locator('.navbar [data-testid="account-button"]').click()
+  await page.locator('[data-testid="account-settings"]').click()
+  const settings = page.locator('.settings-modal')
+  await expect(settings).toBeVisible()
+  const policySwitch = settings.getByTestId('diary-access-policy-switch')
+  await expect(policySwitch).toHaveAttribute('aria-checked', /^(true|false)$/)
+  const wasEnabled = await policySwitch.getAttribute('aria-checked') === 'true'
+  if (wasEnabled !== enabled) {
+    await policySwitch.click()
+    const dialog = page.locator('.diary-access-policy-dialog')
+    await expect(dialog).toBeVisible()
+    await dialog.locator('#diary-access-policy-password').fill(password)
+    if (enabled) await dialog.locator('#diary-access-policy-confirm').fill(password)
+    await dialog.getByRole('button', { name: /^(确认|Confirm)$/ }).click()
+    await expect(policySwitch).toHaveAttribute('aria-checked', String(enabled))
+  }
+  await settings.getByRole('button', { name: /^(关闭|Close)$/ }).click()
+  await expect(settings).toHaveCount(0)
+
+  if (enabled) {
+    if (wasEnabled && await page.locator('.diary-life-calendar').isVisible()) {
+      await page.locator('.navbar [data-testid="account-button"]').click()
+      await page.getByTestId('account-lock-diary').click()
+    }
+    await expect(page.getByRole('button', { name: /解锁日程|Unlock Diary/i })).toBeVisible()
+  }
+  else await expect(page.locator('.diary-life-calendar')).toBeVisible()
 }
 
 export async function chooseDiaryAction(page: Page, trigger: Locator, action: string | RegExp, touch = false) {

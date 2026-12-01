@@ -48,6 +48,7 @@ const props = withDefaults(defineProps<{
   username?: string | null
   logoutBusy?: boolean
   diaryUnlocked?: boolean
+  diaryLockEnabled?: boolean
   diaryLockBusy?: boolean
   zenModeTransitioning?: boolean
 }>(), {
@@ -57,6 +58,7 @@ const props = withDefaults(defineProps<{
   username: '',
   logoutBusy: false,
   diaryUnlocked: false,
+  diaryLockEnabled: true,
   diaryLockBusy: false,
   zenModeTransitioning: false,
 })
@@ -1261,6 +1263,7 @@ onBeforeUnmount(() => {
           :username="props.username"
           :logout-busy="props.logoutBusy"
           :diary-unlocked="props.diaryUnlocked"
+          :diary-lock-enabled="props.diaryLockEnabled"
           :diary-lock-busy="props.diaryLockBusy"
           @open-settings="emit('open-settings')"
           @logout="emit('logout')"

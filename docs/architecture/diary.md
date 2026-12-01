@@ -1,10 +1,12 @@
 # Diary architecture
 
 Diary is a standalone workspace at `/diary`. SQLite is the source of truth for
-daily mood records, bullet entries, private attachments and life events. The
-workspace uses the account's Diary password and capability boundary, along
-with shared theme and custom mood-icon settings. Legacy Diary URLs redirect to
-the calendar.
+daily mood records, bullet entries, private attachments and life events. Its
+access policy is server-owned and has two modes: Standard uses the authenticated
+Nuvyn session without a second password, while Protected requires the existing
+Diary password flow. New Diaries start in Standard Mode; migration `0061`
+preserves every existing configured Diary as Protected. Legacy Diary URLs
+redirect to the calendar.
 
 ## UI and state
 
@@ -79,9 +81,18 @@ HMAC domain. AES-256-GCM uses a fresh nonce per write and authenticates the
 vault, owner, record kind, identity and version. Attachment metadata and bytes
 use the independent `nuvyn/diary-attachments/v1` HMAC domain; their AAD binds
 the vault, owner, date, random attachment ID, format version and payload
-purpose. The raw Diary DEK is never returned from the Access Service. The API
-enforces optimistic version checks and disables caching. The browser discards
-active data and invalidates reads when the session locks.
+purpose. The raw Diary DEK is never returned from the Access Service. In
+Protected Mode, a password-derived scrypt KEK wraps the DEK. In Standard Mode,
+a domain-separated key derived from the persistent Nuvyn master key wraps the
+same DEK; the Diary body and attachment ciphertext is not rewritten when the
+mode changes. Mode transitions quiesce active body operations, atomically
+replace the single permitted DEK envelope, and revoke process capabilities and
+remembered-device grants. Standard Mode removes the password envelope, so it
+does not provide the extra independent-password protection. Missing or
+incorrect server master key material fails closed; Nuvyn does not generate a
+replacement key for an existing Standard Mode Diary. The API enforces
+optimistic version checks and disables caching. The browser discards active
+data and invalidates reads when the session locks or the policy changes.
 
 Attachment ciphertext lives only under `data/diary-attachments/<random-uuid>`
 with restrictive file mode. This directory is part of the existing Docker
@@ -115,6 +126,13 @@ Back up SQLite (including WAL/SHM) and the complete
 `data/diary-attachments/` directory at a consistent point. Restore them
 together; a database-only or file-only restore can leave missing or orphaned
 attachments. Both are in the same Docker data volume.
+
+Standard Mode also depends on the persistent Nuvyn master key used to wrap the
+Diary DEK. Back up the SQLite database and matching master key together. If
+`NUVYN_MASTER_KEY` or `NUVYN_MASTER_KEY_FILE` is configured, preserve that
+secret separately; otherwise preserve `data/.nuvyn-master-key` in the data
+volume. A missing key makes Standard Mode Diary unavailable until the original
+key is restored. Protected Mode continues to use the user's Diary password.
 
 ## API
 

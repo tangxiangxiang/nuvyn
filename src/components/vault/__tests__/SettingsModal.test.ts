@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { h, nextTick } from 'vue'
-import { NCheckbox, NInputNumber, NSelect } from 'naive-ui'
+import { NCheckbox, NInputNumber, NSelect, NSwitch } from 'naive-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useI18n } from '../../../composables/useI18n'
 import SettingsModal from '../SettingsModal.vue'
@@ -43,6 +43,9 @@ const listManagedTags = vi.fn()
 const getUndoAvailability = vi.fn()
 const listAttachments = vi.fn()
 const refreshAttachmentIndex = vi.fn()
+const getDiaryAccessPolicy = vi.hoisted(() => vi.fn())
+const setDiaryAccessPolicy = vi.hoisted(() => vi.fn())
+const refreshDiaryAccessSession = vi.hoisted(() => vi.fn())
 
 vi.mock('../../../lib/ai-api', () => ({
   getNoteSpeechCacheUsage: vi.fn(async () => ({ bytes: 0, limitBytes: 536870912 })),
@@ -88,6 +91,15 @@ vi.mock('../../../lib/tag-undo-api', () => ({
 vi.mock('../../../lib/attachments-api', () => ({
   listAttachments: (...args: unknown[]) => listAttachments(...args),
   refreshAttachmentIndex: (...args: unknown[]) => refreshAttachmentIndex(...args),
+}))
+
+vi.mock('../../../lib/diary-access-api', () => ({
+  getDiaryAccessPolicy: (...args: unknown[]) => getDiaryAccessPolicy(...args),
+  setDiaryAccessPolicy: (...args: unknown[]) => setDiaryAccessPolicy(...args),
+}))
+
+vi.mock('../../../composables/diary/useDiaryAccessSession', () => ({
+  refreshDiaryAccessSession: (...args: unknown[]) => refreshDiaryAccessSession(...args),
 }))
 
 vi.mock('../../../composables/useToast', () => ({
@@ -227,6 +239,9 @@ beforeEach(() => {
     },
   })
   refreshAttachmentIndex.mockResolvedValue({ indexStatus: { ready: true } })
+  getDiaryAccessPolicy.mockResolvedValue({ mode: 'standard' })
+  setDiaryAccessPolicy.mockImplementation(async (mode: 'protected' | 'standard') => ({ mode }))
+  refreshDiaryAccessSession.mockResolvedValue('UNLOCKED')
   cleanDocumentFrontmatter.mockResolvedValue({ changed: [], failed: [] })
   restoreDocumentFrontmatter.mockResolvedValue({ changed: [], failed: [] })
   confirm.mockResolvedValue(true)
@@ -267,6 +282,58 @@ describe('SettingsModal', () => {
     expect(select.props('value')).toBe('ledger')
     expect(document.body.querySelector('.settings-modal')).not.toBeNull()
     expect(document.body.querySelector('.settings-nav [aria-current]')?.textContent?.trim()).toBe('通用')
+  })
+
+  it('loads Diary lock policy from the server and changes it only after password confirmation', async () => {
+    const wrapper = mountSettings({ startOnGeneral: true })
+    await flushPromises()
+
+    const diarySwitch = wrapper.getComponent(NSwitch)
+    expect(getDiaryAccessPolicy).toHaveBeenCalledTimes(1)
+    expect(diarySwitch.props('value')).toBe(false)
+    expect(document.body.textContent).toContain('开启后，进入 Diary 需要额外的密码验证。')
+
+    diarySwitch.vm.$emit('update:value', true)
+    await flushPromises()
+    expect(document.body.querySelector('.diary-access-policy-dialog')).not.toBeNull()
+    expect(setDiaryAccessPolicy).not.toHaveBeenCalled()
+
+    inputValue(document.body.querySelector<HTMLInputElement>('#diary-access-policy-password')!, 'new-diary-access-password')
+    inputValue(document.body.querySelector<HTMLInputElement>('#diary-access-policy-confirm')!, 'new-diary-access-password')
+    document.body.querySelector<HTMLFormElement>('.diary-access-policy-dialog')!.requestSubmit()
+    await flushPromises()
+
+    expect(setDiaryAccessPolicy).toHaveBeenCalledWith('protected', 'new-diary-access-password')
+    expect(refreshDiaryAccessSession).toHaveBeenCalledTimes(1)
+    expect(diarySwitch.props('value')).toBe(true)
+    expect(document.body.querySelector('.diary-access-policy-dialog')).toBeNull()
+  })
+
+  it('keeps the server policy selected when the dialog is cancelled or an update fails', async () => {
+    const wrapper = mountSettings({ startOnGeneral: true })
+    await flushPromises()
+    const diarySwitch = wrapper.getComponent(NSwitch)
+
+    diarySwitch.vm.$emit('update:value', true)
+    await flushPromises()
+    const cancel = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.diary-access-policy-dialog button'))
+      .find(button => button.textContent?.trim() === '取消')!
+    cancel.click()
+    await flushPromises()
+    expect(diarySwitch.props('value')).toBe(false)
+    expect(setDiaryAccessPolicy).not.toHaveBeenCalled()
+
+    diarySwitch.vm.$emit('update:value', true)
+    await flushPromises()
+    setDiaryAccessPolicy.mockRejectedValueOnce(new Error('server rejected change'))
+    inputValue(document.body.querySelector<HTMLInputElement>('#diary-access-policy-password')!, 'new-diary-access-password')
+    inputValue(document.body.querySelector<HTMLInputElement>('#diary-access-policy-confirm')!, 'new-diary-access-password')
+    document.body.querySelector<HTMLFormElement>('.diary-access-policy-dialog')!.requestSubmit()
+    await flushPromises()
+
+    expect(diarySwitch.props('value')).toBe(false)
+    expect(document.body.querySelector('.settings-general-policy-error')?.textContent).toContain('无法更新 Diary 访问设置')
+    expect(document.body.querySelector('.diary-access-policy-dialog')).not.toBeNull()
   })
 
   it('opens on AI with active navigation, real providers, URL placeholder, and saved-key status', async () => {

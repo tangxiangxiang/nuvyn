@@ -1,5 +1,5 @@
 import { test, expect } from './fixtures/auth'
-import { chooseDiaryAction, clearDiaryTaskDate, diaryEventDateInput, diaryMonthLabel, diaryTaskDateInput, diaryTaskTimeInput, fillDiaryTaskDate, fillDiaryTaskTime, selectNaiveOption, unlockDiary } from './helpers/diary-life'
+import { chooseDiaryAction, clearDiaryTaskDate, diaryEventDateInput, diaryMonthLabel, diaryTaskDateInput, diaryTaskTimeInput, fillDiaryTaskDate, fillDiaryTaskTime, selectNaiveOption, setDiaryAccessLock, unlockDiary } from './helpers/diary-life'
 
 const fixtureYear = 1900 + Math.floor(Math.random() * 100)
 let testYear = fixtureYear
@@ -871,11 +871,7 @@ test('a Todo response from a locked Diary session cannot enter the next unlocked
   try {
     await page.getByTestId('diary-view-mode-tasks').click()
     await staleStarted
-    await page.getByTestId('account-button').click()
-    await page.getByTestId('account-lock-diary').click()
-    const unlockButton = page.getByRole('button', { name: '解锁日程' })
-    await expect(unlockButton).toBeVisible()
-    await unlockButton.click()
+    await setDiaryAccessLock(page, true, 'e2e-diary-access-password-strong-123')
     await unlockDiary(page)
     const calendar = page.locator('.diary-life-calendar')
     const currentCell = calendar.locator(`[data-date="${currentTask.dueDate}"]`)

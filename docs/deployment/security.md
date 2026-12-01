@@ -154,6 +154,28 @@ Sanitization is a browser rendering boundary, not a promise that arbitrary Markd
 - The browser receives only a masked credential state, not the plaintext key.
 - Custom provider base URLs must use HTTP or HTTPS. Prefer HTTPS and a trusted endpoint; a malicious endpoint receives the configured API key and prompt data.
 
+## Diary Access Modes
+
+Diary has a separate server-owned access policy. New Diaries use Standard Mode:
+an authenticated Nuvyn session can receive a session-bound Diary capability, and
+the existing random DEK remains wrapped at rest using a domain-separated key
+derived from the persistent Nuvyn master key. Protected Mode retains the
+independent Diary password, scrypt KDF and password-wrapped DEK. Migration
+`0061_diary_access_modes.sql` leaves existing configured users in Protected
+Mode.
+
+Changing modes rewraps the same DEK; it does not decrypt or rewrite Diary
+records or attachment ciphertext. A successful change revokes active
+capabilities and remembered-device grants, and active body operations are
+quiesced before the transition. Standard Mode does not provide the extra
+password barrier: anyone who can use the authenticated Nuvyn session can access
+Diary. It depends on the matching persistent master key. Missing or invalid key
+material fails closed; do not generate a replacement key to recover an
+existing Standard Mode Diary. Back up the key with SQLite, or preserve the
+configured external secret separately. Restoring SQLite without its matching
+master key makes Standard Mode Diary unavailable until the original key is
+restored.
+
 Encryption at rest does not defend against an attacker who can run code as the Nuvyn process or use an exposed, unauthenticated Nuvyn instance.
 
 ## AI Profile upgrade and recovery
@@ -196,4 +218,4 @@ AI file tools use the same server boundaries. Live-workspace mutation policy rej
 
 ## Backup Confidentiality
 
-Vault files, Git history, SQLite, chat history, and recovery copies may all contain sensitive information. Encrypt backups and restrict access. If the auto-managed master-key file is backed up with the data volume, anyone who obtains both that backup and the database can decrypt stored AI credentials.
+Vault files, Git history, SQLite, chat history, and recovery copies may all contain sensitive information. Encrypt backups and restrict access. If the auto-managed master-key file is backed up with the data volume, anyone who obtains both that backup and the database can decrypt stored AI credentials and unwrap the Diary DEK for Diaries in Standard Mode. Protected Mode retains the independent Diary password envelope.

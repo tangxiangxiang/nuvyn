@@ -42,6 +42,9 @@ const child = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host'
     ...process.env,
     VAULT_DIR: isolatedVault,
     NUVYN_E2E_DB_PATH: isolatedDb,
+    // Isolate Standard Mode Diary key wrapping from the developer's persistent
+    // data/.nuvyn-master-key while preserving the production key contract.
+    NUVYN_MASTER_KEY: 'ee'.repeat(32),
     NUVYN_PUBLIC_ORIGIN: process.env.NUVYN_PUBLIC_ORIGIN ?? `http://127.0.0.1:${port}`,
     NUVYN_SETUP_TOKEN: process.env.NUVYN_SETUP_TOKEN ?? 'nuvyn-e2e-setup-token-0123456789abcdef',
   },

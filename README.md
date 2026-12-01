@@ -85,7 +85,7 @@ docker compose up -d --build
 curl --fail http://127.0.0.1:3000/api/health
 ```
 
-By default, Compose binds only to `127.0.0.1:3000`, mounts `./src/content` as the vault, and stores SQLite plus the managed AI master key in the `nuvyn-data` volume. The first browser visit completes the token-protected owner setup; later visits require login.
+By default, Compose binds only to `127.0.0.1:3000`, mounts `./src/content` as the vault, and stores SQLite plus the managed Nuvyn master key in the `nuvyn-data` volume. The first browser visit completes the token-protected owner setup; later visits require login.
 
 ### Production release-image deployment
 
@@ -126,10 +126,10 @@ Server settings include:
 | `NUVYN_PUBLIC_ORIGIN` | Derived for loopback production; explicit for remote/HTTPS | Browser-facing origin and authentication cookie/Origin policy |
 | `NUVYN_SETUP_TOKEN` | Generated once in memory when unset | Operator-held first-run setup secret; explicit values need at least 32 UTF-8 bytes |
 | `NUVYN_AUTH_REVOKE_SESSIONS_ON_START` | `0` | Set to `1` for explicit startup re-authentication |
-| `NUVYN_MASTER_KEY` | unset | Explicit 32-byte AI credential master key |
+| `NUVYN_MASTER_KEY` | unset | Explicit 32-byte master key for encrypted AI credentials and Standard Mode Diary |
 | `NUVYN_MASTER_KEY_FILE` | unset | File containing the master key |
 
-AI provider, API key, model, and optional base URL are configured in application Settings, not through provider-specific environment variables. If no explicit master key is supplied, Nuvyn creates `data/.nuvyn-master-key` when an API key is first saved.
+AI provider, API key, model, and optional base URL are configured in application Settings, not through provider-specific environment variables. If no explicit master key is supplied, Nuvyn creates `data/.nuvyn-master-key` when an API key is first saved or a Standard Mode Diary is initialized. Back up this key with SQLite; Standard Mode Diary data is unavailable without the matching key.
 
 Docker additionally uses canonical `NUVYN_BIND_ADDRESS` and `NUVYN_PORT` for host publication; those values are not the browser-facing authentication origin. See [Configuration](docs/getting-started/configuration.md) and [Runtime Configuration](docs/deployment/configuration.md).
 

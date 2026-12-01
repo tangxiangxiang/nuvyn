@@ -13,7 +13,7 @@ import {
   readSessionRevokedAt,
   revokeCurrentBrowserSession,
 } from './helpers/auth-session'
-import { unlockDiary } from './helpers/diary-life'
+import { setDiaryAccessLock, unlockDiary } from './helpers/diary-life'
 
 const SETUP_TOKEN = 'nuvyn-auth-browser-setup-token-0123456789'
 const OWNER_USERNAME = 'browser-owner'
@@ -208,6 +208,54 @@ test('real setup, owner default workspace, explicit links, Diary access, and Boa
   await expect(page).toHaveURL(/\/diary(?:$|[?#])/, { timeout: 15_000 })
   await unlockDiary(page)
   await expect(page.locator('.diary-life-calendar')).toBeVisible()
+  await page.locator('.navbar [data-testid="account-button"]').click()
+  await expect(page.getByTestId('account-lock-diary')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+
+  const diaryPassword = 'e2e-diary-access-password-strong-123'
+  const persistedPhrase = `Access mode migration ${Date.now()}`
+  const persistedDate = await page.evaluate(async (entry) => {
+    const { diaryLifeApi } = await import(new URL('/src/lib/diary-life-api.ts', location.href).href)
+    const { today } = await diaryLifeApi.dayPolicy(new AbortController().signal)
+    const current = await diaryLifeApi.day(today)
+    await diaryLifeApi.saveDay(today, { moodId: 'happy', entries: [entry] }, current.version)
+    return today
+  }, persistedPhrase)
+
+  await setDiaryAccessLock(page, true, diaryPassword)
+  await expect(page.locator('.diary-life-calendar')).toHaveCount(0)
+  await page.goto('/vault')
+  await expect(page.locator('.vault')).toBeVisible({ timeout: 15_000 })
+  await logoutFromWorkspace(page)
+  await signInOwner(page)
+  await expect(page).toHaveURL(/\/diary(?:$|[?#])/, { timeout: 15_000 })
+  await expect(page.locator('#diary-access-password')).toBeVisible()
+  await unlockDiary(page)
+  await page.locator('.navbar [data-testid="account-button"]').click()
+  await expect(page.getByTestId('account-lock-diary')).toBeVisible()
+  await page.keyboard.press('Escape')
+  const protectedRead = await page.evaluate(async (date) => {
+    const { diaryLifeApi } = await import(new URL('/src/lib/diary-life-api.ts', location.href).href)
+    return (await diaryLifeApi.day(date)).day?.entries ?? []
+  }, persistedDate)
+  expect(protectedRead).toContain(persistedPhrase)
+
+  await setDiaryAccessLock(page, false, diaryPassword)
+  await logoutFromWorkspace(page)
+  await signInOwner(page)
+  await expect(page).toHaveURL(/\/diary(?:$|[?#])/, { timeout: 15_000 })
+  await expect(page.locator('#diary-access-password')).toHaveCount(0)
+  await expect(page.locator('.diary-life-calendar')).toBeVisible()
+  const standardRead = await page.evaluate(async (date) => {
+    const { diaryLifeApi } = await import(new URL('/src/lib/diary-life-api.ts', location.href).href)
+    return (await diaryLifeApi.day(date)).day?.entries ?? []
+  }, persistedDate)
+  expect(standardRead).toContain(persistedPhrase)
+
+  await page.locator('.nav-search').click()
+  await page.locator('.palette-input input').fill(persistedPhrase)
+  await expect(page.getByRole('option').filter({ hasText: persistedPhrase })).toBeVisible()
+  await page.keyboard.press('Escape')
 
   // Settings is hosted by the Note/Ledger workspaces; changing the preference
   // must not require navigating away from the current Note route.

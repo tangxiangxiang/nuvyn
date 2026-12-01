@@ -25,6 +25,7 @@ import {
 import { getDiaryCapability } from '../../../lib/diary-capability'
 import {
   resetDiaryAccessSessionForTesting,
+  refreshDiaryAccessSession,
   subscribeDiaryTeardown,
   useDiaryAccessSession,
 } from '../useDiaryAccessSession'
@@ -149,5 +150,25 @@ describe('D8.1 Diary client transition generation', () => {
     await refresh
     expect(access.isUnlocked.value).toBe(false)
     expect(getDiaryCapability()).toBeNull()
+  })
+
+  it('fences a pre-policy status response and reconciles the new server capability', async () => {
+    const stale = deferred<{ state: 'UNLOCKED'; mode: 'standard'; capability: string; epoch: number }>()
+    vi.mocked(getDiaryAccessStatus)
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce({ state: 'UNLOCKED', mode: 'standard', capability: 'new-policy-capability', epoch: 8 })
+    const events: string[] = []
+    const unsubscribe = subscribeDiaryTeardown((event) => events.push(event.reason))
+    const access = useDiaryAccessSession()
+    const oldStatus = access.ensureStatus()
+
+    await expect(refreshDiaryAccessSession()).resolves.toBe('UNLOCKED')
+    stale.resolve({ state: 'UNLOCKED', mode: 'standard', capability: 'stale-policy-capability', epoch: 7 })
+    await oldStatus
+
+    unsubscribe()
+    expect(events).toContain('capability-replaced')
+    expect(access.epoch.value).toBe(8)
+    expect(getDiaryCapability()).toBe('new-policy-capability')
   })
 })

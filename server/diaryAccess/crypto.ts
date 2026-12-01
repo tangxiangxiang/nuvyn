@@ -18,6 +18,7 @@ export const DIARY_ACCESS_WRAP_VERSION = 1 as const
 export const DIARY_ACCESS_NONCE_BYTES = 12
 export const DIARY_ACCESS_TAG_BYTES = 16
 export const DIARY_KEK_CONTEXT = 'nuvyn/diary-access/kek/v1'
+export const DIARY_SERVER_KEK_CONTEXT = 'nuvyn/diary-access/server-kek/v1'
 
 export type DiaryAccessCiphertext = {
   readonly nonce: Buffer
@@ -50,7 +51,7 @@ function deriveScrypt(password: string, salt: Buffer): Promise<Buffer> {
   })
 }
 
-function aadFor(vaultId: string, context = DIARY_KEK_CONTEXT): Buffer {
+function aadFor(vaultId: string, context: string): Buffer {
   return Buffer.from(
     `${context}\u0000${vaultId}\u0000${DIARY_ACCESS_FORMAT_VERSION}`,
     'utf8',
@@ -90,17 +91,47 @@ export async function deriveDiaryKek(
   return deriveDiaryKekForContext(password, salt, guard, DIARY_KEK_CONTEXT, signal)
 }
 
-export function wrapDiaryDek(kek: Buffer, dek: Buffer, vaultId: string): DiaryAccessCiphertext {
+function wrapWithKek(kek: Buffer, dek: Buffer, vaultId: string, context: string): DiaryAccessCiphertext {
   if (kek.length !== SCRYPT_KEY_BYTES || dek.length !== SCRYPT_KEY_BYTES) {
     throw new DiaryAccessCryptoError('invalid-key')
   }
   const nonce = randomBytes(DIARY_ACCESS_NONCE_BYTES)
   const cipher = createCipheriv('aes-256-gcm', kek, nonce)
-  cipher.setAAD(aadFor(vaultId))
+  cipher.setAAD(aadFor(vaultId, context))
   const wrappedDek = Buffer.concat([cipher.update(dek), cipher.final()])
   const tag = cipher.getAuthTag()
   if (tag.length !== DIARY_ACCESS_TAG_BYTES) throw new DiaryAccessCryptoError('invalid-key')
   return { nonce, wrappedDek, tag }
+}
+
+export function wrapDiaryDek(kek: Buffer, dek: Buffer, vaultId: string): DiaryAccessCiphertext {
+  return wrapWithKek(kek, dek, vaultId, DIARY_KEK_CONTEXT)
+}
+
+/** Derive a domain-separated Diary wrapping key from Nuvyn's persisted master key. */
+export function wrapDiaryDekWithMasterKey(masterKey: Buffer, dek: Buffer, vaultId: string): DiaryAccessCiphertext {
+  if (masterKey.length !== SCRYPT_KEY_BYTES) throw new DiaryAccessCryptoError('invalid-key')
+  const kek = createHmac('sha256', masterKey).update(DIARY_SERVER_KEK_CONTEXT, 'utf8').digest()
+  try {
+    return wrapWithKek(kek, dek, vaultId, DIARY_SERVER_KEK_CONTEXT)
+  } finally {
+    kek.fill(0)
+  }
+}
+
+function unwrapWithKek(
+  kek: Buffer,
+  config: { salt?: Buffer; nonce: Buffer; wrappedDek: Buffer; tag: Buffer; vaultId: string },
+  context: string,
+): Buffer | null {
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', kek, config.nonce)
+    decipher.setAAD(aadFor(config.vaultId, context))
+    decipher.setAuthTag(config.tag)
+    return Buffer.concat([decipher.update(config.wrappedDek), decipher.final()])
+  } catch {
+    return null
+  }
 }
 
 export async function unwrapDiaryDek(
@@ -122,24 +153,33 @@ export async function unwrapDiaryDek(
     || config.tag.length !== DIARY_ACCESS_TAG_BYTES
   ) throw new DiaryAccessCryptoError('invalid-config')
 
-  const tryUnwrap = (kek: Buffer): Buffer | null => {
-    try {
-      const decipher = createDecipheriv('aes-256-gcm', kek, config.nonce)
-      decipher.setAAD(aadFor(config.vaultId))
-      decipher.setAuthTag(config.tag)
-      return Buffer.concat([decipher.update(config.wrappedDek), decipher.final()])
-    } catch {
-      return null
-    }
-  }
-
   const canonicalKek = await deriveDiaryKekForContext(password, config.salt, guard, DIARY_KEK_CONTEXT, signal)
   try {
-    const canonicalDek = tryUnwrap(canonicalKek)
+    const canonicalDek = unwrapWithKek(canonicalKek, config, DIARY_KEK_CONTEXT)
     if (canonicalDek) return canonicalDek
   } finally {
     canonicalKek.fill(0)
   }
 
   throw new DiaryAccessCryptoError('invalid-password', 'Diary access password is invalid')
+}
+
+export function unwrapDiaryDekWithMasterKey(
+  masterKey: Buffer,
+  config: { nonce: Buffer; wrappedDek: Buffer; tag: Buffer; vaultId: string },
+): Buffer {
+  if (
+    masterKey.length !== SCRYPT_KEY_BYTES
+    || config.nonce.length !== DIARY_ACCESS_NONCE_BYTES
+    || config.wrappedDek.length !== SCRYPT_KEY_BYTES
+    || config.tag.length !== DIARY_ACCESS_TAG_BYTES
+  ) throw new DiaryAccessCryptoError('invalid-config')
+  const kek = createHmac('sha256', masterKey).update(DIARY_SERVER_KEK_CONTEXT, 'utf8').digest()
+  try {
+    const dek = unwrapWithKek(kek, config, DIARY_SERVER_KEK_CONTEXT)
+    if (!dek || dek.length !== SCRYPT_KEY_BYTES) throw new DiaryAccessCryptoError('invalid-key')
+    return dek
+  } finally {
+    kek.fill(0)
+  }
 }

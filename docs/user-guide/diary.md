@@ -1,8 +1,19 @@
 # Diary
 
-Open **Diary** from the top navigation and unlock it with your Diary password.
-Diary content stays private while locked. Its calendar and search results are
-available after unlock.
+Open **Diary** from the top navigation. New Diaries open with your Nuvyn sign-in
+and do not require a second password. You can enable **Diary access lock** in
+**Settings → General** if you want an additional password prompt. When enabled,
+Diary content, search results and attachments remain unavailable until you
+unlock with that Diary password.
+
+Changing the access mode keeps the existing encrypted Diary data. Turning the
+lock off requires the current Diary password; turning it on asks you to set a
+new one. Standard Mode means anyone with access to the signed-in Nuvyn session
+can access Diary, so it does not provide the independent-password protection.
+Standard Mode also relies on the persistent Nuvyn master key: back it up with
+SQLite, or preserve the configured `NUVYN_MASTER_KEY` / `NUVYN_MASTER_KEY_FILE`
+secret separately. If that key is missing, restore the original key; Nuvyn
+will not replace it automatically.
 
 ## Calendar and daily entries
 

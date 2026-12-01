@@ -82,20 +82,20 @@ password and does not become a long-term login credential. After the owner
 transaction commits, setup is permanently closed. Leave startup revocation at
 `0` for ordinary restarts; do not modify `auth_sessions` by hand.
 
-## AI Master Key
+## Nuvyn Master Key
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `NUVYN_MASTER_KEY` | none | 32 bytes encoded as 64 hex characters or canonical base64. Highest precedence. |
+| `NUVYN_MASTER_KEY` | none | 32 bytes encoded as 64 hex characters or canonical base64. Highest precedence. Used for encrypted AI credentials and Standard Mode Diary. |
 | `NUVYN_MASTER_KEY_FILE` | none | Path to a readable file containing the same encoded key. |
 
-If neither is set, Nuvyn creates `data/.nuvyn-master-key` on the first API-key save with restrictive file permissions. The key is outside SQLite and, in Docker, inside the persistent `nuvyn-data` volume.
+If neither is set, Nuvyn creates `data/.nuvyn-master-key` when an API key is first saved or a Standard Mode Diary is initialized, with restrictive file permissions. The key is outside SQLite and, in Docker, inside the persistent `nuvyn-data` volume. Back up this key together with SQLite; Standard Mode Diary cannot unwrap its data key without the matching master key.
 
-That automatic creation applies only to first setup. If credentials encrypted
-with the fallback key already exist and
-the fallback file is missing, Nuvyn returns `master-key-required` without
-creating a new file or changing any AI setting. Restore the original fallback
-file or provide the matching key through an explicit source. An explicitly
+Automatic creation applies only when setting up the first dependent data. If
+AI credentials or a Standard Mode Diary encrypted with the fallback key
+already exist and the fallback file is missing, Nuvyn fails closed without
+creating a replacement key or changing encrypted data. Restore the original
+fallback file or provide the matching key through an explicit source. An explicitly
 configured but unreadable `NUVYN_MASTER_KEY_FILE` is an error and never falls back to the auto-managed
 path.
 

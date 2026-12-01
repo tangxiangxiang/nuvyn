@@ -7,7 +7,9 @@ import {
   DIARY_ACCESS_NONCE_BYTES,
   DIARY_ACCESS_TAG_BYTES,
   unwrapDiaryDek,
+  unwrapDiaryDekWithMasterKey,
   wrapDiaryDek,
+  wrapDiaryDekWithMasterKey,
 } from './crypto.js'
 
 const PASSWORD = 'nuvyn-diary-access-password'
@@ -31,6 +33,22 @@ describe('Diary access crypto', () => {
     expect(wrapped.tag).toHaveLength(DIARY_ACCESS_TAG_BYTES)
     expect(recovered.equals(dek)).toBe(true)
     recovered.fill(0)
+    dek.fill(0)
+  })
+
+  it('wraps the same DEK with a domain-separated server master key and rejects a different key', () => {
+    const masterKey = randomBytes(SCRYPT_KEY_BYTES)
+    const wrongMasterKey = randomBytes(SCRYPT_KEY_BYTES)
+    const dek = randomBytes(SCRYPT_KEY_BYTES)
+    const wrapped = wrapDiaryDekWithMasterKey(masterKey, dek, VAULT_ID)
+    const recovered = unwrapDiaryDekWithMasterKey(masterKey, { ...wrapped, vaultId: VAULT_ID })
+
+    expect(recovered.equals(dek)).toBe(true)
+    expect(() => unwrapDiaryDekWithMasterKey(wrongMasterKey, { ...wrapped, vaultId: VAULT_ID }))
+      .toThrowError(expect.objectContaining({ code: 'invalid-key' }))
+    recovered.fill(0)
+    masterKey.fill(0)
+    wrongMasterKey.fill(0)
     dek.fill(0)
   })
 })

@@ -41,16 +41,43 @@ function serviceError(c: any, error: unknown): Response {
   return c.json({ error: 'Diary access is temporarily unavailable.', code: 'diary-access-unavailable' }, 503)
 }
 
-diaryAccessRoutes.get('/api/diary/access/status', (c) => {
+diaryAccessRoutes.get('/api/diary/access/status', async (c) => {
   const resolved = runtimeOrError(c)
   if (!resolved.runtime) return resolved.response
   try {
-    const state = resolved.runtime.diaryAccess.status(
+    const state = await resolved.runtime.diaryAccess.status(
       sessionId(c),
       readDiaryAccessCapability(c.req.raw.headers),
     )
     noStore(c)
     return c.json(state)
+  } catch (error) {
+    return serviceError(c, error)
+  }
+})
+
+diaryAccessRoutes.get('/api/diary/access/policy', (c) => {
+  const resolved = runtimeOrError(c)
+  if (!resolved.runtime) return resolved.response
+  try {
+    const policy = resolved.runtime.diaryAccess.accessPolicy(sessionId(c))
+    noStore(c)
+    return c.json(policy)
+  } catch (error) {
+    return serviceError(c, error)
+  }
+})
+
+diaryAccessRoutes.post('/api/diary/access/initialize', async (c) => {
+  const resolved = runtimeOrError(c)
+  if (!resolved.runtime) return resolved.response
+  try {
+    const result = await resolved.runtime.diaryAccess.initializeStandard(sessionId(c))
+    if (result.state === 'UNLOCKED' && result.capability) {
+      clearDiaryRememberCookie(c, resolved.runtime.config.cookie.secure)
+    }
+    noStore(c)
+    return c.json(result)
   } catch (error) {
     return serviceError(c, error)
   }
@@ -97,6 +124,31 @@ diaryAccessRoutes.post('/api/diary/access/unlock', async (c) => {
     const payload = await parseAccessPayload(c)
     const result = await resolved.runtime.diaryAccess.unlock(sessionId(c), payload.password, c.req.raw.signal)
     return respondUnlocked(c, resolved.runtime, sessionId(c), result, payload.rememberDevice)
+  } catch (error) {
+    return serviceError(c, error)
+  }
+})
+
+diaryAccessRoutes.post('/api/diary/access/policy', async (c) => {
+  const resolved = runtimeOrError(c)
+  if (!resolved.runtime) return resolved.response
+  try {
+    const body = await c.req.json().catch(() => null)
+    const payload = body && typeof body === 'object' && !Array.isArray(body)
+      ? body as Record<string, unknown>
+      : {}
+    if (payload.mode !== 'protected' && payload.mode !== 'standard') {
+      throw new DiaryAccessServiceError('diary-access-invalid-input', 400, 'Diary access mode is invalid.')
+    }
+    const result = await resolved.runtime.diaryAccess.changeAccessMode(
+      sessionId(c),
+      payload.mode,
+      payload.password,
+      c.req.raw.signal,
+    )
+    clearDiaryRememberCookie(c, resolved.runtime.config.cookie.secure)
+    noStore(c)
+    return c.json(result)
   } catch (error) {
     return serviceError(c, error)
   }

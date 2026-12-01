@@ -75,22 +75,22 @@ Configure these in Settings, not as provider environment variables:
 
 Each provider keeps its own saved configuration in SQLite. The active provider determines which slot is used.
 
-## AI Master Key
+## Nuvyn Master Key
 
-Provider credentials are encrypted before SQLite storage. The encryption master key is resolved in this order:
+Provider credentials are encrypted before SQLite storage. Standard Mode Diary also uses this persistent key to wrap its data-encryption key. The key is resolved in this order:
 
 1. `NUVYN_MASTER_KEY`.
 2. The file named by `NUVYN_MASTER_KEY_FILE`.
-3. The auto-managed `data/.nuvyn-master-key` file, created on the first API-key save.
+3. The auto-managed `data/.nuvyn-master-key` file, created when an API key is first saved or a Standard Mode Diary is initialized.
 
 An explicit key must encode exactly 32 bytes as either 64 hexadecimal characters or canonical base64. Do not store a real key in the repository.
 
 Reading an empty AI configuration does not create the auto-managed file. If
-SQLite contains provider credentials encrypted with that fallback key and
-`data/.nuvyn-master-key` is missing, Nuvyn reports `master-key-required` and
-leaves both the credentials and all other AI settings unchanged. It does not
-create an unrelated replacement key. In fallback mode, back up and restore
-`data/nuvyn.db` and the matching master-key file together. The runtime accepts only the canonical Nuvyn database and key paths.
+stored AI credentials or a Standard Mode Diary depend on the fallback key and
+`data/.nuvyn-master-key` is missing, Nuvyn fails closed and does not create an
+unrelated replacement key. In fallback mode, back up and restore
+`data/nuvyn.db` and the matching master-key file together. The runtime accepts
+only the canonical Nuvyn database and key paths.
 
 If the original key is permanently unavailable, explicitly forget the affected
 provider credential in Settings before configuring a replacement. This is a

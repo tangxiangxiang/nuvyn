@@ -1,8 +1,15 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { NSelect, type SelectOption } from 'naive-ui'
+import { computed, onMounted, ref, watch } from 'vue'
+import { NSelect, NSwitch, type SelectOption } from 'naive-ui'
+import DiaryAccessPolicyDialog from '../diary/DiaryAccessPolicyDialog.vue'
+import { refreshDiaryAccessSession } from '../../composables/diary/useDiaryAccessSession'
 import { useAuth } from '../../composables/useAuth'
 import { useI18n } from '../../composables/useI18n'
+import {
+  getDiaryAccessPolicy,
+  setDiaryAccessPolicy,
+  type DiaryAccessMode,
+} from '../../lib/diary-access-api'
 import {
   DEFAULT_WORKSPACES,
   isDefaultWorkspace,
@@ -13,6 +20,13 @@ import {
 const auth = useAuth()
 const { t } = useI18n()
 const selectedWorkspace = ref('note')
+const accessMode = ref<DiaryAccessMode>('standard')
+const policyLoaded = ref(false)
+const policyLoading = ref(true)
+const policySaving = ref(false)
+const policyError = ref('')
+const dialogTargetMode = ref<DiaryAccessMode>('protected')
+const policyDialogOpen = ref(false)
 
 const options = computed<SelectOption[]>(() => DEFAULT_WORKSPACES.map((workspace) => ({
   value: workspace,
@@ -23,6 +37,18 @@ watch(() => auth.user.value, (owner) => {
   selectedWorkspace.value = readDefaultWorkspace(owner)
 }, { immediate: true })
 
+onMounted(async () => {
+  try {
+    const policy = await getDiaryAccessPolicy()
+    accessMode.value = policy.mode
+    policyLoaded.value = true
+  } catch {
+    policyError.value = t('diary_access.policy_load_failed')
+  } finally {
+    policyLoading.value = false
+  }
+})
+
 function updateWorkspace(value: unknown): void {
   if (!isDefaultWorkspace(value)) {
     selectedWorkspace.value = readDefaultWorkspace(auth.user.value)
@@ -30,6 +56,35 @@ function updateWorkspace(value: unknown): void {
   }
   selectedWorkspace.value = value
   writeDefaultWorkspace(value, auth.user.value)
+}
+
+function requestPolicyChange(enabled: boolean): void {
+  if (!policyLoaded.value || policyLoading.value || policySaving.value) return
+  const target = enabled ? 'protected' : 'standard'
+  if (target === accessMode.value) return
+  dialogTargetMode.value = target
+  policyError.value = ''
+  policyDialogOpen.value = true
+}
+
+async function submitPolicyChange(password: string): Promise<void> {
+  if (policySaving.value) return
+  policySaving.value = true
+  policyError.value = ''
+  try {
+    const policy = await setDiaryAccessPolicy(dialogTargetMode.value, password)
+    accessMode.value = policy.mode
+    policyDialogOpen.value = false
+    await refreshDiaryAccessSession()
+  } catch {
+    policyError.value = t('diary_access.policy_change_failed')
+    try {
+      accessMode.value = (await getDiaryAccessPolicy()).mode
+      policyLoaded.value = true
+    } catch { /* the error is already visible; keep the last server-confirmed value */ }
+  } finally {
+    policySaving.value = false
+  }
 }
 </script>
 
@@ -55,6 +110,38 @@ function updateWorkspace(value: unknown): void {
           />
         </label>
       </div>
+      <div class="settings-card settings-general-policy-card">
+        <div class="settings-general-policy-row">
+          <div>
+            <div class="settings-field-label">{{ t('diary_access.policy_label') }}</div>
+            <p class="settings-general-policy-description">{{ t('diary_access.policy_description') }}</p>
+          </div>
+          <NSwitch
+            :value="accessMode === 'protected'"
+            :loading="policyLoading || policySaving"
+            :disabled="!policyLoaded || policyLoading || policySaving"
+            :aria-label="t('diary_access.policy_label')"
+            data-testid="diary-access-policy-switch"
+            @update:value="requestPolicyChange"
+          />
+        </div>
+        <p v-if="policyError" class="settings-general-policy-error" role="alert">{{ policyError }}</p>
+      </div>
     </div>
+    <DiaryAccessPolicyDialog
+      :open="policyDialogOpen"
+      :target-mode="dialogTargetMode"
+      :busy="policySaving"
+      :error="policyError"
+      @submit="submitPolicyChange"
+      @cancel="policyDialogOpen = false"
+    />
   </section>
 </template>
+
+<style scoped>
+.settings-general-policy-card { display: grid; gap: 12px; }
+.settings-general-policy-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.settings-general-policy-description { margin: 4px 0 0; color: var(--text-muted); font-size: .9rem; }
+.settings-general-policy-error { margin: 0; color: #b91c1c; font-size: .9rem; }
+</style>

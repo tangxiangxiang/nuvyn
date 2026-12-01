@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import app from '../index.js'
 import {
   authenticatedRequest,
@@ -21,6 +21,7 @@ beforeEach(() => {
 
 afterEach(() => {
   closeAuthTestContext(context)
+  vi.unstubAllEnvs()
 })
 
 function protectedJson(path: string, body: unknown): Request {
@@ -33,10 +34,51 @@ function protectedJson(path: string, body: unknown): Request {
 }
 
 describe('D8.1 Diary access routes', () => {
+  it('initializes in Standard Mode and changes policy only through the authenticated server route', async () => {
+    vi.stubEnv('NUVYN_MASTER_KEY', '5a'.repeat(32))
+    const policy = await app.fetch(authenticatedRequest(context, '/api/diary/access/policy'))
+    expect(policy.status).toBe(200)
+    expect(await policy.json()).toEqual({ mode: 'standard' })
+
+    const initialize = await app.fetch(protectedJson('/api/diary/access/initialize', {}))
+    expect(initialize.status).toBe(200)
+    const initialized = await initialize.json() as { state: string; mode: string; capability: string }
+    expect(initialized).toMatchObject({ state: 'UNLOCKED', mode: 'standard' })
+    expect(initialized.capability).toMatch(/^[A-Za-z0-9_-]{43}$/)
+
+    const protectedPolicy = await app.fetch(protectedJson('/api/diary/access/policy', {
+      mode: 'protected', password: PASSWORD,
+    }))
+    expect(protectedPolicy.status).toBe(200)
+    expect(await protectedPolicy.json()).toEqual({ mode: 'protected' })
+    await expect(context.runtime.diaryAccess.status(context.session.id)).resolves.toMatchObject({
+      state: 'LOCKED', mode: 'protected',
+    })
+
+    const wrongPassword = await app.fetch(protectedJson('/api/diary/access/policy', {
+      mode: 'standard', password: 'wrong-diary-password',
+    }))
+    expect(wrongPassword.status).toBe(401)
+    expect(await wrongPassword.json()).toMatchObject({ code: 'diary-access-invalid-password' })
+    expect(context.runtime.diaryAccess.accessPolicy(context.session.id)).toEqual({ mode: 'protected' })
+
+    const standardPolicy = await app.fetch(protectedJson('/api/diary/access/policy', {
+      mode: 'standard', password: PASSWORD,
+    }))
+    expect(standardPolicy.status).toBe(200)
+    expect(await standardPolicy.json()).toEqual({ mode: 'standard' })
+    await expect(context.runtime.diaryAccess.status(context.session.id)).resolves.toMatchObject({
+      state: 'UNLOCKED', mode: 'standard',
+    })
+
+    const unauthenticated = await app.fetch(new Request('http://localhost/api/diary/access/policy'))
+    expect(unauthenticated.status).toBe(401)
+  })
+
   it('sets up exactly once, exposes only an opaque capability, and locks it', async () => {
     const initial = await app.fetch(authenticatedRequest(context, '/api/diary/access/status'))
     expect(initial.status).toBe(200)
-    expect(await initial.json()).toEqual({ state: 'UNINITIALIZED' })
+    expect(await initial.json()).toEqual({ state: 'UNINITIALIZED', mode: 'standard' })
 
     const setup = await app.fetch(protectedJson('/api/diary/access/setup', { password: PASSWORD }))
     expect(setup.status).toBe(201)
@@ -70,7 +112,7 @@ describe('D8.1 Diary access routes', () => {
       authenticatedRequest(context, '/api/diary/access/status'),
       setupBody.capability,
     ))
-    expect(await locked.json()).toEqual({ state: 'LOCKED' })
+    expect(await locked.json()).toEqual({ state: 'LOCKED', mode: 'protected' })
   })
 
   it('keeps wrong-password unlock locked and issues a new session-bound capability on success', async () => {
@@ -98,7 +140,7 @@ describe('D8.1 Diary access routes', () => {
       authenticatedRequest(context, '/api/diary/access/status'),
       first.capability,
     ))
-    expect(await old.json()).toEqual({ state: 'LOCKED' })
+    expect(await old.json()).toEqual({ state: 'LOCKED', mode: 'protected' })
 
     const current = await app.fetch(withDiaryCapability(
       context,

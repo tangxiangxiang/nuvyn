@@ -59,6 +59,7 @@ watch(activeScope, (scope) => {
 const settingsRequestTick = ref(0)
 const noteTabletImageCommand = ref<(() => void) | null>(null)
 const ledgerSettingsOpen = ref(false)
+const diarySettingsOpen = ref(false)
 const ledgerAnalysisExportCommand = ref<(() => Promise<void>) | null>(null)
 const vaultScopeChangeCommand = ref<((scope: 'note' | 'diary') => Promise<boolean>) | null>(null)
 const diaryViewToggleCommand = ref<((mode: 'diary' | 'events' | 'tasks') => void) | null>(null)
@@ -98,10 +99,16 @@ function closeGlobalAi(): void {
 function requestSettings(): void {
   settingsRequestTick.value += 1
   if (route.path === '/ledger' || route.path.startsWith('/ledger/')) ledgerSettingsOpen.value = true
+  else if (route.path === '/diary' || route.path.startsWith('/diary/')) diarySettingsOpen.value = true
+}
+
+function closeWorkspaceSettings(): void {
+  ledgerSettingsOpen.value = false
+  diarySettingsOpen.value = false
 }
 
 function navigateToAttachmentReference(reference: AttachmentReference, destination: 'owner' | 'source' = 'owner'): void {
-  ledgerSettingsOpen.value = false
+  closeWorkspaceSettings()
   void nextTick(() => {
     if (reference.owner.kind === 'note') {
       const path = destination === 'source' && reference.sourcePath && reference.navigable
@@ -170,6 +177,9 @@ watch([canExportDiary, () => auth.user.value?.username], () => {
   diaryAnalysisExportOpen.value = false
 }, { flush: 'sync' })
 const isLedgerRoute = computed(() => workspaceKind.value === 'ledger')
+watch(isDiaryRoute, (isDiary) => {
+  if (!isDiary) diarySettingsOpen.value = false
+}, { flush: 'sync' })
 const isBoardHomeRoute = computed(() => route.name === 'board' || route.name === 'board-folder')
 const usesWorkspacePullRefresh = computed(() => isLedgerRoute.value || isBoardHomeRoute.value || workspaceKind.value === 'diary')
 const ledgerZenEligible = computed(() => (
@@ -433,7 +443,7 @@ function cancelDiaryAccess(): void {
 }
 
 async function lockDiary(): Promise<void> {
-  if (diaryLockBusy.value || !diaryAccess.isUnlocked.value) return
+  if (diaryLockBusy.value || !diaryAccess.isUnlocked.value || diaryAccess.mode.value !== 'protected') return
   diaryLockBusy.value = true
   try {
     await diaryAccess.lock()
@@ -566,6 +576,7 @@ provide(VaultViewModeKey, { mode: viewMode, set: setViewMode, toggle: toggleView
     :username="auth.user.value?.username"
     :logout-busy="auth.transitionKind.value === 'logout'"
     :diary-unlocked="diaryAccess.isUnlocked.value"
+    :diary-lock-enabled="diaryAccess.mode.value === 'protected'"
     :diary-lock-busy="diaryLockBusy"
     @open-search="onOpenSearch"
     @open-diary-analysis-export="openDiaryAnalysisExport"
@@ -583,9 +594,9 @@ provide(VaultViewModeKey, { mode: viewMode, set: setViewMode, toggle: toggleView
     @close="closeGlobalAi"
   />
   <SettingsModal
-    v-if="isLedgerRoute"
-    :open="ledgerSettingsOpen"
-    @close="ledgerSettingsOpen = false"
+    v-if="isLedgerRoute || isDiaryRoute"
+    :open="isLedgerRoute ? ledgerSettingsOpen : diarySettingsOpen"
+    @close="closeWorkspaceSettings"
     @navigate-reference="navigateToAttachmentReference"
   />
   <section

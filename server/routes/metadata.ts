@@ -95,7 +95,7 @@ metadataRoutes.post('/api/metadata/migrate', async (c) => {
     const response = rejectManagedDiaryPrivateMetadata(c)
     if (response) return response
   }
-  const bodyAccess = requireDiaryVaultBodyAccess(c)
+  const bodyAccess = await requireDiaryVaultBodyAccess(c)
   if (bodyAccess) return bodyAccess
   const report = await runMetadataMigration()
   const health = await refreshTagIdentityHealth(metadataDb(), CONTENT_DIR, report)
@@ -107,7 +107,7 @@ metadataRoutes.get('/api/metadata/cleanup/preview', async (c) => {
     const response = rejectManagedDiaryPrivateMetadata(c)
     if (response) return response
   }
-  const bodyAccess = requireDiaryVaultBodyAccess(c)
+  const bodyAccess = await requireDiaryVaultBodyAccess(c)
   if (bodyAccess) return bodyAccess
   return c.json(await previewFrontmatterCleanup(metadataDb()))
 })

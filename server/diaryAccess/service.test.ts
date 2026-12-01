@@ -1,10 +1,10 @@
 import Database from 'better-sqlite3'
 import { randomBytes } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
-import { applyMigrations } from '../db.js'
+import { applyMigrations, LATEST_SCHEMA_VERSION } from '../db.js'
 import { KdfGuard } from '../auth/kdfGuard.js'
-import { SCRYPT_KEY_BYTES } from '../auth/password.js'
-import { unwrapDiaryDek, wrapDiaryDek } from './crypto.js'
+import { SCRYPT_KEY_BYTES, SCRYPT_MAXMEM, SCRYPT_N, SCRYPT_P, SCRYPT_R, SCRYPT_SALT_BYTES } from '../auth/password.js'
+import { deriveDiaryKek, unwrapDiaryDek, wrapDiaryDek } from './crypto.js'
 import {
   DIARY_ACCESS_CAPABILITY_HEADER,
   DiaryAccessService,
@@ -15,6 +15,14 @@ import {
 
 const PASSWORD = 'diary-access-test-password'
 const VAULT_ID = 'test-vault-01'
+const TEST_MASTER_KEY = Buffer.alloc(SCRYPT_KEY_BYTES, 0x5a)
+
+function masterKeyOptions() {
+  return {
+    getExistingMasterKey: () => Buffer.from(TEST_MASTER_KEY),
+    getOrCreateMasterKey: () => Buffer.from(TEST_MASTER_KEY),
+  }
+}
 
 function makeService(
   db: Database.Database,
@@ -24,7 +32,7 @@ function makeService(
     valid: true,
     expiresAt: now + 60_000,
   }),
-  options: Pick<DiaryAccessServiceOptions, 'unwrapDek'> = {},
+  options: Pick<DiaryAccessServiceOptions, 'unwrapDek' | 'getExistingMasterKey' | 'getOrCreateMasterKey'> = {},
 ): DiaryAccessService {
   return new DiaryAccessService({
     db,
@@ -54,11 +62,11 @@ describe('D8.1 Diary access foundation', () => {
     applyMigrations(db)
     const service = makeService(db)
 
-    expect(service.status(7)).toEqual({ state: 'UNINITIALIZED' })
+    await expect(service.status(7)).resolves.toEqual({ state: 'UNINITIALIZED', mode: 'standard' })
     const setup = await service.setup(7, PASSWORD)
     expect(setup.state).toBe('UNLOCKED')
     expect(setup.capability).not.toContain(PASSWORD)
-    expect(service.status(7, setup.capability).state).toBe('UNLOCKED')
+    await expect(service.status(7, setup.capability)).resolves.toMatchObject({ state: 'UNLOCKED', mode: 'protected' })
     expect(service.isCapabilityValid(7, setup.capability)).toBe(true)
     expect(service.isCapabilityValid(8, setup.capability)).toBe(false)
 
@@ -70,7 +78,7 @@ describe('D8.1 Diary access foundation', () => {
     expect(row.wrapped_dek).toBeTruthy()
 
     await service.lock(7)
-    expect(service.status(7, setup.capability).state).toBe('LOCKED')
+    await expect(service.status(7, setup.capability)).resolves.toMatchObject({ state: 'LOCKED', mode: 'protected' })
     db.close()
   })
 
@@ -86,9 +94,9 @@ describe('D8.1 Diary access foundation', () => {
     })
 
     const restarted = makeService(db)
-    expect(restarted.status(7).state).toBe('LOCKED')
+    await expect(restarted.status(7)).resolves.toMatchObject({ state: 'LOCKED', mode: 'protected' })
     const unlocked = await restarted.unlock(7, PASSWORD)
-    expect(restarted.status(7, unlocked.capability).state).toBe('UNLOCKED')
+    await expect(restarted.status(7, unlocked.capability)).resolves.toMatchObject({ state: 'UNLOCKED', mode: 'protected' })
     db.close()
   })
 
@@ -110,7 +118,7 @@ describe('D8.1 Diary access foundation', () => {
     await original.lock(7)
 
     const relocated = makeService(db, 1_700_000_000_000, relocatedVaultId)
-    expect(relocated.status(7)).toEqual({ state: 'LOCKED' })
+    await expect(relocated.status(7)).resolves.toMatchObject({ state: 'LOCKED', mode: 'protected' })
     const unlocked = await relocated.unlock(7, PASSWORD)
     expect(unlocked.state).toBe('UNLOCKED')
 
@@ -124,6 +132,167 @@ describe('D8.1 Diary access foundation', () => {
     })
     expect(writtenAfterRelocation).toMatchObject({ raw: '# after relocation\n', encrypted: true })
     expect(db.prepare('SELECT vault_id FROM diary_access_config WHERE id = 1').get()).toEqual({ vault_id: oldVaultId })
+    db.close()
+  })
+
+  it('migrates existing v60 Diary access rows as Protected Mode without changing their password envelope', async () => {
+    const db = new Database(':memory:')
+    applyMigrations(db, 60)
+    const salt = randomBytes(SCRYPT_SALT_BYTES)
+    const dek = randomBytes(SCRYPT_KEY_BYTES)
+    const guard = new KdfGuard({ concurrency: 1, maxQueue: 2, maxQueueWaitMs: 10_000 })
+    const kek = await deriveDiaryKek(PASSWORD, salt, guard)
+    const envelope = wrapDiaryDek(kek, dek, VAULT_ID)
+    db.prepare(`
+      INSERT INTO diary_access_config (
+        id, format_version, kdf_algorithm, kdf_version, kdf_n, kdf_r, kdf_p,
+        kdf_maxmem, salt, wrap_algorithm, wrap_version, wrap_nonce, wrapped_dek,
+        wrap_tag, vault_id, created_at, updated_at
+      ) VALUES (1, 1, 'scrypt', 1, ?, ?, ?, ?, ?, 'aes-256-gcm', 1, ?, ?, ?, ?, 1, 1)
+    `).run(SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_MAXMEM, salt, envelope.nonce, envelope.wrappedDek, envelope.tag, VAULT_ID)
+    kek.fill(0)
+
+    applyMigrations(db)
+    expect((db.prepare('SELECT version FROM schema_version').get() as { version: number }).version).toBe(LATEST_SCHEMA_VERSION)
+    const migrated = db.prepare('SELECT * FROM diary_access_config WHERE id = 1').get() as Record<string, unknown>
+    expect(migrated.access_mode).toBe('protected')
+    expect(migrated.wrapped_dek).toEqual(envelope.wrappedDek)
+    expect(migrated.server_wrapped_dek).toBeNull()
+
+    const service = makeService(db)
+    await expect(service.status(7)).resolves.toMatchObject({ state: 'LOCKED', mode: 'protected' })
+    const unlocked = await service.unlock(7, PASSWORD)
+    const context = { documentId: 'pre-upgrade-diary', logicalPath: 'diary/2026-01-01' }
+    const encoded = await service.withBodyOperation(7, unlocked.capability, (operation) => operation.encrypt('preserved', context))
+    expect(encoded).toBeTruthy()
+    expect(dek.every((byte) => byte === 0)).toBe(false)
+    dek.fill(0)
+    db.close()
+  })
+
+  it('initializes new Diaries in Standard Mode and recovers the same DEK after a service restart', async () => {
+    const db = new Database(':memory:')
+    applyMigrations(db)
+    const options = masterKeyOptions()
+    const first = makeService(db, 1_700_000_000_000, VAULT_ID, undefined, options)
+    expect(first.accessPolicy(7)).toEqual({ mode: 'standard' })
+    const initialized = await first.initializeStandard(7)
+    expect(initialized).toMatchObject({ state: 'UNLOCKED', mode: 'standard' })
+    const context = { documentId: 'standard-diary', logicalPath: 'diary/2026-01-02' }
+    const ciphertext = await first.withBodyOperation(7, initialized.capability, (operation) => operation.encrypt('same key', context))
+    await first.lock(7)
+
+    const restarted = makeService(db, 1_700_000_000_000, VAULT_ID, undefined, options)
+    const resumed = await restarted.status(7)
+    expect(resumed).toMatchObject({ state: 'UNLOCKED', mode: 'standard' })
+    await expect(restarted.withBodyOperation(7, resumed.capability, (operation) => operation.decrypt(ciphertext!, context)))
+      .resolves.toMatchObject({ raw: 'same key', encrypted: true })
+    db.close()
+  })
+
+  it('fails closed when a Standard Mode Diary cannot access its original server master key', async () => {
+    const db = new Database(':memory:')
+    applyMigrations(db)
+    const options = masterKeyOptions()
+    const first = makeService(db, 1_700_000_000_000, VAULT_ID, undefined, options)
+    const initialized = await first.initializeStandard(7)
+    const context = { documentId: 'missing-master-key', logicalPath: 'diary/2026-01-03' }
+    const ciphertext = await first.withBodyOperation(7, initialized.capability, (operation) => operation.encrypt('preserved ciphertext', context))
+
+    const unavailable = makeService(db, 1_700_000_000_000, VAULT_ID, undefined, {
+      getExistingMasterKey: () => undefined,
+      getOrCreateMasterKey: () => { throw new Error('must not replace a missing key') },
+    })
+    await expect(unavailable.status(7)).rejects.toMatchObject({ code: 'diary-access-unavailable', status: 503 })
+    expect(unavailable.accessPolicy(7)).toEqual({ mode: 'standard' })
+
+    const restored = makeService(db, 1_700_000_000_000, VAULT_ID, undefined, options)
+    const resumed = await restored.status(7)
+    await expect(restored.withBodyOperation(7, resumed.capability, (operation) => operation.decrypt(ciphertext!, context)))
+      .resolves.toMatchObject({ raw: 'preserved ciphertext', encrypted: true })
+    db.close()
+  })
+
+  it('rewraps one DEK from Protected to Standard and removes the password envelope', async () => {
+    const db = new Database(':memory:')
+    applyMigrations(db)
+    const options = masterKeyOptions()
+    const service = makeService(db, 1_700_000_000_000, VAULT_ID, undefined, options)
+    const protectedSession = await service.setup(7, PASSWORD)
+    const context = { documentId: 'rewrap-diary', logicalPath: 'diary/2026-02-03' }
+    const ciphertext = await service.withBodyOperation(7, protectedSession.capability, (operation) => operation.encrypt('not rewritten', context))
+
+    await expect(service.changeAccessMode(7, 'standard', 'wrong-diary-access-password'))
+      .rejects.toMatchObject({ code: 'diary-access-invalid-password', status: 401 })
+    expect(service.isCapabilityValid(7, protectedSession.capability)).toBe(true)
+    expect((db.prepare('SELECT access_mode FROM diary_access_config WHERE id = 1').get() as { access_mode: string }).access_mode).toBe('protected')
+
+    await expect(service.changeAccessMode(7, 'standard', PASSWORD)).resolves.toEqual({ mode: 'standard' })
+    expect(service.isCapabilityValid(7, protectedSession.capability)).toBe(false)
+    const row = db.prepare('SELECT * FROM diary_access_config WHERE id = 1').get() as Record<string, unknown>
+    expect(row.access_mode).toBe('standard')
+    expect(row.salt).toBeNull()
+    expect(row.wrapped_dek).toBeNull()
+    expect(row.server_wrapped_dek).toBeTruthy()
+    await expect(service.unlock(7, PASSWORD)).rejects.toMatchObject({ code: 'diary-access-invalid-state' })
+
+    const status = await service.status(7)
+    await expect(service.withBodyOperation(7, status.capability, (operation) => operation.decrypt(ciphertext!, context)))
+      .resolves.toMatchObject({ raw: 'not rewritten', encrypted: true })
+    db.close()
+  })
+
+  it('rewraps the same Standard DEK under a new password and revokes automatic access', async () => {
+    const db = new Database(':memory:')
+    applyMigrations(db)
+    const options = masterKeyOptions()
+    const service = makeService(db, 1_700_000_000_000, VAULT_ID, undefined, options)
+    const standard = await service.initializeStandard(7)
+    const context = { documentId: 'rewrap-back-diary', logicalPath: 'diary/2026-02-04' }
+    const ciphertext = await service.withBodyOperation(7, standard.capability, (operation) => operation.encrypt('still encrypted', context))
+
+    await expect(service.changeAccessMode(7, 'protected', PASSWORD)).resolves.toEqual({ mode: 'protected' })
+    expect(service.isCapabilityValid(7, standard.capability)).toBe(false)
+    await expect(service.status(7)).resolves.toMatchObject({ state: 'LOCKED', mode: 'protected' })
+    await expect(service.unlock(7, 'another-diary-password'))
+      .rejects.toMatchObject({ code: 'diary-access-invalid-password' })
+    const protectedSession = await service.unlock(7, PASSWORD)
+    await expect(service.withBodyOperation(7, protectedSession.capability, (operation) => operation.decrypt(ciphertext!, context)))
+      .resolves.toMatchObject({ raw: 'still encrypted', encrypted: true })
+
+    const row = db.prepare('SELECT * FROM diary_access_config WHERE id = 1').get() as Record<string, unknown>
+    expect(row.access_mode).toBe('protected')
+    expect(row.server_wrapped_dek).toBeNull()
+    expect(row.wrapped_dek).toBeTruthy()
+    db.close()
+  })
+
+  it('waits for active Diary operations before changing the access mode and rejects new leases', async () => {
+    const db = new Database(':memory:')
+    applyMigrations(db)
+    const service = makeService(db, 1_700_000_000_000, VAULT_ID, undefined, masterKeyOptions())
+    const standard = await service.initializeStandard(7)
+    const hold = deferred<void>()
+    const entered = deferred<void>()
+    const active = service.withBodyOperation(7, standard.capability, async (operation) => {
+      entered.resolve()
+      await hold.promise
+      operation.assertCurrent()
+      return 'finished'
+    })
+    await entered.promise
+    let changed = false
+    const transition = service.changeAccessMode(7, 'protected', PASSWORD).then((value) => {
+      changed = true
+      return value
+    })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(changed).toBe(false)
+    await expect(service.withBodyOperation(7, standard.capability, () => 'new lease')).resolves.toBeNull()
+    hold.resolve()
+    await expect(active).resolves.toBe('finished')
+    await expect(transition).resolves.toEqual({ mode: 'protected' })
+    expect(changed).toBe(true)
     db.close()
   })
 
@@ -149,31 +318,31 @@ describe('D8.1 Diary access foundation', () => {
     await service.setup(7, PASSWORD)
 
     db.prepare('UPDATE diary_access_config SET kdf_n = ? WHERE id = 1').run(1)
-    expect(() => service.status(7)).toThrowError(expect.objectContaining({
+    await expect(service.status(7)).rejects.toMatchObject({
       code: 'diary-access-unavailable',
       status: 503,
-    }))
+    })
 
     db.prepare('UPDATE diary_access_config SET kdf_n = ?, format_version = ? WHERE id = 1')
       .run(32_768, 99)
-    expect(() => service.status(7)).toThrowError(expect.objectContaining({
+    await expect(service.status(7)).rejects.toMatchObject({
       code: 'diary-access-unavailable',
       status: 503,
-    }))
+    })
 
     db.prepare('UPDATE diary_access_config SET format_version = ?, vault_id = ? WHERE id = 1')
       .run(1, '')
-    expect(() => service.status(7)).toThrowError(expect.objectContaining({
+    await expect(service.status(7)).rejects.toMatchObject({
       code: 'diary-access-unavailable',
       status: 503,
-    }))
+    })
 
     db.prepare('UPDATE diary_access_config SET vault_id = ?, wrapped_dek = ? WHERE id = 1')
       .run(VAULT_ID, Buffer.alloc(1))
-    expect(() => service.status(7)).toThrowError(expect.objectContaining({
+    await expect(service.status(7)).rejects.toMatchObject({
       code: 'diary-access-unavailable',
       status: 503,
-    }))
+    })
     db.close()
   })
 
@@ -425,7 +594,7 @@ describe('D8.1 Diary access foundation', () => {
     })
     await expect(lock).resolves.toEqual({ state: 'LOCKED' })
     expect(unpublishedDek.every((byte) => byte === 0)).toBe(true)
-    expect(service.status(7).state).toBe('LOCKED')
+    await expect(service.status(7)).resolves.toMatchObject({ state: 'LOCKED', mode: 'protected' })
     db.close()
   })
 
@@ -451,7 +620,7 @@ describe('D8.1 Diary access foundation', () => {
     })
     await expect(logout).resolves.toBeUndefined()
     expect(unpublishedDek.every((byte) => byte === 0)).toBe(true)
-    expect(service.status(7).state).toBe('LOCKED')
+    await expect(service.status(7)).resolves.toMatchObject({ state: 'LOCKED', mode: 'protected' })
     db.close()
   })
 
@@ -483,7 +652,7 @@ describe('D8.1 Diary access foundation', () => {
       status: 409,
     })
     expect(unpublishedDek.every((byte) => byte === 0)).toBe(true)
-    expect(service.status(7).state).toBe('LOCKED')
+    await expect(service.status(7)).resolves.toMatchObject({ state: 'LOCKED', mode: 'protected' })
     db.close()
   })
 
