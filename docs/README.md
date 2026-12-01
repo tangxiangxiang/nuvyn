@@ -98,7 +98,7 @@ Ledger planning documents below are historical implementation lineage, not curre
 - [Ledger UI Integration Implementation Plan (Historical Planning)](design/ledger-ui-integration-implementation-plan.md)
 - [Ledger Historical Period Navigation PRD (Historical Planning)](design/ledger-period-navigation-prd.md)
 - [Ledger Historical Period Navigation Implementation Plan (Historical Planning)](design/ledger-period-navigation-implementation-plan.md)
-- [Logo](design/logo.md)
+- [Water Seal logo and brand motion](design/logo.md)
 - [Icon System](design/icon-system.md)
 - [Icon Usage](design/icon-usage.md)
 

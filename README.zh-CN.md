@@ -6,7 +6,9 @@ Nuvyn 是面向个人数字生活的 Personal OS。
 
 它是一个自托管、单 owner 的统一系统，包含 Note、Diary、Ledger、Board 四个一级 Workspace，分别承载知识、经历、财务和视觉化思考，并让它们处在同一个个人上下文中。属于你的数字生活空间。笔记始终是普通文件；Nuvyn 在此基础上提供 Vue 界面、安全的服务端文件操作、SQLite 元数据、显式 Git 版本和浏览器草稿恢复。
 
-![Nuvyn 标志](public/logo.svg)
+![Nuvyn 标志「润木之印」](public/logo.svg)
+
+了解 Nuvyn 标志[「润木之印」的设计寓意](docs/design/logo.md#润木之印)。
 
 ## 主要能力
 

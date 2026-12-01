@@ -1,20 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
-  <defs>
-    <linearGradient id="nuvyn-brand-gradient" gradientUnits="userSpaceOnUse" x1="64" y1="64" x2="960" y2="960">
-      <stop offset="0%" stop-color="#A78BFA" />
-      <stop offset="100%" stop-color="#5B6EE1" />
-    </linearGradient>
-  </defs>
-  <g fill="url(#nuvyn-brand-gradient)">
-
-    <circle cx="512" cy="512" r="224" />
-
-    <path d="M 645.722 343.080 L 692.391 296.411 L 727.589 331.609 L 680.920 378.278 Z" />
-
-    <path d="M 804.605 322.802 A 348.444 348.444 0 1 1 701.198 219.395 A 119.778 119.778 0 0 0 804.605 322.802 Z M 773.082 366.955 A 169.556 169.556 0 0 1 657.045 250.918 A 298.667 298.667 0 1 0 773.082 366.955 Z" />
-
-    <path d="M 901.916 291.388 A 448 448 0 1 1 732.612 122.084 A 119.778 119.778 0 0 0 706.843 164.700 A 398.222 398.222 0 1 0 859.300 317.157 A 119.778 119.778 0 0 0 901.916 291.388 Z" />
-
-    <circle cx="819.984" cy="204.016" r="70" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" width="1024" height="1024">
+  <defs><linearGradient id="brand" gradientUnits="userSpaceOnUse" x1="64" y1="64" x2="960" y2="960"><stop stop-color="#A78BFA"/><stop offset="1" stop-color="#5B6EE1"/></linearGradient></defs>
+  <g stroke="url(#brand)" stroke-width="48" stroke-linecap="round">
+    <path d="M886.370 312.944 A424 424 0 1 1 711.056 137.630"/>
+    <circle cx="512" cy="512" r="266"/>
+  </g>
+  <circle cx="811.813" cy="212.187" r="64" fill="url(#brand)"/>
+  <!-- Five separate water glyph strokes. -->
+  <g stroke="url(#brand)" stroke-width="30" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M487.22 344.84 C522.50 384.32 514.10 430.52 503.18 472.52 C477.98 557.36 488.06 624.56 537.62 679.16"/>
+    <path d="M417.86 371.08 C459.86 390.40 446.42 436.60 401.06 467.68"/>
+    <path d="M565.82 350.92 C600.26 381.16 588.50 430.72 561.62 456.76"/>
+    <path d="M434.66 515.16 C411.98 551.28 414.50 623.52 435.50 671.40"/>
+    <path d="M580.10 506.76 C557.42 551.28 587.66 618.48 622.94 657.12"/>
   </g>
 </svg>

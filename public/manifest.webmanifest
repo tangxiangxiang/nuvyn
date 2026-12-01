@@ -10,25 +10,25 @@
   "theme_color": "#f8fafc",
   "icons": [
     {
-      "src": "/logo.svg?brand=core-orbit-v1",
+      "src": "/logo.svg?brand=water-seal-v2",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
     },
     {
-      "src": "/pwa-192.png?brand=core-orbit-v1",
+      "src": "/pwa-192.png?brand=water-seal-v2",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/pwa-512.png?brand=core-orbit-v1",
+      "src": "/pwa-512.png?brand=water-seal-v2",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/pwa-maskable-512.png?brand=core-orbit-v1",
+      "src": "/pwa-maskable-512.png?brand=water-seal-v2",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"

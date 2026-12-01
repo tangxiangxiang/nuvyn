@@ -1,8 +1,10 @@
 # Nuvyn Logo Design Final Closure
 
-**Status:** Closed / Design baseline
+**Status:** Archived / Historical design baseline
 
 **Date:** 2026-08-03
+
+The current mark and brand motion are documented in [Water Seal and brand motion](../../design/logo.md).
 
 ## 1. Decision
 

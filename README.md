@@ -6,7 +6,9 @@ Nuvyn is a Personal OS for your digital life.
 
 It is a self-hosted, single-owner system whose first-level Workspaces are Note, Diary, Ledger, and Board: knowledge, experiences, finances, and visual thinking in one connected personal context. Your notes remain ordinary files; Nuvyn adds a Vue interface, safe server-side mutations, SQLite metadata, explicit Git versions, and browser draft recovery.
 
-![Nuvyn logo](public/logo.svg)
+![Nuvyn Water Seal logo](public/logo.svg)
+
+Read about the design of [Water Seal (润木之印)](docs/design/logo.md#water-seal), the Nuvyn logo.
 
 ## Highlights
 

@@ -1021,7 +1021,7 @@ onBeforeUnmount(() => {
         @click="onBrandClick"
       >
         <span class="brand-content">
-          <img class="brand-logo" :src="'/logo-48.png?brand=core-orbit-v1'" :alt="t('nav.logo_alt')" width="24" height="24" draggable="false" />
+          <img class="brand-logo" :src="'/logo-48.png?brand=water-seal-v2'" :alt="t('nav.logo_alt')" width="24" height="24" draggable="false" />
           <span class="brand-wordmark">Nuvyn</span>
         </span>
       </NButton>
