@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import { applyMigrations, LATEST_SCHEMA_VERSION } from '../db.js'
 import { KdfGuard } from '../auth/kdfGuard.js'
+import { AuthRateLimiter } from '../auth/rateLimit.js'
 import { SCRYPT_KEY_BYTES, SCRYPT_MAXMEM, SCRYPT_N, SCRYPT_P, SCRYPT_R, SCRYPT_SALT_BYTES } from '../auth/password.js'
 import { deriveDiaryKek, unwrapDiaryDek, wrapDiaryDek } from './crypto.js'
 import {
@@ -219,13 +220,16 @@ describe('D8.1 Diary access foundation', () => {
     const options = masterKeyOptions()
     const service = makeService(db, 1_700_000_000_000, VAULT_ID, undefined, options)
     const protectedSession = await service.setup(7, PASSWORD)
+    const remembered = service.rememberDevice(7, protectedSession.capability)
+    const originalConfig = db.prepare('SELECT * FROM diary_access_config WHERE id = 1').get() as Record<string, unknown>
     const context = { documentId: 'rewrap-diary', logicalPath: 'diary/2026-02-03' }
     const ciphertext = await service.withBodyOperation(7, protectedSession.capability, (operation) => operation.encrypt('not rewritten', context))
 
     await expect(service.changeAccessMode(7, 'standard', 'wrong-diary-access-password'))
       .rejects.toMatchObject({ code: 'diary-access-invalid-password', status: 401 })
     expect(service.isCapabilityValid(7, protectedSession.capability)).toBe(true)
-    expect((db.prepare('SELECT access_mode FROM diary_access_config WHERE id = 1').get() as { access_mode: string }).access_mode).toBe('protected')
+    expect(service.resumeRememberedDevice(7, remembered.token)).toEqual(protectedSession)
+    expect(db.prepare('SELECT * FROM diary_access_config WHERE id = 1').get()).toEqual(originalConfig)
 
     await expect(service.changeAccessMode(7, 'standard', PASSWORD)).resolves.toEqual({ mode: 'standard' })
     expect(service.isCapabilityValid(7, protectedSession.capability)).toBe(false)
@@ -239,6 +243,53 @@ describe('D8.1 Diary access foundation', () => {
     const status = await service.status(7)
     await expect(service.withBodyOperation(7, status.capability, (operation) => operation.decrypt(ciphertext!, context)))
       .resolves.toMatchObject({ raw: 'not rewritten', encrypted: true })
+    db.close()
+  })
+
+  it('applies the existing unlock rate limit to password reverification before disabling Protected Mode', async () => {
+    const db = new Database(':memory:')
+    applyMigrations(db)
+    const now = 1_700_000_000_000
+    const limiter = new AuthRateLimiter({ threshold: 1, baseRetryMs: 1_000, now: () => now })
+    const service = new DiaryAccessService({
+      db,
+      kdfGuard: new KdfGuard({ concurrency: 1, maxQueue: 2, maxQueueWaitMs: 10_000 }),
+      now: () => now,
+      getVaultId: () => VAULT_ID,
+      resolveAuthSession: () => ({ valid: true, expiresAt: now + 60_000 }),
+      getExistingMasterKey: masterKeyOptions().getExistingMasterKey,
+      getOrCreateMasterKey: masterKeyOptions().getOrCreateMasterKey,
+      unlockLimiter: limiter,
+    })
+    const protectedSession = await service.setup(7, PASSWORD)
+    const originalConfig = db.prepare('SELECT * FROM diary_access_config WHERE id = 1').get() as Record<string, unknown>
+
+    await expect(service.changeAccessMode(7, 'standard', 'wrong-diary-access-password'))
+      .rejects.toMatchObject({ code: 'diary-access-rate-limited', status: 429, retryAfterMs: 1_000 })
+    await expect(service.changeAccessMode(7, 'standard', PASSWORD))
+      .rejects.toMatchObject({ code: 'diary-access-rate-limited', status: 429 })
+    expect(service.isCapabilityValid(7, protectedSession.capability)).toBe(true)
+    expect(db.prepare('SELECT * FROM diary_access_config WHERE id = 1').get()).toEqual(originalConfig)
+    db.close()
+  })
+
+  it('preserves the password envelope when a verified Protected-to-Standard conversion fails', async () => {
+    const db = new Database(':memory:')
+    applyMigrations(db)
+    const options = masterKeyOptions()
+    const configured = makeService(db, 1_700_000_000_000, VAULT_ID, undefined, options)
+    const protectedSession = await configured.setup(7, PASSWORD)
+    const originalConfig = db.prepare('SELECT * FROM diary_access_config WHERE id = 1').get()
+    const unavailable = makeService(db, 1_700_000_000_000, VAULT_ID, undefined, {
+      ...options,
+      getOrCreateMasterKey: () => { throw new Error('master key unavailable') },
+    })
+
+    await expect(unavailable.changeAccessMode(7, 'standard', PASSWORD))
+      .rejects.toMatchObject({ code: 'diary-access-unavailable', status: 503 })
+    expect(unavailable.accessPolicy(7)).toEqual({ mode: 'protected' })
+    expect(db.prepare('SELECT * FROM diary_access_config WHERE id = 1').get()).toEqual(originalConfig)
+    expect(configured.isCapabilityValid(7, protectedSession.capability)).toBe(true)
     db.close()
   })
 

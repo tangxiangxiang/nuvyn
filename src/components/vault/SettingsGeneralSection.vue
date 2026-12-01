@@ -76,8 +76,15 @@ async function submitPolicyChange(password: string): Promise<void> {
     accessMode.value = policy.mode
     policyDialogOpen.value = false
     await refreshDiaryAccessSession()
-  } catch {
-    policyError.value = t('diary_access.policy_change_failed')
+  } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error
+      ? (error as { code?: unknown }).code
+      : undefined
+    policyError.value = code === 'diary-access-invalid-password'
+      ? t('diary_access.invalid_password')
+      : code === 'diary-access-rate-limited'
+        ? t('auth.rate_limited_generic')
+        : t('diary_access.policy_change_failed')
     try {
       accessMode.value = (await getDiaryAccessPolicy()).mode
       policyLoaded.value = true

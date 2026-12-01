@@ -3,6 +3,7 @@ import app from '../index.js'
 import {
   authenticatedRequest,
   closeAuthTestContext,
+  cookieFromResponse,
   createAuthenticatedTestContext,
   jsonRequest,
   withDiaryCapability,
@@ -73,6 +74,48 @@ describe('D8.1 Diary access routes', () => {
 
     const unauthenticated = await app.fetch(new Request('http://localhost/api/diary/access/policy'))
     expect(unauthenticated.status).toBe(401)
+  })
+
+  it('requires password reverification to disable Protected Mode despite an active capability and Remember Device cookie', async () => {
+    vi.stubEnv('NUVYN_MASTER_KEY', '5a'.repeat(32))
+    const setup = await app.fetch(jsonRequest('/api/diary/access/setup', {
+      method: 'POST',
+      origin: context.runtime.config.publicOrigin,
+      cookie: context.cookie,
+      body: { password: PASSWORD, rememberDevice: true },
+    }))
+    expect(setup.status).toBe(201)
+    const { capability } = await setup.json() as { capability: string }
+    const rememberedCookie = cookieFromResponse(setup)
+    const authContext = { cookie: `${context.cookie}; ${rememberedCookie}` }
+    const originalConfig = context.db.prepare('SELECT * FROM diary_access_config WHERE id = 1').get()
+    const requestWithCapability = (body: unknown) => withDiaryCapability(
+      authContext,
+      jsonRequest('/api/diary/access/policy', {
+        method: 'POST',
+        origin: context.runtime.config.publicOrigin,
+        cookie: authContext.cookie,
+        body,
+      }),
+      capability,
+    )
+
+    const withoutPassword = await app.fetch(requestWithCapability({ mode: 'standard' }))
+    expect(withoutPassword.status).toBe(401)
+    expect(await withoutPassword.json()).toMatchObject({ code: 'diary-access-invalid-password' })
+
+    const wrongPassword = await app.fetch(requestWithCapability({ mode: 'standard', password: 'wrong-diary-password' }))
+    expect(wrongPassword.status).toBe(401)
+    expect(await wrongPassword.json()).toMatchObject({ code: 'diary-access-invalid-password' })
+    expect(context.runtime.diaryAccess.accessPolicy(context.session.id)).toEqual({ mode: 'protected' })
+    expect(context.db.prepare('SELECT * FROM diary_access_config WHERE id = 1').get()).toEqual(originalConfig)
+    expect(context.runtime.diaryAccess.isCapabilityValid(context.session.id, capability)).toBe(true)
+
+    const verified = await app.fetch(requestWithCapability({ mode: 'standard', password: PASSWORD }))
+    expect(verified.status).toBe(200)
+    expect(await verified.json()).toEqual({ mode: 'standard' })
+    expect(verified.headers.get('set-cookie')).toContain('Max-Age=0')
+    expect(context.runtime.diaryAccess.isCapabilityValid(context.session.id, capability)).toBe(false)
   })
 
   it('sets up exactly once, exposes only an opaque capability, and locks it', async () => {

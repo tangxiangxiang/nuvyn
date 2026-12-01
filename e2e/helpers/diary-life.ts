@@ -63,7 +63,7 @@ export async function openEmptyDiaryDay(page: Page, cell: Locator, open = () => 
   await expect(page.getByTestId('diary-bullet-editor')).toBeVisible()
 }
 
-export async function unlockDiary(page: Page) {
+export async function unlockDiary(page: Page, rememberDevice = false) {
   const password = page.locator('#diary-access-password')
   const calendar = page.locator('.diary-life-calendar')
   const unlockButton = page.getByRole('button', { name: /解锁日程|Unlock Diary/i })
@@ -74,6 +74,7 @@ export async function unlockDiary(page: Page) {
     await expect(password).toBeVisible()
   }
   await password.fill('e2e-diary-access-password-strong-123')
+  if (rememberDevice) await page.getByTestId('diary-remember-device').click()
   const confirmation = page.locator('#diary-access-confirm')
   if (await confirmation.count()) await confirmation.fill('e2e-diary-access-password-strong-123')
   await page.locator('.diary-access-dialog').getByRole('button', { name: /Set up and unlock|Unlock|设置并解锁|解锁/, exact: true }).click()

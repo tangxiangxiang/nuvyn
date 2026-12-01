@@ -336,6 +336,58 @@ describe('SettingsModal', () => {
     expect(document.body.querySelector('.diary-access-policy-dialog')).not.toBeNull()
   })
 
+  it('requires the current Diary password to disable the lock and clears it whenever the dialog closes', async () => {
+    getDiaryAccessPolicy.mockResolvedValue({ mode: 'protected' })
+    const wrapper = mountSettings({ startOnGeneral: true })
+    await flushPromises()
+    const diarySwitch = wrapper.getComponent(NSwitch)
+    expect(diarySwitch.props('value')).toBe(true)
+
+    diarySwitch.vm.$emit('update:value', false)
+    await flushPromises()
+    const dialog = document.body.querySelector<HTMLFormElement>('.diary-access-policy-dialog')!
+    expect(dialog.querySelectorAll('#diary-access-policy-password')).toHaveLength(1)
+    expect(dialog.querySelector('#diary-access-policy-password')?.getAttribute('autocomplete')).toBe('current-password')
+    expect(dialog.querySelector('#diary-access-policy-confirm')).toBeNull()
+    inputValue(dialog.querySelector<HTMLInputElement>('#diary-access-policy-password')!, 'wrong-current-password')
+    setDiaryAccessPolicy.mockRejectedValueOnce(Object.assign(new Error('password rejected'), {
+      code: 'diary-access-invalid-password',
+    }))
+    dialog.requestSubmit()
+    await flushPromises()
+
+    expect(setDiaryAccessPolicy).toHaveBeenCalledWith('standard', 'wrong-current-password')
+    expect(diarySwitch.props('value')).toBe(true)
+    expect(document.body.querySelector('.diary-access-policy-dialog')).not.toBeNull()
+    expect(document.body.querySelector('.diary-access-policy-error')?.textContent).toContain('日记访问密码错误')
+
+    setDiaryAccessPolicy.mockRejectedValueOnce(Object.assign(new Error('rate limited'), {
+      code: 'diary-access-rate-limited',
+    }))
+    document.body.querySelector<HTMLFormElement>('.diary-access-policy-dialog')!.requestSubmit()
+    await flushPromises()
+    expect(document.body.querySelector('.diary-access-policy-error')?.textContent).toContain('尝试次数过多')
+    expect(diarySwitch.props('value')).toBe(true)
+
+    const cancel = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.diary-access-policy-dialog button'))
+      .find(button => button.textContent?.trim() === '取消')!
+    cancel.click()
+    await flushPromises()
+    expect(document.body.querySelector('.diary-access-policy-dialog')).toBeNull()
+    expect(diarySwitch.props('value')).toBe(true)
+
+    diarySwitch.vm.$emit('update:value', false)
+    await flushPromises()
+    expect(document.body.querySelector<HTMLInputElement>('#diary-access-policy-password')?.value).toBe('')
+    inputValue(document.body.querySelector<HTMLInputElement>('#diary-access-policy-password')!, 'correct-current-password')
+    document.body.querySelector<HTMLFormElement>('.diary-access-policy-dialog')!.requestSubmit()
+    await flushPromises()
+
+    expect(setDiaryAccessPolicy).toHaveBeenLastCalledWith('standard', 'correct-current-password')
+    expect(diarySwitch.props('value')).toBe(false)
+    expect(document.body.querySelector('.diary-access-policy-dialog')).toBeNull()
+  })
+
   it('opens on AI with active navigation, real providers, URL placeholder, and saved-key status', async () => {
     const wrapper = mountSettings()
     await flushPromises()
