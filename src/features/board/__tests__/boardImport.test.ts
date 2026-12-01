@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { CURRENT_BOARD_SCENE_VERSION } from '../../../../shared/boardProtocol'
 import { BoardApiError, type BoardAggregate, type CreateImportedBoardOptions } from '../api'
 import type { AssetUploadResult } from '../assetClient'
 import {
@@ -24,7 +25,7 @@ function boardFor(input: CreateImportedBoardOptions): BoardAggregate {
     sceneRecord: {
       boardId: input.boardId,
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       revision: 0,
       scene: input.scene,
     },
@@ -185,6 +186,7 @@ describe('Board native Excalidraw import', () => {
     const imported = await importBoardFromExcalidrawFile(file(), null, dependencies)
 
     expect(imported.metadata.id).toBe('generated-1')
+    expect(dependencies.createBoard).toHaveBeenCalledOnce()
     expect(dependencies.getBoardPreview).toHaveBeenCalledWith('generated-1')
     expect(dependencies.cleanup).not.toHaveBeenCalled()
   })

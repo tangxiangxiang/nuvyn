@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryBoardCheckpointStore } from '../checkpointStore'
 import { createBoardCheckpointScheduler } from '../checkpointScheduler'
-import type { BoardScene } from '../../../../shared/boardProtocol'
+import { CURRENT_BOARD_SCENE_VERSION, type BoardScene } from '../../../../shared/boardProtocol'
 
 interface RuntimeScene { id: number }
 
@@ -22,7 +22,7 @@ describe('Board checkpoint scheduler', () => {
   function createScheduler(store = createMemoryBoardCheckpointStore()) {
     const scheduler = createBoardCheckpointScheduler<RuntimeScene>({
       boardId: 'board-a',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       initialRuntimeScene: { id: 0 },
       initialBaseRevision: 3,
       serialize: scene,

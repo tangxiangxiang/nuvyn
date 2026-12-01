@@ -7,6 +7,7 @@ import { createDoc, gotoVaultReady, openDoc } from './helpers/edit-program'
 import { chooseDocumentExport } from './helpers/document-export'
 import type { Page } from '@playwright/test'
 import { sanitizeStaticNoteSvg } from '../shared/noteSvg'
+import { CURRENT_BOARD_SCENE_VERSION } from '../shared/boardProtocol'
 
 async function openMenu(page: Page, path: string) {
   const row = page.locator(`[data-tree-key="file:${path}"]`)
@@ -42,7 +43,7 @@ test('downloads self-contained HTML and reads the actual file offline at desktop
   expect(boardResponse.status()).toBe(201)
   const boardId = (await boardResponse.json()).metadata.id
   const sceneSave = await request.put(`/api/board/${boardId}/scene`, { data: {
-    engine: 'excalidraw', sceneVersion: 1, expectedRevision: 0,
+    engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, expectedRevision: 0,
     scene: { engineData: { elements: [{ id: 'offline-box', type: 'rectangle', x: 0, y: 0, width: 200, height: 100, angle: 0, strokeColor: '#1e1e1e', backgroundColor: '#a5d8ff', fillStyle: 'solid', strokeWidth: 1, strokeStyle: 'solid', roughness: 1, opacity: 100, groupIds: [], frameId: null, roundness: null, seed: 1, version: 1, versionNonce: 1, isDeleted: false, boundElements: null, updated: 1, link: null, locked: false }], fileMap: {} }, persistentAppState: {}, assetRefs: [] },
   } })
   expect(sceneSave.status()).toBe(200)

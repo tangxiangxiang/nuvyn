@@ -894,9 +894,19 @@ async function canLeave() {
   return !busy.value && !attachmentBusy.value && (!dirty.value || await confirm('放弃未保存的修改？'))
 }
 async function close() {
-  if (await canLeave()) {
+  const dateToRestore = selected.value
+  const isCurrent = capturePrivateOperation()
+  if (await canLeave() && isCurrent()) {
     await discardPendingAttachments()
+    if (!isCurrent()) return
     resetForm()
+    if (dateToRestore) {
+      await nextTick()
+      if (!isCurrent()) return
+      const trigger = [...document.querySelectorAll<HTMLButtonElement>('.diary-life-calendar .life-date-action')]
+        .find(button => button.closest('.life-date')?.getAttribute('data-date') === dateToRestore)
+      trigger?.focus({ preventScroll: true })
+    }
   }
 }
 function editDay() {

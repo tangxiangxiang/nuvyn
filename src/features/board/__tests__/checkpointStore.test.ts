@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { createMemoryBoardCheckpointStore } from '../checkpointStore'
 import type { BoardCheckpoint, PendingBoardAsset } from '../recoveryTypes'
+import { CURRENT_BOARD_SCENE_VERSION } from '../../../../shared/boardProtocol'
 
 function checkpoint(boardId: string, localRevision = 3): BoardCheckpoint {
   return {
     boardId,
-    sceneVersion: 1,
+    sceneVersion: CURRENT_BOARD_SCENE_VERSION,
     baseRevision: 2,
     localRevision,
     scene: { engineData: { elements: [{ id: localRevision }], fileMap: {} }, persistentAppState: {}, assetRefs: [] },

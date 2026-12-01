@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { BoardScene } from '../../../../shared/boardProtocol'
+import { CURRENT_BOARD_SCENE_VERSION, type BoardScene } from '../../../../shared/boardProtocol'
 import { BoardApiError, type SaveBoardSceneRequest, type SaveBoardSceneResponse } from '../api'
 import { createBoardSaveCoordinator } from '../saveCoordinator'
 
@@ -31,7 +31,7 @@ describe('Board Save Coordinator', () => {
     return { save, coordinator: createBoardSaveCoordinator<RuntimeScene>({
       boardId: 'board-1',
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       currentServerRevision: 3,
       initialRuntimeScene: { id: 0 },
       initialFingerprint: '0',
@@ -52,7 +52,7 @@ describe('Board Save Coordinator', () => {
     expect(save).toHaveBeenCalledWith('board-1', {
       expectedRevision: 3,
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       scene: scene({ id: 2 }),
     })
     expect(coordinator.getSnapshot()).toMatchObject({
@@ -134,7 +134,7 @@ describe('Board Save Coordinator', () => {
     const coordinator = createBoardSaveCoordinator<RuntimeScene>({
       boardId: 'board-1',
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       currentServerRevision: 3,
       initialBaseRevision: 3,
       initialLocalRevision: 8,
@@ -168,7 +168,7 @@ describe('Board Save Coordinator', () => {
     const coordinator = createBoardSaveCoordinator<RuntimeScene>({
       boardId: 'board-1',
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       currentServerRevision: 3,
       initialRuntimeScene: { id: 0 },
       initialFingerprint: '0',
@@ -194,7 +194,7 @@ describe('Board Save Coordinator', () => {
     const coordinator = createBoardSaveCoordinator<RuntimeScene>({
       boardId: 'board-1',
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       currentServerRevision: 3,
       initialRuntimeScene: { id: 0 },
       initialFingerprint: '0',
@@ -218,7 +218,7 @@ describe('Board Save Coordinator', () => {
     const coordinator = createBoardSaveCoordinator<RuntimeScene>({
       boardId: 'board-1',
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       currentServerRevision: 3,
       initialRuntimeScene: { id: 0 },
       initialFingerprint: '0',

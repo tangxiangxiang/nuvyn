@@ -962,7 +962,8 @@ export async function mountExcalidrawIsland(
       searchNavigation.activeSearchElementId = null
     }
     const reference = searchNavigation.responsiveReference ?? current
-    if (!viewportDimensionsMatch(reference, current)) applyResponsiveViewport(api, reference, current)
+    const target = resolveResponsiveBoardViewport(reference, current.viewportWidth, current.viewportHeight)
+    if (target && viewportChanged(current, target)) applyResponsiveViewport(api, reference, current)
     else updateViewportDataAttribute(api)
   }
 

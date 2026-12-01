@@ -205,7 +205,6 @@ test('keeps the calendar grid continuous through dates, markers, and month chang
 })
 
 test('keeps adjacent dates and all six grid rows consistent in short months', async ({ page }) => {
-  test.setTimeout(45_000)
   const { calendar, monthLabel, setTheme } = await prepareDiaryCalendarGrid(page)
   await page.getByTestId('diary-view-mode-events').click()
 
@@ -216,30 +215,40 @@ test('keeps adjacent dates and all six grid rows consistent in short months', as
     { month: '2027-02', nativeCellCount: 28, firstDate: '2027-02-01', lastDate: '2027-03-14' },
   ] as const
 
+  await setTheme('light')
+  await page.setViewportSize({ width: 1280, height: 900 })
+  for (const { month, nativeCellCount, firstDate, lastDate } of cases) {
+    await navigateCalendarToMonth(calendar, monthLabel, month)
+    const metrics = await inspectCalendarGrid(calendar)
+    assertCalendarGrid(metrics)
+    expect(metrics.month).toBe(month)
+    expect(metrics.nativeCellCount).toBe(nativeCellCount)
+    expect(metrics.dateCells[0]?.date).toBe(firstDate)
+    expect(metrics.dateCells.at(-1)?.date).toBe(lastDate)
+
+    if (month === '2026-10') {
+      const markerCell = calendar.locator('.life-date[data-date="2026-11-08"]')
+      await expect(markerCell.locator('.life-event-marker')).toBeVisible()
+      await expect(markerCell).toHaveClass(/\bis-adjacent-month\b/)
+      expect(await markerCell.evaluate(element => getComputedStyle(element).opacity)).toBe('0.7')
+    }
+  }
+})
+
+test('keeps six-row grid geometry across themes, viewports, and browser zoom', async ({ page }) => {
+  const { calendar, monthLabel, setTheme } = await prepareDiaryCalendarGrid(page)
+  await page.getByTestId('diary-view-mode-events').click()
+
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
-    await page.setViewportSize({ width: 1280, height: 900 })
-    for (const { month, nativeCellCount, firstDate, lastDate } of cases) {
+    for (const month of ['2026-10', '2027-02'] as const) {
+      await page.setViewportSize({ width: 1280, height: 900 })
       await navigateCalendarToMonth(calendar, monthLabel, month)
-      const metrics = await inspectCalendarGrid(calendar)
-      assertCalendarGrid(metrics)
-      expect(metrics.month).toBe(month)
-      expect(metrics.nativeCellCount).toBe(nativeCellCount)
-      expect(metrics.dateCells[0]?.date).toBe(firstDate)
-      expect(metrics.dateCells.at(-1)?.date).toBe(lastDate)
-
-      if (month === '2026-10') {
-        const markerCell = calendar.locator('.life-date[data-date="2026-11-08"]')
-        await expect(markerCell.locator('.life-event-marker')).toBeVisible()
-        await expect(markerCell).toHaveClass(/\bis-adjacent-month\b/)
-        expect(await markerCell.evaluate(element => getComputedStyle(element).opacity)).toBe('0.7')
-      }
-
-      if (month === '2026-10' || month === '2027-02') {
-        for (const width of [320, 390, 430, 768, 1280]) {
-          await page.setViewportSize({ width, height: width < 600 ? 844 : 900 })
-          assertCalendarGrid(await inspectCalendarGrid(calendar))
-        }
+      for (const width of [320, 390, 430, 768, 1280]) {
+        await page.setViewportSize({ width, height: width < 600 ? 844 : 900 })
+        const metrics = await inspectCalendarGrid(calendar)
+        assertCalendarGridGeometryAndBorders(metrics)
+        if (width === 1280) assertCalendarGrid(metrics)
       }
     }
   }

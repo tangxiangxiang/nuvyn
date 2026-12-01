@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createCanonicalEmptyBoardScene } from '../../../../shared/boardProtocol'
+import { createCanonicalEmptyBoardScene, CURRENT_BOARD_SCENE_VERSION } from '../../../../shared/boardProtocol'
 import { getBoardPreview, type BoardAggregate } from '../api'
 import { fetchAssetBlob } from '../assetClient'
 import { excalidrawAdapter } from '../engine/excalidrawAdapter'
@@ -11,7 +11,7 @@ vi.mock('../assetClient', () => ({ fetchAssetBlob: vi.fn() }))
 function board(): BoardAggregate {
   return {
     metadata: { id: 'board', title: 'Diagram', folderId: null, thumbnailAssetId: null, createdAt: 1, updatedAt: 2, lastOpenedAt: null },
-    sceneRecord: { boardId: 'board', engine: 'excalidraw', sceneVersion: 1, revision: 3, scene: createCanonicalEmptyBoardScene() },
+    sceneRecord: { boardId: 'board', engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, revision: 3, scene: createCanonicalEmptyBoardScene() },
   }
 }
 

@@ -862,7 +862,6 @@ test('Diary NavBar icon controls share the standard size across viewport widths'
     '[data-testid="diary-view-mode-events"]',
     '[data-testid="diary-view-mode-tasks"]',
     '.nav-search',
-    '[data-testid="global-ai-trigger"]',
     '.theme-toggle',
     '[data-testid="account-button"]',
   ]
@@ -870,6 +869,7 @@ test('Diary NavBar icon controls share the standard size across viewport widths'
   for (const width of viewportWidths) {
     await page.setViewportSize({ width, height: 900 })
     await expect(page.getByTestId('diary-event-list-toggle')).toHaveCount(0)
+    await expect(page.getByTestId('global-ai-trigger')).toHaveCount(0)
     const controls = selectors.map(selector => page.locator(`.navbar .nav-actions ${selector}`))
     for (const control of controls) await expect(control).toBeVisible()
     await expect(page.locator('.navbar .nav-actions button:visible')).toHaveCount(controls.length)
@@ -1166,12 +1166,13 @@ test('clears the date highlight on Escape after opening with a pointer', async (
   await page.mouse.move(0, 0)
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('diary-day-dialog')).toHaveCount(0)
-  await expect(cell.locator('.life-date-action')).toHaveAttribute('aria-pressed', 'false')
+  const dateAction = cell.locator('.life-date-action')
+  await expect(dateAction).toHaveAttribute('aria-pressed', 'false')
+  await expect(dateAction).toBeFocused()
   const badge = cell.locator('.life-date-badge')
   const focusRing = () => badge.evaluate(element => getComputedStyle(element, '::before').outlineStyle)
-  await expect.poll(focusRing).toBe('none')
+  await expect.poll(focusRing).toBe('solid')
 
-  const dateAction = cell.locator('.life-date-action')
   const lunarTrigger = cell.locator('.life-date-lunar')
   const lunarModal = page.locator('#diary-lunar-calendar-modal')
   await lunarTrigger.focus()

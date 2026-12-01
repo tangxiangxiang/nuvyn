@@ -14,7 +14,9 @@ const libraryMocks = vi.hoisted(() => ({
 
 const excalidrawMocks = vi.hoisted(() => ({
   convertToExcalidrawElements: vi.fn(() => [{ id: 'material-image-1' }]),
-  getCommonBounds: vi.fn(() => [100, 40, 180, 90]),
+  getCommonBounds: vi.fn((elements?: Array<{ id?: string }>) => elements?.[0]?.id === 'legacy-distant-main'
+    ? [16000, -12000, 16120, -11920]
+    : [100, 40, 180, 90]),
   sceneCoordsToViewportCoords: vi.fn(({ sceneX, sceneY }: { sceneX: number; sceneY: number }, appState: { zoom: { value: number }; scrollX: number; scrollY: number; offsetLeft: number; offsetTop: number }) => ({
     x: sceneX * appState.zoom.value + appState.scrollX + appState.offsetLeft,
     y: sceneY * appState.zoom.value + appState.scrollY + appState.offsetTop,
@@ -81,6 +83,32 @@ function getRenderedExcalidrawProps(): Record<string, unknown> {
 }
 
 describe('mountExcalidrawIsland', () => {
+  it('does not fit an empty legacy Board', async () => {
+    reactMocks.createRoot.mockReturnValue({ render: reactMocks.render, unmount: reactMocks.unmount })
+    const container = document.createElement('div')
+    const setViewport = vi.fn()
+    const api = {
+      isDestroyed: false,
+      getSceneElements: () => [],
+      getSceneElementsIncludingDeleted: () => [],
+      getSceneElementsMapIncludingDeleted: () => new Map(),
+      getAppState: () => ({
+        zoom: { value: 1 }, scrollX: 0, scrollY: 0, width: 800, height: 600, offsetLeft: 0, offsetTop: 0,
+      }),
+      getViewportOffsets: () => ({ left: 0, top: 0, right: 0, bottom: 0 }),
+      getFiles: () => ({}),
+      setViewport,
+      onScrollChange: () => () => {},
+    }
+    const island = await mountExcalidrawIsland({ container, initialScene, theme: 'light', langCode: 'en' })
+    const props = getRenderedExcalidrawProps()
+    ;(props.onExcalidrawAPI as (api: unknown) => void)(api)
+    await (props.onInitialize as (api: unknown) => Promise<void>)(api)
+
+    expect(setViewport).not.toHaveBeenCalled()
+    island.unmount()
+  })
+
   it('ignores the initial runtime snapshot when it only normalizes persisted defaults', async () => {
     reactMocks.createRoot.mockReturnValue({ render: reactMocks.render, unmount: reactMocks.unmount })
     const container = document.createElement('div')
@@ -376,12 +404,14 @@ describe('mountExcalidrawIsland', () => {
     reactMocks.createRoot.mockReturnValue({ render: reactMocks.render, unmount: reactMocks.unmount })
     const container = document.createElement('div')
     const element = { id: 'legacy-visible', x: 100, y: 40, width: 80, height: 50, isDeleted: false }
+    const distantMain = { id: 'legacy-distant-main', x: 16000, y: -12000, width: 120, height: 80, isDeleted: false }
+    const elements = [element, distantMain]
     const setViewport = vi.fn()
     const api = {
       isDestroyed: false,
-      getSceneElements: () => [element],
-      getSceneElementsIncludingDeleted: () => [element],
-      getSceneElementsMapIncludingDeleted: () => new Map([[element.id, element]]),
+      getSceneElements: () => elements,
+      getSceneElementsIncludingDeleted: () => elements,
+      getSceneElementsMapIncludingDeleted: () => new Map(elements.map((item) => [item.id, item])),
       getAppState: () => ({
         zoom: { value: 1 }, scrollX: 12, scrollY: -8, width: 800, height: 600, offsetLeft: 0, offsetTop: 0,
       }),
@@ -393,7 +423,7 @@ describe('mountExcalidrawIsland', () => {
     const island = await mountExcalidrawIsland({
       container,
       initialScene: {
-        elements: [element],
+        elements,
         appState: { zoom: 1, scrollX: 12, scrollY: -8 },
         files: {},
       },
@@ -405,6 +435,7 @@ describe('mountExcalidrawIsland', () => {
     await (props.onInitialize as (api: unknown) => Promise<void>)(api)
 
     expect(setViewport).not.toHaveBeenCalled()
+    expect(excalidrawMocks.getCommonBounds).toHaveBeenCalledOnce()
     island.unmount()
   })
 

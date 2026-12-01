@@ -58,7 +58,7 @@ test('copies a Board reference into a Note, follows saved edits, and handles del
     elements[0]!.width += 100
     elements[0]!.height = 1000
     const save = await request.put(`/api/board/${boardId}/scene`, {
-      data: { expectedRevision: saved.sceneRecord.revision, engine: 'excalidraw', sceneVersion: 1, scene },
+      data: { expectedRevision: saved.sceneRecord.revision, engine: 'excalidraw', sceneVersion: saved.sceneRecord.sceneVersion, scene },
     })
     expect(save.status()).toBe(200)
     const nextRevision = (await save.json()).revision

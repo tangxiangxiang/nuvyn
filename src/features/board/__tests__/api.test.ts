@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { CURRENT_BOARD_SCENE_VERSION } from '../../../../shared/boardProtocol'
 
 const authFetch = vi.hoisted(() => vi.fn())
 vi.mock('../../../lib/auth-session', () => ({ authFetch }))
@@ -89,14 +90,14 @@ describe('Board API mutation uncertainty', () => {
     await expect(saveBoardScene('board/1', {
       expectedRevision: 3,
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       scene,
     })).resolves.toEqual({ revision: 4, updatedAt: 123 })
 
     expect(authFetch).toHaveBeenCalledWith('/api/board/board%2F1/scene', {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ expectedRevision: 3, engine: 'excalidraw', sceneVersion: 1, scene }),
+      body: JSON.stringify({ expectedRevision: 3, engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, scene }),
     })
   })
 

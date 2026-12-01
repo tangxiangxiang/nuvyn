@@ -89,6 +89,17 @@ describe('Board Scene Asset integrity validation', () => {
     expect(() => normalizeBoardScene(value, LEGACY_BOARD_SCENE_VERSION)).toThrow('Unsupported persistentAppState field: viewport')
   })
 
+  it('continues to read legacy V1 viewport fields', () => {
+    const legacy = {
+      engineData: { elements: [], fileMap: {} },
+      persistentAppState: { zoom: 0.75, scrollX: -120, scrollY: 80 },
+      assetRefs: [],
+    }
+
+    expect(normalizeBoardScene(legacy, LEGACY_BOARD_SCENE_VERSION).persistentAppState)
+      .toEqual(legacy.persistentAppState)
+  })
+
   it.each([
     { centerX: Number.NaN, centerY: 0, zoom: 1, viewportWidth: 800, viewportHeight: 600 },
     { centerX: 0, centerY: 0, zoom: 0.01, viewportWidth: 800, viewportHeight: 600 },

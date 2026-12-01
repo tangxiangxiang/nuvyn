@@ -6,6 +6,7 @@ import type { Page, APIRequestContext } from '@playwright/test'
 import { expect, test } from './fixtures/auth'
 import { createDoc } from './helpers/edit-program'
 import { ensureVaultLeftDrawerOpen, toggleNotePanel } from './helpers/workspace-navigation'
+import { CURRENT_BOARD_SCENE_VERSION } from '../shared/boardProtocol'
 
 test.use({ hasTouch: true })
 
@@ -261,7 +262,7 @@ test('tablet rich reader retains diagrams, authored Flex, includes, snippets, Bo
     const board = await (await request.get(`/api/board/${boardId}`)).json()
     const savedBoard = await request.put(`/api/board/${boardId}/scene`, {
       data: {
-        expectedRevision: board.sceneRecord.revision, engine: 'excalidraw', sceneVersion: 1,
+        expectedRevision: board.sceneRecord.revision, engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION,
         scene: {
           engineData: { elements: [{
             id: 'tablet-box', type: 'rectangle', x: 0, y: 0, width: 400, height: 200,

@@ -9,6 +9,7 @@ import {
   waitForBoardSaved,
   waitForEditorReady,
 } from './helpers/board'
+import { CURRENT_BOARD_SCENE_VERSION } from '../shared/boardProtocol'
 
 interface BoardRuntimeViewport {
   centerX: number
@@ -171,7 +172,7 @@ test('Board global search finds saved text, opens the canvas, and tracks saved r
     const changed = await request.put(`/api/board/${encodeURIComponent(boardId)}/scene`, {
       data: {
         engine: 'excalidraw',
-        sceneVersion: 1,
+        sceneVersion: CURRENT_BOARD_SCENE_VERSION,
         expectedRevision: (await getBoard(request, boardId)).sceneRecord.revision,
         scene: savedTextScene('Java 线程同步实践', 'body-search-text-updated'),
       },
@@ -205,7 +206,7 @@ test('Board body search reveals a distant element without saving navigation and 
     const seeded = await request.put(`/api/board/${encodeURIComponent(boardId)}/scene`, {
       data: {
         engine: 'excalidraw',
-        sceneVersion: 1,
+        sceneVersion: CURRENT_BOARD_SCENE_VERSION,
         expectedRevision: beforeSeed.sceneRecord.revision,
         scene: await distantTextScene(page),
       },

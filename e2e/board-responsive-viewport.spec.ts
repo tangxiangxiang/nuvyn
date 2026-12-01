@@ -9,6 +9,7 @@ import {
   waitForBoardSaved,
   waitForEditorReady,
 } from './helpers/board'
+import { CURRENT_BOARD_SCENE_VERSION } from '../shared/boardProtocol'
 
 interface RuntimeViewport {
   centerX: number
@@ -46,11 +47,10 @@ const viewports = [
 
 test('Board restores the same scene-space viewport across device sizes without persisting adaptation', async ({ page, request }) => {
   const title = uniqueBoardTitle('responsive viewport')
-  const originalPageSize = page.viewportSize()
-  if (!originalPageSize) throw new Error('Expected a CSS viewport size')
   let boardId = ''
 
   try {
+    await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/board')
     boardId = await createBoardThroughUi(page)
     await waitForBoardSaved(page)
@@ -69,7 +69,7 @@ test('Board restores the same scene-space viewport across device sizes without p
     const seededResponse = await request.put(`/api/board/${encodeURIComponent(boardId)}/scene`, {
       data: {
         engine: 'excalidraw',
-        sceneVersion: 2,
+        sceneVersion: CURRENT_BOARD_SCENE_VERSION,
         expectedRevision: blankBoard.sceneRecord.revision,
         scene: {
           engineData: { elements, fileMap: {} },
@@ -91,6 +91,42 @@ test('Board restores the same scene-space viewport across device sizes without p
     const savedScene = seededBoard.sceneRecord.scene
     const savedViewport = savedScene.persistentAppState.viewport
     expect(savedViewport).toMatchObject({ centerX: 16000, centerY: -12000, zoom: 1 })
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(`/board/${encodeURIComponent(boardId)}`)
+    await waitForEditorReady(page)
+    await waitForBoardSaved(page)
+    const desktopReference = await readRuntimeViewport(page)
+    expect(Math.abs(desktopReference.centerX - 16000)).toBeLessThan(10)
+    expect(Math.abs(desktopReference.centerY + 12000)).toBeLessThan(10)
+    expect(Math.abs(desktopReference.zoom - savedViewport!.zoom)).toBeLessThan(0.025)
+
+    const dynamicCheckpointBaseline = await readCheckpoint(page, boardId)
+    const dynamicBoardBaseline = await getBoard(request, boardId)
+    expect(dynamicBoardBaseline.sceneRecord.revision).toBe(seededBoard.sceneRecord.revision)
+    expect(dynamicBoardBaseline.sceneRecord.scene).toEqual(savedScene)
+    expect(dynamicBoardBaseline.metadata.thumbnailAssetId).toBe(seededBoard.metadata.thumbnailAssetId)
+
+    await page.setViewportSize({ width: 430, height: 932 })
+    await expect.poll(async () => {
+      const current = await readRuntimeViewport(page)
+      return Math.hypot(current.viewportWidth - desktopReference.viewportWidth, current.viewportHeight - desktopReference.viewportHeight)
+    }).toBeGreaterThan(5)
+    await expect.poll(async () => Math.abs((await readRuntimeViewport(page)).zoom - desktopReference.zoom))
+      .toBeGreaterThan(0.025)
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await expect.poll(async () => {
+      const current = await readRuntimeViewport(page)
+      return Math.hypot(current.viewportWidth - desktopReference.viewportWidth, current.viewportHeight - desktopReference.viewportHeight)
+    }).toBeLessThan(2)
+    const restoredDesktop = await readRuntimeViewport(page)
+    expect(Math.abs(restoredDesktop.centerX - desktopReference.centerX), JSON.stringify({ desktopReference, restoredDesktop }))
+      .toBeLessThan(10)
+    expect(Math.abs(restoredDesktop.centerY - desktopReference.centerY), JSON.stringify({ desktopReference, restoredDesktop }))
+      .toBeLessThan(10)
+    expect(Math.abs(restoredDesktop.zoom - desktopReference.zoom), JSON.stringify({ desktopReference, restoredDesktop }))
+      .toBeLessThan(0.025)
 
     let checkpointBaseline: Awaited<ReturnType<typeof readCheckpoint>> | undefined
     for (const size of viewports) {
@@ -158,7 +194,7 @@ test('Board restores the same scene-space viewport across device sizes without p
       expect(Math.abs(liveViewport.zoom - expectedZoom)).toBeLessThan(Math.max(0.025, expectedZoom * 0.04))
     }
 
-    await page.setViewportSize(originalPageSize)
+    await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto(`/board/${encodeURIComponent(boardId)}`)
     await waitForEditorReady(page)
     await expect.poll(async () => {
@@ -172,8 +208,10 @@ test('Board restores the same scene-space viewport across device sizes without p
 
     await page.waitForTimeout(900)
     const finalBoard = await getBoard(request, boardId)
-    expect(finalBoard.sceneRecord.revision).toBe(seededBoard.sceneRecord.revision)
-    expect(finalBoard.sceneRecord.scene.persistentAppState.viewport).toEqual(savedViewport)
+    expect(finalBoard.sceneRecord.revision).toBe(dynamicBoardBaseline.sceneRecord.revision)
+    expect(finalBoard.sceneRecord.scene).toEqual(dynamicBoardBaseline.sceneRecord.scene)
+    expect(finalBoard.metadata.thumbnailAssetId).toBe(dynamicBoardBaseline.metadata.thumbnailAssetId)
+    expect(await readCheckpoint(page, boardId)).toEqual(dynamicCheckpointBaseline)
 
     const root = page.locator('[data-board-excalidraw-root]')
     await root.getByRole('button', { name: /Hand \(panning tool\)/ }).click()

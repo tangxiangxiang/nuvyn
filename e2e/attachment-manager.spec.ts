@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { expect, test } from './fixtures/auth'
+import { CURRENT_BOARD_SCENE_VERSION } from '../shared/boardProtocol'
 
 const PREVIEW_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -82,7 +83,7 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     const scene = await request.put(`/api/board/${boardId}/scene`, {
       data: {
         engine: 'excalidraw',
-        sceneVersion: 1,
+        sceneVersion: CURRENT_BOARD_SCENE_VERSION,
         expectedRevision: 0,
         scene: {
           engineData: {

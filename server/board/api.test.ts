@@ -19,6 +19,7 @@ import {
 } from '../assets/routes.js'
 import { __setBoardMaterialServiceForTesting } from './materialRoutes.js'
 import { BoardMaterialService } from './materialService.js'
+import { CURRENT_BOARD_SCENE_VERSION } from '../../shared/boardProtocol.js'
 import {
   closeAuthTestContext,
   createAuthenticatedTestContext,
@@ -292,7 +293,7 @@ describe('Board HTTP API', () => {
     now += 10
     const olderSave = await request(`/api/board/${bodyOlder.metadata.id}/scene`, {
       method: 'PUT',
-      body: { engine: 'excalidraw', sceneVersion: 1, expectedRevision: 0, scene: textScene([
+      body: { engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, expectedRevision: 0, scene: textScene([
         { id: 'older-hit', text: '死锁的四个必要条件' },
       ]) },
     })
@@ -302,7 +303,7 @@ describe('Board HTTP API', () => {
     now += 20
     const newerSave = await request(`/api/board/${bodyNewer.metadata.id}/scene`, {
       method: 'PUT',
-      body: { engine: 'excalidraw', sceneVersion: 1, expectedRevision: 0, scene: textScene([
+      body: { engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, expectedRevision: 0, scene: textScene([
         { id: 'first-hit', text: '锁等待形成死锁的原因' },
         { id: 'second-hit', text: '如何避免死锁' },
       ]) },
@@ -348,7 +349,7 @@ describe('Board HTTP API', () => {
     const board = await createBoard({ title: 'SQL notes' })
     const save = (expectedRevision: number, elements: Array<{ id: string; text: string }>) => request(
       `/api/board/${board.metadata.id}/scene`,
-      { method: 'PUT', body: { engine: 'excalidraw', sceneVersion: 1, expectedRevision, scene: textScene(elements) } },
+      { method: 'PUT', body: { engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, expectedRevision, scene: textScene(elements) } },
     )
     const search = async (query: string) => responseJson<{ items: Array<{ boardId: string; revision: number }> }>(
       await request('/api/board/search', { method: 'POST', body: { query } }),
@@ -395,7 +396,7 @@ describe('Board HTTP API', () => {
       method: 'PUT',
       body: {
         engine: 'excalidraw',
-        sceneVersion: 1,
+        sceneVersion: CURRENT_BOARD_SCENE_VERSION,
         expectedRevision: 0,
         scene: textScene([
           { id: 'case-sensitive-id', text: `SELECT FOR UPDATE: ${'x'.repeat(220)} a+b ${'y'.repeat(220)}` },
@@ -443,7 +444,7 @@ describe('Board HTTP API', () => {
       const board = await createBoard({ title: `Performance board ${index}` })
       const response = await request(`/api/board/${board.metadata.id}/scene`, {
         method: 'PUT',
-        body: { engine: 'excalidraw', sceneVersion: 1, expectedRevision: 0, scene: textScene(textElements) },
+        body: { engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, expectedRevision: 0, scene: textScene(textElements) },
       })
       expect(response.status).toBe(200)
     }
@@ -470,7 +471,7 @@ describe('Board HTTP API', () => {
     expect(initial.headers.get('Cache-Control')).toBe('no-store')
     expect(await responseJson(initial)).toMatchObject({ metadata: { lastOpenedAt: null }, sceneRecord: { revision: 0 } })
     const saved = await request(`/api/board/${board.metadata.id}/scene`, {
-      method: 'PUT', body: { engine: 'excalidraw', sceneVersion: 1, expectedRevision: 0, scene: scene() },
+      method: 'PUT', body: { engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, expectedRevision: 0, scene: scene() },
     })
     expect(saved.status).toBe(200)
     const result = await responseJson(await request(url))
@@ -493,7 +494,7 @@ describe('Board HTTP API', () => {
     expect(created.sceneRecord).toMatchObject({
       boardId: created.metadata.id,
       engine: 'excalidraw',
-      sceneVersion: 2,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       revision: 0,
       scene: {
         engineData: { elements: [], fileMap: {} },
@@ -645,7 +646,7 @@ describe('Board HTTP API', () => {
       method: 'PUT',
       body: {
         engine: 'excalidraw',
-        sceneVersion: 1,
+        sceneVersion: CURRENT_BOARD_SCENE_VERSION,
         expectedRevision: 0,
         revision: 999,
         serverRevision: 999,
@@ -664,7 +665,7 @@ describe('Board HTTP API', () => {
       method: 'PUT',
       body: {
         engine: 'excalidraw',
-        sceneVersion: 1,
+        sceneVersion: CURRENT_BOARD_SCENE_VERSION,
         expectedRevision: 0,
         scene: scene([]),
       },
@@ -678,7 +679,7 @@ describe('Board HTTP API', () => {
       method: 'PUT',
       body: {
         engine: 'excalidraw',
-        sceneVersion: 1,
+        sceneVersion: CURRENT_BOARD_SCENE_VERSION,
         expectedRevision: 1,
         scene: scene([missingAssetId]),
       },
@@ -700,7 +701,7 @@ describe('Board HTTP API', () => {
       method: 'PUT',
       body: {
         engine: 'excalidraw',
-        sceneVersion: 1,
+        sceneVersion: CURRENT_BOARD_SCENE_VERSION,
         expectedRevision: 0,
         scene: scene([assetId]),
       },
@@ -712,7 +713,7 @@ describe('Board HTTP API', () => {
       method: 'PUT',
       body: {
         engine: 'excalidraw',
-        sceneVersion: 1,
+        sceneVersion: CURRENT_BOARD_SCENE_VERSION,
         expectedRevision: 1,
         scene: {
           engineData: {
@@ -760,7 +761,7 @@ describe('Board HTTP API', () => {
       method: 'PUT',
       body: {
         engine: 'excalidraw',
-        sceneVersion: 1,
+        sceneVersion: CURRENT_BOARD_SCENE_VERSION,
         expectedRevision: 0,
         scene: persistedScene,
       },
@@ -808,7 +809,7 @@ describe('Board HTTP API', () => {
       method: 'PUT',
       body: {
         engine: 'excalidraw',
-        sceneVersion: 1,
+        sceneVersion: CURRENT_BOARD_SCENE_VERSION,
         expectedRevision: 0,
         scene: {
           engineData: {
@@ -925,7 +926,7 @@ describe('Board HTTP API', () => {
         method: 'PUT',
         body: {
           engine: 'excalidraw',
-          sceneVersion: 1,
+          sceneVersion: CURRENT_BOARD_SCENE_VERSION,
           expectedRevision: 0,
           scene: scene([assetId]),
         },
@@ -1015,7 +1016,7 @@ describe('Asset HTTP API', () => {
     expect((await uploadAsset(sceneAssetId)).status).toBe(200)
     expect((await request(`/api/board/${sceneBoard.metadata.id}/scene`, {
       method: 'PUT',
-      body: { engine: 'excalidraw', sceneVersion: 1, expectedRevision: 0, scene: scene([sceneAssetId]) },
+      body: { engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, expectedRevision: 0, scene: scene([sceneAssetId]) },
     })).status).toBe(200)
     expect((await request(`/api/assets/${sceneAssetId}/unreferenced`, { method: 'DELETE' })).status).toBe(204)
     expect((await request(`/api/assets/${sceneAssetId}`)).status).toBe(200)
@@ -1130,7 +1131,7 @@ describe('Asset HTTP API', () => {
     expect((await uploadAsset(assetId)).status).toBe(200)
     expect((await request(`/api/board/${board.metadata.id}/scene`, {
       method: 'PUT',
-      body: { engine: 'excalidraw', sceneVersion: 1, expectedRevision: 0, scene: scene([assetId]) },
+      body: { engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, expectedRevision: 0, scene: scene([assetId]) },
     })).status).toBe(200)
 
     __setDurableArtifactTestHooksForTesting({
@@ -1138,7 +1139,7 @@ describe('Asset HTTP API', () => {
     })
     const response = await request(`/api/board/${board.metadata.id}/scene`, {
       method: 'PUT',
-      body: { engine: 'excalidraw', sceneVersion: 1, expectedRevision: 1, scene: scene([]) },
+      body: { engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, expectedRevision: 1, scene: scene([]) },
     })
     expect(response.status).toBe(200)
     const body = await responseJson(response)

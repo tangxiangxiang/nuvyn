@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { expect, test } from './fixtures/auth'
+import { CURRENT_BOARD_SCENE_VERSION } from '../shared/boardProtocol'
 import {
   attachBrowserDiagnostics,
   boardCard,
@@ -73,7 +74,7 @@ test('Board V1 persists a drawn scene across reload and exposes it in Gallery/Se
     expect(initial.sceneRecord).toMatchObject({
       boardId,
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       revision: 0,
       scene: {
         engineData: { elements: [], fileMap: {} },

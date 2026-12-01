@@ -13,6 +13,7 @@ import { AssetService } from '../assets/service.js'
 import { AssetStorage } from '../assets/storage.js'
 import { BoardError } from './errors.js'
 import { BoardService } from './service.js'
+import { CURRENT_BOARD_SCENE_VERSION, LEGACY_BOARD_SCENE_VERSION } from '../../shared/boardProtocol.js'
 
 type Fixture = {
   root: string
@@ -120,7 +121,7 @@ describe('Board metadata and canonical scene storage', () => {
     expect(board.sceneRecord).toMatchObject({
       boardId: board.metadata.id,
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       revision: 0,
       scene: {
         engineData: { elements: [], fileMap: {} },
@@ -188,7 +189,7 @@ describe('Board metadata and canonical scene storage', () => {
       boardId: first.metadata.id,
       expectedRevision: 0,
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       scene: {
         engineData: {
           elements: [{ id: 'image-first', type: 'image', fileId: 'file-first', isDeleted: false }],
@@ -202,7 +203,7 @@ describe('Board metadata and canonical scene storage', () => {
       boardId: second.metadata.id,
       expectedRevision: 0,
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       scene: {
         engineData: {
           elements: [{ id: 'image-second', type: 'image', fileId: 'file-second', isDeleted: false }],
@@ -379,7 +380,7 @@ describe('Scene revision, references, and fail-closed reads', () => {
       boardId: board.metadata.id,
       expectedRevision: 0,
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       scene: scene([asset.id]),
     })
     expect(saved.revision).toBe(1)
@@ -391,7 +392,7 @@ describe('Scene revision, references, and fail-closed reads', () => {
       boardId: board.metadata.id,
       expectedRevision: 0,
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       scene: scene([]),
     })).rejects.toMatchObject({ code: 'BOARD_SCENE_REVISION_CONFLICT' })
 
@@ -410,7 +411,7 @@ describe('Scene revision, references, and fail-closed reads', () => {
       boardId: board.metadata.id,
       expectedRevision: 0,
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       scene: scene([first.id]),
     })
     const before = fixture.boards.getBoardMetadata(board.metadata.id)
@@ -428,7 +429,7 @@ describe('Scene revision, references, and fail-closed reads', () => {
       boardId: board.metadata.id,
       expectedRevision: 1,
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       scene: scene([second.id]),
     })).rejects.toThrow()
 
@@ -447,7 +448,7 @@ describe('Scene revision, references, and fail-closed reads', () => {
       boardId: board.metadata.id,
       expectedRevision: 0,
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       scene: scene([asset.id]),
     })).rejects.toMatchObject({ code: 'ASSET_BINARY_MISSING' })
     expect(fixture.db.prepare('SELECT revision FROM board_scenes WHERE board_id = ?').get(board.metadata.id)).toEqual({ revision: 0 })
@@ -460,7 +461,7 @@ describe('Scene revision, references, and fail-closed reads', () => {
       boardId: board.metadata.id,
       expectedRevision: 0,
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       scene: scene([asset.id]),
     })
     __setDurableArtifactTestHooksForTesting({
@@ -470,7 +471,7 @@ describe('Scene revision, references, and fail-closed reads', () => {
       boardId: board.metadata.id,
       expectedRevision: 1,
       engine: 'excalidraw',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       scene: scene([]),
     })
     __setDurableArtifactTestHooksForTesting(null)
@@ -480,13 +481,50 @@ describe('Scene revision, references, and fail-closed reads', () => {
     expect(await fs.readFile(fixture.storage.pathForAssetId(asset.id), 'utf8')).toBe('cleanup-failure')
   })
 
+  it('reads a legacy V1 scene without promoting or rewriting its stored version', async () => {
+    const board = fixture.boards.createBoard()
+    fixture.db.prepare(`
+      UPDATE board_scenes
+      SET scene_version = ?, persistent_app_state_json = ?
+      WHERE board_id = ?
+    `).run(LEGACY_BOARD_SCENE_VERSION, JSON.stringify({ zoom: 0.75, scrollX: -120, scrollY: 80 }), board.metadata.id)
+
+    const read = await fixture.boards.getBoard(board.metadata.id)
+
+    expect(read.sceneRecord.sceneVersion).toBe(LEGACY_BOARD_SCENE_VERSION)
+    expect(read.sceneRecord.scene.persistentAppState).toEqual({ zoom: 0.75, scrollX: -120, scrollY: 80 })
+    expect(fixture.db.prepare('SELECT scene_version FROM board_scenes WHERE board_id = ?').get(board.metadata.id))
+      .toEqual({ scene_version: LEGACY_BOARD_SCENE_VERSION })
+
+    const upgraded = await fixture.boards.saveBoardScene({
+      boardId: board.metadata.id,
+      expectedRevision: read.sceneRecord.revision,
+      engine: 'excalidraw',
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
+      scene: {
+        engineData: read.sceneRecord.scene.engineData,
+        persistentAppState: {
+          viewport: { centerX: -120, centerY: 80, zoom: 0.75, viewportWidth: 1200, viewportHeight: 800 },
+        },
+        assetRefs: read.sceneRecord.scene.assetRefs,
+      },
+    })
+
+    expect(upgraded.revision).toBe(1)
+    const afterEdit = await fixture.boards.getBoard(board.metadata.id)
+    expect(afterEdit.sceneRecord.sceneVersion).toBe(CURRENT_BOARD_SCENE_VERSION)
+    expect(afterEdit.sceneRecord.scene.persistentAppState.viewport).toEqual({
+      centerX: -120, centerY: 80, zoom: 0.75, viewportWidth: 1200, viewportHeight: 800,
+    })
+  })
+
   it('fails closed on corrupt JSON and a future scene version', async () => {
     const board = fixture.boards.createBoard()
     fixture.db.prepare('UPDATE board_scenes SET engine_data_json = ? WHERE board_id = ?').run('not-json', board.metadata.id)
     await expect(fixture.boards.getBoard(board.metadata.id)).rejects.toMatchObject({ code: 'BOARD_SCENE_CORRUPT' })
 
     const future = fixture.boards.createBoard()
-    fixture.db.prepare('UPDATE board_scenes SET scene_version = ? WHERE board_id = ?').run(2, future.metadata.id)
+    fixture.db.prepare('UPDATE board_scenes SET scene_version = ? WHERE board_id = ?').run(CURRENT_BOARD_SCENE_VERSION + 1, future.metadata.id)
     await expect(fixture.boards.getBoard(future.metadata.id)).rejects.toMatchObject({ code: 'BOARD_SCENE_VERSION_UNSUPPORTED' })
   })
 

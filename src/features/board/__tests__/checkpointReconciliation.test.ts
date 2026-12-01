@@ -1,17 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import { reconcileBoardCheckpoint } from '../checkpointReconciliation'
-import { CURRENT_BOARD_SCENE_VERSION } from '../../../../shared/boardProtocol'
+import { CURRENT_BOARD_SCENE_VERSION, LEGACY_BOARD_SCENE_VERSION } from '../../../../shared/boardProtocol'
 import type { BoardCheckpoint } from '../recoveryTypes'
 import type { BoardSceneRecord } from '../../../../shared/boardProtocol'
 
 const scene = { engineData: { elements: [], fileMap: {} }, persistentAppState: {}, assetRefs: [] }
 
 function record(revision = 3): BoardSceneRecord {
-  return { boardId: 'board-a', engine: 'excalidraw', sceneVersion: 1, revision, scene }
+  return { boardId: 'board-a', engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, revision, scene }
 }
 
 function checkpoint(overrides: Partial<BoardCheckpoint> = {}): BoardCheckpoint {
-  return { boardId: 'board-a', sceneVersion: 1, baseRevision: 3, localRevision: 5, scene, savedAt: 10, ...overrides }
+  return { boardId: 'board-a', sceneVersion: CURRENT_BOARD_SCENE_VERSION, baseRevision: 3, localRevision: 5, scene, savedAt: 10, ...overrides }
 }
 
 describe('Board checkpoint reconciliation', () => {
@@ -34,8 +34,15 @@ describe('Board checkpoint reconciliation', () => {
 
   it('reconciles a legacy checkpoint with a current scene after additive schema evolution', () => {
     expect(reconcileBoardCheckpoint({
-      serverRecord: { ...record(), sceneVersion: CURRENT_BOARD_SCENE_VERSION },
-      checkpoint: checkpoint(),
+      serverRecord: record(),
+      checkpoint: checkpoint({ sceneVersion: LEGACY_BOARD_SCENE_VERSION }),
+    })).toMatchObject({ kind: 'recover-local' })
+  })
+
+  it('reconciles a legacy checkpoint against a legacy server scene', () => {
+    expect(reconcileBoardCheckpoint({
+      serverRecord: { ...record(), sceneVersion: LEGACY_BOARD_SCENE_VERSION },
+      checkpoint: checkpoint({ sceneVersion: LEGACY_BOARD_SCENE_VERSION }),
     })).toMatchObject({ kind: 'recover-local' })
   })
 

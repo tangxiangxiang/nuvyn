@@ -7,7 +7,7 @@ import BoardEditorView from '../BoardEditorView.vue'
 import ExcalidrawHost from '../../components/board/ExcalidrawHost.vue'
 import BoardMaterialPanel from '../../components/board/BoardMaterialPanel.vue'
 import type { BoardAggregate } from '../../features/board/api'
-import type { BoardScene } from '../../../shared/boardProtocol'
+import { CURRENT_BOARD_SCENE_VERSION, type BoardScene } from '../../../shared/boardProtocol'
 import { useI18n } from '../../composables/useI18n'
 import { useConfirm } from '../../composables/useConfirm'
 import { useBoardFavorites } from '../../composables/useBoardFavorites'
@@ -132,7 +132,7 @@ function emptyScene(): BoardScene {
 function board(id: string, title = id, revision = 3, folderId: string | null = null): BoardAggregate {
   return {
     metadata: { id, title, thumbnailAssetId: null, folderId, createdAt: 1, updatedAt: 2, lastOpenedAt: null },
-    sceneRecord: { boardId: id, engine: 'excalidraw', sceneVersion: 1, revision, scene: emptyScene() },
+    sceneRecord: { boardId: id, engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, revision, scene: emptyScene() },
   }
 }
 
@@ -562,7 +562,7 @@ describe('Board Editor B4 lifecycle', () => {
     api.getBoard.mockResolvedValueOnce(board('a'))
     recovery.seed({
       boardId: 'a',
-      sceneVersion: 1,
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       baseRevision: 3,
       localRevision: 5,
       scene: {
