@@ -232,7 +232,7 @@ describe('Diary calendar wheel navigation', () => {
     await wrapper.vm.$nextTick()
     expect(document.querySelector('#diary-lunar-calendar-modal')).toBeNull()
     await wrapper.get('.life-date[data-date="2026-11-16"] .life-date-action').trigger('click')
-    expect(wrapper.emitted('select')?.[0]).toEqual(['2026-11-16'])
+    expect(wrapper.emitted('select')?.[0]).toEqual(['2026-11-16', true])
     wrapper.unmount()
   })
 

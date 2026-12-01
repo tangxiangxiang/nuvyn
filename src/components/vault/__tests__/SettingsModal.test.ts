@@ -336,6 +336,27 @@ describe('SettingsModal', () => {
     expect(document.body.querySelector('.diary-access-policy-dialog')).not.toBeNull()
   })
 
+  it('recognizes a committed policy after a lost response and reports a separate refresh failure', async () => {
+    getDiaryAccessPolicy.mockResolvedValueOnce({ mode: 'standard' }).mockResolvedValueOnce({ mode: 'protected' })
+    setDiaryAccessPolicy.mockRejectedValueOnce(new Error('response lost'))
+    refreshDiaryAccessSession.mockRejectedValueOnce(new Error('status unavailable'))
+    const wrapper = mountSettings({ startOnGeneral: true })
+    await flushPromises()
+    const diarySwitch = wrapper.getComponent(NSwitch)
+    diarySwitch.vm.$emit('update:value', true)
+    await flushPromises()
+    inputValue(document.body.querySelector<HTMLInputElement>('#diary-access-policy-password')!, 'new-diary-access-password')
+    inputValue(document.body.querySelector<HTMLInputElement>('#diary-access-policy-confirm')!, 'new-diary-access-password')
+    document.body.querySelector<HTMLFormElement>('.diary-access-policy-dialog')!.requestSubmit()
+    await flushPromises()
+
+    expect(setDiaryAccessPolicy).toHaveBeenCalledTimes(1)
+    expect(refreshDiaryAccessSession).toHaveBeenCalledWith('protected')
+    expect(diarySwitch.props('value')).toBe(true)
+    expect(document.body.querySelector('.diary-access-policy-dialog')).toBeNull()
+    expect(document.body.querySelector('.settings-general-policy-error')?.textContent).toContain('当前会话刷新失败')
+  })
+
   it('requires the current Diary password to disable the lock and clears it whenever the dialog closes', async () => {
     getDiaryAccessPolicy.mockResolvedValue({ mode: 'protected' })
     const wrapper = mountSettings({ startOnGeneral: true })

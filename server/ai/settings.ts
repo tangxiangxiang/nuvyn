@@ -1,3 +1,4 @@
+import { unwrapDiaryDekWithMasterKey } from '../diaryAccess/crypto.js'
 import type { AiModelCapabilities } from '../../shared/aiProfiles.js'
 // AI provider settings stored in SQLite.
 //
@@ -261,20 +262,63 @@ export function resolveExistingMasterKey(
   return resolved.kind === 'found' ? resolved.key : undefined
 }
 
-/** Resolve a master key for an operation that is explicitly allowed to create
- * the fallback file, such as a first API-key save or a stored-format migration. */
-export function resolveOrCreateMasterKey(
-  env: NodeJS.ProcessEnv = process.env,
-  fallbackFile = defaultMasterKeyFile(),
-): Buffer {
-  return resolveExistingMasterKey(env, fallbackFile) ?? createDefaultMasterKey(fallbackFile)
+function hasTable(db: DatabaseT, table: string): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table))
+}
+
+/** Create a fallback key only when no stored ciphertext depends on the missing key. */
+export function resolveOrCreateMasterKey(db: DatabaseT): Buffer {
+  const diary = hasTable(db, 'diary_access_config')
+    ? db.prepare(`
+        SELECT server_wrap_nonce AS nonce, server_wrapped_dek AS wrappedDek,
+               server_wrap_tag AS tag, vault_id AS vaultId
+        FROM diary_access_config WHERE id = 1 AND access_mode = 'standard'
+      `).get() as Parameters<typeof unwrapDiaryDekWithMasterKey>[1] | undefined
+    : undefined
+  const key = resolveExistingMasterKey()
+  if (diary) {
+    const existing = requireMasterKey(key)
+    try {
+      unwrapDiaryDekWithMasterKey(existing, diary).fill(0)
+    } catch {
+      existing.fill(0)
+      throw new AiKeyConfigurationError('master-key-required', 'The Nuvyn master key cannot unlock Standard Diary. Restore the original key before changing encrypted credentials.')
+    }
+  }
+  const encryptedProfiles = hasTable(db, 'ai_profiles')
+    ? db.prepare("SELECT encrypted_api_key AS ciphertext FROM ai_profiles WHERE encrypted_api_key <> ''").all() as Array<{ ciphertext: string }>
+    : []
+  const hasSettings = hasTable(db, 'settings')
+  const encryptedLegacyKeys = hasSettings ? [...storedApiKeyRows(db).values()].filter(isEncryptedFormat) : []
+  const legacyKeyValue = hasSettings && encryptedLegacyKeys.length ? getSetting(db, KEY_ENCRYPTION_KEY) : ''
+  let legacyKey: Buffer | undefined
+  try {
+    if (legacyKeyValue) legacyKey = decodeStoredEncryptionKey(legacyKeyValue)
+    for (const { ciphertext } of encryptedProfiles) decryptApiKey(ciphertext, requireMasterKey(key))
+    for (const ciphertext of encryptedLegacyKeys) {
+      if (legacyKey) {
+        try {
+          decryptApiKey(ciphertext, legacyKey)
+          continue
+        } catch { /* The legacy row may already use the master key. */ }
+      }
+      decryptApiKey(ciphertext, requireMasterKey(key))
+    }
+  } catch (error) {
+    key?.fill(0)
+    if (error instanceof AiKeyConfigurationError) throw error
+    throw new AiKeyConfigurationError('master-key-invalid', 'The Nuvyn master key does not match the encrypted AI credentials.')
+  } finally {
+    legacyKey?.fill(0)
+  }
+  return key ?? createDefaultMasterKey(defaultMasterKeyFile())
 }
 
 function requireMasterKey(masterKey: Buffer | undefined): Buffer {
   if (!masterKey) {
     throw new AiKeyConfigurationError(
       'master-key-required',
-      'The Nuvyn master key is unavailable. Restore data/.nuvyn-master-key from backup, or configure NUVYN_MASTER_KEY / NUVYN_MASTER_KEY_FILE. The encrypted credentials were not modified.',
+      'The Nuvyn master key is unavailable. Restore data/.nuvyn-master-key from backup, or configure NUVYN_MASTER_KEY / NUVYN_MASTER_KEY_FILE. Encrypted data was not modified.',
     )
   }
   return masterKey
@@ -309,7 +353,7 @@ function loadAndMigrateApiKeys(db: DatabaseT, persistMigration = true): Map<Prov
   // First inspect existing key sources without creating anything. A fallback
   // key may be created later only after every stored ciphertext has already
   // been decrypted with an existing key or the legacy database key.
-  let masterKey = resolveExistingMasterKey()
+  const masterKey = resolveExistingMasterKey()
   const legacyKey = legacyKeyValue ? decodeStoredEncryptionKey(legacyKeyValue) : undefined
   const plaintext = new Map<Provider, string>()
   const providersToMigrate = new Set<Provider>()
@@ -360,8 +404,8 @@ function loadAndMigrateApiKeys(db: DatabaseT, persistMigration = true): Map<Prov
   // Plaintext and legacy-key ciphertext are still recoverable without the
   // fallback key, so creating one here is part of their safe migration. This
   // point is reached only after all encrypted rows were successfully read.
-  masterKey ??= resolveOrCreateMasterKey()
-  const migrationKey = requireMasterKey(masterKey)
+  masterKey?.fill(0)
+  const migrationKey = resolveOrCreateMasterKey(db)
 
   const migrate = db.transaction(() => {
     for (const provider of providersToMigrate) {
@@ -436,7 +480,7 @@ export function saveAiSettings(db: DatabaseT, input: SaveAiSettingsInput): Store
       ? normalizeOpenAiBaseURL(input.baseURL)
       : input.baseURL.trim()
   const model = input.model?.trim()
-  const masterKey = apiKey ? resolveOrCreateMasterKey() : undefined
+  const masterKey = apiKey ? resolveOrCreateMasterKey(db) : undefined
 
   const save = db.transaction(() => {
     if (input.provider !== undefined) setSetting(db, KEY_ACTIVE_PROVIDER, input.provider)

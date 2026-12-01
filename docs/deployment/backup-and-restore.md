@@ -51,7 +51,7 @@ replacement while encrypted data still depends on it.
 Schema migration `0061_diary_access_modes.sql` is forward-only. Do not treat an
 older application image as a safe in-place rollback after it has run. To return
 to a pre-migration release, stop Nuvyn and restore the matching pre-upgrade
-SQLite/WAL state, vault and master-key backup together.
+SQLite/WAL state, vault and master-key backup together. Changing Diary access mode replaces the active DEK envelope and revokes live capabilities. Existing backups and historical SQLite WAL pages may still contain an earlier envelope. Restrict access to those files and the matching key material.
 
 ## Consistency Rule
 
@@ -137,7 +137,7 @@ The `--delete` flag makes the restored vault match the backup and removes newer 
 - A SQLite restore includes Ledger rows and replay state, but restoring it without the matching vault can still leave the document side of the Nuvyn instance inconsistent.
 - SQLite without the matching vault contains metadata identities for missing files and is not a useful document restore.
 - SQLite without the matching master key preserves encrypted credentials and Standard Mode Diary data but cannot decrypt or access them. Restore the original key. Nuvyn does not clear or replace it during a failed read.
-- If the original key cannot be recovered, Settings can explicitly forget one provider credential at a time. This destructive action removes only the selected encrypted row; it does not decrypt, rewrite, or remove the other provider's row or the master-key file. Once all unrecoverable rows are cleared, a new API key can be saved and a new fallback key will be created.
+- If the original key cannot be recovered, Settings can explicitly forget one provider credential at a time. This destructive action removes only the selected encrypted row; it does not decrypt, rewrite, or remove the other provider's row or the master-key file. A new fallback key can be created only when no remaining encrypted credentials or Standard Mode Diary depend on the missing key. Restore the original key if Standard Mode Diary exists, even when all AI credentials have been removed.
 - Vault files without `.git/` lose History even though current Markdown remains.
 - Clearing browser storage loses unsaved recovery drafts but does not delete server-saved notes.
 - Restoring only `data/nuvyn.db` can restore owner/session metadata without the vault; restoring a backup without the matching database can lose authentication state. Restore the complete instance stores together.

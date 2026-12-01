@@ -23,7 +23,7 @@ const props = defineProps<{
   monthPickerTestId?: string
   dateLabels?: Record<string, string>
 }>()
-const emit = defineEmits<{ select: [date: string]; month: [date: string] }>()
+const emit = defineEmits<{ select: [date: string, keyboardActivated: boolean]; month: [date: string] }>()
 const { locale } = useI18n()
 const visibleMonth = ref(props.month)
 const lunarDateDetailsCache = new Map<string, LunarCalendarDetails | null>()
@@ -273,7 +273,7 @@ function selectDate(date: string, event: MouseEvent) {
   if (event.detail > 0 && event.currentTarget instanceof HTMLButtonElement) {
     event.currentTarget.blur()
   }
-  emit('select', date)
+  emit('select', date, event.detail === 0)
 }
 </script>
 
@@ -788,7 +788,7 @@ function selectDate(date: string, event: MouseEvent) {
   outline: none;
 }
 
-.life-date-action:focus-visible .life-date-badge::before {
+.life-date-action:is(:focus-visible, [data-diary-keyboard-return]:focus) .life-date-badge::before {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }

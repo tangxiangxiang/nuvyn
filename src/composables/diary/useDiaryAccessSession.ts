@@ -6,6 +6,7 @@ import {
   resumeDiaryAccess,
   setupDiaryAccess,
   unlockDiaryAccess,
+  type DiaryAccessMode,
   type DiaryAccessState,
 } from '../../lib/diary-access-api'
 import { clearDiaryCapability, setDiaryCapability } from '../../lib/diary-capability'
@@ -100,8 +101,11 @@ async function ensureStatus(): Promise<DiaryAccessState> {
       // session can be locked elsewhere without emitting the local auth
       // event, so advance the same generation before replacing UNLOCKED
       // state; derived holders must not survive this poll response.
-      if (state.value === 'UNLOCKED' && status.state !== 'UNLOCKED') {
-        notifyTeardown('auth-invalidated')
+      if (state.value === 'UNLOCKED') {
+        if (status.state !== 'UNLOCKED') notifyTeardown('auth-invalidated')
+        else if ((status.mode ?? mode.value) !== mode.value || (status.epoch ?? null) !== epoch.value) {
+          notifyTeardown('capability-replaced')
+        }
       }
       if (status.state === 'UNLOCKED' && status.capability) setDiaryCapability(status.capability)
       state.value = status.state
@@ -189,7 +193,7 @@ export function useDiaryAccessSession(): DiaryAccessSession {
 }
 
 /** Refresh the shared capability state after a server-side access-policy change. */
-export function refreshDiaryAccessSession(): Promise<DiaryAccessState> {
+export function refreshDiaryAccessSession(nextMode?: DiaryAccessMode): Promise<DiaryAccessState> {
   // A policy change is a global capability boundary. Fence any status or
   // remembered-device response that started before the server transition,
   // clear derived Diary holders, then reconcile against the new server mode.
@@ -198,6 +202,7 @@ export function refreshDiaryAccessSession(): Promise<DiaryAccessState> {
   clearDiaryCapability()
   epoch.value = null
   state.value = 'LOCKED'
+  if (nextMode) mode.value = nextMode
   statusResolved.value = false
   return coordinator.ensureStatus()
 }

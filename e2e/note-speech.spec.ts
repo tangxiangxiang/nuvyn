@@ -271,6 +271,14 @@ test('a history comparison does not offer Note speech on a phone', async ({ page
   }
 })
 
+async function openReadAloudSettings(page: Page): Promise<void> {
+  const settings = page.locator('.settings-modal')
+  const categories = settings.getByRole('combobox', { name: /^(设置分类|Settings categories)$/ })
+  if (await categories.isVisible()) await categories.selectOption('ai')
+  else await settings.locator('.settings-nav').getByRole('button', { name: /^(AI|人工智能)$/ }).click()
+  await settings.locator('.settings-subnav').getByRole('button', { name: /^(智能朗读|Read aloud)$/ }).click()
+}
+
 test('speech profile menu is clickable above the Settings backdrop and saves the selected profile', async ({ page }) => {
   const mock = await mockSpeech(page, false)
   await page.route('**/api/ai/profiles', (route) => route.fulfill({ json: {
@@ -282,7 +290,7 @@ test('speech profile menu is clickable above the Settings backdrop and saves the
   await page.getByTestId('account-button').click()
   await page.getByTestId('account-settings').click()
   const settings = page.locator('.settings-modal')
-  await settings.locator('.settings-subnav').getByRole('button', { name: /^(智能朗读|Read aloud)$/ }).click()
+  await openReadAloudSettings(page)
   const select = page.getByTestId('settings-speech-profile')
   await select.click()
   const option = page.locator('.n-base-select-option').filter({ hasText: 'Speech fixture' })
@@ -305,7 +313,7 @@ test('speech profile menu is clickable above the Settings backdrop and saves the
   await expect(settings).toHaveCount(0)
   await page.getByTestId('account-button').click()
   await page.getByTestId('account-settings').click()
-  await settings.locator('.settings-subnav').getByRole('button', { name: /^(智能朗读|Read aloud)$/ }).click()
+  await openReadAloudSettings(page)
   await expect(page.getByTestId('settings-speech-voice')).toContainText(/有声书女声|Audiobook female/)
   await page.getByTestId('settings-speech-voice').click()
   await page.keyboard.press('Escape')
@@ -379,7 +387,7 @@ test('corrupt pronunciation recovery requires confirmation and works above Setti
   await gotoVaultReady(page)
   await page.getByTestId('account-button').click()
   await page.getByTestId('account-settings').click()
-  await page.locator('.settings-subnav').getByRole('button', { name: /^(智能朗读|Read aloud)$/ }).click()
+  await openReadAloudSettings(page)
   await page.locator('.settings-speech-dictionary').getByRole('button', { name: /发音词典|Pronunciation dictionary/ }).click()
   const dictionary = page.getByTestId('speech-pronunciations')
   await expect(dictionary.getByRole('alert')).toContainText(/损坏|corrupt/)

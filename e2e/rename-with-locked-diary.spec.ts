@@ -10,20 +10,38 @@ test('ordinary rename updates references while Diary remains locked', async ({ p
   const dayUrl = '/api/diary/life/days/1999-02-16'
   const created: string[] = []
   let diaryCreated = false
-  let headers: Record<string, string> = {}
+  const password = 'e2e-diary-access-password-strong-123'
+  const origin = { Origin: baseURL! }
+  const policy = async () => (await (await request.get('/api/diary/access/policy')).json()).mode
+  const originalMode = await policy()
+  let configured = false
+  const lock = async () => {
+    const response = await request.post('/api/diary/access/lock', { headers: origin })
+    expect(response.ok(), await response.text()).toBe(true)
+    const status = await request.get('/api/diary/access/status')
+    expect(await status.json()).toMatchObject({ mode: 'protected', state: 'LOCKED' })
+  }
+  const unlock = async () => {
+    const response = await request.post('/api/diary/access/unlock', { headers: origin, data: { password } })
+    expect(response.ok(), await response.text()).toBe(true)
+    return { ...origin, 'X-Nuvyn-Diary-Capability': (await response.json()).capability }
+  }
   try {
-    const status = await (await request.get('/api/diary/access/status')).json()
-    const access = await request.post(`/api/diary/access/${status.state === 'UNINITIALIZED' ? 'setup' : 'unlock'}`, {
-      headers: { Origin: baseURL! }, data: { password: 'e2e-diary-access-password-strong-123' },
-    })
-    expect([200, 201]).toContain(access.status())
-    const { capability } = await access.json()
-    headers = { 'X-Nuvyn-Diary-Capability': capability, Origin: baseURL! }
+    if (originalMode !== 'protected') {
+      const response = await request.post('/api/diary/access/policy', {
+        headers: origin, data: { mode: 'protected', password },
+      })
+      expect(response.ok(), await response.text()).toBe(true)
+      configured = true
+    }
+    const headers = await unlock()
     const diary = await request.put(dayUrl, {
       headers, data: { expectedVersion: 0, moodId: null, description: 'Private record' },
     })
     expect(diary.ok(), await diary.text()).toBe(true)
     diaryCreated = true
+    await lock()
+    expect((await request.get(dayUrl, { headers })).status()).toBe(423)
     expect((await request.get(dayUrl)).status()).toBe(423)
     await createDoc(request, source, '# Source\n', created)
     await createDoc(request, backlink, `# Backlink\n\n[[${source}]]\n`, created)
@@ -41,9 +59,27 @@ test('ordinary rename updates references while Diary remains locked', async ({ p
     await expect(page.locator(`[data-tab-id="${destination}"]`)).toBeVisible()
     const updated = await (await request.get(`/api/posts/${backlink}`)).json()
     expect(updated.raw).toContain(`[[${destination}]]`)
-    expect((await request.get(dayUrl)).status()).toBe(423)
+    const privateRead = await request.get(dayUrl, { headers })
+    expect(privateRead.status()).toBe(423)
+    expect(await privateRead.text()).not.toContain('Private record')
+    expect(await (await request.get('/api/diary/access/status')).json())
+      .toMatchObject({ mode: 'protected', state: 'LOCKED' })
   } finally {
     await cleanupCreatedPaths(request, created)
-    if (diaryCreated) await request.delete(dayUrl, { headers, data: { expectedVersion: 1 } })
+    try {
+      if (diaryCreated) {
+        const headers = await unlock()
+        const response = await request.delete(dayUrl, { headers, data: { expectedVersion: 1 } })
+        expect(response.ok(), await response.text()).toBe(true)
+        await lock()
+      }
+    } finally {
+      if (configured) {
+        const response = await request.post('/api/diary/access/policy', {
+          headers: origin, data: { mode: 'standard', password },
+        })
+        expect(response.ok(), await response.text()).toBe(true)
+      }
+    }
   }
 })

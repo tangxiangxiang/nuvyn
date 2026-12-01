@@ -13,7 +13,7 @@ const props = defineProps<{
   viewMode: 'diary' | 'events' | 'tasks'
   markers: Record<string, { source?: string; emoji?: string; count?: number; hasEntries?: boolean; hasAttachments?: boolean; hasTasks?: boolean; todoDayState?: TodoDayVisualState }>
 }>()
-const emit = defineEmits<{ select: [date: string]; month: [date: string] }>()
+const emit = defineEmits<{ select: [date: string, keyboardActivated: boolean]; month: [date: string] }>()
 
 interface TodoMarkerPresentation extends TodoDayMarkerAssets {
   state: TodoDayVisualState
@@ -55,7 +55,7 @@ function todoMarkerAlt(state: TodoDayVisualState): string {
     :month="month"
     :revision="revision"
     :context-key="viewMode"
-    @select="emit('select', $event)"
+    @select="(date, keyboardActivated) => emit('select', date, keyboardActivated)"
     @month="emit('month', $event)"
   >
     <template #day-marker="{ date }">

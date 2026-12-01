@@ -66,6 +66,12 @@ export async function openEmptyDiaryDay(page: Page, cell: Locator, open = () => 
 export async function unlockDiary(page: Page, rememberDevice = false) {
   const password = page.locator('#diary-access-password')
   const calendar = page.locator('.diary-life-calendar')
+  const policy = await page.request.get('/api/diary/access/policy')
+  expect(policy.ok(), await policy.text()).toBe(true)
+  if ((await policy.json()).mode === 'standard') {
+    await expect(calendar).toBeVisible()
+    return
+  }
   const unlockButton = page.getByRole('button', { name: /解锁日程|Unlock Diary/i })
   await expect(password.or(calendar).or(unlockButton).first()).toBeVisible()
   if (await calendar.isVisible()) return

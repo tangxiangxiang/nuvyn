@@ -1,9 +1,11 @@
 import Database from 'better-sqlite3'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, existsSync, readFileSync, writeFileSync, unlinkSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { applyMigrations } from '../db'
+import { KdfGuard } from '../auth/kdfGuard'
+import { DiaryAccessService } from '../diaryAccess/service'
 import { encryptApiKey, decryptApiKey } from '../ai/keyEncryption'
 import { getAiRuntimeConfig, getAiSettingsView, saveAiSettings, getAiCredentialStatus } from '../ai/settings'
 import { activateAiProfile, aiSpeechRuntime, aiSpeechSettings, createAiProfile, deleteAiProfile, initializeAiProfiles, legacyProfileId, listAiProfiles, profileProbeConfig, profileRuntime, saveAiSpeechSettings, updateAiProfile } from '../ai/profiles'
@@ -34,6 +36,59 @@ afterEach(() => {
   else process.env.NUVYN_MASTER_KEY = originalEnv.key
   if (originalEnv.file === undefined) delete process.env.NUVYN_MASTER_KEY_FILE
   else process.env.NUVYN_MASTER_KEY_FILE = originalEnv.file
+})
+
+it.each([false, true])('preserves the shared key and Diary data with AI initially configured: %s', async (withAi) => {
+  delete process.env.NUVYN_MASTER_KEY
+  const keyFile = path.join(root, 'data', '.nuvyn-master-key')
+  const profile = withAi ? add() : undefined
+  const createService = () => new DiaryAccessService({
+    db,
+    kdfGuard: new KdfGuard({ concurrency: 1, maxQueue: 2, maxQueueWaitMs: 10_000 }),
+    getVaultId: () => 'test-vault-01',
+    resolveAuthSession: () => ({ valid: true, expiresAt: Date.now() + 60_000 }),
+  })
+  const password = 'test-diary-protected-password'
+  const service = createService()
+  const grant = await service.initializeStandard(1)
+  const identity = { documentId: 'shared-key-test', logicalPath: 'diary/2026-03-12' }
+  const ciphertext = await service.withBodyOperation(1, grant.capability, op => op.encrypt('private entry', identity))
+  const originalKey = readFileSync(keyFile)
+
+  await service.changeAccessMode(1, 'protected', password)
+  await expect(createService().status(1)).resolves.toMatchObject({ mode: 'protected', state: 'LOCKED' })
+  if (profile) expect(profileRuntime(db, profile.id).apiKey).toBe('sk-Custom-secret')
+  await service.changeAccessMode(1, 'standard', password)
+  if (profile) {
+    expect(profileRuntime(db, profile.id).apiKey).toBe('sk-Custom-secret')
+    updateAiProfile(db, profile.id, { provider: 'openai', baseURL: 'https://custom.example.test/v1', confirmProviderChange: true })
+    expect(profileRuntime(db, profile.id).apiKey).toBe('sk-Custom-secret')
+    deleteAiProfile(db, profile.id, true)
+  }
+  expect(readFileSync(keyFile)).toEqual(originalKey)
+
+  const readDiary = async () => {
+    const restarted = createService()
+    const status = await restarted.status(2)
+    return restarted.withBodyOperation(2, status.capability, op => op.decrypt(ciphertext!, identity))
+  }
+  const config = db.prepare('SELECT * FROM diary_access_config').get()
+  await expect(readDiary()).resolves.toMatchObject({ raw: 'private entry' })
+  unlinkSync(keyFile)
+  await expect(readDiary()).rejects.toMatchObject({ code: 'diary-access-unavailable' })
+  expect(() => add()).toThrow(/master key is unavailable/i)
+  expect(existsSync(keyFile)).toBe(false)
+
+  writeFileSync(keyFile, '66'.repeat(32), { mode: 0o600 })
+  await expect(readDiary()).rejects.toThrow()
+  expect(() => add()).toThrow(/cannot unlock Standard Diary/)
+  expect(readFileSync(keyFile, 'utf8')).toBe('66'.repeat(32))
+  expect(db.prepare('SELECT * FROM diary_access_config').get()).toEqual(config)
+  expect(listAiProfiles(db).profiles).toHaveLength(0)
+
+  writeFileSync(keyFile, originalKey)
+  await expect(readDiary()).resolves.toMatchObject({ raw: 'private entry' })
+  expect(profileRuntime(db, add().id).apiKey).toBe('sk-Custom-secret')
 })
 
 it('upgrades v59 Profile metadata in place and saves or clears overrides without touching the key', () => {

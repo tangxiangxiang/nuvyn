@@ -103,8 +103,13 @@ export async function observeAuthSessionResponse(
  * this event makes the browser drop its matching capability and plaintext
  * workspace immediately instead of leaving a stale unlocked presentation.
  */
-export async function observeDiaryAccessLockedResponse(response: Response): Promise<boolean> {
+export async function observeDiaryAccessLockedResponse(
+  response: Response,
+  requestGeneration = captureAuthSessionGeneration(),
+  requestCapability = getDiaryCapability(),
+): Promise<boolean> {
   if (!await isDiaryAccessLockedResponse(response)) return false
+  if (requestGeneration !== captureAuthSessionGeneration() || requestCapability !== getDiaryCapability()) return true
   for (const listener of [...diaryAccessLockedListeners]) {
     try {
       listener()
@@ -122,6 +127,7 @@ async function fetchWithSessionObservation(
   includeDiaryTimeZone = false,
 ): Promise<Response> {
   const requestGeneration = captureAuthSessionGeneration()
+  const observedDiaryCapability = getDiaryCapability()
   let requestInput = input
   let requestInit = init
   if (capability || includeDiaryTimeZone) {
@@ -143,13 +149,13 @@ async function fetchWithSessionObservation(
   }
   const response = requestInit === undefined ? await fetch(requestInput) : await fetch(requestInput, requestInit)
   await observeAuthSessionResponse(response, requestGeneration)
-  await observeDiaryAccessLockedResponse(response)
+  await observeDiaryAccessLockedResponse(response, requestGeneration, observedDiaryCapability)
   return response
 }
 
 /**
  * Fetch helper for ordinary protected application wrappers. It observes the
- * authentication session but never reads or forwards the Diary capability.
+ * authentication session without forwarding the Diary capability.
  * Diary authority must be requested through the explicit seam below. Keep
  * this as a Promise-returning function rather than an async wrapper: the
  * workspace lifecycle relies on the same settlement timing as the original

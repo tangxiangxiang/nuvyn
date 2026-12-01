@@ -71,7 +71,7 @@ export function initializeAiProfiles(db: Database, retry = false): void {
         }))
       const legacy = requiresConversion ? readStoredAiSettingsReadOnly(db) : undefined
       // readStoredAiSettingsReadOnly has already verified *every* ciphertext.
-      const key = legacy && hasKeys ? resolveOrCreateMasterKey() : undefined
+      const key = legacy && hasKeys ? resolveOrCreateMasterKey(db) : undefined
       const now = Date.now()
       for (const provider of providers) {
         const raw = setting(db, `ai.${provider}.apiKey`)
@@ -198,7 +198,7 @@ function newCiphertext(db: Database, input: AiProfileInput, existing?: ProfileRo
   // Never generate a replacement master key while any stored ciphertext exists.
   const encrypted = rows(db).filter((p) => p.encrypted_api_key)
   for (const profile of encrypted) decrypt(profile)
-  return encryptApiKey(key, resolveOrCreateMasterKey())
+  return encryptApiKey(key, resolveOrCreateMasterKey(db))
 }
 export function createAiProfile(db: Database, input: AiProfileInput): AiProfile {
   initializeAiProfiles(db)

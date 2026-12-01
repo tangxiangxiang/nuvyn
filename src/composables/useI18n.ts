@@ -194,6 +194,7 @@ const STRINGS: Strings = {
   'diary_access.policy_new_password': { zh: '设置 Diary 密码', en: 'Set a Diary password' },
   'diary_access.policy_current_password': { zh: '当前 Diary 密码', en: 'Current Diary password' },
   'diary_access.policy_password_mismatch': { zh: '两次输入的密码不一致。', en: 'The passwords do not match.' },
+  'diary_access.policy_refresh_failed': { zh: 'Diary 访问设置已保存，但当前会话刷新失败。重新打开 Diary 后可再次尝试访问。', en: 'Diary access settings were saved, but this session could not refresh. Reopen Diary to try accessing it again.' },
   'diary_access.policy_load_failed': { zh: '无法读取 Diary 访问设置。', en: 'Diary access settings could not be loaded.' },
   'diary_access.policy_change_failed': { zh: '无法更新 Diary 访问设置，请检查密码后重试。', en: 'Diary access settings could not be updated. Check the password and try again.' },
   'nav.logout': { zh: '退出登录', en: 'Log out' },

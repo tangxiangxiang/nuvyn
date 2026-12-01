@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { NSelect, NSwitch, type SelectOption } from 'naive-ui'
 import DiaryAccessPolicyDialog from '../diary/DiaryAccessPolicyDialog.vue'
 import { refreshDiaryAccessSession } from '../../composables/diary/useDiaryAccessSession'
+import { captureAuthSessionGeneration } from '../../lib/auth-session'
 import { useAuth } from '../../composables/useAuth'
 import { useI18n } from '../../composables/useI18n'
 import {
@@ -71,12 +72,32 @@ async function submitPolicyChange(password: string): Promise<void> {
   if (policySaving.value) return
   policySaving.value = true
   policyError.value = ''
+  const authGeneration = captureAuthSessionGeneration()
+  const isCurrent = () => authGeneration === captureAuthSessionGeneration()
+  const target = dialogTargetMode.value
   try {
-    const policy = await setDiaryAccessPolicy(dialogTargetMode.value, password)
+    let policy
+    try {
+      policy = await setDiaryAccessPolicy(target, password)
+    } catch (error) {
+      if (!isCurrent()) return
+      // A lost response can follow a committed transition. Read the policy
+      // before offering to retry the password submission.
+      const current = await getDiaryAccessPolicy().catch(() => null)
+      if (!isCurrent()) return
+      if (current?.mode !== target) throw error
+      policy = current
+    }
+    if (!isCurrent()) return
     accessMode.value = policy.mode
     policyDialogOpen.value = false
-    await refreshDiaryAccessSession()
+    try {
+      await refreshDiaryAccessSession(policy.mode)
+    } catch {
+      if (isCurrent()) policyError.value = t('diary_access.policy_refresh_failed')
+    }
   } catch (error) {
+    if (!isCurrent()) return
     const code = error && typeof error === 'object' && 'code' in error
       ? (error as { code?: unknown }).code
       : undefined
@@ -85,10 +106,6 @@ async function submitPolicyChange(password: string): Promise<void> {
       : code === 'diary-access-rate-limited'
         ? t('auth.rate_limited_generic')
         : t('diary_access.policy_change_failed')
-    try {
-      accessMode.value = (await getDiaryAccessPolicy()).mode
-      policyLoaded.value = true
-    } catch { /* the error is already visible; keep the last server-confirmed value */ }
   } finally {
     policySaving.value = false
   }

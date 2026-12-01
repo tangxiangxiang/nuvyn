@@ -300,7 +300,7 @@ export class DiaryAccessService {
     this.unlockLimiter = options.unlockLimiter
     this.unwrapDek = options.unwrapDek ?? unwrapDiaryDek
     this.getExistingMasterKey = options.getExistingMasterKey ?? resolveExistingMasterKey
-    this.getOrCreateMasterKey = options.getOrCreateMasterKey ?? resolveOrCreateMasterKey
+    this.getOrCreateMasterKey = options.getOrCreateMasterKey ?? (() => resolveOrCreateMasterKey(this.db))
   }
 
   private loadConfig(): DiaryAccessConfig | null {
@@ -571,25 +571,23 @@ export class DiaryAccessService {
       return { capability: existing[0], epoch: existing[1].epoch }
     }
 
-    const masterKey = this.getExistingMasterKey()
-    if (!masterKey) {
-      throw new DiaryAccessServiceError(
-        'diary-access-unavailable', 503,
-        'The Nuvyn master key is unavailable; restore the configured master key from backup.',
-      )
-    }
+    let masterKey: Buffer | undefined
     let dek: Buffer | null = null
     const issuance = this.beginCapabilityIssuance(sessionId)
     try {
-      try {
-        dek = unwrapDiaryDekWithMasterKey(masterKey, config)
-      } finally {
-        masterKey.fill(0)
-      }
-      const issued = await this.issueCapability(issuance, config.vaultId, dek, 'standard')
-      return issued
-    } finally {
+      masterKey = this.getExistingMasterKey()
+      if (!masterKey) throw new DiaryAccessCryptoError('invalid-key')
+      dek = unwrapDiaryDekWithMasterKey(masterKey, config)
       masterKey.fill(0)
+      return await this.issueCapability(issuance, config.vaultId, dek, 'standard')
+    } catch (error) {
+      if (error instanceof DiaryAccessServiceError) throw error
+      throw new DiaryAccessServiceError(
+        'diary-access-unavailable', 503,
+        'The Nuvyn master key could not unlock Diary; restore the original key from backup.',
+      )
+    } finally {
+      masterKey?.fill(0)
       if (dek && ![...this.capabilities.values()].some((entry) => entry.dek === dek)) dek.fill(0)
     }
   }
@@ -608,10 +606,11 @@ export class DiaryAccessService {
     }
 
     const issuance = this.beginCapabilityIssuance(sessionId)
-    const masterKey = this.getOrCreateMasterKey()
+    let masterKey: Buffer | undefined
     const vaultId = this.getVaultId()
     const dek = randomBytes(SCRYPT_KEY_BYTES)
     try {
+      masterKey = this.getOrCreateMasterKey()
       const wrapped = wrapDiaryDekWithMasterKey(masterKey, dek, vaultId)
       this.assertCapabilityIssuanceCurrent(issuance)
       const now = this.now()
@@ -653,7 +652,7 @@ export class DiaryAccessService {
       if (error instanceof DiaryAccessServiceError) throw error
       throw new DiaryAccessServiceError('diary-access-unavailable', 503, 'Diary access initialization is unavailable.')
     } finally {
-      masterKey.fill(0)
+      masterKey?.fill(0)
       if (![...this.capabilities.values()].some((entry) => entry.dek === dek)) dek.fill(0)
     }
   }
@@ -1047,6 +1046,8 @@ export class DiaryAccessService {
             }
             throw error
           }
+          this.requireCurrentAuthSession(sessionId)
+          if (signal?.aborted) throw signal.reason
           this.unlockLimiter?.reset(limiterKey)
           masterKey = this.getOrCreateMasterKey()
           const wrapped = wrapDiaryDekWithMasterKey(masterKey, dek, config.vaultId)
@@ -1093,6 +1094,7 @@ export class DiaryAccessService {
           passwordKek = await deriveDiaryKek(password, salt, this.kdfGuard, signal)
           const wrapped = wrapDiaryDek(passwordKek, dek, vaultId)
           this.requireCurrentAuthSession(sessionId)
+          if (signal?.aborted) throw signal.reason
           const transaction = this.db.transaction(() => {
             if (!config) {
               const existing = this.db.prepare('SELECT id FROM diary_access_config WHERE id = 1 LIMIT 1').get()

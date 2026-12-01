@@ -129,4 +129,22 @@ describe('explicit Diary request session boundary', () => {
     expect(getDiaryCapability()).toBe(capability)
     unsubscribe()
   })
+  it('ignores a delayed lock response from a superseded Diary capability', async () => {
+    let respond!: (response: Response) => void
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { respond = resolve })))
+    setDiaryCapability('old-capability')
+    const locked = vi.fn()
+    const unsubscribe = subscribeDiaryAccessLocked(locked)
+    try {
+      const pending = diaryAuthFetch('/api/diary/life/day-policy')
+      setDiaryCapability('replacement-capability')
+      respond(Response.json({ code: 'diary-locked' }, { status: 423 }))
+      expect((await pending).status).toBe(423)
+      expect(locked).not.toHaveBeenCalled()
+      expect(getDiaryCapability()).toBe('replacement-capability')
+    } finally {
+      unsubscribe()
+    }
+  })
+
 })

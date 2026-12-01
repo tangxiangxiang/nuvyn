@@ -893,8 +893,10 @@ watch([access.isUnlocked, storageKey, access.epoch], ([unlocked, owner]) => {
 async function canLeave() {
   return !busy.value && !attachmentBusy.value && (!dirty.value || await confirm('放弃未保存的修改？'))
 }
+let restoreDayKeyboardFocus = false
+
 async function close() {
-  const dateToRestore = selected.value
+  const dateToRestore = restoreDayKeyboardFocus ? selected.value : null
   const isCurrent = capturePrivateOperation()
   if (await canLeave() && isCurrent()) {
     await discardPendingAttachments()
@@ -905,7 +907,18 @@ async function close() {
       if (!isCurrent()) return
       const trigger = [...document.querySelectorAll<HTMLButtonElement>('.diary-life-calendar .life-date-action')]
         .find(button => button.closest('.life-date')?.getAttribute('data-date') === dateToRestore)
-      trigger?.focus({ preventScroll: true })
+      if (!trigger) return
+      // Opening a modal can change the browser's focus-visible heuristic.
+      // Restore the keyboard ring until focus moves or the user points again.
+      trigger.dataset.diaryKeyboardReturn = ''
+      const cleanup = new AbortController()
+      const clearRing = () => {
+        delete trigger.dataset.diaryKeyboardReturn
+        cleanup.abort()
+      }
+      trigger.addEventListener('blur', clearRing, { signal: cleanup.signal })
+      trigger.addEventListener('pointerdown', clearRing, { signal: cleanup.signal })
+      trigger.focus({ preventScroll: true })
     }
   }
 }
@@ -1043,7 +1056,7 @@ function moveDayImage(id: string, entryId: string | null) {
   draft.value = { ...draft.value, imageGroups: assignImage(draft.value.imageGroups, id, validEntryId) }
 }
 
-async function open(date: string, options: { skipLeaveCheck?: boolean; searchResult?: boolean } = {}) {
+async function open(date: string, options: { skipLeaveCheck?: boolean; searchResult?: boolean; keyboardActivated?: boolean } = {}) {
   const isCurrent = capturePrivateOperation()
   if ((!options.skipLeaveCheck && !(await canLeave())) || !isCurrent()) return false
   if (!isCurrent()) return false
@@ -1051,6 +1064,7 @@ async function open(date: string, options: { skipLeaveCheck?: boolean; searchRes
   if (!isCurrent()) return false
   detailRequest?.abort()
   const scope = new AbortController(); detailRequest = scope
+  restoreDayKeyboardFocus = options.keyboardActivated ?? false
   selected.value = date
   eventSurface.value = mode.value !== 'diary' ? { kind: 'day-list', date } : null
   formError.value = ''
@@ -1580,7 +1594,7 @@ onBeforeUnmount(() => {
     <template v-if="access.isUnlocked.value">
       <div class="calendar-layout-stage">
         <div v-if="calendarError" class="diary-life-error" role="alert">{{ calendarError }} <NButton text @click="retryCalendarStage()">重试</NButton></div>
-        <DiaryLifeCalendar :markers="markers" :today="today" :selected-date="selected" :month="month" :revision="calendarRevision" :view-mode="mode" @select="open" @month="month = $event" />
+        <DiaryLifeCalendar :markers="markers" :today="today" :selected-date="selected" :month="month" :revision="calendarRevision" :view-mode="mode" @select="(date, keyboardActivated) => open(date, { keyboardActivated })" @month="month = $event" />
       </div>
       <div v-if="mode === 'tasks' && undatedTaskCount > 0" class="diary-undated-task-notice" data-testid="diary-undated-task-notice" role="status">
         <span>发现 {{ undatedTaskCount }} 条历史待办缺少截止日期，补充后会显示在日历中。</span>

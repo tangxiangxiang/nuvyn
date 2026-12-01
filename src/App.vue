@@ -503,6 +503,22 @@ watch(() => auth.state.value, (next) => {
   })
 }, { immediate: true })
 
+function recheckDiaryOnReturn(): void {
+  if (document.visibilityState !== 'visible' || auth.state.value !== 'authenticated' || !diaryAccess.isUnlocked.value) return
+  void diaryAccess.ensureStatus().catch(() => {
+    // Network failures leave reconciliation available on the next focus or request.
+  })
+}
+
+onMounted(() => {
+  window.addEventListener('focus', recheckDiaryOnReturn)
+  document.addEventListener('visibilitychange', recheckDiaryOnReturn)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', recheckDiaryOnReturn)
+  document.removeEventListener('visibilitychange', recheckDiaryOnReturn)
+})
+
 // A persisted Diary scope is only a user preference, never permission to
 // restore a Diary body. On a fresh browser process the capability is absent,
 // so resolve the access status first and normalize the scope to note before

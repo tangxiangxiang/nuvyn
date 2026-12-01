@@ -120,6 +120,24 @@ describe('D8.1 Diary client transition generation', () => {
     expect(getDiaryCapability()).toBeNull()
   })
 
+  it('invalidates private holders when reconciliation returns an unlocked replacement epoch', async () => {
+    vi.mocked(getDiaryAccessStatus)
+      .mockResolvedValueOnce({ state: 'UNLOCKED', mode: 'standard', epoch: 7, capability: 'old-grant' })
+      .mockResolvedValueOnce({ state: 'UNLOCKED', mode: 'standard', epoch: 9, capability: 'new-grant' })
+    const teardown = vi.fn()
+    const unsubscribe = subscribeDiaryTeardown(teardown)
+    try {
+      const access = useDiaryAccessSession()
+      await access.ensureStatus()
+      await access.ensureStatus()
+      expect(teardown).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason: 'capability-replaced' }))
+      expect(access.epoch.value).toBe(9)
+      expect(getDiaryCapability()).toBe('new-grant')
+    } finally {
+      unsubscribe()
+    }
+  })
+
   it('restores only a fresh locked bootstrap from the remembered-device endpoint', async () => {
     vi.mocked(getDiaryAccessStatus).mockResolvedValue({ state: 'LOCKED' })
     vi.mocked(resumeDiaryAccess).mockResolvedValue({

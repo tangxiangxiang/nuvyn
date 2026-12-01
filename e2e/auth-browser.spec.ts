@@ -74,12 +74,10 @@ async function ensureAuthenticatedOwner(
   await expect(page.locator('.vault')).toBeVisible({ timeout: 15_000 })
 }
 
-test('real setup, owner default workspace, explicit links, Diary access, and Board startup', async ({ page }, testInfo) => {
+test('real owner setup boots Note and protects bootstrap credentials', async ({ page }) => {
   let setupBody: Record<string, unknown> | null = null
-  let loginBody: Record<string, unknown> | null = null
   page.on('request', (request) => {
     if (request.url().endsWith('/api/auth/setup')) setupBody = request.postDataJSON() as Record<string, unknown>
-    if (request.url().endsWith('/api/auth/login')) loginBody = request.postDataJSON() as Record<string, unknown>
   })
   await page.goto('/')
   await expect(page).toHaveURL(/\/setup(?:\?|$)/)
@@ -123,9 +121,14 @@ test('real setup, owner default workspace, explicit links, Diary access, and Boa
   }))
   expect(JSON.stringify(browserStorage)).not.toContain(SETUP_TOKEN)
   expect(JSON.stringify(browserStorage)).not.toContain('browser-owner-password-strong-123')
+})
 
-  const notePath = `inbox/default-workspace-${Date.now()}`
-  await createDoc(page.request, notePath, '# Explicit Note destination\n', [])
+test('owner settings persist Ledger startup across login and the root route', async ({ page }, testInfo) => {
+  await ensureAuthenticatedOwner(page, '/vault')
+  let loginBody: Record<string, unknown> | null = null
+  page.on('request', (request) => {
+    if (request.url().endsWith('/api/auth/login')) loginBody = request.postDataJSON() as Record<string, unknown>
+  })
   await setDefaultWorkspace(page, /^(账本|Ledger)$/, testInfo)
   await expect(page).toHaveURL(/\/vault(?:$|\?)/)
   const authStatus = await (await page.request.get('/api/auth/status')).json() as {
@@ -175,7 +178,13 @@ test('real setup, owner default workspace, explicit links, Diary access, and Boa
   await page.goto('/')
   await expect(page).toHaveURL(/\/ledger(?:$|[?#])/, { timeout: 15_000 })
   await expect(page.getByTestId('ledger-onboarding')).toBeVisible({ timeout: 15_000 })
+})
 
+test('explicit Note links take priority and unsafe redirects use the owner default', async ({ page }) => {
+  await ensureAuthenticatedOwner(page, '/vault')
+  await setDefaultWorkspace(page, /^(账本|Ledger)$/)
+  const notePath = `inbox/default-workspace-${Date.now()}`
+  await createDoc(page.request, notePath, '# Explicit Note destination\n', [])
   const noteRoute = `/vault/${notePath}`
   const escapedNoteRoute = noteRoute.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   await page.goto(noteRoute)
@@ -200,9 +209,12 @@ test('real setup, owner default workspace, explicit links, Diary access, and Boa
   await page.goto(`/setup?redirect=${encodeURIComponent(noteRoute)}`)
   await expect(page).toHaveURL(new RegExp(`${escapedNoteRoute}(?:[?#]|$)`))
   await expect(page.locator('.auth-page')).toHaveCount(0)
+})
 
+test('Diary startup follows the access policy and disabling protection reverifies the password', async ({ page }) => {
+  await ensureAuthenticatedOwner(page, '/vault')
   await setDefaultWorkspace(page, /^(日程|Diary)$/)
-  await expect(page).toHaveURL(new RegExp(`${escapedNoteRoute}(?:[?#]|$)`))
+  await expect(page).toHaveURL(/\/vault(?:$|[?#])/)
   await logoutFromWorkspace(page)
   await signInOwner(page)
   await expect(page).toHaveURL(/\/diary(?:$|[?#])/, { timeout: 15_000 })
@@ -286,12 +298,52 @@ test('real setup, owner default workspace, explicit links, Diary access, and Boa
   await expect(page.getByRole('option').filter({ hasText: persistedPhrase })).toBeVisible()
   await page.keyboard.press('Escape')
 
-  // Settings is hosted by the Note/Ledger workspaces; changing the preference
-  // must not require navigating away from the current Note route.
-  await page.goto(noteRoute)
-  await expect(page.locator('.vault')).toBeVisible({ timeout: 15_000 })
+  // Check the exact navigation that exhausted the original combined test.
+  await page.goto('/vault')
+  await expect(page.locator('.vault')).toBeVisible()
+})
+
+test('a second browser loses Standard Diary access after protection is enabled', async ({ page, browser, baseURL }) => {
+  await ensureAuthenticatedOwner(page, '/vault')
+  const password = 'e2e-diary-access-password-strong-123'
+  await page.goto('/diary')
+  await unlockDiary(page)
+  await setDiaryAccessLock(page, false, password)
+  const other = await browser.newContext({ baseURL })
+  try {
+    const diary = await other.newPage()
+    await diary.goto('/diary')
+    await expect(diary.locator('#login-username')).toBeVisible()
+    await signInOwner(diary)
+    await expect(diary.locator('.diary-life-calendar')).toBeVisible()
+    const capability = await diary.evaluate(async () => {
+      const module = await import(new URL('/src/lib/diary-capability.ts', location.href).href)
+      return module.getDiaryCapability() as string
+    })
+    expect(capability).toBeTruthy()
+    const headers = { 'X-Nuvyn-Diary-Capability': capability }
+    const policyPath = '/api/diary/life/day-policy'
+    const authorized = await diary.request.get(policyPath, { headers })
+    expect(authorized.ok(), await authorized.text()).toBe(true)
+
+    await setDiaryAccessLock(page, true, password)
+    expect((await diary.request.get(policyPath, { headers })).status()).toBe(423)
+    // Reconcile on focus, without a reload or relying on the private request
+    // above to notify this page's in-memory session coordinator.
+    await diary.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(diary.locator('.diary-life-calendar')).toHaveCount(0)
+    await expect(diary.getByRole('button', { name: /解锁日程|Unlock Diary/ })).toBeVisible()
+  } finally {
+    await other.close()
+    const policy = await page.request.get('/api/diary/access/policy')
+    if ((await policy.json()).mode === 'protected') await setDiaryAccessLock(page, false, password)
+  }
+})
+
+test('Board default launches through login and the authenticated or unauthenticated root', async ({ page }) => {
+  await ensureAuthenticatedOwner(page, '/vault')
   await setDefaultWorkspace(page, /^(白板|Board)$/)
-  await expect(page).toHaveURL(new RegExp(`${escapedNoteRoute}(?:[?#]|$)`))
+  await expect(page).toHaveURL(/\/vault(?:$|[?#])/)
   await logoutFromWorkspace(page)
   await signInOwner(page)
   await expect(page).toHaveURL(/\/board(?:$|[?#])/, { timeout: 15_000 })

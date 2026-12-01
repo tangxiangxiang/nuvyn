@@ -1168,10 +1168,10 @@ test('clears the date highlight on Escape after opening with a pointer', async (
   await expect(page.getByTestId('diary-day-dialog')).toHaveCount(0)
   const dateAction = cell.locator('.life-date-action')
   await expect(dateAction).toHaveAttribute('aria-pressed', 'false')
-  await expect(dateAction).toBeFocused()
+  await expect(cell).not.toHaveClass(/\bselected\b/)
   const badge = cell.locator('.life-date-badge')
   const focusRing = () => badge.evaluate(element => getComputedStyle(element, '::before').outlineStyle)
-  await expect.poll(focusRing).toBe('solid')
+  await expect.poll(focusRing).toBe('none')
 
   const lunarTrigger = cell.locator('.life-date-lunar')
   const lunarModal = page.locator('#diary-lunar-calendar-modal')

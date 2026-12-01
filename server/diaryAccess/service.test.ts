@@ -5,6 +5,7 @@ import { applyMigrations, LATEST_SCHEMA_VERSION } from '../db.js'
 import { KdfGuard } from '../auth/kdfGuard.js'
 import { AuthRateLimiter } from '../auth/rateLimit.js'
 import { SCRYPT_KEY_BYTES, SCRYPT_MAXMEM, SCRYPT_N, SCRYPT_P, SCRYPT_R, SCRYPT_SALT_BYTES } from '../auth/password.js'
+import { encryptDiaryBody } from './body.js'
 import { deriveDiaryKek, unwrapDiaryDek, wrapDiaryDek } from './crypto.js'
 import {
   DIARY_ACCESS_CAPABILITY_HEADER,
@@ -144,6 +145,8 @@ describe('D8.1 Diary access foundation', () => {
     const guard = new KdfGuard({ concurrency: 1, maxQueue: 2, maxQueueWaitMs: 10_000 })
     const kek = await deriveDiaryKek(PASSWORD, salt, guard)
     const envelope = wrapDiaryDek(kek, dek, VAULT_ID)
+    const context = { documentId: 'pre-upgrade-diary', logicalPath: 'diary/2026-01-01' }
+    const encoded = encryptDiaryBody('preserved', { ...context, vaultId: VAULT_ID }, dek)
     db.prepare(`
       INSERT INTO diary_access_config (
         id, format_version, kdf_algorithm, kdf_version, kdf_n, kdf_r, kdf_p,
@@ -163,10 +166,8 @@ describe('D8.1 Diary access foundation', () => {
     const service = makeService(db)
     await expect(service.status(7)).resolves.toMatchObject({ state: 'LOCKED', mode: 'protected' })
     const unlocked = await service.unlock(7, PASSWORD)
-    const context = { documentId: 'pre-upgrade-diary', logicalPath: 'diary/2026-01-01' }
-    const encoded = await service.withBodyOperation(7, unlocked.capability, (operation) => operation.encrypt('preserved', context))
-    expect(encoded).toBeTruthy()
-    expect(dek.every((byte) => byte === 0)).toBe(false)
+    await expect(service.withBodyOperation(7, unlocked.capability, (operation) => operation.decrypt(encoded, context)))
+      .resolves.toMatchObject({ raw: 'preserved', encrypted: true })
     dek.fill(0)
     db.close()
   })
@@ -345,6 +346,95 @@ describe('D8.1 Diary access foundation', () => {
     await expect(transition).resolves.toEqual({ mode: 'protected' })
     expect(changed).toBe(true)
     db.close()
+  })
+
+  it('rejects an automatic Standard grant queued before the switch to Protected', async () => {
+    const db = new Database(':memory:')
+    try {
+      applyMigrations(db)
+      const service = makeService(db, undefined, VAULT_ID, undefined, masterKeyOptions())
+      await service.initializeStandard(7)
+      const queued = service.status(8)
+      const rejected = expect(queued).rejects.toMatchObject({ code: 'diary-access-issuance-invalidated' })
+      await service.changeAccessMode(7, 'protected', PASSWORD)
+      await rejected
+      await expect(service.status(8)).resolves.toMatchObject({ mode: 'protected', state: 'LOCKED' })
+    } finally {
+      db.close()
+    }
+  })
+
+  it.each(['logout', 'expiry', 'abort'] as const)('preserves protection when %s interrupts password verification', async (interruption) => {
+    const db = new Database(':memory:')
+    try {
+      applyMigrations(db)
+      const now = 1_700_000_000_000
+      let auth = { valid: true, expiresAt: now + 60_000 }
+      const started = deferred<void>()
+      const result = deferred<Buffer>()
+      const keys = masterKeyOptions()
+      const getOrCreateMasterKey = vi.fn(keys.getOrCreateMasterKey)
+      const service = makeService(db, now, VAULT_ID, () => auth, {
+        ...keys, getOrCreateMasterKey,
+        unwrapDek: () => { started.resolve(); return result.promise },
+      })
+      await service.setup(7, PASSWORD)
+      const before = db.prepare('SELECT * FROM diary_access_config').get()
+      const controller = new AbortController()
+      const change = service.changeAccessMode(7, 'standard', PASSWORD, controller.signal)
+      const check = expect(change).rejects.toMatchObject({
+        code: interruption === 'abort' ? 'diary-access-unavailable' : 'diary-access-auth-session-invalid',
+      })
+      await started.promise
+      if (interruption === 'logout') {
+        auth = { ...auth, valid: false }
+        await service.invalidateAuthSession(7)
+      } else if (interruption === 'expiry') {
+        auth = { ...auth, expiresAt: now }
+      } else {
+        controller.abort()
+      }
+      result.resolve(Buffer.alloc(SCRYPT_KEY_BYTES, 0x42))
+      await check
+      expect(getOrCreateMasterKey).not.toHaveBeenCalled()
+      expect(db.prepare('SELECT * FROM diary_access_config').get()).toEqual(before)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('rejects a concurrent policy update and discards a delayed Protected unlock', async () => {
+    const db = new Database(':memory:')
+    try {
+      applyMigrations(db)
+      const keys = masterKeyOptions()
+      const service = makeService(db, undefined, VAULT_ID, undefined, keys)
+      await service.setup(7, PASSWORD)
+      const started = deferred<void>()
+      const releaseUnlock = deferred<void>()
+      const unwrap = vi.fn<typeof unwrapDiaryDek>()
+        .mockImplementationOnce(async (...args) => {
+          const dek = await unwrapDiaryDek(...args)
+          started.resolve()
+          await releaseUnlock.promise
+          return dek
+        })
+        .mockImplementation(unwrapDiaryDek)
+      // A new process has no live capabilities, but uses the same wrapped DEK.
+      const restarted = makeService(db, undefined, VAULT_ID, undefined, { ...keys, unwrapDek: unwrap })
+      const pending = restarted.unlock(8, PASSWORD)
+      const unlockRejected = expect(pending).rejects.toMatchObject({ code: 'diary-access-issuance-invalidated' })
+      await started.promise
+      const transition = restarted.changeAccessMode(7, 'standard', PASSWORD)
+      await expect(restarted.changeAccessMode(8, 'protected', PASSWORD))
+        .rejects.toMatchObject({ code: 'diary-access-invalid-state' })
+      await expect(transition).resolves.toEqual({ mode: 'standard' })
+      releaseUnlock.resolve()
+      await unlockRejected
+      await expect(restarted.status(8)).resolves.toMatchObject({ mode: 'standard', state: 'UNLOCKED' })
+    } finally {
+      db.close()
+    }
   })
 
   it('does not overwrite a concurrently initialized singleton', async () => {
