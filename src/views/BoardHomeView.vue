@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NEmpty, NIcon, NInput, NModal, NPagination, NResult, NSelect, type InputInst, type SelectOption } from 'naive-ui'
-import { LayoutGrid, Plus, Search } from '@vicons/tabler'
+import { FileImport, LayoutGrid, Plus, Search } from '@vicons/tabler'
 import BoardGallery from '../components/board/BoardGallery.vue'
 import BoardFolderSection from '../components/board/BoardFolderSection.vue'
 import {
@@ -16,6 +16,8 @@ import {
   renameBoardFolder,
 } from '../features/board/api'
 import { createIndexedDbBoardCheckpointStore } from '../features/board/checkpointStore'
+import { BoardImportError, importBoardFromExcalidrawFile } from '../features/board/boardImport'
+import { BoardAssetError } from '../features/board/assetClient'
 import { boardFolderSource } from '../features/board/boardFolderSource'
 import { boardMetadataSource } from '../features/board/boardMetadataSource'
 import type { BoardFolderSummary, BoardMetadata } from '../../shared/boardProtocol'
@@ -54,6 +56,7 @@ const renameBusy = ref(false)
 const renameTitle = ref('')
 const renameTarget = ref<BoardMetadata | null>(null)
 const renameInput = ref<InputInst | null>(null)
+const importInput = ref<HTMLInputElement | null>(null)
 const renameComposing = ref(false)
 const folderModalOpen = ref(false)
 const folderModalMode = ref<'create' | 'rename'>('create')
@@ -188,6 +191,39 @@ function boardActivityTimestamp(board: BoardMetadata): number {
 
 function messageFor(error: unknown, fallback: string): string {
   return error instanceof BoardApiError && error.message.trim() ? error.message : fallback
+}
+
+function importMessageFor(error: unknown): string {
+  if (error instanceof BoardImportError) {
+    const key = error.code === 'BOARD_IMPORT_FILE_EMPTY'
+      ? 'board.import_file_empty'
+      : error.code === 'BOARD_IMPORT_FILE_TOO_LARGE'
+        ? 'board.import_file_too_large'
+        : error.code === 'BOARD_IMPORT_RESOURCE_INVALID'
+          ? 'board.import_resource_invalid'
+          : error.code === 'BOARD_IMPORT_SCENE_TOO_LARGE'
+            ? 'board.import_scene_too_large'
+            : error.code === 'BOARD_IMPORT_STATUS_UNCERTAIN'
+              ? 'board.import_status_uncertain'
+              : error.code === 'BOARD_IMPORT_CLEANUP_FAILED'
+                ? 'board.import_cleanup_failed'
+                : error.code === 'BOARD_IMPORT_EXTENSION_INVALID'
+                  || error.code === 'BOARD_IMPORT_FILE_INVALID'
+                  ? 'board.import_invalid_file'
+                  : 'board.import_failed'
+    return t(key)
+  }
+  if (error instanceof BoardApiError && error.uncertain) return t('board.import_status_uncertain')
+  if (error instanceof BoardAssetError && error.code === 'ASSET_TOO_LARGE') {
+    return t('board.import_asset_too_large')
+  }
+  if (error instanceof BoardAssetError && ['UNSUPPORTED_ASSET_MIME', 'ASSET_MIME_MISMATCH', 'ASSET_EMPTY_BODY'].includes(error.code)) {
+    return t('board.import_resource_invalid')
+  }
+  if (error instanceof BoardAssetError && error.code === 'ASSET_CLEANUP_FAILED') {
+    return t('board.import_cleanup_failed')
+  }
+  return messageFor(error, t('board.import_failed'))
 }
 
 function invalidateIfUncertain(error: unknown, includeFolders = false): void {
@@ -332,7 +368,7 @@ function onFolderDrop(folder: BoardFolderSummary, event: DragEvent): void {
 }
 
 async function newBoard(): Promise<void> {
-  if (mutationKeys.value.includes('__create__')) return
+  if (mutationKeys.value.includes('__create__') || mutationKeys.value.includes('__import__')) return
   setMutationBusy('__create__', true)
   try {
     const aggregate = await createBoard({ folderId: currentFolderId.value })
@@ -346,6 +382,44 @@ async function newBoard(): Promise<void> {
   } finally {
     setMutationBusy('__create__', false)
   }
+}
+
+function openImportPicker(): void {
+  if (mutationKeys.value.includes('__import__') || mutationKeys.value.includes('__create__') || folderLoading.value || folderNotFound.value) return
+  importInput.value?.click()
+}
+
+async function onImportFileChange(event: Event): Promise<void> {
+  const input = event.currentTarget
+  if (!(input instanceof HTMLInputElement)) return
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || mutationKeys.value.includes('__import__')) return
+
+  setMutationBusy('__import__', true)
+  let imported: Awaited<ReturnType<typeof importBoardFromExcalidrawFile>>
+  try {
+    imported = await importBoardFromExcalidrawFile(file, currentFolderId.value)
+  } catch (error) {
+    const outcomeUncertain = (error instanceof BoardImportError && error.uncertain)
+      || (error instanceof BoardApiError && error.uncertain)
+    if (outcomeUncertain) {
+      boardMetadataSource.invalidate()
+      boardFolderSource.invalidate()
+      void Promise.all([
+        boardMetadataSource.ensureLoaded(),
+        boardFolderSource.ensureLoaded(),
+      ]).catch(() => undefined)
+    }
+    toast.error(importMessageFor(error))
+    return
+  } finally {
+    setMutationBusy('__import__', false)
+  }
+
+  boardMetadataSource.upsert(imported.metadata)
+  updateFolderCount(imported.metadata.folderId, 1)
+  await router.push({ name: 'board-editor', params: { boardId: imported.metadata.id } })
 }
 
 function openBoard(board: BoardMetadata): void {
@@ -589,6 +663,28 @@ async function removeBoard(board: BoardMetadata): Promise<void> {
           <p class="board-home-subtitle">{{ t('board.subtitle') }}</p>
         </div>
         <div class="board-home-actions">
+          <input
+            ref="importInput"
+            class="board-import-input"
+            data-testid="board-import-input"
+            type="file"
+            accept=".excalidraw,application/vnd.excalidraw+json"
+            tabindex="-1"
+            aria-hidden="true"
+            @change="onImportFileChange"
+          >
+          <NButton
+            class="board-import-button"
+            attr-type="button"
+            size="small"
+            secondary
+            :loading="mutationKeys.includes('__import__')"
+            :disabled="mutationKeys.includes('__import__') || folderLoading || folderNotFound"
+            @click="openImportPicker"
+          >
+            <NIcon aria-hidden="true"><FileImport /></NIcon>
+            {{ mutationKeys.includes('__import__') ? t('board.importing') : t('board.import') }}
+          </NButton>
           <NButton
             v-if="!currentFolderId"
             class="board-new-folder-button"
@@ -607,7 +703,7 @@ async function removeBoard(board: BoardMetadata): Promise<void> {
             size="small"
             type="primary"
             :loading="mutationKeys.includes('__create__')"
-            :disabled="mutationKeys.includes('__create__') || folderLoading || folderNotFound"
+            :disabled="mutationKeys.includes('__create__') || mutationKeys.includes('__import__') || folderLoading || folderNotFound"
             @click="newBoard"
           >
             <NIcon aria-hidden="true"><Plus /></NIcon>
@@ -908,6 +1004,7 @@ async function removeBoard(board: BoardMetadata): Promise<void> {
 .board-home-header h1 { margin: 0; color: var(--text-h); font-size: clamp(1.85rem, 3vw, 2.35rem); font-weight: 720; letter-spacing: -.035em; line-height: 1.16; }
 .board-home-subtitle { margin: 8px 0 0; color: var(--text-muted); font-size: .78rem; line-height: 1.45; }
 .board-new-folder-button,
+.board-import-button,
 .board-new-button {
   min-height: 34px;
   box-sizing: border-box;
@@ -919,7 +1016,9 @@ async function removeBoard(board: BoardMetadata): Promise<void> {
   margin-top: 0;
 }
 .board-new-folder-button :deep(.n-icon),
+.board-import-button :deep(.n-icon),
 .board-new-button :deep(.n-icon) { margin-right: 2px; }
+.board-import-input { display: none; }
 .board-search-input { width: min(100%, 280px); min-width: 0; flex: 0 1 280px; border-radius: 10px; }
 .board-search-input :deep(.n-input__prefix) { color: var(--text-muted); font-size: 19px; }
 .board-search-input :deep(.n-input__input) { font-size: .9rem; }
@@ -1008,9 +1107,10 @@ async function removeBoard(board: BoardMetadata): Promise<void> {
   .board-home-header { align-items: stretch; flex-direction: column; gap: 16px; margin-bottom: 18px; }
   .board-home-eyebrow { margin-bottom: 6px; }
   .board-home-subtitle { display: none; }
-  .board-home-actions { width: 100%; }
+  .board-home-actions { width: 100%; flex-wrap: wrap; }
   .board-new-folder-button,
-  .board-new-button { flex: 1; }
+  .board-import-button,
+  .board-new-button { flex: 1 1 100px; }
 
   /* Mobile keeps search and filters, but omits the secondary sort control. */
   .board-all-section-heading {

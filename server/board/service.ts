@@ -48,6 +48,13 @@ export type CreateBoardInput = {
   readonly folderId?: unknown
 } | string
 
+export interface CreateBoardWithSceneInput {
+  readonly boardId: unknown
+  readonly title: unknown
+  readonly folderId: unknown
+  readonly scene: unknown
+}
+
 export type CreateBoardFolderInput = {
   readonly name?: unknown
   readonly parentId?: unknown
@@ -85,6 +92,28 @@ export class BoardService {
     notifyAttachmentReferencesChanged()
     const board = this.repository.getBoard(id)
     if (!board) throw new BoardError('BOARD_STORAGE_ERROR', 500, 'Board disappeared after creation')
+    return board
+  }
+
+  async createBoardWithScene(input: CreateBoardWithSceneInput): Promise<BoardAggregate> {
+    const boardId = assertBoardId(input.boardId)
+    const title = normalizeBoardTitle(input.title)
+    const folderId = normalizeNullableBoardFolderId(input.folderId)
+    assertSupportedBoardSceneContract(BOARD_ENGINE_EXCALIDRAW, CURRENT_BOARD_SCENE_VERSION)
+    const scene = normalizeBoardScene(input.scene)
+    await this.assets.assertAssetReferencesReadable(scene.assetRefs)
+
+    const createdAt = this.nextTimestamp()
+    const created = this.repository.createBoardWithScene(
+      boardId,
+      title,
+      createdAt,
+      folderId,
+      scene,
+    )
+    if (created) notifyAttachmentReferencesChanged()
+    const board = this.repository.getBoard(boardId)
+    if (!board) throw new BoardError('BOARD_STORAGE_ERROR', 500, 'Imported Board disappeared after creation')
     return board
   }
 

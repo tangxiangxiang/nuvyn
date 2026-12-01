@@ -5,6 +5,7 @@ import {
   createCanonicalEmptyBoardScene,
   type BoardFolderSummary,
   type BoardMetadata,
+  type BoardScene,
   type BoardSceneRecord,
 } from '../../shared/boardProtocol.js'
 import { BoardError, isBoardError } from './errors.js'
@@ -78,6 +79,7 @@ export interface BoardSearchRecord {
 
 export interface BoardRepository {
   createBoard(id: string, title: string, createdAt: number, folderId: string | null): void
+  createBoardWithScene(id: string, title: string, createdAt: number, folderId: string | null, scene: BoardScene): boolean
   getBoardMetadata(boardId: string): BoardMetadata | null
   listBoards(): BoardMetadata[]
   listBoardSearchRecords(): BoardSearchRecord[]
@@ -179,6 +181,76 @@ export class SqliteBoardRepository implements BoardRepository {
         persistentAppStateJson: serializeBoardScenePart(scene.persistentAppState, 'canonical persistentAppState'),
       })
     })
+  }
+
+  createBoardWithScene(
+    id: string,
+    title: string,
+    createdAt: number,
+    folderId: string | null,
+    scene: BoardScene,
+  ): boolean {
+    const boardId = assertBoardId(id)
+    const engineDataJson = serializeBoardScenePart(scene.engineData, 'engineData')
+    const persistentAppStateJson = serializeBoardScenePart(scene.persistentAppState, 'persistentAppState')
+    const expectedAssetIds = [...scene.assetRefs].sort()
+
+    try {
+      return runImmediate(this.db, () => {
+        const existing = this.getBoard(boardId)
+        if (existing) {
+          const existingAssetIds = [...existing.sceneRecord.scene.assetRefs].sort()
+          const sameImport = existing.metadata.title === title
+            && existing.metadata.folderId === folderId
+            && existing.sceneRecord.engine === BOARD_ENGINE_EXCALIDRAW
+            && existing.sceneRecord.sceneVersion === CURRENT_BOARD_SCENE_VERSION
+            && JSON.stringify(existing.sceneRecord.scene.engineData) === engineDataJson
+            && JSON.stringify(existing.sceneRecord.scene.persistentAppState) === persistentAppStateJson
+            && existingAssetIds.length === expectedAssetIds.length
+            && existingAssetIds.every((assetId, index) => assetId === expectedAssetIds[index])
+          if (sameImport) return false
+          throw new BoardError('BOARD_ID_CONFLICT', 409, 'Board ID is already in use by different content')
+        }
+
+        if (folderId !== null) {
+          const folder = this.db.prepare('SELECT 1 AS present FROM board_folders WHERE id = ?').get(folderId)
+          if (!folder) throw new BoardError('BOARD_FOLDER_NOT_FOUND', 404, 'Board folder was not found')
+        }
+        this.db.prepare(`
+          INSERT INTO boards (id, title, folder_id, created_at, updated_at)
+          VALUES (@id, @title, @folderId, @createdAt, @updatedAt)
+        `).run({ id: boardId, title, folderId, createdAt, updatedAt: createdAt })
+        this.db.prepare(`
+          INSERT INTO board_scenes (
+            board_id, engine, scene_version, revision,
+            engine_data_json, persistent_app_state_json
+          ) VALUES (@boardId, @engine, @sceneVersion, 0, @engineDataJson, @persistentAppStateJson)
+        `).run({
+          boardId,
+          engine: BOARD_ENGINE_EXCALIDRAW,
+          sceneVersion: CURRENT_BOARD_SCENE_VERSION,
+          engineDataJson,
+          persistentAppStateJson,
+        })
+        this.assets.replaceReferences({
+          ownerType: BOARD_REFERENCE_OWNER_TYPE,
+          ownerId: boardId,
+          purpose: BOARD_SCENE_REFERENCE_PURPOSE,
+        }, scene.assetRefs, createdAt)
+        return true
+      })
+    } catch (error) {
+      if (isBoardError(error)) throw error
+      if (isForeignKeyViolation(error)) {
+        throw new BoardError(
+          'BOARD_ASSET_REFERENCE_CONFLICT',
+          409,
+          'Imported Board references an Asset that is no longer available',
+          { cause: error },
+        )
+      }
+      throw error
+    }
   }
 
   getBoardMetadata(boardId: string): BoardMetadata | null {

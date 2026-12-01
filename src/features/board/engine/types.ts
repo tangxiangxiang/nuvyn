@@ -25,6 +25,7 @@ export interface ResolvedBoardAsset {
 export interface BoardEngineAdapter<TRuntimeScene = unknown> {
   validate(scene: BoardScene): void
   hydrate(scene: BoardScene, resolvedAssets?: readonly ResolvedBoardAsset[]): Promise<TRuntimeScene>
+  importExcalidrawFile(file: Blob): Promise<TRuntimeScene>
   serialize(runtime: TRuntimeScene, fileMap?: Readonly<Record<string, string>>): BoardScene
   generateThumbnail(runtime: TRuntimeScene): Promise<Blob | null>
   exportPng(runtime: TRuntimeScene): Promise<Blob>

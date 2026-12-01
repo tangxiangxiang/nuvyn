@@ -15,6 +15,7 @@ import {
 import {
   EXCALIDRAW_THUMBNAIL_MAX_EDGE,
   exportExcalidrawFile,
+  importExcalidrawFile as loadNativeExcalidrawFile,
   exportExcalidrawPng,
   exportExcalidrawSvg,
 } from './excalidraw/export'
@@ -321,6 +322,10 @@ export const excalidrawAdapter: BoardEngineAdapter<ExcalidrawRuntimeScene> = {
       appState,
       files,
     }
+  },
+
+  async importExcalidrawFile(file) {
+    return loadNativeExcalidrawFile(file)
   },
 
   serialize(runtime, mapping = {}) {

@@ -34,6 +34,15 @@ interface ExcalidrawExportModule {
     files: BinaryFiles,
     type: 'local' | 'database',
   ) => string
+  loadFromBlob: (
+    blob: Blob,
+    localAppState: null,
+    localElements: null,
+  ) => Promise<{
+    elements: readonly ExcalidrawElement[]
+    appState: Partial<AppState>
+    files: BinaryFiles
+  }>
 }
 
 async function loadExcalidrawExportModule(): Promise<ExcalidrawExportModule> {
@@ -110,4 +119,14 @@ export async function exportExcalidrawFile(
     'local',
   )
   return new Blob([json], { type: 'application/vnd.excalidraw+json' })
+}
+
+export async function importExcalidrawFile(blob: Blob): Promise<ExcalidrawExportRuntime> {
+  const { loadFromBlob } = await loadExcalidrawExportModule()
+  const restored = await loadFromBlob(blob, null, null)
+  return {
+    elements: restored.elements,
+    appState: restored.appState as Readonly<Record<string, unknown>>,
+    files: restored.files,
+  }
 }

@@ -4,9 +4,9 @@ import { apiErrorResponse } from '../apiErrors.js'
 import { getDb } from '../db.js'
 import { BoardError } from './errors.js'
 import { createBoardService, type BoardService } from './service.js'
-import type { BoardScene } from '../../shared/boardProtocol.js'
+import { BOARD_SCENE_MAX_JSON_BYTES, type BoardScene } from '../../shared/boardProtocol.js'
 
-export const BOARD_SCENE_MAX_JSON_BYTES = 5 * 1024 * 1024
+export { BOARD_SCENE_MAX_JSON_BYTES } from '../../shared/boardProtocol.js'
 export const BOARD_SEARCH_MAX_JSON_BYTES = 8 * 1024
 
 export type BoardServiceFactory = () => BoardService
@@ -88,6 +88,28 @@ export function createBoardRoutes(getService: BoardServiceFactory = boardService
       return apiErrorResponse(c, error, {
         code: 'BOARD_INTERNAL_ERROR',
         message: 'Board could not be created.',
+      })
+    }
+  })
+
+  routes.post('/import', async (c) => {
+    try {
+      const body = await readBoardObject(
+        c.req.raw,
+        'BOARD_IMPORT_TOO_LARGE',
+        'Imported Board scene exceeds the size limit',
+      )
+      const board = await getService().createBoardWithScene({
+        boardId: body.boardId,
+        title: body.title,
+        folderId: body.folderId,
+        scene: body.scene,
+      })
+      return c.json(board, 201)
+    } catch (error) {
+      return apiErrorResponse(c, error, {
+        code: 'BOARD_INTERNAL_ERROR',
+        message: 'Board could not be imported.',
       })
     }
   })

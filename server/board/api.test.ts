@@ -206,6 +206,14 @@ describe('Board V1 HTTP authentication boundary', () => {
     expect(board.status).toBe(401)
     expect(await responseJson(board)).toMatchObject({ code: 'auth-session-required' })
 
+    const boardImport = await request('/api/board/import', {
+      method: 'POST',
+      body: { boardId: randomUUID(), title: 'Unauthorized', folderId: null, scene: textScene([]) },
+      authenticated: false,
+    })
+    expect(boardImport.status).toBe(401)
+    expect(await responseJson(boardImport)).toMatchObject({ code: 'auth-session-required' })
+
     const asset = await request(`/api/assets/${randomUUID()}`, {
       method: 'PUT',
       body: PNG_A,
@@ -221,6 +229,62 @@ describe('Board V1 HTTP authentication boundary', () => {
 })
 
 describe('Board HTTP API', () => {
+  it('imports a complete Board atomically and makes the endpoint idempotent by generated ID', async () => {
+    const folderResponse = await request('/api/board-folders', {
+      method: 'POST',
+      body: { name: 'Imported' },
+    })
+    expect(folderResponse.status).toBe(201)
+    const folder = await responseJson<{ id: string; boardCount: number }>(folderResponse)
+    const body = {
+      boardId: randomUUID(),
+      title: '  Java 并发  ',
+      folderId: folder.id,
+      scene: textScene([{ id: 'imported-text', text: '外部 Excalidraw 死锁图' }]),
+    }
+
+    const createdResponse = await request('/api/board/import', { method: 'POST', body })
+    expect(createdResponse.status).toBe(201)
+    const created = await responseJson<BoardJson>(createdResponse)
+    expect(created).toMatchObject({
+      metadata: { id: body.boardId, title: 'Java 并发', folderId: folder.id, lastOpenedAt: null },
+      sceneRecord: { revision: 0, scene: body.scene },
+    })
+
+    const retryResponse = await request('/api/board/import', { method: 'POST', body })
+    expect(retryResponse.status).toBe(201)
+    expect(await responseJson<BoardJson>(retryResponse)).toEqual(created)
+    expect(await responseJson<BoardJson[]>(await request('/api/board'))).toHaveLength(1)
+
+    const rollbackBoardId = randomUUID()
+    expect(() => boards.repository.createBoardWithScene(
+      rollbackBoardId,
+      'Should roll back',
+      now,
+      null,
+      scene([randomUUID()]),
+    )).toThrow(expect.objectContaining({ code: 'BOARD_ASSET_REFERENCE_CONFLICT' }))
+    expect(boards.repository.getBoard(rollbackBoardId)).toBeNull()
+
+    const conflictResponse = await request('/api/board/import', {
+      method: 'POST',
+      body: { ...body, scene: textScene([{ id: 'different-text', text: 'different content' }]) },
+    })
+    expect(conflictResponse.status).toBe(409)
+    expect(await responseJson(conflictResponse)).toMatchObject({ code: 'BOARD_ID_CONFLICT' })
+
+    const invalidFolderResponse = await request('/api/board/import', {
+      method: 'POST',
+      body: { ...body, boardId: randomUUID(), folderId: randomUUID() },
+    })
+    expect(invalidFolderResponse.status).toBe(404)
+    expect(await responseJson<BoardJson[]>(await request('/api/board'))).toHaveLength(1)
+    const updatedFolder = (await responseJson<Array<{ id: string; boardCount: number }>>(
+      await request('/api/board-folders'),
+    )).find((item) => item.id === folder.id)
+    expect(updatedFolder?.boardCount).toBe(1)
+  })
+
   it('searches saved Board text with authenticated, uncached results and no activity writes', async () => {
     const exact = await createBoard({ title: '死锁' })
     const partial = await createBoard({ title: 'Java 并发与死锁' })

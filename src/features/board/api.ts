@@ -14,6 +14,13 @@ export interface CreateBoardOptions {
   folderId?: string | null
 }
 
+export interface CreateImportedBoardOptions {
+  boardId: string
+  title: string
+  folderId: string | null
+  scene: BoardScene
+}
+
 export interface SaveBoardSceneRequest {
   expectedRevision: number
   engine: 'excalidraw'
@@ -145,6 +152,10 @@ export async function getBoardMetadata(boardId: string, signal?: AbortSignal): P
 export async function createBoard(input?: string | CreateBoardOptions): Promise<BoardAggregate> {
   const body = typeof input === 'string' ? { title: input } : input ?? {}
   return requestJson<BoardAggregate>('/api/board', 'POST', body)
+}
+
+export async function createImportedBoard(input: CreateImportedBoardOptions): Promise<BoardAggregate> {
+  return requestJson<BoardAggregate>('/api/board/import', 'POST', input)
 }
 
 export async function listBoardFolders(): Promise<BoardFolderSummary[]> {

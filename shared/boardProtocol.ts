@@ -11,6 +11,7 @@ export type BoardEngine = typeof BOARD_ENGINE_EXCALIDRAW
 
 export const CURRENT_BOARD_SCENE_VERSION = 1 as const
 export const DEFAULT_BOARD_TITLE = 'Untitled Board' as const
+export const BOARD_SCENE_MAX_JSON_BYTES = 5 * 1024 * 1024
 
 export interface BoardMetadata {
   id: string

@@ -15,6 +15,7 @@ const exportMocks = vi.hoisted(() => ({
   png: vi.fn(async () => new Blob(['png'], { type: 'image/png' })),
   svg: vi.fn(async () => new Blob(['<svg />'], { type: 'image/svg+xml' })),
   excalidraw: vi.fn(async () => new Blob(['{}'], { type: 'application/vnd.excalidraw+json' })),
+  importExcalidraw: vi.fn(async () => ({ elements: [], appState: {}, files: {} })),
 }))
 
 vi.mock('../excalidraw/export', () => ({
@@ -22,6 +23,7 @@ vi.mock('../excalidraw/export', () => ({
   exportExcalidrawPng: exportMocks.png,
   exportExcalidrawSvg: exportMocks.svg,
   exportExcalidrawFile: exportMocks.excalidraw,
+  importExcalidrawFile: exportMocks.importExcalidraw,
 }))
 
 function scene(overrides: Partial<BoardScene> = {}): BoardScene {
@@ -120,6 +122,18 @@ describe('excalidrawAdapter', () => {
       },
     })).rejects.toMatchObject({ code: 'BOARD_SCENE_INVALID' })
     expect(exportMocks.excalidraw).toHaveBeenCalledOnce()
+  })
+
+  it('loads native Excalidraw files through the engine adapter', async () => {
+    exportMocks.importExcalidraw.mockClear()
+    const file = new Blob(['{}'], { type: 'application/vnd.excalidraw+json' })
+
+    await expect(excalidrawAdapter.importExcalidrawFile(file)).resolves.toEqual({
+      elements: [],
+      appState: {},
+      files: {},
+    })
+    expect(exportMocks.importExcalidraw).toHaveBeenCalledWith(file)
   })
 
   it('hydrates the portable empty scene and maps numeric zoom to Excalidraw runtime shape', async () => {
