@@ -1045,6 +1045,7 @@ const STRINGS: Strings = {
   'board.materials_insert_failed': { zh: '素材插入失败，请重试。', en: 'Could not insert the material. Please retry.' },
   'board.editor_export_png': { zh: '导出 PNG', en: 'Export PNG' },
   'board.editor_export_svg': { zh: '导出 SVG', en: 'Export SVG' },
+  'board.editor_export_excalidraw': { zh: '导出 Excalidraw', en: 'Export Excalidraw' },
   'board.editor_export_failed': { zh: '导出失败，请稍后重试。', en: 'Export failed. Please try again.' },
   'board.editor_copy_reference': { zh: '复制笔记引用', en: 'Copy Note reference' },
   'board.editor_reference_copied': { zh: '引用已复制，粘贴到笔记即可显示白板。', en: 'Reference copied. Paste it into a Note to embed this Board.' },

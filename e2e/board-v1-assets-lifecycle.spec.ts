@@ -148,14 +148,19 @@ test('Board V1 persists image assets and exports the restored runtime', async ({
   try {
     await page.goto('/board')
     boardId = await createBoardThroughUi(page)
+    await drawRectangle(page)
+    await waitForLocalRevision(page, 1)
     await insertImageThroughBrowserDrop(page, SMALL_PNG)
 
-    await waitForLocalRevision(page, 1)
+    await waitForLocalRevision(page, 2)
     await page.waitForTimeout(500)
     expect(await page.locator('.n-message').filter({ hasText: /图片无法保存到本地恢复缓存|local recovery cache/ }).count()).toBe(0)
-    const saved = await waitForServerRevision(request, boardId, 1)
     await waitForBoardSaved(page)
+    const saved = await getBoard(request, boardId)
     const engineData = saved.sceneRecord.scene.engineData as { elements: Array<Record<string, unknown>>; fileMap: Record<string, string> }
+    expect(engineData.elements).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'rectangle', isDeleted: false }),
+    ]))
     const image = engineData.elements.find((element) => element.type === 'image' && element.isDeleted !== true)
     expect(image).toBeTruthy()
     const assetIds = [...new Set(Object.values(engineData.fileMap))]
@@ -219,6 +224,84 @@ test('Board V1 persists image assets and exports the restored runtime', async ({
     const svg = (await readFile(svgPath!, 'utf8')).trim()
     expect(svg.startsWith('<svg')).toBe(true)
     expect(svg).toContain('<image')
+
+    await page.evaluate(() => {
+      const target = window as unknown as Record<string, unknown>
+      target.showSaveFilePicker = async (options: unknown) => {
+        target.__nuvynSavePickerOptions = options
+        return {
+          createWritable: async () => ({
+            write: async (blob: Blob) => { target.__nuvynNativeExport = await blob.text() },
+            close: async () => {},
+          }),
+        }
+      }
+    })
+    await openEditorMenuItem(page, /导出 Excalidraw|Export Excalidraw/)
+    await expect.poll(() => page.evaluate(() => Boolean(
+      (window as unknown as Record<string, unknown>).__nuvynNativeExport,
+    ))).toBe(true)
+    const nativeOutput = await page.evaluate(() => {
+      const target = window as unknown as Record<string, unknown>
+      return {
+        picker: target.__nuvynSavePickerOptions,
+        raw: String(target.__nuvynNativeExport),
+        data: JSON.parse(String(target.__nuvynNativeExport)),
+      }
+    })
+    expect(nativeOutput.picker).toMatchObject({
+      suggestedName: 'Untitled Board.excalidraw',
+      types: [{ accept: { 'application/vnd.excalidraw+json': ['.excalidraw'] } }],
+    })
+    expect(nativeOutput.data).toMatchObject({
+      type: 'excalidraw',
+      version: expect.any(Number),
+      source: expect.any(String),
+      elements: expect.any(Array),
+      appState: expect.any(Object),
+      files: expect.any(Object),
+    })
+    expect(nativeOutput.data.elements).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'rectangle' }),
+    ]))
+    const exportedImage = nativeOutput.data.elements.find((element: { type?: string; isDeleted?: boolean }) => (
+      element.type === 'image' && element.isDeleted !== true
+    ))
+    expect(exportedImage).toBeTruthy()
+    const exportedFile = nativeOutput.data.files[exportedImage.fileId]
+    expect(exportedFile).toMatchObject({
+      id: exportedImage.fileId,
+      mimeType: 'image/png',
+    })
+    expect(exportedFile.dataURL).toMatch(/^data:image\/png;base64,/)
+    expect(nativeOutput.data).not.toHaveProperty('assetRefs')
+    expect(nativeOutput.data).not.toHaveProperty('engineData')
+
+    const restoredNativeFile = await page.evaluate(async (raw) => {
+      const excalidraw = await import('/node_modules/.vite/deps/@excalidraw_excalidraw.js')
+      const restored = await excalidraw.loadFromBlob(
+        new Blob([raw], { type: 'application/vnd.excalidraw+json' }),
+        null,
+        null,
+      )
+      return {
+        elementIds: restored.elements.map((element: { id: string }) => element.id),
+        elementTypes: restored.elements.map((element: { type: string }) => element.type),
+        files: Object.fromEntries(Object.entries(restored.files).map(([id, file]) => [id, {
+          id: file.id,
+          mimeType: file.mimeType,
+          dataURL: file.dataURL,
+        }])),
+      }
+    }, nativeOutput.raw)
+    expect(restoredNativeFile.elementIds).toContain(exportedImage.id)
+    expect(restoredNativeFile.elementTypes).toContain('rectangle')
+    expect(restoredNativeFile.files[exportedImage.fileId]).toMatchObject({
+      id: exportedImage.fileId,
+      mimeType: 'image/png',
+      dataURL: expect.stringMatching(/^data:image\/png;base64,/),
+    })
+
     page.off('request', onPersistenceRequest)
     expect(persistenceRequests).toEqual([])
     const afterExport = await getBoard(request, boardId)
@@ -227,6 +310,61 @@ test('Board V1 persists image assets and exports the restored runtime', async ({
     expect(diagnostics.pageErrors).toEqual([])
     expect(diagnostics.serverErrors).toEqual([])
   } finally {
+    if (boardId) {
+      await clearBoardRecovery(page, boardId).catch(() => {})
+      await deleteBoardIfExists(request, boardId).catch(() => {})
+    }
+  }
+})
+
+test('Board native Excalidraw export supports an empty scene', async ({ page, request }) => {
+  let boardId = ''
+  const persistenceRequests: string[] = []
+  const onPersistenceRequest = (requestEvent: import('@playwright/test').Request) => {
+    const pathname = new URL(requestEvent.url()).pathname
+    if (requestEvent.method() === 'PUT' && (pathname.endsWith('/scene') || pathname.endsWith('/thumbnail') || pathname.includes('/api/assets/'))) {
+      persistenceRequests.push(`${requestEvent.method()} ${pathname}`)
+    }
+  }
+  try {
+    await page.goto('/board')
+    boardId = await createBoardThroughUi(page)
+    const before = await getBoard(request, boardId)
+    page.on('request', onPersistenceRequest)
+    await page.evaluate(() => {
+      const target = window as unknown as Record<string, unknown>
+      target.showSaveFilePicker = async () => ({
+        createWritable: async () => ({
+          write: async (blob: Blob) => { target.__nuvynEmptyNativeExport = await blob.text() },
+          close: async () => {},
+        }),
+      })
+    })
+    await openEditorMenuItem(page, /导出 Excalidraw|Export Excalidraw/)
+    await expect.poll(() => page.evaluate(() => Boolean(
+      (window as unknown as Record<string, unknown>).__nuvynEmptyNativeExport,
+    ))).toBe(true)
+    const loaded = await page.evaluate(async () => {
+      const target = window as unknown as Record<string, unknown>
+      const modulePath = '/node_modules/.vite/deps/@excalidraw_excalidraw.js'
+      const excalidraw = await import(modulePath)
+      const file = new Blob([String(target.__nuvynEmptyNativeExport)], {
+        type: 'application/vnd.excalidraw+json',
+      })
+      const restored = await excalidraw.loadFromBlob(file, null, null)
+      return {
+        elementCount: restored.elements.length,
+        fileCount: Object.keys(restored.files).length,
+      }
+    })
+
+    expect(loaded).toEqual({ elementCount: 0, fileCount: 0 })
+    page.off('request', onPersistenceRequest)
+    expect(persistenceRequests).toEqual([])
+    const after = await getBoard(request, boardId)
+    expect(after.sceneRecord.revision).toBe(before.sceneRecord.revision)
+  } finally {
+    page.off('request', onPersistenceRequest)
     if (boardId) {
       await clearBoardRecovery(page, boardId).catch(() => {})
       await deleteBoardIfExists(request, boardId).catch(() => {})

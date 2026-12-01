@@ -14,6 +14,7 @@ import {
 } from './types'
 import {
   EXCALIDRAW_THUMBNAIL_MAX_EDGE,
+  exportExcalidrawFile,
   exportExcalidrawPng,
   exportExcalidrawSvg,
 } from './excalidraw/export'
@@ -173,6 +174,34 @@ function exportableRuntime(runtime: ExcalidrawRuntimeScene): ExcalidrawRuntimeSc
   if (!isPlainRecord(runtime.files)) invalid('runtime files must be a plain object')
   if (!isPlainRecord(runtime.appState)) invalid('runtime appState must be a plain object')
   return runtime
+}
+
+function validateRuntimeImageFiles(runtime: ExcalidrawRuntimeScene): void {
+  for (const fileId of imageFileIds(runtime.elements)) {
+    const file = runtime.files[fileId]
+    if (!isRecord(file)
+      || file.id !== fileId
+      || typeof file.mimeType !== 'string'
+      || typeof file.dataURL !== 'string') {
+      invalid(`Image resource ${fileId} is not ready for native Excalidraw export`)
+    }
+    const comma = file.dataURL.indexOf(',')
+    const dataMimeType = file.dataURL.startsWith('data:') && comma > 5
+      ? file.dataURL.slice(5, comma).split(';', 1)[0].toLowerCase()
+      : ''
+    const embeddedData = comma >= 0 ? file.dataURL.slice(comma + 1).trim() : ''
+    if (!dataMimeType.startsWith('image/')
+      || dataMimeType !== file.mimeType.toLowerCase()
+      || embeddedData.length === 0) {
+      invalid(`Image resource ${fileId} has no valid embedded image data`)
+    }
+  }
+}
+
+function nativeExportableRuntime(runtime: ExcalidrawRuntimeScene): ExcalidrawRuntimeScene {
+  const prepared = exportableRuntime(runtime)
+  validateRuntimeImageFiles(prepared)
+  return prepared
 }
 
 function fingerprintValue(value: unknown): string {
@@ -341,5 +370,13 @@ export const excalidrawAdapter: BoardEngineAdapter<ExcalidrawRuntimeScene> = {
 
   async exportSvg(runtime) {
     return exportExcalidrawSvg(exportableRuntime(runtime))
+  },
+
+  validateNativeExport(runtime) {
+    nativeExportableRuntime(runtime)
+  },
+
+  async exportExcalidraw(runtime) {
+    return exportExcalidrawFile(nativeExportableRuntime(runtime))
   },
 }

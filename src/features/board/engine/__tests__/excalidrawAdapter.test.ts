@@ -14,12 +14,14 @@ import {
 const exportMocks = vi.hoisted(() => ({
   png: vi.fn(async () => new Blob(['png'], { type: 'image/png' })),
   svg: vi.fn(async () => new Blob(['<svg />'], { type: 'image/svg+xml' })),
+  excalidraw: vi.fn(async () => new Blob(['{}'], { type: 'application/vnd.excalidraw+json' })),
 }))
 
 vi.mock('../excalidraw/export', () => ({
   EXCALIDRAW_THUMBNAIL_MAX_EDGE: 640,
   exportExcalidrawPng: exportMocks.png,
   exportExcalidrawSvg: exportMocks.svg,
+  exportExcalidrawFile: exportMocks.excalidraw,
 }))
 
 function scene(overrides: Partial<BoardScene> = {}): BoardScene {
@@ -84,6 +86,40 @@ describe('excalidrawAdapter', () => {
 
     expect(exportMocks.png).toHaveBeenCalledWith(runtime)
     expect(exportMocks.svg).toHaveBeenCalledWith(runtime)
+  })
+
+  it('exports the current native scene with embedded image files and rejects missing image data', async () => {
+    exportMocks.excalidraw.mockClear()
+    const runtime = {
+      elements: [{ id: 'image-1', type: 'image', fileId: 'file-1', isDeleted: false }],
+      appState: { viewBackgroundColor: '#f0f0f0' },
+      files: {
+        'file-1': {
+          id: 'file-1',
+          mimeType: 'image/png',
+          dataURL: 'data:image/png;base64,aW1hZ2U=',
+        },
+      },
+    }
+
+    await excalidrawAdapter.exportExcalidraw(runtime)
+    expect(exportMocks.excalidraw).toHaveBeenCalledWith(runtime)
+
+    await expect(excalidrawAdapter.exportExcalidraw({
+      ...runtime,
+      files: {},
+    })).rejects.toMatchObject({ code: 'BOARD_SCENE_INVALID' })
+    await expect(excalidrawAdapter.exportExcalidraw({
+      ...runtime,
+      files: {
+        'file-1': {
+          id: 'file-1',
+          mimeType: 'image/png',
+          dataURL: 'data:image/png;base64,',
+        },
+      },
+    })).rejects.toMatchObject({ code: 'BOARD_SCENE_INVALID' })
+    expect(exportMocks.excalidraw).toHaveBeenCalledOnce()
   })
 
   it('hydrates the portable empty scene and maps numeric zoom to Excalidraw runtime shape', async () => {

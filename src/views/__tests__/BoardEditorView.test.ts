@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils'
+import { h } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import BoardEditorView from '../BoardEditorView.vue'
@@ -21,6 +22,8 @@ const toast = vi.hoisted(() => ({
   info: vi.fn(),
   success: vi.fn(),
 }))
+
+const hostBridge = vi.hoisted(() => ({ snapshot: null as unknown }))
 
 vi.mock('../../composables/useToast', () => ({
   useToast: () => toast,
@@ -115,7 +118,10 @@ vi.mock('../../components/board/ExcalidrawHost.vue', () => ({
     name: 'ExcalidrawHost',
     props: ['initialScene', 'theme', 'langCode', 'editorMenu'],
     emits: ['change', 'assets-changed', 'asset-error', 'library-save-error', 'ready', 'error'],
-    template: '<div data-testid="mock-excalidraw-host" />',
+    setup(props: { initialScene: unknown }, { expose }: { expose: (value: unknown) => void }) {
+      expose({ getRuntimeScene: () => hostBridge.snapshot ?? props.initialScene })
+      return () => h('div', { 'data-testid': 'mock-excalidraw-host' })
+    },
   },
 }))
 
@@ -177,6 +183,7 @@ describe('Board Editor B4 lifecycle', () => {
     api.deleteBoardMaterial.mockReset()
     recovery.reset()
     assetSession.reset()
+    hostBridge.snapshot = null
     toast.error.mockReset()
     toast.info.mockReset()
     toast.success.mockReset()
@@ -1016,6 +1023,44 @@ describe('Board Editor B4 lifecycle', () => {
 
     expect(exportPng).toHaveBeenCalledWith(currentRuntime)
     expect(download).toHaveBeenCalledWith(expect.any(Blob), 'My Board.png')
+    expect(api.saveBoardScene).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-testid="board-local-revision"]').attributes('data-local-revision')).toBe('1')
+    wrapper.unmount()
+  })
+
+  it('exports the latest Excalidraw API snapshot without saving or changing the Board revision', async () => {
+    api.getBoard.mockResolvedValueOnce(board('a', 'Java 并发编程'))
+    const exportExcalidraw = vi.spyOn(excalidrawAdapter, 'exportExcalidraw')
+      .mockResolvedValue(new Blob(['native-json'], { type: 'application/vnd.excalidraw+json' }))
+    const saveFile = vi.fn(async () => 'saved' as const)
+    const beginSave = vi.spyOn(boardExport, 'beginExcalidrawFileSave').mockReturnValue(saveFile)
+    const { wrapper } = await mountEditor()
+    await flushPromises()
+    const host = wrapper.findComponent(ExcalidrawHost)
+    host.vm.$emit('ready')
+    const latestRuntime = {
+      elements: [{ id: 'unsaved-shape', type: 'rectangle', isDeleted: false }],
+      appState: { viewBackgroundColor: '#f0f0f0' },
+      files: {},
+    }
+    hostBridge.snapshot = latestRuntime
+    host.vm.$emit('change', {
+      elements: [{ id: 'stale-shape', type: 'rectangle', isDeleted: false }],
+      appState: {},
+      files: {},
+    })
+    await flushPromises()
+
+    const menu = wrapper.findComponent(ExcalidrawHost).props('editorMenu')
+    expect(menu!.labels.exportExcalidraw).toBe('Export Excalidraw')
+    menu!.onExportExcalidraw()
+    await flushPromises()
+
+    expect(beginSave).toHaveBeenCalledWith('Java 并发编程.excalidraw')
+    expect(exportExcalidraw).toHaveBeenCalledWith(latestRuntime)
+    expect(saveFile).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'application/vnd.excalidraw+json',
+    }))
     expect(api.saveBoardScene).not.toHaveBeenCalled()
     expect(wrapper.get('[data-testid="board-local-revision"]').attributes('data-local-revision')).toBe('1')
     wrapper.unmount()

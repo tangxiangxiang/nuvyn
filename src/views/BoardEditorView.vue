@@ -47,7 +47,7 @@ import { fetchAssetBlob } from '../features/board/assetClient'
 import { fetchAttachmentPreview } from '../lib/attachmentPreview'
 import { refreshAttachmentIndex, refreshAttachmentReferences } from '../lib/attachments-api'
 import type { ManagedAttachment } from '../../shared/attachmentProtocol'
-import { boardExportFilename, downloadBoardBlob, type BoardExportFormat } from '../features/board/boardExport'
+import { beginExcalidrawFileSave, boardExportFilename, downloadBoardBlob, type BoardExportFormat } from '../features/board/boardExport'
 import { createBoardThumbnailScheduler, type BoardThumbnailScheduler } from '../features/board/thumbnailScheduler'
 import {
   createBoardSaveCoordinator,
@@ -118,6 +118,7 @@ const showAttachmentPicker = ref(false)
 const excalidrawHost = ref<{
   insertMaterial: (material: BoardMaterial) => Promise<void>
   insertImage: (blob: Blob, mimeType: string, engineFileId: string) => Promise<void>
+  getRuntimeScene: () => ExcalidrawRuntimeScene
 } | null>(null)
 const loadGeneration = ref(0)
 const recoveryStore: BoardCheckpointStore = createIndexedDbBoardCheckpointStore()
@@ -813,10 +814,22 @@ async function retrySave(): Promise<void> {
 }
 
 async function exportBoard(format: BoardExportFormat): Promise<void> {
-  const scene = runtimeScene.value
-  if (exportBusy.value !== null || status.value !== 'ready' || !scene) return
+  if (exportBusy.value !== null || status.value !== 'ready') return
   exportBusy.value = format
   try {
+    if (format === 'excalidraw') {
+      const scene = excalidrawHost.value?.getRuntimeScene()
+      if (!scene) throw new Error('Excalidraw is not ready')
+      excalidrawAdapter.validateNativeExport(scene)
+      const filename = boardExportFilename(boardTitle.value, format)
+      const saveFile = beginExcalidrawFileSave(filename)
+      const blob = await excalidrawAdapter.exportExcalidraw(scene)
+      await saveFile(blob)
+      return
+    }
+
+    const scene = runtimeScene.value
+    if (!scene) return
     const output = format === 'png'
       ? await excalidrawAdapter.exportPng(scene)
       : await excalidrawAdapter.exportSvg(scene)
@@ -934,6 +947,7 @@ const editorMenu = computed<BoardEditorMenuOptions>(() => ({
     unfavorite: t('board.unfavorite'),
     exportPng: t('board.editor_export_png'),
     exportSvg: t('board.editor_export_svg'),
+    exportExcalidraw: t('board.editor_export_excalidraw'),
     copyReference: t('board.editor_copy_reference'),
     copy: t('board.editor_copy'),
     delete: t('board.editor_delete'),
@@ -946,6 +960,7 @@ const editorMenu = computed<BoardEditorMenuOptions>(() => ({
   onToggleFavorite: toggleCurrentFavorite,
   onExportPng: () => { void exportBoard('png') },
   onExportSvg: () => { void exportBoard('svg') },
+  onExportExcalidraw: () => { void exportBoard('excalidraw') },
   onCopyReference: () => { void copyNoteReference() },
   onCopy: () => { void copyCurrentBoard() },
   onDelete: () => { void deleteCurrentBoard() },

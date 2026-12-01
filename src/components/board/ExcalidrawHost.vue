@@ -86,7 +86,12 @@ async function insertImage(blob: Blob, mimeType: string, engineFileId: string): 
   await island.insertImage(blob, mimeType, engineFileId)
 }
 
-defineExpose({ insertMaterial, insertImage })
+function getRuntimeScene(): ExcalidrawRuntimeScene {
+  if (!island) throw new Error('Excalidraw is not ready')
+  return island.getRuntimeScene()
+}
+
+defineExpose({ insertMaterial, insertImage, getRuntimeScene })
 </script>
 
 <template>

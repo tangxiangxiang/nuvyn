@@ -1,4 +1,4 @@
-import type { BinaryFiles, AppState } from '@excalidraw/excalidraw/types'
+import type { AppState, BinaryFiles } from '@excalidraw/excalidraw/types'
 import type { ExcalidrawElement, NonDeleted } from '@excalidraw/excalidraw/element/types'
 
 export interface ExcalidrawExportRuntime {
@@ -28,6 +28,12 @@ interface ExcalidrawExportModule {
     files: BinaryFiles | null
     exportPadding?: number
   }) => Promise<SVGSVGElement>
+  serializeAsJSON: (
+    elements: readonly ExcalidrawElement[],
+    appState: Partial<AppState>,
+    files: BinaryFiles,
+    type: 'local' | 'database',
+  ) => string
 }
 
 async function loadExcalidrawExportModule(): Promise<ExcalidrawExportModule> {
@@ -91,4 +97,17 @@ export async function exportExcalidrawSvg(
   const { exportToSvg } = await loadExcalidrawExportModule()
   const svg = await exportToSvg(exportOptions(runtime))
   return new Blob([svg.outerHTML], { type: 'image/svg+xml;charset=utf-8' })
+}
+
+export async function exportExcalidrawFile(
+  runtime: ExcalidrawExportRuntime,
+): Promise<Blob> {
+  const { serializeAsJSON } = await loadExcalidrawExportModule()
+  const json = serializeAsJSON(
+    exportElements(runtime) as readonly ExcalidrawElement[],
+    runtime.appState as Partial<AppState>,
+    runtime.files as BinaryFiles,
+    'local',
+  )
+  return new Blob([json], { type: 'application/vnd.excalidraw+json' })
 }

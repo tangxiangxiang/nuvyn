@@ -51,6 +51,7 @@ export interface BoardEditorMenuOptions {
     unfavorite: string
     exportPng: string
     exportSvg: string
+    exportExcalidraw: string
     copyReference: string
     copy: string
     delete: string
@@ -63,6 +64,7 @@ export interface BoardEditorMenuOptions {
   onToggleFavorite: () => void
   onExportPng: () => void
   onExportSvg: () => void
+  onExportExcalidraw: () => void
   onCopyReference: () => void
   onCopy: () => void
   onDelete: () => void
@@ -91,6 +93,7 @@ export interface ExcalidrawIslandHandle {
   update(options: { theme: ExcalidrawIslandTheme, langCode: ExcalidrawIslandLangCode, editorMenu?: BoardEditorMenuOptions, aiTrigger?: BoardAiTriggerOptions }): void
   insertSvgMaterial(material: BoardMaterial): Promise<void>
   insertImage(blob: Blob, mimeType: string, engineFileId: string): Promise<void>
+  getRuntimeScene(): ExcalidrawRuntimeScene
   unmount(): void
 }
 
@@ -207,6 +210,7 @@ function BoardEditorMainMenu({ menu }: { menu: BoardEditorMenuOptions }): React.
     React.createElement(MainMenu.Separator),
     React.createElement(MainMenu.Item, { onSelect: menu.onExportPng, disabled: menu.busy, children: menu.labels.exportPng }),
     React.createElement(MainMenu.Item, { onSelect: menu.onExportSvg, disabled: menu.busy, children: menu.labels.exportSvg }),
+    React.createElement(MainMenu.Item, { onSelect: menu.onExportExcalidraw, disabled: menu.busy, children: menu.labels.exportExcalidraw }),
     React.createElement(MainMenu.Item, { onSelect: menu.onCopyReference, disabled: menu.busy, children: menu.labels.copyReference }),
     React.createElement(MainMenu.Item, { onSelect: menu.onCopy, disabled: menu.busy, children: menu.labels.copy }),
     React.createElement(MainMenu.Separator),
@@ -594,6 +598,15 @@ export async function mountExcalidrawIsland(
       const api = currentAPI ?? await apiReady
       if (!mounted || api.isDestroyed) throw new Error('Excalidraw is no longer available')
       await insertBoardImageIntoScene(api, { blob, mimeType, engineFileId }, () => mounted && currentAPI === api && !api.isDestroyed)
+    },
+    getRuntimeScene(): ExcalidrawRuntimeScene {
+      const api = currentAPI
+      if (!mounted || !api || api.isDestroyed) throw new Error('Excalidraw is not ready')
+      return {
+        elements: [...api.getSceneElementsIncludingDeleted()],
+        appState: { ...api.getAppState() },
+        files: { ...api.getFiles() },
+      }
     },
     unmount(): void {
       if (!mounted) return

@@ -29,6 +29,8 @@ export interface BoardEngineAdapter<TRuntimeScene = unknown> {
   generateThumbnail(runtime: TRuntimeScene): Promise<Blob | null>
   exportPng(runtime: TRuntimeScene): Promise<Blob>
   exportSvg(runtime: TRuntimeScene): Promise<string | Blob>
+  validateNativeExport(runtime: TRuntimeScene): void
+  exportExcalidraw(runtime: TRuntimeScene): Promise<Blob>
 }
 
 export type BoardEngineCompatibilityCode =
