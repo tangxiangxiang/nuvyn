@@ -42,11 +42,12 @@ export function safeInternalRedirect(value: unknown, fallback = REDIRECT_FALLBAC
     return fallback
   }
   if (url.origin !== REDIRECT_ORIGIN || url.username || url.password) return fallback
+  const isDiaryPath = url.pathname === '/diary'
   const isVaultPath = url.pathname === '/' || url.pathname === '/vault' || url.pathname.startsWith('/vault/')
   const isLedgerPath = url.pathname === '/ledger' || url.pathname.startsWith('/ledger/')
   const isBoardPath = url.pathname === '/board' || url.pathname.startsWith('/board/')
   const isLegacyBillsPath = url.pathname === '/bills' || url.pathname.startsWith('/bills/')
-  if (!isVaultPath && !isLedgerPath && !isBoardPath && !isLegacyBillsPath) return fallback
+  if (!isDiaryPath && !isVaultPath && !isLedgerPath && !isBoardPath && !isLegacyBillsPath) return fallback
   return `${url.pathname}${url.search}${url.hash}` || fallback
 }
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { h } from 'vue'
+import { h, nextTick } from 'vue'
 import { NCheckbox, NInputNumber, NSelect } from 'naive-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useI18n } from '../../../composables/useI18n'
@@ -8,6 +8,15 @@ import SettingsModal from '../SettingsModal.vue'
 import TagManagementPanel from '../TagManagementPanel.vue'
 import { useEditorPreferences } from '../../../composables/vault/useEditorPreferences'
 import { useFileTreePreferences } from '../../../composables/vault/useFileTreePreferences'
+import { NUVYN_BROWSER_STORAGE_KEYS, ownerScopedStorageKey } from '../../../technicalNamespace'
+
+const settingsAuth = vi.hoisted(() => ({
+  user: { value: { id: 1, username: 'owner' } as { id: number; username: string } | null },
+}))
+
+vi.mock('../../../composables/useAuth', () => ({
+  useAuth: () => settingsAuth,
+}))
 
 const getAiProfiles = vi.fn()
 const getAiSpeechSettings = vi.fn()
@@ -140,7 +149,7 @@ const migration = {
 
 const wrappers: VueWrapper[] = []
 
-function mountSettings(options: { withTags?: boolean } = {}) {
+function mountSettings(options: { withTags?: boolean; startOnGeneral?: boolean } = {}) {
   const wrapper = mount(SettingsModal, {
     props: { open: true },
     slots: options.withTags ? {
@@ -154,6 +163,7 @@ function mountSettings(options: { withTags?: boolean } = {}) {
     attachTo: document.body,
   })
   wrappers.push(wrapper)
+  if (!options.startOnGeneral) void nextTick(() => findButton('AI').click())
   return wrapper
 }
 
@@ -183,6 +193,7 @@ function inputValue(input: HTMLInputElement, value: string) {
 beforeEach(() => {
   useI18n().setLocale('zh')
   localStorage.clear()
+  settingsAuth.user.value = { id: 1, username: 'owner' }
   vi.clearAllMocks()
   getAiProfiles.mockResolvedValue({ profiles: [openAiSettings(), anthropicSettings()], activeProfileId: 'openai-profile' })
   getAiSpeechSettings.mockResolvedValue({ profileId: null, privacyConsent: false })
@@ -233,6 +244,31 @@ afterEach(() => {
 })
 
 describe('SettingsModal', () => {
+  it('opens on General and immediately saves the owner-scoped default workspace', async () => {
+    const wrapper = mountSettings({ startOnGeneral: true })
+    await flushPromises()
+
+    expect(document.body.querySelector('.settings-nav [aria-current]')?.textContent?.trim()).toBe('通用')
+    expect(document.body.querySelector('#settings-general-title')?.textContent).toBe('通用')
+    expect(document.body.textContent).toContain('默认工作区')
+    const select = wrapper.getComponent(NSelect)
+    expect(select.props('value')).toBe('note')
+    expect(select.props('options')).toEqual([
+      { value: 'note', label: '笔记' },
+      { value: 'diary', label: '日程' },
+      { value: 'ledger', label: '账本' },
+      { value: 'board', label: '白板' },
+    ])
+
+    select.vm.$emit('update:value', 'ledger')
+    await flushPromises()
+    expect(localStorage.getItem(ownerScopedStorageKey(NUVYN_BROWSER_STORAGE_KEYS.defaultWorkspace, settingsAuth.user.value!)))
+      .toBe('ledger')
+    expect(select.props('value')).toBe('ledger')
+    expect(document.body.querySelector('.settings-modal')).not.toBeNull()
+    expect(document.body.querySelector('.settings-nav [aria-current]')?.textContent?.trim()).toBe('通用')
+  })
+
   it('opens on AI with active navigation, real providers, URL placeholder, and saved-key status', async () => {
     const wrapper = mountSettings()
     await flushPromises()
@@ -263,11 +299,15 @@ describe('SettingsModal', () => {
     expect(document.body.querySelector('.settings-key-status')).toBeNull()
   })
 
-  it('shows five categories, remembers the selected page and resets when reopened', async () => {
-    const wrapper = mountSettings()
+  it('shows six categories, remembers the selected page and resets to General when reopened', async () => {
+    const wrapper = mountSettings({ startOnGeneral: true })
     await flushPromises()
     const labels = (selector: string) => Array.from(document.body.querySelectorAll(selector), el => el.textContent?.trim())
-    expect(labels('.settings-category-list button')).toEqual(['AI', '笔记', '日程', '账本', '数据与维护'])
+    expect(labels('.settings-category-list button')).toEqual(['通用', 'AI', '笔记', '日程', '账本', '数据与维护'])
+    expect(labels('.settings-nav [aria-current]')).toEqual(['通用'])
+    expect(labels('.settings-subnav button')).toEqual([])
+    findButton('AI').click()
+    await flushPromises()
     expect(labels('.settings-subnav button')).toEqual(['模型配置', '智能朗读'])
 
     for (const [category, pages] of [
@@ -292,7 +332,7 @@ describe('SettingsModal', () => {
     await wrapper.setProps({ open: false })
     await wrapper.setProps({ open: true })
     await flushPromises()
-    expect(labels('.settings-nav [aria-current]')).toEqual(['AI'])
+    expect(labels('.settings-nav [aria-current]')).toEqual(['通用'])
     findButton('笔记').click()
     await flushPromises()
     expect(labels('.settings-subnav [aria-current]')).toEqual(['编辑器'])
@@ -775,7 +815,7 @@ describe('SettingsModal', () => {
     expect(useFileTreePreferences().compactFileTree.value).toBe(false)
   })
 
-  it('focuses the first real settings input after opening', async () => {
+  it('opens on General without moving focus into a setting control', async () => {
     const wrapper = mount(SettingsModal, {
       props: { open: false },
       attachTo: document.body,
@@ -784,9 +824,9 @@ describe('SettingsModal', () => {
 
     await wrapper.setProps({ open: true })
     await flushPromises()
-    const firstInput = document.body.querySelector<HTMLInputElement>('.settings-modal input:not([disabled])')
-    expect(firstInput).toBeTruthy()
-    expect(document.activeElement).toBe(firstInput)
+    expect(document.body.querySelector('.settings-nav [aria-current]')?.textContent?.trim()).toBe('通用')
+    expect(document.body.querySelector('.settings-icon-btn')).toBe(document.activeElement)
+    expect(document.body.querySelector('[data-testid="default-workspace-select"]')).toBeTruthy()
   })
 
   it('closes on Escape and continues routing Tab through the focus trap', async () => {

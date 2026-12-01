@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import {
   clearDraftDatabase,
   createDoc,
@@ -13,10 +13,45 @@ import {
   readSessionRevokedAt,
   revokeCurrentBrowserSession,
 } from './helpers/auth-session'
+import { unlockDiary } from './helpers/diary-life'
 
 const SETUP_TOKEN = 'nuvyn-auth-browser-setup-token-0123456789'
 const OWNER_USERNAME = 'browser-owner'
 const OWNER_PASSWORD = 'browser-owner-password-strong-123'
+
+async function setDefaultWorkspace(page: Page, label: RegExp, testInfo?: TestInfo): Promise<void> {
+  await page.locator('.navbar [data-testid="account-button"]').click()
+  await page.locator('[data-testid="account-settings"]').click()
+  const settings = page.locator('.settings-modal')
+  await expect(settings).toBeVisible()
+  const select = settings.getByTestId('default-workspace-select')
+  await expect(select).toBeVisible()
+  if (testInfo) {
+    await settings.screenshot({
+      path: testInfo.outputPath('default-workspace-general.png'),
+      animations: 'disabled',
+    })
+  }
+  await select.click()
+  const option = page.locator('.n-base-select-option').filter({ hasText: label }).first()
+  await expect(option).toBeVisible()
+  await option.click()
+  await expect(select).toContainText(label)
+  await settings.getByRole('button', { name: /^(关闭|Close)$/ }).click()
+  await expect(settings).toHaveCount(0)
+}
+
+async function logoutFromWorkspace(page: Page): Promise<void> {
+  await page.locator('.navbar [data-testid="account-button"]').click()
+  await page.locator('[data-testid="account-logout"]').click()
+  await expect(page).toHaveURL(/\/login(?:\?|$)/)
+}
+
+async function signInOwner(page: Page): Promise<void> {
+  await page.locator('#login-username').fill(OWNER_USERNAME)
+  await page.locator('#login-password').fill(OWNER_PASSWORD)
+  await page.locator('.auth-submit').click()
+}
 
 async function ensureAuthenticatedOwner(
   page: import('@playwright/test').Page,
@@ -39,14 +74,14 @@ async function ensureAuthenticatedOwner(
   await expect(page.locator('.vault')).toBeVisible({ timeout: 15_000 })
 }
 
-test('real setup, logout, and login UI paths establish the session', async ({ page }) => {
+test('real setup, owner default workspace, explicit links, Diary access, and Board startup', async ({ page }, testInfo) => {
   let setupBody: Record<string, unknown> | null = null
   let loginBody: Record<string, unknown> | null = null
   page.on('request', (request) => {
     if (request.url().endsWith('/api/auth/setup')) setupBody = request.postDataJSON() as Record<string, unknown>
     if (request.url().endsWith('/api/auth/login')) loginBody = request.postDataJSON() as Record<string, unknown>
   })
-  await page.goto('/vault')
+  await page.goto('/')
   await expect(page).toHaveURL(/\/setup(?:\?|$)/)
   await expect(page.locator('.navbar')).toHaveCount(0)
   await expect(page.locator('#setup-token')).toBeFocused()
@@ -89,6 +124,16 @@ test('real setup, logout, and login UI paths establish the session', async ({ pa
   expect(JSON.stringify(browserStorage)).not.toContain(SETUP_TOKEN)
   expect(JSON.stringify(browserStorage)).not.toContain('browser-owner-password-strong-123')
 
+  const notePath = `inbox/default-workspace-${Date.now()}`
+  await createDoc(page.request, notePath, '# Explicit Note destination\n', [])
+  await setDefaultWorkspace(page, /^(账本|Ledger)$/, testInfo)
+  await expect(page).toHaveURL(/\/vault(?:$|\?)/)
+  const authStatus = await (await page.request.get('/api/auth/status')).json() as {
+    user: { id: number; username: string }
+  }
+  const preferenceKey = `nuvyn.workspace.default:${authStatus.user.id}:${encodeURIComponent(authStatus.user.username)}`
+  expect(await page.evaluate((key) => localStorage.getItem(key), preferenceKey)).toBe('ledger')
+
   await expect(page.locator('.nav-logout')).toHaveCount(0)
   const accountButton = page.locator('.navbar [data-testid="account-button"]')
   await expect(accountButton).toBeVisible()
@@ -111,33 +156,77 @@ test('real setup, logout, and login UI paths establish the session', async ({ pa
   await expect(page.getByRole('button', { name: /logout|sign out/i })).toHaveCount(0)
   await expect(page.getByRole('link', { name: /logout|sign out/i })).toHaveCount(0)
 
+  // A plain login has no remembered destination and must use the default.
+  await page.goto('/login')
+
   await page.locator('#login-username').fill(OWNER_USERNAME)
   await page.locator('#login-password').fill('wrong-password')
   await page.locator('.auth-submit').click()
   await expect(page.locator('[role="alert"]')).toContainText(/Invalid username or password\.|用户名或密码错误。?/)
   await expect(page.locator('#login-username')).toBeFocused()
 
-  await page.locator('#login-username').fill(OWNER_USERNAME)
-  await page.locator('#login-password').fill(OWNER_PASSWORD)
-  await page.locator('.auth-submit').click()
+  await signInOwner(page)
   expect(loginBody).toEqual({ username: OWNER_USERNAME, password: OWNER_PASSWORD })
-  await expect(page).toHaveURL(/\/vault(?:$|\?)/)
-  await expect(page.locator('.vault')).toBeVisible({ timeout: 15_000 })
+  await expect(page).toHaveURL(/\/ledger(?:$|[?#])/, { timeout: 15_000 })
+  await expect(page.getByTestId('ledger-onboarding')).toBeVisible({ timeout: 15_000 })
   expect((await page.request.get('/api/vault/identity')).status()).toBe(200)
   expect((await page.request.get('/api/tree')).status()).toBe(200)
 
+  await page.goto('/')
+  await expect(page).toHaveURL(/\/ledger(?:$|[?#])/, { timeout: 15_000 })
+  await expect(page.getByTestId('ledger-onboarding')).toBeVisible({ timeout: 15_000 })
+
+  const noteRoute = `/vault/${notePath}`
+  const escapedNoteRoute = noteRoute.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  await page.goto(noteRoute)
+  await expect(page).toHaveURL(new RegExp(`${escapedNoteRoute}(?:[?#]|$)`))
+  await expect(page.locator('.vault')).toBeVisible({ timeout: 15_000 })
   await page.reload()
-  await expect(page).toHaveURL(/\/vault(?:$|\?)/)
+  await expect(page).toHaveURL(new RegExp(`${escapedNoteRoute}(?:[?#]|$)`))
   await expect(page.locator('.auth-page')).toHaveCount(0)
   await expect(page.locator('.vault')).toBeVisible({ timeout: 15_000 })
 
+  await logoutFromWorkspace(page)
+  await page.goto(`/login?redirect=${encodeURIComponent(noteRoute)}`)
+  await expect(page).toHaveURL(/\/login\?redirect=/)
+  await signInOwner(page)
+  await expect(page).toHaveURL(new RegExp(`${escapedNoteRoute}(?:[?#]|$)`), { timeout: 15_000 })
+  await expect(page.locator('.vault')).toBeVisible({ timeout: 15_000 })
+
   await page.goto('/login?redirect=https%3A%2F%2Fevil.example')
-  await expect(page).toHaveURL(/\/vault(?:$|\?)/)
+  await expect(page).toHaveURL(/\/ledger(?:$|[?#])/)
   await expect(page).not.toHaveURL(/evil\.example/)
   await expect(page.locator('.auth-page')).toHaveCount(0)
-  await page.goto('/setup?redirect=%2Fvault%2Finbox%2Fnote')
-  await expect(page).toHaveURL(/\/vault\/inbox\/note(?:$|\?)/)
+  await page.goto(`/setup?redirect=${encodeURIComponent(noteRoute)}`)
+  await expect(page).toHaveURL(new RegExp(`${escapedNoteRoute}(?:[?#]|$)`))
   await expect(page.locator('.auth-page')).toHaveCount(0)
+
+  await setDefaultWorkspace(page, /^(日程|Diary)$/)
+  await expect(page).toHaveURL(new RegExp(`${escapedNoteRoute}(?:[?#]|$)`))
+  await logoutFromWorkspace(page)
+  await signInOwner(page)
+  await expect(page).toHaveURL(/\/diary(?:$|[?#])/, { timeout: 15_000 })
+  await unlockDiary(page)
+  await expect(page.locator('.diary-life-calendar')).toBeVisible()
+
+  // Settings is hosted by the Note/Ledger workspaces; changing the preference
+  // must not require navigating away from the current Note route.
+  await page.goto(noteRoute)
+  await expect(page.locator('.vault')).toBeVisible({ timeout: 15_000 })
+  await setDefaultWorkspace(page, /^(白板|Board)$/)
+  await expect(page).toHaveURL(new RegExp(`${escapedNoteRoute}(?:[?#]|$)`))
+  await logoutFromWorkspace(page)
+  await signInOwner(page)
+  await expect(page).toHaveURL(/\/board(?:$|[?#])/, { timeout: 15_000 })
+  await expect(page.getByTestId('board-home')).toBeVisible({ timeout: 15_000 })
+  await page.goto('/')
+  await expect(page).toHaveURL(/\/board(?:$|[?#])/, { timeout: 15_000 })
+
+  await logoutFromWorkspace(page)
+  await page.goto('/')
+  await expect(page).toHaveURL(/\/login\?redirect=/)
+  await signInOwner(page)
+  await expect(page).toHaveURL(/\/board(?:$|[?#])/, { timeout: 15_000 })
 })
 
 test('real revoked session preserves a browser draft through expiry, login, and recovery', async ({
@@ -200,7 +289,7 @@ test('real revoked session preserves a browser draft through expiry, login, and 
   const protectedResponsePromise = new Promise<{ status: number; body: { code?: string } }>((resolve) => {
     observeProtectedResponse = resolve
   })
-  await page.route('**/api/ai/profiles', async (route) => {
+  await page.route('**/api/metadata/migration', async (route) => {
     const response = await route.fetch()
     const body = await response.json() as { code?: string }
     observeProtectedResponse({ status: response.status(), body })

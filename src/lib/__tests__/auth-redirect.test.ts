@@ -7,6 +7,8 @@ describe('safe internal auth redirects', () => {
     '/vault',
     '/vault/a/b',
     '/vault/a?view=read#section',
+    '/diary',
+    '/diary?date=2026-11-30',
     '/ledger',
     '/ledger/transactions?period=month#recent',
     '/board',

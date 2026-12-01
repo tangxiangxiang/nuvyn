@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory, type RouteLocationNormalized, type RouteLocationRaw } from 'vue-router'
 import { useAuth } from '../composables/useAuth'
 import { safeInternalRedirect } from '../lib/auth-redirect'
+import { resolveDefaultWorkspacePath, resolvePostAuthPath } from '../lib/defaultWorkspace'
 import { ensureVaultIdentity } from '../lib/vault-identity'
 import type { ChromeStyle, WorkspaceKind } from '../lib/workspace'
 
@@ -52,7 +53,14 @@ const router = createRouter({
       component: () => import('../views/DiaryView.vue'),
       meta: { fullWidth: true, workspace: true, workspaceKind: 'diary', chromeStyle: 'workspace', requiresVaultIdentity: false, sidebar: false },
     },
-    { path: '/', redirect: '/vault', meta: { workspace: true } },
+    {
+      path: '/',
+      name: 'home',
+      // The guard resolves this route after authentication, using the active
+      // owner's device preference. VaultView is never mounted for the root.
+      component: () => import('../views/VaultView.vue'),
+      meta: { workspace: true, requiresVaultIdentity: false },
+    },
     {
       path: '/login',
       name: 'login',
@@ -250,7 +258,7 @@ router.beforeEach(async (to) => {
       return authRouteTarget(to, 'login')
     }
     if (state === 'authenticated') {
-      return safeInternalRedirect(to.query.redirect, '/vault')
+      return resolvePostAuthPath(to.query.redirect, auth.user.value)
     }
     return false
   }
@@ -263,6 +271,7 @@ router.beforeEach(async (to) => {
       return { name: 'login', query: { redirect: intendedRedirect(to) } }
     }
     if (state === 'authenticated') {
+      if (to.path === '/') return resolveDefaultWorkspacePath(auth.user.value)
       if (to.meta.requiresVaultIdentity === false) return true
       try {
         await ensureVaultIdentity()

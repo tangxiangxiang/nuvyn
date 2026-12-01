@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
-import { Book, FileText, Robot, Settings, Wallet, X } from '@vicons/tabler'
+import { Book, FileText, Home2, Robot, Settings, Wallet, X } from '@vicons/tabler'
 import { useToast } from '../../composables/useToast'
 import { useFocusTrap } from '../../composables/useFocusTrap'
 import { useConfirm } from '../../composables/useConfirm'
@@ -19,6 +19,7 @@ import {
 } from '../../lib/api'
 import SettingsAiProfilesSection from './SettingsAiProfilesSection.vue'
 import SettingsAiSpeechSection from './SettingsAiSpeechSection.vue'
+import SettingsGeneralSection from './SettingsGeneralSection.vue'
 import SettingsEditorSection from './SettingsEditorSection.vue'
 import SettingsMetadataSection from './SettingsMetadataSection.vue'
 import SettingsTagsSection from './SettingsTagsSection.vue'
@@ -56,6 +57,9 @@ const mutatingMetadata = ref(false)
 const cleanedPaths = ref<string[]>([])
 
 const CATEGORIES = {
+  general: { label: 'settings.category_general', icon: Home2, sections: [
+    { id: 'default-workspace', label: 'settings.default_workspace' },
+  ] },
   ai: { label: 'settings.ai', icon: Robot, sections: [
     { id: 'ai-profiles', label: 'settings.ai_profiles' },
     { id: 'ai-speech', label: 'settings.ai_speech' },
@@ -82,7 +86,7 @@ type CategoryId = keyof typeof CATEGORIES
 const categoryIds = Object.keys(CATEGORIES) as CategoryId[]
 type SectionId = (typeof CATEGORIES)[CategoryId]['sections'][number]['id']
 
-const activeCategory = ref<CategoryId>('ai')
+const activeCategory = ref<CategoryId>('general')
 const rememberedSections = ref<Partial<Record<CategoryId, SectionId>>>({})
 const sections = computed(() => CATEGORIES[activeCategory.value].sections)
 const active = computed(() => rememberedSections.value[activeCategory.value] ?? sections.value[0].id)
@@ -171,7 +175,7 @@ async function previewCleanup() {
 }
 
 function openSettings() {
-  activeCategory.value = 'ai'
+  activeCategory.value = 'general'
   rememberedSections.value = {}
   trap.activate()
   void nextTick(() => closeButton.value?.$el.focus())
@@ -332,8 +336,9 @@ onBeforeUnmount(() => {
               >{{ t(section.label) }}</NButton>
             </nav>
             <div ref="detailRef" class="settings-detail" role="region" aria-live="polite">
+              <SettingsGeneralSection v-if="active === 'default-workspace'" />
               <SettingsAttachmentManagerSection
-                v-if="active === 'storage-attachments'"
+                v-else-if="active === 'storage-attachments'"
                 @back="navigate('maintenance', 'metadata')"
                 @navigate-reference="(reference, destination) => emit('navigateReference', reference, destination)"
               />

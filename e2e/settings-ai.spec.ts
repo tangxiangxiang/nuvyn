@@ -1,12 +1,15 @@
 import { expect, test } from './fixtures/auth'
 import type { Page } from '@playwright/test'
 
-async function openSettings(page: Page) {
+async function openSettings(page: Page, initialCategory: 'general' | 'ai' = 'ai') {
   await page.goto('/vault')
   await page.getByTestId('account-button').click()
   await page.getByTestId('account-settings').click()
   const settings = page.locator('.settings-modal')
   await expect(settings).toBeVisible()
+  if (initialCategory === 'ai') {
+    await settings.locator('.settings-category-list').getByRole('button', { name: 'AI', exact: true }).click()
+  }
   return settings
 }
 const fields = (page: Page) => ({
@@ -59,10 +62,16 @@ test('creates same-protocol profiles, explicitly selects default, and keeps prof
   await expect(settings).toHaveCount(0)
   await page.getByTestId('account-button').click()
   await page.getByTestId('account-settings').click()
+  const reopenedSettings = page.locator('.settings-modal')
+  await expect(reopenedSettings).toBeVisible()
+  await reopenedSettings.locator('.settings-category-list').getByRole('button', { name: 'AI', exact: true }).click()
   await expect(fields(page).model).toHaveValue('model-b')
   await page.reload()
   await page.getByTestId('account-button').click()
   await page.getByTestId('account-settings').click()
+  const refreshedSettings = page.locator('.settings-modal')
+  await expect(refreshedSettings).toBeVisible()
+  await refreshedSettings.locator('.settings-category-list').getByRole('button', { name: 'AI', exact: true }).click()
   await expect(fields(page).model).toHaveValue('model-b')
   await page.locator('.settings-ai-profile').filter({ hasText: 'E2E Profile A' }).click()
   await expect(fields(page).model).toHaveValue('model-a')
@@ -159,13 +168,16 @@ test.describe('phone settings navigation', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 780 } })
 
   test('keeps focus out of inputs and switches pages without horizontal overflow', async ({ page }) => {
-    const settings = await openSettings(page)
+    const settings = await openSettings(page, 'general')
     const categories = settings.getByRole('combobox', { name: /设置分类|Settings categories/ })
     const close = settings.getByRole('button', { name: /^(关闭|Close)$/ })
     await expect(close).toBeFocused()
     await expect(settings.locator('.settings-category-list')).toBeHidden()
-    await expect(categories.locator('option')).toHaveCount(5)
-    await expect(categories).toHaveValue('ai')
+    await expect(categories.locator('option')).toHaveCount(6)
+    await expect(categories).toHaveValue('general')
+    await expect(settings.getByTestId('default-workspace-select')).toBeVisible()
+    await expect(settings.locator('.settings-subnav')).toHaveCount(0)
+    await categories.selectOption('ai')
     await expect(settings.locator('.settings-subnav button')).toHaveCount(2)
     await page.keyboard.press('Shift+Tab')
     expect(await settings.evaluate(el => el.contains(document.activeElement))).toBe(true)

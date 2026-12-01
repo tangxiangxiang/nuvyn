@@ -2,6 +2,7 @@
 
 export const NUVYN_BROWSER_STORAGE_KEYS = {
   theme: 'nuvyn.theme',
+  defaultWorkspace: 'nuvyn.workspace.default',
   aiPanelPosition: 'nuvyn.ai.panel-position',
   aiModelProfile: 'nuvyn.ai.model-profile',
   vaultViewMode: 'nuvyn.vault.viewMode',

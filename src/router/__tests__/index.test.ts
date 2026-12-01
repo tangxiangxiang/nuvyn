@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getAuthStatus } from '../../lib/auth-api'
 import { useAuth } from '../../composables/useAuth'
+import { NUVYN_BROWSER_STORAGE_KEYS, ownerScopedStorageKey, writeStorageKey } from '../../technicalNamespace'
 import router from '../index'
 
 vi.mock('../../lib/auth-api', () => ({
@@ -20,6 +21,7 @@ const auth = useAuth()
 
 beforeEach(() => {
   auth.resetAuthForTesting()
+  localStorage.clear()
   vi.mocked(getAuthStatus).mockReset()
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ vaultId: 'test-vault' }), {
     status: 200,
@@ -33,6 +35,35 @@ afterEach(() => {
 })
 
 describe('authentication router guard', () => {
+  it('resolves an authenticated root visit to the owner default workspace', async () => {
+    const owner = { id: 23, username: 'owner' }
+    vi.mocked(getAuthStatus).mockResolvedValue({ authenticated: true, setupRequired: false, user: owner })
+    writeStorageKey(ownerScopedStorageKey(NUVYN_BROWSER_STORAGE_KEYS.defaultWorkspace, owner), 'ledger')
+
+    await router.push('/?from=home')
+
+    expect(router.currentRoute.value.path).toBe('/ledger')
+  })
+
+  it('preserves the root intent until an unauthenticated user signs in', async () => {
+    vi.mocked(getAuthStatus).mockResolvedValue({ authenticated: false, setupRequired: false })
+
+    await router.push('/?from=home')
+
+    expect(router.currentRoute.value.name).toBe('login')
+    expect(router.currentRoute.value.query.redirect).toBe('/?from=home')
+  })
+
+  it('sends authenticated visits to the login page to the configured workspace', async () => {
+    const owner = { id: 24, username: 'owner' }
+    vi.mocked(getAuthStatus).mockResolvedValue({ authenticated: true, setupRequired: false, user: owner })
+    writeStorageKey(ownerScopedStorageKey(NUVYN_BROWSER_STORAGE_KEYS.defaultWorkspace, owner), 'board')
+
+    await router.push('/login')
+
+    expect(router.currentRoute.value.path).toBe('/board')
+  })
+
   it('preserves the complete setup deep link for a first-run workspace visit', async () => {
     vi.mocked(getAuthStatus).mockResolvedValue({ authenticated: false, setupRequired: true })
 

@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { NButton, NInput, type InputInst } from 'naive-ui'
 import { useRoute, useRouter } from 'vue-router'
 import { AuthApiError } from '../lib/auth-api'
-import { safeInternalRedirect } from '../lib/auth-redirect'
+import { resolvePostAuthPath } from '../lib/defaultWorkspace'
 import { useAuth } from '../composables/useAuth'
 import { useI18n } from '../composables/useI18n'
 
@@ -33,18 +33,14 @@ function errorText(value: unknown): string {
   return t('auth.unavailable')
 }
 
-function redirectTarget(): string {
-  return safeInternalRedirect(route.query.redirect, '/vault')
-}
-
 async function submit(): Promise<void> {
   if (auth.submitting.value) return
   error.value = ''
   errorCode.value = undefined
   try {
-    await auth.login({ username: username.value, password: password.value })
+    const owner = await auth.login({ username: username.value, password: password.value })
     password.value = ''
-    await router.replace(router.resolve(redirectTarget()))
+    await router.replace(router.resolve(resolvePostAuthPath(route.query.redirect, owner)))
   } catch (cause) {
     error.value = errorText(cause)
     await nextTick()

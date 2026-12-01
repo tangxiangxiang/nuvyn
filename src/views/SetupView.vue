@@ -4,6 +4,7 @@ import { NButton, NInput, type InputInst } from 'naive-ui'
 import { useRoute, useRouter } from 'vue-router'
 import { AuthApiError } from '../lib/auth-api'
 import { safeInternalRedirect } from '../lib/auth-redirect'
+import { resolvePostAuthPath } from '../lib/defaultWorkspace'
 import { useAuth } from '../composables/useAuth'
 import { useI18n } from '../composables/useI18n'
 
@@ -48,7 +49,7 @@ async function submit(): Promise<void> {
     return
   }
   try {
-    await auth.setup({
+    const owner = await auth.setup({
       bootstrapToken: bootstrapToken.value,
       username: username.value,
       password: password.value,
@@ -56,16 +57,17 @@ async function submit(): Promise<void> {
     bootstrapToken.value = ''
     password.value = ''
     confirmPassword.value = ''
-    await router.replace(router.resolve(safeInternalRedirect(route.query.redirect, '/vault')))
+    await router.replace(router.resolve(resolvePostAuthPath(route.query.redirect, owner)))
   } catch (cause) {
     if (cause instanceof AuthApiError && cause.code === 'already-initialized') {
       const refreshedState = await auth.refreshStatus()
       if (refreshedState === 'authenticated') {
-        await router.replace(router.resolve(safeInternalRedirect(route.query.redirect, '/vault')))
+        await router.replace(router.resolve(resolvePostAuthPath(route.query.redirect, auth.user.value)))
         return
       }
       if (refreshedState === 'unauthenticated') {
-        await router.replace({ name: 'login', query: route.query.redirect ? { redirect: safeInternalRedirect(route.query.redirect) } : undefined })
+        const redirect = safeInternalRedirect(route.query.redirect, '')
+        await router.replace({ name: 'login', query: redirect ? { redirect } : undefined })
         return
       }
     }

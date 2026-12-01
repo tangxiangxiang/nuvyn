@@ -6,6 +6,7 @@ import { AuthApiError } from '../../lib/auth-api'
 import LoginView from '../LoginView.vue'
 import SetupView from '../SetupView.vue'
 import { useI18n } from '../../composables/useI18n'
+import { writeDefaultWorkspace } from '../../lib/defaultWorkspace'
 
 const mocks = vi.hoisted(() => ({
   route: { query: {} as Record<string, unknown> },
@@ -15,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   },
   auth: {
     submitting: { value: false },
+    user: { value: null as { id: number; username: string } | null },
     login: vi.fn(),
     setup: vi.fn(),
     refreshStatus: vi.fn(),
@@ -60,6 +62,7 @@ beforeEach(() => {
   mocks.router.replace.mockReset()
   mocks.router.resolve.mockClear()
   mocks.auth.submitting = ref(false)
+  mocks.auth.user.value = null
   mocks.auth.login.mockReset()
   mocks.auth.setup.mockReset()
   mocks.auth.refreshStatus.mockReset()
@@ -92,6 +95,17 @@ describe('LoginView', () => {
     expect(mocks.auth.login).toHaveBeenCalledWith({ username: 'owner', password: 'secret' })
     expect(mocks.router.replace).toHaveBeenCalledWith('/vault/a?view=read#section')
     expect((wrapper.get('#login-password').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('uses the signed-in owner default when login has no explicit destination', async () => {
+    const owner = { id: 19, username: 'owner' }
+    writeDefaultWorkspace('ledger', owner)
+    mocks.auth.login.mockResolvedValue(owner)
+    const wrapper = mountLogin()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(mocks.router.replace).toHaveBeenCalledWith('/ledger')
   })
 
   it('keeps native required, name, and validity semantics inside Naive inputs', () => {
@@ -263,6 +277,17 @@ describe('SetupView', () => {
     expect((wrapper.get('#setup-token').element as HTMLInputElement).value).toBe('')
     expect((wrapper.get('#setup-password').element as HTMLInputElement).value).toBe('')
     expect((wrapper.get('#setup-confirm-password').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('uses the newly created owner default after first setup', async () => {
+    const owner = { id: 20, username: 'new-owner' }
+    writeDefaultWorkspace('board', owner)
+    mocks.auth.setup.mockResolvedValue(owner)
+    const wrapper = mountSetup()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(mocks.router.replace).toHaveBeenCalledWith('/board')
   })
 
   it('shows bootstrap-invalid and rate-limit errors', async () => {
