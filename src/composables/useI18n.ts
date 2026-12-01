@@ -275,8 +275,6 @@ const STRINGS: Strings = {
   'links.count': { zh: '{label}（{count}）', en: '{label} ({count})' },
   'links.root': { zh: '根目录', en: 'Vault root' },
   'ai.assistant': { zh: 'AI 助手', en: 'AI assistant' },
-  'ai.coming_soon': { zh: '开发中', en: 'Coming soon' },
-  'ai.coming_soon_description': { zh: '当前模块的 AI 功能尚未开放，敬请期待。', en: 'AI features for this module are not available yet.' },
   'ai.new_conversation': { zh: '新对话', en: 'New conversation' },
   'ai.open_history': { zh: '打开对话历史', en: 'Open conversation history' },
   'ai.close_history': { zh: '关闭对话历史', en: 'Close conversation history' },
@@ -310,9 +308,6 @@ const STRINGS: Strings = {
   'ai.assistant_welcome': { zh: '有什么可以帮你？', en: 'What can I help with?' },
   'ai.empty_hint_note': { zh: '可以结合当前笔记和知识库提供帮助。', en: 'I can help using the current note and knowledge base.' },
   'ai.empty_hint_vault': { zh: '可以帮助你查找知识和整理笔记。', en: 'I can help you find knowledge and organize notes.' },
-  'ai.empty_hint_diary_diary': { zh: '可以帮你梳理心情和思考，不会读取你的日记。', en: 'I can help you reflect on your feelings and thoughts without reading your diary.' },
-  'ai.empty_hint_diary_events': { zh: '可以帮你规划重要日期和活动安排。', en: 'I can help you plan important dates and activities.' },
-  'ai.empty_hint_diary_tasks': { zh: '可以帮你拆解任务、梳理优先级。', en: 'I can help break down tasks and set priorities.' },
   'ai.empty_hint_ledger': { zh: '了解你的财务状况，合理规划每一笔钱。', en: 'Understand your finances and plan where your money goes.' },
   'ai.ledger_provider_privacy': { zh: '在账本工作区发送消息时，AI 会同步账本。分析所需的交易明细和汇总可能发送给当前配置的 AI 服务商，分析回答可能保留在聊天记录中。', en: 'Sending a message in the Ledger workspace syncs your Ledger. Transaction details and totals needed for analysis may be sent to your configured AI provider. Answers may be retained in chat history.' },
   'ai.finance_welcome': { zh: '今天想了解什么？', en: 'What would you like to explore today?' },
@@ -1182,51 +1177,6 @@ const STRINGS: Strings = {
   'quick_prompts.no_note.suggest_tidy.text': {
     zh: '请基于可访问的目录、标签和代表笔记，评估知识库的命名与组织方式，给出最多 3 项低风险、可执行的整理建议。每项说明现状、建议和预期收益，优先复用现有目录与标签，避免为了整齐而大规模搬动文件。明确依据与未查看的范围，不猜测受保护内容。先给方案，所有修改都等我确认。',
     en: 'Evaluate naming and organization using accessible folders, tags, and representative notes. Propose at most 3 low-risk, actionable improvements, describing the current situation, recommendation, and benefit. Prefer existing folders and tags; avoid large-scale moves merely for neatness. State your evidence and uninspected scope, and do not speculate about protected content. Present a plan and wait for my confirmation before making any changes.',
-  },
-  'quick_prompts.diary.diary.mood.label': { zh: '梳理心情', en: 'Reflect on feelings' },
-  'quick_prompts.diary.diary.mood.text': {
-    zh: '我想梳理一下最近的心情。请通过提问帮助我理解自己的感受，不要替我写日记。',
-    en: 'I would like to reflect on how I have been feeling lately. Ask questions to help me understand my feelings; do not write a diary entry for me.',
-  },
-  'quick_prompts.diary.diary.reflect.label': { zh: '自我反思', en: 'Self-reflection' },
-  'quick_prompts.diary.diary.reflect.text': {
-    zh: '请通过几个有针对性的问题，帮助我回顾最近的经历、思考和收获。',
-    en: 'Ask a few focused questions to help me reflect on recent experiences, thoughts, and takeaways.',
-  },
-  'quick_prompts.diary.diary.habit.label': { zh: '培养记录习惯', en: 'Build a journaling habit' },
-  'quick_prompts.diary.diary.habit.text': {
-    zh: '我想培养持续记录日记的习惯。请帮我设计一种简单、低负担、容易坚持的方法。',
-    en: 'I want to build a consistent journaling habit. Help me design a simple, low-effort approach that is easy to maintain.',
-  },
-  'quick_prompts.diary.events.schedule.label': { zh: '规划重要日程', en: 'Plan an important date' },
-  'quick_prompts.diary.events.schedule.text': {
-    zh: '我想规划一项重要日程。请先了解日期、目标和限制条件，再帮我制定安排。',
-    en: 'I want to plan an important date. First ask about the date, goals, and constraints, then help me make a plan.',
-  },
-  'quick_prompts.diary.events.anniversary.label': { zh: '准备生日纪念日', en: 'Plan a birthday or anniversary' },
-  'quick_prompts.diary.events.anniversary.text': {
-    zh: '我想为一次生日或纪念日做准备。请根据对象、日期和预算，帮我规划合适的安排。',
-    en: 'I am preparing for a birthday or anniversary. Help me plan something suitable based on who it is for, the date, and the budget.',
-  },
-  'quick_prompts.diary.events.activity.label': { zh: '制定活动计划', en: 'Plan an activity' },
-  'quick_prompts.diary.events.activity.text': {
-    zh: '我准备组织一次活动。请帮助我梳理准备事项、时间安排和需要注意的问题。',
-    en: 'I am organizing an activity. Help me outline preparations, timing, and things to watch for.',
-  },
-  'quick_prompts.diary.tasks.breakdown.label': { zh: '拆解复杂任务', en: 'Break down a complex task' },
-  'quick_prompts.diary.tasks.breakdown.text': {
-    zh: '我有一项比较复杂的任务。请先了解目标、截止日期和限制条件，再帮我拆解为可执行的步骤。',
-    en: 'I have a complex task. First ask about the goal, deadline, and constraints, then break it into actionable steps.',
-  },
-  'quick_prompts.diary.tasks.prioritize.label': { zh: '梳理任务优先级', en: 'Prioritize tasks' },
-  'quick_prompts.diary.tasks.prioritize.text': {
-    zh: '我有一些需要完成的任务。请根据重要程度、紧急程度和截止日期，帮我合理排序。',
-    en: 'I have several tasks to complete. Help me prioritize them based on importance, urgency, and deadlines.',
-  },
-  'quick_prompts.diary.tasks.plan.label': { zh: '制定执行计划', en: 'Make an execution plan' },
-  'quick_prompts.diary.tasks.plan.text': {
-    zh: '我想制定一份现实、容易执行的计划。请结合我的可用时间和目标，帮助我安排步骤。',
-    en: 'I want a realistic, easy-to-follow plan. Help me arrange the steps around my available time and goals.',
   },
   'quick_prompts.ledger.review.label': { zh: '分析本月收支', en: 'Analyze this month’s cashflow' },
   'quick_prompts.ledger.review.text': {

@@ -312,11 +312,13 @@ describe('NavBar — workspace picker', () => {
       global: { provide: { [AppShellContextKey as symbol]: appShell }, stubs: { transition: false } },
     })
 
+    expect(wrapper.find('[data-testid="global-ai-trigger"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="diary-view-mode-diary"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="diary-event-list-toggle"]').exists()).toBe(false)
 
     await wrapper.setProps({ diaryUnlocked: true })
 
+    expect(wrapper.find('[data-testid="global-ai-trigger"]').exists()).toBe(false)
     expect(wrapper.findAll('.diary-view-toggle')).toHaveLength(3)
     expect(wrapper.find('[data-testid="diary-event-list-toggle"]').exists()).toBe(false)
 
@@ -342,6 +344,7 @@ describe('NavBar — workspace picker', () => {
     const diary = wrapper.get('[data-testid="diary-view-mode-diary"]')
     const events = wrapper.get('[data-testid="diary-view-mode-events"]')
     const tasks = wrapper.get('[data-testid="diary-view-mode-tasks"]')
+    expect(wrapper.find('[data-testid="global-ai-trigger"]').exists()).toBe(false)
     expect(wrapper.findAll('.diary-view-toggle')).toHaveLength(3)
     expect(wrapper.findComponent(MoodSmile).exists()).toBe(true)
     expect(wrapper.findComponent(CalendarEvent).exists()).toBe(true)

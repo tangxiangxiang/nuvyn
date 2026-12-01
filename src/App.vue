@@ -81,7 +81,7 @@ function registerNoteAiContext(context: NoteAiContextBridge): () => void {
 }
 
 function toggleGlobalAi(): void {
-  if (workspaceKind.value === 'board') return
+  if (workspaceKind.value !== 'vault' && workspaceKind.value !== 'ledger') return
   globalAiOpen.value = !globalAiOpen.value
 }
 
@@ -187,7 +187,7 @@ watch(isLedgerRoute, (ledger) => {
 }, { immediate: true, flush: 'sync' })
 
 watch(workspaceKind, (kind, previous) => {
-  if (kind === 'board') globalAiOpen.value = false
+  if (kind !== 'vault' && kind !== 'ledger') globalAiOpen.value = false
   // Do not carry a Vault document's Zen state into Ledger or vice versa.
   if (kind !== previous) {
     exitZenMode()
@@ -567,7 +567,6 @@ provide(VaultViewModeKey, { mode: viewMode, set: setViewMode, toggle: toggleView
     :key="globalAiPositionStorageKey ?? 'anonymous'"
     :open="globalAiOpen"
     :workspace-kind="workspaceKind"
-    :diary-view-mode="diaryViewMode"
     :position-storage-key="globalAiPositionStorageKey"
     :model-preference-storage-key="globalAiModelPreferenceStorageKey"
     @close="closeGlobalAi"

@@ -1,4 +1,3 @@
-import type { DiaryCalendarMode } from '../../composables/appShellContext'
 import type { WorkspaceKind } from '../../lib/workspace'
 
 export interface AiQuickPrompt {
@@ -31,33 +30,6 @@ const noteWithoutDocument: PromptGroup = {
   ],
 }
 
-const diaryPromptGroups: Record<DiaryCalendarMode, PromptGroup> = {
-  diary: {
-    hint: 'ai.empty_hint_diary_diary',
-    prompts: [
-      ['quick_prompts.diary.diary.mood.label', 'quick_prompts.diary.diary.mood.text'],
-      ['quick_prompts.diary.diary.reflect.label', 'quick_prompts.diary.diary.reflect.text'],
-      ['quick_prompts.diary.diary.habit.label', 'quick_prompts.diary.diary.habit.text'],
-    ],
-  },
-  events: {
-    hint: 'ai.empty_hint_diary_events',
-    prompts: [
-      ['quick_prompts.diary.events.schedule.label', 'quick_prompts.diary.events.schedule.text'],
-      ['quick_prompts.diary.events.anniversary.label', 'quick_prompts.diary.events.anniversary.text'],
-      ['quick_prompts.diary.events.activity.label', 'quick_prompts.diary.events.activity.text'],
-    ],
-  },
-  tasks: {
-    hint: 'ai.empty_hint_diary_tasks',
-    prompts: [
-      ['quick_prompts.diary.tasks.breakdown.label', 'quick_prompts.diary.tasks.breakdown.text'],
-      ['quick_prompts.diary.tasks.prioritize.label', 'quick_prompts.diary.tasks.prioritize.text'],
-      ['quick_prompts.diary.tasks.plan.label', 'quick_prompts.diary.tasks.plan.text'],
-    ],
-  },
-}
-
 const workspaceGroups: Record<'ledger', PromptGroup> = {
   ledger: {
     hint: 'ai.empty_hint_ledger',
@@ -71,15 +43,13 @@ const workspaceGroups: Record<'ledger', PromptGroup> = {
 
 export function resolveAiQuickPrompts(options: {
   workspace: WorkspaceKind
-  diaryViewMode: DiaryCalendarMode
   hasActiveNote: boolean
   t: Translator
 }): { prompts: AiQuickPrompt[]; emptyHint: string } {
-  const { workspace, diaryViewMode, hasActiveNote, t } = options
+  const { workspace, hasActiveNote, t } = options
   let group: PromptGroup | null = null
 
   if (workspace === 'vault') group = hasActiveNote ? noteWithDocument : noteWithoutDocument
-  else if (workspace === 'diary') group = diaryPromptGroups[diaryViewMode]
   else if (workspace === 'ledger') group = workspaceGroups.ledger
 
   return {

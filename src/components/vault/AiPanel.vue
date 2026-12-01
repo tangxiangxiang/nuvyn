@@ -7,7 +7,6 @@ import type { AiLiveContextCapture } from '../../composables/vault/aiLiveContext
 import { AppShellContextKey } from '../../composables/appShellContext'
 import { useI18n } from '../../composables/useI18n'
 import { useToast } from '../../composables/useToast'
-import type { DiaryCalendarMode } from '../../composables/appShellContext'
 import type { WorkspaceKind } from '../../lib/workspace'
 import { getAiProfiles, runLedgerAiCommand, type AiModelOption, type LedgerAiCommand } from '../../lib/ai-api'
 import { displayContextForCapture } from './aiContextPaths'
@@ -17,18 +16,15 @@ import AiComposer from './AiComposer.vue'
 import AiSessionPicker from './AiSessionPicker.vue'
 import AiFinanceMemoryDialog from './AiFinanceMemoryDialog.vue'
 import AiFinanceSkillsDialog from './AiFinanceSkillsDialog.vue'
-import AiComingSoon from './AiComingSoon.vue'
 import { readStorageKey, writeStorageKey } from '../../technicalNamespace'
 
 const props = withDefaults(defineProps<{
   open: boolean
   workspaceKind?: WorkspaceKind
-  diaryViewMode?: DiaryCalendarMode
   positionStorageKey?: string | null
   modelPreferenceStorageKey?: string | null
 }>(), {
   workspaceKind: null,
-  diaryViewMode: 'diary',
   positionStorageKey: null,
   modelPreferenceStorageKey: null,
 })
@@ -38,7 +34,7 @@ const appShell = inject(AppShellContextKey, null)
 const ordinaryHistory = useAiHistory()
 const ledgerHistory = useLedgerAiHistory(ordinaryHistory)
 const isLedger = computed(() => props.workspaceKind === 'ledger')
-const isComingSoon = computed(() => props.workspaceKind === 'diary')
+const canUseAi = computed(() => props.workspaceKind === 'vault' || props.workspaceKind === 'ledger')
 const history = computed(() => isLedger.value ? ledgerHistory : ordinaryHistory)
 const ordinaryHistoryReady = ref(false)
 const title = computed(() => t(isLedger.value ? 'ai.finance' : 'ai.assistant'))
@@ -84,8 +80,8 @@ const profileListFailed = ref(false)
 const defaultProfileId = ref<string | null>(null)
 const selectedProfileId = ref<string | null>(null)
 const hasSavedProfileSelection = ref(false)
-const workspaceModelPreferenceKey = computed(() => props.modelPreferenceStorageKey
-  ? `${props.modelPreferenceStorageKey}:${props.workspaceKind ?? 'vault'}`
+const workspaceModelPreferenceKey = computed(() => props.modelPreferenceStorageKey && canUseAi.value
+  ? `${props.modelPreferenceStorageKey}:${props.workspaceKind}`
   : null)
 const availableModelOptions = computed(() => aiProfiles.value)
 const selectedModel = computed(() => aiProfiles.value.find(option => option.profileId === selectedProfileId.value) ?? null)
@@ -129,7 +125,7 @@ async function loadAiModelOptions(): Promise<void> {
 }
 
 function selectModelProfile(profileId: string): void {
-  if (isComingSoon.value || agentBusy.value || !availableModelOptions.value.some(option => option.profileId === profileId)) return
+  if (!canUseAi.value || agentBusy.value || !availableModelOptions.value.some(option => option.profileId === profileId)) return
   selectedProfileId.value = profileId
   history.value.errorState.value = null
   hasSavedProfileSelection.value = true
@@ -138,7 +134,7 @@ function selectModelProfile(profileId: string): void {
 }
 
 function onModelMenuOpen(): void {
-  if (isComingSoon.value) return
+  if (!canUseAi.value) return
   if (profileListFailed.value || history.value.errorState.value === 'ai-model-unavailable') {
     void loadAiModelOptions()
   }
@@ -173,7 +169,6 @@ const noteLinkContext = computed(() => {
 
 const quickPromptState = computed(() => resolveAiQuickPrompts({
   workspace: props.workspaceKind,
-  diaryViewMode: props.diaryViewMode,
   hasActiveNote: props.workspaceKind === 'vault' && displayPath.value !== null,
   t,
 }))
@@ -358,7 +353,7 @@ function finishDrag(event: PointerEvent): void {
 }
 
 async function onSend(prompt?: string): Promise<void> {
-  if (isComingSoon.value) return
+  if (!canUseAi.value) return
   const text = (prompt ?? draft.value).trim()
   const active = history.value
   if (!text || active.busy.value || active.isLoading.value) return
@@ -387,7 +382,7 @@ async function onSend(prompt?: string): Promise<void> {
 }
 
 async function onLedgerCommand(command: LedgerAiCommand): Promise<void> {
-  if (isComingSoon.value) return
+  if (!canUseAi.value) return
   if (command === 'memory') {
     if (!isLedger.value || ledgerHistory.busy.value || commandPending.value) return
     ledgerDraft.value = ''
@@ -422,7 +417,7 @@ async function onLedgerCommand(command: LedgerAiCommand): Promise<void> {
 }
 
 watch([isLedger, () => props.open], ([ledger, open]) => {
-  if (isComingSoon.value || !ledger || !open || ledgerHistory.activeSession.value || ledgerHistory.isLoading.value) return
+  if (!canUseAi.value || !ledger || !open || ledgerHistory.activeSession.value || ledgerHistory.isLoading.value) return
   ledgerLoadFailed.value = false
   void ledgerHistory.loadActive().catch(() => { ledgerLoadFailed.value = true })
 }, { immediate: true })
@@ -441,7 +436,7 @@ watch(() => props.workspaceKind, async () => {
 })
 
 function loadAvailableWorkspaceAiData(): void {
-  if (isComingSoon.value) return
+  if (!canUseAi.value) return
   if (!ordinaryHistoryLoadStarted) {
     ordinaryHistoryLoadStarted = true
     void ordinaryHistory.loadActive().catch(() => {}).finally(() => { ordinaryHistoryReady.value = true })
@@ -453,8 +448,8 @@ function loadAvailableWorkspaceAiData(): void {
   if (!profilesLoaded.value && !profilesLoading.value) void loadAiModelOptions()
 }
 
-watch(isComingSoon, (comingSoon) => {
-  if (!comingSoon) {
+watch(canUseAi, (available) => {
+  if (available) {
     loadAvailableWorkspaceAiData()
     return
   }
@@ -465,7 +460,7 @@ watch(isComingSoon, (comingSoon) => {
 })
 
 async function onNewConversation(): Promise<void> {
-  if (isComingSoon.value) return
+  if (!canUseAi.value) return
   if (ordinaryHistory.busy.value || ordinaryHistory.isLoading.value) return
   draft.value = ''
   await ordinaryHistory.createSession()
@@ -473,7 +468,7 @@ async function onNewConversation(): Promise<void> {
 }
 
 async function useQuickPrompt(text: string): Promise<void> {
-  if (isComingSoon.value) return
+  if (!canUseAi.value) return
   if (isLedger.value) {
     await onSend(text)
     return
@@ -484,7 +479,7 @@ async function useQuickPrompt(text: string): Promise<void> {
 }
 
 function openSessionPicker(event: MouseEvent): void {
-  if (isComingSoon.value) return
+  if (!canUseAi.value) return
   historyTrigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
   showSessionPicker.value = true
 }
@@ -504,6 +499,7 @@ function onGlobalKeydown(event: KeyboardEvent): void {
     || event.isComposing
     || event.keyCode === 229
     || !props.open
+    || !canUseAi.value
     || showSessionPicker.value
     || blockingOverlay.value
   ) return
@@ -516,7 +512,7 @@ watch(() => props.positionStorageKey, async () => {
 }, { immediate: true })
 
 watch(() => props.open, (open) => {
-  if (open) void normalizePosition()
+  if (open && canUseAi.value) void normalizePosition()
   else {
     showSessionPicker.value = false
     historyTrigger = null
@@ -528,7 +524,7 @@ watch(() => props.open, (open) => {
 const overlaySelector = '[aria-modal="true"]:not(.ai-sp-dialog), [role="dialog"]:not(.ai-sp-dialog), .n-modal-mask, .n-drawer-mask, .confirm-backdrop, .prompt-backdrop'
 
 watch(() => props.open, (open, _previous, onCleanup) => {
-  if (!open) {
+  if (!open || !canUseAi.value) {
     blockingOverlay.value = false
     return
   }
@@ -605,7 +601,7 @@ onBeforeUnmount(() => {
   <Transition name="ai-floating">
     <aside
       ref="panelRef"
-      v-show="props.open"
+      v-show="props.open && canUseAi"
       class="ai-panel ai-floating-panel"
       :class="{
         'is-dragging': isDragging,
@@ -634,7 +630,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="ai-header-actions">
           <NButton
-            v-if="!isLedger && !isComingSoon"
+            v-if="!isLedger"
             class="ai-header-btn"
             attr-type="button"
             text
@@ -646,7 +642,7 @@ onBeforeUnmount(() => {
             @click="onNewConversation"
           ><NIcon aria-hidden="true"><MessagePlus /></NIcon></NButton>
           <NButton
-            v-if="!isLedger && !isComingSoon"
+            v-if="!isLedger"
             class="ai-header-btn"
             attr-type="button"
             text
@@ -685,26 +681,22 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
-      <template v-if="!isComingSoon">
-        <div v-if="profilesLoaded && !availableModelOptions.length" class="ai-no-key-banner" role="status">
-          {{ t('ai.models_unavailable') }}
-        </div>
-        <div v-else-if="profileListFailed" class="ai-no-key-banner" role="status">
-          {{ t('ai.models_load_failed') }}
-        </div>
-        <div v-else-if="modelUnavailable" class="ai-no-key-banner" role="status">
-          {{ t(selectedProfileId ? 'ai.model_unavailable' : 'ai.model_choose') }}
-        </div>
-        <div v-else-if="history.errorState.value === 'ai-model-unavailable'" class="ai-no-key-banner" role="status">
-          {{ t('ai.model_unavailable') }}
-        </div>
-      </template>
-
-      <AiComingSoon v-if="isComingSoon" />
+      <div v-if="profilesLoaded && !availableModelOptions.length" class="ai-no-key-banner" role="status">
+        {{ t('ai.models_unavailable') }}
+      </div>
+      <div v-else-if="profileListFailed" class="ai-no-key-banner" role="status">
+        {{ t('ai.models_load_failed') }}
+      </div>
+      <div v-else-if="modelUnavailable" class="ai-no-key-banner" role="status">
+        {{ t(selectedProfileId ? 'ai.model_unavailable' : 'ai.model_choose') }}
+      </div>
+      <div v-else-if="history.errorState.value === 'ai-model-unavailable'" class="ai-no-key-banner" role="status">
+        {{ t('ai.model_unavailable') }}
+      </div>
 
       <KeepAlive>
         <AiChatMessages
-          v-if="!isComingSoon && !isLedger"
+          v-if="!isLedger"
           key="ordinary"
           :messages="ordinaryHistory.messages.value"
           :current-path="displayPath"
@@ -716,7 +708,7 @@ onBeforeUnmount(() => {
         />
 
         <AiChatMessages
-          v-else-if="!isComingSoon"
+          v-else
           key="finance"
           finance
           :messages="ledgerHistory.messages.value"
@@ -730,20 +722,17 @@ onBeforeUnmount(() => {
         />
       </KeepAlive>
 
-      <template v-if="!isComingSoon">
-        <NAlert
-          v-if="history.errorState.value?.startsWith('ledger-analysis-')"
-          type="warning"
-          :show-icon="false"
-          class="ai-ledger-status"
-        >{{ t(history.errorState.value === 'ledger-analysis-uninitialized' ? 'ai.ledger_uninitialized'
-          : history.errorState.value === 'ledger-analysis-context-limit' ? 'ai.ledger_context_limit'
-          : 'ai.ledger_unavailable') }}</NAlert>
-        <p v-if="isLedger && ledgerLoadFailed" class="ai-ledger-status" role="status">{{ t('ai.ledger_unavailable') }}</p>
-      </template>
+      <NAlert
+        v-if="history.errorState.value?.startsWith('ledger-analysis-')"
+        type="warning"
+        :show-icon="false"
+        class="ai-ledger-status"
+      >{{ t(history.errorState.value === 'ledger-analysis-uninitialized' ? 'ai.ledger_uninitialized'
+        : history.errorState.value === 'ledger-analysis-context-limit' ? 'ai.ledger_context_limit'
+        : 'ai.ledger_unavailable') }}</NAlert>
+      <p v-if="isLedger && ledgerLoadFailed" class="ai-ledger-status" role="status">{{ t('ai.ledger_unavailable') }}</p>
 
       <AiComposer
-        v-if="!isComingSoon"
         ref="composer"
         v-model="draft"
         :busy="history.busy.value"
@@ -763,9 +752,9 @@ onBeforeUnmount(() => {
         @stop="history.stop"
       />
 
-      <AiSessionPicker v-if="!isComingSoon && showSessionPicker" @close="closeSessionPicker" />
-      <AiFinanceMemoryDialog v-if="!isComingSoon" :open="showFinanceMemory" :busy="agentBusy" @close="showFinanceMemory = false" />
-      <AiFinanceSkillsDialog v-if="!isComingSoon" :open="showFinanceSkills" @close="showFinanceSkills = false" />
+      <AiSessionPicker v-if="showSessionPicker" @close="closeSessionPicker" />
+      <AiFinanceMemoryDialog :open="showFinanceMemory" :busy="agentBusy" @close="showFinanceMemory = false" />
+      <AiFinanceSkillsDialog :open="showFinanceSkills" @close="showFinanceSkills = false" />
     </aside>
   </Transition>
 </template>

@@ -441,7 +441,7 @@ test('a workspace modal takes priority over the floating AI panel and consumes t
   await expect(trigger).toBeFocused()
 })
 
-test('Board has no AI entry while Diary keeps its status and Note and Ledger retain separate drafts', async ({ page }) => {
+test('AI entries exist only in Note and Ledger and switching to Diary or Board closes the panel', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 })
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'language', { configurable: true, get: () => 'zh-CN' })
@@ -484,42 +484,22 @@ test('Board has no AI entry while Diary keeps its status and Note and Ledger ret
   expect(aiRequests).toHaveLength(requestsBeforeUnavailableWorkspaces)
 
   await selectWorkspace(page, 'diary')
+  await expect(panel).toBeHidden()
+  await expect(page.getByTestId('global-ai-trigger')).toHaveCount(0)
   await unlockDiary(page)
-  await page.getByTestId('global-ai-trigger').click()
-  await expect(panel).toBeVisible()
-  await expect(panel.locator('[data-testid="ai-coming-soon"]')).toContainText('开发中')
-  await expect(prompts).toHaveCount(0)
-  await expect(composer).toHaveCount(0)
-  expect(aiRequests).toHaveLength(requestsBeforeUnavailableWorkspaces)
-  const comingSoonTitle = panel.locator('.ai-coming-soon h2')
-  const lightTitleColor = await comingSoonTitle.evaluate(element => getComputedStyle(element).color)
-  await page.locator('.navbar .theme-toggle').click()
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
-  await expect.poll(() => comingSoonTitle.evaluate(element => getComputedStyle(element).color)).not.toBe(lightTitleColor)
-  await page.locator('.navbar .theme-toggle').click()
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
-
+  await expect(page.getByTestId('diary-view-mode-diary')).toBeVisible()
+  await expect(page.getByTestId('global-ai-trigger')).toHaveCount(0)
   await page.getByTestId('diary-view-mode-events').click()
-  await expect(panel.locator('[data-testid="ai-coming-soon"]')).toContainText('当前模块的 AI 功能尚未开放，敬请期待。')
+  await expect(page.getByTestId('global-ai-trigger')).toHaveCount(0)
   await page.getByTestId('diary-view-mode-tasks').click()
-  await expect(panel.locator('[data-testid="ai-coming-soon"]')).toContainText('开发中')
+  await expect(page.getByTestId('global-ai-trigger')).toHaveCount(0)
+  await expect(panel).toBeHidden()
   expect(aiRequests).toHaveLength(requestsBeforeUnavailableWorkspaces)
-  await page.setViewportSize({ width: 390, height: 844 })
-  await expect(panel).toHaveCSS('width', '390px')
-  const centered = await panel.evaluate(element => {
-    const header = element.querySelector('.ai-header')!.getBoundingClientRect()
-    const panelBounds = element.getBoundingClientRect()
-    const content = element.querySelector('.ai-coming-soon')!.getBoundingClientRect()
-    return {
-      horizontalOffset: content.left + content.width / 2 - (panelBounds.left + panelBounds.width / 2),
-      verticalOffset: content.top + content.height / 2 - (header.bottom + panelBounds.bottom) / 2,
-    }
-  })
-  expect(Math.abs(centered.horizontalOffset)).toBeLessThan(2)
-  expect(Math.abs(centered.verticalOffset)).toBeLessThan(2)
-  await page.setViewportSize({ width: 1024, height: 768 })
 
   await selectWorkspace(page, 'ledger')
+  await expect(page.getByTestId('global-ai-trigger')).toBeVisible()
+  await page.getByTestId('global-ai-trigger').click()
+  await expect(panel).toBeVisible()
   await expect(composer).toHaveValue('财务草稿')
   await selectWorkspace(page, 'note')
   await expect(composer).toHaveValue('草稿在切换工作区后仍要保留')
@@ -755,8 +735,11 @@ test('AI Finance isolates its transcript and executes local commands without sen
   await expect(execution.locator('[data-status="running"]')).toContainText('计算收支情况')
   await selectWorkspace(page, 'board')
   await expect(progress).toHaveCount(0)
-  await expect(panel.locator('[data-testid="ai-coming-soon"]')).toContainText('开发中')
+  await expect(panel).toBeHidden()
+  await expect(page.getByTestId('global-ai-trigger')).toHaveCount(0)
   await selectWorkspace(page, 'ledger')
+  await page.getByTestId('global-ai-trigger').click()
+  await expect(panel).toBeVisible()
   await expect(progress).toHaveText('正在查询账本…')
   await page.evaluate(() => window.dispatchEvent(new Event('finance-fixture-answer')))
   await expect(panel.getByRole('heading', { name: 'Ledger analysis 1' })).toBeVisible()
@@ -777,16 +760,15 @@ test('AI Finance isolates its transcript and executes local commands without sen
 
   await selectWorkspace(page, 'board')
   await expect(panel.getByText('Ledger analysis 2')).toHaveCount(0)
-  await expect(panel.locator('[data-testid="ai-coming-soon"]')).toContainText('开发中')
-  await expect(panel.getByText('Previous Note conversation')).toHaveCount(0)
-  await expect(panel.getByTestId('global-ai-new-session')).toHaveCount(0)
-  await expect(panel.getByTestId('global-ai-history')).toHaveCount(0)
-  await expect(panel.locator('textarea')).toHaveCount(0)
+  await expect(panel).toBeHidden()
+  await expect(page.getByTestId('global-ai-trigger')).toHaveCount(0)
   expect(chatRequests.map(({ sessionId, ledgerAnalysis, liveContext }) => [sessionId, ledgerAnalysis, liveContext])).toEqual([
     [finance.id, true, undefined], [finance.id, true, undefined],
   ])
 
   await selectWorkspace(page, 'ledger')
+  await page.getByTestId('global-ai-trigger').click()
+  await expect(panel).toBeVisible()
   await expect(panel.getByText('Ledger analysis 2')).toBeVisible()
   await panel.getByTestId('global-ai-close').click()
   await page.getByTestId('global-ai-trigger').click()

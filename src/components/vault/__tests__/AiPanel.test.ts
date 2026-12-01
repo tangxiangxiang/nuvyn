@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { defineComponent, h, nextTick, provide, ref, type Ref } from 'vue'
+import { nextTick, ref, type Ref } from 'vue'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppShellContextKey, type NoteAiContextBridge } from '../../../composables/appShellContext'
@@ -88,26 +88,20 @@ function mountPanel(
   wrapper: VueWrapper
   bridge: Ref<NoteAiContextBridge | null>
   publishFileChange: ReturnType<typeof vi.fn>
-  setWorkspaceKind: (kind: WorkspaceKind) => void
+  setWorkspaceKind: (kind: WorkspaceKind) => Promise<void>
 } {
   const publishFileChange = vi.fn()
-  const workspaceKind = ref<WorkspaceKind>((panelProps.workspaceKind as WorkspaceKind | undefined) ?? null)
   const bridge = ref<NoteAiContextBridge | null>({
     capture,
     publishFileChange,
     linkPaths: () => [],
     openLink: vi.fn(async () => {}),
   })
-  const wrapper = mount(defineComponent({
-    setup() {
-      provide(AppShellContextKey, {
-        settingsRequestTick: ref(0),
-        noteAiContext: bridge,
-      })
-      return () => h(AiPanel, { open: true, ...panelProps, workspaceKind: workspaceKind.value })
-    },
-  }))
-  return { wrapper, bridge, publishFileChange, setWorkspaceKind: (kind: WorkspaceKind) => { workspaceKind.value = kind } }
+  const wrapper = mount(AiPanel, {
+    props: { open: true, ...panelProps, workspaceKind: (panelProps.workspaceKind as WorkspaceKind | undefined) ?? 'vault' },
+    global: { provide: { [AppShellContextKey as symbol]: { settingsRequestTick: ref(0), noteAiContext: bridge } } },
+  })
+  return { wrapper, bridge, publishFileChange, setWorkspaceKind: (kind: WorkspaceKind) => wrapper.setProps({ workspaceKind: kind }) }
 }
 
 async function typeAndSend(wrapper: VueWrapper, text: string): Promise<void> {
@@ -191,12 +185,12 @@ describe('global AI panel', () => {
     expect(history.messages.value).toEqual(messages)
     expect(history.sendAndStream).not.toHaveBeenCalled()
 
-    setWorkspaceKind('ledger')
+    await setWorkspaceKind('ledger')
     await nextTick()
     await flushPromises()
     expect(panel.classes()).toContain('is-maximized')
     expect(panel.get('.ai-floating-title').text()).toBe(useI18n().t('ai.finance'))
-    setWorkspaceKind('vault')
+    await setWorkspaceKind('vault')
     await nextTick()
     expect(panel.classes()).toContain('is-maximized')
 
@@ -356,7 +350,7 @@ describe('global AI panel', () => {
     localStorage.removeItem(`${storageKey}:vault`)
     localStorage.removeItem(`${storageKey}:diary`)
     const sendSpy = vi.spyOn(history, 'sendAndStream').mockImplementation(async () => {})
-    const { wrapper } = mountPanel(undefined, {
+    const { wrapper, setWorkspaceKind } = mountPanel(undefined, {
       workspaceKind: 'vault',
       modelPreferenceStorageKey: storageKey,
     })
@@ -366,12 +360,11 @@ describe('global AI panel', () => {
     await wrapper.get('[data-testid="ai-model-option-profile-openai"]').trigger('click')
     expect(localStorage.getItem(`${storageKey}:vault`)).toBe('profile-openai')
 
-    await wrapper.setProps({ workspaceKind: 'diary' })
+    await setWorkspaceKind('diary')
     await nextTick()
-    expect(wrapper.find('[data-testid="ai-coming-soon"]').exists()).toBe(true)
-    expect(wrapper.findComponent(AiComposer).exists()).toBe(false)
+    expect((wrapper.get('[data-testid="global-ai-panel"]').element as HTMLElement).style.display).toBe('none')
 
-    await wrapper.setProps({ workspaceKind: 'vault' })
+    await setWorkspaceKind('vault')
     await nextTick()
     expect(wrapper.findComponent(AiComposer).props('selectedModelProfileId')).toBe('profile-openai')
     await typeAndSend(wrapper, 'use my selected model')
@@ -392,7 +385,7 @@ describe('global AI panel', () => {
     }]
     history.messages.value = conversation
     const wrapper = mount(AiPanel, {
-      props: { open: true },
+      props: { open: true, workspaceKind: 'vault' },
       global: { provide: { [AppShellContextKey as symbol]: { settingsRequestTick: ref(0) } } },
     })
     expect(wrapper.find('[data-testid="global-ai-panel"]').isVisible()).toBe(true)
@@ -420,23 +413,12 @@ describe('global AI panel', () => {
     expect(otherWorkspace.wrapper.findComponent(AiChatMessages).props('emptyHint')).toBe(useI18n().t('ai.empty_hint_ledger'))
   })
 
-  it('shows a clean coming soon state in Diary without loading AI data', async () => {
-    const workspaceKind = 'diary'
+  it.each(['diary', 'board'] as const)('does not expose or load AI in the %s workspace', async (workspaceKind) => {
     const { wrapper } = mountPanel(undefined, { workspaceKind })
     await flushPromises()
 
-    const panel = wrapper.get('[data-testid="global-ai-panel"]')
-    expect(panel.find('.ai-floating-title').text()).toBe('AI assistant')
-    expect(panel.find('[data-testid="ai-coming-soon"]').text()).toContain('Coming soon')
-    expect(panel.find('[data-testid="ai-coming-soon"]').text()).toContain('AI features for this module are not available yet.')
-    expect(panel.find('[data-testid="global-ai-close"]').exists()).toBe(true)
-    expect(panel.find('[data-testid="global-ai-new-session"]').exists()).toBe(false)
-    expect(panel.find('[data-testid="global-ai-history"]').exists()).toBe(false)
-    expect(panel.find('.ai-no-key-banner').exists()).toBe(false)
-    expect(panel.findComponent(AiChatMessages).exists()).toBe(false)
-    expect(panel.findComponent(AiComposer).exists()).toBe(false)
-    expect(panel.find('[data-testid="ai-finance-memory-dialog"]').exists()).toBe(false)
-    expect(panel.find('[data-testid="ai-finance-skills-dialog"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="global-ai-panel"]').isVisible()).toBe(false)
+    expect(wrapper.find('[data-testid="ai-coming-soon"]').exists()).toBe(false)
     expect(getAiProfiles).not.toHaveBeenCalled()
     expect(history.loadActive).not.toHaveBeenCalled()
     expect(history.refreshModel).not.toHaveBeenCalled()
@@ -451,21 +433,18 @@ describe('global AI panel', () => {
   it('keeps Note draft and conversation hidden but intact in Diary', async () => {
     const conversation = [{ id: 44, sessionId: 12, role: 'assistant' as const, content: 'Note conversation stays private', createdAt: 1 }]
     history.messages.value = conversation
-    const { wrapper } = mountPanel(undefined, { workspaceKind: 'vault' })
+    const { wrapper, setWorkspaceKind } = mountPanel(undefined, { workspaceKind: 'vault' })
     await flushPromises()
     await wrapper.get('textarea').setValue('Note draft stays here')
 
-    await wrapper.setProps({ workspaceKind: 'diary' })
+    await setWorkspaceKind('diary')
     await nextTick()
-    expect(wrapper.find('[data-testid="ai-coming-soon"]').exists()).toBe(true)
-    expect(wrapper.findComponent(AiComposer).exists()).toBe(false)
-    expect(wrapper.findComponent(AiChatMessages).exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('Note conversation stays private')
+    expect((wrapper.get('[data-testid="global-ai-panel"]').element as HTMLElement).style.display).toBe('none')
     expect(history.messages.value).toEqual(conversation)
     expect(history.createSession).not.toHaveBeenCalled()
     expect(history.sendAndStream).not.toHaveBeenCalled()
 
-    await wrapper.setProps({ workspaceKind: 'vault' })
+    await setWorkspaceKind('vault')
     await nextTick()
     expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('Note draft stays here')
     expect(wrapper.text()).toContain('Note conversation stays private')
@@ -506,11 +485,8 @@ describe('global AI panel', () => {
 
     const conversation = [{ id: 1, sessionId: 1, role: 'assistant' as const, content: 'kept', createdAt: 1 }]
     history.messages.value = conversation
-    await wrapper.setProps({ workspaceKind: 'diary', diaryViewMode: 'events' })
-    expect(wrapper.find('[data-testid="ai-coming-soon"]').exists()).toBe(true)
-    expect(wrapper.findComponent(AiChatMessages).exists()).toBe(false)
-    expect(wrapper.findComponent(AiComposer).exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('kept')
+    await wrapper.setProps({ workspaceKind: 'diary' })
+    expect((wrapper.get('[data-testid="global-ai-panel"]').element as HTMLElement).style.display).toBe('none')
     expect(history.messages.value).toEqual(conversation)
     await wrapper.setProps({ workspaceKind: 'ledger' })
     expect(wrapper.findComponent(AiComposer).props('modelValue')).toBe(expectedDraft)
@@ -526,7 +502,7 @@ describe('global AI panel', () => {
     document.body.append(workspace)
     const query = vi.spyOn(document, 'querySelectorAll')
     const overlayScans = () => query.mock.calls.filter(([selector]) => selector.includes('.n-modal-mask')).length
-    const wrapper = mount(AiPanel, { props: { open: false } })
+    const wrapper = mount(AiPanel, { props: { open: false, workspaceKind: 'vault' } })
     const panel = wrapper.get('[data-testid="global-ai-panel"]')
 
     try {
