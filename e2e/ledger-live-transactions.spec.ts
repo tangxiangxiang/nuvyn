@@ -1879,6 +1879,10 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
   // Exercise uneven widths independently of transactions seeded by earlier shard tests.
   const unevenDate = date.endsWith('-01') ? `${month}-02` : `${month}-01`
   const subunitDate = `${month}-03`
+  const expenseOnlyDate = `${month}-04`
+  const mixedMetricsDate = `${month}-05`
+  const allZeroDate = `${month}-06`
+  const negativeExpenseDate = `${month}-07`
   const previousMonthDate = projection.days.find(candidate => candidate.date.slice(0, 7) < month)?.date
   const nextMonthDate = projection.days.find(candidate => candidate.date.slice(0, 7) > month)?.date
   await page.route(`**/api/ledger/finance-calendar?month=${month}*`, async route => {
@@ -1891,6 +1895,14 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
     const subunitDay = {
       date: subunitDate, incomeMinor: unit - 1, expenseMinor: unit, repaymentMinor: 0,
     }
+    const expenseOnlyDay = {
+      date: expenseOnlyDate, incomeMinor: 0, expenseMinor: 10 * unit, repaymentMinor: 0,
+    }
+    const mixedMetricsDay = {
+      date: mixedMetricsDate, incomeMinor: 13_697 * unit, expenseMinor: 798 * unit, repaymentMinor: 3_000 * unit,
+    }
+    const allZeroDay = { date: allZeroDate, incomeMinor: 0, expenseMinor: 0, repaymentMinor: 0 }
+    const negativeExpenseDay = { date: negativeExpenseDate, incomeMinor: 0, expenseMinor: -1, repaymentMinor: 0 }
     const previousMonthIncome = 15_800 * unit
     const nextMonthExpense = 4_370_000 * unit
     await route.fulfill({ response, json: {
@@ -1898,6 +1910,10 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
       days: data.days.map(candidate => {
         if (candidate.date === unevenDate) return unevenDay
         if (candidate.date === subunitDate) return subunitDay
+        if (candidate.date === expenseOnlyDate) return expenseOnlyDay
+        if (candidate.date === mixedMetricsDate) return mixedMetricsDay
+        if (candidate.date === allZeroDate) return allZeroDay
+        if (candidate.date === negativeExpenseDate) return negativeExpenseDay
         if (candidate.date === previousMonthDate) return { ...candidate, incomeMinor: previousMonthIncome }
         if (candidate.date === nextMonthDate) return { ...candidate, expenseMinor: nextMonthExpense }
         return candidate
@@ -2007,6 +2023,50 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
   await expect(subunitCell.locator('.is-outflow')).toHaveText('-1')
   expect(await subunitCell.locator('.life-date-action').getAttribute('aria-label'))
     .toContain(formatLedgerMoney(10 ** currencyExponentFor(currency) - 1, currency))
+
+  const readDayLabel = async (targetDate: string) => {
+    const action = calendar.locator(`.life-date[data-date="${targetDate}"] .life-date-action`)
+    const attributes = await action.evaluate(element => ({
+      ariaLabel: element.getAttribute('aria-label'),
+      title: element.getAttribute('title'),
+    }))
+    expect(attributes.title).toBe(attributes.ariaLabel)
+    return attributes.ariaLabel ?? ''
+  }
+  const mixedMetricsLabel = await readDayLabel(mixedMetricsDate)
+  const mixedParts = mixedMetricsLabel.split('，')
+  expect(mixedParts).toHaveLength(4)
+  expect(mixedParts[0]).toBe(mixedMetricsDate)
+  const incomeAmount = formatLedgerMoney(13_697 * 10 ** currencyExponentFor(currency), currency)
+  const expenseAmount = formatLedgerMoney(798 * 10 ** currencyExponentFor(currency), currency)
+  const repaymentAmount = formatLedgerMoney(3_000 * 10 ** currencyExponentFor(currency), currency)
+  const fieldName = (part: string, amount: string) => {
+    expect(part.endsWith(amount)).toBe(true)
+    return part.slice(0, -amount.length).trim()
+  }
+  const incomeLabel = fieldName(mixedParts[1]!, incomeAmount)
+  const expenseLabel = fieldName(mixedParts[2]!, expenseAmount)
+  const repaymentLabel = fieldName(mixedParts[3]!, repaymentAmount)
+  expect(incomeLabel).toMatch(/^(Income|收入)$/)
+  expect(expenseLabel).toMatch(/^(Expenses?|支出)$/)
+  expect(repaymentLabel).toMatch(/^(Repayments?|还款)$/)
+  expect(mixedParts.slice(1)).toEqual([
+    `${incomeLabel} ${incomeAmount}`,
+    `${expenseLabel} ${expenseAmount}`,
+    `${repaymentLabel} ${repaymentAmount}`,
+  ])
+  expect(await readDayLabel(expenseOnlyDate)).toBe(
+    `${expenseOnlyDate}，${expenseLabel} ${formatLedgerMoney(10 * 10 ** currencyExponentFor(currency), currency)}`,
+  )
+  expect(await readDayLabel(subunitDate)).toBe([
+    subunitDate,
+    `${incomeLabel} ${formatLedgerMoney(10 ** currencyExponentFor(currency) - 1, currency)}`,
+    `${expenseLabel} ${formatLedgerMoney(10 ** currencyExponentFor(currency), currency)}`,
+  ].join('，'))
+  expect(await readDayLabel(negativeExpenseDate)).toBe(
+    `${negativeExpenseDate}，${expenseLabel} ${formatLedgerMoney(-1, currency)}`,
+  )
+  expect(await readDayLabel(allZeroDate)).toBe(allZeroDate)
 
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)

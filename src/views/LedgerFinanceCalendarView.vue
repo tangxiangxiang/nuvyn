@@ -356,13 +356,16 @@ function viewTransactions(): void {
 
 function fullDayLabel(day: LedgerFinanceCalendarDto['days'][number]): string {
   const currency = calendar.value?.currency ?? store.settings.value?.baseCurrency ?? 'CNY'
-  const outflow = ledgerPresentationOutflowMinor(day)
+  const metrics = [
+    [day.incomeMinor, t('ledger.finance_calendar.income')],
+    [day.expenseMinor, t('ledger.finance_calendar.expense')],
+    [day.repaymentMinor, t('ledger.finance_calendar.repayment')],
+  ] as const
   return [
     day.date,
-    `${t('ledger.finance_calendar.income')} ${formatLedgerMoney(day.incomeMinor, currency)}`,
-    `${t('ledger.finance_calendar.expense')} ${formatLedgerMoney(day.expenseMinor, currency)}`,
-    `${t('ledger.finance_calendar.repayment')} ${formatLedgerMoney(day.repaymentMinor, currency)}`,
-    `${t('ledger.finance_calendar.outflow')} ${formatLedgerMoney(-outflow, currency)}`,
+    ...metrics
+      .filter(([amount]) => amount !== 0)
+      .map(([amount, label]) => `${label} ${formatLedgerMoney(amount, currency)}`),
   ].join('，')
 }
 
