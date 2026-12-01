@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate Nuvyn navigation, favicon and PWA PNGs from the supplied SVGs.
+"""Generate Nuvyn's Ink SVGs and raster icons from the standard logo assets.
 
 One-time asset maintenance command (not part of the production build):
   python -m pip install "cairosvg==2.7.1" "Pillow==11.3.0"
@@ -14,9 +14,14 @@ import cairosvg
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
-VIOLET = (ROOT / "public/logo.svg").read_bytes()
-INK = (ROOT / "public/logo-black.svg").read_bytes()
-INK_COLOR = "#27272a"
+PUBLIC = ROOT / "public"
+VIOLET = (PUBLIC / "logo.svg").read_bytes()
+# Only the rings and water glyph use strokes. Preserve the star's own fill.
+INK = (PUBLIC / "logo-black.svg").read_bytes().replace(b'stroke="#000000"', b'stroke="#27272A"')
+INK_DARK = (PUBLIC / "logo-white.svg").read_bytes().replace(b'stroke="#FFFFFF"', b'stroke="#D4D4D8"')
+(PUBLIC / "logo-ink-light.svg").write_bytes(INK)
+(PUBLIC / "logo-ink-dark.svg").write_bytes(INK_DARK)
+
 BACKGROUND = "#f8fafc"
 SPECS = (
     ("logo-48.png", 48, 1.00, None, VIOLET),
@@ -41,11 +46,6 @@ for filename, size, scale, background_color, source in SPECS:
     ).convert("RGBA")
     draw_size = round(size * scale)
     rendered = rendered.resize((draw_size, draw_size), Image.Resampling.LANCZOS)
-    if source is INK:
-        ink = Image.new("RGBA", rendered.size, INK_COLOR)
-        ink.putalpha(rendered.getchannel("A"))
-        rendered = ink
-
     if background_color is None:
         output = rendered
     else:
@@ -57,6 +57,6 @@ for filename, size, scale, background_color, source in SPECS:
         output = background.convert("RGB").quantize(
             colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE
         )
-    target = ROOT / "public" / filename
+    target = PUBLIC / filename
     output.save(target, format="PNG", optimize=True, compress_level=9)
     print(f"{target.relative_to(ROOT)} ({size}x{size})")

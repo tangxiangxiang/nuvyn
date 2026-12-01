@@ -3,7 +3,7 @@
     <path d="M886.370 312.944 A424 424 0 1 1 711.056 137.630"/>
     <circle cx="512" cy="512" r="266"/>
   </g>
-  <circle cx="811.813" cy="212.187" r="64" fill="#000000"/>
+  <circle cx="811.813" cy="212.187" r="64" fill="#C84B42"/>
   <!-- Five separate water glyph strokes. -->
   <g stroke="#000000" stroke-width="30" stroke-linecap="round" stroke-linejoin="round">
     <path d="M487.22 344.84 C522.50 384.32 514.10 430.52 503.18 472.52 C477.98 557.36 488.06 624.56 537.62 679.16"/>

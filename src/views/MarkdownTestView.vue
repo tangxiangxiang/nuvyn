@@ -112,7 +112,7 @@ $$
 
 [[archive/example|有效 Wiki Link]] · [[missing-note|失效 Wiki Link]]
 
-![Nuvyn logo](/logo.svg?brand=water-seal-v2)
+![Nuvyn logo](/logo.svg?brand=water-seal-v3)
 
 ---
 

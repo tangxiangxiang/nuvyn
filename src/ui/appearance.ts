@@ -13,7 +13,6 @@ interface BrandPalette {
   border: string
   focus: string
   onPrimary: string
-  logoColor: string | null
   /** Note used a separate blue accent before brand themes. Preserve it in Violet. */
   note?: { primary: string; hover: string; background: string }
 }
@@ -23,12 +22,12 @@ export const brandPalettes = {
     light: {
       primary: '#27272a', hover: '#3f3f46', pressed: '#18181b',
       selected: '#e4e4e7', subtle: '#f4f4f5', border: '#d4d4d8',
-      focus: '#52525b', onPrimary: '#fafafa', logoColor: '#27272a',
+      focus: '#52525b', onPrimary: '#fafafa',
     },
     dark: {
       primary: '#d4d4d8', hover: '#e4e4e7', pressed: '#a1a1aa',
       selected: '#3f3f46', subtle: '#27272a', border: '#52525b',
-      focus: '#a1a1aa', onPrimary: '#18181b', logoColor: '#d4d4d8',
+      focus: '#a1a1aa', onPrimary: '#18181b',
     },
   },
   violet: {
@@ -36,14 +35,14 @@ export const brandPalettes = {
       primary: '#6366f1', hover: '#4f46e5', pressed: '#4338ca',
       selected: 'rgb(99 102 241 / 10%)', subtle: 'rgb(99 102 241 / 5%)',
       border: 'color-mix(in srgb, #6366f1 30%, var(--nuvyn-border))',
-      focus: '#6366f1', onPrimary: '#ffffff', logoColor: null,
+      focus: '#6366f1', onPrimary: '#ffffff',
       note: { primary: '#005fb8', hover: '#0258a8', background: 'rgba(0, 95, 184, 0.1)' },
     },
     dark: {
       primary: '#818cf8', hover: '#a5b4fc', pressed: '#c7d2fe',
       selected: 'rgb(129 140 248 / 10%)', subtle: 'rgb(129 140 248 / 5%)',
       border: 'color-mix(in srgb, #818cf8 30%, var(--nuvyn-border))',
-      focus: '#818cf8', onPrimary: '#ffffff', logoColor: null,
+      focus: '#818cf8', onPrimary: '#ffffff',
       note: { primary: '#007acc', hover: '#1f8ad2', background: 'rgba(0, 122, 204, 0.2)' },
     },
   },
@@ -68,13 +67,13 @@ export function brandTokenStyles(brand: BrandTheme, scheme: ColorScheme): Record
   }
 }
 
-export function brandLogoSrc(brand: BrandTheme): string {
-  return brand === 'violet' ? '/logo-48.png?brand=water-seal-v2' : brandSvgSrc('ink', 'light')
+export function brandLogoSrc(brand: BrandTheme, scheme: ColorScheme): string {
+  return brand === 'violet' ? '/logo-48.png?brand=water-seal-v3' : `/logo-ink-${scheme}.svg?brand=water-seal-v3`
 }
 
 export function brandSvgSrc(brand: BrandTheme, scheme: ColorScheme): string {
-  if (brand === 'violet') return '/logo.svg?brand=water-seal-v2'
-  return scheme === 'dark' ? '/logo-white.svg?brand=water-seal-v2' : '/logo-black.svg?brand=water-seal-v2'
+  if (brand === 'violet') return '/logo.svg?brand=water-seal-v3'
+  return scheme === 'dark' ? '/logo-white.svg?brand=water-seal-v3' : '/logo-black.svg?brand=water-seal-v3'
 }
 
 export function isBrandTheme(value: unknown): value is BrandTheme {

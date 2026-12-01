@@ -8,10 +8,10 @@ Nuvyn 的 Logo 名为「润木之印」，设计灵感源于中国传统文化�
 
 图形由四个核心元素构成：
 
-- **水**：采用五笔分离的小篆字形，象征知识、智慧、积累与滋养。
+- **水**：采用五笔分离的小篆字形，象征知识、智慧与积累，对应「印星」的滋养之意。
 - **内环**：完整闭合的圆，象征理性、自律、秩序与内在修养。
 - **外环**：开放而不闭合的圆，象征开放的世界、探索精神与无限可能。
-- **伴星**：独立于圆环断口处，象征才华、创造力与突破边界的勇气。
+- **伴星**：右上角独立的低饱和朱红圆点，对应「伤官」之火，象征外展之才、创造力与突破边界的勇气。
 
 水居于内，星游于外；内圆守序，外圆开放。
 
@@ -25,10 +25,10 @@ Nuvyn 不仅是一个个人知识与生活管理系统，也是一种关于自�
 
 The Nuvyn logo is called Water Seal (润木之印). It draws on the Chinese cultural imagery of water nourishing wood (水生木) and a seal tempering expressive talent (伤官佩印). The mark expresses the idea of nourishing oneself through knowledge, grounding talent in reason, and exploring the world with creativity.
 
-- **Water.** Five separate strokes form the seal-script character for water, representing knowledge, wisdom, and the nourishment that comes from steady learning.
+- **Water.** Five separate strokes form the seal-script character for water. It evokes the nourishment of the seal (印星), expressed through knowledge, wisdom, and steady learning.
 - **Inner ring.** A closed circle represents reason, self-discipline, order, and inner cultivation.
 - **Outer ring.** An open circle represents a world open to exploration and possibility.
-- **Companion star.** A star set apart at the opening represents talent, creativity, and the courage to go beyond familiar boundaries.
+- **Companion star.** The muted vermilion dot at the upper right evokes the fire of expressive talent (伤官), representing creativity and the courage to go beyond familiar boundaries.
 
 Water rests within and the star moves freely outside. The inner circle holds its order while the outer circle stays open.
 
@@ -46,8 +46,9 @@ Nuvyn brings personal knowledge and life management together around the ideas of
 | 英文品牌名称 / English brand name | Nuvyn |
 | 品牌主题 / Brand themes | 玄水（默认）、紫韵 / Ink (default), Violet |
 | 紫韵渐变色 / Violet gradient | `#A78BFA → #5B6EE1` |
+| 固定伴星色 / Fixed star color | 低饱和朱红 / Muted vermilion `#C84B42` |
 | 设计风格 / Design style | 极简、理性、克制、独立 / Minimal, rational, restrained, independent |
-| 标准资产 / Standard variants | 品牌渐变版、纯黑版、纯白版 / Brand gradient, solid black, solid white |
+| 标准资产 / Standard variants | 渐变、黑色、白色主体，均搭配朱红伴星 / Gradient, black, and white artwork with a vermilion star |
 | 源资产格式 / Source format | SVG |
 
 玄水主题的灵感源于中国传统文化中北方属水、其色为黑的意象。玄黑、墨灰与冷白营造克制、理性的界面，让注意力回到内容本身。
@@ -62,8 +63,9 @@ Ink draws on the traditional Chinese association between the north, water, and b
 | --- | --- |
 | [`public/logo.svg`](../../public/logo.svg) | Violet gradient SVG for documentation and the Violet favicon |
 | `public/logo-48.png` | 48 px Violet raster, displayed at 24 px in the navigation |
-| [`public/logo-black.svg`](../../public/logo-black.svg) | Ink logo mask, light-mode favicon, and source for the fixed installation icons |
+| [`public/logo-black.svg`](../../public/logo-black.svg) | Black artwork with a vermilion star for the light-mode favicon and as the source for fixed installation icons |
 | [`public/logo-white.svg`](../../public/logo-white.svg) | Ink dark-mode favicon |
+| `public/logo-ink-light.svg`, `public/logo-ink-dark.svg` | Generated Ink navigation artwork with theme-specific strokes and the same fixed star |
 | `public/favicon-48.png` | Ink PNG fallback for browser tabs |
 | `public/pwa-192.png`, `public/pwa-512.png` | Fixed Ink PWA icons |
 | `public/pwa-maskable-512.png` | PWA icon with additional safe-area padding |
@@ -89,12 +91,12 @@ The animation is decorative and `aria-hidden`. The brand button itself has an ac
 
 ## Theme and motion
 
-The logo appears with the Nuvyn wordmark. Ink uses ink gray in light mode and cool gray in dark mode. Violet uses the gradient in both modes. The separate decorative constellation uses the same near-black field with grayscale artwork in Ink and the original color sequence in Violet. Under `prefers-reduced-motion: reduce`, movement, decorative orbit and node animations, and entry/exit transitions are disabled. The simplified Courage-to-Clarity journey never waits for animation events.
+The logo appears with the Nuvyn wordmark. Ink uses ink gray in light mode and cool gray in dark mode. Violet uses the gradient in both modes. The star uses `#C84B42` across brands and modes. The separate decorative constellation uses the same near-black field with grayscale artwork in Ink and the original color sequence in Violet. Under `prefers-reduced-motion: reduce`, movement, decorative orbit and node animations, and entry/exit transitions are disabled. The simplified Courage-to-Clarity journey never waits for animation events.
 
 ## Change rules
 
 - Keep the supplied SVG paths and proportions unchanged.
-- Generate raster icons from the monochrome and gradient SVGs with `python scripts/generate-pwa-icons.py`.
+- Generate Ink SVGs and raster icons from the standard source assets with `python scripts/generate-pwa-icons.py`.
 - Optimize raster and SVG variants for their actual display sizes.
 - Do not put functional UI icons on the brand asset's 1024-unit grid; product icons follow the [Icon System](icon-system.md).
 - Update the navigation component, CSS, asset table, screenshots, and browser icon together when changing the mark.

@@ -18,7 +18,7 @@
 | Accent border | `--nuvyn-accent-border` | `#D4D4D8` | `#52525B` |
 | Keyboard focus | `--nuvyn-accent-focus` | `#52525B` | `#A1A1AA` |
 | Text on a filled control | `--nuvyn-on-accent` | `#FAFAFA` | `#18181B` |
-| Monochrome logo mask | `logoColor` in the palette | `#27272A` | `#D4D4D8` |
+| Logo strokes | Generated Ink SVG assets | `#27272A` | `#D4D4D8` |
 
 Base surfaces, text, and status colors remain in [`tokens.css`](../../src/ui/tokens.css) along with the Ink fallback used before the runtime starts. Legacy aliases such as `--accent` and the Note-local `--vs-*` tokens point to the corresponding brand values. Naive UI receives concrete primary colors for its color parser and CSS variables for fields that accept them. Monaco consumes the same palette for UI highlights, with the same syntax rules as before. Board maps brand colors to Excalidraw's UI properties while scene colors remain part of the drawing.
 
@@ -30,4 +30,4 @@ The existing `nuvyn.theme` key still accepts `light` and `dark` and now also acc
 
 ## Brand assets
 
-The [Water Seal](logo.md) uses the supplied SVG silhouette for Ink and the original gradient artwork for Violet. The installed PWA icons use a fixed Ink palette. See [PWA installation and icon maintenance](../deployment/pwa.md) for the generation command and cache behavior.
+The [Water Seal](logo.md) uses generated Ink SVGs and the gradient artwork for Violet. The star retains its vermilion fill across brands and modes. The installed PWA icons use a fixed Ink palette. See [PWA installation and icon maintenance](../deployment/pwa.md) for the generation command and cache behavior.

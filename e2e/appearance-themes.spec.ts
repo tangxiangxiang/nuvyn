@@ -62,11 +62,11 @@ test('applies four combinations and responsive previews without replacing the Le
       await expect(record).toHaveCSS('background-color', themeColors[mode][brand])
       if (brand === 'ink') {
         await expect(record).toHaveCSS('color', mode === 'dark' ? 'rgb(24, 24, 27)' : 'rgb(250, 250, 250)')
-        await expect(logo).toHaveCSS('background-color', themeColors[mode][brand])
+        await expect(logo).toHaveAttribute('src', `/logo-ink-${mode}.svg?brand=water-seal-v3`)
         await expect(page.locator('#nuvyn-favicon')).toHaveAttribute('href', new RegExp(`/logo-${mode === 'dark' ? 'white' : 'black'}\\.svg`))
       } else {
-        await expect(logo).toHaveAttribute('src', '/logo-48.png?brand=water-seal-v2')
-        await expect(page.locator('#nuvyn-favicon')).toHaveAttribute('href', '/logo.svg?brand=water-seal-v2')
+        await expect(logo).toHaveAttribute('src', '/logo-48.png?brand=water-seal-v3')
+        await expect(page.locator('#nuvyn-favicon')).toHaveAttribute('href', '/logo.svg?brand=water-seal-v3')
       }
       await expect(logo).toHaveCSS('width', '24px')
       expect((await nav.boundingBox())!.height).toBe(originalNavHeight)
@@ -133,7 +133,7 @@ test('follows system changes and restores independent preferences after reload a
   await page.getByTestId('account-button').click()
   await page.getByTestId('account-logout').click()
   await expect(page).toHaveURL(/\/login(?:\?|$)/)
-  await expect(page.getByTestId('auth-logo')).toHaveAttribute('src', '/logo-48.png?brand=water-seal-v2')
+  await expect(page.getByTestId('auth-logo')).toHaveAttribute('src', '/logo-48.png?brand=water-seal-v3')
   await page.locator('#login-username').fill(owner.username)
   await page.locator('#login-password').fill(owner.password)
   await page.locator('.auth-submit').click()
