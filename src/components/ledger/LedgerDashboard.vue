@@ -1102,7 +1102,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
 .ledger-primary-button {
   border: 1px solid var(--accent);
   background: var(--accent);
-  color: #fff;
+  color: var(--nuvyn-on-accent);
 }
 
 .ledger-primary-button:hover:not(:disabled) { background: var(--accent-hover); }

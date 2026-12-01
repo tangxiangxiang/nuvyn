@@ -6,6 +6,7 @@ import { AuthApiError } from '../../lib/auth-api'
 import LoginView from '../LoginView.vue'
 import SetupView from '../SetupView.vue'
 import { useI18n } from '../../composables/useI18n'
+import { useTheme } from '../../composables/useTheme'
 import { writeDefaultWorkspace } from '../../lib/defaultWorkspace'
 
 const mocks = vi.hoisted(() => ({
@@ -57,6 +58,8 @@ function error(code: string, status = 401, retryAfterSeconds?: number): AuthApiE
 }
 
 beforeEach(() => {
+  useTheme().set('light')
+  useTheme().setBrandTheme('ink')
   useI18n().setLocale('zh')
   mocks.route.query = {}
   mocks.router.replace.mockReset()
@@ -123,6 +126,7 @@ describe('LoginView', () => {
   })
 
   it('focuses the username field and prevents duplicate pending submissions', async () => {
+    useTheme().setBrandTheme('violet')
     let resolveLogin: (() => void) | undefined
     mocks.auth.login.mockImplementation(() => {
       mocks.auth.submitting.value = true
@@ -211,8 +215,8 @@ describe('SetupView', () => {
   it('focuses the bootstrap token and explains its operator/fallback source', () => {
     const wrapper = mountSetup()
     const logo = wrapper.get('[data-testid="auth-logo"]')
-    expect(logo.attributes('src')).toBe('/logo-48.png?brand=water-seal-v2')
-    expect(logo.attributes('alt')).toBe('')
+    expect(logo.attributes('style')).toContain('/logo-black.svg?brand=water-seal-v2')
+    expect(logo.attributes('aria-label')).toBeUndefined()
     expect(logo.attributes('aria-hidden')).toBe('true')
     expect(logo.attributes('tabindex')).toBeUndefined()
     const authPage = wrapper.get('.auth-page')

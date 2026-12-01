@@ -22,7 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import NuvynUiRoot from '../NuvynUiRoot.vue'
 import { useI18n } from '../../composables/useI18n'
 import { useTheme } from '../../composables/useTheme'
-import { nuvynNaivePrimaryColors } from '../naiveTheme'
+import { brandPalettes } from '../appearance'
 
 vi.mock('../../App.vue', async () => {
   const { defineComponent, h, onMounted, ref } = await import('vue')
@@ -98,6 +98,7 @@ function primaryColor(wrapper: VueWrapper): unknown {
 beforeEach(() => {
   installBrowserApiShims()
   useTheme().set('light')
+  useTheme().setBrandTheme('ink')
   useI18n().setLocale('zh')
   consoleWarnSpy = vi.spyOn(console, 'warn')
   consoleErrorSpy = vi.spyOn(console, 'error')
@@ -112,6 +113,7 @@ afterEach(() => {
   consoleWarnSpy = undefined
   consoleErrorSpy = undefined
   useTheme().set('light')
+  useTheme().setBrandTheme('ink')
   useI18n().setLocale('zh')
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
@@ -139,19 +141,26 @@ describe('NuvynUiRoot', () => {
     await nextTick()
 
     expect(provider.props('theme')).toBe(null)
-    expect(primaryColor(wrapper)).toBe(nuvynNaivePrimaryColors.light)
+    expect(primaryColor(wrapper)).toBe(brandPalettes.ink.light.primary)
     expect(wrapper.get('[data-testid="app-mount-count"]').text()).toBe('1')
 
     useTheme().set('dark')
     await nextTick()
     expect(provider.props('theme')).toBe(darkTheme)
-    expect(primaryColor(wrapper)).toBe(nuvynNaivePrimaryColors.dark)
+    expect(primaryColor(wrapper)).toBe(brandPalettes.ink.dark.primary)
     expect(wrapper.get('[data-testid="app-mount-count"]').text()).toBe('1')
+
+    useTheme().setBrandTheme('violet')
+    await nextTick()
+    expect(provider.props('theme')).toBe(darkTheme)
+    expect(primaryColor(wrapper)).toBe(brandPalettes.violet.dark.primary)
+    expect(wrapper.get('[data-testid="app-mount-count"]').text()).toBe('1')
+    useTheme().setBrandTheme('ink')
 
     useTheme().set('light')
     await nextTick()
     expect(provider.props('theme')).toBe(null)
-    expect(primaryColor(wrapper)).toBe(nuvynNaivePrimaryColors.light)
+    expect(primaryColor(wrapper)).toBe(brandPalettes.ink.light.primary)
     expect(wrapper.get('[data-testid="app-mount-count"]').text()).toBe('1')
   })
 

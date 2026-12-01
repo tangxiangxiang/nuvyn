@@ -420,7 +420,7 @@ async function removeSkill(): Promise<void> {
 .ai-finance-skill-latest pre { max-height: 180px; overflow: auto; }
 .ai-finance-skill-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .ai-finance-skill-actions button { min-height: 34px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--nuvyn-text-2); cursor: pointer; }
-.ai-finance-skill-actions button.is-primary { background: var(--nuvyn-accent); color: white; }
+.ai-finance-skill-actions button.is-primary { background: var(--nuvyn-accent); color: var(--nuvyn-on-accent); }
 .ai-finance-skill-actions button.is-danger { color: var(--nuvyn-negative); }
 .ai-finance-skill-delete-confirm { width: 100%; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; color: var(--nuvyn-text-2); font-size: .82rem; }
 .ai-finance-skill-delete-confirm span { flex: 1 1 100%; }

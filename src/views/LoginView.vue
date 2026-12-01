@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BrandLogo from '../components/BrandLogo.vue'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { NButton, NInput, type InputInst } from 'naive-ui'
 import { useRoute, useRouter } from 'vue-router'
@@ -54,10 +55,10 @@ onMounted(() => usernameInput.value?.focus())
 <template>
   <section class="auth-page" aria-labelledby="login-title">
     <div class="auth-page-brand" aria-label="Nuvyn">
-      <img
+      <BrandLogo
         class="auth-page-brand-logo"
-        :src="'/logo-48.png?brand=water-seal-v2'"
-        alt=""
+        :width="24"
+        :height="24"
         aria-hidden="true"
         data-testid="auth-logo"
       />

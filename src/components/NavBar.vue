@@ -29,6 +29,7 @@ import { useI18n } from '../composables/useI18n'
 import { DiaryAccessContextKey } from '../composables/diary/diaryAccessContext'
 import { AppShellContextKey } from '../composables/appShellContext'
 import AccountMenu from './vault/AccountMenu.vue'
+import BrandLogo from './BrandLogo.vue'
 import { isNuvynShortcutBlocked } from '../lib/keyboard'
 import { isDiaryShortcutBlocked, isDiaryTextEntryContext } from '../views/diaryShortcutChord'
 import {
@@ -1021,7 +1022,7 @@ onBeforeUnmount(() => {
         @click="onBrandClick"
       >
         <span class="brand-content">
-          <img class="brand-logo" :src="'/logo-48.png?brand=water-seal-v2'" :alt="t('nav.logo_alt')" width="24" height="24" draggable="false" />
+          <BrandLogo class="brand-logo" :alt="t('nav.logo_alt')" :width="24" :height="24" />
           <span class="brand-wordmark">Nuvyn</span>
         </span>
       </NButton>

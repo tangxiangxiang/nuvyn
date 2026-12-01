@@ -331,7 +331,7 @@ defineExpose({ focusInitial })
 .diary-mood-clear:focus-visible,
 .diary-mood-picker-collection:focus-visible,
 .diary-mood-option:focus-visible {
-  outline: 2px solid var(--vs-accent, #4f6fff);
+  outline: 2px solid var(--vs-accent, var(--nuvyn-diary-focus, var(--nuvyn-accent-focus)));
   outline-offset: 2px;
 }
 
@@ -399,8 +399,8 @@ defineExpose({ focusInitial })
 }
 
 .diary-mood-option.is-selected {
-  border-color: var(--vs-accent, var(--accent, #4f6fff));
-  background: color-mix(in srgb, var(--vs-accent, var(--accent, #4f6fff)) 10%, transparent);
+  border-color: var(--vs-accent, var(--accent));
+  background: color-mix(in srgb, var(--vs-accent, var(--accent)) 10%, transparent);
 }
 
 .diary-mood-option.is-selected .diary-mood-option-label {

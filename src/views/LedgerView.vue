@@ -287,6 +287,6 @@ registerFinanceCalendarNavigationGuard(allowFinanceCalendarNavigation)
 .ledger-error-state p,
 .ledger-ready-placeholder p { margin: 0; }
 .ledger-eyebrow { margin: 0; color: var(--accent); font-size: .75rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
-.ledger-primary-button { min-height: 32px; padding: 6px 12px; border: 1px solid var(--accent); border-radius: 7px; background: var(--accent); color: #fff; font: inherit; font-size: .78rem; font-weight: 650; cursor: pointer; }
+.ledger-primary-button { min-height: 32px; padding: 6px 12px; border: 1px solid var(--accent); border-radius: 7px; background: var(--accent); color: var(--nuvyn-on-accent); font: inherit; font-size: .78rem; font-weight: 650; cursor: pointer; }
 .ledger-primary-button:hover { background: var(--accent-hover); }
 </style>

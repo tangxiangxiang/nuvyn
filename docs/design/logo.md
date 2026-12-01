@@ -44,24 +44,32 @@ Nuvyn brings personal knowledge and life management together around the ideas of
 | --- | --- |
 | 标志中文名称 / Chinese name of the mark | 润木之印 |
 | 英文品牌名称 / English brand name | Nuvyn |
-| 品牌渐变色 / Brand gradient | `#A78BFA → #5B6EE1` |
+| 品牌主题 / Brand themes | 玄水（默认）、紫韵 / Ink (default), Violet |
+| 紫韵渐变色 / Violet gradient | `#A78BFA → #5B6EE1` |
 | 设计风格 / Design style | 极简、理性、克制、独立 / Minimal, rational, restrained, independent |
 | 标准资产 / Standard variants | 品牌渐变版、纯黑版、纯白版 / Brand gradient, solid black, solid white |
 | 源资产格式 / Source format | SVG |
+
+玄水主题的灵感源于中国传统文化中北方属水、其色为黑的意象。玄黑、墨灰与冷白营造克制、理性的界面，让注意力回到内容本身。
+
+**玄水为色，润木为印。**
+
+Ink draws on the traditional Chinese association between the north, water, and black. Ink black, slate gray, and cool white keep the interface quiet and the content in focus. See [Appearance themes](appearance.md) for palette values and implementation details.
 
 ## Assets
 
 | Asset | Current use |
 | --- | --- |
-| [`public/logo.svg`](../../public/logo.svg) | Canonical gradient SVG for the application, favicon, documentation, and PWA |
-| `public/logo-48.png` | 48 px raster derived from the canonical SVG, displayed at 24 px in the navigation |
-| [`public/logo-black.svg`](../../public/logo-black.svg) | Supplied monochrome black brand asset |
-| [`public/logo-white.svg`](../../public/logo-white.svg) | Supplied monochrome white brand asset |
-| `public/pwa-192.png`, `public/pwa-512.png` | PWA icons derived from the canonical SVG |
+| [`public/logo.svg`](../../public/logo.svg) | Violet gradient SVG for documentation and the Violet favicon |
+| `public/logo-48.png` | 48 px Violet raster, displayed at 24 px in the navigation |
+| [`public/logo-black.svg`](../../public/logo-black.svg) | Ink logo mask, light-mode favicon, and source for the fixed installation icons |
+| [`public/logo-white.svg`](../../public/logo-white.svg) | Ink dark-mode favicon |
+| `public/favicon-48.png` | Ink PNG fallback for browser tabs |
+| `public/pwa-192.png`, `public/pwa-512.png` | Fixed Ink PWA icons |
 | `public/pwa-maskable-512.png` | PWA icon with additional safe-area padding |
-| `public/apple-touch-icon.png` | iOS home-screen icon derived from the canonical SVG |
+| `public/apple-touch-icon.png` | Fixed Ink iOS home-screen icon |
 
-`index.html` uses the canonical SVG favicon with the 48 px PNG as a fallback. Versioned URL parameters prompt browsers and installed PWAs to fetch the replacement assets. The service worker does not cache unversioned public files.
+The SVG favicon follows the active brand and mode in browsers that support live updates. The 48 px PNG is a fixed Ink fallback. Versioned URLs refresh the public icon assets independently of the service worker, which handles only content-hashed build files.
 
 ## Expanded constellation
 
@@ -81,12 +89,12 @@ The animation is decorative and `aria-hidden`. The brand button itself has an ac
 
 ## Theme and motion
 
-The logo appears with the Nuvyn wordmark in the navigation bar and uses the brand gradient in both light and dark themes. The separate decorative constellation uses the active theme's accent tokens and the same near-black field in both themes. Under `prefers-reduced-motion: reduce`, movement, decorative orbit and node animations, and entry/exit transitions are disabled. The simplified Courage-to-Clarity journey never waits for animation events.
+The logo appears with the Nuvyn wordmark. Ink uses ink gray in light mode and cool gray in dark mode. Violet uses the gradient in both modes. The separate decorative constellation uses the same near-black field with grayscale artwork in Ink and the original color sequence in Violet. Under `prefers-reduced-motion: reduce`, movement, decorative orbit and node animations, and entry/exit transitions are disabled. The simplified Courage-to-Clarity journey never waits for animation events.
 
 ## Change rules
 
 - Keep the supplied SVG paths and proportions unchanged.
-- Generate raster icons from `public/logo.svg` with `python scripts/generate-pwa-icons.py`.
+- Generate raster icons from the monochrome and gradient SVGs with `python scripts/generate-pwa-icons.py`.
 - Optimize raster and SVG variants for their actual display sizes.
 - Do not put functional UI icons on the brand asset's 1024-unit grid; product icons follow the [Icon System](icon-system.md).
 - Update the navigation component, CSS, asset table, screenshots, and browser icon together when changing the mark.

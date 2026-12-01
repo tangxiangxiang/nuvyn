@@ -37,7 +37,7 @@ defineProps<{
   cursor: pointer;
 }
 .diary-event-row:focus-visible { outline: none; }
-.diary-event-row--search-highlight { border-color: color-mix(in srgb, var(--primary, #6366f1) 36%, var(--border, #d9dce5)); background-color: color-mix(in srgb, var(--primary, #6366f1) 13%, var(--bg)); }
+.diary-event-row--search-highlight { border-color: color-mix(in srgb, var(--nuvyn-diary-accent, var(--accent)) 36%, var(--border, #d9dce5)); background-color: color-mix(in srgb, var(--nuvyn-diary-accent, var(--accent)) 13%, var(--bg)); }
 .diary-event-row-heading {
   display: flex;
   min-width: 0;

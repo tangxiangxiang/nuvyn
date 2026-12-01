@@ -84,7 +84,7 @@ body.vault-mode #app { height: 100%; }
    ring, only Tab navigation does — the standard keyboard-focus idiom. */
 :where(a, button, [role='button'], [role='tab'], [role='option'],
        [tabindex], input, textarea, select, summary):focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--nuvyn-accent-focus);
   outline-offset: 2px;
   border-radius: 2px;
 }
@@ -286,6 +286,11 @@ a {
   text-decoration: none;
 }
 a:hover { color: var(--accent-hover); text-decoration: underline; }
+:root[data-brand-theme='ink'] :is(.article, .ai-markdown) a:not(.header-anchor) {
+  text-decoration-line: underline;
+  text-decoration-color: currentColor;
+  text-underline-offset: .16em;
+}
 
 code {
   font-family: var(--mono);
@@ -647,6 +652,7 @@ body.brand-constellation-active * {
   height: 100%;
   overflow: visible;
 }
+:root[data-brand-theme='ink'] :is(.brand-journey, .brand-decoration) { filter: grayscale(1); }
 .brand-journey-core {
   fill: #080b14;
   stroke: var(--brand-core-color);
@@ -892,8 +898,8 @@ body.brand-constellation-active * {
   align-items: center;
   gap: 6px;
 }
-.diary-view-switch .diary-view-toggle.is-active { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
-.ledger-finance-calendar-toggle.is-active { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.diary-view-switch .diary-view-toggle.is-active { color: var(--accent); background: var(--nuvyn-accent-selected); }
+.ledger-finance-calendar-toggle.is-active { color: var(--accent); background: var(--nuvyn-accent-selected); }
 .nav-search,
 .global-ai-trigger,
 .diary-view-toggle,
@@ -1810,15 +1816,15 @@ main.container.auth-page-shell {
   --vs-text-1: #d4d4d4;
   --vs-text-2: #858585;
   --vs-text-3: #6a6a6a;
-  --vs-accent: #007acc;
-  --vs-accent-hover: #1f8ad2;
-  --vs-accent-bg: rgba(0, 122, 204, 0.2);
+  --vs-accent: var(--nuvyn-note-accent, #007acc);
+  --vs-accent-hover: var(--nuvyn-note-accent-hover, #1f8ad2);
+  --vs-accent-bg: var(--nuvyn-note-accent-bg, rgba(0, 122, 204, 0.2));
   --vs-active-bg: #37373d;
   --vs-tab-active-bg: #1e1e1e;
   --vs-tab-inactive-bg: #373737;
   --vs-hover-bg: #2a2d2e;
-  --vs-status-bg: #007acc;
-  --vs-status-fg: #ffffff;
+  --vs-status-bg: var(--vs-accent);
+  --vs-status-fg: var(--nuvyn-on-accent);
   /* Subtler border for table internals. Between --vs-bg-2 (#252526)
      and --vs-border (#3c3c3c) so cell dividers read as quiet grid
      lines instead of a heavy ruled table. */
@@ -1836,15 +1842,15 @@ main.container.auth-page-shell {
     --vs-text-2: #6f6f6f;
     --vs-text-3: #6b6b6b;   /* was #999999 — that was 2.85:1 on white,
                                 failing WCAG AA (4.5:1). #6b6b6b is ~5.1:1. */
-    --vs-accent: #005fb8;
-    --vs-accent-hover: #0258a8;
-    --vs-accent-bg: rgba(0, 95, 184, 0.1);
+    --vs-accent: var(--nuvyn-note-accent, #005fb8);
+    --vs-accent-hover: var(--nuvyn-note-accent-hover, #0258a8);
+    --vs-accent-bg: var(--nuvyn-note-accent-bg, rgba(0, 95, 184, 0.1));
     --vs-active-bg: #e8e8e8;
     --vs-tab-active-bg: #ffffff;
     --vs-tab-inactive-bg: #ececec;
     --vs-hover-bg: #ececec;
-    --vs-status-bg: #005fb8;
-    --vs-status-fg: #ffffff;
+    --vs-status-bg: var(--vs-accent);
+    --vs-status-fg: var(--nuvyn-on-accent);
     --vs-table-border: #d8d8d8;
     --code-bg: #f3f4f6;
   }
@@ -2420,7 +2426,7 @@ main.container.auth-page-shell {
   border: 1px solid color-mix(in srgb, var(--vs-accent) 70%, var(--vs-border));
   border-radius: 5px;
   background: var(--vs-accent);
-  color: #fff;
+  color: var(--nuvyn-on-accent);
   font: inherit;
   font-size: 0.74rem;
   font-weight: 600;
@@ -3647,7 +3653,7 @@ main.container.auth-page-shell {
   min-width: 76px;
   border-color: var(--settings-accent);
   background: var(--settings-accent);
-  color: #fff;
+  color: var(--nuvyn-on-accent);
   box-shadow: none;
 }
 .settings-section-actions .btn.btn-primary:hover:not(:disabled) {
@@ -6022,7 +6028,7 @@ main.container.auth-page-shell {
 .btn:hover { background: var(--code-bg); }
 .btn-primary {
   background: var(--accent);
-  color: white;
+  color: var(--nuvyn-on-accent);
   border-color: var(--accent);
 }
 .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
@@ -6347,15 +6353,15 @@ main.container.auth-page-shell {
   --vs-text-1: #1f1f1f;
   --vs-text-2: #6f6f6f;
   --vs-text-3: #999999;
-  --vs-accent: #005fb8;
-  --vs-accent-hover: #0258a8;
-  --vs-accent-bg: rgba(0, 95, 184, 0.1);
+  --vs-accent: var(--nuvyn-note-accent, #005fb8);
+  --vs-accent-hover: var(--nuvyn-note-accent-hover, #0258a8);
+  --vs-accent-bg: var(--nuvyn-note-accent-bg, rgba(0, 95, 184, 0.1));
   --vs-active-bg: #e8e8e8;
   --vs-tab-active-bg: #ffffff;
   --vs-tab-inactive-bg: #ececec;
   --vs-hover-bg: #ececec;
-  --vs-status-bg: #005fb8;
-  --vs-status-fg: #ffffff;
+  --vs-status-bg: var(--vs-accent);
+  --vs-status-fg: var(--nuvyn-on-accent);
   --code-bg: #f3f4f6;
   --text: var(--vs-text-1);
   --text-h: var(--vs-text-1);
@@ -6379,15 +6385,15 @@ main.container.auth-page-shell {
   --vs-text-1: #d4d4d4;
   --vs-text-2: #858585;
   --vs-text-3: #6a6a6a;
-  --vs-accent: #007acc;
-  --vs-accent-hover: #1f8ad2;
-  --vs-accent-bg: rgba(0, 122, 204, 0.2);
+  --vs-accent: var(--nuvyn-note-accent, #007acc);
+  --vs-accent-hover: var(--nuvyn-note-accent-hover, #1f8ad2);
+  --vs-accent-bg: var(--nuvyn-note-accent-bg, rgba(0, 122, 204, 0.2));
   --vs-active-bg: #37373d;
   --vs-tab-active-bg: #1e1e1e;
   --vs-tab-inactive-bg: #373737;
   --vs-hover-bg: #2a2d2e;
-  --vs-status-bg: #007acc;
-  --vs-status-fg: #ffffff;
+  --vs-status-bg: var(--vs-accent);
+  --vs-status-fg: var(--nuvyn-on-accent);
   --code-bg: #2a2a2a;
   --text: var(--vs-text-1);
   --text-h: var(--vs-text-1);
@@ -6437,13 +6443,13 @@ main.container.auth-page-shell {
   --vs-text-3: var(--text-muted);
   --vs-accent: var(--accent);
   --vs-accent-hover: var(--accent-hover);
-  --vs-accent-bg: var(--accent-bg);
+  --vs-accent-bg: var(--accent-bg, transparent);
   --vs-active-bg: var(--bg-soft);
   --vs-tab-active-bg: var(--bg);
   --vs-tab-inactive-bg: var(--bg-soft);
   --vs-hover-bg: var(--bg-soft);
   --vs-status-bg: var(--accent);
-  --vs-status-fg: #fff;
+  --vs-status-fg: var(--nuvyn-on-accent);
   --code-bg: var(--bg-soft);
   --ai-maximized-content-width: 860px;
   position: fixed;
@@ -6908,6 +6914,7 @@ body:has(.ai-panel.ai-floating-panel.is-maximized) {
 .ai-panel .ai-model-option-text > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ai-panel .ai-model-option-text small { color: var(--vs-text-3); font-size: 0.68rem; }
 .ai-panel .ai-no-key-banner { flex: 0 0 auto; }
+:root[data-brand-theme='ink'] .ai-panel.ai-floating-panel { --vs-accent-bg: var(--nuvyn-accent-selected); }
 .ai-panel .ai-send {
   flex: 0 0 auto;
   width: 32px;
@@ -6948,6 +6955,22 @@ body:has(.ai-panel.ai-floating-panel.is-maximized) {
 }
 .ai-panel .ai-send.ai-send-busy:hover {
   background: var(--vs-accent-hover);
+}
+
+/* Excalidraw's own UI variables also reach its portals. Scene colors are stored
+   separately in the elements and app state. */
+:root[data-brand-theme='ink'] .excalidraw {
+  --color-primary: var(--nuvyn-accent);
+  --color-primary-darker: var(--nuvyn-accent-hover);
+  --color-primary-darkest: var(--nuvyn-accent-pressed);
+  --color-primary-hover: var(--nuvyn-accent-hover);
+  --color-primary-light: var(--nuvyn-accent-selected);
+  --color-primary-light-darker: var(--nuvyn-accent-border);
+  --color-selection: var(--nuvyn-accent-focus);
+  --color-brand-hover: var(--nuvyn-accent-hover);
+  --color-brand-active: var(--nuvyn-accent-pressed);
+  --color-on-primary-container: var(--nuvyn-accent);
+  --color-surface-primary-container: var(--nuvyn-accent-selected);
 }
 
 /* NavBar panel toggles — compact controls with a soft-filled accent when

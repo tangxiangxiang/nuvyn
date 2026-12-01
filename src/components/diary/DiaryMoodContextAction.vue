@@ -222,7 +222,7 @@ defineExpose({ close: closePicker, focusTrigger })
 }
 
 .diary-mood-trigger:focus-visible {
-  outline: 2px solid var(--vs-accent, #4f6fff);
+  outline: 2px solid var(--vs-accent, var(--nuvyn-diary-focus, var(--nuvyn-accent-focus)));
   outline-offset: 2px;
 }
 

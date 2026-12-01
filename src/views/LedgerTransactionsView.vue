@@ -1094,7 +1094,7 @@ const visibleTransactionColumns = computed(() => {
 .ledger-transactions-header p:not(.ledger-eyebrow) { margin: 8px 0 0; color: var(--text-muted); font-size: .84rem; }
 .ledger-primary-button,
 .ledger-secondary-button { display: inline-flex; min-height: 32px; align-items: center; justify-content: center; box-sizing: border-box; padding: 6px 12px; border-radius: 7px; font: inherit; font-size: .78rem; font-weight: 650; text-decoration: none; cursor: pointer; }
-.ledger-primary-button { border: 1px solid var(--accent); background: var(--accent); color: #fff; }
+.ledger-primary-button { border: 1px solid var(--accent); background: var(--accent); color: var(--nuvyn-on-accent); }
 .ledger-primary-button:hover:not(:disabled) { background: var(--accent-hover); }
 .ledger-secondary-button { border: 1px solid var(--border); background: var(--bg); color: var(--text-h); }
 .ledger-secondary-button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
@@ -1383,7 +1383,7 @@ const visibleTransactionColumns = computed(() => {
 .ledger-type-option:hover { color: var(--text-h); }
 .ledger-type-option.is-active {
   background: var(--accent);
-  color: #fff;
+  color: var(--nuvyn-on-accent);
   box-shadow: none;
 }
 .ledger-filter-divider { display: none; }

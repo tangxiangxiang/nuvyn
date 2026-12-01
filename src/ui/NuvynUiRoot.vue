@@ -16,11 +16,11 @@ import { useI18n } from '../composables/useI18n'
 import { useTheme } from '../composables/useTheme'
 import { createNuvynNaiveThemeOverrides } from './naiveTheme'
 
-const { theme } = useTheme()
+const { theme, brandTheme } = useTheme()
 const { locale } = useI18n()
 
 const naiveTheme = computed(() => theme.value === 'dark' ? darkTheme : null)
-const naiveThemeOverrides = computed(() => createNuvynNaiveThemeOverrides(theme.value))
+const naiveThemeOverrides = computed(() => createNuvynNaiveThemeOverrides(theme.value, brandTheme.value))
 const naiveLocale = computed(() => locale.value === 'zh' ? zhCN : enUS)
 const naiveDateLocale = computed(() => locale.value === 'zh' ? dateZhCN : dateEnUS)
 </script>

@@ -5,10 +5,8 @@ import { nextTick, h } from 'vue'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { NConfigProvider, NInput } from 'naive-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import {
-  createNuvynNaiveThemeOverrides,
-  nuvynNaivePrimaryColors,
-} from '../naiveTheme'
+import { createNuvynNaiveThemeOverrides } from '../naiveTheme'
+import { brandPalettes, brandTokenStyles } from '../appearance'
 
 const tokensCss = readFileSync(resolve(process.cwd(), 'src/ui/tokens.css'), 'utf8')
 const styleCss = readFileSync(resolve(process.cwd(), 'src/style.css'), 'utf8')
@@ -97,8 +95,8 @@ describe('Nuvyn semantic tokens', () => {
     expect(cssValue(light, '--nuvyn-text-2')).toBe('#4b5563')
     expect(cssValue(light, '--nuvyn-text-3')).toBe('#6b7280')
     expect(cssValue(light, '--nuvyn-border')).toBe('#e5e7eb')
-    expect(cssValue(light, '--nuvyn-accent')).toBe('#6366f1')
-    expect(cssValue(light, '--nuvyn-accent-hover')).toBe('#4f46e5')
+    expect(cssValue(light, '--nuvyn-accent')).toBe('#27272a')
+    expect(cssValue(light, '--nuvyn-accent-hover')).toBe('#3f3f46')
 
     expect(cssValue(darkFallback, '--nuvyn-bg')).toBe('#1e1e1e')
     expect(cssValue(darkFallback, '--nuvyn-surface-1')).toBe('#252526')
@@ -106,8 +104,8 @@ describe('Nuvyn semantic tokens', () => {
     expect(cssValue(darkFallback, '--nuvyn-text-2')).toBe('#d1d5db')
     expect(cssValue(darkFallback, '--nuvyn-text-3')).toBe('#9ca3af')
     expect(cssValue(darkFallback, '--nuvyn-border')).toBe('#374151')
-    expect(cssValue(darkFallback, '--nuvyn-accent')).toBe('#818cf8')
-    expect(cssValue(darkFallback, '--nuvyn-accent-hover')).toBe('#a5b4fc')
+    expect(cssValue(darkFallback, '--nuvyn-accent')).toBe('#d4d4d8')
+    expect(cssValue(darkFallback, '--nuvyn-accent-hover')).toBe('#e4e4e7')
 
     expect(cssValue(explicitLight, '--nuvyn-bg')).toBe(cssValue(light, '--nuvyn-bg'))
     expect(cssValue(explicitDark, '--nuvyn-bg')).toBe(cssValue(darkFallback, '--nuvyn-bg'))
@@ -153,9 +151,9 @@ describe('Nuvyn semantic tokens', () => {
 })
 
 describe('Naive UI theme mapping', () => {
-  it('keeps safe fields CSS-backed and mirrors only parser-required primaryColor', () => {
-    const light = createNuvynNaiveThemeOverrides('light').common ?? {}
-    const dark = createNuvynNaiveThemeOverrides('dark').common ?? {}
+  it('keeps Violet compatible with the original Naive overrides', () => {
+    const light = createNuvynNaiveThemeOverrides('light', 'violet').common ?? {}
+    const dark = createNuvynNaiveThemeOverrides('dark', 'violet').common ?? {}
 
     expect(light.bodyColor).toBe('var(--nuvyn-bg)')
     expect(light.cardColor).toBe('var(--nuvyn-surface-1)')
@@ -164,8 +162,8 @@ describe('Naive UI theme mapping', () => {
     expect(light.dividerColor).toBe('var(--nuvyn-divider)')
     expect(light.primaryColorHover).toBe('var(--nuvyn-accent-hover)')
     expect(light.primaryColorPressed).toBe('var(--nuvyn-accent-pressed)')
-    expect(light.primaryColor).toBe(nuvynNaivePrimaryColors.light)
-    expect(dark.primaryColor).toBe(nuvynNaivePrimaryColors.dark)
+    expect(light.primaryColor).toBe('#6366f1')
+    expect(dark.primaryColor).toBe('#818cf8')
 
     const concreteFields = Object.entries(light)
       .filter(([, value]) => typeof value === 'string' && !value.startsWith('var('))
@@ -173,11 +171,19 @@ describe('Naive UI theme mapping', () => {
     expect(concreteFields).toEqual(['primaryColor'])
   })
 
-  it('keeps the concrete mirror synchronized with CSS accent tokens', () => {
-    const light = cssBlock(":root[data-theme='light']")
-    const dark = cssBlock(":root[data-theme='dark']")
-    expect(nuvynNaivePrimaryColors.light).toBe(cssValue(light, '--nuvyn-accent'))
-    expect(nuvynNaivePrimaryColors.dark).toBe(cssValue(dark, '--nuvyn-accent'))
+  it.each(['light', 'dark'] as const)('keeps the first-paint and runtime Ink tokens aligned in %s', (scheme) => {
+    const fallback = cssBlock(`:root[data-theme='${scheme}']`)
+    const palette = brandPalettes.ink[scheme]
+    const tokens = brandTokenStyles('ink', scheme)
+    for (const name of ['--nuvyn-accent', '--nuvyn-accent-hover', '--nuvyn-accent-pressed', '--nuvyn-accent-selected',
+      '--nuvyn-accent-subtle', '--nuvyn-accent-border', '--nuvyn-accent-focus', '--nuvyn-on-accent'] as const) {
+      expect(cssValue(fallback, name)).toBe(tokens[name])
+    }
+    const overrides = createNuvynNaiveThemeOverrides(scheme)
+    expect(overrides.common?.primaryColor).toBe(palette.primary)
+    expect(overrides.common?.primaryColorSuppl).toBe(palette.primary)
+    expect(overrides.Button?.textColorPrimary).toBe('var(--nuvyn-on-accent)')
+    expect(overrides.common?.errorColor).toBeUndefined()
   })
 
   it('mounts a real NInput without the seemly CSS-var parser error', async () => {

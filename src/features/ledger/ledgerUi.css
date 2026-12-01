@@ -81,7 +81,7 @@
 .ledger-transaction-modal .ledger-primary-button {
   border: 1px solid var(--accent);
   background: var(--accent);
-  color: #fff;
+  color: var(--nuvyn-on-accent);
 }
 
 .ledger-transaction-modal .ledger-primary-button:hover:not(:disabled) {

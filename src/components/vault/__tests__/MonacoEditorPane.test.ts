@@ -393,6 +393,7 @@ describe('Monaco EditorPane', () => {
       return { startLineNumber: 1, startColumn: 1, endLineNumber: lines.length, endColumn: lines.at(-1)!.length + 1 }
     })
     document.documentElement.setAttribute('data-theme', 'light')
+    document.documentElement.setAttribute('data-brand-theme', 'ink')
   })
 
   afterEach(() => {
@@ -934,7 +935,11 @@ describe('Monaco EditorPane', () => {
     const wrapper = mount(EditorPane, { props: { modelValue: '', path: 'inbox/theme' } })
     document.documentElement.setAttribute('data-theme', 'dark')
     await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(mocks.setTheme).toHaveBeenCalledWith('nuvyn-dark')
+    expect(mocks.setTheme).toHaveBeenLastCalledWith('nuvyn-ink-dark')
+    document.documentElement.setAttribute('data-brand-theme', 'violet')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(mocks.setTheme).toHaveBeenLastCalledWith('nuvyn-dark')
+    expect(mocks.createEditor).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 

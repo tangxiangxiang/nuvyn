@@ -524,11 +524,11 @@ function onHistoryTabClick(): void {
 }
 .metadata-slot :deep(.document-metadata-actions .btn-primary) {
   background: var(--accent);
-  color: var(--on-accent, #fff);
+  color: var(--nuvyn-on-accent);
 }
 .metadata-slot :deep(.document-metadata-actions .btn-primary:hover:not(:disabled)) {
   background: color-mix(in srgb, var(--accent) 90%, var(--text));
-  color: var(--on-accent, #fff);
+  color: var(--nuvyn-on-accent);
   border-color: transparent;
 }
 .metadata-slot :deep(.document-metadata-actions .btn-primary:disabled) {

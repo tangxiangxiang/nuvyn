@@ -1,17 +1,7 @@
 import type { GlobalThemeOverrides } from 'naive-ui'
+import { brandPalettes, DEFAULT_BRAND_THEME, type BrandTheme, type ColorScheme } from './appearance'
 
-export type NuvynTheme = 'light' | 'dark'
-
-/**
- * Naive UI derives alpha variants from common.primaryColor with seemly. That
- * parser cannot consume a CSS custom property in Naive UI 2.45.3, so this is
- * the only concrete TS mirror kept at the boundary. CSS tokens remain the
- * semantic authority; all fields Naive can safely consume stay CSS-backed.
- */
-export const nuvynNaivePrimaryColors: Readonly<Record<NuvynTheme, string>> = {
-  light: '#6366f1',
-  dark: '#818cf8',
-}
+export type NuvynTheme = ColorScheme
 
 /**
  * A small component-local mirror for Naive components that blend surfaces
@@ -38,8 +28,11 @@ const nuvynNaiveCompositeColors: Readonly<Record<NuvynTheme, {
   },
 }
 
-export function createNuvynNaiveThemeOverrides(theme: NuvynTheme): GlobalThemeOverrides {
+export function createNuvynNaiveThemeOverrides(theme: NuvynTheme, brand: BrandTheme = DEFAULT_BRAND_THEME): GlobalThemeOverrides {
   const compositeColors = nuvynNaiveCompositeColors[theme]
+  const palette = brandPalettes[brand][theme]
+  const ink = brand === 'ink'
+  const onPrimary = 'var(--nuvyn-on-accent)'
   return {
     common: {
       bodyColor: 'var(--nuvyn-bg)',
@@ -48,10 +41,11 @@ export function createNuvynNaiveThemeOverrides(theme: NuvynTheme): GlobalThemeOv
       borderColor: 'var(--nuvyn-border)',
       dividerColor: 'var(--nuvyn-divider)',
 
-      // See nuvynNaivePrimaryColors: this one field must be parseable by seemly.
-      primaryColor: nuvynNaivePrimaryColors[theme],
+      // Seemly derives translucent colors and requires a concrete primary.
+      primaryColor: palette.primary,
       primaryColorHover: 'var(--nuvyn-accent-hover)',
       primaryColorPressed: 'var(--nuvyn-accent-pressed)',
+      ...(ink ? { primaryColorSuppl: palette.primary } : {}),
 
       textColorBase: 'var(--nuvyn-text-1)',
       textColor1: 'var(--nuvyn-text-1)',
@@ -62,9 +56,22 @@ export function createNuvynNaiveThemeOverrides(theme: NuvynTheme): GlobalThemeOv
       fontFamilyMono: 'var(--mono)',
       fontSize: 'var(--nuvyn-font-size-md)',
     },
-    Calendar: { common: compositeColors },
+    ...(ink ? {
+      Button: {
+        textColorPrimary: onPrimary,
+        textColorHoverPrimary: onPrimary,
+        textColorPressedPrimary: onPrimary,
+        textColorFocusPrimary: onPrimary,
+        textColorDisabledPrimary: onPrimary,
+      },
+      Checkbox: { checkMarkColor: onPrimary },
+      Switch: { buttonColor: onPrimary, ...(theme === 'dark' ? { railColor: '#71717a' } : {}) },
+      Tag: { textColorChecked: onPrimary },
+      Radio: theme === 'dark' ? { buttonTextColorActive: onPrimary } : undefined,
+    } : {}),
+    Calendar: { common: compositeColors, ...(ink ? { dateTextColorCurrent: onPrimary } : {}) },
     DataTable: { common: compositeColors },
-    DatePicker: { common: compositeColors },
+    DatePicker: { common: compositeColors, ...(ink ? { itemTextColorActive: onPrimary } : {}) },
     Descriptions: { common: compositeColors },
     List: { common: compositeColors },
     TimePicker: { common: compositeColors },

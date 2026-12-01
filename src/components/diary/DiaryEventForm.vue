@@ -866,14 +866,14 @@ function updateChineseRule(updates: Partial<ChineseEventDateRule>) {
 }
 .event-type-picker button:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 4%, transparent); }
 .event-type-picker button[aria-pressed="true"] {
-  border-color: color-mix(in srgb, var(--accent, #6366f1) 55%, var(--border, #8885));
-  background: color-mix(in srgb, var(--accent, #6366f1) 6%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border, #8885));
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
   color: var(--text);
 }
 .event-type-picker button:focus-visible,
 .event-emoji-trigger:focus-visible,
 .event-emoji-picker button:focus-visible {
-  outline: 2px solid var(--accent, #6366f1);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 .event-type-picker button:disabled { opacity: .55; cursor: wait; }
@@ -916,7 +916,7 @@ function updateChineseRule(updates: Partial<ChineseEventDateRule>) {
   cursor: pointer;
 }
 .event-emoji-picker button:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
-.event-emoji-picker button[aria-pressed="true"] { border-color: var(--accent, #6366f1); background: color-mix(in srgb, var(--accent, #6366f1) 8%, transparent); }
+.event-emoji-picker button[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .event-emoji-picker img { width: 26px; height: 26px; object-fit: contain; }
 .event-field { display: flex; min-width: 0; flex-direction: column; gap: 6px; }
 .event-field > span { color: var(--text-muted, #6b7280); font-size: 13px; }
@@ -930,9 +930,9 @@ function updateChineseRule(updates: Partial<ChineseEventDateRule>) {
 .event-date-section h2 { margin: 0; font-size: 14px; font-weight: 650; letter-spacing: .01em; color: var(--text-muted, #6b7280); }
 .event-date-calendar-toggle { display: inline-flex; align-self: flex-start; gap: 3px; padding: 3px; border: 1px solid var(--border, #8885); border-radius: 9px; }
 .event-date-calendar-toggle button { min-height: 28px; padding: 3px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted, #6b7280); font: inherit; font-size: 13px; cursor: pointer; }
-.event-date-calendar-toggle button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent, #6366f1) 10%, transparent); color: var(--accent, #6366f1); }
+.event-date-calendar-toggle button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); }
 .event-date-calendar-toggle button:disabled { opacity: .45; cursor: not-allowed; }
-.event-date-calendar-toggle button:focus-visible { outline: 2px solid var(--accent, #6366f1); outline-offset: 1px; }
+.event-date-calendar-toggle button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .event-field input {
   box-sizing: border-box;
   width: 100%;

@@ -439,11 +439,11 @@ describe('SettingsModal', () => {
     expect(document.body.querySelector('.settings-key-status')).toBeNull()
   })
 
-  it('shows six categories, remembers the selected page and resets to General when reopened', async () => {
+  it('shows the settings categories, remembers the selected page and resets to General when reopened', async () => {
     const wrapper = mountSettings({ startOnGeneral: true })
     await flushPromises()
     const labels = (selector: string) => Array.from(document.body.querySelectorAll(selector), el => el.textContent?.trim())
-    expect(labels('.settings-category-list button')).toEqual(['通用', 'AI', '笔记', '日程', '账本', '数据与维护'])
+    expect(labels('.settings-category-list button')).toEqual(['通用', '外观', 'AI', '笔记', '日程', '账本', '数据与维护'])
     expect(labels('.settings-nav [aria-current]')).toEqual(['通用'])
     expect(labels('.settings-subnav button')).toEqual([])
     findButton('AI').click()

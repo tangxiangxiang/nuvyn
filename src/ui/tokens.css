@@ -1,8 +1,8 @@
 /*
  * Nuvyn global semantic token authority.
  *
- * Keep the validated light/dark palette here. `src/style.css` consumes these
- * variables but must not redefine this global base palette or its aliases.
+ * Keep the validated light/dark surfaces and the first-paint Ink fallback here.
+ * appearance.ts supplies the live brand tokens for both theme choices.
  * Workspace-local systems such as --vs-* and --ledger-* remain outside this
  * file until their own migration phases.
  */
@@ -19,9 +19,14 @@
   --nuvyn-border: #e5e7eb;
   --nuvyn-divider: #e5e7eb;
 
-  --nuvyn-accent: #6366f1;
-  --nuvyn-accent-hover: #4f46e5;
-  --nuvyn-accent-pressed: #4338ca;
+  --nuvyn-accent: #27272a;
+  --nuvyn-accent-hover: #3f3f46;
+  --nuvyn-accent-pressed: #18181b;
+  --nuvyn-accent-selected: #e4e4e7;
+  --nuvyn-accent-subtle: #f4f4f5;
+  --nuvyn-accent-border: #d4d4d8;
+  --nuvyn-accent-focus: #52525b;
+  --nuvyn-on-accent: #fafafa;
 
   /* These semantic status values preserve existing Nuvyn status usage where
      one exists; the remaining values are reserved for the foundation. */
@@ -79,9 +84,14 @@
     --nuvyn-border: #374151;
     --nuvyn-divider: #374151;
 
-    --nuvyn-accent: #818cf8;
-    --nuvyn-accent-hover: #a5b4fc;
-    --nuvyn-accent-pressed: #c7d2fe;
+    --nuvyn-accent: #d4d4d8;
+    --nuvyn-accent-hover: #e4e4e7;
+    --nuvyn-accent-pressed: #a1a1aa;
+    --nuvyn-accent-selected: #3f3f46;
+    --nuvyn-accent-subtle: #27272a;
+    --nuvyn-accent-border: #52525b;
+    --nuvyn-accent-focus: #a1a1aa;
+    --nuvyn-on-accent: #18181b;
 
     --nuvyn-positive: #4ade80;
     --nuvyn-negative: #f87171;
@@ -95,7 +105,10 @@
 }
 
 /* Explicit Nuvyn state always wins over the OS preference. */
+:root[data-brand-theme='ink'] { accent-color: var(--nuvyn-accent); }
+
 :root[data-theme='light'] {
+  color-scheme: light;
   --nuvyn-bg: #ffffff;
   --nuvyn-surface-1: #f9fafb;
   --nuvyn-surface-2: #f3f4f6;
@@ -107,9 +120,14 @@
   --nuvyn-border: #e5e7eb;
   --nuvyn-divider: #e5e7eb;
 
-  --nuvyn-accent: #6366f1;
-  --nuvyn-accent-hover: #4f46e5;
-  --nuvyn-accent-pressed: #4338ca;
+  --nuvyn-accent: #27272a;
+  --nuvyn-accent-hover: #3f3f46;
+  --nuvyn-accent-pressed: #18181b;
+  --nuvyn-accent-selected: #e4e4e7;
+  --nuvyn-accent-subtle: #f4f4f5;
+  --nuvyn-accent-border: #d4d4d8;
+  --nuvyn-accent-focus: #52525b;
+  --nuvyn-on-accent: #fafafa;
 
   --nuvyn-positive: #15803d;
   --nuvyn-negative: #b42318;
@@ -122,6 +140,7 @@
 }
 
 :root[data-theme='dark'] {
+  color-scheme: dark;
   --nuvyn-bg: #1e1e1e;
   --nuvyn-surface-1: #252526;
   --nuvyn-surface-2: #333333;
@@ -133,9 +152,14 @@
   --nuvyn-border: #374151;
   --nuvyn-divider: #374151;
 
-  --nuvyn-accent: #818cf8;
-  --nuvyn-accent-hover: #a5b4fc;
-  --nuvyn-accent-pressed: #c7d2fe;
+  --nuvyn-accent: #d4d4d8;
+  --nuvyn-accent-hover: #e4e4e7;
+  --nuvyn-accent-pressed: #a1a1aa;
+  --nuvyn-accent-selected: #3f3f46;
+  --nuvyn-accent-subtle: #27272a;
+  --nuvyn-accent-border: #52525b;
+  --nuvyn-accent-focus: #a1a1aa;
+  --nuvyn-on-accent: #18181b;
 
   --nuvyn-positive: #4ade80;
   --nuvyn-negative: #f87171;

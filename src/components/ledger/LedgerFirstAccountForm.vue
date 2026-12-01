@@ -296,7 +296,7 @@ async function retryPendingAccount(): Promise<void> {
 .ledger-form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 9px; }
 .ledger-primary-button,
 .ledger-secondary-button { min-height: 32px; padding: 6px 12px; border-radius: 7px; font: inherit; font-size: .78rem; font-weight: 650; cursor: pointer; }
-.ledger-primary-button { border: 1px solid var(--accent); background: var(--accent); color: #fff; }
+.ledger-primary-button { border: 1px solid var(--accent); background: var(--accent); color: var(--nuvyn-on-accent); }
 .ledger-primary-button:hover:not(:disabled) { background: var(--accent-hover); }
 .ledger-secondary-button { border: 1px solid var(--border); background: var(--bg); color: var(--text-h); }
 .ledger-secondary-button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }

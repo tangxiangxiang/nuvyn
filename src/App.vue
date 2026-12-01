@@ -60,6 +60,7 @@ const settingsRequestTick = ref(0)
 const noteTabletImageCommand = ref<(() => void) | null>(null)
 const ledgerSettingsOpen = ref(false)
 const diarySettingsOpen = ref(false)
+const boardSettingsOpen = ref(false)
 const ledgerAnalysisExportCommand = ref<(() => Promise<void>) | null>(null)
 const vaultScopeChangeCommand = ref<((scope: 'note' | 'diary') => Promise<boolean>) | null>(null)
 const diaryViewToggleCommand = ref<((mode: 'diary' | 'events' | 'tasks') => void) | null>(null)
@@ -100,11 +101,13 @@ function requestSettings(): void {
   settingsRequestTick.value += 1
   if (route.path === '/ledger' || route.path.startsWith('/ledger/')) ledgerSettingsOpen.value = true
   else if (route.path === '/diary' || route.path.startsWith('/diary/')) diarySettingsOpen.value = true
+  else if (isBoardHomeRoute.value) boardSettingsOpen.value = true
 }
 
 function closeWorkspaceSettings(): void {
   ledgerSettingsOpen.value = false
   diarySettingsOpen.value = false
+  boardSettingsOpen.value = false
 }
 
 function navigateToAttachmentReference(reference: AttachmentReference, destination: 'owner' | 'source' = 'owner'): void {
@@ -181,6 +184,9 @@ watch(isDiaryRoute, (isDiary) => {
   if (!isDiary) diarySettingsOpen.value = false
 }, { flush: 'sync' })
 const isBoardHomeRoute = computed(() => route.name === 'board' || route.name === 'board-folder')
+watch(isBoardHomeRoute, (isBoardHome) => {
+  if (!isBoardHome) boardSettingsOpen.value = false
+}, { flush: 'sync' })
 const usesWorkspacePullRefresh = computed(() => isLedgerRoute.value || isBoardHomeRoute.value || workspaceKind.value === 'diary')
 const ledgerZenEligible = computed(() => (
   isLedgerRoute.value
@@ -610,8 +616,8 @@ provide(VaultViewModeKey, { mode: viewMode, set: setViewMode, toggle: toggleView
     @close="closeGlobalAi"
   />
   <SettingsModal
-    v-if="isLedgerRoute || isDiaryRoute"
-    :open="isLedgerRoute ? ledgerSettingsOpen : diarySettingsOpen"
+    v-if="isLedgerRoute || isDiaryRoute || isBoardHomeRoute"
+    :open="isLedgerRoute ? ledgerSettingsOpen : isDiaryRoute ? diarySettingsOpen : boardSettingsOpen"
     @close="closeWorkspaceSettings"
     @navigate-reference="navigateToAttachmentReference"
   />

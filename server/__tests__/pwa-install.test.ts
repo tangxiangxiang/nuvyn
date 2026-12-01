@@ -12,15 +12,15 @@ describe('PWA install foundation', () => {
     expect(manifest.scope).toBe('/')
     expect(manifest.display).toBe('standalone')
     expect(manifest.icons).toContainEqual({
-      src: '/logo.svg?brand=water-seal-v2',
+      src: '/logo-black.svg?brand=water-seal-v2',
       sizes: 'any',
       type: 'image/svg+xml',
       purpose: 'any',
     })
     const html = readFileSync('index.html', 'utf8')
     expect(html).toContain('rel="manifest" href="/manifest.webmanifest"')
-    expect(html).toContain('rel="icon" type="image/svg+xml" href="/logo.svg?brand=water-seal-v2"')
-    expect(html).toContain('rel="icon" type="image/png" sizes="48x48" href="/logo-48.png?brand=water-seal-v2"')
+    expect(html).toContain('rel="icon" type="image/svg+xml" href="/logo-black.svg?brand=water-seal-v2"')
+    expect(html).toContain('rel="icon" type="image/png" sizes="48x48" href="/favicon-48.png?brand=ink-v1"')
     expect(html).toContain('rel="apple-touch-icon"')
 
     expect(readPublic('logo.svg')).toContain('stop-color="#A78BFA"')
@@ -37,10 +37,13 @@ describe('PWA install foundation', () => {
     expect([...logo48.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10])
     expect(logo48.readUInt32BE(16)).toBe(48)
     expect(logo48.readUInt32BE(20)).toBe(48)
+    const favicon = readFileSync('public/favicon-48.png')
+    expect(favicon.readUInt32BE(16)).toBe(48)
+    expect(favicon.readUInt32BE(20)).toBe(48)
     for (const [src, size, purpose] of [
-      ['/pwa-192.png?brand=water-seal-v2', 192, 'any'],
-      ['/pwa-512.png?brand=water-seal-v2', 512, 'any'],
-      ['/pwa-maskable-512.png?brand=water-seal-v2', 512, 'maskable'],
+      ['/pwa-192.png?brand=ink-v1', 192, 'any'],
+      ['/pwa-512.png?brand=ink-v1', 512, 'any'],
+      ['/pwa-maskable-512.png?brand=ink-v1', 512, 'maskable'],
     ] as const) {
       const icon = manifest.icons.find((entry: { src: string }) => entry.src === src)
       expect(icon).toEqual({
@@ -62,7 +65,7 @@ describe('PWA install foundation', () => {
     expect(appleIcon.readUInt32BE(16)).toBe(180)
     expect(appleIcon.readUInt32BE(20)).toBe(180)
     expect(readFileSync('index.html', 'utf8')).toContain(
-      '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?brand=water-seal-v2" />',
+      '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?brand=ink-v1" />',
     )
   })
 
@@ -108,7 +111,7 @@ describe('PWA install foundation', () => {
     expect(intercepts('https://nuvyn.example/index.html')).toBe(false)
     expect(intercepts('https://nuvyn.example/manifest.webmanifest')).toBe(false)
     expect(intercepts('https://nuvyn.example/logo.svg?brand=water-seal-v2')).toBe(false)
-    expect(intercepts('https://nuvyn.example/pwa-512.png?brand=water-seal-v2')).toBe(false)
+    expect(intercepts('https://nuvyn.example/pwa-512.png?brand=ink-v1')).toBe(false)
     expect(intercepts('https://nuvyn.example/assets/index-AbCDe123.js', 'POST')).toBe(false)
     expect(intercepts('https://nuvyn.example/assets/index-AbCDe123.js', 'GET', 'navigate')).toBe(false)
     expect(intercepts('https://other.example/assets/index-AbCDe123.js')).toBe(false)

@@ -558,7 +558,7 @@ function selectDate(date: string, event: MouseEvent) {
 }
 
 .shared-month-calendar :deep(.n-calendar-header__extra .n-button:focus-visible) {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--nuvyn-accent-focus);
   outline-offset: -2px;
 }
 
@@ -754,7 +754,7 @@ function selectDate(date: string, event: MouseEvent) {
 }
 
 .life-date-lunar:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--nuvyn-accent-focus);
   outline-offset: 2px;
   border-radius: 2px;
 }
@@ -789,7 +789,7 @@ function selectDate(date: string, event: MouseEvent) {
 }
 
 .life-date-action:is(:focus-visible, [data-diary-keyboard-return]:focus) .life-date-badge::before {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--nuvyn-accent-focus);
   outline-offset: -2px;
 }
 

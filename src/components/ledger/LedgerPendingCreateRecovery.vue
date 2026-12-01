@@ -67,7 +67,7 @@ function operationLabel(operation: LedgerPendingCreateIntent['operation']): stri
   border: 1px solid var(--accent);
   border-radius: 7px;
   background: var(--accent);
-  color: #fff;
+  color: var(--nuvyn-on-accent);
   font: inherit;
   font-size: .78rem;
   font-weight: 650;

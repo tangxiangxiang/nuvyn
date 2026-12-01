@@ -756,7 +756,7 @@ const netMovement = computed(() => {
 .ledger-account-edit-modal-card :deep(.ledger-account-edit-form) { width: 100%; padding: 0; border: 0; background: transparent; }
 .ledger-primary-button,
 .ledger-secondary-button { display: inline-flex; min-height: 32px; align-items: center; justify-content: center; box-sizing: border-box; padding: 6px 12px; border-radius: 7px; font: inherit; font-size: .78rem; font-weight: 650; text-decoration: none; cursor: pointer; }
-.ledger-primary-button { border: 1px solid var(--accent); background: var(--accent); color: #fff; }
+.ledger-primary-button { border: 1px solid var(--accent); background: var(--accent); color: var(--nuvyn-on-accent); }
 .ledger-primary-button:hover:not(:disabled) { background: var(--accent-hover); }
 .ledger-secondary-button { border: 1px solid var(--border); background: var(--bg); color: var(--text-h); }
 .ledger-secondary-button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
@@ -926,7 +926,7 @@ const netMovement = computed(() => {
 .ledger-page-actions { display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 9px; }
 .ledger-primary-button,
 .ledger-secondary-button { display: inline-flex; min-height: 32px; align-items: center; justify-content: center; box-sizing: border-box; padding: 6px 12px; border-radius: 8px; font: inherit; font-size: .78rem; font-weight: 650; line-height: 1; text-decoration: none; cursor: pointer; }
-.ledger-primary-button { border: 1px solid var(--accent); background: var(--accent); color: #fff; }
+.ledger-primary-button { border: 1px solid var(--accent); background: var(--accent); color: var(--nuvyn-on-accent); }
 .ledger-primary-button:hover:not(:disabled) { background: var(--accent-hover); }
 .ledger-secondary-button { border: 1px solid var(--border); background: color-mix(in srgb, var(--bg) 76%, transparent); color: var(--text-h); }
 .ledger-secondary-button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }

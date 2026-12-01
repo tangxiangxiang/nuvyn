@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate Nuvyn PWA PNG assets from the canonical public/logo.svg.
+"""Generate Nuvyn navigation, favicon and PWA PNGs from the supplied SVGs.
 
 One-time asset maintenance command (not part of the production build):
   python -m pip install "cairosvg==2.7.1" "Pillow==11.3.0"
@@ -14,23 +14,26 @@ import cairosvg
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = (ROOT / "public/logo.svg").read_bytes()
+VIOLET = (ROOT / "public/logo.svg").read_bytes()
+INK = (ROOT / "public/logo-black.svg").read_bytes()
+INK_COLOR = "#27272a"
 BACKGROUND = "#f8fafc"
 SPECS = (
-    ("logo-48.png", 48, 1.00, None),
-    ("pwa-192.png", 192, 0.90, BACKGROUND),
-    ("pwa-512.png", 512, 0.90, BACKGROUND),
-    ("pwa-maskable-512.png", 512, 0.78, BACKGROUND),
-    ("apple-touch-icon.png", 180, 0.90, BACKGROUND),
+    ("logo-48.png", 48, 1.00, None, VIOLET),
+    ("favicon-48.png", 48, 1.00, None, INK),
+    ("pwa-192.png", 192, 0.90, BACKGROUND, INK),
+    ("pwa-512.png", 512, 0.90, BACKGROUND, INK),
+    ("pwa-maskable-512.png", 512, 0.78, BACKGROUND, INK),
+    ("apple-touch-icon.png", 180, 0.90, BACKGROUND, INK),
 )
 
-for filename, size, scale, background_color in SPECS:
+for filename, size, scale, background_color, source in SPECS:
     # Supersample before downscaling, retaining sharp edges and the SVG gradient.
     rendered_size = round(size * scale * 2)
     rendered = Image.open(
         BytesIO(
             cairosvg.svg2png(
-                bytestring=SOURCE,
+                bytestring=source,
                 output_width=rendered_size,
                 output_height=rendered_size,
             )
@@ -38,6 +41,10 @@ for filename, size, scale, background_color in SPECS:
     ).convert("RGBA")
     draw_size = round(size * scale)
     rendered = rendered.resize((draw_size, draw_size), Image.Resampling.LANCZOS)
+    if source is INK:
+        ink = Image.new("RGBA", rendered.size, INK_COLOR)
+        ink.putalpha(rendered.getchannel("A"))
+        rendered = ink
 
     if background_color is None:
         output = rendered

@@ -220,7 +220,7 @@ async function retryPendingSettings(): Promise<void> {
 .ledger-field-error,
 .ledger-form-error { color: #b42318 !important; }
 .ledger-info { padding: 11px 12px; border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border)); border-radius: 8px; background: color-mix(in srgb, var(--accent) 7%, transparent); color: var(--text); font-size: .82rem; }
-.ledger-primary-button { min-height: 32px; padding: 6px 12px; border: 1px solid var(--accent); border-radius: 7px; background: var(--accent); color: #fff; font: inherit; font-size: .78rem; font-weight: 650; cursor: pointer; }
+.ledger-primary-button { min-height: 32px; padding: 6px 12px; border: 1px solid var(--accent); border-radius: 7px; background: var(--accent); color: var(--nuvyn-on-accent); font: inherit; font-size: .78rem; font-weight: 650; cursor: pointer; }
 .ledger-primary-button:hover:not(:disabled) { background: var(--accent-hover); }
 .ledger-primary-button:disabled { cursor: wait; opacity: .65; }
 @media (max-width: 560px) {

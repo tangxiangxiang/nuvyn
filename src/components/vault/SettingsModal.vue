@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
-import { Book, FileText, Home2, Robot, Settings, Wallet, X } from '@vicons/tabler'
+import { Book, FileText, Home2, Palette, Robot, Settings, Wallet, X } from '@vicons/tabler'
 import { useToast } from '../../composables/useToast'
 import { useFocusTrap } from '../../composables/useFocusTrap'
 import { useConfirm } from '../../composables/useConfirm'
@@ -20,6 +20,7 @@ import {
 import SettingsAiProfilesSection from './SettingsAiProfilesSection.vue'
 import SettingsAiSpeechSection from './SettingsAiSpeechSection.vue'
 import SettingsGeneralSection from './SettingsGeneralSection.vue'
+import SettingsAppearanceSection from './SettingsAppearanceSection.vue'
 import SettingsEditorSection from './SettingsEditorSection.vue'
 import SettingsMetadataSection from './SettingsMetadataSection.vue'
 import SettingsTagsSection from './SettingsTagsSection.vue'
@@ -59,6 +60,9 @@ const cleanedPaths = ref<string[]>([])
 const CATEGORIES = {
   general: { label: 'settings.category_general', icon: Home2, sections: [
     { id: 'default-workspace', label: 'settings.default_workspace' },
+  ] },
+  appearance: { label: 'appearance.title', icon: Palette, sections: [
+    { id: 'appearance', label: 'appearance.title' },
   ] },
   ai: { label: 'settings.ai', icon: Robot, sections: [
     { id: 'ai-profiles', label: 'settings.ai_profiles' },
@@ -337,6 +341,7 @@ onBeforeUnmount(() => {
             </nav>
             <div ref="detailRef" class="settings-detail" role="region" aria-live="polite">
               <SettingsGeneralSection v-if="active === 'default-workspace'" />
+              <SettingsAppearanceSection v-else-if="active === 'appearance'" />
               <SettingsAttachmentManagerSection
                 v-else-if="active === 'storage-attachments'"
                 @back="navigate('maintenance', 'metadata')"

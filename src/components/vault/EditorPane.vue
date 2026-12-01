@@ -16,6 +16,7 @@ import { markdownSyntaxDiagnostics, MARKDOWN_SYNTAX_LIMIT } from '../../lib/mark
 import { useEditorPreferences } from '../../composables/vault/useEditorPreferences'
 import { useI18n } from '../../composables/useI18n'
 import { useToast } from '../../composables/useToast'
+import { brandPalettes, type ColorScheme } from '../../ui/appearance'
 import { isPotentialNoteImage, markdownImageReference, NoteImageError, uploadNoteImage } from '../../lib/noteImages'
 import { fetchAssetBlob } from '../../features/board/assetClient'
 import AttachmentPickerDialog from './AttachmentPickerDialog.vue'
@@ -667,8 +668,9 @@ monacoGlobal.MonacoEnvironment = {
   getWorker: () => new EditorWorker(),
 }
 
-function activeTheme(): 'nuvyn-light' | 'nuvyn-dark' {
-  return nuvynMonacoTheme(document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark') as 'nuvyn-light' | 'nuvyn-dark'
+function activeTheme(): string {
+  const { theme, brandTheme } = document.documentElement.dataset
+  return nuvynMonacoTheme(theme === 'light' ? 'light' : 'dark', brandTheme === 'violet' ? 'violet' : 'ink')
 }
 
 function clearScrollbarHideTimer() {
@@ -744,7 +746,7 @@ function onTouchFoldingPointerDown(event: PointerEvent) {
   })
 }
 
-monaco.editor.defineTheme('nuvyn-light', {
+const lightMonacoTheme: monaco.editor.IStandaloneThemeData = {
   base: 'vs', inherit: true,
   rules: [
     { token: 'markup.heading.markdown', foreground: '0969DA', fontStyle: 'bold' },
@@ -756,8 +758,8 @@ monaco.editor.defineTheme('nuvyn-light', {
     'editor.lineHighlightBackground': '#f5f7f9',
     'editorGutter.background': '#ffffff',
   },
-})
-monaco.editor.defineTheme('nuvyn-dark', {
+}
+const darkMonacoTheme: monaco.editor.IStandaloneThemeData = {
   base: 'vs-dark', inherit: true,
   rules: [
     { token: 'markup.heading.markdown', foreground: '61AFEF', fontStyle: 'bold' },
@@ -768,7 +770,28 @@ monaco.editor.defineTheme('nuvyn-dark', {
     'editor.lineHighlightBackground': '#252526',
     'editorGutter.background': '#1e1e1e',
   },
-})
+}
+function defineMonacoThemes(scheme: ColorScheme, base: monaco.editor.IStandaloneThemeData): void {
+  monaco.editor.defineTheme(nuvynMonacoTheme(scheme, 'violet'), base)
+  const ink = brandPalettes.ink[scheme]
+  monaco.editor.defineTheme(nuvynMonacoTheme(scheme, 'ink'), {
+    ...base,
+    colors: {
+      ...base.colors,
+      'focusBorder': ink.focus,
+      'editorCursor.foreground': ink.primary,
+      'editor.selectionBackground': ink.selected,
+      'editor.inactiveSelectionBackground': ink.selected,
+      'editor.selectionHighlightBackground': `${ink.focus}30`,
+      'editorWidget.border': ink.border,
+      'list.focusOutline': ink.focus,
+      'textLink.foreground': ink.primary,
+      'textLink.activeForeground': ink.hover,
+    },
+  })
+}
+defineMonacoThemes('light', lightMonacoTheme)
+defineMonacoThemes('dark', darkMonacoTheme)
 
 function readViewState(path = props.path): monaco.editor.ICodeEditorViewState | null {
   try {
@@ -1457,7 +1480,7 @@ onMounted(() => {
     saveViewState()
   })
   themeObserver = new MutationObserver(() => monaco.editor.setTheme(activeTheme()))
-  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-brand-theme'] })
 })
 
 watch(() => props.modelValue, (value) => {

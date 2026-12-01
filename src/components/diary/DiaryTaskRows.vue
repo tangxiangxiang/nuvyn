@@ -149,11 +149,11 @@ function deadlineReminderSource(task: DiaryTaskListItem): string {
   content: '';
 }
 .diary-task-toggle > span { position: relative; z-index: 1; font-size: 11px; opacity: 0; }
-.diary-task-toggle[aria-checked='true'] { color: var(--primary, #6366f1); }
+.diary-task-toggle[aria-checked='true'] { color: var(--nuvyn-diary-accent, var(--accent)); }
 .diary-task-toggle[aria-checked='true']::before { border-color: currentColor; background: currentColor; }
 .diary-task-toggle[aria-checked='true'] > span { color: var(--bg, #fff); opacity: 1; }
 .diary-task-toggle:focus-visible,
-.diary-task-edit:focus-visible { outline: 2px solid var(--primary, #6366f1); outline-offset: -2px; border-radius: 6px; }
+.diary-task-edit:focus-visible { outline: 2px solid var(--nuvyn-diary-accent, var(--accent)); outline-offset: -2px; border-radius: 6px; }
 .diary-task-toggle:disabled { opacity: .55; cursor: wait; }
 .diary-task-edit {
   display: grid;
@@ -188,5 +188,5 @@ function deadlineReminderSource(task: DiaryTaskListItem): string {
 .diary-task-row.is-completed .diary-task-title { color: var(--text-muted, #6b7280); text-decoration: line-through; }
 .diary-task-row.is-completed .diary-task-edit small { opacity: .72; }
 .diary-task-row.is-overdue .diary-task-detail { color: color-mix(in srgb, var(--error-color, #d03050) 70%, var(--text-muted, #6b7280)); }
-.diary-task-row.is-search-highlight { border-color: color-mix(in srgb, var(--primary, #6366f1) 36%, var(--border, #d9dce5)); background-color: color-mix(in srgb, var(--primary, #6366f1) 13%, var(--bg)); }
+.diary-task-row.is-search-highlight { border-color: color-mix(in srgb, var(--nuvyn-diary-accent, var(--accent)) 36%, var(--border, #d9dce5)); background-color: color-mix(in srgb, var(--nuvyn-diary-accent, var(--accent)) 13%, var(--bg)); }
 </style>

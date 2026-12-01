@@ -2,6 +2,7 @@
 
 export const NUVYN_BROWSER_STORAGE_KEYS = {
   theme: 'nuvyn.theme',
+  brandTheme: 'nuvyn.appearance.brand',
   defaultWorkspace: 'nuvyn.workspace.default',
   aiPanelPosition: 'nuvyn.ai.panel-position',
   aiModelProfile: 'nuvyn.ai.model-profile',
@@ -64,8 +65,8 @@ export function nuvynWorkspaceTabMime(): string {
   return 'application/x-nuvyn-workspace-tab'
 }
 
-export function nuvynMonacoTheme(theme: 'light' | 'dark'): string {
-  return `nuvyn-${theme}`
+export function nuvynMonacoTheme(theme: 'light' | 'dark', brand: 'ink' | 'violet'): string {
+  return brand === 'ink' ? `nuvyn-ink-${theme}` : `nuvyn-${theme}`
 }
 
 export type BrowserStorageKey = string

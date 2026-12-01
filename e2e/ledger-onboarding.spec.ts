@@ -38,6 +38,10 @@ const moduleLabelViewports = [
 ]
 
 test.describe.configure({ mode: 'serial' })
+test.beforeEach(async ({ page }) => {
+  // The literal accent values below are the original Violet regression baseline.
+  await page.addInitScript(() => localStorage.setItem('nuvyn.appearance.brand', 'violet'))
+})
 
 async function applyTheme(page: Page, theme: 'light' | 'dark'): Promise<void> {
   const html = page.locator('html')
