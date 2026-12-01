@@ -4,16 +4,19 @@ This page describes the brand assets and interaction currently shipped by Nuvyn.
 
 ## Current mark
 
-The primary mark is a gradient knowledge crest with concentric circles and connected nodes. It is paired with the `Nuvyn` wordmark in the navigation bar.
+The primary mark is the supplied core-and-orbit symbol in the brand purple-to-blue gradient. It is paired with the existing `Nuvyn` wordmark in the navigation bar. The application always uses the gradient version, regardless of theme.
 
 | Asset | Current use |
 | --- | --- |
-| `public/logo-48.png` | 24 px navigation mark and browser icon |
-| `public/logo.svg` | scalable primary crest for documentation and other surfaces |
-| `public/favicon.svg` | scalable crest variant retained as a public asset |
-| `public/brain.svg` | retained legacy public asset; not used by the current constellation |
+| `public/logo.svg` | Canonical gradient SVG for the application, favicon, documentation, and PWA |
+| `public/logo-48.png` | 48 px raster derived from the canonical SVG, displayed at 24 px in the navigation |
+| `public/logo-black.svg` | Supplied monochrome black brand asset |
+| `public/logo-white.svg` | Supplied monochrome white brand asset |
+| `public/pwa-192.png`, `public/pwa-512.png` | PWA icons derived from the canonical SVG |
+| `public/pwa-maskable-512.png` | PWA icon with additional safe-area padding |
+| `public/apple-touch-icon.png` | iOS home-screen icon derived from the canonical SVG |
 
-`index.html` currently selects `logo-48.png` as the favicon. Keep SVG and raster variants visually aligned when the primary mark changes.
+`index.html` uses the canonical SVG favicon with the 48 px PNG as a fallback. Versioned URL parameters prompt browsers and installed PWAs to fetch the replacement assets. The service worker does not cache unversioned public files.
 
 ## Expanded constellation
 
@@ -33,11 +36,12 @@ The animation is decorative and `aria-hidden`. The brand button itself has an ac
 
 ## Theme and motion
 
-The crest uses its own purple-blue gradient. The decorative geometric center mark uses the active theme's accent tokens. The Nine Virtues journey uses the same near-black field in both themes. Under `prefers-reduced-motion: reduce`, movement, decorative orbit and node animations, and entry/exit transitions are disabled. The simplified Courage-to-Clarity journey never waits for animation events.
+The Logo uses its supplied gradient in both light and dark themes. The separate decorative constellation uses the active theme's accent tokens and the same near-black field in both themes. Under `prefers-reduced-motion: reduce`, movement, decorative orbit and node animations, and entry/exit transitions are disabled. The simplified Courage-to-Clarity journey never waits for animation events.
 
 ## Change rules
 
-- Preserve the accessible title/description in standalone SVG assets.
+- Keep the supplied SVG paths and proportions unchanged.
+- Generate raster icons from `public/logo.svg` with `python scripts/generate-pwa-icons.py`.
 - Optimize raster and SVG variants for their actual display sizes.
 - Do not put functional UI icons on the brand asset's 1024-unit grid; product icons follow the [Icon System](icon-system.md).
 - Update the navigation component, CSS, asset table, screenshots, and browser icon together when changing the mark.
@@ -48,5 +52,5 @@ The crest uses its own purple-blue gradient. The decorative geometric center mar
 - [Navigation interaction](../../src/components/NavBar.vue)
 - [Brand styling](../../src/style.css)
 - [Primary SVG](../../public/logo.svg)
-- [Archived design decision](../archive/closures/logo-design-final-closure.md)
+- [Previous design decision](../archive/closures/logo-design-final-closure.md)
 

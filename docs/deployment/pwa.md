@@ -14,14 +14,14 @@ PWA 使用与 Web 相同的 Vue 前端、Hono API 和 NAS 数据。它不是独�
 - 首次安装后，独立 PWA 的浏览器存储可能与原浏览器标签页隔离；需要重新登录是正常的。
   已保存的 NAS 数据不受影响，但 IndexedDB 中未保存的本地草稿不会自动迁移。
 
-安装图标全部源自现有 `public/logo.svg`：保留 SVG 矢量图标，同时提供
-Android 192×192、512×512 PNG，以及单独留安全边距的 512×512 maskable 图标。
+安装图标全部源自 `public/logo.svg`：保留 SVG 矢量图标，同时提供
+48×48 导航与浏览器图标、Android 192×192 和 512×512 PNG，以及单独留安全边距的 512×512 maskable 图标。
 iOS 主屏幕使用独立的 180×180 PNG；背景为与当前 PWA 主题一致的 `#f8fafc`。
 这不是新的品牌图形或移动端专用 Logo。
 
 ## 图标维护
 
-仅在 `public/logo.svg` 品牌图形发生改变时重新导出 PNG：
+仅在 `public/logo.svg` 品牌图形发生改变时重新导出 PNG。纯黑与纯白 SVG 保留为单色品牌资产，不用于默认应用图标：
 
 ```bash
 python -m pip install "cairosvg==2.7.1" "Pillow==11.3.0"

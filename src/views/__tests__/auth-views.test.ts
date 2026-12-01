@@ -133,7 +133,7 @@ describe('LoginView', () => {
     await fill(wrapper, '#login-password', 'secret').trigger('input')
     await flushPromises()
     const logo = wrapper.get('[data-testid="auth-logo"]')
-    expect(logo.attributes('src')).toBe('/logo-48.png')
+    expect(logo.attributes('src')).toBe('/logo-48.png?brand=core-orbit-v1')
     expect(logo.attributes('alt')).toBe('')
     expect(logo.attributes('aria-hidden')).toBe('true')
     expect(logo.attributes('tabindex')).toBeUndefined()
@@ -211,7 +211,7 @@ describe('SetupView', () => {
   it('focuses the bootstrap token and explains its operator/fallback source', () => {
     const wrapper = mountSetup()
     const logo = wrapper.get('[data-testid="auth-logo"]')
-    expect(logo.attributes('src')).toBe('/logo-48.png')
+    expect(logo.attributes('src')).toBe('/logo-48.png?brand=core-orbit-v1')
     expect(logo.attributes('alt')).toBe('')
     expect(logo.attributes('aria-hidden')).toBe('true')
     expect(logo.attributes('tabindex')).toBeUndefined()

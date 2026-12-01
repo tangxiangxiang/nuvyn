@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 
@@ -12,22 +12,35 @@ describe('PWA install foundation', () => {
     expect(manifest.scope).toBe('/')
     expect(manifest.display).toBe('standalone')
     expect(manifest.icons).toContainEqual({
-      src: '/logo.svg',
+      src: '/logo.svg?brand=core-orbit-v1',
       sizes: 'any',
       type: 'image/svg+xml',
       purpose: 'any',
     })
     const html = readFileSync('index.html', 'utf8')
     expect(html).toContain('rel="manifest" href="/manifest.webmanifest"')
+    expect(html).toContain('rel="icon" type="image/svg+xml" href="/logo.svg?brand=core-orbit-v1"')
+    expect(html).toContain('rel="icon" type="image/png" sizes="48x48" href="/logo-48.png?brand=core-orbit-v1"')
     expect(html).toContain('rel="apple-touch-icon"')
+
+    expect(readPublic('logo.svg')).toContain('stop-color="#A78BFA"')
+    expect(readPublic('logo.svg')).toContain('stop-color="#5B6EE1"')
+    expect(readPublic('logo-black.svg')).toContain('fill="#000000"')
+    expect(readPublic('logo-white.svg')).toContain('fill="#FFFFFF"')
+    expect(existsSync('public/favicon.svg')).toBe(false)
+    expect(existsSync('public/brain.svg')).toBe(false)
   })
 
   it('ships real PNG icons at the declared sizes', () => {
     const manifest = JSON.parse(readPublic('manifest.webmanifest'))
+    const logo48 = readFileSync('public/logo-48.png')
+    expect([...logo48.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10])
+    expect(logo48.readUInt32BE(16)).toBe(48)
+    expect(logo48.readUInt32BE(20)).toBe(48)
     for (const [src, size, purpose] of [
-      ['/pwa-192.png', 192, 'any'],
-      ['/pwa-512.png', 512, 'any'],
-      ['/pwa-maskable-512.png', 512, 'maskable'],
+      ['/pwa-192.png?brand=core-orbit-v1', 192, 'any'],
+      ['/pwa-512.png?brand=core-orbit-v1', 512, 'any'],
+      ['/pwa-maskable-512.png?brand=core-orbit-v1', 512, 'maskable'],
     ] as const) {
       const icon = manifest.icons.find((entry: { src: string }) => entry.src === src)
       expect(icon).toEqual({
@@ -36,7 +49,8 @@ describe('PWA install foundation', () => {
         type: 'image/png',
         purpose,
       })
-      const data = readFileSync(`public${src}`)
+      const assetPath = new URL(src, 'https://nuvyn.local').pathname
+      const data = readFileSync(`public${assetPath}`)
       expect([...data.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10])
       expect(data.toString('ascii', 12, 16)).toBe('IHDR')
       expect(data.readUInt32BE(16)).toBe(size)
@@ -48,7 +62,7 @@ describe('PWA install foundation', () => {
     expect(appleIcon.readUInt32BE(16)).toBe(180)
     expect(appleIcon.readUInt32BE(20)).toBe(180)
     expect(readFileSync('index.html', 'utf8')).toContain(
-      '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />',
+      '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?brand=core-orbit-v1" />',
     )
   })
 
