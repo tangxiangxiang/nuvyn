@@ -1,6 +1,7 @@
 import { expect, test } from './fixtures/auth'
 import { currencyExponentFor } from '../shared/ledgerCurrency'
 import type { LedgerAccountTransactionsDto, LedgerTransactionDto, LedgerTransactionPageDto } from '../shared/ledgerProtocol'
+import { calendarVisibleDates } from '../src/components/calendar/calendarAdapter'
 import { formatLedgerCalendarAmountCandidates, formatLedgerMoney } from '../src/features/ledger/money'
 import { ledgerPresentationOutflowMinor } from '../src/features/ledger/presentation'
 import {
@@ -1799,12 +1800,18 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
   }).formatToParts(new Date(occurredAt))
   const date = `${dateParts.find(part => part.type === 'year')!.value}-${dateParts.find(part => part.type === 'month')!.value}-${dateParts.find(part => part.type === 'day')!.value}`
   const month = date.slice(0, 7)
+  const gridLocale = await page.evaluate(() => navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en')
+  const visibleDates = calendarVisibleDates(`${month}-01`, gridLocale)
+  expect(visibleDates).toHaveLength(42)
+  const visibleStartDate = visibleDates[0]!
+  const visibleEndDate = visibleDates[41]!
   type CalendarDay = { date: string; incomeMinor: number; expenseMinor: number; repaymentMinor: number }
   type CalendarProjection = {
-    month: string; currency: string; incomeMinor: number; expenseMinor: number; repaymentMinor: number; days: CalendarDay[]
+    month: string; visibleStartDate: string; visibleEndDate: string; currency: string
+    incomeMinor: number; expenseMinor: number; repaymentMinor: number; days: CalendarDay[]
   }
   const loadProjection = async (): Promise<CalendarProjection> => {
-    const response = await request.get(`/api/ledger/finance-calendar?month=${month}`)
+    const response = await request.get(`/api/ledger/finance-calendar?month=${month}&from=${visibleStartDate}&to=${visibleEndDate}`)
     expect(response.status(), await response.text()).toBe(200)
     return await response.json() as CalendarProjection
   }
@@ -1871,15 +1878,30 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
 
   // Exercise uneven widths independently of transactions seeded by earlier shard tests.
   const unevenDate = date.endsWith('-01') ? `${month}-02` : `${month}-01`
-  await page.route(`**/api/ledger/finance-calendar?month=${month}`, async route => {
+  const subunitDate = `${month}-03`
+  const previousMonthDate = projection.days.find(candidate => candidate.date.slice(0, 7) < month)?.date
+  const nextMonthDate = projection.days.find(candidate => candidate.date.slice(0, 7) > month)?.date
+  await page.route(`**/api/ledger/finance-calendar?month=${month}*`, async route => {
     const response = await route.fetch()
     const data = await response.json() as CalendarProjection
     const unit = 10 ** currencyExponentFor(currency)
     const unevenDay = {
       date: unevenDate, incomeMinor: 1000 * unit, expenseMinor: 437_000 * unit, repaymentMinor: 0,
     }
+    const subunitDay = {
+      date: subunitDate, incomeMinor: unit - 1, expenseMinor: unit, repaymentMinor: 0,
+    }
+    const previousMonthIncome = 15_800 * unit
+    const nextMonthExpense = 4_370_000 * unit
     await route.fulfill({ response, json: {
-      ...data, days: data.days.map(candidate => candidate.date === unevenDate ? unevenDay : candidate),
+      ...data,
+      days: data.days.map(candidate => {
+        if (candidate.date === unevenDate) return unevenDay
+        if (candidate.date === subunitDate) return subunitDay
+        if (candidate.date === previousMonthDate) return { ...candidate, incomeMinor: previousMonthIncome }
+        if (candidate.date === nextMonthDate) return { ...candidate, expenseMinor: nextMonthExpense }
+        return candidate
+      }),
     } })
   })
 
@@ -1919,7 +1941,7 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
   }
   const selectedCell = page.locator(`.ledger-finance-month-calendar [data-date="${date}"]`)
   const expectedCalendarLabels = (minor: number) => {
-    if (minor === 0) return ['']
+    if (minor === 0 || Math.abs(minor) < 10 ** currencyExponentFor(currency)) return ['']
     const prefix = minor > 0 ? '+' : ''
     return ['zh-CN', 'en-US'].flatMap(locale => (
       formatLedgerCalendarAmountCandidates(minor, currency, locale).map(candidate => `${prefix}${candidate}`)
@@ -1941,7 +1963,7 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
         width: rect.width, labelWidth,
         withinSlot: rect.left >= slotRect.left - 1 && rect.right <= slotRect.right + 1,
         noEllipsis: !element.textContent?.includes('…') && !element.textContent?.includes('...'),
-        validAmount: /^[+-]?(?:<1|\d[\d,]*(?:\.\d{1,2}[KMB]|[KMB])?)$/.test(element.textContent?.trim() ?? ''),
+        validAmount: /^[+-]?\d[\d,]*(?:\.\d{1,2}[KMB]|[KMB])?$/.test(element.textContent?.trim() ?? ''),
       }
     })
     const income = values.find(element => element.classList.contains('is-income'))
@@ -1961,6 +1983,24 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
       overlap: Boolean(incomeBounds && outflowBounds && incomeBounds.right > outflowBounds.left),
     }
   })
+
+  if (previousMonthDate) {
+    const adjacentIncome = calendar.locator(`.life-date[data-date="${previousMonthDate}"] .ledger-finance-calendar-day-values`)
+    await expect(adjacentIncome.locator('.is-income')).toBeVisible()
+    await expect(adjacentIncome).toHaveClass(/\bis-adjacent-month\b/)
+    await expect(adjacentIncome.locator('.is-income')).toHaveCSS('opacity', '0.58')
+  }
+  if (nextMonthDate) {
+    const adjacentOutflow = calendar.locator(`.life-date[data-date="${nextMonthDate}"] .ledger-finance-calendar-day-values`)
+    await expect(adjacentOutflow.locator('.is-outflow')).toBeVisible()
+    await expect(adjacentOutflow).toHaveClass(/\bis-adjacent-month\b/)
+    await expect(adjacentOutflow.locator('.is-outflow')).toHaveCSS('opacity', '0.58')
+  }
+  const subunitCell = calendar.locator(`.life-date[data-date="${subunitDate}"]`)
+  await expect(subunitCell.locator('.is-income')).toHaveCount(0)
+  await expect(subunitCell.locator('.is-outflow')).toHaveText('-1')
+  expect(await subunitCell.locator('.life-date-action').getAttribute('aria-label'))
+    .toContain(formatLedgerMoney(10 ** currencyExponentFor(currency) - 1, currency))
 
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)

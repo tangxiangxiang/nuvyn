@@ -2327,9 +2327,9 @@ describe('Ledger wealth trend', () => {
 })
 
 describe('Ledger Finance Calendar projection', () => {
-  it('groups full month cash flow by Ledger-local date and keeps grouped transactions atomic', () => {
-    const fixture = freshFixture('Asia/Shanghai', Date.parse('2026-09-02T04:00:00.000Z'))
-    const bank = account(fixture, 'finance-calendar-bank', { openingDate: '2026-09-01' })
+  it('groups visible-range cash flow by Ledger-local date and scopes totals to the selected month', () => {
+    const fixture = freshFixture('Asia/Shanghai', Date.parse('2026-11-15T04:00:00.000Z'))
+    const bank = account(fixture, 'finance-calendar-bank', { openingDate: '2026-08-01' })
     const loan = account(fixture, 'finance-calendar-loan', {
       name: 'Finance calendar loan', type: 'loan', nature: 'liability', openingDate: '2026-09-01',
     })
@@ -2339,6 +2339,14 @@ describe('Ledger Finance Calendar projection', () => {
     transaction(fixture, 'finance-calendar-income', {
       type: 'income', amountMinor: 1_000, accountId: bank.id, categoryId: incomeCategory.id,
       occurredAt: Date.parse('2026-08-31T16:00:00.000Z'),
+    })
+    transaction(fixture, 'finance-calendar-visible-previous-month-income', {
+      type: 'income', amountMinor: 700, accountId: bank.id, categoryId: incomeCategory.id,
+      occurredAt: Date.parse('2026-08-31T15:30:00.000Z'),
+    })
+    transaction(fixture, 'finance-calendar-visible-next-month-expense', {
+      type: 'expense', amountMinor: 500, accountId: bank.id, categoryId: expenseCategory.id,
+      occurredAt: Date.parse('2026-10-01T15:30:00.000Z'),
     })
     const excludedExpense = transaction(fixture, 'finance-calendar-excluded-expense', {
       type: 'expense', amountMinor: 300, accountId: bank.id, categoryId: expenseCategory.id,
@@ -2364,24 +2372,84 @@ describe('Ledger Finance Calendar projection', () => {
 
     const rowsSpy = vi.spyOn(fixture.repository, 'listActiveTransactionsInRange')
     const exclusionsSpy = vi.spyOn(fixture.repository, 'listStatisticsExcludedTransactionIds')
-    const result = fixture.projections.getFinanceCalendar('2026-09')
+    const result = fixture.projections.getFinanceCalendar('2026-09', '2026-08-31', '2026-10-11')
 
     expect(rowsSpy).toHaveBeenCalledTimes(1)
     expect(exclusionsSpy).toHaveBeenCalledTimes(1)
+    expect(rowsSpy).toHaveBeenCalledWith({
+      from: Date.parse('2026-08-30T16:00:00.000Z'),
+      to: Date.parse('2026-10-11T16:00:00.000Z'),
+    })
     expect(result).toMatchObject({
-      month: '2026-09', currency: 'CNY', currencyExponent: 2, timezone: 'Asia/Shanghai',
+      month: '2026-09', visibleStartDate: '2026-08-31', visibleEndDate: '2026-10-11',
+      currency: 'CNY', currencyExponent: 2, timezone: 'Asia/Shanghai',
       incomeMinor: 1_000, expenseMinor: 199, repaymentMinor: 15_000,
     })
-    expect(result.days).toHaveLength(30)
-    expect(result.days[0]).toEqual({ date: '2026-09-01', incomeMinor: 1_000, expenseMinor: 0, repaymentMinor: 0 })
-    expect(result.days[1]).toEqual({ date: '2026-09-02', incomeMinor: 0, expenseMinor: 199, repaymentMinor: 15_000 })
-    expect(result.days[2]).toEqual({ date: '2026-09-03', incomeMinor: 0, expenseMinor: 0, repaymentMinor: 0 })
+    expect(result.days).toHaveLength(42)
+    expect(result.days[0]).toEqual({ date: '2026-08-31', incomeMinor: 700, expenseMinor: 0, repaymentMinor: 0 })
+    expect(result.days[1]).toEqual({ date: '2026-09-01', incomeMinor: 1_000, expenseMinor: 0, repaymentMinor: 0 })
+    expect(result.days[2]).toEqual({ date: '2026-09-02', incomeMinor: 0, expenseMinor: 199, repaymentMinor: 15_000 })
+    expect(result.days[3]).toEqual({ date: '2026-09-03', incomeMinor: 0, expenseMinor: 0, repaymentMinor: 0 })
+    expect(result.days[31]).toEqual({ date: '2026-10-01', incomeMinor: 0, expenseMinor: 500, repaymentMinor: 0 })
+    expect(result.days.at(-1)).toEqual({ date: '2026-10-11', incomeMinor: 0, expenseMinor: 0, repaymentMinor: 0 })
   })
 
-  it('rejects malformed month strings before querying the repository', () => {
+  it('rejects malformed months and visible ranges before querying the repository', () => {
     const fixture = freshFixture()
     const rowsSpy = vi.spyOn(fixture.repository, 'listActiveTransactionsInRange')
-    expectLedgerCode(() => fixture.projections.getFinanceCalendar('2026-13'), 'ledger-validation-failed')
+    expectLedgerCode(() => fixture.projections.getFinanceCalendar('2026-13', '2026-12-28', '2027-02-07'), 'ledger-validation-failed')
+    expectLedgerCode(() => fixture.projections.getFinanceCalendar('2026-09', '2026-08-31', '2026-10-10'), 'ledger-validation-failed')
     expect(rowsSpy).not.toHaveBeenCalled()
+  })
+
+  it('uses Ledger-local visible-day boundaries across leap day and a daylight-saving transition', () => {
+    const fixture = freshFixture('America/Los_Angeles', TEST_NOW)
+    const bank = account(fixture, 'finance-calendar-leap-bank', { openingDate: '2024-01-01' })
+    const incomeCategory = firstCategory(fixture, 'income')
+    const expenseCategory = firstCategory(fixture, 'expense')
+    transaction(fixture, 'finance-calendar-leap-grid-start', {
+      type: 'income', amountMinor: 1_100, accountId: bank.id, categoryId: incomeCategory.id,
+      occurredAt: Date.parse('2024-01-29T08:00:00.000Z'),
+    })
+    transaction(fixture, 'finance-calendar-leap-day', {
+      type: 'income', amountMinor: 2_900, accountId: bank.id, categoryId: incomeCategory.id,
+      occurredAt: Date.parse('2024-02-29T20:00:00.000Z'),
+    })
+    transaction(fixture, 'finance-calendar-dst-grid-end', {
+      type: 'expense', amountMinor: 1_200, accountId: bank.id, categoryId: expenseCategory.id,
+      occurredAt: Date.parse('2024-03-11T06:59:59.999Z'),
+    })
+
+    const result = fixture.projections.getFinanceCalendar('2024-02', '2024-01-29', '2024-03-10')
+    expect(result.days).toHaveLength(42)
+    expect(result.days[0]).toMatchObject({ date: '2024-01-29', incomeMinor: 1_100 })
+    expect(result.days[31]).toMatchObject({ date: '2024-02-29', incomeMinor: 2_900 })
+    expect(result.days.at(-1)).toMatchObject({ date: '2024-03-10', expenseMinor: 1_200 })
+    expect(result).toMatchObject({ incomeMinor: 2_900, expenseMinor: 0, repaymentMinor: 0 })
+  })
+
+  it('keeps a cross-year visible range while limiting monthly totals to the selected month', () => {
+    const fixture = freshFixture('Asia/Tokyo', Date.parse('2026-02-15T04:00:00.000Z'))
+    const bank = account(fixture, 'finance-calendar-year-boundary-bank', { openingDate: '2025-12-01' })
+    const incomeCategory = firstCategory(fixture, 'income')
+    const expenseCategory = firstCategory(fixture, 'expense')
+    transaction(fixture, 'finance-calendar-year-boundary-before', {
+      type: 'income', amountMinor: 100, accountId: bank.id, categoryId: incomeCategory.id,
+      occurredAt: Date.parse('2025-12-28T15:00:00.000Z'),
+    })
+    transaction(fixture, 'finance-calendar-year-boundary-month', {
+      type: 'income', amountMinor: 200, accountId: bank.id, categoryId: incomeCategory.id,
+      occurredAt: Date.parse('2026-01-31T14:00:00.000Z'),
+    })
+    transaction(fixture, 'finance-calendar-year-boundary-after', {
+      type: 'expense', amountMinor: 300, accountId: bank.id, categoryId: expenseCategory.id,
+      occurredAt: Date.parse('2026-02-08T14:59:59.999Z'),
+    })
+
+    const result = fixture.projections.getFinanceCalendar('2026-01', '2025-12-29', '2026-02-08')
+    expect(result.days).toHaveLength(42)
+    expect(result.days[0]).toMatchObject({ date: '2025-12-29', incomeMinor: 100 })
+    expect(result.days.at(-1)).toMatchObject({ date: '2026-02-08', expenseMinor: 300 })
+    expect(result).toMatchObject({ incomeMinor: 200, expenseMinor: 0, repaymentMinor: 0 })
   })
 })

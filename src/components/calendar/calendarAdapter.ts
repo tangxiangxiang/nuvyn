@@ -22,37 +22,45 @@ export function calendarMonthFromFields(value: unknown): CalendarMonthFields | n
   return { year: fields.year as number, month: fields.month as number }
 }
 
-export function calendarNativeGridCellCount(month: string, locale: string): 28 | 35 | 42 | 0 {
-  if (!/^\d{4}-\d{2}(?:-\d{2})?$/.test(month)) return 0
+interface CalendarGridMetrics {
+  readonly nativeCellCount: 28 | 35 | 42
+  readonly firstDate: Temporal.PlainDate
+}
+
+function calendarGridMetrics(month: string, locale: string): CalendarGridMetrics | null {
+  if (!/^\d{4}-\d{2}(?:-\d{2})?$/.test(month)) return null
   try {
     const [year, monthNumber] = month.slice(0, 7).split('-').map(Number)
     const first = Temporal.PlainDate.from({ year: year!, month: monthNumber!, day: 1 }, { overflow: 'reject' })
     const weekStartsOn = locale === 'zh' ? 1 : 0
     const weekdaySundayFirst = first.dayOfWeek % 7
     const leadingDays = (weekdaySundayFirst - weekStartsOn + 7) % 7
+    const firstDate = first.subtract({ days: leadingDays })
     const monthSpan = leadingDays + first.daysInMonth
-    return monthSpan <= 28 ? 28 : monthSpan <= 35 ? 35 : 42
+    const nativeCellCount = monthSpan <= 28 ? 28 : monthSpan <= 35 ? 35 : 42
+    return { nativeCellCount, firstDate }
   } catch {
-    return 0
+    return null
   }
 }
 
+export function calendarNativeGridCellCount(month: string, locale: string): 28 | 35 | 42 | 0 {
+  return calendarGridMetrics(month, locale)?.nativeCellCount ?? 0
+}
+
+/** The complete 6×7 local-date range rendered by SharedMonthCalendar. */
+export function calendarVisibleDates(month: string, locale: string): string[] {
+  const grid = calendarGridMetrics(month, locale)
+  if (!grid) return []
+  return Array.from({ length: 42 }, (_, index) => grid.firstDate.add({ days: index }).toString())
+}
+
 export function calendarSupplementalDates(month: string, locale: string): string[] {
-  const renderedCellCount = calendarNativeGridCellCount(month, locale)
-  if (!renderedCellCount) return []
-  try {
-    const [year, monthNumber] = month.slice(0, 7).split('-').map(Number)
-    const first = Temporal.PlainDate.from({ year: year!, month: monthNumber!, day: 1 }, { overflow: 'reject' })
-    const weekStartsOn = locale === 'zh' ? 1 : 0
-    const weekdaySundayFirst = first.dayOfWeek % 7
-    const leadingDays = (weekdaySundayFirst - weekStartsOn + 7) % 7
-    const firstGridDate = first.subtract({ days: leadingDays })
-    return Array.from({ length: 42 - renderedCellCount }, (_, index) => (
-      firstGridDate.add({ days: renderedCellCount + index }).toString()
-    ))
-  } catch {
-    return []
-  }
+  const grid = calendarGridMetrics(month, locale)
+  if (!grid) return []
+  return Array.from({ length: 42 - grid.nativeCellCount }, (_, index) => (
+    grid.firstDate.add({ days: grid.nativeCellCount + index }).toString()
+  ))
 }
 
 export function naiveCalendarValueForMonth(month: CalendarMonthFields): number | null {

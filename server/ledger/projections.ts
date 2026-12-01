@@ -121,7 +121,7 @@ export interface LedgerProjections {
   ): LedgerAccountBalanceTrendDto
   getAnalysisSnapshot(scope: LedgerAiAnalysisScope): LedgerAiAnalysisSnapshot
   getOverview(input: LedgerOverviewInput): LedgerOverviewDto
-  getFinanceCalendar(month: string): LedgerFinanceCalendarDto
+  getFinanceCalendar(month: string, visibleStartDate: string, visibleEndDate: string): LedgerFinanceCalendarDto
   getWealthTrend(months: number, anchorDate?: string): LedgerWealthTrendDto
   getTrend(months: number, anchorDate?: string): readonly LedgerTrendPoint[]
 }
@@ -794,18 +794,29 @@ export function createLedgerProjections(
     )
   }
 
-  function getFinanceCalendar(month: string): LedgerFinanceCalendarDto {
+  function getFinanceCalendar(month: string, visibleStartDate: string, visibleEndDate: string): LedgerFinanceCalendarDto {
     if (!/^\d{4}-\d{2}$/.test(month)) {
       throw ledgerValidationError('month must use YYYY-MM', { field: 'month' })
     }
-    const firstDate = parseLedgerLocalDate(`${month}-01`, 'month')
+    const firstDate = Temporal.PlainDate.from(parseLedgerLocalDate(`${month}-01`, 'month'))
+    const startDate = Temporal.PlainDate.from(parseLedgerLocalDate(visibleStartDate, 'from'))
+    const endDate = Temporal.PlainDate.from(parseLedgerLocalDate(visibleEndDate, 'to'))
+    const visibleDayCount = startDate.until(endDate).days + 1
+    const lastMonthDate = firstDate.add({ months: 1 }).subtract({ days: 1 })
+    if (visibleDayCount !== 42
+      || Temporal.PlainDate.compare(startDate, firstDate) > 0
+      || Temporal.PlainDate.compare(endDate, lastMonthDate) < 0) {
+      throw ledgerValidationError('finance calendar range must contain 42 consecutive dates covering the month', { field: 'from' })
+    }
 
     return repository.readSnapshot(() => {
       const settings = requireSettings()
-      const range = calendarMonthRangesForLocalDate(1, firstDate, settings.timezone)[0]
-      if (!range) return projectionInvariant('missing finance calendar month range')
-      const transactions = repository.listActiveTransactionsInRange({ from: range.startMs, to: range.endMs })
-      const excludedIds = new Set(repository.listStatisticsExcludedTransactionIds({ from: range.startMs, to: range.endMs }))
+      const range = {
+        from: localDateRange(visibleStartDate, settings.timezone).startMs,
+        to: localDateRange(visibleEndDate, settings.timezone).endMs,
+      }
+      const transactions = repository.listActiveTransactionsInRange(range)
+      const excludedIds = new Set(repository.listStatisticsExcludedTransactionIds(range))
       const rowsByDate = new Map<string, LedgerTransaction[]>()
 
       for (const transaction of transactions) {
@@ -815,21 +826,24 @@ export function createLedgerProjections(
         rowsByDate.set(date, rows)
       }
 
-      const plainMonth = Temporal.PlainDate.from(firstDate)
       let incomeMinor = 0
       let expenseMinor = 0
       let repaymentMinor = 0
-      const days = Array.from({ length: plainMonth.daysInMonth }, (_, index) => {
-        const date = plainMonth.add({ days: index }).toString()
+      const days = Array.from({ length: 42 }, (_, index) => {
+        const date = startDate.add({ days: index }).toString()
         const summary = cashflowForTransactions(statisticsTransactions(rowsByDate.get(date) ?? [], excludedIds))
-        incomeMinor = checkedAddMinor(incomeMinor, summary.incomeMinor)
-        expenseMinor = checkedAddMinor(expenseMinor, summary.expenseMinor)
-        repaymentMinor = checkedAddMinor(repaymentMinor, summary.repaymentMinor)
+        if (date.startsWith(`${month}-`)) {
+          incomeMinor = checkedAddMinor(incomeMinor, summary.incomeMinor)
+          expenseMinor = checkedAddMinor(expenseMinor, summary.expenseMinor)
+          repaymentMinor = checkedAddMinor(repaymentMinor, summary.repaymentMinor)
+        }
         return { date, incomeMinor: summary.incomeMinor, expenseMinor: summary.expenseMinor, repaymentMinor: summary.repaymentMinor }
       })
 
       return {
         month,
+        visibleStartDate,
+        visibleEndDate,
         currency: settings.baseCurrency,
         currencyExponent: currencyExponentFor(settings.baseCurrency),
         timezone: settings.timezone,

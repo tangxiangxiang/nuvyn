@@ -1234,25 +1234,36 @@ describe('Ledger query and projection API', () => {
   })
 
   it('exposes an owner-only, validated and uncached finance calendar projection', async () => {
-    expect((await request('/api/ledger/finance-calendar?month=2026-09')).status).toBe(401)
-    expect((await authenticated('/api/ledger/finance-calendar?month=2026-09')).status).toBe(404)
+    const calendarQuery = 'month=2026-09&from=2026-08-31&to=2026-10-11'
+    expect((await request(`/api/ledger/finance-calendar?${calendarQuery}`)).status).toBe(401)
+    expect((await authenticated(`/api/ledger/finance-calendar?${calendarQuery}`)).status).toBe(404)
     await initialize()
 
     for (const month of ['', '2026-9', '2026-13', '2026-02-30']) {
-      expect((await authenticated(`/api/ledger/finance-calendar?month=${month}`)).status).toBe(400)
+      expect((await authenticated(`/api/ledger/finance-calendar?month=${month}&from=2026-08-31&to=2026-10-11`)).status).toBe(400)
+    }
+    for (const query of [
+      'month=2026-09',
+      'month=2026-09&from=2026-08-31&to=not-a-date',
+      'month=2026-09&from=2026-08-31&to=2026-10-10',
+      'month=2026-09&from=2026-09-02&to=2026-10-13',
+    ]) {
+      expect((await authenticated(`/api/ledger/finance-calendar?${query}`)).status).toBe(400)
     }
 
-    const response = await authenticated('/api/ledger/finance-calendar?month=2026-09')
+    const response = await authenticated(`/api/ledger/finance-calendar?${calendarQuery}`)
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toBe('no-store')
     const result = await json(response)
     expect(result).toMatchObject({
-      month: '2026-09', currency: 'CNY', currencyExponent: 2, timezone: 'Asia/Shanghai',
+      month: '2026-09', visibleStartDate: '2026-08-31', visibleEndDate: '2026-10-11',
+      currency: 'CNY', currencyExponent: 2, timezone: 'Asia/Shanghai',
       incomeMinor: 0, expenseMinor: 0, repaymentMinor: 0,
     })
-    expect(result.days).toHaveLength(30)
-    expect(result.days[0]).toEqual({ date: '2026-09-01', incomeMinor: 0, expenseMinor: 0, repaymentMinor: 0 })
-    expect(result.days.at(-1)).toEqual({ date: '2026-09-30', incomeMinor: 0, expenseMinor: 0, repaymentMinor: 0 })
+    expect(result.days).toHaveLength(42)
+    expect(result.days[0]).toEqual({ date: '2026-08-31', incomeMinor: 0, expenseMinor: 0, repaymentMinor: 0 })
+    expect(result.days[1]).toEqual({ date: '2026-09-01', incomeMinor: 0, expenseMinor: 0, repaymentMinor: 0 })
+    expect(result.days.at(-1)).toEqual({ date: '2026-10-11', incomeMinor: 0, expenseMinor: 0, repaymentMinor: 0 })
   })
 
 })

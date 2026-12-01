@@ -1,3 +1,4 @@
+import { Temporal } from '@js-temporal/polyfill'
 import { authFetch } from '../../lib/auth-session'
 import type { LedgerAnalysisExportDto } from '../../../shared/ledgerAnalysis'
 import type {
@@ -279,24 +280,33 @@ function wealthTrendResponse(value: unknown): LedgerWealthTrendDto {
   return value as unknown as LedgerWealthTrendDto
 }
 
-function financeCalendarResponse(value: unknown): LedgerFinanceCalendarDto {
+function financeCalendarResponse(
+  value: unknown,
+  expected: { month: string; visibleStartDate: string; visibleEndDate: string },
+): LedgerFinanceCalendarDto {
   if (!isRecord(value) || typeof value.month !== 'string' || !/^\d{4}-\d{2}$/.test(value.month)
+    || value.month !== expected.month
+    || value.visibleStartDate !== expected.visibleStartDate
+    || value.visibleEndDate !== expected.visibleEndDate
     || typeof value.currency !== 'string' || typeof value.currencyExponent !== 'number'
     || value.currencyExponent !== currencyExponentFor(value.currency)
     || typeof value.timezone !== 'string'
     || !Number.isSafeInteger(value.incomeMinor) || !Number.isSafeInteger(value.expenseMinor)
     || !Number.isSafeInteger(value.repaymentMinor) || !Array.isArray(value.days)
-    || value.days.length < 28 || value.days.length > 31) {
+    || value.days.length !== 42) {
     throw malformed('Finance calendar response')
   }
-  for (const [index, day] of value.days.entries()) {
-    const expectedDay = `${value.month}-${String(index + 1).padStart(2, '0')}`
-    if (!isRecord(day) || day.date !== expectedDay
+  const rangeEnd = Temporal.PlainDate.from(expected.visibleStartDate).add({ days: 41 }).toString()
+  if (rangeEnd !== expected.visibleEndDate) throw malformed('Finance calendar range')
+  let expectedDay = Temporal.PlainDate.from(expected.visibleStartDate)
+  for (const day of value.days) {
+    if (!isRecord(day) || day.date !== expectedDay.toString()
       || !Number.isSafeInteger(day.incomeMinor)
       || !Number.isSafeInteger(day.expenseMinor)
       || !Number.isSafeInteger(day.repaymentMinor)) {
       throw malformed('Finance calendar day')
     }
+    expectedDay = expectedDay.add({ days: 1 })
   }
   return value as unknown as LedgerFinanceCalendarDto
 }
@@ -667,8 +677,18 @@ export function getLedgerWealthTrend(months = 12, anchorDate?: string): Promise<
   return request(`/api/ledger/wealth-trend${queryString({ months, anchorDate })}`, {}, wealthTrendResponse)
 }
 
-export function getLedgerFinanceCalendar(month: string, signal?: AbortSignal): Promise<LedgerFinanceCalendarDto> {
-  return request(`/api/ledger/finance-calendar${queryString({ month })}`, { signal }, financeCalendarResponse)
+export function getLedgerFinanceCalendar(
+  month: string,
+  visibleStartDate: string,
+  visibleEndDate: string,
+  signal?: AbortSignal,
+): Promise<LedgerFinanceCalendarDto> {
+  const expected = { month, visibleStartDate, visibleEndDate }
+  return request(
+    `/api/ledger/finance-calendar${queryString({ month, from: visibleStartDate, to: visibleEndDate })}`,
+    { signal },
+    value => financeCalendarResponse(value, expected),
+  )
 }
 
 export function getLedgerTrend(months = 12, anchorDate?: string): Promise<readonly LedgerTrendPoint[]> {

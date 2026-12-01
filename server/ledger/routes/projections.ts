@@ -5,6 +5,7 @@ import {
   parseTrendMonths,
   parseLedgerCalendarMonth,
 } from '../validation.js'
+import { parseLedgerLocalDate } from '../time.js'
 import {
   ledgerAnalysisExportForRequest,
   withLedgerErrors,
@@ -42,7 +43,11 @@ export function createProjectionRoutes(
   )))
 
   routes.get('/finance-calendar', (c) => withLedgerErrors(c, () => c.json(
-    getProjections().getFinanceCalendar(parseLedgerCalendarMonth(c.req.query('month'))),
+    getProjections().getFinanceCalendar(
+      parseLedgerCalendarMonth(c.req.query('month')),
+      parseLedgerLocalDate(c.req.query('from'), 'from'),
+      parseLedgerLocalDate(c.req.query('to'), 'to'),
+    ),
   )))
 
   return routes

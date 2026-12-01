@@ -246,7 +246,7 @@ export function formatLedgerCalendarAmountCandidates(
   if (magnitude === 0n) return []
 
   const unit = 10n ** BigInt(exponent)
-  if (magnitude < unit) return [negative ? '-<1' : '<1']
+  if (magnitude < unit) return []
 
   // Round the minor-unit value to the nearest whole major unit without a
   // floating-point conversion. Applying the sign afterward makes negative

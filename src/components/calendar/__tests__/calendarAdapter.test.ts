@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { calendarDateForInstant, calendarHourForInstant, calendarNativeGridCellCount, calendarSupplementalDates, nextCalendarClockBoundary } from '../calendarAdapter'
+import { calendarDateForInstant, calendarHourForInstant, calendarNativeGridCellCount, calendarSupplementalDates, calendarVisibleDates, nextCalendarClockBoundary } from '../calendarAdapter'
 
 describe('calendar time zone helpers', () => {
   it('uses the requested calendar time zone for local dates and hours', () => {
@@ -44,5 +44,18 @@ describe('calendar time zone helpers', () => {
     expect(calendarNativeGridCellCount('2026-11', 'zh')).toBe(42)
     expect(calendarNativeGridCellCount('2026-11', 'en')).toBe(35)
     expect(calendarNativeGridCellCount('invalid', 'en')).toBe(0)
+  })
+
+  it.each([
+    ['2026-10', 'zh', '2026-09-28', '2026-11-08'],
+    ['2026-10', 'en', '2026-09-27', '2026-11-07'],
+    ['2024-02', 'zh', '2024-01-29', '2024-03-10'],
+  ])('exposes the exact 42 visible dates for %s (%s locale)', (month, locale, first, last) => {
+    const dates = calendarVisibleDates(month, locale)
+    expect(dates).toHaveLength(42)
+    expect(dates[0]).toBe(first)
+    expect(dates.at(-1)).toBe(last)
+    expect(dates).toEqual(expect.arrayContaining([`${month}-01`]))
+    expect(dates).toEqual(expect.arrayContaining([`${month}-${month === '2024-02' ? '29' : '31'}`]))
   })
 })

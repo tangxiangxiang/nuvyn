@@ -6,6 +6,7 @@ import {
   getLedgerAccountBalanceTrend,
   getLedgerAccountTransactions,
   getLedgerAnalysisExport,
+  getLedgerFinanceCalendar,
   getLedgerOverview,
   getLedgerWealthTrend,
   getLedgerSettings,
@@ -94,6 +95,29 @@ describe('Ledger frontend API boundary', () => {
 
     mockedAuthFetch.mockResolvedValue(response({ ...snapshot, version: 2 }))
     await expect(getLedgerAnalysisExport()).rejects.toMatchObject({ code: 'ledger-malformed-response' })
+  })
+
+  it('requests and validates exactly the 42 finance calendar dates visible in the shared grid', async () => {
+    const days = Array.from({ length: 42 }, (_, index) => {
+      const date = new Date(Date.UTC(2026, 7, 31 + index)).toISOString().slice(0, 10)
+      return { date, incomeMinor: 0, expenseMinor: 0, repaymentMinor: 0 }
+    })
+    const payload = {
+      month: '2026-09', visibleStartDate: '2026-08-31', visibleEndDate: '2026-10-11',
+      currency: 'CNY', currencyExponent: 2, timezone: 'Asia/Shanghai',
+      incomeMinor: 0, expenseMinor: 0, repaymentMinor: 0, days,
+    }
+    mockedAuthFetch.mockResolvedValue(response(payload))
+
+    await expect(getLedgerFinanceCalendar('2026-09', '2026-08-31', '2026-10-11')).resolves.toMatchObject(payload)
+    expect(mockedAuthFetch).toHaveBeenCalledWith(
+      '/api/ledger/finance-calendar?month=2026-09&from=2026-08-31&to=2026-10-11',
+      {},
+    )
+
+    mockedAuthFetch.mockResolvedValue(response({ ...payload, days: days.slice(1) }))
+    await expect(getLedgerFinanceCalendar('2026-09', '2026-08-31', '2026-10-11'))
+      .rejects.toMatchObject({ code: 'ledger-malformed-response' })
   })
 
   it('encodes query parameters and sends a stable idempotency key', async () => {

@@ -441,6 +441,8 @@ export interface LedgerFinanceCalendarDayDto {
 
 export interface LedgerFinanceCalendarDto {
   readonly month: string
+  readonly visibleStartDate: string
+  readonly visibleEndDate: string
   readonly currency: string
   readonly currencyExponent: number
   readonly timezone: string

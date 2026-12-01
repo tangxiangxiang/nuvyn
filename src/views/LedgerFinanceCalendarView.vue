@@ -3,6 +3,7 @@ import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { NResult, NSpin } from 'naive-ui'
 import { useRouter } from 'vue-router'
 import type { LedgerFinanceCalendarDto, LedgerTransactionDto } from '../../shared/ledgerProtocol'
+import { calendarVisibleDates } from '../components/calendar/calendarAdapter'
 import SharedMonthCalendar from '../components/calendar/SharedMonthCalendar.vue'
 import LedgerFinanceDayDialog from '../components/ledger/LedgerFinanceDayDialog.vue'
 import LedgerTransactionDetailSheet from '../components/ledger/LedgerTransactionDetailSheet.vue'
@@ -75,11 +76,13 @@ function abortCalendarRequest(): void {
   requestSerial += 1
 }
 
-async function loadCalendar(month: string): Promise<void> {
+async function loadCalendar(month: string, visibleStartDate: string, visibleEndDate: string): Promise<void> {
   abortCalendarRequest()
   const settings = store.settings.value
   if (!workspaceReady.value || !settings) return
-  if (calendar.value?.month !== month) calendar.value = null
+  if (calendar.value?.month !== month
+    || calendar.value.visibleStartDate !== visibleStartDate
+    || calendar.value.visibleEndDate !== visibleEndDate) calendar.value = null
 
   const controller = new AbortController()
   calendarRequest = controller
@@ -88,7 +91,7 @@ async function loadCalendar(month: string): Promise<void> {
   loading.value = true
   loadError.value = ''
   try {
-    const result = await getLedgerFinanceCalendar(month, controller.signal)
+    const result = await getLedgerFinanceCalendar(month, visibleStartDate, visibleEndDate, controller.signal)
     if (serial !== requestSerial || owner !== ownerSerial || controller.signal.aborted) return
     calendar.value = result
     if (pendingDateOpen.value?.slice(0, 7) === result.month) {
@@ -141,8 +144,13 @@ watch([() => auth.user.value?.id ?? null, () => auth.user.value?.username ?? nul
   }
 }, { immediate: true })
 
-watch([retainedMonth, workspaceReady], ([month, ready]) => {
-  if (ready && month) void loadCalendar(month)
+function reloadCalendar(month = currentMonth.value): void {
+  const dates = calendarVisibleDates(`${month}-01`, locale.value)
+  if (dates.length === 42) void loadCalendar(month, dates[0]!, dates[41]!)
+}
+
+watch([currentMonth, workspaceReady, locale], ([month, ready]) => {
+  if (ready && month) reloadCalendar(month)
 })
 
 let calendarResizeObserver: ResizeObserver | null = null
@@ -270,12 +278,12 @@ function inspectDayTransaction(transaction: LedgerTransactionDto): void {
 
 function onTransactionUpdated(transaction: LedgerTransactionDto): void {
   selectedTransaction.value = transaction
-  if (retainedMonth.value) void loadCalendar(retainedMonth.value)
+  if (retainedMonth.value) reloadCalendar(retainedMonth.value)
 }
 
 function onTransactionDeleted(): void {
   pendingDayReopen.value = true
-  if (retainedMonth.value) void loadCalendar(retainedMonth.value)
+  if (retainedMonth.value) reloadCalendar(retainedMonth.value)
 }
 
 function closeTransactionDetail(): void {
@@ -309,7 +317,7 @@ async function transactionEntryClosed(): Promise<void> {
 }
 
 function transactionEntrySaved(): void {
-  if (retainedMonth.value) void loadCalendar(retainedMonth.value)
+  if (retainedMonth.value) reloadCalendar(retainedMonth.value)
 }
 
 async function allowFinanceCalendarNavigation(): Promise<boolean> {
@@ -393,7 +401,7 @@ async function retryWorkspace(): Promise<void> {
     <section v-else class="ledger-finance-calendar-content" :aria-busy="loading ? 'true' : undefined">
       <div v-if="loadError" class="ledger-finance-calendar-error" role="alert">
         <span>{{ loadError }}</span>
-        <button type="button" @click="loadCalendar(currentMonth)">{{ t('ledger.finance_calendar.retry') }}</button>
+        <button type="button" @click="reloadCalendar(currentMonth)">{{ t('ledger.finance_calendar.retry') }}</button>
       </div>
       <div v-else-if="loading && !calendar" class="ledger-finance-calendar-loading" role="status">
         <NSpin size="small" :description="t('ledger.finance_calendar.loading_month')" />
@@ -412,7 +420,12 @@ async function retryWorkspace(): Promise<void> {
           @select="selectDate"
         >
           <template #day-marker="{ date }">
-            <span v-if="dayAmountLabels[date]" class="ledger-finance-calendar-day-values" aria-hidden="true">
+            <span
+              v-if="dayAmountLabels[date]"
+              class="ledger-finance-calendar-day-values"
+              :class="{ 'is-adjacent-month': date.slice(0, 7) !== calendar.month }"
+              aria-hidden="true"
+            >
               <span
                 v-if="dayAmountLabels[date]!.income"
                 class="is-income"
@@ -473,6 +486,7 @@ async function retryWorkspace(): Promise<void> {
 .ledger-finance-calendar-day-values > span { position: absolute; bottom: 1px; overflow: visible; font-size: var(--finance-calendar-amount-font-size, 10px); font-variant-numeric: tabular-nums; line-height: 14px; white-space: nowrap; }
 .ledger-finance-calendar-day-values .is-income { left: 0; color: var(--ledger-income); }
 .ledger-finance-calendar-day-values .is-outflow { right: 0; color: var(--ledger-expense); }
+.ledger-finance-calendar-day-values.is-adjacent-month > span { opacity: .58; }
 .ledger-finance-calendar-state { display: grid; min-height: min(70vh, 620px); place-items: center; color: var(--text-muted); }
 .ledger-finance-calendar-loading { display: grid; min-height: 440px; place-items: center; }
 .ledger-finance-calendar-error { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 120px; color: var(--text-muted); font-size: .84rem; }
