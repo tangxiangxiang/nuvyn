@@ -8,6 +8,7 @@ import { DiaryAccessServiceError } from '../diaryAccess/service.js'
 import { diaryLifeStore, DiaryConflict } from '../diaryLife.js'
 import { diaryTaskStore, DiaryTaskCursorError, DiaryTaskExpansionLimit, DiaryTaskHistoryProtectedError, DiaryTaskListChanged, DiaryTaskNotFound, DiaryTaskRecurrenceError, DiaryTaskValidationError } from '../diaryTasks.js'
 import { diaryToday, DIARY_TIME_ZONE_HEADER, resolveDiaryTimeZone } from '../diaryDate.js'
+import { createDiaryAnalysisExport, DiaryAnalysisExportLimit, InvalidDiaryAnalysisRequest } from '../diaryAnalysisExport.js'
 import { DiarySearchCursorError } from '../diarySearch.js'
 import { DiaryAttachmentError } from '../diaryAttachments/service.js'
 import { cleanupDiaryAttachmentStorage, DiaryAttachmentStorage, ensureDiaryAttachmentStorage } from '../diaryAttachments/storage.js'
@@ -56,6 +57,17 @@ async function guarded(c: Context<Env>, run: (store: Store, db: Database, tasks:
 }
 const version = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) < Number.MAX_SAFE_INTEGER
 const idValid = (id: string) => /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)
+routes.post('/analysis-export', c => guarded(c, async (store, db, tasks) => {
+  const request = await c.req.json().catch(() => null)
+  try {
+    const result = createDiaryAnalysisExport(db, store, tasks, request, c.get('diaryTimeZone'), c.req.raw.signal)
+    return c.json(result)
+  } catch (error) {
+    if (error instanceof InvalidDiaryAnalysisRequest) return c.json({ code: 'invalid-diary-analysis-range' }, 400)
+    if (error instanceof DiaryAnalysisExportLimit) return c.json({ code: 'diary-analysis-export-too-large' }, 413)
+    throw error
+  }
+}))
 routes.get('/day-policy', c => guarded(c, () => c.json({ today: diaryToday(c.get('diaryTimeZone')) })))
 const diarySearchRequests = new WeakMap<Database, Map<number, { startedAt: number; count: number }>>()
 function allowDiarySearch(db: Database, sessionId: number): boolean {

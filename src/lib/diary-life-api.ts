@@ -1,3 +1,4 @@
+import type { DiaryAnalysisExport, DiaryAnalysisRequest } from '../../shared/diaryAnalysis'
 import { diaryAuthFetch } from './auth-session'
 import type { DiaryDay, DiaryDaySummary, DiaryEvent, DiaryEventSearchPage, DiarySearchPage, DayFields, EventFields } from '../../shared/diaryLife'
 import type { DiaryAttachment } from '../../shared/diaryAttachments'
@@ -42,6 +43,7 @@ async function request<T>(path: string, method = 'GET', body?: unknown, signal?:
   return response.json()
 }
 export const diaryLifeApi = {
+  analysisExport: (input: DiaryAnalysisRequest, signal: AbortSignal) => request<DiaryAnalysisExport>('/analysis-export', 'POST', input, signal),
   async countdowns(today: string, signal?: AbortSignal): Promise<DiaryEvent[]> {
     const items: DiaryEvent[] = []
     let offset: number | null = 0

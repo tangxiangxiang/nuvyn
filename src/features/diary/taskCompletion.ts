@@ -1,4 +1,5 @@
-import { civilDate, dayDistance } from '../../../shared/diaryLife'
+import { isAfterTaskDeadline, taskDeadlineTimestamp } from '../../../shared/diaryTaskDeadline'
+import { dayDistance } from '../../../shared/diaryLife'
 
 export interface TaskCompletionRecord {
   completedAt: number | null
@@ -25,25 +26,6 @@ function formatLocalDateTime(timestamp: number): string | null {
   return `${year}-${month}-${day} ${hours}:${minutes}`
 }
 
-function deadlineTimestamp(dueDate: string | null, dueTime: string | null): number | null {
-  if (!dueDate || !civilDate(dueDate)) return null
-  if (dueTime !== null && !/^([01]\d|2[0-3]):[0-5]\d$/.test(dueTime)) return null
-
-  const [year, month, day] = dueDate.split('-').map(Number)
-  const deadline = new Date(0)
-  deadline.setHours(0, 0, 0, 0)
-  deadline.setFullYear(year!, month! - 1, day!)
-
-  if (dueTime) {
-    const [hours, minutes] = dueTime.split(':').map(Number)
-    deadline.setHours(hours!, minutes!, 0, 0)
-  } else {
-    deadline.setDate(deadline.getDate() + 1)
-  }
-
-  return deadline.getTime()
-}
-
 function formatOverdueDuration(milliseconds: number): string {
   const totalMinutes = Math.floor(milliseconds / 60_000)
   if (totalMinutes < 1) return '逾期不足1分'
@@ -64,7 +46,7 @@ export function taskOverdueLabel(
   now: number,
 ): string | null {
   if (task.completedAt !== null || task.skipped || !task.dueDate) return null
-  const deadline = deadlineTimestamp(task.dueDate, task.dueTime)
+  const deadline = taskDeadlineTimestamp(task.dueDate, task.dueTime)
   if (deadline === null) return null
 
   if (task.dueTime === null) {
@@ -95,8 +77,8 @@ export function taskCompletionInfo(task: TaskCompletionRecord): TaskCompletionIn
   const completedAtLabel = formatLocalDateTime(task.completedAt)
   if (!completedAtLabel) return null
 
-  const deadline = deadlineTimestamp(task.dueDate, task.dueTime)
-  const overdueDuration = deadline !== null && (task.dueTime === null ? task.completedAt >= deadline : task.completedAt > deadline)
+  const deadline = taskDeadlineTimestamp(task.dueDate, task.dueTime)
+  const overdueDuration = deadline !== null && isAfterTaskDeadline(task.completedAt, deadline, task.dueTime)
     ? task.completedAt - deadline
     : null
 

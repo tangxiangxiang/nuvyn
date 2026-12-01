@@ -58,6 +58,25 @@ export function diaryLifeStore(db: Database, owner: number, operation: DiaryBody
           WHERE owner_user_id = ? AND day_date = ? AND status = 'attached' LIMIT 1`).get(owner, row.date) !== undefined),
       }))
     },
+    *analysisDays(start: string, end: string) {
+      const rows = db.prepare(`SELECT d.*, (SELECT COUNT(*) FROM diary_day_attachments a
+        WHERE a.owner_user_id = d.owner_user_id AND a.day_date = d.date AND a.status = 'attached') AS attachmentCount
+        FROM diary_days d WHERE d.owner_user_id = ? AND d.date BETWEEN ? AND ? ORDER BY d.date`)
+        .iterate(owner, start, end) as Iterable<Row & { attachmentCount: number }>
+      for (const row of rows) {
+        operation.assertCurrent()
+        yield { ...day(row), attachmentCount: row.attachmentCount }
+      }
+    },
+    *analysisEvents(start: string, end: string) {
+      const rows = db.prepare(`SELECT * FROM diary_events WHERE owner_user_id = ? AND recurrence = 'none'
+        AND start_date <= ? AND (end_date IS NULL OR end_date >= ?) ORDER BY start_date, id`)
+        .iterate(owner, end, start) as Iterable<Row>
+      for (const row of rows) {
+        operation.assertCurrent()
+        yield event(row)
+      }
+    },
     async searchDays(query: string, limit: number, cursor: string | null, signal?: AbortSignal): Promise<DiarySearchPage> {
       operation.assertCurrent()
       if (signal?.aborted) return { items: [], nextCursor: null }
