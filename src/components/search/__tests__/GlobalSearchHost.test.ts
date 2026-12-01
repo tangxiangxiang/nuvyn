@@ -7,6 +7,10 @@ import { boardMetadataSource } from '../../../features/board/metadataSource'
 import { documentSearchSource } from '../../../lib/documentSearchSource'
 import { clearSearchReveal, requestSearchReveal, searchRevealIntent } from '../../../composables/useSearchReveal'
 import { clearDiarySearchOpen, diarySearchOpenIntent } from '../../../composables/diary/useDiarySearchNavigation'
+import {
+  boardSearchRevealRequest,
+  clearBoardSearchReveal,
+} from '../../../features/board/boardSearchReveal'
 const api = vi.hoisted(() => ({ searchBoardContent: vi.fn(), listBoards: vi.fn(), listPosts: vi.fn() }))
 const diarySearch = vi.hoisted(() => vi.fn())
 const diaryEventSearch = vi.hoisted(() => vi.fn())
@@ -52,6 +56,7 @@ describe('App-level GlobalSearchHost', () => {
     boardMetadataSource.invalidate()
     documentSearchSource.invalidate()
     clearDiarySearchOpen()
+    clearBoardSearchReveal()
     diarySearch.mockReset()
     diaryEventSearch.mockReset()
     diaryTaskSearch.mockReset()
@@ -66,6 +71,7 @@ describe('App-level GlobalSearchHost', () => {
     documentSearchSource.invalidate()
     clearSearchReveal()
     clearDiarySearchOpen()
+    clearBoardSearchReveal()
     vi.unstubAllGlobals()
     vi.useRealTimers()
     document.body.innerHTML = ''
@@ -107,6 +113,92 @@ describe('App-level GlobalSearchHost', () => {
     expect(router.currentRoute.value.name).toBe('board-editor')
     expect(router.currentRoute.value.params.boardId).toBe('atlas')
     expect(searchRevealIntent.value).toBeNull()
+    unmountHost(wrapper)
+  })
+
+  it('keeps global search available in an open Board and creates a reveal only for body results', async () => {
+    api.searchBoardContent
+      .mockResolvedValueOnce({ items: [
+        { boardId: 'atlas', title: 'Project Atlas', match: 'body', revision: 8, updatedAt: 10, elementId: 'text-8', snippet: 'Deadlock basics' },
+      ] })
+      .mockResolvedValueOnce({ items: [
+        { boardId: 'atlas', title: 'Project Atlas', match: 'title', revision: 8, updatedAt: 10 },
+      ] })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        {
+          path: '/board/:boardId',
+          name: 'board-editor',
+          component: { template: '<div />' },
+          meta: { workspace: true, workspaceKind: 'board', chromeStyle: 'immersive' },
+        },
+      ],
+    })
+    await router.push('/board/atlas')
+    await router.isReady()
+    const wrapper = mountHost(router)
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true }))
+    await flushPromises()
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialog).toBeTruthy()
+    const input = dialog.querySelector<HTMLInputElement>('.palette-input input')!
+    input.value = 'deadlock'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushSearchDebounce()
+    document.body.querySelector<HTMLElement>('[role="option"]')?.click()
+    await flushPromises()
+
+    expect(boardSearchRevealRequest.value).toMatchObject({
+      boardId: 'atlas', elementId: 'text-8', revision: 8,
+    })
+    expect(router.currentRoute.value.fullPath).toBe('/board/atlas')
+
+    ;(wrapper.vm as unknown as { show: () => void }).show()
+    await flushPromises()
+    const titleDialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!
+    const titleInput = titleDialog.querySelector<HTMLInputElement>('.palette-input input')!
+    titleInput.value = 'Project Atlas'
+    titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushSearchDebounce()
+    document.body.querySelector<HTMLElement>('[role="option"]')?.click()
+    await flushPromises()
+
+    expect(boardSearchRevealRequest.value).toBeNull()
+    expect(router.currentRoute.value.fullPath).toBe('/board/atlas')
+    unmountHost(wrapper)
+  })
+
+  it('clears a body reveal request when Board navigation is cancelled', async () => {
+    api.searchBoardContent.mockResolvedValue({ items: [
+      { boardId: 'blocked-board', title: 'Blocked Board', match: 'body', revision: 2, updatedAt: 4, elementId: 'text-2' },
+    ] })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        {
+          path: '/board', name: 'board', component: { template: '<div />' },
+          meta: { workspace: true, workspaceKind: 'board', chromeStyle: 'workspace' },
+        },
+        { path: '/board/:boardId', name: 'board-editor', component: { template: '<div />' } },
+      ],
+    })
+    router.beforeEach((to) => to.name === 'board-editor' ? false : true)
+    await router.push('/board')
+    await router.isReady()
+    const wrapper = mountHost(router)
+    ;(wrapper.vm as unknown as { show: () => void }).show()
+    await flushPromises()
+    const input = document.body.querySelector<HTMLInputElement>('.palette-input input')!
+    input.value = 'blocked'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushSearchDebounce()
+    document.body.querySelector<HTMLElement>('[role="option"]')?.click()
+    await flushPromises()
+
+    expect(router.currentRoute.value.name).toBe('board')
+    expect(boardSearchRevealRequest.value).toBeNull()
     unmountHost(wrapper)
   })
 

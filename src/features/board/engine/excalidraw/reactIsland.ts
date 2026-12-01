@@ -5,6 +5,8 @@ import {
   Excalidraw,
   MainMenu,
   convertToExcalidrawElements,
+  getCommonBounds,
+  sceneCoordsToViewportCoords,
   useHandleLibrary,
   viewportCoordsToSceneCoords,
 } from '@excalidraw/excalidraw'
@@ -93,11 +95,138 @@ export interface ExcalidrawIslandHandle {
   update(options: { theme: ExcalidrawIslandTheme, langCode: ExcalidrawIslandLangCode, editorMenu?: BoardEditorMenuOptions, aiTrigger?: BoardAiTriggerOptions }): void
   insertSvgMaterial(material: BoardMaterial): Promise<void>
   insertImage(blob: Blob, mimeType: string, engineFileId: string): Promise<void>
+  revealSearchElement(elementId: string, requestId: number): Promise<'revealed' | 'missing' | 'stale'>
   getRuntimeScene(): ExcalidrawRuntimeScene
   unmount(): void
 }
 
-type ExcalidrawIslandRenderOptions = Omit<ExcalidrawIslandMountOptions, 'container'>
+interface SearchViewportPersistenceGuard {
+  elementsFingerprint: string
+  filesFingerprint: string
+  nonViewportAppStateFingerprint: string
+  viewport: Pick<AppState, 'zoom' | 'scrollX' | 'scrollY'>
+  viewportInteractionSequence: number
+}
+
+interface SearchNavigationContext {
+  guard: SearchViewportPersistenceGuard | null
+  viewportInteractionSequence: number
+  initialRuntimeChangeHandled: boolean
+}
+
+type ExcalidrawIslandRenderOptions = Omit<ExcalidrawIslandMountOptions, 'container'> & {
+  searchNavigation: SearchNavigationContext
+}
+
+function fingerprintElements(elements: readonly unknown[]): string {
+  return JSON.stringify(elements.map((element) => {
+    if (!element || typeof element !== 'object' || Array.isArray(element)) return element
+    const comparable = { ...element } as Record<string, unknown>
+    if (comparable.boundElements === null
+      || (Array.isArray(comparable.boundElements) && comparable.boundElements.length === 0)) {
+      comparable.boundElements = null
+    }
+    return comparable
+  }))
+}
+
+function fingerprintFiles(files: Readonly<Record<string, unknown>>): string {
+  return Object.keys(files).sort().map((id) => {
+    const value = files[id]
+    if (!value || typeof value !== 'object') return id
+    const file = value as { version?: unknown; mimeType?: unknown; dataURL?: unknown }
+    return `${id}:${String(file.version ?? '')}:${String(file.mimeType ?? '')}:${typeof file.dataURL === 'string' ? file.dataURL.length : ''}`
+  }).join('|')
+}
+
+function sameInitialFiles(
+  left: Readonly<Record<string, unknown>>,
+  right: Readonly<Record<string, unknown>>,
+): boolean {
+  const leftIds = Object.keys(left).sort()
+  const rightIds = Object.keys(right).sort()
+  if (leftIds.length !== rightIds.length || leftIds.some((id, index) => id !== rightIds[index])) return false
+  return leftIds.every((id) => {
+    const leftFile = left[id]
+    const rightFile = right[id]
+    if (!leftFile || typeof leftFile !== 'object' || !rightFile || typeof rightFile !== 'object') {
+      return leftFile === rightFile
+    }
+    const leftData = leftFile as { version?: unknown; mimeType?: unknown; dataURL?: unknown }
+    const rightData = rightFile as { version?: unknown; mimeType?: unknown; dataURL?: unknown }
+    return leftData.version === rightData.version
+      && leftData.mimeType === rightData.mimeType
+      && leftData.dataURL === rightData.dataURL
+  })
+}
+
+function fingerprintNonViewportAppState(appState: AppState): string {
+  return JSON.stringify({
+    gridSize: appState.gridSize === 20 ? undefined : appState.gridSize,
+    viewBackgroundColor: appState.viewBackgroundColor === '#ffffff' ? undefined : appState.viewBackgroundColor,
+  })
+}
+
+function fingerprintPersistentAppState(appState: Readonly<{
+  zoom?: unknown
+  scrollX?: unknown
+  scrollY?: unknown
+  gridSize?: unknown
+  viewBackgroundColor?: unknown
+}>): string {
+  const zoomValue = appState.zoom && typeof appState.zoom === 'object'
+    ? (appState.zoom as { value?: unknown }).value
+    : appState.zoom
+  const zoom = typeof zoomValue === 'number' ? zoomValue : 1
+  const scrollX = typeof appState.scrollX === 'number' ? appState.scrollX : 0
+  const scrollY = typeof appState.scrollY === 'number' ? appState.scrollY : 0
+  return JSON.stringify({
+    zoom: zoom === 1 ? undefined : zoom,
+    scrollX: scrollX === 0 ? undefined : scrollX,
+    scrollY: scrollY === 0 ? undefined : scrollY,
+    gridSize: appState.gridSize === 20 ? undefined : appState.gridSize,
+    viewBackgroundColor: appState.viewBackgroundColor === '#ffffff' ? undefined : appState.viewBackgroundColor,
+  })
+}
+
+interface SearchRevealGeometry {
+  elementId: string
+  zoom: number
+  target: { left: number; top: number; right: number; bottom: number }
+  viewport: { left: number; top: number; right: number; bottom: number }
+}
+
+function readSearchRevealGeometry(
+  api: ExcalidrawImperativeAPI,
+  elementId: string,
+): SearchRevealGeometry | null {
+  const element = api.getSceneElements().find((candidate) => candidate.id === elementId)
+  if (!element) return null
+  const appState = api.getAppState()
+  const offsets = api.getViewportOffsets()
+  const [leftScene, topScene, rightScene, bottomScene] = getCommonBounds(
+    [element],
+    api.getSceneElementsMapIncludingDeleted(),
+  )
+  const topLeft = sceneCoordsToViewportCoords({ sceneX: leftScene, sceneY: topScene }, appState)
+  const bottomRight = sceneCoordsToViewportCoords({ sceneX: rightScene, sceneY: bottomScene }, appState)
+  return {
+    elementId,
+    zoom: appState.zoom.value,
+    target: {
+      left: topLeft.x - appState.offsetLeft,
+      top: topLeft.y - appState.offsetTop,
+      right: bottomRight.x - appState.offsetLeft,
+      bottom: bottomRight.y - appState.offsetTop,
+    },
+    viewport: {
+      left: offsets.left ?? 0,
+      top: offsets.top ?? 0,
+      right: appState.width - (offsets.right ?? 0),
+      bottom: appState.height - (offsets.bottom ?? 0),
+    },
+  }
+}
 
 function BoardEditorMainMenu({ menu }: { menu: BoardEditorMenuOptions }): React.ReactNode {
   const [renaming, setRenaming] = React.useState(false)
@@ -428,6 +557,7 @@ function ExcalidrawIslandContent({
   editorMenu,
   aiTrigger,
   onApiReady,
+  searchNavigation,
 }: ExcalidrawIslandRenderOptions): React.ReactNode {
   const [excalidrawAPI, setExcalidrawAPI] = React.useState<ExcalidrawImperativeAPI | null>(null)
   const handleExcalidrawAPI = React.useCallback((api: ExcalidrawImperativeAPI | null): void => {
@@ -457,6 +587,35 @@ function ExcalidrawIslandContent({
   })
 
   const handleChange = React.useCallback((elements: readonly OrderedExcalidrawElement[], appState: AppState, files: BinaryFiles) => {
+    if (!searchNavigation.initialRuntimeChangeHandled) {
+      searchNavigation.initialRuntimeChangeHandled = true
+      const matchesInitialScene = fingerprintElements(elements) === fingerprintElements(initialScene.elements)
+        && sameInitialFiles(files, initialScene.files)
+        && fingerprintPersistentAppState(appState) === fingerprintPersistentAppState(initialScene.appState)
+      if (matchesInitialScene) return
+    }
+
+    const guard = searchNavigation.guard
+    let guardToAdvance: SearchViewportPersistenceGuard | null = null
+    if (guard) {
+      if (searchNavigation.viewportInteractionSequence > guard.viewportInteractionSequence) {
+        // Input capture runs before Excalidraw's state callbacks. Stop filtering
+        // immediately so a user pan/zoom persists even if its scroll event
+        // notification arrives later.
+        searchNavigation.guard = null
+      } else {
+        const elementsFingerprint = fingerprintElements(elements)
+        const filesFingerprint = fingerprintFiles(files)
+        const nonViewportAppStateFingerprint = fingerprintNonViewportAppState(appState)
+        const sameContent = elementsFingerprint === guard.elementsFingerprint
+          && filesFingerprint === guard.filesFingerprint
+        if (sameContent && nonViewportAppStateFingerprint === guard.nonViewportAppStateFingerprint) return
+
+        // Save real edits while retaining the user's pre-search viewport.
+        guardToAdvance = guard
+        appState = { ...appState, ...guard.viewport }
+      }
+    }
     try {
       // This callback runs before the Vue bridge receives the scene. The
       // Asset Session can therefore make the pending Blob durable before a
@@ -471,7 +630,12 @@ function ExcalidrawIslandContent({
       appState: appState as unknown as Readonly<Record<string, unknown>>,
       files: files as unknown as Readonly<Record<string, unknown>>,
     })
-  }, [onAssetError, onAssetsChanged, onChange])
+    if (guardToAdvance && searchNavigation.guard === guardToAdvance) {
+      guardToAdvance.elementsFingerprint = fingerprintElements(elements)
+      guardToAdvance.filesFingerprint = fingerprintFiles(files)
+      guardToAdvance.nonViewportAppStateFingerprint = fingerprintNonViewportAppState(appState)
+    }
+  }, [initialScene, onAssetError, onAssetsChanged, onChange, searchNavigation])
 
   const initialData: ExcalidrawInitialDataState = {
     elements: initialScene.elements as readonly OrderedExcalidrawElement[],
@@ -548,6 +712,30 @@ export async function mountExcalidrawIsland(
   let currentAiTrigger = options.aiTrigger
   let currentAPI: ExcalidrawImperativeAPI | null = null
   let resolveAPI: ((api: ExcalidrawImperativeAPI) => void) | null = null
+  let unsubscribeScrollChange: (() => void) | null = null
+  let latestSearchRevealRequestId = 0
+  const searchNavigation: SearchNavigationContext = {
+    guard: null,
+    viewportInteractionSequence: 0,
+    initialRuntimeChangeHandled: false,
+  }
+  const revealTimers = new Set<ReturnType<typeof setTimeout>>()
+  const markViewportInteraction = (): void => { searchNavigation.viewportInteractionSequence += 1 }
+  const onPointerDown = (event: PointerEvent): void => {
+    const target = event.target instanceof Element ? event.target : null
+    const button = target?.closest('button')
+    const buttonLabel = `${button?.getAttribute('aria-label') ?? ''} ${button?.getAttribute('title') ?? ''} ${button?.textContent ?? ''}`
+    const zoomControl = /zoom|fit|缩放|放大|缩小|适合|适应|100%/iu.test(buttonLabel)
+    const handPan = currentAPI?.getAppState().activeTool.type === 'hand'
+    if (event.button !== 0 || zoomControl || handPan) markViewportInteraction()
+  }
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === ' ' || ['+', '-', '=', '0'].includes(event.key)) markViewportInteraction()
+  }
+  options.container.addEventListener('wheel', markViewportInteraction, true)
+  options.container.addEventListener('touchmove', markViewportInteraction, true)
+  options.container.addEventListener('pointerdown', onPointerDown, true)
+  options.container.addEventListener('keydown', onKeyDown, true)
   const apiReady = new Promise<ExcalidrawImperativeAPI>((resolve) => {
     resolveAPI = resolve
   })
@@ -562,6 +750,7 @@ export async function mountExcalidrawIsland(
       editorMenu: currentEditorMenu,
       aiTrigger: currentAiTrigger,
       initialScene: options.initialScene,
+      searchNavigation,
       onChange: options.onChange,
       onAssetsChanged: options.onAssetsChanged,
       onAssetError: options.onAssetError,
@@ -570,6 +759,13 @@ export async function mountExcalidrawIsland(
       onError: options.onError,
       onApiReady: (api) => {
         currentAPI = api
+        unsubscribeScrollChange?.()
+        unsubscribeScrollChange = api.onScrollChange?.(() => {
+          const guard = searchNavigation.guard
+          if (guard && searchNavigation.viewportInteractionSequence > guard.viewportInteractionSequence) {
+            searchNavigation.guard = null
+          }
+        }) ?? null
         resolveAPI?.(api)
         resolveAPI = null
       },
@@ -599,6 +795,66 @@ export async function mountExcalidrawIsland(
       if (!mounted || api.isDestroyed) throw new Error('Excalidraw is no longer available')
       await insertBoardImageIntoScene(api, { blob, mimeType, engineFileId }, () => mounted && currentAPI === api && !api.isDestroyed)
     },
+    async revealSearchElement(elementId: string, requestId: number): Promise<'revealed' | 'missing' | 'stale'> {
+      latestSearchRevealRequestId = Math.max(latestSearchRevealRequestId + 1, requestId)
+      const revealSequence = latestSearchRevealRequestId
+      if (!mounted) return 'stale'
+      const api = currentAPI ?? await apiReady
+      if (!mounted || revealSequence !== latestSearchRevealRequestId || currentAPI !== api || api.isDestroyed) return 'stale'
+
+      const target = api.getSceneElements().find((element) => element.id === elementId)
+      options.container.dataset.searchRevealRequestId = String(requestId)
+      options.container.dataset.searchRevealElementId = elementId
+      delete options.container.dataset.searchRevealGeometry
+      if (!target) return 'missing'
+
+      const appState = api.getAppState()
+      const sceneMap = api.getSceneElementsMapIncludingDeleted()
+      const initialBounds = getCommonBounds([target], sceneMap)
+      const offsets = api.getViewportOffsets()
+      const usableWidth = Math.max(1, appState.width - (offsets.left ?? 0) - (offsets.right ?? 0))
+      const usableHeight = Math.max(1, appState.height - (offsets.top ?? 0) - (offsets.bottom ?? 0))
+      const projectedWidth = (initialBounds[2] - initialBounds[0]) * appState.zoom.value
+      const projectedHeight = (initialBounds[3] - initialBounds[1]) * appState.zoom.value
+      const fit = appState.zoom.value < 0.45
+        || projectedWidth > usableWidth * 0.84
+        || projectedHeight > usableHeight * 0.84
+        ? 'scale-down' as const
+        : 'none' as const
+      const previousGuard = searchNavigation.guard
+      searchNavigation.guard = {
+        elementsFingerprint: fingerprintElements(api.getSceneElementsIncludingDeleted()),
+        filesFingerprint: fingerprintFiles(api.getFiles()),
+        nonViewportAppStateFingerprint: fingerprintNonViewportAppState(appState),
+        viewport: previousGuard?.viewport ?? { zoom: appState.zoom, scrollX: appState.scrollX, scrollY: appState.scrollY },
+        viewportInteractionSequence: previousGuard?.viewportInteractionSequence ?? searchNavigation.viewportInteractionSequence,
+      }
+
+      const reducedMotion = options.container.ownerDocument.defaultView
+        ?.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+      const animationMs = reducedMotion ? 0 : 260
+      api.setViewport({
+        target,
+        fit,
+        offsets: { ui: true },
+        animation: reducedMotion ? false : { duration: animationMs },
+      })
+      const writeGeometry = (): void => {
+        if (!mounted || revealSequence !== latestSearchRevealRequestId || currentAPI !== api || api.isDestroyed) return
+        const geometry = readSearchRevealGeometry(api, elementId)
+        if (geometry) options.container.dataset.searchRevealGeometry = JSON.stringify(geometry)
+      }
+      if (animationMs > 0) {
+        const timer = setTimeout(() => {
+          revealTimers.delete(timer)
+          writeGeometry()
+        }, animationMs + 80)
+        revealTimers.add(timer)
+      } else {
+        writeGeometry()
+      }
+      return 'revealed'
+    },
     getRuntimeScene(): ExcalidrawRuntimeScene {
       const api = currentAPI
       if (!mounted || !api || api.isDestroyed) throw new Error('Excalidraw is not ready')
@@ -611,6 +867,18 @@ export async function mountExcalidrawIsland(
     unmount(): void {
       if (!mounted) return
       mounted = false
+      searchNavigation.guard = null
+      for (const timer of revealTimers) clearTimeout(timer)
+      revealTimers.clear()
+      unsubscribeScrollChange?.()
+      unsubscribeScrollChange = null
+      options.container.removeEventListener('wheel', markViewportInteraction, true)
+      options.container.removeEventListener('touchmove', markViewportInteraction, true)
+      options.container.removeEventListener('pointerdown', onPointerDown, true)
+      options.container.removeEventListener('keydown', onKeyDown, true)
+      delete options.container.dataset.searchRevealRequestId
+      delete options.container.dataset.searchRevealElementId
+      delete options.container.dataset.searchRevealGeometry
       currentAPI = null
       libraryInstallHashGuard.dispose()
       root.unmount()

@@ -9,6 +9,11 @@ import { createBoardSearchProvider, type BoardSearchPayload } from '../../featur
 import { isNuvynShortcutBlocked } from '../../lib/keyboard'
 import { workspaceKindForPath, type WorkspaceKind } from '../../lib/workspace'
 import { clearSearchReveal, requestSearchReveal } from '../../composables/useSearchReveal'
+import {
+  clearBoardSearchReveal,
+  consumeBoardSearchReveal,
+  requestBoardSearchReveal,
+} from '../../features/board/boardSearchReveal'
 import { clearLinkNavigation } from '../../composables/useLinkNavigation'
 import { subscribeDiaryTeardown, useDiaryAccessSession } from '../../composables/diary/useDiaryAccessSession'
 import { clearDiarySearchOpen, requestDiaryEventSearchOpen, requestDiarySearchOpen, requestDiaryTaskSearchOpen } from '../../composables/diary/useDiarySearchNavigation'
@@ -38,7 +43,7 @@ const providers = computed(() => {
 })
 const canOpen = computed(() => (
   route.meta.workspace === true
-  && route.meta.chromeStyle !== 'immersive'
+  && (route.meta.chromeStyle !== 'immersive' || workspaceKind.value === 'board')
   && workspaceKind.value !== 'ledger'
 ))
 
@@ -56,6 +61,7 @@ watch(canOpen, (allowed) => {
 })
 
 watch([workspaceKind, diaryAccess.isUnlocked], ([kind, unlocked], [previousKind]) => {
+  if (previousKind === 'board' && kind !== 'board') clearBoardSearchReveal()
   if (kind !== 'diary' || !unlocked) {
     diaryProvider.clear?.()
     diaryEventProvider.clear?.()
@@ -78,6 +84,7 @@ const stopDiaryTeardown = subscribeDiaryTeardown(() => {
 })
 
 function commit(result: SearchResult): void {
+  if (result.type !== 'board') clearBoardSearchReveal()
   if (result.type === 'diary-day') {
     const payload = result.payload as Partial<DiarySearchPayload>
     if (!diaryAccess.isUnlocked.value || workspaceKind.value !== 'diary' || typeof payload.date !== 'string') {
@@ -134,9 +141,32 @@ function commit(result: SearchResult): void {
   if (result.type === 'board') {
     clearSearchReveal()
     clearLinkNavigation()
-    const boardId = (result.payload as Partial<BoardSearchPayload>).boardId
+    const payload = result.payload as Partial<BoardSearchPayload>
+    const boardId = payload.boardId
     if (typeof boardId === 'string' && boardId.length > 0) {
-      void router.push({ name: 'board-editor', params: { boardId } })
+      let revealRequestId: number | null = null
+      if (payload.match === 'body'
+        && typeof payload.elementId === 'string'
+        && payload.elementId.length > 0
+        && Number.isSafeInteger(payload.revision)
+        && (payload.revision ?? -1) >= 0) {
+        revealRequestId = requestBoardSearchReveal({
+          boardId,
+          elementId: payload.elementId,
+          revision: payload.revision!,
+        }).requestId
+      } else {
+        clearBoardSearchReveal()
+      }
+      void router.push({ name: 'board-editor', params: { boardId } }).then(() => {
+        const currentBoardId = router.currentRoute.value.params.boardId
+        const activeBoardId = Array.isArray(currentBoardId) ? currentBoardId[0] : currentBoardId
+        if (revealRequestId !== null && activeBoardId !== boardId) consumeBoardSearchReveal(revealRequestId)
+      }).catch(() => {
+        if (revealRequestId !== null) consumeBoardSearchReveal(revealRequestId)
+      })
+    } else {
+      clearBoardSearchReveal()
     }
   }
 }

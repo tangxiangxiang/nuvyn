@@ -14,6 +14,11 @@ const libraryMocks = vi.hoisted(() => ({
 
 const excalidrawMocks = vi.hoisted(() => ({
   convertToExcalidrawElements: vi.fn(() => [{ id: 'material-image-1' }]),
+  getCommonBounds: vi.fn(() => [100, 40, 180, 90]),
+  sceneCoordsToViewportCoords: vi.fn(({ sceneX, sceneY }: { sceneX: number; sceneY: number }, appState: { zoom: { value: number }; scrollX: number; scrollY: number; offsetLeft: number; offsetTop: number }) => ({
+    x: sceneX * appState.zoom.value + appState.scrollX + appState.offsetLeft,
+    y: sceneY * appState.zoom.value + appState.scrollY + appState.offsetTop,
+  })),
   viewportCoordsToSceneCoords: vi.fn(() => ({ x: 100, y: 100 })),
 }))
 
@@ -34,6 +39,8 @@ vi.mock('@excalidraw/excalidraw', () => ({
   Excalidraw: 'div',
   CaptureUpdateAction: { IMMEDIATELY: 'IMMEDIATELY' },
   convertToExcalidrawElements: excalidrawMocks.convertToExcalidrawElements,
+  getCommonBounds: excalidrawMocks.getCommonBounds,
+  sceneCoordsToViewportCoords: excalidrawMocks.sceneCoordsToViewportCoords,
   viewportCoordsToSceneCoords: excalidrawMocks.viewportCoordsToSceneCoords,
   MainMenu: Object.assign('main-menu', {
     Item: 'menu-item',
@@ -60,10 +67,95 @@ afterEach(() => {
   reactMocks.useState.mockClear()
   libraryMocks.useHandleLibrary.mockClear()
   excalidrawMocks.convertToExcalidrawElements.mockClear()
+  excalidrawMocks.getCommonBounds.mockClear()
+  excalidrawMocks.sceneCoordsToViewportCoords.mockClear()
   excalidrawMocks.viewportCoordsToSceneCoords.mockClear()
 })
 
+function getRenderedExcalidrawProps(): Record<string, unknown> {
+  const renderedContent = reactMocks.render.mock.calls[0]?.[0] as {
+    type: (props: unknown) => { props: { children: { props: Record<string, unknown> } } }
+    props: unknown
+  }
+  return renderedContent.type(renderedContent.props).props.children.props
+}
+
 describe('mountExcalidrawIsland', () => {
+  it('ignores the initial runtime snapshot when it only normalizes persisted defaults', async () => {
+    reactMocks.createRoot.mockReturnValue({ render: reactMocks.render, unmount: reactMocks.unmount })
+    const container = document.createElement('div')
+    const onChange = vi.fn()
+    const onAssetsChanged = vi.fn()
+    const persistedElements = [{ id: 'persisted-element', boundElements: null }]
+    const island = await mountExcalidrawIsland({
+      container,
+      initialScene: { elements: persistedElements, appState: {}, files: {} },
+      theme: 'light',
+      langCode: 'en',
+      onChange,
+      onAssetsChanged,
+    })
+    const handleChange = getRenderedExcalidrawProps().onChange as (
+      elements: unknown[],
+      appState: Record<string, unknown>,
+      files: Record<string, unknown>,
+    ) => void
+
+    handleChange(
+      [{ id: 'persisted-element', boundElements: [] }],
+      { zoom: { value: 1 }, scrollX: 0, scrollY: 0, gridSize: 20, viewBackgroundColor: '#ffffff' },
+      {},
+    )
+
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onAssetsChanged).not.toHaveBeenCalled()
+
+    handleChange(
+      [{ id: 'persisted-element', boundElements: [], version: 2 }],
+      { zoom: { value: 1 }, scrollX: 0, scrollY: 0, gridSize: 20, viewBackgroundColor: '#ffffff' },
+      {},
+    )
+
+    expect(onChange).toHaveBeenCalledOnce()
+    expect(onAssetsChanged).toHaveBeenCalledOnce()
+    island.unmount()
+  })
+
+  it('does not treat a same-size initial asset update as a no-op', async () => {
+    reactMocks.createRoot.mockReturnValue({ render: reactMocks.render, unmount: reactMocks.unmount })
+    const container = document.createElement('div')
+    const onChange = vi.fn()
+    const onAssetsChanged = vi.fn()
+    const initialSceneWithImage = {
+      elements: [],
+      appState: {},
+      files: { 'image-1': { version: 1, mimeType: 'image/png', dataURL: 'data:image/png;base64,AAAA' } },
+    }
+    const island = await mountExcalidrawIsland({
+      container,
+      initialScene: initialSceneWithImage,
+      theme: 'light',
+      langCode: 'en',
+      onChange,
+      onAssetsChanged,
+    })
+    const handleChange = getRenderedExcalidrawProps().onChange as (
+      elements: unknown[],
+      appState: Record<string, unknown>,
+      files: Record<string, unknown>,
+    ) => void
+
+    handleChange(
+      [],
+      { zoom: { value: 1 }, scrollX: 0, scrollY: 0, gridSize: 20, viewBackgroundColor: '#ffffff' },
+      { 'image-1': { version: 1, mimeType: 'image/png', dataURL: 'data:image/png;base64,BBBB' } },
+    )
+
+    expect(onChange).toHaveBeenCalledOnce()
+    expect(onAssetsChanged).toHaveBeenCalledOnce()
+    island.unmount()
+  })
+
   it('mounts, updates theme without recreating the root, and unmounts idempotently', async () => {
     reactMocks.createRoot.mockReturnValue({ render: reactMocks.render, unmount: reactMocks.unmount })
     const container = document.createElement('div')
@@ -181,6 +273,183 @@ describe('mountExcalidrawIsland', () => {
       blob: expect.any(Blob),
     })])
     expect(onChange).toHaveBeenCalledWith({ elements, appState, files })
+  })
+
+  it('reveals an active element through Excalidraw setViewport without changing the scene', async () => {
+    reactMocks.createRoot.mockReturnValue({ render: reactMocks.render, unmount: reactMocks.unmount })
+    const container = document.createElement('div')
+    Object.defineProperty(container.ownerDocument.defaultView, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({ matches: true })),
+    })
+    const target = { id: 'target-text', x: 100, y: 40, width: 80, height: 50, isDeleted: false }
+    const setViewport = vi.fn()
+    const api = {
+      isDestroyed: false,
+      getSceneElements: () => [target],
+      getSceneElementsIncludingDeleted: () => [target],
+      getSceneElementsMapIncludingDeleted: () => new Map([[target.id, target]]),
+      getAppState: () => ({
+        zoom: { value: 1 }, scrollX: 0, scrollY: 0, width: 800, height: 600, offsetLeft: 0, offsetTop: 0,
+      }),
+      getViewportOffsets: () => ({ left: 20, top: 40, right: 30, bottom: 10 }),
+      getFiles: () => ({}),
+      setViewport,
+      onScrollChange: () => () => {},
+    }
+    const island = await mountExcalidrawIsland({ container, initialScene, theme: 'light', langCode: 'en' })
+    const props = getRenderedExcalidrawProps()
+    ;(props.onExcalidrawAPI as (api: unknown) => void)(api)
+
+    await expect(island.revealSearchElement('target-text', 8)).resolves.toBe('revealed')
+
+    expect(setViewport).toHaveBeenCalledWith({
+      target,
+      fit: 'none',
+      offsets: { ui: true },
+      animation: false,
+    })
+    expect(container.dataset.searchRevealElementId).toBe('target-text')
+    expect(JSON.parse(container.dataset.searchRevealGeometry ?? 'null')).toMatchObject({
+      elementId: 'target-text',
+      target: { left: 100, top: 40, right: 180, bottom: 90 },
+      viewport: { left: 20, top: 40, right: 770, bottom: 590 },
+    })
+    island.unmount()
+  })
+
+  it('filters search-only viewport changes but keeps real edits and later manual navigation persistent', async () => {
+    reactMocks.createRoot.mockReturnValue({ render: reactMocks.render, unmount: reactMocks.unmount })
+    const container = document.createElement('div')
+    Object.defineProperty(container.ownerDocument.defaultView, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({ matches: true })),
+    })
+    const elements = [{ id: 'target-text', version: 1 }]
+    const files = {}
+    const originalViewport = { zoom: { value: 1 }, scrollX: 12, scrollY: -8 }
+    let appState = {
+      ...originalViewport,
+      width: 800,
+      height: 600,
+      offsetLeft: 0,
+      offsetTop: 0,
+      gridSize: 20,
+      viewBackgroundColor: '#ffffff',
+    }
+    const scrollSubscription: { listener: (() => void) | null } = { listener: null }
+    const api = {
+      isDestroyed: false,
+      getSceneElements: () => elements,
+      getSceneElementsIncludingDeleted: () => elements,
+      getSceneElementsMapIncludingDeleted: () => new Map([[elements[0]!.id, elements[0]]]),
+      getAppState: () => appState,
+      getViewportOffsets: () => ({ left: 0, top: 0, right: 0, bottom: 0 }),
+      getFiles: () => files,
+      setViewport: vi.fn(),
+      onScrollChange: (callback: () => void) => {
+        scrollSubscription.listener = callback
+        return () => { scrollSubscription.listener = null }
+      },
+    }
+    const onChange = vi.fn()
+    const onAssetsChanged = vi.fn()
+    const island = await mountExcalidrawIsland({
+      container, initialScene, theme: 'light', langCode: 'en', onChange, onAssetsChanged,
+    })
+    const props = getRenderedExcalidrawProps()
+    ;(props.onExcalidrawAPI as (api: unknown) => void)(api)
+    await island.revealSearchElement('target-text', 12)
+    const handleChange = props.onChange as (elements: unknown[], appState: Record<string, unknown>, files: unknown) => void
+    const searchViewport = { zoom: { value: 0.7 }, scrollX: 510, scrollY: -240, gridSize: 20, viewBackgroundColor: '#ffffff' }
+
+    handleChange(elements, searchViewport, files)
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onAssetsChanged).not.toHaveBeenCalled()
+
+    appState = { ...appState, ...searchViewport }
+    await island.revealSearchElement('target-text', 14)
+
+    const editedElements = [{ id: 'target-text', version: 2 }]
+    handleChange(editedElements, searchViewport, files)
+    expect(onChange).toHaveBeenCalledOnce()
+    expect(onChange.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ elements: editedElements }))
+    expect(onChange.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
+      appState: expect.objectContaining(originalViewport),
+    }))
+    expect(onAssetsChanged).toHaveBeenCalledOnce()
+
+    container.dispatchEvent(new Event('wheel'))
+    handleChange(editedElements, searchViewport, files)
+
+    expect(onChange).toHaveBeenCalledTimes(2)
+    expect(onChange.mock.calls[1]?.[0]).toEqual(expect.objectContaining({
+      appState: expect.objectContaining(searchViewport),
+    }))
+    scrollSubscription.listener?.()
+    island.unmount()
+  })
+
+  it('applies only the latest reveal request while the Excalidraw API is pending', async () => {
+    reactMocks.createRoot.mockReturnValue({ render: reactMocks.render, unmount: reactMocks.unmount })
+    const container = document.createElement('div')
+    const targets = [
+      { id: 'older-target', x: 100, y: 40, width: 80, height: 50, isDeleted: false },
+      { id: 'latest-target', x: 200, y: 80, width: 90, height: 55, isDeleted: false },
+    ]
+    const setViewport = vi.fn()
+    const api = {
+      isDestroyed: false,
+      getSceneElements: () => targets,
+      getSceneElementsIncludingDeleted: () => targets,
+      getSceneElementsMapIncludingDeleted: () => new Map(targets.map((target) => [target.id, target])),
+      getAppState: () => ({
+        zoom: { value: 1 }, scrollX: 0, scrollY: 0, width: 800, height: 600, offsetLeft: 0, offsetTop: 0,
+      }),
+      getViewportOffsets: () => ({ left: 0, top: 0, right: 0, bottom: 0 }),
+      getFiles: () => ({}),
+      setViewport,
+      onScrollChange: () => () => {},
+    }
+    const island = await mountExcalidrawIsland({ container, initialScene, theme: 'light', langCode: 'en' })
+    const firstReveal = island.revealSearchElement('older-target', 20)
+    const latestReveal = island.revealSearchElement('latest-target', 21)
+    ;(getRenderedExcalidrawProps().onExcalidrawAPI as (api: unknown) => void)(api)
+
+    await expect(firstReveal).resolves.toBe('stale')
+    await expect(latestReveal).resolves.toBe('revealed')
+    expect(setViewport).toHaveBeenCalledOnce()
+    expect(setViewport).toHaveBeenCalledWith(expect.objectContaining({ target: targets[1] }))
+    expect(container.dataset.searchRevealElementId).toBe('latest-target')
+    island.unmount()
+  })
+
+  it('safely ignores deleted or missing search targets', async () => {
+    reactMocks.createRoot.mockReturnValue({ render: reactMocks.render, unmount: reactMocks.unmount })
+    const container = document.createElement('div')
+    const setViewport = vi.fn()
+    const api = {
+      isDestroyed: false,
+      getSceneElements: () => [],
+      getSceneElementsIncludingDeleted: () => [],
+      getSceneElementsMapIncludingDeleted: () => new Map(),
+      getAppState: () => ({
+        zoom: { value: 1 }, scrollX: 0, scrollY: 0, width: 800, height: 600, offsetLeft: 0, offsetTop: 0,
+      }),
+      getViewportOffsets: () => ({ left: 0, top: 0, right: 0, bottom: 0 }),
+      getFiles: () => ({}),
+      setViewport,
+      onScrollChange: () => () => {},
+    }
+    const island = await mountExcalidrawIsland({ container, initialScene, theme: 'light', langCode: 'en' })
+    ;(getRenderedExcalidrawProps().onExcalidrawAPI as (api: unknown) => void)(api)
+
+    await expect(island.revealSearchElement('deleted-text', 13)).resolves.toBe('missing')
+
+    expect(setViewport).not.toHaveBeenCalled()
+    expect(container.dataset.searchRevealElementId).toBe('deleted-text')
+    expect(container.dataset.searchRevealGeometry).toBeUndefined()
+    island.unmount()
   })
 
   it('inserts a saved SVG material through the official Excalidraw scene API', async () => {

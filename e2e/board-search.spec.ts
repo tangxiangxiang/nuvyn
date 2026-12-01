@@ -2,8 +2,10 @@ import { expect, test } from './fixtures/auth'
 import {
   createBoardThroughUi,
   deleteBoardIfExists,
+  drawRectangle,
   getBoard,
   goBackToBoardHome,
+  readCheckpoint,
   waitForBoardSaved,
   waitForEditorReady,
 } from './helpers/board'
@@ -35,6 +37,29 @@ async function searchFor(page: import('@playwright/test').Page, query: string) {
   return { dialog, results: page.getByRole('option') }
 }
 
+async function searchForFromOpenBoard(page: import('@playwright/test').Page, query: string) {
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+p' : 'Control+p')
+  const dialog = page.getByRole('dialog', { name: /全局搜索|Global search/ })
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('textbox', { name: /搜索全部内容|Search all content/ }).fill(query)
+  return { dialog, results: page.getByRole('option') }
+}
+
+async function distantTextScene(page: import('@playwright/test').Page) {
+  return await page.evaluate(async () => {
+    const excalidraw = await import('/node_modules/.vite/deps/@excalidraw_excalidraw.js')
+    const elements = excalidraw.convertToExcalidrawElements([
+      { type: 'text', id: 'search-target-alpha', x: 16000, y: -12000, text: 'Alpha target in far north east', fontSize: 24 },
+      { type: 'text', id: 'search-target-beta', x: -18000, y: 14000, text: 'Beta target in far south west', fontSize: 24 },
+    ])
+    return {
+      engineData: { elements, fileMap: {} },
+      persistentAppState: { zoom: 1, scrollX: 0, scrollY: 0 },
+      assetRefs: [],
+    }
+  })
+}
+
 test('Ctrl/Cmd+P opens global search from Board after the app shell is ready', async ({ page }) => {
   await page.goto('/board')
   const searchButton = page.locator('.nav-search')
@@ -64,6 +89,7 @@ test('Board global search finds saved text, opens the canvas, and tracks saved r
     await textEditor.evaluate((element) => (element as HTMLTextAreaElement).blur())
     await waitForBoardSaved(page)
     const savedBoard = await getBoard(request, boardId)
+    const checkpointBeforeSearch = await readCheckpoint(page, boardId)
     expect(JSON.stringify(savedBoard.sceneRecord.scene.engineData)).toContain('死锁的四个必要条件')
 
     await page.goto('/board')
@@ -78,6 +104,11 @@ test('Board global search finds saved text, opens the canvas, and tracks saved r
     await bodyResult.click()
     await expect(page).toHaveURL(new RegExp(`/board/${boardId}$`))
     await waitForEditorReady(page)
+    const revealedRoot = page.locator('[data-board-excalidraw-root]')
+    await expect(revealedRoot).toHaveAttribute('data-search-reveal-element-id', /.+/)
+    await expect.poll(async () => revealedRoot.getAttribute('data-search-reveal-geometry')).not.toBeNull()
+    const checkpointAfterReveal = await readCheckpoint(page, boardId)
+    expect(checkpointAfterReveal).toEqual(checkpointBeforeSearch)
 
     await page.reload()
     await waitForEditorReady(page)
@@ -106,6 +137,204 @@ test('Board global search finds saved text, opens the canvas, and tracks saved r
     expect(removed.status()).toBe(204)
     await repeatSearch.dialog.getByRole('textbox', { name: /搜索全部内容|Search all content/ }).fill(title)
     await expect(repeatSearch.dialog.locator('.palette-empty')).toContainText(/没有找到相关内容|No matching results/)
+  } finally {
+    if (boardId) await deleteBoardIfExists(request, boardId)
+  }
+})
+
+test('Board body search reveals a distant element without saving navigation and keeps same-board search live', async ({ page, request }) => {
+  const title = `B9 E2E distant search ${Date.now()}`
+  let boardId = ''
+
+  try {
+    await page.goto('/board')
+    boardId = await createBoardThroughUi(page)
+    const renamed = await request.patch(`/api/board/${encodeURIComponent(boardId)}`, { data: { title } })
+    expect(renamed.status()).toBe(200)
+
+    const beforeSeed = await getBoard(request, boardId)
+    const seeded = await request.put(`/api/board/${encodeURIComponent(boardId)}/scene`, {
+      data: {
+        engine: 'excalidraw',
+        sceneVersion: 1,
+        expectedRevision: beforeSeed.sceneRecord.revision,
+        scene: await distantTextScene(page),
+      },
+    })
+    expect(seeded.status()).toBe(200)
+    await page.reload()
+    await waitForEditorReady(page)
+    await waitForBoardSaved(page)
+
+    const initialBoard = await getBoard(request, boardId)
+    const checkpointBeforeSearch = await readCheckpoint(page, boardId)
+    const initialElements = (initialBoard.sceneRecord.scene.engineData as { elements: Array<Record<string, unknown>> }).elements
+    const alpha = initialElements.find((element) => element.text === 'Alpha target in far north east')
+    const beta = initialElements.find((element) => element.text === 'Beta target in far south west')
+    expect(alpha).toMatchObject({ x: 16000, y: -12000 })
+    expect(beta).toMatchObject({ x: -18000, y: 14000 })
+    const betaElementId = beta?.id
+    expect(typeof betaElementId).toBe('string')
+    const viewportSize = page.viewportSize()
+    expect(viewportSize).not.toBeNull()
+    expect(Math.abs(Number(beta?.x))).toBeGreaterThan((viewportSize?.width ?? 0) * 4)
+    expect(Math.abs(Number(beta?.y))).toBeGreaterThan((viewportSize?.height ?? 0) * 4)
+    const initialViewport = initialBoard.sceneRecord.scene.persistentAppState
+    expect(initialViewport).toMatchObject({ zoom: 1, scrollX: 0, scrollY: 0 })
+
+    const sceneWrites: string[] = []
+    const boardReads: string[] = []
+    const onRequest = (request: import('@playwright/test').Request) => {
+      if (request.method() === 'PUT' && request.url().includes(`/api/board/${boardId}/scene`)) {
+        sceneWrites.push(request.postData() ?? request.url())
+      }
+      if (request.method() === 'GET' && request.url().includes(`/api/board/${boardId}`)) {
+        boardReads.push(request.url())
+      }
+    }
+    page.on('request', onRequest)
+    try {
+      const titleSearch = await searchForFromOpenBoard(page, title)
+      const titleResult = titleSearch.results.filter({ hasText: title })
+      await expect(titleResult).toHaveCount(1)
+      await titleResult.click()
+      await expect(page).toHaveURL(new RegExp(`/board/${boardId}$`))
+      await expect(page.locator('[data-board-excalidraw-root]')).not.toHaveAttribute('data-search-reveal-element-id', /.+/)
+
+      const root = page.locator('[data-board-excalidraw-root]')
+      const selectionButton = root.getByTestId('toolbar-selection')
+      const selectionStateBefore = await selectionButton.getAttribute('aria-pressed')
+      await expect(selectionButton).toBeVisible()
+      let releaseSceneWrite: (() => void) | null = null
+      let finishSceneWrite: (() => void) | null = null
+      let sceneWriteFinished: Promise<void> = Promise.resolve()
+      const sceneWriteGate = new Promise<void>((resolve) => { releaseSceneWrite = resolve })
+      await page.route(`**/api/board/${boardId}/scene`, async (route) => {
+        if (route.request().method() === 'PUT') {
+          sceneWriteFinished = new Promise<void>((resolve) => { finishSceneWrite = resolve })
+          await sceneWriteGate
+        }
+        try {
+          await route.continue()
+        } finally {
+          finishSceneWrite?.()
+          finishSceneWrite = null
+        }
+      })
+      let writesBeforeReveal = 0
+      let checkpointBeforeReveal: Awaited<ReturnType<typeof readCheckpoint>> = null
+      try {
+        await drawRectangle(page)
+        await expect.poll(() => sceneWrites.length).toBe(1)
+        writesBeforeReveal = sceneWrites.length
+        checkpointBeforeReveal = await readCheckpoint(page, boardId)
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+
+        await page.route('**/api/board/search', async (route) => {
+          const response = await route.fetch()
+          const payload = await response.json() as { items: Array<Record<string, unknown>> }
+          await route.fulfill({
+            response,
+            json: {
+              ...payload,
+              items: payload.items.map((item) => item.boardId === boardId && item.match === 'body'
+                ? { ...item, revision: initialBoard.sceneRecord.revision - 1 }
+                : item),
+            },
+          })
+        })
+        try {
+          const bodySearch = await searchForFromOpenBoard(page, 'Beta target in far south west')
+          const bodyResult = bodySearch.results.filter({ hasText: title })
+          await expect(bodyResult).toHaveCount(1)
+          await expect(bodyResult).toContainText(/正文|Content/)
+          await bodyResult.click()
+          await expect(page).toHaveURL(new RegExp(`/board/${boardId}$`))
+          await expect(root).toHaveAttribute('data-search-reveal-element-id', betaElementId as string)
+        } finally {
+          await page.unroute('**/api/board/search')
+        }
+
+        await expect.poll(async () => root.getAttribute('data-search-reveal-geometry')).not.toBeNull()
+        const geometry = await root.getAttribute('data-search-reveal-geometry')
+        const measured = JSON.parse(geometry ?? 'null') as {
+          elementId: string
+          zoom: number
+          target: { left: number; top: number; right: number; bottom: number }
+          viewport: { left: number; top: number; right: number; bottom: number }
+        }
+        expect(measured.elementId).toBe(betaElementId)
+        expect(measured.zoom).toBeGreaterThan(0)
+        expect(measured.target.left).toBeGreaterThanOrEqual(measured.viewport.left)
+        expect(measured.target.top).toBeGreaterThanOrEqual(measured.viewport.top)
+        expect(measured.target.right).toBeLessThanOrEqual(measured.viewport.right)
+        expect(measured.target.bottom).toBeLessThanOrEqual(measured.viewport.bottom)
+        const targetCenterX = (measured.target.left + measured.target.right) / 2
+        const targetCenterY = (measured.target.top + measured.target.bottom) / 2
+        const viewportCenterX = (measured.viewport.left + measured.viewport.right) / 2
+        const viewportCenterY = (measured.viewport.top + measured.viewport.bottom) / 2
+        expect(Math.abs(targetCenterX - viewportCenterX)).toBeLessThan((measured.viewport.right - measured.viewport.left) * 0.2)
+        expect(Math.abs(targetCenterY - viewportCenterY)).toBeLessThan((measured.viewport.bottom - measured.viewport.top) * 0.2)
+        await expect(selectionButton).toHaveAttribute('aria-pressed', selectionStateBefore ?? '')
+        await expect(root.locator('textarea[data-type="wysiwyg"]')).toHaveCount(0)
+
+        const betaGeometry = await root.getAttribute('data-search-reveal-geometry')
+        const nextBodySearch = await searchForFromOpenBoard(page, 'Alpha target in far north east')
+        const nextBodyResult = nextBodySearch.results.filter({ hasText: title })
+        await expect(nextBodyResult).toHaveCount(1)
+        await nextBodyResult.click()
+        await expect(root).toHaveAttribute('data-search-reveal-element-id', alpha?.id as string)
+        await expect.poll(async () => root.getAttribute('data-search-reveal-geometry')).not.toBeNull()
+        await expect.poll(async () => root.getAttribute('data-search-reveal-geometry')).not.toBe(betaGeometry)
+        const alphaGeometry = JSON.parse((await root.getAttribute('data-search-reveal-geometry')) ?? 'null') as {
+          elementId: string
+          target: { left: number; top: number; right: number; bottom: number }
+          viewport: { left: number; top: number; right: number; bottom: number }
+        }
+        expect(alphaGeometry.elementId).toBe(alpha?.id)
+        expect(alphaGeometry.target.left).toBeGreaterThanOrEqual(alphaGeometry.viewport.left)
+        expect(alphaGeometry.target.top).toBeGreaterThanOrEqual(alphaGeometry.viewport.top)
+        expect(alphaGeometry.target.right).toBeLessThanOrEqual(alphaGeometry.viewport.right)
+        expect(alphaGeometry.target.bottom).toBeLessThanOrEqual(alphaGeometry.viewport.bottom)
+
+        await page.waitForTimeout(350)
+        expect(sceneWrites, `Unexpected scene writes after search: ${sceneWrites.join('\n')}`).toHaveLength(writesBeforeReveal)
+        expect(boardReads).toEqual([])
+        const afterReveal = await getBoard(request, boardId)
+        expect(afterReveal.sceneRecord.revision).toBe(initialBoard.sceneRecord.revision)
+        expect(afterReveal.sceneRecord.scene).toEqual(initialBoard.sceneRecord.scene)
+        expect(await readCheckpoint(page, boardId)).toEqual(checkpointBeforeReveal)
+
+        releaseSceneWrite?.()
+        releaseSceneWrite = null
+        await waitForBoardSaved(page)
+        await page.unroute(`**/api/board/${boardId}/scene`)
+        const savedDraft = await getBoard(request, boardId)
+        expect(savedDraft.sceneRecord.revision).toBe(initialBoard.sceneRecord.revision + 1)
+        expect((savedDraft.sceneRecord.scene.engineData as { elements: Array<Record<string, unknown>> }).elements)
+          .toEqual(expect.arrayContaining([expect.objectContaining({ type: 'rectangle' })]))
+
+        await drawRectangle(page)
+        await waitForBoardSaved(page)
+        const afterEdit = await getBoard(request, boardId)
+        expect(afterEdit.sceneRecord.revision).toBe(initialBoard.sceneRecord.revision + 2)
+        expect((afterEdit.sceneRecord.scene.engineData as { elements: Array<Record<string, unknown>> }).elements)
+          .toEqual(expect.arrayContaining([
+            expect.objectContaining({ type: 'rectangle' }),
+            expect.objectContaining({ type: 'rectangle' }),
+          ]))
+        const savedViewport = afterEdit.sceneRecord.scene.persistentAppState
+        expect(savedViewport.zoom ?? 1).toBe(initialViewport.zoom)
+        expect(savedViewport.scrollX ?? 0).toBe(initialViewport.scrollX)
+        expect(savedViewport.scrollY ?? 0).toBe(initialViewport.scrollY)
+      } finally {
+        releaseSceneWrite?.()
+        await sceneWriteFinished
+        await page.unroute(`**/api/board/${boardId}/scene`)
+      }
+    } finally {
+      page.off('request', onRequest)
+    }
   } finally {
     if (boardId) await deleteBoardIfExists(request, boardId)
   }

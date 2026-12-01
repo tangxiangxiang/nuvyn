@@ -55,6 +55,10 @@ import {
   type BoardSaveState,
 } from '../features/board/saveCoordinator'
 import { useBoardFavorites } from '../composables/useBoardFavorites'
+import {
+  boardSearchRevealRequest,
+  consumeBoardSearchReveal,
+} from '../features/board/boardSearchReveal'
 import type { BoardAiTriggerOptions, BoardEditorMenuOptions } from '../features/board/engine/excalidraw/reactIsland'
 import type { BoardMaterial } from '../../shared/boardMaterialProtocol'
 import { createBoardReference } from '../lib/boardReferences'
@@ -118,6 +122,7 @@ const showAttachmentPicker = ref(false)
 const excalidrawHost = ref<{
   insertMaterial: (material: BoardMaterial) => Promise<void>
   insertImage: (blob: Blob, mimeType: string, engineFileId: string) => Promise<void>
+  revealSearchElement: (elementId: string, requestId: number) => Promise<'revealed' | 'missing' | 'stale'>
   getRuntimeScene: () => ExcalidrawRuntimeScene
 } | null>(null)
 const loadGeneration = ref(0)
@@ -628,6 +633,45 @@ function onHostReady(): void {
   if (status.value === 'hydrating') status.value = 'ready'
 }
 
+let searchRevealAttemptSequence = 0
+let activeSearchRevealRequestId: number | null = null
+
+async function tryBoardSearchReveal(): Promise<void> {
+  const request = boardSearchRevealRequest.value
+  if (!request || request.boardId !== boardId.value) return
+  if (status.value === 'error') {
+    consumeBoardSearchReveal(request.requestId)
+    return
+  }
+  const host = excalidrawHost.value
+  if (status.value !== 'ready' || session.value?.boardId !== request.boardId || !host) return
+  if (activeSearchRevealRequestId === request.requestId) return
+
+  const attempt = ++searchRevealAttemptSequence
+  const generation = loadGeneration.value
+  activeSearchRevealRequestId = request.requestId
+  try {
+    await host.revealSearchElement(request.elementId, request.requestId)
+  } catch {
+    // Search navigation is best-effort; a disappearing scene target is a no-op.
+  } finally {
+    if (activeSearchRevealRequestId === request.requestId) activeSearchRevealRequestId = null
+    if (attempt === searchRevealAttemptSequence
+      && loadGeneration.value === generation
+      && boardSearchRevealRequest.value?.requestId === request.requestId
+      && session.value?.boardId === request.boardId) {
+      // Missing or stale element IDs are intentionally consumed as a no-op.
+      consumeBoardSearchReveal(request.requestId)
+    }
+  }
+}
+
+watch(
+  [boardSearchRevealRequest, status, boardId, session, excalidrawHost],
+  () => { void tryBoardSearchReveal() },
+  { flush: 'post', immediate: true },
+)
+
 function hasIncompleteRuntimeImage(runtime: ExcalidrawRuntimeScene): boolean {
   return runtime.elements.some((element) => {
     if (!element || typeof element !== 'object' || Array.isArray(element)) return false
@@ -773,10 +817,19 @@ async function leaveAfterFlush(): Promise<boolean> {
   return leave
 }
 
-onBeforeRouteLeave(() => leaveAfterFlush())
-onBeforeRouteUpdate((to) => {
-  if (to.params.boardId === route.params.boardId) return true
+onBeforeRouteLeave(() => {
+  const pending = boardSearchRevealRequest.value
+  if (pending) consumeBoardSearchReveal(pending.requestId)
   return leaveAfterFlush()
+})
+onBeforeRouteUpdate(async (to) => {
+  if (to.params.boardId === route.params.boardId) return true
+  const pending = boardSearchRevealRequest.value
+  const nextBoardId = Array.isArray(to.params.boardId) ? to.params.boardId[0] : to.params.boardId
+  if (pending && pending.boardId !== nextBoardId) consumeBoardSearchReveal(pending.requestId)
+  const leave = await leaveAfterFlush()
+  if (!leave && pending?.boardId === nextBoardId) consumeBoardSearchReveal(pending.requestId)
+  return leave
 })
 
 function handleBeforeUnload(event: BeforeUnloadEvent): void {
@@ -1198,6 +1251,8 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   loadGeneration.value += 1
+  const pendingSearchReveal = boardSearchRevealRequest.value
+  if (pendingSearchReveal?.boardId === boardId.value) consumeBoardSearchReveal(pendingSearchReveal.requestId)
   clearGoShortcut()
   window.removeEventListener('beforeunload', handleBeforeUnload)
   window.removeEventListener('keydown', handleGoShortcut, true)

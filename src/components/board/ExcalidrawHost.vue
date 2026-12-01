@@ -86,12 +86,17 @@ async function insertImage(blob: Blob, mimeType: string, engineFileId: string): 
   await island.insertImage(blob, mimeType, engineFileId)
 }
 
+async function revealSearchElement(elementId: string, requestId: number): Promise<'revealed' | 'missing' | 'stale'> {
+  if (!island) return 'stale'
+  return island.revealSearchElement(elementId, requestId)
+}
+
 function getRuntimeScene(): ExcalidrawRuntimeScene {
   if (!island) throw new Error('Excalidraw is not ready')
   return island.getRuntimeScene()
 }
 
-defineExpose({ insertMaterial, insertImage, getRuntimeScene })
+defineExpose({ insertMaterial, insertImage, revealSearchElement, getRuntimeScene })
 </script>
 
 <template>
