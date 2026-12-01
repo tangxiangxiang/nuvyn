@@ -1,5 +1,6 @@
 import { Temporal } from '@js-temporal/polyfill'
 import type { LedgerAnalysisExportDto } from '../../../shared/ledgerAnalysis'
+import { downloadJson } from '../../lib/downloadJson'
 import { getLedgerAnalysisExport } from './api'
 
 export type { LedgerAnalysisAccountDto, LedgerAnalysisExportDto, LedgerAnalysisTransactionDto } from '../../../shared/ledgerAnalysis'
@@ -32,18 +33,5 @@ export function downloadLedgerAnalysisExport(data: LedgerAnalysisExportDto): voi
   const exportedAt = Temporal.Instant.from(data.exportedAt).toZonedDateTimeISO(data.timezone)
   const date = exportedAt.toPlainDate().toString()
   const time = [exportedAt.hour, exportedAt.minute, exportedAt.second].map((value) => String(value).padStart(2, '0')).join('-')
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
-  const objectUrl = URL.createObjectURL(blob)
-  let anchor: HTMLAnchorElement | undefined
-  try {
-    anchor = document.createElement('a')
-    anchor.href = objectUrl
-    anchor.download = `nuvyn-ledger-${date}_${time}.json`
-    anchor.hidden = true
-    document.body.appendChild(anchor)
-    anchor.click()
-  } finally {
-    anchor?.remove()
-    URL.revokeObjectURL(objectUrl)
-  }
+  downloadJson(data, `nuvyn-ledger-${date}_${time}.json`)
 }

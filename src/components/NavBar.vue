@@ -61,6 +61,7 @@ const props = withDefaults(defineProps<{
   zenModeTransitioning: false,
 })
 const emit = defineEmits<{
+  'open-diary-analysis-export': []
   'open-search': []
   'open-settings': []
   logout: []
@@ -184,7 +185,7 @@ function onNoteSpeechMenuSelect(key: string): void {
   else if (key === 'read-all') appShell?.noteSpeechReadAllCommand?.value?.()
 }
 
-let analysisExportHoveredScope: 'ledger' | null = null
+let analysisExportHoveredScope: 'ledger' | 'diary' | null = null
 let analysisExportRunning = false
 let analysisExportDisposed = false
 
@@ -199,7 +200,7 @@ function leaveAnalysisScopeChip(): void {
 }
 
 function enterScopeChip(scope: ScopeKey): void {
-  if (scope !== 'ledger' || analysisExportDisposed || !supportsAnalysisHover()) return
+  if ((scope !== 'ledger' && scope !== 'diary') || analysisExportDisposed || !supportsAnalysisHover()) return
   if (analysisExportHoveredScope === scope) return
   leaveAnalysisScopeChip()
   analysisExportHoveredScope = scope
@@ -226,6 +227,13 @@ function onAnalysisExportKeydown(event: KeyboardEvent): void {
     || event.ctrlKey || event.metaKey || event.altKey || isNuvynShortcutBlocked(event)
     || isDiaryTextEntryContext(event) || isDiaryShortcutBlocked(event)
     || event.composedPath().some((target) => target instanceof HTMLElement && target.isContentEditable)) return
+  if (scope === 'diary') {
+    if (isDiary.value && props.diaryUnlocked && !props.diaryLockBusy) {
+      event.preventDefault()
+      emit('open-diary-analysis-export')
+    }
+    return
+  }
   if (!isLedger.value) return
   const command = appShell?.ledgerAnalysisExportCommand?.value
   if (command) void runAnalysisExport(command)
@@ -1031,7 +1039,7 @@ onBeforeUnmount(() => {
           aria-controls="workspace-switcher-dialog"
           data-testid="mobile-workspace-selector"
           @click="workspacePickerOpen = true"
-          @mouseenter="isLedger && enterScopeChip('ledger')"
+          @mouseenter="isLedger ? enterScopeChip('ledger') : isDiary && enterScopeChip('diary')"
           @mouseleave="leaveAnalysisScopeChip"
         >
           <span class="mobile-workspace-label">{{ activeWorkspaceLabel }}</span>

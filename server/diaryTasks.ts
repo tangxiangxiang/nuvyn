@@ -749,6 +749,31 @@ export function diaryTaskStore(db: Database, owner: number, operation: DiaryBody
       const row = readSeriesRow(id)
       return row ? searchTargetForSeries(row, today) : null
     },
+    *analysisTasks() {
+      const rows = db.prepare('SELECT * FROM diary_tasks WHERE owner_user_id = ? ORDER BY id')
+        .iterate(owner) as Iterable<TaskRow>
+      for (const row of rows) {
+        operation.assertCurrent()
+        yield task(row)
+      }
+    },
+    *analysisSeries(start: string, end: string) {
+      const rows = db.prepare(`SELECT * FROM diary_task_series WHERE owner_user_id = ?
+        AND effective_from <= ? AND (until_date IS NULL OR until_date >= ?) ORDER BY effective_from, id`)
+        .iterate(owner, end, start) as Iterable<TaskSeriesRow>
+      const recorded = db.prepare(`SELECT * FROM diary_task_occurrences WHERE owner_user_id = ?
+        AND series_id = ? AND occurrence_date BETWEEN ? AND ? ORDER BY occurrence_date`)
+      function* readStates(seriesId: string) {
+        for (const row of recorded.iterate(owner, seriesId, start, end) as Iterable<TaskOccurrenceRow>) {
+          operation.assertCurrent()
+          yield { date: row.occurrence_date, ...occurrenceState(row, seriesId, row.occurrence_date).state }
+        }
+      }
+      for (const row of rows) {
+        operation.assertCurrent()
+        yield { series: series(row), states: readStates(row.id) }
+      }
+    },
     listTasks(cursor?: string, completed?: boolean): DiaryTaskPage {
       return listPage({ type: 'list', ...(completed === undefined ? {} : { completed }) }, cursor)
     },

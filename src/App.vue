@@ -21,6 +21,7 @@ import { createZenModeChord } from './views/zenModeChord'
 import { useDiaryAccessSession } from './composables/diary/useDiaryAccessSession'
 import { DiaryAccessContextKey } from './composables/diary/diaryAccessContext'
 import { AppShellContextKey, type NoteAiContextBridge } from './composables/appShellContext'
+import DiaryAnalysisExportDialog from './components/diary/DiaryAnalysisExportDialog.vue'
 import DiaryAccessDialog from './components/diary/DiaryAccessDialog.vue'
 import type { ScopeKey } from '../shared/scopeProtocol'
 import { boardMetadataSource } from './features/board/boardMetadataSource'
@@ -159,6 +160,15 @@ watch(isVaultRoute, (isVault) => {
   if (!isVault) noteAiContext.value = null
 }, { flush: 'sync' })
 const isDiaryRoute = computed(() => workspaceKind.value === 'diary')
+const diaryAnalysisExportOpen = ref(false)
+const canExportDiary = computed(() => isDiaryRoute.value && diaryAccess.isUnlocked.value
+  && auth.state.value === 'authenticated' && auth.transitionKind.value === null)
+function openDiaryAnalysisExport(): void {
+  if (canExportDiary.value) diaryAnalysisExportOpen.value = true
+}
+watch([canExportDiary, () => auth.user.value?.username], () => {
+  diaryAnalysisExportOpen.value = false
+}, { flush: 'sync' })
 const isLedgerRoute = computed(() => workspaceKind.value === 'ledger')
 const isBoardHomeRoute = computed(() => route.name === 'board' || route.name === 'board-folder')
 const usesWorkspacePullRefresh = computed(() => isLedgerRoute.value || isBoardHomeRoute.value || workspaceKind.value === 'diary')
@@ -558,6 +568,7 @@ provide(VaultViewModeKey, { mode: viewMode, set: setViewMode, toggle: toggleView
     :diary-unlocked="diaryAccess.isUnlocked.value"
     :diary-lock-busy="diaryLockBusy"
     @open-search="onOpenSearch"
+    @open-diary-analysis-export="openDiaryAnalysisExport"
     @open-settings="requestSettings"
     @logout="onLogout"
     @lock-diary="lockDiary"
@@ -623,6 +634,11 @@ provide(VaultViewModeKey, { mode: viewMode, set: setViewMode, toggle: toggleView
   <ToastHost />
   <ConfirmHost />
   <PromptHost />
+  <DiaryAnalysisExportDialog
+    :open="diaryAnalysisExportOpen"
+    :is-current="() => canExportDiary && diaryAnalysisExportOpen"
+    @close="diaryAnalysisExportOpen = false"
+  />
   <DiaryAccessDialog
     :open="diaryAccessOpen"
     :mode="diaryAccessMode"
