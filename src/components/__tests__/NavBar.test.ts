@@ -471,6 +471,7 @@ describe('NavBar — workspace picker', () => {
 
     expect(wrapper.find('.navbar').classes()).toContain('is-workspace')
     expect(wrapper.get('[data-testid="mobile-workspace-selector"]').text()).toBe('白板')
+    expect(wrapper.find('[data-testid="global-ai-trigger"]').exists()).toBe(false)
     await wrapper.get('[data-testid="mobile-workspace-selector"]').trigger('click')
     await flushPromises()
     expect(document.body.querySelector('[data-workspace="board"]')?.getAttribute('aria-current')).toBe('page')

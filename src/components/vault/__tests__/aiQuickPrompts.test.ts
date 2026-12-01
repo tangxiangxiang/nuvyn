@@ -35,14 +35,14 @@ describe('AI quick prompts by workspace', () => {
     expect(tasks.emptyHint).toBe('可以帮你拆解任务、梳理优先级。')
   })
 
-  it('describes Ledger analysis and Board assistance for their workspaces', () => {
+  it('describes Ledger analysis and leaves Board without AI prompts', () => {
     const ledger = resolveAiQuickPrompts({ workspace: 'ledger', diaryViewMode: 'diary', hasActiveNote: false, t })
     const board = resolveAiQuickPrompts({ workspace: 'board', diaryViewMode: 'diary', hasActiveNote: false, t })
 
     expect(ledger.prompts.map(({ label }) => label)).toEqual(['分析本月收支', '分析我的消费结构', '查看近期财务趋势'])
     expect(ledger.emptyHint).toBe('了解你的财务状况，合理规划每一笔钱。')
-    expect(board.prompts.map(({ label }) => label)).toEqual(['头脑风暴', '整理思路', '设计信息结构'])
-    expect(board.emptyHint).toBe('可以帮助你头脑风暴和整理思路。')
+    expect(board.prompts).toEqual([])
+    expect(board.emptyHint).toBe(t('ai.empty_hint_general'))
   })
 
   it('resolves translated prompts and hints in English', () => {

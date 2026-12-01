@@ -58,21 +58,13 @@ const diaryPromptGroups: Record<DiaryCalendarMode, PromptGroup> = {
   },
 }
 
-const workspaceGroups: Record<'ledger' | 'board', PromptGroup> = {
+const workspaceGroups: Record<'ledger', PromptGroup> = {
   ledger: {
     hint: 'ai.empty_hint_ledger',
     prompts: [
       ['quick_prompts.ledger.review.label', 'quick_prompts.ledger.review.text'],
       ['quick_prompts.ledger.spending.label', 'quick_prompts.ledger.spending.text'],
       ['quick_prompts.ledger.trend.label', 'quick_prompts.ledger.trend.text'],
-    ],
-  },
-  board: {
-    hint: 'ai.empty_hint_board',
-    prompts: [
-      ['quick_prompts.board.brainstorm.label', 'quick_prompts.board.brainstorm.text'],
-      ['quick_prompts.board.organize.label', 'quick_prompts.board.organize.text'],
-      ['quick_prompts.board.structure.label', 'quick_prompts.board.structure.text'],
     ],
   },
 }
@@ -88,7 +80,7 @@ export function resolveAiQuickPrompts(options: {
 
   if (workspace === 'vault') group = hasActiveNote ? noteWithDocument : noteWithoutDocument
   else if (workspace === 'diary') group = diaryPromptGroups[diaryViewMode]
-  else if (workspace === 'ledger' || workspace === 'board') group = workspaceGroups[workspace]
+  else if (workspace === 'ledger') group = workspaceGroups.ledger
 
   return {
     prompts: group?.prompts.map(([label, text]) => ({ label: t(label), text: t(text) })) ?? [],

@@ -420,7 +420,8 @@ describe('global AI panel', () => {
     expect(otherWorkspace.wrapper.findComponent(AiChatMessages).props('emptyHint')).toBe(useI18n().t('ai.empty_hint_ledger'))
   })
 
-  it.each(['diary', 'board'] as const)('shows a clean coming soon state in %s without loading AI data', async (workspaceKind) => {
+  it('shows a clean coming soon state in Diary without loading AI data', async () => {
+    const workspaceKind = 'diary'
     const { wrapper } = mountPanel(undefined, { workspaceKind })
     await flushPromises()
 
@@ -447,24 +448,22 @@ describe('global AI panel', () => {
     expect(getFinanceSkills).not.toHaveBeenCalled()
   })
 
-  it('keeps Note draft and conversation hidden but intact in Diary and Board', async () => {
+  it('keeps Note draft and conversation hidden but intact in Diary', async () => {
     const conversation = [{ id: 44, sessionId: 12, role: 'assistant' as const, content: 'Note conversation stays private', createdAt: 1 }]
     history.messages.value = conversation
     const { wrapper } = mountPanel(undefined, { workspaceKind: 'vault' })
     await flushPromises()
     await wrapper.get('textarea').setValue('Note draft stays here')
 
-    for (const workspaceKind of ['diary', 'board'] as const) {
-      await wrapper.setProps({ workspaceKind })
-      await nextTick()
-      expect(wrapper.find('[data-testid="ai-coming-soon"]').exists()).toBe(true)
-      expect(wrapper.findComponent(AiComposer).exists()).toBe(false)
-      expect(wrapper.findComponent(AiChatMessages).exists()).toBe(false)
-      expect(wrapper.text()).not.toContain('Note conversation stays private')
-      expect(history.messages.value).toEqual(conversation)
-      expect(history.createSession).not.toHaveBeenCalled()
-      expect(history.sendAndStream).not.toHaveBeenCalled()
-    }
+    await wrapper.setProps({ workspaceKind: 'diary' })
+    await nextTick()
+    expect(wrapper.find('[data-testid="ai-coming-soon"]').exists()).toBe(true)
+    expect(wrapper.findComponent(AiComposer).exists()).toBe(false)
+    expect(wrapper.findComponent(AiChatMessages).exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Note conversation stays private')
+    expect(history.messages.value).toEqual(conversation)
+    expect(history.createSession).not.toHaveBeenCalled()
+    expect(history.sendAndStream).not.toHaveBeenCalled()
 
     await wrapper.setProps({ workspaceKind: 'vault' })
     await nextTick()

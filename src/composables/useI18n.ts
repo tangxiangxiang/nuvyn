@@ -424,7 +424,6 @@ const STRINGS: Strings = {
     en: 'This request exceeds the selected model’s context window. Shorten the input or choose a model with a larger window. Your conversation is still saved.',
   },
   'ai.ledger_unavailable': { zh: '本次账本分析未能完成。请重试或缩短日期范围。', en: 'Ledger analysis could not be completed. Try again or use a shorter date range.' },
-  'ai.empty_hint_board': { zh: '可以帮助你头脑风暴和整理思路。', en: 'I can help you brainstorm and organize ideas.' },
   'ai.empty_hint_general': { zh: '可以和我讨论一般问题。', en: 'You can discuss general questions with me.' },
   'ai.clear_context': { zh: '清空上下文', en: 'Clear context' },
   'ai.clear_context_title': { zh: '清空这篇笔记的 AI 对话？', en: 'Clear this note’s AI conversation?' },
@@ -1243,21 +1242,6 @@ const STRINGS: Strings = {
   'quick_prompts.ledger.trend.text': {
     zh: '请分析我最近六个月的收入、支出和还款趋势，指出明显变化，并解释可能需要进一步了解的原因。',
     en: 'Analyze income, expenses and repayment trends over the last six months. Highlight notable changes and explain what might need a closer look.',
-  },
-  'quick_prompts.board.brainstorm.label': { zh: '头脑风暴', en: 'Brainstorm' },
-  'quick_prompts.board.brainstorm.text': {
-    zh: '我想围绕一个主题进行头脑风暴。请通过提问帮助我扩展思路，并整理出可行方向。',
-    en: 'I want to brainstorm around a topic. Ask questions to help expand my thinking and organize promising directions.',
-  },
-  'quick_prompts.board.organize.label': { zh: '整理思路', en: 'Organize ideas' },
-  'quick_prompts.board.organize.text': {
-    zh: '我有一些零散的想法。请帮助我识别它们之间的联系，并组织成清晰的结构。',
-    en: 'I have some scattered ideas. Help me identify their connections and organize them into a clear structure.',
-  },
-  'quick_prompts.board.structure.label': { zh: '设计信息结构', en: 'Design an information structure' },
-  'quick_prompts.board.structure.text': {
-    zh: '我想将一个主题组织成结构化的白板。请帮助我设计合理的层级和内容分组。',
-    en: 'I want to organize a topic into a structured board. Help me design a sensible hierarchy and content groups.',
   },
   'history.title': { zh: '历史', en: 'History' },
   'history.activity_label': { zh: '历史', en: 'History' },

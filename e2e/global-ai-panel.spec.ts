@@ -13,7 +13,6 @@ import type { AnyRecord } from './helpers/edit-program'
 import { ensureVaultLeftDrawerOpen, selectWorkspace } from './helpers/workspace-navigation'
 import { unlockDiary } from './helpers/diary-life'
 import {
-  boardCard,
   clearBoardRecovery,
   createBoardThroughUi,
   deleteBoardIfExists,
@@ -235,7 +234,6 @@ test('global AI maximizes below the navbar and restores its floating position an
     const layout = await panel.evaluate((element) => {
       const panelRect = element.getBoundingClientRect()
       const navbar = document.querySelector('.navbar')!.getBoundingClientRect()
-      const triggerRect = document.querySelector('[data-testid="immersive-global-ai-trigger"]')?.getBoundingClientRect()
       const messageList = element.querySelector('.ai-message-list')!.getBoundingClientRect()
       const composerCard = element.querySelector('.ai-composer-card')!.getBoundingClientRect()
       return {
@@ -243,7 +241,7 @@ test('global AI maximizes below the navbar and restores its floating position an
         right: panelRect.right,
         top: panelRect.top,
         bottom: panelRect.bottom,
-        chromeBottom: Math.max(navbar.bottom, triggerRect?.bottom ?? 0),
+        chromeBottom: navbar.bottom,
         borderRadius: getComputedStyle(element).borderRadius,
         boxShadow: getComputedStyle(element).boxShadow,
         messageLeft: messageList.left,
@@ -301,8 +299,7 @@ test('global AI maximizes below the navbar and restores its floating position an
   await expect(panel).not.toHaveClass(/\bis-maximized\b/)
   await expect.poll(async () => panel.evaluate((element) => {
     const navbarBottom = document.querySelector('.navbar')!.getBoundingClientRect().bottom
-    const immersiveTriggerBottom = document.querySelector('[data-testid="immersive-global-ai-trigger"]')?.getBoundingClientRect().bottom ?? 0
-    return element.getBoundingClientRect().top - Math.max(navbarBottom, immersiveTriggerBottom) - 8
+    return element.getBoundingClientRect().top - navbarBottom - 8
   })).toBeGreaterThanOrEqual(0)
   const restored = await panel.evaluate((element) => {
     const rect = element.getBoundingClientRect()
@@ -413,11 +410,9 @@ test('an in-flight Note response survives a workspace switch and later requests 
 
     await selectWorkspace(page, 'board')
     await expect(page).toHaveURL(/\/board(?:\/|$)/)
-    await expect.poll(async () => (
-      await page.getByTestId('global-ai-trigger').count()
-      + await page.getByTestId('immersive-global-ai-trigger').count()
-    )).toBeGreaterThan(0)
-    await expect(panel).toBeVisible()
+    await expect(page.getByTestId('global-ai-trigger')).toHaveCount(0)
+    await expect(page.getByTestId('immersive-global-ai-trigger')).toHaveCount(0)
+    await expect(panel).toBeHidden()
   } finally {
     releaseStream()
     await cleanupCreatedPaths(request, created)
@@ -446,7 +441,7 @@ test('a workspace modal takes priority over the floating AI panel and consumes t
   await expect(trigger).toBeFocused()
 })
 
-test('Diary and Board show a non-interactive AI status while Note and Ledger keep separate drafts', async ({ page }) => {
+test('Board has no AI entry while Diary keeps its status and Note and Ledger retain separate drafts', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 })
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'language', { configurable: true, get: () => 'zh-CN' })
@@ -483,17 +478,14 @@ test('Diary and Board show a non-interactive AI status while Note and Ledger kee
   expect(chatRequests).toBe(0)
 
   await selectWorkspace(page, 'board')
-  await expect(panel).toBeVisible()
-  await expect(panel.locator('[data-testid="ai-coming-soon"]')).toContainText('开发中')
-  await expect(panel.locator('.ai-coming-soon')).toContainText('当前模块的 AI 功能尚未开放，敬请期待。')
-  await expect(prompts).toHaveCount(0)
-  await expect(composer).toHaveCount(0)
-  await expect(panel.getByTestId('global-ai-new-session')).toHaveCount(0)
-  await expect(panel.getByTestId('global-ai-history')).toHaveCount(0)
+  await expect(panel).toBeHidden()
+  await expect(page.getByTestId('global-ai-trigger')).toHaveCount(0)
+  await expect(page.getByTestId('immersive-global-ai-trigger')).toHaveCount(0)
   expect(aiRequests).toHaveLength(requestsBeforeUnavailableWorkspaces)
 
   await selectWorkspace(page, 'diary')
   await unlockDiary(page)
+  await page.getByTestId('global-ai-trigger').click()
   await expect(panel).toBeVisible()
   await expect(panel.locator('[data-testid="ai-coming-soon"]')).toContainText('开发中')
   await expect(prompts).toHaveCount(0)
@@ -1269,7 +1261,7 @@ test('uses the Ledger panel shell across ordinary AI and Ledger workspaces', asy
   })
 })
 
-test('places the immersive AI trigger beside Excalidraw actions and restores the navbar trigger', async ({ page, request }) => {
+test('Board home and editor omit AI entries while shared AI remains available elsewhere', async ({ page, request }) => {
   let boardId = ''
   const aiRequests: string[] = []
   page.on('request', (requestEvent) => {
@@ -1277,78 +1269,40 @@ test('places the immersive AI trigger beside Excalidraw actions and restores the
     if (path.startsWith('/api/ai/')) aiRequests.push(path)
   })
   try {
-    await page.goto('/board')
+    await page.setViewportSize({ width: 1024, height: 768 })
+    await gotoVaultReady(page)
+    const globalTrigger = page.getByTestId('global-ai-trigger')
+    const panel = page.getByTestId('global-ai-panel')
+    await globalTrigger.click()
+    await expect(panel).toBeVisible()
+    const requestsBeforeBoard = aiRequests.length
+
+    await selectWorkspace(page, 'board')
+    await expect(page).toHaveURL(/\/board(?:\/|$)/)
     await expect(page.getByTestId('board-home')).toBeVisible()
-    const themeToggle = page.locator('.theme-toggle')
-    if (await page.locator('html').getAttribute('data-theme') !== 'light') await themeToggle.click()
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+    await expect(panel).toBeHidden()
+    await expect(globalTrigger).toHaveCount(0)
+    await expect(page.getByTestId('immersive-global-ai-trigger')).toHaveCount(0)
+    expect(aiRequests).toHaveLength(requestsBeforeBoard)
 
     boardId = await createBoardThroughUi(page)
-    const aiTrigger = page.getByTestId('immersive-global-ai-trigger')
     const nativeButton = page.locator('.layer-ui__wrapper__top-right .sidebar-trigger__label-element')
-    const panel = page.getByTestId('global-ai-panel')
-
-    await expect(page.getByTestId('global-ai-trigger')).toHaveCount(0)
-    await expect(aiTrigger).toHaveCount(1)
-    await expect(nativeButton).toBeVisible()
-    for (const width of [1280, 1024, 768]) {
-      await page.setViewportSize({ width, height: 840 })
-      const geometry = await page.evaluate(() => {
-        const ai = document.querySelector<HTMLElement>('[data-testid="immersive-global-ai-trigger"]')
-        const native = document.querySelector<HTMLElement>('.layer-ui__wrapper__top-right .sidebar-trigger__label-element')
-        if (!ai || !native) throw new Error('Excalidraw top-right actions are not mounted')
-        const aiRect = ai.getBoundingClientRect()
-        const nativeRect = native.getBoundingClientRect()
-        return { aiRight: aiRect.right, nativeLeft: nativeRect.left, gap: nativeRect.left - aiRect.right }
-      })
-      expect(geometry.aiRight).toBeLessThanOrEqual(geometry.nativeLeft)
-      expect(geometry.gap).toBeGreaterThanOrEqual(8)
-      await expect(aiTrigger).toBeInViewport()
-      await expect(nativeButton).toBeInViewport()
-    }
-
-    const requestsBeforeOpeningComingSoon = aiRequests.length
-    await aiTrigger.click()
-    await expect(panel).toBeVisible()
-    await expect(panel.locator('[data-testid="ai-coming-soon"]')).toContainText(/开发中|Coming soon/)
-    await expect(panel.getByTestId('global-ai-new-session')).toHaveCount(0)
-    await expect(panel.getByTestId('global-ai-history')).toHaveCount(0)
-    await expect(panel.locator('.ai-quick-prompt')).toHaveCount(0)
-    await expect(panel.locator('textarea')).toHaveCount(0)
-    expect(aiRequests).toHaveLength(requestsBeforeOpeningComingSoon)
-    await expect(aiTrigger).toHaveAttribute('aria-pressed', 'true')
-    await panel.getByTestId('global-ai-close').click()
-    await expect(panel).toBeHidden()
-    await expect(aiTrigger).toHaveAttribute('aria-pressed', 'false')
-
-    await nativeButton.click()
-    await expect(nativeButton).toHaveAttribute('aria-pressed', 'true')
-    await page.keyboard.press('Escape')
-    await expect(nativeButton).toHaveAttribute('aria-pressed', 'false')
-
-    await goBackToBoardHome(page)
-    await expect(page.getByTestId('immersive-global-ai-trigger')).toHaveCount(0)
-    await expect(page.getByTestId('global-ai-trigger')).toBeVisible()
-
-    if (await page.locator('html').getAttribute('data-theme') !== 'dark') await themeToggle.click()
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
-    await boardCard(page, boardId).getByRole('button', { name: /打开白板|Open Board/ }).click()
     await waitForEditorReady(page)
-    await expect(page.locator('[data-board-excalidraw-root] .excalidraw.theme--dark')).toBeVisible()
-    await page.setViewportSize({ width: 768, height: 840 })
-    const darkGeometry = await page.evaluate(() => {
-      const ai = document.querySelector<HTMLElement>('[data-testid="immersive-global-ai-trigger"]')!.getBoundingClientRect()
-      const native = document.querySelector<HTMLElement>('.layer-ui__wrapper__top-right .sidebar-trigger__label-element')!.getBoundingClientRect()
-      return native.left - ai.right
-    })
-    expect(darkGeometry).toBeGreaterThanOrEqual(8)
-
-    await aiTrigger.click()
-    await expect(panel).toBeVisible()
-    await goBackToBoardHome(page)
-    await expect(panel).toBeVisible()
-    await expect(page.getByTestId('global-ai-trigger')).toHaveAttribute('aria-pressed', 'true')
+    await expect(nativeButton).toBeVisible()
+    await expect(globalTrigger).toHaveCount(0)
     await expect(page.getByTestId('immersive-global-ai-trigger')).toHaveCount(0)
+    await expect(panel).toBeHidden()
+    expect(aiRequests).toHaveLength(requestsBeforeBoard)
+
+    await goBackToBoardHome(page)
+    await expect(page.getByTestId('board-home')).toBeVisible()
+    await expect(globalTrigger).toHaveCount(0)
+    await expect(page.getByTestId('immersive-global-ai-trigger')).toHaveCount(0)
+
+    await selectWorkspace(page, 'note')
+    await expect(globalTrigger).toBeVisible()
+    await globalTrigger.click()
+    await expect(panel).toBeVisible()
     await panel.getByTestId('global-ai-close').click()
     await expect(panel).toBeHidden()
   } finally {

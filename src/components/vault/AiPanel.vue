@@ -38,7 +38,7 @@ const appShell = inject(AppShellContextKey, null)
 const ordinaryHistory = useAiHistory()
 const ledgerHistory = useLedgerAiHistory(ordinaryHistory)
 const isLedger = computed(() => props.workspaceKind === 'ledger')
-const isComingSoon = computed(() => props.workspaceKind === 'diary' || props.workspaceKind === 'board')
+const isComingSoon = computed(() => props.workspaceKind === 'diary')
 const history = computed(() => isLedger.value ? ledgerHistory : ordinaryHistory)
 const ordinaryHistoryReady = ref(false)
 const title = computed(() => t(isLedger.value ? 'ai.finance' : 'ai.assistant'))
@@ -216,12 +216,7 @@ function readSavedPosition(): { left: number; top: number } | null {
 function workspaceChromeBottom(): number {
   const navbar = document.querySelector<HTMLElement>('.navbar')
   const navRect = navbar?.getBoundingClientRect()
-  const immersiveTrigger = document.querySelector<HTMLElement>('[data-testid="immersive-global-ai-trigger"]')
-  const triggerRect = immersiveTrigger?.getBoundingClientRect()
-  return Math.max(
-    navRect && navRect.height > 0 ? navRect.bottom : 0,
-    triggerRect && triggerRect.height > 0 ? triggerRect.bottom : 0,
-  )
+  return navRect && navRect.height > 0 ? navRect.bottom : 0
 }
 
 function updateWorkspaceChromeOffset(): void {

@@ -81,6 +81,7 @@ function registerNoteAiContext(context: NoteAiContextBridge): () => void {
 }
 
 function toggleGlobalAi(): void {
+  if (workspaceKind.value === 'board') return
   globalAiOpen.value = !globalAiOpen.value
 }
 
@@ -88,7 +89,7 @@ function closeGlobalAi(): void {
   if (!globalAiOpen.value) return
   globalAiOpen.value = false
   void nextTick(() => {
-    document.querySelector<HTMLElement>('[data-testid="global-ai-trigger"], [data-testid="immersive-global-ai-trigger"]')
+    document.querySelector<HTMLElement>('[data-testid="global-ai-trigger"]')
       ?.focus({ preventScroll: true })
   })
 }
@@ -186,6 +187,7 @@ watch(isLedgerRoute, (ledger) => {
 }, { immediate: true, flush: 'sync' })
 
 watch(workspaceKind, (kind, previous) => {
+  if (kind === 'board') globalAiOpen.value = false
   // Do not carry a Vault document's Zen state into Ledger or vice versa.
   if (kind !== previous) {
     exitZenMode()

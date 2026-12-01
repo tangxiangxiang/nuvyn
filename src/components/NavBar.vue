@@ -1150,7 +1150,7 @@ onBeforeUnmount(() => {
           <NIcon aria-hidden="true"><CalendarEvent /></NIcon>
         </NButton>
         <NButton
-          v-if="isWorkspace && !isImmersive"
+          v-if="isWorkspace && !isImmersive && !isBoard"
           class="global-ai-trigger"
           :class="{ 'is-active': appShell?.globalAiOpen?.value }"
           attr-type="button"

@@ -208,6 +208,8 @@ describe('mountExcalidrawIsland', () => {
 
     expect(renderedBoundary.props.children.props.onPaste).toBeUndefined()
     expect(renderedBoundary.props.children.props.UIOptions?.tools?.image).toBe(true)
+    expect((renderedBoundary.props.children.props as Record<string, unknown>).aiEnabled).toBe(false)
+    expect((renderedBoundary.props.children.props as Record<string, unknown>).renderTopRightUI).toBeUndefined()
     expect(onError).not.toHaveBeenCalled()
   })
 
