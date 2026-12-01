@@ -65,6 +65,7 @@ const currentMonth = computed(() => {
     : openingDateInputFromInstant(Date.now(), 'UTC').slice(0, 7))
 })
 const calendarMonth = computed(() => `${currentMonth.value}-01`)
+const bootstrapping = computed(() => store.workspaceState.value === 'BOOTSTRAPPING' || !workspaceReady.value)
 const today = computed(() => openingDateInputFromInstant(
   Date.now(),
   store.settings.value?.timezone ?? 'UTC',
@@ -390,31 +391,32 @@ async function retryWorkspace(): Promise<void> {
 </script>
 
 <template>
-  <main class="ledger-page ledger-finance-calendar-page" data-testid="ledger-finance-calendar-page">
-    <div v-if="store.workspaceState.value === 'BOOTSTRAPPING' || !workspaceReady" class="ledger-finance-calendar-state" data-testid="ledger-finance-calendar-loading" role="status">
-      <NSpin size="medium" :description="t('ledger.finance_calendar.loading_month')" />
-    </div>
-    <section v-else-if="store.workspaceState.value === 'RECOVERABLE_ERROR'" class="ledger-finance-calendar-error" role="alert">
+  <main class="calendar-layout ledger-finance-calendar-page" data-testid="ledger-finance-calendar-page">
+    <section v-if="!bootstrapping && store.workspaceState.value === 'RECOVERABLE_ERROR'" class="ledger-finance-calendar-error" role="alert">
       <span>{{ loadError || t('ledger.finance_calendar.workspace_error') }}</span>
       <button type="button" @click="retryWorkspace">{{ t('ledger.finance_calendar.retry') }}</button>
     </section>
-    <section v-else-if="!store.settings.value" class="ledger-finance-calendar-state" data-testid="ledger-finance-calendar-unavailable">
+    <section v-else-if="!bootstrapping && !store.settings.value" class="ledger-finance-calendar-state" data-testid="ledger-finance-calendar-unavailable">
       <NResult status="info" :title="t('ledger.finance_calendar.unavailable_title')" :description="t('ledger.finance_calendar.unavailable_description')" />
     </section>
-    <section v-else class="ledger-finance-calendar-content" :aria-busy="loading ? 'true' : undefined">
-      <div v-if="loadError" class="ledger-finance-calendar-error" role="alert">
+    <section v-else class="calendar-layout-stage">
+      <div v-if="!bootstrapping && loadError" class="ledger-finance-calendar-error" role="alert">
         <span>{{ loadError }}</span>
         <button type="button" @click="reloadCalendar(currentMonth)">{{ t('ledger.finance_calendar.retry') }}</button>
       </div>
-      <div v-else-if="loading && !calendar" class="ledger-finance-calendar-loading" role="status">
-        <NSpin size="small" :description="t('ledger.finance_calendar.loading_month')" />
-      </div>
-      <div v-else-if="calendar" ref="calendarHost" class="ledger-finance-calendar-host">
+      <div
+        v-else
+        ref="calendarHost"
+        class="ledger-finance-calendar-host"
+        :aria-busy="bootstrapping || loading || undefined"
+        :inert="!calendar || undefined"
+      >
         <SharedMonthCalendar
+          :key="calendarMonth"
           calendar-class="ledger-finance-month-calendar"
           modal-id="ledger-finance-lunar-calendar-modal"
           :today="today"
-          :timezone="calendar.timezone"
+          :timezone="calendar?.timezone ?? store.settings.value?.timezone"
           :selected-date="null"
           :month="calendarMonth"
           :revision="0"
@@ -426,7 +428,7 @@ async function retryWorkspace(): Promise<void> {
             <span
               v-if="dayAmountLabels[date]"
               class="ledger-finance-calendar-day-values"
-              :class="{ 'is-adjacent-month': date.slice(0, 7) !== calendar.month }"
+              :class="{ 'is-adjacent-month': date.slice(0, 7) !== currentMonth }"
               aria-hidden="true"
             >
               <span
@@ -440,6 +442,14 @@ async function retryWorkspace(): Promise<void> {
             </span>
           </template>
         </SharedMonthCalendar>
+      </div>
+      <div
+        v-if="bootstrapping || (loading && !calendar)"
+        class="ledger-finance-calendar-loading"
+        :data-testid="bootstrapping ? 'ledger-finance-calendar-loading' : undefined"
+        role="status"
+      >
+        <NSpin :size="bootstrapping ? 'medium' : 'small'" :description="t('ledger.finance_calendar.loading_month')" />
       </div>
     </section>
 
@@ -476,14 +486,8 @@ async function retryWorkspace(): Promise<void> {
   </main>
 </template>
 
+<style src="../components/calendar/calendarLayout.css"></style>
 <style scoped>
-.ledger-page { min-height: calc(100vh - var(--navbar-h, 52px)); box-sizing: border-box; background: var(--bg); }
-.ledger-finance-calendar-page {
-  width: min(100%, 920px);
-  margin: 0 auto;
-  padding: 28px 24px 52px;
-}
-.ledger-finance-calendar-content { min-width: 0; }
 .ledger-finance-calendar-host { width: 100%; min-width: 0; }
 .ledger-finance-calendar-day-values { position: absolute; inset: 0; display: block; pointer-events: none; }
 .ledger-finance-calendar-day-values > span { position: absolute; bottom: 1px; overflow: visible; font-size: var(--finance-calendar-amount-font-size, 10px); font-variant-numeric: tabular-nums; line-height: 14px; white-space: nowrap; }
@@ -491,13 +495,12 @@ async function retryWorkspace(): Promise<void> {
 .ledger-finance-calendar-day-values .is-outflow { right: 0; color: var(--ledger-expense); }
 .ledger-finance-calendar-day-values.is-adjacent-month > span { opacity: .58; }
 .ledger-finance-calendar-state { display: grid; min-height: min(70vh, 620px); place-items: center; color: var(--text-muted); }
-.ledger-finance-calendar-loading { display: grid; min-height: 440px; place-items: center; }
+.ledger-finance-calendar-loading { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
 .ledger-finance-calendar-error { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 120px; color: var(--text-muted); font-size: .84rem; }
 .ledger-finance-calendar-error button { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
 .ledger-finance-month-calendar { --ledger-income: var(--nuvyn-positive); --ledger-expense: var(--nuvyn-negative); }
 .ledger-finance-calendar-page { --ledger-income: var(--nuvyn-positive); --ledger-expense: var(--nuvyn-negative); --ledger-transfer: var(--nuvyn-info); }
 @media (max-width: 600px) {
-  .ledger-finance-calendar-page { padding: 20px 10px 32px; }
   .ledger-finance-calendar-host { --finance-calendar-amount-font-size: 8px; }
   .ledger-finance-calendar-day-values > span { line-height: 12px; }
 }

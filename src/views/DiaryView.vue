@@ -1576,9 +1576,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="diary-life" data-testid="diary-life">
+  <main class="calendar-layout" data-testid="diary-life">
     <template v-if="access.isUnlocked.value">
-      <div class="diary-life-calendar-stage">
+      <div class="calendar-layout-stage">
         <div v-if="calendarError" class="diary-life-error" role="alert">{{ calendarError }} <NButton text @click="retryCalendarStage()">重试</NButton></div>
         <DiaryLifeCalendar :markers="markers" :today="today" :selected-date="selected" :month="month" :revision="calendarRevision" :view-mode="mode" @select="open" @month="month = $event" />
       </div>
@@ -1757,24 +1757,8 @@ onBeforeUnmount(() => {
   </main>
 </template>
 
+<style src="../components/calendar/calendarLayout.css"></style>
 <style scoped>
-.diary-life {
-  width: 100%;
-  min-width: 0;
-  height: calc(100dvh - var(--navbar-h, 36px));
-  box-sizing: border-box;
-  padding: 24px 20px clamp(16px, 3dvh, 32px);
-  overflow: auto;
-  color: var(--text);
-  scrollbar-width: none;
-}
-.diary-life::-webkit-scrollbar { display: none; width: 0; height: 0; }
-.diary-life-calendar-stage {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  min-height: 100%;
-}
 .diary-life-error { margin-top: 8px; padding: 8px 0; }
 .diary-undated-task-notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 auto 12px; padding: 10px 14px; max-width: 1100px; border: 1px solid var(--border, #e5e7eb); border-radius: 12px; background: var(--surface-muted, #f9fafb); color: var(--text-muted, #6b7280); font-size: 13px; }
 .diary-undated-task-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
@@ -1804,7 +1788,6 @@ onBeforeUnmount(() => {
   .diary-day-list-add-button.n-button { width: 40px; min-width: 40px; height: 40px; opacity: .68; }
 }
 @media (prefers-reduced-motion: reduce) { .diary-day-list-add-button { transition: none; } }
-@media (max-width: 600px) { .diary-life { padding: 16px 8px clamp(16px, 3dvh, 32px); } }
 </style>
 <style>
 .diary-life-dialog:has(.day-list-content--empty) .n-card__content { padding-top: 0; padding-bottom: 0; }

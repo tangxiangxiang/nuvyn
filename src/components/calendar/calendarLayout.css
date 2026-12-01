@@ -1,0 +1,23 @@
+.calendar-layout {
+  width: 100%;
+  min-width: 0;
+  height: calc(100dvh - var(--navbar-h, 36px));
+  box-sizing: border-box;
+  padding: 24px 20px clamp(16px, 3dvh, 32px);
+  overflow: auto;
+  color: var(--text);
+  scrollbar-width: none;
+}
+
+.calendar-layout::-webkit-scrollbar { display: none; width: 0; height: 0; }
+
+.calendar-layout-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+@media (max-width: 600px) {
+  .calendar-layout { padding: 16px 8px clamp(16px, 3dvh, 32px); }
+}
