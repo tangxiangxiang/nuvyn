@@ -329,7 +329,7 @@ const STRINGS: Strings = {
   'ai.models_unavailable': { zh: '暂无可用模型，请先配置 AI Provider。', en: 'No available models. Configure an AI provider first.' },
   'ai.models_load_failed': { zh: '模型列表加载失败，请重试。', en: 'Could not load models. Try again.' },
   'ai.provider_anthropic': { zh: 'Anthropic', en: 'Anthropic' },
-  'ai.provider_openai': { zh: 'OpenAI 兼容', en: 'OpenAI compatible' },
+  'ai.provider_openai': { zh: 'OpenAI', en: 'OpenAI' },
   'ai.input_placeholder': { zh: '问问这篇文档，或描述你想做的事…', en: 'Ask about this document, or describe what you want to do…' },
   'ai.prompt_templates': { zh: '提示词模板', en: 'Prompt templates' },
   'ai.no_matching_prompts': { zh: '没有匹配的模板', en: 'No matching templates' },
