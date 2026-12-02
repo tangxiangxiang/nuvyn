@@ -1,6 +1,27 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 const mode = 'reading'
+const displayModes = ['light', 'dark'] as const
+const brandThemes = ['violet', 'ink'] as const
+const appearances = brandThemes.flatMap((brand) => displayModes.map((theme) => ({ brand, theme })))
+const layoutElements = [
+  'h1, h2, h3, h4, h5, h6, p',
+  'pre.shiki, .nuvyn-code-group',
+  'blockquote, .callout, [class^="markdown-container-"]',
+  'table, .math-inline .katex, .math-block .katex',
+  // The diagram hosts affect document layout. Markmap positions its own
+  // math labels asynchronously inside the host after the document is ready.
+  '.mermaid-widget-host, .markmap-widget-host',
+  'a:not(.header-anchor), img',
+].join(', ')
+
+async function setReadingAppearance(page: Page, appearance: (typeof appearances)[number]) {
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.addInitScript(({ brand, theme }) => {
+    localStorage.setItem('nuvyn.appearance.brand', brand)
+    localStorage.setItem('nuvyn.theme', theme)
+  }, appearance)
+}
 const alertTypes = ['note', 'tip', 'important', 'warning', 'caution'] as const
 const containerTypes = ['info', 'tip', 'warning', 'danger', 'details'] as const
 const noticePair: Record<(typeof containerTypes)[number], (typeof alertTypes)[number]> = {
@@ -41,12 +62,18 @@ const alertBodies = [
   '行为可能带来的负面影响。',
 ]
 
-for (const theme of ['light', 'dark'] as const) {
-  test(`${mode} ${theme} Markdown visual regression`, async ({ page }) => {
-    await page.addInitScript((value) => localStorage.setItem('nuvyn.theme', value), theme)
+for (const { brand, theme } of appearances) {
+  test(`${mode} ${brand} ${theme} Markdown visual regression`, async ({ page }) => {
+    await setReadingAppearance(page, { brand, theme })
     await page.goto(`/__markdown-test?mode=${mode}`)
     const article = page.locator(`.article.${mode}`)
     await expect(article).toBeVisible()
+    const image = article.getByRole('img', { name: 'Markdown image fixture' })
+    await expect(image).toBeVisible()
+    expect(await image.evaluate(async (element: HTMLImageElement) => {
+      await element.decode()
+      return [element.naturalWidth, element.naturalHeight, getComputedStyle(element).width, getComputedStyle(element).height]
+    })).toEqual([200, 200, '200px', '200px'])
     await expect(article).toContainText('Emoji: 😄 🚀 👍')
     await expect(article).toContainText('完成 🚀')
     await expect(article).toContainText('Unknown :not_an_emoji:')
@@ -290,6 +317,7 @@ for (const theme of ['light', 'dark'] as const) {
        → setData, rather than accidentally matching the article's math. */
     await expect(markmap.locator('.katex').first()).toBeVisible()
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    await expect(page.locator('html')).toHaveAttribute('data-brand-theme', brand)
     // The full-page snapshot continues to guard unrelated Markdown layout.
     // Plain/unknown code surfaces intentionally changed; their new geometry
     // and palette are asserted independently in both themes below. Restore
@@ -308,7 +336,8 @@ for (const theme of ['light', 'dark'] as const) {
         background-color: var(--code-bg);
       }
     ` })
-    await expect(page).toHaveScreenshot(`markdown-${mode}-${theme}.png`, {
+    const snapshotTheme = brand === 'violet' ? theme : `${brand}-${theme}`
+    await expect(page).toHaveScreenshot(`markdown-${mode}-${snapshotTheme}.png`, {
       fullPage: true,
       animations: 'disabled',
       mask: [article.locator('.mermaid-widget-host'), article.locator('.markmap-widget-host')],
@@ -317,9 +346,37 @@ for (const theme of ['light', 'dark'] as const) {
   })
 }
 
-for (const theme of ['light', 'dark'] as const) {
-  test('reading ' + theme + ' plain and grouped code use the same compact surface', async ({ page }) => {
-    await page.addInitScript((value) => localStorage.setItem('nuvyn.theme', value), theme)
+for (const theme of displayModes) {
+  test(`reading ${theme} Markdown layout is independent of the brand theme`, async ({ page }) => {
+    await setReadingAppearance(page, { brand: 'violet', theme })
+    await page.goto('/__markdown-test?mode=reading')
+    const article = page.locator('.article.reading')
+    await expect(article.locator('.mermaid-svg > svg')).toBeVisible()
+    await expect(article.locator('.markmap-widget-host .katex').first()).toBeVisible()
+    await article.getByRole('img', { name: 'Markdown image fixture' }).evaluate((image: HTMLImageElement) => image.decode())
+    await page.evaluate(() => document.fonts.ready)
+
+    const readLayout = () => article.evaluate((root, selector) => [root, ...root.querySelectorAll(selector)].map((element) => {
+      const { x, y, width, height } = element.getBoundingClientRect()
+      const { fontFamily, fontSize, lineHeight, marginTop, marginBottom } = getComputedStyle(element)
+      return { element: element.tagName, x, y, width, height, fontFamily, fontSize, lineHeight, marginTop, marginBottom }
+    }), layoutElements)
+
+    await expect(page.locator('html')).toHaveAttribute('data-brand-theme', 'violet')
+    const violet = await readLayout()
+    await page.evaluate(async () => {
+      const { useTheme } = await import('/src/composables/useTheme.ts')
+      useTheme().setBrandTheme('ink')
+    })
+    await expect(page.locator('html')).toHaveAttribute('data-brand-theme', 'ink')
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    await expect.poll(readLayout).toEqual(violet)
+  })
+}
+
+for (const { brand, theme } of appearances) {
+  test(`reading ${brand} ${theme} plain and grouped code use the same compact surface`, async ({ page }) => {
+    await setReadingAppearance(page, { brand, theme })
     await page.goto('/__markdown-test?mode=reading')
     const result = await page.evaluate(async () => {
       const { render } = await import('/src/lib/markdown.ts')

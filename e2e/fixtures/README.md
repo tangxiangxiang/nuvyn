@@ -1,5 +1,11 @@
 # Browser test fixtures
 
+## `markdown-reading-image.svg`
+
+The 200 × 200 image from the original Markdown reading snapshots is preserved
+as a test fixture. Keep its pixels and intrinsic size stable when application
+branding and icons change.
+
 ## `excalidraw-note-image.svg`
 
 The diagram in this fixture was authored specifically for Nuvyn tests and

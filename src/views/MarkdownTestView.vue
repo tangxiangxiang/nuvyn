@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onBeforeUnmount } from 'vue'
+import markdownReadingImage from '../../e2e/fixtures/markdown-reading-image.svg?url&no-inline'
 import ReadingPane from '../components/vault/ReadingPane.vue'
 import { createVaultContext } from '../composables/vault/context/createVaultContext'
 import { createVaultFileChanges } from '../composables/vault/context/fileChanges'
@@ -112,7 +113,7 @@ $$
 
 [[archive/example|有效 Wiki Link]] · [[missing-note|失效 Wiki Link]]
 
-![Nuvyn logo](/logo.svg?brand=water-seal-v3)
+![Markdown image fixture](${markdownReadingImage})
 
 ---
 
