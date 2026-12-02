@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
 import { test, expect } from './fixtures/auth'
-import { chooseDiaryAction, chooseDiaryDayAction, diaryEventDateInput, fillDiaryEventDate, diaryMonthLabel, openEmptyDiaryDay, saveDiaryDay, selectNaiveOption, unlockDiary } from './helpers/diary-life'
+import { chooseDiaryAction, chooseDiaryDayAction, diaryEventDateInput, fillDiaryEventDate, diaryMonthLabel, openEmptyDiaryDay, saveDiaryDay, selectNaiveOption, setDiaryAccessLock, unlockDiary } from './helpers/diary-life'
 import { lunarToSolar } from '../shared/lunarCalendar'
 
 const scrollTestImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==', 'base64')
@@ -1193,6 +1193,101 @@ test('clears the date highlight on Escape after opening with a pointer', async (
   await expect(dateAction).toHaveAttribute('aria-pressed', 'false')
   await expect(dateAction).toBeFocused()
   await expect.poll(focusRing).toBe('solid')
+
+  const focusReturnedThroughBody = await page.evaluate(() => {
+    const action = document.querySelector<HTMLButtonElement>(
+      '.diary-life-calendar [data-date="2026-11-15"] .life-date-action',
+    )
+    if (!action) return false
+    document.body.tabIndex = -1
+    document.body.focus()
+    const bodyReceivedFocus = document.activeElement === document.body
+    action.focus()
+    document.body.removeAttribute('tabindex')
+    return bodyReceivedFocus && document.activeElement === action
+  })
+  expect(focusReturnedThroughBody).toBe(true)
+  await expect.poll(focusRing).toBe('solid')
+})
+
+test('Diary unlock helper handles delayed status, remembered access, and password errors', async ({ page }) => {
+  const password = 'e2e-diary-access-password-strong-123'
+  const calendar = page.locator('.diary-life-calendar')
+  const accessDialog = page.locator('.diary-access-dialog')
+  const unlockButton = page.getByRole('button', { name: /解锁日程|Unlock Diary/i })
+  const originalPolicyResponse = await page.request.get('/api/diary/access/policy')
+  expect(originalPolicyResponse.ok(), await originalPolicyResponse.text()).toBe(true)
+  const originalMode = (await originalPolicyResponse.json()).mode as 'standard' | 'protected'
+  let releaseStatusResponse = () => {}
+  let statusRouteInstalled = false
+  let unlockButtonHandlerInstalled = false
+
+  try {
+    await page.goto('/diary')
+    if (originalMode === 'protected') {
+      await unlockDiary(page)
+      await setDiaryAccessLock(page, false, password)
+    }
+
+    await page.goto('/diary')
+    await unlockDiary(page)
+    await expect(calendar).toBeVisible()
+
+    await setDiaryAccessLock(page, true, password)
+    await unlockDiary(page, { rememberDevice: true })
+    await expect(calendar).toBeVisible()
+
+    // A fresh page must resume a remembered device before the helper runs.
+    await page.reload()
+    await expect(calendar).toBeVisible()
+    await unlockDiary(page)
+
+    const lockForFreshAccess = await page.request.post('/api/diary/access/lock')
+    expect(lockForFreshAccess.ok(), await lockForFreshAccess.text()).toBe(true)
+    await page.reload()
+    await expect(accessDialog).toBeVisible()
+    await expect(unlockDiary(page, { password: 'invalid-diary-password-123' }))
+      .rejects.toThrow(/Diary unlock failed: /)
+    await expect(accessDialog.locator('.diary-access-error')).toBeVisible()
+    await unlockDiary(page)
+    await expect(calendar).toBeVisible()
+
+    const lockForRace = await page.request.post('/api/diary/access/lock')
+    expect(lockForRace.ok(), await lockForRace.text()).toBe(true)
+    let releaseStatus!: () => void
+    const statusGate = new Promise<void>(resolve => { releaseStatus = resolve })
+    releaseStatusResponse = releaseStatus
+    await page.route('**/api/diary/access/status', async route => {
+      await statusGate
+      await route.continue()
+    }, { times: 1 })
+    statusRouteInstalled = true
+
+    await page.reload()
+    await expect(unlockButton).toBeVisible()
+    await page.addLocatorHandler(unlockButton, async () => {
+      releaseStatus()
+      await expect(accessDialog).toBeVisible()
+    }, { times: 1 })
+    unlockButtonHandlerInstalled = true
+
+    // The protected status finishes after the helper sees the entry and
+    // starts its click, so the app opens the dialog and hides that entry.
+    await unlockDiary(page)
+    await expect(calendar).toBeVisible()
+  } finally {
+    releaseStatusResponse()
+    if (statusRouteInstalled) await page.unroute('**/api/diary/access/status')
+    if (unlockButtonHandlerInstalled) await page.removeLocatorHandler(unlockButton)
+
+    const policyResponse = await page.request.get('/api/diary/access/policy')
+    expect(policyResponse.ok(), await policyResponse.text()).toBe(true)
+    if ((await policyResponse.json()).mode === 'protected') {
+      if (!await calendar.isVisible()) await unlockDiary(page)
+      await setDiaryAccessLock(page, false, password)
+    }
+    if (originalMode === 'protected') await setDiaryAccessLock(page, true, password)
+  }
 })
 
 test.describe('Diary local timezone boundary', () => {
@@ -1400,33 +1495,49 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 768, height: 1024 
 }
 
 test('closes the active day dialog when a save discovers the Diary was locked', async ({ page }) => {
+  const password = 'e2e-diary-access-password-strong-123'
+  const policyResponse = await page.request.get('/api/diary/access/policy')
+  expect(policyResponse.ok(), await policyResponse.text()).toBe(true)
+  const originalMode = (await policyResponse.json()).mode as 'standard' | 'protected'
+
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/diary')
-  await unlockDiary(page)
-  await openEmptyDiaryDay(page, page.locator('.diary-life-calendar [data-date$="-01-24"]'))
-  const dialog = page.getByTestId('diary-day-dialog')
-  await expect(dialog).toBeVisible()
-  await page.getByRole('textbox', { name: '第 1 条日记', exact: true }).fill('锁定前的未保存内容')
+  try {
+    await unlockDiary(page)
+    if (originalMode === 'standard') await setDiaryAccessLock(page, true, password)
+    await unlockDiary(page)
+    await openEmptyDiaryDay(page, page.locator('.diary-life-calendar [data-date$="-01-24"]'))
+    const dialog = page.getByTestId('diary-day-dialog')
+    await expect(dialog).toBeVisible()
+    await page.getByRole('textbox', { name: '第 1 条日记', exact: true }).fill('锁定前的未保存内容')
 
-  const lockStatus = await page.evaluate(async () => {
-    const response = await fetch('/api/diary/access/lock', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: '{}',
+    const lockStatus = await page.evaluate(async () => {
+      const response = await fetch('/api/diary/access/lock', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      })
+      return response.status
     })
-    return response.status
-  })
-  expect(lockStatus).toBe(200)
+    expect(lockStatus).toBe(200)
 
-  await saveDiaryDay(page)
-  await expect(dialog).toHaveCount(0)
-  const unlockButton = page.getByRole('button', { name: '解锁日程', exact: true })
-  await expect(unlockButton).toBeVisible()
-  await unlockButton.click()
-  await expect(page.getByRole('dialog', { name: /解锁日程|Unlock Schedule/ })).toBeVisible()
-  await expect(unlockButton).toBeHidden()
-  await page.getByTestId('diary-access-cancel').click()
-  await expect(unlockButton).toBeFocused()
+    await saveDiaryDay(page)
+    await expect(dialog).toHaveCount(0)
+    const unlockButton = page.getByRole('button', { name: '解锁日程', exact: true })
+    await expect(unlockButton).toBeVisible()
+    await unlockButton.click()
+    await expect(page.getByRole('dialog', { name: /解锁日程|Unlock Schedule/ })).toBeVisible()
+    await expect(unlockButton).toBeHidden()
+    await page.getByTestId('diary-access-cancel').click()
+    await expect(unlockButton).toBeFocused()
+  } finally {
+    const currentPolicy = await page.request.get('/api/diary/access/policy')
+    expect(currentPolicy.ok(), await currentPolicy.text()).toBe(true)
+    if (originalMode === 'standard' && (await currentPolicy.json()).mode === 'protected') {
+      if (!await page.locator('.diary-life-calendar').isVisible()) await unlockDiary(page)
+      await setDiaryAccessLock(page, false, password)
+    }
+  }
 })
 
 for (const [index, viewport] of [

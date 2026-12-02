@@ -63,7 +63,9 @@ export async function openEmptyDiaryDay(page: Page, cell: Locator, open = () => 
   await expect(page.getByTestId('diary-bullet-editor')).toBeVisible()
 }
 
-export async function unlockDiary(page: Page, rememberDevice = false) {
+export async function unlockDiary(page: Page, options: boolean | { rememberDevice?: boolean; password?: string } = {}) {
+  const unlockOptions = typeof options === 'boolean' ? { rememberDevice: options } : options
+  const submittedPassword = unlockOptions.password ?? 'e2e-diary-access-password-strong-123'
   const password = page.locator('#diary-access-password')
   const calendar = page.locator('.diary-life-calendar')
   const policy = await page.request.get('/api/diary/access/policy')
@@ -72,18 +74,65 @@ export async function unlockDiary(page: Page, rememberDevice = false) {
     await expect(calendar).toBeVisible()
     return
   }
+
   const unlockButton = page.getByRole('button', { name: /解锁日程|Unlock Diary/i })
-  await expect(password.or(calendar).or(unlockButton).first()).toBeVisible()
-  if (await calendar.isVisible()) return
-  if (!await password.isVisible()) {
-    await unlockButton.click()
-    await expect(password).toBeVisible()
+  const dialog = page.locator('.diary-access-dialog')
+  const accessError = dialog.locator('.diary-access-error')
+  const readUiState = async (): Promise<'calendar' | 'password' | 'unlock' | 'initializing'> => {
+    const [calendarVisible, passwordVisible, unlockVisible] = await Promise.all([
+      calendar.isVisible(),
+      password.isVisible(),
+      unlockButton.isVisible(),
+    ])
+    if (calendarVisible) return 'calendar'
+    if (passwordVisible) return 'password'
+    if (unlockVisible) return 'unlock'
+    return 'initializing'
   }
-  await password.fill('e2e-diary-access-password-strong-123')
-  if (rememberDevice) await page.getByTestId('diary-remember-device').click()
+
+  let unlockClickAttempted = false
+  while (true) {
+    await expect.poll(readUiState, { timeout: 10_000 }).not.toBe('initializing')
+    const state = await readUiState()
+    if (state === 'calendar') {
+      await expect(calendar).toBeVisible()
+      return
+    }
+    if (state === 'password') break
+
+    if (unlockClickAttempted) {
+      throw new Error('Diary unlock entry remained visible after it was clicked.')
+    }
+
+    unlockClickAttempted = true
+    try {
+      await unlockButton.click({ timeout: 1_000 })
+    } catch (error) {
+      if (!(error instanceof Error) || error.name !== 'TimeoutError') throw error
+    }
+    // The button handler first reconciles protected access status. The click
+    // can finish while that request is still pending, or time out after the
+    // dialog hides the button. Wait for the button to leave the UI state, then
+    // classify the resulting dialog, calendar, or initialization state.
+    await expect.poll(readUiState, { timeout: 10_000 }).not.toBe('unlock')
+  }
+
+  await password.fill(submittedPassword)
+  if (unlockOptions.rememberDevice) await page.getByTestId('diary-remember-device').click()
   const confirmation = page.locator('#diary-access-confirm')
-  if (await confirmation.count()) await confirmation.fill('e2e-diary-access-password-strong-123')
-  await page.locator('.diary-access-dialog').getByRole('button', { name: /Set up and unlock|Unlock|设置并解锁|解锁/, exact: true }).click()
+  if (await confirmation.count()) await confirmation.fill(submittedPassword)
+  await dialog.getByRole('button', { name: /Set up and unlock|Unlock|设置并解锁|解锁/, exact: true }).click()
+
+  await expect.poll(async () => {
+    if (await calendar.isVisible()) return 'calendar'
+    if (await accessError.isVisible()) return 'error'
+    return 'waiting'
+  }, { timeout: 10_000 }).not.toBe('waiting')
+
+  if (await accessError.isVisible()) {
+    const message = (await accessError.textContent())?.trim()
+    throw new Error(`Diary unlock failed: ${message || 'the access dialog reported an error.'}`)
+  }
   await expect(calendar).toBeVisible()
 }
 

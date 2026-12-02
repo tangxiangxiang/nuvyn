@@ -916,7 +916,15 @@ async function close() {
         delete trigger.dataset.diaryKeyboardReturn
         cleanup.abort()
       }
-      trigger.addEventListener('blur', clearRing, { signal: cleanup.signal })
+      trigger.addEventListener('blur', (event) => {
+        // Modal focus restoration can briefly move focus through body before
+        // returning it to the calendar button. Keep the keyboard ring for
+        // that handoff, and clear it once focus moves to another control.
+        if (event.relatedTarget === null
+          || event.relatedTarget === document.body
+          || event.relatedTarget === document.documentElement) return
+        clearRing()
+      }, { signal: cleanup.signal })
       trigger.addEventListener('pointerdown', clearRing, { signal: cleanup.signal })
       trigger.focus({ preventScroll: true })
     }
