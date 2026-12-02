@@ -1936,6 +1936,24 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
     return { height: getComputedStyle(header).flexBasis, rows: getComputedStyle(title).gridTemplateRows }
   })
   expect(headerGeometry).toEqual({ height: '98px', rows: '72px 26px' })
+  for (const viewport of [
+    { width: 320, height: 480 },
+    { width: 390, height: 568 },
+    { width: 768, height: 600 },
+    { width: 1280, height: 720 },
+  ]) {
+    await page.setViewportSize(viewport)
+    await calendar.locator('.life-month-picker').click()
+    const monthPanel = page.locator('.n-date-panel:visible').last()
+    await expect(monthPanel).toBeVisible()
+    const bounds = (await monthPanel.boundingBox())!
+    expect(bounds.x).toBeGreaterThanOrEqual(-1)
+    expect(bounds.y).toBeGreaterThanOrEqual(-1)
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(viewport.width + 1)
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(viewport.height + 1)
+    await page.keyboard.press('Escape')
+    await expect(monthPanel).toHaveCount(0)
+  }
   await page.setViewportSize({ width: 1280, height: 760 })
   const calendarViewport = await page.evaluate(() => {
     const page = document.querySelector<HTMLElement>('.ledger-finance-calendar-page')!

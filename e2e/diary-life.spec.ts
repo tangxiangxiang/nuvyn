@@ -1846,7 +1846,13 @@ for (const viewport of [
     await expect(arrows).toHaveCount(2)
     expect(Math.abs(center(calendarBox) - center(titleBox))).toBeLessThan(1)
     await calendar.getByTestId('diary-calendar-month-picker').click()
-    await expect(page.locator('.n-date-panel').first()).toBeVisible()
+    const monthPanel = page.locator('.n-date-panel:visible').last()
+    await expect(monthPanel).toBeVisible()
+    const monthPanelBounds = (await monthPanel.boundingBox())!
+    expect(monthPanelBounds.x).toBeGreaterThanOrEqual(-1)
+    expect(monthPanelBounds.y).toBeGreaterThanOrEqual(-1)
+    expect(monthPanelBounds.x + monthPanelBounds.width).toBeLessThanOrEqual(viewport.width + 1)
+    expect(monthPanelBounds.y + monthPanelBounds.height).toBeLessThanOrEqual(viewport.height + 1)
     await page.keyboard.press('Escape')
     await expect(page.locator('.n-date-panel')).toHaveCount(0)
     const left = (await arrows.first().boundingBox())!
@@ -1917,3 +1923,26 @@ for (const viewport of [
     await page.screenshot({ path: testInfo.outputPath('calendar-layout.png') })
   })
 }
+
+test('SharedMonthCalendar month picker stays in viewports with limited height', async ({ page }) => {
+  await page.goto('/diary')
+  await unlockDiary(page)
+  for (const viewport of [{ width: 768, height: 600 }, { width: 320, height: 480 }]) {
+    await page.setViewportSize(viewport)
+    for (const mode of ['diary', 'events', 'tasks'] as const) {
+      if (mode !== 'diary') await page.getByTestId(`diary-view-mode-${mode}`).click()
+      const calendar = page.locator('.diary-life-calendar')
+      await expect(calendar).toBeVisible()
+      await calendar.getByTestId('diary-calendar-month-picker').click()
+      const panel = page.locator('.n-date-panel:visible').last()
+      await expect(panel).toBeVisible()
+      const bounds = (await panel.boundingBox())!
+      expect(bounds.x).toBeGreaterThanOrEqual(-1)
+      expect(bounds.y).toBeGreaterThanOrEqual(-1)
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(viewport.width + 1)
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual(viewport.height + 1)
+      await page.keyboard.press('Escape')
+      await expect(panel).toHaveCount(0)
+    }
+  }
+})

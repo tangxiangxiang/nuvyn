@@ -245,6 +245,8 @@ async function retryPendingAccount(): Promise<void> {
         <LedgerDatePicker
           v-model="openingDate"
           label="期初日期"
+          :independent="!props.firstAccount"
+          required
           test-id="ledger-account-opening-date"
           :disabled="saving"
         />

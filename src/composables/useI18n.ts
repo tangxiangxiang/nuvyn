@@ -184,6 +184,8 @@ const STRINGS: Strings = {
   'diary_export.failed': { zh: '导出失败，请重试。', en: 'Export failed. Please try again.' },
   'diary_export.too_large': { zh: '导出范围过大，请缩小时间范围或减少分类。', en: 'The export is too large. Choose a shorter date range or fewer categories.' },
   'diary_export.invalid_range': { zh: '结束日期不得早于开始日期或晚于今天。', en: 'The end date must be on or after the start date and no later than today.' },
+  'diary.date_picker.select': { zh: '选择{label}', en: 'Select {label}' },
+  'diary.date_picker.clear': { zh: '清除{label}', en: 'Clear {label}' },
   'diary_access.unavailable': { zh: '日记访问暂时不可用，请稍后重试。', en: 'Diary access is temporarily unavailable. Try again later.' },
   'diary_access.lock': { zh: '锁定日记', en: 'Lock Diary' },
   'diary_access.policy_label': { zh: 'Diary 独立锁定', en: 'Diary access lock' },

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { NButton, NIcon, NInput, NModal, NTimePicker, type InputProps } from 'naive-ui'
+import { NButton, NIcon, NInput, NModal, NTimePicker, type InputInst, type InputProps } from 'naive-ui'
 import { Clock, X } from '@vicons/tabler'
 
 const props = withDefaults(defineProps<{
@@ -22,6 +22,7 @@ const show = ref(false)
 const panelOpen = ref(false)
 const inputValue = ref(props.modelValue ?? '')
 const draftTime = ref('')
+const input = ref<InputInst | null>(null)
 
 watch(() => props.modelValue, value => {
   inputValue.value = value ?? ''
@@ -45,17 +46,29 @@ function openPicker(): void {
 }
 
 function closePicker(): void {
+  if (!show.value) return
   panelOpen.value = false
   show.value = false
 }
 
+function restorePickerFocus(): void {
+  const element = input.value?.inputElRef
+  if (element?.isConnected && element.getClientRects().length && !props.disabled) input.value?.focus()
+}
+
+function updateModalShow(value: boolean): void {
+  if (value) show.value = true
+  else closePicker()
+}
+
 function updateInputValue(value: string): void {
+  if (props.disabled) return
   inputValue.value = value
   if (value === '') {
-    if (props.clearable && !props.disabled) emit('update:modelValue', null)
+    if (props.clearable) emit('update:modelValue', null)
     return
   }
-  if (!props.disabled && isValidTime(value)) emit('update:modelValue', value)
+  if (isValidTime(value)) emit('update:modelValue', value)
 }
 
 function restoreInputValue(): void {
@@ -64,7 +77,7 @@ function restoreInputValue(): void {
 }
 
 function updateDraft(value: string | null): void {
-  if (value && isValidTime(value)) draftTime.value = value
+  if (!props.disabled && value && isValidTime(value)) draftTime.value = value
 }
 
 function confirmTime(): void {
@@ -91,6 +104,7 @@ function handleDialogKeydown(event: KeyboardEvent): void {
 <template>
   <div class="diary-time-picker-control" :aria-label="props.label">
     <NInput
+      ref="input"
       class="diary-time-picker-input"
       :value="inputValue"
       :placeholder="props.placeholder ?? `请选择${props.label}`"
@@ -126,7 +140,7 @@ function handleDialogKeydown(event: KeyboardEvent): void {
       </template>
     </NInput>
 
-    <NModal v-model:show="show">
+    <NModal :show="show" @update:show="updateModalShow" @after-leave="restorePickerFocus">
       <section
         class="diary-time-picker-dialog"
         role="dialog"

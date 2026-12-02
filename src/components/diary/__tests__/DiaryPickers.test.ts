@@ -43,7 +43,7 @@ const pickerTestMountOptions = { global: { stubs: { ...naiveStubs, teleport: tru
 describe('DiaryDatePicker', () => {
   it('requires a valid enabled date for manual input and dialog confirmation', async () => {
     const blockedDate = '2027-12-09'
-    const blockedTimestamp = new Date(2027, 11, 9).getTime()
+    const blockedTimestamp = new Date(2027, 11, 9, 12).getTime()
     const isDateDisabled = vi.fn((timestamp: number) => timestamp === blockedTimestamp)
     const wrapper = mount(DiaryDatePicker, {
       props: {
@@ -67,6 +67,9 @@ describe('DiaryDatePicker', () => {
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
     await input.vm.$emit('update:value', '2027-12-10')
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toBe('2027-12-10')
+    await input.vm.$emit('update:value', '')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toBe('2027-12-10')
+    await wrapper.setProps({ required: false })
     await input.vm.$emit('update:value', '')
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toBeNull()
 
@@ -100,6 +103,10 @@ describe('DiaryDatePicker', () => {
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toBeNull()
     await wrapper.setProps({ disabled: true })
     expect(wrapper.get('.diary-date-picker-calendar').attributes('disabled')).toBeDefined()
+    const emittedBeforeDisabledInput = wrapper.emitted('update:modelValue')?.length
+    await input.vm.$emit('update:value', '2027-12-12')
+    expect(wrapper.emitted('update:modelValue')).toHaveLength(emittedBeforeDisabledInput ?? 0)
+    expect(input.props('value')).toBe('')
     wrapper.unmount()
   })
 })

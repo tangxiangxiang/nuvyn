@@ -137,3 +137,62 @@ test('tablet creation, transaction details and account editing remain within por
     await expect(edit).toBeHidden()
   }
 })
+
+test('Ledger opening-date dialogs remain above create and edit dialogs across screen sizes', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  const account = (await getAccounts(request)).find((item) => item.archivedAt === null)!
+  for (const viewport of [
+    { width: 1440, height: 900 },
+    { width: 768, height: 600 },
+    { width: 320, height: 640 },
+  ]) {
+    await page.setViewportSize(viewport)
+    await page.goto('/ledger/accounts')
+    await page.getByRole('button', { name: '新增账户', exact: true }).click()
+    const createModal = page.locator('.ledger-account-create-modal-card')
+    await expect(createModal).toBeVisible()
+    let trigger = createModal.getByRole('button', { name: '选择期初日期' })
+    await trigger.scrollIntoViewIfNeeded()
+    await trigger.tap()
+    let panel = page.locator('.n-date-panel:visible').last()
+    await expect(panel).toBeVisible()
+    let bounds = (await panel.boundingBox())!
+    expect(bounds.x).toBeGreaterThanOrEqual(-1)
+    expect(bounds.y).toBeGreaterThanOrEqual(-1)
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(viewport.width + 1)
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(viewport.height + 1)
+    const panelReceivesPointer = await panel.evaluate(node => {
+      const bounds = node.getBoundingClientRect()
+      const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)
+      return Boolean(hit && (hit === node || node.contains(hit)))
+    })
+    expect(panelReceivesPointer).toBe(true)
+    await page.keyboard.press('Escape')
+    await expect(panel).toHaveCount(0)
+    await expect(createModal).toBeVisible()
+    await expect(trigger).toBeFocused()
+    await createModal.getByRole('button', { name: '取消', exact: true }).tap()
+    await expect(createModal).toBeHidden()
+
+    await page.goto(`/ledger/accounts/${account.id}`)
+    await page.getByRole('button', { name: '编辑账户', exact: true }).tap()
+    const editModal = page.locator('.ledger-account-edit-modal-card')
+    await expect(editModal).toBeVisible()
+    trigger = editModal.getByRole('button', { name: '选择期初日期' })
+    await trigger.scrollIntoViewIfNeeded()
+    await trigger.tap()
+    panel = page.locator('.n-date-panel:visible').last()
+    await expect(panel).toBeVisible()
+    bounds = (await panel.boundingBox())!
+    expect(bounds.x).toBeGreaterThanOrEqual(-1)
+    expect(bounds.y).toBeGreaterThanOrEqual(-1)
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(viewport.width + 1)
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(viewport.height + 1)
+    await page.keyboard.press('Escape')
+    await expect(panel).toHaveCount(0)
+    await expect(editModal).toBeVisible()
+    await expect(trigger).toBeFocused()
+    await editModal.getByRole('button', { name: '取消', exact: true }).tap()
+    await expect(editModal).toBeHidden()
+  }
+})

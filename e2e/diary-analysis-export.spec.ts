@@ -77,7 +77,7 @@ test('opens with the real Diary shortcut in all views and downloads scoped UTF-8
   for (const name of ['Start date', 'End date']) {
     const input = modal(page).getByRole('group', { name, exact: true }).getByRole('textbox')
     await input.fill(date)
-    await input.press('Enter')
+    await input.blur()
     await expect(input).toHaveValue(date)
     await expect(input).toHaveCSS('text-decoration-line', 'none')
   }
@@ -98,6 +98,104 @@ test('opens with the real Diary shortcut in all views and downloads scoped UTF-8
   expect(data).not.toHaveProperty('todo')
   await copyFile(filePath, testInfo.outputPath('diary-analysis-example.json'))
   await expect(modal(page)).toBeHidden()
+})
+
+test('custom range date pickers stay above the export dialog and within the viewport', async ({ page }) => {
+  await page.goto('/diary')
+  await unlockDiary(page)
+  await openExport(page)
+  await modal(page).getByText('Custom', { exact: true }).click()
+
+  const startGroup = modal(page).getByRole('group', { name: 'Start date', exact: true })
+  const input = startGroup.getByRole('textbox')
+  const initialValue = await input.inputValue()
+  const pickerDialog = page.getByRole('dialog', { name: 'Start date', exact: true })
+
+  for (const viewport of [
+    { width: 1440, height: 900 },
+    { width: 768, height: 600 },
+    { width: 390, height: 600 },
+    { width: 320, height: 568 },
+  ]) {
+    await page.setViewportSize(viewport)
+    await startGroup.getByRole('button', { name: 'Select Start date' }).click()
+    await expect(pickerDialog).toBeVisible()
+    await expect(pickerDialog.getByRole('button', { name: 'Cancel' })).toBeVisible()
+    await expect(pickerDialog.getByRole('button', { name: 'Confirm' })).toBeVisible()
+    await expect(pickerDialog.locator('.n-date-panel-month__fast-prev')).toBeVisible()
+    await expect(pickerDialog.locator('.n-date-panel-month__fast-next')).toBeVisible()
+
+    const box = await pickerDialog.boundingBox()
+    expect(box).toBeTruthy()
+    expect(box!.x).toBeGreaterThanOrEqual(0)
+    expect(box!.y).toBeGreaterThanOrEqual(0)
+    expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width + 1)
+    expect(box!.y + box!.height).toBeLessThanOrEqual(viewport.height + 1)
+
+    if (viewport.width === 1440) {
+      await pickerDialog.locator('.n-date-panel-month__fast-prev').click()
+      await page.keyboard.press('Escape')
+      await expect(pickerDialog).toBeHidden()
+      await expect(modal(page)).toBeVisible()
+      await expect(input).toHaveValue(initialValue)
+    } else if (viewport.width === 768) {
+      await pickerDialog.locator('.n-date-panel-month__fast-prev').click()
+      await pickerDialog.getByRole('button', { name: 'Cancel' }).click()
+      await expect(pickerDialog).toBeHidden()
+      await expect(input).toHaveValue(initialValue)
+    } else {
+      await pickerDialog.getByRole('button', { name: 'Confirm' }).click()
+      await expect(pickerDialog).toBeHidden()
+      await expect(input).toHaveValue(initialValue)
+    }
+  }
+
+  await expect(modal(page)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(modal(page)).toBeHidden()
+})
+
+test('custom range date picker surface follows Ink and Violet light and dark themes', async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('nuvyn.theme')) localStorage.setItem('nuvyn.theme', 'light')
+    if (!localStorage.getItem('nuvyn.appearance.brand')) localStorage.setItem('nuvyn.appearance.brand', 'ink')
+  })
+  await page.goto('/diary')
+  await unlockDiary(page)
+
+  const combinations = [
+    { brand: 'ink', mode: 'light' },
+    { brand: 'ink', mode: 'dark' },
+    { brand: 'violet', mode: 'light' },
+    { brand: 'violet', mode: 'dark' },
+  ] as const
+
+  for (const [index, combination] of combinations.entries()) {
+    if (index > 0) {
+      await page.evaluate(({ brand, mode }) => {
+        localStorage.setItem('nuvyn.appearance.brand', brand)
+        localStorage.setItem('nuvyn.theme', mode)
+      }, combination)
+      await page.reload()
+      await unlockDiary(page)
+    }
+    await expect(page.locator('html')).toHaveAttribute('data-brand-theme', combination.brand)
+    await expect(page.locator('html')).toHaveAttribute('data-theme', combination.mode)
+
+    await openExport(page)
+    await modal(page).getByText('Custom', { exact: true }).click()
+    await modal(page).getByRole('button', { name: 'Select Start date' }).click()
+    const picker = page.getByRole('dialog', { name: 'Start date', exact: true })
+    await expect(picker).toBeVisible()
+    const backgroundColor = await picker.evaluate(element => getComputedStyle(element).backgroundColor)
+    expect(backgroundColor).not.toBe('transparent')
+    expect(backgroundColor).not.toBe('rgba(0, 0, 0, 0)')
+    await page.keyboard.press('Escape')
+    await expect(picker).toBeHidden()
+    await expect(modal(page)).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(modal(page)).toBeHidden()
+  }
 })
 
 test.describe('touch pointer', () => {

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
-import { NButton, NDatePicker, NIcon, NInput, NModal, type DatePickerProps, type InputProps } from 'naive-ui'
+import { NButton, NDatePicker, NIcon, NInput, NModal, type DatePickerProps, type InputInst, type InputProps } from 'naive-ui'
 import { Calendar, X } from '@vicons/tabler'
+import { useI18n } from '../../composables/useI18n'
 
 const props = withDefaults(defineProps<{
   modelValue: string | null
@@ -23,20 +24,23 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{ 'update:modelValue': [value: string | null] }>()
+const { t } = useI18n()
 const show = ref(false)
 const inputValue = ref(props.modelValue ?? '')
 const draftDate = ref('')
 const touchScreen = useMediaQuery('(pointer: coarse)')
+const input = ref<InputInst | null>(null)
 
 const pickerValue = computed(() => localTimestamp(draftDate.value))
 const canConfirmDate = computed(() => isSelectableDate(draftDate.value))
+const canClear = computed(() => props.clearable && !props.required)
 
 watch(() => props.modelValue, value => {
   inputValue.value = value ?? ''
 })
 
 watch(() => props.disabled, disabled => {
-  if (disabled) show.value = false
+  if (disabled) closePicker()
 })
 
 function localTimestamp(value: string): number | null {
@@ -45,7 +49,12 @@ function localTimestamp(value: string): number | null {
   const year = Number(match[1])
   const month = Number(match[2])
   const day = Number(match[3])
-  const date = new Date(year, month - 1, day)
+  // Naive UI's calendar panel uses the browser's local calendar coordinate.
+  // Noon avoids common DST midnight gaps; only the YYYY-MM-DD civil value is
+  // ever emitted or persisted by this control.
+  const date = new Date(0)
+  date.setFullYear(year, month - 1, day)
+  date.setHours(12, 0, 0, 0)
   if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null
   return date.getTime()
 }
@@ -75,21 +84,38 @@ function openPicker(): void {
   show.value = true
 }
 
+function closePicker(): void {
+  if (!show.value) return
+  show.value = false
+}
+
+function restorePickerFocus(): void {
+  const element = input.value?.inputElRef
+  if (element?.isConnected && element.getClientRects().length && !props.disabled) input.value?.focus()
+}
+
+function updateModalShow(value: boolean): void {
+  if (value) show.value = true
+  else closePicker()
+}
+
 function updateInputValue(value: string): void {
+  if (props.disabled) return
   inputValue.value = value
   if (value === '') {
-    if (props.clearable && !props.disabled) emit('update:modelValue', null)
+    if (canClear.value) emit('update:modelValue', null)
     return
   }
-  if (!props.disabled && isSelectableDate(value)) emit('update:modelValue', value)
+  if (isSelectableDate(value)) emit('update:modelValue', value)
 }
 
 function restoreInputValue(): void {
-  if (!inputValue.value && props.clearable) return
+  if (!inputValue.value && canClear.value) return
   if (!isSelectableDate(inputValue.value)) inputValue.value = props.modelValue ?? ''
 }
 
 function updateDraft(value: string | null, timestamp: number | null): void {
+  if (props.disabled) return
   const nextDate = typeof timestamp === 'number' && Number.isFinite(timestamp)
     ? localDateFromTimestamp(timestamp)
     : value ?? ''
@@ -100,11 +126,11 @@ function updateDraft(value: string | null, timestamp: number | null): void {
 function confirmDate(): void {
   if (!canConfirmDate.value || props.disabled) return
   emit('update:modelValue', draftDate.value)
-  show.value = false
+  closePicker()
 }
 
 function clearDate(): void {
-  if (props.disabled) return
+  if (props.disabled || !canClear.value) return
   inputValue.value = ''
   emit('update:modelValue', null)
 }
@@ -113,6 +139,7 @@ function clearDate(): void {
 <template>
   <div class="diary-date-picker-control" :aria-label="props.label">
     <NInput
+      ref="input"
       class="diary-date-picker-input"
       :value="inputValue"
       :placeholder="props.placeholder ?? `请选择${props.label}`"
@@ -134,10 +161,10 @@ function clearDate(): void {
       <template #suffix>
         <span class="diary-date-picker-suffix">
           <button
-            v-if="props.clearable && props.modelValue"
+            v-if="canClear && props.modelValue"
             type="button"
             class="diary-date-picker-clear"
-            :aria-label="`清除${props.label}`"
+            :aria-label="t('diary.date_picker.clear', { label: props.label })"
             :disabled="props.disabled"
             @click.stop="clearDate"
           >
@@ -146,7 +173,8 @@ function clearDate(): void {
           <button
             type="button"
             class="diary-date-picker-calendar"
-            :aria-label="`选择${props.label}`"
+            :aria-label="t('diary.date_picker.select', { label: props.label })"
+            aria-haspopup="dialog"
             :disabled="props.disabled"
             @click.stop="openPicker"
           >
@@ -156,8 +184,8 @@ function clearDate(): void {
       </template>
     </NInput>
 
-    <NModal v-model:show="show">
-      <section class="diary-date-picker-dialog" role="dialog" aria-modal="true" :aria-label="`选择${props.label}`">
+    <NModal :show="show" @update:show="updateModalShow" @after-leave="restorePickerFocus">
+      <section class="diary-date-picker-dialog" role="dialog" aria-modal="true" :aria-label="props.label">
         <NDatePicker
           class="diary-date-picker-panel"
           panel
@@ -172,8 +200,8 @@ function clearDate(): void {
           @update:formatted-value="updateDraft"
         />
         <div class="diary-date-picker-actions">
-          <NButton attr-type="button" @click="show = false">取消</NButton>
-          <NButton attr-type="button" type="primary" :disabled="!canConfirmDate || props.disabled" @click="confirmDate">确认</NButton>
+          <NButton attr-type="button" @click="closePicker()">{{ t('common.cancel') }}</NButton>
+          <NButton attr-type="button" type="primary" :disabled="!canConfirmDate || props.disabled" @click="confirmDate">{{ t('common.confirm') }}</NButton>
         </div>
       </section>
     </NModal>

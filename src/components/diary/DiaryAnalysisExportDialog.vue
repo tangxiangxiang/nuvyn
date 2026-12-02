@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { Temporal } from '@js-temporal/polyfill'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { NButton, NCheckbox, NDatePicker, NModal, NRadio, NRadioGroup } from 'naive-ui'
+import { NButton, NCheckbox, NModal, NRadio, NRadioGroup } from 'naive-ui'
 import { DIARY_ANALYSIS_CATEGORIES, DIARY_ANALYSIS_MODES, type DiaryAnalysisCategory, type DiaryAnalysisMode } from '../../../shared/diaryAnalysis'
 import { civilDate, localToday } from '../../../shared/diaryLife'
 import { captureDiarySessionGeneration, isDiarySessionGenerationCurrent, subscribeDiaryTeardown } from '../../composables/diary/useDiaryAccessSession'
 import { useI18n } from '../../composables/useI18n'
 import { diaryLifeApi, DiaryLifeApiError } from '../../lib/diary-life-api'
 import { downloadJson } from '../../lib/downloadJson'
+import DiaryDatePicker from './DiaryDatePicker.vue'
 
 const props = defineProps<{ open: boolean; isCurrent: () => boolean }>()
 const emit = defineEmits<{ close: [] }>()
@@ -112,27 +113,27 @@ async function exportDiary(): Promise<void> {
         <NRadioGroup v-model:value="mode" class="diary-export-options" :disabled="busy">
           <NRadio v-for="value in DIARY_ANALYSIS_MODES" :key="value" :value="value">{{ t(`diary_export.${value}`) }}</NRadio>
         </NRadioGroup>
-        <div v-if="mode === 'custom'" class="diary-export-dates" @keydown.enter.prevent>
+        <div v-if="mode === 'custom' && open" class="diary-export-dates" @keydown.enter.prevent>
           <div role="group" aria-labelledby="diary-export-start">
             <span id="diary-export-start" class="diary-export-date-label">{{ t('diary_export.start') }}</span>
-            <NDatePicker
-              v-model:formatted-value="start"
-              value-format="yyyy-MM-dd"
+            <DiaryDatePicker
+              v-model="start"
+              :label="t('diary_export.start')"
               :placeholder="t('diary_export.start')"
+              required
               :is-date-disabled="isFutureDate"
               :disabled="busy"
-              :to="false"
             />
           </div>
           <div role="group" aria-labelledby="diary-export-end">
             <span id="diary-export-end" class="diary-export-date-label">{{ t('diary_export.end') }}</span>
-            <NDatePicker
-              v-model:formatted-value="end"
-              value-format="yyyy-MM-dd"
+            <DiaryDatePicker
+              v-model="end"
+              :label="t('diary_export.end')"
               :placeholder="t('diary_export.end')"
+              required
               :is-date-disabled="isFutureDate"
               :disabled="busy"
-              :to="false"
             />
           </div>
           <p v-if="!validRange" class="diary-export-error" role="status">{{ t('diary_export.invalid_range') }}</p>

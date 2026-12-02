@@ -201,6 +201,8 @@ async function submit(): Promise<void> {
         <LedgerDatePicker
           v-model="openingDate"
           label="期初日期"
+          independent
+          required
           test-id="ledger-edit-account-opening-date"
           :disabled="saving || !financialFieldsEditable"
         />

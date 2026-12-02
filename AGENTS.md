@@ -56,3 +56,20 @@ Recent history follows Conventional Commit-style subjects such as `feat(ledger):
 - Never add `Co-Authored-By` for Claude, Codex, ChatGPT, Anthropic, OpenAI, or another AI system.
 - Never add `Generated-By` or `Assisted-By` trailers.
 - Git author and committer identity must come only from the repository owner's configured Git identity.
+
+## Date and Time Picker Guidelines
+
+- Date, time, and datetime selectors inside editing dialogs, sheets, or overflow-constrained containers must use an independent, correctly mounted overlay or modal. Prefer the established LedgerDateTimePicker interaction pattern.
+- Preserve lightweight anchored popovers for page-level filters, period selection, and calendar navigation when they work reliably.
+- Never allow a temporal picker panel to be clipped by its parent container, hidden behind another dialog, or extend beyond the usable viewport.
+- Do not fix clipping by removing the parent container's overflow constraints, increasing its height, or applying arbitrary global z-index values.
+- Reuse existing temporal picker components and shared styles before introducing another implementation.
+- On desktop and tablet, independent picker dialogs should be centered when space permits. On phones, follow the existing bottom-sheet presentation and safe-area handling.
+- Preserve manual date and time entry where supported. Manual input and picker confirmation must enforce identical validation and disabled-state rules.
+- Selecting a draft value inside an independent picker must not modify the committed form value until confirmation. Cancel must preserve the original value.
+- Preserve required, optional, clearable, disabled, error, and accessibility semantics.
+- Escape must close the topmost picker before closing its parent editor. Closing the parent, locking Diary, signing out, or leaving the workspace must clean up child overlays and stale state.
+- Keep domain-specific date and timezone semantics intact. Diary civil dates and Ledger configured-timezone values must not be silently converted into browser-local instants.
+- Verify complete panel visibility, month/year navigation, confirmation, cancellation, and focus behavior across desktop, tablet, and phone layouts.
+- Support both Ink and Violet brand themes and light/dark display modes.
+- Keep scrollbars visually hidden where required by the existing workspace design while preserving necessary scrolling.
