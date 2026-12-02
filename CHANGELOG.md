@@ -3,6 +3,57 @@
 All notable changes to Nuvyn are documented in this file. Entries dated before
 the Nuvyn brand baseline may refer to Nuvyn as the historical product name.
 
+## Nuvyn v0.1.0-alpha.20 — 2026-12-02
+
+Changes since `v0.1.0-alpha.19`.
+
+### Added
+
+#### Board
+
+- Added native `.excalidraw` import and export, preserving supported drawing elements, scene data and embedded images.
+- Added global-search navigation that opens the matching Board and reveals the corresponding drawing element.
+- Added responsive viewport restoration across phone, tablet and desktop sizes.
+
+#### Diary
+
+- Added date-scoped JSON analysis export for Diary, Events and Todo.
+- Excluded annual recurring Events and records beyond the selected date range. Exports omit attachment files; recurring Todo exports include saved occurrence outcomes without expanding future occurrences.
+- Added Standard and Protected access modes. New Diaries use Standard Mode; existing password-protected Diaries remain in Protected Mode.
+
+#### General Settings
+
+- Added a configurable default Workspace for Note, Diary, Ledger or Board. The preference is stored per user and browser; explicit internal destinations continue to take precedence.
+
+#### Appearance
+
+- Added Ink (玄水) as the default brand theme and Violet (紫韵) as the retained purple-blue theme. Both support Light, Dark and System display modes.
+- Added the Water Seal (润木之印) logo with a fixed vermilion star, and regenerated the browser icons and PWA installation icons.
+- Applied shared appearance tokens to Naive UI, Monaco and Excalidraw interface chrome while preserving drawing, syntax and Ledger financial-semantic colors.
+
+### Changed
+
+- Removed the AI entry points from Diary and Board. Note AI, Note text-to-speech and Ledger Finance AI remain available.
+- Unified the outer layout, spacing and scrolling behavior of the Ledger and Diary calendars.
+- Settings now opens on General by default.
+
+### Fixed
+
+- Fixed Board scene-version V1/V2 compatibility and related regressions.
+- Fixed Finance Calendar's full visible date range, subunit-only amount labels and zero-value tooltips.
+- Fixed Diary calendar focus restoration and stale visual highlighting, and hardened Diary key management and access-policy transitions.
+- Revoked remembered Diary access across devices on policy changes and rejected stale authorization requests after session or generation changes.
+- Fixed default-Workspace routing and authentication redirects.
+- Validated the shared Master Key before AI credential writes so a missing or mismatched key cannot replace the key used by a Standard Mode Diary.
+- Decoupled Markdown visual fixtures from the product logo and added explicit Ink/Violet Light/Dark baselines.
+- Fixed intermittent Diary E2E unlock and keyboard-focus timing races.
+
+### Migration
+
+- SQLite advances from v60 to v61 through `0061_diary_access_modes.sql`. The migration rebuilds the Diary access configuration with mutually exclusive password-wrapped and server-master-key-wrapped DEK formats. Existing protected installations retain their password envelope; new Diaries use Standard Mode. Diary records and attachment ciphertext are not rewritten.
+- Both modes retain encryption at rest. Changing modes rewraps the existing DEK rather than re-encrypting Diary data. Standard Mode relies on the persistent Nuvyn master key, which also protects AI credentials, and on the authenticated Nuvyn session; it does not provide the additional password barrier of Protected Mode. Disabling Protected Mode requires re-verifying the Diary password.
+- **Before upgrading production, stop Nuvyn and make a consistent backup of the complete Content/Vault directory and `nuvyn-data` volume, including the Vault `.git` history and hidden state, SQLite WAL/SHM files, Diary and other persisted attachments, and the matching master-key material and deployment configuration.** Rollback to Alpha.19 requires restoring that matching full backup before starting the older image; changing only the image is not a safe downgrade.
+
 ## Nuvyn v0.1.0-alpha.19 — 2026-11-30
 
 Changes since `v0.1.0-alpha.18`.

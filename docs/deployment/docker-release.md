@@ -63,24 +63,38 @@ The application still listens inside the container on `0.0.0.0:3000`.
 
 ## Upgrade
 
-This release upgrades Alpha.18 to Alpha.19. Record the current image tag and
-digest, then stop Nuvyn and make a consistent backup before changing the image.
-Set `NUVYN_IMAGE` in `.env` to the exact Alpha.19 tag:
+These instructions cover the upgrade from Alpha.19 to Alpha.20. Record the
+current image tag, digest and database schema version, then stop Nuvyn and make
+a consistent backup before changing the image. Set `NUVYN_IMAGE` in the
+existing `.env` to the exact Alpha.20 tag:
 
 ```dotenv
-NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.19
+NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.20
 ```
 
-Alpha.19 advances the SQLite schema from v59 to v60 with
-`0060_ai_profile_model_capabilities.sql`. The migration adds nullable
-`context_window_tokens` and `max_output_tokens` columns to `ai_profiles`; it
-does not delete existing data or rewrite Ledger transactions. The migration
-and schema-version update are applied transactionally.
+Alpha.20 advances the SQLite schema from v60 to v61 with
+`0061_diary_access_modes.sql`. The migration rebuilds the Diary access
+configuration table with mutually exclusive password-wrapped and
+server-master-key-wrapped DEK formats. Existing password-protected installations
+remain in Protected Mode with their original password-wrapped DEK. Newly
+initialized Diaries use Standard Mode. Both modes retain encryption at rest;
+switching modes rewraps the existing DEK and does not rewrite Diary entry or
+attachment ciphertext. Turning off Protected Mode requires the current Diary
+password to be verified again. Standard Mode relies on the persistent Nuvyn
+master key and the authenticated Nuvyn session; it does not provide an extra
+password barrier. The master key also protects AI credentials. Diary entries,
+attachments and Ledger records are retained. The migration and schema-version
+update run in one transaction.
 
-Back up the complete Content directory and `nuvyn-data` volume, including
-SQLite, WAL/SHM files and attachments. Preserve the matching `.env`, external
-secrets and master-key material. See [Backup Before Upgrade](#backup-before-upgrade)
-for a consistent stop-and-copy procedure.
+Before starting the new image, stop Nuvyn and back up the complete Content/Vault
+directory, including its `.git` history and hidden state, and the complete
+`nuvyn-data` volume. The volume backup must include SQLite and active WAL/SHM
+files, Diary attachments, Board assets and all other persisted resources. Keep
+`data/.nuvyn-master-key`, or the matching externally supplied master key,
+with that same backup set. Preserve the existing `.env` and other deployment
+configuration separately. Do not treat a SQLite-only copy as a complete
+backup. See [Backup Before Upgrade](#backup-before-upgrade) for a consistent
+stop-and-copy procedure.
 
 Apply the upgrade without a source checkout, npm install, or Docker build:
 
@@ -92,18 +106,23 @@ curl --fail http://127.0.0.1:3000/api/health
 docker compose --env-file .env -f compose.production.yml logs --tail=200 nuvyn
 ```
 
-Review container logs and the health status before treating the upgrade as
-complete. The named `nuvyn-data` volume and the content bind mount are reused.
+Review the container logs and health status. Sign in and check that a Note
+opens, Diary opens according to its configured access mode (existing
+password-protected Diaries retain their password), historical Diary entries
+and attachments are accessible, and existing Ledger transactions and Board
+canvases and assets open. Verify the new appearance settings and existing
+default workspace behavior. Reuse the named `nuvyn-data` volume and Content
+bind mount.
 
 ## Rollback
 
 Do not assume that changing only the image tag is a safe rollback after a
-database migration. To roll back Alpha.19 to Alpha.18, stop Nuvyn and restore
+database migration. To roll back Alpha.20 to Alpha.19, stop Nuvyn and restore
 the matching pre-upgrade Content directory, `nuvyn-data` volume and key
 material from the backup. Then set the previous image tag in `.env`:
 
 ```dotenv
-NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.18
+NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.19
 ```
 
 ```bash
@@ -111,10 +130,11 @@ docker compose --env-file .env -f compose.production.yml pull
 docker compose --env-file .env -f compose.production.yml up -d
 ```
 
-Start the Alpha.18 image only after restoring the matching backup. Keep the
-pre-upgrade image digest and backup together so the database, Content and key
-material return to the same point in time. Alpha.18 cannot safely open the v60
-database as a downgrade path.
+Schema v61 is a forward migration; changing only the image tag is not a safe
+rollback. Start the Alpha.19 image only after restoring the matching backup.
+Keep the pre-upgrade image digest and backup together so the database, Content
+and key material return to the same point in time. Alpha.19 cannot safely open
+the v61 database as a downgrade path.
 
 ## Backup Before Upgrade
 
@@ -123,7 +143,8 @@ Back up both of these assets:
 1. `/opt/nuvyn/content`, including hidden files, the vault `.git` history, and
    `.nuvyn` state.
 2. The complete `nuvyn-data` named volume, including SQLite, WAL/SHM files,
-   and the managed master-key file.
+   Diary attachments, Board assets and other persisted resources, plus the
+   managed `data/.nuvyn-master-key` file.
 
 For a consistent backup, stop Nuvyn first. Stopping the Compose service does
 not delete the named volume:
@@ -145,8 +166,9 @@ docker compose -f compose.production.yml up -d
 Do not copy only `nuvyn.db` while SQLite is live. Keep the content and volume
 archives from the same stopped point in time. If `NUVYN_MASTER_KEY` or
 `NUVYN_MASTER_KEY_FILE` is supplied from an external secret store, preserve
-that secret separately as part of the host's secret-backup policy; never place
-it in Git.
+that exact secret separately as part of the host's secret-backup policy; never
+place it in Git. Preserve the matching deployment configuration and do not
+expose credentials while preparing or validating the backup.
 
 ## AI Profile schema upgrade (0039)
 
