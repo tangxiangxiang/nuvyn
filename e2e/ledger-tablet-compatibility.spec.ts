@@ -140,7 +140,26 @@ test('tablet creation, transaction details and account editing remain within por
 
 test('Ledger opening-date dialogs remain above create and edit dialogs across screen sizes', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
-  const account = (await getAccounts(request)).find((item) => item.archivedAt === null)!
+  const historyAccount = (await getAccounts(request)).find((item) => item.archivedAt === null)!
+  const key = `opening-date-${Date.now()}`
+  const response = await request.post('/api/ledger/accounts', {
+    data: { name: key, type: 'bank', nature: 'asset', openingDate: '2026-01-01',
+      openingBalanceMinor: 0, currency: historyAccount.currency, note: '' },
+    headers: { 'Idempotency-Key': key },
+  })
+  expect(response.status(), await response.text()).toBe(201)
+  const account = (await getAccounts(request)).find(item => item.name === key)!
+  expect(account).toBeDefined()
+  const { categoryId } = await ensurePeriodNavigationFixtures(request)
+  await createPeriodExpense(request, { accountId: historyAccount.id, categoryId, amountMinor: 123,
+    occurredAt: Date.now(), payee: 'Opening date lock fixture', key: `${key}-history` })
+
+  await page.goto(`/ledger/accounts/${historyAccount.id}`)
+  await page.getByRole('button', { name: '编辑账户', exact: true }).tap()
+  const lockedEditor = page.locator('.ledger-account-edit-modal-card')
+  await expect(lockedEditor.getByRole('button', { name: '选择期初日期' })).toBeDisabled()
+  await lockedEditor.getByRole('button', { name: '取消', exact: true }).tap()
+  await expect(lockedEditor).toBeHidden()
   for (const viewport of [
     { width: 1440, height: 900 },
     { width: 768, height: 600 },
@@ -152,6 +171,7 @@ test('Ledger opening-date dialogs remain above create and edit dialogs across sc
     const createModal = page.locator('.ledger-account-create-modal-card')
     await expect(createModal).toBeVisible()
     let trigger = createModal.getByRole('button', { name: '选择期初日期' })
+    await expect(trigger).toBeEnabled()
     await trigger.scrollIntoViewIfNeeded()
     await trigger.tap()
     let panel = page.locator('.n-date-panel:visible').last()
@@ -179,6 +199,7 @@ test('Ledger opening-date dialogs remain above create and edit dialogs across sc
     const editModal = page.locator('.ledger-account-edit-modal-card')
     await expect(editModal).toBeVisible()
     trigger = editModal.getByRole('button', { name: '选择期初日期' })
+    await expect(trigger).toBeEnabled()
     await trigger.scrollIntoViewIfNeeded()
     await trigger.tap()
     panel = page.locator('.n-date-panel:visible').last()

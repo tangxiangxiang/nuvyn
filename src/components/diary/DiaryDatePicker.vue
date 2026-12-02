@@ -33,7 +33,6 @@ const input = ref<InputInst | null>(null)
 
 const pickerValue = computed(() => localTimestamp(draftDate.value))
 const canConfirmDate = computed(() => isSelectableDate(draftDate.value))
-const canClear = computed(() => props.clearable && !props.required)
 
 watch(() => props.modelValue, value => {
   inputValue.value = value ?? ''
@@ -103,14 +102,14 @@ function updateInputValue(value: string): void {
   if (props.disabled) return
   inputValue.value = value
   if (value === '') {
-    if (canClear.value) emit('update:modelValue', null)
+    if (props.clearable) emit('update:modelValue', null)
     return
   }
   if (isSelectableDate(value)) emit('update:modelValue', value)
 }
 
 function restoreInputValue(): void {
-  if (!inputValue.value && canClear.value) return
+  if (!inputValue.value && props.clearable) return
   if (!isSelectableDate(inputValue.value)) inputValue.value = props.modelValue ?? ''
 }
 
@@ -130,7 +129,7 @@ function confirmDate(): void {
 }
 
 function clearDate(): void {
-  if (props.disabled || !canClear.value) return
+  if (props.disabled || !props.clearable) return
   inputValue.value = ''
   emit('update:modelValue', null)
 }
@@ -161,7 +160,7 @@ function clearDate(): void {
       <template #suffix>
         <span class="diary-date-picker-suffix">
           <button
-            v-if="canClear && props.modelValue"
+            v-if="props.clearable && props.modelValue"
             type="button"
             class="diary-date-picker-clear"
             :aria-label="t('diary.date_picker.clear', { label: props.label })"

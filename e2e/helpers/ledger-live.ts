@@ -21,6 +21,7 @@ type LedgerTransactionPage = {
 type LedgerAccount = {
   id: string
   name: string
+  currency: string
   currentBalanceMinor: number
   archivedAt: number | null
 }

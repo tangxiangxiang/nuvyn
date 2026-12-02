@@ -91,12 +91,16 @@ test('Ledger static panels stay flat in all brand and display themes', async ({ 
     await expect(page.locator('.ledger-transaction-history')).toBeVisible()
     await expectFlatPanels(page, '.ledger-filters, .ledger-transaction-history')
   }
+})
 
-  for (const width of [768, 430]) {
+for (const width of [768, 430]) {
+  test(`Ledger Dashboard panels stay flat at ${width}px`, async ({ page, request }) => {
+    await ensureLedgerDashboardFixtures(request)
     await page.setViewportSize({ width, height: 900 })
     await page.goto('/ledger')
+    await expect(page).toHaveURL(/\/ledger$/u)
     await expect(page.getByTestId('ledger-dashboard')).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     await expectFlatPanels(page, '.ledger-metric-card, .ledger-dashboard-section')
-  }
-})
+  })
+}

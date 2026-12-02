@@ -32,7 +32,9 @@ test('creates a dated task, completes it, restores it, and moves it to a new cal
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await expect(editor.getByRole('alert')).toContainText('请输入待办名称')
   await titleInput.fill(title)
+  await expect(diaryTaskDateInput(page, '截止日期')).toHaveAttribute('aria-required', 'true')
   await clearDiaryTaskDate(page, '截止日期')
+  await expect(diaryTaskDateInput(page, '截止日期')).toHaveValue('')
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await expect(editor.locator('.diary-event-form-error')).toContainText('请选择截止日期。')
   await expect(titleInput).toHaveValue(title)
@@ -88,7 +90,9 @@ test('creates a dated task, completes it, restores it, and moves it to a new cal
   if (originalViewport) await page.setViewportSize(originalViewport)
 
   await page.getByRole('button', { name: `编辑待办：${secondTitle}`, exact: true }).click()
+  await expect(diaryTaskDateInput(page, '截止日期')).toHaveAttribute('aria-required', 'true')
   await clearDiaryTaskDate(page, '截止日期')
+  await expect(diaryTaskDateInput(page, '截止日期')).toHaveValue('')
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await expect(editor.locator('.diary-event-form-error')).toContainText('请选择截止日期。')
   await expect(page.getByRole('textbox', { name: '待办名称' })).toHaveValue(secondTitle)
@@ -1054,7 +1058,7 @@ test('recurring Todo completion and skipping are scoped to one date', async ({ p
   await page.getByRole('button', { name: `编辑待办：${title}` }).click()
   await expect(editor).toBeVisible()
   await expect(diaryTaskDateInput(page, '开始日期')).toBeDisabled()
-  await expect(editor.getByRole('button', { name: '清除日期' })).toHaveCount(0)
+  await expect(editor.getByRole('button', { name: /^(清除|Clear )开始日期$/u })).toHaveCount(0)
 
   for (const viewport of [
     { width: 320, height: 720 },
@@ -1137,8 +1141,10 @@ test('editing a recurring Todo changes future occurrences and preserves complete
   await page.getByRole('button', { name: `编辑待办：${title}` }).click()
   const oldSeriesEditor = page.locator('.diary-task-edit-dialog')
   await expect(diaryTaskDateInput(page, '开始日期')).toBeDisabled()
-  await expect(oldSeriesEditor.getByRole('button', { name: '清除日期' })).toHaveCount(0)
+  await expect(oldSeriesEditor.getByRole('button', { name: /^(清除|Clear )开始日期$/u })).toHaveCount(0)
+  await expect(diaryTaskDateInput(page, '重复结束日期')).toHaveAttribute('aria-required', 'true')
   await fillDiaryTaskDate(page, '重复结束日期', '')
+  await expect(diaryTaskDateInput(page, '重复结束日期')).toHaveValue('')
   await oldSeriesEditor.getByRole('button', { name: '保存', exact: true }).click()
   await expect(oldSeriesEditor.getByRole('alert')).toContainText('请选择结束日期')
   await fillDiaryTaskDate(page, '重复结束日期', followingDate)

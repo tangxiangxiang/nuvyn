@@ -89,7 +89,7 @@ describe('AiComposer', () => {
       selectedModelProfileId: 'anthropic-profile',
     })
     await wrapper.get('[data-testid="ai-model-selector"]').trigger('click')
-    expect(wrapper.findAll('.ai-model-menu-heading').map(item => item.text())).toEqual(['Anthropic', 'OpenAI compatible'])
+    expect(wrapper.findAll('.ai-model-menu-heading').map(item => item.text())).toEqual(['Anthropic', 'OpenAI'])
     expect(wrapper.get('[role="option"][aria-selected="true"]').text()).toContain('claude-sonnet')
 
     await wrapper.get('[data-testid="ai-model-option-openai-profile"]').trigger('click')
