@@ -32,6 +32,7 @@ const emit = defineEmits<{
   edit: []
   'cancel-edit': []
   close: []
+  'after-leave': []
   save: []
   remove: []
   'update:draft': [draft: DayFields]
@@ -251,6 +252,7 @@ function selectAttachments(event: Event) {
     :auto-focus="false"
     @mask-click="preventDiaryBackdropClickThrough"
     @update:show="value => !value && emit('close')"
+    @after-leave="emit('after-leave')"
   >
     <NCard
       class="diary-life-dialog diary-day-dialog-card"

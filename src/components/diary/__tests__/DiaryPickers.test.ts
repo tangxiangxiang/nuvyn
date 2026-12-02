@@ -41,7 +41,7 @@ if (!HTMLElement.prototype.scrollTo) {
 const pickerTestMountOptions = { global: { stubs: { ...naiveStubs, teleport: true } } }
 
 describe('DiaryDatePicker', () => {
-  it('requires a valid enabled date for manual input and dialog confirmation', async () => {
+  it('rejects invalid and disabled dates while allowing a required field to be cleared for form validation', async () => {
     const blockedDate = '2027-12-09'
     const blockedTimestamp = new Date(2027, 11, 9, 12).getTime()
     const isDateDisabled = vi.fn((timestamp: number) => timestamp === blockedTimestamp)
@@ -68,10 +68,13 @@ describe('DiaryDatePicker', () => {
     await input.vm.$emit('update:value', '2027-12-10')
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toBe('2027-12-10')
     await input.vm.$emit('update:value', '')
-    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toBe('2027-12-10')
-    await wrapper.setProps({ required: false })
-    await input.vm.$emit('update:value', '')
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toBeNull()
+    expect(input.props('inputProps')).toMatchObject({ 'aria-required': 'true', required: true })
+
+    await wrapper.setProps({ clearable: false })
+    const updatesBeforeClear = wrapper.emitted('update:modelValue')?.length
+    await input.vm.$emit('update:value', '')
+    expect(wrapper.emitted('update:modelValue')).toHaveLength(updatesBeforeClear ?? 0)
 
     await wrapper.setProps({ modelValue: '2027-12-08' })
     await wrapper.get('.diary-date-picker-calendar').trigger('click')

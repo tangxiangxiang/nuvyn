@@ -1180,6 +1180,8 @@ test('clears the date highlight on Escape after opening with a pointer', async (
   await expect(lunarModal).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(lunarModal).toHaveCount(0)
+  // The lunar content is removed before the enclosing modal finishes leaving.
+  await expect(page.locator('.lunar-calendar-modal')).toHaveCount(0)
   await expect(lunarTrigger).toBeFocused()
   await expect(page.getByTestId('diary-day-dialog')).toHaveCount(0)
 
@@ -1207,6 +1209,16 @@ test('clears the date highlight on Escape after opening with a pointer', async (
     return bodyReceivedFocus && document.activeElement === action
   })
   expect(focusReturnedThroughBody).toBe(true)
+  await expect.poll(focusRing).toBe('solid')
+
+  // Repeat with focus inside the modal so its focus trap participates in closing.
+  await page.keyboard.press('Enter')
+  const closeButton = page.getByTestId('diary-day-dialog').getByRole('button', { name: '关闭日记' })
+  await closeButton.focus()
+  await expect(closeButton).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('diary-day-dialog')).toHaveCount(0)
+  await expect(dateAction).toBeFocused()
   await expect.poll(focusRing).toBe('solid')
 })
 

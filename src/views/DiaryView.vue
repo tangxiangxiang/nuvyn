@@ -61,6 +61,7 @@ const calendarRevision = ref(0)
 const days = ref<DiaryDaySummary[]>([])
 const events = ref<DiaryEvent[]>([])
 const selected = ref<string | null>(null)
+const closingKeyboardDay = ref<{ date: string; isCurrent: () => boolean } | null>(null)
 const day = ref<DiaryDay | null>(null)
 const dayAttachments = ref<DiaryAttachment[]>([])
 const draftAttachments = ref<Array<DiaryAttachment & { pending?: boolean; localPreviewUrl?: string }>>([])
@@ -409,6 +410,7 @@ function load(refresh = false): Promise<void> {
   return context.mode === 'events' ? loadCalendarEvents(context, refresh) : loadCalendarTasks(context, refresh)
 }
 function resetForm() {
+  closingKeyboardDay.value = null
   detailRequest?.abort()
   attachmentUploadRequest?.abort()
   attachmentUploadRequest = null
@@ -896,39 +898,48 @@ async function canLeave() {
 let restoreDayKeyboardFocus = false
 
 async function close() {
+  if (closingKeyboardDay.value) return
   const dateToRestore = restoreDayKeyboardFocus ? selected.value : null
   const isCurrent = capturePrivateOperation()
   if (await canLeave() && isCurrent()) {
     await discardPendingAttachments()
     if (!isCurrent()) return
-    resetForm()
     if (dateToRestore) {
-      await nextTick()
-      if (!isCurrent()) return
-      const trigger = [...document.querySelectorAll<HTMLButtonElement>('.diary-life-calendar .life-date-action')]
-        .find(button => button.closest('.life-date')?.getAttribute('data-date') === dateToRestore)
-      if (!trigger) return
-      // Opening a modal can change the browser's focus-visible heuristic.
-      // Restore the keyboard ring until focus moves or the user points again.
-      trigger.dataset.diaryKeyboardReturn = ''
-      const cleanup = new AbortController()
-      const clearRing = () => {
-        delete trigger.dataset.diaryKeyboardReturn
-        cleanup.abort()
-      }
-      trigger.addEventListener('blur', (event) => {
-        // Modal focus restoration can briefly move focus through body before
-        // returning it to the calendar button. Keep the keyboard ring for
-        // that handoff, and clear it once focus moves to another control.
-        if (event.relatedTarget === null
-          || event.relatedTarget === document.body
-          || event.relatedTarget === document.documentElement) return
-        clearRing()
-      }, { signal: cleanup.signal })
-      trigger.addEventListener('pointerdown', clearRing, { signal: cleanup.signal })
-      trigger.focus({ preventScroll: true })
+      // Let Naive UI release its focus trap before returning keyboard focus.
+      closingKeyboardDay.value = { date: dateToRestore, isCurrent }
+    } else {
+      resetForm()
     }
   }
+}
+
+async function finishDayDialogClose() {
+  const closing = closingKeyboardDay.value
+  if (!closing?.isCurrent() || selected.value !== closing.date || mode.value !== 'diary') return
+  resetForm()
+  await nextTick()
+  if (!closing.isCurrent() || selected.value !== null || mode.value !== 'diary') return
+
+  const trigger = [...document.querySelectorAll<HTMLButtonElement>('.diary-life-calendar .life-date-action')]
+    .find(button => button.closest('.life-date')?.getAttribute('data-date') === closing.date)
+  if (!trigger) return
+  // Opening a modal can change the browser's focus-visible heuristic.
+  // Restore the keyboard ring until focus moves or the user points again.
+  trigger.dataset.diaryKeyboardReturn = ''
+  const cleanup = new AbortController()
+  const clearRing = () => {
+    delete trigger.dataset.diaryKeyboardReturn
+    cleanup.abort()
+  }
+  trigger.addEventListener('blur', (event) => {
+    // Keep the ring if the browser briefly hands focus through the document.
+    if (event.relatedTarget === null
+      || event.relatedTarget === document.body
+      || event.relatedTarget === document.documentElement) return
+    clearRing()
+  }, { signal: cleanup.signal })
+  trigger.addEventListener('pointerdown', clearRing, { signal: cleanup.signal })
+  trigger.focus({ preventScroll: true })
 }
 function editDay() {
   if (!canWriteDay.value || loadingDay.value || dayReadFailed.value) return
@@ -1072,6 +1083,7 @@ async function open(date: string, options: { skipLeaveCheck?: boolean; searchRes
   if (!isCurrent()) return false
   detailRequest?.abort()
   const scope = new AbortController(); detailRequest = scope
+  closingKeyboardDay.value = null
   restoreDayKeyboardFocus = options.keyboardActivated ?? false
   selected.value = date
   eventSurface.value = mode.value !== 'diary' ? { kind: 'day-list', date } : null
@@ -1616,7 +1628,7 @@ onBeforeUnmount(() => {
       </div>
       <DiaryDayDialog
         v-if="selected !== null && mode === 'diary' && !eventDraft"
-        :show="selected !== null && mode === 'diary' && !eventDraft"
+        :show="closingKeyboardDay === null"
         :date="selected"
         :day="day"
         :attachments="draftAttachments"
@@ -1634,6 +1646,7 @@ onBeforeUnmount(() => {
         @edit="editDay"
         @cancel-edit="cancelDayEdit"
         @close="close"
+        @after-leave="finishDayDialogClose"
         @save="save"
         @remove="remove"
         @update:draft="updateDayDraft"
