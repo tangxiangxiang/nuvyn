@@ -745,7 +745,7 @@ describe('Finance Agent execution', () => {
     await vi.waitFor(() => expect(getAiThreadCompactionState(db, sessionId)?.compactedThroughMessageId).toBeGreaterThan(0))
   })
 
-  it('recovers a Provider context error once without replaying ledger reads or durable writes', async () => {
+  it('uses a no-tools context recovery after verified reads without replaying reads or durable writes', async () => {
     seedPressure('Prior topic')
     const user = 'Remember this goal: Save for a larger emergency reserve.'
     const error = Object.assign(new Error("This model's maximum context length is 20,000 tokens."), { status: 400, code: 'context_length_exceeded' })
@@ -761,8 +761,10 @@ describe('Finance Agent execution', () => {
       expect(observations).toMatchObject([{ overview: expect.any(Object) }, { ok: true }])
       throw error
     }).mockImplementationOnce(async (round) => {
-      expect(round.maxOutputTokens).toBeLessThan(4_096)
-      expect(toolObservations(round)).toEqual(observations)
+      expect(round.tools).toEqual([])
+      expect(round.messages).toHaveLength(1)
+      expect(String(round.messages[0]?.content)).toContain('overview')
+      expect(String(round.messages[0]?.content)).not.toContain('PRIVATE NOTE')
       return { ...financeReply('Recovered with the same observations.'), usage: { inputTokens: 6_000, outputTokens: 18, cacheReadTokens: 2_000 } }
     })
     const events = await send(user)
@@ -771,7 +773,11 @@ describe('Finance Agent execution', () => {
     expect(streamRound).toHaveBeenCalledTimes(3)
     expect(createFinanceMemoryRepository(db).list(auth.userId)).toMatchObject([{ content: 'Save for a larger emergency reserve.' }])
     expect(console.info).toHaveBeenCalledWith('[ai.finance.context]', expect.objectContaining({
-      providerRecoveryAttempted: true, actualInputTokens: 6_000, actualOutputTokens: 18, cacheReadTokens: 2_000,
+      providerRecoveryAttempted: false, finalRecoveryAttempted: true,
+      actualInputTokens: 6_000, actualOutputTokens: 18, cacheReadTokens: 2_000,
+    }))
+    expect(console.info).toHaveBeenCalledWith('[ai.finance.context]', expect.objectContaining({
+      rounds: expect.arrayContaining([expect.objectContaining({ finalRecovery: true, contextRecovery: true, toolCallCount: 0 })]),
     }))
     expect(JSON.stringify(vi.mocked(console.info).mock.calls)).not.toMatch(/emergency reserve|test-only|Private account/)
   })
@@ -961,21 +967,88 @@ describe('Finance Agent execution', () => {
     expect(generateText).not.toHaveBeenCalled()
   })
 
-  it.each(['length', 'other'] as const)('keeps a natural Markdown answer and marks it interrupted on %s termination', async (finishReason) => {
+  it.each(['length', 'other'] as const)('recovers a natural Markdown answer on %s termination', async (finishReason) => {
     const partialAnswer = '## 本期支出\n\n账本统计为 **¥825.01**。'
-    streamRound.mockResolvedValueOnce(queryRound(scope)).mockResolvedValueOnce(financeReply(partialAnswer, finishReason))
-    const warning = finishReason === 'length' ? 'reached the length limit' : 'ended before it was complete'
+    const recoveredAnswer = '## 本期支出\n\n已核实的支出为 **¥825.01**。'
+    streamRound.mockResolvedValueOnce(queryRound(scope))
+      .mockResolvedValueOnce(financeReply(partialAnswer, finishReason))
+      .mockResolvedValueOnce(financeReply(recoveredAnswer))
     const events = await send('Report my spending')
-    expect(events).toContain('## 本期支出')
+    expect(events).toContain('已核实的支出为 **¥825.01**。')
     expect(events).toContain('¥825.01')
-    expect(events).toContain(warning)
-    expect(events).toContain('"interrupted":true')
+    expect(events).not.toContain(partialAnswer)
+    expect(events).not.toContain('reached the length limit')
+    expect(events).not.toContain('ended before it was complete')
+    expect(events).not.toContain('"interrupted":true')
     expect(events).not.toContain('"observation"')
     expect(events).not.toContain('verifying')
-    expect(streamRound).toHaveBeenCalledTimes(2)
+    expect(streamRound).toHaveBeenCalledTimes(3)
     expect(await (await aiRequest('/ledger-session', 'POST')).json()).toMatchObject({
-      messages: [{ role: 'user' }, { content: expect.stringContaining(warning), blocks: { interrupted: true } }],
+      messages: [{ role: 'user' }, { content: expect.stringContaining(recoveredAnswer), blocks: expect.not.objectContaining({ interrupted: true }) }],
     })
+  })
+
+  it('recovers an empty or truncated final answer once without tools or durable reasoning state', async () => {
+    const privateReasoning = 'PRIVATE_PROVIDER_REASONING_SHOULD_NOT_PERSIST'
+    streamRound.mockResolvedValueOnce(queryRound({ kind: 'cashflow', from: '2026-01-01', to: '2026-01-10' }))
+      .mockResolvedValueOnce({ ...financeReply('', 'length'), providerState: { protocol: 'openai', reasoningContent: privateReasoning } })
+      .mockImplementationOnce(async (round) => {
+        expect(round.tools).toEqual([])
+        expect(round.messages).toHaveLength(1)
+        expect(round.messages[0]?.role).toBe('user')
+        expect(String(round.messages[0]?.content)).toContain('expenseMinor')
+        expect(String(round.system)).not.toContain('Persistent Finance Memory')
+        expect(String(round.system)).not.toContain('Finance Skills')
+        expect(String(round.messages[0]?.content)).not.toContain('PRIVATE NOTE')
+        expect(String(round.messages[0]?.content)).not.toContain('Private account')
+        return financeReply('January expenses were ¥825.01; the returned Ledger projection is the source for this summary.')
+      })
+    const events = await send('Analyze January income, expenses, repayment and balance.')
+    expect(events).toContain('January expenses were ¥825.01')
+    expect(events).not.toContain('reached the length limit')
+    expect(streamRound).toHaveBeenCalledTimes(3)
+    expect(streamRound.mock.calls[2]?.[0].tools).toEqual([])
+    const persisted = listMessagesAfter(db, sessionId, 0)?.at(-1)?.content ?? ''
+    expect(persisted).not.toContain(privateReasoning)
+    expect(persisted).not.toContain('reasoningContent')
+    expect(console.info).toHaveBeenCalledWith('[ai.finance.context]', expect.objectContaining({
+      finalRecoveryAttempted: true,
+      deterministicFactsFallback: false,
+      rounds: expect.arrayContaining([
+        expect.objectContaining({ round: 2, finishReason: 'length', visibleTextLength: 0 }),
+        expect.objectContaining({ round: 3, finalRecovery: true, toolCallCount: 0 }),
+      ]),
+    }))
+    expect(JSON.stringify(vi.mocked(console.info).mock.calls)).not.toContain(privateReasoning)
+  })
+
+  it('falls back to exact cashflow facts when final recovery fails and does not repeat the Ledger read', async () => {
+    streamRound.mockResolvedValueOnce(queryRound({ kind: 'cashflow', from: '2026-01-01', to: '2026-01-10' }))
+      .mockResolvedValueOnce(financeReply('unfinished draft', 'length'))
+      .mockRejectedValueOnce(new Error('transient provider outage'))
+    const events = await send('请总结一月收支。')
+    expect(events).toContain('AI 未能完成分析，以下为已核实的账本数据摘要。')
+    expect(events).toContain('统计范围：2026-01-01 至 2026-01-10')
+    expect(events).toContain('支出：CNY 825.01')
+    expect(events).not.toContain('unfinished draft')
+    expect(events).not.toContain('PRIVATE NOTE')
+    expect(streamRound).toHaveBeenCalledTimes(3)
+    expect(streamRound.mock.calls[2]?.[0].tools).toEqual([])
+    expect(console.info).toHaveBeenCalledWith('[ai.finance.context]', expect.objectContaining({
+      finalRecoveryAttempted: true, deterministicFactsFallback: true,
+    }))
+  })
+
+  it('uses verified facts after a non-context provider failure without retrying that provider error', async () => {
+    streamRound.mockResolvedValueOnce(queryRound({ kind: 'cashflow', from: '2026-01-01', to: '2026-01-10' }))
+      .mockRejectedValueOnce(Object.assign(new Error('Invalid API key'), { status: 401 }))
+    const events = await send('请总结一月收支。')
+    expect(events).toContain('AI 未能完成分析，以下为已核实的账本数据摘要。')
+    expect(events).toContain('CNY 825.01')
+    expect(streamRound).toHaveBeenCalledTimes(2)
+    expect(console.info).toHaveBeenCalledWith('[ai.finance.context]', expect.objectContaining({
+      finalRecoveryAttempted: false, deterministicFactsFallback: true,
+    }))
   })
 
   it('does not expose an uncompleted draft when the provider fails mid-round', async () => {

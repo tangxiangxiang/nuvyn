@@ -37,6 +37,21 @@ describe('Finance model context budget', () => {
     })
   })
 
+  it('recognizes only the documented first-party MiniMax M3.1 endpoints and keeps explicit caps', () => {
+    const minimaxOpenAi = { provider: 'openai' as const, model: 'MiniMax-M3.1-Flash', baseURL: 'https://api.minimax.io/v1' }
+    const minimaxAnthropic = { provider: 'anthropic' as const, model: 'MiniMax-M3.1-Flash', baseURL: 'https://api.minimax.io/anthropic/' }
+    expect(resolveAiModelCapabilities(minimaxOpenAi)).toEqual({ contextWindowTokens: 1_000_000, maxOutputTokens: 16_384 })
+    expect(resolveAiModelCapabilities(minimaxAnthropic)).toEqual({ contextWindowTokens: 1_000_000, maxOutputTokens: 16_384 })
+    expect(financeRuntimeBudget(resolveAiModelCapabilities(minimaxOpenAi)).contextWindowTokens).toBe(1_000_000)
+    expect(resolveAiModelCapabilities({
+      ...minimaxOpenAi,
+      modelCapabilities: { contextWindowTokens: 131_072, maxOutputTokens: 16_384 },
+    })).toEqual({ contextWindowTokens: 131_072, maxOutputTokens: 16_384 })
+    expect(resolveAiModelCapabilities({ ...minimaxOpenAi, baseURL: 'https://gateway.example/v1' }).contextWindowTokens).toBe(32_768)
+    expect(resolveAiModelCapabilities({ ...minimaxOpenAi, model: 'MiniMax-M3.1-Flash-Preview' }).contextWindowTokens).toBe(32_768)
+    expect(resolveAiModelCapabilities({ ...minimaxOpenAi, baseURL: 'http://api.minimax.io/v1' }).contextWindowTokens).toBe(32_768)
+  })
+
   it('estimates multilingual text and counts the system, tools, message frames and results', () => {
     expect(estimateTextTokens('账'.repeat(80))).toBeGreaterThan(estimateTextTokens('bank '.repeat(16)))
     expect(estimateTextTokens('{"id":123,"text":"a"}')).toBeGreaterThan(estimateTextTokens('aaaaaaaaaaaaaaaaaaaaa'))
@@ -56,6 +71,8 @@ describe('Finance model context budget', () => {
   it('normalizes optional usage without double counting cache tokens', () => {
     expect(openAiTokenUsage(null)).toBeUndefined()
     expect(openAiTokenUsage({ completion_tokens: 200 })?.inputTokens).toBeUndefined()
+    expect(openAiTokenUsage({ completion_tokens: 200, completion_tokens_details: { reasoning_tokens: 80 } })?.reasoningTokens).toBe(80)
+    expect(openAiTokenUsage({ completion_tokens: 200 })?.reasoningTokens).toBeUndefined()
     expect(openAiTokenUsage({ prompt_tokens: 100, completion_tokens: 40, prompt_tokens_details: { cached_tokens: 80 } }))
       .toMatchObject({ inputTokens: 100, outputTokens: 40, cacheReadTokens: 80 })
     expect(anthropicTokenUsage({ input_tokens: 10, cache_read_input_tokens: 60, cache_creation_input_tokens: 30, output_tokens: 4 }))

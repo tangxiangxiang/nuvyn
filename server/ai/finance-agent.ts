@@ -5,6 +5,7 @@ import type { Database as DatabaseT } from 'better-sqlite3'
 import { createFinanceMemoryRepository, FINANCE_MEMORY_LIMITS, type FinanceMemoryKind } from './finance-memory.js'
 import { createFinanceCustomSkillRepository, FINANCE_CUSTOM_SKILL_LIMITS, isValidFinanceCustomSkillName } from './finance-custom-skills.js'
 import { FINANCE_SKILL_LIMITS, financeSkillsDirectory, getFinanceSkillRegistryState, readFinanceSkill, type FinanceSkillRegistryState } from './finance-skills.js'
+import { formatMinorToDecimal } from '../../shared/ledgerCurrency.js'
 
 export const MAX_FINANCE_TOOL_BATCH = 8
 const MAX_SKILL_RESULT_BYTES = 25_000
@@ -30,6 +31,7 @@ type Result = ReturnType<ReturnType<typeof createLedgerAnalysis>['readQuery']>
 type Failure = { kind: 'invalid' | 'retryable' | 'oversized' | 'budget'; query?: Query }
 type DeliveredResult = Exclude<Result, { error: string }>
 export type FinanceObservation = { query: Query; result: DeliveredResult }
+export type FinanceObservedFact = { id: number; observation: FinanceObservation }
 const MAX_READ_ATTEMPTS = 2
 
 export const manageMemoryTool = {
@@ -611,7 +613,113 @@ export function createFinanceAgent(
     limitations,
     hasObservations: () => delivered.size > 0,
     observation: (id: number) => delivered.get(id),
+    observations: (): FinanceObservedFact[] => [...delivered].map(([id, observation]) => ({ id, observation })),
   }
+}
+
+/** Build a small deterministic summary only from a successful authoritative cashflow projection. */
+export function renderFinanceFactsFallback(
+  observations: readonly FinanceObservedFact[],
+  limits: ReturnType<ReturnType<typeof createFinanceAgent>['limitations']>,
+  chinese: boolean,
+): string | undefined {
+  const cashflow = observations
+    .filter(({ observation }) => observation.query.kind === 'cashflow')
+    .at(-1)?.observation
+  if (!cashflow) return
+
+  const result = cashflow.result as Record<string, unknown>
+  const summary = result.summary as Record<string, unknown> | undefined
+  const currency = result.currency
+  const scope = result.scope as Record<string, unknown> | undefined
+  if (!summary || typeof currency !== 'string'
+    || !Number.isSafeInteger(summary.incomeMinor)
+    || !Number.isSafeInteger(summary.expenseMinor)
+    || !Number.isSafeInteger(summary.repaymentMinor)) return
+
+  const format = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value)
+    ? `${currency} ${formatMinorToDecimal(value, currency)}` : undefined
+  const lines = chinese
+    ? ['AI 未能完成分析，以下为已核实的账本数据摘要。']
+    : ['The AI could not complete the analysis. This is a summary of verified Ledger data.']
+  const from = typeof scope?.from === 'string' ? scope.from
+    : 'from' in cashflow.query ? cashflow.query.from : undefined
+  const to = typeof scope?.to === 'string' ? scope.to
+    : 'to' in cashflow.query ? cashflow.query.to : undefined
+  if (from && to) lines.push(chinese ? `统计范围：${from} 至 ${to}` : `Period: ${from} to ${to}`)
+
+  const facts: Array<[string, unknown]> = chinese
+    ? [['收入', summary.incomeMinor], ['支出', summary.expenseMinor], ['还款本金', summary.repaymentMinor]]
+    : [['Income', summary.incomeMinor], ['Expenses', summary.expenseMinor], ['Repayment principal', summary.repaymentMinor]]
+  for (const [label, value] of facts) {
+    const amount = format(value)
+    if (amount) lines.push(`${label}：${amount}`)
+  }
+  const optionalFacts: Array<[string, unknown]> = chinese
+    ? [['净还款利息', summary.repaymentInterestNetMinor], ['收支结余（不含还款）', summary.balanceMinor], ['还款后结余', summary.balanceAfterRepaymentMinor]]
+    : [['Net repayment interest', summary.repaymentInterestNetMinor], ['Cashflow balance (before repayment)', summary.balanceMinor], ['Balance after repayment', summary.balanceAfterRepaymentMinor]]
+  for (const [label, value] of optionalFacts) {
+    const amount = format(value)
+    if (amount) lines.push(`${label}：${amount}`)
+  }
+
+  const categories = Array.isArray(result.expenseCategories)
+    ? result.expenseCategories.filter((item): item is { name: string; amountMinor: number } => Boolean(item)
+      && typeof item === 'object'
+      && typeof (item as { name?: unknown }).name === 'string'
+      && Number.isSafeInteger((item as { amountMinor?: unknown }).amountMinor))
+    : []
+  if (categories.length) {
+    const label = chinese ? '主要支出分类' : 'Leading expense categories'
+    lines.push(`${label}：${categories.slice(0, 5).map(({ name, amountMinor }) =>
+      `${name} ${format(amountMinor)}`).join('、')}`)
+  }
+  if (typeof result.omittedExpenseCategoryCount === 'number' && result.omittedExpenseCategoryCount > 0) {
+    lines.push(chinese ? '分类仅显示账本返回的部分项目。' : 'Only the categories returned by Ledger are shown.')
+  }
+  const coverage = financeCoverageNotice(limits, chinese)
+  if (coverage) lines.push(coverage.trim())
+  return lines.join('\n')
+}
+
+/** A bounded, projection-only evidence packet for one no-tools recovery call. */
+export function financeRecoveryEvidence(observations: readonly FinanceObservedFact[]): string {
+  const safeNumberFields = (value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>)
+      .filter(([, field]) => typeof field === 'number' && Number.isSafeInteger(field)))
+  }
+  const compact = observations.map(({ id, observation }) => {
+    const { query, result } = observation
+    const source = result as Record<string, unknown>
+    const row: Record<string, unknown> = { observation: id, query }
+    for (const field of ['currency', 'currencyExponent', 'timezone', 'scope', 'asOf', 'from', 'to']) {
+      if (source[field] !== undefined) row[field] = source[field]
+    }
+    const summary = safeNumberFields(source.summary)
+    if (summary && Object.keys(summary).length) row.summary = summary
+    const overview = safeNumberFields(source.overview)
+    if (overview && Object.keys(overview).length) row.overview = overview
+    for (const field of ['assetTotalMinor', 'liabilityTotalMinor', 'netWorthMinor', 'count', 'matchedCount', 'total', 'searchedAll', 'coverage', 'omittedExpenseCategoryCount', 'actualTransferTotals', 'accountMovement']) {
+      if (source[field] !== undefined) row[field] = source[field]
+    }
+    for (const field of ['expenseCategories', 'trend', 'points', 'recurringExpenseExamples', 'largestExpenses', 'categories', 'accounts']) {
+      if (Array.isArray(source[field])) row[field] = (source[field] as unknown[]).slice(0, field === 'accounts' ? 24 : 12)
+    }
+    if (query.kind === 'details' && Array.isArray(source.transactions)) {
+      const allowed = ['id', 'type', 'amountMinor', 'occurredAt', 'categoryName', 'accountName', 'fromAccountName', 'toAccountName', 'payee', 'merchant', 'location', 'transferKind']
+      row.transactions = source.transactions.slice(0, 8).map((transaction) => {
+        if (!transaction || typeof transaction !== 'object' || Array.isArray(transaction)) return {}
+        const entry = transaction as Record<string, unknown>
+        const selected = Object.fromEntries(allowed.filter((field) => entry[field] !== undefined).map((field) => [field, entry[field]]))
+        if (query.includeNote && typeof entry.note === 'string') selected.note = entry.note
+        return selected
+      })
+      if (source.transactions.length > 8) row.omittedRecoveryRows = source.transactions.length - 8
+    }
+    return row
+  })
+  return JSON.stringify(compact)
 }
 
 export function financeCoverageNotice(limits: ReturnType<ReturnType<typeof createFinanceAgent>['limitations']>, chinese: boolean) {

@@ -1,6 +1,7 @@
 import type { AiModelCapabilities } from '../../shared/aiProfiles.js'
 import type { NormalizedMessage, NormalizedTool } from './llm.js'
 import type { AiRuntimeConfig } from './settings.js'
+import { miniMaxM31Protocol } from './provider-compatibility.js'
 
 const DEFAULT_CAPABILITIES = { contextWindowTokens: 32_768, maxOutputTokens: 4_096 }
 const MAX_RUNNING_WINDOW = 512_000
@@ -26,6 +27,12 @@ export function resolveAiModelCapabilities(config: Pick<AiRuntimeConfig, 'provid
   } else if (config.provider === 'anthropic' && config.model === 'claude-sonnet-4-6'
     && (!config.baseURL || config.baseURL.replace(/\/+$/, '') === 'https://api.anthropic.com')) {
     known = { contextWindowTokens: 1_000_000, maxOutputTokens: 128_000 }
+  }
+  if (miniMaxM31Protocol(config)) {
+    // MiniMax documents a 1M context for M3.1. Keep the shared runtime cap at
+    // 512K and use the Finance runtime's existing 16K output ceiling. Thinking
+    // and visible text share this provider output budget.
+    known = { contextWindowTokens: 1_000_000, maxOutputTokens: 16_384 }
   }
   return { ...known, ...config.modelCapabilities }
 }
@@ -76,7 +83,11 @@ const messageEstimates = new WeakMap<NormalizedMessage, number>()
 export function estimateMessageTokens(message: NormalizedMessage): number {
   const known = messageEstimates.get(message)
   if (known !== undefined) return known
-  const estimate = 12 + estimateTextTokens(typeof message.content === 'string' ? message.content : JSON.stringify(message.content))
+  const content = message.providerState?.protocol === 'anthropic'
+    ? JSON.stringify(message.providerState.content)
+    : typeof message.content === 'string' ? message.content : JSON.stringify(message.content)
+  const estimate = 12 + estimateTextTokens(content)
+    + (message.providerState?.protocol === 'openai' ? estimateTextTokens(message.providerState.reasoningContent) : 0)
     + (message.tool_call_id ? estimateTextTokens(message.tool_call_id) : 0)
   messageEstimates.set(message, estimate)
   return estimate

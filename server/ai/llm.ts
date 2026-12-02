@@ -35,6 +35,7 @@ import {
   type AiRuntimeConfig,
 } from './settings.js'
 import type { Database as DatabaseT } from 'better-sqlite3'
+import { miniMaxM31Protocol } from './provider-compatibility.js'
 
 const MAX_TOKENS = 4096
 
@@ -280,6 +281,14 @@ export interface NormalizedMessage {
   /* Required only when role === 'tool' — the id of the tool_use
      block whose result this is. */
   tool_call_id?: string
+  /**
+   * Ephemeral protocol state for the next request in the same run only.
+   * Never include this field in persisted messages, summaries, events or logs.
+   */
+  providerState?:
+    | { protocol: 'anthropic'; content: unknown[] }
+    | { protocol: 'openai'; reasoningContent: string }
+  isError?: boolean
 }
 
 export interface NormalizedTool {
@@ -317,6 +326,8 @@ export interface StreamRoundResult {
      'tool_calls' = model wants to call tools (loop again),
      'length' = hit the output token limit; 'other' = no normal terminal reason. */
   finishReason: 'stop' | 'tool_calls' | 'length' | 'other'
+  rawFinishReason?: string | null
+  providerState?: NormalizedMessage['providerState']
 }
 
 export interface ChatBackend {
@@ -340,25 +351,37 @@ class AnthropicBackend implements ChatBackend {
     // model only ever needs to see role + content; tool messages
     // become a user turn with tool_result blocks (Anthropic's wire
     // format requires this).
-    const anthropicMessages = opts.messages.map((m): Anthropic.MessageParam => {
+    const anthropicMessages: Anthropic.MessageParam[] = []
+    for (let index = 0; index < opts.messages.length;) {
+      const m = opts.messages[index]!
       if (m.role === 'tool') {
-        return {
-          role: 'user',
-          content: [
-            {
-              type: 'tool_result',
-              tool_use_id: m.tool_call_id ?? '',
-              content: typeof m.content === 'string' ? m.content : '',
-              is_error: false,
-            },
-          ],
+        const content: Anthropic.ToolResultBlockParam[] = []
+        while (index < opts.messages.length && opts.messages[index]!.role === 'tool') {
+          const toolMessage = opts.messages[index++]!
+          content.push({
+            type: 'tool_result',
+            tool_use_id: toolMessage.tool_call_id ?? '',
+            content: typeof toolMessage.content === 'string' ? toolMessage.content : '',
+            ...(toolMessage.isError ? { is_error: true } : {}),
+          })
         }
+        anthropicMessages.push({
+          role: 'user',
+          content,
+        })
+        continue
       }
       if (m.role === 'assistant' && Array.isArray(m.content)) {
-        return { role: 'assistant', content: m.content as Anthropic.ContentBlockParam[] }
+        const content = m.providerState?.protocol === 'anthropic'
+          ? m.providerState.content as Anthropic.ContentBlockParam[]
+          : m.content as Anthropic.ContentBlockParam[]
+        anthropicMessages.push({ role: 'assistant', content })
+        index++
+        continue
       }
-      return { role: m.role, content: typeof m.content === 'string' ? m.content : '' }
-    })
+      anthropicMessages.push({ role: m.role, content: typeof m.content === 'string' ? m.content : '' })
+      index++
+    }
 
     const tools: Anthropic.Tool[] = opts.tools.map((t) => ({
       name: t.name,
@@ -396,7 +419,14 @@ class AnthropicBackend implements ChatBackend {
       result.finalMessage.stop_reason === 'tool_use' ? 'tool_calls'
       : normalizeAnthropicFinishReason(result.finalMessage.stop_reason)
     const usage = anthropicTokenUsage(result.finalMessage.usage)
-    return { text, toolCalls, finishReason, ...(usage ? { usage } : {}) }
+    return {
+      text,
+      toolCalls,
+      finishReason,
+      rawFinishReason: result.finalMessage.stop_reason,
+      providerState: { protocol: 'anthropic', content: result.finalMessage.content as unknown[] },
+      ...(usage ? { usage } : {}),
+    }
   }
 }
 
@@ -458,7 +488,14 @@ class OpenAIBackend implements ChatBackend {
             content: textParts.join('') || null,
           }
           if (toolCalls.length > 0) assistantMsg.tool_calls = toolCalls
-          openaiMessages.push(assistantMsg)
+          if (m.providerState?.protocol === 'openai' && miniMaxM31Protocol(cfg) === 'openai') {
+            openaiMessages.push({
+              ...assistantMsg,
+              reasoning_content: m.providerState.reasoningContent,
+            } as unknown as OpenAI.ChatCompletionAssistantMessageParam)
+          } else {
+            openaiMessages.push(assistantMsg)
+          }
         } else {
           openaiMessages.push({ role: 'assistant', content: m.content as string })
         }
@@ -516,14 +553,21 @@ class OpenAIBackend implements ChatBackend {
        tool_call may arrive across several chunks — id in the first,
        function name later, arguments in pieces). */
     let text = ''
+    let reasoningContent = ''
     const toolCallAccum = new Map<number, { id?: string; name?: string; arguments: string }>()
     let finishReason: StreamRoundResult['finishReason'] = 'other'
+    let rawFinishReason: string | null | undefined
     let usage: AiTokenUsage | undefined
+    const carriesMiniMaxReasoning = miniMaxM31Protocol(cfg) === 'openai'
     for await (const chunk of response) {
       if (chunk.usage) usage = openAiTokenUsage(chunk.usage)
       const choice = chunk.choices?.[0]
       if (!choice) continue
       const delta = choice.delta
+      const reasoningDelta = carriesMiniMaxReasoning
+        ? (delta as unknown as { reasoning_content?: unknown } | undefined)?.reasoning_content
+        : undefined
+      if (typeof reasoningDelta === 'string') reasoningContent += reasoningDelta
       if (delta?.content) {
         text += delta.content
         // Keep the normalized backend contract identical to Anthropic:
@@ -542,6 +586,7 @@ class OpenAIBackend implements ChatBackend {
       }
       if (choice.finish_reason === 'tool_calls') finishReason = 'tool_calls'
       else if (choice.finish_reason != null) finishReason = normalizeOpenAiFinishReason(choice.finish_reason)
+      if (choice.finish_reason !== undefined) rawFinishReason = choice.finish_reason
     }
 
     const toolCalls: NormalizedToolCall[] = []
@@ -557,7 +602,16 @@ class OpenAIBackend implements ChatBackend {
       }
       toolCalls.push({ id: entry.id, name: entry.name, input: parsed })
     }
-    return { text, toolCalls, finishReason, ...(usage ? { usage } : {}) }
+    return {
+      text,
+      toolCalls,
+      finishReason,
+      rawFinishReason,
+      ...(carriesMiniMaxReasoning && reasoningContent
+        ? { providerState: { protocol: 'openai' as const, reasoningContent } }
+        : {}),
+      ...(usage ? { usage } : {}),
+    }
   }
 }
 

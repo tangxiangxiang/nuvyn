@@ -1,5 +1,5 @@
 import { financeOperation, type FinanceActivity, type FinanceActivityEvent, type FinanceAgentProgress } from '../../shared/ledgerAiAnalysis.js'
-import { createFinanceAgent, financeCoverageNotice, financeToolResponseReserve, MAX_FINANCE_TOOL_BATCH, manageMemoryTool, manageSkillTool, readSkillTool } from './finance-agent.js'
+import { createFinanceAgent, financeCoverageNotice, financeRecoveryEvidence, financeToolResponseReserve, MAX_FINANCE_TOOL_BATCH, manageMemoryTool, manageSkillTool, readSkillTool, renderFinanceFactsFallback } from './finance-agent.js'
 import { BUILTIN_FINANCE_SKILL_NAMES } from '../../shared/financeSkills.js'
 import { type createLedgerAnalysis } from './ledger-analysis.js'
 import { createFinanceMemoryRepository, formatFinanceMemoryContext } from './finance-memory.js'
@@ -286,6 +286,10 @@ export async function runChat(opts: RunChatOpts): Promise<{
   let compactionTriggered = false
   let calibration = 1
   let providerRecoveryAttempted = false
+  let finalRecoveryAttempted = false
+  let deterministicFactsFallback = false
+  let financeModelRounds = 0
+  const financeRoundDiagnostics: Record<string, unknown>[] = []
   let estimatedInputTokens = 0
   let actualUsage: StreamRoundResult['usage']
   let toolResultTokens = 0
@@ -423,6 +427,68 @@ export async function runChat(opts: RunChatOpts): Promise<{
   const interruptionNotice = (length: boolean) => length
     ? (chinese ? '回答因长度限制未完成，部分分析内容可能缺失。' : 'The response reached the length limit. Part of the analysis may be missing.')
     : (chinese ? '回答未完整结束，部分分析内容可能缺失。' : 'The response ended before it was complete. Part of the analysis may be missing.')
+  const financeFactsFallback = () => finance
+    ? renderFinanceFactsFallback(finance.observations(), finance.limitations(), chinese)
+    : undefined
+  const appendRoundDiagnostic = (diagnostic: Record<string, unknown>) => {
+    if (financeRoundDiagnostics.length < 64) financeRoundDiagnostics.push(diagnostic)
+  }
+  const attemptFinalAnswerRecovery = async (reason: 'incomplete-output' | 'context-limit'): Promise<string | undefined> => {
+    if (!finance || finalRecoveryAttempted || opts.signal?.aborted || !finance.hasObservations()) return
+    requireFinanceAccess()
+    const evidence = financeRecoveryEvidence(finance.observations())
+    const system = chinese
+      ? '你是 Nuvyn 的财务助手。仅根据用户问题和下方已核实的账本投影回答，使用自然、简洁的中文。不要猜测缺失事实，不要把历史数据说成当前数据，不要要求或声称执行新的账本查询。'
+      : 'You are Nuvyn’s finance assistant. Answer naturally and concisely using only the user question and the verified Ledger projections below. Do not guess missing facts, present historical data as current, or request or claim a new Ledger query.'
+    const content = [
+      chinese ? `用户问题：${opts.userContent}` : `User question: ${opts.userContent}`,
+      chinese ? '已核实的账本数据（JSON 投影）：' : 'Verified Ledger facts (JSON projection):',
+      evidence,
+      chinese ? financeCoverageNotice(finance.limitations(), true).trim() : financeCoverageNotice(finance.limitations(), false).trim(),
+      reason === 'context-limit'
+        ? (chinese ? '之前的回答请求遇到上下文限制，请只基于以上精简事实完成回答。' : 'The previous answer request hit a context limit. Complete the answer using only the compact facts above.')
+        : (chinese ? '之前的回答没有完整生成，请给出自包含的最终回答。' : 'The previous answer did not complete. Provide a self-contained final answer.'),
+    ].filter(Boolean).join('\n\n')
+    const recoveryMessage: NormalizedMessage = { role: 'user', content }
+    if (estimateRequestTokens(system, [recoveryMessage], []) > rawInputLimit()) return
+    finalRecoveryAttempted = true
+    const round = ++financeModelRounds
+    const diagnostic: Record<string, unknown> = {
+      round, protocol: runtimeConfig.provider, model: runtimeConfig.model,
+      toolCallCount: 0, toolTypes: [], duplicateReadCount: 0,
+      estimatedInputTokens: estimateRequestTokens(system, [recoveryMessage], []),
+      maxOutputTokens: financeBudget.maxOutputTokens, visibleTextLength: 0,
+      rawFinishReason: null, finishReason: 'pending', providerStateReturned: false,
+      providerStateReused: false, contextRecovery: reason === 'context-limit', finalRecovery: true,
+    }
+    appendRoundDiagnostic(diagnostic)
+    const tokens: string[] = []
+    try {
+      requireFinanceAccess()
+      const recovered = await backend.streamRound({
+        db: opts.db, model: opts.model, runtimeConfig, system,
+        messages: [recoveryMessage], tools: [], maxOutputTokens: financeBudget.maxOutputTokens,
+        reportUsage: true, signal: opts.signal, onToken: (text) => { tokens.push(text) },
+      })
+      requireFinanceAccess()
+      actualUsage = recovered.usage
+      const text = (recovered.text || tokens.join('')).trim()
+      Object.assign(diagnostic, {
+        actualInputTokens: recovered.usage?.inputTokens,
+        actualOutputTokens: recovered.usage?.outputTokens,
+        reasoningTokens: recovered.usage?.reasoningTokens,
+        visibleTextLength: text.length,
+        rawFinishReason: recovered.rawFinishReason ?? null,
+        finishReason: recovered.finishReason,
+        providerStateReturned: Boolean(recovered.providerState),
+      })
+      if (recovered.finishReason === 'stop' && text) return text
+    } catch {
+      if (opts.signal?.aborted || !opts.canUseLedgerAnalysis?.()) throw new ChatError('aborted')
+      diagnostic.finishReason = 'error'
+    }
+    return
+  }
   try {
     if (finance) {
       requireFinanceAccess()
@@ -437,54 +503,118 @@ export async function runChat(opts: RunChatOpts): Promise<{
       if (finance && toolLimitReason) tools = []
       let system = finance ? financeSystem() : ordinarySystem
       const financeTokens: string[] = []
+      let preflightResult: StreamRoundResult | undefined
       if (finance) {
         estimatedInputTokens = estimateRequestTokens(system, convo, tools)
         if (estimatedInputTokens > rawInputLimit()) {
           await fitFinanceHistory(tools, 0, false)
           system = financeSystem()
           estimatedInputTokens = estimateRequestTokens(system, convo, tools)
-          if (estimatedInputTokens > rawInputLimit()) throw new AiContextLimitError()
+          if (estimatedInputTokens > rawInputLimit()) {
+            const recovered = await attemptFinalAnswerRecovery('context-limit')
+            const fallback = recovered ?? financeFactsFallback()
+            if (!fallback) throw new AiContextLimitError()
+            if (!recovered) deterministicFactsFallback = true
+            preflightResult = { text: fallback, toolCalls: [], finishReason: 'stop', rawFinishReason: recovered ? 'recovered' : 'verified-facts-fallback' }
+          }
         }
       }
-      let result: StreamRoundResult
-      try {
-        result = await backend.streamRound({
-          db: opts.db,
-          model: opts.model, runtimeConfig,
-          system,
-          messages: finance ? [...convo] : convo,
-          tools,
-          ...(finance ? { maxOutputTokens: financeBudget.maxOutputTokens, reportUsage: true } : {}),
-          signal: opts.signal,
-          // A round can include both draft text and tool calls. Hold Finance
-          // chunks until the provider identifies a final answer, then forward
-          // only the final round's original chunks to the client.
-          onToken: finance ? (text) => { financeTokens.push(text) } : async (text) => {
-            fullText += text
-            await emit(opts.onEvent, { type: 'token', text })
-          },
-        })
-      } catch (error) {
-        const providerLimit = finance ? providerContextLimit(error) : undefined
-        if (!providerLimit) throw error
-        requireFinanceAccess()
-        if (providerRecoveryAttempted) throw providerLimit
-        providerRecoveryAttempted = true
-        const projectedInput = Math.ceil(estimatedInputTokens * calibration)
-        const inferredWindow = Math.max(1_024, Math.floor(projectedInput * 0.72) + financeBudget.maxOutputTokens)
-        const reportedWindow = providerLimit.providerWindowTokens
-        const retryWindow = reportedWindow !== undefined && reportedWindow < projectedInput + financeBudget.maxOutputTokens
-          ? reportedWindow : inferredWindow
-        financeBudget = financeRuntimeBudget(capabilities, Math.min(financeBudget.contextWindowTokens, retryWindow))
-        finance!.setBudget(financeBudget)
-        await fitFinanceHistory(tools, FINANCE_FINAL_RESPONSE_RESERVE, true)
-        continue
+      let currentRoundDiagnostic: Record<string, unknown> | undefined
+      let result!: StreamRoundResult
+      if (preflightResult) {
+        result = preflightResult
+      } else {
+        currentRoundDiagnostic = finance ? {
+          round: ++financeModelRounds,
+          protocol: runtimeConfig.provider,
+          model: runtimeConfig.model,
+          toolCallCount: 0,
+          toolTypes: [],
+          duplicateReadCount: 0,
+          estimatedInputTokens,
+          maxOutputTokens: financeBudget.maxOutputTokens,
+          visibleTextLength: 0,
+          rawFinishReason: null,
+          finishReason: 'pending',
+          providerStateReturned: false,
+          providerStateReused: convo.some(({ providerState }) => providerState !== undefined),
+          contextRecovery: false,
+          finalRecovery: false,
+        } : undefined
+        if (currentRoundDiagnostic) appendRoundDiagnostic(currentRoundDiagnostic)
+        try {
+          result = await backend.streamRound({
+            db: opts.db,
+            model: opts.model, runtimeConfig,
+            system,
+            messages: finance ? [...convo] : convo,
+            tools,
+            ...(finance ? { maxOutputTokens: financeBudget.maxOutputTokens, reportUsage: true } : {}),
+            signal: opts.signal,
+            // A round can include both draft text and tool calls. Hold Finance
+            // chunks until the provider identifies a final answer, then forward
+            // only the final round's original chunks to the client.
+            onToken: finance ? (text) => { financeTokens.push(text) } : async (text) => {
+              fullText += text
+              await emit(opts.onEvent, { type: 'token', text })
+            },
+          })
+          if (currentRoundDiagnostic) Object.assign(currentRoundDiagnostic, {
+            actualInputTokens: result.usage?.inputTokens,
+            actualOutputTokens: result.usage?.outputTokens,
+            reasoningTokens: result.usage?.reasoningTokens,
+            visibleTextLength: result.text.length,
+            rawFinishReason: result.rawFinishReason ?? null,
+            finishReason: result.finishReason,
+            providerStateReturned: Boolean(result.providerState),
+          })
+        } catch (error) {
+          const providerLimit = finance ? providerContextLimit(error) : undefined
+          if (!providerLimit) {
+            if (!finance || opts.signal?.aborted || !opts.canUseLedgerAnalysis?.()) throw error
+            if (currentRoundDiagnostic) Object.assign(currentRoundDiagnostic, {
+              finishReason: 'error',
+              failureKind: 'provider',
+            })
+            const fallback = financeFactsFallback()
+            if (!fallback) throw error
+            deterministicFactsFallback = true
+            result = { text: fallback, toolCalls: [], finishReason: 'stop', rawFinishReason: 'provider-error' }
+          } else {
+            if (currentRoundDiagnostic) Object.assign(currentRoundDiagnostic, {
+              finishReason: 'error',
+              failureKind: 'context-limit',
+            })
+            requireFinanceAccess()
+            if (finance?.hasObservations() || providerRecoveryAttempted) {
+              if (currentRoundDiagnostic) currentRoundDiagnostic.contextRecovery = true
+              const recovered = await attemptFinalAnswerRecovery('context-limit')
+              const fallback = recovered ?? financeFactsFallback()
+              if (!fallback) throw providerLimit
+              if (!recovered) deterministicFactsFallback = true
+              result = { text: fallback, toolCalls: [], finishReason: 'stop', rawFinishReason: recovered ? 'recovered' : 'verified-facts-fallback' }
+            } else {
+              providerRecoveryAttempted = true
+              if (currentRoundDiagnostic) currentRoundDiagnostic.contextRecovery = true
+              const projectedInput = Math.ceil(estimatedInputTokens * calibration)
+              const inferredWindow = Math.max(1_024, Math.floor(projectedInput * 0.72) + financeBudget.maxOutputTokens)
+              const reportedWindow = providerLimit.providerWindowTokens
+              const retryWindow = reportedWindow !== undefined && reportedWindow < projectedInput + financeBudget.maxOutputTokens
+                ? reportedWindow : inferredWindow
+              financeBudget = financeRuntimeBudget(capabilities, Math.min(financeBudget.contextWindowTokens, retryWindow))
+              finance!.setBudget(financeBudget)
+              await fitFinanceHistory(tools, FINANCE_FINAL_RESPONSE_RESERVE, true)
+              continue
+            }
+          }
+        }
       }
 
       if (finance) {
         requireFinanceAccess()
-        actualUsage = result.usage
-        const actualInput = actualUsage?.inputTokens
+        const roundUsage = result.usage
+        if (roundUsage) actualUsage = roundUsage
+        const actualInput = roundUsage?.inputTokens
         if (actualInput !== undefined && actualInput > estimatedInputTokens) {
           calibration = Math.max(calibration, actualInput / estimatedInputTokens * 1.05)
         }
@@ -492,7 +622,11 @@ export async function runChat(opts: RunChatOpts): Promise<{
           const calls = result.toolCalls
           const callMessage: NormalizedMessage = { role: 'assistant', content: calls.map((tc) => ({
             type: 'tool_use', id: tc.id, name: tc.name, input: tc.input,
-          })) }
+          })), ...(result.providerState ? { providerState: result.providerState } : {}) }
+          if (currentRoundDiagnostic) Object.assign(currentRoundDiagnostic, {
+            toolCallCount: calls.length,
+            toolTypes: calls.map(({ name }) => name),
+          })
           const writes = calls.some((call) => call.name === manageMemoryTool.name || call.name === manageSkillTool.name)
           const writeReserve = writes ? FINANCE_MUTATION_CONTEXT_RESERVE : 0
           const batchReserve = estimateMessageTokens(callMessage) + FINANCE_FINAL_RESPONSE_RESERVE
@@ -536,9 +670,15 @@ export async function runChat(opts: RunChatOpts): Promise<{
                   reading = true
                 }
               }, available)
+              if (currentRoundDiagnostic && tc.name === 'read_ledger' && status === 'reused') {
+                currentRoundDiagnostic.duplicateReadCount = Number(currentRoundDiagnostic.duplicateReadCount) + 1
+              }
               activity.status = status
               await emit(opts.onEvent, { type: 'finance_activity', activity: { ...activity } })
-              const toolMessage: NormalizedMessage = { role: 'tool', tool_call_id: tc.id, content }
+                const toolMessage: NormalizedMessage = {
+                  role: 'tool', tool_call_id: tc.id, content,
+                  ...(status === 'failed' ? { isError: true } : {}),
+                }
               toolResultTokens += estimateMessageTokens(toolMessage)
               convo.push(toolMessage)
             }
@@ -558,17 +698,35 @@ export async function runChat(opts: RunChatOpts): Promise<{
 
         const limitations = finance.limitations()
         const coverage = { ...limitations, exhausted: Boolean(toolLimitReason) || limitations.exhausted }
-        ledgerReplyInterrupted = result.finishReason !== 'stop'
         const answer = result.text || financeTokens.join('')
-        fullText = answer.trim() || (chinese ? '这次没有生成可显示的回答。' : 'No answer was generated.')
+        let finalAnswer = answer.trim()
+        let emitModelChunks = Boolean(finalAnswer && answer === financeTokens.join('') && financeTokens.length)
+        ledgerReplyInterrupted = result.finishReason !== 'stop' || !finalAnswer
+        if (!deterministicFactsFallback && ledgerReplyInterrupted) {
+          const recovered = await attemptFinalAnswerRecovery('incomplete-output')
+          if (recovered) {
+            finalAnswer = recovered
+            emitModelChunks = false
+            ledgerReplyInterrupted = false
+          } else {
+            const fallback = financeFactsFallback()
+            if (fallback) {
+              finalAnswer = fallback
+              emitModelChunks = false
+              ledgerReplyInterrupted = false
+              deterministicFactsFallback = true
+            }
+          }
+        }
+        fullText = finalAnswer || (chinese ? '这次没有生成可显示的回答。' : 'No answer was generated.')
         const historyNotice = ledgerHistoryTruncated
           ? (chinese ? '\n\n受所选模型的上下文容量限制，本次只参考了能容纳的历史内容。原始对话仍然保留。'
             : '\n\nThis turn used the history that fit the selected model. The original conversation is still saved.')
           : ''
-        const suffix = financeCoverageNotice(coverage, chinese)
+        const suffix = (deterministicFactsFallback ? '' : financeCoverageNotice(coverage, chinese))
           + historyNotice
           + (ledgerReplyInterrupted ? '\n\n' + interruptionNotice(result.finishReason === 'length') : '')
-        const chunks = answer === financeTokens.join('') && financeTokens.length ? financeTokens : [fullText]
+        const chunks = emitModelChunks ? financeTokens : [fullText]
         for (const [index, chunk] of chunks.entries()) {
           await emit(opts.onEvent, { type: 'token', text: chunk + (index === chunks.length - 1 ? suffix : '') })
         }
@@ -594,7 +752,7 @@ export async function runChat(opts: RunChatOpts): Promise<{
         for (const tc of roundToolCalls) {
           blocks.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.input })
         }
-        convo.push({ role: 'assistant', content: blocks })
+        convo.push({ role: 'assistant', content: blocks, ...(result.providerState ? { providerState: result.providerState } : {}) })
       } else if (roundText) {
         convo.push({ role: 'assistant', content: roundText })
       }
@@ -666,6 +824,7 @@ export async function runChat(opts: RunChatOpts): Promise<{
           role: 'tool',
           tool_call_id: r.tool_use_id,
           content: r.content,
+          isError: r.is_error,
         })
       }
     }
@@ -692,12 +851,15 @@ export async function runChat(opts: RunChatOpts): Promise<{
     throw new ChatError('llm-error', (err as Error).message, assistantId)
   } finally {
     if (finance) console.info('[ai.finance.context]', {
-      model: runtimeConfig.model, contextWindowTokens: financeBudget.contextWindowTokens,
+      protocol: runtimeConfig.provider, model: runtimeConfig.model, modelRounds: financeModelRounds,
+      contextWindowTokens: financeBudget.contextWindowTokens,
       contextBudgetTokens: financeBudget.contextBudgetTokens, inputBudgetTokens: financeBudget.inputTokens,
       estimatedInputTokens, actualInputTokens: actualUsage?.inputTokens, actualOutputTokens: actualUsage?.outputTokens,
+      reasoningTokens: actualUsage?.reasoningTokens,
       cacheReadTokens: actualUsage?.cacheReadTokens, cacheCreationTokens: actualUsage?.cacheCreationTokens,
       historyTokens, toolResultTokens, ...finance.usage(), compactionTriggered,
-      providerRecoveryAttempted, toolLimitReason,
+      providerRecoveryAttempted, finalRecoveryAttempted, deterministicFactsFallback, toolLimitReason,
+      rounds: financeRoundDiagnostics,
     })
   }
 
@@ -834,6 +996,7 @@ function buildConvoFromHistory(
             role: 'tool',
             tool_call_id: tc.id,
             content: result?.content ?? '',
+            isError: result?.is_error,
           })
         }
       }

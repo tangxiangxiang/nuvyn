@@ -156,6 +156,73 @@ describe('OpenAI Chat Completions backend', () => {
     expect(result.toolCalls).toEqual([{ id: 'call_123', name: 'read_file', input: { path: 'notes/a' } }])
   })
 
+  it('round-trips MiniMax M3.1 reasoning_content with the assistant tool call in the same run', async () => {
+    const runtimeConfig = {
+      provider: 'openai' as const,
+      model: 'MiniMax-M3.1-Flash',
+      baseURL: 'https://api.minimax.io/v1',
+      apiKey: 'test-api-key',
+      source: 'db' as const,
+    }
+    createRef.value = vi.fn()
+      .mockResolvedValueOnce([
+        { choices: [{ delta: { reasoning_content: 'check the period ' }, finish_reason: null }] },
+        { choices: [{ delta: {
+          reasoning_content: 'against the cashflow result',
+          tool_calls: [{ index: 0, id: 'cashflow-1', type: 'function', function: { name: 'read_ledger', arguments: '{"kind":"cashflow"}' } }],
+        }, finish_reason: 'tool_calls' }] },
+      ])
+      .mockResolvedValueOnce([{ choices: [{ delta: { content: 'Verified.' }, finish_reason: 'stop' }] }])
+    const backend = getChatBackend(db, 'openai')
+    const first = await backend.streamRound({
+      db, model: runtimeConfig.model, runtimeConfig, system: 'finance',
+      messages: [{ role: 'user', content: 'Summarize January.' }],
+      tools: [{ name: 'read_ledger', description: 'read', parameters: { type: 'object' } }], onToken: () => {},
+    })
+    expect(first.providerState).toEqual({ protocol: 'openai', reasoningContent: 'check the period against the cashflow result' })
+    const messages = [
+      { role: 'user' as const, content: 'Summarize January.' },
+      {
+        role: 'assistant' as const,
+        content: [{ type: 'tool_use' as const, id: 'cashflow-1', name: 'read_ledger', input: { kind: 'cashflow' } }],
+        providerState: first.providerState,
+      },
+      { role: 'tool' as const, tool_call_id: 'cashflow-1', content: '{"summary":{"expenseMinor":82501}}' },
+    ]
+    await backend.streamRound({
+      db, model: runtimeConfig.model, runtimeConfig, system: 'finance', messages,
+      tools: [{ name: 'read_ledger', description: 'read', parameters: { type: 'object' } }], onToken: () => {},
+    })
+    const secondAssistant = createRef.value.mock.calls[1][0].messages.find((message: { role: string }) => message.role === 'assistant')
+    expect(secondAssistant).toMatchObject({
+      reasoning_content: 'check the period against the cashflow result',
+      tool_calls: [{ id: 'cashflow-1', function: { name: 'read_ledger' } }],
+    })
+    expect(createRef.value.mock.calls[1][0].messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'cashflow-1' })
+  })
+
+  it('does not send MiniMax reasoning fields to an OpenAI-compatible gateway', async () => {
+    createRef.value = vi.fn(async () => [
+      {
+        choices: [{
+          delta: {
+            reasoning_content: 'not documented for this gateway',
+            tool_calls: [{ index: 0, id: 'call-1', type: 'function', function: { name: 'read_file', arguments: '{}' } }],
+          },
+          finish_reason: 'tool_calls',
+        }],
+      },
+    ])
+    const result = await getChatBackend(db, 'openai').streamRound({
+      db, model: 'MiniMax-M3.1-Flash', system: 'system',
+      runtimeConfig: { provider: 'openai', model: 'MiniMax-M3.1-Flash', baseURL: 'https://gateway.example/v1', apiKey: 'key', source: 'db' },
+      messages: [{ role: 'user', content: 'read it' }],
+      tools: [{ name: 'read_file', description: 'read', parameters: { type: 'object' } }], onToken: () => {},
+    })
+    expect(result.providerState).toBeUndefined()
+    expect(createRef.value.mock.calls[0][0].messages.some((message: { reasoning_content?: string }) => message.reasoning_content)).toBe(false)
+  })
+
   it('retries max_completion_tokens exactly once after an explicit max_tokens rejection', async () => {
     createRef.value = vi.fn()
       .mockRejectedValueOnce(new Error('unsupported parameter: max_tokens'))
