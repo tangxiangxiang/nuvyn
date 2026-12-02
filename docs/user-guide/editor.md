@@ -5,9 +5,11 @@
 Nuvyn uses Monaco for Markdown source editing and a separate Read mode for rendered output. There is no split Preview mode. Use the navigation-bar toggle to switch modes.
 
 Open **Markdown Guide** from the Note Activity Bar to search the supported
-syntax, inspect copyable source, and see safe live previews. The guide is
-available even when no Note is open and does not change the editor or reading
-position. Examples that require personal Vault files or a Board are source-only.
+syntax and see safe live previews. Each source example has an independent copy
+action that copies only its original Markdown. The guide is available even when
+no Note is open and does not change the editor or reading position. Examples
+that require personal Vault files or a Board are source-only, and links remain
+inside the guide rather than navigating to personal content.
 
 ### Images in Notes
 

@@ -2,28 +2,29 @@
 
 ## Supported Markdown
 
-Nuvyn renders Markdown with `markdown-it` and supports the core syntax plus:
+Nuvyn renders Markdown with `markdown-it`. The guide distinguishes core Markdown,
+common extensions and Nuvyn-specific features so readers can tell which syntax
+may behave differently in another renderer.
 
-- task lists;
-- heading anchors;
-- footnotes;
-- definition lists;
-- `==marked text==`;
-- Emoji shortcodes;
-- tables and syntax-highlighted code fences;
-- automatic links;
-- Wiki links;
-- GitHub-style Alerts;
-- KaTeX inline and block math;
-- Mermaid and Markmap fences.
-- live Board embeds;
-- Flex and Code Group containers;
-- Snippet and Include directives.
+Core Markdown includes headings, paragraphs, emphasis, quotes, lists, links,
+images and fenced code. Common Markdown extensions supported here include:
 
-Headings, lists, quotes and code fences are ordinary Markdown. Task lists,
-tables and footnotes are common extensions, though support varies between
-Markdown readers. Flex, Code Group, Snippet/Include, Board references and
-`@/` resource paths require Nuvyn's rendering support.
+- tables, task lists, footnotes and definition lists
+- automatic links, text highlighting, Emoji shortcodes and GitHub-style Alerts
+
+Nuvyn also generates heading anchors. Its Vault and Board integrations include
+Wiki links, Board references, Snippet and Include. The renderer also supports
+colon-fenced containers, Flex and Code Group. KaTeX, Mermaid and Markmap use
+their own delimiters and rendering rules.
+
+Support for common extensions varies between Markdown readers. Nuvyn-specific
+syntax and `@/` resource paths require Nuvyn's rendering support.
+
+## Hard line breaks
+
+A single newline normally stays within the same paragraph as a soft line break.
+To force a new rendered line, end the source line with two spaces or a backslash
+before pressing Enter. A blank line starts a new paragraph.
 
 Markdown export preserves the original source, including extension markers;
 it does not bundle referenced resources. HTML and PDF export provide static
@@ -43,10 +44,13 @@ The current completion menu includes `/heading 1`, `/heading 2`, `/heading 3`,
 `/highlight`, `/definition list`, `/wiki link`, `/emoji`, `/flex`,
 `/code-group`, `/details`, `/snippet`, and `/include`.
 
-The Note Activity Bar's **Markdown Guide** opens a searchable reference with
-copyable source examples and live previews from the same Markdown renderer used
-in Reader. Examples that require a real Vault file or Board are shown as source
-only; the guide never resolves them against your personal content.
+The Note Activity Bar's **Markdown Guide** opens a searchable reference. Every
+source example has its own copy action, which copies only that
+example's original Markdown. Safe previews use the same renderer as Reader.
+Examples that require a real Vault file or Board are source-only; local anchors
+stay inside the guide, and its links never navigate to your Note, Vault, Board
+or an external site. The Quick Commands entry lists the live Monaco commands
+without exposing snippet placeholders as Markdown.
 
 Snippet and Include paths must refer to real files in your Vault; inserting
 the template does not create those files. See their syntax sections below
@@ -279,10 +283,11 @@ print("Hello")
 ````
 
 One or more code blocks are accepted; every member needs a nonempty `[Label]`.
-Labels may contain spaces and Unicode text. Members accept the same valid
-language, line-number and line-highlight metadata described above, as well as
-the supported source annotations. Ordinary paragraphs and unlabeled code
-blocks cannot be members. The opening delimiter can have more than three
+Labels may contain spaces and Unicode text. Members accept the same language,
+line-number and line-highlight metadata described above, as well as supported
+source annotations. A language without a Shiki highlighter falls back to plain
+code. Ordinary paragraphs and unlabeled code blocks cannot be members; every
+member fence must be closed. The opening delimiter can have more than three
 colons; its closing delimiter must have at least as many, with no title or
 other parameters on either delimiter.
 
@@ -528,20 +533,20 @@ The design contains a frontend, backend, and database.
 
 Container options and defaults:
 
-| Option | Allowed values | Default |
-| --- | --- | --- |
-| `direction` | `row`, `row-reverse`, `column`, `column-reverse` | `row` |
-| `wrap` | `nowrap`, `wrap`, `wrap-reverse` | `wrap` |
-| `justify` | `normal`, `start`, `end`, `flex-start`, `flex-end`, `center`, `left`, `right`, `stretch`, `space-between`, `space-around`, `space-evenly`, and `safe-` / `unsafe-` variants of `start`, `end`, `flex-start`, `flex-end`, `center` | `flex-start` |
-| `items` | `normal`, `stretch`, `baseline`, `first-baseline`, `last-baseline`, `start`, `end`, `self-start`, `self-end`, `flex-start`, `flex-end`, `center`, and `safe-` / `unsafe-` variants of those positions | `stretch` |
-| `content` | `normal`, `stretch`, `baseline`, `first-baseline`, `last-baseline`, `start`, `end`, `flex-start`, `flex-end`, `center`, `space-between`, `space-around`, `space-evenly`, and `safe-` / `unsafe-` variants of `start`, `end`, `flex-start`, `flex-end`, `center` | `stretch` |
-| `gap` | `0`, `4`, `8`, `12`, `16`, `24`, `32` pixels | `16` |
-| `mobile` | `stack`, `preserve` | `stack` |
-| `grow` | integer `0`–`4` | `0` |
-| `shrink` | integer `0`–`4` | `1` |
-| `basis` | `auto`, `0`, `25%`, `33.33%`, `50%`, `66.67%`, `75%`, `100%` | `auto` |
-| `self` | `auto`, `stretch`, `start`, `end`, `flex-start`, `flex-end`, `center`, `self-start`, `self-end`, `baseline`, and `safe-` / `unsafe-` variants of those positions | `auto` |
-| `order` | integer `-3`–`3` | `0` |
+| Option | Purpose | Allowed values | Default |
+| --- | --- | --- | --- |
+| `direction` | Main-axis direction | `row`, `row-reverse`, `column`, `column-reverse` | `row` |
+| `wrap` | Whether items wrap to more lines | `nowrap`, `wrap`, `wrap-reverse` | `wrap` |
+| `justify` | Aligns items along the main axis | `normal`, `start`, `end`, `flex-start`, `flex-end`, `center`, `left`, `right`, `stretch`, `space-between`, `space-around`, `space-evenly`, and `safe-` / `unsafe-` variants of `start`, `end`, `flex-start`, `flex-end`, `center` | `flex-start` |
+| `items` | Aligns items on each line's cross axis | `normal`, `stretch`, `baseline`, `first-baseline`, `last-baseline`, `start`, `end`, `self-start`, `self-end`, `flex-start`, `flex-end`, `center`, and `safe-` / `unsafe-` variants of those positions | `stretch` |
+| `content` | Aligns multiple wrapped lines as a group | `normal`, `stretch`, `baseline`, `first-baseline`, `last-baseline`, `start`, `end`, `flex-start`, `flex-end`, `center`, `space-between`, `space-around`, `space-evenly`, and `safe-` / `unsafe-` variants of `start`, `end`, `flex-start`, `flex-end`, `center` | `stretch` |
+| `gap` | Pixel gap between items | `0`, `4`, `8`, `12`, `16`, `24`, `32` | `16` |
+| `mobile` | Narrow-container behavior | `stack`, `preserve` | `stack` |
+| `grow` | Parent-item growth factor | integer `0`–`4` | `0` |
+| `shrink` | Parent-item shrink factor | integer `0`–`4` | `1` |
+| `basis` | Parent-item initial size | `auto`, `0`, `25%`, `33.33%`, `50%`, `66.67%`, `75%`, `100%` | `auto` |
+| `self` | Overrides the parent `items` alignment for this item | `auto`, `stretch`, `start`, `end`, `flex-start`, `flex-end`, `center`, `self-start`, `self-end`, `baseline`, and `safe-` / `unsafe-` variants of those positions | `auto` |
+| `order` | Parent-item display order | integer `-3`–`3` | `0` |
 
 Multi-word CSS alignment values use hyphens in the Markdown parameter, such as
 `items=first-baseline` or `justify=safe-center`. `content=start` uses the
@@ -553,6 +558,12 @@ On narrow Note reading areas, horizontal layouts stack by default. Set
 within the layout. This breakpoint follows the available article width rather
 than the device viewport. Nested Flex is supported at multiple levels; use
 longer colon fences for nested containers when it improves readability.
+
+`justify` aligns along the main axis selected by `direction`. `items` aligns
+items across each line, while `content` aligns the wrapped lines themselves and
+is most useful when wrapping creates multiple lines. `mobile=stack` switches a
+horizontal layout to a vertical stack when the available reading width is
+narrow; `mobile=preserve` keeps the source direction.
 
 Reverse directions and `order` change visual placement, not DOM or screen-reader
 reading order. PDF export applies a separate printable layout. Flex markup is

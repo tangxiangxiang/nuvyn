@@ -9,8 +9,23 @@ the Nuvyn brand baseline may refer to Nuvyn as the historical product name.
 
 #### Note
 
-- Added a searchable Markdown syntax guide with copyable source examples, live previews using the Reader renderer, and Vault-isolated Snippet / Include fixtures.
-- Documented current Markdown syntax, Flex parameters, editor hints and slash-command templates.
+- Added a searchable Markdown syntax guide with independent source examples, safe Reader-rendered previews, and Vault-isolated Snippet / Include fixtures.
+- Documented current Markdown syntax, Flex parameters, editor hints and the live slash-command registry.
+
+### Changed
+
+#### Note
+
+- Grouped slash commands into one searchable entry and added side-by-side source and preview on wide screens.
+- Expanded container, Code Group, Flex, Snippet and Include examples to match the current parsers.
+
+### Fixed
+
+#### Note
+
+- Reset article scrolling when switching entries or reopening the guide, and kept long articles scrollable on narrow screens.
+- Kept guide anchor navigation inside the article and blocked example links from navigating to Vault, Board, external sites or the underlying Note.
+- Removed the duplicate article heading and preserved exact Markdown when copying an individual source example.
 
 ## Nuvyn v0.1.0-alpha.20 — 2026-12-02
 
