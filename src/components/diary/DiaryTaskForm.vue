@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { NDatePicker, NInput, NSelect, NTimePicker, type InputInst } from 'naive-ui'
+import { NInput, NSelect, type InputInst } from 'naive-ui'
 import { MAX_DIARY_TASK_DESCRIPTION_LENGTH, MAX_DIARY_TASK_TITLE_LENGTH, taskTimeFieldsError, type TaskEditorFields } from '../../../shared/diaryTasks'
 import type { TaskRecurrenceFrequency } from '../../../shared/diaryTaskRecurrence'
 import { taskCompletionInfo, taskOverdueLabel, type TaskCompletionRecord } from '../../features/diary/taskCompletion'
+import DiaryDatePicker from './DiaryDatePicker.vue'
+import DiaryTimePicker from './DiaryTimePicker.vue'
 
 type TaskEditorStatus = TaskCompletionRecord & { skipped?: boolean }
 
@@ -162,24 +164,20 @@ defineExpose({ focusTitle: () => titleInput.value?.focus() })
     <div v-if="modelValue.recurrence" class="diary-task-form-due">
       <label class="diary-task-form-field">
         <span>开始日期</span>
-        <NDatePicker
-          v-model:formatted-value="date"
+        <DiaryDatePicker
+          v-model="date"
           class="diary-task-date-picker"
-          type="date"
-          format="yyyy-MM-dd"
-          value-format="yyyy-MM-dd"
-          :aria-label="modelValue.recurrence ? '开始日期' : '截止日期'"
+          label="开始日期"
+          required
           :disabled="inert || recurrenceStartLocked"
         />
       </label>
       <label class="diary-task-form-field">
         <span>截止时间</span>
-        <NTimePicker
-          v-model:formatted-value="time"
+        <DiaryTimePicker
+          v-model="time"
           class="diary-task-time-picker"
-          format="HH:mm"
-          value-format="HH:mm"
-          aria-label="截止时间"
+          label="截止时间"
           clearable
           :disabled="inert || !date"
         />
@@ -189,23 +187,18 @@ defineExpose({ focusTitle: () => titleInput.value?.focus() })
       <div class="diary-task-form-time-group">
         <div class="diary-task-form-time-heading">开始时间</div>
         <div class="diary-task-form-time-inputs">
-          <NDatePicker
-            v-model:formatted-value="startDate"
+          <DiaryDatePicker
+            v-model="startDate"
             class="diary-task-date-picker"
-            type="date"
-            format="yyyy-MM-dd"
-            value-format="yyyy-MM-dd"
-            aria-label="开始日期"
+            label="开始日期"
             clearable
             :status="timeError ? 'error' : undefined"
             :disabled="inert"
           />
-          <NTimePicker
-            v-model:formatted-value="startTime"
+          <DiaryTimePicker
+            v-model="startTime"
             class="diary-task-time-picker"
-            format="HH:mm"
-            value-format="HH:mm"
-            aria-label="开始时间"
+            label="开始时间"
             clearable
             :status="timeError ? 'error' : undefined"
             :disabled="inert || !startDate"
@@ -215,24 +208,19 @@ defineExpose({ focusTitle: () => titleInput.value?.focus() })
       <div class="diary-task-form-time-group">
         <div class="diary-task-form-time-heading">截止日期<span class="diary-task-required" aria-hidden="true">*</span></div>
         <div class="diary-task-form-time-inputs">
-          <NDatePicker
-            v-model:formatted-value="date"
+          <DiaryDatePicker
+            v-model="date"
             class="diary-task-date-picker"
-            type="date"
-            format="yyyy-MM-dd"
-            value-format="yyyy-MM-dd"
-            aria-label="截止日期"
-            aria-required="true"
+            label="截止日期"
+            required
             clearable
             :status="timeError ? 'error' : undefined"
             :disabled="inert"
           />
-          <NTimePicker
-            v-model:formatted-value="time"
+          <DiaryTimePicker
+            v-model="time"
             class="diary-task-time-picker"
-            format="HH:mm"
-            value-format="HH:mm"
-            aria-label="截止时间"
+            label="截止时间"
             clearable
             :status="timeError ? 'error' : undefined"
             :disabled="inert || !date"
@@ -247,13 +235,11 @@ defineExpose({ focusTitle: () => titleInput.value?.focus() })
     </label>
     <label v-if="modelValue.recurrence" class="diary-task-form-field">
       <span>结束日期<span class="diary-task-required" aria-hidden="true">*</span></span>
-      <NDatePicker
-        v-model:formatted-value="untilDate"
+      <DiaryDatePicker
+        v-model="untilDate"
         class="diary-task-date-picker"
-        type="date"
-        format="yyyy-MM-dd"
-        value-format="yyyy-MM-dd"
-        aria-label="重复结束日期"
+        label="重复结束日期"
+        required
         clearable
         :is-date-disabled="isBeforeRecurrenceStart"
         :disabled="inert"

@@ -213,8 +213,7 @@ export async function fillDiaryTaskDate(page: Page, label: string, value: string
 
 export async function clearDiaryTaskDate(page: Page, label: string) {
   const picker = page.locator(`.diary-task-date-picker[aria-label="${label}"]`)
-  await picker.hover()
-  await picker.locator('.n-base-clear').click()
+  await picker.getByRole('button', { name: `清除${label}` }).click()
 }
 
 export function diaryTaskTimeInput(page: Page, label: string) {

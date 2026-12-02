@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { NDatePicker, NInput, NSelect, NTimePicker } from 'naive-ui'
+import { NInput, NSelect } from 'naive-ui'
 import DiaryTaskForm from '../DiaryTaskForm.vue'
+import DiaryDatePicker from '../DiaryDatePicker.vue'
+import DiaryTimePicker from '../DiaryTimePicker.vue'
 import type { TaskEditorFields } from '../../../../shared/diaryTasks'
 
-function getControl(wrapper: ReturnType<typeof mount>, component: typeof NDatePicker | typeof NSelect | typeof NTimePicker, label: string) {
-  return wrapper.findAllComponents(component).find(control => control.attributes('aria-label') === label)!
+function getControl(wrapper: ReturnType<typeof mount>, component: typeof DiaryDatePicker | typeof NSelect | typeof DiaryTimePicker, label: string) {
+  return wrapper.findAllComponents(component).find(control => (control.props() as Record<string, unknown>).label === label || control.attributes('aria-label') === label)!
 }
 
 function getProp(control: ReturnType<typeof getControl>, name: string) {
@@ -30,26 +32,24 @@ describe('DiaryTaskForm', () => {
     wrapper.unmount()
   })
 
-  it('uses Naive pickers and clears a time without clearing its date', async () => {
+  it('uses isolated Diary pickers and clears a time without clearing its date', async () => {
     const initial: TaskEditorFields = {
       title: '预约体检', description: '', startDate: '2026-11-18', startTime: '09:30',
       dueDate: '2026-11-20', dueTime: '10:30', recurrence: null,
     }
     const wrapper = mount(DiaryTaskForm, { props: { modelValue: initial, today: '2026-11-16' } })
-    const startDate = getControl(wrapper, NDatePicker, '开始日期')
-    const startTime = getControl(wrapper, NTimePicker, '开始时间')
+    const startDate = getControl(wrapper, DiaryDatePicker, '开始日期')
+    const startTime = getControl(wrapper, DiaryTimePicker, '开始时间')
 
-    expect(getProp(startDate, 'valueFormat')).toBe('yyyy-MM-dd')
-    expect(getProp(startDate, 'formattedValue')).toBe('2026-11-18')
-    expect(getProp(startTime, 'valueFormat')).toBe('HH:mm')
-    expect(getProp(startTime, 'formattedValue')).toBe('09:30')
+    expect(getProp(startDate, 'modelValue')).toBe('2026-11-18')
+    expect(getProp(startTime, 'modelValue')).toBe('09:30')
     expect(startTime.props('clearable')).toBe(true)
 
-    await startDate.vm.$emit('update:formatted-value', '2026-11-19', 0)
+    await startDate.vm.$emit('update:modelValue', '2026-11-19')
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toMatchObject({ startDate: '2026-11-19' })
-    await startTime.vm.$emit('update:formatted-value', null, null)
+    await startTime.vm.$emit('update:modelValue', null)
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toMatchObject({ startDate: '2026-11-18', startTime: null })
-    await getControl(wrapper, NTimePicker, '截止时间').vm.$emit('update:formatted-value', null, null)
+    await getControl(wrapper, DiaryTimePicker, '截止时间').vm.$emit('update:modelValue', null)
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toMatchObject({ dueDate: '2026-11-20', dueTime: null })
     wrapper.unmount()
   })
@@ -66,9 +66,10 @@ describe('DiaryTaskForm', () => {
     }
     const wrapper = mount(DiaryTaskForm, { props: { modelValue: initial, today: '2026-11-16' } })
 
-    const dueDate = getControl(wrapper, NDatePicker, '截止日期')
+    const dueDate = getControl(wrapper, DiaryDatePicker, '截止日期')
+    expect(getProp(dueDate, 'required')).toBe(true)
     expect(dueDate.props('clearable')).toBe(true)
-    await dueDate.vm.$emit('update:formatted-value', null, null)
+    await dueDate.vm.$emit('update:modelValue', null)
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toMatchObject({
       dueDate: null,
       dueTime: null,
@@ -86,13 +87,13 @@ describe('DiaryTaskForm', () => {
     }
     const wrapper = mount(DiaryTaskForm, { props: { modelValue: initial, today: '2026-11-16' } })
 
-    await getControl(wrapper, NDatePicker, '开始日期').vm.$emit('update:formatted-value', '2026-11-19')
+    await getControl(wrapper, DiaryDatePicker, '开始日期').vm.$emit('update:modelValue', '2026-11-19')
     const startDateDraft = wrapper.emitted('update:modelValue')?.at(-1)?.[0] as TaskEditorFields
     expect(startDateDraft).toMatchObject({ startDate: '2026-11-19', startTime: null, dueDate: '2026-11-21', dueTime: '12:00' })
-    const startDatePicker = getControl(wrapper, NDatePicker, '开始日期')
+    const startDatePicker = getControl(wrapper, DiaryDatePicker, '开始日期')
     expect(startDatePicker.props('clearable')).toBe(true)
     await wrapper.setProps({ modelValue: { ...startDateDraft, startTime: '09:00' } })
-    await startDatePicker.vm.$emit('update:formatted-value', null, null)
+    await startDatePicker.vm.$emit('update:modelValue', null)
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toMatchObject({
       startDate: null, startTime: null, dueDate: '2026-11-21', dueTime: '12:00',
     })
@@ -162,7 +163,7 @@ describe('DiaryTaskForm', () => {
     const recurringDraft = wrapper.emitted('update:modelValue')?.at(-1)?.[0] as TaskEditorFields
     expect(recurringDraft).toMatchObject({ recurrence: { frequency: 'daily', startDate: '2026-11-16' } })
     await wrapper.setProps({ modelValue: recurringDraft })
-    await getControl(wrapper, NDatePicker, '开始日期').vm.$emit('update:formatted-value', '2026-11-18')
+    await getControl(wrapper, DiaryDatePicker, '开始日期').vm.$emit('update:modelValue', '2026-11-18')
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toMatchObject({
       recurrence: { startDate: '2026-11-18' },
     })
@@ -178,8 +179,8 @@ describe('DiaryTaskForm', () => {
       props: { modelValue: initial, today: '2026-11-16', lockRecurrenceStart: true },
     })
 
-    expect(getControl(wrapper, NDatePicker, '开始日期').props('disabled')).toBe(true)
-    expect(getControl(wrapper, NDatePicker, '开始日期').props('clearable')).not.toBe(true)
+    expect(getControl(wrapper, DiaryDatePicker, '开始日期').props('disabled')).toBe(true)
+    expect(getControl(wrapper, DiaryDatePicker, '开始日期').props('clearable')).not.toBe(true)
     expect(wrapper.find('button.diary-task-clear-date').exists()).toBe(false)
     expect(getProp(getControl(wrapper, NSelect, '重复规则'), 'options')).not.toContainEqual(expect.objectContaining({ value: '' }))
     await getControl(wrapper, NSelect, '重复规则').vm.$emit('update:value', 'weekly')

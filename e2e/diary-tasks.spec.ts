@@ -5,7 +5,9 @@ const fixtureYear = 1900 + Math.floor(Math.random() * 100)
 let testYear = fixtureYear
 
 test.beforeEach(async ({ page }, testInfo) => {
-  testYear = fixtureYear + testInfo.repeatEachIndex * (testInfo.project.retries + 1) + testInfo.retry
+  testYear = testInfo.title.includes('date and time pickers')
+    ? 2027
+    : fixtureYear + testInfo.repeatEachIndex * (testInfo.project.retries + 1) + testInfo.retry
   await page.clock.install({ time: new Date(testYear, 10, 16, 12) })
 })
 
@@ -357,6 +359,116 @@ test('starts a new recurring task on its explicit start date and ignores hidden 
   await page.getByRole('dialog', { name: '删除整个重复任务及已记录的完成、跳过状态？' })
     .getByRole('button', { name: /^(Confirm|确认|确定)$/ }).click()
   await expect(startCell.locator('.life-task-marker')).toHaveCount(0)
+})
+
+test('recurring Todo date and time pickers open above the editor at supported viewport sizes', async ({ page }) => {
+  await page.goto('/diary')
+  await unlockDiary(page)
+  await page.getByTestId('diary-view-mode-tasks').click()
+
+  const startDate = `${testYear}-11-16`
+  const cell = page.locator(`.diary-life-calendar [data-date="${startDate}"]`)
+  await expect(cell).toBeVisible()
+  await cell.locator('.life-date-action').click()
+  await page.getByTestId('diary-add-task').click()
+
+  const editor = page.locator('.diary-task-edit-dialog')
+  const title = `还花呗 picker ${Math.random().toString(36).slice(2, 8)}`
+  await page.getByRole('textbox', { name: '待办名称' }).fill(title)
+  await selectNaiveOption(page, '重复规则', '每月')
+  await expect(diaryTaskDateInput(page, '开始日期')).toHaveValue(startDate)
+
+  const originalViewport = page.viewportSize()
+  for (const width of [320, 390, 430, 768, 1280]) {
+    await page.setViewportSize({ width, height: 900 })
+    await editor.getByRole('button', { name: '选择重复结束日期' }).click()
+    const dateDialog = page.getByRole('dialog', { name: '选择重复结束日期' })
+    await expect(dateDialog).toBeVisible()
+    await expect(dateDialog.locator('.n-date-panel')).toBeVisible()
+    await expect(dateDialog.getByRole('button', { name: '取消' })).toBeVisible()
+    await expect(dateDialog.getByRole('button', { name: '确认' })).toBeVisible()
+    if (width === 320) {
+      const disabledDay = dateDialog.locator('.n-date-panel-date--disabled').filter({ hasText: /^15$/ })
+      await expect(disabledDay).toBeVisible()
+      await disabledDay.click()
+      await expect(diaryTaskDateInput(page, '重复结束日期')).toHaveValue('')
+    }
+    const bounds = (await dateDialog.boundingBox())!
+    expect(bounds.x).toBeGreaterThanOrEqual(-1)
+    expect(bounds.y).toBeGreaterThanOrEqual(-1)
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width + 1)
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(901)
+
+    if (width === 320) {
+      await page.keyboard.press('Escape')
+      await expect(dateDialog).toBeHidden()
+      await expect(editor).toBeVisible()
+      await expect(diaryTaskDateInput(page, '重复结束日期')).toHaveValue('')
+    } else {
+      await dateDialog.getByRole('button', { name: '取消' }).click()
+      await expect(dateDialog).toBeHidden()
+      await expect(diaryTaskDateInput(page, '重复结束日期')).toHaveValue('')
+    }
+
+    await editor.getByRole('button', { name: '选择截止时间' }).click()
+    const timeDialog = page.getByRole('dialog', { name: '选择截止时间' })
+    await expect(timeDialog).toBeVisible()
+    await expect(timeDialog.locator('.n-time-picker-panel')).toBeVisible()
+    await expect(timeDialog.getByRole('button', { name: '取消' })).toBeVisible()
+    await expect(timeDialog.getByRole('button', { name: '确认' })).toBeVisible()
+    const timeBounds = (await timeDialog.boundingBox())!
+    expect(timeBounds.x).toBeGreaterThanOrEqual(-1)
+    expect(timeBounds.y).toBeGreaterThanOrEqual(-1)
+    expect(timeBounds.x + timeBounds.width).toBeLessThanOrEqual(width + 1)
+    expect(timeBounds.y + timeBounds.height).toBeLessThanOrEqual(901)
+    await timeDialog.getByRole('button', { name: '取消' }).click()
+    await expect(timeDialog).toBeHidden()
+    await expect(diaryTaskTimeInput(page, '截止时间')).toHaveValue('')
+  }
+
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await editor.getByRole('button', { name: '选择重复结束日期' }).click()
+  const dateDialog = page.getByRole('dialog', { name: '选择重复结束日期' })
+  const panel = dateDialog.locator('.n-date-panel--date')
+  await panel.locator('.n-date-panel-month__text').click()
+  const quickJump = dateDialog.locator('.n-date-panel--month')
+  await expect(quickJump).toBeVisible()
+  const monthYearColumns = quickJump.locator('.n-date-panel-month-calendar__picker-col')
+  await monthYearColumns.nth(0).getByText('2027', { exact: true }).click()
+  await monthYearColumns.nth(1).getByText('12', { exact: true }).click()
+  await panel.locator('.n-date-panel-month__text').click()
+  await panel.locator('.n-date-panel-date:not(.n-date-panel-date--excluded)')
+    .filter({ hasText: /^10$/ })
+    .click()
+  await dateDialog.getByRole('button', { name: '确认' }).click()
+  await expect(dateDialog).toBeHidden()
+  await expect(diaryTaskDateInput(page, '重复结束日期')).toHaveValue('2027-12-10')
+
+  await editor.getByRole('button', { name: '选择截止时间' }).click()
+  const timeDialog = page.getByRole('dialog', { name: '选择截止时间' })
+  await expect(timeDialog).toBeVisible()
+  await expect(timeDialog.locator('.n-time-picker-panel')).toBeVisible()
+  await expect(timeDialog.getByRole('button', { name: '取消' })).toBeVisible()
+  await expect(timeDialog.getByRole('button', { name: '确认' })).toBeVisible()
+  const timeBounds = (await timeDialog.boundingBox())!
+  expect(timeBounds.x).toBeGreaterThanOrEqual(-1)
+  expect(timeBounds.y).toBeGreaterThanOrEqual(-1)
+  expect(timeBounds.x + timeBounds.width).toBeLessThanOrEqual(1281)
+  await page.keyboard.press('Escape')
+  await expect(timeDialog).toBeHidden()
+  await expect(editor).toBeVisible()
+  await expect(diaryTaskTimeInput(page, '截止时间')).toHaveValue('')
+
+  await fillDiaryTaskTime(page, '截止时间', '20:30')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(editor).toBeHidden()
+  await expect(cell).toBeVisible()
+
+  await page.getByRole('button', { name: `编辑待办：${title}`, exact: true }).click()
+  await expect(diaryTaskDateInput(page, '重复结束日期')).toHaveValue('2027-12-10')
+  await expect(diaryTaskTimeInput(page, '截止时间')).toHaveValue('20:30')
+  await page.getByRole('button', { name: '取消', exact: true }).click()
+  if (originalViewport) await page.setViewportSize(originalViewport)
 })
 
 test('keeps Event and Todo markers visually separate across viewport sizes', async ({ page }) => {
