@@ -3,6 +3,15 @@
 All notable changes to Nuvyn are documented in this file. Entries dated before
 the Nuvyn brand baseline may refer to Nuvyn as the historical product name.
 
+## Unreleased
+
+### Added
+
+#### Note
+
+- Added a searchable Markdown syntax guide with copyable source examples, live previews using the Reader renderer, and Vault-isolated Snippet / Include fixtures.
+- Documented current Markdown syntax, Flex parameters, editor hints and slash-command templates.
+
 ## Nuvyn v0.1.0-alpha.20 — 2026-12-02
 
 Changes since `v0.1.0-alpha.19`.

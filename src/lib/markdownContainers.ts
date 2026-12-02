@@ -79,6 +79,37 @@ const FLEX_SELF = [
   'auto', 'stretch', ...FLEX_SELF_POSITIONS, 'baseline', ...FLEX_SAFE_SELF_POSITIONS,
 ] as const
 const FLEX_MOBILE = ['stack', 'preserve'] as const
+const FLEX_DEFAULTS = {
+  direction: 'row',
+  wrap: 'wrap',
+  justify: 'flex-start',
+  items: 'stretch',
+  content: 'stretch',
+  gap: '16',
+  mobile: 'stack',
+  grow: '0',
+  shrink: '1',
+  basis: 'auto',
+  self: 'auto',
+  order: '0',
+} as const
+
+/** Authoritative Flex grammar for the in-app Markdown guide. Keep this next
+ *  to the parser's accepted values so documentation cannot drift. */
+export const FLEX_GUIDE_PARAMETERS = [
+  { name: 'direction', defaultValue: FLEX_DEFAULTS.direction, allowedValues: FLEX_DIRECTIONS },
+  { name: 'wrap', defaultValue: FLEX_DEFAULTS.wrap, allowedValues: FLEX_WRAPS },
+  { name: 'justify', defaultValue: FLEX_DEFAULTS.justify, allowedValues: FLEX_JUSTIFY },
+  { name: 'items', defaultValue: FLEX_DEFAULTS.items, allowedValues: FLEX_ITEMS },
+  { name: 'content', defaultValue: FLEX_DEFAULTS.content, allowedValues: FLEX_CONTENT },
+  { name: 'gap', defaultValue: FLEX_DEFAULTS.gap, allowedValues: FLEX_GAPS.map(String) },
+  { name: 'mobile', defaultValue: FLEX_DEFAULTS.mobile, allowedValues: FLEX_MOBILE },
+  { name: 'grow', defaultValue: FLEX_DEFAULTS.grow, allowedValues: ['0', '1', '2', '3', '4'] },
+  { name: 'shrink', defaultValue: FLEX_DEFAULTS.shrink, allowedValues: ['0', '1', '2', '3', '4'] },
+  { name: 'basis', defaultValue: FLEX_DEFAULTS.basis, allowedValues: FLEX_BASES },
+  { name: 'self', defaultValue: FLEX_DEFAULTS.self, allowedValues: FLEX_SELF },
+  { name: 'order', defaultValue: FLEX_DEFAULTS.order, allowedValues: ['-3', '-2', '-1', '0', '1', '2', '3'] },
+] as const
 
 const FLEX_BASIS_CLASS_SUFFIX: Record<FlexBasis, string> = {
   auto: 'auto',
@@ -138,18 +169,18 @@ export function parseFlexOptions(source: string): FlexContainerOptions | null {
   ])
   if ([...attributes.keys()].some((key) => !allowed.has(key))) return null
 
-  const direction = attributes.get('direction') ?? 'row'
-  const wrap = attributes.get('wrap') ?? 'wrap'
-  const justify = attributes.get('justify') ?? 'flex-start'
-  const items = attributes.get('items') ?? 'stretch'
-  const content = attributes.get('content') ?? 'stretch'
-  const rawGap = attributes.get('gap') ?? '16'
-  const mobile = attributes.get('mobile') ?? 'stack'
-  const grow = attributes.get('grow') ?? '0'
-  const shrink = attributes.get('shrink') ?? '1'
-  const basis = attributes.get('basis') ?? 'auto'
-  const self = attributes.get('self') ?? 'auto'
-  const order = attributes.get('order') ?? '0'
+  const direction = attributes.get('direction') ?? FLEX_DEFAULTS.direction
+  const wrap = attributes.get('wrap') ?? FLEX_DEFAULTS.wrap
+  const justify = attributes.get('justify') ?? FLEX_DEFAULTS.justify
+  const items = attributes.get('items') ?? FLEX_DEFAULTS.items
+  const content = attributes.get('content') ?? FLEX_DEFAULTS.content
+  const rawGap = attributes.get('gap') ?? FLEX_DEFAULTS.gap
+  const mobile = attributes.get('mobile') ?? FLEX_DEFAULTS.mobile
+  const grow = attributes.get('grow') ?? FLEX_DEFAULTS.grow
+  const shrink = attributes.get('shrink') ?? FLEX_DEFAULTS.shrink
+  const basis = attributes.get('basis') ?? FLEX_DEFAULTS.basis
+  const self = attributes.get('self') ?? FLEX_DEFAULTS.self
+  const order = attributes.get('order') ?? FLEX_DEFAULTS.order
 
   if (!isOneOf(direction, FLEX_DIRECTIONS)) return null
   if (!isOneOf(wrap, FLEX_WRAPS)) return null

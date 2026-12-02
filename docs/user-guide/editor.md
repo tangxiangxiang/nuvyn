@@ -4,6 +4,11 @@
 
 Nuvyn uses Monaco for Markdown source editing and a separate Read mode for rendered output. There is no split Preview mode. Use the navigation-bar toggle to switch modes.
 
+Open **Markdown Guide** from the Note Activity Bar to search the supported
+syntax, inspect copyable source, and see safe live previews. The guide is
+available even when no Note is open and does not change the editor or reading
+position. Examples that require personal Vault files or a Board are source-only.
+
 ### Images in Notes
 
 Use the existing **Insert image** control, drag a local image into the editor, or paste a local image file when the clipboard provides one. Nuvyn uploads it to the Vault and inserts a Markdown image reference; PNG, JPEG, WebP, GIF and AVIF keep their existing behavior.

@@ -99,6 +99,7 @@ import { useHtmlDocumentExport } from '../composables/vault/useHtmlDocumentExpor
 import RightRail from '../components/vault/RightRail.vue'
 import EmptyState from '../components/vault/EmptyState.vue'
 import ActivityBar from '../components/vault/ActivityBar.vue'
+import MarkdownGuideDialog from '../components/vault/MarkdownGuideDialog.vue'
 import SettingsModal from '../components/vault/SettingsModal.vue'
 import NoteSpeechPlayer from '../components/vault/NoteSpeechPlayer.vue'
 import SpeechPronunciationDialog from '../components/vault/SpeechPronunciationDialog.vue'
@@ -280,6 +281,7 @@ const tagsFilter = ref('')
 const toast = useToast()
 const { confirm, confirmCancellable } = useConfirm()
 const { locale, t } = useI18n()
+const markdownGuideOpen = ref(false)
 const noteSpeech = useNoteSpeech()
 const pronunciationText = ref<string | null>(null)
 function correctNotePronunciation(text: string): void {
@@ -2374,6 +2376,9 @@ onMounted(() => document.addEventListener('keydown', onTabletDrawerKeydown))
 onBeforeUnmount(() => document.removeEventListener('keydown', onTabletDrawerKeydown))
 const workspaceLeftSidebarVisible = computed(() => workspaceSidebarVisible.value && leftSidebarVisible.value)
 const workspaceActivityBarVisible = workspaceLeftSidebarVisible
+watch(workspaceActivityBarVisible, (visible) => {
+  if (!visible) markdownGuideOpen.value = false
+})
 const filesPanelVisible = computed(() => workspaceLeftSidebarVisible.value && activePanel.value === 'files')
 const tagPanelVisible = computed(() => workspaceLeftSidebarVisible.value && activePanel.value === 'tags')
 const historyPanelVisible = computed(() => workspaceLeftSidebarVisible.value && activePanel.value === 'history')
@@ -2893,6 +2898,7 @@ watch(isReadMode, async (reading) => {
         v-if="workspaceActivityBarVisible"
         :active-panel="activePanel"
         @select-panel="selectActivityPanel"
+        @open-markdown-guide="markdownGuideOpen = true"
       />
       <FileTree
         v-if="filesPanelVisible"
@@ -3199,5 +3205,6 @@ watch(isReadMode, async (reading) => {
       @retry="noteSpeech.retry"
       @rate="noteSpeech.setPlaybackRate"
     />
+    <MarkdownGuideDialog :show="markdownGuideOpen" @close="markdownGuideOpen = false" />
   </div>
 </template>

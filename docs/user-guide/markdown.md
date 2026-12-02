@@ -9,13 +9,16 @@ Nuvyn renders Markdown with `markdown-it` and supports the core syntax plus:
 - footnotes;
 - definition lists;
 - `==marked text==`;
+- Emoji shortcodes;
 - tables and syntax-highlighted code fences;
 - automatic links;
 - Wiki links;
 - GitHub-style Alerts;
 - KaTeX inline and block math;
 - Mermaid and Markmap fences.
-- live Board embeds.
+- live Board embeds;
+- Flex and Code Group containers;
+- Snippet and Include directives.
 
 Headings, lists, quotes and code fences are ordinary Markdown. Task lists,
 tables and footnotes are common extensions, though support varies between
@@ -30,15 +33,20 @@ Group tabs, editable diagrams or live Board updates.
 ## Slash Commands
 
 At the start of a blank line in Monaco edit mode, type `/` and select a template
-from the completion menu (existing indentation is kept).
-Search by its English name or Chinese description. Use Tab / Shift+Tab to move
-between placeholders, then Tab past the last placeholder to finish.
+from the completion menu (existing indentation is kept). Search by the command's
+English name or Chinese description. Use Tab / Shift+Tab to move between
+placeholders, then Tab past the last placeholder to finish.
 
-- `/flex`: two independent content blocks in a row, with the default mobile stacking.
-- `/code-group`: Java and Python code blocks with labeled tabs.
-- `/details`: a closed details block with an editable title and body.
-- `/snippet`: `<<< ./example.ts` with an editable file path.
-- `/include`: `<!--@include: ./part.md-->` with an editable Markdown path.
+The current completion menu includes `/heading 1`, `/heading 2`, `/heading 3`,
+`/bullet list`, `/numbered list`, `/task`, `/quote`, `/callout`, `/inline math`,
+`/math block`, `/code block`, `/mermaid`, `/markmap`, `/table`, `/footnote`,
+`/highlight`, `/definition list`, `/wiki link`, `/emoji`, `/flex`,
+`/code-group`, `/details`, `/snippet`, and `/include`.
+
+The Note Activity Bar's **Markdown Guide** opens a searchable reference with
+copyable source examples and live previews from the same Markdown renderer used
+in Reader. Examples that require a real Vault file or Board are shown as source
+only; the guide never resolves them against your personal content.
 
 Snippet and Include paths must refer to real files in your Vault; inserting
 the template does not create those files. See their syntax sections below
@@ -524,15 +532,15 @@ Container options and defaults:
 | --- | --- | --- |
 | `direction` | `row`, `row-reverse`, `column`, `column-reverse` | `row` |
 | `wrap` | `nowrap`, `wrap`, `wrap-reverse` | `wrap` |
-| `justify` | `normal`, `start`, `end`, `flex-start`, `flex-end`, `center`, `left`, `right`, `stretch`, `space-between`, `space-around`, `space-evenly`, and safe/unsafe position variants | `flex-start` |
-| `items` | `normal`, `stretch`, baseline variants, start/end/self-start/self-end, flex-start/flex-end/center, and safe/unsafe position variants | `stretch` |
-| `content` | `normal`, `stretch`, baseline variants, start/end/flex-start/flex-end/center, space-between/around/evenly, and safe/unsafe position variants | `stretch` |
+| `justify` | `normal`, `start`, `end`, `flex-start`, `flex-end`, `center`, `left`, `right`, `stretch`, `space-between`, `space-around`, `space-evenly`, and `safe-` / `unsafe-` variants of `start`, `end`, `flex-start`, `flex-end`, `center` | `flex-start` |
+| `items` | `normal`, `stretch`, `baseline`, `first-baseline`, `last-baseline`, `start`, `end`, `self-start`, `self-end`, `flex-start`, `flex-end`, `center`, and `safe-` / `unsafe-` variants of those positions | `stretch` |
+| `content` | `normal`, `stretch`, `baseline`, `first-baseline`, `last-baseline`, `start`, `end`, `flex-start`, `flex-end`, `center`, `space-between`, `space-around`, `space-evenly`, and `safe-` / `unsafe-` variants of `start`, `end`, `flex-start`, `flex-end`, `center` | `stretch` |
 | `gap` | `0`, `4`, `8`, `12`, `16`, `24`, `32` pixels | `16` |
 | `mobile` | `stack`, `preserve` | `stack` |
 | `grow` | integer `0`–`4` | `0` |
 | `shrink` | integer `0`–`4` | `1` |
 | `basis` | `auto`, `0`, `25%`, `33.33%`, `50%`, `66.67%`, `75%`, `100%` | `auto` |
-| `self` | `auto`, `stretch`, start/end/self-start/self-end, flex-start/flex-end/center, `baseline`, and safe/unsafe position variants | `auto` |
+| `self` | `auto`, `stretch`, `start`, `end`, `flex-start`, `flex-end`, `center`, `self-start`, `self-end`, `baseline`, and `safe-` / `unsafe-` variants of those positions | `auto` |
 | `order` | integer `-3`–`3` | `0` |
 
 Multi-word CSS alignment values use hyphens in the Markdown parameter, such as
