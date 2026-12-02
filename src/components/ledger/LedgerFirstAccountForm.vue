@@ -276,7 +276,7 @@ async function retryPendingAccount(): Promise<void> {
 </template>
 
 <style scoped>
-.ledger-onboarding-card { display: grid; gap: 18px; width: min(100%, 620px); box-sizing: border-box; padding: 30px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-soft); box-shadow: 0 12px 36px color-mix(in srgb, #0f172a 12%, transparent); }
+.ledger-onboarding-card { display: grid; gap: 18px; width: min(100%, 620px); box-sizing: border-box; padding: 30px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-soft); }
 .ledger-eyebrow { margin: 0 0 6px; color: var(--accent); font-size: .75rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
 .ledger-onboarding-card h2 { margin: 0; color: var(--text-h); font-size: 1.45rem; line-height: 1.3; }
 .ledger-context { margin: 8px 0 0; color: var(--text-muted); font-size: .8rem; }

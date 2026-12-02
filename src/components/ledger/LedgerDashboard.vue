@@ -1037,9 +1037,6 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
   --ledger-border: color-mix(in srgb, var(--border) 76%, transparent);
   --ledger-divider: color-mix(in srgb, var(--border) 58%, transparent);
   --ledger-glass-surface: color-mix(in srgb, var(--bg-soft) 74%, transparent);
-  --ledger-glass-tint: color-mix(in srgb, var(--accent) 3%, transparent);
-  --ledger-glass-highlight: color-mix(in srgb, var(--text-h) 9%, transparent);
-  --ledger-glass-shadow: color-mix(in srgb, var(--text-h) 8%, transparent);
   --ledger-row-hover: color-mix(in srgb, var(--accent) 5%, transparent);
   --ledger-income: var(--nuvyn-positive);
   --ledger-expense: var(--nuvyn-negative);
@@ -1167,12 +1164,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
   box-sizing: border-box;
   border: 1px solid var(--ledger-border);
   border-radius: 12px;
-  background:
-    linear-gradient(135deg, var(--ledger-glass-tint), transparent 58%),
-    var(--ledger-glass-surface);
-  box-shadow:
-    inset 0 1px 0 var(--ledger-glass-highlight),
-    0 8px 24px var(--ledger-glass-shadow);
+  background: var(--ledger-glass-surface);
   -webkit-backdrop-filter: saturate(145%) blur(18px);
   backdrop-filter: saturate(145%) blur(18px);
 }
@@ -1229,12 +1221,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
   margin-top: 22px;
   border: 1px solid var(--ledger-border);
   border-radius: 12px;
-  background:
-    linear-gradient(135deg, var(--ledger-glass-tint), transparent 52%),
-    var(--ledger-glass-surface);
-  box-shadow:
-    inset 0 1px 0 var(--ledger-glass-highlight),
-    0 10px 30px var(--ledger-glass-shadow);
+  background: var(--ledger-glass-surface);
   -webkit-backdrop-filter: saturate(145%) blur(18px);
   backdrop-filter: saturate(145%) blur(18px);
 }
@@ -2051,12 +2038,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
     overflow: hidden;
     border: 1px solid var(--ledger-border);
     border-radius: 12px;
-    background:
-      linear-gradient(135deg, var(--ledger-glass-tint), transparent 58%),
-      var(--ledger-glass-surface);
-    box-shadow:
-      inset 0 1px 0 var(--ledger-glass-highlight),
-      0 8px 24px var(--ledger-glass-shadow);
+    background: var(--ledger-glass-surface);
     -webkit-backdrop-filter: saturate(145%) blur(18px);
     backdrop-filter: saturate(145%) blur(18px);
   }

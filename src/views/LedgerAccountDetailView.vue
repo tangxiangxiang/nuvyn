@@ -867,9 +867,6 @@ const netMovement = computed(() => {
    account view can evolve without changing those states. */
 .ledger-account-page {
   --ledger-glass-surface: color-mix(in srgb, var(--bg-soft) 74%, transparent);
-  --ledger-glass-tint: color-mix(in srgb, var(--accent) 3%, transparent);
-  --ledger-glass-highlight: color-mix(in srgb, var(--text-h) 9%, transparent);
-  --ledger-glass-shadow: color-mix(in srgb, var(--text-h) 8%, transparent);
   width: min(100%, 1240px);
   padding: 24px 28px 64px;
 }
@@ -939,7 +936,7 @@ const netMovement = computed(() => {
 .ledger-detail-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 334px); gap: 16px; align-items: stretch; margin-top: 16px; }
 .ledger-detail-main-column,
 .ledger-detail-side-column { display: grid; gap: 16px; min-width: 0; align-content: start; }
-.ledger-detail-card { min-width: 0; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--border) 76%, transparent); border-radius: 12px; background: linear-gradient(135deg, var(--ledger-glass-tint), transparent 52%), var(--ledger-glass-surface); box-shadow: inset 0 1px 0 var(--ledger-glass-highlight), 0 10px 30px var(--ledger-glass-shadow); -webkit-backdrop-filter: saturate(145%) blur(18px); backdrop-filter: saturate(145%) blur(18px); }
+.ledger-detail-card { min-width: 0; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--border) 76%, transparent); border-radius: 12px; background: var(--ledger-glass-surface); -webkit-backdrop-filter: saturate(145%) blur(18px); backdrop-filter: saturate(145%) blur(18px); }
 .ledger-metric-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: hidden; }
 .ledger-metric-item { display: flex; min-width: 0; min-height: 96px; align-items: center; gap: 15px; padding: 18px 20px; }
 .ledger-metric-grid .ledger-metric-item + .ledger-metric-item { border-left: 1px solid var(--border); }

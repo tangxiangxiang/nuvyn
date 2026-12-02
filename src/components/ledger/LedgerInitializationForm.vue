@@ -205,7 +205,6 @@ async function retryPendingSettings(): Promise<void> {
   border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--bg-soft);
-  box-shadow: 0 12px 36px color-mix(in srgb, #0f172a 12%, transparent);
 }
 .ledger-onboarding-card h2 { margin: 0; color: var(--text-h); font-size: 1.45rem; line-height: 1.3; }
 .ledger-form-field { display: grid; gap: 6px; }

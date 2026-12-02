@@ -210,9 +210,6 @@ function onAccountSaved(): void {
   --ledger-income: var(--nuvyn-positive, #15945f);
   --ledger-expense: var(--nuvyn-negative, #dc3f4d);
   --ledger-glass-surface: color-mix(in srgb, var(--bg-soft) 74%, transparent);
-  --ledger-glass-tint: color-mix(in srgb, var(--accent) 3%, transparent);
-  --ledger-glass-highlight: color-mix(in srgb, var(--text-h) 9%, transparent);
-  --ledger-glass-shadow: color-mix(in srgb, var(--text-h) 8%, transparent);
   width: min(100%, 1240px);
   margin: 0 auto;
   padding: 42px 28px 72px;
@@ -251,12 +248,7 @@ function onAccountSaved(): void {
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--border) 76%, transparent);
   border-radius: 12px;
-  background:
-    linear-gradient(135deg, var(--ledger-glass-tint), transparent 52%),
-    var(--ledger-glass-surface);
-  box-shadow:
-    inset 0 1px 0 var(--ledger-glass-highlight),
-    0 10px 30px var(--ledger-glass-shadow);
+  background: var(--ledger-glass-surface);
   -webkit-backdrop-filter: saturate(145%) blur(18px);
   backdrop-filter: saturate(145%) blur(18px);
 }

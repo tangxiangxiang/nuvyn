@@ -1236,7 +1236,6 @@ const visibleTransactionColumns = computed(() => {
   --ledger-divider: color-mix(in srgb, var(--border) 58%, transparent);
   --ledger-surface: color-mix(in srgb, var(--bg-soft) 72%, transparent);
   --ledger-surface-strong: color-mix(in srgb, var(--bg-soft) 82%, transparent);
-  --ledger-tint: color-mix(in srgb, var(--accent) 4%, transparent);
   --ledger-highlight: color-mix(in srgb, #fff 38%, transparent);
   --ledger-income: var(--nuvyn-positive, var(--accent));
   --ledger-expense: var(--nuvyn-negative, var(--text-h));
@@ -1315,12 +1314,7 @@ const visibleTransactionColumns = computed(() => {
 .ledger-filters,
 .ledger-transaction-history {
   border: 1px solid var(--ledger-border);
-  background:
-    linear-gradient(135deg, var(--ledger-tint), transparent 48%),
-    var(--ledger-surface);
-  box-shadow:
-    inset 0 1px 0 var(--ledger-highlight),
-    0 8px 24px color-mix(in srgb, var(--text-h) 6%, transparent);
+  background: var(--ledger-surface);
   -webkit-backdrop-filter: saturate(145%) blur(18px);
   backdrop-filter: saturate(145%) blur(18px);
 }
