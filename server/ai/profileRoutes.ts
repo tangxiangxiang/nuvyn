@@ -24,6 +24,7 @@ async function input(request: { json: () => Promise<unknown> }): Promise<AiProfi
   const value = body as Record<string, unknown>
   const fields = ['name', 'provider', 'apiKey', 'baseURL', 'model', 'clearKey', 'confirmProviderChange']
   for (const [key, field] of Object.entries(value)) {
+    if (key === 'reasoningEffort' && (field === null || typeof field === 'string')) continue
     if ((key === 'contextWindowTokens' || key === 'maxOutputTokens') && (field === null || typeof field === 'number')) continue
     if (!fields.includes(key) || typeof field !== (key === 'clearKey' || key === 'confirmProviderChange' ? 'boolean' : 'string')) {
       throw new AiProfileError('ai-profile-invalid', 'Invalid profile fields')

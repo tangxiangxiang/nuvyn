@@ -816,6 +816,32 @@ describe('SettingsModal', () => {
     expect(activateAiProfile).not.toHaveBeenCalled()
   })
 
+  it('offers reasoning effort only for the official MiniMax model and saves it as a Profile option', async () => {
+    const wrapper = mountSettings()
+    await flushPromises()
+    const selector = () => wrapper.findAllComponents(NSelect).find(control => control.attributes('aria-label') === '推理强度')
+    expect(selector()).toBeUndefined()
+
+    inputValue(fieldControl<HTMLInputElement>('Base URL', 'input'), 'https://api.minimax.io/v1')
+    inputValue(fieldControl<HTMLInputElement>('模型', 'input'), 'MiniMax-M3.1-Flash')
+    await flushPromises()
+    expect(selector()?.props('value')).toBe('auto')
+    selector()!.vm.$emit('update:value', 'high')
+    inputValue(fieldControl<HTMLInputElement>('模型', 'input'), 'agnes-2.5-flash')
+    await flushPromises()
+    expect(selector()).toBeUndefined()
+    inputValue(fieldControl<HTMLInputElement>('模型', 'input'), 'MiniMax-M3.1-Flash')
+    await flushPromises()
+    expect(selector()?.props('value')).toBe('auto')
+
+    selector()!.vm.$emit('update:value', 'low')
+    findButton('保存').click()
+    await flushPromises()
+    expect(updateAiProfile).toHaveBeenCalledWith('openai-profile', expect.objectContaining({
+      model: 'MiniMax-M3.1-Flash', reasoningEffort: 'low',
+    }), expect.any(AbortSignal))
+  })
+
   it('creates a named profile without implicitly activating it', async () => {
     mountSettings()
     await flushPromises()

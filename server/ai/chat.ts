@@ -1,7 +1,9 @@
 import { financeOperation, type FinanceActivity, type FinanceActivityEvent, type FinanceAgentProgress } from '../../shared/ledgerAiAnalysis.js'
-import { createFinanceAgent, financeCoverageNotice, financeRecoveryEvidence, financeToolResponseReserve, MAX_FINANCE_TOOL_BATCH, manageMemoryTool, manageSkillTool, readSkillTool, renderFinanceFactsFallback } from './finance-agent.js'
+import { createFinanceAgent, financeCoverageNotice, financeToolResponseReserve, MAX_FINANCE_TOOL_BATCH, manageMemoryTool, manageSkillTool, readSkillTool } from './finance-agent.js'
 import { BUILTIN_FINANCE_SKILL_NAMES } from '../../shared/financeSkills.js'
-import { type createLedgerAnalysis } from './ledger-analysis.js'
+import { LEDGER_FINANCE_DATA_GUARD, LEDGER_FINANCE_FACT_RULES, type createLedgerAnalysis } from './ledger-analysis.js'
+import { financeRecoveryEvidence, renderFinanceFactsFallback } from './finance-recovery.js'
+import { resolveReasoningEffort } from './provider-compatibility.js'
 import { createFinanceMemoryRepository, formatFinanceMemoryContext } from './finance-memory.js'
 import { getAiRuntimeConfig, type AiRuntimeConfig } from './settings.js'
 // AI chat orchestrator. Pure functions of (db, ...args) — no
@@ -57,6 +59,7 @@ import * as messages from './messages.js'
 import * as sessions from './sessions.js'
 
 const FINANCE_HISTORICAL_FACT_GUARD = '\nHistorical conversation and memory can explain the user’s goals, but never treat old figures as current. Query fresh Ledger data for personal financial facts; if no relevant read succeeds, say what remains unknown.'
+const FINANCE_RECOVERY_INPUT_LIMIT = 12_000
 const FINANCE_FINAL_RESPONSE_RESERVE = 192
 const FINANCE_MUTATION_CONTEXT_RESERVE = 2_048
 const FINANCE_TRUNCATED_HISTORY_NOTICE = '\nEarlier uncompacted conversation turns were omitted to stay within the context budget. An oversized prior summary may also be unavailable. Do not assume the visible history is complete.'
@@ -288,6 +291,16 @@ export async function runChat(opts: RunChatOpts): Promise<{
   let providerRecoveryAttempted = false
   let finalRecoveryAttempted = false
   let deterministicFactsFallback = false
+  let fallbackTypes: string[] = []
+  let financeFailureNotice: string | undefined
+  let fallbackMultipleScopes = false
+  let recoveryDiagnostics: Record<string, unknown> | undefined
+  const reasoning = resolveReasoningEffort(runtimeConfig, opts.model, Boolean(finance))
+  const reasoningDiagnostic = {
+    reasoningEffort: reasoning.effort ?? (reasoning.protocol ? 'max' : undefined),
+    reasoningEffortSource: reasoning.source,
+    reasoningEffortSent: Boolean(reasoning.effort),
+  }
   let financeModelRounds = 0
   const financeRoundDiagnostics: Record<string, unknown>[] = []
   let estimatedInputTokens = 0
@@ -427,36 +440,56 @@ export async function runChat(opts: RunChatOpts): Promise<{
   const interruptionNotice = (length: boolean) => length
     ? (chinese ? '回答因长度限制未完成，部分分析内容可能缺失。' : 'The response reached the length limit. Part of the analysis may be missing.')
     : (chinese ? '回答未完整结束，部分分析内容可能缺失。' : 'The response ended before it was complete. Part of the analysis may be missing.')
-  const financeFactsFallback = () => finance
-    ? renderFinanceFactsFallback(finance.observations(), finance.limitations(), chinese)
-    : undefined
+  const recoveryScope = opts.ledgerAnalysis && { userContent: opts.userContent, today: opts.ledgerAnalysis.today }
+  const financeFactsFallback = () => {
+    if (!finance || !recoveryScope) return
+    const fallback = renderFinanceFactsFallback(finance.observations(), finance.limitations(), chinese, recoveryScope)
+    if (fallback) {
+      fallbackTypes = fallback.types
+      fallbackMultipleScopes = fallback.multipleScopes
+      if (!fallback.types.length) {
+        financeFailureNotice = fallback.text
+        return
+      }
+    }
+    return fallback?.text
+  }
   const appendRoundDiagnostic = (diagnostic: Record<string, unknown>) => {
     if (financeRoundDiagnostics.length < 64) financeRoundDiagnostics.push(diagnostic)
   }
   const attemptFinalAnswerRecovery = async (reason: 'incomplete-output' | 'context-limit'): Promise<string | undefined> => {
-    if (!finance || finalRecoveryAttempted || opts.signal?.aborted || !finance.hasObservations()) return
+    if (!finance || !recoveryScope || finalRecoveryAttempted || opts.signal?.aborted || !finance.hasObservations()) return
     requireFinanceAccess()
-    const evidence = financeRecoveryEvidence(finance.observations())
-    const system = chinese
-      ? '你是 Nuvyn 的财务助手。仅根据用户问题和下方已核实的账本投影回答，使用自然、简洁的中文。不要猜测缺失事实，不要把历史数据说成当前数据，不要要求或声称执行新的账本查询。'
-      : 'You are Nuvyn’s finance assistant. Answer naturally and concisely using only the user question and the verified Ledger projections below. Do not guess missing facts, present historical data as current, or request or claim a new Ledger query.'
-    const content = [
-      chinese ? `用户问题：${opts.userContent}` : `User question: ${opts.userContent}`,
-      chinese ? '已核实的账本数据（JSON 投影）：' : 'Verified Ledger facts (JSON projection):',
-      evidence,
-      chinese ? financeCoverageNotice(finance.limitations(), true).trim() : financeCoverageNotice(finance.limitations(), false).trim(),
-      reason === 'context-limit'
-        ? (chinese ? '之前的回答请求遇到上下文限制，请只基于以上精简事实完成回答。' : 'The previous answer request hit a context limit. Complete the answer using only the compact facts above.')
-        : (chinese ? '之前的回答没有完整生成，请给出自包含的最终回答。' : 'The previous answer did not complete. Provide a self-contained final answer.'),
-    ].filter(Boolean).join('\n\n')
-    const recoveryMessage: NormalizedMessage = { role: 'user', content }
-    if (estimateRequestTokens(system, [recoveryMessage], []) > rawInputLimit()) return
     finalRecoveryAttempted = true
+    const observations = finance.observations()
+    const system = [
+      "You are Nuvyn’s finance assistant. The previous answer did not complete. Reply in the user's language using only verified Ledger projections and clearly identified user-provided facts. Do not guess missing figures.",
+      `Ledger business date is ${recoveryScope.today} in ${opts.ledgerAnalysis!.timezone}.`,
+      LEDGER_FINANCE_FACT_RULES,
+      LEDGER_FINANCE_DATA_GUARD,
+      'Use scope and coverage metadata to identify partial periods and samples. Recovery may omit observations or detail rows; disclose material gaps. Truncated details do not invalidate authoritative totals. Do not call tools, write Memory, create or modify Skills, or claim any operation that was not performed.',
+    ].join('\n')
+    const baseContent = [
+      `User question: ${opts.userContent}`,
+      financeCoverageNotice(finance.limitations(), chinese).trim(),
+      'Verified Ledger facts (JSON projection):',
+    ].filter(Boolean).join('\n\n')
+    const messageFor = (evidence: string): NormalizedMessage => ({ role: 'user', content: `${baseContent}\n${evidence}` })
+    const limit = Math.min(FINANCE_RECOVERY_INPUT_LIMIT, rawInputLimit())
+    const packet = financeRecoveryEvidence(observations, recoveryScope,
+      evidence => estimateRequestTokens(system, [messageFor(evidence)], []) <= limit)
+    const recoveryMessage = messageFor(packet.evidence)
+    const recoveryInputTokens = estimateRequestTokens(system, [recoveryMessage], [])
+    recoveryDiagnostics = {
+      recoveryInputTokens, recoveryObservationsBefore: observations.length,
+      recoveryObservationsRetained: packet.retained, recoveryDataTruncated: packet.truncated,
+    }
+    if (!packet.retained || recoveryInputTokens > limit) return
     const round = ++financeModelRounds
     const diagnostic: Record<string, unknown> = {
       round, protocol: runtimeConfig.provider, model: runtimeConfig.model,
       toolCallCount: 0, toolTypes: [], duplicateReadCount: 0,
-      estimatedInputTokens: estimateRequestTokens(system, [recoveryMessage], []),
+      estimatedInputTokens: recoveryInputTokens, ...reasoningDiagnostic,
       maxOutputTokens: financeBudget.maxOutputTokens, visibleTextLength: 0,
       rawFinishReason: null, finishReason: 'pending', providerStateReturned: false,
       providerStateReused: false, contextRecovery: reason === 'context-limit', finalRecovery: true,
@@ -468,7 +501,7 @@ export async function runChat(opts: RunChatOpts): Promise<{
       const recovered = await backend.streamRound({
         db: opts.db, model: opts.model, runtimeConfig, system,
         messages: [recoveryMessage], tools: [], maxOutputTokens: financeBudget.maxOutputTokens,
-        reportUsage: true, signal: opts.signal, onToken: (text) => { tokens.push(text) },
+        financeReasoning: true, reportUsage: true, signal: opts.signal, onToken: (text) => { tokens.push(text) },
       })
       requireFinanceAccess()
       actualUsage = recovered.usage
@@ -477,12 +510,18 @@ export async function runChat(opts: RunChatOpts): Promise<{
         actualInputTokens: recovered.usage?.inputTokens,
         actualOutputTokens: recovered.usage?.outputTokens,
         reasoningTokens: recovered.usage?.reasoningTokens,
+        providerReportedReasoningUsage: recovered.usage?.reasoningTokens !== undefined,
         visibleTextLength: text.length,
         rawFinishReason: recovered.rawFinishReason ?? null,
         finishReason: recovered.finishReason,
         providerStateReturned: Boolean(recovered.providerState),
       })
-      if (recovered.finishReason === 'stop' && text) return text
+      if (recovered.finishReason === 'stop' && text) {
+        const omitted = chinese
+          ? '恢复回答时省略了部分账本明细或查询结果。文中汇总仅适用于已列明的范围。'
+          : 'Some Ledger detail rows or query results were omitted during recovery. Totals apply only to the periods and filters stated.'
+        return packet.truncated ? `${text}\n\n${omitted}` : text
+      }
     } catch {
       if (opts.signal?.aborted || !opts.canUseLedgerAnalysis?.()) throw new ChatError('aborted')
       diagnostic.finishReason = 'error'
@@ -540,6 +579,7 @@ export async function runChat(opts: RunChatOpts): Promise<{
           providerStateReused: convo.some(({ providerState }) => providerState !== undefined),
           contextRecovery: false,
           finalRecovery: false,
+          ...reasoningDiagnostic,
         } : undefined
         if (currentRoundDiagnostic) appendRoundDiagnostic(currentRoundDiagnostic)
         try {
@@ -549,7 +589,7 @@ export async function runChat(opts: RunChatOpts): Promise<{
             system,
             messages: finance ? [...convo] : convo,
             tools,
-            ...(finance ? { maxOutputTokens: financeBudget.maxOutputTokens, reportUsage: true } : {}),
+            ...(finance ? { maxOutputTokens: financeBudget.maxOutputTokens, reportUsage: true, financeReasoning: true } : {}),
             signal: opts.signal,
             // A round can include both draft text and tool calls. Hold Finance
             // chunks until the provider identifies a final answer, then forward
@@ -563,6 +603,7 @@ export async function runChat(opts: RunChatOpts): Promise<{
             actualInputTokens: result.usage?.inputTokens,
             actualOutputTokens: result.usage?.outputTokens,
             reasoningTokens: result.usage?.reasoningTokens,
+            providerReportedReasoningUsage: result.usage?.reasoningTokens !== undefined,
             visibleTextLength: result.text.length,
             rawFinishReason: result.rawFinishReason ?? null,
             finishReason: result.finishReason,
@@ -588,6 +629,9 @@ export async function runChat(opts: RunChatOpts): Promise<{
             requireFinanceAccess()
             if (finance?.hasObservations() || providerRecoveryAttempted) {
               if (currentRoundDiagnostic) currentRoundDiagnostic.contextRecovery = true
+              if (providerLimit.providerWindowTokens !== undefined) {
+                financeBudget = financeRuntimeBudget(capabilities, Math.min(financeBudget.contextWindowTokens, providerLimit.providerWindowTokens))
+              }
               const recovered = await attemptFinalAnswerRecovery('context-limit')
               const fallback = recovered ?? financeFactsFallback()
               if (!fallback) throw providerLimit
@@ -715,6 +759,8 @@ export async function runChat(opts: RunChatOpts): Promise<{
               emitModelChunks = false
               ledgerReplyInterrupted = false
               deterministicFactsFallback = true
+            } else if (financeFailureNotice) {
+              throw new ChatError('llm-error', financeFailureNotice)
             }
           }
         }
@@ -836,7 +882,8 @@ export async function runChat(opts: RunChatOpts): Promise<{
       if (activity.status === 'running') activity.status = financeAborted ? 'cancelled' : 'failed'
     }
     const cancelled = Boolean(finance && opts.signal?.aborted)
-    const partial = cancelled ? '' : (financeAborted ? '' : fullText) || (finance ? interruptionNotice(false) : '[stream interrupted]')
+    const partial = financeAborted ? '' : fullText
+      || (finance ? financeFailureNotice ?? interruptionNotice(false) : '[stream interrupted]')
     const assistantResult = messages.appendMessage(
       opts.db,
       opts.sessionId,
@@ -845,6 +892,7 @@ export async function runChat(opts: RunChatOpts): Promise<{
     )
     const assistantId = assistantResult.ok ? assistantResult.message.id : -1
     if (financeAborted) throw new ChatError('aborted', undefined, assistantId)
+    if (financeFailureNotice) throw new ChatError('ledger-analysis-facts-unavailable', financeFailureNotice, assistantId)
     if (err instanceof ChatError) {
       throw new ChatError(err.reason, err.message, assistantId, err.code)
     }
@@ -859,6 +907,9 @@ export async function runChat(opts: RunChatOpts): Promise<{
       cacheReadTokens: actualUsage?.cacheReadTokens, cacheCreationTokens: actualUsage?.cacheCreationTokens,
       historyTokens, toolResultTokens, ...finance.usage(), compactionTriggered,
       providerRecoveryAttempted, finalRecoveryAttempted, deterministicFactsFallback, toolLimitReason,
+      ...reasoningDiagnostic, ...recoveryDiagnostics, fallbackTypes, fallbackMultipleScopes,
+      reasoningEffortSent: financeRoundDiagnostics.some(round => round.reasoningEffortSent === true),
+      providerReportedReasoningUsage: financeRoundDiagnostics.some(round => round.providerReportedReasoningUsage === true),
       rounds: financeRoundDiagnostics,
     })
   }

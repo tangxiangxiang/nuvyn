@@ -57,6 +57,42 @@ describe('AI Profile HTTP contract', () => {
     expect(await cleared.json()).not.toHaveProperty('modelCapabilities')
     expect((await (await call('GET', '/profiles')).json()).activeProfileId).toBeNull()
   })
+  it('preserves the v61 Profile row when the nullable effort column migrates', () => {
+    const legacy = new Database(':memory:')
+    try {
+      applyMigrations(legacy, 61)
+      legacy.prepare(`INSERT INTO ai_profiles
+        (id, name, provider, encrypted_api_key, base_url, model, created_at, updated_at, context_window_tokens, max_output_tokens)
+        VALUES ('legacy', 'MiniMax', 'openai', 'existing ciphertext', 'https://api.minimax.io/v1',
+          'MiniMax-M3.1-Flash', 1, 2, 128000, 8192)`).run()
+      const before = legacy.prepare("SELECT * FROM ai_profiles WHERE id = 'legacy'").get() as object
+      applyMigrations(legacy)
+      expect(legacy.prepare("SELECT * FROM ai_profiles WHERE id = 'legacy'").get()).toEqual({
+        ...before, reasoning_effort: null,
+      })
+    } finally { legacy.close() }
+  })
+
+  it('persists effort only for the matching official MiniMax model and protocol', async () => {
+    const response = await call('POST', '/profiles', { name: 'MiniMax', provider: 'openai',
+      baseURL: 'https://api.minimax.io/v1/', model: 'MiniMax-M3.1-Flash', apiKey: 'sk-minimax-secret' })
+    expect(response.status).toBe(201)
+    const profile = await response.json()
+    expect(profile).not.toHaveProperty('reasoningEffort')
+    const url = `/profiles/${profile.id}`
+    expect((await call('PATCH', url, { reasoningEffort: 'none' })).status).toBe(400)
+    expect(await (await call('PATCH', url, { reasoningEffort: 'xhigh' })).json())
+      .toMatchObject({ reasoningEffort: 'xhigh', configured: true })
+    expect(await (await call('PATCH', url, { name: 'Renamed MiniMax' })).json())
+      .toMatchObject({ reasoningEffort: 'xhigh', configured: true })
+    expect((await call('PATCH', url, { model: 'agnes-2.5-flash', reasoningEffort: 'low' })).status).toBe(400)
+    expect(await (await call('PATCH', url, { model: 'agnes-2.5-flash' })).json()).not.toHaveProperty('reasoningEffort')
+    expect(await (await call('PATCH', url, { model: profile.model, reasoningEffort: 'low' })).json()).toMatchObject({ reasoningEffort: 'low' })
+    expect(await (await call('PATCH', url, {
+      provider: 'anthropic', baseURL: 'https://api.minimax.io/anthropic', confirmProviderChange: true,
+    })).json()).not.toHaveProperty('reasoningEffort')
+  })
+
   it('activates explicitly, rejects default deletion, and only disables default with consent', async () => {
     const a = add('A'), b = add('B')
     expect((await call('PUT', `/profiles/${a.id}/activate`)).status).toBe(200)

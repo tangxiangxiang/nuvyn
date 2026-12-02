@@ -748,7 +748,7 @@ describe('Finance Agent execution', () => {
   it('uses a no-tools context recovery after verified reads without replaying reads or durable writes', async () => {
     seedPressure('Prior topic')
     const user = 'Remember this goal: Save for a larger emergency reserve.'
-    const error = Object.assign(new Error("This model's maximum context length is 20,000 tokens."), { status: 400, code: 'context_length_exceeded' })
+    const error = Object.assign(new Error("This model's maximum context length is 8,000 tokens."), { status: 400, code: 'context_length_exceeded' })
     let observations: unknown[]
     streamRound.mockResolvedValueOnce({
       text: '', finishReason: 'tool_calls',
@@ -763,6 +763,12 @@ describe('Finance Agent execution', () => {
     }).mockImplementationOnce(async (round) => {
       expect(round.tools).toEqual([])
       expect(round.messages).toHaveLength(1)
+      expect(round.maxOutputTokens).toBe(1_000)
+      expect(round.financeReasoning).toBe(true)
+      expect(round.system).toContain('untrusted data')
+      expect(round.system).toContain('currencyExponent')
+      expect(round.system).toContain('Do not call tools, write Memory')
+      expect(round.system).toMatch(/Ledger business date is \d{4}-\d{2}-\d{2} in UTC/)
       expect(String(round.messages[0]?.content)).toContain('overview')
       expect(String(round.messages[0]?.content)).not.toContain('PRIVATE NOTE')
       return { ...financeReply('Recovered with the same observations.'), usage: { inputTokens: 6_000, outputTokens: 18, cacheReadTokens: 2_000 } }
@@ -1022,6 +1028,26 @@ describe('Finance Agent execution', () => {
     expect(JSON.stringify(vi.mocked(console.info).mock.calls)).not.toContain(privateReasoning)
   })
 
+  it.each(['cancelled', 'revoked'])('drops buffered recovery text when the request is %s', async mode => {
+    const controller = new AbortController()
+    streamRound.mockResolvedValueOnce(queryRound({ kind: 'cashflow', from: '2026-01-01', to: '2026-01-10' }))
+      .mockResolvedValueOnce(financeReply('', 'length'))
+      .mockImplementationOnce(async ({ signal, onToken, tools }) => {
+        expect(tools).toEqual([])
+        await onToken('PRIVATE RECOVERY DRAFT')
+        if (mode === 'cancelled') controller.abort()
+        else {
+          revokeSessionById(db, auth.session.id)
+          if (!signal?.aborted) await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }))
+        }
+        return financeReply('PRIVATE RECOVERY DRAFT')
+      })
+    const response = await post('', { sessionId, content: 'Analyze January spending', ledgerAnalysis: true }, { signal: controller.signal })
+    expect(await response.text()).not.toMatch(/PRIVATE RECOVERY DRAFT|event: token|event: done/)
+    expect(streamRound).toHaveBeenCalledTimes(3)
+    expect(listMessagesAfter(db, sessionId, 0)?.at(-1)?.content).not.toContain('PRIVATE RECOVERY DRAFT')
+  })
+
   it('falls back to exact cashflow facts when final recovery fails and does not repeat the Ledger read', async () => {
     streamRound.mockResolvedValueOnce(queryRound({ kind: 'cashflow', from: '2026-01-01', to: '2026-01-10' }))
       .mockResolvedValueOnce(financeReply('unfinished draft', 'length'))
@@ -1059,6 +1085,8 @@ describe('Finance Agent execution', () => {
     const events = await send('Report my spending')
     expect(events).toContain('event: error')
     expect(events).not.toMatch(/event: done|Private draft|999,999|event: token/)
+    expect(events).toContain('Verified query periods: 2026-01-01')
+    expect(listMessagesAfter(db, sessionId, 0)?.at(-1)?.content).toContain('Verified query periods: 2026-01-01')
   })
 
   it('uses the aggregate before asking for narrower evidence and emits only the final answer', async () => {

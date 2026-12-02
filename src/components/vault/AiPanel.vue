@@ -723,7 +723,7 @@ onBeforeUnmount(() => {
       </KeepAlive>
 
       <NAlert
-        v-if="history.errorState.value?.startsWith('ledger-analysis-')"
+        v-if="history.errorState.value?.startsWith('ledger-analysis-') && history.errorState.value !== 'ledger-analysis-facts-unavailable'"
         type="warning"
         :show-icon="false"
         class="ai-ledger-status"

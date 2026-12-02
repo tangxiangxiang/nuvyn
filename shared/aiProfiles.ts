@@ -1,5 +1,12 @@
 export type AiProvider = 'anthropic' | 'openai'
 
+export const AI_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+export type AiReasoningEffort = typeof AI_REASONING_EFFORTS[number]
+
+export function isAiReasoningEffort(value: unknown): value is AiReasoningEffort {
+  return AI_REASONING_EFFORTS.some(effort => effort === value)
+}
+
 export interface AiModelCapabilities {
   contextWindowTokens: number
   maxOutputTokens: number
@@ -20,6 +27,7 @@ export interface AiProfile {
   maskedKey: string
   createdAt: number
   updatedAt: number
+  reasoningEffort?: AiReasoningEffort
   credentialError?: string
   modelCapabilities?: Partial<AiModelCapabilities>
 }
@@ -48,6 +56,7 @@ export interface AiProfileInput {
   provider?: AiProvider
   apiKey?: string
   clearKey?: boolean
+  reasoningEffort?: AiReasoningEffort | null
   baseURL?: string
   model?: string
   contextWindowTokens?: number | null

@@ -741,6 +741,7 @@ const STRINGS: Strings = {
   'settings.profile_model_capabilities': { zh: '高级模型能力', en: 'Advanced model capabilities' },
   'settings.profile_context_window': { zh: '上下文窗口（Tokens）', en: 'Context window (tokens)' },
   'settings.profile_max_output': { zh: '最大输出（Tokens）', en: 'Maximum output (tokens)' },
+  'settings.profile_reasoning_effort': { zh: '推理强度', en: 'Reasoning effort' },
   'settings.profile_capability_auto': { zh: '自动', en: 'Automatic' },
   'settings.profile_name': { zh: '名称', en: 'Name' },
   'settings.profile_default': { zh: '默认', en: 'Default' },

@@ -473,8 +473,10 @@ function createAiHistory(publishChange: (event: FileChangeEvent) => void, ledger
       )
       optimisticAssistant.id = event.assistantId
     } else if (event.type === 'error') {
-      if (ledgerSettings) finishFinanceActivity(optimisticAssistant, 'failed')
-      else optimisticAssistant.content += `\n\n[error: ${event.reason}]${event.message ? ` ${event.message}` : ''}`
+      if (ledgerSettings) {
+        finishFinanceActivity(optimisticAssistant, 'failed')
+        if (event.reason === 'ledger-analysis-facts-unavailable' && event.message) optimisticAssistant.content = event.message
+      } else optimisticAssistant.content += `\n\n[error: ${event.reason}]${event.message ? ` ${event.message}` : ''}`
       if (optimisticAssistant.blocks) {
         optimisticAssistant.blocks.text = optimisticAssistant.content
       }

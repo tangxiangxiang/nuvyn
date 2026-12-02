@@ -175,7 +175,7 @@ describe('OpenAI Chat Completions backend', () => {
       .mockResolvedValueOnce([{ choices: [{ delta: { content: 'Verified.' }, finish_reason: 'stop' }] }])
     const backend = getChatBackend(db, 'openai')
     const first = await backend.streamRound({
-      db, model: runtimeConfig.model, runtimeConfig, system: 'finance',
+      db, model: runtimeConfig.model, runtimeConfig, system: 'finance', financeReasoning: true,
       messages: [{ role: 'user', content: 'Summarize January.' }],
       tools: [{ name: 'read_ledger', description: 'read', parameters: { type: 'object' } }], onToken: () => {},
     })
@@ -190,9 +190,10 @@ describe('OpenAI Chat Completions backend', () => {
       { role: 'tool' as const, tool_call_id: 'cashflow-1', content: '{"summary":{"expenseMinor":82501}}' },
     ]
     await backend.streamRound({
-      db, model: runtimeConfig.model, runtimeConfig, system: 'finance', messages,
+      db, model: runtimeConfig.model, runtimeConfig, system: 'finance', financeReasoning: true, messages,
       tools: [{ name: 'read_ledger', description: 'read', parameters: { type: 'object' } }], onToken: () => {},
     })
+    expect(createRef.value.mock.calls.map(([params]) => params.reasoning_effort)).toEqual(['medium', 'medium'])
     const secondAssistant = createRef.value.mock.calls[1][0].messages.find((message: { role: string }) => message.role === 'assistant')
     expect(secondAssistant).toMatchObject({
       reasoning_content: 'check the period against the cashflow result',
@@ -215,11 +216,13 @@ describe('OpenAI Chat Completions backend', () => {
     ])
     const result = await getChatBackend(db, 'openai').streamRound({
       db, model: 'MiniMax-M3.1-Flash', system: 'system',
-      runtimeConfig: { provider: 'openai', model: 'MiniMax-M3.1-Flash', baseURL: 'https://gateway.example/v1', apiKey: 'key', source: 'db' },
+      runtimeConfig: { provider: 'openai', model: 'MiniMax-M3.1-Flash', baseURL: 'https://gateway.example/v1', apiKey: 'key', source: 'db', reasoningEffort: 'max' },
+      financeReasoning: true,
       messages: [{ role: 'user', content: 'read it' }],
       tools: [{ name: 'read_file', description: 'read', parameters: { type: 'object' } }], onToken: () => {},
     })
     expect(result.providerState).toBeUndefined()
+    expect(createRef.value.mock.calls[0][0]).not.toHaveProperty('reasoning_effort')
     expect(createRef.value.mock.calls[0][0].messages.some((message: { reasoning_content?: string }) => message.reasoning_content)).toBe(false)
   })
 

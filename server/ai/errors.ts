@@ -12,6 +12,7 @@ export type ChatErrorReason =
   | 'aborted'
   | 'llm-error'
   | 'ledger-analysis-unavailable'
+  | 'ledger-analysis-facts-unavailable'
   | 'ledger-analysis-context-limit'
   | 'parse-failed'
   | 'unsupported-provider'

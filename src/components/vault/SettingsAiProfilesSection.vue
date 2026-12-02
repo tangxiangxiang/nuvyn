@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { NButton, NInput, NInputNumber, NSelect } from 'naive-ui'
-import { AI_MODEL_CAPABILITY_LIMITS } from '../../../shared/aiProfiles'
+import { miniMaxM31Protocol } from '../../../shared/aiProviderCompatibility'
+import { AI_MODEL_CAPABILITY_LIMITS, AI_REASONING_EFFORTS, type AiReasoningEffort } from '../../../shared/aiProfiles'
 import { useI18n } from '../../composables/useI18n'
 import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
@@ -28,7 +29,7 @@ const saving = ref(false)
 const confirming = ref(false)
 const loadError = ref(false)
 const migrationError = ref<string | undefined>()
-const form = reactive({ name: '', provider: 'anthropic' as AiProvider, apiKey: '', baseURL: '', model: '', contextWindowTokens: null as number | null, maxOutputTokens: null as number | null })
+const form = reactive({ name: '', provider: 'anthropic' as AiProvider, apiKey: '', baseURL: '', model: '', contextWindowTokens: null as number | null, maxOutputTokens: null as number | null, reasoningEffort: 'auto' as AiReasoningEffort | 'auto' })
 const initial = ref(JSON.stringify(form))
 const emit = defineEmits<{ loaded: [] }>()
 const dirty = computed(() => JSON.stringify(form) !== initial.value)
@@ -43,6 +44,17 @@ let testController: AbortController | null = null
 let testRun = 0
 let disposed = false
 const providerOptions = [{ label: 'Anthropic', value: 'anthropic' }, { label: 'OpenAI', value: 'openai' }]
+
+const supportsReasoningEffort = computed(() => Boolean(miniMaxM31Protocol(form)))
+const reasoningEffortOptions = computed(() => [
+  { label: t('settings.profile_capability_auto'), value: 'auto' },
+  ...AI_REASONING_EFFORTS.map(value => ({
+    label: value === 'xhigh' ? 'XHigh' : value[0]!.toUpperCase() + value.slice(1), value,
+  })),
+])
+watch(() => [form.provider, form.baseURL.trim().replace(/\/+$/, ''), form.model.trim().toLowerCase()], ([provider, endpoint, model], previous) => {
+  if (previous && (provider !== previous[0] || endpoint !== previous[1] || model !== previous[2])) form.reasoningEffort = 'auto'
+}, { flush: 'sync' })
 
 function resetTest() {
   ++testRun
@@ -59,6 +71,7 @@ function select(profile?: AiProfile) {
   Object.assign(form, { name: profile?.name ?? '', provider: profile?.provider ?? 'anthropic', apiKey: '', baseURL: profile?.baseURL ?? '', model: profile?.model ?? '',
     contextWindowTokens: profile?.modelCapabilities?.contextWindowTokens ?? null,
     maxOutputTokens: profile?.modelCapabilities?.maxOutputTokens ?? null,
+    reasoningEffort: profile?.reasoningEffort ?? 'auto',
   })
   initial.value = JSON.stringify(form)
 }
@@ -116,6 +129,7 @@ function input(): AiProfileInput {
       ? { contextWindowTokens: form.contextWindowTokens } : {}),
     ...(form.maxOutputTokens !== (selected.value?.modelCapabilities?.maxOutputTokens ?? null)
       ? { maxOutputTokens: form.maxOutputTokens } : {}),
+    ...(supportsReasoningEffort.value ? { reasoningEffort: form.reasoningEffort === 'auto' ? null : form.reasoningEffort } : {}),
     ...(selected.value && selected.value.provider !== form.provider ? { confirmProviderChange: true } : {}) }
 }
 async function save() {
@@ -303,6 +317,11 @@ defineExpose({ canLeave })
               <NInputNumber v-model:value="form.maxOutputTokens" :show-button="false"
                 :min="AI_MODEL_CAPABILITY_LIMITS.maxOutputTokens.min" :max="AI_MODEL_CAPABILITY_LIMITS.maxOutputTokens.max"
                 :placeholder="t('settings.profile_capability_auto')" :disabled="blocked || loadError" />
+            </label>
+            <label v-if="supportsReasoningEffort" class="settings-field">
+              <span class="settings-field-label">{{ t('settings.profile_reasoning_effort') }}</span>
+              <NSelect v-model:value="form.reasoningEffort" :options="reasoningEffortOptions"
+                :aria-label="t('settings.profile_reasoning_effort')" :disabled="blocked || loadError" />
             </label>
           </div>
         </details>

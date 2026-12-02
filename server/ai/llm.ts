@@ -35,7 +35,7 @@ import {
   type AiRuntimeConfig,
 } from './settings.js'
 import type { Database as DatabaseT } from 'better-sqlite3'
-import { miniMaxM31Protocol } from './provider-compatibility.js'
+import { miniMaxM31Protocol, resolveReasoningEffort } from './provider-compatibility.js'
 
 const MAX_TOKENS = 4096
 
@@ -315,6 +315,7 @@ export interface StreamRoundOpts {
   /** Optional per-request output cap. Omitted requests keep the shared default. */
   maxOutputTokens?: number
   reportUsage?: boolean
+  financeReasoning?: boolean
   signal?: AbortSignal
 }
 
@@ -389,8 +390,10 @@ class AnthropicBackend implements ChatBackend {
       input_schema: t.parameters as Anthropic.Tool.InputSchema,
     }))
 
+    const effort = resolveReasoningEffort(cfg, opts.model, opts.financeReasoning).effort
     const stream = client.messages.stream({
       model: opts.model,
+      ...(effort ? { output_config: { effort } } : {}),
       max_tokens: opts.maxOutputTokens ?? MAX_TOKENS,
       system: opts.system,
       messages: anthropicMessages,
@@ -488,7 +491,7 @@ class OpenAIBackend implements ChatBackend {
             content: textParts.join('') || null,
           }
           if (toolCalls.length > 0) assistantMsg.tool_calls = toolCalls
-          if (m.providerState?.protocol === 'openai' && miniMaxM31Protocol(cfg) === 'openai') {
+          if (m.providerState?.protocol === 'openai' && miniMaxM31Protocol({ ...cfg, model: opts.model }) === 'openai') {
             openaiMessages.push({
               ...assistantMsg,
               reasoning_content: m.providerState.reasoningContent,
@@ -511,9 +514,11 @@ class OpenAIBackend implements ChatBackend {
       },
     }))
 
+    const effort = resolveReasoningEffort(cfg, opts.model, opts.financeReasoning).effort
     const createStream = (includeUsage: boolean) => createOpenAiCompletion(client, {
       model: opts.model,
       messages: openaiMessages,
+      ...(effort ? { reasoning_effort: effort } : {}),
       ...(tools.length > 0 ? { tools, tool_choice: 'auto' as const } : {}),
       stream: true,
       ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
@@ -558,7 +563,7 @@ class OpenAIBackend implements ChatBackend {
     let finishReason: StreamRoundResult['finishReason'] = 'other'
     let rawFinishReason: string | null | undefined
     let usage: AiTokenUsage | undefined
-    const carriesMiniMaxReasoning = miniMaxM31Protocol(cfg) === 'openai'
+    const carriesMiniMaxReasoning = miniMaxM31Protocol({ ...cfg, model: opts.model }) === 'openai'
     for await (const chunk of response) {
       if (chunk.usage) usage = openAiTokenUsage(chunk.usage)
       const choice = chunk.choices?.[0]

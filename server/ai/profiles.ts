@@ -1,7 +1,10 @@
-import { AI_MODEL_CAPABILITY_LIMITS, DEFAULT_SPEECH_VOICE, isSpeechVoiceId, type AiSpeechSettings } from '../../shared/aiProfiles.js'
 import { randomUUID } from 'node:crypto'
 import type { Database } from 'better-sqlite3'
-import type { AiProfile, AiProfileInput, AiProfileList, AiProvider } from '../../shared/aiProfiles.js'
+import {
+  AI_MODEL_CAPABILITY_LIMITS, DEFAULT_SPEECH_VOICE, isAiReasoningEffort, isSpeechVoiceId,
+  type AiProfile, type AiProfileInput, type AiProfileList, type AiProvider, type AiReasoningEffort, type AiSpeechSettings,
+} from '../../shared/aiProfiles.js'
+import { miniMaxM31Protocol } from './provider-compatibility.js'
 import { decryptApiKey, encryptApiKey, isEncryptedFormat } from './keyEncryption.js'
 import {
   AiKeyConfigurationError, DEFAULT_ANTHROPIC_MODEL, DEFAULT_OPENAI_MODEL,
@@ -21,6 +24,7 @@ interface ProfileRow {
   model: string
   created_at: number
   updated_at: number
+  reasoning_effort: AiReasoningEffort | null
   context_window_tokens: number | null
   max_output_tokens: number | null
 }
@@ -137,6 +141,7 @@ function view(value: ProfileRow): AiProfile {
     createdAt: value.created_at, updatedAt: value.updated_at,
     ...(credentialError ? { credentialError } : {}),
     ...capabilityOverrides(value),
+    ...(value.reasoning_effort ? { reasoningEffort: value.reasoning_effort } : {}),
   }
 }
 export function listAiProfiles(db: Database): AiProfileList {
@@ -188,7 +193,17 @@ function validate(input: AiProfileInput, existing?: ProfileRow) {
   if (contextWindowTokens !== null && maxOutputTokens !== null && maxOutputTokens >= contextWindowTokens) {
     throw new AiProfileError('ai-profile-invalid', 'Maximum output must be smaller than the context window')
   }
-  return { name, provider, model, baseURL: endpoint, contextWindowTokens, maxOutputTokens }
+  if (input.reasoningEffort != null && !isAiReasoningEffort(input.reasoningEffort)) {
+    throw new AiProfileError('ai-profile-invalid', 'Unsupported reasoning effort')
+  }
+  const supportsEffort = miniMaxM31Protocol({ provider, baseURL: endpoint, model })
+  if (!supportsEffort && input.reasoningEffort != null) {
+    throw new AiProfileError('ai-profile-invalid', 'Reasoning effort is not supported by this model and endpoint')
+  }
+  const reasoningEffort = supportsEffort
+    ? (input.reasoningEffort === undefined && sameModel ? existing.reasoning_effort : input.reasoningEffort ?? null)
+    : null
+  return { name, provider, model, baseURL: endpoint, contextWindowTokens, maxOutputTokens, reasoningEffort }
 }
 
 function newCiphertext(db: Database, input: AiProfileInput, existing?: ProfileRow): string {
@@ -207,9 +222,9 @@ export function createAiProfile(db: Database, input: AiProfileInput): AiProfile 
   const now = Date.now()
   db.transaction(() => {
     db.prepare(`INSERT INTO ai_profiles
-      (id, name, provider, encrypted_api_key, base_url, model, created_at, updated_at, context_window_tokens, max_output_tokens)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-      id, values.name, values.provider, newCiphertext(db, input), values.baseURL, values.model, now, now, values.contextWindowTokens, values.maxOutputTokens,
+      (id, name, provider, encrypted_api_key, base_url, model, created_at, updated_at, context_window_tokens, max_output_tokens, reasoning_effort)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      id, values.name, values.provider, newCiphertext(db, input), values.baseURL, values.model, now, now, values.contextWindowTokens, values.maxOutputTokens, values.reasoningEffort,
     )
   })()
   return view(row(db, id))
@@ -235,8 +250,8 @@ export function updateAiProfile(db: Database, id: string, input: AiProfileInput)
     throw new AiProfileError('ai-profile-protocol-confirmation-required', 'Confirm credential reuse when changing the protocol', 409)
   }
   db.transaction(() => {
-    db.prepare(`UPDATE ai_profiles SET name=?, provider=?, encrypted_api_key=?, base_url=?, model=?, updated_at=?, context_window_tokens=?, max_output_tokens=? WHERE id=?`).run(
-      values.name, values.provider, newCiphertext(db, input, current), values.baseURL, values.model, Date.now(), values.contextWindowTokens, values.maxOutputTokens, id,
+    db.prepare(`UPDATE ai_profiles SET name=?, provider=?, encrypted_api_key=?, base_url=?, model=?, updated_at=?, context_window_tokens=?, max_output_tokens=?, reasoning_effort=? WHERE id=?`).run(
+      values.name, values.provider, newCiphertext(db, input, current), values.baseURL, values.model, Date.now(), values.contextWindowTokens, values.maxOutputTokens, values.reasoningEffort, id,
     )
   })()
   return view(row(db, id))
@@ -245,7 +260,8 @@ export function profileRuntime(db: Database, id: string): AiRuntimeConfig {
   const profile = row(db, id)
   const apiKey = decrypt(profile)
   return { provider: profile.provider, apiKey: apiKey || undefined, baseURL: profile.base_url || undefined,
-    model: profile.model || (profile.provider === 'openai' ? DEFAULT_OPENAI_MODEL : DEFAULT_ANTHROPIC_MODEL), source: apiKey ? 'db' : 'none', ...capabilityOverrides(profile) }
+    model: profile.model || (profile.provider === 'openai' ? DEFAULT_OPENAI_MODEL : DEFAULT_ANTHROPIC_MODEL), source: apiKey ? 'db' : 'none', ...capabilityOverrides(profile),
+    ...(profile.reasoning_effort ? { reasoningEffort: profile.reasoning_effort } : {}) }
 }
 export function profileProbeConfig(db: Database, id: string | undefined, input: AiProfileInput) {
   initializeAiProfiles(db)

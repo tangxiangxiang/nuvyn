@@ -1477,9 +1477,11 @@ ai.post('/chat', async (c) => {
           data: JSON.stringify({
             reason,
             ...(err instanceof ChatError && err.code ? { code: err.code } : {}),
-            ...(!ledgerRequested && err instanceof ChatError && (err.reason === 'llm-error' || err.reason === 'key-error') && err.message
-              ? { message: safeProviderMessage(err.message, runtimeConfig.apiKey) }
-              : {}),
+            ...(err instanceof ChatError && err.reason === 'ledger-analysis-facts-unavailable'
+              ? { message: err.message }
+              : !ledgerRequested && err instanceof ChatError && (err.reason === 'llm-error' || err.reason === 'key-error') && err.message
+                ? { message: safeProviderMessage(err.message, runtimeConfig.apiKey) }
+                : {}),
           }),
         })
       } catch {

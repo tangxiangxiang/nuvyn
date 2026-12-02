@@ -67,7 +67,7 @@ describe('Anthropic Messages adapter', () => {
     )
     const backend = getChatBackend(db, 'anthropic')
     const first = await backend.streamRound({
-      db, model: 'MiniMax-M3.1-Flash', system: 'finance', messages: [{ role: 'user', content: 'Compare January.' }],
+      db, model: 'MiniMax-M3.1-Flash', system: 'finance', financeReasoning: true, messages: [{ role: 'user', content: 'Compare January.' }],
       tools: [{ name: 'read_ledger', description: 'read', parameters: { type: 'object' } }], onToken: () => {},
       runtimeConfig: { provider: 'anthropic', model: 'MiniMax-M3.1-Flash', baseURL: 'https://api.minimax.io/anthropic', apiKey: 'test-api-key', source: 'db' },
     })
@@ -75,7 +75,7 @@ describe('Anthropic Messages adapter', () => {
     expect(first.providerState).toEqual({ protocol: 'anthropic', content: [reasoning, toolOne, toolTwo] })
 
     await backend.streamRound({
-      db, model: 'MiniMax-M3.1-Flash', system: 'finance', runtimeConfig: {
+      db, model: 'MiniMax-M3.1-Flash', system: 'finance', financeReasoning: true, runtimeConfig: {
         provider: 'anthropic', model: 'MiniMax-M3.1-Flash', baseURL: 'https://api.minimax.io/anthropic', apiKey: 'test-api-key', source: 'db',
       },
       messages: [
@@ -89,6 +89,7 @@ describe('Anthropic Messages adapter', () => {
       ],
       tools: [], onToken: () => {},
     })
+    expect(requests.map(({ output_config }) => output_config)).toEqual([{ effort: 'medium' }, { effort: 'medium' }])
     const secondMessages = requests[1]!.messages as Array<Record<string, unknown>>
     expect(secondMessages[1]).toMatchObject({ role: 'assistant', content: [reasoning, toolOne, toolTwo] })
     expect(secondMessages[2]).toEqual({

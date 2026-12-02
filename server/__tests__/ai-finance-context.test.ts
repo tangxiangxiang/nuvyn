@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { estimateRequestTokens, estimateTextTokens, financeRuntimeBudget, resolveAiModelCapabilities } from '../ai/finance-context.js'
 import { anthropicTokenUsage, openAiTokenUsage } from '../ai/provider-usage.js'
+import { resolveReasoningEffort } from '../ai/provider-compatibility.js'
 import { providerContextLimit } from '../ai/errors.js'
 
 describe('Finance model context budget', () => {
@@ -51,6 +52,19 @@ describe('Finance model context budget', () => {
     expect(resolveAiModelCapabilities({ ...minimaxOpenAi, model: 'MiniMax-M3.1-Flash-Preview' }).contextWindowTokens).toBe(32_768)
     expect(resolveAiModelCapabilities({ ...minimaxOpenAi, baseURL: 'http://api.minimax.io/v1' }).contextWindowTokens).toBe(32_768)
   })
+
+  it.each([['anthropic', 'anthropic'], ['openai', 'v1']] as const)(
+    'uses scoped MiniMax reasoning effort on the %s protocol', (provider, path) => {
+      const config = { provider, baseURL: `https://api.minimax.io/${path}`, model: 'MiniMax-M3.1-Flash', source: 'db' as const }
+      expect(resolveReasoningEffort(config, config.model, true)).toEqual({ protocol: provider, effort: 'medium', source: 'finance-auto' })
+      expect(resolveReasoningEffort(config, config.model)).toEqual({ protocol: provider, source: 'provider-default' })
+      expect(resolveReasoningEffort({ ...config, reasoningEffort: 'xhigh' }, config.model, true))
+        .toEqual({ protocol: provider, effort: 'xhigh', source: 'profile' })
+      expect(resolveReasoningEffort({ ...config, reasoningEffort: 'max' }, 'agnes-2.5-flash', true)).not.toHaveProperty('effort')
+      expect(resolveReasoningEffort({ ...config, provider: provider === 'openai' ? 'anthropic' : 'openai' }, config.model, true)).not.toHaveProperty('effort')
+      expect(resolveReasoningEffort({ ...config, baseURL: 'https://api.minimax.io.example/v1' }, config.model, true)).not.toHaveProperty('effort')
+    },
+  )
 
   it('estimates multilingual text and counts the system, tools, message frames and results', () => {
     expect(estimateTextTokens('账'.repeat(80))).toBeGreaterThan(estimateTextTokens('bank '.repeat(16)))
