@@ -132,6 +132,7 @@ onBeforeUnmount(cancel)
           <p v-if="report.state !== 'completed'" class="integrity-notice" role="status">
             {{ t('integrity.' + report.state) }}
             <span v-if="report.incomplete">{{ t('integrity.incomplete_count', { count: report.incomplete }) }}</span>
+            <span v-if="report.state === 'partial' && !report.affected">{{ t('integrity.partial_clear') }}</span>
           </p>
 
           <nav v-if="category === null" class="integrity-categories" :aria-label="t('integrity.categories')">

@@ -6,7 +6,7 @@ export interface ParsedDoc {
   content: string
 }
 
-const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/
+const FRONTMATTER_RE = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?/
 
 /** 把 .md 源文本拆成 frontmatter(YAML 对象) + 正文。 */
 export function parseDoc(raw: string): ParsedDoc {

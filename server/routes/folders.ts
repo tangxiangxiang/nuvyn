@@ -65,7 +65,7 @@ import {
 import { captureFolderMoveDirectoryEntries } from '../folderMoveDirectoryOwnership.js'
 import { captureDurableDirectoryIdentity } from '../durableDirectoryIdentity.js'
 import { CONTENT_DIR, filePathFor, folderPathFor, isValidPathSyntax } from '../paths.js'
-import { rewriteDocumentReferences } from '../renameReferences.js'
+import { inspectNoteRelocation } from '../noteRelocationReferences.js'
 import { listSubtreePaths } from '../tree.js'
 import { bad, ensureMetadata, exists, metadataDb, recordCommittedMetadata } from './shared.js'
 import { nextMetadataBatchUpdatedAt } from '../metadataVersion.js'
@@ -310,12 +310,11 @@ folderRoutes.patch('/api/folders/*', async (c) => {
   if (noteReparent && (!movePlan || movePlan.revision !== body.revision)) {
     return bad(c, 'folder move preview is stale; check the current files and destination', 409)
   }
-  const plannedReferencePaths = updateReferences && movePlan
-    ? movePlan.referencePaths
-    : updateReferences
-    ? Object.entries((await getLinkIndex()).snapshot().outgoing)
-      .filter(([, links]) => links.some((link) => plannedOldPaths.includes(link.target)))
-      .map(([source]) => source)
+  const legacyMove = { source: srcPath, destination: newPath, kind: 'folder' as const }
+  const renamePlan = updateReferences && !noteReparent ? await inspectNoteRelocation(CONTENT_DIR, metadataDb(), legacyMove) : null
+  if (renamePlan?.blocked.length) return bad(c, renamePlan.blocked[0]!.message, 409, 'NOTE_REFERENCE_UNSAFE')
+  const plannedReferencePaths = updateReferences
+    ? movePlan?.referencePaths ?? renamePlan?.writes.map(item => item.sourcePath) ?? []
     : []
   for (const bodyPath of [...plannedOldPaths, ...plannedReferencePaths]) {
     const bodyAccess = requireDiaryBodyAccess(c, bodyPath)
@@ -354,27 +353,15 @@ folderRoutes.patch('/api/folders/*', async (c) => {
     if (!currentPlan || currentPlan.revision !== movePlan.revision) {
       return bad(c, 'folder move inputs changed; preview again', 409)
     }
+    if (updateReferences && currentPlan.blockedReferences.length) {
+      const blocked = currentPlan.blockedReferences[0]!
+      return bad(c, `Cannot safely maintain a reference in ${blocked.source}:${blocked.line} (${blocked.reason})`, 409, 'NOTE_REFERENCE_UNSAFE')
+    }
     if (updateReferences) folderReferenceSnapshots.push(...currentPlan.referencePlans)
   } else if (updateReferences) {
-    const idx = await getLinkIndex()
-    const indexSnapshot = idx.snapshot()
-    const moves = oldPaths.map((oldPath) => ({ oldPath, newPath: newPath + oldPath.slice(srcPath.length) }))
-    for (const [source, links] of Object.entries(indexSnapshot.outgoing)) {
-      if (!links.some((link) => oldPaths.includes(link.target))) continue
-      const bodyAccess = requireDiaryBodyAccess(c, source)
-      if (bodyAccess) return bodyAccess
-      const raw = await fs.readFile(filePathFor(source), 'utf8')
-      const updated = moves.reduce(
-        (text, move) => rewriteDocumentReferences(text, source, move.oldPath, move.newPath, indexSnapshot.paths), raw,
-      )
-      if (updated !== raw) folderReferenceSnapshots.push({
-        sourcePath: source,
-        writePath: source === srcPath || source.startsWith(srcPath + '/') ? newPath + source.slice(srcPath.length) : source,
-        raw,
-        updated,
-        mtime: 0,
-      })
-    }
+    const current = await inspectNoteRelocation(CONTENT_DIR, metadataDb(), legacyMove)
+    if (current.blocked.length) return bad(c, current.blocked[0]!.message, 409, 'NOTE_REFERENCE_UNSAFE')
+    folderReferenceSnapshots.push(...current.writes)
     const actualReferences = folderReferenceSnapshots.map((item) => item.sourcePath).sort()
     const plannedReferences = [...new Set(plannedReferencePaths)].sort()
     if (actualReferences.join('\0') !== plannedReferences.join('\0')) {

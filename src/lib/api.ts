@@ -310,10 +310,10 @@ export async function patchPost(srcPath: string, body: { name?: string; targetPa
   ))
 }
 
-export async function getRenameImpact(path: string, recursive = false): Promise<{ path: string; count: number; sources: string[] }> {
+export async function getRenameImpact(path: string, recursive = false, destination?: string): Promise<{ path: string; count: number; sources: string[]; blocked?: Array<{ source: string; line: number; reason: string }> }> {
   return jsonOrThrow(await authFetchForPath(
     path,
-    '/api/links/rename-impact?path=' + encodeURIComponent(path) + (recursive ? '&recursive=true' : ''),
+    '/api/links/rename-impact?path=' + encodeURIComponent(path) + (recursive ? '&recursive=true' : '') + (destination === undefined ? '' : '&destination=' + encodeURIComponent(destination)),
   ))
 }
 
@@ -346,6 +346,7 @@ export interface NoteBatchPreview {
   folderCount: number
   referencePaths: string[]
   skippedSources: string[]
+  blockedReferences?: Array<{ source: string; line: number; reason: string }>
   revision: string
 }
 
@@ -376,6 +377,7 @@ export interface NoteFolderMovePreview {
   fileCount: number
   referencePaths: string[]
   skippedSources: string[]
+  blockedReferences?: Array<{ source: string; line: number; reason: string }>
   revision: string
 }
 

@@ -19,7 +19,7 @@ import { captureDiarySessionGeneration, isDiarySessionGenerationCurrent } from '
 export interface DocumentMutationBarrier {
   readonly paths: readonly string[]
   commit(resumePaths?: readonly string[]): void
-  rollback(): void
+  rollback(protectedPaths?: readonly string[]): void
 }
 
 export type AuthTransitionKind = 'logout' | 'expired'
@@ -73,6 +73,7 @@ export function useDocumentSave(options: {
   const savePromises = new Map<string, Promise<void>>()
   const commitBarriers = new Map<string, { revision: number; raw: string }>()
   const lifecycleLocks = new Set<string>()
+  const recoveryPaths = new Set<string>()
   let lifecycleGlobalLock = false
   let authTransitionKind: AuthTransitionKind | null = null
   let authTransitionPromise: Promise<AuthTransitionHandle> | null = null
@@ -139,6 +140,7 @@ export function useDocumentSave(options: {
   }
 
   function hasUnresolvedExternal(tab: Tab): boolean {
+    if (recoveryPaths.has(tab.path)) return true
     return tab.saveStatus === 'external' || tab.externalRaw != null
   }
 
@@ -550,7 +552,12 @@ export function useDocumentSave(options: {
     return {
       paths: uniquePaths,
       commit(resumePaths = []) { settle(resumePaths) },
-      rollback() {
+      rollback(protectedPaths = []) {
+        if (settled) return
+        for (const path of protectedPaths) {
+          recoveryPaths.add(path)
+          cancelScheduledSave(path)
+        }
         settle(lockAll ? options.tabs.value.map((tab) => tab.path) : uniquePaths)
       },
     }
@@ -615,6 +622,7 @@ export function useDocumentSave(options: {
     saveTimers.clear()
     commitBarriers.clear()
     lifecycleLocks.clear()
+    recoveryPaths.clear()
     lifecycleGlobalLock = false
     authTransitionKind = null
     authTransitionPromise = null

@@ -198,7 +198,15 @@ export function useDocumentLifecycle(options: LifecycleOptions): DocumentLifecyc
       committed = true
       return result
     } catch (error) {
-      if (!committed) barrier?.rollback()
+      if (!committed) {
+        const detail = error as { code?: unknown; body?: { details?: { protectedPaths?: unknown } } } | null
+        const protectedPaths = detail?.code === 'NOTE_BATCH_RECOVERY_REQUIRED' && Array.isArray(detail.body?.details?.protectedPaths)
+          ? detail.body.details.protectedPaths.filter((path): path is string => typeof path === 'string') : []
+        // The server is authoritative after partial completion. Keep local
+        // drafts at their existing identities and do not guess tab moves.
+        barrier?.rollback(protectedPaths)
+        if (protectedPaths.length) await refreshBestEffort('Note batch recovery')
+      }
       throw error
     } finally {
       release()

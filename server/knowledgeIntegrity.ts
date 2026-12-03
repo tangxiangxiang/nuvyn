@@ -21,7 +21,7 @@ import { noteBatchPathAllowed } from './noteBatchPlan.js'
 import { MarkdownResourceError, readMarkdownResource, validateCanonicalResourcePath } from './markdownResources.js'
 import { naturalPathCompare } from './tree.js'
 import {
-  isValidSegment, readSafeRelativeFile, resolveSafeRelativePath, resolveSafeRelativePathDetailed,
+  isValidPathSyntax, isValidSegment, readSafeRelativeFile, resolveSafeRelativePath, resolveSafeRelativePathDetailed,
   verifySafePathResolution,
 } from './paths.js'
 
@@ -209,10 +209,17 @@ export async function scanKnowledgeIntegrity(options: {
     },
   }
 
-  function record(source: ReferenceLocation, finding: Finding): void {
+  function record(rootNote: string, source: ReferenceLocation, finding: Finding): void {
     if (source.line < 1) return
-    if (isUnverified(finding.reason)) incomplete.add(source.path)
-    affected.add(source.path)
+    const { reason } = finding
+    // A failed dependency limits both the saved source and the Reader surface
+    // that included it. Advice remains visible without counting as damage.
+    const limited = isUnverified(reason) || reason === 'protected-target'
+    const advisory = reason === 'ambiguous-document' || reason === 'uncreated-wiki'
+    for (const note of [rootNote, source.path]) {
+      if (limited) incomplete.add(note)
+      else if (!advisory) affected.add(note)
+    }
     const id = createHash('sha256').update(JSON.stringify([
       source.path, source.line, source.column, source.raw, finding.reason,
     ])).digest('hex')
@@ -221,12 +228,12 @@ export async function scanKnowledgeIntegrity(options: {
       overBudget = true
       return
     }
-    const { category, reason, chain } = finding
+    const { category, chain } = finding
     const info = sourceInfo.get(source.path)
     const issue: IntegrityIssue = {
       id, category, reason,
       severity: reason === 'protected-target' ? 'info'
-        : category === 'ambiguity' || isUnverified(reason) || reason === 'missing-document' ? 'warning' : 'error',
+        : advisory || limited ? 'warning' : 'error',
       source: {
         ...source, ...info, title: info?.title ?? source.path.split('/').at(-1)!,
         navigable: isIntegrityNotePath(source.path),
@@ -368,7 +375,7 @@ export async function scanKnowledgeIntegrity(options: {
     signal.throwIfAborted()
     for (const issue of analysis.resourceIssues) {
       if (!issue.sourcePath) continue
-      record({ path: issue.sourcePath.slice(0, -3), line: issue.line, raw: issue.raw }, resourceFinding(issue, source))
+      record(source, { path: issue.sourcePath.slice(0, -3), line: issue.line, raw: issue.raw }, resourceFinding(issue, source))
     }
     for (const dependency of analysis.dependencies) {
       signal.throwIfAborted()
@@ -381,25 +388,26 @@ export async function scanKnowledgeIntegrity(options: {
           // A locked Diary is out of scope even when it has no plaintext file.
           const relative = target.startsWith('.') ? path.posix.join(path.posix.dirname(location.path), target) : addressed
           const isProtected = protectedPath(relative)
-          record(location, isProtected
+          record(source, location, isProtected
             ? { category: 'verification', reason: 'protected-target' }
             : initial.incomplete
               ? { category: 'document', reason: 'unverifiable' }
-              : { category: 'document', reason: 'missing-document' })
+              : { category: 'document', reason: dependency.kind === 'wiki' && !dependency.anchor && isValidPathSyntax(relative)
+                ? 'uncreated-wiki' : 'missing-document' })
           continue
         }
-        if (match.ambiguous) record(location, { category: 'ambiguity', reason: 'ambiguous-document' })
+        if (match.ambiguous) record(source, location, { category: 'ambiguity', reason: 'ambiguous-document' })
         if (!dependency.anchor) continue
         const targetAnalysis = analyses.get(targetPath)
         let anchor = dependency.anchor
         try { anchor = decodeURIComponent(anchor) } catch {
-          record(location, { category: 'anchor', reason: 'unverifiable' })
+          record(source, location, { category: 'anchor', reason: 'unverifiable' })
           continue
         }
         if (targetAnalysis?.headingIds.has(anchor)) continue
         const uncertain = !targetAnalysis || targetAnalysis.rawHtmlAnchors || targetAnalysis.resourceIssues.some(issue => issue.kind === 'include')
           || (dependency.kind === 'anchor' && /^fn(?:ref)?\d+$/u.test(anchor))
-        record(location, { category: 'anchor', reason: uncertain ? 'unverifiable' : 'missing-anchor' })
+        record(source, location, { category: 'anchor', reason: uncertain ? 'unverifiable' : 'missing-anchor' })
       } else {
         let finding: Finding | null = null
         if (dependency.kind === 'image' || dependency.kind === 'attachment') {
@@ -411,7 +419,7 @@ export async function scanKnowledgeIntegrity(options: {
             : state === 'unverifiable' ? 'unverifiable' : id ? null : 'invalid-board'
           if (reason) finding = { category: 'board', reason }
         }
-        if (finding) record(location, finding)
+        if (finding) record(source, location, finding)
       }
     }
     verified += 1
@@ -438,7 +446,7 @@ export async function scanKnowledgeIntegrity(options: {
   }
   changed ||= [...boardRevisions].some(([id, before]) => JSON.stringify(boardHeader(id) ?? null) !== before)
   changed ||= trashAtStart !== undefined && trashAtStart !== trashFingerprint()
-  const checked = paths.filter(path => analyses.has(path) && !analyses.get(path)?.unmapped).length
+  const checked = paths.filter(path => analyses.has(path) && !incomplete.has(path)).length
   const clean = paths.filter(path => analyses.has(path) && !incomplete.has(path) && !affected.has(path)).length
   const withIssues = paths.filter(path => affected.has(path)).length
   const incompleteCount = paths.filter(path => !analyses.has(path) || incomplete.has(path)).length

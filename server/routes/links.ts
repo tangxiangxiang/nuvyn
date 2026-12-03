@@ -1,7 +1,8 @@
 import { Hono } from 'hono'
 import { getIndex as getLinkIndex } from '../linkIndex.js'
-import { isValidPathSyntax } from '../paths.js'
-import { bad } from './shared.js'
+import { CONTENT_DIR, isValidPathSyntax } from '../paths.js'
+import { inspectNoteRelocation } from '../noteRelocationReferences.js'
+import { bad, metadataDb } from './shared.js'
 
 const linkRoutes = new Hono()
 
@@ -24,6 +25,15 @@ linkRoutes.get('/api/backlinks', async (c) => {
 linkRoutes.get('/api/links/rename-impact', async (c) => {
   const target = c.req.query('path')
   if (!target || !isValidPathSyntax(target)) return bad(c, 'valid path required')
+  const destination = c.req.query('destination')
+  if (destination !== undefined) {
+    if (!isValidPathSyntax(destination)) return bad(c, 'valid destination required')
+    const plan = await inspectNoteRelocation(CONTENT_DIR, metadataDb(), {
+      source: target, destination, kind: c.req.query('recursive') === 'true' ? 'folder' : 'file',
+    })
+    const sources = [...new Set([...plan.writes.map(item => item.sourcePath), ...plan.blocked.map(item => item.source)])]
+    return c.json({ path: target, count: sources.length, sources, blocked: plan.blocked.map(({ source, line, reason }) => ({ source, line, reason })) })
+  }
   const idx = await getLinkIndex()
   const sources = c.req.query('recursive') === 'true'
     ? Object.entries(idx.snapshot().outgoing)

@@ -1,11 +1,17 @@
+import type MarkdownIt from 'markdown-it'
+import type Token from 'markdown-it/lib/token.mjs'
+import type { RuleBlock } from 'markdown-it/lib/parser_block.mjs'
+import reference from 'markdown-it/lib/rules_block/reference.mjs'
 import type { RuleInline } from 'markdown-it/lib/parser_inline.mjs'
 import link from 'markdown-it/lib/rules_inline/link.mjs'
 import image from 'markdown-it/lib/rules_inline/image.mjs'
 import type { MarkdownDependency, ReferenceLocation } from '../../shared/knowledgeIntegrity'
-import { markdownBodyForRender } from './frontmatter'
+import { markdownBodyForRender, parseDoc } from './frontmatter'
 import { createNoteMarkdownParser } from './noteMarkdownParser'
 import {
+  collectDirectResourceDirectives,
   expandMarkdownResources,
+  resolveLogicalResourceReference,
   markdownResourceImageUrl,
   type MarkdownResourceExpansionIssue,
   type MarkdownResourceResolver,
@@ -14,16 +20,102 @@ import { getDeferredWiki, parseInternalMarkdownHref, type WikiLinkEnv } from './
 
 const parser = createNoteMarkdownParser()
 
-// MarkdownIt owns grammar and reference-definition resolution. Record exactly
-// what its successful rules consumed, before typography and other core rules.
+type Destination = { source: string; start: number; end: number; href: string }
+type Definition = { line: number; column: number; expected: string }
+type RewriteEnv = WikiLinkEnv & {
+  captureRewriteSource?: boolean
+  references?: Record<string, { href: string }>
+  definitions?: Map<string, Definition>
+}
+
+function observeDestination<T>(md: MarkdownIt, destinations: Destination[], run: () => T): T {
+  const parse = md.helpers.parseLinkDestination
+  md.helpers.parseLinkDestination = (source, start, max) => {
+    const result = parse(source, start, max)
+    if (result.ok) {
+      const angle = source[start] === '<' && source[result.pos - 1] === '>'
+      destinations.push({ source, start: start + Number(angle), end: result.pos - Number(angle), href: md.normalizeLink(result.str) })
+    }
+    return result
+  }
+  try { return run() } finally { md.helpers.parseLinkDestination = parse }
+}
+
+// Observe the winning reference definition. MarkdownIt keeps the first
+// normalized label and ignores later duplicates; we never select one by text.
+const captureDefinition: RuleBlock = (state, startLine, endLine, silent) => {
+  const env = state.env as RewriteEnv
+  if (silent || !env.captureRewriteSource) return reference(state, startLine, endLine, silent)
+  const destinations: Destination[] = []
+  const keys: string[] = []
+  const refs = env.references ?? {}
+  env.references = new Proxy(refs, {
+    set(target, key, value) {
+      if (typeof key === 'string') keys.push(key)
+      return Reflect.set(target, key, value)
+    },
+  })
+  let accepted: boolean
+  try {
+    accepted = observeDestination(state.md, destinations, () => reference(state, startLine, endLine, false))
+  } finally { env.references = refs }
+  const key = keys[0]
+  const range = destinations[0]
+  if (accepted && key !== undefined && range && refs[key]?.href === range.href) {
+    const prefix = range.source.slice(0, range.start)
+    const line = startLine + prefix.split('\n').length - 1
+    const columnInRule = prefix.length - prefix.lastIndexOf('\n') - 1
+    const offset = state.bMarks[line]! + state.tShift[line]!
+    const expected = range.source.slice(range.start, range.end)
+    const physicalStart = state.src.lastIndexOf('\n', offset - 1) + 1
+    if (line < state.line && !expected.includes('\n')
+      && state.src.slice(offset + columnInRule, offset + columnInRule + expected.length) === expected) {
+      env.definitions?.set(key, { line, column: offset - physicalStart + columnInRule, expected })
+    }
+  }
+  return accepted
+}
+parser.block.ruler.at('reference', captureDefinition)
+
+// MarkdownIt decides which rules and destinations are valid. These wrappers
+// record accepted source ranges only; they do not reimplement link grammar.
 function capture(rule: RuleInline, type: string): RuleInline {
   return (state, silent) => {
     const start = state.pos
     const before = state.tokens.length
-    if (!rule(state, silent)) return false
-    if (!silent && (state.env as WikiLinkEnv).captureReferenceSource) {
+    const env = state.env as RewriteEnv
+    const destinations: Destination[] = []
+    const labels: string[] = []
+    const refs = env.references
+    const rewrite = !silent && env.captureRewriteSource
+    if (rewrite && refs) {
+      env.references = new Proxy(refs, {
+        get(target, key) {
+          if (typeof key === 'string' && Object.hasOwn(target, key)) labels.push(key)
+          return Reflect.get(target, key)
+        },
+      })
+    }
+    let accepted: boolean
+    try {
+      accepted = rewrite ? observeDestination(state.md, destinations, () => rule(state, false)) : rule(state, silent)
+    } finally {
+      if (rewrite && refs) env.references = refs
+    }
+    if (!accepted) return false
+    if (!silent && env.captureReferenceSource) {
       const token = state.tokens.slice(before).find(token => token.type === type)
-      if (token) token.meta = { ...token.meta, referenceRange: [start, state.pos] }
+      if (token) {
+        const href = token.attrGet(type === 'image' ? 'src' : 'href')
+        const key = labels[0]
+        const destination = destinations.find(d => d.source === state.src
+          && d.start >= start && d.end <= state.pos && d.href === href)
+        // A reference lookup precedes parsing the label's children. For an
+        // inline link with a nested image, its own direct destination wins.
+        token.meta = { ...token.meta, referenceRange: [start, state.pos],
+          ...(rewrite && destination ? { destination } : rewrite && key !== undefined && refs?.[key]?.href === href
+            ? { definition: env.definitions?.get(key) } : {}) }
+      }
     }
     return true
   }
@@ -44,6 +136,26 @@ function contentReference(kind: 'image' | 'attachment' | 'board', target: string
   return { relation: 'content', kind, source, target: canonical ?? target }
 }
 
+function dependencyFromToken(child: Token, source: ReferenceLocation, path: string): MarkdownDependency | undefined {
+  const image = child.type === 'image'
+  const href = child.attrGet(image ? 'src' : 'href') ?? ''
+  const wiki = getDeferredWiki(child)
+  if (wiki) return { relation: 'navigation', kind: 'wiki', source, target: wiki.ref, anchor: wiki.anchor }
+  if (!href || (isExternal(href) && !(image && /^board:/iu.test(href)))) return
+  if (image) {
+    if (href.startsWith('/') && !href.startsWith('/api/markdown-resources?')) return
+    return contentReference(/^board:/iu.test(href) ? 'board' : 'image', href, source)
+  }
+  if (href.startsWith('#') && href.length > 1) {
+    return { relation: 'navigation', kind: 'anchor', source, target: path, anchor: href.slice(1) }
+  }
+  if (markdownResourceImageUrl(source.path, href) || href.startsWith('/api/markdown-resources?')) {
+    return contentReference('attachment', href, source)
+  }
+  const parsed = parseInternalMarkdownHref(href.startsWith('/vault/') ? '@/' + href.slice('/vault/'.length) : href)
+  if (parsed) return { relation: 'navigation', kind: 'link', source, target: parsed.path, anchor: parsed.anchor }
+}
+
 export interface MarkdownDependencyAnalysis {
   dependencies: MarkdownDependency[]
   headingIds: Set<string>
@@ -62,6 +174,28 @@ function lineIndexAt(starts: number[], position: number): number {
     else high = mid
   }
   return low
+}
+
+function referenceColumns(token: Token, lines: string[], usedColumns: Map<number, number>) {
+  const table = token.meta?.nuvynTableCell === true
+  const contentLines = token.content.split('\n')
+  const starts: number[] = []
+  let position = 0
+  const columns = contentLines.map((text, index) => {
+    starts.push(position)
+    position += text.length + 1
+    const line = token.map![0] + index
+    const spelling = table ? text.replaceAll('|', '\\|') : text
+    const start = (lines[line] ?? '').indexOf(spelling, usedColumns.get(line) ?? 0)
+    if (table && start >= 0) usedColumns.set(line, start + spelling.length)
+    const pipes = table ? [...text.matchAll(/\|/gu)].map(match => match.index) : []
+    return (offset: number) => {
+      if (start < 0) return -1
+      const escaped = pipes.length && pipes[0]! < offset ? lineIndexAt(pipes, offset - 1) + 1 : 0
+      return start + offset + escaped
+    }
+  })
+  return { starts, columns }
 }
 
 /** Analyze one Reader surface, including its selected Include ranges. This
@@ -119,23 +253,7 @@ export async function analyzeMarkdownDependencies(
     }
     const table = token.meta?.nuvynTableCell === true
     if (!hasReference && !table) continue
-    const contentLines = token.content.split('\n')
-    const starts: number[] = []
-    let position = 0
-    const columns = contentLines.map((text, index) => {
-      starts.push(position)
-      position += text.length + 1
-      const line = token.map![0] + index
-      const spelling = table ? text.replaceAll('|', '\\|') : text
-      const start = (lines[line] ?? '').indexOf(spelling, usedColumns.get(line) ?? 0)
-      if (table && start >= 0) usedColumns.set(line, start + spelling.length)
-      const pipes = table ? [...text.matchAll(/\|/gu)].map(match => match.index) : []
-      return (offset: number) => {
-        if (start < 0) return -1
-        const escaped = pipes.length && pipes[0]! < offset ? lineIndexAt(pipes, offset - 1) + 1 : 0
-        return start + offset + escaped
-      }
-    })
+    const { starts, columns } = referenceColumns(token, lines, usedColumns)
     for (const child of token.children) {
       if (!child.meta?.referenceRange) continue
       const image = child.type === 'image'
@@ -168,29 +286,141 @@ export async function analyzeMarkdownDependencies(
           lines[lastFlatLine]!.slice(0, endColumn),
         ].join('\n'),
       }
-      if (wiki) {
-        dependencies.push({ relation: 'navigation', kind: 'wiki', source, target: wiki.ref, anchor: wiki.anchor })
-      } else if (image) {
-        // App-root images are public URLs, unless they explicitly use the
-        // authenticated Vault image resource route.
-        if (href.startsWith('/') && !href.startsWith('/api/markdown-resources?')) continue
-        dependencies.push(contentReference(/^board:/iu.test(href) ? 'board' : 'image', href, source))
-      } else if (href.startsWith('#') && href.length > 1) {
-        dependencies.push({ relation: 'navigation', kind: 'anchor', source, target: path, anchor: href.slice(1) })
-      } else if (markdownResourceImageUrl(source.path, href) || href.startsWith('/api/markdown-resources?')) {
-        dependencies.push(contentReference('attachment', href, source))
-      } else if (href.startsWith('/vault/')) {
-        const parsed = parseInternalMarkdownHref('@/' + href.slice('/vault/'.length))
-        if (parsed) dependencies.push({
-          relation: 'navigation', kind: 'link', source, target: parsed.path, anchor: parsed.anchor,
-        })
-      } else {
-        const parsed = parseInternalMarkdownHref(href)
-        if (parsed) dependencies.push({
-          relation: 'navigation', kind: 'link', source, target: parsed.path, anchor: parsed.anchor,
-        })
-      }
+      const dependency = dependencyFromToken(child, source, path)
+      if (dependency) dependencies.push(dependency)
     }
   }
   return { dependencies, resourceIssues, headingIds, unmapped, rawHtmlAnchors }
+}
+
+export interface MarkdownRewriteRange {
+  /** UTF-16 offsets into the original saved string; end is exclusive. */
+  startOffset: number
+  endOffset: number
+  expectedText: string
+}
+
+export type DirectMarkdownReference = MarkdownDependency & {
+  /** Original authored target before classification/decoding. */
+  authoredTarget: string
+  /** A shared definition can own the path for multiple occurrences. */
+  rewrite?: MarkdownRewriteRange
+}
+
+export interface DirectMarkdownAnalysis {
+  references: DirectMarkdownReference[]
+  /** The parser emitted a token whose source could not be located reliably. */
+  unmapped: boolean
+}
+
+function authoredPathSpan(expected: string, href: string): { start: number; text: string } | undefined {
+  if (href.startsWith('/api/markdown-resources?')) {
+    const prefix = '/api/markdown-resources?'
+    if (!expected.startsWith(prefix)) return
+    const query = new URLSearchParams(expected.slice(prefix.length))
+    if (query.getAll('path').length !== 1 || query.has('source') || query.get('kind') !== 'image') return
+    const path = /(?:[?&])path=([^&#]+)(?=&|$)/u.exec(expected)
+    if (!path) return
+    return { start: path.index + '?path='.length, text: path[1]! }
+  }
+  // Keep anchors, including the original URL escapes, verbatim.
+  const text = (expected.split('#', 1)[0] ?? '').replace(/\\$/u, '')
+  return text && !text.includes('\n') ? { start: 0, text } : undefined
+}
+
+/** Analyze only the saved source. Uses the production grammar and the same
+ * reference classifier as expanded analysis, but never resolves an Include. */
+export function analyzeDirectMarkdownReferences(raw: string, path: string): DirectMarkdownAnalysis {
+  const { content } = parseDoc(raw)
+  const bodyStart = raw.length - content.length
+  const firstLine = raw.slice(0, bodyStart).split(/\r\n|\n|\r/u).length
+  const physical = content.split(/(\r\n|\n|\r)/u)
+  const lines: string[] = []
+  const offsets: number[] = []
+  let offset = bodyStart
+  for (let i = 0; i < physical.length; i += 2) {
+    offsets.push(offset)
+    lines.push(physical[i]!)
+    offset += physical[i]!.length + (physical[i + 1]?.length ?? 0)
+  }
+  const normalized = lines.join('\n')
+  const directives = collectDirectResourceDirectives(parser, normalized)
+  const masked = [...lines]
+  const references: DirectMarkdownReference[] = []
+  let unmapped = false
+  function rangeAt(line: number, column: number, expectedText: string): MarkdownRewriteRange | undefined {
+    if (column < 0 || !expectedText || lines[line]?.slice(column, column + expectedText.length) !== expectedText) return
+    const startOffset = offsets[line]! + column
+    return { startOffset, endOffset: startOffset + expectedText.length, expectedText }
+  }
+  for (const { directive, line, raw: expression, column } of directives) {
+    masked[line] = ''
+    const target = resolveLogicalResourceReference(path, directive.pathReference)
+    if (!target) continue
+    const rewrite = column === undefined ? undefined : rangeAt(line, column, directive.pathReference)
+    references.push({ kind: directive.kind, relation: 'content', target, authoredTarget: directive.pathReference, rewrite,
+      source: { path, line: firstLine + line, column: (column ?? 0) + 1, raw: expression } })
+  }
+  const env: RewriteEnv = { captureReferenceSource: true, captureRewriteSource: true, deferWikiResolution: true, definitions: new Map() }
+  const tokens = parser.parse(masked.join('\n'), env)
+  const usedColumns = new Map<number, number>()
+  for (const token of tokens) {
+    if (token.type !== 'inline' || !token.children) continue
+    const hasReferences = token.children.some(child => child.meta?.referenceRange)
+    if (!token.map) {
+      if (hasReferences) {
+        unmapped = true
+        // Retain the accepted target even when its bytes weren't mapped. An
+        // affected target then blocks maintenance instead of vanishing.
+        for (const child of token.children) {
+          if (!child.meta?.referenceRange) continue
+          const [start, end] = child.meta.referenceRange as [number, number]
+          const item = dependencyFromToken(child, { path, line: firstLine, raw: token.content.slice(start, end) }, path)
+          if (item) references.push({ ...item, authoredTarget: getDeferredWiki(child)?.ref
+            ?? child.attrGet(child.type === 'image' ? 'src' : 'href') ?? '' })
+        }
+      }
+      continue
+    }
+    if (!hasReferences && !token.meta?.nuvynTableCell) continue
+    const { starts, columns } = referenceColumns(token, masked, usedColumns)
+    for (const child of token.children) {
+      if (!child.meta?.referenceRange) continue
+      const [start, end] = child.meta.referenceRange as [number, number]
+      const inlineLine = lineIndexAt(starts, start)
+      const line = token.map[0] + inlineLine
+      const column = columns[inlineLine]!(start - starts[inlineLine]!)
+      const expression = token.content.slice(start, end)
+      const dependency = dependencyFromToken(child, { path, line: firstLine + line,
+        ...(column >= 0 ? { column: column + 1 } : {}), raw: expression }, path)
+      if (!dependency) continue
+      const href = child.attrGet(child.type === 'image' ? 'src' : 'href') ?? ''
+      const wiki = getDeferredWiki(child)
+      let rewrite: MarkdownRewriteRange | undefined
+      if (wiki) {
+        const leading = expression.slice(2).search(/\S/u)
+        if (column >= 0 && leading >= 0 && expression.slice(2 + leading).startsWith(wiki.ref)) {
+          rewrite = rangeAt(line, column + 2 + leading, wiki.ref)
+        }
+      } else if (dependency.kind !== 'anchor' && dependency.kind !== 'board') {
+        const definition = child.meta.definition as Definition | undefined
+        const destination = child.meta.destination as Destination | undefined
+        if (definition || destination) {
+          const expected = definition?.expected ?? destination!.source.slice(destination!.start, destination!.end)
+          const span = authoredPathSpan(expected, href)
+          if (span) {
+            if (definition) rewrite = rangeAt(definition.line, definition.column + span.start, span.text)
+            else {
+              const inlineStart = destination!.start + span.start
+              const rangeLine = lineIndexAt(starts, inlineStart)
+              const rangeColumn = columns[rangeLine]!(inlineStart - starts[rangeLine]!)
+              rewrite = rangeAt(token.map[0] + rangeLine, rangeColumn, span.text)
+            }
+          }
+        }
+      }
+      references.push({ ...dependency, authoredTarget: wiki?.ref ?? href, rewrite })
+    }
+  }
+  return { references, unmapped }
 }

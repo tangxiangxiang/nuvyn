@@ -536,6 +536,24 @@ function collectOpaqueLines(md: MarkdownIt, source: string): {
   return { opaqueLines, singleLineHtmlBlocks, codeSpanDirectiveLines }
 }
 
+/** Use the Reader's ownership and directive grammar without reading or
+ * expanding resources. Offsets are columns in normalized physical lines. */
+export function collectDirectResourceDirectives(md: MarkdownIt, normalized: string) {
+  if (!/^[^\S\n]*(?:<<<|<!--@include:)/mu.test(normalized)) return []
+  const { opaqueLines, singleLineHtmlBlocks, codeSpanDirectiveLines } = collectOpaqueLines(md, normalized)
+  return normalized.split('\n').flatMap((raw, line) => {
+    if (codeSpanDirectiveLines.has(line)) return []
+    const directive = parseMarkdownResourceDirective(raw)
+    if (!directive || !isDirectiveLineAllowed(line, directive, opaqueLines, singleLineHtmlBlocks)) return []
+    const prefix = /^(?:\s*<<<\s+|\s*<!--@include:\s*)/u.exec(raw)
+    const start = prefix?.[0].length
+    // The production parser strips only suffix metadata and whitespace.
+    // Require an exact path at its grammatical position rather than guessing.
+    const column = start !== undefined && raw.startsWith(directive.pathReference, start) ? start : undefined
+    return [{ directive, line, raw, column }]
+  })
+}
+
 interface ExpansionContext {
   md: MarkdownIt
   resolver?: MarkdownResourceResolver

@@ -42,7 +42,7 @@ The UI and server protect only the reserved root names. Filesystem confinement, 
 
 ## File Operations
 
-The file tree supports create, rename, move, recursive folder deletion, document properties, link-aware renames, and archive actions. Before a rename, Nuvyn can update incoming Wiki and Markdown references. Mutations are serialized against editor saves, History actions, and other lifecycle work; a conflicting operation is rejected instead of silently overwriting another writer.
+The file tree supports create, rename, move, recursive folder deletion, document properties, link-aware renames, and archive actions. Before a rename or move, Nuvyn can update affected [Note references](links.md) in both directions, including relative references in the moved Notes. Mutations are serialized against editor saves, History actions, and other lifecycle work; a conflicting operation is rejected instead of silently overwriting another writer. If a batch reports that recovery is required, affected editors retain drafts without saving to uncertain paths; unrelated notes may continue to be edited.
 
 Reference updates cover ordinary documents only. An unrelated locked Diary does not block renaming a note or folder. References inside encrypted Diary bodies are not scanned or rewritten; those links may need manual adjustment after a rename. Managed Diary identities remain protected from rename and move.
 

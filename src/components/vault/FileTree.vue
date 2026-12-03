@@ -627,12 +627,21 @@ async function onRename(oldPath: string, newName: string, kind: 'file' | 'folder
       let updateReferences = false
       let referencePaths: string[] = []
       try {
-        const impact = await getRenameImpact(oldPath, true)
+        const impact = await getRenameImpact(oldPath, true, newPath)
         referencePaths = impact.sources
-        updateReferences = impact.count > 0
-          ? await confirm(t('file_tree.rename_folder_refs', { count: impact.count }))
-          : false
-      } catch { /* advisory */ }
+        if (impact.blocked?.length) {
+          const first = impact.blocked[0]!
+          const proceed = await confirm(t('file_tree.rename_blocked_ref', {
+            path: first.source + ':' + first.line,
+            reason: t('file_tree.move_blocked_reason.' + first.reason),
+          }))
+          if (!proceed) return
+        } else {
+          updateReferences = impact.count > 0
+            ? await confirm(t('file_tree.rename_folder_refs', { count: impact.count }))
+            : false
+        }
+      } catch (error) { toast.error((error as Error).message); return }
       const res = lifecycle
         ? await lifecycle.renameFolder(
             oldPath,
@@ -673,12 +682,21 @@ async function onRename(oldPath: string, newName: string, kind: 'file' | 'folder
       let updateReferences = false
       let referencePaths: string[] = []
       try {
-        const impact = await getRenameImpact(oldPath)
+        const impact = await getRenameImpact(oldPath, false, newPath)
         referencePaths = impact.sources
-        updateReferences = impact.count > 0
-          ? await confirm(t('file_tree.rename_file_refs', { count: impact.count }))
-          : false
-      } catch { /* impact preview is advisory; renaming still works */ }
+        if (impact.blocked?.length) {
+          const first = impact.blocked[0]!
+          const proceed = await confirm(t('file_tree.rename_blocked_ref', {
+            path: first.source + ':' + first.line,
+            reason: t('file_tree.move_blocked_reason.' + first.reason),
+          }))
+          if (!proceed) return
+        } else {
+          updateReferences = impact.count > 0
+            ? await confirm(t('file_tree.rename_file_refs', { count: impact.count }))
+            : false
+        }
+      } catch (error) { toast.error((error as Error).message); return }
       const body = updateReferences ? { name: safeName, updateReferences: true } : { name: safeName }
       const renamed = lifecycle
         ? await lifecycle.renameFile(oldPath, body, updateReferences ? referencePaths : [])

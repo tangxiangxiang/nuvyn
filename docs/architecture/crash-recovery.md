@@ -28,7 +28,7 @@ The goal is an all-old or all-new durable state for coordinated operations, incl
 
 ## Operator response
 
-Interrupted Note batches retain a SQLite checkpoint. After the existing per-file and per-folder recovery passes, startup verifies the completed step's destination or deletion, resumes uncompleted steps, and reapplies pending references only if their base matches. No automatic whole-batch rollback is implied. If ownership cannot be proved or external content conflicts, the remaining batch is retained and startup fails closed; preserve both the vault and its data database for diagnosis.
+Interrupted Note batches retain a SQLite checkpoint. After the existing per-file and per-folder recovery passes, startup verifies each completed source is absent and rechecks the destination's expected contents and document identities before resuming uncompleted steps. During the reference phase it accepts exact already-applied bytes; pending references are written only if their base matches. Affected Note saves and creates are guarded while the checkpoint is pending. No automatic whole-batch rollback is implied. If ownership cannot be proved or external content conflicts, the remaining batch is retained and startup fails closed; preserve both the vault and its data database for diagnosis.
 
 If startup fails during recovery:
 

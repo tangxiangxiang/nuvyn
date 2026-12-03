@@ -67,9 +67,9 @@ describe('read-only vault integrity scans', () => {
     const network = vi.fn()
     vi.stubGlobal('fetch', network)
     const report = await scan()
-    expect(report).toMatchObject({ state: 'completed', total: 4, checked: 4, clean: 3, affected: 1, incomplete: 0 })
+    expect(report).toMatchObject({ state: 'partial', total: 4, checked: 3, clean: 3, affected: 1, incomplete: 1 })
     expect(report.issues.map(issue => [issue.source.line, issue.reason])).toEqual([
-      [2, 'missing-document'], [3, 'missing-document'], [4, 'ambiguous-document'], [5, 'protected-target'],
+      [2, 'uncreated-wiki'], [3, 'uncreated-wiki'], [4, 'ambiguous-document'], [5, 'protected-target'],
       [6, 'missing-anchor'], [8, 'missing-asset'], [10, 'invalid-asset'], [11, 'invalid-asset'], [14, 'protected-target'],
     ])
     expect(report.issues.every(issue => issue.source.documentId === metadata.id)).toBe(true)
@@ -80,6 +80,42 @@ describe('read-only vault integrity scans', () => {
     expect(await fs.readFile(path.join(root, 'inbox/source.md'), 'utf8')).toBe(body)
     expect(db.prepare('SELECT total_changes() AS count').get()).toEqual(writesBefore)
     expect((await scan()).issues.map(issue => issue.id)).toEqual(report.issues.map(issue => issue.id))
+  })
+
+  it('counts confirmed issues independently from protected targets and uncreated WikiLinks', async () => {
+    await write('inbox/only-protected.md', '[[../diary/2026-12-03]]')
+    await write('inbox/advice.md', '[[will-exist]]')
+    await write('inbox/broken.md', '[Missing note](./broken-destination.md)')
+    await write('inbox/mixed.md', '[[../diary/2026-12-03]]\n\n![Missing image](./missing.png)')
+    const report = await scan()
+    expect(report).toMatchObject({ state: 'partial', total: 4, checked: 2, clean: 1, affected: 2, incomplete: 2 })
+    expect(report.issues.map(issue => [issue.source.path, issue.reason, issue.severity])).toEqual([
+      ['inbox/advice', 'uncreated-wiki', 'warning'],
+      ['inbox/broken', 'missing-document', 'error'],
+      ['inbox/mixed', 'protected-target', 'info'],
+      ['inbox/mixed', 'missing-asset', 'error'],
+      ['inbox/only-protected', 'protected-target', 'info'],
+    ])
+  })
+
+  it('preserves stable identity and a clean report across a real reference-aware move', async () => {
+    await write('inbox/source.md', '[one][id] and [id]\n\n[id]: ./target.md#section "keep title"')
+    await write('inbox/target.md', '## Section\n')
+    await write('archive/keep.md', 'Present')
+    const metadata = createDocumentMetadata(db, { path: 'inbox/target', title: 'Target' })
+    expect(await scan()).toMatchObject({ state: 'completed', affected: 0, clean: 3, issues: [] })
+    const auth = createAuthenticatedTestContext()
+    try {
+      const moved = await app.fetch(authenticatedRequest(auth, '/api/posts/inbox/target', {
+        method: 'PATCH', body: { targetPath: 'archive/target', updateReferences: true },
+      }))
+      expect(moved.status, await moved.clone().text()).toBe(200)
+      expect(await moved.json()).toMatchObject({ path: 'archive/target', updatedReferences: [{ path: 'inbox/source' }] })
+      expect((db.prepare('SELECT id FROM documents WHERE path = ?').get('archive/target') as { id: string }).id).toBe(metadata.id)
+      expect(await fs.readFile(path.join(root, 'inbox/source.md'), 'utf8'))
+        .toBe('[one][id] and [id]\n\n[id]: ../archive/target.md#section "keep title"')
+      expect(await scan()).toMatchObject({ state: 'completed', affected: 0, clean: 3, issues: [] })
+    } finally { closeAuthTestContext(auth) }
   })
 
   it('records cycles, missing resources, bad selections and valid Board metadata without reading scenes', async () => {
@@ -190,7 +226,7 @@ describe('read-only vault integrity scans', () => {
         expect(fresh.status).toBe(200)
         const frames: IntegrityScanEvent[] = (await fresh.text()).trim().split('\n').map(line => JSON.parse(line))
         expect(frames[0]).toMatchObject({ type: 'progress', total: 1, processed: 0 })
-        expect(frames.at(-1)).toMatchObject({ type: 'report', report: { checked: 1, affected: 1 } })
+        expect(frames.at(-1)).toMatchObject({ type: 'report', report: { checked: 1, affected: 0, clean: 1, issues: [{ reason: 'uncreated-wiki' }] } })
       })
     } finally {
       closeAuthTestContext(auth)

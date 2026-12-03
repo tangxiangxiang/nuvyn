@@ -22,7 +22,7 @@ export type MarkdownDependency =
   | (DependencyBase & { relation: 'content'; kind: 'image' | 'attachment' | 'board' | 'snippet' | 'include' })
 
 export type IntegrityReason =
-  | 'missing-document' | 'ambiguous-document' | 'missing-anchor'
+  | 'missing-document' | 'uncreated-wiki' | 'ambiguous-document' | 'missing-anchor'
   | 'missing-asset' | 'invalid-asset' | 'missing-board' | 'invalid-board'
   | 'board-preview-unavailable' | 'invalid-directive' | 'invalid-resource-path'
   | 'missing-resource' | 'invalid-selection' | 'include-cycle' | 'resource-limit'
@@ -41,9 +41,13 @@ export interface IntegrityReport {
   state: 'completed' | 'partial' | 'stale'
   checkedAt: number
   total: number
+  /** Notes with complete reference coverage. */
   checked: number
+  /** Fully checked notes with no confirmed issues. */
   clean: number
+  /** Notes with confirmed issues, including any with incomplete coverage. */
   affected: number
+  /** Notes with references that could not be checked, including out-of-scope targets. */
   incomplete: number
   issues: IntegrityIssue[]
 }

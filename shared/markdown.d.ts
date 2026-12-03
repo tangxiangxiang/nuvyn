@@ -45,3 +45,9 @@ declare module 'markdown-it/lib/rules_inline/image.mjs' {
   const rule: RuleInline
   export default rule
 }
+
+declare module 'markdown-it/lib/rules_block/reference.mjs' {
+  import type { RuleBlock } from 'markdown-it/lib/parser_block.mjs'
+  const rule: RuleBlock
+  export default rule
+}

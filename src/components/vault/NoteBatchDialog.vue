@@ -38,7 +38,10 @@ const folders = computed<TreeOption[]>(() => {
   const content = props.tree.flatMap(node => node.kind === 'folder' && node.path === '' ? node.children : [node])
   return [{ key: '', label: t('file_tree.move_vault_root'), children: build(content) }]
 })
-const valid = computed(() => props.request?.action !== 'move' || selected.value.length === 1)
+const blockedReferences = computed(() => plan.value?.blockedReferences ?? [])
+const hasReferenceImpact = computed(() => !!plan.value?.referencePaths.length || !!blockedReferences.value.length)
+const valid = computed(() => (props.request?.action !== 'move' || selected.value.length === 1)
+  && !(plan.value && updateReferences.value && blockedReferences.value.length))
 const dirty = computed(() => {
   const affected = new Set([...(plan.value?.markdownPaths ?? []), ...(plan.value?.referencePaths ?? [])])
   return props.dirtyPaths.filter(path => affected.has(path))
@@ -114,8 +117,16 @@ async function proceed() {
         <NAlert v-if="dirty.length" type="warning">{{ t('file_tree.batch_unsaved', { paths: dirty.join('、') }) }}</NAlert>
         <NAlert v-if="request?.action === 'delete'" type="warning">{{ t('file_tree.batch_delete_recovery') }}</NAlert>
         <template v-else>
-          <NCheckbox v-if="plan.referencePaths.length" v-model:checked="updateReferences" :disabled="submitting">{{ t('file_tree.move_update_refs') }}</NCheckbox>
-          <NAlert v-if="!updateReferences && plan.referencePaths.length" type="warning">{{ t('file_tree.move_reference_warning') }}</NAlert>
+          <NCheckbox v-if="hasReferenceImpact" v-model:checked="updateReferences" :disabled="submitting">{{ t('file_tree.move_update_refs') }}</NCheckbox>
+          <NAlert v-if="!updateReferences && hasReferenceImpact" type="warning">{{ t('file_tree.move_reference_warning') }}</NAlert>
+          <NAlert v-if="blockedReferences.length" type="warning">
+            {{ t('file_tree.move_blocked_refs', { count: blockedReferences.length }) }}
+            <ul class="batch-paths">
+              <li v-for="item in blockedReferences.slice(0, 10)" :key="item.source">
+                {{ item.source }}:{{ item.line }} · {{ t('file_tree.move_blocked_reason.' + item.reason) }}
+              </li>
+            </ul>
+          </NAlert>
           <NAlert v-if="plan.skippedSources.length" type="warning">{{ t('file_tree.move_skipped', { count: plan.skippedSources.length }) }}</NAlert>
         </template>
       </template>

@@ -35,13 +35,13 @@ import {
   UnstableTextSnapshotError,
   type StableTextSnapshot,
 } from '../atomicTextWrite.js'
-import { verifyNoteBatchSource } from '../noteBatchSourceProof.js'
+import { isPendingNoteBatchPath, verifyNoteBatchSource } from '../noteBatchSourceProof.js'
 import { withDocumentWriteLock, withDocumentWriteLocks, withVaultStructureLock } from '../documentWriteLock.js'
 import { getIndex as getLinkIndex } from '../linkIndex.js'
 import { prepareRenameReferenceJournal, type PreparedRenameReferenceJournal } from '../renameReferenceJournal.js'
 import { trackCleanedDocumentWrite } from '../metadataMigration.js'
 import { CONTENT_DIR, filePathFor, isValidPathSyntax, isValidSegment } from '../paths.js'
-import { rewriteDocumentReferences } from '../renameReferences.js'
+import { inspectNoteRelocation } from '../noteRelocationReferences.js'
 import { validateDocumentMutation } from '../documentMutationPolicy.js'
 import { listPostsFlat, readFrontmatter } from '../tree.js'
 import { bad, ensureMetadata, exists, metadataDb, recordCommittedMetadata } from './shared.js'
@@ -290,6 +290,9 @@ postRoutes.post('/api/posts', async (c) => {
   // Creating a file changes tree membership: structure lock first, so
   // a concurrent folder rename/delete can never swallow the new file.
   return withVaultStructureLock(() => withDocumentWriteLock(documentPath, async () => {
+  if (isPendingNoteBatchPath(metadataDb(), documentPath)) {
+    return bad(c, 'Note batch recovery is required before this path can be written', 409, 'NOTE_BATCH_RECOVERY_REQUIRED')
+  }
   if (await exists(abs)) return bad(c, 'file exists', 409)
   await fs.mkdir(path.dirname(abs), { recursive: true })
   const now = Date.now()
@@ -370,6 +373,9 @@ postRoutes.put('/api/posts/*', async (c) => {
   }
 
   return withDocumentWriteLock(splat, async () => {
+    if (isPendingNoteBatchPath(metadataDb(), splat)) {
+      return bad(c, 'Note batch recovery is required before this path can be written', 409, 'NOTE_BATCH_RECOVERY_REQUIRED')
+    }
     if (!await exists(abs)) return bad(c, 'not found', 404)
 
     const conflict = (snapshot: StableTextSnapshot) => {
@@ -511,6 +517,9 @@ postRoutes.put('/api/recover/*', async (c) => {
   // recovery will integrate the encrypted adapter in its own owner.
   // Recovery creates the file: membership change, structure lock first.
   return withVaultStructureLock(() => withDocumentWriteLock(documentPath, async () => {
+    if (isPendingNoteBatchPath(metadataDb(), documentPath)) {
+      return bad(c, 'Note batch recovery is required before this path can be written', 409, 'NOTE_BATCH_RECOVERY_REQUIRED')
+    }
     const abs = filePathFor(documentPath)
     if (await exists(abs)) return bad(c, 'file already exists', 409)
     const databaseSnapshot = snapshotDocumentMetadataMutation(metadataDb(), [documentPath])
@@ -650,11 +659,10 @@ postRoutes.patch('/api/posts/*', async (c) => {
   // Rename/move changes tree membership: structure lock first, with
   // the backlink plan computed under it (see folders PATCH note).
   return withVaultStructureLock(async () => {
-  // The generic index excludes managed Diary bodies. Plan only ordinary
-  // backlinks; authorize and validate the actual rewrite targets below.
-  const plannedReferencePaths = updateReferences
-    ? (await getLinkIndex()).getBacklinks(srcPath).map((backlink) => backlink.source)
-    : []
+  const move = { source: srcPath, destination: destPath, kind: 'file' as const }
+  const planned = updateReferences ? await inspectNoteRelocation(CONTENT_DIR, metadataDb(), move) : null
+  if (planned?.blocked.length) return bad(c, planned.blocked[0]!.message, 409, 'NOTE_REFERENCE_UNSAFE')
+  const plannedReferencePaths = planned?.writes.map(item => item.sourcePath) ?? []
   for (const referencePath of plannedReferencePaths) {
     const bodyAccess = requireDiaryBodyAccess(c, referencePath)
     if (bodyAccess) return bodyAccess
@@ -677,39 +685,17 @@ postRoutes.patch('/api/posts/*', async (c) => {
     mtime: number
   }> = []
   if (updateReferences) {
-    // ONE authoritative in-lock backlink enumeration: the verified
-    // candidate set AND the executed reference plan below are both
-    // built from this single snapshot — the index is never re-queried
-    // for the write set. A file that gains a link to the source AFTER
-    // the footprint check (its own body PUT holds only its own
-    // document lock, never this rename's lock set) is simply left
-    // untouched: the rename can never write a document whose lock it
-    // does not hold. Drift seen BY the check fails closed with a
-    // retry, exactly as before.
-    const idx = await getLinkIndex()
-    const allPaths = idx.snapshot().paths
-    const backlinks = idx.getBacklinks(srcPath)
-    const planned = [...new Set(plannedReferencePaths)].sort()
-    const candidate = [...new Set(backlinks.map((backlink) => backlink.source))].sort()
-    if (planned.length !== candidate.length || planned.some((item, index) => item !== candidate[index])) {
+    // Recheck the authoritative source set under the same locks. A
+    // concurrent writer can never add a path to the set we then rewrite.
+    const current = await inspectNoteRelocation(CONTENT_DIR, metadataDb(), move)
+    if (current.blocked.length) return bad(c, current.blocked[0]!.message, 409, 'NOTE_REFERENCE_UNSAFE')
+    const candidate = current.writes.map(item => item.sourcePath).sort()
+    if (candidate.join('\0') !== [...plannedReferencePaths].sort().join('\0')) {
       return bad(c, 'backlinks changed while rename was being prepared; retry', 409)
     }
     if (__postRenameRaceHooks?.afterPlanVerified) await __postRenameRaceHooks.afterPlanVerified()
-    for (const backlink of backlinks) {
-      const bodyAccess = requireDiaryBodyAccess(c, backlink.source)
-      if (bodyAccess) return bodyAccess
-      const raw = backlink.source === srcPath ? sourceRaw : await fs.readFile(filePathFor(backlink.source), 'utf8')
-      const updated = rewriteDocumentReferences(raw, backlink.source, srcPath, destPath, allPaths)
-      if (updated === raw) continue
-      const writePath = backlink.source === srcPath ? destPath : backlink.source
-      referenceSnapshots.push({
-        sourcePath: backlink.source,
-        writePath,
-        abs: backlink.source === srcPath ? dest : filePathFor(backlink.source),
-        raw,
-        updated,
-        mtime: 0,
-      })
+    for (const snapshot of current.writes) {
+      referenceSnapshots.push({ ...snapshot, abs: snapshot.sourcePath === srcPath ? dest : filePathFor(snapshot.sourcePath) })
     }
     if (__postRenameRaceHooks?.afterRenamePlanBuilt) await __postRenameRaceHooks.afterRenamePlanBuilt()
   }

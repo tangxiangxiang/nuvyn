@@ -1255,3 +1255,32 @@ describe('useDocumentLifecycle draft settlement window', () => {
     await persistence.dispose()
   })
 })
+
+describe('partial Note batch recovery', () => {
+  it('preserves drafts and blocks affected saves without blocking unrelated tabs', async () => {
+    const h = setup([tab('inbox/a'), tab('archive/a'), tab('inbox/unrelated')])
+    const apiError = Object.assign(new Error('Note batch incomplete'), {
+      code: 'NOTE_BATCH_RECOVERY_REQUIRED',
+      body: { details: { protectedPaths: ['inbox/a', 'archive/a'] } },
+    })
+    vi.spyOn(api, 'applyNoteBatch').mockRejectedValueOnce(apiError)
+    const savePost = vi.spyOn(api, 'savePost').mockImplementation(async (path, raw) => ({
+      ok: true, raw, post: { path, title: path, tags: [], created: '', updated: '', mtime: 2, size: 1 },
+    }))
+    h.save.onEditorChange('inbox/a', 'unsaved source')
+    h.save.onEditorChange('archive/a', 'unsaved destination')
+    h.save.onEditorChange('inbox/unrelated', 'unsaved unrelated')
+    await expect(h.lifecycle.applyBatch!({
+      request: { action: 'archive', entries: [{ path: 'inbox/a', kind: 'file' }] },
+      entries: [{ path: 'inbox/a', kind: 'file', target: 'archive/a' }],
+      markdownPaths: ['inbox/a'], fileCount: 1, folderCount: 0, referencePaths: [], skippedSources: [], revision: 'preview',
+    }, true)).rejects.toBe(apiError)
+    expect(h.renamed).toEqual([])
+    expect(h.refresh).toHaveBeenCalledOnce()
+    expect(h.tabs.value.map(tab => tab.raw)).toEqual(['unsaved source', 'unsaved destination', 'unsaved unrelated'])
+    await h.save.doSaveNow('inbox/a')
+    await h.save.doSaveNow('archive/a')
+    await h.save.doSaveNow('inbox/unrelated')
+    expect(savePost.mock.calls.map(([path]) => path)).toEqual(['inbox/unrelated'])
+  })
+})

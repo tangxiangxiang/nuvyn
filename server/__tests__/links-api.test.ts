@@ -46,7 +46,7 @@ beforeAll(() => {
 })
 
 beforeEach(async () => {
-  db.exec('DELETE FROM documents; DELETE FROM tags;')
+  db.exec('DELETE FROM note_batch_journal; DELETE FROM documents; DELETE FROM tags;')
   __setMetadataDbForTesting(db)
   originalContentDir = path.resolve(process.cwd(), 'src/content')
   sandbox = await fs.mkdtemp(path.join(os.tmpdir(), 'nuvyn-links-api-'))
@@ -1202,7 +1202,31 @@ describe('Note batch lifecycle', () => {
     try {
       const res = await call('apply', { request: plan.request, revision: plan.revision, updateReferences: true })
       expect(res.status, await res.clone().text()).toBe(409)
-      expect(await res.json()).toMatchObject({ code: 'NOTE_BATCH_RECOVERY_REQUIRED' })
+      expect(await res.json()).toMatchObject({ code: 'NOTE_BATCH_RECOVERY_REQUIRED', details: {
+        protectedPaths: expect.arrayContaining(['inbox/bundle/nested/note', 'archive/bundle/nested/note', 'a']),
+      } })
+      const update = await fetchApp(new Request('http://localhost/api/posts/a', {
+        method: 'PUT', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ raw: 'would overwrite', baseRaw: await fs.readFile(path.join(sandbox, 'a.md'), 'utf8') }),
+      }))
+      expect(update.status).toBe(409)
+      expect(await update.json()).toMatchObject({ code: 'NOTE_BATCH_RECOVERY_REQUIRED' })
+      const recreate = await fetchApp(new Request('http://localhost/api/posts', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: 'inbox/bundle/nested/note' }),
+      }))
+      expect(recreate.status).toBe(409)
+      const recoverDraft = await fetchApp(new Request('http://localhost/api/recover/inbox/bundle/nested/note', {
+        method: 'PUT', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ raw: 'preserve the draft outside disk until recovery' }),
+      }))
+      expect(recoverDraft.status).toBe(409)
+      expect(await recoverDraft.json()).toMatchObject({ code: 'NOTE_BATCH_RECOVERY_REQUIRED' })
+      const unrelated = await fetchApp(new Request('http://localhost/api/posts', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: 'inbox/unrelated' }),
+      }))
+      expect(unrelated.status, await unrelated.clone().text()).toBe(201)
       expect(getDocumentMetadata(db, 'archive/bundle/nested/note')?.id).toBe(ids[0])
       expect(getDocumentMetadata(db, 'inbox/separate')?.id).toBe(ids[1])
     } finally { __setNoteBatchCheckpointHookForTesting(null) }
@@ -1210,6 +1234,134 @@ describe('Note batch lifecycle', () => {
     expect(getDocumentMetadata(db, 'archive/separate')?.id).toBe(ids[1])
     expect(await fs.readFile(path.join(sandbox, 'a.md'), 'utf8')).toBe('[[@/archive/bundle/nested/note]] and [[@/archive/separate]]')
     expect(db.prepare('SELECT COUNT(*) AS count FROM note_batch_journal').get()).toEqual({ count: 0 })
+  })
+
+  it('rechecks checkpointed destinations and never overwrites an externally changed completed Note', async () => {
+    const { selection } = await prepare()
+    const plan = await (await call('preview', { action: 'archive', entries: selection })).json() as { revision: string; request: object }
+    let steps = 0
+    __setNoteBatchCheckpointHookForTesting(stage => {
+      if (stage === 'before-checkpoint' && ++steps === 2) throw new Error('second step interrupted')
+    })
+    try {
+      expect((await call('apply', { request: plan.request, revision: plan.revision, updateReferences: true })).status).toBe(409)
+    } finally { __setNoteBatchCheckpointHookForTesting(null) }
+    const file = path.join(sandbox, 'archive/bundle/nested/note.md')
+    await fs.writeFile(file, 'external edit')
+    await expect(recoverNoteBatch(sandbox, db)).rejects.toThrow('completed Note batch destination changed')
+    expect(await fs.readFile(file, 'utf8')).toBe('external edit')
+    expect(db.prepare('SELECT COUNT(*) AS count FROM note_batch_journal').get()).toEqual({ count: 1 })
+  })
+
+  it('accepts exact already-applied reference bytes during replay after a partial reference write', async () => {
+    const { selection } = await prepare()
+    await fs.writeFile(path.join(sandbox, 'zz.md'), '[[inbox/separate]]')
+    const plan = await (await call('preview', { action: 'archive', entries: selection })).json() as { revision: string; request: object }
+    let writes = 0
+    __setNoteBatchCheckpointHookForTesting(stage => {
+      if (stage === 'after-reference-write' && ++writes === 2) throw new Error('reference PUT interrupted')
+    })
+    try {
+      expect((await call('apply', { request: plan.request, revision: plan.revision, updateReferences: true })).status).toBe(409)
+    } finally { __setNoteBatchCheckpointHookForTesting(null) }
+    expect(await fs.readFile(path.join(sandbox, 'zz.md'), 'utf8')).toBe('[[inbox/separate]]')
+    await recoverNoteBatch(sandbox, db)
+    await recoverNoteBatch(sandbox, db)
+    expect(await fs.readFile(path.join(sandbox, 'zz.md'), 'utf8')).toBe('[[@/archive/separate]]')
+    expect(await fs.readFile(path.join(sandbox, 'archive/separate.md'), 'utf8')).toBe('[[@/archive/bundle/nested/note]]\n')
+    expect(db.prepare('SELECT COUNT(*) AS count FROM note_batch_journal').get()).toEqual({ count: 0 })
+  })
+
+  it('replays an empty moved folder when SQLite rejected its checkpoint', async () => {
+    await fs.mkdir(path.join(sandbox, 'inbox/empty'), { recursive: true })
+    await fs.mkdir(path.join(sandbox, 'archive'), { recursive: true })
+    const preview = await call('preview', { action: 'archive', entries: [{ kind: 'folder', path: 'inbox/empty' }] })
+    expect(preview.status, await preview.clone().text()).toBe(200)
+    const plan = await preview.json() as { revision: string; request: object }
+    db.exec(`CREATE TEMP TRIGGER fail_note_batch_checkpoint BEFORE UPDATE ON note_batch_journal
+      BEGIN SELECT RAISE(FAIL, 'injected SQLite checkpoint failure'); END`)
+    try {
+      const apply = await call('apply', { request: plan.request, revision: plan.revision })
+      expect(apply.status).toBe(409)
+      expect((await apply.json()).error).toContain('injected SQLite checkpoint failure')
+      expect((await fs.stat(path.join(sandbox, 'archive/empty'))).isDirectory()).toBe(true)
+    } finally { db.exec('DROP TRIGGER fail_note_batch_checkpoint') }
+    await recoverNoteBatch(sandbox, db)
+    await recoverNoteBatch(sandbox, db)
+    expect(await fs.readdir(path.join(sandbox, 'archive/empty'))).toEqual([])
+    expect(db.prepare('SELECT COUNT(*) AS count FROM note_batch_journal').get()).toEqual({ count: 0 })
+  })
+
+  it('preserves a foreign destination created during the remaining batch', async () => {
+    const { selection } = await prepare()
+    const plan = await (await call('preview', { action: 'archive', entries: selection })).json() as { revision: string; request: object }
+    const foreign = path.join(sandbox, 'archive/separate.md')
+    let inserted = false
+    __setNoteBatchCheckpointHookForTesting(async stage => {
+      if (stage === 'before-checkpoint' && !inserted) {
+        inserted = true
+        await fs.writeFile(foreign, 'foreign generation')
+      }
+    })
+    try {
+      const apply = await call('apply', { request: plan.request, revision: plan.revision, updateReferences: true })
+      expect(apply.status).toBe(409)
+      expect(await apply.json()).toMatchObject({ code: 'NOTE_BATCH_RECOVERY_REQUIRED' })
+    } finally { __setNoteBatchCheckpointHookForTesting(null) }
+    await expect(recoverNoteBatch(sandbox, db)).rejects.toThrow('destination already exists')
+    expect(await fs.readFile(foreign, 'utf8')).toBe('foreign generation')
+    expect(await fs.readFile(path.join(sandbox, 'inbox/separate.md'), 'utf8')).toContain('[[inbox/bundle/nested/note]]')
+    await fs.unlink(foreign)
+    await recoverNoteBatch(sandbox, db)
+    expect(await fs.readFile(foreign, 'utf8')).toBe('[[@/archive/bundle/nested/note]]\n')
+  })
+
+  it('replays a partial delete idempotently and preserves inbound source content', async () => {
+    const { selection } = await prepare()
+    const preview = await call('preview', { action: 'delete', entries: selection })
+    expect(preview.status, await preview.clone().text()).toBe(200)
+    const plan = await preview.json() as { revision: string; request: object }
+    __setNoteBatchCheckpointHookForTesting(stage => {
+      if (stage === 'before-checkpoint') throw new Error('delete interrupted')
+    })
+    try {
+      expect((await call('apply', { request: plan.request, revision: plan.revision })).status).toBe(409)
+      await expect(fs.stat(path.join(sandbox, 'inbox/bundle'))).rejects.toThrow()
+      expect((await fs.stat(path.join(sandbox, 'inbox/separate.md'))).isFile()).toBe(true)
+    } finally { __setNoteBatchCheckpointHookForTesting(null) }
+    await recoverNoteBatch(sandbox, db)
+    await recoverNoteBatch(sandbox, db)
+    await expect(fs.stat(path.join(sandbox, 'inbox/separate.md'))).rejects.toThrow()
+    expect(await fs.readFile(path.join(sandbox, 'a.md'), 'utf8')).toContain('[[inbox/separate]]')
+  })
+
+  it('finds production Include and ordinary attachment references in the delete preview', async () => {
+    const { selection } = await prepare()
+    await fs.writeFile(path.join(sandbox, 'inbox/bundle/asset.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
+    await fs.writeFile(path.join(sandbox, 'include-source.md'), '<!--@include: @/inbox/bundle/nested/note.md-->')
+    await fs.writeFile(path.join(sandbox, 'attachment-source.md'), '[open][asset]\n\n[asset]: @/inbox/bundle/asset.svg')
+    await fs.writeFile(path.join(sandbox, 'example.md'), '~~~md\n<!--@include: @/inbox/bundle/nested/note.md-->\n~~~')
+    const preview = await call('preview', { action: 'delete', entries: selection })
+    expect(preview.status, await preview.clone().text()).toBe(200)
+    expect((await preview.json()).referencePaths).toEqual(['a', 'attachment-source', 'include-source'])
+  })
+
+  it('blocks a reference-aware move that would bind an unresolved target and permits explicit no-update', async () => {
+    await fs.mkdir(path.join(sandbox, 'inbox'), { recursive: true })
+    await fs.mkdir(path.join(sandbox, 'archive'), { recursive: true })
+    await fs.writeFile(path.join(sandbox, 'inbox/target.md'), 'original')
+    await fs.writeFile(path.join(sandbox, 'other.md'), '[[@/archive/target]]')
+    const preview = await call('preview', { action: 'archive', entries: [{ kind: 'file', path: 'inbox/target' }] })
+    expect(preview.status, await preview.clone().text()).toBe(200)
+    const plan = await preview.json() as { revision: string; request: object; blockedReferences: unknown[] }
+    expect(plan.blockedReferences).toEqual([{ source: 'other', line: 1, reason: 'would-bind-unresolved-target' }])
+    const rejected = await call('apply', { request: plan.request, revision: plan.revision, updateReferences: true })
+    expect(rejected.status).toBe(409)
+    expect(await rejected.json()).toMatchObject({ code: 'NOTE_REFERENCE_UNSAFE' })
+    expect(await fs.readFile(path.join(sandbox, 'inbox/target.md'), 'utf8')).toBe('original')
+    const accepted = await call('apply', { request: plan.request, revision: plan.revision, updateReferences: false })
+    expect(accepted.status, await accepted.clone().text()).toBe(200)
+    expect(await fs.readFile(path.join(sandbox, 'other.md'), 'utf8')).toBe('[[@/archive/target]]')
   })
 
   it('previews inbound references and rejects a stale delete without removing any entry', async () => {
