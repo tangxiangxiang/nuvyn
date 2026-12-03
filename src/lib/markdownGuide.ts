@@ -171,7 +171,7 @@ const definitions: CategoryDefinition[] = [
         id: 'flex', category: 'layout', title: { zh: 'Flex 布局', en: 'Flex layout' },
         usage: { zh: '用 flex 容器排列直接 Markdown 块。参数只接受列出的安全值。', en: 'Arrange direct Markdown blocks with a Flex container. Parameters accept only the listed safe values.' },
         examples: [
-          { title: { zh: '横向排列与对齐', en: 'Row direction and alignment' }, source: '::: flex direction=row justify=space-between items=center gap=16 mobile=preserve\n\n**左侧项目**\n\n右侧项目沿主轴分布，两项在各自行内垂直居中。\n\n:::' },
+          { title: { zh: '横向排列与对齐', en: 'Row direction and alignment' }, source: '::: flex direction=row wrap=nowrap justify=space-between items=center gap=16 mobile=preserve\n\n**左侧项目**\n\n右侧项目沿主轴分布。\n\n:::' },
           { title: { zh: '纵向排列', en: 'Column direction' }, source: '::: flex direction=column gap=8\n\n第一项\n\n第二项\n\n:::' },
           { title: { zh: '换行与多行对齐', en: 'Wrapping and line alignment' }, source: '::: flex direction=row wrap=wrap justify=center items=start content=space-between gap=8 mobile=preserve\n\n短项\n\n这是一个较长的项目，会在窄屏正文中占据更多宽度。\n\n第三项\n\n:::' },
           { title: { zh: '嵌套比例与窄屏堆叠', en: 'Nested proportions and narrow stacking' }, source: ':::: flex direction=row gap=16 mobile=stack\n\n::: flex direction=column grow=2 basis=33.33%\n\n左列有较大的 grow 比例。\n\n:::\n\n::: flex direction=column grow=1 basis=33.33%\n\n右列按较小 grow 比例分配剩余空间。\n\n:::\n\n::::' },

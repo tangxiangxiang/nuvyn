@@ -82,6 +82,15 @@ function onExampleLink(event: MouseEvent): void {
   scroll.scrollTop += target.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 14
 }
 
+function prepareReferenceTable(article: HTMLElement | null): void {
+  if (activeEntry.value.id !== 'flex') return
+  const scroller = article?.querySelector<HTMLElement>('.table-scroll')
+  if (!scroller) return
+  scroller.tabIndex = 0
+  scroller.setAttribute('role', 'region')
+  scroller.setAttribute('aria-label', t('markdown_guide.reference'))
+}
+
 watch(() => props.show, (show) => {
   if (!show) return
   query.value = ''
@@ -100,7 +109,11 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
     :show="show"
     preset="card"
     transform-origin="center"
-    :style="{ width: isCompact ? 'calc(100vw - 24px)' : 'min(1120px, calc(100vw - 48px))', borderRadius: isCompact ? '13px' : '16px' }"
+    :style="{
+      width: isCompact ? 'calc(100vw - 24px)' : 'min(1080px, calc(100vw - 48px))',
+      '--markdown-guide-radius': isCompact ? '13px' : '16px',
+      borderRadius: 'var(--markdown-guide-radius)',
+    }"
     :content-style="{ padding: 0 }"
     :bordered="false"
     :closable="false"
@@ -223,9 +236,13 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
                 :split="isSplit"
                 :pane="pane"
               />
-              <section v-if="reference" class="markdown-guide-reference">
+              <section
+                v-if="reference"
+                class="markdown-guide-reference"
+                :class="{ 'is-parameters': activeEntry.id === 'flex' }"
+              >
                 <h4 v-if="activeEntry.id === 'flex'">{{ t('markdown_guide.reference') }}</h4>
-                <RenderedMarkdown :raw="reference" tag="div" />
+                <RenderedMarkdown :raw="reference" tag="div" @rendered="prepareReferenceTable" />
               </section>
             </div>
 
@@ -241,11 +258,11 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
 .markdown-guide-dialog {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
-  height: min(740px, calc(100dvh - 48px));
+  height: min(700px, calc(100dvh - 56px));
   box-sizing: border-box;
   overflow: hidden;
   border: 1px solid var(--nuvyn-border);
-  border-radius: 16px;
+  border-radius: var(--markdown-guide-radius);
   background: var(--nuvyn-bg);
   color: var(--nuvyn-text-1);
 }
@@ -254,7 +271,7 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 14px 9px 20px;
+  padding: 6px 12px 6px 18px;
   border-bottom: 1px solid var(--nuvyn-border);
 }
 
@@ -263,7 +280,7 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
 
 .markdown-guide-content {
   display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-columns: clamp(184px, 20vw, 208px) minmax(0, 1fr);
   min-height: 0;
 }
 
@@ -273,10 +290,10 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
   min-width: 0;
   min-height: 0;
   border-right: 1px solid var(--nuvyn-border);
-  background: var(--nuvyn-surface-1);
+  background: color-mix(in srgb, var(--nuvyn-surface-1) 72%, var(--nuvyn-bg));
 }
 
-.markdown-guide-search { flex: none; padding: 14px 12px 8px; }
+.markdown-guide-search { flex: none; padding: 12px 12px 8px; }
 .markdown-guide-search :deep(.n-input__prefix) { color: var(--nuvyn-text-3); }
 
 .markdown-guide-navigation,
@@ -291,7 +308,7 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
 .markdown-guide-article-scroll::-webkit-scrollbar { display: none; }
 
 .markdown-guide-navigation { padding: 4px 10px 18px; }
-.markdown-guide-navigation > section + section { margin-top: 3px; }
+.markdown-guide-navigation > section + section { margin-top: 2px; }
 
 .markdown-guide-close,
 .markdown-guide-browse,
@@ -334,8 +351,8 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
 
 .markdown-guide-navigation .markdown-guide-category-button {
   gap: 7px;
-  min-height: 36px;
-  padding: 6px 8px;
+  min-height: 34px;
+  padding: 5px 8px;
   color: var(--nuvyn-text-2);
   font-size: 0.84rem;
   font-weight: 600;
@@ -353,7 +370,7 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
 }
 
 .markdown-guide-navigation .markdown-guide-entry-button {
-  min-height: 34px;
+  min-height: 32px;
   padding: 6px 9px;
   color: var(--nuvyn-text-2);
   font-size: 0.82rem;
@@ -362,7 +379,7 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
 }
 
 .markdown-guide-navigation .markdown-guide-entry-button[aria-current='page'] {
-  background: var(--nuvyn-accent-selected);
+  background: color-mix(in srgb, var(--nuvyn-accent-selected) 60%, var(--nuvyn-surface-1));
   color: var(--nuvyn-accent);
   font-weight: 600;
 }
@@ -375,22 +392,26 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
 .markdown-guide-article {
   max-width: 880px;
   margin-inline: auto;
-  padding: 24px clamp(16px, 3vw, 32px) 36px;
+  padding: 22px clamp(16px, 2.5vw, 28px) 32px;
 }
 
 .markdown-guide-entry-header { margin-bottom: 20px; }
 .markdown-guide-entry-header h3 {
-  margin: 0 0 8px;
-  font-size: clamp(1.25rem, 2.3vw, 1.75rem);
+  margin: 0 0 6px;
+  font-size: clamp(1.25rem, 2.1vw, 1.6rem);
   font-weight: 680;
   line-height: 1.28;
 }
 .markdown-guide-usage { color: var(--nuvyn-text-2); font-size: 0.88rem; line-height: 1.65; }
 .markdown-guide-usage :deep(p) { margin: 0; }
+.markdown-guide-article :deep(:not(pre) > code) {
+  background: var(--nuvyn-surface-2);
+  color: var(--nuvyn-text-1);
+}
 
 .markdown-guide-article-scroll { overflow-anchor: none; }
 
-.markdown-guide-rendered { display: grid; gap: 18px; }
+.markdown-guide-rendered { display: grid; gap: 16px; }
 .markdown-guide-reference { min-width: 0; }
 .markdown-guide-reference > h4 {
   margin: 0 0 8px;
@@ -400,9 +421,18 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
 }
 .markdown-guide-reference :deep(.article) { margin: 0; font-size: 0.88rem; }
 .markdown-guide-reference :deep(.table-scroll) { max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; }
-.markdown-guide-reference :deep(.table-scroll > table) { min-width: 100%; width: max-content; }
-.markdown-guide-reference :deep(.table-scroll td) { max-width: 27rem; }
-.markdown-guide-reference :deep(.table-scroll th) { white-space: nowrap; }
+.markdown-guide-reference :deep(.table-scroll:focus-visible) { outline: 2px solid var(--nuvyn-accent-focus); outline-offset: -2px; }
+.markdown-guide-reference :deep(table) { margin: 0; table-layout: fixed; }
+.markdown-guide-reference :deep(:is(th, td)) {
+  padding: 6px 8px;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.markdown-guide-reference:not(.is-parameters) :deep(th:first-child) { width: 40%; }
+.markdown-guide-reference.is-parameters :deep(table) { min-width: 46rem; }
+.markdown-guide-reference.is-parameters :deep(th:first-child),
+.markdown-guide-reference.is-parameters :deep(th:last-child) { width: 16%; }
+.markdown-guide-reference.is-parameters :deep(th:nth-child(2)) { width: 24%; }
 .markdown-guide-constraints { margin: 14px 0 0; color: var(--nuvyn-text-2); font-size: 0.8rem; line-height: 1.6; }
 
 .markdown-guide-pane-switch {
@@ -418,10 +448,7 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
 .markdown-guide-pane-switch button[aria-pressed='true'] { background: var(--nuvyn-bg); color: var(--nuvyn-text-1); font-weight: 600; }
 
 @media (max-width: 720px) {
-  .markdown-guide-dialog {
-    height: min(740px, calc(100dvh - 24px));
-    border-radius: 13px;
-  }
+  .markdown-guide-dialog { height: min(700px, calc(100dvh - 24px)); }
   .markdown-guide-content { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
   .markdown-guide-sidebar,
   .markdown-guide-article-scroll { grid-area: 2 / 1; }
