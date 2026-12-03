@@ -2,6 +2,7 @@
 import { ref, computed, watch, nextTick } from 'vue'
 import { NButton, NDropdown, NIcon, NInput, type InputInst } from 'naive-ui'
 import { Search } from '@vicons/tabler'
+import { useMediaQuery } from '@vueuse/core'
 import type { TreeNode, PostSummary, NoteBatchPreview, NoteBatchRequest } from '../../lib/api'
 import { parseTagQuery, type TagQuery } from '../../lib/tags'
 import { projectFileTree } from './fileTreeProjection'
@@ -65,6 +66,7 @@ const searchInputRef = ref<InputInst | null>(null)
 const fileTreeRootRef = ref<HTMLElement | null>(null)
 const selectedRows = ref(new Set<string>())
 const touchSelection = ref(false)
+const hasCoarsePointer = useMediaQuery('(pointer: coarse)')
 const selectionAnchor = ref<string | null>(null)
 const batchRequest = ref<NoteBatchRequest | null>(null)
 const batchFailure = ref<string | null>(null)
@@ -74,7 +76,7 @@ const touchBatchOptions = computed(() => [
   { key: 'archive', label: t('file_tree.batch_archive') },
   { key: 'delete', label: t('file_tree.batch_delete') },
 ])
-const dirtyPaths = computed(() => vaultContext?.editor.tabs.value.filter(tab => tab.raw !== tab.originalRaw).map(tab => tab.path) ?? [])
+const dirtyPaths = computed(() => vaultContext?.editor?.tabs.value.filter(tab => tab.raw !== tab.originalRaw).map(tab => tab.path) ?? [])
 
 function canSelectRow(node: Pick<TreeNode, 'path'>) {
   return !isProtectedRoot(node.path) && classifyDiaryPath(node.path) === 'outside'
@@ -906,7 +908,7 @@ async function onCreateIn(folder: string, kind: 'file' | 'folder') {
           :aria-label="t('file_tree.clear_search')"
           @click="clearContentText"
         >×</NButton>
-        <NButton v-if="!selectedRows.size && !touchSelection && activeScope !== 'diary'" class="touch-select-entry" size="tiny" text :bordered="false" @click="touchSelection = true">
+        <NButton v-if="hasCoarsePointer && !selectedRows.size && !touchSelection && activeScope !== 'diary'" class="touch-select-entry" size="tiny" text :bordered="false" @click="touchSelection = true">
           {{ t('file_tree.batch_select') }}
         </NButton>
         <NDropdown v-if="touchSelection && selectedRows.size" trigger="click" :options="touchBatchOptions" @select="selectBatchAction">
@@ -962,6 +964,5 @@ async function onCreateIn(folder: string, kind: 'file' | 'folder') {
 
 <style scoped>
 .selection-count { flex: none; }
-.touch-select-entry { display: none; flex: none; }
-@media (pointer: coarse) { .touch-select-entry { display: inline-flex; } }
+.touch-select-entry { flex: none; }
 </style>

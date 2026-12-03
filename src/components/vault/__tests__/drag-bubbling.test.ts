@@ -55,7 +55,7 @@ describe('FileTree full drag flow (with bubbling)', () => {
     w.unmount()
   })
 
-  it('does not start a drag from a folder because folder re-parenting is unsupported', async () => {
+  it('keeps the ordinary folder’s drag payload when the event bubbles', async () => {
     // Extend the tree with a sibling sub-folder to make the capability
     // boundary explicit without adding a folder move API.
     const TREE2: TreeNode[] = [
@@ -87,7 +87,11 @@ describe('FileTree full drag flow (with bubbling)', () => {
     await testRow.trigger('dragstart', { dataTransfer: dt })
     await w.vm.$nextTick()
 
-    expect(dt.getData('text/x-nuvyn-path')).toBe('')
+    expect(dt.getData('text/x-nuvyn-path')).toBe('inbox/test')
+    expect(dt.getData('text/x-nuvyn-kind')).toBe('folder')
+    const protectedDrag = makeDT()
+    await inbox.trigger('dragstart', { dataTransfer: protectedDrag })
+    expect(protectedDrag.getData('text/x-nuvyn-path')).toBe('')
     w.unmount()
   })
 

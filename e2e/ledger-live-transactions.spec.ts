@@ -1904,9 +1904,10 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
   expect(mockDates.every(mockDate => mockDate.slice(0, 7) === month), 'Mock dates must stay in the test month').toBe(true)
   const previousMonthDate = projection.days.find(candidate => candidate.date.slice(0, 7) < month)?.date
   const nextMonthDate = projection.days.find(candidate => candidate.date.slice(0, 7) > month)?.date
-  await page.route(`**/api/ledger/finance-calendar?month=${month}*`, async route => {
-    const response = await route.fetch()
-    const data = await response.json() as CalendarProjection
+  // Reuse the already-verified real projection for this exact grid. The
+  // route only overlays formatting fixtures; it must not hold a fetched
+  // APIResponse open across the calendar’s final navigation or page teardown.
+  const presentationProjection = (() => {
     const unit = 10 ** currencyExponentFor(currency)
     const unevenDay = {
       date: unevenDate, incomeMinor: 1000 * unit, expenseMinor: 437_000 * unit, repaymentMinor: 0,
@@ -1924,9 +1925,9 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
     const negativeExpenseDay = { date: negativeExpenseDate, incomeMinor: 0, expenseMinor: -1, repaymentMinor: 0 }
     const previousMonthIncome = 15_800 * unit
     const nextMonthExpense = 4_370_000 * unit
-    await route.fulfill({ response, json: {
-      ...data,
-      days: data.days.map(candidate => {
+    return {
+      ...projection,
+      days: projection.days.map(candidate => {
         if (candidate.date === unevenDate) return unevenDay
         if (candidate.date === subunitDate) return subunitDay
         if (candidate.date === expenseOnlyDate) return expenseOnlyDay
@@ -1937,8 +1938,13 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
         if (candidate.date === nextMonthDate) return { ...candidate, expenseMinor: nextMonthExpense }
         return candidate
       }),
-    } })
-  })
+    }
+  })()
+  await page.route(url => url.pathname === '/api/ledger/finance-calendar'
+    && url.searchParams.get('month') === month
+    && url.searchParams.get('from') === visibleStartDate
+    && url.searchParams.get('to') === visibleEndDate,
+  route => route.fulfill({ status: 200, json: presentationProjection }))
 
   await page.goto('/ledger')
   await expect(page.getByTestId('ledger-page')).toBeVisible()
@@ -2208,4 +2214,5 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
   await toggle.click()
   await expect(page).toHaveURL(/\/ledger\/calendar$/)
   await expect(monthLabel).toHaveAttribute('data-month', monthToRetain ?? '')
+  await page.unrouteAll({ behavior: 'wait' })
 })

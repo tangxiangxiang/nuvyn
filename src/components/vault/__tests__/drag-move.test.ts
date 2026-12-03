@@ -53,7 +53,7 @@ describe('FileTree drag-move (sub-documents)', () => {
     dialogStubs.toast.error.mockClear()
   })
 
-  it('does not expose folder re-parent drag for ordinary or archive folders', async () => {
+  it('allows ordinary and archive child folders to drag, but not protected roots', async () => {
     const w = mount(FileTree, { props: { tree: TREE, currentPath: null }, attachTo: document.body })
     await w.vm.$nextTick()
 
@@ -65,9 +65,9 @@ describe('FileTree drag-move (sub-documents)', () => {
     await archive.find('.chevron').trigger('click')
     await w.vm.$nextTick()
 
-    expect(rowByLabel(w.findAll('li.tree-row'), 'test', 'folder').attributes('draggable')).toBe('false')
-    expect(rowByLabel(w.findAll('li.tree-row'), 'reference', 'folder').attributes('draggable')).toBe('false')
-    expect(rowByLabel(w.findAll('li.tree-row'), 'concepts', 'folder').attributes('draggable')).toBe('false')
+    expect(rowByLabel(w.findAll('li.tree-row'), 'test', 'folder').attributes('draggable')).toBe('true')
+    expect(rowByLabel(w.findAll('li.tree-row'), 'reference', 'folder').attributes('draggable')).toBe('true')
+    expect(rowByLabel(w.findAll('li.tree-row'), 'concepts', 'folder').attributes('draggable')).toBe('true')
     expect(inbox.attributes('draggable')).toBe('false')
     expect(archive.attributes('draggable')).toBe('false')
     expect(rowByLabel(w.findAll('li.tree-row'), 'permanent', 'file').attributes('draggable')).toBe('true')

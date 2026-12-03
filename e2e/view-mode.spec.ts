@@ -111,6 +111,7 @@ test.describe('View mode toggle', () => {
     await page.mouse.up()
     const input = page.locator('.file-tree .search-input')
     await input.fill('Shortcut')
+    await expect(page.locator('.file-tree .touch-select-entry')).toHaveCount(0)
     await expect(page.locator('.file-tree .row-path-hint')).toHaveCount(0)
     await expect(page.locator(`[data-tree-key="file:${TEST_DOC_PATH}"] .row-name`)).toBeHidden()
     const metrics = await page.locator('.file-tree .search').evaluate(element => {
