@@ -9,6 +9,7 @@ the Nuvyn brand baseline may refer to Nuvyn as the historical product name.
 
 #### Note
 
+- Added an on-demand Knowledge Integrity report for saved Notes with reference verification and source navigation.
 - Added cross-directory Note folder moves, file-tree multi-selection, and batch move, archive, and delete with impact previews.
 - Added Note move reference maintenance for supported markup and durable batch progress checkpoints (SQLite schema v63).
 - Added a searchable Markdown syntax guide with independent source examples, safe Reader-rendered previews, and Vault-isolated Snippet / Include fixtures.

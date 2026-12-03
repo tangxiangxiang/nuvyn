@@ -25,3 +25,30 @@ export function parseDoc(raw: string): ParsedDoc {
   }
   return { raw, frontmatter, content }
 }
+
+interface MarkdownBodyForRender {
+  markdown: string
+  rawBodyStartLine: number
+  insertedTitleLines: number
+  removedLeadingBodyLines: number
+}
+
+/** Keep frontmatter-title handling shared between Reader and source reveals. */
+export function markdownBodyForRender(raw: string): MarkdownBodyForRender {
+  const { frontmatter, content } = parseDoc(raw)
+  const bodyStartOffset = raw.length - content.length
+  const rawBodyStartLine = raw.slice(0, bodyStartOffset).split(/\r\n|\r|\n/).length
+  const title = typeof frontmatter.title === 'string' ? frontmatter.title.trim() : ''
+  const startsWithH1 = /^#\s+\S/.test(content.trimStart())
+  if (!title || startsWithH1) {
+    return { markdown: content, rawBodyStartLine, insertedTitleLines: 0, removedLeadingBodyLines: 0 }
+  }
+  const body = content.replace(/^\n+/, '')
+  const removedLeadingBodyLines = content.length - body.length
+  return {
+    markdown: `# ${title}\n\n${body}`,
+    rawBodyStartLine,
+    insertedTitleLines: 2,
+    removedLeadingBodyLines,
+  }
+}

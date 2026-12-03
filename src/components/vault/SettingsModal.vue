@@ -1,7 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
 import { Book, FileText, Home2, Palette, Robot, Settings, Wallet, X } from '@vicons/tabler'
+import { routeLocationKey } from 'vue-router'
+import { useAuth } from '../../composables/useAuth'
+import { getVaultIdentityState } from '../../lib/vault-identity'
+import { captureAuthSessionGeneration } from '../../lib/auth-session'
+import { classifyDiaryPath } from '../../../shared/diaryProtocol'
+import { scopeRootsFor } from '../../../shared/scopeProtocol'
+import type { IntegrityIssue } from '../../../shared/knowledgeIntegrity'
+import KnowledgeIntegrityDialog from './KnowledgeIntegrityDialog.vue'
 import { useToast } from '../../composables/useToast'
 import { useFocusTrap } from '../../composables/useFocusTrap'
 import { useConfirm } from '../../composables/useConfirm'
@@ -12,6 +20,7 @@ import { workspaceDisplayNames } from '../../lib/workspace'
 import {
   cleanDocumentFrontmatter,
   getFrontmatterCleanupPreview,
+  getDocumentMetadataById,
   getMetadataMigrationStatus,
   restoreDocumentFrontmatter,
   type FrontmatterCleanupPreview,
@@ -40,6 +49,7 @@ const props = withDefaults(defineProps<{
 })
 const emit = defineEmits<{
   close: []
+  locateIntegrityReference: [source: IntegrityIssue['source']]
   navigateReference: [reference: AttachmentReference, destination: 'owner' | 'source']
 }>()
 
@@ -48,6 +58,52 @@ const trap = useFocusTrap()
 const { confirm } = useConfirm()
 const { t } = useI18n()
 const vaultContext = useOptionalVaultContext()
+const route = inject(routeLocationKey, null)
+const auth = useAuth()
+const { vaultId } = getVaultIdentityState()
+const integrityOpen = ref(false)
+const integrityInstance = ref(0)
+const integrityTrigger = ref<InstanceType<typeof NButton> | null>(null)
+let locateSequence = 0
+
+function closeIntegrity() {
+  locateSequence += 1
+  integrityOpen.value = false
+}
+
+function restoreIntegrityFocus() {
+  if (props.open && !integrityOpen.value) integrityTrigger.value?.$el.focus()
+}
+
+watch([
+  () => props.open, () => route?.path, () => auth.state.value,
+  () => auth.user.value?.id, () => auth.transitionKind.value, vaultId,
+], () => {
+  closeIntegrity()
+  integrityInstance.value += 1
+}, { flush: 'sync' })
+
+async function locateIntegrityReference(source: IntegrityIssue['source']): Promise<void> {
+  const request = ++locateSequence
+  const session = captureAuthSessionGeneration()
+  const current = () => request === locateSequence && props.open
+    && integrityOpen.value && session === captureAuthSessionGeneration()
+  try {
+    const path = source.documentId
+      ? (await getDocumentMetadataById(source.documentId))?.path
+      : source.path
+    if (!current()) return
+    if (!path || classifyDiaryPath(path) !== 'outside'
+      || scopeRootsFor('ledger').some(root => path === root || path.startsWith(root + '/'))) {
+      toast.info(t('integrity.location_stale'))
+      return
+    }
+    closeIntegrity()
+    emit('locateIntegrityReference', { ...source, path })
+  } catch {
+    if (current()) toast.info(t('integrity.location_stale'))
+  }
+}
 
 const aiSection = ref<{ canLeave: () => Promise<boolean> } | null>(null)
 const modalRef = ref<HTMLElement | null>(null)
@@ -83,6 +139,7 @@ const CATEGORIES = {
   maintenance: { label: 'settings.category_maintenance', icon: Settings, sections: [
     { id: 'metadata', label: 'settings.metadata' },
     { id: 'storage-attachments', label: 'settings.storage_attachments' },
+    { id: 'knowledge-integrity', label: 'integrity.title' },
   ] },
 } as const
 
@@ -203,7 +260,7 @@ async function focusAiField(): Promise<void> {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.defaultPrevented) return
+  if (e.defaultPrevented || integrityOpen.value) return
   if (e.key === 'Escape') {
     e.preventDefault()
     closeSettings()
@@ -259,6 +316,7 @@ function closeSettings() {
 }
 
 onBeforeUnmount(() => {
+  closeIntegrity()
   void trap.deactivate()
 })
 </script>
@@ -280,6 +338,7 @@ onBeforeUnmount(() => {
         role="dialog"
         aria-modal="true"
         :aria-label="t('settings.title')"
+        :inert="integrityOpen"
       >
         <header class="settings-header">
           <h2>{{ t('settings.title') }}</h2>
@@ -347,6 +406,10 @@ onBeforeUnmount(() => {
                 @back="navigate('maintenance', 'metadata')"
                 @navigate-reference="(reference, destination) => emit('navigateReference', reference, destination)"
               />
+              <section v-else-if="active === 'knowledge-integrity'" class="integrity-settings-entry">
+                <p>{{ t('integrity.saved_only') }}</p>
+                <NButton ref="integrityTrigger" @click="integrityOpen = true">{{ t('integrity.open') }}</NButton>
+              </section>
               <SettingsAiProfilesSection v-else-if="active === 'ai-profiles'" ref="aiSection" @loaded="focusAiField" />
               <SettingsAiSpeechSection v-else-if="active === 'ai-speech'" ref="aiSection" />
               <SettingsEditorSection v-else-if="active === 'editor'" />
@@ -374,4 +437,12 @@ onBeforeUnmount(() => {
       </section>
     </div>
   </Teleport>
+  <KnowledgeIntegrityDialog
+    v-if="open"
+    :key="integrityInstance"
+    :open="integrityOpen"
+    @close="closeIntegrity"
+    @after-leave="restoreIntegrityFocus"
+    @locate="locateIntegrityReference"
+  />
 </template>

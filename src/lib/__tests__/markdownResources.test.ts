@@ -81,11 +81,11 @@ describe('Markdown resource logical resolution and expansion', () => {
     })
 
     expect(references).toEqual([
-      { kind: 'include', sourcePath: 'docs/index.md', resourcePath: 'docs/part.md', line: 1, includeChain: [] },
-      { kind: 'snippet', sourcePath: 'docs/part.md', resourcePath: 'examples/demo.ts', line: 1, includeChain: ['docs/part.md'] },
+      { kind: 'include', sourcePath: 'docs/index.md', resourcePath: 'docs/part.md', line: 1, raw: '<!--@include: ./part.md-->', includeChain: [] },
+      { kind: 'snippet', sourcePath: 'docs/part.md', resourcePath: 'examples/demo.ts', line: 1, raw: '<<< ../examples/demo.ts', includeChain: ['docs/part.md'] },
     ])
     expect(issues).toEqual([
-      { sourcePath: 'docs/index.md', line: 2, kind: 'include', resourcePath: 'docs/missing.md' },
+      { sourcePath: 'docs/index.md', line: 2, kind: 'include', resourcePath: 'docs/missing.md', raw: '<!--@include: ./missing.md-->', code: 'resource-unverifiable', includeChain: [] },
     ])
   })
 

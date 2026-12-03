@@ -22,6 +22,7 @@
 // rule fires. So we don't need an explicit "am I inside code?" check.
 
 import MarkdownIt from 'markdown-it'
+import { markdownResourceImageUrl } from './markdownResources'
 import { findMarkdownInlineSourceOwnership } from './markdownInlineSource'
 
 export interface WikiLinkResolutionContext {
@@ -61,6 +62,7 @@ export interface WikiLinkEnv {
   resourceSourcePathByLine?: Array<string | undefined>
   /** Defer [[wiki]] resolution until inline tokens have source context. */
   deferWikiResolution?: boolean
+  captureReferenceSource?: boolean
 }
 
 /** Temporary marker used only between MarkdownIt rendering and sanitization. */
@@ -121,7 +123,7 @@ function getTokenSourcePath(token: MdToken): string | undefined {
   return typeof value === 'string' && value ? value : undefined
 }
 
-function getDeferredWiki(token: MdToken): DeferredWiki | null {
+export function getDeferredWiki(token: MdToken): DeferredWiki | null {
   const value = token.meta?.[DEFERRED_WIKI_META]
   if (!value || typeof value !== 'object') return null
   const candidate = value as Partial<DeferredWiki>
@@ -190,6 +192,7 @@ function wikiLinkRule(
     open.meta = {
       ...(open.meta ?? {}),
       [DEFERRED_WIKI_META]: { ref, ...(anchor ? { anchor } : {}), ...(alias ? { alias } : {}) },
+      ...(state.env.captureReferenceSource ? { referenceRange: [start, end + 2] } : {}),
     }
     const text = state.push('text', '', 0)
     text.content = display
@@ -231,6 +234,24 @@ function wikiLinkRule(
 // foo.md#a, foo#a.
 const INTERNAL_HREF_RE = /^(?:(?:\.\/|\.\.\/)+|@\/)?[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:\/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)*(?:\.md)?(?:#[^\s)]*)?$/iu
 
+export function parseInternalMarkdownHref(href: string): { path: string; anchor?: string } | null {
+  const hashIndex = href.indexOf('#')
+  const rawPath = hashIndex === -1 ? href : href.slice(0, hashIndex)
+  const hash = hashIndex === -1 ? '' : href.slice(hashIndex + 1)
+  // Encoded separators and dot segments must not acquire path semantics.
+  if (/%(?:2f|5c|00)/iu.test(rawPath)) return null
+  let decoded: string
+  try { decoded = decodeURIComponent(rawPath) } catch { return null }
+  if (!INTERNAL_HREF_RE.test(decoded + (hash ? '#' + hash : ''))) return null
+  const clean = decoded.replace(/\.md$/iu, '')
+  const rawSegments = rawPath.split('/')
+  if (clean.split('/').some((segment, index) => {
+    if (segment === '.' || segment === '..') return rawSegments[index] !== segment
+    return segment !== '@' && !/^[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?$/iu.test(segment)
+  })) return null
+  return { path: clean, ...(hash ? { anchor: hash } : {}) }
+}
+
 /** Classify a single `link_open` token in-place. Used by the renderer
  *  rule below — we can't iterate the token stream in a `core` rule
  *  because `link_open` tokens are nested inside `inline` tokens, not
@@ -264,15 +285,17 @@ function classifyLinkOpenToken(
   if (t.attrGet('class')?.includes('wiki-link')) return  // already classified by inline rule
   const hrefAttr = t.attrGet('href')
   if (!hrefAttr) return
-  if (!INTERNAL_HREF_RE.test(hrefAttr)) return
-  // Split path and anchor.
-  const hashIdx = hrefAttr.indexOf('#')
-  const pathPart = hashIdx === -1 ? hrefAttr : hrefAttr.slice(0, hashIdx)
-  const hash = hashIdx === -1 ? '' : hrefAttr.slice(hashIdx + 1)
-  const cleanPath = pathPart.replace(/\.md$/i, '')
-  if (!cleanPath) return
   const sourcePath = getTokenSourcePath(t)
-  if (/^(?:\.\/|\.\.\/|@\/)/u.test(pathPart) && !sourcePath) return
+  const imageUrl = sourcePath && markdownResourceImageUrl(sourcePath, hrefAttr)
+  if (imageUrl) {
+    t.attrSet('href', imageUrl)
+    return
+  }
+  const parsed = parseInternalMarkdownHref(hrefAttr)
+  if (!parsed) return
+  const { path: cleanPath, anchor: hash } = parsed
+  if (!cleanPath) return
+  if (/^(?:\.\/|\.\.\/|@\/)/u.test(cleanPath) && !sourcePath) return
   const resolved = sourcePath
     ? resolve(cleanPath, hash || undefined, { sourcePath })
     : resolve(cleanPath, hash || undefined)

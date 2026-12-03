@@ -11,6 +11,8 @@ import { useFileTreePreferences } from '../../../composables/vault/useFileTreePr
 import { NUVYN_BROWSER_STORAGE_KEYS, ownerScopedStorageKey } from '../../../technicalNamespace'
 
 const settingsAuth = vi.hoisted(() => ({
+  state: { value: 'authenticated' },
+  transitionKind: { value: null },
   user: { value: { id: 1, username: 'owner' } as { id: number; username: string } | null },
 }))
 
@@ -453,7 +455,7 @@ describe('SettingsModal', () => {
     for (const [category, pages] of [
       ['日程', []],
       ['账本', ['交易分类', '账户图标', '交易回收站']],
-      ['数据与维护', ['文档元数据', '存储与附件']],
+      ['数据与维护', ['文档元数据', '存储与附件', '知识库完整性']],
       ['笔记', ['编辑器', '标签']],
     ] as const) {
       findButton(category).click()

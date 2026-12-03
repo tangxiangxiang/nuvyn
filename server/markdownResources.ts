@@ -6,40 +6,18 @@ import { NoteSvgValidationError, sanitizeNoteSvg } from './noteSvg.js'
 import { AttachmentTrash, managedNoteImage } from './attachments/trash.js'
 import { getDb } from './db.js'
 
-export const MAX_SNIPPET_BYTES = 256 * 1024
-export const MAX_INCLUDE_BYTES = 512 * 1024
+import {
+  MarkdownResourceError, MAX_INCLUDE_BYTES, MAX_SNIPPET_BYTES, isAllowedResourcePath, imageMimeTypeForPath,
+  type MarkdownResourceKind,
+} from '../src/lib/markdownResources.js'
+
+export {
+  MarkdownResourceError, MAX_SNIPPET_BYTES, MAX_INCLUDE_BYTES,
+  SNIPPET_EXTENSIONS as MARKDOWN_RESOURCE_SNIPPET_EXTENSIONS,
+  IMAGE_MIME_BY_EXTENSION as MARKDOWN_RESOURCE_IMAGE_MIME_BY_EXTENSION,
+} from '../src/lib/markdownResources.js'
+export type { MarkdownResourceKind }
 export const MAX_IMAGE_BYTES = NOTE_IMAGE_UPLOAD_MAX_BYTES
-
-export type MarkdownResourceKind = 'snippet' | 'include' | 'image'
-
-export class MarkdownResourceError extends Error {
-  readonly code: string
-  readonly status: number
-
-  constructor(code: string, status = 400) {
-    super('Unable to load Markdown resource.')
-    this.name = 'MarkdownResourceError'
-    this.code = code
-    this.status = status
-  }
-}
-
-export const MARKDOWN_RESOURCE_SNIPPET_EXTENSIONS = new Set([
-  '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.vue', '.css', '.scss', '.less',
-  '.html', '.xml', '.json', '.yaml', '.yml', '.toml', '.sql', '.py', '.java', '.go',
-  '.rs', '.rb', '.php', '.sh', '.bash', '.zsh', '.fish', '.c', '.h', '.cc', '.cpp',
-  '.hh', '.hpp', '.cs', '.kt', '.kts', '.swift', '.dart', '.lua', '.r', '.txt',
-])
-
-export const MARKDOWN_RESOURCE_IMAGE_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-  '.avif': 'image/avif',
-  '.svg': 'image/svg+xml',
-}
 
 const RESOURCE_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u
 const URI_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/u
@@ -86,13 +64,7 @@ function validateKindAndExtension(kind: unknown, resourcePath: string): Markdown
   if (kind !== 'snippet' && kind !== 'include' && kind !== 'image') {
     throw new MarkdownResourceError('resource-invalid-kind', 400)
   }
-  const extension = extensionOf(resourcePath)
-  const allowed = kind === 'include'
-    ? extension === '.md'
-    : kind === 'snippet'
-      ? MARKDOWN_RESOURCE_SNIPPET_EXTENSIONS.has(extension)
-      : Object.prototype.hasOwnProperty.call(MARKDOWN_RESOURCE_IMAGE_MIME_BY_EXTENSION, extension)
-  if (!allowed) throw new MarkdownResourceError('resource-unsupported-type', 415)
+  if (!isAllowedResourcePath(kind, resourcePath)) throw new MarkdownResourceError('resource-unsupported-type', 415)
   return kind
 }
 
@@ -113,7 +85,7 @@ function decodeUtf8(buffer: Buffer): string {
   }
 }
 
-function classifyReadError(error: unknown, resourcePath: string): MarkdownResourceError {
+function classifyReadError(error: unknown): MarkdownResourceError {
   if (error instanceof MarkdownResourceError) return error
   if (error instanceof SafePathResourceLimitError) {
     return new MarkdownResourceError('resource-size-limit', 413)
@@ -121,17 +93,15 @@ function classifyReadError(error: unknown, resourcePath: string): MarkdownResour
   if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
     return new MarkdownResourceError('resource-unavailable', 404)
   }
-  // Keep the path argument intentionally unused in the public message. It is
-  // retained in this helper signature so future server-only logging can add
-  // context without accidentally returning it to a client.
-  void resourcePath
-  return new MarkdownResourceError('resource-unavailable', 404)
+  return new MarkdownResourceError('resource-unverifiable', 404)
 }
 
 export async function readMarkdownResource(
   kindInput: unknown,
   pathInput: unknown,
   signal?: AbortSignal,
+  root = CONTENT_DIR,
+  readTrashedImage = (path: string) => new AttachmentTrash(getDb(), root).read(path),
 ): Promise<MarkdownResourceReadResult> {
   if (signal?.aborted) throw new MarkdownResourceError('resource-aborted', 499)
   const resourcePath = validateCanonicalResourcePath(pathInput)
@@ -147,7 +117,7 @@ export async function readMarkdownResource(
   try {
     let value: Buffer | string | null
     try {
-      value = await readSafeRelativeFile(CONTENT_DIR, resourcePath, undefined, { maxBytes, signal })
+      value = await readSafeRelativeFile(root, resourcePath, undefined, { maxBytes, signal })
     } catch (error) {
       // A removed active image directory must not break retained historical
       // bytes. Only absence permits fallback; unsafe/symlink paths still fail.
@@ -157,7 +127,7 @@ export async function readMarkdownResource(
     if (kind === 'image' && managedNoteImage(resourcePath)) {
       // A live trash record also detects an incumbent replacement; never serve
       // unrelated bytes at a recycled image's historical logical identity.
-      const recovered = await new AttachmentTrash(getDb(), CONTENT_DIR).read(resourcePath)
+      const recovered = await readTrashedImage(resourcePath)
       if (recovered !== null) value = recovered
     }
     if (value === null) throw new MarkdownResourceError('resource-unavailable', 404)
@@ -170,7 +140,7 @@ export async function readMarkdownResource(
             kind,
             path: resourcePath,
             content: sanitizeNoteSvg(value),
-            contentType: MARKDOWN_RESOURCE_IMAGE_MIME_BY_EXTENSION[extension] as string,
+            contentType: imageMimeTypeForPath(resourcePath)!,
           }
         } catch (error) {
           const status = error instanceof NoteSvgValidationError && error.code === 'too-large' ? 413 : 415
@@ -181,7 +151,7 @@ export async function readMarkdownResource(
         kind,
         path: resourcePath,
         content: value,
-        contentType: MARKDOWN_RESOURCE_IMAGE_MIME_BY_EXTENSION[extensionOf(resourcePath)] as string,
+        contentType: imageMimeTypeForPath(resourcePath)!,
       }
     }
     return { kind, path: resourcePath, content: decodeUtf8(value) }
@@ -189,13 +159,11 @@ export async function readMarkdownResource(
     if (signal?.aborted || (error as Error | undefined)?.message === 'operation aborted') {
       throw new MarkdownResourceError('resource-aborted', 499)
     }
-    throw classifyReadError(error, resourcePath)
+    throw classifyReadError(error)
   }
 }
 
 export const __testing__ = {
-  SNIPPET_EXTENSIONS: MARKDOWN_RESOURCE_SNIPPET_EXTENSIONS,
-  IMAGE_MIME_BY_EXTENSION: MARKDOWN_RESOURCE_IMAGE_MIME_BY_EXTENSION,
   isBinaryText,
   decodeUtf8,
 }

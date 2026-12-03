@@ -56,3 +56,4 @@ The batch journal is a roll-forward checkpoint, not an atomic filesystem snapsho
 
 Lifecycle code fails closed when ownership, source identity, or the current disk state is ambiguous. Startup recovery runs before the server begins accepting normal requests. See [Crash Recovery](crash-recovery.md).
 
+The [Markdown dependency analyzer](markdown-dependencies.md) reuses the Note path and stable identity rules for read-only integrity checks. It does not run within the lifecycle write barrier.

@@ -24,20 +24,51 @@ export function basename(p: string): string {
   return idx === -1 ? p : p.slice(idx + 1)
 }
 
-/** Resolve a wiki link target (as written) to an actual vault path.
- *  Returns null if no match. `allPaths` is a list of all known vault
- *  paths (no `.md` extension). */
-export function resolveWikiTarget(
-  ref: string,
-  sourcePath: string,
-  allPaths: string[],
-): string | null {
-  if (!ref) return null
+export interface WikiTargetMatch {
+  target: string | null
+  /** Multiple basename candidates only matter when the preferred paths missed. */
+  ambiguous: boolean
+}
+
+type Lookup = {
+  has(path: string): boolean
+  byBasename(name: string): readonly string[]
+}
+
+/** Preserve reader order when building a lookup for a batch of references. */
+export function createWikiTargetResolver(allPaths: readonly string[]) {
+  const paths = new Set(allPaths)
+  const basenames = new Map<string, string[]>()
+  for (const candidate of paths) {
+    const key = basename(candidate).toLowerCase()
+    const matches = basenames.get(key)
+    if (matches) matches.push(candidate)
+    else basenames.set(key, [candidate])
+  }
+  const lookup: Lookup = { has: path => paths.has(path), byBasename: name => basenames.get(name) ?? [] }
+  return (ref: string, sourcePath: string): WikiTargetMatch => matchWikiTarget(ref, sourcePath, lookup)
+}
+
+/** Resolve against the same priorities used by the bulk resolver. */
+export function resolveWikiTarget(ref: string, sourcePath: string, allPaths: string[]): string | null {
+  return matchWikiTarget(ref, sourcePath, {
+    has: path => allPaths.includes(path),
+    byBasename: name => {
+      const first = allPaths.find(path => basename(path).toLowerCase() === name)
+      return first ? [first] : []
+    },
+  }).target
+}
+
+const missing: WikiTargetMatch = { target: null, ambiguous: false }
+
+function matchWikiTarget(ref: string, sourcePath: string, lookup: Lookup): WikiTargetMatch {
+  if (!ref) return missing
   // Resource-aware Markdown may use source-relative references. Normalize them
   // in the logical vault namespace before the ordinary Nuvyn lookup; no raw
   // traversal syntax is ever passed to a filesystem helper.
   if (/^(?:\.\/|\.\.\/|@\/)/u.test(ref)) {
-    if (ref.includes('\\') || ref.startsWith('/')) return null
+    if (ref.includes('\\') || ref.startsWith('/')) return missing
     const sourceBare = sourcePath.replace(/\.md$/iu, '')
     const base = ref.startsWith('@/')
       ? []
@@ -47,23 +78,23 @@ export function resolveWikiTarget(
     for (const segment of raw.split('/')) {
       if (!segment || segment === '.') continue
       if (segment === '..') {
-        if (segments.length === 0) return null
+        if (segments.length === 0) return missing
         segments.pop()
         continue
       }
-      if (!/^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/iu.test(segment)) return null
+      if (!/^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/iu.test(segment)) return missing
       segments.push(segment)
     }
     const relative = segments.join('/').replace(/\.md$/iu, '')
-    return relative && allPaths.includes(relative) ? relative : null
+    return relative && lookup.has(relative) ? { target: relative, ambiguous: false } : missing
   }
 
   // Reject anything else that smells like an escape attempt or non-vault syntax.
-  if (ref.includes('..') || ref.includes('\\') || ref.startsWith('/')) return null
+  if (ref.includes('..') || ref.includes('\\') || ref.startsWith('/')) return missing
 
   // Strip a trailing .md (case-insensitive) before matching.
   const stripped = ref.replace(/\.md$/i, '')
-  if (!stripped) return null
+  if (!stripped) return missing
 
   const sourceDir = dirname(sourcePath)
   const refBasename = basename(stripped)
@@ -71,24 +102,20 @@ export function resolveWikiTarget(
   // ref's basename goes through this same gate so we don't try to resolve
   // a ref like `[[#anchor]]` (empty basename) or `[[foo/bar]]` whose
   // embedded `/` would make the basename a path rather than a name.
-  if (!isKebabSegment(refBasename)) return null
+  if (!isKebabSegment(refBasename)) return missing
 
   // 1. Same-dir: try `<sourceDir>/<ref>` first.
   const sameDir = sourceDir ? `${sourceDir}/${stripped}` : stripped
-  if (allPaths.includes(sameDir)) return sameDir
+  if (lookup.has(sameDir)) return { target: sameDir, ambiguous: false }
 
   // 2. Root: only relevant when the source is in a sub-folder.
-  if (sourceDir !== '' && allPaths.includes(stripped)) return stripped
+  if (sourceDir !== '' && lookup.has(stripped)) return { target: stripped, ambiguous: false }
 
   // 3. Recursive basename match (case-insensitive on basename only).
   //    Exact-dir candidates are preferred by checking `sameDir` first
   //    above; here we just take the first basename match.
-  const refBaseLower = refBasename.toLowerCase()
-  for (const p of allPaths) {
-    if (basename(p).toLowerCase() === refBaseLower) return p
-  }
-
-  return null
+  const candidates = lookup.byBasename(refBasename.toLowerCase())
+  return { target: candidates[0] ?? null, ambiguous: candidates.length > 1 }
 }
 
 // Lowercase kebab slug, same shape as the server's SEGMENT_RE. Inlined

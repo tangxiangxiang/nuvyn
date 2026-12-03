@@ -1,9 +1,11 @@
+import type { IntegrityIssue } from '../../shared/knowledgeIntegrity'
 import { readonly, shallowRef } from 'vue'
 
 export interface SearchRevealIntent {
   id: number
   path: string
   text: string
+  integritySource?: IntegrityIssue['source']
 }
 
 const intentState = shallowRef<SearchRevealIntent | null>(null)

@@ -16,3 +16,5 @@ Folder and selection moves can maintain references in both directions: notes out
 Reference-style definitions, raw HTML (other than standalone Include), ambiguous or unresolved references, and unsupported encodings are not guaranteed to be maintained. Please review them if a move affects a document that uses these forms. Turning off the update option can leave links pointing to prior paths.
 
 Nuvyn does not currently provide a standalone knowledge-graph view. Historical design plans for one are preserved in the [archive](../archive/specs/2026-06-13-knowledge-graph-design.md), but they do not describe a shipped feature.
+
+Use [Knowledge Integrity](knowledge-integrity.md) to inspect saved Note references after moves, imports or external edits. The report can open the affected source at the original reference.

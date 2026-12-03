@@ -53,7 +53,8 @@ markdownResourceRoutes.get('/api/markdown-resources', async (c) => {
       ? error
       : new MarkdownResourceError('resource-unavailable', 404)
     c.header('Cache-Control', 'no-store')
-    return c.json({ error: 'Unable to load Markdown resource.', code: resourceError.code }, resourceError.status as 400)
+    const code = resourceError.code === 'resource-unverifiable' ? 'resource-unavailable' : resourceError.code
+    return c.json({ error: 'Unable to load Markdown resource.', code }, resourceError.status as 400)
   }
 })
 

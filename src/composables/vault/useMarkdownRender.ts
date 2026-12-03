@@ -20,7 +20,7 @@
 // identity resolver in ../../lib/markdown.ts applies.
 
 import { ref, watchEffect, type Ref } from 'vue'
-import { parseDoc } from '../../lib/frontmatter'
+import { markdownBodyForRender } from '../../lib/frontmatter'
 import {
   render,
   renderWithHeadingSources,
@@ -43,33 +43,6 @@ export interface MarkdownRender {
   headings: Ref<Heading[]>
   /** True only after the current source has finished rendering. */
   ready: Ref<boolean>
-}
-
-interface MarkdownBodyForRender {
-  markdown: string
-  rawBodyStartLine: number
-  insertedTitleLines: number
-  removedLeadingBodyLines: number
-}
-
-/** Keep frontmatter-title handling shared between Reader and source reveals. */
-function markdownBodyForRender(raw: string): MarkdownBodyForRender {
-  const { frontmatter, content } = parseDoc(raw)
-  const bodyStartOffset = raw.length - content.length
-  const rawBodyStartLine = raw.slice(0, bodyStartOffset).split(/\r\n|\r|\n/).length
-  const title = typeof frontmatter.title === 'string' ? frontmatter.title.trim() : ''
-  const startsWithH1 = /^#\s+\S/.test(content.trimStart())
-  if (!title || startsWithH1) {
-    return { markdown: content, rawBodyStartLine, insertedTitleLines: 0, removedLeadingBodyLines: 0 }
-  }
-  const body = content.replace(/^\n+/, '')
-  const removedLeadingBodyLines = content.length - body.length
-  return {
-    markdown: `# ${title}\n\n${body}`,
-    rawBodyStartLine,
-    insertedTitleLines: 2,
-    removedLeadingBodyLines,
-  }
 }
 
 /**

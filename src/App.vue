@@ -26,7 +26,7 @@ import DiaryAccessDialog from './components/diary/DiaryAccessDialog.vue'
 import type { ScopeKey } from '../shared/scopeProtocol'
 import { boardMetadataSource } from './features/board/boardMetadataSource'
 import { documentSearchSource } from './lib/documentSearchSource'
-import { clearSearchReveal } from './composables/useSearchReveal'
+import { clearSearchReveal, consumeSearchReveal, requestSearchReveal } from './composables/useSearchReveal'
 import { clearLinkNavigation } from './composables/useLinkNavigation'
 import { workspaceKindForPath, type ChromeStyle, type WorkspaceKind } from './lib/workspace'
 import { createLedgerAnalysisExportCommand } from './features/ledger/ledgerAnalysisExport'
@@ -34,6 +34,7 @@ import { preventNativePullRefresh } from './lib/preventNativePullRefresh'
 import { createIndexedDbBoardCheckpointStore } from './features/board/checkpointStore'
 import { NUVYN_BROWSER_STORAGE_KEYS, ownerScopedStorageKey, readStorageKey, writeStorageKey } from './technicalNamespace'
 import { resetLegacyAiHistory } from './composables/vault/useAiHistory'
+import type { IntegrityIssue } from '../shared/knowledgeIntegrity'
 import type { AttachmentReference } from '../shared/attachmentProtocol'
 
 const route = useRoute()
@@ -122,6 +123,19 @@ function navigateToAttachmentReference(reference: AttachmentReference, destinati
     }
     void router.push({ name: 'board-editor', params: { boardId: reference.owner.id } })
   })
+}
+
+async function navigateToIntegrityReference(source: IntegrityIssue['source']): Promise<void> {
+  closeWorkspaceSettings()
+  clearLinkNavigation()
+  setViewMode('edit')
+  const intent = requestSearchReveal({ path: source.path, text: source.raw, integritySource: source })
+  try {
+    const failure = await router.push({ name: 'vault-doc', params: { pathMatch: source.path.split('/') } })
+    if (failure) consumeSearchReveal(intent.id)
+  } catch {
+    consumeSearchReveal(intent.id)
+  }
 }
 
 function onOpenSearch(): void {
@@ -616,10 +630,11 @@ provide(VaultViewModeKey, { mode: viewMode, set: setViewMode, toggle: toggleView
     @close="closeGlobalAi"
   />
   <SettingsModal
-    v-if="isLedgerRoute || isDiaryRoute || isBoardHomeRoute"
+    v-if="auth.state.value === 'authenticated' && (isLedgerRoute || isDiaryRoute || isBoardHomeRoute)"
     :open="isLedgerRoute ? ledgerSettingsOpen : isDiaryRoute ? diarySettingsOpen : boardSettingsOpen"
     @close="closeWorkspaceSettings"
     @navigate-reference="navigateToAttachmentReference"
+    @locate-integrity-reference="navigateToIntegrityReference"
   />
   <section
     v-if="!showRoutedContent"

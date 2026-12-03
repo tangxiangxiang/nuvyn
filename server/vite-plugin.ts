@@ -1,4 +1,6 @@
 import { recoverNoteBatch } from './routes/noteBatch.js'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 // Load .env into process.env BEFORE the Hono app reads it. Vite's
 // default .env handling only exposes VITE_* vars to the client
 // build; server-side process.env stays empty without this.
@@ -92,7 +94,15 @@ export function serverPlugin(): Plugin {
           const fetchRes = await app.fetch(fetchReq)
           res.statusCode = fetchRes.status
           fetchRes.headers.forEach((v, k) => res.setHeader(k, v))
-          if (fetchRes.body) {
+          if (fetchRes.body && fetchRes.headers.get('content-type')?.startsWith('application/x-ndjson')) {
+            // Preserve progress framing and cancel the Fetch stream when
+            // Playwright or a local browser disconnects from Vite.
+            try {
+              await pipeline(Readable.fromWeb(fetchRes.body), res)
+            } catch (error) {
+              if (!res.destroyed) res.destroy(error instanceof Error ? error : undefined)
+            }
+          } else if (fetchRes.body) {
             const buf = Buffer.from(await fetchRes.arrayBuffer())
             res.end(buf)
           } else {

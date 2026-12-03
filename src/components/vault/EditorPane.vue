@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import type { IntegrityIssue } from '../../../shared/knowledgeIntegrity'
+import { findIntegrityReferenceOffset } from '../../lib/integrityReferenceLocation'
+import { hashDraftBaseline } from '../../composables/vault/draft-recovery/draftHash'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js'
 import 'monaco-editor/esm/vs/basic-languages/markdown/markdown.contribution.js'
@@ -840,6 +843,41 @@ function revealText(text: string): boolean {
   return true
 }
 
+async function revealIntegrityReference(source: IntegrityIssue['source'], isCurrent: () => boolean): Promise<boolean> {
+  const target = model
+  const targetEditor = editor
+  if (!target || !targetEditor || source.path !== props.path) return false
+  const version = target.getVersionId()
+  const raw = target.getValue(monaco.editor.EndOfLinePreference.LF)
+  const hash = source.savedHash ? await hashDraftBaseline(raw) : null
+  const identical = Boolean(hash && hash === source.savedHash)
+  const offset = findIntegrityReferenceOffset(raw, source, identical)
+  if (offset === null || !isCurrent() || target !== model || targetEditor !== editor
+    || version !== target.getVersionId()) return false
+  if (!identical) {
+    try {
+      const { analyzeMarkdownDependencies } = await import('../../lib/markdownDependencies')
+      const result = await analyzeMarkdownDependencies(raw, source.path, {
+        // Analyze only the current editor buffer. A directive remains a
+        // source reference even when its resource is deliberately not read.
+        async read() { throw new Error('Editor-only reference check') },
+      })
+      const referenceStillActive = result.dependencies.some(item =>
+        item.source.path === source.path && item.source.raw === source.raw)
+        || result.resourceIssues.some(item => item.sourcePath === source.path + '.md' && item.raw === source.raw)
+      if (!referenceStillActive || !isCurrent() || target !== model || targetEditor !== editor
+        || version !== target.getVersionId()) return false
+    } catch { return false }
+  }
+  const start = target.getPositionAt(offset)
+  const end = target.getPositionAt(offset + source.raw.length)
+  const range = monaco.Range.fromPositions(start, end)
+  targetEditor.setSelection(range)
+  targetEditor.revealRangeInCenterIfOutsideViewport(range)
+  targetEditor.focus()
+  return true
+}
+
 function rebuildLinkIndex() {
   linkPaths = (props.linkTargets ?? []).map((target) => target.path)
   targetsByPath = new Map((props.linkTargets ?? []).map((target) => [target.path, target]))
@@ -1645,6 +1683,7 @@ defineExpose({
   focus: () => editor?.focus(),
   chooseImage,
   revealText,
+  revealIntegrityReference,
   revealAnchor,
 })
 </script>

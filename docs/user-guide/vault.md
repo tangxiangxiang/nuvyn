@@ -76,3 +76,5 @@ There is no permanent delete or automatic expiration. Back up both the Vault
 (including `.nuvyn/attachment-trash/`) and SQLite data volume together. After
 NAS mount relocation or independent file changes, identity validation may
 reject an operation; see the [Phase 4 safety notes](../design/attachment-manager-phase4.md).
+
+Open [Knowledge Integrity](knowledge-integrity.md) from **Settings → Data & maintenance** to check saved Notes, including archived files. The scan is read-only and excludes private Diary bodies and external network checks.

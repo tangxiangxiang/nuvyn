@@ -1,0 +1,11 @@
+# Knowledge Integrity
+
+Open **Settings → Data & maintenance → Knowledge Integrity**, then choose **Start check**. Nuvyn checks saved Markdown files in the Note Vault, including archived and unopened notes. You can keep unsaved changes in your editor. The check does not save those changes or use them in the report.
+
+The report separates the number of notes checked, the number with findings, and the number with no findings. Each category counts individual findings. A partially verified note can have findings, but never contributes to the clean count. Open a category to filter by note title, logical path or reference text. Select a finding to open its source in the editor and reveal the original reference. Nuvyn follows a moved note if its stable ID is available. If the source has changed and the location is ambiguous, check again.
+
+The check covers WikiLinks, Markdown note links and reference definitions, heading anchors, authenticated Vault images and image links, Board embeds, Snippets, and Includes. Includes are followed from the file that contains the directive, and cycles show their path. When several notes match a short name, the report identifies the ambiguity without changing the reader's normal selection. An unresolved WikiLink can be intentional if you plan to write the note later.
+
+**Cancel**, **Escape**, or closing the dialog stops the check. Reports stay in memory. If some files cannot be checked, or if the Vault changes during a check, the report identifies the incomplete coverage or stale results. Run the check again for a fresh report.
+
+Diary bodies, Ledger data, Board scene contents, drafts, Git history, and the built-in Markdown Guide are outside the scan. Explicit links to protected Diary targets are shown as out of scope. Board checks cover scene metadata and the stored assets required to generate a preview. They do not render the drawing. External addresses are never contacted. Raw HTML and public app URLs are outside the supported dependency grammar, and the scanner uses the same authenticated image types as Reader. Large inputs may reach the size, depth, or time limits. Nuvyn makes no changes to notes, attachments, or other user data during the check.

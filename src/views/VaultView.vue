@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { IntegrityIssue } from '../../shared/knowledgeIntegrity'
+import { consumeSearchReveal, requestSearchReveal, searchRevealIntent } from '../composables/useSearchReveal'
 import { ref, inject, shallowRef, watch, computed, defineAsyncComponent, onBeforeUnmount, onMounted, nextTick } from 'vue'
 import { useEventListener, useMediaQuery, useStorage } from '@vueuse/core'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
@@ -177,6 +179,7 @@ const editorPaneRef = ref<{
   finishComposition(): void
   getScrollTop(): number
   revealText(text: string): boolean
+  revealIntegrityReference(source: IntegrityIssue['source'], isCurrent: () => boolean): Promise<boolean>
   revealAnchor(anchor: string, isCurrent?: () => boolean): boolean | Promise<boolean>
 } | null>(null)
 onBeforeRouteLeave(() => {
@@ -1501,6 +1504,19 @@ function navigateToAttachmentReference(
   })
 }
 
+async function navigateToIntegrityReference(source: IntegrityIssue['source']): Promise<void> {
+  settingsOpen.value = false
+  clearLinkNavigation()
+  selectScope('note')
+  viewModeApi?.set('edit')
+  const intent = requestSearchReveal({ path: source.path, text: source.raw, integritySource: source })
+  try {
+    await openPost(source.path, { isCurrent: () => searchRevealIntent.value?.id === intent.id })
+  } finally {
+    if (activePath.value !== source.path) consumeSearchReveal(intent.id)
+  }
+}
+
 function openEditorLink(target: { path: string; anchor?: string }): void {
   editorPaneRef.value?.finishComposition()
   openLinkedDocument(target.path, target.anchor)
@@ -2264,6 +2280,7 @@ watch([activePath, () => activeTab.value?.raw, isReadMode], () => {
 }, { flush: 'sync' })
 
 watchSearchRevealHandoff({
+  onIntegrityLocationStale: () => toast.info(t('integrity.location_stale')),
   activePath,
   activeTab,
   editorPane: editorPaneRef,
@@ -2859,6 +2876,7 @@ watch(isReadMode, async (reading) => {
       :active-section-can-leave="tagManagementCanLeave"
       @close="settingsOpen = false"
       @navigate-reference="navigateToAttachmentReference"
+      @locate-integrity-reference="navigateToIntegrityReference"
     >
       <template #tags>
         <TagManagementPanel

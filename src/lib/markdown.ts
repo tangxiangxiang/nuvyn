@@ -1,27 +1,12 @@
-import MarkdownIt from 'markdown-it'
+import type MarkdownIt from 'markdown-it'
 import type Token from 'markdown-it/lib/token.mjs'
 import DOMPurify from 'dompurify'
-import taskLists from 'markdown-it-task-lists'
-import anchor from 'markdown-it-anchor'
-import footnote from 'markdown-it-footnote'
-import deflist from 'markdown-it-deflist'
-import mark from 'markdown-it-mark'
-import { bareEmoji } from '@mdit/plugin-emoji'
 import {
   EXTERNAL_LINK_PROVENANCE_ATTR,
-  wikiLinkPlugin,
   type Resolver as WikiResolver,
   type WikiLinkEnv,
 } from './wikiLinks'
-import { calloutPlugin } from './callouts'
-import { markdownContainersPlugin } from './markdownContainers'
-import { markdownCodeGroupsPlugin } from './markdownCodeGroups'
-import { mathPlugin } from './math'
-import { emojiDefinitions } from './emoji'
-import {
-  markdownHeadingsPlugin,
-  slugifyHeadingWithState,
-} from './markdownHeadings'
+import { createNoteMarkdownParser } from './noteMarkdownParser'
 import {
   highlightShikiFence,
   prepareShikiLanguages,
@@ -378,68 +363,10 @@ let mdPromise: Promise<MarkdownIt> | null = null
 async function getMd(): Promise<MarkdownIt> {
   if (mdPromise) return mdPromise
   mdPromise = (async () => {
-    const md = new MarkdownIt({
-      // HTML is enabled for Markdown compatibility, then sanitized by
-      // DOMPurify in render() before the result reaches v-html.
-      html: true,
-      linkify: true,
-      typographer: true,
-      highlight(str, lang, attrs) {
-        // MarkdownIt's callback exposes the first info token separately from
-        // the remaining fence metadata. Recombine both channels so the
-        // canonical FenceMeta parser sees the complete original info string;
-        // in particular, `mermaid {1}` must not become the bare special fence
-        // `mermaid`.
-        const info = [lang, attrs].filter(Boolean).join(' ')
-        return renderFence(str, info)
-      },
+    const md = createNoteMarkdownParser((str, lang, attrs) => {
+      // Recombine MarkdownIt's language and metadata for the fence parser.
+      return renderFence(str, [lang, attrs].filter(Boolean).join(' '))
     })
-      // Task states come from Markdown; Reader/preview do not write them back.
-      .use(taskLists, { enabled: false, label: true, lineNumber: false })
-      // 标题锚点:给 h2/h3/h4 加 id,锚点样式由 .article 下的样式处理
-      .use(anchor, {
-        slugifyWithState: slugifyHeadingWithState,
-        uniqueSlugStartIndex: 2,
-        permalink: anchor.permalink.headerLink({ safariReaderFix: true }),
-      })
-      // Nuvyn heading metadata registers around the named anchor core rule.
-      // The module owns only the narrow {#safe-id} suffix and heading-ID
-      // allocation/integration; it is not a generic attribute parser.
-      .use(markdownHeadingsPlugin)
-      // 脚注:pandoc 风格的 [^id] 引用 + 定义段。anchor id 始终按
-      // 出现顺序编号(fn1, fn2, ...),[^label] 里的 label 只用来匹配
-      // ref ↔ def,不参与 anchor 命名。放在 anchor 之后:脚注规则
-      // 和标题 slugify 互不影响,但读起来"先标题、再脚注、再链接"
-      // 比 anchor 之前更顺。
-      .use(footnote)
-      // 定义列表:pandoc 风格的 `Term\n:   Definition`。跟脚注
-      // 不冲突(: 是行首字符,[^] 是行内),放在脚注之后读着自然。
-      .use(deflist)
-      // 高亮:`==text==` → `<mark>text</mark>`。Obsidian / VitePress
-      // 风格的标记,语义用浏览器原生 <mark> 元素。不放在最前面
-      // 是因为它跟其它行内标记(粗体、代码、链接)需要在同一阶段
-      // 解析,但顺序对结果无影响 —— 这里跟 deflist 排在一起读着顺。
-      .use(mark)
-      // Wiki link + standard `.md` link classification. The resolver is
-      // supplied through markdown-it's per-render env by render().
-      .use(wikiLinkPlugin)
-      // GitHub-style `> [!NOTE]` Alerts. The plugin transforms the parsed
-      // blockquote token and leaves unsupported markers untouched.
-      .use(calloutPlugin)
-      // Nuvyn-owned VitePress-style built-in containers. The rule is inserted
-      // by name before MarkdownIt's paragraph rule and keeps the existing
-      // callout, math, fence, and widget pipelines inside the same token flow.
-      .use(markdownContainersPlugin)
-      // Code groups are a separate narrow block rule. It is registered after
-      // the container rule so its named insertion point is available, while
-      // the rule itself runs before ordinary containers/paragraphs.
-      .use(markdownCodeGroupsPlugin)
-      // Math placeholders are emitted before sanitization and upgraded by
-      // useMathMount after v-html has inserted the safe HTML.
-      .use(mathPlugin)
-      // Shortcodes are rendered as native Unicode text. An explicit empty
-      // shortcuts map keeps emoticon forms such as `:)` literal.
-      .use(bareEmoji, { definitions: emojiDefinitions, shortcuts: {} })
     md.renderer.rules.table_open = () => '<div class="table-scroll"><table>\n'
     md.renderer.rules.table_close = () => '</table></div>\n'
 

@@ -12,6 +12,7 @@ import diaryAccessRoutes from './routes/diaryAccess.js'
 import diaryMoodIconRoutes from './routes/diaryMoodIcons.js'
 import historyRoutes from './history/routes.js'
 import { authBoundary } from './auth/middleware.js'
+import knowledgeIntegrityRoutes from './routes/knowledgeIntegrity.js'
 import noteBatchRoutes from './routes/noteBatch.js'
 import folderRoutes from './routes/folders.js'
 import healthRoutes from './routes/health.js'
@@ -41,6 +42,7 @@ app.route('/', vaultIdentityRoutes)
 app.route('/', metadataRoutes)
 app.route('/', folderRoutes)
 app.route('/', noteBatchRoutes)
+app.route('/', knowledgeIntegrityRoutes)
 app.route('/api/diary/life', diaryLifeRoutes)
 app.route('/api/diary/attachments', diaryAttachmentRoutes)
 app.route('/', diaryAccessRoutes)

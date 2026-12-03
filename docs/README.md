@@ -20,6 +20,7 @@ The canonical product definition and long-term design principles are in [Nuvyn â
 - [Diary (Current)](user-guide/diary.md)
 - [Ledger (Current)](user-guide/ledger.md)
 - [Vault and Archive Protocol](user-guide/vault.md)
+- [Knowledge Integrity](user-guide/knowledge-integrity.md)
 - [Editor and Draft Recovery](user-guide/editor.md)
 - [Markdown, Links, and Diagrams](user-guide/markdown.md)
 - [AI](user-guide/ai.md)
@@ -47,6 +48,7 @@ The canonical product definition and long-term design principles are in [Nuvyn â
 - [History](architecture/history.md)
 - [AI](architecture/ai.md)
 - [Search and Indexing](architecture/search-and-indexing.md)
+- [Markdown dependency analysis](architecture/markdown-dependencies.md)
 - [Security Boundaries](architecture/security.md)
 - [Crash Recovery](architecture/crash-recovery.md)
 

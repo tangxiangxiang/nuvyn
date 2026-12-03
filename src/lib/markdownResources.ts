@@ -31,22 +31,24 @@ export interface MarkdownResourceResolver {
 
 export class MarkdownResourceError extends Error {
   readonly code: string
+  readonly status: number
 
-  constructor(code = 'resource-unavailable') {
+  constructor(code = 'resource-unavailable', status = 400) {
     super('Unable to load Markdown resource.')
     this.name = 'MarkdownResourceError'
     this.code = code
+    this.status = status
   }
 }
 
-const SNIPPET_EXTENSIONS = new Set([
+export const SNIPPET_EXTENSIONS = new Set([
   '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.vue', '.css', '.scss', '.less',
   '.html', '.xml', '.json', '.yaml', '.yml', '.toml', '.sql', '.py', '.java', '.go',
   '.rs', '.rb', '.php', '.sh', '.bash', '.zsh', '.fish', '.c', '.h', '.cc', '.cpp',
   '.hh', '.hpp', '.cs', '.kt', '.kts', '.swift', '.dart', '.lua', '.r', '.txt',
 ])
 
-const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
+export const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
@@ -97,18 +99,23 @@ export interface MarkdownResourceExpansionEvent {
   sourcePath?: string
   resourcePath: string
   line: number
+  raw: string
   includeChain: string[]
 }
 
 export interface MarkdownResourceExpansionIssue {
   sourcePath?: string
   line: number
-  kind?: 'snippet' | 'include'
+  kind: 'snippet' | 'include'
   resourcePath?: string
+  raw: string
+  code: string
+  includeChain: string[]
 }
 
+const encoder = new TextEncoder()
 function byteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength
+  return encoder.encode(value).byteLength
 }
 
 function normalizeSourceIdentity(sourcePath: string): string | null {
@@ -197,7 +204,10 @@ export function markdownResourceImageUrl(
     || trimmed.startsWith('//')
     || URI_SCHEME_RE.test(trimmed)
   ) return null
-  const canonical = resolveLogicalResourceReference(sourcePath, trimmed)
+  if (/%(?:2f|5c|00)/iu.test(trimmed)) return null
+  let decoded: string
+  try { decoded = decodeURIComponent(trimmed) } catch { return null }
+  const canonical = resolveLogicalResourceReference(sourcePath, decoded)
   if (!canonical || !isAllowedResourcePath('image', canonical)) return null
   const query = new URLSearchParams({ kind: 'image', path: canonical })
   if (sourcePath && isManagedDiaryPath(sourcePath.replace(/\.md$/, ''))) {
@@ -350,9 +360,11 @@ class BoundedLineAccumulator {
   private bytes = 0
 
   private readonly maxBytes: number | undefined
+  private readonly sourceLines: number[] | undefined
 
-  constructor(maxBytes?: number) {
+  constructor(maxBytes?: number, sourceLines?: number[]) {
     this.maxBytes = maxBytes
+    this.sourceLines = sourceLines
   }
 
   append(line: string): boolean {
@@ -366,6 +378,7 @@ class BoundedLineAccumulator {
   appendLines(lines: string[], start: number, end: number): boolean {
     for (let index = start; index <= end; index += 1) {
       if (!this.append(lines[index] ?? '')) return false
+      this.sourceLines?.push(index + 1)
     }
     return true
   }
@@ -375,10 +388,10 @@ class BoundedLineAccumulator {
   }
 }
 
-function selectNamedRegion(source: string, name: string, maxBytes?: number): string | null {
+function selectNamedRegion(source: string, name: string, maxBytes?: number, sourceLines?: number[]): string | null {
   const lines = source.replace(/\r\n?/gu, '\n').split('\n')
   const stack: Array<{ name: string; start: number }> = []
-  const selected = new BoundedLineAccumulator(maxBytes)
+  const selected = new BoundedLineAccumulator(maxBytes, sourceLines)
   let matched = false
   for (let index = 0; index < lines.length; index += 1) {
     const marker = regionMarker(lines[index] ?? '')
@@ -399,9 +412,9 @@ function selectNamedRegion(source: string, name: string, maxBytes?: number): str
   return selected.finish()
 }
 
-function selectRanges(source: string, ranges: ResourceRange[], maxBytes?: number): string | null {
+function selectRanges(source: string, ranges: ResourceRange[], maxBytes?: number, sourceLines?: number[]): string | null {
   const lines = source.replace(/\r\n?/gu, '\n').split('\n')
-  const selected = new BoundedLineAccumulator(maxBytes)
+  const selected = new BoundedLineAccumulator(maxBytes, sourceLines)
   for (const range of ranges) {
     const end = range.end ?? lines.length
     if (range.start > lines.length || end > lines.length) return null
@@ -414,10 +427,11 @@ function selectResourceContent(
   source: string,
   selection: ResourceSelection | undefined,
   maxBytes: number,
+  sourceLines?: number[],
 ): string | null {
-  if (!selection) return selectRanges(source, [{ start: 1 }], maxBytes)
-  if (selection.region) return selectNamedRegion(source, selection.region, maxBytes)
-  if (selection.ranges) return selectRanges(source, selection.ranges, maxBytes)
+  if (!selection) return selectRanges(source, [{ start: 1 }], maxBytes, sourceLines)
+  if (selection.region) return selectNamedRegion(source, selection.region, maxBytes, sourceLines)
+  if (selection.ranges) return selectRanges(source, selection.ranges, maxBytes, sourceLines)
   return null
 }
 
@@ -454,7 +468,8 @@ function buildSnippetFence(
 }
 
 function placeholder(): string {
-  return '<div class="markdown-resource-error">Unable to load Markdown resource.</div>'
+  // A blank line terminates the HTML block before the next Markdown line.
+  return '<div class="markdown-resource-error">Unable to load Markdown resource.</div>\n'
 }
 
 function isDirectiveLineAllowed(
@@ -485,7 +500,7 @@ function collectOpaqueLines(md: MarkdownIt, source: string): {
   const codeSpanDirectiveLines = new Set<number>()
   const tokens = md.parse(source, {})
   for (const token of tokens) {
-    if (token.map && (token.type === 'fence' || token.type === 'code_block' || token.type === 'html_block')) {
+    if (token.map && (token.type === 'fence' || token.type === 'code_block' || token.type === 'html_block' || token.type === 'math_block')) {
       for (let line = token.map[0]; line < token.map[1]; line += 1) opaqueLines.add(line)
       if (token.type === 'html_block' && token.map[1] - token.map[0] === 1) {
         singleLineHtmlBlocks.add(token.map[0])
@@ -529,6 +544,7 @@ interface ExpansionContext {
   stack: Set<string>
   budgetUsed: number
   emittedLineCount: number
+  workBytesLeft: number
   onResourceReference?: (event: MarkdownResourceExpansionEvent) => void
   onError?: (issue: MarkdownResourceExpansionIssue) => void
 }
@@ -574,6 +590,7 @@ function addLines(
   sourcePath: string | undefined,
   sourceLineStart: number,
   includeChain: string[],
+  sourceLines?: number[],
 ): void {
   const lines = text.replace(/\r\n?/gu, '\n').split('\n')
   let nextBudget = context.budgetUsed
@@ -592,7 +609,7 @@ function addLines(
   lines.forEach((line, index) => target.push({
     text: line,
     ...(sourcePath ? { sourcePath } : {}),
-    sourceLine: sourceLineStart + index,
+    sourceLine: sourceLines?.[index] ?? sourceLineStart + index,
     includeChain,
   }))
 }
@@ -603,31 +620,43 @@ async function expandSource(
   depth: number,
   context: ExpansionContext,
   includeChain: string[],
+  sourceLines?: number[],
 ): Promise<Array<{ text: string; sourcePath?: string; sourceLine?: number; includeChain: string[] }>> {
   throwIfAborted(context.signal)
+  context.workBytesLeft -= Math.max(1, byteLength(source))
+  if (context.workBytesLeft < 0) throw new MarkdownResourceError('expanded-size-limit')
   const normalized = source.replace(/\r\n?/gu, '\n')
+  const output: Array<{ text: string; sourcePath?: string; sourceLine?: number; includeChain: string[] }> = []
+  if (!normalized.includes('<<<') && !normalized.includes('<!--@include:')) {
+    addLines(context, output, normalized, sourcePath, 1, includeChain, sourceLines)
+    return output
+  }
   const lines = normalized.split('\n')
   const { opaqueLines, singleLineHtmlBlocks, codeSpanDirectiveLines } = collectOpaqueLines(context.md, normalized)
-  const output: Array<{ text: string; sourcePath?: string; sourceLine?: number; includeChain: string[] }> = []
 
   for (let index = 0; index < lines.length; index += 1) {
     throwIfAborted(context.signal)
     const line = lines[index] ?? ''
+    const sourceLine = sourceLines?.[index] ?? index + 1
     // Code-span ownership has priority over both valid and malformed resource
     // directive parsing. A standalone-looking slice owned by code_inline is
     // literal source, never a resource read or a local error placeholder.
     if (codeSpanDirectiveLines.has(index)) {
-      addLines(context, output, line, sourcePath, index + 1, includeChain)
+      addLines(context, output, line, sourcePath, sourceLine, includeChain)
       continue
     }
     const directive = parseMarkdownResourceDirective(line)
     if (!isDirectiveLineAllowed(index, directive, opaqueLines, singleLineHtmlBlocks)) {
-      if (!directive && looksLikeResourceDirective(line) && !opaqueLines.has(index)) {
-        try { context.onError?.({ sourcePath, line: index + 1 }) } catch { /* diagnostics must not alter rendering */ }
-        addLines(context, output, placeholder(), sourcePath, index + 1, includeChain)
+      if (!directive && looksLikeResourceDirective(line)
+        && (!opaqueLines.has(index) || (/^\s*<!--@include:/u.test(line) && singleLineHtmlBlocks.has(index)))) {
+        try { context.onError?.({
+          sourcePath, line: sourceLine, raw: line, code: 'invalid-directive', includeChain,
+          kind: line.trimStart().startsWith('<<<') ? 'snippet' : 'include',
+        }) } catch { /* diagnostics must not alter rendering */ }
+        addLines(context, output, opaqueLines.has(index) ? line : placeholder(), sourcePath, sourceLine, includeChain)
         continue
       }
-      addLines(context, output, line, sourcePath, index + 1, includeChain)
+      addLines(context, output, line, sourcePath, sourceLine, includeChain)
       continue
     }
 
@@ -650,10 +679,12 @@ async function expandSource(
 
       const raw = await readTextResource(context, current.kind, resourcePath, sourcePath)
       const maxSelectedBytes = current.kind === 'snippet' ? MAX_SNIPPET_BYTES : MAX_INCLUDE_BYTES
+      const selectedSourceLines = current.kind === 'include' && current.selection ? [] as number[] : undefined
       const selected = selectResourceContent(
         raw,
         current.selection,
         maxSelectedBytes,
+        selectedSourceLines,
       )
       if (selected === null) throw new MarkdownResourceError('resource-selection-rejected')
       if (byteLength(selected) > maxSelectedBytes) {
@@ -665,35 +696,40 @@ async function expandSource(
           kind: current.kind,
           sourcePath,
           resourcePath,
-          line: index + 1,
+          line: sourceLine,
+          raw: line,
           includeChain,
         })
       } catch { /* diagnostics must not alter rendering */ }
 
       if (current.kind === 'snippet') {
-        addLines(context, output, buildSnippetFence(selected, resourcePath, current), resourcePath, index + 1, includeChain)
+        addLines(context, output, buildSnippetFence(selected, resourcePath, current), resourcePath, sourceLine, includeChain)
       } else {
         context.stack.add(resourcePath)
         try {
-          const included = await expandSource(selected, resourcePath, depth + 1, context, [...includeChain, resourcePath])
+          const included = await expandSource(selected, resourcePath, depth + 1, context, [...includeChain, resourcePath], selectedSourceLines)
           output.push(...included)
         } finally {
           context.stack.delete(resourcePath)
         }
       }
     } catch (error) {
+      throwIfAborted(context.signal)
       if (isAbortError(error)) throw error
       try {
         context.onError?.({
           sourcePath,
-          line: index + 1,
-          kind: directive?.kind,
+          line: sourceLine,
+          kind: directive!.kind,
+          raw: line,
+          code: error instanceof MarkdownResourceError ? error.code : 'resource-unverifiable',
+          includeChain,
           ...(resolvedPath ? { resourcePath: resolvedPath } : {}),
         })
       } catch { /* diagnostics must not alter rendering */ }
       context.budgetUsed = beforeBudget
       context.emittedLineCount = beforeEmittedLineCount
-      addLines(context, output, placeholder(), sourcePath, index + 1, includeChain)
+      addLines(context, output, placeholder(), sourcePath, sourceLine, includeChain)
     }
   }
   return output
@@ -706,6 +742,7 @@ export async function expandMarkdownResources(
     sourcePath?: string
     resourceResolver?: MarkdownResourceResolver
     signal?: AbortSignal
+    maxWorkBytes?: number
     onResourceReference?: (event: MarkdownResourceExpansionEvent) => void
     onError?: (issue: MarkdownResourceExpansionIssue) => void
   },
@@ -719,6 +756,7 @@ export async function expandMarkdownResources(
     stack: new Set(sourcePath ? [sourcePath] : []),
     budgetUsed: 0,
     emittedLineCount: 0,
+    workBytesLeft: options.maxWorkBytes ?? Number.POSITIVE_INFINITY,
     onResourceReference: options.onResourceReference,
     onError: options.onError,
   }
