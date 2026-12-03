@@ -1,5 +1,15 @@
 import { classifyDiaryPath, isManagedDiaryPath } from '../shared/diaryProtocol.js'
 import { isProtectedRoot } from '../shared/archiveProtocol.js'
+import { isValidPathSyntax } from './paths.js'
+
+/** A reparent keeps its basename and is only available for ordinary Note folders. */
+export function isNoteFolderReparent(source: string, destination: string): boolean {
+  return isValidPathSyntax(source) && isValidPathSyntax(destination)
+    && !isProtectedRoot(source) && !isProtectedRoot(destination)
+    && !isDiaryPath(source) && !isDiaryPath(destination)
+    && source !== destination && source.split('/').at(-1) === destination.split('/').at(-1)
+    && !source.startsWith(destination + '/') && !destination.startsWith(source + '/')
+}
 
 export type DocumentMutation =
   | { operation: 'create'; destinationPath: string }

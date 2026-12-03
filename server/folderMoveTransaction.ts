@@ -1604,6 +1604,8 @@ export function validateFolderMoveGateProof(
 export type FolderMoveJournalV4 = {
   version: typeof FOLDER_MOVE_JOURNAL_VERSION
   op: 'folder-rename' | 'folder-move'
+  /** Opt-in to a Note reparent; absent for legacy/same-parent journals. */
+  noteReparent?: true
   phase: FolderMovePhase
   srcRel: string
   destRel: string

@@ -69,11 +69,30 @@ import { rewriteDocumentReferences } from '../renameReferences.js'
 import { listSubtreePaths } from '../tree.js'
 import { bad, ensureMetadata, exists, metadataDb, recordCommittedMetadata } from './shared.js'
 import { nextMetadataBatchUpdatedAt } from '../metadataVersion.js'
-import { validateFolderMutation } from '../documentMutationPolicy.js'
+import { isNoteFolderReparent, validateFolderMutation } from '../documentMutationPolicy.js'
 import { requireDiaryBodyAccess } from '../diaryAccess/guard.js'
 import { recoveryMarkerName } from '../technicalNamespace.js'
 
+import { verifyNoteBatchSource } from '../noteBatchSourceProof.js'
+import { planNoteFolderMove } from '../noteFolderMovePlan.js'
+
 const folderRoutes = new Hono()
+
+folderRoutes.post('/api/folders/move-preview', async (c) => {
+  const body = await c.req.json().catch(() => null) as { source?: unknown; destination?: unknown } | null
+  if (!body || typeof body.source !== 'string' || typeof body.destination !== 'string') {
+    return bad(c, 'source and destination required', 422)
+  }
+  const { source, destination } = body
+  return withVaultStructureLock(async () => {
+    try {
+      const { referencePlans: _private, ...plan } = await planNoteFolderMove(source, destination)
+      return c.json(plan)
+    } catch (error) {
+      return bad(c, (error as Error).message, 409)
+    }
+  })
+})
 
 /**
  * Test-only seam for the folder lifecycle race regressions: fires
@@ -252,16 +271,18 @@ folderRoutes.patch('/api/folders/*', async (c) => {
   try { src = folderPathFor(srcPath) } catch (e: any) { return bad(c, e.message) }
   if (!await exists(src)) return bad(c, 'not found', 404)
 
-  const body = await c.req.json().catch(() => null) as { newPath?: string; updateReferences?: boolean } | null
+  const body = await c.req.json().catch(() => null) as { newPath?: string; updateReferences?: boolean; operation?: 'move'; revision?: string } | null
   if (!body || typeof body.newPath !== 'string') return bad(c, 'newPath required')
   const updateReferences = body.updateReferences === true
   const newPath = body.newPath
   try { validateFolderMutation({ operation: 'rename', sourcePath: srcPath, destinationPath: newPath }) }
   catch (error) { return bad(c, (error as Error).message, 422) }
-  // Validate: newPath parent must match srcPath parent, only last segment differs.
-  const srcParent = path.dirname(srcPath)
-  const newParent = path.dirname(body.newPath)
-  if (srcParent !== newParent) return bad(c, 'only single-segment rename allowed', 422)
+  const newParent = path.posix.dirname(newPath)
+  const noteReparent = path.posix.dirname(srcPath) !== newParent
+  if (noteReparent && body.operation !== 'move') return bad(c, 'only single-segment rename allowed', 422)
+  if (body.operation === 'move' && (!noteReparent || !isNoteFolderReparent(srcPath, newPath))) {
+    return bad(c, 'invalid Note folder move endpoints', 422)
+  }
   if (!canModify(newPath)) return bad(c, 'cannot rename a folder to a protected path', 422)
   let dest: string
   try { dest = folderPathFor(body.newPath) } catch (e: any) { return bad(c, e.message) }
@@ -272,13 +293,26 @@ folderRoutes.patch('/api/folders/*', async (c) => {
   // the whole transaction instead of slipping a new child in between
   // the enumeration and the lock acquisition.
   return withVaultMutation(CONTENT_DIR, () => withVaultStructureLock(async () => {
+  if (noteReparent) {
+    if (!await isPhysicallyContained(CONTENT_DIR, src) || !await isPhysicallyContained(CONTENT_DIR, dest)) {
+      return bad(c, 'symbolic links are not allowed for folder moves', 422)
+    }
+    if (!(await fs.lstat(src).catch(() => null))?.isDirectory()) return bad(c, 'source must be a folder', 404)
+    if (!(await fs.lstat(path.dirname(dest)).catch(() => null))?.isDirectory()) return bad(c, 'destination folder does not exist', 409)
+  }
   // The index excludes managed Diary bodies; unrelated locked diaries must
   // not block ordinary references. Validate the actual mutation footprint.
   const plannedOldPaths = await listSubtreePaths(CONTENT_DIR, srcPath)
   if (plannedOldPaths.some((value) => classifyDiaryPath(value) === 'managed')) {
     return bad(c, 'folder rename reference footprint contains an encrypted managed Diary body', 422, 'diary-encrypted-reference-unsupported')
   }
-  const plannedReferencePaths = updateReferences
+  const movePlan = noteReparent ? await planNoteFolderMove(srcPath, newPath).catch(() => null) : null
+  if (noteReparent && (!movePlan || movePlan.revision !== body.revision)) {
+    return bad(c, 'folder move preview is stale; check the current files and destination', 409)
+  }
+  const plannedReferencePaths = updateReferences && movePlan
+    ? movePlan.referencePaths
+    : updateReferences
     ? Object.entries((await getLinkIndex()).snapshot().outgoing)
       .filter(([, links]) => links.some((link) => plannedOldPaths.includes(link.target)))
       .map(([source]) => source)
@@ -310,11 +344,18 @@ folderRoutes.patch('/api/folders/*', async (c) => {
     return bad(c, 'folder contents changed while rename was being prepared; retry', 409)
   }
   if (__folderRaceHooks?.afterRenameRecheck) await __folderRaceHooks.afterRenameRecheck()
+  await verifyNoteBatchSource(srcPath)
   const folderReferenceSnapshots: Array<{
     sourcePath: string; writePath: string; raw: string; updated: string
     mtime: number
   }> = []
-  if (updateReferences) {
+  if (movePlan) {
+    const currentPlan = await planNoteFolderMove(srcPath, newPath).catch(() => null)
+    if (!currentPlan || currentPlan.revision !== movePlan.revision) {
+      return bad(c, 'folder move inputs changed; preview again', 409)
+    }
+    if (updateReferences) folderReferenceSnapshots.push(...currentPlan.referencePlans)
+  } else if (updateReferences) {
     const idx = await getLinkIndex()
     const indexSnapshot = idx.snapshot()
     const moves = oldPaths.map((oldPath) => ({ oldPath, newPath: newPath + oldPath.slice(srcPath.length) }))
@@ -476,6 +517,7 @@ folderRoutes.patch('/api/folders/*', async (c) => {
     folderMoveJournal = {
       version: FOLDER_MOVE_JOURNAL_VERSION,
       op: 'folder-rename',
+      ...(noteReparent ? { noteReparent: true } : {}),
       phase: 'prepared',
       srcRel: srcPath,
       destRel: newPath,
@@ -625,13 +667,17 @@ folderRoutes.patch('/api/folders/*', async (c) => {
       try { await referenceJournal.setDirection('roll-back') }
       catch (rollbackError) { rollbackErrors.push(rollbackError) }
     }
+    const restoredReferenceGenerations = new Map<string, { dev: string; ino: string }>()
     for (const snapshot of written.reverse()) {
       const target = filePathFor(snapshot.writePath)
       if (await exists(target)) {
         try {
           // Undo ONLY our rewrite: an external save on top of it wins
           // and the undo leaves those bytes untouched.
-          await atomicReplaceTextIfUnchanged(target, snapshot.updated, snapshot.raw)
+          const restored = await atomicReplaceTextIfUnchanged(target, snapshot.updated, snapshot.raw)
+          if (snapshot.writePath.startsWith(newPath + '/')) {
+            restoredReferenceGenerations.set(snapshot.writePath.slice(newPath.length + 1) + '.md', restored)
+          }
         } catch (rollbackError) {
           rollbackErrors.push(rollbackError)
         }
@@ -663,20 +709,27 @@ folderRoutes.patch('/api/folders/*', async (c) => {
           const reverseEntries:
             import('../folderMoveTransaction.js').FolderMoveJournalEntryV4[] =
             folderMoveJournal.entries.map((entry) => {
-            if (typeof entry.documentId !== 'string'
-              || typeof entry.documentPath !== 'string') {
-              return entry
+            // Ref rollback replaced the inode via a create-only commit.
+            // Only adopt generations returned by that ownership-verified
+            // write; never restat/adopt an unrelated external generation.
+            const restored = restoredReferenceGenerations.get(entry.relativeFilePath)
+            const sourceEntry = restored
+              ? { ...entry, sourceDev: restored.dev, sourceIno: restored.ino }
+              : entry
+            if (typeof sourceEntry.documentId !== 'string'
+              || typeof sourceEntry.documentPath !== 'string') {
+              return sourceEntry
             }
-            if (!rollbackTargetDocumentIds.has(entry.documentId)) {
+            if (!rollbackTargetDocumentIds.has(sourceEntry.documentId)) {
               const {
                 documentId: _documentId,
                 documentPath: _documentPath,
                 ...physicalEntry
-              } = entry
+              } = sourceEntry
               return physicalEntry
             }
             return {
-              ...entry,
+              ...sourceEntry,
               documentPath:
                 srcPath
                 + '/'
@@ -1123,6 +1176,7 @@ folderRoutes.delete('/api/folders/*', async (c) => {
     return bad(c, 'managed Diary encrypted delete is unavailable until an adapter-aware owner exists', 422, 'diary-encrypted-delete-unsupported')
   }
   if (__folderRaceHooks?.afterDeleteRecheck) await __folderRaceHooks.afterDeleteRecheck()
+  await verifyNoteBatchSource(folderP)
   if (all.length > 0 && !recursive) {
     return bad(c, 'folder is not empty; pass ?recursive=true to delete', 400)
   }

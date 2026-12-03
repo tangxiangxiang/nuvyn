@@ -11,4 +11,8 @@ Broken Wiki links remain visible in rendered Markdown as missing targets, but on
 
 When a rename may affect inbound references, Nuvyn can show the impacted source paths and update them as part of the guarded lifecycle operation. If a referenced document changes during planning, the rename fails with a retryable conflict rather than writing a stale reference update.
 
+Folder and selection moves can maintain references in both directions: notes outside the moved paths may refer to moved content, and moved notes may contain relative references to originals that remain elsewhere. The preview counts ordinary Note documents with updates. Recognized WikiLinks, inline Markdown links and local images, standalone Snippet and Include directives are handled. The rewrite preserves anchors, aliases and resource parameters; nested Includes resolve relative paths from their own source. Board IDs, external URLs, code blocks, and Diary bodies are not rewritten.
+
+Reference-style definitions, raw HTML (other than standalone Include), ambiguous or unresolved references, and unsupported encodings are not guaranteed to be maintained. Please review them if a move affects a document that uses these forms. Turning off the update option can leave links pointing to prior paths.
+
 Nuvyn does not currently provide a standalone knowledge-graph view. Historical design plans for one are preserved in the [archive](../archive/specs/2026-06-13-knowledge-graph-design.md), but they do not describe a shipped feature.

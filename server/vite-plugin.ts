@@ -1,3 +1,4 @@
+import { recoverNoteBatch } from './routes/noteBatch.js'
 // Load .env into process.env BEFORE the Hono app reads it. Vite's
 // default .env handling only exposes VITE_* vars to the client
 // build; server-side process.env stays empty without this.
@@ -44,6 +45,7 @@ export function serverPlugin(): Plugin {
           env: process.env,
         })
         const recovery = await recoverInterruptedOperations(CONTENT_DIR, getDb())
+        await recoverNoteBatch(CONTENT_DIR, getDb())
         await withVaultMutation(CONTENT_DIR, () => new AttachmentTrash(getDb(), CONTENT_DIR).reconcile())
         if (recovery.actions.length > 0) {
           console.log(`[nuvyn] crash recovery: resolved ${recovery.actions.length} interrupted operation(s)`)

@@ -1136,7 +1136,7 @@ export async function atomicReplaceTextIfUnchanged(
   expectedRaw: string,
   replacementRaw: string,
   options: { mode?: number } = {},
-): Promise<void> {
+): Promise<OwnedPathIdentity> {
   let mode = options.mode
   if (mode === undefined) {
     mode = await fs.stat(targetPath).then((stat) => Number(stat.mode), () => undefined)
@@ -1144,6 +1144,7 @@ export async function atomicReplaceTextIfUnchanged(
   const prepared = await prepareAtomicTextWrite(targetPath, replacementRaw, { mode })
   try {
     await prepared.commit(expectedRaw)
+    return prepared.ownership.fileIdentity
   } catch (error) {
     await prepared.rollback()
     throw error

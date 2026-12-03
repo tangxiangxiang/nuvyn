@@ -135,6 +135,7 @@ import {
   type FolderMoveMetadataDisposition,
 } from './folderMoveTransaction.js'
 import { validateFolderMoveJournalV4Provenance as validateFolderMoveJournalV4RootProvenance } from './folderMoveJournalValidation.js'
+import { isNoteFolderReparent } from './documentMutationPolicy.js'
 import { executeFolderMoveV4Physical } from './folderMoveV4Executor.js'
 import { parseDurableFolderMoveJournalV4 } from './folderMoveV4DurableJournal.js'
 import { classifyFolderMoveRecoveryStrength } from './legacyFolderMoveStrength.js'
@@ -1003,15 +1004,14 @@ async function findCompanionFolderMoveJournals(
   moveDestRel: string,
 ): Promise<CompanionFolderMoveLookup> {
   const moveSrcAbs = path.join(contentDir, moveSrcRel)
-  const dir = path.dirname(moveSrcAbs)
-  let dirents: Dirent[]
-  try {
-    dirents = await fs.readdir(dir, { withFileTypes: true })
-  } catch {
-    return { kind: 'none' }
-  }
+  const moveDestAbs = path.join(contentDir, moveDestRel)
   const matches: Array<{ path: string; version: 1 | 2 | 3 | 4 }> = []
-  for (const entry of dirents) {
+  for (const dir of new Set([path.dirname(moveSrcAbs), path.dirname(moveDestAbs)])) {
+    if (!await isPhysicallyContained(contentDir, dir)) continue
+    let dirents: Dirent[]
+    try { dirents = await fs.readdir(dir, { withFileTypes: true }) }
+    catch { continue }
+    for (const entry of dirents) {
     if (!entry.isFile()) continue
     const match = JOURNAL_RE.exec(entry.name)
     if (!match || match[1] !== path.basename(moveSrcAbs)) continue
@@ -1023,11 +1023,12 @@ async function findCompanionFolderMoveJournals(
         matches.push({ path: abs, version: 4 })
         continue
       }
-      const journal = parseFolderRenameJournal(raw)
+      const journal = dir === path.dirname(moveSrcAbs) ? parseFolderRenameJournal(raw) : null
       if (journal && journal.srcRel === moveSrcRel && journal.destRel === moveDestRel) {
         matches.push({ path: abs, version: journal.version as 1 | 2 | 3 })
       }
     } catch { /* unreadable companion: treat as absent */ }
+    }
   }
   if (matches.length === 0) return { kind: 'none' }
   if (matches.length === 1) return { kind: 'single', path: matches[0].path, version: matches[0].version }
@@ -1122,7 +1123,9 @@ async function recoverRenameReferencesJournal(
     === 'folder-snapshot-owned'
     && metadataDisposition.metadataHandled
   const kind = journal.op === 'document-rename-references' ? 'file' : 'folder'
-  if (journal.srcRel === journal.destRel
+  const noteReparent = kind === 'folder' && path.posix.dirname(journal.srcRel) !== path.posix.dirname(journal.destRel)
+  if ((noteReparent && !isNoteFolderReparent(journal.srcRel, journal.destRel))
+    || journal.srcRel === journal.destRel
     || !await validRenameRel(contentDir, journal.srcRel)
     || !await validRenameRel(contentDir, journal.destRel)
     || !journalBelongsToSource(contentDir, journalAbs, journal.srcRel, kind)) {
@@ -1408,6 +1411,7 @@ async function recoverRenameReferencesJournal(
           const prepared: FolderMoveJournalV4 & { phase: 'prepared' } = {
             version: FOLDER_MOVE_JOURNAL_VERSION,
             op: 'folder-move',
+            ...(noteReparent ? { noteReparent: true } : {}),
             phase: 'prepared',
             srcRel: journal.destRel,
             destRel: journal.srcRel,
@@ -1718,6 +1722,7 @@ async function recoverFolderMoveJournalV4(
   if (isSnapshotRestore) {
     const metadataProvenanceError =
       await validateDurableSnapshotRestoreDisposition(
+        contentDir,
         journalAbs,
         journal,
       )

@@ -868,8 +868,9 @@ type CrashChildResult = {
  * and waitReady rejects with its exit code and stderr. This replaces
  * the old self-SIGKILL children, whose "any non-zero exit counts as
  * a hard kill" judgment produced false positives on Windows. */
-function spawnCrashChild(env: Record<string, string>, fixture: string) {
-    const child = spawn(process.execPath, [TSX_CLI, fixture], {
+function spawnCrashChild(env: Record<string, string>, fixture: string, options: { directTsx?: boolean } = {}) {
+    const args = options.directTsx ? ['--import', import.meta.resolve('tsx'), fixture] : [TSX_CLI, fixture]
+    const child = spawn(process.execPath, args, {
       env: { ...process.env, ...env },
       stdio: 'pipe',
       detached: process.platform !== 'win32',
@@ -1476,6 +1477,68 @@ describe('real subprocess crash + startup recovery', () => {
       expect(await fs.readFile(path.join(vault, 'ren/image.bin'))).toEqual(IMAGE_BYTES)
       expect(getDocumentMetadata(persistedDb, 'ren/a')).not.toBeNull()
       expect((await namesIn()).some((name) => name.includes('.nuvyn-journal-'))).toBe(false)
+    } finally { persistedDb.close() }
+  }, REAL_CRASH_TEST_TIMEOUT)
+
+  it('resumes the durable Note batch after a child process stops before its checkpoint', async () => {
+    const dbPath = path.join(vault, 'metadata.sqlite')
+    await seedFolderMoveVault()
+    await seed({ 'standalone.md': '# Separate\n', 'link.md': '[[proj/a]] and [[standalone]]' })
+    await fs.mkdir(path.join(vault, 'archive'))
+    const child = spawnCrashChild({
+      NUVYN_FOLDER_VAULT: vault,
+      NUVYN_FOLDER_DB: dbPath,
+      NUVYN_FOLDER_CRASH_POINT: 'batch-checkpoint',
+    }, FOLDER_MOVE_CRASH_CHILD, { directTsx: true })
+    expectParentKilled(await child.killAfterReady('batch-checkpoint'), 'batch-checkpoint')
+    const persistedDb = new Database(dbPath)
+    const { CONTENT_DIR: prior, setContentDir } = await import('../paths')
+    const { __setMetadataDbForTesting } = await import('../routes/shared')
+    const { recoverNoteBatch } = await import('../routes/noteBatch')
+    const { __resetLinkIndexForTesting } = await import('../linkIndex')
+    try {
+      setContentDir(vault)
+      __setMetadataDbForTesting(persistedDb)
+      __resetLinkIndexForTesting()
+      const identity = getDocumentMetadata(persistedDb, 'archive/proj/a')!.id
+      await recoverInterruptedOperations(vault, persistedDb)
+      await recoverNoteBatch(vault, persistedDb)
+      expect(getDocumentMetadata(persistedDb, 'archive/proj/a')?.id).toBe(identity)
+      expect(await fs.readFile(path.join(vault, 'archive/standalone.md'), 'utf8')).toBe('# Separate\n')
+      expect(await fs.readFile(path.join(vault, 'link.md'), 'utf8')).toBe('[[@/archive/proj/a]] and [[@/archive/standalone]]')
+      expect(persistedDb.prepare('SELECT COUNT(*) AS count FROM note_batch_journal').get()).toEqual({ count: 0 })
+    } finally {
+      setContentDir(prior)
+      __setMetadataDbForTesting(null)
+      __resetLinkIndexForTesting()
+      persistedDb.close()
+    }
+  }, REAL_CRASH_TEST_TIMEOUT)
+
+  it('replays a Note cross-parent move interrupted after one physical entry', async () => {
+    const dbPath = path.join(vault, 'metadata.sqlite')
+    await seedFolderMoveVault()
+    const destination = 'archive/languages/proj'
+    await fs.mkdir(path.join(vault, 'archive/languages'), { recursive: true })
+    const child = spawnCrashChild({
+      NUVYN_FOLDER_VAULT: vault,
+      NUVYN_FOLDER_DB: dbPath,
+      NUVYN_FOLDER_CRASH_POINT: 'entry:a.md',
+      NUVYN_FOLDER_MOVE_TARGET: destination,
+    }, FOLDER_MOVE_CRASH_CHILD, { directTsx: true })
+    expectParentKilled(await child.killAfterReady('entry:a.md'), 'entry:a.md')
+    const journal = await readFolderMoveJournal()
+    expect(journal.noteReparent).toBe(true)
+    expect(journal.destRel).toBe(destination)
+    const persistedDb = new Database(dbPath)
+    try {
+      const identity = getDocumentMetadata(persistedDb, 'proj/a')!.id
+      const report = await recoverInterruptedOperations(vault, persistedDb)
+      expect(report.actions).toContainEqual(expect.objectContaining({ action: 'completed-rename' }))
+      expect(getDocumentMetadata(persistedDb, destination + '/a')?.id).toBe(identity)
+      expect(await fs.readFile(path.join(vault, destination, 'image.bin'))).toEqual(IMAGE_BYTES)
+      expect((await fs.lstat(path.join(vault, destination, 'empty/deeper'))).isDirectory()).toBe(true)
+      await expect(fs.lstat(path.join(vault, 'proj'))).rejects.toThrow()
     } finally { persistedDb.close() }
   }, REAL_CRASH_TEST_TIMEOUT)
 

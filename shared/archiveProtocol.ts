@@ -31,9 +31,9 @@ export function canModify(path: string | null | undefined): boolean {
 /**
  * True when the protected-root policy allows a move for this path.
  *
- * This is intentionally a path-only policy predicate. It does not claim that
- * every entity kind has a move capability: files are currently draggable,
- * while folders do not have a general re-parent operation in Nuvyn.
+ * This is intentionally a path-only policy predicate. Entity-specific guards
+ * still apply: a folder reparent needs an ordinary Note source, a legal
+ * destination and a confirmed plan.
  */
 export function canMove(path: string | null | undefined): boolean {
   return !!path && !isProtectedRoot(path)

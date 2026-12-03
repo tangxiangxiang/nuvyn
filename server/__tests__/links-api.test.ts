@@ -19,6 +19,7 @@ import {
   VAULT_STRUCTURE_LOCK,
   withDocumentWriteLock,
 } from '../documentWriteLock.js'
+import { recoverNoteBatch, __setNoteBatchCheckpointHookForTesting } from '../routes/noteBatch.js'
 import { __setFolderRaceHooksForTesting } from '../routes/folders.js'
 import { __setCreateOnlyMoveHooksForTesting, __setDirectoryMoveStrategyOverrideForTesting } from '../documentFileLifecycle.js'
 import { __setPostRenameRaceHooksForTesting } from '../routes/posts.js'
@@ -628,8 +629,7 @@ describe('write routes update the index', () => {
       expect(remove.status, folder).toBe(422)
     }
 
-    // Folder lifecycle remains same-parent rename only. Archive soft-policy
-    // does not add a cross-parent folder re-parent capability.
+    // A legacy rename cannot cross parents without an explicit move and preview.
     const crossParent = await fetchApp(new Request('http://localhost/api/folders/archive/organized', {
       method: 'PATCH', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ newPath: 'inbox/organized' }),
@@ -1066,5 +1066,166 @@ describe('round 5: a failed-delete path reuse refreshes the link index', () => {
     } finally {
       unlink.mockRestore()
     }
+  })
+})
+
+describe('Note folder move', () => {
+  async function request(method: string, url: string, body: object) {
+    return fetchApp(new Request(`http://localhost${url}`, {
+      method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    }))
+  }
+  async function prepare() {
+    await fs.mkdir(path.join(sandbox, 'inbox', 'notes', 'nested', 'empty'), { recursive: true })
+    await fs.mkdir(path.join(sandbox, 'archive', 'languages'), { recursive: true })
+    await fs.writeFile(path.join(sandbox, 'inbox', 'shared.md'), '# shared')
+    await fs.writeFile(path.join(sandbox, 'inbox', 'example.ts'), 'let i = 0')
+    await fs.writeFile(path.join(sandbox, 'inbox', 'notes', 'logo.png'), Buffer.from([1, 2, 3]))
+    await fs.writeFile(path.join(sandbox, 'inbox', 'notes', 'inside.md'),
+      '# inside\r\n[read](../shared.md#section)\r\n![logo](logo.png)\r\n<<< ../example.ts{1 ts} [Demo]\r\n<!--@include: ./nested/include.md -->\r\n')
+    await fs.writeFile(path.join(sandbox, 'inbox', 'notes', 'nested', 'include.md'),
+      '<!--@include: ../../shared.md -->\n')
+    await fs.writeFile(path.join(sandbox, 'a.md'),
+      '[[inbox/notes/inside#topic|alias]]\n[read](./inbox/notes/inside.md)\n![](inbox/notes/logo.png)\n```md\n[[inbox/notes/inside]]\n```\n')
+  }
+  async function preview(destination = 'archive/languages/notes') {
+    return request('POST', '/api/folders/move-preview', { source: 'inbox/notes', destination })
+  }
+  async function move(revision: string, destination = 'archive/languages/notes') {
+    return request('PATCH', '/api/folders/inbox/notes', { newPath: destination, operation: 'move', updateReferences: true, revision })
+  }
+
+  it('moves nested Note paths and resources with their identity and rewrites in both directions', async () => {
+    await prepare()
+    const identity = saveDocumentMetadata(db, { path: 'inbox/notes/inside', title: 'Inside', tags: ['stable'] }).id
+    const before = await fs.readFile(path.join(sandbox, 'a.md'), 'utf8')
+    const preflight = await preview()
+    expect(preflight.status, await preflight.clone().text()).toBe(200)
+    const plan = await preflight.json() as { revision: string; fileCount: number; referencePaths: string[] }
+    expect(plan.fileCount).toBe(3)
+    expect(plan.referencePaths.sort()).toEqual(['a', 'inbox/notes/inside', 'inbox/notes/nested/include'])
+    expect(await fs.readFile(path.join(sandbox, 'a.md'), 'utf8')).toBe(before)
+    const response = await move(plan.revision)
+    expect(response.status, await response.clone().text()).toBe(200)
+    expect(getDocumentMetadata(db, 'archive/languages/notes/inside')?.id).toBe(identity)
+    expect(getDocumentMetadata(db, 'inbox/notes/inside')).toBeNull()
+    await expect(fs.lstat(path.join(sandbox, 'inbox', 'notes'))).rejects.toThrow()
+    expect((await fs.lstat(path.join(sandbox, 'archive', 'languages', 'notes', 'nested', 'empty'))).isDirectory()).toBe(true)
+    expect(await fs.readFile(path.join(sandbox, 'archive/languages/notes/logo.png'))).toEqual(Buffer.from([1, 2, 3]))
+    expect(await fs.readFile(path.join(sandbox, 'archive/languages/notes/inside.md'), 'utf8')).toBe(
+      '# inside\r\n[read](../../../inbox/shared.md#section)\r\n![logo](logo.png)\r\n<<< ../../../inbox/example.ts{1 ts} [Demo]\r\n<!--@include: ./nested/include.md -->\r\n')
+    expect(await fs.readFile(path.join(sandbox, 'archive/languages/notes/nested/include.md'), 'utf8')).toBe(
+      '<!--@include: ../../../../inbox/shared.md -->\n')
+    expect(await fs.readFile(path.join(sandbox, 'a.md'), 'utf8')).toBe(
+      '[[@/archive/languages/notes/inside#topic|alias]]\n[read](./archive/languages/notes/inside.md)\n![](archive/languages/notes/logo.png)\n```md\n[[inbox/notes/inside]]\n```\n')
+    const outgoing = await get('/api/backlinks?path=archive%2Flanguages%2Fnotes%2Finside')
+    expect((await outgoing.json() as Array<{ source: string }>).map(item => item.source)).toContain('a')
+  })
+
+  it('rejects a stale plan, an occupied or case-conflicting target, and protected namespaces', async () => {
+    await prepare()
+    for (const destination of ['inbox/notes/nested/notes', 'diary/notes', 'archive/missing/notes']) {
+      expect((await preview(destination)).ok, destination).toBe(false)
+    }
+    const plan = await (await preview()).json() as { revision: string }
+    await fs.appendFile(path.join(sandbox, 'inbox/notes/inside.md'), '\nchanged')
+    expect((await move(plan.revision)).status).toBe(409)
+    await fs.mkdir(path.join(sandbox, 'archive/languages/Notes'))
+    expect((await preview()).status).toBe(409)
+    expect(await fs.readFile(path.join(sandbox, 'inbox/notes/inside.md'), 'utf8')).toContain('changed')
+  })
+
+  it('restores the physical tree, reference text, and identities after a failed cross-parent rewrite', async () => {
+    await prepare()
+    const identity = saveDocumentMetadata(db, { path: 'inbox/notes/inside', title: 'Inside', tags: ['stable'] }).id
+    const before = await fs.readFile(path.join(sandbox, 'a.md'), 'utf8')
+    const plan = await (await preview()).json() as { revision: string }
+    __setFolderRaceHooksForTesting({ afterReferenceWrites: () => { throw new Error('injected reference commit failure') } })
+    try {
+      expect((await move(plan.revision)).status).toBe(500)
+      expect(await fs.readFile(path.join(sandbox, 'a.md'), 'utf8')).toBe(before)
+      expect(getDocumentMetadata(db, 'inbox/notes/inside')?.id).toBe(identity)
+      expect(getDocumentMetadata(db, 'archive/languages/notes/inside')).toBeNull()
+      expect((await fs.lstat(path.join(sandbox, 'inbox/notes/nested/empty'))).isDirectory()).toBe(true)
+      await expect(fs.lstat(path.join(sandbox, 'archive/languages/notes'))).rejects.toThrow()
+    } finally {
+      __setFolderRaceHooksForTesting(null)
+    }
+  })
+})
+
+describe('Note batch lifecycle', () => {
+  async function call(url: string, body: unknown) {
+    return fetchApp(new Request(`http://localhost/api/note-batch/${url}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    }))
+  }
+
+  async function prepare() {
+    await fs.mkdir(path.join(sandbox, 'inbox/bundle/nested'), { recursive: true })
+    await fs.mkdir(path.join(sandbox, 'archive'), { recursive: true })
+    await fs.writeFile(path.join(sandbox, 'inbox/bundle/nested/note.md'), '[test](../../separate.md)\n')
+    await fs.writeFile(path.join(sandbox, 'inbox/separate.md'), '[[inbox/bundle/nested/note]]\n')
+    await fs.writeFile(path.join(sandbox, 'a.md'), '[[inbox/bundle/nested/note]] and [[inbox/separate]]')
+    const ids = [
+      saveDocumentMetadata(db, { path: 'inbox/bundle/nested/note', title: 'Nested' }).id,
+      saveDocumentMetadata(db, { path: 'inbox/separate', title: 'Separate' }).id,
+    ]
+    const selection = [
+      { kind: 'folder', path: 'inbox/bundle' },
+      { kind: 'file', path: 'inbox/bundle/nested/note' },
+      { kind: 'file', path: 'inbox/separate' },
+    ]
+    return { ids, selection }
+  }
+
+  it('archives a mixed selection once, keeps IDs and resolves links against the complete mapping', async () => {
+    const { ids, selection } = await prepare()
+    const preview = await call('preview', { action: 'archive', entries: selection })
+    expect(preview.status, await preview.clone().text()).toBe(200)
+    const plan = await preview.json() as { entries: unknown[]; revision: string; request: object; markdownPaths: string[] }
+    expect(plan.entries).toHaveLength(2)
+    expect(plan.markdownPaths).toHaveLength(2)
+    const res = await call('apply', { request: plan.request, revision: plan.revision, updateReferences: true })
+    expect(res.status, await res.clone().text()).toBe(200)
+    expect(getDocumentMetadata(db, 'archive/bundle/nested/note')?.id).toBe(ids[0])
+    expect(getDocumentMetadata(db, 'archive/separate')?.id).toBe(ids[1])
+    expect(await fs.readFile(path.join(sandbox, 'archive/bundle/nested/note.md'), 'utf8')).toBe('[test](../../separate.md)\n')
+    expect(await fs.readFile(path.join(sandbox, 'a.md'), 'utf8')).toBe('[[@/archive/bundle/nested/note]] and [[@/archive/separate]]')
+    expect(db.prepare('SELECT COUNT(*) AS count FROM note_batch_journal').get()).toEqual({ count: 0 })
+  })
+
+  it('rolls forward a batch interrupted after a physical step but before its checkpoint', async () => {
+    const { ids, selection } = await prepare()
+    const plan = await (await call('preview', { action: 'archive', entries: selection })).json() as { revision: string; request: object }
+    __setNoteBatchCheckpointHookForTesting(() => { throw new Error('injected interruption after child mutation') })
+    try {
+      const res = await call('apply', { request: plan.request, revision: plan.revision, updateReferences: true })
+      expect(res.status, await res.clone().text()).toBe(409)
+      expect(await res.json()).toMatchObject({ code: 'NOTE_BATCH_RECOVERY_REQUIRED' })
+      expect(getDocumentMetadata(db, 'archive/bundle/nested/note')?.id).toBe(ids[0])
+      expect(getDocumentMetadata(db, 'inbox/separate')?.id).toBe(ids[1])
+    } finally { __setNoteBatchCheckpointHookForTesting(null) }
+    await recoverNoteBatch(sandbox, db)
+    expect(getDocumentMetadata(db, 'archive/separate')?.id).toBe(ids[1])
+    expect(await fs.readFile(path.join(sandbox, 'a.md'), 'utf8')).toBe('[[@/archive/bundle/nested/note]] and [[@/archive/separate]]')
+    expect(db.prepare('SELECT COUNT(*) AS count FROM note_batch_journal').get()).toEqual({ count: 0 })
+  })
+
+  it('previews inbound references and rejects a stale delete without removing any entry', async () => {
+    const { selection } = await prepare()
+    const preview = await call('preview', { action: 'delete', entries: selection })
+    expect(preview.status, await preview.clone().text()).toBe(200)
+    const plan = await preview.json() as { revision: string; request: object; referencePaths: string[] }
+    expect(plan.referencePaths).toContain('a')
+    await fs.appendFile(path.join(sandbox, 'inbox/separate.md'), 'changed')
+    expect((await call('apply', { request: plan.request, revision: plan.revision })).status).toBe(409)
+    expect(await fs.readFile(path.join(sandbox, 'inbox/separate.md'), 'utf8')).toContain('changed')
+    const newPlan = await (await call('preview', plan.request)).json() as { revision: string; request: object }
+    const deleted = await call('apply', { request: newPlan.request, revision: newPlan.revision })
+    expect(deleted.status, await deleted.clone().text()).toBe(200)
+    await expect(fs.lstat(path.join(sandbox, 'inbox/bundle'))).rejects.toThrow()
+    await expect(fs.lstat(path.join(sandbox, 'inbox/separate.md'))).rejects.toThrow()
+    expect(await fs.readFile(path.join(sandbox, 'a.md'), 'utf8')).toContain('[[inbox/separate]]')
   })
 })

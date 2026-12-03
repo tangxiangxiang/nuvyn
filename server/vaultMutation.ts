@@ -21,6 +21,14 @@ export type VaultMutationHooks = {
 let hooks: VaultMutationHooks | null = null
 const mutationTails = new Map<string, Promise<void>>()
 const heldVaults = new AsyncLocalStorage<ReadonlySet<string>>()
+const substep = new AsyncLocalStorage<{ vault: string; consumed: boolean }>()
+
+/** One explicit nested route call by the Note batch coordinator. */
+export async function withOwnedVaultSubstep<T>(vaultRoot: string, operation: () => Promise<T>): Promise<T> {
+  const vault = await canonicalVaultRoot(vaultRoot)
+  if (!heldVaults.getStore()?.has(vault)) throw new VaultMutationOrderError(vault)
+  return substep.run({ vault, consumed: false }, operation)
+}
 
 export function __setVaultMutationHooksForTesting(
   next: VaultMutationHooks | null,
@@ -50,7 +58,12 @@ export async function withVaultMutation<T>(
   operation: () => Promise<T>,
 ): Promise<T> {
   const key = await canonicalVaultRoot(vaultRoot)
-  if (heldVaults.getStore()?.has(key)) throw new VaultMutationOrderError(key)
+  if (heldVaults.getStore()?.has(key)) {
+    const permit = substep.getStore()
+    if (!permit || permit.vault !== key || permit.consumed) throw new VaultMutationOrderError(key)
+    permit.consumed = true
+    return operation()
+  }
 
   const previous = mutationTails.get(key) ?? Promise.resolve()
   const queued = mutationTails.has(key)

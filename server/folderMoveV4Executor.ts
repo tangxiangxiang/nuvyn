@@ -150,6 +150,9 @@ export async function executeFolderMoveV4Physical(
         state,
       )
     }
+    if (journal.noteReparent && !await isPhysicallyContained(contentDir, destAbs)) {
+      throw new RenameDestinationOccupiedError(destAbs)
+    }
     const gate = await createDestinationGate(destAbs)
     if (!gate) {
       throw new RenameDestinationOccupiedError(destAbs)

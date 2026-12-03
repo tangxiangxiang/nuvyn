@@ -98,10 +98,39 @@ if (reversePoint === 'reverse-journal-remove') {
 
 __setCreateOnlyMoveHooksForTesting(hooks as any)
 
+if (point === 'batch-checkpoint') {
+  const { __setNoteBatchCheckpointHookForTesting } = await import('../../routes/noteBatch.js')
+  __setNoteBatchCheckpointHookForTesting(() => readyAndWait(point))
+  const call = (endpoint: string, body: unknown) => app.fetch(withAuthCookie(auth, new Request(`http://localhost/api/note-batch/${endpoint}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })))
+  const requested = { action: 'archive', entries: [
+    { kind: 'folder', path: 'proj' },
+    { kind: 'file', path: 'standalone' },
+  ] }
+  const planResult = await call('preview', requested)
+  if (!planResult.ok) throw new Error(await planResult.text())
+  const plan = await planResult.json() as { request: unknown; revision: string }
+  const result = await call('apply', { request: plan.request, revision: plan.revision, updateReferences: true })
+  console.error(`batch child completed without hitting checkpoint (status=${result.status}): ${await result.text()}`)
+  process.exit(1)
+}
+
+const moveTarget = process.env.NUVYN_FOLDER_MOVE_TARGET
+let move: { operation?: 'move'; revision?: string } = {}
+if (moveTarget) {
+  const preview = await app.fetch(withAuthCookie(auth, new Request('http://localhost/api/folders/move-preview', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ source: 'proj', destination: moveTarget }),
+  })))
+  if (!preview.ok) throw new Error(await preview.text())
+  move = { operation: 'move', revision: (await preview.json() as { revision: string }).revision }
+}
 const response = await app.fetch(withAuthCookie(auth, new Request('http://localhost/api/folders/proj', {
   method: 'PATCH',
   headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ newPath: 'ren' }),
+  body: JSON.stringify({ newPath: moveTarget ?? 'ren', ...move }),
 })))
 // Reaching this line means the crash hook never fired.
 console.error(`child completed without crashing (status=${response.status})`)

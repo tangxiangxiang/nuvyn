@@ -1,17 +1,20 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick } from 'vue'
-import { NButton, NIcon, NInput, type InputInst } from 'naive-ui'
+import { NButton, NDropdown, NIcon, NInput, type InputInst } from 'naive-ui'
 import { Search } from '@vicons/tabler'
-import type { TreeNode, PostSummary } from '../../lib/api'
+import type { TreeNode, PostSummary, NoteBatchPreview, NoteBatchRequest } from '../../lib/api'
 import { parseTagQuery, type TagQuery } from '../../lib/tags'
 import { projectFileTree } from './fileTreeProjection'
+import NoteBatchDialog from './NoteBatchDialog.vue'
+import { chooseNoteTreeEntries, restrictNoteTreeSelection } from './noteTreeSelection'
+import { normalizeNoteBatchEntries } from '../../../shared/noteBatchProtocol'
 import TreeRow from './TreeRow.vue'
 import type { TabMode } from './tabs'
 import { useConfirm } from '../../composables/useConfirm'
 import { usePrompt } from '../../composables/usePrompt'
 import { useToast } from '../../composables/useToast'
-import { blockedMessage } from '../../../shared/archiveProtocol'
-import { createPost, createFolder as createFolderApi, patchPost, deletePost, renameFolder, deleteFolder, getRenameImpact } from '../../lib/api'
+import { blockedMessage, isProtectedRoot } from '../../../shared/archiveProtocol'
+import { applyNoteBatch, createPost, createFolder as createFolderApi, patchPost, deletePost, renameFolder, deleteFolder, getRenameImpact } from '../../lib/api'
 import { suggestSlug } from '../../lib/ai-api'
 import { isSlugSegment, toLocalSlug } from '../../lib/slug'
 import { useScopeFilter } from '../../composables/vault/useScopeFilter'
@@ -60,6 +63,100 @@ const lifecycle = vaultContext?.lifecycle
 const publishChange = vaultContext?.fileChanges.publish ?? getFallbackVaultFileChanges().publish
 const searchInputRef = ref<InputInst | null>(null)
 const fileTreeRootRef = ref<HTMLElement | null>(null)
+const selectedRows = ref(new Set<string>())
+const touchSelection = ref(false)
+const selectionAnchor = ref<string | null>(null)
+const batchRequest = ref<NoteBatchRequest | null>(null)
+const batchFailure = ref<string | null>(null)
+const applyingBatch = ref(false)
+const touchBatchOptions = computed(() => [
+  { key: 'move', label: t('file_tree.move_to') },
+  { key: 'archive', label: t('file_tree.batch_archive') },
+  { key: 'delete', label: t('file_tree.batch_delete') },
+])
+const dirtyPaths = computed(() => vaultContext?.editor.tabs.value.filter(tab => tab.raw !== tab.originalRaw).map(tab => tab.path) ?? [])
+
+function canSelectRow(node: Pick<TreeNode, 'path'>) {
+  return !isProtectedRoot(node.path) && classifyDiaryPath(node.path) === 'outside'
+}
+function clearSelection() {
+  selectedRows.value = new Set()
+  touchSelection.value = false
+  selectionAnchor.value = null
+}
+function selectRow(path: string, kind: TreeNode['kind'], mode: 'toggle' | 'range' | 'touch' | 'context') {
+  if (!canSelectRow({ path })) return
+  const key = nodeKey({ path, kind })
+  const selectable = visibleItems.value.filter(({ node }) => canSelectRow(node)).map(({ node }) => nodeKey(node))
+  if (mode === 'context') {
+    if (selectedRows.value.size && !selectedRows.value.has(key)) selectedRows.value = new Set([key])
+    return
+  }
+  if (mode === 'touch') {
+    touchSelection.value = true
+    selectedRows.value = new Set([key])
+  } else {
+    selectedRows.value = chooseNoteTreeEntries(selectedRows.value, selectable, key, selectionAnchor.value, mode)
+  }
+  if (mode !== 'range' || selectionAnchor.value === null) selectionAnchor.value = key
+  focusTreeRow(path, kind)
+}
+function selectBatchAction(key: string | number) {
+  if (key === 'move' || key === 'archive' || key === 'delete') openBatch(key)
+}
+function openBatch(action: NoteBatchRequest['action']) {
+  const entries = normalizeNoteBatchEntries(visibleItems.value.flatMap(({ node }) =>
+    selectedRows.value.has(nodeKey(node)) && canSelectRow(node) ? [{ path: node.path, kind: node.kind }] : []))
+  if (!entries.length) return
+  batchFailure.value = null
+  batchRequest.value = { action, entries }
+}
+function closeBatch() {
+  batchRequest.value = null
+  const row = visibleItems.value.find(({ node }) => nodeKey(node) === focusedNodeKey.value)?.node
+  if (row) focusTreeRow(row.path, row.kind)
+}
+async function executeBatch(plan: NoteBatchPreview, updateReferences: boolean) {
+  if (applyingBatch.value) return
+  applyingBatch.value = true
+  batchFailure.value = null
+  try {
+    const result = lifecycle?.applyBatch ? await lifecycle.applyBatch(plan, updateReferences) : await applyNoteBatch(plan, updateReferences)
+    for (const { from, to } of result.mappings) {
+      if (to === null) clearMetadataDraftForPath(from)
+      else updateMetadataDraftPath(from, to)
+    }
+    for (const entry of result.entries) {
+      if (!entry.target) continue
+      if (entry.kind === 'folder') remapExpandedFolder(entry.path, entry.target)
+      const parts = entry.target.split('/').slice(0, -1)
+      for (let i = 1; i <= parts.length; i++) expanded.value.add(parts.slice(0, i).join('/'))
+    }
+    expanded.value = new Set(expanded.value)
+    saveExpanded()
+    if (!lifecycle?.applyBatch) emit('refresh')
+    clearSelection()
+    closeBatch()
+    const first = result.entries.find(entry => entry.target)
+    if (first?.target) focusTreeRow(first.target, first.kind)
+    toast.success(t('file_tree.batch_done'))
+  } catch (error) {
+    batchFailure.value = (error as Error).message
+  } finally {
+    applyingBatch.value = false
+  }
+}
+
+function openFolderMove(source: string, target: string | null = null) {
+  if (!canSelectRow({ path: source }) || !findNode(props.tree, source, 'folder')) return
+  batchFailure.value = null
+  batchRequest.value = { action: 'move', entries: [{ path: source, kind: 'folder' }], ...(target === null ? {} : { destination: target }) }
+}
+function archiveFolder(source: string) {
+  if (!canSelectRow({ path: source })) return
+  batchFailure.value = null
+  batchRequest.value = { action: 'archive', entries: [{ path: source, kind: 'folder' }] }
+}
 
 // Presentation defense only. The server-side document mutation policy is the
 // authority, but the tree should not offer an ordinary move into the reserved
@@ -246,6 +343,12 @@ function onTreeKeydown(e: KeyboardEvent) {
   const eventTarget = e.target instanceof HTMLElement ? e.target : null
   if (eventTarget?.closest('button, input, textarea, select, [contenteditable="true"]')) return
 
+  if (e.key === 'Escape' && (selectedRows.value.size || touchSelection.value)) {
+    e.preventDefault()
+    e.stopPropagation()
+    clearSelection()
+    return
+  }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
     e.preventDefault()
     searchInputRef.value?.focus()
@@ -264,13 +367,20 @@ function onTreeKeydown(e: KeyboardEvent) {
   } else if (e.key === 'ArrowLeft') {
     if (node.kind === 'folder' && effectiveExpanded.value.has(node.path)) toggle(node.path)
     else if (item.parentKey) target = visibleItems.value.find(({ node: candidate }) => nodeKey(candidate) === item.parentKey)
+  } else if (e.key === ' ' && (e.ctrlKey || e.metaKey || touchSelection.value)) {
+    selectRow(node.path, node.kind, 'toggle')
   } else if (e.key === 'Enter') {
-    if (node.kind === 'folder') toggle(node.path)
+    if (touchSelection.value) selectRow(node.path, node.kind, 'toggle')
+    else if (node.kind === 'folder') toggle(node.path)
     else emit('select', node.path, 'pinned')
+  } else if (e.key.toLowerCase() === 'm' && e.altKey && (selectedRows.value.size || node.kind === 'folder')) {
+    if (selectedRows.value.size) openBatch('move')
+    else openFolderMove(node.path)
   } else if (e.key === 'F2') {
     void onRequestRename(node.path, node.kind)
   } else if (e.key === 'Delete') {
-    void onDelete(node.path, node.kind)
+    if (selectedRows.value.size) openBatch('delete')
+    else void onDelete(node.path, node.kind)
   } else return
   e.preventDefault()
   e.stopPropagation()
@@ -283,6 +393,13 @@ watch([visibleItems, () => props.currentPath], ([items, currentPath]) => {
   const fallback = current ?? items[0]
   focusedNodeKey.value = fallback ? nodeKey(fallback.node) : null
 }, { immediate: true })
+
+watch(visibleItems, items => {
+  const keys = items.filter(({ node }) => canSelectRow(node)).map(({ node }) => nodeKey(node))
+  selectedRows.value = restrictNoteTreeSelection(selectedRows.value, keys)
+  if (selectionAnchor.value && !keys.includes(selectionAnchor.value)) selectionAnchor.value = null
+})
+watch(activeScope, clearSelection)
 
 function clearContentText() {
   contentText.value = ''
@@ -412,9 +529,7 @@ async function onRootDrop(e: DragEvent) {
   rootDragDepth.value = 0
   if (!src) return
   if (srcKind === 'folder') {
-    // Folder re-parenting is not currently a Nuvyn capability. TreeRow only
-    // exposes file drags, but keep this guard for synthetic/custom payloads.
-    toast.error(t('file_tree.move_failed', { error: 'folder move is not supported' }))
+    if (src.includes('/')) openFolderMove(src, '')
     return
   }
   // Reject moves of protected roots (the three top-level folders are part
@@ -662,25 +777,15 @@ async function onMove(srcPath: string, targetFolder: string, srcKind: 'file' | '
     const msg = blockedMessage(srcPath, 'move', t)
     if (msg) { toast.error(msg); return }
   }
-  if (srcKind === 'folder') {
-    // Folder re-parenting is not currently a Nuvyn capability. This remains
-    // a defensive backstop even though normal UI folder rows are not draggable.
-    toast.error(t('file_tree.move_failed', { error: 'folder move is not supported' }))
-    return
-  }
   const filename = srcPath.split('/').pop()!
   const newPath = targetFolder ? `${targetFolder}/${filename}` : filename
-  if (newPath === srcPath) return
-  if (blockDiaryDestination(newPath)) return
-  // Cycle check — kind-aware lookup. Without the kind filter, dragging a
-  // file that shares a name with a folder would never trigger this
-  // guard even if the path happened to also be an ancestor of the
-  // target, because findNode would return null for the file but the
-  // guard only fires when srcNode is a folder. With the kind, the
-  // check runs against the actual source entity.
-  const srcNode = findNode(props.tree, srcPath, srcKind)
-  if (srcNode?.kind === 'folder' && (newPath === srcPath || newPath.startsWith(srcPath + '/'))) {
-    toast.error(t('file_tree.move_into_self'))
+  if (newPath === srcPath || blockDiaryDestination(newPath)) return
+  if (srcKind === 'folder') {
+    if (targetFolder === srcPath || targetFolder.startsWith(srcPath + '/')) {
+      toast.error(t('file_tree.move_into_self'))
+      return
+    }
+    openFolderMove(srcPath, targetFolder)
     return
   }
   try {
@@ -801,9 +906,18 @@ async function onCreateIn(folder: string, kind: 'file' | 'folder') {
           :aria-label="t('file_tree.clear_search')"
           @click="clearContentText"
         >×</NButton>
+        <NButton v-if="!selectedRows.size && !touchSelection && activeScope !== 'diary'" class="touch-select-entry" size="tiny" text :bordered="false" @click="touchSelection = true">
+          {{ t('file_tree.batch_select') }}
+        </NButton>
+        <NDropdown v-if="touchSelection && selectedRows.size" trigger="click" :options="touchBatchOptions" @select="selectBatchAction">
+          <NButton text :bordered="false" size="small" :aria-label="t('file_tree.batch_actions')">···</NButton>
+        </NDropdown>
+        <NButton v-if="selectedRows.size || touchSelection" class="selection-count" size="tiny" text :bordered="false" @click="clearSelection">
+          {{ t('file_tree.batch_count', { count: selectedRows.size }) }} ×
+        </NButton>
       </div>
     </header>
-    <ul v-if="topLevel.length" class="tree" role="tree">
+    <ul v-if="topLevel.length" class="tree" role="tree" aria-multiselectable="true">
       <TreeRow
         v-for="node in topLevel"
         :key="nodeKey(node)"
@@ -817,12 +931,19 @@ async function onCreateIn(folder: string, kind: 'file' | 'folder') {
         :show-path-hint="activeScope !== 'diary'"
         :compact="compactFileTree"
         :duplicate-titles="duplicateTitles"
-        @select="onSelect"
-        @toggle="onToggle"
+        :selected-rows="selectedRows"
+        :touch-selection="touchSelection"
+        @choose-row="selectRow"
+        @batch="openBatch"
+        @clear-selection="clearSelection"
+        @select="(path, mode) => { clearSelection(); selectionAnchor = nodeKey({ path, kind: 'file' }); onSelect(path, mode) }"
+        @toggle="path => { if (!selectedRows.size) selectionAnchor = nodeKey({ path, kind: 'folder' }); onToggle(path) }"
         @rename="onRename"
         @request-rename="onRequestRename"
         @delete="onDelete"
         @move="onMove"
+        @request-folder-move="openFolderMove"
+        @archive-folder="archiveFolder"
         @create-in="onCreateIn"
         @archive-note="onArchiveNote"
         @export-document="(path) => emit('export-document', path)"
@@ -831,5 +952,16 @@ async function onCreateIn(folder: string, kind: 'file' | 'folder') {
     </ul>
     <p v-else-if="effectiveQuery && !exactPathFilterActive" class="empty">{{ t('file_tree.no_query_match', { query: effectiveQuery }) }}</p>
     <p v-else class="empty">{{ t('file_tree.empty') }}</p>
+    <NoteBatchDialog
+      :request="batchRequest" :tree="tree" :dirty-paths="dirtyPaths"
+      :submitting="applyingBatch" :failure="batchFailure"
+      @close="closeBatch" @apply="executeBatch" @reset-error="batchFailure = null"
+    />
   </aside>
 </template>
+
+<style scoped>
+.selection-count { flex: none; }
+.touch-select-entry { display: none; flex: none; }
+@media (pointer: coarse) { .touch-select-entry { display: inline-flex; } }
+</style>

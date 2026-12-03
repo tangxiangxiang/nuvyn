@@ -72,16 +72,8 @@ function result(
   return { completed: action === 'completed-rename', action, detail, journal }
 }
 
-function contentDirForFolderJournal(
-  journalAbs: string,
-  journal: FolderMoveJournalV4,
-): string {
-  const parent = path.dirname(journal.srcRel)
-  const segments = parent === '.' ? [] : parent.split('/')
-  return path.resolve(path.dirname(journalAbs), ...segments.map(() => '..'))
-}
-
 export async function validateDurableSnapshotRestoreDisposition(
+  contentDir: string,
   journalAbs: string,
   journal: FolderMoveJournalV4,
 ): Promise<string | null> {
@@ -99,7 +91,6 @@ export async function validateDurableSnapshotRestoreDisposition(
   }
   let referenceJournal: ParsedFolderRenameReferenceJournal | undefined
   if (disposition.referenceJournal) {
-    const contentDir = contentDirForFolderJournal(journalAbs, journal)
     const candidate = await parseAndValidateDurableRenameReferenceBundle({
       contentDir,
       journalPath: path.join(
@@ -394,9 +385,11 @@ export async function finalizeFolderMoveV4Cleanup(
     return result(durableJournal, 'quarantined', 'metadata-committed destination exact parity failed')
   }
 
+  const contentDir = path.resolve(srcAbs, ...journal.srcRel.split('/').map(() => '..'))
   if (durableJournal.metadataDisposition.kind === 'snapshot-restore') {
     const disposition = durableJournal.metadataDisposition
     const provenanceError = await validateDurableSnapshotRestoreDisposition(
+      contentDir,
       journalAbs,
       durableJournal,
     )
@@ -610,10 +603,12 @@ export async function completeFolderMoveV4Metadata(
   }
 
   await hooks.beforeMetadataMutation?.()
+  const contentDir = path.resolve(srcAbs, ...journal.srcRel.split('/').map(() => '..'))
   if (durableJournal.metadataDisposition.kind === 'snapshot-restore') {
     const disposition = durableJournal.metadataDisposition
     const snapshot = disposition.snapshot
     const provenanceError = await validateDurableSnapshotRestoreDisposition(
+      contentDir,
       journalAbs,
       durableJournal,
     )
@@ -782,7 +777,7 @@ export async function completeFolderMoveV4Metadata(
     }
     try {
       const handled = await markRenameReferenceMetadataHandled({
-        contentDir: contentDirForFolderJournal(journalAbs, durableJournal),
+        contentDir,
         journalPath: path.join(
           path.dirname(journalAbs),
           referenceProof.relativePath,

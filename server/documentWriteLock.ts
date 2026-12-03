@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 const internalWriteTails = new Map<string, Promise<void>>()
 const internalWriteWaiters = new Map<string, number>()
 
@@ -28,8 +30,21 @@ export const VAULT_STRUCTURE_LOCK = '@@vault-structure'
 const STRUCTURE_LOCK_KEY = 'structure'
 const documentLockKey = (path: string): string => `document:${path}`
 
+const heldStructure = new AsyncLocalStorage<boolean>()
+const allowedStructureSubstep = new AsyncLocalStorage<{ consumed: boolean }>()
+
 export function withVaultStructureLock<T>(operation: () => Promise<T>): Promise<T> {
-  return withInternalWriteLock(STRUCTURE_LOCK_KEY, operation)
+  const permit = allowedStructureSubstep.getStore()
+  if (heldStructure.getStore() && permit && !permit.consumed) {
+    permit.consumed = true
+    return operation()
+  }
+  return withInternalWriteLock(STRUCTURE_LOCK_KEY, () => heldStructure.run(true, operation))
+}
+
+export function withOwnedStructureSubstep<T>(operation: () => Promise<T>): Promise<T> {
+  if (!heldStructure.getStore()) throw new Error('Note batch substep requires structure ownership')
+  return allowedStructureSubstep.run({ consumed: false }, operation)
 }
 
 /**

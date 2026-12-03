@@ -62,6 +62,7 @@ export function parseFolderMoveJournalV4Object(value: unknown): FolderMoveJourna
   if (typeof entry.srcRel !== 'string' || typeof entry.destRel !== 'string') return null
   const srcRel = entry.srcRel
   const destRel = entry.destRel
+  if (entry.noteReparent !== undefined && entry.noteReparent !== true) return null
   const sourceDev = normalizeGenerationDecimal(entry.sourceDev, { positive: false })
   const sourceIno = normalizeGenerationDecimal(entry.sourceIno, { positive: true })
   if (sourceDev === null || sourceIno === null) return null

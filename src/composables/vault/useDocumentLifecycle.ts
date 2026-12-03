@@ -1,5 +1,6 @@
-import type { PostSummary } from '../../lib/api'
+import type { PostSummary, NoteBatchPreview, NoteBatchResult } from '../../lib/api'
 import {
+  applyNoteBatch,
   createFolder,
   createPost,
   deleteFolder,
@@ -40,7 +41,9 @@ export interface DocumentLifecycle {
     affectedPaths: readonly string[],
     updateReferences?: boolean,
     referencePaths?: readonly string[],
+    moveRevision?: string,
   ): Promise<{ path: string; moved: string[]; updatedReferences?: Array<{ path: string; raw: string; mtime: number }> }>
+  applyBatch?(plan: NoteBatchPreview, updateReferences: boolean): Promise<NoteBatchResult>
   deleteFile(
     path: string,
     options?: {
@@ -374,13 +377,14 @@ export function useDocumentLifecycle(options: LifecycleOptions): DocumentLifecyc
     }, lockAll)
   }
 
-  async function renameFolderLifecycle(
-    fromFolder: string,
-    toFolder: string,
+  async function runDocumentMoves<T extends { updatedReferences?: Array<{ path: string; raw: string; mtime: number }> }>(
     affectedPaths: readonly string[],
-    updateReferences = false,
-    referencePaths: readonly string[] = [],
-  ) {
+    referencePaths: readonly string[],
+    label: string,
+    execute: () => Promise<T>,
+    getMappings: (result: T) => Array<{ from: string; to: string }>,
+    mapCandidate: (result: T, path: string) => string | null,
+  ): Promise<T> {
     const mutationPaths = [...affectedPaths, ...referencePaths, ...options.getOpenDocumentPaths()]
     return withMutation(mutationPaths, async (barrier) => {
       const before = await identities(affectedPaths)
@@ -388,18 +392,14 @@ export function useDocumentLifecycle(options: LifecycleOptions): DocumentLifecyc
       const draftBarrier = options.prepareDraftFileMutation
         ? await options.prepareDraftFileMutation([...before, ...unresolvedDrafts])
         : null
-      let result: Awaited<ReturnType<typeof renameFolder>>
+      let result: T
       try {
-        result = await renameFolder(fromFolder, toFolder, updateReferences)
+        result = await execute()
       } catch (error) {
         await draftBarrier?.rollback()
         throw error
       }
-      const moved = new Set(result.moved)
-      const mappings = affectedPaths.flatMap((from) => {
-        const to = folderMapping(fromFolder, result.path, from)
-        return to && moved.has(to) ? [{ from, to }] : []
-      })
+      const mappings = getMappings(result)
       if (draftBarrier) {
         const byOldPath = new Map(before.map((identity) => [identity.documentPath, identity]))
         const after = await identities(mappings.map(({ to }) => to))
@@ -408,7 +408,7 @@ export function useDocumentLifecycle(options: LifecycleOptions): DocumentLifecyc
         const preserved: DraftDocumentIdentity[] = []
         const mismatched: DraftPathMapping[] = []
         const mismatches: DraftFileTransactionResult[] = unresolvedDrafts.map((draft) => {
-          const toPath = folderMapping(fromFolder, result.path, draft.documentPath)
+          const toPath = mapCandidate(result, draft.documentPath)
           if (toPath) {
             // Identity mismatch with a known server target: quarantine
             // via the barrier's mismatched channel (release at the
@@ -470,7 +470,7 @@ export function useDocumentLifecycle(options: LifecycleOptions): DocumentLifecyc
           options.renameOpenDocuments(mappings)
         } catch (error) {
           console.warn(
-            `[useDocumentLifecycle] Server folder rename ${fromFolder} → ${result.path} succeeded, but Tab migration threw:`,
+            `[useDocumentLifecycle] Server folder rename ${label} succeeded, but Tab migration threw:`,
             error,
           )
         } finally {
@@ -489,7 +489,7 @@ export function useDocumentLifecycle(options: LifecycleOptions): DocumentLifecyc
           // Server rename already succeeded — Tab migration is best
           // effort; swallow the error so the rename event still
           // publishes and refresh runs below.
-          console.warn(`[useDocumentLifecycle] Server rename folder ${fromFolder} → ${result.path} succeeded, but Tab migration threw:`, error)
+          console.warn(`[useDocumentLifecycle] Server rename folder ${label} succeeded, but Tab migration threw:`, error)
         }
       }
       for (const mapping of mappings) {
@@ -502,9 +502,33 @@ export function useDocumentLifecycle(options: LifecycleOptions): DocumentLifecyc
       }
       await applyAndPublishReferenceWrites(result.updatedReferences)
       barrier.commit(options.getOpenDocumentPaths())
-      await refreshBestEffort(`Rename folder ${fromFolder} to ${result.path}`)
+      await refreshBestEffort(label)
       return result
     }, true)
+  }
+
+  async function renameFolderLifecycle(
+    fromFolder: string,
+    toFolder: string,
+    affectedPaths: readonly string[],
+    updateReferences = false,
+    referencePaths: readonly string[] = [],
+    moveRevision?: string,
+  ) {
+    return runDocumentMoves(
+      affectedPaths, referencePaths, `Rename folder ${fromFolder} to ${toFolder}`,
+      () => moveRevision
+        ? renameFolder(fromFolder, toFolder, updateReferences, moveRevision)
+        : renameFolder(fromFolder, toFolder, updateReferences),
+      result => {
+        const moved = new Set(result.moved)
+        return affectedPaths.flatMap(from => {
+          const to = folderMapping(fromFolder, result.path, from)
+          return to && moved.has(to) ? [{ from, to }] : []
+        })
+      },
+      (result, path) => folderMapping(fromFolder, result.path, path),
+    )
   }
 
   async function deleteFileLifecycle(
@@ -601,23 +625,24 @@ export function useDocumentLifecycle(options: LifecycleOptions): DocumentLifecyc
     })
   }
 
-  async function deleteFolderLifecycle(
-    path: string,
+  async function runDocumentDeletes<T extends { deleted: string[] }>(
+    label: string,
+    execute: () => Promise<T>,
     affectedPaths: readonly string[],
     lifecycleOptions: {
       draftPolicy?: DraftDeletePolicy
       draftConfirmations?: readonly DraftDeleteConfirmation[]
     } = {},
-  ): Promise<{ deleted: string[] }> {
+  ): Promise<T> {
     return withMutation([...affectedPaths, ...options.getOpenDocumentPaths()], async (barrier) => {
       const before = await identities(affectedPaths)
       const unresolvedDrafts = await unresolvedDraftIdentities(affectedPaths, before)
       const draftBarrier = options.prepareDraftFileMutation
         ? await options.prepareDraftFileMutation([...before, ...unresolvedDrafts])
         : null
-      let result: { deleted: string[] }
+      let result: T
       try {
-        result = await deleteFolder(path, true)
+        result = await execute()
       } catch (error) {
         await draftBarrier?.rollback()
         throw error
@@ -687,9 +712,38 @@ export function useDocumentLifecycle(options: LifecycleOptions): DocumentLifecyc
         options.fileChanges.publish({ path: deletedPath, kind: 'delete', source: 'editor-lifecycle' })
       }
       barrier.commit(options.getOpenDocumentPaths())
-      await refreshBestEffort(`Delete folder ${path}`)
+      await refreshBestEffort(label)
       return result
     }, true)
+  }
+
+  function deleteFolderLifecycle(
+    path: string,
+    affectedPaths: readonly string[],
+    lifecycleOptions: {
+      draftPolicy?: DraftDeletePolicy
+      draftConfirmations?: readonly DraftDeleteConfirmation[]
+    } = {},
+  ) {
+    return runDocumentDeletes(`Delete folder ${path}`, () => deleteFolder(path, true), affectedPaths, lifecycleOptions)
+  }
+
+  async function applyBatchLifecycle(plan: NoteBatchPreview, updateReferences: boolean) {
+    if (plan.request.action === 'delete') {
+      // Keep existing recovery contents. The confirmation for the batch
+      // authorizes deleting disk entries, not discarding unsaved drafts.
+      const result = await runDocumentDeletes('Delete Note selection', async () => {
+        const batch = await applyNoteBatch(plan, false)
+        return { ...batch, deleted: batch.mappings.filter(mapping => mapping.to === null).map(mapping => mapping.from) }
+      }, plan.markdownPaths)
+      return result
+    }
+    return runDocumentMoves(
+      plan.markdownPaths, updateReferences ? plan.referencePaths : [],
+      'Move Note selection', () => applyNoteBatch(plan, updateReferences),
+      result => result.mappings.flatMap(({ from, to }) => to === null ? [] : [{ from, to }]),
+      (result, path) => result.mappings.find(mapping => mapping.from === path)?.to ?? null,
+    )
   }
 
   return {
@@ -697,6 +751,7 @@ export function useDocumentLifecycle(options: LifecycleOptions): DocumentLifecyc
     createFolder: createFolderLifecycle,
     renameFile,
     renameFolder: renameFolderLifecycle,
+    applyBatch: applyBatchLifecycle,
     deleteFile: deleteFileLifecycle,
     deleteFolder: deleteFolderLifecycle,
     captureDraftDeleteConfirmations,

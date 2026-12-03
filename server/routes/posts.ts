@@ -35,6 +35,7 @@ import {
   UnstableTextSnapshotError,
   type StableTextSnapshot,
 } from '../atomicTextWrite.js'
+import { verifyNoteBatchSource } from '../noteBatchSourceProof.js'
 import { withDocumentWriteLock, withDocumentWriteLocks, withVaultStructureLock } from '../documentWriteLock.js'
 import { getIndex as getLinkIndex } from '../linkIndex.js'
 import { prepareRenameReferenceJournal, type PreparedRenameReferenceJournal } from '../renameReferenceJournal.js'
@@ -596,7 +597,7 @@ postRoutes.patch('/api/posts/*', async (c) => {
   try { src = filePathFor(srcPath) } catch (e: any) { return bad(c, e.message) }
   if (!await exists(src)) return bad(c, 'not found', 404)
 
-  const body = await c.req.json().catch(() => null) as { name?: string; targetPath?: string; updateReferences?: boolean } | null
+  const body = await c.req.json().catch(() => null) as { name?: string; targetPath?: string; updateReferences?: boolean; noAutoSuffix?: boolean } | null
   if (!body || (body.name === undefined && body.targetPath === undefined)) {
     return bad(c, 'name or targetPath required')
   }
@@ -638,7 +639,7 @@ postRoutes.patch('/api/posts/*', async (c) => {
     return bad(c, 'managed Diary encrypted-body rename is unavailable until an adapter-aware owner exists', 422, 'diary-encrypted-rename-unsupported')
   }
   if (await exists(dest)) {
-    if (body.targetPath !== undefined && isInArchive(destPath)) {
+    if (body.targetPath !== undefined && !body.noAutoSuffix && isInArchive(destPath)) {
       const unique = await uniqueMoveTarget(dest, destPath)
       dest = unique.abs
       destPath = unique.rel
@@ -664,6 +665,7 @@ postRoutes.patch('/api/posts/*', async (c) => {
   return withDocumentWriteLocks([srcPath, destPath, ...plannedReferencePaths], async () => {
   if (!await exists(src)) return bad(c, 'not found', 404)
   if (await exists(dest)) return bad(c, 'destination exists', 409)
+  await verifyNoteBatchSource(srcPath)
   const sourceRaw = await fs.readFile(src, 'utf8')
   const sourceStat = await fs.stat(src)
   const referenceSnapshots: Array<{
@@ -951,6 +953,7 @@ postRoutes.delete('/api/posts/*', async (c) => {
     await fs.rename(staged, quarantine)
     await syncParentDirectoryBestEffort(quarantine)
   }
+  await verifyNoteBatchSource(splat)
   await fs.rename(abs, staged)
   await syncParentDirectoryBestEffort(staged)
   try {

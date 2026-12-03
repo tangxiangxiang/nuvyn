@@ -29,7 +29,7 @@ The shared archive protocol is enforced on both client and server:
 - the roots themselves cannot be renamed, deleted, or re-parented;
 - `archive/` is a recommended organizational area, not a permission boundary;
 - descendants of `archive/` use the same file and folder lifecycle rules as ordinary Nuvyn content;
-- files can use the existing move workflow, while folders retain create/rename/delete and do not support general cross-parent re-parenting;
+- files and ordinary folders can move between legal Note parents; a folder reparent keeps its basename and requires an explicit, revalidated plan;
 - the built-in Archive action defaults to `archive/<filename>` and retains collision handling.
 
 The server remains authoritative even if a client bypasses the interface. Filesystem confinement, authentication, history, recovery, and lifecycle safety remain independent of archive membership.
@@ -47,6 +47,12 @@ The server remains authoritative even if a client bypasses the interface. Filesy
 The date identity and future-date rules are server-authoritative. They do not alter authentication, path confinement, atomic writes, or the ordinary lifecycle used by other vault documents.
 
 ## Failure behavior
+
+### Note batch coordination
+
+A batch normalizes parent/child selection, validates every destination before writing, and fingerprints the physical source inventory and the reference plan. Ordinary Note sources and targets exclude the reserved Diary namespace. Batch archive is a predetermined move, with no automatic suffix. The coordinator holds the Vault mutation and structure barriers, revalidates source ownership inside the existing lifecycle steps, and records progress in SQLite schema v63. Reference writeback uses the final mapping for the whole batch and the ordinary expected-body save contract.
+
+The batch journal is a roll-forward checkpoint, not an atomic filesystem snapshot or a recycle bin. Once an individual step finishes, it is not implicitly undone if a later item fails. Startup first resolves existing per-item journals, then checks and resumes the batch. An ownership conflict or changed reference blocks completion without overwriting another writer. The API reports the batch as incomplete rather than returning success. A cross-parent V4 folder journal stays beside its original source, including when it describes a reverse move.
 
 Lifecycle code fails closed when ownership, source identity, or the current disk state is ambiguous. Startup recovery runs before the server begins accepting normal requests. See [Crash Recovery](crash-recovery.md).
 

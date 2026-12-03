@@ -24,7 +24,7 @@ The roots themselves cannot be renamed, deleted, or moved. Missing roots are cre
 - The top-level `archive` directory is reserved by Nuvyn so the built-in Archive action has a stable destination.
 - `archive/` descendants follow the same file and folder operations available to ordinary Nuvyn content.
 - Files can be created, edited, renamed, deleted, and moved within or out of the archive.
-- Folders can be created, renamed, and deleted normally. General folder re-parenting is not currently a Nuvyn capability.
+- Ordinary folders can also be moved into, within, or out of the Archive. Their name and directory structure are retained.
 - Content from any otherwise-legal location can be moved into `archive/`.
 - The built-in Archive action remains a convenience workflow and defaults to `archive/<filename>`, with its existing collision suffix handling.
 
@@ -45,6 +45,14 @@ The UI and server protect only the reserved root names. Filesystem confinement, 
 The file tree supports create, rename, move, recursive folder deletion, document properties, link-aware renames, and archive actions. Before a rename, Nuvyn can update incoming Wiki and Markdown references. Mutations are serialized against editor saves, History actions, and other lifecycle work; a conflicting operation is rejected instead of silently overwriting another writer.
 
 Reference updates cover ordinary documents only. An unrelated locked Diary does not block renaming a note or folder. References inside encrypted Diary bodies are not scanned or rewritten; those links may need manual adjustment after a rename. Managed Diary identities remain protected from rename and move.
+
+### Moving and selecting items
+
+Drag an ordinary folder onto a destination, use **Move to…** in its context menu, or focus the folder and press **Alt+M**. The destination dialog shows a read-only impact preview before applying the move. Roots and Diary are excluded as sources; Diary, the source, and its descendants are excluded as destinations. Existing destinations are never merged or overwritten.
+
+Use **Ctrl/Cmd-click** to toggle items, **Shift-click** to select a range of visible rows, and **Escape** to leave selection mode. On a touch layout, use **Select multiple** in the file tree or row menu, then tap to toggle items. Selecting a folder covers its descendants even if they are collapsed; the batch does not operate on them twice. From the context menu, move to a destination, archive to `archive/`, or delete the selection. Batch Archive rejects conflicts; the existing single-note shortcut retains its normal suffix behavior.
+
+Batch delete shows the affected paths, document and directory counts, known incoming Note links, and any affected open unsaved documents. Only the selected files and their folder contents are deleted. No unrelated resources are cleaned up, no new Trash is created, and no Git version is created automatically. Browser Recovery drafts are preserved where available; a version that was already committed can be investigated in History.
 
 See [Document Lifecycle Architecture](../architecture/document-lifecycle.md) for the implementation guarantees.
 

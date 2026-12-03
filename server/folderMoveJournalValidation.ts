@@ -30,6 +30,7 @@ import {
   isPhysicallyContained,
 } from './documentFileLifecycle.js'
 import { recoveryMarkerPrefix } from './technicalNamespace.js'
+import { isNoteFolderReparent } from './documentMutationPolicy.js'
 
 function validRelative(value: unknown): value is string {
   return typeof value === 'string'
@@ -182,7 +183,7 @@ function validateV4DirectoryManifest(journal: FolderMoveJournalV4): string | nul
  *   * structural validity of srcRel/destRel/entries/directories
  *     (no `.`, no leading slash, no backslash, no NUL)
  *   * srcRel !== destRel
- *   * same-parent directories (single-segment rename / delete-rollback)
+ *   * same-parent directories unless an explicit Note reparent is journaled
  *   * journal filename binds to srcRel (same parent + the
  *     `.${basename}.nuvyn-journal-` prefix)
  *   * physical containment of every endpoint AND per-entry path
@@ -202,10 +203,12 @@ export async function validateFolderMoveJournalV4Provenance(
   if (!validRelative(journal.destRel)) return `invalid destRel: ${journal.destRel}`
   if (journal.srcRel === journal.destRel) return 'srcRel must not equal destRel'
 
-  // Folder rename and delete rollback are same-parent protocols:
-  // the journal must live next to both endpoints.
-  if (parentRel(journal.srcRel) !== parentRel(journal.destRel)) {
+  const distinctParents = parentRel(journal.srcRel) !== parentRel(journal.destRel)
+  if (distinctParents && journal.noteReparent !== true) {
     return 'folder move endpoints must share one parent directory'
+  }
+  if (journal.noteReparent && (!distinctParents || !isNoteFolderReparent(journal.srcRel, journal.destRel))) {
+    return 'invalid Note folder reparent endpoints'
   }
 
   const filenameBindsSource = journalFilenameMatchesSource(

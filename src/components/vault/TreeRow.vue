@@ -37,6 +37,8 @@ const props = withDefaults(defineProps<{
   showPathHint?: boolean
   compact?: boolean
   duplicateTitles?: Set<string>
+  selectedRows?: ReadonlySet<string>
+  touchSelection?: boolean
   // Path → per-file match annotation from FileTree's search filter.
   // The whole map (not just this row's entry) is passed so the
   // recursive child rows can look up their own paths without
@@ -51,6 +53,9 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   select: [path: string, mode?: TabMode]
+  'choose-row': [path: string, kind: TreeNode['kind'], mode: 'toggle' | 'range' | 'touch' | 'context']
+  batch: [action: 'move' | 'archive' | 'delete']
+  'clear-selection': []
   toggle: [path: string]
   // `kind` is carried alongside `oldPath` / `path` so the parent can pick the
   // exact TreeNode from the (path-keyed) server tree. When a file and a
@@ -63,6 +68,8 @@ const emit = defineEmits<{
   rename: [oldPath: string, newName: string, kind: 'file' | 'folder']
   'request-rename': [path: string, kind: 'file' | 'folder']
   delete: [path: string, kind: 'file' | 'folder']
+  'request-folder-move': [path: string]
+  'archive-folder': [path: string]
   move: [srcPath: string, targetFolder: string, srcKind: 'file' | 'folder']
   'create-in': [folder: string, kind: 'file' | 'folder']
   // File only: archive-note moves inbox/* or literature/* straight
@@ -77,6 +84,9 @@ const { t } = useI18n()
 const treeItemRef = ref<HTMLElement | null>(null)
 
 const isFolder = computed(() => props.node.kind === 'folder')
+const isBatchRow = computed(() => canModify(props.node.path) && classifyDiaryPath(props.node.path) === 'outside')
+const isBatchSelected = computed(() => props.selectedRows?.has(props.node.kind + ':' + props.node.path) === true)
+const inBatchMode = computed(() => Boolean(props.selectedRows?.size || props.touchSelection))
 const isActive = computed(() => !isFolder.value && props.node.path === props.currentPath)
 const isExpanded = computed(() => isFolder.value && props.expandedSet.has(props.node.path))
 // Narrow the discriminated union for the children list. The computed
@@ -113,7 +123,8 @@ const canDeleteRow = computed(() => canModifyRow.value)
 // canMoveRow is the shared protected-root policy plus the Diary presentation
 // guard. The server remains the authority for the mutation policy.
 const canMoveRow = computed(() => canMove(props.node.path) && !isManagedDiaryPath(props.node.path))
-const canDragRow = computed(() => props.node.kind === 'file' && canMoveRow.value)
+const canMoveFolder = computed(() => isFolder.value && canMoveRow.value && classifyDiaryPath(props.node.path) === 'outside')
+const canDragRow = computed(() => !inBatchMode.value && (isFolder.value ? canMoveFolder.value : canMoveRow.value))
 const canCreateInRow = computed(() => isFolder.value && classifyDiaryPath(props.node.path) === 'outside')
 const canCreateFileChildRow = computed(() => canCreateInRow.value && canCreateFileChild(props.node.path))
 
@@ -170,16 +181,14 @@ function onDragStart(e: DragEvent) {
   // isProtectedRoot() then rejects with a confusing toast). Stop the event
   // here so only the row the user actually grabbed sets the drag payload.
   e.stopPropagation()
-  // Protected roots (inbox/literature/archive) cannot be re-parented. Folder
-  // re-parenting is also not currently a Nuvyn capability, so only files
-  // reach the normal drag path. Keep this guard for synthetic/custom events.
+  // Protected roots and the reserved Diary folders cannot be re-parented.
   if (!canDragRow.value) { e.preventDefault(); return }
   if (!e.dataTransfer) return
   e.dataTransfer.setData(PATH_MIME, props.node.path)
   // Carry the source kind in the payload too. Path is not enough to
   // disambiguate a file from a folder when they share a name (see
   // emit signature comment above); the defensive drop handler reads this
-  // back to reject synthetic folder moves as well.
+  // back to route files and folders through the correct lifecycle.
   e.dataTransfer.setData(KIND_MIME, props.node.kind)
   e.dataTransfer.effectAllowed = 'move'
   isDragging.value = true
@@ -249,9 +258,11 @@ const menuRef = ref<HTMLElement | null>(null)
 function showMenu(e: MouseEvent) {
   e.preventDefault()
   e.stopPropagation()
+  if (isBatchRow.value) emit('choose-row', props.node.path, props.node.kind, 'context')
   menuVisible.value = true
-  menuX.value = e.clientX
-  menuY.value = e.clientY
+  const point = e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : treeItemRef.value?.getBoundingClientRect()
+  menuX.value = point?.x ?? 0
+  menuY.value = point?.y ?? 0
   nextTick(() => {
     const menu = menuRef.value
     if (menu) {
@@ -284,14 +295,27 @@ function focusTreeItemAfterActivation() {
   treeItemRef.value?.focus({ preventScroll: true })
 }
 
+function onRowKeydown(event: KeyboardEvent) {
+  if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
+  event.preventDefault()
+  event.stopPropagation()
+  showMenu(new MouseEvent('contextmenu'))
+  nextTick(() => menuRef.value?.querySelector<HTMLElement>('button')?.focus())
+}
+
 function activateRow(event?: MouseEvent) {
+  if (event?.ctrlKey || event?.metaKey || event?.shiftKey || props.touchSelection) {
+    if (isBatchRow.value) emit('choose-row', props.node.path, props.node.kind, event?.shiftKey ? 'range' : 'toggle')
+    return
+  }
+  if (inBatchMode.value) emit('clear-selection')
   if (isFolder.value) emit('toggle', props.node.path)
   else emit('select', props.node.path, event?.detail === 0 ? 'pinned' : 'preview')
   focusTreeItemAfterActivation()
 }
 
 function pinRow() {
-  if (!isFolder.value) emit('select', props.node.path, 'pinned')
+  if (!isFolder.value && !inBatchMode.value) emit('select', props.node.path, 'pinned')
 }
 
 </script>
@@ -300,7 +324,7 @@ function pinRow() {
   <li
     ref="treeItemRef"
     class="tree-row"
-    :class="{ active: isActive, expanded: isExpanded, folder: isFolder, 'top-level': depth === 0, dragging: isDragging, 'drop-target': isDropTarget }"
+    :class="{ active: isActive, expanded: isExpanded, folder: isFolder, 'top-level': depth === 0, dragging: isDragging, 'drop-target': isDropTarget, 'batch-selected': isBatchSelected }"
     :style="{ '--depth': depth }"
     :data-tree-path="node.path"
     :data-tree-kind="node.kind"
@@ -308,7 +332,7 @@ function pinRow() {
     role="treeitem"
     :aria-level="depth + 1"
     :aria-expanded="isFolder ? isExpanded : undefined"
-    :aria-selected="!isFolder ? isActive : undefined"
+    :aria-selected="inBatchMode ? isBatchSelected : !isFolder ? isActive : undefined"
     :aria-label="!isFolder ? `${displayTitle}, ${node.path}` : node.name"
     :tabindex="focusedNodeKey === `${node.kind}:${node.path}` ? 0 : -1"
     :draggable="canDragRow"
@@ -319,6 +343,7 @@ function pinRow() {
     @dragover="onDragOver"
     @drop="onDrop"
     @contextmenu="showMenu"
+    @keydown="onRowKeydown"
     @focus="emit('focus', node.path, node.kind)"
   >
     <!-- .row-line is the *row's visible content* — chevron + icon +
@@ -392,6 +417,14 @@ function pinRow() {
              exception is a presentation guard; D2 server policy is authority.
              Render the create buttons first so the most-common action on
              a folder is the first thing under the cursor. -->
+        <template v-if="inBatchMode">
+          <NButton v-if="selectedRows?.size" attr-type="button" text :bordered="false" @click="menuAction(() => emit('batch', 'move'))">{{ t('file_tree.move_to') }}</NButton>
+          <NButton v-if="selectedRows?.size" attr-type="button" text :bordered="false" @click="menuAction(() => emit('batch', 'archive'))">{{ t('file_tree.batch_archive') }}</NButton>
+          <NButton v-if="selectedRows?.size" attr-type="button" text :bordered="false" class="danger" @click="menuAction(() => emit('batch', 'delete'))">{{ t('file_tree.batch_delete') }}</NButton>
+          <NButton attr-type="button" text :bordered="false" @click="menuAction(() => emit('clear-selection'))">{{ t('file_tree.batch_clear') }}</NButton>
+        </template>
+        <template v-else>
+          <NButton v-if="isBatchRow" attr-type="button" text :bordered="false" @click="menuAction(() => emit('choose-row', node.path, node.kind, 'touch'))">{{ t('file_tree.batch_select') }}</NButton>
         <template v-if="isFolder && canCreateInRow">
           <div class="tree-menu-label">{{ t('file_tree.create') }}</div>
           <NButton v-if="canCreateFileChildRow" attr-type="button" text :bordered="false" @click="menuAction(() => emit('create-in', node.path, 'file'))"><NIcon class="menu-icon" aria-hidden="true"><FilePlus /></NIcon>{{ t('file_tree.new_file') }}</NButton>
@@ -399,11 +432,14 @@ function pinRow() {
         </template>
         <div v-if="canRenameRow || canArchive" class="tree-menu-label">{{ t('file_tree.organize') }}</div>
         <NButton v-if="canRenameRow" attr-type="button" text :bordered="false" @click="menuAction(() => emit('request-rename', node.path, node.kind))"><NIcon class="menu-icon" aria-hidden="true"><Pencil /></NIcon>{{ t('file_tree.rename') }}<kbd>F2</kbd></NButton>
+        <NButton v-if="canMoveFolder" attr-type="button" text :bordered="false" @click="menuAction(() => emit('request-folder-move', node.path))"><NIcon class="menu-icon" aria-hidden="true"><Folder /></NIcon>{{ t('file_tree.move_to') }}<kbd>Alt+M</kbd></NButton>
+        <NButton v-if="canMoveFolder && !node.path.startsWith('archive/')" attr-type="button" text :bordered="false" @click="menuAction(() => emit('archive-folder', node.path))"><NIcon class="menu-icon" aria-hidden="true"><Archive /></NIcon>{{ t('file_tree.archive') }}</NButton>
         <NButton v-if="canArchive" attr-type="button" text :bordered="false" @click="menuAction(() => emit('archive-note', node.path))"><NIcon class="menu-icon" aria-hidden="true"><Archive /></NIcon>{{ t('file_tree.archive') }}</NButton>
         <div v-if="!isFolder" class="tree-menu-label">{{ t('file_tree.document') }}</div>
         <NButton v-if="!isFolder" attr-type="button" text :bordered="false" @click="menuAction(() => { treeItemRef?.focus({ preventScroll: true }); emit('export-document', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileExport /></NIcon>{{ t(isManagedDiaryPath(node.path) ? 'file_tree.export_pdf' : 'file_tree.export_document') }}</NButton>
         <div v-if="canDeleteRow" class="tree-menu-label">{{ t('file_tree.danger') }}</div>
         <NButton v-if="canDeleteRow" attr-type="button" text :bordered="false" class="danger" @click="menuAction(() => emit('delete', node.path, node.kind))"><NIcon class="menu-icon" aria-hidden="true"><Trash /></NIcon>{{ t('file_tree.delete') }}<kbd>Delete</kbd></NButton>
+        </template>
       </div>
     </Teleport>
 
@@ -421,11 +457,18 @@ function pinRow() {
         :show-path-hint="showPathHint"
         :compact="compact"
         :duplicate-titles="duplicateTitles"
+        :selected-rows="selectedRows"
+        :touch-selection="touchSelection"
+        @choose-row="(path, kind, mode) => emit('choose-row', path, kind, mode)"
+        @batch="action => emit('batch', action)"
+        @clear-selection="emit('clear-selection')"
         @select="(p, mode) => emit('select', p, mode)"
         @toggle="(p) => emit('toggle', p)"
         @rename="(oldP, n, kind) => emit('rename', oldP, n, kind)"
         @request-rename="(p, kind) => emit('request-rename', p, kind)"
         @delete="(p, kind) => emit('delete', p, kind)"
+        @request-folder-move="p => emit('request-folder-move', p)"
+        @archive-folder="p => emit('archive-folder', p)"
         @move="(src, folder, srcKind) => emit('move', src, folder, srcKind)"
         @create-in="(folder, kind) => emit('create-in', folder, kind)"
         @archive-note="(p) => emit('archive-note', p)"
@@ -435,3 +478,7 @@ function pinRow() {
     </ul>
   </li>
 </template>
+
+<style scoped>
+.tree-row.batch-selected > .row-line::before { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+</style>

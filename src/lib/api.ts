@@ -1,5 +1,6 @@
 import { authFetch, diaryAuthFetch } from './auth-session'
 import { authFetchForPath, authFetchForPaths } from './diary-request'
+import type { NoteBatchEntry } from '../../shared/noteBatchProtocol'
 import type { DiaryMoodIconConfig, DiaryMoodId } from '../../shared/diaryMood'
 
 export interface PostSummary {
@@ -331,10 +332,64 @@ export async function createFolder(path: string): Promise<{ path: string }> {
   }))
 }
 
-export async function renameFolder(srcPath: string, newPath: string, updateReferences = false): Promise<{ path: string; moved: string[]; updatedReferences?: Array<{ path: string; raw: string; mtime: number }> }> {
+export interface NoteBatchRequest {
+  action: 'move' | 'archive' | 'delete'
+  entries: NoteBatchEntry[]
+  destination?: string
+}
+
+export interface NoteBatchPreview {
+  request: NoteBatchRequest
+  entries: Array<NoteBatchEntry & { target: string | null }>
+  markdownPaths: string[]
+  fileCount: number
+  folderCount: number
+  referencePaths: string[]
+  skippedSources: string[]
+  revision: string
+}
+
+export interface NoteBatchResult {
+  entries: NoteBatchPreview['entries']
+  mappings: Array<{ from: string; to: string | null }>
+  updatedReferences: Array<{ path: string; raw: string; mtime: number }>
+}
+
+export async function previewNoteBatch(request: NoteBatchRequest): Promise<NoteBatchPreview> {
+  return jsonOrThrow<NoteBatchPreview>(await authFetch('/api/note-batch/preview', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request),
+  }))
+}
+
+export async function applyNoteBatch(plan: NoteBatchPreview, updateReferences: boolean): Promise<NoteBatchResult> {
+  return jsonOrThrow<NoteBatchResult>(await authFetch('/api/note-batch/apply', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ request: plan.request, revision: plan.revision, updateReferences }),
+  }))
+}
+
+export interface NoteFolderMovePreview {
+  source: string
+  destination: string
+  markdownPaths: string[]
+  directoryCount: number
+  fileCount: number
+  referencePaths: string[]
+  skippedSources: string[]
+  revision: string
+}
+
+export async function previewNoteFolderMove(source: string, destination: string): Promise<NoteFolderMovePreview> {
+  return jsonOrThrow<NoteFolderMovePreview>(await authFetch('/api/folders/move-preview', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ source, destination }),
+  }))
+}
+
+export async function renameFolder(srcPath: string, newPath: string, updateReferences = false, moveRevision?: string): Promise<{ path: string; moved: string[]; updatedReferences?: Array<{ path: string; raw: string; mtime: number }> }> {
   return jsonOrThrow<{ path: string; moved: string[]; updatedReferences?: Array<{ path: string; raw: string; mtime: number }> }>(await authFetchForPaths([srcPath, newPath], '/api/folders/' + splat(srcPath), {
     method: 'PATCH', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ newPath, updateReferences }),
+    body: JSON.stringify({ newPath, updateReferences, ...(moveRevision ? { operation: 'move', revision: moveRevision } : {}) }),
   }))
 }
 
