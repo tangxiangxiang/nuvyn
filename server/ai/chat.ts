@@ -41,6 +41,7 @@ import type { AiErrorCode } from './settings.js'
 import {
   clearChatBackendCache,
   getChatBackend,
+  isTransientProviderFailure,
   type NormalizedBlock,
   type NormalizedMessage,
   type NormalizedTool,
@@ -62,6 +63,7 @@ const FINANCE_HISTORICAL_FACT_GUARD = '\nHistorical conversation and memory can 
 const FINANCE_RECOVERY_INPUT_LIMIT = 12_000
 const FINANCE_FINAL_RESPONSE_RESERVE = 192
 const FINANCE_MUTATION_CONTEXT_RESERVE = 2_048
+const FINANCE_MAX_REPEAT_ONLY_ROUNDS = 2
 const FINANCE_TRUNCATED_HISTORY_NOTICE = '\nEarlier uncompacted conversation turns were omitted to stay within the context budget. An oversized prior summary may also be unavailable. Do not assume the visible history is complete.'
 
 // The Nuvyn context prompt (file layout, frontmatter schema, writing
@@ -296,17 +298,19 @@ export async function runChat(opts: RunChatOpts): Promise<{
   let fallbackMultipleScopes = false
   let recoveryDiagnostics: Record<string, unknown> | undefined
   const reasoning = resolveReasoningEffort(runtimeConfig, opts.model, Boolean(finance))
-  const reasoningDiagnostic = {
+  const reasoningFields = (reasoning: ReturnType<typeof resolveReasoningEffort>) => ({
     reasoningEffort: reasoning.effort ?? (reasoning.protocol ? 'max' : undefined),
     reasoningEffortSource: reasoning.source,
     reasoningEffortSent: Boolean(reasoning.effort),
-  }
+  })
+  const reasoningDiagnostic = reasoningFields(reasoning)
   let financeModelRounds = 0
   const financeRoundDiagnostics: Record<string, unknown>[] = []
   let estimatedInputTokens = 0
   let actualUsage: StreamRoundResult['usage']
   let toolResultTokens = 0
-  let toolLimitReason: 'context' | 'execution' | undefined
+  let toolLimitReason: 'context' | 'execution' | 'duplicate-reads' | undefined
+  let repeatOnlyRounds = 0
   const convo: NormalizedMessage[] = finance
     ? [{ role: 'user', content: opts.userContent }]
     : buildConvoFromHistory(
@@ -437,6 +441,10 @@ export async function runChat(opts: RunChatOpts): Promise<{
     role: 'user' as const,
     content: 'The Ledger tool budget for this turn is closed. Give the best natural-language answer supported by the observations already returned. State any relevant coverage gap and do not guess missing figures.',
   }
+  const repeatedReadInstruction = {
+    role: 'user' as const,
+    content: 'The last Ledger queries only repeated data already verified for this turn. Answer the original question directly from the existing observations. State any relevant coverage gaps and do not guess missing figures.',
+  }
   const interruptionNotice = (length: boolean) => length
     ? (chinese ? '回答因长度限制未完成，部分分析内容可能缺失。' : 'The response reached the length limit. Part of the analysis may be missing.')
     : (chinese ? '回答未完整结束，部分分析内容可能缺失。' : 'The response ended before it was complete. Part of the analysis may be missing.')
@@ -457,7 +465,9 @@ export async function runChat(opts: RunChatOpts): Promise<{
   const appendRoundDiagnostic = (diagnostic: Record<string, unknown>) => {
     if (financeRoundDiagnostics.length < 64) financeRoundDiagnostics.push(diagnostic)
   }
-  const attemptFinalAnswerRecovery = async (reason: 'incomplete-output' | 'context-limit'): Promise<string | undefined> => {
+  const attemptFinalAnswerRecovery = async (
+    reason: 'incomplete-output' | 'context-limit' | 'provider-interruption',
+  ): Promise<string | undefined> => {
     if (!finance || !recoveryScope || finalRecoveryAttempted || opts.signal?.aborted || !finance.hasObservations()) return
     requireFinanceAccess()
     finalRecoveryAttempted = true
@@ -467,7 +477,7 @@ export async function runChat(opts: RunChatOpts): Promise<{
       `Ledger business date is ${recoveryScope.today} in ${opts.ledgerAnalysis!.timezone}.`,
       LEDGER_FINANCE_FACT_RULES,
       LEDGER_FINANCE_DATA_GUARD,
-      'Use scope and coverage metadata to identify partial periods and samples. Recovery may omit observations or detail rows; disclose material gaps. Truncated details do not invalidate authoritative totals. Do not call tools, write Memory, create or modify Skills, or claim any operation that was not performed.',
+      'Give the answer directly from the closest verified scope. For a monthly trend, use its monthly projection and explain material changes; keep separate ranges separate. Distinguish observed changes from possible explanations. Disclose missing periods or material gaps using the coverage metadata. Truncated details do not invalidate authoritative totals. Do not call tools, write Memory, create or modify Skills, or claim any operation that was not performed.',
     ].join('\n')
     const baseContent = [
       `User question: ${opts.userContent}`,
@@ -489,10 +499,10 @@ export async function runChat(opts: RunChatOpts): Promise<{
     const diagnostic: Record<string, unknown> = {
       round, protocol: runtimeConfig.provider, model: runtimeConfig.model,
       toolCallCount: 0, toolTypes: [], duplicateReadCount: 0,
-      estimatedInputTokens: recoveryInputTokens, ...reasoningDiagnostic,
+      estimatedInputTokens: recoveryInputTokens, ...reasoningFields(resolveReasoningEffort(runtimeConfig, opts.model, 'final-recovery')),
       maxOutputTokens: financeBudget.maxOutputTokens, visibleTextLength: 0,
       rawFinishReason: null, finishReason: 'pending', providerStateReturned: false,
-      providerStateReused: false, contextRecovery: reason === 'context-limit', finalRecovery: true,
+      providerStateReused: false, contextRecovery: reason === 'context-limit', finalRecovery: true, finalRecoveryReason: reason,
     }
     appendRoundDiagnostic(diagnostic)
     const tokens: string[] = []
@@ -501,7 +511,7 @@ export async function runChat(opts: RunChatOpts): Promise<{
       const recovered = await backend.streamRound({
         db: opts.db, model: opts.model, runtimeConfig, system,
         messages: [recoveryMessage], tools: [], maxOutputTokens: financeBudget.maxOutputTokens,
-        financeReasoning: true, reportUsage: true, signal: opts.signal, onToken: (text) => { tokens.push(text) },
+        financeReasoning: 'final-recovery', reportUsage: true, signal: opts.signal, onToken: (text) => { tokens.push(text) },
       })
       requireFinanceAccess()
       actualUsage = recovered.usage
@@ -617,10 +627,11 @@ export async function runChat(opts: RunChatOpts): Promise<{
               finishReason: 'error',
               failureKind: 'provider',
             })
-            const fallback = financeFactsFallback()
+            const recovered = isTransientProviderFailure(error) ? await attemptFinalAnswerRecovery('provider-interruption') : undefined
+            const fallback = recovered ?? financeFactsFallback()
             if (!fallback) throw error
-            deterministicFactsFallback = true
-            result = { text: fallback, toolCalls: [], finishReason: 'stop', rawFinishReason: 'provider-error' }
+            if (!recovered) deterministicFactsFallback = true
+            result = { text: fallback, toolCalls: [], finishReason: 'stop', rawFinishReason: recovered ? 'recovered' : 'provider-error' }
           } else {
             if (currentRoundDiagnostic) Object.assign(currentRoundDiagnostic, {
               finishReason: 'error',
@@ -664,9 +675,16 @@ export async function runChat(opts: RunChatOpts): Promise<{
         }
         if (result.finishReason === 'tool_calls' && result.toolCalls.length > 0) {
           const calls = result.toolCalls
-          const callMessage: NormalizedMessage = { role: 'assistant', content: calls.map((tc) => ({
+          const callBlocks: NormalizedBlock[] = calls.map((tc) => ({
             type: 'tool_use', id: tc.id, name: tc.name, input: tc.input,
-          })), ...(result.providerState ? { providerState: result.providerState } : {}) }
+          }))
+          // MiniMax's OpenAI protocol expects the full assistant turn alongside
+          // reasoning_content. Anthropic already replays its original blocks.
+          if (reasoning.protocol === 'openai' && result.text) callBlocks.unshift({ type: 'text', text: result.text })
+          const callMessage: NormalizedMessage = {
+            role: 'assistant', content: callBlocks,
+            ...(result.providerState ? { providerState: result.providerState } : {}),
+          }
           if (currentRoundDiagnostic) Object.assign(currentRoundDiagnostic, {
             toolCallCount: calls.length,
             toolTypes: calls.map(({ name }) => name),
@@ -685,6 +703,7 @@ export async function runChat(opts: RunChatOpts): Promise<{
           if (!toolLimitReason && finance.beginBatch(calls.length)) {
             convo.push(callMessage)
             let reading = false
+            let duplicateReads = 0
             for (const [ordinal, tc] of result.toolCalls.entries()) {
               requireFinanceAccess()
               const activity: FinanceActivity = {
@@ -714,26 +733,29 @@ export async function runChat(opts: RunChatOpts): Promise<{
                   reading = true
                 }
               }, available)
-              if (currentRoundDiagnostic && tc.name === 'read_ledger' && status === 'reused') {
-                currentRoundDiagnostic.duplicateReadCount = Number(currentRoundDiagnostic.duplicateReadCount) + 1
-              }
+              if (tc.name === 'read_ledger' && status === 'reused') duplicateReads++
               activity.status = status
               await emit(opts.onEvent, { type: 'finance_activity', activity: { ...activity } })
-                const toolMessage: NormalizedMessage = {
-                  role: 'tool', tool_call_id: tc.id, content,
-                  ...(status === 'failed' ? { isError: true } : {}),
-                }
+              const toolMessage: NormalizedMessage = {
+                role: 'tool', tool_call_id: tc.id, content,
+                ...(status === 'failed' ? { isError: true } : {}),
+              }
               toolResultTokens += estimateMessageTokens(toolMessage)
               convo.push(toolMessage)
             }
+            if (currentRoundDiagnostic) currentRoundDiagnostic.duplicateReadCount = duplicateReads
+            repeatOnlyRounds = duplicateReads === calls.length ? repeatOnlyRounds + 1 : 0
             if (!finance.canQuery()) {
               toolLimitReason = 'execution'
               convo.push(finalFinanceInstruction)
+            } else if (repeatOnlyRounds >= FINANCE_MAX_REPEAT_ONLY_ROUNDS) {
+              toolLimitReason = 'duplicate-reads'
+              convo.push(repeatedReadInstruction)
             }
             await emit(opts.onEvent, { type: 'finance_progress', phase: 'analyzing' })
             continue
           }
-          if (convo.at(-1)?.content !== finalFinanceInstruction.content) {
+          if (convo.at(-1) !== finalFinanceInstruction && convo.at(-1) !== repeatedReadInstruction) {
             toolLimitReason ??= 'execution'
             convo.push(finalFinanceInstruction)
             continue
@@ -741,7 +763,7 @@ export async function runChat(opts: RunChatOpts): Promise<{
         }
 
         const limitations = finance.limitations()
-        const coverage = { ...limitations, exhausted: Boolean(toolLimitReason) || limitations.exhausted }
+        const coverage = { ...limitations, exhausted: toolLimitReason === 'context' || toolLimitReason === 'execution' || limitations.exhausted }
         const answer = result.text || financeTokens.join('')
         let finalAnswer = answer.trim()
         let emitModelChunks = Boolean(finalAnswer && answer === financeTokens.join('') && financeTokens.length)

@@ -17,7 +17,7 @@ export function miniMaxM31Protocol(
   } catch {
     return
   }
-  if (url.protocol !== 'https:' || url.hostname !== 'api.minimax.io' || url.port
+  if (url.protocol !== 'https:' || (url.hostname !== 'api.minimax.io' && url.hostname !== 'api.minimax.cn') || url.port
     || url.username || url.password || url.search || url.hash) return
   const path = url.pathname.replace(/\/+$/, '')
   if (config.provider === 'anthropic' && path === '/anthropic') return 'anthropic'

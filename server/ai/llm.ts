@@ -25,7 +25,7 @@
 import Anthropic from '@anthropic-ai/sdk'
 import type { Message } from '@anthropic-ai/sdk/resources/messages/messages'
 import OpenAI from 'openai'
-import { ChatError, providerContextLimit } from './errors.js'
+import { AiTransientProviderError, ChatError, providerContextLimit } from './errors.js'
 import { anthropicTokenUsage, openAiTokenUsage, type AiTokenUsage } from './provider-usage.js'
 import { getDb } from '../db.js'
 import {
@@ -48,6 +48,21 @@ function errorMessage(error: unknown): string {
 
 function safeProviderErrorMessage(error: unknown, apiKey: string): string {
   return errorMessage(error).split(apiKey).join('[redacted]')
+}
+
+/** Limit answer-only recovery to explicit upstream or connection failures. */
+export function isTransientProviderFailure(error: unknown): boolean {
+  if (error instanceof AiTransientProviderError) return true
+  if (!(error instanceof Error)) return false
+  const { status } = error as Error & { status?: number }
+  if (status !== undefined) return [408, 500, 502, 503, 504, 529].includes(status)
+  return Boolean((OpenAI.APIConnectionError && error instanceof OpenAI.APIConnectionError)
+    || (Anthropic.APIConnectionError && error instanceof Anthropic.APIConnectionError))
+}
+
+function providerStreamError(error: unknown, message = errorMessage(error)): ChatError {
+  return providerContextLimit(error)
+    ?? (isTransientProviderFailure(error) ? new AiTransientProviderError(message) : new ChatError('llm-error', message))
 }
 
 /** Only retry when the provider explicitly rejects the legacy parameter. A
@@ -315,7 +330,7 @@ export interface StreamRoundOpts {
   /** Optional per-request output cap. Omitted requests keep the shared default. */
   maxOutputTokens?: number
   reportUsage?: boolean
-  financeReasoning?: boolean
+  financeReasoning?: true | 'final-recovery'
   signal?: AbortSignal
 }
 
@@ -548,7 +563,7 @@ class OpenAIBackend implements ChatBackend {
           'openai-tools-unsupported',
         )
       }
-      throw new ChatError('llm-error', safeProviderErrorMessage(err, cfg.apiKey))
+      throw providerStreamError(err, safeProviderErrorMessage(err, cfg.apiKey))
     }
 
     /* OpenAI streams ChatCompletionChunk objects. Each chunk may carry
@@ -683,11 +698,11 @@ export async function pumpStream(
       onToken(text)
     })
     stream.on('error', (err: Error) => {
-      reject(providerContextLimit(err) ?? new ChatError('llm-error', err.message))
+      reject(providerStreamError(err))
     })
     stream.finalMessage()
       .then((m) => resolve({ text: fullText, finalMessage: m as Message }))
-      .catch((err: Error) => reject(providerContextLimit(err) ?? new ChatError('llm-error', err.message)))
+      .catch((err: Error) => reject(providerStreamError(err)))
     signal?.addEventListener('abort', () => {
       reject(new ChatError('aborted'))
     })

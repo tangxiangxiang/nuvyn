@@ -61,6 +61,7 @@ describe('Finance model context budget', () => {
       expect(resolveReasoningEffort({ ...config, reasoningEffort: 'xhigh' }, config.model, true))
         .toEqual({ protocol: provider, effort: 'xhigh', source: 'profile' })
       expect(resolveReasoningEffort({ ...config, reasoningEffort: 'max' }, 'agnes-2.5-flash', true)).not.toHaveProperty('effort')
+      expect(resolveReasoningEffort(config, 'agnes-2.5-flash', 'final-recovery')).not.toHaveProperty('effort')
       expect(resolveReasoningEffort({ ...config, provider: provider === 'openai' ? 'anthropic' : 'openai' }, config.model, true)).not.toHaveProperty('effort')
       expect(resolveReasoningEffort({ ...config, baseURL: 'https://api.minimax.io.example/v1' }, config.model, true)).not.toHaveProperty('effort')
     },

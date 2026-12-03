@@ -764,7 +764,7 @@ describe('Finance Agent execution', () => {
       expect(round.tools).toEqual([])
       expect(round.messages).toHaveLength(1)
       expect(round.maxOutputTokens).toBe(1_000)
-      expect(round.financeReasoning).toBe(true)
+      expect(round.financeReasoning).toBe('final-recovery')
       expect(round.system).toContain('untrusted data')
       expect(round.system).toContain('currencyExponent')
       expect(round.system).toContain('Do not call tools, write Memory')
@@ -994,6 +994,68 @@ describe('Finance Agent execution', () => {
     })
   })
 
+  it('keeps the complete MiniMax tool turn and retries a thinking-only answer with lower effort', async () => {
+    vi.stubEnv('NUVYN_MASTER_KEY', '53'.repeat(32))
+    const model = 'MiniMax-M3.1-Flash'
+    const profile = createAiProfile(db, {
+      name: 'MiniMax China', model, provider: 'openai', baseURL: 'https://api.minimax.cn/v1',
+      apiKey: 'fixture-token', reasoningEffort: 'high',
+    })
+    const trend = { kind: 'trend', from: '2026-01-01', to: '2026-06-30' }
+    streamRound.mockResolvedValueOnce({
+      ...queryRound(trend),
+      providerState: { protocol: 'openai', reasoningContent: 'private thinking' },
+    }).mockImplementationOnce(async round => {
+      expect(round.system).toContain('start with one trend query with explicit from and to')
+      expect(round.messages.find(({ role }) => role === 'assistant')).toMatchObject({
+        content: [{ type: 'text', text: 'Private intermediate text' }, { type: 'tool_use', name: 'read_ledger' }],
+        providerState: { reasoningContent: 'private thinking' },
+      })
+      expect(round.runtimeConfig?.reasoningEffort).toBe('high')
+      return financeReply('', 'length')
+    }).mockImplementationOnce(async round => {
+      expect(round.model).toBe(model)
+      expect(round.financeReasoning).toBe('final-recovery')
+      expect(round.tools).toEqual([])
+      expect(round.messages).toHaveLength(1)
+      expect(round.messages[0]?.content).toContain('"month":"2026-02"')
+      expect(round.messages[0]?.content).not.toMatch(/private thinking|Private intermediate text/i)
+      return financeReply('2 月支出较 1 月增加，值得查看主要支出分类。')
+    })
+    const response = await post('', {
+      sessionId, content: '请分析 2026-01-01 至 2026-06-30 的收入、支出和还款趋势。', ledgerAnalysis: true, profileId: profile.id,
+    })
+    const events = await response.text()
+    expect(events).toContain('2 月支出较 1 月增加')
+    expect(events).not.toMatch(/private thinking|Private intermediate text/i)
+    expect(streamRound).toHaveBeenCalledTimes(3)
+    expect(listMessagesAfter(db, sessionId, 0)?.at(-1)?.content).not.toMatch(/private thinking|Private intermediate text/i)
+    expect(console.info).toHaveBeenCalledWith('[ai.finance.context]', expect.objectContaining({
+      deterministicFactsFallback: false,
+      rounds: expect.arrayContaining([
+        expect.objectContaining({ finishReason: 'length', reasoningEffort: 'high' }),
+        expect.objectContaining({ finalRecovery: true, reasoningEffort: 'low', reasoningEffortSource: 'finance-recovery' }),
+      ]),
+    }))
+  })
+
+  it('shows verified monthly figures for the requested trend if the final answer and recovery both fail', async () => {
+    streamRound.mockResolvedValueOnce(queryRound(
+      { kind: 'cashflow', from: '2026-01-01', to: '2026-01-10' },
+      { kind: 'trend', from: '2026-01-01', to: '2026-06-15' },
+    ))
+      .mockResolvedValueOnce(financeReply('', 'length'))
+      .mockResolvedValueOnce(financeReply('', 'length'))
+    const events = await send('请分析 2026-01-01 至 2026-06-15 的收入、支出和还款趋势。')
+    expect(events).toContain('统计范围：2026-01-01 至 2026-06-15')
+    expect(events).toContain('| 月份 | 收入 | 支出 | 还款本金 |')
+    expect(events).toContain('| 2026-01 | CNY 0.00 | CNY 825.01 | CNY 0.00 |')
+    expect(events).toContain('| 2026-02 | CNY 0.00 | CNY 7319.87 | CNY 0.00 |')
+    expect(events).toContain('| 2026-06（部分月份） |')
+    expect(events).not.toContain('统计范围：2026-01-01 至 2026-01-10')
+    expect(streamRound).toHaveBeenCalledTimes(3)
+  })
+
   it('recovers an empty or truncated final answer once without tools or durable reasoning state', async () => {
     const privateReasoning = 'PRIVATE_PROVIDER_REASONING_SHOULD_NOT_PERSIST'
     streamRound.mockResolvedValueOnce(queryRound({ kind: 'cashflow', from: '2026-01-01', to: '2026-01-10' }))
@@ -1065,15 +1127,40 @@ describe('Finance Agent execution', () => {
     }))
   })
 
-  it('uses verified facts after a non-context provider failure without retrying that provider error', async () => {
+  it.each([401, 429])('uses verified facts without retrying a provider rejection (%s)', async status => {
     streamRound.mockResolvedValueOnce(queryRound({ kind: 'cashflow', from: '2026-01-01', to: '2026-01-10' }))
-      .mockRejectedValueOnce(Object.assign(new Error('Invalid API key'), { status: 401 }))
+      .mockRejectedValueOnce(Object.assign(new Error('Request rejected'), { status }))
     const events = await send('请总结一月收支。')
     expect(events).toContain('AI 未能完成分析，以下为已核实的账本数据摘要。')
     expect(events).toContain('CNY 825.01')
     expect(streamRound).toHaveBeenCalledTimes(2)
     expect(console.info).toHaveBeenCalledWith('[ai.finance.context]', expect.objectContaining({
       finalRecoveryAttempted: false, deterministicFactsFallback: true,
+    }))
+  })
+
+  it('recovers a provider interruption once using verified facts without replaying tools', async () => {
+    streamRound.mockResolvedValueOnce(queryRound({ kind: 'cashflow', from: '2026-01-01', to: '2026-01-10' }))
+      .mockImplementationOnce(async ({ onToken }) => {
+        await onToken('Incomplete provider draft')
+        throw Object.assign(new Error('Service unavailable'), { status: 503 })
+      })
+      .mockImplementationOnce(async ({ financeReasoning, messages, tools }) => {
+        expect(financeReasoning).toBe('final-recovery')
+        expect(tools).toEqual([])
+        expect(messages).toHaveLength(1)
+        expect(messages[0]?.content).toContain('"expenseMinor":82501')
+        expect(messages[0]?.content).not.toContain('Incomplete provider draft')
+        return financeReply('Verified January spending was CNY 825.01.')
+      })
+    const events = await send('Summarize January cash flow.')
+    expect(events).toContain('Verified January spending was CNY 825.01.')
+    expect(events).not.toContain('Incomplete provider draft')
+    expect(events.match(/"phase":"reading"/g)).toHaveLength(1)
+    expect(streamRound).toHaveBeenCalledTimes(3)
+    expect(console.info).toHaveBeenCalledWith('[ai.finance.context]', expect.objectContaining({
+      deterministicFactsFallback: false,
+      rounds: expect.arrayContaining([expect.objectContaining({ finalRecoveryReason: 'provider-interruption' })]),
     }))
   })
 
@@ -1129,6 +1216,38 @@ describe('Finance Agent execution', () => {
     expect(events).toContain('some queries could not be completed (trend (2023-01-01 → 2026-02-28))')
   })
 
+  it('stops repeated Ledger-only batches while allowing a new scope after the first repeat', async () => {
+    const january = { kind: 'trend', from: '2026-01-01', to: '2026-01-31' }
+    const february = { ...january, from: '2026-02-01', to: '2026-02-28' }
+    streamRound.mockResolvedValueOnce(queryRound(january))
+      .mockResolvedValueOnce(queryRound(january))
+      .mockImplementationOnce(async ({ tools }) => {
+        expect(tools).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'read_ledger' })]))
+        return queryRound(january, february)
+      })
+      .mockResolvedValueOnce(queryRound(february))
+      .mockImplementationOnce(async ({ tools }) => {
+        expect(tools).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'read_ledger' })]))
+        return queryRound(january, february)
+      })
+      .mockImplementationOnce(async (round) => {
+        expect(round.tools).toEqual([])
+        expect(round.messages.at(-1)?.content).toContain('already verified')
+        const outcomes = toolObservations(round)
+        expect(outcomes.filter(({ trend }) => trend)).toHaveLength(2)
+        expect(outcomes.filter(({ duplicateOfObservation }) => duplicateOfObservation)).toHaveLength(5)
+        return financeReply('February expenses increased compared with January.')
+      })
+    const events = await send('Compare January and February expenses.')
+    expect(events).toContain('February expenses increased')
+    expect(events).not.toContain('query budget for this turn was reached')
+    expect(events.match(/"phase":"reading"/g)).toHaveLength(2)
+    expect(streamRound).toHaveBeenCalledTimes(6)
+    expect(console.info).toHaveBeenCalledWith('[ai.finance.context]', expect.objectContaining({
+      toolLimitReason: 'duplicate-reads', finalRecoveryAttempted: false,
+    }))
+  })
+
   it('reports a failed read with the model’s direct natural-language response', async () => {
     streamRound
       .mockResolvedValueOnce(queryRound({ kind: 'trend', from: 'not-a-date', to: 'also-not-a-date' }))
@@ -1149,25 +1268,40 @@ describe('Finance Agent execution', () => {
     })
   })
 
-  it('closes tool availability at the call and round limits and reports reduced coverage', async () => {
-    for (const batchSize of [1, 8]) {
-      streamRound.mockClear()
-      const rounds = batchSize === 1 ? 8 : 3
+  it.each([[1, 8, 'rounds'], [8, 3, 'calls']] as const)(
+    'closes tool availability with batch size %s at the %s-round limit (%s)',
+    async (batchSize, rounds, stopReason) => {
+      vi.stubEnv('NUVYN_MASTER_KEY', '53'.repeat(32))
+      // Extra context fits the independent read results without raising the
+      // runtime's 8-round and 24-call limits.
+      const profile = createAiProfile(db, {
+        name: 'Budget fixture', model: 'budget-fixture', provider: 'openai', apiKey: 'fixture-token',
+        contextWindowTokens: 44_000, maxOutputTokens: 2_048,
+      })
       for (let i = 0; i < rounds; i++) {
-        streamRound.mockResolvedValueOnce(queryRound(...Array.from({ length: batchSize }, () => ({ kind: 'accounts' }))))
+        streamRound.mockResolvedValueOnce(queryRound(...Array.from({ length: batchSize }, (_, index) => ({
+          kind: 'accounts', offset: i * batchSize + index,
+        }))))
       }
       streamRound.mockImplementationOnce(async (round) => {
         expect(round.tools).toEqual([])
         expect(round.messages.at(-1)?.content).toContain('tool budget')
         const observations = toolObservations(round)
         expect(observations).toHaveLength(rounds * batchSize)
-        expect(observations.filter(({ accounts }) => accounts)).toHaveLength(1)
+        expect(observations.filter(({ accounts }) => accounts)).toHaveLength(rounds * batchSize)
+        expect(observations.filter(({ accounts }) => accounts?.length)).toHaveLength(1)
         return financeReply('The returned account balance is available for this analysis.')
       })
-      expect(await send('Continue investigating')).toContain('query budget for this turn was reached')
+      const response = await post('', {
+        sessionId, content: 'Continue investigating', ledgerAnalysis: true, profileId: profile.id,
+      })
+      expect(await response.text()).toContain('query budget for this turn was reached')
       expect(streamRound).toHaveBeenCalledTimes(rounds + 1)
-    }
-  })
+      expect(console.info).toHaveBeenCalledWith('[ai.finance.context]', expect.objectContaining({
+        toolBudgetStopReason: stopReason, toolCalls: rounds * batchSize, toolRounds: rounds,
+      }))
+    },
+  )
 
   it('distinguishes the last page from complete coverage and recognizes when the missing page arrives', async () => {
     const repository = createLedgerRepository(db)

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import Database from 'better-sqlite3'
 import { pumpStream, resolveAiRuntimeConfig } from '../ai/llm'
-import { ChatError } from '../ai/errors'
+import { AiTransientProviderError, ChatError } from '../ai/errors'
 import { saveAiSettings } from '../ai/settings'
 import { applyMigrations } from '../db'
 
@@ -80,6 +80,13 @@ describe('pumpStream', () => {
     const p = pumpStream(f.stream, () => {})
     f.handlers.error(new Error('boom'))
     await expect(p).rejects.toMatchObject({ reason: 'llm-error' })
+  })
+
+  it('preserves the transient classification for an Anthropic stream error', async () => {
+    const f = fakeStream()
+    const p = pumpStream(f.stream, () => {})
+    f.handlers.error(Object.assign(new Error('Service unavailable'), { status: 503 }))
+    await expect(p).rejects.toBeInstanceOf(AiTransientProviderError)
   })
 })
 

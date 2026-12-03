@@ -39,8 +39,8 @@ function factsForScope(observations: readonly FinanceObservedFact[], context: Fi
   const periods = requestedPeriods(context)
   const priority = ({ observation: { query } }: FinanceObservedFact) => {
     const match = 'from' in query ? periods.findIndex(period => query.from === period.from && query.to === period.to) : -1
-    const summary = { cashflow: 0, accounts: 0, repayment: 0, trend: 0, wealth: 0, spending: 0, details: 1, categories: 2 }[query.kind]
-    return (match < 0 ? periods.length : match) * 3 + summary
+    const summary = { trend: 0, cashflow: 1, accounts: 1, repayment: 1, wealth: 1, spending: 1, details: 2, categories: 3 }[query.kind]
+    return (match < 0 ? periods.length : match) * 4 + summary
   }
   return [...observations].sort((a, b) => priority(a) - priority(b) || a.id - b.id)
 }
@@ -55,6 +55,21 @@ function projectionFormat(result: Projection) {
     if (currencyExponentFor(currency) !== currencyExponent) return
     return (value: unknown) => number(value) ? `${currency} ${formatMinorToDecimal(value, currency)}` : undefined
   } catch { return }
+}
+
+function renderMonthlyTrend(result: Projection, format: NonNullable<ReturnType<typeof projectionFormat>>, chinese: boolean) {
+  if (!Array.isArray(result.trend)) return
+  const partial = new Set(Array.isArray(result.partialMonths) ? result.partialMonths : [])
+  const rows = result.trend.flatMap((point: Projection) => {
+    const { month, incomeMinor, expenseMinor, repaymentMinor } = point
+    const amounts = [incomeMinor, expenseMinor, repaymentMinor].map(format)
+    if (typeof month !== 'string' || !/^\d{4}-\d{2}$/.test(month) || amounts.some(amount => amount === undefined)) return []
+    const label = partial.has(month) ? month + (chinese ? '（部分月份）' : ' (partial)') : month
+    return [`| ${label} | ${amounts.join(' | ')} |`]
+  })
+  if (!rows.length) return
+  const header = chinese ? '| 月份 | 收入 | 支出 | 还款本金 |' : '| Month | Income | Expenses | Repayment principal |'
+  return [header, '| --- | ---: | ---: | ---: |', ...rows].join('\n')
 }
 
 export function renderFinanceFactsFallback(
@@ -106,13 +121,14 @@ export function renderFinanceFactsFallback(
       const amount = format(value)
       return amount === undefined ? [] : [`${chinese ? zh : en}：${amount}`]
     })
-    if (!amounts.length) continue
+    const trend = query.kind === 'trend' ? renderMonthlyTrend(result, format, chinese) : undefined
+    if (!amounts.length && !trend) continue
     availableSections++
     if (sections.length >= 8) continue
     if (period && 'to' in query && query.to?.startsWith(currentMonth) && query.to <= context.today) {
       label += chinese ? '（当月仅覆盖至所列日期）' : ' (current month through the listed date)'
     }
-    sections.push([label, ...amounts].join('\n'))
+    sections.push(trend ? `${label}\n\n${trend}` : [label, ...amounts].join('\n'))
     types.add(query.kind)
     if (period) scopes.add(period)
   }

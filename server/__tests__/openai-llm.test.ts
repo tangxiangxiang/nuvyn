@@ -4,7 +4,7 @@ import { applyMigrations } from '../db'
 import { saveAiSettings } from '../ai/settings'
 import * as sessions from '../ai/sessions'
 import * as messages from '../ai/messages'
-import { ChatError } from '../ai/errors'
+import { AiTransientProviderError, ChatError } from '../ai/errors'
 
 const { createRef } = vi.hoisted(() => ({
   createRef: { value: vi.fn() },
@@ -156,11 +156,11 @@ describe('OpenAI Chat Completions backend', () => {
     expect(result.toolCalls).toEqual([{ id: 'call_123', name: 'read_file', input: { path: 'notes/a' } }])
   })
 
-  it('round-trips MiniMax M3.1 reasoning_content with the assistant tool call in the same run', async () => {
+  it.each(['api.minimax.io', 'api.minimax.cn'])('round-trips MiniMax M3.1 tool turns and lowers recovery effort on %s', async (hostname) => {
     const runtimeConfig = {
       provider: 'openai' as const,
       model: 'MiniMax-M3.1-Flash',
-      baseURL: 'https://api.minimax.io/v1',
+      baseURL: `https://${hostname}/v1`,
       apiKey: 'test-api-key',
       source: 'db' as const,
     }
@@ -169,10 +169,12 @@ describe('OpenAI Chat Completions backend', () => {
         { choices: [{ delta: { reasoning_content: 'check the period ' }, finish_reason: null }] },
         { choices: [{ delta: {
           reasoning_content: 'against the cashflow result',
+          content: 'I will check the Ledger.',
           tool_calls: [{ index: 0, id: 'cashflow-1', type: 'function', function: { name: 'read_ledger', arguments: '{"kind":"cashflow"}' } }],
         }, finish_reason: 'tool_calls' }] },
       ])
       .mockResolvedValueOnce([{ choices: [{ delta: { content: 'Verified.' }, finish_reason: 'stop' }] }])
+      .mockResolvedValueOnce([{ choices: [{ delta: { content: 'Recovered.' }, finish_reason: 'stop' }] }])
     const backend = getChatBackend(db, 'openai')
     const first = await backend.streamRound({
       db, model: runtimeConfig.model, runtimeConfig, system: 'finance', financeReasoning: true,
@@ -184,7 +186,10 @@ describe('OpenAI Chat Completions backend', () => {
       { role: 'user' as const, content: 'Summarize January.' },
       {
         role: 'assistant' as const,
-        content: [{ type: 'tool_use' as const, id: 'cashflow-1', name: 'read_ledger', input: { kind: 'cashflow' } }],
+        content: [
+          { type: 'text' as const, text: first.text },
+          { type: 'tool_use' as const, id: 'cashflow-1', name: 'read_ledger', input: { kind: 'cashflow' } },
+        ],
         providerState: first.providerState,
       },
       { role: 'tool' as const, tool_call_id: 'cashflow-1', content: '{"summary":{"expenseMinor":82501}}' },
@@ -193,13 +198,20 @@ describe('OpenAI Chat Completions backend', () => {
       db, model: runtimeConfig.model, runtimeConfig, system: 'finance', financeReasoning: true, messages,
       tools: [{ name: 'read_ledger', description: 'read', parameters: { type: 'object' } }], onToken: () => {},
     })
-    expect(createRef.value.mock.calls.map(([params]) => params.reasoning_effort)).toEqual(['medium', 'medium'])
+    await backend.streamRound({
+      db, model: runtimeConfig.model, runtimeConfig: { ...runtimeConfig, reasoningEffort: 'max' },
+      system: 'finance recovery', financeReasoning: 'final-recovery',
+      messages: [{ role: 'user', content: 'Summarize the verified facts.' }], tools: [], onToken: () => {},
+    })
+    expect(createRef.value.mock.calls.map(([params]) => params.reasoning_effort)).toEqual(['medium', 'medium', 'low'])
     const secondAssistant = createRef.value.mock.calls[1][0].messages.find((message: { role: string }) => message.role === 'assistant')
     expect(secondAssistant).toMatchObject({
       reasoning_content: 'check the period against the cashflow result',
+      content: 'I will check the Ledger.',
       tool_calls: [{ id: 'cashflow-1', function: { name: 'read_ledger' } }],
     })
     expect(createRef.value.mock.calls[1][0].messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'cashflow-1' })
+    expect(createRef.value.mock.calls[2][0]).not.toHaveProperty('tools')
   })
 
   it('does not send MiniMax reasoning fields to an OpenAI-compatible gateway', async () => {
@@ -264,5 +276,14 @@ describe('OpenAI Chat Completions backend', () => {
     } satisfies Partial<ChatError>)
     expect(createRef.value).toHaveBeenCalledTimes(1)
     expect(createRef.value.mock.calls[0][0]).toHaveProperty('tools')
+  })
+
+  it('preserves the transient classification when OpenAI rejects the stream request', async () => {
+    createRef.value = vi.fn().mockRejectedValueOnce(Object.assign(new Error('503 upstream failure'), { status: 503 }))
+    await expect(getChatBackend(db, 'openai').streamRound({
+      db, model: 'test-model', system: 'system',
+      messages: [{ role: 'user', content: 'Summarize the data.' }], tools: [], onToken: () => {},
+    })).rejects.toBeInstanceOf(AiTransientProviderError)
+    expect(createRef.value).toHaveBeenCalledTimes(1)
   })
 })

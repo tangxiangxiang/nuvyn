@@ -35,6 +35,12 @@ export class ChatError extends Error {
   }
 }
 
+export class AiTransientProviderError extends ChatError {
+  constructor(message: string) {
+    super('llm-error', message)
+  }
+}
+
 /** Safe classification for provider errors and local input-budget failures. */
 export class AiContextLimitError extends ChatError {
   readonly providerWindowTokens?: number
