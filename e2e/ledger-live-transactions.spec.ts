@@ -1788,6 +1788,26 @@ test('transaction recycle bin presents verified totals and scrolls without a vis
   await expect(body).toHaveCSS('scrollbar-width', 'none')
 })
 
+function pickFinanceCalendarMockDates(transactionDate: string, visibleDates: readonly string[]) {
+  const month = transactionDate.slice(0, 7)
+  return visibleDates
+    .filter(date => date.slice(0, 7) === month && date !== transactionDate)
+    .slice(0, 6)
+}
+
+test('Finance Calendar mock dates do not collide with transactions on days 1 through 7', () => {
+  for (const month of ['2026-02', '2026-12']) {
+    const visibleDates = calendarVisibleDates(`${month}-01`, 'en')
+    for (let day = 1; day <= 7; day += 1) {
+      const transactionDate = `${month}-${String(day).padStart(2, '0')}`
+      const mockDates = pickFinanceCalendarMockDates(transactionDate, visibleDates)
+      expect(mockDates, transactionDate).toHaveLength(6)
+      expect(new Set([transactionDate, ...mockDates]).size, transactionDate).toBe(7)
+      expect(mockDates.every(date => date.slice(0, 7) === month), transactionDate).toBe(true)
+    }
+  }
+})
+
 test('Finance Calendar isolates server totals and preserves day transaction handoff', async ({ page, request }, testInfo) => {
   await ensureLedgerDashboardFixtures(request)
   const { categoryId, timezone, currency } = await ensurePeriodNavigationFixtures(request)
@@ -1876,13 +1896,12 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
   expect(day.repaymentMinor - baselineDay.repaymentMinor).toBe(expectedDelta.repaymentMinor)
   expect((day.expenseMinor + day.repaymentMinor) - (baselineDay.expenseMinor + baselineDay.repaymentMinor)).toBe(61_169)
 
-  // Exercise uneven widths independently of transactions seeded by earlier shard tests.
-  const unevenDate = date.endsWith('-01') ? `${month}-02` : `${month}-01`
-  const subunitDate = `${month}-03`
-  const expenseOnlyDate = `${month}-04`
-  const mixedMetricsDate = `${month}-05`
-  const allZeroDate = `${month}-06`
-  const negativeExpenseDate = `${month}-07`
+  // Mock amount formatting without replacing the real transaction day or adjacent-month cells.
+  const mockDates = pickFinanceCalendarMockDates(date, visibleDates)
+  const [unevenDate, subunitDate, expenseOnlyDate, mixedMetricsDate, allZeroDate, negativeExpenseDate] = mockDates
+  expect(mockDates, 'Finance Calendar needs six mock dates').toHaveLength(6)
+  expect(new Set([date, ...mockDates]).size, 'Real and mock dates must be unique').toBe(7)
+  expect(mockDates.every(mockDate => mockDate.slice(0, 7) === month), 'Mock dates must stay in the test month').toBe(true)
   const previousMonthDate = projection.days.find(candidate => candidate.date.slice(0, 7) < month)?.date
   const nextMonthDate = projection.days.find(candidate => candidate.date.slice(0, 7) > month)?.date
   await page.route(`**/api/ledger/finance-calendar?month=${month}*`, async route => {
