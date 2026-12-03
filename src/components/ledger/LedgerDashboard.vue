@@ -645,7 +645,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
       <section class="ledger-metric-grid" aria-label="资产概览">
         <NCard class="ledger-metric-card" data-testid="ledger-total-assets" size="small" content-style="padding: 0">
           <div class="ledger-metric-layout">
-            <span class="ledger-metric-icon" aria-hidden="true">
+            <span class="ledger-metric-icon is-assets" aria-hidden="true">
               <NIcon aria-hidden="true" :size="22"><Wallet /></NIcon>
             </span>
             <span class="ledger-metric-copy">
@@ -658,7 +658,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
         </NCard>
         <NCard class="ledger-metric-card" data-testid="ledger-total-liabilities" size="small" content-style="padding: 0">
           <div class="ledger-metric-layout">
-            <span class="ledger-metric-icon" aria-hidden="true">
+            <span class="ledger-metric-icon is-liabilities" aria-hidden="true">
               <NIcon aria-hidden="true" :size="22"><CreditCard /></NIcon>
             </span>
             <span class="ledger-metric-copy">
@@ -669,9 +669,9 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
             </span>
           </div>
         </NCard>
-        <NCard class="ledger-metric-card is-primary" data-testid="ledger-net-worth" size="small" content-style="padding: 0">
+        <NCard class="ledger-metric-card" data-testid="ledger-net-worth" size="small" content-style="padding: 0">
           <div class="ledger-metric-layout">
-            <span class="ledger-metric-icon" aria-hidden="true">
+            <span class="ledger-metric-icon is-net-worth" aria-hidden="true">
               <NIcon aria-hidden="true" :size="22"><Scale /></NIcon>
             </span>
             <span class="ledger-metric-copy">
@@ -1187,12 +1187,6 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
   height: 40px;
   place-items: center;
   border-radius: 13px;
-  background: color-mix(in srgb, var(--accent) 10%, var(--bg-soft));
-  color: color-mix(in srgb, var(--accent) 76%, var(--text-h));
-}
-
-.ledger-metric-card.is-primary .ledger-metric-icon {
-  background: color-mix(in srgb, var(--accent) 20%, var(--bg));
 }
 
 .ledger-metric-copy {
@@ -1392,11 +1386,13 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
   font-weight: 700;
 }
 
+.ledger-metric-icon.is-assets,
 .ledger-cashflow-mark.is-income {
   background: color-mix(in srgb, var(--ledger-income) 13%, var(--bg));
   color: var(--ledger-income);
 }
 
+.ledger-metric-icon.is-liabilities,
 .ledger-cashflow-mark.is-expense {
   background: color-mix(in srgb, var(--ledger-expense) 13%, var(--bg));
   color: var(--ledger-expense);
@@ -1407,6 +1403,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
   color: var(--ledger-repayment);
 }
 
+.ledger-metric-icon.is-net-worth,
 .ledger-cashflow-mark.is-balance {
   background: color-mix(in srgb, var(--ledger-balance) 11%, var(--bg));
   color: var(--ledger-balance);
@@ -2042,8 +2039,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
     -webkit-backdrop-filter: saturate(145%) blur(18px);
     backdrop-filter: saturate(145%) blur(18px);
   }
-  .ledger-metric-card,
-  .ledger-metric-card.is-primary {
+  .ledger-metric-card {
     min-height: 52px;
     grid-column: auto;
     border: 0;
