@@ -45,6 +45,14 @@ then analyzes the virtual extracted Vault with the same Reader parser and
 requires the resulting content graph to match by source, line, kind and target.
 Unprovable mappings and unsupported raw HTML fail closed.
 
+The shared Note resolver also compares navigation before and after extraction
+using mapped ZIP identities and preserving heading anchors and explicit WikiLink
+aliases. Navigation that would silently lose its ambiguity or bind to a different
+Note is kept unresolved when its original resolution cannot be preserved. The
+manifest records the original unbundled targets and emits only warnings supported
+by the effective export. The README uses an encoded relative Markdown link to
+the entry and carries general reader compatibility information.
+
 Authenticated resource reads reuse the existing safe-path and Attachment Trash
 resolver. Bundle mode retains exact BOM/line endings and safe image bytes and
 returns a SHA-256 fingerprint. A second bounded GET compares the fingerprint

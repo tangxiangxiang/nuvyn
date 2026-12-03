@@ -169,7 +169,7 @@ export interface MarkdownDependencyAnalysis {
 }
 
 export type PortableMarkdownReference =
-  | (MarkdownDependency & { authoredTarget: string })
+  | (MarkdownDependency & { authoredTarget: string; wikiAlias?: string })
   | { relation: 'external' | 'inline'; kind: 'image' | 'link'; source: ReferenceLocation; target: string }
 
 function unsupportedPortableHtml(tokens: Token[]): boolean {
@@ -309,7 +309,9 @@ export async function analyzeMarkdownDependencies(
       const dependency = dependencyFromToken(child, source, path)
       if (dependency) {
         dependencies.push(dependency)
-        if (options) portableReferences.push({ ...dependency, authoredTarget: wiki?.ref ?? href })
+        if (options) portableReferences.push({
+          ...dependency, authoredTarget: wiki?.ref ?? href, ...(wiki?.alias === undefined ? {} : { wikiAlias: wiki.alias }),
+        })
       } else if (options) {
         if (/^data:/iu.test(href)) {
           portableReferences.push({ relation: 'inline', kind: image ? 'image' : 'link', source, target: href })

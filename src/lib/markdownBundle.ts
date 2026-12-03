@@ -1,6 +1,6 @@
 import { sha256 as portableSha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
-import { createWikiTargetResolver, dirname } from '../../shared/linkResolve'
+import { basename, createWikiTargetResolver, dirname } from '../../shared/linkResolve'
 import { isManagedDiaryPath } from '../../shared/diaryProtocol'
 import type { ReferenceLocation } from '../../shared/knowledgeIntegrity'
 import {
@@ -9,7 +9,7 @@ import {
 } from './markdownDependencies'
 import {
   imageMimeTypeForPath, isAllowedResourcePath, MAX_EXPANDED_MARKDOWN_BYTES,
-  MAX_INCLUDE_BYTES, MAX_SNIPPET_BYTES, resolveLogicalResourceReference,
+  MAX_INCLUDE_BYTES, MAX_SNIPPET_BYTES, parseMarkdownResourceDirective, resolveLogicalResourceReference,
   type MarkdownResourceKind, type MarkdownResourceReadRequest,
 } from './markdownResources'
 import { parseBoardReference } from './boardReferences'
@@ -18,6 +18,7 @@ import { assertBundlePath, assertUniqueBundlePaths, createMarkdownBundleZip } fr
 import { markdownExportFilename, type DocumentExportSnapshot } from './documentExport'
 
 type ContentRef = Extract<PortableMarkdownReference, { relation: 'content' }>
+type NavigationRef = Extract<PortableMarkdownReference, { relation: 'navigation' }>
 type StoredKind = MarkdownResourceKind | 'board' | 'document'
 export interface BundleResourceSnapshot {
   content: string | Uint8Array
@@ -73,6 +74,17 @@ function relativeDestination(from: string, to: string): string {
   while (a.length && b.length > 1 && a[0] === b[0]) { a.shift(); b.shift() }
   const prefix = a.length ? '../'.repeat(a.length) : './'
   return prefix + b.map(encodeURIComponent).join('/')
+}
+
+function readmeEntryLink(entryPath: string): string {
+  const label = basename(entryPath).replace(/[\\\[\]`*_!&~$=]/gu, character => '\\' + character)
+  const destination = entryPath.split('/').map(segment => encodeURIComponent(segment)
+    .replaceAll('(', '%28').replaceAll(')', '%29')).join('/')
+  return `[${label}](${destination})`
+}
+
+function navigationSignature(ref: NavigationRef, source: string, writtenTarget: string, target: string | null, ambiguous: boolean) {
+  return JSON.stringify([source, ref.source.line, ref.kind, writtenTarget, target, ambiguous, ref.anchor, ref.wikiAlias])
 }
 
 function resourceDestination(ref: ContentRef): { path: string; kind: MarkdownResourceKind | 'board' } {
@@ -231,9 +243,16 @@ export async function buildMarkdownBundle(snapshot: DocumentExportSnapshot, sour
 
   const external = new Map<string, { sourcePath: string; line: number; url: string | null }>()
   const navigation = new Map<string, { sourcePath: string; line: number; target: string }>()
-  const includedNotes = [...entries.values()].filter(entry => entry.raw !== undefined).map(entry => logical(entry.path))
-  const lookup = createWikiTargetResolver([...new Set([...sources.notePaths, ...includedNotes])])
-  const extractedLookup = createWikiTargetResolver(includedNotes)
+  const notes = [...entries.values()].filter(entry => entry.raw !== undefined)
+  const lookup = createWikiTargetResolver([...new Set([...sources.notePaths, ...notes.map(entry => logical(entry.path))])])
+  // The extracted vault is rooted at vault/. Resolve in that namespace and
+  // compare identities using the actual ZIP paths for the source and target.
+  const extractedNotes = new Map(notes.map(entry => [logical(entry.bundlePath.slice('vault/'.length)), entry.bundlePath]))
+  const extractedLookup = createWikiTargetResolver([...extractedNotes.keys()].sort())
+  const occupiedRoots = new Set([...entries.values()].map(entry => entry.bundlePath.split('/')[1]!.toLowerCase()))
+  let unbundledDir = 'nuvyn-unbundled'
+  for (let index = 2; occupiedRoots.has(unbundledDir); index += 1) unbundledDir = `nuvyn-unbundled-${index}`
+  let hasAmbiguousNavigationLoss = false
   const mappedBySource = new Map<string, ReturnType<typeof analyzeDirectMarkdownReferences>>()
   const editsByPath = new Map<string, Map<number, MarkdownRewriteRange & { replacement: string }>>()
   function plan(ref: PortableMarkdownReference, source: Entry, replacement: string, full = false) {
@@ -259,6 +278,7 @@ export async function buildMarkdownBundle(snapshot: DocumentExportSnapshot, sour
   }
 
   const expected = new Map<string, number>()
+  const expectedNavigation = new Map<string, number>()
   const bump = (map: Map<string, number>, key: string) => map.set(key, (map.get(key) ?? 0) + 1)
   for (const ref of refs) {
     const owner = entries.get(documentPath(ref.source.path))
@@ -271,25 +291,48 @@ export async function buildMarkdownBundle(snapshot: DocumentExportSnapshot, sour
       continue
     }
     if (ref.relation === 'navigation') {
-      if (ref.kind === 'anchor') continue
+      const extractedSource = logical(owner.bundlePath.slice('vault/'.length))
+      if (ref.kind === 'anchor') {
+        bump(expectedNavigation, navigationSignature(ref, owner.bundlePath, extractedSource, owner.bundlePath, false))
+        continue
+      }
       const match = lookup(ref.target, ref.source.path)
-      const target = match.target && !match.ambiguous ? entries.get(documentPath(match.target)) : undefined
-      if (!target || target.raw === undefined) {
-        const extracted = extractedLookup(ref.target, ref.source.path)
-        if (extracted.target && extracted.target !== match.target) {
-          // Removing other Notes from the inventory must not accidentally
-          // retarget a loose basename to an included Note with the same name.
-          if (!match.target || match.ambiguous) stop('unverifiable-reference', ref.source)
-          const suffix = ref.kind === 'link' ? '.md' : ''
-          plan(ref, owner, '@/' + match.target + suffix)
+      const extracted = extractedLookup(ref.target, extractedSource)
+      let target = match.target ? extractedNotes.get(match.target) ?? null : null
+      let writtenTarget = ref.target
+      let ambiguous = match.ambiguous
+      if (ambiguous && (extracted.target !== match.target || !extracted.ambiguous)) {
+        // A reduced inventory can make the first fallback look authoritative.
+        // Leave the relation unresolved and record its original spelling.
+        if (extracted.target) {
+          const missing = unbundledDir + '/' + basename(ref.target)
+          const destination = ref.kind === 'wiki' ? '@/' + missing : relativeDestination(owner.bundlePath, 'vault/' + documentPath(missing))
+          plan(ref, owner, destination)
+          writtenTarget = ref.kind === 'wiki' ? destination : logical(destination)
         }
+        target = null
+        ambiguous = false
+        hasAmbiguousNavigationLoss = true
+      } else if (!ambiguous && target && ref.kind === 'link') {
+        const naturalPath = resolveLogicalResourceReference(logical(owner.bundlePath), ref.authoredTarget.split('#')[0]!)
+        if (naturalPath !== target) {
+          const destination = relativeDestination(owner.bundlePath, target)
+          plan(ref, owner, destination)
+          writtenTarget = logical(destination)
+        }
+      } else if (!target && extracted.target) {
+        // An explicit path keeps the omitted target from falling back by basename.
+        const missing = match.target ?? unbundledDir + '/missing'
+        const destination = ref.kind === 'wiki' ? '@/' + missing : relativeDestination(owner.bundlePath, 'vault/' + documentPath(missing))
+        plan(ref, owner, destination)
+        writtenTarget = ref.kind === 'wiki' ? destination : logical(destination)
+      }
+      if (!target) {
         navigation.set(signature(owner.path, ref.source.line, 'navigation', ref.target), {
           sourcePath: owner.path, line: ref.source.line, target: ref.target,
         })
-      } else if (ref.kind === 'link') {
-        const naturalPath = resolveLogicalResourceReference(logical(owner.bundlePath), ref.authoredTarget.split('#')[0]!)
-        if (naturalPath !== target.bundlePath) plan(ref, owner, relativeDestination(owner.bundlePath, target.bundlePath))
       }
+      bump(expectedNavigation, navigationSignature(ref, owner.bundlePath, writtenTarget, target, ambiguous))
       continue
     }
     if (ref.relation !== 'content') continue
@@ -351,13 +394,24 @@ export async function buildMarkdownBundle(snapshot: DocumentExportSnapshot, sour
     return { kind, path, content }
   })
   const observed = new Map<string, number>()
+  const observedNavigation = new Map<string, number>()
   for (const ref of reparsed) {
+    if (ref.relation === 'navigation') {
+      const owner = documentPath(ref.source.path)
+      const source = logical(owner.slice('vault/'.length))
+      const match = ref.kind === 'anchor' ? { target: source, ambiguous: false } : extractedLookup(ref.target, source)
+      const target = match.target ? extractedNotes.get(match.target) ?? null : null
+      bump(observedNavigation, navigationSignature(ref, owner, ref.kind === 'anchor' ? source : ref.target, target, match.ambiguous))
+      continue
+    }
     if (ref.relation !== 'content') continue
     const item = resourceDestination(ref)
     if (item.kind === 'board' || !byBundlePath.has(item.path)) stop('unverifiable-resource', ref.source)
     bump(observed, signature(ref.source.path, ref.source.line, ref.kind, item.path))
   }
   if (observed.size !== expected.size || [...expected].some(([key, count]) => observed.get(key) !== count)) stop('unverifiable-rewrite')
+  if (observedNavigation.size !== expectedNavigation.size
+    || [...expectedNavigation].some(([key, count]) => observedNavigation.get(key) !== count)) stop('unverifiable-rewrite')
 
   const files = new Map<string, Uint8Array>()
   const resources = []
@@ -371,18 +425,24 @@ export async function buildMarkdownBundle(snapshot: DocumentExportSnapshot, sour
         : { sourceId: entry.path, revision: entry.boardRevision, representation: 'static-svg' }),
     })
   }
+  const directives = [refs.some(ref => ref.kind === 'include') ? 'Include' : '',
+    refs.some(ref => ref.kind === 'snippet') ? 'Snippet' : ''].filter(Boolean).join(' and ')
   const manifest = {
     format: 'nuvyn-markdown-bundle', formatVersion: 1, exportedAt, entry: entryPath, sourcePath,
     rootSnapshot: snapshot.origin ?? 'unspecified',
     resources, externalResources: [...external.values()], unbundledNavigation: [...navigation.values()],
     warnings: [
-      'Only dependencies used by the entry document and selected Include ranges are included.',
-      'Nuvyn extensions may need a compatible reader; external images still need network access.',
+      ...(external.size ? ['External images are not bundled and may need network access.'] : []),
+      ...(refs.some(ref => ref.kind === 'include' && parseMarkdownResourceDirective(ref.source.raw)?.selection)
+        ? ['Only content dependencies used by the entry and its effective Include selections are covered.'] : []),
+      ...(directives ? [`${directives} directives require a compatible Markdown reader.`] : []),
+      ...(navigation.size ? ['Some Note links point to missing or unpackaged targets.'] : []),
+      ...(hasAmbiguousNavigationLoss ? ['Some ambiguous Note links were left unresolved to avoid linking to the wrong Note.'] : []),
     ],
   }
   files.set('manifest.json', encoder.encode(JSON.stringify(manifest, null, 2) + '\n'))
   files.set('README.md', encoder.encode([
-    '# Markdown Bundle', '', 'Start with: `' + entryPath + '`.', '',
+    '# Markdown Bundle', '', 'Start with: ' + readmeEntryLink(entryPath) + '.', '',
     '- `vault/` preserves the exported source layout; `boards/` contains static SVG previews when needed.',
     '- Snippet and Include sources are saved versions. Only the entry’s effective Include ranges are covered.',
     '- Ordinary links do not pull in other Notes. External images still need network access.',

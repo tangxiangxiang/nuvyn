@@ -2,9 +2,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { unzipSync } from 'fflate'
+import MarkdownIt from 'markdown-it'
+import { createWikiTargetResolver } from '../../../shared/linkResolve'
 import { buildMarkdownBundle, type MarkdownBundleSources } from '../markdownBundle'
 import { assertBundlePath, assertUniqueBundlePaths, createMarkdownBundleZip } from '../markdownBundleZip'
 import type { DocumentExportSnapshot } from '../documentExport'
+import { analyzeDirectMarkdownReferences } from '../markdownDependencies'
 
 const boardId = '8a1c2544-dad0-4f20-a593-7bbc59882921'
 const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>')
@@ -71,6 +74,12 @@ describe('Markdown Bundle', () => {
       formatVersion: 1, entry: 'vault/inbox/chapter.md', rootSnapshot: 'editor',
       externalResources: [{ url: 'https://images.example.org/public.png' }],
       unbundledNavigation: [{ target: 'secret-note' }, { target: './other' }],
+      warnings: [
+        'External images are not bundled and may need network access.',
+        'Only content dependencies used by the entry and its effective Include selections are covered.',
+        'Include and Snippet directives require a compatible Markdown reader.',
+        'Some Note links point to missing or unpackaged targets.',
+      ],
     })
     expect(output.manifest.resources).toContainEqual(expect.objectContaining({ sourceId: boardId, revision: 7, representation: 'static-svg' }))
     for (const entry of output.manifest.resources) {
@@ -89,6 +98,42 @@ describe('Markdown Bundle', () => {
     const result = await buildMarkdownBundle(root(raw, 'archive/中文'), setup(), signal())
     expect(result.filename).toBe('中文.zip')
     expect(utf8(unzipSync(result.zip)['vault/archive/中文.md']!)).toBe(raw)
+    expect(result.manifest.warnings).toEqual([])
+  })
+
+  it.each([
+    ['inbox/java-deadlock', 'java-deadlock.md', 'vault/inbox/java-deadlock.md'],
+    ['archive/主题/子目录/中文 [A](B) #1 &copy; `例` _原_', '中文 [A](B) #1 &copy; `例` _原_.md',
+      'vault/archive/%E4%B8%BB%E9%A2%98/%E5%AD%90%E7%9B%AE%E5%BD%95/%E4%B8%AD%E6%96%87%20%5BA%5D%28B%29%20%231%20%26copy%3B%20%60%E4%BE%8B%60%20_%E5%8E%9F_.md'],
+  ])('links the README to the actual ZIP entry for %s', async (path, label, href) => {
+    const result = await buildMarkdownBundle(root('# Note', path), setup(), signal())
+    const zip = unzipSync(result.zip)
+    const readme = utf8(zip['README.md']!)
+    const tokens = new MarkdownIt().parse(readme, {}).flatMap(token => token.children ?? [])
+    const linkIndex = tokens.findIndex(token => token.type === 'link_open')
+    expect(tokens[linkIndex]?.attrGet('href')).toBe(href)
+    expect(tokens[linkIndex + 1]).toMatchObject({ type: 'text', content: label })
+    expect(zip[decodeURIComponent(href)]).toEqual(zip[result.manifest.entry])
+    expect(utf8(zip[decodeURIComponent(href)]!)).toBe('# Note')
+  })
+
+  it.each([
+    ['![Board](board:' + boardId + ')', {}],
+    ['![Local](./diagram.png)', { 'inbox/diagram.png': png }],
+  ] as const)('does not warn for fully portable resources in %s', async (raw, resources) => {
+    const result = await buildMarkdownBundle(root(raw), setup(resources), signal())
+    expect(result.manifest.warnings).toEqual([])
+  })
+
+  it.each([
+    ['<<< ./code.ts', { 'inbox/code.ts': 'export {}' }, ['Snippet directives require a compatible Markdown reader.']],
+    ['<!--@include: ./part.md-->', { 'inbox/part.md': '# Part' }, ['Include directives require a compatible Markdown reader.']],
+    ['![First](https://example.org/a.png?token=secret) ![Second](//example.org/b.png)', {}, ['External images are not bundled and may need network access.']],
+    ['[Other](./other.md)', {}, ['Some Note links point to missing or unpackaged targets.']],
+  ] as const)('reports only the actual limitations in %s', async (raw, resources, warnings) => {
+    const result = await buildMarkdownBundle(root(raw), setup(resources, ['inbox/other']), signal())
+    expect(result.manifest.warnings).toEqual(warnings)
+    expect(utf8(unzipSync(result.zip)['manifest.json']!)).not.toContain('token=secret')
   })
 
   it('preserves a supported data URI without fetching it or producing a separate file', async () => {
@@ -133,12 +178,63 @@ describe('Markdown Bundle', () => {
 
   it('does not bind an unbundled WikiLink to an included same-basename Note', async () => {
     const sources = setup({ 'archive/same.md': '# Included' }, ['inbox/same', 'archive/same'])
-    const raw = '[[same]]\n\n<!--@include: @/archive/same.md-->'
+    const raw = '[[same]] [Other](same.md#heading)\n\n<!--@include: @/archive/same.md-->'
     const output = await buildMarkdownBundle(root(raw), sources, signal())
     expect(utf8(unzipSync(output.zip)['vault/inbox/chapter.md']!)).toBe(
-      '[[@/inbox/same]]\n\n<!--@include: ../archive/same.md-->',
+      '[[@/inbox/same]] [Other](./same.md#heading)\n\n<!--@include: ../archive/same.md-->',
     )
     expect(output.manifest.unbundledNavigation).toMatchObject([{ target: 'same' }])
+  })
+
+  it.each([['literature/shared', 'archive/shared'], ['archive/shared', 'literature/shared']])(
+    'leaves reduced ambiguity unresolved when the original first candidate is %s', async (first, second) => {
+      const sources = setup({ 'literature/shared.md': '## Section' }, [first, second])
+      const raw = '[[shared#section|Original alias]] [Reference][shared]\n\n[shared]: shared.md#section "Title"\n\n<!--@include: @/literature/shared.md-->'
+      const output = await buildMarkdownBundle(root(raw), sources, signal())
+      const zip = unzipSync(output.zip)
+      const exported = utf8(zip[output.manifest.entry]!)
+      expect(exported).toContain('[[@/nuvyn-unbundled/shared#section|Original alias]] [Reference][shared]')
+      expect(exported).toContain('[shared]: ../nuvyn-unbundled/shared.md#section "Title"')
+      const resolve = createWikiTargetResolver(['inbox/chapter', 'literature/shared'])
+      const refs = analyzeDirectMarkdownReferences(exported, 'inbox/chapter').references.filter(ref => ref.relation === 'navigation')
+      expect(refs).toHaveLength(2)
+      for (const ref of refs) expect(resolve(ref.target, ref.source.path)).toEqual({ target: null, ambiguous: false })
+      expect(output.manifest.unbundledNavigation).toEqual([{ sourcePath: 'inbox/chapter.md', line: 1, target: 'shared' }])
+      expect(output.manifest.warnings).toContain('Some ambiguous Note links were left unresolved to avoid linking to the wrong Note.')
+      expect(Object.keys(zip).sort()).toEqual(['README.md', 'manifest.json', 'vault/inbox/chapter.md', 'vault/literature/shared.md'])
+    },
+  )
+
+  it('retains a WikiLink that still resolves ambiguously with the same candidates', async () => {
+    const sources = setup({ 'archive/shared.md': '# Archive', 'literature/shared.md': '# Literature' }, ['archive/shared', 'literature/shared'])
+    const raw = '[[shared#archive|Original alias]]\n\n<!--@include: @/literature/shared.md-->\n\n<!--@include: @/archive/shared.md-->'
+    const output = await buildMarkdownBundle(root(raw), sources, signal())
+    expect(utf8(unzipSync(output.zip)[output.manifest.entry]!)).toContain('[[shared#archive|Original alias]]')
+    expect(output.manifest.unbundledNavigation).toEqual([])
+    expect(output.manifest.warnings).toEqual(['Include directives require a compatible Markdown reader.'])
+  })
+
+  it('reports ambiguity without rewriting when none of the candidates are packed', async () => {
+    const raw = '[[shared#overview|Reference]]'
+    const output = await buildMarkdownBundle(root(raw), setup({}, ['archive/shared', 'literature/shared']), signal())
+    expect(utf8(unzipSync(output.zip)[output.manifest.entry]!)).toBe(raw)
+    expect(output.manifest.unbundledNavigation).toEqual([{ sourcePath: 'inbox/chapter.md', line: 1, target: 'shared' }])
+    expect(output.manifest.warnings).toContain('Some ambiguous Note links were left unresolved to avoid linking to the wrong Note.')
+  })
+
+  it('preserves same-directory precedence, root navigation, aliases, anchors and reference definitions', async () => {
+    const sources = setup({ 'inbox/shared.md': '# Inside', 'archive/shared.md': '# Outside' }, ['archive/shared', 'inbox/shared'])
+    const raw = [
+      '[[shared#inside|Local]] [Loose](shared.md#inside) [Root](/vault/inbox/shared.md#inside)',
+      '[Reference][local] [Local anchor](#section) [[never-created#later|Missing]]',
+      '', '[local]: @/inbox/shared.md#inside "Retained title"',
+      '', '<!--@include: ./shared.md-->', '', '<!--@include: @/archive/shared.md-->', '', '## Section',
+    ].join('\n')
+    const output = await buildMarkdownBundle(root(raw), sources, signal())
+    const exported = utf8(unzipSync(output.zip)[output.manifest.entry]!)
+    expect(exported).toBe(raw.replace('/vault/inbox/shared.md', './shared.md')
+      .replace('@/inbox/shared.md', './shared.md').replace('@/archive/shared.md', '../archive/shared.md'))
+    expect(output.manifest.unbundledNavigation).toEqual([{ sourcePath: 'inbox/chapter.md', line: 2, target: 'never-created' }])
   })
 
   it('does not download a stale resource snapshot after a fingerprint mismatch', async () => {

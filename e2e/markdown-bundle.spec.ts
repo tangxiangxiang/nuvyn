@@ -109,7 +109,14 @@ test('scans, moves a real Note, then exports a verified dependency ZIP without s
     const zip = unzipSync(bytes)
     const manifest = JSON.parse(Buffer.from(zip['manifest.json']!).toString('utf8'))
     expect(manifest).toMatchObject({ entry: 'vault/' + moved + '.md', rootSnapshot: 'editor',
-      unbundledNavigation: [expect.objectContaining({ target: expect.stringContaining(slug + '-unbundled') })] })
+      unbundledNavigation: [expect.objectContaining({ target: expect.stringContaining(slug + '-unbundled') })],
+      warnings: [
+        'External images are not bundled and may need network access.',
+        'Include and Snippet directives require a compatible Markdown reader.',
+        'Some Note links point to missing or unpackaged targets.',
+      ],
+    })
+    expect(Buffer.from(zip['README.md']!).toString('utf8')).toContain(`Start with: [${slug}.md](${manifest.entry}).`)
     expect(Object.keys(zip).sort()).toEqual([
       'README.md', 'boards/' + boardId + '.svg', 'manifest.json', 'vault/' + moved + '.md', 'vault/' + image.path,
       'vault/' + deep + '.md', 'vault/' + part + '.md', 'vault/inbox/' + snippetName,
@@ -137,6 +144,37 @@ test('scans, moves a real Note, then exports a verified dependency ZIP without s
   } finally {
     await unlink(codePath).catch(() => {})
     await request.delete(boardPath)
+    await cleanupCreatedPaths(request, created)
+  }
+})
+
+test('exports the required Include without binding an ambiguous WikiLink to its only packaged candidate', async ({ page, request }) => {
+  const slug = 'bundle-ambiguous-' + randomUUID().slice(0, 8)
+  const path = 'inbox/' + slug
+  const included = 'archive/' + slug + '-shared'
+  const other = 'literature/' + slug + '-shared'
+  const target = slug + '-shared'
+  const raw = `[[${target}#overview|Reference]]\n\n<!--@include: @/${included}.md-->\n`
+  const created: string[] = []
+  try {
+    await createDoc(request, included, '## Overview\n', created)
+    await createDoc(request, other, '## Other\n', created)
+    await createDoc(request, path, raw, created)
+    await gotoVaultReady(page)
+    await menu(page, path)
+    const next = page.waitForEvent('download')
+    await chooseDocumentExport(page, 'bundle')
+    const zip = unzipSync(await readFile((await (await next).path())!))
+    expect(Buffer.from(zip['vault/' + path + '.md']!).toString('utf8')).toBe(
+      `[[@/nuvyn-unbundled/${target}#overview|Reference]]\n\n<!--@include: ../${included}.md-->\n`,
+    )
+    expect(Buffer.from(zip['vault/' + included + '.md']!).toString('utf8')).toBe('## Overview\n')
+    expect(Object.keys(zip).sort()).toEqual(['README.md', 'manifest.json', 'vault/' + included + '.md', 'vault/' + path + '.md'])
+    const manifest = JSON.parse(Buffer.from(zip['manifest.json']!).toString('utf8'))
+    expect(manifest.unbundledNavigation).toEqual([{ sourcePath: path + '.md', line: 1, target }])
+    expect(manifest.warnings).toContain('Some ambiguous Note links were left unresolved to avoid linking to the wrong Note.')
+    expect((await (await request.get('/api/posts/' + path)).json()).raw).toBe(raw)
+  } finally {
     await cleanupCreatedPaths(request, created)
   }
 })

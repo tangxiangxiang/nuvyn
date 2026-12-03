@@ -28,6 +28,7 @@ the Nuvyn brand baseline may refer to Nuvyn as the historical product name.
 
 #### Note
 
+- Linked the Markdown Bundle README to its entry document, made manifest warnings specific to each export, and guarded ambiguous Note links against accidental rebinding.
 - Reused the Reader grammar for Note file-tree reference rewrites, including shared reference definitions and supported attachments.
 - Guarded affected Note paths after an interrupted batch and separated confirmed issues from unchecked references in Knowledge Integrity.
 - Reset article scrolling when switching entries or reopening the guide, and kept long articles scrollable on narrow screens.
