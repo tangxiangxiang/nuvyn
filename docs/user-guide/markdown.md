@@ -637,3 +637,7 @@ Mermaid runs with `securityLevel: 'strict'`. Both diagram types are mounted only
 Semantic HTML is enabled for compatibility, but the final rendered HTML passes through a DOMPurify allowlist before Vue inserts it. Scripts, event handlers, styles, iframes, embedded objects, SVG, forms, and unsafe URLs are removed. AI chat Markdown is stricter and disables raw HTML entirely.
 
 For the full boundary, see [Deployment Security](../deployment/security.md).
+
+## Portable document export
+
+[Markdown Bundle](markdown-bundle.md) keeps the original Markdown structure and effective local content dependencies, including selected Includes, code Snippets and static Board previews. It does not replace a Vault backup.

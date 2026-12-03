@@ -159,10 +159,11 @@ export async function getFileStates(paths: string[]): Promise<Array<{
   }))
 }
 
-export async function getPost(path: string): Promise<PostDetail> {
+export async function getPost(path: string, signal?: AbortSignal): Promise<PostDetail> {
   return jsonOrThrow<PostDetail>(await authFetchForPath(
     path,
     '/api/posts/' + splat(path),
+    signal ? { signal, redirect: 'error', cache: 'no-store' } : undefined,
   ))
 }
 

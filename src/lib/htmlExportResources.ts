@@ -20,7 +20,7 @@ export function abortableExport<T>(pending: Promise<T>, signal: AbortSignal): Pr
   })
 }
 
-async function assertImageDecodes(bytes: Uint8Array, mime: string, signal: AbortSignal): Promise<void> {
+export async function assertImageDecodes(bytes: Uint8Array, mime: string, signal: AbortSignal): Promise<void> {
   const image = new Image()
   const controller = new AbortController()
   const abort = () => controller.abort()

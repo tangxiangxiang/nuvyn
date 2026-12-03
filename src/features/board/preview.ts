@@ -11,7 +11,10 @@ export interface BoardPreview {
 }
 
 /** Render only the confirmed server scene, never a local recovery draft. */
-export async function loadBoardPreview(boardId: string, signal?: AbortSignal): Promise<BoardPreview> {
+export async function loadBoardPreview(boardId: string, signal?: AbortSignal, exportBudget?: {
+  assets: number
+  bytes: number
+}): Promise<BoardPreview> {
   const { metadata, sceneRecord } = await getBoardPreview(boardId, signal)
   signal?.throwIfAborted()
   assertSupportedExcalidrawScene(sceneRecord.engine, sceneRecord.sceneVersion)
@@ -23,9 +26,22 @@ export async function loadBoardPreview(boardId: string, signal?: AbortSignal): P
   }
 
   // Multiple engine files may share one immutable server asset.
-  const blobs = new Map(await Promise.all(scene.assetRefs.map(async (id) => (
-    [id, await fetchAssetBlob(id, signal)] as const
-  ))))
+  const blobs = new Map<string, Blob>()
+  if (exportBudget) {
+    if (scene.assetRefs.length > exportBudget.assets) throw new Error('Too many Board assets')
+    let bytes = 0
+    for (const id of scene.assetRefs) {
+      signal?.throwIfAborted()
+      const blob = await fetchAssetBlob(id, signal)
+      bytes += blob.size
+      if (bytes > exportBudget.bytes) throw new Error('Board assets exceed export budget')
+      blobs.set(id, blob)
+    }
+  } else {
+    for (const [id, blob] of await Promise.all(scene.assetRefs.map(async (id) => (
+      [id, await fetchAssetBlob(id, signal)] as const
+    )))) blobs.set(id, blob)
+  }
   signal?.throwIfAborted()
   const assets: ResolvedBoardAsset[] = Object.entries(engineData.fileMap).map(([engineFileId, assetId]) => {
     const blob = blobs.get(assetId)!

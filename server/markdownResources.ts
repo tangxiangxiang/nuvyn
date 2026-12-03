@@ -76,10 +76,10 @@ function isBinaryText(buffer: Buffer): boolean {
   return false
 }
 
-function decodeUtf8(buffer: Buffer): string {
+function decodeUtf8(buffer: Buffer, preserveBom = false): string {
   if (isBinaryText(buffer)) throw new MarkdownResourceError('resource-binary', 415)
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: preserveBom }).decode(buffer)
   } catch {
     throw new MarkdownResourceError('resource-invalid-encoding', 422)
   }
@@ -102,6 +102,7 @@ export async function readMarkdownResource(
   signal?: AbortSignal,
   root = CONTENT_DIR,
   readTrashedImage = (path: string) => new AttachmentTrash(getDb(), root).read(path),
+  options?: { exactBytes: true },
 ): Promise<MarkdownResourceReadResult> {
   if (signal?.aborted) throw new MarkdownResourceError('resource-aborted', 499)
   const resourcePath = validateCanonicalResourcePath(pathInput)
@@ -136,10 +137,17 @@ export async function readMarkdownResource(
       const extension = extensionOf(resourcePath)
       if (extension === '.svg') {
         try {
+          const safe = sanitizeNoteSvg(value)
+          // The static sanitizer accepts the standard SVG 1.1 DOCTYPE as a
+          // compatibility input and drops it. A verbatim export must never
+          // reintroduce the external declaration into the downloaded copy.
+          if (options?.exactBytes && /<!DOCTYPE\s/iu.test(value.toString('utf8'))) {
+            throw new MarkdownResourceError('resource-invalid-svg', 415)
+          }
           return {
             kind,
             path: resourcePath,
-            content: sanitizeNoteSvg(value),
+            content: options?.exactBytes ? value : safe,
             contentType: imageMimeTypeForPath(resourcePath)!,
           }
         } catch (error) {
@@ -154,7 +162,7 @@ export async function readMarkdownResource(
         contentType: imageMimeTypeForPath(resourcePath)!,
       }
     }
-    return { kind, path: resourcePath, content: decodeUtf8(value) }
+    return { kind, path: resourcePath, content: decodeUtf8(value, options?.exactBytes) }
   } catch (error) {
     if (signal?.aborted || (error as Error | undefined)?.message === 'operation aborted') {
       throw new MarkdownResourceError('resource-aborted', 499)

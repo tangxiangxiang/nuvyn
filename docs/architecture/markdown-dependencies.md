@@ -32,3 +32,28 @@ every note took about 0.12 / 0.83 / 3.04 s; the execution recheck may scan
 again. Peak process RSS was about 179 MiB baseline and 175 MiB candidate
 (including the candidate move plan). These are single local measurements,
 not production or NAS estimates.
+
+
+## Markdown Bundle
+
+The client requests the shared expanded analysis in portable mode to capture
+effective content dependencies, provenance, and external/inline references.
+Direct analysis maps existing destinations and winning shared definitions to
+validated UTF-16 spans, including full destinations for Board and authenticated
+resource URL replacement. The exporter changes only confirmed spans in copies,
+then analyzes the virtual extracted Vault with the same Reader parser and
+requires the resulting content graph to match by source, line, kind and target.
+Unprovable mappings and unsupported raw HTML fail closed.
+
+Authenticated resource reads reuse the existing safe-path and Attachment Trash
+resolver. Bundle mode retains exact BOM/line endings and safe image bytes and
+returns a SHA-256 fingerprint. A second bounded GET compares the fingerprint
+without retransmitting content. Board assets use the saved static preview path
+with a reduced read budget, and the scene revision is rechecked. These are
+optimistic snapshot checks, not a global write lock. Analysis, hashing and ZIP
+assembly run in the browser, including when the private NAS uses plain HTTP.
+`fflate` is promoted from the existing MIT dependency for ZIP streaming; the
+MIT SHA-256 fallback keeps non-secure-context hashing local. Raster images
+already compressed are stored; text and SVG are deflated in bounded slices.
+
+See the [Markdown Bundle user guide](../user-guide/markdown-bundle.md).

@@ -21,9 +21,9 @@ Static SVG files are supported up to 8 MiB. SVG is validated on the server befor
 
 ### Export from File Tree
 
-Right-click an ordinary Note in the File Tree and choose **导出…** / **Export…**. Select **Markdown (.md)**, **HTML (.html)** or **PDF (.pdf)**, then choose **Export**. Markdown remains the default. Folders do not have this action. Press Escape or Cancel to close the format chooser; focus returns to the selected tree item.
+Right-click an ordinary Note in the File Tree and choose **导出…** / **Export…**. Select **Markdown (.md)**, **Markdown Bundle (.zip)**, **HTML (.html)** or **PDF (.pdf)**, then choose **Export**. Markdown remains the default. Folders do not have this action. Press Escape or Cancel to close the format chooser; focus returns to the selected tree item.
 
-Document export is available only from the File Tree context menu. It does not add controls to the reading or editing surface. Managed Diary documents retain their existing **Export PDF** action and do not offer Markdown or HTML export; Diary access must remain unlocked during the export.
+Document export is available only from the File Tree context menu. It does not add controls to the reading or editing surface. Managed Diary documents retain their existing **Export PDF** action and do not offer Markdown, Markdown Bundle or HTML export; Diary access must remain unlocked during the export.
 
 ### Markdown: original source
 
@@ -32,6 +32,10 @@ Markdown downloads a single UTF-8 `.md` file. It preserves the source text, incl
 The filename comes from the original file basename, not the document's display title. An existing `.md` extension is not duplicated. Unsafe filename characters are replaced, reserved device names are prefixed, and very long names are limited to 200 UTF-8 bytes before the extension without splitting Unicode characters.
 
 **Images, attachments, Include targets, Board scenes and other referenced files are not bundled in Markdown.** This is not a Vault backup. Nuvyn-specific syntax may require Nuvyn or a compatible renderer.
+
+### Markdown Bundle: editable source and dependencies
+
+Choose [Markdown Bundle](markdown-bundle.md) for a ZIP containing one Note and its effective local content dependencies. It keeps editable source and includes safe static Board previews, without recursively collecting ordinary Note links.
 
 ### HTML: standalone offline reading
 
@@ -63,7 +67,7 @@ KaTeX, Mermaid and MarkMap are exported as their rendered/static result. Reader-
 
 ### Unsaved and closed documents
 
-For all three formats, if the selected document is open and loaded successfully, export uses that document's current live editing buffer, including unsaved edits. You do not need to save first. Export does not force a save, change the dirty state, or create a Git commit. Each export captures one immutable source snapshot; later edits do not change an export already in progress.
+For all four formats, if the selected document is open and loaded successfully, export uses that document's current live editing buffer, including unsaved edits. You do not need to save first. Export does not force a save, change the dirty state, or create a Git commit. Each export captures one immutable source snapshot; later edits do not change an export already in progress.
 
 If the document is not open, File Tree export reads the authoritative document in the background. It does not open a visible tab or change the current workspace.
 

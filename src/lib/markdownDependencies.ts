@@ -163,6 +163,19 @@ export interface MarkdownDependencyAnalysis {
   /** A parser-owned reference could not be mapped back to unmodified source. */
   unmapped: boolean
   rawHtmlAnchors: boolean
+  /** Bundle-only tracking. The integrity report's reference model is unchanged. */
+  portableReferences?: PortableMarkdownReference[]
+  unsupportedHtml?: boolean
+}
+
+export type PortableMarkdownReference =
+  | (MarkdownDependency & { authoredTarget: string })
+  | { relation: 'external' | 'inline'; kind: 'image' | 'link'; source: ReferenceLocation; target: string }
+
+function unsupportedPortableHtml(tokens: Token[]): boolean {
+  const unsupported = (token: Token) => token.type.startsWith('html_')
+    && token.content.replace(/<!--[\s\S]*?-->/gu, '').trim() !== ''
+  return tokens.some(token => unsupported(token) || token.children?.some(unsupported))
 }
 
 function lineIndexAt(starts: number[], position: number): number {
@@ -205,9 +218,11 @@ export async function analyzeMarkdownDependencies(
   path: string,
   resourceResolver: MarkdownResourceResolver,
   signal?: AbortSignal,
+  options?: { portable: true },
 ): Promise<MarkdownDependencyAnalysis> {
   const body = markdownBodyForRender(raw)
   const dependencies: MarkdownDependency[] = []
+  const portableReferences: PortableMarkdownReference[] = []
   const resourceIssues: MarkdownResourceExpansionIssue[] = []
   const headingIds = new Set<string>()
   const ownPath = path + '.md'
@@ -220,10 +235,12 @@ export async function analyzeMarkdownDependencies(
     md: parser, sourcePath: path, resourceResolver, signal, maxWorkBytes: 8 * 1024 * 1024,
     onResourceReference(event) {
       if (!event.sourcePath) return
-      dependencies.push({
+      const dependency = {
         relation: 'content', kind: event.kind, target: event.resourcePath,
         source: { path: event.sourcePath.slice(0, -3), line: rawLine(event.sourcePath, event.line), raw: event.raw },
-      })
+      } as const
+      dependencies.push(dependency)
+      if (options) portableReferences.push({ ...dependency, authoredTarget: event.resourcePath })
     },
     onError(issue) {
       if (issue.sourcePath) resourceIssues.push({ ...issue, line: rawLine(issue.sourcePath, issue.line) })
@@ -259,7 +276,7 @@ export async function analyzeMarkdownDependencies(
       const image = child.type === 'image'
       const href = child.attrGet(image ? 'src' : 'href') ?? ''
       const wiki = getDeferredWiki(child)
-      if (!wiki && (!href || (isExternal(href) && !(image && /^board:/iu.test(href))))) continue
+      if (!wiki && (!href || (!options && isExternal(href) && !(image && /^board:/iu.test(href))))) continue
       const [start, end] = child.meta.referenceRange as [number, number]
       const firstLineIndex = lineIndexAt(starts, start)
       const lastLineIndex = lineIndexAt(starts, end - 1)
@@ -267,7 +284,10 @@ export async function analyzeMarkdownDependencies(
       const lastFlatLine = token.map[0] + lastLineIndex
       const sourcePath = expanded.sourcePathByLine[flatLine]
       const sourceLine = expanded.sourceLineByLine[flatLine]
-      if (sourcePath === ownPath && sourceLine !== undefined && sourceLine <= body.insertedTitleLines) continue
+      if (sourcePath === ownPath && sourceLine !== undefined && sourceLine <= body.insertedTitleLines) {
+        if (options && image) unmapped = true
+        continue
+      }
       const column = columns[firstLineIndex]!(start - starts[firstLineIndex]!)
       const endColumn = columns[lastLineIndex]!(end - starts[lastLineIndex]!)
       const correspondingLines = expanded.sourceLineByLine.slice(flatLine, lastFlatLine + 1)
@@ -287,10 +307,25 @@ export async function analyzeMarkdownDependencies(
         ].join('\n'),
       }
       const dependency = dependencyFromToken(child, source, path)
-      if (dependency) dependencies.push(dependency)
+      if (dependency) {
+        dependencies.push(dependency)
+        if (options) portableReferences.push({ ...dependency, authoredTarget: wiki?.ref ?? href })
+      } else if (options) {
+        if (/^data:/iu.test(href)) {
+          portableReferences.push({ relation: 'inline', kind: image ? 'image' : 'link', source, target: href })
+        } else if (isExternal(href)) {
+          // External hyperlinks are navigation, whereas an image needs its
+          // bytes to render. Neither is a local resource or a download target.
+          portableReferences.push({ relation: 'external', kind: image ? 'image' : 'link', source, target: href })
+        } else if (image) {
+          // An unknown local destination must not hide an unsupported asset.
+          unmapped = true
+        }
+      }
     }
   }
-  return { dependencies, resourceIssues, headingIds, unmapped, rawHtmlAnchors }
+  return { dependencies, resourceIssues, headingIds, unmapped, rawHtmlAnchors,
+    ...(options ? { portableReferences, unsupportedHtml: unsupportedPortableHtml(tokens) } : {}) }
 }
 
 export interface MarkdownRewriteRange {
@@ -305,6 +340,8 @@ export type DirectMarkdownReference = MarkdownDependency & {
   authoredTarget: string
   /** A shared definition can own the path for multiple occurrences. */
   rewrite?: MarkdownRewriteRange
+  /** Full authored destination for replacing a Board or authenticated URL. */
+  destinationRewrite?: MarkdownRewriteRange
 }
 
 export interface DirectMarkdownAnalysis {
@@ -330,7 +367,7 @@ function authoredPathSpan(expected: string, href: string): { start: number; text
 
 /** Analyze only the saved source. Uses the production grammar and the same
  * reference classifier as expanded analysis, but never resolves an Include. */
-export function analyzeDirectMarkdownReferences(raw: string, path: string): DirectMarkdownAnalysis {
+export function analyzeDirectMarkdownReferences(raw: string, path: string, options?: { portable: true }): DirectMarkdownAnalysis {
   const { content } = parseDoc(raw)
   const bodyStart = raw.length - content.length
   const firstLine = raw.slice(0, bodyStart).split(/\r\n|\n|\r/u).length
@@ -397,29 +434,31 @@ export function analyzeDirectMarkdownReferences(raw: string, path: string): Dire
       const href = child.attrGet(child.type === 'image' ? 'src' : 'href') ?? ''
       const wiki = getDeferredWiki(child)
       let rewrite: MarkdownRewriteRange | undefined
+      let destinationRewrite: MarkdownRewriteRange | undefined
       if (wiki) {
         const leading = expression.slice(2).search(/\S/u)
         if (column >= 0 && leading >= 0 && expression.slice(2 + leading).startsWith(wiki.ref)) {
           rewrite = rangeAt(line, column + 2 + leading, wiki.ref)
         }
-      } else if (dependency.kind !== 'anchor' && dependency.kind !== 'board') {
+      } else if (dependency.kind !== 'anchor' && (options || dependency.kind !== 'board')) {
         const definition = child.meta.definition as Definition | undefined
         const destination = child.meta.destination as Destination | undefined
         if (definition || destination) {
           const expected = definition?.expected ?? destination!.source.slice(destination!.start, destination!.end)
-          const span = authoredPathSpan(expected, href)
-          if (span) {
-            if (definition) rewrite = rangeAt(definition.line, definition.column + span.start, span.text)
-            else {
-              const inlineStart = destination!.start + span.start
-              const rangeLine = lineIndexAt(starts, inlineStart)
-              const rangeColumn = columns[rangeLine]!(inlineStart - starts[rangeLine]!)
-              rewrite = rangeAt(token.map[0] + rangeLine, rangeColumn, span.text)
-            }
+          function locate(span: { start: number; text: string }) {
+            if (definition) return rangeAt(definition.line, definition.column + span.start, span.text)
+            const inlineStart = destination!.start + span.start
+            const rangeLine = lineIndexAt(starts, inlineStart)
+            const rangeColumn = columns[rangeLine]!(inlineStart - starts[rangeLine]!)
+            return rangeAt(token.map![0] + rangeLine, rangeColumn, span.text)
           }
+          const span = authoredPathSpan(expected, href)
+          if (span && dependency.kind !== 'board') rewrite = locate(span)
+          if (options && !expected.includes('\n')) destinationRewrite = locate({ start: 0, text: expected })
         }
       }
-      references.push({ ...dependency, authoredTarget: wiki?.ref ?? href, rewrite })
+      references.push({ ...dependency, authoredTarget: wiki?.ref ?? href, rewrite,
+        ...(destinationRewrite ? { destinationRewrite } : {}) })
     }
   }
   return { references, unmapped }

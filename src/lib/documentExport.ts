@@ -1,12 +1,13 @@
 import { classifyDiaryPath } from '../../shared/diaryProtocol'
 
-export type DocumentExportFormat = 'markdown' | 'html' | 'pdf'
+export type DocumentExportFormat = 'markdown' | 'bundle' | 'html' | 'pdf'
 
 export interface DocumentExportSnapshot {
   readonly path: string
   readonly raw: string
   readonly title: string
   readonly filename: string
+  readonly origin?: 'editor' | 'saved'
 }
 
 interface ExportTab {
@@ -50,19 +51,22 @@ export function markdownExportFilename(path: string): string {
 export async function captureDocumentExportSnapshot(
   path: string,
   sources: DocumentExportSources,
+  includeOrigin = false,
 ): Promise<DocumentExportSnapshot> {
   const tab = sources.tabs.find((candidate) => candidate.path === path)
   const summary = sources.posts.find((candidate) => candidate.path === path)
   let title = tab?.title || summary?.title || ''
   let raw: string
-  if (tab && !tab.loading && !tab.loadError) {
+  const fromEditor = tab && !tab.loading && !tab.loadError
+  if (fromEditor) {
     raw = tab.raw
   } else {
     const post = await sources.getPost(path)
     raw = post.raw
     title = post.metadata?.title?.trim() || title
   }
-  return Object.freeze({ path, raw, title, filename: markdownExportFilename(path) })
+  return Object.freeze({ path, raw, title, filename: markdownExportFilename(path),
+    ...(includeOrigin ? { origin: fromEditor ? 'editor' as const : 'saved' as const } : {}) })
 }
 
 export function downloadMarkdownDocument(
@@ -72,6 +76,11 @@ export function downloadMarkdownDocument(
   if (!canExportMarkdownDocument(snapshot.path)) throw new Error('MARKDOWN_EXPORT_NOT_ALLOWED')
   if (!isCurrent()) return
   const blob = new Blob([snapshot.raw], { type: 'text/markdown;charset=utf-8', endings: 'transparent' })
+  downloadDocumentBlob(blob, markdownExportFilename(snapshot.path), isCurrent)
+}
+
+export function downloadDocumentBlob(blob: Blob, filename: string, isCurrent: () => boolean): void {
+  if (!isCurrent()) return
   const url = URL.createObjectURL(blob)
   let anchor: HTMLAnchorElement | null = null
   let started = false
@@ -79,7 +88,7 @@ export function downloadMarkdownDocument(
     if (!isCurrent()) return
     anchor = document.createElement('a')
     anchor.href = url
-    anchor.download = markdownExportFilename(snapshot.path)
+    anchor.download = filename
     anchor.hidden = true
     document.body.append(anchor)
     if (!isCurrent()) return

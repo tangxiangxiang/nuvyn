@@ -2638,9 +2638,30 @@ const documentExport = useDocumentExport({
   snapshot: captureExportSource,
   exportPdf: exportPdfDocument,
   exportHtml: htmlExport.run,
+  snapshotBundle: (path, signal) => captureDocumentExportSnapshot(path, {
+    tabs: tabs.value, posts: posts.value, getPost: target => getPost(target, signal),
+  }, true),
+  exportBundle: async (snapshot, signal) => {
+    const paths = posts.value.map(post => post.path)
+    const { exportAuthenticatedMarkdownBundle } = await import('../lib/authenticatedMarkdownBundle')
+    return exportAuthenticatedMarkdownBundle(snapshot, paths, signal)
+  },
+  onBundleError: (error) => {
+    const source = error instanceof Error && error.name === 'MarkdownBundleError'
+      ? (error as import('../lib/markdownBundle').MarkdownBundleError).source : undefined
+    const code = error instanceof Error && error.name === 'MarkdownBundleError'
+      ? (error as import('../lib/markdownBundle').MarkdownBundleError).code : ''
+    const reason = code ? t('document_export.bundle_error.' + code) : ''
+    const friendly = reason && !reason.startsWith('document_export.bundle_error.') ? reason : t('document_export.failed')
+    toast.error(source ? friendly + ' (' + source.path + ':' + source.line + ')' : friendly)
+  },
   onBusy: () => toast.info(t('document_export.exporting')),
   onError: () => toast.error(t('document_export.failed')),
 })
+
+watch(activeScope, () => {
+  if (documentExport.busyFormat.value === 'bundle') documentExport.cancel()
+}, { flush: 'sync' })
 
 // A PDF export may target a document other than the active tab. Resolve
 // wiki-links relative to that target instead of borrowing activePath.
@@ -3192,7 +3213,8 @@ watch(isReadMode, async (reading) => {
     <DocumentExportDialog
       :show="documentExport.target.value !== null"
       :busy="documentExport.busy.value"
-      @close="documentExport.close"
+      :cancellable="documentExport.busyFormat.value === 'bundle'"
+      @close="documentExport.busyFormat.value === 'bundle' ? documentExport.cancel() : documentExport.close()"
       @export="documentExport.run"
     />
 

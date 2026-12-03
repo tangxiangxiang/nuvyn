@@ -10,7 +10,7 @@ import { __setAttachmentCatalogForTesting, __setAttachmentReferenceIndexForRoute
 import { AttachmentCatalog, type AttachmentCatalogAdapter } from '../attachments/catalog.js'
 import { AttachmentReferenceIndex } from '../attachments/references.js'
 import { recordAttachmentOperation } from '../attachments/audit.js'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { registerNoteImage } from '../attachments/trash.js'
 import type { AttachmentSource } from '../../shared/attachmentProtocol.js'
 import {
@@ -67,12 +67,49 @@ describe('Attachment Manager API', () => {
     expect(duplicate.ok).toBe(false)
     const fallback = await app.fetch(authenticatedRequest(auth, `/api/markdown-resources?kind=image&path=${resourcePath}`))
     expect(fallback.status).toBe(200)
+    const exportResult = await app.fetch(authenticatedRequest(auth,
+      `/api/markdown-resources?kind=image&path=${resourcePath}&bundle=1`,
+    ))
+    expect(exportResult.status).toBe(200)
+    const bytes = Buffer.from(await exportResult.arrayBuffer())
+    expect(bytes).toEqual(Buffer.from(await fallback.arrayBuffer()))
+    expect(exportResult.headers.get('X-Nuvyn-Resource-SHA256')).toBe(createHash('sha256').update(bytes).digest('hex'))
     const trash = await app.fetch(authenticatedRequest(auth, '/api/attachments/trash'))
     expect(await trash.json()).toMatchObject({ total: 1, items: [{ id: item.id, path: resourcePath, state: 'trashed' }] })
     const restore = await jsonRequest('/api/attachments/trash/restore', { id: item.id })
     expect(restore.status, await restore.clone().text()).toBe(200)
     expect((await app.fetch(authenticatedRequest(auth, '/api/attachments/trash')).then((res) => res.json()))).toMatchObject({ total: 0 })
   })
+  it('exports exact authenticated resource bytes and verifies the saved fingerprint without a body', async () => {
+    const resourcePath = 'inbox/sample.java'
+    const original = '\uFEFF// retained\r\nclass Test {}\r\n'
+    await fs.writeFile(path.join(root, resourcePath), original)
+    const url = '/api/markdown-resources?kind=snippet&path=' + encodeURIComponent(resourcePath) + '&bundle=1'
+    expect((await app.fetch(new Request('http://localhost' + url))).status).toBe(401)
+    const response = await app.fetch(authenticatedRequest(auth, url))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ content: original })
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+    const expected = createHash('sha256').update(original).digest('hex')
+    expect(response.headers.get('X-Nuvyn-Resource-SHA256')).toBe(expected)
+    const verify = url + '&verify=' + expected
+    const unchanged = await app.fetch(authenticatedRequest(auth, verify))
+    expect(unchanged.status).toBe(204)
+    expect(await unchanged.text()).toBe('')
+    await fs.writeFile(path.join(root, resourcePath), original + 'changed')
+    expect((await app.fetch(authenticatedRequest(auth, verify))).status).toBe(409)
+    const ordinary = await app.fetch(authenticatedRequest(auth, url.replace('&bundle=1', '')))
+    expect(await ordinary.json()).toMatchObject({ content: original.slice(1) + 'changed' })
+  })
+
+  it('never serves protected Diary sources in Bundle mode', async () => {
+    const response = await app.fetch(authenticatedRequest(auth,
+      '/api/markdown-resources?kind=include&path=diary%2F2026-02-01.md&bundle=1',
+    ))
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ code: 'resource-path-rejected' })
+  })
+
   it('rechecks newly added current Note references after preflight and leaves the image active', async () => {
     const resourcePath = await managedImage()
     const prepared = await jsonRequest('/api/attachments/cleanup-preview', { resource: { kind: 'vault-file', path: resourcePath } })

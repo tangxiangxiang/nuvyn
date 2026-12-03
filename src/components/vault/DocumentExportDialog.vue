@@ -4,7 +4,7 @@ import { NButton, NModal, NRadio, NRadioGroup, NSpace, NText } from 'naive-ui'
 import { useI18n } from '../../composables/useI18n'
 import type { DocumentExportFormat } from '../../lib/documentExport'
 
-const props = defineProps<{ show: boolean; busy: boolean }>()
+const props = defineProps<{ show: boolean; busy: boolean; cancellable?: boolean }>()
 const emit = defineEmits<{ close: []; export: [format: DocumentExportFormat] }>()
 const { t } = useI18n()
 const format = ref<DocumentExportFormat>('markdown')
@@ -17,6 +17,7 @@ watch(() => props.show, (show) => { if (show) format.value = 'markdown' })
     preset="card"
     :title="t('document_export.title')"
     class="document-export-dialog"
+    style="width: min(440px, calc(100vw - 28px))"
     :closable="!busy"
     :mask-closable="!busy"
     :close-on-esc="!busy"
@@ -30,6 +31,10 @@ watch(() => props.show, (show) => { if (show) format.value = 'markdown' })
           <p class="document-export-description"><NText depth="3">{{ t('document_export.no_attachments') }}</NText></p>
         </div>
         <div>
+          <NRadio value="bundle">{{ t('document_export.bundle') }}</NRadio>
+          <p class="document-export-description"><NText depth="3">{{ t('document_export.bundle_description') }}</NText></p>
+        </div>
+        <div>
           <NRadio value="html">{{ t('document_export.html') }}</NRadio>
           <p class="document-export-description"><NText depth="3">{{ t('document_export.html_description') }}</NText></p>
         </div>
@@ -41,7 +46,7 @@ watch(() => props.show, (show) => { if (show) format.value = 'markdown' })
     </NRadioGroup>
     <template #footer>
       <NSpace justify="end">
-        <NButton :disabled="busy" @click="emit('close')">{{ t('common.cancel') }}</NButton>
+        <NButton :disabled="busy && !cancellable" @click="emit('close')">{{ t('common.cancel') }}</NButton>
         <NButton type="primary" :loading="busy" :disabled="busy" @click="emit('export', format)">
           {{ t(busy ? 'document_export.exporting' : 'document_export.export') }}
         </NButton>
@@ -51,6 +56,5 @@ watch(() => props.show, (show) => { if (show) format.value = 'markdown' })
 </template>
 
 <style scoped>
-.document-export-dialog { width: min(440px, calc(100vw - 28px)); }
 .document-export-description { margin: 6px 0 0 24px; font-size: 0.8rem; }
 </style>

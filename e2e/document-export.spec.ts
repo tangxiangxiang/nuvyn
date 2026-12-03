@@ -144,7 +144,7 @@ test('export dialog supports Escape, restores tree focus and fits a mobile viewp
     // modal owned by DocumentExportDialog, not the surrounding drawer.
     const dialog = page.locator('.document-export-dialog[role="dialog"]')
     await expect(dialog).toBeVisible()
-    await expect(dialog.getByRole('radio')).toHaveCount(3)
+    await expect(dialog.getByRole('radio')).toHaveCount(4)
     const bounds = await dialog.boundingBox()
     expect(bounds!.x).toBeGreaterThanOrEqual(0)
     expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(375)
