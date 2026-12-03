@@ -14,7 +14,7 @@ import { useHistory } from '../../composables/vault/useHistory.js'
 import { useI18n } from '../../composables/useI18n'
 export type SidePanel = 'files' | 'tags' | 'history' | 'recovery'
 
-defineProps<{ activePanel: SidePanel | null }>()
+defineProps<{ activePanel: SidePanel | null; markdownGuideOpen: boolean }>()
 const emit = defineEmits<{
   'select-panel': [panel: SidePanel]
   'open-markdown-guide': []
@@ -76,8 +76,10 @@ const { t } = useI18n()
       text
       :bordered="false"
       class="ab-btn"
+      :class="{ active: markdownGuideOpen }"
       :title="t('activity.markdown_guide')"
       :aria-label="t('activity.markdown_guide')"
+      :aria-pressed="markdownGuideOpen"
       aria-haspopup="dialog"
       data-testid="markdown-guide-trigger"
       @click="emit('open-markdown-guide')"

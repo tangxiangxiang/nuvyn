@@ -2897,6 +2897,7 @@ watch(isReadMode, async (reading) => {
       <ActivityBar
         v-if="workspaceActivityBarVisible"
         :active-panel="activePanel"
+        :markdown-guide-open="markdownGuideOpen"
         @select-panel="selectActivityPanel"
         @open-markdown-guide="markdownGuideOpen = true"
       />

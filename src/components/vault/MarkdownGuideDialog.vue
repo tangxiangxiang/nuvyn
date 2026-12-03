@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { NIcon, NInput, NModal } from 'naive-ui'
-import { Book, ChevronDown, ChevronRight, Search, X } from '@vicons/tabler'
+import { Book, ChevronDown, ChevronRight, Maximize, Minimize, Search, X } from '@vicons/tabler'
 import { useMediaQuery } from '@vueuse/core'
 import { useI18n } from '../../composables/useI18n'
 import { useMarkdownRender } from '../../composables/vault/useMarkdownRender'
@@ -23,11 +23,13 @@ const entryTitleId = useId()
 const navigationId = useId()
 const isCompact = useMediaQuery('(max-width: 720px)')
 const isSplit = useMediaQuery('(min-width: 1040px)')
+const isMobileViewport = useMediaQuery('(max-width: 640px)')
 const query = ref('')
 const expandedCategoryId = ref<string | null>('basics')
 const activeEntryId = ref('basic-blocks')
 const pane = ref<'source' | 'preview'>('preview')
 const browsingTopics = ref(false)
+const isMaximized = ref(false)
 const browseTrigger = ref<HTMLButtonElement | null>(null)
 const articleScroll = ref<HTMLElement | null>(null)
 
@@ -110,11 +112,14 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
     preset="card"
     transform-origin="center"
     :style="{
-      width: isCompact ? 'calc(100vw - 24px)' : 'min(1080px, calc(100vw - 48px))',
-      '--markdown-guide-radius': isCompact ? '13px' : '16px',
+      width: isMaximized && !isMobileViewport ? '100vw' : isCompact ? 'calc(100vw - 24px)' : 'min(1080px, calc(100vw - 48px))',
+      height: isMaximized && !isMobileViewport ? '100dvh' : undefined,
+      maxWidth: isMaximized && !isMobileViewport ? 'none' : undefined,
+      margin: isMaximized && !isMobileViewport ? '0' : undefined,
+      '--markdown-guide-radius': isMaximized && !isMobileViewport ? '0px' : isCompact ? '13px' : '16px',
       borderRadius: 'var(--markdown-guide-radius)',
     }"
-    :content-style="{ padding: 0 }"
+    :content-style="{ padding: 0, minHeight: 0, overflow: 'hidden' }"
     :bordered="false"
     :closable="false"
     role="dialog"
@@ -122,13 +127,27 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
     data-testid="markdown-guide-dialog"
     @update:show="value => { if (!value) emit('close') }"
   >
-    <div class="markdown-guide-dialog">
+    <div class="markdown-guide-dialog" :class="{ 'is-maximized': isMaximized && !isMobileViewport }">
       <header class="markdown-guide-header">
         <NIcon :size="19" aria-hidden="true"><Book /></NIcon>
         <h2 :id="titleId">{{ t('markdown_guide.title') }}</h2>
-        <button type="button" class="markdown-guide-close" :aria-label="t('markdown_guide.close')" @click="emit('close')">
-          <NIcon :size="19" aria-hidden="true"><X /></NIcon>
-        </button>
+        <div class="markdown-guide-header-actions">
+          <button
+            v-if="!isMobileViewport"
+            type="button"
+            class="markdown-guide-header-action"
+            :title="t(isMaximized ? 'ai.restore_window' : 'ai.maximize')"
+            :aria-label="t(isMaximized ? 'ai.restore_window' : 'ai.maximize')"
+            :aria-pressed="isMaximized"
+            data-testid="markdown-guide-maximize"
+            @click="isMaximized = !isMaximized"
+          >
+            <NIcon :size="19" aria-hidden="true"><Minimize v-if="isMaximized" /><Maximize v-else /></NIcon>
+          </button>
+          <button type="button" class="markdown-guide-header-action" :aria-label="t('markdown_guide.close')" @click="emit('close')">
+            <NIcon :size="19" aria-hidden="true"><X /></NIcon>
+          </button>
+        </div>
       </header>
 
       <div class="markdown-guide-content">
@@ -267,6 +286,8 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
   color: var(--nuvyn-text-1);
 }
 
+.markdown-guide-dialog.is-maximized { height: 100dvh; border: 0; border-radius: 0; }
+
 .markdown-guide-header {
   display: flex;
   align-items: center;
@@ -310,7 +331,7 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
 .markdown-guide-navigation { padding: 4px 10px 18px; }
 .markdown-guide-navigation > section + section { margin-top: 2px; }
 
-.markdown-guide-close,
+.markdown-guide-header-action,
 .markdown-guide-browse,
 .markdown-guide-navigation button,
 .markdown-guide-pane-switch button {
@@ -322,7 +343,9 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
   cursor: pointer;
 }
 
-.markdown-guide-close {
+.markdown-guide-header-actions { display: flex; align-items: center; gap: 4px; }
+
+.markdown-guide-header-action {
   display: grid;
   width: 36px;
   height: 36px;
@@ -337,7 +360,7 @@ watch([() => props.show, activeEntryId, pane], ([show]) => {
   outline-offset: -2px;
 }
 
-.markdown-guide-close:hover,
+.markdown-guide-header-action:hover,
 .markdown-guide-browse:hover,
 .markdown-guide-navigation button:hover { background: var(--nuvyn-surface-2); }
 
