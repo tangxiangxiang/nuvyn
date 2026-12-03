@@ -126,6 +126,9 @@ describe('FileTree nested delete', () => {
   })
 
   it('renames a third-level file as a file', async () => {
+    const impactSpy = vi.spyOn(api, 'getRenameImpact').mockResolvedValue({
+      path: 'inbox/notes/old', count: 0, sources: [],
+    })
     const patchSpy = vi.spyOn(api, 'patchPost').mockResolvedValue({
       path: 'inbox/notes/new',
       title: 'new',
@@ -155,7 +158,9 @@ describe('FileTree nested delete', () => {
     await flushPromises()
 
     expect(renameFolderSpy).not.toHaveBeenCalled()
+    expect(impactSpy).toHaveBeenCalledExactlyOnceWith('inbox/notes/old', false, 'inbox/notes/new')
     expect(patchSpy).toHaveBeenCalledWith('inbox/notes/old', { name: 'new' })
+    impactSpy.mockRestore()
     w.unmount()
   })
 })

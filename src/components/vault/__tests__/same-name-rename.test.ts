@@ -61,6 +61,9 @@ describe('FileTree rename collision (file and folder share a path)', () => {
   })
 
   it('renaming the FILE calls patchPost, not renameFolder (does not rename the sibling folder)', async () => {
+    const impactSpy = vi.spyOn(api, 'getRenameImpact').mockResolvedValue({
+      path: 'inbox/notes', count: 0, sources: [],
+    })
     const patchSpy = vi.spyOn(api, 'patchPost').mockResolvedValue({
       path: 'inbox/notes-v2', title: 'notes-v2',
       created: '', updated: '', tags: [], size: 0, mtime: 0,
@@ -92,10 +95,14 @@ describe('FileTree rename collision (file and folder share a path)', () => {
     // the file's rename was lost. After the fix, the kind travels with
     // the emit and findNode resolves the file correctly.
     expect(renameFolderSpy).not.toHaveBeenCalled()
+    expect(impactSpy).toHaveBeenCalledExactlyOnceWith('inbox/notes', false, 'inbox/notes-v2')
     expect(patchSpy).toHaveBeenCalledWith('inbox/notes', { name: 'notes-v2' })
   })
 
   it('renaming the FOLDER still calls renameFolder (kind filter must not break the folder path)', async () => {
+    const impactSpy = vi.spyOn(api, 'getRenameImpact').mockResolvedValue({
+      path: 'inbox/notes', count: 0, sources: [],
+    })
     const renameFolderSpy = vi.spyOn(api, 'renameFolder').mockResolvedValue({
       path: 'inbox/notes-v2', moved: ['inbox/notes/old'],
     })
@@ -118,7 +125,27 @@ describe('FileTree rename collision (file and folder share a path)', () => {
     await flushPromises()
 
     expect(patchSpy).not.toHaveBeenCalled()
+    expect(impactSpy).toHaveBeenCalledExactlyOnceWith('inbox/notes', true, 'inbox/notes-v2')
     expect(renameFolderSpy).toHaveBeenCalledWith('inbox/notes', 'inbox/notes-v2')
+  })
+
+  it.each(['file', 'folder'] as const)('does not rename the %s when its impact preview fails', async (kind) => {
+    const message = 'Could not preview affected references'
+    const impactSpy = vi.spyOn(api, 'getRenameImpact').mockRejectedValue(new Error(message))
+    const patchSpy = vi.spyOn(api, 'patchPost')
+    const renameFolderSpy = vi.spyOn(api, 'renameFolder')
+    dialogStubs.prompt.mockResolvedValueOnce('notes-v2')
+
+    const w = mount(FileTree, { props: { tree: TREE, currentPath: null } })
+    const inbox = rowByLabel(w.findAll('li.tree-row'), 'inbox', 'folder')
+    await inbox.find('.chevron').trigger('click')
+    await startRenameOn(rowByLabel(w.findAll('li.tree-row'), 'notes', kind))
+
+    expect(impactSpy).toHaveBeenCalledExactlyOnceWith('inbox/notes', kind === 'folder', 'inbox/notes-v2')
+    expect(dialogStubs.toast.error).toHaveBeenCalledWith(message)
+    expect(patchSpy).not.toHaveBeenCalled()
+    expect(renameFolderSpy).not.toHaveBeenCalled()
+    w.unmount()
   })
 
   it('does not use duplicate Vue keys for a same-path file and folder', async () => {
