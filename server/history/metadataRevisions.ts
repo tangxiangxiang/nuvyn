@@ -1,3 +1,4 @@
+import { pendingNoteImportFence } from '../noteImportTransaction.js'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Database as DatabaseT } from 'better-sqlite3'
 
@@ -1320,7 +1321,11 @@ export async function reconcileHistoryMetadataRestores(
     ORDER BY j.created_at, j.operation_id
   `).all() as RestoreJournalRow[]
   const ambiguous: string[] = []
+  const fenced = pendingNoteImportFence(db)
   for (const row of rows) {
+    // Let import recovery settle the file it may still own before touching
+    // it with a different, independently durable restore operation.
+    if (fenced(row.path_at_revision)) continue
     try {
       if (await reconcileRestoreJournal(db, repoRoot, row) === 'ambiguous') ambiguous.push(row.operation_id)
     } catch (error) {

@@ -1,3 +1,4 @@
+import { isPendingNoteImportPath } from './noteImportTransaction.js'
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
@@ -209,6 +210,7 @@ export async function migrateVaultMetadata(
     report.scanned++
     let sourceHash = ''
     await withDocumentWriteLock(file.path, async () => {
+    if (isPendingNoteImportPath(db, file.path)) { report.skipped++; return }
     try {
       const [raw, stat] = await Promise.all([fs.readFile(file.abs, 'utf8'), fs.stat(file.abs)])
       sourceHash = metadataSourceHash(raw)
@@ -257,6 +259,7 @@ export async function migrateVaultMetadata(
     if (isManagedDiaryPath(row.path)) continue
     if (livePaths.has(row.path)) continue
     await withDocumentWriteLock(row.path, async () => {
+    if (isPendingNoteImportPath(db, row.path)) return
     // It may have become live or changed status while this migration waited.
     const liveAbs = path.join(rootDir, `${row.path}.md`)
     if (await fs.stat(liveAbs).then((stat) => stat.isFile(), () => false)) return

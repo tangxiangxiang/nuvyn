@@ -1,3 +1,4 @@
+import { isPendingNoteImportPath } from './noteImportTransaction.js'
 import { promises as fs } from 'node:fs'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import YAML from 'yaml'
@@ -187,6 +188,7 @@ export async function cleanDocumentFrontmatter(
     }
     try {
       await withDocumentWriteLock(path, async () => {
+      if (isPendingNoteImportPath(db, path)) throw new Error('NOTE_IMPORT_RECOVERY_REQUIRED: Note import recovery is required.')
       const abs = filePathFor(path)
       const snapshot = await readStableTextSnapshot(abs)
       const raw = snapshot.raw
@@ -228,6 +230,7 @@ export async function restoreDocumentFrontmatter(
     assertPrivateMetadataPath(path)
     try {
       await withDocumentWriteLock(path, async () => {
+      if (isPendingNoteImportPath(db, path)) throw new Error('NOTE_IMPORT_RECOVERY_REQUIRED: Note import recovery is required.')
       const record = getMetadataMigrationRecord(db, path)
       const metadata = getDocumentMetadata(db, path)
       if (!record || record.status !== 'cleaned' || !record.cleanedHash

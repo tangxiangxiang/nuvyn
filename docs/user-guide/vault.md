@@ -56,7 +56,7 @@ The limits are 2 MiB per file, 50 files per batch, and 16 MiB total. Empty Markd
 
 Imported notes appear in the existing tree without opening tabs or replacing unsaved edits. The files are normal working tree changes. Review and version them through History if desired. See [Markdown source and properties](editor.md#importing-markdown-source-and-properties) for the rules for text, metadata and links.
 
-You can also select one [Markdown Bundle (.zip)](markdown-bundle.md#import-a-bundle) instead of multiple .md files. It restores one entry Note and its dependencies. Use a [Folder Bundle](markdown-bundle.md#move-a-project-with-folder-bundle) to transfer an entire project.
+You can also select one [Markdown Bundle (.zip)](markdown-bundle.md#import-a-bundle) instead of multiple .md files. It restores one entry Note and its dependencies. Use a [Folder Bundle](markdown-bundle.md#move-a-project-with-folder-bundle) to transfer an entire project. An unchanged restored project can be exported again even when an imported Include was packaged only for selected ranges.
 
 ### Moving and selecting items
 

@@ -7,6 +7,7 @@ import { isAssetId } from '../../shared/assetProtocol.js'
 import type { AttachmentCleanupPreview, AttachmentTrashItem, AttachmentTrashPage } from '../../shared/attachmentProtocol.js'
 import { ApiRequestError } from '../apiErrors.js'
 import { readSafeRelativeFile, resolveSafeRelativePathDetailed, verifySafePathResolution } from '../paths.js'
+import { isPendingNoteImportPath } from '../noteImportTransaction.js'
 import { withVaultMutation } from '../vaultMutation.js'
 import { recordAttachmentOperation, attachmentFailureCategory } from './audit.js'
 
@@ -205,6 +206,7 @@ export class AttachmentTrash {
     try { parsed = JSON.parse(Buffer.from(payload, 'base64url').toString()) } catch { unavailable() }
     if (parsed.sessionId !== sessionId || parsed.expires < Date.now() || parsed.row.vault_key !== vaultKey(this.root)) unavailable()
     return withVaultMutation(this.root, () => this.durable(async () => {
+      this.assertImportDoesNotOwn(parsed.row.path)
       const identity = this.identity(parsed.row.path)
       if (!identity || JSON.stringify(identity) !== JSON.stringify(parsed.row)) unavailable()
       try {
@@ -226,6 +228,7 @@ export class AttachmentTrash {
     return withVaultMutation(this.root, () => this.durable(async () => {
       const row = this.row(id)
       if (row.state === 'restored') return
+      this.assertImportDoesNotOwn(row.path)
       try {
         await this.reconcile()
         const current = this.row(id)
@@ -244,7 +247,14 @@ export class AttachmentTrash {
   /** Hard-link publication is exclusive, same-filesystem, and preserves generation.
    * The journal is committed BEFORE linking/unlinking. Each restart can prove
    * both entries against the same inode/hash before finishing an interrupted move. */
+  private assertImportDoesNotOwn(relative: string): void {
+    if (isPendingNoteImportPath(this.db, relative)) {
+      throw new ApiRequestError('NOTE_IMPORT_RECOVERY_REQUIRED', 409, 'Note import recovery is required.')
+    }
+  }
+
   private async finish(row: TrashRow): Promise<void> {
+    this.assertImportDoesNotOwn(row.path)
     await ensureTrash(this.root)
     const recycling = row.state === 'recycling'
     const from = recycling ? row.path : trashPath(row)

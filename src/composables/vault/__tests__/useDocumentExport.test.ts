@@ -2,7 +2,7 @@
 import { effectScope, ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useDocumentExport } from '../useDocumentExport'
-import { downloadMarkdownDocument } from '../../../lib/documentExport'
+import { downloadDocumentBlob, downloadMarkdownDocument } from '../../../lib/documentExport'
 import type { DocumentExportSnapshot } from '../../../lib/documentExport'
 import { downloadHtmlDocument } from '../../../lib/htmlExport'
 import { advanceAuthSessionGeneration, captureAuthSessionGeneration, observeAuthSessionResponse } from '../../../lib/auth-session'
@@ -12,6 +12,7 @@ vi.mock('../../../lib/htmlExport', () => ({ downloadHtmlDocument: vi.fn() }))
 vi.mock('../../../lib/documentExport', async (original) => ({
   ...await original<typeof import('../../../lib/documentExport')>(),
   downloadMarkdownDocument: vi.fn(),
+  downloadDocumentBlob: vi.fn(),
 }))
 afterEach(() => { vi.clearAllMocks(); vi.useRealTimers() })
 
@@ -19,7 +20,8 @@ function setup() {
   const options = {
     pdfBusy: ref(false),
     snapshot: vi.fn(async (path: string) => ({ path, raw: 'raw', title: 'Title', filename: 'a.md' })),
-    exportPdf: vi.fn(async () => true), onBusy: vi.fn(), onError: vi.fn(),
+    exportPdf: vi.fn(async () => true), onBusy: vi.fn(), onError: vi.fn(), onBundleError: vi.fn(),
+    exportBundle: vi.fn(async (_snapshot: DocumentExportSnapshot, _signal: AbortSignal) => ({ zip: new Uint8Array(), filename: 'test.zip' })),
     exportHtml: vi.fn(async (_snapshot: DocumentExportSnapshot, _signal: AbortSignal) => '<!DOCTYPE html>'),
   }
   const scope = effectScope()
@@ -55,6 +57,25 @@ describe('Document export transactions', () => {
     expect(options.onError).toHaveBeenCalledOnce()
     expect(controller.busy.value).toBe(false)
     expect(controller.target.value).toBe('inbox/a')
+    scope.stop()
+  })
+  it('keeps a timed-out Bundle verification retryable and never downloads its late result', async () => {
+    vi.useFakeTimers()
+    const { options, scope, controller } = setup()
+    let finish!: (value: Awaited<ReturnType<typeof options.exportBundle>>) => void
+    options.exportBundle.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    controller.request('inbox/draft')
+    const pending = controller.run('bundle')
+    await vi.advanceTimersByTimeAsync(45_000)
+    await pending
+    finish({ zip: new Uint8Array(), filename: 'late.zip' })
+    await Promise.resolve()
+    expect(downloadDocumentBlob).not.toHaveBeenCalled()
+    expect(options.onBundleError).toHaveBeenCalledWith(expect.objectContaining({ name: 'TimeoutError' }))
+    expect(controller.target.value).toBe('inbox/draft')
+    expect(controller.busy.value).toBe(false)
+    await controller.run('bundle')
+    expect(downloadDocumentBlob).toHaveBeenCalledOnce()
     scope.stop()
   })
   it('uses the same exact-target source snapshot for HTML and closes after the guarded download', async () => {

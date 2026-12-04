@@ -9,7 +9,13 @@ export interface FolderBundleMetadata {
 export interface FolderBundleInventory {
   sourceFolder: string
   directories: string[]
-  documents: Array<{ path: string; raw: string; metadata?: FolderBundleMetadata }>
+  documents: Array<{
+    path: string
+    raw: string
+    metadata?: FolderBundleMetadata
+    /** Session-local aliases in this inventory, not portable IDs or path exemptions. */
+    importOrigin?: { group: number; role: 'member' | 'include' }
+  }>
   resources: Array<{ path: string; kind: 'snippet' | 'image' }>
   excludedFiles: string[]
   notePaths: string[]

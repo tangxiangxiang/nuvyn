@@ -82,7 +82,7 @@ export function useDocumentExport(options: {
       } else if (format === 'bundle' && options.exportBundle) {
         const controller = new AbortController()
         exportController = controller
-        const timer = setTimeout(() => controller.abort(), HTML_EXPORT_LIMITS.transactionMs)
+        const timer = setTimeout(() => controller.abort(new DOMException('Bundle export timed out', 'TimeoutError')), HTML_EXPORT_LIMITS.transactionMs)
         controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
         const snapshot = await abortableExport(
           options.snapshotBundle?.(path, controller.signal) ?? options.snapshot(path), controller.signal,

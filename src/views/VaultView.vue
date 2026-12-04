@@ -2690,7 +2690,8 @@ const documentExport = useDocumentExport({
     const source = error instanceof Error && error.name === 'MarkdownBundleError'
       ? (error as import('../lib/markdownBundle').MarkdownBundleError).source : undefined
     const code = error instanceof Error && error.name === 'MarkdownBundleError'
-      ? (error as import('../lib/markdownBundle').MarkdownBundleError).code : ''
+      ? (error as import('../lib/markdownBundle').MarkdownBundleError).code
+      : error instanceof DOMException && error.name === 'TimeoutError' ? 'execution-limit' : ''
     const reason = code ? t('document_export.bundle_error.' + code) : ''
     const friendly = reason && !reason.startsWith('document_export.bundle_error.') ? reason : t('document_export.failed')
     toast.error(source ? friendly + ' (' + source.path + ':' + source.line + ')' : friendly)

@@ -24,6 +24,7 @@ import {
 import { withDocumentWriteLock, withVaultStructureLock } from '../documentWriteLock.js'
 import { isPhysicallyContained } from '../documentFileLifecycle.js'
 import { assertPathNotOwnedByFolderMove, FolderMovePathOwnedError } from '../folderMoveJournalOwnership.js'
+import { isPendingNoteImportPath } from '../noteImportTransaction.js'
 import { withVaultMutation } from '../vaultMutation.js'
 import {
   resolveSafeRelativePathDetailed,
@@ -64,7 +65,7 @@ export class ManagedDiaryHistoryRestoreUnsupportedError extends Error {
 }
 
 export class HistoryRestoreConflictError extends Error {
-  readonly code: 'HISTORY_CONTENT_CHANGED' | 'HISTORY_PATH_MOVED'
+  readonly code: 'HISTORY_CONTENT_CHANGED' | 'HISTORY_PATH_MOVED' | 'NOTE_IMPORT_RECOVERY_REQUIRED'
 
   constructor(
     message: string,
@@ -115,6 +116,9 @@ export async function restoreHistoricalDocument(input: {
     throw new ManagedDiaryHistoryRestoreUnsupportedError(logicalPath)
   }
   return withVaultMutation(input.repoRoot, async () => {
+    if (isPendingNoteImportPath(input.db, logicalPath)) {
+      throw new HistoryRestoreConflictError('Note import recovery is required', 'NOTE_IMPORT_RECOVERY_REQUIRED')
+    }
     await ensureRepoWithinVaultMutation(input.repoRoot)
     await reconcileHistoryMetadata(input.db, input.repoRoot)
     const vaultId = await git.ensureNuvynVaultId(input.repoRoot)

@@ -3,7 +3,7 @@ import { authFetch } from './auth-session'
 import { getPost, jsonOrThrow } from './api'
 import { getBoardPreview } from '../features/board/api'
 import { loadBoardPreview } from '../features/board/preview'
-import { buildFolderBundle, buildMarkdownBundle } from './markdownBundle'
+import { buildFolderBundle, buildMarkdownBundle, MarkdownBundleError } from './markdownBundle'
 import { type DocumentExportSnapshot } from './documentExport'
 import { imageMimeTypeForPath, MarkdownResourceError, type MarkdownResourceReadRequest } from './markdownResources'
 import { assertImageDecodes, HTML_EXPORT_LIMITS, validateImage } from './htmlExportResources'
@@ -39,11 +39,21 @@ async function readBundleResource({ kind, path, signal }: MarkdownResourceReadRe
   return { content: body.content, verify }
 }
 
+async function verifyPortableArchive(zip: Uint8Array<ArrayBuffer>, signal: AbortSignal) {
+  const response = await authFetch('/api/note-bundle-export/validate', {
+    method: 'POST', body: new Blob([zip], { type: 'application/zip' }), signal, redirect: 'error',
+  })
+  if (response.ok) return
+  const body = await response.json().catch(() => null) as { code?: unknown } | null
+  throw new MarkdownBundleError(typeof body?.code === 'string' ? body.code : 'zip-failed')
+}
+
 export async function exportAuthenticatedMarkdownBundle(snapshot: DocumentExportSnapshot, notePaths: readonly string[], signal: AbortSignal) {
   return buildMarkdownBundle(snapshot, {
     notePaths,
     read: readBundleResource,
     board: readBoard,
+    verifyArchive: verifyPortableArchive,
     verifyRoot: snapshot.origin === 'saved' ? async () => (await getPost(snapshot.path, signal)).raw === snapshot.raw : undefined,
   }, signal)
 }
@@ -66,13 +76,8 @@ export async function exportAuthenticatedFolderBundle(folder: string, signal: Ab
     notePaths: inventory.notePaths,
     read: readBundleResource,
     board: readBoard,
+    verifyArchive: verifyPortableArchive,
     verifyRoot: async currentSignal => (await authFetch(url + '&verify=' + revision, { ...request, signal: currentSignal })).status === 204,
-    async verifyArchive(zip, currentSignal) {
-      const response = await authFetch('/api/note-folder-export/validate', {
-        method: 'POST', body: new Blob([zip], { type: 'application/zip' }), signal: currentSignal,
-      })
-      if (!response.ok) await jsonOrThrow(response)
-    },
   }, signal)
   return { ...archive, documentPaths: inventory.documents.map(doc => doc.path.slice(0, -3)) }
 }

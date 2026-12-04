@@ -106,9 +106,15 @@ export type CreatedDocumentMetadataIds = {
   tagIds: number[]
 }
 
+// Preserve the exact legacy snapshot shape for documents with no provenance.
+function serializedDocumentRow(row: Record<string, unknown>): Record<string, unknown> {
+  if (row.note_bundle_origin === null) delete row.note_bundle_origin
+  return row
+}
+
 export function snapshotDocumentMetadataDatabase(db: DatabaseT): DocumentMetadataDatabaseSnapshot {
   return {
-    documents: db.prepare('SELECT * FROM documents ORDER BY id').all() as Record<string, unknown>[],
+    documents: (db.prepare('SELECT * FROM documents ORDER BY id').all() as Record<string, unknown>[]).map(serializedDocumentRow),
     tags: db.prepare('SELECT * FROM tags ORDER BY id').all() as Record<string, unknown>[],
     documentTags: db.prepare('SELECT * FROM document_tags ORDER BY document_id, tag_id').all() as Record<string, unknown>[],
     embeddings: db.prepare('SELECT * FROM document_embeddings ORDER BY document_id').all() as Record<string, unknown>[],
@@ -128,8 +134,8 @@ export function snapshotDocumentMetadataMutation(
   const paths = [...new Set(inputPaths)]
   const preexistingTagIds = (db.prepare('SELECT id FROM tags').all() as Array<{ id: number }>).map((row) => row.id)
   if (!paths.length) return { paths, documentIds: [], tagIds: [], preexistingTagIds, documents: [], tags: [], documentTags: [], embeddings: [], migrations: [] }
-  const documents = db.prepare(`SELECT * FROM documents WHERE path IN (${placeholders(paths)}) ORDER BY id`)
-    .all(...paths) as Record<string, unknown>[]
+  const documents = (db.prepare(`SELECT * FROM documents WHERE path IN (${placeholders(paths)}) ORDER BY id`)
+    .all(...paths) as Record<string, unknown>[]).map(serializedDocumentRow)
   const documentIds = documents.map((row) => String(row.id))
   const documentTags = documentIds.length
     ? db.prepare(`SELECT * FROM document_tags WHERE document_id IN (${placeholders(documentIds)}) ORDER BY document_id, tag_id`).all(...documentIds) as Record<string, unknown>[]
@@ -200,7 +206,8 @@ export function snapshotDocumentMetadataOwnership(
     documentArgs.push(...uniqueDocumentIds)
   }
   const documents = documentClauses.length > 0
-    ? db.prepare(`SELECT * FROM documents WHERE ${documentClauses.join(' OR ')} ORDER BY id`).all(...documentArgs) as Record<string, unknown>[]
+    ? (db.prepare(`SELECT * FROM documents WHERE ${documentClauses.join(' OR ')} ORDER BY id`).all(...documentArgs) as Record<string, unknown>[])
+      .map(serializedDocumentRow)
     : []
   const ownedDocumentIds = [...new Set([
     ...(explicitFootprint?.documentIds ?? uniqueDocumentIds),
@@ -420,6 +427,15 @@ function insertRows(db: DatabaseT, table: string, rows: Record<string, unknown>[
   for (const row of rows) insert.run(row)
 }
 
+/** Preserve both legacy absent columns and current origin rows in a mixed
+ * recovery snapshot. Let SQLite supply NULL for fields absent from a row. */
+function insertDocumentRows(db: DatabaseT, rows: Record<string, unknown>[]): void {
+  const legacy = rows.filter(row => !Object.hasOwn(row, 'mood') && !Object.hasOwn(row, 'note_bundle_origin'))
+  const current = rows.filter(row => Object.hasOwn(row, 'mood') && !Object.hasOwn(row, 'note_bundle_origin'))
+  const provenance = rows.filter(row => Object.hasOwn(row, 'note_bundle_origin'))
+  for (const group of [legacy, current, provenance]) insertRows(db, 'documents', group)
+}
+
 /** Insert v6/v7 durable rows without turning a mixed normalized snapshot into
  * a full-ID rewrite. A v6 row without association_id deliberately lets
  * SQLite allocate a fresh v7 identity; a proven live v7 row keeps its ID. */
@@ -440,7 +456,7 @@ export function restoreDocumentMetadataDatabase(
       DELETE FROM documents;
       DELETE FROM tags;
     `)
-    insertRows(db, 'documents', snapshot.documents)
+    insertDocumentRows(db, snapshot.documents)
     insertRows(db, 'tags', snapshot.tags)
     insertDocumentTagRows(db, snapshot.documentTags)
     insertRows(db, 'document_embeddings', snapshot.embeddings)
@@ -469,7 +485,7 @@ export function restoreDocumentMetadataMutation(
       db.prepare(`DELETE FROM metadata_migrations WHERE ${clauses.join(' OR ')}`)
         .run(...snapshot.paths, ...snapshot.paths, ...affectedIds.map((id) => `@deleted/${id}`), ...affectedIds)
     }
-    insertRows(db, 'documents', effectiveSnapshot.documents)
+    insertDocumentRows(db, effectiveSnapshot.documents)
     for (const tag of effectiveSnapshot.tags) {
       const columns = Object.keys(tag)
       db.prepare(`INSERT OR IGNORE INTO tags (${columns.join(', ')}) VALUES (${columns.map((key) => `@${key}`).join(', ')})`).run(tag)
@@ -567,7 +583,7 @@ export function restoreDocumentMetadataMutationWithinFootprint(
         .run(...migrationArgs)
     }
 
-    insertRows(db, 'documents', effectiveSnapshot.documents)
+    insertDocumentRows(db, effectiveSnapshot.documents)
     for (const tag of effectiveSnapshot.tags) {
       const columns = Object.keys(tag)
       db.prepare(`INSERT OR IGNORE INTO tags (${columns.join(', ')}) VALUES (${columns.map(key => `@${key}`).join(', ')})`)

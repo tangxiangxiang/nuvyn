@@ -31,6 +31,7 @@ the Nuvyn brand baseline may refer to Nuvyn as the historical product name.
 #### Note
 
 - Kept interrupted Markdown import staging outside the Note tree so ordinary partial writes can recover without weakening rollback protection for published Notes.
+- Hardened Folder Bundle recovery for empty and resource-only projects, preserved the ranged role of imported Includes across re-export, and applied the same server-side archive and image budgets to both Bundle downloads.
 - Hardened Markdown Bundle v1 import: preserve equivalent ambiguous links without silently rebinding, verify raster content with explicit limits, and resume durable directory rollback without removing unowned files.
 - Linked the Markdown Bundle README to its entry document, made manifest warnings specific to each export, and guarded ambiguous Note links against accidental rebinding.
 - Reused the Reader grammar for Note file-tree reference rewrites, including shared reference definitions and supported attachments.

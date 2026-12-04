@@ -10,8 +10,8 @@ import { listPhysicalMoveEntries } from '../folderMoveTransaction.js'
 import { createWikiTargetResolver } from '../../shared/linkResolve.js'
 import { analyzeDirectMarkdownReferences } from '../../src/lib/markdownDependencies.js'
 import { readPendingNoteBatch, withNoteBatchReferenceWrite, withNoteBatchSourceProof } from '../noteBatchSourceProof.js'
-import { hasPendingNoteImport } from '../noteImportTransaction.js'
-import { noteBatchPathAllowed, planNoteBatch, type NoteBatchRequest } from '../noteBatchPlan.js'
+import { pendingNoteImportFence } from '../noteImportTransaction.js'
+import { noteBatchPathAllowed, parseNoteBatchRequest, planNoteBatch, type NoteBatchRequest } from '../noteBatchPlan.js'
 import { planNoteFolderMove } from '../noteFolderMovePlan.js'
 import { createNoteRelocationReferencePlanner, createRelocationResourceLookup, listNoteRelocationPaths, NoteReferenceMaintenanceError, relocatedPath, resolveNoteRelocationTarget, type NoteRelocation } from '../noteRelocationReferences.js'
 import { CONTENT_DIR, isValidPathSyntax, resolveSafeRelativePath } from '../paths.js'
@@ -53,7 +53,7 @@ function mapNote(source: string, moves: readonly NoteRelocation[]): string {
 async function referenceImpact(contentDir: string, plan: Plan) {
   const moves = plan.items.flatMap(({ path: source, target, kind }) =>
     target === null ? [] : [{ source, destination: target, kind }])
-  const paths = await listNoteRelocationPaths(contentDir)
+  const paths = await listNoteRelocationPaths(contentDir, metadataDb())
   const writes: ReferenceWrite[] = []
   const skipped: string[] = []
   const external = new Set<string>()
@@ -280,12 +280,24 @@ export async function recoverNoteBatch(contentDir: string, db: DatabaseT): Promi
   }))
 }
 
+function batchTouchesPendingImport(request: NoteBatchRequest, fenced: ReturnType<typeof pendingNoteImportFence>): boolean {
+  const parent = request.action === 'archive' ? 'archive' : request.destination ?? ''
+  return request.entries.some(entry => fenced(entry.path, entry.kind === 'folder')
+    || (request.action !== 'delete' && fenced(
+      [parent, entry.path.split('/').at(-1)].filter(Boolean).join('/'), entry.kind === 'folder',
+    )))
+}
+
 routes.post('/api/note-batch/preview', async (c) => {
   const body: unknown = await c.req.json().catch(() => null)
   return withVaultStructureLock(async () => {
     try {
       if (readPendingNoteBatch(metadataDb())) return bad(c, 'An unfinished Note batch requires recovery', 409, 'NOTE_BATCH_RECOVERY_REQUIRED')
-      const plan = await planNoteBatch(CONTENT_DIR, body)
+      const request = parseNoteBatchRequest(body)
+      if (batchTouchesPendingImport(request, pendingNoteImportFence(metadataDb()))) {
+        return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
+      }
+      const plan = await planNoteBatch(CONTENT_DIR, request)
       const impact = await referenceImpact(CONTENT_DIR, plan)
       return c.json({
         request: plan.request, entries: plan.items.map(({ path, kind, target }) => ({ path, kind, target })),
@@ -303,12 +315,17 @@ routes.post('/api/note-batch/apply', async (c) => {
   return withVaultMutation(CONTENT_DIR, () => withVaultStructureLock(async () => {
     const db = metadataDb()
     if (readPendingNoteBatch(db)) return bad(c, 'An unfinished Note batch requires recovery', 409, 'NOTE_BATCH_RECOVERY_REQUIRED')
-    if (hasPendingNoteImport(db)) return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
     let plan: Plan
     let impact: Awaited<ReturnType<typeof referenceImpact>>
     try {
-      plan = await planNoteBatch(CONTENT_DIR, body.request)
+      const request = parseNoteBatchRequest(body.request)
+      const fenced = pendingNoteImportFence(db)
+      if (batchTouchesPendingImport(request, fenced)) return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
+      plan = await planNoteBatch(CONTENT_DIR, request)
       impact = await referenceImpact(CONTENT_DIR, plan)
+      if (body.updateReferences === true && impact.writes.some(write => fenced(write.source) || fenced(write.path))) {
+        return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
+      }
       if (impact.revision !== body.revision) return bad(c, 'Note batch preview is stale', 409)
       if (body.updateReferences === true && impact.blockedReferences.length) {
         const blocked = impact.blockedReferences[0]!

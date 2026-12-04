@@ -6,7 +6,7 @@ import { CONTENT_DIR } from './paths.js'
 import type { PostSummary, TreeNode } from '../src/lib/api.js'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import { getDocumentMetadata } from './documentMetadata.js'
-import { pendingBundleFolders, pendingNoteImportPaths } from './noteImportTransaction.js'
+import { pendingNoteImportFence } from './noteImportTransaction.js'
 import { classifyDiaryPath } from '../shared/diaryProtocol.js'
 import { naturalPathCompare } from '../shared/linkResolve.js'
 import { NUVYN_NOTE_IMPORT_STAGE_PREFIX, NUVYN_VAULT_DIRECTORY } from './technicalNamespace.js'
@@ -23,6 +23,7 @@ export { naturalPathCompare } from '../shared/linkResolve.js'
 async function* walk(
   dir: string,
   prefix: string,
+  fenced?: (target: string) => boolean,
 ): AsyncGenerator<{ abs: string; rel: string; isDir: boolean }> {
   let entries: import('node:fs').Dirent[]
   try {
@@ -44,9 +45,10 @@ async function* walk(
     if (name === '.git' || name === NUVYN_VAULT_DIRECTORY || name.startsWith(NUVYN_NOTE_IMPORT_STAGE_PREFIX)) continue
     const abs = path.join(dir, name)
     const rel = prefix ? `${prefix}/${name}` : name
+    if (fenced?.(rel)) continue
     if (entry.isDirectory()) {
       yield { abs, rel, isDir: true }
-      yield* walk(abs, rel)
+      yield* walk(abs, rel, fenced)
     } else {
       yield { abs, rel, isDir: false }
     }
@@ -137,9 +139,9 @@ function titleFromFile(
   return fallback
 }
 
-export async function listVaultNotePaths(root: string, signal: AbortSignal): Promise<string[]> {
+export async function listVaultNotePaths(root: string, signal: AbortSignal, db?: DatabaseT): Promise<string[]> {
   const paths = []
-  for await (const entry of walk(root, '')) {
+  for await (const entry of walk(root, '', db ? pendingNoteImportFence(db) : undefined)) {
     signal.throwIfAborted()
     if (!entry.isDir && entry.rel.endsWith('.md')) paths.push(relToPath(entry.rel))
   }
@@ -151,12 +153,11 @@ export async function listPostsFlat(
   metadataDb: DatabaseT | null = null,
 ): Promise<PostSummary[]> {
   const out: PostSummary[] = []
-  const pending = metadataDb ? pendingNoteImportPaths(metadataDb) : null
-  for await (const entry of walk(rootDir, '')) {
+  const fenced = metadataDb ? pendingNoteImportFence(metadataDb) : undefined
+  for await (const entry of walk(rootDir, '', fenced)) {
     if (entry.isDir) continue
     if (!entry.rel.endsWith('.md')) continue
     const p = relToPath(entry.rel)
-    if (pending?.has(p)) continue
     const name = nameFromPath(p)
     const stat = await fs.stat(entry.abs)
     const metadata = metadataDb ? getDocumentMetadata(metadataDb, p) : null
@@ -238,11 +239,9 @@ export async function buildTree(
     children: [],
   }
   nodes.set('', rootFolder)
-  const pending = metadataDb ? pendingNoteImportPaths(metadataDb) : null
-  const pendingFolders = metadataDb ? pendingBundleFolders(metadataDb) : null
+  const fenced = metadataDb ? pendingNoteImportFence(metadataDb) : undefined
 
-  for await (const entry of walk(rootDir, '')) {
-    if (entry.rel.split('/').some((_part, index, parts) => pendingFolders?.has(parts.slice(0, index + 1).join('/')))) continue
+  for await (const entry of walk(rootDir, '', fenced)) {
     if (entry.isDir) {
       // Ensure every ancestor folder exists.
       const parts = entry.rel.split('/')
@@ -256,7 +255,6 @@ export async function buildTree(
     } else {
       if (!entry.rel.endsWith('.md')) continue
       const p = relToPath(entry.rel)
-      if (pending?.has(p)) continue
       const name = nameFromPath(p)
       const parts = p.split('/')
       // Parent path is everything up to the file's own name, joined back together.

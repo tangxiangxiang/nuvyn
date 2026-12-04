@@ -35,6 +35,7 @@ import {
   captureDurableDirectoryIdentity,
   matchesDurableDirectoryIdentity,
 } from './durableDirectoryIdentity.js'
+import { parseNoteBundleOrigin } from './noteBundleOrigin.js'
 import type { DocumentMetadataMutationSnapshot } from './documentMetadata.js'
 import { UnsupportedDirectoryMoveError } from './documentFileLifecycle.js'
 import { isManagedDiaryPath } from '../shared/diaryProtocol.js'
@@ -376,6 +377,7 @@ const SNAPSHOT_COLUMNS = new Set([
 const SNAPSHOT_VERSIONED_COLUMNS = new Set([...SNAPSHOT_COLUMNS, 'documentTagsVersion'])
 const LEGACY_DOCUMENT_COLUMNS = ['id', 'path', 'title', 'summary', 'created_at', 'updated_at'] as const
 const DOCUMENT_COLUMNS = [...LEGACY_DOCUMENT_COLUMNS, 'mood'] as const
+const DOCUMENT_ORIGIN_COLUMNS = [...DOCUMENT_COLUMNS, 'note_bundle_origin'] as const
 const TAG_COLUMNS = ['id', 'name', 'normalized_name'] as const
 const LEGACY_DOCUMENT_TAG_COLUMNS = ['document_id', 'tag_id'] as const
 const V7_DOCUMENT_TAG_COLUMNS = ['association_id', 'document_id', 'tag_id'] as const
@@ -433,6 +435,7 @@ function isDocumentRow(row: unknown): row is Record<string, unknown> {
   // SQLite supplies NULL when such a legacy row is restored.
   const hasKnownColumns = hasExactColumns(row, DOCUMENT_COLUMNS)
     || hasExactColumns(row, LEGACY_DOCUMENT_COLUMNS)
+    || (hasExactColumns(row, DOCUMENT_ORIGIN_COLUMNS) && !!parseNoteBundleOrigin(row.note_bundle_origin))
   return hasKnownColumns
     && isNonEmptyString(row.id)
     && typeof row.path === 'string' && validRelativePath(row.path)

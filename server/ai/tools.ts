@@ -11,6 +11,7 @@
 // client's editor can refresh any open tab on that path.
 
 import type { NormalizedTool } from './llm.js'
+import { isPendingNoteImportPath, pendingNoteImportFence } from '../noteImportTransaction.js'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -411,7 +412,9 @@ function containsFrontmatter(content: string): boolean {
   return /^\uFEFF?---(?:\r?\n|$)/.test(content)
 }
 
-function executeListFiles(input: { scope?: string }): ToolResult {
+function executeListFiles(input: { scope?: string }, db: DatabaseT): ToolResult {
+  const fenced = pendingNoteImportFence(db)
+  if (input.scope && fenced(input.scope)) return err('NOTE_IMPORT_RECOVERY_REQUIRED: Note import recovery is required.')
   let targetDir: string
   if (input.scope === undefined || input.scope === '') {
     targetDir = CONTENT_DIR
@@ -434,7 +437,7 @@ function executeListFiles(input: { scope?: string }): ToolResult {
   const relBase = input.scope && input.scope.length > 0 ? input.scope.replace(/\/+$/, '') : ''
   const out: { path: string; isDir: boolean; size: number; mtime: number }[] = []
   for (const ent of entries) {
-    if (ent.name.startsWith('.')) continue
+    if (ent.name.startsWith('.') || fenced(relBase ? relBase + '/' + ent.name : ent.name)) continue
     const abs = path.join(targetDir, ent.name)
     let stat: fs.Stats
     try {
@@ -1086,7 +1089,7 @@ async function discoverRenameReferenceSnapshot(input: {
   path?: string
   new_path?: string
   update_references?: boolean
-}): Promise<RenameReferenceSnapshot> {
+}, db: DatabaseT): Promise<RenameReferenceSnapshot> {
   const sourcePath = input.path as string
   const destinationPath = input.new_path as string
   if (
@@ -1098,9 +1101,10 @@ async function discoverRenameReferenceSnapshot(input: {
   // managed-Diary body-derived edges, so an unrelated encrypted Diary must
   // not force a vault-wide body authorization scan or block Note renames.
   const idx = await getLinkIndex()
+  const fenced = pendingNoteImportFence(db)
   return {
-    allPaths: idx.snapshot().paths,
-    sourcePaths: [...new Set(idx.getBacklinks(sourcePath).map((backlink) => backlink.source))],
+    allPaths: idx.snapshot().paths.filter(path => !fenced(path)),
+    sourcePaths: [...new Set(idx.getBacklinks(sourcePath).map((backlink) => backlink.source))].filter(path => !fenced(path)),
   }
 }
 
@@ -1125,7 +1129,7 @@ async function buildRenamePlan(input: {
   path?: string
   new_path?: string
   update_references?: boolean
-}, snapshot?: RenameReferenceSnapshot): Promise<RenamePlan> {
+}, snapshot: RenameReferenceSnapshot): Promise<RenamePlan> {
   const sourcePath = input.path as string
   const destinationPath = input.new_path as string
   const references: RenamePlanReference[] = []
@@ -1134,10 +1138,9 @@ async function buildRenamePlan(input: {
     && typeof sourcePath === 'string' && sourcePath.length > 0
     && typeof destinationPath === 'string' && destinationPath.length > 0
   ) {
-    const resolved = snapshot ?? await discoverRenameReferenceSnapshot(input)
-    const allPaths = [...resolved.allPaths]
+    const allPaths = [...snapshot.allPaths]
     let selfRaw: string | null = null
-    for (const backlinkSource of resolved.sourcePaths) {
+    for (const backlinkSource of snapshot.sourcePaths) {
       const isSelf = backlinkSource === sourcePath
       let refRaw: string
       if (isSelf) {
@@ -1232,6 +1235,9 @@ export async function executeToolCall(
     ? diaryEncryptedDeleteUnsupportedError(name, target.kind === 'single-path' ? [target.path] : [input.path])
     : null
   if (encryptedMutationError) return encryptedMutationError
+  if (name === 'read_file' && typeof input.path === 'string' && isPendingNoteImportPath(db, input.path)) {
+    return err('NOTE_IMPORT_RECOVERY_REQUIRED: Note import recovery is required.')
+  }
   if (target.kind === 'none' || target.kind === 'unknown') {
     return dispatchToolCall(name, input, db)
   }
@@ -1263,6 +1269,7 @@ export async function executeToolCall(
     }
     const postGuardAccessError = diaryBodyAccessError(ctx.diaryBodyAccess, [target.path])
     if (postGuardAccessError) return postGuardAccessError
+    if (isPendingNoteImportPath(db, target.path)) return err('NOTE_IMPORT_RECOVERY_REQUIRED: Note import recovery is required.')
     return dispatchToolCall(name, input, db)
   }, { structural })
 }
@@ -1297,7 +1304,7 @@ async function executeGuardedRename(
   }
   let discovered: RenameReferenceSnapshot
   try {
-    discovered = await discoverRenameReferenceSnapshot(renameInput)
+    discovered = await discoverRenameReferenceSnapshot(renameInput, db)
   } catch (e) {
     return err(`rename_file: ${(e as Error).message}`)
   }
@@ -1330,7 +1337,7 @@ async function executeGuardedRename(
     if (__renameRaceHooks?.beforeReplan) await __renameRaceHooks.beforeReplan()
     let candidateSnapshot: RenameReferenceSnapshot
     try {
-      candidateSnapshot = await discoverRenameReferenceSnapshot(renameInput)
+      candidateSnapshot = await discoverRenameReferenceSnapshot(renameInput, db)
     } catch (e) {
       return err(`rename_file: ${(e as Error).message}`)
     }
@@ -1372,6 +1379,10 @@ async function executeGuardedRename(
       ...candidateSnapshot.sourcePaths,
     ])
     if (preExecuteAccessError) return preExecuteAccessError
+    const fenced = pendingNoteImportFence(db)
+    if ([candidate.sourcePath, candidate.destinationPath, ...candidateSnapshot.sourcePaths].some(path => fenced(path))) {
+      return err('NOTE_IMPORT_RECOVERY_REQUIRED: Note import recovery is required.')
+    }
     // The candidate plan is the executed plan — verbatim.
     return dispatchToolCall('rename_file', renameInput, db, candidate)
   }, { structural: true })
@@ -1428,7 +1439,7 @@ async function dispatchToolCall(
     case 'read_file':
       return executeReadFile(input as { path?: string }, db)
     case 'list_files':
-      return executeListFiles(input as { scope?: string })
+      return executeListFiles(input as { scope?: string }, db)
     case 'update_metadata':
       return executeUpdateMetadata(input as { path?: string; title?: unknown; summary?: unknown; tags?: unknown; expected_updated_at?: unknown }, db)
     case 'create_file':

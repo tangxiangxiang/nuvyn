@@ -24,6 +24,7 @@ import { isAssetId } from '../../shared/assetProtocol.js'
 import { attachmentFailureCategory, recordAttachmentOperation, type AttachmentAuditInput } from '../attachments/audit.js'
 import { getDb } from '../db.js'
 import { registerNoteImage } from '../attachments/trash.js'
+import { isPendingNoteImportPath } from '../noteImportTransaction.js'
 import { withVaultMutation } from '../vaultMutation.js'
 
 const IMAGE_DIRECTORY = path.join('attachments', 'images')
@@ -161,13 +162,16 @@ routes.post('/api/note/images', async (c) => {
   try {
     const { bytes, format } = await parseImage(c.req.raw)
 
-    await ensureImageDirectory()
     const id = auditResourceId
     const relativePath = `${IMAGE_DIRECTORY.split(path.sep).join('/')}/${id}${format.extension}`
-    const resolution = await resolveSafeRelativePathDetailed(CONTENT_DIR, relativePath, { allowMissingFinal: true })
     // The durable create-only helper fsyncs and verifies the completed bytes
     // before returning; no temporary or partially written file is exposed.
     await withVaultMutation(CONTENT_DIR, async () => {
+      if (isPendingNoteImportPath(getDb(), relativePath)) {
+        throw new ApiRequestError('NOTE_IMPORT_RECOVERY_REQUIRED', 409, 'Note import recovery is required.')
+      }
+      await ensureImageDirectory()
+      const resolution = await resolveSafeRelativePathDetailed(CONTENT_DIR, relativePath, { allowMissingFinal: true })
       await writeCreateOnlyDurableFile(resolution.absolute, bytes, { mode: 0o600 })
       // A failed provenance write leaves a valid uploaded image usable, but
       // ineligible for cleanup. Never misreport a completed upload as failed.

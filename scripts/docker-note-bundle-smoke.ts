@@ -89,13 +89,20 @@ async function authenticate(setup: boolean) {
   cookie = response.headers.getSetCookie()[0]?.split(';')[0] ?? ''
   assert(cookie.startsWith('nuvyn_session='), 'expected loopback session cookie')
 }
-async function upload(route: string, filename: string, bytes: Uint8Array, token?: string) {
+async function upload(route: string, filename: string, bytes: Uint8Array, token?: string, folder = 'inbox') {
   const form = new FormData()
-  form.set('manifest', JSON.stringify({ folder: 'inbox', strategy: 'keep-both', names: [filename], token }))
+  form.set('manifest', JSON.stringify({ folder, strategy: 'keep-both', names: [filename], token }))
   form.set('file', new File([Uint8Array.from(bytes)], filename))
   const response = await api('/api/note-import/' + route, { method: 'POST', body: form })
   assert.equal(response.status, 200, route + ' ' + await response.clone().text())
   return response.json()
+}
+
+async function validateExport(zip: Uint8Array<ArrayBuffer>) {
+  const result = await api('/api/note-bundle-export/validate', {
+    method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: zip,
+  })
+  assert.equal(result.status, 204, await result.text())
 }
 
 try {
@@ -110,6 +117,7 @@ try {
   const first = name + '-first'
   await launch(first)
   await authenticate(true)
+  await validateExport(source.zip)
   const markdown = Buffer.from('# Packaged Markdown import')
   const ordinary = await upload('preview', 'plain.md', markdown)
   await upload('apply', 'plain.md', markdown, ordinary.token)
@@ -148,7 +156,7 @@ try {
       const digest = response.headers.get('x-nuvyn-resource-sha256')
       assert(digest)
       return { content, verify: async () => (await api(url + '&verify=' + digest)).status === 204 }
-    }, board: async () => { throw Error('Unexpected Board') },
+    }, board: async () => { throw Error('Unexpected Board') }, verifyArchive: validateExport,
   }, signal)
   const reopened = await readNoteBundle(reexport.zip, signal)
   const objects = [...reopened.resources.values()]
@@ -161,7 +169,13 @@ try {
   const importedFolder = 'inbox/' + project
   await mkdir(path.join(vault, sourceFolder, 'empty/nested'), { recursive: true })
   await mkdir(path.join(vault, sourceFolder, 'assets'), { recursive: true })
-  await writeFile(path.join(vault, sourceFolder, 'start.md'), '# Folder project\n\n[[./guide#second|Guide]]\n')
+  await mkdir(path.join(vault, 'literature/project-shared'), { recursive: true })
+  await writeFile(path.join(vault, 'literature/project-shared/common.md'),
+    '## Covered\n\n![Needed](./needed.png)\n\n![Outside effective range](./outside.png)\n')
+  await writeFile(path.join(vault, 'literature/project-shared/needed.png'), files.get('attachments/sample.png')!)
+  await writeFile(path.join(vault, 'literature/project-shared/outside.png'), files.get('attachments/sample.png')!)
+  await writeFile(path.join(vault, sourceFolder, 'start.md'),
+    '# Folder project\n\n[[./guide#second|Guide]]\n\n<!--@include: ../project-shared/common.md{1-3}-->\n')
   await writeFile(path.join(vault, sourceFolder, 'guide.md'), '## Second\n\nUnlinked from any external Note.\n')
   await writeFile(path.join(vault, sourceFolder, 'assets/unreferenced.png'), files.get('attachments/sample.png')!)
   await writeFile(path.join(vault, sourceFolder, 'assets/Example.java'), 'class Example {}\n')
@@ -183,16 +197,12 @@ try {
       },
       board: async () => { throw Error('Unexpected Board') },
       verifyRoot: async () => (await api(url + '&verify=' + revision)).status === 204,
-      async verifyArchive(zip) {
-        const checked = await api('/api/note-folder-export/validate', {
-          method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: zip,
-        })
-        assert.equal(checked.status, 204, await checked.text())
-      },
+      verifyArchive: validateExport,
     }, signal)
   }
   const folderBundle = await exportProject(sourceFolder)
   assert.equal(folderBundle.manifest.documents.length, 2)
+  assert(!folderBundle.manifest.resources.some(item => item.bundlePath.endsWith('/outside.png')))
   assert(folderBundle.manifest.directories.includes('vault/' + sourceFolder + '/empty/nested'))
   await writeFile(archive, folderBundle.zip)
   await docker('stop', '--timeout', '10', name + '-recovered')
@@ -213,11 +223,26 @@ try {
   assert.equal(folderPlan.documentCount, 2)
   const restored = await upload('bundle-apply', 'project.zip', folderBundle.zip, folderPlan.token)
   assert.equal(restored.projectFolder, importedFolder)
-  const again = await readPortableBundle((await exportProject(importedFolder)).zip, signal)
+  const reexportedProject = await exportProject(importedFolder)
+  const again = await readPortableBundle(reexportedProject.zip, signal)
   assert.equal(again.roots.length, 2)
+  assert(![...again.resources.keys()].some(item => item.endsWith('/outside.png')))
+  assert.match([...again.resources.values()].find(item => item.path.endsWith('/common.md'))!.raw!, /Outside effective range/u)
+  const second = await upload('bundle-preview', 'project.zip', reexportedProject.zip, undefined, 'archive')
+  const third = await upload('bundle-apply', 'project.zip', reexportedProject.zip, second.token, 'archive')
+  assert.equal(third.projectFolder, 'archive/' + project)
+  assert.deepEqual(await readdir(path.join(vault, third.projectFolder, 'empty/nested')), [])
   assert(again.project?.directories.includes('vault/' + importedFolder + '/empty/nested'))
   assert.equal(sha(again.resources.get('vault/' + importedFolder + '/assets/unreferenced.png')!.bytes), sha(files.get('attachments/sample.png') as Uint8Array))
-  console.log('Production Docker: Folder Bundle inventory, strict archive validation, SIGKILL rollback, import and re-export passed.')
+  const emptyFolder = 'literature/empty-project-smoke'
+  await mkdir(path.join(vault, emptyFolder, 'empty-child'), { recursive: true })
+  const empty = await exportProject(emptyFolder)
+  assert.equal(empty.manifest.documents.length, 0)
+  const emptyPlan = await upload('bundle-preview', 'empty-project.zip', empty.zip)
+  const restoredEmpty = await upload('bundle-apply', 'empty-project.zip', empty.zip, emptyPlan.token)
+  assert.deepEqual(restoredEmpty.paths, [])
+  assert.deepEqual(await readdir(path.join(vault, restoredEmpty.projectFolder, 'empty-child')), [])
+  console.log('Production Docker: unified export validation, Folder Bundle external Include round trip, empty project and SIGKILL recovery passed.')
 } finally {
   for (const container of containers) await docker('rm', '-f', container).catch(() => {})
   await rm(root, { recursive: true, force: true })

@@ -6,7 +6,7 @@ import { withVaultStructureLock } from '../documentWriteLock.js'
 import { getIndex } from '../linkIndex.js'
 import { readPendingNoteBatch } from '../noteBatchSourceProof.js'
 import { NoteImportError, planNoteImport, validateNoteImportInput } from '../noteImportPlan.js'
-import { executeNoteBundle, executeNoteImport, readBundleImportReceipt, readNoteImportReceipt } from '../noteImportTransaction.js'
+import { executeNoteBundle, executeNoteImport, hasPendingNoteImport, isPendingNoteImportPath, readBundleImportReceipt, readNoteImportReceipt } from '../noteImportTransaction.js'
 import { inspectFolderBundle } from '../folderBundleInventory.js'
 import { readPortableBundle } from '../noteBundleManifest.js'
 import { analyzeNoteBundleGraph } from '../noteBundleGraph.js'
@@ -50,6 +50,7 @@ async function withImportUploadSlot(c: Parameters<typeof bad>[0], next: () => Pr
 }
 routes.use('/api/note-import/*', withImportUploadSlot)
 routes.use('/api/note-folder-export/validate', withImportUploadSlot)
+routes.use('/api/note-bundle-export/validate', withImportUploadSlot)
 
 const markdownBodyLimit = bodyLimit({
   maxSize: NOTE_IMPORT_LIMITS.totalBytes + 128 * 1024,
@@ -101,7 +102,9 @@ routes.post('/api/note-import/preview', async (c) => {
   try {
     const root = CONTENT_DIR
     const data = await upload(c.req.raw)
-    const plan = await planNoteImport(root, metadataDb(), data.folder, data.strategy, data.input, c.req.raw.signal)
+    const db = metadataDb()
+    if (isPendingNoteImportPath(db, data.folder)) throw new NoteImportError('recovery-required', 409)
+    const plan = await planNoteImport(root, db, data.folder, data.strategy, data.input, c.req.raw.signal)
     const valid = !plan.preview.entries.some(entry => entry.issue)
     return c.json({ ...plan.preview, token: valid ? previewToken(plan.revision, session, root) : null })
   } catch (error) { return failure(c, error) }
@@ -124,7 +127,7 @@ routes.post('/api/note-import/apply', async (c) => {
       c.req.raw.signal.throwIfAborted()
       const replay = readNoteImportReceipt(db, token, session)
       if (replay) return replay
-      if (readPendingNoteBatch(db)) throw new NoteImportError('recovery-required', 409)
+      if (readPendingNoteBatch(db) || hasPendingNoteImport(db)) throw new NoteImportError('recovery-required', 409)
       const plan = await planNoteImport(root, db, data.folder, data.strategy, data.input, c.req.raw.signal)
       if (plan.revision !== revision || plan.preview.entries.some(entry => entry.issue)) throw new NoteImportError('stale', 409)
       // After the first durable intent, the server owns completion even if
@@ -185,18 +188,24 @@ routes.get('/api/note-folder-export/inventory', async c => {
   } catch (error) { return bundleFailure(c, error) }
 })
 
-routes.post('/api/note-folder-export/validate', async c => {
+async function validatePortableExport(c: Parameters<typeof bad>[0], requireFolder: boolean) {
+  c.header('Cache-Control', 'no-store')
   if (c.get('authSessionId') === undefined) return bad(c, 'Authentication required', 401)
   try {
     if (c.req.header('content-type') !== 'application/zip') throw new NoteImportError('invalid-request', 415)
     const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(NOTE_BUNDLE_LIMITS.verificationMs)])
     const bytes = await readBoundedBody(c.req.raw, NOTE_BUNDLE_LIMITS.zipBytes, 'resource-limit', 'Folder Bundle exceeds upload limits', signal)
     const bundle = await readPortableBundle(bytes, signal)
-    if (!bundle.project) throw new NoteBundleValidationError('invalid-bundle-manifest')
+    if (requireFolder && !bundle.project) throw new NoteBundleValidationError('invalid-bundle-manifest')
     await analyzeNoteBundleGraph(bundle, signal)
     return c.body(null, 204)
-  } catch (error) { return bundleFailure(c, error) }
-})
+  } catch (error) {
+    if (c.req.raw.signal.aborted) return bad(c, 'Bundle verification cancelled', 499, 'cancelled')
+    return bundleFailure(c, error)
+  }
+}
+routes.post('/api/note-bundle-export/validate', c => validatePortableExport(c, false))
+routes.post('/api/note-folder-export/validate', c => validatePortableExport(c, true))
 
 routes.post('/api/note-import/bundle-preview', async c => {
   const session = c.get('authSessionId')
@@ -205,8 +214,10 @@ routes.post('/api/note-import/bundle-preview', async c => {
     const input = await bundleUpload(c.req.raw)
     const seed = randomUUID()
     const signal = c.req.raw.signal
-    const plan = await planNoteBundle(CONTENT_DIR, metadataDb(), input.folder, input.strategy, input.bytes, seed,
-      await listVaultNotePaths(CONTENT_DIR, signal), signal)
+    const db = metadataDb()
+    if (isPendingNoteImportPath(db, input.folder)) throw new NoteImportError('recovery-required', 409)
+    const plan = await planNoteBundle(CONTENT_DIR, db, input.folder, input.strategy, input.bytes, seed,
+      await listVaultNotePaths(CONTENT_DIR, signal, db), signal)
     return c.json({ ...plan.preview, token: previewToken(plan.revision, session, CONTENT_DIR, seed) })
   } catch (error) { return bundleFailure(c, error) }
 })
@@ -225,9 +236,9 @@ routes.post('/api/note-import/bundle-apply', async c => {
     const signal = c.req.raw.signal
     const result = await withVaultMutation(CONTENT_DIR, () => withVaultStructureLock(async () => {
       signal.throwIfAborted()
-      if (readPendingNoteBatch(db)) throw new NoteImportError('recovery-required', 409)
+      if (readPendingNoteBatch(db) || hasPendingNoteImport(db)) throw new NoteImportError('recovery-required', 409)
       const plan = await planNoteBundle(CONTENT_DIR, db, input.folder, input.strategy, input.bytes, token.split('.')[1]!,
-        await listVaultNotePaths(CONTENT_DIR, signal), signal)
+        await listVaultNotePaths(CONTENT_DIR, signal, db), signal)
       if (revision !== plan.revision) throw new NoteImportError('stale', 409)
       const committed = await executeNoteBundle(CONTENT_DIR, db, plan, token, session, Date.now() + NOTE_IMPORT_LIMITS.executionMs)
       if (committed.paths.length || committed.projectFolder) {

@@ -257,6 +257,7 @@ folderRoutes.post('/api/folders', async (c) => {
   // Creating a folder changes tree membership: structure lock first.
   const createdPath = body.path
   return withVaultMutation(CONTENT_DIR, () => withVaultStructureLock(() => withDocumentWriteLock(createdPath, async () => {
+    if (isPendingNoteImportPath(metadataDb(), createdPath)) return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
     if (await exists(abs)) return bad(c, 'folder exists', 409)
     await fs.mkdir(abs, { recursive: true })
     return c.json({ path: createdPath }, 201)

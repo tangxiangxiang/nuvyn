@@ -1,3 +1,4 @@
+import { isPendingNoteImportPath } from '../noteImportTransaction.js'
 import { promises as fs } from 'node:fs'
 import { Hono } from 'hono'
 import {
@@ -180,6 +181,7 @@ metadataRoutes.patch('/api/metadata/documents/*', async (c) => {
   let abs: string
   try { abs = filePathFor(documentPath) } catch (error: any) { return bad(c, error.message) }
   return withDocumentWriteLock(documentPath, async () => {
+  if (isPendingNoteImportPath(metadataDb(), documentPath)) return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
   if (!await exists(abs)) return bad(c, 'not found', 404)
   const body = await c.req.json().catch(() => null) as Record<string, unknown> | null
   if (!body || Array.isArray(body)) return bad(c, 'body required')

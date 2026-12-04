@@ -9,6 +9,7 @@ import { createDocumentMetadataWithinTransaction } from './documentMetadata.js'
 import { withDocumentWriteLocks } from './documentWriteLock.js'
 import { writeCreateOnlyDurableFile } from './durableCreateOnlyFile.js'
 import { captureDurableDirectoryIdentity, isDurableDirectoryIdentity } from './durableDirectoryIdentity.js'
+import { noteBundleDependencyRevision } from './noteBundleOrigin.js'
 import { recordNewImportFrontmatter } from './metadataMigration.js'
 import {
   bundleParent, bundleStageName, inspectBundleArtifact, removeBundleArtifact, syncBundleDirectory, validateBundleJournal,
@@ -52,7 +53,7 @@ export async function writeBundlePlan(root: string, db: Database, plan: Plan, de
     if (item.raw === undefined) return []
     const draft = validateNoteImportInput({ bytes: item.bytes, name: path.posix.basename(item.path) })
     if (!draft.metadata || draft.entry.issue) throw new NoteImportError('invalid-bundle-text')
-    return [{ ...draft, portableMetadata: item.metadata, path: item.path.slice(0, -3) }]
+    return [{ ...draft, portableMetadata: item.metadata, path: item.path.slice(0, -3), projectMember: item.kinds.has('document') }]
   })
   const result: NoteImportResult = {
     paths: docs.map(doc => doc.path),
@@ -190,11 +191,22 @@ export async function writeBundlePlan(root: string, db: Database, plan: Plan, de
       }
       return coordinator.commit(result, () => {
         const now = Date.now()
+        const projectFolder = result.projectFolder
+        const origin = projectFolder && docs.length
+          ? db.prepare('UPDATE documents SET note_bundle_origin = ? WHERE id = ?') : null
+        // The journal UUID is assigned here, never supplied by the archive.
         for (const doc of docs) {
-          createDocumentMetadataWithinTransaction(db, {
+          const metadata = createDocumentMetadataWithinTransaction(db, {
             ...doc.metadata!, ...doc.portableMetadata, path: doc.path,
             updatedAt: doc.portableMetadata?.updatedAt ?? Math.max(now, doc.metadata!.updatedAt ?? now),
           }, now)
+          if (origin) {
+            const depth = doc.path.split('/').length - projectFolder!.split('/').length
+            if (depth <= 0 || !doc.path.startsWith(projectFolder! + '/')) throw Error('Bundle origin escaped project')
+            const scope = record.id + ':' + depth
+            origin.run(doc.projectMember ? 'm:' + scope
+              : 'i:' + scope + ':' + noteBundleDependencyRevision(doc.raw, metadata, projectFolder!, doc.path), metadata.id)
+          }
           if (!doc.entry.warnings.includes('metadata')) recordNewImportFrontmatter(db, doc.path, doc.raw)
         }
         for (const image of images) registerVerifiedNoteImage(db, root, image)

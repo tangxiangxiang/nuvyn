@@ -50,7 +50,8 @@ async function run(download: boolean) {
   } catch (cause) {
     if (current() && !work.signal.aborted) {
       archive.value = null
-      error.value = (cause as { code?: string } | null)?.code ?? 'unknown'
+      error.value = cause instanceof DOMException && cause.name === 'TimeoutError'
+        ? 'execution-limit' : (cause as { code?: string } | null)?.code ?? 'unknown'
     }
   } finally {
     if (current()) {

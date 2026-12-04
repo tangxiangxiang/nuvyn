@@ -6,6 +6,7 @@ import { createWikiTargetResolver } from '../shared/linkResolve.js'
 import { analyzeDirectMarkdownReferences, type DirectMarkdownReference, type MarkdownRewriteRange } from '../src/lib/markdownDependencies.js'
 import { isAllowedResourcePath } from '../src/lib/markdownResources.js'
 import { listSubtreePaths, naturalPathCompare } from './tree.js'
+import { pendingNoteImportFence } from './noteImportTransaction.js'
 import { AttachmentTrash } from './attachments/trash.js'
 import { isValidPathSyntax, resolveSafeRelativePath } from './paths.js'
 
@@ -62,10 +63,11 @@ function resourceKind(ref: ResourceReference) {
   return ref.kind === 'attachment' ? 'image' : ref.kind === 'board' ? null : ref.kind
 }
 
-export async function listNoteRelocationPaths(root: string): Promise<string[]> {
+export async function listNoteRelocationPaths(root: string, db?: Database): Promise<string[]> {
+  const fenced = db ? pendingNoteImportFence(db) : undefined
   const result: string[] = []
   for (const candidate of await listSubtreePaths(root, '')) {
-    if (!isValidPathSyntax(candidate) || classifyDiaryPath(candidate) !== 'outside') continue
+    if (!isValidPathSyntax(candidate) || classifyDiaryPath(candidate) !== 'outside' || fenced?.(candidate)) continue
     if (await resolveSafeRelativePath(root, candidate + '.md')
       .then(file => fs.lstat(file)).then(stat => stat.isFile()).catch(() => false)) result.push(candidate)
   }
@@ -74,8 +76,10 @@ export async function listNoteRelocationPaths(root: string): Promise<string[]> {
 
 export function createRelocationResourceLookup(root: string, db: Database) {
   const trash = new AttachmentTrash(db, root)
+  const fenced = pendingNoteImportFence(db)
   const cache = new Map<string, Promise<ResourcePresence>>()
   return (resource: string): Promise<ResourcePresence> => {
+    if (fenced(resource)) return Promise.resolve(false)
     const cached = cache.get(resource)
     if (cached) return cached
     const pending = (async (): Promise<ResourcePresence> => {
@@ -231,7 +235,7 @@ export async function inspectNoteRelocation(
   move: NoteRelocation,
   explicitWiki = false,
 ) {
-  const paths = await listNoteRelocationPaths(root)
+  const paths = await listNoteRelocationPaths(root, db)
   const rewrite = createNoteRelocationReferencePlanner(move, paths, createRelocationResourceLookup(root, db), explicitWiki)
   const writes: Array<{ sourcePath: string; writePath: string; raw: string; updated: string; mtime: number }> = []
   const blocked: NoteReferenceMaintenanceError[] = []

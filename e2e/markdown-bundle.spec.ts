@@ -35,7 +35,7 @@ test('scans, moves a real Note, then exports a verified dependency ZIP without s
   const part = root + '-part'
   const deep = root + '-deep'
   const navigation = root + '-unbundled'
-  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=', 'base64')
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAMAAAACAQMAAACnuvRZAAAABlBMVEX/AAAAAP9sof2OAAAADElEQVQI12NgYHgAAADkAOF67cd7AAAAAElFTkSuQmCC', 'base64')
   const uploaded = await request.post('/api/note/images', { headers: { Origin: process.env.NUVYN_PUBLIC_ORIGIN! },
     multipart: { image: { name: slug + '.png', mimeType: 'image/png', buffer: png } },
   })
@@ -268,4 +268,53 @@ test('keeps the format chooser usable on tablets and cancels an in-flight Bundle
     release()
     await request.delete('/api/posts/' + path)
   }
+})
+
+test('does not download a browser-buildable Bundle that exceeds importer GIF limits, but allows retry', async ({ page, request }) => {
+  const path = 'inbox/bundle-budget-' + randomUUID().slice(0, 8)
+  const smallGif = Buffer.from('R0lGODlhAwACAPAAAAAA/wAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAAAAAACwAAAAAAwACAAACAoRfACH5BAAAAAAALAAAAAADAAIAgP8AAAAAAAIChF8AOw==', 'base64')
+  const first = smallGif.indexOf(0x2c), second = smallGif.indexOf(0x2c, first + 1)
+  const animation = Buffer.concat([smallGif.subarray(0, first), ...Array(257).fill(smallGif.subarray(second, -1)), smallGif.subarray(-1)])
+  const overBudget = '![Animation](data:image/gif;base64,' + animation.toString('base64') + ')\n'
+  const valid = '# Now exportable\n\n![Animation](data:image/gif;base64,' + smallGif.toString('base64') + ')\n'
+  await createDoc(request, path, overBudget, [])
+  const checks: number[] = []
+  page.on('response', response => { if (response.url().endsWith('/api/note-bundle-export/validate')) checks.push(response.status()) })
+  let downloads = 0
+  page.on('download', () => downloads++)
+  try {
+    await gotoVaultReady(page)
+    await menu(page, path)
+    await chooseDocumentExport(page, 'bundle')
+    const dialog = page.locator('.document-export-dialog')
+    await expect.poll(() => checks).toEqual([413])
+    await expect(page.getByText(/导出内容超出资源上限|The export exceeds the resource limits/u)).toBeVisible()
+    await expect(dialog).toBeVisible()
+    expect(downloads).toBe(0)
+    const saving = await request.put('/api/posts/' + path, { data: { raw: valid, baseRaw: overBudget } })
+    expect(saving.ok(), await saving.text()).toBe(true)
+
+    let unblock!: () => void
+    const delay = new Promise<void>(resolve => { unblock = resolve })
+    let validationStarted = false
+    await page.route('**/api/note-bundle-export/validate', async route => {
+      validationStarted = true
+      await delay
+      await route.continue().catch(() => {})
+    }, { times: 1 })
+    try {
+      await dialog.getByRole('button', { name: /^(Export|导出)$/u, exact: true }).click()
+      await expect.poll(() => validationStarted).toBe(true)
+      await dialog.getByRole('button', { name: /^(Cancel|取消)$/u }).click()
+      await expect(dialog).toHaveCount(0)
+      expect(downloads).toBe(0)
+    } finally { unblock() }
+
+    await menu(page, path)
+    const next = page.waitForEvent('download')
+    await chooseDocumentExport(page, 'bundle')
+    const archive = unzipSync(await readFile((await (await next).path())!))
+    expect(Buffer.from(archive['vault/' + path + '.md']!).toString('utf8')).toBe(valid)
+    expect(checks).toContain(204)
+  } finally { await request.delete('/api/posts/' + path) }
 })

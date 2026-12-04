@@ -7,13 +7,18 @@ import { authFetch } from './auth-session'
 export const HTML_EXPORT_LIMITS = Object.freeze({ resourceBytes: NOTE_IMAGE_UPLOAD_MAX_BYTES, totalBytes: 64 * 1024 * 1024, resources: 128, widgets: 32, elements: 100_000, timeoutMs: 15_000, transactionMs: 45_000 })
 export function exportError(code: string): never { throw new Error(`HTML_EXPORT_${code}`) }
 
+function exportAbort(signal: AbortSignal): DOMException {
+  return signal.reason instanceof DOMException && signal.reason.name === 'TimeoutError'
+    ? signal.reason : new DOMException('Export cancelled', 'AbortError')
+}
+
 export function checkExportSignal(signal: AbortSignal): void {
-  if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError')
+  if (signal.aborted) throw exportAbort(signal)
 }
 
 export function abortableExport<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
-    const abort = () => reject(new DOMException('Export cancelled', 'AbortError'))
+    const abort = () => reject(exportAbort(signal))
     signal.addEventListener('abort', abort, { once: true })
     if (signal.aborted) abort()
     void pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))

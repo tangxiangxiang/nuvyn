@@ -5,6 +5,7 @@ import { isNoteFolderReparent } from './documentMutationPolicy.js'
 import { listPhysicalMoveEntries } from './folderMoveTransaction.js'
 import { CONTENT_DIR, resolveSafeRelativePath } from './paths.js'
 import { createNoteRelocationReferencePlanner, createRelocationResourceLookup, listNoteRelocationPaths, NoteReferenceMaintenanceError, relocatedPath } from './noteRelocationReferences.js'
+import { pendingNoteImportFence } from './noteImportTransaction.js'
 import { metadataDb } from './routes/shared.js'
 
 export interface FolderMoveReference {
@@ -17,6 +18,9 @@ export interface FolderMoveReference {
 
 export async function planNoteFolderMove(source: string, destination: string) {
   if (!isNoteFolderReparent(source, destination)) throw new Error('invalid Note folder move endpoints')
+  const db = metadataDb()
+  const fenced = pendingNoteImportFence(db)
+  if (fenced(source, true) || fenced(destination, true)) throw new Error('NOTE_IMPORT_RECOVERY_REQUIRED: Note import recovery is required.')
   const src = await resolveSafeRelativePath(CONTENT_DIR, source)
   const dest = await resolveSafeRelativePath(CONTENT_DIR, destination, { allowMissingFinal: true })
   if (!(await fs.lstat(src)).isDirectory()) throw new Error('source must be a folder')
@@ -30,12 +34,12 @@ export async function planNoteFolderMove(source: string, destination: string) {
     throw new Error('case-insensitive destination conflict')
   }
   const physical = await listPhysicalMoveEntries(src, () => null, source)
-  const paths = await listNoteRelocationPaths(CONTENT_DIR)
+  const paths = await listNoteRelocationPaths(CONTENT_DIR, db)
   const move = { source, destination }
   const referencePlans: FolderMoveReference[] = []
   const skippedSources: string[] = []
   const blockedReferences: Array<{ source: string; line: number; reason: string }> = []
-  const rewrite = createNoteRelocationReferencePlanner(move, paths, createRelocationResourceLookup(CONTENT_DIR, metadataDb()))
+  const rewrite = createNoteRelocationReferencePlanner(move, paths, createRelocationResourceLookup(CONTENT_DIR, db))
   for (const sourcePath of paths) {
     const file = await resolveSafeRelativePath(CONTENT_DIR, sourcePath + '.md')
     const bytes = await fs.readFile(file)

@@ -144,11 +144,11 @@ export async function buildFolderBundle(inventory: FolderBundleInventory, source
 }
 
 async function buildBundle(sources: MarkdownBundleSources, signal: AbortSignal,
-  roots: FolderBundleInventory['documents'], folder?: FolderBundleInventory, snapshot?: DocumentExportSnapshot,
+  documents: FolderBundleInventory['documents'], folder?: FolderBundleInventory, snapshot?: DocumentExportSnapshot,
 ) {
   const start = performance.now()
   const exportedAt = new Date().toISOString()
-  const sourcePath = roots[0]?.path ?? ''
+  const sourcePath = documents[0]?.path ?? ''
   const entryPath = sourcePath ? zipVaultPath(sourcePath) : ''
   const entries = new Map<string, Entry>()
   let total = 0
@@ -161,12 +161,19 @@ async function buildBundle(sources: MarkdownBundleSources, signal: AbortSignal,
     if (total > HTML_EXPORT_LIMITS.totalBytes || entries.size >= HTML_EXPORT_LIMITS.resources) stop('resource-limit')
   }
 
-  for (const root of roots) {
-    const bytes = encoder.encode(root.raw)
+  // An inventory carries proven local import roles only. A retained
+  // Include is still packaged in full; just don't begin a new expansion
+  // at that file unless it no longer belongs to a live project graph.
+  const memberGroups = new Set(documents.flatMap(doc => doc.importOrigin?.role === 'member' ? [doc.importOrigin.group] : []))
+  const candidates = new Map(documents.flatMap(doc => folder && doc.importOrigin?.role === 'include'
+    && memberGroups.has(doc.importOrigin.group) ? [[doc.path, doc.importOrigin.group] as const] : []))
+  for (const document of documents) {
+    const bytes = encoder.encode(document.raw)
     if (bytes.length > MAX_EXPANDED_MARKDOWN_BYTES) stop('resource-limit')
     reserve(bytes)
-    if (entries.has(root.path)) stop('unsafe-path')
-    entries.set(root.path, { path: root.path, bundlePath: zipVaultPath(root.path), bytes, raw: root.raw, kinds: new Set(['document']) })
+    if (entries.has(document.path)) stop('unsafe-path')
+    entries.set(document.path, { path: document.path, bundlePath: zipVaultPath(document.path), bytes, raw: document.raw,
+      kinds: new Set(candidates.has(document.path) ? [] : ['document']) })
   }
 
   async function read(request: MarkdownResourceReadRequest, location?: ReferenceLocation) {
@@ -179,7 +186,7 @@ async function buildBundle(sources: MarkdownBundleSources, signal: AbortSignal,
     }
     const key = kind + ':' + path
     const projectRoot = folder && kind === 'include' ? entries.get(path) : undefined
-    if (projectRoot?.kinds.has('document') && projectRoot.raw !== undefined) {
+    if (projectRoot?.raw !== undefined) {
       if (projectRoot.bytes.length > MAX_INCLUDE_BYTES) stop('resource-limit', location)
       projectRoot.kinds.add('include')
       return { kind, path, content: projectRoot.raw }
@@ -233,12 +240,28 @@ async function buildBundle(sources: MarkdownBundleSources, signal: AbortSignal,
   for (const item of folder?.resources ?? []) await read(item)
   const refsByRoot = new Map<string, PortableMarkdownReference[]>()
   let referenceCount = 0
-  for (const root of roots) {
+  const activeRoots = new Set<string>()
+  const covered = new Set<string>()
+  async function analyzeRoot(root: FolderBundleInventory['documents'][number]) {
+    activeRoots.add(root.path)
+    entries.get(root.path)!.kinds.add('document')
     const refs = await analyze(root.raw, root.path, read)
     referenceCount += refs.length
     if (folder && referenceCount > NOTE_BUNDLE_LIMITS.projectReferences) stop('resource-limit')
     refsByRoot.set(root.path, refs)
+    if (root.importOrigin?.role === 'member') {
+      for (const ref of refs) if (ref.relation === 'content' && ref.kind === 'include'
+        && candidates.get(ref.target) === root.importOrigin.group) covered.add(ref.target)
+    }
   }
+  for (const document of documents) if (!candidates.has(document.path)) await analyzeRoot(document)
+  for (const document of documents) {
+    // Orphan, copied, moved-out or edited Includes cannot disappear or hide
+    // from strict full-document validation. Only a same-import member's
+    // *current* effective graph can retain the dependency-only role.
+    if (candidates.has(document.path) && !covered.has(document.path)) await analyzeRoot(document)
+  }
+  const roots = documents.filter(document => activeRoots.has(document.path))
   const refs = [...refsByRoot.values()].flat()
   const referenceRoots = new Map<PortableMarkdownReference, string>()
   for (const [root, references] of refsByRoot) for (const ref of references) referenceRoots.set(ref, root)
@@ -482,7 +505,7 @@ async function buildBundle(sources: MarkdownBundleSources, signal: AbortSignal,
     warnings: [
       ...(external.size ? ['External images are not bundled and may need network access.'] : []),
       ...(refs.some(ref => ref.kind === 'include' && parseMarkdownResourceDirective(ref.source.raw)?.selection)
-        ? [folder ? 'Only effective Include selections are covered for outside documents.'
+        ? [folder ? 'Only effective selections are covered for Include dependencies.'
           : 'Only content dependencies used by the entry and its effective Include selections are covered.'] : []),
       ...(directives ? [`${directives} directives require a compatible Markdown reader.`] : []),
       ...(navigation.size ? ['Some Note links point to missing or unpackaged targets.'] : []),
@@ -504,7 +527,7 @@ async function buildBundle(sources: MarkdownBundleSources, signal: AbortSignal,
     folder ? 'Project: ' + readmeEntryLink(zipVaultPath(folder.sourceFolder) + '/', basename(folder.sourceFolder)) : 'Start with: ' + readmeEntryLink(entryPath) + '.', '',
     ...(folder ? [`Documents: ${roots.length} · Directories: ${directories.length} · Resources: ${resources.length - roots.length}`, ''] : []),
     '- `vault/` preserves the exported source layout; `boards/` contains static SVG previews when needed.',
-    folder ? '- Every project Note is included. Only effective ranges are covered for outside Include sources.'
+    folder ? '- Every project Note is included. Only effective ranges are covered for Include dependencies.'
       : '- Snippet and Include sources are saved versions. Only the entry’s effective Include ranges are covered.',
     '- Ordinary links do not pull in other Notes. External images still need network access.',
     '- Nuvyn extensions may require a compatible Markdown reader. This is not a Vault backup.',

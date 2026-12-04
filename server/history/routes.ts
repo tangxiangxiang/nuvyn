@@ -22,6 +22,7 @@ import { ensureRepo, ensureRepoWithinVaultMutation } from './repo.js'
 import { computeFileDiff } from './diff.js'
 import { CONTENT_DIR, readSafeRelativeFile } from '../paths.js'
 import { metadataDb } from '../routes/shared.js'
+import { pendingNoteImportFence } from '../noteImportTransaction.js'
 import { withVaultMutation } from '../vaultMutation.js'
 import { withDocumentWriteLocks } from '../documentWriteLock.js'
 import {
@@ -240,8 +241,9 @@ history.get('/status', async (c) => {
   if (!(await probeGit())) return c.json({ dirty: [], available: false }, 503)
   try {
     await ensureRepo(repoRoot())
+    const fenced = pendingNoteImportFence(metadataDb())
     const dirty = (await git.status(repoRoot()))
-      .filter((entry) => !isManagedHistoryPath(entry.path)
+      .filter((entry) => !fenced(entry.path) && !isManagedHistoryPath(entry.path)
         && !isManagedDiaryBodyPath(entry.path)
         && !isInboxDraftPath(entry.path)
         && isValidHistoryPath(entry.path))
@@ -279,6 +281,8 @@ history.post('/content-hashes', async (c) => {
     if (bodyAccess) return bodyAccess
   }
   try {
+    const fenced = pendingNoteImportFence(metadataDb())
+    if (paths.some(filePath => fenced(filePath))) return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
     await ensureRepo(repoRoot())
     const entries = await Promise.all(paths.map(async (filePath) => (
       [filePath, await worktreeContentHash(filePath)] as const
@@ -432,6 +436,8 @@ history.post('/commits', async (c) => {
   const message = body.message
   try {
     return await withVaultMutation(repoRoot(), async () => {
+      const fenced = pendingNoteImportFence(metadataDb())
+      if (paths.some(filePath => fenced(filePath))) return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
       await ensureRepoWithinVaultMutation(repoRoot())
       await historyMutationHooks?.beforeMutation?.('create-version')
       await reconcileHistoryMetadata(metadataDb(), repoRoot())

@@ -292,7 +292,8 @@ postRoutes.post('/api/posts', async (c) => {
   // Creating a file changes tree membership: structure lock first, so
   // a concurrent folder rename/delete can never swallow the new file.
   return withVaultStructureLock(() => withDocumentWriteLock(documentPath, async () => {
-  if (isPendingNoteBatchPath(metadataDb(), documentPath) || isPendingNoteImportPath(metadataDb(), documentPath)) {
+  if (isPendingNoteImportPath(metadataDb(), documentPath)) return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
+  if (isPendingNoteBatchPath(metadataDb(), documentPath)) {
     return bad(c, 'Note batch recovery is required before this path can be written', 409, 'NOTE_BATCH_RECOVERY_REQUIRED')
   }
   if (await exists(abs)) return bad(c, 'file exists', 409)
@@ -375,7 +376,8 @@ postRoutes.put('/api/posts/*', async (c) => {
   }
 
   return withDocumentWriteLock(splat, async () => {
-    if (isPendingNoteBatchPath(metadataDb(), splat) || isPendingNoteImportPath(metadataDb(), splat)) {
+    if (isPendingNoteImportPath(metadataDb(), splat)) return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
+    if (isPendingNoteBatchPath(metadataDb(), splat)) {
       return bad(c, 'Note batch recovery is required before this path can be written', 409, 'NOTE_BATCH_RECOVERY_REQUIRED')
     }
     if (!await exists(abs)) return bad(c, 'not found', 404)
@@ -519,7 +521,8 @@ postRoutes.put('/api/recover/*', async (c) => {
   // recovery will integrate the encrypted adapter in its own owner.
   // Recovery creates the file: membership change, structure lock first.
   return withVaultStructureLock(() => withDocumentWriteLock(documentPath, async () => {
-    if (isPendingNoteBatchPath(metadataDb(), documentPath) || isPendingNoteImportPath(metadataDb(), documentPath)) {
+    if (isPendingNoteImportPath(metadataDb(), documentPath)) return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
+    if (isPendingNoteBatchPath(metadataDb(), documentPath)) {
       return bad(c, 'Note batch recovery is required before this path can be written', 409, 'NOTE_BATCH_RECOVERY_REQUIRED')
     }
     const abs = filePathFor(documentPath)

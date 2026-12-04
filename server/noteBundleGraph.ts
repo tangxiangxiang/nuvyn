@@ -87,7 +87,15 @@ export async function analyzeNoteBundleGraph(bundle: Bundle, requestSignal: Abor
   }
   for (const entry of roots) await analyze(entry)
   for (const resource of resources.values()) {
-    for (const kind of resource.kinds) if (!used.has(key(resource.path, kind)) && !bundle.project?.directories.includes(resource.path.slice(0, resource.path.lastIndexOf('/')))) fail('unreferenced-bundle-resource')
+    for (const kind of resource.kinds) {
+      if (used.has(key(resource.path, kind))) continue
+      // Physical project membership alone cannot grant a Markdown file the
+      // dependency-only role. At least one validated root must reach it.
+      if ((kind === 'include' && !resource.kinds.has('document'))
+        || !bundle.project?.directories.includes(resource.path.slice(0, resource.path.lastIndexOf('/')))) {
+        fail('unreferenced-bundle-resource')
+      }
+    }
   }
   return { content, navigation, externalImages }
 }

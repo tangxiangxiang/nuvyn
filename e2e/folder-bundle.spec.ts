@@ -150,3 +150,107 @@ test.describe('tablet Folder Bundle', () => {
     } finally { await rm(project, { recursive: true, force: true }) }
   })
 })
+
+test('retains Folder Bundle files and references across the real Note lifecycle', async ({ page, request }) => {
+  const { buildFolderBundle } = await import('../src/lib/markdownBundle')
+  const name = 'folder-lifecycle-' + randomUUID().slice(0, 8)
+  const root = 'inbox/' + name
+  const renamed = root + '-renamed'
+  const moved = 'literature/' + name + '-renamed'
+  const archived = 'archive/' + name + '-renamed'
+  const vault = process.env.NUVYN_DRAFT_E2E_VAULT!
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAMAAAACAQMAAACnuvRZAAAABlBMVEX/AAAAAP9sof2OAAAADElEQVQI12NgYHgAAADkAOF67cd7AAAAAElFTkSuQmCC', 'base64')
+  const code = 'class UnusedExample {}\r\n'
+  const asset = 'images/used.png'
+  const docs = [
+    { path: root + '/start.md', raw: '# Project\n\n![Used](@/' + root + '/' + asset + ')\n' },
+    { path: root + '/unlinked.md', raw: '# Unlinked Note\n' },
+  ]
+  const output = await buildFolderBundle({
+    sourceFolder: root, documents: docs, notePaths: docs.map(doc => doc.path.slice(0, -3)),
+    directories: [root, root + '/images', root + '/examples', root + '/empty'],
+    resources: [
+      { kind: 'image', path: root + '/' + asset }, { kind: 'image', path: root + '/images/unused.png' },
+      { kind: 'snippet', path: root + '/examples/UnusedExample.java' },
+    ], excludedFiles: [],
+  }, {
+    notePaths: docs.map(doc => doc.path.slice(0, -3)),
+    read: async ({ kind }) => ({ content: kind === 'image' ? png : code, verify: async () => true }),
+    board: async () => { throw Error('No Board') },
+  }, new AbortController().signal)
+  function packageBody(token?: string) {
+    return { manifest: JSON.stringify({ folder: 'inbox', strategy: 'keep-both', names: ['project.zip'], token }),
+      file: { name: 'project.zip', mimeType: 'application/zip', buffer: Buffer.from(output.zip) } }
+  }
+  async function batch(action: 'move' | 'archive' | 'delete', folder: string, destination?: string) {
+    const task = { action, entries: [{ path: folder, kind: 'folder' }], ...(destination ? { destination } : {}) }
+    const preview = await request.post('/api/note-batch/preview', { data: task })
+    expect(preview.ok(), await preview.text()).toBe(true)
+    const review = await preview.json()
+    expect(review.blockedReferences).toEqual([])
+    const result = await request.post('/api/note-batch/apply', { data: { request: task, revision: review.revision, updateReferences: true } })
+    expect(result.ok(), await result.text()).toBe(true)
+  }
+  let identity = ''
+  async function check(folder: string) {
+    expect(await readFile(path.join(vault, folder, 'examples/UnusedExample.java'), 'utf8')).toBe(code)
+    expect(await readFile(path.join(vault, folder, 'images/unused.png'))).toEqual(png)
+    expect(await readdir(path.join(vault, folder, 'empty'))).toEqual([])
+    const detail = await (await request.get('/api/posts/' + folder + '/start')).json()
+    expect(detail.raw).toContain('@/' + folder + '/' + asset)
+    if (identity) expect(detail.metadata.id).toBe(identity)
+    else identity = detail.metadata.id
+    expect(identity).toBeTruthy()
+  }
+  const headers = { Origin: process.env.NUVYN_PUBLIC_ORIGIN! }
+  try {
+    const preview = await request.post('/api/note-import/bundle-preview', { headers, multipart: packageBody() })
+    expect(preview.ok(), await preview.text()).toBe(true)
+    const applied = await request.post('/api/note-import/bundle-apply', { headers, multipart: packageBody((await preview.json()).token) })
+    expect(applied.ok(), await applied.text()).toBe(true)
+    await check(root)
+
+    const rename = await request.patch('/api/folders/' + root, { data: { newPath: renamed, updateReferences: true } })
+    expect(rename.ok(), await rename.text()).toBe(true)
+    await check(renamed)
+
+    const inspectMove = await request.post('/api/folders/move-preview', { data: { source: renamed, destination: moved } })
+    expect(inspectMove.ok(), await inspectMove.text()).toBe(true)
+    const move = await request.patch('/api/folders/' + renamed, {
+      data: { newPath: moved, operation: 'move', updateReferences: true, revision: (await inspectMove.json()).revision },
+    })
+    expect(move.ok(), await move.text()).toBe(true)
+    await check(moved)
+
+    await batch('move', moved, 'inbox')
+    await check(renamed)
+    await batch('archive', renamed)
+    await check(archived)
+
+    const scan = await request.post('/api/note/knowledge-integrity')
+    expect(scan.ok()).toBe(true)
+    const summary = (await scan.text()).trim().split('\n').map(line => JSON.parse(line)).at(-1)
+    expect(summary?.type).toBe('report')
+    expect(summary.report.issues.filter((issue: { source: { path: string }; severity: string }) =>
+      issue.source.path.startsWith(archived + '/') && issue.severity === 'error')).toEqual([])
+
+    await gotoVaultReady(page)
+    await openMenu(page, archived, exportMenu)
+    const button = page.locator('.folder-export-dialog').getByRole('button', { name: exportButton })
+    await expect(button).toBeEnabled()
+    const next = page.waitForEvent('download')
+    await button.click()
+    const zip = unzipSync(await readFile((await (await next).path())!))
+    expect(Buffer.from(zip['vault/' + archived + '/images/unused.png']!)).toEqual(png)
+    expect(Buffer.from(zip['vault/' + archived + '/examples/UnusedExample.java']!).toString('utf8')).toBe(code)
+    expect(zip['vault/' + archived + '/empty/']).toBeDefined()
+    expect(zip['vault/' + archived + '/unlinked.md']).toBeDefined()
+
+    await batch('delete', archived)
+    await expect(readdir(path.join(vault, archived))).rejects.toMatchObject({ code: 'ENOENT' })
+  } finally {
+    for (const folder of [root, renamed, moved, archived]) {
+      await request.delete('/api/folders/' + folder + '?recursive=true')
+    }
+  }
+})

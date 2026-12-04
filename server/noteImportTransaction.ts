@@ -14,7 +14,7 @@ import { NoteImportError, assertNoteImportFolder, inspectNoteImportFolder, type 
 import { recordNewImportFrontmatter } from './metadataMigration.js'
 import { isValidPathSyntax, readSafeRelativeFile, type SafePathResolution } from './paths.js'
 import { withVaultMutation } from './vaultMutation.js'
-import { rollbackNoteBundle, validateBundleJournal, type BundleJournal } from './noteBundleJournal.js'
+import { bundleStageName, rollbackNoteBundle, validateBundleJournal, type BundleJournal } from './noteBundleJournal.js'
 import type { planNoteBundle } from './noteBundlePlan.js'
 import { writeBundlePlan } from './noteBundleTransaction.js'
 
@@ -90,19 +90,44 @@ export function hasPendingNoteImport(db: Database): boolean {
   return db.prepare('SELECT 1 FROM note_import_journal WHERE id = 1').get() !== undefined
 }
 
-/** Only pending import paths (or their containing folders) need fencing. */
-export function isPendingNoteImportPath(db: Database, target: string, folder = false): boolean {
+const fenceKey = (value: string) => value.normalize('NFC').toLowerCase()
+const containsPath = (parent: string, child: string) => parent === child || parent === '' || child.startsWith(parent + '/')
+
+/** Snapshot a journal's write reservations. Existing parents are not owned
+ * subtrees; only changes that enclose an owned or planned entry conflict. */
+export function pendingNoteImportFence(db: Database): (target: string, subtree?: boolean) => boolean {
   try {
     const record = readJournal(db)
-    if (record?.version === 3) return folder
-      ? record.files.some(file => file.path.startsWith(target + '/'))
-      : record.files.some(file => file.path === target || (file.kind === 'document' && file.path === target + '.md'))
-    return Boolean(record && (folder
-      ? record.folder === target || record.folder.startsWith(target + '/')
-      : record.files.some(file => file.path === target)))
+    if (!record) return () => false
+    if (record.version === 3) {
+      const folders = record.directories.filter(dir => dir.owned).map(dir => fenceKey(dir.path))
+      const files = record.files.flatMap((file, i) => [
+        file.path,
+        ...(file.kind === 'document' ? [file.path.slice(0, -3)] : []),
+        path.posix.join(path.posix.dirname(file.path), bundleStageName(record, i)),
+      ]).map(fenceKey)
+      return (target, subtree = false) => {
+        const key = fenceKey(target)
+        return folders.some(dir => containsPath(dir, key) || (subtree && containsPath(key, dir)))
+          || files.some(file => key === file || (subtree && containsPath(key, file)))
+      }
+    }
+    const folder = fenceKey(record.folder)
+    const files = new Set(record.files.flatMap((file, i) => [
+      file.path, file.path + '.md', path.posix.join(record.folder, stageName(record, i)),
+    ]).map(fenceKey))
+    return (target, subtree = false) => {
+      const key = fenceKey(target)
+      return files.has(key) || (subtree && (containsPath(key, folder) || [...files].some(file => containsPath(key, file))))
+    }
   } catch {
-    return true
+    // An unreadable journal cannot provide a safe subset of reservations.
+    return () => true
   }
+}
+
+export function isPendingNoteImportPath(db: Database, target: string, subtree = false): boolean {
+  return pendingNoteImportFence(db)(target, subtree)
 }
 
 async function checkedParent(root: string, record: Journal): Promise<string> {
@@ -262,12 +287,13 @@ export function pendingBundleFolders(db: Database): ReadonlySet<string> {
 
 export function pendingBundleResources(db: Database): ReadonlySet<string> {
   const pending = readJournal(db)
-  return new Set(pending?.version === 3 ? pending.files.map(file => file.path) : [])
+  return new Set(pending?.version === 3 ? pending.files.flatMap((file, i) => [
+    file.path, path.posix.join(path.posix.dirname(file.path), bundleStageName(pending, i)),
+  ]) : [])
 }
 
 export function isPendingBundleResource(db: Database, path: string): boolean {
-  try { return pendingBundleResources(db).has(path) }
-  catch { return true }
+  return isPendingNoteImportPath(db, path)
 }
 
 async function rollbackAnyImport(root: string, db: Database, pending: Journal | BundleJournal): Promise<void> {

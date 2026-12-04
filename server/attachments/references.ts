@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { isPendingNoteImportPath, pendingNoteImportFence } from '../noteImportTransaction.js'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import MarkdownIt from 'markdown-it'
 import matter from 'gray-matter'
@@ -136,6 +137,7 @@ async function discoverMarkdownPaths(
   root: string,
   signal: AbortSignal,
   options: Required<Pick<BuildOptions, 'maxNotes' | 'maxDirectories' | 'maxEntries' | 'maxDurationMs'>>,
+  fenced: (relative: string) => boolean,
 ): Promise<DirectoryScanResult> {
   const rootPath = path.resolve(root)
   const startedAt = Date.now()
@@ -199,6 +201,7 @@ async function discoverMarkdownPaths(
       const name = child.name.toString()
       const childRelative = current.relative ? `${current.relative}/${name}` : name
       if (isSkippedDirectory(name)) continue
+      if (fenced(childRelative)) { complete = false; continue }
       // The whole Diary namespace is outside Attachment Manager's body access.
       if (!current.relative && name.toLowerCase() === 'diary') continue
       if (child.isDirectory()) {
@@ -714,7 +717,7 @@ export class AttachmentReferenceIndex {
       maxDirectories: this.options.maxDirectories,
       maxEntries: this.options.maxEntries,
       maxDurationMs: this.options.maxDurationMs,
-    })
+    }, pendingNoteImportFence(this.db))
     let complete = scan.complete
     let stopped = false
     let totalBytes = 0
@@ -759,9 +762,10 @@ export class AttachmentReferenceIndex {
       referencesByResource.set(key, references)
     }
 
+    const referenceDb = this.db
     const resourceResolver: MarkdownResourceResolver = {
       async read(request) {
-        if (isProtectedDiaryPath(request.path)) throw new Error('protected resource')
+        if (isProtectedDiaryPath(request.path) || isPendingNoteImportPath(referenceDb, request.path)) throw new Error('protected resource')
         const cacheKey = `${request.kind}:${request.path}`
         const content = await resourceCache.get(cacheKey, async () => {
           const result = await readSafeRelativeFile(root, request.path, 'utf8', {
@@ -784,6 +788,7 @@ export class AttachmentReferenceIndex {
         return
       }
       const relative = `${notePath}.md`
+      if (isPendingNoteImportPath(this.db, relative)) { markIncomplete(); return }
       const absolute = path.join(root, ...relative.split('/'))
       let before: Awaited<ReturnType<typeof fs.lstat>>
       try {

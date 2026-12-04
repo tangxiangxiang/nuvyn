@@ -18,6 +18,7 @@ import { AssetStorage } from './assets/storage.js'
 import { BOARD_REFERENCE_OWNER_TYPE, BOARD_SCENE_REFERENCE_PURPOSE } from './board/types.js'
 import { assertSupportedBoardSceneContract } from './board/validation.js'
 import { noteBatchPathAllowed } from './noteBatchPlan.js'
+import { isPendingNoteImportPath, pendingNoteImportFence } from './noteImportTransaction.js'
 import { MarkdownResourceError, readMarkdownResource, validateCanonicalResourcePath } from './markdownResources.js'
 import { naturalPathCompare } from './tree.js'
 import {
@@ -68,11 +69,12 @@ async function resourceFingerprint(root: string, relative: string, signal: Abort
   }
 }
 
-async function inventory(root: string, signal: AbortSignal) {
+async function inventory(root: string, db: Database, signal: AbortSignal) {
   const documents = new Map<string, string>()
   let incomplete = false
   let capped = false
 
+  const fenced = pendingNoteImportFence(db)
   async function visit(relative: string, depth: number): Promise<void> {
     signal.throwIfAborted()
     if (depth > MAX_DIRECTORY_DEPTH) { incomplete = true; return }
@@ -85,6 +87,7 @@ async function inventory(root: string, signal: AbortSignal) {
       for await (const entry of entries) {
         signal.throwIfAborted()
         const logical = relative ? relative + '/' + entry.name : entry.name
+        if (fenced(logical)) { incomplete = true; continue }
         if (entry.isDirectory() && isValidSegment(entry.name) && !protectedPath(logical)) {
           await visit(logical, depth + 1)
         } else if (entry.name.endsWith('.md') && isIntegrityNotePath(logical.slice(0, -3))) {
@@ -147,7 +150,7 @@ export async function scanKnowledgeIntegrity(options: {
   now?: () => number
 }): Promise<IntegrityReport> {
   const { root, db, signal } = options
-  const initial = await inventory(root, signal)
+  const initial = await inventory(root, db, signal)
   const paths = [...initial.documents.keys()].sort((a, b) => naturalPathCompare(a, b) || compare(a, b))
   const total = paths.length
   const resolveWiki = createWikiTargetResolver(paths)
@@ -183,7 +186,7 @@ export async function scanKnowledgeIntegrity(options: {
   const resourceResolver: MarkdownResourceResolver = {
     async read({ kind, path: relative }) {
       signal.throwIfAborted()
-      if (protectedPath(relative)) throw new MarkdownResourceError('protected-target')
+      if (protectedPath(relative) || isPendingNoteImportPath(db, relative)) throw new MarkdownResourceError('protected-target')
       const key = kind + ':' + relative
       const cached = textCache.get(key)
       if (cached instanceof MarkdownResourceError) throw cached
@@ -312,7 +315,7 @@ export async function scanKnowledgeIntegrity(options: {
     let finding: Finding | null = null
     try {
       const relative = validateCanonicalResourcePath(target)
-      if (protectedPath(relative)) return { category, reason: 'protected-target' }
+      if (protectedPath(relative) || isPendingNoteImportPath(db, relative)) return { category, reason: 'protected-target' }
       if (!isAllowedResourcePath('image', relative)) return { category, reason: 'invalid-asset' }
       await observeFile(relative)
       trashAtStart ??= trashFingerprint()
@@ -340,6 +343,7 @@ export async function scanKnowledgeIntegrity(options: {
     signal.throwIfAborted()
     const source = paths[index]!
     try {
+      if (isPendingNoteImportPath(db, source)) throw new Error('Note unavailable')
       const data = await readSafeRelativeFile(root, source + '.md', undefined, { maxBytes: MAX_NOTE_BYTES, signal })
       if (!Buffer.isBuffer(data)) throw new Error('Note unavailable')
       if (await resourceFingerprint(root, source + '.md', signal) !== initial.documents.get(source)) changed = true
@@ -427,7 +431,7 @@ export async function scanKnowledgeIntegrity(options: {
   }
 
   // Do not report an authoritative result across conflicting file generations.
-  const final = await inventory(root, signal)
+  const final = await inventory(root, db, signal)
   changed ||= final.documents.size !== total || paths.some(path =>
     initial.documents.get(path) !== final.documents.get(path)
     || JSON.stringify(metadataAtStart.get(path)) !== JSON.stringify(metadataFor(path)))

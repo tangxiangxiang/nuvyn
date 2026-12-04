@@ -7,7 +7,8 @@ import { isNoteImportNamespace } from '../shared/noteImportProtocol.js'
 import { isAllowedResourcePath, resolveLogicalResourceReference } from '../src/lib/markdownResources.js'
 import { getDocumentMetadata } from './documentMetadata.js'
 import { NOTE_BUNDLE_LIMITS, NoteBundleValidationError } from './noteBundleZip.js'
-import { pendingBundleFolders, pendingNoteImportPaths, pendingBundleResources } from './noteImportTransaction.js'
+import { pendingNoteImportFence } from './noteImportTransaction.js'
+import { noteBundleDependencyRevision, noteBundleOriginRoot, parseNoteBundleOrigin } from './noteBundleOrigin.js'
 import { validateNoteImportInput } from './noteImportPlan.js'
 import { isValidPathSyntax, readSafeRelativeFile, resolveSafeRelativePathDetailed, verifySafePathResolution } from './paths.js'
 import { listVaultNotePaths } from './tree.js'
@@ -17,12 +18,13 @@ function fail(code: string): never { throw new NoteBundleValidationError(code) }
 export async function inspectFolderBundle(root: string, db: Database, folder: string, requestSignal: AbortSignal) {
   if (!isValidPathSyntax(folder) || !isNoteImportNamespace(folder) || isFolderBundleExcludedPath(folder)) fail('protected-resource')
   const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(NOTE_BUNDLE_LIMITS.verificationMs)])
-  const pendingDirs = pendingBundleFolders(db)
-  const pendingNotes = pendingNoteImportPaths(db)
-  const pendingResources = pendingBundleResources(db)
-  if ([...pendingDirs].some(item => folder === item || folder.startsWith(item + '/'))) fail('resource-changed')
+  const protectedPath = pendingNoteImportFence(db)
+  if (protectedPath(folder)) fail('resource-changed')
   const result: FolderBundleInventory = { sourceFolder: folder, directories: [], documents: [], resources: [], excludedFiles: [], notePaths: [] }
   const hash = createHash('sha256')
+  const readOrigin = db.prepare('SELECT note_bundle_origin FROM documents WHERE id = ?')
+    .pluck()
+  const groups = new Map<string, number>()
   let visited = 0
   let bytes = 0
   const excluded = (relative: string) => {
@@ -52,7 +54,7 @@ export async function inspectFolderBundle(root: string, db: Database, folder: st
       const child = relative + '/' + entry.name
       if (entry.name.startsWith('.') || entry.name.includes('.nuvyn-')) continue
       const logical = child.replace(/\.md$/u, '')
-      if (pendingDirs.has(child) || pendingNotes.has(logical) || pendingResources.has(child)) fail('resource-changed')
+      if (protectedPath(child) || (child !== logical && protectedPath(logical))) fail('resource-changed')
       if (isFolderBundleExcludedPath(child)) { excluded(child); continue }
       if (entry.isDirectory()) { await walk(child); continue }
       if (!entry.isFile()) { excluded(child); continue }
@@ -79,7 +81,16 @@ export async function inspectFolderBundle(root: string, db: Database, folder: st
         const stored = getDocumentMetadata(db, logical)
         if (stored) {
           const { title, tags, summary, createdAt, updatedAt } = stored
-          result.documents.push({ path: child, raw: parsed.raw, metadata: { title, tags, summary, createdAt, updatedAt } })
+          const metadata = { title, tags, summary, createdAt, updatedAt }
+          const origin = parseNoteBundleOrigin(readOrigin.get(stored.id))
+          const projectRoot = origin && noteBundleOriginRoot(origin, logical)
+          if (origin && projectRoot && (origin.role === 'member'
+            || origin.revision === noteBundleDependencyRevision(parsed.raw, metadata, projectRoot, logical))) {
+            const scope = origin.group + '\0' + projectRoot
+            const group = groups.get(scope) ?? groups.size + 1
+            groups.set(scope, group)
+            result.documents.push({ path: child, raw: parsed.raw, metadata, importOrigin: { group, role: origin.role } })
+          } else result.documents.push({ path: child, raw: parsed.raw, metadata })
           hash.update(stored.id)
         } else result.documents.push({ path: child, raw: parsed.raw })
       } else if (kind) result.resources.push({ path: child, kind })
@@ -92,10 +103,10 @@ export async function inspectFolderBundle(root: string, db: Database, folder: st
   try {
     assertUniqueBundlePaths([...result.documents, ...result.resources].map(entry => entry.path), result.directories)
   } catch { fail('invalid-bundle-path') }
-  result.notePaths = (await listVaultNotePaths(root, signal)).filter(note => !pendingNotes.has(note))
+  result.notePaths = await listVaultNotePaths(root, signal, db)
   hash.update(JSON.stringify([result.directories, result.resources, result.excludedFiles, result.notePaths]))
   for (const document of result.documents) {
-    hash.update(JSON.stringify([document.path, document.metadata ?? null, Buffer.byteLength(document.raw)]))
+    hash.update(JSON.stringify([document.path, document.metadata ?? null, document.importOrigin ?? null, Buffer.byteLength(document.raw)]))
     hash.update(document.raw)
   }
   return { inventory: result, revision: hash.digest('hex') }
