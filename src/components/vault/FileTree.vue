@@ -50,6 +50,7 @@ const emit = defineEmits<{
   // ordinary move operations can also target archive/.
   'archive-note': [path: string]
   'export-document': [path: string]
+  'import-documents': [folder: string]
   'clear-exact-path-filter': []
 }>()
 
@@ -967,6 +968,7 @@ async function onCreateIn(folder: string, kind: 'file' | 'folder') {
         @create-in="onCreateIn"
         @archive-note="onArchiveNote"
         @export-document="(path) => emit('export-document', path)"
+        @import-documents="(folder) => emit('import-documents', folder)"
         @focus="setFocused"
       />
     </ul>

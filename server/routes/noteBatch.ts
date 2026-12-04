@@ -10,6 +10,7 @@ import { listPhysicalMoveEntries } from '../folderMoveTransaction.js'
 import { createWikiTargetResolver } from '../../shared/linkResolve.js'
 import { analyzeDirectMarkdownReferences } from '../../src/lib/markdownDependencies.js'
 import { readPendingNoteBatch, withNoteBatchReferenceWrite, withNoteBatchSourceProof } from '../noteBatchSourceProof.js'
+import { hasPendingNoteImport } from '../noteImportTransaction.js'
 import { noteBatchPathAllowed, planNoteBatch, type NoteBatchRequest } from '../noteBatchPlan.js'
 import { planNoteFolderMove } from '../noteFolderMovePlan.js'
 import { createNoteRelocationReferencePlanner, createRelocationResourceLookup, listNoteRelocationPaths, NoteReferenceMaintenanceError, relocatedPath, resolveNoteRelocationTarget, type NoteRelocation } from '../noteRelocationReferences.js'
@@ -302,6 +303,7 @@ routes.post('/api/note-batch/apply', async (c) => {
   return withVaultMutation(CONTENT_DIR, () => withVaultStructureLock(async () => {
     const db = metadataDb()
     if (readPendingNoteBatch(db)) return bad(c, 'An unfinished Note batch requires recovery', 409, 'NOTE_BATCH_RECOVERY_REQUIRED')
+    if (hasPendingNoteImport(db)) return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
     let plan: Plan
     let impact: Awaited<ReturnType<typeof referenceImpact>>
     try {

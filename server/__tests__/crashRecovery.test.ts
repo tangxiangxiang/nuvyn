@@ -35,6 +35,7 @@ const CRASH_CHILD = path.join(import.meta.dirname, 'fixtures', 'commit-crash-chi
 const RENAME_CRASH_CHILD = path.join(import.meta.dirname, 'fixtures', 'rename-crash-child.ts')
 const RENAME_METADATA_CRASH_CHILD = path.join(import.meta.dirname, 'fixtures', 'rename-metadata-crash-child.ts')
 const REFERENCE_JOURNAL_CRASH_CHILD = path.join(import.meta.dirname, 'fixtures', 'reference-journal-crash-child.ts')
+const NOTE_IMPORT_CRASH_CHILD = path.join(import.meta.dirname, 'fixtures', 'note-import-crash-child.ts')
 const FOLDER_MOVE_CRASH_CHILD = path.join(import.meta.dirname, 'fixtures', 'folder-move-crash-child.ts')
 const FOLDER_ROLLBACK_CRASH_CHILD = path.join(import.meta.dirname, 'fixtures', 'folder-rollback-crash-child.ts')
 const FOLDER_DELETE_ROLLBACK_CRASH_CHILD = path.join(import.meta.dirname, 'fixtures', 'folder-delete-rollback-crash-child.ts')
@@ -1477,6 +1478,30 @@ describe('real subprocess crash + startup recovery', () => {
       expect(await fs.readFile(path.join(vault, 'ren/image.bin'))).toEqual(IMAGE_BYTES)
       expect(getDocumentMetadata(persistedDb, 'ren/a')).not.toBeNull()
       expect((await namesIn()).some((name) => name.includes('.nuvyn-journal-'))).toBe(false)
+    } finally { persistedDb.close() }
+  }, REAL_CRASH_TEST_TIMEOUT)
+
+  it('rolls back Markdown files after the import process is killed before SQLite commit', async () => {
+    const dbPath = path.join(vault, 'metadata.sqlite')
+    await seed({ 'inbox/incumbent.md': 'Existing document' })
+    const child = spawnCrashChild({
+      NUVYN_IMPORT_VAULT: vault,
+      NUVYN_IMPORT_DB: dbPath,
+    }, NOTE_IMPORT_CRASH_CHILD, { directTsx: true })
+    expectParentKilled(await child.killAfterReady('import-published'), 'import-published')
+    expect(await fs.readFile(path.join(vault, 'inbox/first.md'), 'utf8')).toBe('First import')
+    expect(await namesIn('inbox')).toContainEqual(expect.stringMatching(/^\.nuvyn-import-/u))
+
+    const persistedDb = new Database(dbPath)
+    try {
+      const { recoverNoteImport } = await import('../noteImportTransaction')
+      expect(getDocumentMetadata(persistedDb, 'inbox/first')).toBeNull()
+      await recoverInterruptedOperations(vault, persistedDb)
+      await recoverNoteImport(vault, persistedDb)
+      await recoverNoteImport(vault, persistedDb)
+      expect(await namesIn('inbox')).toEqual(['incumbent.md'])
+      expect(await fs.readFile(path.join(vault, 'inbox/incumbent.md'), 'utf8')).toBe('Existing document')
+      expect(persistedDb.prepare('SELECT COUNT(*) AS count FROM note_import_journal').get()).toEqual({ count: 0 })
     } finally { persistedDb.close() }
   }, REAL_CRASH_TEST_TIMEOUT)
 

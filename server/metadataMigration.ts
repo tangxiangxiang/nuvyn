@@ -149,7 +149,16 @@ export function metadataSourceHash(raw: string): string {
 }
 
 export function extractFrontmatterBackup(raw: string): string {
-  return raw.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)*/)?.[0] ?? ''
+  return raw.match(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n)*/)?.[0] ?? ''
+}
+
+/** Attach a verified legacy backup to a new import using the same cleanup
+ * contract as the startup migration. Caller owns the SQLite transaction. */
+export function recordNewImportFrontmatter(db: DatabaseT, path: string, raw: string): void {
+  const backup = extractFrontmatterBackup(raw)
+  if (!backup) return
+  if (getMetadataMigrationRecord(db, path)) throw new Error('Frontmatter migration path is already owned')
+  saveRecord(db, path, 'verified', metadataSourceHash(raw), '', backup)
 }
 
 /** Keep restore guards current after a normal body write to an already-cleaned document. */

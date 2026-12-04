@@ -8,6 +8,7 @@ export interface CreatedDurableFile {
   fileIdentity: { dev: string; ino: string }
   parentIdentity: { dev: string; ino: string }
   contentHash?: string
+  fileBirthtimeNs?: string
 }
 
 export type DurableArtifactTestHooks = {
@@ -28,15 +29,18 @@ async function captureDirectoryIdentity(directoryPath: string): Promise<{ dev: s
   return { dev: stat.dev.toString(), ino: stat.ino.toString() }
 }
 
-async function captureFileIdentity(filePath: string): Promise<{ dev: string; ino: string }> {
+async function captureFileIdentity(filePath: string, expectedBirthtime?: string): Promise<{ dev: string; ino: string }> {
   const stat = await fs.lstat(filePath, { bigint: true })
   if (stat.isSymbolicLink() || !stat.isFile()) throw new Error(`durable file is not a regular file: ${filePath}`)
+  if (expectedBirthtime !== undefined && stat.birthtimeNs.toString() !== expectedBirthtime) {
+    throw new Error(`durable file ownership changed: ${filePath}`)
+  }
   return { dev: stat.dev.toString(), ino: stat.ino.toString() }
 }
 
 async function verifyCreatedDurableFile(owned: CreatedDurableFile): Promise<void> {
   const [file, parent] = await Promise.all([
-    captureFileIdentity(owned.path),
+    captureFileIdentity(owned.path, owned.fileBirthtimeNs),
     captureDirectoryIdentity(owned.parentPath),
   ])
   if (file.dev !== owned.fileIdentity.dev || file.ino !== owned.fileIdentity.ino

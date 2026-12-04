@@ -6,6 +6,7 @@ import { CONTENT_DIR } from './paths.js'
 import type { PostSummary, TreeNode } from '../src/lib/api.js'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import { getDocumentMetadata } from './documentMetadata.js'
+import { pendingNoteImportPaths } from './noteImportTransaction.js'
 import { classifyDiaryPath } from '../shared/diaryProtocol.js'
 import { NUVYN_VAULT_DIRECTORY } from './technicalNamespace.js'
 
@@ -147,10 +148,12 @@ export async function listPostsFlat(
   metadataDb: DatabaseT | null = null,
 ): Promise<PostSummary[]> {
   const out: PostSummary[] = []
+  const pending = metadataDb ? pendingNoteImportPaths(metadataDb) : null
   for await (const entry of walk(rootDir, '')) {
     if (entry.isDir) continue
     if (!entry.rel.endsWith('.md')) continue
     const p = relToPath(entry.rel)
+    if (pending?.has(p)) continue
     const name = nameFromPath(p)
     const stat = await fs.stat(entry.abs)
     const metadata = metadataDb ? getDocumentMetadata(metadataDb, p) : null
@@ -232,6 +235,7 @@ export async function buildTree(
     children: [],
   }
   nodes.set('', rootFolder)
+  const pending = metadataDb ? pendingNoteImportPaths(metadataDb) : null
 
   for await (const entry of walk(rootDir, '')) {
     if (entry.isDir) {
@@ -247,6 +251,7 @@ export async function buildTree(
     } else {
       if (!entry.rel.endsWith('.md')) continue
       const p = relToPath(entry.rel)
+      if (pending?.has(p)) continue
       const name = nameFromPath(p)
       const parts = p.split('/')
       // Parent path is everything up to the file's own name, joined back together.

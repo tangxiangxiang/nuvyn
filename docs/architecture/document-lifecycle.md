@@ -50,6 +50,8 @@ The date identity and future-date rules are server-authoritative. They do not al
 
 ### Note batch coordination
 
+Markdown import uses a separate create-only plan described below. The existing batch lifecycle covers structural mutations of saved notes.
+
 A batch normalizes parent/child selection, validates every destination before writing, and fingerprints the physical source inventory and the reference plan. Ordinary Note sources and targets exclude the reserved Diary namespace. Batch archive is a predetermined move, with no automatic suffix. The coordinator holds the Vault mutation and structure barriers, revalidates source ownership inside the existing lifecycle steps, and records progress in SQLite schema v63. Reference writeback uses the final mapping for the whole batch and the ordinary expected-body save contract. File and folder renames and batch moves use direct Reader grammar analysis and check shared definition ranges, target identity, and the final parsed result. A relevant unverifiable rewrite blocks the operation when reference updates were requested.
 
 The batch journal is a roll-forward checkpoint, not an atomic filesystem snapshot or a recycle bin. Once an individual step finishes, it is not implicitly undone if a later item fails. Startup first resolves existing per-item journals, then checks and resumes the batch. An ownership conflict or changed reference blocks completion without overwriting another writer. The API reports the batch as incomplete rather than returning success. It returns the affected source, destination and reference Note paths; the editor preserves draft bytes and stops automatic and manual saves to those paths in that session without remapping tabs on a guess. Ordinary server Note saves and creates on affected paths remain guarded while the journal exists, even if the page reloads. A cross-parent V4 folder journal stays beside its original source, including when it describes a reverse move.
@@ -57,3 +59,11 @@ The batch journal is a roll-forward checkpoint, not an atomic filesystem snapsho
 Lifecycle code fails closed when ownership, source identity, or the current disk state is ambiguous. Startup recovery runs before the server begins accepting normal requests. See [Crash Recovery](crash-recovery.md).
 
 The [Markdown dependency analyzer](markdown-dependencies.md) reuses the Note path and stable identity rules for read-only integrity checks. It does not run within the lifecycle write barrier.
+
+## Markdown import
+
+`server/noteImportPlan.ts` takes bounded, decoded input from `NoteImportInput` and produces the same folder, metadata, name allocation, warnings, and exact source changes for Preview and Apply. The public DTOs are in `shared/noteImportProtocol.ts`. Preview does not mutate the Vault or database. Its five-minute, session-scoped token signs the proposal, source hashes, destination directory generation, and relevant incumbent paths. Apply recomputes the plan and rejects a changed revision. The body is uploaded again on Apply, so plaintext is not retained in a preview store.
+
+`executeNoteImport` takes the verified plan under the Vault mutation and structure locks, then takes the target document locks. It reserves one SQLite recovery record for the batch, stages each file in the destination filesystem and persists ownership from the exclusive writer handle. Final publication uses the existing create-only hard link. One SQLite transaction initializes fresh document identities and their properties, records the result receipt, and removes the recovery record. The receipt is scoped to the session and retained for up to 24 hours for retry. Neither journal nor receipt stores Markdown bodies. After commit, one link-index update installs the batch, and the client refreshes the tree without changing the current editor.
+
+Markdown Bundle Import can reuse the validated input shape, name allocation and transaction boundary. ZIP and Manifest checks, a bundle-specific source map, binary attachments, and strict content dependency validation require a separate preflight and are outside the Markdown file input contract.

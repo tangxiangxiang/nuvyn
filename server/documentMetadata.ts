@@ -702,13 +702,17 @@ export function restoreDocumentMetadataMutationCASIdempotent(
   return tx.immediate()
 }
 
-function dateMs(value: unknown, fallback: number): number {
+export function parseLegacyMetadataDate(value: unknown): number | undefined {
   if (value instanceof Date && Number.isFinite(value.getTime())) return value.getTime()
   if (typeof value === 'string') {
     const parsed = Date.parse(value)
     if (Number.isFinite(parsed)) return parsed
   }
-  return fallback
+  return undefined
+}
+
+function dateMs(value: unknown, fallback: number): number {
+  return parseLegacyMetadataDate(value) ?? fallback
 }
 
 type DocumentRow = {

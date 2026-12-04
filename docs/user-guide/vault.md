@@ -46,6 +46,16 @@ The file tree supports create, rename, move, recursive folder deletion, document
 
 Reference updates cover ordinary documents only. An unrelated locked Diary does not block renaming a note or folder. References inside encrypted Diary bodies are not scanned or rewritten; those links may need manual adjustment after a rename. Managed Diary identities remain protected from rename and move.
 
+### Importing Markdown
+
+In Note, right-click a folder and choose **Import…**. On a touch device, hold the folder row to open the same menu. Inbox, Literature, and Archive are valid destinations. Select one or more UTF-8 `.md` files or drop them into the dialog. The folder that opened the menu is the destination.
+
+Nuvyn checks the selection before writing. If an existing file, folder, or another file in the selection uses the same name, **Keep both** shows the new name with a numeric suffix, such as `java-deadlock-1.md`. **Skip conflicts** keeps existing files and skips the conflicting selections. If the destination changes after the check, review the refreshed plan and import again.
+
+The limits are 2 MiB per file, 50 files per batch, and 16 MiB total. Empty Markdown files and uppercase `.MD` extensions are supported. A reverse proxy must allow the selected file bytes plus multipart overhead. Folder uploads and ZIP files are outside this import flow.
+
+Imported notes appear in the existing tree without opening tabs or replacing unsaved edits. The files are normal working tree changes. Review and version them through History if desired. See [Markdown source and properties](editor.md#importing-markdown-source-and-properties) for the rules for text, metadata and links.
+
 ### Moving and selecting items
 
 Drag an ordinary folder onto a destination, use **Move to…** in its context menu, or focus the folder and press **Alt+M**. The destination dialog shows a read-only impact preview before applying the move. Roots and Diary are excluded as sources; Diary, the source, and its descendants are excluded as destinations. Existing destinations are never merged or overwritten.

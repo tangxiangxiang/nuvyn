@@ -93,6 +93,8 @@ import TagManagementPanel from '../components/vault/TagManagementPanel.vue'
 import ReadingPane from '../components/vault/ReadingPane.vue'
 import PdfExportSurface from '../components/vault/PdfExportSurface.vue'
 import DocumentExportDialog from '../components/vault/DocumentExportDialog.vue'
+import NoteImportDialog from '../components/vault/NoteImportDialog.vue'
+import type { NoteImportResult } from '../../shared/noteImportProtocol'
 import { useDocumentExport } from '../composables/vault/useDocumentExport'
 import { captureDocumentExportSnapshot } from '../lib/documentExport'
 import { extractSpeakableMarkdown } from '../lib/markdown'
@@ -2626,6 +2628,31 @@ const pdfExportRequest = shallowRef<PdfExportRequest | null>(null)
 const pdfExportBusy = ref(false)
 let pdfExportSequence = 0
 let pdfRenderWaiter: PdfRenderWaiter | null = null
+const noteImportFolder = ref('')
+const noteImportOpen = ref(false)
+let noteImportActivator: HTMLElement | null = null
+
+function requestNoteImport(folder: string) {
+  if (activeScope.value !== 'note' || noteImportOpen.value) return
+  noteImportActivator = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  noteImportFolder.value = folder
+  noteImportOpen.value = true
+}
+function restoreNoteImportFocus() {
+  if (!noteImportActivator?.isConnected) return
+  noteImportActivator.focus({ preventScroll: true })
+  noteImportActivator = null
+}
+function finishNoteImport(result: NoteImportResult) {
+  noteImportOpen.value = false
+  if (result.paths.length) {
+    void refresh()
+    fileChanges.publishBatch(result.paths.map(path => ({ path, kind: 'write', source: 'editor-lifecycle' })))
+  }
+  toast.success(t(result.skipped ? 'note_import.completed_with_skips' : 'note_import.completed',
+    { count: result.paths.length, skipped: result.skipped }))
+}
+
 let exportDisposed = false
 
 function captureExportSource(path: string) {
@@ -2660,6 +2687,7 @@ const documentExport = useDocumentExport({
 })
 
 watch(activeScope, () => {
+  noteImportOpen.value = false
   if (documentExport.busyFormat.value === 'bundle') documentExport.cancel()
 }, { flush: 'sync' })
 
@@ -2951,6 +2979,7 @@ watch(isReadMode, async (reading) => {
         @select="openFileTreeDocument"
         @refresh="refresh"
         @export-document="documentExport.request"
+        @import-documents="requestNoteImport"
       >
       </FileTree>
       <TagPanel
@@ -3209,6 +3238,13 @@ watch(isReadMode, async (reading) => {
       :lang="locale"
       @complete="htmlExport.complete"
       @failed="htmlExport.failed"
+    />
+    <NoteImportDialog
+      :show="noteImportOpen"
+      :folder="noteImportFolder"
+      @close="noteImportOpen = false"
+      @after-leave="restoreNoteImportFocus"
+      @complete="finishNoteImport"
     />
     <DocumentExportDialog
       :show="documentExport.target.value !== null"

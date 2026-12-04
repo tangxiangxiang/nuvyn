@@ -1,4 +1,5 @@
 import { recoverNoteBatch } from './routes/noteBatch.js'
+import { recoverNoteImport } from './noteImportTransaction.js'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 // Load .env into process.env BEFORE the Hono app reads it. Vite's
@@ -47,6 +48,7 @@ export function serverPlugin(): Plugin {
           env: process.env,
         })
         const recovery = await recoverInterruptedOperations(CONTENT_DIR, getDb())
+        await recoverNoteImport(CONTENT_DIR, getDb())
         await recoverNoteBatch(CONTENT_DIR, getDb())
         await withVaultMutation(CONTENT_DIR, () => new AttachmentTrash(getDb(), CONTENT_DIR).reconcile())
         if (recovery.actions.length > 0) {

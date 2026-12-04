@@ -1,4 +1,5 @@
 import { recoverNoteBatch } from './routes/noteBatch.js'
+import { recoverNoteImport } from './noteImportTransaction.js'
 // Production entry point. The dev server (server/vite-plugin.ts)
 // mounts the Hono app on Vite's middleware; in production we run a
 // real Node HTTP server via @hono/node-server, serve the Vite build
@@ -97,6 +98,7 @@ try {
   // Reconcile operations interrupted by a previous crash (kill -9, power
   // loss, container stop) BEFORE the server accepts a single request.
   const recovery = await recoverInterruptedOperations(CONTENT_DIR, getDb())
+  await recoverNoteImport(CONTENT_DIR, getDb())
   await recoverNoteBatch(CONTENT_DIR, getDb())
   await withVaultMutation(CONTENT_DIR, () => new AttachmentTrash(getDb(), CONTENT_DIR).reconcile())
   if (recovery.actions.length > 0) {

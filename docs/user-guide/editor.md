@@ -17,6 +17,12 @@ Use the existing **Insert image** control, drag a local image into the editor, o
 
 Static SVG files are supported up to 8 MiB. SVG is validated on the server before storage and again when read, so scripts, event handlers, remote resources, animation, arbitrary HTML, and unsupported CSS are rejected. Common static vectors, text, internal gradients/clipping, and bounded Excalidraw WOFF2 fonts and raster embeds are supported. Excalidraw exports containing unsupported features such as SVG filters may be rejected; the file is not silently converted to PNG. Raw inline `<svg>` markup is still not allowed in Markdown.
 
+## Importing Markdown source and properties
+
+Use [Import… from a Note folder](vault.md#importing-markdown) to bring UTF-8 Markdown into the editor. Import keeps BOM, line endings, Markdown formatting and the original Frontmatter in the file. When needed, the file name is converted to a lowercase path slug. A name with no usable ASCII slug gets a stable hashed fallback. The display title comes from valid Frontmatter, a level-one heading, or the original file name. Supported title, summary, tags, and legacy timestamps initialize SQLite metadata. External IDs and other unknown fields never set internal identity or permissions. Invalid YAML can remain as text; executable Frontmatter and unbounded aliases are rejected.
+
+Same-batch sibling links can follow a uniquely matched Markdown file when import changes its name. This covers relative Markdown links, WikiLinks, and shared Markdown link definitions. Anchors and aliases are preserved. Links with missing or ambiguous targets, references to skipped files, paths that need the original folder layout, and resource references stay as written. Existing Vault names may still resolve such references differently; use [Knowledge Integrity](knowledge-integrity.md) for review. Import does not fetch remote URLs, recreate attachments, or load Snippet and Include content during preflight or execution.
+
 ## Document Export
 
 ### Export from File Tree

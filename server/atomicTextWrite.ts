@@ -473,7 +473,7 @@ export interface PreparedAtomicTextReplace {
 export async function prepareAtomicTextCreate(
   targetPath: string,
   raw: string,
-  options: { mode?: number } = {},
+  options: AtomicTextStageOptions = {},
 ): Promise<PreparedAtomicTextWrite> {
   const prepared = await prepareAtomicTextWrite(targetPath, raw, options)
   const { parentPath, fileIdentity: temporaryIdentity, parentIdentity } = prepared.ownership
@@ -518,7 +518,7 @@ export async function prepareAtomicTextCreate(
         )
         await syncParentDirectoryBestEffort(targetPath)
       } catch (error) {
-        if (!(error instanceof AtomicTextWriteOwnershipError)) {
+        if (!options.stage && !(error instanceof AtomicTextWriteOwnershipError)) {
           try {
             await removeOwnedTemporaryPath(
               prepared.temporaryPath,
@@ -711,16 +711,29 @@ export async function restoreStagedGeneration(
   }
 }
 
+type AtomicTextStageOptions = {
+  mode?: number
+  /** A coordinator may reserve a technical filename and persist ownership
+   * from the exclusive file handle before any body bytes are written. */
+  stage?: {
+    name: string
+    onOwned: (ownership: OwnedTemporaryFile, birthtimeNs: string) => void
+  }
+}
+
 async function writeTemporaryTextFile(
   targetPath: string,
   raw: string,
-  options: { mode?: number },
+  options: AtomicTextStageOptions,
 ): Promise<OwnedTemporaryFile> {
   const directory = path.dirname(targetPath)
   const temporaryPath = path.join(
     directory,
-    recoveryMarkerName('save', path.basename(targetPath), randomUUID()),
+    options.stage?.name ?? recoveryMarkerName('save', path.basename(targetPath), randomUUID()),
   )
+  if (path.dirname(temporaryPath) !== directory || !path.basename(temporaryPath).startsWith('.')) {
+    throw new AtomicTextWriteOwnershipError(targetPath)
+  }
   const parentIdentity = await captureOwnedDirectoryIdentity(directory, targetPath)
   await __atomicWriteTestHooks?.afterParentIdentityBeforeTemporaryOpen?.(temporaryPath)
   let handle: Awaited<ReturnType<typeof fs.open>> | null = null
@@ -748,6 +761,9 @@ async function writeTemporaryTextFile(
       parentIdentity,
       targetPath,
     )
+    options.stage?.onOwned({
+      path: temporaryPath, parentPath: directory, fileIdentity, parentIdentity,
+    }, stat.birthtimeNs.toString())
     await handle.writeFile(raw, { encoding: 'utf8' })
     if (options.mode !== undefined) await handle.chmod(options.mode)
     await handle.sync()
@@ -769,7 +785,7 @@ async function writeTemporaryTextFile(
     }
   } catch (error) {
     await handle?.close().catch(() => {})
-    if (fileIdentity) {
+    if (!options.stage && fileIdentity) {
       await removeOwnedTemporaryPath(
         temporaryPath,
         directory,
@@ -785,7 +801,7 @@ async function writeTemporaryTextFile(
 export async function prepareAtomicTextWrite(
   targetPath: string,
   raw: string,
-  options: { mode?: number } = {},
+  options: AtomicTextStageOptions = {},
 ): Promise<PreparedAtomicTextReplace> {
   assertManagedDiaryBytes(targetPath, raw)
   const ownedTemporary = await writeTemporaryTextFile(targetPath, raw, options)

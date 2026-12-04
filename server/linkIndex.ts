@@ -326,6 +326,16 @@ export class LinkIndex {
     notifyAttachmentReferencesChanged()
   }
 
+  /** A committed import changes the candidate set once for the entire batch. */
+  applyNoteImport(entries: ReadonlyArray<{ path: string; raw: string; title: string }>): void {
+    for (const entry of entries) {
+      this.registerPathWithoutRecompute(entry.path, entry.title)
+      this.setReferencesFromRaw(entry.path, entry.raw)
+    }
+    this.recomputeAllSources()
+    if (entries.length) notifyAttachmentReferencesChanged()
+  }
+
   /** Cascade delete for a folder subtree. */
   applyFolderDelete(paths: string[]): void {
     for (const p of paths) this.removePathState(p)

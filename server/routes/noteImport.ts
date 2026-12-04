@@ -1,0 +1,133 @@
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import { NOTE_IMPORT_LIMITS, type NoteImportStrategy } from '../../shared/noteImportProtocol.js'
+import { withVaultStructureLock } from '../documentWriteLock.js'
+import { getIndex } from '../linkIndex.js'
+import { readPendingNoteBatch } from '../noteBatchSourceProof.js'
+import { NoteImportError, planNoteImport } from '../noteImportPlan.js'
+import { executeNoteImport, readNoteImportReceipt } from '../noteImportTransaction.js'
+import { CONTENT_DIR } from '../paths.js'
+import { withVaultMutation } from '../vaultMutation.js'
+import { bad, metadataDb } from './shared.js'
+
+type Env = { Variables: { authSessionId: number } }
+const routes = new Hono<Env>()
+const secret = randomBytes(32)
+const activeRequests = new Set<string>()
+const tokenPattern = /^(\d{13})\.([\da-f-]{36})\.([\da-f]{64})\.([\da-f]{64})$/u
+
+function sign(value: string, session: number, root: string): Buffer {
+  return createHmac('sha256', secret).update(JSON.stringify([value, session, root])).digest()
+}
+function previewToken(revision: string, session: number, root: string): string {
+  const value = [Date.now() + NOTE_IMPORT_LIMITS.previewMs, randomUUID(), revision].join('.')
+  return value + '.' + sign(value, session, root).toString('hex')
+}
+function expectedRevision(token: string, session: number, root: string): string {
+  const match = tokenPattern.exec(token)
+  if (!match || Number(match[1]) <= Date.now()
+    || !timingSafeEqual(sign(token.slice(0, -65), session, root), Buffer.from(match[4]!, 'hex'))) {
+    throw new NoteImportError('stale', 409)
+  }
+  return match[3]!
+}
+
+routes.use('/api/note-import/*', async (c, next) => {
+  const root = CONTENT_DIR
+  if (activeRequests.has(root)) return bad(c, 'Another import request is in progress', 409, 'busy')
+  activeRequests.add(root)
+  try { await next() } finally { activeRequests.delete(root) }
+})
+
+routes.use('/api/note-import/*', bodyLimit({
+  maxSize: NOTE_IMPORT_LIMITS.totalBytes + 128 * 1024,
+  onError: c => bad(c, 'Markdown import exceeds upload limits', 413, 'resource-limit'),
+}))
+
+async function upload(request: Request) {
+  // FormData retains unmodified names in a separate JSON field because
+  // multipart implementations may normalize Content-Disposition filenames.
+  if (!/^multipart\/form-data;/iu.test(request.headers.get('content-type') ?? '')) {
+    throw new NoteImportError('invalid-request', 415)
+  }
+  const form = await request.formData().catch(() => null)
+  const fields = form?.getAll('manifest')
+  const manifest = fields?.length === 1 && typeof fields[0] === 'string' && fields[0].length <= 20_000
+    ? JSON.parse(fields[0]) as { folder?: unknown; strategy?: unknown; names?: unknown; token?: unknown } | null
+    : null
+  const files = form?.getAll('file') ?? []
+  if (!manifest || typeof manifest.folder !== 'string'
+    || (manifest.strategy !== 'keep-both' && manifest.strategy !== 'skip')
+    || !Array.isArray(manifest.names) || manifest.names.length !== files.length
+    || manifest.names.some(name => typeof name !== 'string')) throw new NoteImportError('invalid-request')
+  if (!files.length || files.length > NOTE_IMPORT_LIMITS.files
+    || files.reduce((size, file) => size + (typeof file === 'string' ? 0 : file.size), 0) > NOTE_IMPORT_LIMITS.totalBytes) {
+    throw new NoteImportError('resource-limit', 413)
+  }
+  const names = manifest.names as string[]
+  const input = []
+  for (const [index, file] of files.entries()) {
+    request.signal.throwIfAborted()
+    if (typeof file === 'string') throw new NoteImportError('invalid-request')
+    if (file.size > NOTE_IMPORT_LIMITS.fileBytes) throw new NoteImportError('resource-limit', 413)
+    input.push({ name: names[index]!, bytes: new Uint8Array(await file.arrayBuffer()) })
+  }
+  return { folder: manifest.folder, strategy: manifest.strategy as NoteImportStrategy, token: manifest.token, input }
+}
+
+function failure(c: Parameters<typeof bad>[0], error: unknown) {
+  if (error instanceof NoteImportError) return bad(c, error.code, error.status, error.code)
+  if (error instanceof SyntaxError) return bad(c, 'Invalid Markdown import request', 422, 'invalid-request')
+  return bad(c, 'Markdown import could not be completed', 500, 'write-failed')
+}
+
+routes.post('/api/note-import/preview', async (c) => {
+  const session = c.get('authSessionId')
+  if (session === undefined) return bad(c, 'Authentication required', 401)
+  try {
+    const root = CONTENT_DIR
+    const data = await upload(c.req.raw)
+    const plan = await planNoteImport(root, metadataDb(), data.folder, data.strategy, data.input, c.req.raw.signal)
+    const valid = !plan.preview.entries.some(entry => entry.issue)
+    return c.json({ ...plan.preview, token: valid ? previewToken(plan.revision, session, root) : null })
+  } catch (error) { return failure(c, error) }
+})
+
+routes.post('/api/note-import/apply', async (c) => {
+  const session = c.get('authSessionId')
+  if (session === undefined) return bad(c, 'Authentication required', 401)
+  try {
+    const root = CONTENT_DIR
+    const data = await upload(c.req.raw)
+    const token = data.token
+    if (typeof token !== 'string' || !tokenPattern.test(token)) throw new NoteImportError('stale', 409)
+    const db = metadataDb()
+    const receipt = readNoteImportReceipt(db, token, session)
+    if (receipt) return c.json(receipt)
+    const revision = expectedRevision(token, session, root)
+    const deadline = Date.now() + NOTE_IMPORT_LIMITS.executionMs
+    const result = await withVaultMutation(root, () => withVaultStructureLock(async () => {
+      c.req.raw.signal.throwIfAborted()
+      const replay = readNoteImportReceipt(db, token, session)
+      if (replay) return replay
+      if (readPendingNoteBatch(db)) throw new NoteImportError('recovery-required', 409)
+      const plan = await planNoteImport(root, db, data.folder, data.strategy, data.input, c.req.raw.signal)
+      if (plan.revision !== revision || plan.preview.entries.some(entry => entry.issue)) throw new NoteImportError('stale', 409)
+      // After the first durable intent, the server owns completion even if
+      // the original HTTP connection disappears.
+      const committed = await executeNoteImport(root, db, plan, token, session, deadline)
+      if (committed.paths.length) {
+        try {
+          const index = await getIndex()
+          index.applyNoteImport(plan.drafts.flatMap(({ entry, raw }) =>
+            entry.path && entry.title ? [{ path: entry.path, raw, title: entry.title }] : []))
+        } catch { /* The committed import is authoritative. A cold rebuild repairs the derived index. */ }
+      }
+      return committed
+    }))
+    return c.json(result)
+  } catch (error) { return failure(c, error) }
+})
+
+export default routes

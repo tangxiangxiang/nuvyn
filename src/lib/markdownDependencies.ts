@@ -136,7 +136,12 @@ function contentReference(kind: 'image' | 'attachment' | 'board', target: string
   return { relation: 'content', kind, source, target: canonical ?? target }
 }
 
-function dependencyFromToken(child: Token, source: ReferenceLocation, path: string): MarkdownDependency | undefined {
+function dependencyFromToken(
+  child: Token,
+  source: ReferenceLocation,
+  path: string,
+  importedName?: (href: string) => { path: string; anchor?: string } | null,
+): MarkdownDependency | undefined {
   const image = child.type === 'image'
   const href = child.attrGet(image ? 'src' : 'href') ?? ''
   const wiki = getDeferredWiki(child)
@@ -153,6 +158,7 @@ function dependencyFromToken(child: Token, source: ReferenceLocation, path: stri
     return contentReference('attachment', href, source)
   }
   const parsed = parseInternalMarkdownHref(href.startsWith('/vault/') ? '@/' + href.slice('/vault/'.length) : href)
+    ?? (importedName ? importedName(href) : null)
   if (parsed) return { relation: 'navigation', kind: 'link', source, target: parsed.path, anchor: parsed.anchor }
 }
 
@@ -369,7 +375,7 @@ function authoredPathSpan(expected: string, href: string): { start: number; text
 
 /** Analyze only the saved source. Uses the production grammar and the same
  * reference classifier as expanded analysis, but never resolves an Include. */
-export function analyzeDirectMarkdownReferences(raw: string, path: string, options?: { portable: true }): DirectMarkdownAnalysis {
+export function analyzeDirectMarkdownReferences(raw: string, path: string, options?: { portable?: true; importedName?: (href: string) => { path: string; anchor?: string } | null }): DirectMarkdownAnalysis {
   const { content } = parseDoc(raw)
   const bodyStart = raw.length - content.length
   const firstLine = raw.slice(0, bodyStart).split(/\r\n|\n|\r/u).length
@@ -414,7 +420,7 @@ export function analyzeDirectMarkdownReferences(raw: string, path: string, optio
         for (const child of token.children) {
           if (!child.meta?.referenceRange) continue
           const [start, end] = child.meta.referenceRange as [number, number]
-          const item = dependencyFromToken(child, { path, line: firstLine, raw: token.content.slice(start, end) }, path)
+          const item = dependencyFromToken(child, { path, line: firstLine, raw: token.content.slice(start, end) }, path, options?.importedName)
           if (item) references.push({ ...item, authoredTarget: getDeferredWiki(child)?.ref
             ?? child.attrGet(child.type === 'image' ? 'src' : 'href') ?? '' })
         }
@@ -431,7 +437,7 @@ export function analyzeDirectMarkdownReferences(raw: string, path: string, optio
       const column = columns[inlineLine]!(start - starts[inlineLine]!)
       const expression = token.content.slice(start, end)
       const dependency = dependencyFromToken(child, { path, line: firstLine + line,
-        ...(column >= 0 ? { column: column + 1 } : {}), raw: expression }, path)
+        ...(column >= 0 ? { column: column + 1 } : {}), raw: expression }, path, options?.importedName)
       if (!dependency) continue
       const href = child.attrGet(child.type === 'image' ? 'src' : 'href') ?? ''
       const wiki = getDeferredWiki(child)
@@ -442,7 +448,7 @@ export function analyzeDirectMarkdownReferences(raw: string, path: string, optio
         if (column >= 0 && leading >= 0 && expression.slice(2 + leading).startsWith(wiki.ref)) {
           rewrite = rangeAt(line, column + 2 + leading, wiki.ref)
         }
-      } else if (dependency.kind !== 'anchor' && (options || dependency.kind !== 'board')) {
+      } else if (dependency.kind !== 'anchor' && (options?.portable || dependency.kind !== 'board')) {
         const definition = child.meta.definition as Definition | undefined
         const destination = child.meta.destination as Destination | undefined
         if (definition || destination) {
@@ -456,7 +462,7 @@ export function analyzeDirectMarkdownReferences(raw: string, path: string, optio
           }
           const span = authoredPathSpan(expected, href)
           if (span && dependency.kind !== 'board') rewrite = locate(span)
-          if (options && !expected.includes('\n')) destinationRewrite = locate({ start: 0, text: expected })
+          if (options?.portable && !expected.includes('\n')) destinationRewrite = locate({ start: 0, text: expected })
         }
       }
       references.push({ ...dependency, authoredTarget: wiki?.ref ?? href, rewrite,

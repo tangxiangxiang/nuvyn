@@ -9,6 +9,7 @@ the Nuvyn brand baseline may refer to Nuvyn as the historical product name.
 
 #### Note
 
+- Added single-file and batch Markdown import from Note folders, with reviewed name conflicts, supported sibling reference updates, and recoverable create-only writes (SQLite schema v64).
 - Added Markdown Bundle (.zip) export with verified local content dependencies, static Board SVGs, and a checksummed manifest.
 
 - Added an on-demand Knowledge Integrity report for saved Notes with reference verification and source navigation.

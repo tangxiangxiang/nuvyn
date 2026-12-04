@@ -80,7 +80,7 @@ export function renderCanonicalFrontmatter(metadata: DocumentMetadata): string {
 function customFields(backup: string): string[] {
   if (!backup) return []
   try {
-    const parsed = YAML.parse(backup.replace(/^---\r?\n/, '').replace(/\r?\n---(?:\r?\n)*$/, ''))
+    const parsed = YAML.parse(backup.replace(/^\uFEFF?---\r?\n/, '').replace(/\r?\n---(?:\r?\n)*$/, ''))
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return []
     return Object.keys(parsed).filter((key) => !STANDARD_FIELDS.has(key)).sort()
   } catch {

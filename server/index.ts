@@ -14,6 +14,7 @@ import historyRoutes from './history/routes.js'
 import { authBoundary } from './auth/middleware.js'
 import knowledgeIntegrityRoutes from './routes/knowledgeIntegrity.js'
 import noteBatchRoutes from './routes/noteBatch.js'
+import noteImportRoutes from './routes/noteImport.js'
 import folderRoutes from './routes/folders.js'
 import healthRoutes from './routes/health.js'
 import linkRoutes from './routes/links.js'
@@ -42,6 +43,7 @@ app.route('/', vaultIdentityRoutes)
 app.route('/', metadataRoutes)
 app.route('/', folderRoutes)
 app.route('/', noteBatchRoutes)
+app.route('/', noteImportRoutes)
 app.route('/', knowledgeIntegrityRoutes)
 app.route('/api/diary/life', diaryLifeRoutes)
 app.route('/api/diary/attachments', diaryAttachmentRoutes)

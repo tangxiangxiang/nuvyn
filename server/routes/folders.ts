@@ -73,6 +73,7 @@ import { isNoteFolderReparent, validateFolderMutation } from '../documentMutatio
 import { requireDiaryBodyAccess } from '../diaryAccess/guard.js'
 import { recoveryMarkerName } from '../technicalNamespace.js'
 
+import { isPendingNoteImportPath } from '../noteImportTransaction.js'
 import { verifyNoteBatchSource } from '../noteBatchSourceProof.js'
 import { planNoteFolderMove } from '../noteFolderMovePlan.js'
 
@@ -293,6 +294,9 @@ folderRoutes.patch('/api/folders/*', async (c) => {
   // the whole transaction instead of slipping a new child in between
   // the enumeration and the lock acquisition.
   return withVaultMutation(CONTENT_DIR, () => withVaultStructureLock(async () => {
+  if ([srcPath, newPath].some(target => isPendingNoteImportPath(metadataDb(), target, true))) {
+    return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
+  }
   if (noteReparent) {
     if (!await isPhysicallyContained(CONTENT_DIR, src) || !await isPhysicallyContained(CONTENT_DIR, dest)) {
       return bad(c, 'symbolic links are not allowed for folder moves', 422)
@@ -316,6 +320,9 @@ folderRoutes.patch('/api/folders/*', async (c) => {
   const plannedReferencePaths = updateReferences
     ? movePlan?.referencePaths ?? renamePlan?.writes.map(item => item.sourcePath) ?? []
     : []
+  if (plannedReferencePaths.some(target => isPendingNoteImportPath(metadataDb(), target))) {
+    return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
+  }
   for (const bodyPath of [...plannedOldPaths, ...plannedReferencePaths]) {
     const bodyAccess = requireDiaryBodyAccess(c, bodyPath)
     if (bodyAccess) return bodyAccess
@@ -1146,6 +1153,9 @@ folderRoutes.delete('/api/folders/*', async (c) => {
   // the subtree is planned under it so the lock footprint covers a
   // membership-stable world (see the rename route for the full note).
   return withVaultMutation(CONTENT_DIR, () => withVaultStructureLock(async () => {
+  if (isPendingNoteImportPath(metadataDb(), folderP, true)) {
+    return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
+  }
   const planned = await listSubtreePaths(CONTENT_DIR, folderP)
   if (planned.some((value) => classifyDiaryPath(value) === 'managed')) {
     return bad(c, 'managed Diary encrypted delete is unavailable until an adapter-aware owner exists', 422, 'diary-encrypted-delete-unsupported')

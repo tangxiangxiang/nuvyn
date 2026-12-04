@@ -5,6 +5,7 @@ import {
   Archive,
   ChevronRight,
   FileExport,
+  FileImport,
   FilePlus,
   FileText,
   Folder,
@@ -20,6 +21,8 @@ import {
   canCreateFileChild,
 } from '../../../shared/archiveProtocol'
 import { classifyDiaryPath, isManagedDiaryPath } from '../../../shared/diaryProtocol'
+import { isNoteImportNamespace } from '../../../shared/noteImportProtocol'
+import { isSlugSegment } from '../../lib/slug'
 import type { MatchInfo } from './FileTree.vue'
 import type { TabMode } from './tabs'
 import { nuvynBoardDragMime, readDataTransfer } from '../../technicalNamespace'
@@ -77,6 +80,7 @@ const emit = defineEmits<{
   // workflow distinct from an ordinary drag/move operation.
   'archive-note': [path: string]
   'export-document': [path: string]
+  'import-documents': [folder: string]
   focus: [path: string, kind: 'file' | 'folder']
 }>()
 
@@ -127,6 +131,8 @@ const canMoveFolder = computed(() => isFolder.value && canMoveRow.value && class
 const canDragRow = computed(() => !inBatchMode.value && (isFolder.value ? canMoveFolder.value : canMoveRow.value))
 const canCreateInRow = computed(() => isFolder.value && classifyDiaryPath(props.node.path) === 'outside')
 const canCreateFileChildRow = computed(() => canCreateInRow.value && canCreateFileChild(props.node.path))
+const canImportInRow = computed(() => isFolder.value && isNoteImportNamespace(props.node.path)
+  && props.node.path.split('/').every(isSlugSegment))
 
 // True for files under inbox/ or literature/. The archive menu item
 // is gated on this — the server route also enforces it, but hiding
@@ -254,10 +260,49 @@ const menuVisible = ref(false)
 const menuX = ref(0)
 const menuY = ref(0)
 const menuRef = ref<HTMLElement | null>(null)
+let holdTimer: ReturnType<typeof setTimeout> | undefined
+let hold: { id: number; x: number; y: number } | undefined
+let touchMenuOpened = false
+
+function endFolderHold() {
+  clearTimeout(holdTimer)
+  hold = undefined
+}
+
+function startFolderHold(event: PointerEvent) {
+  if (event.pointerType !== 'touch' || !event.isPrimary || inBatchMode.value || !canImportInRow.value
+    || (event.target as Element | null)?.closest('input, textarea')) return
+  endFolderHold()
+  touchMenuOpened = false
+  hold = { id: event.pointerId, x: event.clientX, y: event.clientY }
+  holdTimer = setTimeout(() => {
+    if (!hold) return
+    touchMenuOpened = true
+    showMenu(new MouseEvent('contextmenu', { clientX: hold.x, clientY: hold.y }))
+    endFolderHold()
+  }, 500)
+}
+
+function moveFolderHold(event: PointerEvent) {
+  if (hold?.id === event.pointerId && Math.hypot(event.clientX - hold.x, event.clientY - hold.y) > 10) endFolderHold()
+}
+
+function suppressHoldClick(event: MouseEvent) {
+  if (!touchMenuOpened) return
+  touchMenuOpened = false
+  if ('pointerType' in event && event.pointerType !== 'touch') return
+  event.preventDefault()
+  event.stopPropagation()
+}
 
 function showMenu(e: MouseEvent) {
   e.preventDefault()
   e.stopPropagation()
+  if (hold) {
+    touchMenuOpened = true
+    endFolderHold()
+  }
+  if (menuVisible.value) return
   if (isBatchRow.value) emit('choose-row', props.node.path, props.node.kind, 'context')
   menuVisible.value = true
   const point = e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : treeItemRef.value?.getBoundingClientRect()
@@ -270,6 +315,7 @@ function showMenu(e: MouseEvent) {
       menuX.value = Math.max(gutter, Math.min(menuX.value, window.innerWidth - menu.offsetWidth - gutter))
       menuY.value = Math.max(gutter, Math.min(menuY.value, window.innerHeight - menu.offsetHeight - gutter))
     }
+    if (!menuVisible.value) return
     document.addEventListener('click', closeMenu, { once: true })
     document.addEventListener('keydown', onMenuEscape)
   })
@@ -277,10 +323,12 @@ function showMenu(e: MouseEvent) {
 
 onBeforeUnmount(() => {
   clearExpandTimer()
-  document.removeEventListener('keydown', onMenuEscape)
+  endFolderHold()
+  closeMenu()
 })
 function closeMenu() {
   menuVisible.value = false
+  document.removeEventListener('click', closeMenu)
   document.removeEventListener('keydown', onMenuEscape)
 }
 function onMenuEscape(e: KeyboardEvent) {
@@ -359,6 +407,12 @@ function pinRow() {
          actually hovers a child row. -->
     <div
       class="row-line"
+      @click.capture="suppressHoldClick"
+      @pointerdown="startFolderHold"
+      @pointermove="moveFolderHold"
+      @pointerup="endFolderHold"
+      @pointercancel="endFolderHold"
+      @pointerleave="endFolderHold"
       @click="activateRow"
       @dblclick.stop="pinRow"
     >
@@ -429,6 +483,7 @@ function pinRow() {
           <div class="tree-menu-label">{{ t('file_tree.create') }}</div>
           <NButton v-if="canCreateFileChildRow" attr-type="button" text :bordered="false" @click="menuAction(() => emit('create-in', node.path, 'file'))"><NIcon class="menu-icon" aria-hidden="true"><FilePlus /></NIcon>{{ t('file_tree.new_file') }}</NButton>
           <NButton attr-type="button" text :bordered="false" @click="menuAction(() => emit('create-in', node.path, 'folder'))"><NIcon class="menu-icon" aria-hidden="true"><FolderPlus /></NIcon>{{ t('file_tree.new_folder') }}</NButton>
+          <NButton v-if="canImportInRow" attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('import-documents', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileImport /></NIcon>{{ t('note_import.menu') }}</NButton>
         </template>
         <div v-if="canRenameRow || canArchive" class="tree-menu-label">{{ t('file_tree.organize') }}</div>
         <NButton v-if="canRenameRow" attr-type="button" text :bordered="false" @click="menuAction(() => emit('request-rename', node.path, node.kind))"><NIcon class="menu-icon" aria-hidden="true"><Pencil /></NIcon>{{ t('file_tree.rename') }}<kbd>F2</kbd></NButton>
@@ -473,6 +528,7 @@ function pinRow() {
         @create-in="(folder, kind) => emit('create-in', folder, kind)"
         @archive-note="(p) => emit('archive-note', p)"
         @export-document="(p) => emit('export-document', p)"
+        @import-documents="(folder) => emit('import-documents', folder)"
         @focus="(p, kind) => emit('focus', p, kind)"
       />
     </ul>

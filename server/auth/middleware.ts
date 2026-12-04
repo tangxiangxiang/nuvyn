@@ -34,12 +34,14 @@ function requestHasBody(request: Request): boolean {
   return request.headers.has('transfer-encoding')
 }
 
+const ORIGIN_REQUIRED_UPLOADS = new Set(['/api/note/images', '/api/note-import/preview', '/api/note-import/apply'])
+
 function requiresJsonBody(method: string, path: string): boolean {
   // These exact authenticated upload endpoints intentionally carry binary or
   // multipart bodies. Every other body-bearing mutation stays JSON-only.
   return !(
     (method === 'PUT' && /^\/api\/assets\/[^/]+$/.test(path))
-    || (method === 'POST' && path === '/api/note/images')
+    || (method === 'POST' && ORIGIN_REQUIRED_UPLOADS.has(path))
     || (method === 'POST' && path === '/api/diary/attachments/stage')
   )
 }
@@ -105,7 +107,7 @@ export const authBoundary: MiddlewareHandler = async (c, next) => {
     const csrf = checkCsrfHeaders(c.req.raw.headers, method, runtime.config)
     if (!csrf.ok) return jsonError(c, 403, csrf.message, csrf.code)
 
-    if (method === 'POST' && c.req.path === '/api/note/images'
+    if (method === 'POST' && ORIGIN_REQUIRED_UPLOADS.has(c.req.path)
       && !runtime.config.allowedOrigins.includes(c.req.raw.headers.get('origin') ?? '')) {
       return jsonError(c, 403, 'Request origin is required.', 'csrf-origin-mismatch')
     }

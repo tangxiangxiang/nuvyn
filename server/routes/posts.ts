@@ -35,6 +35,8 @@ import {
   UnstableTextSnapshotError,
   type StableTextSnapshot,
 } from '../atomicTextWrite.js'
+import { isPendingNoteImportPath } from '../noteImportTransaction.js'
+import { parseDoc } from '../../src/lib/frontmatter.js'
 import { isPendingNoteBatchPath, verifyNoteBatchSource } from '../noteBatchSourceProof.js'
 import { withDocumentWriteLock, withDocumentWriteLocks, withVaultStructureLock } from '../documentWriteLock.js'
 import { getIndex as getLinkIndex } from '../linkIndex.js'
@@ -290,7 +292,7 @@ postRoutes.post('/api/posts', async (c) => {
   // Creating a file changes tree membership: structure lock first, so
   // a concurrent folder rename/delete can never swallow the new file.
   return withVaultStructureLock(() => withDocumentWriteLock(documentPath, async () => {
-  if (isPendingNoteBatchPath(metadataDb(), documentPath)) {
+  if (isPendingNoteBatchPath(metadataDb(), documentPath) || isPendingNoteImportPath(metadataDb(), documentPath)) {
     return bad(c, 'Note batch recovery is required before this path can be written', 409, 'NOTE_BATCH_RECOVERY_REQUIRED')
   }
   if (await exists(abs)) return bad(c, 'file exists', 409)
@@ -373,7 +375,7 @@ postRoutes.put('/api/posts/*', async (c) => {
   }
 
   return withDocumentWriteLock(splat, async () => {
-    if (isPendingNoteBatchPath(metadataDb(), splat)) {
+    if (isPendingNoteBatchPath(metadataDb(), splat) || isPendingNoteImportPath(metadataDb(), splat)) {
       return bad(c, 'Note batch recovery is required before this path can be written', 409, 'NOTE_BATCH_RECOVERY_REQUIRED')
     }
     if (!await exists(abs)) return bad(c, 'not found', 404)
@@ -517,7 +519,7 @@ postRoutes.put('/api/recover/*', async (c) => {
   // recovery will integrate the encrypted adapter in its own owner.
   // Recovery creates the file: membership change, structure lock first.
   return withVaultStructureLock(() => withDocumentWriteLock(documentPath, async () => {
-    if (isPendingNoteBatchPath(metadataDb(), documentPath)) {
+    if (isPendingNoteBatchPath(metadataDb(), documentPath) || isPendingNoteImportPath(metadataDb(), documentPath)) {
       return bad(c, 'Note batch recovery is required before this path can be written', 409, 'NOTE_BATCH_RECOVERY_REQUIRED')
     }
     const abs = filePathFor(documentPath)
@@ -659,10 +661,16 @@ postRoutes.patch('/api/posts/*', async (c) => {
   // Rename/move changes tree membership: structure lock first, with
   // the backlink plan computed under it (see folders PATCH note).
   return withVaultStructureLock(async () => {
+  if ([srcPath, destPath].some(target => isPendingNoteImportPath(metadataDb(), target))) {
+    return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
+  }
   const move = { source: srcPath, destination: destPath, kind: 'file' as const }
   const planned = updateReferences ? await inspectNoteRelocation(CONTENT_DIR, metadataDb(), move) : null
   if (planned?.blocked.length) return bad(c, planned.blocked[0]!.message, 409, 'NOTE_REFERENCE_UNSAFE')
   const plannedReferencePaths = planned?.writes.map(item => item.sourcePath) ?? []
+  if (plannedReferencePaths.some(target => isPendingNoteImportPath(metadataDb(), target))) {
+    return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
+  }
   for (const referencePath of plannedReferencePaths) {
     const bodyAccess = requireDiaryBodyAccess(c, referencePath)
     if (bodyAccess) return bodyAccess
@@ -914,6 +922,7 @@ postRoutes.delete('/api/posts/*', async (c) => {
   if (bodyAccess) return bodyAccess
   // Deleting a file changes tree membership: structure lock first.
   return withVaultStructureLock(() => withDocumentWriteLock(splat, async () => {
+  if (isPendingNoteImportPath(metadataDb(), splat)) return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
   if (!await exists(abs)) return bad(c, 'not found', 404)
   const staged = path.join(
     path.dirname(abs),
@@ -1006,6 +1015,7 @@ postRoutes.get('/api/posts/*', async (c) => {
   if (bodyAccess) return bodyAccess
   let abs: string
   try { abs = filePathFor(splat) } catch (e: any) { return bad(c, e.message) }
+  if (isPendingNoteImportPath(metadataDb(), splat)) return bad(c, 'Note import is not yet committed', 409, 'NOTE_IMPORT_PENDING')
   if (!await exists(abs)) return bad(c, 'not found', 404)
   const metadata = getDocumentMetadata(metadataDb(), splat)
   let raw: string
@@ -1041,7 +1051,14 @@ postRoutes.get('/api/posts/*', async (c) => {
     size = Number(st.size)
     mtime = Number(st.mtimeMs)
   }
-  const parsed = matter(raw)
+  // Imported legacy Markdown can retain malformed YAML verbatim. Keep
+  // the editor usable and let SQLite provide the validated metadata.
+  const parsed = (() => {
+    try { return matter(raw) } catch {
+      const { content } = parseDoc(raw)
+      return { data: {}, content }
+    }
+  })()
   const compatibleFrontmatter = metadata
     ? {
         ...parsed.data,
