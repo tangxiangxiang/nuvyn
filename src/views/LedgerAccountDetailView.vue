@@ -378,7 +378,19 @@ function balanceTooltip(params: unknown): string {
 
 function buildBalanceChartOption(): LedgerBalanceChartOption {
   const points = balanceTrend.value
-  const accent = balanceChartToken('--accent', '#635bff')
+  const balances = points.map((point) => point.balanceMinor)
+  const visibleBalances = balances.filter((balance) => balance !== null)
+  const minBalance = visibleBalances.length ? Math.min(...visibleBalances) : 0
+  const maxBalance = visibleBalances.length ? Math.max(...visibleBalances) : 0
+  const balanceSpan = maxBalance - minBalance
+  // Keep small changes from filling the chart while leaving room for larger moves.
+  const majorUnit = 10 ** (account.value?.currencyExponent ?? 2)
+  const balanceMagnitude = Math.max(Math.abs(minBalance), Math.abs(maxBalance))
+  const minimumSpan = Math.max(majorUnit, balanceMagnitude * 0.05)
+  const axisPadding = Math.ceil(Math.max(balanceSpan * 0.1, (minimumSpan - balanceSpan) / 2))
+  const trendColor = account.value?.nature === 'liability'
+    ? balanceChartToken('--nuvyn-negative', '#b42318')
+    : balanceChartToken('--nuvyn-positive', '#15803d')
   const text = balanceChartToken('--text-muted', '#6b7280')
   const textHeading = balanceChartToken('--text-h', '#111827')
   const border = balanceChartToken('--border', '#e5e7eb')
@@ -404,7 +416,7 @@ function buildBalanceChartOption(): LedgerBalanceChartOption {
       data: points.map((point) => point.label),
       boundaryGap: false,
       axisTick: { show: false },
-      axisLine: { lineStyle: { color: border } },
+      axisLine: { onZero: false, lineStyle: { color: border } },
       axisLabel: {
         color: text,
         fontSize: 11,
@@ -422,6 +434,8 @@ function buildBalanceChartOption(): LedgerBalanceChartOption {
       type: 'value',
       splitNumber: 3,
       scale: true,
+      min: minBalance - axisPadding,
+      max: maxBalance + axisPadding,
       axisLine: { show: false },
       axisTick: { show: false },
       axisLabel: { show: false },
@@ -431,15 +445,15 @@ function buildBalanceChartOption(): LedgerBalanceChartOption {
       {
         name: '账户余额',
         type: 'line',
-        data: points.map((point) => point.balanceMinor),
+        data: balances,
         smooth: 0.5,
         symbol: 'circle',
         symbolSize: 7,
         showSymbol: balanceTrendValueCount.value === 1,
         connectNulls: false,
-        lineStyle: { color: accent, width: 2.5 },
-        itemStyle: { color: surface, borderColor: accent, borderWidth: 2 },
-        areaStyle: { color: accent, opacity: .12 },
+        lineStyle: { color: trendColor, width: 2.5 },
+        itemStyle: { color: surface, borderColor: trendColor, borderWidth: 2 },
+        areaStyle: { color: trendColor, opacity: .12 },
       },
     ],
   }
@@ -593,7 +607,7 @@ const netMovement = computed(() => {
       <NAlert v-if="actionError" class="ledger-form-error" type="error" :show-icon="false" role="alert">{{ actionError }}</NAlert>
 
       <section class="ledger-metric-grid" data-testid="ledger-account-movement" aria-label="账户本月概览">
-        <div class="ledger-detail-card ledger-metric-item">
+        <div class="ledger-detail-card ledger-metric-item is-balance">
           <span class="ledger-metric-icon" aria-hidden="true"><NIcon><Wallet /></NIcon></span>
           <div><span>当前余额</span><strong><LedgerAnimatedMoney :minor="account.currentBalanceMinor" :currency="account.currency" animate-on-mount /></strong></div>
         </div>
@@ -605,9 +619,9 @@ const netMovement = computed(() => {
           <span class="ledger-metric-icon" :class="account.nature === 'asset' ? 'is-expense' : 'is-income'" aria-hidden="true"><NIcon><ArrowDown /></NIcon></span>
           <div><span>{{ account.nature === 'asset' ? '本月流出' : '减少负债' }}</span><strong :class="account.nature === 'asset' ? 'is-expense' : 'is-income'"><LedgerAnimatedMoney :minor="movement?.balanceDecreaseMinor ?? 0" :currency="account.currency" animate-on-mount /></strong></div>
         </div>
-        <div class="ledger-detail-card ledger-metric-item">
-          <span class="ledger-metric-icon is-net" aria-hidden="true"><NIcon><ChartBar /></NIcon></span>
-          <div><span>本月净变动</span><strong :class="account.nature === 'liability' ? (netMovement > 0 ? 'is-expense' : 'is-income') : (netMovement < 0 ? 'is-expense' : 'is-income')"><LedgerAnimatedMoney :minor="netMovement" :currency="account.currency" signed animate-on-mount /></strong></div>
+        <div class="ledger-detail-card ledger-metric-item is-net">
+          <span class="ledger-metric-icon" aria-hidden="true"><NIcon><ChartBar /></NIcon></span>
+          <div><span>本月净变动</span><strong><LedgerAnimatedMoney :minor="netMovement" :currency="account.currency" signed animate-on-mount /></strong></div>
         </div>
       </section>
 
@@ -939,18 +953,19 @@ const netMovement = computed(() => {
 .ledger-detail-card { min-width: 0; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--border) 76%, transparent); border-radius: 12px; background: var(--ledger-glass-surface); -webkit-backdrop-filter: saturate(145%) blur(18px); backdrop-filter: saturate(145%) blur(18px); }
 .ledger-metric-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: hidden; }
 .ledger-metric-item { display: flex; min-width: 0; min-height: 96px; align-items: center; gap: 15px; padding: 18px 20px; }
+.ledger-metric-item.is-balance { --ledger-metric-color: var(--nuvyn-info); }
+.ledger-metric-item.is-net { --ledger-metric-color: color-mix(in srgb, var(--nuvyn-warning) 74%, var(--text-h)); }
 .ledger-metric-grid .ledger-metric-item + .ledger-metric-item { border-left: 1px solid var(--border); }
 .ledger-metric-item + .ledger-metric-item { border-left: 1px solid var(--border); }
 .ledger-metric-item > div { display: grid; min-width: 0; gap: 8px; }
 .ledger-metric-item > div > span { overflow: hidden; color: var(--text-muted); font-size: .78rem; text-overflow: ellipsis; white-space: nowrap; }
-.ledger-metric-item strong { color: var(--text-h); font-size: 1.12rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ledger-metric-item strong { color: var(--ledger-metric-color, var(--text-h)); font-size: 1.12rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ledger-metric-item strong.is-income { color: var(--nuvyn-positive); }
 .ledger-metric-item strong.is-expense { color: var(--nuvyn-negative); }
 .ledger-metric-item strong small { color: var(--text-muted); font-size: .68rem; font-weight: 500; }
-.ledger-metric-icon { display: grid; width: 44px; height: 44px; flex: 0 0 auto; place-items: center; border-radius: 13px; background: color-mix(in srgb, var(--accent) 9%, transparent); color: var(--accent); font-size: 1.42rem; font-weight: 500; }
+.ledger-metric-icon { display: grid; width: 44px; height: 44px; flex: 0 0 auto; place-items: center; border-radius: 13px; background: color-mix(in srgb, var(--ledger-metric-color, var(--accent)) 9%, transparent); color: var(--ledger-metric-color, var(--accent)); font-size: 1.42rem; font-weight: 500; }
 .ledger-metric-icon.is-income { background: color-mix(in srgb, var(--nuvyn-positive) 9%, transparent); color: var(--nuvyn-positive); }
 .ledger-metric-icon.is-expense { background: color-mix(in srgb, var(--nuvyn-negative) 9%, transparent); color: var(--nuvyn-negative); }
-.ledger-metric-icon.is-net { background: color-mix(in srgb, var(--accent) 9%, transparent); color: var(--accent); }
 .ledger-metric-icon.is-count { background: color-mix(in srgb, #7f75ee 9%, transparent); color: #7f75ee; }
 .ledger-balance-trend { padding: 18px 20px 14px; }
 .ledger-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 10px; }

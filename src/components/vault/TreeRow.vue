@@ -3,6 +3,7 @@ import { isFolderBundleExcludedPath } from '../../../shared/folderBundleProtocol
 import { ref, computed, nextTick, onBeforeUnmount } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
 import {
+  Check,
   ChevronRight,
   FileExport,
   FileImport,
@@ -341,7 +342,7 @@ function pinRow() {
   <li
     ref="treeItemRef"
     class="tree-row"
-    :class="{ active: isActive, expanded: isExpanded, folder: isFolder, 'top-level': depth === 0, dragging: isDragging, 'drop-target': isDropTarget, 'batch-selected': isBatchSelected, 'context-menu-target': isContextMenuTarget }"
+    :class="{ active: isActive, expanded: isExpanded, folder: isFolder, 'top-level': depth === 0, dragging: isDragging, 'drop-target': isDropTarget, 'context-menu-target': isContextMenuTarget }"
     :style="{ '--depth': depth }"
     :data-tree-path="node.path"
     :data-tree-kind="node.kind"
@@ -394,8 +395,11 @@ function pinRow() {
       ><NIcon aria-hidden="true"><ChevronRight /></NIcon></span>
       <span v-else class="chevron-spacer" />
 
-      <NIcon v-if="isFolder" class="row-icon" aria-hidden="true"><Folder /></NIcon>
-      <NIcon v-else class="row-icon" aria-hidden="true"><FileText /></NIcon>
+      <NIcon class="row-icon" :class="{ 'row-selection-icon': isBatchSelected }" aria-hidden="true">
+        <Check v-if="isBatchSelected" />
+        <Folder v-else-if="isFolder" />
+        <FileText v-else />
+      </NIcon>
 
       <!-- Button, not anchor. A folder row toggles (not navigates) and
            a file row opens in the same SPA (not a new tab). Using an
@@ -507,7 +511,3 @@ function pinRow() {
     </ul>
   </li>
 </template>
-
-<style scoped>
-.tree-row.batch-selected > .row-line::before { background: color-mix(in srgb, var(--accent) 14%, transparent); }
-</style>

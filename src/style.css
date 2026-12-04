@@ -4367,7 +4367,7 @@ main.container.auth-page-shell {
 }
 .vault .file-tree .row-line:hover::before { background: var(--vs-hover-bg); }
 .vault .file-tree .tree-row.active .row-line::before { background: var(--vs-active-bg); }
-.vault .file-tree .tree-row.context-menu-target:not(.active):not(.batch-selected) > .row-line::before { background: var(--vs-hover-bg); }
+.vault .file-tree .tree-row.context-menu-target:not(.active) > .row-line::before { background: var(--vs-hover-bg); }
 .vault .file-tree .tree-row:focus-visible > .row-line {
   outline: 1px solid color-mix(in srgb, var(--vs-accent) 72%, transparent);
   outline-offset: -1px;
@@ -4423,7 +4423,7 @@ main.container.auth-page-shell {
   display: inline-flex; width: 16px; height: 16px; flex-shrink: 0;
   color: var(--vs-text-2);
 }
-.vault .file-tree .tree-row.folder .row-icon { color: var(--vs-folder, #c8a96a); }
+.vault .file-tree .tree-row.folder .row-icon:not(.row-selection-icon) { color: var(--vs-folder, #c8a96a); }
 .vault .file-tree .row-label {
   flex: 1;
   min-width: 0;
