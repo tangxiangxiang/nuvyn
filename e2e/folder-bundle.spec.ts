@@ -21,7 +21,7 @@ async function openMenu(page: Page, folder: string, action: RegExp) {
   await row(page, folder).locator(':scope > .row-line').click({ button: 'right' })
   await page.locator('.tree-context-menu').getByRole('button', { name: action }).click()
 }
-const exportMenu = /^(Export…|导出…)$/u
+const exportMenu = /^(Export ZIP|导出 ZIP)$/u
 const exportButton = /^(Export|导出)$/u
 
 test('exports saved project content and imports it into a new folder without touching the active draft', async ({ page, request }, info) => {
@@ -70,7 +70,7 @@ test('exports saved project content and imports it into a new folder without tou
     expect(Buffer.from(contents['vault/' + note + '.md']!).toString('utf8')).not.toContain('UNSAVED_FOLDER_EXPORT_TEST')
     await expect(exporter).toBeHidden()
     await expect(dirty).toBeVisible()
-    await openMenu(page, 'archive', /^(Import…|导入…)$/u)
+    await openMenu(page, 'archive', /^(Import documents|导入文档)$/u)
     const importer = page.getByTestId('note-import-dialog')
     await importer.locator('input[type=file]').setInputFiles({ name: project + '.zip', mimeType: 'application/zip', buffer: bundle })
     await expect(importer.getByText(/^(Import folder|导入文件夹)$/u)).toBeVisible()

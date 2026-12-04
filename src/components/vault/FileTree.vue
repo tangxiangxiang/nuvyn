@@ -70,7 +70,7 @@ const contextMenu = ref<{ key: string; x: number; y: number } | null>(null)
 const batchFailure = ref<string | null>(null)
 const applyingBatch = ref(false)
 const touchBatchOptions = computed(() => [
-  { key: 'move', label: t('file_tree.move_to') },
+  { key: 'move', label: t('file_tree.move_selection') },
   { key: 'delete', label: t('file_tree.batch_delete') },
 ])
 const dirtyPaths = computed(() => vaultContext?.editor?.tabs.value.filter(tab => tab.raw !== tab.originalRaw).map(tab => tab.path) ?? [])

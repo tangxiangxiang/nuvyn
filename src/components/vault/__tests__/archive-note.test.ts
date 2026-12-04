@@ -181,7 +181,7 @@ describe('FileTree archive-note', () => {
     const menu = document.querySelector('.tree-context-menu')!
     expect(menu).not.toBeNull()
     expect(menu.textContent).not.toContain('归档')
-    expect(menu.textContent).toContain('移动到…')
+    expect(menu.textContent).toContain('移动文档')
     expect(patchSpy).not.toHaveBeenCalled()
     w.unmount()
   })

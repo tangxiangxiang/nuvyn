@@ -10,6 +10,7 @@ import {
   FileText,
   Folder,
   FolderPlus,
+  ListCheck,
   Pencil,
   Trash,
 } from '@vicons/tabler'
@@ -440,27 +441,27 @@ function pinRow() {
              Render the create buttons first so the most-common action on
              a folder is the first thing under the cursor. -->
         <template v-if="inBatchMode">
-          <NButton v-if="selectedRows?.size" attr-type="button" text :bordered="false" @click="menuAction(() => emit('batch', 'move'))">{{ t('file_tree.move_to') }}</NButton>
+          <NButton v-if="selectedRows?.size" attr-type="button" text :bordered="false" @click="menuAction(() => emit('batch', 'move'))">{{ t('file_tree.move_selection') }}</NButton>
           <NButton v-if="selectedRows?.size" attr-type="button" text :bordered="false" class="danger" @click="menuAction(() => emit('batch', 'delete'))">{{ t('file_tree.batch_delete') }}</NButton>
           <NButton attr-type="button" text :bordered="false" @click="menuAction(() => emit('clear-selection'))">{{ t('file_tree.batch_clear') }}</NButton>
         </template>
         <template v-else>
-          <NButton v-if="isBatchRow" attr-type="button" text :bordered="false" @click="menuAction(() => emit('choose-row', node.path, node.kind, 'touch'))">{{ t('file_tree.batch_select') }}</NButton>
         <template v-if="isFolder && canCreateInRow">
           <div class="tree-menu-label">{{ t('file_tree.create') }}</div>
           <NButton v-if="canCreateFileChildRow" attr-type="button" text :bordered="false" @click="menuAction(() => emit('create-in', node.path, 'file'))"><NIcon class="menu-icon" aria-hidden="true"><FilePlus /></NIcon>{{ t('file_tree.new_file') }}</NButton>
           <NButton attr-type="button" text :bordered="false" @click="menuAction(() => emit('create-in', node.path, 'folder'))"><NIcon class="menu-icon" aria-hidden="true"><FolderPlus /></NIcon>{{ t('file_tree.new_folder') }}</NButton>
         </template>
         <div v-if="canRenameRow || isBatchRow" class="tree-menu-label">{{ t('file_tree.organize') }}</div>
+        <NButton v-if="isBatchRow" attr-type="button" text :bordered="false" @click="menuAction(() => emit('choose-row', node.path, node.kind, 'touch'))"><NIcon class="menu-icon" aria-hidden="true"><ListCheck /></NIcon>{{ t('file_tree.batch_select') }}</NButton>
         <NButton v-if="canRenameRow" attr-type="button" text :bordered="false" @click="menuAction(() => emit('request-rename', node.path, node.kind))"><NIcon class="menu-icon" aria-hidden="true"><Pencil /></NIcon>{{ t('file_tree.rename') }}<kbd>F2</kbd></NButton>
-        <NButton v-if="isBatchRow" attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('request-move', node.path, node.kind) })"><NIcon class="menu-icon" aria-hidden="true"><Folder /></NIcon>{{ t('file_tree.move_to') }}<kbd>Alt+M</kbd></NButton>
+        <NButton v-if="isBatchRow" attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('request-move', node.path, node.kind) })"><NIcon class="menu-icon" aria-hidden="true"><Folder /></NIcon>{{ t(isFolder ? 'file_tree.move_folder' : 'file_tree.move_document') }}<kbd>Alt+M</kbd></NButton>
         <template v-if="canImportInRow">
           <div class="tree-menu-label">{{ t('file_tree.import_export') }}</div>
-          <NButton attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('import-documents', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileImport /></NIcon>{{ t('note_import.menu') }}</NButton>
-          <NButton v-if="!isFolderBundleExcludedPath(node.path)" attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('export-folder', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileExport /></NIcon>{{ t('file_tree.export') }}</NButton>
+          <NButton attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('import-documents', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileImport /></NIcon>{{ t('note_import.title') }}</NButton>
+          <NButton v-if="!isFolderBundleExcludedPath(node.path)" attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('export-folder', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileExport /></NIcon>{{ t('file_tree.export_folder_zip') }}</NButton>
         </template>
         <div v-if="!isFolder" class="tree-menu-label">{{ t('file_tree.document') }}</div>
-        <NButton v-if="!isFolder" attr-type="button" text :bordered="false" @click="menuAction(() => { treeItemRef?.focus({ preventScroll: true }); emit('export-document', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileExport /></NIcon>{{ t(isManagedDiaryPath(node.path) ? 'file_tree.export_pdf' : 'file_tree.export') }}</NButton>
+        <NButton v-if="!isFolder" attr-type="button" text :bordered="false" @click="menuAction(() => { treeItemRef?.focus({ preventScroll: true }); emit('export-document', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileExport /></NIcon>{{ t(isManagedDiaryPath(node.path) ? 'file_tree.export_pdf' : 'file_tree.export_document') }}</NButton>
         <div v-if="canDeleteRow" class="tree-menu-label">{{ t('file_tree.danger') }}</div>
         <NButton v-if="canDeleteRow" attr-type="button" text :bordered="false" class="danger" @click="menuAction(() => emit('delete', node.path, node.kind))"><NIcon class="menu-icon" aria-hidden="true"><Trash /></NIcon>{{ t('file_tree.delete') }}<kbd>Delete</kbd></NButton>
         </template>

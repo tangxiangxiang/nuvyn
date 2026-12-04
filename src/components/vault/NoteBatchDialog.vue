@@ -109,7 +109,7 @@ async function proceed() {
           <NTree block-line default-expand-all :data="folders.options" :pattern="query" :selected-keys="selected" @update:selected-keys="select" />
         </div>
       </template>
-      <p>{{ t('file_tree.batch_count', { count: request?.entries.length ?? 0 }) }}</p>
+      <p v-if="request && request.action !== 'move'">{{ t('file_tree.batch_count', { count: request.entries.length }) }}</p>
       <template v-if="plan">
         <ul class="batch-paths">
           <li v-for="entry in plan.entries" :key="entry.kind + ':' + entry.path">{{ entry.path }}<template v-if="entry.target"> → {{ entry.target }}</template></li>
@@ -137,11 +137,16 @@ async function proceed() {
       <NAlert v-if="error || failure" type="error">{{ error || failure }}</NAlert>
     </div>
     <template #footer>
-      <div class="batch-buttons">
-        <NButton :disabled="submitting" @click="emit('close')">{{ t('common.cancel') }}</NButton>
-        <NButton :type="request?.action === 'delete' && plan ? 'error' : 'primary'" :disabled="!valid" :loading="pending || submitting" @click="proceed">
-          {{ plan && !failure ? t('file_tree.batch_apply') : t('file_tree.move_check') }}
-        </NButton>
+      <div class="batch-footer">
+        <span v-if="request?.action === 'move'" class="batch-move-count">
+          {{ t('file_tree.move_count', { count: request.entries.length }) }}
+        </span>
+        <div class="batch-buttons">
+          <NButton :disabled="submitting" @click="emit('close')">{{ t('common.cancel') }}</NButton>
+          <NButton :type="request?.action === 'delete' && plan ? 'error' : 'primary'" :disabled="!valid" :loading="pending || submitting" @click="proceed">
+            {{ plan && !failure ? t('file_tree.batch_apply') : t('file_tree.move_check') }}
+          </NButton>
+        </div>
       </div>
     </template>
   </NModal>
@@ -151,5 +156,7 @@ async function proceed() {
 .batch-body p { margin: 0; }
 .batch-target, .batch-paths { max-height: 22dvh; overflow: auto; scrollbar-width: none; }
 .batch-paths { margin: 0; padding-inline-start: 18px; font-family: var(--mono); overflow-wrap: anywhere; }
-.batch-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+.batch-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.batch-move-count { color: var(--text-muted); font-size: .8125rem; }
+.batch-buttons { display: flex; gap: 8px; margin-inline-start: auto; }
 </style>
