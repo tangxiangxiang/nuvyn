@@ -7,7 +7,7 @@ import { createDoc, gotoVaultReady, openDoc } from './helpers/edit-program'
 import { chooseDocumentExport } from './helpers/document-export'
 import { ensureVaultLeftDrawerOpen } from './helpers/workspace-navigation'
 
-const importMenu = /^(Import ZIP|导入 ZIP)$/u
+const importMenu = /^(Import…|导入…)$/u
 const importButton = /^(Import|导入)$/u
 const treeRow = (page: Page, kind: 'file' | 'folder', path: string) => page.locator(`[data-tree-key="${kind}:${path}"]`)
 const dialogFor = (page: Page) => page.getByTestId('note-import-dialog')

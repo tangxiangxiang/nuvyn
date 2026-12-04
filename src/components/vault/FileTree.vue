@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick } from 'vue'
+import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { NButton, NDropdown, NIcon, NInput, type InputInst } from 'naive-ui'
 import { Search } from '@vicons/tabler'
 import { useMediaQuery } from '@vueuse/core'
@@ -44,11 +44,6 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   select: [path: string, mode?: TabMode]
   refresh: []
-  // archive-note is self-contained inside FileTree: handler calls
-  // patchPost + emit('refresh') + (optionally) emit('select'). VaultView
-  // doesn't need to know. It remains a convenience workflow even though
-  // ordinary move operations can also target archive/.
-  'archive-note': [path: string]
   'export-document': [path: string]
   'export-folder': [path: string]
   'import-documents': [folder: string]
@@ -71,11 +66,11 @@ const touchSelection = ref(false)
 const hasCoarsePointer = useMediaQuery('(pointer: coarse)')
 const selectionAnchor = ref<string | null>(null)
 const batchRequest = ref<NoteBatchRequest | null>(null)
+const contextMenu = ref<{ key: string; x: number; y: number } | null>(null)
 const batchFailure = ref<string | null>(null)
 const applyingBatch = ref(false)
 const touchBatchOptions = computed(() => [
   { key: 'move', label: t('file_tree.move_to') },
-  { key: 'archive', label: t('file_tree.batch_archive') },
   { key: 'delete', label: t('file_tree.batch_delete') },
 ])
 const dirtyPaths = computed(() => vaultContext?.editor?.tabs.value.filter(tab => tab.raw !== tab.originalRaw).map(tab => tab.path) ?? [])
@@ -88,14 +83,10 @@ function clearSelection() {
   touchSelection.value = false
   selectionAnchor.value = null
 }
-function selectRow(path: string, kind: TreeNode['kind'], mode: 'toggle' | 'range' | 'touch' | 'context') {
+function selectRow(path: string, kind: TreeNode['kind'], mode: 'toggle' | 'range' | 'touch') {
   if (!canSelectRow({ path })) return
   const key = nodeKey({ path, kind })
   const selectable = visibleItems.value.filter(({ node }) => canSelectRow(node)).map(({ node }) => nodeKey(node))
-  if (mode === 'context') {
-    if (selectedRows.value.size && !selectedRows.value.has(key)) selectedRows.value = new Set([key])
-    return
-  }
   if (mode === 'touch') {
     touchSelection.value = true
     selectedRows.value = new Set([key])
@@ -106,15 +97,53 @@ function selectRow(path: string, kind: TreeNode['kind'], mode: 'toggle' | 'range
   focusTreeRow(path, kind)
 }
 function selectBatchAction(key: string | number) {
-  if (key === 'move' || key === 'archive' || key === 'delete') openBatch(key)
+  if (key === 'move' || key === 'delete') openBatch(key)
 }
-function openBatch(action: NoteBatchRequest['action']) {
+function openBatch(action: 'move' | 'delete') {
   const entries = normalizeNoteBatchEntries(visibleItems.value.flatMap(({ node }) =>
     selectedRows.value.has(nodeKey(node)) && canSelectRow(node) ? [{ path: node.path, kind: node.kind }] : []))
   if (!entries.length) return
   batchFailure.value = null
   batchRequest.value = { action, entries }
 }
+
+function closeContextMenu() {
+  contextMenu.value = null
+  document.removeEventListener('click', closeContextMenu)
+  document.removeEventListener('keydown', onContextMenuKeydown, true)
+}
+
+function onContextMenuKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  closeContextMenu()
+}
+
+function openContextMenu(path: string, kind: TreeNode['kind'], x: number, y: number) {
+  const key = nodeKey({ path, kind })
+  // Preserve batch context-menu targeting without changing the active reader path.
+  if (selectedRows.value.size && !selectedRows.value.has(key) && canSelectRow({ path })) {
+    selectedRows.value = new Set([key])
+  }
+  contextMenu.value = { key, x, y }
+  void nextTick(() => {
+    if (contextMenu.value?.key !== key) return
+    const menu = document.querySelector<HTMLElement>('.tree-context-menu')
+    if (menu) {
+      const gutter = 8
+      contextMenu.value = {
+        key,
+        x: Math.max(gutter, Math.min(x, window.innerWidth - menu.offsetWidth - gutter)),
+        y: Math.max(gutter, Math.min(y, window.innerHeight - menu.offsetHeight - gutter)),
+      }
+    }
+    document.addEventListener('click', closeContextMenu, { once: true })
+    document.addEventListener('keydown', onContextMenuKeydown, true)
+  })
+}
+
+onBeforeUnmount(closeContextMenu)
 function closeBatch() {
   batchRequest.value = null
   const row = visibleItems.value.find(({ node }) => nodeKey(node) === focusedNodeKey.value)?.node
@@ -156,12 +185,6 @@ function openSingleMove(source: string, kind: TreeNode['kind'], target: string |
   batchFailure.value = null
   batchRequest.value = { action: 'move', entries: [{ path: source, kind }], ...(target === null ? {} : { destination: target }) }
 }
-function archiveFolder(source: string) {
-  if (!canSelectRow({ path: source })) return
-  batchFailure.value = null
-  batchRequest.value = { action: 'archive', entries: [{ path: source, kind: 'folder' }] }
-}
-
 // Presentation defense only. The server-side document mutation policy is the
 // authority, but the tree should not offer an ordinary move into the reserved
 // Diary namespace in the first place.
@@ -822,10 +845,8 @@ async function onMove(srcPath: string, targetFolder: string, srcKind: 'file' | '
   }
 }
 
-// Archive handler. Distinct from onMove: this is the explicit product action
-// of archiving a finished note from inbox/ or literature/ straight into the
-// archive/ root. Ordinary move operations can also target archive descendants;
-// this action remains the one-click workflow for the default root target.
+// Legacy event bridge retained for callers that still use the archive
+// compatibility workflow. Current tree menus use ordinary move actions.
 async function onArchiveNote(path: string) {
   const movedPath = await archiveNote(path)
   if (!movedPath) return
@@ -955,9 +976,12 @@ async function onCreateIn(folder: string, kind: 'file' | 'folder') {
         :duplicate-titles="duplicateTitles"
         :selected-rows="selectedRows"
         :touch-selection="touchSelection"
+        :context-menu="contextMenu"
         @choose-row="selectRow"
         @batch="openBatch"
         @clear-selection="clearSelection"
+        @open-context-menu="openContextMenu"
+        @close-context-menu="closeContextMenu"
         @select="(path, mode) => { clearSelection(); selectionAnchor = nodeKey({ path, kind: 'file' }); onSelect(path, mode) }"
         @toggle="path => { if (!selectedRows.size) selectionAnchor = nodeKey({ path, kind: 'folder' }); onToggle(path) }"
         @rename="onRename"
@@ -965,7 +989,6 @@ async function onCreateIn(folder: string, kind: 'file' | 'folder') {
         @delete="onDelete"
         @move="onMove"
         @request-move="openSingleMove"
-        @archive-folder="archiveFolder"
         @create-in="onCreateIn"
         @archive-note="onArchiveNote"
         @export-document="(path) => emit('export-document', path)"

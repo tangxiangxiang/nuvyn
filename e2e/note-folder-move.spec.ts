@@ -45,7 +45,7 @@ test('moves a Note folder through the keyboard picker and keeps the open tab', a
   }
 })
 
-test('archives and deletes a mixed Note selection without opening its files', async ({ page, request }, testInfo) => {
+test('moves a mixed Note selection into Archive and deletes it without opening its files', async ({ page, request }, testInfo) => {
   const id = randomUUID().slice(0, 8)
   const folder = `inbox/mixed-${id}`
   const one = `${folder}/child`
@@ -67,11 +67,13 @@ test('archives and deletes a mixed Note selection without opening its files', as
     await expect(row('file', two)).toHaveAttribute('aria-selected', 'true')
     await expect(page.locator(`[data-tab-id="${two}"]`)).toHaveCount(0)
     await line('folder', folder).click({ button: 'right' })
-    await page.getByRole('button', { name: /批量归档|Archive selection/ }).click()
+    await page.getByRole('button', { name: /移动到…|Move to…/ }).click()
     const dialog = page.getByTestId('note-batch-dialog')
+    await dialog.getByText('archive', { exact: true }).click()
     await dialog.getByRole('button', { name: /检查影响|Check impact/ }).click()
     await expect(dialog.getByText(folder + ' → ' + archivedFolder, { exact: true })).toBeVisible()
-    await page.screenshot({ path: testInfo.outputPath('note-batch-archive.png'), animations: 'disabled' })
+    await expect(dialog.getByText(two + ' → ' + archivedFile, { exact: true })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('note-batch-move-to-archive.png'), animations: 'disabled' })
     await dialog.getByRole('button', { name: /确认执行|Confirm/ }).click()
     await expect(dialog).toBeHidden()
     if (!await row('folder', archivedFolder).isVisible()) await line('folder', 'archive').click()
@@ -106,7 +108,7 @@ test.describe('touch Note multi-selection', () => {
       await expect(row).toHaveAttribute('aria-selected', 'true')
       await expect(page).toHaveURL(before)
       await page.getByRole('button', { name: /所选项目操作|Selection actions/ }).tap()
-      await page.getByText(/批量归档|Archive selection/, { exact: true }).tap()
+      await page.getByText(/移动到…|Move to…/, { exact: true }).tap()
       const dialog = page.getByTestId('note-batch-dialog')
       await expect(dialog).toBeVisible()
       await dialog.getByRole('button', { name: /取消|Cancel/ }).tap()

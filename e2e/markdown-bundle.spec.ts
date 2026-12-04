@@ -94,7 +94,7 @@ test('scans, moves a real Note, then exports a verified dependency ZIP without s
     await expect(dirty).toBeVisible()
     const sourceUrl = page.url()
     const row = await menu(page, moved)
-    await page.locator('.tree-context-menu').getByRole('button', { name: /^(Export document|导出文档)$/u }).click()
+    await page.locator('.tree-context-menu').getByRole('button', { name: /^(Export…|导出…)$/u }).click()
     const dialog = page.locator('.document-export-dialog')
     await expect(dialog.getByRole('radio', { name: 'Markdown (.md)', exact: true })).toBeChecked()
     const bundle = dialog.getByText('Markdown Bundle (.zip)', { exact: true })
@@ -243,7 +243,7 @@ test('keeps the format chooser usable on tablets and cancels an in-flight Bundle
     expect(downloads).toBe(0)
 
     await menu(page, path)
-    await page.locator('.tree-context-menu').getByRole('button', { name: /^(Export document|导出文档)$/u }).click()
+    await page.locator('.tree-context-menu').getByRole('button', { name: /^(Export…|导出…)$/u }).click()
     for (const [width, height, mode, brand] of [
       [820, 1180, 'light', 'ink'], [1180, 820, 'dark', 'violet'],
     ] as const) {

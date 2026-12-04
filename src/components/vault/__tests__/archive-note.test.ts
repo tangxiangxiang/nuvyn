@@ -149,11 +149,8 @@ describe('FileTree archive-note', () => {
   })
 
   it('does not call patchPost when the source path is already in archive (defensive)', async () => {
-    // Belt-and-suspenders: TreeRow's canArchive gate already prevents the
-    // menu from rendering for archive/* files, so onArchiveNote should
-    // never be invoked with such a path in practice. If something ever
-    // bypasses the gate, the handler must still short-circuit rather
-    // than round-trip to PATCH with targetPath === src.
+    // The compatibility handler must reject an archive source rather than
+    // round-trip to PATCH with targetPath === src.
     const patchSpy = vi.spyOn(api, 'patchPost').mockResolvedValue({
       path: 'archive/foo', title: 'foo', created: '', updated: '', tags: [], size: 0, mtime: 0,
     })
@@ -166,12 +163,7 @@ describe('FileTree archive-note', () => {
     w.unmount()
   })
 
-  it('drives the menu click end-to-end and lands on patchPost', async () => {
-    // Verifies the TreeRow menu wiring: right-click → 归档到 archive button
-    // → emit('archive-note') → FileTree handler → patchPost. Done
-    // through the DOM (Teleport + real click) so a future Vue version
-    // or template refactor that breaks the @click binding will fail here
-    // rather than in the unit-only tests above.
+  it('offers ordinary move and omits the one-click archive action', async () => {
     const patchSpy = vi.spyOn(api, 'patchPost').mockResolvedValue({
       path: 'archive/foo', title: 'foo', created: '', updated: '', tags: [], size: 0, mtime: 0,
     })
@@ -188,14 +180,9 @@ describe('FileTree archive-note', () => {
 
     const menu = document.querySelector('.tree-context-menu')!
     expect(menu).not.toBeNull()
-    const buttons = [...menu.querySelectorAll('button')]
-    const archive = buttons.find((b) => b.textContent?.includes('归档'))
-    expect(archive).toBeDefined()
-    archive!.click()
-    await flushPromises()
-
-    expect(patchSpy).toHaveBeenCalledWith('inbox/foo', { targetPath: 'archive/foo' })
-    expect(toastSpy.success).toHaveBeenCalledWith('已归档')
+    expect(menu.textContent).not.toContain('归档')
+    expect(menu.textContent).toContain('移动到…')
+    expect(patchSpy).not.toHaveBeenCalled()
     w.unmount()
   })
 })

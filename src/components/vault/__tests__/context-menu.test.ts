@@ -32,7 +32,7 @@ const TREE: TreeNode[] = [
             ],
           },
           // A user-defined folder that is not one of the three protected
-          // roots. Its file must not receive the archive-note action.
+          // roots. Its file must not receive a one-click archive action.
           {
             kind: 'folder', name: 'projects', path: 'archive/projects', children: [
               { kind: 'file', name: 'old', path: 'archive/projects/old', title: 'Old', mtime: 0 },
@@ -122,12 +122,12 @@ describe('FileTree context menu', () => {
     const menu = document.querySelector('.tree-context-menu')
     expect(menu).not.toBeNull()
     expect(menu!.textContent).toContain('重命名')
-    expect(menu!.textContent).toContain('导出文档')
+    expect(menu!.textContent).toContain('导出…')
     expect(menu!.textContent).not.toContain('查看文件历史')
     expect(menu!.textContent).not.toContain('文档属性')
     expect(menu!.textContent).toContain('删除')
     const exportPdf = Array.from(menu!.querySelectorAll('button'))
-      .find((button) => button.textContent?.includes('导出文档')) as HTMLButtonElement
+      .find((button) => button.textContent?.includes('导出…')) as HTMLButtonElement
     exportPdf.click()
     await flushPromises()
     expect(w.emitted('export-document')).toEqual([['inbox/hello']])
@@ -304,18 +304,15 @@ describe('FileTree context menu — Diary presentation guards', () => {
     expect(menu).not.toBeNull()
     expect(menu!.textContent).not.toContain('查看文件历史')
     expect(menu!.textContent).toContain('重命名')
-    expect(menu!.textContent).toContain('导出文档')
+    expect(menu!.textContent).toContain('导出…')
     expect(menu!.textContent).toContain('删除')
     w.unmount()
   })
 })
 
-// Archive action visibility. The action promotes a file directly from
-// inbox/ or literature/ into archive/ — distinct from ordinary drag-and-drop
-// moves. The menu button is gated
-// by canArchive which restricts the action to source paths in those
-// two roots, so these cases pin that matrix.
-describe('FileTree context menu — archive-note visibility', () => {
+// Archive is a destination folder. The menus expose ordinary move actions
+// without a separate archive shortcut.
+describe('FileTree context menu — archive is a move destination', () => {
   beforeEach(() => {
     localStorage.clear()
     useScopeFilter().activeScope.value = 'note'
@@ -342,23 +339,23 @@ describe('FileTree context menu — archive-note visibility', () => {
     return w
   }
 
-  it('shows 归档 for a file under inbox/', async () => {
+  it('does not show an archive shortcut for a file under inbox/', async () => {
     const w = await rightClickRow('hello')
     const menu = document.querySelector('.tree-context-menu')
     expect(menu).not.toBeNull()
-    expect(menu!.textContent).toContain('归档')
+    expect(menu!.textContent).not.toContain('归档')
     w.unmount()
   })
 
-  it('shows 归档 for a file under literature/', async () => {
+  it('does not show an archive shortcut for a file under literature/', async () => {
     const w = await rightClickRow('ahrens')
     const menu = document.querySelector('.tree-context-menu')
     expect(menu).not.toBeNull()
-    expect(menu!.textContent).toContain('归档')
+    expect(menu!.textContent).not.toContain('归档')
     w.unmount()
   })
 
-  it('hides 归档 for a file inside archive/', async () => {
+  it('does not show an archive shortcut for a file inside archive/', async () => {
     const w = await rightClickRow('permanent')
     const menu = document.querySelector('.tree-context-menu')
     expect(menu).not.toBeNull()
@@ -367,7 +364,7 @@ describe('FileTree context menu — archive-note visibility', () => {
     w.unmount()
   })
 
-  it('hides 归档 for a file under a user-defined folder (not inbox/literature)', async () => {
+  it('does not show an archive shortcut for a file under a user-defined folder', async () => {
     const w = await rightClickRow('old')
     const menu = document.querySelector('.tree-context-menu')
     expect(menu).not.toBeNull()
@@ -375,7 +372,7 @@ describe('FileTree context menu — archive-note visibility', () => {
     w.unmount()
   })
 
-  it('hides 归档 when right-clicking a folder row', async () => {
+  it('does not show an archive shortcut when right-clicking a folder row', async () => {
     const w = await rightClickRow('inbox')
     const menu = document.querySelector('.tree-context-menu')
     expect(menu).not.toBeNull()

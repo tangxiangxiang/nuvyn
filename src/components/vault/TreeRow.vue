@@ -3,7 +3,6 @@ import { isFolderBundleExcludedPath } from '../../../shared/folderBundleProtocol
 import { ref, computed, nextTick, onBeforeUnmount } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
 import {
-  Archive,
   ChevronRight,
   FileExport,
   FileImport,
@@ -43,6 +42,7 @@ const props = withDefaults(defineProps<{
   duplicateTitles?: Set<string>
   selectedRows?: ReadonlySet<string>
   touchSelection?: boolean
+  contextMenu?: { key: string; x: number; y: number } | null
   // Path → per-file match annotation from FileTree's search filter.
   // The whole map (not just this row's entry) is passed so the
   // recursive child rows can look up their own paths without
@@ -53,13 +53,16 @@ const props = withDefaults(defineProps<{
   matchedFields?: Map<string, MatchInfo>
 }>(), {
   showPathHint: true,
+  contextMenu: null,
 })
 
 const emit = defineEmits<{
   select: [path: string, mode?: TabMode]
-  'choose-row': [path: string, kind: TreeNode['kind'], mode: 'toggle' | 'range' | 'touch' | 'context']
-  batch: [action: 'move' | 'archive' | 'delete']
+  'choose-row': [path: string, kind: TreeNode['kind'], mode: 'toggle' | 'range' | 'touch']
+  batch: [action: 'move' | 'delete']
   'clear-selection': []
+  'open-context-menu': [path: string, kind: 'file' | 'folder', x: number, y: number]
+  'close-context-menu': []
   toggle: [path: string]
   // `kind` is carried alongside `oldPath` / `path` so the parent can pick the
   // exact TreeNode from the (path-keyed) server tree. When a file and a
@@ -73,13 +76,9 @@ const emit = defineEmits<{
   'request-rename': [path: string, kind: 'file' | 'folder']
   delete: [path: string, kind: 'file' | 'folder']
   'request-move': [path: string, kind: 'file' | 'folder']
-  'archive-folder': [path: string]
+  'archive-note': [path: string]
   move: [srcPath: string, targetFolder: string, srcKind: 'file' | 'folder']
   'create-in': [folder: string, kind: 'file' | 'folder']
-  // File only: archive-note moves inbox/* or literature/* straight
-  // into archive/ (the reserved root). It remains a convenient, explicit
-  // workflow distinct from an ordinary drag/move operation.
-  'archive-note': [path: string]
   'export-document': [path: string]
   'export-folder': [path: string]
   'import-documents': [folder: string]
@@ -90,6 +89,9 @@ const { t } = useI18n()
 const treeItemRef = ref<HTMLElement | null>(null)
 
 const isFolder = computed(() => props.node.kind === 'folder')
+const rowKey = computed(() => props.node.kind + ':' + props.node.path)
+const isContextMenuTarget = computed(() => props.contextMenu?.key === rowKey.value)
+const menuVisible = computed(() => isContextMenuTarget.value)
 const isBatchRow = computed(() => canModify(props.node.path) && classifyDiaryPath(props.node.path) === 'outside')
 const isBatchSelected = computed(() => props.selectedRows?.has(props.node.kind + ':' + props.node.path) === true)
 const inBatchMode = computed(() => Boolean(props.selectedRows?.size || props.touchSelection))
@@ -135,16 +137,6 @@ const canCreateInRow = computed(() => isFolder.value && classifyDiaryPath(props.
 const canCreateFileChildRow = computed(() => canCreateInRow.value && canCreateFileChild(props.node.path))
 const canImportInRow = computed(() => isFolder.value && isNoteImportNamespace(props.node.path)
   && props.node.path.split('/').every(isSlugSegment))
-
-// True for files under inbox/ or literature/. The archive menu item
-// is gated on this — the server route also enforces it, but hiding
-// it in the menu avoids the "click then 400" round-trip.
-const canArchive = computed(() =>
-  !isFolder.value && (
-    props.node.path.startsWith('inbox/') || props.node.path === 'inbox' ||
-    props.node.path.startsWith('literature/') || props.node.path === 'literature'
-  ),
-)
 
 // Native browser tooltip on the filename button. Only emitted for
 // files that matched the search query themselves (not for files kept
@@ -258,9 +250,6 @@ function onDrop(e: DragEvent) {
 }
 
 // --- context menu ---
-const menuVisible = ref(false)
-const menuX = ref(0)
-const menuY = ref(0)
 const menuRef = ref<HTMLElement | null>(null)
 let holdTimer: ReturnType<typeof setTimeout> | undefined
 let hold: { id: number; x: number; y: number } | undefined
@@ -305,39 +294,16 @@ function showMenu(e: MouseEvent) {
     endFolderHold()
   }
   if (menuVisible.value) return
-  if (isBatchRow.value) emit('choose-row', props.node.path, props.node.kind, 'context')
-  menuVisible.value = true
   const point = e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : treeItemRef.value?.getBoundingClientRect()
-  menuX.value = point?.x ?? 0
-  menuY.value = point?.y ?? 0
-  nextTick(() => {
-    const menu = menuRef.value
-    if (menu) {
-      const gutter = 8
-      menuX.value = Math.max(gutter, Math.min(menuX.value, window.innerWidth - menu.offsetWidth - gutter))
-      menuY.value = Math.max(gutter, Math.min(menuY.value, window.innerHeight - menu.offsetHeight - gutter))
-    }
-    if (!menuVisible.value) return
-    document.addEventListener('click', closeMenu, { once: true })
-    document.addEventListener('keydown', onMenuEscape)
-  })
+  emit('open-context-menu', props.node.path, props.node.kind, point?.x ?? 0, point?.y ?? 0)
 }
 
 onBeforeUnmount(() => {
   clearExpandTimer()
   endFolderHold()
-  closeMenu()
 })
-function closeMenu() {
-  menuVisible.value = false
-  document.removeEventListener('click', closeMenu)
-  document.removeEventListener('keydown', onMenuEscape)
-}
-function onMenuEscape(e: KeyboardEvent) {
-  if (e.key === 'Escape') closeMenu()
-}
 function menuAction(fn: () => void) {
-  closeMenu()
+  emit('close-context-menu')
   fn()
 }
 
@@ -374,7 +340,7 @@ function pinRow() {
   <li
     ref="treeItemRef"
     class="tree-row"
-    :class="{ active: isActive, expanded: isExpanded, folder: isFolder, 'top-level': depth === 0, dragging: isDragging, 'drop-target': isDropTarget, 'batch-selected': isBatchSelected }"
+    :class="{ active: isActive, expanded: isExpanded, folder: isFolder, 'top-level': depth === 0, dragging: isDragging, 'drop-target': isDropTarget, 'batch-selected': isBatchSelected, 'context-menu-target': isContextMenuTarget }"
     :style="{ '--depth': depth }"
     :data-tree-path="node.path"
     :data-tree-kind="node.kind"
@@ -465,7 +431,7 @@ function pinRow() {
         v-if="menuVisible"
         ref="menuRef"
         class="tree-context-menu"
-        :style="{ left: menuX + 'px', top: menuY + 'px' }"
+        :style="{ left: (contextMenu?.x ?? 0) + 'px', top: (contextMenu?.y ?? 0) + 'px' }"
         @click.stop
         >
         <!-- create-in is allowed for ordinary folders and protected roots except diary/;
@@ -475,7 +441,6 @@ function pinRow() {
              a folder is the first thing under the cursor. -->
         <template v-if="inBatchMode">
           <NButton v-if="selectedRows?.size" attr-type="button" text :bordered="false" @click="menuAction(() => emit('batch', 'move'))">{{ t('file_tree.move_to') }}</NButton>
-          <NButton v-if="selectedRows?.size" attr-type="button" text :bordered="false" @click="menuAction(() => emit('batch', 'archive'))">{{ t('file_tree.batch_archive') }}</NButton>
           <NButton v-if="selectedRows?.size" attr-type="button" text :bordered="false" class="danger" @click="menuAction(() => emit('batch', 'delete'))">{{ t('file_tree.batch_delete') }}</NButton>
           <NButton attr-type="button" text :bordered="false" @click="menuAction(() => emit('clear-selection'))">{{ t('file_tree.batch_clear') }}</NButton>
         </template>
@@ -485,16 +450,17 @@ function pinRow() {
           <div class="tree-menu-label">{{ t('file_tree.create') }}</div>
           <NButton v-if="canCreateFileChildRow" attr-type="button" text :bordered="false" @click="menuAction(() => emit('create-in', node.path, 'file'))"><NIcon class="menu-icon" aria-hidden="true"><FilePlus /></NIcon>{{ t('file_tree.new_file') }}</NButton>
           <NButton attr-type="button" text :bordered="false" @click="menuAction(() => emit('create-in', node.path, 'folder'))"><NIcon class="menu-icon" aria-hidden="true"><FolderPlus /></NIcon>{{ t('file_tree.new_folder') }}</NButton>
-          <NButton v-if="canImportInRow" attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('import-documents', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileImport /></NIcon>{{ t('note_import.folder_zip_menu') }}</NButton>
-          <NButton v-if="canImportInRow && !isFolderBundleExcludedPath(node.path)" attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('export-folder', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileExport /></NIcon>{{ t('file_tree.export_folder_zip') }}</NButton>
         </template>
-        <div v-if="canRenameRow || canArchive || isBatchRow" class="tree-menu-label">{{ t('file_tree.organize') }}</div>
+        <div v-if="canRenameRow || isBatchRow" class="tree-menu-label">{{ t('file_tree.organize') }}</div>
         <NButton v-if="canRenameRow" attr-type="button" text :bordered="false" @click="menuAction(() => emit('request-rename', node.path, node.kind))"><NIcon class="menu-icon" aria-hidden="true"><Pencil /></NIcon>{{ t('file_tree.rename') }}<kbd>F2</kbd></NButton>
         <NButton v-if="isBatchRow" attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('request-move', node.path, node.kind) })"><NIcon class="menu-icon" aria-hidden="true"><Folder /></NIcon>{{ t('file_tree.move_to') }}<kbd>Alt+M</kbd></NButton>
-        <NButton v-if="canMoveFolder && !node.path.startsWith('archive/')" attr-type="button" text :bordered="false" @click="menuAction(() => emit('archive-folder', node.path))"><NIcon class="menu-icon" aria-hidden="true"><Archive /></NIcon>{{ t('file_tree.archive') }}</NButton>
-        <NButton v-if="canArchive" attr-type="button" text :bordered="false" @click="menuAction(() => emit('archive-note', node.path))"><NIcon class="menu-icon" aria-hidden="true"><Archive /></NIcon>{{ t('file_tree.archive') }}</NButton>
+        <template v-if="canImportInRow">
+          <div class="tree-menu-label">{{ t('file_tree.import_export') }}</div>
+          <NButton attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('import-documents', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileImport /></NIcon>{{ t('note_import.menu') }}</NButton>
+          <NButton v-if="!isFolderBundleExcludedPath(node.path)" attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('export-folder', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileExport /></NIcon>{{ t('file_tree.export') }}</NButton>
+        </template>
         <div v-if="!isFolder" class="tree-menu-label">{{ t('file_tree.document') }}</div>
-        <NButton v-if="!isFolder" attr-type="button" text :bordered="false" @click="menuAction(() => { treeItemRef?.focus({ preventScroll: true }); emit('export-document', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileExport /></NIcon>{{ t(isManagedDiaryPath(node.path) ? 'file_tree.export_pdf' : 'file_tree.export_document') }}</NButton>
+        <NButton v-if="!isFolder" attr-type="button" text :bordered="false" @click="menuAction(() => { treeItemRef?.focus({ preventScroll: true }); emit('export-document', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileExport /></NIcon>{{ t(isManagedDiaryPath(node.path) ? 'file_tree.export_pdf' : 'file_tree.export') }}</NButton>
         <div v-if="canDeleteRow" class="tree-menu-label">{{ t('file_tree.danger') }}</div>
         <NButton v-if="canDeleteRow" attr-type="button" text :bordered="false" class="danger" @click="menuAction(() => emit('delete', node.path, node.kind))"><NIcon class="menu-icon" aria-hidden="true"><Trash /></NIcon>{{ t('file_tree.delete') }}<kbd>Delete</kbd></NButton>
         </template>
@@ -517,6 +483,7 @@ function pinRow() {
         :duplicate-titles="duplicateTitles"
         :selected-rows="selectedRows"
         :touch-selection="touchSelection"
+        :context-menu="contextMenu"
         @choose-row="(path, kind, mode) => emit('choose-row', path, kind, mode)"
         @batch="action => emit('batch', action)"
         @clear-selection="emit('clear-selection')"
@@ -525,11 +492,12 @@ function pinRow() {
         @rename="(oldP, n, kind) => emit('rename', oldP, n, kind)"
         @request-rename="(p, kind) => emit('request-rename', p, kind)"
         @delete="(p, kind) => emit('delete', p, kind)"
+        @open-context-menu="(p, kind, x, y) => emit('open-context-menu', p, kind, x, y)"
+        @close-context-menu="emit('close-context-menu')"
         @request-move="(p, kind) => emit('request-move', p, kind)"
-        @archive-folder="p => emit('archive-folder', p)"
+        @archive-note="p => emit('archive-note', p)"
         @move="(src, folder, srcKind) => emit('move', src, folder, srcKind)"
         @create-in="(folder, kind) => emit('create-in', folder, kind)"
-        @archive-note="(p) => emit('archive-note', p)"
         @export-document="(p) => emit('export-document', p)"
         @export-folder="(p) => emit('export-folder', p)"
         @import-documents="(folder) => emit('import-documents', folder)"

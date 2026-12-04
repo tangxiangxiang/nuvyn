@@ -139,7 +139,7 @@ test('export dialog supports Escape, restores tree focus and fits a mobile viewp
     // The inbox folder starts collapsed on a fresh mobile drawer. openMenu
     // expands its ancestor before waiting for the specific file row.
     await openMenu(page, path)
-    await page.locator('.tree-context-menu').getByRole('button', { name: /^(Export document|导出文档)$/u }).click()
+    await page.locator('.tree-context-menu').getByRole('button', { name: /^(Export…|导出…)$/u }).click()
     // The phone FileTree drawer also has role="dialog". Address only the
     // modal owned by DocumentExportDialog, not the surrounding drawer.
     const dialog = page.locator('.document-export-dialog[role="dialog"]')
