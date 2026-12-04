@@ -96,8 +96,11 @@ const responsiveViewports = [
   { width: 1920, height: 1240, calendarWidth: 1088 },
   { width: 1920, height: 1080, calendarWidth: 1088 },
   { width: 1920, height: 940, calendarWidth: 1088 },
+  { width: 1920, height: 830, calendarWidth: 1088 },
   { width: 1920, height: 700, calendarWidth: 1088 },
+  { width: 1456, height: 900, calendarWidth: 809.6 },
   { width: 1440, height: 900 },
+  { width: 1440, height: 706 },
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
   { width: 768, height: 1024 },
@@ -117,7 +120,7 @@ test('calendar width and six row heights adapt to the viewport while Diary and L
   const responsiveMeasurements: Array<{
     workspace: 'Diary' | 'Ledger'
     viewport: { width: number; height: number }
-    shell: { width: number; height: number }
+    shell: { y: number; width: number; height: number }
     rowHeights: number[]
     columnWidths: number[]
     maxScroll: number
@@ -126,6 +129,12 @@ test('calendar width and six row heights adapt to the viewport while Diary and L
     await page.setViewportSize(viewport)
     const metrics = await measureResponsiveCalendar(diaryCalendar)
     const label = `Diary ${viewport.width}x${viewport.height}`
+    if (viewport.width === 1440 && viewport.height === 706) {
+      await testInfo.attach('mac-reference-1440x706.json', {
+        body: JSON.stringify({ viewport, geometry: await calendarGeometry(diaryCalendar) }, null, 2),
+        contentType: 'application/json',
+      })
+    }
     expect(metrics.cellCount, label).toBe(42)
     expect(metrics.rowTops, label).toHaveLength(6)
     expect(metrics.columnLefts, label).toHaveLength(7)
@@ -133,7 +142,16 @@ test('calendar width and six row heights adapt to the viewport while Diary and L
     expect(Math.max(...metrics.columnWidths) - Math.min(...metrics.columnWidths), `${label} unequal day widths`).toBeLessThan(0.6)
     const expectedWidth = Math.min(metrics.surface.contentWidth, viewport.calendarWidth ?? 800)
     expect(Math.abs(metrics.shell.width - expectedWidth), `${label} width adapts to available space`).toBeLessThanOrEqual(1)
-    expect(Math.abs(metrics.shell.y - metrics.surface.usableTop), `${label} calendar starts at the page's top padding`).toBeLessThanOrEqual(1)
+    const offset = metrics.shell.y - metrics.surface.usableTop
+    if (viewport.width === 1456) {
+      expect(offset, `${label} applies a gradual shift near 1440px`).toBeCloseTo(2, 1)
+    } else if (viewport.width > 1440 && viewport.height >= 940) {
+      expect(offset, `${label} uses surplus height for top spacing`).toBeGreaterThan(0)
+      expect(offset, `${label} limits the shift`).toBeLessThanOrEqual(36)
+      expect(metrics.surface.maxScroll, `${label} shift adds no scrolling`).toBe(0)
+    } else {
+      expect(Math.abs(offset), `${label} preserves the original top spacing`).toBeLessThanOrEqual(1)
+    }
     expect(metrics.rowHeights[0], `${label} minimum row height`).toBeGreaterThanOrEqual(viewport.width <= 900 ? 67 : 79)
     expect(metrics.rowHeights[0], `${label} maximum row height`).toBeLessThanOrEqual(viewport.width <= 900 ? 96 : expectedWidth / 10 + 0.1)
     expect(metrics.surface.overflowY, `${label} scroll behavior`).toBe('auto')
@@ -148,7 +166,7 @@ test('calendar width and six row heights adapt to the viewport while Diary and L
       expect(metrics.surface.maxScroll, `${label} keeps readable minimum rows and scrolls`).toBeGreaterThan(0)
     }
     diaryGeometries.push(await calendarGeometry(diaryCalendar))
-    responsiveMeasurements.push({ workspace: 'Diary', viewport, shell: { width: metrics.shell.width, height: metrics.shell.height }, rowHeights: metrics.rowHeights, columnWidths: metrics.columnWidths, maxScroll: metrics.surface.maxScroll })
+    responsiveMeasurements.push({ workspace: 'Diary', viewport, shell: metrics.shell, rowHeights: metrics.rowHeights, columnWidths: metrics.columnWidths, maxScroll: metrics.surface.maxScroll })
 
     if ((viewport.width === 1440 && viewport.height === 900) || (viewport.width === 430 && viewport.height === 932)) {
       await testInfo.attach(`diary-calendar-${viewport.width}x${viewport.height}.png`, {
@@ -184,7 +202,7 @@ test('calendar width and six row heights adapt to the viewport while Diary and L
       expect(metrics.surface.maxScroll, `${label} keeps readable minimum rows and scrolls`).toBeGreaterThan(0)
     }
     expectMatchingGeometry(await calendarGeometry(ledgerCalendar), diaryGeometries[index]!)
-    responsiveMeasurements.push({ workspace: 'Ledger', viewport, shell: { width: metrics.shell.width, height: metrics.shell.height }, rowHeights: metrics.rowHeights, columnWidths: metrics.columnWidths, maxScroll: metrics.surface.maxScroll })
+    responsiveMeasurements.push({ workspace: 'Ledger', viewport, shell: metrics.shell, rowHeights: metrics.rowHeights, columnWidths: metrics.columnWidths, maxScroll: metrics.surface.maxScroll })
     if ((viewport.width === 1440 && viewport.height === 900) || (viewport.width === 430 && viewport.height === 932)) {
       await testInfo.attach(`ledger-calendar-${viewport.width}x${viewport.height}.png`, {
         body: await page.screenshot(),

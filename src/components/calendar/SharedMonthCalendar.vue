@@ -429,6 +429,18 @@ function selectDate(date: string, event: MouseEvent) {
   touch-action: pan-x pan-y;
 }
 
+@container (width > 1400px) {
+  .shared-month-calendar-shell {
+    position: relative;
+    /* Use part of the surplus after reserving the calendar's full height and breathing room. */
+    inset-block-start: clamp(
+      0px,
+      (100cqh - var(--calendar-shell-max-height) - 64px) / 2,
+      min(36px, (100cqw - 1400px) / 8)
+    );
+  }
+}
+
 .shared-month-calendar {
   display: contents;
   color: var(--text);

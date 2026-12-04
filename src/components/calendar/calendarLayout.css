@@ -21,6 +21,10 @@
   min-height: 0;
 }
 
+@media (width > 1440px) {
+  .calendar-layout { container-type: size; }
+}
+
 @media (max-width: 600px) {
   .calendar-layout { padding: 16px 8px clamp(16px, 3dvh, 32px); }
 }
