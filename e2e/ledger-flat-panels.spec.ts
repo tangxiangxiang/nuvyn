@@ -1,4 +1,5 @@
-import { expect, test, type Page } from './fixtures/auth'
+import type { Page } from '@playwright/test'
+import { expect, test } from './fixtures/auth'
 import {
   createPeriodExpense,
   ensureLedgerDashboardFixtures,
@@ -41,7 +42,7 @@ async function selectAppearance(page: Page, appearance: (typeof appearances)[num
   await expect(settings).toHaveCount(0)
 }
 
-async function expectFlatPanels(page: import('@playwright/test').Page, selector: string) {
+async function expectFlatPanels(page: Page, selector: string) {
   const panels = page.locator(selector)
   await expect(panels.first()).toBeVisible()
   const styles = await panels.evaluateAll(elements => elements.map(element => {
@@ -53,24 +54,26 @@ async function expectFlatPanels(page: import('@playwright/test').Page, selector:
   expect(styles.every(style => style.backgroundImage === 'none')).toBe(true)
 }
 
-test('Ledger static panels stay flat in all brand and display themes', async ({ page, request }) => {
-  await ensureLedgerDashboardFixtures(request)
-  const { categoryId } = await ensurePeriodNavigationFixtures(request)
-  const activeAccount = (await getAccounts(request)).find(account => account.archivedAt === null)
-  expect(activeAccount).toBeTruthy()
-  if (!activeAccount) throw new Error('Ledger test account is unavailable')
-  await createPeriodExpense(request, {
-    accountId: activeAccount.id,
-    categoryId,
-    amountMinor: 2580,
-    occurredAt: Date.now(),
-    payee: `Flat panel test ${Date.now()}`,
-    key: `flat-panels-${Date.now()}`,
-  })
-  await page.setViewportSize({ width: 1440, height: 1000 })
-  await page.goto('/ledger')
+// A theme is an independent case. Keep all four routes and the reload
+// assertions, without making a single test pay for sixteen route loads.
+for (const appearance of appearances) {
+  test(`Ledger static panels stay flat in ${appearance.brand}/${appearance.mode}`, async ({ page, request }) => {
+    await ensureLedgerDashboardFixtures(request)
+    const { categoryId } = await ensurePeriodNavigationFixtures(request)
+    const activeAccount = (await getAccounts(request)).find(account => account.archivedAt === null)
+    expect(activeAccount).toBeTruthy()
+    if (!activeAccount) throw new Error('Ledger test account is unavailable')
+    await createPeriodExpense(request, {
+      accountId: activeAccount.id,
+      categoryId,
+      amountMinor: 2580,
+      occurredAt: Date.now(),
+      payee: `Flat panel test ${Date.now()}`,
+      key: `flat-panels-${Date.now()}`,
+    })
+    await page.setViewportSize({ width: 1440, height: 1000 })
+    await page.goto('/ledger')
 
-  for (const appearance of appearances) {
     await selectAppearance(page, appearance)
     await page.goto('/ledger')
     await expect(page.locator('html')).toHaveAttribute('data-brand-theme', appearance.brand)
@@ -90,8 +93,8 @@ test('Ledger static panels stay flat in all brand and display themes', async ({ 
     await expect(page.locator('.ledger-filters')).toBeVisible()
     await expect(page.locator('.ledger-transaction-history')).toBeVisible()
     await expectFlatPanels(page, '.ledger-filters, .ledger-transaction-history')
-  }
-})
+  })
+}
 
 for (const width of [768, 430]) {
   test(`Ledger Dashboard panels stay flat at ${width}px`, async ({ page, request }) => {

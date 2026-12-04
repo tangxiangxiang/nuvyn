@@ -942,6 +942,14 @@ describe('Ledger live dashboard', () => {
   })
 
   it('supports the all-time scope without changing server-owned balances or fixed periods', async () => {
+    const getOverview = api.getLedgerOverview.getMockImplementation()!
+    api.getLedgerOverview.mockImplementation(async (input) => {
+      const result: LedgerOverviewDto = await getOverview(input)
+      // The all-time total must differ from September's unchanged snapshot.
+      return input.scope === 'all'
+        ? { ...result, cashflow: { ...result.cashflow, expenseMinor: 9_200, balanceMinor: -9_200 } }
+        : result
+    })
     const wrapper = mount(LedgerView)
     wrappers.push(wrapper)
     await flushPromises()
@@ -950,11 +958,14 @@ describe('Ledger live dashboard', () => {
     await flushPromises()
 
     expect(api.getLedgerOverview).toHaveBeenLastCalledWith({ scope: 'all', anchorDate: undefined })
+    // The cards mount and animate independently. One card finishing does not
+    // imply that the fixed-period card already displays its final amount.
     await vi.waitFor(() => {
-      expect(wrapper.get('[data-testid="ledger-total-assets"]').text()).toContain('9,962')
+      expect(wrapper.get('[data-testid="ledger-total-assets"]').text()).toContain('¥9,962.00')
+      expect(wrapper.get('[data-testid="ledger-total-liabilities"]').text()).toContain('¥0.00')
+      expect(wrapper.get('[data-testid="ledger-dashboard-cashflow"] strong.is-balance').text()).toBe('-¥92.00')
+      expect(wrapper.get('[data-testid="ledger-period-month"] strong.is-balance').text()).toBe('-¥38.00')
     }, { timeout: 2500 })
-    expect(wrapper.get('[data-testid="ledger-total-liabilities"]').text()).toContain('0')
-    expect(wrapper.get('[data-testid="ledger-period-month"]').text()).toContain('-¥38.00')
   })
 
   it('keeps historical period errors separate from loading presentation', async () => {

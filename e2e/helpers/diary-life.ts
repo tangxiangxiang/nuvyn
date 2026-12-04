@@ -68,13 +68,9 @@ export async function unlockDiary(page: Page, options: boolean | { rememberDevic
   const submittedPassword = unlockOptions.password ?? 'e2e-diary-access-password-strong-123'
   const password = page.locator('#diary-access-password')
   const calendar = page.locator('.diary-life-calendar')
-  const policy = await page.request.get('/api/diary/access/policy')
-  expect(policy.ok(), await policy.text()).toBe(true)
-  if ((await policy.json()).mode === 'standard') {
-    await expect(calendar).toBeVisible()
-    return
-  }
-
+  // The app already resolves its access policy before showing the calendar
+  // or unlock UI. A separate Playwright API request adds a transport
+  // dependency without establishing which UI state is ready.
   const unlockButton = page.getByRole('button', { name: /解锁日程|Unlock Diary/i })
   const dialog = page.locator('.diary-access-dialog')
   const accessError = dialog.locator('.diary-access-error')
