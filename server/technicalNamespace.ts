@@ -3,6 +3,7 @@
 export const NUVYN_DATABASE_FILE_NAME = 'nuvyn.db'
 export const NUVYN_MASTER_KEY_FILE_NAME = '.nuvyn-master-key'
 export const NUVYN_VAULT_DIRECTORY = '.nuvyn'
+export const NUVYN_NOTE_IMPORT_STAGE_PREFIX = '.nuvyn-import-'
 export const NUVYN_SECURE_SESSION_COOKIE_NAME = '__Host-nuvyn_session'
 export const NUVYN_LOCAL_SESSION_COOKIE_NAME = 'nuvyn_session'
 export const NUVYN_DIARY_MIGRATION_CIPHERTEXT_PREFIX = '.nuvyn-diary-migration-ciphertext-'

@@ -249,6 +249,9 @@ async function submit() {
           <template v-if="preview.bundle.externalImages || preview.bundle.missingNavigation">
             <br>{{ t('note_import.bundle-limits') }}
           </template>
+          <template v-if="preview.bundle.degradedNavigation">
+            <br>{{ t('note_import.bundle-navigation', { count: preview.bundle.degradedNavigation }) }}
+          </template>
         </template>
         <template v-else>{{ t('note_import.selected', { count: files.length }) }}</template>
       </div>

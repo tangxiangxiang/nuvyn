@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import { promises as fs } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -1517,13 +1517,19 @@ describe('real subprocess crash + startup recovery', () => {
     } finally { persistedDb.close() }
   }, REAL_CRASH_TEST_TIMEOUT)
 
-  it.each(['bundle-binary-partial', 'bundle-nested-published', 'bundle-before-metadata'])(
+  it.each([
+    'bundle-binary-partial', 'bundle-nested-published', 'bundle-before-metadata',
+    'bundle-before-mkdir', 'bundle-unproved-root', 'bundle-unproved-nested',
+    'bundle-directory-owned', 'bundle-directory-ready', 'bundle-directory-external',
+    'bundle-unproved-replaced', 'bundle-unproved-legacy', 'bundle-unproved-symlink',
+    'bundle-owned-replaced', 'bundle-published-modified', 'bundle-rollback-directory', 'bundle-rollback-file',
+  ])(
     'recovers Bundle Import after a real process kill at %s', async point => {
       await seed({ 'inbox/untouched.md': '# Existing' })
       const dbPath = path.join(vault, 'metadata.sqlite')
       const zipPath = path.join(vault, 'bundle-fixture.zip')
       const { buildMarkdownBundle } = await import('../../src/lib/markdownBundle')
-      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNkAAAAAgABSK+kcQAAAABJRU5ErkJggg==', 'base64')
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNI61j1HwAFiAKYYfIIaAAAAABJRU5ErkJggg==', 'base64')
       const { zip } = await buildMarkdownBundle({
         raw: '# Root\n\n<!--@include: ./chapters/child.md-->\n\n![Image](@/attachments/diagram.png)',
         path: 'inbox/bundle', title: 'Root', filename: 'bundle.md',
@@ -1533,20 +1539,92 @@ describe('real subprocess crash + startup recovery', () => {
         board: async () => { throw Error('No Board in the fixture') },
       }, new AbortController().signal)
       await fs.writeFile(zipPath, zip)
-      const child = spawnCrashChild({
-        NUVYN_IMPORT_VAULT: vault, NUVYN_IMPORT_DB: dbPath, NUVYN_IMPORT_ZIP: zipPath, NUVYN_IMPORT_CRASH_POINT: point,
-      }, path.join(import.meta.dirname, 'fixtures', 'note-bundle-crash-child.ts'), { directTsx: true })
-      expectParentKilled(await child.killAfterReady(point), point)
+      async function interrupt(at: string) {
+        const child = spawnCrashChild({
+          NUVYN_IMPORT_VAULT: vault, NUVYN_IMPORT_DB: dbPath, NUVYN_IMPORT_ZIP: zipPath, NUVYN_IMPORT_CRASH_POINT: at,
+        }, path.join(import.meta.dirname, 'fixtures', 'note-bundle-crash-child.ts'), { directTsx: true })
+        expectParentKilled(await child.killAfterReady(at), at)
+      }
+      const rollingBack = point.startsWith('bundle-rollback-')
+      const legacy = point === 'bundle-unproved-legacy'
+      const modified = point === 'bundle-published-modified'
+      const replacedOwned = point === 'bundle-owned-replaced'
+      const linked = point === 'bundle-unproved-symlink'
+      await interrupt(rollingBack || modified ? 'bundle-before-metadata'
+        : legacy ? 'bundle-unproved-nested' : replacedOwned ? 'bundle-directory-ready'
+          : linked ? 'bundle-unproved-root' : point)
+      if (rollingBack) await interrupt(point)
+      const external = point === 'bundle-directory-external'
+      if (external) await fs.writeFile(path.join(vault, 'inbox/bundle/chapters/external.md'), 'External file')
+      const replaced = point === 'bundle-unproved-replaced'
+      if (replacedOwned) {
+        await fs.rename(path.join(vault, 'inbox/bundle/chapters'), path.join(vault, 'moved-by-external-writer'))
+        await seed({ 'inbox/bundle/chapters/external.md': 'External replacement directory' })
+      }
+      if (linked) {
+        await fs.rmdir(path.join(vault, 'inbox/bundle'))
+        await seed({ 'external/safe.md': 'External symlink target' })
+        await fs.symlink(path.join(vault, 'external'), path.join(vault, 'inbox/bundle'), 'junction')
+      }
+      if (modified) await fs.writeFile(path.join(vault, 'inbox/bundle/chapters/child.md'), 'Changed after publish')
+      if (replaced) {
+        await fs.rmdir(path.join(vault, 'inbox/bundle'))
+        // An entry with the expected name does not establish ownership.
+        await fs.writeFile(path.join(vault, 'inbox/bundle'), 'External replacement')
+      }
       const db = new Database(dbPath)
       try {
         const { recoverNoteImport } = await import('../noteImportTransaction')
         const row = db.prepare('SELECT manifest FROM note_import_journal').get() as { manifest: string }
         const record = JSON.parse(row.manifest)
         expect(record.version).toBe(3)
-        expect(record.files.some((file: { phase: string }) => file.phase === (point === 'bundle-binary-partial' ? 'staging' : 'published'))).toBe(true)
+        const observedPhase = point === 'bundle-binary-partial' ? 'staging'
+          : point.endsWith('published') || point === 'bundle-before-metadata' || rollingBack || modified ? 'published' : 'planned'
+        expect(record.files.some((file: { phase: string }) => file.phase === observedPhase)).toBe(true)
+        const creation = point.includes('unproved') || point === 'bundle-before-mkdir' ? 'creating'
+          : point === 'bundle-directory-owned' ? 'owned' : undefined
+        if (creation) expect(record.directories.some((dir: { creation?: string }) => dir.creation === creation)).toBe(true)
+        if (legacy) {
+          for (const directory of record.directories) delete directory.creation
+          db.prepare('UPDATE note_import_journal SET manifest = ?').run(JSON.stringify(record))
+        }
+        if (replaced || linked || replacedOwned || modified) {
+          await expect(recoverNoteImport(vault, db)).rejects.toThrow(replaced || linked ? 'Unproved Bundle directory'
+            : replacedOwned ? 'Bundle recovery directory changed' : 'Published Bundle file changed')
+          const [relative, content] = replaced ? ['inbox/bundle', 'External replacement']
+            : linked ? ['inbox/bundle/safe.md', 'External symlink target']
+              : replacedOwned ? ['inbox/bundle/chapters/external.md', 'External replacement directory']
+                : ['inbox/bundle/chapters/child.md', 'Changed after publish']
+          expect(await fs.readFile(path.join(vault, relative!), 'utf8')).toBe(content)
+          expect(db.prepare('SELECT * FROM note_import_journal').all()).toHaveLength(1)
+          expect(db.prepare('SELECT * FROM note_import_receipts').all()).toEqual([])
+          expect(getDocumentMetadata(db, 'inbox/bundle/bundle')).toBeNull()
+          return
+        }
+        if (rollingBack) {
+          // Replay must still attempt a directory fsync even though the
+          // previous recovery removed the entry before it persisted.
+          const target = path.join(vault, point === 'bundle-rollback-file' ? 'inbox/bundle/chapters' : 'inbox/bundle')
+          const originalOpen = fs.open
+          const open = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+            if (String(args[0]) === target && args[1] === 'r') throw Object.assign(Error('injected directory sync EIO'), { code: 'EIO' })
+            return originalOpen(...args)
+          })
+          try {
+            await expect(recoverNoteImport(vault, db)).rejects.toThrow('injected directory sync EIO')
+            expect(db.prepare('SELECT * FROM note_import_journal').all()).toHaveLength(1)
+          } finally { open.mockRestore() }
+        }
         await recoverNoteImport(vault, db)
         await recoverNoteImport(vault, db)
-        expect(await namesIn('inbox')).toEqual(['untouched.md'])
+        const retained = point.startsWith('bundle-unproved-') || external
+        expect((await namesIn('inbox')).sort()).toEqual(retained ? ['bundle', 'untouched.md'] : ['untouched.md'])
+        if (point === 'bundle-unproved-root') expect(await namesIn('inbox/bundle')).toEqual([])
+        if (point === 'bundle-unproved-nested' || legacy) {
+          expect(await namesIn('inbox/bundle')).toEqual(['chapters'])
+          expect(await namesIn('inbox/bundle/chapters')).toEqual([])
+        }
+        if (external) expect(await fs.readFile(path.join(vault, 'inbox/bundle/chapters/external.md'), 'utf8')).toBe('External file')
         expect(await fs.readFile(path.join(vault, 'inbox/untouched.md'), 'utf8')).toBe('# Existing')
         if (point === 'bundle-binary-partial') {
           const retained = await namesIn('attachments/images')
@@ -1558,7 +1636,102 @@ describe('real subprocess crash + startup recovery', () => {
         expect(db.prepare('SELECT * FROM note_image_identity').all()).toEqual([])
         expect(db.prepare('SELECT * FROM note_import_journal').all()).toEqual([])
         expect(db.prepare('SELECT * FROM note_import_receipts').all()).toEqual([])
+        if (retained || rollingBack) {
+          const { planNoteBundle } = await import('../noteBundlePlan')
+          const { executeNoteBundle } = await import('../noteImportTransaction')
+          const { withVaultMutation } = await import('../vaultMutation')
+          const { withVaultStructureLock } = await import('../documentWriteLock')
+          const plan = await planNoteBundle(vault, db, 'inbox', 'keep-both', zip, 'retry', ['inbox/untouched'],
+            new AbortController().signal)
+          const retried = await withVaultMutation(vault, () => withVaultStructureLock(
+            () => executeNoteBundle(vault, db, plan, 'retry-token', 1, Date.now() + 10_000),
+          ))
+          expect(retried.paths).toHaveLength(2)
+          expect(retried.paths.every(doc => getDocumentMetadata(db, doc) !== null)).toBe(true)
+          expect(db.prepare('SELECT * FROM note_image_identity').all()).toHaveLength(1)
+          if (retained) expect(retried.paths.every(doc => !doc.startsWith('inbox/bundle/'))).toBe(true)
+        }
       } finally { db.close() }
+    }, REAL_CRASH_TEST_TIMEOUT,
+  )
+
+  it.each(['mkdir-ENOSPC', 'owned-checkpoint-failure', 'parent-sync-EIO'])(
+    'rolls back Bundle Import directory preparation after %s', async point => {
+      await seed({ 'inbox/untouched.md': '# Existing' })
+      const { buildMarkdownBundle } = await import('../../src/lib/markdownBundle')
+      const { planNoteBundle } = await import('../noteBundlePlan')
+      const { executeNoteBundle } = await import('../noteImportTransaction')
+      const { __setNoteBundleTestHook } = await import('../noteBundleTransaction')
+      const { withVaultMutation } = await import('../vaultMutation')
+      const { withVaultStructureLock } = await import('../documentWriteLock')
+      const { zip } = await buildMarkdownBundle({
+        raw: '# Root\n\n<!--@include: ./chapters/child.md-->',
+        path: 'inbox/bundle', title: 'Root', filename: 'bundle.md',
+      }, {
+        notePaths: [],
+        read: async () => ({ content: '# Child', verify: async () => true }),
+        board: async () => { throw Error('No Board in the fixture') },
+      }, new AbortController().signal)
+      const plan = await planNoteBundle(vault, db, 'inbox', 'keep-both', zip, point, ['inbox/untouched'],
+        new AbortController().signal)
+      const importing = (token: string) => withVaultMutation(vault, () => withVaultStructureLock(
+        () => executeNoteBundle(vault, db, plan, token, 1, Date.now() + 10_000),
+      ))
+      let hit = false
+      if (point === 'owned-checkpoint-failure') {
+        // Fail the actual SQLite write after mkdir but before persisting
+        // ownership. The previously committed creation intent survives.
+        db.exec(`
+          CREATE TEMP TRIGGER bundle_owned_checkpoint_fault
+          BEFORE UPDATE ON note_import_journal
+          WHEN EXISTS (SELECT 1 FROM json_each(new.manifest, '$.directories')
+            WHERE json_extract(value, '$.creation') = 'owned')
+          BEGIN SELECT RAISE(ABORT, 'injected owned checkpoint failure'); END;
+        `)
+      }
+      const originalMkdir = fs.mkdir
+      const mkdir = vi.spyOn(fs, 'mkdir').mockImplementation(async (...args: Parameters<typeof fs.mkdir>) => {
+        if (point === 'mkdir-ENOSPC' && String(args[0]) === path.join(vault, 'inbox/bundle')) {
+          hit = true
+          throw Object.assign(Error('injected mkdir ENOSPC'), { code: 'ENOSPC' })
+        }
+        return originalMkdir(...args)
+      })
+      let syncArmed = false
+      __setNoteBundleTestHook((phase) => {
+        if (phase === 'directory-owned' && point === 'parent-sync-EIO') syncArmed = true
+      })
+      const originalOpen = fs.open
+      const open = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+        if (syncArmed && String(args[0]) === path.join(vault, 'inbox') && args[1] === 'r') {
+          syncArmed = false
+          hit = true
+          throw Object.assign(Error('injected directory sync EIO'), { code: 'EIO' })
+        }
+        return originalOpen(...args)
+      })
+      try {
+        await expect(importing('failure')).rejects.toMatchObject({ code: 'write-failed' })
+      } finally {
+        __setNoteBundleTestHook()
+        mkdir.mockRestore()
+        open.mockRestore()
+        db.exec('DROP TRIGGER IF EXISTS bundle_owned_checkpoint_fault')
+      }
+      const leftUnproved = point === 'owned-checkpoint-failure'
+      if (!leftUnproved) expect(hit).toBe(true)
+      expect((await namesIn('inbox')).sort()).toEqual(leftUnproved ? ['bundle', 'untouched.md'] : ['untouched.md'])
+      if (leftUnproved) expect(await namesIn('inbox/bundle')).toEqual([])
+      expect(db.prepare('SELECT * FROM note_import_journal').all()).toEqual([])
+      expect(db.prepare('SELECT * FROM note_import_receipts').all()).toEqual([])
+      expect(getDocumentMetadata(db, 'inbox/bundle/bundle')).toBeNull()
+      const retry = await planNoteBundle(vault, db, 'inbox', 'keep-both', zip, point + '-retry', ['inbox/untouched'],
+        new AbortController().signal)
+      const result = await withVaultMutation(vault, () => withVaultStructureLock(
+        () => executeNoteBundle(vault, db, retry, 'retry-token', 1, Date.now() + 10_000),
+      ))
+      expect(result.paths).toHaveLength(2)
+      expect(result.paths.every(doc => getDocumentMetadata(db, doc) !== null)).toBe(true)
     }, REAL_CRASH_TEST_TIMEOUT,
   )
 

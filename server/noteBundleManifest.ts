@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
 import { isManagedDiaryPath } from '../shared/diaryProtocol.js'
-import { detectNoteImageFormat } from '../shared/noteImageProtocol.js'
 import { sanitizeStaticNoteSvg } from '../shared/noteSvg.js'
 import { parseBoardReference } from '../src/lib/boardReferences.js'
 import {
@@ -8,6 +7,7 @@ import {
   resolveLogicalResourceReference,
 } from '../src/lib/markdownResources.js'
 import { validateNoteImportInput } from './noteImportPlan.js'
+import { noteBundleRasterBudget, validateNoteBundleRaster } from './noteBundleRaster.js'
 import { NOTE_BUNDLE_LIMITS, NoteBundleValidationError, readNoteBundleZip } from './noteBundleZip.js'
 
 const utf8 = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true })
@@ -56,6 +56,7 @@ export async function readNoteBundle(zip: Uint8Array, requestSignal: AbortSignal
     && 'target' in value && typeof value.target === 'string')) fail()
 
   const resources = new Map<string, ValidatedBundleResource>()
+  const rasterBudget = noteBundleRasterBudget()
   let normalizedBytes = 0
   let boards = 0
   for (const record of manifest.resources) {
@@ -106,7 +107,7 @@ export async function readNoteBundle(zip: Uint8Array, requestSignal: AbortSignal
         if (!mime) fail('invalid-bundle-image')
         if (mime === 'image/svg+xml') {
           try { bytes = sanitizeStaticNoteSvg(bytes) } catch { fail('invalid-bundle-image') }
-        } else if (detectNoteImageFormat(bytes)?.mimeType !== mime) fail('invalid-bundle-image')
+        } else await validateNoteBundleRaster(bytes, mime, signal, rasterBudget)
       }
     }
     normalizedBytes += bytes.byteLength
@@ -117,5 +118,5 @@ export async function readNoteBundle(zip: Uint8Array, requestSignal: AbortSignal
   if (!entry || !entry.kinds.has('document')) fail()
   for (const name of files.keys()) if (name !== 'manifest.json' && name !== 'README.md' && !resources.has(name)) fail()
   signal.throwIfAborted()
-  return { entry, resources, archiveHash: createHash('sha256').update(zip).digest('hex') }
+  return { entry, resources, rasterBudget, archiveHash: createHash('sha256').update(zip).digest('hex') }
 }

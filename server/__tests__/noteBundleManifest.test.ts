@@ -15,7 +15,7 @@ import { readNoteBundleZip } from '../noteBundleZip'
 const signal = () => new AbortController().signal
 const boardId = '8a1c2544-dad0-4f20-a593-7bbc59882921'
 const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>')
-const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNkAAAAAgABSK+kcQAAAABJRU5ErkJggg==', 'base64'))
+const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAMAAAACAQMAAACnuvRZAAAABlBMVEX/AAAAAP9sof2OAAAADElEQVQI12NgYHgAAADkAOF67cd7AAAAAElFTkSuQmCC', 'base64'))
 const code = '\uFEFF// source\r\nclass Main {}\r\n'
 const encoder = new TextEncoder()
 

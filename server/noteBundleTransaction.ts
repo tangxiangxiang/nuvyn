@@ -26,9 +26,11 @@ type Checkpoints = {
   recoverFailure(error: unknown): Promise<NoteImportResult>
 }
 
-type BundleTestHook = (point: 'staging' | 'published' | 'before-metadata', file?: {
-  path: string; stage?: string; bytes: Uint8Array
-}) => void | Promise<void>
+type BundleTestHook = (...args:
+  | [point: 'staging' | 'published', file: { path: string; stage?: string; bytes: Uint8Array }]
+  | [point: 'before-metadata']
+  | [point: 'before-mkdir' | 'after-mkdir' | 'directory-owned' | 'directory-ready', directory: { path: string }]
+) => void | Promise<void>
 let testHook: BundleTestHook | undefined
 export function __setNoteBundleTestHook(hook?: BundleTestHook): void { testHook = hook }
 
@@ -56,6 +58,7 @@ export async function writeBundlePlan(root: string, db: Database, plan: Plan, de
     paths: docs.map(doc => doc.path),
     skipped: plan.preview.skipped ? 1 : 0,
     warnings: [...new Set(docs.flatMap(doc => doc.entry.warnings))],
+    degradedNavigation: plan.preview.degradedNavigation,
   }
   const directories = new Map<string, Directory>()
   directories.set(folder, { path: folder, owned: false, generation: plan.parent.generation })
@@ -94,17 +97,28 @@ export async function writeBundlePlan(root: string, db: Database, plan: Plan, de
         const relativeParent = path.posix.dirname(directory.path)
         const parent = relativeParent === '.' ? root : await bundleParent(root, record, relativeParent)
         const name = path.posix.basename(directory.path)
-        const parentIdentity = await captureDurableDirectoryIdentity(parent)
+        const parentIdentity = relativeParent === '.' ? record.vaultRoot : directories.get(relativeParent)!.generation!
         if ((await fs.readdir(parent)).some(existing => [alias(name), alias(name + '.md')].includes(alias(existing)))) {
           throw new NoteImportError('stale', 409)
         }
         const absolute = path.join(parent, name)
+        directory.creation = 'creating'
+        coordinator.save(record)
+        await testHook?.('before-mkdir', { path: directory.path })
+        if (relativeParent === '.') await bundleParent(root, record, folder)
+        else await bundleParent(root, record, relativeParent)
         await fs.mkdir(absolute, { mode: 0o700 })
         const generation = await captureDurableDirectoryIdentity(absolute)
-        await syncBundleDirectory(parent, parentIdentity)
+        await testHook?.('after-mkdir', { path: directory.path })
         directory.generation = generation
+        directory.creation = 'owned'
         await bundleParent(root, record, directory.path)
         coordinator.save(record)
+        await testHook?.('directory-owned', { path: directory.path })
+        await syncBundleDirectory(parent, parentIdentity)
+        directory.creation = 'ready'
+        coordinator.save(record)
+        await testHook?.('directory-ready', { path: directory.path })
       }
       for (const [index, file] of record.files.entries()) {
         check()

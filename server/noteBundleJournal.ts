@@ -1,3 +1,4 @@
+import { NUVYN_NOTE_IMPORT_STAGE_PREFIX } from './technicalNamespace.js'
 import { promises as fs, type BigIntStats } from 'node:fs'
 import path from 'node:path'
 import { assertBundlePath } from '../shared/markdownBundlePaths.js'
@@ -18,13 +19,15 @@ export type BundleJournalFile = {
 }
 type Parent = {
   path: string; owned: boolean; generation: DurableDirectoryIdentity | null
+  /** Absent on legacy v3 records and on a directory not yet attempted. */
+  creation?: 'creating' | 'owned' | 'ready'
 }
 export type BundleJournal = {
   version: 3; id: string; folder: string; vaultRoot: DurableDirectoryIdentity; ancestors: SafePathResolution['identities']; directories: Parent[]; files: BundleJournalFile[]
 }
 
 export function bundleStageName(record: BundleJournal, index: number): string {
-  return '.nuvyn-import-' + record.id + '-' + index
+  return NUVYN_NOTE_IMPORT_STAGE_PREFIX + record.id + '-' + index
 }
 
 function scope(pathname: string, folder: string): boolean {
@@ -43,9 +46,12 @@ export function validateBundleJournal(record: BundleJournal): BundleJournal {
     if (!dir || typeof dir.path !== 'string' || !validDirectory(dir.path)
       || typeof dir.owned !== 'boolean' || (!dir.owned && dir.generation === null)
       || (dir.generation !== null && !isDurableDirectoryIdentity(dir.generation))
+      || (dir.creation !== undefined && (!dir.owned
+        || !['creating', 'owned', 'ready'].includes(dir.creation)
+        || ((dir.creation === 'creating') !== (dir.generation === null))))
       || directories.has(dir.path)) throw Error('Invalid Bundle recovery directory')
     const parent = directories.get(path.posix.dirname(dir.path))
-    if (dir.path !== record.folder && dir.path !== 'attachments' && (!parent || (!parent.generation && dir.generation))) {
+    if (dir.path !== record.folder && dir.path !== 'attachments' && (!parent || ((!parent.generation || parent.creation === 'owned') && (dir.generation || dir.creation)))) {
       throw Error('Invalid Bundle recovery ancestry')
     }
     directories.set(dir.path, dir)
@@ -64,7 +70,7 @@ export function validateBundleJournal(record: BundleJournal): BundleJournal {
         : file.kind === 'image' ? !managedNoteImage(file.path) : true)
       || !/^[a-f\d]{64}$/u.test(file.hash) || !Number.isSafeInteger(file.size) || file.size < 0 || file.size > NOTE_BUNDLE_LIMITS.entryBytes
       || !['planned', 'staging', 'prepared', 'published'].includes(file.phase)
-      || (file.phase === 'planned' ? file.generation !== undefined : !parent.generation || !isDurableDirectoryIdentity(file.generation))
+      || (file.phase === 'planned' ? file.generation !== undefined : !parent.generation || parent.creation === 'owned' || !isDurableDirectoryIdentity(file.generation))
       || used.has(file.path.toLowerCase())) throw Error('Invalid Bundle recovery file')
     used.add(file.path.toLowerCase())
     sum += file.size
@@ -140,56 +146,106 @@ export async function inspectBundleArtifact(root: string, record: BundleJournal,
   return { state, stat }
 }
 
-export async function removeBundleArtifact(root: string, record: BundleJournal, file: BundleJournalFile, name: string): Promise<void> {
+export async function removeBundleArtifact(root: string, record: BundleJournal, file: BundleJournalFile, name: string, afterUnlink?: () => Promise<void>): Promise<void> {
   const relative = path.posix.dirname(file.path)
   const parentPath = await bundleParent(root, record, relative)
   const identity = record.directories.find(dir => dir.path === relative)!.generation!
   await removeCreatedDurableFile({
     path: path.join(parentPath, name), parentPath, parentIdentity: identity,
     fileIdentity: file.generation!, fileBirthtimeNs: file.generation!.birthtimeNs, contentHash: file.hash,
-  })
-  await syncBundleDirectory(parentPath, identity)
+  }, { afterUnlink, syncParent: () => syncBundleDirectory(parentPath, identity) })
 }
 
+type RollbackHook = (point: 'file-unlinked' | 'directory-removed', relative: string) => void | Promise<void>
+let rollbackHook: RollbackHook | undefined
+export function __setNoteBundleRollbackHook(hook?: RollbackHook): void { rollbackHook = hook }
+
 export async function rollbackNoteBundle(root: string, record: BundleJournal): Promise<void> {
+  // Walk top-down so missing or unproved directories never authorize probing
+  // their children. Existing pre-transaction parents must still match.
+  const parents = new Map<string, DurableDirectoryIdentity>()
+  const absent = new Set<string>()
+  const unproved = new Set<string>()
+  await bundleParent(root, record, record.folder)
+  parents.set('.', record.vaultRoot)
+  for (const dir of record.directories) {
+    const relativeParent = path.posix.dirname(dir.path)
+    if (absent.has(relativeParent) || unproved.has(relativeParent)) {
+      const inherited = absent.has(relativeParent) ? absent : unproved
+      inherited.add(dir.path)
+      continue
+    }
+    if (!dir.owned) {
+      await bundleParent(root, record, dir.path)
+      parents.set(dir.path, dir.generation!)
+      continue
+    }
+    const parent = relativeParent === '.' ? root : await bundleParent(root, record, relativeParent)
+    const observed = await statFile(path.join(parent, path.posix.basename(dir.path)))
+    if (!observed) {
+      absent.add(dir.path)
+      continue
+    }
+    if (!dir.generation) {
+      if (!observed.isDirectory() || observed.isSymbolicLink()) throw Error('Unproved Bundle directory is not a safe directory')
+      unproved.add(dir.path)
+      console.warn('[nuvyn] Bundle import retained directory without durable ownership:', dir.path)
+      continue
+    }
+    if (!matchesDurableDirectoryIdentity(observed, dir.generation)) throw Error('Bundle recovery directory changed')
+    await bundleParent(root, record, dir.path)
+    parents.set(dir.path, dir.generation)
+  }
+
+  const fileParentsToSync = new Set<string>()
   for (const [index, file] of [...record.files.entries()].reverse()) {
-    if (!record.directories.find(dir => dir.path === path.posix.dirname(file.path))?.generation) continue
+    const relative = path.posix.dirname(file.path)
+    const identity = parents.get(relative)
+    if (!identity) continue
     const stage = bundleStageName(record, index)
     const final = path.posix.basename(file.path)
-    const parent = record.directories.find(dir => dir.path === path.posix.dirname(file.path))!
-    try { await bundleParent(root, record, parent.path) } catch (error) {
-      if (parent.owned && (error as NodeJS.ErrnoException).code === 'ENOENT') continue
-      throw error
-    }
     const [actual, temporary] = await Promise.all([
       inspectBundleArtifact(root, record, file, final), inspectBundleArtifact(root, record, file, stage),
     ])
     if (actual.state === 'foreign' && file.phase === 'published') throw Error('Published Bundle file was replaced')
     if (actual.state === 'owned' || actual.state === 'modified') {
       if (file.phase === 'staging' || actual.state !== 'owned') throw Error('Published Bundle file changed')
-      await removeBundleArtifact(root, record, file, final)
+      await removeBundleArtifact(root, record, file, final, async () => rollbackHook?.('file-unlinked', relative + '/' + final))
     }
-    if (temporary.state === 'missing') continue
     if (temporary.state === 'owned' && (file.phase !== 'staging' || temporary.stat!.nlink === 1n)) {
-      await removeBundleArtifact(root, record, file, stage)
+      await removeBundleArtifact(root, record, file, stage, async () => rollbackHook?.('file-unlinked', relative + '/' + stage))
     } else if ((file.phase === 'planned' && temporary.stat?.isFile())
       || (file.phase === 'staging' && temporary.state === 'modified' && temporary.stat?.nlink === 1n)) {
-      console.warn('[nuvyn] Bundle import retained incomplete staging file:', path.posix.dirname(file.path) + '/' + stage)
-    } else throw Error('Bundle staging generation changed')
+      console.warn('[nuvyn] Bundle import retained incomplete staging file:', relative + '/' + stage)
+    } else if (temporary.state !== 'missing') throw Error('Bundle staging generation changed')
+
+    // An absent link may have been removed in a previous, unsynced replay.
+    if (file.phase !== 'planned' || temporary.state !== 'missing') fileParentsToSync.add(relative)
   }
+
+  for (const relative of fileParentsToSync) {
+    await syncBundleDirectory(await bundleParent(root, record, relative), parents.get(relative)!)
+  }
+
   for (const dir of [...record.directories].reverse()) {
-    if (!dir.owned || !dir.generation) continue
-    const target = path.join(root, dir.path)
-    const observed = await statFile(target)
-    if (!observed) continue
-    if (!matchesDurableDirectoryIdentity(observed, dir.generation)) throw Error('Bundle recovery directory changed')
-    await bundleParent(root, record, dir.path)
-    try { await fs.rmdir(target) } catch (error) {
-      // An unrelated file or an incomplete staging file must survive.
-      if (['ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) continue
-      throw error
+    if (!dir.owned) continue
+    const relativeParent = path.posix.dirname(dir.path)
+    const parentIdentity = parents.get(relativeParent)
+    if (!parentIdentity) continue
+    const parent = relativeParent === '.' ? root : await bundleParent(root, record, relativeParent)
+    if (parents.has(dir.path)) {
+      const target = await bundleParent(root, record, dir.path)
+      const removed = await fs.rmdir(target).then(() => true, (error: NodeJS.ErrnoException) => {
+        // An unrelated file or an incomplete staging file must survive.
+        if (error.code === 'ENOTEMPTY' || error.code === 'EEXIST') {
+          console.warn('[nuvyn] Bundle import retained nonempty directory:', dir.path)
+        } else if (error.code !== 'ENOENT') throw error
+        return false
+      })
+      if (removed) await rollbackHook?.('directory-removed', dir.path)
     }
-    const parent = path.dirname(target)
-    await syncBundleDirectory(parent, await captureDurableDirectoryIdentity(parent))
+    // Repeat parent sync even when the entry is absent. If an ancestor was
+    // itself removed, its nearest surviving parent is synced by its own step.
+    await syncBundleDirectory(parent, parentIdentity)
   }
 }

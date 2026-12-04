@@ -22,6 +22,7 @@ export interface NoteBundlePreview {
   resourceCount: number
   externalImages: number
   missingNavigation: number
+  degradedNavigation: number
 }
 
 export type NoteImportStrategy = 'keep-both' | 'skip'
@@ -54,6 +55,7 @@ export interface NoteImportResult {
   paths: string[]
   skipped: number
   resourceCount?: number
+  degradedNavigation?: number
   warnings: NoteImportWarning[]
 }
 

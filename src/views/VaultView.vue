@@ -2652,7 +2652,10 @@ function finishNoteImport(result: NoteImportResult) {
   const key = result.resourceCount !== undefined
     ? (result.skipped ? 'note_import.bundle-skipped' : 'note_import.bundle-completed')
     : (result.skipped ? 'note_import.completed_with_skips' : 'note_import.completed')
-  toast.success(t(key, { count: result.paths.length, skipped: result.skipped, resources: result.resourceCount ?? 0 }))
+  toast.success(t(result.degradedNavigation ? 'note_import.bundle-completed-unresolved' : key, {
+    count: result.paths.length, skipped: result.skipped, resources: result.resourceCount ?? 0,
+    unresolved: result.degradedNavigation ?? 0,
+  }))
 }
 
 let exportDisposed = false

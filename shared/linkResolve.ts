@@ -24,10 +24,23 @@ export function basename(p: string): string {
   return idx === -1 ? p : p.slice(idx + 1)
 }
 
+const naturalPathCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+
+/** The order a cold Note index uses when loading the Vault. */
+export function naturalPathCompare(a: string, b: string): number {
+  return naturalPathCollator.compare(a, b)
+}
+
 export interface WikiTargetMatch {
   target: string | null
   /** Multiple basename candidates only matter when the preferred paths missed. */
   ambiguous: boolean
+}
+
+export interface WikiTargetDetails extends WikiTargetMatch {
+  /** Ordered candidates at the selected resolution priority, not lower-priority matches. */
+  readonly candidates: readonly string[]
+  priority: 'explicit' | 'same-directory' | 'root' | 'basename' | 'missing'
 }
 
 type Lookup = {
@@ -37,6 +50,14 @@ type Lookup = {
 
 /** Preserve reader order when building a lookup for a batch of references. */
 export function createWikiTargetResolver(allPaths: readonly string[]) {
+  const resolve = createWikiTargetDetailsResolver(allPaths)
+  return (ref: string, sourcePath: string): WikiTargetMatch => {
+    const { target, ambiguous } = resolve(ref, sourcePath)
+    return { target, ambiguous }
+  }
+}
+
+export function createWikiTargetDetailsResolver(allPaths: readonly string[]) {
   const paths = new Set(allPaths)
   const basenames = new Map<string, string[]>()
   for (const candidate of paths) {
@@ -46,7 +67,7 @@ export function createWikiTargetResolver(allPaths: readonly string[]) {
     else basenames.set(key, [candidate])
   }
   const lookup: Lookup = { has: path => paths.has(path), byBasename: name => basenames.get(name) ?? [] }
-  return (ref: string, sourcePath: string): WikiTargetMatch => matchWikiTarget(ref, sourcePath, lookup)
+  return (ref: string, sourcePath: string): WikiTargetDetails => matchWikiTarget(ref, sourcePath, lookup)
 }
 
 /** Resolve against the same priorities used by the bulk resolver. */
@@ -60,9 +81,13 @@ export function resolveWikiTarget(ref: string, sourcePath: string, allPaths: str
   }).target
 }
 
-const missing: WikiTargetMatch = { target: null, ambiguous: false }
+const missing: WikiTargetDetails = { target: null, ambiguous: false, candidates: [], priority: 'missing' }
 
-function matchWikiTarget(ref: string, sourcePath: string, lookup: Lookup): WikiTargetMatch {
+function unique(target: string, priority: WikiTargetDetails['priority']): WikiTargetDetails {
+  return { target, ambiguous: false, candidates: [target], priority }
+}
+
+function matchWikiTarget(ref: string, sourcePath: string, lookup: Lookup): WikiTargetDetails {
   if (!ref) return missing
   // Resource-aware Markdown may use source-relative references. Normalize them
   // in the logical vault namespace before the ordinary Nuvyn lookup; no raw
@@ -86,7 +111,7 @@ function matchWikiTarget(ref: string, sourcePath: string, lookup: Lookup): WikiT
       segments.push(segment)
     }
     const relative = segments.join('/').replace(/\.md$/iu, '')
-    return relative && lookup.has(relative) ? { target: relative, ambiguous: false } : missing
+    return relative && lookup.has(relative) ? unique(relative, 'explicit') : missing
   }
 
   // Reject anything else that smells like an escape attempt or non-vault syntax.
@@ -106,16 +131,18 @@ function matchWikiTarget(ref: string, sourcePath: string, lookup: Lookup): WikiT
 
   // 1. Same-dir: try `<sourceDir>/<ref>` first.
   const sameDir = sourceDir ? `${sourceDir}/${stripped}` : stripped
-  if (lookup.has(sameDir)) return { target: sameDir, ambiguous: false }
+  if (lookup.has(sameDir)) return unique(sameDir, 'same-directory')
 
   // 2. Root: only relevant when the source is in a sub-folder.
-  if (sourceDir !== '' && lookup.has(stripped)) return { target: stripped, ambiguous: false }
+  if (sourceDir !== '' && lookup.has(stripped)) return unique(stripped, 'root')
 
   // 3. Recursive basename match (case-insensitive on basename only).
   //    Exact-dir candidates are preferred by checking `sameDir` first
   //    above; here we just take the first basename match.
   const candidates = lookup.byBasename(refBasename.toLowerCase())
-  return { target: candidates[0] ?? null, ambiguous: candidates.length > 1 }
+  return candidates.length
+    ? { target: candidates[0]!, ambiguous: candidates.length > 1, candidates, priority: 'basename' }
+    : missing
 }
 
 // Lowercase kebab slug, same shape as the server's SEGMENT_RE. Inlined

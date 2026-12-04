@@ -1,8 +1,9 @@
 import { createWikiTargetResolver } from '../shared/linkResolve.js'
-import { detectNoteImageFormat, NOTE_IMAGE_UPLOAD_MAX_BYTES } from '../shared/noteImageProtocol.js'
+import { NOTE_IMAGE_UPLOAD_MAX_BYTES } from '../shared/noteImageProtocol.js'
 import { sanitizeStaticNoteSvg } from '../shared/noteSvg.js'
 import { analyzeMarkdownDependencies, type PortableMarkdownReference } from '../src/lib/markdownDependencies.js'
 import { NoteBundleValidationError, NOTE_BUNDLE_LIMITS } from './noteBundleZip.js'
+import { validateNoteBundleRaster } from './noteBundleRaster.js'
 import type { readNoteBundle } from './noteBundleManifest.js'
 
 type Bundle = Awaited<ReturnType<typeof readNoteBundle>>
@@ -14,14 +15,14 @@ const key = (path: string, kind: string) => JSON.stringify([path, kind])
 
 function fail(code = 'invalid-bundle-dependencies'): never { throw new NoteBundleValidationError(code) }
 
-function validateInlineImage(target: string): void {
+async function validateInlineImage(target: string, signal: AbortSignal, budget: Bundle['rasterBudget']) {
   const match = /^data:(image\/(?:png|jpeg|gif|webp|avif|svg\+xml));base64,([A-Za-z0-9+/]*={0,2})$/u.exec(target)
   if (!match || match[2]!.length > 4 * Math.ceil(NOTE_IMAGE_UPLOAD_MAX_BYTES / 3)) fail('invalid-bundle-image')
   const bytes = Buffer.from(match[2]!, 'base64')
   if (bytes.length > NOTE_IMAGE_UPLOAD_MAX_BYTES || bytes.toString('base64') !== match[2]) fail('invalid-bundle-image')
   if (match[1] === 'image/svg+xml') {
     try { sanitizeStaticNoteSvg(bytes) } catch { fail('invalid-bundle-image') }
-  } else if (detectNoteImageFormat(bytes)?.mimeType !== match[1]) fail('invalid-bundle-image')
+  } else await validateNoteBundleRaster(bytes, match[1]!, signal, budget)
 }
 
 /** Analyze only the root's effective dependency graph, entirely in memory.
@@ -47,6 +48,8 @@ export async function analyzeNoteBundleGraph(bundle: Bundle, requestSignal: Abor
   const used = new Set<string>([key(entry.path, 'document')])
   const content: Array<{ reference: Content; path: string }> = []
   const navigation: Array<{ reference: Navigation; path: string | null; ambiguous: boolean }> = []
+  const budget = { ...bundle.rasterBudget }
+  const seenInline = new Set<string>()
   let externalImages = 0
   for (const ref of report.portableReferences ?? []) {
     signal.throwIfAborted()
@@ -56,8 +59,11 @@ export async function analyzeNoteBundleGraph(bundle: Bundle, requestSignal: Abor
       continue
     }
     if (ref.relation === 'inline') {
-      if (ref.kind === 'image') validateInlineImage(ref.target)
-      else fail()
+      if (ref.kind !== 'image') fail()
+      if (!seenInline.has(ref.target)) {
+        await validateInlineImage(ref.target, signal, budget)
+        seenInline.add(ref.target)
+      }
       continue
     }
     if (ref.relation === 'navigation') {

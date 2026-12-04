@@ -1,3 +1,4 @@
+import { NUVYN_NOTE_IMPORT_STAGE_PREFIX } from './technicalNamespace.js'
 import { randomUUID } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
 import { promises as fs } from 'node:fs'
@@ -141,7 +142,7 @@ async function syncImportParent(root: string, record: Journal): Promise<void> {
 }
 
 function stageName(record: Journal, index: number): string {
-  return '.nuvyn-import-' + record.id + '-' + index
+  return NUVYN_NOTE_IMPORT_STAGE_PREFIX + record.id + '-' + index
 }
 
 async function artifactStat(root: string, record: Journal, basename: string): Promise<BigIntStats | null> {

@@ -27,7 +27,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import * as git from './git.js'
 import { withVaultMutation } from '../vaultMutation.js'
-import { NUVYN_VAULT_DIRECTORY } from '../technicalNamespace.js'
+import { NUVYN_NOTE_IMPORT_STAGE_PREFIX, NUVYN_VAULT_DIRECTORY } from '../technicalNamespace.js'
 
 /**
  * Does `dir` have its OWN `.git/` (or `.git` file, for worktrees
@@ -74,7 +74,7 @@ const GITIGNORE_LINES = [
   '# Nuvyn runtime',
   'data/',
   `${NUVYN_VAULT_DIRECTORY}/`,
-  '.nuvyn-import-*',
+  NUVYN_NOTE_IMPORT_STAGE_PREFIX + '*',
   '',
   '# Node / build',
   'node_modules/',
@@ -206,7 +206,7 @@ async function ensureNuvynHistoryExclude(repoRoot: string): Promise<void> {
       && lines[index + 1] === NUVYN_EXCLUDE_BLOCK[1]
       && lines[index + 2] === NUVYN_EXCLUDE_BLOCK[2]
     ))
-    const technicalExclusions = ['/.nuvyn/attachment-trash/', '.nuvyn-import-*'].filter(pattern => !lines.includes(pattern))
+    const technicalExclusions = ['/.nuvyn/attachment-trash/', NUVYN_NOTE_IMPORT_STAGE_PREFIX + '*'].filter(pattern => !lines.includes(pattern))
     if (technicalExclusions.length) {
       await fs.mkdir(path.dirname(excludePath), { recursive: true })
       await fs.appendFile(excludePath,

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, unlink } from 'node:fs/promises'
+import path from 'node:path'
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures/auth'
 import { createDoc, gotoVaultReady, openDoc } from './helpers/edit-program'
@@ -247,4 +248,119 @@ test('imports a real Markdown Bundle through the folder dialog', async ({ page, 
     const detail = await (await request.get('/api/posts/' + destination)).json()
     expect(detail.raw).toBe(raw)
   } finally { await request.delete('/api/posts/' + destination) }
+})
+
+test('imports a real Xiaolai Board preview as an offline Reader image and exports it again', async ({ page, request }, info) => {
+  const { buildMarkdownBundle } = await import('../src/lib/markdownBundle')
+  const { readNoteBundle } = await import('../server/noteBundleManifest')
+  const { sanitizeStaticNoteSvg } = await import('../shared/noteSvg')
+  const name = 'board-bundle-' + randomUUID().slice(0, 8)
+  const destination = 'archive/' + name
+  const boardId = randomUUID()
+  const signal = new AbortController().signal
+  let imagePath: string | undefined
+  await gotoVaultReady(page)
+  // The installed distribution contains the exact WOFF2 bytes requested by
+  // the real exporter. Serve only those files so the test never uses a CDN.
+  const fontRoute = /^https:\/\/esm\.sh\/@excalidraw\/excalidraw@[^/]+\/dist\/prod\/fonts\/Xiaolai\/Xiaolai-Regular-[0-9a-f]+\.woff2$/u
+  await page.route(fontRoute, async route => {
+    const font = path.posix.basename(new URL(route.request().url()).pathname)
+    await route.fulfill({
+      path: path.resolve('node_modules/@excalidraw/excalidraw/dist/prod/fonts/Xiaolai', font),
+      contentType: 'font/woff2',
+      headers: { 'access-control-allow-origin': '*' },
+    })
+  })
+  const original = await page.evaluate(async (modulePath) => {
+    const { exportChineseBoardFixture } = await import(/* @vite-ignore */ modulePath)
+    return await exportChineseBoardFixture()
+  }, '/e2e/fixtures/board-bundle-export.ts')
+  await page.unroute(fontRoute)
+  expect(original).toContain('线程死锁')
+  expect(original).toMatch(/@font-face[\s\S]*data:font\/woff2[;,]/u)
+  expect(original).toContain('Xiaolai')
+  expect((original.match(/<path\b/gu) ?? []).length).toBeGreaterThan(2)
+  const output = await buildMarkdownBundle({
+    path: 'inbox/' + name, title: '离线白板', filename: name + '.md',
+    raw: '# 离线白板\n\n![图示](board:' + boardId + ')\n',
+  }, {
+    notePaths: [], read: async () => { throw Error('Unexpected Markdown resource') },
+    board: async id => {
+      expect(id).toBe(boardId)
+      return { bytes: Buffer.from(original), revision: 1, verify: async () => true }
+    },
+  }, signal)
+  const dialog = await openImport(page, 'archive')
+  try {
+    await dialog.locator('input[type=file]').setInputFiles({ name: name + '.zip', mimeType: 'application/zip', buffer: Buffer.from(output.zip) })
+    await expect(dialog.getByText(/Documents: 1 · Resources: 1|1 篇文档 · 1 个资源/u)).toBeVisible()
+    const apply = page.waitForResponse(response => response.url().endsWith('/api/note-import/bundle-apply'))
+    await dialog.getByRole('button', { name: importButton }).click()
+    expect((await apply).ok()).toBe(true)
+    await expect(dialog).toBeHidden()
+    const importedRow = treeRow(page, 'file', destination)
+    if (!await importedRow.isVisible()) {
+      await treeRow(page, 'folder', 'archive').locator(':scope > .row-line .chevron').click()
+    }
+    const detail = await (await request.get('/api/posts/' + destination)).json() as { raw: string }
+    imagePath = detail.raw.match(/@\/(attachments\/images\/[a-f0-9-]+\.svg)/u)?.[1]
+    expect(imagePath).toBeTruthy()
+    expect((await request.get('/api/board/' + boardId)).status()).toBe(404)
+
+    // Permit the app's own origin (it serves the saved SVG) but no external
+    // font/CDN requests. Both reference and actual Reader use SVG-as-image.
+    const external: string[] = []
+    const localOrigin = new URL(page.url()).origin
+    await page.route('**/*', route => {
+      if (new URL(route.request().url()).origin === localOrigin) return route.continue()
+      external.push(route.request().url())
+      return route.abort()
+    })
+    await importedRow.locator(':scope > .row-line').click()
+    await expect(page.locator('[data-tab-id="' + destination + '"]')).toBeVisible()
+    if (!await page.locator('.reading-pane .article').isVisible()) await page.getByTestId('view-toggle').click()
+    const image = page.locator('.reading-pane .article img[alt="图示"]')
+    await expect(image).toBeVisible()
+    const normalized = sanitizeStaticNoteSvg(new TextEncoder().encode(original))
+    expect(normalized).toBeTruthy()
+    const actual = await image.evaluate(async (element: HTMLImageElement, svg) => {
+      await element.decode()
+      const originalImage = new Image()
+      const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
+      try {
+        originalImage.src = url
+        await originalImage.decode()
+        function pixels(image: HTMLImageElement) {
+          const canvas = document.createElement('canvas')
+          canvas.width = image.naturalWidth
+          canvas.height = image.naturalHeight
+          const context = canvas.getContext('2d', { willReadFrequently: true })!
+          context.drawImage(image, 0, 0)
+          return context.getImageData(0, 0, canvas.width, canvas.height).data
+        }
+        const expected = pixels(originalImage)
+        const found = pixels(element)
+        let red = 0
+        for (let i = 0; i < found.length; i += 4) {
+          if (found[i]! > 150 && found[i + 1]! < 100 && found[i + 2]! < 100) red++
+        }
+        return { equal: found.length === expected.length && found.every((value, i) => value === expected[i]), red }
+      } finally { URL.revokeObjectURL(url) }
+    }, new TextDecoder().decode(normalized!))
+    expect(actual.equal).toBe(true)
+    expect(actual.red).toBeGreaterThan(20)
+    expect(external).toEqual([])
+    await image.screenshot({ path: info.outputPath('imported-xiaolai-board.png') })
+
+    const download = page.waitForEvent('download')
+    await importedRow.locator(':scope > .row-line').click({ button: 'right' })
+    await chooseDocumentExport(page, 'bundle')
+    const again = await readNoteBundle(await readFile((await (await download).path())!), signal)
+    expect([...again.resources.values()].find(resource => resource.path.endsWith('.svg'))?.kinds).toEqual(new Set(['image']))
+  } finally {
+    await request.delete('/api/posts/' + destination)
+    if (imagePath) {
+      await unlink(path.join(process.env.NUVYN_DRAFT_E2E_VAULT!, imagePath)).catch(() => {})
+    }
+  }
 })

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { createWikiTargetResolver } from '../shared/linkResolve.js'
+import { createWikiTargetDetailsResolver, naturalPathCompare, type WikiTargetDetails } from '../shared/linkResolve.js'
 import {
   analyzeDirectMarkdownReferences, analyzeMarkdownDependencies,
   type MarkdownRewriteRange, type PortableMarkdownReference,
@@ -25,8 +25,13 @@ export interface MappedBundleResource extends ValidatedBundleResource {
   originalPath: string
 }
 
+export interface BundleRewriteDiagnostics {
+  /** Ambiguous reference occurrences that could not keep their original candidates. */
+  degradedNavigation: number
+}
+
 export async function rewriteNoteBundle(
-  bundle: Bundle, graph: Graph, mapping: ReadonlyMap<string, string>, existingNotes: readonly string[], signal: AbortSignal,
+  bundle: Bundle, graph: Graph, mapping: ReadonlyMap<string, string>, existingNotes: readonly string[], signal: AbortSignal, diagnostics?: BundleRewriteDiagnostics,
 ): Promise<Map<string, MappedBundleResource>> {
   if (mapping.size !== bundle.resources.size || new Set(mapping.values()).size !== mapping.size) fail()
   function dest(path: string): string {
@@ -34,14 +39,34 @@ export async function rewriteNoteBundle(
     if (!value) fail()
     return value
   }
-  const incoming = [...bundle.resources.values()].filter(resource => resource.raw !== undefined)
-    .map(resource => logical(dest(resource.path)))
+  const notes = [...bundle.resources.values()].filter(resource => resource.raw !== undefined)
+  const originalPaths = new Map(notes.map(resource => [logical(resource.path.slice('vault/'.length)), resource.path]))
+  const incoming = notes.map(resource => logical(dest(resource.path)))
   const inventory = [...new Set([...existingNotes, ...incoming])].sort()
-  const resolve = createWikiTargetResolver(inventory)
+  const resolveOriginal = createWikiTargetDetailsResolver([...originalPaths.keys()].sort())
+  const resolve = createWikiTargetDetailsResolver(inventory)
+  const resolveCold = createWikiTargetDetailsResolver([...inventory].sort(naturalPathCompare))
+  // Cold rebuilds use the tree's natural order; the warm LinkIndex appends
+  // newly created documents. Both must agree with canonical archive order.
+  const resolveAppended = createWikiTargetDetailsResolver([...existingNotes, ...incoming])
+  let degradedNavigation = 0
+  const mappedCandidates = new WeakMap<readonly string[], readonly string[]>()
+  const signatureCache = new WeakMap<readonly string[], string>()
+  const sameOrder = (left: readonly string[], right: readonly string[]) =>
+    left.length === right.length && left.every((item, i) => right[i] === item)
+  function ambiguousSignature(match: WikiTargetDetails): string | undefined {
+    if (!match.ambiguous) return undefined
+    let signature = signatureCache.get(match.candidates)
+    if (!signature) {
+      signature = digest(JSON.stringify([match.priority, match.candidates]))
+      signatureCache.set(match.candidates, signature)
+    }
+    return signature
+  }
   const sourceAnalyses = new Map<string, ReturnType<typeof analyzeDirectMarkdownReferences>>()
   const sourceEdits = new Map<string, Map<number, MarkdownRewriteRange & { replacement: string }>>()
 
-  function edit(ref: ContentRef | NavRef, replacement: string) {
+  function edit(ref: ContentRef | NavRef, replacement: string, fallbackLabel?: string) {
     const path = doc(ref.source.path)
     const resource = bundle.resources.get(path)
     if (resource?.raw === undefined) fail()
@@ -61,17 +86,27 @@ export async function rewriteNoteBundle(
       || ((ref.kind === 'include' || ref.kind === 'snippet')
         && resolveLogicalResourceReference(owner, found.authoredTarget) === replacement.slice(2))) return
     if (resource.kinds.has('snippet')) fail('conflicting-bundle-resource-use')
+    // Use a parser-owned alias span only when available; a provably
+    // nonbinding target is more important than matching the old label.
+    const withAlias = fallbackLabel !== undefined && found.wikiAliasRewrite
+    const span = withAlias || found.rewrite
+    if (withAlias) {
+      const suffix = withAlias.expectedText.slice(found.rewrite.expectedText.length)
+      replacement += suffix + withAlias.separator + fallbackLabel
+    }
     const ranges = sourceEdits.get(path) ?? new Map()
-    const prev = ranges.get(found.rewrite.startOffset)
-    if (prev && (prev.endOffset !== found.rewrite.endOffset || prev.replacement !== replacement)) fail()
-    ranges.set(found.rewrite.startOffset, { ...found.rewrite, replacement })
+    const prev = ranges.get(span.startOffset)
+    if (prev && (prev.endOffset !== span.endOffset || prev.replacement !== replacement)) fail()
+    ranges.set(span.startOffset, { ...span, replacement })
     sourceEdits.set(path, ranges)
+    return Boolean(withAlias)
   }
 
   const contentKey = (ref: PortableMarkdownReference, source: string, target: string) =>
     JSON.stringify([source, ref.source.line, ref.kind, target])
-  const navigationKey = (ref: NavRef, source: string, target: string | null, ambiguous: boolean) =>
-    JSON.stringify([source, ref.source.line, ref.kind, target, ambiguous, ref.anchor, ref.wikiAlias])
+  const navigationKey = (
+    ref: NavRef, source: string, target: string | null, ambiguity?: string, alias = ref.wikiAlias,
+  ) => JSON.stringify([source, ref.source.line, ref.kind, target, ambiguity, ref.anchor, alias])
   const count = (bag: Map<string, number>, key: string) => bag.set(key, 1 + (bag.get(key) ?? 0))
   const expectedContent = new Map<string, number>()
   const expectedNavigation = new Map<string, number>()
@@ -85,10 +120,41 @@ export async function rewriteNoteBundle(
   for (const { reference, path, ambiguous } of graph.navigation) {
     signal.throwIfAborted()
     const source = logical(dest(doc(reference.source.path)))
+    if (reference.kind === 'anchor') {
+      count(expectedNavigation, navigationKey(reference, source, source))
+      continue
+    }
     const current = resolve(reference.target, source)
-    if (ambiguous) fail('ambiguous-bundle-navigation')
-    const next = path ? logical(dest(path)) : null
-    if (reference.kind !== 'anchor' && (current.target !== next || current.ambiguous)) {
+    let next = path ? logical(dest(path)) : null
+    let alias = reference.wikiAlias
+    let ambiguity: string | undefined
+    if (ambiguous) {
+      const original = resolveOriginal(reference.target, reference.source.path.slice('vault/'.length))
+      if (!original.ambiguous) fail()
+      let expected = mappedCandidates.get(original.candidates)
+      if (!expected) {
+        expected = original.candidates.map(candidate => {
+          const path = originalPaths.get(candidate)
+          return path ? logical(dest(path)) : fail()
+        })
+        mappedCandidates.set(original.candidates, expected)
+      }
+      const appended = resolveAppended(reference.target, source)
+      const cold = resolveCold(reference.target, source)
+      if (current.target === next && current.priority === original.priority && appended.priority === original.priority
+        && cold.priority === original.priority
+        && sameOrder(expected, current.candidates) && sameOrder(expected, appended.candidates)
+        && sameOrder(expected, cold.candidates)
+        && !cold.candidates.some((candidate, i) => i > 0 && naturalPathCompare(cold.candidates[i - 1]!, candidate) === 0)) {
+        ambiguity = ambiguousSignature(current)
+      } else {
+        // No externally supplied manifest claims can authorize an existing
+        // Vault candidate, and losing competitors cannot choose a winner.
+        next = null
+        degradedNavigation += 1
+      }
+    }
+    if (!ambiguity && (ambiguous || current.target !== next || current.ambiguous)) {
       let safe = next
       if (!safe) {
         // An explicit missing address prevents fallback to an existing
@@ -97,9 +163,10 @@ export async function rewriteNoteBundle(
         safe = stem
         for (let suffix = 1; resolve('@/' + safe, source).target; suffix++) safe = stem + '-' + suffix
       }
-      edit(reference, '@/' + safe + (reference.kind === 'link' ? '.md' : ''))
+      const fallbackLabel = reference.kind === 'wiki' && alias === undefined ? reference.authoredTarget : undefined
+      if (edit(reference, '@/' + safe + (reference.kind === 'link' ? '.md' : ''), fallbackLabel)) alias = fallbackLabel
     }
-    count(expectedNavigation, navigationKey(reference, source, next, false))
+    count(expectedNavigation, navigationKey(reference, source, next, ambiguity, alias))
   }
 
   const results = new Map<string, MappedBundleResource>()
@@ -140,14 +207,17 @@ export async function rewriteNoteBundle(
     if (ref.relation === 'external' && ref.kind === 'image') externalImages += 1
     if (ref.relation === 'content') count(actualContent, contentKey(ref, ref.source.path, ref.target))
     if (ref.relation === 'navigation') {
-      const match = ref.kind === 'anchor'
-        ? { target: ref.source.path, ambiguous: false } : resolve(ref.target, ref.source.path)
-      count(actualNavigation, navigationKey(ref, ref.source.path, match.target, match.ambiguous))
+      if (ref.kind === 'anchor') count(actualNavigation, navigationKey(ref, ref.source.path, ref.source.path))
+      else {
+        const match = resolve(ref.target, ref.source.path)
+        count(actualNavigation, navigationKey(ref, ref.source.path, match.target, ambiguousSignature(match)))
+      }
     }
   }
   const equal = (left: Map<string, number>, right: Map<string, number>) =>
     left.size === right.size && [...left].every(([signature, n]) => right.get(signature) === n)
   if (externalImages !== graph.externalImages || !equal(expectedContent, actualContent)
     || !equal(expectedNavigation, actualNavigation)) fail()
+  if (diagnostics) diagnostics.degradedNavigation = degradedNavigation
   return results
 }

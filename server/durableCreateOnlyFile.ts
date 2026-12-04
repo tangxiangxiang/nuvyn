@@ -54,7 +54,8 @@ async function verifyCreatedDurableFile(owned: CreatedDurableFile): Promise<void
   }
 }
 
-export async function removeCreatedDurableFile(owned: CreatedDurableFile): Promise<void> {
+export async function removeCreatedDurableFile(owned: CreatedDurableFile,
+  options?: { afterUnlink?: () => Promise<void>; syncParent?: () => Promise<void> }): Promise<void> {
   await verifyCreatedDurableFile(owned)
   await durableArtifactTestHooks?.beforeDurableArtifactUnlink?.(owned.path)
   // The hook models an external writer between the first proof and unlink.
@@ -62,7 +63,9 @@ export async function removeCreatedDurableFile(owned: CreatedDurableFile): Promi
   // replacement; the remaining portable check/use window is documented.
   await verifyCreatedDurableFile(owned)
   await fs.unlink(owned.path)
-  await syncParentDirectoryBestEffort(owned.path)
+  await options?.afterUnlink?.()
+  if (options?.syncParent) await options.syncParent()
+  else await syncParentDirectoryBestEffort(owned.path)
 }
 
 /** Capture a recovery-discovered artifact. A missing path is not an error;

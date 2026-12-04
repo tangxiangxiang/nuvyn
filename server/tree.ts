@@ -8,7 +8,10 @@ import type { Database as DatabaseT } from 'better-sqlite3'
 import { getDocumentMetadata } from './documentMetadata.js'
 import { pendingBundleFolders, pendingNoteImportPaths } from './noteImportTransaction.js'
 import { classifyDiaryPath } from '../shared/diaryProtocol.js'
-import { NUVYN_VAULT_DIRECTORY } from './technicalNamespace.js'
+import { naturalPathCompare } from '../shared/linkResolve.js'
+import { NUVYN_NOTE_IMPORT_STAGE_PREFIX, NUVYN_VAULT_DIRECTORY } from './technicalNamespace.js'
+
+export { naturalPathCompare } from '../shared/linkResolve.js'
 
 // `PostSummary` and `TreeNode` are owned by the client (src/lib/api.ts). The
 // server is intentionally not in the type-check graph (no tsconfig include),
@@ -38,7 +41,7 @@ async function* walk(
     // path containing a dot, so user content can never legitimately live
     // inside a dot-prefixed directory — this filter is purely a hygiene
     // boundary for Nuvyn's own bookkeeping, not a security check.
-    if (name === '.git' || name === NUVYN_VAULT_DIRECTORY) continue
+    if (name === '.git' || name === NUVYN_VAULT_DIRECTORY || name.startsWith(NUVYN_NOTE_IMPORT_STAGE_PREFIX)) continue
     const abs = path.join(dir, name)
     const rel = prefix ? `${prefix}/${name}` : name
     if (entry.isDirectory()) {
@@ -62,15 +65,6 @@ function nameFromPath(p: string): string {
 
 function emptyFrontmatter(): ReturnType<typeof readFrontmatter> {
   return { tags: [], firstHeading: null, title: null, created: null, updated: null, summary: null }
-}
-
-const naturalCollator = new Intl.Collator(undefined, {
-  numeric: true,
-  sensitivity: 'base',
-})
-
-export function naturalPathCompare(a: string, b: string): number {
-  return naturalCollator.compare(a, b)
 }
 
 export function readFrontmatter(file: string): {

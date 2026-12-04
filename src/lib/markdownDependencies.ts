@@ -350,6 +350,8 @@ export type DirectMarkdownReference = MarkdownDependency & {
   rewrite?: MarkdownRewriteRange
   /** Full authored destination for replacing a Board or authenticated URL. */
   destinationRewrite?: MarkdownRewriteRange
+  /** Target plus untouched suffix, with the alias separator escaped for its context. */
+  wikiAliasRewrite?: MarkdownRewriteRange & { separator: string }
 }
 
 export interface DirectMarkdownAnalysis {
@@ -443,10 +445,22 @@ export function analyzeDirectMarkdownReferences(raw: string, path: string, optio
       const wiki = getDeferredWiki(child)
       let rewrite: MarkdownRewriteRange | undefined
       let destinationRewrite: MarkdownRewriteRange | undefined
+      let wikiAliasRewrite: DirectMarkdownReference['wikiAliasRewrite']
       if (wiki) {
         const leading = expression.slice(2).search(/\S/u)
         if (column >= 0 && leading >= 0 && expression.slice(2 + leading).startsWith(wiki.ref)) {
-          rewrite = rangeAt(line, column + 2 + leading, wiki.ref)
+          const startColumn = column + 2 + leading
+          rewrite = rangeAt(line, startColumn, wiki.ref)
+          if (options?.portable && rewrite && wiki.alias === undefined && expression.endsWith(']]')) {
+            const suffix = expression.slice(2 + leading + wiki.ref.length, -2)
+            const tableCell = token.meta?.nuvynTableCell === true
+            const spelling = tableCell ? suffix.replaceAll('|', '\\|') : suffix
+            const range = rangeAt(line, startColumn, wiki.ref + spelling)
+            if (range) wikiAliasRewrite = {
+              ...range,
+              separator: /\|\s*$/u.test(suffix) ? '' : tableCell ? '\\|' : '|',
+            }
+          }
         }
       } else if (dependency.kind !== 'anchor' && (options?.portable || dependency.kind !== 'board')) {
         const definition = child.meta.definition as Definition | undefined
@@ -466,7 +480,7 @@ export function analyzeDirectMarkdownReferences(raw: string, path: string, optio
         }
       }
       references.push({ ...dependency, authoredTarget: wiki?.ref ?? href, rewrite,
-        ...(destinationRewrite ? { destinationRewrite } : {}) })
+        ...(destinationRewrite ? { destinationRewrite } : {}), ...(wikiAliasRewrite ? { wikiAliasRewrite } : {}) })
     }
   }
   return { references, unmapped }

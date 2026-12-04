@@ -95,6 +95,7 @@ export async function planNoteBundle(
   let entryPath: string | null = null
   let results = new Map<string, MappedBundleResource>()
   const imageParents = []
+  const diagnostics = { degradedNavigation: 0 }
   if (!skipped) {
     const rootDir = dirname(bundle.entry.path)
     const localPrefix = rootDir + '/'
@@ -153,7 +154,7 @@ export async function planNoteBundle(
         if (imagePaths.some(value => contents.has(alias(basename(value))))) fail('bundle-destination-collision')
       }
     }
-    results = await rewriteNoteBundle(bundle, graph, mapping, existingNotePaths, signal)
+    results = await rewriteNoteBundle(bundle, graph, mapping, existingNotePaths, signal, diagnostics)
     if ([...results.values()].reduce((total, file) => total + file.bytes.byteLength, 0) > NOTE_BUNDLE_LIMITS.expandedBytes) fail('resource-limit')
     entryPath = mapping.get(bundle.entry.path)!
   }
@@ -168,6 +169,7 @@ export async function planNoteBundle(
   const preview = {
     folder, strategy, title: main.metadata.title, conflict, skipped, entryPath,
     documentCount, resourceCount, externalImages: graph.externalImages,
+    degradedNavigation: diagnostics.degradedNavigation,
     missingNavigation: graph.navigation.filter(ref => ref.path === null && ref.reference.kind !== 'anchor').length,
   }
   const revision = hash(JSON.stringify([

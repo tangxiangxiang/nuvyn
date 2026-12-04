@@ -509,7 +509,7 @@ describe('Markdown Bundle import', () => {
     const { buildMarkdownBundle } = await import('../../src/lib/markdownBundle.js')
     const boardId = '8a1c2544-dad0-4f20-a593-7bbc59882921'
     const snippet = '\uFEFF// source\r\nclass Main {}\r\n'
-    const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNkAAAAAgABSK+kcQAAAABJRU5ErkJggg==', 'base64'))
+    const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAMAAAACAQMAAACnuvRZAAAABlBMVEX/AAAAAP9sof2OAAAADElEQVQI12NgYHgAAADkAOF67cd7AAAAAElFTkSuQmCC', 'base64'))
     const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>')
     const snapshot = {
       path: 'inbox/bundle-notes', title: 'Bundle Notes', filename: 'bundle-notes.md',
@@ -588,4 +588,143 @@ describe('Markdown Bundle import', () => {
     expect(auth.db.prepare('SELECT * FROM note_image_identity').all()).toEqual([])
     expect(getDocumentMetadata(auth.db, 'literature/bundle-notes/bundle-notes')).toBeNull()
   })
+})
+
+it('round-trips effective dependencies between independent Vaults through real Bundle export and import', async () => {
+  const { createHash } = await import('node:crypto')
+  const { buildMarkdownBundle } = await import('../../src/lib/markdownBundle.js')
+  const { createNoteMarkdownParser } = await import('../../src/lib/noteMarkdownParser.js')
+  const { expandMarkdownResources } = await import('../../src/lib/markdownResources.js')
+  const { analyzeNoteBundleGraph } = await import('../noteBundleGraph.js')
+  const { readNoteBundle } = await import('../noteBundleManifest.js')
+  const signal = new AbortController().signal
+  const source = await fs.mkdtemp(path.join(os.tmpdir(), 'nuvyn-source-vault-'))
+  const rootPath = 'inbox/project'
+  const note = [
+    '# Project',
+    '[[lock#section|锁机制]] · [[./a/lock#section|Known]] · [[unbundled#heading|Missing]]',
+    '<!--@include: ./a/lock.md-->',
+    '<!--@include: ./b/lock.md-->',
+    '![Image][sample]\n\n[Download][sample]\n\n[sample]: @/attachments/sample.png',
+    '![Remote](https://example.invalid/not-downloaded.png)',
+  ].join('\n\n')
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAMAAAACAQMAAACnuvRZAAAABlBMVEX/AAAAAP9sof2OAAAADElEQVQI12NgYHgAAADkAOF67cd7AAAAAElFTkSuQmCC', 'base64')
+  const snippet = '\ufeff// #region target\r\nconst keep = 17\r\n// #endregion target\r\nconst omit = 21\r\n'
+  const sourceEntries = new Map<string, string | Uint8Array>([
+    [rootPath + '.md', note],
+    ['inbox/a/lock.md', '# Section\n\n<!--@include: @/literature/shared.md{1-2}-->\n\n<<< @/literature/example.ts#target'],
+    ['inbox/b/lock.md', '# Section\n\nSecond candidate.'],
+    ['literature/shared.md', 'Selected external-directory Include.\n\n![Outside range](./never-required.png)'],
+    ['literature/example.ts', snippet],
+    ['inbox/unbundled.md', '# Heading'],
+    ['attachments/sample.png', png],
+  ])
+  const checked = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+  const paths = [...sourceEntries.keys()].filter(name => name.endsWith('.md')).map(name => name.slice(0, -3))
+  const resolver = (vault: string) => async ({ kind, path: logical }: { kind: string; path: string }) => ({
+    content: kind === 'image' ? await fs.readFile(path.join(vault, logical))
+      : await fs.readFile(path.join(vault, logical), 'utf8'),
+    verify: async () => true,
+  })
+  const exportFrom = (vault: string, logical: string, raw: string, notePaths: string[]) => buildMarkdownBundle({
+    path: logical, raw, title: 'Project', filename: 'project.md',
+  }, { notePaths, read: resolver(vault), board: async () => { throw Error('Unexpected editable Board') } }, signal)
+  try {
+    for (const [name, content] of sourceEntries) {
+      const file = path.join(source, name)
+      await fs.mkdir(path.dirname(file), { recursive: true })
+      await fs.writeFile(file, content)
+    }
+    await fs.writeFile(path.join(root, 'archive/lock.md'), 'Unrelated existing candidate')
+    await fs.writeFile(path.join(root, 'archive/unbundled.md'), 'Unrelated existing link')
+    const first = await exportFrom(source, rootPath, note, paths)
+    expect(first.manifest.externalResources).toHaveLength(1)
+    const zip = [file('project.zip', first.zip)]
+    const check = await upload('bundle-preview', zip, { folder: 'archive' })
+    expect(check.status, await check.clone().text()).toBe(200)
+    const p = await check.json()
+    expect(p).toMatchObject({ documentCount: 4, resourceCount: 2, externalImages: 1, degradedNavigation: 1 })
+    expect(await fs.readdir(path.join(root, 'archive'))).toEqual(['lock.md', 'unbundled.md'])
+    const apply = () => upload('bundle-apply', zip, { folder: 'archive', token: p.token })
+    const res = await apply()
+    expect(res.status, await res.clone().text()).toBe(200)
+    const result = await res.json()
+    expect(result).toMatchObject({ paths: expect.arrayContaining(['archive/project/project']), resourceCount: 2, degradedNavigation: 1 })
+    const destination = 'archive/project/project'
+    const id = getDocumentMetadata(auth.db, destination)!.id
+    expect(id).toMatch(/^[a-f0-9-]+$/u)
+    expect(await (await apply()).json()).toEqual(result)
+    expect(getDocumentMetadata(auth.db, destination)!.id).toBe(id)
+    const saved = await fs.readFile(path.join(root, destination + '.md'), 'utf8')
+    expect(saved).toMatch(/\[\[@\/nuvyn-unbundled\/[^#]+#section\|锁机制\]\]/u)
+    expect(await fs.readFile(path.join(root, 'archive/lock.md'), 'utf8')).toBe('Unrelated existing candidate')
+    const provenance = auth.db.prepare('SELECT path, sha256, resource_id FROM note_image_identity').all()
+    expect(provenance).toEqual([expect.objectContaining({ sha256: checked(png), resource_id: expect.any(String) })])
+
+    const reader = async (raw: string, logical: string, vault: string) => expandMarkdownResources(raw, {
+      md: createNoteMarkdownParser(), sourcePath: logical, signal,
+      resourceResolver: { read: async ({ kind, path }) => ({ kind, path, ...await resolver(vault)({ kind, path }) }) },
+    })
+    const before = await reader(note, rootPath, source)
+    const after = await reader(saved, destination, root)
+    for (const expanded of [before, after]) {
+      expect(expanded.markdown).toContain('Selected external-directory Include.')
+      expect(expanded.markdown).toContain('const keep = 17')
+      expect(expanded.markdown).not.toContain('const omit')
+      expect(expanded.markdown).not.toContain('never-required')
+    }
+
+    const second = await exportFrom(root, destination, saved, ['archive/lock', 'archive/unbundled', ...result.paths])
+    const reopened = await readNoteBundle(second.zip, signal)
+    const graph = await analyzeNoteBundleGraph(reopened, signal)
+    expect(graph.externalImages).toBe(1)
+    expect(graph.navigation.filter(item => item.path === null).map(item => item.reference.wikiAlias)).toEqual(['锁机制', 'Missing'])
+    expect(graph.navigation.find(item => item.reference.wikiAlias === 'Known')?.path).toMatch(/\/a\/lock\.md$/u)
+    for (const row of second.manifest.resources) {
+      const resource = reopened.resources.get(row.bundlePath)!
+      expect(checked(resource.bytes)).toBe(row.sha256)
+      if (resource.kinds.has('snippet')) expect(Buffer.from(resource.bytes).toString('utf8')).toBe(snippet)
+      if (resource.kinds.has('image')) expect(Buffer.from(resource.bytes)).toEqual(png)
+    }
+  } finally { await fs.rm(source, { recursive: true, force: true }) }
+})
+
+it.each([false, true])('excludes retained Bundle staging files from Vault views and Git (existing repository: %s)', async existing => {
+  const { ensureRepo } = await import('../history/repo.js')
+  const git = await import('../history/git.js')
+  const { scanKnowledgeIntegrity } = await import('../knowledgeIntegrity.js')
+  const { listVaultNotePaths } = await import('../tree.js')
+  const signal = new AbortController().signal
+  const oldIgnore = '# user settings\ncustom-local-file\n'
+  if (existing) {
+    await git.initRepo(root)
+    await fs.writeFile(path.join(root, '.gitignore'), oldIgnore)
+  }
+  await ensureRepo(root)
+  if (existing) expect(await fs.readFile(path.join(root, '.gitignore'), 'utf8')).toBe(oldIgnore)
+
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAMAAAACAQMAAACnuvRZAAAABlBMVEX/AAAAAP9sof2OAAAADElEQVQI12NgYHgAAADkAOF67cd7AAAAAElFTkSuQmCC', 'base64')
+  const retained = [
+    ['literature/nested/sub/.nuvyn-import-foreign.md', Buffer.from('[[not-a-real-link]]')],
+    ['attachments/images/.nuvyn-import-opaque', png],
+    ['attachments/images/nested/.nuvyn-import-foreign.png', png],
+  ] as const
+  for (const [name, content] of retained) {
+    await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true })
+    await fs.writeFile(path.join(root, name), content)
+  }
+  await fs.writeFile(path.join(root, 'literature/real.md'), '# Actual Note')
+  await fs.writeFile(path.join(root, 'attachments/images/real.png'), png)
+  const attachments = await app.fetch(withAuthCookie(auth, new Request(origin + '/api/attachments')))
+  expect(attachments.status).toBe(200)
+  const catalog = await attachments.text()
+  expect(catalog).toContain('real.png')
+  expect(catalog).not.toContain('.nuvyn-import-')
+  expect(await listVaultNotePaths(root, signal)).toEqual(['literature/real'])
+  expect(await scanKnowledgeIntegrity({ root, db: auth.db, signal })).toMatchObject({ total: 1, checked: 1, issues: [] })
+
+  const listed = await git.status(root)
+  expect(listed.some(item => item.path === 'literature/real.md')).toBe(true)
+  expect(listed.some(item => item.path.includes('.nuvyn-import-'))).toBe(false)
+  for (const [name, content] of retained) expect(await fs.readFile(path.join(root, name))).toEqual(content)
 })

@@ -282,6 +282,14 @@ jobs:
           DOCKER_IMAGE=nuvyn-ci-smoke \
             npm run test:deployment-vault-lifecycle
 
+      - name: Install locked dependencies for Note Bundle test harness
+        run: npm ci
+
+      - name: Run packaged Note Bundle import and crash recovery
+        env:
+          DOCKER_IMAGE: nuvyn-ci-smoke
+        run: node --import tsx scripts/docker-note-bundle-smoke.ts
+
   auth-browser:
     runs-on: ubuntu-latest
     timeout-minutes: 20
