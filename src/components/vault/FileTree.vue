@@ -151,10 +151,10 @@ async function executeBatch(plan: NoteBatchPreview, updateReferences: boolean) {
   }
 }
 
-function openFolderMove(source: string, target: string | null = null) {
-  if (!canSelectRow({ path: source }) || !findNode(props.tree, source, 'folder')) return
+function openSingleMove(source: string, kind: TreeNode['kind'], target: string | null = null) {
+  if (!canSelectRow({ path: source }) || !findNode(props.tree, source, kind)) return
   batchFailure.value = null
-  batchRequest.value = { action: 'move', entries: [{ path: source, kind: 'folder' }], ...(target === null ? {} : { destination: target }) }
+  batchRequest.value = { action: 'move', entries: [{ path: source, kind }], ...(target === null ? {} : { destination: target }) }
 }
 function archiveFolder(source: string) {
   if (!canSelectRow({ path: source })) return
@@ -377,9 +377,9 @@ function onTreeKeydown(e: KeyboardEvent) {
     if (touchSelection.value) selectRow(node.path, node.kind, 'toggle')
     else if (node.kind === 'folder') toggle(node.path)
     else emit('select', node.path, 'pinned')
-  } else if (e.key.toLowerCase() === 'm' && e.altKey && (selectedRows.value.size || node.kind === 'folder')) {
+  } else if (e.key.toLowerCase() === 'm' && e.altKey && (selectedRows.value.size || canSelectRow(node))) {
     if (selectedRows.value.size) openBatch('move')
-    else openFolderMove(node.path)
+    else openSingleMove(node.path, node.kind)
   } else if (e.key === 'F2') {
     void onRequestRename(node.path, node.kind)
   } else if (e.key === 'Delete') {
@@ -533,7 +533,7 @@ async function onRootDrop(e: DragEvent) {
   rootDragDepth.value = 0
   if (!src) return
   if (srcKind === 'folder') {
-    if (src.includes('/')) openFolderMove(src, '')
+    if (src.includes('/')) openSingleMove(src, 'folder', '')
     return
   }
   // Reject moves of protected roots (the three top-level folders are part
@@ -807,7 +807,7 @@ async function onMove(srcPath: string, targetFolder: string, srcKind: 'file' | '
       toast.error(t('file_tree.move_into_self'))
       return
     }
-    openFolderMove(srcPath, targetFolder)
+    openSingleMove(srcPath, 'folder', targetFolder)
     return
   }
   try {
@@ -964,7 +964,7 @@ async function onCreateIn(folder: string, kind: 'file' | 'folder') {
         @request-rename="onRequestRename"
         @delete="onDelete"
         @move="onMove"
-        @request-folder-move="openFolderMove"
+        @request-move="openSingleMove"
         @archive-folder="archiveFolder"
         @create-in="onCreateIn"
         @archive-note="onArchiveNote"

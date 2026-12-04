@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { flushPromises } from "@vue/test-utils"
 import FileTree from '../FileTree.vue'
+import NoteBatchDialog from '../NoteBatchDialog.vue'
 import type { TreeNode } from '../../../lib/api'
 import { installDialogMocks } from '../../../__test-helpers__/dialogs'
 import { useScopeFilter } from '../../../composables/vault/useScopeFilter'
@@ -85,6 +86,25 @@ describe('FileTree context menu', () => {
     w.unmount()
   })
 
+  it('opens the move dialog for a single file from its context menu', async () => {
+    const w = mount(FileTree, { props: { tree: TREE, currentPath: null }, attachTo: document.body })
+    await w.get('[data-tree-key="folder:archive"] .chevron').trigger('click')
+
+    const file = w.get('[data-tree-key="file:archive/permanent"]')
+    await file.trigger('contextmenu')
+    const move = Array.from(document.querySelectorAll<HTMLButtonElement>('.tree-context-menu button'))
+      .find(button => button.textContent?.includes('移动到…'))
+    expect(move).toBeDefined()
+    move!.click()
+    await w.vm.$nextTick()
+
+    expect(w.getComponent(NoteBatchDialog).props('request')).toEqual({
+      action: 'move',
+      entries: [{ path: 'archive/permanent', kind: 'file' }],
+    })
+    w.unmount()
+  })
+
   it('right-click on a file inside inbox shows file actions without properties', async () => {
     const w = mount(FileTree, { props: { tree: TREE, currentPath: null }, attachTo: document.body })
     await w.vm.$nextTick()
@@ -137,6 +157,7 @@ describe('FileTree context menu', () => {
     expect(menu!.textContent).toContain('新建文件夹')
     // Name-modifying ops remain blocked — the folder name is pinned.
     expect(menu!.textContent).not.toContain('重命名')
+    expect(menu!.textContent).not.toContain('移动到…')
     expect(menu!.textContent).not.toContain('删除')
     expect(menu!.textContent).not.toContain('查看文件历史')
     w.unmount()
@@ -265,6 +286,7 @@ describe('FileTree context menu — Diary presentation guards', () => {
     expect(menu!.textContent).not.toContain('重命名')
     expect(menu!.textContent).not.toContain('查看文件历史')
     expect(menu!.textContent).toContain('导出 PDF')
+    expect(menu!.textContent).not.toContain('移动到…')
     expect(menu!.textContent).toContain('删除')
     expect(managedRow.attributes('draggable')).toBe('false')
     w.unmount()

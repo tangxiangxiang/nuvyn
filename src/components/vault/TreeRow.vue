@@ -72,7 +72,7 @@ const emit = defineEmits<{
   rename: [oldPath: string, newName: string, kind: 'file' | 'folder']
   'request-rename': [path: string, kind: 'file' | 'folder']
   delete: [path: string, kind: 'file' | 'folder']
-  'request-folder-move': [path: string]
+  'request-move': [path: string, kind: 'file' | 'folder']
   'archive-folder': [path: string]
   move: [srcPath: string, targetFolder: string, srcKind: 'file' | 'folder']
   'create-in': [folder: string, kind: 'file' | 'folder']
@@ -488,9 +488,9 @@ function pinRow() {
           <NButton v-if="canImportInRow" attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('import-documents', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileImport /></NIcon>{{ t('note_import.menu') }}</NButton>
           <NButton v-if="canImportInRow && !isFolderBundleExcludedPath(node.path)" attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('export-folder', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileExport /></NIcon>{{ t('file_tree.export_document') }}</NButton>
         </template>
-        <div v-if="canRenameRow || canArchive" class="tree-menu-label">{{ t('file_tree.organize') }}</div>
+        <div v-if="canRenameRow || canArchive || isBatchRow" class="tree-menu-label">{{ t('file_tree.organize') }}</div>
         <NButton v-if="canRenameRow" attr-type="button" text :bordered="false" @click="menuAction(() => emit('request-rename', node.path, node.kind))"><NIcon class="menu-icon" aria-hidden="true"><Pencil /></NIcon>{{ t('file_tree.rename') }}<kbd>F2</kbd></NButton>
-        <NButton v-if="canMoveFolder" attr-type="button" text :bordered="false" @click="menuAction(() => emit('request-folder-move', node.path))"><NIcon class="menu-icon" aria-hidden="true"><Folder /></NIcon>{{ t('file_tree.move_to') }}<kbd>Alt+M</kbd></NButton>
+        <NButton v-if="isBatchRow" attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('request-move', node.path, node.kind) })"><NIcon class="menu-icon" aria-hidden="true"><Folder /></NIcon>{{ t('file_tree.move_to') }}<kbd>Alt+M</kbd></NButton>
         <NButton v-if="canMoveFolder && !node.path.startsWith('archive/')" attr-type="button" text :bordered="false" @click="menuAction(() => emit('archive-folder', node.path))"><NIcon class="menu-icon" aria-hidden="true"><Archive /></NIcon>{{ t('file_tree.archive') }}</NButton>
         <NButton v-if="canArchive" attr-type="button" text :bordered="false" @click="menuAction(() => emit('archive-note', node.path))"><NIcon class="menu-icon" aria-hidden="true"><Archive /></NIcon>{{ t('file_tree.archive') }}</NButton>
         <div v-if="!isFolder" class="tree-menu-label">{{ t('file_tree.document') }}</div>
@@ -525,7 +525,7 @@ function pinRow() {
         @rename="(oldP, n, kind) => emit('rename', oldP, n, kind)"
         @request-rename="(p, kind) => emit('request-rename', p, kind)"
         @delete="(p, kind) => emit('delete', p, kind)"
-        @request-folder-move="p => emit('request-folder-move', p)"
+        @request-move="(p, kind) => emit('request-move', p, kind)"
         @archive-folder="p => emit('archive-folder', p)"
         @move="(src, folder, srcKind) => emit('move', src, folder, srcKind)"
         @create-in="(folder, kind) => emit('create-in', folder, kind)"
