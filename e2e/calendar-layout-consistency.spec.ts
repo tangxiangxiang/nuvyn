@@ -92,9 +92,11 @@ async function measureResponsiveCalendar(calendar: Locator) {
 }
 
 const responsiveViewports = [
-  { width: 2560, height: 1440 },
-  { width: 1920, height: 1240 },
-  { width: 1920, height: 1080 },
+  { width: 2560, height: 1440, calendarWidth: 1160 },
+  { width: 1920, height: 1240, calendarWidth: 992 },
+  { width: 1920, height: 1080, calendarWidth: 992 },
+  { width: 1920, height: 940, calendarWidth: 992 },
+  { width: 1920, height: 700, calendarWidth: 992 },
   { width: 1440, height: 900 },
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -129,11 +131,11 @@ test('calendar width and six row heights adapt to the viewport while Diary and L
     expect(metrics.columnLefts, label).toHaveLength(7)
     expect(Math.max(...metrics.rowHeights) - Math.min(...metrics.rowHeights), `${label} unequal week heights`).toBeLessThan(0.6)
     expect(Math.max(...metrics.columnWidths) - Math.min(...metrics.columnWidths), `${label} unequal day widths`).toBeLessThan(0.6)
-    const expectedWidth = Math.min(metrics.surface.contentWidth, 800)
+    const expectedWidth = Math.min(metrics.surface.contentWidth, viewport.calendarWidth ?? 800)
     expect(Math.abs(metrics.shell.width - expectedWidth), `${label} width adapts to available space`).toBeLessThanOrEqual(1)
     expect(Math.abs(metrics.shell.y - metrics.surface.usableTop), `${label} calendar starts at the page's top padding`).toBeLessThanOrEqual(1)
     expect(metrics.rowHeights[0], `${label} minimum row height`).toBeGreaterThanOrEqual(viewport.width <= 900 ? 67 : 79)
-    expect(metrics.rowHeights[0], `${label} maximum row height`).toBeLessThanOrEqual(viewport.width <= 900 ? 96 : 80)
+    expect(metrics.rowHeights[0], `${label} maximum row height`).toBeLessThanOrEqual(viewport.width <= 900 ? 96 : expectedWidth / 10 + 0.1)
     expect(metrics.surface.overflowY, `${label} scroll behavior`).toBe('auto')
     expect(metrics.surface.scrollbarWidth, `${label} hidden scrollbar`).toBe('none')
     expect(metrics.surface.touchAction, `${label} preserves browser vertical touch scrolling`).toContain('pan-y')
@@ -197,7 +199,9 @@ test('calendar width and six row heights adapt to the viewport while Diary and L
 
   const diaryRowHeight = (width: number, height: number) => responsiveMeasurements
     .find(metric => metric.workspace === 'Diary' && metric.viewport.width === width && metric.viewport.height === height)!.rowHeights[0]!
-  expect(diaryRowHeight(2560, 1440)).toBe(80)
+  expect(diaryRowHeight(2560, 1440)).toBeCloseTo(116, 1)
+  expect(diaryRowHeight(1920, 940)).toBeCloseTo(99.2, 1)
+  expect(diaryRowHeight(1920, 700)).toBeLessThan(diaryRowHeight(1920, 940))
   expect(diaryRowHeight(1440, 900)).toBe(80)
   expect(diaryRowHeight(1280, 800)).toBeGreaterThan(diaryRowHeight(844, 390))
 

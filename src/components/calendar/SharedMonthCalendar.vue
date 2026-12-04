@@ -411,12 +411,15 @@ function selectDate(date: string, event: MouseEvent) {
   --calendar-grid-line: color-mix(in srgb, var(--nuvyn-border) 65%, transparent);
   --calendar-header-row-height: 102px;
   --calendar-cell-min-height: 80px;
+  /* Preserve the compact desktop proportions, then grow both axes on wider windows. */
+  --calendar-width: clamp(800px, calc(40vw + 224px), 1160px);
+  --calendar-cell-max-height: calc(var(--calendar-width) / 10);
   --calendar-shell-min-height: calc(var(--calendar-header-row-height) + 6 * var(--calendar-cell-min-height));
-  --calendar-shell-max-height: var(--calendar-shell-min-height);
+  --calendar-shell-max-height: calc(var(--calendar-header-row-height) + 6 * var(--calendar-cell-max-height));
   display: grid;
   flex: 1 1 0;
   align-self: center;
-  width: min(100%, 800px);
+  width: min(100%, var(--calendar-width));
   min-width: 0;
   min-height: var(--calendar-shell-min-height);
   max-height: var(--calendar-shell-max-height);
