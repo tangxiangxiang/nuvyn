@@ -26,6 +26,10 @@ test('moves a Note folder through the keyboard picker and keeps the open tab', a
     const dialog = page.getByTestId('note-batch-dialog')
     await expect(dialog).toBeVisible()
     expect((await dialog.boundingBox())!.width).toBeLessThanOrEqual(520)
+    await expect(dialog.getByText(/^(知识库根目录|Vault root)$/)).toHaveCount(0)
+    for (const root of ['inbox', 'literature', 'archive']) {
+      await expect(dialog.getByText(root, { exact: true })).toBeVisible()
+    }
     await dialog.getByText('archive', { exact: true }).click()
     await dialog.getByRole('button', { name: /检查影响|Check impact/ }).click()
     await expect(dialog.getByRole('button', { name: /^(确认执行|Confirm)$/ })).toBeEnabled()

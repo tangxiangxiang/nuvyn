@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { NAlert, NButton, NCheckbox, NInput, NModal, NTree, type TreeOption } from 'naive-ui'
-import { classifyDiaryPath } from '../../../shared/diaryProtocol'
 import type { NoteBatchEntry } from '../../../shared/noteBatchProtocol'
+import { scopeRootsFor } from '../../../shared/scopeProtocol'
 import { previewNoteBatch, type NoteBatchPreview, type NoteBatchRequest, type TreeNode } from '../../lib/api'
 import { useI18n } from '../../composables/useI18n'
 
@@ -26,21 +26,24 @@ let generation = 0
 function blocksFolder(entry: NoteBatchEntry, folder: string) {
   return entry.kind === 'folder' && (folder === entry.path || folder.startsWith(entry.path + '/'))
 }
-const folders = computed<TreeOption[]>(() => {
+const folders = computed(() => {
   const entries = props.request?.entries ?? []
+  const paths = new Set<string>()
   function build(nodes: TreeNode[]): TreeOption[] {
-    return nodes.flatMap(node => node.kind === 'folder'
-      && classifyDiaryPath(node.path) === 'outside'
-      && !entries.some(entry => blocksFolder(entry, node.path))
-      ? [{ key: node.path, label: node.name, children: build(node.children) }]
-      : [])
+    return nodes.flatMap(node => {
+      if (node.kind !== 'folder' || entries.some(entry => blocksFolder(entry, node.path))) return []
+      paths.add(node.path)
+      return [{ key: node.path, label: node.name, children: build(node.children) }]
+    })
   }
   const content = props.tree.flatMap(node => node.kind === 'folder' && node.path === '' ? node.children : [node])
-  return [{ key: '', label: t('file_tree.move_vault_root'), children: build(content) }]
+  const roots = scopeRootsFor('note')
+  return { options: build(content.filter(node => roots.includes(node.path))), paths }
 })
 const blockedReferences = computed(() => plan.value?.blockedReferences ?? [])
 const hasReferenceImpact = computed(() => !!plan.value?.referencePaths.length || !!blockedReferences.value.length)
-const valid = computed(() => (props.request?.action !== 'move' || selected.value.length === 1)
+const valid = computed(() => (props.request?.action !== 'move'
+  || (selected.value.length === 1 && folders.value.paths.has(selected.value[0]!)))
   && !(plan.value && updateReferences.value && blockedReferences.value.length))
 const dirty = computed(() => {
   const affected = new Set([...(plan.value?.markdownPaths ?? []), ...(plan.value?.referencePaths ?? [])])
@@ -51,9 +54,10 @@ const title = computed(() => t(props.request?.action === 'delete'
 
 watch(() => props.request, () => {
   reset()
-  selected.value = props.request?.destination === undefined ? [] : [props.request.destination]
+  const destination = props.request?.destination
+  selected.value = destination !== undefined && folders.value.paths.has(destination) ? [destination] : []
   query.value = ''
-})
+}, { immediate: true })
 function reset() {
   generation++
   pending.value = false
@@ -102,7 +106,7 @@ async function proceed() {
       <template v-if="request?.action === 'move'">
         <NInput v-model:value="query" :placeholder="t('file_tree.move_filter')" :aria-label="t('file_tree.move_filter')" clearable />
         <div class="batch-target">
-          <NTree block-line default-expand-all :data="folders" :pattern="query" :selected-keys="selected" @update:selected-keys="select" />
+          <NTree block-line default-expand-all :data="folders.options" :pattern="query" :selected-keys="selected" @update:selected-keys="select" />
         </div>
       </template>
       <p>{{ t('file_tree.batch_count', { count: request?.entries.length ?? 0 }) }}</p>

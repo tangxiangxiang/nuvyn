@@ -1693,7 +1693,6 @@ const STRINGS: Strings = {
   'file_tree.batch_unsaved': { zh: '这些文档有未保存的编辑：{paths}', en: 'Unsaved edits: {paths}' },
   'file_tree.batch_delete_recovery': { zh: '未提交版本的文件不会进入回收站。已保存到版本管理的内容可尝试从历史恢复；本地恢复草稿会保留。', en: 'Deleted files do not go to a recycle bin. Committed versions may be recoverable from History; local recovery drafts are preserved.' },
   'file_tree.move_to': { zh: '移动到…', en: 'Move to…' },
-  'file_tree.move_vault_root': { zh: '知识库根目录', en: 'Vault root' },
   'file_tree.move_filter': { zh: '搜索文件夹…', en: 'Search folders…' },
   'file_tree.move_impact': { zh: '{files} 个文件，{folders} 个子文件夹；涉及 {references} 篇文档的引用。', en: '{files} files, {folders} subfolders; references in {references} documents.' },
   'file_tree.move_update_refs': { zh: '同时更新可识别的引用', en: 'Update recognized references' },
