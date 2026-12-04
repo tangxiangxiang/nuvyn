@@ -285,7 +285,11 @@ for (const theme of ['light', 'dark'] as const) {
 
         const metrics = await inspectCalendarGrid(calendar)
         assertCalendarGrid(metrics)
-        expect(metrics.grid.height).toBe(width <= 600 ? 408 : 480)
+        const rowHeight = metrics.cells[0]!.height
+        expect(Math.max(...metrics.cells.map(cell => cell.height)) - Math.min(...metrics.cells.map(cell => cell.height))).toBeLessThan(0.1)
+        expect(rowHeight).toBeGreaterThanOrEqual(width <= 900 ? 68 : 80)
+        expect(rowHeight).toBeLessThanOrEqual(width <= 900 ? 96 : 80)
+        expect(metrics.grid.height).toBeCloseTo(rowHeight * 6, 1)
         const geometry = [metrics.grid.width, metrics.grid.height, metrics.cells.length,
           metrics.cells[0]!.x, metrics.cells[0]!.y, metrics.cells[0]!.width, metrics.cells[0]!.height]
           .map(value => Math.round(value * 100) / 100)

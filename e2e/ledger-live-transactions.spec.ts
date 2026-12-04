@@ -1991,6 +1991,10 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
     )]
     const firstDateCell = cells[0]!.getBoundingClientRect()
     const lastDateCell = cells[cells.length - 1]!.getBoundingClientRect()
+    const rowTops = [...new Set(cells.map(cell => Math.round(cell.getBoundingClientRect().top * 10) / 10))]
+    const rowHeights = rowTops.map(top => Math.max(...cells
+      .filter(cell => Math.abs(cell.getBoundingClientRect().top - top) < 0.2)
+      .map(cell => cell.getBoundingClientRect().height)))
     return {
       viewport: window.innerHeight,
       document: document.documentElement.scrollHeight,
@@ -1998,9 +2002,15 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
       host: { top: host.getBoundingClientRect().top, bottom: host.getBoundingClientRect().bottom, height: host.getBoundingClientRect().height },
       header: document.querySelector<HTMLElement>('.ledger-finance-month-calendar .n-calendar-header')!.getBoundingClientRect().height,
       dates: lastDateCell.bottom - firstDateCell.top,
+      rowHeights,
     }
   })
-  expect(calendarViewport.dates).toBe(480)
+  expect(calendarViewport.rowHeights).toHaveLength(6)
+  expect(Math.max(...calendarViewport.rowHeights) - Math.min(...calendarViewport.rowHeights)).toBeLessThan(0.6)
+  expect(Math.min(...calendarViewport.rowHeights)).toBeGreaterThanOrEqual(80)
+  expect(Math.max(...calendarViewport.rowHeights)).toBeLessThanOrEqual(80)
+  expect(calendarViewport.dates).toBeGreaterThanOrEqual(480)
+  expect(calendarViewport.dates).toBeLessThanOrEqual(792)
   expect(calendarViewport.host.bottom, JSON.stringify(calendarViewport)).toBeLessThanOrEqual(calendarViewport.viewport)
 
   const setTheme = async (theme: 'light' | 'dark') => {

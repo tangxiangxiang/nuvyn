@@ -488,7 +488,14 @@ async function retryWorkspace(): Promise<void> {
 
 <style src="../components/calendar/calendarLayout.css"></style>
 <style scoped>
-.ledger-finance-calendar-host { width: 100%; min-width: 0; }
+.ledger-finance-calendar-host {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+}
 .ledger-finance-calendar-day-values { position: absolute; inset: 0; display: block; pointer-events: none; }
 .ledger-finance-calendar-day-values > span { position: absolute; bottom: 1px; overflow: visible; font-size: var(--finance-calendar-amount-font-size, 10px); font-variant-numeric: tabular-nums; line-height: 14px; white-space: nowrap; }
 .ledger-finance-calendar-day-values .is-income { left: 0; color: var(--ledger-income); }

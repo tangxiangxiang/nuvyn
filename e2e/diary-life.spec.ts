@@ -1848,7 +1848,11 @@ for (const viewport of [
 
     await expect(title).toHaveAttribute('data-month', initialMonth)
     await expect(title).toHaveText(diaryMonthLabel(initialMonth, english ? 'en' : 'zh'))
-    expect(calendarBox.width).toBeLessThanOrEqual(800)
+    const expectedCalendarWidth = Math.min(
+      viewport.width - (viewport.width <= 600 ? 16 : 40),
+      800,
+    )
+    expect(calendarBox.width).toBeCloseTo(expectedCalendarWidth, 0)
     expect(Math.abs(center(calendarBox) - viewport.width / 2)).toBeLessThan(1)
     expect(todayCellBackground).not.toBe('rgba(0, 0, 0, 0)')
     expect(todayCellBackground).not.toBe(ordinaryCellBackground)
@@ -1904,7 +1908,8 @@ for (const viewport of [
     expect(scroll.scrollbarGutter).toBe('auto')
     const monthBefore = await title.innerText()
     const rowHeight = (await dates.first().boundingBox())!.height
-    expect(rowHeight).toBe(viewport.width <= 600 ? 68 : 80)
+    expect(rowHeight).toBeGreaterThanOrEqual(viewport.width <= 900 ? 68 : 80)
+    expect(rowHeight).toBeLessThanOrEqual(viewport.width <= 900 ? 96 : 80)
     await arrows.last().click()
     await expect(title).not.toHaveText(monthBefore)
     expect((await calendar.boundingBox())!.height).toBe(calendarBox.height)

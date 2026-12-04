@@ -107,7 +107,7 @@ const initialMonthTimestamp = computed(() => {
   const [year, month] = props.month.split('-').map(Number)
   return naiveCalendarValueForMonth({ year: year!, month: month! }) ?? Date.now()
 })
-let touchStart: { x: number; y: number } | null = null
+let touchStart: { x: number; y: number; pageCanScrollVertically: boolean } | null = null
 let suppressCalendarClick = false
 let suppressCalendarClickTimer: ReturnType<typeof setTimeout> | null = null
 let wheelDistance = 0
@@ -138,11 +138,16 @@ function onTouchStart(event: TouchEvent) {
     return
   }
   const touch = event.touches[0]!
-  touchStart = { x: touch.clientX, y: touch.clientY }
+  const page = (event.currentTarget as HTMLElement).closest<HTMLElement>('.calendar-layout')
+  touchStart = {
+    x: touch.clientX,
+    y: touch.clientY,
+    pageCanScrollVertically: Boolean(page && page.scrollHeight > page.clientHeight + 1),
+  }
 }
 
 function onTouchMove(event: TouchEvent) {
-  if (!touchStart || event.touches.length !== 1) return
+  if (!touchStart || touchStart.pageCanScrollVertically || event.touches.length !== 1) return
   const touch = event.touches[0]!
   const deltaX = touch.clientX - touchStart.x
   const deltaY = touch.clientY - touchStart.y
@@ -153,7 +158,7 @@ function onTouchEnd(event: TouchEvent) {
   const start = touchStart
   touchStart = null
   const touch = event.changedTouches[0]
-  if (!start || !touch) return
+  if (!start || start.pageCanScrollVertically || !touch) return
   const deltaX = touch.clientX - start.x
   const deltaY = touch.clientY - start.y
   if (Math.abs(deltaY) < 80 || Math.abs(deltaY) < Math.abs(deltaX) * 1.25) return
@@ -404,14 +409,21 @@ function selectDate(date: string, event: MouseEvent) {
 <style scoped>
 .shared-month-calendar-shell {
   --calendar-grid-line: color-mix(in srgb, var(--nuvyn-border) 65%, transparent);
+  --calendar-header-row-height: 102px;
+  --calendar-cell-min-height: 80px;
+  --calendar-shell-min-height: calc(var(--calendar-header-row-height) + 6 * var(--calendar-cell-min-height));
+  --calendar-shell-max-height: var(--calendar-shell-min-height);
   display: grid;
+  flex: 1 1 0;
+  align-self: center;
   width: min(100%, 800px);
-  max-width: 800px;
   min-width: 0;
+  min-height: var(--calendar-shell-min-height);
+  max-height: var(--calendar-shell-max-height);
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  grid-template-rows: 102px repeat(6, 80px);
+  grid-template-rows: var(--calendar-header-row-height) repeat(6, minmax(var(--calendar-cell-min-height), 1fr));
   margin-inline: auto;
-  touch-action: pan-x;
+  touch-action: pan-x pan-y;
 }
 
 .shared-month-calendar {
@@ -842,8 +854,19 @@ function selectDate(date: string, event: MouseEvent) {
   place-items: center;
 }
 
+@media (max-width: 900px) {
+  .shared-month-calendar-shell {
+    --calendar-cell-min-height: 68px;
+    --calendar-shell-max-height: 678px;
+  }
+}
+
 @media (max-width: 600px) {
-  .shared-month-calendar-shell { grid-template-rows: 80px repeat(6, 68px); }
+  .shared-month-calendar-shell {
+    --calendar-header-row-height: 80px;
+    --calendar-shell-max-height: 656px;
+    grid-template-rows: var(--calendar-header-row-height) repeat(6, minmax(var(--calendar-cell-min-height), 1fr));
+  }
   .shared-month-calendar :deep(.n-calendar-header) { height: 72px; flex-basis: 72px; }
   .shared-month-calendar :deep(.n-calendar-header__title) { grid-template-rows: 48px 24px; }
   .life-month-control { width: 200px; height: 40px; }
