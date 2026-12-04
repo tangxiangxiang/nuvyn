@@ -1806,8 +1806,8 @@ for (const viewport of [
 }
 
 for (const viewport of [
-  { width: 1920, height: 1080 },
-  { width: 1800, height: 830 },
+  { width: 1920, height: 1080, calendarWidth: 1088 },
+  { width: 1800, height: 830, calendarWidth: 1016 },
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
   { width: 768, height: 1024 },
@@ -1818,7 +1818,7 @@ for (const viewport of [
   { width: 320, height: 568 },
 ]) {
   test(`calendar layout stays aligned at ${viewport.width}×${viewport.height}`, async ({ page }, testInfo) => {
-    await page.setViewportSize(viewport)
+    await page.setViewportSize({ width: viewport.width, height: viewport.height })
     const english = viewport.width >= 1200
     if (!english) await page.addInitScript(() => Object.defineProperty(navigator, 'language', { value: 'zh-CN' }))
     await page.goto('/diary')
@@ -1850,7 +1850,7 @@ for (const viewport of [
     await expect(title).toHaveText(diaryMonthLabel(initialMonth, english ? 'en' : 'zh'))
     const expectedCalendarWidth = Math.min(
       viewport.width - (viewport.width <= 600 ? 16 : 40),
-      800,
+      viewport.calendarWidth ?? 800,
     )
     expect(calendarBox.width).toBeCloseTo(expectedCalendarWidth, 0)
     expect(Math.abs(center(calendarBox) - viewport.width / 2)).toBeLessThan(1)
@@ -1908,8 +1908,13 @@ for (const viewport of [
     expect(scroll.scrollbarGutter).toBe('auto')
     const monthBefore = await title.innerText()
     const rowHeight = (await dates.first().boundingBox())!.height
-    expect(rowHeight).toBeGreaterThanOrEqual(viewport.width <= 900 ? 68 : 80)
-    expect(rowHeight).toBeLessThanOrEqual(viewport.width <= 900 ? 96 : 80)
+    if (viewport.calendarWidth !== undefined) {
+      // Both wide fixtures have enough height to reach the wider grid's row cap.
+      expect(rowHeight).toBeCloseTo(viewport.calendarWidth / 10, 1)
+    } else {
+      expect(rowHeight).toBeGreaterThanOrEqual(viewport.width <= 900 ? 68 : 80)
+      expect(rowHeight).toBeLessThanOrEqual(viewport.width <= 900 ? 96 : 80)
+    }
     await arrows.last().click()
     await expect(title).not.toHaveText(monthBefore)
     expect((await calendar.boundingBox())!.height).toBe(calendarBox.height)
