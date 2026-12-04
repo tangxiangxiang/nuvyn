@@ -1166,6 +1166,7 @@ const visibleTransactionColumns = computed(() => {
 .ledger-transaction-amount { text-align: right; color: var(--text-h); font-size: .83rem; }
 .ledger-transaction-amount.is-income { color: #18794e; }
 .ledger-transaction-amount.is-expense { color: #b42318; }
+.ledger-transaction-amount.is-transfer { color: var(--ledger-transfer); }
 .ledger-transactions-empty {
   display: grid;
   min-height: 240px;
@@ -1237,9 +1238,6 @@ const visibleTransactionColumns = computed(() => {
   --ledger-surface: color-mix(in srgb, var(--bg-soft) 72%, transparent);
   --ledger-surface-strong: color-mix(in srgb, var(--bg-soft) 82%, transparent);
   --ledger-highlight: color-mix(in srgb, #fff 38%, transparent);
-  --ledger-income: var(--nuvyn-positive, var(--accent));
-  --ledger-expense: var(--nuvyn-negative, var(--text-h));
-  --ledger-transfer: var(--nuvyn-info, #005fb8);
   width: min(100%, 1240px);
   margin: 0 auto;
   padding: 42px 28px 20px;
@@ -1571,6 +1569,7 @@ const visibleTransactionColumns = computed(() => {
 .ledger-transaction-table :deep(.ledger-transaction-amount.is-income) { color: var(--ledger-income); }
 .ledger-transaction-table :deep(.ledger-transaction-amount.is-expense) { color: var(--ledger-expense); }
 .ledger-transaction-table :deep(.ledger-transaction-amount.is-repayment) { color: var(--ledger-repayment); }
+.ledger-transaction-table :deep(.ledger-transaction-amount.is-transfer) { color: var(--ledger-transfer); }
 .ledger-transaction-table :deep(.ledger-transaction-row.is-statistics-excluded .ledger-table-primary strong),
 .ledger-transaction-table :deep(.ledger-transaction-row.is-statistics-excluded .ledger-transaction-category),
 .ledger-transaction-table :deep(.ledger-transaction-row.is-statistics-excluded .ledger-transaction-account),
@@ -1636,6 +1635,7 @@ const visibleTransactionColumns = computed(() => {
 .ledger-transaction-amount.is-income { color: var(--ledger-income); }
 .ledger-transaction-amount.is-expense { color: var(--ledger-expense); }
 .ledger-transaction-amount.is-repayment { color: var(--ledger-repayment); }
+.ledger-transaction-amount.is-transfer { color: var(--ledger-transfer); }
 .ledger-transaction-pagination {
   justify-content: space-between;
   margin-top: auto;

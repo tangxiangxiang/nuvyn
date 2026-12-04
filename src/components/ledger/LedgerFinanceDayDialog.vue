@@ -194,7 +194,6 @@ function inspect(transaction: LedgerTransactionDto): void {
 
 <style scoped>
 .ledger-finance-day-content { display: grid; gap: 18px; min-width: 0; }
-.ledger-finance-day-dialog { --ledger-income: var(--nuvyn-positive); --ledger-expense: var(--nuvyn-negative); }
 .ledger-finance-day-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .ledger-finance-day-summary > div { display: grid; gap: 4px; min-width: 0; }
 .ledger-finance-day-summary span { color: var(--text-muted); font-size: .76rem; }
@@ -217,7 +216,7 @@ function inspect(transaction: LedgerTransactionDto): void {
 .ledger-finance-day-transaction-amount.is-income { color: var(--ledger-income); }
 .ledger-finance-day-transaction-amount.is-expense { color: var(--ledger-expense); }
 .ledger-finance-day-transaction-amount.is-repayment { color: var(--ledger-repayment); }
-.ledger-finance-day-transaction-amount.is-transfer { color: var(--nuvyn-info); }
+.ledger-finance-day-transaction-amount.is-transfer { color: var(--ledger-transfer); }
 .ledger-finance-day-transaction-amount.is-adjustment { color: var(--text-muted); }
 .ledger-finance-day-transaction.is-statistics-excluded .ledger-finance-day-transaction-copy strong,
 .ledger-finance-day-transaction.is-statistics-excluded .ledger-finance-day-transaction-copy small { color: var(--text-muted); }

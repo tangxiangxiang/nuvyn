@@ -406,9 +406,10 @@ async function remove(): Promise<void> {
 .ledger-transaction-hero :deep(.n-statistic-label) { color: var(--text-muted); font-size: .76rem; }
 .ledger-transaction-hero :deep(.n-statistic-value) { color: var(--text-h); font-size: 1.8rem; font-variant-numeric: tabular-nums; letter-spacing: -.025em; }
 .ledger-transaction-hero :deep(.n-statistic-value__content) { color: inherit; }
-.ledger-transaction-hero :deep(.n-statistic.is-income .n-statistic-value) { color: var(--nuvyn-positive); }
-.ledger-transaction-hero :deep(.n-statistic.is-expense .n-statistic-value) { color: var(--nuvyn-negative); }
+.ledger-transaction-hero :deep(.n-statistic.is-income .n-statistic-value) { color: var(--ledger-income); }
+.ledger-transaction-hero :deep(.n-statistic.is-expense .n-statistic-value) { color: var(--ledger-expense); }
 .ledger-transaction-hero :deep(.n-statistic.is-repayment .n-statistic-value) { color: var(--ledger-repayment); }
+.ledger-transaction-hero :deep(.n-statistic.is-transfer .n-statistic-value) { color: var(--ledger-transfer); }
 .ledger-transaction-hero small { color: var(--text-muted); font-size: .75rem; }
 .ledger-detail-list { display: grid; margin: 0; padding: 5px 14px; border: 1px solid color-mix(in srgb, var(--border) 48%, transparent); border-radius: 11px; background: color-mix(in srgb, var(--bg) 18%, transparent); }
 .ledger-detail-row { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 16px; align-items: baseline; padding: 10px 0; }

@@ -180,15 +180,15 @@ describe('LedgerCashflowTrend', () => {
 
     expect(text).toContain('2026年9月')
     expect(text).toContain('收入')
-    expect(text).toContain('¥5,100.00')
+    expect(text).toContain('¥5,100')
     expect(text).toContain('支出')
-    expect(text).toContain('¥52.90')
+    expect(text).toContain('¥52.9')
     expect(text).toContain('还款')
-    expect(text).toContain('¥100.00')
+    expect(text).toContain('¥100')
     expect(text).toContain('流出')
-    expect(text).toContain('¥152.90')
+    expect(text).toContain('¥152.9')
     expect(text).toContain('结余')
-    expect(text).toContain('+¥4,947.10')
+    expect(text).toContain('+¥4,947.1')
     expect(text).not.toContain('incomeMinor')
     expect(text).not.toContain('expenseMinor')
     expect(text).not.toContain('balanceMinor')
@@ -199,7 +199,7 @@ describe('LedgerCashflowTrend', () => {
     const text = lastOption().tooltip.formatter([{ dataIndex: 2 }]).replace(/<[^>]*>/g, ' ')
 
     expect(text).toContain('2026年6月')
-    expect(text).toContain('-¥3,400.00')
+    expect(text).toContain('-¥3,400')
   })
 
   it('keeps a negative expense visible below zero and formats its net outflow correctly', () => {
@@ -210,19 +210,19 @@ describe('LedgerCashflowTrend', () => {
     expect(option.series[1]?.data).toEqual([-50])
     expect(option.series[2]?.data).toEqual([100])
     expect(text).toContain('支出')
-    expect(text).toContain('-¥0.50')
+    expect(text).toContain('-¥0.5')
     expect(text).toContain('流出')
-    expect(text).toContain('¥0.50')
+    expect(text).toContain('¥0.5')
     expect(text).toContain('结余')
-    expect(text).toContain('+¥0.50')
+    expect(text).toContain('+¥0.5')
   })
 
   it('formats axis ticks with the Ledger money formatter and rejects unusable ticks', () => {
     mountTrend(sixMonths)
     const formatter = lastOption().yAxis.axisLabel.formatter
 
-    expect(formatter(500_000)).toBe('¥5,000.00')
-    expect(formatter(-140_000)).toBe('-¥1,400.00')
+    expect(formatter(500_000)).toBe('¥5,000')
+    expect(formatter(-140_000)).toBe('-¥1,400')
     // ECharts owns its tick values; a fractional one must not reach the
     // minor-unit formatter, which only accepts safe integers.
     expect(formatter(250_000.5)).toBe('¥2,500.01')
@@ -236,7 +236,7 @@ describe('LedgerCashflowTrend', () => {
 
     expect(option.yAxis.axisLabel.formatter(100_000)).toContain('100,000')
     expect(option.tooltip.formatter([{ dataIndex: 0 }])).toContain('100,000')
-    expect(option.tooltip.formatter([{ dataIndex: 0 }])).not.toContain('¥100,000.00')
+    expect(option.tooltip.formatter([{ dataIndex: 0 }])).toContain('JP¥100,000')
   })
 
   it('gives an all-zero trend a finite axis range instead of a collapsed one', () => {
@@ -317,8 +317,8 @@ describe('LedgerCashflowTrend', () => {
     const rows = table.findAll('tbody tr')
     expect(rows).toHaveLength(6)
     expect(rows[5].get('th').text()).toBe('2026年9月')
-    expect(rows[5].findAll('td').map((cell) => cell.text())).toEqual(['¥5,100.00', '¥52.90', '¥100.00', '¥152.90', '+¥4,947.10'])
-    expect(rows[2].findAll('td')[4].text()).toBe('-¥3,400.00')
+    expect(rows[5].findAll('td').map((cell) => cell.text())).toEqual(['¥5,100', '¥52.9', '¥100', '¥152.9', '+¥4,947.1'])
+    expect(rows[2].findAll('td')[4].text()).toBe('-¥3,400')
   })
 
   it('updates the live instance when the anchored trend changes instead of re-initializing', async () => {

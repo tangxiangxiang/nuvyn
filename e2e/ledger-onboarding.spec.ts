@@ -193,8 +193,8 @@ test('real Ledger onboarding and expense survive dashboard refresh', async ({ pa
   await expect(page.getByTestId('ledger-dashboard-assets-viewport')).toHaveCSS('max-height', '280px')
   await expect(page.getByTestId('ledger-dashboard-assets-viewport')).toHaveCSS('overflow-y', 'auto')
   await expect(page.getByTestId('ledger-dashboard-assets-viewport')).toHaveCSS('scrollbar-width', 'none')
-  await expect(page.getByTestId('ledger-total-assets')).toContainText('¥10,000.00')
-  await expect(page.getByTestId('ledger-net-worth')).toContainText('¥10,000.00')
+  await expect(page.getByTestId('ledger-total-assets')).toContainText('¥10,000')
+  await expect(page.getByTestId('ledger-net-worth')).toContainText('¥10,000')
 
   await page.getByTestId('ledger-record-button').click()
   await expect(page.getByRole('dialog')).toBeVisible()
@@ -205,7 +205,7 @@ test('real Ledger onboarding and expense survive dashboard refresh', async ({ pa
 
   await expect(page.getByRole('dialog')).toBeHidden()
   await expect(page.getByTestId('ledger-recent-transactions')).toContainText('餐饮')
-  await expect(page.getByTestId('ledger-recent-transactions')).toContainText('-¥38.00')
+  await expect(page.getByTestId('ledger-recent-transactions')).toContainText('-¥38')
   const recentRow = page.locator('.ledger-recent-row').first()
   await expect(recentRow).toHaveCSS('display', 'grid')
   const recentRowBox = await recentRow.boundingBox()
@@ -228,10 +228,10 @@ test('real Ledger onboarding and expense survive dashboard refresh', async ({ pa
   await expect(page.locator('.ledger-breakdown-list-viewport')).toHaveCount(1)
   await expect(page.locator('.ledger-breakdown-list-viewport')).toHaveCSS('max-height', '280px')
   await expect(page.locator('.ledger-breakdown-list-viewport')).toHaveCSS('overflow-y', 'auto')
-  await expect(page.getByTestId('ledger-total-assets')).toContainText('¥9,962.00')
-  await expect(page.getByTestId('ledger-net-worth')).toContainText('¥9,962.00')
+  await expect(page.getByTestId('ledger-total-assets')).toContainText('¥9,962')
+  await expect(page.getByTestId('ledger-net-worth')).toContainText('¥9,962')
   for (const period of ['today', 'week', 'month', 'year']) {
-    await expect(page.getByTestId(`ledger-period-${period}`)).toContainText('¥38.00')
+    await expect(page.getByTestId(`ledger-period-${period}`)).toContainText('¥38')
   }
 
   const pageAfterCreate = await getTransactions(request)
@@ -242,13 +242,13 @@ test('real Ledger onboarding and expense survive dashboard refresh', async ({ pa
   // screen-reader table, never anything inside the canvas.
   await expect(page.getByTestId('ledger-cashflow-trend-canvas')).toBeVisible()
   await expect(page.getByTestId('ledger-cashflow-trend-table').locator('tbody tr')).toHaveCount(12)
-  await expect(page.getByTestId('ledger-cashflow-trend-table')).toContainText('¥38.00')
+  await expect(page.getByTestId('ledger-cashflow-trend-table')).toContainText('¥38')
 
   await page.reload()
   await expect(page.getByTestId('ledger-dashboard')).toBeVisible()
-  await expect(page.getByTestId('ledger-total-assets')).toContainText('¥9,962.00')
-  await expect(page.getByTestId('ledger-net-worth')).toContainText('¥9,962.00')
-  await expect(page.getByTestId('ledger-recent-transactions')).toContainText('¥38.00')
+  await expect(page.getByTestId('ledger-total-assets')).toContainText('¥9,962')
+  await expect(page.getByTestId('ledger-net-worth')).toContainText('¥9,962')
+  await expect(page.getByTestId('ledger-recent-transactions')).toContainText('¥38')
   await expect(page.getByTestId('ledger-cashflow-trend-canvas')).toBeVisible()
   await expect(page.locator('body')).not.toContainText('billsMockData')
 

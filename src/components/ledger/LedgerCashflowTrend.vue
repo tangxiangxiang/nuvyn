@@ -138,7 +138,7 @@ interface TrendPalette {
 
 /** Mirrors the light tokens so a stylesheet-less environment still renders. */
 const FALLBACK_PALETTE: TrendPalette = {
-  income: '#18794e',
+  income: '#15803d',
   expense: '#b42318',
   repayment: '#7c3aed',
   text: '#111827',
@@ -167,9 +167,9 @@ function currentPalette(): TrendPalette {
     return value === '' ? fallback : value
   }
   return {
-    income: token('--ledger-trend-income', FALLBACK_PALETTE.income),
-    expense: token('--ledger-trend-expense', FALLBACK_PALETTE.expense),
-    repayment: token('--ledger-trend-repayment', FALLBACK_PALETTE.repayment),
+    income: token('--ledger-income', FALLBACK_PALETTE.income),
+    expense: token('--ledger-expense', FALLBACK_PALETTE.expense),
+    repayment: token('--ledger-repayment', FALLBACK_PALETTE.repayment),
     text: token('--text-h', FALLBACK_PALETTE.text),
     muted: token('--text-muted', FALLBACK_PALETTE.muted),
     border: token('--border', FALLBACK_PALETTE.border),
@@ -361,36 +361,13 @@ onBeforeUnmount(destroyChart)
 </template>
 
 <style scoped>
-/* Reuses the Ledger income/expense semantics already on the Dashboard, lifted
-   in dark mode so the bars stay legible on the dark surface. Follows the
-   token pattern in style.css: baseline, OS preference, then the explicit
-   data-theme pin. */
 .ledger-cashflow-trend {
-  --ledger-trend-income: #18794e;
-  --ledger-trend-expense: #b42318;
-  --ledger-trend-repayment: #7c3aed;
   --ledger-trend-grid: #edf0f4;
 }
 @media (prefers-color-scheme: dark) {
-  .ledger-cashflow-trend {
-    --ledger-trend-income: #4cc38a;
-    --ledger-trend-expense: #f87171;
-    --ledger-trend-repayment: #a78bfa;
-    --ledger-trend-grid: #2b3442;
-  }
+  :root:not([data-theme]) .ledger-cashflow-trend { --ledger-trend-grid: #2b3442; }
 }
-:root[data-theme='light'] .ledger-cashflow-trend {
-  --ledger-trend-income: #18794e;
-  --ledger-trend-expense: #b42318;
-  --ledger-trend-repayment: #7c3aed;
-  --ledger-trend-grid: #edf0f4;
-}
-:root[data-theme='dark'] .ledger-cashflow-trend {
-  --ledger-trend-income: #4cc38a;
-  --ledger-trend-expense: #f87171;
-  --ledger-trend-repayment: #a78bfa;
-  --ledger-trend-grid: #2b3442;
-}
+:root[data-theme='dark'] .ledger-cashflow-trend { --ledger-trend-grid: #2b3442; }
 .ledger-cashflow-trend-plot { width: 100%; height: var(--ledger-trend-plot-height); }
 .ledger-inline-empty { margin: 0; color: var(--text-muted); font-size: .78rem; line-height: 1.45; }
 </style>

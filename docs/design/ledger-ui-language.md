@@ -9,9 +9,9 @@ Ledger 采用 compact、calm、personal finance 和 high information density 的
 
 ## 2. Semantic Colors
 
-- 收入使用 `--nuvyn-positive`，支出使用 `--nuvyn-negative`，还款使用 `--ledger-repayment`。金额颜色按交易类型确定，同一笔还款在两个账户中的方向符号不同，仍使用同一种紫色。
-- 普通转账和提现沿用现有样式，例如 `--nuvyn-info` 类型标记与主文字色金额。余额调整使用中性色。
-- 警告和错误使用控件的语义色，不借用收入/支出颜色表达无关状态。
+- 收入、支出、还款和转账使用 `--ledger-income`、`--ledger-expense`、`--ledger-repayment` 和 `--ledger-transfer`。同一笔还款在两个账户中的方向符号不同，仍使用同一种紫色。普通转账和提现使用蓝色类型标记与主文字色金额，余额调整使用中性色。
+- 当前余额、总资产和结余使用蓝色 `--ledger-balance`。总负债使用红色 `--ledger-liability`。资金流入和减少负债使用收入绿，资金流出和新增负债使用支出红。
+- `--ledger-net-movement` 与还款共享紫色，净变动通过正负号表达方向。黄色用于警告和风险状态。
 
 ## 3. Action Button Size
 
@@ -58,6 +58,8 @@ Transactions workspace 使用 data table + pagination，而不是 timeline 或 i
 表格不使用 vertical gridline；用轻量 horizontal separation、留白和 hover/selected surface 建立行层级。金额列右对齐，颜色按交易类型；时间显示 Ledger 时区下的完整年份、日期和时间。
 
 全局交易以本金加带符号的费用或优惠展示组合金额。账户详情中，转出方展示实际扣款，转入方展示实际到账。负债账户中的正号表示资金转入，负债自然余额仍按本金减少。组合记录只占一行，流水余额使用服务端计算的组合完成后余额。查询原子记录时，本金和费用作为独立行展示。
+
+账户详情的最近交易在宽栏使用表格，在窄栏使用双列列表。左列放摘要、类型、分类和日期，右列放完整金额及流水余额。手机端四个账户指标采用两列布局，大金额可以换行。
 
 Ledger 的页面、独立列表、表格、弹窗、下拉菜单和设置区域始终隐藏滚动条。滚轮、触控板、触屏和键盘仍可滚动。表格保留固定表头和独立分页；弹窗内较长内容可以滚到操作按钮。
 

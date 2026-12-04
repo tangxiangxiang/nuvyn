@@ -40,7 +40,7 @@ test('tablet Ledger pages keep navigation, table rows and pagination inside thei
   }
 })
 
-test('tablet touch controls remain hidden at rest and accessible by tapping', async ({ page, request }) => {
+test('tablet touch controls reveal Dashboard editors and keep account selectors discoverable', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
   const account = (await getAccounts(request)).find((item) => item.archivedAt === null)!
   await page.setViewportSize({ width: 768, height: 1024 })
@@ -79,14 +79,18 @@ test('tablet touch controls remain hidden at rest and accessible by tapping', as
 
   await page.goto('/ledger/accounts')
   const filter = page.locator('.ledger-account-type-filter').first()
-  await expect(filter).toHaveCSS('opacity', '0')
+  await expect(filter).toHaveCSS('opacity', '0.78')
   await filter.locator('.n-base-selection').tap()
+  await expect(filter).toHaveCSS('opacity', '1')
+  await page.locator('.n-base-select-option').filter({ hasText: /^资产$/ }).tap()
+  await page.locator('.ledger-accounts-page h1').tap()
+  await expect(filter).toContainText('资产')
   await expect(filter).toHaveCSS('opacity', '1')
 
   await page.goto(`/ledger/accounts/${account.id}`)
   const trendRange = page.locator('.ledger-trend-range')
   await expect(trendRange).toHaveCSS('visibility', 'visible')
-  await expect(trendRange).toHaveCSS('opacity', '0')
+  await expect(trendRange).toHaveCSS('opacity', '0.78')
   const trend = trendRange.locator('.n-base-selection')
   await trend.tap()
   await expect(trendRange).toHaveCSS('opacity', '1')
@@ -94,6 +98,8 @@ test('tablet touch controls remain hidden at rest and accessible by tapping', as
   await expect(week).toBeVisible()
   await week.tap()
   await expect(trend).toContainText('近7天')
+  await page.locator('.ledger-account-page h1').tap()
+  await expect(trendRange).toHaveCSS('opacity', '1')
 })
 
 test('tablet creation, transaction details and account editing remain within portrait and short landscape viewports', async ({ page, request }) => {

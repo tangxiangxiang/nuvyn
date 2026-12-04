@@ -12,7 +12,7 @@ import type {
 } from '../../../shared/ledgerProtocol'
 import { ledgerPositiveCategoryTotalMinor } from '../../../shared/ledgerAnalytics'
 import { getLedgerOverview, getLedgerTrend, getLedgerWealthTrend } from '../../features/ledger/api'
-import { currencyExponentFor, formatLedgerMoney, formatLedgerSignedMoney } from '../../features/ledger/money'
+import { formatLedgerMoney, formatLedgerSignedMoney } from '../../features/ledger/money'
 import { ledgerPresentationBalanceMinor, ledgerTransactionPresentationKind } from '../../features/ledger/presentation'
 import { formatLedgerDate, formatLedgerDateTime, formatLedgerPeriodPickerLabel, ledgerDateFilterRangeFromPeriod } from '../../features/ledger/time'
 import { ledgerSelectNodeProps } from '../../features/ledger/naiveControls'
@@ -573,58 +573,10 @@ function retryTrend(): void {
   if (trendDateInput.value) void refreshTrend(trendDateInput.value)
 }
 
-type MetricKey = 'assets' | 'liabilities' | 'netWorth'
-const metricAnimationFrom = reactive<Record<MetricKey, number | null>>({
-  assets: 0,
-  liabilities: 0,
-  netWorth: 0,
-})
-let metricAnimationResetTimer: ReturnType<typeof setTimeout> | undefined
-
-watch(overview, (next, previous) => {
-  if (!next) return
-  if (!previous) {
-    return
-  }
-  if (next.currency !== previous.currency) {
-    metricAnimationFrom.assets = next.assetTotalMinor
-    metricAnimationFrom.liabilities = next.liabilityTotalMinor
-    metricAnimationFrom.netWorth = next.netWorthMinor
-    return
-  }
-  metricAnimationFrom.assets = previous.assetTotalMinor
-  metricAnimationFrom.liabilities = previous.liabilityTotalMinor
-  metricAnimationFrom.netWorth = previous.netWorthMinor
-  if (metricAnimationResetTimer) clearTimeout(metricAnimationResetTimer)
-  metricAnimationResetTimer = setTimeout(() => {
-    metricAnimationFrom.assets = null
-    metricAnimationFrom.liabilities = null
-    metricAnimationFrom.netWorth = null
-  }, 700)
-})
-
 onBeforeUnmount(() => {
   wealthRequestEpoch += 1
   trendRequestEpoch += 1
-  if (metricAnimationResetTimer) clearTimeout(metricAnimationResetTimer)
 })
-
-function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { prefix: string; value: number; from: number; precision: number } {
-  const precision = currencyExponentFor(currency)
-  const currencyPart = new Intl.NumberFormat('zh-CN', {
-    style: 'currency',
-    currency,
-    currencyDisplay: 'symbol',
-    minimumFractionDigits: precision,
-    maximumFractionDigits: precision,
-  }).formatToParts(0).find((part) => part.type === 'currency')?.value ?? currency
-  return {
-    prefix: minor < 0 ? `-${currencyPart}` : currencyPart,
-    value: Math.abs(minor) / (10 ** precision),
-    from: Math.abs(metricAnimationFrom[key] ?? minor) / (10 ** precision),
-    precision,
-  }
-}
 </script>
 
 <template>
@@ -643,28 +595,26 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
 
     <template v-if="overview">
       <section class="ledger-metric-grid" aria-label="资产概览">
-        <NCard class="ledger-metric-card" data-testid="ledger-total-assets" size="small" content-style="padding: 0">
+        <NCard class="ledger-metric-card is-assets" data-testid="ledger-total-assets" size="small" content-style="padding: 0">
           <div class="ledger-metric-layout">
-            <span class="ledger-metric-icon is-assets" aria-hidden="true">
+            <span class="ledger-metric-icon" aria-hidden="true">
               <NIcon aria-hidden="true" :size="22"><Wallet /></NIcon>
             </span>
             <span class="ledger-metric-copy">
               <NStatistic label="总资产" tabular-nums>
-                <template #prefix>{{ animatedMoneyParts(overview.assetTotalMinor, overview.currency, 'assets').prefix }}</template>
-                <NNumberAnimation :from="animatedMoneyParts(overview.assetTotalMinor, overview.currency, 'assets').from" :to="animatedMoneyParts(overview.assetTotalMinor, overview.currency, 'assets').value" :precision="animatedMoneyParts(overview.assetTotalMinor, overview.currency, 'assets').precision" show-separator :duration="2000" />
+                <LedgerAnimatedMoney :minor="overview.assetTotalMinor" :currency="overview.currency" />
               </NStatistic>
             </span>
           </div>
         </NCard>
-        <NCard class="ledger-metric-card" data-testid="ledger-total-liabilities" size="small" content-style="padding: 0">
+        <NCard class="ledger-metric-card is-liabilities" data-testid="ledger-total-liabilities" size="small" content-style="padding: 0">
           <div class="ledger-metric-layout">
-            <span class="ledger-metric-icon is-liabilities" aria-hidden="true">
+            <span class="ledger-metric-icon" aria-hidden="true">
               <NIcon aria-hidden="true" :size="22"><CreditCard /></NIcon>
             </span>
             <span class="ledger-metric-copy">
               <NStatistic label="总负债" tabular-nums>
-                <template #prefix>{{ animatedMoneyParts(overview.liabilityTotalMinor, overview.currency, 'liabilities').prefix }}</template>
-                <NNumberAnimation :from="animatedMoneyParts(overview.liabilityTotalMinor, overview.currency, 'liabilities').from" :to="animatedMoneyParts(overview.liabilityTotalMinor, overview.currency, 'liabilities').value" :precision="animatedMoneyParts(overview.liabilityTotalMinor, overview.currency, 'liabilities').precision" show-separator :duration="2000" />
+                <LedgerAnimatedMoney :minor="overview.liabilityTotalMinor" :currency="overview.currency" />
               </NStatistic>
             </span>
           </div>
@@ -676,8 +626,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
             </span>
             <span class="ledger-metric-copy">
               <NStatistic label="净资产" tabular-nums>
-                <template #prefix>{{ animatedMoneyParts(overview.netWorthMinor, overview.currency, 'netWorth').prefix }}</template>
-                <NNumberAnimation :from="animatedMoneyParts(overview.netWorthMinor, overview.currency, 'netWorth').from" :to="animatedMoneyParts(overview.netWorthMinor, overview.currency, 'netWorth').value" :precision="animatedMoneyParts(overview.netWorthMinor, overview.currency, 'netWorth').precision" show-separator :duration="2000" />
+                <LedgerAnimatedMoney :minor="overview.netWorthMinor" :currency="overview.currency" />
               </NStatistic>
             </span>
           </div>
@@ -1038,10 +987,6 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
   --ledger-divider: color-mix(in srgb, var(--border) 58%, transparent);
   --ledger-glass-surface: color-mix(in srgb, var(--bg-soft) 74%, transparent);
   --ledger-row-hover: color-mix(in srgb, var(--accent) 5%, transparent);
-  --ledger-income: var(--nuvyn-positive);
-  --ledger-expense: var(--nuvyn-negative);
-  --ledger-transfer: var(--nuvyn-info, #005fb8);
-  --ledger-balance: var(--nuvyn-info);
   width: min(100%, 1240px);
   margin: 0 auto;
   padding: 42px 28px 24px;
@@ -1386,13 +1331,21 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
   font-weight: 700;
 }
 
-.ledger-metric-icon.is-assets,
+.ledger-metric-card.is-assets { --ledger-metric-color: var(--ledger-balance); }
+.ledger-metric-card.is-liabilities { --ledger-metric-color: var(--ledger-liability); }
+.ledger-metric-card:is(.is-assets, .is-liabilities) .ledger-metric-icon {
+  background: color-mix(in srgb, var(--ledger-metric-color) 13%, var(--bg));
+  color: var(--ledger-metric-color);
+}
+.ledger-metric-card:is(.is-assets, .is-liabilities) :deep(:is(.n-statistic-value__prefix, .n-statistic-value__content)) {
+  color: var(--ledger-metric-color);
+}
+
 .ledger-cashflow-mark.is-income {
   background: color-mix(in srgb, var(--ledger-income) 13%, var(--bg));
   color: var(--ledger-income);
 }
 
-.ledger-metric-icon.is-liabilities,
 .ledger-cashflow-mark.is-expense {
   background: color-mix(in srgb, var(--ledger-expense) 13%, var(--bg));
   color: var(--ledger-expense);
@@ -1801,6 +1754,7 @@ function animatedMoneyParts(minor: number, currency: string, key: MetricKey): { 
 .ledger-recent-amount.is-income { color: var(--ledger-income); }
 .ledger-recent-amount.is-expense { color: var(--ledger-expense); }
 .ledger-recent-amount.is-repayment { color: var(--ledger-repayment); }
+.ledger-recent-amount.is-transfer { color: var(--ledger-transfer); }
 
 .ledger-period-grid {
   display: grid;

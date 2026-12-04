@@ -20,10 +20,15 @@ body.vault-mode {
 }
 body.vault-mode #app { height: 100%; }
 
-/* Ledger presentation token: repayment remains a transfer subtype in the
-   domain, but uses one stable accent everywhere it is surfaced in the UI. */
+/* Ledger transaction types and financial metrics have separate color roles. */
 :root {
+  --ledger-income: var(--nuvyn-positive);
+  --ledger-expense: var(--nuvyn-negative);
   --ledger-repayment: #7c3aed;
+  --ledger-transfer: var(--nuvyn-info);
+  --ledger-balance: var(--nuvyn-info);
+  --ledger-net-movement: var(--ledger-repayment);
+  --ledger-liability: var(--ledger-expense);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -31,7 +36,6 @@ body.vault-mode #app { height: 100%; }
 }
 
 :root[data-theme='dark'] { --ledger-repayment: #a78bfa; }
-:root[data-theme='light'] { --ledger-repayment: #7c3aed; }
 
 /* Shared empty state for the document sidebar tabs. Each tab keeps its own
    content, but an unselected document should produce the same calm, compact

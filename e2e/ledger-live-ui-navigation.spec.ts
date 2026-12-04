@@ -143,7 +143,7 @@ test('historical period navigation keeps the route anchor while period cards ref
   await expect(page.getByTestId('ledger-period-month').locator('h3')).toHaveText('所在月')
   await expect(page.getByTestId('ledger-period-year').locator('h3')).toHaveText(anchor.year === today.year ? '今年' : '所在年')
   await expect(page.getByTestId('ledger-period-month')).toContainText(`${anchor.year}-${String(anchor.month).padStart(2, '0')}`)
-  await expect(page.getByTestId('ledger-period-month')).toContainText('¥114.00')
+  await expect(page.getByTestId('ledger-period-month')).toContainText('¥114')
   await expect(page.getByTestId('ledger-recent-transactions')).toContainText(anchorPayee)
   await expect(page.getByTestId('ledger-recent-transactions')).not.toContainText(afterAnchorPayee)
   await expect(page.getByTestId('ledger-return-today')).toHaveCount(0)
@@ -159,7 +159,7 @@ test('historical period navigation keeps the route anchor while period cards ref
   await page.reload()
   await expect(page).toHaveURL(new RegExp(`/ledger\\?date=${anchorDate}$`))
   await expect(ledgerDateInput(page, 'ledger-period-date')).toHaveValue(anchorDate)
-  await expect(page.getByTestId('ledger-period-month')).toContainText('¥114.00')
+  await expect(page.getByTestId('ledger-period-month')).toContainText('¥114')
   await expect(page.getByTestId('ledger-recent-transactions')).not.toContainText(afterAnchorPayee)
 
   const periodDate = ledgerDateInput(page, 'ledger-period-date')

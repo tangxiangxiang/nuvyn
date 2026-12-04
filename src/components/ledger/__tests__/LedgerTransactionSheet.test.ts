@@ -508,17 +508,17 @@ describe('Ledger transaction creation sheet', () => {
     const accountOption = mount({
       render: () => renderAccountLabel({
         value: 'bank-1',
-        label: '招商银行 · ¥10,000.00',
+        label: '招商银行 · ¥10,000',
         accountName: '招商银行',
-        balanceLabel: '¥10,000.00',
+        balanceLabel: '¥10,000',
       } as SelectOption, false),
     })
     const selectedAccount = mount({
       render: () => renderAccountLabel({
         value: 'bank-1',
-        label: '招商银行 · ¥10,000.00',
+        label: '招商银行 · ¥10,000',
         accountName: '招商银行',
-        balanceLabel: '¥10,000.00',
+        balanceLabel: '¥10,000',
       } as SelectOption, true),
     })
     const categoryOption = mount({
@@ -529,9 +529,9 @@ describe('Ledger transaction creation sheet', () => {
     expect(accountOption.find('.ledger-account-select-option').exists()).toBe(true)
     expect(accountOption.find('.ledger-account-select-icon').exists()).toBe(true)
     expect(accountOption.find('.ledger-account-select-label').text()).toBe('招商银行')
-    expect(accountOption.find('.ledger-account-select-balance').text()).toBe('¥10,000.00')
+    expect(accountOption.find('.ledger-account-select-balance').text()).toBe('¥10,000')
     expect(selectedAccount.find('.ledger-account-select-label').text()).toBe('招商银行')
-    expect(selectedAccount.find('.ledger-account-select-balance').text()).toBe('¥10,000.00')
+    expect(selectedAccount.find('.ledger-account-select-balance').text()).toBe('¥10,000')
     expect(categoryOption.find('.ledger-category-select-option').exists()).toBe(true)
     expect(categoryOption.find('.ledger-category-select-icon').exists()).toBe(true)
     expect(categoryOption.find('.ledger-category-select-label').text()).toBe('餐饮')
@@ -662,7 +662,7 @@ describe('Ledger transaction creation sheet', () => {
     expect(fromDialog.text()).toContain('招商银行')
     expect(fromDialog.text()).toContain('现金钱包')
     expect(fromDialog.text()).not.toContain('信用卡')
-    expect(fromDialog.text()).toContain('¥10,000.00')
+    expect(fromDialog.text()).toContain('¥10,000')
     await fromDialog.get('[data-ledger-option="bank-1"]').trigger('click')
     await flushPromises()
 
@@ -718,7 +718,7 @@ describe('Ledger transaction creation sheet', () => {
 
     expect(sheet.get('[aria-label="修改手续费方式：从提现金额中扣除"]').text()).toBe('从提现金额中扣除')
     await sheet.get('input[name="amount"]').setValue('100')
-    expect(sheet.find('.ledger-amount-field').text()).toContain('实际到账 ¥99.00')
+    expect(sheet.find('.ledger-amount-field').text()).toContain('实际到账 ¥99')
     await setNaiveSelect(sheet, '转出账户', 'bank-1')
     await setNaiveSelect(sheet, '转入账户', 'wallet-1')
     await setLedgerDateTime(sheet, '2026-09-05T12:30')

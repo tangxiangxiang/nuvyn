@@ -102,9 +102,10 @@ export function formatLedgerMoney(
   const padded = exponent === 0 ? digits : digits.padStart(exponent + 1, '0')
   const integerDigits = exponent === 0 ? padded : padded.slice(0, -exponent)
   const fractionDigits = exponent === 0 ? '' : padded.slice(-exponent)
+  const significantFractionDigits = fractionDigits.replace(/0+$/, '')
   const decimal = negative
-    ? `-${exponent === 0 ? integerDigits : `${integerDigits}.${fractionDigits}`}`
-    : exponent === 0 ? integerDigits : `${integerDigits}.${fractionDigits}`
+    ? `-${integerDigits}${significantFractionDigits ? `.${significantFractionDigits}` : ''}`
+    : `${integerDigits}${significantFractionDigits ? `.${significantFractionDigits}` : ''}`
 
   try {
     const formatter = new Intl.NumberFormat(locale, {
@@ -125,8 +126,16 @@ export function formatLedgerMoney(
     const localizedZero = integerMagnitude === 0n
       ? formatter.formatToParts(0n).find((part) => part.type === 'integer')?.value
       : undefined
+    const localizedFraction = significantFractionDigits
+      ? new Intl.NumberFormat(locale, {
+        useGrouping: false,
+        minimumIntegerDigits: significantFractionDigits.length,
+        maximumFractionDigits: 0,
+      }).format(BigInt(significantFractionDigits))
+      : ''
     return parts.map((part) => {
-      if (part.type === 'fraction') return fractionDigits
+      if ((part.type === 'decimal' || part.type === 'fraction') && !localizedFraction) return ''
+      if (part.type === 'fraction') return localizedFraction
       if (part.type === 'integer' && localizedZero !== undefined) return localizedZero
       return part.value
     }).join('')

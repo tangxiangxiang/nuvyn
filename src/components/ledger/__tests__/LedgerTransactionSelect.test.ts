@@ -70,7 +70,7 @@ describe('LedgerTransactionSelect', () => {
     expect(dialog.text()).toContain('日常账户')
     expect(dialog.text()).toContain('¥1,234.56')
     expect(dialog.text()).toContain('信用账户')
-    expect(dialog.get('[data-ledger-option="liability-1"] .ledger-account-select-balance').text()).toBe('-¥500.00')
+    expect(dialog.get('[data-ledger-option="liability-1"] .ledger-account-select-balance').text()).toBe('-¥500')
 
     const selected = dialog.find('[data-ledger-option="asset-1"]')
     expect(selected.attributes('aria-selected')).toBe('true')

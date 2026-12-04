@@ -15,8 +15,8 @@ type ChartOption = ComposeOption<LineSeriesOption | GridComponentOption | Legend
 
 const props = defineProps<{ trend: LedgerWealthTrendDto; today: string }>()
 const metrics = [
-  { key: 'assetTotalMinor', label: '总资产', token: '--ledger-transfer', fallback: '#005fb8' },
-  { key: 'liabilityTotalMinor', label: '总负债', token: '--ledger-repayment', fallback: '#7c3aed' },
+  { key: 'assetTotalMinor', label: '总资产', token: '--ledger-balance', fallback: '#005fb8' },
+  { key: 'liabilityTotalMinor', label: '总负债', token: '--ledger-liability', fallback: '#b42318' },
   { key: 'netWorthMinor', label: '净资产', token: '--ledger-income', fallback: '#18794e' },
 ] as const
 const noHistory = '暂无账务历史'

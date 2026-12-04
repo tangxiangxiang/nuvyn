@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext } from './fixtures/auth'
-import { ensureLedgerDashboardFixtures, getAccounts, selectOptionContaining } from './helpers/ledger-live'
+import { createPeriodExpense, ensureLedgerDashboardFixtures, ensurePeriodNavigationFixtures, getAccounts, selectOptionContaining } from './helpers/ledger-live'
 
 type LedgerCategory = {
   id: string
@@ -136,6 +136,97 @@ test('phone transaction filters fit on one row', async ({ page, request }) => {
   await expect(page.getByTestId('ledger-filter-to')).toBeVisible()
 })
 
+test('Ledger account details fit recent transactions and large balances across viewports', async ({ page, request }) => {
+  const { categoryId, currency } = await ensurePeriodNavigationFixtures(request)
+  const key = `account-detail-layout-${Date.now()}`
+  const accountResponse = await request.post('/api/ledger/accounts', {
+    data: {
+      name: 'Responsive account', type: 'bank', nature: 'asset', currency,
+      openingDate: '2026-01-01', openingBalanceMinor: 123_456_789_012_345, note: '',
+    },
+    headers: { 'Idempotency-Key': key },
+  })
+  expect(accountResponse.status(), await accountResponse.text()).toBe(201)
+  const { id } = await accountResponse.json() as { id: string }
+  const payee = '长交易摘要用于检查窄屏上的标题、分类和金额是否正确排列'
+  await createPeriodExpense(request, { accountId: id, categoryId, amountMinor: 1472,
+    occurredAt: Date.now(), payee, key: `${key}-expense` })
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/ledger/accounts')
+  const filter = page.locator('.ledger-account-type-filter').first()
+  const accountHeading = page.locator('.ledger-accounts-page h1')
+  const selectOptions = page.locator('.n-base-select-option')
+  await expect(filter).toHaveCSS('opacity', '0')
+  await filter.hover()
+  await expect(filter).toHaveCSS('opacity', '1')
+  await filter.locator('.n-base-selection').click()
+  await selectOptions.filter({ hasText: /^资产$/ }).click()
+  await accountHeading.click()
+  await expect(filter).toHaveCSS('opacity', '1')
+  await expect(filter).toContainText('资产')
+  await filter.locator('.n-base-selection').click()
+  await selectOptions.filter({ hasText: /^全部$/ }).click()
+  await accountHeading.click()
+  await expect(filter).toHaveCSS('opacity', '0')
+
+  await page.goto(`/ledger/accounts/${id}`)
+  const trendRange = page.locator('.ledger-trend-range')
+  const trendTrigger = trendRange.locator('[tabindex="0"]')
+  await expect(trendRange).toHaveCSS('opacity', '0')
+  await trendTrigger.focus()
+  await expect(trendTrigger).toBeFocused()
+  await expect(trendRange).toHaveCSS('opacity', '1')
+  await trendTrigger.press('Enter')
+  await selectOptions.filter({ hasText: /^近7天$/ }).click()
+  await page.locator('.ledger-account-page h1').click()
+  await expect(trendRange).toContainText('近7天')
+  await expect(trendRange).toHaveCSS('opacity', '1')
+  await expect(page.locator('.n-base-select-menu:visible')).toHaveCount(0)
+
+  const row = page.getByRole('button', { name: `查看${payee}交易详情` })
+  const recentTable = page.locator('.ledger-recent-table')
+  const tableHead = recentTable.locator('.ledger-recent-table-head')
+  const metricGrid = page.getByTestId('ledger-account-movement')
+  for (const theme of ['light', 'dark']) {
+    if (await page.locator('html').getAttribute('data-theme') !== theme) await page.locator('.theme-toggle').click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    for (const width of [1440, 768, 430, 320]) {
+      await page.setViewportSize({ width, height: 900 })
+      const compact = width <= 430
+      if (compact) {
+        await expect(tableHead).toBeHidden()
+        await expect(row.locator('.ledger-recent-balance-label')).toBeVisible()
+        await expect(metricGrid.locator('.ledger-metric-item')).toHaveCount(4)
+        const cards = await metricGrid.locator('.ledger-metric-item').evaluateAll((items) =>
+          items.map((item) => {
+            const { x, y } = item.getBoundingClientRect()
+            return { x, y }
+          }),
+        )
+        expect(cards[0]!.y).toBe(cards[1]!.y)
+        expect(cards[2]!.y).toBe(cards[3]!.y)
+        expect(cards[2]!.y).toBeGreaterThan(cards[0]!.y)
+        expect(cards[0]!.x).toBe(cards[2]!.x)
+        expect(cards[1]!.x).toBe(cards[3]!.x)
+      } else {
+        await expect(tableHead).toBeVisible()
+      }
+      await expect(row.locator('.ledger-transaction-summary')).toHaveText(payee)
+      for (const item of [row.locator('time'), row.locator('.ledger-transaction-badge'), row.locator('.ledger-recent-amount'), row.locator('.ledger-transaction-balance')]) {
+        await expect(item).toBeVisible()
+      }
+      const overflow = await page.locator('.ledger-recent-table, .ledger-recent-row, .ledger-metric-item strong').evaluateAll((items) =>
+        items.map((item) => item.scrollWidth - item.clientWidth),
+      )
+      expect(Math.max(...overflow), `${theme} at ${width}px`).toBeLessThanOrEqual(1)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+    }
+  }
+  await row.press('Enter')
+  await expect(page.getByTestId('ledger-transaction-detail-sheet')).toBeVisible()
+})
+
 test('custom transaction date filters keep a calendar-only control across viewports', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
   await page.setViewportSize({ width: 1280, height: 900 })
@@ -165,7 +256,7 @@ test('custom transaction date filters keep a calendar-only control across viewpo
       repaymentMinor: expect.any(Number),
     }))
     const formatCurrency = (minor: number) => `¥${new Intl.NumberFormat('en-US', {
-      minimumFractionDigits: 2,
+      minimumFractionDigits: 0,
       maximumFractionDigits: 2,
     }).format(minor / 100)}`
     const uiSummary = page.locator('.ledger-history-summary')

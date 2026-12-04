@@ -336,7 +336,7 @@ describe('Ledger live dashboard', () => {
     }
     expect(wrapper.get('[data-testid="ledger-period-month"]').text()).toContain('结余')
     expect(wrapper.get('[data-testid="ledger-period-month"]').text()).toContain('还款')
-    expect(wrapper.get('[data-testid="ledger-period-month"]').text()).toContain('-¥38.00')
+    expect(wrapper.get('[data-testid="ledger-period-month"]').text()).toContain('-¥38')
     expect(wrapper.text()).not.toContain('billsMockData')
   })
 
@@ -376,9 +376,9 @@ describe('Ledger live dashboard', () => {
     expect(cashflow.text()).toContain('还款')
     expect(cashflow.text()).toContain('结余')
     await vi.waitFor(() => {
-      expect(cashflow.text()).toContain('¥30.00')
-      expect(cashflow.text()).toContain('¥50.00')
-      expect(cashflow.text()).not.toContain('¥80.00')
+      expect(cashflow.text()).toContain('¥30')
+      expect(cashflow.text()).toContain('¥50')
+      expect(cashflow.text()).not.toContain('¥80')
     }, { timeout: 2500 })
     const repaymentRow = wrapper.get('[data-testid="ledger-recent-transaction-row-tx-dashboard-repayment"]')
     expect(repaymentRow.get('.ledger-recent-icon').classes()).toContain('is-repayment')
@@ -401,7 +401,7 @@ describe('Ledger live dashboard', () => {
     wrappers.push(wrapper)
     await flushPromises()
     await vi.waitFor(() => {
-      expect(wrapper.get('[data-testid="ledger-period-today"]').text()).toContain('-¥38.00')
+      expect(wrapper.get('[data-testid="ledger-period-today"]').text()).toContain('-¥38')
     }, { timeout: 2500 })
 
     api.getLedgerOverview.mockResolvedValueOnce(overviewFor('2026-09-05', 2_200, 0))
@@ -409,9 +409,9 @@ describe('Ledger live dashboard', () => {
     await flushPromises()
 
     await vi.waitFor(() => {
-      expect(wrapper.get('[data-testid="ledger-period-today"]').text()).toContain('¥22.00')
+      expect(wrapper.get('[data-testid="ledger-period-today"]').text()).toContain('¥22')
     }, { timeout: 2500 })
-    expect(wrapper.get('[data-testid="ledger-period-today"]').text()).not.toContain('-¥38.00')
+    expect(wrapper.get('[data-testid="ledger-period-today"]').text()).not.toContain('-¥38')
   })
 
   it('labels the day summary from its own date while a local read is pending and after returning to today', async () => {
@@ -544,14 +544,14 @@ describe('Ledger live dashboard', () => {
     await nextTick()
 
     const periodCard = wrapper.get('[data-testid="ledger-period-today"]')
-    expect(periodCard.text()).not.toContain('-¥38.00')
+    expect(periodCard.text()).not.toContain('-¥38')
     expect(periodCard.find('[data-testid="ledger-period-loading-today"]').exists()).toBe(true)
 
     pending.reject(new LedgerApiError('period unavailable', 500, 'ledger-internal-error'))
     await flushPromises()
 
     expect(periodCard.get('h3').text()).toBe('当天')
-    expect(periodCard.text()).not.toContain('-¥38.00')
+    expect(periodCard.text()).not.toContain('-¥38')
     expect(periodCard.get('[data-testid="ledger-period-error-today"]').text()).toContain('该期间数据暂时无法加载')
     expect(periodCard.get('[data-testid="ledger-period-error-today"]').text()).toContain('重试')
   })
@@ -573,13 +573,13 @@ describe('Ledger live dashboard', () => {
     await flushPromises()
     const periodCard = wrapper.get('[data-testid="ledger-period-today"]')
     await vi.waitFor(() => {
-      expect(periodCard.text()).toContain('¥22.00')
+      expect(periodCard.text()).toContain('¥22')
     }, { timeout: 2500 })
 
     first.resolve(overviewFor('2024-01-01', 1_100, 0))
     await flushPromises()
-    expect(periodCard.text()).toContain('¥22.00')
-    expect(periodCard.text()).not.toContain('¥11.00')
+    expect(periodCard.text()).toContain('¥22')
+    expect(periodCard.text()).not.toContain('¥11')
   })
 
   it('keeps the newest period success when an older request fails later', async () => {
@@ -602,7 +602,7 @@ describe('Ledger live dashboard', () => {
 
     const periodCard = wrapper.get('[data-testid="ledger-period-today"]')
     await vi.waitFor(() => {
-      expect(periodCard.text()).toContain('¥22.00')
+      expect(periodCard.text()).toContain('¥22')
     }, { timeout: 2500 })
     expect(periodCard.find('[data-testid="ledger-period-error-today"]').exists()).toBe(false)
   })
@@ -698,8 +698,8 @@ describe('Ledger live dashboard', () => {
     await vi.waitFor(() => expect(wrapper.find(tableSelector).exists()).toBe(true))
     const table = wrapper.get(tableSelector)
     expect(table.text()).toContain('暂无账务历史')
-    expect(table.text()).toContain('¥0.00')
-    expect(table.text()).toContain('-¥1.20')
+    expect(table.text()).toContain('¥0')
+    expect(table.text()).toContain('-¥1.2')
     pending.resolve({ ...data, points: [] })
     await flushPromises()
     expect(table.findAll('tbody tr')).toHaveLength(3)
@@ -859,8 +859,8 @@ describe('Ledger live dashboard', () => {
     expect(accountLinks[0].classes()).toContain('ledger-dashboard-account')
     expect(accountLinks[0].classes()).not.toContain('ledger-account-card')
     await vi.waitFor(() => {
-      expect(wrapper.get('#ledger-dashboard-assets-title').text()).toContain('¥9,962.00')
-      expect(wrapper.get('#ledger-dashboard-liabilities-title').text()).toContain('¥0.00')
+      expect(wrapper.get('#ledger-dashboard-assets-title').text()).toContain('¥9,962')
+      expect(wrapper.get('#ledger-dashboard-liabilities-title').text()).toContain('¥0')
     }, { timeout: 2500 })
 
     const periodItems = wrapper.get('[data-testid="ledger-period-summaries"]').findAll('.ledger-period-card')
@@ -911,7 +911,7 @@ describe('Ledger live dashboard', () => {
       expect(wrapper.get('[data-testid="ledger-total-assets"]').text()).toContain('9,962')
     }, { timeout: 2500 })
     await vi.waitFor(() => {
-      expect(wrapper.get('[data-testid="ledger-dashboard-cashflow"]').text()).toContain('38.00')
+      expect(wrapper.get('[data-testid="ledger-dashboard-cashflow"]').text()).toContain('¥38')
     }, { timeout: 2500 })
   })
 
@@ -961,10 +961,10 @@ describe('Ledger live dashboard', () => {
     // The cards mount and animate independently. One card finishing does not
     // imply that the fixed-period card already displays its final amount.
     await vi.waitFor(() => {
-      expect(wrapper.get('[data-testid="ledger-total-assets"]').text()).toContain('¥9,962.00')
-      expect(wrapper.get('[data-testid="ledger-total-liabilities"]').text()).toContain('¥0.00')
-      expect(wrapper.get('[data-testid="ledger-dashboard-cashflow"] strong.is-balance').text()).toBe('-¥92.00')
-      expect(wrapper.get('[data-testid="ledger-period-month"] strong.is-balance').text()).toBe('-¥38.00')
+      expect(wrapper.get('[data-testid="ledger-total-assets"]').text()).toContain('¥9,962')
+      expect(wrapper.get('[data-testid="ledger-total-liabilities"]').text()).toContain('¥0')
+      expect(wrapper.get('[data-testid="ledger-dashboard-cashflow"] strong.is-balance').text()).toBe('-¥92')
+      expect(wrapper.get('[data-testid="ledger-period-month"] strong.is-balance').text()).toBe('-¥38')
     }, { timeout: 2500 })
   })
 
@@ -1001,7 +1001,7 @@ describe('Ledger live dashboard', () => {
     expect(wrapper.find('[data-testid="ledger-period-analysis-loading"]').exists()).toBe(false)
     expect(wrapper.find('.ledger-inline-error').exists()).toBe(false)
     await vi.waitFor(() => {
-      expect(wrapper.get('[data-testid="ledger-dashboard-cashflow"]').text()).toContain('38.00')
+      expect(wrapper.get('[data-testid="ledger-dashboard-cashflow"]').text()).toContain('¥38')
     }, { timeout: 2500 })
   })
 
@@ -1136,8 +1136,8 @@ describe('Ledger live dashboard', () => {
 
     const incomeRows = wrapper.get('[data-testid="ledger-category-breakdown"]').findAll('.ledger-breakdown-row')
     await vi.waitFor(() => {
-      expect(incomeRows[0].get('.ledger-breakdown-amount').text()).toBe('¥5,000.00')
-      expect(incomeRows[1].get('.ledger-breakdown-amount').text()).toBe('¥100.00')
+      expect(incomeRows[0].get('.ledger-breakdown-amount').text()).toBe('¥5,000')
+      expect(incomeRows[1].get('.ledger-breakdown-amount').text()).toBe('¥100')
     }, { timeout: 2500 })
     expect(incomeRows[0].get('.ledger-breakdown-name').text()).toBe('工资')
     expect(incomeRows[0].get('.ledger-breakdown-share').text()).toBe('98%')
@@ -1150,7 +1150,7 @@ describe('Ledger live dashboard', () => {
     expect(expenseRows[2].get('.ledger-breakdown-name').text()).toBe('餐饮')
     expect(expenseRows[2].get('.ledger-breakdown-share').text()).toBe('100%')
     await vi.waitFor(() => {
-      expect(expenseRows[2].get('.ledger-breakdown-amount').text()).toBe('¥52.90')
+      expect(expenseRows[2].get('.ledger-breakdown-amount').text()).toBe('¥52.9')
     }, { timeout: 2500 })
     expect(expenseRows[2].get('.ledger-breakdown-amount').text()).not.toContain('100%')
   })
@@ -1240,9 +1240,9 @@ describe('Ledger live dashboard', () => {
 
     await vi.waitFor(() => {
       expect(rows.map((row) => row.get('.ledger-breakdown-amount').text())).toEqual([
-        '¥5,000.00',
-        '¥100.00',
-        '¥52.90',
+        '¥5,000',
+        '¥100',
+        '¥52.9',
       ])
     }, { timeout: 2500 })
 
@@ -1291,7 +1291,7 @@ describe('Ledger live dashboard', () => {
       expect(row.find('.ledger-breakdown-bar-fill').exists()).toBe(false)
       expect(row.find('.ledger-breakdown-bar-placeholder').exists()).toBe(true)
     }
-    await vi.waitFor(() => expect(rows[1]!.get('.ledger-breakdown-amount').text()).toContain('-¥0.50'), { timeout: 2_500 })
+    await vi.waitFor(() => expect(rows[1]!.get('.ledger-breakdown-amount').text()).toContain('-¥0.5'), { timeout: 2_500 })
   })
 
   it('uses only positive net categories as the denominator for expense shares', async () => {
@@ -1317,7 +1317,7 @@ describe('Ledger live dashboard', () => {
     expect(rows[2]!.find('.ledger-breakdown-share').exists()).toBe(false)
     expect(rows[2]!.find('.ledger-breakdown-bar').exists()).toBe(false)
     expect(rows[2]!.find('.ledger-breakdown-bar-placeholder').exists()).toBe(true)
-    await vi.waitFor(() => expect(rows[2]!.get('.ledger-breakdown-amount').text()).toContain('-¥50.00'), { timeout: 2_500 })
+    await vi.waitFor(() => expect(rows[2]!.get('.ledger-breakdown-amount').text()).toContain('-¥50'), { timeout: 2_500 })
   })
 
   it('labels the trend window only while it is anchored to today', async () => {

@@ -200,7 +200,7 @@ describe('Ledger account detail lifecycle', () => {
 
     expect(wrapper.get('#ledger-account-detail-title').text()).toContain('招商银行')
     await vi.waitFor(() => {
-      expect(wrapper.get('[data-testid="ledger-account-movement"]').text()).toContain('¥1,230.00')
+      expect(wrapper.get('[data-testid="ledger-account-movement"]').text()).toContain('¥1,230')
     }, { timeout: 2500 })
     expect(wrapper.get('.ledger-recent-transactions').text()).toContain('午餐')
     expect(wrapper.get('#ledger-account-info-title').text()).toContain('账户信息')
@@ -246,10 +246,10 @@ describe('Ledger account detail lifecycle', () => {
         return
       }
       const [option] = echarts.setOption.mock.lastCall!
-      expect(option.series[0]).toMatchObject({ data: balances, showSymbol, connectNulls: false })
+      expect(option.series[0]).toMatchObject({ data: balances, showSymbol, smooth: false, connectNulls: false })
       expect(option.tooltip.formatter([{ dataIndex: 0 }])).toBe('')
-      expect(option.tooltip.formatter([{ dataIndex: 2 }])).toContain('¥0.00')
-      if (balances[1] !== null) expect(option.tooltip.formatter([{ dataIndex: 1 }])).toContain('-¥5.00')
+      expect(option.tooltip.formatter([{ dataIndex: 2 }])).toContain('¥0')
+      if (balances[1] !== null) expect(option.tooltip.formatter([{ dataIndex: 1 }])).toContain('-¥5')
     } finally {
       width.mockRestore()
       if (animate) Object.defineProperty(HTMLElement.prototype, 'animate', animate)
@@ -573,8 +573,8 @@ describe('Ledger account detail lifecycle', () => {
     expect(movement.text()).toContain('流入')
     expect(movement.text()).toContain('流出')
     await vi.waitFor(() => {
-      expect(movement.text()).toContain('¥500.00')
-      expect(movement.text()).toContain('¥120.00')
+      expect(movement.text()).toContain('¥500')
+      expect(movement.text()).toContain('¥120')
     }, { timeout: 2500 })
     expect(wrapper.get('.ledger-section-heading a').attributes('href')).toBe('/ledger/transactions?accountId=bank-1')
     expect(api.getLedgerAccountTransactions).toHaveBeenCalledWith('bank-1', { limit: 5 })
@@ -612,8 +612,8 @@ describe('Ledger account detail lifecycle', () => {
 
     const rows = wrapper.findAll('.ledger-recent-row')
     expect(rows).toHaveLength(1)
-    expect(rows[0]!.get('strong').text()).toBe('-¥5,300.00')
-    expect(rows[0]!.get('.ledger-transaction-balance').text()).toBe('¥4,700.00')
+    expect(rows[0]!.get('strong').text()).toBe('-¥5,300')
+    expect(rows[0]!.get('.ledger-transaction-balance').text()).toBe('¥4,700')
     expect(rows[0]!.get('.ledger-transaction-badge').classes()).toContain('is-repayment')
     expect(rows[0]!.get('strong').classes()).toContain('is-repayment')
     expect(rows[0]!.get('.ledger-transaction-badge').classes()).not.toContain('is-transfer')
@@ -667,7 +667,7 @@ describe('Ledger account detail lifecycle', () => {
     await flushPromises()
 
     const balances = wrapper.findAll('.ledger-recent-row').map((row) => row.find('.ledger-transaction-balance').text())
-    expect(balances).toEqual(['¥1,060.00', '¥1,080.00', '¥1,100.00'])
+    expect(balances).toEqual(['¥1,060', '¥1,080', '¥1,100'])
   })
 
   it('uses only the transfer amount for an incoming account when a fee is bundled', async () => {
@@ -699,8 +699,8 @@ describe('Ledger account detail lifecycle', () => {
     await flushPromises()
 
     const row = wrapper.get('.ledger-recent-row')
-    expect(row.text()).toContain('+¥2,000.00')
-    expect(row.text()).toContain('¥2,000.00')
+    expect(row.text()).toContain('+¥2,000')
+    expect(row.text()).toContain('¥2,000')
   })
 
   it('uses liability movement language instead of cashflow language', async () => {
@@ -792,9 +792,9 @@ describe('Ledger account detail lifecycle', () => {
 
     expect(api.getLedgerAccountTransactions).toHaveBeenCalledTimes(2)
     expect(api.getLedgerAccountBalanceTrend).toHaveBeenCalledTimes(2)
-    expect(wrapper.get(`[data-testid="ledger-account-recent-transaction-row-${updated.id}"]`).text()).toContain('-¥70.00')
+    expect(wrapper.get(`[data-testid="ledger-account-recent-transaction-row-${updated.id}"]`).text()).toContain('-¥70')
     await vi.waitFor(() => {
-      expect(wrapper.get('[data-testid="ledger-account-movement"]').text()).toContain('-¥70.00')
+      expect(wrapper.get('[data-testid="ledger-account-movement"]').text()).toContain('-¥70')
     }, { timeout: 2500 })
   })
 

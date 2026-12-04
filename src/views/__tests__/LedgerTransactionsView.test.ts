@@ -492,9 +492,9 @@ describe('Ledger live transaction history workspace', () => {
     expect(wrapper.text()).toContain('余额调整')
     expect(wrapper.findAll('thead th').map((header) => header.text())).toEqual(['交易对象', '类型', '分类', '账户', '备注', '时间', '金额'])
     expect(wrapper.get('[data-testid="ledger-transaction-row-tx-expense"]').text()).toContain('2026/09/05 12:30')
-    expect(wrapper.get('[data-testid="ledger-transaction-row-tx-expense"]').text()).toContain('-¥38.00')
-    expect(wrapper.get('[data-testid="ledger-transaction-row-tx-transfer"]').text()).toContain('¥50.00')
-    expect(wrapper.get('[data-testid="ledger-transaction-row-tx-transfer"]').text()).not.toContain('-¥50.00')
+    expect(wrapper.get('[data-testid="ledger-transaction-row-tx-expense"]').text()).toContain('-¥38')
+    expect(wrapper.get('[data-testid="ledger-transaction-row-tx-transfer"]').text()).toContain('¥50')
+    expect(wrapper.get('[data-testid="ledger-transaction-row-tx-transfer"]').text()).not.toContain('-¥50')
     expect(getNaiveSelect(wrapper, '账户').props('options')).toEqual(expect.arrayContaining([
       expect.objectContaining({
         type: 'group',
@@ -654,7 +654,7 @@ describe('Ledger live transaction history workspace', () => {
     })
     expect(wrapper.text()).toContain('共 26 条')
     await vi.waitFor(() => {
-      expect(wrapper.get('.ledger-history-summary').text()).toContain('还款 ¥100.00')
+      expect(wrapper.get('.ledger-history-summary').text()).toContain('还款 ¥100')
     }, { timeout: 2500 })
     expect(wrapper.findComponent(NPagination).props('page')).toBe(2)
     expect(wrapper.findComponent(NPagination).props('itemCount')).toBe(26)
@@ -721,9 +721,9 @@ describe('Ledger live transaction history workspace', () => {
     const wrapper = await mountView()
 
     await vi.waitFor(() => {
-      expect(wrapper.get('.ledger-history-summary').text()).toContain('收入 ¥200.00')
-      expect(wrapper.get('.ledger-history-summary').text()).toContain('支出 ¥38.00')
-      expect(wrapper.get('.ledger-history-summary').text()).toContain('还款 ¥100.00')
+      expect(wrapper.get('.ledger-history-summary').text()).toContain('收入 ¥200')
+      expect(wrapper.get('.ledger-history-summary').text()).toContain('支出 ¥38')
+      expect(wrapper.get('.ledger-history-summary').text()).toContain('还款 ¥100')
     }, { timeout: 2500 })
     expect(wrapper.get('[data-testid="ledger-transaction-row-tx-repayment"] .ledger-transaction-type').classes()).toContain('is-repayment')
     expect(wrapper.get('[data-testid="ledger-transaction-row-tx-repayment"] .ledger-transaction-amount').classes()).toContain('is-repayment')
@@ -988,7 +988,7 @@ describe('Ledger live transaction history workspace', () => {
 
     const feeRow = getDetail().findAll('.ledger-detail-row').find((row) => row.find('span').text() === '手续费')
     expect(feeRow).toBeDefined()
-    expect(feeRow!.text()).toBe('手续费¥38.00')
+    expect(feeRow!.text()).toBe('手续费¥38')
     expect(feeRow!.text()).not.toContain('· 手续费')
   })
 

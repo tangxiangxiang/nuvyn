@@ -498,8 +498,6 @@ async function retryWorkspace(): Promise<void> {
 .ledger-finance-calendar-loading { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
 .ledger-finance-calendar-error { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 120px; color: var(--text-muted); font-size: .84rem; }
 .ledger-finance-calendar-error button { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
-.ledger-finance-month-calendar { --ledger-income: var(--nuvyn-positive); --ledger-expense: var(--nuvyn-negative); }
-.ledger-finance-calendar-page { --ledger-income: var(--nuvyn-positive); --ledger-expense: var(--nuvyn-negative); --ledger-transfer: var(--nuvyn-info); }
 @media (max-width: 600px) {
   .ledger-finance-calendar-host { --finance-calendar-amount-font-size: 8px; }
   .ledger-finance-calendar-day-values > span { line-height: 12px; }

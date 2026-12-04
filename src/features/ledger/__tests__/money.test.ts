@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { evaluateLedgerAmountExpression, formatLedgerCalendarAmountCandidates, formatLedgerCompactMoney, formatLedgerMoney, formatLedgerWholeMoney, parseLedgerMoney } from '../money'
+import { evaluateLedgerAmountExpression, formatLedgerCalendarAmountCandidates, formatLedgerCompactMoney, formatLedgerMoney, formatLedgerSignedMoney, formatLedgerWholeMoney, parseLedgerMoney } from '../money'
 
 describe('Ledger money presentation boundary', () => {
   it.each([
@@ -18,10 +18,23 @@ describe('Ledger money presentation boundary', () => {
     expect(() => parseLedgerMoney('1.1', 'JPY')).toThrow()
   })
 
-  it('formats normal currency amounts with the correct exponent', () => {
-    expect(formatLedgerMoney(3800, 'CNY')).toContain('38.00')
-    expect(formatLedgerMoney(38, 'JPY')).not.toContain('.00')
-    expect(formatLedgerMoney(38000, 'KWD')).toContain('38.000')
+  it('formats normal currency amounts without insignificant fractional zeros', () => {
+    expect(formatLedgerMoney(0, 'CNY')).toBe('¥0')
+    expect(formatLedgerMoney(100, 'CNY')).toBe('¥1')
+    expect(formatLedgerMoney(10_000, 'CNY')).toBe('¥100')
+    expect(formatLedgerMoney(100_200, 'CNY')).toBe('¥1,002')
+    expect(formatLedgerMoney(120_050, 'CNY')).toBe('¥1,200.5')
+    expect(formatLedgerMoney(34_766_590, 'CNY')).toBe('¥347,665.9')
+    expect(formatLedgerMoney(1472, 'CNY')).toBe('¥14.72')
+    expect(formatLedgerMoney(1, 'CNY')).toBe('¥0.01')
+    expect(formatLedgerMoney(10, 'CNY')).toBe('¥0.1')
+    expect(formatLedgerMoney(-220_600, 'CNY')).toBe('-¥2,206')
+    expect(formatLedgerSignedMoney(240_000, 'CNY')).toBe('+¥2,400')
+    expect(formatLedgerMoney(38, 'JPY')).toBe('JP¥38')
+    expect(formatLedgerMoney(38_000, 'KWD')).toBe('KWD 38')
+    expect(formatLedgerMoney(12_300, 'KWD')).toBe('KWD 12.3')
+    expect(formatLedgerMoney(12_301, 'KWD')).toBe('KWD 12.301')
+    expect(formatLedgerMoney(1_234_567, 'CLF')).toContain('123.4567')
   })
 
   it('rounds calendar labels to whole major units and hides sub-unit movements', () => {
@@ -101,6 +114,14 @@ describe('Ledger money presentation boundary', () => {
     expect(digitsOnly(formatLedgerMoney(maxSafeMinor, 'CNY', 'en-US'))).toBe('90071992547409.91')
     expect(digitsOnly(formatLedgerMoney(maxSafeMinor, 'JPY', 'en-US'))).toBe('9007199254740991')
     expect(digitsOnly(formatLedgerMoney(maxSafeMinor, 'KWD', 'en-US'))).toBe('9007199254740.991')
+  })
+
+  it('keeps editing decimals fixed and independent from display formatting', () => {
+    expect(parseLedgerMoney('38.00', 'CNY')).toBe(3800)
+    expect(evaluateLedgerAmountExpression('12.5+3.2', 'CNY')).toMatchObject({
+      amountMinor: 1570,
+      normalized: '15.70',
+    })
   })
 })
 

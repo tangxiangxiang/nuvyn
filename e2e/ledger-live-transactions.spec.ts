@@ -1057,7 +1057,7 @@ test('grouped repayment amount search and sorting follow the displayed net amoun
   await expect(rows).toHaveCount(1)
   const summary = page.locator('.ledger-history-summary')
   const formatCurrency = (minor: number) => `¥${new Intl.NumberFormat('en-US', {
-    minimumFractionDigits: 2,
+    minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   }).format(minor / 100)}`
   await expect(summary.locator('.is-expense')).toHaveText(formatCurrency(interestMinor))
@@ -1149,7 +1149,10 @@ test('account detail shows actual grouped cash movement with server running bala
     for (const entry of recent) {
       const row = table.getByTestId(`ledger-account-recent-transaction-row-${entry.id}`)
       const value = (accountId === source ? entry.total : entry.principal) / 100
-      await expect(row.locator('strong')).toHaveText(`${accountId === source ? '-' : '+'}¥${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`)
+      await expect(row.locator('strong')).toHaveText(`${accountId === source ? '-' : '+'}¥${value.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`)
+      const amountColor = await row.locator('.ledger-recent-amount').evaluate((element) => getComputedStyle(element).color)
+      const typeColor = await row.locator('.ledger-transaction-badge').evaluate((element) => getComputedStyle(element).color)
+      expect(amountColor).toBe(typeColor)
     }
   }
 
@@ -1777,7 +1780,7 @@ test('transaction recycle bin presents verified totals and scrolls without a vis
   await body.getByText('历史删除记录', { exact: true }).click()
   const legacy = body.locator('details li')
   await expect(legacy).toContainText('仅显示本金')
-  await expect(legacy.locator('.recycle-bin-amount')).toHaveText('¥1,800.00')
+  await expect(legacy.locator('.recycle-bin-amount')).toHaveText('¥1,800')
 
   await page.evaluate(() => localStorage.setItem('nuvyn.theme', 'dark'))
   await page.reload()

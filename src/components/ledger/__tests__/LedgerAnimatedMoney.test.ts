@@ -29,11 +29,11 @@ describe('LedgerAnimatedMoney', () => {
       },
     })
     expect(staticWrapper.findComponent(NumberAnimation).exists()).toBe(false)
-    expect(staticWrapper.text()).toContain('-¥38.00')
+    expect(staticWrapper.text()).toContain('-¥38')
 
     await staticWrapper.setProps({ minor: -13_000 })
     expect(staticWrapper.findComponent(NumberAnimation).exists()).toBe(false)
-    expect(staticWrapper.text()).toContain('-¥130.00')
+    expect(staticWrapper.text()).toContain('-¥130')
     staticWrapper.unmount()
   })
 
@@ -103,5 +103,36 @@ describe('LedgerAnimatedMoney', () => {
     expect(animatedAnimation.props('from')).toBe(1200)
     expect(animatedAnimation.props('to')).toBe(1300)
     animatedWrapper.unmount()
+  })
+
+  it.each([
+    [100, 0],
+    [120, 1],
+    [101, 2],
+    [1, 2],
+  ])('uses the displayed fractional precision for animated value %s', (minor, precision) => {
+    const wrapper = mount(LedgerAnimatedMoney, {
+      props: { minor, currency: 'CNY', animateOnMount: true },
+    })
+
+    expect(wrapper.findComponent(NumberAnimation).props('precision')).toBe(precision)
+    wrapper.unmount()
+  })
+
+  it('switches to the exact shared display string when the number animation finishes', async () => {
+    const wrapper = mount(LedgerAnimatedMoney, {
+      props: { minor: Number.MAX_SAFE_INTEGER, currency: 'CNY', animateOnMount: true },
+    })
+    const animation = wrapper.findComponent(NumberAnimation)
+
+    expect(animation.exists()).toBe(true)
+    expect(animation.props('precision')).toBe(2)
+    const onFinish = animation.props('onFinish') as (() => void) | undefined
+    onFinish?.()
+    await nextTick()
+
+    expect(wrapper.findComponent(NumberAnimation).exists()).toBe(false)
+    expect(wrapper.text()).toBe('¥90,071,992,547,409.91')
+    wrapper.unmount()
   })
 })
