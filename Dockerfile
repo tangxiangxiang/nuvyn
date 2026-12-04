@@ -100,6 +100,8 @@ COPY --from=build --chown=node:node /app/src/lib/markdownHeadings.ts ./src/lib/m
 COPY --from=build --chown=node:node /app/src/lib/math.ts ./src/lib/math.ts
 COPY --from=build --chown=node:node /app/src/lib/noteMarkdownParser.ts ./src/lib/noteMarkdownParser.ts
 COPY --from=build --chown=node:node /app/src/lib/wikiLinks.ts ./src/lib/wikiLinks.ts
+# Note import normalizes Markdown filenames with the same slug helper as the UI.
+COPY --from=build --chown=node:node /app/src/lib/slug.ts ./src/lib/slug.ts
 COPY --from=build --chown=node:node /app/package.json ./package.json
 
 # data/ 放 SQLite 的 WAL；它包含 settings、加密 AI 凭据、会话历史和应用元数据。
