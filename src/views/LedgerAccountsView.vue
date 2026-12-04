@@ -144,7 +144,7 @@ function onAccountSaved(): void {
             <h2 class="ledger-card-title" id="ledger-active-accounts-title">可用账户 <span class="ledger-count"><NNumberAnimation :from="0" :to="visibleActiveAccounts.length" :duration="2000" /></span></h2>
             <NSelect :menu-props="{ class: 'ledger-scroll-scope' }" v-model:value="activeAccountTypeFilter" class="ledger-account-type-filter" :class="{ 'is-filtered': activeAccountTypeFilter !== 'all' }" size="small" :options="accountTypeOptions" :consistent-menu-width="false" aria-label="可用账户类型" />
           </div>
-          <NList v-if="visibleActiveAccounts.length" class="ledger-account-list ledger-scroll-area" data-testid="ledger-active-account-list" :show-divider="false" hoverable tabindex="0">
+          <NList v-if="visibleActiveAccounts.length" class="ledger-account-list ledger-scroll-area" data-testid="ledger-active-account-list" :show-divider="false" tabindex="0">
             <NListItem v-for="account in visibleActiveAccounts" :key="account.id" class="ledger-account-list-item">
               <RouterLink
                 class="ledger-account-row"
@@ -279,7 +279,20 @@ function onAccountSaved(): void {
 }
 .ledger-account-type-filter:focus-within,
 .ledger-account-type-filter.is-filtered { opacity: 1; }
-.ledger-account-list { display: grid; grid-auto-rows: max-content; align-content: start; height: 395px; min-height: 0; flex: 0 0 395px; overflow-y: auto; overscroll-behavior: contain; }
+.ledger-account-list {
+  display: grid;
+  grid-auto-rows: max-content;
+  align-content: start;
+  height: 395px;
+  min-height: 0;
+  flex: 0 0 395px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--nuvyn-radius-md);
+  background-color: var(--nuvyn-surface-1);
+  color: inherit;
+  transition: none;
+}
 .ledger-account-list :deep(.n-list-item) { padding: 0; }
 .ledger-account-list :deep(.n-list-item__main) { width: 100%; }
 .ledger-account-list-item { padding: 0; }

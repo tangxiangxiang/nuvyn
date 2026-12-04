@@ -1490,6 +1490,12 @@ const visibleTransactionColumns = computed(() => {
   margin: 0;
   table-layout: fixed;
 }
+.ledger-transaction-table :deep(.n-data-table-thead),
+.ledger-transaction-table :deep(.n-data-table-tr),
+.ledger-transaction-table :deep(.n-data-table-th),
+.ledger-transaction-table :deep(.n-data-table-td) {
+  transition: none;
+}
 .ledger-transaction-table :deep(.n-data-table-th),
 .ledger-transaction-table :deep(.n-data-table-td) {
   border-right: 0;

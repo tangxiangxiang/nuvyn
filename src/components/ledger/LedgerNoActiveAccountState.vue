@@ -51,7 +51,14 @@ async function restore(account: LedgerAccountDto): Promise<void> {
 </template>
 
 <style scoped>
-.ledger-empty-state { width: min(100%, 620px); margin: 0 auto; text-align: left; }
+.ledger-empty-state {
+  width: min(100%, 620px);
+  margin: 0 auto;
+  background-color: var(--nuvyn-surface-1);
+  color: var(--text);
+  text-align: left;
+  transition: none;
+}
 .ledger-empty-state :deep(.n-card__content) { display: grid; gap: 14px; padding: 46px 28px; }
 .ledger-eyebrow { margin: 0; color: var(--accent); font-size: .75rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
 .ledger-empty-state :deep(.n-empty) { padding: 0; align-items: flex-start; }
@@ -60,9 +67,15 @@ async function restore(account: LedgerAccountDto): Promise<void> {
 .ledger-empty-state :deep(.n-empty__extra p) { margin: 0; }
 .ledger-form-error { margin: 0; color: #b42318; font-size: .82rem; }
 .ledger-form-error :deep(.n-alert-body) { color: #b42318; }
-.ledger-archived-list { display: grid; gap: 9px; }
+.ledger-archived-list {
+  display: grid;
+  gap: 9px;
+  background-color: transparent;
+  color: inherit;
+  transition: none;
+}
 .ledger-archived-list :deep(.n-list-item) { padding: 0; }
-.ledger-archived-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-soft); }
+.ledger-archived-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-soft); transition: none; }
 .ledger-archived-row > div { display: grid; gap: 2px; }
 .ledger-archived-row strong { color: var(--text-h); font-size: .88rem; }
 .ledger-archived-row span { color: var(--text-muted); font-size: .76rem; }

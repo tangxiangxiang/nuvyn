@@ -698,7 +698,7 @@ onBeforeUnmount(() => {
                 <strong><LedgerAnimatedMoney :minor="overview.assetTotalMinor" :currency="overview.currency" animate-on-mount /></strong>
               </h3>
               <div v-if="assetAccounts.length" class="ledger-dashboard-account-list-viewport ledger-scroll-area" data-testid="ledger-dashboard-assets-viewport" tabindex="0">
-                <NList class="ledger-dashboard-accounts" :show-divider="false" hoverable>
+                <NList class="ledger-dashboard-accounts" :show-divider="false">
                   <NListItem v-for="account in assetAccounts" :key="account.id" class="ledger-dashboard-account-item">
                       <RouterLink class="ledger-dashboard-account" :to="{ name: 'ledger-account', params: { id: account.id }, query: { from: 'overview' } }">
                       <span class="ledger-account-identity">
@@ -723,7 +723,7 @@ onBeforeUnmount(() => {
                 <strong><LedgerAnimatedMoney :minor="overview.liabilityTotalMinor" :currency="overview.currency" animate-on-mount /></strong>
               </h3>
               <div v-if="liabilityAccounts.length" class="ledger-dashboard-account-list-viewport ledger-scroll-area" data-testid="ledger-dashboard-liabilities-viewport" tabindex="0">
-                <NList class="ledger-dashboard-accounts" :show-divider="false" hoverable>
+                <NList class="ledger-dashboard-accounts" :show-divider="false">
                   <NListItem v-for="account in liabilityAccounts" :key="account.id" class="ledger-dashboard-account-item">
                       <RouterLink class="ledger-dashboard-account" :to="{ name: 'ledger-account', params: { id: account.id }, query: { from: 'overview' } }">
                       <span class="ledger-account-identity">
@@ -863,7 +863,7 @@ onBeforeUnmount(() => {
             </div>
             <NButton class="ledger-link-button" attr-type="button" size="small" text :bordered="false" @click="emit('viewTransactions')">查看全部</NButton>
           </NFlex>
-          <NList v-if="overview.recentTransactions.length" class="ledger-recent-list" data-testid="ledger-recent-transactions" :show-divider="false" hoverable>
+          <NList v-if="overview.recentTransactions.length" class="ledger-recent-list" data-testid="ledger-recent-transactions" :show-divider="false">
             <NListItem v-for="transaction in overview.recentTransactions" :key="transaction.id">
               <div v-bind="recentTransactionRowProps(transaction)">
                 <span :class="['ledger-recent-icon', `is-${presentationKind(transaction)}`]" aria-hidden="true">{{ transactionMark(transaction) }}</span>
@@ -1399,6 +1399,13 @@ onBeforeUnmount(() => {
   overscroll-behavior: contain;
 }
 
+.ledger-dashboard-account-list-viewport,
+.ledger-breakdown-list-viewport,
+.ledger-recent-list {
+  border-radius: var(--nuvyn-radius-md);
+  background-color: var(--nuvyn-surface-1);
+}
+
 .ledger-dashboard-account-groups {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1466,7 +1473,12 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.ledger-dashboard-accounts { display: grid; }
+.ledger-dashboard-accounts,
+.ledger-breakdown-list {
+  display: grid;
+  background-color: transparent;
+  color: inherit;
+}
 
 .ledger-dashboard-accounts :deep(.n-list-item) { padding: 0; }
 .ledger-dashboard-accounts :deep(.n-list-item__main) { width: 100%; }
@@ -1586,7 +1598,6 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-.ledger-breakdown-list { display: grid; }
 .ledger-breakdown-list :deep(.n-list-item) { padding: 0; }
 .ledger-breakdown-list :deep(.n-list-item__main) { width: 100%; }
 
@@ -1670,7 +1681,11 @@ onBeforeUnmount(() => {
   gap: 12px;
 }
 
-.ledger-recent-list { display: grid; }
+.ledger-recent-list {
+  display: grid;
+  color: inherit;
+  transition: none;
+}
 .ledger-recent-list :deep(.n-list-item) { padding: 0; }
 .ledger-recent-list :deep(.n-list-item__main) { width: 100%; min-width: 0; }
 
