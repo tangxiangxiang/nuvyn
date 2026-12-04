@@ -2,7 +2,7 @@ import { expect, type Page } from '@playwright/test'
 
 /** Start an export from an already-open ordinary Note tree context menu. */
 export async function chooseDocumentExport(page: Page, format: 'markdown' | 'bundle' | 'html' | 'pdf'): Promise<void> {
-  await page.locator('.tree-context-menu').getByRole('button', { name: /^(Export…|导出…)$/u }).click()
+  await page.locator('.tree-context-menu').getByRole('button', { name: /^(Export document|导出文档)$/u }).click()
   const dialog = page.getByRole('dialog').filter({ has: page.getByRole('radiogroup') })
   await expect(dialog).toBeVisible()
   const label = format === 'pdf' ? 'PDF (.pdf)' : format === 'html' ? 'HTML (.html)' : format === 'bundle' ? 'Markdown Bundle (.zip)' : 'Markdown (.md)'
