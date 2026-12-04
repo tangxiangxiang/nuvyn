@@ -95,6 +95,7 @@ export async function scanVaultAttachments(
     maxDirectories?: number
     maxEntries?: number
     maxDurationMs?: number
+    isPending?: (path: string) => boolean
   } = {},
 ): Promise<VaultAttachmentScan> {
   const maxDepth = limits.maxDepth ?? MAX_VAULT_ATTACHMENT_SCAN_DEPTH
@@ -203,7 +204,7 @@ export async function scanVaultAttachments(
         queue.push({ relativeDirectory: relativePath, depth: current.depth + 1 })
         continue
       }
-      if (!entry.isFile()) continue
+      if (!entry.isFile() || limits.isPending?.(relativePath)) continue
 
       const mimeType = mimeTypeFor(relativePath)
       if (!mimeType || path.posix.extname(relativePath).toLowerCase() === '.md') continue
@@ -214,6 +215,7 @@ export async function scanVaultAttachments(
         if (stat.isSymbolicLink() || !stat.isFile()) continue
         const after = await fs.lstat(resolution.absolute)
         if (after.isSymbolicLink() || after.dev !== stat.dev || after.ino !== stat.ino) continue
+        if (limits.isPending?.(relativePath)) continue
         items.push({
           key: { kind: 'vault-file', path: relativePath },
           source: 'vault-file',

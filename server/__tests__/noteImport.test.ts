@@ -503,3 +503,89 @@ describe('Markdown import transaction', () => {
     expect(await fs.readdir(path.join(root, 'inbox'))).toHaveLength(1)
   })
 })
+
+describe('Markdown Bundle import', () => {
+  async function bundleExport() {
+    const { buildMarkdownBundle } = await import('../../src/lib/markdownBundle.js')
+    const boardId = '8a1c2544-dad0-4f20-a593-7bbc59882921'
+    const snippet = '\uFEFF// source\r\nclass Main {}\r\n'
+    const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNkAAAAAgABSK+kcQAAAABJRU5ErkJggg==', 'base64'))
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>')
+    const snapshot = {
+      path: 'inbox/bundle-notes', title: 'Bundle Notes', filename: 'bundle-notes.md',
+      raw: '# Bundle Notes\n\n<!--@include: ./chapter.md{1-2}-->\n\n<<< ./example.java{2-2}\n\n![Image](@/attachments/diagram.png)\n\n![Board](board:' + boardId + ')\n\n[[transaction#title|Other]]',
+    }
+    const output = await buildMarkdownBundle(snapshot, {
+      notePaths: ['inbox/transaction'],
+      read: async ({ kind }) => ({
+        content: kind === 'include' ? '# Part\n\n![Omitted](./outside-selection.png)' : kind === 'snippet' ? snippet : png,
+        verify: async () => true,
+      }),
+      board: async () => ({ bytes: svg, revision: 1, verify: async () => true }),
+    }, new AbortController().signal)
+    return { output, png, svg, snippet, snapshot }
+  }
+
+  it('runs the real Preview/Apply API, preserves resources, and can export the committed Note again', async () => {
+    const { output, png, snippet, snapshot } = await bundleExport()
+    await fs.writeFile(path.join(root, 'literature', 'transaction.md'), '# Different Note')
+    const selected = [file('bundle.zip', output.zip)]
+    const previewResponse = await upload('bundle-preview', selected, { folder: 'literature' })
+    expect(previewResponse.status).toBe(200)
+    const plan = await previewResponse.json() as import('../../shared/noteImportProtocol.js').NoteBundlePreview
+    expect(plan).toMatchObject({ title: 'Bundle Notes', documentCount: 2, resourceCount: 3, missingNavigation: 1 })
+    expect(await fs.readdir(path.join(root, 'literature'))).toEqual(['transaction.md'])
+    const apply = () => upload('bundle-apply', selected, { folder: 'literature', token: plan.token })
+    const response = await apply()
+    expect(response.status).toBe(200)
+    const result = await response.json()
+    expect(result).toMatchObject({ paths: ['literature/bundle-notes/bundle-notes', 'literature/bundle-notes/chapter'], resourceCount: 3 })
+    expect(await (await apply()).json()).toEqual(result)
+    const other = await upload('bundle-apply', selected, { folder: 'archive', token: plan.token })
+    expect(other.status).toBe(409)
+    const changed = await upload('bundle-apply', [file('bundle.zip', output.zip.subarray(1))], { folder: 'literature', token: plan.token })
+    expect(changed.status).toBe(409)
+    const notePath = 'literature/bundle-notes/bundle-notes'
+    const saved = await fs.readFile(path.join(root, notePath + '.md'), 'utf8')
+    expect(saved).toContain('<!--@include: ./chapter.md{1-2}-->')
+    expect(saved).toContain('<<< ./example.java{2-2}')
+    expect(saved).toMatch(/\[\[@\/nuvyn-unbundled\/[^#]+#title\|Other\]\]/u)
+    expect(await fs.readFile(path.join(root, 'literature/bundle-notes/example.java'), 'utf8')).toBe(snippet)
+    expect(getDocumentMetadata(auth.db, notePath)?.title).toBe('Bundle Notes')
+    const images = auth.db.prepare('SELECT path FROM note_image_identity ORDER BY path').all() as { path: string }[]
+    expect(images).toHaveLength(2)
+    const pngPath = images.find(item => item.path.endsWith('.png'))!.path
+    expect(await fs.readFile(path.join(root, pngPath))).toEqual(Buffer.from(png))
+    const svgPath = images.find(item => item.path.endsWith('.svg'))!.path
+    expect(saved).toContain('![Board](@/' + svgPath + ')')
+    const { buildMarkdownBundle } = await import('../../src/lib/markdownBundle.js')
+    const again = await buildMarkdownBundle({ ...snapshot, path: notePath, raw: saved }, {
+      notePaths: [notePath, 'literature/bundle-notes/chapter', 'literature/transaction'],
+      read: async ({ kind, path: logical }) => ({
+        content: await fs.readFile(path.join(root, logical), kind === 'image' ? undefined : 'utf8'),
+        verify: async () => true,
+      }),
+      board: async () => { throw Error('Board was not restored') },
+    }, new AbortController().signal)
+    expect(again.manifest.resources).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sourcePath: pngPath, kinds: ['image'] }),
+      expect.objectContaining({ sourcePath: svgPath, kinds: ['image'] }),
+    ]))
+  })
+
+  it('rolls back the entire Bundle if attachment provenance cannot commit', async () => {
+    const { output } = await bundleExport()
+    const selected = [file('bundle.zip', output.zip)]
+    const preview = await upload('bundle-preview', selected, { folder: 'literature' })
+    expect(preview.status).toBe(200)
+    const { token } = await preview.json() as { token: string }
+    auth.db.exec("CREATE TRIGGER refuse_image BEFORE INSERT ON note_image_identity BEGIN SELECT RAISE(ABORT, 'test'); END")
+    const response = await upload('bundle-apply', selected, { folder: 'literature', token })
+    expect(await response.json()).toMatchObject({ code: 'write-failed' })
+    expect(await fs.readdir(path.join(root, 'literature'))).toEqual([])
+    expect(await fs.stat(path.join(root, 'attachments')).catch(() => null)).toBeNull()
+    expect(auth.db.prepare('SELECT * FROM note_import_journal').all()).toEqual([])
+    expect(auth.db.prepare('SELECT * FROM note_image_identity').all()).toEqual([])
+    expect(getDocumentMetadata(auth.db, 'literature/bundle-notes/bundle-notes')).toBeNull()
+  })
+})

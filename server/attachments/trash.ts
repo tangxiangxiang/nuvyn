@@ -72,15 +72,29 @@ async function verify(root: string, relativePath: string, row: Identity): Promis
   return observed.bytes
 }
 
-/** Called only after the existing authenticated upload has validated and durably created bytes. */
-export async function registerNoteImage(db: DatabaseT, root: string, resourcePath: string): Promise<void> {
+export type VerifiedNoteImage = Omit<Identity, 'vault_key'>
+
+export async function verifyNoteImageForRegistration(root: string, resourcePath: string): Promise<VerifiedNoteImage> {
   const resource = managedNoteImage(resourcePath)
   if (!resource) unavailable()
   const observed = await inspect(root, resourcePath)
   if (!observed) unavailable()
+  return {
+    path: resourcePath, resource_id: resource.id, mime_type: resource.mimeType,
+    byte_size: observed.bytes.length, sha256: observed.sha256, dev: observed.dev, ino: observed.ino, mtime: observed.mtime,
+  }
+}
+
+/** For the normal upload or for a coordinator already inside its SQLite transaction. */
+export function registerVerifiedNoteImage(db: DatabaseT, root: string, verified: VerifiedNoteImage): void {
   db.prepare(`INSERT INTO note_image_identity (vault_key, path, resource_id, mime_type, byte_size, sha256, dev, ino, mtime)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(vaultKey(root), resourcePath, resource.id, resource.mimeType,
-    observed.bytes.length, observed.sha256, observed.dev, observed.ino, observed.mtime)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(vaultKey(root), verified.path, verified.resource_id, verified.mime_type,
+    verified.byte_size, verified.sha256, verified.dev, verified.ino, verified.mtime)
+}
+
+/** Called only after the existing authenticated upload has validated and durably created bytes. */
+export async function registerNoteImage(db: DatabaseT, root: string, resourcePath: string): Promise<void> {
+  registerVerifiedNoteImage(db, root, await verifyNoteImageForRegistration(root, resourcePath))
 }
 
 async function syncDirectory(root: string, relativePath: string): Promise<void> {

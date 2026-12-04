@@ -5,6 +5,8 @@ import {
   MarkdownResourceError,
   readMarkdownResource,
 } from '../markdownResources.js'
+import { isPendingBundleResource } from '../noteImportTransaction.js'
+import { metadataDb } from './shared.js'
 import { requireDiaryBodyAccess } from '../diaryAccess/guard.js'
 
 const markdownResourceRoutes = new Hono()
@@ -33,6 +35,9 @@ markdownResourceRoutes.get('/api/markdown-resources', async (c) => {
     if (typeof resourcePath === 'string') {
       const bodyAccess = requireDiaryBodyAccess(c, resourcePath)
       if (bodyAccess) return bodyAccess
+    }
+    if (resourcePath && isPendingBundleResource(metadataDb(), resourcePath)) {
+      throw new MarkdownResourceError('resource-unavailable', 404)
     }
     const result = await readMarkdownResource(
       c.req.query('kind'),

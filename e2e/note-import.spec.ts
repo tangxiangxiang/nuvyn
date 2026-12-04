@@ -216,3 +216,35 @@ test.describe('tablet import', () => {
     await expect(dialog).toBeHidden()
   })
 })
+
+test('imports a real Markdown Bundle through the folder dialog', async ({ page, request }, info) => {
+  const { buildMarkdownBundle } = await import('../src/lib/markdownBundle')
+  const name = 'bundle-' + randomUUID().slice(0, 8)
+  const destination = 'archive/' + name
+  const raw = '# Portable Note\n\n从 Bundle 导入。\n'
+  const { zip } = await buildMarkdownBundle({
+    path: 'inbox/' + name, raw, title: 'Portable Note', filename: name + '.md',
+  }, {
+    notePaths: [], read: async () => { throw Error('unexpected resource') }, board: async () => { throw Error('unexpected Board') },
+  }, new AbortController().signal)
+  const bundle = { name: name + '.zip', mimeType: 'application/zip', buffer: Buffer.from(zip) }
+  try {
+    await gotoVaultReady(page)
+    const dialog = await openImport(page, 'archive')
+    const picker = dialog.locator('input[type=file]')
+    await picker.setInputFiles([bundle, { name: 'extra.md', mimeType: 'text/markdown', buffer: Buffer.from('# Extra') }])
+    await expect(dialog.getByRole('alert')).toContainText(/Select one bundle|每次只能选择一个 Bundle/u)
+    await expect(dialog.getByRole('button', { name: importButton })).toBeDisabled()
+    await picker.setInputFiles(bundle)
+    await expect(dialog.getByText('Portable Note', { exact: true })).toBeVisible()
+    await expect(dialog.getByText(/Documents: 1 · Resources: 0|1 篇文档 · 0 个资源/u)).toBeVisible()
+    await dialog.screenshot({ path: info.outputPath('note-bundle-import-preview.png') })
+    const apply = page.waitForResponse(response => response.url().endsWith('/api/note-import/bundle-apply'))
+    await dialog.getByRole('button', { name: importButton }).click()
+    expect((await apply).ok()).toBe(true)
+    await expect(dialog).toBeHidden()
+    await expect(treeRow(page, 'folder', 'archive')).toBeFocused()
+    const detail = await (await request.get('/api/posts/' + destination)).json()
+    expect(detail.raw).toBe(raw)
+  } finally { await request.delete('/api/posts/' + destination) }
+})

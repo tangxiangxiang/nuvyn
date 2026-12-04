@@ -74,6 +74,7 @@ const GITIGNORE_LINES = [
   '# Nuvyn runtime',
   'data/',
   `${NUVYN_VAULT_DIRECTORY}/`,
+  '.nuvyn-import-*',
   '',
   '# Node / build',
   'node_modules/',
@@ -205,10 +206,11 @@ async function ensureNuvynHistoryExclude(repoRoot: string): Promise<void> {
       && lines[index + 1] === NUVYN_EXCLUDE_BLOCK[1]
       && lines[index + 2] === NUVYN_EXCLUDE_BLOCK[2]
     ))
-    const trashExclusion = '/.nuvyn/attachment-trash/'
-    if (!lines.includes(trashExclusion)) {
+    const technicalExclusions = ['/.nuvyn/attachment-trash/', '.nuvyn-import-*'].filter(pattern => !lines.includes(pattern))
+    if (technicalExclusions.length) {
       await fs.mkdir(path.dirname(excludePath), { recursive: true })
-      await fs.appendFile(excludePath, `${content.endsWith('\n') || !content ? '' : '\n'}${trashExclusion}\n`, 'utf8')
+      await fs.appendFile(excludePath,
+        `${content.endsWith('\n') || !content ? '' : '\n'}${technicalExclusions.join('\n')}\n`, 'utf8')
     }
     if (blockExists) return
 

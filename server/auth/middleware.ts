@@ -34,7 +34,10 @@ function requestHasBody(request: Request): boolean {
   return request.headers.has('transfer-encoding')
 }
 
-const ORIGIN_REQUIRED_UPLOADS = new Set(['/api/note/images', '/api/note-import/preview', '/api/note-import/apply'])
+const ORIGIN_REQUIRED_UPLOADS = new Set([
+  '/api/note/images', '/api/note-import/preview', '/api/note-import/apply',
+  '/api/note-import/bundle-preview', '/api/note-import/bundle-apply',
+])
 
 function requiresJsonBody(method: string, path: string): boolean {
   // These exact authenticated upload endpoints intentionally carry binary or

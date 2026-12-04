@@ -6,7 +6,7 @@ import { CONTENT_DIR } from './paths.js'
 import type { PostSummary, TreeNode } from '../src/lib/api.js'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import { getDocumentMetadata } from './documentMetadata.js'
-import { pendingNoteImportPaths } from './noteImportTransaction.js'
+import { pendingBundleFolders, pendingNoteImportPaths } from './noteImportTransaction.js'
 import { classifyDiaryPath } from '../shared/diaryProtocol.js'
 import { NUVYN_VAULT_DIRECTORY } from './technicalNamespace.js'
 
@@ -143,6 +143,15 @@ function titleFromFile(
   return fallback
 }
 
+export async function listVaultNotePaths(root: string, signal: AbortSignal): Promise<string[]> {
+  const paths = []
+  for await (const entry of walk(root, '')) {
+    signal.throwIfAborted()
+    if (!entry.isDir && entry.rel.endsWith('.md')) paths.push(relToPath(entry.rel))
+  }
+  return paths.sort()
+}
+
 export async function listPostsFlat(
   rootDir: string = CONTENT_DIR,
   metadataDb: DatabaseT | null = null,
@@ -236,8 +245,10 @@ export async function buildTree(
   }
   nodes.set('', rootFolder)
   const pending = metadataDb ? pendingNoteImportPaths(metadataDb) : null
+  const pendingFolders = metadataDb ? pendingBundleFolders(metadataDb) : null
 
   for await (const entry of walk(rootDir, '')) {
+    if (entry.rel.split('/').some((_part, index, parts) => pendingFolders?.has(parts.slice(0, index + 1).join('/')))) continue
     if (entry.isDir) {
       // Ensure every ancestor folder exists.
       const parts = entry.rel.split('/')

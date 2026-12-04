@@ -5,8 +5,14 @@ import { NOTE_IMPORT_LIMITS, type NoteImportStrategy } from '../../shared/noteIm
 import { withVaultStructureLock } from '../documentWriteLock.js'
 import { getIndex } from '../linkIndex.js'
 import { readPendingNoteBatch } from '../noteBatchSourceProof.js'
-import { NoteImportError, planNoteImport } from '../noteImportPlan.js'
-import { executeNoteImport, readNoteImportReceipt } from '../noteImportTransaction.js'
+import { NoteImportError, planNoteImport, validateNoteImportInput } from '../noteImportPlan.js'
+import { executeNoteBundle, executeNoteImport, readBundleImportReceipt, readNoteImportReceipt } from '../noteImportTransaction.js'
+import { planNoteBundle } from '../noteBundlePlan.js'
+import { NOTE_BUNDLE_LIMITS, NoteBundleValidationError } from '../noteBundleZip.js'
+import { readBoundedBody } from '../apiBody.js'
+import { ApiRequestError } from '../apiErrors.js'
+import { listVaultNotePaths } from '../tree.js'
+import { invalidateDefaultAttachmentCatalog } from '../attachments/routes.js'
 import { CONTENT_DIR } from '../paths.js'
 import { withVaultMutation } from '../vaultMutation.js'
 import { bad, metadataDb } from './shared.js'
@@ -20,8 +26,8 @@ const tokenPattern = /^(\d{13})\.([\da-f-]{36})\.([\da-f]{64})\.([\da-f]{64})$/u
 function sign(value: string, session: number, root: string): Buffer {
   return createHmac('sha256', secret).update(JSON.stringify([value, session, root])).digest()
 }
-function previewToken(revision: string, session: number, root: string): string {
-  const value = [Date.now() + NOTE_IMPORT_LIMITS.previewMs, randomUUID(), revision].join('.')
+function previewToken(revision: string, session: number, root: string, nonce = randomUUID() as string): string {
+  const value = [Date.now() + NOTE_IMPORT_LIMITS.previewMs, nonce, revision].join('.')
   return value + '.' + sign(value, session, root).toString('hex')
 }
 function expectedRevision(token: string, session: number, root: string): string {
@@ -40,10 +46,12 @@ routes.use('/api/note-import/*', async (c, next) => {
   try { await next() } finally { activeRequests.delete(root) }
 })
 
-routes.use('/api/note-import/*', bodyLimit({
+const markdownBodyLimit = bodyLimit({
   maxSize: NOTE_IMPORT_LIMITS.totalBytes + 128 * 1024,
   onError: c => bad(c, 'Markdown import exceeds upload limits', 413, 'resource-limit'),
-}))
+})
+routes.use('/api/note-import/preview', markdownBodyLimit)
+routes.use('/api/note-import/apply', markdownBodyLimit)
 
 async function upload(request: Request) {
   // FormData retains unmodified names in a separate JSON field because
@@ -128,6 +136,85 @@ routes.post('/api/note-import/apply', async (c) => {
     }))
     return c.json(result)
   } catch (error) { return failure(c, error) }
+})
+
+async function bundleUpload(request: Request) {
+  const contentType = request.headers.get('content-type')
+  if (!contentType || !/^multipart\/form-data;/iu.test(contentType)) throw new NoteImportError('invalid-request', 415)
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(NOTE_BUNDLE_LIMITS.verificationMs)])
+  const body = await readBoundedBody(request, NOTE_BUNDLE_LIMITS.zipBytes + 128 * 1024, 'resource-limit',
+    'Bundle upload exceeds limits', signal)
+  const form = await new Response(body as Uint8Array<ArrayBuffer>, { headers: { 'Content-Type': contentType } }).formData()
+    .catch(() => null)
+  const batches = form?.getAll('manifest')
+  const selected = form?.getAll('file')
+  if (!batches || batches.length !== 1 || typeof batches[0] !== 'string' || batches[0].length > 4096
+    || !selected || selected.length !== 1 || typeof selected[0] === 'string' || [...form!.keys()].length !== 2) {
+    throw new NoteImportError('invalid-request')
+  }
+  const data = JSON.parse(batches[0]) as { folder?: unknown; strategy?: unknown; names?: unknown; token?: unknown } | null
+  if (!data || typeof data.folder !== 'string' || (data.strategy !== 'skip' && data.strategy !== 'keep-both')
+    || !Array.isArray(data.names) || data.names.length !== 1 || typeof data.names[0] !== 'string'
+    || data.names[0].length > 255 || !/\.zip$/iu.test(data.names[0])) throw new NoteImportError('invalid-request')
+  const zip = selected[0]!
+  if (zip.size > NOTE_BUNDLE_LIMITS.zipBytes) throw new NoteImportError('resource-limit', 413)
+  return { folder: data.folder, strategy: data.strategy as NoteImportStrategy, token: data.token,
+    bytes: new Uint8Array(await zip.arrayBuffer()) }
+}
+
+function bundleFailure(c: Parameters<typeof bad>[0], error: unknown) {
+  if (error instanceof NoteBundleValidationError) return bad(c, error.code, error.code === 'resource-limit' ? 413 : 422, error.code)
+  if (error instanceof DOMException && error.name === 'TimeoutError') return bad(c, 'Bundle verification timed out', 503, 'execution-limit')
+  if (error instanceof ApiRequestError) return bad(c, error.message, error.status as 400, error.code)
+  return failure(c, error)
+}
+
+routes.post('/api/note-import/bundle-preview', async c => {
+  const session = c.get('authSessionId')
+  if (session === undefined) return bad(c, 'Authentication required', 401)
+  try {
+    const input = await bundleUpload(c.req.raw)
+    const seed = randomUUID()
+    const signal = c.req.raw.signal
+    const plan = await planNoteBundle(CONTENT_DIR, metadataDb(), input.folder, input.strategy, input.bytes, seed,
+      await listVaultNotePaths(CONTENT_DIR, signal), signal)
+    return c.json({ ...plan.preview, token: previewToken(plan.revision, session, CONTENT_DIR, seed) })
+  } catch (error) { return bundleFailure(c, error) }
+})
+
+routes.post('/api/note-import/bundle-apply', async c => {
+  const session = c.get('authSessionId')
+  if (session === undefined) return bad(c, 'Authentication required', 401)
+  try {
+    const input = await bundleUpload(c.req.raw)
+    const token = input.token
+    if (typeof token !== 'string' || !tokenPattern.test(token)) throw new NoteImportError('stale', 409)
+    const db = metadataDb()
+    const stored = readBundleImportReceipt(db, token, session, input.bytes, input.folder, input.strategy)
+    if (stored) return c.json(stored)
+    const revision = expectedRevision(token, session, CONTENT_DIR)
+    const signal = c.req.raw.signal
+    const result = await withVaultMutation(CONTENT_DIR, () => withVaultStructureLock(async () => {
+      signal.throwIfAborted()
+      if (readPendingNoteBatch(db)) throw new NoteImportError('recovery-required', 409)
+      const plan = await planNoteBundle(CONTENT_DIR, db, input.folder, input.strategy, input.bytes, token.split('.')[1]!,
+        await listVaultNotePaths(CONTENT_DIR, signal), signal)
+      if (revision !== plan.revision) throw new NoteImportError('stale', 409)
+      const committed = await executeNoteBundle(CONTENT_DIR, db, plan, token, session, Date.now() + NOTE_IMPORT_LIMITS.executionMs)
+      if (committed.paths.length) {
+        invalidateDefaultAttachmentCatalog()
+        try {
+          const index = await getIndex()
+          index.applyNoteImport([...plan.results.values()].flatMap(file => file.raw === undefined ? [] : [{
+            path: file.path.slice(0, -3), raw: file.raw,
+            title: validateNoteImportInput({ name: file.path.split('/').at(-1)!, bytes: file.bytes }).metadata!.title,
+          }]))
+        } catch { /* A cold rebuild repairs derived state. */ }
+      }
+      return committed
+    }))
+    return c.json(result)
+  } catch (error) { return bundleFailure(c, error) }
 })
 
 export default routes

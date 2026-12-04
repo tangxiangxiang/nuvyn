@@ -137,3 +137,5 @@ After a reload or crash, Recovery compares the draft with the current disk state
 Draft recovery is browser-local. It is not stored in SQLite, Git, or the Docker data volume. A different browser or cleared site data cannot recover it. Individual drafts are limited to 2 MiB; cleanup limits a vault to 100 recovery records or 20 MiB of recovery content.
 
 For server-side interruption recovery, see [Crash Recovery Architecture](../architecture/crash-recovery.md).
+
+To restore a [Markdown Bundle](markdown-bundle.md#import-a-bundle), use the destination folder's **Import…** action in the File Tree. A Board preview in the bundle becomes a static Note image, not an editable Board.

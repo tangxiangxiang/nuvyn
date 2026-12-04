@@ -1517,6 +1517,51 @@ describe('real subprocess crash + startup recovery', () => {
     } finally { persistedDb.close() }
   }, REAL_CRASH_TEST_TIMEOUT)
 
+  it.each(['bundle-binary-partial', 'bundle-nested-published', 'bundle-before-metadata'])(
+    'recovers Bundle Import after a real process kill at %s', async point => {
+      await seed({ 'inbox/untouched.md': '# Existing' })
+      const dbPath = path.join(vault, 'metadata.sqlite')
+      const zipPath = path.join(vault, 'bundle-fixture.zip')
+      const { buildMarkdownBundle } = await import('../../src/lib/markdownBundle')
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNkAAAAAgABSK+kcQAAAABJRU5ErkJggg==', 'base64')
+      const { zip } = await buildMarkdownBundle({
+        raw: '# Root\n\n<!--@include: ./chapters/child.md-->\n\n![Image](@/attachments/diagram.png)',
+        path: 'inbox/bundle', title: 'Root', filename: 'bundle.md',
+      }, {
+        notePaths: [],
+        read: async ({ kind }) => ({ content: kind === 'include' ? '# Child' : png, verify: async () => true }),
+        board: async () => { throw Error('No Board in the fixture') },
+      }, new AbortController().signal)
+      await fs.writeFile(zipPath, zip)
+      const child = spawnCrashChild({
+        NUVYN_IMPORT_VAULT: vault, NUVYN_IMPORT_DB: dbPath, NUVYN_IMPORT_ZIP: zipPath, NUVYN_IMPORT_CRASH_POINT: point,
+      }, path.join(import.meta.dirname, 'fixtures', 'note-bundle-crash-child.ts'), { directTsx: true })
+      expectParentKilled(await child.killAfterReady(point), point)
+      const db = new Database(dbPath)
+      try {
+        const { recoverNoteImport } = await import('../noteImportTransaction')
+        const row = db.prepare('SELECT manifest FROM note_import_journal').get() as { manifest: string }
+        const record = JSON.parse(row.manifest)
+        expect(record.version).toBe(3)
+        expect(record.files.some((file: { phase: string }) => file.phase === (point === 'bundle-binary-partial' ? 'staging' : 'published'))).toBe(true)
+        await recoverNoteImport(vault, db)
+        await recoverNoteImport(vault, db)
+        expect(await namesIn('inbox')).toEqual(['untouched.md'])
+        expect(await fs.readFile(path.join(vault, 'inbox/untouched.md'), 'utf8')).toBe('# Existing')
+        if (point === 'bundle-binary-partial') {
+          const retained = await namesIn('attachments/images')
+          expect(retained).toHaveLength(1)
+          expect(retained[0]).toMatch(/^\.nuvyn-import-/u)
+          expect(await fs.readFile(path.join(vault, 'attachments/images', retained[0]!))).toEqual(png.subarray(0, 5))
+        } else expect(await namesIn()).not.toContain('attachments')
+        expect(getDocumentMetadata(db, 'inbox/bundle/bundle')).toBeNull()
+        expect(db.prepare('SELECT * FROM note_image_identity').all()).toEqual([])
+        expect(db.prepare('SELECT * FROM note_import_journal').all()).toEqual([])
+        expect(db.prepare('SELECT * FROM note_import_receipts').all()).toEqual([])
+      } finally { db.close() }
+    }, REAL_CRASH_TEST_TIMEOUT,
+  )
+
   it.each([
     ['import-planned', 'planned', null, false],
     ['import-unproven', 'planned', '', true],

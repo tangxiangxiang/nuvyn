@@ -65,3 +65,7 @@ MIT SHA-256 fallback keeps non-secure-context hashing local. Raster images
 already compressed are stored; text and SVG are deflated in bounded slices.
 
 See the [Markdown Bundle user guide](../user-guide/markdown-bundle.md).
+
+### Markdown Bundle import
+
+Bundle import verifies the effective dependency closure using the production parser and an in-memory resolver. It plans the final paths without reading resource bytes from the destination, edits the parser-owned source ranges, and compares the reparsed dependency and navigation sets against the plan. Navigation to an unpackaged target stays unresolved if a destination Note would otherwise match by name. An ambiguous relation or a shared range that cannot safely be preserved is rejected rather than guessed. Normal reading of a separately opened Include outside the exported selection is outside this guarantee.

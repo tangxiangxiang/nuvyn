@@ -8,6 +8,22 @@ export const NOTE_IMPORT_LIMITS = {
   executionMs: 60_000,
 } as const
 
+export const NOTE_BUNDLE_UPLOAD_BYTES = 64 * 1024 * 1024 + 256 * 1024
+
+export interface NoteBundlePreview {
+  token: string | null
+  folder: string
+  strategy: NoteImportStrategy
+  title: string
+  conflict: boolean
+  skipped: boolean
+  entryPath: string | null
+  documentCount: number
+  resourceCount: number
+  externalImages: number
+  missingNavigation: number
+}
+
 export type NoteImportStrategy = 'keep-both' | 'skip'
 export type NoteImportIssue = 'invalid-name' | 'unsupported-format' | 'invalid-text' | 'frontmatter-limit' | 'unsupported-frontmatter' | 'too-large'
 export type NoteImportWarning = 'metadata' | 'ambiguous-reference' | 'skipped-reference' | 'unmapped-reference' | 'local-resources'
@@ -31,11 +47,13 @@ export interface NoteImportPreview {
   entries: NoteImportEntry[]
   createCount: number
   skipCount: number
+  bundle?: Omit<NoteBundlePreview, 'token' | 'folder' | 'strategy'>
 }
 
 export interface NoteImportResult {
   paths: string[]
   skipped: number
+  resourceCount?: number
   warnings: NoteImportWarning[]
 }
 

@@ -5,7 +5,7 @@ import { FileImport, Plus, X } from '@vicons/tabler'
 import { useI18n } from '../../composables/useI18n'
 import { applyNoteImport, previewNoteImport } from '../../lib/noteImport'
 import {
-  NOTE_IMPORT_LIMITS, noteImportFilenameIssue,
+  NOTE_BUNDLE_UPLOAD_BYTES, NOTE_IMPORT_LIMITS, noteImportFilenameIssue,
   type NoteImportPreview, type NoteImportResult, type NoteImportStrategy,
 } from '../../../shared/noteImportProtocol'
 
@@ -26,13 +26,17 @@ const selectionError = ref('')
 let preflight: AbortController | undefined
 let preflightTail = Promise.resolve()
 let preflightSequence = 0
+let dialogGeneration = 0
 let disposed = false
 let dragDepth = 0
 
 const conflictCount = ref(0)
 const editsLocked = computed(() => submitting.value || outcomeUnknown.value)
-const localIssues = computed(() => files.value.map(({ file }) =>
-  noteImportFilenameIssue(file.name) ?? (file.size > NOTE_IMPORT_LIMITS.fileBytes ? 'too-large' : undefined)))
+const isBundle = (file: File): boolean => /\.zip$/iu.test(file.name)
+const choosingBundle = computed(() => files.value.length === 1 && isBundle(files.value[0]!.file))
+const localIssues = computed(() => files.value.map(({ file }) => isBundle(file)
+  ? (file.size > NOTE_BUNDLE_UPLOAD_BYTES ? 'bundle-too-large' : undefined)
+  : noteImportFilenameIssue(file.name) ?? (file.size > NOTE_IMPORT_LIMITS.fileBytes ? 'too-large' : undefined)))
 const warnings = computed(() => [...new Set(preview.value?.entries.flatMap(entry => entry.warnings) ?? [])])
 
 function check(keepMessage = false) {
@@ -57,7 +61,7 @@ function check(keepMessage = false) {
       const data = await previewNoteImport(folder, selectedFiles, selectedStrategy, signal)
       if (sequence === preflightSequence && !signal.aborted) {
         preview.value = data
-        conflictCount.value = data.entries.filter(entry => entry.conflict).length
+        conflictCount.value = data.bundle ? Number(data.bundle.conflict) : data.entries.filter(entry => entry.conflict).length
       }
     } catch (cause) {
       if (sequence === preflightSequence && !controller.signal.aborted) error.value = errorKey(cause, 'preview-failed')
@@ -74,6 +78,7 @@ watch(files, () => {
 })
 watch(strategy, () => void check())
 watch(() => props.show, show => {
+  dialogGeneration++
   if (show) return
   preflightSequence++
   preflight?.abort()
@@ -92,7 +97,12 @@ function add(incoming: readonly File[]) {
   if (editsLocked.value) return
   const existing = files.value.map(item => item.file)
   const combined = [...existing, ...incoming]
-  if (combined.length > NOTE_IMPORT_LIMITS.files || combined.reduce((sum, file) => sum + file.size, 0) > NOTE_IMPORT_LIMITS.totalBytes) {
+  const bundleCount = combined.filter(isBundle).length
+  if (bundleCount > 0 && combined.length !== 1) {
+    selectionError.value = 'bundle-selection'
+    return
+  }
+  if (!bundleCount && (combined.length > NOTE_IMPORT_LIMITS.files || combined.reduce((sum, file) => sum + file.size, 0) > NOTE_IMPORT_LIMITS.totalBytes)) {
     selectionError.value = 'resource-limit'
     return
   }
@@ -140,19 +150,27 @@ function drop(event: DragEvent) {
 
 function errorKey(cause: unknown, fallback: string): string {
   const code = (cause as { code?: unknown } | null)?.code
+  const bundleCodes = ['invalid-bundle-path', 'invalid-bundle-zip', 'invalid-bundle-manifest', 'unsupported-bundle-version',
+    'bundle-integrity-failed', 'invalid-bundle-image', 'invalid-bundle-text', 'invalid-bundle-dependencies',
+    'unreferenced-bundle-resource', 'unverifiable-bundle-rewrite', 'ambiguous-bundle-navigation', 'conflicting-bundle-resource-use',
+    'invalid-bundle-destination', 'bundle-destination-collision']
+  if (typeof code === 'string' && bundleCodes.includes(code)) return 'bundle-invalid'
+  if (code === 'resource-limit' && choosingBundle.value) return 'bundle-too-large'
   return typeof code === 'string' && ['busy', 'stale', 'resource-limit', 'invalid-folder', 'recovery-required', 'write-failed', 'execution-limit'].includes(code)
     ? code : fallback
 }
 async function submit() {
   const plan = preview.value
   if (!plan?.token || checking.value || submitting.value) return
+  const generation = dialogGeneration
+  const folder = props.folder
   submitting.value = true
   error.value = ''
   try {
     const result = await applyNoteImport({ ...plan, token: plan.token }, files.value.map(item => item.file), AbortSignal.timeout(90_000))
-    if (!disposed && props.show) emit('complete', result)
+    if (!disposed && props.show && generation === dialogGeneration && folder === props.folder) emit('complete', result)
   } catch (cause) {
-    if (disposed || !props.show) return
+    if (disposed || !props.show || generation !== dialogGeneration || folder !== props.folder) return
     const code = errorKey(cause, 'result-unknown')
     outcomeUnknown.value = code === 'result-unknown' || (code === 'busy' && outcomeUnknown.value)
     error.value = outcomeUnknown.value ? 'result-unknown' : code
@@ -179,7 +197,7 @@ async function submit() {
     @after-leave="emit('afterLeave')"
   >
     <div class="note-import-form">
-      <input ref="input" type="file" hidden multiple accept=".md,.MD" :disabled="editsLocked" @change="selected">
+      <input ref="input" type="file" hidden multiple accept=".md,.MD,.zip,.ZIP" :disabled="editsLocked" @change="selected">
       <div
         class="note-import-files"
         :class="{ 'is-drop-target': dragging }"
@@ -192,7 +210,7 @@ async function submit() {
         <button v-if="!files.length" type="button" class="note-import-empty" @click="input?.click()">
           <NIcon aria-hidden="true" size="25"><FileImport /></NIcon>
           <span>{{ t('note_import.choose') }}</span>
-          <small>.md</small>
+          <small>.md / .zip</small>
         </button>
         <template v-else>
           <ul class="note-import-list" :aria-label="t('note_import.files')">
@@ -213,7 +231,7 @@ async function submit() {
               ><NIcon aria-hidden="true"><X /></NIcon></NButton>
             </li>
           </ul>
-          <NButton size="small" text :disabled="editsLocked" @click="input?.click()">
+          <NButton v-if="!choosingBundle" size="small" text :disabled="editsLocked" @click="input?.click()">
             <template #icon><NIcon aria-hidden="true"><Plus /></NIcon></template>
             {{ t('note_import.add') }}
           </NButton>
@@ -224,13 +242,21 @@ async function submit() {
         <span :title="folder">{{ folder }}</span>
       </div>
       <div v-if="files.length" class="note-import-caption" aria-live="polite">
-        {{ checking ? t('note_import.checking') : t('note_import.selected', { count: files.length }) }}
+        <template v-if="checking">{{ t(choosingBundle ? 'note_import.bundle-checking' : 'note_import.checking') }}</template>
+        <template v-else-if="preview?.bundle">
+          <strong>{{ preview.bundle.title }}</strong><br>
+          {{ t('note_import.bundle-summary', { count: preview.bundle.documentCount, resources: preview.bundle.resourceCount }) }}
+          <template v-if="preview.bundle.externalImages || preview.bundle.missingNavigation">
+            <br>{{ t('note_import.bundle-limits') }}
+          </template>
+        </template>
+        <template v-else>{{ t('note_import.selected', { count: files.length }) }}</template>
       </div>
       <section v-if="conflictCount" class="note-import-conflicts">
         <div>{{ t('note_import.conflicts', { count: conflictCount }) }}</div>
         <NRadioGroup v-model:value="strategy" :disabled="editsLocked" :aria-label="t('note_import.conflict_strategy')">
           <NRadio value="keep-both">{{ t('note_import.keep_both') }}</NRadio>
-          <NRadio value="skip">{{ t('note_import.skip') }}</NRadio>
+          <NRadio value="skip">{{ t(preview?.bundle || choosingBundle ? 'note_import.bundle-skip' : 'note_import.skip') }}</NRadio>
         </NRadioGroup>
         <div class="note-import-caption">{{ preview ? t('note_import.expected', { count: preview.createCount }) : t('note_import.checking') }}</div>
       </section>

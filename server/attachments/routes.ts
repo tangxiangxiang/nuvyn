@@ -18,6 +18,7 @@ import {
 import type { AttachmentResourceKey } from '../../shared/attachmentProtocol.js'
 import { listAttachmentOperations } from './audit.js'
 import { AttachmentTrash, managedNoteImage } from './trash.js'
+import { pendingBundleResources } from '../noteImportTransaction.js'
 import { withVaultMutation } from '../vaultMutation.js'
 
 let defaultCatalog: { db: DatabaseT; contentDir: string; catalog: AttachmentCatalog } | null = null
@@ -37,7 +38,12 @@ function createDefaultCatalog(db: DatabaseT): AttachmentCatalog {
       items: listBoardAssetCatalog(db),
       complete: true,
     })),
-    vaultFiles: createDatabaseAdapter('vault-file', async (signal) => scanVaultAttachments(CONTENT_DIR, signal)),
+    vaultFiles: createDatabaseAdapter('vault-file', async (signal) => {
+      const before = pendingBundleResources(db)
+      const result = await scanVaultAttachments(CONTENT_DIR, signal, { isPending: path => before.has(path) })
+      const after = pendingBundleResources(db)
+      return { ...result, items: result.items.filter(item => item.key.kind !== 'vault-file' || !after.has(item.key.path)) }
+    }),
     boardMaterials: createDatabaseAdapter('board-material', async () => ({
       items: listBoardMaterialCatalog(db),
       complete: true,

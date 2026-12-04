@@ -13,6 +13,9 @@ import { NoteImportError, assertNoteImportFolder, inspectNoteImportFolder, type 
 import { recordNewImportFrontmatter } from './metadataMigration.js'
 import { isValidPathSyntax, readSafeRelativeFile, type SafePathResolution } from './paths.js'
 import { withVaultMutation } from './vaultMutation.js'
+import { rollbackNoteBundle, validateBundleJournal, type BundleJournal } from './noteBundleJournal.js'
+import type { planNoteBundle } from './noteBundlePlan.js'
+import { writeBundlePlan } from './noteBundleTransaction.js'
 
 type Plan = Awaited<ReturnType<typeof planNoteImport>>
 type ImportPhase = 'planned' | 'staging' | 'prepared' | 'published'
@@ -48,10 +51,12 @@ function durableCheckpoint<T>(db: Database, operation: () => T): T {
   try { return operation() } finally { db.pragma('synchronous = ' + synchronous) }
 }
 
-function readJournal(db: Database): Journal | null {
+function readJournal(db: Database): Journal | BundleJournal | null {
   const row = db.prepare('SELECT manifest FROM note_import_journal WHERE id = 1').get() as { manifest: string } | undefined
   if (!row) return null
-  const record = JSON.parse(row.manifest) as Journal
+  const parsed = JSON.parse(row.manifest) as Journal | BundleJournal | null
+  if (parsed?.version === 3) return validateBundleJournal(parsed)
+  const record = parsed
   if (!record || (record.version !== 1 && record.version !== 2)
     || typeof record.id !== 'string' || !uuid.test(record.id) || typeof record.folder !== 'string'
     || !isDurableDirectoryIdentity(record.directory)
@@ -74,7 +79,10 @@ function readJournal(db: Database): Journal | null {
 }
 
 export function pendingNoteImportPaths(db: Database): ReadonlySet<string> {
-  return new Set(readJournal(db)?.files.map(file => file.path))
+  const record = readJournal(db)
+  return new Set(record?.version === 3
+    ? record.files.filter(file => file.kind === 'document').map(file => file.path.slice(0, -3))
+    : record?.files.map(file => file.path))
 }
 
 export function hasPendingNoteImport(db: Database): boolean {
@@ -85,6 +93,9 @@ export function hasPendingNoteImport(db: Database): boolean {
 export function isPendingNoteImportPath(db: Database, target: string, folder = false): boolean {
   try {
     const record = readJournal(db)
+    if (record?.version === 3) return folder
+      ? record.files.some(file => file.path.startsWith(target + '/'))
+      : record.files.some(file => file.path === target || (file.kind === 'document' && file.path === target + '.md'))
     return Boolean(record && (folder
       ? record.folder === target || record.folder.startsWith(target + '/')
       : record.files.some(file => file.path === target)))
@@ -243,17 +254,58 @@ function checkpointFile(db: Database, record: Journal, index: number, file: Jour
   record.files[index] = file
 }
 
+export function pendingBundleFolders(db: Database): ReadonlySet<string> {
+  const record = readJournal(db)
+  return new Set(record?.version === 3 ? record.directories.filter(dir => dir.owned).map(dir => dir.path) : [])
+}
+
+export function pendingBundleResources(db: Database): ReadonlySet<string> {
+  const pending = readJournal(db)
+  return new Set(pending?.version === 3 ? pending.files.map(file => file.path) : [])
+}
+
+export function isPendingBundleResource(db: Database, path: string): boolean {
+  try { return pendingBundleResources(db).has(path) }
+  catch { return true }
+}
+
+async function rollbackAnyImport(root: string, db: Database, pending: Journal | BundleJournal): Promise<void> {
+  if (pending.version === 3) {
+    await rollbackNoteBundle(root, pending)
+    durableCheckpoint(db, () => db.prepare('DELETE FROM note_import_journal WHERE id = 1').run())
+  } else await rollbackImport(root, db, pending)
+}
+
 export async function recoverNoteImport(root: string, db: Database): Promise<void> {
   await withVaultMutation(root, () => withVaultStructureLock(async () => {
     const pending = readJournal(db)
-    if (pending) await withDocumentWriteLocks(pending.files.map(file => file.path), () => rollbackImport(root, db, pending))
+    if (pending) await withDocumentWriteLocks([...pendingNoteImportPaths(db)], () => rollbackAnyImport(root, db, pending))
   }))
 }
 
-export function readNoteImportReceipt(db: Database, token: string, session: number): NoteImportResult | null {
+type StoredNoteImportReceipt = NoteImportResult & { bundle?: { archiveHash: string; folder: string; strategy: string } }
+
+function readStoredReceipt(db: Database, token: string, session: number): StoredNoteImportReceipt | null {
   const row = db.prepare('SELECT result FROM note_import_receipts WHERE token_hash = ? AND session_id = ? AND expires_at > ?')
     .get(sha256Hex(token), session, Date.now()) as { result: string } | undefined
-  return row ? JSON.parse(row.result) as NoteImportResult : null
+  return row ? JSON.parse(row.result) as StoredNoteImportReceipt : null
+}
+
+export function readNoteImportReceipt(db: Database, token: string, session: number): NoteImportResult | null {
+  const stored = readStoredReceipt(db, token, session)
+  if (!stored || stored.bundle) return null
+  return stored
+}
+
+export function readBundleImportReceipt(db: Database, token: string, session: number,
+  bytes: Uint8Array, folder: string, strategy: string): NoteImportResult | null {
+  const stored = readStoredReceipt(db, token, session)
+  if (!stored?.bundle) return null
+  const { bundle, ...receipt } = stored
+  if (bundle.archiveHash !== sha256HexBuffer(bytes) || bundle.folder !== folder || bundle.strategy !== strategy) {
+    throw new NoteImportError('stale', 409)
+  }
+  return receipt
 }
 
 /** Caller holds the Vault mutation and structure locks. Replaying a committed
@@ -371,7 +423,7 @@ export async function executeNoteImport(
       // if a checkpoint or its SQLite configuration restore failed.
       try {
         const pending = readJournal(db)
-        if (pending) await rollbackImport(root, db, pending)
+        if (pending) await rollbackAnyImport(root, db, pending)
         else {
           const receipt = readNoteImportReceipt(db, token, session)
           if (receipt) return receipt
@@ -385,5 +437,59 @@ export async function executeNoteImport(
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new NoteImportError('stale', 409)
       throw new NoteImportError('write-failed', 500)
     }
+  })
+}
+
+/** Bundle and Markdown share one checkpoint row, one rollback dispatcher,
+ * and one session-bound receipt table. Never publish while the other is pending. */
+export function executeNoteBundle(
+  root: string, db: Database, plan: Awaited<ReturnType<typeof planNoteBundle>>,
+  token: string, session: number, deadline: number,
+) {
+  return writeBundlePlan(root, db, plan, deadline, {
+    start(record) {
+      if (readJournal(db)) throw new NoteImportError('recovery-required', 409)
+      durableCheckpoint(db, () => {
+        db.prepare('INSERT INTO note_import_journal (id, manifest) VALUES (1, ?)').run(JSON.stringify(record))
+      })
+    },
+    save(record) {
+      durableCheckpoint(db, () => {
+        const result = db.prepare('UPDATE note_import_journal SET manifest = ? WHERE id = 1').run(JSON.stringify(record))
+        if (result.changes !== 1) throw Error('Bundle journal disappeared')
+      })
+    },
+    commit(result, writeMetadata) {
+      const receipt = { ...result, resourceCount: plan.preview.skipped ? 0 : plan.preview.resourceCount }
+      const stored = { ...receipt, bundle: { archiveHash: plan.archiveHash, folder: plan.preview.folder, strategy: plan.preview.strategy } }
+      return durableCheckpoint(db, () => db.transaction(() => {
+        writeMetadata()
+        db.prepare('DELETE FROM note_import_receipts WHERE expires_at <= ?').run(Date.now())
+        db.prepare('INSERT INTO note_import_receipts (token_hash, session_id, expires_at, result) VALUES (?, ?, ?, ?)')
+          .run(sha256Hex(token), session, Date.now() + 24 * 60 * 60_000, JSON.stringify(stored))
+        if (db.prepare('DELETE FROM note_import_journal WHERE id = 1').run().changes !== 1) throw Error('Bundle journal disappeared')
+        return receipt
+      }).immediate())
+    },
+    async recoverFailure(error) {
+      try {
+        const pending = readJournal(db)
+        if (pending) await rollbackAnyImport(root, db, pending)
+        else {
+          const stored = readStoredReceipt(db, token, session)
+          if (stored?.bundle?.archiveHash === plan.archiveHash) {
+            const { bundle: _, ...receipt } = stored
+            return receipt
+          }
+        }
+      } catch (recoveryError) {
+        const conflict = new NoteImportError('recovery-required', 409)
+        conflict.cause = new AggregateError([error, recoveryError])
+        throw conflict
+      }
+      if (error instanceof NoteImportError) throw error
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new NoteImportError('stale', 409)
+      throw new NoteImportError('write-failed', 500)
+    },
   })
 }

@@ -11,6 +11,7 @@ the Nuvyn brand baseline may refer to Nuvyn as the historical product name.
 
 - Added single-file and batch Markdown import from Note folders, with reviewed name conflicts, supported sibling reference updates, and recoverable create-only writes (SQLite schema v64).
 - Added Markdown Bundle (.zip) export with verified local content dependencies, static Board SVGs, and a checksummed manifest.
+- Added Markdown Bundle v1 import with dependency validation, new Note and attachment identities, and recoverable create-only publication.
 
 - Added an on-demand Knowledge Integrity report for saved Notes with reference verification and source navigation.
 - Added cross-directory Note folder moves, file-tree multi-selection, and batch move, archive, and delete with impact previews.

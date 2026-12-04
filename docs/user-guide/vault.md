@@ -56,6 +56,8 @@ The limits are 2 MiB per file, 50 files per batch, and 16 MiB total. Empty Markd
 
 Imported notes appear in the existing tree without opening tabs or replacing unsaved edits. The files are normal working tree changes. Review and version them through History if desired. See [Markdown source and properties](editor.md#importing-markdown-source-and-properties) for the rules for text, metadata and links.
 
+You can also select one [Markdown Bundle (.zip)](markdown-bundle.md#import-a-bundle) instead of multiple .md files. This restores the entry Note and its packaged dependencies, not the entire original folder.
+
 ### Moving and selecting items
 
 Drag an ordinary folder onto a destination, use **Move to…** in its context menu, or focus the folder and press **Alt+M**. The destination dialog shows a read-only impact preview before applying the move. Roots and Diary are excluded as sources; Diary, the source, and its descendants are excluded as destinations. Existing destinations are never merged or overwritten.

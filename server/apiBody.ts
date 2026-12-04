@@ -16,18 +16,23 @@ export async function readBoundedBody(
   maxBytes: number,
   tooLargeCode: string,
   tooLargeMessage: string,
+  signal: AbortSignal = request.signal,
 ): Promise<Uint8Array> {
   if (declaredLengthExceeds(request, maxBytes)) {
     throw new ApiRequestError(tooLargeCode, 413, tooLargeMessage)
   }
 
   if (!request.body) return new Uint8Array()
+  signal.throwIfAborted()
   const reader = request.body.getReader()
+  const cancel = () => { void reader.cancel().catch(() => {}) }
+  signal.addEventListener('abort', cancel, { once: true })
   const chunks: Uint8Array[] = []
   let total = 0
   try {
     while (true) {
       const next = await reader.read()
+      signal.throwIfAborted()
       if (next.done) break
       if (!(next.value instanceof Uint8Array)) {
         throw new ApiRequestError('INVALID_REQUEST_BODY', 400, 'Request body is invalid')
@@ -40,6 +45,7 @@ export async function readBoundedBody(
       chunks.push(next.value)
     }
   } finally {
+    signal.removeEventListener('abort', cancel)
     reader.releaseLock()
   }
 

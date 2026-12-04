@@ -118,7 +118,12 @@ async function syncParentDirectoryBestEffort(filePath: string): Promise<void> {
 export async function writeCreateOnlyDurableFile(
   filePath: string,
   data: string | Buffer | Uint8Array,
-  options: { mode?: number; encoding?: BufferEncoding } = {},
+  options: {
+    mode?: number
+    encoding?: BufferEncoding
+    /** A durable coordinator owns cleanup from the moment O_EXCL succeeds. */
+    stage?: { onOwned(owned: CreatedDurableFile): void | Promise<void> }
+  } = {},
 ): Promise<CreatedDurableFile> {
   const parentPath = path.dirname(filePath)
   const parentIdentity = await captureDirectoryIdentity(parentPath)
@@ -139,8 +144,10 @@ export async function writeCreateOnlyDurableFile(
       parentPath,
       fileIdentity: { dev: stat.dev.toString(), ino: stat.ino.toString() },
       parentIdentity,
+      ...(options.stage ? { fileBirthtimeNs: stat.birthtimeNs.toString() } : {}),
     }
     await verifyCreatedDurableFile(owned)
+    await options.stage?.onOwned(owned)
     if (typeof data === 'string') {
       await handle.writeFile(data, options.encoding ?? 'utf8')
     } else {
@@ -158,7 +165,7 @@ export async function writeCreateOnlyDurableFile(
     return owned
   } catch (error) {
     await handle?.close().catch(() => {})
-    if (createdByThisCall && owned) {
+    if (createdByThisCall && owned && !options.stage) {
       await removeCreatedDurableFile(owned).catch(() => {})
     }
     throw error

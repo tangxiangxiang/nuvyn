@@ -2649,8 +2649,10 @@ function finishNoteImport(result: NoteImportResult) {
     void refresh()
     fileChanges.publishBatch(result.paths.map(path => ({ path, kind: 'write', source: 'editor-lifecycle' })))
   }
-  toast.success(t(result.skipped ? 'note_import.completed_with_skips' : 'note_import.completed',
-    { count: result.paths.length, skipped: result.skipped }))
+  const key = result.resourceCount !== undefined
+    ? (result.skipped ? 'note_import.bundle-skipped' : 'note_import.bundle-completed')
+    : (result.skipped ? 'note_import.completed_with_skips' : 'note_import.completed')
+  toast.success(t(key, { count: result.paths.length, skipped: result.skipped, resources: result.resourceCount ?? 0 }))
 }
 
 let exportDisposed = false

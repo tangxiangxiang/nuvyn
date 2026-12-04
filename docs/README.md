@@ -23,7 +23,7 @@ The canonical product definition and long-term design principles are in [Nuvyn â
 - [Knowledge Integrity](user-guide/knowledge-integrity.md)
 - [Editor and Draft Recovery](user-guide/editor.md)
 - [Markdown Import](user-guide/vault.md#importing-markdown)
-- [Markdown Bundle](user-guide/markdown-bundle.md)
+- [Markdown Bundle Import and Export](user-guide/markdown-bundle.md)
 - [Markdown, Links, and Diagrams](user-guide/markdown.md)
 - [AI](user-guide/ai.md)
 - [Tags and Search](user-guide/tags-and-search.md)
