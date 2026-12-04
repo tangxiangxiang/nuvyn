@@ -92,11 +92,11 @@ async function measureResponsiveCalendar(calendar: Locator) {
 }
 
 const responsiveViewports = [
-  { width: 2560, height: 1440, calendarWidth: 1160 },
-  { width: 1920, height: 1240, calendarWidth: 992 },
-  { width: 1920, height: 1080, calendarWidth: 992 },
-  { width: 1920, height: 940, calendarWidth: 992 },
-  { width: 1920, height: 700, calendarWidth: 992 },
+  { width: 2560, height: 1440, calendarWidth: 1240 },
+  { width: 1920, height: 1240, calendarWidth: 1088 },
+  { width: 1920, height: 1080, calendarWidth: 1088 },
+  { width: 1920, height: 940, calendarWidth: 1088 },
+  { width: 1920, height: 700, calendarWidth: 1088 },
   { width: 1440, height: 900 },
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -199,8 +199,8 @@ test('calendar width and six row heights adapt to the viewport while Diary and L
 
   const diaryRowHeight = (width: number, height: number) => responsiveMeasurements
     .find(metric => metric.workspace === 'Diary' && metric.viewport.width === width && metric.viewport.height === height)!.rowHeights[0]!
-  expect(diaryRowHeight(2560, 1440)).toBeCloseTo(116, 1)
-  expect(diaryRowHeight(1920, 940)).toBeCloseTo(99.2, 1)
+  expect(diaryRowHeight(2560, 1440)).toBeCloseTo(124, 1)
+  expect(diaryRowHeight(1920, 940)).toBeCloseTo(108.8, 1)
   expect(diaryRowHeight(1920, 700)).toBeLessThan(diaryRowHeight(1920, 940))
   expect(diaryRowHeight(1440, 900)).toBe(80)
   expect(diaryRowHeight(1280, 800)).toBeGreaterThan(diaryRowHeight(844, 390))

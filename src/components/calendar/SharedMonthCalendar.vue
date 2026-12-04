@@ -412,7 +412,7 @@ function selectDate(date: string, event: MouseEvent) {
   --calendar-header-row-height: 102px;
   --calendar-cell-min-height: 80px;
   /* Preserve the compact desktop proportions, then grow both axes on wider windows. */
-  --calendar-width: clamp(800px, calc(40vw + 224px), 1160px);
+  --calendar-width: clamp(800px, calc(60vw - 64px), 1240px);
   --calendar-cell-max-height: calc(var(--calendar-width) / 10);
   --calendar-shell-min-height: calc(var(--calendar-header-row-height) + 6 * var(--calendar-cell-min-height));
   --calendar-shell-max-height: calc(var(--calendar-header-row-height) + 6 * var(--calendar-cell-max-height));
