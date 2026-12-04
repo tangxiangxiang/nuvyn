@@ -31,7 +31,11 @@ function removeLedgerRecoverySchemaFromFixture() {
 }
 
 function removeNoteImportSchemaFromFixture() {
-  db.exec('DROP TABLE note_import_receipts; DROP TABLE note_import_journal')
+  db.exec(`
+    ALTER TABLE documents DROP COLUMN note_bundle_origin;
+    DROP TABLE note_import_receipts;
+    DROP TABLE note_import_journal;
+  `)
 }
 
 function removeAiProfileModelFieldsFromFixture() {
