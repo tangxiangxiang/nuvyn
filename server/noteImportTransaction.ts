@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import type { BigIntStats } from 'node:fs'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { Database } from 'better-sqlite3'
 import { NOTE_IMPORT_LIMITS, type NoteImportResult } from '../shared/noteImportProtocol.js'
-import { sha256Hex, prepareAtomicTextCreate } from './atomicTextWrite.js'
+import { sha256Hex, sha256HexBuffer, prepareAtomicTextCreate } from './atomicTextWrite.js'
 import { removeCreatedDurableFile } from './durableCreateOnlyFile.js'
-import { isDurableDirectoryIdentity, type DurableDirectoryIdentity } from './durableDirectoryIdentity.js'
+import { isDurableDirectoryIdentity, matchesDurableDirectoryIdentity, type DurableDirectoryIdentity } from './durableDirectoryIdentity.js'
 import { createDocumentMetadataWithinTransaction } from './documentMetadata.js'
 import { withDocumentWriteLocks, withVaultStructureLock } from './documentWriteLock.js'
 import { NoteImportError, assertNoteImportFolder, inspectNoteImportFolder, type planNoteImport } from './noteImportPlan.js'
@@ -14,14 +15,16 @@ import { isValidPathSyntax, readSafeRelativeFile, type SafePathResolution } from
 import { withVaultMutation } from './vaultMutation.js'
 
 type Plan = Awaited<ReturnType<typeof planNoteImport>>
+type ImportPhase = 'planned' | 'staging' | 'prepared' | 'published'
 type JournalFile = {
   path: string
   hash: string
   size: number
-  generation?: { dev: string; ino: string; birthtimeNs: string }
+  phase?: ImportPhase
+  generation?: DurableDirectoryIdentity
 }
 type Journal = {
-  version: 1
+  version: 1 | 2
   id: string
   folder: string
   directory: DurableDirectoryIdentity
@@ -29,7 +32,7 @@ type Journal = {
   files: JournalFile[]
 }
 
-type ImportHook = (stage: 'after-publish' | 'before-metadata', index: number) => void | Promise<void>
+type ImportHook = (stage: 'after-plan' | 'before-prepared-checkpoint' | 'after-prepared' | 'after-publish' | 'before-metadata', index: number) => void | Promise<void>
 let testHook: ImportHook | undefined
 export function __setNoteImportHookForTesting(hook?: ImportHook): void { testHook = hook }
 
@@ -49,13 +52,21 @@ function readJournal(db: Database): Journal | null {
   const row = db.prepare('SELECT manifest FROM note_import_journal WHERE id = 1').get() as { manifest: string } | undefined
   if (!row) return null
   const record = JSON.parse(row.manifest) as Journal
-  if (record.version !== 1 || !uuid.test(record.id) || !isDurableDirectoryIdentity(record.directory)
+  if (!record || (record.version !== 1 && record.version !== 2)
+    || typeof record.id !== 'string' || !uuid.test(record.id) || typeof record.folder !== 'string'
+    || !isDurableDirectoryIdentity(record.directory)
     || !Array.isArray(record.ancestors) || !Array.isArray(record.files)
     || record.files.length > NOTE_IMPORT_LIMITS.files
-    || record.files.some(file => !isValidPathSyntax(file.path) || path.posix.dirname(file.path) !== record.folder
-      || !hash.test(file.hash) || !Number.isSafeInteger(file.size) || file.size < 0
+    || record.files.some(file => !file || typeof file.path !== 'string' || !isValidPathSyntax(file.path) || path.posix.dirname(file.path) !== record.folder
+      || typeof file.hash !== 'string' || !hash.test(file.hash) || !Number.isSafeInteger(file.size) || file.size < 0
       || file.size > NOTE_IMPORT_LIMITS.fileBytes
-      || (file.generation !== undefined && !isDurableDirectoryIdentity(file.generation)))) {
+      || (file.generation !== undefined && !isDurableDirectoryIdentity(file.generation))
+      || (record.version === 1
+        ? file.phase !== undefined
+        : file.phase === 'planned'
+          ? file.generation !== undefined
+          : !file.generation || (file.phase !== 'staging' && file.phase !== 'prepared' && file.phase !== 'published')))
+    || new Set(record.files.map(file => file.path.toLowerCase())).size !== record.files.length) {
     throw new Error('Invalid Note import recovery record')
   }
   assertNoteImportFolder(record.folder)
@@ -91,8 +102,48 @@ async function checkedParent(root: string, record: Journal): Promise<string> {
   return resolution.absolute
 }
 
+/** Do not treat resource failure as lack of platform support. SQLite may
+ * cross this boundary only after the directory change is durable where
+ * the platform supports directory fsync. */
+async function syncImportParent(root: string, record: Journal): Promise<void> {
+  const parent = await checkedParent(root, record)
+  let handle: Awaited<ReturnType<typeof fs.open>>
+  try {
+    handle = await fs.open(parent, 'r')
+  } catch (error) {
+    if (process.platform === 'win32' && ['EISDIR', 'EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) return
+    throw error
+  }
+  try {
+    if (!matchesDurableDirectoryIdentity(await handle.stat({ bigint: true }), record.directory)) {
+      throw new NoteImportError('stale', 409)
+    }
+    try { await handle.sync() } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP'
+        && !(process.platform === 'win32' && (code === 'EPERM' || code === 'EBADF'))) throw error
+    }
+    await checkedParent(root, record)
+  } finally {
+    await handle.close()
+  }
+}
+
 function stageName(record: Journal, index: number): string {
   return '.nuvyn-import-' + record.id + '-' + index
+}
+
+async function artifactStat(root: string, record: Journal, basename: string): Promise<BigIntStats | null> {
+  const parent = await checkedParent(root, record)
+  return fs.lstat(path.join(parent, basename), { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+}
+
+function isOwnedGeneration(stat: BigIntStats, expected: JournalFile['generation']): boolean {
+  return Boolean(expected && stat.isFile() && String(stat.dev) === expected.dev
+    && String(stat.ino) === expected.ino && String(stat.birthtimeNs) === expected.birthtimeNs)
 }
 
 async function fileState(
@@ -100,34 +151,23 @@ async function fileState(
   record: Journal,
   basename: string,
   proof: JournalFile,
+  stat?: BigIntStats | null,
 ): Promise<'missing' | 'foreign' | 'modified' | 'owned'> {
-  const parent = await checkedParent(root, record)
-  const stat = await fs.lstat(path.join(parent, basename), { bigint: true }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null
-    throw error
-  })
+  if (stat === undefined) stat = await artifactStat(root, record, basename)
   if (!stat) return 'missing'
-  const expected = proof.generation
-  if (!expected || !stat.isFile() || String(stat.dev) !== expected.dev || String(stat.ino) !== expected.ino
-    || String(stat.birthtimeNs) !== expected.birthtimeNs) return 'foreign'
+  if (!isOwnedGeneration(stat, proof.generation)) return 'foreign'
   if (stat.size !== BigInt(proof.size)) return 'modified'
-  const raw = await readSafeRelativeFile(root, record.folder + '/' + basename, 'utf8', { maxBytes: proof.size })
-  const after = await fs.lstat(path.join(await checkedParent(root, record), basename), { bigint: true })
-  return typeof raw === 'string' && sha256Hex(raw) === proof.hash
-    && after.dev === stat.dev && after.ino === stat.ino && after.birthtimeNs === stat.birthtimeNs
-    && after.mtimeNs === stat.mtimeNs && after.ctimeNs === stat.ctimeNs ? 'owned' : 'modified'
+  const raw = await readSafeRelativeFile(root, record.folder + '/' + basename, undefined, { maxBytes: proof.size })
+  const after = await artifactStat(root, record, basename)
+  return Buffer.isBuffer(raw) && raw.length === proof.size && sha256HexBuffer(raw) === proof.hash
+    && after && isOwnedGeneration(after, proof.generation)
+    && after.size === stat.size && after.mtimeNs === stat.mtimeNs && after.ctimeNs === stat.ctimeNs
+    ? 'owned' : 'modified'
 }
 
-async function removeOwned(
-  root: string,
-  record: Journal,
-  basename: string,
-  proof: JournalFile,
-  stage: boolean,
-): Promise<void> {
-  const state = await fileState(root, record, basename, proof)
-  if (state === 'missing' || (state === 'foreign' && !stage)) return
-  if (state !== 'owned') throw new Error('Note import recovery could not establish file ownership')
+/** Only exact-content generations may be removed. Keep the second proof
+ * inside the existing durable unlink helper, including its race check. */
+async function removeOwned(root: string, record: Journal, basename: string, proof: JournalFile): Promise<void> {
   const parentPath = await checkedParent(root, record)
   await removeCreatedDurableFile({
     path: path.join(parentPath, basename),
@@ -139,15 +179,68 @@ async function removeOwned(
   })
 }
 
+async function rollbackFile(root: string, record: Journal, file: JournalFile, index: number): Promise<void> {
+  const finalName = path.posix.basename(file.path) + '.md'
+  const startedPublication = file.phase === undefined || file.phase === 'prepared' || file.phase === 'published'
+  const final = await artifactStat(root, record, finalName)
+  if (final && isOwnedGeneration(final, file.generation)) {
+    if (!startedPublication || await fileState(root, record, finalName, file, final) !== 'owned') {
+      throw new Error('Note import recovery could not verify published content: ' + file.path)
+    }
+    await removeOwned(root, record, finalName, file)
+  }
+
+  const name = stageName(record, index)
+  const stage = await artifactStat(root, record, name)
+  if (!stage) return
+
+  // A crash before persisting the open handle's proof leaves no basis for
+  // unlink. A regular, extensionless technical file can be retained in place
+  // without exposing it as a Note or blocking a new import with a fresh UUID.
+  // A directory is not safe to detach: the metadata walker might traverse it.
+  if (file.phase === 'planned' && stage.isFile()) {
+    console.warn('[nuvyn] Note import recovery retained unproven staging file:', record.folder + '/' + name)
+    return
+  }
+
+  const state = await fileState(root, record, name, file, stage)
+  if (state === 'owned' && (file.phase !== 'staging' || stage.nlink === 1n)) {
+    await removeOwned(root, record, name, file)
+    return
+  }
+  if (state === 'modified' && file.phase === 'staging' && stage.nlink === 1n) {
+    // No code is allowed to link before PREPARED. Preserve the incomplete
+    // bytes in the existing technical namespace: an external writer could
+    // have edited this same inode, so do not guess or unlink it.
+    const after = await artifactStat(root, record, name)
+    if (after && isOwnedGeneration(after, file.generation) && after.nlink === 1n
+      && after.size === stage.size && after.mtimeNs === stage.mtimeNs && after.ctimeNs === stage.ctimeNs) {
+      console.warn('[nuvyn] Note import recovery isolated incomplete staging file:', record.folder + '/' + name)
+      return
+    }
+  }
+  // v1 has no evidence of the staging/publication boundary. Like PREPARED
+  // and PUBLISHED, it retains the original strict identity and content checks.
+  throw new Error('Note import recovery could not verify staging artifact: ' + record.folder + '/' + name)
+}
+
 async function rollbackImport(root: string, db: Database, record: Journal): Promise<void> {
   const failures: unknown[] = []
   for (const [index, file] of [...record.files.entries()].reverse()) {
-    for (const [name, stage] of [[path.posix.basename(file.path) + '.md', false], [stageName(record, index), true]] as const) {
-      try { await removeOwned(root, record, name, file, stage) } catch (error) { failures.push(error) }
-    }
+    try { await rollbackFile(root, record, file, index) } catch (error) { failures.push(error) }
   }
   if (failures.length) throw new AggregateError(failures, 'Note import recovery requires review')
+  await syncImportParent(root, record)
   durableCheckpoint(db, () => db.prepare('DELETE FROM note_import_journal WHERE id = 1').run())
+}
+
+function checkpointFile(db: Database, record: Journal, index: number, file: JournalFile): void {
+  const files = [...record.files]
+  files[index] = file
+  durableCheckpoint(db, () => {
+    db.prepare('UPDATE note_import_journal SET manifest = ? WHERE id = 1').run(JSON.stringify({ ...record, files }))
+  })
+  record.files[index] = file
 }
 
 export async function recoverNoteImport(root: string, db: Database): Promise<void> {
@@ -177,9 +270,9 @@ export async function executeNoteImport(
     ? [{ path: item.entry.path, raw: item.raw, metadata: item.metadata, verifiedFrontmatter: !item.entry.warnings.includes('metadata') }]
     : [])
   const record: Journal = {
-    version: 1, id: randomUUID(), folder: plan.preview.folder,
+    version: 2, id: randomUUID(), folder: plan.preview.folder,
     directory: plan.parent.generation, ancestors: plan.parent.resolution.identities,
-    files: accepted.map(item => ({ path: item.path, hash: sha256Hex(item.raw), size: Buffer.byteLength(item.raw) })),
+    files: accepted.map(item => ({ path: item.path, hash: sha256Hex(item.raw), size: Buffer.byteLength(item.raw), phase: 'planned' })),
   }
   const result: NoteImportResult = {
     paths: accepted.map(item => item.path),
@@ -198,24 +291,33 @@ export async function executeNoteImport(
       db.prepare('INSERT INTO note_import_journal (id, manifest) VALUES (1, ?)').run(JSON.stringify(record))
     })
     try {
+      await testHook?.('after-plan', 0)
       const prepared = []
       for (const [index, item] of accepted.entries()) {
         checkDeadline()
         const parent = await checkedParent(root, record)
-        prepared.push(await prepareAtomicTextCreate(path.join(parent, path.posix.basename(item.path) + '.md'), item.raw, {
+        const staged = await prepareAtomicTextCreate(path.join(parent, path.posix.basename(item.path) + '.md'), item.raw, {
           stage: {
             name: stageName(record, index),
             onOwned(owned, birthtimeNs) {
               if (owned.parentIdentity.dev !== record.directory.dev || owned.parentIdentity.ino !== record.directory.ino) {
                 throw new NoteImportError('stale', 409)
               }
-              record.files[index]!.generation = { ...owned.fileIdentity, birthtimeNs }
-              durableCheckpoint(db, () => {
-                db.prepare('UPDATE note_import_journal SET manifest = ? WHERE id = 1').run(JSON.stringify(record))
-              })
+              const generation = { ...owned.fileIdentity, birthtimeNs }
+              if (!isDurableDirectoryIdentity(generation)) throw new NoteImportError('write-failed', 500)
+              checkpointFile(db, record, index, { ...record.files[index]!, generation, phase: 'staging' })
             },
           },
-        }))
+        })
+        const file = record.files[index]!
+        if (file.phase !== 'staging' || await fileState(root, record, stageName(record, index), file) !== 'owned') {
+          throw new NoteImportError('stale', 409)
+        }
+        await syncImportParent(root, record)
+        await testHook?.('before-prepared-checkpoint', index)
+        checkpointFile(db, record, index, { ...file, phase: 'prepared' })
+        await testHook?.('after-prepared', index)
+        prepared.push(staged)
       }
 
       for (const [index, staged] of prepared.entries()) {
@@ -227,10 +329,12 @@ export async function executeNoteImport(
         // physical name races are resolved by the create-only hard link.
         const aliases = (await fs.readdir(parent)).map(item => item.toLowerCase())
         if (aliases.includes(name) || aliases.includes(name + '.md')) throw new NoteImportError('stale', 409)
-        if (await fileState(root, record, stageName(record, index), file) !== 'owned') {
+        if (file.phase !== 'prepared' || await fileState(root, record, stageName(record, index), file) !== 'owned') {
           throw new NoteImportError('stale', 409)
         }
         await staged.commit()
+        await syncImportParent(root, record)
+        checkpointFile(db, record, index, { ...file, phase: 'published' })
         await testHook?.('after-publish', index)
       }
 
@@ -263,7 +367,20 @@ export async function executeNoteImport(
       }).immediate())
       return result
     } catch (error) {
-      try { await rollbackImport(root, db, record) } catch { throw new NoteImportError('recovery-required', 409) }
+      // The durable row, not an optimistic in-memory state, controls rollback
+      // if a checkpoint or its SQLite configuration restore failed.
+      try {
+        const pending = readJournal(db)
+        if (pending) await rollbackImport(root, db, pending)
+        else {
+          const receipt = readNoteImportReceipt(db, token, session)
+          if (receipt) return receipt
+        }
+      } catch (recoveryError) {
+        const conflict = new NoteImportError('recovery-required', 409)
+        conflict.cause = new AggregateError([error, recoveryError])
+        throw conflict
+      }
       if (error instanceof NoteImportError) throw error
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new NoteImportError('stale', 409)
       throw new NoteImportError('write-failed', 500)

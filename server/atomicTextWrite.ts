@@ -213,6 +213,11 @@ export function __setAtomicWriteCrashHooksForTesting(hooks: AtomicWriteCrashHook
 }
 
 export type AtomicWriteTestHooks = {
+  duringImportStaging?: (
+    point: 'before-ownership' | 'before-write' | 'before-sync' | 'before-close',
+    temporaryPath: string,
+    handle: Awaited<ReturnType<typeof fs.open>>,
+  ) => void | Promise<void>
   afterParentIdentityBeforeTemporaryOpen?: (temporaryPath: string) => void | Promise<void>
   afterTemporaryCloseBeforeIdentity?: (temporaryPath: string) => void | Promise<void>
   afterCreateCommitBeforeCleanup?: (targetPath: string) => void | Promise<void>
@@ -761,12 +766,16 @@ async function writeTemporaryTextFile(
       parentIdentity,
       targetPath,
     )
+    if (options.stage) await __atomicWriteTestHooks?.duringImportStaging?.('before-ownership', temporaryPath, handle)
     options.stage?.onOwned({
       path: temporaryPath, parentPath: directory, fileIdentity, parentIdentity,
     }, stat.birthtimeNs.toString())
+    if (options.stage) await __atomicWriteTestHooks?.duringImportStaging?.('before-write', temporaryPath, handle)
     await handle.writeFile(raw, { encoding: 'utf8' })
     if (options.mode !== undefined) await handle.chmod(options.mode)
+    if (options.stage) await __atomicWriteTestHooks?.duringImportStaging?.('before-sync', temporaryPath, handle)
     await handle.sync()
+    if (options.stage) await __atomicWriteTestHooks?.duringImportStaging?.('before-close', temporaryPath, handle)
     await handle.close()
     handle = null
     await __atomicWriteTestHooks?.afterTemporaryCloseBeforeIdentity?.(temporaryPath)

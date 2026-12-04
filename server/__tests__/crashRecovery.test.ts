@@ -939,9 +939,10 @@ function spawnCrashChild(env: Record<string, string>, fixture: string, options: 
     return {
       /** Wait for the child to reach its crash seam, terminate its
        * complete process tree, and wait for stdio closure. */
-      async killAfterReady(expectedPoint: string): Promise<CrashChildResult> {
+      async killAfterReady(expectedPoint: string, inspect?: () => Promise<void>): Promise<CrashChildResult> {
         try {
           await waitReady(expectedPoint)
+          await inspect?.()
           const result = await terminateProcessTree(child, {
             timeoutMs: TERMINATION_TIMEOUT,
           })
@@ -1188,7 +1189,7 @@ describe('real subprocess crash + startup recovery', () => {
     expect(await namesIn()).toEqual(['note.md'])
   }, REAL_CRASH_TEST_TIMEOUT)
 
-  it('auto-recovers on a real service restart (prod entry, HTTP probe)', async () => {
+  it.each(['atomic-save', 'partial-note-import'] as const)('auto-recovers %s on a real service restart', async (operation) => {
     // Full "restart the service" evidence: a temp vault holds the
     // crashed-commit state; the real production entry (server/prod.ts)
     // is spawned, runs recovery before listening, and the recovered
@@ -1197,23 +1198,42 @@ describe('real subprocess crash + startup recovery', () => {
     const restartVault = path.join(workdir, 'vault')
     try {
       await fs.mkdir(restartVault, { recursive: true })
-      // Hand-craft the crashed state: target missing + staged old
-      // generation + save temp + journal with matching hashes.
-      const staged = '.crash-note.md.nuvyn-staged-aaaa'
-      const save = '.crash-note.md.nuvyn-save-bbbb'
-      await fs.writeFile(path.join(restartVault, staged), '# base\n', 'utf8')
-      await fs.writeFile(path.join(restartVault, save), '# replacement\n', 'utf8')
-      await fs.writeFile(
-        path.join(restartVault, '.crash-note.md.nuvyn-journal-cccc'),
-        journalFor(staged, save, '# base\n', '# replacement\n'),
-        'utf8',
-      )
+      const dbPath = path.join(workdir, 'data', 'nuvyn.db')
+      await fs.mkdir(path.dirname(dbPath))
+      let retained: string | undefined
+      if (operation === 'partial-note-import') {
+        const inbox = path.join(restartVault, 'inbox')
+        await fs.mkdir(inbox)
+        await fs.writeFile(path.join(inbox, 'incumbent.md'), 'Existing Note')
+        const child = spawnCrashChild({
+          NUVYN_IMPORT_VAULT: restartVault,
+          NUVYN_IMPORT_DB: dbPath,
+          NUVYN_IMPORT_CRASH_POINT: 'import-partial',
+        }, NOTE_IMPORT_CRASH_CHILD, { directTsx: true })
+        expectParentKilled(await child.killAfterReady('import-partial', async () => {
+          retained = (await fs.readdir(inbox)).find(name => name.startsWith('.nuvyn-import-'))
+          expect(await fs.readFile(path.join(inbox, retained!), 'utf8')).toBe('First')
+        }), 'import-partial')
+      } else {
+        // Hand-craft the crashed state: target missing + staged old
+        // generation + save temp + journal with matching hashes.
+        const staged = '.crash-note.md.nuvyn-staged-aaaa'
+        const save = '.crash-note.md.nuvyn-save-bbbb'
+        await fs.writeFile(path.join(restartVault, staged), '# base\n', 'utf8')
+        await fs.writeFile(path.join(restartVault, save), '# replacement\n', 'utf8')
+        await fs.writeFile(
+          path.join(restartVault, '.crash-note.md.nuvyn-journal-cccc'),
+          journalFor(staged, save, '# base\n', '# replacement\n'),
+          'utf8',
+        )
 
-      const server = spawn(process.execPath, [TSX_CLI, path.join(REPO_ROOT, 'server', 'prod.ts')], {
+      }
+      const server = spawn(process.execPath, ['--import', import.meta.resolve('tsx'), path.join(REPO_ROOT, 'server', 'prod.ts')], {
         cwd: workdir,
         env: {
           ...process.env,
           VAULT_DIR: restartVault,
+          NUVYN_E2E_DB_PATH: dbPath,
           PORT: '0',
           HOST: '127.0.0.1',
           // The production entry now enforces the application boundary. Keep
@@ -1265,12 +1285,28 @@ describe('real subprocess crash + startup recovery', () => {
         const setCookie = setup.headers.get('set-cookie')
         expect(setCookie).toBeTruthy()
         const sessionCookie = setCookie!.split(';', 1)[0]
-        const response = await fetch(`http://127.0.0.1:${port}/api/posts/crash-note`, {
+        const api = (suffix: string) => fetch(`http://127.0.0.1:${port}/api/${suffix}`, {
           headers: { Cookie: sessionCookie },
         })
+        const response = await api(operation === 'atomic-save' ? 'posts/crash-note' : 'posts/inbox/incumbent')
         expect(response.status).toBe(200)
         const body = await response.json() as { raw: string }
-        expect(body.raw).toBe('# replacement\n')
+        expect(body.raw).toBe(operation === 'atomic-save' ? '# replacement\n' : 'Existing Note')
+        if (operation === 'partial-note-import') {
+          expect((await api('posts/inbox/first')).status).toBe(404)
+          const posts = await api('posts')
+          const index = await api('links/index')
+          expect(posts.status).toBe(200)
+          expect(index.status).toBe(200)
+          expect(JSON.stringify(await posts.json())).not.toContain(retained)
+          expect(JSON.stringify(await index.json())).not.toContain(retained)
+          expect(await fs.readFile(path.join(restartVault, 'inbox', retained!), 'utf8')).toBe('First')
+          const persisted = new Database(dbPath, { readonly: true })
+          try {
+            expect(getDocumentMetadata(persisted, 'inbox/first')).toBeNull()
+            expect(persisted.prepare('SELECT COUNT(*) AS count FROM note_import_journal').get()).toEqual({ count: 0 })
+          } finally { persisted.close() }
+        }
       } finally {
         await terminateProcessTree(server, {
           timeoutMs: TERMINATION_TIMEOUT,
@@ -1478,6 +1514,85 @@ describe('real subprocess crash + startup recovery', () => {
       expect(await fs.readFile(path.join(vault, 'ren/image.bin'))).toEqual(IMAGE_BYTES)
       expect(getDocumentMetadata(persistedDb, 'ren/a')).not.toBeNull()
       expect((await namesIn()).some((name) => name.includes('.nuvyn-journal-'))).toBe(false)
+    } finally { persistedDb.close() }
+  }, REAL_CRASH_TEST_TIMEOUT)
+
+  it.each([
+    ['import-planned', 'planned', null, false],
+    ['import-unproven', 'planned', '', true],
+    ['import-empty', 'staging', '', true],
+    ['import-partial', 'staging', 'First', true],
+    ['import-unsynced', 'staging', 'First import', false],
+    ['import-synced', 'staging', 'First import', false],
+    ['import-prepared', 'prepared', 'First import', false],
+    ['import-linked', 'prepared', 'First import', false],
+  ] as const)('recovers a Note import interrupted at %s', async (point, phase, stageBytes, retained) => {
+    const dbPath = path.join(vault, 'metadata.sqlite')
+    await seed({ 'inbox/incumbent.md': 'Existing document' })
+    const child = spawnCrashChild({
+      NUVYN_IMPORT_VAULT: vault,
+      NUVYN_IMPORT_DB: dbPath,
+      NUVYN_IMPORT_CRASH_POINT: point,
+    }, NOTE_IMPORT_CRASH_CHILD, { directTsx: true })
+    let artifact: string | undefined
+    expectParentKilled(await child.killAfterReady(point, async () => {
+      const onDisk = new Database(dbPath, { readonly: true })
+      try {
+        const row = onDisk.prepare('SELECT manifest FROM note_import_journal').get() as { manifest: string }
+        const { files } = JSON.parse(row.manifest)
+        expect(files[0].phase).toBe(phase)
+        expect(Boolean(files[0].generation)).toBe(phase !== 'planned')
+        expect(getDocumentMetadata(onDisk, 'inbox/first')).toBeNull()
+      } finally { onDisk.close() }
+      const artifacts = (await namesIn('inbox')).filter(name => name.startsWith('.nuvyn-import-'))
+      if (stageBytes === null) expect(artifacts).toEqual([])
+      else {
+        expect(artifacts).toHaveLength(point === 'import-linked' ? 2 : 1)
+        artifact = artifacts.find(name => name.endsWith('-0'))
+        expect(await fs.readFile(path.join(vault, 'inbox', artifact!), 'utf8')).toBe(stageBytes)
+      }
+      if (point === 'import-linked') {
+        const stage = await fs.stat(path.join(vault, 'inbox', artifact!), { bigint: true })
+        const final = await fs.stat(path.join(vault, 'inbox/first.md'), { bigint: true })
+        expect([stage.dev, stage.ino, stage.nlink]).toEqual([final.dev, final.ino, 2n])
+      } else {
+        expect(await namesIn('inbox')).not.toContain('first.md')
+      }
+    }), point)
+
+    const persistedDb = new Database(dbPath)
+    try {
+      const { recoverNoteImport, executeNoteImport } = await import('../noteImportTransaction')
+      const { withVaultMutation } = await import('../vaultMutation')
+      const { withVaultStructureLock } = await import('../documentWriteLock')
+      const { planNoteImport } = await import('../noteImportPlan')
+      const { migrateVaultMetadata } = await import('../metadataMigration')
+      expect(persistedDb.prepare('SELECT COUNT(*) AS count FROM note_import_journal').get()).toEqual({ count: 1 })
+      await recoverInterruptedOperations(vault, persistedDb)
+      await recoverNoteImport(vault, persistedDb)
+      await recoverNoteImport(vault, persistedDb)
+      await migrateVaultMetadata(persistedDb, vault)
+      expect(getDocumentMetadata(persistedDb, 'inbox/first')).toBeNull()
+      expect(await namesIn('inbox')).toEqual(retained ? [artifact!, 'incumbent.md'] : ['incumbent.md'])
+      if (retained) {
+        expect(await fs.readFile(path.join(vault, 'inbox', artifact!), 'utf8')).toBe(stageBytes)
+        expect(getDocumentMetadata(persistedDb, 'inbox/' + artifact)).toBeNull()
+      }
+      expect(await fs.readFile(path.join(vault, 'inbox/incumbent.md'), 'utf8')).toBe('Existing document')
+      expect(persistedDb.prepare('SELECT COUNT(*) AS count FROM note_import_journal').get()).toEqual({ count: 0 })
+      expect(persistedDb.prepare('SELECT COUNT(*) AS count FROM note_import_receipts').get()).toEqual({ count: 0 })
+
+      const plan = await planNoteImport(vault, persistedDb, 'inbox', 'keep-both', [
+        { name: 'first.md', bytes: Buffer.from('First import') },
+        { name: 'second.md', bytes: Buffer.from('Second import') },
+      ])
+      const result = await withVaultMutation(vault, () => withVaultStructureLock(
+        () => executeNoteImport(vault, persistedDb, plan, 'test-import-token', 1, Date.now() + 30_000),
+      ))
+      expect(result.paths).toEqual(['inbox/first', 'inbox/second'])
+      expect(await fs.readFile(path.join(vault, 'inbox/first.md'), 'utf8')).toBe('First import')
+      expect(getDocumentMetadata(persistedDb, 'inbox/first')?.id).toBeTruthy()
+      expect(getDocumentMetadata(persistedDb, 'inbox/second')?.id).not.toBe(getDocumentMetadata(persistedDb, 'inbox/first')?.id)
     } finally { persistedDb.close() }
   }, REAL_CRASH_TEST_TIMEOUT)
 

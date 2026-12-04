@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { constants, promises as fs } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import app, { __setMetadataDbForTesting } from '../index.js'
+import { __setAtomicWriteTestHooksForTesting } from '../atomicTextWrite.js'
 import { CONTENT_DIR, setContentDir } from '../paths.js'
 import { __resetLinkIndexForTesting } from '../linkIndex.js'
 import { getDocumentMetadata, saveDocumentMetadata } from '../documentMetadata.js'
@@ -58,6 +59,8 @@ beforeEach(async () => {
 })
 afterEach(async () => {
   __setNoteImportHookForTesting()
+  __setAtomicWriteTestHooksForTesting(null)
+  vi.restoreAllMocks()
   __setMetadataDbForTesting(null)
   closeAuthTestContext(auth)
   setContentDir(originalRoot)
@@ -234,6 +237,208 @@ describe('Markdown import transaction', () => {
     expect(await fs.readdir(path.join(root, 'inbox'))).toEqual([])
     auth.db.exec('DROP TRIGGER fail_note_import')
     expect((await upload('apply', files, { token: plan.token })).status).toBe(200)
+  })
+
+  it.each([
+    ['create', 'ENOSPC', null],
+    ['partial-write', 'ENOSPC', 'F'],
+    ['write', 'EIO', ''],
+    ['sync', 'EIO', null],
+    ['close', 'EIO', null],
+    ['ownership-checkpoint', 'SQLite trigger', ''],
+    ['prepared-checkpoint', 'SQLite trigger', null],
+    ['publication', 'EIO', null],
+    ['publication-checkpoint', 'SQLite trigger', null],
+  ] as const)('rolls back a %s failure (%s) without exposing an incomplete Note', async (fault, code, retained) => {
+    const files = [file('first.md', 'First')]
+    const plan = await preview(files)
+    const error = Object.assign(new Error('simulated ' + code), { code })
+    const open = fs.open.bind(fs)
+    const link = fs.link.bind(fs)
+    const faults = {
+      'ownership-checkpoint': 'staging',
+      'prepared-checkpoint': 'prepared',
+      'publication-checkpoint': 'published',
+    }
+    const phase = faults[fault as keyof typeof faults]
+    if (phase) {
+      auth.db.exec(`CREATE TRIGGER fail_import_checkpoint BEFORE UPDATE ON note_import_journal
+        WHEN json_extract(NEW.manifest, '$.files[0].phase') = '${phase}'
+        BEGIN SELECT RAISE(ABORT, 'injected SQLite checkpoint write failure'); END;`)
+    }
+    if (fault === 'create') {
+      vi.spyOn(fs, 'open').mockImplementation(async (target, flags, mode) => {
+        if (String(target).includes('.nuvyn-import-') && (Number(flags) & constants.O_EXCL)) throw error
+        return open(target, flags, mode)
+      })
+    }
+    if (fault === 'publication') {
+      vi.spyOn(fs, 'link').mockImplementation(async (source, target) => {
+        if (String(source).includes('.nuvyn-import-') && String(target).endsWith('first.md')) throw error
+        return link(source, target)
+      })
+    }
+    __setAtomicWriteTestHooksForTesting({
+      async duringImportStaging(point, _, handle) {
+        if (point === 'before-write' && fault === 'partial-write') {
+          expect((await handle.write(Buffer.from('F'))).bytesWritten).toBe(1)
+          throw error
+        }
+        if (point === 'before-write' && fault === 'write') throw error
+        if (point === 'before-sync' && fault === 'sync') vi.spyOn(handle, 'sync').mockRejectedValueOnce(error)
+        if (point === 'before-close' && fault === 'close') vi.spyOn(handle, 'close').mockRejectedValueOnce(error)
+      },
+    })
+    const response = await upload('apply', files, { token: plan.token })
+    expect(response.status).toBe(500)
+    expect(await response.json()).toMatchObject({ code: 'write-failed' })
+    expect(auth.db.prepare('SELECT COUNT(*) AS count FROM note_import_journal').get()).toEqual({ count: 0 })
+    expect(auth.db.prepare('SELECT COUNT(*) AS count FROM note_import_receipts').get()).toEqual({ count: 0 })
+    expect(getDocumentMetadata(auth.db, 'inbox/first')).toBeNull()
+    const remaining = await fs.readdir(path.join(root, 'inbox'))
+    if (retained === null) expect(remaining).toEqual([])
+    else {
+      expect(remaining).toEqual([expect.stringMatching(/^\.nuvyn-import-/u)])
+      expect(await fs.readFile(path.join(root, 'inbox', remaining[0]!), 'utf8')).toBe(retained)
+    }
+    const listing = await app.fetch(withAuthCookie(auth, new Request(origin + '/api/posts')))
+    expect(await listing.json()).toEqual([])
+    await recoverNoteImport(root, auth.db)
+    if (phase) auth.db.exec('DROP TRIGGER fail_import_checkpoint')
+    vi.restoreAllMocks()
+    __setAtomicWriteTestHooksForTesting(null)
+    expect((await upload('apply', files, { token: plan.token })).status).toBe(200)
+    expect(await fs.readFile(path.join(root, 'inbox/first.md'), 'utf8')).toBe('First')
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps a pending journal when directory sync fails, then recovers when storage returns', async () => {
+    const files = [file('first.md', 'First')]
+    const plan = await preview(files)
+    const open = fs.open.bind(fs)
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (target, flags, mode) => {
+      const handle = await open(target, flags, mode)
+      if (String(target) === path.join(root, 'inbox')) {
+        vi.spyOn(handle, 'sync').mockRejectedValue(Object.assign(new Error('simulated capacity failure'), { code: 'ENOSPC' }))
+      }
+      return handle
+    })
+    const response = await upload('apply', files, { token: plan.token })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'recovery-required' })
+    expect(getDocumentMetadata(auth.db, 'inbox/first')).toBeNull()
+    expect(auth.db.prepare('SELECT COUNT(*) AS count FROM note_import_journal').get()).toEqual({ count: 1 })
+    await expect(recoverNoteImport(root, auth.db)).rejects.toMatchObject({ code: 'ENOSPC' })
+    openSpy.mockRestore()
+    await recoverNoteImport(root, auth.db)
+    expect(auth.db.prepare('SELECT COUNT(*) AS count FROM note_import_journal').get()).toEqual({ count: 0 })
+    expect(await fs.readdir(path.join(root, 'inbox'))).toEqual([])
+    expect((await upload('apply', files, { token: plan.token })).status).toBe(200)
+  })
+
+  it.each(['replacement', 'prepared-edit', 'parent-replacement', 'legacy-partial', 'unexpected-public-link'] as const)(
+    'does not release an unresolved %s conflict',
+    async (fault) => {
+      const input = [file('first.md', 'Original')]
+      const plan = await preview(input)
+      const parent = path.join(root, 'inbox')
+      let artifact = ''
+      const foreignContents = 'Foreign'
+      async function interrupt(temporaryPath: string) {
+        artifact = temporaryPath
+        if (fault === 'parent-replacement') {
+          await fs.rename(parent, path.join(root, 'moved'))
+          await fs.mkdir(parent)
+          await fs.writeFile(path.join(parent, path.basename(artifact)), foreignContents)
+        } else if (fault === 'replacement') {
+          await fs.rename(artifact, artifact + '.original')
+          await fs.writeFile(artifact, foreignContents, { flag: 'wx' })
+        } else if (fault === 'unexpected-public-link') {
+          await fs.writeFile(artifact, foreignContents)
+          await fs.link(artifact, path.join(parent, 'first.md'))
+        } else {
+          await fs.writeFile(artifact, foreignContents)
+        }
+        if (fault === 'legacy-partial') {
+          const row = auth.db.prepare('SELECT manifest FROM note_import_journal').get() as { manifest: string }
+          const legacy = JSON.parse(row.manifest)
+          legacy.version = 1
+          for (const entry of legacy.files) delete entry.phase
+          auth.db.prepare('UPDATE note_import_journal SET manifest = ?').run(JSON.stringify(legacy))
+        }
+        throw new Error('interrupted fixture')
+      }
+      if (fault === 'prepared-edit' || fault === 'parent-replacement' || fault === 'replacement') {
+        __setNoteImportHookForTesting(async point => {
+          if (point !== 'after-prepared') return
+          const name = (await fs.readdir(parent)).find(s => s.startsWith('.nuvyn-import-'))!
+          await interrupt(path.join(parent, name))
+        })
+      } else {
+        __setAtomicWriteTestHooksForTesting({
+          async duringImportStaging(point, temporaryPath) {
+            if (point === 'before-write') await interrupt(temporaryPath)
+          },
+        })
+      }
+      const response = await upload('apply', input, { token: plan.token })
+      expect(response.status).toBe(409)
+      expect(await response.json()).toMatchObject({ code: 'recovery-required' })
+      expect(getDocumentMetadata(auth.db, 'inbox/first')).toBeNull()
+      expect(auth.db.prepare('SELECT COUNT(*) AS count FROM note_import_journal').get()).toEqual({ count: 1 })
+      await expect(recoverNoteImport(root, auth.db)).rejects.toThrow('requires review')
+      expect(await fs.readFile(artifact, 'utf8')).toBe(foreignContents)
+      if (fault === 'unexpected-public-link') expect(await fs.readFile(path.join(parent, 'first.md'), 'utf8')).toBe(foreignContents)
+      if (fault === 'replacement') expect(await fs.readFile(artifact + '.original', 'utf8')).toBe('Original')
+    },
+  )
+
+  it('preserves a foreign file at the planned technical name and does not expose it as a Note', async () => {
+    const files = [file('first.md', 'Imported bytes')]
+    const plan = await preview(files)
+    let stage = ''
+    __setNoteImportHookForTesting(async point => {
+      if (point !== 'after-plan') return
+      const row = auth.db.prepare('SELECT manifest FROM note_import_journal').get() as { manifest: string }
+      stage = path.join(root, 'inbox', '.nuvyn-import-' + JSON.parse(row.manifest).id + '-0')
+      await fs.writeFile(stage, 'Unrelated bytes', { flag: 'wx' })
+    })
+    const rejected = await upload('apply', files, { token: plan.token })
+    expect(await rejected.json()).toMatchObject({ code: 'stale' })
+    expect(await fs.readFile(stage, 'utf8')).toBe('Unrelated bytes')
+    expect(await fs.readdir(path.join(root, 'inbox'))).toEqual([path.basename(stage)])
+    expect(auth.db.prepare('SELECT COUNT(*) AS count FROM note_import_journal').get()).toEqual({ count: 0 })
+    const listing = await app.fetch(withAuthCookie(auth, new Request(origin + '/api/posts')))
+    expect(await listing.json()).toEqual([])
+    __setNoteImportHookForTesting()
+    expect((await upload('apply', files, { token: plan.token })).status).toBe(200)
+    expect(await fs.readFile(stage, 'utf8')).toBe('Unrelated bytes')
+  })
+
+  it.each([1, 99])('checks legacy and unknown journal version %i without inventing phase evidence', async (version) => {
+    const files = [file('first.md', 'Original')]
+    const plan = await preview(files)
+    __setNoteImportHookForTesting(async point => {
+      if (point !== 'after-publish') return
+      const row = auth.db.prepare('SELECT manifest FROM note_import_journal').get() as { manifest: string }
+      const legacy = JSON.parse(row.manifest)
+      legacy.version = version
+      for (const entry of legacy.files) delete entry.phase
+      auth.db.prepare('UPDATE note_import_journal SET manifest = ?').run(JSON.stringify(legacy))
+      throw new Error('interrupted after writing old-format fixture')
+    })
+    const response = await upload('apply', files, { token: plan.token })
+    const outstanding = auth.db.prepare('SELECT COUNT(*) AS count FROM note_import_journal').get()
+    expect(getDocumentMetadata(auth.db, 'inbox/first')).toBeNull()
+    if (version === 1) {
+      expect(response.status).toBe(500)
+      expect(outstanding).toEqual({ count: 0 })
+      expect(await fs.readdir(path.join(root, 'inbox'))).toEqual([])
+    } else {
+      expect(response.status).toBe(409)
+      expect(outstanding).toEqual({ count: 1 })
+      await expect(recoverNoteImport(root, auth.db)).rejects.toThrow('Invalid Note import recovery record')
+      expect(await fs.readFile(path.join(root, 'inbox/first.md'), 'utf8')).toBe('Original')
+    }
   })
 
   it('preserves an external file created after the first publication', async () => {

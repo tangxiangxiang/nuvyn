@@ -13,8 +13,13 @@ import { isValidPathSyntax, resolveSafeRelativePathDetailed } from './paths.js'
 import { rewriteImportedReferences } from './noteImportReferences.js'
 
 export class NoteImportError extends Error {
-  constructor(readonly code: string, readonly status = 422) {
+  readonly code: string
+  readonly status: number
+
+  constructor(code: string, status = 422) {
     super(code)
+    this.code = code
+    this.status = status
   }
 }
 
