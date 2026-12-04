@@ -5,11 +5,11 @@ import {
   type MarkdownRewriteRange, type PortableMarkdownReference,
 } from '../src/lib/markdownDependencies.js'
 import { MAX_EXPANDED_MARKDOWN_BYTES, MAX_INCLUDE_BYTES, resolveLogicalResourceReference } from '../src/lib/markdownResources.js'
-import type { readNoteBundle, ValidatedBundleResource } from './noteBundleManifest.js'
+import type { readPortableBundle, ValidatedBundleResource } from './noteBundleManifest.js'
 import type { analyzeNoteBundleGraph } from './noteBundleGraph.js'
 import { NoteBundleValidationError } from './noteBundleZip.js'
 
-type Bundle = Awaited<ReturnType<typeof readNoteBundle>>
+type Bundle = Awaited<ReturnType<typeof readPortableBundle>>
 type Graph = Awaited<ReturnType<typeof analyzeNoteBundleGraph>>
 type ContentRef = Graph['content'][number]['reference']
 type NavRef = Graph['navigation'][number]['reference']
@@ -107,21 +107,24 @@ export async function rewriteNoteBundle(
   const navigationKey = (
     ref: NavRef, source: string, target: string | null, ambiguity?: string, alias = ref.wikiAlias,
   ) => JSON.stringify([source, ref.source.line, ref.kind, target, ambiguity, ref.anchor, alias])
-  const count = (bag: Map<string, number>, key: string) => bag.set(key, 1 + (bag.get(key) ?? 0))
+  const count = (bag: Map<string, number>, root: string, signature: string) => {
+    const key = JSON.stringify([root, signature])
+    bag.set(key, 1 + (bag.get(key) ?? 0))
+  }
   const expectedContent = new Map<string, number>()
   const expectedNavigation = new Map<string, number>()
-  for (const { reference, path } of graph.content) {
+  for (const { root, reference, path } of graph.content) {
     signal.throwIfAborted()
     const next = dest(path)
     // Rooted resource aliases are interpreted identically from nested Includes.
     edit(reference, '@/' + next)
-    count(expectedContent, contentKey(reference, logical(dest(doc(reference.source.path))), next))
+    count(expectedContent, root, contentKey(reference, logical(dest(doc(reference.source.path))), next))
   }
-  for (const { reference, path, ambiguous } of graph.navigation) {
+  for (const { root, reference, path, ambiguous } of graph.navigation) {
     signal.throwIfAborted()
     const source = logical(dest(doc(reference.source.path)))
     if (reference.kind === 'anchor') {
-      count(expectedNavigation, navigationKey(reference, source, source))
+      count(expectedNavigation, root, navigationKey(reference, source, source))
       continue
     }
     const current = resolve(reference.target, source)
@@ -166,7 +169,7 @@ export async function rewriteNoteBundle(
       const fallbackLabel = reference.kind === 'wiki' && alias === undefined ? reference.authoredTarget : undefined
       if (edit(reference, '@/' + safe + (reference.kind === 'link' ? '.md' : ''), fallbackLabel)) alias = fallbackLabel
     }
-    count(expectedNavigation, navigationKey(reference, source, next, ambiguity, alias))
+    count(expectedNavigation, root, navigationKey(reference, source, next, ambiguity, alias))
   }
 
   const results = new Map<string, MappedBundleResource>()
@@ -188,29 +191,31 @@ export async function rewriteNoteBundle(
     }
     results.set(path, { ...file, path, originalPath: file.path, raw, bytes })
   }
-  const root = results.get(dest(bundle.entry.path))!
-  const reparsed = await analyzeMarkdownDependencies(root.raw!, logical(root.path), {
-    async read({ kind, path }) {
-      signal.throwIfAborted()
-      const resource = results.get(path)
-      if (!resource?.kinds.has(kind) || kind === 'image') fail()
-      const content = kind === 'snippet' ? utf8.decode(resource.bytes) : resource.raw
-      if (content === undefined) fail()
-      return { kind, path, content }
-    },
-  }, signal, portable)
-  if (reparsed.resourceIssues.length || reparsed.unmapped || reparsed.unsupportedHtml) fail()
   const actualContent = new Map<string, number>()
   const actualNavigation = new Map<string, number>()
   let externalImages = 0
-  for (const ref of reparsed.portableReferences ?? []) {
-    if (ref.relation === 'external' && ref.kind === 'image') externalImages += 1
-    if (ref.relation === 'content') count(actualContent, contentKey(ref, ref.source.path, ref.target))
-    if (ref.relation === 'navigation') {
-      if (ref.kind === 'anchor') count(actualNavigation, navigationKey(ref, ref.source.path, ref.source.path))
-      else {
-        const match = resolve(ref.target, ref.source.path)
-        count(actualNavigation, navigationKey(ref, ref.source.path, match.target, ambiguousSignature(match)))
+  for (const entry of bundle.roots) {
+    const root = results.get(dest(entry.path))!
+    const reparsed = await analyzeMarkdownDependencies(root.raw!, logical(root.path), {
+      async read({ kind, path }) {
+        signal.throwIfAborted()
+        const resource = results.get(path)
+        if (!resource?.kinds.has(kind) || kind === 'image') fail()
+        const content = kind === 'snippet' ? utf8.decode(resource.bytes) : resource.raw
+        if (content === undefined) fail()
+        return { kind, path, content }
+      },
+    }, signal, portable)
+    if (reparsed.resourceIssues.length || reparsed.unmapped || reparsed.unsupportedHtml) fail()
+    for (const ref of reparsed.portableReferences ?? []) {
+      if (ref.relation === 'external' && ref.kind === 'image') externalImages += 1
+      if (ref.relation === 'content') count(actualContent, entry.path, contentKey(ref, ref.source.path, ref.target))
+      if (ref.relation === 'navigation') {
+        if (ref.kind === 'anchor') count(actualNavigation, entry.path, navigationKey(ref, ref.source.path, ref.source.path))
+        else {
+          const match = resolve(ref.target, ref.source.path)
+          count(actualNavigation, entry.path, navigationKey(ref, ref.source.path, match.target, ambiguousSignature(match)))
+        }
       }
     }
   }

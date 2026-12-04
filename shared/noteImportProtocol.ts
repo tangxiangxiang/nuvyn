@@ -18,6 +18,8 @@ export interface NoteBundlePreview {
   conflict: boolean
   skipped: boolean
   entryPath: string | null
+  projectFolder?: string
+  directoryCount?: number
   documentCount: number
   resourceCount: number
   externalImages: number
@@ -52,6 +54,8 @@ export interface NoteImportPreview {
 }
 
 export interface NoteImportResult {
+  projectFolder?: string
+  projectSkipped?: boolean
   paths: string[]
   skipped: number
   resourceCount?: number

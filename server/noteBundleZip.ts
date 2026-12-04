@@ -1,21 +1,9 @@
 import { addAbortSignal } from 'node:stream'
 import { createInflateRaw, crc32 } from 'node:zlib'
 import { assertBundlePath, assertUniqueBundlePaths } from '../shared/markdownBundlePaths.js'
-import { NOTE_BUNDLE_UPLOAD_BYTES } from '../shared/noteImportProtocol.js'
-import { NOTE_IMAGE_UPLOAD_MAX_BYTES } from '../shared/noteImageProtocol.js'
+import { NOTE_BUNDLE_LIMITS } from '../shared/noteBundleLimits.js'
 
-const MiB = 1024 * 1024
-export const NOTE_BUNDLE_LIMITS = {
-  zipBytes: NOTE_BUNDLE_UPLOAD_BYTES,
-  expandedBytes: 64 * MiB,
-  entryBytes: NOTE_IMAGE_UPLOAD_MAX_BYTES,
-  resources: 128,
-  entries: 512,
-  depth: 32,
-  manifestBytes: MiB,
-  readmeBytes: 64 * 1024,
-  verificationMs: 45_000,
-} as const
+export { NOTE_BUNDLE_LIMITS } from '../shared/noteBundleLimits.js'
 
 export class NoteBundleValidationError extends Error {
   readonly code: string
@@ -131,11 +119,12 @@ function inspect(zip: Uint8Array): ZipEntry[] {
 }
 
 /** Never extracts to disk. Trust sizes only after verifying the stream. */
-export async function readNoteBundleZip(zip: Uint8Array, requestSignal: AbortSignal): Promise<Map<string, Uint8Array>> {
+export async function readNoteBundleArchive(zip: Uint8Array, requestSignal: AbortSignal) {
   const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(NOTE_BUNDLE_LIMITS.verificationMs)])
   signal.throwIfAborted()
   const entries = inspect(zip)
   const files = new Map<string, Uint8Array>()
+  const directories = new Set<string>()
   let expanded = 0
   for (const file of entries) {
     signal.throwIfAborted()
@@ -163,7 +152,12 @@ export async function readNoteBundleZip(zip: Uint8Array, requestSignal: AbortSig
     expanded += bytes.length
     if (expanded > NOTE_BUNDLE_LIMITS.expandedBytes) fail('resource-limit')
     if (crc32(bytes) !== file.crc) fail()
-    if (!file.directory) files.set(file.name, bytes)
+    if (file.directory) directories.add(file.name)
+    else files.set(file.name, bytes)
   }
-  return files
+  return { files, directories }
+}
+
+export async function readNoteBundleZip(zip: Uint8Array, requestSignal: AbortSignal) {
+  return (await readNoteBundleArchive(zip, requestSignal)).files
 }

@@ -1,6 +1,8 @@
+import { isFolderBundleExcludedPath, type FolderBundleInventory } from '../../shared/folderBundleProtocol'
+import { NOTE_BUNDLE_LIMITS } from '../../shared/noteBundleLimits'
 import { sha256 as portableSha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
-import { basename, createWikiTargetResolver, dirname } from '../../shared/linkResolve'
+import { basename, createWikiTargetDetailsResolver, dirname } from '../../shared/linkResolve'
 import { isManagedDiaryPath } from '../../shared/diaryProtocol'
 import type { ReferenceLocation } from '../../shared/knowledgeIntegrity'
 import {
@@ -22,18 +24,19 @@ type NavigationRef = Extract<PortableMarkdownReference, { relation: 'navigation'
 type StoredKind = MarkdownResourceKind | 'board' | 'document'
 export interface BundleResourceSnapshot {
   content: string | Uint8Array
-  verify(): Promise<boolean>
+  verify(signal?: AbortSignal): Promise<boolean>
 }
 export interface BundleBoardSnapshot {
   bytes: Uint8Array
   revision: number
-  verify(): Promise<boolean>
+  verify(signal?: AbortSignal): Promise<boolean>
 }
 export interface MarkdownBundleSources {
   read(request: MarkdownResourceReadRequest): Promise<BundleResourceSnapshot>
   board(id: string, signal: AbortSignal): Promise<BundleBoardSnapshot>
   notePaths: readonly string[]
-  verifyRoot?(): Promise<boolean>
+  verifyRoot?(signal: AbortSignal): Promise<boolean>
+  verifyArchive?(zip: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<void>
 }
 type Entry = {
   path: string
@@ -76,8 +79,8 @@ function relativeDestination(from: string, to: string): string {
   return prefix + b.map(encodeURIComponent).join('/')
 }
 
-function readmeEntryLink(entryPath: string): string {
-  const label = basename(entryPath).replace(/[\\\[\]`*_!&~$=]/gu, character => '\\' + character)
+function readmeEntryLink(entryPath: string, name = basename(entryPath)): string {
+  const label = name.replace(/[\\\[\]`*_!&~$=]/gu, character => '\\' + character)
   const destination = entryPath.split('/').map(segment => encodeURIComponent(segment)
     .replaceAll('(', '%28').replaceAll(')', '%29')).join('/')
   return `[${label}](${destination})`
@@ -128,33 +131,59 @@ async function sha256(bytes: Uint8Array): Promise<string> {
 }
 
 export async function buildMarkdownBundle(snapshot: DocumentExportSnapshot, sources: MarkdownBundleSources, signal: AbortSignal) {
+  const sourcePath = documentPath(snapshot.path)
+  const result = await buildBundle(sources, signal, [{ path: sourcePath, raw: snapshot.raw }], undefined, snapshot)
+  if (result.manifest.format !== 'nuvyn-markdown-bundle') stop('zip-failed')
+  return { ...result, manifest: result.manifest }
+}
+
+export async function buildFolderBundle(inventory: FolderBundleInventory, sources: MarkdownBundleSources, signal: AbortSignal) {
+  const result = await buildBundle(sources, signal, inventory.documents, inventory)
+  if (result.manifest.format !== 'nuvyn-folder-bundle') stop('zip-failed')
+  return { ...result, manifest: result.manifest }
+}
+
+async function buildBundle(sources: MarkdownBundleSources, signal: AbortSignal,
+  roots: FolderBundleInventory['documents'], folder?: FolderBundleInventory, snapshot?: DocumentExportSnapshot,
+) {
   const start = performance.now()
   const exportedAt = new Date().toISOString()
-  const sourcePath = documentPath(snapshot.path)
-  const entryPath = zipVaultPath(sourcePath)
-  const rootBytes = encoder.encode(snapshot.raw)
-  if (rootBytes.length > MAX_EXPANDED_MARKDOWN_BYTES) stop('resource-limit')
-  const entries = new Map<string, Entry>([[sourcePath, {
-    path: sourcePath, bundlePath: entryPath, bytes: rootBytes, raw: snapshot.raw, kinds: new Set(['document']),
-  }]])
-  let total = rootBytes.length
+  const sourcePath = roots[0]?.path ?? ''
+  const entryPath = sourcePath ? zipVaultPath(sourcePath) : ''
+  const entries = new Map<string, Entry>()
+  let total = 0
   let boardCount = 0
   let resourceMs = 0
-  const checks = new Map<string, { verify: () => Promise<boolean>; source?: ReferenceLocation }>()
+  const checks = new Map<string, { verify: (signal?: AbortSignal) => Promise<boolean>; source?: ReferenceLocation }>()
   const readCache = new Map<string, BundleResourceSnapshot>()
   function reserve(bytes: Uint8Array) {
     total += bytes.length
     if (total > HTML_EXPORT_LIMITS.totalBytes || entries.size >= HTML_EXPORT_LIMITS.resources) stop('resource-limit')
   }
 
+  for (const root of roots) {
+    const bytes = encoder.encode(root.raw)
+    if (bytes.length > MAX_EXPANDED_MARKDOWN_BYTES) stop('resource-limit')
+    reserve(bytes)
+    if (entries.has(root.path)) stop('unsafe-path')
+    entries.set(root.path, { path: root.path, bundlePath: zipVaultPath(root.path), bytes, raw: root.raw, kinds: new Set(['document']) })
+  }
+
   async function read(request: MarkdownResourceReadRequest, location?: ReferenceLocation) {
     checkExportSignal(signal)
     const { kind, path } = request
+    if (folder && isFolderBundleExcludedPath(path)) stop('protected-resource', location)
     const bundlePath = zipVaultPath(path)
     if (!isAllowedResourcePath(kind, path) || resolveLogicalResourceReference(undefined, '@/' + path) !== path) {
       stop('invalid-resource-path', location)
     }
     const key = kind + ':' + path
+    const projectRoot = folder && kind === 'include' ? entries.get(path) : undefined
+    if (projectRoot?.kinds.has('document') && projectRoot.raw !== undefined) {
+      if (projectRoot.bytes.length > MAX_INCLUDE_BYTES) stop('resource-limit', location)
+      projectRoot.kinds.add('include')
+      return { kind, path, content: projectRoot.raw }
+    }
     let snapshot = readCache.get(key)
     if (!snapshot) {
       const readAt = performance.now()
@@ -193,14 +222,27 @@ export async function buildMarkdownBundle(snapshot: DocumentExportSnapshot, sour
     const report = await analyzeMarkdownDependencies(raw, logical(path), { read: request => reader(request) }, signal, portable)
     const failure = report.resourceIssues[0]
     if (failure) {
-      const code = failure.resourcePath && isManagedDiaryPath(logical(failure.resourcePath)) ? 'protected-resource' : failure.code
+      const code = failure.resourcePath && (isManagedDiaryPath(logical(failure.resourcePath))
+        || (folder && isFolderBundleExcludedPath(failure.resourcePath))) ? 'protected-resource' : failure.code
       stop(code, { path: logical(failure.sourcePath ?? path), line: failure.line, raw: failure.raw })
     }
     if (report.unmapped || report.unsupportedHtml) stop('unverifiable-reference', { path: logical(path), line: 1, raw: '' })
     return report.portableReferences ?? []
   }
 
-  const refs = await analyze(snapshot.raw, sourcePath, read)
+  for (const item of folder?.resources ?? []) await read(item)
+  const refsByRoot = new Map<string, PortableMarkdownReference[]>()
+  let referenceCount = 0
+  for (const root of roots) {
+    const refs = await analyze(root.raw, root.path, read)
+    referenceCount += refs.length
+    if (folder && referenceCount > NOTE_BUNDLE_LIMITS.projectReferences) stop('resource-limit')
+    refsByRoot.set(root.path, refs)
+  }
+  const refs = [...refsByRoot.values()].flat()
+  const referenceRoots = new Map<PortableMarkdownReference, string>()
+  for (const [root, references] of refsByRoot) for (const ref of references) referenceRoots.set(ref, root)
+  const rooted = (root: string, key: string) => JSON.stringify([root, key])
   const objects = new Map<ContentRef, { path: string; kind: MarkdownResourceKind | 'board' }>()
   for (const ref of refs) {
     checkExportSignal(signal)
@@ -244,11 +286,11 @@ export async function buildMarkdownBundle(snapshot: DocumentExportSnapshot, sour
   const external = new Map<string, { sourcePath: string; line: number; url: string | null }>()
   const navigation = new Map<string, { sourcePath: string; line: number; target: string }>()
   const notes = [...entries.values()].filter(entry => entry.raw !== undefined)
-  const lookup = createWikiTargetResolver([...new Set([...sources.notePaths, ...notes.map(entry => logical(entry.path))])])
+  const lookup = createWikiTargetDetailsResolver([...new Set([...sources.notePaths, ...notes.map(entry => logical(entry.path))])])
   // The extracted vault is rooted at vault/. Resolve in that namespace and
   // compare identities using the actual ZIP paths for the source and target.
   const extractedNotes = new Map(notes.map(entry => [logical(entry.bundlePath.slice('vault/'.length)), entry.bundlePath]))
-  const extractedLookup = createWikiTargetResolver([...extractedNotes.keys()].sort())
+  const extractedLookup = createWikiTargetDetailsResolver([...extractedNotes.keys()].sort())
   const occupiedRoots = new Set([...entries.values()].map(entry => entry.bundlePath.split('/')[1]!.toLowerCase()))
   let unbundledDir = 'nuvyn-unbundled'
   for (let index = 2; occupiedRoots.has(unbundledDir); index += 1) unbundledDir = `nuvyn-unbundled-${index}`
@@ -293,7 +335,7 @@ export async function buildMarkdownBundle(snapshot: DocumentExportSnapshot, sour
     if (ref.relation === 'navigation') {
       const extractedSource = logical(owner.bundlePath.slice('vault/'.length))
       if (ref.kind === 'anchor') {
-        bump(expectedNavigation, navigationSignature(ref, owner.bundlePath, extractedSource, owner.bundlePath, false))
+        bump(expectedNavigation, rooted(referenceRoots.get(ref)!, navigationSignature(ref, owner.bundlePath, extractedSource, owner.bundlePath, false)))
         continue
       }
       const match = lookup(ref.target, ref.source.path)
@@ -301,7 +343,10 @@ export async function buildMarkdownBundle(snapshot: DocumentExportSnapshot, sour
       let target = match.target ? extractedNotes.get(match.target) ?? null : null
       let writtenTarget = ref.target
       let ambiguous = match.ambiguous
-      if (ambiguous && (extracted.target !== match.target || !extracted.ambiguous)) {
+      if (folder && match.target && !match.target.startsWith(folder.sourceFolder + '/')) target = null
+      if (ambiguous && (extracted.target !== match.target || !extracted.ambiguous || (folder
+        && (!target || extracted.priority !== match.priority || extracted.candidates.length !== match.candidates.length
+          || !match.candidates.every((item, index) => item === extracted.candidates[index]))))) {
         // A reduced inventory can make the first fallback look authoritative.
         // Leave the relation unresolved and record its original spelling.
         if (extracted.target) {
@@ -322,7 +367,8 @@ export async function buildMarkdownBundle(snapshot: DocumentExportSnapshot, sour
         }
       } else if (!target && extracted.target) {
         // An explicit path keeps the omitted target from falling back by basename.
-        const missing = match.target ?? unbundledDir + '/missing'
+        const missing = target === null && match.target && (folder === undefined || !extractedNotes.has(match.target))
+          ? match.target : unbundledDir + '/' + (await sha256(encoder.encode(ref.target))).slice(0, 24)
         const destination = ref.kind === 'wiki' ? '@/' + missing : relativeDestination(owner.bundlePath, 'vault/' + documentPath(missing))
         plan(ref, owner, destination)
         writtenTarget = ref.kind === 'wiki' ? destination : logical(destination)
@@ -332,7 +378,7 @@ export async function buildMarkdownBundle(snapshot: DocumentExportSnapshot, sour
           sourcePath: owner.path, line: ref.source.line, target: ref.target,
         })
       }
-      bump(expectedNavigation, navigationSignature(ref, owner.bundlePath, writtenTarget, target, ambiguous))
+      bump(expectedNavigation, rooted(referenceRoots.get(ref)!, navigationSignature(ref, owner.bundlePath, writtenTarget, target, ambiguous)))
       continue
     }
     if (ref.relation !== 'content') continue
@@ -364,7 +410,7 @@ export async function buildMarkdownBundle(snapshot: DocumentExportSnapshot, sour
       }
       if (!same) plan(ref, owner, relativeDestination(owner.bundlePath, target.bundlePath), full)
     }
-    bump(expected, signature(logical(owner.bundlePath), ref.source.line, ref.kind === 'board' ? 'image' : ref.kind, target.bundlePath))
+    bump(expected, rooted(referenceRoots.get(ref)!, signature(logical(owner.bundlePath), ref.source.line, ref.kind === 'board' ? 'image' : ref.kind, target.bundlePath)))
   }
 
   for (const [path, ranges] of editsByPath) {
@@ -385,29 +431,31 @@ export async function buildMarkdownBundle(snapshot: DocumentExportSnapshot, sour
   const byBundlePath = new Map([...entries.values()].map(entry => [entry.bundlePath, entry]))
   try { assertUniqueBundlePaths(byBundlePath.keys()) } catch { stop('unsafe-path') }
   if (byBundlePath.size !== entries.size) stop('unsafe-path')
-  const finalEntry = entries.get(sourcePath)!
-  const reparsed = await analyze(finalEntry.raw!, entryPath, async ({ kind, path }) => {
-    const entry = byBundlePath.get(path)
-    if (!entry || !entry.kinds.has(kind)) stop('unverifiable-resource')
-    const content = kind === 'snippet' ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(entry.bytes) : entry.raw
-    if (typeof content !== 'string') stop('unverifiable-resource')
-    return { kind, path, content }
-  })
   const observed = new Map<string, number>()
   const observedNavigation = new Map<string, number>()
-  for (const ref of reparsed) {
-    if (ref.relation === 'navigation') {
-      const owner = documentPath(ref.source.path)
-      const source = logical(owner.slice('vault/'.length))
-      const match = ref.kind === 'anchor' ? { target: source, ambiguous: false } : extractedLookup(ref.target, source)
-      const target = match.target ? extractedNotes.get(match.target) ?? null : null
-      bump(observedNavigation, navigationSignature(ref, owner, ref.kind === 'anchor' ? source : ref.target, target, match.ambiguous))
-      continue
+  for (const root of roots) {
+    const finalEntry = entries.get(root.path)!
+    const reparsed = await analyze(finalEntry.raw!, finalEntry.bundlePath, async ({ kind, path }) => {
+      const entry = byBundlePath.get(path)
+      if (!entry || !entry.kinds.has(kind)) stop('unverifiable-resource')
+      const content = kind === 'snippet' ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(entry.bytes) : entry.raw
+      if (typeof content !== 'string') stop('unverifiable-resource')
+      return { kind, path, content }
+    })
+    for (const ref of reparsed) {
+      if (ref.relation === 'navigation') {
+        const owner = documentPath(ref.source.path)
+        const source = logical(owner.slice('vault/'.length))
+        const match = ref.kind === 'anchor' ? { target: source, ambiguous: false } : extractedLookup(ref.target, source)
+        const target = match.target ? extractedNotes.get(match.target) ?? null : null
+        bump(observedNavigation, rooted(root.path, navigationSignature(ref, owner, ref.kind === 'anchor' ? source : ref.target, target, match.ambiguous)))
+        continue
+      }
+      if (ref.relation !== 'content') continue
+      const item = resourceDestination(ref)
+      if (item.kind === 'board' || !byBundlePath.has(item.path)) stop('unverifiable-resource', ref.source)
+      bump(observed, rooted(root.path, signature(ref.source.path, ref.source.line, ref.kind, item.path)))
     }
-    if (ref.relation !== 'content') continue
-    const item = resourceDestination(ref)
-    if (item.kind === 'board' || !byBundlePath.has(item.path)) stop('unverifiable-resource', ref.source)
-    bump(observed, signature(ref.source.path, ref.source.line, ref.kind, item.path))
   }
   if (observed.size !== expected.size || [...expected].some(([key, count]) => observed.get(key) !== count)) stop('unverifiable-rewrite')
   if (observedNavigation.size !== expectedNavigation.size
@@ -421,56 +469,73 @@ export async function buildMarkdownBundle(snapshot: DocumentExportSnapshot, sour
     files.set(entry.bundlePath, entry.bytes)
     resources.push({
       kinds: [...entry.kinds].sort(), bundlePath: entry.bundlePath, bytes: entry.bytes.length, sha256: await sha256(entry.bytes),
+      ...(folder ? { scope: entry.bundlePath.startsWith(zipVaultPath(folder.sourceFolder) + '/') ? 'project' : 'dependency' } : {}),
       ...(entry.boardRevision === undefined ? { sourcePath: entry.path }
         : { sourceId: entry.path, revision: entry.boardRevision, representation: 'static-svg' }),
     })
   }
   const directives = [refs.some(ref => ref.kind === 'include') ? 'Include' : '',
     refs.some(ref => ref.kind === 'snippet') ? 'Snippet' : ''].filter(Boolean).join(' and ')
-  const manifest = {
-    format: 'nuvyn-markdown-bundle', formatVersion: 1, exportedAt, entry: entryPath, sourcePath,
-    rootSnapshot: snapshot.origin ?? 'unspecified',
+  const common = {
+    formatVersion: 1, exportedAt,
     resources, externalResources: [...external.values()], unbundledNavigation: [...navigation.values()],
     warnings: [
       ...(external.size ? ['External images are not bundled and may need network access.'] : []),
       ...(refs.some(ref => ref.kind === 'include' && parseMarkdownResourceDirective(ref.source.raw)?.selection)
-        ? ['Only content dependencies used by the entry and its effective Include selections are covered.'] : []),
+        ? [folder ? 'Only effective Include selections are covered for outside documents.'
+          : 'Only content dependencies used by the entry and its effective Include selections are covered.'] : []),
       ...(directives ? [`${directives} directives require a compatible Markdown reader.`] : []),
       ...(navigation.size ? ['Some Note links point to missing or unpackaged targets.'] : []),
       ...(hasAmbiguousNavigationLoss ? ['Some ambiguous Note links were left unresolved to avoid linking to the wrong Note.'] : []),
     ],
   }
+  const directories = (folder?.directories ?? []).map(zipVaultPath)
+  if (entries.size > NOTE_BUNDLE_LIMITS.resources) stop('resource-limit')
+  const manifest = folder ? {
+    ...common, format: 'nuvyn-folder-bundle' as const, sourceFolder: folder.sourceFolder,
+    folderName: basename(folder.sourceFolder), root: zipVaultPath(folder.sourceFolder), directories,
+    documents: roots.map(root => ({ path: zipVaultPath(root.path), ...(root.metadata ? { metadata: root.metadata } : {}) })),
+    excludedFiles: folder.excludedFiles,
+  } : { ...common, format: 'nuvyn-markdown-bundle' as const, entry: entryPath, sourcePath,
+    rootSnapshot: snapshot?.origin ?? 'unspecified' }
   files.set('manifest.json', encoder.encode(JSON.stringify(manifest, null, 2) + '\n'))
   files.set('README.md', encoder.encode([
-    '# Markdown Bundle', '', 'Start with: ' + readmeEntryLink(entryPath) + '.', '',
+    folder ? '# Folder Bundle' : '# Markdown Bundle', '',
+    folder ? 'Project: ' + readmeEntryLink(zipVaultPath(folder.sourceFolder) + '/', basename(folder.sourceFolder)) : 'Start with: ' + readmeEntryLink(entryPath) + '.', '',
+    ...(folder ? [`Documents: ${roots.length} · Directories: ${directories.length} · Resources: ${resources.length - roots.length}`, ''] : []),
     '- `vault/` preserves the exported source layout; `boards/` contains static SVG previews when needed.',
-    '- Snippet and Include sources are saved versions. Only the entry’s effective Include ranges are covered.',
+    folder ? '- Every project Note is included. Only effective ranges are covered for outside Include sources.'
+      : '- Snippet and Include sources are saved versions. Only the entry’s effective Include ranges are covered.',
     '- Ordinary links do not pull in other Notes. External images still need network access.',
     '- Nuvyn extensions may require a compatible Markdown reader. This is not a Vault backup.',
     '- See `manifest.json` for included files, checksums and portability limits.', '',
   ].join('\n')))
   const packingAt = performance.now()
   let zip: Uint8Array<ArrayBuffer>
-  try { zip = await createMarkdownBundleZip(files, signal) } catch (error) {
+  try { zip = await createMarkdownBundleZip(files, signal, directories) } catch (error) {
     checkExportSignal(signal)
     stop(error instanceof Error ? error.message : 'zip-failed')
   }
   const packedAt = performance.now()
+  if (sources.verifyArchive) await sources.verifyArchive(zip, signal)
   // This is an optimistic transaction, not a global lock. The second read is
   // a bounded fingerprint check, never a second source for ZIP bytes.
-  if (sources.verifyRoot && !await sources.verifyRoot().catch(() => false)) {
-    checkExportSignal(signal)
-    stop('resource-changed')
-  }
-  for (const { verify, source } of checks.values()) {
-    checkExportSignal(signal)
-    if (!await verify().catch(() => false)) {
-      checkExportSignal(signal)
-      stop('resource-changed', source)
+  async function verify(currentSignal = signal) {
+    for (const { verify, source } of checks.values()) {
+      checkExportSignal(currentSignal)
+      if (!await verify(currentSignal).catch(() => false)) {
+        checkExportSignal(currentSignal)
+        stop('resource-changed', source)
+      }
     }
+    if (sources.verifyRoot && !await sources.verifyRoot(currentSignal).catch(() => false)) {
+      checkExportSignal(currentSignal)
+      stop('resource-changed')
+    }
+    checkExportSignal(currentSignal)
   }
-  checkExportSignal(signal)
-  return { zip, filename: markdownExportFilename(snapshot.path).replace(/\.md$/u, '.zip'), manifest,
+  await verify()
+  return { zip, verify, filename: markdownExportFilename(folder?.sourceFolder ?? snapshot!.path).replace(/\.md$/u, '.zip'), manifest,
     metrics: { analysisMs: packingAt - start - resourceMs, resourceMs, collectionMs: analyzedAt - start, packingMs: packedAt - packingAt, totalMs: performance.now() - start,
       sourceBytes: total, resourceReads: readCache.size, boardReads: boardCount } }
 }

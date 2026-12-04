@@ -93,6 +93,7 @@ import TagManagementPanel from '../components/vault/TagManagementPanel.vue'
 import ReadingPane from '../components/vault/ReadingPane.vue'
 import PdfExportSurface from '../components/vault/PdfExportSurface.vue'
 import DocumentExportDialog from '../components/vault/DocumentExportDialog.vue'
+import FolderExportDialog from '../components/vault/FolderExportDialog.vue'
 import NoteImportDialog from '../components/vault/NoteImportDialog.vue'
 import type { NoteImportResult } from '../../shared/noteImportProtocol'
 import { useDocumentExport } from '../composables/vault/useDocumentExport'
@@ -2630,6 +2631,10 @@ let pdfExportSequence = 0
 let pdfRenderWaiter: PdfRenderWaiter | null = null
 const noteImportFolder = ref('')
 const noteImportOpen = ref(false)
+const folderExportTarget = ref<string | null>(null)
+function requestFolderExport(folder: string) {
+  if (activeScope.value === 'note' && !folderExportTarget.value) folderExportTarget.value = folder
+}
 let noteImportActivator: HTMLElement | null = null
 
 function requestNoteImport(folder: string) {
@@ -2645,15 +2650,18 @@ function restoreNoteImportFocus() {
 }
 function finishNoteImport(result: NoteImportResult) {
   noteImportOpen.value = false
-  if (result.paths.length) {
-    void refresh()
+  if (result.paths.length || result.projectFolder) {
+    const project = result.projectFolder
+    void refresh().then(() => project ? fileTreeRef.value?.revealPath(project, 'folder') : undefined)
     fileChanges.publishBatch(result.paths.map(path => ({ path, kind: 'write', source: 'editor-lifecycle' })))
   }
-  const key = result.resourceCount !== undefined
+  const key = result.projectFolder
+    ? (result.degradedNavigation ? 'folder_bundle.imported_unresolved' : 'folder_bundle.imported')
+    : result.projectSkipped ? 'folder_bundle.skipped' : result.resourceCount !== undefined
     ? (result.skipped ? 'note_import.bundle-skipped' : 'note_import.bundle-completed')
     : (result.skipped ? 'note_import.completed_with_skips' : 'note_import.completed')
-  toast.success(t(result.degradedNavigation ? 'note_import.bundle-completed-unresolved' : key, {
-    count: result.paths.length, skipped: result.skipped, resources: result.resourceCount ?? 0,
+  toast.success(t(!result.projectFolder && result.degradedNavigation ? 'note_import.bundle-completed-unresolved' : key, {
+    count: result.paths.length, folder: result.projectFolder?.split('/').at(-1) ?? '', skipped: result.skipped, resources: result.resourceCount ?? 0,
     unresolved: result.degradedNavigation ?? 0,
   }))
 }
@@ -2693,6 +2701,7 @@ const documentExport = useDocumentExport({
 
 watch(activeScope, () => {
   noteImportOpen.value = false
+  folderExportTarget.value = null
   if (documentExport.busyFormat.value === 'bundle') documentExport.cancel()
 }, { flush: 'sync' })
 
@@ -2984,6 +2993,7 @@ watch(isReadMode, async (reading) => {
         @select="openFileTreeDocument"
         @refresh="refresh"
         @export-document="documentExport.request"
+        @export-folder="requestFolderExport"
         @import-documents="requestNoteImport"
       >
       </FileTree>
@@ -3251,6 +3261,7 @@ watch(isReadMode, async (reading) => {
       @after-leave="restoreNoteImportFocus"
       @complete="finishNoteImport"
     />
+    <FolderExportDialog :folder="folderExportTarget" :dirty-paths="tabs.filter(tab => tab.raw !== tab.originalRaw).map(tab => tab.path)" @close="folderExportTarget = null" />
     <DocumentExportDialog
       :show="documentExport.target.value !== null"
       :busy="documentExport.busy.value"

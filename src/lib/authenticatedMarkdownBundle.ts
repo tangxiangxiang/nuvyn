@@ -1,8 +1,9 @@
+import type { FolderBundleInventory } from '../../shared/folderBundleProtocol'
 import { authFetch } from './auth-session'
-import { getPost } from './api'
+import { getPost, jsonOrThrow } from './api'
 import { getBoardPreview } from '../features/board/api'
 import { loadBoardPreview } from '../features/board/preview'
-import { buildMarkdownBundle } from './markdownBundle'
+import { buildFolderBundle, buildMarkdownBundle } from './markdownBundle'
 import { type DocumentExportSnapshot } from './documentExport'
 import { imageMimeTypeForPath, MarkdownResourceError, type MarkdownResourceReadRequest } from './markdownResources'
 import { assertImageDecodes, HTML_EXPORT_LIMITS, validateImage } from './htmlExportResources'
@@ -17,7 +18,7 @@ async function readBundleResource({ kind, path, signal }: MarkdownResourceReadRe
   }
   const digest = response.headers.get('X-Nuvyn-Resource-SHA256')
   if (!digest || !/^[a-f0-9]{64}$/u.test(digest)) throw new MarkdownResourceError('resource-unverifiable')
-  const verify = async () => (await authFetch(url + '&verify=' + digest, options)).status === 204
+  const verify = async (currentSignal = signal) => (await authFetch(url + '&verify=' + digest, { ...options, signal: currentSignal })).status === 204
   if (kind === 'image') {
     const content = new Uint8Array(await response.arrayBuffer())
     const mime = imageMimeTypeForPath(path)
@@ -42,15 +43,36 @@ export async function exportAuthenticatedMarkdownBundle(snapshot: DocumentExport
   return buildMarkdownBundle(snapshot, {
     notePaths,
     read: readBundleResource,
-    async board(id, signal) {
-      const preview = await loadBoardPreview(id, signal, { assets: HTML_EXPORT_LIMITS.widgets, bytes: HTML_EXPORT_LIMITS.resourceBytes })
-      if (!preview.image || preview.image.size > HTML_EXPORT_LIMITS.resourceBytes) throw new Error('Board preview unavailable')
-      return {
-        bytes: new Uint8Array(await preview.image.arrayBuffer()),
-        revision: preview.revision,
-        verify: async () => (await getBoardPreview(id, signal)).sceneRecord.revision === preview.revision,
-      }
-    },
+    board: readBoard,
     verifyRoot: snapshot.origin === 'saved' ? async () => (await getPost(snapshot.path, signal)).raw === snapshot.raw : undefined,
   }, signal)
+}
+
+async function readBoard(id: string, signal: AbortSignal) {
+  const preview = await loadBoardPreview(id, signal, { assets: HTML_EXPORT_LIMITS.widgets, bytes: HTML_EXPORT_LIMITS.resourceBytes })
+  if (!preview.image || preview.image.size > HTML_EXPORT_LIMITS.resourceBytes) throw new Error('Board preview unavailable')
+  return {
+    bytes: new Uint8Array(await preview.image.arrayBuffer()),
+    revision: preview.revision,
+    verify: async (currentSignal = signal) => (await getBoardPreview(id, currentSignal)).sceneRecord.revision === preview.revision,
+  }
+}
+
+export async function exportAuthenticatedFolderBundle(folder: string, signal: AbortSignal) {
+  const url = '/api/note-folder-export/inventory?' + new URLSearchParams({ folder })
+  const request = { cache: 'no-store' as const, signal, redirect: 'error' as const }
+  const { inventory, revision } = await authFetch(url, request).then(jsonOrThrow<{ inventory: FolderBundleInventory; revision: string }>)
+  const archive = await buildFolderBundle(inventory, {
+    notePaths: inventory.notePaths,
+    read: readBundleResource,
+    board: readBoard,
+    verifyRoot: async currentSignal => (await authFetch(url + '&verify=' + revision, { ...request, signal: currentSignal })).status === 204,
+    async verifyArchive(zip, currentSignal) {
+      const response = await authFetch('/api/note-folder-export/validate', {
+        method: 'POST', body: new Blob([zip], { type: 'application/zip' }), signal: currentSignal,
+      })
+      if (!response.ok) await jsonOrThrow(response)
+    },
+  }, signal)
+  return { ...archive, documentPaths: inventory.documents.map(doc => doc.path.slice(0, -3)) }
 }

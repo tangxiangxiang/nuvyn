@@ -1,6 +1,7 @@
 import { NUVYN_NOTE_IMPORT_STAGE_PREFIX } from './technicalNamespace.js'
 import { promises as fs, type BigIntStats } from 'node:fs'
 import path from 'node:path'
+import { imageMimeTypeForPath } from '../src/lib/markdownResources.js'
 import { assertBundlePath } from '../shared/markdownBundlePaths.js'
 import { isNoteImportNamespace } from '../shared/noteImportProtocol.js'
 import { managedNoteImage } from './attachments/trash.js'
@@ -12,7 +13,7 @@ import {
 import { NOTE_BUNDLE_LIMITS } from './noteBundleZip.js'
 import { isValidPathSyntax, readSafeRelativeFile, resolveSafeRelativePathDetailed, type SafePathResolution } from './paths.js'
 
-type Kind = 'document' | 'snippet' | 'image'
+type Kind = 'document' | 'snippet' | 'image' | 'project-image'
 type Phase = 'planned' | 'staging' | 'prepared' | 'published'
 export type BundleJournalFile = {
   path: string; kind: Kind; size: number; hash: string; phase: Phase; generation?: DurableDirectoryIdentity
@@ -67,7 +68,8 @@ export function validateBundleJournal(record: BundleJournal): BundleJournal {
     const parent = directories.get(path.posix.dirname(file.path))
     if (!parent || (file.kind === 'document' ? !isValidPathSyntax(logical) || !file.path.endsWith('.md') || !scope(file.path, record.folder)
       : file.kind === 'snippet' ? !scope(file.path, record.folder) || !/\.[a-z\d]+$/iu.test(file.path)
-        : file.kind === 'image' ? !managedNoteImage(file.path) : true)
+        : file.kind === 'image' ? !managedNoteImage(file.path)
+          : file.kind === 'project-image' ? !scope(file.path, record.folder) || !imageMimeTypeForPath(file.path) : true)
       || !/^[a-f\d]{64}$/u.test(file.hash) || !Number.isSafeInteger(file.size) || file.size < 0 || file.size > NOTE_BUNDLE_LIMITS.entryBytes
       || !['planned', 'staging', 'prepared', 'published'].includes(file.phase)
       || (file.phase === 'planned' ? file.generation !== undefined : !parent.generation || parent.creation === 'owned' || !isDurableDirectoryIdentity(file.generation))

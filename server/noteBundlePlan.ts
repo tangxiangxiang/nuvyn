@@ -8,7 +8,7 @@ import type { NoteImportStrategy } from '../shared/noteImportProtocol.js'
 import { toLocalSlug } from '../src/lib/slug.js'
 import { validateDocumentMutation } from './documentMutationPolicy.js'
 import { analyzeNoteBundleGraph } from './noteBundleGraph.js'
-import { readNoteBundle } from './noteBundleManifest.js'
+import { readPortableBundle } from './noteBundleManifest.js'
 import { rewriteNoteBundle, type MappedBundleResource } from './noteBundleRewrite.js'
 import { NOTE_BUNDLE_LIMITS, NoteBundleValidationError } from './noteBundleZip.js'
 import { inspectNoteImportFolder, validateNoteImportInput } from './noteImportPlan.js'
@@ -62,15 +62,16 @@ export async function planNoteBundle(
 ) {
   const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(NOTE_BUNDLE_LIMITS.verificationMs)])
   const parent = await inspectNoteImportFolder(root, folder)
-  const bundle = await readNoteBundle(zip, signal)
+  const bundle = await readPortableBundle(zip, signal)
   const graph = await analyzeNoteBundleGraph(bundle, signal)
-  const main = validateNoteImportInput({ name: basename(bundle.entry.path), bytes: bundle.entry.bytes })
-  if (!main.entry.normalizedName || !main.metadata || main.entry.issue) fail('invalid-bundle-text')
+  const entry = bundle.project ? undefined : bundle.roots[0]
+  const main = entry && validateNoteImportInput({ name: basename(entry.path), bytes: entry.bytes })
+  if (!bundle.project && (!main?.entry.normalizedName || !main.metadata || main.entry.issue)) fail('invalid-bundle-text')
 
   const logicalPaths = db.prepare(`
-    SELECT path FROM documents WHERE path LIKE ?
-    UNION SELECT path FROM metadata_migrations WHERE path LIKE ?
-  `).all(folder + '/%', folder + '/%') as Array<{ path: string }>
+    SELECT path FROM documents WHERE substr(path, 1, ?) = ?
+    UNION SELECT path FROM metadata_migrations WHERE substr(path, 1, ?) = ?
+  `).all(folder.length + 1, folder + '/', folder.length + 1, folder + '/') as Array<{ path: string }>
   const siblingPaths = await fs.readdir(parent.resolution.absolute)
   const occupied = new Set(siblingPaths.flatMap(item => [alias(item), alias(logical(item))]))
   for (const { path } of logicalPaths) {
@@ -79,8 +80,8 @@ export async function planNoteBundle(
   }
 
   const files = [...bundle.resources.values()].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
-  const hasSources = files.some(file => file.path !== bundle.entry.path && (file.kinds.has('include') || file.kinds.has('snippet')))
-  const base = logical(main.entry.normalizedName)
+  const hasSources = files.some(file => file.path !== entry?.path && (file.kinds.has('include') || file.kinds.has('snippet')))
+  const base = bundle.project ? safeSegment(basename(bundle.project.root)) : logical(main!.entry.normalizedName!)
   const conflict = occupied.has(alias(base))
   let stem = base
   const watched = [base]
@@ -91,40 +92,53 @@ export async function planNoteBundle(
     }
   }
   const skipped = conflict && strategy === 'skip'
-  const container = hasSources ? folder + '/' + stem : folder
+  const container = bundle.project || hasSources ? folder + '/' + stem : folder
   let entryPath: string | null = null
   let results = new Map<string, MappedBundleResource>()
   const imageParents = []
+  const projectDirectories: string[] = []
   const diagnostics = { degradedNavigation: 0 }
   if (!skipped) {
-    const rootDir = dirname(bundle.entry.path)
+    const rootDir = bundle.project?.root ?? dirname(entry!.path)
     const localPrefix = rootDir + '/'
-    const foreign = new Set(files.filter(file => file.path.startsWith(localPrefix))
-      .map(file => safeSegment(file.path.slice(localPrefix.length).split('/')[0]!)))
+    const foreign = new Set([...files.map(file => file.path), ...(bundle.project?.directories ?? [])]
+      .filter(source => source.startsWith(localPrefix))
+      .map(source => safeSegment(source.slice(localPrefix.length).split('/')[0]!)))
     let external = 'bundle-dependencies'
     for (let n = 2; foreign.has(external); n++) external = 'bundle-dependencies-' + n
     const mapping = new Map<string, string>()
     const folderSources = new Map<string, string>()
+    const registerDirectory = (dir: string, original: string) => {
+      const previous = folderSources.get(dir)
+      if (previous && previous !== original) fail('bundle-destination-collision')
+      folderSources.set(dir, original)
+    }
+    if (bundle.project) for (const source of bundle.project.directories) {
+      const parts = source === rootDir ? [] : source.slice(localPrefix.length).split('/')
+      const dir = [container, ...parts.map(safeSegment)].join('/')
+      if (dir.split('/').length > NOTE_BUNDLE_LIMITS.depth) fail('resource-limit')
+      registerDirectory(dir, JSON.stringify([true, ...parts]))
+      projectDirectories.push(dir)
+    }
     for (const file of files) {
       const source = file.path
       let destination: string
-      if (file.kinds.has('image') || file.kinds.has('board')) destination = imageName(seed, source)
-      else if (source === bundle.entry.path) destination = container + '/' + (hasSources ? base : stem) + '.md'
+      if (file.kinds.has('board') || (file.kinds.has('image') && !bundle.project)) destination = imageName(seed, source)
+      else if (source === entry?.path) destination = container + '/' + (hasSources ? base : stem) + '.md'
       else {
         const local = source.startsWith(localPrefix)
         const rest = source.slice(local ? localPrefix.length : 'vault/'.length)
         const parts = rest.split('/')
         const leaf = parts.pop()!
         const ext = path.posix.extname(leaf)
-        const name = safeSegment(leaf.slice(0, -ext.length)) + ext
+        const name = bundle.project && file.raw === undefined
+          ? leaf : safeSegment(leaf.slice(0, -ext.length)) + (bundle.project ? ext.toLowerCase() : ext)
         const folderPrefix = [container, ...(local ? [] : [external])]
         const canonicalParts = parts.map(safeSegment)
         for (let depth = 1; depth <= parts.length; depth += 1) {
           const dir = [...folderPrefix, ...canonicalParts.slice(0, depth)].join('/')
           const original = JSON.stringify([local, ...parts.slice(0, depth)])
-          const previous = folderSources.get(dir)
-          if (previous && previous !== original) fail('bundle-destination-collision')
-          folderSources.set(dir, original)
+          registerDirectory(dir, original)
         }
         destination = [...folderPrefix, ...canonicalParts, name].join('/')
       }
@@ -132,9 +146,9 @@ export async function planNoteBundle(
       if (destination.split('/').length > NOTE_BUNDLE_LIMITS.depth) fail('resource-limit')
       mapping.set(source, destination)
     }
-    try { assertUniqueBundlePaths(mapping.values()) } catch { fail('bundle-destination-collision') }
+    try { assertUniqueBundlePaths(mapping.values(), projectDirectories) } catch { fail('bundle-destination-collision') }
     // Check logical file/folder aliases too, including a.md versus a/.
-    const hierarchy = new Set<string>()
+    const hierarchy = new Set<string>(projectDirectories.map(alias))
     for (const destination of mapping.values()) {
       let above = dirname(destination)
       while (above) {
@@ -145,6 +159,9 @@ export async function planNoteBundle(
     if ([...mapping.values()].some(destination => destination.endsWith('.md') && hierarchy.has(alias(logical(destination))))) {
       fail('bundle-destination-collision')
     }
+    for (let above = dirname(folder); above; above = dirname(above)) hierarchy.delete(alias(above))
+    hierarchy.add(alias(folder))
+    if (hierarchy.size > NOTE_BUNDLE_LIMITS.entries) fail('resource-limit')
     const imagePaths = [...mapping.values()].filter(value => value.startsWith(imageFolder + '/'))
     if (imagePaths.length) {
       imageParents.push(...await inspectOptionalDirectory(root, imageFolder.split('/')))
@@ -156,7 +173,7 @@ export async function planNoteBundle(
     }
     results = await rewriteNoteBundle(bundle, graph, mapping, existingNotePaths, signal, diagnostics)
     if ([...results.values()].reduce((total, file) => total + file.bytes.byteLength, 0) > NOTE_BUNDLE_LIMITS.expandedBytes) fail('resource-limit')
-    entryPath = mapping.get(bundle.entry.path)!
+    entryPath = entry ? mapping.get(entry.path)! : null
   }
 
   const collisions = []
@@ -164,18 +181,19 @@ export async function planNoteBundle(
     const stat = await fs.lstat(path.join(parent.resolution.absolute, name), { bigint: true })
     collisions.push([name, String(stat.dev), String(stat.ino), String(stat.mtimeNs), String(stat.ctimeNs)])
   }
-  const resourceCount = files.filter(file => file.raw === undefined).length
+  const resourceCount = bundle.project ? files.length - bundle.roots.length : files.filter(file => file.raw === undefined).length
   const documentCount = files.length - resourceCount
   const preview = {
-    folder, strategy, title: main.metadata.title, conflict, skipped, entryPath,
+    folder, strategy, title: bundle.project ? basename(bundle.project.root) : main!.metadata!.title, conflict, skipped, entryPath,
+    ...(bundle.project ? { projectFolder: container, directoryCount: bundle.project.directories.length } : {}),
     documentCount, resourceCount, externalImages: graph.externalImages,
     degradedNavigation: diagnostics.degradedNavigation,
     missingNavigation: graph.navigation.filter(ref => ref.path === null && ref.reference.kind !== 'anchor').length,
   }
   const revision = hash(JSON.stringify([
-    bundle.archiveHash, preview, parent.generation, parent.resolution.identities, imageParents, collisions,
+    bundle.archiveHash, preview, parent.generation, parent.resolution.identities, imageParents, collisions, projectDirectories,
     [...results.values()].map(file => [file.originalPath, file.path, hash(file.bytes)]),
   ]))
   signal.throwIfAborted()
-  return { preview, parent, revision, results, imageParents, archiveHash: bundle.archiveHash }
+  return { preview, parent, revision, results, imageParents, projectDirectories, archiveHash: bundle.archiveHash }
 }

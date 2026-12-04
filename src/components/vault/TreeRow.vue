@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isFolderBundleExcludedPath } from '../../../shared/folderBundleProtocol'
 import { ref, computed, nextTick, onBeforeUnmount } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
 import {
@@ -80,6 +81,7 @@ const emit = defineEmits<{
   // workflow distinct from an ordinary drag/move operation.
   'archive-note': [path: string]
   'export-document': [path: string]
+  'export-folder': [path: string]
   'import-documents': [folder: string]
   focus: [path: string, kind: 'file' | 'folder']
 }>()
@@ -484,6 +486,7 @@ function pinRow() {
           <NButton v-if="canCreateFileChildRow" attr-type="button" text :bordered="false" @click="menuAction(() => emit('create-in', node.path, 'file'))"><NIcon class="menu-icon" aria-hidden="true"><FilePlus /></NIcon>{{ t('file_tree.new_file') }}</NButton>
           <NButton attr-type="button" text :bordered="false" @click="menuAction(() => emit('create-in', node.path, 'folder'))"><NIcon class="menu-icon" aria-hidden="true"><FolderPlus /></NIcon>{{ t('file_tree.new_folder') }}</NButton>
           <NButton v-if="canImportInRow" attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('import-documents', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileImport /></NIcon>{{ t('note_import.menu') }}</NButton>
+          <NButton v-if="canImportInRow && !isFolderBundleExcludedPath(node.path)" attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('export-folder', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileExport /></NIcon>{{ t('file_tree.export_document') }}</NButton>
         </template>
         <div v-if="canRenameRow || canArchive" class="tree-menu-label">{{ t('file_tree.organize') }}</div>
         <NButton v-if="canRenameRow" attr-type="button" text :bordered="false" @click="menuAction(() => emit('request-rename', node.path, node.kind))"><NIcon class="menu-icon" aria-hidden="true"><Pencil /></NIcon>{{ t('file_tree.rename') }}<kbd>F2</kbd></NButton>
@@ -528,6 +531,7 @@ function pinRow() {
         @create-in="(folder, kind) => emit('create-in', folder, kind)"
         @archive-note="(p) => emit('archive-note', p)"
         @export-document="(p) => emit('export-document', p)"
+        @export-folder="(p) => emit('export-folder', p)"
         @import-documents="(folder) => emit('import-documents', folder)"
         @focus="(p, kind) => emit('focus', p, kind)"
       />

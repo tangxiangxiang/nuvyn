@@ -4,9 +4,9 @@ import { sanitizeStaticNoteSvg } from '../shared/noteSvg.js'
 import { analyzeMarkdownDependencies, type PortableMarkdownReference } from '../src/lib/markdownDependencies.js'
 import { NoteBundleValidationError, NOTE_BUNDLE_LIMITS } from './noteBundleZip.js'
 import { validateNoteBundleRaster } from './noteBundleRaster.js'
-import type { readNoteBundle } from './noteBundleManifest.js'
+import type { readPortableBundle } from './noteBundleManifest.js'
 
-type Bundle = Awaited<ReturnType<typeof readNoteBundle>>
+type Bundle = Awaited<ReturnType<typeof readPortableBundle>>
 type Content = Extract<PortableMarkdownReference, { relation: 'content' }>
 type Navigation = Extract<PortableMarkdownReference, { relation: 'navigation' }>
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -30,59 +30,64 @@ async function validateInlineImage(target: string, signal: AbortSignal, budget: 
 export async function analyzeNoteBundleGraph(bundle: Bundle, requestSignal: AbortSignal) {
   const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(NOTE_BUNDLE_LIMITS.verificationMs)])
   signal.throwIfAborted()
-  const { entry, resources } = bundle
-  const report = await analyzeMarkdownDependencies(entry.raw!, logical(entry.path), {
-    async read({ kind, path }) {
-      signal.throwIfAborted()
-      const resource = resources.get(path)
-      if (!resource?.kinds.has(kind) || kind === 'image') fail()
-      const content = kind === 'snippet' ? utf8.decode(resource.bytes) : resource.raw
-      if (content === undefined) fail()
-      return { kind, path, content }
-    },
-  }, signal, { portable: true })
-  if (report.resourceIssues.length || report.unmapped || report.unsupportedHtml) fail()
+  const { roots, resources } = bundle
   const documents = new Map([...resources.values()].filter(resource => resource.raw !== undefined)
     .map(resource => [logical(resource.path.slice('vault/'.length)), resource.path]))
   const resolve = createWikiTargetResolver([...documents.keys()].sort())
-  const used = new Set<string>([key(entry.path, 'document')])
-  const content: Array<{ reference: Content; path: string }> = []
-  const navigation: Array<{ reference: Navigation; path: string | null; ambiguous: boolean }> = []
+  const used = new Set<string>(roots.map(root => key(root.path, 'document')))
+  const content: Array<{ root: string; reference: Content; path: string }> = []
+  const navigation: Array<{ root: string; reference: Navigation; path: string | null; ambiguous: boolean }> = []
   const budget = { ...bundle.rasterBudget }
   const seenInline = new Set<string>()
   let externalImages = 0
-  for (const ref of report.portableReferences ?? []) {
-    signal.throwIfAborted()
-    if (resources.get(ref.source.path + '.md')?.raw === undefined) fail()
-    if (ref.relation === 'external') {
-      if (ref.kind === 'image') externalImages += 1
-      continue
-    }
-    if (ref.relation === 'inline') {
-      if (ref.kind !== 'image') fail()
-      if (!seenInline.has(ref.target)) {
-        await validateInlineImage(ref.target, signal, budget)
-        seenInline.add(ref.target)
+  let references = 0
+  async function analyze(entry: Bundle['roots'][number]) {
+    const report = await analyzeMarkdownDependencies(entry.raw!, logical(entry.path), {
+      async read({ kind, path }) {
+        signal.throwIfAborted()
+        const resource = resources.get(path)
+        if (!resource?.kinds.has(kind) || kind === 'image') fail()
+        const content = kind === 'snippet' ? utf8.decode(resource.bytes) : resource.raw
+        if (content === undefined) fail()
+        return { kind, path, content }
+      },
+    }, signal, { portable: true })
+    if (report.resourceIssues.length || report.unmapped || report.unsupportedHtml) fail()
+    for (const ref of report.portableReferences ?? []) {
+      if (bundle.project && ++references > NOTE_BUNDLE_LIMITS.projectReferences) fail('resource-limit')
+      signal.throwIfAborted()
+      if (resources.get(ref.source.path + '.md')?.raw === undefined) fail()
+      if (ref.relation === 'external') {
+        if (ref.kind === 'image') externalImages += 1
+        continue
       }
-      continue
+      if (ref.relation === 'inline') {
+        if (ref.kind !== 'image') fail()
+        if (!seenInline.has(ref.target)) {
+          await validateInlineImage(ref.target, signal, budget)
+          seenInline.add(ref.target)
+        }
+        continue
+      }
+      if (ref.relation === 'navigation') {
+        const source = ref.source.path.slice('vault/'.length)
+        const match = ref.kind === 'anchor' ? { target: source, ambiguous: false } : resolve(ref.target, source)
+        navigation.push({ root: entry.path, reference: ref, path: match.target ? documents.get(match.target) ?? null : null, ambiguous: match.ambiguous })
+        continue
+      }
+      if (ref.relation !== 'content' || ref.kind === 'board') fail()
+      const resource = resources.get(ref.target)
+      const kind = ref.kind === 'attachment' || ref.kind === 'image'
+        ? (resource?.kinds.has('board') ? 'board' : 'image') : ref.kind
+      if (!resource?.kinds.has(kind)) fail()
+      if ((ref.kind === 'image' || ref.kind === 'attachment') && ref.authoredTarget.startsWith('/')) fail()
+      used.add(key(resource.path, kind))
+      content.push({ root: entry.path, reference: ref, path: resource.path })
     }
-    if (ref.relation === 'navigation') {
-      const source = ref.source.path.slice('vault/'.length)
-      const match = ref.kind === 'anchor' ? { target: source, ambiguous: false } : resolve(ref.target, source)
-      navigation.push({ reference: ref, path: match.target ? documents.get(match.target) ?? null : null, ambiguous: match.ambiguous })
-      continue
-    }
-    if (ref.relation !== 'content' || ref.kind === 'board') fail()
-    const resource = resources.get(ref.target)
-    const kind = ref.kind === 'attachment' || ref.kind === 'image'
-      ? (resource?.kinds.has('board') ? 'board' : 'image') : ref.kind
-    if (!resource?.kinds.has(kind)) fail()
-    if ((ref.kind === 'image' || ref.kind === 'attachment') && ref.authoredTarget.startsWith('/')) fail()
-    used.add(key(resource.path, kind))
-    content.push({ reference: ref, path: resource.path })
   }
+  for (const entry of roots) await analyze(entry)
   for (const resource of resources.values()) {
-    for (const kind of resource.kinds) if (!used.has(key(resource.path, kind))) fail('unreferenced-bundle-resource')
+    for (const kind of resource.kinds) if (!used.has(key(resource.path, kind)) && !bundle.project?.directories.includes(resource.path.slice(0, resource.path.lastIndexOf('/')))) fail('unreferenced-bundle-resource')
   }
   return { content, navigation, externalImages }
 }

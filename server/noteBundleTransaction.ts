@@ -52,10 +52,11 @@ export async function writeBundlePlan(root: string, db: Database, plan: Plan, de
     if (item.raw === undefined) return []
     const draft = validateNoteImportInput({ bytes: item.bytes, name: path.posix.basename(item.path) })
     if (!draft.metadata || draft.entry.issue) throw new NoteImportError('invalid-bundle-text')
-    return [{ ...draft, path: item.path.slice(0, -3) }]
+    return [{ ...draft, portableMetadata: item.metadata, path: item.path.slice(0, -3) }]
   })
   const result: NoteImportResult = {
     paths: docs.map(doc => doc.path),
+    ...(plan.preview.projectFolder ? (plan.preview.skipped ? { projectSkipped: true } : { projectFolder: plan.preview.projectFolder }) : {}),
     skipped: plan.preview.skipped ? 1 : 0,
     warnings: [...new Set(docs.flatMap(doc => doc.entry.warnings))],
     degradedNavigation: plan.preview.degradedNavigation,
@@ -68,8 +69,8 @@ export async function writeBundlePlan(root: string, db: Database, plan: Plan, de
     const generation = Array.isArray(observed) ? { dev: observed[0]!, ino: observed[1]!, birthtimeNs: observed[2]! } : null
     directories.set(relative, { path: relative, owned: generation === null, generation })
   }
-  for (const item of inputs) {
-    for (let dir = path.posix.dirname(item.path); !directories.has(dir); dir = path.posix.dirname(dir)) {
+  for (const initial of [...plan.projectDirectories, ...inputs.map(item => path.posix.dirname(item.path))]) {
+    for (let dir = initial; !directories.has(dir); dir = path.posix.dirname(dir)) {
       if (!dir.startsWith(folder + '/')) throw new NoteImportError('invalid-bundle-destination')
       directories.set(dir, { path: dir, owned: true, generation: null })
     }
@@ -78,7 +79,8 @@ export async function writeBundlePlan(root: string, db: Database, plan: Plan, de
     version: 3, id: randomUUID(), folder, vaultRoot: await captureDurableDirectoryIdentity(root), ancestors: plan.parent.resolution.identities,
     directories: [...directories.values()].sort((a, b) => a.path.split('/').length - b.path.split('/').length),
     files: inputs.map(item => ({
-      path: item.path, kind: item.raw !== undefined ? 'document' : item.path.startsWith('attachments/images/') ? 'image' : 'snippet',
+      path: item.path, kind: item.raw !== undefined ? 'document' : item.path.startsWith('attachments/images/') ? 'image'
+        : item.kinds.has('image') ? 'project-image' : 'snippet',
       hash: sha256HexBuffer(item.bytes), size: item.bytes.length, phase: 'planned',
     })),
   }
@@ -159,6 +161,7 @@ export async function writeBundlePlan(root: string, db: Database, plan: Plan, de
         await testHook?.('published', { path: file.path, bytes: inputs[index]!.bytes })
       }
       await testHook?.('before-metadata')
+      for (const directory of record.directories) await bundleParent(root, record, directory.path)
       const images: VerifiedNoteImage[] = []
       const occupied = new Map<string, Map<string, number>>()
       for (const file of record.files) {
@@ -189,7 +192,8 @@ export async function writeBundlePlan(root: string, db: Database, plan: Plan, de
         const now = Date.now()
         for (const doc of docs) {
           createDocumentMetadataWithinTransaction(db, {
-            ...doc.metadata!, path: doc.path, updatedAt: Math.max(now, doc.metadata!.updatedAt ?? now),
+            ...doc.metadata!, ...doc.portableMetadata, path: doc.path,
+            updatedAt: doc.portableMetadata?.updatedAt ?? Math.max(now, doc.metadata!.updatedAt ?? now),
           }, now)
           if (!doc.entry.warnings.includes('metadata')) recordNewImportFrontmatter(db, doc.path, doc.raw)
         }

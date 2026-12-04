@@ -50,6 +50,7 @@ const emit = defineEmits<{
   // ordinary move operations can also target archive/.
   'archive-note': [path: string]
   'export-document': [path: string]
+  'export-folder': [path: string]
   'import-documents': [folder: string]
   'clear-exact-path-filter': []
 }>()
@@ -439,8 +440,8 @@ function containsFile(nodes: readonly TreeNode[], path: string): boolean {
   return false
 }
 
-async function revealPath(path: string): Promise<boolean> {
-  if (!containsFile(props.tree, path)) return false
+async function revealPath(path: string, kind: 'file' | 'folder' = 'file'): Promise<boolean> {
+  if (kind === 'file' && !containsFile(props.tree, path)) return false
   const segments = path.split('/')
   let ancestor = ''
   for (let i = 0; i < segments.length - 1; i++) {
@@ -449,10 +450,10 @@ async function revealPath(path: string): Promise<boolean> {
   }
   expanded.value = new Set(expanded.value)
   saveExpanded()
-  focusedNodeKey.value = `file:${path}`
+  focusedNodeKey.value = `${kind}:${path}`
   await nextTick()
   const rows = fileTreeRootRef.value?.querySelectorAll<HTMLElement>('[data-tree-key]') ?? []
-  const row = Array.from(rows).find((candidate) => candidate.dataset.treeKey === `file:${path}`)
+  const row = Array.from(rows).find((candidate) => candidate.dataset.treeKey === `${kind}:${path}`)
   if (!row) return false
   row.focus()
   row.scrollIntoView({ block: 'nearest' })
@@ -968,6 +969,7 @@ async function onCreateIn(folder: string, kind: 'file' | 'folder') {
         @create-in="onCreateIn"
         @archive-note="onArchiveNote"
         @export-document="(path) => emit('export-document', path)"
+        @export-folder="(path) => emit('export-folder', path)"
         @import-documents="(folder) => emit('import-documents', folder)"
         @focus="setFocused"
       />

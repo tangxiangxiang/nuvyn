@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import { buildMarkdownBundle } from '../src/lib/markdownBundle'
-import { readNoteBundle } from '../server/noteBundleManifest'
+import { buildFolderBundle, buildMarkdownBundle } from '../src/lib/markdownBundle'
+import { readNoteBundle, readPortableBundle } from '../server/noteBundleManifest'
 
 const exec = promisify(execFile)
 const image = process.env.DOCKER_IMAGE ?? 'nuvyn-ci-smoke'
@@ -155,6 +155,69 @@ try {
   assert.equal(sha(objects.find(resource => resource.kinds.has('image'))!.bytes), sha(files.get('attachments/sample.png') as Uint8Array))
   assert.equal(Buffer.from(objects.find(resource => resource.kinds.has('snippet'))!.bytes).toString('utf8'), files.get('inbox/deep/example.ts'))
   console.log('Production Docker: Markdown and nested Bundle import, SIGKILL recovery, and re-export passed.')
+
+  const project = 'project-smoke'
+  const sourceFolder = 'literature/' + project
+  const importedFolder = 'inbox/' + project
+  await mkdir(path.join(vault, sourceFolder, 'empty/nested'), { recursive: true })
+  await mkdir(path.join(vault, sourceFolder, 'assets'), { recursive: true })
+  await writeFile(path.join(vault, sourceFolder, 'start.md'), '# Folder project\n\n[[./guide#second|Guide]]\n')
+  await writeFile(path.join(vault, sourceFolder, 'guide.md'), '## Second\n\nUnlinked from any external Note.\n')
+  await writeFile(path.join(vault, sourceFolder, 'assets/unreferenced.png'), files.get('attachments/sample.png')!)
+  await writeFile(path.join(vault, sourceFolder, 'assets/Example.java'), 'class Example {}\n')
+  const exportProject = async (folder: string) => {
+    const url = '/api/note-folder-export/inventory?' + new URLSearchParams({ folder })
+    const response = await api(url)
+    assert.equal(response.status, 200, await response.clone().text())
+    const { inventory, revision } = await response.json()
+    return buildFolderBundle(inventory, {
+      notePaths: inventory.notePaths,
+      async read({ kind, path }) {
+        const url = '/api/markdown-resources?' + new URLSearchParams({ kind, path, bundle: '1' })
+        const response = await api(url)
+        assert.equal(response.status, 200, await response.clone().text())
+        const content = kind === 'image' ? new Uint8Array(await response.arrayBuffer()) : (await response.json()).content
+        const digest = response.headers.get('x-nuvyn-resource-sha256')
+        assert(digest)
+        return { content, verify: async () => (await api(url + '&verify=' + digest)).status === 204 }
+      },
+      board: async () => { throw Error('Unexpected Board') },
+      verifyRoot: async () => (await api(url + '&verify=' + revision)).status === 204,
+      async verifyArchive(zip) {
+        const checked = await api('/api/note-folder-export/validate', {
+          method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: zip,
+        })
+        assert.equal(checked.status, 204, await checked.text())
+      },
+    }, signal)
+  }
+  const folderBundle = await exportProject(sourceFolder)
+  assert.equal(folderBundle.manifest.documents.length, 2)
+  assert(folderBundle.manifest.directories.includes('vault/' + sourceFolder + '/empty/nested'))
+  await writeFile(archive, folderBundle.zip)
+  await docker('stop', '--timeout', '10', name + '-recovered')
+  const crashFolder = name + '-crash-folder'
+  await launch(crashFolder, true)
+  await poll('packaged Folder Bundle crash checkpoint', async () => {
+    const { stdout } = await exec('docker', ['logs', crashFolder], { timeout: 3000 })
+    return stdout.includes('READY:bundle-before-metadata')
+  }, 12_000)
+  assert.deepEqual(await readdir(path.join(vault, importedFolder, 'empty/nested')), [])
+  assert.equal(sha(await readFile(path.join(vault, importedFolder, 'assets/unreferenced.png'))), sha(files.get('attachments/sample.png') as Uint8Array))
+  await docker('kill', '--signal', 'KILL', crashFolder)
+  await launch(name + '-recovered-folder')
+  await authenticate(false)
+  await assert.rejects(readdir(path.join(vault, importedFolder)), { code: 'ENOENT' })
+  const folderPlan = await upload('bundle-preview', 'project.zip', folderBundle.zip)
+  assert.equal(folderPlan.projectFolder, importedFolder)
+  assert.equal(folderPlan.documentCount, 2)
+  const restored = await upload('bundle-apply', 'project.zip', folderBundle.zip, folderPlan.token)
+  assert.equal(restored.projectFolder, importedFolder)
+  const again = await readPortableBundle((await exportProject(importedFolder)).zip, signal)
+  assert.equal(again.roots.length, 2)
+  assert(again.project?.directories.includes('vault/' + importedFolder + '/empty/nested'))
+  assert.equal(sha(again.resources.get('vault/' + importedFolder + '/assets/unreferenced.png')!.bytes), sha(files.get('attachments/sample.png') as Uint8Array))
+  console.log('Production Docker: Folder Bundle inventory, strict archive validation, SIGKILL rollback, import and re-export passed.')
 } finally {
   for (const container of containers) await docker('rm', '-f', container).catch(() => {})
   await rm(root, { recursive: true, force: true })

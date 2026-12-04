@@ -185,7 +185,7 @@ async function submit() {
   <NModal
     :show="show"
     preset="card"
-    :title="t('note_import.title')"
+    :title="t(preview?.bundle?.projectFolder ? 'folder_bundle.import_title' : 'note_import.title')"
     class="note-import-dialog"
     content-class="note-import-scroll"
     :aria-label="t('note_import.title')"
@@ -245,7 +245,11 @@ async function submit() {
         <template v-if="checking">{{ t(choosingBundle ? 'note_import.bundle-checking' : 'note_import.checking') }}</template>
         <template v-else-if="preview?.bundle">
           <strong>{{ preview.bundle.title }}</strong><br>
-          {{ t('note_import.bundle-summary', { count: preview.bundle.documentCount, resources: preview.bundle.resourceCount }) }}
+          {{ t(preview.bundle.projectFolder ? 'folder_bundle.summary' : 'note_import.bundle-summary',
+            { count: preview.bundle.documentCount, directories: Math.max(0, (preview.bundle.directoryCount ?? 0) - 1), resources: preview.bundle.resourceCount }) }}
+          <template v-if="preview.bundle.projectFolder && !preview.bundle.skipped">
+            <br><span :title="preview.bundle.projectFolder">{{ preview.bundle.projectFolder }}</span>
+          </template>
           <template v-if="preview.bundle.externalImages || preview.bundle.missingNavigation">
             <br>{{ t('note_import.bundle-limits') }}
           </template>
@@ -261,7 +265,7 @@ async function submit() {
           <NRadio value="keep-both">{{ t('note_import.keep_both') }}</NRadio>
           <NRadio value="skip">{{ t(preview?.bundle || choosingBundle ? 'note_import.bundle-skip' : 'note_import.skip') }}</NRadio>
         </NRadioGroup>
-        <div class="note-import-caption">{{ preview ? t('note_import.expected', { count: preview.createCount }) : t('note_import.checking') }}</div>
+        <div v-if="!preview?.bundle?.projectFolder" class="note-import-caption">{{ preview ? t('note_import.expected', { count: preview.createCount }) : t('note_import.checking') }}</div>
       </section>
       <ul v-if="warnings.length" class="note-import-warnings">
         <li v-for="warning in warnings" :key="warning">{{ t('note_import.' + warning) }}</li>

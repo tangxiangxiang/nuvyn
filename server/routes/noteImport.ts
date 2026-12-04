@@ -7,6 +7,9 @@ import { getIndex } from '../linkIndex.js'
 import { readPendingNoteBatch } from '../noteBatchSourceProof.js'
 import { NoteImportError, planNoteImport, validateNoteImportInput } from '../noteImportPlan.js'
 import { executeNoteBundle, executeNoteImport, readBundleImportReceipt, readNoteImportReceipt } from '../noteImportTransaction.js'
+import { inspectFolderBundle } from '../folderBundleInventory.js'
+import { readPortableBundle } from '../noteBundleManifest.js'
+import { analyzeNoteBundleGraph } from '../noteBundleGraph.js'
 import { planNoteBundle } from '../noteBundlePlan.js'
 import { NOTE_BUNDLE_LIMITS, NoteBundleValidationError } from '../noteBundleZip.js'
 import { readBoundedBody } from '../apiBody.js'
@@ -39,12 +42,14 @@ function expectedRevision(token: string, session: number, root: string): string 
   return match[3]!
 }
 
-routes.use('/api/note-import/*', async (c, next) => {
+async function withImportUploadSlot(c: Parameters<typeof bad>[0], next: () => Promise<void>) {
   const root = CONTENT_DIR
   if (activeRequests.has(root)) return bad(c, 'Another import request is in progress', 409, 'busy')
   activeRequests.add(root)
   try { await next() } finally { activeRequests.delete(root) }
-})
+}
+routes.use('/api/note-import/*', withImportUploadSlot)
+routes.use('/api/note-folder-export/validate', withImportUploadSlot)
 
 const markdownBodyLimit = bodyLimit({
   maxSize: NOTE_IMPORT_LIMITS.totalBytes + 128 * 1024,
@@ -169,6 +174,30 @@ function bundleFailure(c: Parameters<typeof bad>[0], error: unknown) {
   return failure(c, error)
 }
 
+routes.get('/api/note-folder-export/inventory', async c => {
+  if (c.get('authSessionId') === undefined) return bad(c, 'Authentication required', 401)
+  c.header('Cache-Control', 'no-store')
+  try {
+    const result = await inspectFolderBundle(CONTENT_DIR, metadataDb(), c.req.query('folder') ?? '', c.req.raw.signal)
+    const expected = c.req.query('verify')
+    if (expected === undefined) return c.json(result)
+    return expected === result.revision ? c.body(null, 204) : bad(c, 'Folder changed', 409, 'resource-changed')
+  } catch (error) { return bundleFailure(c, error) }
+})
+
+routes.post('/api/note-folder-export/validate', async c => {
+  if (c.get('authSessionId') === undefined) return bad(c, 'Authentication required', 401)
+  try {
+    if (c.req.header('content-type') !== 'application/zip') throw new NoteImportError('invalid-request', 415)
+    const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(NOTE_BUNDLE_LIMITS.verificationMs)])
+    const bytes = await readBoundedBody(c.req.raw, NOTE_BUNDLE_LIMITS.zipBytes, 'resource-limit', 'Folder Bundle exceeds upload limits', signal)
+    const bundle = await readPortableBundle(bytes, signal)
+    if (!bundle.project) throw new NoteBundleValidationError('invalid-bundle-manifest')
+    await analyzeNoteBundleGraph(bundle, signal)
+    return c.body(null, 204)
+  } catch (error) { return bundleFailure(c, error) }
+})
+
 routes.post('/api/note-import/bundle-preview', async c => {
   const session = c.get('authSessionId')
   if (session === undefined) return bad(c, 'Authentication required', 401)
@@ -201,13 +230,13 @@ routes.post('/api/note-import/bundle-apply', async c => {
         await listVaultNotePaths(CONTENT_DIR, signal), signal)
       if (revision !== plan.revision) throw new NoteImportError('stale', 409)
       const committed = await executeNoteBundle(CONTENT_DIR, db, plan, token, session, Date.now() + NOTE_IMPORT_LIMITS.executionMs)
-      if (committed.paths.length) {
+      if (committed.paths.length || committed.projectFolder) {
         invalidateDefaultAttachmentCatalog()
         try {
           const index = await getIndex()
           index.applyNoteImport([...plan.results.values()].flatMap(file => file.raw === undefined ? [] : [{
             path: file.path.slice(0, -3), raw: file.raw,
-            title: validateNoteImportInput({ name: file.path.split('/').at(-1)!, bytes: file.bytes }).metadata!.title,
+            title: file.metadata?.title ?? validateNoteImportInput({ name: file.path.split('/').at(-1)!, bytes: file.bytes }).metadata!.title,
           }]))
         } catch { /* A cold rebuild repairs derived state. */ }
       }

@@ -36,7 +36,7 @@ function requestHasBody(request: Request): boolean {
 
 const ORIGIN_REQUIRED_UPLOADS = new Set([
   '/api/note/images', '/api/note-import/preview', '/api/note-import/apply',
-  '/api/note-import/bundle-preview', '/api/note-import/bundle-apply',
+  '/api/note-import/bundle-preview', '/api/note-import/bundle-apply', '/api/note-folder-export/validate',
 ])
 
 function requiresJsonBody(method: string, path: string): boolean {
