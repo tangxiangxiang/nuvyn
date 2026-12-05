@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { useElementSize } from '@vueuse/core'
 import { NAlert, NButton, NCard, NIcon, NModal, NResult, NSelect, NSpin, NTooltip } from 'naive-ui'
 import { ArrowDown, ArrowUp, ChartBar, Wallet } from '@vicons/tabler'
 import { LineChart } from 'echarts/charts'
@@ -60,6 +61,13 @@ const initialTransactionLimit = 5
 const moreTransactionLimit = 10
 const accountTransactionPageLimit = 200
 let expandedTransactionLimit = initialTransactionLimit
+const initialTransactionRows = ref<HTMLElement[]>([])
+const { height: initialTransactionHeight } = useElementSize(computed(() => initialTransactionRows.value[0]))
+const transactionRowGroups = computed(() => [
+  recentTransactions.value.slice(0, initialTransactionLimit),
+  recentTransactions.value.slice(initialTransactionLimit),
+])
+const hasOlderTransactions = computed(() => recentTransactions.value.length > initialTransactionLimit)
 const balanceTrendPoints = ref<readonly LedgerAccountBalanceTrendPoint[]>([])
 const movement = ref<LedgerMovementSummary | null>(null)
 const trendError = ref('')
@@ -705,20 +713,31 @@ const netMovement = computed(() => {
             </div>
             <div v-if="recentTransactions.length" class="ledger-recent-table">
               <div class="ledger-recent-table-head"><span>日期</span><span>类型</span><span>分类</span><span>摘要</span><span>金额</span><span>余额</span></div>
-              <div v-for="transaction in recentTransactions" :key="transaction.id" v-bind="recentTransactionRowProps(transaction)">
-                <time>{{ formatTransactionTimestamp(transaction.occurredAt) }}</time>
-                <span class="ledger-recent-meta">
-                  <span class="ledger-transaction-badge" :class="`is-${presentationKind(transaction)}`">{{ transactionTypeLabel(transaction) }}</span>
-                  <span class="ledger-transaction-category" :class="{ 'is-repeated': transactionCategory(transaction) === transactionTypeLabel(transaction) }">{{ transactionCategory(transaction) }}</span>
-                </span>
-                <span class="ledger-transaction-summary">{{ transactionTitle(transaction) }}</span>
-                <strong class="ledger-recent-amount" :class="`is-${presentationKind(transaction)}`">
-                  <LedgerAnimatedMoney v-if="transactionAmountMinor(transaction) !== null" :minor="transactionAmountMinor(transaction)!" :currency="account.currency" signed :animate-on-mount="false" :animate-on-change="false" />
-                  <span v-else>—</span>
-                </strong>
-                <span class="ledger-recent-balance">
-                  <span class="ledger-recent-balance-label">余额 </span><span class="ledger-transaction-balance"><LedgerAnimatedMoney v-if="transactionBalanceMap.has(transaction.id)" :minor="transactionBalanceMap.get(transaction.id)!" :currency="account.currency" :animate-on-mount="false" :animate-on-change="false" /><template v-else>—</template></span>
-                </span>
+              <div
+                class="ledger-recent-viewport ledger-scroll-area"
+                :class="{ 'is-scrollable': hasOlderTransactions }"
+                :style="hasOlderTransactions && initialTransactionHeight > 0 ? { maxHeight: `${initialTransactionHeight}px` } : undefined"
+                :tabindex="hasOlderTransactions ? 0 : undefined"
+                :role="hasOlderTransactions ? 'region' : undefined"
+                :aria-labelledby="hasOlderTransactions ? 'ledger-recent-title' : undefined"
+              >
+                <div v-for="(rows, index) in transactionRowGroups" :key="index" :ref="index === 0 ? 'initialTransactionRows' : undefined">
+                  <div v-for="transaction in rows" :key="transaction.id" v-bind="recentTransactionRowProps(transaction)">
+                    <time>{{ formatTransactionTimestamp(transaction.occurredAt) }}</time>
+                    <span class="ledger-recent-meta">
+                      <span class="ledger-transaction-badge" :class="`is-${presentationKind(transaction)}`">{{ transactionTypeLabel(transaction) }}</span>
+                      <span class="ledger-transaction-category" :class="{ 'is-repeated': transactionCategory(transaction) === transactionTypeLabel(transaction) }">{{ transactionCategory(transaction) }}</span>
+                    </span>
+                    <span class="ledger-transaction-summary">{{ transactionTitle(transaction) }}</span>
+                    <strong class="ledger-recent-amount" :class="`is-${presentationKind(transaction)}`">
+                      <LedgerAnimatedMoney v-if="transactionAmountMinor(transaction) !== null" :minor="transactionAmountMinor(transaction)!" :currency="account.currency" signed :animate-on-mount="false" :animate-on-change="false" />
+                      <span v-else>—</span>
+                    </strong>
+                    <span class="ledger-recent-balance">
+                      <span class="ledger-recent-balance-label">余额 </span><span class="ledger-transaction-balance"><LedgerAnimatedMoney v-if="transactionBalanceMap.has(transaction.id)" :minor="transactionBalanceMap.get(transaction.id)!" :currency="account.currency" :animate-on-mount="false" :animate-on-change="false" /><template v-else>—</template></span>
+                    </span>
+                  </div>
+                </div>
               </div>
             </div>
             <p v-else class="ledger-empty-copy">暂无交易记录</p>
@@ -1030,6 +1049,10 @@ const netMovement = computed(() => {
 .ledger-balance-trend-reveal { width: 100%; height: 205px; overflow: hidden; }
 .ledger-balance-trend-plot { width: 100%; height: 205px; }
 .ledger-recent-transactions { container-type: inline-size; padding: 18px 20px 14px; }
+.ledger-recent-viewport.is-scrollable { overflow-y: auto; }
+@media (min-width: 651px) {
+  .ledger-recent-viewport.is-scrollable { overscroll-behavior-y: contain; }
+}
 .ledger-recent-table-head,
 .ledger-recent-row { display: grid; grid-template-columns: minmax(108px, .9fr) 58px minmax(60px, .7fr) minmax(120px, 1.25fr) minmax(96px, .85fr) minmax(96px, .85fr); align-items: center; gap: 12px; }
 .ledger-recent-table-head { padding: 0 10px 9px; color: var(--text-muted); font-size: .7rem; }
@@ -1068,7 +1091,7 @@ const netMovement = computed(() => {
     gap: 3px 10px;
     padding: 10px 0;
   }
-  .ledger-recent-table-head + .ledger-recent-row { border-top: 0; }
+  .ledger-recent-viewport > :first-child > .ledger-recent-row:first-child { border-top: 0; }
   .ledger-transaction-summary { grid-area: summary; font-size: .85rem; font-weight: 700; }
   .ledger-recent-amount { grid-area: amount; font-size: .85rem; }
   .ledger-recent-meta { display: flex; grid-area: meta; align-items: baseline; gap: 4px; min-width: 0; }

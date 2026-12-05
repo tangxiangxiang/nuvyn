@@ -254,6 +254,8 @@ test('account detail loads older transactions in place on desktop and phone', as
   const path = `/ledger/accounts/${id}`
   const more = page.getByRole('button', { name: '查看更多', exact: true })
   const rows = page.locator('.ledger-recent-row')
+  const panel = page.locator('.ledger-recent-transactions')
+  const viewport = panel.locator('.ledger-recent-viewport')
   for (const width of [1440, 430]) {
     await page.setViewportSize({ width, height: width === 430 ? 640 : 800 })
     await page.goto(path)
@@ -261,10 +263,12 @@ test('account detail loads older transactions in place on desktop and phone', as
     if (width === 430) await page.evaluate(() => window.scrollTo(0, 100))
     await more.scrollIntoViewIfNeeded()
     const initialScroll = await page.evaluate(() => window.scrollY)
+    const initialHeight = await panel.evaluate((element) => element.offsetHeight)
     if (width === 430) expect(initialScroll).toBeGreaterThan(0)
     const chart = await page.getByTestId('ledger-balance-trend-chart').elementHandle()
     await more.click()
     await expect(rows).toHaveCount(15)
+    await expect.poll(() => panel.evaluate((element) => element.offsetHeight)).toBe(initialHeight)
     await expect(page).toHaveURL(new RegExp(`${path}$`))
     expect(await page.evaluate(() => window.scrollY)).toBe(initialScroll)
     expect(await chart!.evaluate((element) => element.isConnected)).toBe(true)
@@ -272,6 +276,24 @@ test('account detail loads older transactions in place on desktop and phone', as
     await more.click()
     await expect(rows).toHaveCount(count)
     await expect(more).toHaveCount(0)
+    await expect.poll(() => panel.evaluate((element) => element.offsetHeight)).toBe(initialHeight)
+    await expect(viewport).toHaveCSS('scrollbar-width', 'none')
+    expect(await viewport.evaluate((element) => element.scrollHeight)).toBeGreaterThan(
+      await viewport.evaluate((element) => element.clientHeight),
+    )
+    await viewport.hover()
+    const scrollBeforeWheel = await page.evaluate(() => window.scrollY)
+    const heading = panel.getByRole('heading', { name: '最近交易' })
+    const headingTop = (await heading.boundingBox())!.y
+    await page.mouse.wheel(0, 160)
+    await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrollBeforeWheel)
+    expect((await heading.boundingBox())!.y).toBe(headingTop)
+    await viewport.press('End')
+    await expect.poll(() => viewport.evaluate((element) =>
+      element.scrollHeight - element.clientHeight - element.scrollTop,
+    )).toBeLessThanOrEqual(1)
+    await expect(rows.last()).toBeInViewport()
     await expect(page.locator('html')).toHaveCSS('scrollbar-width', 'none')
     await expect(rows.locator('.ledger-transaction-summary')).toHaveText(
       Array.from({ length: count }, (_, index) => `History ${count - index}`),
