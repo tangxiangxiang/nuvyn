@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext } from './fixtures/auth'
 import { createPeriodExpense, ensureLedgerDashboardFixtures, ensurePeriodNavigationFixtures, getAccounts, selectOptionContaining } from './helpers/ledger-live'
+import { formatLedgerMoney } from '../src/features/ledger/money'
 
 type LedgerCategory = {
   id: string
@@ -225,6 +226,63 @@ test('Ledger account details fit recent transactions and large balances across v
   }
   await row.press('Enter')
   await expect(page.getByTestId('ledger-transaction-detail-sheet')).toBeVisible()
+})
+
+test('account detail loads older transactions in place on desktop and phone', async ({ page, request }) => {
+  const { categoryId, currency } = await ensurePeriodNavigationFixtures(request)
+  const now = Date.now()
+  const key = `account-detail-pagination-${now}`
+  const openingBalanceMinor = 20_000
+  const amountMinor = 123
+  const accountResponse = await request.post('/api/ledger/accounts', {
+    data: {
+      name: 'Account history pagination', type: 'bank', nature: 'asset', currency,
+      openingDate: '2026-01-01', openingBalanceMinor, note: '',
+    },
+    headers: { 'Idempotency-Key': key },
+  })
+  expect(accountResponse.status(), await accountResponse.text()).toBe(201)
+  const { id } = await accountResponse.json() as { id: string }
+  const count = 17
+  for (let index = 1; index <= count; index++) {
+    await createPeriodExpense(request, {
+      accountId: id, categoryId, amountMinor, occurredAt: now - count + index,
+      payee: `History ${index}`, key: `${key}-${index}`,
+    })
+  }
+
+  const path = `/ledger/accounts/${id}`
+  const more = page.getByRole('button', { name: '查看更多', exact: true })
+  const rows = page.locator('.ledger-recent-row')
+  for (const width of [1440, 430]) {
+    await page.setViewportSize({ width, height: width === 430 ? 640 : 800 })
+    await page.goto(path)
+    await expect(rows).toHaveCount(5)
+    if (width === 430) await page.evaluate(() => window.scrollTo(0, 100))
+    await more.scrollIntoViewIfNeeded()
+    const initialScroll = await page.evaluate(() => window.scrollY)
+    if (width === 430) expect(initialScroll).toBeGreaterThan(0)
+    const chart = await page.getByTestId('ledger-balance-trend-chart').elementHandle()
+    await more.click()
+    await expect(rows).toHaveCount(15)
+    await expect(page).toHaveURL(new RegExp(`${path}$`))
+    expect(await page.evaluate(() => window.scrollY)).toBe(initialScroll)
+    expect(await chart!.evaluate((element) => element.isConnected)).toBe(true)
+
+    await more.click()
+    await expect(rows).toHaveCount(count)
+    await expect(more).toHaveCount(0)
+    await expect(page.locator('html')).toHaveCSS('scrollbar-width', 'none')
+    await expect(rows.locator('.ledger-transaction-summary')).toHaveText(
+      Array.from({ length: count }, (_, index) => `History ${count - index}`),
+    )
+    await expect(rows.locator('.ledger-transaction-balance')).toHaveText(
+      Array.from({ length: count }, (_, index) => formatLedgerMoney(openingBalanceMinor - (count - index) * amountMinor, currency)),
+    )
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+    const overflow = await rows.evaluateAll((items) => Math.max(...items.map((item) => item.scrollWidth - item.clientWidth)))
+    expect(overflow).toBeLessThanOrEqual(1)
+  }
 })
 
 test('custom transaction date filters keep a calendar-only control across viewports', async ({ page, request }) => {

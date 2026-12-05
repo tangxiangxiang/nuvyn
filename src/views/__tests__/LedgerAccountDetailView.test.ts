@@ -161,6 +161,139 @@ describe('Ledger account detail lifecycle', () => {
     document.body.querySelectorAll('.ledger-detail-sheet').forEach((element) => element.remove())
   })
 
+  describe('recent transaction pagination', () => {
+    const original = account()
+    const history = Array.from({ length: 17 }, (_, index) => expenseTransaction({
+      id: `history-${index}`, occurredAt: 100 - index,
+    }))
+    const more = '.ledger-recent-more'
+
+    function page(transactions: readonly LedgerTransactionDto[], nextCursor: string | null, balanceMinor = 12_300) {
+      return {
+        account: original,
+        hasHistory: true,
+        movement: { balanceIncreaseMinor: 0, balanceDecreaseMinor: 0 },
+        transactions,
+        transactionBalances: transactions.map(({ id }) => ({ transactionId: id, balanceMinor })),
+        page: { nextCursor },
+      }
+    }
+
+    function deferredPage() {
+      let resolve!: (value: ReturnType<typeof page>) => void
+      const promise = new Promise<ReturnType<typeof page>>((resolvePage) => { resolve = resolvePage })
+      return { promise, resolve }
+    }
+
+    async function open() {
+      const router = createTestRouter()
+      await router.push('/ledger/accounts/bank-1')
+      const wrapper = mount(LedgerAccountDetailView, { global: { plugins: [router] } })
+      wrappers.push(wrapper)
+      await flushPromises()
+      return { wrapper, router }
+    }
+
+    it.each([0, 1, 2, 3, 4, 5])('hides the trigger with %i transactions', async (count) => {
+      setup(original, history.slice(0, count))
+      const { wrapper } = await open()
+      expect(wrapper.findAll('.ledger-recent-row')).toHaveLength(count)
+      expect(wrapper.find(more).exists()).toBe(false)
+      expect(api.getLedgerAccountTransactions).toHaveBeenCalledWith(original.id, { limit: 5 })
+    })
+
+    it('retries the same cursor, prevents concurrent clicks, and appends ordered rows with authoritative balances', async () => {
+      setup(original)
+      api.getLedgerAccountTransactions.mockResolvedValueOnce(page(history.slice(0, 5), 'second'))
+      const { wrapper, router } = await open()
+      const firstRow = wrapper.get('.ledger-recent-row').element
+      api.getLedgerAccountTransactions.mockRejectedValueOnce(new Error('network failure'))
+      await wrapper.get(more).trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('.ledger-recent-row')).toHaveLength(5)
+      expect(wrapper.get(more).attributes('disabled')).toBeUndefined()
+
+      const nextPage = deferredPage()
+      api.getLedgerAccountTransactions.mockReturnValueOnce(nextPage.promise)
+      const button = wrapper.get(more)
+      const click = button.trigger('click')
+      await button.trigger('click')
+      await click
+      expect(button.attributes('disabled')).toBeDefined()
+      expect(api.getLedgerAccountTransactions).toHaveBeenCalledTimes(3)
+      expect(wrapper.find('[data-testid="ledger-account-loading"]').exists()).toBe(false)
+      const second = page([...history.slice(4, 15)], 'last', 0)
+      nextPage.resolve({ ...second, transactionBalances: second.transactionBalances.slice(0, -1) })
+      await flushPromises()
+      expect(wrapper.findAll('.ledger-recent-row')).toHaveLength(15)
+      expect(wrapper.get('.ledger-recent-row').element).toBe(firstRow)
+
+      api.getLedgerAccountTransactions.mockResolvedValueOnce(page(history.slice(15), null, -157))
+      await wrapper.get(more).trigger('click')
+      await flushPromises()
+      const rows = wrapper.findAll('.ledger-recent-row')
+      expect(rows.map((row) => row.attributes('data-testid'))).toEqual(history.map(({ id }) => `ledger-account-recent-transaction-row-${id}`))
+      expect([4, 5, 14, 16].map((index) => rows[index]!.get('.ledger-transaction-balance').text()))
+        .toEqual(['¥123', '¥0', '—', '-¥1.57'])
+      expect(api.getLedgerAccountTransactions.mock.calls).toEqual([
+        [original.id, { limit: 5 }],
+        [original.id, { limit: 10, cursor: 'second' }],
+        [original.id, { limit: 10, cursor: 'second' }],
+        [original.id, { limit: 10, cursor: 'last' }],
+      ])
+      expect(api.getLedgerAccountBalanceTrend).toHaveBeenCalledTimes(1)
+      expect(wrapper.find(more).exists()).toBe(false)
+      expect(router.currentRoute.value.fullPath).toBe('/ledger/accounts/bank-1')
+    })
+
+    it.each(['updated', 'deleted'] as const)('refreshes all expanded rows and balances after a transaction is %s', async (event) => {
+      setup(original)
+      api.getLedgerAccountTransactions
+        .mockResolvedValueOnce(page(history.slice(0, 5), 'second'))
+        .mockResolvedValueOnce(page(history.slice(5, 15), 'last'))
+      const { wrapper } = await open()
+      await wrapper.get(more).trigger('click')
+      await flushPromises()
+      const originalTransaction = history[12]!
+      const updated = { ...originalTransaction, payee: '修改后的交易' }
+      const refreshed = event === 'updated'
+        ? history.slice(0, 15).map((transaction) => transaction.id === updated.id ? updated : transaction)
+        : history.filter((transaction) => transaction.id !== updated.id).slice(0, 15)
+      api.getLedgerAccountTransactions.mockResolvedValueOnce(page(refreshed, 'new-cursor', 45_600))
+      await wrapper.get(`[data-testid="ledger-account-recent-transaction-row-${updated.id}"]`).trigger('click')
+      const detail = wrapper.findComponent(LedgerTransactionDetailSheet)
+      if (event === 'updated') detail.vm.$emit('updated', updated)
+      else detail.vm.$emit('deleted', originalTransaction)
+      await flushPromises()
+
+      expect(api.getLedgerAccountTransactions).toHaveBeenLastCalledWith(original.id, { limit: 15 })
+      expect(wrapper.findAll('.ledger-transaction-balance').map((balance) => balance.text())).toEqual(Array(15).fill('¥456'))
+      expect(wrapper.text().includes('修改后的交易')).toBe(event === 'updated')
+      expect(wrapper.find(`[data-testid="ledger-account-recent-transaction-row-${updated.id}"]`).exists()).toBe(event === 'updated')
+    })
+
+    it('resets pagination and ignores a pending response after switching accounts', async () => {
+      setup(original)
+      const nextPage = deferredPage()
+      const otherAccount = account({ id: 'bank-2', name: '其他账户' })
+      api.getLedgerAccountTransactions
+        .mockResolvedValueOnce(page(history.slice(0, 5), 'second'))
+        .mockReturnValueOnce(nextPage.promise)
+        .mockResolvedValueOnce({ ...page([], null), account: otherAccount })
+      const { wrapper, router } = await open()
+      await wrapper.get(more).trigger('click')
+      await router.push('/ledger/accounts/bank-2')
+      await flushPromises()
+      nextPage.resolve(page(history.slice(5, 15), 'last'))
+      await flushPromises()
+
+      expect(api.getLedgerAccountTransactions).toHaveBeenLastCalledWith(otherAccount.id, { limit: 5 })
+      expect(wrapper.get('h1').text()).toBe(otherAccount.name)
+      expect(wrapper.findAll('.ledger-recent-row')).toHaveLength(0)
+      expect(wrapper.find(more).exists()).toBe(false)
+    })
+  })
+
   it('allows financial interpretation edits only before account history exists', async () => {
     const original = account()
     setup(original)
@@ -552,7 +685,7 @@ describe('Ledger account detail lifecycle', () => {
     expect((wrapper.vm as unknown as { deleting: boolean }).deleting).toBe(false)
   })
 
-  it('renders the server movement projection with asset language and a filtered-history link', async () => {
+  it('renders the server movement projection with asset language', async () => {
     const original = account()
     setup(original)
     api.getLedgerAccountTransactions.mockResolvedValue({
@@ -560,6 +693,7 @@ describe('Ledger account detail lifecycle', () => {
       hasHistory: false,
       movement: { balanceIncreaseMinor: 50_000, balanceDecreaseMinor: 12_000 },
       transactions: [],
+      transactionBalances: [],
       page: { nextCursor: null },
     })
     const nextRouter = createTestRouter()
@@ -576,7 +710,6 @@ describe('Ledger account detail lifecycle', () => {
       expect(movement.text()).toContain('¥500')
       expect(movement.text()).toContain('¥120')
     }, { timeout: 2500 })
-    expect(wrapper.get('.ledger-section-heading a').attributes('href')).toBe('/ledger/transactions?accountId=bank-1')
     expect(api.getLedgerAccountTransactions).toHaveBeenCalledWith('bank-1', { limit: 5 })
   })
 
@@ -715,6 +848,7 @@ describe('Ledger account detail lifecycle', () => {
       hasHistory: false,
       movement: { balanceIncreaseMinor: 80_000, balanceDecreaseMinor: 30_000 },
       transactions: [],
+      transactionBalances: [],
       page: { nextCursor: null },
     })
     const nextRouter = createTestRouter()

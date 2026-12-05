@@ -54,6 +54,12 @@ const account = ref<LedgerAccountDto | null>(null)
 const hasHistory = ref(false)
 const recentTransactions = ref<readonly LedgerTransactionDto[]>([])
 const recentTransactionBalances = ref<readonly LedgerAccountTransactionBalance[]>([])
+const nextTransactionCursor = ref<string | null>(null)
+const loadingMoreTransactions = ref(false)
+const initialTransactionLimit = 5
+const moreTransactionLimit = 10
+const accountTransactionPageLimit = 200
+let expandedTransactionLimit = initialTransactionLimit
 const balanceTrendPoints = ref<readonly LedgerAccountBalanceTrendPoint[]>([])
 const movement = ref<LedgerMovementSummary | null>(null)
 const trendError = ref('')
@@ -111,17 +117,19 @@ function typeLabel(type: string): string { return typeLabels.get(type as never) 
 async function load(): Promise<void> {
   const id = accountId.value
   const sequence = ++loadSequence
+  loadingMoreTransactions.value = false
   loading.value = true
   actionError.value = ''
   trendError.value = ''
   editing.value = false
   try {
-    const history = await loadAccountHistory(id)
+    const history = await loadAccountHistory(id, expandedTransactionLimit, sequence)
     if (sequence !== loadSequence) return
     account.value = history.account
     hasHistory.value = history.hasHistory
     recentTransactions.value = history.transactions
     recentTransactionBalances.value = history.transactionBalances
+    nextTransactionCursor.value = history.nextCursor
     balanceTrendPoints.value = history.balanceTrend
     trendError.value = history.balanceTrendError
     movement.value = history.movement
@@ -134,31 +142,63 @@ async function load(): Promise<void> {
   }
 }
 
-async function loadAccountHistory(id: string): Promise<{
-  readonly account: LedgerAccountDto
-  readonly hasHistory: boolean
-  readonly transactions: readonly LedgerTransactionDto[]
-  readonly transactionBalances: readonly LedgerAccountTransactionBalance[]
-  readonly balanceTrend: readonly LedgerAccountBalanceTrendPoint[]
-  readonly balanceTrendError: string
-  readonly movement: LedgerMovementSummary
-}> {
+async function fetchTransactionHistory(id: string, limit: number, sequence: number) {
+  const firstPage = await store.getAccountTransactions(id, { limit: Math.min(limit, accountTransactionPageLimit) })
+  const transactions = [...firstPage.transactions]
+  const transactionBalances = [...firstPage.transactionBalances]
+  let nextCursor = firstPage.page.nextCursor
+  while (nextCursor && transactions.length < limit && sequence === loadSequence && id === accountId.value) {
+    const page = await store.getAccountTransactions(id, {
+      limit: Math.min(limit - transactions.length, accountTransactionPageLimit),
+      cursor: nextCursor,
+    })
+    transactions.push(...page.transactions)
+    transactionBalances.push(...page.transactionBalances)
+    nextCursor = page.page.nextCursor
+  }
+  return { ...firstPage, transactions, transactionBalances, nextCursor }
+}
+
+async function loadAccountHistory(id: string, transactionLimit: number, sequence: number) {
   const trendPromise = store.getAccountBalanceTrend(id, trendRange.value).then(
     (value) => ({ value, error: null as unknown }),
     (error: unknown) => ({ value: null, error }),
   )
   const [page, trend] = await Promise.all([
-    store.getAccountTransactions(id, { limit: 5 }),
+    fetchTransactionHistory(id, transactionLimit, sequence),
     trendPromise,
   ])
   return {
-    account: page.account,
-    hasHistory: page.hasHistory,
-    transactions: page.transactions,
-    transactionBalances: page.transactionBalances ?? [],
+    ...page,
     balanceTrend: trend.value?.points ?? [],
     balanceTrendError: trend.error === null ? '' : '余额趋势暂时无法加载。',
-    movement: page.movement,
+  }
+}
+
+async function loadMoreTransactions(): Promise<void> {
+  const cursor = nextTransactionCursor.value
+  const id = accountId.value
+  if (!cursor || loading.value || loadingMoreTransactions.value || account.value?.id !== id) return
+  const sequence = loadSequence
+  loadingMoreTransactions.value = true
+  try {
+    const page = await store.getAccountTransactions(id, { limit: moreTransactionLimit, cursor })
+    if (sequence !== loadSequence || id !== accountId.value) return
+
+    const knownIds = new Set(recentTransactions.value.map((transaction) => transaction.id))
+    const newTransactions = page.transactions.filter((transaction) => !knownIds.has(transaction.id))
+    const newIds = new Set(newTransactions.map((transaction) => transaction.id))
+    recentTransactions.value = [...recentTransactions.value, ...newTransactions]
+    recentTransactionBalances.value = [
+      ...recentTransactionBalances.value,
+      ...page.transactionBalances.filter((entry) => newIds.has(entry.transactionId)),
+    ]
+    nextTransactionCursor.value = page.page.nextCursor
+    expandedTransactionLimit = Math.max(expandedTransactionLimit, recentTransactions.value.length)
+  } catch {
+    // Keep the current rows and cursor so the same page can be retried.
+  } finally {
+    if (sequence === loadSequence) loadingMoreTransactions.value = false
   }
 }
 
@@ -178,6 +218,8 @@ void pullRoot
 
 watch(accountId, () => {
   resetTransactionSheets()
+  expandedTransactionLimit = initialTransactionLimit
+  nextTransactionCursor.value = null
   void load()
 }, { immediate: true })
 watch(() => store.transactionRecoveryRevision.value, () => { void load() })
@@ -534,6 +576,7 @@ async function replayBalanceChart(): Promise<void> {
 watch(balanceTrend, () => { void replayBalanceChart() }, { flush: 'post' })
 watch(() => theme.value, applyBalanceChartOption, { flush: 'post' })
 onBeforeUnmount(() => {
+  loadSequence += 1
   balanceChartRenderSequence += 1
   destroyBalanceChart()
 })
@@ -656,7 +699,10 @@ const netMovement = computed(() => {
           </section>
 
           <section class="ledger-detail-card ledger-recent-transactions" aria-labelledby="ledger-recent-title">
-            <div class="ledger-section-heading"><h2 class="ledger-card-title" id="ledger-recent-title">最近交易</h2><RouterLink :to="{ name: 'ledger-transactions', query: { accountId: account.id } }">查看更多</RouterLink></div>
+            <div class="ledger-section-heading">
+              <h2 class="ledger-card-title" id="ledger-recent-title">最近交易</h2>
+              <button v-if="nextTransactionCursor" type="button" class="ledger-recent-more" :disabled="loadingMoreTransactions" @click="loadMoreTransactions">查看更多</button>
+            </div>
             <div v-if="recentTransactions.length" class="ledger-recent-table">
               <div class="ledger-recent-table-head"><span>日期</span><span>类型</span><span>分类</span><span>摘要</span><span>金额</span><span>余额</span></div>
               <div v-for="transaction in recentTransactions" :key="transaction.id" v-bind="recentTransactionRowProps(transaction)">
@@ -671,7 +717,7 @@ const netMovement = computed(() => {
                   <span v-else>—</span>
                 </strong>
                 <span class="ledger-recent-balance">
-                  <span class="ledger-recent-balance-label">余额 </span><span class="ledger-transaction-balance"><LedgerAnimatedMoney :minor="transactionBalanceMap.get(transaction.id) ?? account.currentBalanceMinor" :currency="account.currency" :animate-on-mount="false" :animate-on-change="false" /></span>
+                  <span class="ledger-recent-balance-label">余额 </span><span class="ledger-transaction-balance"><LedgerAnimatedMoney v-if="transactionBalanceMap.has(transaction.id)" :minor="transactionBalanceMap.get(transaction.id)!" :currency="account.currency" :animate-on-mount="false" :animate-on-change="false" /><template v-else>—</template></span>
                 </span>
               </div>
             </div>
@@ -798,7 +844,6 @@ const netMovement = computed(() => {
 .ledger-detail-card :deep(.n-card__content), .ledger-detail-movement :deep(.n-card__content) { padding: 20px; box-sizing: border-box; }
 .ledger-detail-movement { margin: 0 0 16px; }
 .ledger-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
-.ledger-section-heading a { color: var(--accent); font-size: .78rem; text-decoration: none; }
 .ledger-movement-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
 .ledger-movement-grid > div { display: grid; gap: 7px; }
 .ledger-movement-grid span { color: var(--text-muted); font-size: .76rem; }
@@ -966,8 +1011,9 @@ const netMovement = computed(() => {
 .ledger-metric-icon.is-count { background: color-mix(in srgb, #7f75ee 9%, transparent); color: #7f75ee; }
 .ledger-balance-trend { padding: 18px 20px 14px; }
 .ledger-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
-.ledger-section-heading a,
+.ledger-recent-more,
 .ledger-side-heading button { color: var(--accent); font: inherit; font-size: .78rem; text-decoration: none; }
+.ledger-recent-more,
 .ledger-side-heading button { padding: 0; border: 0; background: transparent; cursor: pointer; }
 .ledger-side-heading button:hover { color: var(--accent-hover); }
 .ledger-trend-range { width: 120px; opacity: 0; transition: opacity .18s ease; }
