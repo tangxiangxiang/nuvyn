@@ -947,6 +947,76 @@ describe('Board Editor B4 lifecycle', () => {
     wrapper.unmount()
   })
 
+  it('delays the saving notice and resets it between saves and Boards', async () => {
+    vi.useFakeTimers()
+    const shortSave = deferred<{ revision: number; updatedAt: number }>()
+    const longSave = deferred<{ revision: number; updatedAt: number }>()
+    api.getBoard.mockResolvedValueOnce(board('a')).mockResolvedValueOnce(board('b'))
+    api.saveBoardScene.mockReturnValueOnce(shortSave.promise).mockReturnValueOnce(longSave.promise)
+    const { wrapper, router } = await mountEditor('a')
+    await flushPromises()
+    const host = wrapper.findComponent(ExcalidrawHost)
+    const notice = '[data-testid="board-editor-save-notice"]'
+    host.vm.$emit('ready')
+
+    async function startSave(id: string): Promise<void> {
+      host.vm.$emit('change', {
+        elements: [{ id, type: 'rectangle', version: 1, x: 10, y: 10, width: 20, height: 20 }],
+        appState: {},
+        files: {},
+      })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(800)
+      expect(wrapper.get('[data-testid="board-editor-status"]').attributes('data-save-status')).toBe('saving')
+      expect(wrapper.find(notice).exists()).toBe(false)
+    }
+
+    await startSave('first')
+    shortSave.resolve({ revision: 4, updatedAt: 20 })
+    await vi.advanceTimersByTimeAsync(650)
+    expect(wrapper.find(notice).exists()).toBe(false)
+
+    await startSave('second')
+    await vi.advanceTimersByTimeAsync(650)
+    expect(wrapper.get(notice).text()).toBe('Saving…')
+    longSave.resolve({ revision: 5, updatedAt: 21 })
+    await flushPromises()
+    expect(wrapper.find(notice).exists()).toBe(false)
+
+    await router.push('/board/b')
+    await flushPromises()
+    wrapper.findComponent(ExcalidrawHost).vm.$emit('ready')
+    await vi.advanceTimersByTimeAsync(650)
+    expect(wrapper.find(notice).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each([
+    { status: 500, code: 'BOARD_INTERNAL_ERROR', uncertain: true, notice: 'board-editor-save-error' },
+    { status: 409, code: 'BOARD_SCENE_REVISION_CONFLICT', uncertain: false, notice: 'board-editor-conflict' },
+  ])('stacks recovery and save warnings for $code', async ({ status, code, uncertain, notice }) => {
+    vi.useFakeTimers()
+    api.getBoard.mockResolvedValueOnce(board('a'))
+    recovery.store.put.mockRejectedValueOnce(new recovery.BoardRecoveryStoreError())
+    api.saveBoardScene.mockRejectedValueOnce(new api.BoardApiError('save failed', status, code, uncertain))
+    const { wrapper } = await mountEditor('a')
+    await flushPromises()
+    const host = wrapper.findComponent(ExcalidrawHost)
+    host.vm.$emit('ready')
+    host.vm.$emit('change', {
+      elements: [{ id: 'rectangle', type: 'rectangle', version: 1, x: 10, y: 10, width: 20, height: 20 }],
+      appState: {},
+      files: {},
+    })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(800)
+    const stack = wrapper.get('.board-editor-notices')
+    expect(stack.get(`[data-testid="${notice}"]`).attributes('role')).toBe('alert')
+    expect(stack.get('[data-testid="board-recovery-unavailable"]').attributes('role')).toBe('alert')
+    expect(stack.find('[data-testid="board-editor-save-notice"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('warns synchronously on beforeunload while a scene save is at risk', async () => {
     api.getBoard.mockResolvedValueOnce(board('a'))
     const { wrapper } = await mountEditor()

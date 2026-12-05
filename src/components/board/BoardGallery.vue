@@ -40,7 +40,7 @@ function emitDragEnd(board: BoardMetadata, event: DragEvent): void {
 </script>
 
 <template>
-  <div :class="['board-gallery', `is-${layout}`]">
+  <div :class="['board-gallery', `is-${layout}`, 'board-home-grid']">
     <BoardCard
       v-for="board in boards"
       :key="board.id"
@@ -58,25 +58,3 @@ function emitDragEnd(board: BoardMetadata, event: DragEvent): void {
     />
   </div>
 </template>
-
-<style scoped>
-.board-gallery {
-  display: grid;
-  min-width: 0;
-  gap: 16px;
-}
-.board-gallery.is-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-@media (max-width: 1279px) {
-  .board-gallery.is-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-}
-@media (max-width: 1023px) {
-  .board-gallery.is-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-@media (max-width: 767px) {
-  .board-gallery.is-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-@media (max-width: 600px) {
-  .board-gallery { gap: 12px; }
-  .board-gallery.is-grid { grid-template-columns: minmax(0, 1fr); }
-}
-</style>

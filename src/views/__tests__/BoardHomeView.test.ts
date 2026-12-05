@@ -143,6 +143,7 @@ describe('Board Gallery Home', () => {
     ])
     const { wrapper, router } = await mountHome()
 
+    expect(wrapper.find('.board-card-favorite').exists()).toBe(false)
     await wrapper.get('.board-all-section .board-card-menu').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.name).toBe('board')
@@ -151,6 +152,7 @@ describe('Board Gallery Home', () => {
     favoriteOption?.querySelector<HTMLElement>('.n-dropdown-option-body')?.click()
     await flushPromises()
 
+    expect(wrapper.findAll('.board-card-favorite')).toHaveLength(1)
     await wrapper.get('[data-testid="board-filter-favorites"]').trigger('click')
     await flushPromises()
 
@@ -161,6 +163,34 @@ describe('Board Gallery Home', () => {
       'Project Atlas',
     ])
     expect(JSON.parse(localStorage.getItem('nuvyn.board.favorites') ?? '[]')).toEqual(['newer'])
+    await wrapper.get('.board-card-menu').trigger('click')
+    await flushPromises()
+    const unfavoriteOption = Array.from(document.body.querySelectorAll<HTMLElement>('.n-dropdown-option'))
+      .find((element) => element.textContent?.trim() === 'Remove from favorites')
+    unfavoriteOption?.querySelector<HTMLElement>('.n-dropdown-option-body')?.click()
+    await flushPromises()
+    expect(wrapper.find('.board-card-favorite').exists()).toBe(false)
+    expect(wrapper.get('.board-canvas-empty').text()).toContain('No favorite canvases yet')
+    wrapper.unmount()
+  })
+
+  it('shows the local update time and uses the canvas placeholder if a thumbnail fails', async () => {
+    const title = '架构设计 · Architecture and service boundaries'
+    api.listBoards.mockResolvedValue([
+      { ...board('preview', title, new Date(2026, 11, 5, 9, 30).getTime()), thumbnailAssetId: 'image' },
+      board('blank', 'Blank canvas'),
+    ])
+    const { wrapper } = await mountHome()
+    const card = wrapper.get('[data-board-id="preview"]')
+    expect(card.get('.board-card-title').attributes('title')).toBe(title)
+    const date = card.get('.board-card-updated')
+    expect(date.text()).toBe('2026/12/05 09:30')
+    expect(date.attributes('title')).toBe(date.text())
+    expect(wrapper.find('[data-board-id="blank"] .board-card-placeholder svg').exists()).toBe(true)
+    expect(card.find('.board-card-placeholder').exists()).toBe(false)
+    await card.get('.board-card-thumbnail img').trigger('error')
+    expect(card.find('.board-card-thumbnail img').exists()).toBe(false)
+    expect(card.find('.board-card-placeholder svg').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -225,6 +255,42 @@ describe('Board Gallery Home', () => {
     wrapper.unmount()
   })
 
+  it('only shows controls that can be used and keeps empty results bounded', async () => {
+    api.listBoards.mockResolvedValue(Array.from({ length: 26 }, (_, index) => (
+      board(`board-${index}`, `Board ${index}`, index + 1)
+    )))
+    api.listBoardFolders.mockResolvedValue([folder('empty', 'Empty folder')])
+    const { wrapper, router } = await mountHome()
+    const pagination = wrapper.findComponent(NPagination)
+    expect(pagination.find('.n-base-selection').exists()).toBe(true)
+    expect(pagination.find('.n-pagination-item').exists()).toBe(false)
+
+    pagination.vm.$emit('update:page-size', 25)
+    await flushPromises()
+    expect(wrapper.findAll('.board-card')).toHaveLength(25)
+    expect(pagination.find('.n-pagination-item--active').text()).toBe('1')
+    pagination.vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(wrapper.findAll('.board-card')).toHaveLength(1)
+
+    await wrapper.get('.board-search-input input').setValue('Board 25')
+    expect(pagination.find('.n-base-selection').exists()).toBe(true)
+    expect(pagination.find('.n-pagination-item').exists()).toBe(false)
+    expect(wrapper.get('.board-card-title').text()).toBe('Board 25')
+
+    await wrapper.get('.board-search-input input').setValue('missing')
+    expect(wrapper.find('.board-pagination').exists()).toBe(false)
+    expect((wrapper.get('.board-canvas-empty').element as HTMLElement).style.minHeight).toBe('')
+
+    await wrapper.get('.board-search-input input').setValue('')
+    await router.push('/board/folder/empty')
+    await flushPromises()
+    expect(wrapper.find('.board-pagination').exists()).toBe(false)
+    expect(wrapper.get('.board-canvas-empty').text()).toContain('This folder has no canvases yet')
+    expect((wrapper.get('.board-canvas-empty').element as HTMLElement).style.minHeight).toBe('')
+    wrapper.unmount()
+  })
+
   it('resets pagination after search and sort changes', async () => {
     api.listBoards.mockResolvedValue(Array.from({ length: 101 }, (_, index) => (
       board(`board-${index}`, `Board ${index}`, index + 1)
@@ -240,7 +306,7 @@ describe('Board Gallery Home', () => {
 
     await wrapper.find('.board-search-input input').setValue('Board 1')
     await flushPromises()
-    expect(wrapper.find('.n-pagination-item--active').text()).toBe('1')
+    expect(wrapper.find('.n-pagination-item--active').exists()).toBe(false)
 
     await wrapper.find('.board-search-input input').setValue('')
     await flushPromises()
@@ -272,7 +338,7 @@ describe('Board Gallery Home', () => {
     await wrapper.get('[data-testid="board-filter-favorites"]').trigger('click')
     await flushPromises()
 
-    expect(wrapper.find('.n-pagination-item--active').text()).toBe('1')
+    expect(wrapper.find('.board-pagination').exists()).toBe(false)
     expect(wrapper.find('.board-all-section [data-testid="board-card-title"]').text()).toBe('Board 0')
     wrapper.unmount()
   })

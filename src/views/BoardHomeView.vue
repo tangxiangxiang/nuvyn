@@ -112,7 +112,8 @@ const sortedBoards = computed(() => [...filteredBoards.value].sort((left, right)
   }
   return right.updatedAt - left.updatedAt || right.id.localeCompare(left.id)
 }))
-const boardPageSize = ref(50)
+const defaultBoardPageSize = 50
+const boardPageSize = ref(defaultBoardPageSize)
 const boardPageSizeOptions = [25, 50, 100, 200]
 const boardPage = ref(1)
 const boardPageCount = computed(() => Math.max(1, Math.ceil(sortedBoards.value.length / boardPageSize.value)))
@@ -120,20 +121,19 @@ const mobilePaginationMediaQuery = typeof window !== 'undefined' && typeof windo
   ? window.matchMedia('(max-width: 600px)')
   : null
 const mobilePagination = ref(mobilePaginationMediaQuery?.matches ?? false)
+const showPageNumbers = computed(() => boardPageCount.value > 1)
+const showPageSize = computed(() => !mobilePagination.value && sortedBoards.value.length > 0
+  && (sortedBoards.value.length > boardPageSizeOptions[0]! || boardPageSize.value !== defaultBoardPageSize))
+const paginationDisplayOrder = computed<Array<'pages' | 'size-picker'>>(() =>
+  showPageNumbers.value ? ['pages', 'size-picker'] : ['size-picker'])
 
 function onMobilePaginationBreakpointChange(event: MediaQueryListEvent): void {
   mobilePagination.value = event.matches
 }
-const canvasGalleryElement = ref<HTMLElement | null>(null)
-const canvasGalleryHeight = ref<number | null>(null)
-let canvasGalleryResizeObserver: ResizeObserver | null = null
 const paginatedBoards = computed(() => {
   const start = (boardPage.value - 1) * boardPageSize.value
   return sortedBoards.value.slice(start, start + boardPageSize.value)
 })
-const canvasEmptyStyle = computed(() => canvasGalleryHeight.value === null
-  ? undefined
-  : { minHeight: `${canvasGalleryHeight.value}px` })
 const hasContent = computed(() => boards.value.length > 0 || boardFolders.value.length > 0)
 const showCanvasSection = computed(() => currentFolderId.value !== null
   || scopedBoards.value.length > 0
@@ -151,24 +151,7 @@ const emptyBoardDescription = computed(() => {
   return t('board.empty')
 })
 
-watch(canvasGalleryElement, (element) => {
-  canvasGalleryResizeObserver?.disconnect()
-  canvasGalleryResizeObserver = null
-  if (!element) return
-
-  const syncHeight = () => {
-    const height = element.getBoundingClientRect().height
-    if (height > 0) canvasGalleryHeight.value = height
-  }
-  syncHeight()
-  if (typeof ResizeObserver !== 'undefined') {
-    canvasGalleryResizeObserver = new ResizeObserver(syncHeight)
-    canvasGalleryResizeObserver.observe(element)
-  }
-}, { flush: 'post' })
-
 onBeforeUnmount(() => {
-  canvasGalleryResizeObserver?.disconnect()
   mobilePaginationMediaQuery?.removeEventListener('change', onMobilePaginationBreakpointChange)
 })
 const moveFolderOptions = computed<SelectOption[]>(() => [
@@ -713,10 +696,10 @@ async function removeBoard(board: BoardMetadata): Promise<void> {
       </header>
 
       <section v-if="isInitialLoading" class="board-loading" data-testid="board-loading" role="status" aria-live="polite" :aria-label="t('board.loading')">
-        <div class="board-skeleton-grid" aria-hidden="true">
+        <div class="board-skeleton-grid board-home-grid" aria-hidden="true">
           <span v-for="index in 5" :key="index" class="board-skeleton-card">
             <span class="board-skeleton-preview" />
-            <span class="board-skeleton-lines"><i /><i /><i /></span>
+            <span class="board-skeleton-lines"><i /><i /></span>
           </span>
         </div>
       </section>
@@ -750,11 +733,11 @@ async function removeBoard(board: BoardMetadata): Promise<void> {
 
         <section id="board-all-section" class="board-section board-all-section" aria-labelledby="board-all-heading">
           <div class="board-section-heading board-all-section-heading" data-testid="board-toolbar">
-            <h2 id="board-all-heading">
+            <h2 id="board-all-heading" :class="{ 'board-folder-breadcrumb': currentFolder }">
               <template v-if="currentFolder">
                 <RouterLink class="board-breadcrumb-link" :to="{ name: 'board' }">{{ t('board.all_boards') }}</RouterLink>
                 <span class="board-breadcrumb-separator" aria-hidden="true"> / </span>
-                <span>{{ currentFolder.name }}</span>
+                <span class="board-breadcrumb-name" :title="currentFolder.name">{{ currentFolder.name }}</span>
               </template>
               <template v-else>{{ t('board.all_boards') }}</template>
             </h2>
@@ -817,7 +800,7 @@ async function removeBoard(board: BoardMetadata): Promise<void> {
 
           <div v-if="showCanvasSection" class="board-canvas-section" aria-labelledby="board-canvas-heading">
             <h3 id="board-canvas-heading" class="board-subsection-label">{{ t('board.canvases') }}</h3>
-            <div v-if="paginatedBoards.length" ref="canvasGalleryElement" class="board-canvas-gallery">
+            <div v-if="paginatedBoards.length" class="board-canvas-gallery">
               <BoardGallery
                 layout="grid"
                 :boards="paginatedBoards"
@@ -833,7 +816,7 @@ async function removeBoard(board: BoardMetadata): Promise<void> {
                 @dragend="onBoardDragEnd"
               />
             </div>
-            <NEmpty v-else class="board-canvas-empty" :style="canvasEmptyStyle" size="small" :description="emptyBoardDescription">
+            <NEmpty v-else class="board-canvas-empty" size="small" :description="emptyBoardDescription">
               <template #extra>
                 <NButton
                   v-if="currentFolder && !normalizedQuery && filterBy === 'all'"
@@ -848,14 +831,14 @@ async function removeBoard(board: BoardMetadata): Promise<void> {
               </template>
             </NEmpty>
           </div>
-          <div v-if="showCanvasSection" class="board-pagination">
-            <div class="board-pagination-meta">共 {{ sortedBoards.length }} 条</div>
+          <div v-if="showPageNumbers || showPageSize" class="board-pagination">
             <NPagination
               v-model:page="boardPage"
               v-model:page-size="boardPageSize"
               :item-count="sortedBoards.length"
               :page-sizes="boardPageSizeOptions"
-              :show-size-picker="!mobilePagination"
+              :show-size-picker="showPageSize"
+              :display-order="paginationDisplayOrder"
               :simple="mobilePagination"
               size="medium"
               :aria-label="t('board.all_boards')"
@@ -989,6 +972,7 @@ async function removeBoard(board: BoardMetadata): Promise<void> {
   margin: 0 auto;
   padding-inline: 28px;
   box-sizing: border-box;
+  container-name: board-home;
   container-type: inline-size;
 }
 .board-home-header {
@@ -1023,9 +1007,9 @@ async function removeBoard(board: BoardMetadata): Promise<void> {
 .board-search-input :deep(.n-input__prefix) { color: var(--text-muted); font-size: 19px; }
 .board-search-input :deep(.n-input__input) { font-size: .9rem; }
 .board-all-section-heading { align-items: center; }
-.board-all-heading-controls { display: flex; min-width: 0; align-items: center; gap: 8px; }
-.board-all-search { width: min(100%, 280px); flex: 0 1 280px; }
-.board-sort-select { width: 148px; }
+.board-all-heading-controls { display: flex; min-width: min-content; align-items: center; gap: 8px; }
+.board-all-search { width: min(100%, 280px); min-width: 120px; flex: 0 1 280px; }
+.board-sort-select { width: 148px; flex: none; }
 .board-sort-select :deep(.n-base-selection) { border-radius: 10px; }
 .board-section { margin: 0 0 18px; }
 .board-all-section { margin-bottom: 0; }
@@ -1036,16 +1020,17 @@ async function removeBoard(board: BoardMetadata): Promise<void> {
 .board-pagination {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  justify-content: flex-end;
   margin-top: 18px;
   padding: 12px 0;
   border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
   background: color-mix(in srgb, var(--bg) 14%, transparent);
 }
-.board-pagination-meta { color: var(--text-muted); font-size: .74rem; }
 .board-section-heading { display: flex; min-height: 34px; margin-bottom: 16px; align-items: center; justify-content: space-between; gap: 16px; }
 .board-section-heading h2 { margin: 0; color: var(--text-h); font-size: 1.18rem; font-weight: 650; letter-spacing: -.02em; }
+.board-folder-breadcrumb { display: flex; min-width: 0; align-items: baseline; gap: .3em; }
+.board-breadcrumb-link, .board-breadcrumb-separator { flex: none; white-space: nowrap; }
+.board-breadcrumb-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-breadcrumb-link { color: inherit; text-decoration: none; }
 .board-breadcrumb-link:hover { color: var(--accent); }
 .board-breadcrumb-link:focus-visible { border-radius: 3px; outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -1088,19 +1073,15 @@ async function removeBoard(board: BoardMetadata): Promise<void> {
 .board-empty p { margin: 0 0 10px; font-size: .85rem; }
 .board-move-detail { margin: 0 0 10px; color: var(--text-muted); font-size: .85rem; }
 .board-loading { display: grid; gap: 32px; }
-.board-skeleton-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; }
 .board-skeleton-card { display: grid; min-width: 0; overflow: hidden; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--border) 80%, transparent); border-radius: 14px; background: var(--bg); }
 .board-skeleton-preview { width: calc(100% - 24px); margin: 12px 12px 0; aspect-ratio: 16 / 10; border-radius: 11px; background: var(--bg-soft); }
-.board-skeleton-lines { display: grid; gap: 9px; padding: 13px 14px 16px; border-top: 1px solid color-mix(in srgb, var(--border) 74%, transparent); }
+.board-skeleton-lines { display: grid; grid-template-rows: 1.222rem 1.014rem; align-items: center; gap: 6px; padding: 12px 14px 14px; border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent); }
 .board-skeleton-lines i { display: block; height: 10px; border-radius: 5px; background: var(--bg-soft); }
 .board-skeleton-lines i:first-child { width: 76%; height: 14px; }
 .board-skeleton-lines i:last-child { width: 48%; }
-@media (max-width: 1279px) { .board-skeleton-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
-@media (max-width: 1023px) { .board-skeleton-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 767px) {
   .board-home { padding-top: 30px; }
   .board-home-content { padding-inline: 16px; }
-  .board-skeleton-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 600px) {
   .board-home { padding-top: 22px; }
@@ -1136,22 +1117,47 @@ async function removeBoard(board: BoardMetadata): Promise<void> {
   .board-sort-select { display: none; }
 
   .board-subsection-label { margin-top: 16px; }
-  .board-skeleton-grid { display: flex; overflow-x: hidden; }
-  .board-skeleton-card { flex: 0 0 calc((100% - 18px) / 2); }
+  .board-skeleton-preview {
+    width: calc(100% - 20px);
+    height: clamp(180px, 52vw, 210px);
+    aspect-ratio: auto;
+    margin: 10px 10px 0;
+  }
+  .board-skeleton-lines { padding: 10px 12px 12px; }
   .board-pagination {
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
     margin-top: 12px;
     padding: 12px 0 16px;
   }
-  .board-pagination-meta { flex: 0 0 auto; white-space: nowrap; }
-  .board-pagination :deep(.n-pagination) {
-    flex: 0 1 auto;
-    min-width: 0;
-    justify-content: flex-end;
-  }
 }
 @media (max-width: 440px) { .board-home-header h1 { font-size: 1.75rem; } }
+</style>
+
+<style>
+.board-home-content .board-home-grid {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(var(--board-grid-columns, 1), minmax(0, 1fr));
+  gap: 16px;
+}
+.board-home-content .board-skeleton-card:nth-child(n + 2) { display: none; }
+@container board-home (width <= 568px) {
+  .board-home-content .board-home-grid { gap: 12px; }
+  .board-home-content .board-folder-grid { gap: 9px; }
+}
+@container board-home (width > 568px) {
+  .board-home-content .board-home-grid { --board-grid-columns: 2; }
+  .board-home-content .board-skeleton-card:nth-child(2) { display: grid; }
+}
+@container board-home (width >= 710px) {
+  .board-home-content .board-home-grid { --board-grid-columns: 3; }
+  .board-home-content .board-skeleton-card:nth-child(3) { display: grid; }
+}
+@container board-home (width >= 960px) {
+  .board-home-content .board-home-grid { --board-grid-columns: 4; }
+  .board-home-content .board-skeleton-card:nth-child(4) { display: grid; }
+}
+@container board-home (width >= 1160px) {
+  .board-home-content .board-home-grid { --board-grid-columns: 5; }
+  .board-home-content .board-skeleton-card:nth-child(5) { display: grid; }
+}
 </style>

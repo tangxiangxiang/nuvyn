@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { NButton, NDropdown, NIcon, type DropdownOption } from 'naive-ui'
-import { Dots } from '@vicons/tabler'
+import { Artboard, Dots, Star } from '@vicons/tabler'
 import type { BoardMetadata } from '../../../shared/boardProtocol'
 import { boardAssetUrl } from '../../features/board/api'
 import { useI18n } from '../../composables/useI18n'
@@ -98,13 +98,14 @@ function onDragEnd(event: DragEvent): void {
           loading="lazy"
           @error="thumbnailFailed = true"
         />
-        <span v-else class="board-card-placeholder">{{ board.title.slice(0, 1).toUpperCase() || 'B' }}</span>
+        <NIcon v-else class="board-card-placeholder"><Artboard /></NIcon>
       </span>
       <span class="board-card-copy">
         <strong class="board-card-title" data-testid="board-card-title" :title="board.title">{{ board.title }}</strong>
-        <span class="board-card-updated" :title="t('board.updated', { date: updatedLabel })">{{ t('board.updated', { date: updatedLabel }) }}</span>
+        <span class="board-card-updated" :title="updatedLabel">{{ updatedLabel }}</span>
       </span>
     </button>
+    <NIcon v-if="favorite" class="board-card-favorite" role="img" :aria-label="t('board.favorited')"><Star /></NIcon>
     <NDropdown :options="menuOptions" size="small" trigger="click" @select="selectMenu">
       <NButton
         class="board-card-menu"
@@ -132,14 +133,11 @@ function onDragEnd(event: DragEvent): void {
   border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
   border-radius: 14px;
   background: var(--bg);
-  box-shadow: none;
-  transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease;
+  transition: border-color .15s ease;
 }
 .board-card:hover,
 .board-card:focus-within {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--text-h) 7%, transparent);
-  transform: translateY(-1px);
 }
 .board-card.is-busy { opacity: .64; }
 .board-card.is-dragging { opacity: .52; cursor: grabbing; }
@@ -167,9 +165,9 @@ function onDragEnd(event: DragEvent): void {
   border-radius: 11px;
   background-color: var(--bg-soft);
   background-image:
-    linear-gradient(color-mix(in srgb, var(--accent) 3%, transparent) 1px, transparent 1px),
-    linear-gradient(90deg, color-mix(in srgb, var(--accent) 3%, transparent) 1px, transparent 1px),
-    linear-gradient(135deg, color-mix(in srgb, var(--accent) 8%, var(--bg-soft)), var(--bg-soft));
+    linear-gradient(color-mix(in srgb, var(--accent) 2%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--accent) 2%, transparent) 1px, transparent 1px),
+    linear-gradient(135deg, color-mix(in srgb, var(--accent) 4%, var(--bg-soft)), var(--bg-soft));
   background-size: 18px 18px, 18px 18px, 100% 100%;
   color: var(--accent);
 }
@@ -185,20 +183,21 @@ function onDragEnd(event: DragEvent): void {
   aspect-ratio: 16 / 10;
 }
 .board-card-thumbnail img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.board-card-placeholder { color: color-mix(in srgb, var(--accent) 75%, var(--text-muted)); font-size: 1.5rem; font-weight: 600; line-height: 1; opacity: .78; }
+.board-card-placeholder { color: var(--text-muted); font-size: 1.5rem; opacity: .55; }
 .board-card-copy {
   display: flex;
   min-width: 0;
-  flex: 1;
   flex-direction: column;
   justify-content: center;
   gap: 6px;
   flex: none;
-  padding: 12px 46px 14px 14px;
+  padding: 12px 14px 14px;
   border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
 }
 .board-card-title { overflow: hidden; color: var(--text-h); font-size: .94rem; font-weight: 650; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
 .board-card-updated { overflow: hidden; color: var(--text-muted); font-size: .78rem; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
+.board-card-favorite { position: absolute; top: 20px; left: 20px; color: var(--nuvyn-warning); font-size: 14px; pointer-events: none; }
+.board-card-favorite :deep(path) { fill: currentColor; }
 .board-card-menu {
   position: absolute;
   top: 12px;
@@ -230,6 +229,6 @@ function onDragEnd(event: DragEvent): void {
   }
   /* The entire stored thumbnail must be visible at every phone width. */
   .board-card-thumbnail img { object-fit: contain; object-position: center; }
-  .board-card-copy { padding: 10px 42px 12px 12px; }
+  .board-card-copy { padding: 10px 12px 12px; }
 }
 </style>

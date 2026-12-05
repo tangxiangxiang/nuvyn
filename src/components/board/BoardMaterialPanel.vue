@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
-import { NButton, NDropdown, NInput, NModal, NSpin, type DropdownOption } from 'naive-ui'
+import { NButton, NDropdown, NIcon, NInput, NModal, NSpin, NTooltip, type DropdownOption } from 'naive-ui'
+import { Plus } from '@vicons/tabler'
 import type { BoardMaterial } from '../../../shared/boardMaterialProtocol'
 import {
   BoardApiError,
@@ -328,14 +329,32 @@ onMounted(() => { void loadMaterials() })
   >
     <header class="board-material-panel-header">
       <h2 id="board-material-panel-title">{{ t('board.materials_title') }}</h2>
-      <NButton
-        class="board-material-close"
-        quaternary
-        circle
-        size="small"
-        :aria-label="t('board.materials_close')"
-        @click="emit('close')"
-      >×</NButton>
+      <div class="board-material-panel-actions">
+        <NTooltip>
+          <template #trigger>
+            <NButton
+              class="board-material-add"
+              quaternary
+              circle
+              attr-type="button"
+              :disabled="adding"
+              :aria-label="t('board.materials_add')"
+              @click="openAddModal"
+            >
+              <NIcon aria-hidden="true"><Plus /></NIcon>
+            </NButton>
+          </template>
+          {{ t('board.materials_add') }}
+        </NTooltip>
+        <NButton
+          class="board-material-close"
+          quaternary
+          circle
+          attr-type="button"
+          :aria-label="t('board.materials_close')"
+          @click="emit('close')"
+        >×</NButton>
+      </div>
     </header>
 
     <NInput v-model:value="search" clearable :placeholder="t('board.materials_search')" :aria-label="t('board.materials_search')" />
@@ -373,18 +392,21 @@ onMounted(() => { void loadMaterials() })
         <article v-for="material in materials" :key="material.id" class="board-material-card" :data-material-id="material.id" role="listitem">
           <template v-if="editingId === material.id">
             <div class="board-material-edit">
-              <img :src="materialPreview(material)" alt="" draggable="false">
-              <input
-                :data-material-rename-input="material.id"
-                v-model="editingName"
-                class="board-material-rename-input"
-                :aria-label="t('board.materials_name')"
-                maxlength="80"
-                @compositionstart="composing = true"
-                @compositionend="composing = false"
-                @keydown="(event) => { if (event.key === 'Escape') { event.preventDefault(); cancelRename() } else if (event.key === 'Enter' && !composing && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); void submitRename(material) } }"
-                @blur="submitRename(material)"
-              >
+              <span class="board-material-preview"><img :src="materialPreview(material)" alt="" draggable="false"></span>
+              <span class="board-material-card-footer">
+                <input
+                  :data-material-rename-input="material.id"
+                  v-model="editingName"
+                  class="board-material-rename-input"
+                  :aria-label="t('board.materials_name')"
+                  maxlength="80"
+                  @compositionstart="composing = true"
+                  @compositionend="composing = false"
+                  @keydown.esc.stop.prevent="cancelRename"
+                  @keydown.enter="(event) => { if (!composing && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); void submitRename(material) } }"
+                  @blur="submitRename(material)"
+                >
+              </span>
             </div>
           </template>
           <button
@@ -398,7 +420,7 @@ onMounted(() => { void loadMaterials() })
             <span class="board-material-preview"><img :src="materialPreview(material)" alt="" draggable="false"></span>
             <span class="board-material-card-footer">
               <strong :title="material.name">{{ material.name }}</strong>
-              <small>{{ material.archived ? t('board.materials_archived') : 'SVG' }}</small>
+              <small v-if="material.archived">{{ t('board.materials_archived') }}</small>
             </span>
           </button>
           <NDropdown :options="menuOptions(material)" size="small" trigger="click" @select="selectMenu($event, material)">
@@ -417,10 +439,6 @@ onMounted(() => { void loadMaterials() })
         </article>
       </div>
     </div>
-
-    <footer class="board-material-panel-footer">
-      <NButton type="primary" block :disabled="adding" @click="openAddModal">＋ {{ t('board.materials_add') }}</NButton>
-    </footer>
   </aside>
 
   <NModal v-model:show="showAddModal" :mask-closable="false" :auto-focus="false">
@@ -452,40 +470,44 @@ onMounted(() => { void loadMaterials() })
 </template>
 
 <style scoped>
-.board-material-panel { position: absolute; z-index: 20; top: 16px; left: 16px; display: flex; width: min(420px, calc(100% - 32px)); max-height: calc(100% - 32px); box-sizing: border-box; flex-direction: column; gap: 12px; padding: 14px; overflow: hidden; border: 1px solid var(--border, #d9dce5); border-radius: 14px; background: var(--surface, var(--bg)); color: var(--text); box-shadow: 0 16px 48px rgb(0 0 0 / 18%); }
+.board-material-panel { display: flex; width: min(420px, 100%); min-width: 0; min-height: 0; box-sizing: border-box; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid var(--border, #d9dce5); border-radius: 14px; background: var(--surface, var(--bg)); color: var(--text); box-shadow: 0 16px 48px rgb(0 0 0 / 18%); }
 .board-material-panel-header, .board-material-add-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .board-material-panel-header h2, .board-material-add-header h2 { margin: 0; color: var(--text-h, var(--text)); font-size: 1rem; font-weight: 700; }
-.board-material-close { color: var(--text-muted); }
+.board-material-panel-actions { display: flex; flex: none; align-items: center; gap: 4px; }
+.board-material-add, .board-material-close { color: var(--text-muted); }
+.board-material-add :deep(.n-icon) { font-size: 18px; }
 .board-material-scope { display: flex; width: fit-content; align-items: center; gap: 2px; padding: 3px; border: 1px solid color-mix(in srgb, var(--border) 78%, transparent); border-radius: 9px; background: color-mix(in srgb, var(--bg-soft) 65%, transparent); }
 .board-material-scope button { min-height: 28px; padding: 3px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); cursor: pointer; font: inherit; font-size: .78rem; }
 .board-material-scope button:hover, .board-material-scope button:focus-visible { color: var(--text); }
 .board-material-scope button.is-active { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); color: var(--accent); font-weight: 650; }
 .board-material-scope button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.board-material-panel-body { min-height: 140px; overflow-y: auto; overscroll-behavior: contain; }
+.board-material-panel > :not(.board-material-panel-body) { flex-shrink: 0; }
+.board-material-panel-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.board-material-panel-body::-webkit-scrollbar { display: none; }
 .board-material-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .board-material-card { position: relative; min-width: 0; overflow: hidden; border: 1px solid color-mix(in srgb, var(--border) 78%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--bg-soft) 40%, transparent); }
 .board-material-card:hover, .board-material-card:focus-within { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
 .board-material-card-open { display: flex; width: 100%; min-width: 0; flex-direction: column; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; }
 .board-material-card-open:disabled { cursor: default; opacity: .72; }
 .board-material-card-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.board-material-preview, .board-material-edit > img { display: grid; width: 100%; aspect-ratio: 1.25; place-items: center; overflow: hidden; background: color-mix(in srgb, var(--accent) 5%, var(--bg-soft)); }
-.board-material-preview img, .board-material-edit > img { width: 100%; height: 100%; object-fit: contain; }
-.board-material-card-footer { display: flex; min-width: 0; box-sizing: border-box; flex-direction: column; gap: 2px; padding: 8px 30px 8px 9px; }
-.board-material-card-footer strong { overflow: hidden; color: var(--text-h, var(--text)); font-size: .78rem; text-overflow: ellipsis; white-space: nowrap; }
+.board-material-preview { display: grid; width: 100%; aspect-ratio: 1.25; place-items: center; overflow: hidden; background: var(--bg-soft); }
+.board-material-preview img { width: 100%; height: 100%; object-fit: contain; }
+.board-material-card-footer { display: flex; min-width: 0; box-sizing: border-box; flex-direction: column; gap: 2px; padding: 8px 9px; }
+.board-material-card-footer strong, .board-material-rename-input { color: var(--text-h, var(--text)); font-size: .78rem; font-weight: 700; line-height: 1.3; }
+.board-material-card-footer strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-material-card-footer small { color: var(--text-muted); font-size: .68rem; }
 .board-material-menu { position: absolute; top: 5px; right: 5px; color: var(--text-muted); }
 .board-material-menu:hover { color: var(--text-h, var(--text)); }
-.board-material-edit { display: flex; min-height: 100%; flex-direction: column; gap: 8px; padding: 8px; }
-.board-material-edit > img { aspect-ratio: 1.25; border-radius: 6px; }
-.board-material-rename-input { width: 100%; box-sizing: border-box; padding: 6px 7px; border: 1px solid var(--accent); border-radius: 6px; outline: none; background: var(--surface, var(--bg)); color: var(--text); font: inherit; font-size: .78rem; }
+.board-material-rename-input { width: 100%; box-sizing: border-box; padding: 0; border: 0; border-radius: 2px; outline: 1px solid var(--accent); outline-offset: 3px; background: var(--surface, var(--bg)); font-family: inherit; }
 .board-material-state { display: grid; min-height: 140px; place-content: center; justify-items: center; gap: 7px; color: var(--text-muted); text-align: center; }
 .board-material-state p, .board-material-state span { margin: 0; font-size: .8rem; }
 .board-material-error { margin: 0; color: var(--nuvyn-negative, #c43c3c); font-size: .75rem; line-height: 1.4; }
-.board-material-panel-footer { padding-top: 2px; }
 .board-material-file-input { display: none; }
 .board-material-add-modal { display: grid; width: min(380px, calc(100vw - 32px)); box-sizing: border-box; gap: 14px; padding: 18px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface, var(--bg)); color: var(--text); box-shadow: 0 18px 52px rgb(0 0 0 / 22%); }
 .board-material-add-preview { display: grid; height: 150px; place-items: center; overflow: hidden; border: 1px solid color-mix(in srgb, var(--border) 72%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--accent) 5%, var(--bg-soft)); }
 .board-material-add-preview img { width: 100%; height: 100%; object-fit: contain; }
 .board-material-add-actions { display: flex; justify-content: flex-end; gap: 8px; }
-@media (max-width: 520px) { .board-material-panel { top: 8px; left: 8px; width: calc(100% - 16px); max-height: calc(100% - 16px); } }
+@media (any-pointer: coarse) {
+  .board-material-add, .board-material-close { width: 44px; height: 44px; }
+}
 </style>

@@ -95,7 +95,7 @@ async function chooseMenuOption(label: string): Promise<void> {
 }
 
 async function openAddModal(wrapper: VueWrapper): Promise<void> {
-  await wrapper.get('.board-material-panel-footer button').trigger('click')
+  await wrapper.get('.board-material-panel-header button[aria-label="board.materials_add"]').trigger('click')
   await settle()
 }
 
@@ -127,6 +127,7 @@ describe('BoardMaterialPanel', () => {
     expect(mocks.listBoardMaterials).toHaveBeenCalledWith(true)
     expect(wrapper.findAll('.board-material-card-open')).toHaveLength(2)
     expect(wrapper.findAll('.board-material-card-open img')).toHaveLength(2)
+    expect(wrapper.find('.board-material-card-footer small').exists()).toBe(false)
     expect(wrapper.find('.board-material-card-open img').attributes('src')).toMatch(/^data:image\/svg\+xml;charset=utf-8,/)
 
     await wrapper.get('.n-input[aria-label="board.materials_search"] input').setValue('arrow')
@@ -141,12 +142,13 @@ describe('BoardMaterialPanel', () => {
     await wrapper.findAll('.board-material-scope button')[1]!.trigger('click')
     expect(wrapper.findAll('.board-material-card-open')).toHaveLength(1)
     expect(wrapper.get('.board-material-card-open').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.board-material-card-footer small').text()).toBe('board.materials_archived')
     wrapper.unmount()
   })
 
   it('reads a valid SVG file, derives its name, and keeps an invalid file in the modal', async () => {
     const wrapper = await mountPanel()
-    await wrapper.get('.board-material-panel-footer button').trigger('click')
+    await wrapper.get('.board-material-panel-header button[aria-label="board.materials_add"]').trigger('click')
 
     const input = document.body.querySelector('input[type="file"]') as HTMLInputElement | null
     expect(input).not.toBeNull()

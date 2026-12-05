@@ -1184,7 +1184,6 @@ const STRINGS: Strings = {
   'board.open': { zh: '打开白板：{title}', en: 'Open Board: {title}' },
   'board.card_menu': { zh: '白板操作：{title}', en: 'Board actions: {title}' },
   'board.thumbnail_alt': { zh: '{title} 缩略图', en: '{title} thumbnail' },
-  'board.updated': { zh: '更新于 {date}', en: 'Updated {date}' },
   'board.rename_title': { zh: '重命名白板', en: 'Rename board' },
   'board.title_placeholder': { zh: '白板名称', en: 'Board title' },
   'board.title_label': { zh: '白板名称', en: 'Board title' },

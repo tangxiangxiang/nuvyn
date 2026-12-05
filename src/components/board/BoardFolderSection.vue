@@ -62,7 +62,7 @@ function onDrop(event: DragEvent, folder: BoardFolderSummary): void {
     <div class="board-folder-heading">
       <h3 id="board-folders-heading" class="board-subsection-label">{{ t('board.folders') }}</h3>
     </div>
-    <div class="board-folder-grid">
+    <div class="board-folder-grid board-home-grid">
       <article
         v-for="folder in props.folders"
         :key="folder.id"
@@ -105,7 +105,6 @@ function onDrop(event: DragEvent, folder: BoardFolderSummary): void {
 .board-folder-section { min-width: 0; }
 .board-folder-heading { display: flex; min-height: 34px; margin: 14px 0 10px; align-items: center; }
 .board-subsection-label { margin: 0; color: var(--text-muted); font-size: .82rem; font-weight: 650; letter-spacing: .01em; }
-.board-folder-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; }
 .board-folder-card {
   position: relative;
   display: flex;
@@ -122,11 +121,11 @@ function onDrop(event: DragEvent, folder: BoardFolderSummary): void {
   outline: none;
   transition: border-color .15s ease, background .15s ease, transform .15s ease;
 }
-.board-folder-card:hover {
+.board-folder-card:hover,
+.board-folder-card:focus-within {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
   background: color-mix(in srgb, var(--accent) 5%, var(--bg-soft));
 }
-.board-folder-card:hover { transform: translateY(-1px); }
 .board-folder-card.is-drag-over {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 10%, var(--bg-soft));
@@ -157,12 +156,8 @@ function onDrop(event: DragEvent, folder: BoardFolderSummary): void {
 .board-folder-menu:hover { background: var(--bg-soft); color: var(--text-h); }
 .board-folder-menu:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .board-folder-menu :deep(.n-icon) { font-size: 18px; }
-@media (max-width: 1279px) { .board-folder-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
-@media (max-width: 1023px) { .board-folder-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 767px) { .board-folder-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 600px) {
   .board-folder-heading { min-height: 28px; margin: 10px 0 8px; }
-  .board-folder-grid { grid-template-columns: minmax(0, 1fr); gap: 9px; }
   .board-folder-card { min-height: 60px; padding: 8px 42px 8px 12px; }
 }
 </style>

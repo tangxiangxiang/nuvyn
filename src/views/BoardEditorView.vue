@@ -759,6 +759,19 @@ const displayedSaveStatus = computed(() => {
   if (status.value !== 'ready') return null
   return saveState.value?.status ?? 'saved'
 })
+const hasRetryableSaveWarning = computed(() =>
+  displayedSaveStatus.value === 'error' || displayedSaveStatus.value === 'uncertain')
+const hasSaveWarning = computed(() =>
+  hasRetryableSaveWarning.value || recoveryUnavailable.value || displayedSaveStatus.value === 'conflict')
+const showSavingNotice = ref(false)
+const savingNoticeDelayMs = 650
+
+watch([displayedSaveStatus, hasSaveWarning, boardId], ([saveStatus, warning], _, onCleanup) => {
+  showSavingNotice.value = false
+  if (saveStatus !== 'saving' || warning) return
+  const timeout = setTimeout(() => { showSavingNotice.value = true }, savingNoticeDelayMs)
+  onCleanup(() => clearTimeout(timeout))
+})
 
 const hasSaveRisk = computed(() => {
   const state = saveState.value
@@ -1309,34 +1322,6 @@ onBeforeUnmount(() => {
     </section>
 
     <section v-else class="board-editor-surface" data-testid="board-editor-surface" :aria-label="t('board.editor_canvas_label')">
-      <div
-        v-if="displayedSaveStatus === 'saving'"
-        class="board-editor-save-notice"
-        data-testid="board-editor-save-notice"
-        role="status"
-        aria-live="polite"
-      >
-        {{ saveStatusLabel }}
-      </div>
-      <div
-        v-else-if="displayedSaveStatus === 'error' || displayedSaveStatus === 'uncertain'"
-        class="board-editor-save-notice is-error"
-        data-testid="board-editor-save-error"
-        role="alert"
-      >
-        <span>⚠ {{ saveStatusLabel }}</span>
-        <NButton text size="tiny" attr-type="button" @click="retrySave">{{ t('board.editor_retry_save') }}</NButton>
-      </div>
-      <div v-if="recoveryUnavailable" class="board-editor-save-notice is-error" data-testid="board-recovery-unavailable" role="alert">
-        ⚠ {{ t('board.editor_recovery_unavailable_short') }}
-      </div>
-      <div v-if="displayedSaveStatus === 'conflict'" class="board-editor-conflict" data-testid="board-editor-conflict" role="alert">
-        <p>{{ t('board.editor_conflict_detail') }}</p>
-        <div class="board-editor-actions">
-          <NButton attr-type="button" type="primary" @click="reloadServerVersion">{{ t('board.editor_reload_server') }}</NButton>
-          <NButton attr-type="button" @click="keepEditingLocally">{{ t('board.editor_keep_editing') }}</NButton>
-        </div>
-      </div>
       <ExcalidrawHost
         v-if="runtimeScene && session"
         ref="excalidrawHost"
@@ -1351,11 +1336,45 @@ onBeforeUnmount(() => {
         @ready="onHostReady"
         @error="onHostError"
       />
-      <BoardMaterialPanel
-        v-if="showMaterialPanel && status === 'ready'"
-        @close="showMaterialPanel = false"
-        @insert="insertBoardMaterial"
-      />
+      <div class="board-editor-overlays">
+        <div
+          v-if="hasSaveWarning || showSavingNotice"
+          class="board-editor-notices"
+          :class="{ 'has-warning': hasSaveWarning }"
+        >
+          <div
+            v-if="showSavingNotice && !hasSaveWarning"
+            class="board-editor-save-notice"
+            data-testid="board-editor-save-notice"
+            role="status"
+            aria-live="polite"
+          >{{ saveStatusLabel }}</div>
+          <div
+            v-if="hasRetryableSaveWarning"
+            class="board-editor-warning is-error"
+            data-testid="board-editor-save-error"
+            role="alert"
+          >
+            <span>⚠ {{ saveStatusLabel }}</span>
+            <NButton text size="tiny" attr-type="button" @click="retrySave">{{ t('board.editor_retry_save') }}</NButton>
+          </div>
+          <div v-if="displayedSaveStatus === 'conflict'" class="board-editor-warning board-editor-conflict" data-testid="board-editor-conflict" role="alert">
+            <p>{{ t('board.editor_conflict_detail') }}</p>
+            <div class="board-editor-actions">
+              <NButton attr-type="button" type="primary" @click="reloadServerVersion">{{ t('board.editor_reload_server') }}</NButton>
+              <NButton attr-type="button" @click="keepEditingLocally">{{ t('board.editor_keep_editing') }}</NButton>
+            </div>
+          </div>
+          <div v-if="recoveryUnavailable" class="board-editor-warning is-error" data-testid="board-recovery-unavailable" role="alert">
+            ⚠ {{ t('board.editor_recovery_unavailable_short') }}
+          </div>
+        </div>
+        <BoardMaterialPanel
+          v-if="showMaterialPanel && status === 'ready'"
+          @close="showMaterialPanel = false"
+          @insert="insertBoardMaterial"
+        />
+      </div>
       <AttachmentPickerDialog
         :show="showAttachmentPicker"
         target="board"
@@ -1377,9 +1396,20 @@ onBeforeUnmount(() => {
 .board-editor-state p { color: var(--text-muted, #6b7280); }
 .board-editor-recovery { min-height: 360px; }
 .board-editor-actions { display: flex; gap: .5rem; }
-.board-editor-conflict { position: absolute; z-index: 2; top: .75rem; right: .75rem; max-width: 28rem; padding: .75rem; border: 1px solid var(--border, #d1d5db); border-radius: .5rem; background: var(--surface, var(--bg)); box-shadow: 0 .5rem 1.5rem rgb(0 0 0 / 12%); }
+.board-editor-conflict .board-editor-actions { flex-wrap: wrap; }
 .board-editor-conflict p { margin: 0 0 .75rem; color: var(--text-h, inherit); }
 .board-editor-surface { position: relative; }
-.board-editor-save-notice { position: absolute; z-index: 3; top: 1rem; right: 1rem; display: flex; min-height: 32px; box-sizing: border-box; align-items: center; gap: .5rem; padding: .4rem .7rem; border: 1px solid color-mix(in srgb, var(--border) 78%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--surface, var(--bg)) 94%, transparent); color: var(--text-muted, #6b7280); box-shadow: 0 4px 16px rgb(0 0 0 / 8%); font-size: .78rem; backdrop-filter: blur(8px); }
-.board-editor-save-notice.is-error { border-color: color-mix(in srgb, var(--nuvyn-negative, #b42318) 34%, transparent); color: var(--nuvyn-negative, #b42318); }
+.board-editor-overlays { position: absolute; inset: 4.25rem 1rem 1rem; display: flex; align-items: flex-start; gap: .75rem; pointer-events: none; }
+.board-editor-overlays :deep(.board-material-panel) { position: relative; z-index: 20; max-height: 100%; pointer-events: auto; }
+.board-editor-notices { position: relative; z-index: 3; display: grid; order: 1; max-width: min(28rem, 100%); max-height: 100%; min-width: 0; justify-items: end; gap: .5rem; margin-left: auto; }
+.board-editor-notices.has-warning { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; pointer-events: auto; }
+.board-editor-notices.has-warning::-webkit-scrollbar { display: none; }
+.board-editor-save-notice { padding: .4rem .7rem; border-radius: 8px; background: var(--surface, var(--bg)); color: var(--text-muted); font-size: .78rem; }
+.board-editor-warning { max-width: 100%; box-sizing: border-box; padding: .65rem .75rem; border: 1px solid var(--border); border-radius: 8px; background: var(--surface, var(--bg)); font-size: .85rem; }
+.board-editor-warning.is-error { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; border-color: color-mix(in srgb, var(--nuvyn-negative) 34%, transparent); color: var(--nuvyn-negative); }
+@media (max-width: 760px) {
+  .board-editor-overlays { inset-inline: .5rem; flex-direction: column; }
+  .board-editor-notices { flex-shrink: 0; order: 0; }
+  .board-editor-notices:has(+ .board-material-panel) { max-height: 50%; }
+}
 </style>

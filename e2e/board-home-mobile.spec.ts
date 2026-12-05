@@ -47,7 +47,7 @@ test('Board Home fits a single canvas on desktop, tablet, and phone', async ({ p
         await expect(page.locator('.board-new-folder-button')).toBeInViewport({ ratio: 1 })
         await expect(page.locator('.board-new-button')).toBeInViewport({ ratio: 1 })
         await expect(card).toBeInViewport({ ratio: 1 })
-        await expect(page.locator('.board-pagination')).toBeInViewport({ ratio: 1 })
+        await expect(page.locator('.board-pagination')).toHaveCount(0)
       })
     }
   } finally {
@@ -55,7 +55,7 @@ test('Board Home fits a single canvas on desktop, tablet, and phone', async ({ p
   }
 })
 
-test('Board Home can scroll to the last canvas and pagination on a phone', async ({ page, request }) => {
+test('Board Home can scroll to the last canvas on a phone without single-page controls', async ({ page, request }) => {
   const boardIds: string[] = []
   try {
     for (let index = 0; index < 6; index++) {
@@ -71,9 +71,7 @@ test('Board Home can scroll to the last canvas and pagination on a phone', async
     await page.goto('/board')
     const cards = page.locator('.board-card')
     await expect(cards).toHaveCount(boardIds.length)
-    const pagination = page.locator('.board-pagination')
-    await expect(pagination).toBeVisible()
-    await expect(pagination).not.toBeInViewport()
+    await expect(page.locator('.board-pagination')).toHaveCount(0)
     const maxScroll = await page.evaluate(() => {
       const { scrollHeight, clientHeight } = document.documentElement
       return scrollHeight - clientHeight
@@ -89,12 +87,6 @@ test('Board Home can scroll to the last canvas and pagination on a phone', async
     await page.mouse.wheel(0, maxScroll * 2)
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(maxScroll)
     await expect(cards.last()).toBeInViewport({ ratio: 1 })
-    await expect(pagination).toBeInViewport({ ratio: 1 })
-    const pageButtons = pagination.locator('.n-pagination-item--button')
-    await expect(pageButtons).toHaveCount(2)
-    for (const button of await pageButtons.all()) {
-      await expect(button).toBeInViewport({ ratio: 1 })
-    }
   } finally {
     for (const id of boardIds) await deleteBoardIfExists(request, id)
   }
@@ -185,24 +177,7 @@ test('Board Home keeps a compact phone toolbar, complete previews, and folder ro
         .evaluate((element) => element.getBoundingClientRect().height)
       expect(folderHeight).toBeGreaterThanOrEqual(60)
       expect(folderHeight).toBeLessThanOrEqual(64)
-      const pagination = page.locator('.board-pagination')
-      await expect(pagination).toBeVisible()
-      await expect(pagination).toHaveCSS('flex-direction', 'row')
-      await expect(pagination.locator('.n-base-selection')).toHaveCount(0)
-      const pageLayout = await pagination.evaluate((element) => {
-        const total = element.querySelector<HTMLElement>('.board-pagination-meta')!.getBoundingClientRect()
-        const controls = element.querySelector<HTMLElement>('.n-pagination')!.getBoundingClientRect()
-        return {
-          totalTop: total.top,
-          controlsTop: controls.top,
-          totalRight: total.right,
-          controlsLeft: controls.left,
-          controlsRight: controls.right,
-        }
-      })
-      expect(Math.abs(pageLayout.totalTop - pageLayout.controlsTop)).toBeLessThanOrEqual(16)
-      expect(pageLayout.totalRight).toBeLessThanOrEqual(pageLayout.controlsLeft)
-      expect(pageLayout.controlsRight).toBeLessThanOrEqual(width + 1)
+      await expect(page.locator('.board-pagination')).toHaveCount(0)
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1)
     }
 
@@ -210,7 +185,7 @@ test('Board Home keeps a compact phone toolbar, complete previews, and folder ro
     await expect(page.locator('.board-home-subtitle')).toBeVisible()
     await expect(page.getByTestId('board-toolbar')).toHaveCSS('display', 'flex')
     await expect(page.locator('.board-sort-select')).toBeVisible()
-    await expect(page.locator('.board-pagination .n-base-selection')).toHaveCount(1)
+    await expect(page.locator('.board-pagination')).toHaveCount(0)
     const tabletAspectRatio = await page.locator('.board-card').filter({ hasText: title })
       .locator('.board-card-thumbnail').evaluate((element) => getComputedStyle(element).aspectRatio)
     const ratioParts = tabletAspectRatio.split('/').map((value) => Number.parseFloat(value.trim()))
@@ -219,4 +194,86 @@ test('Board Home keeps a compact phone toolbar, complete previews, and folder ro
     if (boardId) await request.delete(`/api/board/${encodeURIComponent(boardId)}`).catch(() => {})
     if (folderId) await request.delete(`/api/board-folders/${encodeURIComponent(folderId)}`).catch(() => {})
   }
+})
+
+test.describe('Board Home on touch devices', () => {
+  test.use({ hasTouch: true })
+
+  test('aligns loading, canvas, and folder grids and keeps long folder toolbars usable', async ({ page, request }) => {
+    const name = '跨平台系统架构设计与维护 · Architecture and platform maintenance for shared services'
+    const folderResponse = await request.post('/api/board-folders', { data: { name } })
+    expect(folderResponse.status()).toBe(201)
+    const { id: folderId } = await folderResponse.json()
+    const boardResponse = await request.post('/api/board', { data: { title: name, folderId: null } })
+    expect(boardResponse.status()).toBe(201)
+    const { metadata: { id: boardId } } = await boardResponse.json()
+    const viewports = [
+      { width: 1920, columns: 5 },
+      { width: 1440, columns: 5 },
+      { width: 1280, columns: 5 },
+      { width: 1024, columns: 4 },
+      { width: 768, columns: 3 },
+      { width: 700, columns: 2 },
+      { width: 375, columns: 1 },
+    ]
+    const columnWidths = (element: Element) => getComputedStyle(element).gridTemplateColumns
+    const skeleton = page.locator('.board-skeleton-grid')
+    const layouts = new Map<number, string>()
+    let release = () => {}
+    const loading = new Promise<void>((resolve) => { release = resolve })
+    await page.route(/\/api\/(?:board|board-folders)$/, async (route) => {
+      await loading
+      await route.continue()
+    }, { times: 2 })
+    try {
+      await page.goto('/board', { waitUntil: 'domcontentloaded' })
+      await expect(skeleton).toBeVisible()
+      for (const { width, columns } of viewports) {
+        await page.setViewportSize({ width, height: 900 })
+        const widths = await skeleton.evaluate(columnWidths)
+        expect(widths.split(' '), `${width}px grid`).toHaveLength(columns)
+        await expect(skeleton.locator('.board-skeleton-card:visible')).toHaveCount(columns)
+        layouts.set(width, widths)
+      }
+      release()
+      const card = page.locator(`[data-board-id="${boardId}"]`)
+      const folder = page.locator(`[data-folder-id="${folderId}"]`)
+      await expect(card).toBeVisible()
+      for (const { width } of viewports) {
+        await page.setViewportSize({ width, height: 900 })
+        expect(await page.locator('.board-gallery').evaluate(columnWidths)).toBe(layouts.get(width))
+        expect(await page.locator('.board-folder-grid').evaluate(columnWidths)).toBe(layouts.get(width))
+      }
+      for (const viewport of [{ width: 1024, height: 768 }, { width: 768, height: 1024 }]) {
+        await page.setViewportSize(viewport)
+        for (const menu of [card.locator('.board-card-menu'), folder.locator('.board-folder-menu')]) {
+          expect(Number(await menu.evaluate((element) => getComputedStyle(element).opacity))).toBeGreaterThan(0)
+          await menu.tap()
+          await expect(page.locator('.n-dropdown-menu:visible')).toHaveCount(1)
+          await page.locator('#board-all-heading').tap()
+          await expect(page.locator('.n-dropdown-menu:visible')).toHaveCount(0)
+        }
+      }
+
+      await folder.locator('.board-folder-open').tap()
+      await expect(page.locator('.board-breadcrumb-name')).toHaveAttribute('title', name)
+      for (const width of [1024, 768, 700, 601]) {
+        await page.setViewportSize({ width, height: 900 })
+        const toolbar = await page.getByTestId('board-toolbar').evaluate((element) => {
+          const box = (selector: string) => element.querySelector(selector)!.getBoundingClientRect()
+          return { titleEnd: box('h2').right, searchStart: box('.board-all-search').left,
+            searchWidth: box('.board-all-search').width, sortEnd: box('.board-sort-select').right,
+            toolbarEnd: element.getBoundingClientRect().right }
+        })
+        expect(toolbar.titleEnd).toBeLessThan(toolbar.searchStart)
+        expect(toolbar.searchWidth).toBeGreaterThanOrEqual(120)
+        expect(toolbar.sortEnd).toBeLessThanOrEqual(toolbar.toolbarEnd + 1)
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+      }
+    } finally {
+      release()
+      await deleteBoardIfExists(request, boardId)
+      await request.delete(`/api/board-folders/${folderId}`)
+    }
+  })
 })
