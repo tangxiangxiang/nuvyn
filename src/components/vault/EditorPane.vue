@@ -1319,6 +1319,8 @@ onMounted(() => {
     // do not flag every CJK lookalike as a source-code security warning.
     unicodeHighlight: { ambiguousCharacters: false },
     quickSuggestions: { other: true, comments: false, strings: false },
+    // Keep Tab on the snippet's placeholders while the user edits their text.
+    suggest: { snippetsPreventQuickSuggestions: true },
     suggestOnTriggerCharacters: true,
     // Monaco's built-in occurrence highlighter schedules a cancellable
     // promise on focus. Disposing the editor during a view-mode switch can

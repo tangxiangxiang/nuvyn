@@ -146,7 +146,9 @@ for (const label of Object.keys(defaults) as Array<keyof typeof defaults>) {
 for (const tabSize of [2, 4]) {
   test(`slash completion preserves an indented blank line and surrounding text with tab size ${tabSize}`, async ({ page, request }) => {
     const slug = `inbox/slash-indent-${tabSize}-${randomUUID().slice(0, 8)}`
-    const source = '# Before\n\n  \n\nAfter'
+    // Keep a matching word in the model after the placeholder text is replaced.
+    const source = '# Before\n\n  \n\nAfter Second'
+    const expected = '# Before\n\n  ::: flex direction=row gap=16\n  \n  Changed first\n  \n  Changed second\n  \n  :::\n  \n\nAfter Second'
     await createDoc(request, slug, source, [])
     try {
       await gotoVaultReady(page)
@@ -163,8 +165,11 @@ for (const tabSize of [2, 4]) {
       await page.keyboard.press('Tab')
       expect(await selected(page)).toBe('Second item')
       await page.keyboard.insertText('Changed second')
+      expect(await value(page)).toBe(expected)
       await page.keyboard.press('Tab')
-      expect(await value(page)).toBe('# Before\n\n  ::: flex direction=row gap=16\n  \n  Changed first\n  \n  Changed second\n  \n  :::\n  \n\nAfter')
+      expect(await value(page)).toBe(expected)
+      const cursor = await host(page).evaluate((el) => (el as any).__vueParentComponent.setupState.editor.getPosition())
+      expect(cursor).toMatchObject({ lineNumber: 10, column: 3 })
       await page.getByTestId('view-toggle').click()
       await expect(page.locator('.reading-pane .nuvyn-flex > p')).toHaveText(['Changed first', 'Changed second'])
     } finally { await request.delete(`/api/posts/${slug}`) }
