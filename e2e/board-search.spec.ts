@@ -377,6 +377,15 @@ test('Board body search reveals a distant element without saving navigation and 
         expect(savedViewport.zoom ?? 1).toBe(initialViewport.zoom)
         expect(savedViewport.scrollX ?? 0).toBe(initialViewport.scrollX)
         expect(savedViewport.scrollY ?? 0).toBe(initialViewport.scrollY)
+
+        // A deliberate fit after the search must replace the protected reference.
+        await page.keyboard.press('Shift+Digit1')
+        await expect.poll(async () => (await getBoard(request, boardId)).sceneRecord.revision)
+          .toBe(afterEdit.sceneRecord.revision + 1)
+        const fittedViewport = await readBoardRuntimeViewport(page)
+        const fittedBoard = await getBoard(request, boardId)
+        expect(fittedBoard.sceneRecord.scene.persistentAppState.viewport).toEqual(fittedViewport)
+        expect(fittedViewport.zoom).toBeLessThan(1)
       } finally {
         releaseSceneWrite?.()
         await sceneWriteFinished

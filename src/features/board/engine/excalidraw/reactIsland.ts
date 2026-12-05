@@ -298,6 +298,8 @@ function consumeViewportInteraction(
   if (viewport) navigation.interactionBaseline = viewport
 }
 
+const viewportButtonSelector = 'button.scroll-back-to-content, button.zoom-button'
+
 interface SearchRevealGeometry {
   elementId: string
   zoom: number
@@ -830,9 +832,25 @@ export async function mountExcalidrawIsland(
   }
   const revealTimers = new Set<ReturnType<typeof setTimeout>>()
   let spacePanActive = false
+  let viewportCommandTimer: ReturnType<typeof setTimeout> | undefined
   const markViewportInteraction = (): void => {
     searchNavigation.viewportInteractionSequence += 1
     searchNavigation.interactionBaseline = searchNavigation.captureCurrentViewport?.() ?? searchNavigation.interactionBaseline
+  }
+  const markViewportCommand = (): void => {
+    markViewportInteraction()
+    const sequence = searchNavigation.viewportInteractionSequence
+    clearTimeout(viewportCommandTimer)
+    viewportCommandTimer = setTimeout(() => {
+      if (sequence !== searchNavigation.viewportInteractionSequence) return
+      // A command can be a no-op. Don't leave its intent available to a resize or search reveal.
+      consumeViewportInteraction(searchNavigation, searchNavigation.captureCurrentViewport?.() ?? null)
+    }, 0)
+  }
+  const onViewportCommandClick = (event: MouseEvent): void => {
+    // Both Excalidraw layouts use the same classes. Capture click before React
+    // runs the native action, including activation by keyboard and touch.
+    if (event.target instanceof Element && event.target.closest(viewportButtonSelector)) markViewportCommand()
   }
   const finishPointerNavigation = (): void => {
     if (!searchNavigation.pointerNavigationActive) return
@@ -846,11 +864,9 @@ export async function mountExcalidrawIsland(
   }
   const onPointerDown = (event: PointerEvent): void => {
     const target = event.target instanceof Element ? event.target : null
-    const button = target?.closest('button')
-    const buttonLabel = `${button?.getAttribute('aria-label') ?? ''} ${button?.getAttribute('title') ?? ''} ${button?.textContent ?? ''}`
-    const zoomControl = /zoom|fit|缩放|放大|缩小|适合|适应|100%/iu.test(buttonLabel)
+    if (target?.closest(viewportButtonSelector)) return
     const handPan = currentAPI?.getAppState().activeTool.type === 'hand'
-    const isViewportGesture = event.button !== 0 || zoomControl || handPan || spacePanActive
+    const isViewportGesture = event.button !== 0 || handPan || spacePanActive
     if (!isViewportGesture) return
     if (!spacePanActive) markViewportInteraction()
     searchNavigation.pointerNavigationActive = true
@@ -861,7 +877,12 @@ export async function mountExcalidrawIsland(
       spacePanActive = true
       return
     }
-    if (['+', '-', '=', '0'].includes(event.key)) markViewportInteraction()
+    if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]')) return
+    const fitShortcut = event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
+      && ['Digit1', 'Digit2', 'Digit3'].includes(event.code)
+    const zoomShortcut = (event.metaKey || event.ctrlKey || event.shiftKey)
+      && ['Equal', 'Minus', 'Digit0', 'NumpadAdd', 'NumpadSubtract', 'Numpad0'].includes(event.code)
+    if (fitShortcut || zoomShortcut) markViewportCommand()
   }
   const onKeyUp = (event: KeyboardEvent): void => {
     if (event.key !== ' ') return
@@ -881,6 +902,7 @@ export async function mountExcalidrawIsland(
   options.container.addEventListener('pointerdown', onPointerDown, true)
   options.container.addEventListener('keydown', onKeyDown, true)
   options.container.addEventListener('keyup', onKeyUp, true)
+  options.container.addEventListener('click', onViewportCommandClick, true)
   view?.addEventListener('pointerup', finishPointerNavigation)
   view?.addEventListener('pointercancel', finishPointerNavigation)
   view?.addEventListener('touchend', finishPointerNavigation)
@@ -1181,6 +1203,7 @@ export async function mountExcalidrawIsland(
     unmount(): void {
       if (!mounted) return
       mounted = false
+      clearTimeout(viewportCommandTimer)
       searchNavigation.guard = null
       for (const timer of revealTimers) clearTimeout(timer)
       revealTimers.clear()
@@ -1200,6 +1223,7 @@ export async function mountExcalidrawIsland(
       options.container.removeEventListener('pointerdown', onPointerDown, true)
       options.container.removeEventListener('keydown', onKeyDown, true)
       options.container.removeEventListener('keyup', onKeyUp, true)
+      options.container.removeEventListener('click', onViewportCommandClick, true)
       view?.removeEventListener('pointerup', finishPointerNavigation)
       view?.removeEventListener('pointercancel', finishPointerNavigation)
       view?.removeEventListener('touchend', finishPointerNavigation)

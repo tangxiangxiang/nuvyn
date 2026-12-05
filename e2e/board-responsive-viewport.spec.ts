@@ -2,6 +2,7 @@ import { expect, test } from './fixtures/auth'
 import {
   createBoardThroughUi,
   deleteBoardIfExists,
+  drawRectangle,
   getBoard,
   goBackToBoardHome,
   readCheckpoint,
@@ -240,3 +241,82 @@ test('Board restores the same scene-space viewport across device sizes without p
     if (boardId) await deleteBoardIfExists(request, boardId)
   }
 })
+
+for (const { locale, hasTouch, viewport, scrollBackLabel } of [
+  { locale: 'en-US', hasTouch: false, viewport: { width: 1440, height: 900 }, scrollBackLabel: 'Scroll back to content' },
+  { locale: 'zh-CN', hasTouch: true, viewport: { width: 1024, height: 768 }, scrollBackLabel: '滚动回到内容' },
+]) {
+  test.describe(`native viewport controls on ${locale}`, () => {
+    test.use({ locale, hasTouch })
+
+    test('Board persists native scroll back to content when immediately leaving the editor', async ({ page, request }) => {
+      let boardId = ''
+      try {
+        await page.setViewportSize(viewport)
+        await page.goto('/board')
+        boardId = await createBoardThroughUi(page)
+        await drawRectangle(page)
+        await waitForBoardSaved(page)
+
+        const root = page.locator('[data-board-excalidraw-root]')
+        const scrollBack = root.locator('button.scroll-back-to-content')
+        await root.locator('button.zoom-in-button').click()
+        await page.mouse.move(700, 400)
+        await page.mouse.wheel(2400, 1600)
+        await expect(scrollBack).toBeVisible()
+        const offscreen = await readRuntimeViewport(page)
+        await expect.poll(async () => {
+          const { scene } = (await getBoard(request, boardId)).sceneRecord
+          return scene.persistentAppState.viewport
+        }).toEqual(offscreen)
+
+        await goBackToBoardHome(page)
+        await page.goto(`/board/${encodeURIComponent(boardId)}`)
+        await waitForEditorReady(page)
+        await expect(scrollBack).toBeVisible()
+        const before = (await getBoard(request, boardId)).sceneRecord
+
+        await expect(scrollBack).toHaveAccessibleName(scrollBackLabel)
+        if (hasTouch) await scrollBack.tap()
+        else await scrollBack.click()
+        await page.keyboard.press('g')
+        await page.keyboard.press('b')
+        await expect(page).toHaveURL(/\/board$/)
+
+        const after = (await getBoard(request, boardId)).sceneRecord
+        const readElements = (engineData: unknown) => {
+          const { elements } = engineData as {
+            elements: Array<{ x: number; y: number; width: number; height: number; boundElements: unknown }>
+          }
+          // Excalidraw's restore normalizes an unbound element from null to [].
+          return elements.map((element) => ({ ...element, boundElements: element.boundElements ?? [] }))
+        }
+        expect(readElements(after.scene.engineData)).toEqual(readElements(before.scene.engineData))
+        expect(after.revision).toBe(before.revision + 1)
+        expect(after.scene.persistentAppState.viewport?.zoom).toBeCloseTo(offscreen.zoom, 5)
+
+        await page.goto(`/board/${encodeURIComponent(boardId)}`)
+        await waitForEditorReady(page)
+        const restored = await readRuntimeViewport(page)
+        const [rectangle] = readElements(after.scene.engineData)
+        expect(rectangle).toBeDefined()
+        expect(Math.abs(restored.centerX - rectangle.x - rectangle.width / 2) + rectangle.width / 2)
+          .toBeLessThan(restored.viewportWidth / restored.zoom / 2)
+        expect(Math.abs(restored.centerY - rectangle.y - rectangle.height / 2) + rectangle.height / 2)
+          .toBeLessThan(restored.viewportHeight / restored.zoom / 2)
+        await expect(scrollBack).toBeHidden()
+        await page.reload()
+        await waitForEditorReady(page)
+        expect(await readRuntimeViewport(page)).toEqual(restored)
+        await page.setViewportSize({ width: 900, height: 800 })
+        await expect.poll(async () => (await readRuntimeViewport(page)).viewportWidth)
+          .not.toBe(restored.viewportWidth)
+        const resized = await readRuntimeViewport(page)
+        expect(Math.hypot(resized.centerX - restored.centerX, resized.centerY - restored.centerY)).toBeLessThan(10)
+        expect((await getBoard(request, boardId)).sceneRecord.revision).toBe(after.revision)
+      } finally {
+        if (boardId) await deleteBoardIfExists(request, boardId)
+      }
+    })
+  })
+}

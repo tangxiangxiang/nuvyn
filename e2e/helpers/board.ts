@@ -242,7 +242,7 @@ export async function drawRectangle(page: Page): Promise<void> {
   // The generic-shape trigger and the rectangle option share a test id in
   // Excalidraw. Use the accessible trigger so the helper remains stable
   // across Excalidraw toolbar markup changes.
-  await root.getByRole('button', { name: 'Rectangle', exact: true }).first().click()
+  await root.getByRole('button', { name: /^(Rectangle|矩形)$/ }).first().click()
   const canvas = root.locator('canvas.excalidraw__canvas.interactive')
   await expect(canvas).toBeVisible()
   const box = await canvas.boundingBox()
@@ -306,7 +306,7 @@ export function boardCard(page: Page, boardId: string) {
 }
 
 export async function goBackToBoardHome(page: Page): Promise<void> {
-  await openEditorMenuItem(page, /返回 Board|Back to boards/)
+  await openEditorMenuItem(page, /返回白板|Back to boards/)
   await expect(page).toHaveURL(/\/board$/)
   await expect(page.getByTestId('board-home')).toBeVisible()
 }
