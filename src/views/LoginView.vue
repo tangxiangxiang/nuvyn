@@ -1,17 +1,28 @@
 <script setup lang="ts">
 import BrandLogo from '../components/BrandLogo.vue'
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { NButton, NInput, type InputInst } from 'naive-ui'
 import { useRoute, useRouter } from 'vue-router'
 import { AuthApiError } from '../lib/auth-api'
 import { resolvePostAuthPath } from '../lib/defaultWorkspace'
 import { useAuth } from '../composables/useAuth'
 import { useI18n } from '../composables/useI18n'
+import { useToast } from '../composables/useToast'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuth()
 const { t } = useI18n()
+const toast = useToast()
+const expiryNoticeId = ref<number>()
+const expiryAnnouncement = computed(() => toast.toasts.value.find(({ id }) => id === expiryNoticeId.value)?.message ?? '')
+
+watch(() => route.query.reason, (reason, _, onCleanup) => {
+  if (reason !== 'expired') return
+  const noticeId = toast.info(t('auth.session_expired'), 8000)
+  expiryNoticeId.value = noticeId
+  onCleanup(() => toast.dismiss(noticeId))
+}, { immediate: true })
 
 const username = ref('')
 const password = ref('')
@@ -67,10 +78,8 @@ onMounted(() => usernameInput.value?.focus())
     <div class="auth-card">
       <h1 id="login-title">{{ t('auth.welcome_back') }}</h1>
       <p class="auth-subtitle">{{ t('auth.sign_in_description') }}</p>
+      <div class="sr-only" role="status">{{ expiryAnnouncement }}</div>
 
-      <p v-if="route.query.reason === 'expired'" class="auth-notice" role="status">
-        {{ t('auth.session_expired') }}
-      </p>
       <form class="auth-form" autocomplete="off" :aria-busy="auth.submitting.value" @submit.prevent="submit">
         <div class="auth-field">
           <label for="login-username">{{ t('auth.username') }}</label>

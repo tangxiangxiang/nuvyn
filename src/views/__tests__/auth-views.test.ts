@@ -7,6 +7,7 @@ import LoginView from '../LoginView.vue'
 import SetupView from '../SetupView.vue'
 import { useI18n } from '../../composables/useI18n'
 import { useTheme } from '../../composables/useTheme'
+import { useToast } from '../../composables/useToast'
 import { writeDefaultWorkspace } from '../../lib/defaultWorkspace'
 
 const mocks = vi.hoisted(() => ({
@@ -186,13 +187,34 @@ describe('LoginView', () => {
     mocks.route.query = { reason: 'expired' }
     mocks.auth.login.mockRejectedValue(new AuthApiError('database detail', 503, { code: 'auth-unavailable' }))
     const wrapper = mountLogin()
-    expect(wrapper.get('[role="status"]').text()).toContain('会话已过期')
+    expect(useToast().toasts.value).toEqual([
+      expect.objectContaining({ type: 'info', message: expect.stringContaining('会话已过期'), ttl: 8000 }),
+    ])
 
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(wrapper.get('[role="alert"]').text()).toContain('认证服务暂时不可用')
     expect(wrapper.get('[role="alert"]').text()).not.toContain('database detail')
     expect(wrapper.get('#login-username').attributes('aria-describedby')).toBeUndefined()
+  })
+
+  it('automatically clears the expiry toast without removing the login destination', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.route.query = { reason: 'expired', redirect: '/vault/a?view=read#section' }
+      mocks.auth.login.mockResolvedValue({ id: 1, username: 'owner' })
+      const wrapper = mountLogin()
+
+      expect(useToast().toasts.value).toHaveLength(1)
+      vi.advanceTimersByTime(8000)
+      expect(useToast().toasts.value).toHaveLength(0)
+
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(mocks.router.replace).toHaveBeenCalledWith('/vault/a?view=read#section')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('uses a safe fallback for malicious redirects and generic failures', async () => {

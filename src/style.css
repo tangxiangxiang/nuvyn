@@ -415,15 +415,6 @@ hr {
   font-size: 0.86rem;
   line-height: 1.5;
 }
-.auth-notice {
-  margin: -6px 0 16px;
-  padding: 8px 10px;
-  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
-  border-radius: 6px;
-  color: var(--text);
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  font-size: 0.8rem;
-}
 .auth-form {
   display: grid;
   gap: 14px;

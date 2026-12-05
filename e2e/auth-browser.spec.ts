@@ -436,7 +436,7 @@ test('real revoked session preserves a browser draft through expiry, login, and 
   const loginUrl = new URL(page.url())
   expect(loginUrl.searchParams.get('reason')).toBe('expired')
   expect(loginUrl.searchParams.get('redirect')).toBe(originalRoute)
-  await expect(page.locator('.auth-notice[role="status"]')).toContainText(/session expired/i)
+  await expect(page.locator('.n-message--info-type')).toContainText(/session expired/i)
 
   // Read the persistent recovery record while the workspace is gone. This
   // proves the transition flushed IndexedDB rather than merely leaving text
