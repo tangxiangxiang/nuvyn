@@ -63,28 +63,24 @@ The application still listens inside the container on `0.0.0.0:3000`.
 
 ## Upgrade
 
-These instructions cover the upgrade from Alpha.19 to Alpha.20. Record the
+These instructions cover the upgrade from Alpha.20 to Alpha.21. Record the
 current image tag, digest and database schema version, then stop Nuvyn and make
 a consistent backup before changing the image. Set `NUVYN_IMAGE` in the
-existing `.env` to the exact Alpha.20 tag:
+existing `.env` to the exact Alpha.21 tag:
 
 ```dotenv
-NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.20
+NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.21
 ```
 
-Alpha.20 advances the SQLite schema from v60 to v61 with
-`0061_diary_access_modes.sql`. The migration rebuilds the Diary access
-configuration table with mutually exclusive password-wrapped and
-server-master-key-wrapped DEK formats. Existing password-protected installations
-remain in Protected Mode with their original password-wrapped DEK. Newly
-initialized Diaries use Standard Mode. Both modes retain encryption at rest;
-switching modes rewraps the existing DEK and does not rewrite Diary entry or
-attachment ciphertext. Turning off Protected Mode requires the current Diary
-password to be verified again. Standard Mode relies on the persistent Nuvyn
-master key and the authenticated Nuvyn session; it does not provide an extra
-password barrier. The master key also protects AI credentials. Diary entries,
-attachments and Ledger records are retained. The migration and schema-version
-update run in one transaction.
+Alpha.21 advances the SQLite schema from v61 to v65 through migrations
+`0062_ai_profile_reasoning_effort.sql`, `0063_note_batch_journal.sql`,
+`0064_note_import.sql` and `0065_note_bundle_origin.sql`. They add AI profile
+reasoning configuration, durable Note batch and import recovery records,
+idempotency receipts, and a nullable Note Bundle origin field. Existing Notes,
+attachments, Diary records, Ledger transactions and balances, Board assets and
+history are retained. The normal migration runner applies migrations in order
+and records the schema version with each migration. Schema v65 requires a
+forward upgrade path.
 
 Before starting the new image, stop Nuvyn and back up the complete Content/Vault
 directory, including its `.git` history and hidden state, and the complete
@@ -117,12 +113,12 @@ bind mount.
 ## Rollback
 
 Do not assume that changing only the image tag is a safe rollback after a
-database migration. To roll back Alpha.20 to Alpha.19, stop Nuvyn and restore
+database migration. To roll back Alpha.21 to Alpha.20, stop Nuvyn and restore
 the matching pre-upgrade Content directory, `nuvyn-data` volume and key
 material from the backup. Then set the previous image tag in `.env`:
 
 ```dotenv
-NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.19
+NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.20
 ```
 
 ```bash
@@ -130,11 +126,11 @@ docker compose --env-file .env -f compose.production.yml pull
 docker compose --env-file .env -f compose.production.yml up -d
 ```
 
-Schema v61 is a forward migration; changing only the image tag is not a safe
-rollback. Start the Alpha.19 image only after restoring the matching backup.
+Schema v65 is a forward migration; changing only the image tag is not a safe
+rollback. Start the Alpha.20 image only after restoring the matching backup.
 Keep the pre-upgrade image digest and backup together so the database, Content
-and key material return to the same point in time. Alpha.19 cannot safely open
-the v61 database as a downgrade path.
+and key material return to the same point in time. Alpha.20 cannot safely open
+the v65 database as a downgrade path.
 
 ## Backup Before Upgrade
 

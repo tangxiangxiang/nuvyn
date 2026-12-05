@@ -5,40 +5,60 @@ the Nuvyn brand baseline may refer to Nuvyn as the historical product name.
 
 ## Unreleased
 
+## Nuvyn v0.1.0-alpha.21 — 2026-12-05
+
+Changes since `v0.1.0-alpha.20`.
+
 ### Added
 
 #### Note
 
-- Added single-file and batch Markdown import from Note folders, with reviewed name conflicts, supported sibling reference updates, and recoverable create-only writes (SQLite schema v64).
-- Added Markdown Bundle (.zip) export with verified local content dependencies, static Board SVGs, and a checksummed manifest.
-- Added Markdown Bundle v1 import with dependency validation, new Note and attachment identities, and recoverable create-only publication.
+- Added a searchable Markdown syntax guide with rendered examples and documentation for the current parser and slash-command registry.
+- Added Knowledge Integrity checks for saved Notes, including reference verification and source navigation.
+- Added cross-directory Note moves, file-tree multi-selection, and batch move and delete with impact previews.
+- Added single-file and batch Markdown import, plus portable Markdown Bundle and full project Folder Bundle import and export with dependency validation and recoverable publication.
 
-- Added an on-demand Knowledge Integrity report for saved Notes with reference verification and source navigation.
-- Added cross-directory Note folder moves, file-tree multi-selection, and batch move, archive, and delete with impact previews.
-- Added Note move reference maintenance for supported markup and durable batch progress checkpoints (SQLite schema v63).
-- Added a searchable Markdown syntax guide with independent source examples, safe Reader-rendered previews, and Vault-isolated Snippet / Include fixtures.
-- Documented current Markdown syntax, Flex parameters, editor hints and the live slash-command registry.
+#### Ledger
+
+- Added in-place loading of older account transactions while preserving each transaction's recorded post-transaction balance.
 
 ### Changed
 
 #### Note
 
-- Grouped slash commands into one searchable entry and added side-by-side source and preview on wide screens.
-- Expanded container, Code Group, Flex, Snippet and Include examples to match the current parsers.
+- Grouped slash commands into a searchable entry and refined the guide's examples, navigation and narrow-screen layout.
+
+#### Ledger
+
+- Refined read-only amount formatting, financial semantic colors, theme transitions and account detail presentation.
+
+#### Diary
+
+- Refined the shared Diary and Finance Calendar layout across desktop, tablet and mobile viewports.
+
+#### Board
+
+- Refined the responsive gallery, loading and empty states, and editor presentation.
 
 ### Fixed
 
 #### Note
 
-- Kept interrupted Markdown import staging outside the Note tree so ordinary partial writes can recover without weakening rollback protection for published Notes.
-- Hardened Folder Bundle recovery for empty and resource-only projects, preserved the ranged role of imported Includes across re-export, and applied the same server-side archive and image budgets to both Bundle downloads.
-- Hardened Markdown Bundle v1 import: preserve equivalent ambiguous links without silently rebinding, verify raster content with explicit limits, and resume durable directory rollback without removing unowned files.
-- Linked the Markdown Bundle README to its entry document, made manifest warnings specific to each export, and guarded ambiguous Note links against accidental rebinding.
-- Reused the Reader grammar for Note file-tree reference rewrites, including shared reference definitions and supported attachments.
-- Guarded affected Note paths after an interrupted batch and separated confirmed issues from unchecked references in Knowledge Integrity.
-- Reset article scrolling when switching entries or reopening the guide, and kept long articles scrollable on narrow screens.
-- Kept guide anchor navigation inside the article and blocked example links from navigating to Vault, Board, external sites or the underlying Note.
-- Removed the duplicate article heading and preserved exact Markdown when copying an individual source example.
+- Hardened Markdown and Folder Bundle validation, reference preservation, import recovery and crash-safe rollback for empty and resource-only projects.
+- Kept the Tab key within Markdown snippet placeholders while editing.
+
+#### Board
+
+- Persisted user-triggered native viewport commands while retaining search positioning and cross-device viewport adaptation.
+
+#### General
+
+- Automatically dismissed the session-expired notice after it had been displayed.
+
+### Migration
+
+- SQLite schema advances from v61 to v65 through migrations `0062_ai_profile_reasoning_effort.sql` to `0065_note_bundle_origin.sql`. These migrations add AI profile reasoning configuration, durable Note batch and import recovery records, import receipts, and a nullable Note Bundle origin field. Existing Notes, attachments, Ledger transactions, balances, Diary data, Board assets and history are retained.
+- **Backup recommended:** Before upgrading production, stop Nuvyn and make a consistent backup of the complete Content/Vault directory and `nuvyn-data` volume, including hidden files, Vault `.git` history, SQLite WAL/SHM files, Diary attachments, Board assets, and matching master-key material and deployment configuration. After the database advances to v65, switching only to the Alpha.20 image is not a safe rollback. Restore the complete matching pre-upgrade backup before starting Alpha.20.
 
 ## Nuvyn v0.1.0-alpha.20 — 2026-12-02
 
