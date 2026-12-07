@@ -539,7 +539,7 @@ The mandatory image-alt resource fixture is:
 ```markdown
 ![x `literal
 <<< @/examples/secret.ts
-literal`](foo)
+literal`](../../design/foo)
 ```
 
 The image token contains one real nested `code_inline`; its translated outer
@@ -551,29 +551,29 @@ the same zero-read result. A plain multiline image alt without a nested
 The mandatory image-label ownership fixture is:
 
 ```markdown
-![x `](foo)`](foo) `same`
+![x `](../../design/foo)`](../../design/foo) `same`
 ```
 
-The nested image child maps to `` `](foo)` ``, the outer image close is derived
+The nested image child maps to `` `](../../design/foo)` ``, the outer image close is derived
 from `image.content`, and the later top-level `` `same` `` maps after the full
 image surface. The cursor never rewinds and no future label-end scan remains.
 The source-context fixture with a multiline image alt assigns both the later
-`[Root](./root.md)` and `[[root-wiki]]` resolutions to `docs/root.md`.
+`[Root](../../design/root.md)` and `[[root-wiki]]` resolutions to `docs/root.md`.
 
 The mandatory label-ownership fixture is:
 
 ```markdown
-[x `](foo)`](foo) `literal
+[x `](../../design/foo)`](../../design/foo) `literal
 <<< @/examples/secret.ts
 literal`
 ```
 
-MarkdownIt produced the label `code_inline` content `](foo)` followed by the
+MarkdownIt produced the label `code_inline` content `](../../design/foo)` followed by the
 later real multiline `code_inline`. The outer link was finalized at its actual
 closing bracket; the resource resolver was not called, the expanded source was
 unchanged, and no placeholder was emitted. The malformed `{3-}` variant has
 the same zero-read result. The equivalent source-context fixture assigns both
-the later `[Root](./root.md)` and `[[root-wiki]]` resolutions to
+the later `[Root](../../design/root.md)` and `[[root-wiki]]` resolutions to
 `docs/root.md`. A nested emphasis label regression proves that non-code child
 markers are consumed without rebuilding MarkdownIt's inline parser.
 
@@ -589,7 +589,7 @@ MarkdownIt produced one link wrapper and one later real `code_inline`. The
 resource resolver was not called, the expanded source was byte-for-byte
 unchanged, and no `markdown-resource-error` placeholder was produced. The
 malformed `{3-}` variant has the same zero-read result. The source-context
-fixture with `[Root](./root.md)` and `[[root-wiki]]` assigns both later
+fixture with `[Root](../../design/root.md)` and `[[root-wiki]]` assigns both later
 resolutions to `docs/root.md`; the preceding link title cannot consume the
 real multiline code span. A matching image-title case uses the same helper
 ownership boundary.

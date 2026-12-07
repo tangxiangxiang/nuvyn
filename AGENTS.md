@@ -46,6 +46,18 @@ Run necessary validation when the user explicitly asks to commit, push, or relea
 
 After development changes, briefly report what changed, which files were affected, what the user should review, and which checks were run. If no tests were run, state: “Tests were not run; they are deferred to the commit-stage validation.” Never describe unrun tests as passing.
 
+## Software Entropy & Maintainability
+
+- Prefer the smallest change that satisfies the requirement. Avoid unnecessary abstractions, framework layers, and global state.
+- Reuse existing authoritative domain rules, components, and infrastructure. Keep one authoritative implementation per business invariant; align intentional platform or domain variants through explicit contracts and tests.
+- Remove superseded implementations only when safe. If compatibility requires retaining them, document their purpose and removal criteria.
+- Introduce dependencies only for a concrete need that existing capabilities cannot meet.
+- Respect the boundaries between `src/`, `server/`, `shared/`, and Workspaces. Justify new cross-layer dependencies and keep shared logic independent of browser or server infrastructure where practical.
+- Keep current documentation aligned with shipped behavior. Archive completed plans and superseded specifications while preserving historical references.
+- Refactor to reduce cognitive complexity, coupling, change impact, and maintenance cost, not merely file size or line count. Prefer incremental, behavior-preserving improvements.
+- Preserve essential complexity for correctness, data integrity, security, compatibility, and crash recovery. Never remove safety checks, historical recovery support, or regression coverage just to make code shorter.
+- Treat static-analysis findings as candidates until runtime, dynamic, test, and compatibility usage has been verified.
+
 ## Commit & Pull Request Guidelines
 
 Recent history follows Conventional Commit-style subjects such as `feat(ledger): ...`, `feat: ...`, and `fix: ...`; keep subjects imperative and scoped when useful. Pull requests should explain the user-visible outcome, note data or migration impact, list verification commands, link related issues, and include screenshots for UI changes. Never commit credentials, generated `dist/`, local databases, or private vault content.

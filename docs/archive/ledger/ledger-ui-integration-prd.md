@@ -1,7 +1,7 @@
 # Ledger — UI Integration PRD
 
 > [!IMPORTANT]
-> **Historical Planning Baseline / Implemented and evolved.** 本文保留 UI 接入阶段的产品决策与 review 记录；当前代码已经超出该 baseline。当前行为请参阅 [Ledger 用户指南](../user-guide/ledger.md)、[Ledger Architecture](../architecture/ledger.md) 和 [Ledger UI Language](ledger-ui-language.md)。
+> **Historical Planning Baseline / Implemented and evolved.** 本文保留 UI 接入阶段的产品决策与 review 记录；当前代码已经超出该 baseline。当前行为请参阅 [Ledger 用户指南](../../user-guide/ledger.md)、[Ledger Architecture](../../architecture/ledger.md) 和 [Ledger UI Language](../../design/ledger-ui-language.md)。
 
 ## 1. Status / review closure
 
@@ -78,7 +78,7 @@ Nuvyn 目前有一个看起来像 Ledger 的 Bills prototype，但它还不是�
 
 ## 4. User / usage model
 
-Ledger 面向单个 owner，是 Nuvyn Personal OS 的四个核心一级 Workspace 之一。完整的系统级产品定位见 [Nuvyn — Personal OS](../product.md)：
+Ledger 面向单个 owner，是 Nuvyn Personal OS 的四个核心一级 Workspace 之一。完整的系统级产品定位见 [Nuvyn — Personal OS](../../product.md)：
 
 ```text
 Note   → 我知道什么

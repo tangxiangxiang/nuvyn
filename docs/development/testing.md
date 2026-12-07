@@ -114,7 +114,7 @@ Crash recovery tests intentionally exercise real process boundaries and should r
 
 ## Icon policy
 
-Run `npm run lint:icons` after changing UI icon usage. `npm run lint:icons:strict` is available when auditing the whole icon system. The current baseline has a documented brand-constellation classification finding; do not treat it as permission for new violations. See [Icon Usage](../design/icon-usage.md) and [Known lint debt](../design/icon-system.md#known-lint-debt).
+Run `npm run lint:icons` after changing UI icon usage. `npm run lint:icons:strict` is available when auditing the whole icon system. See [Icon Usage](../design/icon-usage.md) and [icon lint coverage](../design/icon-system.md#phase-8-migration-closure).
 
 ## Packaged Docker Authentication Smoke
 
@@ -131,7 +131,7 @@ suite. The script verifies:
 - `NUVYN_AUTH_REVOKE_SESSIONS_ON_START=1` invalidation, followed by a real login; and
 - absence of the setup token, password, and captured session cookies in container logs.
 
-The CI Docker job also checks default/custom `NUVYN_PORT` (legacy `NUVYN_PORT`), loopback host
+The CI Docker job also checks default/custom `NUVYN_PORT`, loopback host
 publication, container `0.0.0.0` listener wiring, and explicit HTTPS public
 origin interpolation before running the packaged smoke.
 
@@ -139,8 +139,8 @@ origin interpolation before running the packaged smoke.
 
 The workflow runs static checks, unit tests, History integration, Recovery
 integration, the Draft Store browser suite, and the `e2e-application`
-application-level browser suite once on Ubuntu with Node.js 24. The application
-browser suite is split into two Playwright shards; its config keeps
+application browser suite on Ubuntu with Node.js 24. The application
+browser suite is split into four Playwright shards; its config keeps
 `workers: 1` because the tests share one server generation, Vault, and browser
 persistence within a shard.
 
@@ -151,4 +151,7 @@ lane disables checks, widens global timeouts, or uses `continue-on-error`.
 
 ## Before opening a change
 
-Use `npm ci` when validating lockfile reproducibility. Run the narrowest relevant tests during development, then the full typecheck, build, and unit/integration suite before handoff.
+Use `npm ci` when validating lockfile reproducibility. Follow the development
+and commit-stage testing strategy in [AGENTS.md](../../AGENTS.md#testing-guidelines):
+run focused checks during development as needed, validate cumulative changes at
+commit time, and prefer GitHub Actions for full-suite coverage.

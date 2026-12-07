@@ -1,7 +1,7 @@
 # Ledger — Historical Period Navigation PRD
 
 > [!IMPORTANT]
-> **Historical Planning Baseline / Implemented and evolved.** 本文记录历史期间导航的产品决策沿革，不是当前实现 authority。当前行为请参阅 [Ledger 用户指南](../user-guide/ledger.md) 和 [Ledger Architecture](../architecture/ledger.md)。
+> **Historical Planning Baseline / Implemented and evolved.** 本文记录历史期间导航的产品决策沿革，不是当前实现 authority。当前行为请参阅 [Ledger 用户指南](../../user-guide/ledger.md) 和 [Ledger Architecture](../../architecture/ledger.md)。
 
 **日期：** 2026-09-05
 

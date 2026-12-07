@@ -78,7 +78,6 @@ const emit = defineEmits<{
   'request-rename': [path: string, kind: 'file' | 'folder']
   delete: [path: string, kind: 'file' | 'folder']
   'request-move': [path: string, kind: 'file' | 'folder']
-  'archive-note': [path: string]
   move: [srcPath: string, targetFolder: string, srcKind: 'file' | 'folder']
   'create-in': [folder: string, kind: 'file' | 'folder']
   'export-document': [path: string]
@@ -500,7 +499,6 @@ function pinRow() {
         @open-context-menu="(p, kind, x, y) => emit('open-context-menu', p, kind, x, y)"
         @close-context-menu="emit('close-context-menu')"
         @request-move="(p, kind) => emit('request-move', p, kind)"
-        @archive-note="p => emit('archive-note', p)"
         @move="(src, folder, srcKind) => emit('move', src, folder, srcKind)"
         @create-in="(folder, kind) => emit('create-in', folder, kind)"
         @export-document="(p) => emit('export-document', p)"

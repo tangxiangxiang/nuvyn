@@ -12,9 +12,10 @@ so it does not start a second identical workflow run.
   Vitest lanes in parallel on Ubuntu with Node.js 24. Recovery remains the full
   crash-recovery suite.
 - `e2e-application` runs the complete application-level browser suite once on
-  Ubuntu with Node.js 24, split into two Playwright shards. Its config keeps
+  Ubuntu with Node.js 24, split into four Playwright shards. Its config keeps
   `fullyParallel: false`, `workers: 1`, and `retries: 0` because each shard
-  shares one server generation, Vault, and browser persistence.
+  shares one server generation, Vault, and browser persistence. Shard 2 also
+  runs the separate Ledger onboarding config.
 - `draft-store-e2e` runs the Draft Store browser suite once on Ubuntu with
   Node.js 24.
 - `platform-compatibility` runs only the targeted `test:platform-smoke` lane
@@ -31,7 +32,9 @@ not make critical lanes non-blocking or reduce assertions.
 
 ## Additional jobs
 
-- `docker-smoke` builds the production image, starts it with temporary writable mounts, and probes `/api/health`.
+- `docker-smoke` builds the production image, checks Compose wiring and
+  build-context exclusions, and runs packaged smoke coverage for authentication,
+  the Vault writer lifecycle, and Note Bundle import and crash recovery.
 - `visual` runs the Markdown visual baselines on macOS and uploads failure evidence.
 - Browser and visual jobs upload `test-results/` artifacts when failures occur.
 

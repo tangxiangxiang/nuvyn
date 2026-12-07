@@ -1,7 +1,7 @@
 # Nuvyn Ledger v1 Product Requirements
 
 > [!IMPORTANT]
-> **Historical Planning Baseline / Implemented and evolved.** 本文保留 Ledger v1 的产品定位与设计决策，不是当前用户行为或 runtime authority。当前行为请参阅 [Ledger 用户指南](../user-guide/ledger.md) 和 [Ledger Architecture](../architecture/ledger.md)。
+> **Historical Planning Baseline / Implemented and evolved.** 本文保留 Ledger v1 的产品定位与设计决策，不是当前用户行为或 runtime authority。当前行为请参阅 [Ledger 用户指南](../../user-guide/ledger.md) 和 [Ledger Architecture](../../architecture/ledger.md)。
 
 ## 文档信息
 
@@ -14,7 +14,7 @@
 - **实现约束：** 本文及其 L0 子 PRD 只定义契约，不直接修改生产代码、SQLite migration、API、测试或 UI
 - **配套文档：** [`L0 — Ledger Foundation PRD`](ledger-l0-foundation-prd.md)
 
-本文是 Ledger v1 范围内的产品 source of truth。本轮 Architecture Review remediation 已关闭产品层 P0 契约缺口，Product Review 结果为 PASS / Accepted。Nuvyn 的系统级产品定位和 Workspace 总表以 [Nuvyn — Personal OS](../product.md) 为准；本文只约束 Ledger 的财务语义。后续 Implementation Plan 可以决定实现顺序和文件落点，但不能改变本文或 L0 子 PRD 的财务语义；如果实现证据要求改变契约，必须先修订并重新评审 PRD。
+本文是 Ledger v1 范围内的产品 source of truth。本轮 Architecture Review remediation 已关闭产品层 P0 契约缺口，Product Review 结果为 PASS / Accepted。Nuvyn 的系统级产品定位和 Workspace 总表以 [Nuvyn — Personal OS](../../product.md) 为准；本文只约束 Ledger 的财务语义。后续 Implementation Plan 可以决定实现顺序和文件落点，但不能改变本文或 L0 子 PRD 的财务语义；如果实现证据要求改变契约，必须先修订并重新评审 PRD。
 
 ## 1. 产品定位
 
@@ -43,8 +43,8 @@ Ledger 继续遵循 Nuvyn 的产品边界：single-owner、self-hosted、private
 | `src/views/BillsTransactionsView.vue` | 只展示 mock 交易；新增、支出/收入筛选和日期筛选仍 disabled | Transactions 是 v1 的核心写入与查询页面 |
 | `src/features/bills/mockData.ts` | 明确声明 fixture 无持久化；交易类型只有 `income/expense`；金额是 JS `number` | 不能直接作为生产领域模型或金额存储协议 |
 | `src/features/bills/aggregations.ts` | 聚合的是已渲染账户的 mock balance，并允许 fallback debt | 生产 Dashboard 必须从 SQLite 账户和交易记录推导，不保存统计快照 |
-| [`src/router/index.ts`](../../src/router/index.ts) | 当前路由为 `/bills` 和 `/bills/transactions` | `Ledger` 是 canonical domain name；旧 Bills 路径在独立迁移任务前保留兼容策略 |
-| [`server/db.ts`](../../server/db.ts) 与 `server/migrations/` | 已有有序 SQLite migration、WAL、foreign keys 和测试数据库注入能力 | Ledger 可以沿用现有存储边界，不需要 Markdown 账单文件 |
+| [`src/router/index.ts`](../../../src/router/index.ts) | 当前路由为 `/bills` 和 `/bills/transactions` | `Ledger` 是 canonical domain name；旧 Bills 路径在独立迁移任务前保留兼容策略 |
+| [`server/db.ts`](../../../server/db.ts) 与 `server/migrations/` | 已有有序 SQLite migration、WAL、foreign keys 和测试数据库注入能力 | Ledger 可以沿用现有存储边界，不需要 Markdown 账单文件 |
 
 当前原型可以说明视觉方向，但不能证明以下产品闭环已经成立：账户余额、负债、信用卡还款、转账、余额调整、CRUD、重启持久化和 Dashboard 真实聚合。
 

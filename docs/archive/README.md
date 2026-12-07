@@ -9,6 +9,9 @@ Nuvyn runtime authority.
 ## Collections
 
 - [`diary/`](diary/README.md) — completed Diary planning and implementation lineage, grouped by phase.
+- [`shiki/`](shiki/README.md) — syntax highlighting migration and H0–H8 records.
+- [`markdown-extensions/`](markdown-extensions/README.md) — Markdown extension plans, implementation and release-gate records.
+- [`ledger/`](ledger/README.md) — completed Ledger planning and implementation lineage.
 - [`plans/`](plans/) — dated implementation plans.
 - [`specs/`](specs/) — dated designs and feature specifications.
 - [`implementation-records/`](implementation-records/) — point-in-time implementation and audit records.

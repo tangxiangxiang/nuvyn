@@ -19,7 +19,6 @@ import { applyNoteBatch, createPost, createFolder as createFolderApi, patchPost,
 import { suggestSlug } from '../../lib/ai-api'
 import { isSlugSegment, toLocalSlug } from '../../lib/slug'
 import { useScopeFilter } from '../../composables/vault/useScopeFilter'
-import { useArchiveNote } from '../../composables/vault/useArchiveNote'
 import { getFallbackVaultFileChanges } from '../../composables/vault/context/fileChanges'
 import { useOptionalVaultContext } from '../../composables/vault/context/useVaultContext'
 import { useI18n } from '../../composables/useI18n'
@@ -52,7 +51,6 @@ const emit = defineEmits<{
 
 const { confirm } = useConfirm()
 const { prompt } = usePrompt()
-const { archive: archiveNote } = useArchiveNote()
 const toast = useToast()
 const { t } = useI18n()
 const { compactFileTree } = useFileTreePreferences()
@@ -845,19 +843,6 @@ async function onMove(srcPath: string, targetFolder: string, srcKind: 'file' | '
   }
 }
 
-// Legacy event bridge retained for callers that still use the archive
-// compatibility workflow. Current tree menus use ordinary move actions.
-async function onArchiveNote(path: string) {
-  const movedPath = await archiveNote(path)
-  if (!movedPath) return
-  if (!lifecycle) {
-    emit('refresh')
-    if (props.currentPath === path) emit('select', movedPath)
-  }
-  updateMetadataDraftPath(path, movedPath)
-  await revealPath(movedPath)
-}
-
 async function onCreateIn(folder: string, kind: 'file' | 'folder') {
   if (classifyDiaryPath(folder) !== 'outside') {
     toast.error(t('file_tree.diary_generic_create_disabled'))
@@ -990,7 +975,6 @@ async function onCreateIn(folder: string, kind: 'file' | 'folder') {
         @move="onMove"
         @request-move="openSingleMove"
         @create-in="onCreateIn"
-        @archive-note="onArchiveNote"
         @export-document="(path) => emit('export-document', path)"
         @export-folder="(path) => emit('export-folder', path)"
         @import-documents="(folder) => emit('import-documents', folder)"

@@ -1,7 +1,7 @@
 # L0 — Ledger Foundation PRD
 
 > [!IMPORTANT]
-> **Historical Planning Baseline / Implemented and evolved.** 本文保留 L0 领域与架构决策的历史记录；当前实现已继续演进。当前行为请参阅 [Ledger 用户指南](../user-guide/ledger.md) 和 [Ledger Architecture](../architecture/ledger.md)。
+> **Historical Planning Baseline / Implemented and evolved.** 本文保留 L0 领域与架构决策的历史记录；当前实现已继续演进。当前行为请参阅 [Ledger 用户指南](../../user-guide/ledger.md) 和 [Ledger Architecture](../../architecture/ledger.md)。
 
 ## 文档信息
 

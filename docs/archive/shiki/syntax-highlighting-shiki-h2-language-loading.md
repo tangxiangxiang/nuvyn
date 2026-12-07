@@ -273,7 +273,7 @@ The H2 Markdown tests render this shape with a resolver spy:
 ````markdown
 [[Some Note]]
 
-[Standard Link](some-note.md)
+[Standard Link](../../design/some-note.md)
 
 ```js
 const value = 1

@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
-import { flushPromises } from "@vue/test-utils"
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import FileTree from '../FileTree.vue'
 import type { TreeNode } from '../../../lib/api'
 import * as api from '../../../lib/api'
@@ -10,12 +9,6 @@ import { useI18n } from '../../../composables/useI18n'
 
 installDialogMocks()
 
-// Per-test toast spies. We can't rely on dialogStubs.toast — its
-// vi.mock factory targets a specific module path, and the install-time
-// helper doesn't actually intercept the live useToast() the way some
-// other suites assume. No existing test in this folder asserts on
-// toast.success/error (verified by grep), so we set up a local spy here
-// that this file fully controls.
 const toastSpy = {
   info: vi.fn(),
   success: vi.fn(),
@@ -40,12 +33,24 @@ const TREE: TreeNode[] = [
         ],
       },
       { kind: 'folder', name: 'literature', path: 'literature', children: [] },
-      { kind: 'folder', name: 'archive', path: 'archive', children: [] },
+      { kind: 'folder', name: 'archive', path: 'archive', children: [
+        { kind: 'file', name: 'already-there', path: 'archive/already-there', title: 'Already there', mtime: 0 },
+      ] },
     ],
   },
 ]
 
-describe('FileTree archive-note', () => {
+async function dropOnArchive(wrapper: VueWrapper, source: string) {
+  await wrapper.get('[data-tree-key="folder:archive"]').trigger('drop', {
+    dataTransfer: {
+      getData: (key: string) => key === 'text/x-nuvyn-path' ? source
+        : key === 'text/x-nuvyn-kind' ? 'file' : '',
+    },
+  })
+  await flushPromises()
+}
+
+describe('FileTree moves to Archive', () => {
   beforeEach(() => {
     useI18n().setLocale('zh')
     localStorage.clear()
@@ -57,18 +62,15 @@ describe('FileTree archive-note', () => {
     document.querySelectorAll('.tree-context-menu').forEach((el) => el.remove())
   })
 
-  it('moves an inbox file to archive/<name> via patchPost and toasts success', async () => {
+  it('moves an inbox file to archive/<name> via patchPost and refreshes the tree', async () => {
     const patchSpy = vi.spyOn(api, 'patchPost').mockResolvedValue({
       path: 'archive/foo', title: 'foo', created: '', updated: '', tags: [], size: 0, mtime: 0,
     })
 
     const w = mount(FileTree, { props: { tree: TREE, currentPath: null } })
-    const vm = w.vm as any
-    await vm.onArchiveNote('inbox/foo')
-    await flushPromises()
+    await dropOnArchive(w, 'inbox/foo')
 
     expect(patchSpy).toHaveBeenCalledWith('inbox/foo', { targetPath: 'archive/foo' })
-    expect(toastSpy.success).toHaveBeenCalledWith('已归档')
     expect(w.emitted('refresh')).toBeTruthy()
     // currentPath is null in this case, so no select emit.
     expect(w.emitted('select')).toBeFalsy()
@@ -81,9 +83,7 @@ describe('FileTree archive-note', () => {
     })
 
     const w = mount(FileTree, { props: { tree: TREE, currentPath: 'inbox/foo' } })
-    const vm = w.vm as any
-    await vm.onArchiveNote('inbox/foo')
-    await flushPromises()
+    await dropOnArchive(w, 'inbox/foo')
 
     expect(w.emitted('refresh')).toBeTruthy()
     expect(w.emitted('select')!.at(-1)).toEqual(['archive/foo'])
@@ -96,12 +96,9 @@ describe('FileTree archive-note', () => {
     })
 
     const w = mount(FileTree, { props: { tree: TREE, currentPath: 'inbox/foo' } })
-    const vm = w.vm as any
-    await vm.onArchiveNote('inbox/foo')
-    await flushPromises()
+    await dropOnArchive(w, 'inbox/foo')
 
     expect(w.emitted('select')!.at(-1)).toEqual(['archive/foo-2'])
-    expect(toastSpy.success).toHaveBeenCalledWith('已归档到 archive/foo-2')
     w.unmount()
   })
 
@@ -111,9 +108,7 @@ describe('FileTree archive-note', () => {
     })
 
     const w = mount(FileTree, { props: { tree: TREE, currentPath: 'inbox/draft/draft-foo' } })
-    const vm = w.vm as any
-    await vm.onArchiveNote('inbox/draft/draft-foo')
-    await flushPromises()
+    await dropOnArchive(w, 'inbox/draft/draft-foo')
 
     expect(patchSpy).toHaveBeenCalledWith('inbox/draft/draft-foo', { targetPath: 'archive/draft-foo' })
     expect(w.emitted('select')!.at(-1)).toEqual(['archive/draft-foo'])
@@ -126,37 +121,31 @@ describe('FileTree archive-note', () => {
     })
 
     const w = mount(FileTree, { props: { tree: TREE, currentPath: 'inbox/other' } })
-    const vm = w.vm as any
-    await vm.onArchiveNote('inbox/foo')
-    await flushPromises()
+    await dropOnArchive(w, 'inbox/foo')
 
     expect(w.emitted('refresh')).toBeTruthy()
     expect(w.emitted('select')).toBeFalsy()
     w.unmount()
   })
 
-  it('surfaces a failed archive as a toast.error', async () => {
+  it('surfaces a failed move as a toast.error', async () => {
     vi.spyOn(api, 'patchPost').mockRejectedValue(new Error('boom'))
 
     const w = mount(FileTree, { props: { tree: TREE, currentPath: null } })
-    const vm = w.vm as any
-    await vm.onArchiveNote('inbox/foo')
-    await flushPromises()
+    await dropOnArchive(w, 'inbox/foo')
 
-    expect(toastSpy.error).toHaveBeenCalledWith('归档失败：boom')
+    expect(toastSpy.error).toHaveBeenCalledWith('移动失败：boom')
     expect(toastSpy.success).not.toHaveBeenCalled()
     w.unmount()
   })
 
   it('does not call patchPost when the source path is already in archive (defensive)', async () => {
-    // The compatibility handler must reject an archive source rather than
-    // round-trip to PATCH with targetPath === src.
+    // Dropping onto the current parent must not send a PATCH.
     const patchSpy = vi.spyOn(api, 'patchPost').mockResolvedValue({
       path: 'archive/foo', title: 'foo', created: '', updated: '', tags: [], size: 0, mtime: 0,
     })
     const w = mount(FileTree, { props: { tree: TREE, currentPath: null } })
-    const vm = w.vm as any
-    await vm.onArchiveNote('archive/foo')
+    await dropOnArchive(w, 'archive/already-there')
 
     expect(patchSpy).not.toHaveBeenCalled()
     expect(toastSpy.success).not.toHaveBeenCalled()

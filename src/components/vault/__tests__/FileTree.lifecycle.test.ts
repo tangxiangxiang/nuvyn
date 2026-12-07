@@ -137,35 +137,56 @@ describe('FileTree lifecycle presentation', () => {
     wrapper.unmount()
   })
 
-  it('reveals an archived non-current note without changing the current selection', async () => {
+  it('reveals a note moved to Archive through its context menu without changing the current selection', async () => {
     HTMLElement.prototype.scrollIntoView = vi.fn()
-    let wrapper: any
-    const renameFile = vi.fn(async () => {
+    const request: api.NoteBatchRequest = {
+      action: 'move', entries: [{ path: 'inbox/to-archive', kind: 'file' }], destination: 'archive',
+    }
+    const entries = [{ ...request.entries[0]!, target: 'archive/to-archive' }]
+    const plan: api.NoteBatchPreview = {
+      request, entries, markdownPaths: ['inbox/to-archive'], fileCount: 1, folderCount: 0,
+      referencePaths: [], skippedSources: [], revision: 'preview',
+    }
+    const preview = vi.spyOn(api, 'previewNoteBatch').mockResolvedValueOnce(plan)
+    const applyBatch = vi.fn(async () => {
       await wrapper.setProps({ tree: ARCHIVED_TREE })
-      return { path: 'archive/to-archive', title: 'To archive' } as PostSummary
+      return { entries, mappings: [{ from: 'inbox/to-archive', to: 'archive/to-archive' }], updatedReferences: [] }
     })
-    wrapper = mount(FileTree, {
+    const wrapper = mount(FileTree, {
       props: { tree: TREE, currentPath: 'inbox/other' },
+      attachTo: document.body,
       global: {
         provide: {
-          [VaultContextKey as symbol]: {
-            lifecycle: { renameFile },
-            fileChanges: createVaultFileChanges(),
-          },
+          [VaultContextKey as symbol]: { lifecycle: { applyBatch }, fileChanges: createVaultFileChanges() },
         },
       },
     })
-
-    await (wrapper.vm as any).onArchiveNote('inbox/to-archive')
+    await wrapper.get('[data-tree-key="file:inbox/to-archive"]').trigger('contextmenu')
+    Array.from(document.querySelectorAll<HTMLButtonElement>('.tree-context-menu button'))
+      .find(button => button.textContent?.includes('移动文档'))!.click()
     await nextTick()
+    const dialog = document.querySelector('[data-testid="note-batch-dialog"]')!
+    const destination = Array.from(dialog.querySelectorAll<HTMLElement>('.n-tree-node-content'))
+      .find(node => node.textContent?.trim() === 'archive')!
+    destination.click()
+    await nextTick()
+    const click = (label: string) => Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
+      .find(button => button.textContent?.trim() === label)!.click()
+    click('检查影响')
+    await flushPromises()
+    expect(preview).toHaveBeenCalledExactlyOnceWith(request)
+    expect(dialog.textContent).toContain('inbox/to-archive → archive/to-archive')
+    click('确认执行')
+    await flushPromises()
 
-    expect(renameFile).toHaveBeenCalledWith('inbox/to-archive', { targetPath: 'archive/to-archive' })
+    expect(applyBatch).toHaveBeenCalledExactlyOnceWith(plan, true)
     expect(wrapper.find('[data-tree-key="file:archive/to-archive"]').exists()).toBe(true)
     expect(wrapper.find('[data-tree-key="file:inbox/other"]').classes()).toContain('active')
     expect(wrapper.emitted('select')).toBeUndefined()
     expect(JSON.parse(localStorage.getItem('nuvyn.vault.expandedPaths') ?? '[]'))
       .toContain('archive')
     wrapper.unmount()
+    preview.mockRestore()
   })
 
   it('uses the edited slug as the title after a translated slug is changed', async () => {
