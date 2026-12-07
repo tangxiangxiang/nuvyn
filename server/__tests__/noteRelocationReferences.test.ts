@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { analyzeDirectMarkdownReferences, analyzeMarkdownDependencies } from '../../src/lib/markdownDependencies'
+import { analyzeDirectMarkdownReferences, analyzeMarkdownDependencies } from '../../shared/markdown/markdownDependencies'
 import { createNoteRelocationReferencePlanner } from '../noteRelocationReferences'
 
 describe('safe Note relocation with the Reader grammar', () => {

@@ -5,7 +5,7 @@ import matter from 'gray-matter'
 import { Hono } from 'hono'
 import { isInArchive } from '../../shared/archiveProtocol.js'
 import { classifyDiaryPath } from '../../shared/diaryProtocol.js'
-import type { PostDetail, PostSummary, SavePostResult } from '../../src/lib/api.js'
+import type { PostDetail, PostSummary, SavePostResult } from '../../shared/noteApiProtocol.js'
 import {
   deleteDocumentMetadata,
   createDocumentMetadata,

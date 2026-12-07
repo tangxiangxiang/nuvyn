@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Highlighter } from 'shiki'
 import { render } from '../markdown'
-import { __testing__ as containerTesting } from '../markdownContainers'
+import { __testing__ as containerTesting } from '../../../shared/markdown/markdownContainers'
 import { __testing__ as shikiTesting } from '../shiki'
 
 function installFakeShikiRuntime() {

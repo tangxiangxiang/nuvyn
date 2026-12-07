@@ -1,7 +1,7 @@
 import { parse as parseCss } from 'postcss'
 import { detectNoteImageFormat, NOTE_IMAGE_UPLOAD_MAX_BYTES } from '../../shared/noteImageProtocol'
 import { sanitizeStaticNoteSvg } from '../../shared/noteSvg'
-import { isAllowedResourcePath, resolveLogicalResourceReference } from './markdownResources'
+import { isAllowedResourcePath, resolveLogicalResourceReference } from '../../shared/markdown/markdownResources'
 import { authFetch } from './auth-session'
 
 export const HTML_EXPORT_LIMITS = Object.freeze({ resourceBytes: NOTE_IMAGE_UPLOAD_MAX_BYTES, totalBytes: 64 * 1024 * 1024, resources: 128, widgets: 32, elements: 100_000, timeoutMs: 15_000, transactionMs: 45_000 })

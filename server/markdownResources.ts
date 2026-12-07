@@ -9,13 +9,13 @@ import { getDb } from './db.js'
 import {
   MarkdownResourceError, MAX_INCLUDE_BYTES, MAX_SNIPPET_BYTES, isAllowedResourcePath, imageMimeTypeForPath,
   type MarkdownResourceKind,
-} from '../src/lib/markdownResources.js'
+} from '../shared/markdown/markdownResources.js'
 
 export {
   MarkdownResourceError, MAX_SNIPPET_BYTES, MAX_INCLUDE_BYTES,
   SNIPPET_EXTENSIONS as MARKDOWN_RESOURCE_SNIPPET_EXTENSIONS,
   IMAGE_MIME_BY_EXTENSION as MARKDOWN_RESOURCE_IMAGE_MIME_BY_EXTENSION,
-} from '../src/lib/markdownResources.js'
+} from '../shared/markdown/markdownResources.js'
 export type { MarkdownResourceKind }
 export const MAX_IMAGE_BYTES = NOTE_IMAGE_UPLOAD_MAX_BYTES
 

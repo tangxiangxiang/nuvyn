@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { analyzeMarkdownDependencies } from '../markdownDependencies'
+import { analyzeMarkdownDependencies } from '../../../shared/markdown/markdownDependencies'
 import { renderWithHeadingSources } from '../markdown'
-import { MarkdownResourceError, type MarkdownResourceResolver } from '../markdownResources'
+import { MarkdownResourceError, type MarkdownResourceResolver } from '../../../shared/markdown/markdownResources'
 import { findIntegrityReferenceOffset } from '../integrityReferenceLocation'
 
 const resources = (files: Record<string, string> = {}): MarkdownResourceResolver => ({

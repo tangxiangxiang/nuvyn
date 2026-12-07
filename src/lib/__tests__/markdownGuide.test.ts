@@ -4,7 +4,7 @@ import MarkdownIt from 'markdown-it'
 import { describe, expect, it } from 'vitest'
 import { render } from '../markdown'
 import { parseFenceMeta } from '../../../shared/markdown/fenceMeta'
-import { parseMarkdownResourceDirective, type MarkdownResourceResolver } from '../markdownResources'
+import { parseMarkdownResourceDirective, type MarkdownResourceResolver } from '../../../shared/markdown/markdownResources'
 import { __testing__ as headingTesting } from '../../../shared/markdown/markdownHeadings'
 
 // Extract the actual fenced examples with Markdown-it; all syntax assertions

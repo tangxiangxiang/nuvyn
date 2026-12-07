@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { NOTE_BUNDLE_LIMITS } from '../shared/noteBundleLimits.js'
-import { analyzeDirectMarkdownReferences } from '../src/lib/markdownDependencies.js'
+import { analyzeDirectMarkdownReferences } from '../shared/markdown/markdownDependencies.js'
 
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 const pattern = new RegExp('^([mi]):(' + uuid + '):([1-9][0-9]?)(?::([0-9a-f]{64}))?$', 'u')

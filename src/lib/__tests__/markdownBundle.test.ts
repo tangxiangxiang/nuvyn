@@ -7,7 +7,7 @@ import { createWikiTargetResolver } from '../../../shared/linkResolve'
 import { buildMarkdownBundle, type MarkdownBundleSources } from '../markdownBundle'
 import { assertBundlePath, assertUniqueBundlePaths, createMarkdownBundleZip } from '../markdownBundleZip'
 import type { DocumentExportSnapshot } from '../documentExport'
-import { analyzeDirectMarkdownReferences } from '../markdownDependencies'
+import { analyzeDirectMarkdownReferences } from '../../../shared/markdown/markdownDependencies'
 
 const boardId = '8a1c2544-dad0-4f20-a593-7bbc59882921'
 const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>')

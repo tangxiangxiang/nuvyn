@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import MarkdownIt from 'markdown-it'
 import { render } from '../markdown'
-import { calloutPlugin } from '../callouts'
-import type { Resolver as WikiResolver } from '../wikiLinks'
+import { calloutPlugin } from '../../../shared/markdown/callouts'
+import type { Resolver as WikiResolver } from '../../../shared/markdown/wikiLinks'
 
 describe('GitHub-style Markdown Alerts', () => {
   it('preserves metadata supplied by another markdown-it core rule', () => {

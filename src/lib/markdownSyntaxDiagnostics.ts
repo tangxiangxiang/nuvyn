@@ -5,11 +5,11 @@ import footnote from 'markdown-it-footnote'
 import {
   findClosingLine, findFencedCodeEnd, FLEX_GAPS, markdownContainersPlugin,
   MARKDOWN_BLOCK_SCAN_BUDGET, parseFencedCodeOpening, parseFlexOptions,
-} from './markdownContainers'
-import { markdownCodeGroupsPlugin, readCodeGroupMembers } from './markdownCodeGroups'
+} from '../../shared/markdown/markdownContainers'
+import { markdownCodeGroupsPlugin, readCodeGroupMembers } from '../../shared/markdown/markdownCodeGroups'
 import { parseFenceMeta } from '../../shared/markdown/fenceMeta'
-import { parseMarkdownResourceDirective } from './markdownResources'
-import { mathPlugin } from './math'
+import { parseMarkdownResourceDirective } from '../../shared/markdown/markdownResources'
+import { mathPlugin } from '../../shared/markdown/math'
 
 export const MARKDOWN_SYNTAX_LIMIT = 500_000
 export const MAX_MARKDOWN_SYNTAX_DIAGNOSTICS = 30

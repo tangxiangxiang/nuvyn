@@ -5,7 +5,7 @@ import {
   findFencedCodeEnd,
   parseFencedCodeOpening,
 } from './markdownContainers'
-import { parseFenceMeta, type FenceMeta } from '../../shared/markdown/fenceMeta'
+import { parseFenceMeta, type FenceMeta } from './fenceMeta'
 
 const CODE_GROUP_STATE = Symbol('nuvynCodeGroupState')
 const CODE_GROUP_META_KEY = 'nuvynCodeGroup'

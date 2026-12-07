@@ -87,8 +87,8 @@
 
 ### 3.3 Math、Wiki 和插件边界
 
-- `src/lib/math.ts` 负责 Nuvyn 自己的 math placeholder 生命周期。Emoji implementation 不得修改它，也不得把 Markmap Math 混入 Nuvyn math subsystem。
-- `src/lib/wikiLinks.ts` 负责 `[[Target]]` 及 alias 的解析；Emoji implementation 不得复制或改变 Wiki resolver、target ranking、href 语义。
+- `shared/markdown/math.ts` 负责 Nuvyn 自己的 math placeholder 生命周期。Emoji implementation 不得修改它，也不得把 Markmap Math 混入 Nuvyn math subsystem。
+- `shared/markdown/wikiLinks.ts` 负责 `[[Target]]` 及 alias 的解析；Emoji implementation 不得复制或改变 Wiki resolver、target ranking、href 语义。
 - 当前 Emoji 应作为当前 Markdown extension chain 的最后一个明确 Nuvyn plugin 候选，但 upstream rule 自身会在 MarkdownIt core ruler 中相对 `linkify` 注册。实现时要以实际 token tests 验证，而不是仅凭调用顺序推断。
 
 ### 3.4 Monaco completion 架构
@@ -292,8 +292,8 @@ shared completion items
 | `package-lock.json` | E1 | 与 npm CI 安装结果同步 | 不产生无关升级 |
 | `pnpm-lock.yaml` | E1 | 仅在仓库政策要求时同步 tracked importer | 不以 lockfile 变更顺带升级依赖 |
 | `scripts/generate-emoji-data.mjs` | E1 | 从 pinned source 生成稳定 definitions | 不在运行时联网；不执行用户数据 |
-| `src/lib/generated/emojiData.ts` | E1 | committed generated full definitions | 不手工编辑；不放 Monaco 逻辑 |
-| `src/lib/emoji.ts` | E1/E2 | 共享 definitions adapter、entry index、规范化和纯 ranking | 不持有 editor instance；不解析整篇 Markdown |
+| `shared/markdown/generated/emojiData.ts` | E1 | committed generated full definitions | 不手工编辑；不放 Monaco 逻辑 |
+| `shared/markdown/emoji.ts` | E1/E2 | 共享 definitions adapter、entry index、规范化和纯 ranking | 不持有 editor instance；不解析整篇 Markdown |
 | `src/lib/markdown.ts` | E1 | 注册 `bareEmoji`，传入 shared definitions 和空 shortcuts | 不改 sanitizer、math、Wiki 或全局 options |
 | `src/components/vault/monacoMarkdown.ts` | E2/E3 | `/emoji` command 数据；必要的纯 Emoji query/context 类型导出 | 不复制 definitions；不实现另一套搜索服务 |
 | `src/components/vault/EditorPane.vue` | E2/E3 | `:` trigger、context guard、CompletionItems、`/emoji` 连接 | 不新增 picker；不全量扫描文档 |
@@ -308,9 +308,9 @@ shared completion items
 
 明确不在本功能 PR 中修改：
 
-- `src/lib/math.ts`
+- `shared/markdown/math.ts`
 - `src/composables/useMathMount.ts`
-- `src/lib/wikiLinks.ts`
+- `shared/markdown/wikiLinks.ts`
 - `src/components/Mermaid.vue`
 - `src/lib/mermaidRuntime.ts`
 - `src/composables/useMermaidMount.ts`
@@ -369,7 +369,7 @@ generator 的验证要求：
 
 ### E1.3 Shared adapter 和 ranking index
 
-`src/lib/emoji.ts` 的职责应保持纯函数化：
+`shared/markdown/emoji.ts` 的职责应保持纯函数化：
 
 - 导出 renderer 所需的 definitions 视图。
 - 导出 Monaco 所需的 entry 视图：`name`、`glyph`、必要的 normalized key。
@@ -907,7 +907,7 @@ CI 需要覆盖现有 matrix：
 2. `emoji: integrate markdown renderer`
    - `src/lib/markdown.ts` 和真实 renderer tests；若第一笔已包含 renderer，可合并为一笔。
 3. `emoji: add shared completion ranking and context guards`
-   - `src/lib/emoji.ts`、Monaco pure/provider tests。
+   - `shared/markdown/emoji.ts`、Monaco pure/provider tests。
 4. `emoji: add slash command completion flow`
    - `MARKDOWN_SLASH_COMMANDS`、provider trigger、`/emoji` tests。
 5. `emoji: add markdown fixture and browser verification`

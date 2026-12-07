@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import { MARKDOWN_SLASH_COMMANDS } from '../../components/vault/monacoMarkdown'
-import { FLEX_GUIDE_PARAMETERS } from '../markdownContainers'
+import { FLEX_GUIDE_PARAMETERS } from '../../../shared/markdown/markdownContainers'
 import { render } from '../markdown'
 import {
   getMarkdownGuideCategories,

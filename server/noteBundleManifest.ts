@@ -8,7 +8,7 @@ import { parseBoardReference } from '../shared/markdown/boardReferences.js'
 import {
   imageMimeTypeForPath, isAllowedResourcePath, MAX_EXPANDED_MARKDOWN_BYTES, MAX_INCLUDE_BYTES, MAX_SNIPPET_BYTES,
   resolveLogicalResourceReference,
-} from '../src/lib/markdownResources.js'
+} from '../shared/markdown/markdownResources.js'
 import { validateNoteImportInput } from './noteImportPlan.js'
 import { noteBundleRasterBudget } from './noteBundleRaster.js'
 import { validateBundleRaster, validateBundleSvg } from './noteBundleImages.js'

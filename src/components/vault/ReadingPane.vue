@@ -13,8 +13,8 @@ import { ref, computed, watch, onBeforeUnmount, nextTick } from 'vue'
 import RenderedMarkdown from './RenderedMarkdown.vue'
 import type { Heading } from '../../composables/vault/useMarkdownRender'
 import { useVaultTocState } from '../../composables/vault/useTocState'
-import type { Resolver as WikiResolver } from '../../lib/wikiLinks'
-import type { MarkdownResourceResolver } from '../../lib/markdownResources'
+import type { Resolver as WikiResolver } from '../../../shared/markdown/wikiLinks'
+import type { MarkdownResourceResolver } from '../../../shared/markdown/markdownResources'
 import { revealMarkdownTarget } from '../../lib/markdownReaderFolding'
 
 const { tocHeadings, tocActiveId, tocScrollTo } = useVaultTocState()

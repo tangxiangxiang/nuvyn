@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { mountMath } from '../../composables/useMathMount'
 import { render } from '../markdown'
-import type { Resolver as WikiResolver } from '../wikiLinks'
+import type { Resolver as WikiResolver } from '../../../shared/markdown/wikiLinks'
 
 function parse(html: string): Document {
   return new DOMParser().parseFromString(html, 'text/html')

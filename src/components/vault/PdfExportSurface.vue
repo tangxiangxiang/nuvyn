@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import RenderedMarkdown from './RenderedMarkdown.vue'
-import type { Resolver as WikiResolver } from '../../lib/wikiLinks'
-import type { MarkdownResourceResolver } from '../../lib/markdownResources'
+import type { Resolver as WikiResolver } from '../../../shared/markdown/wikiLinks'
+import type { MarkdownResourceResolver } from '../../../shared/markdown/markdownResources'
 
 defineProps<{
   raw: string

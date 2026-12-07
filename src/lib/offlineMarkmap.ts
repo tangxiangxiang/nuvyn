@@ -1,6 +1,6 @@
 import type MarkdownIt from 'markdown-it'
 import katex from 'katex'
-import { mathPlugin } from './math'
+import { mathPlugin } from '../../shared/markdown/math'
 import { highlightShikiFence } from './shiki'
 
 /** Reuse the existing MarkMap parser, local KaTeX and Shiki instead of its

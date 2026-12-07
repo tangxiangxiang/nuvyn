@@ -1,6 +1,6 @@
 # Markdown dependency analysis
 
-`analyzeMarkdownDependencies(raw, path, resourceResolver, signal)` in `src/lib/markdownDependencies.ts` runs the Reader's MarkdownIt configuration and resource expansion without rendering HTML. The Reader and analyzer share frontmatter title handling, heading ID allocation, link classification, container parsing, and the Snippet and Include selection rules. Source offsets are recorded only when the production inline rule accepts the reference. Include provenance maps selections back to the originating file and line.
+`analyzeMarkdownDependencies(raw, path, resourceResolver, signal)` in `shared/markdown/markdownDependencies.ts` runs the Reader's MarkdownIt configuration and resource expansion without rendering HTML. The Reader and analyzer share frontmatter title handling, heading ID allocation, link classification, container parsing, and the Snippet and Include selection rules. Source offsets are recorded only when the production inline rule accepts the reference. Include provenance maps selections back to the originating file and line.
 
 `MarkdownDependency` in `shared/knowledgeIntegrity.ts` distinguishes navigation edges (`wiki`, `link`, `anchor`) from content edges (`image`, `attachment`, `board`, `snippet`, `include`). Every edge includes its source path, line, original expression and target. The analysis also returns the effective heading IDs, structured expansion issues, and source mapping coverage. A bundle implementation can use these content edges with the existing `readMarkdownResource` reader and Board resource contracts. Normal Note links do not enlarge the resource closure. The shared `createWikiTargetResolver` returns the existing reader target plus information about ambiguous basename fallback.
 
@@ -14,20 +14,11 @@ The endpoint authenticates before scanning and before sending a report. A single
 
 ## Shared Markdown foundation
 
-The browser and server import the same `shared/markdown/` implementation for
-inline source ownership (UTF-16 offsets), fence metadata, Board reference
-syntax, heading IDs, and frontmatter/body handling. Heading IDs are allocated
-by the same Markdown-it rules in Reader and dependency analysis. The slug
-helper is also shared, outside Markdown, for Note naming and filename
-normalization. These modules do not read the Vault or own renderer/UI state.
+- **Shared core:** `shared/markdown/` owns the single Markdown-it parser assembly and plugin order, token and string HTML contracts, inline source ownership (UTF-16 offsets), frontmatter, headings, Board references, resources and dependency analysis. The Emoji generator produces one artifact under `shared/markdown/generated/`. A logical image URL is only a deterministic string; constructing it does not read or authorize a resource. The common filename slug helper remains in `shared/slug.ts`.
+- **Browser adapter:** `src/lib/markdown.ts` retains rendering integration, and `src/lib/authenticatedMarkdownResourceResolver.ts` performs authenticated requests. Shiki, KaTeX DOM mounting, interactive widgets/navigation, DOM sanitization, editor state and browser export operations remain frontend concerns.
+- **Server adapter:** `server/markdownResources.ts` supplies authorized file reads and stronger canonical-path validation. The server continues to own Vault and Diary access, ownership/fences, persistence and Bundle resource validation. Shared reference semantics neither grant access nor weaken these boundaries.
 
-The Markdown-it parser assembly, token/HTML plugins, resource expansion and
-dependency analyzer still live under `src/lib/`. Some run in both environments
-today, so the production image still copies their explicit transitive source
-set. DOM, editor, Shiki and export presentation stay with browser adapters.
-The server owns authenticated resolver creation, paths and authorization,
-attachment ownership, and transactional writes. A later migration can separate
-the remaining parser and resource contracts without introducing another grammar.
+Reader, Bundle analysis, Knowledge Integrity and Note reference maintenance use the same grammar. Production runs from `dist/`, `server/`, `shared/` and the pruned dependencies, without a frontend source allowlist.
 
 ## Local performance sample
 

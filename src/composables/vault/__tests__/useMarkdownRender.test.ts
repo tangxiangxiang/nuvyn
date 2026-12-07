@@ -20,7 +20,7 @@ import { describe, it, expect } from 'vitest'
 import { defineComponent, h, ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import { findMarkdownHeadingSourceLine, useMarkdownRender, __testing__ } from '../useMarkdownRender'
-import type { MarkdownResourceResolver } from '../../../lib/markdownResources'
+import type { MarkdownResourceResolver } from '../../../../shared/markdown/markdownResources'
 
 const { extractHeadings } = __testing__
 

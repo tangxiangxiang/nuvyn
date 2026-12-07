@@ -1,7 +1,7 @@
 import { MARKDOWN_SLASH_COMMANDS } from '../components/vault/monacoMarkdown'
-import { FLEX_GUIDE_PARAMETERS } from './markdownContainers'
-import { MarkdownResourceError, type MarkdownResourceReadRequest, type MarkdownResourceResolver } from './markdownResources'
-import type { Resolver as WikiResolver } from './wikiLinks'
+import { FLEX_GUIDE_PARAMETERS } from '../../shared/markdown/markdownContainers'
+import { MarkdownResourceError, type MarkdownResourceReadRequest, type MarkdownResourceResolver } from '../../shared/markdown/markdownResources'
+import type { Resolver as WikiResolver } from '../../shared/markdown/wikiLinks'
 
 export type MarkdownGuideLocale = 'zh' | 'en'
 export interface MarkdownGuideEntry {

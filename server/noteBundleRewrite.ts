@@ -3,8 +3,8 @@ import { createWikiTargetDetailsResolver, naturalPathCompare, type WikiTargetDet
 import {
   analyzeDirectMarkdownReferences, analyzeMarkdownDependencies,
   type MarkdownRewriteRange, type PortableMarkdownReference,
-} from '../src/lib/markdownDependencies.js'
-import { MAX_EXPANDED_MARKDOWN_BYTES, MAX_INCLUDE_BYTES, resolveLogicalResourceReference } from '../src/lib/markdownResources.js'
+} from '../shared/markdown/markdownDependencies.js'
+import { MAX_EXPANDED_MARKDOWN_BYTES, MAX_INCLUDE_BYTES, resolveLogicalResourceReference } from '../shared/markdown/markdownResources.js'
 import type { readPortableBundle, ValidatedBundleResource } from './noteBundleManifest.js'
 import type { analyzeNoteBundleGraph } from './noteBundleGraph.js'
 import { NoteBundleValidationError } from './noteBundleZip.js'

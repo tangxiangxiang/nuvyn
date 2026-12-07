@@ -1,5 +1,5 @@
 import MarkdownIt from 'markdown-it'
-import { wikiLinkPlugin, type Resolver, type WikiLinkEnv } from './wikiLinks'
+import { wikiLinkPlugin, type Resolver, type WikiLinkEnv } from '../../shared/markdown/wikiLinks'
 
 // AI output is model-generated and may echo text from files or tool results.
 // Keep raw HTML disabled here; this is intentionally stricter than the

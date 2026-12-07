@@ -1,7 +1,7 @@
 import { createWikiTargetResolver } from '../shared/linkResolve.js'
 import { NOTE_IMAGE_UPLOAD_MAX_BYTES } from '../shared/noteImageProtocol.js'
 import { validateBundleRaster, validateBundleSvg } from './noteBundleImages.js'
-import { analyzeMarkdownDependencies, type PortableMarkdownReference } from '../src/lib/markdownDependencies.js'
+import { analyzeMarkdownDependencies, type PortableMarkdownReference } from '../shared/markdown/markdownDependencies.js'
 import { NoteBundleValidationError, NOTE_BUNDLE_LIMITS } from './noteBundleZip.js'
 import type { readPortableBundle } from './noteBundleManifest.js'
 

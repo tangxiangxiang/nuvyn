@@ -22,7 +22,7 @@ import {
   isAllowedResourcePath,
   resolveLogicalResourceReference,
   type MarkdownResourceResolver,
-} from '../../src/lib/markdownResources.js'
+} from '../../shared/markdown/markdownResources.js'
 import {
   CONTENT_DIR,
   readSafeRelativeFile,

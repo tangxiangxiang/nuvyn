@@ -5,7 +5,7 @@ import ReadingPane from '../components/vault/ReadingPane.vue'
 import { createVaultContext } from '../composables/vault/context/createVaultContext'
 import { createVaultFileChanges } from '../composables/vault/context/fileChanges'
 import { provideVaultContext } from '../composables/vault/context/useVaultContext'
-import type { Resolver } from '../lib/wikiLinks'
+import type { Resolver } from '../../shared/markdown/wikiLinks'
 
 const fileChanges = createVaultFileChanges()
 const tabs = ref([])

@@ -8,10 +8,10 @@ import { createWikiTargetResolver } from '../shared/linkResolve.js'
 import type {
   IntegrityCategory, IntegrityIssue, IntegrityReason, IntegrityReport, ReferenceLocation,
 } from '../shared/knowledgeIntegrity.js'
-import { analyzeMarkdownDependencies, type MarkdownDependencyAnalysis } from '../src/lib/markdownDependencies.js'
+import { analyzeMarkdownDependencies, type MarkdownDependencyAnalysis } from '../shared/markdown/markdownDependencies.js'
 import { parseBoardReference } from '../shared/markdown/boardReferences.js'
 import { parseDoc } from '../shared/markdown/frontmatter.js'
-import { isAllowedResourcePath, type MarkdownResourceResolver } from '../src/lib/markdownResources.js'
+import { isAllowedResourcePath, type MarkdownResourceResolver } from '../shared/markdown/markdownResources.js'
 import { AttachmentTrash } from './attachments/trash.js'
 import { createAssetRepository } from './assets/repository.js'
 import { AssetStorage } from './assets/storage.js'

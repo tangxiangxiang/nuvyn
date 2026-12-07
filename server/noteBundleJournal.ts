@@ -1,7 +1,7 @@
 import { NUVYN_NOTE_IMPORT_STAGE_PREFIX } from './technicalNamespace.js'
 import { promises as fs, type BigIntStats } from 'node:fs'
 import path from 'node:path'
-import { imageMimeTypeForPath } from '../src/lib/markdownResources.js'
+import { imageMimeTypeForPath } from '../shared/markdown/markdownResources.js'
 import { assertBundlePath } from '../shared/markdownBundlePaths.js'
 import { isNoteImportNamespace } from '../shared/noteImportProtocol.js'
 import { managedNoteImage } from './attachments/trash.js'

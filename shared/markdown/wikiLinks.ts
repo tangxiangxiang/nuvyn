@@ -23,7 +23,7 @@
 
 import MarkdownIt from 'markdown-it'
 import { markdownResourceImageUrl } from './markdownResources'
-import { findMarkdownInlineSourceOwnership } from '../../shared/markdown/markdownInlineSource'
+import { findMarkdownInlineSourceOwnership } from './markdownInlineSource'
 
 export interface WikiLinkResolutionContext {
   /** Canonical source identity for the Markdown line being resolved. */

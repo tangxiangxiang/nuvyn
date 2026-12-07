@@ -10,13 +10,13 @@ import {
   EMOJI_SOURCE_REVISION,
   EMOJI_SOURCE_REVISION_DATE,
   EMOJI_ENTRIES,
-} from '../generated/emojiData'
+} from '../../../shared/markdown/generated/emojiData'
 import {
   emojiDefinitions,
   emojiEntries,
   MAX_EMOJI_SUGGESTIONS,
   rankEmojiSuggestions,
-} from '../emoji'
+} from '../../../shared/markdown/emoji'
 
 const generator = resolve(dirname(fileURLToPath(import.meta.url)), '../../../scripts/generate-emoji-data.mjs')
 const temporaryDirectories: string[] = []

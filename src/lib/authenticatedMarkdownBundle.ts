@@ -5,7 +5,7 @@ import { getBoardPreview } from '../features/board/api'
 import { loadBoardPreview } from '../features/board/preview'
 import { buildFolderBundle, buildMarkdownBundle, MarkdownBundleError } from './markdownBundle'
 import { type DocumentExportSnapshot } from './documentExport'
-import { imageMimeTypeForPath, MarkdownResourceError, type MarkdownResourceReadRequest } from './markdownResources'
+import { imageMimeTypeForPath, MarkdownResourceError, type MarkdownResourceReadRequest } from '../../shared/markdown/markdownResources'
 import { assertImageDecodes, HTML_EXPORT_LIMITS, validateImage } from './htmlExportResources'
 
 async function readBundleResource({ kind, path, signal }: MarkdownResourceReadRequest) {

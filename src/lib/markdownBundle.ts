@@ -8,12 +8,12 @@ import type { ReferenceLocation } from '../../shared/knowledgeIntegrity'
 import {
   analyzeDirectMarkdownReferences, analyzeMarkdownDependencies,
   type DirectMarkdownReference, type MarkdownRewriteRange, type PortableMarkdownReference,
-} from './markdownDependencies'
+} from '../../shared/markdown/markdownDependencies'
 import {
   imageMimeTypeForPath, isAllowedResourcePath, MAX_EXPANDED_MARKDOWN_BYTES,
   MAX_INCLUDE_BYTES, MAX_SNIPPET_BYTES, parseMarkdownResourceDirective, resolveLogicalResourceReference,
   type MarkdownResourceKind, type MarkdownResourceReadRequest,
-} from './markdownResources'
+} from '../../shared/markdown/markdownResources'
 import { parseBoardReference } from '../../shared/markdown/boardReferences'
 import { checkExportSignal, decodeImageDataUrl, HTML_EXPORT_LIMITS, validateImage } from './htmlExportResources'
 import { assertBundlePath, assertUniqueBundlePaths, createMarkdownBundleZip } from './markdownBundleZip'

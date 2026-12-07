@@ -5787,7 +5787,7 @@ main.container.auth-page-shell {
 
 /* Wiki links ([[…]] and [t](path.md)). Distinguished from regular
    external links by the .wiki-link class the markdown-it plugin
-   emits in src/lib/wikiLinks.ts. The base .vault .article a style
+   emits in shared/markdown/wikiLinks.ts. The base .vault .article a style
    already provides color + hover; here we add a subtle underline
    that reads as "this jumps to another note" and a distinct
    `wiki-link-missing` state for unresolved targets (dotted

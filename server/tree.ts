@@ -3,7 +3,7 @@ import fsSync from 'node:fs'
 import path from 'node:path'
 import matter from 'gray-matter'
 import { CONTENT_DIR } from './paths.js'
-import type { PostSummary, TreeNode } from '../src/lib/api.js'
+import type { PostSummary, TreeNode } from '../shared/noteApiProtocol.js'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import { getDocumentMetadata } from './documentMetadata.js'
 import { pendingNoteImportFence } from './noteImportTransaction.js'
@@ -12,13 +12,6 @@ import { naturalPathCompare } from '../shared/linkResolve.js'
 import { NUVYN_NOTE_IMPORT_STAGE_PREFIX, NUVYN_VAULT_DIRECTORY } from './technicalNamespace.js'
 
 export { naturalPathCompare } from '../shared/linkResolve.js'
-
-// `PostSummary` and `TreeNode` are owned by the client (src/lib/api.ts). The
-// server is intentionally not in the type-check graph (no tsconfig include),
-// but the wire shapes still have to agree — importing the same type that the
-// client uses means a future change to either side has a single source of
-// truth. Path resolution works because the whole repo is processed by
-// Vite/Vitest under `moduleResolution: bundler`.
 
 async function* walk(
   dir: string,

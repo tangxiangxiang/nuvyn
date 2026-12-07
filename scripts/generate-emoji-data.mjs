@@ -16,7 +16,7 @@ function usage() {
 }
 
 function parseArgs(argv) {
-  const args = { input: null, output: resolve('src/lib/generated/emojiData.ts') }
+  const args = { input: null, output: resolve('shared/markdown/generated/emojiData.ts') }
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]
     if (argument === '--input' || argument === '--output') {

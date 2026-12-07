@@ -4,7 +4,7 @@ import {
   MarkdownResourceError,
   type MarkdownResourceReadResult,
   type MarkdownResourceResolver,
-} from './markdownResources'
+} from '../../shared/markdown/markdownResources'
 
 async function readJsonError(response: Response): Promise<never> {
   const body = await response.json().catch(() => null) as { code?: unknown } | null

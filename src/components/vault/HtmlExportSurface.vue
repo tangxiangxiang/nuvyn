@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import RenderedMarkdown from './RenderedMarkdown.vue'
 import type { DocumentExportSnapshot } from '../../lib/documentExport'
-import type { Resolver } from '../../lib/wikiLinks'
+import type { Resolver } from '../../../shared/markdown/wikiLinks'
 import { buildHtmlDocument } from '../../lib/htmlExport'
 
 const props = defineProps<{ snapshot: DocumentExportSnapshot; signal: AbortSignal; resolver?: Resolver; lang: string }>()

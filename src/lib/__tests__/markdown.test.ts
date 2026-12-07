@@ -9,10 +9,10 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { createHighlighter, type Highlighter } from 'shiki'
 import { createMarkdownSanitizer, extractSpeakableMarkdown, render, renderWithHeadingSources } from '../markdown'
-import type { Resolver as WikiResolver } from '../wikiLinks'
-import { EXTERNAL_LINK_PROVENANCE_ATTR } from '../wikiLinks'
+import type { Resolver as WikiResolver } from '../../../shared/markdown/wikiLinks'
+import { EXTERNAL_LINK_PROVENANCE_ATTR } from '../../../shared/markdown/wikiLinks'
 import { __testing__ as shikiTesting, getGeneratedShikiCss } from '../shiki'
-import type { MarkdownResourceResolver } from '../markdownResources'
+import type { MarkdownResourceResolver } from '../../../shared/markdown/markdownResources'
 
 type LanguageInput = Parameters<Highlighter['loadLanguage']>[0]
 

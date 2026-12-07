@@ -1,7 +1,7 @@
 import MarkdownIt from 'markdown-it'
-import { markdownContainersPlugin } from './markdownContainers'
-import { markdownCodeGroupsPlugin } from './markdownCodeGroups'
-import { mathPlugin } from './math'
+import { markdownContainersPlugin } from '../../shared/markdown/markdownContainers'
+import { markdownCodeGroupsPlugin } from '../../shared/markdown/markdownCodeGroups'
+import { mathPlugin } from '../../shared/markdown/math'
 
 export const MARKDOWN_FOLDING_LIMIT = 500_000
 

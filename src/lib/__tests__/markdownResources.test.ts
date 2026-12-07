@@ -13,7 +13,7 @@ import {
   parseResourceRanges,
   resolveLogicalResourceReference,
   type MarkdownResourceResolver,
-} from '../markdownResources'
+} from '../../../shared/markdown/markdownResources'
 import { render } from '../markdown'
 
 function resolverFor(files: Record<string, string>): MarkdownResourceResolver & { read: ReturnType<typeof vi.fn> } {

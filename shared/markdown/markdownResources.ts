@@ -1,6 +1,6 @@
 import type MarkdownIt from 'markdown-it'
-import { findMarkdownInlineSourceOwnership } from '../../shared/markdown/markdownInlineSource'
-import { isManagedDiaryPath } from '../../shared/diaryProtocol'
+import { findMarkdownInlineSourceOwnership } from './markdownInlineSource'
+import { isManagedDiaryPath } from '../diaryProtocol'
 
 export const MAX_SNIPPET_BYTES = 256 * 1024
 export const MAX_INCLUDE_BYTES = 512 * 1024

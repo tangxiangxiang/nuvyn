@@ -5,8 +5,8 @@ import {
   EXTERNAL_LINK_PROVENANCE_ATTR,
   type Resolver as WikiResolver,
   type WikiLinkEnv,
-} from './wikiLinks'
-import { createNoteMarkdownParser } from './noteMarkdownParser'
+} from '../../shared/markdown/wikiLinks'
+import { createNoteMarkdownParser } from '../../shared/markdown/noteMarkdownParser'
 import {
   highlightShikiFence,
   prepareShikiLanguages,
@@ -20,7 +20,7 @@ import {
   expandMarkdownResources,
   markdownResourceImageUrl,
   type MarkdownResourceResolver,
-} from './markdownResources'
+} from '../../shared/markdown/markdownResources'
 
 function escapeHtml(s: string): string {
   return s

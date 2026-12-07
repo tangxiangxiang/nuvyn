@@ -26,7 +26,7 @@ import {
   renderWithHeadingSources,
   type MarkdownRenderOptions,
 } from '../../lib/markdown'
-import type { Resolver as WikiResolver } from '../../lib/wikiLinks'
+import type { Resolver as WikiResolver } from '../../../shared/markdown/wikiLinks'
 import { isManagedDiaryPath } from '../../../shared/diaryProtocol'
 import { captureDiarySessionGeneration, isDiarySessionGenerationCurrent } from '../diary/useDiaryAccessSession'
 import { HTML_EXPORT_LIMITS } from '../../lib/htmlExportResources'

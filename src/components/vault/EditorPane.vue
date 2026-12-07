@@ -40,7 +40,7 @@ import {
   wikiLinkAtColumn,
   writingDiagnostics,
 } from './monacoMarkdown'
-import { MAX_EMOJI_SUGGESTIONS, rankEmojiSuggestions } from '../../lib/emoji'
+import { MAX_EMOJI_SUGGESTIONS, rankEmojiSuggestions } from '../../../shared/markdown/emoji'
 import {
   NUVYN_BROWSER_STORAGE_KEYS,
   nuvynMonacoTheme,
@@ -856,7 +856,7 @@ async function revealIntegrityReference(source: IntegrityIssue['source'], isCurr
     || version !== target.getVersionId()) return false
   if (!identical) {
     try {
-      const { analyzeMarkdownDependencies } = await import('../../lib/markdownDependencies')
+      const { analyzeMarkdownDependencies } = await import('../../../shared/markdown/markdownDependencies')
       const result = await analyzeMarkdownDependencies(raw, source.path, {
         // Analyze only the current editor buffer. A directive remains a
         // source reference even when its resource is deliberately not read.

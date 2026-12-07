@@ -6,7 +6,7 @@
 // We don't need to stub fetch — the plugin is pure-transform, no I/O.
 import { describe, it, expect } from 'vitest'
 import MarkdownIt from 'markdown-it'
-import { wikiLinkPlugin, type Resolver } from '../wikiLinks'
+import { wikiLinkPlugin, type Resolver } from '../../../shared/markdown/wikiLinks'
 
 // A simple "all targets exist" resolver for happy-path tests.
 const allExist: Resolver = (ref) => ({ target: ref })

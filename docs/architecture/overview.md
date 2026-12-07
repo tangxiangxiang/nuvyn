@@ -21,10 +21,11 @@ At the product level, the system is organized as shared `Core` capabilities, spe
 
 ## Main boundaries
 
-- `src/` owns the Vue interface, browser state, Markdown rendering, editor tabs, and draft recovery.
+- `src/` owns the Vue interface, browser state, Markdown DOM rendering, editor tabs, and draft recovery.
 - `server/` owns authentication, trusted file access, lifecycle transactions, SQLite, history, links, and AI integration.
 - `shared/` contains rules needed on both sides, such as archive policy and link resolution.
-- `shared/markdown/` owns portable Markdown lexing, fenced-code metadata, Board reference syntax, heading IDs, and frontmatter parsing. `shared/slug.ts` owns the common filename slug rules. See [Markdown dependency analysis](markdown-dependencies.md#shared-markdown-foundation) for the remaining server-to-client source dependencies.
+- `shared/markdown/` owns the single Markdown-it parser, its grammar and string rendering contract, and resource/reference analysis. Browser and server adapters depend on it, not on each other. See [Markdown dependency analysis](markdown-dependencies.md#shared-markdown-foundation).
+- The production image packages `dist/`, `server/` and `shared/` with production dependencies; it no longer copies frontend implementation files individually. The Vault mount remains `src/content/`. Nine AI type-only imports from `src/` remain in the server; the Note transaction and AI profile/settings cycles are unchanged.
 - `src/content/` is the default vault. A production deployment can choose another path with `VAULT_DIR`.
 - `data/` holds server-managed state. It is not part of the vault.
 

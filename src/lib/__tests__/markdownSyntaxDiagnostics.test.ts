@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { markdownSyntaxDiagnostics as diagnose, MARKDOWN_SYNTAX_LIMIT } from '../markdownSyntaxDiagnostics'
-import { parseFlexOptions } from '../markdownContainers'
-import { parseMarkdownResourceDirective } from '../markdownResources'
+import { parseFlexOptions } from '../../../shared/markdown/markdownContainers'
+import { parseMarkdownResourceDirective } from '../../../shared/markdown/markdownResources'
 
 const flex = (options = '') => `::: flex ${options}\n\nContent\n\n:::`
 const group = (members: string) => `::: code-group\n\n${members}\n\n:::`

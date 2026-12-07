@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { createWikiTargetResolver } from '../shared/linkResolve.js'
 import { NOTE_IMPORT_LIMITS, noteImportFilenameIssue, type NoteImportWarning } from '../shared/noteImportProtocol.js'
-import { analyzeDirectMarkdownReferences, type MarkdownRewriteRange } from '../src/lib/markdownDependencies.js'
+import { analyzeDirectMarkdownReferences, type MarkdownRewriteRange } from '../shared/markdown/markdownDependencies.js'
 import type { PlannedNoteImport } from './noteImportPlan.js'
 
 function originalName(href: string, extensionOptional: boolean): { path: string; anchor?: string } | null {

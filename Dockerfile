@@ -83,18 +83,6 @@ COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --from=build --chown=node:node /app/server ./server
 COPY --from=build --chown=node:node /app/shared ./shared
-# The attachment and Knowledge Integrity scanners use these Markdown helpers
-# at runtime. Include their transitive imports without copying the client tree.
-COPY --from=build --chown=node:node /app/src/lib/markdownResources.ts ./src/lib/markdownResources.ts
-COPY --from=build --chown=node:node /app/src/lib/callouts.ts ./src/lib/callouts.ts
-COPY --from=build --chown=node:node /app/src/lib/emoji.ts ./src/lib/emoji.ts
-COPY --from=build --chown=node:node /app/src/lib/generated/emojiData.ts ./src/lib/generated/emojiData.ts
-COPY --from=build --chown=node:node /app/src/lib/markdownCodeGroups.ts ./src/lib/markdownCodeGroups.ts
-COPY --from=build --chown=node:node /app/src/lib/markdownContainers.ts ./src/lib/markdownContainers.ts
-COPY --from=build --chown=node:node /app/src/lib/markdownDependencies.ts ./src/lib/markdownDependencies.ts
-COPY --from=build --chown=node:node /app/src/lib/math.ts ./src/lib/math.ts
-COPY --from=build --chown=node:node /app/src/lib/noteMarkdownParser.ts ./src/lib/noteMarkdownParser.ts
-COPY --from=build --chown=node:node /app/src/lib/wikiLinks.ts ./src/lib/wikiLinks.ts
 COPY --from=build --chown=node:node /app/package.json ./package.json
 
 # data/ 放 SQLite 的 WAL；它包含 settings、加密 AI 凭据、会话历史和应用元数据。
