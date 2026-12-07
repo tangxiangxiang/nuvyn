@@ -4,14 +4,14 @@ import { basename, dirname } from '../shared/linkResolve.js'
 import { MAX_DOCUMENT_TAGS, validatePersistentTag } from '../shared/tagNormalization.js'
 import { isNoteImportNamespace } from '../shared/noteImportProtocol.js'
 import { isManagedDiaryPath } from '../shared/diaryProtocol.js'
-import { sanitizeStaticNoteSvg } from '../shared/noteSvg.js'
 import { parseBoardReference } from '../src/lib/boardReferences.js'
 import {
   imageMimeTypeForPath, isAllowedResourcePath, MAX_EXPANDED_MARKDOWN_BYTES, MAX_INCLUDE_BYTES, MAX_SNIPPET_BYTES,
   resolveLogicalResourceReference,
 } from '../src/lib/markdownResources.js'
 import { validateNoteImportInput } from './noteImportPlan.js'
-import { noteBundleRasterBudget, validateNoteBundleRaster } from './noteBundleRaster.js'
+import { noteBundleRasterBudget } from './noteBundleRaster.js'
+import { validateBundleRaster, validateBundleSvg } from './noteBundleImages.js'
 import { NOTE_BUNDLE_LIMITS, NoteBundleValidationError, readNoteBundleArchive } from './noteBundleZip.js'
 
 const utf8 = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true })
@@ -115,7 +115,7 @@ export async function readPortableBundle(zip: Uint8Array, requestSignal: AbortSi
     const path = record.bundlePath
     let bytes = files.get(path)
     if (!bytes || bytes.byteLength !== record.bytes || createHash('sha256').update(bytes).digest('hex') !== record.sha256) {
-      fail('bundle-integrity-failed')
+      throw new NoteBundleValidationError('bundle-integrity-failed', bytes ? { kind: 'integrity', resource: path } : undefined)
     }
     const types = new Set<ResourceKind>(record.kinds as ResourceKind[])
     const markdown = types.has('document') || types.has('include')
@@ -130,7 +130,7 @@ export async function readPortableBundle(zip: Uint8Array, requestSignal: AbortSi
       if (++boards > 32 || types.size !== 1 || typeof sourceId !== 'string'
         || parseBoardReference('board:' + sourceId) !== sourceId || path !== 'boards/' + sourceId + '.svg'
         || !Number.isSafeInteger(record.revision) || Number(record.revision) < 0 || record.representation !== 'static-svg') fail()
-      try { bytes = sanitizeStaticNoteSvg(bytes) } catch { fail('invalid-bundle-image') }
+      bytes = validateBundleSvg(bytes, path)
     } else {
       const source = path.slice(6)
       if (!path.startsWith('vault/') || source !== record.sourcePath || isManagedDiaryPath(source.replace(/\.md$/iu, ''))
@@ -155,10 +155,10 @@ export async function readPortableBundle(zip: Uint8Array, requestSignal: AbortSi
       if (types.has('image')) {
         if (types.size !== 1) fail()
         const mime = imageMimeTypeForPath(source)
-        if (!mime) fail('invalid-bundle-image')
+        if (!mime) throw new NoteBundleValidationError('invalid-bundle-image', { kind: 'raster', resource: path })
         if (mime === 'image/svg+xml') {
-          try { bytes = sanitizeStaticNoteSvg(bytes) } catch { fail('invalid-bundle-image') }
-        } else await validateNoteBundleRaster(bytes, mime, signal, rasterBudget)
+          bytes = validateBundleSvg(bytes, path)
+        } else await validateBundleRaster(bytes, mime, path, signal, rasterBudget)
       }
     }
     normalizedBytes += bytes.byteLength

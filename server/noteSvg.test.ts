@@ -196,3 +196,52 @@ describe('Note SVG security profile', () => {
     expect(() => sanitizeNoteSvg(Buffer.alloc(NOTE_SVG_MAX_BYTES + 1))).toThrow(NoteSvgValidationError)
   })
 })
+
+describe('static SVG numeric syntax', () => {
+  const wrap = (drawing: string) => bytes(`<svg xmlns="http://www.w3.org/2000/svg">${drawing}</svg>`)
+  const legal = ['0', '1', '0.5', '.5', '.07', '.19', '.22', '.55', '.999', '0.0', '1.0',
+    '0%', '50%', '.5%', '100%', '100.0%', '+.5', '5e-1', '+5E+1%', '-0', '000.5']
+  it.each(legal)('accepts %s in attributes and style for every opacity property', (value) => {
+    const keys = ['opacity', 'fill-opacity', 'stroke-opacity']
+    const drawing = `<rect width="8" height="8" ${keys.map(key => `${key}="${value}"`).join(' ')}
+      style="${keys.map(key => `${key}:${value}`).join(';')}"/>`
+    const gradient = `<defs><linearGradient id="fade"><stop offset="100%" stop-opacity="${value}" style="stop-opacity:${value}"/></linearGradient></defs>`
+    const output = sanitizeNoteSvg(wrap(gradient + drawing))
+    const safe = output.toString('utf8')
+    for (const key of [...keys, 'stop-opacity']) {
+      expect(safe).toContain(`${key}="${value}"`)
+      expect(safe).toContain(`${key}:${value}`)
+    }
+    expect(sanitizeNoteSvg(output)).toEqual(output)
+  })
+
+  it.each(['-0.1', '1.1', '101%', 'NaN', 'Infinity', '-Infinity', '1e999', '-1e-999',
+    '1.0000000000000000001', '100.00000000000000001%', '0.5abc', '0.5;fill:red', 'url(#x)', 'var(--value)', 'calc(.5)', '0x1', '5e-', '1.'])('rejects %s as an opacity attribute', (value) => {
+    expect(() => sanitizeNoteSvg(wrap(`<rect width="8" height="8" fill-opacity="${value}"/>`)))
+      .toThrow(expect.objectContaining({ code: 'invalid', attribute: 'fill-opacity' }))
+  })
+
+  it.each(['-0.1', '1.1', '101%', 'NaN', 'Infinity', '0.5abc', 'url(#x)', 'var(--value)', 'calc(.5)',
+    '0.5;unknown-property:red', '0.5!important'])('rejects unsafe or invalid inline opacity: %s', (value) => {
+    expect(() => sanitizeNoteSvg(wrap(`<rect width="8" height="8" style="opacity:${value}"/>`))).toThrow(NoteSvgValidationError)
+  })
+
+  it('supports finite signed and exponent notation in existing lengths, lists, weights, offsets and viewBox', () => {
+    const svg = bytes(`<svg xmlns="http://www.w3.org/2000/svg" width="+1e1" height="1E1" viewBox="-1e0 +.5 1e1 10">
+      <defs><linearGradient id="fade" gradientTransform="translate(+.5,1e-1)"><stop offset=".5%"/></linearGradient></defs>
+      <path d="M0 0 L10 10" pathLength="+1e1" transform="scale(1e0)" stroke-width="1e-1" stroke-dashoffset="-.5"
+        stroke-dasharray=".2%, +3e-1 2" stroke="black"/>
+      <circle cx="+.5" cy="2e0" r="+1e0" fill="url(#fade)"/>
+      <text x="1" y="2" font-size="+1e1px" font-weight="4.5e2">A</text>
+    </svg>`)
+    const output = sanitizeNoteSvg(svg)
+    expect(output.toString()).toContain('font-weight="4.5e2"')
+    expect(output.toString()).toContain('offset=".5%"')
+    expect(sanitizeNoteSvg(output)).toEqual(output)
+  })
+
+  it.each(['font-size="1e999px"', 'font-weight="1001"', 'stroke-dasharray="2 1e999"', 'stroke-width="1e999px"',
+    'style="stop-opacity:.5"'])('rejects unsupported values and out-of-scope properties: %s', (attribute) => {
+    expect(() => sanitizeNoteSvg(wrap(`<rect width="8" height="8" ${attribute}/>`))).toThrow(NoteSvgValidationError)
+  })
+})

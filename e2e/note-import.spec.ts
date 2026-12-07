@@ -364,3 +364,97 @@ test('imports a real Xiaolai Board preview as an offline Reader image and export
     }
   }
 })
+
+test('imports numeric SVGs unchanged in meaning and reports invalid Bundle resources safely', async ({ page, request }) => {
+  const { createHash } = await import('node:crypto')
+  const { unzipSync, zipSync } = await import('fflate')
+  const { buildMarkdownBundle } = await import('../src/lib/markdownBundle')
+  const { sanitizeStaticNoteSvg } = await import('../shared/noteSvg')
+  const name = 'svg-numeric-' + randomUUID().slice(0, 8)
+  const destination = 'archive/' + name
+  const svg = [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="red" fill-opacity=".07"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" style="fill:blue;fill-opacity:.19;stroke-opacity:.55" opacity=".22"/></svg>',
+  ]
+  const raw = '# Numeric SVG fixture\n\nBody is preserved.\n\n![First](@/attachments/diagram-01.svg)\n\n![Second](@/attachments/diagram-02.svg)\n'
+  const { zip, manifest } = await buildMarkdownBundle({ path: 'inbox/' + name, raw, title: 'Numeric SVG fixture', filename: name + '.md' }, {
+    notePaths: [],
+    read: async ({ path }) => ({ content: Buffer.from(svg[path.endsWith('01.svg') ? 0 : 1]!), verify: async () => true }),
+    board: async () => { throw Error('Unexpected Board') },
+  }, new AbortController().signal)
+  const asset = 'vault/attachments/diagram-01.svg'
+  const invalid = Buffer.from(svg[0]!.replace('fill-opacity=".07"', 'fill-opacity="1.1"'))
+  const files = { ...unzipSync(zip), [asset]: invalid }
+  const invalidSvgZip = zipSync({ ...files, 'manifest.json': Buffer.from(JSON.stringify({
+    ...manifest,
+    resources: manifest.resources.map(entry => entry.bundlePath !== asset ? entry : {
+      ...entry, bytes: invalid.byteLength, sha256: createHash('sha256').update(invalid).digest('hex'),
+    }),
+  })) })
+  const importedImages: string[] = []
+  try {
+    await gotoVaultReady(page)
+    const dialog = await openImport(page, 'archive')
+    const picker = dialog.locator('input[type=file]')
+    const submit = dialog.getByRole('button', { name: importButton })
+    const choose = (bytes: Uint8Array) => picker.setInputFiles({ name: name + '.zip', mimeType: 'application/zip', buffer: Buffer.from(bytes) })
+    const remove = () => dialog.getByRole('button', { name: /^(Remove|移除) /u }).click()
+    const alert = dialog.getByRole('alert')
+
+    await choose(invalidSvgZip)
+    await expect(alert).toContainText(/An SVG image is invalid|包内 SVG 图片无效/u)
+    await expect(alert).toContainText(asset)
+    await expect(alert).toContainText('fill-opacity')
+    await expect(submit).toBeDisabled()
+    const retry = page.waitForResponse(response => response.url().endsWith('/api/note-import/bundle-preview'))
+    await alert.getByRole('button', { name: /Check again|重新检查/u }).click()
+    expect((await retry).status()).toBe(422)
+    await expect(alert).toContainText('fill-opacity')
+    await remove()
+
+    await choose(zipSync(files))
+    await expect(alert).toContainText(/SHA-256/u)
+    await expect(alert).not.toContainText('fill-opacity')
+    await expect(submit).toBeDisabled()
+    expect((await request.get('/api/posts/' + destination)).status()).toBe(404)
+    await remove()
+
+    await page.route('**/api/note-import/bundle-preview', route => route.fulfill({ status: 500, json: {
+      code: 'unexpected', error: '/app/private/trace.js',
+      details: { kind: 'svg', resource: '/app/private/trace.js', attribute: 'fill-opacity' },
+    } }), { times: 1 })
+    await choose(zip)
+    await expect(alert).toContainText(/could not be imported safely|无法安全导入此 Bundle/u)
+    await expect(alert).not.toContainText('/app/private')
+    await expect(submit).toBeDisabled()
+    await alert.getByRole('button', { name: /Check again|重新检查/u }).click()
+    await expect(submit).toBeEnabled()
+
+    const apply = page.waitForResponse(response => response.url().endsWith('/api/note-import/bundle-apply'))
+    await submit.click()
+    expect((await apply).ok()).toBe(true)
+    await expect(dialog).toBeHidden()
+    const detail = await (await request.get('/api/posts/' + destination)).json() as { raw: string }
+    importedImages.push(...Array.from(detail.raw.matchAll(/@\/(attachments\/images\/[a-f0-9-]+\.svg)/gu), match => match[1]!))
+    expect(importedImages).toHaveLength(2)
+    expect(new Set(importedImages).size).toBe(2)
+    expect(detail.raw).toBe(raw.replace('attachments/diagram-01.svg', importedImages[0]!).replace('attachments/diagram-02.svg', importedImages[1]!))
+    for (const [index, pathName] of importedImages.entries()) {
+      const saved = await readFile(path.join(process.env.NUVYN_DRAFT_E2E_VAULT!, pathName))
+      expect(saved).toEqual(Buffer.from(sanitizeStaticNoteSvg(Buffer.from(svg[index]!))))
+    }
+    await openDoc(page, destination)
+    if (!await page.locator('.reading-pane .article').isVisible()) await page.getByTestId('view-toggle').click()
+    for (const alt of ['First', 'Second']) {
+      const image = page.locator(`.reading-pane .article img[alt="${alt}"]`)
+      await expect(image).toBeVisible()
+      expect(await image.evaluate(async (el: HTMLImageElement) => {
+        await el.decode()
+        return [el.naturalWidth, el.naturalHeight]
+      })).toEqual([16, 16])
+    }
+  } finally {
+    await request.delete('/api/posts/' + destination)
+    for (const image of importedImages) await unlink(path.join(process.env.NUVYN_DRAFT_E2E_VAULT!, image)).catch(() => {})
+  }
+})

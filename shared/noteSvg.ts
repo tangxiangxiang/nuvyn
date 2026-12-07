@@ -17,6 +17,14 @@ const MAX_EMBEDDED_FONT_BYTES = 512 * 1024
 const MAX_EMBEDDED_FONT_TOTAL_BYTES = 2 * 1024 * 1024
 const MAX_EMBEDDED_FONTS = 16
 
+// CSS number tokens: a fraction needs digits after its point, but not before
+// it. SVG presentation attributes and inline declarations use the same syntax.
+const NUMBER = '[+-]?(?:[0-9]*\\.[0-9]+|[0-9]+)(?:[eE][+-]?[0-9]+)?'
+const LENGTH_UNIT = 'px|pt|pc|em|rem|ex|%|cm|mm|in'
+const NUMBER_TOKEN = new RegExp(`^(${NUMBER})$`, 'u')
+const ALPHA_TOKEN = new RegExp(`^(${NUMBER})(%)?$`, 'u')
+const LENGTH_TOKEN = new RegExp(`^(${NUMBER})(?:${LENGTH_UNIT})?$`, 'iu')
+
 const ALLOWED_ELEMENTS = new Set([
   'svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
   'text', 'tspan', 'image', 'defs', 'clipPath', 'linearGradient', 'radialGradient',
@@ -100,10 +108,13 @@ const NON_RECURSIVE_REFERENCE_ANCESTORS = new Set(['clipPath', 'mask', 'linearGr
 export class NoteSvgValidationError extends Error {
   readonly code: 'invalid' | 'too-large'
 
-  constructor(code: 'invalid' | 'too-large') {
+  readonly attribute?: string
+
+  constructor(code: 'invalid' | 'too-large', attribute?: string) {
     super('SVG image is invalid or unsupported.')
     this.name = 'NoteSvgValidationError'
     this.code = code
+    this.attribute = attribute
   }
 }
 
@@ -126,15 +137,22 @@ function invalid(): never {
   throw new NoteSvgValidationError('invalid')
 }
 
-function isPositiveSvgLength(value: string | undefined): boolean {
-  if (!value || !/^[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?(?:px|pt|pc|em|rem|ex|%|cm|mm|in)?$/iu.test(value.trim())) return false
-  return Number.parseFloat(value) > 0
+function parseNumericToken(value: string, syntax: RegExp): number | null {
+  const token = syntax.exec(value)?.[1]
+  if (token === undefined) return null
+  const numeric = Number(token)
+  if (!Number.isFinite(numeric)) return null
+  // Don't let a negative nonzero token underflow to an accepted negative zero.
+  if (Object.is(numeric, -0) && /[1-9]/u.test(token.split(/[eE]/u, 1)[0]!)) return null
+  return numeric
 }
 
 function parseSvgLength(value: string | undefined): number | null {
-  if (value === undefined || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?(?:px|pt|pc|em|rem|ex|%|cm|mm|in)?$/iu.test(value.trim())) return null
-  const parsed = Number.parseFloat(value)
-  return Number.isFinite(parsed) ? parsed : null
+  return value === undefined ? null : parseNumericToken(value.trim(), LENGTH_TOKEN)
+}
+
+function isPositiveSvgLength(value: string | undefined): boolean {
+  return (parseSvgLength(value) ?? 0) > 0
 }
 
 function isPotentialDrawingElement(tag: string, attributes: ReadonlyMap<string, string>): boolean {
@@ -303,12 +321,24 @@ function validateColor(value: string, property: string, references: InternalRefe
 }
 
 function validateOpacity(value: string): string {
-  const normalized = value.trim()
-  const match = /^(0(?:\.\d+)?|1(?:\.0+)?|(?:0|[1-9]\d?)(?:\.\d+)?%)$/u.exec(normalized)
-  if (!match) invalid()
-  const numeric = normalized.endsWith('%') ? Number.parseFloat(normalized) / 100 : Number(normalized)
-  if (!Number.isFinite(numeric) || numeric < 0 || numeric > 1) invalid()
-  return normalized
+  const numeric = parseNumericToken(value, ALPHA_TOKEN)
+  const percent = value.endsWith('%')
+  // Compare in the authored unit so division cannot round a percentage
+  // above 100 back into range.
+  const limit = percent ? 100 : 1
+  if (numeric === null || numeric < 0 || numeric > limit) invalid()
+  if (numeric === limit) {
+    // Number() can also round a decimal just above the endpoint down to it.
+    // At equal scale the exact endpoint has a single leading 1 and only zeroes.
+    const [mantissa, exponent = '0'] = value.replace(/^[+]|%$/gu, '').split(/[eE]/u)
+    const [integer, fraction = ''] = mantissa!.split('.')
+    const digits = integer! + fraction
+    const first = digits.search(/[1-9]/u)
+    const magnitude = integer!.length - first - 1 + Number(exponent)
+    const maxMagnitude = percent ? 2 : 0
+    if (magnitude > maxMagnitude || (magnitude === maxMagnitude && !/^10*$/u.test(digits.slice(first)))) invalid()
+  }
+  return value
 }
 
 function validateTransform(value: string): string {
@@ -339,11 +369,14 @@ function validateCssValue(property: string, value: string, references: InternalR
   if (OPACITY_PROPERTIES.has(property)) return validateOpacity(normalized)
   if (property === 'font-family') return validateFontFamily(normalized)
   if (property === 'font-size') {
-    if (!/^(?:\d+(?:\.\d+)?|\.\d+)(?:px|pt|pc|em|rem|ex|%|cm|mm|in)?$/iu.test(normalized)) invalid()
+    const size = parseSvgLength(normalized)
+    if (size === null || size < 0) invalid()
     return normalized
   }
   if (property === 'font-weight') {
-    if (!/^(?:normal|bold|[1-9]00)$/iu.test(normalized)) invalid()
+    if (/^(?:normal|bold)$/iu.test(normalized)) return normalized
+    const weight = parseNumericToken(normalized, NUMBER_TOKEN)
+    if (weight === null || weight < 1 || weight > 1000) invalid()
     return normalized
   }
   if (property === 'font-style') {
@@ -351,12 +384,16 @@ function validateCssValue(property: string, value: string, references: InternalR
     return normalized
   }
   if (property === 'stroke-width' || property === 'stroke-dashoffset' || property === 'pathLength') {
-    if (!/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:px|pt|pc|em|rem|ex|%|cm|mm|in)?$/iu.test(normalized)) invalid()
+    if (parseSvgLength(normalized) === null) invalid()
     return normalized
   }
   if (property === 'stroke-dasharray') {
-    if (normalized === 'none' || /^(?:\d+(?:\.\d+)?|\.\d+)(?:px|pt|pc|em|rem|ex|%|cm|mm|in)?(?:[\s,]+(?:\d+(?:\.\d+)?|\.\d+)(?:px|pt|pc|em|rem|ex|%|cm|mm|in)?)*$/iu.test(normalized)) return normalized
-    invalid()
+    if (normalized === 'none') return normalized
+    for (const token of normalized.split(/\s*,\s*|\s+/u)) {
+      const length = parseSvgLength(token)
+      if (length === null || length < 0) invalid()
+    }
+    return normalized
   }
   const enumValues: Readonly<Record<string, ReadonlySet<string>>> = {
     'fill-rule': new Set(['nonzero', 'evenodd']),
@@ -386,7 +423,8 @@ function validateCssValue(property: string, value: string, references: InternalR
     return normalized
   }
   if (property === 'viewBox') {
-    if (!/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[\s,]+-?(?:\d+(?:\.\d+)?|\.\d+)){3}$/u.test(normalized)) invalid()
+    const tokens = normalized.split(/\s*,\s*|\s+/u)
+    if (tokens.length !== 4 || tokens.some(token => parseNumericToken(token, NUMBER_TOKEN) === null)) invalid()
     return normalized
   }
   if (property === 'preserveAspectRatio') {
@@ -397,16 +435,13 @@ function validateCssValue(property: string, value: string, references: InternalR
     if (normalized !== '1.1' && normalized !== '2.0') invalid()
     return normalized
   }
-  if (property === 'offset') {
-    if (!/^(?:(?:0(?:\.\d+)?|1(?:\.0+)?)|(?:100|(?:0|[1-9]\d?)(?:\.\d+)?)%)$/u.test(normalized)) invalid()
-    return normalized
-  }
+  if (property === 'offset') return validateOpacity(normalized)
   if (property === 'width' || property === 'height' || property === 'x' || property === 'y'
     || property === 'cx' || property === 'cy' || property === 'r' || property === 'rx' || property === 'ry'
     || property === 'x1' || property === 'x2' || property === 'y1' || property === 'y2'
     || property === 'dx' || property === 'dy' || property === 'fx' || property === 'fy' || property === 'fr'
     || property === 'textLength') {
-    if (!/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:px|pt|pc|em|rem|ex|%|cm|mm|in)?$/iu.test(normalized)) invalid()
+    if (parseSvgLength(normalized) === null) invalid()
     return normalized
   }
   if (property === 'id') {
@@ -421,7 +456,19 @@ function validateCssValue(property: string, value: string, references: InternalR
   invalid()
 }
 
-function sanitizeStyleAttribute(value: string, references: InternalReference[], allowReferences: boolean): string {
+function validateNamedValue(property: string, value: string, references: InternalReference[], allowReferences: boolean): string {
+  // Call only after the attribute/property is approved by the static profile.
+  try {
+    return validateCssValue(property, value, references, allowReferences)
+  } catch (error) {
+    if (error instanceof NoteSvgValidationError && error.code === 'invalid') {
+      throw new NoteSvgValidationError(error.code, property)
+    }
+    throw error
+  }
+}
+
+function sanitizeStyleAttribute(value: string, references: InternalReference[], allowReferences: boolean, tag?: string): string {
   let root: postcss.Root
   try {
     root = postcss.parse(`nuvyn{${value}}`, { from: undefined })
@@ -433,8 +480,9 @@ function sanitizeStyleAttribute(value: string, references: InternalReference[], 
   for (const node of root.nodes[0].nodes ?? []) {
     if (node.type !== 'decl' || node.important) invalid()
     const property = node.prop.toLowerCase()
-    if (!GLOBAL_ATTRIBUTES.has(property) || property === 'style' || property === 'id' || property === 'class') invalid()
-    declarations.push(`${property}:${validateCssValue(property, node.value, references, allowReferences)}`)
+    const isStopOpacity = tag === 'stop' && property === 'stop-opacity'
+    if ((!GLOBAL_ATTRIBUTES.has(property) && !isStopOpacity) || property === 'style' || property === 'id' || property === 'class') invalid()
+    declarations.push(`${property}:${validateNamedValue(property, node.value, references, allowReferences)}`)
   }
   if (declarations.length === 0) invalid()
   return declarations.join(';')
@@ -575,19 +623,19 @@ export function sanitizeStaticNoteSvg(input: Uint8Array): Uint8Array {
           else invalid()
         } else if (outputName === 'style') {
           if (name.localName === 'style') invalid()
-          safeValue = sanitizeStyleAttribute(rawValue, references, allowInternalReferences(name.localName, stack))
+          safeValue = sanitizeStyleAttribute(rawValue, references, allowInternalReferences(name.localName, stack), name.localName)
         } else if (outputName === 'id') {
-          safeValue = validateCssValue(outputName, rawValue, references, false)
+          safeValue = validateNamedValue(outputName, rawValue, references, false)
           if (ids.has(safeValue)) invalid()
           ids.set(safeValue, name.localName)
         } else if (outputName === 'class') {
-          safeValue = validateCssValue(outputName, rawValue, references, false)
+          safeValue = validateNamedValue(outputName, rawValue, references, false)
           if (name.localName === 'style' && safeValue !== 'style-fonts') invalid()
         } else if (outputName === 'xml:space') {
           if (rawValue !== 'default' && rawValue !== 'preserve') invalid()
           safeValue = rawValue
         } else {
-          safeValue = validateCssValue(outputName, rawValue, references, allowInternalReferences(name.localName, stack))
+          safeValue = validateNamedValue(outputName, rawValue, references, allowInternalReferences(name.localName, stack))
         }
         serializedAttributes.set(outputName, safeValue)
       }

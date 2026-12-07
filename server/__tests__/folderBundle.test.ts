@@ -137,7 +137,7 @@ describe('Folder Bundle cross-Vault migration', () => {
   it('shares one Board preview and one ranged Include/Snippet source across independent roots', async () => {
     const id = randomUUID()
     const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="150" height="35">' +
-      '<text x="3" y="20">线程死锁</text><path d="M5 29H145" fill="none" stroke="black"/></svg>')
+      '<text x="3" y="20">线程死锁</text><path d="M5 29H145" fill="none" stroke="black" style="stroke-opacity:.55"/></svg>')
     const snippet = '\ufeff// #region first\r\nclass Lock {}\r\n// #endregion first\r\n' +
       '// #region second\r\nclass Thread {}\r\n// #endregion second\r\n'
     await put(source, 'inbox/shared/code.java', snippet)
@@ -166,7 +166,9 @@ describe('Folder Bundle cross-Vault migration', () => {
     const results = [...prepared.results.values()]
     const staticBoard = results.find(file => file.kinds.has('board'))!
     expect(staticBoard.path).toMatch(/^attachments\/images\//u)
-    expect(await fs.readFile(path.join(target, staticBoard.path), 'utf8')).toContain('线程死锁')
+    const savedBoard = await fs.readFile(path.join(target, staticBoard.path), 'utf8')
+    expect(savedBoard).toContain('线程死锁')
+    expect(savedBoard).toContain('style="stroke-opacity:.55"')
     expect(await fs.readFile(path.join(target, project, 'bundle-dependencies/inbox/shared/code.java'), 'utf8')).toBe(snippet)
     const again = await exported(target, project, receiver.db)
     const manifest = await readPortableBundle(again.zip, sig())

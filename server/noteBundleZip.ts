@@ -1,16 +1,20 @@
 import { addAbortSignal } from 'node:stream'
 import { createInflateRaw, crc32 } from 'node:zlib'
 import { assertBundlePath, assertUniqueBundlePaths } from '../shared/markdownBundlePaths.js'
+import type { NoteBundleIssue } from '../shared/noteImportProtocol.js'
 import { NOTE_BUNDLE_LIMITS } from '../shared/noteBundleLimits.js'
 
 export { NOTE_BUNDLE_LIMITS } from '../shared/noteBundleLimits.js'
 
 export class NoteBundleValidationError extends Error {
   readonly code: string
-  constructor(code: string) {
+  readonly details?: NoteBundleIssue
+
+  constructor(code: string, details?: NoteBundleIssue) {
     super(code)
     this.name = 'NoteBundleValidationError'
     this.code = code
+    this.details = details
   }
 }
 

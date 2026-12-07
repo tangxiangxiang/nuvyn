@@ -171,7 +171,12 @@ async function bundleUpload(request: Request) {
 }
 
 function bundleFailure(c: Parameters<typeof bad>[0], error: unknown) {
-  if (error instanceof NoteBundleValidationError) return bad(c, error.code, error.code === 'resource-limit' ? 413 : 422, error.code)
+  if (error instanceof NoteBundleValidationError) {
+    const status = error.code === 'resource-limit' ? 413 : 422
+    if (!error.details) return bad(c, error.code, status, error.code)
+    c.header('Cache-Control', 'no-store')
+    return c.json({ error: error.code, code: error.code, details: error.details }, status)
+  }
   if (error instanceof DOMException && error.name === 'TimeoutError') return bad(c, 'Bundle verification timed out', 503, 'execution-limit')
   if (error instanceof ApiRequestError) return bad(c, error.message, error.status as 400, error.code)
   return failure(c, error)

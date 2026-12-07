@@ -6,7 +6,7 @@ import { useI18n } from '../../composables/useI18n'
 import { applyNoteImport, previewNoteImport } from '../../lib/noteImport'
 import {
   NOTE_BUNDLE_UPLOAD_BYTES, NOTE_IMPORT_LIMITS, noteImportFilenameIssue,
-  type NoteImportPreview, type NoteImportResult, type NoteImportStrategy,
+  type NoteBundleIssue, type NoteImportPreview, type NoteImportResult, type NoteImportStrategy,
 } from '../../../shared/noteImportProtocol'
 
 const props = defineProps<{ show: boolean; folder: string }>()
@@ -21,6 +21,7 @@ const checking = ref(false)
 const submitting = ref(false)
 const dragging = ref(false)
 const error = ref('')
+const bundleIssue = shallowRef<NoteBundleIssue>()
 const outcomeUnknown = ref(false)
 const selectionError = ref('')
 let preflight: AbortController | undefined
@@ -42,7 +43,10 @@ const warnings = computed(() => [...new Set(preview.value?.entries.flatMap(entry
 function check(keepMessage = false) {
   const sequence = ++preflightSequence
   preview.value = null
-  if (!keepMessage) error.value = ''
+  if (!keepMessage) {
+    error.value = ''
+    bundleIssue.value = undefined
+  }
   checking.value = false
   if (!props.show || !files.value.length || localIssues.value.some(Boolean)) return
   const selectedFiles = files.value.map(item => item.file)
@@ -64,7 +68,10 @@ function check(keepMessage = false) {
         conflictCount.value = data.bundle ? Number(data.bundle.conflict) : data.entries.filter(entry => entry.conflict).length
       }
     } catch (cause) {
-      if (sequence === preflightSequence && !controller.signal.aborted) error.value = errorKey(cause, 'preview-failed')
+      if (sequence === preflightSequence && !controller.signal.aborted) {
+        bundleIssue.value = readBundleIssue(cause)
+        error.value = errorKey(cause, choosingBundle.value ? 'bundle-invalid' : 'preview-failed', bundleIssue.value)
+      }
     } finally {
       if (sequence === preflightSequence) checking.value = false
       preflight = undefined
@@ -86,6 +93,7 @@ watch(() => props.show, show => {
   strategy.value = 'keep-both'
   preview.value = null
   error.value = ''
+  bundleIssue.value = undefined
   outcomeUnknown.value = false
   selectionError.value = ''
   dragDepth = 0
@@ -148,15 +156,46 @@ function drop(event: DragEvent) {
   add(Array.from(transfer?.files ?? []))
 }
 
-function errorKey(cause: unknown, fallback: string): string {
+function readBundleIssue(cause: unknown): NoteBundleIssue | undefined {
+  if (!choosingBundle.value) return
+  const failure = cause as { code?: unknown; body?: { details?: Partial<NoteBundleIssue> } } | null
+  const issue = failure?.body?.details
+  if (!issue) return
+  const { kind, resource, attribute } = issue
+  if (kind === 'integrity') {
+    if (failure?.code !== 'bundle-integrity-failed') return
+  } else if ((kind !== 'svg' && kind !== 'raster') || failure?.code !== 'invalid-bundle-image') return
+  if (typeof resource !== 'string' || resource.length > 1024 || !/^(?:vault|boards)\//u.test(resource)
+    || resource.split('/').some(segment => !segment || segment.startsWith('.'))
+    || /[<>:\\\p{Cc}\p{Cf}]/u.test(resource)) return
+  return {
+    kind,
+    resource,
+    ...(kind === 'svg' && typeof attribute === 'string' && /^[a-zA-Z][a-zA-Z0-9-]{0,63}$/u.test(attribute)
+      ? { attribute } : {}),
+  }
+}
+
+function errorKey(cause: unknown, fallback: string, issue?: NoteBundleIssue): string {
   const code = (cause as { code?: unknown } | null)?.code
-  const bundleCodes = ['invalid-bundle-path', 'invalid-bundle-zip', 'invalid-bundle-manifest', 'unsupported-bundle-version',
-    'bundle-integrity-failed', 'invalid-bundle-image', 'invalid-bundle-text', 'invalid-bundle-dependencies',
-    'unreferenced-bundle-resource', 'unverifiable-bundle-rewrite', 'ambiguous-bundle-navigation', 'conflicting-bundle-resource-use',
-    'invalid-bundle-destination', 'bundle-destination-collision']
-  if (typeof code === 'string' && bundleCodes.includes(code)) return 'bundle-invalid'
-  if (code === 'resource-limit' && choosingBundle.value) return 'bundle-too-large'
-  return typeof code === 'string' && ['busy', 'stale', 'resource-limit', 'invalid-folder', 'recovery-required', 'write-failed', 'execution-limit'].includes(code)
+  switch (code) {
+    case 'invalid-bundle-zip': return 'bundle-zip'
+    case 'invalid-bundle-manifest': return 'bundle-manifest'
+    case 'unsupported-bundle-version': return 'bundle-version'
+    case 'bundle-integrity-failed': return 'bundle-integrity'
+    case 'invalid-bundle-image': return issue?.kind === 'svg' ? 'bundle-svg' : 'bundle-image'
+    case 'invalid-bundle-text': return 'bundle-text'
+    case 'invalid-bundle-destination': return 'invalid-folder'
+    case 'bundle-destination-collision': return 'bundle-conflict'
+    case 'invalid-bundle-path':
+    case 'invalid-bundle-dependencies':
+    case 'unreferenced-bundle-resource':
+    case 'unverifiable-bundle-rewrite':
+    case 'ambiguous-bundle-navigation':
+    case 'conflicting-bundle-resource-use': return 'bundle-invalid'
+    case 'resource-limit': return choosingBundle.value ? 'bundle-too-large' : 'resource-limit'
+  }
+  return typeof code === 'string' && ['busy', 'stale', 'invalid-folder', 'recovery-required', 'write-failed', 'execution-limit'].includes(code)
     ? code : fallback
 }
 async function submit() {
@@ -166,15 +205,18 @@ async function submit() {
   const folder = props.folder
   submitting.value = true
   error.value = ''
+  bundleIssue.value = undefined
   try {
     const result = await applyNoteImport({ ...plan, token: plan.token }, files.value.map(item => item.file), AbortSignal.timeout(90_000))
     if (!disposed && props.show && generation === dialogGeneration && folder === props.folder) emit('complete', result)
   } catch (cause) {
     if (disposed || !props.show || generation !== dialogGeneration || folder !== props.folder) return
-    const code = errorKey(cause, 'result-unknown')
+    bundleIssue.value = readBundleIssue(cause)
+    const code = errorKey(cause, 'result-unknown', bundleIssue.value)
     outcomeUnknown.value = code === 'result-unknown' || (code === 'busy' && outcomeUnknown.value)
     error.value = outcomeUnknown.value ? 'result-unknown' : code
     if (code === 'stale') check(true)
+    else if (choosingBundle.value && (code.startsWith('bundle-') || code === 'invalid-folder')) preview.value = null
   } finally {
     submitting.value = false
   }
@@ -272,6 +314,10 @@ async function submit() {
       </ul>
       <div v-if="selectionError || error" class="note-import-error" role="alert">
         {{ t('note_import.' + (selectionError || error)) }}
+        <template v-if="!selectionError && bundleIssue">
+          <div class="note-import-issue-path">{{ t('note_import.bundle-resource', { path: bundleIssue.resource }) }}</div>
+          <div v-if="bundleIssue.attribute">{{ t('note_import.bundle-attribute', { attribute: bundleIssue.attribute }) }}</div>
+        </template>
         <NButton v-if="error && !preview?.token && !checking && error !== 'recovery-required'" text size="small" @click="check()">
           {{ t('note_import.retry') }}
         </NButton>
@@ -303,6 +349,7 @@ async function submit() {
   overscroll-behavior: contain;
 }
 .note-import-form { display: grid; gap: 12px; }
+.note-import-issue-path { overflow-wrap: anywhere; }
 .note-import-files {
   min-width: 0;
   border: 1px dashed var(--vs-border, var(--n-border-color));

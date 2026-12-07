@@ -73,3 +73,10 @@ export function noteImportFilenameIssue(name: string): NoteImportIssue | undefin
 export function isNoteImportNamespace(folder: string): boolean {
   return classifyDiaryPath(folder) === 'outside' && folder !== 'attachments' && !folder.startsWith('attachments/')
 }
+
+/** Optional error details. Resource identifies a ZIP entry, not a Vault/host path. */
+export interface NoteBundleIssue {
+  kind: 'svg' | 'raster' | 'integrity'
+  resource: string
+  attribute?: string
+}

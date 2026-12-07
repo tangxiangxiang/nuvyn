@@ -573,6 +573,41 @@ describe('Markdown Bundle import', () => {
     ]))
   })
 
+  it('distinguishes an invalid SVG from a digest mismatch and writes nothing on preview or apply failure', async () => {
+    const { createHash } = await import('node:crypto')
+    const { unzipSync, zipSync } = await import('fflate')
+    const { output, svg } = await bundleExport()
+    const intact = [file('bundle.zip', output.zip)]
+    const plan = await upload('bundle-preview', intact, { folder: 'literature' })
+    expect(plan.status).toBe(200)
+    const { token } = await plan.json()
+    const resource = output.manifest.resources.find(row => row.kinds.includes('board'))!.bundlePath
+    const invalid = Buffer.from(svg.toString().replace('<rect ', '<rect fill-opacity="1.1" '))
+    const files = { ...unzipSync(output.zip), [resource]: invalid }
+    const rejected = await upload('bundle-preview', [file('bundle.zip', zipSync(files))], { folder: 'literature' })
+    expect(rejected.status).toBe(422)
+    expect(await rejected.json()).toMatchObject({
+      code: 'bundle-integrity-failed', details: { kind: 'integrity', resource },
+    })
+    const resources = output.manifest.resources.map(row => row.bundlePath !== resource ? row : {
+      ...row, bytes: invalid.byteLength, sha256: createHash('sha256').update(invalid).digest('hex'),
+    })
+    const selected = [file('bundle.zip', zipSync({ ...files, 'manifest.json': Buffer.from(JSON.stringify({ ...output.manifest, resources })) }))]
+    for (const action of ['bundle-preview', 'bundle-apply']) {
+      const error = await upload(action, selected, { folder: 'literature', token })
+      expect(error.status).toBe(422)
+      expect(error.headers.get('cache-control')).toBe('no-store')
+      expect(await error.json()).toEqual({
+        code: 'invalid-bundle-image', error: 'invalid-bundle-image',
+        details: { kind: 'svg', resource, attribute: 'fill-opacity' },
+      })
+    }
+    expect(await fs.readdir(path.join(root, 'literature'))).toEqual([])
+    expect(await fs.stat(path.join(root, 'attachments')).catch(() => null)).toBeNull()
+    expect(auth.db.prepare('SELECT * FROM note_import_journal').all()).toEqual([])
+    expect(auth.db.prepare('SELECT * FROM note_image_identity').all()).toEqual([])
+  })
+
   it('rolls back the entire Bundle if attachment provenance cannot commit', async () => {
     const { output } = await bundleExport()
     const selected = [file('bundle.zip', output.zip)]
