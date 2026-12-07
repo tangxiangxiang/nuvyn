@@ -20,7 +20,7 @@
 // identity resolver in ../../lib/markdown.ts applies.
 
 import { ref, watchEffect, type Ref } from 'vue'
-import { markdownBodyForRender } from '../../lib/frontmatter'
+import { markdownBodyForRender } from '../../../shared/markdown/frontmatter'
 import {
   render,
   renderWithHeadingSources,

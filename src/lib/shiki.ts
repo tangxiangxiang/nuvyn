@@ -18,7 +18,7 @@ import {
   getFenceMetaHighlightRaw,
   parseFenceMeta,
   type FenceMeta,
-} from './fenceMeta'
+} from '../../shared/markdown/fenceMeta'
 
 const SHIKI_THEMES = ['github-light', 'github-dark'] as const
 const SHIKI_CLASS_PREFIX = 'nuvyn-shiki-'

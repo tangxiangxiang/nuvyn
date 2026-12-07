@@ -1,4 +1,4 @@
-import type { DiffOp, DiffOpKind, FileDiff } from './history-api'
+import type { DiffOp, DiffOpKind, FileDiff } from '../../shared/file-diff'
 
 export interface UnifiedDiffLineRow {
   kind: 'line'

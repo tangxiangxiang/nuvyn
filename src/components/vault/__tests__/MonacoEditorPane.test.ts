@@ -222,7 +222,7 @@ vi.mock('../../../lib/noteImages', async (importOriginal) => {
 import EditorPane from '../EditorPane.vue'
 import AttachmentPickerDialog from '../AttachmentPickerDialog.vue'
 import { resetMarkdownModelsForTesting } from '../monacoModels'
-import { parseDoc } from '../../../lib/frontmatter'
+import { parseDoc } from '../../../../shared/markdown/frontmatter'
 import { useToast } from '../../../composables/useToast'
 import { useEditorPreferences } from '../../../composables/vault/useEditorPreferences'
 

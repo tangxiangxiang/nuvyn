@@ -3,7 +3,7 @@ import MarkdownIt from 'markdown-it'
 import {
   findMarkdownCodeInlineSourceRanges,
   findMarkdownInlineSourceOwnership,
-} from '../markdownInlineSource'
+} from '../../../shared/markdown/markdownInlineSource'
 
 const testMd = new MarkdownIt({ html: true })
 

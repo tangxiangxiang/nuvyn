@@ -12,9 +12,9 @@ import {
   prepareShikiLanguages,
   syncGeneratedShikiStylesheet,
 } from './shiki'
-import { parseFenceMeta, type FenceMeta } from './fenceMeta'
-import { parseBoardReference } from './boardReferences'
-import { parseDoc } from './frontmatter'
+import { parseFenceMeta, type FenceMeta } from '../../shared/markdown/fenceMeta'
+import { parseBoardReference } from '../../shared/markdown/boardReferences'
+import { parseDoc } from '../../shared/markdown/frontmatter'
 import { authenticatedMarkdownResourceResolver } from './authenticatedMarkdownResourceResolver'
 import {
   expandMarkdownResources,

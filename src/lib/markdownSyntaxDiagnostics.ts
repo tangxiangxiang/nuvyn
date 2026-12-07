@@ -7,7 +7,7 @@ import {
   MARKDOWN_BLOCK_SCAN_BUDGET, parseFencedCodeOpening, parseFlexOptions,
 } from './markdownContainers'
 import { markdownCodeGroupsPlugin, readCodeGroupMembers } from './markdownCodeGroups'
-import { parseFenceMeta } from './fenceMeta'
+import { parseFenceMeta } from '../../shared/markdown/fenceMeta'
 import { parseMarkdownResourceDirective } from './markdownResources'
 import { mathPlugin } from './math'
 

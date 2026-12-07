@@ -12,6 +12,23 @@ The integrity endpoint uses the Phase 1 Note path policy and reads stable docume
 
 The endpoint authenticates before scanning and before sending a report. A single scan per Vault streams progress with no cache, can cancel at read and analysis boundaries, and has a two-minute deadline. File reads are sequential. The scanner has an 8 MiB reusable text cache and a 24 MiB dependency retention budget. A note can use up to 2 MiB of source and the same 2 MiB expanded Markdown limit as the reader. The scan caps inventory at 20,000 notes and report output at 10,000 findings or 8 MiB. Incomplete checks are surfaced rather than interpreted as a clean Vault.
 
+## Shared Markdown foundation
+
+The browser and server import the same `shared/markdown/` implementation for
+inline source ownership (UTF-16 offsets), fence metadata, Board reference
+syntax, heading IDs, and frontmatter/body handling. Heading IDs are allocated
+by the same Markdown-it rules in Reader and dependency analysis. The slug
+helper is also shared, outside Markdown, for Note naming and filename
+normalization. These modules do not read the Vault or own renderer/UI state.
+
+The Markdown-it parser assembly, token/HTML plugins, resource expansion and
+dependency analyzer still live under `src/lib/`. Some run in both environments
+today, so the production image still copies their explicit transitive source
+set. DOM, editor, Shiki and export presentation stay with browser adapters.
+The server owns authenticated resolver creation, paths and authorization,
+attachment ownership, and transactional writes. A later migration can separate
+the remaining parser and resource contracts without introducing another grammar.
+
 ## Local performance sample
 
 On a local Node 24 run, 100, 1,000 and 5,000 short synthetic Notes took

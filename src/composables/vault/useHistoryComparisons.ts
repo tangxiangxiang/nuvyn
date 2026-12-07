@@ -2,7 +2,7 @@ import { computed, ref } from 'vue'
 import * as historyApi from '../../lib/history-api'
 import { computeFileDiff } from '../../../shared/file-diff'
 import { isManagedDiaryPath } from '../../../shared/diaryProtocol'
-import type { FileDiff } from '../../lib/history-api'
+import type { FileDiff } from '../../../shared/file-diff'
 
 export type HistoryComparisonStatus = 'loading' | 'ready' | 'error'
 

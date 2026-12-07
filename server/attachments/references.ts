@@ -15,8 +15,8 @@ import type {
   ManagedAttachment,
 } from '../../shared/attachmentProtocol.js'
 import { isManagedDiaryPath } from '../../shared/diaryProtocol.js'
-import { findMarkdownInlineSourceOwnership } from '../../src/lib/markdownInlineSource.js'
-import { parseBoardReference } from '../../src/lib/boardReferences.js'
+import { findMarkdownInlineSourceOwnership } from '../../shared/markdown/markdownInlineSource.js'
+import { parseBoardReference } from '../../shared/markdown/boardReferences.js'
 import {
   expandMarkdownResources,
   isAllowedResourcePath,

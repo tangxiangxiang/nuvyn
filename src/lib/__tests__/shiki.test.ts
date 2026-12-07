@@ -13,7 +13,7 @@ import {
   resolveShikiLanguage,
   syncGeneratedShikiStylesheet,
 } from '../shiki'
-import { parseFenceMeta } from '../fenceMeta'
+import { parseFenceMeta } from '../../../shared/markdown/fenceMeta'
 
 const fakeHighlighter = (): Highlighter => ({
   dispose: vi.fn(),

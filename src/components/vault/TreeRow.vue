@@ -24,7 +24,7 @@ import {
 } from '../../../shared/archiveProtocol'
 import { classifyDiaryPath, isManagedDiaryPath } from '../../../shared/diaryProtocol'
 import { isNoteImportNamespace } from '../../../shared/noteImportProtocol'
-import { isSlugSegment } from '../../lib/slug'
+import { isSlugSegment } from '../../../shared/slug'
 import type { MatchInfo } from './FileTree.vue'
 import type { TabMode } from './tabs'
 import { nuvynBoardDragMime, readDataTransfer } from '../../technicalNamespace'

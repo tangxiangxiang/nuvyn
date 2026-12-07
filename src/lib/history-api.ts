@@ -1,12 +1,9 @@
 // Wire types + typed fetch wrappers for /api/history/*.
 //
-// Mirrors the server's `server/history/routes.ts` response shapes.
-// The StatusEntry / CommitRecord / FileDiff types are also exported
-// from this file so the diff renderer and the timeline list can
-// share a single source of truth (the server imports these from
-// here too — see git.ts and diff.ts, which re-export what they
-// need).
+// Mirrors the server's history routes. File diff shapes and the diff algorithm
+// belong to the shared contract, not to this HTTP client.
 
+import type { FileDiff } from '../../shared/file-diff'
 import { authFetch } from './auth-session'
 import { authFetchForPath, authFetchForPaths } from './diary-request'
 
@@ -51,27 +48,6 @@ export interface CommitRecord {
  * `WORKTREE_REF`.
  */
 export const WORKTREE_REF = 'WORKTREE'
-
-/**
- * A single line of a diff. `oldLine` is 1-based and null for an
- * add-only row; `newLine` is 1-based and null for a remove-only row.
- * `words` is the optional word-level breakdown for highlight
- * rendering — same shape as `ops` but constrained to a single line.
- */
-export type DiffOpKind = 'equal' | 'add' | 'remove'
-
-export interface DiffOp {
-  op: DiffOpKind
-  oldLine: number | null
-  newLine: number | null
-  text: string
-  words?: DiffOp[]
-}
-
-export interface FileDiff {
-  ops: DiffOp[]
-  stats: { added: number; removed: number; equal: number }
-}
 
 // --- Capability ------------------------------------------------------------
 

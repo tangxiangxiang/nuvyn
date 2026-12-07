@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { DiffOp, FileDiff } from '../history-api'
+import type { DiffOp, FileDiff } from '../../../shared/file-diff'
 import { buildUnifiedDiffRows } from '../unified-diff'
 
 function equal(line: number, text = `line ${line}`): DiffOp {

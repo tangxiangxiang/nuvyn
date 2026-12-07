@@ -54,7 +54,7 @@ import { useScopeFilter } from '../composables/vault/useScopeFilter'
 import { clearLinkIndex, getLinkIndex, refreshLinkIndex, useLinkIndexSubscription } from '../composables/vault/useLinkIndex'
 import { getPost, type DocumentMetadata, type PostSummary } from '../lib/api'
 import { formatHistoryDate } from '../lib/history-date'
-import { isSlugSegment } from '../lib/slug'
+import { isSlugSegment } from '../../shared/slug'
 import { resolveWikiTarget } from '../../shared/linkResolve'
 import { VaultViewModeKey } from '../composables/vault/viewMode'
 import {

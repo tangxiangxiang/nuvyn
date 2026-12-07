@@ -1,5 +1,5 @@
 import type { ReferenceLocation } from '../../shared/knowledgeIntegrity'
-import { parseDoc } from './frontmatter'
+import { parseDoc } from '../../shared/markdown/frontmatter'
 
 /** Offsets refer to LF-normalized editor text. Once a Note changes, only
  * relocate an unambiguous literal occurrence in its Markdown body. */

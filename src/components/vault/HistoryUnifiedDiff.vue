@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import type { DiffOp, FileDiff } from '../../lib/history-api'
+import type { DiffOp, FileDiff } from '../../../shared/file-diff'
 import {
   buildUnifiedDiffRows,
   type UnifiedDiffLineRow,

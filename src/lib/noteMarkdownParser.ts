@@ -12,7 +12,7 @@ import { markdownContainersPlugin } from './markdownContainers'
 import { markdownCodeGroupsPlugin } from './markdownCodeGroups'
 import { mathPlugin } from './math'
 import { emojiDefinitions } from './emoji'
-import { markdownHeadingsPlugin, slugifyHeadingWithState } from './markdownHeadings'
+import { markdownHeadingsPlugin, slugifyHeadingWithState } from '../../shared/markdown/markdownHeadings'
 
 /** The reader and server analysis share the same token and heading pipeline. */
 export function createNoteMarkdownParser(highlight?: Options['highlight']): MarkdownIt {

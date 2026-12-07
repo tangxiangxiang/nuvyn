@@ -1,5 +1,25 @@
 import { diffLines, diffWordsWithSpace, type Change } from 'diff'
-import type { DiffOp, DiffOpKind, FileDiff } from '../src/lib/history-api'
+
+/**
+ * A single line of a diff. `oldLine` is 1-based and null for an
+ * add-only row; `newLine` is 1-based and null for a remove-only row.
+ * `words` is the optional word-level breakdown for highlight
+ * rendering — same shape as `ops` but constrained to a single line.
+ */
+export type DiffOpKind = 'equal' | 'add' | 'remove'
+
+export interface DiffOp {
+  op: DiffOpKind
+  oldLine: number | null
+  newLine: number | null
+  text: string
+  words?: DiffOp[]
+}
+
+export interface FileDiff {
+  ops: DiffOp[]
+  stats: { added: number; removed: number; equal: number }
+}
 
 function changeToOp(
   change: Change,

@@ -61,7 +61,7 @@ import {
 } from '../features/board/boardSearchReveal'
 import type { BoardEditorMenuOptions } from '../features/board/engine/excalidraw/reactIsland'
 import type { BoardMaterial } from '../../shared/boardMaterialProtocol'
-import { createBoardReference } from '../lib/boardReferences'
+import { createBoardReference } from '../../shared/markdown/boardReferences'
 import { copyTextToClipboard } from '../components/vault/workspaceTabActions'
 
 type EditorStatus = 'loading' | 'reconciling' | 'recovery-choice' | 'recovery-conflict' | 'hydrating' | 'ready' | 'error'

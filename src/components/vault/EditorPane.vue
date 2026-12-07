@@ -13,7 +13,7 @@ import { bindMarkdownProviderContext, unbindMarkdownProviderContext } from './mo
 import { resolveWikiTarget } from '../../../shared/linkResolve'
 import { isManagedDiaryPath } from '../../../shared/diaryProtocol'
 import { getPost } from '../../lib/api'
-import { parseDoc } from '../../lib/frontmatter'
+import { parseDoc } from '../../../shared/markdown/frontmatter'
 import { findMarkdownHeadingSourceLine } from '../../composables/vault/useMarkdownRender'
 import { markdownSyntaxDiagnostics, MARKDOWN_SYNTAX_LIMIT } from '../../lib/markdownSyntaxDiagnostics'
 import { useEditorPreferences } from '../../composables/vault/useEditorPreferences'

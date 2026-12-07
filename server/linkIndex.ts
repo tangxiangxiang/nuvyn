@@ -90,7 +90,7 @@ const WIKI_LINK_RE = /\[\[([^\[\]\n|]+?)(?:#([^\[\]\n|]+?))?(?:\|([^\[\]\n]+?))?
 // We don't care about the title for the index; it's stripped later.
 const MD_LINK_RE = /\[([^\]]+)\]\(([^\s)]+)(?:\s+"[^"]*")?\)/g
 
-/** Strip a leading YAML frontmatter block. Mirrors src/lib/frontmatter.ts
+/** Strip a leading YAML frontmatter block. Mirrors shared/markdown/frontmatter.ts
  *  so the server module doesn't pull in a YAML dep just to slice text. */
 function stripFrontmatter(raw: string): string {
   return raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')

@@ -1,5 +1,5 @@
 import html2pdf from 'html2pdf.js'
-import { parseDoc } from './frontmatter'
+import { parseDoc } from '../../shared/markdown/frontmatter'
 import { getGeneratedShikiCss } from './shiki'
 import { prepareMermaidSvg, prepareMarkmapSvg, unwrapStandaloneFenceWidget, prepareStaticCodeGroups as preparePdfCodeGroups } from './staticDocumentSnapshot'
 export { prepareStaticCodeGroups as preparePdfCodeGroups } from './staticDocumentSnapshot'

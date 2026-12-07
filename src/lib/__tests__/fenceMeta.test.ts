@@ -3,7 +3,7 @@ import {
   getFenceMetaHighlightRaw,
   MAX_HIGHLIGHT_EXPANSION_WORK,
   parseFenceMeta,
-} from '../fenceMeta'
+} from '../../../shared/markdown/fenceMeta'
 
 describe('FenceMeta parser', () => {
   it('parses language and approved fence-info channels only', () => {

@@ -5,7 +5,7 @@ import type { Theme } from '../../composables/useTheme'
 import { BoardApiError, getBoardMetadata } from '../../features/board/api'
 import { boardMetadataSource } from '../../features/board/boardMetadataSource'
 import { loadBoardPreview } from '../../features/board/preview'
-import { parseBoardReference } from '../../lib/boardReferences'
+import { parseBoardReference } from '../../../shared/markdown/boardReferences'
 import type { PdfEnhancementState } from '../../lib/pdf-readiness'
 
 const props = defineProps<{

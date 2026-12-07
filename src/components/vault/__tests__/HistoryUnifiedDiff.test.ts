@@ -2,7 +2,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import HistoryUnifiedDiff from '../HistoryUnifiedDiff.vue'
-import type { DiffOp, FileDiff } from '../../../lib/history-api'
+import type { DiffOp, FileDiff } from '../../../../shared/file-diff'
 
 function equal(line: number, text = `line ${line}`): DiffOp {
   return { op: 'equal', oldLine: line, newLine: line, text }

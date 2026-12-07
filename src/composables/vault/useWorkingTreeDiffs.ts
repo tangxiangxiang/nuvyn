@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
-import { getDiff, WORKTREE_REF, type FileDiff, type StatusEntry } from '../../lib/history-api'
+import { getDiff, WORKTREE_REF, type StatusEntry } from '../../lib/history-api'
+import type { FileDiff } from '../../../shared/file-diff'
 import { isManagedDiaryPath } from '../../../shared/diaryProtocol'
 
 export type WorkingTreeDiffStatus = 'loading' | 'ready' | 'error'

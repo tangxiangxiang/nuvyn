@@ -1,6 +1,6 @@
 import { createApp, onBeforeUnmount, unref, watch, type App, type MaybeRef, type Ref } from 'vue'
 import BoardEmbed from '../components/board/BoardEmbed.vue'
-import { parseBoardReference } from '../lib/boardReferences'
+import { parseBoardReference } from '../../shared/markdown/boardReferences'
 import type { Theme } from './useTheme'
 
 /** Upgrade only valid Board image placeholders, and dispose on v-html replacement. */

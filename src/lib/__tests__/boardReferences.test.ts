@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { createBoardReference, parseBoardReference } from '../boardReferences'
+import { createBoardReference, parseBoardReference } from '../../../shared/markdown/boardReferences'
 import { render } from '../markdown'
 
 const id = '8a1c2544-dad0-4f20-a593-7bbc59882921'

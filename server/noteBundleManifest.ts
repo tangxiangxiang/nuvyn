@@ -4,7 +4,7 @@ import { basename, dirname } from '../shared/linkResolve.js'
 import { MAX_DOCUMENT_TAGS, validatePersistentTag } from '../shared/tagNormalization.js'
 import { isNoteImportNamespace } from '../shared/noteImportProtocol.js'
 import { isManagedDiaryPath } from '../shared/diaryProtocol.js'
-import { parseBoardReference } from '../src/lib/boardReferences.js'
+import { parseBoardReference } from '../shared/markdown/boardReferences.js'
 import {
   imageMimeTypeForPath, isAllowedResourcePath, MAX_EXPANDED_MARKDOWN_BYTES, MAX_INCLUDE_BYTES, MAX_SNIPPET_BYTES,
   resolveLogicalResourceReference,

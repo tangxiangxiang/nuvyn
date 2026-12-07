@@ -6,7 +6,7 @@ import type { RuleInline } from 'markdown-it/lib/parser_inline.mjs'
 import link from 'markdown-it/lib/rules_inline/link.mjs'
 import image from 'markdown-it/lib/rules_inline/image.mjs'
 import type { MarkdownDependency, ReferenceLocation } from '../../shared/knowledgeIntegrity'
-import { markdownBodyForRender, parseDoc } from './frontmatter'
+import { markdownBodyForRender, parseDoc } from '../../shared/markdown/frontmatter'
 import { createNoteMarkdownParser } from './noteMarkdownParser'
 import {
   collectDirectResourceDirectives,
