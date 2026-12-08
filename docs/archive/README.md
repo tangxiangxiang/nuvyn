@@ -18,6 +18,10 @@ Nuvyn runtime authority.
 - [`closures/`](closures/) — final closure and verification evidence.
 - [`freezes/`](freezes/) — temporary scope freezes and deferred backlogs.
 
+## Software entropy governance
+
+- [Final closure and architecture reassessment](closures/entropy-reduction-final-closure.md) — same-method historical comparison, remaining findings, and Alpha.22 readiness.
+
 ## Reading archived documents
 
 Archived documents retain their original date and terminology. File paths, component names, requirements, and conclusions may no longer match the current codebase. A statement in this directory must not override maintained documentation or code.

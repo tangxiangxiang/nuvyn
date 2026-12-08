@@ -56,7 +56,10 @@ After development changes, briefly report what changed, which files were affecte
 - Keep current documentation aligned with shipped behavior. Archive completed plans and superseded specifications while preserving historical references.
 - Refactor to reduce cognitive complexity, coupling, change impact, and maintenance cost, not merely file size or line count. Prefer incremental, behavior-preserving improvements.
 - Preserve essential complexity for correctness, data integrity, security, compatibility, and crash recovery. Never remove safety checks, historical recovery support, or regression coverage just to make code shorter.
-- Treat static-analysis findings as candidates until runtime, dynamic, test, and compatibility usage has been verified.
+- Treat static-analysis findings as candidates until runtime, dynamic, test, and compatibility usage has been verified. Do not hide a runtime cycle behind a dynamic import.
+- Check async ownership where results are published, not just when requests start or finish. Keep request and session identity separate, and clean up observers, timers, listeners, and descriptors at the end of their owner’s lifetime. Use a deterministic regression test instead of a delay.
+- Put durability before deduplication: preserve identity checks, lock and write order, and genuine I/O errors. Do not rewrite shipped migrations or treat process-kill recovery as proof of hardware power-loss durability.
+- Leave stable modules alone when there is no concrete maintenance problem. Size or duplication alone is not a reason to start another refactor.
 
 ## Commit & Pull Request Guidelines
 

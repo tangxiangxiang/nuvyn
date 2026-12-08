@@ -12,6 +12,12 @@ packaged Docker smoke tests, and publishes `linux/amd64` and `linux/arm64`
 images. It also publishes a `sha-<short-sha>` tag. Stable SemVer releases may
 update `latest`; prereleases never do.
 
+The release workflow checks ancestry and runs packaged Compose, authentication,
+and Vault-writer checks. It does not query the full CI result or rerun the
+packaged Note/Folder Bundle recovery suite. Before tagging, verify that the
+exact commit intended for release passed the complete [CI workflow](../development/ci.md)
+on `main`; a green result for another commit is not sufficient.
+
 Production hosts use [`compose.production.yml`](../../compose.production.yml)
 and do not need the Nuvyn source tree, Node.js, npm, or a Docker build toolchain.
 The production Compose file requires `NUVYN_IMAGE`; it never silently falls
