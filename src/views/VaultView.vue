@@ -7,7 +7,6 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vu
 import { useShortcutDisplay } from '../composables/useShortcutDisplay'
 import { useVaultLayout } from '../composables/vault/useVaultLayout'
 import { workspaceNoteCompactQuery } from '../lib/workspace'
-import { useFocusTrap } from '../composables/useFocusTrap'
 import { useZenMode } from '../composables/vault/useZenMode'
 import { useSplitterDrag } from '../composables/vault/useSplitterDrag'
 import { useToast } from '../composables/useToast'
@@ -80,6 +79,9 @@ import {
 import { DiaryAccessContextKey } from '../composables/diary/diaryAccessContext'
 import { AppShellContextKey } from '../composables/appShellContext'
 import { useTabletEditorViewport } from '../composables/vault/useTabletEditorViewport'
+import { useVaultTabletPullRefresh } from '../composables/vault/useVaultTabletPullRefresh'
+import { useVaultTabletDrawerFocus } from '../composables/vault/useVaultTabletDrawerFocus'
+import { useVaultSpeechStart } from '../composables/vault/useVaultSpeechStart'
 import {
   classifyDiaryPath,
   diaryDateFromPath,
@@ -98,8 +100,6 @@ import NoteImportDialog from '../components/vault/NoteImportDialog.vue'
 import type { NoteImportResult } from '../../shared/noteImportProtocol'
 import { useDocumentExport } from '../composables/vault/useDocumentExport'
 import { captureDocumentExportSnapshot } from '../lib/documentExport'
-import { extractSpeakableMarkdown } from '../lib/markdown'
-import { getAiSpeechSettings, saveAiSpeechSettings } from '../lib/ai-api'
 import { useHtmlDocumentExport } from '../composables/vault/useHtmlDocumentExport'
 import RightRail from '../components/vault/RightRail.vue'
 import EmptyState from '../components/vault/EmptyState.vue'
@@ -308,8 +308,6 @@ const {
   canGoPrevious: noteSpeechCanGoPrevious,
   canGoNext: noteSpeechCanGoNext,
 } = noteSpeech
-let noteSpeechStartGeneration = 0
-let noteSpeechStartController: AbortController | null = null
 const auth = useAuth()
 const diaryAccess = useDiaryAccessSession()
 const { active: zenModeActive, enter: enterZenMode, exit: exitZenMode, toggle: toggleZenMode } = useZenMode()
@@ -1904,56 +1902,10 @@ const canUseNoteSpeech = computed(() => Boolean(
   && !specialWorkspaceSurfaceActive.value
 ))
 
-async function startNoteSpeech(sourceText: string, sourcePath: string, markdown: boolean): Promise<void> {
-  if (!canUseNoteSpeech.value || activePath.value !== sourcePath) return
-  const startGeneration = ++noteSpeechStartGeneration
-  noteSpeechStartController?.abort()
-  const controller = new AbortController()
-  noteSpeechStartController = controller
-  noteSpeech.stop()
-  const workspaceTabId = activeWorkspaceTabId.value
-  const stillCurrent = () => (
-    startGeneration === noteSpeechStartGeneration
-    && !controller.signal.aborted
-    && canUseNoteSpeech.value
-    && activePath.value === sourcePath
-    && activeWorkspaceTabId.value === workspaceTabId
-  )
-  try {
-    const settings = await getAiSpeechSettings(controller.signal)
-    if (!stillCurrent()) return
-    if (!settings.profileId) {
-      toast.error(t('note.speech_profile_missing'))
-      settingsOpen.value = true
-      return
-    }
-    if (!settings.privacyConsent) {
-      const accepted = await confirm(
-        t('note.speech_privacy_title'),
-        t('note.speech_privacy_detail'),
-        { confirmLabel: t('common.confirm'), cancelLabel: t('common.cancel') },
-      )
-      if (!accepted || !stillCurrent()) return
-      await saveAiSpeechSettings({ profileId: settings.profileId, privacyConsent: true })
-      if (!stillCurrent()) return
-    }
-    const speakable = markdown
-      ? await extractSpeakableMarkdown(sourceText, { sourcePath, signal: controller.signal })
-      : sourceText.trim()
-    if (!stillCurrent()) return
-    noteSpeech.start(speakable, settings.voiceId)
-  } catch (error) {
-    if (!stillCurrent() || (error instanceof DOMException && error.name === 'AbortError')) return
-    const code = (error as { code?: unknown })?.code
-    if (code === 'ai-speech-profile-missing' || code === 'ai-profile-not-found') {
-      toast.error(t('note.speech_profile_missing'))
-      settingsOpen.value = true
-    } else if (code === 'tts-privacy-consent-required') toast.error(t('note.speech_consent_required'))
-    else toast.error(t('note.speech_unavailable'))
-  } finally {
-    if (noteSpeechStartController === controller) noteSpeechStartController = null
-  }
-}
+const { startNoteSpeech, stopNoteSpeech } = useVaultSpeechStart(
+  canUseNoteSpeech, activePath, activeWorkspaceTabId, noteSpeech,
+  confirm, toast, t, () => { settingsOpen.value = true },
+)
 
 function readSelectedEditorText(text: string): void {
   const path = activePath.value
@@ -2000,12 +1952,6 @@ watch([canUseNoteSpeech, activePath, activeWorkspaceTabId, activeScope], ([enabl
     stopNoteSpeech()
   }
 }, { flush: 'sync' })
-function stopNoteSpeech(): void {
-  noteSpeechStartGeneration += 1
-  noteSpeechStartController?.abort()
-  noteSpeechStartController = null
-  noteSpeech.stop()
-}
 useEventListener(window, 'pagehide', stopNoteSpeech)
 onBeforeUnmount(() => {
   stopNoteSpeech()
@@ -2031,15 +1977,6 @@ const workspaceTabStripVisible = computed(() => (
   !zenModeActive.value && workspaceTabs.value.length > 0 && !noteTabletLayout.value
 ))
 
-const tabletPullRefreshDistance = ref(0)
-const tabletPullRefreshing = ref(false)
-const TABLET_PULL_REFRESH_THRESHOLD = 76
-const TABLET_PULL_REFRESH_CANCEL_SLOP = 14
-let tabletPullTouchId: number | null = null
-let tabletPullStartX = 0
-let tabletPullStartY = 0
-let tabletRefreshSurface: HTMLElement | null = null
-
 const tabletPullRefreshAvailable = computed(() => (
   isCompactNoteViewport.value && activeScope.value === 'note'
   && !specialWorkspaceSurfaceActive.value
@@ -2047,153 +1984,21 @@ const tabletPullRefreshAvailable = computed(() => (
   && !tabletDrawer.value
   && !zenModeActive.value
 ))
-const tabletPullRefreshOffset = computed(() => `${Math.min(54, tabletPullRefreshDistance.value * 0.62)}px`)
+const {
+  tabletPullRefreshDistance, tabletPullRefreshing, tabletPullRefreshReady, tabletPullRefreshOffset,
+} = useVaultTabletPullRefresh(
+  vaultRef,
+  tabletPullRefreshAvailable,
+  treeLoading,
+  () => editorPaneRef.value?.getScrollTop() ?? 0,
+  refresh,
+  () => toast.error(t('vault.refresh_failed')),
+)
 const tabletPullRefreshLabel = computed(() => {
   if (tabletPullRefreshing.value) return t('vault.refreshing')
-  return tabletPullRefreshDistance.value >= TABLET_PULL_REFRESH_THRESHOLD
+  return tabletPullRefreshReady.value
     ? t('vault.release_to_refresh')
     : t('vault.pull_to_refresh')
-})
-
-function pullRefreshPath(event: Event): Element[] {
-  const root = vaultRef.value
-  if (!root) return []
-  return event.composedPath().filter((node): node is Element => (
-    node instanceof Element && (node === root || root.contains(node))
-  ))
-}
-
-function pullRefreshElement(path: readonly Element[], selector: string): Element | undefined {
-  return path.find((element) => element.matches(selector))
-}
-
-function clearTabletPullGesture(): void {
-  tabletPullTouchId = null
-  tabletPullRefreshDistance.value = 0
-}
-
-function touchWithId(list: TouchList, identifier: number): Touch | undefined {
-  for (let index = 0; index < list.length; index++) {
-    const touch = list.item(index)
-    if (touch?.identifier === identifier) return touch
-  }
-  return undefined
-}
-
-function onTabletPullTouchStart(event: TouchEvent): void {
-  if (!tabletPullRefreshAvailable.value
-    || tabletPullRefreshing.value
-    || treeLoading.value
-    || event.touches.length !== 1) return
-
-  const path = pullRefreshPath(event)
-  const blocked = pullRefreshElement(path, [
-    '.note-tablet-backdrop',
-    '.workspace-left-navigation',
-    '.workspace-right-navigation',
-    '[role="dialog"]',
-    '.n-modal',
-    '.n-popover',
-    '.n-dropdown',
-  ].join(','))
-  if (blocked) return
-
-  const calendar = pullRefreshElement(path, '.diary-calendar-content') as HTMLElement | undefined
-  const readingPane = pullRefreshElement(path, '.reading-pane') as HTMLElement | undefined
-  const monacoHost = pullRefreshElement(path, '.monaco-host') as HTMLElement | undefined
-  const editorArea = pullRefreshElement(path, '.editor-area')
-  const surface = readingPane ?? monacoHost ?? calendar ?? editorArea
-  if (!surface) return
-
-  const inMonaco = monacoHost !== undefined
-  const inCalendar = calendar !== undefined
-  const interactiveTarget = pullRefreshElement(path, 'a,button,input,textarea,select,[contenteditable="true"]')
-  if (interactiveTarget && !inMonaco && !inCalendar) return
-  if (readingPane && readingPane.scrollTop > 0) return
-  if (calendar && calendar.scrollTop > 0) return
-  if (inMonaco && (editorPaneRef.value?.getScrollTop() ?? 0) > 0) return
-
-  const touch = event.touches.item(0)
-  if (!touch) return
-  tabletPullTouchId = touch.identifier
-  tabletPullStartX = touch.clientX
-  tabletPullStartY = touch.clientY
-  tabletPullRefreshDistance.value = 0
-}
-
-function onTabletPullTouchMove(event: TouchEvent): void {
-  if (tabletPullTouchId === null) return
-  if (!tabletPullRefreshAvailable.value) {
-    clearTabletPullGesture()
-    return
-  }
-  if (event.touches.length !== 1) {
-    clearTabletPullGesture()
-    return
-  }
-
-  const touch = touchWithId(event.touches, tabletPullTouchId)
-  if (!touch) return
-  const deltaX = touch.clientX - tabletPullStartX
-  const deltaY = touch.clientY - tabletPullStartY
-  if (deltaY < 0 || Math.abs(deltaX) > Math.max(TABLET_PULL_REFRESH_CANCEL_SLOP, deltaY * 0.8)) {
-    clearTabletPullGesture()
-    return
-  }
-
-  tabletPullRefreshDistance.value = deltaY
-  if (deltaY >= TABLET_PULL_REFRESH_CANCEL_SLOP && event.cancelable) event.preventDefault()
-}
-
-async function refreshTabletVault(): Promise<void> {
-  if (!tabletPullRefreshAvailable.value || tabletPullRefreshing.value || treeLoading.value) return
-  tabletPullRefreshing.value = true
-  tabletPullRefreshDistance.value = TABLET_PULL_REFRESH_THRESHOLD
-  try {
-    // This refreshes the Vault tree and the Diary calendar projection. Open
-    // editor buffers remain untouched, so pending edits and Diary sessions
-    // retain their existing save and access boundaries.
-    await refresh()
-  } catch {
-    toast.error(t('vault.refresh_failed'))
-  } finally {
-    tabletPullRefreshing.value = false
-    tabletPullRefreshDistance.value = 0
-  }
-}
-
-function onTabletPullTouchEnd(event: TouchEvent): void {
-  if (tabletPullTouchId === null) return
-  const touch = touchWithId(event.changedTouches, tabletPullTouchId)
-  if (!touch) return
-  const shouldRefresh = tabletPullRefreshDistance.value >= TABLET_PULL_REFRESH_THRESHOLD
-    && tabletPullRefreshAvailable.value
-  clearTabletPullGesture()
-  if (shouldRefresh) void refreshTabletVault()
-}
-
-function onTabletPullTouchCancel(): void {
-  clearTabletPullGesture()
-}
-
-onMounted(() => {
-  tabletRefreshSurface = vaultRef.value?.querySelector<HTMLElement>('.editor-area') ?? null
-  if (!tabletRefreshSurface) return
-  tabletRefreshSurface.addEventListener('touchstart', onTabletPullTouchStart, { passive: true })
-  tabletRefreshSurface.addEventListener('touchmove', onTabletPullTouchMove, { passive: false })
-  tabletRefreshSurface.addEventListener('touchend', onTabletPullTouchEnd, { passive: true })
-  tabletRefreshSurface.addEventListener('touchcancel', onTabletPullTouchCancel, { passive: true })
-  document.addEventListener('visibilitychange', onTabletPullTouchCancel)
-})
-
-onBeforeUnmount(() => {
-  tabletRefreshSurface?.removeEventListener('touchstart', onTabletPullTouchStart)
-  tabletRefreshSurface?.removeEventListener('touchmove', onTabletPullTouchMove)
-  tabletRefreshSurface?.removeEventListener('touchend', onTabletPullTouchEnd)
-  tabletRefreshSurface?.removeEventListener('touchcancel', onTabletPullTouchCancel)
-  tabletRefreshSurface = null
-  document.removeEventListener('visibilitychange', onTabletPullTouchCancel)
-  clearTabletPullGesture()
 })
 
 const isOrdinaryDocumentPresentation = computed(() => (
@@ -2347,53 +2152,9 @@ watch([isCompactNoteViewport, activeScope, workspaceSidebarVisible], ([compact, 
 
 const tabletLeftRef = ref<HTMLElement | null>(null)
 const tabletRightRef = ref<HTMLElement | null>(null)
-const tabletFocusTrap = useFocusTrap()
-watch(tabletDrawer, async (drawer, previous) => {
-  if (!drawer) {
-    if (previous) await tabletFocusTrap.deactivate()
-    return
-  }
-  // Capture the actual NavBar trigger before the panel takes keyboard focus.
-  // Safari does not consistently focus a button when it is tapped.
-  const triggerSelector = noteTabletLayout.value
-    ? '[data-testid="compact-note-actions"]'
-    : drawer === 'left' ? '[data-testid="left-panel-toggle"]' : '.right-rail-toggle'
-  document.querySelector<HTMLElement>(triggerSelector)?.focus()
-  tabletFocusTrap.activate()
-  await nextTick()
-  if (tabletDrawer.value !== drawer) return
-  const root = drawer === 'left' ? tabletLeftRef.value : tabletRightRef.value
-  const modal = document.activeElement?.closest('[aria-modal="true"]')
-  if (modal && !root?.contains(modal)) return
-  root?.querySelector<HTMLElement>('button, input, [tabindex="0"]')?.focus()
-}, { flush: 'sync' })
-
-function onTabletDrawerKeydown(event: KeyboardEvent): void {
-  if (!tabletDrawer.value || event.defaultPrevented) return
-  const eventTarget = event.target instanceof Element ? event.target : null
-  const activeElement = document.activeElement instanceof Element ? document.activeElement : null
-  // Teleported modals such as export, search, and confirmation dialogs own
-  // Escape while they are open. Do not let the underlying drawer consume it.
-  if (eventTarget?.closest('[aria-modal="true"]') || activeElement?.closest('[aria-modal="true"]')) return
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    event.stopPropagation()
-    closeTabletDrawer()
-    return
-  }
-  if (!eventTarget) return
-  const root = tabletDrawer.value === 'left' ? tabletLeftRef.value : tabletRightRef.value
-  const insideDrawer = Boolean(root?.contains(eventTarget))
-  const onTrigger = Boolean(eventTarget.closest(
-    '.left-panel-toggle, .right-rail-toggle, [data-testid="compact-note-actions"]',
-  ))
-  if (!insideDrawer && !onTrigger) return
-  if (event.key === 'Tab' && insideDrawer) {
-    tabletFocusTrap.onTab(() => root, event)
-  }
-}
-onMounted(() => document.addEventListener('keydown', onTabletDrawerKeydown))
-onBeforeUnmount(() => document.removeEventListener('keydown', onTabletDrawerKeydown))
+const onTabletDrawerKeydown = useVaultTabletDrawerFocus(
+  tabletDrawer, noteTabletLayout, closeTabletDrawer, tabletLeftRef, tabletRightRef,
+)
 const workspaceLeftSidebarVisible = computed(() => workspaceSidebarVisible.value && leftSidebarVisible.value)
 const workspaceActivityBarVisible = workspaceLeftSidebarVisible
 watch(workspaceActivityBarVisible, (visible) => {
@@ -2924,7 +2685,7 @@ watch(isReadMode, async (reading) => {
       v-if="tabletPullRefreshDistance > 0 || tabletPullRefreshing"
       class="vault-tablet-refresh-indicator"
       :class="{
-        'is-armed': tabletPullRefreshDistance >= TABLET_PULL_REFRESH_THRESHOLD,
+        'is-armed': tabletPullRefreshReady,
         'is-refreshing': tabletPullRefreshing,
       }"
       role="status"

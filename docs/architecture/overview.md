@@ -25,7 +25,7 @@ At the product level, the system is organized as shared `Core` capabilities, spe
 - `server/` owns authentication, trusted file access, lifecycle transactions, SQLite, history, links, and AI integration.
 - `shared/` contains rules needed on both sides, such as archive policy and link resolution.
 - `shared/markdown/` owns the single Markdown-it parser, its grammar and string rendering contract, and resource/reference analysis. Browser and server adapters depend on it, not on each other. See [Markdown dependency analysis](markdown-dependencies.md#shared-markdown-foundation).
-- The production image packages `dist/`, `server/` and `shared/` with production dependencies; it no longer copies frontend implementation files individually. The Vault mount remains `src/content/`. Nine AI type-only imports from `src/` remain in the server; the Note transaction and AI profile/settings cycles are unchanged.
+- The production image packages `dist/`, `server/` and `shared/` with production dependencies; it no longer copies frontend implementation files individually. The Vault mount remains `src/content/`. Nine AI type-only imports from `src/` remain in the server. The AI profile/settings cycle is the remaining static runtime cycle; see [Note import journal ownership](crash-recovery.md#note-import-journal-ownership) for the Note transaction boundary.
 - `src/content/` is the default vault. A production deployment can choose another path with `VAULT_DIR`.
 - `data/` holds server-managed state. It is not part of the vault.
 
@@ -69,6 +69,28 @@ Only `401` with the top-level code `auth-session-required` represents a Nuvyn
 session expiry. A provider response such as `401` with
 `ai-authentication-failed` stays in the AI provider error flow and does not log
 the owner out.
+
+## Vault presentation ownership
+
+`VaultView.vue` coordinates the Note workspace. Document lifecycle, editor tabs,
+draft persistence/recovery, history, and access checks retain their existing
+owners. The page also supplies contextual presentation decisions: which drawer
+is visible, when Note speech is allowed, and when a pull can request a refresh.
+The tablet drawer selection remains in `useVaultLayout`.
+
+- `useVaultTabletPullRefresh` owns the gesture session, indicator and DOM
+  listeners. The page provides the viewport/overlay eligibility, editor scroll
+  position and existing refresh operation.
+- `useVaultTabletDrawerFocus` owns the focus trap integration and document
+  keyboard listener. It uses the page's two panel DOM refs without taking
+  ownership of drawer visibility.
+- `useVaultSpeechStart` owns the cancellable settings/consent/text start
+  request. The page's existing synchronous watches, page-hide and unmount
+  handlers invalidate it; `useNoteSpeech` still owns playback and audio cleanup.
+
+Zen Mode's save/error guard, active document coordination and temporary layout
+override remain in the view; none changes the saved layout. These boundaries
+do not change routes, access policy, language, theme, or responsive behavior.
 
 ## Authentication Transitions and Recovery
 
