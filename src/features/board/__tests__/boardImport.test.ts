@@ -107,6 +107,31 @@ describe('Board native Excalidraw import', () => {
     expect(blankTitleDependencies.createBoard).toHaveBeenCalledWith(expect.objectContaining({ title: '' }))
   })
 
+  it.each([
+    [0, 'BOARD_IMPORT_FILE_EMPTY'],
+    [100 * 1024 * 1024 + 1, 'BOARD_IMPORT_FILE_TOO_LARGE'],
+  ] as const)('rejects a %i-byte file before invoking the parser or writing any data', async (size, code) => {
+    const input = file()
+    // Simulate File.size without allocating a >100 MiB buffer in the test.
+    Object.defineProperty(input, 'size', { value: size })
+    const dependencies = deps()
+    await expect(importBoardFromExcalidrawFile(input, folderId, dependencies)).rejects.toMatchObject({ code })
+    expect(dependencies.importExcalidrawFile).not.toHaveBeenCalled()
+    expect(dependencies.upload).not.toHaveBeenCalled()
+    expect(dependencies.createBoard).not.toHaveBeenCalled()
+  })
+
+  it('reports invalid native data without uploading resources or creating a Board', async () => {
+    const input = file('broken.excalidraw', 'not JSON')
+    const dependencies = deps()
+    dependencies.importExcalidrawFile.mockRejectedValueOnce(new Error('Parser failed'))
+    await expect(importBoardFromExcalidrawFile(input, folderId, dependencies))
+      .rejects.toMatchObject({ code: 'BOARD_IMPORT_FILE_INVALID' })
+    expect(dependencies.importExcalidrawFile).toHaveBeenCalledExactlyOnceWith(input)
+    expect(dependencies.upload).not.toHaveBeenCalled()
+    expect(dependencies.createBoard).not.toHaveBeenCalled()
+  })
+
   it('uploads one asset for a shared fileId and persists only the asset mapping', async () => {
     const source = runtime({
       elements: [

@@ -1136,6 +1136,50 @@ describe('Board Editor B4 lifecycle', () => {
     wrapper.unmount()
   })
 
+  it('exports during an in-flight save, ignores a duplicate activation, and preserves the save across navigation', async () => {
+    const sceneSave = deferred<{ revision: number; updatedAt: number }>()
+    const pendingImage = deferred<Blob>()
+    const png = new Blob(['png'], { type: 'image/png' })
+    api.getBoard.mockResolvedValueOnce(board('a', 'Board A'))
+    api.saveBoardScene.mockReturnValueOnce(sceneSave.promise)
+    const render = vi.spyOn(excalidrawAdapter, 'exportPng').mockReturnValue(pendingImage.promise)
+    const download = vi.spyOn(boardExport, 'downloadBoardBlob').mockImplementation(() => {})
+    const { wrapper, router } = await mountEditor()
+    await flushPromises()
+    const host = wrapper.findComponent(ExcalidrawHost)
+    host.vm.$emit('ready')
+    vi.useFakeTimers()
+    const currentRuntime = {
+      elements: [{ id: 'edited-rectangle', type: 'rectangle', version: 1, x: 10, y: 10, width: 20, height: 20 }],
+      appState: {},
+      files: {},
+    }
+    host.vm.$emit('change', currentRuntime)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(800)
+    await flushPromises()
+    expect(api.saveBoardScene).toHaveBeenCalledOnce()
+
+    host.props('editorMenu')!.onExportPng()
+    host.props('editorMenu')!.onExportPng()
+    expect(render).toHaveBeenCalledExactlyOnceWith(currentRuntime)
+    expect(download).not.toHaveBeenCalled()
+
+    const exit = router.push('/board')
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('board-editor')
+    sceneSave.resolve({ revision: 4, updatedAt: 20 })
+    await exit
+    expect(router.currentRoute.value.name).toBe('board')
+
+    pendingImage.resolve(png)
+    await flushPromises()
+    expect(download).toHaveBeenCalledExactlyOnceWith(png, 'Board A.png')
+    expect(api.saveBoardScene).toHaveBeenCalledOnce()
+    expect(boardMetadataSource.getSnapshot()).toContainEqual(expect.objectContaining({ id: 'a', updatedAt: 20 }))
+    wrapper.unmount()
+  })
+
   it('copies a stable Markdown reference from the canvas menu', async () => {
     const id = '8a1c2544-dad0-4f20-a593-7bbc59882921'
     const writeText = vi.fn().mockResolvedValue(undefined)

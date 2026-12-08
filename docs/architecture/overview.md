@@ -92,6 +92,31 @@ Zen Mode's save/error guard, active document coordination and temporary layout
 override remain in the view; none changes the saved layout. These boundaries
 do not change routes, access policy, language, theme, or responsive behavior.
 
+## Board editor and file ownership
+
+`BoardEditorView.vue` coordinates the active Board route, hydration and recovery,
+asset intake, page feedback, and navigation. `ExcalidrawHost.vue` owns the React
+island and its live Scene; the page keeps the existing host-accepted snapshot
+for the save coordinator. The coordinator remains the only writer for the
+active editor session, while the checkpoint scheduler keeps the local recovery
+copy. The bridge still distinguishes user viewport changes from programmatic
+adaptation; only the existing host-to-save path persists user changes.
+
+- Native `.excalidraw` import starts on Board Home, not inside a mounted
+  editor. `boardImport.ts` validates and prepares the file, stages embedded
+  assets, and creates an independent Board. Board Home opens the new Board
+  after the import succeeds. It never overwrites the current editor Scene.
+- The editor chooses the export snapshot: the live Excalidraw API for a native
+  file, or the latest host-accepted runtime for PNG/SVG. Neither path waits
+  for a server save. `saveBoardExport.ts` serializes that caller-selected snapshot
+  and uses `boardExport.ts` for the save picker and browser download. The native
+  picker starts before async serialization while the click is still active;
+  the browser download helper owns creation and revocation of its object URL.
+  The page retains readiness, the busy guard, and localized error feedback.
+- Material and attachment insertion remain in the existing panel and editor
+  bridge. They are not part of local file export and still use the active
+  session's resource and persistence entry points.
+
 ## Authentication Transitions and Recovery
 
 Active Logout lets the workspace coordinate the last legal editor save, flushes

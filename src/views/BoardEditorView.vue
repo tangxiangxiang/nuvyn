@@ -47,7 +47,8 @@ import { fetchAssetBlob } from '../features/board/assetClient'
 import { fetchAttachmentPreview } from '../lib/attachmentPreview'
 import { refreshAttachmentIndex, refreshAttachmentReferences } from '../lib/attachments-api'
 import type { ManagedAttachment } from '../../shared/attachmentProtocol'
-import { beginExcalidrawFileSave, boardExportFilename, downloadBoardBlob, type BoardExportFormat } from '../features/board/boardExport'
+import type { BoardExportFormat } from '../features/board/boardExport'
+import { saveBoardExport } from '../features/board/saveBoardExport'
 import { createBoardThumbnailScheduler, type BoardThumbnailScheduler } from '../features/board/thumbnailScheduler'
 import {
   createBoardSaveCoordinator,
@@ -882,26 +883,13 @@ async function exportBoard(format: BoardExportFormat): Promise<void> {
   if (exportBusy.value !== null || status.value !== 'ready') return
   exportBusy.value = format
   try {
-    if (format === 'excalidraw') {
-      const scene = excalidrawHost.value?.getRuntimeScene()
-      if (!scene) throw new Error('Excalidraw is not ready')
-      excalidrawAdapter.validateNativeExport(scene)
-      const filename = boardExportFilename(boardTitle.value, format)
-      const saveFile = beginExcalidrawFileSave(filename)
-      const blob = await excalidrawAdapter.exportExcalidraw(scene)
-      await saveFile(blob)
+    // Native export reads the live API; PNG/SVG keep the accepted host snapshot.
+    const scene = format === 'excalidraw' ? excalidrawHost.value?.getRuntimeScene() : runtimeScene.value
+    if (!scene) {
+      if (format === 'excalidraw') throw new Error('Excalidraw is not ready')
       return
     }
-
-    const scene = runtimeScene.value
-    if (!scene) return
-    const output = format === 'png'
-      ? await excalidrawAdapter.exportPng(scene)
-      : await excalidrawAdapter.exportSvg(scene)
-    const blob = typeof output === 'string'
-      ? new Blob([output], { type: 'image/svg+xml;charset=utf-8' })
-      : output
-    downloadBoardBlob(blob, boardExportFilename(boardTitle.value, format))
+    await saveBoardExport(scene, format, () => boardTitle.value)
   } catch {
     toast.error(t('board.editor_export_failed'))
   } finally {
