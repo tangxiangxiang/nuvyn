@@ -1,4 +1,4 @@
-import { isReadonly } from 'vue'
+import { isReadonly, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import type { BoardMaterial } from '../../../../shared/boardMaterialProtocol'
 import type { BoardMetadata } from '../../../../shared/boardProtocol'
@@ -34,16 +34,17 @@ describe('Board snapshot source public contracts', () => {
     expect(fetch).toHaveBeenCalledOnce()
     expect(source.refresh()).toBe(loading)
     expect(source.ensureLoaded()).toBe(loading)
-    next.resolve([board('a'), board('b'), board('old-opened', 2)])
+    const createdFallback = Object.assign(board('created-fallback'), { createdAt: 4, updatedAt: undefined })
+    next.resolve([board('a'), board('b'), board('old-opened', 2), createdFallback])
     await loading
-    expect(source.getSnapshot().map((value) => value.id)).toEqual(['b', 'a', 'old-opened'])
+    expect(source.getSnapshot().map((value) => value.id)).toEqual(['b', 'a', 'created-fallback', 'old-opened'])
 
     source.upsert({ ...board('a', 15), title: 'renamed' })
-    expect(source.getSnapshot().map((value) => value.title)).toEqual(['renamed', 'b', 'old-opened'])
+    expect(source.getSnapshot().map((value) => value.title)).toEqual(['renamed', 'b', 'created-fallback', 'old-opened'])
     source.remove('b')
     source.remove('not-present')
     await source.ensureLoaded()
-    expect(source.getSnapshot().map((value) => value.id)).toEqual(['a', 'old-opened'])
+    expect(source.getSnapshot().map((value) => value.id)).toEqual(['a', 'created-fallback', 'old-opened'])
     expect(fetch).toHaveBeenCalledOnce()
   })
 
@@ -143,6 +144,136 @@ describe('Board snapshot source public contracts', () => {
     await Promise.all([boardLoad, materialLoad])
     expect(first.source.getSnapshot()).toEqual([])
     expect(second.source.getSnapshot()).toEqual([])
+  })
+
+  it('preserves metadata publication and reentrant loading order', async () => {
+    const fetch = deferred<readonly BoardMetadata[]>()
+    const item = board('new')
+    const trace: string[] = []
+    const source = createBoardMetadataSource(() => {
+      trace.push('fetch')
+      return fetch.promise
+    })
+    const initial = source.getSnapshot()
+    const pending = source.ensureLoaded()
+    const stop = watch(source.snapshot, () => {
+      trace.push(source.ensureLoaded() === pending ? 'publish:pending' : 'publish:loaded')
+    }, { flush: 'sync' })
+    try {
+      const completed = pending.then(() => trace.push('settled'))
+      fetch.resolve([item])
+      queueMicrotask(() => { trace.push('marker') })
+      await completed
+      expect(trace).toEqual(['fetch', 'publish:pending', 'marker', 'settled'])
+      expect(source.getSnapshot()).not.toBe(initial)
+      expect(source.getSnapshot()[0]).toBe(item)
+      await source.ensureLoaded()
+      expect(trace).toHaveLength(4)
+    } finally {
+      stop()
+    }
+  })
+
+  it.each([false, true])('publishes Material atomically without an extra microtask (archived first: %s)', async (archivedFirst) => {
+    const active = deferred<readonly BoardMaterial[]>()
+    const archived = deferred<readonly BoardMaterial[]>()
+    const item = material('active')
+    const trace: string[] = []
+    const source = createBoardMaterialSource((isArchived) => {
+      trace.push(isArchived ? 'fetch:archived' : 'fetch:active')
+      return isArchived ? archived.promise : active.promise
+    })
+    const pending = source.ensureLoaded()
+    const stop = watch(source.snapshot, () => {
+      const ids = source.getSnapshot().map(({ id }) => id).join(',')
+      trace.push(source.ensureLoaded() === pending ? `publish:pending:${ids}` : 'publish:loaded')
+    }, { flush: 'sync' })
+    try {
+      const completed = pending.then(() => trace.push('settled'))
+      const [first, second] = archivedFirst ? [archived, active] : [active, archived]
+      first.resolve(archivedFirst ? [material('archived', true)] : [item])
+      await Promise.resolve()
+      expect(source.getSnapshot()).toEqual([])
+      second.resolve(archivedFirst ? [item] : [material('archived', true)])
+      queueMicrotask(() => {
+        trace.push('marker:1')
+        queueMicrotask(() => { trace.push('marker:2') })
+      })
+      await completed
+      expect(trace).toEqual(['fetch:active', 'fetch:archived', 'marker:1', 'publish:pending:archived,active', 'marker:2', 'settled'])
+      expect(source.getSnapshot()[1]).toBe(item)
+    } finally {
+      stop()
+    }
+  })
+
+  it('isolates both Material instances and Metadata when a loaded Material refresh fails', async () => {
+    const active = deferred<readonly BoardMaterial[]>()
+    const failure = new Error('active unavailable')
+    const item = material('retained')
+    const fetch = vi.fn<(archived: boolean) => Promise<readonly BoardMaterial[]>>()
+      .mockResolvedValueOnce([item]).mockResolvedValueOnce([])
+      .mockReturnValueOnce(active.promise).mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]).mockResolvedValueOnce([])
+    const source = createBoardMaterialSource(fetch)
+    const other = createBoardMaterialSource(async (archived) => archived ? [] : [material('other')])
+    const metadata = createBoardMetadataSource(async () => [board('independent')])
+    await source.ensureLoaded()
+    const previous = source.getSnapshot()
+    const refresh = source.refresh()
+    const otherLoad = other.ensureLoaded()
+    const metadataLoad = metadata.ensureLoaded()
+    expect(source.ensureLoaded()).toBe(refresh)
+    expect(otherLoad).not.toBe(refresh)
+    const rejected = expect(refresh).rejects.toBe(failure)
+    active.reject(failure)
+    await Promise.all([rejected, otherLoad, metadataLoad])
+    expect(source.getSnapshot()).toBe(previous)
+    await source.ensureLoaded()
+    source.invalidate()
+    expect(fetch.mock.calls).toEqual([[false], [true], [false], [true], [false], [true]])
+    expect(other.getSnapshot()).toEqual([material('other')])
+    expect(metadata.getSnapshot()).toEqual([board('independent')])
+  })
+
+  it('keeps a completed replacement when an invalidated request resolves later', async () => {
+    const old = deferred<readonly BoardMetadata[]>()
+    const current = board('current')
+    const fetch = vi.fn<() => Promise<readonly BoardMetadata[]>>()
+      .mockReturnValueOnce(old.promise).mockResolvedValueOnce([current])
+    const source = createBoardMetadataSource(fetch)
+    const stale = source.ensureLoaded()
+    source.invalidate()
+    await source.ensureLoaded()
+    const previous = source.getSnapshot()
+    old.resolve([board('stale')])
+    await expect(stale).resolves.toBeUndefined()
+    await source.ensureLoaded()
+    expect(source.getSnapshot()).toBe(previous)
+    expect(previous[0]).toBe(current)
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the previous snapshot when metadata normalization rejects and can retry', async () => {
+    const failure = new Error('normalization failed')
+    const broken = board('broken')
+    Object.defineProperty(broken, 'lastOpenedAt', { get: () => { throw failure } })
+    const original = board('original')
+    const recovered = board('recovered')
+    const fetch = vi.fn<() => Promise<readonly BoardMetadata[]>>()
+      .mockResolvedValueOnce([original])
+      .mockResolvedValueOnce([board('other'), broken])
+      .mockResolvedValueOnce([recovered])
+    const source = createBoardMetadataSource(fetch)
+    await source.ensureLoaded()
+    const previous = source.getSnapshot()
+    const refresh = source.refresh()
+    expect(source.ensureLoaded()).toBe(refresh)
+    await expect(refresh).rejects.toBe(failure)
+    expect(source.getSnapshot()).toBe(previous)
+    await source.ensureLoaded()
+    expect(source.getSnapshot()[0]).toBe(recovered)
+    expect(fetch).toHaveBeenCalledTimes(3)
   })
 
   it('keeps synchronous fetch errors synchronous for both adapters', () => {

@@ -117,6 +117,29 @@ adaptation; only the existing host-to-save path persists user changes.
   bridge. They are not part of local file export and still use the active
   session's resource and persistence entry points.
 
+### Board collection snapshots
+
+The public Metadata and Material sources retain their respective factories,
+singletons and module entry points. Both adapt the Board-local
+`createBoardCollectionSource` lifecycle, but each instance owns its own
+readonly snapshot, loaded flag, generation, and pending promise. Metadata
+owns recent-open ordering with its timestamp fallback; Material starts the
+active and archived requests together, then merges and orders them by
+update time for one atomic publication. The adapters keep the ID tie-breaks.
+
+Requests start synchronously. Loading and refresh coalesce onto the same
+pending promise when a fetch is needed. The factory checks the source
+generation before conversion, replaces the snapshot before marking it
+loaded, and clears only the settling request's own pending reference.
+Invalidation detaches rather than cancels an old fetch: it prevents old
+publication without changing the old promise's result. Within a single
+generation, a full response can still replace local upserts or removals.
+
+Source generations only govern collection reads. Auth session generations
+govern the panel's async operations and feedback. The existing App auth
+watchers call the individual sources' invalidation methods; the factory has
+no auth, route, or API dependency.
+
 ## Authentication Transitions and Recovery
 
 Active Logout lets the workspace coordinate the last legal editor save, flushes
