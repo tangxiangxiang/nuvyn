@@ -4,9 +4,11 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import BoardMaterialPanel from '../BoardMaterialPanel.vue'
 import { boardMaterialSource } from '../../../features/board/boardMaterialSource'
+import { advanceAuthSessionGeneration } from '../../../lib/auth-session'
 import type { BoardMaterial } from '../../../../shared/boardMaterialProtocol'
 
 const mocks = vi.hoisted(() => ({
+  authState: 'authenticated',
   listBoardMaterials: vi.fn(),
   createBoardMaterial: vi.fn(),
   renameBoardMaterial: vi.fn(),
@@ -29,6 +31,9 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../../../features/board/api', () => mocks)
+vi.mock('../../../composables/useAuth', () => ({
+  useAuth: () => ({ state: { get value() { return mocks.authState } } }),
+}))
 vi.mock('../../../composables/useConfirm', () => ({
   useConfirm: () => ({ confirm: mocks.confirm }),
 }))
@@ -100,6 +105,7 @@ async function openAddModal(wrapper: VueWrapper): Promise<void> {
 }
 
 beforeEach(() => {
+  mocks.authState = 'authenticated'
   boardMaterialSource.invalidate()
   mocks.listBoardMaterials.mockReset().mockImplementation(async (archived: boolean) => archived
     ? [material('archived-arrow', true)]
@@ -400,4 +406,116 @@ describe('BoardMaterialPanel', () => {
     await vi.waitFor(() => expect(document.body.querySelector('.board-material-add-modal')).toBeNull())
     wrapper.unmount()
   })
+  it.each(['rename', 'archive', 'restore', 'delete', 'create'] as const)(
+    'does not publish a successful previous-session %s after the same owner returns',
+    async (operation) => {
+      const previous = await mountPanel()
+      const response = deferred<BoardMaterial | undefined>()
+      const archived = operation === 'restore' || operation === 'delete'
+      const id = archived ? 'archived-arrow' : 'arrow'
+      const submit = {
+        rename: mocks.renameBoardMaterial, archive: mocks.archiveBoardMaterial,
+        restore: mocks.restoreBoardMaterial, delete: mocks.deleteBoardMaterial, create: mocks.createBoardMaterial,
+      }[operation]
+      submit.mockReturnValueOnce(response.promise)
+      if (operation === 'create') {
+        await openAddModal(previous)
+        const file = document.body.querySelector('input[type="file"]') as HTMLInputElement
+        setSelectedFile(file, new File([SVG], 'old-session.svg', { type: 'image/svg+xml' }))
+        file.dispatchEvent(new Event('change', { bubbles: true }))
+        await settle()
+        const name = document.body.querySelector('.board-material-add-modal .n-input[aria-label="board.materials_name"] input')!
+        name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      } else {
+        if (archived) await previous.findAll('.board-material-scope button')[1]!.trigger('click')
+        await openMaterialMenu(previous, id)
+        await chooseMenuOption('board.materials_' + operation)
+        if (operation === 'rename') {
+          const input = previous.get('[data-material-rename-input="arrow"]')
+          await input.setValue('Stale rename')
+          await input.trigger('keydown', { key: 'Enter' })
+        }
+      }
+      expect(submit).toHaveBeenCalledOnce()
+
+      advanceAuthSessionGeneration()
+      mocks.authState = 'unauthenticated'
+      boardMaterialSource.invalidate()
+      previous.unmount()
+      advanceAuthSessionGeneration()
+      mocks.authState = 'authenticated'
+      const current = await mountPanel()
+      const before = boardMaterialSource.getSnapshot()
+      response.resolve(operation === 'delete'
+        ? undefined
+        : { ...material(operation === 'create' ? 'old-created' : id, operation === 'archive'), name: 'Stale response', updatedAt: 99 })
+      await settle()
+      try {
+        expect(boardMaterialSource.getSnapshot()).toBe(before)
+        expect(mocks.listBoardMaterials).toHaveBeenCalledTimes(4)
+        expect(mocks.toastSuccess).not.toHaveBeenCalled()
+      } finally {
+        current.unmount()
+      }
+    },
+  )
+
+  it('does not refresh or notify when an uncertain mutation fails after logout', async () => {
+    const wrapper = await mountPanel()
+    const response = deferred<BoardMaterial>()
+    mocks.archiveBoardMaterial.mockReturnValueOnce(response.promise)
+    await openMaterialMenu(wrapper, 'arrow')
+    await chooseMenuOption('board.materials_archive')
+    expect(mocks.archiveBoardMaterial).toHaveBeenCalledOnce()
+    advanceAuthSessionGeneration()
+    mocks.authState = 'unauthenticated'
+    boardMaterialSource.invalidate()
+    wrapper.unmount()
+    response.reject(new mocks.BoardApiError('old request failed', true))
+    await settle()
+
+    expect(boardMaterialSource.getSnapshot()).toEqual([])
+    expect(mocks.listBoardMaterials).toHaveBeenCalledTimes(2)
+    expect(mocks.toastError).not.toHaveBeenCalled()
+  })
+
+  it('does not dispatch an old delete confirmation after the owner logs in again', async () => {
+    const wrapper = await mountPanel()
+    const confirmDelete = deferred<boolean>()
+    mocks.confirm.mockReturnValueOnce(confirmDelete.promise)
+    await wrapper.findAll('.board-material-scope button')[1]!.trigger('click')
+    await openMaterialMenu(wrapper, 'archived-arrow')
+    await chooseMenuOption('board.materials_delete')
+    expect(mocks.confirm).toHaveBeenCalledOnce()
+    advanceAuthSessionGeneration()
+    mocks.authState = 'unauthenticated'
+    boardMaterialSource.invalidate()
+    wrapper.unmount()
+    advanceAuthSessionGeneration()
+    mocks.authState = 'authenticated'
+    confirmDelete.resolve(true)
+    await settle()
+    expect(mocks.deleteBoardMaterial).not.toHaveBeenCalled()
+  })
+
+  it('retains an in-flight rename when the panel closes and reopens in the same session', async () => {
+    const first = await mountPanel()
+    const response = deferred<BoardMaterial>()
+    mocks.renameBoardMaterial.mockReturnValueOnce(response.promise)
+    await openMaterialMenu(first, 'arrow')
+    await chooseMenuOption('board.materials_rename')
+    const input = first.get('[data-material-rename-input="arrow"]')
+    await input.setValue('New title')
+    await input.trigger('keydown', { key: 'Enter' })
+    first.unmount()
+
+    const second = await mountPanel()
+    response.resolve({ ...material('arrow'), name: 'New title' })
+    await settle()
+    expect(second.get('[data-material-id="arrow"] strong').text()).toBe('New title')
+    expect(mocks.toastSuccess).toHaveBeenCalledWith('board.materials_renamed')
+    expect(mocks.listBoardMaterials.mock.calls).toEqual([[false], [true]])
+    second.unmount()
+  })
+
 })

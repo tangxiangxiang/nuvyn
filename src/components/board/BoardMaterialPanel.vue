@@ -17,6 +17,8 @@ import {
   defaultBoardMaterialName,
   isBoardMaterialSvg,
 } from '../../features/board/materialValidation'
+import { captureAuthSessionGeneration } from '../../lib/auth-session'
+import { useAuth } from '../../composables/useAuth'
 import { useConfirm } from '../../composables/useConfirm'
 import { useI18n } from '../../composables/useI18n'
 import { useToast } from '../../composables/useToast'
@@ -29,6 +31,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const toast = useToast()
 const { confirm } = useConfirm()
+const auth = useAuth()
 const search = ref('')
 const scope = ref<'active' | 'archived'>('active')
 const loading = ref(false)
@@ -99,8 +102,15 @@ function operationError(error: unknown, fallback: string): string {
   return fallback
 }
 
-async function refreshAfterUncertain(error: unknown): Promise<void> {
-  if (!(error instanceof BoardApiError) || !error.uncertain) return
+function captureMaterialSession(): (() => boolean) | undefined {
+  if (auth.state.value !== 'authenticated') return
+  const generation = captureAuthSessionGeneration()
+  // Panel closure does not end the owner's session or invalidate its source.
+  return () => auth.state.value === 'authenticated' && generation === captureAuthSessionGeneration()
+}
+
+async function refreshAfterUncertain(error: unknown, isCurrent: () => boolean): Promise<void> {
+  if (!isCurrent() || !(error instanceof BoardApiError) || !error.uncertain) return
   try {
     await boardMaterialSource.refresh()
   } catch {
@@ -109,14 +119,16 @@ async function refreshAfterUncertain(error: unknown): Promise<void> {
 }
 
 async function loadMaterials(): Promise<void> {
+  const isCurrent = captureMaterialSession()
+  if (!isCurrent) return
   loading.value = true
   loadError.value = false
   try {
     await boardMaterialSource.ensureLoaded()
   } catch {
-    loadError.value = true
+    if (isCurrent()) loadError.value = true
   } finally {
-    loading.value = false
+    if (isCurrent()) loading.value = false
   }
 }
 
@@ -137,6 +149,8 @@ function cancelRename(): void {
 }
 
 async function submitRename(material: BoardMaterial): Promise<void> {
+  const isCurrent = captureMaterialSession()
+  if (!isCurrent) return
   if (isBusy(material.id)) return
   const name = editingName.value.trim()
   if (!name || name === material.name) {
@@ -147,63 +161,77 @@ async function submitRename(material: BoardMaterial): Promise<void> {
   if (!beginOperation(material.id)) return
   try {
     const renamed = await renameBoardMaterial(material.id, name)
+    if (!isCurrent()) return
     boardMaterialSource.upsert(renamed)
     cancelRename()
     toast.success(t('board.materials_renamed'))
   } catch (error) {
-    await refreshAfterUncertain(error)
+    await refreshAfterUncertain(error, isCurrent)
+    if (!isCurrent()) return
     toast.error(operationError(error, t('board.materials_rename_failed')))
   } finally {
-    endOperation(material.id)
+    if (isCurrent()) endOperation(material.id)
   }
 }
 
 async function archive(material: BoardMaterial): Promise<void> {
+  const isCurrent = captureMaterialSession()
+  if (!isCurrent) return
   if (!beginOperation(material.id)) return
   try {
     const archived = await archiveBoardMaterial(material.id)
+    if (!isCurrent()) return
     boardMaterialSource.upsert(archived)
     toast.success(t('board.materials_archived_success'))
   } catch (error) {
-    await refreshAfterUncertain(error)
+    await refreshAfterUncertain(error, isCurrent)
+    if (!isCurrent()) return
     toast.error(operationError(error, t('board.materials_archive_failed')))
   } finally {
-    endOperation(material.id)
+    if (isCurrent()) endOperation(material.id)
   }
 }
 
 async function restore(material: BoardMaterial): Promise<void> {
+  const isCurrent = captureMaterialSession()
+  if (!isCurrent) return
   if (!beginOperation(material.id)) return
   try {
     const restored = await restoreBoardMaterial(material.id)
+    if (!isCurrent()) return
     boardMaterialSource.upsert(restored)
     toast.success(t('board.materials_restored'))
   } catch (error) {
-    await refreshAfterUncertain(error)
+    await refreshAfterUncertain(error, isCurrent)
+    if (!isCurrent()) return
     toast.error(operationError(error, t('board.materials_restore_failed')))
   } finally {
-    endOperation(material.id)
+    if (isCurrent()) endOperation(material.id)
   }
 }
 
 async function permanentlyDelete(material: BoardMaterial): Promise<void> {
+  const isCurrent = captureMaterialSession()
+  if (!isCurrent) return
   if (isBusy(material.id)) return
   const confirmed = await confirm(
     t('board.materials_delete_title', { name: material.name }),
     t('board.materials_delete_detail'),
     { confirmLabel: t('board.materials_delete'), cancelLabel: t('common.cancel'), destructive: true },
   )
-  if (!confirmed) return
+  if (!confirmed || !isCurrent()) return
   if (!beginOperation(material.id)) return
   try {
     await deleteBoardMaterial(material.id)
+    if (!isCurrent()) return
     boardMaterialSource.remove(material.id)
     toast.success(t('board.materials_deleted'))
   } catch (error) {
-    await refreshAfterUncertain(error)
+    await refreshAfterUncertain(error, isCurrent)
+    if (!isCurrent()) return
     toast.error(operationError(error, t('board.materials_delete_failed')))
   } finally {
-    endOperation(material.id)
+    if (isCurrent()) endOperation(material.id)
   }
 }
 
@@ -242,6 +270,8 @@ function chooseFile(): void {
 }
 
 async function onFileSelected(event: Event): Promise<void> {
+  const isCurrent = captureMaterialSession()
+  if (!isCurrent) return
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file) return
@@ -255,6 +285,7 @@ async function onFileSelected(event: Event): Promise<void> {
   }
   try {
     const svg = await file.text()
+    if (!isCurrent()) return
     if (!isBoardMaterialSvg(svg)) {
       pendingSvg.value = ''
       draftName.value = ''
@@ -266,6 +297,7 @@ async function onFileSelected(event: Event): Promise<void> {
     pendingSvg.value = svg
     draftName.value = defaultBoardMaterialName(file.name)
   } catch {
+    if (!isCurrent()) return
     pendingSvg.value = ''
     draftName.value = ''
     addError.value = t('board.materials_invalid_file')
@@ -286,7 +318,8 @@ function handleAddNameKeydown(event: KeyboardEvent): void {
 }
 
 async function submitAdd(): Promise<void> {
-  if (adding.value) return
+  const isCurrent = captureMaterialSession()
+  if (!isCurrent || adding.value) return
   const name = draftName.value.trim()
   if (!pendingSvg.value) {
     addError.value = t('board.materials_no_file')
@@ -304,14 +337,16 @@ async function submitAdd(): Promise<void> {
   addError.value = ''
   try {
     const material = await createBoardMaterial(name, pendingSvg.value)
+    if (!isCurrent()) return
     boardMaterialSource.upsert(material)
     showAddModal.value = false
     toast.success(t('board.materials_created'))
   } catch (error) {
-    await refreshAfterUncertain(error)
+    await refreshAfterUncertain(error, isCurrent)
+    if (!isCurrent()) return
     addError.value = operationError(error, t('board.materials_create_failed'))
   } finally {
-    adding.value = false
+    if (isCurrent()) adding.value = false
   }
 }
 

@@ -24,6 +24,7 @@ import { AppShellContextKey, type NoteAiContextBridge } from './composables/appS
 import DiaryAnalysisExportDialog from './components/diary/DiaryAnalysisExportDialog.vue'
 import DiaryAccessDialog from './components/diary/DiaryAccessDialog.vue'
 import type { ScopeKey } from '../shared/scopeProtocol'
+import { boardMaterialSource } from './features/board/boardMaterialSource'
 import { boardMetadataSource } from './features/board/boardMetadataSource'
 import { documentSearchSource } from './lib/documentSearchSource'
 import { clearSearchReveal, consumeSearchReveal, requestSearchReveal } from './composables/useSearchReveal'
@@ -485,6 +486,18 @@ provide(DiaryAccessContextKey, {
 watch(() => diaryAccess.state.value, (next) => {
   if (next !== 'UNLOCKED' && activeScope.value === 'diary') selectScope('note')
 })
+
+// Drop material publication rights before Vue unmounts the old workspace.
+watch(
+  [() => auth.state.value, () => auth.user.value?.id],
+  ([state, id], [previousState, previousId]) => {
+    if (previousState === 'authenticated'
+      && (state !== 'authenticated' || (previousId != null && previousId !== id))) {
+      boardMaterialSource.invalidate()
+    }
+  },
+  { flush: 'sync' },
+)
 
 watch(() => auth.state.value, (next) => {
   if (next === 'authenticated') return
