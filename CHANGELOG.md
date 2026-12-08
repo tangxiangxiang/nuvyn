@@ -5,6 +5,46 @@ the Nuvyn brand baseline may refer to Nuvyn as the historical product name.
 
 ## Unreleased
 
+## Nuvyn v0.1.0-alpha.22 — 2026-12-08
+
+Changes since `v0.1.0-alpha.21`.
+
+### Changed
+
+#### Architecture
+
+- Established a shared Markdown foundation for browser and server consumers, eliminating server runtime dependencies on frontend source modules.
+- Separated Note import journal reads from transaction coordination, removing the Note transaction circular dependency.
+- Removed manual frontend source copying from the production Docker runtime.
+- Consolidated Markdown widget mounting, Board collection snapshot management, and verified directory synchronization while preserving their domain-specific behavior.
+
+#### Maintainability
+
+- Separated independent Vault tablet and speech behavior, Ledger account history and chart lifecycles, and Board file export responsibilities without changing their existing workflows.
+- Removed unused dependencies and obsolete internal entry points while retaining the current Move to Archive workflow.
+- Documented dependency boundaries, async ownership, and durability practices. See the [architecture reassessment](docs/archive/closures/entropy-reduction-final-closure.md).
+
+### Fixed
+
+#### Note
+
+- Accepted valid SVG numeric syntax while retaining SVG safety validation and Bundle integrity checks.
+- Improved Markdown Bundle and Folder Bundle import diagnostics.
+
+#### Ledger
+
+- Prevented stale account balance trend responses from replacing newer account or date-range results.
+
+#### Board
+
+- Preserved the original Board title for asynchronous PNG and SVG exports when switching or renaming Boards during rendering.
+- Invalidated Material snapshots when authentication sessions end and prevented stale operations or confirmations from affecting the next session.
+
+### Migration
+
+- SQLite schema remains at v65. No new database migration or manual Vault conversion is required when upgrading from Alpha.21. Existing Bundle formats, import journals, and persisted data remain compatible.
+- Stop Nuvyn and make a consistent backup of the complete Vault, persistent data volume, matching keys, and deployment configuration before upgrading. See the [Docker upgrade and rollback guide](docs/deployment/docker-release.md#upgrade).
+
 ## Nuvyn v0.1.0-alpha.21 — 2026-12-05
 
 Changes since `v0.1.0-alpha.20`.
