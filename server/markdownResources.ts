@@ -3,7 +3,8 @@ import { TextDecoder } from 'node:util'
 import { NOTE_IMAGE_UPLOAD_MAX_BYTES, NOTE_SVG_MAX_BYTES } from '../shared/noteImageProtocol.js'
 import { CONTENT_DIR, readSafeRelativeFile, SafePathResourceLimitError } from './paths.js'
 import { NoteSvgValidationError, sanitizeNoteSvg } from './noteSvg.js'
-import { AttachmentTrash, managedNoteImage } from './attachments/trash.js'
+import { AttachmentTrash } from './attachments/trash.js'
+import { managedNoteImage } from './attachments/managedNoteImage.js'
 import { getDb } from './db.js'
 
 import {

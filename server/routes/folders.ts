@@ -73,7 +73,7 @@ import { isNoteFolderReparent, validateFolderMutation } from '../documentMutatio
 import { requireDiaryBodyAccess } from '../diaryAccess/guard.js'
 import { recoveryMarkerName } from '../technicalNamespace.js'
 
-import { isPendingNoteImportPath } from '../noteImportTransaction.js'
+import { isPendingNoteImportPath } from '../noteImportJournalRead.js'
 import { verifyNoteBatchSource } from '../noteBatchSourceProof.js'
 import { planNoteFolderMove } from '../noteFolderMovePlan.js'
 

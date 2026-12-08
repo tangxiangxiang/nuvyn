@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import Database from 'better-sqlite3'
 import { promises as fs } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 import { applyMigrations } from '../db'
@@ -11,6 +12,7 @@ import {
   migrateVaultMetadata,
 } from '../metadataMigration'
 import { withDocumentWriteLock } from '../documentWriteLock'
+import { captureDurableDirectoryIdentity } from '../durableDirectoryIdentity'
 
 let db: Database.Database
 let root: string
@@ -89,6 +91,31 @@ describe('vault metadata migration', () => {
     expect(report).toMatchObject({ scanned: 1, verified: 1, skipped: 0, pruned: 1 })
     expect(getMetadataMigrationRecord(db, 'b')).toBeNull()
     expect(getMetadataMigrationSummary(db)).toMatchObject({ total: 2, verified: 1, orphaned: 1, failed: 0 })
+  })
+
+  it('does not import unpublished metadata or prune a reserved path while the journal remains', async () => {
+    await write('inbox/known.md', '# Original identity\n')
+    await migrateVaultMetadata(db, root)
+    const known = getDocumentMetadata(db, 'inbox/known')!
+    await fs.rm(path.join(root, 'inbox/known.md'))
+    const raw = '# Pending content\n'
+    await write('inbox/pending.md', raw)
+    await write('inbox/unrelated.md', '# Allowed\n')
+    const manifest = {
+      version: 2, id: randomUUID(), folder: 'inbox',
+      directory: await captureDurableDirectoryIdentity(path.join(root, 'inbox')),
+      ancestors: [], files: ['inbox/known', 'inbox/pending'].map(path => ({
+        path, hash: createHash('sha256').update(raw).digest('hex'), size: Buffer.byteLength(raw), phase: 'planned',
+      })),
+    }
+    db.prepare('INSERT INTO note_import_journal(id, manifest) VALUES (1, ?)').run(JSON.stringify(manifest))
+    expect(await migrateVaultMetadata(db, root)).toMatchObject({ skipped: 1, pruned: 0, imported: 1 })
+    expect(getDocumentMetadata(db, 'inbox/pending')).toBeNull()
+    expect(getMetadataMigrationRecord(db, 'inbox/pending')).toBeNull()
+    expect(getMetadataMigrationRecord(db, 'inbox/known')?.status).toBe('verified')
+    expect(getDocumentMetadata(db, 'inbox/known')?.id).toBe(known.id)
+    expect(getDocumentMetadata(db, 'inbox/unrelated')?.title).toBe('Allowed')
+    expect(await fs.readFile(path.join(root, 'inbox/pending.md'), 'utf8')).toBe(raw)
   })
 
   it('does not prune a migration row when the file becomes live while waiting for its lock', async () => {

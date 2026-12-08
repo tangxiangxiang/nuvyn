@@ -1,4 +1,4 @@
-import { isPendingNoteImportPath } from '../noteImportTransaction.js'
+import { isPendingNoteImportPath } from '../noteImportJournalRead.js'
 import { promises as fs } from 'node:fs'
 import { Hono } from 'hono'
 import {

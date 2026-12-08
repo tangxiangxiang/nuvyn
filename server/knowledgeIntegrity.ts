@@ -18,7 +18,7 @@ import { AssetStorage } from './assets/storage.js'
 import { BOARD_REFERENCE_OWNER_TYPE, BOARD_SCENE_REFERENCE_PURPOSE } from './board/types.js'
 import { assertSupportedBoardSceneContract } from './board/validation.js'
 import { noteBatchPathAllowed } from './noteBatchPlan.js'
-import { isPendingNoteImportPath, pendingNoteImportFence } from './noteImportTransaction.js'
+import { isPendingNoteImportPath, pendingNoteImportFence } from './noteImportJournalRead.js'
 import { MarkdownResourceError, readMarkdownResource, validateCanonicalResourcePath } from './markdownResources.js'
 import { naturalPathCompare } from './tree.js'
 import {

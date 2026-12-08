@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import { Hono } from 'hono'
-import { pendingNoteImportFence } from '../noteImportTransaction.js'
+import { pendingNoteImportFence } from '../noteImportJournalRead.js'
 import { CONTENT_DIR, filePathFor, isValidPathSyntax } from '../paths.js'
 import { buildTree } from '../tree.js'
 import { bad, metadataDb } from './shared.js'

@@ -2,14 +2,15 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { Database as DatabaseT } from 'better-sqlite3'
-import { NOTE_IMAGE_FORMATS, NOTE_IMAGE_UPLOAD_MAX_BYTES } from '../../shared/noteImageProtocol.js'
+import { NOTE_IMAGE_UPLOAD_MAX_BYTES } from '../../shared/noteImageProtocol.js'
 import { isAssetId } from '../../shared/assetProtocol.js'
 import type { AttachmentCleanupPreview, AttachmentTrashItem, AttachmentTrashPage } from '../../shared/attachmentProtocol.js'
 import { ApiRequestError } from '../apiErrors.js'
 import { readSafeRelativeFile, resolveSafeRelativePathDetailed, verifySafePathResolution } from '../paths.js'
-import { isPendingNoteImportPath } from '../noteImportTransaction.js'
+import { isPendingNoteImportPath } from '../noteImportJournalRead.js'
 import { withVaultMutation } from '../vaultMutation.js'
 import { recordAttachmentOperation, attachmentFailureCategory } from './audit.js'
+import { managedNoteImage } from './managedNoteImage.js'
 
 export const ATTACHMENT_TRASH_DIRECTORY = '.nuvyn/attachment-trash'
 const tokenSecret = randomBytes(32)
@@ -35,13 +36,6 @@ interface TrashRow extends Identity {
 
 function vaultKey(root: string): string {
   return createHash('sha256').update(path.resolve(root)).digest('hex')
-}
-
-export function managedNoteImage(resourcePath: string): { id: string; mimeType: string } | null {
-  const match = /^attachments\/images\/([a-f0-9-]+)(\.[a-z]+)$/u.exec(resourcePath)
-  if (!match || !isAssetId(match[1]!)) return null
-  const format = NOTE_IMAGE_FORMATS.find((item) => item.extension === match[2])
-  return format ? { id: match[1]!, mimeType: format.mimeType } : null
 }
 
 function unavailable(): never {

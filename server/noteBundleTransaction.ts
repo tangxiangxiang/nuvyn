@@ -12,9 +12,9 @@ import { captureDurableDirectoryIdentity, isDurableDirectoryIdentity } from './d
 import { noteBundleDependencyRevision } from './noteBundleOrigin.js'
 import { recordNewImportFrontmatter } from './metadataMigration.js'
 import {
-  bundleParent, bundleStageName, inspectBundleArtifact, removeBundleArtifact, syncBundleDirectory, validateBundleJournal,
-  type BundleJournal,
+  bundleParent, inspectBundleArtifact, removeBundleArtifact, syncBundleDirectory,
 } from './noteBundleJournal.js'
+import { bundleStageName, validateBundleJournal, type BundleJournal } from './noteImportJournalRead.js'
 import type { planNoteBundle } from './noteBundlePlan.js'
 import { NoteImportError, validateNoteImportInput } from './noteImportPlan.js'
 

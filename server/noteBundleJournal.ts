@@ -1,92 +1,19 @@
-import { NUVYN_NOTE_IMPORT_STAGE_PREFIX } from './technicalNamespace.js'
 import { promises as fs, type BigIntStats } from 'node:fs'
 import path from 'node:path'
-import { imageMimeTypeForPath } from '../shared/markdown/markdownResources.js'
-import { assertBundlePath } from '../shared/markdownBundlePaths.js'
-import { isNoteImportNamespace } from '../shared/noteImportProtocol.js'
-import { managedNoteImage } from './attachments/trash.js'
 import { sha256HexBuffer } from './atomicTextWrite.js'
 import { removeCreatedDurableFile } from './durableCreateOnlyFile.js'
 import {
-  captureDurableDirectoryIdentity, isDurableDirectoryIdentity, matchesDurableDirectoryIdentity, type DurableDirectoryIdentity,
+  captureDurableDirectoryIdentity, matchesDurableDirectoryIdentity, type DurableDirectoryIdentity,
 } from './durableDirectoryIdentity.js'
-import { NOTE_BUNDLE_LIMITS } from './noteBundleZip.js'
-import { isValidPathSyntax, readSafeRelativeFile, resolveSafeRelativePathDetailed, type SafePathResolution } from './paths.js'
-
-type Kind = 'document' | 'snippet' | 'image' | 'project-image'
-type Phase = 'planned' | 'staging' | 'prepared' | 'published'
-export type BundleJournalFile = {
-  path: string; kind: Kind; size: number; hash: string; phase: Phase; generation?: DurableDirectoryIdentity
-}
-type Parent = {
-  path: string; owned: boolean; generation: DurableDirectoryIdentity | null
-  /** Absent on legacy v3 records and on a directory not yet attempted. */
-  creation?: 'creating' | 'owned' | 'ready'
-}
-export type BundleJournal = {
-  version: 3; id: string; folder: string; vaultRoot: DurableDirectoryIdentity; ancestors: SafePathResolution['identities']; directories: Parent[]; files: BundleJournalFile[]
-}
-
-export function bundleStageName(record: BundleJournal, index: number): string {
-  return NUVYN_NOTE_IMPORT_STAGE_PREFIX + record.id + '-' + index
-}
-
-function scope(pathname: string, folder: string): boolean {
-  return pathname === folder || pathname.startsWith(folder + '/')
-}
-
-export function validateBundleJournal(record: BundleJournal): BundleJournal {
-  const validDirectory = (name: string) => isValidPathSyntax(name)
-    && (scope(name, record.folder) || name === 'attachments' || name === 'attachments/images')
-  if (typeof record.id !== 'string' || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/u.test(record.id)
-    || typeof record.folder !== 'string' || !isValidPathSyntax(record.folder) || !isNoteImportNamespace(record.folder)
-    || !isDurableDirectoryIdentity(record.vaultRoot) || !Array.isArray(record.ancestors) || !Array.isArray(record.files) || record.files.length > NOTE_BUNDLE_LIMITS.resources
-    || !Array.isArray(record.directories) || record.directories.length > NOTE_BUNDLE_LIMITS.entries) throw Error('Invalid Bundle recovery journal')
-  const directories = new Map<string, Parent>()
-  for (const dir of record.directories) {
-    if (!dir || typeof dir.path !== 'string' || !validDirectory(dir.path)
-      || typeof dir.owned !== 'boolean' || (!dir.owned && dir.generation === null)
-      || (dir.generation !== null && !isDurableDirectoryIdentity(dir.generation))
-      || (dir.creation !== undefined && (!dir.owned
-        || !['creating', 'owned', 'ready'].includes(dir.creation)
-        || ((dir.creation === 'creating') !== (dir.generation === null))))
-      || directories.has(dir.path)) throw Error('Invalid Bundle recovery directory')
-    const parent = directories.get(path.posix.dirname(dir.path))
-    if (dir.path !== record.folder && dir.path !== 'attachments' && (!parent || ((!parent.generation || parent.creation === 'owned') && (dir.generation || dir.creation)))) {
-      throw Error('Invalid Bundle recovery ancestry')
-    }
-    directories.set(dir.path, dir)
-  }
-  const selected = directories.get(record.folder)
-  if (!selected?.generation || selected.owned) throw Error('Invalid Bundle recovery target')
-  let sum = 0
-  const used = new Set<string>()
-  for (const file of record.files) {
-    if (!file || typeof file.path !== 'string') throw Error('Invalid Bundle recovery file')
-    assertBundlePath(file.path)
-    const logical = file.path.replace(/\.md$/u, '')
-    const parent = directories.get(path.posix.dirname(file.path))
-    if (!parent || (file.kind === 'document' ? !isValidPathSyntax(logical) || !file.path.endsWith('.md') || !scope(file.path, record.folder)
-      : file.kind === 'snippet' ? !scope(file.path, record.folder) || !/\.[a-z\d]+$/iu.test(file.path)
-        : file.kind === 'image' ? !managedNoteImage(file.path)
-          : file.kind === 'project-image' ? !scope(file.path, record.folder) || !imageMimeTypeForPath(file.path) : true)
-      || !/^[a-f\d]{64}$/u.test(file.hash) || !Number.isSafeInteger(file.size) || file.size < 0 || file.size > NOTE_BUNDLE_LIMITS.entryBytes
-      || !['planned', 'staging', 'prepared', 'published'].includes(file.phase)
-      || (file.phase === 'planned' ? file.generation !== undefined : !parent.generation || parent.creation === 'owned' || !isDurableDirectoryIdentity(file.generation))
-      || used.has(file.path.toLowerCase())) throw Error('Invalid Bundle recovery file')
-    used.add(file.path.toLowerCase())
-    sum += file.size
-  }
-  if (sum > NOTE_BUNDLE_LIMITS.expandedBytes) throw Error('Invalid Bundle recovery budget')
-  return record
-}
+import { readSafeRelativeFile, resolveSafeRelativePathDetailed } from './paths.js'
+import { bundleStageName, isBundleJournalScope, type BundleJournal, type BundleJournalFile } from './noteImportJournalRead.js'
 
 export async function bundleParent(root: string, record: BundleJournal, name: string): Promise<string> {
   if (!matchesDurableDirectoryIdentity(await fs.lstat(root, { bigint: true }), record.vaultRoot)) {
     throw Error('Bundle recovery Vault root changed')
   }
   const resolution = await resolveSafeRelativePathDetailed(root, name)
-  if (scope(name, record.folder)) {
+  if (isBundleJournalScope(name, record.folder)) {
     const observed = resolution.identities.slice(0, record.ancestors.length).map(item => ({ ...item, isFinal: false }))
     const expected = record.ancestors.map(item => ({ ...item, isFinal: false }))
     if (JSON.stringify(observed) !== JSON.stringify(expected)) throw Error('Bundle recovery target ancestry changed')

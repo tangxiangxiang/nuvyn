@@ -1,47 +1,30 @@
-import { NUVYN_NOTE_IMPORT_STAGE_PREFIX } from './technicalNamespace.js'
 import { randomUUID } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { Database } from 'better-sqlite3'
-import { NOTE_IMPORT_LIMITS, type NoteImportResult } from '../shared/noteImportProtocol.js'
+import type { NoteImportResult } from '../shared/noteImportProtocol.js'
 import { sha256Hex, sha256HexBuffer, prepareAtomicTextCreate } from './atomicTextWrite.js'
 import { removeCreatedDurableFile } from './durableCreateOnlyFile.js'
-import { isDurableDirectoryIdentity, matchesDurableDirectoryIdentity, type DurableDirectoryIdentity } from './durableDirectoryIdentity.js'
+import { isDurableDirectoryIdentity, matchesDurableDirectoryIdentity } from './durableDirectoryIdentity.js'
 import { createDocumentMetadataWithinTransaction } from './documentMetadata.js'
 import { withDocumentWriteLocks, withVaultStructureLock } from './documentWriteLock.js'
-import { NoteImportError, assertNoteImportFolder, inspectNoteImportFolder, type planNoteImport } from './noteImportPlan.js'
+import { NoteImportError, inspectNoteImportFolder, type planNoteImport } from './noteImportPlan.js'
 import { recordNewImportFrontmatter } from './metadataMigration.js'
-import { isValidPathSyntax, readSafeRelativeFile, type SafePathResolution } from './paths.js'
+import { readSafeRelativeFile } from './paths.js'
 import { withVaultMutation } from './vaultMutation.js'
-import { bundleStageName, rollbackNoteBundle, validateBundleJournal, type BundleJournal } from './noteBundleJournal.js'
+import { rollbackNoteBundle } from './noteBundleJournal.js'
+import {
+  noteImportStageName, pendingNoteImportPaths, readNoteImportJournal,
+  type BundleJournal, type NoteImportJournal, type NoteImportJournalFile,
+} from './noteImportJournalRead.js'
 import type { planNoteBundle } from './noteBundlePlan.js'
 import { writeBundlePlan } from './noteBundleTransaction.js'
 
 type Plan = Awaited<ReturnType<typeof planNoteImport>>
-type ImportPhase = 'planned' | 'staging' | 'prepared' | 'published'
-type JournalFile = {
-  path: string
-  hash: string
-  size: number
-  phase?: ImportPhase
-  generation?: DurableDirectoryIdentity
-}
-type Journal = {
-  version: 1 | 2
-  id: string
-  folder: string
-  directory: DurableDirectoryIdentity
-  ancestors: SafePathResolution['identities']
-  files: JournalFile[]
-}
-
 type ImportHook = (stage: 'after-plan' | 'before-prepared-checkpoint' | 'after-prepared' | 'after-publish' | 'before-metadata', index: number) => void | Promise<void>
 let testHook: ImportHook | undefined
 export function __setNoteImportHookForTesting(hook?: ImportHook): void { testHook = hook }
-
-const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/u
-const hash = /^[\da-f]{64}$/u
 
 /** WAL NORMAL can lose recent SQLite commits after power loss. Only this
  * coordinator's synchronous checkpoints need FULL on the shared connection. */
@@ -52,85 +35,7 @@ function durableCheckpoint<T>(db: Database, operation: () => T): T {
   try { return operation() } finally { db.pragma('synchronous = ' + synchronous) }
 }
 
-function readJournal(db: Database): Journal | BundleJournal | null {
-  const row = db.prepare('SELECT manifest FROM note_import_journal WHERE id = 1').get() as { manifest: string } | undefined
-  if (!row) return null
-  const parsed = JSON.parse(row.manifest) as Journal | BundleJournal | null
-  if (parsed?.version === 3) return validateBundleJournal(parsed)
-  const record = parsed
-  if (!record || (record.version !== 1 && record.version !== 2)
-    || typeof record.id !== 'string' || !uuid.test(record.id) || typeof record.folder !== 'string'
-    || !isDurableDirectoryIdentity(record.directory)
-    || !Array.isArray(record.ancestors) || !Array.isArray(record.files)
-    || record.files.length > NOTE_IMPORT_LIMITS.files
-    || record.files.some(file => !file || typeof file.path !== 'string' || !isValidPathSyntax(file.path) || path.posix.dirname(file.path) !== record.folder
-      || typeof file.hash !== 'string' || !hash.test(file.hash) || !Number.isSafeInteger(file.size) || file.size < 0
-      || file.size > NOTE_IMPORT_LIMITS.fileBytes
-      || (file.generation !== undefined && !isDurableDirectoryIdentity(file.generation))
-      || (record.version === 1
-        ? file.phase !== undefined
-        : file.phase === 'planned'
-          ? file.generation !== undefined
-          : !file.generation || (file.phase !== 'staging' && file.phase !== 'prepared' && file.phase !== 'published')))
-    || new Set(record.files.map(file => file.path.toLowerCase())).size !== record.files.length) {
-    throw new Error('Invalid Note import recovery record')
-  }
-  assertNoteImportFolder(record.folder)
-  return record
-}
-
-export function pendingNoteImportPaths(db: Database): ReadonlySet<string> {
-  const record = readJournal(db)
-  return new Set(record?.version === 3
-    ? record.files.filter(file => file.kind === 'document').map(file => file.path.slice(0, -3))
-    : record?.files.map(file => file.path))
-}
-
-export function hasPendingNoteImport(db: Database): boolean {
-  return db.prepare('SELECT 1 FROM note_import_journal WHERE id = 1').get() !== undefined
-}
-
-const fenceKey = (value: string) => value.normalize('NFC').toLowerCase()
-const containsPath = (parent: string, child: string) => parent === child || parent === '' || child.startsWith(parent + '/')
-
-/** Snapshot a journal's write reservations. Existing parents are not owned
- * subtrees; only changes that enclose an owned or planned entry conflict. */
-export function pendingNoteImportFence(db: Database): (target: string, subtree?: boolean) => boolean {
-  try {
-    const record = readJournal(db)
-    if (!record) return () => false
-    if (record.version === 3) {
-      const folders = record.directories.filter(dir => dir.owned).map(dir => fenceKey(dir.path))
-      const files = record.files.flatMap((file, i) => [
-        file.path,
-        ...(file.kind === 'document' ? [file.path.slice(0, -3)] : []),
-        path.posix.join(path.posix.dirname(file.path), bundleStageName(record, i)),
-      ]).map(fenceKey)
-      return (target, subtree = false) => {
-        const key = fenceKey(target)
-        return folders.some(dir => containsPath(dir, key) || (subtree && containsPath(key, dir)))
-          || files.some(file => key === file || (subtree && containsPath(key, file)))
-      }
-    }
-    const folder = fenceKey(record.folder)
-    const files = new Set(record.files.flatMap((file, i) => [
-      file.path, file.path + '.md', path.posix.join(record.folder, stageName(record, i)),
-    ]).map(fenceKey))
-    return (target, subtree = false) => {
-      const key = fenceKey(target)
-      return files.has(key) || (subtree && (containsPath(key, folder) || [...files].some(file => containsPath(key, file))))
-    }
-  } catch {
-    // An unreadable journal cannot provide a safe subset of reservations.
-    return () => true
-  }
-}
-
-export function isPendingNoteImportPath(db: Database, target: string, subtree = false): boolean {
-  return pendingNoteImportFence(db)(target, subtree)
-}
-
-async function checkedParent(root: string, record: Journal): Promise<string> {
+async function checkedParent(root: string, record: NoteImportJournal): Promise<string> {
   const { resolution, generation } = await inspectNoteImportFolder(root, record.folder)
   if (JSON.stringify(generation) !== JSON.stringify(record.directory)
     || JSON.stringify(resolution.identities) !== JSON.stringify(record.ancestors)) {
@@ -142,7 +47,7 @@ async function checkedParent(root: string, record: Journal): Promise<string> {
 /** Do not treat resource failure as lack of platform support. SQLite may
  * cross this boundary only after the directory change is durable where
  * the platform supports directory fsync. */
-async function syncImportParent(root: string, record: Journal): Promise<void> {
+async function syncImportParent(root: string, record: NoteImportJournal): Promise<void> {
   const parent = await checkedParent(root, record)
   let handle: Awaited<ReturnType<typeof fs.open>>
   try {
@@ -166,11 +71,7 @@ async function syncImportParent(root: string, record: Journal): Promise<void> {
   }
 }
 
-function stageName(record: Journal, index: number): string {
-  return NUVYN_NOTE_IMPORT_STAGE_PREFIX + record.id + '-' + index
-}
-
-async function artifactStat(root: string, record: Journal, basename: string): Promise<BigIntStats | null> {
+async function artifactStat(root: string, record: NoteImportJournal, basename: string): Promise<BigIntStats | null> {
   const parent = await checkedParent(root, record)
   return fs.lstat(path.join(parent, basename), { bigint: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null
@@ -178,16 +79,16 @@ async function artifactStat(root: string, record: Journal, basename: string): Pr
   })
 }
 
-function isOwnedGeneration(stat: BigIntStats, expected: JournalFile['generation']): boolean {
+function isOwnedGeneration(stat: BigIntStats, expected: NoteImportJournalFile['generation']): boolean {
   return Boolean(expected && stat.isFile() && String(stat.dev) === expected.dev
     && String(stat.ino) === expected.ino && String(stat.birthtimeNs) === expected.birthtimeNs)
 }
 
 async function fileState(
   root: string,
-  record: Journal,
+  record: NoteImportJournal,
   basename: string,
-  proof: JournalFile,
+  proof: NoteImportJournalFile,
   stat?: BigIntStats | null,
 ): Promise<'missing' | 'foreign' | 'modified' | 'owned'> {
   if (stat === undefined) stat = await artifactStat(root, record, basename)
@@ -204,7 +105,7 @@ async function fileState(
 
 /** Only exact-content generations may be removed. Keep the second proof
  * inside the existing durable unlink helper, including its race check. */
-async function removeOwned(root: string, record: Journal, basename: string, proof: JournalFile): Promise<void> {
+async function removeOwned(root: string, record: NoteImportJournal, basename: string, proof: NoteImportJournalFile): Promise<void> {
   const parentPath = await checkedParent(root, record)
   await removeCreatedDurableFile({
     path: path.join(parentPath, basename),
@@ -216,7 +117,7 @@ async function removeOwned(root: string, record: Journal, basename: string, proo
   })
 }
 
-async function rollbackFile(root: string, record: Journal, file: JournalFile, index: number): Promise<void> {
+async function rollbackFile(root: string, record: NoteImportJournal, file: NoteImportJournalFile, index: number): Promise<void> {
   const finalName = path.posix.basename(file.path) + '.md'
   const startedPublication = file.phase === undefined || file.phase === 'prepared' || file.phase === 'published'
   const final = await artifactStat(root, record, finalName)
@@ -227,7 +128,7 @@ async function rollbackFile(root: string, record: Journal, file: JournalFile, in
     await removeOwned(root, record, finalName, file)
   }
 
-  const name = stageName(record, index)
+  const name = noteImportStageName(record, index)
   const stage = await artifactStat(root, record, name)
   if (!stage) return
 
@@ -261,7 +162,7 @@ async function rollbackFile(root: string, record: Journal, file: JournalFile, in
   throw new Error('Note import recovery could not verify staging artifact: ' + record.folder + '/' + name)
 }
 
-async function rollbackImport(root: string, db: Database, record: Journal): Promise<void> {
+async function rollbackImport(root: string, db: Database, record: NoteImportJournal): Promise<void> {
   const failures: unknown[] = []
   for (const [index, file] of [...record.files.entries()].reverse()) {
     try { await rollbackFile(root, record, file, index) } catch (error) { failures.push(error) }
@@ -271,7 +172,7 @@ async function rollbackImport(root: string, db: Database, record: Journal): Prom
   durableCheckpoint(db, () => db.prepare('DELETE FROM note_import_journal WHERE id = 1').run())
 }
 
-function checkpointFile(db: Database, record: Journal, index: number, file: JournalFile): void {
+function checkpointFile(db: Database, record: NoteImportJournal, index: number, file: NoteImportJournalFile): void {
   const files = [...record.files]
   files[index] = file
   durableCheckpoint(db, () => {
@@ -280,23 +181,7 @@ function checkpointFile(db: Database, record: Journal, index: number, file: Jour
   record.files[index] = file
 }
 
-export function pendingBundleFolders(db: Database): ReadonlySet<string> {
-  const record = readJournal(db)
-  return new Set(record?.version === 3 ? record.directories.filter(dir => dir.owned).map(dir => dir.path) : [])
-}
-
-export function pendingBundleResources(db: Database): ReadonlySet<string> {
-  const pending = readJournal(db)
-  return new Set(pending?.version === 3 ? pending.files.flatMap((file, i) => [
-    file.path, path.posix.join(path.posix.dirname(file.path), bundleStageName(pending, i)),
-  ]) : [])
-}
-
-export function isPendingBundleResource(db: Database, path: string): boolean {
-  return isPendingNoteImportPath(db, path)
-}
-
-async function rollbackAnyImport(root: string, db: Database, pending: Journal | BundleJournal): Promise<void> {
+async function rollbackAnyImport(root: string, db: Database, pending: NoteImportJournal | BundleJournal): Promise<void> {
   if (pending.version === 3) {
     await rollbackNoteBundle(root, pending)
     durableCheckpoint(db, () => db.prepare('DELETE FROM note_import_journal WHERE id = 1').run())
@@ -305,7 +190,7 @@ async function rollbackAnyImport(root: string, db: Database, pending: Journal | 
 
 export async function recoverNoteImport(root: string, db: Database): Promise<void> {
   await withVaultMutation(root, () => withVaultStructureLock(async () => {
-    const pending = readJournal(db)
+    const pending = readNoteImportJournal(db)
     if (pending) await withDocumentWriteLocks([...pendingNoteImportPaths(db)], () => rollbackAnyImport(root, db, pending))
   }))
 }
@@ -348,7 +233,7 @@ export async function executeNoteImport(
   const accepted = plan.drafts.flatMap(item => item.entry.path && item.metadata
     ? [{ path: item.entry.path, raw: item.raw, metadata: item.metadata, verifiedFrontmatter: !item.entry.warnings.includes('metadata') }]
     : [])
-  const record: Journal = {
+  const record: NoteImportJournal = {
     version: 2, id: randomUUID(), folder: plan.preview.folder,
     directory: plan.parent.generation, ancestors: plan.parent.resolution.identities,
     files: accepted.map(item => ({ path: item.path, hash: sha256Hex(item.raw), size: Buffer.byteLength(item.raw), phase: 'planned' })),
@@ -360,7 +245,7 @@ export async function executeNoteImport(
   }
 
   return withDocumentWriteLocks(result.paths, async () => {
-    if (readJournal(db)) throw new NoteImportError('recovery-required', 409)
+    if (readNoteImportJournal(db)) throw new NoteImportError('recovery-required', 409)
     const checkDeadline = () => {
       if (Date.now() >= deadline) throw new NoteImportError('execution-limit', 503)
     }
@@ -377,7 +262,7 @@ export async function executeNoteImport(
         const parent = await checkedParent(root, record)
         const staged = await prepareAtomicTextCreate(path.join(parent, path.posix.basename(item.path) + '.md'), item.raw, {
           stage: {
-            name: stageName(record, index),
+            name: noteImportStageName(record, index),
             onOwned(owned, birthtimeNs) {
               if (owned.parentIdentity.dev !== record.directory.dev || owned.parentIdentity.ino !== record.directory.ino) {
                 throw new NoteImportError('stale', 409)
@@ -389,7 +274,7 @@ export async function executeNoteImport(
           },
         })
         const file = record.files[index]!
-        if (file.phase !== 'staging' || await fileState(root, record, stageName(record, index), file) !== 'owned') {
+        if (file.phase !== 'staging' || await fileState(root, record, noteImportStageName(record, index), file) !== 'owned') {
           throw new NoteImportError('stale', 409)
         }
         await syncImportParent(root, record)
@@ -408,7 +293,7 @@ export async function executeNoteImport(
         // physical name races are resolved by the create-only hard link.
         const aliases = (await fs.readdir(parent)).map(item => item.toLowerCase())
         if (aliases.includes(name) || aliases.includes(name + '.md')) throw new NoteImportError('stale', 409)
-        if (file.phase !== 'prepared' || await fileState(root, record, stageName(record, index), file) !== 'owned') {
+        if (file.phase !== 'prepared' || await fileState(root, record, noteImportStageName(record, index), file) !== 'owned') {
           throw new NoteImportError('stale', 409)
         }
         await staged.commit()
@@ -449,7 +334,7 @@ export async function executeNoteImport(
       // The durable row, not an optimistic in-memory state, controls rollback
       // if a checkpoint or its SQLite configuration restore failed.
       try {
-        const pending = readJournal(db)
+        const pending = readNoteImportJournal(db)
         if (pending) await rollbackAnyImport(root, db, pending)
         else {
           const receipt = readNoteImportReceipt(db, token, session)
@@ -475,7 +360,7 @@ export function executeNoteBundle(
 ) {
   return writeBundlePlan(root, db, plan, deadline, {
     start(record) {
-      if (readJournal(db)) throw new NoteImportError('recovery-required', 409)
+      if (readNoteImportJournal(db)) throw new NoteImportError('recovery-required', 409)
       durableCheckpoint(db, () => {
         db.prepare('INSERT INTO note_import_journal (id, manifest) VALUES (1, ?)').run(JSON.stringify(record))
       })
@@ -500,7 +385,7 @@ export function executeNoteBundle(
     },
     async recoverFailure(error) {
       try {
-        const pending = readJournal(db)
+        const pending = readNoteImportJournal(db)
         if (pending) await rollbackAnyImport(root, db, pending)
         else {
           const stored = readStoredReceipt(db, token, session)

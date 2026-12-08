@@ -11,7 +11,7 @@
 // client's editor can refresh any open tab on that path.
 
 import type { NormalizedTool } from './llm.js'
-import { isPendingNoteImportPath, pendingNoteImportFence } from '../noteImportTransaction.js'
+import { isPendingNoteImportPath, pendingNoteImportFence } from '../noteImportJournalRead.js'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import fs from 'node:fs'
 import path from 'node:path'

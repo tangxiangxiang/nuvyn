@@ -5,7 +5,7 @@ import { isNoteFolderReparent } from './documentMutationPolicy.js'
 import { listPhysicalMoveEntries } from './folderMoveTransaction.js'
 import { CONTENT_DIR, resolveSafeRelativePath } from './paths.js'
 import { createNoteRelocationReferencePlanner, createRelocationResourceLookup, listNoteRelocationPaths, NoteReferenceMaintenanceError, relocatedPath } from './noteRelocationReferences.js'
-import { pendingNoteImportFence } from './noteImportTransaction.js'
+import { pendingNoteImportFence } from './noteImportJournalRead.js'
 import { metadataDb } from './routes/shared.js'
 
 export interface FolderMoveReference {

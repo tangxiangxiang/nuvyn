@@ -6,7 +6,7 @@ import { createWikiTargetResolver } from '../shared/linkResolve.js'
 import { analyzeDirectMarkdownReferences, type DirectMarkdownReference, type MarkdownRewriteRange } from '../shared/markdown/markdownDependencies.js'
 import { isAllowedResourcePath } from '../shared/markdown/markdownResources.js'
 import { listSubtreePaths, naturalPathCompare } from './tree.js'
-import { pendingNoteImportFence } from './noteImportTransaction.js'
+import { pendingNoteImportFence } from './noteImportJournalRead.js'
 import { AttachmentTrash } from './attachments/trash.js'
 import { isValidPathSyntax, resolveSafeRelativePath } from './paths.js'
 

@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import { promises as fs } from 'node:fs'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { applyMigrations, __setDbForTesting } from '../db.js'
 import { CONTENT_DIR, setContentDir } from '../paths.js'
-import { AttachmentTrash, registerNoteImage, managedNoteImage, ATTACHMENT_TRASH_DIRECTORY } from '../attachments/trash.js'
+import { captureDurableDirectoryIdentity } from '../durableDirectoryIdentity.js'
+import { AttachmentTrash, registerNoteImage, ATTACHMENT_TRASH_DIRECTORY } from '../attachments/trash.js'
+import { managedNoteImage } from '../attachments/managedNoteImage.js'
 import { readMarkdownResource } from '../markdownResources.js'
 import { scanVaultAttachments } from '../attachments/adapters/vaultFiles.js'
 import { recordAttachmentOperation } from '../attachments/audit.js'
@@ -105,6 +107,46 @@ describe('Note image recoverable trash', () => {
     await expect(service.quarantine(prepared.quarantineToken!, 2, async () => {})).rejects.toThrow()
     await expect(service.quarantine(`${prepared.quarantineToken}changed`, 1, async () => {})).rejects.toThrow()
     await expect(service.quarantine(prepared.quarantineToken!, 1, async () => { throw new Error('new reference') })).rejects.toThrow('new reference')
+    expect(await fs.readFile(path.join(root, resourcePath))).toEqual(PNG)
+    expect(service.list().total).toBe(0)
+  })
+
+  it('blocks a preflight token and a restore when a Bundle journal reserves the same attachment', async () => {
+    const resourcePath = await image()
+    const prepared = await service.preview(preview(resourcePath), 1, true)
+    expect(prepared.quarantineAllowed).toBe(true)
+    await fs.mkdir(path.join(root, 'inbox'))
+    const directories = await Promise.all(['inbox', 'attachments', 'attachments/images'].map(async relative => ({
+      path: relative, owned: false, generation: await captureDurableDirectoryIdentity(path.join(root, relative)),
+    })))
+    const manifest = JSON.stringify({
+      version: 3, id: randomUUID(), folder: 'inbox', ancestors: [], directories,
+      vaultRoot: await captureDurableDirectoryIdentity(root),
+      files: [{
+        path: resourcePath, kind: 'image', phase: 'planned', size: PNG.byteLength,
+        hash: createHash('sha256').update(PNG).digest('hex'),
+      }],
+    })
+    const reserve = () => db.prepare('INSERT INTO note_import_journal(id, manifest) VALUES (1, ?)').run(manifest)
+    const release = () => db.prepare('DELETE FROM note_import_journal WHERE id = 1').run()
+
+    reserve()
+    const checkReferences = vi.fn(async () => {})
+    await expect(service.quarantine(prepared.quarantineToken!, 1, checkReferences))
+      .rejects.toMatchObject({ code: 'NOTE_IMPORT_RECOVERY_REQUIRED', status: 409 })
+    expect(checkReferences).not.toHaveBeenCalled()
+    expect(await fs.readFile(path.join(root, resourcePath))).toEqual(PNG)
+    expect(service.list().total).toBe(0)
+    release()
+
+    const item = await service.quarantine(prepared.quarantineToken!, 1, checkReferences)
+    reserve()
+    await expect(service.restore(item.id)).rejects.toMatchObject({ code: 'NOTE_IMPORT_RECOVERY_REQUIRED', status: 409 })
+    expect(await service.read(resourcePath)).toEqual(PNG)
+    expect(service.list().items[0]?.state).toBe('trashed')
+    release()
+
+    await service.restore(item.id)
     expect(await fs.readFile(path.join(root, resourcePath))).toEqual(PNG)
     expect(service.list().total).toBe(0)
   })

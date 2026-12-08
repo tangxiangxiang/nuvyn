@@ -5,7 +5,7 @@ import {
   MarkdownResourceError,
   readMarkdownResource,
 } from '../markdownResources.js'
-import { isPendingBundleResource } from '../noteImportTransaction.js'
+import { isPendingBundleResource } from '../noteImportJournalRead.js'
 import { metadataDb } from './shared.js'
 import { requireDiaryBodyAccess } from '../diaryAccess/guard.js'
 

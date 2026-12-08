@@ -24,7 +24,7 @@ import {
 import { withDocumentWriteLock, withVaultStructureLock } from '../documentWriteLock.js'
 import { isPhysicallyContained } from '../documentFileLifecycle.js'
 import { assertPathNotOwnedByFolderMove, FolderMovePathOwnedError } from '../folderMoveJournalOwnership.js'
-import { isPendingNoteImportPath } from '../noteImportTransaction.js'
+import { isPendingNoteImportPath } from '../noteImportJournalRead.js'
 import { withVaultMutation } from '../vaultMutation.js'
 import {
   resolveSafeRelativePathDetailed,

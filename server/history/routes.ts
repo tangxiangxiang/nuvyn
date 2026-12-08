@@ -22,7 +22,7 @@ import { ensureRepo, ensureRepoWithinVaultMutation } from './repo.js'
 import { computeFileDiff } from './diff.js'
 import { CONTENT_DIR, readSafeRelativeFile } from '../paths.js'
 import { metadataDb } from '../routes/shared.js'
-import { pendingNoteImportFence } from '../noteImportTransaction.js'
+import { pendingNoteImportFence } from '../noteImportJournalRead.js'
 import { withVaultMutation } from '../vaultMutation.js'
 import { withDocumentWriteLocks } from '../documentWriteLock.js'
 import {

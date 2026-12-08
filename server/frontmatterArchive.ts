@@ -1,4 +1,4 @@
-import { isPendingNoteImportPath } from './noteImportTransaction.js'
+import { isPendingNoteImportPath } from './noteImportJournalRead.js'
 import { promises as fs } from 'node:fs'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import YAML from 'yaml'

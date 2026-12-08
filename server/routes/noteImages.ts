@@ -24,7 +24,7 @@ import { isAssetId } from '../../shared/assetProtocol.js'
 import { attachmentFailureCategory, recordAttachmentOperation, type AttachmentAuditInput } from '../attachments/audit.js'
 import { getDb } from '../db.js'
 import { registerNoteImage } from '../attachments/trash.js'
-import { isPendingNoteImportPath } from '../noteImportTransaction.js'
+import { isPendingNoteImportPath } from '../noteImportJournalRead.js'
 import { withVaultMutation } from '../vaultMutation.js'
 
 const IMAGE_DIRECTORY = path.join('attachments', 'images')

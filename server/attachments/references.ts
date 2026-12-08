@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { isPendingNoteImportPath, pendingNoteImportFence } from '../noteImportTransaction.js'
+import { isPendingNoteImportPath, pendingNoteImportFence } from '../noteImportJournalRead.js'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import MarkdownIt from 'markdown-it'
 import matter from 'gray-matter'

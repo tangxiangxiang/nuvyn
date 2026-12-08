@@ -17,8 +17,9 @@ import {
 } from './references.js'
 import type { AttachmentResourceKey } from '../../shared/attachmentProtocol.js'
 import { listAttachmentOperations } from './audit.js'
-import { AttachmentTrash, managedNoteImage } from './trash.js'
-import { pendingNoteImportFence } from '../noteImportTransaction.js'
+import { AttachmentTrash } from './trash.js'
+import { managedNoteImage } from './managedNoteImage.js'
+import { pendingNoteImportFence } from '../noteImportJournalRead.js'
 import { withVaultMutation } from '../vaultMutation.js'
 
 let defaultCatalog: { db: DatabaseT; contentDir: string; catalog: AttachmentCatalog } | null = null

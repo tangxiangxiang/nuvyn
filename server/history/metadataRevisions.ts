@@ -1,4 +1,4 @@
-import { pendingNoteImportFence } from '../noteImportTransaction.js'
+import { pendingNoteImportFence } from '../noteImportJournalRead.js'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Database as DatabaseT } from 'better-sqlite3'
 

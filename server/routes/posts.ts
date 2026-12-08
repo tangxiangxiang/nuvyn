@@ -35,7 +35,7 @@ import {
   UnstableTextSnapshotError,
   type StableTextSnapshot,
 } from '../atomicTextWrite.js'
-import { isPendingNoteImportPath } from '../noteImportTransaction.js'
+import { isPendingNoteImportPath } from '../noteImportJournalRead.js'
 import { parseDoc } from '../../shared/markdown/frontmatter.js'
 import { isPendingNoteBatchPath, verifyNoteBatchSource } from '../noteBatchSourceProof.js'
 import { withDocumentWriteLock, withDocumentWriteLocks, withVaultStructureLock } from '../documentWriteLock.js'

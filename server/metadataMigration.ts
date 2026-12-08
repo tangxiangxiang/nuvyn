@@ -1,4 +1,4 @@
-import { isPendingNoteImportPath } from './noteImportTransaction.js'
+import { isPendingNoteImportPath } from './noteImportJournalRead.js'
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
