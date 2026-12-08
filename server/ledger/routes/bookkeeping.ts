@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { LEDGER_BOOKKEEPING_INPUT_LIMIT } from '../../../shared/ledgerBookkeeping.js'
-import { generateText, resolveAiRuntimeConfig } from '../../ai/llm.js'
+import { generateText, resolveAiRuntimeConfig, type GenerateTextOpts } from '../../ai/llm.js'
 import { getDb } from '../../db.js'
 import { bookkeepingInstructions, bookkeepingPrompt, parseBookkeepingOutput, type BookkeepingContext } from '../bookkeeping.js'
 import { createLedgerRepository } from '../repository.js'
@@ -24,7 +24,10 @@ function loadBookkeepingContext(): BookkeepingContext | null {
 }
 
 export function createBookkeepingRoutes({
-  getContext = loadBookkeepingContext, getRuntime = resolveAiRuntimeConfig, complete = generateText,
+  getContext = loadBookkeepingContext,
+  // Route registration should not bind AI provider dependencies for unrelated endpoints.
+  getRuntime = () => resolveAiRuntimeConfig(),
+  complete = (options: GenerateTextOpts) => generateText(options),
 } = {}) {
   const routes = new Hono()
   routes.post('/', bodyLimit({
