@@ -40,6 +40,22 @@ describe('board export helpers', () => {
     expect(close).toHaveBeenCalledOnce()
   })
 
+  it.each(['write', 'close'] as const)('aborts the native writable when %s rejects', async (step) => {
+    const failure = new Error('Could not write file')
+    const writable = {
+      write: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+      abort: vi.fn().mockResolvedValue(undefined),
+    }
+    writable[step].mockRejectedValueOnce(failure)
+    const save = beginExcalidrawFileSave('Board.excalidraw', {
+      showSaveFilePicker: async () => ({ createWritable: async () => writable }),
+    })
+    await expect(save(new Blob(['native scene']))).rejects.toBe(failure)
+    expect(writable.abort).toHaveBeenCalledExactlyOnceWith(failure)
+    if (step === 'write') expect(writable.close).not.toHaveBeenCalled()
+  })
+
   it('treats native save dialog cancellation as a normal outcome', async () => {
     const cancellation = Object.assign(new Error('cancelled'), { name: 'AbortError' })
     const showSaveFilePicker = vi.fn(async () => { throw cancellation })

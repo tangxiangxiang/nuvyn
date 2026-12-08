@@ -24,7 +24,7 @@ describe('saveBoardExport', () => {
     const prompt = vi.spyOn(browserFiles, 'beginExcalidrawFileSave').mockReturnValue(write)
     const serialize = vi.spyOn(excalidrawAdapter, 'exportExcalidraw').mockReturnValue(output.promise)
     let title = 'Original / drawing'
-    const exportDone = saveBoardExport(scene, 'excalidraw', () => title)
+    const exportDone = saveBoardExport(scene, 'excalidraw', title)
     expect(validate).toHaveBeenCalledWith(scene)
     expect(prompt).toHaveBeenCalledWith('Original drawing.excalidraw')
     expect(serialize).toHaveBeenCalledWith(scene)
@@ -42,7 +42,7 @@ describe('saveBoardExport', () => {
     vi.spyOn(excalidrawAdapter, 'validateNativeExport').mockImplementation(() => { throw invalid })
     const picker = vi.spyOn(browserFiles, 'beginExcalidrawFileSave')
     const serialize = vi.spyOn(excalidrawAdapter, 'exportExcalidraw')
-    await expect(saveBoardExport(scene, 'excalidraw', () => 'Drawing')).rejects.toBe(invalid)
+    await expect(saveBoardExport(scene, 'excalidraw', 'Drawing')).rejects.toBe(invalid)
     expect(picker).not.toHaveBeenCalled()
     expect(serialize).not.toHaveBeenCalled()
   })
@@ -52,7 +52,7 @@ describe('saveBoardExport', () => {
     vi.spyOn(excalidrawAdapter, 'exportExcalidraw').mockResolvedValue(new Blob())
     vi.spyOn(browserFiles, 'beginExcalidrawFileSave').mockReturnValue(vi.fn().mockResolvedValue('cancelled'))
     const download = vi.spyOn(browserFiles, 'downloadBoardBlob')
-    await expect(saveBoardExport(scene, 'excalidraw', () => 'Drawing')).resolves.toBeUndefined()
+    await expect(saveBoardExport(scene, 'excalidraw', 'Drawing')).resolves.toBeUndefined()
     expect(download).not.toHaveBeenCalled()
   })
 
@@ -61,10 +61,8 @@ describe('saveBoardExport', () => {
     const png = new Blob(['image'], { type: 'image/png' })
     const render = vi.spyOn(excalidrawAdapter, 'exportPng').mockReturnValue(output.promise)
     const download = vi.spyOn(browserFiles, 'downloadBoardBlob').mockImplementation(() => {})
-    const readTitle = vi.fn(() => 'Drawing')
-    const exportDone = saveBoardExport(scene, 'png', readTitle)
+    const exportDone = saveBoardExport(scene, 'png', 'Drawing')
     expect(render).toHaveBeenCalledExactlyOnceWith(scene)
-    expect(readTitle).not.toHaveBeenCalled()
     output.resolve(png)
     await exportDone
     expect(download).toHaveBeenCalledExactlyOnceWith(png, 'Drawing.png')
@@ -74,7 +72,7 @@ describe('saveBoardExport', () => {
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><title>白板</title></svg>'
     const render = vi.spyOn(excalidrawAdapter, 'exportSvg').mockResolvedValue(svg)
     const download = vi.spyOn(browserFiles, 'downloadBoardBlob').mockImplementation(() => {})
-    await saveBoardExport(scene, 'svg', () => 'Drawing')
+    await saveBoardExport(scene, 'svg', 'Drawing')
     expect(render).toHaveBeenCalledExactlyOnceWith(scene)
     expect(download).toHaveBeenCalledOnce()
     const [blob, filename] = download.mock.calls[0]!
@@ -92,7 +90,7 @@ describe('saveBoardExport', () => {
     const failure = new Error('Cannot render')
     vi.spyOn(excalidrawAdapter, 'exportSvg').mockRejectedValue(failure)
     const download = vi.spyOn(browserFiles, 'downloadBoardBlob')
-    await expect(saveBoardExport(scene, 'svg', () => 'Drawing')).rejects.toBe(failure)
+    await expect(saveBoardExport(scene, 'svg', 'Drawing')).rejects.toBe(failure)
     expect(download).not.toHaveBeenCalled()
   })
 })

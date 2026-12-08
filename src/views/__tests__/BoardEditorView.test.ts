@@ -1180,6 +1180,116 @@ describe('Board Editor B4 lifecycle', () => {
     wrapper.unmount()
   })
 
+  it.each(['png', 'svg'] as const)('keeps the original %s filename when the same editor route switches Boards', async (format) => {
+    api.getBoard.mockResolvedValueOnce(board('a', 'Board A')).mockResolvedValueOnce(board('b', 'Board B'))
+    const output = deferred<Blob>()
+    const blob = new Blob(['source A'], { type: format === 'svg' ? 'image/svg+xml;charset=utf-8' : 'image/png' })
+    const render = vi.spyOn(excalidrawAdapter, format === 'png' ? 'exportPng' : 'exportSvg').mockReturnValue(output.promise)
+    const download = vi.spyOn(boardExport, 'downloadBoardBlob').mockImplementation(() => {})
+    const { wrapper, router } = await mountEditor()
+    try {
+      await flushPromises()
+      const host = wrapper.findComponent(ExcalidrawHost)
+      host.vm.$emit('ready')
+      await flushPromises()
+      const scene = host.props('initialScene')
+      const menu = host.props('editorMenu')!
+      if (format === 'png') menu.onExportPng()
+      else menu.onExportSvg()
+      expect(render).toHaveBeenCalledOnce()
+      expect(render.mock.calls[0]?.[0]).toBe(scene)
+
+      await router.push('/board/b')
+      await flushPromises()
+      const nextHost = wrapper.findComponent(ExcalidrawHost)
+      nextHost.vm.$emit('ready')
+      expect(nextHost.props('editorMenu')!.title).toBe('Board B')
+      expect(download).not.toHaveBeenCalled()
+      output.resolve(blob)
+      await flushPromises()
+
+      expect(api.saveBoardScene).not.toHaveBeenCalled()
+      expect(download).toHaveBeenCalledExactlyOnceWith(blob, `Board A.${format}`)
+    } finally {
+      render.mockRestore()
+      download.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps a pending export name after rename and uses the new name for the next export', async () => {
+    api.getBoard.mockResolvedValueOnce(board('a', 'Board A'))
+    api.renameBoard.mockResolvedValueOnce(board('a', '改名 / 白板').metadata)
+    const output = deferred<Blob>()
+    const first = new Blob(['first'], { type: 'image/png' })
+    const second = new Blob(['second'], { type: 'image/png' })
+    const render = vi.spyOn(excalidrawAdapter, 'exportPng')
+      .mockReturnValueOnce(output.promise)
+      .mockResolvedValueOnce(second)
+    const download = vi.spyOn(boardExport, 'downloadBoardBlob').mockImplementation(() => {})
+    const { wrapper } = await mountEditor()
+    try {
+      await flushPromises()
+      const host = wrapper.findComponent(ExcalidrawHost)
+      host.vm.$emit('ready')
+      await flushPromises()
+      host.props('editorMenu')!.onExportPng()
+      await expect(host.props('editorMenu')!.onRename('改名 / 白板')).resolves.toBe(true)
+      expect(api.renameBoard).toHaveBeenCalledExactlyOnceWith('a', '改名 / 白板')
+      output.resolve(first)
+      await flushPromises()
+      host.props('editorMenu')!.onExportPng()
+      await flushPromises()
+
+      expect(download.mock.calls).toEqual([[first, 'Board A.png'], [second, '改名 白板.png']])
+      expect(render).toHaveBeenCalledTimes(2)
+      expect(api.saveBoardScene).not.toHaveBeenCalled()
+    } finally {
+      render.mockRestore()
+      download.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it('uses the first snapshot and filename across an A to B to A session change', async () => {
+    api.getBoard.mockResolvedValueOnce(board('a', 'First A'))
+      .mockResolvedValueOnce(board('b', 'Board B'))
+      .mockResolvedValueOnce(board('a', 'Reopened A'))
+    const output = deferred<Blob>()
+    const blob = new Blob(['first A'], { type: 'image/png' })
+    const render = vi.spyOn(excalidrawAdapter, 'exportPng').mockReturnValue(output.promise)
+    const download = vi.spyOn(boardExport, 'downloadBoardBlob').mockImplementation(() => {})
+    const { wrapper, router } = await mountEditor()
+    try {
+      await flushPromises()
+      const host = wrapper.findComponent(ExcalidrawHost)
+      host.vm.$emit('ready')
+      await flushPromises()
+      const firstScene = host.props('initialScene')
+      host.props('editorMenu')!.onExportPng()
+      await router.push('/board/b')
+      await flushPromises()
+      wrapper.findComponent(ExcalidrawHost).vm.$emit('ready')
+      await router.push('/board/a')
+      await flushPromises()
+      const reopened = wrapper.findComponent(ExcalidrawHost)
+      reopened.vm.$emit('ready')
+      expect(reopened.props('editorMenu')!.title).toBe('Reopened A')
+      expect(reopened.props('initialScene')).not.toBe(firstScene)
+      output.resolve(blob)
+      await flushPromises()
+
+      expect(render).toHaveBeenCalledOnce()
+      expect(render.mock.calls[0]?.[0]).toBe(firstScene)
+      expect(api.saveBoardScene).not.toHaveBeenCalled()
+      expect(download).toHaveBeenCalledExactlyOnceWith(blob, 'First A.png')
+    } finally {
+      render.mockRestore()
+      download.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
   it('copies a stable Markdown reference from the canvas menu', async () => {
     const id = '8a1c2544-dad0-4f20-a593-7bbc59882921'
     const writeText = vi.fn().mockResolvedValue(undefined)

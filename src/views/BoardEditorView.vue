@@ -889,7 +889,8 @@ async function exportBoard(format: BoardExportFormat): Promise<void> {
       if (format === 'excalidraw') throw new Error('Excalidraw is not ready')
       return
     }
-    await saveBoardExport(scene, format, () => boardTitle.value)
+    const title = boardTitle.value
+    await saveBoardExport(scene, format, title)
   } catch {
     toast.error(t('board.editor_export_failed'))
   } finally {
