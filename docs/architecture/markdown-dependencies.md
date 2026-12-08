@@ -20,6 +20,24 @@ The endpoint authenticates before scanning and before sending a report. A single
 
 Reader, Bundle analysis, Knowledge Integrity and Note reference maintenance use the same grammar. Production runs from `dist/`, `server/`, `shared/` and the pruned dependencies, without a frontend source allowlist.
 
+## Interactive widget mounts (browser only)
+
+`RenderedMarkdown` registers the Markmap and Mermaid adapters separately.
+`useMarkdownWidgetMountLifecycle` owns the observer, app registry, root
+containment check and teardown for one adapter call. It synchronously scans at
+attachment, then removes orphaned apps before scanning new placeholders on
+mutation. Each article and widget type owns its own observer and apps.
+Mermaid alone retains its cancellable 60 ms trailing timer; Markmap scans
+immediately. Neither the offline export surfaces nor live articles share
+mutable state with one another.
+
+The adapters still own the selectors, host classes and component props.
+Mermaid refuses resource-bearing source **before** app creation for offline
+export, leaving the existing failure marker; Markmap passes `offlineExport`
+to its component, which applies its existing resource rules. This DOM helper
+is frontend-only and does not participate in parsing, resource authorization,
+or Bundle validation.
+
 ## Local performance sample
 
 On a local Node 24 run, 100, 1,000 and 5,000 short synthetic Notes took
