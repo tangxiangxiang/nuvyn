@@ -71,9 +71,8 @@ export function brandLogoSrc(brand: BrandTheme, scheme: ColorScheme): string {
   return brand === 'violet' ? '/logo-48.png?brand=water-seal-v3' : `/logo-ink-${scheme}.svg?brand=water-seal-v3`
 }
 
-export function brandSvgSrc(brand: BrandTheme, scheme: ColorScheme): string {
-  if (brand === 'violet') return '/logo.svg?brand=water-seal-v3'
-  return scheme === 'dark' ? '/logo-white.svg?brand=water-seal-v3' : '/logo-black.svg?brand=water-seal-v3'
+export function brandFaviconSrc(brand: BrandTheme): string {
+  return brand === 'violet' ? '/logo.svg?brand=water-seal-v3' : '/favicon.svg?brand=water-seal-v4'
 }
 
 export function isBrandTheme(value: unknown): value is BrandTheme {

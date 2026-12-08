@@ -63,15 +63,16 @@ Ink draws on the traditional Chinese association between the north, water, and b
 | --- | --- |
 | [`public/logo.svg`](../../public/logo.svg) | Violet gradient SVG for documentation and the Violet favicon |
 | `public/logo-48.png` | 48 px Violet raster, displayed at 24 px in the navigation |
-| [`public/logo-black.svg`](../../public/logo-black.svg) | Black artwork with a vermilion star for the light-mode favicon and as the source for fixed installation icons |
-| [`public/logo-white.svg`](../../public/logo-white.svg) | Ink dark-mode favicon |
+| [`public/logo-black.svg`](../../public/logo-black.svg) | Black artwork with a vermilion star and the source for fixed installation icons |
+| [`public/logo-white.svg`](../../public/logo-white.svg) | Source for the Ink dark-mode navigation artwork |
 | `public/logo-ink-light.svg`, `public/logo-ink-dark.svg` | Generated Ink navigation artwork with theme-specific strokes and the same fixed star |
+| `public/favicon.svg` | Ink browser tab icon with a light backing for contrast on any tab color |
 | `public/favicon-48.png` | Ink PNG fallback for browser tabs |
 | `public/pwa-192.png`, `public/pwa-512.png` | Fixed Ink PWA icons |
 | `public/pwa-maskable-512.png` | PWA icon with additional safe-area padding |
 | `public/apple-touch-icon.png` | Fixed Ink iOS home-screen icon |
 
-The SVG favicon follows the active brand and mode in browsers that support live updates. The 48 px PNG is a fixed Ink fallback. Versioned URLs refresh the public icon assets independently of the service worker, which handles only content-hashed build files.
+The SVG favicon follows the active brand in browsers that support live updates. The 48 px PNG is a fixed Ink fallback. Versioned URLs refresh the public icon assets independently of the service worker, which handles only content-hashed build files.
 
 ## Expanded constellation
 

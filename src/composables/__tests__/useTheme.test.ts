@@ -28,7 +28,7 @@ describe('appearance preferences', () => {
     expect([brandTheme.value, displayMode.value, theme.value]).toEqual(['ink', 'light', 'light'])
     expect([root.dataset.brandTheme, root.dataset.theme]).toEqual(['ink', 'light'])
     expect(accent()).toBe('#27272a')
-    expect(favicon()).toContain('/logo-black.svg')
+    expect(favicon()).toBe('/favicon.svg?brand=water-seal-v4')
 
     setBrandTheme('violet')
     expect(localStorage.getItem(keys.brandTheme)).toBe('violet')
@@ -55,6 +55,6 @@ describe('appearance preferences', () => {
     window.dispatchEvent(new StorageEvent('storage', { key: keys.brandTheme, newValue: 'ink' }))
     expect([brandTheme.value, displayMode.value]).toEqual(['ink', 'dark'])
     expect(accent()).toBe('#d4d4d8')
-    expect(favicon()).toContain('/logo-white.svg')
+    expect(favicon()).toBe('/favicon.svg?brand=water-seal-v4')
   })
 })

@@ -19,7 +19,7 @@ describe('PWA install foundation', () => {
     })
     const html = readFileSync('index.html', 'utf8')
     expect(html).toContain('rel="manifest" href="/manifest.webmanifest"')
-    expect(html).toContain('rel="icon" type="image/svg+xml" href="/logo-black.svg?brand=water-seal-v3"')
+    expect(html).toContain('rel="icon" type="image/svg+xml" href="/favicon.svg?brand=water-seal-v4"')
     expect(html).toContain('rel="icon" type="image/png" sizes="48x48" href="/favicon-48.png?brand=ink-v2"')
     expect(html).toContain('rel="apple-touch-icon"')
 
@@ -32,7 +32,10 @@ describe('PWA install foundation', () => {
     }
     expect(readPublic('logo-ink-light.svg')).toBe(readPublic('logo-black.svg').replaceAll('stroke="#000000"', 'stroke="#27272A"'))
     expect(readPublic('logo-ink-dark.svg')).toBe(readPublic('logo-white.svg').replaceAll('stroke="#FFFFFF"', 'stroke="#D4D4D8"'))
-    expect(existsSync('public/favicon.svg')).toBe(false)
+    expect(readPublic('favicon.svg')).toBe(readPublic('logo-ink-light.svg').replace(
+      '>\n',
+      '>\n  <circle cx="512" cy="512" r="512" fill="#F8FAFC"/>\n',
+    ))
     expect(existsSync('public/brain.svg')).toBe(false)
   })
 

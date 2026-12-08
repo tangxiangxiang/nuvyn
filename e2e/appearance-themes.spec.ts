@@ -63,7 +63,7 @@ test('applies four combinations and responsive previews without replacing the Le
       if (brand === 'ink') {
         await expect(record).toHaveCSS('color', mode === 'dark' ? 'rgb(24, 24, 27)' : 'rgb(250, 250, 250)')
         await expect(logo).toHaveAttribute('src', `/logo-ink-${mode}.svg?brand=water-seal-v3`)
-        await expect(page.locator('#nuvyn-favicon')).toHaveAttribute('href', new RegExp(`/logo-${mode === 'dark' ? 'white' : 'black'}\\.svg`))
+        await expect(page.locator('#nuvyn-favicon')).toHaveAttribute('href', '/favicon.svg?brand=water-seal-v4')
       } else {
         await expect(logo).toHaveAttribute('src', '/logo-48.png?brand=water-seal-v3')
         await expect(page.locator('#nuvyn-favicon')).toHaveAttribute('href', '/logo.svg?brand=water-seal-v3')

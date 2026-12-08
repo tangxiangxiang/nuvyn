@@ -1,7 +1,7 @@
 import { readonly, ref } from 'vue'
 import { NUVYN_BROWSER_STORAGE_KEYS, readStorageKey, writeStorageKey } from '../technicalNamespace'
 import {
-  brandSvgSrc, brandTokenStyles, DEFAULT_BRAND_THEME, isBrandTheme, isDisplayMode,
+  brandFaviconSrc, brandTokenStyles, DEFAULT_BRAND_THEME, isBrandTheme, isDisplayMode,
   type BrandTheme, type ColorScheme, type DisplayMode,
 } from '../ui/appearance'
 
@@ -41,7 +41,9 @@ function applyAppearance(): void {
   for (const [property, value] of Object.entries(brandTokenStyles(brandTheme.value, theme.value))) {
     root.style.setProperty(property, value)
   }
-  document.querySelector('#nuvyn-favicon')?.setAttribute('href', brandSvgSrc(brandTheme.value, theme.value))
+  const favicon = document.querySelector('#nuvyn-favicon')
+  const faviconSrc = brandFaviconSrc(brandTheme.value)
+  if (favicon?.getAttribute('href') !== faviconSrc) favicon?.setAttribute('href', faviconSrc)
 }
 
 applyAppearance()
