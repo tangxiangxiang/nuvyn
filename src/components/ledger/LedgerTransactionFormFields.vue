@@ -51,7 +51,14 @@ const location = defineModel<string>('location', { required: true })
 const payee = defineModel<string>('payee', { required: true })
 const note = defineModel<string>('note', { required: true })
 
+const fieldsRoot = ref<HTMLElement | null>(null)
 const amountInput = ref<InputInst | null>(null)
+const feeInput = ref<InputInst | null>(null)
+const accountInput = ref<InstanceType<typeof LedgerTransactionSelect> | null>(null)
+const categoryInput = ref<InstanceType<typeof LedgerTransactionSelect> | null>(null)
+const fromAccountInput = ref<InstanceType<typeof LedgerTransactionSelect> | null>(null)
+const toAccountInput = ref<InstanceType<typeof LedgerTransactionSelect> | null>(null)
+const occurredAtInput = ref<InstanceType<typeof LedgerDateTimePicker> | null>(null)
 const feeModePopoverOpen = ref(false)
 const idPrefix = props.mode === 'create' ? 'ledger-transaction' : 'ledger-edit-transaction'
 
@@ -151,11 +158,25 @@ function onAmountKeydown(event: KeyboardEvent): void {
 
 defineExpose({
   focusAmount: () => amountInput.value?.focus(),
+  focusMissing(field: 'amount' | 'account' | 'category' | 'from' | 'to' | 'fee' | 'feeMode' | 'occurredAt') {
+    // Do not move focus away from a field the user reached during the transition.
+    if (fieldsRoot.value?.contains(document.activeElement)) return
+    switch (field) {
+      case 'amount': amountInput.value?.focus(); break
+      case 'account': accountInput.value?.focus(); break
+      case 'category': categoryInput.value?.focus(); break
+      case 'from': fromAccountInput.value?.focus(); break
+      case 'to': toAccountInput.value?.focus(); break
+      case 'fee': feeInput.value?.focus(); break
+      case 'feeMode': fieldsRoot.value?.querySelector<HTMLButtonElement>('.ledger-fee-mode-trigger')?.focus(); break
+      case 'occurredAt': occurredAtInput.value?.focus(); break
+    }
+  },
 })
 </script>
 
 <template>
-  <div class="ledger-transaction-form-fields" :data-mode="mode">
+  <div ref="fieldsRoot" class="ledger-transaction-form-fields" :data-mode="mode">
     <template v-if="financialFieldsEditable">
       <div :class="type === 'transfer' && transferKind !== 'general' ? 'ledger-transfer-amount-grid' : undefined">
         <NFormItem
@@ -240,6 +261,7 @@ defineExpose({
           <div class="ledger-money-input">
             <span>{{ currency }}</span>
             <NInput
+              ref="feeInput"
               v-model:value="transferFeeAmount"
               class="ledger-money-control"
               type="text"
@@ -257,6 +279,7 @@ defineExpose({
       <div v-if="type !== 'transfer'" class="ledger-form-grid">
         <NFormItem class="ledger-form-field" label="账户" :show-feedback="false" required>
           <LedgerTransactionSelect
+            ref="accountInput"
             v-model="accountId"
             label="账户"
             :id="`${idPrefix}-account`"
@@ -271,6 +294,7 @@ defineExpose({
 
         <NFormItem v-if="type !== 'adjustment'" class="ledger-form-field" label="分类" :show-feedback="false" required>
           <LedgerTransactionSelect
+            ref="categoryInput"
             v-model="categoryId"
             label="分类"
             :id="`${idPrefix}-category`"
@@ -295,6 +319,7 @@ defineExpose({
         </NFormItem>
         <NFormItem class="ledger-form-field" label="转出账户" :show-feedback="false" required>
           <LedgerTransactionSelect
+            ref="fromAccountInput"
             v-model="fromAccountId"
             label="转出账户"
             :id="`${idPrefix}-from-account`"
@@ -308,6 +333,7 @@ defineExpose({
         </NFormItem>
         <NFormItem class="ledger-form-field" label="转入账户" :show-feedback="false" required>
           <LedgerTransactionSelect
+            ref="toAccountInput"
             v-model="toAccountId"
             label="转入账户"
             :id="`${idPrefix}-to-account`"
@@ -324,6 +350,7 @@ defineExpose({
       <div class="ledger-form-grid">
         <NFormItem class="ledger-form-field" label="发生时间" :show-feedback="false" required>
           <LedgerDateTimePicker
+            ref="occurredAtInput"
             v-model="occurredAt"
             label="发生时间"
             :test-id="`${idPrefix}-occurred-at`"

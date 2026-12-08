@@ -40,7 +40,7 @@ const store = useLedgerStore()
 const { user } = useAuth()
 const toast = useToast()
 const { confirmCancellable } = useConfirm()
-const transactionFields = ref<{ focusAmount: () => void } | null>(null)
+const transactionFields = ref<InstanceType<typeof LedgerTransactionFormFields> | null>(null)
 const phoneLayout = useMediaQuery('(max-width: 600px)')
 
 type EntryType = 'expense' | 'income' | 'transfer' | 'adjustment'
@@ -178,6 +178,7 @@ function resetForm(prefill: LedgerTransactionPrefill | null = null): void {
     transferFeeMode.value = ai.feeMode
     showCopiedTransferPayee.value = type.value === 'transfer' && Boolean(ai.payee)
     payee.value = ai.payee
+    location.value = type.value === 'adjustment' ? '' : ai.location
     note.value = ai.note
     const [date, time] = occurredAt.value.split('T')
     occurredAt.value = ai.needsDateTime || !date || !time ? '' : `${ai.date ?? date}T${ai.time ?? time}`
@@ -295,7 +296,28 @@ function handleVisibilityChange(value: boolean): void {
 
 function focusInitialInput(): void {
   void nextTick(() => {
-    if (props.open && (!phoneLayout.value || (copiedDraft && !props.bookkeepingDraft))) transactionFields.value?.focusAmount()
+    if (!props.open || !transactionFields.value) return
+    if (!props.bookkeepingDraft) {
+      if (copiedDraft || !phoneLayout.value) transactionFields.value.focusAmount()
+      return
+    }
+    // Autofocusing a phone input can cover the draft with its soft keyboard.
+    if (phoneLayout.value) return
+    const { focusMissing } = transactionFields.value
+    if (!amount.value) { focusMissing('amount'); return }
+    if (type.value === 'transfer') {
+      if (!fromAccountId.value) { focusMissing('from'); return }
+      if (!toAccountId.value) { focusMissing('to'); return }
+      if (needsTransferFee.value && !transferFeeAmount.value) { focusMissing('fee'); return }
+      if (transferKind.value === 'withdrawal' && !transferFeeMode.value && /[1-9]/.test(transferFeeAmount.value)) {
+        focusMissing('feeMode')
+        return
+      }
+    } else {
+      if (!accountId.value) { focusMissing('account'); return }
+      if (type.value !== 'adjustment' && !categoryId.value) { focusMissing('category'); return }
+    }
+    if (!occurredAt.value) focusMissing('occurredAt')
   })
 }
 

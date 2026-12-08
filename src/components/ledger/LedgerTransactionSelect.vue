@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineComponent, ref, watch, type PropType, type VNodeChild } from 'vue'
-import { NIcon, NModal, NSelect, type SelectGroupOption, type SelectOption } from 'naive-ui'
+import { NIcon, NModal, NSelect, type SelectGroupOption, type SelectInst, type SelectOption } from 'naive-ui'
 import { Check, X } from '@vicons/tabler'
 
 type OptionRenderer = (option: SelectOption | SelectGroupOption, selected?: boolean) => VNodeChild
@@ -26,6 +26,8 @@ const props = withDefaults(defineProps<{
 
 const selectedValue = defineModel<string>({ required: true })
 const selectionDialogOpen = ref(false)
+const control = ref<SelectInst | null>(null)
+defineExpose({ focus: () => control.value?.focus() })
 
 const OptionLabel = defineComponent({
   props: {
@@ -84,7 +86,7 @@ function selectOption(option: SelectOption): void {
 </script>
 
 <template>
-  <NSelect :menu-props="{ class: 'ledger-scroll-scope' }"
+  <NSelect ref="control" :menu-props="{ class: 'ledger-scroll-scope' }"
     v-model:value="selectedValue"
     class="ledger-form-control"
     size="medium"

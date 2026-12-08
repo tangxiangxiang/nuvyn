@@ -7,17 +7,27 @@ import { createBookkeepingRoutes } from './routes/bookkeeping.js'
 const context: BookkeepingContext = {
   currency: 'CNY', timezone: 'Asia/Shanghai', now: Date.parse('2026-12-07T16:05:00Z'),
   accounts: [
-    { id: 'wx', name: '微信', nature: 'asset' },
-    { id: 'ali', name: '支付宝', nature: 'asset' },
+    { id: 'wx', name: '微信零钱', nature: 'asset' },
+    { id: 'ali', name: '支付宝余额', nature: 'asset' },
     { id: 'bank', name: '银行卡', nature: 'asset' },
     { id: 'cash', name: '现金', nature: 'asset' },
+    { id: 'cmb', name: '招商银行', nature: 'asset' },
+    { id: 'icbc', name: '工商银行', nature: 'asset' },
+    { id: 'huabei', name: '支付宝花呗', nature: 'liability' },
     { id: 'visa', name: '招商银行信用卡', nature: 'liability' },
   ],
-  categories: [{ id: 'food', name: '餐饮', kind: 'expense' }, { id: 'salary', name: '工资', kind: 'income' }],
+  categories: [
+    { id: 'food', name: '餐饮', kind: 'expense' },
+    { id: 'transport', name: '交通', kind: 'expense' },
+    { id: 'charge', name: '汽车充电', kind: 'expense' },
+    { id: 'shopping', name: '购物', kind: 'expense' },
+    { id: 'salary', name: '工资', kind: 'income' },
+  ],
 }
 const response = (fields: Record<string, unknown> = {}) => JSON.stringify({
   type: 'expense', amount: '8', account: null, category: null, fromAccount: null, toAccount: null,
-  fee: null, feeMode: null, date: null, time: null, payee: null, note: null, ...fields,
+  accountEvidence: null, fromAccountEvidence: null, toAccountEvidence: null,
+  fee: null, feeMode: null, date: null, time: null, timeEvidence: null, payee: null, location: null, note: null, ...fields,
 })
 const profile: AiRuntimeConfig = { provider: 'openai', model: 'mock-model', source: 'db', apiKey: 'test-key' }
 
@@ -33,16 +43,21 @@ function makeRoute(text = response()) {
 
 describe('Ledger bookkeeping output', () => {
   it.each([
-    ['expense', { account: '微信', category: '餐饮', date: 'today' }, { accountId: 'wx', categoryId: 'food', date: '2026-12-08' }],
-    ['income', { amount: '8000', category: 'salary', date: 'yesterday' }, { amount: '8000.00', categoryId: 'salary', date: '2026-12-07' }],
-    ['transfer', { fromAccount: 'wechat', toAccount: '支付宝' }, { fromAccountId: null, toAccountId: 'ali' }],
-    ['repayment', { fromAccount: 'bank', toAccount: 'visa', amount: '1200', fee: '-0.01' },
+    ['expense', '今天微信余额买早餐八元', { account: 'wx', accountEvidence: '微信余额', category: 'food', date: 'today' },
+      { accountId: 'wx', categoryId: 'food', date: '2026-12-08' }],
+    ['income', '昨天工资到账8000元，入招行', { amount: '8000', account: 'cmb', accountEvidence: '招行', category: 'salary', date: 'yesterday' },
+      { amount: '8000.00', accountId: 'cmb', categoryId: 'salary', date: '2026-12-07' }],
+    ['transfer', '从零钱转到支付宝余额', { fromAccount: 'wx', fromAccountEvidence: '零钱', toAccount: '支付宝余额' },
+      { fromAccountId: 'wx', toAccountId: 'ali' }],
+    ['repayment', '用银行卡还招行信用卡本金1200元，优惠0.01元',
+      { fromAccount: 'bank', fromAccountEvidence: '银行卡', toAccount: 'visa', toAccountEvidence: '招行信用卡', amount: '1200', fee: '-0.01' },
       { fromAccountId: 'bank', toAccountId: 'visa', amount: '1200.00', fee: '-0.01' }],
-    ['withdrawal', { fromAccount: '银行卡', toAccount: '现金', amount: '500', fee: '2', feeMode: 'extra' },
+    ['withdrawal', '从银行卡取现金500，另扣2元手续费',
+      { fromAccount: '银行卡', toAccount: '现金', amount: '500', fee: '2', feeMode: 'extra' },
       { fromAccountId: 'bank', toAccountId: 'cash', amount: '500.00', fee: '2.00', feeMode: 'extra' }],
-    ['adjustment', { account: '现金', amount: '0' }, { accountId: 'cash', amount: '0.00', categoryId: null }],
-  ])('validates %s with authoritative field semantics', (type, fields, expected) => {
-    expect(parseBookkeepingOutput(response({ type, ...fields }), context)).toMatchObject({ type, ...expected })
+    ['adjustment', '把现金余额调整至0元', { account: '现金', amount: '0' }, { accountId: 'cash', amount: '0.00', categoryId: null }],
+  ])('validates %s with authoritative field semantics', (type, source, fields, expected) => {
+    expect(parseBookkeepingOutput(response({ type, ...fields }), context, source)).toMatchObject({ type, ...expected })
   })
 
   it('calculates refund expressions without floating point and clears invalid amounts', () => {
@@ -54,33 +69,69 @@ describe('Ledger bookkeeping output', () => {
   })
 
   it('defaults only omitted dates and leaves invalid or ambiguous dates/times for the form', () => {
-    expect(parseBookkeepingOutput(response({ date: 'day-before-yesterday', time: '09:20' }), context))
+    expect(parseBookkeepingOutput(response({ date: 'day-before-yesterday', time: '09:20', timeEvidence: '09:20' }), context, '前天09:20花了8元'))
       .toMatchObject({ date: '2026-12-06', time: '09:20', needsDateTime: false })
     expect(parseBookkeepingOutput(response({ date: 'today' }), { ...context, timezone: 'UTC' })?.date).toBe('2026-12-07')
     expect(parseBookkeepingOutput(response({ date: '2026-02-29', time: '26:00' }), context))
       .toMatchObject({ date: null, time: null, needsDateTime: true })
     expect(parseBookkeepingOutput(response({ date: 'unresolved' }), context)?.needsDateTime).toBe(true)
     expect(parseBookkeepingOutput(response(), context)?.needsDateTime).toBe(false)
-    expect(parseBookkeepingOutput(response({ date: '2026-11-01', time: '01:30' }), { ...context, timezone: 'America/New_York' }))
+    expect(parseBookkeepingOutput(response({ date: '2026-11-01', time: '01:30', timeEvidence: '01:30' }), { ...context, timezone: 'America/New_York' }, '2026-11-01 01:30 午餐8元'))
       .toMatchObject({ date: '2026-11-01', time: null, needsDateTime: true })
     expect(parseBookkeepingOutput(response({ note: '午餐 8 元' }), context, '午餐 8 元')?.note).toBe('')
   })
 
-  it('matches only exact or unique normalized candidates of the right kind', () => {
-    const sameName = { ...context, accounts: [...context.accounts, { id: 'alt', nature: 'asset' as const, name: '微信' }] }
-    expect(parseBookkeepingOutput(response({ account: '微信', category: 'salary' }), sameName))
+  it('requires grounded evidence for accounts and clears conflicts or duplicates', () => {
+    const sameName: BookkeepingContext = { ...context, accounts: [...context.accounts, { id: 'alt', nature: 'asset', name: '微信零钱' }] }
+    expect(parseBookkeepingOutput(response({ account: '微信零钱', category: 'salary' }), sameName, '用微信零钱买早餐'))
       .toMatchObject({ accountId: null, categoryId: null })
-    expect(parseBookkeepingOutput(response({ account: 'wx' }), sameName, '花了8元，用微信')?.accountId).toBeNull()
-    expect(parseBookkeepingOutput(response({ account: 'wx' }), sameName, '花了8元，账户 ID 是 wx')?.accountId).toBe('wx')
-    expect(parseBookkeepingOutput(response({ account: 'ＷｅＣｈａｔ' }), {
-      ...context, accounts: [...context.accounts, { id: 'another', nature: 'asset', name: 'Wechat' }],
-    })?.accountId).toBe('another')
-    expect(parseBookkeepingOutput(response({ account: 'invented', category: 'invented' }), context))
+    expect(parseBookkeepingOutput(response({ account: 'wx', accountEvidence: '零钱' }), sameName, '用零钱')?.accountId).toBeNull()
+    expect(parseBookkeepingOutput(response({ account: 'wx', accountEvidence: 'wx' }), sameName, '账户 ID 是 wx')?.accountId).toBe('wx')
+    expect(parseBookkeepingOutput(response({ account: 'cmb', accountEvidence: '工商银行' }), context, '用工商银行')?.accountId).toBeNull()
+    expect(parseBookkeepingOutput(response({ account: 'cmb', accountEvidence: '招行' }), context, '打车8元')?.accountId).toBeNull()
+    expect(parseBookkeepingOutput(response({ account: 'archived', accountEvidence: '老账户', category: 'invented' }), context, '用老账户去了车站'))
       .toMatchObject({ accountId: null, categoryId: null })
-    expect(parseBookkeepingOutput(response({ type: 'transfer', fromAccount: 'wx', toAccount: 'wx' }), context)?.toAccountId).toBeNull()
-    expect(parseBookkeepingOutput(response({ type: 'repayment', fromAccount: 'visa', toAccount: 'cash', fee: 'unresolved' }), context))
+    expect(parseBookkeepingOutput(response({ type: 'transfer', fromAccount: '现金', toAccount: '现金' }), context, '现金转现金')?.toAccountId).toBeNull()
+    expect(parseBookkeepingOutput(response({ type: 'repayment', fromAccount: '招商银行信用卡', toAccount: '现金', fee: 'unresolved' }), context, '用招商银行信用卡还现金'))
       .toMatchObject({ fromAccountId: null, toAccountId: null, fee: 'unresolved' })
     expect(parseBookkeepingOutput(response({ type: 'withdrawal', fee: '-0.01' }), context)?.fee).toBe('unresolved')
+  })
+
+  it.each([
+    ['花呗买书89元', 'huabei', '花呗', 'huabei'],
+    ['用工行搭车', 'icbc', '工行', 'icbc'],
+    ['用现金支付打车费', 'cash', '现金支付', 'cash'],
+    ['Paid with WeChat balance', 'wx', 'WeChat balance', 'wx'],
+    ['午餐用微信支付25元', 'wx', '微信支付', null],
+    ['Paid via Alipay for books', 'ali', 'via Alipay', null],
+    ['用微信支付，实际扣工行', 'icbc', '工行', 'icbc'],
+  ])('checks selection evidence for %s', (source, account, accountEvidence, expected) => {
+    expect(parseBookkeepingOutput(response({ account, accountEvidence }), context, source)?.accountId).toBe(expected)
+  })
+
+  it.each([
+    ['午餐花了25元', { category: 'food', payee: '午餐' }, { categoryId: 'food', payee: '午餐', note: '' }],
+    ['午餐吃了牛肉面，花了25元', { category: 'food', payee: '午餐', note: '牛肉面' }, { categoryId: 'food', payee: '午餐', note: '牛肉面' }],
+    ['汽车充电花了35元，充了40度电', { category: 'charge', payee: '汽车充电', note: '40度电' }, { categoryId: 'charge', payee: '汽车充电', note: '40度电' }],
+    ['买了一本Java教程，花了89元', { category: 'shopping', payee: '买书', note: 'Java教程' }, { categoryId: 'shopping', payee: '买书', note: 'Java教程' }],
+    ['在科创路充电站汽车充电35元', { location: '科创路充电站' }, { location: '科创路充电站' }],
+    ['汽车充电35元', { location: '某路充电站' }, { location: '' }],
+    ['在家把现金调到0元', { type: 'adjustment', amount: '0', location: '家' }, { location: '' }],
+    ['用微信支付25元', { payee: '微信支付', note: '微信支付' }, { payee: '', note: '微信支付' }],
+    ['用微信零钱付25元', { account: 'wx', accountEvidence: '微信零钱', note: '微信支付' }, { accountId: 'wx', note: '' }],
+  ])('keeps draft fields distinct for %s', (source, fields, expected) => {
+    expect(parseBookkeepingOutput(response(fields), context, source)).toMatchObject(expected)
+  })
+
+  it('keeps clock times only with explicit evidence and distinguishes unclear stated times', () => {
+    expect(parseBookkeepingOutput(response({ time: '15:30', timeEvidence: '下午三点半' }), context, '下午三点半坐地铁'))
+      .toMatchObject({ time: '15:30', needsDateTime: false })
+    expect(parseBookkeepingOutput(response({ time: '12:00', timeEvidence: '午餐' }), context, '今天午餐花了25元'))
+      .toMatchObject({ time: null, needsDateTime: false })
+    expect(parseBookkeepingOutput(response({ time: '09:00', timeEvidence: '大概九点左右' }), context, '大概九点左右坐地铁'))
+      .toMatchObject({ time: null, needsDateTime: true })
+    expect(parseBookkeepingOutput(response({ time: 'unresolved' }), context, '大概九点左右坐地铁'))
+      .toMatchObject({ time: null, needsDateTime: true })
   })
 
   it.each(['not json', '[]', '{}', response({ type: null }), response({ amount: 8 }), response({ execute: 'save' }), response({ type: 'tool' })])
@@ -91,8 +142,8 @@ describe('Ledger bookkeeping output', () => {
 
 describe('Ledger bookkeeping route', () => {
   it('calls once as a read-only JSON operation and shares only selected candidates and local context', async () => {
-    const { request, complete } = makeRoute(response({ amount: '8', account: 'wx', date: 'today' }))
-    const result = await request({ text: '今天早餐花了八块，用微信' })
+    const { request, complete } = makeRoute(response({ amount: '8', account: 'wx', accountEvidence: '微信零钱', date: 'today' }))
+    const result = await request({ text: '今天早餐花了八块，用微信零钱' })
     expect(result.status).toBe(200)
     expect(await result.json()).toMatchObject({ amount: '8.00', accountId: 'wx', date: '2026-12-08' })
     expect(complete).toHaveBeenCalledTimes(1)
@@ -100,7 +151,7 @@ describe('Ledger bookkeeping route', () => {
     expect(options.singleRequest).toBe(true)
     expect(Object.keys(JSON.parse(options.user)).sort()).toEqual(['accounts', 'categories', 'currency', 'text', 'timezone', 'today'])
     expect(options.user).not.toContain(profile.apiKey)
-    expect(JSON.parse(options.user).accounts[0]).toEqual({ id: 'wx', name: '微信', nature: 'asset' })
+    expect(JSON.parse(options.user).accounts[0]).toEqual({ id: 'wx', name: '微信零钱', nature: 'asset' })
   })
 
   it('does not prefill a candidate archived during recognition', async () => {
@@ -109,10 +160,10 @@ describe('Ledger bookkeeping route', () => {
     })
     const app = createBookkeepingRoutes({
       getContext, getRuntime: () => profile,
-      complete: async () => ({ text: response({ account: 'wx', category: 'food' }), finishReason: 'stop' }),
+      complete: async () => ({ text: response({ account: 'wx', accountEvidence: '微信零钱', category: 'food' }), finishReason: 'stop' }),
     })
     const result = await app.request('http://localhost/', {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: '微信午餐 8 元' }),
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: '用微信零钱付午餐 8 元' }),
     })
     expect(await result.json()).toMatchObject({ accountId: null, categoryId: null })
   })

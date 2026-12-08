@@ -6,7 +6,7 @@ const description = '汽车充电预扣20元，退回5.28元'
 const draft: LedgerBookkeepingDraft = {
   type: 'expense', amount: '14.72', accountId: null, categoryId: null, fromAccountId: null,
   toAccountId: null, fee: null, feeMode: null, date: null, time: null, needsDateTime: false,
-  payee: '', note: '充电退款',
+  payee: '汽车充电', location: '科创路充电站', note: '充电退款',
 }
 
 for (const width of [1280, 430]) {
@@ -42,6 +42,10 @@ for (const width of [1280, 430]) {
     const sheet = page.getByTestId('ledger-transaction-sheet')
     await expect(sheet.locator('#ledger-transaction-amount')).toHaveValue('14.72')
     await expect(sheet).toContainText(account.name)
+    await expect(sheet.locator('#ledger-transaction-location')).toHaveValue('科创路充电站')
+    await expect(sheet.locator('#ledger-transaction-payee')).toHaveValue('汽车充电')
+    await expect(sheet.locator('#ledger-transaction-note')).toHaveValue('充电退款')
+    await expect(sheet.locator('input:focus, textarea:focus')).toHaveCount(0)
     await expect(dialog).toHaveCount(0)
     await sheet.getByRole('button', { name: '关闭记账窗口' }).click()
     await expect(sheet).toHaveCount(0)
@@ -164,4 +168,58 @@ test('a lost adjustment response replays the same intent without a second transa
   expect(sent[1]).toEqual(sent[0])
   expect((await getAccounts(request)).find(item => item.id === account.id)?.currentBalanceMinor).toBe(targetMinor)
   expect((await getTransactions(request)).transactions.filter(item => item.type === 'adjustment')).toHaveLength(before + 1)
+})
+
+test('AI bookkeeping focuses the first missing required desktop field without opening a picker', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1280, height: 850 })
+  const { categoryId } = await ensurePeriodNavigationFixtures(request)
+  await ensureLedgerDashboardFixtures(request)
+  const account = (await getAccounts(request)).find(item => item.archivedAt === null)!
+  let current = { ...draft, accountId: account.id, categoryId }
+  await page.route('**/api/ledger/bookkeeping', route => route.fulfill({ json: current }))
+  await page.goto('/ledger')
+  const button = page.getByTestId('ledger-bookkeeping-button')
+  const sheet = page.getByTestId('ledger-transaction-sheet')
+  const dialog = page.getByRole('dialog', { name: 'AI 记账' })
+  const cases: Array<[Partial<LedgerBookkeepingDraft>, string]> = [
+    [{ amount: null, accountId: null, categoryId: null, needsDateTime: true }, '#ledger-transaction-amount'],
+    [{ accountId: null, categoryId: null, needsDateTime: true }, '[role="combobox"][aria-label="账户"]'],
+    [{ categoryId: null, needsDateTime: true }, '[role="combobox"][aria-label="分类"]'],
+    [{ needsDateTime: true }, '[data-testid="ledger-transaction-occurred-at"]'],
+    [{ type: 'transfer' }, '[role="combobox"][aria-label="转出账户"]'],
+    [{ type: 'adjustment', accountId: null }, '[role="combobox"][aria-label="账户"]'],
+  ]
+  for (const [fields, selector] of cases) {
+    current = { ...draft, accountId: account.id, categoryId, ...fields }
+    await button.click()
+    await dialog.getByRole('textbox', { name: '交易描述' }).fill(description)
+    await dialog.getByRole('button', { name: '识别' }).click()
+    await expect.poll(() => sheet.locator(selector).evaluate(control => control.contains(document.activeElement)), { message: `Expected initial focus on ${selector}` }).toBe(true)
+    await expect(page.getByRole('dialog')).toHaveCount(1)
+    await sheet.getByRole('button', { name: '关闭记账窗口' }).click()
+    await expect(sheet).toHaveCount(0)
+  }
+
+  await page.getByTestId('ledger-record-button').click()
+  await expect(sheet.locator('#ledger-transaction-amount')).toBeFocused()
+})
+
+test('AI draft on a touch viewport does not focus missing amount or open a picker', async ({ browser, request, baseURL }) => {
+  await ensureLedgerDashboardFixtures(request)
+  const storageState = await request.storageState()
+  const page = await browser.newPage({ viewport: { width: 430, height: 850 }, hasTouch: true, storageState, baseURL })
+  try {
+    await page.route('**/api/ledger/bookkeeping', route => route.fulfill({ json: { ...draft, amount: null } }))
+    await page.goto('/ledger')
+    await page.getByTestId('ledger-bookkeeping-button').tap()
+    const dialog = page.getByRole('dialog', { name: 'AI 记账' })
+    await dialog.getByRole('textbox', { name: '交易描述' }).fill(description)
+    await dialog.getByRole('button', { name: '识别' }).tap()
+    const sheet = page.getByTestId('ledger-transaction-sheet')
+    await expect(sheet.locator('#ledger-transaction-amount')).toHaveValue('')
+    await expect(sheet.locator('input:focus, textarea:focus')).toHaveCount(0)
+    await expect(page.getByRole('dialog')).toHaveCount(1)
+  } finally {
+    await page.close()
+  }
 })
