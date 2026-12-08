@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
 import { createAccountRoutes } from './accounts.js'
+import { createBookkeepingRoutes } from './bookkeeping.js'
 import { createCategoryRoutes } from './categories.js'
 import { createSettingsRoutes } from './settings.js'
 import { createTransactionRoutes } from './transactions.js'
@@ -24,6 +25,7 @@ export function createLedgerRoutes(
   routes.route('/accounts', createAccountRoutes(getService, getProjections))
   routes.route('/categories', createCategoryRoutes(getService))
   routes.route('/transactions', createTransactionRoutes(getService, getProjections))
+  routes.route('/bookkeeping', createBookkeepingRoutes())
   routes.route('/', createProjectionRoutes(getProjections))
   return routes
 }

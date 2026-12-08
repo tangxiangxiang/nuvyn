@@ -1,6 +1,8 @@
 import { computed, reactive, ref, type ComputedRef } from 'vue'
 import type {
   LedgerAccountBalanceTrendDto,
+  LedgerAdjustmentCreateRequest,
+  LedgerAdjustmentMutationDto,
   LedgerAccountBalanceTrendRange,
   LedgerAccountCreateRequest,
   LedgerAccountDto,
@@ -27,6 +29,7 @@ import { useAuth } from '../../composables/useAuth'
 import { recordCategoryUsage } from './categoryUsage'
 import {
   archiveLedgerAccount,
+  createLedgerAdjustment,
   archiveLedgerCategory,
   clearLedgerTransactionRecycleBin,
   createLedgerAccount,
@@ -726,6 +729,9 @@ async function retryPendingCreate(): Promise<unknown> {
       case 'category':
         result = await createLedgerCategory(intent.canonicalPayload as LedgerCategoryCreateRequest, intent.idempotencyKey)
         break
+      case 'adjustment':
+        result = await createLedgerAdjustment(intent.canonicalPayload as LedgerAdjustmentCreateRequest, intent.idempotencyKey)
+        break
       case 'transaction':
         result = await createAndRememberTransaction(
           intent.canonicalPayload as LedgerIncomeCreateRequest | LedgerExpenseCreateRequest | LedgerTransferCreateRequest,
@@ -850,6 +856,7 @@ export interface LedgerStore {
   readonly archiveCategory: (id: string, expectedVersion: number) => Promise<LedgerCategoryDto>
   readonly restoreCategory: (id: string, expectedVersion: number) => Promise<LedgerCategoryDto>
   readonly deleteCategory: (id: string, expectedVersion: number) => Promise<LedgerDeletedResponse>
+  readonly createAdjustment: (body: LedgerAdjustmentCreateRequest) => Promise<LedgerAdjustmentMutationDto>
   readonly createTransaction: (body: LedgerIncomeCreateRequest | LedgerExpenseCreateRequest | LedgerTransferCreateRequest) => Promise<LedgerTransactionDto>
   readonly patchTransaction: (id: string, body: LedgerTransactionPatchInput) => Promise<LedgerTransactionDto>
   readonly deleteTransaction: (id: string, expectedVersion: number) => Promise<LedgerTransactionDto>
@@ -937,6 +944,7 @@ const store: LedgerStore = {
   archiveCategory: async (id, version) => { const result = await archiveLedgerCategory(id, version); await refreshData(); return result },
   restoreCategory: async (id, version) => { const result = await restoreLedgerCategory(id, version); await refreshData(); return result },
   deleteCategory: async (id, version) => { const result = await deleteLedgerCategory(id, version); await refreshData(); return result },
+  createAdjustment: body => beginCreate('adjustment', body, key => createLedgerAdjustment(body, key)),
   createTransaction: (body) => {
     const owner = authUser.value
     return beginCreate('transaction', body, (key) => createAndRememberTransaction(body, key, owner))

@@ -56,9 +56,7 @@ export const LEDGER_IDEMPOTENCY_OPERATION_SCOPES = {
   transactions: 'POST:/api/ledger/transactions',
 } as const
 
-export function ledgerAccountAdjustmentOperationScope(accountId: string): string {
-  return `POST:/api/ledger/accounts/${accountId}/adjust`
-}
+export { ledgerAccountAdjustmentOperationScope } from '../../shared/ledgerProtocol.js'
 
 function serializationError(message: string): never {
   throw new TypeError(`Ledger JSON serialization rejected the value: ${message}`)

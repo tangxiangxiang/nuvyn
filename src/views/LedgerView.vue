@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import type { LedgerBookkeepingDraft } from '../../shared/ledgerBookkeeping'
 import { computed, onMounted, ref, watch } from 'vue'
 import { NButton, NResult, NSpin } from 'naive-ui'
 import { useRoute, useRouter, type RouteLocationNormalizedLoaded } from 'vue-router'
 import { useAuth } from '../composables/useAuth'
 import { usePagePullRefresh } from '../composables/usePagePullRefresh'
 import PagePullRefreshIndicator from '../components/PagePullRefreshIndicator.vue'
+import LedgerBookkeepingDialog from '../components/ledger/LedgerBookkeepingDialog.vue'
 import LedgerDashboard from '../components/ledger/LedgerDashboard.vue'
 import LedgerFirstAccountForm from '../components/ledger/LedgerFirstAccountForm.vue'
 import LedgerNoActiveAccountState from '../components/ledger/LedgerNoActiveAccountState.vue'
@@ -29,11 +31,12 @@ const router = useRouter() as ReturnType<typeof useRouter> | undefined
 const route = useRoute() as RouteLocationNormalizedLoaded | undefined
 const store = useLedgerStore()
 const newAccountOpen = ref(false)
+const bookkeepingOpen = ref(false)
 const transactionSheetRef = ref<InstanceType<typeof LedgerTransactionSheet> | null>(null)
 const transactionDetailRef = ref<InstanceType<typeof LedgerTransactionDetailSheet> | null>(null)
 const {
-  transactionSheetOpen, detailOpen, selectedTransaction, prefill, handoffPending,
-  openTransactionSheet, closeTransactionSheet, inspectTransaction, repeatTransaction,
+  transactionSheetOpen, detailOpen, selectedTransaction, prefill, bookkeepingDraft, handoffPending,
+  openTransactionSheet, openWithBookkeepingDraft, closeTransactionSheet, inspectTransaction, repeatTransaction,
   finishTransactionDetailLeave, resetTransactionSheets,
 } = useLedgerTransactionSheets()
 
@@ -180,6 +183,22 @@ function onTransactionUpdated(transaction: LedgerTransactionDto): void {
   selectedTransaction.value = transaction
 }
 
+function openBookkeeping(): void {
+  if (!transactionSheetOpen.value && !detailOpen.value && !handoffPending.value && !store.hasUnresolvedCreate.value) {
+    bookkeepingOpen.value = true
+  }
+}
+
+function finishBookkeeping(draft: LedgerBookkeepingDraft | null = null): void {
+  if (!bookkeepingOpen.value) return
+  bookkeepingOpen.value = false
+  openWithBookkeepingDraft(draft)
+}
+
+watch([() => auth.user.value?.id, () => auth.user.value?.username, store.recoveryGateVisible], () => {
+  bookkeepingOpen.value = false
+}, { flush: 'sync' })
+
 function onRecoveryResolved(): void {
   resetTransactionSheets()
   newAccountOpen.value = false
@@ -190,6 +209,7 @@ function closeTransactionDetail(): void {
 }
 
 async function allowFinanceCalendarNavigation(): Promise<boolean> {
+  bookkeepingOpen.value = false
   if (transactionSheetOpen.value) {
     await transactionSheetRef.value?.requestClose()
     if (transactionSheetOpen.value) return false
@@ -250,12 +270,19 @@ registerFinanceCalendarNavigationGuard(allowFinanceCalendarNavigation)
 
     <LedgerDashboard
       v-else
-      @record="openTransactionSheet"
+      @record="openTransactionSheet()"
+      @bookkeep="openBookkeeping"
       @view-transactions="openTransactions"
       @inspect-transaction="inspectTransaction"
     />
 
-    <LedgerTransactionSheet ref="transactionSheetRef" v-if="!store.recoveryGateVisible.value" :open="transactionSheetOpen" :prefill="prefill" @close="closeTransactionSheet" />
+    <LedgerBookkeepingDialog
+      v-if="bookkeepingOpen"
+      @close="bookkeepingOpen = false"
+      @manual="finishBookkeeping()"
+      @draft="finishBookkeeping"
+    />
+    <LedgerTransactionSheet ref="transactionSheetRef" v-if="!store.recoveryGateVisible.value" :open="transactionSheetOpen" :prefill="prefill" :bookkeeping-draft="bookkeepingDraft" @close="closeTransactionSheet" />
     <LedgerTransactionDetailSheet
       ref="transactionDetailRef"
       v-if="!store.recoveryGateVisible.value"

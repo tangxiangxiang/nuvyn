@@ -534,3 +534,7 @@ export interface LedgerAccountTransactionsDto {
   readonly transactionBalances: readonly LedgerAccountTransactionBalance[]
   readonly page: LedgerPageInfo
 }
+
+export function ledgerAccountAdjustmentOperationScope(accountId: string): string {
+  return `POST:/api/ledger/accounts/${accountId}/adjust`
+}

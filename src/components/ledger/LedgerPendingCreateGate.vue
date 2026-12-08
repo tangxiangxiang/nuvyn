@@ -2,12 +2,13 @@
 import { computed, ref } from 'vue'
 import { useToast } from '../../composables/useToast'
 import { ledgerErrorMessage } from '../../features/ledger/ledgerErrors'
+import type { LedgerCreateOperation } from '../../features/ledger/recovery'
 import { useLedgerStore } from '../../features/ledger/ledgerStore'
 import LedgerPendingCreateRecovery from './LedgerPendingCreateRecovery.vue'
 
 const store = useLedgerStore()
 const toast = useToast()
-const emit = defineEmits<{ resolved: [operation: 'settings' | 'account' | 'category' | 'transaction'] }>()
+const emit = defineEmits<{ resolved: [operation: LedgerCreateOperation] }>()
 const retryError = ref('')
 const busy = computed(() => store.mutationState.value === 'SUBMITTING')
 const pending = computed(() => store.pendingCreate.value)

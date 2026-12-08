@@ -1,8 +1,11 @@
+import type { LedgerBookkeepingDraft } from '../../../shared/ledgerBookkeeping'
 import { Temporal } from '@js-temporal/polyfill'
 import { authFetch } from '../../lib/auth-session'
 import type { LedgerAnalysisExportDto } from '../../../shared/ledgerAnalysis'
 import type {
   LedgerAccountBalanceTrendDto,
+  LedgerAdjustmentCreateRequest,
+  LedgerAdjustmentMutationDto,
   LedgerAccountBalanceTrendRange,
   LedgerAccountCreateRequest,
   LedgerAccountIcon,
@@ -452,6 +455,21 @@ function queryString(query: Record<string, string | number | boolean | undefined
   }
   const encoded = params.toString()
   return encoded ? `?${encoded}` : ''
+}
+
+export function recognizeLedgerBookkeeping(text: string, signal: AbortSignal): Promise<LedgerBookkeepingDraft> {
+  return request('/api/ledger/bookkeeping', { ...jsonInit('POST', { text }), signal })
+}
+
+export function createLedgerAdjustment(body: LedgerAdjustmentCreateRequest, key: string): Promise<LedgerAdjustmentMutationDto> {
+  const { type: _type, accountId, ...payload } = body
+  return request(`/api/ledger/accounts/${encodeURIComponent(accountId)}/adjust`, jsonInit('POST', payload, key), value => {
+    const result = objectResponse<LedgerAdjustmentMutationDto>('adjustment')(value)
+    accountResponse(result.account)
+    if (result.noOp === true && result.adjustment === null) return result
+    if (result.noOp === false && transactionResponse(result.adjustment).type === 'adjustment') return result
+    throw new LedgerApiError('Malformed adjustment response', 0, 'ledger-malformed-response')
+  }, { createMutation: true })
 }
 
 export function getLedgerSettings(): Promise<LedgerSettingsDto | null> {

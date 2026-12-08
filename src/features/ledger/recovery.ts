@@ -1,5 +1,7 @@
+import { ledgerAccountAdjustmentOperationScope } from '../../../shared/ledgerProtocol'
 import type {
   LedgerAccountCreateRequest,
+  LedgerAdjustmentCreateRequest,
   LedgerCategoryCreateRequest,
   LedgerSettingsCreateRequest,
   LedgerTransactionCreateRequest,
@@ -9,7 +11,7 @@ import { NUVYN_BROWSER_STORAGE_KEYS } from '../../technicalNamespace'
 export const LEDGER_PENDING_CREATE_STORAGE_KEY = NUVYN_BROWSER_STORAGE_KEYS.ledgerPendingCreate
 export const LEDGER_RECOVERY_SCHEMA_VERSION = 1 as const
 
-export type LedgerCreateOperation = 'settings' | 'account' | 'category' | 'transaction'
+export type LedgerCreateOperation = 'settings' | 'account' | 'category' | 'transaction' | 'adjustment'
 export type LedgerCreatePayload =
   | LedgerSettingsCreateRequest
   | LedgerAccountCreateRequest
@@ -56,7 +58,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isOperation(value: unknown): value is LedgerCreateOperation {
-  return value === 'settings' || value === 'account' || value === 'category' || value === 'transaction'
+  return value === 'settings' || value === 'account' || value === 'category' || value === 'transaction' || value === 'adjustment'
 }
 
 function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
@@ -159,6 +161,14 @@ function isSafeTransactionPayload(value: unknown): value is LedgerTransactionCre
   return false
 }
 
+function isSafeAdjustmentPayload(value: unknown): value is LedgerAdjustmentCreateRequest {
+  return isRecord(value)
+    && hasExactKeys(value, ['type', 'accountId', 'targetBalanceMinor', 'expectedCalculatedBalanceMinor', 'occurredAt', 'note'])
+    && value.type === 'adjustment' && nonEmptyString(value.accountId)
+    && safeInteger(value.targetBalanceMinor) && safeInteger(value.expectedCalculatedBalanceMinor)
+    && safeInteger(value.occurredAt) && typeof value.note === 'string'
+}
+
 function isSafePayload(
   operation: LedgerCreateOperation,
   value: unknown,
@@ -168,6 +178,7 @@ function isSafePayload(
     case 'account': return isSafeAccountPayload(value)
     case 'category': return isSafeCategoryPayload(value)
     case 'transaction': return isSafeTransactionPayload(value)
+    case 'adjustment': return isSafeAdjustmentPayload(value)
   }
 }
 
@@ -175,10 +186,10 @@ export function isLedgerPendingCreateIntent(value: unknown): value is LedgerPend
   if (!isRecord(value)) return false
   return value.version === LEDGER_RECOVERY_SCHEMA_VERSION
     && isOperation(value.operation)
-    && value.operationScope === ledgerOperationScope(value.operation)
+    && isSafePayload(value.operation, value.canonicalPayload)
+    && value.operationScope === ledgerOperationScope(value.operation, value.canonicalPayload)
     && typeof value.idempotencyKey === 'string'
     && value.idempotencyKey.length > 0
-    && isSafePayload(value.operation, value.canonicalPayload)
     && typeof value.createdAt === 'number'
     && Number.isSafeInteger(value.createdAt)
     && (value.ownerIdentity === null || typeof value.ownerIdentity === 'string')
@@ -226,12 +237,15 @@ export function clearLedgerPendingCreate(): void {
   try { store.removeItem(LEDGER_PENDING_CREATE_STORAGE_KEY) } catch { /* ignore */ }
 }
 
-export function ledgerOperationScope(operation: LedgerCreateOperation): string {
+export function ledgerOperationScope(operation: LedgerCreateOperation, payload?: LedgerCreatePayload): string {
   switch (operation) {
     case 'settings': return 'POST:/api/ledger/settings'
     case 'account': return 'POST:/api/ledger/accounts'
     case 'category': return 'POST:/api/ledger/categories'
     case 'transaction': return 'POST:/api/ledger/transactions'
+    case 'adjustment':
+      if (!isSafeAdjustmentPayload(payload)) throw new TypeError('Invalid Ledger adjustment payload')
+      return ledgerAccountAdjustmentOperationScope(payload.accountId)
   }
 }
 
@@ -245,7 +259,7 @@ export function createLedgerPendingIntent(
   return {
     version: LEDGER_RECOVERY_SCHEMA_VERSION,
     operation,
-    operationScope: ledgerOperationScope(operation),
+    operationScope: ledgerOperationScope(operation, canonicalPayload),
     idempotencyKey,
     canonicalPayload,
     createdAt,

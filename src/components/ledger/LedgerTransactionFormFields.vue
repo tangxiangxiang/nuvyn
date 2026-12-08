@@ -6,7 +6,7 @@ import { evaluateLedgerAmountExpression, formatLedgerMoney, parseLedgerMoney } f
 import LedgerDateTimePicker from './LedgerDateTimePicker.vue'
 import LedgerTransactionSelect from './LedgerTransactionSelect.vue'
 
-type TransactionFormType = 'income' | 'expense' | 'transfer'
+type TransactionFormType = 'income' | 'expense' | 'transfer' | 'adjustment'
 type OptionRenderer = (option: SelectOption | SelectGroupOption, selected?: boolean) => VNodeChild
 
 const props = withDefaults(defineProps<{
@@ -26,6 +26,8 @@ const props = withDefaults(defineProps<{
   readonlyAmount?: string
   readonlyOccurredAt?: string
   showPayee?: boolean
+  adjustmentBalance?: string
+  needsTransferFee?: boolean
 }>(), {
   financialFieldsEditable: true,
   transferAccountOptions: () => [],
@@ -69,8 +71,8 @@ const hasPositiveTransferFee = computed(() => {
 })
 const repaymentFeeIsDiscount = computed(() => transferFeeAmount.value.trim().startsWith('-'))
 const transferFeeLabel = computed(() => transferKind.value === 'repayment'
-  ? repaymentFeeIsDiscount.value ? '优惠（可选）' : '利息（可选）'
-  : '手续费（可选）')
+  ? repaymentFeeIsDiscount.value ? '优惠（可选）' : props.needsTransferFee ? '利息（无则填 0）' : '利息（可选）'
+  : props.needsTransferFee ? '手续费（无则填 0）' : '手续费（可选）')
 const transferFeeModeLabel = computed(() => transferFeeMode.value === 'deducted'
   ? '从提现金额中扣除'
   : transferFeeMode.value === 'extra'
@@ -130,6 +132,7 @@ function allowTransferFeeInput(value: string): boolean {
 }
 
 function allowAmountExpressionInput(value: string): boolean {
+  if (props.type === 'adjustment') return props.allowAmountInput?.(value.replace(/^-/, '')) ?? true
   return evaluateLedgerAmountExpression(value, props.currency).status !== 'invalid'
 }
 
@@ -140,7 +143,7 @@ function normalizeAmountExpression(): void {
 }
 
 function onAmountKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Enter' || !/[+-]/.test(amount.value)) return
+  if (props.type === 'adjustment' || event.key !== 'Enter' || !/[+-]/.test(amount.value)) return
   // Enter commits an expression rather than submitting the surrounding form.
   event.preventDefault()
   normalizeAmountExpression()
@@ -162,7 +165,8 @@ defineExpose({
         >
           <template #label>
             <div class="ledger-amount-label-row">
-              <span>{{ type === 'transfer' && transferKind === 'repayment' ? '还款本金' : type === 'transfer' && transferKind === 'withdrawal' ? '提现金额' : '金额' }}</span>
+              <span>{{ type === 'adjustment' ? '目标余额' : type === 'transfer' && transferKind === 'repayment' ? '还款本金' : type === 'transfer' && transferKind === 'withdrawal' ? '提现金额' : '金额' }}</span>
+              <span v-if="type === 'adjustment' && adjustmentBalance" class="ledger-received-amount">当前余额 {{ adjustmentBalance }}</span>
               <span v-if="amountExpressionPreview" class="ledger-amount-expression-preview" data-testid="ledger-amount-expression-preview" aria-live="polite">计算结果：{{ amountExpressionPreview }}</span>
               <span v-if="repaymentTotalAmount" class="ledger-received-amount">实际扣款 {{ repaymentTotalAmount }}</span>
               <span v-if="withdrawalReceivedAmount" class="ledger-received-amount">实际到账 {{ withdrawalReceivedAmount }}</span>
@@ -265,7 +269,7 @@ defineExpose({
           />
         </NFormItem>
 
-        <NFormItem class="ledger-form-field" label="分类" :show-feedback="false" required>
+        <NFormItem v-if="type !== 'adjustment'" class="ledger-form-field" label="分类" :show-feedback="false" required>
           <LedgerTransactionSelect
             v-model="categoryId"
             label="分类"
@@ -326,7 +330,7 @@ defineExpose({
             :disabled="saving"
           />
         </NFormItem>
-        <NFormItem class="ledger-form-field" label="交易地点（可选）" :show-feedback="false">
+        <NFormItem v-if="type !== 'adjustment'" class="ledger-form-field" label="交易地点（可选）" :show-feedback="false">
           <NInput
             v-model:value="location"
             class="ledger-form-control"
@@ -345,7 +349,7 @@ defineExpose({
         <span>金额：{{ readonlyAmount }}</span>
         <span>发生时间：{{ readonlyOccurredAt }}</span>
       </div>
-      <NFormItem class="ledger-form-field" label="交易地点（可选）" :show-feedback="false">
+      <NFormItem v-if="type !== 'adjustment'" class="ledger-form-field" label="交易地点（可选）" :show-feedback="false">
         <NInput v-model:value="location" class="ledger-form-control" type="text" size="medium" maxlength="200" :disabled="saving" />
       </NFormItem>
     </template>

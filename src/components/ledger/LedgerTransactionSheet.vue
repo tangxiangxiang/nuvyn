@@ -13,6 +13,7 @@ import {
   type SelectOption,
 } from 'naive-ui'
 import { X } from '@vicons/tabler'
+import { ledgerBookkeepingUnresolved, type LedgerBookkeepingDraft } from '../../../shared/ledgerBookkeeping'
 import type {
   LedgerTransferFeeMode,
   LedgerTransferKind,
@@ -22,8 +23,8 @@ import { useConfirm, type CancellableConfirm } from '../../composables/useConfir
 import { useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
 import { recentCategoryIds } from '../../features/ledger/categoryUsage'
-import { ledgerErrorMessage } from '../../features/ledger/ledgerErrors'
-import { currencyExponentFor, evaluateLedgerAmountExpression, parseLedgerMoney } from '../../features/ledger/money'
+import { LedgerApiError, ledgerErrorMessage } from '../../features/ledger/ledgerErrors'
+import { currencyExponentFor, evaluateLedgerAmountExpression, formatLedgerMoney, parseLedgerMoney } from '../../features/ledger/money'
 import { useLedgerStore } from '../../features/ledger/ledgerStore'
 import { readRecentTransactionAccount } from '../../features/ledger/recentTransactionAccount'
 import { instantFromLocalDateTime, localDateTimeInputFromInstant } from '../../features/ledger/time'
@@ -32,7 +33,7 @@ import LedgerPendingCreateRecovery from './LedgerPendingCreateRecovery.vue'
 import LedgerTransactionFormFields from './LedgerTransactionFormFields.vue'
 import { ledgerAccountSelectOptions, ledgerCategorySelectOptions, renderLedgerAccountLabel, renderLedgerCategoryLabel } from './ledgerSelectRenderers'
 
-const props = defineProps<{ open: boolean; prefill?: LedgerTransactionPrefill | null }>()
+const props = defineProps<{ open: boolean; prefill?: LedgerTransactionPrefill | null; bookkeepingDraft?: LedgerBookkeepingDraft | null }>()
 const emit = defineEmits<{ close: []; saved: [transaction: LedgerTransactionDto] }>()
 
 const store = useLedgerStore()
@@ -42,12 +43,13 @@ const { confirmCancellable } = useConfirm()
 const transactionFields = ref<{ focusAmount: () => void } | null>(null)
 const phoneLayout = useMediaQuery('(max-width: 600px)')
 
-type EntryType = 'expense' | 'income' | 'transfer'
-const entryTypeOptions: ReadonlyArray<readonly [EntryType, string]> = [
+type EntryType = 'expense' | 'income' | 'transfer' | 'adjustment'
+const entryTypeOptions = computed<ReadonlyArray<readonly [EntryType, string]>>(() => [
   ['expense', '支出'],
   ['income', '收入'],
   ['transfer', '转账'],
-]
+  ...(props.bookkeepingDraft?.type === 'adjustment' ? [['adjustment', '调整'] as const] : []),
+])
 const type = ref<EntryType>('expense')
 const amount = ref('')
 const accountId = ref('')
@@ -67,6 +69,7 @@ const submitted = ref(false)
 const dirty = ref(false)
 const closing = ref(false)
 const showCopiedTransferPayee = ref(false)
+const needsTransferFee = ref(false)
 let pendingDiscard: CancellableConfirm | null = null
 let copiedDraft = false
 let resetting = false
@@ -85,7 +88,7 @@ const transferToAccountOptions = computed(() => ledgerAccountSelectOptions(activ
   allowedNatures: transferKind.value === 'repayment' ? ['liability'] : transferKind.value === 'withdrawal' ? ['asset'] : undefined,
 }))
 const categoryOptions = computed(() => {
-  if (!props.open || type.value === 'transfer') return []
+  if (!props.open || type.value === 'transfer' || type.value === 'adjustment') return []
   const categories = applicableCategories.value
   return ledgerCategorySelectOptions(categories, recentCategoryIds(user.value, type.value, categories))
 })
@@ -95,7 +98,10 @@ const pendingTransaction = computed(() => {
 })
 const recoveryBusy = computed(() => store.mutationState.value === 'SUBMITTING')
 const canSubmit = computed(() => activeAccounts.value.length > 0 && !saving.value && !store.hasUnresolvedCreate.value)
-const formTitle = computed(() => type.value === 'expense' ? '记一笔支出' : type.value === 'income' ? '记一笔收入' : '记一笔转账')
+const adjustmentAccount = computed(() => activeAccounts.value.find(account => account.id === accountId.value))
+const adjustmentBalance = computed(() => type.value === 'adjustment' && adjustmentAccount.value && settings.value
+  ? formatLedgerMoney(adjustmentAccount.value.currentBalanceMinor, settings.value.baseCurrency) : '')
+const formTitle = computed(() => type.value === 'expense' ? '记一笔支出' : type.value === 'income' ? '记一笔收入' : type.value === 'adjustment' ? '调整余额' : '记一笔转账')
 
 function renderAccountLabel(option: SelectOption | SelectGroupOption) {
   return renderLedgerAccountLabel(option, activeAccounts.value)
@@ -142,7 +148,9 @@ function clearUnavailableSelections(): void {
 
 function resetForm(prefill: LedgerTransactionPrefill | null = null): void {
   resetting = true
-  copiedDraft = prefill !== null
+  const ai = props.bookkeepingDraft
+  copiedDraft = prefill !== null || ai != null
+  needsTransferFee.value = ai?.fee === ledgerBookkeepingUnresolved
   showCopiedTransferPayee.value = prefill?.type === 'transfer' && Boolean(prefill.payee)
   closing.value = false
   type.value = prefill?.type ?? 'expense'
@@ -158,7 +166,23 @@ function resetForm(prefill: LedgerTransactionPrefill | null = null): void {
   location.value = prefill?.location ?? ''
   payee.value = prefill?.payee ?? ''
   note.value = prefill?.note ?? ''
-  if (prefill) clearUnavailableSelections()
+  if (ai) {
+    type.value = ai.type === 'repayment' || ai.type === 'withdrawal' ? 'transfer' : ai.type
+    transferKind.value = ai.type === 'repayment' || ai.type === 'withdrawal' ? ai.type : 'general'
+    amount.value = ai.amount ?? ''
+    accountId.value = ai.accountId ?? ''
+    categoryId.value = ai.categoryId ?? ''
+    fromAccountId.value = ai.fromAccountId ?? ''
+    toAccountId.value = ai.toAccountId ?? ''
+    transferFeeAmount.value = ai.fee && ai.fee !== ledgerBookkeepingUnresolved ? ai.fee : ''
+    transferFeeMode.value = ai.feeMode
+    showCopiedTransferPayee.value = type.value === 'transfer' && Boolean(ai.payee)
+    payee.value = ai.payee
+    note.value = ai.note
+    const [date, time] = occurredAt.value.split('T')
+    occurredAt.value = ai.needsDateTime || !date || !time ? '' : `${ai.date ?? date}T${ai.time ?? time}`
+  }
+  if (copiedDraft) clearUnavailableSelections()
   formError.value = ''
   submitted.value = false
   dirty.value = false
@@ -182,6 +206,8 @@ watch([amount, categoryId, fromAccountId, toAccountId, transferKind, transferFee
 
 watch(type, (nextType, previousType) => {
   if (resetting || nextType === previousType) return
+  if (nextType === 'adjustment' || previousType === 'adjustment') amount.value = ''
+  needsTransferFee.value = false
   if (nextType === 'transfer') accountId.value = ''
   else if (previousType === 'transfer' || !activeAccounts.value.some((account) => account.id === accountId.value)) {
     accountId.value = copiedDraft ? '' : defaultAccountId()
@@ -197,6 +223,7 @@ watch(type, (nextType, previousType) => {
 
 watch(transferKind, () => {
   if (resetting || type.value !== 'transfer') return
+  needsTransferFee.value = false
   clearUnavailableSelections()
   if (transferKind.value === 'general') {
     transferFeeAmount.value = ''
@@ -231,13 +258,13 @@ function onTypeTabKeydown(event: KeyboardEvent, selectedType: EntryType): void {
   }
   if (!current || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
   event.preventDefault()
-  const currentIndex = entryTypeOptions.findIndex(([value]) => value === selectedType)
+  const currentIndex = entryTypeOptions.value.findIndex(([value]) => value === selectedType)
   const nextIndex = event.key === 'Home'
     ? 0
     : event.key === 'End'
-      ? entryTypeOptions.length - 1
-      : (currentIndex + (event.key === 'ArrowRight' ? 1 : -1) + entryTypeOptions.length) % entryTypeOptions.length
-  const nextType = entryTypeOptions[nextIndex]![0]
+      ? entryTypeOptions.value.length - 1
+      : (currentIndex + (event.key === 'ArrowRight' ? 1 : -1) + entryTypeOptions.value.length) % entryTypeOptions.value.length
+  const nextType = entryTypeOptions.value[nextIndex]![0]
   type.value = nextType
   void nextTick(() => {
     current.closest('[role="tablist"]')?.querySelector<HTMLElement>(`[data-ledger-tab="${nextType}"]`)?.focus()
@@ -268,7 +295,7 @@ function handleVisibilityChange(value: boolean): void {
 
 function focusInitialInput(): void {
   void nextTick(() => {
-    if (props.open && (copiedDraft || !phoneLayout.value)) transactionFields.value?.focusAmount()
+    if (props.open && (!phoneLayout.value || (copiedDraft && !props.bookkeepingDraft))) transactionFields.value?.focusAmount()
   })
 }
 
@@ -304,14 +331,16 @@ function validate(): { amountMinor: number; occurredAtMs: number; feeMinor: numb
   if (!amount.value.trim()) {
     return validationFailure('请输入金额。')
   }
-  const amountResult = evaluateLedgerAmountExpression(amount.value, settings.value.baseCurrency)
-  if (amountResult.status !== 'complete') {
-    return validationFailure(`请输入有效的${settings.value.baseCurrency}金额。`)
-  }
-  const amountMinor = amountResult.amountMinor
-  if (amountMinor > 0 && /[+-]/.test(amount.value)) amount.value = amountResult.normalized
-  if (amountMinor <= 0) {
-    return validationFailure('金额必须大于 0。')
+  let amountMinor: number
+  if (type.value === 'adjustment') {
+    try { amountMinor = parseLedgerMoney(amount.value, settings.value.baseCurrency) }
+    catch { return validationFailure('请输入有效的目标余额。') }
+  } else {
+    const amountResult = evaluateLedgerAmountExpression(amount.value, settings.value.baseCurrency)
+    if (amountResult.status !== 'complete') return validationFailure(`请输入有效的${settings.value.baseCurrency}金额。`)
+    amountMinor = amountResult.amountMinor
+    if (amountMinor <= 0) return validationFailure('金额必须大于 0。')
+    if (/[+-]/.test(amount.value)) amount.value = amountResult.normalized
   }
   if (!occurredAt.value) {
     return validationFailure('请选择发生时间。')
@@ -340,6 +369,9 @@ function validate(): { amountMinor: number; occurredAtMs: number; feeMinor: numb
       return validationFailure('提现必须在两个资产账户之间进行。')
     }
     if (transferKind.value !== 'general') {
+      if (needsTransferFee.value && !transferFeeAmount.value.trim()) {
+        return validationFailure('请确认费用或利息，没有则填 0。')
+      }
       if (transferFeeAmount.value.trim()) {
         try {
           feeMinor = parseLedgerMoney(transferFeeAmount.value, settings.value.baseCurrency)
@@ -365,7 +397,7 @@ function validate(): { amountMinor: number; occurredAtMs: number; feeMinor: numb
     if (!activeAccounts.value.some((account) => account.id === accountId.value)) {
       return validationFailure('请选择账户。')
     }
-    if (!applicableCategories.value.some((category) => category.id === categoryId.value)) {
+    if (type.value !== 'adjustment' && !applicableCategories.value.some((category) => category.id === categoryId.value)) {
       return validationFailure('请选择分类，或先新建一个分类。')
     }
   }
@@ -378,6 +410,19 @@ async function submit(): Promise<void> {
   if (!parsed) return
   saving.value = true
   try {
+    if (type.value === 'adjustment') {
+      const account = adjustmentAccount.value
+      if (!account) return
+      const result = await store.createAdjustment({
+        type: 'adjustment', accountId: account.id,
+        expectedCalculatedBalanceMinor: account.currentBalanceMinor,
+        targetBalanceMinor: parsed.amountMinor, occurredAt: parsed.occurredAtMs, note: note.value.trim(),
+      })
+      toast.success(result.noOp ? '余额已一致，无需调整' : '已保存余额调整')
+      if (result.adjustment) emit('saved', result.adjustment)
+      emit('close')
+      return
+    }
     const payload = type.value === 'expense'
       ? {
           type: 'expense' as const,
@@ -421,6 +466,10 @@ async function submit(): Promise<void> {
     emit('close')
   } catch (cause) {
     formError.value = ledgerErrorMessage(cause, '交易没有保存，请检查后重试。')
+    if (type.value === 'adjustment' && cause instanceof LedgerApiError && cause.code === 'ledger-balance-conflict') {
+      await store.refreshData()
+      formError.value = '账户余额已变化，请核对当前余额后再保存。'
+    }
   } finally {
     saving.value = false
   }
@@ -530,7 +579,9 @@ async function retryPending(): Promise<void> {
               :render-account-label="renderAccountLabel"
               :render-category-label="renderCategoryLabel"
               :allow-amount-input="allowAmountInput"
-              :show-payee="type !== 'transfer' || showCopiedTransferPayee"
+              :show-payee="type !== 'adjustment' && (type !== 'transfer' || showCopiedTransferPayee)"
+              :adjustment-balance="adjustmentBalance"
+              :needs-transfer-fee="needsTransferFee"
             />
 
             <p v-if="!activeAccounts.length" class="ledger-form-error" role="alert">请先创建一个可用账户，再记账。</p>

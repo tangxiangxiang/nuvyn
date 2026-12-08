@@ -16,6 +16,7 @@ function operationLabel(operation: LedgerPendingCreateIntent['operation']): stri
     case 'account': return '账户'
     case 'category': return '分类'
     case 'transaction': return '交易'
+    case 'adjustment': return '余额调整'
   }
 }
 </script>

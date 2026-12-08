@@ -62,6 +62,18 @@ function request(
 }
 
 describe('Ledger API auth inheritance', () => {
+  it('protects draft recognition behind the Ledger owner and origin boundary', async () => {
+    const path = '/api/ledger/bookkeeping'
+    const draft = { method: 'POST', body: { text: '午餐 8 元' } }
+    expect((await request(path, draft)).status).toBe(401)
+    expect((await request(path, { ...draft, cookie: auth.cookie, origin: 'http://evil.example' })).status).toBe(403)
+    const result = await request(path, { ...draft, cookie: auth.cookie })
+    expect(result.status).toBe(409)
+    expect(result.headers.get('cache-control')).toBe('no-store')
+    expect(await result.json()).toEqual({ code: 'ledger-bookkeeping-unavailable' })
+    expect(db.prepare('SELECT COUNT(*) AS count FROM ledger_transactions').get()).toEqual({ count: 0 })
+  })
+
   it('only lets the instance owner read, restore and purge deleted transactions', async () => {
     const owner = (path: string, options: Parameters<typeof request>[1] = {}) => request(path, { ...options, cookie: auth.cookie })
     const settings = await owner('/api/ledger/settings', {

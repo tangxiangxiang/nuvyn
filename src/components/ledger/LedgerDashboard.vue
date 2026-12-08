@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { NAlert, NButton, NCard, NEmpty, NFlex, NIcon, NList, NListItem, NNumberAnimation, NSelect, NSpin, NStatistic, type SelectOption } from 'naive-ui'
-import { CreditCard, Scale, Wallet } from '@vicons/tabler'
+import { CreditCard, Scale, Stars, Wallet } from '@vicons/tabler'
 import type {
   LedgerOverviewDto,
   LedgerOverviewScope,
@@ -34,6 +34,7 @@ type LedgerTransactionNavigationFilters = {
 
 const emit = defineEmits<{
   record: []
+  bookkeep: []
   viewTransactions: [filters?: LedgerTransactionNavigationFilters]
   inspectTransaction: [transaction: LedgerTransactionDto]
 }>()
@@ -589,6 +590,11 @@ onBeforeUnmount(() => {
       </div>
       <NFlex class="ledger-dashboard-actions" align="center" :wrap="true" :size="10">
         <RouterLink class="ledger-secondary-button" :to="{ name: 'ledger-accounts' }">管理账户</RouterLink>
+        <NButton
+          class="ledger-secondary-button ledger-bookkeeping-trigger" attr-type="button" size="small"
+          :disabled="!store.activeAccounts.value.length" data-testid="ledger-bookkeeping-button"
+          aria-label="AI 记账" title="AI 记账" @click="emit('bookkeep')"
+        ><NIcon aria-hidden="true" :size="16"><Stars /></NIcon></NButton>
         <NButton class="ledger-primary-button" attr-type="button" type="primary" size="small" :bordered="false" :disabled="!store.activeAccounts.value.length" data-testid="ledger-record-button" @click="emit('record')">＋ 记一笔</NButton>
       </NFlex>
     </header>
@@ -1974,6 +1980,7 @@ onBeforeUnmount(() => {
     margin-left: 0;
   }
   .ledger-dashboard-actions > * { flex: 1 1 140px; }
+  .ledger-dashboard-actions > .ledger-bookkeeping-trigger { flex: 0 0 36px; }
   .ledger-dashboard-account-groups { grid-template-columns: 1fr; gap: 18px; }
   .ledger-dashboard-account-group { padding-right: 2px; }
   .ledger-dashboard-account-group + .ledger-dashboard-account-group {

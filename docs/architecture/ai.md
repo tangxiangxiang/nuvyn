@@ -167,3 +167,7 @@ secrets in upstream messages are replaced with `[redacted]`.
 ## Trust boundary
 
 AI output is untrusted input. Tool safety policy blocks unsupported or unsafe mutations, but users should still review results and keep backups. The AI Markdown renderer disables raw HTML. See [AI Assistant](../user-guide/ai.md) and [Security Model](security.md).
+
+## Ledger Bookkeeping
+
+Natural-language bookkeeping uses the active Profile's non-streaming provider adapter with retries disabled. This is a read-only, single-response classification/extraction path: no Finance Agent, tools, session, history, memory, or skills. The request sends the typed transaction description and minimal active Ledger candidates to the configured provider; the app does not persist the raw input or response. See [AI 记账草稿](./ledger.md#ai-记账草稿) for the Ledger validation and save boundary.

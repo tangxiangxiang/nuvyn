@@ -769,6 +769,8 @@ export interface GenerateTextOpts {
   model: string
   maxTokens: number
   temperature?: number
+  /** Disable SDK and compatibility retries for read-only one-shot features. */
+  singleRequest?: boolean
   signal?: AbortSignal
   /** Allows background helpers to use the same isolated database as the chat run. */
   db?: DatabaseT
@@ -795,17 +797,24 @@ export async function generateText(opts: GenerateTextOpts): Promise<GenerateText
   const cfg = opts.runtimeConfig ?? resolveAiRuntimeConfig(opts.db)
   if (!cfg.apiKey) throw new ChatError('no-api-key')
   if (cfg.provider === 'openai') {
-    const client = new OpenAI({ apiKey: cfg.apiKey, ...(cfg.baseURL ? { baseURL: cfg.baseURL } : {}) })
+    const client = new OpenAI({ apiKey: cfg.apiKey, ...(opts.singleRequest ? { maxRetries: 0 } : {}), ...(cfg.baseURL ? { baseURL: cfg.baseURL } : {}) })
     let response
     try {
-      response = await createOpenAiCompletion(client, {
+      const params: OpenAI.ChatCompletionCreateParamsNonStreaming = {
         model: opts.model,
         ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
         messages: [
           { role: 'system', content: opts.system },
           { role: 'user', content: opts.user },
         ],
-      }, opts.maxTokens, opts.signal) as OpenAI.ChatCompletion
+      }
+      response = opts.singleRequest
+        ? await client.chat.completions.create({
+          ...params,
+          ...(!cfg.baseURL || cfg.baseURL.replace(/\/+$/, '') === 'https://api.openai.com/v1'
+            ? { max_completion_tokens: opts.maxTokens } : { max_tokens: opts.maxTokens }),
+        }, { signal: opts.signal })
+        : await createOpenAiCompletion(client, { ...params }, opts.maxTokens, opts.signal) as OpenAI.ChatCompletion
     } catch (err) {
       if (opts.signal?.aborted) throw new ChatError('aborted')
       throw new ChatError('llm-error', safeProviderErrorMessage(err, cfg.apiKey))
@@ -821,7 +830,7 @@ export async function generateText(opts: GenerateTextOpts): Promise<GenerateText
     }
   }
   // Anthropic (default)
-  const client = new Anthropic(cfg.baseURL ? { apiKey: cfg.apiKey, baseURL: cfg.baseURL } : { apiKey: cfg.apiKey })
+  const client = new Anthropic({ apiKey: cfg.apiKey, ...(cfg.baseURL ? { baseURL: cfg.baseURL } : {}), ...(opts.singleRequest ? { maxRetries: 0 } : {}) })
   let response
   try {
     response = await client.messages.create({

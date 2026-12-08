@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import Database from 'better-sqlite3'
-import { pumpStream, resolveAiRuntimeConfig } from '../ai/llm'
+import { generateText, pumpStream, resolveAiRuntimeConfig } from '../ai/llm'
 import { AiTransientProviderError, ChatError } from '../ai/errors'
 import { saveAiSettings } from '../ai/settings'
 import { applyMigrations } from '../db'
@@ -137,5 +137,23 @@ describe('AI runtime configuration', () => {
       if (previous.anthropicBaseURL === undefined) delete process.env.ANTHROPIC_BASE_URL
       else process.env.ANTHROPIC_BASE_URL = previous.anthropicBaseURL
     }
+  })
+})
+
+describe('single-request text generation', () => {
+  it.each([
+    ['openai', 429, 'rate limited'],
+    ['openai', 400, 'Unsupported parameter: max_tokens'],
+    ['anthropic', 429, 'rate limited'],
+  ] as const)('does not retry %s on HTTP %d', async (provider, status, message) => {
+    const fakeProvider = vi.fn(async () => Response.json({ error: { message, code: 'unsupported_parameter' } }, { status }))
+    vi.stubGlobal('fetch', fakeProvider)
+    try {
+      await expect(generateText({
+        runtimeConfig: { provider, model: 'mock', source: 'db', apiKey: 'fake-key', baseURL: 'https://example.invalid' },
+        model: 'mock', user: 'text', system: 'extract', maxTokens: 1024, singleRequest: true,
+      })).rejects.toMatchObject({ reason: 'llm-error' })
+      expect(fakeProvider).toHaveBeenCalledTimes(1)
+    } finally { vi.unstubAllGlobals() }
   })
 })
