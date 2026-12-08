@@ -5,6 +5,7 @@ import { removeCreatedDurableFile } from './durableCreateOnlyFile.js'
 import {
   captureDurableDirectoryIdentity, matchesDurableDirectoryIdentity, type DurableDirectoryIdentity,
 } from './durableDirectoryIdentity.js'
+import { syncVerifiedDirectory } from './durableDirectorySync.js'
 import { readSafeRelativeFile, resolveSafeRelativePathDetailed } from './paths.js'
 import { bundleStageName, isBundleJournalScope, type BundleJournal, type BundleJournalFile } from './noteImportJournalRead.js'
 
@@ -31,20 +32,8 @@ export async function bundleParent(root: string, record: BundleJournal, name: st
   return resolution.absolute
 }
 
-export async function syncBundleDirectory(target: string, identity: DurableDirectoryIdentity): Promise<void> {
-  let handle: Awaited<ReturnType<typeof fs.open>>
-  try { handle = await fs.open(target, 'r') } catch (error) {
-    if (process.platform === 'win32' && ['EISDIR', 'EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) return
-    throw error
-  }
-  try {
-    if (!matchesDurableDirectoryIdentity(await handle.stat({ bigint: true }), identity)) throw Error('Bundle directory replaced')
-    try { await handle.sync() } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (!['EINVAL', 'ENOTSUP', 'EOPNOTSUPP'].includes(code ?? '')
-        && !(process.platform === 'win32' && (code === 'EPERM' || code === 'EBADF'))) throw error
-    }
-  } finally { await handle.close() }
+export function syncBundleDirectory(target: string, identity: DurableDirectoryIdentity): Promise<void> {
+  return syncVerifiedDirectory(target, identity, { identityMismatchError: () => Error('Bundle directory replaced') })
 }
 
 const sameFile = (stat: BigIntStats, expected: DurableDirectoryIdentity | undefined) =>

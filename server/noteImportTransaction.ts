@@ -6,7 +6,8 @@ import type { Database } from 'better-sqlite3'
 import type { NoteImportResult } from '../shared/noteImportProtocol.js'
 import { sha256Hex, sha256HexBuffer, prepareAtomicTextCreate } from './atomicTextWrite.js'
 import { removeCreatedDurableFile } from './durableCreateOnlyFile.js'
-import { isDurableDirectoryIdentity, matchesDurableDirectoryIdentity } from './durableDirectoryIdentity.js'
+import { isDurableDirectoryIdentity } from './durableDirectoryIdentity.js'
+import { syncVerifiedDirectory } from './durableDirectorySync.js'
 import { createDocumentMetadataWithinTransaction } from './documentMetadata.js'
 import { withDocumentWriteLocks, withVaultStructureLock } from './documentWriteLock.js'
 import { NoteImportError, inspectNoteImportFolder, type planNoteImport } from './noteImportPlan.js'
@@ -49,26 +50,10 @@ async function checkedParent(root: string, record: NoteImportJournal): Promise<s
  * the platform supports directory fsync. */
 async function syncImportParent(root: string, record: NoteImportJournal): Promise<void> {
   const parent = await checkedParent(root, record)
-  let handle: Awaited<ReturnType<typeof fs.open>>
-  try {
-    handle = await fs.open(parent, 'r')
-  } catch (error) {
-    if (process.platform === 'win32' && ['EISDIR', 'EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) return
-    throw error
-  }
-  try {
-    if (!matchesDurableDirectoryIdentity(await handle.stat({ bigint: true }), record.directory)) {
-      throw new NoteImportError('stale', 409)
-    }
-    try { await handle.sync() } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP'
-        && !(process.platform === 'win32' && (code === 'EPERM' || code === 'EBADF'))) throw error
-    }
-    await checkedParent(root, record)
-  } finally {
-    await handle.close()
-  }
+  await syncVerifiedDirectory(parent, record.directory, {
+    identityMismatchError: () => new NoteImportError('stale', 409),
+    afterSync: () => checkedParent(root, record),
+  })
 }
 
 async function artifactStat(root: string, record: NoteImportJournal, basename: string): Promise<BigIntStats | null> {

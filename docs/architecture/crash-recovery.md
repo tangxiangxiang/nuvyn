@@ -53,6 +53,28 @@ The SQLite `note_import_journal` row is the only source of pending import state.
 
 `server/noteImportTransaction.ts` owns durable journal writes, cleanup of the row, receipts, and recovery dispatch. `server/noteBundleTransaction.ts` executes the Bundle plan using that coordinator; `server/noteBundleJournal.ts` owns v3 rollback and the filesystem identity checks it uses. Attachment Trash, metadata migration, and readers depend on the read boundary, not the write coordinator. Validation of a managed-image path uses the same classifier as Attachment Trash but does not establish file ownership.
 
+### Strict import directory sync
+
+The two import coordinators use `server/durableDirectorySync.ts` for strict
+directory sync. The caller supplies an already validated path and expected
+directory identity; the primitive owns the read-only handle and checks the
+handle's BigInt stat (directory, non-symlink, device, inode and birth time),
+not just the path. It awaits close on every successful open, including after
+errors. A close error still takes precedence over an earlier error.
+
+Only a directory open failure with `EISDIR`, `EPERM`, or `EACCES` on Windows
+takes the early return. The fsync fallback is limited to `EINVAL`, `ENOTSUP`,
+`EOPNOTSUPP`, plus `EPERM` and `EBADF` on Windows. These rules do not apply
+to stat, validation or close, and do not swallow other I/O failures.
+
+Markdown import validates the parent and ancestors before opening and again
+while the descriptor is still open, even after a tolerated fsync error.
+Bundle paths and ownership stay with `bundleParent` and its callers, not
+with the shared helper. Both wrappers retain their own mismatch errors.
+Journal checkpoints, locks and rollback call sites remain in their original
+order. The separate best-effort sync used by other file write paths is not a
+substitute for this boundary.
+
 ### Pending Folder Bundle paths
 
 The v3 pending reservation includes planned and owned directories as well as published/staged filenames. An enclosing mutation (rename, move, deletion or History restore) is blocked if its subtree contains a reservation; a write anywhere inside a reserved directory is also blocked. Comparisons normalize case and Unicode and use path-segment boundaries. An existing parent used only to place the project does not freeze unrelated siblings. A corrupt or unrecognized journal cannot prove safe paths and fails closed. These checks are in addition to the writer locks and visibility filters, which are not sufficient when recovery fails and its lock is released. The application does not discard a retained journal to make a path editable.
