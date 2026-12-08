@@ -307,6 +307,108 @@ test('account detail loads older transactions in place on desktop and phone', as
   }
 })
 
+test('account balance trend ignores a delayed old range after editing a transaction at 430px', async ({ page, request }) => {
+  const { categoryId, currency } = await ensurePeriodNavigationFixtures(request)
+  const key = crypto.randomUUID()
+  const newAccount = await request.post('/api/ledger/accounts', {
+    data: { name: 'Trend refresh race', type: 'bank', nature: 'asset', currency, openingDate: '2026-01-01', openingBalanceMinor: 20_000, note: '' },
+    headers: { 'Idempotency-Key': `trend-race-account-${key}` },
+  })
+  expect(newAccount.status(), await newAccount.text()).toBe(201)
+  const { id: accountId } = await newAccount.json() as { id: string }
+  const newTransaction = await request.post('/api/ledger/transactions', {
+    data: { type: 'expense', accountId, categoryId, amountMinor: 123, occurredAt: Date.now(), payee: 'Trend refresh expense', note: '' },
+    headers: { 'Idempotency-Key': `trend-race-expense-${key}` },
+  })
+  expect(newTransaction.status(), await newTransaction.text()).toBe(201)
+  const { id: transactionId } = await newTransaction.json() as { id: string }
+
+  const trendPath = `/api/ledger/accounts/${accountId}/balance-trend`
+  const pagePath = `/api/ledger/accounts/${accountId}/transactions`
+  const requests = { trend: [] as string[], history: [] as string[] }
+  page.on('request', (req) => {
+    const url = new URL(req.url())
+    if (url.pathname === trendPath) requests.trend.push(url.searchParams.get('range') ?? '')
+    if (url.pathname === pagePath) requests.history.push(url.searchParams.get('limit') ?? '')
+  })
+  await page.addInitScript(() => {
+    const original = window.fetch
+    window.fetch = async (...args) => {
+      const response = await original(...args)
+      if (response.headers.get('x-e2e-obsolete-trend') === '1') {
+        const read = response.json.bind(response)
+        response.json = async () => {
+          const value = await read()
+          // A render frame follows the response's promise consumers and Vue's flush.
+          requestAnimationFrame(() => { document.documentElement.dataset.e2eTrendConsumed = 'yes' })
+          return value
+        }
+      }
+      return response
+    }
+  })
+
+  let releaseOld!: () => void
+  let sawOld!: () => void
+  const oldHeld = new Promise<void>((resolve) => { releaseOld = resolve })
+  const oldStarted = new Promise<void>((resolve) => { sawOld = resolve })
+  let rangeReads = 0
+  await page.route(`**${trendPath}?*`, async (route) => {
+    const range = Number(new URL(route.request().url()).searchParams.get('range'))
+    if (range !== 90 || ++rangeReads !== 1) return route.continue()
+    sawOld()
+    await oldHeld
+    await route.fulfill({
+      headers: { 'x-e2e-obsolete-trend': '1' },
+      json: { range, points: [{ date: '2026-10-01', timestamp: Date.UTC(2026, 9, 1), balanceMinor: null }] },
+    })
+  })
+
+  await page.setViewportSize({ width: 430, height: 832 })
+  const row = page.getByTestId(`ledger-account-recent-transaction-row-${transactionId}`)
+  const detail = page.getByTestId('ledger-transaction-detail-sheet')
+  const chart = page.getByTestId('ledger-balance-trend-chart').locator('canvas')
+  const runningBalance = row.locator('.ledger-transaction-balance')
+  const balance = (minor: number) => formatLedgerMoney(minor, currency)
+  try {
+    await page.goto(`/ledger/accounts/${accountId}`)
+    await expect(chart).toBeVisible()
+    await expect(runningBalance).toHaveText(balance(19_877))
+    const trendCard = page.locator('.ledger-balance-trend')
+    await trendCard.hover()
+    await trendCard.locator('[aria-label="趋势时间范围"] [tabindex="0"]').click()
+    await page.locator('.n-base-select-menu').getByText('近3个月', { exact: true }).click()
+    await oldStarted
+
+    await row.click()
+    await detail.getByRole('button', { name: '编辑交易' }).click()
+    const form = detail.getByTestId('ledger-transaction-edit-form')
+    await form.locator('input[name="amount"]').fill('4.13')
+    await form.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(runningBalance).toHaveText(balance(19_587))
+    await expect(chart).toBeVisible()
+    expect(requests).toEqual({ trend: ['30', '90', '90'], history: ['5', '5'] })
+    const liveChart = await chart.elementHandle()
+    releaseOld()
+    await expect(page.locator('html')).toHaveAttribute('data-e2e-trend-consumed', 'yes')
+    await expect(chart).toBeVisible()
+    expect(await liveChart!.evaluate((element) => element.isConnected)).toBe(true)
+    await expect(page.locator('.ledger-trend-empty')).toHaveCount(0)
+    await expect(runningBalance).toHaveText(balance(19_587))
+
+    await detail.getByRole('button', { name: '删除记录', exact: true }).click()
+    await page.getByRole('dialog', { name: '删除这笔交易？' }).getByRole('button', { name: '删除记录', exact: true }).click()
+    await expect(row).toHaveCount(0)
+    await expect(detail).not.toBeVisible()
+    await expect(chart).toBeVisible()
+    await expect(page.getByTestId('ledger-account-movement').locator('.is-balance')).toContainText(balance(20_000))
+    expect(requests).toEqual({ trend: ['30', '90', '90', '90'], history: ['5', '5', '5'] })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(431)
+  } finally {
+    releaseOld()
+  }
+})
+
 test('custom transaction date filters keep a calendar-only control across viewports', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
   await page.setViewportSize({ width: 1280, height: 900 })

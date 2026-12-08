@@ -25,6 +25,7 @@ import { useLedgerTransactionSheets } from '../features/ledger/useLedgerTransact
 import { registerFinanceCalendarNavigationGuard } from '../features/ledger/registerFinanceCalendarNavigationGuard'
 import type {
   LedgerAccountBalanceTrendPoint,
+  LedgerAccountBalanceTrendRange,
   LedgerAccountDto,
   LedgerMovementSummary,
   LedgerTransactionDto,
@@ -79,8 +80,8 @@ async function allowFinanceCalendarNavigation(): Promise<boolean> {
 registerFinanceCalendarNavigationGuard(allowFinanceCalendarNavigation)
 const actionError = ref('')
 const defaultTrendRange = 30
-const trendRange = ref<7 | 30 | 90 | 365>(defaultTrendRange)
-const trendOptions: Array<{ value: 7 | 30 | 90 | 365; label: string }> = [
+const trendRange = ref<LedgerAccountBalanceTrendRange>(defaultTrendRange)
+const trendOptions: Array<{ value: LedgerAccountBalanceTrendRange; label: string }> = [
   { value: 7, label: '近7天' },
   { value: 30, label: '近30天' },
   { value: 90, label: '近3个月' },
@@ -88,7 +89,17 @@ const trendOptions: Array<{ value: 7 | 30 | 90 | 365; label: string }> = [
 ]
 const balanceTrendPlot = ref<HTMLElement | null>(null)
 const balanceTrendReveal = ref<HTMLElement | null>(null)
-let balanceTrendSequence = 0
+// Each request object is a unique generation, even after an A → B → A switch.
+type BalanceTrendResult = readonly LedgerAccountBalanceTrendPoint[] | null | undefined
+
+interface BalanceTrendRequest {
+  readonly id: string
+  readonly range: LedgerAccountBalanceTrendRange
+  readonly result: Promise<BalanceTrendResult>
+  readonly supersede: () => void
+}
+
+let currentBalanceTrend: BalanceTrendRequest | null = null
 
 const returnFromOverview = computed(() => route.query.from === 'overview')
 const breadcrumbRootRoute = computed(() => ({ name: returnFromOverview.value ? 'ledger' : 'ledger-accounts' }))
@@ -99,6 +110,30 @@ const typeLabels = new Map(
 
 function typeLabel(type: string): string { return typeLabels.get(type as never) ?? type }
 
+function startBalanceTrend(id: string, range: LedgerAccountBalanceTrendRange): BalanceTrendRequest {
+  currentBalanceTrend?.supersede()
+  // Supersession stops the page waiting for an obsolete trend, not the HTTP request.
+  let supersede!: () => void
+  const superseded = new Promise<undefined>((resolve) => { supersede = () => resolve(undefined) })
+  const response = store.getAccountBalanceTrend(id, range).then((trend) => trend.points, () => null)
+  const request: BalanceTrendRequest = { id, range, result: Promise.race([response, superseded]), supersede }
+  currentBalanceTrend = request
+  return request
+}
+
+function publishBalanceTrend(request: BalanceTrendRequest, result: BalanceTrendResult): void {
+  if (result === undefined || request !== currentBalanceTrend
+    || request.id !== accountId.value || request.range !== trendRange.value) return
+  currentBalanceTrend = null
+  balanceTrendPoints.value = result ?? []
+  trendError.value = result === null ? '余额趋势暂时无法加载。' : ''
+}
+
+async function publishRangeWhenVisible(request: BalanceTrendRequest): Promise<void> {
+  const result = await request.result
+  if (!loading.value && account.value?.id === request.id) publishBalanceTrend(request, result)
+}
+
 async function load(): Promise<void> {
   const id = accountId.value
   const sequence = beginLoad()
@@ -107,36 +142,25 @@ async function load(): Promise<void> {
   trendError.value = ''
   editing.value = false
   try {
-    const history = await loadAccountHistory(id, sequence)
+    const trend = startBalanceTrend(id, trendRange.value)
+    const [history, trendResult] = await Promise.all([fetchTransactionHistory(id, sequence), trend.result])
     if (!isCurrentLoad(sequence)) return
     account.value = history.account
     hasHistory.value = history.hasHistory
     acceptHistory(history)
-    balanceTrendPoints.value = history.balanceTrend
-    trendError.value = history.balanceTrendError
+    publishBalanceTrend(trend, trendResult)
     movement.value = history.movement
   } catch (cause) {
     if (!isCurrentLoad(sequence)) return
     account.value = null
     actionError.value = ledgerErrorMessage(cause, '账户详情暂时无法加载。')
   } finally {
-    if (isCurrentLoad(sequence)) loading.value = false
-  }
-}
-
-async function loadAccountHistory(id: string, sequence: number) {
-  const trendPromise = store.getAccountBalanceTrend(id, trendRange.value).then(
-    (value) => ({ value, error: null as unknown }),
-    (error: unknown) => ({ value: null, error }),
-  )
-  const [page, trend] = await Promise.all([
-    fetchTransactionHistory(id, sequence),
-    trendPromise,
-  ])
-  return {
-    ...page,
-    balanceTrend: trend.value?.points ?? [],
-    balanceTrendError: trend.error === null ? '' : '余额趋势暂时无法加载。',
+    if (isCurrentLoad(sequence)) {
+      loading.value = false
+      // A newer range can settle while the chart DOM is hidden by this load.
+      // Reuse its result after the page shows the chart, without a second request.
+      if (currentBalanceTrend && account.value) void publishRangeWhenVisible(currentBalanceTrend)
+    }
   }
 }
 
@@ -310,25 +334,19 @@ function transactionCategory(transaction: LedgerTransactionDto): string {
   return '余额调整'
 }
 
-async function reloadBalanceTrend(range: 7 | 30 | 90 | 365): Promise<void> {
+async function reloadBalanceTrend(range: LedgerAccountBalanceTrendRange): Promise<void> {
   const id = accountId.value
   if (!id || !account.value) return
-  const sequence = ++balanceTrendSequence
-  try {
-    const trend = await store.getAccountBalanceTrend(id, range)
-    if (sequence !== balanceTrendSequence || id !== accountId.value || range !== trendRange.value) return
-    balanceTrendPoints.value = trend.points
-    trendError.value = ''
-  } catch {
-    if (sequence !== balanceTrendSequence || id !== accountId.value || range !== trendRange.value) return
-    balanceTrendPoints.value = []
-    trendError.value = '余额趋势暂时无法加载。'
-  }
+  await publishRangeWhenVisible(startBalanceTrend(id, range))
 }
 
 watch(trendRange, (range) => { void reloadBalanceTrend(range) })
 
-onBeforeUnmount(invalidateLoads)
+onBeforeUnmount(() => {
+  invalidateLoads()
+  currentBalanceTrend?.supersede()
+  currentBalanceTrend = null
+})
 const { balanceTrendIsEmpty } = useAccountBalanceChart(
   balanceTrendPoints, account, theme, balanceTrendPlot, balanceTrendReveal,
 )

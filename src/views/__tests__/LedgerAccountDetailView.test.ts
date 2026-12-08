@@ -294,6 +294,270 @@ describe('Ledger account detail lifecycle', () => {
     })
   })
 
+  describe('balance trend request authority', () => {
+    const owner = account()
+    const other = account({ id: 'bank-2', name: '第二个账户' })
+    const recent = expenseTransaction()
+    const stale = [100, 50]
+    const fresh = [null, -500, 413]
+    const error = '[data-testid="ledger-balance-trend-error"]'
+    const plot = '[data-testid="ledger-balance-trend-chart"]'
+    const loadingPanel = '[data-testid="ledger-account-loading"]'
+
+    function trend(range: number, values: (number | null)[]) {
+      return { range, points: values.map((balanceMinor, i) => ({
+        date: `2026-11-0${i + 1}`, timestamp: i + 1, balanceMinor,
+      })) }
+    }
+
+    function accountPage(next = owner, row = recent, running = 15_725) {
+      return {
+        account: next, hasHistory: true, movement: { balanceIncreaseMinor: 412, balanceDecreaseMinor: 55 },
+        transactions: [row], transactionBalances: [{ transactionId: row.id, balanceMinor: running }],
+        page: { nextCursor: null },
+      }
+    }
+
+    function deferred<T>() {
+      let resolve!: (value: T) => void
+      let reject!: (cause: Error) => void
+      const promise = new Promise<T>((accept, fail) => { resolve = accept; reject = fail })
+      return { promise, resolve, reject }
+    }
+
+    const pendingTrend = () => deferred<ReturnType<typeof trend>>()
+    const pendingPage = () => deferred<ReturnType<typeof accountPage>>()
+    const data = () => echarts.setOption.mock.lastCall?.[0].series[0].data
+
+    beforeEach(() => {
+      vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(400)
+      const oldAnimate = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate')
+      Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: () => ({
+        cancel: vi.fn(), addEventListener: vi.fn(),
+      }) })
+      return () => {
+        vi.restoreAllMocks()
+        if (oldAnimate) Object.defineProperty(HTMLElement.prototype, 'animate', oldAnimate)
+        else Reflect.deleteProperty(HTMLElement.prototype, 'animate')
+      }
+    })
+
+    async function open() {
+      setup(owner)
+      api.getLedgerAccountTransactions.mockResolvedValue(accountPage())
+      api.getLedgerAccountBalanceTrend.mockResolvedValue(trend(30, [555]))
+      const router = createTestRouter()
+      await router.push('/ledger/accounts/bank-1')
+      const wrapper = mount(LedgerAccountDetailView, { global: { plugins: [router] } })
+      wrappers.push(wrapper)
+      await flushPromises()
+      expect(data()).toEqual([555])
+      return { wrapper, router }
+    }
+
+    function rangeSelect(wrapper: VueWrapper) {
+      const select = wrapper.findAllComponents({ name: 'Select' }).find(w => w.attributes('aria-label') === '趋势时间范围')
+      if (!select) throw new Error('Expected range control in the account detail')
+      return select
+    }
+
+    function choose(wrapper: VueWrapper, range: number) {
+      rangeSelect(wrapper).vm.$emit('update:value', range)
+    }
+
+    async function inspect(wrapper: VueWrapper) {
+      await wrapper.get('.ledger-recent-row').trigger('click')
+      return wrapper.getComponent(LedgerTransactionDetailSheet)
+    }
+
+    it.each(['older success', 'older failure', 'current failure'] as const)(
+      'does not let a pre-edit range request publish over the refresh (%s)',
+      async (outcome) => {
+        const { wrapper } = await open()
+        const detail = await inspect(wrapper)
+        const old = pendingTrend()
+        const current = pendingTrend()
+        api.getLedgerAccountBalanceTrend.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+        choose(wrapper, 90)
+        await flushPromises()
+        const edited = { ...recent, payee: '已编辑' }
+        api.getLedgerAccountTransactions.mockResolvedValueOnce(accountPage(owner, edited, 413))
+        detail.vm.$emit('updated', edited)
+        if (outcome === 'current failure') current.reject(new Error('new request failed'))
+        else current.resolve(trend(90, fresh))
+        await flushPromises()
+        expect(wrapper.get('.ledger-recent-row').text()).toContain('已编辑')
+        expect(wrapper.get('.ledger-transaction-balance').text()).toBe('¥4.13')
+        expect(wrapper.find(error).exists()).toBe(outcome === 'current failure')
+        if (outcome !== 'current failure') expect(data()).toEqual(fresh)
+        const updates = echarts.setOption.mock.calls.length
+
+        if (outcome === 'older failure') old.reject(new Error('obsolete request failed'))
+        else old.resolve(trend(90, stale))
+        await flushPromises()
+        if (outcome !== 'current failure') expect(data()).toEqual(fresh)
+        expect(echarts.setOption).toHaveBeenCalledTimes(updates)
+        expect(wrapper.find(error).exists()).toBe(outcome === 'current failure')
+        expect(api.getLedgerAccountBalanceTrend.mock.calls).toEqual([
+          [owner.id, 30], [owner.id, 90], [owner.id, 90],
+        ])
+        expect(api.getLedgerAccountTransactions.mock.calls).toEqual([[owner.id, { limit: 5 }], [owner.id, { limit: 5 }]])
+      },
+    )
+
+    it.each([true, false])('keeps current range and refreshed history when the old full trend passed the HTTP boundary (%s)', async (fullTrendFirst) => {
+      const { wrapper } = await open()
+      const detail = await inspect(wrapper)
+      const select = rangeSelect(wrapper)
+      const fullTrend = pendingTrend()
+      const range = pendingTrend()
+      const history = pendingPage()
+      api.getLedgerAccountBalanceTrend.mockReturnValueOnce(fullTrend.promise).mockReturnValueOnce(range.promise)
+      api.getLedgerAccountTransactions.mockReturnValueOnce(history.promise)
+      const edited = { ...recent, payee: '刷新后的行' }
+      detail.vm.$emit('updated', edited)
+      // The control can emit in the same operation, before Vue removes the loading panel's siblings.
+      select.vm.$emit('update:value', 90)
+      expect(api.getLedgerAccountBalanceTrend.mock.calls).toEqual([[owner.id, 30], [owner.id, 30]])
+      await flushPromises()
+      expect(wrapper.find(loadingPanel).exists()).toBe(true)
+      if (fullTrendFirst) {
+        fullTrend.resolve(trend(30, stale))
+        await flushPromises()
+        expect(wrapper.find(loadingPanel).exists()).toBe(true)
+      }
+      range.resolve(trend(90, fresh))
+      await flushPromises()
+      expect(wrapper.find(loadingPanel).exists()).toBe(true)
+      history.resolve(accountPage(owner, edited, 413))
+      await flushPromises()
+      expect(wrapper.find(loadingPanel).exists()).toBe(false)
+      expect(wrapper.get('.ledger-recent-row').text()).toContain('刷新后的行')
+      expect(wrapper.get('.ledger-transaction-balance').text()).toBe('¥4.13')
+      expect(wrapper.find(plot).exists()).toBe(true)
+      expect(data()).toEqual(fresh)
+      if (!fullTrendFirst) {
+        fullTrend.resolve(trend(30, stale))
+        await flushPromises()
+        expect(data()).toEqual(fresh)
+      }
+      expect(api.getLedgerAccountBalanceTrend.mock.calls).toEqual([[owner.id, 30], [owner.id, 30], [owner.id, 90]])
+      expect(api.getLedgerAccountTransactions).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps the latest range rejection after a deletion when the old combined request finishes later', async () => {
+      const { wrapper } = await open()
+      const detail = await inspect(wrapper)
+      const select = rangeSelect(wrapper)
+      const fullTrend = pendingTrend()
+      const range = pendingTrend()
+      api.getLedgerAccountBalanceTrend.mockReturnValueOnce(fullTrend.promise).mockReturnValueOnce(range.promise)
+      const empty = { ...accountPage(), transactions: [], transactionBalances: [] }
+      api.getLedgerAccountTransactions.mockResolvedValueOnce(empty)
+      detail.vm.$emit('deleted', recent)
+      select.vm.$emit('update:value', 7)
+      await flushPromises()
+      range.reject(new Error('current range failed'))
+      await flushPromises()
+      fullTrend.resolve(trend(30, stale))
+      await flushPromises()
+      expect(wrapper.find(error).exists()).toBe(true)
+      expect(wrapper.findAll('.ledger-recent-row')).toHaveLength(0)
+      expect(api.getLedgerAccountBalanceTrend.mock.calls).toEqual([[owner.id, 30], [owner.id, 30], [owner.id, 7]])
+      expect(api.getLedgerAccountTransactions).toHaveBeenCalledTimes(2)
+    })
+
+    it.each([7, 30])('publishes only the final range (%i) when 7 → 90 → final responses arrive in reverse order', async (final) => {
+      const { wrapper } = await open()
+      const first = pendingTrend(), second = pendingTrend(), newest = pendingTrend()
+      api.getLedgerAccountBalanceTrend
+        .mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockReturnValueOnce(newest.promise)
+      for (const range of [7, 90, final]) {
+        choose(wrapper, range)
+        await flushPromises()
+      }
+      newest.resolve(trend(final, fresh))
+      await flushPromises()
+      expect(data()).toEqual(fresh)
+      second.reject(new Error('stale intermediate range'))
+      first.resolve(trend(7, []))
+      await flushPromises()
+      expect(data()).toEqual(fresh)
+      expect(wrapper.find(error).exists()).toBe(false)
+      expect(api.getLedgerAccountBalanceTrend.mock.calls).toEqual([[owner.id, 30], [owner.id, 7], [owner.id, 90], [owner.id, final]])
+      expect(api.getLedgerAccountTransactions).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([false, true])('rejects an old trend across an account switch (return to original: %s)', async (goBack) => {
+      const { wrapper, router } = await open()
+      const late = pendingTrend()
+      api.getLedgerAccountBalanceTrend.mockReturnValueOnce(late.promise)
+      choose(wrapper, 90)
+      await flushPromises()
+      api.getLedgerAccountTransactions.mockResolvedValueOnce(accountPage(other))
+      api.getLedgerAccountBalanceTrend.mockResolvedValueOnce(trend(90, [222]))
+      await router.push('/ledger/accounts/bank-2')
+      await flushPromises()
+      expect(data()).toEqual([222])
+      if (goBack) {
+        api.getLedgerAccountBalanceTrend.mockResolvedValueOnce(trend(90, fresh))
+        await router.push('/ledger/accounts/bank-1')
+        await flushPromises()
+        expect(data()).toEqual(fresh)
+      }
+      late.resolve(trend(90, stale))
+      await flushPromises()
+      expect(data()).toEqual(goBack ? fresh : [222])
+      expect(wrapper.get('h1').text()).toBe(goBack ? owner.name : other.name)
+    })
+
+    it('does not clear the active account loading panel or publish an old error when another full refresh starts', async () => {
+      const { wrapper, router } = await open()
+      const detail = await inspect(wrapper)
+      const old = pendingTrend(), newest = pendingTrend()
+      const oldHistory = pendingPage(), newHistory = pendingPage()
+      api.getLedgerAccountBalanceTrend.mockReturnValueOnce(old.promise).mockReturnValueOnce(newest.promise)
+      api.getLedgerAccountTransactions.mockReturnValueOnce(oldHistory.promise).mockReturnValueOnce(newHistory.promise)
+      detail.vm.$emit('updated', recent)
+      await router.push('/ledger/accounts/bank-2')
+      await flushPromises()
+      old.reject(new Error('old account request failed'))
+      oldHistory.resolve(accountPage())
+      await flushPromises()
+      expect(wrapper.find(loadingPanel).exists()).toBe(true)
+      expect(wrapper.find(error).exists()).toBe(false)
+      newest.resolve(trend(30, fresh))
+      newHistory.resolve(accountPage(other))
+      await flushPromises()
+      expect(wrapper.find(loadingPanel).exists()).toBe(false)
+      expect(wrapper.get('h1').text()).toBe(other.name)
+      expect(wrapper.find(error).exists()).toBe(false)
+      expect(data()).toEqual(fresh)
+      expect(api.getLedgerAccountBalanceTrend.mock.calls).toEqual([[owner.id, 30], [owner.id, 30], [other.id, 30]])
+    })
+
+    it('does not recreate a chart or poll after unmount and re-entry', async () => {
+      const { wrapper } = await open()
+      const prior = pendingTrend()
+      api.getLedgerAccountBalanceTrend.mockReturnValueOnce(prior.promise)
+      choose(wrapper, 90)
+      await flushPromises()
+      const oldChart = echarts.init.mock.results[0]!.value
+      wrappers.splice(wrappers.indexOf(wrapper), 1)
+      wrapper.unmount()
+      expect(oldChart.dispose).toHaveBeenCalledOnce()
+      const reopened = await open()
+      const updates = echarts.setOption.mock.calls.length
+      prior.resolve(trend(90, stale))
+      await flushPromises()
+      expect(echarts.setOption).toHaveBeenCalledTimes(updates)
+      expect(echarts.init).toHaveBeenCalledTimes(2)
+      expect(data()).toEqual([555])
+      expect(reopened.wrapper.find(error).exists()).toBe(false)
+      expect(api.getLedgerAccountBalanceTrend.mock.calls).toEqual([[owner.id, 30], [owner.id, 90], [owner.id, 30]])
+    })
+  })
+
   it('allows financial interpretation edits only before account history exists', async () => {
     const original = account()
     setup(original)
