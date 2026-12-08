@@ -1,16 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useElementSize } from '@vueuse/core'
 import { NAlert, NButton, NCard, NIcon, NModal, NResult, NSelect, NSpin, NTooltip } from 'naive-ui'
 import { ArrowDown, ArrowUp, ChartBar, Wallet } from '@vicons/tabler'
-import { LineChart } from 'echarts/charts'
-import { GridComponent, TooltipComponent } from 'echarts/components'
-import { init, use } from 'echarts/core'
-import { CanvasRenderer } from 'echarts/renderers'
-import type { LineSeriesOption } from 'echarts/charts'
-import type { GridComponentOption, TooltipComponentOption } from 'echarts/components'
-import type { ComposeOption, ECharts } from 'echarts/core'
 import { useRoute, useRouter } from 'vue-router'
+import { useAccountBalanceChart } from '../composables/ledger/useAccountBalanceChart'
+import { useAccountTransactionHistory } from '../composables/ledger/useAccountTransactionHistory'
 import { useConfirm } from '../composables/useConfirm'
 import { usePagePullRefresh } from '../composables/usePagePullRefresh'
 import PagePullRefreshIndicator from '../components/PagePullRefreshIndicator.vue'
@@ -23,7 +18,6 @@ import LedgerTransactionDetailSheet from '../components/ledger/LedgerTransaction
 import LedgerTransactionSheet from '../components/ledger/LedgerTransactionSheet.vue'
 import { ledgerAccountTypeOptionsForNature } from '../features/ledger/accountPresentation'
 import { isLedgerApiError, ledgerErrorMessage } from '../features/ledger/ledgerErrors'
-import { formatLedgerMoney } from '../features/ledger/money'
 import { ledgerAccountTransactionDisplayMinor, ledgerTransactionPresentationKind } from '../features/ledger/presentation'
 import { formatLedgerDateTime, formatLedgerTransactionDateTime } from '../features/ledger/time'
 import { useLedgerStore } from '../features/ledger/ledgerStore'
@@ -32,18 +26,9 @@ import { registerFinanceCalendarNavigationGuard } from '../features/ledger/regis
 import type {
   LedgerAccountBalanceTrendPoint,
   LedgerAccountDto,
-  LedgerAccountTransactionBalance,
   LedgerMovementSummary,
   LedgerTransactionDto,
 } from '../../shared/ledgerProtocol'
-
-use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
-
-type LedgerBalanceChartOption = ComposeOption<
-  | LineSeriesOption
-  | GridComponentOption
-  | TooltipComponentOption
->
 
 const route = useRoute()
 const router = useRouter()
@@ -53,14 +38,13 @@ const { confirm } = useConfirm()
 
 const account = ref<LedgerAccountDto | null>(null)
 const hasHistory = ref(false)
-const recentTransactions = ref<readonly LedgerTransactionDto[]>([])
-const recentTransactionBalances = ref<readonly LedgerAccountTransactionBalance[]>([])
-const nextTransactionCursor = ref<string | null>(null)
-const loadingMoreTransactions = ref(false)
-const initialTransactionLimit = 5
-const moreTransactionLimit = 10
-const accountTransactionPageLimit = 200
-let expandedTransactionLimit = initialTransactionLimit
+const accountId = computed(() => String(route.params.id ?? ''))
+const loading = ref(false)
+const {
+  recentTransactions, nextTransactionCursor, loadingMoreTransactions, initialTransactionLimit,
+  transactionBalanceMap, beginLoad, isCurrentLoad, invalidateLoads, resetPagination,
+  fetchTransactionHistory, acceptHistory, loadMoreTransactions,
+} = useAccountTransactionHistory(accountId, () => account.value?.id, loading, store.getAccountTransactions)
 const initialTransactionRows = ref<HTMLElement[]>([])
 const { height: initialTransactionHeight } = useElementSize(computed(() => initialTransactionRows.value[0]))
 const transactionRowGroups = computed(() => [
@@ -71,7 +55,6 @@ const hasOlderTransactions = computed(() => recentTransactions.value.length > in
 const balanceTrendPoints = ref<readonly LedgerAccountBalanceTrendPoint[]>([])
 const movement = ref<LedgerMovementSummary | null>(null)
 const trendError = ref('')
-const loading = ref(false)
 const editing = ref(false)
 const deleting = ref(false)
 const transactionSheetRef = ref<InstanceType<typeof LedgerTransactionSheet> | null>(null)
@@ -105,14 +88,8 @@ const trendOptions: Array<{ value: 7 | 30 | 90 | 365; label: string }> = [
 ]
 const balanceTrendPlot = ref<HTMLElement | null>(null)
 const balanceTrendReveal = ref<HTMLElement | null>(null)
-const balanceTrendChart = shallowRef<ECharts | null>(null)
-let balanceTrendResizeObserver: ResizeObserver | null = null
-let loadSequence = 0
 let balanceTrendSequence = 0
-let balanceChartRenderSequence = 0
-let balanceChartRevealAnimation: Animation | null = null
 
-const accountId = computed(() => String(route.params.id ?? ''))
 const returnFromOverview = computed(() => route.query.from === 'overview')
 const breadcrumbRootRoute = computed(() => ({ name: returnFromOverview.value ? 'ledger' : 'ledger-accounts' }))
 const typeLabels = new Map(
@@ -124,89 +101,42 @@ function typeLabel(type: string): string { return typeLabels.get(type as never) 
 
 async function load(): Promise<void> {
   const id = accountId.value
-  const sequence = ++loadSequence
-  loadingMoreTransactions.value = false
+  const sequence = beginLoad()
   loading.value = true
   actionError.value = ''
   trendError.value = ''
   editing.value = false
   try {
-    const history = await loadAccountHistory(id, expandedTransactionLimit, sequence)
-    if (sequence !== loadSequence) return
+    const history = await loadAccountHistory(id, sequence)
+    if (!isCurrentLoad(sequence)) return
     account.value = history.account
     hasHistory.value = history.hasHistory
-    recentTransactions.value = history.transactions
-    recentTransactionBalances.value = history.transactionBalances
-    nextTransactionCursor.value = history.nextCursor
+    acceptHistory(history)
     balanceTrendPoints.value = history.balanceTrend
     trendError.value = history.balanceTrendError
     movement.value = history.movement
   } catch (cause) {
-    if (sequence !== loadSequence) return
+    if (!isCurrentLoad(sequence)) return
     account.value = null
     actionError.value = ledgerErrorMessage(cause, '账户详情暂时无法加载。')
   } finally {
-    if (sequence === loadSequence) loading.value = false
+    if (isCurrentLoad(sequence)) loading.value = false
   }
 }
 
-async function fetchTransactionHistory(id: string, limit: number, sequence: number) {
-  const firstPage = await store.getAccountTransactions(id, { limit: Math.min(limit, accountTransactionPageLimit) })
-  const transactions = [...firstPage.transactions]
-  const transactionBalances = [...firstPage.transactionBalances]
-  let nextCursor = firstPage.page.nextCursor
-  while (nextCursor && transactions.length < limit && sequence === loadSequence && id === accountId.value) {
-    const page = await store.getAccountTransactions(id, {
-      limit: Math.min(limit - transactions.length, accountTransactionPageLimit),
-      cursor: nextCursor,
-    })
-    transactions.push(...page.transactions)
-    transactionBalances.push(...page.transactionBalances)
-    nextCursor = page.page.nextCursor
-  }
-  return { ...firstPage, transactions, transactionBalances, nextCursor }
-}
-
-async function loadAccountHistory(id: string, transactionLimit: number, sequence: number) {
+async function loadAccountHistory(id: string, sequence: number) {
   const trendPromise = store.getAccountBalanceTrend(id, trendRange.value).then(
     (value) => ({ value, error: null as unknown }),
     (error: unknown) => ({ value: null, error }),
   )
   const [page, trend] = await Promise.all([
-    fetchTransactionHistory(id, transactionLimit, sequence),
+    fetchTransactionHistory(id, sequence),
     trendPromise,
   ])
   return {
     ...page,
     balanceTrend: trend.value?.points ?? [],
     balanceTrendError: trend.error === null ? '' : '余额趋势暂时无法加载。',
-  }
-}
-
-async function loadMoreTransactions(): Promise<void> {
-  const cursor = nextTransactionCursor.value
-  const id = accountId.value
-  if (!cursor || loading.value || loadingMoreTransactions.value || account.value?.id !== id) return
-  const sequence = loadSequence
-  loadingMoreTransactions.value = true
-  try {
-    const page = await store.getAccountTransactions(id, { limit: moreTransactionLimit, cursor })
-    if (sequence !== loadSequence || id !== accountId.value) return
-
-    const knownIds = new Set(recentTransactions.value.map((transaction) => transaction.id))
-    const newTransactions = page.transactions.filter((transaction) => !knownIds.has(transaction.id))
-    const newIds = new Set(newTransactions.map((transaction) => transaction.id))
-    recentTransactions.value = [...recentTransactions.value, ...newTransactions]
-    recentTransactionBalances.value = [
-      ...recentTransactionBalances.value,
-      ...page.transactionBalances.filter((entry) => newIds.has(entry.transactionId)),
-    ]
-    nextTransactionCursor.value = page.page.nextCursor
-    expandedTransactionLimit = Math.max(expandedTransactionLimit, recentTransactions.value.length)
-  } catch {
-    // Keep the current rows and cursor so the same page can be retried.
-  } finally {
-    if (sequence === loadSequence) loadingMoreTransactions.value = false
   }
 }
 
@@ -226,8 +156,7 @@ void pullRoot
 
 watch(accountId, () => {
   resetTransactionSheets()
-  expandedTransactionLimit = initialTransactionLimit
-  nextTransactionCursor.value = null
+  resetPagination()
   void load()
 }, { immediate: true })
 watch(() => store.transactionRecoveryRevision.value, () => { void load() })
@@ -381,19 +310,6 @@ function transactionCategory(transaction: LedgerTransactionDto): string {
   return '余额调整'
 }
 
-const transactionBalanceMap = computed(() => new Map(
-  recentTransactionBalances.value.map((entry) => [entry.transactionId, entry.balanceMinor]),
-))
-
-const balanceTrend = computed(() => balanceTrendPoints.value.map((point) => ({
-  ...point,
-  label: point.date,
-})))
-const balanceTrendValueCount = computed(() =>
-  balanceTrend.value.filter((point) => point.balanceMinor !== null).length)
-const balanceTrendIsEmpty = computed(() =>
-  balanceTrend.value.length > 0 && balanceTrendValueCount.value === 0)
-
 async function reloadBalanceTrend(range: 7 | 30 | 90 | 365): Promise<void> {
   const id = accountId.value
   if (!id || !account.value) return
@@ -412,182 +328,10 @@ async function reloadBalanceTrend(range: 7 | 30 | 90 | 365): Promise<void> {
 
 watch(trendRange, (range) => { void reloadBalanceTrend(range) })
 
-function balanceChartToken(name: string, fallback: string): string {
-  const element = balanceTrendPlot.value
-  if (element === null || typeof getComputedStyle !== 'function') return fallback
-  const value = getComputedStyle(element).getPropertyValue(name).trim()
-  return value === '' ? fallback : value
-}
-
-function balanceTooltip(params: unknown): string {
-  const entry = Array.isArray(params) ? params[0] : params
-  const dataIndex = (entry as { dataIndex?: unknown } | null | undefined)?.dataIndex
-  if (typeof dataIndex !== 'number') return ''
-  const point = balanceTrend.value[dataIndex]
-  if (point === undefined || point.balanceMinor === null) return ''
-  return `<strong>${point.label}</strong><br/>余额：${formatLedgerMoney(point.balanceMinor, account.value?.currency ?? 'CNY')}`
-}
-
-function buildBalanceChartOption(): LedgerBalanceChartOption {
-  const points = balanceTrend.value
-  const balances = points.map((point) => point.balanceMinor)
-  const visibleBalances = balances.filter((balance) => balance !== null)
-  const minBalance = visibleBalances.length ? Math.min(...visibleBalances) : 0
-  const maxBalance = visibleBalances.length ? Math.max(...visibleBalances) : 0
-  const balanceSpan = maxBalance - minBalance
-  // Keep small changes from filling the chart while leaving room for larger moves.
-  const majorUnit = 10 ** (account.value?.currencyExponent ?? 2)
-  const balanceMagnitude = Math.max(Math.abs(minBalance), Math.abs(maxBalance))
-  const minimumSpan = Math.max(majorUnit, balanceMagnitude * 0.05)
-  const axisPadding = Math.ceil(Math.max(balanceSpan * 0.1, (minimumSpan - balanceSpan) / 2))
-  const trendColor = account.value?.nature === 'liability'
-    ? balanceChartToken('--ledger-liability', '#b42318')
-    : balanceChartToken('--ledger-income', '#15803d')
-  const text = balanceChartToken('--text-muted', '#6b7280')
-  const textHeading = balanceChartToken('--text-h', '#111827')
-  const border = balanceChartToken('--border', '#e5e7eb')
-  const grid = balanceChartToken('--border', '#edf0f4')
-  const surface = balanceChartToken('--bg-soft', '#ffffff')
-  const lastPointIndex = Math.max(points.length - 1, 0)
-  const labelCount = points.length <= 7 ? points.length : 7
-  const labelStep = labelCount > 1 ? lastPointIndex / (labelCount - 1) : 1
-  return {
-    animation: false,
-    grid: { top: 14, left: 0, right: balanceTrendValueCount.value === 1 ? 5 : 0, bottom: 28, containLabel: false },
-    tooltip: {
-      trigger: 'axis',
-      axisPointer: { type: 'line', lineStyle: { color: border, type: 'dashed' } },
-      backgroundColor: surface,
-      borderColor: border,
-      extraCssText: 'box-shadow:0 8px 24px rgba(0,0,0,.08);border-radius:8px',
-      textStyle: { color: textHeading, fontSize: 12 },
-      formatter: balanceTooltip,
-    },
-    xAxis: {
-      type: 'category',
-      data: points.map((point) => point.label),
-      boundaryGap: false,
-      axisTick: { show: false },
-      axisLine: { onZero: false, lineStyle: { color: border } },
-      axisLabel: {
-        color: text,
-        fontSize: 11,
-        interval: 0,
-        hideOverlap: true,
-        margin: 10,
-        formatter: (value: string, index: number) => {
-          if (points.length <= 7) return value
-          const nearestLabelIndex = Math.round(index / labelStep) * labelStep
-          return index === 0 || index === lastPointIndex || Math.abs(index - nearestLabelIndex) < 0.01 ? value : ''
-        },
-      },
-    },
-    yAxis: {
-      type: 'value',
-      splitNumber: 3,
-      scale: true,
-      min: minBalance - axisPadding,
-      max: maxBalance + axisPadding,
-      axisLine: { show: false },
-      axisTick: { show: false },
-      axisLabel: { show: false },
-      splitLine: { lineStyle: { color: grid, type: 'dashed' } },
-    },
-    series: [
-      {
-        name: '账户余额',
-        type: 'line',
-        data: balances,
-        smooth: false,
-        symbol: 'circle',
-        symbolSize: 7,
-        showSymbol: balanceTrendValueCount.value === 1,
-        connectNulls: false,
-        lineStyle: { color: trendColor, width: 2.5 },
-        itemStyle: { color: surface, borderColor: trendColor, borderWidth: 2 },
-        areaStyle: { color: trendColor, opacity: .12 },
-      },
-    ],
-  }
-}
-
-function applyBalanceChartOption(): void {
-  balanceTrendChart.value?.setOption(buildBalanceChartOption(), { notMerge: true })
-}
-
-function playBalanceChartAnimation(): void {
-  const chart = balanceTrendChart.value
-  const reveal = balanceTrendReveal.value
-  const pointCount = balanceTrend.value.length
-  if (chart === null || reveal === null || pointCount === 0) return
-  chart.setOption(buildBalanceChartOption(), { notMerge: true })
-  balanceChartRevealAnimation?.cancel()
-  balanceChartRevealAnimation = reveal.animate(
-    [
-      { width: '0%' },
-      { width: '100%' },
-    ],
-    { duration: 1400, easing: 'linear' },
-  )
-  balanceChartRevealAnimation.addEventListener('finish', () => {
-    balanceChartRevealAnimation = null
-  }, { once: true })
-}
-
-function createBalanceChart(): void {
-  const element = balanceTrendPlot.value
-  const reveal = balanceTrendReveal.value
-  const chartWidth = reveal?.parentElement?.clientWidth ?? 0
-  if (element === null || reveal === null || chartWidth === 0) return
-  element.style.width = `${chartWidth}px`
-  if (balanceTrendChart.value?.getDom() === element) return
-  if (balanceTrendChart.value !== null) destroyBalanceChart()
-  balanceTrendChart.value = init(element)
-  if (typeof ResizeObserver === 'function') {
-    balanceTrendResizeObserver = new ResizeObserver(handleBalanceChartResize)
-    balanceTrendResizeObserver.observe(reveal.parentElement ?? reveal)
-  } else {
-    window.addEventListener('resize', handleBalanceChartResize)
-  }
-}
-
-function handleBalanceChartResize(): void {
-  const element = balanceTrendPlot.value
-  const chartWidth = balanceTrendReveal.value?.parentElement?.clientWidth ?? 0
-  if (element !== null && chartWidth > 0) element.style.width = `${chartWidth}px`
-  balanceTrendChart.value?.resize()
-}
-
-function destroyBalanceChart(): void {
-  balanceChartRevealAnimation?.cancel()
-  balanceChartRevealAnimation = null
-  balanceTrendResizeObserver?.disconnect()
-  balanceTrendResizeObserver = null
-  window.removeEventListener('resize', handleBalanceChartResize)
-  balanceTrendChart.value?.dispose()
-  balanceTrendChart.value = null
-}
-
-async function replayBalanceChart(): Promise<void> {
-  const sequence = ++balanceChartRenderSequence
-  destroyBalanceChart()
-  await nextTick()
-  if (sequence !== balanceChartRenderSequence) return
-  if (balanceTrendValueCount.value === 0) {
-    destroyBalanceChart()
-    return
-  }
-  createBalanceChart()
-  playBalanceChartAnimation()
-}
-
-watch(balanceTrend, () => { void replayBalanceChart() }, { flush: 'post' })
-watch(() => theme.value, applyBalanceChartOption, { flush: 'post' })
-onBeforeUnmount(() => {
-  loadSequence += 1
-  balanceChartRenderSequence += 1
-  destroyBalanceChart()
-})
+onBeforeUnmount(invalidateLoads)
+const { balanceTrendIsEmpty } = useAccountBalanceChart(
+  balanceTrendPoints, account, theme, balanceTrendPlot, balanceTrendReveal,
+)
 
 const netMovement = computed(() => {
   if (!movement.value) return 0

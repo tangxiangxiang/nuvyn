@@ -159,6 +159,13 @@ Archived Account
 - Archive 要求 `currentBalanceMinor === 0`。Archive 是可逆状态变更，不删除 Account，不删除 Transaction；历史记录继续保留，归档账户不能用于新的财务操作，之后可以 Restore。
 - UI 中的删除按钮文案是“删除账户”，但它执行的是不可逆的 physical / permanent delete，不是 Archive，也不是回收站。确认弹窗会明确说明操作无法撤销；Account lifecycle 没有 recycle bin。
 
+### 账户详情的状态与生命周期
+
+- `LedgerAccountDetailView` 持有路由账户、账户/历史标志、账户变动汇总、趋势请求/范围和数据，以及编辑与交易详情 Sheet。完整加载并行请求交易历史和余额趋势；编辑、删除及恢复后的刷新由页面协调。交易行布局、滚动与错误提示也留在页面。
+- `useAccountTransactionHistory` 只持有当前详情的已加载行、服务端历史余额映射、Cursor、展开范围及请求代次。初次读取 5 条，后续每次请求 10 条；完整刷新按当前展开数量重新读取，单次最多 200 条。它不读取 Store 的最近一次响应缓存，不排序或重算余额；历史余额来自 `transactionBalances`，缺项仍显示 `—`。
+- `useAccountBalanceChart` 只消费服务端趋势点和账户展示所需字段，使用页面提供的绘图区 refs，持有 ECharts 实例、动画、ResizeObserver/窗口监听及销毁。新趋势数据按原策略重建图表，主题刷新只应用 Option；单独追加交易不请求或重建趋势图。渲染空值、坐标轴与 tooltip 仍遵循原规则。
+- 账户当前余额及变动汇总、每笔交易后余额、趋势点的权威仍分别来自 Ledger 服务端的账户交易与余额趋势投影。新增模块不拥有领域计算，不互相访问状态。
+
 ### Account domain safety rule
 
 物理删除最终由服务端根据账户是否存在任何持久化交易引用决定：
