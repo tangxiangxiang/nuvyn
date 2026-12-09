@@ -29,6 +29,12 @@ const response = (fields: Record<string, unknown> = {}) => JSON.stringify({
   accountEvidence: null, fromAccountEvidence: null, toAccountEvidence: null,
   fee: null, feeMode: null, date: null, time: null, timeEvidence: null, payee: null, location: null, note: null, ...fields,
 })
+const repaymentText = '用工行还招行信用卡本金1200元，利息25元'
+const repaymentFields = {
+  type: 'repayment', fromAccount: 'icbc', fromAccountEvidence: '工行',
+  toAccount: 'visa', toAccountEvidence: '招行信用卡', amount: '1200', fee: '25',
+}
+
 const profile: AiRuntimeConfig = { provider: 'openai', model: 'mock-model', source: 'db', apiKey: 'test-key' }
 
 function makeRoute(text = response()) {
@@ -58,6 +64,46 @@ describe('Ledger bookkeeping output', () => {
     ['adjustment', '把现金余额调整至0元', { account: '现金', amount: '0' }, { accountId: 'cash', amount: '0.00', categoryId: null }],
   ])('validates %s with authoritative field semantics', (type, source, fields, expected) => {
     expect(parseBookkeepingOutput(response({ type, ...fields }), context, source)).toMatchObject({ type, ...expected })
+  })
+
+  it.each([
+    [repaymentText, '1200', '25', '1200.00', '25.00'],
+    ['用工行还招行信用卡本金1800元，减免利息0.01元', '1800', '-0.01', '1800.00', '-0.01'],
+    ['用工行还招行信用卡1200元，无利息', '1200', '0', '1200.00', '0.00'],
+    ['用工行还招行信用卡，利息25元，本金还不确定', null, '25', null, '25.00'],
+  ])('keeps repayment principal and interest separate for %s', (source, amount, fee, expectedAmount, expectedFee) => {
+    expect(parseBookkeepingOutput(response({ ...repaymentFields, amount, fee }), context, source)).toMatchObject({
+      type: 'repayment', accountId: null, fromAccountId: 'icbc', toAccountId: 'visa',
+      amount: expectedAmount, fee: expectedFee, feeMode: null,
+    })
+  })
+
+  it.each([
+    ['from', 'icbc', '工商银行', null, 'visa'],
+    ['to', 'visa', '招商银行信用卡', 'icbc', null],
+  ] as const)('rejects an ambiguous %s repayment account even when the model selected an ID', (_side, id, name, fromAccountId, toAccountId) => {
+    const duplicate = context.accounts.find(account => account.id === id)!
+    const ambiguous = { ...context, accounts: [...context.accounts, { ...duplicate, name, id: 'duplicate' }] }
+    expect(parseBookkeepingOutput(response(repaymentFields), ambiguous, repaymentText)).toMatchObject({
+      fromAccountId, toAccountId,
+    })
+  })
+
+  it('leaves a semantically ambiguous side unset without discarding the other side', () => {
+    const ambiguous = { ...context, accounts: [
+      ...context.accounts, { id: 'icbc2', name: '工商银行二卡', nature: 'asset' as const },
+    ] }
+    expect(parseBookkeepingOutput(response({ ...repaymentFields, fromAccount: null, fromAccountEvidence: null }), ambiguous, repaymentText))
+      .toMatchObject({ fromAccountId: null, toAccountId: 'visa' })
+  })
+
+  it('rejects ungrounded evidence and accounts in the wrong repayment roles', () => {
+    expect(parseBookkeepingOutput(response({ ...repaymentFields, fromAccountEvidence: '工商银行', toAccountEvidence: '招商银行信用卡' }), context, repaymentText))
+      .toMatchObject({ fromAccountId: null, toAccountId: null })
+    expect(parseBookkeepingOutput(response({
+      ...repaymentFields, fromAccount: 'visa', fromAccountEvidence: '招行信用卡', toAccount: 'icbc', toAccountEvidence: '工行',
+    }), context, '用招行信用卡还工行本金1200元，利息25元'))
+      .toMatchObject({ fromAccountId: null, toAccountId: null })
   })
 
   it('calculates refund expressions without floating point and clears invalid amounts', () => {
@@ -152,6 +198,22 @@ describe('Ledger bookkeeping route', () => {
     expect(Object.keys(JSON.parse(options.user)).sort()).toEqual(['accounts', 'categories', 'currency', 'text', 'timezone', 'today'])
     expect(options.user).not.toContain(profile.apiKey)
     expect(JSON.parse(options.user).accounts[0]).toEqual({ id: 'wx', name: '微信零钱', nature: 'asset' })
+  })
+
+  it('passes a grounded repayment response through the draft endpoint in one request', async () => {
+    const { request, complete } = makeRoute(response(repaymentFields))
+    const result = await request({ text: repaymentText })
+    expect(result.status).toBe(200)
+    expect(await result.json()).toMatchObject({
+      type: 'repayment', fromAccountId: 'icbc', toAccountId: 'visa', amount: '1200.00', fee: '25.00', feeMode: null,
+    })
+    expect(complete).toHaveBeenCalledTimes(1)
+    const options = complete.mock.calls[0]![0]
+    expect(options.singleRequest).toBe(true)
+    expect(JSON.parse(options.user)).toMatchObject({ text: repaymentText, accounts: expect.arrayContaining([
+      { id: 'icbc', name: '工商银行', nature: 'asset' },
+      { id: 'visa', name: '招商银行信用卡', nature: 'liability' },
+    ]) })
   })
 
   it('does not prefill a candidate archived during recognition', async () => {

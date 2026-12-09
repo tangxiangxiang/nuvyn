@@ -34,8 +34,21 @@ common short names, nicknames, English/Chinese or descriptions semantically (e.g
 these are examples, not new accounts. Copy the shortest exact phrase from the input that identifies each
 account into its corresponding Evidence field. Bare 微信支付/支付宝支付/WeChat Pay/Alipay are channels,
 not proof of a balance, card, or credit product. If a channel and actual funding method are both stated,
-use the actual method as evidence. If several candidates fit, or none fits, return null. Repayments:
-asset → liability; withdrawals: asset → asset. Never return a made-up ID.
+use the actual method as evidence. If several candidates fit, or none fits, return null for that side.
+Withdrawals: asset → asset. Never return a made-up ID.
+
+Credit card or loan repayment (还信用卡、还贷款) is type "repayment", not a purchase or ordinary
+transfer. In "用 A 还 B", A funds the payment (fromAccount, asset) and B is the debt being paid
+(toAccount, liability). Resolve each side separately by its role and original wording: for 招行信用卡
+choose the matching liability account, not a 招行 bank/deposit account. Return the real candidate IDs,
+quoting "工行" and "招行信用卡" as fromAccountEvidence and toAccountEvidence when those are the words
+in the input. Do not expand those quotes to full bank names. Leave a side null if it is ambiguous.
+Repayment examples, assuming unique matching accounts:
+- "用工行还招行信用卡本金1200元，利息25元" → amount "1200", fee "25" (not amount "1225").
+- "用工行还招行信用卡本金1800元，减免利息0.01元" → amount "1800", fee "-0.01".
+- "用工行还招行信用卡1200元，无利息" → amount "1200", fee "0".
+- If only the interest or a combined total is known and principal is unclear, amount is null.
+For all repayments feeMode is null. Never compute actual debit here.
 
 Category: choose an existing ID of the matching kind by transaction meaning, not just by word overlap.
 Prefer the most specific applicable candidate (such as 汽车充电 over 交通), otherwise an appropriate

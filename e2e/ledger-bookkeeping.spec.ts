@@ -65,6 +65,72 @@ for (const width of [1280, 430]) {
   })
 }
 
+test('a complete AI repayment draft preserves both accounts, principal, and interest', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  const { currency } = await ensurePeriodNavigationFixtures(request)
+  const suffix = crypto.randomUUID()
+  const createAccount = async (account: { name: string; type: 'bank' | 'credit_card'; nature: 'asset' | 'liability' }) => {
+    const name = `${account.name}-${suffix}`
+    const created = await request.post('/api/ledger/accounts', {
+      data: { ...account, name, openingBalanceMinor: 500_000, openingDate: '2026-01-01', currency, note: '' },
+      headers: { 'Idempotency-Key': `bookkeeping-repayment-${account.type}-${suffix}` },
+    })
+    expect(created.status(), await created.text()).toBe(201)
+    return { id: (await created.json() as { id: string }).id, name }
+  }
+  const [bank, credit] = await Promise.all([
+    createAccount({ name: '工商银行', type: 'bank', nature: 'asset' }),
+    createAccount({ name: '招商银行信用卡', type: 'credit_card', nature: 'liability' }),
+  ])
+  const balances = async () => {
+    const accounts = await getAccounts(request)
+    const balanceOf = (id: string) => accounts.find(account => account.id === id)!.currentBalanceMinor
+    return [balanceOf(bank.id), balanceOf(credit.id)] as const
+  }
+  const before = await balances()
+  const text = '用工行还招行信用卡本金1200元，利息25元'
+  let writeCount = 0
+  page.on('request', value => {
+    if (value.method() === 'POST' && new URL(value.url()).pathname === '/api/ledger/transactions') writeCount++
+  })
+  await page.route('**/api/ledger/bookkeeping', async route => {
+    expect(route.request().postDataJSON()).toEqual({ text })
+    const repayment: LedgerBookkeepingDraft = {
+      ...draft, type: 'repayment', amount: '1200.00', fee: '25.00',
+      fromAccountId: bank.id, toAccountId: credit.id, payee: '', note: '', location: '',
+    }
+    await route.fulfill({ json: repayment })
+  })
+
+  await page.goto('/ledger')
+  await page.getByTestId('ledger-bookkeeping-button').click()
+  const dialog = page.getByRole('dialog', { name: 'AI 记账' })
+  await dialog.getByRole('textbox', { name: '交易描述' }).fill(text)
+  await dialog.getByRole('button', { name: '识别' }).click()
+  const sheet = page.getByTestId('ledger-transaction-sheet')
+  await expect(sheet.getByRole('radio', { name: '还款', exact: true })).toBeChecked()
+  await expect(sheet.getByRole('combobox', { name: '转出账户' })).toContainText(bank.name)
+  await expect(sheet.getByRole('combobox', { name: '转入账户' })).toContainText(credit.name)
+  await expect(sheet.locator('input[name="amount"]')).toHaveValue('1200.00')
+  await expect(sheet.locator('input[name="feeAmount"]')).toHaveValue('25.00')
+  expect(writeCount).toBe(0)
+  expect(await balances()).toEqual(before)
+
+  const saved = page.waitForResponse(value =>
+    value.request().method() === 'POST' && new URL(value.url()).pathname === '/api/ledger/transactions')
+  await sheet.getByRole('button', { name: '保存', exact: true }).click()
+  const result = await saved
+  expect(result.status(), await result.text()).toBe(201)
+  expect(result.request().postDataJSON()).toMatchObject({
+    type: 'transfer', transferKind: 'repayment', fromAccountId: bank.id, toAccountId: credit.id,
+    amountMinor: 120_000, feeMinor: 2_500,
+  })
+  expect(result.request().postDataJSON()).not.toHaveProperty('feeMode')
+  await expect(sheet).toHaveCount(0)
+  expect(writeCount).toBe(1)
+  expect(await balances()).toEqual([before[0] - 122_500, before[1] - 120_000])
+})
+
 test('duplicate requests, a late cancelled result, and provider failure cannot open a stale draft', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
   let count = 0
