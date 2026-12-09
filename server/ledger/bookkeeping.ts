@@ -17,7 +17,7 @@ export interface BookkeepingContext {
 }
 
 const outputFields = [
-  'type', 'amount', 'totalDebit', 'account', 'accountEvidence', 'category',
+  'type', 'amount', 'totalDebit', 'receivedAmount', 'account', 'accountEvidence', 'category',
   'fromAccount', 'fromAccountEvidence', 'toAccount', 'toAccountEvidence',
   'fee', 'feeMode', 'date', 'time', 'timeEvidence', 'payee', 'location', 'note',
 ] as const
@@ -35,7 +35,12 @@ these are examples, not new accounts. Copy the shortest exact phrase from the in
 account into its corresponding Evidence field. Bare 微信支付/支付宝支付/WeChat Pay/Alipay are channels,
 not proof of a balance, card, or credit product. If a channel and actual funding method are both stated,
 use the actual method as evidence. If several candidates fit, or none fits, return null for that side.
-Withdrawals: asset → asset. Never return a made-up ID.
+Withdrawals (提现, cash out) are type "withdrawal", asset → asset, not ordinary transfers. In
+"微信提现到工行" or "支付宝提现到招行", the service is the actual source balance, not a payment
+channel: select its unique active asset account, quote the service as fromAccountEvidence and the
+receiving account separately. Never use 花呗 or another credit product for a withdrawal. In
+"微信支付25元" the balance is not established; in "微信支付从工行扣款" the actual account is 工行.
+Never return a made-up ID.
 
 Credit card or loan repayment (还信用卡、还贷款) is type "repayment", not a purchase or ordinary
 transfer. In "用 A 还 B", A funds the payment (fromAccount, asset) and B is the debt being paid
@@ -83,10 +88,21 @@ for charged/refunded (e.g. "20-5.28"), not a computed net. Amount is principal f
 amount for withdrawal, and TARGET balance for adjustment. If the principal is unclear, leave amount
 null even when totalDebit is known. Fee is
 separately stated, negative only for a repayment rebate; if mentioned but unclear, use "unresolved".
-FeeMode only for withdrawal: "extra" or "deducted" if explicit. Never assume an unresolved fee is zero.
+For withdrawals, leave amount null if only the net received amount is given. Put an explicitly
+stated net receipt (实际到账) into receivedAmount; otherwise use null, also for every other type.
+Do not calculate net receipts or alter the original requested amount. For feeMode, use "deducted"
+if explicitly taken out of the requested amount, "extra" if explicitly charged separately, null
+if not stated, or "unresolved" if competing or unclear descriptions of the mode were given.
+For "提现1000元，实际到账990元，手续费10元", return amount "1000", receivedAmount "990", fee "10",
+feeMode null; the server checks the figures. For all other types feeMode is null. Never assume an
+unresolved fee is zero.
 Date: "today", "yesterday", "day-before-yesterday", explicit YYYY-MM-DD, "unresolved" for unclear
 specified dates, or null if absent. Use the supplied local date and timezone. Time: HH:MM only for a
 stated clock time; copy that shortest exact phrase to timeEvidence. E.g. "下午三点半" → "15:30".
+In clock context, "今天10.31", "今天10:31", "今天10：31", and "今天10点31分" all mean "10:31"
+today. Quote the original clock token, not a normalized substitute. "10.31元" is an amount;
+"10.31日" and "10月31日" are dates, not clock times. Use "unresolved" if a dot expression could
+reasonably be a clock or a date/amount and the context does not resolve it.
 For an explicitly intended but imprecise time, such as "大概九点左右", return "unresolved". Meals and
 incidental day periods ("早餐", "午餐", "晚上吃饭") do not imply a specific time: use null time and
 timeEvidence. Do not fill date/time defaults.`
@@ -135,15 +151,43 @@ function matchAccount(
   evidence: string | null,
   candidates: readonly Candidate[],
   source: string,
+  withdrawalSource = false,
 ): string | null {
   const id = matchCandidate(reference, candidates, evidence === reference ? groundQuote(evidence, source) : undefined)
   if (!id) return null
   // An exact literal name is a fallback if supplied by the model instead of an ID.
   const anchor = groundQuote(evidence, source) || (reference !== id ? groundQuote(reference, source) : '')
-  if (!anchor || isBarePaymentChannel(anchor)) return null
+  if (!anchor) return null
+  // A named source in a withdrawal clause is different from a bare payment channel.
+  // Only accept an unqualified service name when it identifies one asset candidate.
+  const cashOut = /^(?:用|通过|使用)?(微信|支付宝)(?:提现)?$/u.exec(normalizedName(anchor).replace(/\s+/gu, ''))
+  if (withdrawalSource && cashOut && normalizedName(source).replace(/\s+/gu, '').includes(`${cashOut[1]}提现`)) {
+    const matches = candidates.filter(candidate => normalizedName(candidate.name).includes(cashOut[1]!))
+    return matches.length === 1 && matches[0]!.id === id ? id : null
+  }
+  if (isBarePaymentChannel(anchor) || cashOut) return null
   const exactNames = candidates.filter(candidate => normalizedName(candidate.name) === normalizedName(anchor))
   if (exactNames.length > 1 || (exactNames.length === 1 && exactNames[0]!.id !== id)) return null
   return id
+}
+
+const approximateClock = /左右|大概|约莫|大约|[上下]浮动|\b(?:around|about|roughly)\b/iu
+const dottedClockContext = /(?:今天|今日|今早|今晚|昨天|昨日|昨晚|前天|早上|上午|中午|下午|晚上|凌晨|(?:时间|时刻)[:：]?|\bat)\s*(?:大概|大约|约莫|约)?\s*$/iu
+
+function dottedClocks(source: string) {
+  const normalized = source.normalize('NFKC')
+  return [...normalized.matchAll(/(?<![\d.])(\d{1,2})\.(\d{2})(?![\d.])/gu)].flatMap(match => {
+    const before = normalized.slice(0, match.index)
+    const after = normalized.slice(match.index + match[0].length)
+    // Inspect the surrounding source, not just the model's quoted digits.
+    if (/(?:[￥¥$€£])\s*$/u.test(before) || /^\s*(?:元|块|角|分|日|号|月|年|%|人民币|CNY\b|USD\b)/iu.test(after)) return []
+    return [{
+      token: match[0], time: `${match[1]!.padStart(2, '0')}:${match[2]}`,
+      contextual: dottedClockContext.test(before),
+      leading: before.trim() === '',
+      approximate: /(?:约|大概|大约|约莫)\s*$/u.test(before) || /^\s*(?:左右|上下|前后)/u.test(after),
+    }]
+  })
 }
 
 function hasExplicitClock(quote: string): boolean {
@@ -186,6 +230,18 @@ function resolveRepaymentPrincipal(
   return isPositiveMinor(derived) && (principal === null || principal === derived) ? derived : null
 }
 
+function resolveWithdrawalFeeMode(
+  statedMode: LedgerBookkeepingDraft['feeMode'], requested: number | null,
+  reportedReceived: string | null, fee: number | null, currency: string,
+): LedgerBookkeepingDraft['feeMode'] {
+  if (reportedReceived === null || statedMode === ledgerBookkeepingUnresolved) return statedMode
+  const received = decimal(reportedReceived, currency)
+  if (requested === null || received === null || received <= 0 || fee === null || fee < 0) return ledgerBookkeepingUnresolved
+  if (fee === 0) return received === requested ? statedMode : ledgerBookkeepingUnresolved
+  const observed = received === requested - fee ? 'deducted' : received === requested ? 'extra' : null
+  return observed && (statedMode === null || statedMode === observed) ? observed : ledgerBookkeepingUnresolved
+}
+
 export function parseBookkeepingOutput(text: string, context: BookkeepingContext, source = ''): LedgerBookkeepingDraft | null {
   if (text.length > 4096) return null
   let data: unknown
@@ -201,11 +257,11 @@ export function parseBookkeepingOutput(text: string, context: BookkeepingContext
   const result = fields as Record<typeof outputFields[number], string | null>
   if (!ledgerBookkeepingTypes.some(kind => kind === result.type)) return null
   const type = result.type as LedgerBookkeepingType
-  if (result.feeMode !== null && result.feeMode !== 'extra' && result.feeMode !== 'deducted') return null
+  if (result.feeMode !== null && result.feeMode !== 'extra' && result.feeMode !== 'deducted' && result.feeMode !== ledgerBookkeepingUnresolved) return null
   const isTransfer = type === 'transfer' || type === 'withdrawal' || type === 'repayment'
   const accounts = context.accounts
   const fromAccountId = isTransfer ? matchAccount(result.fromAccount, result.fromAccountEvidence,
-    accounts.filter(account => type === 'transfer' || account.nature === 'asset'), source) : null
+    accounts.filter(account => type === 'transfer' || account.nature === 'asset'), source, type === 'withdrawal') : null
   const to = isTransfer ? matchAccount(result.toAccount, result.toAccountEvidence, accounts.filter(account => type === 'transfer'
     || (type === 'withdrawal' ? account.nature === 'asset' : account.nature === 'liability')), source) : null
   const accountId = isTransfer ? null : matchAccount(result.account, result.accountEvidence, accounts, source)
@@ -222,17 +278,29 @@ export function parseBookkeepingOutput(text: string, context: BookkeepingContext
       ? evaluateLedgerAmountExpression(result.amount.trim().replace(/\s*([+-])\s*/g, '$1'), context.currency) : null
     amountMinor = sum?.status === 'complete' && sum.amountMinor > 0 ? sum.amountMinor : null
   }
+  const feeMode = type === 'withdrawal'
+    ? resolveWithdrawalFeeMode(result.feeMode, amountMinor, result.receivedAmount, feeMinor, context.currency) : null
+  // For zero fee there is no mode control. A conflicting receipt must leave the amount for review instead.
+  if (type === 'withdrawal' && result.receivedAmount !== null && feeMinor === 0 && feeMode === ledgerBookkeepingUnresolved) amountMinor = null
   const amount = amountMinor === null ? null : formatMinorToDecimal(amountMinor, context.currency)
+  const missingWithdrawalFee = type === 'withdrawal' && feeMode === ledgerBookkeepingUnresolved && result.fee === null
   const missingInterestForTotal = type === 'repayment' && result.totalDebit !== null && result.fee === null
-  const fee = (type !== 'withdrawal' && type !== 'repayment') || (result.fee === null && !missingInterestForTotal) ? null
+  const fee = (type !== 'withdrawal' && type !== 'repayment') || (result.fee === null && !missingInterestForTotal && !missingWithdrawalFee) ? null
     : feeMinor === null || (type !== 'repayment' && feeMinor < 0) ? ledgerBookkeepingUnresolved
       : formatMinorToDecimal(feeMinor, context.currency)
   const date = resolveDate(result.date, context)
   let time = result.time && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(result.time) ? result.time : null
   const timeQuote = groundQuote(result.timeEvidence, source)
-  const ungroundedClock = time !== null && !hasExplicitClock(timeQuote)
-  const approximateClock = /左右|大概|约莫|大约|\b(?:around|about|roughly)\b/iu.test(timeQuote)
-  if (ungroundedClock || approximateClock) time = null
+  const dots = dottedClocks(source)
+  const quotedDots = dots.filter(dot => timeQuote.normalize('NFKC').includes(dot.token))
+  const explicitClock = hasExplicitClock(timeQuote)
+  const acceptedDot = quotedDots.length === 1 && quotedDots[0]!.contextual
+    && !quotedDots[0]!.approximate && quotedDots[0]!.time === time
+  const ungroundedClock = time !== null && !explicitClock && !acceptedDot
+  if (ungroundedClock || approximateClock.test(timeQuote)) time = null
+  // An explicit source clock may have been omitted or mistranscribed by the model.
+  const needsClockReview = dots.some(dot => dot.contextual || dot.leading) || quotedDots.length > 0
+    || hasExplicitClock(source) || (result.time !== null && !ungroundedClock)
   if (time) {
     try {
       const civil = Temporal.PlainDateTime.from(`${date ?? ledgerLocalDateForInstant(context.now, context.timezone)}T${time}`)
@@ -246,9 +314,9 @@ export function parseBookkeepingOutput(text: string, context: BookkeepingContext
   const note = detail === payee || ((accountId || fromAccountId) && isBarePaymentChannel(detail)) ? '' : detail
   return {
     type, amount, accountId, categoryId, fromAccountId, toAccountId: to === fromAccountId ? null : to,
-    fee, feeMode: type === 'withdrawal' ? result.feeMode : null,
+    fee, feeMode,
     date, time, needsDateTime: (result.date !== null && date === null)
-      || (result.time !== null && time === null && !ungroundedClock),
+      || (time === null && needsClockReview),
     payee, location: type === 'adjustment' ? '' : groundQuote(result.location, source), note,
   }
 }

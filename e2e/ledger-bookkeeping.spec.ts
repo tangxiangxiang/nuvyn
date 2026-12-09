@@ -163,6 +163,82 @@ test('AI repayment keeps the resolved principal and requires manual entry when a
   }
 })
 
+test('AI withdrawal keeps the manual fee default and requires a choice for a conflicting mode', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  const { currency } = await ensurePeriodNavigationFixtures(request)
+  const suffix = crypto.randomUUID()
+  const createAccount = async (type: 'wallet' | 'bank', name: string, openingBalanceMinor: number) => {
+    const response = await request.post('/api/ledger/accounts', {
+      data: { type, name: `${name}-${suffix}`, nature: 'asset', currency, openingBalanceMinor, openingDate: '2026-01-01', note: '' },
+      headers: { 'Idempotency-Key': `bookkeeping-withdrawal-${type}-${suffix}` },
+    })
+    expect(response.status(), await response.text()).toBe(201)
+    return (await response.json() as { id: string }).id
+  }
+  const [wallet, bank] = await Promise.all([
+    createAccount('wallet', '微信零钱', 500_000),
+    createAccount('bank', '工商银行', 0),
+  ])
+  const text = '今天10.31 微信提现1000到工商银行，手续费10'
+  let feeMode: LedgerBookkeepingDraft['feeMode'] = 'unresolved'
+  let writes = 0
+  page.on('request', req => {
+    if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/ledger/transactions') writes++
+  })
+  await page.route('**/api/ledger/bookkeeping', route => {
+    const withdrawal: LedgerBookkeepingDraft = {
+      ...draft, type: 'withdrawal', amount: '1000.00', fee: '10.00', feeMode, fromAccountId: wallet, toAccountId: bank,
+      date: '2026-12-08', time: '10:31', payee: '', note: '', location: '',
+    }
+    return route.fulfill({ json: withdrawal })
+  })
+
+  await page.goto('/ledger')
+  const sheet = page.getByTestId('ledger-transaction-sheet')
+  const dialog = page.getByRole('dialog', { name: 'AI 记账' })
+  const recognize = async (description: string) => {
+    await page.getByTestId('ledger-bookkeeping-button').click()
+    await dialog.getByRole('textbox', { name: '交易描述' }).fill(description)
+    await dialog.getByRole('button', { name: '识别' }).click()
+    await expect(sheet.getByRole('radio', { name: '提现', exact: true })).toBeChecked()
+  }
+  const save = sheet.getByRole('button', { name: '保存', exact: true })
+  await recognize('微信提现1000到工商银行，手续费10，到账990元，但说另扣')
+  await expect(sheet.getByRole('button', { name: '选择手续费方式', exact: true })).toBeVisible()
+  await expect(sheet.locator('.ledger-received-amount')).toHaveCount(0)
+  await save.click()
+  await expect(page.getByText('请选择手续费方式。', { exact: true })).toBeVisible()
+  expect(writes).toBe(0)
+  await sheet.getByRole('button', { name: '关闭记账窗口' }).click()
+  await expect(sheet).toHaveCount(0)
+
+  feeMode = null
+  await recognize(text)
+  await expect(sheet.getByRole('button', { name: '修改手续费方式：从提现金额中扣除' })).toBeVisible()
+  await expect(sheet.locator('input[name="amount"]')).toHaveValue('1000.00')
+  await expect(sheet.locator('input[name="feeAmount"]')).toHaveValue('10.00')
+  await expect(sheet.getByTestId('ledger-transaction-occurred-at').locator('input')).toHaveValue('2026-12-08 10:31')
+  await expect(sheet.locator('input[name="payee"]')).toHaveCount(0)
+  await expect(sheet.locator('textarea[name="note"]')).toHaveValue('')
+  await expect(sheet.locator('.ledger-received-amount')).toContainText('990')
+  expect(writes).toBe(0)
+
+  const saved = page.waitForResponse(value =>
+    value.request().method() === 'POST' && new URL(value.url()).pathname === '/api/ledger/transactions')
+  await save.click()
+  const result = await saved
+  expect(result.status(), await result.text()).toBe(201)
+  expect(result.request().postDataJSON()).toMatchObject({
+    type: 'transfer', transferKind: 'withdrawal', fromAccountId: wallet, toAccountId: bank,
+    amountMinor: 100_000, feeMinor: 1_000, feeMode: 'deducted', payee: '', note: '',
+  })
+  expect(await result.json()).toMatchObject({ amountMinor: 99_000, payee: '' })
+  const accounts = await getAccounts(request)
+  expect(accounts.find(account => account.id === wallet)?.currentBalanceMinor).toBe(400_000)
+  expect(accounts.find(account => account.id === bank)?.currentBalanceMinor).toBe(99_000)
+  expect(writes).toBe(1)
+})
+
 test('duplicate requests, a late cancelled result, and provider failure cannot open a stale draft', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
   let count = 0

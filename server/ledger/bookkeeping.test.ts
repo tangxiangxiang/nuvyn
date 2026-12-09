@@ -25,7 +25,7 @@ const context: BookkeepingContext = {
   ],
 }
 const response = (fields: Record<string, unknown> = {}) => JSON.stringify({
-  type: 'expense', amount: '8', totalDebit: null, account: null, category: null, fromAccount: null, toAccount: null,
+  type: 'expense', amount: '8', totalDebit: null, receivedAmount: null, account: null, category: null, fromAccount: null, toAccount: null,
   accountEvidence: null, fromAccountEvidence: null, toAccountEvidence: null,
   fee: null, feeMode: null, date: null, time: null, timeEvidence: null, payee: null, location: null, note: null, ...fields,
 })
@@ -34,6 +34,12 @@ const repaymentTotalText = '用工行还招行信用卡，利息25元，一共�
 const repaymentFields = {
   type: 'repayment', fromAccount: 'icbc', fromAccountEvidence: '工行',
   toAccount: 'visa', toAccountEvidence: '招行信用卡', amount: '1200', fee: '25',
+}
+
+const withdrawalText = '今天10.31 微信提现1000到工商银行，手续费10'
+const withdrawalFields = {
+  type: 'withdrawal', amount: '1000', fee: '10',
+  fromAccount: 'wx', fromAccountEvidence: '微信', toAccount: 'icbc', toAccountEvidence: '工商银行',
 }
 
 const profile: AiRuntimeConfig = { provider: 'openai', model: 'mock-model', source: 'db', apiKey: 'test-key' }
@@ -150,6 +156,94 @@ describe('Ledger bookkeeping output', () => {
       .toMatchObject({ type, payee: '', note: note ?? '' })
   })
 
+  it.each([
+    ['今天10.31', '10.31', '10:31', '2026-12-08'],
+    ['今天10:31', '10:31', '10:31', '2026-12-08'],
+    ['今天10：31', '10：31', '10:31', '2026-12-08'],
+    ['今天10点31分', '10点31分', '10:31', '2026-12-08'],
+    ['昨天下午三点半', '下午三点半', '15:30', '2026-12-07'],
+  ])('keeps the grounded withdrawal clock in %s', (prefix, timeEvidence, time, expectedDate) => {
+    expect(parseBookkeepingOutput(response({
+      ...withdrawalFields, date: prefix.startsWith('昨天') ? 'yesterday' : 'today', time, timeEvidence,
+    }), context, `${prefix} 微信提现1000到工商银行，手续费10`)).toMatchObject({
+      type: 'withdrawal', fromAccountId: 'wx', toAccountId: 'icbc', amount: '1000.00', fee: '10.00',
+      date: expectedDate, time, needsDateTime: false, feeMode: null, payee: '', note: '', location: '',
+    })
+  })
+
+  it.each([
+    ['今天10.31元的午餐，用微信支付', '10.31', '10:31', false],
+    ['10.31 日微信提现1000元到工商银行', '10.31', '10:31', false],
+    ['10月31日微信提现1000元到工商银行', '10月31日', '10:31', false],
+    ['10.31 微信提现1000到工商银行', '10.31', '10:31', true],
+    ['10.31 微信提现1000到工商银行', null, null, true],
+    ['今天约10.31 微信提现1000到工商银行', '10.31', '10:31', true],
+    ['今天10.31左右 微信提现1000到工商银行', '10.31', '10:31', true],
+    ['今天10.31 微信提现1000到工商银行', '10.31', '10:13', true],
+    ['今天10.31 微信提现1000到工商银行', null, null, true],
+  ])('does not silently guess a clock for %s', (source, timeEvidence, time, needsDateTime) => {
+    expect(parseBookkeepingOutput(response({ date: 'today', time, timeEvidence }), context, source))
+      .toMatchObject({ time: null, needsDateTime })
+  })
+
+  it.each([
+    ['微信提现1000到工行，从提现金额中扣除10元手续费', { feeMode: 'deducted' }, 'deducted', '10.00'],
+    ['微信提现1000到工行，另外扣10元手续费', { feeMode: 'extra' }, 'extra', '10.00'],
+    ['微信提现1000到工行，实际到账990元，手续费10元', { receivedAmount: '990' }, 'deducted', '10.00'],
+    ['微信提现1000到工行，实际到账1000元，手续费10元', { receivedAmount: '1000' }, 'extra', '10.00'],
+    ['微信提现1000到工行，可能是扣10元也可能是另收', { feeMode: 'unresolved' }, 'unresolved', '10.00'],
+    ['微信提现1000到工行，到账990元，另外扣10元', { feeMode: 'extra', receivedAmount: '990' }, 'unresolved', '10.00'],
+    ['微信提现1000到工行，到账995元，扣10元', { receivedAmount: '995' }, 'unresolved', '10.00'],
+    ['微信提现1000到工行，到账990元，费用不详', { receivedAmount: '990', fee: null }, 'unresolved', 'unresolved'],
+  ])('checks withdrawal fee semantics for %s', (source, fields, feeMode, fee) => {
+    expect(parseBookkeepingOutput(response({ ...withdrawalFields, toAccountEvidence: '工行', ...fields }), context, source))
+      .toMatchObject({ type: 'withdrawal', fromAccountId: 'wx', toAccountId: 'icbc', amount: '1000.00', fee, feeMode })
+  })
+
+  it('accepts a unique balance for an explicit cash-out, without guessing the source of a payment', () => {
+    const alipay = parseBookkeepingOutput(response({
+      type: 'withdrawal', amount: '500', fee: '0', fromAccount: 'ali', fromAccountEvidence: '支付宝提现',
+      toAccount: 'cmb', toAccountEvidence: '招行',
+    }), context, '支付宝提现500到招行，无手续费')
+    expect(alipay).toMatchObject({ type: 'withdrawal', fromAccountId: 'ali', toAccountId: 'cmb', fee: '0.00', feeMode: null })
+    expect(parseBookkeepingOutput(response({
+      ...withdrawalFields, date: '2026-10-31', time: '10:31', timeEvidence: '10月31日',
+    }), context, '10月31日微信提现1000元到工商银行')).toMatchObject({
+      fromAccountId: 'wx', toAccountId: 'icbc', date: '2026-10-31', time: null, needsDateTime: false,
+    })
+    const lunch = '今天10.31元的午餐，用微信支付'
+    expect(parseBookkeepingOutput(response({
+      type: 'expense', amount: '10.31', account: 'wx', accountEvidence: '微信支付', time: '10:31', timeEvidence: '10.31',
+    }), context, lunch)).toMatchObject({ type: 'expense', amount: '10.31', accountId: null, time: null })
+    expect(parseBookkeepingOutput(response({ account: 'icbc', accountEvidence: '工行' }), context, '微信支付从工行扣款'))
+      .toMatchObject({ accountId: 'icbc' })
+  })
+
+  it('keeps withdrawal source evidence role-bound, active, and unambiguous', () => {
+    const ambiguous = { ...context, accounts: [
+      ...context.accounts, { id: 'wx2', name: '另一张微信零钱', nature: 'asset' as const },
+    ] }
+    expect(parseBookkeepingOutput(response(withdrawalFields), ambiguous, withdrawalText)?.fromAccountId).toBeNull()
+    expect(parseBookkeepingOutput(response(withdrawalFields), { ...context, accounts: context.accounts.filter(a => a.id !== 'wx') },
+      withdrawalText)?.fromAccountId).toBeNull()
+    expect(parseBookkeepingOutput(response({ ...withdrawalFields, fromAccount: 'cash' }), context, withdrawalText)?.fromAccountId).toBeNull()
+    expect(parseBookkeepingOutput(response({ ...withdrawalFields, fromAccount: 'huabei', fromAccountEvidence: '支付宝' }),
+      context, '支付宝提现1000到工商银行')?.fromAccountId).toBeNull()
+    expect(parseBookkeepingOutput(response({ ...withdrawalFields, type: 'transfer' }), context, withdrawalText)?.fromAccountId).toBeNull()
+    expect(parseBookkeepingOutput(response({
+      ...withdrawalFields, fromAccount: 'icbc', fromAccountEvidence: '工商银行', toAccount: 'wx', toAccountEvidence: '微信',
+    }), context, '工商银行提现1000到微信')?.toAccountId).toBeNull()
+    expect(parseBookkeepingOutput(response({ ...withdrawalFields, fromAccountEvidence: '微信提现' }),
+      context, '微信支付后银行卡提现1000元')?.fromAccountId).toBeNull()
+  })
+
+  it('does not invent a requested amount from the receipt or allow an inconsistent zero-fee draft', () => {
+    expect(parseBookkeepingOutput(response({ ...withdrawalFields, amount: null, receivedAmount: '990' }),
+      context, withdrawalText)).toMatchObject({ amount: null, feeMode: 'unresolved' })
+    expect(parseBookkeepingOutput(response({ ...withdrawalFields, fee: '0', receivedAmount: '990' }),
+      context, withdrawalText)).toMatchObject({ amount: null, feeMode: 'unresolved' })
+  })
+
   it('calculates refund expressions without floating point and clears invalid amounts', () => {
     expect(parseBookkeepingOutput(response({ amount: '20 - 5.28' }), context)?.amount).toBe('14.72')
     for (const amount of ['1.001', '90071992547409.91+0.01', '1-2', '1e3', '8元', '1 2', '0']) {
@@ -263,6 +357,22 @@ describe('Ledger bookkeeping route', () => {
       { id: 'icbc', name: '工商银行', nature: 'asset' },
       { id: 'visa', name: '招商银行信用卡', nature: 'liability' },
     ]) })
+  })
+
+  it('passes the grounded withdrawal through the read-only endpoint in one call', async () => {
+    const { request, complete } = makeRoute(response({
+      ...withdrawalFields, date: 'today', time: '10:31', timeEvidence: '10.31', receivedAmount: null,
+    }))
+    const result = await request({ text: withdrawalText })
+    expect(result.status).toBe(200)
+    const draft = await result.json()
+    expect(draft).toMatchObject({
+      type: 'withdrawal', fromAccountId: 'wx', toAccountId: 'icbc', amount: '1000.00', fee: '10.00',
+      date: '2026-12-08', time: '10:31', needsDateTime: false, feeMode: null, payee: '', note: '', location: '',
+    })
+    expect(draft).not.toHaveProperty('receivedAmount')
+    expect(complete).toHaveBeenCalledTimes(1)
+    expect(complete.mock.calls[0]![0].singleRequest).toBe(true)
   })
 
   it('does not prefill a candidate archived during recognition', async () => {

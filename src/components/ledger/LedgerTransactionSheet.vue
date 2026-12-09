@@ -58,7 +58,8 @@ const fromAccountId = ref('')
 const toAccountId = ref('')
 const transferKind = ref<LedgerTransferKind>('general')
 const transferFeeAmount = ref('')
-const transferFeeMode = ref<LedgerTransferFeeMode | null>('deducted')
+const defaultWithdrawalFeeMode = 'deducted'
+const transferFeeMode = ref<LedgerTransferFeeMode | null>(defaultWithdrawalFeeMode)
 const occurredAt = ref('')
 const location = ref('')
 const payee = ref('')
@@ -175,7 +176,8 @@ function resetForm(prefill: LedgerTransactionPrefill | null = null): void {
     fromAccountId.value = ai.fromAccountId ?? ''
     toAccountId.value = ai.toAccountId ?? ''
     transferFeeAmount.value = ai.fee && ai.fee !== ledgerBookkeepingUnresolved ? ai.fee : ''
-    transferFeeMode.value = ai.feeMode
+    transferFeeMode.value = ai.type !== 'withdrawal' || ai.feeMode === ledgerBookkeepingUnresolved
+      ? null : ai.feeMode ?? defaultWithdrawalFeeMode
     payee.value = type.value === 'transfer' || type.value === 'adjustment' ? '' : ai.payee
     location.value = type.value === 'adjustment' ? '' : ai.location
     note.value = ai.note
@@ -229,7 +231,7 @@ watch(transferKind, () => {
     transferFeeAmount.value = ''
     transferFeeMode.value = null
   } else {
-    transferFeeMode.value = transferKind.value === 'withdrawal' ? 'deducted' : null
+    transferFeeMode.value = transferKind.value === 'withdrawal' ? defaultWithdrawalFeeMode : null
   }
 })
 

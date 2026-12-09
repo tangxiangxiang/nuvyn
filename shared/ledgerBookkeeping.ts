@@ -16,7 +16,7 @@ export interface LedgerBookkeepingDraft {
   readonly fromAccountId: string | null
   readonly toAccountId: string | null
   readonly fee: string | null | typeof ledgerBookkeepingUnresolved
-  readonly feeMode: LedgerTransferFeeMode | null
+  readonly feeMode: LedgerTransferFeeMode | null | typeof ledgerBookkeepingUnresolved
   readonly date: string | null
   readonly time: string | null
   readonly needsDateTime: boolean
