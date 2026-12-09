@@ -53,6 +53,21 @@ describe('Search Everywhere document provider', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
+  it('removes hidden documents from metadata and cached body results, then restores discovery after unhide', async () => {
+    let post = makePost('inbox/secret', 'Visible candidate')
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ content: 'uniquebodytoken' }) })))
+    const provider = createDocumentSearchProvider(() => [post])
+    const ready = nextProviderUpdate(provider)
+    expect((await provider('Visible candidate')).results).toHaveLength(1)
+    await ready
+    expect((await provider('uniquebodytoken')).results).toHaveLength(1)
+    post = { ...post, hidden: true }
+    expect((await provider('Visible candidate')).results).toHaveLength(0)
+    expect((await provider('uniquebodytoken')).results).toHaveLength(0)
+    post = { ...post, hidden: false }
+    expect((await provider('Visible candidate')).results).toHaveLength(1)
+  })
+
   it('rebuilds metadata when posts change', async () => {
     let posts = [makePost('inbox/old', 'Old')]
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ content: '' }) })))

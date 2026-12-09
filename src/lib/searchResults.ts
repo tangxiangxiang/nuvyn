@@ -39,7 +39,7 @@ export function createDocumentSearchProvider(input: DocumentPostsInput): SearchP
     if (!query.trim()) return { id: 'files', label: 'Files', results: [] }
 
     const requestEpoch = captureSearchEpoch()
-    const posts = await resolvePosts(input)
+    const posts = (await resolvePosts(input)).filter(post => !post.hidden)
     const nextSignature = postsSignature(posts)
     if (!indexed) {
       buildIndex(posts)

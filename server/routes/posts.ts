@@ -261,7 +261,7 @@ async function uniqueMoveTarget(absPath: string, relPath: string): Promise<{ abs
 }
 
 postRoutes.get('/api/posts', async (c) => {
-  const posts = await listPostsFlat(CONTENT_DIR, metadataDb())
+  const posts = await listPostsFlat(CONTENT_DIR, metadataDb(), true)
   return c.json(posts)
 })
 

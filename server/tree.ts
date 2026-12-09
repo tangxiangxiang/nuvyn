@@ -8,6 +8,8 @@ import type { Database as DatabaseT } from 'better-sqlite3'
 import { getDocumentMetadata } from './documentMetadata.js'
 import { pendingNoteImportFence } from './noteImportJournalRead.js'
 import { classifyDiaryPath } from '../shared/diaryProtocol.js'
+import { readNoteVisibility } from './noteVisibility.js'
+import { createEffectiveNoteVisibility } from '../shared/noteVisibility.js'
 import { naturalPathCompare } from '../shared/linkResolve.js'
 import { NUVYN_NOTE_IMPORT_STAGE_PREFIX, NUVYN_VAULT_DIRECTORY } from './technicalNamespace.js'
 
@@ -144,11 +146,19 @@ export async function listVaultNotePaths(root: string, signal: AbortSignal, db?:
 export async function listPostsFlat(
   rootDir: string = CONTENT_DIR,
   metadataDb: DatabaseT | null = null,
+  includeVisibility = false,
 ): Promise<PostSummary[]> {
   const out: PostSummary[] = []
   const fenced = metadataDb ? pendingNoteImportFence(metadataDb) : undefined
+  const visibility = includeVisibility ? readNoteVisibility(metadataDb) : undefined
+  const isEffectivelyHidden = createEffectiveNoteVisibility()
   for await (const entry of walk(rootDir, '', fenced)) {
-    if (entry.isDir) continue
+    if (entry.isDir) {
+      if (visibility) isEffectivelyHidden({
+        kind: 'folder', path: entry.rel, hidden: await visibility.directoryHidden(entry.rel, entry.abs),
+      })
+      continue
+    }
     if (!entry.rel.endsWith('.md')) continue
     const p = relToPath(entry.rel)
     const name = nameFromPath(p)
@@ -163,6 +173,9 @@ export async function listPostsFlat(
     const fm = isManagedDiary ? emptyFrontmatter() : readFrontmatter(entry.abs)
     out.push({
       path: p,
+      ...(visibility && isEffectivelyHidden({
+        kind: 'file', path: p, hidden: visibility.documentHidden(p, metadata?.id),
+      }) ? { hidden: true } : {}),
       title: isManagedDiary
         ? name
         : metadata?.title ?? titleFromFile(entry.abs, name, fm.firstHeading, fm.title),
@@ -214,8 +227,8 @@ export async function listSubtreePaths(
 }
 
 type MutableNode =
-  | { kind: 'file'; name: string; path: string; title: string; mtime: number }
-  | { kind: 'folder'; name: string; path: string; children: MutableNode[] }
+  | { kind: 'file'; name: string; path: string; title: string; mtime: number; hidden?: boolean }
+  | { kind: 'folder'; name: string; path: string; children: MutableNode[]; hidden?: boolean }
 
 export async function buildTree(
   rootDir: string = CONTENT_DIR,
@@ -234,6 +247,7 @@ export async function buildTree(
   nodes.set('', rootFolder)
   const fenced = metadataDb ? pendingNoteImportFence(metadataDb) : undefined
 
+  const visibility = readNoteVisibility(metadataDb)
   for await (const entry of walk(rootDir, '', fenced)) {
     if (entry.isDir) {
       // Ensure every ancestor folder exists.
@@ -242,7 +256,8 @@ export async function buildTree(
       for (const part of parts) {
         acc = acc ? `${acc}/${part}` : part
         if (!nodes.has(acc)) {
-          nodes.set(acc, { kind: 'folder', name: part, path: acc, children: [] })
+          const hidden = await visibility.directoryHidden(acc, path.join(rootDir, acc))
+          nodes.set(acc, { kind: 'folder', name: part, path: acc, children: [], ...(hidden ? { hidden: true } : {}) })
         }
       }
     } else {
@@ -262,6 +277,7 @@ export async function buildTree(
         kind: 'file',
         name,
         path: p,
+        ...(visibility.documentHidden(p, metadata?.id) ? { hidden: true } : {}),
         title: isManagedDiary
           ? name
           : metadata?.title ?? titleFromFile(entry.abs, name, fm.firstHeading, fm.title),

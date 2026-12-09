@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, nextTick, onBeforeUnmount, onMounted } from 'vue'
 import { NButton, NDropdown, NIcon, NInput, type InputInst } from 'naive-ui'
 import { Search } from '@vicons/tabler'
 import { useMediaQuery } from '@vueuse/core'
 import type { TreeNode, PostSummary, NoteBatchPreview, NoteBatchRequest } from '../../lib/api'
 import { parseTagQuery, type TagQuery } from '../../lib/tags'
-import { projectFileTree } from './fileTreeProjection'
+import { projectFileTree, projectNoteVisibility } from './fileTreeProjection'
 import NoteBatchDialog from './NoteBatchDialog.vue'
 import { chooseNoteTreeEntries, restrictNoteTreeSelection } from './noteTreeSelection'
 import { normalizeNoteBatchEntries } from '../../../shared/noteBatchProtocol'
@@ -15,7 +15,10 @@ import { useConfirm } from '../../composables/useConfirm'
 import { usePrompt } from '../../composables/usePrompt'
 import { useToast } from '../../composables/useToast'
 import { blockedMessage, isProtectedRoot } from '../../../shared/archiveProtocol'
-import { applyNoteBatch, createPost, createFolder as createFolderApi, patchPost, deletePost, renameFolder, deleteFolder, getRenameImpact } from '../../lib/api'
+import { applyNoteBatch, createPost, createFolder as createFolderApi, patchPost, deletePost, renameFolder, deleteFolder, getRenameImpact, setNoteItemHidden } from '../../lib/api'
+import { canHideNoteItem, isNoteItemHidden, noteParentPath } from '../../../shared/noteVisibility'
+import { isNuvynShortcutBlocked } from '../../lib/keyboard'
+import { noteTreeHideKey } from '../../features/shortcuts/catalog'
 import { suggestSlug } from '../../lib/ai-api'
 import { isSlugSegment, toLocalSlug } from '../../../shared/slug'
 import { useScopeFilter } from '../../composables/vault/useScopeFilter'
@@ -31,6 +34,7 @@ const props = withDefaults(defineProps<{
   tree: TreeNode[]
   posts?: PostSummary[]
   currentPath: string | null
+  reloadVisibility?: () => Promise<void>
   exactPathFilter?: string | null
   exactPathFilterLabel?: string | null
   exactPathFilterActionLabel?: string | null
@@ -59,6 +63,95 @@ const lifecycle = vaultContext?.lifecycle
 const publishChange = vaultContext?.fileChanges.publish ?? getFallbackVaultFileChanges().publish
 const searchInputRef = ref<InputInst | null>(null)
 const fileTreeRootRef = ref<HTMLElement | null>(null)
+const revealedFolders = defineModel<Set<string>>('revealedFolders', { default: () => new Set() })
+const changingVisibility = ref(false)
+let hoveredMouseLine: Element | null = null
+const noteVisibilityEnabled = computed(() => activeScope.value === 'note')
+const revealAllowed = computed(() => noteVisibilityEnabled.value && !effectiveQuery.value && !exactPathFilterActive.value)
+const parentsWithHiddenItems = computed(() => {
+  const parents = new Set<string>()
+  function visit(nodes: readonly TreeNode[]) {
+    for (const node of nodes) {
+      if (node.kind !== 'folder') continue
+      if (node.children.some(isNoteItemHidden)) parents.add(node.path)
+      visit(node.children)
+    }
+  }
+  visit(props.tree)
+  return parents
+})
+
+function clearRevealBelow(path: string) {
+  revealedFolders.value = new Set([...revealedFolders.value].filter(folder =>
+    folder !== path && !folder.startsWith(path + '/')))
+}
+
+function toggleReveal(path: string) {
+  if (!revealAllowed.value || !parentsWithHiddenItems.value.has(path)) return
+  if (revealedFolders.value.has(path)) clearRevealBelow(path)
+  else {
+    revealedFolders.value = new Set([...revealedFolders.value, path])
+    if (!expanded.value.has(path)) toggle(path)
+  }
+  focusTreeRow(path, 'folder')
+}
+
+async function toggleHidden(path: string, kind: TreeNode['kind']) {
+  if (!noteVisibilityEnabled.value || changingVisibility.value || !canHideNoteItem(path)) return
+  const item = visibleItems.value.find(({ node }) => node.path === path && node.kind === kind)?.node
+  if (!item) return
+  const hidden = !isNoteItemHidden(item)
+  const parent = noteParentPath(path)
+  const restoreFocus = fileTreeRootRef.value?.contains(document.activeElement) || document.activeElement === document.body
+  changingVisibility.value = true
+  try {
+    await setNoteItemHidden(path, kind, hidden)
+    if (hidden && kind === 'folder') clearRevealBelow(path)
+    if (props.reloadVisibility) await props.reloadVisibility()
+    else emit('refresh')
+    if (restoreFocus && noteVisibilityEnabled.value) {
+      if (hidden && !revealedFolders.value.has(parent)) focusTreeRow(parent, 'folder')
+      else focusTreeRow(path, kind)
+    }
+  } catch {
+    toast.error(t('file_tree.visibility_failed'))
+  } finally {
+    changingVisibility.value = false
+  }
+}
+
+function trackVisibilityHover(event: PointerEvent) {
+  hoveredMouseLine = event.pointerType === 'mouse' && event.target instanceof Element
+    ? event.target.closest('.row-line')
+    : null
+}
+
+function clearVisibilityHover() {
+  hoveredMouseLine = null
+}
+
+function onVisibilityShortcut(event: KeyboardEvent) {
+  if (!noteVisibilityEnabled.value || event.defaultPrevented || event.repeat || event.isComposing
+    || event.key.toLowerCase() !== noteTreeHideKey.toLowerCase()
+    || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+    || event.keyCode === 229 || contextMenu.value || batchRequest.value || selectedRows.value.size
+    || touchSelection.value || changingVisibility.value || isNuvynShortcutBlocked(event)
+    || document.querySelector('[role="dialog"], [role="menu"], [aria-modal="true"], .palette, .n-modal-mask, .n-drawer-mask')
+    || document.activeElement?.closest('.monaco-editor, input, textarea, select, [contenteditable="true"]')) return
+  // Only the actual visible row line counts. A hovered ancestor <li> also
+  // contains all its expanded descendants and is not the intended target.
+  if (!hoveredMouseLine?.matches(':hover') || !fileTreeRootRef.value?.contains(hoveredMouseLine)) return
+  const row = hoveredMouseLine.closest<HTMLElement>('[data-tree-key]')
+  if (!row?.dataset.treePath || !canHideNoteItem(row.dataset.treePath)) return
+  const kind = row.dataset.treeKind
+  if (kind !== 'file' && kind !== 'folder') return
+  event.preventDefault()
+  event.stopPropagation()
+  void toggleHidden(row.dataset.treePath, kind)
+}
+
+onMounted(() => document.addEventListener('keydown', onVisibilityShortcut))
+onBeforeUnmount(() => document.removeEventListener('keydown', onVisibilityShortcut))
 const selectedRows = ref(new Set<string>())
 const touchSelection = ref(false)
 const hasCoarsePointer = useMediaQuery('(pointer: coarse)')
@@ -219,16 +312,19 @@ async function suggestEnglishSlug(input: string, kind: 'file' | 'folder'): Promi
 
 // Keep scope, exact-path, and query semantics in one data projection. Neither
 // export scope nor matching rows are inferred from rendered DOM/expansion.
+const displayTree = computed(() => noteVisibilityEnabled.value
+  ? projectNoteVisibility(props.tree, revealAllowed.value ? revealedFolders.value : new Set())
+  : props.tree)
 const topLevel = computed(() => projectFileTree({
-  tree: props.tree,
+  tree: displayTree.value,
   posts: props.posts,
   scope: activeScope.value,
   query: parsedQuery.value,
   exactPathFilter: props.exactPathFilter,
 }))
 // Only ambiguous display titles pay the cost of an always-visible path hint.
-// Count across the complete tree, not the filtered result, so a search/filter
-// cannot make an otherwise ambiguous title suddenly look unique.
+// Count across visible entries before applying the search filter; a hidden
+// sibling should not affect path hints on normally visible rows.
 const duplicateTitles = computed<Set<string>>(() => {
   const counts = new Map<string, number>()
   const walk = (node: TreeNode) => {
@@ -237,7 +333,7 @@ const duplicateTitles = computed<Set<string>>(() => {
       counts.set(title, (counts.get(title) ?? 0) + 1)
     } else node.children.forEach(walk)
   }
-  props.tree.forEach(walk)
+  displayTree.value.forEach(walk)
   return new Set([...counts].filter(([, count]) => count > 1).map(([title]) => title))
 })
 
@@ -484,7 +580,10 @@ async function revealPath(path: string, kind: 'file' | 'folder' = 'file'): Promi
 defineExpose({ revealPath })
 
 function toggle(path: string) {
-  if (expanded.value.has(path)) expanded.value.delete(path)
+  if (expanded.value.has(path)) {
+    expanded.value.delete(path)
+    clearRevealBelow(path)
+  }
   else expanded.value.add(path)
   expanded.value = new Set(expanded.value)
   saveExpanded()
@@ -906,6 +1005,9 @@ async function onCreateIn(folder: string, kind: 'file' | 'folder') {
     @dragover="onRootDragOver"
     @drop="onRootDrop"
     @keydown="onTreeKeydown"
+    @pointermove="trackVisibilityHover"
+    @pointerleave="clearVisibilityHover"
+    @pointercancel="clearVisibilityHover"
   >
     <header>
       <!-- Filters by title, filename, and directory path. Matching is
@@ -962,6 +1064,11 @@ async function onCreateIn(folder: string, kind: 'file' | 'folder') {
         :selected-rows="selectedRows"
         :touch-selection="touchSelection"
         :context-menu="contextMenu"
+        :hidden-items-enabled="noteVisibilityEnabled"
+        :parents-with-hidden-items="revealAllowed ? parentsWithHiddenItems : undefined"
+        :revealed-folders="revealedFolders"
+        @toggle-hidden="toggleHidden"
+        @toggle-reveal="toggleReveal"
         @choose-row="selectRow"
         @batch="openBatch"
         @clear-selection="clearSelection"

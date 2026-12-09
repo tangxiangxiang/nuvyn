@@ -1,5 +1,7 @@
 import type { ShortcutPlatform } from '../../composables/useShortcutDisplay'
 
+export const noteTreeHideKey = 'H'
+
 export const shortcutGroups = ['global', 'note', 'diary', 'ledger', 'board'] as const
 type ShortcutGroup = typeof shortcutGroups[number]
 
@@ -79,6 +81,8 @@ export const shortcutCatalog: readonly ShortcutEntry[] = [
     bindings: [{ steps: ['Esc'] }], condition: 'shortcuts.condition.tree-clear', },
   { id: 'tree-move', group: 'note', label: 'shortcuts.action.tree-move',
     bindings: [{ steps: ['alt+M'], platform: 'pc' }], condition: 'shortcuts.condition.tree-move', },
+  { id: 'tree-hide', group: 'note', label: 'shortcuts.action.tree-hide',
+    bindings: [{ steps: [noteTreeHideKey] }], condition: 'shortcuts.condition.tree-hide', },
   { id: 'tree-rename', group: 'note', label: 'shortcuts.action.tree-rename',
     bindings: [{ steps: ['F2'] }], condition: 'shortcuts.condition.tree-rename', },
   { id: 'tree-delete', group: 'note', label: 'shortcuts.action.tree-delete',

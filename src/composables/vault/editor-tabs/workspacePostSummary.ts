@@ -89,7 +89,7 @@ function replaceExistingFile(
     if (node.kind === 'file' && node.path === post.path) {
       changed = true
       if (!state.inserted) {
-        next.push(fileNode(post))
+        next.push({ ...fileNode(post), ...(node.hidden ? { hidden: true } : {}) })
         state.inserted = true
       }
       continue

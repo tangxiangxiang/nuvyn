@@ -97,6 +97,14 @@ export async function getTree(): Promise<TreeNode[]> {
   return jsonOrThrow<TreeNode[]>(await authFetch('/api/tree'))
 }
 
+export async function setNoteItemHidden(path: string, kind: TreeNode['kind'], hidden: boolean): Promise<void> {
+  await jsonOrThrow(await authFetch('/api/tree/visibility', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ path, kind, hidden }),
+  }))
+}
+
 export async function listPosts(): Promise<PostSummary[]> {
   return jsonOrThrow<PostSummary[]>(await authFetch('/api/posts'))
 }

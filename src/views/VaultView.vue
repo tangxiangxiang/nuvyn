@@ -4,6 +4,7 @@ import { consumeSearchReveal, requestSearchReveal, searchRevealIntent } from '..
 import { ref, inject, shallowRef, watch, computed, defineAsyncComponent, onBeforeUnmount, onMounted, nextTick } from 'vue'
 import { useEventListener, useMediaQuery, useStorage } from '@vueuse/core'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
+import { getHiddenNotePaths } from '../../shared/noteVisibility'
 import { useShortcutDisplay } from '../composables/useShortcutDisplay'
 import { commonShortcutCombos } from '../features/shortcuts/catalog'
 import { useVaultLayout } from '../composables/vault/useVaultLayout'
@@ -278,6 +279,7 @@ const { startDrag } = useSplitterDrag({
 // switching to Tags or History can unmount FileTree without losing it.
 const filesFilter = useStorage(fileTreeFilterKey, '')
 const tagsFilter = ref('')
+const revealedNoteFolders = ref(new Set<string>())
 /* The splitter is a grid child only when the rail is visible. In the
    collapsed state the chevron affordance is rendered as an absolutely-
    positioned button pinned to the vault's right edge (see template
@@ -325,6 +327,7 @@ function toggleEditorFocusWidth(): void {
 }
 const diaryAccessContext = inject(DiaryAccessContextKey, null)
 const { activeScope, selectScope } = useScopeFilter()
+watch(activeScope, () => { revealedNoteFolders.value = new Set() })
 const noteActivePath = ref<string | null>(null)
 const diaryActivePath = ref<string | null>(null)
 let applyingScopeTransition = false
@@ -342,7 +345,7 @@ function rememberScopePath(scope: 'note' | 'diary', path: string | null): void {
 
 const searchablePosts = computed(() => {
   const roots = scopeRootsFor(activeScope.value)
-  return posts.value.filter((post) => roots.some((root) => (
+  return discoverablePosts.value.filter((post) => roots.some((root) => (
     post.path === root || post.path.startsWith(`${root}/`)
   )))
 })
@@ -492,6 +495,9 @@ watch([activeScope, activePath], ([scope, path]) => {
     rememberScopePath(scope, path)
   }
 }, { flush: 'sync' })
+
+const hiddenNotePaths = computed(() => getHiddenNotePaths(tree.value))
+const discoverablePosts = computed(() => posts.value.filter(post => !hiddenNotePaths.value.has(post.path)))
 
 watch(searchablePosts, (next) => {
   documentSearchSource.replace(next)
@@ -1806,7 +1812,11 @@ async function viewCurrentRecoveryDocument(recoveryId: string): Promise<void> {
   editorTabsRef.value?.focusTab(refreshedDisk.documentPath)
 }
 
-const editorLinkTargets = computed(() => posts.value.map((post) => ({ path: post.path, title: post.title })))
+const editorLinkTargets = computed(() => posts.value.map((post) => ({
+  path: post.path,
+  title: post.title,
+  hidden: hiddenNotePaths.value.has(post.path),
+})))
 
 async function onMetadataSaved(metadata: DocumentMetadata) {
   const post = posts.value.find((item) => item.path === metadata.path)
@@ -2200,7 +2210,7 @@ function onFilesFilterEdited(value: string): void { filesFilter.value = value }
 const selectedTag = ref<string | null>(null)
 const tagManagementPanelRef = ref<{ canLeave: boolean } | null>(null)
 const tagManagementCanLeave = computed(() => tagManagementPanelRef.value?.canLeave ?? true)
-const tagBrowsingIndex = computed(() => buildTagIndex(posts.value))
+const tagBrowsingIndex = computed(() => buildTagIndex(discoverablePosts.value))
 watch(tagBrowsingIndex, (index) => {
   const reconciled = resolveTagBrowseSelection(index, selectedTag.value)
   if (reconciled !== selectedTag.value) selectedTag.value = reconciled
@@ -2750,6 +2760,8 @@ watch(isReadMode, async (reading) => {
         v-if="filesPanelVisible"
         ref="fileTreeRef"
         :filter="filesFilter"
+        v-model:revealed-folders="revealedNoteFolders"
+        :reload-visibility="refresh"
         :tree="tree"
         :posts="posts"
         :current-path="activePath"
@@ -2764,7 +2776,7 @@ watch(isReadMode, async (reading) => {
       <TagPanel
         v-else-if="tagPanelVisible"
         v-model:filter="tagsFilter"
-        :posts="posts"
+        :posts="discoverablePosts"
         :selected-tag="selectedTag"
         :path="activePath"
         @select="selectTag"

@@ -1,4 +1,5 @@
 import type { PostSummary, TreeNode } from '../../lib/api'
+import { isNoteItemHidden } from '../../../shared/noteVisibility'
 import { matchesTagQuery, type TagQuery } from '../../lib/tags'
 import { scopeRootsFor, type ScopeKey } from '../../../shared/scopeProtocol'
 
@@ -57,4 +58,13 @@ function filterByExactPath(node: TreeNode, exactPath: string): TreeNode | null {
     .map((child) => filterByExactPath(child, exactPath))
     .filter((child): child is TreeNode => child !== null)
   return children.length ? { ...node, children } : null
+}
+
+/** Separate presentation from the complete tree used by lifecycle and export. */
+export function projectNoteVisibility(tree: TreeNode[], revealed: ReadonlySet<string>): TreeNode[] {
+  function visit(nodes: TreeNode[], parent: string): TreeNode[] {
+    return nodes.filter(node => !isNoteItemHidden(node) || revealed.has(parent))
+      .map(node => node.kind === 'folder' ? { ...node, children: visit(node.children, node.path) } : node)
+  }
+  return visit(tree, '')
 }

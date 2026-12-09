@@ -23,6 +23,7 @@ import {
   removeDeclaredEmptyDirectories,
   verifyFolderMoveDestinationV4,
 } from './documentFileLifecycle.js'
+import { carryReplayableDirectoryVisibility } from './noteVisibility.js'
 import { matchesDurableDirectoryIdentity } from './durableDirectoryIdentity.js'
 import {
   removeFolderMoveGateProof,
@@ -760,6 +761,12 @@ export async function completeFolderMoveV4Metadata(
     } catch (error) {
       return result(durableJournal, 'failed', `metadata prefix move failed: ${(error as Error).message}`)
     }
+  }
+
+  try {
+    carryReplayableDirectoryVisibility(db, durableJournal)
+  } catch (error) {
+    return result(durableJournal, 'failed', `directory visibility handoff failed: ${(error as Error).message}`)
   }
 
   const referenceProof = durableJournal.metadataDisposition.kind

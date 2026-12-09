@@ -5,6 +5,8 @@ import { NButton, NIcon } from 'naive-ui'
 import {
   Check,
   ChevronRight,
+  Eye,
+  EyeOff,
   FileExport,
   FileImport,
   FilePlus,
@@ -25,6 +27,8 @@ import {
 import { classifyDiaryPath, isManagedDiaryPath } from '../../../shared/diaryProtocol'
 import { isNoteImportNamespace } from '../../../shared/noteImportProtocol'
 import { isSlugSegment } from '../../../shared/slug'
+import { canHideNoteItem, isNoteItemHidden } from '../../../shared/noteVisibility'
+import { noteTreeHideKey } from '../../features/shortcuts/catalog'
 import type { MatchInfo } from './FileTree.vue'
 import type { TabMode } from './tabs'
 import { nuvynBoardDragMime, readDataTransfer } from '../../technicalNamespace'
@@ -44,6 +48,9 @@ const props = withDefaults(defineProps<{
   duplicateTitles?: Set<string>
   selectedRows?: ReadonlySet<string>
   touchSelection?: boolean
+  hiddenItemsEnabled?: boolean
+  parentsWithHiddenItems?: ReadonlySet<string>
+  revealedFolders?: ReadonlySet<string>
   contextMenu?: { key: string; x: number; y: number } | null
   // Path → per-file match annotation from FileTree's search filter.
   // The whole map (not just this row's entry) is passed so the
@@ -66,6 +73,8 @@ const emit = defineEmits<{
   'open-context-menu': [path: string, kind: 'file' | 'folder', x: number, y: number]
   'close-context-menu': []
   toggle: [path: string]
+  'toggle-hidden': [path: string, kind: TreeNode['kind']]
+  'toggle-reveal': [path: string]
   // `kind` is carried alongside `oldPath` / `path` so the parent can pick the
   // exact TreeNode from the (path-keyed) server tree. When a file and a
   // folder happen to share a path string (e.g. `inbox/notes.md` and
@@ -89,6 +98,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const treeItemRef = ref<HTMLElement | null>(null)
 
+const isHidden = computed(() => props.hiddenItemsEnabled && isNoteItemHidden(props.node))
 const isFolder = computed(() => props.node.kind === 'folder')
 const rowKey = computed(() => props.node.kind + ':' + props.node.path)
 const isContextMenuTarget = computed(() => props.contextMenu?.key === rowKey.value)
@@ -341,7 +351,7 @@ function pinRow() {
   <li
     ref="treeItemRef"
     class="tree-row"
-    :class="{ active: isActive, expanded: isExpanded, folder: isFolder, 'top-level': depth === 0, dragging: isDragging, 'drop-target': isDropTarget, 'context-menu-target': isContextMenuTarget }"
+    :class="{ active: isActive, expanded: isExpanded, folder: isFolder, 'top-level': depth === 0, dragging: isDragging, 'drop-target': isDropTarget, 'context-menu-target': isContextMenuTarget, 'row-hidden-note': isHidden }"
     :style="{ '--depth': depth }"
     :data-tree-path="node.path"
     :data-tree-kind="node.kind"
@@ -458,6 +468,8 @@ function pinRow() {
         <NButton v-if="isBatchRow" attr-type="button" text :bordered="false" @click="menuAction(() => emit('choose-row', node.path, node.kind, 'touch'))"><NIcon class="menu-icon" aria-hidden="true"><ListCheck /></NIcon>{{ t('file_tree.batch_select') }}</NButton>
         <NButton v-if="canRenameRow" attr-type="button" text :bordered="false" @click="menuAction(() => emit('request-rename', node.path, node.kind))"><NIcon class="menu-icon" aria-hidden="true"><Pencil /></NIcon>{{ t('file_tree.rename') }}<kbd>F2</kbd></NButton>
         <NButton v-if="isBatchRow" attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('request-move', node.path, node.kind) })"><NIcon class="menu-icon" aria-hidden="true"><Folder /></NIcon>{{ t(isFolder ? 'file_tree.move_folder' : 'file_tree.move_document') }}<kbd>Alt+M</kbd></NButton>
+        <NButton v-if="hiddenItemsEnabled && canHideNoteItem(node.path)" attr-type="button" text :bordered="false" @click="menuAction(() => emit('toggle-hidden', node.path, node.kind))"><NIcon class="menu-icon" aria-hidden="true"><Eye v-if="isHidden" /><EyeOff v-else /></NIcon>{{ t(isHidden ? 'file_tree.unhide' : 'file_tree.hide') }}<kbd>{{ noteTreeHideKey }}</kbd></NButton>
+        <NButton v-if="isFolder && parentsWithHiddenItems?.has(node.path)" attr-type="button" text :bordered="false" @click="menuAction(() => emit('toggle-reveal', node.path))"><NIcon class="menu-icon" aria-hidden="true"><EyeOff v-if="revealedFolders?.has(node.path)" /><Eye v-else /></NIcon>{{ t(revealedFolders?.has(node.path) ? 'file_tree.stop_show_hidden' : 'file_tree.show_hidden') }}</NButton>
         <template v-if="canImportInRow">
           <div class="tree-menu-label">{{ t('file_tree.import_export') }}</div>
           <NButton attr-type="button" text :bordered="false" @click="menuAction(() => { focusTreeItemAfterActivation(); emit('import-documents', node.path) })"><NIcon class="menu-icon" aria-hidden="true"><FileImport /></NIcon>{{ t('note_import.title') }}</NButton>
@@ -488,6 +500,11 @@ function pinRow() {
         :selected-rows="selectedRows"
         :touch-selection="touchSelection"
         :context-menu="contextMenu"
+        :hidden-items-enabled="hiddenItemsEnabled"
+        :parents-with-hidden-items="parentsWithHiddenItems"
+        :revealed-folders="revealedFolders"
+        @toggle-hidden="(p, kind) => emit('toggle-hidden', p, kind)"
+        @toggle-reveal="(p) => emit('toggle-reveal', p)"
         @choose-row="(path, kind, mode) => emit('choose-row', path, kind, mode)"
         @batch="action => emit('batch', action)"
         @clear-selection="emit('clear-selection')"
@@ -509,3 +526,12 @@ function pinRow() {
     </ul>
   </li>
 </template>
+
+<style scoped>
+.row-hidden-note > .row-line :is(.row-icon, .row-label) {
+  opacity: 0.66;
+}
+.row-hidden-note:is(.active, :focus-visible) > .row-line :is(.row-icon, .row-label) {
+  opacity: 1;
+}
+</style>

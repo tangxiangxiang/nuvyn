@@ -62,6 +62,8 @@ export const shortcutStrings = {
   'shortcuts.condition.tree-clear': { zh: '焦点在文件树且有选择。', en: 'Focus the file tree with an active selection.' },
   'shortcuts.action.tree-move': { zh: '打开移动对话框', en: 'Open the Move dialog' },
   'shortcuts.condition.tree-move': { zh: '焦点在文件树；有多选则批量移动。依赖键盘产生 M。', en: 'Focus the file tree; moves the selection if present. Requires a keyboard layout that produces M.' },
+  'shortcuts.action.tree-hide': { zh: '隐藏或取消隐藏文件树项目', en: 'Hide or unhide a file tree item' },
+  'shortcuts.condition.tree-hide': { zh: '仅在笔记文件树中悬停于普通项目上；编辑或弹窗期间无效。', en: 'Hover an ordinary item in the Note file tree; unavailable while editing or in dialogs.' },
   'shortcuts.action.tree-rename': { zh: '重命名文件树条目', en: 'Rename a file tree item' },
   'shortcuts.condition.tree-rename': { zh: '焦点在文件树行；部分键盘需要 Fn。', en: 'Focus a file tree row; some keyboards require Fn.' },
   'shortcuts.action.tree-delete': { zh: '删除文件树条目', en: 'Delete file tree items' },

@@ -11,6 +11,8 @@ export interface PostSummary {
   /** Current SQLite metadata version, when supplied by a bulk summary. */
   metadataUpdatedAt?: number
   documentId?: string
+  /** Effective hiding for discovery; not an access restriction. */
+  hidden?: boolean
   summary?: string
   size: number
   mtime: number
@@ -24,8 +26,8 @@ export interface SavePostResult {
 }
 
 export type TreeNode =
-  | { kind: 'file';   name: string; path: string; title: string; mtime: number }
-  | { kind: 'folder'; name: string; path: string; children: TreeNode[] }
+  | { kind: 'file';   name: string; path: string; title: string; mtime: number; hidden?: boolean }
+  | { kind: 'folder'; name: string; path: string; children: TreeNode[]; hidden?: boolean }
 
 export interface PostDetail {
   path: string

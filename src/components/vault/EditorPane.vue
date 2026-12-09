@@ -51,6 +51,7 @@ import {
 export interface EditorLinkTarget {
   path: string
   title: string
+  hidden?: boolean
 }
 
 const props = defineProps<{
@@ -1206,9 +1207,9 @@ const completionProvider: monaco.languages.CompletionItemProvider = {
     const recency = recentLinks()
     // Only filter autocomplete candidates in Note. Keep the full link index
     // untouched so existing manually written links still resolve/navigate.
-    const completionTargets = isManagedDiaryPath(props.path)
-      ? (props.linkTargets ?? [])
-      : (props.linkTargets ?? []).filter((target) => !isManagedDiaryPath(target.path))
+    const inDiary = isManagedDiaryPath(props.path)
+    const completionTargets = (props.linkTargets ?? []).filter(target =>
+      !target.hidden && (inDiary || !isManagedDiaryPath(target.path)))
     return {
       suggestions: rankWikiTargets(completionTargets, match[1], recency, props.path)
         .flatMap((target) => {

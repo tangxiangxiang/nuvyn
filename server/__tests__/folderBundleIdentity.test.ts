@@ -28,7 +28,8 @@ import { analyzeNoteBundleGraph } from '../noteBundleGraph'
 import { readPortableBundle } from '../noteBundleManifest'
 import { planNoteBundle } from '../noteBundlePlan'
 import { executeNoteBundle } from '../noteImportTransaction'
-import { listVaultNotePaths } from '../tree'
+import { listPostsFlat, listVaultNotePaths } from '../tree'
+import { setDirectoryHidden, setDocumentHidden } from '../noteVisibility'
 
 const signal = () => new AbortController().signal
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAMAAAACAQMAAACnuvRZAAAABlBMVEX/AAAAAP9sof2OAAAADElEQVQI12NgYHgAAADkAOF67cd7AAAAAElFTkSuQmCC', 'base64')
@@ -157,6 +158,28 @@ describe('Folder Bundle effective-range dependency identity', () => {
     expect(await fs.readFile(absolute(c, path.posix.dirname(dependency) + '/inside.png'))).toEqual(png)
   })
 
+  it('includes hidden content and its resources without exporting instance-local visibility', async () => {
+    const first = project + '/first'
+    const original = createDocumentMetadata(a.db, { path: first, title: 'First' })
+    setDocumentHidden(a.db, original.id, true)
+    await setDirectoryHidden(a.db, absolute(a, project + '/bundle-dependencies'), true)
+    const before = await listPostsFlat(a.root, a.db, true)
+    expect(before.filter(post => post.hidden).map(post => post.path)).toEqual([
+      project + '/bundle-dependencies/ordinary', first,
+    ])
+    const bundle = await exported(a)
+    expect(bundle.manifest.documents.map(item => item.path)).toEqual(expect.arrayContaining([
+      'vault/' + first + '.md', 'vault/' + project + '/bundle-dependencies/ordinary.md',
+    ]))
+    expect(bundle.manifest.resources.find(item => item.bundlePath.endsWith('/inside.png'))).toBeTruthy()
+    expect(JSON.stringify(bundle.manifest)).not.toContain('"hidden"')
+    await imported(b, bundle.zip)
+    const after = await listPostsFlat(b.root, b.db, true)
+    expect(after.filter(post => post.hidden)).toEqual([])
+    expect(after.map(post => post.path)).toEqual(expect.arrayContaining([first, project + '/bundle-dependencies/ordinary']))
+    expect((await expanded(b, first)).resourceIssues).toEqual([])
+  })
+
   it('validates a newly selected missing dependency instead of reusing old range coverage', async () => {
     await imported(b, (await exported(a)).zip)
     const rootText = await fs.readFile(absolute(b, project + '/first.md'), 'utf8')
@@ -211,6 +234,7 @@ describe('Folder Bundle effective-range dependency identity', () => {
     await imported(b, (await exported(a)).zip)
     await fs.mkdir(absolute(b, 'archive'))
     const original = getDocumentMetadata(b.db, dependencyPath)!
+    setDocumentHidden(b.db, original.id, true)
     expect(await fs.readFile(absolute(b, dependency), 'utf8')).toContain('@/inbox/project/')
     const originalRoot = CONTENT_DIR
     const auth = createAuthenticatedTestContext({ db: b.db })
@@ -254,12 +278,14 @@ describe('Folder Bundle effective-range dependency identity', () => {
       await request('/api/history/restore', 'POST', { path: movedDependency, ref: 'HEAD' })
       expect(await fs.readFile(absolute(b, movedDependency), 'utf8')).toBe(previous)
       expect(getDocumentMetadata(b.db, movedDependency.slice(0, -3))?.id).toBe(original.id)
+      expect((await listPostsFlat(b.root, b.db, true)).find(post => post.path === movedDependency.slice(0, -3))?.hidden).toBe(true)
       await expect(exported(b, moved)).resolves.toBeTruthy()
       await fs.mkdir(absolute(b, 'inbox/new-owner'))
       await request('/api/posts/' + movedDependency.slice(0, -3), 'PATCH', {
         targetPath: 'inbox/new-owner/common', updateReferences: true,
       })
       expect(getDocumentMetadata(b.db, 'inbox/new-owner/common')?.id).toBe(original.id)
+      expect((await listPostsFlat(b.root, b.db, true)).find(post => post.path === 'inbox/new-owner/common')?.hidden).toBe(true)
       await expect(exported(b, 'inbox/new-owner')).rejects.toMatchObject({ code: 'resource-unavailable' })
     } finally {
       __resetLinkIndexForTesting()
@@ -294,7 +320,7 @@ describe('Folder Bundle effective-range dependency identity', () => {
       const document = createDocumentMetadata(legacy, { path: 'inbox/legacy', title: 'Legacy' })
       const before = snapshotDocumentMetadataMutation(legacy, [document.path])
       expect(before.documents[0]).not.toHaveProperty('note_bundle_origin')
-      applyMigrations(legacy)
+      applyMigrations(legacy, 65)
       expect(legacy.prepare('SELECT version FROM schema_version').pluck().get()).toBe(65)
       expect(snapshotDocumentMetadataMutation(legacy, [document.path])).toEqual(before)
       restoreDocumentMetadataMutation(legacy, before)
