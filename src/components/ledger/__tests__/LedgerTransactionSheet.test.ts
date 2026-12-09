@@ -13,6 +13,7 @@ import type {
   LedgerTransactionDto,
   LedgerTransferTransactionDto,
 } from '../../../../shared/ledgerProtocol'
+import type { LedgerBookkeepingDraft } from '../../../../shared/ledgerBookkeeping'
 import { LedgerApiError } from '../../../features/ledger/ledgerErrors'
 import { useConfirm } from '../../../composables/useConfirm'
 import { useAuth } from '../../../composables/useAuth'
@@ -33,6 +34,7 @@ const api = vi.hoisted(() => ({
   getLedgerOverview: vi.fn(),
   listLedgerTransactions: vi.fn(),
   createLedgerTransaction: vi.fn(),
+  recognizeLedgerBookkeeping: vi.fn(),
   createLedgerCategory: vi.fn(),
 }))
 
@@ -233,6 +235,22 @@ describe('Ledger transaction creation sheet', () => {
     expect(naiveSelectValue(getSheet(), '分类')).toBe('')
     expect((getSheet().get('input[name="amount"]').element as HTMLInputElement).value).toBe('')
     expect((getSheet().get('textarea[name="note"]').element as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('keeps the historical transfer payee editable and sends it when repeating the transaction', async () => {
+    api.listLedgerTransactions.mockImplementation(async (query) => ({
+      transactions: query?.groupId ? [historicalTransfer, historicalFee] : [], page: { nextCursor: null },
+    }))
+    const sheet = await openPrefilledSheet(await inspectHistoricalTransaction(historicalTransfer))
+    const payee = sheet.get('input[name="payee"]')
+    expect((payee.element as HTMLInputElement).value).toBe(historicalTransfer.payee)
+    await payee.setValue('旧交易对象已修改')
+    api.createLedgerTransaction.mockResolvedValue({ ...historicalTransfer, id: 'repeat-1' })
+    await sheet.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.createLedgerTransaction).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: 'transfer', transferKind: 'withdrawal', payee: '旧交易对象已修改', note: historicalTransfer.note,
+    }), expect.any(String))
   })
 
   it('leaves invalid copied choices empty and requires valid choices after a catalog refresh', async () => {
@@ -654,6 +672,7 @@ describe('Ledger transaction creation sheet', () => {
     await flushPromises()
     await sheet.findAll('.n-radio-button').find((button) => button.text() === '还款')!.trigger('click')
     await flushPromises()
+    expect(sheet.find('input[name="payee"]').exists()).toBe(false)
     expect(naiveSelectValue(sheet, '转出账户')).toBe('')
 
     await sheet.get('[aria-label="转出账户"] .n-base-selection').trigger('click')
@@ -686,6 +705,40 @@ describe('Ledger transaction creation sheet', () => {
       amountMinor: 2500,
       fromAccountId: 'bank-1',
       toAccountId: 'credit-1',
+      payee: '',
+    }), expect.any(String))
+  })
+
+  it.each([
+    ['transfer', 'general', 'wallet-1', null, null],
+    ['repayment', 'repayment', 'credit-1', '2.00', null],
+    ['withdrawal', 'withdrawal', 'wallet-1', '2.00', 'extra'],
+  ] as const)('uses the manual form and ignores the AI payee for %s', async (type, transferKind, toAccountId, fee, feeMode) => {
+    const credit = { ...account('credit-1', '信用卡'), type: 'credit_card' as const, nature: 'liability' as const }
+    setup([account('bank-1', '招商银行'), account('wallet-1', '现金钱包'), credit])
+    const bookkeepingDraft: LedgerBookkeepingDraft = {
+      type, amount: '25.00', accountId: null, categoryId: null, fromAccountId: 'bank-1', toAccountId, fee, feeMode,
+      date: null, time: null, needsDateTime: false, location: '', payee: '不该覆盖的交易对象', note: '用户补充的原因',
+    }
+    api.recognizeLedgerBookkeeping.mockResolvedValue(bookkeepingDraft)
+    api.createLedgerTransaction.mockResolvedValue({ ...historicalTransfer, id: 'ai-transfer-1', transferKind })
+    const wrapper = mount(LedgerView)
+    wrappers.push(wrapper)
+    await flushPromises()
+    await wrapper.get('[data-testid="ledger-bookkeeping-button"]').trigger('click')
+    const dialog = new DOMWrapper(document.body).get('.ledger-bookkeeping-dialog')
+    await dialog.get('textarea').setValue('这是一笔转账')
+    await dialog.get('form').trigger('submit')
+    await flushPromises()
+
+    const sheet = getSheet()
+    expect(sheet.find('input[name="payee"]').exists()).toBe(false)
+    expect((sheet.get('textarea[name="note"]').element as HTMLTextAreaElement).value).toBe('用户补充的原因')
+    expect(api.createLedgerTransaction).not.toHaveBeenCalled()
+    await sheet.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.createLedgerTransaction).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: 'transfer', transferKind, fromAccountId: 'bank-1', toAccountId, amountMinor: 2500, payee: '', note: '用户补充的原因',
     }), expect.any(String))
   })
 

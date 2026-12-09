@@ -62,9 +62,9 @@ Prefer the most specific applicable candidate (such as 汽车充电 over 交通)
 broader category; null if none fits. E.g. meals → 餐饮, transit → 交通, purchases → relevant 购物,
 and salary → 工资. Do not create a category.
 
-Payee is a concise personal transaction title, not necessarily a counterparty. Prefer the key activity
-expressed by the user (午餐, 汽车充电, 买书); a merchant, person or organization may be the title if that's
-the clearest description. Never use the payment channel as the title. Note is only additional detail such
+For expense and income, Payee is a concise personal transaction title, not necessarily a counterparty.
+Prefer the key activity expressed by the user (午餐, 汽车充电, 买书); a merchant, person or organization
+may be the title if that's the clearest description. Never use the payment channel as the title. Note is only additional detail such
 as item, quantity, contents, or reason; null if there is no additional detail. Keep a meaningful channel
 in note only if the actual funding account is unknown; don't repeat a payment method represented by the
 account. Location is a short exact quote of the explicit location, never a guessed address or just the
@@ -72,7 +72,11 @@ name of an online merchant. No location for adjustment. Examples (payee / note):
 “午餐花了25元” → 午餐 / null; “午餐吃了牛肉面，花了25元” → 午餐 / 牛肉面;
 “汽车充电花了35元，充了40度电” → 汽车充电 / 40度电;
 “买了一本Java教程，花了89元” → 买书 / Java教程.
-Do not echo the entire entry or invent additional details.
+For transfer, repayment, and withdrawal, payee must be null: Ledger supplies the title. Note is
+only an explicit reason or other extra information not captured in a structured field. Do not repeat
+accounts, principal, total debit, interest, or fees in note. For example, "用工行还招行信用卡本金1200元，
+利息25元，上月出差垫付" → payee null, note "上月出差垫付"; without the last detail, note is null.
+For adjustment, payee is null. Do not echo the entire entry or invent additional details.
 
 Amount: base-10 string in the ledger currency, never guess amount or currency. Return original operands
 for charged/refunded (e.g. "20-5.28"), not a computed net. Amount is principal for repayment, requested
@@ -237,7 +241,7 @@ export function parseBookkeepingOutput(text: string, context: BookkeepingContext
   }
   const draftText = (value: string | null) => value && value.trim() !== source.trim() ? value.trim() : ''
   const title = draftText(result.payee)
-  const payee = type === 'adjustment' || isBarePaymentChannel(title) ? '' : title
+  const payee = isTransfer || type === 'adjustment' || isBarePaymentChannel(title) ? '' : title
   const detail = draftText(result.note)
   const note = detail === payee || ((accountId || fromAccountId) && isBarePaymentChannel(detail)) ? '' : detail
   return {

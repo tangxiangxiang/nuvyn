@@ -139,6 +139,17 @@ describe('Ledger bookkeeping output', () => {
       .toMatchObject({ fromAccountId: null, toAccountId: null })
   })
 
+  it.each([
+    ['transfer', '工行转200元到微信零钱，给周末出行备用', '给周末出行备用'],
+    ['repayment', '工行还招行信用卡本金1200元，利息25元，上月出差垫付', '上月出差垫付'],
+    ['withdrawal', '从工行提现到现金200元，给长辈过节', '给长辈过节'],
+    ['repayment', '工行还招行信用卡本金1200元，利息25元', null],
+  ])('ignores a model payee but keeps supplemental notes for %s (%s)', (type, source, note) => {
+    // Even a legacy model response putting the reason in both fields must preserve it in note.
+    expect(parseBookkeepingOutput(response({ type, payee: note ?? '信用卡还款', note }), context, source))
+      .toMatchObject({ type, payee: '', note: note ?? '' })
+  })
+
   it('calculates refund expressions without floating point and clears invalid amounts', () => {
     expect(parseBookkeepingOutput(response({ amount: '20 - 5.28' }), context)?.amount).toBe('14.72')
     for (const amount of ['1.001', '90071992547409.91+0.01', '1-2', '1e3', '8元', '1 2', '0']) {

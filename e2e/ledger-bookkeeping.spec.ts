@@ -1,6 +1,7 @@
 import { expect, test } from './fixtures/auth'
 import { ensureLedgerDashboardFixtures, ensurePeriodNavigationFixtures, getAccounts, getTransactions } from './helpers/ledger-live'
 import type { LedgerBookkeepingDraft } from '../shared/ledgerBookkeeping'
+import type { LedgerTransactionDto, LedgerTransactionPageDto } from '../shared/ledgerProtocol'
 
 const description = '汽车充电预扣20元，退回5.28元'
 const draft: LedgerBookkeepingDraft = {
@@ -88,9 +89,9 @@ test('AI repayment keeps the resolved principal and requires manual entry when a
     return [balanceOf(bank.id), balanceOf(credit.id)] as const
   }
   const cases = [
-    { text: '用工行还招行信用卡本金1200元、利息25元、总扣款1200元', principal: null },
-    { text: '用工行还招行信用卡本金1200元，利息25元', principal: '1200.00', principalMinor: 120_000, debitMinor: 122_500 },
-    { text: '用工行还招行信用卡，利息25元，一共扣款1200元。', principal: '1175.00', principalMinor: 117_500, debitMinor: 120_000 },
+    { text: '用工行还招行信用卡本金1200元、利息25元、总扣款1200元', principal: null, note: '' },
+    { text: '用工行还招行信用卡本金1200元，利息25元', principal: '1200.00', principalMinor: 120_000, debitMinor: 122_500, note: '' },
+    { text: '用工行还招行信用卡，利息25元，一共扣款1200元。上月出差垫付。', principal: '1175.00', principalMinor: 117_500, debitMinor: 120_000, note: '上月出差垫付' },
   ] as const
   let writeCount = 0
   page.on('request', value => {
@@ -102,7 +103,7 @@ test('AI repayment keeps the resolved principal and requires manual entry when a
     expect(current).toBeDefined()
     const repayment: LedgerBookkeepingDraft = {
       ...draft, type: 'repayment', amount: current!.principal, fee: '25.00',
-      fromAccountId: bank.id, toAccountId: credit.id, payee: '', note: '', location: '',
+      fromAccountId: bank.id, toAccountId: credit.id, payee: '不应保存的模型交易对象', note: current!.note, location: '',
     }
     await route.fulfill({ json: repayment })
   })
@@ -123,6 +124,8 @@ test('AI repayment keeps the resolved principal and requires manual entry when a
     const amountInput = sheet.locator('input[name="amount"]')
     await expect(amountInput).toHaveValue(current.principal ?? '')
     await expect(sheet.locator('input[name="feeAmount"]')).toHaveValue('25.00')
+    await expect(sheet.locator('input[name="payee"]')).toHaveCount(0)
+    await expect(sheet.locator('textarea[name="note"]')).toHaveValue(current.note)
     expect(writeCount).toBe(writesBefore)
     expect(await balances()).toEqual(before)
 
@@ -142,9 +145,17 @@ test('AI repayment keeps the resolved principal and requires manual entry when a
       expect(result.status(), await result.text()).toBe(201)
       expect(result.request().postDataJSON()).toMatchObject({
         type: 'transfer', transferKind: 'repayment', fromAccountId: bank.id, toAccountId: credit.id,
-        amountMinor: current.principalMinor, feeMinor: 2_500,
+        amountMinor: current.principalMinor, feeMinor: 2_500, payee: '', note: current.note,
       })
       expect(result.request().postDataJSON()).not.toHaveProperty('feeMode')
+      const savedTransaction = await result.json() as LedgerTransactionDto
+      expect(savedTransaction).toMatchObject({ payee: '', note: current.note })
+      expect(savedTransaction.groupId).toBeTruthy()
+      const group = await request.get(`/api/ledger/transactions?groupId=${savedTransaction.groupId}`)
+      expect(group.status(), await group.text()).toBe(200)
+      expect((await group.json() as LedgerTransactionPageDto).transactions).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: 'expense', amountMinor: 2_500, payee: `${credit.name}还款利息` }),
+      ]))
       expect(writeCount).toBe(writesBefore + 1)
       expect(await balances()).toEqual([before[0] - current.debitMinor, before[1] - current.principalMinor])
     }

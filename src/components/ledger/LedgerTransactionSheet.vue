@@ -151,7 +151,7 @@ function resetForm(prefill: LedgerTransactionPrefill | null = null): void {
   const ai = props.bookkeepingDraft
   copiedDraft = prefill !== null || ai != null
   needsTransferFee.value = ai?.fee === ledgerBookkeepingUnresolved
-  showCopiedTransferPayee.value = prefill?.type === 'transfer' && Boolean(prefill.payee)
+  showCopiedTransferPayee.value = !ai && prefill?.type === 'transfer' && Boolean(prefill.payee)
   closing.value = false
   type.value = prefill?.type ?? 'expense'
   amount.value = prefill?.amount ?? ''
@@ -176,8 +176,7 @@ function resetForm(prefill: LedgerTransactionPrefill | null = null): void {
     toAccountId.value = ai.toAccountId ?? ''
     transferFeeAmount.value = ai.fee && ai.fee !== ledgerBookkeepingUnresolved ? ai.fee : ''
     transferFeeMode.value = ai.feeMode
-    showCopiedTransferPayee.value = type.value === 'transfer' && Boolean(ai.payee)
-    payee.value = ai.payee
+    payee.value = type.value === 'transfer' || type.value === 'adjustment' ? '' : ai.payee
     location.value = type.value === 'adjustment' ? '' : ai.location
     note.value = ai.note
     const [date, time] = occurredAt.value.split('T')
@@ -479,7 +478,7 @@ async function submit(): Promise<void> {
             toAccountId: toAccountId.value,
             occurredAt: parsed.occurredAtMs,
             location: location.value.trim(),
-            payee: payee.value.trim(),
+            payee: showCopiedTransferPayee.value ? payee.value.trim() : '',
             note: note.value.trim(),
           }
     const saved = await store.createTransaction(payload)
