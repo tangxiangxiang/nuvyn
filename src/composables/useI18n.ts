@@ -17,12 +17,14 @@
 // to the key string itself (so a typo shows up in the UI rather
 // than rendering as empty).
 
+import { shortcutStrings } from '../features/shortcuts/strings'
 import { ref } from 'vue'
 
 type Locale = 'zh' | 'en'
 type Strings = Record<string, Record<Locale, string>>
 
 const STRINGS: Strings = {
+  ...shortcutStrings,
   'integrity.title': { zh: '知识库完整性', en: 'Knowledge Integrity' },
   'integrity.open': { zh: '打开完整性检查', en: 'Open integrity check' },
   'integrity.start': { zh: '开始检查', en: 'Start check' },
@@ -220,7 +222,7 @@ const STRINGS: Strings = {
   'workspace.ledger': { zh: '账本', en: 'Ledger' },
   'workspace.board': { zh: '白板', en: 'Board' },
   'nav.search': { zh: '搜索', en: 'Search' },
-  'nav.search_hint': { zh: '搜索（Ctrl/Cmd+P）', en: 'Search (Ctrl/Cmd+P)' },
+  'nav.search_hint': { zh: '搜索（{keys}）', en: 'Search ({keys})' },
   'nav.ledger_bookkeeping': { zh: 'AI 记账', en: 'AI bookkeeping' },
   'nav.finance_calendar': { zh: '财务日历', en: 'Finance calendar' },
   'nav.finance_calendar_return': { zh: '返回财务概览', en: 'Return to financial overview' },
@@ -244,8 +246,8 @@ const STRINGS: Strings = {
   'nav.more_actions': { zh: '更多操作', en: 'More actions' },
   'nav.switch_edit': { zh: '切换到编辑模式', en: 'Switch to edit' },
   'nav.switch_read': { zh: '切换到阅读模式', en: 'Switch to read' },
-  'nav.switch_edit_hint': { zh: '切换到编辑模式（Cmd/Ctrl+E）', en: 'Switch to edit (Cmd/Ctrl+E)' },
-  'nav.switch_read_hint': { zh: '切换到阅读模式（Cmd/Ctrl+E）', en: 'Switch to read (Cmd/Ctrl+E)' },
+  'nav.switch_edit_hint': { zh: '切换到编辑模式（{keys}）', en: 'Switch to edit ({keys})' },
+  'nav.switch_read_hint': { zh: '切换到阅读模式（{keys}）', en: 'Switch to read ({keys})' },
   'nav.theme_light': { zh: '浅色', en: 'Light' },
   'nav.theme_dark': { zh: '深色', en: 'Dark' },
   'nav.theme_toggle': { zh: '切换主题', en: 'Toggle theme' },

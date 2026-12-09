@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
-import { Book, FileText, Home2, Palette, Robot, Settings, Wallet, X } from '@vicons/tabler'
+import { Book, FileText, Home2, Keyboard, Palette, Robot, Settings, Wallet, X } from '@vicons/tabler'
 import { routeLocationKey } from 'vue-router'
 import { useAuth } from '../../composables/useAuth'
 import { getVaultIdentityState } from '../../lib/vault-identity'
@@ -30,6 +30,7 @@ import SettingsAiProfilesSection from './SettingsAiProfilesSection.vue'
 import SettingsAiSpeechSection from './SettingsAiSpeechSection.vue'
 import SettingsGeneralSection from './SettingsGeneralSection.vue'
 import SettingsAppearanceSection from './SettingsAppearanceSection.vue'
+import SettingsShortcutsSection from './SettingsShortcutsSection.vue'
 import SettingsEditorSection from './SettingsEditorSection.vue'
 import SettingsMetadataSection from './SettingsMetadataSection.vue'
 import SettingsTagsSection from './SettingsTagsSection.vue'
@@ -119,6 +120,9 @@ const CATEGORIES = {
   ] },
   appearance: { label: 'appearance.title', icon: Palette, sections: [
     { id: 'appearance', label: 'appearance.title' },
+  ] },
+  shortcuts: { label: 'shortcuts.title', icon: Keyboard, sections: [
+    { id: 'shortcuts', label: 'shortcuts.title' },
   ] },
   ai: { label: 'settings.ai', icon: Robot, sections: [
     { id: 'ai-profiles', label: 'settings.ai_profiles' },
@@ -401,6 +405,7 @@ onBeforeUnmount(() => {
             <div ref="detailRef" class="settings-detail" role="region" aria-live="polite">
               <SettingsGeneralSection v-if="active === 'default-workspace'" />
               <SettingsAppearanceSection v-else-if="active === 'appearance'" />
+              <SettingsShortcutsSection v-else-if="active === 'shortcuts'" />
               <SettingsAttachmentManagerSection
                 v-else-if="active === 'storage-attachments'"
                 @back="navigate('maintenance', 'metadata')"

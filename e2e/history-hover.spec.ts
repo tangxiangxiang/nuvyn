@@ -1,5 +1,5 @@
 import { test, expect } from './fixtures/auth'
-import { interceptHistory } from './helpers/edit-program'
+import { cleanupCreatedPaths, createDoc, gotoVaultReady, interceptHistory, openDoc } from './helpers/edit-program'
 
 for (const locale of ['en-US', 'zh-CN']) {
   test.describe(locale, () => {
@@ -110,5 +110,74 @@ for (const locale of ['en-US', 'zh-CN']) {
         })).toBe(true)
       }
     })
+  })
+}
+
+for (const { railWidth, colorScheme } of [{ railWidth: 280, colorScheme: 'light' }, { railWidth: 520, colorScheme: 'dark' }] as const) {
+  test(`file history aligns title and time within the ${railWidth}px ${colorScheme} rail`, async ({ page, request }) => {
+    const slug = `literature/history-alignment-${railWidth}`
+    const created: string[] = []
+    const subject = 'An intentionally long version title '.repeat(9).trim()
+    await page.setViewportSize({ width: 1600, height: 850 })
+    await page.emulateMedia({ colorScheme })
+    await page.addInitScript(width => {
+      localStorage.setItem('nuvyn.vault.layout', JSON.stringify({
+        activePanel: 'files', rightRailTab: 'history', rightRailCollapsed: false, rightRailWidth: width,
+      }))
+    }, railWidth)
+    try {
+      await createDoc(request, slug, '# History alignment', created)
+      await interceptHistory(page, { files: [`${slug}.md`], raw: '# Earlier version', sha: 'rail-alignment', subject })
+      await gotoVaultReady(page)
+      await openDoc(page, slug)
+      await page.locator('.right-rail [data-tab="history"]').click()
+      const rail = page.locator('.right-rail-history')
+      const header = rail.locator('.history-timeline-group-header')
+      const row = rail.locator('.history-file-commit-row')
+      await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme)
+      await expect(row).toBeVisible()
+      const widths = await rail.evaluate(el => ({
+        rail: el.getBoundingClientRect().width,
+        row: el.querySelector('.history-file-commit-row')!.getBoundingClientRect().width,
+      }))
+      expect(widths.rail).toBeCloseTo(railWidth, 0)
+      expect(widths.row).toBeGreaterThan(railWidth - 24)
+      const alignment = await rail.evaluate(el => {
+        const group = el.querySelector('.history-timeline-group-header')!.getBoundingClientRect()
+        const count = el.querySelector('.history-timeline-count')!.getBoundingClientRect()
+        const row = el.querySelector('.history-file-commit-row')!
+        const icon = row.querySelector('.history-commit-marker')!.getBoundingClientRect()
+        const title = row.querySelector<HTMLElement>('.history-row-title')!
+        const time = row.querySelector<HTMLElement>('.history-row-meta')!
+        const timeText = document.createRange()
+        timeText.selectNodeContents(time)
+        return {
+          groupInset: count.right - group.right,
+          iconInset: icon.left - row.getBoundingClientRect().left,
+          timeOffset: time.getBoundingClientRect().right - count.right,
+          timeClipped: timeText.getBoundingClientRect().width > time.getBoundingClientRect().width + 1,
+          titleEllipsized: title.scrollWidth > title.clientWidth && getComputedStyle(title).textOverflow === 'ellipsis',
+        }
+      })
+      expect(alignment.iconInset).toBeCloseTo(28, 0)
+      expect(alignment.groupInset).toBeCloseTo(-18, 0)
+      expect(alignment.timeOffset).toBeCloseTo(0, 0)
+      expect(alignment.timeClipped).toBe(false)
+      expect(alignment.titleEllipsized).toBe(true)
+      await row.click({ position: { x: 4, y: 14 } })
+      await expect(row).toHaveAttribute('aria-selected', 'true')
+
+      await page.locator('button.ab-btn[aria-label="History"]').click()
+      const left = page.locator('.history-panel')
+      const leftHeader = left.locator('.history-timeline-group-header')
+      await leftHeader.click()
+      const leftCommit = left.locator('.history-commit-row')
+      const headerCount = await leftHeader.locator('.history-timeline-count').boundingBox()
+      const commitCount = await leftCommit.locator('.history-row-file-count').boundingBox()
+      expect(commitCount!.x + commitCount!.width).toBeCloseTo(headerCount!.x + headerCount!.width, 0)
+      await expect(header).toHaveCount(1)
+    } finally {
+      await cleanupCreatedPaths(request, created)
+    }
   })
 }

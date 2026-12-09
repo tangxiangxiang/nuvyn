@@ -2506,6 +2506,7 @@ main.container.auth-page-shell {
 .history-timeline-group-header:hover { background: var(--vs-hover-bg); }
 .history-timeline-group-header .n-button__content,
 .history-commit-row .n-button__content,
+.history-file-commit-row .n-button__content,
 .history-file-row .n-button__content {
   display: flex;
   align-items: center;
@@ -2571,9 +2572,9 @@ main.container.auth-page-shell {
   align-items: center;
   min-height: 40px;
   padding: 5px 12px;
-  gap: 7px;
   background: transparent;
 }
+.history-file-commit-row .n-button__content { gap: 7px; }
 .history-file-commit-row:hover { background: var(--vs-hover-bg); }
 .history-file-commit-row.selected {
   box-shadow: inset 2px 0 var(--vs-accent);

@@ -26,6 +26,8 @@ import { useScopeFilter } from '../composables/vault/useScopeFilter'
 import type { ScopeKey } from '../../shared/scopeProtocol'
 import { useVaultLayout } from '../composables/vault/useVaultLayout'
 import { useI18n } from '../composables/useI18n'
+import { useShortcutDisplay } from '../composables/useShortcutDisplay'
+import { commonShortcutCombos } from '../features/shortcuts/catalog'
 import { DiaryAccessContextKey } from '../composables/diary/diaryAccessContext'
 import { AppShellContextKey } from '../composables/appShellContext'
 import AccountMenu from './vault/AccountMenu.vue'
@@ -73,6 +75,7 @@ const emit = defineEmits<{
 
 const { theme, toggle } = useTheme()
 const { t } = useI18n()
+const { format: formatShortcut } = useShortcutDisplay()
 const route = useRoute()
 const router = useRouter()
 const workspaceCompactMediaQuery = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -1151,7 +1154,7 @@ onBeforeUnmount(() => {
           size="small"
           quaternary
           :bordered="false"
-          :title="t('nav.search_hint')"
+          :title="t('nav.search_hint', { keys: formatShortcut(commonShortcutCombos.search) })"
           :aria-label="t('nav.search')"
           @click="requestGlobalSearch"
         >
@@ -1215,7 +1218,7 @@ onBeforeUnmount(() => {
           quaternary
           :bordered="false"
           :aria-label="t(isReadMode ? 'nav.switch_edit' : 'nav.switch_read')"
-          :title="t(isReadMode ? 'nav.switch_edit_hint' : 'nav.switch_read_hint')"
+          :title="t(isReadMode ? 'nav.switch_edit_hint' : 'nav.switch_read_hint', { keys: formatShortcut(commonShortcutCombos.view) })"
           data-testid="view-toggle"
           @click="viewModeApi.toggle()"
         >

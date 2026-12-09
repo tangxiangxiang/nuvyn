@@ -5,6 +5,7 @@ import { ref, inject, shallowRef, watch, computed, defineAsyncComponent, onBefor
 import { useEventListener, useMediaQuery, useStorage } from '@vueuse/core'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { useShortcutDisplay } from '../composables/useShortcutDisplay'
+import { commonShortcutCombos } from '../features/shortcuts/catalog'
 import { useVaultLayout } from '../composables/vault/useVaultLayout'
 import { workspaceNoteCompactQuery } from '../lib/workspace'
 import { useZenMode } from '../composables/vault/useZenMode'
@@ -356,8 +357,8 @@ async function authorizeDiaryDocumentPath(path: string): Promise<boolean> {
 }
 
 const emptyActions = computed(() => [
-  { label: t('vault.command_palette'), keys: shortcuts.format('mod+P') },
-  { label: t('vault.toggle_sidebar'), keys: shortcuts.format('mod+B') },
+  { label: t('vault.command_palette'), keys: shortcuts.format(commonShortcutCombos.search) },
+  { label: t('vault.toggle_sidebar'), keys: shortcuts.format(commonShortcutCombos.files) },
 ])
 
 // Lives in VaultView (not the composable) so the string `ref="vaultRef"`

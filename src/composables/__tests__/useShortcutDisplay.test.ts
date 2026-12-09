@@ -51,6 +51,12 @@ describe('useShortcutDisplay — Mac', () => {
     expect(shortcuts.format('mod+F5')).toBe('⌘F5')
   })
 
+  it('formats the other platform without changing the device default', () => {
+    expect(shortcuts.formatKeys('shift+ctrl+Tab', 'mac')).toEqual(['⇧', '⌃', '⇥'])
+    expect(shortcuts.formatKeys('shift+mod+Tab', 'pc')).toEqual(['Shift', 'Ctrl', 'Tab'])
+    expect(shortcuts.format('mod+P')).toBe('⌘P')
+  })
+
   it('returns empty string for empty input', () => {
     expect(shortcuts.format('')).toBe('')
   })

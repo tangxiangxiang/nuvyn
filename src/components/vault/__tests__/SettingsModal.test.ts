@@ -445,7 +445,7 @@ describe('SettingsModal', () => {
     const wrapper = mountSettings({ startOnGeneral: true })
     await flushPromises()
     const labels = (selector: string) => Array.from(document.body.querySelectorAll(selector), el => el.textContent?.trim())
-    expect(labels('.settings-category-list button')).toEqual(['通用', '外观', 'AI', '笔记', '日程', '账本', '数据与维护'])
+    expect(labels('.settings-category-list button')).toEqual(['通用', '外观', '快捷键', 'AI', '笔记', '日程', '账本', '数据与维护'])
     expect(labels('.settings-nav [aria-current]')).toEqual(['通用'])
     expect(labels('.settings-subnav button')).toEqual([])
     findButton('AI').click()
@@ -453,6 +453,7 @@ describe('SettingsModal', () => {
     expect(labels('.settings-subnav button')).toEqual(['模型配置', '智能朗读'])
 
     for (const [category, pages] of [
+      ['快捷键', []],
       ['日程', []],
       ['账本', ['交易分类', '账户图标', '交易回收站']],
       ['数据与维护', ['文档元数据', '存储与附件', '知识库完整性']],
@@ -461,6 +462,10 @@ describe('SettingsModal', () => {
       findButton(category).click()
       await flushPromises()
       expect(labels('.settings-subnav button')).toEqual(pages)
+      if (category === '快捷键') {
+        expect(document.body.querySelector('.settings-shortcuts h3')?.textContent).toBe('快捷键')
+        expect(document.body.querySelectorAll('.settings-shortcuts input[type="submit"], .settings-shortcuts button[type="submit"]')).toHaveLength(0)
+      }
       if (category === '日程') expect(document.body.querySelector('.settings-section h3')?.textContent).toContain('表情图标')
     }
     findButton('标签').click()
