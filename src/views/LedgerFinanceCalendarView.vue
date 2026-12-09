@@ -7,6 +7,7 @@ import { calendarVisibleDates } from '../components/calendar/calendarAdapter'
 import SharedMonthCalendar from '../components/calendar/SharedMonthCalendar.vue'
 import LedgerFinanceDayDialog from '../components/ledger/LedgerFinanceDayDialog.vue'
 import LedgerTransactionDetailSheet from '../components/ledger/LedgerTransactionDetailSheet.vue'
+import LedgerBookkeepingDialog from '../components/ledger/LedgerBookkeepingDialog.vue'
 import LedgerTransactionSheet from '../components/ledger/LedgerTransactionSheet.vue'
 import { AppShellContextKey } from '../composables/appShellContext'
 import { useAuth } from '../composables/useAuth'
@@ -47,6 +48,7 @@ let ownerSerial = 0
 
 const {
   transactionSheetOpen,
+  bookkeepingDraft, bookkeepingOpen, closeBookkeeping, finishBookkeeping,
   detailOpen,
   selectedTransaction,
   prefill,
@@ -56,7 +58,8 @@ const {
   repeatTransaction,
   finishTransactionDetailLeave,
   resetTransactionSheets,
-} = useLedgerTransactionSheets()
+} = useLedgerTransactionSheets(() => workspaceReady.value && !dayDialogOpen.value
+  && !pendingDateOpen.value && !pendingInspection.value && !pendingDayReopen.value)
 
 const currentMonth = computed(() => {
   const timezone = store.settings.value?.timezone
@@ -322,6 +325,7 @@ function transactionEntrySaved(): void {
 }
 
 async function allowFinanceCalendarNavigation(): Promise<boolean> {
+  closeBookkeeping(false)
   leavingViaNavigation = true
   pendingDayReopen.value = false
   pendingInspection.value = null
@@ -465,10 +469,17 @@ async function retryWorkspace(): Promise<void> {
       @view-in-ledger="viewTransactions"
     />
 
+    <LedgerBookkeepingDialog
+      v-if="bookkeepingOpen"
+      @close="closeBookkeeping()"
+      @manual="finishBookkeeping()"
+      @draft="finishBookkeeping"
+    />
     <LedgerTransactionSheet
       ref="transactionEntry"
       :open="transactionSheetOpen"
       :prefill="prefill"
+      :bookkeeping-draft="bookkeepingDraft"
       @close="transactionEntryClosed"
       @saved="transactionEntrySaved"
     />

@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test'
+import { selectWorkspace } from './helpers/workspace-navigation'
 import { expect, test } from './fixtures/auth'
 import { LEDGER_VOICE_PATH } from '../shared/ledgerVoice'
 import type { LedgerBookkeepingDraft } from '../shared/ledgerBookkeeping'
@@ -54,7 +55,7 @@ function counters(page: Page) {
 
 async function openDialog(page: Page) {
   await page.goto('/ledger')
-  await page.getByTestId('ledger-bookkeeping-button').click()
+  await page.getByTestId('global-ai-trigger').click()
   const dialog = page.getByRole('dialog', { name: 'AI 记账' })
   await expect(dialog).toBeVisible()
   return dialog
@@ -166,7 +167,7 @@ test('the 30-second limit uploads once; closing during ASR cannot modify a new d
   await expect.poll(() => voiceCalls).toBe(1)
   await expect(dialog.getByRole('button', { name: '开始录音' })).toBeDisabled()
   await dialog.getByRole('button', { name: '关闭 AI 记账' }).click()
-  await page.getByTestId('ledger-bookkeeping-button').click()
+  await page.getByTestId('global-ai-trigger').click()
   release()
   await expect(dialog.getByRole('textbox', { name: '交易描述' })).toHaveValue('')
   expect((await counters(page)).stopped).toBe(1)
@@ -196,4 +197,23 @@ test('an ASR error leaves the text editable and allows another recording', async
   await expect(input).toHaveValue(`保留文字\n${voiceText}`)
   expect(count).toBe(2)
   expect((await counters(page)).stopped).toBe(2)
+})
+
+test('leaving Ledger while recording releases the microphone and cannot transcribe', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  await mockMicrophone(page)
+  let voiceCalls = 0
+  await page.route(`**${LEDGER_VOICE_PATH}`, async route => { voiceCalls++; await route.abort() })
+  await page.goto('/vault')
+  await selectWorkspace(page, 'ledger')
+  await page.getByTestId('global-ai-trigger').click()
+  const dialog = page.getByRole('dialog', { name: 'AI 记账' })
+  await dialog.getByRole('button', { name: '开始录音' }).click()
+  await expect(dialog.getByRole('status')).toHaveText('正在录音')
+  // Browser Back changes the SPA route even while the modal traps focus.
+  await page.evaluate(() => { history.back() })
+  await expect(page).not.toHaveURL(/\/ledger(?:\/|$)/)
+  await expect(dialog).toHaveCount(0)
+  expect((await counters(page)).stopped).toBe(1)
+  expect(voiceCalls).toBe(0)
 })

@@ -2,6 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { NButton, NCard, NEmpty, NList, NListItem, NModal, NNumberAnimation, NResult, NSelect, NSpin } from 'naive-ui'
 import LedgerFirstAccountForm from '../components/ledger/LedgerFirstAccountForm.vue'
+import LedgerBookkeepingDialog from '../components/ledger/LedgerBookkeepingDialog.vue'
+import LedgerTransactionSheet from '../components/ledger/LedgerTransactionSheet.vue'
 import LedgerModuleEyebrow from '../components/ledger/LedgerModuleEyebrow.vue'
 import PagePullRefreshIndicator from '../components/PagePullRefreshIndicator.vue'
 import { usePagePullRefresh } from '../composables/usePagePullRefresh'
@@ -12,12 +14,23 @@ import { ledgerAccountTypeOptionsForNature } from '../features/ledger/accountPre
 import { registerFinanceCalendarNavigationGuard } from '../features/ledger/registerFinanceCalendarNavigationGuard'
 import { ledgerWorkspaceReadErrorMessage } from '../features/ledger/ledgerErrors'
 import { useLedgerStore } from '../features/ledger/ledgerStore'
+import { useLedgerTransactionSheets } from '../features/ledger/useLedgerTransactionSheets'
 
 const store = useLedgerStore()
 const createOpen = ref(false)
+const transactionSheet = ref<InstanceType<typeof LedgerTransactionSheet> | null>(null)
+const {
+  transactionSheetOpen, closeTransactionSheet,
+  bookkeepingOpen, bookkeepingDraft, closeBookkeeping, finishBookkeeping,
+} = useLedgerTransactionSheets(() => !createOpen.value)
 const activeAccountTypeFilter = ref<'all' | 'asset' | 'liability'>('all')
 const archivedAccountTypeFilter = ref<'all' | 'asset' | 'liability'>('all')
 registerFinanceCalendarNavigationGuard(async () => {
+  closeBookkeeping(false)
+  if (transactionSheetOpen.value) {
+    await transactionSheet.value?.requestClose()
+    if (transactionSheetOpen.value) return false
+  }
   createOpen.value = false
   return true
 })
@@ -194,6 +207,19 @@ function onAccountSaved(): void {
         </NCard>
       </div>
     </template>
+    <LedgerBookkeepingDialog
+      v-if="bookkeepingOpen"
+      @close="closeBookkeeping()"
+      @manual="finishBookkeeping()"
+      @draft="finishBookkeeping"
+    />
+    <LedgerTransactionSheet
+      v-if="transactionSheetOpen"
+      ref="transactionSheet"
+      :open="transactionSheetOpen"
+      :bookkeeping-draft="bookkeepingDraft"
+      @close="closeTransactionSheet"
+    />
   </main>
 </template>
 

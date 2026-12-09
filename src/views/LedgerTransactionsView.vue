@@ -35,6 +35,7 @@ import type {
 import { ledgerTransactionContributesToStatistics } from '../../shared/ledgerAnalytics'
 import LedgerTransactionDetailSheet from '../components/ledger/LedgerTransactionDetailSheet.vue'
 import LedgerPendingCreateGate from '../components/ledger/LedgerPendingCreateGate.vue'
+import LedgerBookkeepingDialog from '../components/ledger/LedgerBookkeepingDialog.vue'
 import LedgerTransactionSheet from '../components/ledger/LedgerTransactionSheet.vue'
 import { ledgerErrorMessage, ledgerWorkspaceReadErrorMessage } from '../features/ledger/ledgerErrors'
 import { formatLedgerDateTime, formatLedgerTransactionDateTime, instantFromLedgerDate } from '../features/ledger/time'
@@ -64,11 +65,13 @@ const tabletTable = useMediaQuery('(min-width: 601px) and (max-width: 1199px)')
 const paginationPageSlot = computed(() => phoneLayout.value ? 3 : compactTableScroll.value ? 5 : 7)
 const {
   transactionSheetOpen, detailOpen, selectedTransaction, prefill, handoffPending,
+  bookkeepingDraft, bookkeepingOpen, closeBookkeeping, finishBookkeeping,
   openTransactionSheet, closeTransactionSheet, inspectTransaction: inspect, repeatTransaction,
   finishTransactionDetailLeave, resetTransactionSheets,
-} = useLedgerTransactionSheets()
+} = useLedgerTransactionSheets(() => !phoneSortOpen.value)
 
 async function allowFinanceCalendarNavigation(): Promise<boolean> {
+  closeBookkeeping(false)
   if (transactionSheetOpen.value) {
     await transactionSheetRef.value?.requestClose()
     if (transactionSheetOpen.value) return false
@@ -1071,7 +1074,13 @@ const visibleTransactionColumns = computed(() => {
       </div>
     </Teleport>
 
-    <LedgerTransactionSheet ref="transactionSheetRef" v-if="!store.recoveryGateVisible.value" :open="transactionSheetOpen" :prefill="prefill" @close="closeTransactionSheet" />
+    <LedgerBookkeepingDialog
+      v-if="bookkeepingOpen"
+      @close="closeBookkeeping()"
+      @manual="finishBookkeeping()"
+      @draft="finishBookkeeping"
+    />
+    <LedgerTransactionSheet ref="transactionSheetRef" v-if="!store.recoveryGateVisible.value" :open="transactionSheetOpen" :prefill="prefill" :bookkeeping-draft="bookkeepingDraft" @close="closeTransactionSheet" />
     <LedgerTransactionDetailSheet
       ref="transactionDetailRef"
       :open="detailOpen"

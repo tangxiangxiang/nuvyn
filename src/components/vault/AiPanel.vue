@@ -753,8 +753,8 @@ onBeforeUnmount(() => {
       />
 
       <AiSessionPicker v-if="showSessionPicker" @close="closeSessionPicker" />
-      <AiFinanceMemoryDialog :open="showFinanceMemory" :busy="agentBusy" @close="showFinanceMemory = false" />
-      <AiFinanceSkillsDialog :open="showFinanceSkills" @close="showFinanceSkills = false" />
+      <AiFinanceMemoryDialog v-if="isLedger" :open="showFinanceMemory" :busy="agentBusy" @close="showFinanceMemory = false" />
+      <AiFinanceSkillsDialog v-if="isLedger" :open="showFinanceSkills" @close="showFinanceSkills = false" />
     </aside>
   </Transition>
 </template>

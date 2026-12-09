@@ -104,6 +104,19 @@ const isLedger = computed(() => (
   effectiveWorkspaceKind.value === 'ledger'
   || (props.workspaceKind === null && props.isVault && route?.path?.startsWith('/ledger') === true)
 ))
+const ledgerBookkeepingEntry = computed(() => appShell?.ledgerBookkeepingEntry?.value)
+const aiEntryOpen = computed(() => isLedger.value
+  ? ledgerBookkeepingEntry.value?.isOpen() ?? false : appShell?.globalAiOpen?.value ?? false)
+const aiEntryLabel = computed(() => t(isLedger.value ? 'nav.ledger_bookkeeping' : 'ai.assistant'))
+
+function activateAiEntry(event: MouseEvent): void {
+  if (isLedger.value) {
+    ledgerBookkeepingEntry.value?.open(event.currentTarget instanceof HTMLElement ? event.currentTarget : null)
+  } else {
+    appShell?.toggleGlobalAi?.()
+  }
+}
+
 const isLedgerFinanceCalendar = computed(() => route?.name === 'ledger-finance-calendar')
 const ledgerFinanceCalendarTitle = computed(() => t(isLedgerFinanceCalendar.value ? 'nav.finance_calendar_return' : 'nav.finance_calendar'))
 const isBoard = computed(() => effectiveWorkspaceKind.value === 'board')
@@ -1163,16 +1176,17 @@ onBeforeUnmount(() => {
         <NButton
           v-if="(isVault || isLedger) && !isImmersive"
           class="global-ai-trigger"
-          :class="{ 'is-active': appShell?.globalAiOpen?.value }"
+          :class="{ 'is-active': aiEntryOpen }"
           attr-type="button"
           size="small"
           quaternary
           :bordered="false"
-          :title="t('ai.assistant')"
-          :aria-label="t('ai.assistant')"
-          :aria-pressed="appShell?.globalAiOpen?.value ?? false"
+          :title="aiEntryLabel"
+          :aria-label="aiEntryLabel"
+          :aria-pressed="aiEntryOpen"
+          :disabled="isLedger && !aiEntryOpen && !ledgerBookkeepingEntry?.canOpen()"
           data-testid="global-ai-trigger"
-          @click="appShell?.toggleGlobalAi?.()"
+          @click="activateAiEntry"
         >
           <NIcon aria-hidden="true"><Stars /></NIcon>
         </NButton>

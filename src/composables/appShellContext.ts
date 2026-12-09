@@ -21,12 +21,20 @@ export interface NoteAiContextBridge {
   openLink: (path: string, anchor?: string) => Promise<void>
 }
 
+export interface LedgerBookkeepingEntry {
+  readonly open: (trigger: HTMLElement | null) => void
+  readonly isOpen: () => boolean
+  readonly canOpen: () => boolean
+}
+
 export interface AppShellContext {
   readonly settingsRequestTick: Readonly<Ref<number>>
   /** Global AI panel visibility and toolbar actions. */
   readonly globalAiOpen?: Readonly<Ref<boolean>>
   readonly toggleGlobalAi?: () => void
   readonly closeGlobalAi?: () => void
+  /** Current Ledger route owns its bookkeeping dialog and transaction sheet. */
+  readonly ledgerBookkeepingEntry?: Ref<LedgerBookkeepingEntry | null>
   /** The active Note workspace registers its context only while mounted. */
   readonly noteAiContext?: Readonly<Ref<NoteAiContextBridge | null>>
   readonly registerNoteAiContext?: (context: NoteAiContextBridge) => () => void

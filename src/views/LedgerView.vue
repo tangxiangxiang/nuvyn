@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import type { LedgerBookkeepingDraft } from '../../shared/ledgerBookkeeping'
 import { computed, onMounted, ref, watch } from 'vue'
 import { NButton, NResult, NSpin } from 'naive-ui'
 import { useRoute, useRouter, type RouteLocationNormalizedLoaded } from 'vue-router'
@@ -31,14 +30,14 @@ const router = useRouter() as ReturnType<typeof useRouter> | undefined
 const route = useRoute() as RouteLocationNormalizedLoaded | undefined
 const store = useLedgerStore()
 const newAccountOpen = ref(false)
-const bookkeepingOpen = ref(false)
 const transactionSheetRef = ref<InstanceType<typeof LedgerTransactionSheet> | null>(null)
 const transactionDetailRef = ref<InstanceType<typeof LedgerTransactionDetailSheet> | null>(null)
 const {
   transactionSheetOpen, detailOpen, selectedTransaction, prefill, bookkeepingDraft, handoffPending,
-  openTransactionSheet, openWithBookkeepingDraft, closeTransactionSheet, inspectTransaction, repeatTransaction,
+  bookkeepingOpen, closeBookkeeping, finishBookkeeping,
+  openTransactionSheet, closeTransactionSheet, inspectTransaction, repeatTransaction,
   finishTransactionDetailLeave, resetTransactionSheets,
-} = useLedgerTransactionSheets()
+} = useLedgerTransactionSheets(() => !newAccountOpen.value)
 
 // The Workspace lifecycle now completes independently of the Overview
 // request, so a period navigation can no longer strand it in BOOTSTRAPPING.
@@ -183,22 +182,6 @@ function onTransactionUpdated(transaction: LedgerTransactionDto): void {
   selectedTransaction.value = transaction
 }
 
-function openBookkeeping(): void {
-  if (!transactionSheetOpen.value && !detailOpen.value && !handoffPending.value && !store.hasUnresolvedCreate.value) {
-    bookkeepingOpen.value = true
-  }
-}
-
-function finishBookkeeping(draft: LedgerBookkeepingDraft | null = null): void {
-  if (!bookkeepingOpen.value) return
-  bookkeepingOpen.value = false
-  openWithBookkeepingDraft(draft)
-}
-
-watch([() => auth.user.value?.id, () => auth.user.value?.username, store.recoveryGateVisible], () => {
-  bookkeepingOpen.value = false
-}, { flush: 'sync' })
-
 function onRecoveryResolved(): void {
   resetTransactionSheets()
   newAccountOpen.value = false
@@ -209,7 +192,7 @@ function closeTransactionDetail(): void {
 }
 
 async function allowFinanceCalendarNavigation(): Promise<boolean> {
-  bookkeepingOpen.value = false
+  closeBookkeeping(false)
   if (transactionSheetOpen.value) {
     await transactionSheetRef.value?.requestClose()
     if (transactionSheetOpen.value) return false
@@ -271,14 +254,13 @@ registerFinanceCalendarNavigationGuard(allowFinanceCalendarNavigation)
     <LedgerDashboard
       v-else
       @record="openTransactionSheet()"
-      @bookkeep="openBookkeeping"
       @view-transactions="openTransactions"
       @inspect-transaction="inspectTransaction"
     />
 
     <LedgerBookkeepingDialog
       v-if="bookkeepingOpen"
-      @close="bookkeepingOpen = false"
+      @close="closeBookkeeping()"
       @manual="finishBookkeeping()"
       @draft="finishBookkeeping"
     />

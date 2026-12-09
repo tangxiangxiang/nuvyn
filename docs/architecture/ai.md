@@ -39,6 +39,8 @@ Tool calls execute automatically. They reuse path validation, archive policy, an
 
 ## Finance Agent data access
 
+**Frozen:** The production Ledger toolbar opens bookkeeping, not Finance Agent. Normal Ledger navigation neither activates the Finance panel nor starts its session, Memory, Skills, or analysis context. The backend API, owner authorization, stored conversations and summaries, Memory, Skills, context readers, and tests are retained. The Note assistant and AI Profile/Speech settings remain independent. To restore or redesign Finance Agent in a future phase, first choose an explicit user-facing entry and lifecycle boundary separate from bookkeeping; do not turn bookkeeping into an implicit analysis-session launcher. Legacy UI regression tests mount the panel in a standalone Playwright fixture, not an application route.
+
 The Ledger workspace uses an owner-scoped Finance Agent with `read_ledger`, `manage_memory`, `read_skill`, and `manage_skill`. All Ledger reads in a turn use the same revision and capture time. The next turn applies committed changes from the revision journal. See [Ledger AI context](./ledger.md#ai-只读上下文).
 
 | `read_ledger.kind` | Parameters | Result |

@@ -31,7 +31,7 @@ for (const width of [1280, 430]) {
     })
 
     await page.goto('/ledger')
-    const button = page.getByTestId('ledger-bookkeeping-button')
+    const button = page.getByTestId('global-ai-trigger')
     await button.click()
     const dialog = page.getByRole('dialog', { name: 'AI 记账' })
     const rect = await dialog.boundingBox()
@@ -115,7 +115,7 @@ test('AI repayment keeps the resolved principal and requires manual entry when a
   for (const current of cases) {
     const before = await balances()
     const writesBefore = writeCount
-    await page.getByTestId('ledger-bookkeeping-button').click()
+    await page.getByTestId('global-ai-trigger').click()
     await dialog.getByRole('textbox', { name: '交易描述' }).fill(current.text)
     await dialog.getByRole('button', { name: '识别' }).click()
     await expect(sheet.getByRole('radio', { name: '还款', exact: true })).toBeChecked()
@@ -197,7 +197,7 @@ test('AI withdrawal keeps the manual fee default and requires a choice for a con
   const sheet = page.getByTestId('ledger-transaction-sheet')
   const dialog = page.getByRole('dialog', { name: 'AI 记账' })
   const recognize = async (description: string) => {
-    await page.getByTestId('ledger-bookkeeping-button').click()
+    await page.getByTestId('global-ai-trigger').click()
     await dialog.getByRole('textbox', { name: '交易描述' }).fill(description)
     await dialog.getByRole('button', { name: '识别' }).click()
     await expect(sheet.getByRole('radio', { name: '提现', exact: true })).toBeChecked()
@@ -257,7 +257,7 @@ test('duplicate requests, a late cancelled result, and provider failure cannot o
     }
   })
   await page.goto('/ledger')
-  const button = page.getByTestId('ledger-bookkeeping-button')
+  const button = page.getByTestId('global-ai-trigger')
   await button.click()
   const dialog = page.getByRole('dialog', { name: 'AI 记账' })
   await dialog.getByRole('textbox', { name: '交易描述' }).fill(description)
@@ -291,7 +291,7 @@ test('an adjustment opens the same sheet and commits through the account adjustm
     ...draft, type: 'adjustment', amount: String(target), accountId: account.id, note: '',
   } }))
   await page.goto('/ledger')
-  await page.getByTestId('ledger-bookkeeping-button').click()
+  await page.getByTestId('global-ai-trigger').click()
   const dialog = page.getByRole('dialog', { name: 'AI 记账' })
   await dialog.getByRole('textbox', { name: '交易描述' }).fill(`把现金余额调整到${target}元`)
   await dialog.getByRole('button', { name: '识别' }).click()
@@ -328,13 +328,14 @@ test('a lost adjustment response replays the same intent without a second transa
     ...draft, type: 'adjustment', amount: (targetMinor / 100).toFixed(2), accountId: account.id, note: '',
   } }))
   await page.goto('/ledger')
-  await page.getByTestId('ledger-bookkeeping-button').click()
+  await page.getByTestId('global-ai-trigger').click()
   const dialog = page.getByRole('dialog', { name: 'AI 记账' })
   await dialog.getByRole('textbox', { name: '交易描述' }).fill('调整余额至明确金额')
   await dialog.getByRole('button', { name: '识别' }).click()
   await page.getByTestId('ledger-transaction-sheet').getByRole('button', { name: '保存' }).click()
   const recovery = page.getByTestId('ledger-recovery')
   await expect(recovery).toBeVisible()
+  await expect(page.getByTestId('global-ai-trigger')).toBeDisabled()
   await recovery.getByRole('button', { name: '用同一内容重试' }).click()
   await expect(recovery).toHaveCount(0)
   expect(sent).toHaveLength(2)
@@ -352,7 +353,7 @@ test('AI bookkeeping focuses the first missing required desktop field without op
   let current = { ...draft, accountId: account.id, categoryId }
   await page.route('**/api/ledger/bookkeeping', route => route.fulfill({ json: current }))
   await page.goto('/ledger')
-  const button = page.getByTestId('ledger-bookkeeping-button')
+  const button = page.getByTestId('global-ai-trigger')
   const sheet = page.getByTestId('ledger-transaction-sheet')
   const dialog = page.getByRole('dialog', { name: 'AI 记账' })
   const cases: Array<[Partial<LedgerBookkeepingDraft>, string]> = [
@@ -385,7 +386,7 @@ test('AI draft on a touch viewport does not focus missing amount or open a picke
   try {
     await page.route('**/api/ledger/bookkeeping', route => route.fulfill({ json: { ...draft, amount: null } }))
     await page.goto('/ledger')
-    await page.getByTestId('ledger-bookkeeping-button').tap()
+    await page.getByTestId('global-ai-trigger').tap()
     const dialog = page.getByRole('dialog', { name: 'AI 记账' })
     await dialog.getByRole('textbox', { name: '交易描述' }).fill(description)
     await dialog.getByRole('button', { name: '识别' }).tap()
@@ -396,4 +397,64 @@ test('AI draft on a touch viewport does not focus missing amount or open a picke
   } finally {
     await page.close()
   }
+})
+
+test('one toolbar entry reuses the transaction sheet on each Ledger subpage without redirecting', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  const account = (await getAccounts(request)).find(item => item.archivedAt === null)!
+  const paths = ['/ledger', '/ledger/transactions', '/ledger/accounts', `/ledger/accounts/${account.id}`, '/ledger/calendar']
+  const financeRequests: string[] = []
+  page.on('request', value => {
+    const path = new URL(value.url()).pathname
+    if (/^\/api\/ai\/(?:ledger|finance|chat)/.test(path)) financeRequests.push(path)
+  })
+  await page.route('**/api/ledger/bookkeeping', route => route.fulfill({ json: { ...draft, accountId: account.id } }))
+  for (const path of paths) {
+    await page.goto(path)
+    const trigger = page.getByTestId('global-ai-trigger')
+    await expect(trigger).toHaveCount(1)
+    await expect(page.getByTestId('ledger-bookkeeping-button')).toHaveCount(0)
+    await trigger.click()
+    const dialog = page.getByRole('dialog', { name: 'AI 记账' })
+    await expect(dialog).toBeVisible()
+    await expect(page).toHaveURL(url => url.pathname === path)
+    await expect(page.getByTestId('global-ai-panel')).toBeHidden()
+    await expect(page.locator('.ai-finance-memory-dialog,.ai-finance-skills-dialog')).toHaveCount(0)
+    await trigger.evaluate(el => { (el as HTMLButtonElement).click(); (el as HTMLButtonElement).click() })
+    await expect(dialog).toHaveCount(1)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+    await trigger.click()
+    await dialog.getByRole('textbox', { name: '交易描述' }).fill(description)
+    await dialog.getByRole('button', { name: '识别' }).click()
+    const sheet = page.getByTestId('ledger-transaction-sheet')
+    await expect(sheet).toHaveCount(1)
+    await expect(sheet.locator('#ledger-transaction-amount')).toHaveValue('14.72')
+    await expect(page).toHaveURL(url => url.pathname === path)
+    await sheet.getByRole('button', { name: '关闭记账窗口' }).click()
+    await expect(sheet).toHaveCount(0)
+  }
+  expect(financeRequests).toEqual([])
+})
+
+test('toolbar respects no active accounts and an open manual form', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  await page.goto('/ledger')
+  const trigger = page.getByTestId('global-ai-trigger')
+  await expect(trigger).toBeEnabled()
+  await expect(page.getByRole('link', { name: '管理账户' })).toBeVisible()
+  await page.getByTestId('ledger-record-button').click()
+  const sheet = page.getByTestId('ledger-transaction-sheet')
+  await expect(sheet).toBeVisible()
+  await expect(trigger).toBeDisabled()
+  await sheet.getByRole('button', { name: '关闭记账窗口' }).click()
+  await expect(trigger).toBeEnabled()
+
+  await page.route('**/api/ledger/accounts?*', route => route.fulfill({ json: [] }))
+  await page.route('**/api/ledger/accounts', route => route.fulfill({ json: [] }))
+  await page.reload()
+  await expect(page.getByTestId('ledger-no-active-account')).toBeVisible()
+  await expect(trigger).toBeDisabled()
+  await expect(page.getByRole('dialog', { name: 'AI 记账' })).toHaveCount(0)
 })

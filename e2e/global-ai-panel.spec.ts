@@ -11,6 +11,7 @@ import {
 } from './helpers/edit-program'
 import type { AnyRecord } from './helpers/edit-program'
 import { ensureVaultLeftDrawerOpen, selectWorkspace } from './helpers/workspace-navigation'
+import { ensureLedgerDashboardFixtures } from './helpers/ledger-live'
 import { unlockDiary } from './helpers/diary-life'
 import {
   clearBoardRecovery,
@@ -313,7 +314,7 @@ test('global AI maximizes below the navbar and restores its floating position an
   expect(await input.inputValue()).toBe('Draft survives display changes')
 })
 
-test('model selection uses configured Profiles, preserves drafts, and persists by workspace', async ({ page }) => {
+test('Note model selection uses configured Profiles and survives visiting Ledger', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 })
   const chatBodies: AnyRecord[] = []
   await interceptAiChat(page, chatBodies)
@@ -341,7 +342,7 @@ test('model selection uses configured Profiles, preserves drafts, and persists b
   expect(chatBodies[0]).toMatchObject({ profileId: 'fixture-minimax' })
 
   await selectWorkspace(page, 'ledger')
-  await expect(selector).toContainText('claude-fixture')
+  await expect(panel).toBeHidden()
   await selectWorkspace(page, 'note')
   await expect(selector).toContainText('MiniMax-M3.1-Flash')
   await page.reload()
@@ -350,7 +351,7 @@ test('model selection uses configured Profiles, preserves drafts, and persists b
   await expect(page.getByTestId('global-ai-panel').getByTestId('ai-model-selector')).toContainText('MiniMax-M3.1-Flash')
 })
 
-test('an in-flight Note response survives a workspace switch and later requests get no Ledger context', async ({ page, request }) => {
+test('an in-flight Note response survives switching to Ledger without activating Finance', async ({ page, request }) => {
   await page.setViewportSize({ width: 1024, height: 768 })
   const slug = `inbox/e2e-global-ai-${Date.now()}`
   const created: string[] = []
@@ -396,15 +397,9 @@ test('an in-flight Note response survives a workspace switch and later requests 
 
     await selectWorkspace(page, 'ledger')
     await expect(page).toHaveURL(/\/ledger(?:\/|$)/)
-    await expect(panel).toBeVisible()
+    await expect(panel).toBeHidden()
     releaseStream()
-    await expect(panel.getByText('stream finished after switching workspaces')).toHaveCount(0)
-
-    await sendAi(page, 'ordinary Ledger workspace question')
-    await expect.poll(() => chatBodies.length).toBe(2)
-    expect(chatBodies[1]).toMatchObject({ sessionId: 2, ledgerAnalysis: true })
-    expect(chatBodies[1]).not.toHaveProperty('liveContext')
-    expect(JSON.stringify(chatBodies[1])).not.toContain(slug)
+    expect(chatBodies).toHaveLength(1)
     await selectWorkspace(page, 'note')
     await expect(panel.getByText('stream finished after switching workspaces')).toBeVisible()
 
@@ -441,7 +436,8 @@ test('a workspace modal takes priority over the floating AI panel and consumes t
   await expect(trigger).toBeFocused()
 })
 
-test('AI entries exist only in Note and Ledger and switching to Diary or Board closes the panel', async ({ page }) => {
+test('Note keeps its panel, Ledger opens bookkeeping without Finance, and Board and Diary offer neither', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
   await page.setViewportSize({ width: 1024, height: 768 })
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'language', { configurable: true, get: () => 'zh-CN' })
@@ -468,12 +464,16 @@ test('AI entries exist only in Note and Ledger and switching to Diary or Board c
   expect(chatRequests).toBe(0)
   await composer.fill('草稿在切换工作区后仍要保留')
 
+  const beforeLedger = aiRequests.length
   await selectWorkspace(page, 'ledger')
-  await expect(panel).toBeVisible()
-  await expect(prompts).toHaveText(['分析本月收支', '分析我的消费结构', '查看近期财务趋势'])
-  await expect(panel.locator('.ai-empty-hint')).toHaveText('了解你的财务状况，合理规划每一笔钱。')
-  await expect(composer).toHaveValue('')
-  await composer.fill('财务草稿')
+  await expect(panel).toBeHidden()
+  await trigger.click()
+  const bookkeeping = page.getByRole('dialog', { name: 'AI 记账' })
+  await expect(bookkeeping).toBeVisible()
+  await expect(page.getByTestId('ledger-bookkeeping-button')).toHaveCount(0)
+  await bookkeeping.getByRole('button', { name: '关闭 AI 记账' }).click()
+  await expect(trigger).toBeFocused()
+  expect(aiRequests).toHaveLength(beforeLedger)
   const requestsBeforeUnavailableWorkspaces = aiRequests.length
   expect(chatRequests).toBe(0)
 
@@ -497,13 +497,37 @@ test('AI entries exist only in Note and Ledger and switching to Diary or Board c
   expect(aiRequests).toHaveLength(requestsBeforeUnavailableWorkspaces)
 
   await selectWorkspace(page, 'ledger')
-  await expect(page.getByTestId('global-ai-trigger')).toBeVisible()
-  await page.getByTestId('global-ai-trigger').click()
-  await expect(panel).toBeVisible()
-  await expect(composer).toHaveValue('财务草稿')
+  await trigger.click()
+  await expect(bookkeeping).toBeVisible()
+  await bookkeeping.getByRole('button', { name: '关闭 AI 记账' }).click()
   await selectWorkspace(page, 'note')
+  await trigger.click()
   await expect(composer).toHaveValue('草稿在切换工作区后仍要保留')
   expect(chatRequests).toBe(0)
+})
+
+test('frozen AI Finance keeps its model preference separate from Note in the standalone fixture', async ({ page }) => {
+  await page.route('**/api/ai/profiles', route => route.fulfill(jsonResponse({
+    profiles: [
+      { id: 'fixture-default', name: 'Default model', provider: 'anthropic', baseURL: '', model: 'default-fixture', configured: true },
+      { id: 'fixture-other', name: 'Note model', provider: 'openai', baseURL: '', model: 'note-fixture', configured: true },
+    ],
+    activeProfileId: 'fixture-default',
+  })))
+  await page.route('**/api/ai/ledger-session', route => route.fulfill(jsonResponse({
+    session: { id: 2, title: 'AI Finance', createdAt: 1, updatedAt: 1 }, messages: [],
+  })))
+  await page.goto('/e2e/fixtures/frozen-finance-panel.html')
+  await page.getByTestId('global-ai-trigger').click()
+  const selector = page.getByTestId('ai-model-selector')
+  await expect(selector).toContainText('default-fixture')
+  await selector.click()
+  await page.getByTestId('ai-model-option-fixture-other').click()
+  await expect(selector).toContainText('note-fixture')
+  await page.getByTestId('fixture-scope-ledger').click()
+  await expect(selector).toContainText('default-fixture')
+  await page.getByTestId('fixture-scope-note').click()
+  await expect(selector).toContainText('note-fixture')
 })
 
 test('AI Finance isolates its transcript and executes local commands without sending chat', async ({ page }) => {
@@ -715,11 +739,11 @@ test('AI Finance isolates its transcript and executes local commands without sen
       }), { headers: response.headers })
     }
   })
-  await gotoVaultReady(page)
+  await page.goto('/e2e/fixtures/frozen-finance-panel.html')
   await page.getByTestId('global-ai-trigger').click()
   const panel = page.getByTestId('global-ai-panel')
   await expect(panel.getByText('Previous Note conversation')).toBeVisible()
-  await selectWorkspace(page, 'ledger')
+  await page.getByTestId('fixture-scope-ledger').click()
   await expect(panel.locator('.ai-floating-title')).toHaveText('AI财务')
   await expect(panel.getByTestId('global-ai-new-session')).toHaveCount(0)
   await expect(panel.getByTestId('global-ai-history')).toHaveCount(0)
@@ -733,11 +757,11 @@ test('AI Finance isolates its transcript and executes local commands without sen
   const execution = panel.getByTestId('finance-activity')
   await expect(execution.locator('[data-status="success"]')).toContainText('读取账户数据')
   await expect(execution.locator('[data-status="running"]')).toContainText('计算收支情况')
-  await selectWorkspace(page, 'board')
+  await page.getByTestId('fixture-scope-board').click()
   await expect(progress).toHaveCount(0)
   await expect(panel).toBeHidden()
   await expect(page.getByTestId('global-ai-trigger')).toHaveCount(0)
-  await selectWorkspace(page, 'ledger')
+  await page.getByTestId('fixture-scope-ledger').click()
   await page.getByTestId('global-ai-trigger').click()
   await expect(panel).toBeVisible()
   await expect(progress).toHaveText('正在查询账本…')
@@ -758,7 +782,7 @@ test('AI Finance isolates its transcript and executes local commands without sen
   await expect(progress).toHaveCount(0)
   await expect(panel.getByTestId('ai-ledger-approval')).toHaveCount(0)
 
-  await selectWorkspace(page, 'board')
+  await page.getByTestId('fixture-scope-board').click()
   await expect(panel.getByText('Ledger analysis 2')).toHaveCount(0)
   await expect(panel).toBeHidden()
   await expect(page.getByTestId('global-ai-trigger')).toHaveCount(0)
@@ -766,7 +790,7 @@ test('AI Finance isolates its transcript and executes local commands without sen
     [finance.id, true, undefined], [finance.id, true, undefined],
   ])
 
-  await selectWorkspace(page, 'ledger')
+  await page.getByTestId('fixture-scope-ledger').click()
   await page.getByTestId('global-ai-trigger').click()
   await expect(panel).toBeVisible()
   await expect(panel.getByText('Ledger analysis 2')).toBeVisible()
@@ -1001,7 +1025,7 @@ test('AI Finance isolates its transcript and executes local commands without sen
   const refreshedMemorySurface = await computedColorForToken(page.locator('.ai-finance-memory-dialog'), 'backgroundColor', '--nuvyn-surface-1')
   expect(refreshedMemorySurface.actual).toBe(refreshedMemorySurface.expected)
   await page.locator('.ai-finance-memory-dialog').getByRole('button', { name: '关闭' }).click()
-  await selectWorkspace(page, 'note')
+  await page.getByTestId('fixture-scope-note').click()
   await expect(panel.getByText('Previous Note conversation')).toBeVisible()
 })
 
@@ -1081,8 +1105,8 @@ test.describe('AI Finance responsive layout', () => {
       session,
       messages: [{ id: 1, sessionId: session.id, role: 'assistant', content: report, createdAt: 1 }],
     })))
-    await gotoVaultReady(page)
-    await selectWorkspace(page, 'ledger')
+    await page.goto('/e2e/fixtures/frozen-finance-panel.html')
+    await page.getByTestId('fixture-scope-ledger').click()
     const trigger = page.getByTestId('global-ai-trigger')
     await trigger.click()
     const panel = page.getByTestId('global-ai-panel')
@@ -1155,7 +1179,7 @@ test.describe('AI Finance responsive layout', () => {
   })
 })
 
-test('uses the Ledger panel shell across ordinary AI and Ledger workspaces', async ({ page }, testInfo) => {
+test('keeps the standalone frozen Finance panel shell compatible with the Note panel', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 900 })
   await page.route('**/api/ai/profiles', route => route.fulfill(jsonResponse({
     activeProfileId: 'ai-panel-visual',
@@ -1172,7 +1196,7 @@ test('uses the Ledger panel shell across ordinary AI and Ledger workspaces', asy
     session: { id: 41, title: 'AI Finance', createdAt: 1, updatedAt: 1 },
     messages: [],
   })))
-  await gotoVaultReady(page)
+  await page.goto('/e2e/fixtures/frozen-finance-panel.html')
   const trigger = page.getByTestId('global-ai-trigger')
   await trigger.click()
   const panel = page.getByTestId('global-ai-panel')
@@ -1227,7 +1251,7 @@ test('uses the Ledger panel shell across ordinary AI and Ledger workspaces', asy
   await expect(panel.locator('.ai-send')).toBeInViewport()
 
   await page.setViewportSize({ width: 1280, height: 900 })
-  await selectWorkspace(page, 'ledger')
+  await page.getByTestId('fixture-scope-ledger').click()
   await expect(panel.locator('.ai-floating-title')).toHaveText('AI Finance')
   await expect(panel.getByRole('heading', { name: 'What would you like to explore today?' })).toBeVisible()
   await expect(panel.locator('.ai-avatar')).toHaveCount(0)

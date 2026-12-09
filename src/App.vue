@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch, watchEffect } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch, watchEffect } from 'vue'
 import { NButton } from 'naive-ui'
 import { useRoute, useRouter } from 'vue-router'
 import NavBar from './components/NavBar.vue'
@@ -20,7 +20,7 @@ import { useZenMode } from './composables/vault/useZenMode'
 import { createZenModeChord } from './views/zenModeChord'
 import { useDiaryAccessSession } from './composables/diary/useDiaryAccessSession'
 import { DiaryAccessContextKey } from './composables/diary/diaryAccessContext'
-import { AppShellContextKey, type NoteAiContextBridge } from './composables/appShellContext'
+import { AppShellContextKey, type LedgerBookkeepingEntry, type NoteAiContextBridge } from './composables/appShellContext'
 import DiaryAnalysisExportDialog from './components/diary/DiaryAnalysisExportDialog.vue'
 import DiaryAccessDialog from './components/diary/DiaryAccessDialog.vue'
 import type { ScopeKey } from '../shared/scopeProtocol'
@@ -75,6 +75,7 @@ const noteSpeechReadSelectionCommand = ref<(() => void) | null>(null)
 const zenModeBrandTransitioning = ref(false)
 const globalSearchHost = ref<{ show: () => void } | null>(null)
 const globalAiOpen = ref(false)
+const ledgerBookkeepingEntry = shallowRef<LedgerBookkeepingEntry | null>(null)
 const noteAiContext = ref<NoteAiContextBridge | null>(null)
 const boardRecoveryStore = createIndexedDbBoardCheckpointStore()
 
@@ -86,7 +87,7 @@ function registerNoteAiContext(context: NoteAiContextBridge): () => void {
 }
 
 function toggleGlobalAi(): void {
-  if (workspaceKind.value !== 'vault' && workspaceKind.value !== 'ledger') return
+  if (workspaceKind.value !== 'vault') return
   globalAiOpen.value = !globalAiOpen.value
 }
 
@@ -148,6 +149,7 @@ provide(AppShellContextKey, {
   globalAiOpen,
   toggleGlobalAi,
   closeGlobalAi,
+  ledgerBookkeepingEntry,
   noteAiContext,
   registerNoteAiContext,
   noteTabletImageCommand,
@@ -208,6 +210,7 @@ const ledgerZenEligible = computed(() => (
   && auth.state.value === 'authenticated'
   && chromeStyle.value === 'workspace'
   && !ledgerSettingsOpen.value
+  && !ledgerBookkeepingEntry.value?.isOpen()
 ))
 const ledgerZenActive = computed(() => ledgerZenEligible.value && zenModeActive.value)
 const zenModeOwnsChrome = computed(() => zenModeActive.value && (isVaultRoute.value || ledgerZenEligible.value))
@@ -633,11 +636,12 @@ provide(VaultViewModeKey, { mode: viewMode, set: setViewMode, toggle: toggleView
     @logout="onLogout"
     @lock-diary="lockDiary"
   />
+  <!-- Preserve Note drafts/streams across workspaces without ever selecting the frozen Finance scope. -->
   <AiPanel
     v-if="auth.state.value === 'authenticated'"
     :key="globalAiPositionStorageKey ?? 'anonymous'"
     :open="globalAiOpen"
-    :workspace-kind="workspaceKind"
+    :workspace-kind="isLedgerRoute ? null : workspaceKind"
     :position-storage-key="globalAiPositionStorageKey"
     :model-preference-storage-key="globalAiModelPreferenceStorageKey"
     @close="closeGlobalAi"

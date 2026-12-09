@@ -221,6 +221,7 @@ const STRINGS: Strings = {
   'workspace.board': { zh: '白板', en: 'Board' },
   'nav.search': { zh: '搜索', en: 'Search' },
   'nav.search_hint': { zh: '搜索（Ctrl/Cmd+P）', en: 'Search (Ctrl/Cmd+P)' },
+  'nav.ledger_bookkeeping': { zh: 'AI 记账', en: 'AI bookkeeping' },
   'nav.finance_calendar': { zh: '财务日历', en: 'Finance calendar' },
   'nav.finance_calendar_return': { zh: '返回财务概览', en: 'Return to financial overview' },
   'ledger.finance_calendar.income': { zh: '收入', en: 'Income' },

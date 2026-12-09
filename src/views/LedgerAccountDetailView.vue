@@ -15,6 +15,7 @@ import LedgerAccountIcon from '../components/ledger/LedgerAccountIcon.vue'
 import LedgerAccountEditForm from '../components/ledger/LedgerAccountEditForm.vue'
 import LedgerPendingCreateGate from '../components/ledger/LedgerPendingCreateGate.vue'
 import LedgerTransactionDetailSheet from '../components/ledger/LedgerTransactionDetailSheet.vue'
+import LedgerBookkeepingDialog from '../components/ledger/LedgerBookkeepingDialog.vue'
 import LedgerTransactionSheet from '../components/ledger/LedgerTransactionSheet.vue'
 import { ledgerAccountTypeOptionsForNature } from '../features/ledger/accountPresentation'
 import { isLedgerApiError, ledgerErrorMessage } from '../features/ledger/ledgerErrors'
@@ -62,10 +63,12 @@ const transactionSheetRef = ref<InstanceType<typeof LedgerTransactionSheet> | nu
 const transactionDetailRef = ref<InstanceType<typeof LedgerTransactionDetailSheet> | null>(null)
 const {
   transactionSheetOpen, detailOpen, selectedTransaction, prefill, handoffPending,
+  bookkeepingDraft, bookkeepingOpen, closeBookkeeping, finishBookkeeping,
   closeTransactionSheet, inspectTransaction, repeatTransaction,
   finishTransactionDetailLeave, resetTransactionSheets,
-} = useLedgerTransactionSheets()
+} = useLedgerTransactionSheets(() => !editing.value && !deleting.value)
 async function allowFinanceCalendarNavigation(): Promise<boolean> {
+  closeBookkeeping(false)
   if (transactionSheetOpen.value) {
     await transactionSheetRef.value?.requestClose()
     if (transactionSheetOpen.value) return false
@@ -553,11 +556,18 @@ const netMovement = computed(() => {
       </NCard>
     </NModal>
 
+    <LedgerBookkeepingDialog
+      v-if="bookkeepingOpen"
+      @close="closeBookkeeping()"
+      @manual="finishBookkeeping()"
+      @draft="finishBookkeeping"
+    />
     <LedgerTransactionSheet
       ref="transactionSheetRef"
       v-if="!store.recoveryGateVisible.value"
       :open="transactionSheetOpen"
       :prefill="prefill"
+      :bookkeeping-draft="bookkeepingDraft"
       @close="closeTransactionSheet"
       @saved="load"
     />

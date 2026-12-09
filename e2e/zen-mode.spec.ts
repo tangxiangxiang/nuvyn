@@ -462,12 +462,15 @@ test('Ledger Zen hides only the global navbar and exits without resetting the pa
   const ledger = page.getByTestId('ledger-page')
   await expect(ledger).toBeVisible()
   const originalLedger = await ledger.elementHandle()
+  const aiEntry = page.getByTestId('global-ai-trigger')
+  await expect(aiEntry).toBeVisible()
   await expect(page.locator('.navbar')).toBeVisible()
 
   await page.locator('.navbar .brand').hover()
   await expect(page.locator('.brand-constellation')).toBeVisible({ timeout: 5000 })
   const exit = page.getByTestId('ledger-zen-exit')
   await expect(page.locator('.navbar')).toHaveCount(0, { timeout: 10_000 })
+  await expect(aiEntry).toHaveCount(0)
   await expect(ledger).toBeVisible()
   expect(await ledger.evaluate((element, original) => element === original, originalLedger)).toBe(true)
   await expect(page.locator('main.container')).not.toHaveClass(/zen-mode-shell/)
@@ -475,6 +478,7 @@ test('Ledger Zen hides only the global navbar and exits without resetting the pa
   await expect(exit).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(page.locator('.navbar')).toBeVisible()
+  await expect(aiEntry).toBeVisible()
   await expect(exit).toHaveCount(0)
   await expect(ledger).toBeVisible()
 

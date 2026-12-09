@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
+import { AppShellContextKey, type LedgerBookkeepingEntry } from '../../../composables/appShellContext'
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
-import { nextTick, type Ref, type VNodeChild } from 'vue'
+import { nextTick, type Ref, type VNodeChild, ref, shallowRef } from 'vue'
 import type { AuthUser } from '../../../lib/auth-api'
 import type { SelectOption } from 'naive-ui'
 import type {
@@ -722,10 +723,15 @@ describe('Ledger transaction creation sheet', () => {
     }
     api.recognizeLedgerBookkeeping.mockResolvedValue(bookkeepingDraft)
     api.createLedgerTransaction.mockResolvedValue({ ...historicalTransfer, id: 'ai-transfer-1', transferKind })
-    const wrapper = mount(LedgerView)
+    const entry = shallowRef<LedgerBookkeepingEntry | null>(null)
+    const wrapper = mount(LedgerView, {
+      global: { provide: { [AppShellContextKey as symbol]: { settingsRequestTick: ref(0), ledgerBookkeepingEntry: entry } } },
+    })
     wrappers.push(wrapper)
     await flushPromises()
-    await wrapper.get('[data-testid="ledger-bookkeeping-button"]').trigger('click')
+    expect(entry.value?.canOpen()).toBe(true)
+    entry.value?.open(null)
+    await nextTick()
     const dialog = new DOMWrapper(document.body).get('.ledger-bookkeeping-dialog')
     await dialog.get('textarea').setValue('这是一笔转账')
     await dialog.get('form').trigger('submit')
