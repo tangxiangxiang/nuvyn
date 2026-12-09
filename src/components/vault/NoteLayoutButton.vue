@@ -116,11 +116,9 @@ function onClick() {
         @keydown="onTriggerKey"
       >
         <NIcon aria-hidden="true">
-          <!-- One outline and fixed dividers give all four states the same box and stroke. -->
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-role="icon">
-            <rect x="2" y="3.5" width="12" height="9" rx="1.3" />
-            <path v-if="left" d="M6 3.5v9" data-side="left" />
-            <path v-if="right" d="M10 3.5v9" data-side="right" />
+          <!-- Both corner glyphs share the same visual bounds and weight. -->
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-role="icon" :data-corners="layout === 'focus' ? 'inward' : 'outward'">
+            <path :d="layout === 'focus' ? 'M2 6h4V2 M10 2v4h4 M14 10h-4v4 M6 14v-4H2' : 'M2 6V2h4 M10 2h4v4 M14 10v4h-4 M6 14H2v-4'" />
           </svg>
         </NIcon>
       </NButton>

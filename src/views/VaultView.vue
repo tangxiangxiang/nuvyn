@@ -2154,6 +2154,32 @@ onBeforeUnmount(() => {
 })
 
 const routeSidebarVisible = computed(() => route.meta.sidebar !== false)
+// Capture the still-rendered desktop article before Vue updates the grid.
+// The existing Reader and scroll container stay mounted throughout.
+const readingSlot = shallowRef<HTMLElement | null>(null)
+const focusReadingPlacement = shallowRef<{ '--note-focus-left': string; '--note-focus-width': string } | null>(null)
+watch([leftSidebarVisible, rightRailVisible, noteTabletLayout, activeScope, isReadMode, activePath],
+  ([left, right, tablet, scope, reading, path], [wasLeft, wasRight, , , , wasPath]) => {
+    if (left || right || tablet || scope !== 'note' || !reading || !path || path !== wasPath) {
+      focusReadingPlacement.value = null
+      return
+    }
+    if ((!wasLeft && !wasRight) || zenModeActive.value) return
+    const vault = vaultRef.value
+    const pane = readingSlot.value?.querySelector('.reading-pane')
+    const layout = pane?.querySelector('.reading-layout')
+    if (!vault || !pane || !layout) return
+    const box = layout.getBoundingClientRect()
+    if (!box.width) return
+    // In focus the reading pane starts at the grid's left content edge.
+    const padding = Number.parseFloat(getComputedStyle(pane).paddingLeft)
+    focusReadingPlacement.value = {
+      '--note-focus-left': `${box.left - vault.getBoundingClientRect().left - vault.clientLeft - padding}px`,
+      '--note-focus-width': `${box.width}px`,
+    }
+  },
+)
+
 const workspaceSidebarVisible = computed(() => (
   routeSidebarVisible.value
   && !zenModeActive.value
@@ -2911,7 +2937,10 @@ watch(isReadMode, async (reading) => {
         <div
           v-if="activeTab"
           :key="activeTab.path"
+          ref="readingSlot"
           class="reading-slot"
+          :class="{ 'has-focus-placement': focusReadingPlacement }"
+          :style="focusReadingPlacement"
         >
           <ReadingPane
             ref="readingPaneRef"

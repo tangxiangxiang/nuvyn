@@ -902,6 +902,7 @@ body.brand-constellation-active * {
 .diary-view-toggle,
 .nav-diary-plan,
 .nav-more-actions,
+.nav-actions .note-layout-toggle,
 .theme-toggle,
 .nav-actions .account-menu-root .ab-btn-account {
   width: 28px;
@@ -925,6 +926,8 @@ body.brand-constellation-active * {
 .diary-view-toggle:hover,
 .nav-diary-plan:hover,
 .nav-more-actions:hover,
+.nav-actions .note-layout-toggle:hover,
+.nav-actions .note-layout-toggle[aria-expanded='true'],
 .theme-toggle:hover {
   color: var(--text-h);
   border-color: var(--border);
@@ -953,6 +956,11 @@ body.brand-constellation-active * {
   display: block;
   width: 18px;
   height: 18px;
+}
+/* Match the apparent stroke and footprint of the neighboring toolbar glyphs. */
+.nav-actions .note-layout-toggle :is(.n-icon, svg) {
+  width: 20px;
+  height: 20px;
 }
 .nav-actions .account-menu-root .ab-btn-account .ab-btn-icon { transform: translateY(0.5px); }
 .nav-actions :where(.diary-view-toggle, .nav-search, .global-ai-trigger, .nav-diary-plan, .note-layout-toggle, .nav-more-actions, .theme-toggle, .account-menu-root .ab-btn-account) .n-button__content {
@@ -5689,6 +5697,14 @@ main.container.auth-page-shell {
   margin: 0 auto;
 }
 
+/* Keep only the article's measured placement, not empty sidebar tracks.
+   A narrower window can move or shrink it within the actual reader. */
+.vault:not(.is-zen-mode) .reading-slot.has-focus-placement .reading-layout {
+  width: min(100%, var(--note-focus-width));
+  margin-left: clamp(0px, var(--note-focus-left), 100% - min(100%, var(--note-focus-width)));
+  margin-right: auto;
+}
+
 /* Reading mode gets a touch more vertical air and slightly tighter
    code blocks than the cramped split-pane preview, but stays within
    the vault's existing --vs-* tokens. */
@@ -6969,22 +6985,6 @@ body:has(.ai-panel.ai-floating-panel.is-maximized) {
   --color-surface-primary-container: var(--nuvyn-accent-selected);
 }
 
-.nav-actions .note-layout-toggle {
-  width: 28px;
-  height: 28px;
-  min-width: 28px;
-  padding: 0;
-  color: var(--text-muted);
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 6px;
-}
-.nav-actions .note-layout-toggle:hover,
-.nav-actions .note-layout-toggle[aria-expanded='true'] {
-  color: var(--text-h);
-  border-color: var(--border);
-  background: var(--bg-soft);
-}
 .nav-actions .note-layout-toggle:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
