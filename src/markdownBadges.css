@@ -1,0 +1,35 @@
+.article .nuvyn-badge {
+  padding: 2px 6px;
+  border-radius: var(--nuvyn-radius-sm, 4px);
+  font-size: 0.8em;
+  font-weight: 600;
+  line-height: 1;
+  vertical-align: 0.05em;
+  color: var(--text-h, #111827);
+  background-color: light-dark(rgba(75, 85, 99, 0.1), rgba(156, 163, 175, 0.14));
+}
+
+.article .nuvyn-badge-info {
+  color: var(--nuvyn-info, #005fb8);
+  background-color: rgba(0, 115, 220, 0.12);
+}
+
+.article .nuvyn-badge-success {
+  color: light-dark(#166534, var(--nuvyn-positive, #4ade80));
+  background-color: rgba(22, 163, 74, 0.12);
+}
+
+.article .nuvyn-badge-warning {
+  color: light-dark(#92400e, var(--nuvyn-warning, #fbbf24));
+  background-color: rgba(217, 119, 6, 0.13);
+}
+
+.article .nuvyn-badge-danger {
+  color: var(--nuvyn-negative, #b42318);
+  background-color: rgba(220, 38, 38, 0.12);
+}
+
+.article .nuvyn-badge-purple {
+  color: light-dark(#6d28d9, #a78bfa);
+  background-color: rgba(124, 58, 237, 0.12);
+}

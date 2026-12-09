@@ -10,6 +10,7 @@ import { wikiLinkPlugin } from './wikiLinks'
 import { calloutPlugin } from './callouts'
 import { markdownContainersPlugin } from './markdownContainers'
 import { markdownCodeGroupsPlugin } from './markdownCodeGroups'
+import { BADGE_TOKEN, markdownBadgesPlugin } from './markdownBadges'
 import { mathPlugin } from './math'
 import { emojiDefinitions } from './emoji'
 import { markdownHeadingsPlugin, slugifyHeadingWithState } from './markdownHeadings'
@@ -23,6 +24,10 @@ export function createNoteMarkdownParser(highlight?: Options['highlight']): Mark
     .use(anchor, {
       slugifyWithState: slugifyHeadingWithState,
       uniqueSlugStartIndex: 2,
+      getTokensText: (tokens) => tokens
+        .filter(({ type }) => type === 'text' || type === 'code_inline' || type === BADGE_TOKEN)
+        .map(({ content }) => content)
+        .join(''),
       permalink: anchor.permalink.headerLink({ safariReaderFix: true }),
     })
     // Nuvyn heading metadata registers around the named anchor core rule.
@@ -46,6 +51,7 @@ export function createNoteMarkdownParser(highlight?: Options['highlight']): Mark
     // Wiki link + standard `.md` link classification. The resolver is
     // supplied through markdown-it's per-render env by render().
     .use(wikiLinkPlugin)
+    .use(markdownBadgesPlugin)
     // GitHub-style `> [!NOTE]` Alerts. The plugin transforms the parsed
     // blockquote token and leaves unsupported markers untouched.
     .use(calloutPlugin)

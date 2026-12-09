@@ -124,6 +124,28 @@ Code Group keeps its tabs without independent panel folding. Sections inside
 a container stop at that container's boundary. Documents at or above 500,000 characters
 retain the large-document protection and do not receive structural folding.
 
+## Inline badges
+
+Use `:badge[Text]{type}` to label versions, project status or technical proficiency in paragraphs, headings, lists, tables, quotes, callouts and Flex containers.
+
+```md
+## API :badge[v2.0]{info}
+
+当前状态 :badge[已完成]{success}
+
+| 技术 | 熟练度 |
+| --- | --- |
+| KaTeX | :badge[不熟] |
+| Vue | :badge[了解]{info} |
+| VueUse | :badge[用过]{warning} |
+| Element Plus | :badge[熟悉]{success} |
+| Java | :badge[精通]{purple} |
+```
+
+The type is case-sensitive. The six presets are `default` (gray), `info` (blue), `success` (green), `warning` (amber), `danger` (red), and `purple` (purple). Omit the braces to use `default`. Labels are single-line plain text and must contain a non-whitespace character.
+
+Use `\:badge[Text]` to display the syntax literally. Inside a label, `\[`, `\]`, and `\\` insert literal brackets or a backslash. Badges stay literal in code spans and fences. Type `/badge` on an empty editor line to insert the template. Markdown and Folder Bundle exports retain the source syntax.
+
 ## Callouts
 
 Nuvyn supports five GitHub-style Alerts. A canonical marker at the start of a

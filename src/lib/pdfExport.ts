@@ -1,4 +1,5 @@
 import html2pdf from 'html2pdf.js'
+import badgeStyles from '../markdownBadges.css?raw'
 import { parseDoc } from '../../shared/markdown/frontmatter'
 import { getGeneratedShikiCss } from './shiki'
 import { prepareMermaidSvg, prepareMarkmapSvg, unwrapStandaloneFenceWidget, prepareStaticCodeGroups as preparePdfCodeGroups } from './staticDocumentSnapshot'
@@ -74,6 +75,8 @@ const PDF_DOWNLOAD_STYLES = `
   --border: #d7dce2 !important;
   --code-bg: #f5f6f8 !important;
   --accent: #005fb8 !important;
+  --nuvyn-info: initial !important;
+  --nuvyn-negative: initial !important;
 }
 
 .pdf-document .reading-pane {
@@ -1060,7 +1063,7 @@ export type PdfCloneObserver = (clonedDocument: Document, clonedRoot: HTMLElemen
 let pdfCloneObserverForTesting: PdfCloneObserver | null = null
 
 function buildPdfDownloadStyles(generatedShikiCss = getGeneratedShikiCss()): string {
-  return [generatedShikiCss, PDF_DOWNLOAD_STYLES]
+  return [generatedShikiCss, badgeStyles, PDF_DOWNLOAD_STYLES]
     .filter(Boolean)
     .join('\n')
 }

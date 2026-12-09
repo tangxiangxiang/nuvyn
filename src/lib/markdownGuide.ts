@@ -54,6 +54,7 @@ const slashCommandDescriptions: Record<SlashCommandLabel, Localized> = {
   markmap: { zh: '插入 Markmap 大纲模板。', en: 'Insert a Markmap outline template.' },
   table: { zh: '插入两列表格模板。', en: 'Insert a two-column table template.' },
   footnote: { zh: '插入脚注引用及定义。', en: 'Insert a footnote reference and definition.' },
+  badge: { zh: '插入行内徽章。', en: 'Insert an inline badge.' },
   highlight: { zh: '插入文本高亮标记。', en: 'Insert a highlighted-text marker.' },
   'definition list': { zh: '插入术语及定义。', en: 'Insert a term and definition.' },
   'wiki link': { zh: '打开 Wiki 链接补全。', en: 'Open Wiki link completion.' },
@@ -118,6 +119,17 @@ const definitions: CategoryDefinition[] = [
         source: '重要内容可以 ==高亮==，也可以写 :smile:。\n\n需要来源说明[^source]。\n\n术语\n: 一段定义。\n\n[^source]: 这是脚注内容。',
         keywords: ['mark', 'emoji', 'footnote', 'definition list', '高亮', '表情', '脚注', '定义列表'],
         constraints: { zh: '在编辑器输入冒号可补全 Emoji 名称；行内代码、代码围栏和数学公式中的短代码保持原样。', en: 'Type a colon in the editor to complete Emoji names. Shortcodes inside code spans, fences, and math remain literal.' },
+      },
+      {
+        id: 'badge', category: 'extensions', title: { zh: '行内徽章', en: 'Inline badges' },
+        usage: { zh: '使用 `:badge[文本]{类型}` 标记版本、项目状态或技术熟练度。省略类型时使用 default。', en: 'Use `:badge[Text]{type}` for versions, project status, or proficiency. Omit the type to use default.' },
+        examples: [
+          { title: { zh: '六种预设', en: 'Six presets' }, source: ':badge[Default] :badge[Info]{info} :badge[Success]{success} :badge[Warning]{warning} :badge[Danger]{danger} :badge[Purple]{purple}' },
+          { title: { zh: '版本和项目状态', en: 'Version and project status' }, source: '## API :badge[v2.0]{info}\n\n当前状态 :badge[已完成]{success}' },
+          { title: { zh: '表格中的技术熟练度', en: 'Proficiency in a table' }, source: '| 技术 | 熟练度 |\n| --- | --- |\n| KaTeX | :badge[不熟] |\n| Vue | :badge[了解]{info} |\n| VueUse | :badge[用过]{warning} |\n| Element Plus | :badge[熟悉]{success} |\n| Java | :badge[精通]{purple} |' },
+        ],
+        keywords: ['badge', 'version', 'status', '徽章', '版本', '状态', '熟练度'],
+        constraints: { zh: '徽章内容为单行纯文本。仅支持 default、info、success、warning、danger、purple。用反斜杠转义开头的冒号可显示原语法。', en: 'Badge labels are single-line plain text. Supported types are default, info, success, warning, danger, and purple. Escape the opening colon with a backslash to show the syntax literally.' },
       },
       {
         id: 'alerts', category: 'extensions', title: { zh: 'GitHub 风格提示', en: 'GitHub-style alerts' },

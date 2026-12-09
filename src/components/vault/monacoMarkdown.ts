@@ -62,6 +62,7 @@ export const MARKDOWN_SLASH_COMMANDS: readonly MarkdownSlashCommand[] = [
   { label: 'markmap', detail: 'Markmap 思维导图', insertText: '```markmap\n# ${1:Topic}\n- ${2:Branch}\n```' },
   { label: 'table', detail: 'Markdown 表格', insertText: '| ${1:Column} | ${2:Column} |\n| --- | --- |\n| ${3:Value} | ${4:Value} |' },
   { label: 'footnote', detail: '脚注', insertText: '${1:Text}[^${2:1}]\n\n[^${2:1}]: ${3:Footnote content}' },
+  { label: 'badge', detail: '行内徽章', insertText: ':badge[${1:Text}]{${2:default}}$0' },
   { label: 'highlight', detail: '高亮', insertText: '==${1:Highlighted text}==' },
   { label: 'definition list', detail: '定义列表', insertText: '${1:Term}\n: ${2:Definition}' },
   {

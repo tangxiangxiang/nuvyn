@@ -6,6 +6,7 @@ import {
   type Resolver as WikiResolver,
   type WikiLinkEnv,
 } from '../../shared/markdown/wikiLinks'
+import { BADGE_PROVENANCE_ATTR } from '../../shared/markdown/markdownBadges'
 import { createNoteMarkdownParser } from '../../shared/markdown/noteMarkdownParser'
 import {
   highlightShikiFence,
@@ -145,6 +146,7 @@ export type MarkdownSanitizer = (html: string) => string
 export interface MarkdownSanitizerProvenance {
   externalLink?: string
   flex?: string
+  badge?: string
 }
 
 function createSecureOpaqueToken(): string {
@@ -186,11 +188,18 @@ export function createMarkdownSanitizer(
   // instance lazily keeps the same code safe in the browser and test runtime.
   const purifier = DOMPurify(typeof window === 'undefined' ? undefined : window)
   let trustedGeneratedAnchors = new WeakSet<Element>()
+  let trustedBadgeElements = new WeakSet<Element>()
   let trustedFlexElements = new WeakSet<Element>()
   const externalLinkProvenance = typeof provenance === 'string' ? provenance : provenance?.externalLink
   const flexProvenance = typeof provenance === 'string' ? undefined : provenance?.flex
 
+  const badgeProvenance = typeof provenance === 'string' ? undefined : provenance?.badge
+
   purifier.addHook('beforeSanitizeAttributes', (node) => {
+    if (badgeProvenance && node.nodeName === 'SPAN'
+      && node.getAttribute(BADGE_PROVENANCE_ATTR) === badgeProvenance) {
+      trustedBadgeElements.add(node)
+    }
     if (
       flexProvenance
       && typeof (node as Element).tagName === 'string'
@@ -213,7 +222,7 @@ export function createMarkdownSanitizer(
 
     // The provenance marker is a temporary sanitizer input, never a public
     // Markdown data attribute. It is removed for both valid and forged values.
-    if (data.attrName === EXTERNAL_LINK_PROVENANCE_ATTR) {
+    if (data.attrName === EXTERNAL_LINK_PROVENANCE_ATTR || data.attrName === BADGE_PROVENANCE_ATTR) {
       data.keepAttr = false
       return
     }
@@ -228,6 +237,7 @@ export function createMarkdownSanitizer(
     if (data.attrName === 'class') {
       const classes = data.attrValue.split(/\s+/u).filter(Boolean)
       const filtered = classes.filter((name) => {
+        if (/^nuvyn-badge(?:-|$)/u.test(name)) return trustedBadgeElements.has(node)
         if (/^nuvyn-flex(?:-|$)/u.test(name)) return trustedFlexElements.has(node)
         return true
       })
@@ -269,6 +279,7 @@ export function createMarkdownSanitizer(
   })
   return (html: string) => {
     trustedGeneratedAnchors = new WeakSet<Element>()
+    trustedBadgeElements = new WeakSet<Element>()
     trustedFlexElements = new WeakSet<Element>()
     return purifier.sanitize(html, MARKDOWN_SANITIZE_CONFIG)
   }
@@ -467,7 +478,9 @@ async function renderWithMetadata(
   // real resolver must only be visible to the actual render pass.
   const externalLinkProvenance = createExternalLinkProvenance()
   const flexProvenance = createFlexRenderProvenance()
-  const env: WikiLinkEnv = {
+  const badgeProvenance = createSecureOpaqueToken()
+  const env: WikiLinkEnv & { badgeProvenance: string } = {
+    badgeProvenance,
     ...(options.resolver ? { wikiResolver: options.resolver } : {}),
     externalLinkProvenance,
     flexProvenance,
@@ -499,6 +512,7 @@ async function renderWithMetadata(
     html: sanitizeMarkdownHtml(html, {
       externalLink: externalLinkProvenance,
       flex: flexProvenance,
+      badge: badgeProvenance,
     }),
     headingSources,
   }

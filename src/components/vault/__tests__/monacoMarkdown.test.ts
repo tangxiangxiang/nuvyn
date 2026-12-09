@@ -7,6 +7,7 @@ import {
 describe('Monaco Markdown helpers', () => {
   it('provides unique extension templates with ordered placeholders and a final cursor', () => {
     const templates = [
+      ['badge', '行内徽章', ':badge[${1:Text}]{${2:default}}$0'],
       ['flex', 'Flex 布局', '::: flex direction=row gap=16\n\n${1:First item}\n\n${2:Second item}\n\n:::\n$0'],
       ['code-group', '代码组', '::: code-group\n\n```java [Java]\n${1:System.out.println("Hello");}\n```\n\n```python [Python]\n${2:print("Hello")}\n```\n\n:::\n$0'],
       ['details', '折叠详情', '::: details ${1:Read more}\n\n${2:Details content}\n\n:::\n$0'],

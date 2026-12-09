@@ -1,4 +1,5 @@
 import postcss from 'postcss'
+import badgeStyles from '../markdownBadges.css?raw'
 import readerStyles from '../style.css?raw'
 import shikiStyles from '../shiki.css?raw'
 import katexStyles from 'katex/dist/katex.min.css?raw'
@@ -29,6 +30,7 @@ img{max-width:100%;height:auto}pre{overflow:auto;padding:1rem 2rem;border-radius
 details>summary{cursor:pointer}dt{font-weight:600}dd{margin-left:1.5em}mark{background:#fff0a8}
 @media(max-width:600px){.article{padding:24px 16px}pre{padding:16px}h1{font-size:1.7rem}}
 ${selected.toString()}
+${badgeStyles}
 ${shikiStyles}
 :root[data-theme='light'] .article pre.shiki{background-color:var(--code-bg)}
 .article pre[data-language]{position:relative}.article pre[data-language]::after{content:attr(data-language);position:absolute;right:1rem;top:.75rem;color:var(--text-muted);font:12px/1 var(--mono)}

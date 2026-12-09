@@ -68,6 +68,7 @@ test('unopened Markdown preserves all source syntax, CRLF and the exact target i
     '```markmap', '# Original map', '```', '$E=mc^2$', '[[Other Note]]',
     '<!--@include: ./not-bundled.md-->', '<<< ./snippet.ts',
     '![Board](board:8a1c2544-dad0-4f20-a593-7bbc59882921)', '',
+    'Version :badge[v2.0]{info}', '',
   ].join('\r\n')
   const original = await createDoc(request, path, raw, created)
   await createDoc(request, active, '# Active\n\nWRONG_ACTIVE_SOURCE', created)
