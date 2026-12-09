@@ -81,6 +81,58 @@ describe('useVaultLayout', () => {
     expect(layout.rightRailVisible.value).toBe(false)
   })
 
+  it('restores visibility without reopening a panel or resetting the rail tab and widths', async () => {
+    const { layout, wrapper } = setup({ noteTablet: ref(false) })
+    layout.activePanel.value = null
+    layout.rightRailTab.value = 'history'
+    layout.sidePanelWidth.value = 300
+    layout.rightRailWidth.value = 440
+    layout.toggleNoteLayoutSidebar('right')
+    layout.toggleNoteFocusLayout()
+    await nextTick()
+    expect(layout.leftSidebarVisible.value).toBe(false)
+    expect(layout.rightRailVisible.value).toBe(false)
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')).not.toHaveProperty('noteFocusReturn')
+    layout.toggleNoteFocusLayout()
+    expect(layout.leftSidebarVisible.value).toBe(true)
+    expect(layout.rightRailVisible.value).toBe(false)
+    expect(layout.activePanel.value).toBeNull()
+    expect(layout.rightRailTab.value).toBe('history')
+    expect([layout.sidePanelWidth.value, layout.rightRailWidth.value]).toEqual([300, 440])
+    wrapper.unmount()
+  })
+
+  it('discards a return target at a Workspace boundary and never changes Diary panel preferences', () => {
+    const { layout, wrapper } = setup({ noteTablet: ref(false) })
+    layout.toggleNoteLayoutSidebar('left')
+    layout.toggleNoteFocusLayout()
+    const { selectScope } = useScopeFilter()
+    selectScope('diary')
+    expect(layout.workspaceRightPanelAvailable.value).toBe(false)
+    layout.toggleNoteFocusLayout()
+    expect(layout.leftSidebarCollapsed.value).toBe(true)
+    expect(layout.rightRailVisible.value).toBe(false)
+    selectScope('note')
+    layout.toggleNoteFocusLayout()
+    expect(layout.leftSidebarVisible.value).toBe(true)
+    expect(layout.rightRailVisible.value).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('continues persisting layout edits when the navbar that hydrated it unmounts', async () => {
+    const navbar = setup()
+    const vault = setup({ noteTablet: ref(false) })
+    navbar.layout.toggleNoteFocusLayout()
+    await nextTick()
+    navbar.wrapper.unmount()
+    vault.layout.toggleNoteFocusLayout()
+    await nextTick()
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')).toMatchObject({
+      leftSidebarCollapsed: false, rightRailCollapsed: false,
+    })
+    vault.wrapper.unmount()
+  })
+
   it('starts with one visible 380px right rail on the TOC tab', () => {
     const { layout } = setup()
     expect(layout.rightRailTab.value).toBe('toc')

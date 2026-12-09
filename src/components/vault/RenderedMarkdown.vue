@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { inject, nextTick, onBeforeUnmount, onMounted, ref, toRef, watch } from 'vue'
-import { NButton } from 'naive-ui'
+import { computed, h, inject, nextTick, onBeforeUnmount, onMounted, ref, toRef, watch } from 'vue'
+import { NButton, NDropdown, NIcon, type DropdownOption } from 'naive-ui'
+import { Volume } from '@vicons/tabler'
 import { routerKey } from 'vue-router'
 import { useMarkdownRender, type Heading } from '../../composables/vault/useMarkdownRender'
 import { useMarkmapMount } from '../../composables/useMarkmapMount'
@@ -30,11 +31,13 @@ const props = withDefaults(defineProps<{
   foldingEnabled?: boolean
   /** Interactive Note reader only; export renderers leave this disabled. */
   speechEnabled?: boolean
+  readAllEnabled?: boolean
 }>(), { tag: 'div' })
 const emit = defineEmits<{
   'update:headings': [headings: Heading[]]
   rendered: [el: HTMLElement | null]
   'read-selection': [text: string]
+  'read-all': []
   'correct-pronunciation': [text: string]
 }>()
 
@@ -50,6 +53,19 @@ const { html, error, headings, ready } = useMarkdownRender(
 const articleEl = ref<HTMLElement | null>(null)
 const { t, locale } = useI18n()
 const toast = useToast()
+const speechContext = ref<{ x: number; y: number; text: string | null } | null>(null)
+const speechContextOptions = computed<DropdownOption[]>(() => [
+  ...(props.readAllEnabled ? [{
+    key: 'all',
+    label: t('note.speech_context_read_all'),
+    icon: () => h(NIcon, { 'aria-hidden': 'true' }, { default: () => h(Volume) }),
+  }] : []),
+  ...(speechContext.value?.text ? [
+    { key: 'selection', label: t('note.speech_read_selection') },
+    { key: 'pronunciation', label: t('speech.correct') },
+    { key: 'copy', label: t('note.speech_copy') },
+  ] : []),
+].map(option => ({ ...option, props: { role: 'menuitem' } })))
 const selectionAction = ref<{ text: string; top: number; left: number } | null>(null)
 const copyButtons = new WeakMap<HTMLButtonElement, HTMLElement>()
 const groupCopyButtons = new WeakMap<HTMLButtonElement, HTMLElement>()
@@ -87,16 +103,44 @@ function readArticleSelection(): { text: string; top: number; left: number } | n
 }
 
 function updateSelectionAction(): void {
-  selectionAction.value = readArticleSelection()
+  if (!speechContext.value) selectionAction.value = readArticleSelection()
 }
 
 function onSelectionContextMenu(event: MouseEvent): void {
   const action = readArticleSelection()
-  if (!action) return
   const isTouch = typeof window.matchMedia === 'function'
     && window.matchMedia('(max-width: 600px), (hover: none) and (pointer: coarse)').matches
-  if (!isTouch) event.preventDefault()
-  selectionAction.value = action
+  if (isTouch) {
+    // Preserve native touch selection. Compact Note Actions is the equivalent
+    // full-read entry on touch screens, even before any text is selected.
+    if (action) selectionAction.value = action
+    return
+  }
+  if (!action && (!props.readAllEnabled || !ready.value
+    || (event.target instanceof Element && event.target.closest('a, img, button, input, video, audio')))) return
+  event.preventDefault()
+  selectionAction.value = null
+  speechContext.value = { x: event.clientX, y: event.clientY, text: action?.text ?? null }
+}
+
+function closeSpeechContext(): void {
+  speechContext.value = null
+}
+
+function onContextEscape(event: KeyboardEvent): void {
+  if (!speechContext.value || event.key !== 'Escape') return
+  event.preventDefault()
+  event.stopPropagation()
+  closeSpeechContext()
+}
+
+async function selectSpeechContext(key: string): Promise<void> {
+  const text = speechContext.value?.text
+  closeSpeechContext()
+  if (key === 'all' && props.readAllEnabled) emit('read-all')
+  else if (key === 'selection' && text && props.speechEnabled) emit('read-selection', text)
+  else if (key === 'pronunciation' && text && props.speechEnabled) emit('correct-pronunciation', text.trim())
+  else if (key === 'copy' && text) await copyReadingText(text)
 }
 
 function onDocumentPointerDown(event: PointerEvent): void {
@@ -109,8 +153,12 @@ function onDocumentPointerDown(event: PointerEvent): void {
 async function copySelectedText(): Promise<void> {
   const text = selectionAction.value?.text
   if (!text) return
-  const copied = await copyTextToClipboard(text)
   selectionAction.value = null
+  await copyReadingText(text)
+}
+
+async function copyReadingText(text: string): Promise<void> {
+  const copied = await copyTextToClipboard(text)
   if (copied) toast.success(t('vault.content_copied'))
   else toast.error(t('vault.copy_failed'))
 }
@@ -134,7 +182,11 @@ watch(() => props.speechEnabled, (enabled) => {
     selectionAction.value = null
   }
 }, { immediate: true, flush: 'sync' })
-onMounted(() => document.addEventListener('pointerdown', onDocumentPointerDown))
+onMounted(() => {
+  document.addEventListener('pointerdown', onDocumentPointerDown)
+  document.addEventListener('keydown', onContextEscape, true)
+})
+watch([() => props.sourcePath, () => props.readAllEnabled, () => props.speechEnabled], closeSpeechContext)
 
 function clearCodeActionReveal(): void {
   if (codeRevealTimer !== null) clearTimeout(codeRevealTimer)
@@ -225,6 +277,7 @@ function clearFolding() {
 onBeforeUnmount(() => {
   document.removeEventListener('selectionchange', updateSelectionAction)
   document.removeEventListener('pointerdown', onDocumentPointerDown)
+  document.removeEventListener('keydown', onContextEscape, true)
   selectionAction.value = null
   clearFolding()
   clearCodeActionReveal()
@@ -382,6 +435,21 @@ defineExpose({ el: articleEl })
     @touchmove.passive="onCodeTouchMove"
     @touchend.passive="onCodeTouchEnd"
     @touchcancel.passive="clearCodeActionReveal"
+  />
+  <NDropdown
+    v-if="speechContext"
+    class="note-reader-speech-menu"
+    role="menu"
+    :aria-label="t('note.speech_context_read_all')"
+    trigger="manual"
+    placement="bottom-start"
+    :show="true"
+    :x="speechContext.x"
+    :y="speechContext.y"
+    :options="speechContextOptions"
+    @clickoutside="closeSpeechContext"
+    @select="selectSpeechContext"
+    @update:show="value => { if (!value) closeSpeechContext() }"
   />
   <Teleport to="body">
     <div v-if="selectionAction && speechEnabled" class="note-reading-selection-actions"

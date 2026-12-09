@@ -901,7 +901,6 @@ body.brand-constellation-active * {
 .global-ai-trigger,
 .diary-view-toggle,
 .nav-diary-plan,
-.note-speech-read-all,
 .nav-more-actions,
 .theme-toggle,
 .nav-actions .account-menu-root .ab-btn-account {
@@ -925,7 +924,6 @@ body.brand-constellation-active * {
 .global-ai-trigger:hover,
 .diary-view-toggle:hover,
 .nav-diary-plan:hover,
-.note-speech-read-all:hover,
 .nav-more-actions:hover,
 .theme-toggle:hover {
   color: var(--text-h);
@@ -943,7 +941,7 @@ body.brand-constellation-active * {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-.nav-actions :where(.diary-view-toggle, .nav-search, .global-ai-trigger, .nav-diary-plan, .note-speech-read-all, .nav-more-actions, .theme-toggle, .account-menu-root .ab-btn-account, .left-panel-toggle, .right-rail-toggle, .view-toggle) .n-icon {
+.nav-actions :where(.diary-view-toggle, .nav-search, .global-ai-trigger, .nav-diary-plan, .note-layout-toggle, .nav-more-actions, .theme-toggle, .account-menu-root .ab-btn-account, .left-panel-toggle, .right-rail-toggle, .view-toggle) .n-icon {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -951,13 +949,13 @@ body.brand-constellation-active * {
   height: 18px;
   line-height: 1;
 }
-.nav-actions :where(.diary-view-toggle, .nav-search, .global-ai-trigger, .nav-diary-plan, .note-speech-read-all, .nav-more-actions, .theme-toggle, .account-menu-root .ab-btn-account, .left-panel-toggle, .right-rail-toggle, .view-toggle) svg {
+.nav-actions :where(.diary-view-toggle, .nav-search, .global-ai-trigger, .nav-diary-plan, .note-layout-toggle, .nav-more-actions, .theme-toggle, .account-menu-root .ab-btn-account, .left-panel-toggle, .right-rail-toggle, .view-toggle) svg {
   display: block;
   width: 18px;
   height: 18px;
 }
 .nav-actions .account-menu-root .ab-btn-account .ab-btn-icon { transform: translateY(0.5px); }
-.nav-actions :where(.diary-view-toggle, .nav-search, .global-ai-trigger, .nav-diary-plan, .note-speech-read-all, .nav-more-actions, .theme-toggle, .account-menu-root .ab-btn-account) .n-button__content {
+.nav-actions :where(.diary-view-toggle, .nav-search, .global-ai-trigger, .nav-diary-plan, .note-layout-toggle, .nav-more-actions, .theme-toggle, .account-menu-root .ab-btn-account) .n-button__content {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1966,7 +1964,6 @@ main.container.auth-page-shell {
     .diary-view-toggle,
     .nav-search,
     .global-ai-trigger,
-    .note-speech-read-all,
     .nav-more-actions,
     .theme-toggle,
     .view-toggle,
@@ -6970,6 +6967,27 @@ body:has(.ai-panel.ai-floating-panel.is-maximized) {
   --color-brand-active: var(--nuvyn-accent-pressed);
   --color-on-primary-container: var(--nuvyn-accent);
   --color-surface-primary-container: var(--nuvyn-accent-selected);
+}
+
+.nav-actions .note-layout-toggle {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+.nav-actions .note-layout-toggle:hover,
+.nav-actions .note-layout-toggle[aria-expanded='true'] {
+  color: var(--text-h);
+  border-color: var(--border);
+  background: var(--bg-soft);
+}
+.nav-actions .note-layout-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 /* NavBar panel toggles — compact controls with a soft-filled accent when

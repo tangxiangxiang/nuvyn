@@ -74,7 +74,7 @@ async function mockSpeech(page: Page, privacyConsent: boolean, blockFirstPlay = 
   return state
 }
 
-test('reads the active unsaved Markdown snapshot, asks consent once, and controls playback', async ({ page, request }) => {
+test('reads the active unsaved Markdown snapshot, asks consent once, and controls playback', async ({ page, request }, testInfo) => {
   const documentPath = `inbox/read-aloud-${randomUUID()}`
   const created: string[] = []
   const mock = await mockSpeech(page, false)
@@ -92,6 +92,7 @@ test('reads the active unsaved Markdown snapshot, asks consent once, and control
 
   try {
     await createDoc(request, documentPath, '# Saved title\n\nSaved body.', created)
+    await page.route(`**/api/posts/${documentPath}`, route => route.request().method() === 'PUT' ? route.abort() : route.continue())
     await gotoVaultReady(page)
     await openDoc(page, documentPath)
     await page.locator('.monaco-host').evaluate((host, value) => {
@@ -102,11 +103,13 @@ test('reads the active unsaved Markdown snapshot, asks consent once, and control
       (host as any).__vueParentComponent.setupState.editor.getValue()
     ))).toBe(unsaved)
 
-    const readAll = page.getByTestId('note-speech-menu')
-    await expect(readAll).toBeVisible()
-    await readAll.click()
-    const readAllOption = page.locator('.n-dropdown-option').filter({ hasText: /朗读全文|Read note aloud/i })
+    await expect(page.getByTestId('note-speech-menu')).toHaveCount(0)
+    await page.getByTestId('view-toggle').click()
+    const body = page.locator('.reading-pane .article').getByText('This sentence was', { exact: false })
+    await body.click({ button: 'right' })
+    const readAllOption = page.locator('.note-reader-speech-menu').getByRole('menuitem', { name: /^(全文朗读|Read Aloud)$/ })
     await expect(readAllOption).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('reader-read-aloud.png'), animations: 'disabled' })
     await readAllOption.click()
     const privacyDialog = page.getByRole('dialog', { name: /Confirm before using Read Aloud|确认使用朗读/ })
     await expect(privacyDialog).toBeVisible()
@@ -252,15 +255,14 @@ test('a history comparison does not offer Note speech on a phone', async ({ page
     await interceptHistory(page, { files: [`${path}.md`], raw: '# Historical Note', sha: 'speech-history-fixture' })
     await gotoVaultReady(page)
     await openDoc(page, path)
-    const menu = page.getByTestId('note-speech-menu')
-    await expect(menu).toBeVisible()
+    await expect(page.getByTestId('note-speech-menu')).toHaveCount(0)
     await page.locator('button.ab-btn[aria-label="History"]').click()
     await page.locator('.history-timeline-group-header').first().click()
     await page.locator('.history-commit-row').first().click()
     await page.locator('.history-file-row', { hasText: name }).click()
     await expect(page.locator('.history-comparison-pane')).toBeVisible()
     await page.setViewportSize({ width: 390, height: 844 })
-    await expect(menu).toHaveCount(0)
+    await expect(page.locator('.note-reader-speech-menu')).toHaveCount(0)
     const compactActions = page.getByTestId('compact-note-actions')
     await expect(compactActions).toBeVisible()
     await compactActions.click()

@@ -27,10 +27,12 @@ const props = defineProps<{
   resourceResolver?: MarkdownResourceResolver
   foldingEnabled?: boolean
   speechEnabled?: boolean
+  readAllEnabled?: boolean
 }>()
 const emit = defineEmits<{
   rendered: [path: string | null, el: HTMLElement | null]
   'read-selection': [text: string]
+  'read-all': []
   'correct-pronunciation': [text: string]
 }>()
 const headings = ref<Heading[]>([])
@@ -245,9 +247,11 @@ watch(() => props.raw, () => {
           tag="article"
           :folding-enabled="foldingEnabled"
           :speech-enabled="speechEnabled"
+          :read-all-enabled="readAllEnabled"
           @update:headings="headings = $event"
           @rendered="onArticleRendered"
           @read-selection="emit('read-selection', $event)"
+          @read-all="emit('read-all')"
           @correct-pronunciation="emit('correct-pronunciation', $event)"
         />
       </div>

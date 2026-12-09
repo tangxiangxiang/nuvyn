@@ -67,8 +67,11 @@ export async function ensureVaultLeftDrawerOpen(page: Page): Promise<void> {
       await expect(backdrop).toBeHidden()
     }
     if (!await page.locator('.file-tree').isVisible()) await selectCompactNoteAction(page, 'left-panel')
-  } else if (await desktopToggle.isVisible()) {
-    if (await desktopToggle.getAttribute('aria-pressed') !== 'true') await desktopToggle.click()
+  } else if (await page.getByTestId('note-layout').isVisible()) {
+    const layout = page.getByTestId('note-layout')
+    if (!/^(full|left)$/.test(await layout.getAttribute('data-layout') ?? '')) await toggleNotePanel(page, 'left')
+  } else if (await desktopToggle.isVisible() && await desktopToggle.getAttribute('aria-pressed') !== 'true') {
+    await desktopToggle.click()
   }
   await expect(page.locator('.file-tree')).toBeVisible()
 }
@@ -93,6 +96,12 @@ export async function toggleNotePanel(page: Page, side: 'left' | 'right'): Promi
     return
   }
 
+  const layout = page.getByTestId('note-layout')
+  if (await layout.isVisible()) {
+    await layout.click({ button: 'right' })
+    await page.locator(`[data-note-layout-side="${side}"]`).click()
+    return
+  }
   const toggle = side === 'left' ? desktopToggle : desktopRightToggle
   if (await toggle.isVisible()) await toggle.click()
 }

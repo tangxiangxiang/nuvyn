@@ -146,9 +146,9 @@ for (const locale of ['en-US', 'zh-CN']) {
         }, operation)).toBe(true)
       }
       if (locale === 'zh-CN') await pane.screenshot({ path: '/tmp/nuvyn-diff-preview.png' })
-      await page.getByTestId('left-panel-toggle').click()
-      const rightToggle = page.locator('.right-rail-toggle')
-      if (await rightToggle.getAttribute('aria-pressed') === 'true') await rightToggle.click()
+      const layout = page.getByTestId('note-layout')
+      if (await layout.getAttribute('data-layout') !== 'focus') await layout.click()
+      await expect(layout).toHaveAttribute('data-layout', 'focus')
       await page.setViewportSize({ width: 390, height: 844 })
       await expect(revision).toBeVisible()
       await expect(pane.locator('.history-diff-summary')).toHaveCount(0)

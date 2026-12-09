@@ -137,15 +137,14 @@ describe('NavBar — view-toggle button', () => {
   it('places the theme toggle before the view toggle', () => {
     const { wrapper } = mountNavBar()
     expect(wrapper.findAll('.nav-actions > button').map((button) => (
-      ['nav-search', 'global-ai-trigger', 'theme-toggle', 'view-toggle', 'left-panel-toggle', 'right-rail-toggle']
+      ['nav-search', 'global-ai-trigger', 'theme-toggle', 'view-toggle', 'note-layout-toggle']
         .find((className) => button.classes().includes(className))
     ))).toEqual([
       'nav-search',
       'global-ai-trigger',
       'theme-toggle',
       'view-toggle',
-      'left-panel-toggle',
-      'right-rail-toggle',
+      'note-layout-toggle',
     ])
   })
 
@@ -203,7 +202,7 @@ describe('NavBar — view-toggle button', () => {
     })
 
     expect(wrapper.find('[data-testid="view-toggle"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="left-panel-toggle"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="note-layout"]').exists()).toBe(true)
 
     await router.push('/vault/inbox/kept-note')
     await nextTick()
@@ -227,8 +226,7 @@ describe('NavBar — view-toggle button', () => {
     const { wrapper } = mountNavBar()
     const search = wrapper.get('.nav-search')
     const theme = wrapper.get('.theme-toggle')
-    const left = wrapper.get('[data-testid="left-panel-toggle"]')
-    const right = wrapper.get('.right-rail-toggle')
+    const layout = wrapper.get('[data-testid="note-layout"]')
 
     expect(search.attributes('aria-label')).toBe('Search')
     await search.trigger('click')
@@ -239,12 +237,11 @@ describe('NavBar — view-toggle button', () => {
     expect(useTheme().theme.value).toBe('dark')
     expect(theme.attributes('aria-label')).toContain('Light')
 
-    expect(left.attributes('aria-pressed')).toBe('true')
-    expect(right.attributes('aria-pressed')).toBe('true')
-    await left.trigger('click')
-    await right.trigger('click')
-    expect(left.attributes('aria-pressed')).toBe('false')
-    expect(right.attributes('aria-pressed')).toBe('false')
+    expect(layout.attributes('data-layout')).toBe('full')
+    await layout.trigger('click')
+    expect(layout.attributes('data-layout')).toBe('focus')
+    await layout.trigger('click')
+    expect(layout.attributes('data-layout')).toBe('full')
   })
 })
 

@@ -18,7 +18,7 @@
 //
 // The persisted shape is unchanged; only the storage namespace migrates.
 //
-import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
+import { computed, effectScope, onScopeDispose, ref, watch, type EffectScope, type Ref } from 'vue'
 import { useStorage } from '@vueuse/core'
 import type { SidePanel } from '../../components/vault/ActivityBar.vue'
 import { useScopeFilter } from './useScopeFilter'
@@ -107,25 +107,25 @@ const _tabletDrawer = ref<'left' | 'right' | null>(null)
 const _tabletPanel = ref<ActivePanel>('files')
 const _tabletRightTab = ref<RightRailTab>('toc')
 
-/* Hydration guard. The first useVaultLayout() call (which is the
-   VaultView's) is the one that owns the storage round-trip — it reads
-   the persisted payload into the module-level refs and installs the
-   writer. Subsequent callers (e.g. NavBar) just receive the same Ref
-   instances. */
-let _hydrated = false
+// A short-lived return target, never an additional layout preference. The
+// Vault owns its lifetime so hiding/unmounting the NavBar in Zen preserves it.
+type SidebarVisibility = { left: boolean; right: boolean }
+let noteFocusReturn: SidebarVisibility | null = null
 
-/* Test-only reset. Restores the module-level refs to their defaults
-   and clears the hydration guard so the next useVaultLayout() call
-   re-runs the localStorage hydration step. The persistent writer is
-   left in place; it's harmless in the next mount because it re-runs
-   once and reattaches. */
+// One storage writer per page. A component-owned writer would stop when the
+// NavBar unmounts in Zen; the module refs would then keep changing silently
+// without persisting. This is the existing layout storage, not the return snapshot.
+let layoutStorageScope: EffectScope | null = null
+
 export function __resetVaultLayoutState(): void {
+  noteFocusReturn = null
   _noteTabletSource = null
   _noteTabletVersion.value++
   _tabletDrawer.value = null
   _tabletPanel.value = 'files'
   _tabletRightTab.value = 'toc'
-  _hydrated = false
+  layoutStorageScope?.stop()
+  layoutStorageScope = null
   _forceSidePanelOpenSource = null
   _forceSidePanelOpenVersion.value += 1
   _activePanel.value = DEFAULTS.activePanel
@@ -145,6 +145,7 @@ export function useVaultLayout(options: UseVaultLayoutOptions = {}) {
     onScopeDispose(() => {
       if (_noteTabletSource === owner) {
         _noteTabletSource = null
+        noteFocusReturn = null
         _noteTabletVersion.value++
         _tabletDrawer.value = null
       }
@@ -157,7 +158,7 @@ export function useVaultLayout(options: UseVaultLayoutOptions = {}) {
   watch(noteTablet, () => { _tabletDrawer.value = null }, { flush: 'sync' })
   const tabletDrawer = computed(() => noteTablet.value ? _tabletDrawer.value : null)
   function closeTabletDrawer(): void { _tabletDrawer.value = null }
-  const { workspaceRightPanelAvailable } = useScopeFilter()
+  const { activeScope, workspaceRightPanelAvailable } = useScopeFilter()
   const sidebarVisible = options.sidebarVisible ?? ref(true)
   const activityBarVisible = options.activityBarVisible ?? ref(true)
   const forceSidePanelOpen = options.forceSidePanelOpen ?? computed(() => {
@@ -176,81 +177,72 @@ export function useVaultLayout(options: UseVaultLayoutOptions = {}) {
     })
   }
   const statusBarVisible = options.statusBarVisible ?? ref(true)
-  // useStorage handles the deep-compare-and-skip-noop write for us, so the
-  // bidirectional watcher below doesn't ping-pong on rehydration. The
-  // serializer.read keeps the old {fileTreeOpen, fileTreeWidth} shape
-  // working — if a user upgrades from a build that used the old keys, the
-  // next read translates them into the new shape and from then on writes
-  // the new shape only.
-  const layout = useStorage(STORAGE_KEY, DEFAULTS, undefined, {
-    serializer: {
-      read: (raw) => {
-        try {
-          const d = JSON.parse(raw) as Record<string, unknown>
-          const ap = d.activePanel
-          let active: ActivePanel = null
-          if (ap === 'graph') active = 'files'
-          // Recovery is no longer a persistent navigation destination.
-          // Migrate the old preview's saved panel to a hidden state; the
-          // temporary Unsaved Content surface is opened only from a prompt.
-          else if (ap === 'recovery') active = null
-          else if (ap === 'files' || ap === 'tags' || ap === 'history' || ap === null) active = ap as ActivePanel
-          else if (typeof d.fileTreeOpen === 'boolean') active = d.fileTreeOpen ? 'files' : null
-          const w = typeof d.sidePanelWidth === 'number'
-            ? d.sidePanelWidth
-            : typeof d.fileTreeWidth === 'number' ? d.fileTreeWidth : DEFAULTS.sidePanelWidth
-          const legacyAiOpen = d.aiOpen === true
-          const storedTab = d.rightRailTab
-          const rightRailTab: RightRailTab = legacyAiOpen
-            ? 'toc'
-            : storedTab === 'links' || storedTab === 'properties' || storedTab === 'history' ? storedTab : 'toc'
-          const rightRailWidth = typeof d.rightRailWidth === 'number'
-            ? d.rightRailWidth
-            : typeof d.aiPanelWidth === 'number' ? d.aiPanelWidth
-            : typeof d.tocPanelWidth === 'number' ? d.tocPanelWidth
-            : DEFAULTS.rightRailWidth
-          return {
-            activePanel: active,
-            leftSidebarCollapsed: d.leftSidebarCollapsed === true,
-            sidePanelWidth: w,
-            rightRailTab,
-            rightRailWidth: Math.max(280, Math.min(560, rightRailWidth)),
-            // Missing means expanded. The navbar right-rail toggle is the
-            // control that collapses the unified rail.
-            rightRailCollapsed: legacyAiOpen ? false : typeof d.rightRailCollapsed === 'boolean' ? d.rightRailCollapsed : DEFAULTS.rightRailCollapsed,
-          } satisfies VaultLayout
-        } catch {
-          return { ...DEFAULTS }
-        }
-      },
-      write: (v) => JSON.stringify(v),
-    },
-  })
+  if (!layoutStorageScope) {
+    layoutStorageScope = effectScope(true)
+    layoutStorageScope.run(() => {
+      // Preserve the old fileTreeOpen/fileTreeWidth storage migration.
+      const layout = useStorage(STORAGE_KEY, DEFAULTS, undefined, {
+        serializer: {
+          read: (raw) => {
+            try {
+              const d = JSON.parse(raw) as Record<string, unknown>
+              const ap = d.activePanel
+              let active: ActivePanel = null
+              if (ap === 'graph') active = 'files'
+              // Recovery is no longer a persistent navigation destination.
+              // Migrate the old preview's saved panel to a hidden state; the
+              // temporary Unsaved Content surface is opened only from a prompt.
+              else if (ap === 'recovery') active = null
+              else if (ap === 'files' || ap === 'tags' || ap === 'history' || ap === null) active = ap as ActivePanel
+              else if (typeof d.fileTreeOpen === 'boolean') active = d.fileTreeOpen ? 'files' : null
+              const w = typeof d.sidePanelWidth === 'number'
+                ? d.sidePanelWidth
+                : typeof d.fileTreeWidth === 'number' ? d.fileTreeWidth : DEFAULTS.sidePanelWidth
+              const legacyAiOpen = d.aiOpen === true
+              const storedTab = d.rightRailTab
+              const rightRailTab: RightRailTab = legacyAiOpen
+                ? 'toc'
+                : storedTab === 'links' || storedTab === 'properties' || storedTab === 'history' ? storedTab : 'toc'
+              const rightRailWidth = typeof d.rightRailWidth === 'number'
+                ? d.rightRailWidth
+                : typeof d.aiPanelWidth === 'number' ? d.aiPanelWidth
+                : typeof d.tocPanelWidth === 'number' ? d.tocPanelWidth
+                : DEFAULTS.rightRailWidth
+              return {
+                activePanel: active,
+                leftSidebarCollapsed: d.leftSidebarCollapsed === true,
+                sidePanelWidth: w,
+                rightRailTab,
+                rightRailWidth: Math.max(280, Math.min(560, rightRailWidth)),
+                // Missing means expanded. The navbar right-rail toggle is the
+                // control that collapses the unified rail.
+                rightRailCollapsed: legacyAiOpen ? false : typeof d.rightRailCollapsed === 'boolean' ? d.rightRailCollapsed : DEFAULTS.rightRailCollapsed,
+              } satisfies VaultLayout
+            } catch {
+              return { ...DEFAULTS }
+            }
+          },
+          write: (v) => JSON.stringify(v),
+        },
+      })
+      _activePanel.value = layout.value.activePanel
+      _lastActivePanel.value = layout.value.activePanel ?? DEFAULTS.activePanel as SidePanel
+      _leftSidebarCollapsed.value = layout.value.leftSidebarCollapsed
+      _sidePanelWidth.value = layout.value.sidePanelWidth
+      _rightRailTab.value = layout.value.rightRailTab
+      _rightRailWidth.value = layout.value.rightRailWidth
+      _rightRailCollapsed.value = layout.value.rightRailCollapsed
 
-  /* The live refs are MODULE-LEVEL (see comment block above the
-     ref declarations). The very first call to useVaultLayout() (which
-     is the VaultView's setup) hydrates the module-level refs from the
-     persisted payload, and registers a writer that persists back. Later
-     callers (e.g. NavBar) get the same Ref instances. */
-  if (!_hydrated) {
-    _hydrated = true
-    _activePanel.value = layout.value.activePanel
-    _lastActivePanel.value = layout.value.activePanel ?? DEFAULTS.activePanel as SidePanel
-    _leftSidebarCollapsed.value = layout.value.leftSidebarCollapsed
-    _sidePanelWidth.value = layout.value.sidePanelWidth
-    _rightRailTab.value = layout.value.rightRailTab
-    _rightRailWidth.value = layout.value.rightRailWidth
-    _rightRailCollapsed.value = layout.value.rightRailCollapsed
-
-    // Persist on any change. useStorage's deep-compare avoids noop writes
-    // (e.g. when the storage value already matches), so the round-trip
-    // doesn't cause re-render storms.
-    watch(
-      [_activePanel, _leftSidebarCollapsed, _sidePanelWidth, _rightRailTab, _rightRailWidth, _rightRailCollapsed],
-      ([ap, lsc, w, tab, rw, rrc]) => {
-        layout.value = { activePanel: ap, leftSidebarCollapsed: lsc, sidePanelWidth: w, rightRailTab: tab, rightRailWidth: rw, rightRailCollapsed: rrc }
-      },
-    )
+      // Persist on any change. useStorage's deep-compare avoids noop writes
+      // (e.g. when the storage value already matches), so the round-trip
+      // doesn't cause re-render storms.
+      watch(
+        [_activePanel, _leftSidebarCollapsed, _sidePanelWidth, _rightRailTab, _rightRailWidth, _rightRailCollapsed],
+        ([ap, lsc, w, tab, rw, rrc]) => {
+          layout.value = { activePanel: ap, leftSidebarCollapsed: lsc, sidePanelWidth: w, rightRailTab: tab, rightRailWidth: rw, rightRailCollapsed: rrc }
+        },
+      )
+    })
   }
 
   /* Exposed as a top-level ref so the template can use it for the
@@ -286,6 +278,50 @@ export function useVaultLayout(options: UseVaultLayoutOptions = {}) {
   const rightRailCollapsed: Ref<boolean> = _rightRailCollapsed
   const rightRailVisible = computed(() => workspaceRightPanelAvailable.value && (noteTablet.value
     ? tabletDrawer.value === 'right' : !rightRailCollapsed.value))
+
+  function visibleSidebars(): SidebarVisibility {
+    return { left: leftSidebarVisible.value, right: rightRailVisible.value }
+  }
+  function rememberVisibleSidebars(): void {
+    if (noteTablet.value || activeScope.value !== 'note' || !sidebarVisible.value) return
+    const visible = visibleSidebars()
+    if (visible.left || visible.right) noteFocusReturn = visible
+  }
+  if (options.noteTablet) {
+    watch(activeScope, () => { noteFocusReturn = null }, { flush: 'sync' })
+    // Observe user preference changes, not suppression by Zen or by the
+    // viewport. Batched observation skips the half-state of a primary click.
+    watch([leftSidebarCollapsed, rightRailCollapsed], rememberVisibleSidebars)
+  }
+
+  function toggleNoteFocusLayout(): void {
+    if (noteTablet.value || activeScope.value !== 'note') return
+    const current = visibleSidebars()
+    if (current.left || current.right) {
+      noteFocusReturn = current
+      leftSidebarCollapsed.value = true
+      if (workspaceRightPanelAvailable.value) rightRailCollapsed.value = true
+      return
+    }
+    const rightAvailable = workspaceRightPanelAvailable.value
+    const previous = noteFocusReturn
+    if (previous && (previous.left || (previous.right && rightAvailable))) {
+      // Restore only visibility. Do not replace a selected panel/tab,
+      // open a previously closed Files pane, or reset a stored width.
+      leftSidebarCollapsed.value = !previous.left
+      if (rightAvailable) rightRailCollapsed.value = !previous.right
+    } else {
+      toggleSidePanel()
+      if (rightAvailable) rightRailCollapsed.value = false
+    }
+  }
+
+  function toggleNoteLayoutSidebar(side: 'left' | 'right'): void {
+    rememberVisibleSidebars()
+    if (side === 'left') toggleSidePanel()
+    else toggleRightRail()
+    rememberVisibleSidebars()
+  }
 
   const vaultStyle = computed(() => {
     if (noteTablet.value) return {
@@ -403,5 +439,7 @@ export function useVaultLayout(options: UseVaultLayoutOptions = {}) {
     selectPanel,
     toggleSidePanel,
     toggleRightRail,
+    toggleNoteFocusLayout,
+    toggleNoteLayoutSidebar,
   }
 }

@@ -128,21 +128,24 @@ test.describe('View mode toggle', () => {
     await expect(input).toHaveValue('')
   })
 
-  test('toggles the left side panel from the top-right NavBar', async ({ page }) => {
-    const toggle = page.getByTestId('left-panel-toggle')
-    await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+  test('toggles focus layout from the top-right NavBar', async ({ page }) => {
+    const toggle = page.getByTestId('note-layout')
+    await expect(toggle).toHaveAttribute('data-layout', 'full')
     await expect(page.locator('.file-tree')).toBeVisible()
+    await expect(page.locator('.right-rail')).toBeVisible()
 
     await toggle.click()
-    await expect(toggle).toHaveAttribute('aria-pressed', 'false')
-    await expect(toggle).toHaveAttribute('aria-label', 'Open left panel')
+    await expect(toggle).toHaveAttribute('data-layout', 'focus')
+    await expect(toggle).toHaveAccessibleName('Layout: Restore sidebar layout')
     await expect(page.locator('.activity-bar')).toHaveCount(0)
     await expect(page.locator('.file-tree')).toHaveCount(0)
+    await expect(page.locator('.right-rail')).toBeHidden()
 
     await toggle.click()
-    await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    await expect(toggle).toHaveAttribute('data-layout', 'full')
     await expect(page.locator('.activity-bar')).toBeVisible()
     await expect(page.locator('.file-tree')).toBeVisible()
+    await expect(page.locator('.right-rail')).toBeVisible()
   })
 
   test('app opens in edit mode by default', async ({ page }) => {

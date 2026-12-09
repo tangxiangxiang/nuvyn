@@ -173,10 +173,14 @@ test.describe('phone settings navigation', () => {
     const close = settings.getByRole('button', { name: /^(关闭|Close)$/ })
     await expect(close).toBeFocused()
     await expect(settings.locator('.settings-category-list')).toBeHidden()
-    await expect(categories.locator('option')).toHaveCount(7)
+    await expect.poll(() => categories.locator('option').evaluateAll(options =>
+      options.map(option => (option as HTMLOptionElement).value),
+    )).toEqual(['general', 'appearance', 'shortcuts', 'ai', 'note', 'diary', 'ledger', 'maintenance'])
     await expect(categories).toHaveValue('general')
     await expect(settings.getByTestId('default-workspace-select')).toBeVisible()
     await expect(settings.locator('.settings-subnav')).toHaveCount(0)
+    await categories.selectOption('shortcuts')
+    await expect(settings.locator('[data-shortcut-id="note-layout-menu"]')).toBeVisible()
     await categories.selectOption('ai')
     await expect(settings.locator('.settings-subnav button')).toHaveCount(2)
     await page.keyboard.press('Shift+Tab')

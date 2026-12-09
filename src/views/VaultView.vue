@@ -1918,14 +1918,15 @@ function readSelectedVisibleText(text: string): void {
   if (path && canUseNoteSpeech.value) void startNoteSpeech(text, path, false)
 }
 
+const canReadActiveNoteAloud = computed(() => canUseNoteSpeech.value && !!activeTab.value?.raw.trim())
 const readActiveNoteAloud = (): void => {
   const tab = activeTab.value
-  if (!tab || !canUseNoteSpeech.value) return
+  if (!tab || !canReadActiveNoteAloud.value) return
   // The active tab is authoritative, including unsaved editor content.
   void startNoteSpeech(tab.raw, tab.path, true)
 }
 
-watch(canUseNoteSpeech, (enabled) => {
+watch(canReadActiveNoteAloud, (enabled) => {
   if (appShell?.noteSpeechReadAllCommand) {
     appShell.noteSpeechReadAllCommand.value = enabled ? readActiveNoteAloud : null
   }
@@ -2907,8 +2908,10 @@ watch(isReadMode, async (reading) => {
             :resolver="wikiResolver"
             :source-path="activeTab.path"
             :speech-enabled="canUseNoteSpeech"
+            :read-all-enabled="canReadActiveNoteAloud"
             @rendered="onReadingPaneRendered"
             @read-selection="readSelectedVisibleText"
+            @read-all="readActiveNoteAloud"
             @correct-pronunciation="correctNotePronunciation"
           />
         </div>

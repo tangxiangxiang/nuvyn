@@ -31,6 +31,7 @@ import { commonShortcutCombos } from '../features/shortcuts/catalog'
 import { DiaryAccessContextKey } from '../composables/diary/diaryAccessContext'
 import { AppShellContextKey } from '../composables/appShellContext'
 import AccountMenu from './vault/AccountMenu.vue'
+import NoteLayoutButton from './vault/NoteLayoutButton.vue'
 import BrandLogo from './BrandLogo.vue'
 import { isNuvynShortcutBlocked } from '../lib/keyboard'
 import { isDiaryShortcutBlocked, isDiaryTextEntryContext } from '../views/diaryShortcutChord'
@@ -191,18 +192,6 @@ watch(activeScope, () => {
 }, { flush: 'sync' })
 const diaryAccess = inject(DiaryAccessContextKey, null)
 const appShell = inject(AppShellContextKey, null)
-
-const noteSpeechOptions = computed(() => [
-  { label: t('note.speech_read_all'), key: 'read-all' },
-  ...(appShell?.noteSpeechReadSelectionCommand?.value
-    ? [{ label: t('note.speech_read_selection'), key: 'read-selection' }]
-    : []),
-])
-
-function onNoteSpeechMenuSelect(key: string): void {
-  if (key === 'read-selection') appShell?.noteSpeechReadSelectionCommand?.value?.()
-  else if (key === 'read-all') appShell?.noteSpeechReadAllCommand?.value?.()
-}
 
 let analysisExportHoveredScope: 'ledger' | 'diary' | null = null
 let analysisExportRunning = false
@@ -1127,26 +1116,6 @@ onBeforeUnmount(() => {
             </NIcon>
           </NButton>
         </div>
-        <NDropdown
-          v-if="isVault && !noteTablet && appShell?.noteSpeechReadAllCommand?.value"
-          trigger="click"
-          placement="bottom-end"
-          :options="noteSpeechOptions"
-          @select="onNoteSpeechMenuSelect"
-        >
-          <NButton
-            class="note-speech-read-all"
-            attr-type="button"
-            size="small"
-            quaternary
-            :bordered="false"
-            :title="t('note.speech_read_all')"
-            :aria-label="t('note.speech_read_all')"
-            data-testid="note-speech-menu"
-          >
-            <NIcon aria-hidden="true"><Volume /></NIcon>
-          </NButton>
-        </NDropdown>
         <NButton
           v-if="showSearchButton"
           class="nav-search"
@@ -1247,8 +1216,9 @@ onBeforeUnmount(() => {
             <NIcon aria-hidden="true"><LayoutGrid /></NIcon>
           </NButton>
         </NDropdown>
+        <NoteLayoutButton v-if="isVault && activeScope === 'note' && !noteTablet && !isLedger" />
         <NButton
-          v-if="isVault && !noteTablet && !isLedger"
+          v-if="isVault && activeScope !== 'note' && !noteTablet && !isLedger"
           class="left-panel-toggle"
           attr-type="button"
           size="small"
@@ -1263,7 +1233,7 @@ onBeforeUnmount(() => {
           <NIcon class="left-panel-toggle-icon" aria-hidden="true"><LayoutSidebarLeftExpand /></NIcon>
         </NButton>
         <NButton
-          v-if="isVault && !noteTablet && !isLedger && workspaceRightPanelAvailable"
+          v-if="isVault && activeScope !== 'note' && !noteTablet && !isLedger && workspaceRightPanelAvailable"
           class="right-rail-toggle"
           attr-type="button"
           size="small"
