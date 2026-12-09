@@ -211,8 +211,10 @@ test('375px Reader restores Flex, Mermaid, MarkMap and Code Group without replac
   ].join('\n')
   const path = await setup(page, request, body)
   try {
-    await page.getByRole('button', { name: 'Collapse left panel', exact: true }).click()
-    await page.getByRole('button', { name: 'Collapse right panel', exact: true }).click()
+    const layout = page.getByTestId('note-layout')
+    await expect(layout).toHaveAttribute('data-layout', 'full')
+    await layout.click()
+    await expect(layout).toHaveAttribute('data-layout', 'focus')
     await page.setViewportSize({ width: 375, height: 812 })
     await page.getByTestId('view-toggle').click()
     const article = page.locator('.reading-pane .article')
