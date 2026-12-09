@@ -1,4 +1,5 @@
-import type { LedgerBookkeepingDraft } from '../../../shared/ledgerBookkeeping'
+import { LEDGER_BOOKKEEPING_INPUT_LIMIT, type LedgerBookkeepingDraft } from '../../../shared/ledgerBookkeeping'
+import { LEDGER_VOICE_PATH, ledgerVoiceFormats, type LedgerVoiceMime } from '../../../shared/ledgerVoice'
 import { Temporal } from '@js-temporal/polyfill'
 import { authFetch } from '../../lib/auth-session'
 import type { LedgerAnalysisExportDto } from '../../../shared/ledgerAnalysis'
@@ -455,6 +456,16 @@ function queryString(query: Record<string, string | number | boolean | undefined
   }
   const encoded = params.toString()
   return encoded ? `?${encoded}` : ''
+}
+
+export function transcribeLedgerBookkeeping(audio: Blob, mime: LedgerVoiceMime, signal: AbortSignal): Promise<string> {
+  const body = new FormData()
+  body.append('file', audio, `recording.${ledgerVoiceFormats[mime]}`)
+  return request(LEDGER_VOICE_PATH, { method: 'POST', body, signal }, value => {
+    const text = isRecord(value) && typeof value.text === 'string' ? value.text.trim() : ''
+    if (!text || text.length > LEDGER_BOOKKEEPING_INPUT_LIMIT) throw malformed('voice transcript')
+    return text
+  })
 }
 
 export function recognizeLedgerBookkeeping(text: string, signal: AbortSignal): Promise<LedgerBookkeepingDraft> {

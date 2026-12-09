@@ -171,3 +171,7 @@ AI output is untrusted input. Tool safety policy blocks unsupported or unsafe mu
 ## Ledger Bookkeeping
 
 Natural-language bookkeeping uses the active Profile's non-streaming provider adapter with retries disabled. This is a read-only, single-response classification/extraction path: no Finance Agent, tools, session, history, memory, or skills. The request sends the typed transaction description and minimal active Ledger candidates to the configured provider; the app does not persist the raw input or response. See [AI 记账草稿](./ledger.md#ai-记账草稿) for the Ledger validation and save boundary.
+
+### Ledger voice input
+
+Ledger voice input uses the profile selected in **AI Settings → Speech** only to retrieve its server-side MiniMax credential. It sends one bounded audio file to the fixed MiniMax `asr-1.0` endpoint, independent of the active text profile. It does not call Note TTS or reuse its cache or consent state. The browser shows where audio goes and can cancel before uploading or while awaiting a result. The endpoint inherits Ledger owner authentication, requires an allowed Origin for the multipart upload, and has independent body, concurrency, and upstream timeout limits. No audio, transcript, or provider response is persisted or logged in Nuvyn. MiniMax processes the submitted recording under its own terms.

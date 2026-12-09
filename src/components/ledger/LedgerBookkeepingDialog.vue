@@ -1,18 +1,38 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
 import { NButton, NCard, NIcon, NInput, NModal } from 'naive-ui'
-import { X } from '@vicons/tabler'
+import { Microphone, PlayerStop, X } from '@vicons/tabler'
 import { LEDGER_BOOKKEEPING_INPUT_LIMIT, type LedgerBookkeepingDraft } from '../../../shared/ledgerBookkeeping'
 import { recognizeLedgerBookkeeping } from '../../features/ledger/api'
 import { isLedgerApiError } from '../../features/ledger/ledgerErrors'
+
+import { useLedgerVoice } from '../../features/ledger/useLedgerVoice'
 
 const emit = defineEmits<{ close: []; manual: []; draft: [draft: LedgerBookkeepingDraft] }>()
 const text = ref('')
 const busy = ref(false)
 const error = ref('')
 let request: AbortController | null = null
+const { phase, seconds, cancel: cancelVoice, start, stop } = useLedgerVoice(transcript => {
+  const combined = text.value.trim() ? `${text.value}\n${transcript}` : transcript
+  if (combined.length > LEDGER_BOOKKEEPING_INPUT_LIMIT) {
+    error.value = '原有文字与转录超过字数上限，已保留原文。请缩短后重试。'
+    return
+  }
+  text.value = combined
+}, message => { error.value = message })
+
+function toggleRecording(): void {
+  if (busy.value) return
+  if (phase.value === 'recording') stop()
+  else if (phase.value === 'idle') {
+    error.value = ''
+    void start()
+  }
+}
 
 function cancel(): void {
+  cancelVoice()
   const current = request
   request = null
   current?.abort()
@@ -39,7 +59,7 @@ const errors: Record<string, string> = {
 }
 
 async function recognize(): Promise<void> {
-  if (request || !text.value.trim()) return
+  if (request || phase.value !== 'idle' || !text.value.trim()) return
   const current = new AbortController()
   request = current
   busy.value = true
@@ -74,15 +94,32 @@ async function recognize(): Promise<void> {
         </NButton>
       </template>
       <form class="ledger-bookkeeping-form" :aria-busy="busy" @submit.prevent="recognize">
-        <NInput
-          v-model:value="text" type="textarea" :autosize="{ minRows: 3, maxRows: 6 }"
-          :maxlength="LEDGER_BOOKKEEPING_INPUT_LIMIT" :disabled="busy"
-          :input-props="{ 'aria-label': '交易描述' }" placeholder="今天午餐花了25元，用微信支付"
-        />
+        <div class="ledger-bookkeeping-input" :class="{ 'ledger-bookkeeping-input-active': phase !== 'idle' }">
+          <NInput
+            v-model:value="text" type="textarea" :autosize="{ minRows: 3, maxRows: 6 }"
+            :maxlength="LEDGER_BOOKKEEPING_INPUT_LIMIT" :disabled="busy || phase !== 'idle'"
+            :input-props="{ 'aria-label': '交易描述' }" placeholder="今天午餐花了25元，用微信支付"
+          />
+          <div v-if="phase !== 'idle'" class="ledger-bookkeeping-voice-status">
+            <span role="status">{{ phase === 'recording' ? '正在录音' : phase === 'permission' ? '等待麦克风权限' : '正在转写' }}</span>
+            <span v-if="phase === 'recording'" class="ledger-bookkeeping-clock">00:{{ String(seconds).padStart(2, '0') }} / 00:30</span>
+            <span v-if="phase === 'recording'" class="ledger-bookkeeping-privacy">结束后音频发送到 MiniMax 转写，Nuvyn 不保存。</span>
+          </div>
+        </div>
         <p v-if="error" class="ledger-bookkeeping-error" role="alert">{{ error }}</p>
         <div class="ledger-bookkeeping-actions">
-          <NButton v-if="error" class="ledger-secondary-button" attr-type="button" size="small" @click="manual">手动记账</NButton>
-          <NButton class="ledger-primary-button" attr-type="submit" type="primary" size="small" :loading="busy" :disabled="busy || !text.trim()">识别</NButton>
+          <NButton
+            class="ledger-bookkeeping-mic" attr-type="button" size="small" :bordered="false"
+            :disabled="busy || phase === 'permission' || phase === 'transcribing'"
+            :aria-label="phase === 'recording' ? '结束录音并转写' : '开始录音'"
+            :title="phase === 'recording' ? '结束录音并转写' : '开始录音，结束后发送至 MiniMax 转写'"
+            @click="toggleRecording"
+          >
+            <NIcon aria-hidden="true" :size="18"><PlayerStop v-if="phase === 'recording'" /><Microphone v-else /></NIcon>
+          </NButton>
+          <NButton v-if="phase !== 'idle'" class="ledger-secondary-button" attr-type="button" size="small" @click="cancelVoice">取消语音</NButton>
+          <NButton v-else-if="error" class="ledger-secondary-button" attr-type="button" size="small" @click="manual">手动记账</NButton>
+          <NButton class="ledger-primary-button" attr-type="submit" type="primary" size="small" :loading="busy || phase === 'transcribing'" :disabled="busy || phase !== 'idle' || !text.trim()">识别</NButton>
         </div>
       </form>
     </NCard>
@@ -92,5 +129,14 @@ async function recognize(): Promise<void> {
 <style scoped>
 .ledger-bookkeeping-form { display: grid; gap: 12px; }
 .ledger-bookkeeping-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.ledger-bookkeeping-mic { margin-inline-end: auto; }
+.ledger-bookkeeping-input { position: relative; }
+.ledger-bookkeeping-input-active :deep(textarea) { visibility: hidden; }
+.ledger-bookkeeping-voice-status {
+  position: absolute; inset: 0; display: flex; flex-wrap: wrap; align-content: center;
+  align-items: center; column-gap: 8px; row-gap: 3px; padding: 8px 12px; pointer-events: none;
+}
+.ledger-bookkeeping-clock { font-variant-numeric: tabular-nums; }
+.ledger-bookkeeping-privacy { flex-basis: 100%; font-size: .75rem; }
 .ledger-bookkeeping-error { color: var(--nuvyn-color-danger, #b42318); margin: 0; font-size: .86rem; }
 </style>

@@ -1,3 +1,4 @@
+import { LEDGER_VOICE_PATH } from '../../shared/ledgerVoice.js'
 import { getCookie } from 'hono/cookie'
 import type { MiddlewareHandler } from 'hono'
 import { checkCsrfHeaders, checkJsonContentType, isUnsafeMethod } from './csrf.js'
@@ -35,6 +36,7 @@ function requestHasBody(request: Request): boolean {
 }
 
 const ORIGIN_REQUIRED_UPLOADS = new Set([
+  LEDGER_VOICE_PATH,
   '/api/note/images', '/api/note-import/preview', '/api/note-import/apply',
   '/api/note-import/bundle-preview', '/api/note-import/bundle-apply', '/api/note-folder-export/validate', '/api/note-bundle-export/validate',
 ])

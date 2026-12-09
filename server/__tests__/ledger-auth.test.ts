@@ -1,6 +1,8 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import app from '../index.js'
+import { activateAiProfile, aiSpeechSettings, createAiProfile, saveAiSpeechSettings } from '../ai/profiles.js'
+import { LEDGER_VOICE_PATH } from '../../shared/ledgerVoice.js'
 import { __setDbForTesting, applyMigrations } from '../db.js'
 import { createSession } from '../auth/session.js'
 import { syncLedgerAiContext } from '../ledger/aiContext.js'
@@ -72,6 +74,59 @@ describe('Ledger API auth inheritance', () => {
     expect(result.headers.get('cache-control')).toBe('no-store')
     expect(await result.json()).toEqual({ code: 'ledger-bookkeeping-unavailable' })
     expect(db.prepare('SELECT COUNT(*) AS count FROM ledger_transactions').get()).toEqual({ count: 0 })
+  })
+
+  it('requires owner auth and an allowed Origin for the exact voice upload route', async () => {
+    function send(cookie?: string, origin?: string) {
+      const body = new FormData()
+      body.append('file', new Blob([]), 'test.m4a')
+      const headers = new Headers()
+      if (cookie) headers.set('Cookie', cookie)
+      if (origin) headers.set('Origin', origin)
+      return app.fetch(new Request(`http://localhost${LEDGER_VOICE_PATH}`, { method: 'POST', body, headers }))
+    }
+    expect((await send()).status).toBe(401)
+    expect((await send(auth.cookie)).status).toBe(403)
+    expect((await send(auth.cookie, 'https://other.example')).status).toBe(403)
+    const response = await send(auth.cookie, auth.runtime.config.allowedOrigins[0])
+    expect(response.status).toBe(400)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(await response.json()).toEqual({ code: 'ledger-voice-empty' })
+    expect(db.prepare('SELECT COUNT(*) AS count FROM ledger_transactions').get()).toEqual({ count: 0 })
+  })
+
+  it('sends voice with the configured speech credential, not the active text Profile', async () => {
+    vi.stubEnv('NUVYN_MASTER_KEY', '6b'.repeat(32))
+    const provider = vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json({ text: '午餐花了25元。', duration: 2 }))
+    vi.stubGlobal('fetch', provider)
+    try {
+      const speech = createAiProfile(db, { name: 'ASR fixture', provider: 'anthropic', apiKey: 'sk-cp-fixture-asr' })
+      const language = createAiProfile(db, { name: 'LLM fixture', provider: 'openai', apiKey: 'fixture-llm' })
+      activateAiProfile(db, language.id)
+      const saved = saveAiSpeechSettings(db, { profileId: speech.id, privacyConsent: false })
+      const pcm = Buffer.alloc(48)
+      pcm.write('RIFF'); pcm.writeUInt32LE(40, 4); pcm.write('WAVEfmt ', 8)
+      pcm.writeUInt32LE(16, 16); pcm.writeUInt16LE(1, 20); pcm.writeUInt16LE(1, 22)
+      pcm.writeUInt32LE(16_000, 24); pcm.writeUInt32LE(32_000, 28); pcm.writeUInt16LE(2, 32)
+      pcm.writeUInt16LE(16, 34); pcm.write('data', 36); pcm.writeUInt32LE(4, 40)
+      const body = new FormData()
+      body.append('file', new Blob([new Uint8Array(pcm)], { type: 'audio/wav' }), 'discarded.wav')
+      const response = await app.fetch(new Request(`http://localhost${LEDGER_VOICE_PATH}`, {
+        method: 'POST', headers: { Cookie: auth.cookie, Origin: auth.runtime.config.allowedOrigins[0]! }, body,
+      }))
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ text: '午餐花了25元。' })
+      expect(provider).toHaveBeenCalledOnce()
+      const [url, init] = provider.mock.calls[0]!
+      expect(url).toBe('https://api.minimaxi.com/v1/speech_to_text')
+      expect(init?.headers).toEqual({ Authorization: 'Bearer sk-cp-fixture-asr' })
+      expect((init?.body as FormData).get('file')).toMatchObject({ type: 'audio/wav', name: 'recording.wav' })
+      expect(aiSpeechSettings(db)).toEqual(saved)
+      expect(db.prepare('SELECT COUNT(*) AS count FROM ledger_transactions').get()).toEqual({ count: 0 })
+    } finally {
+      vi.unstubAllGlobals()
+      vi.unstubAllEnvs()
+    }
   })
 
   it('only lets the instance owner read, restore and purge deleted transactions', async () => {
