@@ -65,7 +65,7 @@ for (const width of [1280, 430]) {
   })
 }
 
-test('a complete AI repayment draft preserves both accounts, principal, and interest', async ({ page, request }) => {
+test('AI repayment keeps the resolved principal and requires manual entry when amounts conflict', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
   const { currency } = await ensurePeriodNavigationFixtures(request)
   const suffix = crypto.randomUUID()
@@ -87,48 +87,69 @@ test('a complete AI repayment draft preserves both accounts, principal, and inte
     const balanceOf = (id: string) => accounts.find(account => account.id === id)!.currentBalanceMinor
     return [balanceOf(bank.id), balanceOf(credit.id)] as const
   }
-  const before = await balances()
-  const text = '用工行还招行信用卡本金1200元，利息25元'
+  const cases = [
+    { text: '用工行还招行信用卡本金1200元、利息25元、总扣款1200元', principal: null },
+    { text: '用工行还招行信用卡本金1200元，利息25元', principal: '1200.00', principalMinor: 120_000, debitMinor: 122_500 },
+    { text: '用工行还招行信用卡，利息25元，一共扣款1200元。', principal: '1175.00', principalMinor: 117_500, debitMinor: 120_000 },
+  ] as const
   let writeCount = 0
   page.on('request', value => {
     if (value.method() === 'POST' && new URL(value.url()).pathname === '/api/ledger/transactions') writeCount++
   })
   await page.route('**/api/ledger/bookkeeping', async route => {
-    expect(route.request().postDataJSON()).toEqual({ text })
+    const { text } = route.request().postDataJSON()
+    const current = cases.find(item => item.text === text)
+    expect(current).toBeDefined()
     const repayment: LedgerBookkeepingDraft = {
-      ...draft, type: 'repayment', amount: '1200.00', fee: '25.00',
+      ...draft, type: 'repayment', amount: current!.principal, fee: '25.00',
       fromAccountId: bank.id, toAccountId: credit.id, payee: '', note: '', location: '',
     }
     await route.fulfill({ json: repayment })
   })
 
   await page.goto('/ledger')
-  await page.getByTestId('ledger-bookkeeping-button').click()
-  const dialog = page.getByRole('dialog', { name: 'AI 记账' })
-  await dialog.getByRole('textbox', { name: '交易描述' }).fill(text)
-  await dialog.getByRole('button', { name: '识别' }).click()
   const sheet = page.getByTestId('ledger-transaction-sheet')
-  await expect(sheet.getByRole('radio', { name: '还款', exact: true })).toBeChecked()
-  await expect(sheet.getByRole('combobox', { name: '转出账户' })).toContainText(bank.name)
-  await expect(sheet.getByRole('combobox', { name: '转入账户' })).toContainText(credit.name)
-  await expect(sheet.locator('input[name="amount"]')).toHaveValue('1200.00')
-  await expect(sheet.locator('input[name="feeAmount"]')).toHaveValue('25.00')
-  expect(writeCount).toBe(0)
-  expect(await balances()).toEqual(before)
+  const dialog = page.getByRole('dialog', { name: 'AI 记账' })
+  const save = sheet.getByRole('button', { name: '保存', exact: true })
+  for (const current of cases) {
+    const before = await balances()
+    const writesBefore = writeCount
+    await page.getByTestId('ledger-bookkeeping-button').click()
+    await dialog.getByRole('textbox', { name: '交易描述' }).fill(current.text)
+    await dialog.getByRole('button', { name: '识别' }).click()
+    await expect(sheet.getByRole('radio', { name: '还款', exact: true })).toBeChecked()
+    await expect(sheet.getByRole('combobox', { name: '转出账户' })).toContainText(bank.name)
+    await expect(sheet.getByRole('combobox', { name: '转入账户' })).toContainText(credit.name)
+    const amountInput = sheet.locator('input[name="amount"]')
+    await expect(amountInput).toHaveValue(current.principal ?? '')
+    await expect(sheet.locator('input[name="feeAmount"]')).toHaveValue('25.00')
+    expect(writeCount).toBe(writesBefore)
+    expect(await balances()).toEqual(before)
 
-  const saved = page.waitForResponse(value =>
-    value.request().method() === 'POST' && new URL(value.url()).pathname === '/api/ledger/transactions')
-  await sheet.getByRole('button', { name: '保存', exact: true }).click()
-  const result = await saved
-  expect(result.status(), await result.text()).toBe(201)
-  expect(result.request().postDataJSON()).toMatchObject({
-    type: 'transfer', transferKind: 'repayment', fromAccountId: bank.id, toAccountId: credit.id,
-    amountMinor: 120_000, feeMinor: 2_500,
-  })
-  expect(result.request().postDataJSON()).not.toHaveProperty('feeMode')
-  await expect(sheet).toHaveCount(0)
-  expect(writeCount).toBe(1)
-  expect(await balances()).toEqual([before[0] - 122_500, before[1] - 120_000])
+    if (current.principal === null) {
+      await save.click()
+      // The required input is blocked by native browser validation before the form submits.
+      await expect(amountInput).toBeFocused()
+      expect(await amountInput.evaluate(input => (input as HTMLInputElement).validity.valueMissing)).toBe(true)
+      expect(writeCount).toBe(writesBefore)
+      expect(await balances()).toEqual(before)
+      await sheet.getByRole('button', { name: '关闭记账窗口' }).click()
+    } else {
+      const saved = page.waitForResponse(value =>
+        value.request().method() === 'POST' && new URL(value.url()).pathname === '/api/ledger/transactions')
+      await save.click()
+      const result = await saved
+      expect(result.status(), await result.text()).toBe(201)
+      expect(result.request().postDataJSON()).toMatchObject({
+        type: 'transfer', transferKind: 'repayment', fromAccountId: bank.id, toAccountId: credit.id,
+        amountMinor: current.principalMinor, feeMinor: 2_500,
+      })
+      expect(result.request().postDataJSON()).not.toHaveProperty('feeMode')
+      expect(writeCount).toBe(writesBefore + 1)
+      expect(await balances()).toEqual([before[0] - current.debitMinor, before[1] - current.principalMinor])
+    }
+    await expect(sheet).toHaveCount(0)
+  }
 })
 
 test('duplicate requests, a late cancelled result, and provider failure cannot open a stale draft', async ({ page, request }) => {

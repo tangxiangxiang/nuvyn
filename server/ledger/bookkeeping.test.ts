@@ -25,11 +25,12 @@ const context: BookkeepingContext = {
   ],
 }
 const response = (fields: Record<string, unknown> = {}) => JSON.stringify({
-  type: 'expense', amount: '8', account: null, category: null, fromAccount: null, toAccount: null,
+  type: 'expense', amount: '8', totalDebit: null, account: null, category: null, fromAccount: null, toAccount: null,
   accountEvidence: null, fromAccountEvidence: null, toAccountEvidence: null,
   fee: null, feeMode: null, date: null, time: null, timeEvidence: null, payee: null, location: null, note: null, ...fields,
 })
 const repaymentText = '用工行还招行信用卡本金1200元，利息25元'
+const repaymentTotalText = '用工行还招行信用卡，利息25元，一共扣款1200元。'
 const repaymentFields = {
   type: 'repayment', fromAccount: 'icbc', fromAccountEvidence: '工行',
   toAccount: 'visa', toAccountEvidence: '招行信用卡', amount: '1200', fee: '25',
@@ -67,15 +68,47 @@ describe('Ledger bookkeeping output', () => {
   })
 
   it.each([
-    [repaymentText, '1200', '25', '1200.00', '25.00'],
-    ['用工行还招行信用卡本金1800元，减免利息0.01元', '1800', '-0.01', '1800.00', '-0.01'],
-    ['用工行还招行信用卡1200元，无利息', '1200', '0', '1200.00', '0.00'],
-    ['用工行还招行信用卡，利息25元，本金还不确定', null, '25', null, '25.00'],
-  ])('keeps repayment principal and interest separate for %s', (source, amount, fee, expectedAmount, expectedFee) => {
-    expect(parseBookkeepingOutput(response({ ...repaymentFields, amount, fee }), context, source)).toMatchObject({
+    [repaymentText, '1200', null, '25', '1200.00', '25.00'],
+    [repaymentTotalText, null, '1200', '25', '1175.00', '25.00'],
+    ['用工行还招行信用卡本金1800元，减免利息0.01元', '1800', null, '-0.01', '1800.00', '-0.01'],
+    ['用工行还招行信用卡实际扣款1799.99元，优惠0.01元', null, '1799.99', '-0.01', '1800.00', '-0.01'],
+    ['用工行还招行信用卡1200元，无利息', '1200', null, '0', '1200.00', '0.00'],
+    ['用工行还招行信用卡，一共扣款1200元，无利息', null, '1200', '0', '1200.00', '0.00'],
+    ['用工行还招行信用卡，本金1175元，利息25元，合计1200元', '1175', '1200', '25', '1175.00', '25.00'],
+    ['用工行还招行信用卡本金1200元', '1200', null, null, '1200.00', null],
+  ])('resolves only an exact repayment principal for %s', (source, amount, totalDebit, fee, expectedAmount, expectedFee) => {
+    expect(parseBookkeepingOutput(response({ ...repaymentFields, amount, totalDebit, fee }), context, source)).toMatchObject({
       type: 'repayment', accountId: null, fromAccountId: 'icbc', toAccountId: 'visa',
       amount: expectedAmount, fee: expectedFee, feeMode: null,
     })
+  })
+
+  it.each([
+    ['还款1200元，利息25元', null, null, '25', '25.00'],
+    ['利息25元，本金还不确定', null, null, '25', '25.00'],
+    ['扣款1200元，利息金额不清楚', null, '1200', 'unresolved', 'unresolved'],
+    ['只知道扣款1200元', null, '1200', null, 'unresolved'],
+    ['本金1200元、利息25元、总扣款1200元', '1200', '1200', '25', '25.00'],
+    ['扣款25元、利息25元', null, '25', '25', '25.00'],
+    ['扣款24元、利息25元', null, '24', '25', '25.00'],
+    ['本金1元、优惠1元', '1', null, '-1', '-1.00'],
+    ['扣款0元、优惠1元', null, '0', '-1', '-1.00'],
+    ['总扣款多于货币精度', null, '1000.001', '25', '25.00'],
+    ['本金多于货币精度但给了总扣款', '1175.001', '1200', '25', '25.00'],
+    ['利息多于货币精度', null, '1200', '25.001', 'unresolved'],
+    ['总扣款超范围', null, '90071992547409.92', '0', '0.00'],
+    ['推导后本金超范围', null, '90071992547409.91', '-0.01', '-0.01'],
+    ['推导后扣款超范围', '90071992547409.91', null, '0.01', '0.01'],
+  ])('leaves principal for manual confirmation: %s', (description, amount, totalDebit, fee, expectedFee) => {
+    expect(parseBookkeepingOutput(response({ ...repaymentFields, amount, totalDebit, fee }), context, `用工行还招行信用卡，${description}`))
+      .toMatchObject({ fromAccountId: 'icbc', toAccountId: 'visa', amount: null, fee: expectedFee })
+  })
+
+  it('uses the ledger currency exponent and keeps the safe minor-unit boundary', () => {
+    expect(parseBookkeepingOutput(response({ ...repaymentFields, amount: null, totalDebit: '1.199', fee: '-0.001' }),
+      { ...context, currency: 'KWD' })).toMatchObject({ amount: '1.200', fee: '-0.001' })
+    expect(parseBookkeepingOutput(response({ ...repaymentFields, amount: null, totalDebit: '90071992547409.91', fee: '0.01' }),
+      context)).toMatchObject({ amount: '90071992547409.90', fee: '0.01' })
   })
 
   it.each([
@@ -200,17 +233,22 @@ describe('Ledger bookkeeping route', () => {
     expect(JSON.parse(options.user).accounts[0]).toEqual({ id: 'wx', name: '微信零钱', nature: 'asset' })
   })
 
-  it('passes a grounded repayment response through the draft endpoint in one request', async () => {
-    const { request, complete } = makeRoute(response(repaymentFields))
-    const result = await request({ text: repaymentText })
+  it.each([
+    [repaymentText, '1200', null, '1200.00'],
+    [repaymentTotalText, null, '1200', '1175.00'],
+  ])('returns only principal in the draft with one request for %s', async (text, amount, totalDebit, expectedAmount) => {
+    const { request, complete } = makeRoute(response({ ...repaymentFields, amount, totalDebit }))
+    const result = await request({ text })
     expect(result.status).toBe(200)
-    expect(await result.json()).toMatchObject({
-      type: 'repayment', fromAccountId: 'icbc', toAccountId: 'visa', amount: '1200.00', fee: '25.00', feeMode: null,
+    const draft = await result.json()
+    expect(draft).toMatchObject({
+      type: 'repayment', fromAccountId: 'icbc', toAccountId: 'visa', amount: expectedAmount, fee: '25.00', feeMode: null,
     })
+    expect(draft).not.toHaveProperty('totalDebit')
     expect(complete).toHaveBeenCalledTimes(1)
     const options = complete.mock.calls[0]![0]
     expect(options.singleRequest).toBe(true)
-    expect(JSON.parse(options.user)).toMatchObject({ text: repaymentText, accounts: expect.arrayContaining([
+    expect(JSON.parse(options.user)).toMatchObject({ text, accounts: expect.arrayContaining([
       { id: 'icbc', name: '工商银行', nature: 'asset' },
       { id: 'visa', name: '招商银行信用卡', nature: 'liability' },
     ]) })

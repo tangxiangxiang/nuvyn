@@ -17,7 +17,7 @@ export interface BookkeepingContext {
 }
 
 const outputFields = [
-  'type', 'amount', 'account', 'accountEvidence', 'category',
+  'type', 'amount', 'totalDebit', 'account', 'accountEvidence', 'category',
   'fromAccount', 'fromAccountEvidence', 'toAccount', 'toAccountEvidence',
   'fee', 'feeMode', 'date', 'time', 'timeEvidence', 'payee', 'location', 'note',
 ] as const
@@ -43,12 +43,19 @@ transfer. In "用 A 还 B", A funds the payment (fromAccount, asset) and B is th
 choose the matching liability account, not a 招行 bank/deposit account. Return the real candidate IDs,
 quoting "工行" and "招行信用卡" as fromAccountEvidence and toAccountEvidence when those are the words
 in the input. Do not expand those quotes to full bank names. Leave a side null if it is ambiguous.
-Repayment examples, assuming unique matching accounts:
-- "用工行还招行信用卡本金1200元，利息25元" → amount "1200", fee "25" (not amount "1225").
-- "用工行还招行信用卡本金1800元，减免利息0.01元" → amount "1800", fee "-0.01".
-- "用工行还招行信用卡1200元，无利息" → amount "1200", fee "0".
-- If only the interest or a combined total is known and principal is unclear, amount is null.
-For all repayments feeMode is null. Never compute actual debit here.
+For repayment, extract only amounts stated by the user: amount = principal, totalDebit = actual
+combined debit, and fee = signed interest (positive for a charge, negative for a rebate). Do not
+calculate or choose between conflicting figures; preserve all three if stated. An unlabeled amount
+that could be principal or total debit belongs in neither field. When the user explicitly says
+there is no interest, a single repayment amount may be put in amount, with fee "0".
+Examples (amount / totalDebit / fee):
+- "本金1200元，利息25元" → "1200" / null / "25".
+- "利息25元，一共扣款1200元" → null / "1200" / "25".
+- "本金1800元，优惠0.01元" → "1800" / null / "-0.01".
+- "实际扣款1799.99元，优惠0.01元" → null / "1799.99" / "-0.01".
+- "还款1200元，无利息" → "1200" / null / "0".
+If interest is mentioned but unclear, fee is "unresolved". If the interest is not mentioned at all,
+fee is null, not "0". For all repayments feeMode is null. For every other type totalDebit is null.
 
 Category: choose an existing ID of the matching kind by transaction meaning, not just by word overlap.
 Prefer the most specific applicable candidate (such as 汽车充电 over 交通), otherwise an appropriate
@@ -69,7 +76,8 @@ Do not echo the entire entry or invent additional details.
 
 Amount: base-10 string in the ledger currency, never guess amount or currency. Return original operands
 for charged/refunded (e.g. "20-5.28"), not a computed net. Amount is principal for repayment, requested
-amount for withdrawal, and TARGET balance for adjustment. If principal is unclear, return null. Fee is
+amount for withdrawal, and TARGET balance for adjustment. If the principal is unclear, leave amount
+null even when totalDebit is known. Fee is
 separately stated, negative only for a repayment rebate; if mentioned but unclear, use "unresolved".
 FeeMode only for withdrawal: "extra" or "deducted" if explicit. Never assume an unresolved fee is zero.
 Date: "today", "yesterday", "day-before-yesterday", explicit YYYY-MM-DD, "unresolved" for unclear
@@ -155,6 +163,25 @@ function decimal(value: string | null, currency: string): number | null {
   try { return parseDecimalToMinor(value, currency) } catch { return null }
 }
 
+function resolveRepaymentPrincipal(
+  amount: string | null, totalDebit: string | null, interest: number | null, currency: string,
+): number | null {
+  const principal = decimal(amount, currency)
+  const isPositiveMinor = (minor: number | null): minor is number =>
+    minor !== null && Number.isSafeInteger(minor) && minor > 0
+  if (amount !== null && !isPositiveMinor(principal)) return null
+  if (totalDebit === null) {
+    // Keep the entered principal unless the provided interest would produce an invalid debit.
+    return principal !== null && (interest === null || isPositiveMinor(principal + interest)) ? principal : null
+  }
+  const total = decimal(totalDebit, currency)
+  if (!isPositiveMinor(total) || interest === null) return null
+  // Operands are exact minor units. Reject any result outside the safe integer range.
+  const derived = total - interest
+  // A blank required principal makes the user review a conflict instead of silently picking a side.
+  return isPositiveMinor(derived) && (principal === null || principal === derived) ? derived : null
+}
+
 export function parseBookkeepingOutput(text: string, context: BookkeepingContext, source = ''): LedgerBookkeepingDraft | null {
   if (text.length > 4096) return null
   let data: unknown
@@ -180,14 +207,20 @@ export function parseBookkeepingOutput(text: string, context: BookkeepingContext
   const accountId = isTransfer ? null : matchAccount(result.account, result.accountEvidence, accounts, source)
   const categoryId = type === 'expense' || type === 'income'
     ? matchCandidate(result.category, context.categories.filter(category => category.kind === type)) : null
-  const sum = result.amount && type !== 'adjustment'
-    ? evaluateLedgerAmountExpression(result.amount.trim().replace(/\s*([+-])\s*/g, '$1'), context.currency) : null
-  const amountMinor = type === 'adjustment' ? decimal(result.amount, context.currency)
-    : sum?.status === 'complete' && sum.amountMinor > 0 ? sum.amountMinor : null
-  // Keep the arithmetic authority in Ledger, including negative adjustment targets and positive principals.
-  const amount = amountMinor === null ? null : formatMinorToDecimal(amountMinor, context.currency)
   const feeMinor = decimal(result.fee, context.currency)
-  const fee = (type !== 'withdrawal' && type !== 'repayment') || result.fee === null ? null
+  let amountMinor: number | null
+  if (type === 'repayment') {
+    amountMinor = resolveRepaymentPrincipal(result.amount, result.totalDebit, feeMinor, context.currency)
+  } else if (type === 'adjustment') {
+    amountMinor = decimal(result.amount, context.currency)
+  } else {
+    const sum = result.amount
+      ? evaluateLedgerAmountExpression(result.amount.trim().replace(/\s*([+-])\s*/g, '$1'), context.currency) : null
+    amountMinor = sum?.status === 'complete' && sum.amountMinor > 0 ? sum.amountMinor : null
+  }
+  const amount = amountMinor === null ? null : formatMinorToDecimal(amountMinor, context.currency)
+  const missingInterestForTotal = type === 'repayment' && result.totalDebit !== null && result.fee === null
+  const fee = (type !== 'withdrawal' && type !== 'repayment') || (result.fee === null && !missingInterestForTotal) ? null
     : feeMinor === null || (type !== 'repayment' && feeMinor < 0) ? ledgerBookkeepingUnresolved
       : formatMinorToDecimal(feeMinor, context.currency)
   const date = resolveDate(result.date, context)
