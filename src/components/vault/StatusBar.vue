@@ -199,7 +199,7 @@ const pathLabel = computed(() => {
         @click="emit('toggle-focus-width')"
       >⇔</NButton>
       <span class="sb-item">{{ t('status.markdown') }}</span>
-      <span v-if="sizeLabel" class="sb-item">{{ sizeLabel }}</span>
+      <span class="sb-item sb-size">{{ sizeLabel }}</span>
     </div>
   </footer>
 </template>
@@ -247,6 +247,12 @@ const pathLabel = computed(() => {
   color: currentColor;
 }
 .sb-status-glyph :deep(svg) { display: block; }
+/* Keep the right-hand controls still across B/KB labels and empty sizes. */
+.sb-size {
+  flex: 0 0 9ch;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
 .sb-reading-actions { display: inline-flex; align-items: center; }
 .sb-focus-width, .sb-copy-content, .sb-reading-nav {
   width: 22px;

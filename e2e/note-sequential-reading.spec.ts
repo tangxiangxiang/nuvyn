@@ -303,3 +303,58 @@ test('a recovered draft has no sequential navigation or saved status', async ({ 
     await request.delete('/api/posts/' + path)
   }
 })
+
+test('keeps footer controls still when note paths and file sizes change', async ({ page, request }) => {
+  const dir = 'literature/reading-footer-' + randomUUID().slice(0, 8)
+  const short = dir + '/ch1'
+  const long = dir + '/ch2-' + 'w'.repeat(170)
+  const larger = dir + '/ch3'
+  const smallBody = '## Small chapter'
+  expect((await request.post('/api/folders', { data: { path: dir } })).ok()).toBe(true)
+  try {
+    await createDoc(request, short, smallBody, [])
+    await createDoc(request, long, smallBody, [])
+    await createDoc(request, larger, '## Larger chapter\n\n' + 'A paragraph.\n\n'.repeat(1000), [])
+    await page.addInitScript(() => localStorage.setItem('nuvyn.vault.viewMode', 'read'))
+    const bar = footer(page)
+    const path = bar.locator('.sb-path')
+    const format = bar.getByText('Markdown', { exact: true })
+    const measure = () => Promise.all([bar, previous(page), next(page), format].map(control => control.boundingBox()))
+    const expectStable = (before: Awaited<ReturnType<typeof measure>>, after: typeof before, context: string) => {
+      for (const [i, rect] of before.entries()) {
+        const current = after[i]
+        if (!rect || !current) throw new Error(`Missing footer geometry: ${context} (${i})`)
+        for (const axis of ['x', 'y', 'width', 'height'] as const) {
+          expect(Math.abs(rect[axis] - current[axis]), `${context}, control ${i} ${axis}: ${rect[axis]} → ${current[axis]}`).toBeLessThanOrEqual(1)
+        }
+      }
+    }
+    for (const width of [1440, 820]) {
+      await page.setViewportSize({ width, height: 900 })
+      await page.goto('/vault/' + short)
+      await expectReader(page, short, 'Small chapter')
+      await expect(bar.getByText(/^[\d.]+ B$/)).toBeVisible()
+      await page.evaluate(() => document.fonts.ready.then(() => undefined))
+      const before = await measure()
+
+      await next(page).click()
+      await expectReader(page, long, 'Small chapter')
+      await expect(bar.getByText(/^[\d.]+ B$/)).toBeVisible()
+      await expect(path).toHaveAttribute('title', long.split('/').join(' › '))
+      expect(await path.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
+      expectStable(before, await measure(), `${width}px, longer path with equal size`)
+
+      await next(page).click()
+      await expectReader(page, larger, 'Larger chapter')
+      await expect(bar.getByText(/^[\d.]+ KB$/)).toBeVisible()
+      await expect(next(page)).toBeDisabled()
+      expectStable(before, await measure(), `${width}px, bytes to kilobytes`)
+
+      await previous(page).click()
+      await expectReader(page, long, 'Small chapter')
+      expectStable(before, await measure(), `${width}px, kilobytes to bytes`)
+    }
+  } finally {
+    await request.delete(`/api/folders/${dir}?recursive=true`)
+  }
+})
