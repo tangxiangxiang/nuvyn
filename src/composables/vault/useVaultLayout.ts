@@ -110,7 +110,7 @@ const _tabletRightTab = ref<RightRailTab>('toc')
 // A short-lived return target, never an additional layout preference. The
 // Vault owns its lifetime so hiding/unmounting the NavBar in Zen preserves it.
 type SidebarVisibility = { left: boolean; right: boolean }
-let noteFocusReturn: SidebarVisibility | null = null
+const noteFocusReturn = ref<SidebarVisibility | null>(null)
 
 // One storage writer per page. A component-owned writer would stop when the
 // NavBar unmounts in Zen; the module refs would then keep changing silently
@@ -118,7 +118,7 @@ let noteFocusReturn: SidebarVisibility | null = null
 let layoutStorageScope: EffectScope | null = null
 
 export function __resetVaultLayoutState(): void {
-  noteFocusReturn = null
+  noteFocusReturn.value = null
   _noteTabletSource = null
   _noteTabletVersion.value++
   _tabletDrawer.value = null
@@ -145,7 +145,7 @@ export function useVaultLayout(options: UseVaultLayoutOptions = {}) {
     onScopeDispose(() => {
       if (_noteTabletSource === owner) {
         _noteTabletSource = null
-        noteFocusReturn = null
+        noteFocusReturn.value = null
         _noteTabletVersion.value++
         _tabletDrawer.value = null
       }
@@ -247,14 +247,12 @@ export function useVaultLayout(options: UseVaultLayoutOptions = {}) {
 
   /* Exposed as a top-level ref so the template can use it for the
      side-splitter's v-show. */
-  const sidePanelOpen = computed(() =>
-    noteTablet.value ? tabletDrawer.value === 'left' : !_leftSidebarCollapsed.value && (
-      forceSidePanelOpen.value ||
-      _activePanel.value === 'files' ||
-      _activePanel.value === 'tags' ||
-      _activePanel.value === 'history' ||
-      _activePanel.value === 'recovery'
-    ),
+  function hasDesktopSidePanel(panel: ActivePanel): boolean {
+    return forceSidePanelOpen.value || panel !== null
+  }
+  const sidePanelOpen = computed(() => noteTablet.value
+    ? tabletDrawer.value === 'left'
+    : !_leftSidebarCollapsed.value && hasDesktopSidePanel(_activePanel.value),
   )
   const leftSidebarCollapsed: Ref<boolean> = _leftSidebarCollapsed
   const leftSidebarVisible = computed(() => sidebarVisible.value && (noteTablet.value
@@ -285,27 +283,32 @@ export function useVaultLayout(options: UseVaultLayoutOptions = {}) {
   function rememberVisibleSidebars(): void {
     if (noteTablet.value || activeScope.value !== 'note' || !sidebarVisible.value) return
     const visible = visibleSidebars()
-    if (visible.left || visible.right) noteFocusReturn = visible
+    if (visible.left || visible.right) noteFocusReturn.value = visible
   }
   if (options.noteTablet) {
-    watch(activeScope, () => { noteFocusReturn = null }, { flush: 'sync' })
+    watch(activeScope, () => { noteFocusReturn.value = null }, { flush: 'sync' })
     // Observe user preference changes, not suppression by Zen or by the
     // viewport. Batched observation skips the half-state of a primary click.
     watch([leftSidebarCollapsed, rightRailCollapsed], rememberVisibleSidebars)
+  }
+
+  function restorableNoteSidebars(): SidebarVisibility | null {
+    const previous = noteFocusReturn.value
+    return previous && (previous.left || (previous.right && workspaceRightPanelAvailable.value)) ? previous : null
   }
 
   function toggleNoteFocusLayout(): void {
     if (noteTablet.value || activeScope.value !== 'note') return
     const current = visibleSidebars()
     if (current.left || current.right) {
-      noteFocusReturn = current
+      noteFocusReturn.value = current
       leftSidebarCollapsed.value = true
       if (workspaceRightPanelAvailable.value) rightRailCollapsed.value = true
       return
     }
     const rightAvailable = workspaceRightPanelAvailable.value
-    const previous = noteFocusReturn
-    if (previous && (previous.left || (previous.right && rightAvailable))) {
+    const previous = restorableNoteSidebars()
+    if (previous) {
       // Restore only visibility. Do not replace a selected panel/tab,
       // open a previously closed Files pane, or reset a stored width.
       leftSidebarCollapsed.value = !previous.left
@@ -351,19 +354,34 @@ export function useVaultLayout(options: UseVaultLayoutOptions = {}) {
     // are load-bearing — they separate the splitter tracks from
     // `1fr` in the template literal below. Don't normalize the
     // whitespace.
-    const left = leftSidebarVisible.value && sidePanelOpen.value ? `${sidePanelWidth.value}px 1px ` : ''
+    const splitterWidth = '1px'
+    const activityWidth = '40px'
+    const panelWidth = `${sidePanelWidth.value}px`
+    const left = leftSidebarVisible.value && sidePanelOpen.value ? `${panelWidth} ${splitterWidth} ` : ''
     // Keep the stored width stable while allowing the rendered track to
-    // yield space on compact Vault windows. The 38vw cap only becomes
-    // meaningful below the normal desktop range; max(280px, ...) keeps
-    // the rail usable on very narrow screens.
-    const railTrack = `minmax(280px, max(280px, min(${rightRailWidth.value}px, 560px, 38vw)))`
-    // Diary has no contextual rail capability. Calendar Home also removes
-    // workspace chrome; neither presentation reserves an unused rail track.
-    const right = sidebarVisible.value && workspaceRightPanelAvailable.value && !rightRailCollapsed.value ? ` 1px ${railTrack}` : ''
-    const activity = leftSidebarVisible.value && activityBarVisible.value ? '40px ' : ''
-    return {
+    // yield space on compact Vault windows.
+    const railWidth = `max(280px, min(${rightRailWidth.value}px, 560px, 38vw))`
+    const rightAvailable = sidebarVisible.value && workspaceRightPanelAvailable.value
+    const right = rightAvailable && !rightRailCollapsed.value ? ` ${splitterWidth} minmax(280px, ${railWidth})` : ''
+    const activity = leftSidebarVisible.value && activityBarVisible.value ? `${activityWidth} ` : ''
+    const grid = {
       gridTemplateColumns: `${activity}${left}1fr${right}`,
       gridTemplateRows: sidebarVisible.value && statusBarVisible.value ? '1fr 24px' : '1fr',
+    }
+    if (activeScope.value !== 'note' || !sidebarVisible.value || leftSidebarVisible.value || rightRailVisible.value) return grid
+
+    // Match the center of the layout that the next click will restore.
+    // Only the empty prompt uses these insets; the real grid has one track.
+    // This is derived from live widths, including after resize or reload.
+    const previous = restorableNoteSidebars()
+    const panel = previous ? _activePanel.value : _activePanel.value ?? _lastActivePanel.value
+    const activityInset = activityBarVisible.value ? activityWidth : '0px'
+    return {
+      ...grid,
+      '--note-empty-left': (previous?.left ?? true)
+        ? hasDesktopSidePanel(panel) ? `calc(${activityInset} + ${panelWidth} + ${splitterWidth})` : activityInset
+        : '0px',
+      '--note-empty-right': rightAvailable && (previous?.right ?? true) ? `calc(${railWidth} + ${splitterWidth})` : '0px',
     }
   })
   // Template ref to the outer .vault element lives in VaultView.vue (so

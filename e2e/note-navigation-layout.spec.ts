@@ -39,8 +39,8 @@ for (const theme of ['light', 'dark'] as const) {
           await expect(trigger).toHaveAttribute('data-layout', state)
           const icon = trigger.locator('svg')
           await expect(icon).toHaveAttribute('data-corners', state === 'focus' ? 'inward' : 'outward')
-          await expect(icon).toHaveCSS('width', '20px')
-          await expect(icon).toHaveCSS('height', '20px')
+          await expect(icon).toHaveCSS('width', '18px')
+          await expect(icon).toHaveCSS('height', '18px')
           expect(await trigger.boundingBox()).toEqual(buttonBox)
           expect(await icon.locator('path').evaluate(el => {
             const { x, y, width, height } = (el as SVGPathElement).getBBox()
@@ -52,6 +52,7 @@ for (const theme of ['light', 'dark'] as const) {
           if (capture) {
             await page.mouse.move(0, 0)
             await header.screenshot({ path: testInfo.outputPath(`${theme}-${state}.png`), animations: 'disabled' })
+            await header.locator('.nav-actions').screenshot({ path: testInfo.outputPath(`${theme}-${state}-icons.png`) })
           }
         }
         await check('full', true, true, true)
@@ -382,3 +383,172 @@ test.describe('desktop editor placement', () => {
     }
   })
 })
+
+const emptyCard = (page: Page) => page.locator('.editor-area .content-empty:visible > .empty-state')
+
+/** Sample the browser's painted layout, including the first frame after the
+ * click, rather than waiting for Vue and asserting only the final geometry. */
+function sampleEmptyFrames(page: Page, clicks = 1) {
+  return layoutButton(page).evaluate(async (button, clicks) => {
+    const vault = document.querySelector<HTMLElement>('.vault')!
+    const editor = vault.querySelector<HTMLElement>('.editor-area')!
+    const card = editor.querySelector<HTMLElement>('.content-empty > .empty-state')!
+    const hint = card.querySelector<HTMLElement>('.empty-state-hint')!
+    const nav = document.querySelector<HTMLElement>('header.navbar')!
+    const rect = (el: Element) => {
+      const { x, y, width, height } = el.getBoundingClientRect()
+      return { x, y, width, height }
+    }
+    const measure = () => {
+      const style = getComputedStyle(vault)
+      return {
+        state: button.getAttribute('data-layout'),
+        card: rect(card), hint: rect(hint), nav: rect(nav),
+        columns: style.gridTemplateColumns, rows: style.gridTemplateRows,
+        editorRows: getComputedStyle(editor).gridTemplateRows,
+        overflow: [vault, editor, document.documentElement].map(el => ({
+          x: el.scrollWidth - el.clientWidth, y: el.scrollHeight - el.clientHeight,
+        })),
+        sameCard: card.isConnected && editor.querySelector('.content-empty > .empty-state') === card,
+        shown: card.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+        tabs: editor.querySelectorAll('.editor-tabs-shell').length,
+        status: vault.querySelectorAll('.status-bar-row').length,
+      }
+    }
+    const frames = [measure()]
+    for (let count = 0; count < clicks; count++) {
+      button.click()
+      for (let frame = 0; frame < 4; frame++) {
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+        frames.push(measure())
+      }
+    }
+    return frames
+  }, clicks)
+}
+
+type EmptyFrame = Awaited<ReturnType<typeof sampleEmptyFrames>>[number]
+
+function expectStableEmpty(frames: EmptyFrame[]) {
+  const [before] = frames
+  for (const frame of frames) {
+    for (const part of ['card', 'hint', 'nav'] as const) {
+      for (const axis of ['x', 'y', 'width', 'height'] as const) {
+        expect(Math.abs(frame[part][axis] - before[part][axis]), `${frame.state}: ${part}.${axis}`).toBeLessThanOrEqual(2)
+      }
+    }
+    expect(frame.shown && frame.sameCard).toBe(true)
+    expect(frame.rows).toBe(before.rows)
+    expect(frame.editorRows).toBe(before.editorRows)
+    expect(frame.rows.split(' ')).toHaveLength(1)
+    expect(frame.editorRows.split(' ')).toHaveLength(1)
+    expect(frame.tabs).toBe(0)
+    expect(frame.status).toBe(0)
+    expect(frame.overflow.every(({ x, y }) => x <= 1 && y <= 1)).toBe(true)
+    if (frame.state === 'focus') expect(frame.columns).toBe(`${frame.nav.width}px`)
+  }
+}
+
+for (const viewport of [
+  { width: 1440, height: 900, theme: 'light' },
+  { width: 1920, height: 1080, theme: 'dark' },
+] as const) {
+  test.describe(`empty workspace at ${viewport.width}px`, () => {
+    test.use({ viewport: { width: viewport.width, height: viewport.height }, colorScheme: viewport.theme })
+    test('keeps empty content and shortcuts fixed on every frame', async ({ page, request }, testInfo) => {
+      const path = 'inbox/layout-empty-sample'
+      await createDoc(request, path, '# Layout note\n\nOpen and close this document in Focus Layout.', [])
+      await page.addInitScript(theme => {
+        localStorage.setItem('nuvyn.theme', theme)
+        if (!localStorage.getItem('nuvyn.vault.layout')) localStorage.setItem('nuvyn.vault.layout', JSON.stringify({
+          activePanel: 'files', sidePanelWidth: 300, rightRailWidth: 510, rightRailTab: 'toc',
+          leftSidebarCollapsed: false, rightRailCollapsed: false,
+        }))
+      }, viewport.theme)
+      const trigger = layoutButton(page)
+      try {
+        await gotoVaultReady(page)
+        await expect(emptyCard(page)).toBeVisible()
+        await expect(trigger).toHaveAttribute('data-layout', 'full')
+        await page.screenshot({ path: testInfo.outputPath('empty-normal.png') })
+        const first = await sampleEmptyFrames(page)
+        await page.screenshot({ path: testInfo.outputPath('empty-focus.png') })
+        await testInfo.attach('startup-empty-frames', { body: JSON.stringify(first), contentType: 'application/json' })
+        expect(first.at(-1)?.state).toBe('focus')
+        expectStableEmpty(first)
+        expectStableEmpty(await sampleEmptyFrames(page))
+        const rapidly = await sampleEmptyFrames(page, 4)
+        expectStableEmpty(rapidly)
+        expect(rapidly.map(frame => frame.state)).toEqual([
+          'full', ...Array(4).fill('focus'), ...Array(4).fill('full'),
+          ...Array(4).fill('focus'), ...Array(4).fill('full'),
+        ])
+
+        await openDoc(page, path)
+        await trigger.click()
+        await expect(trigger).toHaveAttribute('data-layout', 'focus')
+        await page.locator(`[data-tab-id="${path}"] .tab-close`).click()
+        await expect(emptyCard(page)).toBeVisible()
+        expectStableEmpty(await sampleEmptyFrames(page))
+        await expect(trigger).toHaveAttribute('data-layout', 'full')
+        expectStableEmpty(await sampleEmptyFrames(page, 2))
+
+        // The mode switch is intentionally absent until a document is open.
+        await openDoc(page, path)
+        await page.locator('.view-toggle').click()
+        await expect(page.locator('.reading-pane article')).toBeVisible()
+        await page.locator(`[data-tab-id="${path}"] .tab-close`).click()
+        await expect(page.locator('.editor-area.is-read')).toBeVisible()
+        await expect(emptyCard(page)).toBeVisible()
+        const change = async (side: 'left' | 'right') => {
+          await trigger.click({ button: 'right' })
+          await option(page, side).click()
+        }
+        await change('right')
+        await expect(trigger).toHaveAttribute('data-layout', 'left')
+        expectStableEmpty(await sampleEmptyFrames(page, 2))
+        await change('left')
+        await change('right')
+        await expect(trigger).toHaveAttribute('data-layout', 'right')
+        expectStableEmpty(await sampleEmptyFrames(page, 2))
+
+        // Open a real document without reopening the hidden sidebar.
+        await trigger.click()
+        const pathBefore = page.url()
+        await page.locator('.nav-search').click()
+        await page.locator('.palette-input input').fill('layout-empty-sample')
+        await page.getByRole('option').filter({ hasText: 'layout-empty-sample' }).first().click()
+        await expect(page).not.toHaveURL(pathBefore)
+        await expect(page.locator('.reading-pane article')).toContainText('Open and close this document')
+        await expect(trigger).toHaveAttribute('data-layout', 'focus')
+        const tab = page.locator(`[data-tab-id="${path}"]`)
+        // Search opens a preview tab; the active tab's close affordance
+        // also covers the last-tab transition from read mode.
+        await tab.locator('.tab-close').click()
+        await expect(emptyCard(page)).toBeVisible()
+
+        await page.setViewportSize({ width: 1200, height: 820 })
+        const narrowed = (await sampleEmptyFrames(page, 0))[0]
+        expect(narrowed.card.x).toBeGreaterThanOrEqual(0)
+        expect(narrowed.card.x + narrowed.card.width).toBeLessThanOrEqual(1200)
+        expect(narrowed.overflow.every(({ x, y }) => x <= 1 && y <= 1)).toBe(true)
+        expectStableEmpty(await sampleEmptyFrames(page))
+        await expect(trigger).toHaveAttribute('data-layout', 'right')
+        expectStableEmpty(await sampleEmptyFrames(page, 2))
+
+        // Focus is persisted, but the runtime return target is not. The
+        // empty page should already align with the allowed default on reload.
+        await trigger.click()
+        await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('nuvyn.vault.layout') ?? '{}')))
+          .toMatchObject({ leftSidebarCollapsed: true, rightRailCollapsed: true })
+        await page.reload()
+        await expect(trigger).toHaveAttribute('data-layout', 'focus')
+        await expect(emptyCard(page)).toBeVisible()
+        expectStableEmpty(await sampleEmptyFrames(page))
+        await expect(trigger).toHaveAttribute('data-layout', 'full')
+      } finally {
+        await request.delete('/api/posts/' + path)
+      }
+    })
+  })
+}

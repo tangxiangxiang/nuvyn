@@ -957,11 +957,6 @@ body.brand-constellation-active * {
   width: 18px;
   height: 18px;
 }
-/* Match the apparent stroke and footprint of the neighboring toolbar glyphs. */
-.nav-actions .note-layout-toggle :is(.n-icon, svg) {
-  width: 20px;
-  height: 20px;
-}
 .nav-actions .account-menu-root .ab-btn-account .ab-btn-icon { transform: translateY(0.5px); }
 .nav-actions :where(.diary-view-toggle, .nav-search, .global-ai-trigger, .nav-diary-plan, .note-layout-toggle, .nav-more-actions, .theme-toggle, .account-menu-root .ab-btn-account) .n-button__content {
   display: flex;
@@ -5368,6 +5363,13 @@ main.container.auth-page-shell {
   justify-content: center;
   color: var(--vs-text-3);
   background: var(--vs-bg-1);
+}
+
+/* Center only the empty prompt in the space it will occupy after restoring
+   the sidebars. The editor, background and grid keep their full width. */
+.vault .editor-area.is-empty > .content > .content-empty {
+  padding-left: var(--note-empty-left, 0px);
+  padding-right: var(--note-empty-right, 0px);
 }
 
 /* Shared empty-state family. Used by VaultView (main pane) and
