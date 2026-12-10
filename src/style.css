@@ -2244,6 +2244,7 @@ main.container.auth-page-shell {
   flex: 0 1 180px;
   min-height: 0;
   overflow-y: auto;
+  border-top: 1px solid color-mix(in srgb, var(--vs-border) 50%, transparent);
 }
 .history-panel :is(.history-changes-list, .history-changes-empty, .history-timeline-scroll) {
   scrollbar-width: none;
@@ -2256,7 +2257,6 @@ main.container.auth-page-shell {
   min-width: 0;
   margin: 0;
   padding: 0;
-  border-top: 1px solid color-mix(in srgb, var(--vs-border) 50%, transparent);
   list-style: none;
 }
 .history-change-row {
