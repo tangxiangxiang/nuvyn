@@ -16,6 +16,7 @@ import { getPost } from '../../lib/api'
 import { parseDoc } from '../../../shared/markdown/frontmatter'
 import { findMarkdownHeadingSourceLine } from '../../composables/vault/useMarkdownRender'
 import { markdownSyntaxDiagnostics, MARKDOWN_SYNTAX_LIMIT } from '../../lib/markdownSyntaxDiagnostics'
+import { useEditorOutline } from '../../composables/vault/useEditorOutline'
 import { useEditorPreferences } from '../../composables/vault/useEditorPreferences'
 import { useI18n } from '../../composables/useI18n'
 import { useToast } from '../../composables/useToast'
@@ -59,6 +60,7 @@ export interface EditorLinkTarget {
 
 const props = defineProps<{
   modelValue: string
+  outlineEnabled?: boolean
   path: string
   focusWidth?: boolean
   zenModeAvailable?: boolean
@@ -89,6 +91,7 @@ const emit = defineEmits<{
 const host = ref<HTMLDivElement | null>(null)
 let editor: monaco.editor.IStandaloneCodeEditor | null = null
 let model: monaco.editor.ITextModel | null = null
+const editorOutline = useEditorOutline(() => props.outlineEnabled === true, () => editor, () => props.path)
 let suppressChange = false
 let themeObserver: MutationObserver | null = null
 let decorationIds: string[] = []
@@ -1441,7 +1444,9 @@ onMounted(() => {
   const saved = readViewState()
   if (saved) editor.restoreViewState(saved)
   refreshMarkdownDecorations()
+  editorOutline.refresh()
   editor.onDidChangeModelContent((event) => {
+    editorOutline.schedule()
     const firstAffectedLine = event?.changes.reduce(
       (line, change) => Math.min(line, change.range.startLineNumber),
       Number.POSITIVE_INFINITY,
@@ -1498,7 +1503,10 @@ onMounted(() => {
   })
   syncNoteImageInsertionAction()
   syncNoteSpeechSelectionAction()
-  editor.onDidChangeCursorSelection(({ selection }) => { hasSpeechSelection.value = !selection.isEmpty() })
+  editor.onDidChangeCursorSelection(({ selection }) => {
+    hasSpeechSelection.value = !selection.isEmpty()
+    editorOutline.cursorChanged()
+  })
   editor.addAction({
     id: 'nuvyn.toggle-view-mode',
     label: 'Toggle Edit / Reading Mode',
@@ -1667,6 +1675,7 @@ watch(() => props.path, (nextPath, previousPath) => {
   editor.setModel(model)
   const state = readViewState(nextPath)
   if (state) editor.restoreViewState(state)
+  editorOutline.refresh()
   rebuildLinkIndex()
   refreshMarkdownDecorations()
 })
@@ -1790,6 +1799,7 @@ async function revealAnchor(anchor: string, isCurrent: () => boolean = () => tru
 }
 
 defineExpose({
+  outline: editorOutline.outline,
   hasSpeechSelection,
   readSelectionAloud: (path: string) => {
     if (path === props.path) void editor?.getAction('nuvyn.read-note-selection')?.run()

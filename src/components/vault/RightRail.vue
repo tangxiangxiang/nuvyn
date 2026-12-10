@@ -14,6 +14,7 @@
 
 import { computed, nextTick, ref, watch } from 'vue'
 import { NButton } from 'naive-ui'
+import type { EditorOutline } from '../../lib/noteEditorOutline'
 import { useVaultTocState } from '../../composables/vault/useTocState'
 import { useI18n } from '../../composables/useI18n'
 import type { DocumentMetadata, PostSummary } from '../../lib/api'
@@ -37,6 +38,7 @@ const props = defineProps<{
   activeTab: RightRailTab
   /** True when the vault is showing the reading surface. */
   isReadMode?: boolean
+  editorOutline?: EditorOutline | null
   /** Shared single-file history state owned by VaultView. */
   fileHistory?: FileHistoryState
   metadataContext?: MetadataContext
@@ -49,14 +51,32 @@ const emit = defineEmits<{
   'link-navigate': [path: string, anchor?: string]
   'metadata-saved': [metadata: DocumentMetadata]
   'update:activeTab': [tab: RightRailTab]
-  'switch-to-read': []
   'open-history-revision': [selection: HistoryRevisionSelection]
   'toc-navigate': []
 }>()
 
-// Keep the rail outline compact while matching the rendered h2-h4 TOC.
-const visibleHeadings = computed(() => tocHeadings.value.filter((heading) => heading.level >= 2 && heading.level <= 4))
+const currentEditorOutline = computed(() => props.editorOutline?.path === props.path ? props.editorOutline : null)
+// Reader keeps its existing h2–h4 list; editor includes every authored level.
+const visibleHeadings = computed(() => props.isReadMode
+  ? tocHeadings.value.filter((heading) => heading.level >= 2 && heading.level <= 4)
+  : currentEditorOutline.value?.headings ?? [])
+const activeHeadingId = computed(() => props.isReadMode ? tocActiveId.value : currentEditorOutline.value?.activeId)
 const hasHeadings = computed(() => visibleHeadings.value.length > 0)
+const tocPanel = ref<HTMLElement | null>(null)
+let modeSwitchScrollTop: number | undefined
+
+watch(() => props.path, () => { modeSwitchScrollTop = undefined })
+watch(() => props.isReadMode, () => {
+  if (tocPanel.value?.querySelector('.toc-panel-list') || modeSwitchScrollTop === undefined) {
+    modeSwitchScrollTop = tocPanel.value?.scrollTop
+  }
+})
+watch([visibleHeadings, () => props.activeTab], ([headings, tab]) => {
+  if (headings.length && tab === 'toc' && tocPanel.value && modeSwitchScrollTop !== undefined) {
+    tocPanel.value.scrollTop = modeSwitchScrollTop
+    modeSwitchScrollTop = undefined
+  }
+}, { flush: 'post' })
 const tabsRef = ref<HTMLElement | null>(null)
 const metadataDirty = ref(false)
 
@@ -107,8 +127,12 @@ watch(
 )
 
 function onTocClick(id: string) {
-  if (!tocScrollTo.value) return
-  tocScrollTo.value(id)
+  if (!props.isReadMode) {
+    if (!currentEditorOutline.value?.navigate(id)) return
+  } else {
+    if (!tocScrollTo.value) return
+    tocScrollTo.value(id)
+  }
   emit('toc-navigate')
 }
 
@@ -142,28 +166,21 @@ function onHistoryTabClick(): void {
       <NButton attr-type="button" text :bordered="false" role="tab" data-tab="history" :aria-selected="activeTab === 'history'" :class="{ active: activeTab === 'history' }" @click="onHistoryTabClick">{{ t('rail.history') }}</NButton>
     </nav>
 
-    <section v-show="activeTab === 'toc'" class="toc-panel" role="tabpanel" :aria-label="t('rail.toc')">
+    <section v-show="activeTab === 'toc'" ref="tocPanel" class="toc-panel" role="tabpanel" :aria-label="t('rail.toc')">
       <div v-if="!hasHeadings" class="right-rail-empty-state">
-        <p>{{ props.isReadMode ? t('rail.toc_empty') : t('rail.toc_empty_edit') }}</p>
-        <NButton
-          v-if="!props.isReadMode"
-          attr-type="button"
-          :bordered="false"
-          class="right-rail-empty-action"
-          @click="emit('switch-to-read')"
-        >{{ t('rail.switch_to_read') }}</NButton>
+        <p>{{ t('rail.toc_empty') }}</p>
       </div>
       <ul v-else class="toc-panel-list">
         <li
           v-for="h in visibleHeadings"
           :key="h.id"
-          :class="['toc-panel-item', `lvl-${h.level}`, { active: tocActiveId === h.id }]"
+          :class="['toc-panel-item', `lvl-${h.level}`, { active: activeHeadingId === h.id }]"
         >
           <a
             class="toc-panel-link"
             :href="`#${h.id}`"
             :title="h.text"
-            :aria-current="tocActiveId === h.id ? 'location' : undefined"
+            :aria-current="activeHeadingId === h.id ? 'location' : undefined"
             @click.prevent="onTocClick(h.id)"
           >
             <span class="toc-panel-link-text">{{ h.text }}</span>

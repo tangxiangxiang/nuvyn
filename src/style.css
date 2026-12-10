@@ -60,24 +60,6 @@ body.vault-mode #app { height: 100%; }
 .right-rail-empty-state p {
   margin: 0;
 }
-.right-rail-empty-action {
-  margin: 0;
-  padding: 4px 10px;
-  border: 1px solid var(--vs-border, var(--border));
-  border-radius: 4px;
-  background: transparent;
-  color: var(--vs-text-2, var(--text-muted));
-  font: inherit;
-  font-size: 0.74rem;
-  line-height: 1.35;
-  cursor: pointer;
-}
-.right-rail-empty-action:hover {
-  color: var(--vs-text-1, var(--text));
-  border-color: var(--vs-accent, var(--accent));
-  background: var(--vs-hover-bg, var(--bg-soft));
-}
-
 /* Global focus-visible ring. The vault and the command palette both
    set `outline: none` on their containers / inputs (those inputs then
    draw their own custom focus state via border-color + box-shadow), so

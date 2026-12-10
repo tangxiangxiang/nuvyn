@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { EditorOutline } from '../lib/noteEditorOutline'
 import type { IntegrityIssue } from '../../shared/knowledgeIntegrity'
 import { consumeSearchReveal, requestSearchReveal, searchRevealIntent } from '../composables/useSearchReveal'
 import { ref, inject, shallowRef, watch, computed, defineAsyncComponent, onBeforeUnmount, onMounted, nextTick } from 'vue'
@@ -179,11 +180,13 @@ import {
 const EditorPane = defineAsyncComponent(() => import('../components/vault/EditorPane.vue'))
 const HtmlExportSurface = defineAsyncComponent(() => import('../components/vault/HtmlExportSurface.vue'))
 const editorPaneRef = ref<{
+  outline: EditorOutline | null
   chooseImage(): void
   hasSpeechSelection: boolean
   readSelectionAloud(path: string): void
   finishComposition(): void
   getScrollTop(): number
+  focus(): void
   revealText(text: string): boolean
   revealIntegrityReference(source: IntegrityIssue['source'], isCurrent: () => boolean): Promise<boolean>
   revealAnchor(anchor: string, isCurrent?: () => boolean): boolean | Promise<boolean>
@@ -374,7 +377,6 @@ const comparisonPaneRef = ref<InstanceType<typeof HistoryComparisonPane> | null>
 const workingTreeDiffPaneRef = ref<InstanceType<typeof WorkingTreeDiffPane> | null>(null)
 const recoveryPaneRef = ref<InstanceType<typeof DraftRecoveryPane> | null>(null)
 const workspaceTabOrder = ref<string[]>([])
-function switchToReadMode() { viewModeApi?.set('read') }
 
 /* ---------- Tabs / save / route sync ---------- */
 const fileChanges = createVaultFileChanges()
@@ -748,12 +750,17 @@ const metadataContext = computed<MetadataContext>(() => {
   return 'document'
 })
 const metadataReadonly = computed(() => metadataContext.value !== 'document')
+const editorOutlineEnabled = computed(() => activeScope.value === 'note' && !isReadMode.value && !metadataReadonly.value)
 const metadataPath = computed(() => (
   activeDraftRecovery.value?.documentPath
   ?? activeHistoryComparison.value?.documentPath
   ?? activeWorkingTreeDiff.value?.documentPath
   ?? activePath.value
 ))
+function onOutlineNavigate() {
+  if (noteTabletLayout.value) closeTabletDrawer()
+  else if (editorOutlineEnabled.value) editorPaneRef.value?.focus()
+}
 const metadataSummaryContent = computed<string | null>(() => {
   if (metadataReadonly.value) return null
   const tab = activeTab.value
@@ -2909,6 +2916,7 @@ watch(isReadMode, async (reading) => {
             v-else
             ref="editorPaneRef"
             :key="activeTab.path"
+            :outline-enabled="editorOutlineEnabled"
             :model-value="activeTab.raw"
             :path="activeTab.path"
             :focus-width="effectiveEditorFocusWidth"
@@ -3041,7 +3049,8 @@ watch(isReadMode, async (reading) => {
         :path="metadataPath"
         :posts="posts"
         :active-tab="rightRailTab"
-        :is-read-mode="isReadMode"
+        :is-read-mode="isReadMode && !metadataReadonly"
+        :editor-outline="editorOutlineEnabled ? editorPaneRef?.outline : null"
         :file-history="rightRailFileHistory"
         :metadata-context="metadataContext"
         :metadata-readonly="metadataReadonly"
@@ -3049,9 +3058,8 @@ watch(isReadMode, async (reading) => {
         @update:active-tab="rightRailTab = $event"
         @link-navigate="openLinkedDocument"
         @metadata-saved="onMetadataSaved"
-        @switch-to-read="switchToReadMode"
         @open-history-revision="openHistoryComparison"
-        @toc-navigate="noteTabletLayout && closeTabletDrawer()"
+        @toc-navigate="onOutlineNavigate"
       />
     </div>
 

@@ -293,7 +293,7 @@ describe('VaultView editor tab wiring', () => {
     expect(source).not.toContain(':history-read-only=')
     expect(source).toContain("import RightRail from '../components/vault/RightRail.vue'")
     expect(source).toContain('class="right-rail-slot"')
-    expect(source).toContain('@switch-to-read="switchToReadMode"')
+    expect(source).toContain(':editor-outline=')
     expect(source).toContain('@open-diff="openWorkingTreeDiff"')
     expect(source).not.toContain('@view-historical=')
   })

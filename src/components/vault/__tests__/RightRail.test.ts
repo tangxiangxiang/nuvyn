@@ -316,11 +316,11 @@ describe('unified document sidebar', () => {
     expect(wrapper.find('.ai-slot').exists()).toBe(false)
   })
 
-  it('offers a reading-mode action for an empty edit-mode outline', async () => {
-    tocHeadings.value = []
+  it('uses the reader empty state and never exposes reader headings in edit mode', () => {
+    tocHeadings.value = [{ id: 'reader-heading', level: 2, text: 'Reader heading' }]
     const wrapper = mountPanel('toc', false)
-    expect(wrapper.text()).toContain('编辑模式下暂不生成目录')
-    await wrapper.get('.right-rail-empty-action').trigger('click')
-    expect(wrapper.emitted('switch-to-read')).toEqual([[]])
+    expect(wrapper.text()).toContain('暂无目录')
+    expect(wrapper.find('.toc-panel-link').exists()).toBe(false)
+    expect(wrapper.find('.right-rail-empty-action').exists()).toBe(false)
   })
 })

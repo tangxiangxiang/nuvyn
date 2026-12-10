@@ -471,8 +471,6 @@ const STRINGS: Strings = {
   'rail.history': { zh: '历史', en: 'History' },
   'rail.history_empty': { zh: '选择文档后查看历史记录', en: 'Select a document to view its history' },
   'rail.toc_empty': { zh: '暂无目录', en: 'No outline yet' },
-  'rail.toc_empty_edit': { zh: '编辑模式下暂不生成目录', en: 'The outline is available in reading mode' },
-  'rail.switch_to_read': { zh: '切换到阅读模式', en: 'Switch to reading mode' },
   'rail.links_panel': { zh: '引用关系', en: 'Document links' },
   'links.panel': { zh: '相关文档', en: 'Related documents' },
   'links.open_document': { zh: '打开文档后查看引用关系', en: 'Open a document to view links' },
