@@ -1,10 +1,11 @@
-import { constants, createReadStream, createWriteStream, type BigIntStats } from 'node:fs'
+import { constants, createWriteStream, type BigIntStats } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { lstat, mkdir, open, readdir, realpath, statfs } from 'node:fs/promises'
 import path from 'node:path'
 import { Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { requireMigration } from './errors.js'
+import { readRange } from './readRange.js'
 
 export const MAX_BYTES = 16 * 1024 ** 3
 export const MAX_ENTRIES = 100_000
@@ -113,7 +114,7 @@ export async function copyOrHash(
         next(null, chunk)
       },
     })
-    await pipeline(createReadStream(filename, { fd: source.fd, autoClose: false }), hashing,
+    await pipeline(readRange(source, 0, Number(node.stat.size), signal, 'source-changed'), hashing,
       destination ? createWriteStream(destination, { flags: 'wx', mode: 0o600 }) : new Writable({ write(_chunk, _encoding, next) { next() } }),
       { signal })
     requireMigration(size === Number(node.stat.size)

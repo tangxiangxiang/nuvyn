@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, lstat, readFile, rename, rm, writeFile, readdir, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, lstat, open, readFile, rename, rm, writeFile, readdir, symlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { pack } from 'tar-stream'
+import { Writable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { applyMigrations, LATEST_SCHEMA_VERSION } from '../db.js'
 import { encryptApiKey } from '../ai/keyEncryption.js'
@@ -24,6 +26,7 @@ import { readNoteVisibility } from '../noteVisibility.js'
 import { applyOfflineRestore, recoverOfflineRestore } from '../migration/cutover.js'
 import { cutoverSlot } from '../migration/cutoverGate.js'
 import { acquireRuntimeInstanceWriterOwnership, RESTORE_CONTROL_ENV } from '../migration/cutoverRuntime.js'
+import { readRange } from '../migration/readRange.js'
 import { encryptArchive } from '../migration/envelope.js'
 import { assertSameScan, safeName, scan } from '../migration/inventory.js'
 import { SCRYPT_MAXMEM, SCRYPT_N, SCRYPT_P, SCRYPT_R } from '../auth/password.js'
@@ -276,25 +279,42 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  it('exports and reads long portable names', async () => {
+  it('keeps an owned file handle available after a downstream pipeline error', async () => {
     const f = await fixture()
-    await writeFile(path.join(f.source.vault, 'inbox', 'a'.repeat(120) + '.md'), '# Long name fixture')
-    const manifest = await exportPackage({ ...f, password, signal })
-    const original = await readFile(f.output)
-    expect(original.includes(Buffer.from('Long name fixture'))).toBe(false)
-    expect(await verifyPackage(f.output, f.workspace, password, signal)).toEqual(manifest)
-    expect(await readdir(f.workspace)).toEqual([])
+    await writeFile(f.output, Buffer.alloc(256 * 1024, 42))
+    const file = await open(f.output, 'r')
+    try {
+      await expect(pipeline(readRange(file, 0, 256 * 1024, signal, 'fixture-short-read'),
+        new Writable({ write(_chunk, _encoding, done) { done(new Error('fixture-downstream-error')) } })))
+        .rejects.toThrow('fixture-downstream-error')
+      expect((await file.stat()).size).toBe(256 * 1024)
+      const byte = Buffer.alloc(1)
+      expect((await file.read(byte, 0, 1, 0)).bytesRead).toBe(1)
+      expect(byte[0]).toBe(42)
+    } finally { await file.close() }
   })
 
   describe('with an authentic encrypted package', () => {
     const suiteRoots: string[] = []
     let authenticPackage: Buffer
+    let authenticManifest: Awaited<ReturnType<typeof exportPackage>>
+    const filename = 'a'.repeat(120) + '.md'
     beforeAll(async () => {
       const f = await fixture(suiteRoots)
-      await exportPackage({ ...f, password, signal })
+      await writeFile(path.join(f.source.vault, 'inbox', filename), '# Long name fixture')
+      authenticManifest = await exportPackage({ ...f, password, signal })
       authenticPackage = await readFile(f.output)
     })
     afterAll(async () => { await removeFixtures(suiteRoots) })
+
+    it('exports and independently reads long portable names', async () => {
+      const f = await fixture()
+      expect(authenticPackage.includes(Buffer.from('Long name fixture'))).toBe(false)
+      expect(authenticManifest.entries).toContainEqual(expect.objectContaining({ name: 'vault/inbox/' + filename }))
+      await writeFile(f.output, authenticPackage)
+      expect(await verifyPackage(f.output, f.workspace, password, signal)).toEqual(authenticManifest)
+      expect(await readdir(f.workspace)).toEqual([])
+    })
     it('authenticates the package even when its structure is otherwise valid', async () => {
       const f = await fixture()
       await writeFile(f.output, authenticPackage)
@@ -518,44 +538,58 @@ describe('Instance Migration Phase 2A', () => {
     })
   })
 
-  it.each(['wrong password', 'damaged tag', 'wrong target key', 'cancelled'] as const)(
-    'discards the candidate for %s without changing the source', async scenario => {
-      const f = await fixture()
+  describe('target validation with an authenticated fixture', () => {
+    const suiteRoots: string[] = []
+    let encryptedFixture: Buffer
+    let originalSource: string
+    let originalSourceHash: string
+    beforeAll(async () => {
+      const f = await fixture(suiteRoots)
       await populate(f, 'standard')
       await exportPackage({ ...f, password, signal })
-      const original = sha(await readFile(f.filename))
-      if (scenario === 'wrong password') {
-        await expect(stageRestorePackage(f.output, f.workspace, Buffer.from('wrong-password-only'), signal, {}))
-          .rejects.toThrow('package-authentication-failed')
-      } else if (scenario === 'damaged tag') {
-        const damaged = f.output + '.damaged'
-        const encrypted = await readFile(f.output)
-        encrypted[encrypted.length - 1] = encrypted[encrypted.length - 1]! ^ 1
-        await writeFile(damaged, encrypted)
-        await expect(stageRestorePackage(damaged, f.workspace, password, signal, {}))
-          .rejects.toThrow('package-authentication-failed')
-      } else if (scenario === 'wrong target key') {
-        await expect(stageRestorePackage(f.output, f.workspace, password, signal,
-          { NUVYN_MASTER_KEY: Buffer.alloc(32, 8).toString('base64') })).rejects.toThrow('restore-target-master-key-mismatch')
-      } else {
-        await expect(stageRestorePackage(f.output, f.workspace, password, AbortSignal.abort(new Error('cancel-fixture')), {}))
-          .rejects.toThrow('cancel-fixture')
-      }
-      expect(await readdir(f.workspace)).toEqual([])
-      expect(sha(await readFile(f.filename))).toBe(original)
-    },
-  )
+      encryptedFixture = await readFile(f.output)
+      originalSource = f.filename
+      originalSourceHash = sha(await readFile(originalSource))
+    })
+    afterAll(async () => { await removeFixtures(suiteRoots) })
 
-  it('accepts an explicit target key matching the encrypted package', async () => {
-    const f = await fixture()
-    await populate(f, 'standard')
-    await exportPackage({ ...f, password, signal })
-    const matching = await stageRestorePackage(f.output, f.workspace, password, signal,
-      { NUVYN_MASTER_KEY: Buffer.alloc(32, 1).toString('base64') })
-    expect(matching.result).toBe('restore-staged')
+    it.each(['wrong password', 'damaged tag', 'wrong target key', 'cancelled'] as const)(
+      'discards the candidate for %s without changing the source', async scenario => {
+        const f = await fixture()
+        await writeFile(f.output, encryptedFixture)
+        const original = sha(await readFile(f.filename))
+        if (scenario === 'wrong password') {
+          await expect(stageRestorePackage(f.output, f.workspace, Buffer.from('wrong-password-only'), signal, {}))
+            .rejects.toThrow('package-authentication-failed')
+        } else if (scenario === 'damaged tag') {
+          const damaged = f.output + '.damaged'
+          const encrypted = await readFile(f.output)
+          encrypted[encrypted.length - 1] = encrypted[encrypted.length - 1]! ^ 1
+          await writeFile(damaged, encrypted)
+          await expect(stageRestorePackage(damaged, f.workspace, password, signal, {}))
+            .rejects.toThrow('package-authentication-failed')
+        } else if (scenario === 'wrong target key') {
+          await expect(stageRestorePackage(f.output, f.workspace, password, signal,
+            { NUVYN_MASTER_KEY: Buffer.alloc(32, 8).toString('base64') })).rejects.toThrow('restore-target-master-key-mismatch')
+        } else {
+          await expect(stageRestorePackage(f.output, f.workspace, password, AbortSignal.abort(new Error('cancel-fixture')), {}))
+            .rejects.toThrow('cancel-fixture')
+        }
+        expect(await readdir(f.workspace)).toEqual([])
+        expect(sha(await readFile(f.filename))).toBe(original)
+        expect(sha(await readFile(originalSource))).toBe(originalSourceHash)
+      },
+    )
+
+    it('accepts an explicit target key matching the encrypted package', async () => {
+      const f = await fixture()
+      await writeFile(f.output, encryptedFixture)
+      const matching = await stageRestorePackage(f.output, f.workspace, password, signal,
+        { NUVYN_MASTER_KEY: Buffer.alloc(32, 1).toString('base64') })
+      expect(matching.result).toBe('restore-staged')
+    })
   })
 })
-
 
 describe.runIf(process.platform === 'linux' && !!process.getuid?.())('Instance Migration Phase 2B package integration', () => {
   const suiteRoots: string[] = []

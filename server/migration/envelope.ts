@@ -1,10 +1,11 @@
 import { createCipheriv, createDecipheriv, randomBytes, scrypt } from 'node:crypto'
-import { constants, createReadStream, createWriteStream } from 'node:fs'
+import { constants, createWriteStream } from 'node:fs'
 import { open } from 'node:fs/promises'
 import type { Readable } from 'node:stream'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { MigrationError, requireMigration } from './errors.js'
+import { readRange } from './readRange.js'
 import { MAX_BYTES, sameStat } from './inventory.js'
 
 // Candidate v1: one authenticated message, capped far below the GCM limit.
@@ -72,7 +73,7 @@ export async function authenticateArchive(filename: string, target: string, pass
       decipher.setAAD(header)
       decipher.setAuthTag(tag)
       try {
-        await pipeline(createReadStream(filename, { fd: file.fd, autoClose: false, start: HEADER_BYTES, end: bytes - TAG_BYTES - 1 }),
+        await pipeline(readRange(file, HEADER_BYTES, bytes - TAG_BYTES, signal, 'package-changed'),
           decipher, createWriteStream(target, { flags: 'wx', mode: 0o600 }), { signal })
       } catch (error) {
         signal.throwIfAborted()

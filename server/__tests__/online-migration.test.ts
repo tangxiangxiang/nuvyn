@@ -1,13 +1,10 @@
 import { createHash } from 'node:crypto'
-import { createReadStream, createWriteStream } from 'node:fs'
-import { pipeline } from 'node:stream/promises'
-import { extract } from 'tar-stream'
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { Hono } from 'hono'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { loadAuthConfig } from '../auth/config.js'
 import { authBoundary } from '../auth/middleware.js'
 import { hashPassword } from '../auth/password.js'
@@ -15,9 +12,8 @@ import { createAuthRuntime, installAuthRuntimeForTesting, resetAuthRuntimeForTes
 import { createSession } from '../auth/session.js'
 import { applyMigrations } from '../db.js'
 import { InstanceWriteBarrier, instanceWriteBarrier, instanceWriteBoundary, ONLINE_EXPORT_PATH } from '../migration/barrier.js'
-import { authenticateArchive } from '../migration/envelope.js'
 import { acquireOnlineWorkspace } from '../migration/onlineWorkspace.js'
-import { verifyPackage } from '../migration/package.js'
+import { withVerifiedCandidate } from '../migration/package.js'
 import { createOnlineExportRoutes } from '../migration/routes.js'
 
 function deferred() {
@@ -81,6 +77,7 @@ describe('instance write barrier', () => {
 const origin = 'http://127.0.0.1:5173'
 const ownerPassword = 'synthetic-owner-passphrase'
 const packagePassword = 'synthetic-export-passphrase'
+let ownerPasswordHash: string
 const cleanup: Array<() => void | Promise<void>> = []
 afterEach(async () => {
   try {
@@ -103,7 +100,7 @@ async function fixture() {
   // One fixture transaction; still runs the real migrations and WAL writes.
   db.transaction(() => applyMigrations(db))()
   db.prepare("INSERT INTO users(id,username,username_normalized,password_hash,created_at,updated_at) VALUES(1,'owner','owner',?,1,1)")
-    .run(await hashPassword(ownerPassword))
+    .run(ownerPasswordHash)
   db.exec('INSERT INTO auth_instance VALUES(1,1,1,1)')
   const runtime = createAuthRuntime({ db, config: loadAuthConfig({ NUVYN_PUBLIC_ORIGIN: origin }), env: {}, logger() {} })
   installAuthRuntimeForTesting(runtime)
@@ -137,6 +134,10 @@ async function fixture() {
 }
 
 describe('online migration API', () => {
+  // The real route still verifies the password every time. Only the fixture's
+  // repeated generation of that same synthetic credential is redundant.
+  beforeAll(async () => { ownerPasswordHash = await hashPassword(ownerPassword) })
+
   it('requires the current owner session, exact Origin, independent secret and re-authentication', async () => {
     const f = await fixture()
     expect((await f.api('POST', { session: null })).status).toBe(401)
@@ -170,24 +171,16 @@ describe('online migration API', () => {
 
     const output = path.join(f.work, 'result.nuvyn')
     await writeFile(output, bytes)
-    const manifest = await verifyPackage(output, f.work, Buffer.from(packagePassword), healthySignal)
-    expect(manifest.entries.some(e => e.name === 'vault/inbox/online.md')).toBe(true)
-    expect(manifest.entries.some(e => e.name.endsWith('-wal'))).toBe(false)
-    const tar = path.join(f.work, 'test-only.tar')
-    await authenticateArchive(output, tar, Buffer.from(packagePassword), healthySignal)
-    const extracted = path.join(f.work, 'extracted.db')
-    const archive = extract()
-    archive.on('entry', (header, stream, next) => {
-      if (header.name === 'data/nuvyn.db') void pipeline(stream, createWriteStream(extracted)).then(() => next(), next)
-      else { stream.once('end', next); stream.resume() }
+    await withVerifiedCandidate(output, f.work, Buffer.from(packagePassword), healthySignal, async (candidate, manifest) => {
+      expect(manifest.entries.some(e => e.name === 'vault/inbox/online.md')).toBe(true)
+      expect(manifest.entries.some(e => e.name.endsWith('-wal'))).toBe(false)
+      const copy = new Database(path.join(candidate, 'data/nuvyn.db'), { readonly: true, fileMustExist: true })
+      try {
+        expect(copy.prepare("SELECT value FROM settings WHERE key='wal-only'").pluck().get()).toBe('ready')
+        expect(copy.prepare("SELECT 1 FROM settings WHERE key='get-mutated'").get()).toBeUndefined()
+        expect(copy.prepare('SELECT count(*) FROM auth_sessions WHERE revoked_at IS NOT NULL').pluck().get()).toBe(2)
+      } finally { copy.close() }
     })
-    await pipeline(createReadStream(tar), archive)
-    const copy = new Database(extracted, { readonly: true, fileMustExist: true })
-    try {
-      expect(copy.prepare("SELECT value FROM settings WHERE key='wal-only'").pluck().get()).toBe('ready')
-      expect(copy.prepare("SELECT 1 FROM settings WHERE key='get-mutated'").get()).toBeUndefined()
-      expect(copy.prepare('SELECT count(*) FROM auth_sessions WHERE revoked_at IS NOT NULL').pluck().get()).toBe(2)
-    } finally { copy.close() }
     await expect(lstat(path.join(f.work, 'nuvyn-online-export-v1/active-job'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
