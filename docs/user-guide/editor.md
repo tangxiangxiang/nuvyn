@@ -14,11 +14,12 @@ inside the guide rather than navigating to personal content.
 ### Edit a Markdown table visually
 
 In Note edit mode, right-click inside an ordinary Markdown table and choose
-**Edit Table Visually**. Double-click a cell or press Enter to edit it, and use
-Tab or Shift+Tab to move between cells. Standalone badges and simple links
-have dedicated fields; for mixed content, edit the cell’s Markdown and check
-its inline preview. Row, column and alignment controls are available from
-the cell context menu and **Rows and Columns**.
+**Edit Table Visually**. Double-click a cell or press Enter to start editing.
+Plain text edits in place. Enter confirms a cell, Escape cancels it, and
+Tab or Shift+Tab confirms and moves to the next or previous cell. Standalone
+badges and links open a small editor next to the cell; complex content can
+be edited there as Markdown. Right-click a cell to edit its format, or use
+the cell menu or **Rows and Columns** to change the table structure.
 
 **Source** previews and copies the draft without changing the Note. Confirm
 applies only the selected table as one undoable Monaco edit; Cancel leaves

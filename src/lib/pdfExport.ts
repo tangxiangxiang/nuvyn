@@ -1,5 +1,6 @@
 import html2pdf from 'html2pdf.js'
 import badgeStyles from '../markdownBadges.css?raw'
+import tableAlignmentStyles from '../markdownTableAlignment.css?raw'
 import { parseDoc } from '../../shared/markdown/frontmatter'
 import { getGeneratedShikiCss } from './shiki'
 import { prepareMermaidSvg, prepareMarkmapSvg, unwrapStandaloneFenceWidget, prepareStaticCodeGroups as preparePdfCodeGroups } from './staticDocumentSnapshot'
@@ -1063,7 +1064,7 @@ export type PdfCloneObserver = (clonedDocument: Document, clonedRoot: HTMLElemen
 let pdfCloneObserverForTesting: PdfCloneObserver | null = null
 
 function buildPdfDownloadStyles(generatedShikiCss = getGeneratedShikiCss()): string {
-  return [generatedShikiCss, badgeStyles, PDF_DOWNLOAD_STYLES]
+  return [generatedShikiCss, badgeStyles, tableAlignmentStyles, PDF_DOWNLOAD_STYLES]
     .filter(Boolean)
     .join('\n')
 }

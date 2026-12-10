@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { writeFile } from 'node:fs/promises'
 import type { Page } from '@playwright/test'
 import { test, expect } from './fixtures/auth'
 import { createDoc } from './helpers/edit-program'
 
 const modal = (page: Page) => page.locator('.visual-table-dialog')
+const popup = (page: Page) => page.locator('.visual-table-cell-popup')
 const host = (page: Page) => page.locator('.monaco-host')
 const source = (page: Page) => host(page).evaluate(el => (el as any).__vueParentComponent.setupState.editor.getModel().getValue() as string)
 async function menu(page: Page, fragment: string) {
@@ -52,17 +54,16 @@ test('edits the active table, previews safe Markdown, and applies a single undoa
 
     await open(page)
     await dialog.getByRole('button', { name: 'Row 2, column 2' }).dblclick()
-    await dialog.getByRole('textbox', { name: 'Badge text' }).fill('Skilled')
-    await dialog.locator('[aria-label="Badge type"]').click()
+    await popup(page).getByRole('textbox', { name: 'Badge text' }).fill('Skilled')
+    await popup(page).locator('[aria-label="Badge type"]').click()
     await page.locator('.n-base-select-option').filter({ hasText: 'purple' }).click()
-    await expect(dialog.locator('.visual-table-cell-preview .nuvyn-badge-purple')).toHaveText('Skilled')
-    await expect(dialog.getByRole('button', { name: 'Row 2, column 2' }).locator('.nuvyn-badge-purple')).toHaveText('Skilled')
-    await dialog.screenshot({ path: testInfo.outputPath('visual-table-badge.png') })
-    await dialog.getByRole('textbox', { name: 'Badge text' }).press('Enter')
+    await expect(dialog.locator('[data-active-cell] .visual-table-live-badge .nuvyn-badge-purple')).toHaveText('Skilled')
+    await page.screenshot({ path: testInfo.outputPath('visual-table-badge.png'), animations: 'disabled' })
+    await popup(page).getByRole('textbox', { name: 'Badge text' }).press('Enter')
     await dialog.getByRole('button', { name: 'Row 2, column 3' }).dblclick()
-    await dialog.getByRole('textbox', { name: 'Link destination' }).fill('./next.md#intro')
-    await dialog.screenshot({ path: testInfo.outputPath('visual-table-link.png') })
-    await dialog.getByRole('textbox', { name: 'Link destination' }).press('Enter')
+    await popup(page).getByRole('textbox', { name: 'Link destination' }).fill('./next.md#intro')
+    await page.screenshot({ path: testInfo.outputPath('visual-table-link.png'), animations: 'disabled' })
+    await popup(page).getByRole('textbox', { name: 'Link destination' }).press('Enter')
     await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
     await expect(dialog).toHaveCount(0)
     const next = raw.replace('Familiar]{success}', 'Skilled]{purple}').replace('./docs.md#intro', './next.md#intro')
@@ -75,6 +76,7 @@ test('edits the active table, previews safe Markdown, and applies a single undoa
 
     await open(page)
     await dialog.getByRole('button', { name: 'Row 2, column 2' }).click({ button: 'right' })
+    await page.getByText('Row Actions', { exact: true }).hover()
     await expect(page.getByText('Insert Row Below', { exact: true })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('visual-table-operations.png') })
     await page.getByText('Insert Row Below', { exact: true }).click()
@@ -97,8 +99,8 @@ test('keeps the draft available to copy after the source model changes', async (
     await open(page)
     const dialog = modal(page)
     await dialog.getByRole('button', { name: 'Row 2, column 2' }).dblclick()
-    await dialog.getByRole('textbox', { name: 'Badge text' }).fill('Do not overwrite')
-    await dialog.getByRole('textbox', { name: 'Badge text' }).press('Enter')
+    await popup(page).getByRole('textbox', { name: 'Badge text' }).fill('Do not overwrite')
+    await popup(page).getByRole('textbox', { name: 'Badge text' }).press('Enter')
     // A separate writer can change Monaco even while its UI is modal.
     await host(page).evaluate(el => {
       const model = (el as any).__vueParentComponent.setupState.editor.getModel()
@@ -124,6 +126,7 @@ test('applies row moves, column moves and alignment without changing adjacent Ma
     const cell = (row: number, col: number) => dialog.getByRole('button', { name: `Row ${row}, column ${col}` })
     const operation = async (row: number, col: number, label: string) => {
       await cell(row, col).click({ button: 'right' })
+      await page.getByText(label.includes('Row') ? 'Row Actions' : 'Column Actions', { exact: true }).hover()
       await page.getByText(label, { exact: true }).click()
     }
     await operation(2, 1, 'Move Row Down')
@@ -133,9 +136,16 @@ test('applies row moves, column moves and alignment without changing adjacent Ma
     await cell(1, 1).click({ button: 'right' })
     await page.getByText('Column Alignment', { exact: true }).hover()
     await page.getByText('Right', { exact: true }).click()
+    await expect(dialog.locator('thead th').first()).toHaveCSS('text-align', 'right')
+    await expect(dialog.locator('tbody td').first()).toHaveCSS('text-align', 'right')
     await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
     await expect(dialog).toHaveCount(0)
     expect(await source(page)).toBe(['# Before', '', '| Name | Feature |', '| ---: | --- |', '| Text | Other |', '| Label | Badge sample |', '', '# After'].join('\n'))
+    await page.getByTestId('view-toggle').click()
+    const table = page.locator('.reading-pane article table')
+    await expect(table.locator('thead th').first()).toHaveCSS('text-align', 'right')
+    await expect(table.locator('tbody td').first()).toHaveCSS('text-align', 'right')
+    await expect(table.locator('tbody td').nth(1)).toHaveCSS('text-align', 'left')
   } finally {
     await request.delete('/api/posts/' + path)
   }
@@ -184,14 +194,14 @@ test.describe('visual tables on a narrow touch viewport', () => {
       expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(820)
       await dialog.getByRole('button', { name: 'Row 2, column 2' }).tap()
       await dialog.getByRole('button', { name: 'Edit Cell' }).tap()
-      await expect(dialog.getByRole('textbox', { name: 'Link destination' })).toHaveValue('chapter#intro')
-      await dialog.locator('[aria-label="Choose a note"]').click()
-      await dialog.locator('[aria-label="Choose a note"] input').fill('chapter')
+      await expect(popup(page).getByRole('textbox', { name: 'Link destination' })).toHaveValue('chapter#intro')
+      await popup(page).locator('[aria-label="Choose a note"]').click()
+      await popup(page).locator('[aria-label="Choose a note"] input').fill('chapter')
       await expect(page.getByText('chapter-public', { exact: true }).last()).toBeVisible()
       await expect(page.locator('.n-base-select-option').filter({ hasText: 'chapter-hidden' })).toHaveCount(0)
       await page.locator('.n-base-select-option').filter({ hasText: 'chapter-public' }).click()
-      await expect(dialog.getByRole('textbox', { name: 'Link destination' })).toHaveValue(visible + '#intro')
-      await dialog.getByRole('textbox', { name: 'Link destination' }).press('Enter')
+      await expect(popup(page).getByRole('textbox', { name: 'Link destination' })).toHaveValue(visible + '#intro')
+      await popup(page).getByRole('textbox', { name: 'Link destination' }).press('Enter')
       await dialog.screenshot({ path: testInfo.outputPath('visual-table-tablet-dark.png') })
       await dialog.getByRole('button', { name: 'Confirm', exact: true }).tap()
       await expect(dialog).toHaveCount(0)
@@ -200,4 +210,106 @@ test.describe('visual tables on a narrow touch viewport', () => {
       await request.delete('/api/folders/' + dir + '?recursive=true')
     }
   })
+})
+
+test('edits in place, retains cell geometry, and scopes badge actions to the clicked cell', async ({ page, request }, info) => {
+  const path = 'inbox/visual-table-inline-' + randomUUID().slice(0, 8)
+  const raw = [
+    '# Layout', '', '| Feature | Badge | Mixed |', '| --- | :---: | ---: |',
+    '| Badge sample | :badge[Ready]{success} | **Keep** `a\\|b` |', '| Text | Plain | Code |', '', 'Outside.',
+  ].join('\n')
+  await createDoc(request, path, raw, [])
+  try {
+    await page.goto('/vault/' + path)
+    await page.getByTestId('view-toggle').click()
+    await page.locator('.reading-pane article .table-scroll').screenshot({ path: info.outputPath('reader-comparison.png'), animations: 'disabled' })
+    await page.getByTestId('view-toggle').click()
+    await open(page)
+    const dialog = modal(page)
+    const cell = (row: number, col: number) => dialog.getByRole('button', { name: `Row ${row}, column ${col}` })
+    const inline = dialog.getByRole('textbox', { name: 'Cell text' })
+    const geometry = () => dialog.evaluate(el => {
+      const targets = [el, ...el.querySelectorAll('table, th, td, .visual-table-footer')]
+      return targets.map(target => {
+        const { x, y, width, height } = target.getBoundingClientRect()
+        return [x, y, width, height]
+      })
+    })
+    await cell(1, 1).click()
+    await expect(cell(1, 1)).toHaveAttribute('data-selected-cell', 'true')
+    await expect(inline).toHaveCount(0)
+    const before = await geometry()
+    const measurements: Record<string, number[][]> = { before }
+    await dialog.locator('.table-scroll').screenshot({ path: info.outputPath('editor-comparison.png'), animations: 'disabled' })
+    const stable = async (stage: string) => {
+      const after = measurements[stage] = await geometry()
+      expect(after).toHaveLength(before.length)
+      for (const [r, bounds] of after.entries()) {
+        for (const [i, value] of bounds.entries()) expect(Math.abs(value - before[r]![i]!), `${stage} element ${r} coordinate ${i}`).toBeLessThanOrEqual(1)
+      }
+    }
+    await cell(1, 1).dblclick()
+    await expect(dialog.locator('th').first().locator('input')).toBeFocused()
+    await expect(inline).toHaveValue('Feature')
+    await stable('header editing')
+    await inline.fill('临时')
+    await inline.evaluate((input) => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true })))
+    await expect(inline).toBeVisible()
+    await inline.press('Escape')
+    await expect(inline).toHaveCount(0)
+    await expect(cell(1, 1)).toHaveText('Feature')
+    await expect(cell(1, 1)).toBeFocused()
+    await stable('header cancelled')
+
+    await cell(2, 1).dblclick()
+    await inline.fill('New sample')
+    await dialog.screenshot({ path: info.outputPath('inline-cell.png'), animations: 'disabled' })
+    await stable('body editing')
+    await inline.press('Tab')
+    await expect(popup(page).getByRole('textbox', { name: 'Badge text' })).toBeFocused()
+    await stable('badge popover open')
+    await popup(page).getByRole('textbox', { name: 'Badge text' }).fill('Temporary badge')
+    await popup(page).getByRole('textbox', { name: 'Badge text' }).press('Escape')
+    await expect(popup(page)).toHaveCount(0)
+    await expect(cell(2, 2)).toHaveText('Ready')
+    await expect(cell(2, 1)).toHaveText('New sample')
+    await stable('badge cancelled')
+
+    await writeFile(info.outputPath('layout-measurements.json'), JSON.stringify(measurements, null, 2))
+    await cell(3, 2).dblclick()
+    await expect(inline).toHaveCSS('text-align', 'center')
+    await inline.press('Shift+Tab')
+    await expect(inline).toHaveValue('Text')
+    await inline.fill('Local')
+    await cell(1, 3).click()
+    await expect(cell(3, 1)).toHaveText('Local')
+    await expect(cell(1, 3)).toHaveAttribute('data-selected-cell', 'true')
+
+    // The right-click must target Plain, not the previously selected header.
+    await cell(3, 2).click({ button: 'right' })
+    await expect(page.getByText('Convert to badge', { exact: true })).toBeVisible()
+    await page.screenshot({ path: info.outputPath('inline-context-menu.png'), animations: 'disabled' })
+    await page.getByText('Convert to badge', { exact: true }).click()
+    await expect(popup(page).getByRole('textbox', { name: 'Badge text' })).toHaveValue('Plain')
+    await popup(page).getByRole('textbox', { name: 'Badge text' }).press('Enter')
+    await expect(cell(3, 2).locator('.nuvyn-badge')).toHaveText('Plain')
+    await cell(2, 2).click({ button: 'right' })
+    await page.getByText('Remove badge', { exact: true }).click()
+    await expect(cell(2, 2)).toHaveText('Ready')
+    await expect(cell(2, 2).locator('.nuvyn-badge')).toHaveCount(0)
+
+    await cell(2, 3).dblclick()
+    const source = popup(page).getByRole('textbox', { name: 'Cell Markdown' })
+    await expect(source).toHaveValue('**Keep** `a\\|b`')
+    await source.fill('**Kept** `a\\|b`')
+    await expect(popup(page).locator('.visual-table-cell-preview code')).toHaveText('a|b')
+    await source.press('Enter')
+    expect(await host(page).evaluate(el => (el as any).__vueParentComponent.setupState.editor.getModel().getValue())).toBe(raw)
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await page.getByRole('button', { name: 'Discard Table Changes', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(await host(page).evaluate(el => (el as any).__vueParentComponent.setupState.editor.getModel().getValue())).toBe(raw)
+  } finally {
+    await request.delete('/api/posts/' + path)
+  }
 })

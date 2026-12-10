@@ -1,4 +1,5 @@
 @import './markdownBadges.css';
+@import './markdownTableAlignment.css';
 
 :root {
   --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
@@ -5853,7 +5854,7 @@ main.container.auth-page-shell {
   border: 0;
   border-top: 1px solid var(--vs-border);
 }
-.vault .article .table-scroll {
+:is(.vault .article, .visual-table-scroll) .table-scroll {
   max-width: 100%;
   margin: 1.15em 0;
   overflow-x: auto;
@@ -5862,7 +5863,7 @@ main.container.auth-page-shell {
   border-radius: 6px;
   background: var(--vs-bg-1);
 }
-.vault .article .table-scroll > table {
+:is(.vault .article, .visual-table-scroll) .table-scroll > table {
   width: max-content;
   min-width: 100%;
   font-size: 0.9em;
@@ -5871,37 +5872,36 @@ main.container.auth-page-shell {
   border: 0;
   margin: 0;
 }
-.vault .article th,
-.vault .article td {
+:is(.vault .article, .visual-table-scroll) th,
+:is(.vault .article, .visual-table-scroll) td {
   max-width: 32rem;
   padding: 8px 12px;
   border: 0;
   border-right: 1px solid color-mix(in srgb, var(--vs-table-border) 50%, transparent);
   border-bottom: 1px solid color-mix(in srgb, var(--vs-table-border) 50%, transparent);
-  text-align: left;
   vertical-align: top;
   overflow-wrap: anywhere;
 }
-.vault .article th {
+:is(.vault .article, .visual-table-scroll) th {
   background: var(--vs-bg-2);
   color: var(--vs-text-1);
   font-weight: 600;
 }
-.vault .article tbody tr:nth-child(even) {
+:is(.vault .article, .visual-table-scroll) tbody tr:nth-child(even) {
   background: color-mix(in srgb, var(--vs-bg-2) 42%, var(--vs-bg-1));
 }
-.vault .article tbody tr:hover {
+:is(.vault .article, .visual-table-scroll) tbody tr:hover {
   background: var(--vs-hover-bg);
 }
-.vault .article tr > :last-child {
+:is(.vault .article, .visual-table-scroll) tr > :last-child {
   border-right: 0;
 }
-.vault .article tbody tr:last-child > td {
+:is(.vault .article, .visual-table-scroll) tbody tr:last-child > td {
   border-bottom: 0;
 }
 @media (max-width: 600px) {
-  .vault .article th,
-  .vault .article td { padding: 7px 9px; }
+  :is(.vault .article, .visual-table-scroll) th,
+  :is(.vault .article, .visual-table-scroll) td { padding: 7px 9px; }
 }
 .vault .article img {
   border-radius: 6px;
@@ -6372,15 +6372,18 @@ main.container.auth-page-shell {
 /* Vault: its workspace-local palette remains scoped here. The global Nuvyn
    semantic palette and legacy aliases are authoritative in tokens.css. */
 
-:root[data-theme='light'] .vault {
+:root[data-theme='light'] :is(.vault, .visual-table-scroll) {
   --vs-bg-1: #ffffff;
   --vs-bg-2: #f3f3f3;
-  --vs-bg-3: #dddddd;
-  --vs-bg-4: #ececec;
-  --vs-tabs-bg: #f7f7f7;
   --vs-border: #e0e0e0;
   --vs-table-border: #d8d8d8;
   --vs-text-1: #1f1f1f;
+  --vs-hover-bg: #ececec;
+}
+:root[data-theme='light'] .vault {
+  --vs-bg-3: #dddddd;
+  --vs-bg-4: #ececec;
+  --vs-tabs-bg: #f7f7f7;
   --vs-text-2: #6f6f6f;
   --vs-text-3: #999999;
   --vs-accent: var(--nuvyn-note-accent, #005fb8);
@@ -6389,7 +6392,6 @@ main.container.auth-page-shell {
   --vs-active-bg: #e8e8e8;
   --vs-tab-active-bg: #ffffff;
   --vs-tab-inactive-bg: #ececec;
-  --vs-hover-bg: #ececec;
   --vs-status-bg: var(--vs-accent);
   --vs-status-fg: var(--nuvyn-on-accent);
   --code-bg: #f3f4f6;
@@ -6404,15 +6406,18 @@ main.container.auth-page-shell {
   --accent-bg: var(--vs-accent-bg);
 }
 
-:root[data-theme='dark'] .vault {
+:root[data-theme='dark'] :is(.vault, .visual-table-scroll) {
   --vs-bg-1: #1e1e1e;
   --vs-bg-2: #252526;
-  --vs-bg-3: #333333;
-  --vs-bg-4: #2d2d2d;
-  --vs-tabs-bg: #1a1a1a;
   --vs-border: #3c3c3c;
   --vs-table-border: #2e2e2e;
   --vs-text-1: #d4d4d4;
+  --vs-hover-bg: #2a2d2e;
+}
+:root[data-theme='dark'] .vault {
+  --vs-bg-3: #333333;
+  --vs-bg-4: #2d2d2d;
+  --vs-tabs-bg: #1a1a1a;
   --vs-text-2: #858585;
   --vs-text-3: #6a6a6a;
   --vs-accent: var(--nuvyn-note-accent, #007acc);
@@ -6421,7 +6426,6 @@ main.container.auth-page-shell {
   --vs-active-bg: #37373d;
   --vs-tab-active-bg: #1e1e1e;
   --vs-tab-inactive-bg: #373737;
-  --vs-hover-bg: #2a2d2e;
   --vs-status-bg: var(--vs-accent);
   --vs-status-fg: var(--nuvyn-on-accent);
   --code-bg: #2a2a2a;

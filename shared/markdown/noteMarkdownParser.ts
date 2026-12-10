@@ -13,6 +13,7 @@ import { markdownCodeGroupsPlugin } from './markdownCodeGroups'
 import { BADGE_TOKEN, markdownBadgesPlugin } from './markdownBadges'
 import { mathPlugin } from './math'
 import { emojiDefinitions } from './emoji'
+import { markdownTableAlignmentClass, markdownTableTokenAlignment } from './tableAlignment'
 import { markdownHeadingsPlugin, slugifyHeadingWithState } from './markdownHeadings'
 
 /** The reader and server analysis share the same token and heading pipeline. */
@@ -82,5 +83,19 @@ export function createNoteMarkdownParser(highlight?: Options['highlight']): Mark
       }
     }
   })
+  // GFM alignment belongs to generated table cells, not to document CSS.
+  // Keep the inline-style ban intact and emit only the three fixed classes.
+  for (const type of ['th_open', 'td_open']) {
+    parser.renderer.rules[type] = (tokens, index, options, _env, renderer) => {
+      const token = tokens[index]!
+      const style = token.attrGet('style')
+      if (style !== null) {
+        token.attrs = token.attrs?.filter(([name]) => name !== 'style') ?? null
+        const alignmentClass = markdownTableAlignmentClass(markdownTableTokenAlignment(style))
+        if (alignmentClass) token.attrJoin('class', alignmentClass)
+      }
+      return renderer.renderToken(tokens, index, options)
+    }
+  }
   return parser
 }

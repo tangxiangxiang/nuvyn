@@ -1,0 +1,5 @@
+/* Shared by interactive Markdown, standalone HTML, and the PDF document. */
+.article :where(th, td) { text-align: left; }
+.article :is(th, td).nuvyn-table-align-left { text-align: left; }
+.article :is(th, td).nuvyn-table-align-center { text-align: center; }
+.article :is(th, td).nuvyn-table-align-right { text-align: right; }

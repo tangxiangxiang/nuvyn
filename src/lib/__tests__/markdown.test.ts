@@ -33,6 +33,26 @@ function installFakeShikiRuntime() {
 }
 
 describe('markdown render()', () => {
+  it('preserves generated table alignments without allowing inline styles', async () => {
+    const html = await render([
+      '| Default | Left | Center | Right |', '| --- | :--- | :---: | ---: |',
+      '| Plain | :badge[Ready]{success} | [Link](https://example.com) | `code` |', '',
+      '<p style="text-align:right; position:fixed" onclick="alert(1)">Raw text</p>', '',
+      '<table><tbody><tr><td style="text-align:right">Raw cell</td></tr></tbody></table>',
+    ].join('\n'))
+    const doc = new DOMParser().parseFromString(html, 'text/html')
+    const table = doc.querySelector('.table-scroll table')!
+    const classes = ['', 'nuvyn-table-align-left', 'nuvyn-table-align-center', 'nuvyn-table-align-right']
+    for (const selector of ['thead th', 'tbody td']) {
+      expect(Array.from(table.querySelectorAll(selector), cell => cell.className)).toEqual(classes)
+    }
+    expect(table.querySelector('.nuvyn-badge-success')?.textContent).toBe('Ready')
+    expect(table.querySelector('a')?.textContent).toBe('Link')
+    expect(table.querySelector('code')?.textContent).toBe('code')
+    expect(doc.querySelector('[style], [onclick]')).toBeNull()
+    expect(doc.querySelector('body > table td')?.className).toBe('')
+  })
+
   it('emits a markmap-mount placeholder for ```markmap fences', async () => {
     const html = await render([
       '# Title',

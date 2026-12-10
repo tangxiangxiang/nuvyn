@@ -86,7 +86,10 @@ const mocks = vi.hoisted(() => {
     pushUndoStop: vi.fn(() => true),
     addCommand: vi.fn(() => 'remember-link-command'),
     addAction: vi.fn(() => ({ dispose: vi.fn() })),
-    createContextKey: vi.fn((_key: string, defaultValue: boolean) => ({ set: vi.fn(), get: vi.fn(() => defaultValue) })),
+    createContextKey: vi.fn((_key: string, defaultValue: boolean) => {
+      let value = defaultValue
+      return { set: vi.fn((next: boolean) => { value = next }), get: vi.fn(() => value), reset: vi.fn(() => { value = defaultValue }) }
+    }),
     getSelection: vi.fn(() => null),
     executeEdits: vi.fn((_source: string, edits: Array<{ range: any; text: string }>) => {
       const edit = edits[0]

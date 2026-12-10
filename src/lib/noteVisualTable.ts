@@ -1,11 +1,10 @@
 import { parseDoc } from '../../shared/markdown/frontmatter'
 import { BADGE_TOKEN, MARKDOWN_BADGE_TYPES } from '../../shared/markdown/markdownBadges'
 import { createNoteMarkdownParser } from '../../shared/markdown/noteMarkdownParser'
+import { TABLE_ALIGNMENTS, markdownTableTokenAlignment, type TableAlignment } from '../../shared/markdown/tableAlignment'
 
 export const VISUAL_TABLE_LIMITS = { document: 150_000, rows: 80, columns: 16, cells: 480, source: 32_000 } as const
 export type TableBadgeType = typeof MARKDOWN_BADGE_TYPES[number]
-export const TABLE_ALIGNMENTS = ['', 'left', 'center', 'right'] as const
-export type TableAlignment = typeof TABLE_ALIGNMENTS[number]
 export interface TableDraft {
   rows: string[][]
   alignments: TableAlignment[]
@@ -125,9 +124,9 @@ export function findVisualTable(raw: string, cursorLine: number): VisualTable | 
     if (token.type === 'table_close') break
     if (token.type === 'tr_open') tokenRows.push(row = [])
     if (token.type === 'th_open') {
-      const align = token.attrGet('style')?.replace('text-align:', '') ?? ''
-      if (!TABLE_ALIGNMENTS.includes(align as TableAlignment)) return null
-      alignments.push(align as TableAlignment)
+      const align = markdownTableTokenAlignment(token.attrGet('style'))
+      if (align === null) return null
+      alignments.push(align)
     }
     if (token.type === 'inline') row?.push(token.content)
   }
