@@ -238,6 +238,9 @@ test('edits in place, retains cell geometry, and scopes badge actions to the cli
     await cell(1, 1).click()
     await expect(cell(1, 1)).toHaveAttribute('data-selected-cell', 'true')
     await expect(inline).toHaveCount(0)
+    const activeCell = dialog.locator('[data-active-cell]')
+    await expect(activeCell).toHaveCSS('outline-style', 'none')
+    await expect(activeCell).toHaveCSS('box-shadow', 'none')
     const before = await geometry()
     const measurements: Record<string, number[][]> = { before }
     await dialog.locator('.table-scroll').screenshot({ path: info.outputPath('editor-comparison.png'), animations: 'disabled' })
@@ -251,6 +254,7 @@ test('edits in place, retains cell geometry, and scopes badge actions to the cli
     await cell(1, 1).dblclick()
     await expect(dialog.locator('th').first().locator('input')).toBeFocused()
     await expect(inline).toHaveValue('Feature')
+    await expect(activeCell).toHaveCSS('outline-style', 'solid')
     await stable('header editing')
     await inline.fill('临时')
     await inline.evaluate((input) => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true })))
@@ -259,6 +263,7 @@ test('edits in place, retains cell geometry, and scopes badge actions to the cli
     await expect(inline).toHaveCount(0)
     await expect(cell(1, 1)).toHaveText('Feature')
     await expect(cell(1, 1)).toBeFocused()
+    await expect(activeCell).toHaveCSS('outline-style', 'solid')
     await stable('header cancelled')
 
     await cell(2, 1).dblclick()
@@ -284,6 +289,8 @@ test('edits in place, retains cell geometry, and scopes badge actions to the cli
     await cell(1, 3).click()
     await expect(cell(3, 1)).toHaveText('Local')
     await expect(cell(1, 3)).toHaveAttribute('data-selected-cell', 'true')
+    await expect(activeCell).toHaveCSS('outline-style', 'none')
+    await expect(dialog.locator('tbody td').nth(3)).toHaveCSS('outline-style', 'none')
 
     // The right-click must target Plain, not the previously selected header.
     await cell(3, 2).click({ button: 'right' })

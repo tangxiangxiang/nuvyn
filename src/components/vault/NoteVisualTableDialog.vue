@@ -529,8 +529,10 @@ function renderBadgeOption(option: SelectOption) {
 }
 .visual-table-scroll button:focus { outline: none; }
 .visual-table-scroll button.is-editing { visibility: hidden; }
-.visual-table-scroll [data-active-cell] { outline: 1px solid var(--vs-border); outline-offset: -2px; }
-.visual-table-scroll [data-active-cell]:focus-within { outline-color: var(--nuvyn-accent-focus); }
+.visual-table-scroll :is(th, td):has(> button:focus-visible, > .visual-table-inline:focus) {
+  outline: 1px solid var(--nuvyn-accent-focus);
+  outline-offset: -2px;
+}
 .visual-table-inline, .visual-table-live-badge {
   position: absolute; inset: 0; box-sizing: border-box; width: 100%; height: 100%;
   border: 0; border-radius: 0; outline: none; background: transparent;
