@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { pack } from 'tar-stream'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { applyMigrations, LATEST_SCHEMA_VERSION } from '../db.js'
 import { encryptApiKey } from '../ai/keyEncryption.js'
 import { createCanonicalEmptyBoardScene } from '../../shared/boardProtocol.js'
@@ -43,13 +43,14 @@ function migratedDatabaseBytes(): Buffer {
 }
 
 const temp: string[] = []
-afterEach(async () => {
-  for (const root of temp.splice(0)) await rm(root, { recursive: true, force: true })
-})
+async function removeFixtures(roots: string[]) {
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
+}
+afterEach(() => removeFixtures(temp))
 
-async function fixture() {
+async function fixture(roots = temp) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'nuvyn-migration-test-'))
-  temp.push(root)
+  roots.push(root)
   const source = { vault: path.join(root, 'vault'), data: path.join(root, 'data'), masterKeyEnv: {}, offlineConfirmed: true }
   const workspace = path.join(root, 'staging')
   const outputDir = path.join(root, 'output')
@@ -282,31 +283,41 @@ describe('Instance Migration Phase 1A', () => {
     expect(await readdir(f.workspace)).toEqual([])
   })
 
-  it('authenticates the package even when its structure is otherwise valid', async () => {
-    const f = await fixture()
-    await exportPackage({ ...f, password, signal })
-    await expect(verifyPackage(f.output, f.workspace, Buffer.from('incorrect fixture passphrase'), signal)).rejects.toThrow('package-authentication-failed')
-    expect(await readdir(f.workspace)).toEqual([])
-  })
+  describe('with an authentic encrypted package', () => {
+    const suiteRoots: string[] = []
+    let authenticPackage: Buffer
+    beforeAll(async () => {
+      const f = await fixture(suiteRoots)
+      await exportPackage({ ...f, password, signal })
+      authenticPackage = await readFile(f.output)
+    })
+    afterAll(async () => { await removeFixtures(suiteRoots) })
+    it('authenticates the package even when its structure is otherwise valid', async () => {
+      const f = await fixture()
+      await writeFile(f.output, authenticPackage)
+      await expect(verifyPackage(f.output, f.workspace, Buffer.from('incorrect fixture passphrase'), signal)).rejects.toThrow('package-authentication-failed')
+      expect(await readdir(f.workspace)).toEqual([])
+    })
 
-  it.each(['tampering', 'truncation'] as const)('rejects %s without leaving staging files', async damage => {
-    const f = await fixture()
-    await exportPackage({ ...f, password, signal })
-    const original = await readFile(f.output)
-    const changed = damage === 'truncation' ? original.subarray(0, -20) : Buffer.from(original)
-    if (damage === 'tampering') changed[12] = changed[12]! ^ 1
-    await writeFile(f.output, changed)
-    await expect(verifyPackage(f.output, f.workspace, password, signal)).rejects.toThrow('package-authentication-failed')
-    expect(await readdir(f.workspace)).toEqual([])
-  })
+    it.each(['tampering', 'truncation'] as const)('rejects %s without leaving staging files', async damage => {
+      const f = await fixture()
+      await writeFile(f.output, authenticPackage)
+      const original = await readFile(f.output)
+      const changed = damage === 'truncation' ? original.subarray(0, -20) : Buffer.from(original)
+      if (damage === 'tampering') changed[12] = changed[12]! ^ 1
+      await writeFile(f.output, changed)
+      await expect(verifyPackage(f.output, f.workspace, password, signal)).rejects.toThrow('package-authentication-failed')
+      expect(await readdir(f.workspace)).toEqual([])
+    })
 
-  it('does not overwrite an existing encrypted package', async () => {
-    const f = await fixture()
-    await exportPackage({ ...f, password, signal })
-    const original = await readFile(f.output)
-    await expect(exportPackage({ ...f, password, signal })).rejects.toThrow('destination-already-exists')
-    expect((await readFile(f.output)).equals(original)).toBe(true)
-    expect(await readdir(f.workspace)).toEqual([])
+    it('does not overwrite an existing encrypted package', async () => {
+      const f = await fixture()
+      await writeFile(f.output, authenticPackage)
+      const original = await readFile(f.output)
+      await expect(exportPackage({ ...f, password, signal })).rejects.toThrow('destination-already-exists')
+      expect((await readFile(f.output)).equals(original)).toBe(true)
+      expect(await readdir(f.workspace)).toEqual([])
+    })
   })
 
   it('refuses active Data even with a different Vault', async () => {
@@ -429,65 +440,79 @@ describe('Instance Migration Phase 1A', () => {
 })
 
 describe('Instance Migration Phase 2A', () => {
-  it.each(['standard', 'protected'] as const)('stages and validates a %s Diary without changing source storage', async mode => {
-    const f = await fixture()
-    const seeded = await populate(f, mode)
-    const file = Buffer.from('independent fixture image for active registration')
-    const active = 'attachments/images/' + randomUUID() + '.png'
-    await mkdir(path.join(f.source.vault, 'attachments/images'), { recursive: true })
-    await writeFile(path.join(f.source.vault, active), file)
-    const sourceDb = new Database(f.filename)
-    const trash = sourceDb.prepare('SELECT * FROM attachment_trash').get() as { path: string; resource_id: string }
-    try {
-      await registerNoteImage(sourceDb, f.source.vault, active)
-      sourceDb.exec("INSERT INTO note_image_identity SELECT vault_key,path,resource_id,mime_type,byte_size,sha256,dev,ino,mtime FROM attachment_trash; INSERT INTO hidden_note_directories VALUES ('0','0','0')")
-      // Completed history is intentionally not a live physical binding.
-      sourceDb.prepare("INSERT INTO attachment_trash SELECT ?,vault_key,path,resource_id,mime_type,byte_size,sha256,dev,ino,mtime,recycled_at,2,'restored' FROM attachment_trash WHERE id=?").run(randomUUID(), seeded.trashId)
-    } finally { sourceDb.close() }
-    git(f.source.vault, 'init')
-    git(f.source.vault, 'add', 'inbox/sample.md')
-    git(f.source.vault, 'commit', '-m', 'fixture history')
-    const original = allAuthoritativeRows(f.filename)
-    await exportPackage({ ...f, password, signal })
-    const inputHash = sha(await readFile(f.output))
-    const result = await stageRestorePackage(f.output, f.workspace, password, signal, {})
-    expect(result).toMatchObject({ result: 'restore-staged', schemaVersion: SCHEMA_VERSION,
-      activeImages: 1, recycledImages: 1, hiddenDirectories: 1, unresolvedHiddenDirectories: 1 })
-    const vault = path.join(result.directory, 'vault')
-    const data = path.join(result.directory, 'data')
-    const filename = path.join(data, 'nuvyn.db')
-    expect(git(vault, 'rev-parse', 'HEAD')).toBe(git(f.source.vault, 'rev-parse', 'HEAD'))
-    expect(await readFile(path.join(vault, 'inbox/sample.md'), 'utf8')).toBe(seeded.note)
-    expect((await readFile(path.join(data, 'diary-attachments', seeded.diaryAttachment))).equals(seeded.encrypted)).toBe(true)
-    expect(sha(await readFile(f.output))).toBe(inputHash)
-    expect(allAuthoritativeRows(f.filename)).toEqual(original)
-    const rebindingTables = new Set(['note_image_identity', 'attachment_trash', 'hidden_note_directories'])
-    for (const [table, rows] of Object.entries(allAuthoritativeRows(filename))) {
-      if (!rebindingTables.has(table)) expect(rows, table).toEqual(original[table])
+  describe.each(['standard', 'protected'] as const)('%s Diary round trip', mode => {
+    const suiteRoots: string[] = []
+    async function prepare() {
+      const f = await fixture(suiteRoots)
+      const seeded = await populate(f, mode)
+      const file = Buffer.from('independent fixture image for active registration')
+      const active = 'attachments/images/' + randomUUID() + '.png'
+      await mkdir(path.join(f.source.vault, 'attachments/images'), { recursive: true })
+      await writeFile(path.join(f.source.vault, active), file)
+      const sourceDb = new Database(f.filename)
+      const trash = sourceDb.prepare('SELECT * FROM attachment_trash').get() as { path: string; resource_id: string }
+      try {
+        await registerNoteImage(sourceDb, f.source.vault, active)
+        sourceDb.exec("INSERT INTO note_image_identity SELECT vault_key,path,resource_id,mime_type,byte_size,sha256,dev,ino,mtime FROM attachment_trash; INSERT INTO hidden_note_directories VALUES ('0','0','0')")
+        // Completed history is intentionally not a live physical binding.
+        sourceDb.prepare("INSERT INTO attachment_trash SELECT ?,vault_key,path,resource_id,mime_type,byte_size,sha256,dev,ino,mtime,recycled_at,2,'restored' FROM attachment_trash WHERE id=?").run(randomUUID(), seeded.trashId)
+      } finally { sourceDb.close() }
+      git(f.source.vault, 'init')
+      git(f.source.vault, 'add', 'inbox/sample.md')
+      git(f.source.vault, 'commit', '-m', 'fixture history')
+      const original = allAuthoritativeRows(f.filename)
+      await exportPackage({ ...f, password, signal })
+      const inputHash = sha(await readFile(f.output))
+      return { f, seeded, file, active, trash, original, inputHash }
     }
-    const db = new Database(filename)
-    try {
-      expect(db.prepare('SELECT count(*) FROM auth_sessions WHERE revoked_at IS NULL').pluck().get()).toBe(0)
-      const physical = await lstat(path.join(vault, active), { bigint: true })
-      expect(db.prepare('SELECT * FROM note_image_identity WHERE path=?').get(active)).toMatchObject({
-        vault_key: attachmentVaultKey(vault), dev: String(physical.dev), ino: String(physical.ino), mtime: String(physical.mtimeNs), sha256: sha(file),
-      })
-      const visibility = readNoteVisibility(db)
-      expect(visibility.documentHidden('inbox/sample', 'doc')).toBe(true)
-      expect(await visibility.directoryHidden('literature/hidden-empty', path.join(vault, 'literature/hidden-empty'))).toBe(true)
-      expect(await visibility.directoryHidden('literature', path.join(vault, 'literature'))).toBe(false)
-      expect(db.prepare("SELECT vault_key FROM attachment_trash WHERE state='restored'").pluck().get()).toBe(attachmentVaultKey(f.source.vault))
-      const bin = new AttachmentTrash(db, vault)
-      expect(bin.list('', 0, 10).items).toMatchObject([{ id: seeded.trashId, resourceId: trash.resource_id }])
-      if (mode === 'standard') {
-        // Use the actual quarantine recovery path, not a mocked attachment projection.
-        // Windows dev supports directory sync with verified identity fallback.
-        vi.stubEnv('NODE_ENV', 'development')
-        try { await bin.restore(seeded.trashId) } finally { vi.unstubAllEnvs() }
-        expect((await readFile(path.join(vault, trash.path))).toString()).toBe('fixture image bytes')
+
+    let prepared: Awaited<ReturnType<typeof prepare>>
+    // Export a real package in setup so the staging case measures restore, not
+    // two additional scrypt derivations and Git fixture setup.
+    beforeAll(async () => { prepared = await prepare() })
+    afterAll(async () => { await removeFixtures(suiteRoots) })
+
+    it('stages and validates the package without changing source storage', async () => {
+      const { f, seeded, file, active, trash, original, inputHash } = prepared
+      const result = await stageRestorePackage(f.output, f.workspace, password, signal, {})
+      expect(result).toMatchObject({ result: 'restore-staged', schemaVersion: SCHEMA_VERSION,
+        activeImages: 1, recycledImages: 1, hiddenDirectories: 1, unresolvedHiddenDirectories: 1 })
+      const vault = path.join(result.directory, 'vault')
+      const data = path.join(result.directory, 'data')
+      const filename = path.join(data, 'nuvyn.db')
+      expect(git(vault, 'rev-parse', 'HEAD')).toBe(git(f.source.vault, 'rev-parse', 'HEAD'))
+      expect(await readFile(path.join(vault, 'inbox/sample.md'), 'utf8')).toBe(seeded.note)
+      expect((await readFile(path.join(data, 'diary-attachments', seeded.diaryAttachment))).equals(seeded.encrypted)).toBe(true)
+      expect(sha(await readFile(f.output))).toBe(inputHash)
+      expect(allAuthoritativeRows(f.filename)).toEqual(original)
+      const rebindingTables = new Set(['note_image_identity', 'attachment_trash', 'hidden_note_directories'])
+      for (const [table, rows] of Object.entries(allAuthoritativeRows(filename))) {
+        if (!rebindingTables.has(table)) expect(rows, table).toEqual(original[table])
       }
-    } finally { db.close() }
-    await expect(stageRestorePackage(f.output, f.workspace, password, signal, {})).rejects.toThrow('restore-staging-not-empty')
+      const db = new Database(filename)
+      try {
+        expect(db.prepare('SELECT count(*) FROM auth_sessions WHERE revoked_at IS NULL').pluck().get()).toBe(0)
+        const physical = await lstat(path.join(vault, active), { bigint: true })
+        expect(db.prepare('SELECT * FROM note_image_identity WHERE path=?').get(active)).toMatchObject({
+          vault_key: attachmentVaultKey(vault), dev: String(physical.dev), ino: String(physical.ino), mtime: String(physical.mtimeNs), sha256: sha(file),
+        })
+        const visibility = readNoteVisibility(db)
+        expect(visibility.documentHidden('inbox/sample', 'doc')).toBe(true)
+        expect(await visibility.directoryHidden('literature/hidden-empty', path.join(vault, 'literature/hidden-empty'))).toBe(true)
+        expect(await visibility.directoryHidden('literature', path.join(vault, 'literature'))).toBe(false)
+        expect(db.prepare("SELECT vault_key FROM attachment_trash WHERE state='restored'").pluck().get()).toBe(attachmentVaultKey(f.source.vault))
+        const bin = new AttachmentTrash(db, vault)
+        expect(bin.list('', 0, 10).items).toMatchObject([{ id: seeded.trashId, resourceId: trash.resource_id }])
+        if (mode === 'standard') {
+          // Use the actual quarantine recovery path, not a mocked attachment projection.
+          // Windows dev supports directory sync with verified identity fallback.
+          vi.stubEnv('NODE_ENV', 'development')
+          try { await bin.restore(seeded.trashId) } finally { vi.unstubAllEnvs() }
+          expect((await readFile(path.join(vault, trash.path))).toString()).toBe('fixture image bytes')
+        }
+      } finally { db.close() }
+      await expect(stageRestorePackage(f.output, f.workspace, password, signal, {})).rejects.toThrow('restore-staging-not-empty')
+    })
   })
 
   it.each(['wrong password', 'damaged tag', 'wrong target key', 'cancelled'] as const)(
