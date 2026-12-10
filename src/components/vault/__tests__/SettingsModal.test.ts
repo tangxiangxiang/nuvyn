@@ -515,7 +515,10 @@ describe('SettingsModal', () => {
     expect(document.body.querySelector('.settings-modal')?.classList.contains('is-attachment-manager')).toBe(true)
     expect(document.body.textContent).toContain('附件管理')
     expect(document.body.textContent).toContain('还没有可管理的附件')
-    expect(listAttachments).toHaveBeenCalledWith(expect.objectContaining({ offset: 0, limit: 30 }))
+    expect(listAttachments).toHaveBeenCalledWith(
+      expect.objectContaining({ offset: 0, limit: 30 }),
+      expect.any(AbortSignal),
+    )
     expect(window.location.href).toBe(currentUrl)
 
     findButton('返回设置').click()
