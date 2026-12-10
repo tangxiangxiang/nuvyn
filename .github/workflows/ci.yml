@@ -203,7 +203,9 @@ jobs:
         run: npm run test:platform-smoke
 
       - name: Validate offline, online and staged migration on this platform
-        run: node node_modules/vitest/vitest.mjs run server/__tests__/instance-migration.test.ts server/__tests__/online-migration.test.ts
+        # Real scrypt + copied SQLite/Git are intentionally used. Serialize
+        # these two files to avoid competing KDF and filesystem workers.
+        run: node node_modules/vitest/vitest.mjs run --maxWorkers=1 server/__tests__/instance-migration.test.ts server/__tests__/online-migration.test.ts
 
   tags-scale:
     runs-on: ubuntu-latest

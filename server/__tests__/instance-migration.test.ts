@@ -490,25 +490,38 @@ describe('Instance Migration Phase 2A', () => {
     await expect(stageRestorePackage(f.output, f.workspace, password, signal, {})).rejects.toThrow('restore-staging-not-empty')
   })
 
-  it('rejects wrong credentials, incompatible target key overrides, and cancellation without keeping a candidate', async () => {
+  it.each(['wrong password', 'damaged tag', 'wrong target key', 'cancelled'] as const)(
+    'discards the candidate for %s without changing the source', async scenario => {
+      const f = await fixture()
+      await populate(f, 'standard')
+      await exportPackage({ ...f, password, signal })
+      const original = sha(await readFile(f.filename))
+      if (scenario === 'wrong password') {
+        await expect(stageRestorePackage(f.output, f.workspace, Buffer.from('wrong-password-only'), signal, {}))
+          .rejects.toThrow('package-authentication-failed')
+      } else if (scenario === 'damaged tag') {
+        const damaged = f.output + '.damaged'
+        const encrypted = await readFile(f.output)
+        encrypted[encrypted.length - 1] = encrypted[encrypted.length - 1]! ^ 1
+        await writeFile(damaged, encrypted)
+        await expect(stageRestorePackage(damaged, f.workspace, password, signal, {}))
+          .rejects.toThrow('package-authentication-failed')
+      } else if (scenario === 'wrong target key') {
+        await expect(stageRestorePackage(f.output, f.workspace, password, signal,
+          { NUVYN_MASTER_KEY: Buffer.alloc(32, 8).toString('base64') })).rejects.toThrow('restore-target-master-key-mismatch')
+      } else {
+        await expect(stageRestorePackage(f.output, f.workspace, password, AbortSignal.abort(new Error('cancel-fixture')), {}))
+          .rejects.toThrow('cancel-fixture')
+      }
+      expect(await readdir(f.workspace)).toEqual([])
+      expect(sha(await readFile(f.filename))).toBe(original)
+    },
+  )
+
+  it('accepts an explicit target key matching the encrypted package', async () => {
     const f = await fixture()
     await populate(f, 'standard')
     await exportPackage({ ...f, password, signal })
-    const original = sha(await readFile(f.filename))
-    await expect(stageRestorePackage(f.output, f.workspace, Buffer.from('wrong-password-only'), signal, {})).rejects.toThrow()
-    expect(await readdir(f.workspace)).toEqual([])
-    const damaged = f.output + '.damaged'
-    const encrypted = await readFile(f.output)
-    encrypted[encrypted.length - 1] = encrypted[encrypted.length - 1]! ^ 1
-    await writeFile(damaged, encrypted)
-    await expect(stageRestorePackage(damaged, f.workspace, password, signal, {})).rejects.toThrow()
-    expect(await readdir(f.workspace)).toEqual([])
-    await expect(stageRestorePackage(f.output, f.workspace, password, signal,
-      { NUVYN_MASTER_KEY: Buffer.alloc(32, 8).toString('base64') })).rejects.toThrow('restore-target-master-key-mismatch')
-    expect(await readdir(f.workspace)).toEqual([])
-    await expect(stageRestorePackage(f.output, f.workspace, password, AbortSignal.abort(new Error('cancel-fixture')), {})).rejects.toThrow('cancel-fixture')
-    expect(await readdir(f.workspace)).toEqual([])
-    expect(sha(await readFile(f.filename))).toBe(original)
     const matching = await stageRestorePackage(f.output, f.workspace, password, signal,
       { NUVYN_MASTER_KEY: Buffer.alloc(32, 1).toString('base64') })
     expect(matching.result).toBe('restore-staged')
