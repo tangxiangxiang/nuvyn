@@ -1811,6 +1811,114 @@ test('Finance Calendar mock dates do not collide with transactions on days 1 thr
   }
 })
 
+test('Finance Calendar separates repayment interest and discounts without changing their details', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  const { timezone, currency } = await ensurePeriodNavigationFixtures(request)
+  const occurredAt = Date.now()
+  const key = `calendar-repayment-${occurredAt}`
+  const dateParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date(occurredAt))
+  const date = ['year', 'month', 'day'].map(part => dateParts.find(item => item.type === part)!.value).join('-')
+  const createAccount = async (role: string, type: 'bank' | 'loan', nature: 'asset' | 'liability') => {
+    const response = await request.post('/api/ledger/accounts', {
+      data: { name: `${role}-${key}`, type, nature, openingBalanceMinor: 1_000_000, openingDate: '2026-01-01', currency },
+      headers: { 'Idempotency-Key': `${key}-account-${role}` },
+    })
+    expect(response.status(), await response.text()).toBe(201)
+    return await response.json() as { id: string }
+  }
+  const from = await createAccount('source', 'bank', 'asset')
+  const to = await createAccount('loan', 'loan', 'liability')
+  const repayments: LedgerTransactionDto[] = []
+  const companionIds: string[] = []
+  for (const [index, [amountMinor, feeMinor]] of [[165_768, 6535], [180_000, -1], [15_000, 0]].entries()) {
+    const response = await request.post('/api/ledger/transactions', {
+      data: { type: 'transfer', transferKind: 'repayment', fromAccountId: from.id, toAccountId: to.id, amountMinor, feeMinor, occurredAt },
+      headers: { 'Idempotency-Key': `${key}-repayment-${index}` },
+    })
+    expect(response.status(), await response.text()).toBe(201)
+    const transaction = await response.json() as LedgerTransactionDto
+    repayments.push(transaction)
+    if (feeMinor) {
+      expect(transaction.groupId).toBeDefined()
+      const group = await request.get(`/api/ledger/transactions?groupId=${transaction.groupId}`)
+      expect(group.status()).toBe(200)
+      const { transactions } = await group.json() as LedgerTransactionPageDto
+      const companion = transactions.find(member => member.id !== transaction.id)
+      expect(companion).toBeDefined()
+      companionIds.push(companion!.id)
+    }
+  }
+
+  await page.setViewportSize({ width: 1280, height: 760 })
+  await page.goto('/ledger/calendar')
+  const cell = page.locator(`.ledger-finance-month-calendar [data-date="${date}"] .life-date-action`)
+  await cell.click()
+  const day = page.getByTestId('ledger-finance-day-dialog')
+  const allRows = day.locator('[data-transaction-id]')
+  const rowsFor = (transaction: LedgerTransactionDto) => day.locator(`[data-transaction-id="${transaction.id}"]`)
+  const [interest, discount, free] = repayments
+  const [interestRows, discountRows, freeRows] = [rowsFor(interest!), rowsFor(discount!), rowsFor(free!)]
+  const value = '.ledger-finance-day-transaction-amount'
+  await expect(interestRows).toHaveCount(2)
+  await expect(discountRows).toHaveCount(2)
+  await expect(freeRows).toHaveCount(1)
+  const ids = await allRows.evaluateAll(elements => elements.map(element => element.getAttribute('data-transaction-id')))
+  for (const transaction of [interest!, discount!]) {
+    expect(ids.lastIndexOf(transaction.id)).toBe(ids.indexOf(transaction.id) + 1)
+  }
+  for (const id of companionIds) expect(ids).not.toContain(id)
+  await expect(day.locator('.ledger-finance-day-list-heading span')).toHaveText(String(ids.length))
+  await expect(interestRows.first().locator(value)).toHaveText(formatLedgerMoney(165_768, currency))
+  await expect(interestRows.first().locator(value)).toHaveClass(/\bis-repayment\b/)
+  await expect(interestRows.last().locator(value)).toHaveText(`−${formatLedgerMoney(6535, currency)}`)
+  await expect(interestRows.last().locator(value)).toHaveClass(/\bis-expense\b/)
+  await expect(interestRows.last().locator('strong')).toHaveText(/^(还款利息|Repayment interest)$/)
+  await expect(interestRows.last().locator('small')).toContainText(`source-${key}`)
+  await expect(discountRows.last().locator(value)).toHaveText(`+${formatLedgerMoney(1, currency)}`)
+  await expect(discountRows.last().locator(value)).toHaveClass(/\bis-expense\b/)
+  await expect(discountRows.last().locator('strong')).toHaveText(/^(还款优惠|Repayment discount)$/)
+  await expect(freeRows.first().locator(value)).toHaveText(formatLedgerMoney(15_000, currency))
+
+  const detail = page.getByTestId('ledger-transaction-detail-sheet')
+  for (const [target, total, label, charge] of [
+    [interestRows.first(), 172_303, /^(利息|Interest)$/, 6535],
+    [interestRows.last(), 172_303, /^(利息|Interest)$/, 6535],
+    [discountRows.last(), 179_999, /^(优惠|Discount)$/, 1],
+    [freeRows.first(), 15_000, /^(利息|Interest|优惠|Discount)$/, 0],
+  ] as const) {
+    await target.click()
+    await expect(detail.locator('.n-statistic-value__content')).toHaveText(formatLedgerMoney(total, currency))
+    const chargeLabel = detail.getByText(label)
+    if (charge) {
+      await expect(detail.locator('.ledger-detail-row').filter({ has: page.getByText(label) }).locator('strong'))
+        .toHaveText(formatLedgerMoney(charge, currency))
+    } else {
+      await expect(chargeLabel).toHaveCount(0)
+    }
+    await detail.getByRole('button', { name: '关闭交易详情' }).click()
+    await expect(detail).toHaveCount(0)
+    await expect(day).toBeVisible()
+  }
+
+  await page.keyboard.press('Escape')
+  await expect(day).toBeHidden()
+  if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await page.setViewportSize({ width: 430, height: 760 })
+  await cell.click()
+  const list = day.locator('.ledger-finance-day-transactions')
+  await expect(list).toHaveCSS('scrollbar-width', 'none')
+  const geometry = await list.evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth }))
+  expect(geometry.scroll).toBeLessThanOrEqual(geometry.client + 1)
+  const summary = day.getByTestId('ledger-finance-day-summary')
+  for (const [row, kind] of [[interestRows.first(), 'repayment'], [interestRows.last(), 'expense']] as const) {
+    const color = await summary.locator(`.is-${kind} strong`).evaluate(element => getComputedStyle(element).color)
+    await expect(row.locator(value)).toHaveCSS('color', color)
+  }
+})
+
 test('Finance Calendar isolates server totals and preserves day transaction handoff', async ({ page, request }, testInfo) => {
   await ensureLedgerDashboardFixtures(request)
   const { categoryId, timezone, currency } = await ensurePeriodNavigationFixtures(request)
@@ -2183,7 +2291,8 @@ test('Finance Calendar isolates server totals and preserves day transaction hand
   await expect(daySummary.locator('.is-expense strong')).toHaveText(formatLedgerMoney(day.expenseMinor, currency))
   await expect(daySummary.locator('.is-repayment strong')).toHaveText(formatLedgerMoney(day.repaymentMinor, currency))
   const row = dayDialog.locator('[data-transaction-id]').filter({ hasText: key })
-  await expect(row).toHaveCount(createdTransactions.length)
+  await expect(row.and(dayDialog.locator('[data-transaction-id]:not([data-repayment-charge])'))).toHaveCount(createdTransactions.length)
+  await expect(row.and(dayDialog.locator('[data-repayment-charge]'))).toHaveCount(2)
   await expect(row.filter({ hasText: `${key}-transfer` })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('ledger-finance-calendar-day.png'), fullPage: true, animations: 'disabled' })
   await row.filter({ hasText: `${key}-expense` }).click()

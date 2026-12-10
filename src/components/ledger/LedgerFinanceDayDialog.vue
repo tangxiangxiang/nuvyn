@@ -28,6 +28,18 @@ const emit = defineEmits<{
 const store = useLedgerStore()
 const { locale, t } = useI18n()
 const transactions = ref<LedgerTransactionDto[]>([])
+// A charge row is a presentation of the original logical repayment, not a transaction.
+const rows = computed(() => transactions.value.flatMap((transaction): {
+  transaction: LedgerTransactionDto
+  chargeMinor?: number
+}[] => {
+  const chargeMinor = transaction.type === 'transfer' && transaction.transferKind === 'repayment'
+    ? transaction.bundle?.chargeMinor
+    : undefined
+  return chargeMinor
+    ? [{ transaction }, { transaction, chargeMinor }]
+    : [{ transaction }]
+}))
 const loading = ref(false)
 const loadError = ref('')
 let request: AbortController | null = null
@@ -103,11 +115,15 @@ function transactionTitle(transaction: LedgerTransactionDto): string {
   if (transaction.type === 'income' || transaction.type === 'expense') {
     return transaction.payee || store.categories.value.find((category) => category.id === transaction.categoryId)?.name || transactionTypeLabel(transaction)
   }
-  if (transaction.type === 'transfer') return transaction.payee || transactionTypeLabel(transaction)
+  if (transaction.type === 'transfer') {
+    return transaction.transferKind === 'repayment'
+      ? t('ledger.finance_calendar.repayment_principal')
+      : transaction.payee || transactionTypeLabel(transaction)
+  }
   return transactionTypeLabel(transaction)
 }
 
-function transactionDetail(transaction: LedgerTransactionDto): string {
+function transactionDetail(transaction: LedgerTransactionDto, chargeOnly = false): string {
   if (transaction.type === 'income' || transaction.type === 'expense') {
     const account = store.accounts.value.find((item) => item.id === transaction.accountId)?.name
     const category = store.categories.value.find((item) => item.id === transaction.categoryId)?.name
@@ -116,7 +132,7 @@ function transactionDetail(transaction: LedgerTransactionDto): string {
   if (transaction.type === 'transfer') {
     const from = store.accounts.value.find((item) => item.id === transaction.fromAccountId)?.name
     const to = store.accounts.value.find((item) => item.id === transaction.toAccountId)?.name
-    return [from && to ? `${from} → ${to}` : null, formatLedgerDateTime(transaction.occurredAt, props.timezone)].filter(Boolean).join(' · ')
+    return [chargeOnly ? from : (from && to ? `${from} → ${to}` : null), formatLedgerDateTime(transaction.occurredAt, props.timezone)].filter(Boolean).join(' · ')
   }
   const account = store.accounts.value.find((item) => item.id === transaction.accountId)?.name
   return [account, formatLedgerDateTime(transaction.occurredAt, props.timezone)].filter(Boolean).join(' · ')
@@ -124,7 +140,7 @@ function transactionDetail(transaction: LedgerTransactionDto): string {
 
 function transactionAmount(transaction: LedgerTransactionDto): string {
   const amount = transaction.type === 'transfer'
-    ? ledgerTransactionDisplayMinor(transaction)
+    ? (transaction.transferKind === 'repayment' ? transaction.amountMinor : ledgerTransactionDisplayMinor(transaction))
     : transaction.amountMinor
   const sign = transaction.type === 'income' ? '+' : transaction.type === 'expense' ? '−' : ''
   return `${sign}${formatLedgerMoney(amount, props.currency)}`
@@ -161,25 +177,32 @@ function inspect(transaction: LedgerTransactionDto): void {
 
       <div class="ledger-finance-day-list-heading">
         <h3>{{ t('ledger.finance_calendar.transactions') }}</h3>
-        <span v-if="!loading && !loadError">{{ transactions.length }}</span>
+        <span v-if="!loading && !loadError">{{ rows.length }}</span>
       </div>
       <div v-if="loading" class="ledger-finance-day-state" role="status">{{ t('ledger.finance_calendar.loading') }}</div>
       <div v-else-if="loadError" class="ledger-finance-day-state is-error" role="alert">{{ loadError }}</div>
-      <div v-else-if="transactions.length" class="ledger-finance-day-transactions">
+      <div v-else-if="rows.length" class="ledger-finance-day-transactions">
         <button
-          v-for="transaction in transactions"
-          :key="transaction.id"
+          v-for="{ transaction, chargeMinor } in rows"
+          :key="chargeMinor === undefined ? transaction.id : `${transaction.id}:repayment-charge`"
           type="button"
           class="ledger-finance-day-transaction"
           :class="{ 'is-statistics-excluded': transaction.excludedFromStatistics }"
           :data-transaction-id="transaction.id"
+          :data-repayment-charge="chargeMinor === undefined ? undefined : 'true'"
           @click="inspect(transaction)"
         >
           <span class="ledger-finance-day-transaction-copy">
-            <strong>{{ transactionTitle(transaction) }}</strong>
-            <small>{{ transactionTypeLabel(transaction) }} · {{ transactionDetail(transaction) }}</small>
+            <strong>{{ chargeMinor === undefined
+              ? transactionTitle(transaction)
+              : t(chargeMinor > 0 ? 'ledger.finance_calendar.repayment_interest' : 'ledger.finance_calendar.repayment_discount') }}</strong>
+            <small>{{ transactionTypeLabel(transaction) }} · {{ transactionDetail(transaction, chargeMinor !== undefined) }}</small>
           </span>
-          <span class="ledger-finance-day-transaction-amount" :class="`is-${ledgerTransactionPresentationKind(transaction)}`">{{ transactionAmount(transaction) }}</span>
+          <span class="ledger-finance-day-transaction-amount" :class="chargeMinor === undefined ? `is-${ledgerTransactionPresentationKind(transaction)}` : 'is-expense'">{{
+            chargeMinor === undefined
+              ? transactionAmount(transaction)
+              : `${chargeMinor > 0 ? '−' : '+'}${formatLedgerMoney(Math.abs(chargeMinor), currency)}`
+          }}</span>
         </button>
       </div>
       <div v-else class="ledger-finance-day-state">{{ t('ledger.finance_calendar.empty_day') }}</div>

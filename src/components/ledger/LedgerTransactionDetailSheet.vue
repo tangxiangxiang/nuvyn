@@ -5,6 +5,7 @@ import { X } from '@vicons/tabler'
 import { ledgerTransactionContributesToStatistics } from '../../../shared/ledgerAnalytics'
 import type { LedgerTransactionDto } from '../../../shared/ledgerProtocol'
 import { useConfirm, type CancellableConfirm } from '../../composables/useConfirm'
+import { useI18n } from '../../composables/useI18n'
 import { useToast } from '../../composables/useToast'
 import { ledgerErrorMessage } from '../../features/ledger/ledgerErrors'
 import { formatLedgerMoney } from '../../features/ledger/money'
@@ -28,6 +29,7 @@ const emit = defineEmits<{
 
 const store = useLedgerStore()
 const toast = useToast()
+const { t } = useI18n()
 const { confirm, confirmCancellable } = useConfirm()
 const detailFocusTarget = ref<HTMLElement | null>(null)
 const currentTransaction = ref<LedgerTransactionDto | null>(null)
@@ -66,6 +68,14 @@ const repeatPrefill = computed(() => {
   return createLedgerTransactionPrefill(current, groupTransactions.value, settings.baseCurrency)
 })
 const groupedFee = computed(() => groupTransactions.value.find((item) => item.type === 'expense' || item.type === 'income') ?? null)
+const repaymentChargeMinor = computed(() => {
+  const value = transaction.value
+  if (value?.type !== 'transfer' || value.transferKind !== 'repayment') return 0
+  if (value.bundle) return value.bundle.chargeMinor
+  // Edit and refresh can return the atomic DTO; keep using its loaded companion.
+  const fee = groupedFee.value
+  return fee ? (fee.type === 'income' ? -fee.amountMinor : fee.amountMinor) : 0
+})
 const groupedTotalMinor = computed(() => {
   const value = transaction.value
   if (value?.type !== 'transfer') return null
@@ -347,7 +357,8 @@ async function remove(): Promise<void> {
             <template v-else-if="transaction.type === 'transfer'">
               <div class="ledger-detail-row"><span>转账类型</span><strong>{{ typeLabel(transaction) }}</strong></div>
               <div v-if="groupedFee" class="ledger-detail-row"><span>{{ transaction.transferKind === 'repayment' ? '还款本金' : '到账金额' }}</span><strong>{{ formatLedgerMoney(transaction.amountMinor, store.settings.value?.baseCurrency ?? 'CNY') }}</strong></div>
-              <div v-if="groupedFee" class="ledger-detail-row"><span>{{ transaction.transferKind === 'repayment' ? '利息 / 优惠' : '手续费' }}</span><strong>{{ formatLedgerMoney(groupedFee.type === 'income' ? -groupedFee.amountMinor : groupedFee.amountMinor, store.settings.value?.baseCurrency ?? 'CNY') }}</strong></div>
+              <div v-if="repaymentChargeMinor !== 0" class="ledger-detail-row"><span>{{ t(repaymentChargeMinor > 0 ? 'ledger.transaction_detail.repayment_interest' : 'ledger.transaction_detail.repayment_discount') }}</span><strong>{{ formatLedgerMoney(Math.abs(repaymentChargeMinor), store.settings.value?.baseCurrency ?? 'CNY') }}</strong></div>
+              <div v-else-if="transaction.transferKind !== 'repayment' && groupedFee" class="ledger-detail-row"><span>手续费</span><strong>{{ formatLedgerMoney(groupedFee.type === 'income' ? -groupedFee.amountMinor : groupedFee.amountMinor, store.settings.value?.baseCurrency ?? 'CNY') }}</strong></div>
               <div v-if="groupedFee" class="ledger-detail-row"><span>实际扣款</span><strong>{{ formatLedgerMoney(groupedTotalMinor ?? transaction.amountMinor, store.settings.value?.baseCurrency ?? 'CNY') }}</strong></div>
               <div class="ledger-detail-row"><span>转出账户</span><strong>{{ accountName(transaction.fromAccountId) }}</strong></div>
               <div class="ledger-detail-row"><span>转入账户</span><strong>{{ accountName(transaction.toAccountId) }}</strong></div>
