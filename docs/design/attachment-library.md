@@ -17,8 +17,13 @@ Upload refreshes both indexes without changing the query. Browsing does not
 read audit records. Active storage and recycle-bin storage are reported in
 their respective footers, and incomplete results are shown only when relevant.
 
-The catalog still reads Vault files, Board assets and Board materials. The
-library excludes assets whose only verified use is as a live Board thumbnail.
+The full catalog still reads Vault files, Board assets and Board materials.
+The attachment library shows Note images and files and user-facing Board
+images. Standalone Board material entries are managed only in the Board
+material library. A material used as an image in a Board scene keeps its image
+identity; the attachment library does not add a second row or copy the asset.
+The library also excludes assets whose only verified use is as a live Board
+thumbnail.
 Scene uses, direct Note image uses and unverified uses are kept; a Note embed of
 a Board alone does not make its thumbnail a user attachment. The same visible
 set feeds search, sorting, pagination and library storage totals, not the whole

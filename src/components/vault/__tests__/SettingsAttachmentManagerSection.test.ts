@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { NButton } from 'naive-ui'
+import { NButton, NSelect } from 'naive-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NUVYN_BROWSER_STORAGE_KEYS } from '../../../technicalNamespace'
 import { useConfirm } from '../../../composables/useConfirm'
@@ -515,6 +515,20 @@ describe('SettingsAttachmentManagerSection', () => {
     expect(wrapper.find('.attachment-detail-panel').exists()).toBe(true)
     expect(refreshAttachmentIndex).not.toHaveBeenCalled()
     expect(quarantineAttachment).not.toHaveBeenCalled()
+  })
+
+  it('offers only image and file filters in the attachment library', async () => {
+    const wrapper = mountManager()
+    await flushPromises()
+    const filter = wrapper.findAllComponents(NButton).find(button => button.text() === useI18n().t('attachments.library.filters'))!
+    await filter.trigger('click')
+    const typeSelect = wrapper.findAllComponents(NSelect)
+      .find(select => select.attributes('aria-label') === useI18n().t('attachments.filter.type'))!
+    expect(typeSelect.props('options')).toEqual([
+      expect.objectContaining({ value: 'all' }),
+      expect.objectContaining({ value: 'image' }),
+      expect.objectContaining({ value: 'file' }),
+    ])
   })
 
   it('sends the search filter to the server', async () => {

@@ -580,7 +580,6 @@ const typeOptions = computed(() => [
   { label: t('attachments.filter.all_types'), value: 'all' },
   { label: t('attachments.type.image'), value: 'image' },
   { label: t('attachments.type.file'), value: 'file' },
-  { label: t('attachments.type.material'), value: 'material' },
 ])
 const sortOptions = computed(() => sortValues
   .map(value => ({ value, label: t(`attachments.library.sort.${value}`) })))

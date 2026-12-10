@@ -520,14 +520,14 @@ describe('Attachment Manager API', () => {
       total: number
       summary: { total: number; knownBytes: number; unknownReferenceCount: number; complete: boolean }
     }
-    expect(first.total, JSON.stringify(first)).toBe(4)
+    expect(first.total, JSON.stringify(first)).toBe(3)
     expect(first.items).toHaveLength(2)
-    expect(first.summary).toMatchObject({ total: 4, knownBytes: 31, unknownReferenceCount: 3, complete: true })
+    expect(first.summary).toMatchObject({ total: 3, knownBytes: 17, unknownReferenceCount: 2, complete: true })
 
     const nextResponse = await app.fetch(authenticatedRequest(auth, '/api/attachments?offset=2&limit=2'))
     const next = await nextResponse.json() as typeof first
     const identities = [...first.items, ...next.items].map((item) => JSON.stringify(item.key))
-    expect(new Set(identities).size).toBe(4)
+    expect(new Set(identities).size).toBe(3)
     expect(identities.some((key) => key.includes('private.png'))).toBe(false)
 
     const filteredResponse = await app.fetch(authenticatedRequest(
@@ -541,11 +541,11 @@ describe('Attachment Manager API', () => {
     const summaryResponse = await app.fetch(authenticatedRequest(auth, '/api/attachments/summary'))
     expect(summaryResponse.status).toBe(200)
     expect(await summaryResponse.json()).toMatchObject({
-      total: 4,
+      total: 3,
       sources: {
         'board-asset': { count: 2, knownBytes: 13 },
         'vault-file': { count: 1, knownBytes: 4 },
-        'board-material': { count: 1, knownBytes: Buffer.byteLength('<svg>图</svg>') },
+        'board-material': { count: 0, knownBytes: 0 },
       },
     })
     expect(db.prepare('SELECT COUNT(*) AS count FROM assets').get()).toEqual(beforeAssets)
@@ -612,20 +612,29 @@ describe('Attachment Manager API', () => {
     expect(first.total).toBe(7)
     expect(next.total).toBe(7)
     expect(first.summary).toMatchObject({
-      total: 9, knownBytes: 203,
+      total: 8, knownBytes: 197,
       sources: { 'board-asset': { count: 6, knownBytes: 189 }, 'vault-file': { count: 2, knownBytes: 8 } },
     })
     expect(first.indexStatus.sources['board-asset'].itemCount).toBe(8)
     const all = await list()
     expect(assetIds(all)).toEqual([scene, both, noteImage, unclassified, otherPurpose, maybeHtml])
-    expect(all.items).toEqual(expect.arrayContaining([
-      expect.objectContaining({ key: { kind: 'board-material', id: material } }),
-      expect.objectContaining({ key: { kind: 'vault-file', path: 'inbox/extra.txt' } }),
-    ]))
+    expect(all.items).toContainEqual(expect.objectContaining({ key: { kind: 'vault-file', path: 'inbox/extra.txt' } }))
+    expect(all.items).not.toContainEqual(expect.objectContaining({ key: { kind: 'board-material', id: material } }))
+    expect((await list('type=material&source=board-material')).total).toBe(0)
+    expect((await list('search=User%20material')).total).toBe(0)
+    expect(all.indexStatus.sources['board-material']).toEqual({ state: 'ready', itemCount: 1 })
+    const materialRef = await jsonRequest('/api/attachments/references/query', { resource: { kind: 'board-material', id: material } })
+    expect(materialRef.status).toBe(200)
+    expect(await materialRef.json()).toMatchObject({ currentFinding: 'unknown', referenceCount: 0 })
+    const materialCleanup = await jsonRequest('/api/attachments/cleanup-preview', { resource: { kind: 'board-material', id: material } })
+    expect(materialCleanup.status).toBe(200)
+    expect(await materialCleanup.json()).toMatchObject({ deletionAllowed: false, quarantineAllowed: false })
     const notes = await list('workspace=note')
     expect(notes.items).toHaveLength(7)
     expect(assetIds(notes)).toEqual([scene, both, noteImage, otherPurpose, maybeHtml])
-    expect(assetIds(await list('workspace=board'))).toEqual(assetIds(all))
+    const board = await list('workspace=board')
+    expect(board.total).toBe(6)
+    expect(assetIds(board)).toEqual(assetIds(all))
     expect((await list(`search=${thumbA}`)).total).toBe(0)
     expect((await list(`search=${thumbB}`)).total).toBe(0)
     const summary = await app.fetch(authenticatedRequest(auth, '/api/attachments/summary'))

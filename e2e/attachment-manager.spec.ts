@@ -150,7 +150,7 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     await openStorageSettings(settings)
     await expect(settings.locator('#attachment-manager-title')).toBeVisible()
     await expect(settings.locator('.attachment-resource-row').filter({ hasText: initialFileName })).toBeVisible()
-    await expect(settings.locator('.attachment-resource-row').filter({ hasText: materialName })).toBeVisible()
+    await expect(settings.locator('.attachment-resource-row').filter({ hasText: materialName })).toHaveCount(0)
     await expect(settings.getByText(/^(?:未命名图片|Unnamed image)$/)).toBeVisible()
     await expect(settings.locator('.attachment-resource-list')).toHaveClass(/is-grid/)
     await expect(settings.locator('.attachment-resource-row').filter({ hasText: /未命名图片|Unnamed image/ }).locator('img')).toBeVisible()
@@ -179,6 +179,16 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     await Promise.all([refreshCatalog, refreshReferences])
     expect(auditRequests).toBe(0)
     await expect(settings.locator('.attachment-resource-row').filter({ hasText: refreshedFileName })).toBeVisible()
+
+    const materialSearchResult = page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/attachments' && url.searchParams.get('search') === materialName
+    })
+    await settings.locator('.attachment-toolbar input').fill(materialName)
+    const materialResult = await materialSearchResult
+    expect(materialResult.ok()).toBe(true)
+    expect(await materialResult.json()).toMatchObject({ items: [], total: 0 })
+    await expect(settings.locator('.attachment-resource-row')).toHaveCount(0)
 
     const thumbnailSearch = thumbnailOnlyAssetId.slice(0, 12)
     const thumbnailSearchResult = page.waitForResponse(response => {

@@ -153,22 +153,44 @@ describe('AttachmentCatalog', () => {
     }), () => 50)
 
     const firstPage = await catalog.list({ limit: 2 })
-    expect(firstPage.total).toBe(4)
+    expect(firstPage.total).toBe(3)
     expect(firstPage.items).toHaveLength(2)
     expect(new Set(firstPage.items.map((item) => JSON.stringify(item.key))).size).toBe(2)
     expect(firstPage.summary).toMatchObject({
-      total: 4, knownBytes: 38, unknownByteSizeCount: 0, unknownReferenceCount: 3, complete: true,
+      total: 3, knownBytes: 26, unknownByteSizeCount: 0, unknownReferenceCount: 2, complete: true,
       sources: {
         'board-asset': { count: 2, knownBytes: 16 },
         'vault-file': { count: 1, knownBytes: 10 },
-        'board-material': { count: 1, knownBytes: 12 },
+        'board-material': { count: 0, knownBytes: 0 },
       },
     })
     const nextPage = await catalog.list({ offset: 2, limit: 2 })
-    expect(new Set([...firstPage.items, ...nextPage.items].map((item) => JSON.stringify(item.key))).size).toBe(4)
+    expect(nextPage.items).toHaveLength(1)
+    expect(new Set([...firstPage.items, ...nextPage.items].map((item) => JSON.stringify(item.key))).size).toBe(3)
+    expect([...firstPage.items, ...nextPage.items].map(item => item.key)).toContainEqual(first.key)
+    expect([...firstPage.items, ...nextPage.items].map(item => item.key)).not.toContainEqual(material.key)
+    expect(await catalog.hasResourceKey('board-material:11111111-1111-4111-8111-111111111111')).toBe(true)
+    expect(catalog.getIndexStatus().sources['board-material']).toEqual({ state: 'ready', itemCount: 1 })
     expect((await catalog.list({ source: 'board-asset', referenceStatus: 'unknown' })).items).toEqual([second])
-    expect((await catalog.list({ search: 'same.png' })).total).toBe(2)
+    expect((await catalog.list({ search: 'same.png' })).total).toBe(1)
     expect(catalog.getIndexStatus().refreshedAt).toBe(50)
+  })
+
+  it('returns no library results when the only resource is a Board material', async () => {
+    const material: ManagedAttachment = {
+      key: { kind: 'board-material', id: 'material-only' }, source: 'board-material', type: 'material',
+      displayName: 'Material only', mimeType: 'image/svg+xml', byteSize: 99, createdAt: 10, modifiedAt: 11,
+      referenceStatus: 'unknown',
+    }
+    const catalog = new AttachmentCatalog(adapters({ boardMaterials: fixedAdapter('board-material', [material]) }))
+    for (const workspace of [undefined, 'note', 'board'] as const) {
+      expect(await catalog.list({ workspace, sort: 'size', search: 'material' })).toMatchObject({
+        total: 0, items: [], summary: { total: 0, knownBytes: 0, unknownReferenceCount: 0 },
+        indexStatus: { complete: true, sources: { 'board-material': { state: 'ready', itemCount: 1 } } },
+      })
+    }
+    expect(await catalog.list({ type: 'material', source: 'board-material' })).toMatchObject({ total: 0, items: [] })
+    expect(await catalog.hasResourceKey('board-material:material-only')).toBe(true)
   })
 
   it('sorts before pagination with a stable secondary order and unknown values last', async () => {

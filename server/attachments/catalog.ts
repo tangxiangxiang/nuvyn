@@ -234,12 +234,14 @@ export class AttachmentCatalog {
     resources: readonly ManagedAttachment[],
     projection?: AttachmentCatalogReferenceProjection,
   ): ManagedAttachment[] {
-    if (!projection) return [...resources]
     const visible: ManagedAttachment[] = []
     for (const resource of resources) {
+      // The Board material library owns this identity. Keep it in the full
+      // snapshot for lookup and safety, but never project it into this library.
+      if (resource.key.kind === 'board-material') continue
       const key = stableKey(resource)
-      if (projection.isLibraryVisible?.(key) === false) continue
-      const value = projection.get(key)
+      if (projection?.isLibraryVisible?.(key) === false) continue
+      const value = projection?.get(key)
       visible.push(value ? { ...resource, ...value } : resource)
     }
     return visible
