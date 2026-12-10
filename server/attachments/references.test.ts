@@ -236,6 +236,8 @@ describe('Attachment reference index', () => {
 
     const projection = index.getCatalogProjection()!
     expect(projection.get(`asset:${assetId}`)).toEqual({ referenceStatus: 'referenced', referenceCount: 4, ownerCount: 3 })
+    expect(projection.isNoteLinked?.(`asset:${assetId}`)).toBe(true)
+    expect(projection.isNoteLinked?.('asset:unrelated')).toBe(false)
 
     db.prepare('UPDATE boards SET title = ? WHERE id = ?').run('Renamed Board', boardA)
     expect((await index.query({ kind: 'asset', id: assetId })).references.find((reference) => reference.owner.id === boardA)?.owner.title).toBe('Renamed Board')

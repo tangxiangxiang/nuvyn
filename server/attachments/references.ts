@@ -1,3 +1,4 @@
+import type { AttachmentCatalogReferenceProjection } from './catalog.js'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { isPendingNoteImportPath, pendingNoteImportFence } from '../noteImportJournalRead.js'
@@ -495,7 +496,7 @@ export class AttachmentReferenceIndex {
     }
   }
 
-  getCatalogProjection(): { get(resourceKey: string): AttachmentReferenceProjection | undefined } | null {
+  getCatalogProjection(): AttachmentCatalogReferenceProjection | null {
     const snapshot = this.snapshot
     if (!snapshot && !this.activePromise && !this.lastRefreshFailed) return null
     if (!snapshot || this.isSnapshotStale()) {
@@ -557,6 +558,7 @@ export class AttachmentReferenceIndex {
     const resourceKeys = new Set([
       ...snapshot.referencesByResource.keys(),
     ])
+    const noteLinkedResources = new Set<string>()
     const noteCounts = new Map<string, { references: number; owners: Set<string> }>()
     for (const [key, refs] of snapshot.referencesByResource) {
       noteCounts.set(key, {
@@ -582,6 +584,7 @@ export class AttachmentReferenceIndex {
           for (const reference of noteEmbeds) owners.add(`note\0${reference.owner.id}`)
         }
       }
+      if (Array.from(owners).some((owner) => owner.startsWith('note\0'))) noteLinkedResources.add(resourceKey)
       const isMaterial = resourceKey.startsWith('board-material:')
       const boardReferencesRequired = resourceKey.startsWith('asset:')
       const referenced = referenceCount > 0
@@ -597,6 +600,7 @@ export class AttachmentReferenceIndex {
       })
     }
     return {
+      isNoteLinked: (resourceKey) => noteLinkedResources.has(resourceKey),
       get: (resourceKey) => {
         const known = projection.get(resourceKey)
         if (known) return known

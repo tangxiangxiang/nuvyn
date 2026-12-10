@@ -1,0 +1,91 @@
+import { onBeforeUnmount, ref } from 'vue'
+import type { AttachmentCleanupPreview, ManagedAttachment } from '../../../shared/attachmentProtocol'
+import { managedNoteImage } from '../../../shared/managedNoteImage'
+import { previewAttachmentCleanup, quarantineAttachment } from '../../lib/attachments-api'
+import { useConfirm } from '../../composables/useConfirm'
+import { useI18n } from '../../composables/useI18n'
+import { useToast } from '../../composables/useToast'
+
+export function canRecycleAttachment(item: ManagedAttachment): boolean {
+  return item.key.kind === 'vault-file' && Boolean(managedNoteImage(item.key.path))
+}
+
+export function useAttachmentCleanup(onMoved: (count: number) => Promise<void>) {
+  const { t } = useI18n()
+  const toast = useToast()
+  const { confirmCancellable } = useConfirm()
+  const busy = ref(false)
+  const checking = ref(false)
+  const error = ref(false)
+  const result = ref<AttachmentCleanupPreview | null>(null)
+  let cleanupController: AbortController | undefined
+  let cancelConfirm: (() => void) | undefined
+  let disposed = false
+
+  async function recycle(items: ManagedAttachment[]): Promise<void> {
+    if (busy.value) return
+    const targets = items.filter(canRecycleAttachment)
+    if (!targets.length) return
+    busy.value = true
+    checking.value = true
+    error.value = false
+    const controller = new AbortController()
+    cleanupController = controller
+    const eligible: Array<{ item: ManagedAttachment; preview: AttachmentCleanupPreview }> = []
+    let blocked = items.length - targets.length
+    try {
+      for (const item of targets) {
+        if (disposed || controller.signal.aborted) return
+        const preview = await previewAttachmentCleanup(item.key, controller.signal).catch(() => null)
+        if (disposed || controller.signal.aborted) return
+        if (items.length === 1) {
+          result.value = preview
+          error.value = preview === null
+        }
+        if (preview?.quarantineAllowed && preview.quarantineToken) eligible.push({ item, preview })
+        else blocked++
+      }
+      checking.value = false
+      if (!eligible.length) {
+        toast.error(t('attachments.library.cleanup_result', { moved: 0, blocked }))
+        return
+      }
+      const confirmation = confirmCancellable(t('attachments.trash.confirm'),
+        t('attachments.library.cleanup_confirm', { eligible: eligible.length, blocked }) + '\n' + t('attachments.trash.warning'),
+        { confirmLabel: t('attachments.trash.quarantine'), destructive: true })
+      cancelConfirm = confirmation.cancel
+      const approved = await confirmation.promise
+      cancelConfirm = undefined
+      if (!approved || disposed || controller.signal.aborted) return
+      let moved = 0
+      for (const entry of eligible) {
+        if (disposed || controller.signal.aborted) return
+        try {
+          // Batch preflights and each move can supersede the index snapshot behind
+          // every older token. Get a fresh token immediately before each write.
+          const preview = eligible.length === 1 && targets.length === 1 ? entry.preview
+            : await previewAttachmentCleanup(entry.item.key, controller.signal)
+          if (disposed || controller.signal.aborted) return
+          if (!preview.quarantineAllowed || !preview.quarantineToken) { blocked++; continue }
+          await quarantineAttachment(preview.quarantineToken)
+          moved++
+        } catch { blocked++ }
+      }
+      if (disposed) return
+      toast[blocked ? 'error' : 'success'](t('attachments.library.cleanup_result', { moved, blocked }))
+      await onMoved(moved)
+    } finally {
+      busy.value = false
+      checking.value = false
+    }
+  }
+
+
+  onBeforeUnmount(() => {
+    disposed = true
+    cleanupController?.abort()
+    cancelConfirm?.()
+  })
+
+  return { busy, checking, error, result, recycle }
+}

@@ -6,6 +6,10 @@ export const ATTACHMENT_SOURCES = [
   'board-material',
 ] as const
 
+export const ATTACHMENT_WORKSPACES = ['note', 'board'] as const
+export const ATTACHMENT_SORTS = ['name', 'created', 'modified', 'size'] as const
+export type AttachmentWorkspace = typeof ATTACHMENT_WORKSPACES[number]
+export type AttachmentSort = typeof ATTACHMENT_SORTS[number]
 export type AttachmentSource = typeof ATTACHMENT_SOURCES[number]
 export type AttachmentResourceType = 'image' | 'file' | 'material'
 export type AttachmentReferenceStatus = 'referenced' | 'unreferenced' | 'unknown'
@@ -175,10 +179,14 @@ export interface AttachmentPage {
   limit: number
   summary: AttachmentSummary
   indexStatus: AttachmentIndexStatus
+  /** Whether cross-workspace Note links could be classified from the current index. */
+  noteLinksComplete?: boolean
 }
 
 export interface AttachmentListQuery {
   search?: string
+  workspace?: AttachmentWorkspace
+  sort?: AttachmentSort
   type?: AttachmentResourceType
   source?: AttachmentSource
   referenceStatus?: AttachmentReferenceStatus

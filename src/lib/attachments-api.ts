@@ -30,6 +30,8 @@ export async function restoreAttachment(id: string): Promise<void> {
 
 function queryString(query: AttachmentListQuery): string {
   const params = new URLSearchParams()
+  if (query.workspace) params.set('workspace', query.workspace)
+  if (query.sort) params.set('sort', query.sort)
   if (query.search) params.set('search', query.search)
   if (query.type) params.set('type', query.type)
   if (query.source) params.set('source', query.source)

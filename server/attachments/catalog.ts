@@ -34,6 +34,7 @@ interface CatalogSnapshot {
 }
 
 export interface AttachmentCatalogReferenceProjection {
+  isNoteLinked?(resourceKey: string): boolean
   get(resourceKey: string): Pick<ManagedAttachment, 'referenceStatus' | 'referenceCount' | 'ownerCount'> | undefined
 }
 
@@ -176,6 +177,8 @@ export class AttachmentCatalog {
     const resources = this.projectResources(snapshot.resources, projection)
     const search = query.search?.trim().toLocaleLowerCase() ?? ''
     const filtered = resources.filter((resource) => {
+      if (query.workspace === 'note' && resource.source !== 'vault-file' && !projection?.isNoteLinked?.(stableKey(resource))) return false
+      if (query.workspace === 'board' && resource.source === 'vault-file') return false
       if (query.type && resource.type !== query.type) return false
       if (query.source && resource.source !== query.source) return false
       if (query.referenceStatus && resource.referenceStatus !== query.referenceStatus) return false
@@ -185,6 +188,11 @@ export class AttachmentCatalog {
       return `${resource.displayName ?? ''}\n${pathOrId}\n${resource.mimeType ?? ''}`.toLocaleLowerCase().includes(search)
         || key.toLocaleLowerCase().includes(search)
     })
+    const sort = query.sort
+    if (sort && sort !== 'name') {
+      const field = sort === 'created' ? 'createdAt' : sort === 'modified' ? 'modifiedAt' : 'byteSize'
+      filtered.sort((left, right) => (right[field] ?? -1) - (left[field] ?? -1) || compareResources(left, right))
+    }
     const offset = query.offset ?? 0
     const limit = query.limit ?? 30
     const status = this.getIndexStatus()

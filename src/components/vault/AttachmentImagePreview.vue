@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
-import { NButton, NSpin } from 'naive-ui'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { NButton, NIcon, NSpin } from 'naive-ui'
+import { Photo } from '@vicons/tabler'
 import { useI18n } from '../../composables/useI18n'
 import { fetchAttachmentPreview } from '../../lib/attachmentPreview'
 import type { ManagedAttachment } from '../../../shared/attachmentProtocol'
@@ -8,6 +9,7 @@ import type { ManagedAttachment } from '../../../shared/attachmentProtocol'
 const props = defineProps<{
   item: ManagedAttachment
   compact?: boolean
+  lazy?: boolean
 }>()
 const { t } = useI18n()
 const loading = ref(false)
@@ -15,6 +17,20 @@ const error = ref(false)
 const objectUrl = ref<string | null>(null)
 let controller: AbortController | null = null
 let requestSequence = 0
+const viewportTarget = ref<HTMLElement | null>(null)
+const hasEntered = ref(!props.lazy)
+let observer: IntersectionObserver | undefined
+
+onMounted(() => {
+  if (!props.lazy || !viewportTarget.value) return
+  if (typeof IntersectionObserver === 'undefined') return
+  observer = new IntersectionObserver((entries) => {
+    if (!entries.some((entry) => entry.isIntersecting)) return
+    hasEntered.value = true
+    observer?.disconnect()
+  }, { rootMargin: '96px' })
+  observer.observe(viewportTarget.value)
+})
 
 function clearObjectUrl(): void {
   if (!objectUrl.value) return
@@ -48,11 +64,12 @@ function onPreviewImageError(event: Event): void {
   clearObjectUrl()
 }
 
-watch(() => `${props.item.key.kind}:${props.item.key.kind === 'vault-file' ? props.item.key.path : props.item.key.id}:${props.item.modifiedAt ?? ''}:${props.item.byteSize ?? ''}`, () => {
-  void loadPreview()
+watch(() => `${hasEntered.value}:${props.item.key.kind}:${props.item.key.kind === 'vault-file' ? props.item.key.path : props.item.key.id}:${props.item.modifiedAt ?? ''}:${props.item.byteSize ?? ''}`, () => {
+  if (hasEntered.value) void loadPreview()
 }, { immediate: true })
 
 onBeforeUnmount(() => {
+  observer?.disconnect()
   requestSequence += 1
   controller?.abort()
   clearObjectUrl()
@@ -60,8 +77,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="attachment-image-preview" :class="{ 'is-compact': compact }" :aria-busy="loading">
-    <div v-if="loading" class="attachment-image-preview-state" role="status"><NSpin size="small" /><span>{{ t('attachments.preview.loading') }}</span></div>
+  <div ref="viewportTarget" class="attachment-image-preview" :class="{ 'is-compact': compact }" :aria-busy="loading">
+    <div v-if="compact && (loading || error || !objectUrl)" class="attachment-preview-placeholder" aria-hidden="true"><NIcon><Photo /></NIcon></div>
+    <div v-else-if="loading" class="attachment-image-preview-state" role="status"><NSpin size="small" /><span>{{ t('attachments.preview.loading') }}</span></div>
     <div v-else-if="error" class="attachment-image-preview-state is-error" role="status">
       <span>{{ t('attachments.preview.failed') }}</span>
       <NButton size="tiny" quaternary @click="loadPreview">{{ t('attachments.preview.retry') }}</NButton>
@@ -73,7 +91,9 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .attachment-image-preview { min-height: 140px; display: grid; place-items: center; overflow: hidden; border: 1px solid var(--settings-border); border-radius: 8px; background: color-mix(in srgb, var(--settings-card) 88%, var(--settings-muted)); }
-.attachment-image-preview.is-compact { min-height: 110px; }
+.attachment-image-preview.is-compact { width: 100%; height: 100%; min-height: 0; border: 0; border-radius: 0; background: transparent; }
+.attachment-image-preview.is-compact img { width: 100%; height: 100%; max-height: 100%; }
+.attachment-preview-placeholder { color: var(--settings-muted); font-size: 1.2rem; }
 .attachment-image-preview img { display: block; max-width: 100%; max-height: min(34vh, 420px); object-fit: contain; }
 .attachment-image-preview-state { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 20px; color: var(--settings-muted); font-size: .8rem; text-align: center; }
 .attachment-image-preview-state.is-error { color: var(--settings-danger); }

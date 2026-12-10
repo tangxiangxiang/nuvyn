@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NButton, NEmpty, NInput, NSpin } from 'naive-ui'
+import { NButton, NEmpty, NInput, NModal, NSpin } from 'naive-ui'
 import { useI18n } from '../../composables/useI18n'
 import { useToast } from '../../composables/useToast'
 import { listAttachmentTrash, restoreAttachment } from '../../lib/attachments-api'
@@ -70,27 +70,31 @@ onBeforeUnmount(() => { sequence += 1; controller?.abort(); if (searchTimer) cle
 <template>
   <section class="attachment-trash" :aria-label="t('attachments.trash.title')">
     <NInput v-model:value="search" clearable :placeholder="t('attachments.search_placeholder')" :aria-label="t('attachments.search')" />
-    <p>{{ t('attachments.trash.storage') }}: {{ size(page?.knownBytes ?? 0) }}</p>
     <div v-if="loading" role="status"><NSpin size="small" /></div>
     <div v-if="failed" role="alert">{{ t('attachments.trash.failed') }} <NButton size="small" @click="load()">{{ t('attachments.retry') }}</NButton></div>
     <NEmpty v-else-if="page?.total === 0" :description="t('attachments.trash.empty')" />
     <div v-if="page && !failed" class="trash-content">
       <div class="trash-list" role="list">
         <button v-for="item in page.items" :key="item.id" type="button" role="listitem" :aria-pressed="selectedId === item.id" :disabled="loading || busy" @click="selectedId = item.id">
-          <strong>{{ item.path }}</strong><small>{{ date(item.recycledAt) }} · {{ size(item.byteSize) }}</small>
+          <strong :title="item.path">{{ item.path.split('/').at(-1) }}</strong><small>{{ date(item.recycledAt) }} · {{ size(item.byteSize) }}</small>
         </button>
       </div>
-      <aside v-if="selected" class="trash-detail">
+      <NModal :show="Boolean(selected)" preset="card" :z-index="10000" class="attachment-library-overlay" :title="selected?.path.split('/').at(-1)"
+        style="width: min(680px, calc(100vw - 24px))" :closable="!busy" :mask-closable="!busy" :close-on-esc="!busy"
+        @update:show="(open) => { if (!open && !busy) selectedId = '' }">
+        <div v-if="selected" class="trash-detail">
         <AttachmentImagePreview :item="previewItem(selected)" />
         <p class="trash-path">{{ selected.path }}</p>
         <p>{{ t('attachments.trash.date') }}: {{ date(selected.recycledAt) }}</p>
         <p>{{ size(selected.byteSize) }}</p>
         <p v-if="selected.state !== 'trashed'">{{ t('attachments.trash.pending') }}</p>
         <NButton size="small" :loading="busy" :disabled="loading || busy || selected.state !== 'trashed'" @click="restore">{{ t('attachments.trash.restore') }}</NButton>
-      </aside>
+        </div>
+      </NModal>
     </div>
-    <footer v-if="page && page.total > 0">
-      <span>{{ t('attachments.range', { start: page.offset + 1, end: Math.min(page.total, page.offset + page.limit), total: page.total }) }}</span>
+    <footer v-if="page">
+      <span>{{ t('attachments.trash.storage') }}: {{ size(page.knownBytes) }}</span>
+      <span>{{ t('attachments.range', { start: page.total ? page.offset + 1 : 0, end: Math.min(page.total, page.offset + page.limit), total: page.total }) }}</span>
       <NButton size="tiny" :disabled="offset === 0 || loading || busy" @click="load(Math.max(0, offset - 30))">{{ t('attachments.previous') }}</NButton>
       <NButton size="tiny" :disabled="offset + 30 >= page.total || loading || busy" @click="load(offset + 30)">{{ t('attachments.next') }}</NButton>
     </footer>
@@ -99,12 +103,12 @@ onBeforeUnmount(() => { sequence += 1; controller?.abort(); if (searchTimer) cle
 
 <style scoped>
 .attachment-trash { min-width: 0; }
-.trash-content { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.trash-content { display: flex; flex-direction: column; gap: 12px; }
 .trash-list, .trash-detail { min-width: 0; }
 .trash-list button { display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 12px; text-align: start; background: transparent; color: var(--settings-text); border: 0; border-bottom: 1px solid var(--settings-border); cursor: pointer; }
 .trash-list button[aria-pressed="true"] { background: var(--settings-card); }
 .trash-list strong, .trash-path { overflow-wrap: anywhere; }
 .trash-list small { color: var(--settings-muted); }
 footer { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding-block: 12px; }
-@media (max-width: 600px) { .trash-content { grid-template-columns: minmax(0, 1fr); } }
+
 </style>

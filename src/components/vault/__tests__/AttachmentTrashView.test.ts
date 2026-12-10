@@ -42,7 +42,7 @@ function deferred<T>() {
 }
 async function select(state: AttachmentTrashItem['state'] = 'trashed'): Promise<VueWrapper> {
   mocks.list.mockResolvedValue(trashPage(state))
-  wrapper = mount(AttachmentTrashView)
+  wrapper = mount(AttachmentTrashView, { global: { stubs: { teleport: true, Modal: { props: ['show'], template: '<section v-if="show"><slot /></section>' } } } })
   await flushPromises()
   await wrapper.get('.trash-list button').trigger('click')
   return wrapper
@@ -148,7 +148,7 @@ describe('AttachmentTrashView restore eligibility', () => {
 
   it('does not expose a restore action without a selected item or after the active list becomes empty', async () => {
     mocks.list.mockResolvedValue(emptyPage())
-    wrapper = mount(AttachmentTrashView)
+    wrapper = mount(AttachmentTrashView, { global: { stubs: { teleport: true, Modal: { props: ['show'], template: '<section v-if="show"><slot /></section>' } } } })
     await flushPromises()
     expect(wrapper.find('.trash-detail').exists()).toBe(false)
     expect(mocks.restore).not.toHaveBeenCalled()

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useConfirm } from '../../../composables/useConfirm'
 import { useI18n } from '../../../composables/useI18n'
 import SettingsAttachmentManagerSection from '../SettingsAttachmentManagerSection.vue'
 import type {
@@ -15,6 +16,7 @@ const refreshAttachmentIndex = vi.fn()
 const refreshAttachmentReferences = vi.fn()
 const queryAttachmentReferences = vi.fn()
 const previewAttachmentCleanup = vi.fn()
+const quarantineAttachment = vi.fn()
 const listAttachmentAudit = vi.fn()
 const toastSuccess = vi.fn()
 const toastError = vi.fn()
@@ -27,8 +29,8 @@ vi.mock('../../../lib/attachments-api', () => ({
   queryAttachmentReferences: (...args: unknown[]) => queryAttachmentReferences(...args),
   previewAttachmentCleanup: (...args: unknown[]) => previewAttachmentCleanup(...args),
   listAttachmentAudit: (...args: unknown[]) => listAttachmentAudit(...args),
-  listAttachmentTrash: vi.fn().mockResolvedValue({ items: [], total: 0, knownBytes: 0, offset: 0, limit: 30 }),
-  quarantineAttachment: vi.fn(),
+  listAttachmentTrash: async () => ({ items: [], total: 0, knownBytes: 0, offset: 0, limit: 30 }),
+  quarantineAttachment: (...args: unknown[]) => quarantineAttachment(...args),
   restoreAttachment: vi.fn(),
 }))
 
@@ -153,7 +155,8 @@ function deferred<T>() {
 
 beforeEach(() => {
   useI18n().setLocale('zh')
-  vi.clearAllMocks()
+  vi.resetAllMocks()
+  quarantineAttachment.mockResolvedValue(undefined)
   listAttachments.mockResolvedValue(page([vaultFile, asset]))
   refreshAttachmentIndex.mockResolvedValue({ indexStatus: { ready: true } })
   refreshAttachmentReferences.mockResolvedValue(referencePage())
@@ -169,9 +172,19 @@ afterEach(() => {
 })
 
 function mountManager() {
-  const wrapper = mount(SettingsAttachmentManagerSection, { attachTo: document.body })
+  const wrapper = mount(SettingsAttachmentManagerSection, {
+    attachTo: document.body,
+    global: { stubs: { teleport: true, Modal: { props: ['show'], template: '<section v-if="show" role="dialog"><slot /></section>' } } },
+  })
   wrappers.push(wrapper)
   return wrapper
+}
+
+async function expand(selector: string) {
+  const detail = document.querySelector<HTMLDetailsElement>(selector)!
+  detail.open = true
+  detail.dispatchEvent(new Event('toggle'))
+  await flushPromises()
 }
 
 describe('SettingsAttachmentManagerSection', () => {
@@ -180,8 +193,12 @@ describe('SettingsAttachmentManagerSection', () => {
     await flushPromises()
 
     expect(document.body.textContent).toContain('附件管理')
-    expect(document.body.textContent).toContain('未命名图片 · 12345678')
-    expect(document.body.textContent).toContain('引用待确认')
+    expect(document.body.textContent).toContain('未命名图片')
+    expect(document.body.textContent).not.toContain('12345678')
+    expect(document.body.textContent).not.toContain('引用待确认')
+    expect(document.querySelector('.attachment-resource-list')?.classList.contains('is-grid')).toBe(true)
+    expect(document.querySelector('.attachment-detail-panel')).toBeNull()
+    expect(queryAttachmentReferences).not.toHaveBeenCalled()
     expect(document.body.querySelectorAll('.attachment-resource-row')).toHaveLength(2)
     expect(Array.from(document.body.querySelectorAll('button')).some((button) => /删除/.test(button.textContent ?? ''))).toBe(false)
     expect(Array.from(document.body.querySelectorAll('button')).some((button) => /上传图片到笔记附件库/.test(button.textContent ?? ''))).toBe(true)
@@ -190,6 +207,8 @@ describe('SettingsAttachmentManagerSection', () => {
       .find((button) => button.textContent?.includes('diagram.png'))!
     row.click()
     await flushPromises()
+    await expand('.attachment-reference-section')
+    await expand('.attachment-detail-panel details')
     expect(document.body.textContent).toContain('inbox/assets/diagram.png')
     expect(document.body.textContent).toContain('待确认')
     expect(document.body.querySelector('.attachment-copy')).not.toBeNull()
@@ -214,6 +233,7 @@ describe('SettingsAttachmentManagerSection', () => {
       .find((button) => button.textContent?.includes('diagram.png'))!
     row.click()
     await flushPromises()
+    await expand('.attachment-reference-section')
 
     expect(document.body.textContent).toContain('Using note')
     expect(document.body.textContent).toContain('经由 Shared note')
@@ -248,9 +268,11 @@ describe('SettingsAttachmentManagerSection', () => {
       .find((button) => button.textContent?.includes('diagram.png'))!
     resourceRow.click()
     await flushPromises()
+    await expand('.attachment-reference-section')
     expect(wrapper.findAll('.attachment-reference-row')).toHaveLength(1)
 
     refreshAttachmentReferences.mockRejectedValueOnce(new Error('reference scan offline'))
+    await expand('.attachment-audit')
     await wrapper.get('.attachment-refresh').trigger('click')
     await flushPromises()
 
@@ -282,6 +304,7 @@ describe('SettingsAttachmentManagerSection', () => {
       .find((button) => button.textContent?.includes('diagram.png'))!
     resourceRow.click()
     await flushPromises()
+    await expand('.attachment-reference-section')
 
     expect(wrapper.findAll('.attachment-reference-row')).toHaveLength(1)
     expect(wrapper.find('.attachment-reference-source').exists()).toBe(false)
@@ -304,6 +327,7 @@ describe('SettingsAttachmentManagerSection', () => {
       .find((button) => button.textContent?.includes('diagram.png'))!
     resourceRow.click()
     await flushPromises()
+    await expand('.attachment-reference-section')
 
     expect(wrapper.find('.attachment-reference-row').exists()).toBe(true)
     expect(wrapper.find('.attachment-reference-source').exists()).toBe(false)
@@ -317,8 +341,10 @@ describe('SettingsAttachmentManagerSection', () => {
     const rows = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.attachment-resource-row'))
     rows[0]?.click()
     await flushPromises()
+    await expand('.attachment-reference-section')
     rows[1]?.click()
     await flushPromises()
+    await expand('.attachment-reference-section')
 
     late.resolve(referencePage([{
       owner: { kind: 'note', id: 'inbox/stale', title: 'Stale reference' },
@@ -332,6 +358,30 @@ describe('SettingsAttachmentManagerSection', () => {
     expect(wrapper.text()).not.toContain('Stale reference')
   })
 
+  it('automatically checks cleanup, asks before moving, and never moves blocked candidates', async () => {
+    const managed = { ...vaultFile, key: { kind: 'vault-file' as const, path: 'attachments/images/12345678-1234-4234-8234-123456789abc.png' } }
+    const blocked = { ...managed, key: { kind: 'vault-file' as const, path: 'attachments/images/12345678-1234-4234-8234-123456789abd.png' } }
+    listAttachments.mockResolvedValue(page([managed, blocked, asset]))
+    previewAttachmentCleanup.mockResolvedValueOnce({ ...riskPreview, resource: managed.key, quarantineAllowed: true, quarantineToken: 'old' })
+      .mockResolvedValueOnce({ ...riskPreview, resource: blocked.key, stale: true, quarantineAllowed: false })
+      .mockResolvedValueOnce({ ...riskPreview, resource: managed.key, quarantineAllowed: true, quarantineToken: 'new' })
+    const wrapper = mountManager()
+    await flushPromises()
+    await wrapper.findAll('.attachment-resource-row')[0]!.trigger('click', { ctrlKey: true })
+    await wrapper.findAll('.attachment-resource-row')[1]!.trigger('click', { shiftKey: true })
+    expect(wrapper.text()).toContain('已选 2 项')
+    await wrapper.get('.attachment-batch .attachment-recycle').trigger('click')
+    await flushPromises()
+    expect(previewAttachmentCleanup.mock.calls.map(([key]) => key)).toEqual([managed.key, blocked.key])
+    expect(quarantineAttachment).not.toHaveBeenCalled()
+    const { queue, answer } = useConfirm()
+    expect(queue.value[0]?.detail).toContain('跳过 1 项')
+    answer(queue.value[0]!.id, true)
+    await flushPromises()
+    expect(quarantineAttachment).toHaveBeenCalledExactlyOnceWith('new')
+    expect(toastError).toHaveBeenCalledWith('已移入回收站 1 项；1 项无法移入。')
+  })
+
   it('sends the search filter to the server', async () => {
     const wrapper = mountManager()
     await flushPromises()
@@ -339,7 +389,7 @@ describe('SettingsAttachmentManagerSection', () => {
     await search.setValue('diagram')
     await new Promise((resolve) => setTimeout(resolve, 220))
     await flushPromises()
-    expect(listAttachments).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'diagram', offset: 0, limit: 30 }))
+    expect(listAttachments).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'diagram', offset: 0, limit: 30 }), expect.any(AbortSignal))
   })
 
   it('distinguishes a truly empty catalog from a request failure', async () => {
@@ -372,7 +422,7 @@ describe('SettingsAttachmentManagerSection', () => {
     const alert = wrapper.get('[role="alert"]')
     expect(alert.text()).toContain('加载失败，当前显示的是上一次成功获取的结果')
     expect(wrapper.findAll('.attachment-resource-row')).toHaveLength(2)
-    expect(listAttachments).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'missing-resource', offset: 0, limit: 30 }))
+    expect(listAttachments).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'missing-resource', offset: 0, limit: 30 }), expect.any(AbortSignal))
 
     listAttachments.mockResolvedValueOnce(page([vaultFile]))
     await alert.get('button').trigger('click')
@@ -387,6 +437,7 @@ describe('SettingsAttachmentManagerSection', () => {
     await flushPromises()
     refreshAttachmentIndex.mockRejectedValueOnce(new Error('offline'))
 
+    await expand('.attachment-audit')
     await wrapper.get('.attachment-refresh').trigger('click')
     await flushPromises()
 
@@ -403,6 +454,7 @@ describe('SettingsAttachmentManagerSection', () => {
     refreshAttachmentIndex.mockResolvedValueOnce({ indexStatus: { ready: true } })
     listAttachments.mockRejectedValueOnce(new Error('list endpoint offline'))
 
+    await expand('.attachment-audit')
     await wrapper.get('.attachment-refresh').trigger('click')
     await flushPromises()
 
@@ -443,7 +495,7 @@ describe('SettingsAttachmentManagerSection', () => {
     await wrapper.get('.n-input input').setValue('newer')
     await new Promise((resolve) => setTimeout(resolve, 220))
     await flushPromises()
-    expect(listAttachments).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'newer' }))
+    expect(listAttachments).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'newer' }), expect.any(AbortSignal))
 
     older.resolve(page([asset]))
     await flushPromises()

@@ -15,7 +15,7 @@ import {
   attachmentResourceStableKey,
   type AttachmentReferenceIndex,
 } from './references.js'
-import type { AttachmentResourceKey } from '../../shared/attachmentProtocol.js'
+import { ATTACHMENT_SORTS, ATTACHMENT_WORKSPACES, type AttachmentResourceKey, type AttachmentSort, type AttachmentWorkspace } from '../../shared/attachmentProtocol.js'
 import { listAttachmentOperations } from './audit.js'
 import { AttachmentTrash } from './trash.js'
 import { managedNoteImage } from './managedNoteImage.js'
@@ -92,6 +92,14 @@ function parseListQuery(url: URL) {
   if (search !== undefined && search.length > 200) {
     throw new ApiRequestError('ATTACHMENT_QUERY_INVALID', 400, 'search must be at most 200 characters')
   }
+  const workspace = url.searchParams.get('workspace') ?? undefined
+  const sort = url.searchParams.get('sort') ?? undefined
+  if (workspace !== undefined && !ATTACHMENT_WORKSPACES.some((v) => v === workspace)) {
+    throw new ApiRequestError('ATTACHMENT_QUERY_INVALID', 400, 'workspace is not supported')
+  }
+  if (sort !== undefined && !ATTACHMENT_SORTS.some((v) => v === sort)) {
+    throw new ApiRequestError('ATTACHMENT_QUERY_INVALID', 400, 'sort is not supported')
+  }
   const type = url.searchParams.get('type') ?? undefined
   const source = url.searchParams.get('source') ?? undefined
   const referenceStatus = url.searchParams.get('referenceStatus') ?? undefined
@@ -108,6 +116,8 @@ function parseListQuery(url: URL) {
   if (limit < 1) throw new ApiRequestError('ATTACHMENT_QUERY_INVALID', 400, 'limit must be at least 1')
   return {
     search,
+    workspace: workspace as AttachmentWorkspace | undefined,
+    sort: sort as AttachmentSort | undefined,
     type: type as 'image' | 'file' | 'material' | undefined,
     source: source as 'board-asset' | 'vault-file' | 'board-material' | undefined,
     referenceStatus: referenceStatus as 'referenced' | 'unreferenced' | 'unknown' | undefined,
@@ -212,8 +222,18 @@ export function createAttachmentRoutes(
   routes.get('/', async (c) => {
     try {
       const index = resolveIndex()
-      const projection = index.getCatalogProjection() as AttachmentCatalogReferenceProjection | null
-      const result = await resolveCatalog().list(parseListQuery(new URL(c.req.url)), projection ?? undefined)
+      const query = parseListQuery(new URL(c.req.url))
+      // A Note filter needs verified cross-workspace links even if nobody
+      // has opened reference details in this process yet.
+      if (query.workspace === 'note') {
+        try { await index.ensureReady() } catch { /* Vault sources remain browseable if reference indexing is unavailable. */ }
+      }
+      const projection = index.getCatalogProjection()
+      const result = await resolveCatalog().list(query, projection ?? undefined)
+      if (query.workspace === 'note') {
+        const status = index.getStatus()
+        result.noteLinksComplete = status.state === 'ready' && status.complete === true
+      }
       c.header('Cache-Control', 'no-store')
       return c.json(result)
     } catch (error) {

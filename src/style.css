@@ -3353,7 +3353,7 @@ main.container.auth-page-shell {
   .diary-life-dialog.n-card { background: var(--bg-soft); }
 }
 
-.settings-modal {
+:is(.settings-modal, .attachment-library-overlay) {
   --settings-surface: color-mix(in srgb, var(--bg-soft) 78%, transparent);
   --settings-sidebar: color-mix(in srgb, var(--bg-soft) 64%, transparent);
   --settings-card: color-mix(in srgb, var(--bg-soft) 42%, transparent);
@@ -3367,6 +3367,9 @@ main.container.auth-page-shell {
   --settings-danger: #dc4c4c;
   --settings-success: #15803d;
   --settings-warning: #d97706;
+}
+
+.settings-modal {
   width: min(1180px, calc(100vw - 64px));
   /* Keep every settings section on the same compact canvas. The detail
      pane owns scrolling, so longer editor/metadata content cannot resize

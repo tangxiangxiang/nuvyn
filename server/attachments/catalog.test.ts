@@ -343,3 +343,25 @@ describe('AttachmentCatalog', () => {
     expect(scan).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('attachment library query before pagination', () => {
+  it('shows a linked Board image in both workspaces without duplicating it in All', async () => {
+    const linked = { ...asset('shared'), displayName: 'A', byteSize: 15 }
+    const boardOnly = { ...asset('board-only'), displayName: 'B', byteSize: 3 }
+    const imported: ManagedAttachment = {
+      ...linked, source: 'vault-file', key: { kind: 'vault-file', path: 'inbox/chart.png' },
+      displayName: 'Chart', byteSize: 35, modifiedAt: 4,
+    }
+    const projection = { get: () => undefined, isNoteLinked: (key: string) => key === 'asset:shared' }
+    const catalog = new AttachmentCatalog(adapters({
+      boardAssets: fixedAdapter('board-asset', [linked, boardOnly]),
+      vaultFiles: fixedAdapter('vault-file', [imported]),
+    }))
+    expect((await catalog.list({}, projection)).items).toEqual([linked, boardOnly, imported])
+    expect((await catalog.list({ workspace: 'board' }, projection)).items).toEqual([linked, boardOnly])
+    const first = await catalog.list({ workspace: 'note', sort: 'size', limit: 1 }, projection)
+    expect(first.items).toEqual([imported])
+    expect(first.total).toBe(2)
+    expect((await catalog.list({ workspace: 'note', sort: 'size', limit: 1, offset: 1 }, projection)).items).toEqual([linked])
+  })
+})

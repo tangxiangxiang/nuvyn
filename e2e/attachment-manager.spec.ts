@@ -1,3 +1,4 @@
+import { gotoVaultReady, openDoc } from './helpers/edit-program'
 import { openStorageSettings } from './helpers/settings'
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
@@ -10,7 +11,7 @@ const PREVIEW_PNG = Buffer.from(
   'base64',
 )
 
-test('Attachment Manager lists real sources, filters, refreshes, and preserves the open editor', async ({ page, request }) => {
+test('Attachment Manager lists real sources, filters, refreshes, and preserves the open editor', async ({ page, request }, testInfo) => {
   const runId = randomUUID()
   const notePath = `inbox/attachment-manager-note-${runId}`
   const assetId = randomUUID()
@@ -116,7 +117,8 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     expect(material.status(), await material.text()).toBe(201)
     materialId = (await material.json() as { id: string }).id
 
-    await page.goto(`/vault/${notePath}`)
+    await gotoVaultReady(page)
+    await openDoc(page, notePath)
     const editor = page.locator('.editor-pane .monaco-editor').first()
     await expect(editor).toBeVisible()
     await expect(page.locator('.editor-pane .monaco-editor .view-lines')).toContainText('Attachment manager editor state')
@@ -132,18 +134,27 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     await expect(settings.locator('#attachment-manager-title')).toBeVisible()
     await expect(settings.locator('.attachment-resource-row').filter({ hasText: initialFileName })).toBeVisible()
     await expect(settings.locator('.attachment-resource-row').filter({ hasText: materialName })).toBeVisible()
-    await expect(settings.getByText(new RegExp(`(?:未命名图片|Unnamed image) · ${assetId.slice(0, 8)}`), { exact: true })).toBeVisible()
-    expect(assetPreviewRequests).toBe(0)
+    await expect(settings.getByText(/^(?:未命名图片|Unnamed image)$/)).toBeVisible()
+    await expect(settings.locator('.attachment-resource-list')).toHaveClass(/is-grid/)
+    await expect(settings.locator('.attachment-resource-row').filter({ hasText: /未命名图片|Unnamed image/ }).locator('img')).toBeVisible()
+    if (process.env.NUVYN_CAPTURE_ATTACHMENT_SCREENSHOTS === '1') await settings.screenshot({ path: testInfo.outputPath('attachment-library-grid.png') })
+    await expect(page.locator('.attachment-preview-dialog .attachment-detail-panel')).toHaveCount(0)
     await expect(settings.getByRole('button', { name: /删除|Delete/ })).toHaveCount(0)
     await expect(settings.getByRole('button', { name: /上传图片到笔记附件库|Upload image to Note library/ })).toBeVisible()
 
     await settings.locator('.attachment-resource-row').filter({ hasText: initialFileName }).click()
-    await expect(settings.locator('.attachment-detail-panel')).toContainText(`inbox/${initialFileName}`)
-    await expect(settings.locator('.attachment-detail-panel')).toContainText(/未发现引用|No references found/)
-    await expect(settings.getByRole('button', { name: /复制 ID \/ 路径|Copy ID \/ path/ })).toBeVisible()
+    const preview = page.locator('.attachment-preview-dialog')
+    await preview.locator('.attachment-technical-toggle').click()
+    await preview.locator('.attachment-references-toggle').click()
+    await expect(preview.locator('.attachment-detail-panel')).toContainText(`inbox/${initialFileName}`)
+    await expect(page.locator('.attachment-preview-dialog .attachment-detail-panel')).toContainText(/当前已检查范围内没有发现引用|No references were found in the checked current scope/)
+    await expect(preview.getByRole('button', { name: /复制 ID \/ 路径|Copy ID \/ path/ })).toBeVisible()
 
     // The catalog is a snapshot: a subsequent on-disk file appears after the
     // explicit refresh, not during ordinary pagination/search.
+    await page.keyboard.press('Escape')
+    await expect(preview).toBeHidden()
+    await settings.locator('.attachment-audit > summary').click()
     await fs.writeFile(refreshedFilePath, 'new file after initial snapshot')
     await settings.getByRole('button', { name: /刷新目录|Refresh catalog/ }).click()
     await expect(settings.locator('.attachment-resource-row').filter({ hasText: refreshedFileName })).toBeVisible()
@@ -151,21 +162,26 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     await settings.locator('.attachment-toolbar input').fill(assetId.slice(0, 12))
     await expect(settings.locator('.attachment-resource-row')).toHaveCount(1)
     await settings.locator('.attachment-resource-row').click()
-    await expect(settings.locator('.attachment-detail-panel')).toContainText(assetId)
-    await expect(settings.locator('.attachment-detail-panel img')).toBeVisible()
-    await expect.poll(() => settings.locator('.attachment-detail-panel img').evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
-    await expect.poll(() => assetPreviewRequests).toBe(1)
-    await expect(settings.locator('.attachment-reference-row')).toHaveCount(3)
-    const boardSceneReference = settings.locator('.attachment-reference-row').filter({ hasText: /画布资源|canvas asset/ })
-    const boardThumbnailReference = settings.locator('.attachment-reference-row').filter({ hasText: /缩略图|thumbnail/ })
+    await preview.locator('.attachment-technical-toggle').click()
+    await expect(page.locator('.attachment-preview-dialog .attachment-detail-panel')).toContainText(assetId)
+    await expect(page.locator('.attachment-preview-dialog .attachment-detail-panel img')).toBeVisible()
+    await expect.poll(() => page.locator('.attachment-preview-dialog .attachment-detail-panel img').evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+    await expect.poll(() => assetPreviewRequests).toBeGreaterThan(0)
+    if (process.env.NUVYN_CAPTURE_ATTACHMENT_SCREENSHOTS === '1') await preview.screenshot({ path: testInfo.outputPath('attachment-library-preview.png') })
+    await preview.locator('.attachment-references-toggle').click()
+    await expect(page.locator('.attachment-preview-dialog .attachment-reference-row')).toHaveCount(3)
+    const boardSceneReference = page.locator('.attachment-preview-dialog .attachment-reference-row').filter({ hasText: /画布资源|canvas asset/ })
+    const boardThumbnailReference = page.locator('.attachment-preview-dialog .attachment-reference-row').filter({ hasText: /缩略图|thumbnail/ })
     await expect(boardSceneReference).toHaveCount(1)
     await expect(boardSceneReference).toContainText(boardTitle)
     await expect(boardThumbnailReference).toHaveCount(1)
     await expect(boardThumbnailReference).toContainText(boardTitle)
-    const embeddedNote = settings.locator('.attachment-reference-row').filter({ hasText: 'Attachment reference consumer' })
+    const embeddedNote = page.locator('.attachment-preview-dialog .attachment-reference-row').filter({ hasText: 'Attachment reference consumer' })
     await expect(embeddedNote).toContainText(/Board 嵌入|Board embed/)
     await expect(embeddedNote).toContainText(/间接使用|indirect/)
 
+    await page.keyboard.press('Escape')
+    await expect(preview).toBeHidden()
     await settings.getByRole('button', { name: /返回设置|Back to settings/ }).click()
     await expect(settings.locator('.settings-nav')).toBeVisible()
     await settings.getByRole('button', { name: /关闭|Close/ }).click()
@@ -186,13 +202,14 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     await settings.locator('.attachment-toolbar input').fill(diagramFileName)
     await expect(settings.locator('.attachment-resource-row')).toHaveCount(1)
     await settings.locator('.attachment-resource-row').click()
-    const referenceRow = settings.locator('.attachment-reference-row').filter({ hasText: 'Attachment reference consumer' })
+    await preview.locator('.attachment-references-toggle').click()
+    const referenceRow = page.locator('.attachment-preview-dialog .attachment-reference-row').filter({ hasText: 'Attachment reference consumer' })
     await expect(referenceRow).toBeVisible()
     await expect(referenceRow).toContainText(/间接|indirect/)
-    const sourceLink = settings.locator('.attachment-reference-source').filter({ hasText: 'Attachment reference source' })
+    const sourceLink = page.locator('.attachment-preview-dialog .attachment-reference-source').filter({ hasText: 'Attachment reference source' })
     await expect(sourceLink).toBeVisible()
-    await settings.getByRole('button', { name: /检查引用风险|Check reference risk/ }).click()
-    const riskReport = settings.locator('.attachment-risk-result')
+    await preview.getByRole('button', { name: /检查引用风险|Check reference risk/ }).click()
+    const riskReport = preview.locator('.attachment-risk-result')
     await expect(riskReport).toContainText(/引用|use/i)
     await expect(riskReport).toContainText(/历史版本未检查|Git history was not checked/)
     await sourceLink.click()
@@ -207,7 +224,8 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     await settings.locator('.attachment-toolbar input').fill(diagramFileName)
     await expect(settings.locator('.attachment-resource-row')).toHaveCount(1)
     await settings.locator('.attachment-resource-row').click()
-    const ownerReference = settings.locator('.attachment-reference-row').filter({ hasText: 'Attachment reference consumer' })
+    await preview.locator('.attachment-references-toggle').click()
+    const ownerReference = page.locator('.attachment-preview-dialog .attachment-reference-row').filter({ hasText: 'Attachment reference consumer' })
     await ownerReference.click()
     await expect(settings).toHaveCount(0)
     await expect(page).toHaveURL(new RegExp(`/vault/${consumerNotePath}$`))
@@ -230,58 +248,55 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
   }
 })
 
-test('Attachment Manager remains reachable in desktop, tablet, and short mobile viewports', async ({ page, request }, testInfo) => {
-  const geometry: unknown[] = []
-  async function recordGeometry(stage: string) {
-    const snapshot = await page.evaluate(() => {
-      const selectors = ['.vault', '.editor-area', '.monaco-host', '.monaco-editor', '.settings-backdrop', '.settings-modal', '.settings-detail', '.tabs']
-      return {
-        innerWidth: window.innerWidth, documentWidth: document.documentElement.scrollWidth, bodyWidth: document.body.scrollWidth, scrollX: window.scrollX,
-        elements: Object.fromEntries(selectors.map((selector) => {
-          const element = document.querySelector<HTMLElement>(selector)
-          if (!element) return [selector, null]
-          const rect = element.getBoundingClientRect()
-          const style = getComputedStyle(element)
-          return [selector, { x: rect.x, y: rect.y, width: rect.width, right: rect.right, scrollWidth: element.scrollWidth, clientWidth: element.clientWidth, overflowX: style.overflowX, position: style.position, gridTemplateColumns: style.gridTemplateColumns }]
-        })),
-      }
-    })
-    geometry.push({ stage, ...snapshot })
-  }
-  const runId = randomUUID()
-  const notePath = `inbox/attachment-layout-${runId}`
-  const filenames = Array.from({ length: 35 }, (_, index) => `attachment-layout-${runId.slice(0, 8)}-${String(index + 1).padStart(2, '0')}.txt`)
-  const vaultRoot = process.env.NUVYN_DRAFT_E2E_VAULT
-  if (!vaultRoot) throw new Error('NUVYN_DRAFT_E2E_VAULT is required for Attachment Manager E2E')
-  const absolutePaths = filenames.map((filename) => path.join(vaultRoot, 'inbox', filename))
-  let noteCreated = false
+for (const viewport of [
+  { width: 1440, height: 900, label: 'desktop' },
+  { width: 768, height: 1024, label: 'tablet' },
+  { width: 390, height: 844, label: 'mobile' },
+  { width: 375, height: 667, label: 'short mobile' },
+  { width: 375, height: 600, label: 'very short mobile' },
+]) {
+  test(`Attachment Manager remains reachable: ${viewport.label}`, async ({ page, request }, testInfo) => {
+    const capture = process.env.NUVYN_CAPTURE_ATTACHMENT_SCREENSHOTS === '1'
+    const geometry: unknown[] = []
+    async function recordGeometry(stage: string) {
+      if (!capture) return
+      const snapshot = await page.evaluate(() => {
+        const selectors = ['.vault', '.editor-area', '.monaco-host', '.monaco-editor', '.settings-backdrop', '.settings-modal', '.settings-detail', '.tabs']
+        return {
+          innerWidth: window.innerWidth, documentWidth: document.documentElement.scrollWidth, bodyWidth: document.body.scrollWidth, scrollX: window.scrollX,
+          elements: Object.fromEntries(selectors.map((selector) => {
+            const element = document.querySelector<HTMLElement>(selector)
+            if (!element) return [selector, null]
+            const rect = element.getBoundingClientRect()
+            const style = getComputedStyle(element)
+            return [selector, { x: rect.x, y: rect.y, width: rect.width, right: rect.right, scrollWidth: element.scrollWidth, clientWidth: element.clientWidth, overflowX: style.overflowX, position: style.position, gridTemplateColumns: style.gridTemplateColumns }]
+          })),
+        }
+      })
+      geometry.push({ stage, ...snapshot })
+    }
+    const runId = randomUUID()
+    const notePath = `inbox/attachment-layout-${runId}`
+    const filenames = Array.from({ length: 35 }, (_, index) => `attachment-layout-${runId.slice(0, 8)}-${String(index + 1).padStart(2, '0')}.txt`)
+    const vaultRoot = process.env.NUVYN_DRAFT_E2E_VAULT
+    if (!vaultRoot) throw new Error('NUVYN_DRAFT_E2E_VAULT is required for Attachment Manager E2E')
+    const absolutePaths = filenames.map((filename) => path.join(vaultRoot, 'inbox', filename))
+    let noteCreated = false
 
-  try {
-    const note = await request.post('/api/posts', { data: { path: notePath, title: 'Attachment manager responsive layout' } })
-    expect(note.status(), await note.text()).toBe(201)
-    noteCreated = true
-    await fs.mkdir(path.join(vaultRoot, 'inbox'), { recursive: true })
-    await Promise.all(absolutePaths.map((filePath) => fs.writeFile(filePath, 'layout fixture')))
-    const refreshed = await request.post('/api/attachments/refresh')
-    expect(refreshed.status(), await refreshed.text()).toBe(200)
+    try {
+      const note = await request.post('/api/posts', { data: { path: notePath, title: 'Attachment manager responsive layout' } })
+      expect(note.status(), await note.text()).toBe(201)
+      noteCreated = true
+      await fs.mkdir(path.join(vaultRoot, 'inbox'), { recursive: true })
+      await Promise.all(absolutePaths.map((filePath) => fs.writeFile(filePath, 'layout fixture')))
+      const refreshed = await request.post('/api/attachments/refresh')
+      expect(refreshed.status(), await refreshed.text()).toBe(200)
 
-    await page.setViewportSize({ width: 1440, height: 900 })
-    await page.goto(`/vault/${notePath}`)
-    await expect(page.locator('.editor-pane .monaco-editor').first()).toBeVisible()
-    await page.locator('[data-testid="account-button"]').click()
-    await page.locator('[data-testid="account-settings"]').click()
-    const settings = page.locator('.settings-modal')
-    await openStorageSettings(settings)
-    await expect(settings.locator('.attachment-resource-row')).toHaveCount(30)
-
-    for (const viewport of [
-      { width: 1440, height: 900, label: 'desktop' },
-      { width: 768, height: 1024, label: 'tablet' },
-      { width: 390, height: 844, label: 'mobile' },
-      { width: 375, height: 667, label: 'short mobile' },
-      { width: 375, height: 600, label: 'very short mobile' },
-    ]) {
-      await settings.getByRole('button', { name: /关闭|Close/ }).click()
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await gotoVaultReady(page)
+      await openDoc(page, notePath)
+      if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
+      const settings = page.locator('.settings-modal')
       await expect(settings).toHaveCount(0)
       await recordGeometry(`${viewport.label}: closed before resize`)
       await page.setViewportSize({ width: viewport.width, height: viewport.height })
@@ -300,12 +315,17 @@ test('Attachment Manager remains reachable in desktop, tablet, and short mobile 
         return Math.abs(editor.getBoundingClientRect().width - Math.max(5, host.getBoundingClientRect().width))
       })).toBeLessThanOrEqual(1)
       await recordGeometry(`${viewport.label}: closed layout settled`)
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
       const baselineDocumentOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
       await page.locator('[data-testid="account-button"]').click()
       await page.locator('[data-testid="account-settings"]').click()
       await recordGeometry(`${viewport.label}: settings opened`)
       await openStorageSettings(page.locator('.settings-modal'))
       await expect(settings.locator('.attachment-resource-row')).toHaveCount(30)
+      if (capture && viewport.label === 'desktop') await settings.screenshot({ path: testInfo.outputPath('attachment-library-dark.png') })
+      if (capture && viewport.width === 375 && viewport.height === 600) {
+        await settings.screenshot({ path: testInfo.outputPath('attachment-library-narrow.png') })
+      }
       await recordGeometry(`${viewport.label}: manager opened`)
       const detailScroller = settings.locator('.settings-detail')
       await detailScroller.evaluate((element) => { element.scrollTop = 0 })
@@ -325,10 +345,10 @@ test('Attachment Manager remains reachable in desktop, tablet, and short mobile 
             bounds: { top: bounds.top, right: bounds.right, bottom: bounds.bottom, left: bounds.left },
           }
         }
-        const selectors = ['#attachment-manager-title', '.attachment-back', '.attachment-refresh', '.attachment-summary', '.attachment-toolbar']
+        const selectors = ['#attachment-manager-title', '.attachment-back', '.attachment-upload', '.attachment-workspaces', '.attachment-toolbar']
         return Object.fromEntries(selectors.map((selector) => [selector, withinViewport(selector)]))
       })
-      expect(Object.values(topContentLayout).every((layout) => layout.visible), `${viewport.label}: title, back, refresh, summary and filters fit in the viewport: ${JSON.stringify(topContentLayout)}`).toBe(true)
+      expect(Object.values(topContentLayout).every((layout) => layout.visible), `${viewport.label}: title, back, upload, workspace tabs and toolbar fit in the viewport: ${JSON.stringify(topContentLayout)}`).toBe(true)
 
       if (viewport.width === 375 && viewport.height === 600) {
         const searchInput = settings.locator('.attachment-toolbar input')
@@ -336,7 +356,8 @@ test('Attachment Manager remains reachable in desktop, tablet, and short mobile 
         await expect(settings.locator('.attachment-resource-row')).toHaveCount(1)
         await searchInput.fill('')
         await expect(settings.locator('.attachment-resource-row')).toHaveCount(30)
-        await settings.locator('.attachment-toolbar .n-select').first().click()
+        await settings.getByRole('button', { name: /^(筛选|Filters)$/ }).click()
+        await settings.locator('.attachment-toolbar').nth(1).locator('.n-select').first().click()
         const fileTypeOption = page.getByText(/^(?:文件|File)$/)
         await expect(fileTypeOption).toBeVisible()
         await fileTypeOption.click()
@@ -361,7 +382,7 @@ test('Attachment Manager remains reachable in desktop, tablet, and short mobile 
       const finalItem = settings.locator('.attachment-resource-row').last()
       await finalItem.scrollIntoViewIfNeeded()
       await finalItem.click()
-      const details = settings.locator('.attachment-detail-panel')
+      const details = page.locator('.attachment-preview-dialog .attachment-detail-panel')
       await details.scrollIntoViewIfNeeded()
       await expect(details).toContainText(filenames[34]!)
       await recordGeometry(`${viewport.label}: detail selected`)
@@ -373,14 +394,21 @@ test('Attachment Manager remains reachable in desktop, tablet, and short mobile 
       })
       expect(detailReachable, `${viewport.label}: selected resource details can be brought into view`).toBe(true)
 
-      const note = settings.locator('.attachment-reference-note')
-      await note.scrollIntoViewIfNeeded()
-      const noteReachable = await note.evaluate((element) => {
-        const rect = element.getBoundingClientRect()
-        return rect.top >= 0 && rect.bottom <= window.innerHeight
-      })
-      expect(noteReachable, `${viewport.label}: reference guidance can be brought into view`).toBe(true)
+      await page.keyboard.press('Escape')
+      await expect(details).toBeHidden()
+      if (viewport.label === 'desktop' || viewport.label === 'very short mobile') {
+        const maintenance = settings.locator('.attachment-audit > summary')
+        await maintenance.click()
+        const note = settings.locator('.attachment-reference-note')
+        await note.scrollIntoViewIfNeeded()
+        const noteReachable = await note.evaluate((element) => {
+          const rect = element.getBoundingClientRect()
+          return rect.top >= 0 && rect.bottom <= window.innerHeight
+        })
+        expect(noteReachable, `${viewport.label}: reference guidance can be brought into view`).toBe(true)
 
+        await maintenance.press('Enter')
+      }
       const layout = await settings.evaluate((dialog) => {
         const detail = dialog.querySelector<HTMLElement>('.settings-detail')!
         const content = dialog.querySelector<HTMLElement>('.attachment-manager-content')!
@@ -418,14 +446,14 @@ test('Attachment Manager remains reachable in desktop, tablet, and short mobile 
       await previousPage.scrollIntoViewIfNeeded()
       await previousPage.click()
       await expect(settings.locator('.attachment-resource-row')).toHaveCount(30)
+      await settings.getByRole('button', { name: /关闭|Close/ }).click()
+      await expect(settings).toHaveCount(0)
+      await recordGeometry('final settings closed')
+    } finally {
+      await testInfo.attach('attachment-layout-geometry', { body: JSON.stringify(geometry, null, 2), contentType: 'application/json' })
+      if (noteCreated) await request.delete(`/api/posts/${notePath}`).catch(() => {})
+      await Promise.all(absolutePaths.map((filePath) => fs.rm(filePath, { force: true })))
+      await request.post('/api/attachments/refresh').catch(() => {})
     }
-    await settings.getByRole('button', { name: /关闭|Close/ }).click()
-    await expect(settings).toHaveCount(0)
-    await recordGeometry('final settings closed')
-  } finally {
-    await testInfo.attach('attachment-layout-geometry', { body: JSON.stringify(geometry, null, 2), contentType: 'application/json' })
-    if (noteCreated) await request.delete(`/api/posts/${notePath}`).catch(() => {})
-    await Promise.all(absolutePaths.map((filePath) => fs.rm(filePath, { force: true })))
-    await request.post('/api/attachments/refresh').catch(() => {})
-  }
-})
+  })
+}
