@@ -4,11 +4,13 @@ import path from 'node:path'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import { NOTE_IMAGE_UPLOAD_MAX_BYTES } from '../../shared/noteImageProtocol.js'
 import { isAssetId } from '../../shared/assetProtocol.js'
-import type { AttachmentCleanupPreview, AttachmentTrashItem, AttachmentTrashPage } from '../../shared/attachmentProtocol.js'
+import type { AttachmentCleanupPreview, AttachmentStorageBlockReason, AttachmentTrashItem, AttachmentTrashPage } from '../../shared/attachmentProtocol.js'
 import { ApiRequestError } from '../apiErrors.js'
 import { readSafeRelativeFile, resolveSafeRelativePathDetailed, verifySafePathResolution } from '../paths.js'
 import { isPendingNoteImportPath } from '../noteImportJournalRead.js'
 import { withVaultMutation } from '../vaultMutation.js'
+import { captureDurableDirectoryIdentity, matchesDurableDirectoryIdentity } from '../durableDirectoryIdentity.js'
+import { isWindowsDirectorySyncUnsupported } from '../durableDirectorySync.js'
 import { recordAttachmentOperation, attachmentFailureCategory } from './audit.js'
 import { managedNoteImage } from './managedNoteImage.js'
 
@@ -42,6 +44,22 @@ function unavailable(): never {
   throw new ApiRequestError('ATTACHMENT_TRASH_CONFLICT', 409, 'Attachment identity or storage changed. Refresh and try again.')
 }
 
+class AttachmentStorageBlock extends ApiRequestError {
+  constructor(readonly reason: AttachmentStorageBlockReason) {
+    super('ATTACHMENT_TRASH_CONFLICT', 409, 'Attachment identity or storage changed. Refresh and try again.')
+  }
+}
+
+function storageBlockReason(error: unknown): AttachmentStorageBlockReason {
+  if (error instanceof AttachmentStorageBlock) return error.reason
+  switch ((error as NodeJS.ErrnoException | null)?.code) {
+    case 'EROFS': return 'storage-read-only'
+    case 'EACCES':
+    case 'EPERM': return 'storage-permission'
+    default: return 'storage-unavailable'
+  }
+}
+
 async function inspect(root: string, relativePath: string): Promise<{ bytes: Buffer; dev: string; ino: string; mtime: string; sha256: string } | null> {
   let resolution
   try {
@@ -63,7 +81,9 @@ async function verify(root: string, relativePath: string, row: Identity): Promis
   const observed = await inspect(root, relativePath)
   if (!observed) return null
   if (observed.dev !== row.dev || observed.ino !== row.ino || observed.mtime !== row.mtime
-    || observed.bytes.length !== row.byte_size || observed.sha256 !== row.sha256) unavailable()
+    || observed.bytes.length !== row.byte_size || observed.sha256 !== row.sha256) {
+    throw new AttachmentStorageBlock('identity-changed')
+  }
   return observed.bytes
 }
 
@@ -94,10 +114,28 @@ export async function registerNoteImage(db: DatabaseT, root: string, resourcePat
 
 async function syncDirectory(root: string, relativePath: string): Promise<void> {
   const resolution = await resolveSafeRelativePathDetailed(root, relativePath)
+  const windowsDevelopment = process.platform === 'win32' && process.env.NODE_ENV === 'development'
+  const identity = windowsDevelopment ? await captureDurableDirectoryIdentity(resolution.absolute) : null
   const handle = await fs.open(resolution.absolute, 'r')
   try {
-    await handle.sync()
+    if (identity && !matchesDurableDirectoryIdentity(await handle.stat({ bigint: true }), identity)) unavailable()
+    try {
+      await handle.sync()
+    } catch (error) {
+      const unsupportedOnWindows = isWindowsDirectorySyncUnsupported(error)
+      // Vite development on Windows can open an ordinary directory but
+      // cannot fsync that handle. Keep file/handle checks and the recovery
+      // journal, but do not claim directory durability after power loss.
+      // Production, other platforms and real I/O errors stay fail-closed.
+      if (!(windowsDevelopment && unsupportedOnWindows)) {
+        if (unsupportedOnWindows || ['EINVAL', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+          throw new AttachmentStorageBlock('storage-sync-unsupported')
+        }
+        throw error
+      }
+    }
     await verifySafePathResolution({ ...resolution, identities: resolution.identities.map((item) => ({ ...item, isFinal: false })) })
+    if (identity && !matchesDurableDirectoryIdentity(await fs.lstat(resolution.absolute, { bigint: true }), identity)) unavailable()
   } finally { await handle.close() }
 }
 
@@ -115,7 +153,7 @@ async function ensureTrash(root: string): Promise<void> {
     await syncDirectory(root, relative)
   }
   const [source, target] = await Promise.all([fs.lstat(path.join(root, 'attachments/images')), fs.lstat(path.join(root, ATTACHMENT_TRASH_DIRECTORY))])
-  if (source.dev !== target.dev) unavailable()
+  if (source.dev !== target.dev) throw new AttachmentStorageBlock('storage-cross-device')
   await syncDirectory(root, 'attachments/images')
   await syncDirectory(root, '.nuvyn')
 }
@@ -178,14 +216,14 @@ export class AttachmentTrash {
     const row = this.identity(preview.resource.path)
     if (!row) return { ...result, quarantineReason: 'identity-unverified' }
     try {
-      if (!await verify(this.root, row.path, row)) unavailable()
+      if (!await verify(this.root, row.path, row)) return { ...result, quarantineReason: 'identity-changed' }
       await ensureTrash(this.root)
       const existing = this.db.prepare("SELECT id FROM attachment_trash WHERE vault_key = ? AND path = ? AND state != 'restored'").get(vaultKey(this.root), row.path)
-      if (existing) unavailable()
+      if (existing) return { ...result, quarantineReason: 'trash-operation-pending' }
       const payload = Buffer.from(JSON.stringify({ sessionId, snapshot: preview.snapshotId, row, expires: Date.now() + TOKEN_LIFETIME_MS })).toString('base64url')
       const signature = createHmac('sha256', tokenSecret).update(payload).digest('base64url')
       return { ...result, quarantineAllowed: true, quarantineToken: `${payload}.${signature}` }
-    } catch { return { ...result, quarantineReason: 'storage-unavailable' } }
+    } catch (error) { return { ...result, quarantineReason: storageBlockReason(error) } }
   }
 
   async quarantine(token: string, sessionId: number, validate: (snapshot: string, resourcePath: string) => Promise<void>): Promise<AttachmentTrashItem> {

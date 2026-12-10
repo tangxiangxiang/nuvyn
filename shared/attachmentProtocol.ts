@@ -108,6 +108,15 @@ export interface AttachmentReferencePage {
   checkedAt: number
 }
 
+export type AttachmentStorageBlockReason =
+  | 'identity-changed'
+  | 'storage-read-only'
+  | 'storage-permission'
+  | 'storage-cross-device'
+  | 'storage-sync-unsupported'
+  | 'trash-operation-pending'
+  | 'storage-unavailable'
+
 export interface AttachmentCleanupPreview {
   resource: AttachmentResourceKey
   currentFinding: 'in-use' | 'no-current-reference' | 'unknown'
@@ -130,7 +139,7 @@ export interface AttachmentCleanupPreview {
   deletionAllowed: false
   quarantineAllowed?: boolean
   quarantineToken?: string
-  quarantineReason?: 'unsupported' | 'in-use' | 'identity-unverified' | 'index-unverified' | 'index-refresh-failed' | 'storage-unavailable'
+  quarantineReason?: 'unsupported' | 'in-use' | 'identity-unverified' | 'index-unverified' | 'index-refresh-failed' | AttachmentStorageBlockReason
   snapshotId: string | null
   checkedAt: number
 }

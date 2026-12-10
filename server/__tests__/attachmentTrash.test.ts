@@ -159,10 +159,107 @@ describe('Note image recoverable trash', () => {
     await expect(service.quarantine(prepared.quarantineToken!, 1, async () => {})).rejects.toThrow()
     const changed = await image()
     await fs.writeFile(path.join(root, changed), Buffer.from('changed'))
-    expect((await service.preview(preview(changed), 1, true)).quarantineAllowed).toBe(false)
+    expect(await service.preview(preview(changed), 1, true)).toMatchObject({
+      quarantineAllowed: false, quarantineReason: 'identity-changed',
+    })
     await fs.unlink(path.join(root, resourcePath))
     await fs.symlink(path.join(root, changed), path.join(root, resourcePath))
     expect((await service.preview(preview(resourcePath), 1, true)).quarantineAllowed).toBe(false)
+  })
+
+  it.each([
+    ['EACCES', 'storage-permission'],
+    ['EROFS', 'storage-read-only'],
+  ])('fails safely and classifies %s without exposing raw storage errors', async (code, reason) => {
+    const resourcePath = await image()
+    const mkdir = vi.spyOn(fs, 'mkdir').mockRejectedValueOnce(Object.assign(new Error('/private/storage'), { code }))
+    try {
+      const result = await service.preview(preview(resourcePath), 1, true)
+      expect(result).toMatchObject({ quarantineAllowed: false, quarantineReason: reason })
+      expect(result).not.toHaveProperty('quarantineToken')
+      expect(JSON.stringify(result)).not.toContain('/private/storage')
+      expect(await fs.readFile(path.join(root, resourcePath))).toEqual(PNG)
+    } finally {
+      mkdir.mockRestore()
+    }
+  })
+
+  it('reports that source and recycle directories are on different filesystems', async () => {
+    const resourcePath = await image()
+    const lstat = fs.lstat.bind(fs)
+    const spy = vi.spyOn(fs, 'lstat').mockImplementation(async (...args) => {
+      const stat = await lstat(...args)
+      if (args[0] !== path.join(root, 'attachments/images')) return stat
+      const change = Object.create(stat)
+      Object.defineProperty(change, 'dev', { value: Number(stat.dev) + 1 })
+      return change
+    })
+    try {
+      const result = await service.preview(preview(resourcePath), 1, true)
+      expect(result).toMatchObject({ quarantineAllowed: false, quarantineReason: 'storage-cross-device' })
+      expect(result).not.toHaveProperty('quarantineToken')
+      expect(await fs.readFile(path.join(root, resourcePath))).toEqual(PNG)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('identifies an unsupported directory sync without allowing recycling', async () => {
+    const resourcePath = await image()
+    const open = fs.open.bind(fs)
+    const spy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args)
+      if (args[0] === path.join(root, '.nuvyn')) {
+        vi.spyOn(handle, 'sync').mockRejectedValueOnce(Object.assign(new Error('/private/storage'), { code: 'EOPNOTSUPP' }))
+      }
+      return handle
+    })
+    try {
+      const result = await service.preview(preview(resourcePath), 1, true)
+      expect(result).toMatchObject({ quarantineAllowed: false, quarantineReason: 'storage-sync-unsupported' })
+      expect(result).not.toHaveProperty('quarantineToken')
+      expect(await fs.readFile(path.join(root, resourcePath))).toEqual(PNG)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it.each([
+    ['win32', 'development', 'EPERM', true],
+    ['win32', 'development', 'EIO', false],
+    ['win32', 'production', 'EPERM', false],
+    ['linux', 'development', 'EPERM', false],
+  ] as const)('handles directory sync for %s %s (%s) with the intended safety boundary', async (platform, env, code, allowed) => {
+    const resourcePath = await image()
+    const open = fs.open.bind(fs)
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    Object.defineProperty(process, 'platform', { ...originalPlatform, value: platform })
+    vi.stubEnv('NODE_ENV', env)
+    const spy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args)
+      if (args[1] === 'r' && (await handle.stat()).isDirectory()) {
+        vi.spyOn(handle, 'sync').mockRejectedValueOnce(Object.assign(new Error('directory sync failed'), { code }))
+      }
+      return handle
+    })
+    try {
+      const prepared = await service.preview(preview(resourcePath), 1, true)
+      expect(prepared.quarantineAllowed).toBe(allowed)
+      if (allowed) {
+        const item = await service.quarantine(prepared.quarantineToken!, 1, async () => {})
+        expect(await service.read(resourcePath)).toEqual(PNG)
+        await service.restore(item.id)
+        expect(service.list().total).toBe(0)
+      } else {
+        expect(prepared).not.toHaveProperty('quarantineToken')
+        expect(service.list().total).toBe(0)
+      }
+      expect(await fs.readFile(path.join(root, resourcePath))).toEqual(PNG)
+    } finally {
+      spy.mockRestore()
+      vi.unstubAllEnvs()
+      Object.defineProperty(process, 'platform', originalPlatform)
+    }
   })
 
   it('rejects restore conflicts even with identical bytes and rejects historical reads of replacements', async () => {
@@ -195,6 +292,9 @@ describe('Note image recoverable trash', () => {
     await expect(recycle(resourcePath)).rejects.toThrow('disk full')
     expect(await fs.readFile(path.join(root, resourcePath))).toEqual(PNG)
     expect(service.list().items[0]?.state).toBe('recycling')
+    expect(await service.preview(preview(resourcePath), 1, true)).toMatchObject({
+      quarantineAllowed: false, quarantineReason: 'trash-operation-pending',
+    })
     link.mockRestore()
     await new AttachmentTrash(db, root).reconcile()
     expect(service.list().items[0]?.state).toBe('trashed')

@@ -63,3 +63,11 @@ includes/snippets, pending imports, scan limits and orphaned Board reference
 rows still block cleanup. The authenticated reference status response exposes
 bounded diagnostic categories and sample relative identifiers, never Note
 body text, raw errors or protected Diary paths.
+
+On Windows with `NODE_ENV=development` (the default for Vite), recycling
+tolerates the existing Windows-only `EPERM` or `EBADF` from directory sync
+only after the directory handle opens and verifies. The move still requires
+matching directory and file identities, same-filesystem hard links and the
+SQLite recovery journal. An application crash is recoverable; this
+compatibility path does not promise persistence after abrupt power loss.
+Production and other platforms still require successful directory sync.
