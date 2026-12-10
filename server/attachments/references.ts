@@ -17,6 +17,13 @@ import type {
   AttachmentResourceKey,
   ManagedAttachment,
 } from '../../shared/attachmentProtocol.js'
+import { isAssetId } from '../../shared/assetProtocol.js'
+import { readCanonicalEnv } from '../env.js'
+import {
+  BOARD_REFERENCE_OWNER_TYPE,
+  BOARD_SCENE_REFERENCE_PURPOSE,
+  BOARD_THUMBNAIL_REFERENCE_PURPOSE,
+} from '../board/types.js'
 import { isManagedDiaryPath } from '../../shared/diaryProtocol.js'
 import { findMarkdownInlineSourceOwnership } from '../../shared/markdown/markdownInlineSource.js'
 import { parseBoardReference } from '../../shared/markdown/boardReferences.js'
@@ -57,6 +64,7 @@ interface NoteFingerprint {
 interface NoteReferenceSnapshot {
   referencesByResource: Map<string, AttachmentReference[]>
   boardEmbedsByBoard: Map<string, AttachmentReference[]>
+  potentialHtmlAssetImages: Set<string>
   titles: Map<string, string>
   fingerprints: Map<string, NoteFingerprint>
   noteCount: number
@@ -64,6 +72,20 @@ interface NoteReferenceSnapshot {
   diagnostics: AttachmentReferenceDiagnostic[]
   refreshedAt: number
   snapshotId: string
+}
+
+function parseNoteBoardAssetImage(source: string, allowedOrigins: ReadonlySet<string>): string | null {
+  const isLocalPath = source.startsWith('/api/assets/')
+  if (!isLocalPath && (!allowedOrigins.size || !/^https?:\/\//iu.test(source))) return null
+  try {
+    const url = new URL(source, 'http://nuvyn.local')
+    if (!isLocalPath && !allowedOrigins.has(url.origin)) return null
+    const segment = /^\/api\/assets\/([^/]+)(?:\/preview)?$/u.exec(url.pathname)?.[1]
+    const id = segment && decodeURIComponent(segment)
+    return isAssetId(id) ? id : null
+  } catch {
+    return null
+  }
 }
 
 interface DirectoryScanResult {
@@ -424,6 +446,17 @@ export class AttachmentReferenceIndex {
     }
   }
 
+  async ensureLibraryReady(requireNoteLinks: boolean): Promise<void> {
+    if (this.snapshot) return
+    // Only pay for a cold Note scan when the Note tab needs links or a
+    // thumbnail might be excluded. The owner/purpose index serves this probe.
+    if (requireNoteLinks || this.db.prepare(`
+      SELECT 1 FROM asset_references WHERE owner_type = ? AND purpose = ? LIMIT 1
+    `).get(BOARD_REFERENCE_OWNER_TYPE, BOARD_THUMBNAIL_REFERENCE_PURPOSE)) {
+      await this.ensureReady()
+    }
+  }
+
   async hasResource(resource: AttachmentResourceKey): Promise<boolean> {
     try {
       if (resource.kind === 'asset') {
@@ -587,52 +620,49 @@ export class AttachmentReferenceIndex {
     }
     const directBoardCounts = new Map<string, { references: number; owners: Set<string> }>()
     const embeddedBoardsByAsset = new Map<string, Set<string>>()
+    const thumbnailAssets = new Set<string>()
+    const otherUses = new Set<string>()
     let boardComplete = true
     try {
       const rows = this.db.prepare(`
-        SELECT ar.asset_id, ar.owner_id
+        SELECT ar.asset_id, ar.owner_type, ar.owner_id, ar.purpose, b.id AS board_id
         FROM asset_references AS ar
-        JOIN boards AS b ON b.id = ar.owner_id
-        WHERE ar.owner_type = 'board'
-          AND ar.purpose IN ('scene', 'thumbnail')
-        GROUP BY ar.asset_id, ar.owner_id, ar.purpose
-      `).all() as Array<{ asset_id: string; owner_id: string }>
+        LEFT JOIN boards AS b ON ar.owner_type = ? AND b.id = ar.owner_id
+      `).all(BOARD_REFERENCE_OWNER_TYPE) as Array<{ asset_id: string; owner_type: string; owner_id: string; purpose: string; board_id: string | null }>
       for (const row of rows) {
+        const isBoardUse = row.owner_type === BOARD_REFERENCE_OWNER_TYPE
+          && (row.purpose === BOARD_SCENE_REFERENCE_PURPOSE || row.purpose === BOARD_THUMBNAIL_REFERENCE_PURPOSE)
+        if (row.board_id !== null && row.purpose === BOARD_THUMBNAIL_REFERENCE_PURPOSE) thumbnailAssets.add(row.asset_id)
+        else otherUses.add(row.asset_id)
+        if (!isBoardUse) continue
+        if (row.board_id === null) {
+          boardComplete = false
+          continue
+        }
         const counts = directBoardCounts.get(row.asset_id) ?? { references: 0, owners: new Set<string>() }
         counts.references += 1
         counts.owners.add(row.owner_id)
         directBoardCounts.set(row.asset_id, counts)
-      }
-      const embeddedBoardIds = Array.from(snapshot.boardEmbedsByBoard.keys())
-      for (let index = 0; index < embeddedBoardIds.length; index += 500) {
-        const chunk = embeddedBoardIds.slice(index, index + 500)
-        if (!chunk.length) continue
-        const placeholders = chunk.map(() => '?').join(',')
-        const embedRows = this.db.prepare(`
-          SELECT ar.asset_id, ar.owner_id AS board_id
-          FROM asset_references AS ar
-          JOIN boards AS b ON b.id = ar.owner_id
-          WHERE ar.owner_type = 'board'
-            AND ar.purpose IN ('scene', 'thumbnail')
-            AND ar.owner_id IN (${placeholders})
-        `).all(...chunk) as Array<{ asset_id: string; board_id: string }>
-        for (const row of embedRows) {
+        if (snapshot.boardEmbedsByBoard.has(row.owner_id)) {
           const boards = embeddedBoardsByAsset.get(row.asset_id) ?? new Set<string>()
-          boards.add(row.board_id)
+          boards.add(row.owner_id)
           embeddedBoardsByAsset.set(row.asset_id, boards)
         }
       }
-      const orphan = this.db.prepare(`
-        SELECT COUNT(*) AS count
-        FROM asset_references AS ar
-        LEFT JOIN boards AS b ON b.id = ar.owner_id
-        WHERE ar.owner_type = 'board'
-          AND ar.purpose IN ('scene', 'thumbnail')
-          AND b.id IS NULL
-      `).get() as { count: number }
-      boardComplete = Number(orphan.count) === 0
     } catch {
       boardComplete = false
+      thumbnailAssets.clear()
+    }
+
+    // Only library visibility changes. Indirect embeds still count as real
+    // dependencies but do not make a system-only thumbnail a user resource.
+    const hidden = new Set<string>()
+    if (snapshot.coverage === 'complete') {
+      for (const assetId of thumbnailAssets) {
+        const key = `asset:${assetId}`
+        if (!otherUses.has(assetId) && !snapshot.referencesByResource.has(key)
+          && !snapshot.potentialHtmlAssetImages.has(assetId)) hidden.add(key)
+      }
     }
 
     const projection = new Map<string, AttachmentReferenceProjection>()
@@ -682,6 +712,7 @@ export class AttachmentReferenceIndex {
     }
     return {
       isNoteLinked: (resourceKey) => noteLinkedResources.has(resourceKey),
+      isLibraryVisible: (resourceKey) => !hidden.has(resourceKey),
       get: (resourceKey) => {
         const known = projection.get(resourceKey)
         if (known) return known
@@ -827,6 +858,9 @@ export class AttachmentReferenceIndex {
     let scannedNotes = 0
     const referencesByResource = new Map<string, AttachmentReference[]>()
     const boardEmbedsByBoard = new Map<string, AttachmentReference[]>()
+    const potentialHtmlAssetImages = new Set<string>()
+    const allowedOrigins = new Set((readCanonicalEnv(process.env, 'NUVYN_PUBLIC_ORIGIN') ?? '')
+      .split(',').map(origin => origin.trim()).filter(Boolean))
     const titles = new Map<string, string>()
     const fingerprints = new Map<string, NoteFingerprint>()
     let boards = new Map<string, string>()
@@ -1021,6 +1055,19 @@ export class AttachmentReferenceIndex {
         }
         const tokens = mdParser.parse(expanded.markdown, {})
         for (const token of tokens) {
+          // Raw HTML is not parsed into Markdown image tokens. Treat literal
+          // asset URLs there as possible usage rather than claiming a verified
+          // edge or hiding a potentially user-authored image.
+          const html = token.type === 'html_block' ? [token]
+            : token.children?.filter(child => child.type === 'html_inline') ?? []
+          for (const raw of html) {
+            for (const match of mdParser.utils.unescapeAll(raw.content).matchAll(/\/api\/assets\/([0-9a-f-]{36})(?![0-9a-f-])/giu)) {
+              if (isAssetId(match[1]) && !potentialHtmlAssetImages.has(match[1])) {
+                if (!reserveReference()) return
+                potentialHtmlAssetImages.add(match[1])
+              }
+            }
+          }
           if (token.type !== 'inline' || !token.children || !token.map) continue
           const ownership = findMarkdownInlineSourceOwnership(token.content, token.children, parserHelpers)
           for (const [childIndex, child] of token.children.entries()) {
@@ -1077,15 +1124,22 @@ export class AttachmentReferenceIndex {
               continue
             }
 
-            const resolved = resolveLogicalResourceReference(actualSourcePath, source)
-            if (!resolved || !isAllowedResourcePath('image', resolved) || isProtectedDiaryPath(resolved)) continue
-            try {
-              // Preserve the logical edge in case the missing file is restored.
-              if (await imageTargetIsMissing(root, resolved, signal)) issue('image-missing', notePath, resolved)
-            } catch {
-              if (signal.aborted) throw new Error('operation aborted')
-              markIncomplete('image-unverifiable', notePath, resolved)
-              continue
+            const assetId = parseNoteBoardAssetImage(source, allowedOrigins)
+            const resolved = assetId === null ? resolveLogicalResourceReference(actualSourcePath, source) : null
+            let key: AttachmentResourceKey
+            if (assetId !== null) {
+              key = { kind: 'asset', id: assetId }
+            } else {
+              if (!resolved || !isAllowedResourcePath('image', resolved) || isProtectedDiaryPath(resolved)) continue
+              key = { kind: 'vault-file', path: resolved }
+              try {
+                // Preserve the logical edge in case the missing file is restored.
+                if (await imageTargetIsMissing(root, resolved, signal)) issue('image-missing', notePath, resolved)
+              } catch {
+                if (signal.aborted) throw new Error('operation aborted')
+                markIncomplete('image-unverifiable', notePath, resolved)
+                continue
+              }
             }
             const imageReference: AttachmentReference = {
               owner,
@@ -1098,10 +1152,10 @@ export class AttachmentReferenceIndex {
               ...(includeChain.length > 0 ? {
                 via: includeChain.map((id) => ({ kind: 'include' as const, id, title: titles.get(id) ?? null })),
               } : {}),
-              target: { kind: 'vault-file', id: resolved },
+              target: key.kind === 'asset' ? key : { kind: 'vault-file', id: key.path },
               navigable: true,
             }
-            pushReference(stableResourceKey({ kind: 'vault-file', path: resolved }), imageReference)
+            pushReference(stableResourceKey(key), imageReference)
           }
         }
       } catch {
@@ -1127,6 +1181,7 @@ export class AttachmentReferenceIndex {
     const snapshot: NoteReferenceSnapshot = {
       referencesByResource,
       boardEmbedsByBoard,
+      potentialHtmlAssetImages,
       titles,
       fingerprints,
       noteCount: scannedNotes,

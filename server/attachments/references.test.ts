@@ -264,6 +264,20 @@ describe('Attachment reference index', () => {
     expect(afterDelete.references.some((reference) => reference.owner.id === boardB)).toBe(false)
   })
 
+  it('keeps possible thumbnail resources visible while Note coverage is incomplete', async () => {
+    addAsset()
+    addBoard(boardA, 'Board')
+    addBoardAssetReference(assetId, boardA, 'thumbnail')
+    await writeNote('inbox/unreadable-by-budget', '# over the configured byte limit')
+    const index = new AttachmentReferenceIndex(db, { maxDocumentBytes: 1 })
+    await index.refresh()
+    expect(index.getStatus().complete).toBe(false)
+    expect(index.getCatalogProjection()?.isLibraryVisible?.(`asset:${assetId}`)).toBe(true)
+    expect((await index.query({ kind: 'asset', id: assetId })).references).toEqual([
+      expect.objectContaining({ kind: 'board-thumbnail' }),
+    ])
+  })
+
   it('never declares Board Materials unused and never issues a deletion permission', async () => {
     db.prepare(`INSERT INTO board_materials (id, name, kind, content, archived, created_at, updated_at)
       VALUES ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'Material', 'svg', '<svg/>', 0, 1, 1)`).run()

@@ -16,6 +16,7 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
   const runId = randomUUID()
   const notePath = `inbox/attachment-manager-note-${runId}`
   const assetId = randomUUID()
+  const thumbnailOnlyAssetId = randomUUID()
   const boardTitle = `Attachment reference board ${runId.slice(0, 8)}`
   const consumerNotePath = `inbox/attachment-reference-consumer-${runId}`
   const sourceNotePath = `inbox/attachment-reference-source-${runId}`
@@ -31,6 +32,7 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
   let materialId: string | null = null
   let boardId: string | null = null
   let boardCreated = false
+  let thumbnailOnlyBoardId: string | null = null
   let noteCreated = false
   let consumerNoteCreated = false
   let sourceNoteCreated = false
@@ -102,11 +104,23 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     expect(scene.status(), await scene.text()).toBe(200)
     const thumbnail = await request.put(`/api/board/${boardId}/thumbnail`, { data: { assetId } })
     expect(thumbnail.status(), await thumbnail.text()).toBe(200)
+    const thumbnailOnlyAsset = await request.put(`/api/assets/${thumbnailOnlyAssetId}`, {
+      headers: { 'Content-Type': 'image/png' },
+      data: PREVIEW_PNG,
+    })
+    expect(thumbnailOnlyAsset.status(), await thumbnailOnlyAsset.text()).toBe(200)
+    const thumbnailOnlyBoard = await request.post('/api/board', { data: { title: `Thumbnail-only ${runId}` } })
+    expect(thumbnailOnlyBoard.status(), await thumbnailOnlyBoard.text()).toBe(201)
+    thumbnailOnlyBoardId = (await thumbnailOnlyBoard.json() as { metadata: { id: string } }).metadata.id
+    const setThumbnail = await request.put(`/api/board/${thumbnailOnlyBoardId}/thumbnail`, { data: { assetId: thumbnailOnlyAssetId } })
+    expect(setThumbnail.status(), await setThumbnail.text()).toBe(200)
+    const thumbnailRead = await request.get(`/api/assets/${thumbnailOnlyAssetId}/preview`)
+    expect(thumbnailRead.status(), await thumbnailRead.text()).toBe(200)
     const consumerAfterImage = await (await request.get(`/api/posts/${consumerNotePath}`)).json() as { raw: string }
     const consumerBoardSave = await request.put(`/api/posts/${consumerNotePath}`, {
       data: {
         baseRaw: consumerAfterImage.raw,
-        raw: `${consumerAfterImage.raw}\n![Board](board:${boardId})`,
+        raw: `${consumerAfterImage.raw}\n![Board](board:${boardId})\n![Thumbnail-only Board](board:${thumbnailOnlyBoardId})`,
       },
     })
     expect(consumerBoardSave.ok(), await consumerBoardSave.text()).toBe(true)
@@ -165,6 +179,17 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     await Promise.all([refreshCatalog, refreshReferences])
     expect(auditRequests).toBe(0)
     await expect(settings.locator('.attachment-resource-row').filter({ hasText: refreshedFileName })).toBeVisible()
+
+    const thumbnailSearch = thumbnailOnlyAssetId.slice(0, 12)
+    const thumbnailSearchResult = page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/attachments' && url.searchParams.get('search') === thumbnailSearch
+    })
+    await settings.locator('.attachment-toolbar input').fill(thumbnailSearch)
+    const thumbnailResult = await thumbnailSearchResult
+    expect(thumbnailResult.ok()).toBe(true)
+    expect(await thumbnailResult.json()).toMatchObject({ items: [], total: 0 })
+    await expect(settings.locator('.attachment-resource-row')).toHaveCount(0)
 
     await settings.locator('.attachment-toolbar input').fill(assetId.slice(0, 12))
     await expect(settings.locator('.attachment-resource-row')).toHaveCount(1)
@@ -240,6 +265,8 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
   } finally {
     page.off('request', countAssetPreviewRequests)
     if (boardCreated && boardId) await request.delete(`/api/board/${boardId}`).catch(() => {})
+    if (thumbnailOnlyBoardId) await request.delete(`/api/board/${thumbnailOnlyBoardId}`).catch(() => {})
+    await request.delete(`/api/assets/${thumbnailOnlyAssetId}/unreferenced`).catch(() => {})
     if (materialId) {
       await request.post(`/api/board-materials/${materialId}/archive`).catch(() => {})
       await request.delete(`/api/board-materials/${materialId}`).catch(() => {})

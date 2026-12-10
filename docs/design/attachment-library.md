@@ -17,8 +17,16 @@ Upload refreshes both indexes without changing the query. Browsing does not
 read audit records. Active storage and recycle-bin storage are reported in
 their respective footers, and incomplete results are shown only when relevant.
 
-The catalog still reads Vault files, Board assets and Board materials. A Board
-asset can additionally appear in Note when the reference index verifies a Note
+The catalog still reads Vault files, Board assets and Board materials. The
+library excludes assets whose only verified use is as a live Board thumbnail.
+Scene uses, direct Note image uses and unverified uses are kept; a Note embed of
+a Board alone does not make its thumbnail a user attachment. The same visible
+set feeds search, sorting, pagination and library storage totals, not the whole
+instance's storage. Hidden items remain in the underlying catalog and reference
+checks. When Note coverage is incomplete, the library keeps possible user
+resources visible rather than guessing.
+
+A Board asset can additionally appear in Note when the reference index verifies a Note
 link. All returns its existing identity only once. The library does not enumerate
 Diary attachments, even when Diary is unlocked, or infer membership from
 protected content. An incomplete Note reference index is called out rather

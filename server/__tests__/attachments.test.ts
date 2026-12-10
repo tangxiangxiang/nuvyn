@@ -12,7 +12,7 @@ import { AttachmentReferenceIndex } from '../attachments/references.js'
 import { recordAttachmentOperation } from '../attachments/audit.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { registerNoteImage } from '../attachments/trash.js'
-import type { AttachmentSource } from '../../shared/attachmentProtocol.js'
+import type { AttachmentPage, AttachmentSource } from '../../shared/attachmentProtocol.js'
 import {
   authenticatedRequest,
   closeAuthTestContext,
@@ -550,6 +550,112 @@ describe('Attachment Manager API', () => {
     })
     expect(db.prepare('SELECT COUNT(*) AS count FROM assets').get()).toEqual(beforeAssets)
     expect((await fs.readFile(path.join(root, 'inbox', 'same.png'))).byteLength).toBe(4)
+  })
+
+  it('projects user resources before filtering and paging without dropping thumbnail dependencies', async () => {
+    const boardA = randomUUID()
+    const boardB = randomUUID()
+    const material = randomUUID()
+    const insertBoard = db.prepare('INSERT INTO boards (id, title, created_at, updated_at) VALUES (?, ?, 1, 1)')
+    insertBoard.run(boardA, 'Embedded board')
+    insertBoard.run(boardB, 'Other board')
+    const insertAsset = db.prepare(`INSERT INTO assets (id, mime_type, byte_size, sha256, storage_key, created_at)
+      VALUES (?, 'image/png', ?, ?, ?, ?)`)
+    const makeAsset = (bytes: number, createdAt: number): string => {
+      const id = randomUUID()
+      insertAsset.run(id, bytes, 'a'.repeat(64), id, createdAt)
+      return id
+    }
+    const thumbA = makeAsset(800, 100)
+    const thumbB = makeAsset(400, 90)
+    const scene = makeAsset(70, 70)
+    const both = makeAsset(50, 50)
+    const noteImage = makeAsset(30, 30)
+    const unclassified = makeAsset(20, 20)
+    const otherPurpose = makeAsset(10, 10)
+    const maybeHtml = makeAsset(9, 9)
+    const addRef = db.prepare(`INSERT INTO asset_references (asset_id, owner_type, owner_id, purpose, created_at)
+      VALUES (?, 'board', ?, ?, 1)`)
+    for (const [id, owner, purpose] of [
+      [thumbA, boardA, 'thumbnail'], [thumbB, boardB, 'thumbnail'],
+      [scene, boardA, 'scene'], [both, boardA, 'scene'], [both, boardB, 'thumbnail'],
+      [noteImage, boardB, 'thumbnail'], [maybeHtml, boardA, 'thumbnail'],
+      [otherPurpose, boardA, 'thumbnail'], [otherPurpose, boardA, 'unrecognized'],
+    ]) addRef.run(id, owner, purpose)
+    db.prepare(`INSERT INTO board_materials (id, name, kind, content, archived, created_at, updated_at)
+      VALUES (?, 'User material', 'svg', '<svg/>', 0, 1, 1)`).run(material)
+    await fs.writeFile(path.join(root, 'inbox', 'user.png'), Buffer.from([1, 2, 3, 4]))
+    await fs.writeFile(path.join(root, 'inbox', 'extra.txt'), 'text')
+    await fs.writeFile(path.join(root, 'inbox', 'holder.md'), [
+      '![Vault image](./user.png)',
+      `![Board embed](board:${boardA})`,
+      `![Direct Board asset](/api/assets/${noteImage}/preview?raw=1)`,
+      `<img src="/api/assets/${maybeHtml}/preview" alt="Raw HTML">`,
+      '<!-- code below is not an image use -->',
+      '```md',
+      `![Code](/api/assets/${thumbB}/preview)`,
+      '```',
+    ].join('\n'))
+
+    async function list(params = ''): Promise<AttachmentPage> {
+      const response = await app.fetch(authenticatedRequest(auth, `/api/attachments?${params}`))
+      expect(response.status, await response.clone().text()).toBe(200)
+      return response.json()
+    }
+    function assetIds(result: AttachmentPage): string[] {
+      return result.items.flatMap(row => row.key.kind === 'asset' ? [row.key.id] : [])
+    }
+    const first = await list('type=image&sort=size&limit=2')
+    const next = await list('type=image&sort=size&offset=2&limit=2')
+    expect(assetIds(first)).toEqual([scene, both])
+    expect(assetIds(next)).toEqual([noteImage, unclassified])
+    expect(first.total).toBe(7)
+    expect(next.total).toBe(7)
+    expect(first.summary).toMatchObject({
+      total: 9, knownBytes: 203,
+      sources: { 'board-asset': { count: 6, knownBytes: 189 }, 'vault-file': { count: 2, knownBytes: 8 } },
+    })
+    expect(first.indexStatus.sources['board-asset'].itemCount).toBe(8)
+    const all = await list()
+    expect(assetIds(all)).toEqual([scene, both, noteImage, unclassified, otherPurpose, maybeHtml])
+    expect(all.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: { kind: 'board-material', id: material } }),
+      expect.objectContaining({ key: { kind: 'vault-file', path: 'inbox/extra.txt' } }),
+    ]))
+    const notes = await list('workspace=note')
+    expect(notes.items).toHaveLength(7)
+    expect(assetIds(notes)).toEqual([scene, both, noteImage, otherPurpose, maybeHtml])
+    expect(assetIds(await list('workspace=board'))).toEqual(assetIds(all))
+    expect((await list(`search=${thumbA}`)).total).toBe(0)
+    expect((await list(`search=${thumbB}`)).total).toBe(0)
+    const summary = await app.fetch(authenticatedRequest(auth, '/api/attachments/summary'))
+    expect(await summary.json()).toEqual(first.summary)
+    const refreshed = await jsonRequest('/api/attachments/refresh', {})
+    expect(await refreshed.json()).toMatchObject({ summary: first.summary })
+
+    const direct = await jsonRequest('/api/attachments/references/query', { resource: { kind: 'asset', id: noteImage } })
+    expect(await direct.json()).toMatchObject({
+      references: expect.arrayContaining([
+        expect.objectContaining({ kind: 'note-image', relation: 'direct', sourcePath: 'inbox/holder' }),
+      ]),
+    })
+    const resource = { kind: 'asset', id: thumbA }
+    const refs = await jsonRequest('/api/attachments/references/query', { resource })
+    expect(refs.status).toBe(200)
+    expect(await refs.json()).toMatchObject({
+      currentFinding: 'in-use', referenceCount: 2,
+      references: expect.arrayContaining([
+        expect.objectContaining({ kind: 'board-thumbnail' }),
+        expect.objectContaining({ kind: 'board-embed', relation: 'indirect' }),
+      ]),
+    })
+    const preflight = await jsonRequest('/api/attachments/cleanup-preview', { resource })
+    expect(preflight.status).toBe(200)
+    expect(await preflight.json()).toMatchObject({ currentFinding: 'in-use', deletionAllowed: false, quarantineAllowed: false })
+    expect(db.prepare('SELECT COUNT(*) AS count FROM assets').get()).toEqual({ count: 8 })
+    // A new scene use is visible without rebuilding the full catalog.
+    addRef.run(thumbA, boardB, 'scene')
+    expect(assetIds(await list(`search=${thumbA}`))).toEqual([thumbA])
   })
 
   it('refreshes only on request, reports index status, and rejects invalid filters', async () => {

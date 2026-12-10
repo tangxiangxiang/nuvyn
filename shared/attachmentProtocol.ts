@@ -188,7 +188,9 @@ export interface AttachmentSourceSummary {
 }
 
 export interface AttachmentSummary {
+  /** Active resources visible in the library, before search/workspace filters. */
   total: number
+  /** Known bytes for those visible resources, not total instance storage. */
   knownBytes: number
   unknownByteSizeCount: number
   unknownReferenceCount: number

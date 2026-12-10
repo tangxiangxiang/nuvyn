@@ -35,6 +35,7 @@ interface CatalogSnapshot {
 
 export interface AttachmentCatalogReferenceProjection {
   isNoteLinked?(resourceKey: string): boolean
+  isLibraryVisible?(resourceKey: string): boolean
   get(resourceKey: string): Pick<ManagedAttachment, 'referenceStatus' | 'referenceCount' | 'ownerCount'> | undefined
 }
 
@@ -181,13 +182,13 @@ export class AttachmentCatalog {
   async getSummary(projection?: AttachmentCatalogReferenceProjection): Promise<AttachmentSummary> {
     await this.ensureReady()
     const snapshot = this.requireSnapshot()
-    return this.summarize(snapshot, this.projectResources(snapshot.resources, projection))
+    return this.summarize(snapshot, this.projectLibraryResources(snapshot.resources, projection))
   }
 
   async list(query: AttachmentListQuery, projection?: AttachmentCatalogReferenceProjection): Promise<AttachmentPage> {
     await this.ensureReady()
     const snapshot = this.requireSnapshot()
-    const resources = this.projectResources(snapshot.resources, projection)
+    const resources = this.projectLibraryResources(snapshot.resources, projection)
     const search = query.search?.trim().toLocaleLowerCase() ?? ''
     const filtered = resources.filter((resource) => {
       if (query.workspace === 'note' && resource.source !== 'vault-file' && !projection?.isNoteLinked?.(stableKey(resource))) return false
@@ -229,18 +230,22 @@ export class AttachmentCatalog {
     return this.requireSnapshot().resources.some((resource) => stableKey(resource) === resourceKey)
   }
 
-  private projectResources(
+  private projectLibraryResources(
     resources: readonly ManagedAttachment[],
     projection?: AttachmentCatalogReferenceProjection,
   ): ManagedAttachment[] {
     if (!projection) return [...resources]
-    return resources.map((resource) => {
-      const value = projection.get(stableKey(resource))
-      return value ? { ...resource, ...value } : resource
-    })
+    const visible: ManagedAttachment[] = []
+    for (const resource of resources) {
+      const key = stableKey(resource)
+      if (projection.isLibraryVisible?.(key) === false) continue
+      const value = projection.get(key)
+      visible.push(value ? { ...resource, ...value } : resource)
+    }
+    return visible
   }
 
-  private summarize(snapshot: CatalogSnapshot, resources = snapshot.resources): AttachmentSummary {
+  private summarize(snapshot: CatalogSnapshot, resources: readonly ManagedAttachment[]): AttachmentSummary {
     const sources = Object.fromEntries(SOURCES.map((source) => [source, { count: 0, knownBytes: 0 }])) as AttachmentSummary['sources']
     let knownBytes = 0
     let unknownByteSizeCount = 0
@@ -256,7 +261,7 @@ export class AttachmentCatalog {
       if (resource.referenceStatus === 'unknown') unknownReferenceCount += 1
     }
     return {
-      total: snapshot.resources.length,
+      total: resources.length,
       knownBytes,
       unknownByteSizeCount,
       unknownReferenceCount,

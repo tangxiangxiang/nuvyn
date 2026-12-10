@@ -43,7 +43,7 @@ test('Note image trash preserves authenticated Markdown reads, preview, refresh 
     await recycle.click()
     expect(await (await preflightResponse).json()).toMatchObject({ quarantineAllowed: true, currentFinding: 'no-current-reference' })
     const confirmation = page.locator('.n-dialog[role="dialog"]')
-    await expect(confirmation).toContainText(/不会立即释放 NAS|does not immediately free NAS/)
+    await expect(confirmation).toContainText(/删除后可在回收站中恢复|Moved attachments can be restored from the recycle bin/)
     await confirmation.getByRole('button', { name: /移入回收站|Move to trash/ }).click()
     await expect(settings.locator('.attachment-resource-row')).toHaveCount(0)
     const trashResponse = await request.get('/api/attachments/trash')

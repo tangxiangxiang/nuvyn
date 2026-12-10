@@ -1,6 +1,6 @@
 import type { Database as DatabaseT } from 'better-sqlite3'
 import { Hono } from 'hono'
-import type { AttachmentCatalogAdapter, AttachmentCatalogAdapters, AttachmentCatalogReferenceProjection } from './catalog.js'
+import type { AttachmentCatalogAdapter, AttachmentCatalogAdapters } from './catalog.js'
 import { AttachmentCatalog, isAttachmentReferenceStatus, isAttachmentSource, isAttachmentType } from './catalog.js'
 import { listBoardAssetCatalog } from './adapters/boardAssets.js'
 import { listBoardMaterialCatalog } from './adapters/boardMaterials.js'
@@ -169,6 +169,13 @@ export function createAttachmentRoutes(
 ): Hono {
   const routes = new Hono()
 
+  async function libraryProjection(index = resolveIndex(), requireNoteLinks = false) {
+    // An empty or incomplete Note index is not proof that a thumbnail has
+    // no direct Note usage. Keep browsing available when indexing fails.
+    try { await index.ensureLibraryReady(requireNoteLinks) } catch { /* Keep unverified resources visible. */ }
+    return index.getCatalogProjection() ?? undefined
+  }
+
   function trash(): AttachmentTrash { return new AttachmentTrash(getDb(), CONTENT_DIR) }
   function session(c: any): number {
     const id = c.get('authSessionId')
@@ -228,13 +235,8 @@ export function createAttachmentRoutes(
     try {
       const index = resolveIndex()
       const query = parseListQuery(new URL(c.req.url))
-      // A Note filter needs verified cross-workspace links even if nobody
-      // has opened reference details in this process yet.
-      if (query.workspace === 'note') {
-        try { await index.ensureReady() } catch { /* Vault sources remain browseable if reference indexing is unavailable. */ }
-      }
-      const projection = index.getCatalogProjection()
-      const result = await resolveCatalog().list(query, projection ?? undefined)
+      const projection = await libraryProjection(index, query.workspace === 'note')
+      const result = await resolveCatalog().list(query, projection)
       if (query.workspace === 'note') {
         const status = index.getStatus()
         result.noteLinksComplete = status.state === 'ready' && status.complete === true
@@ -251,8 +253,7 @@ export function createAttachmentRoutes(
 
   routes.get('/summary', async (c) => {
     try {
-      const projection = resolveIndex().getCatalogProjection() as AttachmentCatalogReferenceProjection | null
-      const summary = await resolveCatalog().getSummary(projection ?? undefined)
+      const summary = await resolveCatalog().getSummary(await libraryProjection())
       c.header('Cache-Control', 'no-store')
       return c.json(summary)
     } catch (error) {
@@ -285,7 +286,7 @@ export function createAttachmentRoutes(
       c.header('Cache-Control', 'no-store')
       return c.json({
         indexStatus: catalog.getIndexStatus(),
-        summary: await catalog.getSummary(),
+        summary: await catalog.getSummary(await libraryProjection()),
       })
     } catch (error) {
       return apiErrorResponse(c, error, {
