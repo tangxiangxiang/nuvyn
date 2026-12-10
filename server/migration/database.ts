@@ -1,0 +1,218 @@
+import { createHash } from 'node:crypto'
+import Database from 'better-sqlite3'
+import type { Database as Connection } from 'better-sqlite3'
+import { chmod, lstat, open } from 'node:fs/promises'
+import path from 'node:path'
+import { assertStoredMasterKeyCompatibility, resolveExistingMasterKey } from '../ai/settings.js'
+import { SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_MAXMEM } from '../auth/password.js'
+import { managedNoteImage } from '../../shared/managedNoteImage.js'
+import { requireMigration } from './errors.js'
+import { safeName } from './inventory.js'
+import type { Entry, Node } from './inventory.js'
+
+export const SCHEMA_VERSION = 66
+export const DB_NAME = 'nuvyn.db'
+const SCHEMA_FINGERPRINT = 'cfcae27e78653614a8fc2a559a518ea52e0e8c8103bf5046436545277287f260'
+
+/** Snapshot is page-for-page logical SQLite, not a collection of table exports. */
+export const storageTables = {
+  authoritative: [
+    'ai_finance_memory', 'ai_finance_memory_tombstones', 'ai_finance_skill_tombstones', 'ai_finance_skills',
+    'ai_profiles', 'asset_references', 'assets', 'attachment_operation_audit', 'attachment_trash', 'auth_instance',
+    'board_folders', 'board_materials', 'board_scenes', 'boards', 'diary_access_config', 'diary_day_attachments',
+    'diary_days', 'diary_deleted_records', 'diary_events', 'diary_task_deleted_records', 'diary_task_list_cursor_key',
+    'diary_task_list_revisions', 'diary_task_occurrences', 'diary_task_series', 'diary_task_series_deleted_records',
+    'diary_tasks', 'document_tags', 'documents', 'hidden_note_directories', 'hidden_note_documents',
+    'history_metadata_document_tombstones', 'history_metadata_operations', 'history_metadata_revisions',
+    'ledger_accounts', 'ledger_ai_changes', 'ledger_categories', 'ledger_idempotency', 'ledger_settings',
+    'ledger_transaction_deletion_batches', 'ledger_transaction_deletion_members', 'ledger_transaction_statistics_exclusions',
+    'ledger_transactions', 'messages', 'metadata_migrations', 'note_image_identity', 'schema_version', 'sessions',
+    'settings', 'tag_undo_association_deltas', 'tag_undo_records', 'tag_undo_state', 'tags', 'users',
+  ],
+  derivedPreserved: ['document_embeddings'],
+  mustBeEmpty: ['history_metadata_restore_journal', 'note_batch_journal', 'note_import_journal'],
+  runtimeNeutralizedInCopy: ['auth_sessions', 'note_import_receipts'],
+} as const
+
+type AutoRow = { name: string }
+export function checkDatabase(db: Connection): void {
+  const schema = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name").all() as AutoRow[]
+  const expected = Object.values(storageTables).flat().sort()
+  requireMigration(JSON.stringify(schema.map(row => row.name)) === JSON.stringify(expected), 'unknown-database-schema')
+  const objects = db.prepare("SELECT type,name,tbl_name, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name").all()
+  requireMigration(createHash('sha256').update(JSON.stringify(objects)).digest('hex') === SCHEMA_FINGERPRINT, 'database-structure-mismatch')
+  const versions = db.prepare('SELECT version FROM schema_version').pluck().all()
+  requireMigration(versions.length === 1 && versions[0] === SCHEMA_VERSION, 'unsupported-database-version')
+  for (const table of storageTables.mustBeEmpty) {
+    requireMigration(!db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get(), 'pending-cross-store-operation')
+  }
+  requireMigration(!db.prepare("SELECT 1 FROM history_metadata_operations WHERE state IN ('prepared','compensating','ambiguous') LIMIT 1").get()
+    && !db.prepare("SELECT 1 FROM attachment_trash WHERE state NOT IN ('trashed','restored') LIMIT 1").get()
+    && !db.prepare("SELECT 1 FROM diary_day_attachments WHERE status <> 'attached' LIMIT 1").get(),
+  'pending-cross-store-operation')
+  const integrity = db.pragma('integrity_check') as Array<{integrity_check: string}>
+  requireMigration(integrity.length === 1 && integrity[0]?.integrity_check === 'ok', 'database-integrity-failed')
+  requireMigration(!(db.pragma('foreign_key_check') as unknown[]).length, 'database-foreign-key-failed')
+}
+
+export async function backupDatabase(input: string, output: string, signal: AbortSignal): Promise<void> {
+  // input is a private offline copy of main + any committed WAL frames.
+  const source = new Database(input, { fileMustExist: true })
+  try {
+    await source.backup(output, { progress: () => { signal.throwIfAborted(); return 256 } })
+  } finally {
+    source.close()
+  }
+  await chmod(output, 0o600)
+  const snapshot = new Database(output, { fileMustExist: true })
+  try {
+    snapshot.pragma('trusted_schema = OFF')
+    snapshot.pragma('journal_mode = DELETE')
+    checkDatabase(snapshot)
+    snapshot.transaction(() => {
+      snapshot.prepare('UPDATE auth_sessions SET revoked_at = COALESCE(revoked_at, ?)').run(Date.now())
+      snapshot.prepare('DELETE FROM note_import_receipts').run()
+    })()
+  } finally {
+    snapshot.close()
+  }
+}
+
+export type SourceProof = { vaultKey: string; vaultNodes: Node[] }
+type Identity = { path: string; mime_type: string; dev: string; ino: string; mtime: string; byte_size: number; sha256: string; vault_key: string; resource_id: string }
+type Trash = Identity & { id: string; state: 'trashed' | 'restored' }
+type DiaryEnvelope = {
+  vault_id: string; format_version: number; access_mode: 'protected' | 'standard';
+  kdf_algorithm: string; kdf_version: number; salt: Buffer; wrap_algorithm: string; wrap_version: number;
+  kdf_n: number; kdf_r: number; kdf_p: number; kdf_maxmem: number; wrap_nonce: Buffer; wrapped_dek: Buffer; wrap_tag: Buffer;
+  server_wrap_algorithm: string; server_wrap_version: number;
+}
+function fileEntry(index: Map<string, Entry>, name: string): Extract<Entry, { kind: 'file' }> {
+  safeName(name)
+  const value = index.get(name)
+  requireMigration(value?.kind === 'file', 'declared-resource-missing')
+  return value
+}
+
+export type HiddenDirectoryBinding = [device: string, inode: string, birthtimeNs: string, path: string | null]
+export async function validateDatabase(
+  root: string, entries: Entry[], vaultKey: string, physical?: SourceProof,
+  expectedHidden?: HiddenDirectoryBinding[],
+): Promise<HiddenDirectoryBinding[]> {
+  const index = new Map(entries.map(e => [e.name, e]))
+  const sourceIndex = physical ? new Map(physical.vaultNodes.map(e => [e.name, e])) : undefined
+  const physicalDirectories = new Map(physical?.vaultNodes.filter(n => n.kind === 'directory').map(n =>
+    [`${n.stat.dev}:${n.stat.ino}:${n.stat.birthtimeNs}`, n.name]))
+  const bindings: HiddenDirectoryBinding[] = []
+  fileEntry(index, 'data/' + DB_NAME)
+  const db = new Database(path.join(root, 'data', DB_NAME), { readonly: true, fileMustExist: true })
+  try {
+    db.pragma('trusted_schema = OFF')
+    checkDatabase(db)
+    const locations = new Map<string, string | null>()
+    for (const row of expectedHidden ?? []) {
+      requireMigration(Array.isArray(row) && row.length === 4 && row.slice(0, 3).every(value => typeof value === 'string' && /^\d+$/.test(value)), 'invalid-directory-binding')
+      const key = row.slice(0, 3).join(':')
+      requireMigration(!locations.has(key) && (row[3] === null || typeof row[3] === 'string'
+        && index.get('vault/' + row[3])?.kind === 'directory'), 'invalid-directory-binding')
+      locations.set(key, row[3])
+    }
+    for (const row of db.prepare('SELECT device,inode,birthtime_ns FROM hidden_note_directories ORDER BY device,inode,birthtime_ns').iterate() as Iterable<{device: string; inode: string; birthtime_ns: string}>) {
+      const key = [row.device, row.inode, row.birthtime_ns].join(':')
+      if (!physical) requireMigration(locations.has(key), 'missing-directory-binding')
+      bindings.push([row.device, row.inode, row.birthtime_ns, (physical ? physicalDirectories.get(key) : locations.get(key)) ?? null])
+    }
+    if (!physical) requireMigration(locations.size === bindings.length, 'unexpected-directory-binding')
+    for (const { path: logicalPath } of db.prepare('SELECT path FROM documents').iterate() as Iterable<{path: string}>) {
+      fileEntry(index, 'vault/' + logicalPath + '.md')
+    }
+    requireMigration(!db.prepare('SELECT 1 FROM auth_sessions WHERE revoked_at IS NULL LIMIT 1').get()
+      && !db.prepare('SELECT 1 FROM note_import_receipts LIMIT 1').get(), 'migration-session-still-active')
+    const hasKey = index.has('data/.nuvyn-master-key')
+    const keyPath = path.join(root, 'data/.nuvyn-master-key')
+    if (hasKey) requireMigration(fileEntry(index, 'data/.nuvyn-master-key').size === 45, 'master-key-invalid')
+    const key = hasKey ? resolveExistingMasterKey({}, keyPath) : undefined
+    try {
+      assertStoredMasterKeyCompatibility(db, key)
+    } catch {
+      requireMigration(false, 'master-key-unavailable-or-mismatched')
+    } finally {
+      key?.fill(0)
+    }
+    const diary = db.prepare('SELECT * FROM diary_access_config WHERE id = 1').get() as DiaryEnvelope | undefined
+    if (diary) {
+      requireMigration(diary.format_version === 1 && /^[a-zA-Z0-9_-]{1,128}$/.test(diary.vault_id), 'diary-envelope-invalid')
+      if (diary.access_mode === 'protected') {
+        requireMigration(diary.kdf_algorithm === 'scrypt' && diary.kdf_version === 1 && diary.wrap_algorithm === 'aes-256-gcm'
+          && diary.kdf_n === SCRYPT_N && diary.kdf_r === SCRYPT_R && diary.kdf_p === SCRYPT_P
+          && diary.kdf_maxmem === SCRYPT_MAXMEM && diary.wrap_version === 1 && diary.salt?.length === 16 && diary.wrap_nonce?.length === 12
+          && diary.wrap_tag?.length === 16 && diary.wrapped_dek?.length === 32, 'diary-envelope-invalid')
+      } else {
+        requireMigration(diary.server_wrap_algorithm === 'aes-256-gcm' && diary.server_wrap_version === 1, 'diary-envelope-invalid')
+      }
+    }
+    const diaryFiles = new Set<string>()
+    for (const row of db.prepare("SELECT id, length(encrypted_metadata) AS metadata_size, hex(substr(encrypted_metadata, 1, 1)) AS metadata_version FROM diary_day_attachments WHERE status = 'attached'").iterate() as Iterable<{ id: string; metadata_size: number; metadata_version: string }>) {
+      requireMigration(!row.id.includes('/'), 'unsafe-path')
+      const f = fileEntry(index, 'data/diary-attachments/' + row.id)
+      requireMigration(diary && row.metadata_version === '01' && row.metadata_size >= 29
+        && row.metadata_size <= 20 * 1024 ** 2 + 29 && f.size >= 29 && f.size <= 20 * 1024 ** 2 + 29, 'diary-attachment-envelope-invalid')
+      const handle = await open(path.join(root, f.name), 'r')
+      try {
+        const first = Buffer.alloc(1)
+        requireMigration((await handle.read(first, 0, 1, 0)).bytesRead === 1 && first[0] === 1, 'diary-attachment-envelope-invalid')
+      } finally { await handle.close() }
+      diaryFiles.add(f.name)
+    }
+    const assetFiles = new Set<string>()
+    for (const row of db.prepare('SELECT storage_key, byte_size, sha256 FROM assets').iterate() as Iterable<{storage_key: string; byte_size: number; sha256: string}>) {
+      requireMigration(!row.storage_key.includes('/'), 'unsafe-path')
+      const f = fileEntry(index, 'data/assets/' + row.storage_key)
+      requireMigration(f.size === row.byte_size && f.sha256 === row.sha256, 'asset-content-mismatch')
+      assetFiles.add(f.name)
+    }
+    const quarantined = new Map<string, Trash>()
+    const trashFiles = new Set<string>()
+    function checkIdentity(row: Identity, file: string) {
+      const managed = managedNoteImage(row.path)
+      requireMigration(managed?.id === row.resource_id && managed.mimeType === row.mime_type, 'attachment-record-mismatch')
+      requireMigration(row.vault_key === vaultKey, 'attachment-vault-identity-mismatch')
+      const f = fileEntry(index, 'vault/' + file)
+      requireMigration(f.size === row.byte_size && f.sha256 === row.sha256, 'attachment-content-mismatch')
+      if (sourceIndex) {
+        const stat = sourceIndex.get(file)?.stat
+        requireMigration(physical!.vaultKey === row.vault_key && stat && String(stat.dev) === row.dev
+          && String(stat.ino) === row.ino && String(stat.mtimeNs) === row.mtime, 'source-attachment-generation-mismatch')
+      }
+    }
+    for (const row of db.prepare("SELECT * FROM attachment_trash WHERE state = 'trashed'").iterate() as Iterable<Trash>) {
+      requireMigration(/^[0-9a-f-]{36}$/i.test(row.id) && /^attachments\/images\/[^/]+$/.test(row.path), 'unsafe-path')
+      const file = '.nuvyn/attachment-trash/' + row.id + path.posix.extname(row.path)
+      checkIdentity(row, file)
+      quarantined.set(row.path, row)
+      trashFiles.add('vault/' + file)
+    }
+    for (const row of db.prepare('SELECT * FROM note_image_identity').iterate() as Iterable<Identity>) {
+      requireMigration(/^attachments\/images\/[^/]+$/.test(row.path), 'unsafe-path')
+      const trash = quarantined.get(row.path)
+      if (trash) {
+        requireMigration(row.resource_id === trash.resource_id && row.vault_key === trash.vault_key && row.sha256 === trash.sha256
+          && row.byte_size === trash.byte_size && row.dev === trash.dev && row.ino === trash.ino && row.mtime === trash.mtime,
+        'attachment-record-mismatch')
+      } else {
+        checkIdentity(row, row.path)
+      }
+    }
+    for (const entry of entries) {
+      if (entry.kind === 'directory') continue
+      if (entry.name.startsWith('data/assets/')) requireMigration(assetFiles.has(entry.name), 'unclassified-asset-file')
+      if (entry.name.startsWith('data/diary-attachments/')) requireMigration(diaryFiles.has(entry.name), 'unclassified-diary-file')
+      if (entry.name.startsWith('vault/.nuvyn/attachment-trash/')) requireMigration(trashFiles.has(entry.name), 'unclassified-trash-file')
+    }
+  } finally {
+    db.close()
+  }
+  const dbStat = await lstat(path.join(root, 'data', DB_NAME))
+  requireMigration(dbStat.isFile() && dbStat.nlink === 1, 'unsupported-file-type')
+  return bindings
+}

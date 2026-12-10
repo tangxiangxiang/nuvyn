@@ -11,7 +11,7 @@ import type { Plugin } from 'vite'
 import app from './index.ts'
 import { CONTENT_DIR } from './paths.ts'
 import { ensureInitialFolders } from './seed.ts'
-import { getDb } from './db.ts'
+import { getDataDir, getDb } from './db.ts'
 import { loadAuthConfig } from './auth/config.ts'
 import { initializeAuthRuntime } from './auth/runtime.ts'
 import { readCanonicalEnv } from './env.ts'
@@ -24,7 +24,7 @@ import { AttachmentTrash } from './attachments/trash.ts'
 import { withVaultMutation } from './vaultMutation.ts'
 import { startLedgerRecycleBinMaintenance } from './ledger/recycleBinMaintenance.ts'
 import {
-  acquireVaultWriterOwnership,
+  acquireInstanceWriterOwnership,
   installVaultWriterShutdownHandlers,
 } from './vaultWriterOwnership.ts'
 
@@ -33,7 +33,7 @@ export function serverPlugin(): Plugin {
   return {
     name: 'nuvyn-server',
     async configureServer(server) {
-      const writerOwnership = await acquireVaultWriterOwnership(CONTENT_DIR)
+      const writerOwnership = await acquireInstanceWriterOwnership(CONTENT_DIR, getDataDir())
       try {
         // Keep dev startup on the same root initialization contract as
         // production. Seed is idempotent and runs before auth, recovery,

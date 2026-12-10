@@ -65,3 +65,5 @@ A complete backup includes both:
 2. the `data/` directory, including the database and master-key file if present.
 
 See [Backup and Restore](../deployment/backup-and-restore.md) for procedures.
+
+Instance export coverage and migration exclusions are in [Instance Migration](instance-migration.md). Browser drafts and host configuration remain separate.

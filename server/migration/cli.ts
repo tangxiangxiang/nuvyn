@@ -1,0 +1,136 @@
+import { stdin, stderr } from 'node:process'
+import { parseArgs } from 'node:util'
+import { MigrationError, requireMigration } from './errors.js'
+import { exportPackage, verifyPackage } from './package.js'
+
+async function passwordFromInput(fromStdin: boolean, signal: AbortSignal): Promise<Buffer> {
+  const capacity = Buffer.alloc(1026)
+  let used = 0
+  try {
+    if (fromStdin) {
+      for await (const value of stdin) {
+        signal.throwIfAborted()
+        const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value)
+        requireMigration(used + chunk.length <= capacity.length, 'invalid-package-password-length')
+        chunk.copy(capacity, used)
+        used += chunk.length
+      }
+      if (capacity[used - 1] === 10) used -= 1
+      if (capacity[used - 1] === 13) used -= 1
+      requireMigration(!capacity.subarray(0, used).includes(10) && !capacity.subarray(0, used).includes(13), 'invalid-package-password')
+    } else {
+      requireMigration(stdin.isTTY && stderr.isTTY, 'package-password-input-required')
+      signal.throwIfAborted()
+      const raw = stdin.isRaw
+      stderr.write('Migration package password (hidden): ')
+      stdin.setRawMode(true)
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const cleanup = () => {
+            stdin.off('data', onData).off('end', onEnd).off('error', onError)
+            signal.removeEventListener('abort', onAbort)
+          }
+          const onAbort = () => { cleanup(); reject(signal.reason) }
+          const onEnd = () => { cleanup(); reject(new MigrationError('package-password-input-ended')) }
+          const onError = (error: Error) => { cleanup(); reject(error) }
+          const onData = (data: Buffer) => {
+            for (const byte of data) {
+              if (byte === 3) {
+                cleanup()
+                reject(new MigrationError('cancelled'))
+                return
+              }
+              if (byte === 13 || byte === 10) {
+                cleanup()
+                resolve()
+                return
+              }
+              if (byte === 8 || byte === 127) {
+                if (used) do { used -= 1 } while (used && (capacity[used]! & 0xc0) === 0x80)
+                continue
+              }
+              if (byte < 32) continue
+              if (used >= 1024) {
+                cleanup()
+                reject(new MigrationError('invalid-package-password-length'))
+                return
+              }
+              capacity[used++] = byte
+            }
+          }
+          stdin.on('data', onData).once('end', onEnd).once('error', onError)
+          signal.addEventListener('abort', onAbort, { once: true })
+        })
+      } finally {
+        stdin.pause()
+        stdin.setRawMode(raw)
+        stderr.write('\n')
+      }
+    }
+    requireMigration(used >= 12 && used <= 1024, 'invalid-package-password-length')
+    return Buffer.from(capacity.subarray(0, used))
+  } finally {
+    capacity.fill(0)
+  }
+}
+
+async function main() {
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+      vault: { type: 'string' }, data: { type: 'string' }, staging: { type: 'string' },
+      output: { type: 'string' }, input: { type: 'string' },
+      'offline-confirmed': { type: 'boolean' },
+      'source-key': { type: 'string' }, 'master-key-file': { type: 'string' },
+      'password-stdin': { type: 'boolean' },
+    },
+  })
+  const action = positionals[0]
+  requireMigration(positionals.length === 1 && (action === 'export' || action === 'verify') && values.staging, 'migration-usage')
+  const controller = new AbortController()
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2 * 60 * 60_000)])
+  const onInterrupt = () => controller.abort(new MigrationError('cancelled'))
+  process.on('SIGINT', onInterrupt)
+  process.on('SIGTERM', onInterrupt)
+  let password: Buffer | undefined
+  try {
+    if (action === 'export') {
+      requireMigration(values.vault && values.data && values.output && values['offline-confirmed'] && !values.input, 'migration-export-usage')
+      const mode = values['source-key']
+      requireMigration(mode === 'fallback' || mode === 'file' || mode === 'environment', 'confirm-source-key-mode')
+      const specifiedKey = mode === 'environment' ? process.env.NUVYN_MASTER_KEY?.trim() : undefined
+      requireMigration(mode !== 'environment' || specifiedKey, 'source-master-key-unavailable')
+      requireMigration((mode === 'file') === Boolean(values['master-key-file']), 'confirm-source-key-mode')
+      password = await passwordFromInput(Boolean(values['password-stdin']), signal)
+      const result = await exportPackage({
+        source: {
+          vault: values.vault, data: values.data, offlineConfirmed: true,
+          masterKeyEnv: { NUVYN_MASTER_KEY: specifiedKey, NUVYN_MASTER_KEY_FILE: values['master-key-file'] },
+        },
+        workspace: values.staging, output: values.output, password, signal,
+        onCaptured: () => stderr.write('Snapshot captured and storage released. Source service may resume.\n'),
+      })
+      console.log(JSON.stringify({ result: 'package-verified', entries: result.entries.length, schemaVersion: result.schemaVersion }))
+    } else {
+      requireMigration(values.input && !values.output && !values.vault && !values.data && !values['source-key']
+        && !values['master-key-file'] && !values['offline-confirmed'], 'migration-verify-usage')
+      password = await passwordFromInput(Boolean(values['password-stdin']), signal)
+      const result = await verifyPackage(values.input, values.staging, password, signal)
+      console.log(JSON.stringify({ result: 'package-verified', entries: result.entries.length, schemaVersion: result.schemaVersion }))
+    }
+  } finally {
+    password?.fill(0)
+    process.off('SIGINT', onInterrupt)
+    process.off('SIGTERM', onInterrupt)
+  }
+}
+
+await main().catch(error => {
+  const code = error instanceof MigrationError ? error.code :
+    error instanceof Error && error.name === 'AbortError' ? 'cancelled' :
+    error instanceof Error && error.name === 'TimeoutError' ? 'migration-timeout' :
+    (error as NodeJS.ErrnoException)?.code === 'EEXIST' ? 'destination-already-exists' :
+    (error as NodeJS.ErrnoException)?.code === 'ENOSPC' ? 'insufficient-space' : 'migration-operation-failed'
+  stderr.write(code + '\n')
+  process.exitCode = 1
+})

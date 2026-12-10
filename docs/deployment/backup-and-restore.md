@@ -141,3 +141,34 @@ The `--delete` flag makes the restored vault match the backup and removes newer 
 - Vault files without `.git/` lose History even though current Markdown remains.
 - Clearing browser storage loses unsaved recovery drafts but does not delete server-saved notes.
 - Restoring only `data/nuvyn.db` can restore owner/session metadata without the vault; restoring a backup without the matching database can lose authentication state. Restore the complete instance stores together.
+
+
+## Internal offline package export
+
+Phase 1A is a developer/verification tool only. Continue to use the documented
+manual backup and restore for production recovery. Do not attempt to restore
+these packages by replacing production volumes.
+
+After stopping the application and all external writers to the Vault and
+Data, and preventing automatic restart during capture, run from the same
+version of Nuvyn against explicitly named source roots:
+
+```sh
+npm run migration:offline -- export --offline-confirmed \
+  --vault /path/to/vault --data /path/to/data \
+  --staging /path/to/private-staging --output /path/to/private-output/fixture.nuvyn \
+  --source-key fallback
+npm run migration:offline -- verify \
+  --input /path/to/private-output/fixture.nuvyn --staging /path/to/private-staging
+```
+
+Choose the effective key source explicitly: `fallback` for the source Data
+key file; `file --master-key-file <path>` for the actual external secret file;
+or `environment` only when the CLI receives the exact source
+`NUVYN_MASTER_KEY` through a trusted secret injection mechanism. Do not
+source an entire deployment environment just to export. The package password
+is prompted without echo. For fixture automation, `--password-stdin`
+accepts one bounded line from a protected input stream, not an argument or
+environment variable. Do not use real passwords in shell commands, examples,
+or logs. See [the architecture](../architecture/instance-migration.md) for
+format limitations, staging and compatibility.

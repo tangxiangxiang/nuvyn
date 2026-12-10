@@ -1,0 +1,202 @@
+import { createHash } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import { resolveExistingMasterKey } from '../ai/settings.js'
+import { acquireInstanceWriterOwnership } from '../vaultWriterOwnership.js'
+import { backupDatabase, DB_NAME, SCHEMA_VERSION, validateDatabase } from './database.js'
+import type { HiddenDirectoryBinding } from './database.js'
+import { MigrationError, requireMigration } from './errors.js'
+import { assertSameScan, canonicalDir, copyNodes, copyOrHash, MAX_BYTES, requireCapacity, scan, separateRoots } from './inventory.js'
+import type { Classifier, Entry, Node } from './inventory.js'
+
+const MASTER_KEY_NAME = '.nuvyn-master-key'
+const OWNERSHIP = '.nuvyn/vault-writer.json'
+const TAKEOVER = '.nuvyn/vault-writer.takeover'
+const exec = promisify(execFile)
+const gitDir = '.git/'
+
+export type MigrationSnapshot = {
+  schemaVersion: number
+  snapshotAt: string
+  historyVaultId: string | null
+  sourceVaultKey: string
+  hiddenDirectoryBindings: HiddenDirectoryBinding[]
+  entries: Entry[]
+}
+export type SnapshotSource = {
+  vault: string
+  data: string
+  /** Pass the explicitly confirmed source values, not the CLI's ambient environment. */
+  masterKeyEnv: Pick<NodeJS.ProcessEnv, 'NUVYN_MASTER_KEY' | 'NUVYN_MASTER_KEY_FILE'>
+  offlineConfirmed: boolean
+}
+
+function classifyVault(name: string, kind: 'file' | 'directory', source: boolean) {
+  if (name === OWNERSHIP && source) return 'exclude'
+  requireMigration(name !== TAKEOVER && name !== OWNERSHIP, 'source-owner-state-unresolved')
+  const parts = name.split('/')
+  requireMigration(!parts.some(p => /(?:^|\.)nuvyn-(?:folder-gate|journal|import|staged|rename|save|remove|delete|quarantine|ref|diary-migration)(?:-|$)/i.test(p)),
+    'pending-cross-store-artifact')
+  requireMigration(name !== '.git' || kind === 'directory', 'external-git-layout')
+  requireMigration(parts.length === 1 || !parts.slice(1).includes('.git'), 'external-git-layout')
+  if (name.startsWith(gitDir)) {
+    requireMigration(!name.endsWith('.lock') && !name.startsWith('.git/worktrees') && !name.startsWith('.git/modules')
+      && !name.endsWith('.promisor') && name !== '.git/shallow' && name !== '.git/info/grafts' && name !== '.git/commondir'
+      && name !== '.git/gitdir' && name !== '.git/objects/info/alternates'
+      && name !== '.git/objects/info/http-alternates' && name !== '.git/objects/info/commit-lock',
+    'external-or-dirty-git-layout')
+  }
+  if (name.startsWith('.nuvyn/')) {
+    requireMigration(name === '.nuvyn/vault-id' || name === '.nuvyn/attachment-trash'
+      || name.startsWith('.nuvyn/attachment-trash/'), 'unclassified-vault-state')
+  }
+  return 'keep'
+}
+
+function classifyData(name: string, kind: 'file' | 'directory', source: boolean) {
+  if (source && (name === OWNERSHIP || name === 'cache/tts' || name === DB_NAME + '-shm')) return 'exclude'
+  if (source && name === 'cache') return 'keep'
+  if (source && name === '.nuvyn' && kind === 'directory') return 'keep'
+  if (name === DB_NAME || (source && name === DB_NAME + '-wal') || name === MASTER_KEY_NAME) {
+    requireMigration(kind === 'file', 'invalid-data-layout')
+    return 'keep'
+  }
+  const [category, leaf, extra] = name.split('/')
+  requireMigration((category === 'assets' || category === 'diary-attachments')
+    && (!leaf ? kind === 'directory' : kind === 'file' && !extra), 'unclassified-data-path')
+  return 'keep'
+}
+
+export function classifyPackagePath(name: string, kind: 'file' | 'directory'): 'keep' | 'exclude' {
+  if (name === 'vault' || name === 'data') {
+    requireMigration(kind === 'directory', 'invalid-data-layout')
+    return 'keep'
+  }
+  requireMigration(name.startsWith('vault/') || name.startsWith('data/'), 'invalid-package-path')
+  const split = name.indexOf('/')
+  return name.startsWith('vault/') ? classifyVault(name.slice(split + 1), kind, false)
+    : classifyData(name.slice(split + 1), kind, false)
+}
+
+export async function measureSnapshot(root: string, signal: AbortSignal): Promise<Entry[]> {
+  const entries = await scan(root, classifyPackagePath as Classifier, signal)
+  const result: Entry[] = []
+  for (const node of entries) {
+    signal.throwIfAborted()
+    result.push(node.kind === 'file' ? await copyOrHash(root, node, signal) : { name: node.name, kind: 'directory' })
+  }
+  return result
+}
+
+async function validateHistory(root: string, entries: Entry[], signal: AbortSignal) {
+  const git = entries.some(e => e.name === 'vault/.git')
+  const idEntry = entries.find(e => e.name === 'vault/.nuvyn/vault-id')
+  let id: string | null = null
+  if (idEntry) {
+    requireMigration(idEntry.kind === 'file' && idEntry.size <= 256, 'invalid-history-vault-id')
+    const raw = JSON.parse(await readFile(path.join(root, idEntry.name), 'utf8')) as { version?: number; id?: string }
+    requireMigration(raw?.version === 1 && typeof raw.id === 'string'
+      && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(raw.id)
+      && Object.keys(raw).length === 2, 'invalid-history-vault-id')
+    id = raw.id.toLowerCase()
+  }
+  if (!git) return id
+  const config = entries.find(e => e.name === 'vault/.git/config')
+  requireMigration(config?.kind === 'file' && config.size <= 64 * 1024, 'invalid-git-configuration')
+  const cwd = path.join(root, 'vault')
+  // Do not load any external Git config or allow lazy network fetches.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)))
+  const opts = {
+    cwd, timeout: 120_000, maxBuffer: 4 * 1024 ** 2, signal,
+    env: { ...env, LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+      GIT_OPTIONAL_LOCKS: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_PROTOCOL_FROM_USER: '0' },
+  }
+  try {
+    const keys = (await exec('git', ['config', '--file', '.git/config', '--no-includes', '--null', '--name-only', '--list'], opts)).stdout.split('\0').filter(Boolean)
+    requireMigration(!keys.some(key => /^include|^extensions\.|^fsck\.|^core\.(?:worktree|bare|fsmonitor|hooksPath)$|\.promisor$/i.test(key)
+      && key.toLowerCase() !== 'core.bare'), 'unsupported-git-configuration')
+    if (keys.some(k => k.toLowerCase() === 'core.bare')) {
+      const bare = (await exec('git', ['config', '--file', '.git/config', '--no-includes', '--bool', '--get-all', 'core.bare'], opts)).stdout.trim()
+      requireMigration(bare === 'false', 'unsupported-git-configuration')
+    }
+    await exec('git', ['--git-dir=.git', '--work-tree=.', 'fsck', '--full', '--strict', '--no-dangling'], opts)
+  } catch (error) {
+    signal.throwIfAborted()
+    if (error instanceof MigrationError) throw error
+    throw new MigrationError('git-history-not-self-contained')
+  }
+  return id
+}
+
+export async function validateSnapshot(root: string, entries: Entry[], sourceVaultKey: string, signal: AbortSignal, physical?: { vaultKey: string; vaultNodes: Node[] }, expectedHidden?: HiddenDirectoryBinding[]) {
+  const hiddenDirectoryBindings = await validateDatabase(root, entries, sourceVaultKey, physical, expectedHidden)
+  signal.throwIfAborted()
+  return { historyVaultId: await validateHistory(root, entries, signal), hiddenDirectoryBindings }
+}
+
+export async function captureSnapshot(source: SnapshotSource, job: string, signal: AbortSignal, onCaptured?: () => void): Promise<{root: string; manifest: MigrationSnapshot}> {
+  requireMigration(source.offlineConfirmed, 'offline-confirmation-required')
+  const vault = await canonicalDir(source.vault)
+  const data = await canonicalDir(source.data)
+  separateRoots(vault, data)
+  separateRoots(vault, job)
+  separateRoots(data, job)
+  const vaultKey = createHash('sha256').update(path.resolve(source.vault)).digest('hex')
+  const root = path.join(job, 'snapshot')
+  const rawDb = path.join(job, 'sqlite-source')
+  await mkdir(root, { mode: 0o700 })
+  await mkdir(rawDb, { mode: 0o700 })
+  for (const name of ['data', 'vault']) await mkdir(path.join(root, name), { mode: 0o700 })
+  const vClass: Classifier = (name, kind) => classifyVault(name, kind, true)
+  const dClass: Classifier = (name, kind) => classifyData(name, kind, true)
+  let ownership: Awaited<ReturnType<typeof acquireInstanceWriterOwnership>>
+  try {
+    ownership = await acquireInstanceWriterOwnership(vault, data, { refuseExisting: true })
+  } catch {
+    throw new MigrationError('source-storage-not-exclusive')
+  }
+  let vaultNodes: Node[]
+  let snapshotAt: string
+  try {
+    signal.throwIfAborted()
+    vaultNodes = await scan(vault, vClass, signal)
+    const dataNodes = await scan(data, dClass, signal)
+    const bytes = [...vaultNodes, ...dataNodes].reduce((sum, n) => sum + (n.kind === 'file' ? Number(n.stat.size) : 0), 0)
+    requireMigration(bytes <= MAX_BYTES, 'size-limit')
+    const databaseCopy = dataNodes.filter(n => n.name === DB_NAME || n.name === DB_NAME + '-wal')
+    requireMigration(databaseCopy.some(n => n.name === DB_NAME && n.kind === 'file'), 'source-database-missing')
+    await requireCapacity(job, bytes + databaseCopy.reduce((sum, n) => sum + Number(n.stat.size), 0) + 32 * 1024 ** 2)
+    await copyNodes(data, databaseCopy, rawDb, signal)
+    await backupDatabase(path.join(rawDb, DB_NAME), path.join(root, 'data', DB_NAME), signal)
+    await rm(rawDb, { recursive: true })
+    await copyNodes(data, dataNodes.filter(n => n.name !== DB_NAME && n.name !== DB_NAME + '-wal'
+      && n.name !== MASTER_KEY_NAME && n.name !== '.nuvyn' && n.name !== 'cache'), path.join(root, 'data'), signal)
+    await copyNodes(vault, vaultNodes, path.join(root, 'vault'), signal)
+    const externalKeyPath = source.masterKeyEnv.NUVYN_MASTER_KEY?.trim() ? null : source.masterKeyEnv.NUVYN_MASTER_KEY_FILE?.trim()
+    const keyFile = externalKeyPath ? path.resolve(externalKeyPath) : null
+    const before = keyFile ? await lstat(keyFile, { bigint: true }) : undefined
+    requireMigration(!before || before.isFile() && before.nlink === 1n && before.size <= 1024n, 'invalid-master-key-source')
+    const keyNode = dataNodes.find(n => n.name === MASTER_KEY_NAME)
+    requireMigration(!keyNode || keyNode.stat.size <= 1024n, 'invalid-master-key-source')
+    let key: Buffer | undefined
+    try {
+      key = resolveExistingMasterKey(source.masterKeyEnv, path.join(data, MASTER_KEY_NAME))
+      if (key) await writeFile(path.join(root, 'data', MASTER_KEY_NAME), key.toString('base64') + '\n', { mode: 0o600, flag: 'wx' })
+    } finally {
+      key?.fill(0)
+    }
+    if (keyFile && before) assertSameScan([{ name: 'key', kind: 'file', stat: before }],
+      [{ name: 'key', kind: 'file', stat: await lstat(keyFile, { bigint: true }) }])
+    assertSameScan(dataNodes, await scan(data, dClass, signal))
+    assertSameScan(vaultNodes, await scan(vault, vClass, signal))
+    snapshotAt = new Date().toISOString()
+  } finally {
+    requireMigration(await ownership.release(), 'source-ownership-release-failed')
+  }
+  onCaptured?.()
+  const entries = await measureSnapshot(root, signal)
+  const { historyVaultId, hiddenDirectoryBindings } = await validateSnapshot(root, entries, vaultKey, signal, { vaultKey, vaultNodes })
+  return { root, manifest: { schemaVersion: SCHEMA_VERSION, snapshotAt, historyVaultId, sourceVaultKey: vaultKey, hiddenDirectoryBindings, entries } }
+}

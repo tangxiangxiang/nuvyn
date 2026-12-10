@@ -1,0 +1,126 @@
+# Instance Migration Phase 1A
+
+This is an internal offline **export and validation** tool. It is not a restore
+tool, an online backup endpoint, or a replacement for [manual backup and restore](../deployment/backup-and-restore.md).
+
+## Source boundary
+
+Vault and Data are separate authoritative roots. Start and stop the service
+through the deployment's existing controls. Before running export, the
+operator must stop **all** processes that can write these roots (including
+older Nuvyn versions, Git, SMB, and synchronization software), and prevent
+automatic restarts during capture. `--offline-confirmed` is an explicit
+assertion, not evidence that these processes actually stopped.
+
+Current dev and production entry points take a Vault lease, then a Data lease,
+before startup mutations. Capture takes the same two leases without taking
+over an old or malformed record. These leases only protect cooperating Nuvyn
+processes sharing the actual storage and locking semantics; in particular an
+old process sharing Data alone will not understand the new Data lease. A
+migration failure never deletes a previously existing owner record or repairs
+pending transactions. The operator can use the normal recovery procedure,
+then stop the application cleanly before retrying.
+
+Offline capture copies the database and any WAL into a private directory,
+opens that copy (not `getDb()` or an immutable SQLite URI), and uses SQLite
+Online Backup to produce a standalone database. Source filesystem generations,
+timestamps and sizes are checked per file and the data/Vault inventories are
+rescanned before releasing ownership. This detects ordinary changes, not a
+hostile or non-cooperating writer engineered to evade observation. Root and
+configuration isolation remain an operator precondition. Staging and package
+publication must be on trusted owner-controlled directories outside both roots.
+The service can resume once capture reports that ownership was released;
+validation, hashing for the archive, and encryption then use the private copy.
+
+## Storage classification
+
+| Class | Treatment |
+| --- | --- |
+| Authority | Whole schema-66 SQLite snapshot with `sqlite_sequence`, all Note content (including hidden files and empty directories), Vault ID, self-contained Git history/index/refs/packs, original attachments, recoverable attachment trash, Board binaries in `data/assets/`, encrypted Diary attachments in `data/diary-attachments/`, and the effective Master Key when present. |
+| Derived | Document embeddings are retained with SQLite to preserve the current index; the known TTS cache under `data/cache/tts/` is excluded. Board thumbnails with rows in the asset catalog are preserved. |
+| Runtime | Ownership records and the copied DB's replaced WAL/SHM are not in the package. Existing takeover records and unresolved filesystem or DB transactions block export. The **copy** revokes login sessions and removes Note import receipts; it does not alter the source authentication state or ever export in-memory Diary grants. |
+| Browser-local | Drafts, local preferences and browser sessions are not migrated. |
+| External | Deployment volumes/configuration, proxy state, host environment and secret files are not harvested. Only the explicitly selected effective Master Key is normalized to the existing Base64 key-file format, **inside** the encrypted payload. |
+
+The [table inventory](../../server/migration/database.ts) explicitly
+classifies all 59 non-internal tables. Unknown schema objects, Data paths,
+and managed Vault state fail closed. Ordinary user files anywhere inside the
+Vault are included, not inferred from their filename. Assets, Diary
+attachments and trash files with no authoritative row fail rather than being
+silently dropped. External Git object storage, linked worktrees, shallow or
+promisor repositories, lock files, and unsupported Git configuration fail
+instead of yielding incomplete history.
+
+Nuvyn uses three distinct identifiers: the physical-path fingerprint used by
+browser-facing Vault identity and the attachment catalog, the history Vault
+UUID in `.nuvyn/vault-id`, and the stored Diary envelope identity. Their
+values are preserved as needed, not conflated. Export validates the physical
+generation of managed active/trash attachments on the source and validates
+their byte hashes in the copy. The manifest maps live hidden-directory
+device/inode/birthtime records to original relative paths when resolvable;
+unmatched generations are retained with an explicit null mapping. Phase 2
+must rebind physical identities on the destination *after* validating content.
+It must also preserve the Diary envelope AAD identity and handle target key
+overrides before any deployment. No rebinding is performed now.
+
+## Experimental package format
+
+The candidate `.nuvyn` file contains a public family/version marker, random
+16-byte salt and a random 12-byte nonce, authenticated as GCM associated
+data. The version fixes the scrypt profile (N=131072, r=8, p=1; bounded to
+192 MiB). The payload is one AES-256-GCM message with a full 16-byte tag.
+The uncompressed TAR limit is 16 GiB, below the single-message GCM limit.
+There is no compression expansion or separately authenticated chunk
+ordering to manage. Files are streamed using tar-stream (USTAR plus a
+bounded local PAX path extension); the existing in-memory Note Bundle ZIP
+reader is not reused. Validate the entire GCM message before examining
+TAR content. No plaintext or validation workspace is published.
+
+`manifest.json` is within the encrypted payload and contains the package
+UUID, timestamp, schema, path/generation information, and ordered typed
+inventory with per-file SHA-256 and exact lengths. The encrypted manifest
+is the single checksum list. Application release and deployed commit are
+not claimed when unavailable to the offline tool; `0.0.0` is not a release.
+The package preserves file contents, directory structure, and Git object
+and index metadata, not host ACLs, times, or ownership. Package file names
+must be portable. Validation rejects malformed framing, unlisted or
+duplicate files, path collisions, links, special files, missing resources,
+unapproved SQLite schemas and incompatible key envelopes. Password-mode
+Diary is checked without unlocking it; this does not prove the old password
+works. Schema and limits are compatibility gates, not a promise that future
+Nuvyn versions will accept this candidate format.
+
+## Operations and limitations
+
+The CLI ships no route and no restore subcommand. See [offline usage](../deployment/backup-and-restore.md#internal-offline-package-export).
+Use separate owner-controlled staging and output paths, with space for the
+snapshot, temporary authenticated TAR, validation copy, and encrypted file.
+Preflight checks are estimates; working disk can still fill after a check.
+Use a filesystem that supports create-only hard-link publication for the
+output. Space requirements include filesystem allocation and the peak during
+validation can approach twice the payload plus the encrypted output. There
+is no implicit use of `/tmp` for package material.
+
+Interruptions clean up owned staging when control returns; a process killed
+without cleanup may leave a private `nuvyn-migration-*` job. Inspect the
+operator-selected staging/output directories after a crash and remove only
+jobs you can identify as yours and no longer active. A stranded writer record
+is a safety block, not an invitation to delete arbitrary lock files. Deletion
+is not secure erasure; use trusted encrypted working storage. On Windows,
+ensure workspace and output ACLs restrict access before use; POSIX mode
+settings do not establish Windows ACLs. A package password protects **all**
+data, including the source key and password hashes; retain it separately and
+never pass it on argv or publish the package.
+
+## Follow-up boundaries
+
+Phase 1B should reuse these services, not parallel implementations. It must
+drain the whole instance, including Board last-open writes, Diary cleanup on
+GET, auth session touches/pruning, History GET initialization, Ledger
+periodic cleanup, and late AI stream/compaction writes. Neither HTTP
+method nor the Vault mutex alone describes that boundary. Follow the order:
+instance ownership, online instance barrier, Vault mutation, existing
+domain/file/Git locks. Phase 2 must design extraction into an isolated target,
+offline validation, data replacement and rollback, credential and session
+handling, and checks after an actual restore. **Package verified is not
+instance restore verified.**

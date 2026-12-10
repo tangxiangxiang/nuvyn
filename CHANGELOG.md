@@ -5,6 +5,8 @@ the Nuvyn brand baseline may refer to Nuvyn as the historical product name.
 
 ## Unreleased
 
+- Added an internal offline instance snapshot, encrypted package export, and read-only validation tool. It does not provide online export or restore.
+
 ## Nuvyn v0.1.0-alpha.23 — 2026-12-09
 
 Changes since `v0.1.0-alpha.22`.

@@ -15,14 +15,14 @@ import path from 'node:path'
 import app from './index.ts'
 import { CONTENT_DIR } from './paths.ts'
 import { ensureInitialFolders } from './seed.ts'
-import { getDb } from './db.ts'
+import { getDataDir, getDb } from './db.ts'
 import { migrateVaultMetadata } from './metadataMigration.ts'
 import { initializeTagIdentityAndHealth } from './tagIdentityMigration.ts'
 import { initializeTagUndoFoundationHealth } from './tagUndoHealth.ts'
 import { recoverInterruptedOperations } from './crashRecovery.ts'
 import { reconcileHistoryMetadata } from './history/metadataRevisions.ts'
 import {
-  acquireVaultWriterOwnership,
+  acquireInstanceWriterOwnership,
   installVaultWriterShutdownHandlers,
 } from './vaultWriterOwnership.ts'
 import { resolveAuthOrigin, resolveServerHost } from './prodConfig.ts'
@@ -76,7 +76,7 @@ app.get('*', async (c) => {
 })
 
 // Lifetime ownership is acquired before any startup mutation or listener.
-const writerOwnership = await acquireVaultWriterOwnership(CONTENT_DIR)
+const writerOwnership = await acquireInstanceWriterOwnership(CONTENT_DIR, getDataDir())
 let stopLedgerMaintenance: (() => void) | undefined
 try {
   // Seed the four vault root folders (inbox / literature / archive / diary)
