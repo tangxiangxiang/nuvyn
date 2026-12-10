@@ -51,16 +51,23 @@ it('debounces only text changes, rejects outdated jumps, and isolates model swit
     expect(editor.setPosition).toHaveBeenLastCalledWith({ lineNumber: 3, column: 1 })
     expect(editor.revealLineInCenter).toHaveBeenLastCalledWith(3)
 
-    first.source = '## Preface\n# Same\nBody\n# Same\n###### Deep'
+    first.source = '## Preface\n##### Child\n# Same\n###### Unparented\n# Same\n### Repeat\n#### Repeat\n###### Deep'
     first.version += 1
     state.schedule()
     vi.advanceTimersByTime(250)
     expect(state.outline.value?.headings.map(({ text, line }) => [text, line]))
-      .toEqual([['Preface', 1], ['Same', 4], ['Deep', 5]])
+      .toEqual([['Preface', 1], ['Repeat', 6], ['Repeat', 7]])
+    expect(state.outline.value?.activeId).toBe('preface')
+    line = 4
+    state.cursorChanged()
     expect(state.outline.value?.activeId).toBe('')
-    expect(state.outline.value?.navigate('same')).toBe(false)
-    expect(state.outline.value?.navigate('same-2')).toBe(true)
-    expect(editor.setPosition).toHaveBeenLastCalledWith({ lineNumber: 4, column: 1 })
+    line = 8
+    state.cursorChanged()
+    expect(state.outline.value?.activeId).toBe('repeat-2')
+    expect(state.outline.value?.navigate('child')).toBe(false)
+    expect(state.outline.value?.navigate('same-2')).toBe(false)
+    expect(state.outline.value?.navigate('repeat-2')).toBe(true)
+    expect(editor.setPosition).toHaveBeenLastCalledWith({ lineNumber: 7, column: 1 })
 
     first.source = '# Only title'
     first.version += 1

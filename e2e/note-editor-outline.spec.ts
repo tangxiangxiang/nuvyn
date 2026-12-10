@@ -35,7 +35,7 @@ for (const theme of ['light', 'dark'] as const) {
         await page.goto('/vault/' + first)
         await expect(host(page)).toBeVisible()
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
-        await expect(links(page)).toHaveText(['First', 'Repeat', 'Repeat', 'Four', 'Five', 'Six', 'Extra title'])
+        await expect(links(page)).toHaveText(['First', 'Repeat', 'Repeat', 'Four'])
         const repeats = rail(page).getByRole('link', { name: 'Repeat', exact: true })
         await repeats.nth(1).click()
         await expect.poll(() => cursorLine(page)).toBe(5)
@@ -51,7 +51,8 @@ for (const theme of ['light', 'dark'] as const) {
 
         await page.keyboard.press('Control+Home')
         await page.keyboard.insertText('# New title\n\n')
-        await expect(links(page).first()).toHaveText('Main')
+        await expect.poll(() => cursorLine(page)).toBe(3)
+        await expect(links(page)).toHaveText(['First', 'Repeat', 'Repeat', 'Four'])
         await expect(rail(page).getByRole('link', { name: 'New title' })).toHaveCount(0)
         await page.keyboard.press('Control+Home')
         await page.keyboard.press('Shift+ArrowDown')
@@ -82,7 +83,7 @@ for (const theme of ['light', 'dark'] as const) {
         await firstHeading.click()
         await expect(firstHeading).toHaveAttribute('aria-current', 'location')
         await page.locator('.vault').press('Control+e')
-        await expect(links(page)).toHaveText(['First', 'Repeat', 'Repeat', 'Four', 'Five', 'Six', 'Extra title', 'Revised draft'])
+        await expect(links(page)).toHaveText(['First', 'Repeat', 'Repeat', 'Four', 'Revised draft'])
       } finally {
         await request.delete('/api/posts/' + first)
         await request.delete('/api/posts/' + other)
@@ -97,6 +98,7 @@ test('preserves outline scroll across reader/editor changes on a long note', asy
   await createDoc(request, path, Array.from({ length: 70 }, (_, i) => `## Section ${i + 1}\n\nBody.`).join('\n\n'), [])
   try {
     await page.goto('/vault/' + path)
+    await expect(host(page)).toBeVisible()
     await expect(links(page)).toHaveCount(70)
     await rail(page).evaluate(el => { el.scrollTop = 520 })
     const offset = await rail(page).evaluate(el => el.scrollTop)
@@ -137,4 +139,56 @@ test.describe('touch editor outline', () => {
       await request.delete('/api/posts/' + path)
     }
   })
+})
+
+test('hidden headings track a visible parent only within the same H1 section', async ({ page, request }) => {
+  const path = 'inbox/outline-boundaries-' + randomUUID().slice(0, 8)
+  const filler = Array.from({ length: 24 }, (_, i) => `Paragraph ${i + 1}.`).join('\n\n')
+  const raw = ['# Title', '###### Before any visible heading', filler, '## Parent', filler, '##### Child',
+    filler, '###### Grandchild', filler, '# Another title', '###### Without a visible parent', filler,
+    '### New section', filler].join('\n\n')
+  const active = () => rail(page).locator('.toc-panel-link[aria-current="location"]')
+  await createDoc(request, path, raw, [])
+  try {
+    await page.goto('/vault/' + path)
+    await expect(host(page)).toBeVisible()
+    await expect(links(page)).toHaveText(['Parent', 'New section'])
+    const moveCursor = async (label: string) => {
+      const index = raw.split('\n').findIndex(line => line.replace(/^#+ /, '') === label)
+      expect(index).toBeGreaterThanOrEqual(0)
+      await host(page).evaluate((el, line) => {
+        const editor = (el as any).__vueParentComponent.setupState.editor
+        editor.setPosition({ lineNumber: line, column: 1 })
+        editor.revealLineInCenter(line)
+      }, index + 1)
+    }
+    await moveCursor('Before any visible heading')
+    await expect(active()).toHaveCount(0)
+    await moveCursor('Child')
+    await expect(active()).toHaveText('Parent')
+    await moveCursor('Grandchild')
+    await expect(active()).toHaveText('Parent')
+    await moveCursor('Without a visible parent')
+    await expect(active()).toHaveCount(0)
+
+    await page.getByTestId('view-toggle').click()
+    await expect(page.locator('.reading-pane .article')).toBeVisible()
+    await expect(links(page)).toHaveText(['Parent', 'New section'])
+    const scrollToHeading = async (id: string) => {
+      const target = page.locator(`.reading-pane .article #${id}`)
+      await expect(target).toBeVisible()
+      await target.evaluate(heading => {
+        const pane = heading.closest('.reading-pane')!
+        pane.scrollTop += heading.getBoundingClientRect().top - pane.getBoundingClientRect().top - 8
+      })
+    }
+    await scrollToHeading('grandchild')
+    await expect(active()).toHaveText('Parent')
+    await scrollToHeading('without-a-visible-parent')
+    await expect(active()).toHaveCount(0)
+    await scrollToHeading('new-section')
+    await expect(active()).toHaveText('New section')
+  } finally {
+    await request.delete('/api/posts/' + path)
+  }
 })

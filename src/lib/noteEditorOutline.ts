@@ -1,6 +1,7 @@
 import { parseDoc } from '../../shared/markdown/frontmatter'
 import { BADGE_TOKEN } from '../../shared/markdown/markdownBadges'
 import { createNoteMarkdownParser } from '../../shared/markdown/noteMarkdownParser'
+import type { NoteOutlineLevel } from './noteOutlineVisibility'
 
 export interface EditorOutlineHeading {
   id: string
@@ -11,7 +12,7 @@ export interface EditorOutlineHeading {
 
 export interface EditorOutline {
   path: string
-  headings: readonly EditorOutlineHeading[]
+  headings: readonly (EditorOutlineHeading & { level: NoteOutlineLevel })[]
   activeId: string
   navigate: (id: string) => boolean
 }
@@ -46,7 +47,7 @@ export function extractEditorOutline(source: string): EditorOutlineHeading[] {
   return headings.sort((a, b) => a.line - b.line)
 }
 
-export function activeEditorHeading(headings: readonly EditorOutlineHeading[], line: number): string {
+export function activeEditorHeading(headings: readonly Pick<EditorOutlineHeading, 'id' | 'line'>[], line: number): string {
   let start = 0
   let end = headings.length
   while (start < end) {

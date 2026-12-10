@@ -6,7 +6,7 @@
 // ReadingPane and any future renderer stay in lockstep (no drift
 // between title handling / render errors).
 //
-// Also extracts a flat list of headings (h1..h4) with their slug
+// Also extracts a flat list of visible outline headings with their slug
 // `id`, plain text, and level — this powers the right-side page-nav
 // (à la VitePress) shown in the vault's read mode. We re-parse the
 // rendered HTML rather than running a second pass over the markdown
@@ -26,6 +26,7 @@ import {
   renderWithHeadingSources,
   type MarkdownRenderOptions,
 } from '../../lib/markdown'
+import { visibleNoteOutlineHeadings, type NoteOutlineLevel } from '../../lib/noteOutlineVisibility'
 import type { Resolver as WikiResolver } from '../../../shared/markdown/wikiLinks'
 import { isManagedDiaryPath } from '../../../shared/diaryProtocol'
 import { captureDiarySessionGeneration, isDiarySessionGenerationCurrent } from '../diary/useDiaryAccessSession'
@@ -34,7 +35,7 @@ import { HTML_EXPORT_LIMITS } from '../../lib/htmlExportResources'
 export interface Heading {
   id: string
   text: string
-  level: 1 | 2 | 3 | 4
+  level: NoteOutlineLevel
 }
 
 export interface MarkdownRender {
@@ -71,10 +72,10 @@ export async function findMarkdownHeadingSourceLine(
   return null
 }
 
-/* Match opening + closing h1..h4 with an `id` attribute. Slugs come
+/* Match opening + closing h1..h6 with an `id` attribute. Slugs come
    from markdown-it's custom slugify in ../../lib/markdown.ts which
    allows CJK characters; we only need to *read* them, not generate. */
-const HEADING_RE = /<h([1-4])\s+id="([^"]+)"[^>]*>([\s\S]*?)<\/h\1>/g
+const HEADING_RE = /<h([1-6])\s+id="([^"]+)"[^>]*>([\s\S]*?)<\/h\1>/g
 
 /* Strip the permalink anchor markdown-it-anchor wraps around the
    heading text, plus any other inline tags, to get a clean display
@@ -106,16 +107,12 @@ function stripTags(s: string): string {
 }
 
 function extractHeadings(html: string): Heading[] {
-  const out: Heading[] = []
-  for (const m of html.matchAll(HEADING_RE)) {
-    const level = Number(m[1]) as 1 | 2 | 3 | 4
-    /* Skip the document title (h1): the page-nav is for *sections*,
-       not for jumping back to the top. The rendered H1 is either the
-       frontmatter `title` (auto-prepended) or the body's own `# …`. */
-    if (level === 1) continue
-    out.push({ id: m[2], text: stripTags(m[3]), level: level as 2 | 3 | 4 })
-  }
-  return out
+  const candidates = Array.from(html.matchAll(HEADING_RE), match => ({
+    id: match[2]!,
+    text: stripTags(match[3]!),
+    level: Number(match[1]),
+  }))
+  return visibleNoteOutlineHeadings(candidates)
 }
 
 /* Exported for tests — `extractHeadings` is a pure HTML-to-Heading[]

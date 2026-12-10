@@ -43,7 +43,7 @@ const headings = ref<Heading[]>([])
 const isEmpty = computed(() => !props.raw || !props.raw.trim())
 
 /* ----- Scroll-spy for RightRail ----------
-   We observe the article's h2/h3/h4 elements with IntersectionObserver.
+   Observe visible outline entries and H1 section boundaries.
    The observer's root is the .reading-pane scroll container, and we
    shrink its effective rect with a negative bottom rootMargin so a
    heading only "intersects" when it crosses near the top of the
@@ -77,25 +77,26 @@ function disconnectObserver() {
 
 function getHeadingEls(): HTMLElement[] {
   if (!articleEl.value) return []
-  const out: HTMLElement[] = []
-  for (const h of headings.value) {
-    const el = articleEl.value.querySelector<HTMLElement>(`#${cssEscape(h.id)}`)
-    if (el && !el.closest('[hidden],details:not([open])')) out.push(el)
-  }
-  return out
+  const outlineIds = new Set(headings.value.map(heading => heading.id))
+  return Array.from(articleEl.value.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6'))
+    .filter(el => (el.tagName === 'H1' || outlineIds.has(el.id))
+      && !el.closest('[hidden],details:not([open])'))
+}
+
+function sectionId(heading?: HTMLElement): string {
+  return heading && heading.tagName !== 'H1' ? heading.id : ''
 }
 
 function pickActiveId(els: HTMLElement[]): string {
-  if (els.length === 0) return ''
   const container = readingPaneEl.value
-  if (!container) return els[0].id
+  if (!container) return ''
   const triggerY = container.getBoundingClientRect().top + 16
-  let active = els[0]
+  let active: HTMLElement | undefined
   for (const el of els) {
     if (el.getBoundingClientRect().top <= triggerY) active = el
     else break
   }
-  return active.id
+  return sectionId(active)
 }
 
 /* True when the reading pane has been scrolled all the way to the
@@ -106,7 +107,8 @@ function pickActiveId(els: HTMLElement[]): string {
    the next heading starts). */
 function isScrolledToBottom(container: HTMLElement): boolean {
   const epsilon = 2
-  return container.scrollTop + container.clientHeight >= container.scrollHeight - epsilon
+  return container.scrollHeight > container.clientHeight + epsilon
+    && container.scrollTop + container.clientHeight >= container.scrollHeight - epsilon
 }
 
 /* Single entry point for publishing `tocActiveId`. Both the
@@ -117,9 +119,9 @@ function updateActiveHeading(els: HTMLElement[]) {
   els = els.filter((el) => !el.closest('[hidden],details:not([open])'))
   if (Date.now() < freezeActiveUntil) return
   const pane = readingPaneEl.value
-  if (!pane || els.length === 0) return
+  if (!pane) return
   if (isScrolledToBottom(pane)) {
-    tocActiveId.value = els.at(-1)?.id ?? ''
+    tocActiveId.value = sectionId(els.at(-1))
     return
   }
   tocActiveId.value = pickActiveId(els)
@@ -146,7 +148,7 @@ function attachObserver() {
   disconnectObserver()
   if (!articleEl.value || !readingPaneEl.value || headings.value.length === 0) return
   const els = getHeadingEls()
-  if (els.length === 0) return
+  if (els.length === 0) { tocActiveId.value = ''; return }
   observer = new IntersectionObserver(
     () => { updateActiveHeading(els) },
     {
@@ -175,7 +177,9 @@ function revealAnchor(id: string, isCurrent: () => boolean = () => true): boolea
   if (!target) return false
   revealMarkdownTarget(articleEl.value, target)
   freezeActiveUntil = Date.now() + 800
-  tocActiveId.value = id
+  const preceding = getHeadingEls().reverse().find(heading =>
+    heading === target || heading.contains(target) || !!(heading.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING))
+  tocActiveId.value = sectionId(preceding)
   const pane = readingPaneEl.value
   if (pane) {
     const paneRect = pane.getBoundingClientRect()

@@ -1,15 +1,15 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import type { editor as Monaco } from 'monaco-editor'
 import { activeEditorHeading, extractEditorOutline, type EditorOutline } from '../../lib/noteEditorOutline'
+import { visibleNoteOutlineHeadings } from '../../lib/noteOutlineVisibility'
 
 export function useEditorOutline(enabled: () => boolean, getEditor: () => Monaco.IStandaloneCodeEditor | null, getPath: () => string) {
   const snapshot = shallowRef<{
     path: string
     model: Monaco.ITextModel
     version: number
-    headings: ReturnType<typeof extractEditorOutline>
     visibleHeadings: EditorOutline['headings']
-    titleId: string | undefined
+    sectionStarts: { id: string; line: number }[]
   }>()
   const cursorLine = ref(0)
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -28,14 +28,20 @@ export function useEditorOutline(enabled: () => boolean, getEditor: () => Monaco
     const model = enabled() ? getEditor()?.getModel() : null
     if (model && !model.isDisposed()) {
       const headings = extractEditorOutline(model.getValue())
-      const titleId = headings.find(heading => heading.level === 1)?.id
+      const visibleHeadings = visibleNoteOutlineHeadings(headings)
+      // An H1 starts a new top-level section without a visible directory
+      // entry. H5/H6 stay within their preceding visible parent.
+      const sectionStarts = visibleHeadings.map(({ id, line }) => ({ id, line }))
+      for (const heading of headings) {
+        if (heading.level === 1) sectionStarts.push({ id: '', line: heading.line })
+      }
+      sectionStarts.sort((a, b) => a.line - b.line)
       snapshot.value = {
         path: getPath(),
         model,
         version: model.getVersionId(),
-        headings,
-        visibleHeadings: titleId === undefined ? headings : headings.filter(heading => heading.id !== titleId),
-        titleId,
+        visibleHeadings,
+        sectionStarts,
       }
     } else {
       snapshot.value = undefined
@@ -69,11 +75,8 @@ export function useEditorOutline(enabled: () => boolean, getEditor: () => Monaco
 
   const outline = computed<EditorOutline | null>(() => {
     if (!enabled() || !snapshot.value) return null
-    const { headings, visibleHeadings, path, titleId } = snapshot.value
-    // Do not keep a preceding section highlighted while the cursor is
-    // inside the omitted title's section.
-    const activeId = activeEditorHeading(headings, cursorLine.value)
-    return { path, headings: visibleHeadings, activeId: activeId === titleId ? '' : activeId, navigate }
+    const { visibleHeadings, path, sectionStarts } = snapshot.value
+    return { path, headings: visibleHeadings, activeId: activeEditorHeading(sectionStarts, cursorLine.value), navigate }
   })
 
   watch(enabled, refresh, { flush: 'sync' })

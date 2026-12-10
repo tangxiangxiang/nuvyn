@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
 import RightRail from '../RightRail.vue'
 import { tocActiveId, tocHeadings, tocScrollTo } from '../../../composables/vault/useTocState'
-import type { Heading } from '../../../composables/vault/useMarkdownRender'
+import { __testing__ as markdownRendering } from '../../../composables/vault/useMarkdownRender'
+const { extractHeadings: extractRenderedOutline } = markdownRendering
 import type { RightRailTab } from '../../../composables/vault/useVaultLayout'
 import { useI18n } from '../../../composables/useI18n'
 import type { FileHistoryState } from '../../../composables/vault/useFileHistory'
@@ -57,14 +58,14 @@ describe('unified document sidebar', () => {
     expect(wrapper.find('.toc-panel-item.active').text()).toBe('例句')
   })
 
-  it('renders h2 through h4 and exposes only the active heading as current', async () => {
-    tocHeadings.value = [
-      { id: 'intro', text: '介绍', level: 1 },
-      { id: 'details', text: '详情', level: 2 },
-      { id: 'example', text: '例句', level: 3 },
-      { id: 'note', text: '补充说明', level: 4 },
-      { id: 'deep-note', text: '深层补充', level: 5 } as unknown as Heading,
-    ]
+  it('renders the visible outline and exposes only the active heading as current', async () => {
+    tocHeadings.value = extractRenderedOutline(`
+      <h1 id="intro">介绍</h1>
+      <h2 id="details">详情</h2>
+      <h3 id="example">例句</h3>
+      <h4 id="note">补充说明</h4>
+      <h5 id="deep-note">深层补充</h5>
+    `)
     tocActiveId.value = 'note'
     const wrapper = mountPanel()
     expect(wrapper.findAll('.toc-panel-item').map((item) => item.text())).toEqual(['详情', '例句', '补充说明'])

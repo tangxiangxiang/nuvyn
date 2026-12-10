@@ -56,9 +56,9 @@ const emit = defineEmits<{
 }>()
 
 const currentEditorOutline = computed(() => props.editorOutline?.path === props.path ? props.editorOutline : null)
-// Reader keeps its existing h2–h4 list; editor supplies its displayed headings.
+// Both producers publish headings already filtered by the shared outline rule.
 const visibleHeadings = computed(() => props.isReadMode
-  ? tocHeadings.value.filter((heading) => heading.level >= 2 && heading.level <= 4)
+  ? tocHeadings.value
   : currentEditorOutline.value?.headings ?? [])
 const activeHeadingId = computed(() => props.isReadMode ? tocActiveId.value : currentEditorOutline.value?.activeId)
 const hasHeadings = computed(() => visibleHeadings.value.length > 0)

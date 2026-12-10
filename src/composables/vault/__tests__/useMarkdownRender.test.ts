@@ -34,6 +34,9 @@ describe('heading extraction', () => {
       <h1 id="title" tabindex="-1"><a class="header-anchor" href="#title"><span>Document title</span></a></h1>
       <h2 id="sec-1" tabindex="-1"><a class="header-anchor" href="#sec-1"><span>First section</span></a></h2>
       <p>some prose</p>
+      <h5 id="hidden-five">Hidden level five</h5>
+      <h6 id="hidden-six">Hidden level six</h6>
+      <h1 id="next-title">Another top-level heading</h1>
       <h3 id="sec-1-1" tabindex="-1"><a class="header-anchor" href="#sec-1-1"><span>Subsection</span></a></h3>
       <h2 id="sec-2" tabindex="-1"><a class="header-anchor" href="#sec-2"><span>Second section</span></a></h2>
     `
