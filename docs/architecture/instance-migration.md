@@ -1,8 +1,8 @@
-# Instance Migration: Export and Verification
+# Instance Migration: Export, Verification and Staging
 
 Phase 1A provides stopped-instance export and independent validation. Phase
-1B provides an opt-in authenticated live export endpoint. Neither restores an
-instance or replaces [manual backup and restore](../deployment/backup-and-restore.md).
+1B provides an opt-in authenticated live export endpoint. Phase 2A prepares
+and verifies a private candidate without replacing live storage. None replaces [manual backup and restore](../deployment/backup-and-restore.md).
 
 ## Source boundary
 
@@ -59,10 +59,8 @@ values are preserved as needed, not conflated. Export validates the physical
 generation of managed active/trash attachments on the source and validates
 their byte hashes in the copy. The manifest maps live hidden-directory
 device/inode/birthtime records to original relative paths when resolvable;
-unmatched generations are retained with an explicit null mapping. Phase 2
-must rebind physical identities on the destination *after* validating content.
-It must also preserve the Diary envelope AAD identity and handle target key
-overrides before any deployment. No rebinding is performed now.
+unmatched generations are retained with an explicit null mapping. Phase 2A rebinds the staged physical identities *after* validating content,
+without changing Diary envelope AAD or the History Vault ID.
 
 ## Experimental package format
 
@@ -93,7 +91,7 @@ Nuvyn versions will accept this candidate format.
 
 ## Operations and limitations
 
-The CLI remains offline and has no restore subcommand. See [offline usage](../deployment/backup-and-restore.md#internal-offline-package-export).
+The CLI is offline. It has no live restore or overwrite subcommand. See [offline usage](../deployment/backup-and-restore.md#internal-offline-package-export).
 Use separate owner-controlled staging and output paths, with space for the
 snapshot, temporary authenticated TAR, validation copy, and encrypted file.
 Preflight checks are estimates; working disk can still fill after a check.
@@ -174,9 +172,47 @@ unavailable optional workspace leaves the rest of Nuvyn operational and
 blocks export. A crashed or abruptly removed volume may still require
 operator inspection; cleanup is not secure erasure.
 
-## Follow-up boundaries
+## Phase 2A: isolated restore staging
 
-Phase 2 must design extraction into an isolated target, offline validation,
-data replacement and rollback, credential and session handling, and checks
-after an actual restore. **Package verified is not instance restore
-verified.** No import route, UI or restore is included in Phase 1B.
+Create a fresh, empty and private directory on trusted encrypted storage,
+separate from *both* existing Vault and Data. No live storage needs to be
+mounted. Do not use tmpfs or a sync/SMB working folder. Use the image or code
+version you plan to validate; this phase only supports the exact known schema
+and includes no schema upgrade step.
+
+```sh
+npm run migration:offline -- stage-restore --input /backup/instance.nuvyn \
+  --staging /isolated/empty-work --isolated-staging-confirmed
+```
+
+This checks the complete GCM tag before interpreting the archive. The same
+strict formatter, path checks, checksums, schema (including integrity and
+foreign keys), Git self-containment, assets, sessions and key/envelope checks
+used by verify apply before rebinding. Candidate bytes are extracted into a
+unique private directory. Existing Vault/Data directories are never opened as
+output paths. A failed or normally cancelled staging run removes its own
+work; interruptions may still leave sensitive files in an owned private job.
+
+Operational attachment records keep the same IDs, lengths and hashes. The
+candidate uses its own Vault path key and device/inode/mtime. For trashed
+images, both the active provenance record (when present) and the recycle-bin
+row use the verified quarantined file's identity. Completed restore history
+and audit rows remain unchanged. Unmatched hidden directory generations are
+preserved as inactive data; collisions or unverifiable target identities
+block staging. Known hidden directories use the candidate's actual
+device/inode/birthtime; document IDs do not change. The operation is one
+SQLite transaction, followed by a check against the staged files and copied
+DB. Empty or incompatible explicit target key overrides cannot replace a
+different packaged key. Portable fallback key bytes, Diary AAD, password-mode
+envelope, and History Vault UUID remain unchanged. Staging cannot prove that
+a protected Diary will unlock without its password.
+
+The command reports `restore-staged` and the candidate directory, not
+`restored`. That directory contains readable Vault files, SQLite and any
+packaged Master Key. Protect and clean your private working volume; removal
+is not secure erasure. Moving the candidate invalidates its path-scoped
+attachment identity, and a copy can also change physical generations. Do not
+manually use this output to replace a running or stopped instance. Phase 2B
+must independently prove the final placement, then coordinate durable
+replacement and rollback. No restore endpoint, Settings UI or Setup import
+is included in Phase 2A.

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { attachmentVaultKey } from '../attachments/storageIdentity.js'
 import { execFile } from 'node:child_process'
 import { lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -185,7 +185,7 @@ async function capture(source: SourceRoots, workspaceJob: string, signal: AbortS
   separateRoots(vault, data)
   separateRoots(vault, job)
   separateRoots(data, job)
-  const vaultKey = createHash('sha256').update(path.resolve(source.vault)).digest('hex')
+  const vaultKey = attachmentVaultKey(source.vault)
   const root = path.join(job, 'snapshot')
   const rawDb = path.join(job, 'sqlite-source')
   await mkdir(root, { mode: 0o700 })

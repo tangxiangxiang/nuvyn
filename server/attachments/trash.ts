@@ -13,6 +13,7 @@ import { captureDurableDirectoryIdentity, matchesDurableDirectoryIdentity } from
 import { isWindowsDirectorySyncUnsupported } from '../durableDirectorySync.js'
 import { recordAttachmentOperation, attachmentFailureCategory } from './audit.js'
 import { managedNoteImage } from './managedNoteImage.js'
+import { attachmentVaultKey } from './storageIdentity.js'
 
 export const ATTACHMENT_TRASH_DIRECTORY = '.nuvyn/attachment-trash'
 const tokenSecret = randomBytes(32)
@@ -34,10 +35,6 @@ interface TrashRow extends Identity {
   recycled_at: number
   restored_at: number | null
   state: 'recycling' | 'trashed' | 'restoring' | 'restored' | 'blocked'
-}
-
-function vaultKey(root: string): string {
-  return createHash('sha256').update(path.resolve(root)).digest('hex')
 }
 
 function unavailable(): never {
@@ -106,7 +103,7 @@ export async function verifyNoteImageForRegistration(root: string, resourcePath:
 /** For the normal upload or for a coordinator already inside its SQLite transaction. */
 export function registerVerifiedNoteImage(db: DatabaseT, root: string, verified: VerifiedNoteImage): void {
   db.prepare(`INSERT INTO note_image_identity (vault_key, path, resource_id, mime_type, byte_size, sha256, dev, ino, mtime)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(vaultKey(root), verified.path, verified.resource_id, verified.mime_type,
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(attachmentVaultKey(root), verified.path, verified.resource_id, verified.mime_type,
     verified.byte_size, verified.sha256, verified.dev, verified.ino, verified.mtime)
 }
 
@@ -190,12 +187,12 @@ export class AttachmentTrash {
   }
 
   private identity(resourcePath: string): Identity | undefined {
-    return this.db.prepare('SELECT * FROM note_image_identity WHERE vault_key = ? AND path = ?').get(vaultKey(this.root), resourcePath) as Identity | undefined
+    return this.db.prepare('SELECT * FROM note_image_identity WHERE vault_key = ? AND path = ?').get(attachmentVaultKey(this.root), resourcePath) as Identity | undefined
   }
 
   private row(id: string): TrashRow {
     if (!isAssetId(id)) unavailable()
-    const row = this.db.prepare('SELECT * FROM attachment_trash WHERE vault_key = ? AND id = ?').get(vaultKey(this.root), id) as TrashRow | undefined
+    const row = this.db.prepare('SELECT * FROM attachment_trash WHERE vault_key = ? AND id = ?').get(attachmentVaultKey(this.root), id) as TrashRow | undefined
     if (!row) throw new ApiRequestError('ATTACHMENT_TRASH_NOT_FOUND', 404, 'Recycled attachment is unavailable.')
     return row
   }
@@ -219,10 +216,10 @@ export class AttachmentTrash {
     try {
       const registered = this.identity(preview.resource.path)
       // Bind legacy images to the inspected generation without inventing upload provenance.
-      const row = registered ?? { vault_key: vaultKey(this.root), ...await verifyNoteImageForRegistration(this.root, preview.resource.path) }
+      const row = registered ?? { vault_key: attachmentVaultKey(this.root), ...await verifyNoteImageForRegistration(this.root, preview.resource.path) }
       if (registered && !await verify(this.root, row.path, row)) return { ...result, quarantineReason: 'identity-changed' }
       await ensureTrash(this.root)
-      const existing = this.db.prepare("SELECT id FROM attachment_trash WHERE vault_key = ? AND path = ? AND state != 'restored'").get(vaultKey(this.root), row.path)
+      const existing = this.db.prepare("SELECT id FROM attachment_trash WHERE vault_key = ? AND path = ? AND state != 'restored'").get(attachmentVaultKey(this.root), row.path)
       if (existing) return { ...result, quarantineReason: 'trash-operation-pending' }
       const payload = Buffer.from(JSON.stringify({ sessionId, snapshot: preview.snapshotId, legacy: !registered, row, expires: Date.now() + TOKEN_LIFETIME_MS })).toString('base64url')
       const signature = createHmac('sha256', tokenSecret).update(payload).digest('base64url')
@@ -241,7 +238,7 @@ export class AttachmentTrash {
     if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) unavailable()
     let parsed: { sessionId: number; snapshot: string; legacy?: boolean; row: Identity; expires: number }
     try { parsed = JSON.parse(Buffer.from(payload, 'base64url').toString()) } catch { unavailable() }
-    if (parsed.sessionId !== sessionId || parsed.expires < Date.now() || parsed.row.vault_key !== vaultKey(this.root)) unavailable()
+    if (parsed.sessionId !== sessionId || parsed.expires < Date.now() || parsed.row.vault_key !== attachmentVaultKey(this.root)) unavailable()
     return withVaultMutation(this.root, () => this.durable(async () => {
       this.assertImportDoesNotOwn(parsed.row.path)
       const registered = this.identity(parsed.row.path)
@@ -328,7 +325,7 @@ export class AttachmentTrash {
   /** Caller holds the Vault mutation lock, including startup recovery. */
   async reconcile(): Promise<void> {
     return this.durable(async () => {
-      const rows = this.db.prepare("SELECT * FROM attachment_trash WHERE vault_key = ? AND state IN ('recycling', 'restoring')").all(vaultKey(this.root)) as TrashRow[]
+      const rows = this.db.prepare("SELECT * FROM attachment_trash WHERE vault_key = ? AND state IN ('recycling', 'restoring')").all(attachmentVaultKey(this.root)) as TrashRow[]
       for (const row of rows) {
         try {
           await this.finish(row)
@@ -343,16 +340,16 @@ export class AttachmentTrash {
 
   list(search = '', offset = 0, limit = 30): AttachmentTrashPage {
     const filter = "vault_key = ? AND state != 'restored'"
-    const stats = this.db.prepare(`SELECT count(*) AS total, coalesce(sum(byte_size), 0) AS bytes FROM attachment_trash WHERE ${filter}`).get(vaultKey(this.root)) as { total: number; bytes: number }
+    const stats = this.db.prepare(`SELECT count(*) AS total, coalesce(sum(byte_size), 0) AS bytes FROM attachment_trash WHERE ${filter}`).get(attachmentVaultKey(this.root)) as { total: number; bytes: number }
     const pattern = `%${search.replace(/[\\%_]/gu, '\\$&')}%`
-    const total = this.db.prepare(`SELECT count(*) AS total FROM attachment_trash WHERE ${filter} AND path LIKE ? ESCAPE '\\'`).get(vaultKey(this.root), pattern) as { total: number }
-    const rows = this.db.prepare(`SELECT * FROM attachment_trash WHERE ${filter} AND path LIKE ? ESCAPE '\\' ORDER BY recycled_at DESC, id LIMIT ? OFFSET ?`).all(vaultKey(this.root), pattern, limit, offset) as TrashRow[]
+    const total = this.db.prepare(`SELECT count(*) AS total FROM attachment_trash WHERE ${filter} AND path LIKE ? ESCAPE '\\'`).get(attachmentVaultKey(this.root), pattern) as { total: number }
+    const rows = this.db.prepare(`SELECT * FROM attachment_trash WHERE ${filter} AND path LIKE ? ESCAPE '\\' ORDER BY recycled_at DESC, id LIMIT ? OFFSET ?`).all(attachmentVaultKey(this.root), pattern, limit, offset) as TrashRow[]
     return { items: rows.map(publicRow), total: total.total, knownBytes: stats.bytes, offset, limit }
   }
 
   async read(resourcePath: string): Promise<Buffer | null> {
     if (!managedNoteImage(resourcePath)) return null
-    const row = this.db.prepare("SELECT * FROM attachment_trash WHERE vault_key = ? AND path = ? AND state != 'restored'").get(vaultKey(this.root), resourcePath) as TrashRow | undefined
+    const row = this.db.prepare("SELECT * FROM attachment_trash WHERE vault_key = ? AND path = ? AND state != 'restored'").get(attachmentVaultKey(this.root), resourcePath) as TrashRow | undefined
     if (!row) return null
     // During crash recovery both paths may exist, but only the recorded generation can be read.
     const source = await verify(this.root, row.path, row)

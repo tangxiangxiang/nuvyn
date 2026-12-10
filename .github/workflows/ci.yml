@@ -202,7 +202,7 @@ jobs:
       - name: Run platform compatibility smoke
         run: npm run test:platform-smoke
 
-      - name: Validate offline and online migration on this platform
+      - name: Validate offline, online and staged migration on this platform
         run: node node_modules/vitest/vitest.mjs run server/__tests__/instance-migration.test.ts server/__tests__/online-migration.test.ts
 
   tags-scale:
@@ -285,7 +285,7 @@ jobs:
           DOCKER_IMAGE=nuvyn-ci-smoke \
             npm run test:deployment-vault-lifecycle
 
-      - name: Run isolated offline and online migration smoke
+      - name: Run isolated offline, online and staged migration smoke
         env:
           DOCKER_IMAGE: nuvyn-ci-smoke
         run: bash scripts/migration-docker-smoke.sh

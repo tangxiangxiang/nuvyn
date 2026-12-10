@@ -67,12 +67,17 @@ docker exec "$session" node --import tsx --input-type=module -e '
   import fs from "node:fs";
   import D from "better-sqlite3";
   import { encryptApiKey } from "./server/ai/keyEncryption.ts";
+  import { registerNoteImage } from "./server/attachments/trash.ts";
+  const image = "attachments/images/0ca956c4-6cb9-45de-9c2d-4cd9fca8dc4c.png";
+  fs.mkdirSync("/app/src/content/attachments/images", {recursive:true});
+  fs.writeFileSync("/app/src/content/" + image, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/h1sAAAAASUVORK5CYII=", "base64"));
   fs.writeFileSync("/app/src/content/inbox/migration-fixture.md", "# Docker migration fixture\n");
   const db = new D("/app/data/nuvyn.db");
   const key = Buffer.from(fs.readFileSync("/home/node/source-key","utf8").trim(), "base64");
   db.prepare("INSERT INTO ai_profiles(id,name,provider,encrypted_api_key,created_at,updated_at) VALUES(?, ?, ?, ?, ?, ?)")
     .run("fixture-profile","Fixture","openai",encryptApiKey("synthetic-ci-credential",key),1,1);
   key.fill(0);
+  await registerNoteImage(db, "/app/src/content", image);
   db.close();
 '
 export_once() {
@@ -94,4 +99,41 @@ for package in fixture.nuvyn online-fixture.nuvyn; do
       --security-opt no-new-privileges --mount "type=volume,src=$session-work,dst=/home/node" \
       "$image" node --import tsx server/migration/cli.ts verify --input "/home/node/output/$package" \
         --staging /home/node/staging --password-stdin
+done
+
+# Stage both independently on a private third volume, without mounting
+# the source roots. Reopen the result and check the actual fs generation.
+for package in fixture.nuvyn online-fixture.nuvyn; do
+  staged=$(
+    printf '%s\n' 'synthetic-container-passphrase-only' |
+      docker run --rm -i --read-only --user 1000:1000 --tmpfs /tmp:rw,size=32m --network none \
+        --security-opt no-new-privileges --mount "type=volume,src=$session-work,dst=/home/node" \
+        "$image" node --import tsx server/migration/cli.ts stage-restore --input "/home/node/output/$package" \
+          --staging /home/node/staging --isolated-staging-confirmed --password-stdin
+  )
+  docker run --rm --read-only --user 1000:1000 --network none --security-opt no-new-privileges \
+    --mount "type=volume,src=$session-work,dst=/home/node" "$image" node --import tsx --input-type=module -e '
+      import assert from "node:assert/strict";
+      import fs from "node:fs";
+      import path from "node:path";
+      import D from "better-sqlite3";
+      import { attachmentVaultKey } from "./server/attachments/storageIdentity.ts";
+      const report = JSON.parse(process.argv[1]);
+      assert.equal(report.result, "restore-staged");
+      assert.equal(report.activeImages, 1);
+      const root = report.directory;
+      assert.match(root, /^\/home\/node\/staging\/nuvyn-migration-[^/]+\/candidate$/);
+      const vault = path.join(root, "vault");
+      assert.match(fs.readFileSync(path.join(vault, "inbox/migration-fixture.md"), "utf8"), /Docker migration fixture/);
+      const db = new D(path.join(root, "data/nuvyn.db"), {readonly:true,fileMustExist:true});
+      const image = db.prepare("SELECT * FROM note_image_identity").get();
+      const stat = fs.lstatSync(path.join(vault, image.path), {bigint:true});
+      assert.equal(image.vault_key, attachmentVaultKey(vault));
+      assert.equal(image.dev, String(stat.dev));
+      assert.equal(image.ino, String(stat.ino));
+      assert.equal(image.mtime, String(stat.mtimeNs));
+      assert.equal(db.prepare("SELECT count(*) FROM auth_sessions WHERE revoked_at IS NULL").pluck().get(), 0);
+      db.close();
+      fs.rmSync(path.dirname(root), {recursive:true});
+    ' "$staged"
 done

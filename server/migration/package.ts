@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { chmod, link, lstat, mkdir, mkdtemp, open, rm } from 'node:fs/promises'
+import { chmod, link, lstat, mkdir, mkdtemp, open, readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { Transform, type Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { extract, pack } from 'tar-stream'
 import type { Headers } from 'tar-stream'
 import { authenticateArchive, encryptArchive, MAX_ENVELOPE_BYTES } from './envelope.js'
+import { rebindStagedSnapshot, type RestoreReport, type RestoreKeyEnvironment } from './restore.js'
 import { SCHEMA_VERSION } from './database.js'
 import { MAX_BYTES, MAX_ENTRIES, MAX_MANIFEST_BYTES, canonicalDir, portableKey, requireCapacity, safeName, separateRoots } from './inventory.js'
 import { MigrationError, requireMigration } from './errors.js'
@@ -176,25 +177,28 @@ async function unpackArchive(filename: string, root: string, signal: AbortSignal
   return manifest
 }
 
-async function privateJob<T>(workspace: string, task: (directory: string) => Promise<T>): Promise<T> {
+async function privateJob<T>(workspace: string, task: (directory: string) => Promise<T>, retainOnSuccess = false): Promise<T> {
   const stat = await lstat(workspace)
   requireMigration(process.platform === 'win32' || (stat.mode & 0o022) === 0
     && (process.getuid === undefined || stat.uid === process.getuid()), 'unsafe-staging-parent')
   const directory = await mkdtemp(path.join(workspace, 'nuvyn-migration-'))
+  let retained = false
   try {
     await chmod(directory, 0o700)
-    return await task(directory)
+    const result = await task(directory)
+    retained = retainOnSuccess
+    return result
   } finally {
-    await rm(directory, { recursive: true, force: true })
+    if (!retained) await rm(directory, { recursive: true, force: true })
   }
 }
 
-async function verifyInJob(filename: string, job: string, password: Buffer, signal: AbortSignal): Promise<Manifest> {
+async function verifyInJob(filename: string, job: string, password: Buffer, signal: AbortSignal,
+  root = path.join(job, 'validated')): Promise<Manifest> {
   const size = (await lstat(filename)).size
   requireMigration(size <= MAX_ENVELOPE_BYTES, 'invalid-package-size')
   await requireCapacity(job, 2 * size + 32 * 1024 ** 2)
   const archive = path.join(job, 'authenticated.tar')
-  const root = path.join(job, 'validated')
   await mkdir(root, { mode: 0o700 })
   await authenticateArchive(filename, archive, password, signal)
   const manifest = await unpackArchive(archive, root, signal)
@@ -206,6 +210,21 @@ async function verifyInJob(filename: string, job: string, password: Buffer, sign
 
 export async function verifyPackage(filename: string, workspace: string, password: Buffer, signal: AbortSignal): Promise<Manifest> {
   return privateJob(await canonicalDir(workspace), job => verifyInJob(filename, job, password, signal))
+}
+
+/** Extract only to a fresh private job and leave there on success. This cannot
+ * replace either live root; moving the candidate invalidates its path binding. */
+export async function stageRestorePackage(filename: string, workspace: string, password: Buffer, signal: AbortSignal,
+  targetKeyEnv: RestoreKeyEnvironment): Promise<RestoreReport> {
+  const parent = await canonicalDir(workspace)
+  // Deliberately require a dedicated, empty directory. Neither existing Vault,
+  // Data nor an earlier candidate can become the extraction destination.
+  requireMigration((await readdir(parent)).length === 0, 'restore-staging-not-empty')
+  return privateJob(parent, async job => {
+    const root = path.join(job, 'candidate')
+    const manifest = await verifyInJob(filename, job, password, signal, root)
+    return rebindStagedSnapshot(root, manifest, targetKeyEnv, signal)
+  }, true)
 }
 
 type ExportOptions = { workspace: string; output: string; password: Buffer; signal: AbortSignal }
