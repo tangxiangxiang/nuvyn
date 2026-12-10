@@ -228,6 +228,22 @@ describe('SettingsAttachmentManagerSection', () => {
     expect(wrapper.find('#attachment-preview-references').exists()).toBe(false)
   })
 
+  it('aborts a pending catalog request when Settings unmounts the library', async () => {
+    const pending = deferred<AttachmentPage>()
+    listAttachments.mockReturnValueOnce(pending.promise)
+    const wrapper = mountManager()
+    expect(listAttachments).toHaveBeenCalledOnce()
+    const signal = listAttachments.mock.calls[0]![1] as AbortSignal
+    expect(signal.aborted).toBe(false)
+
+    wrappers.splice(wrappers.indexOf(wrapper), 1)
+    wrapper.unmount()
+    expect(signal.aborted).toBe(true)
+    pending.resolve(page([vaultFile]))
+    await flushPromises()
+    expect(document.querySelector('.attachment-manager')).toBeNull()
+  })
+
   it('cancels a pending reference request when switching to details', async () => {
     const pending = deferred<AttachmentReferencePage>()
     queryAttachmentReferences.mockReturnValueOnce(pending.promise)

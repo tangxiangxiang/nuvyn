@@ -175,7 +175,7 @@ test.describe('phone settings navigation', () => {
     await expect(settings.locator('.settings-category-list')).toBeHidden()
     await expect.poll(() => categories.locator('option').evaluateAll(options =>
       options.map(option => (option as HTMLOptionElement).value),
-    )).toEqual(['general', 'appearance', 'shortcuts', 'ai', 'note', 'diary', 'ledger', 'maintenance'])
+    )).toEqual(['general', 'appearance', 'shortcuts', 'ai', 'note', 'diary', 'ledger', 'attachments', 'maintenance'])
     await expect(categories).toHaveValue('general')
     await expect(settings.getByTestId('default-workspace-select')).toBeVisible()
     await expect(settings.locator('.settings-subnav')).toHaveCount(0)
@@ -207,7 +207,28 @@ test.describe('phone settings navigation', () => {
     await categories.selectOption('ledger')
     await expect(settings.locator('.settings-subnav [aria-current]')).toHaveText(/账户图标|Account icons/)
 
+    await expect(categories.locator('option[value="attachments"]')).toHaveText(/^(附件管理|Attachments)$/)
+    await categories.selectOption('attachments')
+    const library = settings.locator('.attachment-manager')
+    await expect(library.getByRole('heading', { name: /^(附件管理|Attachment Manager)$/ })).toBeVisible()
+    await expect(settings.locator('.settings-subnav')).toHaveCount(0)
+    await expect(library).toHaveAttribute('aria-busy', 'false')
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      const layout = await settings.locator('.settings-detail').evaluate(el => ({
+        overflow: el.scrollWidth - el.clientWidth,
+        scrollbars: getComputedStyle(el).scrollbarWidth,
+      }))
+      expect(layout.overflow).toBeLessThanOrEqual(1)
+      expect(layout.scrollbars).toBe('none')
+    }
+
     await categories.selectOption('maintenance')
+    await expect(library).toHaveCount(0)
+    await expect(settings.locator('.settings-subnav button')).toHaveText([
+      /^(文档元数据|Document metadata)$/,
+      /^(知识库完整性|Knowledge Integrity)$/,
+    ])
     for (const colorScheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme })
       for (const selector of ['.settings-nav', '.settings-subnav', '.settings-detail']) {
@@ -215,7 +236,10 @@ test.describe('phone settings navigation', () => {
         expect(layout).toBeLessThanOrEqual(1)
       }
     }
-    await page.keyboard.press('Escape')
+    await categories.selectOption('attachments')
+    await expect(library).toBeVisible()
+    await close.press('Escape')
     await expect(settings).toHaveCount(0)
+    await expect(page.locator('.attachment-manager, .attachment-library-overlay')).toHaveCount(0)
   })
 })

@@ -563,7 +563,13 @@ test('Attachment Library creates a real large-image thumbnail and previews acros
     await page.locator('[data-testid="account-settings"]').click()
     const settings = page.locator('.settings-modal')
     await openAttachmentSettings(settings)
+    const library = settings.locator('.attachment-manager')
+    await expect(library).toHaveAttribute('aria-busy', 'false')
     await settings.locator('.attachment-toolbar input').fill(name)
+    // A loaded thumbnail can belong to the previous page. Measure only
+    // after the new query replaces it and the loading banner is gone.
+    await expect(library).toHaveAttribute('aria-busy', 'false')
+    await expect(library.locator('.attachment-request-message')).toHaveCount(0)
     const first = settings.locator('.attachment-resource-row').filter({ hasText: firstName })
     const thumbnail = first.locator('img')
     await expect.poll(async () => thumbnail.evaluate((el: HTMLImageElement) => [el.naturalWidth, el.naturalHeight])).toEqual([320, 200])
@@ -576,12 +582,27 @@ test('Attachment Library creates a real large-image thumbnail and previews acros
     expect(picture!.width).toBeLessThan(square!.width)
     expect(picture!.height).toBeLessThan(square!.height)
     await expect(thumbnail).toHaveCSS('object-fit', 'contain')
+    const scrollPositions = () => art.evaluate(el => ({
+      grid: el.closest('.attachment-resource-list')!.scrollTop,
+      panel: el.closest('.settings-detail')!.scrollTop,
+    }))
+    const scrollBefore = await scrollPositions()
+    const assertStableSelectionLayout = async () => {
+      expect(await art.boundingBox()).toEqual(square)
+      expect(await scrollPositions()).toEqual(scrollBefore)
+    }
     const selectionToggle = settings.locator('.attachment-selection-toggle')
+    const checkbox = first.locator('xpath=..').getByRole('checkbox')
     await selectionToggle.click()
-    await expect(first.locator('xpath=..').getByRole('checkbox')).toBeVisible()
-    expect(await art.boundingBox()).toEqual(square)
+    await expect(selectionToggle).toBeFocused()
+    await expect(checkbox).toBeVisible()
+    await assertStableSelectionLayout()
+    await checkbox.check()
+    await expect(library.locator('.attachment-batch')).toBeVisible()
+    await assertStableSelectionLayout()
     await selectionToggle.click()
-    await expect(first.locator('xpath=..').getByRole('checkbox')).toHaveCount(0)
+    await expect(checkbox).toHaveCount(0)
+    await assertStableSelectionLayout()
     await expect(settings.locator('.attachment-pagination')).not.toContainText(/MB|KB| B/)
     const compactBytes = await thumbnail.evaluate(async (el: HTMLImageElement) => (await (await fetch(el.src)).blob()).size)
     expect(compactBytes).toBeLessThan(original.byteLength / 10)
