@@ -1,7 +1,8 @@
-# Instance Migration Phase 1A
+# Instance Migration: Export and Verification
 
-This is an internal offline **export and validation** tool. It is not a restore
-tool, an online backup endpoint, or a replacement for [manual backup and restore](../deployment/backup-and-restore.md).
+Phase 1A provides stopped-instance export and independent validation. Phase
+1B provides an opt-in authenticated live export endpoint. Neither restores an
+instance or replaces [manual backup and restore](../deployment/backup-and-restore.md).
 
 ## Source boundary
 
@@ -92,7 +93,7 @@ Nuvyn versions will accept this candidate format.
 
 ## Operations and limitations
 
-The CLI ships no route and no restore subcommand. See [offline usage](../deployment/backup-and-restore.md#internal-offline-package-export).
+The CLI remains offline and has no restore subcommand. See [offline usage](../deployment/backup-and-restore.md#internal-offline-package-export).
 Use separate owner-controlled staging and output paths, with space for the
 snapshot, temporary authenticated TAR, validation copy, and encrypted file.
 Preflight checks are estimates; working disk can still fill after a check.
@@ -112,15 +113,70 @@ settings do not establish Windows ACLs. A package password protects **all**
 data, including the source key and password hashes; retain it separately and
 never pass it on argv or publish the package.
 
+## Phase 1B: live export API
+
+Set server-only `NUVYN_MIGRATION_WORK_DIR` to an existing, dedicated,
+service-owned working directory entirely outside Vault and Data. The feature
+is disabled without this setting. For a non-root container with a read-only
+root, mount a third, appropriately sized writable volume, owned by the
+service UID, at the chosen path. Do not use the small `/tmp` tmpfs. On Windows
+configure private ACLs on the directory; chmod is not a Windows ACL control.
+Use trusted encrypted storage. Space, symlink and overlap checks still apply.
+
+The same-origin `/api/migration/exports` endpoint supports:
+
+| Method | Semantics |
+| --- | --- |
+| POST | JSON `{ ownerPassword, packagePassword, externalWritersPaused: true }`. Re-verifies the current Owner with the existing bounded KDF. Requires a distinct package password of at least 12 characters. Holds the request and sends a no-store attachment only after full verification. |
+| GET | Reports whether the feature is enabled and the caller's current stage: idle, preparing, quiescing, snapshotting, packaging, verifying, ready, or cancelling. Does not expose another session's job or touch persistent session state. |
+| DELETE | Cancels the current job only for its creating session. POST and DELETE require an explicitly allowed Origin. |
+
+No URLs or task IDs act as credentials. There is one export at a time; no
+retained package history. Disconnect, cancellation, expiration or revocation
+of the initiating session terminates the job. A stalled request/body, drain,
+job and download have independent deadlines. A client or reverse proxy must
+allow the original POST to remain open during export. A verified encrypted
+package is streamed with backpressure and released on completion or abort.
+Credentials and plaintext are never sent back or logged. Auth session rows
+are revoked in the copied DB only.
+
+The instance gate sits before authentication and all routes, including GETs
+that can update Board last-opened state, clean Diary attachments, or initialize
+History. Only static liveness and the exact export controls bypass ordinary
+admission; the controls use read-only session lookup and never maintain the
+source auth session. The Ledger recycle-bin timer is gated. Deferred auth
+pruning, AI stream producers and both forms of AI compaction, and integrity
+stream producers retain independent leases until their work ends, not until
+the socket closes. Diary capability expiry invalidates in-memory grants only.
+Reference/link refreshes are read-only over authoritative stores; Note TTS
+cache is derived and excluded.
+
+Order: lifetime writer leases for Vault and Data → instance gate → existing
+Vault/Git/domain queues and SQLite transactions. The export coordinator is
+not admitted as a normal writer. It closes admission, waits at most 20 seconds
+for already admitted work, then takes a SQLite backup from the open instance
+connection and scans/copies the filesystem. It never copies a live WAL or
+reuses the source database for post-capture verification. Inventory
+generations are compared again before reopening the gate. Private hashing,
+normalization of the copied DB, archive creation, encryption and full
+verification continue with new requests admitted. Failure reopens admission;
+there is no persistent maintenance setting.
+
+The live barrier is cooperative and cannot fence SMB, Git on the host, other
+processes that ignore Nuvyn's writer ownership, or hostile external writers.
+Pause those before capture. Detectable changes cause failure; the operator's
+explicit acknowledgement is not proof that external writers stopped.
+
+Startup cleans a single reserved active-job directory inside the purpose-
+marked workspace under an exclusive writer ownership record. It never scans
+for or removes similarly named directories elsewhere. An unsafe or
+unavailable optional workspace leaves the rest of Nuvyn operational and
+blocks export. A crashed or abruptly removed volume may still require
+operator inspection; cleanup is not secure erasure.
+
 ## Follow-up boundaries
 
-Phase 1B should reuse these services, not parallel implementations. It must
-drain the whole instance, including Board last-open writes, Diary cleanup on
-GET, auth session touches/pruning, History GET initialization, Ledger
-periodic cleanup, and late AI stream/compaction writes. Neither HTTP
-method nor the Vault mutex alone describes that boundary. Follow the order:
-instance ownership, online instance barrier, Vault mutation, existing
-domain/file/Git locks. Phase 2 must design extraction into an isolated target,
-offline validation, data replacement and rollback, credential and session
-handling, and checks after an actual restore. **Package verified is not
-instance restore verified.**
+Phase 2 must design extraction into an isolated target, offline validation,
+data replacement and rollback, credential and session handling, and checks
+after an actual restore. **Package verified is not instance restore
+verified.** No import route, UI or restore is included in Phase 1B.

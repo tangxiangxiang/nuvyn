@@ -11,6 +11,8 @@ import diaryAttachmentRoutes from './routes/diaryAttachments.js'
 import diaryAccessRoutes from './routes/diaryAccess.js'
 import diaryMoodIconRoutes from './routes/diaryMoodIcons.js'
 import historyRoutes from './history/routes.js'
+import migrationRoutes from './migration/routes.js'
+import { instanceWriteBoundary } from './migration/barrier.js'
 import { authBoundary } from './auth/middleware.js'
 import knowledgeIntegrityRoutes from './routes/knowledgeIntegrity.js'
 import noteBatchRoutes from './routes/noteBatch.js'
@@ -35,9 +37,11 @@ export { __setMetadataDbForTesting }
 // Register the exact default-protected boundary before every application
 // route mount. Auth and liveness endpoints are allowed through by method and
 // path inside the boundary; unknown /api/* paths fail closed.
+app.use('/api/*', instanceWriteBoundary)
 app.use('/api/*', authBoundary)
 
 app.route('/', healthRoutes)
+app.route('/', migrationRoutes)
 app.route('/api/auth', authRoutes)
 app.route('/', vaultIdentityRoutes)
 app.route('/', metadataRoutes)

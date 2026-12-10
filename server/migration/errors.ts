@@ -1,7 +1,10 @@
 export class MigrationError extends Error {
-  constructor(readonly code: string) {
+  readonly code: string
+
+  constructor(code: string) {
     super(code)
     this.name = 'MigrationError'
+    this.code = code
   }
 }
 

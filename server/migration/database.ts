@@ -64,10 +64,24 @@ export async function backupDatabase(input: string, output: string, signal: Abor
   // input is a private offline copy of main + any committed WAL frames.
   const source = new Database(input, { fileMustExist: true })
   try {
-    await source.backup(output, { progress: () => { signal.throwIfAborted(); return 256 } })
+    await backupConnection(source, output, signal)
   } finally {
     source.close()
   }
+}
+
+async function backupConnection(source: Connection, output: string, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
+  await source.backup(output, { progress: () => { signal.throwIfAborted(); return 256 } })
+  signal.throwIfAborted()
+}
+
+export async function backupLiveDatabase(source: Connection, output: string, signal: AbortSignal): Promise<void> {
+  requireMigration(source.open && !source.inTransaction, 'source-database-busy')
+  await backupConnection(source, output, signal)
+}
+
+export async function finalizeSnapshotDatabase(output: string): Promise<void> {
   await chmod(output, 0o600)
   const snapshot = new Database(output, { fileMustExist: true })
   try {

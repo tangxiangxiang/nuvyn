@@ -44,9 +44,11 @@ docker run --rm "${common[@]}" "$image" node -e '
   const fs = require("node:fs");
   fs.mkdirSync("/home/node/staging", {mode: 0o700});
   fs.mkdirSync("/home/node/output", {mode: 0o700});
+  fs.mkdirSync("/home/node/online", {mode: 0o700});
   fs.writeFileSync("/home/node/source-key", Buffer.alloc(32, 11).toString("base64") + "\n", {mode: 0o600});
 '
-app_env=(-e NUVYN_PUBLIC_ORIGIN=http://127.0.0.1:3000 -e NUVYN_MASTER_KEY_FILE=/home/node/source-key)
+app_env=(-e NUVYN_PUBLIC_ORIGIN=http://127.0.0.1:3000 -e NUVYN_MASTER_KEY_FILE=/home/node/source-key
+  -e NUVYN_SETUP_TOKEN=synthetic-migration-http-bootstrap-only -e NUVYN_MIGRATION_WORK_DIR=/home/node/online)
 docker run -d --name "$session" "${common[@]}" "${app_env[@]}" "$image" >/dev/null
 wait_for_health() {
   local i
@@ -81,12 +83,15 @@ export_once() {
 }
 before="$(export_once 2>&1)" && { echo 'Migration unexpectedly ran against active storage'; exit 1; }
 grep -Fx 'source-storage-not-exclusive' <<< "$before"
+docker exec -i "$session" node --input-type=module - < scripts/migration-online-http-smoke.mjs
 docker stop "$session" >/dev/null
 export_once
 docker start "$session" >/dev/null
 wait_for_health
-printf '%s\n' 'synthetic-container-passphrase-only' |
-  docker run --rm -i --read-only --user 1000:1000 --tmpfs /tmp:rw,size=32m --network none \
-    --security-opt no-new-privileges --mount "type=volume,src=$session-work,dst=/home/node" \
-    "$image" node --import tsx server/migration/cli.ts verify --input /home/node/output/fixture.nuvyn \
-      --staging /home/node/staging --password-stdin
+for package in fixture.nuvyn online-fixture.nuvyn; do
+  printf '%s\n' 'synthetic-container-passphrase-only' |
+    docker run --rm -i --read-only --user 1000:1000 --tmpfs /tmp:rw,size=32m --network none \
+      --security-opt no-new-privileges --mount "type=volume,src=$session-work,dst=/home/node" \
+      "$image" node --import tsx server/migration/cli.ts verify --input "/home/node/output/$package" \
+        --staging /home/node/staging --password-stdin
+done

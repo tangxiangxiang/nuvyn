@@ -1,3 +1,5 @@
+import { startOnlineExportServing, stopOnlineExportServing } from './migration/routes.js'
+import { recoverOnlineWorkspace } from './migration/onlineWorkspace.js'
 import { recoverNoteBatch } from './routes/noteBatch.js'
 import { recoverNoteImport } from './noteImportTransaction.js'
 // Production entry point. The dev server (server/vite-plugin.ts)
@@ -122,15 +124,20 @@ try {
   console.log(`[nuvyn] tag identity health: ${JSON.stringify(tagIdentityHealth)}`)
   const tagUndoFoundationHealth = initializeTagUndoFoundationHealth(getDb())
   console.log(`[nuvyn] tag Undo foundation health: ${JSON.stringify(tagUndoFoundationHealth)}`)
+  await recoverOnlineWorkspace({ vault: CONTENT_DIR, data: getDataDir() })
+  startOnlineExportServing()
   stopLedgerMaintenance = startLedgerRecycleBinMaintenance(getDb())
 
   const server = serve({ fetch: app.fetch, port: PORT, hostname: HOST }, (info) => {
     console.log(`[nuvyn] listening on http://${info.address}:${info.port}`)
   })
+  let draining: Promise<void> | undefined
+  const drain = () => draining ??= stopOnlineExportServing()
   const removeSignalHandlers = installVaultWriterShutdownHandlers(
     writerOwnership,
-    () => {
+    async () => {
       stopLedgerMaintenance?.()
+      await drain()
       return new Promise<void>((resolve, reject) => {
         server.close((error) => error ? reject(error) : resolve())
       })
@@ -139,10 +146,13 @@ try {
   server.once('close', () => {
     stopLedgerMaintenance?.()
     removeSignalHandlers()
-    void writerOwnership.release()
+    void drain().then(() => writerOwnership.release()).catch(() => {
+      console.error('[nuvyn] instance writers did not drain; retained writer ownership')
+    })
   })
 } catch (error) {
   stopLedgerMaintenance?.()
+  await stopOnlineExportServing()
   await writerOwnership.release()
   throw error
 }

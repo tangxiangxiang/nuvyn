@@ -1,3 +1,4 @@
+import { instanceWriteBarrier } from '../migration/barrier.js'
 import { clearLedgerAiContext } from '../ledger/aiContext.js'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import {
@@ -17,6 +18,7 @@ import {
 import {
   createSession,
   deleteExpiredSessions,
+  findSessionById,
   findSessionByRawToken,
   revokeSession,
   touchSessionLastSeen,
@@ -42,6 +44,7 @@ export type AuthServiceErrorCode =
   | 'bootstrap-invalid'
   | 'already-initialized'
   | 'invalid-credentials'
+  | 'auth-session-required'
   | 'auth-rate-limited'
   | 'auth-unavailable'
 
@@ -212,6 +215,8 @@ export class AuthService {
   maybePruneExpiredSessions(now = this.now()): void {
     if (this.expiredSessionPruneScheduled
       || now - this.lastExpiredSessionPruneAt < this.sessionPruneIntervalMs) return
+    const lease = instanceWriteBarrier.enterChild()
+    if (!lease) return
     this.lastExpiredSessionPruneAt = now
     this.expiredSessionPruneScheduled = true
     queueMicrotask(() => {
@@ -222,6 +227,8 @@ export class AuthService {
         // Housekeeping must not turn an otherwise authenticated request into
         // a user-visible failure. Authentication lookup/touch errors are
         // handled separately by the caller.
+      } finally {
+        lease.release()
       }
     })
   }
@@ -348,6 +355,30 @@ export class AuthService {
       throw new AuthServiceError('auth-unavailable', 500, 'Authentication is temporarily unavailable.')
     }
     return { user: safeUser(candidate), session }
+  }
+
+  /** Reconfirm the current Owner without creating or touching a session. */
+  async reauthenticateOwner(userId: number, sessionId: number, password: unknown, signal: AbortSignal): Promise<void> {
+    const lookup = () => findSessionById(this.db, sessionId, this.now())
+    const owner = ownerRow(this.db)
+    const session = lookup()
+    if (!owner || owner.id !== userId || owner.disabled || session.user?.id !== userId || session.status !== 'valid') {
+      throw new AuthServiceError('auth-session-required', 401, 'Authentication required.')
+    }
+    const bucket = 'reauth:' + owner.username_normalized
+    const retryAfter = this.loginLimiter.retryAfter(bucket)
+    if (retryAfter > 0) throw retryAfterError(retryAfter)
+    let verified = false
+    if (isValidPassword(password)) {
+      try { verified = await verifyPassword(password, owner.password_hash, { guard: this.kdfGuard, signal }) }
+      catch (error) { signal.throwIfAborted(); throw kdfUnavailable(error) }
+    }
+    if (!verified) throwLoginFailure(this.loginLimiter, bucket)
+    signal.throwIfAborted()
+    if (lookup().status !== 'valid' || ownerRow(this.db)?.password_hash !== owner.password_hash) {
+      throw new AuthServiceError('auth-session-required', 401, 'Authentication required.')
+    }
+    this.loginLimiter.reset(bucket)
   }
 
   logout(rawToken: string | null): void {

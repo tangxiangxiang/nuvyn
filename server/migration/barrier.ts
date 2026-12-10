@@ -1,0 +1,114 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import type { MiddlewareHandler } from 'hono'
+import { MigrationError } from './errors.js'
+
+type Admission = { active: boolean }
+type Lease = { scope: Admission; release: () => void }
+
+/**
+ * Lifetime writer ownership -> this barrier -> existing Vault/Git/SQLite
+ * coordination. A closing barrier admits no new writers. An admitted
+ * operation may retain a child lease before it returns, including the work
+ * behind an HTTP stream; socket cancellation alone doesn't finish that work.
+ */
+export class InstanceWriteBarrier {
+  private readonly scope = new AsyncLocalStorage<Admission>()
+  private readonly active = new Set<Admission>()
+  private exclusive = false
+  private stopping = false
+  private onDrained: (() => void) | undefined
+
+  private acquire(): Lease {
+    const scope = { active: true }
+    this.active.add(scope)
+    return {
+      scope,
+      release: () => {
+        if (!scope.active) return
+        scope.active = false
+        this.active.delete(scope)
+        if (!this.active.size) this.onDrained?.()
+      },
+    }
+  }
+
+  enterRequest(): Lease | null {
+    return this.exclusive || this.stopping ? null : this.acquire()
+  }
+
+  enterChild(): Lease | null {
+    return (this.exclusive || this.stopping) && !this.scope.getStore()?.active ? null : this.acquire()
+  }
+
+  run<T>(lease: Lease, operation: () => T): T {
+    return this.scope.run(lease.scope, operation)
+  }
+
+  async track<T>(operation: () => T | Promise<T>): Promise<T | undefined> {
+    const lease = this.enterChild()
+    if (!lease) return
+    try { return await this.run(lease, operation) } finally { lease.release() }
+  }
+
+  start(): void { this.stopping = false }
+
+  async stop(signal: AbortSignal): Promise<void> {
+    this.stopping = true
+    await this.freeze(signal, async () => {})
+  }
+
+  async freeze<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
+    if (this.exclusive) throw new MigrationError('instance-maintenance-busy')
+    if (this.scope.getStore()?.active) throw new MigrationError('instance-maintenance-reentry')
+    signal.throwIfAborted()
+    this.exclusive = true
+    try {
+      if (this.active.size) {
+        await new Promise<void>((resolve, reject) => {
+          const abort = () => {
+            signal.removeEventListener('abort', abort)
+            reject(signal.reason)
+          }
+          this.onDrained = () => {
+            signal.removeEventListener('abort', abort)
+            resolve()
+          }
+          signal.addEventListener('abort', abort, { once: true })
+        })
+      }
+      signal.throwIfAborted()
+      return await operation()
+    } finally {
+      this.onDrained = undefined
+      this.exclusive = false
+    }
+  }
+}
+
+export const instanceWriteBarrier = new InstanceWriteBarrier()
+
+export const ONLINE_EXPORT_PATH = '/api/migration/exports'
+export function isOnlineExportControl(method: string, path: string): boolean {
+  return path === ONLINE_EXPORT_PATH && (method === 'POST' || method === 'GET' || method === 'DELETE')
+}
+
+export const instanceWriteBoundary: MiddlewareHandler = async (c, next) => {
+  // Health is a static liveness response. These exact export controls use
+  // read-only auth and do not mutate source storage; POST coordinates capture.
+  if ((c.req.method === 'GET' && c.req.path === '/api/health') || isOnlineExportControl(c.req.method, c.req.path)) {
+    return next()
+  }
+  const lease = instanceWriteBarrier.enterRequest()
+  if (!lease) {
+    c.header('Cache-Control', 'no-store')
+    c.header('Retry-After', '2')
+    return c.json({ code: 'instance-maintenance-busy', error: 'Instance export is capturing a snapshot. Please retry shortly.' }, 503)
+  }
+  try {
+    await instanceWriteBarrier.run(lease, next)
+  } finally {
+    // Async stream producers have separate child leases when their work can
+    // outlive the route callback. Never couple capture to response bandwidth.
+    lease.release()
+  }
+}

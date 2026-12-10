@@ -9,7 +9,6 @@ import type { Headers } from 'tar-stream'
 import { authenticateArchive, encryptArchive, MAX_ENVELOPE_BYTES } from './envelope.js'
 import { SCHEMA_VERSION } from './database.js'
 import { MAX_BYTES, MAX_ENTRIES, MAX_MANIFEST_BYTES, canonicalDir, portableKey, requireCapacity, safeName, separateRoots } from './inventory.js'
-import type { Entry } from './inventory.js'
 import { MigrationError, requireMigration } from './errors.js'
 import { captureSnapshot, classifyPackagePath, validateSnapshot } from './snapshot.js'
 import type { MigrationSnapshot, SnapshotSource } from './snapshot.js'
@@ -209,10 +208,17 @@ export async function verifyPackage(filename: string, workspace: string, passwor
   return privateJob(await canonicalDir(workspace), job => verifyInJob(filename, job, password, signal))
 }
 
-export async function exportPackage(options: {
-  source: SnapshotSource; workspace: string; output: string; password: Buffer; signal: AbortSignal; onCaptured?: () => void
-}): Promise<Manifest> {
-  const { source, password, signal } = options
+type ExportOptions = { workspace: string; output: string; password: Buffer; signal: AbortSignal }
+type PreparedCapture = (job: string) => ReturnType<typeof captureSnapshot>
+
+export function exportPackage(options: ExportOptions & { source: SnapshotSource; onCaptured?: () => void }): Promise<Manifest> {
+  return exportCapturedPackage(options, options.source,
+    job => captureSnapshot(options.source, job, options.signal, options.onCaptured))
+}
+
+export async function exportCapturedPackage(options: ExportOptions, source: Pick<SnapshotSource, 'vault' | 'data'>,
+  capture: PreparedCapture, onVerifying?: () => void): Promise<Manifest> {
+  const { password, signal } = options
   const workspace = await canonicalDir(options.workspace)
   const outDir = await canonicalDir(path.dirname(options.output))
   const output = path.join(outDir, path.basename(options.output))
@@ -229,7 +235,7 @@ export async function exportPackage(options: {
     separateRoots(root, outDir)
   }
   return privateJob(workspace, async job => {
-    const { root, manifest: snapshot } = await captureSnapshot(source, job, signal, options.onCaptured)
+    const { root, manifest: snapshot } = await capture(job)
     const manifest: Manifest = { ...snapshot, format: FORMAT, version: 1, packageId: randomUUID() }
     const payloadBytes = manifest.entries.reduce((sum, e) => sum + (e.kind === 'file' ? e.size : 0), 0)
     await requireCapacity(outDir, payloadBytes + manifest.entries.length * 4096 + MAX_MANIFEST_BYTES)
@@ -238,6 +244,7 @@ export async function exportPackage(options: {
       await encryptArchive(tarArchive(root, manifest, signal), file, password, signal)
       // Drop the plaintext snapshot as soon as it is no longer needed.
       await rm(root, { recursive: true })
+      onVerifying?.()
       const verified = await verifyInJob(file, job, password, signal)
       signal.throwIfAborted()
       const outputHandle = await open(file, 'r+')

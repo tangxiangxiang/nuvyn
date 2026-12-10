@@ -1,3 +1,4 @@
+import { instanceWriteBarrier } from '../migration/barrier.js'
 import { financeOperation, type FinanceActivity, type FinanceActivityEvent, type FinanceAgentProgress } from '../../shared/ledgerAiAnalysis.js'
 import { createFinanceAgent, financeCoverageNotice, financeToolResponseReserve, MAX_FINANCE_TOOL_BATCH, manageMemoryTool, manageSkillTool, readSkillTool } from './finance-agent.js'
 import { BUILTIN_FINANCE_SKILL_NAMES } from '../../shared/financeSkills.js'
@@ -962,7 +963,7 @@ export async function runChat(opts: RunChatOpts): Promise<{
 
   // Ordinary sessions retain the existing automatic compaction lifecycle.
   if (!opts.ledgerAnalysis) {
-    void compactAiThreadIfNeeded({ db: opts.db, sessionId: opts.sessionId, model: opts.model, runtimeConfig }).catch(() => {})
+    void instanceWriteBarrier.track(() => compactAiThreadIfNeeded({ db: opts.db, sessionId: opts.sessionId, model: opts.model, runtimeConfig })).catch(() => {})
   }
 
   return {
@@ -998,7 +999,7 @@ export function scheduleLedgerAiCompaction(
   const authCheck = setInterval(() => {
     if (!canContinue()) controller.abort()
   }, 1000)
-  void compactLedgerAiThreadIfNeeded({
+  void instanceWriteBarrier.track(() => compactLedgerAiThreadIfNeeded({
     db: opts.db,
     sessionId: opts.sessionId,
     model: opts.model,
@@ -1006,7 +1007,7 @@ export function scheduleLedgerAiCompaction(
     signal,
     canSave: canContinue,
     finance,
-  }).then((compacted) => {
+  })).then((compacted) => {
     if (compacted) console.info('[ai.finance.compaction]', { model: runtimeConfig.model, trigger: 'input-high-water' })
   }).catch(() => {}).finally(() => clearInterval(authCheck))
 }

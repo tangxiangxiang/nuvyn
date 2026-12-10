@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
-import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { resolveExistingMasterKey } from '../ai/settings.js'
 import { acquireInstanceWriterOwnership } from '../vaultWriterOwnership.js'
-import { backupDatabase, DB_NAME, SCHEMA_VERSION, validateDatabase } from './database.js'
+import { backupDatabase, backupLiveDatabase, DB_NAME, finalizeSnapshotDatabase, SCHEMA_VERSION, validateDatabase } from './database.js'
+import type { Database } from 'better-sqlite3'
+import { instanceWriteBarrier } from './barrier.js'
 import type { HiddenDirectoryBinding } from './database.js'
 import { MigrationError, requireMigration } from './errors.js'
 import { assertSameScan, canonicalDir, copyNodes, copyOrHash, MAX_BYTES, requireCapacity, scan, separateRoots } from './inventory.js'
@@ -136,8 +138,47 @@ export async function validateSnapshot(root: string, entries: Entry[], sourceVau
   return { historyVaultId: await validateHistory(root, entries, signal), hiddenDirectoryBindings }
 }
 
-export async function captureSnapshot(source: SnapshotSource, workspaceJob: string, signal: AbortSignal, onCaptured?: () => void): Promise<{root: string; manifest: MigrationSnapshot}> {
+type SourceRoots = Omit<SnapshotSource, 'offlineConfirmed'>
+type CaptureGuard = <T>(work: () => Promise<T>) => Promise<T>
+
+export function captureSnapshot(source: SnapshotSource, workspaceJob: string, signal: AbortSignal, onCaptured?: () => void) {
   requireMigration(source.offlineConfirmed, 'offline-confirmation-required')
+  return capture(source, workspaceJob, signal, async work => {
+    let ownership: Awaited<ReturnType<typeof acquireInstanceWriterOwnership>>
+    try {
+      ownership = await acquireInstanceWriterOwnership(await canonicalDir(source.vault), await canonicalDir(source.data), { refuseExisting: true })
+    } catch {
+      throw new MigrationError('source-storage-not-exclusive')
+    }
+    try { return await work() }
+    finally { requireMigration(await ownership.release(), 'source-ownership-release-failed') }
+  }, onCaptured)
+}
+
+/** The production entry point holds both filesystem leases for its lifetime.
+ * A live capture must use that instance's connection, never copy its WAL.
+ */
+export function captureLiveSnapshot(source: SourceRoots, db: Database, workspaceJob: string, signal: AbortSignal,
+  onSnapshotting: () => void, onCaptured: () => void) {
+  const drainDeadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)])
+  return capture(source, workspaceJob, signal, async work => {
+    try {
+      return await instanceWriteBarrier.freeze(drainDeadline, async () => {
+        requireMigration(await realpath(db.name) === path.join(await canonicalDir(source.data), DB_NAME), 'incorrect-live-database')
+        onSnapshotting()
+        return work()
+      })
+    } catch (error) {
+      if (!signal.aborted && drainDeadline.aborted && error === drainDeadline.reason) {
+        throw new MigrationError('instance-drain-timeout')
+      }
+      throw error
+    }
+  }, onCaptured, db)
+}
+
+async function capture(source: SourceRoots, workspaceJob: string, signal: AbortSignal,
+  guard: CaptureGuard, onCaptured?: () => void, liveDb?: Database): Promise<{root: string; manifest: MigrationSnapshot}> {
   const job = await canonicalDir(workspaceJob)
   const vault = await canonicalDir(source.vault)
   const data = await canonicalDir(source.data)
@@ -148,30 +189,27 @@ export async function captureSnapshot(source: SnapshotSource, workspaceJob: stri
   const root = path.join(job, 'snapshot')
   const rawDb = path.join(job, 'sqlite-source')
   await mkdir(root, { mode: 0o700 })
-  await mkdir(rawDb, { mode: 0o700 })
   for (const name of ['data', 'vault']) await mkdir(path.join(root, name), { mode: 0o700 })
   const vClass: Classifier = (name, kind) => classifyVault(name, kind, true)
   const dClass: Classifier = (name, kind) => classifyData(name, kind, true)
-  let ownership: Awaited<ReturnType<typeof acquireInstanceWriterOwnership>>
-  try {
-    ownership = await acquireInstanceWriterOwnership(vault, data, { refuseExisting: true })
-  } catch {
-    throw new MigrationError('source-storage-not-exclusive')
-  }
-  let vaultNodes: Node[]
-  let snapshotAt: string
-  try {
+  const { vaultNodes, snapshotAt } = await guard(async () => {
     signal.throwIfAborted()
-    vaultNodes = await scan(vault, vClass, signal)
+    const vaultNodes = await scan(vault, vClass, signal)
     const dataNodes = await scan(data, dClass, signal)
     const bytes = [...vaultNodes, ...dataNodes].reduce((sum, n) => sum + (n.kind === 'file' ? Number(n.stat.size) : 0), 0)
     requireMigration(bytes <= MAX_BYTES, 'size-limit')
     const databaseCopy = dataNodes.filter(n => n.name === DB_NAME || n.name === DB_NAME + '-wal')
     requireMigration(databaseCopy.some(n => n.name === DB_NAME && n.kind === 'file'), 'source-database-missing')
     await requireCapacity(job, bytes + databaseCopy.reduce((sum, n) => sum + Number(n.stat.size), 0) + 32 * 1024 ** 2)
-    await copyNodes(data, databaseCopy, rawDb, signal)
-    await backupDatabase(path.join(rawDb, DB_NAME), path.join(root, 'data', DB_NAME), signal)
-    await rm(rawDb, { recursive: true })
+    const snapshotDb = path.join(root, 'data', DB_NAME)
+    if (liveDb) {
+      await backupLiveDatabase(liveDb, snapshotDb, signal)
+    } else {
+      await mkdir(rawDb, { mode: 0o700 })
+      await copyNodes(data, databaseCopy, rawDb, signal)
+      await backupDatabase(path.join(rawDb, DB_NAME), snapshotDb, signal)
+      await rm(rawDb, { recursive: true })
+    }
     await copyNodes(data, dataNodes.filter(n => n.name !== DB_NAME && n.name !== DB_NAME + '-wal'
       && n.name !== MASTER_KEY_NAME && n.name !== '.nuvyn' && n.name !== 'cache'), path.join(root, 'data'), signal)
     await copyNodes(vault, vaultNodes, path.join(root, 'vault'), signal)
@@ -192,11 +230,11 @@ export async function captureSnapshot(source: SnapshotSource, workspaceJob: stri
       [{ name: 'key', kind: 'file', stat: await lstat(keyFile, { bigint: true }) }])
     assertSameScan(dataNodes, await scan(data, dClass, signal))
     assertSameScan(vaultNodes, await scan(vault, vClass, signal))
-    snapshotAt = new Date().toISOString()
-  } finally {
-    requireMigration(await ownership.release(), 'source-ownership-release-failed')
-  }
+    return { vaultNodes, snapshotAt: new Date().toISOString() }
+  })
   onCaptured?.()
+  signal.throwIfAborted()
+  await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME))
   const entries = await measureSnapshot(root, signal)
   const { historyVaultId, hiddenDirectoryBindings } = await validateSnapshot(root, entries, vaultKey, signal, { vaultKey, vaultNodes })
   return { root, manifest: { schemaVersion: SCHEMA_VERSION, snapshotAt, historyVaultId, sourceVaultKey: vaultKey, hiddenDirectoryBindings, entries } }
