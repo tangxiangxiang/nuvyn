@@ -13,6 +13,7 @@ const { t } = useI18n()
 const toast = useToast()
 const search = ref('')
 const offset = ref(0)
+const appliedSearch = ref('')
 const page = ref<AttachmentTrashPage | null>(null)
 const selectedId = ref('')
 const loading = ref(false)
@@ -36,9 +37,11 @@ async function load(nextOffset = offset.value): Promise<void> {
   loading.value = true
   failed.value = false
   try {
-    const result = await listAttachmentTrash(search.value.trim(), nextOffset, controller.signal)
+    const term = search.value.trim()
+    const result = await listAttachmentTrash(term, nextOffset, controller.signal)
     if (current !== sequence) return
     page.value = result
+    appliedSearch.value = term
     offset.value = nextOffset
     if (!result.items.some((item) => item.id === selectedId.value)) selectedId.value = ''
   } catch { if (current === sequence) failed.value = true }
@@ -68,7 +71,7 @@ onBeforeUnmount(() => { sequence += 1; controller?.abort(); if (searchTimer) cle
 
 <template>
   <section class="attachment-trash" :aria-label="t('attachments.trash.title')">
-    <NInput v-model:value="search" clearable :placeholder="t('attachments.search_placeholder')" :aria-label="t('attachments.search')" />
+    <NInput v-model:value="search" clearable :placeholder="t('attachments.search')" :aria-label="t('attachments.search')" />
     <div v-if="loading" role="status"><NSpin size="small" /></div>
     <div v-if="failed" role="alert">{{ t('attachments.trash.failed') }} <NButton size="small" @click="load()">{{ t('attachments.retry') }}</NButton></div>
     <NEmpty v-else-if="page?.total === 0" :description="t('attachments.trash.empty')" />
@@ -92,7 +95,12 @@ onBeforeUnmount(() => { sequence += 1; controller?.abort(); if (searchTimer) cle
       </NModal>
     </div>
     <footer v-if="page && !failed" class="attachment-pagination">
-      <span>{{ t('attachments.range', { start: page.total ? page.offset + 1 : 0, end: Math.min(page.total, page.offset + page.limit), total: page.total }) }} · {{ t('attachments.trash.storage') }} {{ size(page.knownBytes) }}</span>
+      <span>
+        {{ page.offset > 0 || page.total > page.limit
+          ? t('attachments.range', { start: page.total ? page.offset + 1 : 0, end: Math.min(page.total, page.offset + page.limit), total: page.total })
+          : t(page.total === 1 ? 'attachments.library.count_one' : 'attachments.library.count', { count: page.total }) }}
+        <template v-if="!appliedSearch && !search.trim()">· {{ size(page.knownBytes) }}</template>
+      </span>
       <div v-if="page.offset > 0 || page.total > page.limit">
         <NButton size="tiny" quaternary :disabled="offset === 0 || loading || busy" @click="load(Math.max(0, offset - page.limit))">{{ t('attachments.previous') }}</NButton>
         <NButton size="tiny" quaternary :disabled="offset + page.limit >= page.total || loading || busy" @click="load(offset + page.limit)">{{ t('attachments.next') }}</NButton>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
-import { Book, FileText, Home2, Keyboard, Palette, Robot, Settings, Wallet, X } from '@vicons/tabler'
+import { Book, FileText, Home2, Keyboard, Palette, Paperclip, Robot, Settings, Wallet, X } from '@vicons/tabler'
 import { routeLocationKey } from 'vue-router'
 import { useAuth } from '../../composables/useAuth'
 import { getVaultIdentityState } from '../../lib/vault-identity'
@@ -140,9 +140,11 @@ const CATEGORIES = {
     { id: 'ledger-account-icons', label: 'settings.ledger_account_icons' },
     { id: 'ledger-transaction-recycle-bin', label: 'settings.ledger_transaction_recycle_bin' },
   ] },
+  attachments: { label: 'settings.category_attachments', icon: Paperclip, sections: [
+    { id: 'attachments', label: 'settings.category_attachments' },
+  ] },
   maintenance: { label: 'settings.category_maintenance', icon: Settings, sections: [
     { id: 'metadata', label: 'settings.metadata' },
-    { id: 'storage-attachments', label: 'settings.storage_attachments' },
     { id: 'knowledge-integrity', label: 'integrity.title' },
   ] },
 } as const
@@ -338,7 +340,7 @@ onBeforeUnmount(() => {
       <section
         ref="modalRef"
         class="settings-modal"
-        :class="{ 'is-attachment-manager': active === 'storage-attachments' }"
+        :class="{ 'is-attachment-manager': active === 'attachments' }"
         role="dialog"
         aria-modal="true"
         :aria-label="t('settings.title')"
@@ -361,7 +363,7 @@ onBeforeUnmount(() => {
         </header>
 
         <div class="settings-body">
-          <nav v-if="active !== 'storage-attachments'" class="settings-nav" :aria-label="t('settings.title')">
+          <nav class="settings-nav" :aria-label="t('settings.title')">
             <div class="settings-category-list">
               <NButton
                 v-for="(category, id) in CATEGORIES"
@@ -389,7 +391,7 @@ onBeforeUnmount(() => {
 
           <div class="settings-main">
             <nav
-              v-if="active !== 'storage-attachments' && sections.length > 1"
+              v-if="sections.length > 1"
               class="settings-subnav"
               :aria-label="categoryLabel(activeCategory)"
             >
@@ -407,8 +409,7 @@ onBeforeUnmount(() => {
               <SettingsAppearanceSection v-else-if="active === 'appearance'" />
               <SettingsShortcutsSection v-else-if="active === 'shortcuts'" />
               <SettingsAttachmentManagerSection
-                v-else-if="active === 'storage-attachments'"
-                @back="navigate('maintenance', 'metadata')"
+                v-else-if="active === 'attachments'"
                 @navigate-reference="(reference, destination) => emit('navigateReference', reference, destination)"
               />
               <section v-else-if="active === 'knowledge-integrity'" class="integrity-settings-entry">

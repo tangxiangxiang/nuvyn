@@ -1,6 +1,6 @@
 # Attachment library
 
-Settings → Storage & attachments opens the attachment gallery. Switch between
+Settings → Attachments opens the attachment gallery. Switch between
 All, Note and Board without changing file ownership. Search and filter before
 paging; names, dates and sizes sort the whole filtered result on the server.
 The default is newest creation first, with unknown sort values last and
@@ -8,11 +8,15 @@ name/source/identity as tie-breakers. The browser remembers only view and sort.
 Image preview arrows (and Left/Right) find the first relevant image on
 neighboring pages, looking at one metadata page at a time and excluding
 archived or ordinary files. Closing preview keeps the page and focuses its
-previewed tile.
-The footer reports the current result count and the active library's known
-storage size. Grid and list use the same query. Selection is scoped to the
-current page; opening an item shows its preview, while metadata and references
-stay collapsed until requested. The Refresh attachment library icon beside
+previewed tile. The preview shows an image position only when it can count
+the complete preview set from the loaded page or an image-only query.
+The grid uses square tiles without cropping and displays UUID-named images
+with just their format and size. List view still identifies files by name.
+The footer shows the current result count, and shows storage size only for
+the unfiltered library or recycle bin. Pagination controls appear only
+when there are multiple pages. Grid and list use the same query. Selection is scoped to the
+current page; opening an item shows its preview, while toolbar buttons open
+one panel for metadata or references at a time. The Refresh attachment library icon beside
 Upload refreshes both indexes without changing the query. Browsing does not
 read audit records. Active storage and recycle-bin storage are reported in
 their respective footers, and incomplete results are shown only when relevant.

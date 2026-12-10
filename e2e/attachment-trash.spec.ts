@@ -1,5 +1,5 @@
 import { gotoVaultReady, openDoc } from './helpers/edit-program'
-import { openStorageSettings } from './helpers/settings'
+import { openAttachmentSettings } from './helpers/settings'
 import { randomUUID } from 'node:crypto'
 import { formatAttachmentBytes } from '../src/lib/attachmentFormat'
 import type { AttachmentAuditEntry, AttachmentTrashPage } from '../shared/attachmentProtocol'
@@ -24,7 +24,7 @@ test('Note image trash preserves authenticated Markdown reads, preview, refresh 
     async function openManager() {
       await page.locator('[data-testid="account-button"]').click()
       await page.locator('[data-testid="account-settings"]').click()
-      await openStorageSettings(page.locator('.settings-modal'))
+      await openAttachmentSettings(page.locator('.settings-modal'))
     }
     await openManager()
     const settings = page.locator('.settings-modal')
@@ -62,9 +62,17 @@ test('Note image trash preserves authenticated Markdown reads, preview, refresh 
     await expect(page.locator('.editor-pane .monaco-editor').first()).toBeVisible()
     await openManager()
     await settings.getByRole('button', { name: /^(回收站|Trash)$/ }).click()
-    await settings.locator('.attachment-trash input').fill(image.path)
+    const trashSearch = settings.locator('.attachment-trash input')
+    const trashFooter = settings.locator('.attachment-trash footer')
+    await expect(trashFooter).toContainText(formatAttachmentBytes(trash.knownBytes))
+    const filteredTrash = page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/attachments/trash' && url.searchParams.get('search') === image.path && response.ok()
+    })
+    await trashSearch.fill(image.path)
+    await filteredTrash
     await expect(settings.locator('.trash-list button')).toHaveCount(1)
-    await expect(settings.locator('.attachment-trash footer')).toContainText(formatAttachmentBytes(trash.knownBytes))
+    await expect(trashFooter).toHaveText(/^(1 个附件|1 attachment)\s*$/)
     await settings.locator('.trash-list button').click()
     await expect(page.locator('.trash-detail .attachment-image-preview img')).toBeVisible()
     for (const width of [1440, 768, 375]) {
@@ -79,7 +87,8 @@ test('Note image trash preserves authenticated Markdown reads, preview, refresh 
     recycledId = null
     const afterRestore = await (await request.get('/api/attachments/trash')).json() as AttachmentTrashPage
     expect(afterRestore.knownBytes).toBe(trash.knownBytes - PNG.byteLength)
-    await expect(settings.locator('.attachment-trash footer')).toContainText(formatAttachmentBytes(afterRestore.knownBytes))
+    await trashSearch.fill('')
+    await expect(trashFooter).toContainText(formatAttachmentBytes(afterRestore.knownBytes))
     const audit = await request.get('/api/attachments/audit?limit=20')
     expect(audit.ok()).toBe(true)
     const { entries } = await audit.json() as { entries: AttachmentAuditEntry[] }

@@ -180,26 +180,25 @@ afterEach(() => {
 function mountManager() {
   const wrapper = mount(SettingsAttachmentManagerSection, {
     attachTo: document.body,
-    global: { stubs: { teleport: true, Modal: { props: ['show'], template: '<section v-if="show" role="dialog"><slot /></section>' } } },
+    global: { stubs: { teleport: true, Modal: { props: ['show'], template: '<section v-if="show" role="dialog"><slot name="header" /><slot /></section>' } } },
   })
   wrappers.push(wrapper)
   return wrapper
 }
 
-async function expand(selector: string) {
-  const detail = document.querySelector<HTMLDetailsElement>(selector)!
-  detail.open = true
-  detail.dispatchEvent(new Event('toggle'))
+async function openReferences(wrapper: VueWrapper) {
+  await wrapper.get('.attachment-references-toggle').trigger('click')
   await flushPromises()
 }
 
 describe('SettingsAttachmentManagerSection', () => {
   it('shows real catalog summary, details, unknown references and only the scoped Note upload control', async () => {
-    mountManager()
+    const wrapper = mountManager()
     await flushPromises()
 
     expect(document.body.textContent).toContain('附件管理')
-    expect(document.body.textContent).toContain('未命名图片')
+    expect(wrapper.find('.attachment-resource-row[aria-label="未命名图片"]').exists()).toBe(true)
+    expect(document.body.textContent).not.toContain('未命名图片')
     expect(document.body.textContent).not.toContain('12345678')
     expect(document.body.textContent).not.toContain('引用待确认')
     expect(document.querySelector('.attachment-resource-list')?.classList.contains('is-grid')).toBe(true)
@@ -207,18 +206,45 @@ describe('SettingsAttachmentManagerSection', () => {
     expect(queryAttachmentReferences).not.toHaveBeenCalled()
     expect(document.body.querySelectorAll('.attachment-resource-row')).toHaveLength(2)
     expect(Array.from(document.body.querySelectorAll('button')).some((button) => /删除/.test(button.textContent ?? ''))).toBe(false)
-    expect(Array.from(document.body.querySelectorAll('button')).some((button) => /上传图片到笔记附件库/.test(button.textContent ?? ''))).toBe(true)
+    expect(Array.from(document.body.querySelectorAll('button')).some((button) => /^上传图片$/.test(button.textContent?.trim() ?? ''))).toBe(true)
 
     const row = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.attachment-resource-row'))
       .find((button) => button.textContent?.includes('diagram.png'))!
     row.click()
     await flushPromises()
-    await expand('.attachment-reference-section')
-    await expand('.attachment-detail-panel details')
-    expect(document.body.textContent).toContain('inbox/assets/diagram.png')
-    expect(document.body.textContent).toContain('待确认')
-    expect(document.body.querySelector('.attachment-copy')).not.toBeNull()
-    expect(document.body.textContent).toContain('引用位置')
+    expect(wrapper.get('.attachment-preview-position').text()).toBe('1 / 2')
+    expect(wrapper.find('.attachment-preview-disclosure').exists()).toBe(false)
+    expect(queryAttachmentReferences).not.toHaveBeenCalled()
+    await wrapper.get('.attachment-technical-toggle').trigger('click')
+    expect(wrapper.get('#attachment-preview-details').text()).toContain('inbox/assets/diagram.png')
+    expect(wrapper.get('#attachment-preview-details').text()).toContain('待确认')
+    expect(wrapper.find('.attachment-copy').exists()).toBe(true)
+    expect(queryAttachmentReferences).not.toHaveBeenCalled()
+    await openReferences(wrapper)
+    expect(wrapper.get('.attachment-references-toggle').attributes('aria-expanded')).toBe('true')
+    expect(wrapper.find('#attachment-preview-details').exists()).toBe(false)
+    expect(queryAttachmentReferences).toHaveBeenCalledOnce()
+    await openReferences(wrapper)
+    expect(wrapper.find('#attachment-preview-references').exists()).toBe(false)
+  })
+
+  it('cancels a pending reference request when switching to details', async () => {
+    const pending = deferred<AttachmentReferencePage>()
+    queryAttachmentReferences.mockReturnValueOnce(pending.promise)
+    const wrapper = mountManager()
+    await flushPromises()
+    await wrapper.findAll('.attachment-resource-row')[0]!.trigger('click')
+    await openReferences(wrapper)
+    const signal = queryAttachmentReferences.mock.calls[0]![1].signal as AbortSignal
+    expect(signal.aborted).toBe(false)
+    await wrapper.get('.attachment-technical-toggle').trigger('click')
+    expect(signal.aborted).toBe(true)
+    pending.resolve(referencePage())
+    await flushPromises()
+    expect(wrapper.find('#attachment-preview-references').exists()).toBe(false)
+    await openReferences(wrapper)
+    expect(queryAttachmentReferences).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('#attachment-preview-details').exists()).toBe(false)
   })
 
   it('scans through file-only pages in both directions and retains the previewed page', async () => {
@@ -231,20 +257,75 @@ describe('SettingsAttachmentManagerSection', () => {
     await flushPromises()
     await wrapper.get('.attachment-resource-row').trigger('click')
     await flushPromises()
-    const previous = () => wrapper.findAll('.attachment-preview-actions button')[0]!
-    const next = () => wrapper.findAll('.attachment-preview-actions button')[1]!
+    const previous = () => wrapper.findAll('.attachment-preview-nav button')[0]!
+    const next = () => wrapper.findAll('.attachment-preview-nav button')[1]!
     expect(previous().attributes('disabled')).toBeDefined()
     expect(next().attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('.attachment-preview-position').exists()).toBe(false)
     await wrapper.get('.attachment-detail-panel').trigger('keydown', { key: 'ArrowRight' })
     await flushPromises()
-    expect(wrapper.get('.attachment-detail-heading').text()).toContain('last.png')
+    expect(wrapper.get('.attachment-preview-heading').text()).toContain('last.png')
     expect(next().attributes('disabled')).toBeDefined()
     expect(previous().attributes('disabled')).toBeUndefined()
     expect(listAttachments.mock.calls.map(([query]) => query.offset)).toEqual([0, 30, 60, 90, 60, 30, 0])
     await previous().trigger('click')
     await flushPromises()
-    expect(wrapper.get('.attachment-detail-heading').text()).toContain('diagram.png')
+    expect(wrapper.get('.attachment-preview-heading').text()).toContain('diagram.png')
     expect(wrapper.get('.attachment-resource-row').text()).toContain('diagram.png')
+  })
+
+  it('uses the actual image-only query count across pages and closes disclosure on navigation', async () => {
+    const images: ManagedAttachment[] = Array.from({ length: 31 }, (_, i) => ({
+      ...vaultFile, key: { kind: 'vault-file', path: `inbox/photo-${i}.png` }, displayName: `photo-${i}.png`,
+    }))
+    const initial = page(images.slice(0, 30))
+    listAttachments.mockImplementation(async ({ offset, type }: { offset: number; type?: string }) => ({
+      ...initial, items: images.slice(offset, offset + 30), offset, total: type === 'image' ? images.length : 100,
+    }))
+    const wrapper = mountManager()
+    await flushPromises()
+    await wrapper.get('.attachment-filters-toggle').trigger('click')
+    wrapper.findAllComponents(NSelect)
+      .find(select => select.attributes('aria-label') === useI18n().t('attachments.filter.type'))!
+      .vm.$emit('update:value', 'image')
+    await vi.waitFor(() => expect(listAttachments).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'image', offset: 0 }), expect.any(AbortSignal)))
+    await wrapper.findAll('.attachment-resource-row').at(-1)!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.attachment-preview-position').text()).toBe('30 / 31')
+    await wrapper.get('.attachment-technical-toggle').trigger('click')
+    expect(wrapper.find('#attachment-preview-details').exists()).toBe(true)
+    await wrapper.get('.attachment-detail-panel').trigger('keydown', { key: 'ArrowRight' })
+    await flushPromises()
+    expect(wrapper.get('.attachment-preview-position').text()).toBe('31 / 31')
+    expect(wrapper.find('#attachment-preview-details').exists()).toBe(false)
+  })
+
+  it('keeps UUIDs out of grid names and labels filtered counts without global bytes', async () => {
+    const name = '12345678-1234-4234-8234-123456789abc.svg'
+    const managed = { ...vaultFile, displayName: name, mimeType: 'image/svg+xml', byteSize: 971,
+      key: { kind: 'vault-file' as const, path: 'attachments/images/' + name } }
+    listAttachments.mockResolvedValue(page([managed]))
+    const wrapper = mountManager()
+    await flushPromises()
+    expect(wrapper.get('.attachment-resource-row').text()).toBe('SVG · 971 B')
+    expect(wrapper.get('.attachment-resource-row').attributes('aria-label')).toBe(name)
+    expect(wrapper.get('.attachment-pagination').text()).toMatch(/1 个附件\s+·\s+971 B/)
+    expect(wrapper.get('.attachment-pagination').find('button').exists()).toBe(false)
+    expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false)
+    await wrapper.get('.attachment-selection-toggle').trigger('click')
+    expect(wrapper.find('input[type="checkbox"]').exists()).toBe(true)
+    await wrapper.get('.attachment-selection-toggle').trigger('click')
+    await wrapper.get('.attachment-resource-row').trigger('click')
+    expect(wrapper.get('.attachment-preview-heading').text()).not.toContain(name)
+    await wrapper.get('.attachment-technical-toggle').trigger('click')
+    expect(wrapper.get('#attachment-preview-details').text()).toContain(name)
+    await wrapper.get('.attachment-preview-nav button[aria-label="关闭"]').trigger('click')
+    await wrapper.get('.attachment-view-toggle').trigger('click')
+    expect(wrapper.get('.attachment-resource-row').text()).toContain(name)
+    await wrapper.get('.n-input input').setValue('svg')
+    await vi.waitFor(() => expect(listAttachments).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'svg' }), expect.any(AbortSignal)))
+    await flushPromises()
+    expect(wrapper.get('.attachment-pagination').text()).toBe('1 个附件')
   })
 
   it('restores only the view and sort preferences and has no Diary entry', async () => {
@@ -258,7 +339,7 @@ describe('SettingsAttachmentManagerSection', () => {
     expect(listAttachments).toHaveBeenLastCalledWith(expect.objectContaining({
       offset: 0, search: undefined, workspace: undefined, sort: 'size',
     }), expect.any(AbortSignal))
-    const toggle = wrapper.findAll('button').find(button => button.text().trim() === '网格')
+    const toggle = wrapper.find('.attachment-view-toggle[aria-label="网格"]')
     expect(toggle).toBeDefined()
     await toggle!.trigger('click')
     expect(localStorage.getItem(NUVYN_BROWSER_STORAGE_KEYS.attachmentLibraryView)).toBe('grid')
@@ -282,7 +363,7 @@ describe('SettingsAttachmentManagerSection', () => {
       .find((button) => button.textContent?.includes('diagram.png'))!
     row.click()
     await flushPromises()
-    await expand('.attachment-reference-section')
+    await openReferences(wrapper)
 
     expect(document.body.textContent).toContain('Using note')
     expect(document.body.textContent).toContain('经由 Shared note')
@@ -317,7 +398,7 @@ describe('SettingsAttachmentManagerSection', () => {
       .find((button) => button.textContent?.includes('diagram.png'))!
     resourceRow.click()
     await flushPromises()
-    await expand('.attachment-reference-section')
+    await openReferences(wrapper)
     expect(wrapper.findAll('.attachment-reference-row')).toHaveLength(1)
 
     refreshAttachmentReferences.mockRejectedValueOnce(new Error('reference scan offline'))
@@ -352,7 +433,7 @@ describe('SettingsAttachmentManagerSection', () => {
       .find((button) => button.textContent?.includes('diagram.png'))!
     resourceRow.click()
     await flushPromises()
-    await expand('.attachment-reference-section')
+    await openReferences(wrapper)
 
     expect(wrapper.findAll('.attachment-reference-row')).toHaveLength(1)
     expect(wrapper.find('.attachment-reference-source').exists()).toBe(false)
@@ -375,7 +456,7 @@ describe('SettingsAttachmentManagerSection', () => {
       .find((button) => button.textContent?.includes('diagram.png'))!
     resourceRow.click()
     await flushPromises()
-    await expand('.attachment-reference-section')
+    await openReferences(wrapper)
 
     expect(wrapper.find('.attachment-reference-row').exists()).toBe(true)
     expect(wrapper.find('.attachment-reference-source').exists()).toBe(false)
@@ -389,10 +470,10 @@ describe('SettingsAttachmentManagerSection', () => {
     const rows = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.attachment-resource-row'))
     rows[0]?.click()
     await flushPromises()
-    await expand('.attachment-reference-section')
+    await openReferences(wrapper)
     rows[1]?.click()
     await flushPromises()
-    await expand('.attachment-reference-section')
+    await openReferences(wrapper)
 
     late.resolve(referencePage([{
       owner: { kind: 'note', id: 'inbox/stale', title: 'Stale reference' },
@@ -443,7 +524,7 @@ describe('SettingsAttachmentManagerSection', () => {
     const wrapper = mountManager()
     await flushPromises()
     await wrapper.findAll('.attachment-resource-row')[0]!.trigger('click')
-    const recycle = wrapper.get('.attachment-detail-panel').findAll('button').find(button => button.text().includes('移入回收站'))!
+    const recycle = wrapper.get('.attachment-preview-recycle[aria-label="移入回收站"]')
     await recycle.trigger('click')
     await flushPromises()
     const { queue, answer } = useConfirm()
@@ -456,7 +537,7 @@ describe('SettingsAttachmentManagerSection', () => {
 
     expect(wrapper.find('.attachment-detail-panel').exists()).toBe(false)
     expect(wrapper.findAll('.attachment-resource-row')).toHaveLength(1)
-    expect(wrapper.get('.attachment-pagination').text()).toContain('共 1 项')
+    expect(wrapper.get('.attachment-pagination').text()).toContain('1 个附件')
     expect(wrapper.get('.attachment-pagination').text()).toContain('8 B')
     expect(listAttachments).toHaveBeenCalledTimes(2)
     refreshed.resolve(page([asset]))
@@ -479,9 +560,9 @@ describe('SettingsAttachmentManagerSection', () => {
     await wrapper.findAll('.attachment-resource-row')[0]!.trigger('click')
     const detail = wrapper.get('.attachment-detail-panel')
     if (action === 'recycle') {
-      await detail.findAll('button').find(button => button.text().includes('移入回收站'))!.trigger('click')
+      await detail.get('.attachment-preview-recycle[aria-label="移入回收站"]').trigger('click')
     } else {
-      await expand('.attachment-reference-section')
+      await openReferences(wrapper)
       await detail.get('.attachment-risk-button').trigger('click')
     }
     await flushPromises()
@@ -509,7 +590,7 @@ describe('SettingsAttachmentManagerSection', () => {
     const wrapper = mountManager()
     await flushPromises()
     await wrapper.get('.attachment-resource-row').trigger('click')
-    await expand('.attachment-reference-section')
+    await openReferences(wrapper)
     await wrapper.get('.attachment-risk-button').trigger('click')
     await flushPromises()
     expect(wrapper.find('.attachment-detail-panel').exists()).toBe(true)
@@ -520,7 +601,7 @@ describe('SettingsAttachmentManagerSection', () => {
   it('offers only image and file filters in the attachment library', async () => {
     const wrapper = mountManager()
     await flushPromises()
-    const filter = wrapper.findAllComponents(NButton).find(button => button.text() === useI18n().t('attachments.library.filters'))!
+    const filter = wrapper.get('.attachment-filters-toggle')
     await filter.trigger('click')
     const typeSelect = wrapper.findAllComponents(NSelect)
       .find(select => select.attributes('aria-label') === useI18n().t('attachments.filter.type'))!
@@ -636,7 +717,7 @@ describe('SettingsAttachmentManagerSection', () => {
     expect(wrapper.text()).not.toContain('部分笔记或白板引用尚未核实')
     const row = wrapper.findAll('.attachment-resource-row')[0]!
     await row.trigger('click')
-    await expand('.attachment-reference-section')
+    await openReferences(wrapper)
     expect(wrapper.get('.attachment-reference-stale').text()).toContain('部分笔记或白板引用尚未核实')
   })
 

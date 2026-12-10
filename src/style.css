@@ -3392,12 +3392,8 @@ main.container.auth-page-shell {
   backdrop-filter: saturate(145%) blur(18px);
   overflow: hidden;
 }
-.settings-modal.is-attachment-manager {
-  width: min(1480px, calc(100vw - 32px));
-}
-.settings-modal.is-attachment-manager .settings-body {
-  grid-template-columns: minmax(0, 1fr);
-}
+.settings-modal.is-attachment-manager .settings-nav,
+.settings-modal.is-attachment-manager .settings-detail { scrollbar-width: none; }
 .settings-modal.is-attachment-manager .settings-detail {
   padding: 22px 26px 24px;
   overflow: hidden;
@@ -4000,9 +3996,6 @@ main.container.auth-page-shell {
   .settings-body {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
-  }
-  .settings-modal.is-attachment-manager .settings-body {
-    grid-template-rows: minmax(0, 1fr);
   }
   .settings-nav {
     padding: 8px 12px;

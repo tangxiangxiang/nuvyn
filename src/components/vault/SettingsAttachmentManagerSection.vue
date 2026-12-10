@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NEmpty, NIcon, NInput, NModal, NSelect, NSpin, NTooltip } from 'naive-ui'
-import { ArrowLeft, ChevronLeft, ChevronRight, File, Photo, Shape, Copy, Refresh, Upload } from '@vicons/tabler'
+import { ChevronLeft, ChevronRight, File, Shape, Copy, Refresh, Upload, Link, Download, InfoCircle, ListDetails, Trash, X, Filter, LayoutGrid, List, SquareCheck } from '@vicons/tabler'
 import { useI18n } from '../../composables/useI18n'
 import { NUVYN_BROWSER_STORAGE_KEYS, readStorageKey, writeStorageKey } from '../../technicalNamespace'
 import { useToast } from '../../composables/useToast'
@@ -14,7 +14,7 @@ import {
   refreshAttachmentIndex,
   refreshAttachmentReferences,
 } from '../../lib/attachments-api'
-import { formatAttachmentBytes } from '../../lib/attachmentFormat'
+import { attachmentFormatLabel, formatAttachmentBytes, meaningfulAttachmentName } from '../../lib/attachmentFormat'
 import { fetchAttachmentPreview, isCanonicalVaultImagePath } from '../../lib/attachmentPreview'
 import AttachmentLibraryItems from './AttachmentLibraryItems.vue'
 import { canRecycleAttachment as canRecycle, isMissingAttachmentError, useAttachmentCleanup } from './useAttachmentCleanup'
@@ -35,10 +35,11 @@ import type {
 } from '../../../shared/attachmentProtocol'
 
 const emit = defineEmits<{
-  back: []
   navigateReference: [reference: AttachmentReference, destination: 'owner' | 'source']
 }>()
 const { t } = useI18n()
+const previewLayer = 10000
+const tooltipLayer = previewLayer + 1
 const toast = useToast()
 const trashVisible = ref(false)
 const { busy: quarantineBusy, checking: checkingCleanup, error: cleanupError, result: cleanupPreview, recycle: requestRecycle } = useAttachmentCleanup(onAttachmentMoved, async () => {
@@ -61,13 +62,22 @@ const pageQueryKey = ref<string | null>(null)
 const search = ref('')
 const typeFilter = ref<AttachmentResourceType | 'all'>('all')
 const workspace = ref<AttachmentWorkspace | 'all'>('all')
+const filtersActive = computed(() => typeFilter.value !== 'all' || referenceFilter.value !== 'all')
+const filterScopeActive = computed(() => Boolean(search.value.trim()) || workspace.value !== 'all' || filtersActive.value)
+const hasMultiplePages = computed(() => Boolean(page.value && (page.value.offset > 0 || page.value.total > page.value.limit)))
 const sortValues = ['created', 'modified', 'name', 'size'] as const
 const storedSort = readStorageKey(NUVYN_BROWSER_STORAGE_KEYS.attachmentLibrarySort)
 const sort = ref<AttachmentSort>(sortValues.find(value => value === storedSort) ?? 'created')
 const grid = ref(readStorageKey(NUVYN_BROWSER_STORAGE_KEYS.attachmentLibraryView) !== 'list')
 const filtersOpen = ref(false)
-const detailsOpen = ref(false)
-const referencesOpen = ref(false)
+type PreviewDisclosure = 'details' | 'references'
+const previewDisclosure = ref<PreviewDisclosure | null>(null)
+const detailsOpen = computed(() => previewDisclosure.value === 'details')
+const referencesOpen = computed(() => previewDisclosure.value === 'references')
+
+function togglePreviewDisclosure(panel: PreviewDisclosure): void {
+  previewDisclosure.value = previewDisclosure.value === panel ? null : panel
+}
 const { selecting, selectedKeys, clear: clearSelection, toggle: toggleSelection, selectPage: selectAll, retainPage } = useAttachmentSelection()
 const pageKeys = computed(() => (page.value?.items ?? []).map(resourceKey))
 const checkedItems = computed(() => (page.value?.items ?? []).filter(item => selectedKeys.value.has(resourceKey(item))))
@@ -82,6 +92,20 @@ function isPreviewable(item: ManagedAttachment): boolean {
 
 const previewItems = computed(() => (page.value?.items ?? []).filter(isPreviewable))
 const previewIndex = computed(() => previewItems.value.findIndex(item => resourceKey(item) === selectedKey.value))
+const previewPosition = computed(() => {
+  const current = page.value
+  if (!current || previewIndex.value < 0 || loading.value || refreshing.value || isPageQueryStale.value) return null
+  // An image-only query counts exactly the same rows as preview navigation.
+  // For mixed queries we can count images only when the complete result is
+  // already on screen; do not fetch every page just to draw a counter.
+  if (typeFilter.value === 'image' && current.items.every(isPreviewable)) {
+    const rank = current.offset + previewIndex.value + 1
+    return rank <= current.total ? { rank, total: current.total } : null
+  }
+  return current.offset === 0 && current.items.length === current.total
+    ? { rank: previewIndex.value + 1, total: previewItems.value.length }
+    : null
+})
 const canCopyReference = computed(() => selected.value?.key.kind === 'vault-file' && selected.value.type === 'image' && isCanonicalVaultImagePath(selected.value.key.path))
 
 const uploadIdentityMissing = computed(() => {
@@ -105,7 +129,6 @@ function exitSelection(event: KeyboardEvent): void {
   clearSelection()
 }
 
-const previewDirections = [-1, 1] as const
 type Direction = -1 | 1
 type PreviewNeighbor = { page: AttachmentPage; key: string } | 'retry' | null
 const previousNeighbor = ref<PreviewNeighbor>(null)
@@ -182,6 +205,7 @@ function stepPreview(direction: Direction): void {
   const adjacent = previewItems.value[previewIndex.value + direction]
   if (adjacent) {
     selectedKey.value = resourceKey(adjacent)
+    void nextTick(() => previewPanel.value?.focus())
     return
   }
   const neighbor = neighborFor(direction).value
@@ -337,10 +361,8 @@ function displayName(item: ManagedAttachment): string {
   return item.displayName || t(`attachments.library.unnamed.${item.type}`)
 }
 
-function resourceIcon(item: ManagedAttachment) {
-  if (item.type === 'image') return Photo
-  if (item.type === 'material') return Shape
-  return File
+function previewFormat(item: ManagedAttachment): string {
+  return attachmentFormatLabel(item) ?? t(`attachments.type.${item.type}`)
 }
 
 function formatBytes(value: number | null): string {
@@ -350,18 +372,6 @@ function formatBytes(value: number | null): string {
 function formatDate(value: number | null): string {
   if (value === null) return t('attachments.not_available')
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(value)
-}
-
-function selectedSourceLabel(item: ManagedAttachment): string {
-  return t(`attachments.source.${item.source}`)
-}
-
-function sourceLabel(item: ManagedAttachment): string {
-  return selectedSourceLabel(item)
-}
-
-function typeLabel(item: ManagedAttachment): string {
-  return t(`attachments.type.${item.type}`)
 }
 
 function referenceLabel(status: AttachmentReferenceStatus): string {
@@ -594,7 +604,20 @@ watch([search, typeFilter, workspace, sort, referenceFilter], scheduleFilterLoad
 watch(sort, value => writeStorageKey(NUVYN_BROWSER_STORAGE_KEYS.attachmentLibrarySort, value))
 watch(grid, value => writeStorageKey(NUVYN_BROWSER_STORAGE_KEYS.attachmentLibraryView, value ? 'grid' : 'list'))
 watch([page, selectedKey, isPageQueryStale, refreshing, previewDialog], findNeighbors)
-watch(referencesOpen, (open) => { if (open && selected.value && !references.value) loadReferences(selected.value) })
+watch(referencesOpen, (open) => {
+  if (open) {
+    if (selected.value && !references.value) loadReferences(selected.value)
+    return
+  }
+  referenceSequence += 1
+  referenceController?.abort()
+  referencesLoading.value = false
+  if (previewLoading.value) {
+    previewSequence += 1
+    previewController?.abort()
+    previewLoading.value = false
+  }
+})
 watch(trashVisible, () => { selectedKey.value = ''; clearSelection() })
 watch(selectedKey, (key) => {
   referenceSequence += 1
@@ -609,8 +632,7 @@ watch(selectedKey, (key) => {
   previewError.value = false
   cleanupError.value = false
   cleanupPreview.value = null
-  detailsOpen.value = false
-  referencesOpen.value = false
+  previewDisclosure.value = null
   downloadController?.abort()
   if (!key) {
     neighborController?.abort()
@@ -636,17 +658,13 @@ onBeforeUnmount(() => {
   <section class="settings-section attachment-manager" aria-labelledby="attachment-manager-title" :aria-busy="loading || refreshing || isPageQueryStale" @keydown.esc="exitSelection">
     <header class="settings-section-header attachment-manager-header">
       <div class="attachment-manager-heading">
-        <NButton attr-type="button" size="small" quaternary class="attachment-back" @click="emit('back')">
-          <template #icon><NIcon aria-hidden="true"><ArrowLeft /></NIcon></template>
-          {{ t('attachments.back_to_settings') }}
-        </NButton>
         <div class="attachment-title-row">
           <h3 id="attachment-manager-title">{{ t('attachments.title') }}</h3>
           <NButton size="tiny" quaternary :disabled="quarantineBusy" @click="trashVisible = !trashVisible">{{ t(trashVisible ? 'attachments.trash.active' : 'attachments.trash.title') }}</NButton>
         </div>
       </div>
       <div v-if="!trashVisible" class="attachment-header-actions">
-        <NTooltip :show-arrow="false" placement="bottom">
+        <NTooltip :z-index="tooltipLayer" :show-arrow="false" placement="bottom">
           <template #trigger>
             <NButton attr-type="button" size="medium" quaternary circle class="attachment-refresh"
               :aria-label="t('attachments.refresh')" :aria-busy="refreshing"
@@ -656,10 +674,15 @@ onBeforeUnmount(() => {
           </template>
           {{ t('attachments.refresh') }}
         </NTooltip>
-        <NButton attr-type="button" size="medium" class="btn attachment-upload" :loading="uploadBusy" :disabled="uploadBusy || quarantineBusy || refreshing" @click="uploadInput?.click()">
-          <template #icon><NIcon aria-hidden="true"><Upload /></NIcon></template>
+        <NTooltip :z-index="tooltipLayer" :show-arrow="false" placement="bottom">
+          <template #trigger>
+            <NButton attr-type="button" size="medium" class="btn attachment-upload" :loading="uploadBusy" :disabled="uploadBusy || quarantineBusy || refreshing" @click="uploadInput?.click()">
+              <template #icon><NIcon aria-hidden="true"><Upload /></NIcon></template>
+              {{ t('attachments.library.upload') }}
+            </NButton>
+          </template>
           {{ t('attachments.upload') }}
-        </NButton>
+        </NTooltip>
       </div>
       <input ref="uploadInput" class="attachment-upload-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/svg+xml,.svg" @change="uploadToNoteLibrary">
     </header>
@@ -675,24 +698,42 @@ onBeforeUnmount(() => {
       </NButton>
     </nav>
     <div class="attachment-toolbar" role="search">
-      <NInput v-model:value="search" clearable maxlength="200" :disabled="quarantineBusy" :placeholder="t('attachments.search_placeholder')" :aria-label="t('attachments.search')" />
+      <NInput v-model:value="search" clearable maxlength="200" :disabled="quarantineBusy" :placeholder="t('attachments.search')" :aria-label="t('attachments.search')" />
       <NSelect v-model:value="sort" :options="sortOptions" :disabled="quarantineBusy" :to="false" :aria-label="t('attachments.library.sort')" />
-      <NButton size="small" quaternary :aria-expanded="filtersOpen" @click="filtersOpen = !filtersOpen">{{ t('attachments.library.filters') }}</NButton>
-      <NButton size="small" quaternary @click="grid = !grid">{{ t(grid ? 'attachments.library.list' : 'attachments.library.grid') }}</NButton>
-      <NButton size="small" quaternary :aria-pressed="selecting" :disabled="quarantineBusy" @click="selecting ? clearSelection() : selecting = true">{{ t('attachments.library.select') }}</NButton>
+      <div class="attachment-toolbar-actions">
+        <NTooltip :z-index="tooltipLayer">
+          <template #trigger>
+            <NButton attr-type="button" size="small" quaternary circle class="attachment-filters-toggle"
+              :class="{ 'is-active': filtersActive }" :aria-label="t('attachments.library.filters')" :aria-expanded="filtersOpen" @click="filtersOpen = !filtersOpen">
+              <template #icon><NIcon aria-hidden="true"><Filter /></NIcon></template>
+            </NButton>
+          </template>
+          {{ t('attachments.library.filters') }}
+        </NTooltip>
+        <NTooltip :z-index="tooltipLayer">
+          <template #trigger>
+            <NButton attr-type="button" size="small" quaternary circle class="attachment-view-toggle"
+              :aria-label="t(grid ? 'attachments.library.list' : 'attachments.library.grid')" @click="grid = !grid">
+              <template #icon><NIcon aria-hidden="true"><component :is="grid ? List : LayoutGrid" /></NIcon></template>
+            </NButton>
+          </template>
+          {{ t(grid ? 'attachments.library.list' : 'attachments.library.grid') }}
+        </NTooltip>
+        <NTooltip :z-index="tooltipLayer">
+          <template #trigger>
+            <NButton attr-type="button" size="small" quaternary circle class="attachment-selection-toggle"
+              :aria-label="t('attachments.library.select')" :aria-pressed="selecting" :disabled="quarantineBusy" @click="selecting ? clearSelection() : selecting = true">
+              <template #icon><NIcon aria-hidden="true"><SquareCheck /></NIcon></template>
+            </NButton>
+          </template>
+          {{ t('attachments.library.select') }}
+        </NTooltip>
+      </div>
     </div>
     <div v-if="filtersOpen" class="attachment-toolbar">
       <NSelect v-model:value="typeFilter" :options="typeOptions" :disabled="quarantineBusy" :to="false" :aria-label="t('attachments.filter.type')" />
       <NSelect v-model:value="referenceFilter" :options="referenceOptions" :disabled="quarantineBusy" :to="false" :aria-label="t('attachments.filter.reference')" />
     </div>
-    <div v-if="checkedItems.length" class="attachment-batch" role="status">
-      <span>{{ t('attachments.library.selected', { count: checkedItems.length }) }}</span>
-      <NButton size="small" quaternary :disabled="quarantineBusy" @click="selectAll(pageKeys)">{{ t('attachments.library.select_page') }}</NButton>
-      <NButton v-if="recyclable.length" class="attachment-recycle" size="small" quaternary :loading="quarantineBusy" :disabled="uploadBusy || refreshing" @click="recycle(checkedItems)">{{ t('attachments.trash.quarantine') }}</NButton>
-      <NButton size="small" quaternary :disabled="quarantineBusy" @click="clearSelection">{{ t('attachments.library.deselect') }}</NButton>
-    </div>
-    <NButton v-else-if="selecting && pageKeys.length" size="small" quaternary class="attachment-select-page" @click="selectAll(pageKeys)">{{ t('attachments.library.select_page') }}</NButton>
-
     <div v-if="!isPageQueryStale && page?.noteLinksComplete === false" class="attachment-warning" role="status">
       {{ t('attachments.library.note_links_partial') }}
     </div>
@@ -743,46 +784,118 @@ onBeforeUnmount(() => {
           :key-for="resourceKey" :name-for="displayName" :size-for="formatBytes" :date-for="formatDate"
           @open="openItem" @toggle="(item, event) => toggleSelection(resourceKey(item), pageKeys, (event as MouseEvent).shiftKey)" />
         <footer v-if="page" class="attachment-pagination">
-          <span>{{ t('attachments.range', { start: rangeStart, end: rangeEnd, total: page.total }) }} · {{ t('attachments.summary.storage') }} {{ formatBytes(page.summary.total > 0 && page.summary.total === page.summary.unknownByteSizeCount ? null : page.summary.knownBytes) }}
-            <small v-if="page.summary.unknownByteSizeCount > 0 && page.summary.unknownByteSizeCount < page.summary.total">+ {{ t('attachments.summary.unknown_sizes', { count: page.summary.unknownByteSizeCount }) }}</small></span>
-          <div>
+          <div v-if="checkedItems.length" class="attachment-batch" role="status">
+            <span>{{ t('attachments.library.selected', { count: checkedItems.length }) }}</span>
+            <NButton size="small" quaternary :disabled="quarantineBusy" @click="selectAll(pageKeys)">{{ t('attachments.library.select_page') }}</NButton>
+            <NButton v-if="recyclable.length" class="attachment-recycle" size="small" quaternary :loading="quarantineBusy" :disabled="uploadBusy || refreshing" @click="recycle(checkedItems)">{{ t('attachments.trash.quarantine') }}</NButton>
+            <NButton size="small" quaternary :disabled="quarantineBusy" @click="clearSelection">{{ t('attachments.library.deselect') }}</NButton>
+          </div>
+          <NButton v-else-if="selecting && pageKeys.length" size="small" quaternary class="attachment-select-page" @click="selectAll(pageKeys)">{{ t('attachments.library.select_page') }}</NButton>
+          <span v-else>
+            {{ hasMultiplePages
+              ? t('attachments.range', { start: rangeStart, end: rangeEnd, total: page.total })
+              : t(page.total === 1 ? 'attachments.library.count_one' : 'attachments.library.count', { count: page.total }) }}
+            <template v-if="!filterScopeActive && !isPageQueryStale">
+              · {{ formatBytes(page.summary.total > 0 && page.summary.total === page.summary.unknownByteSizeCount ? null : page.summary.knownBytes) }}
+              <small v-if="page.summary.unknownByteSizeCount > 0 && page.summary.unknownByteSizeCount < page.summary.total">+ {{ t('attachments.summary.unknown_sizes', { count: page.summary.unknownByteSizeCount }) }}</small>
+            </template>
+          </span>
+          <div v-if="hasMultiplePages">
             <NButton attr-type="button" size="tiny" quaternary :disabled="page.offset === 0 || loading || isPageQueryStale || quarantineBusy || Boolean(loadError)" :aria-label="t('attachments.previous_page')" @click="selectPage(page.offset - pageSize)">{{ t('attachments.previous') }}</NButton>
             <NButton attr-type="button" size="tiny" quaternary :disabled="!hasNextPage || loading || isPageQueryStale || quarantineBusy || Boolean(loadError)" :aria-label="t('attachments.next_page')" @click="selectPage(page.offset + pageSize)">{{ t('attachments.next') }}</NButton>
           </div>
         </footer>
       </div>
 
-      <NModal :show="previewDialog" preset="card" :z-index="10000" :title="t('attachments.preview.title')"
-        class="attachment-preview-dialog attachment-library-overlay" :closable="!quarantineBusy" style="width: min(760px, calc(100vw - 24px))" :mask-closable="!quarantineBusy" :close-on-esc="!quarantineBusy"
+      <NModal :show="previewDialog" preset="card" :z-index="previewLayer" :aria-label="t('attachments.preview.title')"
+        class="attachment-preview-dialog attachment-library-overlay" :closable="false" style="width: min(800px, calc(100vw - 24px))"
+        :mask-closable="!quarantineBusy" :close-on-esc="!quarantineBusy"
         @after-enter="previewPanel?.focus()" @after-leave="restorePreviewFocus"
         @update:show="(open) => { if (!open && !quarantineBusy) closePreview() }">
-        <div ref="previewPanel" class="attachment-detail-panel" tabindex="-1" @keydown="previewKey">
-        <template v-if="selected">
-          <div class="attachment-detail-heading">
-            <NIcon aria-hidden="true"><component :is="resourceIcon(selected)" /></NIcon>
-            <div class="attachment-heading-text">
-              <h4 :title="displayName(selected)">{{ displayName(selected) }}</h4>
-              <p>{{ typeLabel(selected) }} · {{ sourceLabel(selected) }} · {{ formatBytes(selected.byteSize) }}</p>
+        <template #header>
+          <div class="attachment-preview-header" @keydown="previewKey">
+            <div class="attachment-preview-heading">
+              <span>{{ t('attachments.preview.title') }}</span>
+              <h4 v-if="selected && meaningfulAttachmentName(selected)" :title="meaningfulAttachmentName(selected)">{{ meaningfulAttachmentName(selected) }}</h4>
             </div>
-            <div v-if="previewIndex >= 0" class="attachment-preview-actions attachment-preview-nav">
-              <NButton v-for="direction in previewDirections" :key="direction" size="small" quaternary circle
-                :aria-label="t(direction < 0 ? 'attachments.preview.previous' : 'attachments.preview.next')"
-                :title="t(direction < 0 ? 'attachments.preview.previous' : 'attachments.preview.next')"
-                :disabled="!canStepPreview(direction)" @click="stepPreview(direction)">
-                <template #icon><NIcon aria-hidden="true"><component :is="direction < 0 ? ChevronLeft : ChevronRight" /></NIcon></template>
+            <div class="attachment-preview-nav">
+              <template v-if="previewIndex >= 0">
+                <NButton attr-type="button" size="small" quaternary circle :aria-label="t('attachments.preview.previous')"
+                  :title="t('attachments.preview.previous')" :disabled="!canStepPreview(-1)" @click="stepPreview(-1)">
+                  <template #icon><NIcon aria-hidden="true"><ChevronLeft /></NIcon></template>
+                </NButton>
+                <span v-if="previewPosition" class="attachment-preview-position" aria-live="polite">{{ previewPosition.rank }} / {{ previewPosition.total }}</span>
+                <NButton attr-type="button" size="small" quaternary circle :aria-label="t('attachments.preview.next')"
+                  :title="t('attachments.preview.next')" :disabled="!canStepPreview(1)" @click="stepPreview(1)">
+                  <template #icon><NIcon aria-hidden="true"><ChevronRight /></NIcon></template>
+                </NButton>
+              </template>
+              <NButton attr-type="button" size="small" quaternary circle :aria-label="t('settings.close')"
+                :title="t('settings.close')" :disabled="quarantineBusy" @click="closePreview">
+                <template #icon><NIcon aria-hidden="true"><X /></NIcon></template>
               </NButton>
             </div>
           </div>
-          <AttachmentImagePreview v-if="isPreviewable(selected)" :item="selected" />
-          <div class="attachment-preview-actions">
-            <NButton v-if="canCopyReference" size="small" quaternary @click="copyReference">{{ t('attachments.library.copy_reference') }}</NButton>
-            <NButton v-if="selected.type !== 'file' && !selected.archived" size="small" quaternary :loading="downloadBusy" @click="downloadImage">{{ t('attachments.library.download') }}</NButton>
-            <NButton v-if="canRecycle(selected)" size="small" quaternary :loading="quarantineBusy" :disabled="uploadIdentityMissing || uploadBusy || refreshing || previewLoading" @click="recycle([selected])">{{ t('attachments.trash.quarantine') }}</NButton>
+        </template>
+
+        <div ref="previewPanel" class="attachment-detail-panel" tabindex="-1" @keydown="previewKey">
+        <template v-if="selected">
+          <AttachmentImagePreview v-if="isPreviewable(selected)" class="attachment-preview-media" :item="selected" />
+          <div class="attachment-preview-toolbar">
+            <span class="attachment-preview-file-info">{{ previewFormat(selected) }} · {{ formatBytes(selected.byteSize) }}</span>
+            <div class="attachment-preview-actions">
+              <NTooltip :z-index="tooltipLayer" v-if="canCopyReference">
+                <template #trigger>
+                  <NButton attr-type="button" size="small" quaternary circle :aria-label="t('attachments.library.copy_reference')" @click="copyReference">
+                    <template #icon><NIcon aria-hidden="true"><Link /></NIcon></template>
+                  </NButton>
+                </template>
+                {{ t('attachments.library.copy_reference') }}
+              </NTooltip>
+              <NTooltip :z-index="tooltipLayer" v-if="isPreviewable(selected)">
+                <template #trigger>
+                  <NButton attr-type="button" size="small" quaternary circle :aria-label="t('attachments.library.download')" :loading="downloadBusy" @click="downloadImage">
+                    <template #icon><NIcon aria-hidden="true"><Download /></NIcon></template>
+                  </NButton>
+                </template>
+                {{ t('attachments.library.download') }}
+              </NTooltip>
+              <NTooltip :z-index="tooltipLayer">
+                <template #trigger>
+                  <NButton attr-type="button" size="small" quaternary circle class="attachment-technical-toggle"
+                    :aria-label="t('attachments.details')" :aria-expanded="detailsOpen" :aria-controls="detailsOpen ? 'attachment-preview-details' : undefined"
+                    @click="togglePreviewDisclosure('details')">
+                    <template #icon><NIcon aria-hidden="true"><InfoCircle /></NIcon></template>
+                  </NButton>
+                </template>
+                {{ t('attachments.details') }}
+              </NTooltip>
+              <NTooltip :z-index="tooltipLayer">
+                <template #trigger>
+                  <NButton attr-type="button" size="small" quaternary circle class="attachment-references-toggle"
+                    :aria-label="t('attachments.references.title')" :aria-expanded="referencesOpen" :aria-controls="referencesOpen ? 'attachment-preview-references' : undefined"
+                    @click="togglePreviewDisclosure('references')">
+                    <template #icon><NIcon aria-hidden="true"><ListDetails /></NIcon></template>
+                  </NButton>
+                </template>
+                {{ t('attachments.references.title') }}
+              </NTooltip>
+              <NTooltip :z-index="tooltipLayer" v-if="canRecycle(selected)">
+                <template #trigger>
+                  <NButton attr-type="button" size="small" quaternary circle type="error" class="attachment-preview-recycle"
+                    :aria-label="t('attachments.trash.quarantine')" :loading="quarantineBusy"
+                    :disabled="uploadIdentityMissing || uploadBusy || refreshing || previewLoading" @click="recycle([selected])">
+                    <template #icon><NIcon aria-hidden="true"><Trash /></NIcon></template>
+                  </NButton>
+                </template>
+                {{ t('attachments.trash.quarantine') }}
+              </NTooltip>
+            </div>
           </div>
           <p v-if="uploadIdentityMissing" class="attachment-cleanup-note" role="status">{{ t('attachments.trash.reason.identity-unverified') }}</p>
-          <details :open="detailsOpen" @toggle="detailsOpen = ($event.currentTarget as HTMLDetailsElement).open">
-          <summary class="attachment-technical-toggle">{{ t('attachments.details') }}</summary>
+          <section v-if="detailsOpen" id="attachment-preview-details" class="attachment-preview-disclosure" :aria-label="t('attachments.details')">
           <dl class="attachment-detail-list">
+            <div><dt>{{ t('attachments.detail.name') }}</dt><dd>{{ displayName(selected) }}</dd></div>
             <div><dt>{{ t('attachments.detail.size') }}</dt><dd>{{ formatBytes(selected.byteSize) }}</dd></div>
             <div><dt>{{ t('attachments.detail.mime') }}</dt><dd>{{ selected.mimeType ?? t('attachments.not_available') }}</dd></div>
             <div><dt>{{ t('attachments.detail.created') }}</dt><dd>{{ formatDate(selected.createdAt) }}</dd></div>
@@ -796,10 +909,8 @@ onBeforeUnmount(() => {
             <template #icon><NIcon aria-hidden="true"><Copy /></NIcon></template>
             {{ t('attachments.copy_identity') }}
           </NButton>
-          </details>
-          <details :open="referencesOpen" @toggle="referencesOpen = ($event.currentTarget as HTMLDetailsElement).open" class="attachment-reference-section">
-            <summary class="attachment-references-toggle">{{ t('attachments.references.title') }}</summary>
-            <template v-if="referencesOpen">
+          </section>
+          <section v-if="referencesOpen" id="attachment-preview-references" class="attachment-reference-section attachment-preview-disclosure" :aria-label="t('attachments.references.title')">
             <header class="attachment-reference-heading">
               <h5>{{ t('attachments.references.title') }}</h5>
               <span v-if="references">{{ t('attachments.references.count', { count: references.referenceCount, owners: references.ownerCount }) }}</span>
@@ -875,8 +986,7 @@ onBeforeUnmount(() => {
               <small>{{ t('attachments.risk.no_delete') }}</small>
               <p v-if="riskPreview.quarantineReason && !uploadIdentityMissing">{{ t(`attachments.trash.reason.${riskPreview.quarantineReason}`) }}</p>
             </div>
-            </template>
-          </details>
+          </section>
           <div v-if="checkingCleanup" class="attachment-reference-state" role="status"><NSpin size="small" />{{ t('attachments.library.checking_cleanup') }}</div>
           <div v-else-if="!referencesOpen && (previewError || cleanupError)" class="attachment-risk-result" role="alert">{{ t('attachments.risk.failed') }}</div>
           <p v-else-if="!referencesOpen && !uploadIdentityMissing && cleanupPreview?.quarantineReason" class="attachment-risk-result" role="status">{{ t(`attachments.trash.reason.${cleanupPreview.quarantineReason}`) }}</p>
@@ -894,11 +1004,9 @@ onBeforeUnmount(() => {
 .attachment-manager { gap: 16px; height: 100%; min-height: 0; }
 .attachment-manager-header { flex: 0 0 auto; align-items: flex-end; }
 .attachment-manager-heading { min-width: 0; }
-.attachment-back { margin: -8px 0 8px -8px; color: var(--settings-muted); }
 .attachment-header-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; }
 .attachment-upload { flex: 0 0 auto; }
 .attachment-upload-input { position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
-.attachment-toolbar { display: grid; grid-template-columns: minmax(180px, 1.8fr) repeat(3, minmax(130px, 1fr)); gap: 10px; }
 .attachment-warning { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 9px 12px; border: 1px solid color-mix(in srgb, var(--settings-warning) 36%, transparent); border-radius: 8px; color: var(--settings-warning); font-size: .82rem; }
 .attachment-request-message { min-width: 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 9px 12px; border: 1px solid var(--settings-border); border-radius: 8px; color: var(--settings-muted); font-size: .82rem; }
 .attachment-request-message.is-error { border-color: color-mix(in srgb, var(--settings-danger) 36%, transparent); color: var(--settings-danger); }
@@ -909,20 +1017,24 @@ onBeforeUnmount(() => {
 .attachment-state { flex-direction: column; }
 .attachment-state p { margin: 0; }
 .attachment-state.attachment-error { color: var(--settings-danger); }
-.attachment-detail-heading { min-width: 0; display: flex; align-items: flex-start; gap: 12px; }
-.attachment-detail-heading > .n-icon { flex: 0 0 auto; margin-top: 2px; color: var(--settings-accent); font-size: 22px; }
-.attachment-heading-text { min-width: 0; flex: 1; }
-.attachment-preview-nav { flex: none; align-self: center; }
+/* The preview owns its layout; the gallery tile renderer stays unchanged. */
+.attachment-preview-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.attachment-preview-heading { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 10px; min-width: 0; }
+.attachment-preview-heading > span { flex: none; font-size: 1rem; font-weight: 600; }
+.attachment-preview-heading h4 { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--settings-muted); font-size: .8rem; font-weight: 400; }
+.attachment-preview-nav, .attachment-preview-actions { display: flex; flex: none; align-items: center; gap: 4px; }
+.attachment-preview-position { white-space: nowrap; color: var(--settings-muted); font-size: .76rem; font-variant-numeric: tabular-nums; }
+.attachment-preview-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; flex: none; }
+.attachment-preview-file-info { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--settings-muted); font-size: .76rem; }
+.attachment-preview-actions [aria-expanded="true"] { background-color: color-mix(in srgb, var(--settings-accent) 10%, transparent); }
 .attachment-cleanup-note { margin: 0; color: var(--settings-muted); font-size: .8rem; }
-.attachment-detail-heading h4 { margin: 0; overflow-wrap: anywhere; font-size: 1rem; font-weight: 600; }
-.attachment-detail-heading p { margin: 5px 0 0; color: var(--settings-muted); font-size: .8rem; }
 .attachment-detail-list { display: flex; flex-direction: column; margin: 0; }
 .attachment-detail-list > div { min-width: 0; display: grid; grid-template-columns: minmax(90px, .75fr) minmax(0, 1.25fr); gap: 12px; padding: 9px 0; border-top: 1px solid var(--settings-border); font-size: .8rem; }
 .attachment-detail-list dt { color: var(--settings-muted); }
 .attachment-detail-list dd { min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--settings-text); text-align: right; }
 .attachment-identity-row dd { font-family: var(--font-mono, ui-monospace, monospace); font-size: .76rem; }
 .attachment-copy { align-self: flex-start; }
-.attachment-reference-section { display: flex; flex-direction: column; gap: 9px; min-height: 0; border-top: 1px solid var(--settings-border); padding-top: 12px; }
+.attachment-reference-section { display: flex; flex-direction: column; gap: 9px; min-height: 0; }
 .attachment-reference-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .attachment-reference-heading h5 { margin: 0; color: var(--settings-text); font-size: .88rem; font-weight: 600; }
 .attachment-reference-heading > span { color: var(--settings-muted); font-size: .72rem; }
@@ -952,21 +1064,43 @@ onBeforeUnmount(() => {
 .attachment-manager-content { display: flex; flex: 1; min-height: 120px; overflow: hidden; }
 .attachment-list-panel { flex: 1; border: 0; background: transparent; }
 .attachment-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.attachment-toolbar-actions { display: flex; flex: none; align-items: center; gap: 4px; margin-inline-start: auto; }
+.attachment-toolbar-actions :is(.is-active, [aria-pressed="true"], [aria-expanded="true"]) { background-color: color-mix(in srgb, var(--settings-accent) 10%, transparent); }
 .attachment-toolbar :deep(.n-input) { flex: 2 1 155px; width: auto; }
 .attachment-toolbar :deep(.n-select) { flex: 0 1 170px; width: 170px; max-width: 100%; }
-.attachment-workspaces, .attachment-batch, .attachment-preview-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.attachment-workspaces, .attachment-batch { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .attachment-workspaces [aria-pressed="true"] { background: color-mix(in srgb, var(--settings-accent) 10%, transparent); }
 .attachment-select-page { align-self: start; }
-.attachment-detail-panel { border: 0; background: transparent; gap: 10px; max-height: 68vh; overflow: auto; padding: 2px; }
-.attachment-detail-panel summary { cursor: pointer; }
-.attachment-detail-panel :deep(.attachment-image-preview img) { max-height: min(42vh, 520px); }
-.attachment-detail-panel { scrollbar-width: none; }
+.attachment-detail-panel {
+  border: 0; background: transparent; gap: 8px; padding: 2px;
+  max-height: calc(100vh - 116px); max-height: calc(100dvh - 116px);
+  overflow: auto; scrollbar-width: none;
+}
+.attachment-detail-panel :deep(.attachment-preview-media) {
+  position: relative; flex: 0 1 auto; min-height: 0; height: min(52vh, 440px); height: min(52dvh, 440px);
+  border: 0; border-radius: 4px; background: color-mix(in srgb, var(--settings-muted) 5%, transparent);
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.attachment-preview-media :deep(img) { position: absolute; inset: 0; width: 100%; height: 100%; max-height: 100%; object-fit: contain; }
+.attachment-preview-disclosure {
+  flex: 0 1 auto; min-height: 0; max-height: min(27vh, 240px); max-height: min(27dvh, 240px);
+  overflow: auto; scrollbar-width: none; overscroll-behavior: contain; padding-block-start: 8px;
+  border-top: 1px solid var(--settings-border);
+}
+.attachment-preview-disclosure .attachment-copy { margin-top: 4px; }
 @media (max-width: 900px) {
   .attachment-manager { height: auto; min-height: 100%; }
   .attachment-manager-content, .attachment-list-panel { flex: 0 0 auto; width: 100%; overflow: visible; }
   .attachment-list-panel :deep(.attachment-resource-list) { overflow: visible; max-height: none; }
 }
 @media (max-width: 520px) {
+  .attachment-detail-panel :deep(.attachment-preview-media) {
+    flex: none; height: auto; max-height: min(52vh, 440px); max-height: min(52dvh, 440px);
+  }
+  .attachment-detail-panel :deep(.attachment-preview-media:not(:has(img))) { min-height: min(140px, 28dvh); }
+  .attachment-preview-media :deep(img) {
+    position: static; height: auto; max-height: min(52vh, 440px); max-height: min(52dvh, 440px);
+  }
   .attachment-manager-header { flex-flow: column nowrap; align-items: stretch; gap: 8px; }
   .attachment-manager-heading { flex: 0 0 auto; }
   .attachment-manager-heading h3 { font-size: 1.1rem; }

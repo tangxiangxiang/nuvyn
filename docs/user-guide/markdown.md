@@ -631,7 +631,7 @@ render; use PNG/SVG export when sharing a static diagram outside Nuvyn.
 
 ### Reuse an image from Attachment Manager
 
-Open **Settings → Storage & attachments** to inspect and preview supported
+Open **Settings → Attachments** to inspect and preview supported
 images. The manager's upload action adds an image to the Note image library;
 it does not accept arbitrary files. In a Note, choose **Insert image** and then
 select a Vault image to insert its existing reference, or a Board image to

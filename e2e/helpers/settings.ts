@@ -1,12 +1,15 @@
 import { expect, type Locator } from '@playwright/test'
 
-export async function openStorageSettings(settings: Locator): Promise<void> {
+export async function openAttachmentSettings(settings: Locator): Promise<void> {
   await expect(settings).toBeVisible()
   const category = settings.getByRole('combobox', { name: /^(设置分类|Settings categories)$/ })
   if (await category.isVisible()) {
-    await category.selectOption('maintenance')
+    await category.selectOption('attachments')
+    await expect(category).toHaveValue('attachments')
   } else {
-    await settings.getByRole('button', { name: /^(数据与维护|Data & maintenance)$/ }).click()
+    const entry = settings.getByRole('button', { name: /^(附件管理|Attachments)$/ })
+    await entry.click()
+    await expect(entry).toHaveAttribute('aria-current', 'true')
   }
-  await settings.getByRole('button', { name: /^(存储与附件|Storage & attachments)$/ }).click()
+  await expect(settings.locator('#attachment-manager-title')).toBeVisible()
 }

@@ -445,7 +445,7 @@ describe('SettingsModal', () => {
     const wrapper = mountSettings({ startOnGeneral: true })
     await flushPromises()
     const labels = (selector: string) => Array.from(document.body.querySelectorAll(selector), el => el.textContent?.trim())
-    expect(labels('.settings-category-list button')).toEqual(['通用', '外观', '快捷键', 'AI', '笔记', '日程', '账本', '数据与维护'])
+    expect(labels('.settings-category-list button')).toEqual(['通用', '外观', '快捷键', 'AI', '笔记', '日程', '账本', '附件管理', '数据与维护'])
     expect(labels('.settings-nav [aria-current]')).toEqual(['通用'])
     expect(labels('.settings-subnav button')).toEqual([])
     findButton('AI').click()
@@ -456,7 +456,8 @@ describe('SettingsModal', () => {
       ['快捷键', []],
       ['日程', []],
       ['账本', ['交易分类', '账户图标', '交易回收站']],
-      ['数据与维护', ['文档元数据', '存储与附件', '知识库完整性']],
+      ['附件管理', []],
+      ['数据与维护', ['文档元数据', '知识库完整性']],
       ['笔记', ['编辑器', '标签']],
     ] as const) {
       findButton(category).click()
@@ -502,17 +503,22 @@ describe('SettingsModal', () => {
     expect(document.body.querySelector('.settings-subnav [aria-current]')?.textContent?.trim()).toBe('编辑器')
   })
 
-  it('opens the Attachment Manager from Storage settings and returns without closing Settings', async () => {
+  it('opens Attachments directly and switches categories without closing Settings', async () => {
     const wrapper = mountSettings()
     await flushPromises()
     const currentUrl = window.location.href
 
-    findButton('数据与维护').click()
-    await flushPromises()
-    findButton('存储与附件').click()
+    const attachments = findButton('附件管理')
+    attachments.focus()
+    attachments.click()
     await flushPromises()
 
     expect(document.body.querySelector('.settings-modal')?.classList.contains('is-attachment-manager')).toBe(true)
+    expect(document.body.querySelector('.settings-nav [aria-current]')).toBe(attachments)
+    expect(document.activeElement).toBe(attachments)
+    expect(document.body.querySelector('.settings-subnav')).toBeNull()
+    expect(document.body.querySelectorAll('.attachment-manager')).toHaveLength(1)
+    expect(document.body.textContent).not.toContain('返回设置')
     expect(document.body.textContent).toContain('附件管理')
     expect(document.body.textContent).toContain('还没有可管理的附件')
     expect(listAttachments).toHaveBeenCalledWith(
@@ -521,12 +527,30 @@ describe('SettingsModal', () => {
     )
     expect(window.location.href).toBe(currentUrl)
 
-    findButton('返回设置').click()
+    findButton('数据与维护').click()
     await flushPromises()
     expect(document.body.querySelector('.settings-modal')?.classList.contains('is-attachment-manager')).toBe(false)
     expect(document.body.querySelector('.settings-nav [aria-current]')?.textContent?.trim()).toBe('数据与维护')
     expect(document.body.querySelector('.settings-subnav [aria-current]')?.textContent?.trim()).toBe('文档元数据')
     expect(wrapper.exists()).toBe(true)
+  })
+
+  it('aborts an attachment list request when leaving the category and remounts only one manager on return', async () => {
+    mountSettings({ startOnGeneral: true })
+    await flushPromises()
+    listAttachments.mockImplementationOnce(() => new Promise(() => {}))
+    findButton('附件管理').click()
+    await flushPromises()
+    const signal = listAttachments.mock.calls[0]![1] as AbortSignal
+    expect(signal.aborted).toBe(false)
+    findButton('数据与维护').click()
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    expect(document.body.querySelector('.attachment-manager')).toBeNull()
+    findButton('附件管理').click()
+    await flushPromises()
+    expect(listAttachments).toHaveBeenCalledTimes(2)
+    expect(document.body.querySelectorAll('.attachment-manager')).toHaveLength(1)
   })
 
   it('does not test automatically and shows a real probe result after clicking Test connection', async () => {

@@ -1,4 +1,4 @@
-import { openStorageSettings } from './helpers/settings'
+import { openAttachmentSettings } from './helpers/settings'
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { deflateSync } from 'node:zlib'
@@ -556,10 +556,10 @@ test('Attachment Manager lists referenced SVGs and direct reads reject active co
     await page.locator('[data-testid="account-button"]').click()
     await page.locator('[data-testid="account-settings"]').click()
     const settings = page.locator('.settings-modal')
-    await openStorageSettings(settings)
+    await openAttachmentSettings(settings)
     await expect(settings.locator('#attachment-manager-title')).toBeVisible()
     await settings.locator('.attachment-toolbar input').fill(path.posix.basename(safePath))
-    const resource = settings.locator('.attachment-resource-row').filter({ has: page.getByText(path.posix.basename(safePath), { exact: true }) })
+    const resource = settings.getByRole('button', { name: path.posix.basename(safePath), exact: true })
     await expect(resource).toBeVisible()
     await resource.click()
     const preview = page.locator('.attachment-preview-dialog')
@@ -643,10 +643,10 @@ test('selects an image, supports undo/redo, renders after reload, and tracks its
     await page.locator('[data-testid="account-button"]').click()
     await page.locator('[data-testid="account-settings"]').click()
     const settings = page.locator('.settings-modal')
-    await openStorageSettings(settings)
+    await openAttachmentSettings(settings)
     await expect(settings.locator('#attachment-manager-title')).toBeVisible()
     await settings.locator('.attachment-toolbar input').fill(path.posix.basename(uploadedPath))
-    const resource = settings.locator('.attachment-resource-row').filter({ has: page.getByText(path.posix.basename(uploadedPath), { exact: true }) })
+    const resource = settings.getByRole('button', { name: path.posix.basename(uploadedPath), exact: true })
     await expect(resource).toBeVisible()
     await resource.click()
     const preview = page.locator('.attachment-preview-dialog')

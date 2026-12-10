@@ -1,5 +1,5 @@
 import { gotoVaultReady, openDoc } from './helpers/edit-program'
-import { openStorageSettings } from './helpers/settings'
+import { openAttachmentSettings } from './helpers/settings'
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
@@ -147,25 +147,40 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     await page.locator('[data-testid="account-button"]').click()
     await page.locator('[data-testid="account-settings"]').click()
     const settings = page.locator('.settings-modal')
-    await openStorageSettings(settings)
+    await openAttachmentSettings(settings)
     await expect(settings.locator('#attachment-manager-title')).toBeVisible()
     await expect(settings.locator('.attachment-resource-row').filter({ hasText: initialFileName })).toBeVisible()
     await expect(settings.locator('.attachment-resource-row').filter({ hasText: materialName })).toHaveCount(0)
-    await expect(settings.getByText(/^(?:未命名图片|Unnamed image)$/)).toBeVisible()
+    const unnamed = settings.getByRole('button', { name: /^(?:未命名图片|Unnamed image)$/ })
+    await expect(unnamed).toBeVisible()
+    await expect(unnamed).not.toContainText(/未命名图片|Unnamed image/)
     await expect(settings.locator('.attachment-resource-list')).toHaveClass(/is-grid/)
-    await expect(settings.locator('.attachment-resource-row').filter({ hasText: /未命名图片|Unnamed image/ }).locator('img')).toBeVisible()
+    await expect(unnamed.locator('img')).toBeVisible()
     if (process.env.NUVYN_CAPTURE_ATTACHMENT_SCREENSHOTS === '1') await settings.screenshot({ path: testInfo.outputPath('attachment-library-grid.png') })
     await expect(page.locator('.attachment-preview-dialog .attachment-detail-panel')).toHaveCount(0)
     await expect(settings.getByRole('button', { name: /删除|Delete/ })).toHaveCount(0)
-    await expect(settings.getByRole('button', { name: /上传图片到笔记附件库|Upload image to Note library/ })).toBeVisible()
+    await expect(settings.getByRole('button', { name: /^(上传图片|Upload image)$/ })).toBeVisible()
 
     await settings.locator('.attachment-resource-row').filter({ hasText: initialFileName }).click()
     const preview = page.locator('.attachment-preview-dialog')
-    await preview.locator('.attachment-technical-toggle').click()
-    await preview.locator('.attachment-references-toggle').click()
-    await expect(preview.locator('.attachment-detail-panel')).toContainText(`inbox/${initialFileName}`)
-    await expect(page.locator('.attachment-preview-dialog .attachment-detail-panel')).toContainText(/当前已检查范围内没有发现引用|No references were found in the checked current scope/)
+    const detailToggle = preview.locator('.attachment-technical-toggle')
+    await detailToggle.hover()
+    const tooltip = page.locator('.n-tooltip').filter({ hasText: /附件详情|Attachment details/ })
+    await expect(tooltip).toBeVisible()
+    const tooltipZ = await tooltip.evaluate(element => {
+      let max = 0
+      for (let el: HTMLElement | null = element as HTMLElement; el; el = el.parentElement) {
+        max = Math.max(max, Number(getComputedStyle(el).zIndex) || 0)
+      }
+      return max
+    })
+    expect(tooltipZ).toBeGreaterThan(10000)
+    await detailToggle.click()
+    await expect(preview.locator('#attachment-preview-details')).toContainText(`inbox/${initialFileName}`)
     await expect(preview.getByRole('button', { name: /复制 ID \/ 路径|Copy ID \/ path/ })).toBeVisible()
+    await preview.locator('.attachment-references-toggle').click()
+    await expect(preview.locator('#attachment-preview-details')).toHaveCount(0)
+    await expect(preview.locator('#attachment-preview-references')).toContainText(/当前已检查范围内没有发现引用|No references were found in the checked current scope/)
 
     // The catalog is a snapshot: a subsequent on-disk file appears after the
     // explicit refresh, not during ordinary pagination/search.
@@ -219,13 +234,18 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     await expect(boardThumbnailReference).toHaveCount(1)
     await expect(boardThumbnailReference).toContainText(boardTitle)
     const embeddedNote = page.locator('.attachment-preview-dialog .attachment-reference-row').filter({ hasText: 'Attachment reference consumer' })
-    await expect(embeddedNote).toContainText(/Board 嵌入|Board embed/)
+    await expect(embeddedNote).toContainText(/白板嵌入|Board embed/)
     await expect(embeddedNote).toContainText(/间接使用|indirect/)
 
     await page.keyboard.press('Escape')
     await expect(preview).toBeHidden()
-    await settings.getByRole('button', { name: /返回设置|Back to settings/ }).click()
     await expect(settings.locator('.settings-nav')).toBeVisible()
+    const maintenance = settings.getByRole('button', { name: /^(数据与维护|Data & maintenance)$/ })
+    await maintenance.click()
+    await expect(maintenance).toBeFocused()
+    await expect(settings.locator('.attachment-manager')).toHaveCount(0)
+    await expect(settings.locator('.settings-subnav button')).toHaveCount(2)
+    await expect(settings.getByRole('button', { name: /^(存储与附件|Storage & attachments)$/ })).toHaveCount(0)
     await settings.getByRole('button', { name: /关闭|Close/ }).click()
     await expect(settings).toHaveCount(0)
     await expect(editor).toBeVisible()
@@ -239,7 +259,7 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     // its read-only risk report, and navigation through the existing SPA route.
     await page.locator('[data-testid="account-button"]').click()
     await page.locator('[data-testid="account-settings"]').click()
-    await openStorageSettings(page.locator('.settings-modal'))
+    await openAttachmentSettings(page.locator('.settings-modal'))
     await expect(settings.locator('#attachment-manager-title')).toBeVisible()
     await settings.locator('.attachment-toolbar input').fill(diagramFileName)
     await expect(settings.locator('.attachment-resource-row')).toHaveCount(1)
@@ -261,7 +281,7 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
 
     await page.locator('[data-testid="account-button"]').click()
     await page.locator('[data-testid="account-settings"]').click()
-    await openStorageSettings(page.locator('.settings-modal'))
+    await openAttachmentSettings(page.locator('.settings-modal'))
     await expect(settings.locator('#attachment-manager-title')).toBeVisible()
     await settings.locator('.attachment-toolbar input').fill(diagramFileName)
     await expect(settings.locator('.attachment-resource-row')).toHaveCount(1)
@@ -366,7 +386,7 @@ for (const viewport of [
       await page.locator('[data-testid="account-button"]').click()
       await page.locator('[data-testid="account-settings"]').click()
       await recordGeometry(`${viewport.label}: settings opened`)
-      await openStorageSettings(page.locator('.settings-modal'))
+      await openAttachmentSettings(page.locator('.settings-modal'))
       await expect(settings.locator('.attachment-resource-row')).toHaveCount(30)
       if (capture && viewport.label === 'desktop') await settings.screenshot({ path: testInfo.outputPath('attachment-library-dark.png') })
       if (capture && viewport.width === 375 && viewport.height === 600) {
@@ -391,10 +411,10 @@ for (const viewport of [
             bounds: { top: bounds.top, right: bounds.right, bottom: bounds.bottom, left: bounds.left },
           }
         }
-        const selectors = ['#attachment-manager-title', '.attachment-back', '.attachment-upload', '.attachment-workspaces', '.attachment-toolbar']
+        const selectors = ['#attachment-manager-title', '.settings-nav', '.attachment-upload', '.attachment-workspaces', '.attachment-toolbar']
         return Object.fromEntries(selectors.map((selector) => [selector, withinViewport(selector)]))
       })
-      expect(Object.values(topContentLayout).every((layout) => layout.visible), `${viewport.label}: title, back, upload, workspace tabs and toolbar fit in the viewport: ${JSON.stringify(topContentLayout)}`).toBe(true)
+      expect(Object.values(topContentLayout).every((layout) => layout.visible), `${viewport.label}: title, Settings navigation, upload, workspace tabs and toolbar fit in the viewport: ${JSON.stringify(topContentLayout)}`).toBe(true)
 
       if (viewport.width === 375 && viewport.height === 600) {
         const searchInput = settings.locator('.attachment-toolbar input')
@@ -428,13 +448,14 @@ for (const viewport of [
       const finalItem = settings.locator('.attachment-resource-row').last()
       await finalItem.scrollIntoViewIfNeeded()
       await finalItem.click()
-      const details = page.locator('.attachment-preview-dialog .attachment-detail-panel')
-      await details.scrollIntoViewIfNeeded()
+      const preview = page.locator('.attachment-preview-dialog')
+      await expect(preview.locator('.attachment-preview-heading')).toContainText(filenames[34]!)
+      await preview.locator('.attachment-technical-toggle').click()
+      const details = preview.locator('#attachment-preview-details')
       await expect(details).toContainText(filenames[34]!)
+      await details.scrollIntoViewIfNeeded()
       await recordGeometry(`${viewport.label}: detail selected`)
-      const detailHeading = details.locator('.attachment-detail-heading')
-      await detailHeading.scrollIntoViewIfNeeded()
-      const detailReachable = await detailHeading.evaluate((element) => {
+      const detailReachable = await details.evaluate((element) => {
         const rect = element.getBoundingClientRect()
         return rect.top >= 0 && rect.bottom <= window.innerHeight
       })
@@ -541,18 +562,35 @@ test('Attachment Library creates a real large-image thumbnail and previews acros
     await page.locator('[data-testid="account-button"]').click()
     await page.locator('[data-testid="account-settings"]').click()
     const settings = page.locator('.settings-modal')
-    await openStorageSettings(settings)
+    await openAttachmentSettings(settings)
     await settings.locator('.attachment-toolbar input').fill(name)
     const first = settings.locator('.attachment-resource-row').filter({ hasText: firstName })
     const thumbnail = first.locator('img')
     await expect.poll(async () => thumbnail.evaluate((el: HTMLImageElement) => [el.naturalWidth, el.naturalHeight])).toEqual([320, 200])
+    const art = first.locator('.library-art')
+    const square = await art.boundingBox()
+    const picture = await thumbnail.boundingBox()
+    expect(square).not.toBeNull()
+    expect(picture).not.toBeNull()
+    expect(Math.abs(square!.width - square!.height)).toBeLessThan(1)
+    expect(picture!.width).toBeLessThan(square!.width)
+    expect(picture!.height).toBeLessThan(square!.height)
+    await expect(thumbnail).toHaveCSS('object-fit', 'contain')
+    const selectionToggle = settings.locator('.attachment-selection-toggle')
+    await selectionToggle.click()
+    await expect(first.locator('xpath=..').getByRole('checkbox')).toBeVisible()
+    expect(await art.boundingBox()).toEqual(square)
+    await selectionToggle.click()
+    await expect(first.locator('xpath=..').getByRole('checkbox')).toHaveCount(0)
+    await expect(settings.locator('.attachment-pagination')).not.toContainText(/MB|KB| B/)
     const compactBytes = await thumbnail.evaluate(async (el: HTMLImageElement) => (await (await fetch(el.src)).blob()).size)
     expect(compactBytes).toBeLessThan(original.byteLength / 10)
     await testInfo.attach('thumbnail-measurement', { contentType: 'application/json', body: JSON.stringify({ sourceBytes: original.byteLength, compactBytes, source: [1280, 800], thumbnail: [320, 200] }) })
     if (process.env.NUVYN_CAPTURE_ATTACHMENT_SCREENSHOTS === '1') await settings.screenshot({ path: testInfo.outputPath('large-image-thumbnail.png') })
     await first.click()
     const preview = page.locator('.attachment-preview-dialog')
-    const controls = preview.locator('.attachment-preview-actions').first()
+    const controls = preview.locator('.attachment-preview-nav')
+    await expect(controls.locator('.attachment-preview-position')).toHaveCount(0)
     await expect(controls.getByRole('button', { name: /上一|Previous/ })).toBeDisabled()
     await expect(controls.getByRole('button', { name: /下一|Next/ })).toBeEnabled()
     await expect(preview.locator('.attachment-detail-panel')).toBeFocused()

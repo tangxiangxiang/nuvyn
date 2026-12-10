@@ -75,7 +75,7 @@ describe('AttachmentTrashView restore eligibility', () => {
     await flushPromises()
     const footer = wrapper.get('footer.attachment-pagination')
     expect(footer.text()).toMatch(/18[.,]5 MB/)
-    expect(footer.text()).toMatch(/共 12 项|of 12/)
+    expect(footer.text()).toMatch(/12 个附件|12 attachments/)
     expect(wrapper.get('.trash-list button').text()).toContain('100 B')
   })
 
