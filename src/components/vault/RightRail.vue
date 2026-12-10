@@ -56,7 +56,7 @@ const emit = defineEmits<{
 }>()
 
 const currentEditorOutline = computed(() => props.editorOutline?.path === props.path ? props.editorOutline : null)
-// Reader keeps its existing h2–h4 list; editor includes every authored level.
+// Reader keeps its existing h2–h4 list; editor supplies its displayed headings.
 const visibleHeadings = computed(() => props.isReadMode
   ? tocHeadings.value.filter((heading) => heading.level >= 2 && heading.level <= 4)
   : currentEditorOutline.value?.headings ?? [])

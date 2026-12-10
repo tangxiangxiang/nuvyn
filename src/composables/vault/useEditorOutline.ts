@@ -8,6 +8,8 @@ export function useEditorOutline(enabled: () => boolean, getEditor: () => Monaco
     model: Monaco.ITextModel
     version: number
     headings: ReturnType<typeof extractEditorOutline>
+    visibleHeadings: EditorOutline['headings']
+    titleId: string | undefined
   }>()
   const cursorLine = ref(0)
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -24,9 +26,20 @@ export function useEditorOutline(enabled: () => boolean, getEditor: () => Monaco
   function refresh() {
     cancel()
     const model = enabled() ? getEditor()?.getModel() : null
-    snapshot.value = model && !model.isDisposed()
-      ? { path: getPath(), model, version: model.getVersionId(), headings: extractEditorOutline(model.getValue()) }
-      : undefined
+    if (model && !model.isDisposed()) {
+      const headings = extractEditorOutline(model.getValue())
+      const titleId = headings.find(heading => heading.level === 1)?.id
+      snapshot.value = {
+        path: getPath(),
+        model,
+        version: model.getVersionId(),
+        headings,
+        visibleHeadings: titleId === undefined ? headings : headings.filter(heading => heading.id !== titleId),
+        titleId,
+      }
+    } else {
+      snapshot.value = undefined
+    }
     cursorChanged()
   }
 
@@ -46,7 +59,7 @@ export function useEditorOutline(enabled: () => boolean, getEditor: () => Monaco
     const current = snapshot.value
     if (!enabled() || !editor || !current || current.path !== getPath() || editor.getModel() !== current.model) return false
     if (current.model.isDisposed() || current.model.getVersionId() !== current.version) return false
-    const heading = current.headings.find(candidate => candidate.id === id)
+    const heading = current.visibleHeadings.find(candidate => candidate.id === id)
     if (!heading) return false
     editor.setPosition({ lineNumber: heading.line, column: 1 })
     editor.revealLineInCenter(heading.line)
@@ -56,8 +69,11 @@ export function useEditorOutline(enabled: () => boolean, getEditor: () => Monaco
 
   const outline = computed<EditorOutline | null>(() => {
     if (!enabled() || !snapshot.value) return null
-    const { headings, path } = snapshot.value
-    return { path, headings, activeId: activeEditorHeading(headings, cursorLine.value), navigate }
+    const { headings, visibleHeadings, path, titleId } = snapshot.value
+    // Do not keep a preceding section highlighted while the cursor is
+    // inside the omitted title's section.
+    const activeId = activeEditorHeading(headings, cursorLine.value)
+    return { path, headings: visibleHeadings, activeId: activeId === titleId ? '' : activeId, navigate }
   })
 
   watch(enabled, refresh, { flush: 'sync' })

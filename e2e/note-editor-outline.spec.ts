@@ -19,7 +19,7 @@ for (const theme of ['light', 'dark'] as const) {
       const first = 'inbox/outline-' + suffix
       const other = 'inbox/outline-other-' + suffix
       const raw = ['# Main', '## **First**', '### Repeat', 'Text', '### Repeat',
-        '#### Four', '##### Five', '###### Six', '', '```md', '## Inside a fence', '```'].join('\n')
+        '#### Four', '##### Five', '###### Six', '# Extra title', '', '```md', '## Inside a fence', '```'].join('\n')
       await createDoc(request, first, raw, [])
       await createDoc(request, other, '## Other note', [])
       await page.addInitScript(({ theme, width }) => {
@@ -35,7 +35,7 @@ for (const theme of ['light', 'dark'] as const) {
         await page.goto('/vault/' + first)
         await expect(host(page)).toBeVisible()
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
-        await expect(links(page)).toHaveText(['Main', 'First', 'Repeat', 'Repeat', 'Four', 'Five', 'Six'])
+        await expect(links(page)).toHaveText(['First', 'Repeat', 'Repeat', 'Four', 'Five', 'Six', 'Extra title'])
         const repeats = rail(page).getByRole('link', { name: 'Repeat', exact: true })
         await repeats.nth(1).click()
         await expect.poll(() => cursorLine(page)).toBe(5)
@@ -49,6 +49,15 @@ for (const theme of ['light', 'dark'] as const) {
         expect(writes).toEqual([])
         await rail(page).screenshot({ path: testInfo.outputPath('editor-outline.png') })
 
+        await page.keyboard.press('Control+Home')
+        await page.keyboard.insertText('# New title\n\n')
+        await expect(links(page).first()).toHaveText('Main')
+        await expect(rail(page).getByRole('link', { name: 'New title' })).toHaveCount(0)
+        await page.keyboard.press('Control+Home')
+        await page.keyboard.press('Shift+ArrowDown')
+        await page.keyboard.press('Shift+ArrowDown')
+        await page.keyboard.press('Backspace')
+        await expect(links(page).first()).toHaveText('First')
         await page.keyboard.press('Control+End')
         await page.keyboard.insertText('\n\n## Live draft')
         await expect(links(page).last()).toHaveText('Live draft')
@@ -73,7 +82,7 @@ for (const theme of ['light', 'dark'] as const) {
         await firstHeading.click()
         await expect(firstHeading).toHaveAttribute('aria-current', 'location')
         await page.locator('.vault').press('Control+e')
-        await expect(links(page)).toHaveText(['Main', 'First', 'Repeat', 'Repeat', 'Four', 'Five', 'Six', 'Revised draft'])
+        await expect(links(page)).toHaveText(['First', 'Repeat', 'Repeat', 'Four', 'Five', 'Six', 'Extra title', 'Revised draft'])
       } finally {
         await request.delete('/api/posts/' + first)
         await request.delete('/api/posts/' + other)
@@ -119,7 +128,7 @@ test.describe('touch editor outline', () => {
       if (/edit|编辑/i.test(await toggle.getAttribute('aria-label') ?? '')) await toggle.tap()
       await expect(host(page)).toBeVisible()
       await selectCompactNoteAction(page, 'right-panel')
-      await expect(links(page)).toHaveText(['Main', 'Target'])
+      await expect(links(page)).toHaveText(['Target'])
       await links(page).last().tap()
       await expect(rail(page)).toBeHidden()
       await expect.poll(() => cursorLine(page)).toBe(5)
