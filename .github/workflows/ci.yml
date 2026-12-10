@@ -180,7 +180,7 @@ jobs:
             node-version: 22
           - os: windows-latest
             node-version: 24
-          - os: macos-latest
+          - os: macos-15
             node-version: 24
     name: platform-compatibility (${{ matrix.os }}, Node ${{ matrix.node-version }})
     runs-on: ${{ matrix.os }}
