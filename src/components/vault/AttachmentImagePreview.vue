@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon, NSpin } from 'naive-ui'
 import { Photo } from '@vicons/tabler'
 import { useI18n } from '../../composables/useI18n'
+import { loadAttachmentThumbnail } from '../../lib/attachmentThumbnail'
 import { fetchAttachmentPreview } from '../../lib/attachmentPreview'
 import type { ManagedAttachment } from '../../../shared/attachmentProtocol'
 
@@ -18,17 +19,15 @@ const objectUrl = ref<string | null>(null)
 let controller: AbortController | null = null
 let requestSequence = 0
 const viewportTarget = ref<HTMLElement | null>(null)
-const hasEntered = ref(!props.lazy)
+const visible = ref(!props.lazy)
 let observer: IntersectionObserver | undefined
 
 onMounted(() => {
   if (!props.lazy || !viewportTarget.value) return
   if (typeof IntersectionObserver === 'undefined') return
   observer = new IntersectionObserver((entries) => {
-    if (!entries.some((entry) => entry.isIntersecting)) return
-    hasEntered.value = true
-    observer?.disconnect()
-  }, { rootMargin: '96px' })
+    visible.value = entries.at(-1)?.isIntersecting ?? false
+  })
   observer.observe(viewportTarget.value)
 })
 
@@ -47,7 +46,11 @@ async function loadPreview(): Promise<void> {
   loading.value = true
   error.value = false
   try {
-    const blob = await fetchAttachmentPreview(props.item, currentController.signal)
+    const item = props.item
+    const fetchPreview = () => fetchAttachmentPreview(item, currentController.signal)
+    const blob = props.lazy
+      ? await loadAttachmentThumbnail(item.byteSize, currentController.signal, fetchPreview)
+      : await fetchPreview()
     if (current !== requestSequence || currentController.signal.aborted) return
     objectUrl.value = URL.createObjectURL(blob)
   } catch {
@@ -64,9 +67,23 @@ function onPreviewImageError(event: Event): void {
   clearObjectUrl()
 }
 
-watch(() => `${hasEntered.value}:${props.item.key.kind}:${props.item.key.kind === 'vault-file' ? props.item.key.path : props.item.key.id}:${props.item.modifiedAt ?? ''}:${props.item.byteSize ?? ''}`, () => {
-  if (hasEntered.value) void loadPreview()
+watch(() => `${props.item.key.kind}:${props.item.key.kind === 'vault-file' ? props.item.key.path : props.item.key.id}:${props.item.modifiedAt ?? ''}:${props.item.byteSize ?? ''}`, () => {
+  requestSequence += 1
+  controller?.abort()
+  clearObjectUrl()
+  loading.value = false
+  error.value = false
+  if (visible.value) void loadPreview()
 }, { immediate: true })
+
+watch(visible, (inView) => {
+  if (inView && !objectUrl.value && !error.value && !loading.value) void loadPreview()
+  else if (!inView && loading.value) {
+    requestSequence += 1
+    controller?.abort()
+    loading.value = false
+  }
+})
 
 onBeforeUnmount(() => {
   observer?.disconnect()

@@ -3,11 +3,12 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NEmpty, NInput, NModal, NSpin } from 'naive-ui'
 import { useI18n } from '../../composables/useI18n'
 import { useToast } from '../../composables/useToast'
+import { formatAttachmentBytes as size } from '../../lib/attachmentFormat'
 import { listAttachmentTrash, restoreAttachment } from '../../lib/attachments-api'
 import type { AttachmentTrashItem, AttachmentTrashPage, ManagedAttachment } from '../../../shared/attachmentProtocol'
 import AttachmentImagePreview from './AttachmentImagePreview.vue'
 
-const emit = defineEmits<{ changed: []; storage: [bytes: number] }>()
+const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
 const toast = useToast()
 const search = ref('')
@@ -27,7 +28,6 @@ function previewItem(item: AttachmentTrashItem): ManagedAttachment {
     displayName: item.path.split('/').at(-1) ?? item.path, mimeType: item.mimeType, byteSize: item.byteSize,
     createdAt: null, modifiedAt: item.recycledAt, referenceStatus: 'unknown' }
 }
-function size(bytes: number): string { return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB` }
 function date(time: number): string { return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(time) }
 async function load(nextOffset = offset.value): Promise<void> {
   controller?.abort()
@@ -41,7 +41,6 @@ async function load(nextOffset = offset.value): Promise<void> {
     page.value = result
     offset.value = nextOffset
     if (!result.items.some((item) => item.id === selectedId.value)) selectedId.value = ''
-    emit('storage', result.knownBytes)
   } catch { if (current === sequence) failed.value = true }
   finally { if (current === sequence) loading.value = false }
 }
@@ -92,23 +91,28 @@ onBeforeUnmount(() => { sequence += 1; controller?.abort(); if (searchTimer) cle
         </div>
       </NModal>
     </div>
-    <footer v-if="page">
-      <span>{{ t('attachments.trash.storage') }}: {{ size(page.knownBytes) }}</span>
-      <span>{{ t('attachments.range', { start: page.total ? page.offset + 1 : 0, end: Math.min(page.total, page.offset + page.limit), total: page.total }) }}</span>
-      <NButton size="tiny" :disabled="offset === 0 || loading || busy" @click="load(Math.max(0, offset - 30))">{{ t('attachments.previous') }}</NButton>
-      <NButton size="tiny" :disabled="offset + 30 >= page.total || loading || busy" @click="load(offset + 30)">{{ t('attachments.next') }}</NButton>
+    <footer v-if="page && !failed" class="attachment-pagination">
+      <span>{{ t('attachments.range', { start: page.total ? page.offset + 1 : 0, end: Math.min(page.total, page.offset + page.limit), total: page.total }) }} · {{ t('attachments.trash.storage') }} {{ size(page.knownBytes) }}</span>
+      <div v-if="page.offset > 0 || page.total > page.limit">
+        <NButton size="tiny" quaternary :disabled="offset === 0 || loading || busy" @click="load(Math.max(0, offset - page.limit))">{{ t('attachments.previous') }}</NButton>
+        <NButton size="tiny" quaternary :disabled="offset + page.limit >= page.total || loading || busy" @click="load(offset + page.limit)">{{ t('attachments.next') }}</NButton>
+      </div>
     </footer>
   </section>
 </template>
 
 <style scoped>
-.attachment-trash { min-width: 0; }
-.trash-content { display: flex; flex-direction: column; gap: 12px; }
+.attachment-trash { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; gap: 10px; }
+.trash-content { display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 12px; }
+.trash-list { overflow: auto; scrollbar-width: none; }
 .trash-list, .trash-detail { min-width: 0; }
 .trash-list button { display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 12px; text-align: start; background: transparent; color: var(--settings-text); border: 0; border-bottom: 1px solid var(--settings-border); cursor: pointer; }
 .trash-list button[aria-pressed="true"] { background: var(--settings-card); }
 .trash-list strong, .trash-path { overflow-wrap: anywhere; }
 .trash-list small { color: var(--settings-muted); }
-footer { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding-block: 12px; }
+.attachment-pagination { margin-top: auto; flex-shrink: 0; }
+@media (max-width: 900px) {
+  .trash-list { overflow: visible; }
+}
 
 </style>

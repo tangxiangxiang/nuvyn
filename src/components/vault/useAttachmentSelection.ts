@@ -32,5 +32,11 @@ export function useAttachmentSelection() {
     anchor = order[0]
   }
 
-  return { selecting, selectedKeys, clear, toggle, selectPage }
+  function retainPage(order: string[]) {
+    const available = new Set(order)
+    selectedKeys.value = new Set([...selectedKeys.value].filter(key => available.has(key)))
+    if (anchor && !available.has(anchor)) anchor = undefined
+  }
+
+  return { selecting, selectedKeys, clear, toggle, selectPage, retainPage }
 }

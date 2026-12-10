@@ -69,6 +69,16 @@ describe('AttachmentTrashView restore eligibility', () => {
     vi.useRealTimers()
   })
 
+  it('shows the global trash size in its footer rather than the summed visible rows', async () => {
+    mocks.list.mockResolvedValue({ ...trashPage(), total: 12, knownBytes: 19_398_656 })
+    wrapper = mount(AttachmentTrashView)
+    await flushPromises()
+    const footer = wrapper.get('footer.attachment-pagination')
+    expect(footer.text()).toMatch(/18[.,]5 MB/)
+    expect(footer.text()).toMatch(/共 12 项|of 12/)
+    expect(wrapper.get('.trash-list button').text()).toContain('100 B')
+  })
+
   it('allows trashed items and refreshes the list and emits changed after successful restore', async () => {
     const view = await select()
     expect(restoreButton(view).props('disabled')).toBe(false)
@@ -82,7 +92,7 @@ describe('AttachmentTrashView restore eligibility', () => {
     expect(mocks.success).toHaveBeenCalledOnce()
     expect(mocks.error).not.toHaveBeenCalled()
     expect(view.emitted('changed')).toHaveLength(1)
-    expect(view.emitted('storage')?.at(-1)).toEqual([0])
+    expect(view.get('footer.attachment-pagination').text()).toContain('0 B')
     expect(view.find('.trash-detail').exists()).toBe(false)
   })
 

@@ -171,6 +171,25 @@ describe('AttachmentCatalog', () => {
     expect(catalog.getIndexStatus().refreshedAt).toBe(50)
   })
 
+  it('sorts before pagination with a stable secondary order and unknown values last', async () => {
+    const sample = (id: number, name: string, time: number | null) => ({
+      ...asset(`00000000-0000-4000-8000-00000000000${id}`), displayName: name,
+      createdAt: time, modifiedAt: time, byteSize: time,
+    })
+    const old = sample(1, 'Older', 0)
+    const beta = sample(2, 'Beta', 20)
+    const alpha = sample(3, 'Alpha', 20)
+    const unknown = sample(4, 'Aardvark', null)
+    const catalog = new AttachmentCatalog(adapters({
+      boardAssets: fixedAdapter('board-asset', [old, beta, unknown, alpha]),
+    }))
+    for (const sort of [undefined, 'created', 'modified', 'size'] as const) {
+      expect((await catalog.list({ sort, limit: 2 })).items).toEqual([alpha, beta])
+      expect((await catalog.list({ sort, offset: 2, limit: 2 })).items).toEqual([old, unknown])
+    }
+    expect((await catalog.list({ sort: 'name' })).items).toEqual([unknown, alpha, beta, old])
+  })
+
   it('keeps usable sources visible and marks summary partial when one adapter fails', async () => {
     const catalog = new AttachmentCatalog(adapters({
       boardAssets: { source: 'board-asset', scan: async () => { throw new Error('private path must not leak') } },

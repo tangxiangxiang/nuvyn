@@ -1,5 +1,8 @@
+import { gotoVaultReady, openDoc } from './helpers/edit-program'
 import { openStorageSettings } from './helpers/settings'
 import { randomUUID } from 'node:crypto'
+import { formatAttachmentBytes } from '../src/lib/attachmentFormat'
+import type { AttachmentAuditEntry, AttachmentTrashPage } from '../shared/attachmentProtocol'
 import { expect, test } from './fixtures/auth'
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
@@ -10,14 +13,14 @@ test('Note image trash preserves authenticated Markdown reads, preview, refresh 
   expect(note.status()).toBe(201)
   let recycledId: string | null = null
   try {
-    const uploaded = await request.post('/api/note/images', {
-      headers: { Origin: 'http://127.0.0.1:4174' }, multipart: { image: { name: 'trash.png', mimeType: 'image/png', buffer: PNG } },
+    // An unrelated, canonical broken link must not block undoing this upload.
+    const initial = await (await request.get(`/api/posts/${notePath}`)).json() as { raw: string }
+    const broken = await request.put(`/api/posts/${notePath}`, {
+      data: { baseRaw: initial.raw, raw: `${initial.raw}\n\n![Broken fixture](./missing-image.png)` },
     })
-    expect(uploaded.status(), await uploaded.text()).toBe(201)
-    const image = await uploaded.json() as { path: string }
-    await request.post('/api/attachments/refresh')
-    await page.goto(`/vault/${notePath}`)
-    await expect(page.locator('.editor-pane .monaco-editor').first()).toBeVisible()
+    expect(broken.ok()).toBe(true)
+    await gotoVaultReady(page)
+    await openDoc(page, notePath)
     async function openManager() {
       await page.locator('[data-testid="account-button"]').click()
       await page.locator('[data-testid="account-settings"]').click()
@@ -25,6 +28,11 @@ test('Note image trash preserves authenticated Markdown reads, preview, refresh 
     }
     await openManager()
     const settings = page.locator('.settings-modal')
+    const upload = page.waitForResponse(response => response.url().endsWith('/api/note/images') && response.request().method() === 'POST')
+    await settings.locator('.attachment-upload-input').setInputFiles({ name: 'trash.png', mimeType: 'image/png', buffer: PNG })
+    const uploaded = await upload
+    expect(uploaded.status(), await uploaded.text()).toBe(201)
+    const image = await uploaded.json() as { path: string }
     await settings.locator('.attachment-toolbar input').fill(image.path)
     await expect(settings.locator('.attachment-resource-row')).toHaveCount(1)
     await settings.locator('.attachment-resource-row').click()
@@ -33,12 +41,13 @@ test('Note image trash preserves authenticated Markdown reads, preview, refresh 
     const recycle = preview.getByRole('button', { name: /移入回收站|Move to trash/ })
     await expect(recycle).toBeEnabled()
     await recycle.click()
+    expect(await (await preflightResponse).json()).toMatchObject({ quarantineAllowed: true, currentFinding: 'no-current-reference' })
     const confirmation = page.locator('.n-dialog[role="dialog"]')
     await expect(confirmation).toContainText(/不会立即释放 NAS|does not immediately free NAS/)
     await confirmation.getByRole('button', { name: /移入回收站|Move to trash/ }).click()
     await expect(settings.locator('.attachment-resource-row')).toHaveCount(0)
     const trashResponse = await request.get('/api/attachments/trash')
-    const trash = await trashResponse.json() as { items: Array<{ id: string; path: string; state: string }> }
+    const trash = await trashResponse.json() as AttachmentTrashPage
     recycledId = trash.items.find((item) => item.path === image.path)!.id
     expect(trash.items.find((item) => item.id === recycledId)?.state).toBe('trashed')
     const historical = await request.get(`/api/markdown-resources?kind=image&path=${image.path}`)
@@ -55,6 +64,7 @@ test('Note image trash preserves authenticated Markdown reads, preview, refresh 
     await settings.getByRole('button', { name: /^(回收站|Trash)$/ }).click()
     await settings.locator('.attachment-trash input').fill(image.path)
     await expect(settings.locator('.trash-list button')).toHaveCount(1)
+    await expect(settings.locator('.attachment-trash footer')).toContainText(formatAttachmentBytes(trash.knownBytes))
     await settings.locator('.trash-list button').click()
     await expect(page.locator('.trash-detail .attachment-image-preview img')).toBeVisible()
     for (const width of [1440, 768, 375]) {
@@ -67,6 +77,17 @@ test('Note image trash preserves authenticated Markdown reads, preview, refresh 
     await restoreButton.click()
     await expect(settings.locator('.trash-list button')).toHaveCount(0)
     recycledId = null
+    const afterRestore = await (await request.get('/api/attachments/trash')).json() as AttachmentTrashPage
+    expect(afterRestore.knownBytes).toBe(trash.knownBytes - PNG.byteLength)
+    await expect(settings.locator('.attachment-trash footer')).toContainText(formatAttachmentBytes(afterRestore.knownBytes))
+    const audit = await request.get('/api/attachments/audit?limit=20')
+    expect(audit.ok()).toBe(true)
+    const { entries } = await audit.json() as { entries: AttachmentAuditEntry[] }
+    const resourceId = trash.items.find(item => item.path === image.path)!.resourceId
+    expect(entries.filter(entry => entry.resourceId === resourceId && entry.result === 'success')
+      .map(entry => entry.operation)).toEqual(expect.arrayContaining([
+      'attachment-manager-upload', 'attachment-quarantine', 'attachment-restore',
+    ]))
     const restored = await request.get(`/api/markdown-resources?kind=image&path=${image.path}`)
     expect(await restored.body()).toEqual(PNG)
     await settings.getByRole('button', { name: /^(活动附件|Active attachments)$/ }).click()

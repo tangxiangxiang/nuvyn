@@ -196,10 +196,13 @@ export function createAttachmentRoutes(
         await resolveCatalog().refresh(true)
         await index.refresh(true)
         const preview = await index.preview({ kind: 'vault-file', path: resourcePath })
+        if (!preview.stale && preview.currentFinding === 'in-use') {
+          throw new ApiRequestError('ATTACHMENT_TRASH_IN_USE', 409, 'An attachment reference was added.')
+        }
         if (!resolveCatalog().getIndexStatus().complete || preview.stale
           || preview.currentFinding !== 'no-current-reference' || preview.coverage.currentNotes !== 'complete'
           || preview.coverage.boardReferences !== 'complete') {
-          throw new ApiRequestError('ATTACHMENT_TRASH_IN_USE', 409, 'Attachment references changed or could not be verified.')
+          throw new ApiRequestError('ATTACHMENT_TRASH_REFERENCES_UNVERIFIED', 409, 'Attachment references could not be verified.')
         }
       })
       await resolveCatalog().refresh(true)
@@ -337,26 +340,33 @@ export function createAttachmentRoutes(
       const body = await readReferenceRequest(c.req.raw)
       const resource = parseResourceKey(body.resource)
       const index = resolveIndex()
-      if (
-        !await resolveCatalog().hasResourceKey(attachmentResourceStableKey(resource))
-        || !await index.hasResource(resource)
-      ) {
-        throw new ApiRequestError('ATTACHMENT_RESOURCE_NOT_FOUND', 404, 'Attachment resource is unavailable')
-      }
+      const catalog = resolveCatalog()
+      const managedImage = resource.kind === 'vault-file' && Boolean(managedNoteImage(resource.path))
+      const sessionId = session(c)
+      const notFound = () => new ApiRequestError('ATTACHMENT_RESOURCE_NOT_FOUND', 404, 'Attachment resource is unavailable')
+      if (!await index.hasResource(resource)) throw notFound()
       const result = await withVaultMutation(CONTENT_DIR, async () => {
-        await trash().reconcile()
-        // Quarantine is a fresh preflight, not permission inferred from a cached zero count.
-        let preview = await index.preview(resource)
-        if (resource.kind === 'vault-file' && managedNoteImage(resource.path)
-          && !preview.stale && index.getStatus().state === 'ready') {
-          await resolveCatalog().refresh(true)
-          await index.refresh(true)
-          preview = await index.preview(resource)
+        const bin = trash()
+        await bin.reconcile()
+        if (!managedImage) {
+          if (!await catalog.hasResourceKey(attachmentResourceStableKey(resource))) throw notFound()
+          return bin.preview(await index.preview(resource), sessionId, false)
         }
-        const sessionId = (c as any).get('authSessionId')
-        return Number.isSafeInteger(sessionId)
-          ? trash().preview(preview, sessionId, resolveCatalog().getIndexStatus().complete === true)
-          : { ...preview, quarantineAllowed: false }
+
+        // Serialized with vault writes. Attempt recovery even if a previous
+        // scan was partial/failed. Never turn a retained incomplete view into
+        // permission; the final quarantine still performs its own fresh scan.
+        if (!await index.refreshForCleanup()) return index.unavailableCleanupPreview(resource)
+        if (index.getStatus().complete !== true) return bin.preview(await index.preview(resource), sessionId, false)
+
+        try {
+          await catalog.refresh()
+        } catch {
+          return index.unavailableCleanupPreview(resource)
+        }
+        const catalogComplete = catalog.getIndexStatus().complete === true
+        if (catalogComplete && !await catalog.hasResourceKey(attachmentResourceStableKey(resource))) throw notFound()
+        return bin.preview(await index.preview(resource), sessionId, catalogComplete)
       })
       c.header('Cache-Control', 'no-store')
       return c.json(result)

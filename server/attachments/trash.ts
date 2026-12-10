@@ -170,6 +170,7 @@ export class AttachmentTrash {
   async preview(preview: AttachmentCleanupPreview, sessionId: number, catalogComplete: boolean): Promise<AttachmentCleanupPreview> {
     const result = { ...preview, quarantineAllowed: false }
     if (preview.resource.kind !== 'vault-file' || !managedNoteImage(preview.resource.path)) return { ...result, quarantineReason: 'unsupported' }
+    if (!preview.stale && preview.currentFinding === 'in-use') return { ...result, quarantineReason: 'in-use' }
     if (!catalogComplete || preview.stale || preview.currentFinding !== 'no-current-reference'
       || preview.coverage.currentNotes !== 'complete' || preview.coverage.boardReferences !== 'complete' || !preview.snapshotId) {
       return { ...result, quarantineReason: 'index-unverified' }

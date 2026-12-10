@@ -112,6 +112,24 @@ describe('Attachment reference index', () => {
     ]))
   })
 
+  it('retains a canonical missing-image edge and does not disclose protected Diary paths in diagnostics', async () => {
+    await writeNote('inbox/ordinary', [
+      '![Removed](./removed.png)',
+      '<!--@include: @/diary/private-1234.md-->',
+    ].join('\n'))
+    const index = new AttachmentReferenceIndex(db)
+    await index.refresh()
+    const result = await index.query({ kind: 'vault-file', path: 'inbox/removed.png' })
+    expect(result).toMatchObject({ currentFinding: 'in-use', referenceCount: 1 })
+    const status = index.getStatus()
+    expect(status.diagnostics).toEqual(expect.arrayContaining([
+      { code: 'image-missing', count: 1, blocking: false, sample: [{ note: 'inbox/ordinary', resource: 'inbox/removed.png' }] },
+      { code: 'include-unavailable', count: 1, blocking: true, sample: [{ note: 'inbox/ordinary' }] },
+    ]))
+    expect(JSON.stringify(status)).not.toContain('private-1234')
+    expect(JSON.stringify(status)).not.toContain('![Removed]')
+  })
+
   it('traces SVG Note images as ordinary Vault image attachments', async () => {
     const svgPath = 'attachments/images/550e8400-e29b-41d4-a716-446655440000.svg'
     await fs.mkdir(path.join(root, 'attachments', 'images'), { recursive: true })
@@ -367,6 +385,7 @@ describe('Attachment reference index', () => {
       fingerprints: new Map(),
       noteCount: 2,
       coverage: 'complete',
+      diagnostics: [],
       refreshedAt: 300,
       snapshotId,
     })

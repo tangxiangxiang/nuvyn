@@ -62,6 +62,20 @@ export interface AttachmentReferenceCoverage {
   externalChanges: 'not-checked'
 }
 
+export type AttachmentReferenceDiagnosticCode =
+  | 'directory-unavailable' | 'directory-changed' | 'scan-limit' | 'note-read' | 'note-changed'
+  | 'pending-import' | 'note-parse' | 'source-mapping'
+  | 'include-unavailable' | 'snippet-unavailable' | 'image-unverifiable'
+  | 'image-missing' | 'board-missing' | 'board-index-unavailable' | 'board-orphan-reference'
+  | 'refresh-failed'
+
+export interface AttachmentReferenceDiagnostic {
+  code: AttachmentReferenceDiagnosticCode
+  count: number
+  blocking: boolean
+  sample: Array<{ note?: string; resource?: string }>
+}
+
 export interface AttachmentReferenceIndexStatus {
   state: 'pending' | 'building' | 'ready' | 'partial' | 'stale' | 'failed'
   complete: boolean | null
@@ -69,6 +83,7 @@ export interface AttachmentReferenceIndexStatus {
   refreshedAt: number | null
   snapshotId: string | null
   coverage: AttachmentReferenceCoverage
+  diagnostics?: AttachmentReferenceDiagnostic[]
 }
 
 export interface AttachmentReferenceQuery {
@@ -115,7 +130,7 @@ export interface AttachmentCleanupPreview {
   deletionAllowed: false
   quarantineAllowed?: boolean
   quarantineToken?: string
-  quarantineReason?: 'unsupported' | 'identity-unverified' | 'index-unverified' | 'storage-unavailable'
+  quarantineReason?: 'unsupported' | 'in-use' | 'identity-unverified' | 'index-unverified' | 'index-refresh-failed' | 'storage-unavailable'
   snapshotId: string | null
   checkedAt: number
 }

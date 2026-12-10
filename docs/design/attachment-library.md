@@ -3,10 +3,19 @@
 Settings → Storage & attachments opens the attachment gallery. Switch between
 All, Note and Board without changing file ownership. Search and filter before
 paging; names, dates and sizes sort the whole filtered result on the server.
+The default is newest creation first, with unknown sort values last and
+name/source/identity as tie-breakers. The browser remembers only view and sort.
+Image preview arrows (and Left/Right) find the first relevant image on
+neighboring pages, looking at one metadata page at a time and excluding
+archived or ordinary files. Closing preview keeps the page and focuses its
+previewed tile.
 The footer reports the current result count and the active library's known
 storage size. Grid and list use the same query. Selection is scoped to the
-current page; opening an item shows its preview, while metadata, references and
-maintenance stay collapsed until requested.
+current page; opening an item shows its preview, while metadata and references
+stay collapsed until requested. The Refresh attachment library icon beside
+Upload refreshes both indexes without changing the query. Browsing does not
+read audit records. Active storage and recycle-bin storage are reported in
+their respective footers, and incomplete results are shown only when relevant.
 
 The catalog still reads Vault files, Board assets and Board materials. A Board
 asset can additionally appear in Note when the reference index verifies a Note
@@ -15,10 +24,15 @@ Diary attachments, even when Diary is unlocked, or infer membership from
 protected content. An incomplete Note reference index is called out rather
 than treating the missing links as authoritative.
 
-Image tiles lazily request existing authenticated previews for known files up
-to 1 MiB. Larger or unknown-size resources use a file-type tile and are fetched
-only on explicit preview. There is no stored thumbnail cache or new image
-processing service. Copy Markdown reference is available only for canonical
+Image tiles use IntersectionObserver to queue existing authenticated previews
+only in the visible area. At most three thumbnail reads or decodes are active;
+files over 1 MiB or of unknown size share one of those slots serially. Leaving
+the viewport cancels unfinished work. Where supported, the browser resizes
+raster thumbnails to fit a 320px long edge while retaining aspect ratio. SVG
+uses the existing server-sanitized vector; failed or unsupported files retain
+the type icon. Grid thumbnails still transfer the original preview payload
+once, within existing server caps. Resizing reduces retained tile size, not
+network bytes. There is no stored thumbnail cache or new imaging service. Copy Markdown reference is available only for canonical
 Vault images; raw Board IDs and temporary preview URLs are never offered as
 persistent Markdown. Download is available where the existing safe image
 preview can provide the bytes.
@@ -31,3 +45,21 @@ reference coverage, identity and the current snapshot before each move. The
 recycle bin uses the existing preview, restore, retention and audit contracts;
 this feature does not add a permanent delete endpoint, a database migration
 or any change to protected storage.
+
+### Cleanup preflight recovery
+
+The preflight for a managed Note upload uses the existing per-vault mutation
+lock and attempts a fresh bounded reference scan even after a partial or
+failed result. Concurrent scans share in-flight work; an unsuccessful
+automatic attempt is retried at most once every five seconds. An incomplete
+or stale snapshot cannot authorize a move. Confirmation still rechecks the
+snapshot, file identity, both indexes and current references under the lock.
+
+A missing image with a verified path up to the absent segment keeps its
+exact reference edge (including if the file later returns), without blocking unrelated
+attachments. A missing Board embed identified from a successful metadata read
+is likewise local. Unverified paths, unreadable or changing Notes, incomplete
+includes/snippets, pending imports, scan limits and orphaned Board reference
+rows still block cleanup. The authenticated reference status response exposes
+bounded diagnostic categories and sample relative identifiers, never Note
+body text, raw errors or protected Diary paths.

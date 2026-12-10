@@ -5,6 +5,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { expect, test } from './fixtures/auth'
 import { CURRENT_BOARD_SCENE_VERSION } from '../shared/boardProtocol'
+import { NUVYN_BROWSER_STORAGE_KEYS } from '../src/technicalNamespace'
 
 const PREVIEW_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -35,7 +36,9 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
   let sourceNoteCreated = false
   let assetCreated = false
   let assetPreviewRequests = 0
+  let auditRequests = 0
   const countAssetPreviewRequests = (requestEvent: import('@playwright/test').Request) => {
+    if (new URL(requestEvent.url()).pathname === '/api/attachments/audit') auditRequests++
     if (new URL(requestEvent.url()).pathname === `/api/assets/${assetId}/preview`) assetPreviewRequests += 1
   }
 
@@ -154,9 +157,13 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     // explicit refresh, not during ordinary pagination/search.
     await page.keyboard.press('Escape')
     await expect(preview).toBeHidden()
-    await settings.locator('.attachment-audit > summary').click()
+    await expect(settings.locator('.attachment-audit')).toHaveCount(0)
     await fs.writeFile(refreshedFilePath, 'new file after initial snapshot')
-    await settings.getByRole('button', { name: /刷新目录|Refresh catalog/ }).click()
+    const refreshCatalog = page.waitForResponse(response => response.url().endsWith('/api/attachments/refresh') && response.ok())
+    const refreshReferences = page.waitForResponse(response => response.url().endsWith('/api/attachments/references/refresh') && response.ok())
+    await settings.getByRole('button', { name: /刷新附件库|Refresh attachment library/ }).click()
+    await Promise.all([refreshCatalog, refreshReferences])
+    expect(auditRequests).toBe(0)
     await expect(settings.locator('.attachment-resource-row').filter({ hasText: refreshedFileName })).toBeVisible()
 
     await settings.locator('.attachment-toolbar input').fill(assetId.slice(0, 12))
@@ -294,6 +301,8 @@ for (const viewport of [
 
       await page.setViewportSize({ width: 1440, height: 900 })
       await gotoVaultReady(page)
+      // This layout fixture asserts the named final file, not filesystem birthtime.
+      await page.evaluate(key => localStorage.setItem(key, 'name'), NUVYN_BROWSER_STORAGE_KEYS.attachmentLibrarySort)
       await openDoc(page, notePath)
       if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
       const settings = page.locator('.settings-modal')
@@ -396,19 +405,14 @@ for (const viewport of [
 
       await page.keyboard.press('Escape')
       await expect(details).toBeHidden()
-      if (viewport.label === 'desktop' || viewport.label === 'very short mobile') {
-        const maintenance = settings.locator('.attachment-audit > summary')
-        await maintenance.click()
-        const note = settings.locator('.attachment-reference-note')
-        await note.scrollIntoViewIfNeeded()
-        const noteReachable = await note.evaluate((element) => {
-          const rect = element.getBoundingClientRect()
-          return rect.top >= 0 && rect.bottom <= window.innerHeight
-        })
-        expect(noteReachable, `${viewport.label}: reference guidance can be brought into view`).toBe(true)
-
-        await maintenance.press('Enter')
-      }
+      await expect(settings.locator('.attachment-audit')).toHaveCount(0)
+      const headerActions = await settings.locator('.attachment-header-actions').evaluate(group => {
+        const [refresh, upload] = group.querySelectorAll('button')
+        const refreshRect = refresh!.getBoundingClientRect()
+        const uploadRect = upload!.getBoundingClientRect()
+        return { separated: refreshRect.right <= uploadRect.left, aligned: Math.abs(refreshRect.top - uploadRect.top) <= 1 }
+      })
+      expect(headerActions).toEqual({ separated: true, aligned: true })
       const layout = await settings.evaluate((dialog) => {
         const detail = dialog.querySelector<HTMLElement>('.settings-detail')!
         const content = dialog.querySelector<HTMLElement>('.attachment-manager-content')!
@@ -457,3 +461,72 @@ for (const viewport of [
     }
   })
 }
+
+test('Attachment Library creates a real large-image thumbnail and previews across a server page', async ({ page, request }, testInfo) => {
+  const vaultRoot = process.env.NUVYN_DRAFT_E2E_VAULT
+  if (!vaultRoot) throw new Error('Isolated Vault fixture required')
+  const name = `thumbnail-${randomUUID().slice(0, 8)}`
+  const folder = path.join(vaultRoot, 'inbox', name)
+  const firstName = `${name}-00.png`
+  const nextName = `${name}-31.png`
+  try {
+    await fs.mkdir(folder)
+    const data = await page.evaluate(() => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 1280
+      canvas.height = 800
+      const context = canvas.getContext('2d')!
+      const frame = context.createImageData(canvas.width, canvas.height)
+      let seed = 7
+      for (let i = 0; i < frame.data.length; i += 4) {
+        seed ^= seed << 13
+        seed ^= seed >>> 17
+        seed ^= seed << 5
+        frame.data[i] = seed & 255
+        frame.data[i + 1] = (seed >>> 8) & 255
+        frame.data[i + 2] = (seed >>> 16) & 255
+        frame.data[i + 3] = 255
+      }
+      context.putImageData(frame, 0, 0)
+      return canvas.toDataURL('image/png').split(',')[1]!
+    })
+    const original = Buffer.from(data, 'base64')
+    expect(original.byteLength).toBeGreaterThan(1024 * 1024)
+    await Promise.all([
+      fs.writeFile(path.join(folder, firstName), original),
+      fs.writeFile(path.join(folder, nextName), PREVIEW_PNG),
+      ...Array.from({ length: 30 }, (_, i) => fs.writeFile(path.join(folder, `${name}-${String(i + 1).padStart(2, '0')}.txt`), 'fixture')),
+    ])
+    const refreshed = await request.post('/api/attachments/refresh')
+    expect(refreshed.ok()).toBe(true)
+    await gotoVaultReady(page)
+    await page.evaluate(key => localStorage.setItem(key, 'name'), NUVYN_BROWSER_STORAGE_KEYS.attachmentLibrarySort)
+    await page.locator('[data-testid="account-button"]').click()
+    await page.locator('[data-testid="account-settings"]').click()
+    const settings = page.locator('.settings-modal')
+    await openStorageSettings(settings)
+    await settings.locator('.attachment-toolbar input').fill(name)
+    const first = settings.locator('.attachment-resource-row').filter({ hasText: firstName })
+    const thumbnail = first.locator('img')
+    await expect.poll(async () => thumbnail.evaluate((el: HTMLImageElement) => [el.naturalWidth, el.naturalHeight])).toEqual([320, 200])
+    const compactBytes = await thumbnail.evaluate(async (el: HTMLImageElement) => (await (await fetch(el.src)).blob()).size)
+    expect(compactBytes).toBeLessThan(original.byteLength / 10)
+    await testInfo.attach('thumbnail-measurement', { contentType: 'application/json', body: JSON.stringify({ sourceBytes: original.byteLength, compactBytes, source: [1280, 800], thumbnail: [320, 200] }) })
+    if (process.env.NUVYN_CAPTURE_ATTACHMENT_SCREENSHOTS === '1') await settings.screenshot({ path: testInfo.outputPath('large-image-thumbnail.png') })
+    await first.click()
+    const preview = page.locator('.attachment-preview-dialog')
+    const controls = preview.locator('.attachment-preview-actions').first()
+    await expect(controls.getByRole('button', { name: /上一|Previous/ })).toBeDisabled()
+    await expect(controls.getByRole('button', { name: /下一|Next/ })).toBeEnabled()
+    await expect(preview.locator('.attachment-detail-panel')).toBeFocused()
+    await page.keyboard.press('ArrowRight')
+    await expect(preview.locator('h4')).toHaveText(nextName)
+    await expect(controls.getByRole('button', { name: /下一|Next/ })).toBeDisabled()
+    if (process.env.NUVYN_CAPTURE_ATTACHMENT_SCREENSHOTS === '1') await preview.screenshot({ path: testInfo.outputPath('cross-page-preview.png') })
+    await page.keyboard.press('Escape')
+    await expect(preview).toBeHidden()
+    await expect(settings.locator('.attachment-resource-row').filter({ hasText: nextName })).toBeFocused()
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true })
+  }
+})

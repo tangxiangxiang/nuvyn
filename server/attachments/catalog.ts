@@ -58,9 +58,12 @@ function stableKey(resource: ManagedAttachment): string {
 }
 
 function compareResources(left: ManagedAttachment, right: ManagedAttachment): number {
-  return (left.displayName ?? stableKey(left)).localeCompare(right.displayName ?? stableKey(right), undefined, { sensitivity: 'base' })
+  const a = stableKey(left)
+  const b = stableKey(right)
+  return (left.displayName ?? a).localeCompare(right.displayName ?? b, undefined, { sensitivity: 'base' })
     || left.source.localeCompare(right.source)
-    || stableKey(left).localeCompare(stableKey(right))
+    || a.localeCompare(b)
+    || (a < b ? -1 : a > b ? 1 : 0)
 }
 
 export class AttachmentCatalog {
@@ -188,10 +191,15 @@ export class AttachmentCatalog {
       return `${resource.displayName ?? ''}\n${pathOrId}\n${resource.mimeType ?? ''}`.toLocaleLowerCase().includes(search)
         || key.toLocaleLowerCase().includes(search)
     })
-    const sort = query.sort
-    if (sort && sort !== 'name') {
+    const sort = query.sort ?? 'created'
+    if (sort !== 'name') {
       const field = sort === 'created' ? 'createdAt' : sort === 'modified' ? 'modifiedAt' : 'byteSize'
-      filtered.sort((left, right) => (right[field] ?? -1) - (left[field] ?? -1) || compareResources(left, right))
+      filtered.sort((left, right) => {
+        const a = left[field]
+        const b = right[field]
+        if (a === null || b === null) return a === b ? compareResources(left, right) : a === null ? 1 : -1
+        return b - a || compareResources(left, right)
+      })
     }
     const offset = query.offset ?? 0
     const limit = query.limit ?? 30

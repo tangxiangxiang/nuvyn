@@ -32,6 +32,7 @@ describe('AttachmentImagePreview', () => {
   const revokeObjectURL = vi.fn()
 
   afterEach(() => {
+    vi.unstubAllGlobals()
     fetchPreview.mockReset()
     Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: originalCreate })
     Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: originalRevoke })
@@ -61,6 +62,34 @@ describe('AttachmentImagePreview', () => {
 
     wrapper.unmount()
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:preview-1')
+  })
+
+  it('waits for intersection and aborts the unfinished read when a large tile scrolls away', async () => {
+    let update!: (entries: Array<{ isIntersecting: boolean }>) => void
+    const disconnect = vi.fn()
+    vi.stubGlobal('IntersectionObserver', function (callback: typeof update) {
+      update = callback
+      return { observe: vi.fn(), disconnect }
+    })
+    let signal!: AbortSignal
+    fetchPreview.mockImplementation((_item: ManagedAttachment, current: AbortSignal) => {
+      signal = current
+      return new Promise((_resolve, reject) => current.addEventListener('abort', () => reject(current.reason)))
+    })
+    const wrapper = mount(AttachmentImagePreview, { props: {
+      item: { ...image(UUID_A), byteSize: 4 * 1024 * 1024 }, lazy: true, compact: true,
+    } })
+    await flushPromises()
+    expect(fetchPreview).not.toHaveBeenCalled()
+    update([{ isIntersecting: true }])
+    await flushPromises()
+    expect(fetchPreview).toHaveBeenCalledOnce()
+    update([{ isIntersecting: false }])
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    expect(wrapper.find('img').exists()).toBe(false)
+    wrapper.unmount()
+    expect(disconnect).toHaveBeenCalledOnce()
   })
 
   it('shows a retry action after a failed preview read', async () => {

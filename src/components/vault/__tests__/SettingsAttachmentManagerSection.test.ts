@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { NButton } from 'naive-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NUVYN_BROWSER_STORAGE_KEYS } from '../../../technicalNamespace'
 import { useConfirm } from '../../../composables/useConfirm'
 import { useI18n } from '../../../composables/useI18n'
 import SettingsAttachmentManagerSection from '../SettingsAttachmentManagerSection.vue'
@@ -18,6 +20,7 @@ const queryAttachmentReferences = vi.fn()
 const previewAttachmentCleanup = vi.fn()
 const quarantineAttachment = vi.fn()
 const listAttachmentAudit = vi.fn()
+const listAttachmentTrash = vi.fn()
 const toastSuccess = vi.fn()
 const toastError = vi.fn()
 const wrappers: VueWrapper[] = []
@@ -29,7 +32,7 @@ vi.mock('../../../lib/attachments-api', () => ({
   queryAttachmentReferences: (...args: unknown[]) => queryAttachmentReferences(...args),
   previewAttachmentCleanup: (...args: unknown[]) => previewAttachmentCleanup(...args),
   listAttachmentAudit: (...args: unknown[]) => listAttachmentAudit(...args),
-  listAttachmentTrash: async () => ({ items: [], total: 0, knownBytes: 0, offset: 0, limit: 30 }),
+  listAttachmentTrash: (...args: unknown[]) => listAttachmentTrash(...args),
   quarantineAttachment: (...args: unknown[]) => quarantineAttachment(...args),
   restoreAttachment: vi.fn(),
 }))
@@ -155,6 +158,8 @@ function deferred<T>() {
 
 beforeEach(() => {
   useI18n().setLocale('zh')
+  localStorage.removeItem(NUVYN_BROWSER_STORAGE_KEYS.attachmentLibraryView)
+  localStorage.removeItem(NUVYN_BROWSER_STORAGE_KEYS.attachmentLibrarySort)
   vi.resetAllMocks()
   quarantineAttachment.mockResolvedValue(undefined)
   listAttachments.mockResolvedValue(page([vaultFile, asset]))
@@ -163,6 +168,7 @@ beforeEach(() => {
   queryAttachmentReferences.mockResolvedValue(referencePage())
   previewAttachmentCleanup.mockResolvedValue(riskPreview)
   listAttachmentAudit.mockResolvedValue([])
+  listAttachmentTrash.mockResolvedValue({ items: [], total: 0, knownBytes: 0, offset: 0, limit: 30 })
 })
 
 afterEach(() => {
@@ -213,6 +219,49 @@ describe('SettingsAttachmentManagerSection', () => {
     expect(document.body.textContent).toContain('待确认')
     expect(document.body.querySelector('.attachment-copy')).not.toBeNull()
     expect(document.body.textContent).toContain('引用位置')
+  })
+
+  it('scans through file-only pages in both directions and retains the previewed page', async () => {
+    const file = { ...vaultFile, type: 'file' as const, displayName: 'plain.txt' }
+    const last = { ...asset, displayName: 'last.png' }
+    listAttachments.mockImplementation(async ({ offset }: { offset: number }) => ({
+      ...page(offset === 0 ? [vaultFile] : offset === 90 ? [last] : [file]), offset, total: 91,
+    }))
+    const wrapper = mountManager()
+    await flushPromises()
+    await wrapper.get('.attachment-resource-row').trigger('click')
+    await flushPromises()
+    const previous = () => wrapper.findAll('.attachment-preview-actions button')[0]!
+    const next = () => wrapper.findAll('.attachment-preview-actions button')[1]!
+    expect(previous().attributes('disabled')).toBeDefined()
+    expect(next().attributes('disabled')).toBeUndefined()
+    await wrapper.get('.attachment-detail-panel').trigger('keydown', { key: 'ArrowRight' })
+    await flushPromises()
+    expect(wrapper.get('.attachment-detail-heading').text()).toContain('last.png')
+    expect(next().attributes('disabled')).toBeDefined()
+    expect(previous().attributes('disabled')).toBeUndefined()
+    expect(listAttachments.mock.calls.map(([query]) => query.offset)).toEqual([0, 30, 60, 90, 60, 30, 0])
+    await previous().trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.attachment-detail-heading').text()).toContain('diagram.png')
+    expect(wrapper.get('.attachment-resource-row').text()).toContain('diagram.png')
+  })
+
+  it('restores only the view and sort preferences and has no Diary entry', async () => {
+    localStorage.setItem(NUVYN_BROWSER_STORAGE_KEYS.attachmentLibrarySort, 'size')
+    localStorage.setItem(NUVYN_BROWSER_STORAGE_KEYS.attachmentLibraryView, 'list')
+    const wrapper = mountManager()
+    await flushPromises()
+    expect(wrapper.get('.attachment-resource-list').classes()).not.toContain('is-grid')
+    expect(wrapper.get('.attachment-workspaces').findAll('button')).toHaveLength(3)
+    expect(wrapper.get('.attachment-workspaces').text()).not.toMatch(/Diary|日记/)
+    expect(listAttachments).toHaveBeenLastCalledWith(expect.objectContaining({
+      offset: 0, search: undefined, workspace: undefined, sort: 'size',
+    }), expect.any(AbortSignal))
+    const toggle = wrapper.findAll('button').find(button => button.text().trim() === '网格')
+    expect(toggle).toBeDefined()
+    await toggle!.trigger('click')
+    expect(localStorage.getItem(NUVYN_BROWSER_STORAGE_KEYS.attachmentLibraryView)).toBe('grid')
   })
 
   it('shows direct and indirect reference rows, navigates through the host, and keeps risk preflight read-only', async () => {
@@ -272,7 +321,6 @@ describe('SettingsAttachmentManagerSection', () => {
     expect(wrapper.findAll('.attachment-reference-row')).toHaveLength(1)
 
     refreshAttachmentReferences.mockRejectedValueOnce(new Error('reference scan offline'))
-    await expand('.attachment-audit')
     await wrapper.get('.attachment-refresh').trigger('click')
     await flushPromises()
 
@@ -432,12 +480,70 @@ describe('SettingsAttachmentManagerSection', () => {
     expect(wrapper.text()).toContain('diagram.png')
   })
 
+  it('refreshes both indexes once, retains the query, and drops removed selections without loading audits or trash', async () => {
+    localStorage.setItem(NUVYN_BROWSER_STORAGE_KEYS.attachmentLibrarySort, 'size')
+    const wrapper = mountManager()
+    await flushPromises()
+    await wrapper.get('.n-input input').setValue('diagram')
+    await vi.waitFor(() => expect(listAttachments).toHaveBeenLastCalledWith(
+      expect.objectContaining({ search: 'diagram', sort: 'size' }), expect.any(AbortSignal),
+    ))
+    const row = wrapper.findAll('.attachment-resource-row')[0]!
+    await row.trigger('click', { ctrlKey: true })
+    expect(wrapper.get('.attachment-batch').text()).toContain('已选 1 项')
+    const gate = deferred<unknown>()
+    refreshAttachmentIndex.mockReturnValueOnce(gate.promise)
+    const refresh = wrapper.findAllComponents(NButton).find(button => button.classes().includes('attachment-refresh'))!
+    expect(refresh.attributes('aria-label')).toBe('刷新附件库')
+    expect(refresh.text()).toBe('')
+    expect(wrapper.find('.attachment-audit').exists()).toBe(false)
+    await refresh.trigger('click')
+    await flushPromises()
+    expect(refresh.attributes('disabled')).toBeDefined()
+    expect(refresh.attributes('aria-busy')).toBe('true')
+    refresh.vm.$emit('click') // Also verify the handler's pending guard.
+    expect(refreshAttachmentIndex).toHaveBeenCalledOnce()
+    expect(refreshAttachmentReferences).toHaveBeenCalledOnce()
+    listAttachments.mockResolvedValueOnce(page([asset]))
+    gate.resolve({})
+    await flushPromises()
+    expect(listAttachments).toHaveBeenLastCalledWith(
+      expect.objectContaining({ search: 'diagram', sort: 'size' }), expect.any(AbortSignal),
+    )
+    expect(wrapper.find('.attachment-batch').exists()).toBe(false)
+    expect(refresh.attributes('disabled')).toBeUndefined()
+    expect(listAttachmentAudit).not.toHaveBeenCalled()
+    expect(listAttachmentTrash).not.toHaveBeenCalled()
+  })
+
+  it('omits a zero-size subtotal when the entire active catalog has unknown size', async () => {
+    listAttachments.mockResolvedValueOnce(page([{ ...asset, byteSize: null }]))
+    const wrapper = mountManager()
+    await flushPromises()
+    const footer = wrapper.get('.attachment-pagination')
+    expect(footer.text()).toContain('大小未知')
+    expect(footer.text()).not.toContain('0 B')
+  })
+
+  it('shows incomplete coverage only in the affected attachment references', async () => {
+    const complete = referencePage()
+    queryAttachmentReferences.mockResolvedValueOnce({
+      ...complete, currentFinding: 'unknown', coverage: { ...complete.coverage, boardReferences: 'partial' },
+    })
+    const wrapper = mountManager()
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('部分笔记或白板引用尚未核实')
+    const row = wrapper.findAll('.attachment-resource-row')[0]!
+    await row.trigger('click')
+    await expand('.attachment-reference-section')
+    expect(wrapper.get('.attachment-reference-stale').text()).toContain('部分笔记或白板引用尚未核实')
+  })
+
   it('reports an explicit index refresh failure without clearing the current results', async () => {
     const wrapper = mountManager()
     await flushPromises()
     refreshAttachmentIndex.mockRejectedValueOnce(new Error('offline'))
 
-    await expand('.attachment-audit')
     await wrapper.get('.attachment-refresh').trigger('click')
     await flushPromises()
 
@@ -454,7 +560,6 @@ describe('SettingsAttachmentManagerSection', () => {
     refreshAttachmentIndex.mockResolvedValueOnce({ indexStatus: { ready: true } })
     listAttachments.mockRejectedValueOnce(new Error('list endpoint offline'))
 
-    await expand('.attachment-audit')
     await wrapper.get('.attachment-refresh').trigger('click')
     await flushPromises()
 

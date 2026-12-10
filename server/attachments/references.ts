@@ -9,6 +9,8 @@ import type {
   AttachmentCleanupPreview,
   AttachmentReference,
   AttachmentReferenceCoverage,
+  AttachmentReferenceDiagnostic,
+  AttachmentReferenceDiagnosticCode,
   AttachmentReferenceIndexStatus,
   AttachmentReferencePage,
   AttachmentReferenceRelation,
@@ -26,6 +28,7 @@ import {
 } from '../../shared/markdown/markdownResources.js'
 import {
   CONTENT_DIR,
+  SafePathResourceLimitError,
   readSafeRelativeFile,
   resolveSafeRelativePathDetailed,
   verifySafePathResolution,
@@ -42,6 +45,7 @@ export const MAX_REFERENCE_SCAN_EXPANDED_BYTES = 128 * 1024 * 1024
 export const MAX_REFERENCE_SCAN_DURATION_MS = 30_000
 export const MAX_REFERENCE_COUNT = 100_000
 export const REFERENCE_SCAN_CONCURRENCY = 4
+const RECOVERY_COOLDOWN_MS = 5_000
 
 interface NoteFingerprint {
   dev: number
@@ -57,6 +61,7 @@ interface NoteReferenceSnapshot {
   fingerprints: Map<string, NoteFingerprint>
   noteCount: number
   coverage: 'complete' | 'partial' | 'unknown'
+  diagnostics: AttachmentReferenceDiagnostic[]
   refreshedAt: number
   snapshotId: string
 }
@@ -126,6 +131,38 @@ function isProtectedDiaryPath(value: string): boolean {
   return logical.split('/')[0]?.toLowerCase() === 'diary' || isManagedDiaryPath(logical)
 }
 
+type RecordIssue = (code: AttachmentReferenceDiagnosticCode, note?: string, resource?: string) => void
+
+function diagnosticId(value: string | undefined): string | undefined {
+  if (!value || value.length > 240 || value.startsWith('/') || /[\x00-\x1f\x7f:\\]/u.test(value)
+    || value.split('/').includes('..') || isProtectedDiaryPath(value)) return undefined
+  return value
+}
+
+function diagnostic(code: AttachmentReferenceDiagnosticCode): AttachmentReferenceDiagnostic {
+  return { code, count: 1, blocking: code !== 'image-missing' && code !== 'board-missing', sample: [] }
+}
+
+/** Only a canonical, repeatably absent path with verified ancestors is local.
+ * An I/O error, symlink or directory change is not proof of absence. */
+async function imageTargetIsMissing(root: string, resource: string, signal: AbortSignal): Promise<boolean> {
+  let resolution
+  try {
+    resolution = await resolveSafeRelativePathDetailed(root, resource, { allowMissingFinal: true, signal })
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException
+    if (failure?.code !== 'ENOENT' || typeof failure.path !== 'string') throw error
+    const missing = path.relative(root, failure.path).split(path.sep).join('/')
+    // A missing ancestor qualifies only if the resolver can verify all
+    // parents leading to it and observes that the exact segment is absent.
+    if (!missing || !resource.startsWith(`${missing}/`)) throw error
+    resolution = await resolveSafeRelativePathDetailed(root, missing, { allowMissingFinal: true, signal })
+    if (resolution.identities.at(-1)?.isFinal) throw error
+  }
+  await verifySafePathResolution(resolution)
+  return !resolution.identities.at(-1)?.isFinal
+}
+
 function isSkippedDirectory(name: string): boolean {
   return name.startsWith('.')
     || name === '.git'
@@ -139,6 +176,7 @@ async function discoverMarkdownPaths(
   signal: AbortSignal,
   options: Required<Pick<BuildOptions, 'maxNotes' | 'maxDirectories' | 'maxEntries' | 'maxDurationMs'>>,
   fenced: (relative: string) => boolean,
+  issue: RecordIssue,
 ): Promise<DirectoryScanResult> {
   const rootPath = path.resolve(root)
   const startedAt = Date.now()
@@ -149,6 +187,7 @@ async function discoverMarkdownPaths(
   let complete = true
   const rootStat = await fs.lstat(rootPath).catch(() => null)
   if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    issue('directory-unavailable')
     return { paths, complete: false }
   }
 
@@ -160,6 +199,7 @@ async function discoverMarkdownPaths(
       || paths.length >= options.maxNotes
       || Date.now() - startedAt > options.maxDurationMs
     ) {
+      issue('scan-limit')
       complete = false
       break
     }
@@ -170,6 +210,7 @@ async function discoverMarkdownPaths(
       : rootPath
     const stat = await fs.lstat(absolute).catch(() => null)
     if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) {
+      issue('directory-unavailable', undefined, current.relative)
       complete = false
       continue
     }
@@ -182,6 +223,7 @@ async function discoverMarkdownPaths(
         identities: resolution.identities.map((identity) => ({ ...identity, isFinal: false })),
       })
     } catch {
+      issue('directory-changed', undefined, current.relative)
       complete = false
       continue
     }
@@ -190,28 +232,31 @@ async function discoverMarkdownPaths(
     try {
       children = await fs.readdir(absolute, { withFileTypes: true })
     } catch {
+      issue('directory-unavailable', undefined, current.relative)
       complete = false
       continue
     }
     for (const child of children) {
       entriesSeen += 1
-      if (entriesSeen > options.maxEntries) {
+      if (entriesSeen > options.maxEntries || Date.now() - startedAt > options.maxDurationMs) {
+        issue('scan-limit')
         complete = false
         break
       }
       const name = child.name.toString()
       const childRelative = current.relative ? `${current.relative}/${name}` : name
       if (isSkippedDirectory(name)) continue
-      if (fenced(childRelative)) { complete = false; continue }
       // The whole Diary namespace is outside Attachment Manager's body access.
-      if (!current.relative && name.toLowerCase() === 'diary') continue
+      if (isProtectedDiaryPath(childRelative)) continue
+      if (fenced(childRelative)) { issue('pending-import', undefined, childRelative); complete = false; continue }
       if (child.isDirectory()) {
         queue.push({ relative: childRelative, depth: current.depth + 1 })
         continue
       }
       if (child.isFile() && name.toLowerCase().endsWith('.md')) {
         const notePath = childRelative.slice(0, -3)
-        if (!isProtectedDiaryPath(notePath)) paths.push(notePath)
+        if (paths.length >= options.maxNotes) { issue('scan-limit'); complete = false; break }
+        paths.push(notePath)
       }
     }
   }
@@ -304,6 +349,7 @@ export class AttachmentReferenceIndex {
   private activeController: AbortController | null = null
   private generation = 0
   private lastRefreshFailed = false
+  private cleanupRetryAfter = 0
   private readonly db: DatabaseT
   private readonly options: Required<BuildOptions>
   private readonly markdown: MarkdownIt
@@ -335,9 +381,16 @@ export class AttachmentReferenceIndex {
         refreshedAt: null,
         snapshotId: null,
         coverage: { ...EMPTY_COVERAGE },
+        ...(this.lastRefreshFailed ? { diagnostics: [diagnostic('refresh-failed')] } : {}),
       }
     }
-    const boardHealthy = this.hasCompleteBoardReferences()
+    const boardProblem = this.boardReferenceProblem()
+    const boardHealthy = boardProblem === null
+    const diagnostics = [
+      ...snapshot.diagnostics,
+      ...(boardProblem && !snapshot.diagnostics.some(issue => issue.code === boardProblem) ? [diagnostic(boardProblem)] : []),
+      ...(this.lastRefreshFailed ? [diagnostic('refresh-failed')] : []),
+    ]
     const stale = this.isSnapshotStale()
     return {
       state: stale
@@ -350,6 +403,7 @@ export class AttachmentReferenceIndex {
       coverage: stale
         ? coverageFor('unknown', 'unknown')
         : coverageFor(snapshot.coverage, boardHealthy ? 'complete' : 'unknown'),
+      ...(diagnostics.length ? { diagnostics } : {}),
     }
   }
 
@@ -360,6 +414,7 @@ export class AttachmentReferenceIndex {
     this.activePromise = null
     this.snapshot = null
     this.lastRefreshFailed = false
+    this.cleanupRetryAfter = 0
   }
 
   async ensureReady(): Promise<void> {
@@ -415,6 +470,32 @@ export class AttachmentReferenceIndex {
     })
     this.activePromise = promise
     return promise
+  }
+
+  /** A bounded recovery attempt for requests already serialized by the vault
+   * mutation lock. A retained incomplete snapshot is never permission. */
+  async refreshForCleanup(): Promise<boolean> {
+    if (!this.activePromise && this.getStatus().state !== 'ready' && this.options.now() < this.cleanupRetryAfter) {
+      return this.snapshot !== null && !this.lastRefreshFailed
+    }
+    try {
+      await this.refresh()
+      return this.snapshot !== null && !this.isSnapshotStale()
+    } catch {
+      return false
+    } finally {
+      this.cleanupRetryAfter = this.getStatus().state === 'ready' ? 0 : this.options.now() + RECOVERY_COOLDOWN_MS
+    }
+  }
+
+  unavailableCleanupPreview(resource: AttachmentResourceKey): AttachmentCleanupPreview {
+    const status = this.getStatus()
+    return {
+      resource, riskLevel: 'unverified', currentFinding: 'unknown', referenceCount: 0, ownerCount: 0, stale: true,
+      coverage: coverageFor('unknown', 'unknown'), riskReasons: ['current-scan-incomplete'],
+      deletionAllowed: false, quarantineAllowed: false, quarantineReason: 'index-refresh-failed',
+      snapshotId: status.snapshotId, checkedAt: status.refreshedAt ?? this.options.now(),
+    }
   }
 
   async query(
@@ -699,6 +780,10 @@ export class AttachmentReferenceIndex {
   }
 
   private hasCompleteBoardReferences(): boolean {
+    return this.boardReferenceProblem() === null
+  }
+
+  private boardReferenceProblem(): 'board-orphan-reference' | 'board-index-unavailable' | null {
     try {
       const result = this.db.prepare(`
         SELECT SUM(CASE WHEN b.id IS NULL THEN 1 ELSE 0 END) AS orphaned
@@ -707,21 +792,33 @@ export class AttachmentReferenceIndex {
         WHERE ar.owner_type = 'board'
           AND ar.purpose IN ('scene', 'thumbnail')
       `).get() as { orphaned: number | null }
-      return Number(result.orphaned ?? 0) === 0
+      return Number(result.orphaned ?? 0) === 0 ? null : 'board-orphan-reference'
     } catch {
-      return false
+      return 'board-index-unavailable'
     }
   }
 
   private async buildSnapshot(signal: AbortSignal): Promise<NoteReferenceSnapshot> {
     const root = path.resolve(this.options.root())
     const startedAt = Date.now()
+    const issues = new Map<AttachmentReferenceDiagnosticCode, AttachmentReferenceDiagnostic>()
+    const issue: RecordIssue = (code, note, resource) => {
+      const group = issues.get(code) ?? { ...diagnostic(code), count: 0 }
+      group.count++
+      const safeNote = diagnosticId(note)
+      const safeResource = diagnosticId(resource)
+      if (group.sample.length < 2 && (safeNote || safeResource)
+        && !group.sample.some(item => item.note === safeNote && item.resource === safeResource)) {
+        group.sample.push({ ...(safeNote ? { note: safeNote } : {}), ...(safeResource ? { resource: safeResource } : {}) })
+      }
+      issues.set(code, group)
+    }
     const scan = await discoverMarkdownPaths(root, signal, {
       maxNotes: this.options.maxNotes,
       maxDirectories: this.options.maxDirectories,
       maxEntries: this.options.maxEntries,
       maxDurationMs: this.options.maxDurationMs,
-    }, pendingNoteImportFence(this.db))
+    }, pendingNoteImportFence(this.db), issue)
     let complete = scan.complete
     let stopped = false
     let totalBytes = 0
@@ -739,6 +836,7 @@ export class AttachmentReferenceIndex {
       boards = new Map(boardRows.map((board) => [board.id, board.title]))
     } catch {
       boardMetadataComplete = false
+      issue('board-index-unavailable')
       complete = false
     }
     const resourceCache = new BoundedMarkdownResourceCache()
@@ -749,10 +847,13 @@ export class AttachmentReferenceIndex {
     }
     let nextPath = 0
 
-    const markIncomplete = () => { complete = false }
+    const markIncomplete: RecordIssue = (code, note, resource) => {
+      issue(code, note, resource)
+      complete = false
+    }
     const reserveReference = (): boolean => {
       if (indexedReferences >= MAX_REFERENCE_COUNT) {
-        complete = false
+        markIncomplete('scan-limit')
         stopped = true
         return false
       }
@@ -787,22 +888,22 @@ export class AttachmentReferenceIndex {
     const scanOne = async (notePath: string): Promise<void> => {
       if (signal.aborted) throw new Error('operation aborted')
       if (stopped || Date.now() - startedAt > this.options.maxDurationMs) {
-        complete = false
+        markIncomplete('scan-limit', notePath)
         stopped = true
         return
       }
       const relative = `${notePath}.md`
-      if (isPendingNoteImportPath(this.db, relative)) { markIncomplete(); return }
+      if (isPendingNoteImportPath(this.db, relative)) { markIncomplete('pending-import', notePath); return }
       const absolute = path.join(root, ...relative.split('/'))
       let before: Awaited<ReturnType<typeof fs.lstat>>
       try {
         before = await fs.lstat(absolute)
       } catch {
-        markIncomplete()
+        markIncomplete('note-read', notePath)
         return
       }
       if (!before.isFile() || before.isSymbolicLink()) {
-        markIncomplete()
+        markIncomplete('note-changed', notePath)
         return
       }
       let value: string | Buffer | null
@@ -811,19 +912,20 @@ export class AttachmentReferenceIndex {
           maxBytes: this.options.maxDocumentBytes,
           signal,
         })
-      } catch {
-        markIncomplete()
+      } catch (error) {
+        if (signal.aborted) throw error
+        markIncomplete(error instanceof SafePathResourceLimitError ? 'scan-limit' : 'note-read', notePath)
         return
       }
       if (value === null) {
-        markIncomplete()
+        markIncomplete('note-read', notePath)
         return
       }
       const raw = typeof value === 'string' ? value : value.toString('utf8')
       const bytes = Buffer.byteLength(raw, 'utf8')
       totalBytes += bytes
       if (totalBytes > this.options.maxTotalBytes) {
-        markIncomplete()
+        markIncomplete('scan-limit', notePath)
         stopped = true
         return
       }
@@ -831,7 +933,7 @@ export class AttachmentReferenceIndex {
       try {
         after = await fs.lstat(absolute)
       } catch {
-        markIncomplete()
+        markIncomplete('note-changed', notePath)
         return
       }
       if (
@@ -842,7 +944,7 @@ export class AttachmentReferenceIndex {
         || after.size !== before.size
         || after.mtimeMs !== before.mtimeMs
       ) {
-        markIncomplete()
+        markIncomplete('note-changed', notePath)
         return
       }
       const fingerprint = { dev: after.dev, ino: after.ino, mtimeMs: after.mtimeMs, size: after.size }
@@ -866,7 +968,7 @@ export class AttachmentReferenceIndex {
           if (contentOffset >= 0) frontmatterLineOffset = raw.slice(0, contentOffset).split('\n').length - 1
         }
       } catch {
-        markIncomplete()
+        markIncomplete('note-parse', notePath)
       }
 
       const owner = { kind: 'note' as const, id: notePath, title }
@@ -880,14 +982,14 @@ export class AttachmentReferenceIndex {
             if (event.kind !== 'snippet' || isProtectedDiaryPath(event.resourcePath)) return
             const sourceNotePath = notePathFromMarkdownSource(event.sourcePath)
             if (sourceNotePath && isProtectedDiaryPath(sourceNotePath)) {
-              markIncomplete()
+              markIncomplete('source-mapping', notePath)
               return
             }
             // The expansion event already contains the canonical resolved
             // path. Resolving it a second time would prepend the source folder.
             const resourcePath = event.resourcePath
             if (!resourcePath || !isAllowedResourcePath('snippet', resourcePath)) {
-              markIncomplete()
+              markIncomplete('source-mapping', notePath)
               return
             }
             const sourcePath = sourceNotePath ?? notePath
@@ -909,11 +1011,11 @@ export class AttachmentReferenceIndex {
             }
             pushReference(stableResourceKey({ kind: 'vault-file', path: resourcePath }), reference)
           },
-          onError: () => markIncomplete(),
+          onError: event => markIncomplete(event.kind === 'include' ? 'include-unavailable' : 'snippet-unavailable', notePath, event.resourcePath),
         })
         expandedBytes += Buffer.byteLength(expanded.markdown, 'utf8')
         if (expandedBytes > this.options.maxExpandedBytes) {
-          markIncomplete()
+          markIncomplete('scan-limit', notePath)
           stopped = true
           return
         }
@@ -923,10 +1025,16 @@ export class AttachmentReferenceIndex {
           const ownership = findMarkdownInlineSourceOwnership(token.content, token.children, parserHelpers)
           for (const [childIndex, child] of token.children.entries()) {
             if (child.type !== 'image') continue
+            if (signal.aborted) throw new Error('operation aborted')
+            if (Date.now() - startedAt > this.options.maxDurationMs) {
+              markIncomplete('scan-limit', notePath)
+              stopped = true
+              return
+            }
             const range = ownership.childSourceRanges[childIndex]
             const relativeLine = sourceLineForImage(token.map, token.content, range?.start)
             if (relativeLine === null) {
-              markIncomplete()
+              markIncomplete('source-mapping', notePath)
               continue
             }
             const expandedLine = relativeLine
@@ -934,7 +1042,7 @@ export class AttachmentReferenceIndex {
             const actualSourceNote = notePathFromMarkdownSource(actualSourcePath)
             const sourcePath = actualSourceNote ?? notePath
             if (isProtectedDiaryPath(sourcePath)) {
-              markIncomplete()
+              markIncomplete('source-mapping', notePath)
               continue
             }
             const originalLine = expanded.sourceLineByLine[expandedLine]
@@ -943,8 +1051,9 @@ export class AttachmentReferenceIndex {
             const source = child.attrGet('src') ?? ''
             const boardId = parseBoardReference(source)
             if (boardId) {
-              if (!boardMetadataComplete || !boards.has(boardId)) {
-                markIncomplete()
+              if (!boardMetadataComplete) continue // The failed metadata read is already blocking.
+              if (!boards.has(boardId)) {
+                issue('board-missing', notePath, boardId)
                 continue
               }
               const boardReference: AttachmentReference = {
@@ -971,12 +1080,11 @@ export class AttachmentReferenceIndex {
             const resolved = resolveLogicalResourceReference(actualSourcePath, source)
             if (!resolved || !isAllowedResourcePath('image', resolved) || isProtectedDiaryPath(resolved)) continue
             try {
-              const resolution = await resolveSafeRelativePathDetailed(root, resolved)
-              await verifySafePathResolution(resolution)
-              const targetStat = await fs.lstat(resolution.absolute)
-              if (!targetStat.isFile() || targetStat.isSymbolicLink()) continue
-            } catch (error) {
-              markIncomplete()
+              // Preserve the logical edge in case the missing file is restored.
+              if (await imageTargetIsMissing(root, resolved, signal)) issue('image-missing', notePath, resolved)
+            } catch {
+              if (signal.aborted) throw new Error('operation aborted')
+              markIncomplete('image-unverifiable', notePath, resolved)
               continue
             }
             const imageReference: AttachmentReference = {
@@ -997,7 +1105,8 @@ export class AttachmentReferenceIndex {
           }
         }
       } catch {
-        markIncomplete()
+        if (signal.aborted) throw new Error('operation aborted')
+        markIncomplete('note-parse', notePath)
       }
     }
 
@@ -1022,6 +1131,7 @@ export class AttachmentReferenceIndex {
       fingerprints,
       noteCount: scannedNotes,
       coverage: complete ? 'complete' : 'partial',
+      diagnostics: [...issues.values()].sort((a, b) => a.code.localeCompare(b.code)),
       refreshedAt: checkedAt,
       snapshotId: `attachment-refs-${this.generation}-${checkedAt}`,
     }

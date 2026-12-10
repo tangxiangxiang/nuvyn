@@ -80,6 +80,84 @@ describe('Attachment Manager API', () => {
     expect(restore.status, await restore.clone().text()).toBe(200)
     expect((await app.fetch(authenticatedRequest(auth, '/api/attachments/trash')).then((res) => res.json()))).toMatchObject({ total: 0 })
   })
+  it('recycles a new unreferenced managed image even when a different image and Board embed are missing', async () => {
+    const resourcePath = await managedImage()
+    const missingImage = 'inbox/removed-folder/missing-image.png'
+    const missingBoard = randomUUID()
+    await fs.writeFile(path.join(root, 'inbox/broken-links.md'),
+      `![Missing](./removed-folder/missing-image.png)\n\n![Missing Board](board:${missingBoard})`)
+    const resource = { kind: 'vault-file', path: resourcePath }
+    const preflight = await jsonRequest('/api/attachments/cleanup-preview', { resource })
+    const prepared = await preflight.json()
+    expect(preflight.status).toBe(200)
+    expect(prepared).toMatchObject({ quarantineAllowed: true, currentFinding: 'no-current-reference' })
+    const status = await app.fetch(authenticatedRequest(auth, '/api/attachments/references/status'))
+    expect(await status.json()).toMatchObject({
+      complete: true,
+      diagnostics: expect.arrayContaining([
+        expect.objectContaining({ code: 'image-missing', sample: [{ note: 'inbox/broken-links', resource: missingImage }] }),
+        expect.objectContaining({ code: 'board-missing', sample: [{ note: 'inbox/broken-links', resource: missingBoard }] }),
+      ]),
+    })
+    const moved = await jsonRequest('/api/attachments/quarantine', { token: prepared.quarantineToken })
+    expect(moved.status, await moved.clone().text()).toBe(200)
+    const item = await moved.json()
+    expect((await jsonRequest('/api/attachments/trash/restore', { id: item.id })).status).toBe(200)
+  })
+
+  it('recovers a partial index during preflight without an explicit refresh and still protects unresolved Includes', async () => {
+    const resourcePath = await managedImage()
+    const owner = path.join(root, 'inbox/ordinary.md')
+    await fs.writeFile(owner, '<!--@include: ./later.md-->')
+    let now = 100
+    const index = new AttachmentReferenceIndex(db, { root: () => root, now: () => now })
+    __setAttachmentReferenceIndexForRoutesTesting(index)
+    await index.refresh()
+    expect(index.getStatus().state).toBe('partial')
+    const resource = { kind: 'vault-file', path: resourcePath }
+    const check = () => jsonRequest('/api/attachments/cleanup-preview', { resource }).then(result => result.json())
+    expect(await check()).toMatchObject({ quarantineAllowed: false, quarantineReason: 'index-unverified' })
+    await fs.writeFile(path.join(root, 'inbox/later.md'), '# Available now')
+    now += 5_001
+    expect(await check()).toMatchObject({ quarantineAllowed: true, currentFinding: 'no-current-reference' })
+    expect(index.getStatus().state).toBe('ready')
+  })
+
+  it('limits repeated automatic recovery after a failed scan and never issues a token while it is unverified', async () => {
+    const resourcePath = await managedImage()
+    let now = 100
+    const index = new AttachmentReferenceIndex(db, { root: () => root, now: () => now })
+    __setAttachmentReferenceIndexForRoutesTesting(index)
+    await index.refresh()
+    const refresh = vi.spyOn(index as unknown as { buildSnapshot: (signal: AbortSignal) => Promise<unknown> }, 'buildSnapshot')
+      .mockRejectedValueOnce(new Error('manual scan failed')).mockRejectedValueOnce(new Error('automatic scan failed'))
+    await expect(index.refresh()).rejects.toThrow('Attachment reference scan failed')
+    expect(index.getStatus().state).toBe('stale')
+    const resource = { kind: 'vault-file', path: resourcePath }
+    const check = () => jsonRequest('/api/attachments/cleanup-preview', { resource }).then(result => result.json())
+    for (const result of await Promise.all([check(), check()])) {
+      expect(result).toMatchObject({ quarantineAllowed: false, quarantineReason: 'index-refresh-failed', stale: true })
+      expect(result).not.toHaveProperty('quarantineToken')
+    }
+    expect(refresh).toHaveBeenCalledTimes(2)
+    expect(await fs.readFile(path.join(root, resourcePath))).toHaveLength(8)
+    now += 5_001
+    expect(await check()).toMatchObject({ quarantineAllowed: true, currentFinding: 'no-current-reference' })
+    expect(refresh).toHaveBeenCalledTimes(3)
+  })
+
+  it('fails closed when a Note could reference the target but cannot be fully read', async () => {
+    const resourcePath = await managedImage()
+    await fs.writeFile(path.join(root, 'inbox/too-large.md'), 'x'.repeat(200) + `\n![protected](@/${resourcePath})`)
+    const index = new AttachmentReferenceIndex(db, { root: () => root, maxDocumentBytes: 100 })
+    __setAttachmentReferenceIndexForRoutesTesting(index)
+    const preflight = await jsonRequest('/api/attachments/cleanup-preview', { resource: { kind: 'vault-file', path: resourcePath } })
+    const result = await preflight.json()
+    expect(result).toMatchObject({ quarantineAllowed: false, quarantineReason: 'index-unverified', currentFinding: 'unknown' })
+    expect(result).not.toHaveProperty('quarantineToken')
+    expect(index.getStatus().diagnostics).toContainEqual({ code: 'scan-limit', count: 1, blocking: true, sample: [{ note: 'inbox/too-large' }] })
+  })
+
   it('exports exact authenticated resource bytes and verifies the saved fingerprint without a body', async () => {
     const resourcePath = 'inbox/sample.java'
     const original = '\uFEFF// retained\r\nclass Test {}\r\n'
@@ -119,7 +197,7 @@ describe('Attachment Manager API', () => {
     expect(result.status).toBe(409)
     expect(await fs.readFile(path.join(root, resourcePath))).toHaveLength(8)
     const blocked = await jsonRequest('/api/attachments/cleanup-preview', { resource: { kind: 'vault-file', path: resourcePath } })
-    expect(await blocked.json()).toMatchObject({ quarantineAllowed: false, currentFinding: 'in-use' })
+    expect(await blocked.json()).toMatchObject({ quarantineAllowed: false, quarantineReason: 'in-use', currentFinding: 'in-use' })
   })
   it('protects trash endpoints with owner authentication and Origin checks', async () => {
     for (const [route, method] of [['/api/attachments/trash', 'GET'], ['/api/attachments/quarantine', 'POST'], ['/api/attachments/trash/restore', 'POST']]) {

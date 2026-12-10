@@ -26,7 +26,7 @@ const { t } = useI18n()
       <input v-if="selecting" type="checkbox" :aria-label="nameFor(item)" :checked="selectedKeys.has(keyFor(item))" :disabled="disabled" @click="$emit('toggle', item, $event)">
       <button class="attachment-resource-row" type="button" :disabled="disabled" @click="$emit('open', item, $event)">
         <span class="library-art">
-          <AttachmentImagePreview v-if="grid && (item.type === 'image' || item.type === 'material') && !item.archived && item.byteSize !== null && item.byteSize <= 1024 * 1024" :item="item" compact lazy />
+          <AttachmentImagePreview v-if="grid && (item.type === 'image' || item.type === 'material') && !item.archived" :item="item" compact lazy />
           <NIcon v-else aria-hidden="true"><component :is="item.type === 'image' ? Photo : item.type === 'material' ? Shape : File" /></NIcon>
         </span>
         <strong :title="nameFor(item)">{{ nameFor(item) }}</strong>

@@ -47,7 +47,8 @@ export function useAttachmentCleanup(onMoved: (count: number) => Promise<void>) 
       }
       checking.value = false
       if (!eligible.length) {
-        toast.error(t('attachments.library.cleanup_result', { moved: 0, blocked }))
+        const reason = items.length === 1 ? result.value?.quarantineReason : undefined
+        toast.error(reason ? t(`attachments.trash.reason.${reason}`) : t('attachments.library.cleanup_result', { moved: 0, blocked }))
         return
       }
       const confirmation = confirmCancellable(t('attachments.trash.confirm'),
@@ -58,6 +59,7 @@ export function useAttachmentCleanup(onMoved: (count: number) => Promise<void>) 
       cancelConfirm = undefined
       if (!approved || disposed || controller.signal.aborted) return
       let moved = 0
+      let singleFailure: AttachmentCleanupPreview['quarantineReason']
       for (const entry of eligible) {
         if (disposed || controller.signal.aborted) return
         try {
@@ -69,10 +71,17 @@ export function useAttachmentCleanup(onMoved: (count: number) => Promise<void>) 
           if (!preview.quarantineAllowed || !preview.quarantineToken) { blocked++; continue }
           await quarantineAttachment(preview.quarantineToken)
           moved++
-        } catch { blocked++ }
+        } catch (cause) {
+          blocked++
+          if (items.length !== 1 || !cause || typeof cause !== 'object' || !('code' in cause)) continue
+          if (cause.code === 'ATTACHMENT_TRASH_IN_USE') singleFailure = 'in-use'
+          else if (cause.code === 'ATTACHMENT_TRASH_STALE' || cause.code === 'ATTACHMENT_TRASH_REFERENCES_UNVERIFIED') singleFailure = 'index-unverified'
+          else if (cause.code === 'ATTACHMENT_TRASH_CONFLICT') singleFailure = 'storage-unavailable'
+          else if (cause.code === 'ATTACHMENT_REFERENCES_UNAVAILABLE' || cause.code === 'ATTACHMENT_CATALOG_UNAVAILABLE') singleFailure = 'index-refresh-failed'
+        }
       }
       if (disposed) return
-      toast[blocked ? 'error' : 'success'](t('attachments.library.cleanup_result', { moved, blocked }))
+      toast[blocked ? 'error' : 'success'](singleFailure ? t(`attachments.trash.reason.${singleFailure}`) : t('attachments.library.cleanup_result', { moved, blocked }))
       await onMoved(moved)
     } finally {
       busy.value = false

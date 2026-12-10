@@ -31,6 +31,8 @@ export const NUVYN_BROWSER_STORAGE_KEYS = {
   editorRecentWikiLinks: 'nuvyn.monaco.recent-wiki-links',
   fileTreeCompact: 'nuvyn.file-tree.compact',
   fileTreeFilter: 'nuvyn.file-tree.filter',
+  attachmentLibraryView: 'nuvyn.attachments.view',
+  attachmentLibrarySort: 'nuvyn.attachments.sort',
   diaryFilterSeed: 'nuvyn.diary.filter-seed',
   diaryLifeView: 'nuvyn.diary.view',
   diaryFilterOwnership: 'nuvyn.diary.filter-ownership',
