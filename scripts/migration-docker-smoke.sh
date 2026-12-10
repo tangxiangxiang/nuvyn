@@ -5,9 +5,26 @@ image=${DOCKER_IMAGE:?Use the locally built production image}
 fixture=$(mktemp -d)
 session="nuvyn-migration-smoke-${fixture##*.}-$$"
 cleanup() {
-  docker rm -f "$session" >/dev/null 2>&1 || true
-  docker volume rm "$session-data" "$session-work" >/dev/null 2>&1 || true
-  rm -rf -- "$fixture"
+  local status=$?
+  trap - EXIT
+  if docker inspect "$session" >/dev/null 2>&1; then
+    docker stop "$session" >/dev/null 2>&1 || status=1
+    docker rm "$session" >/dev/null 2>&1 || status=1
+  fi
+  if [ -d "$fixture/vault" ]; then
+    # The service-owned directories belong to UID 1000, not the CI runner.
+    # Clean the dedicated synthetic bind mount with the same non-root UID.
+    docker run --rm --read-only --network none --user 1000:1000 \
+      --mount "type=bind,src=$fixture/vault,dst=/app/src/content" "$image" node -e '
+        const fs = require("node:fs");
+        const path = require("node:path");
+        const root = "/app/src/content";
+        for (const entry of fs.readdirSync(root)) fs.rmSync(path.join(root, entry), {recursive:true,force:true});
+      ' || status=1
+  fi
+  docker volume rm "$session-data" "$session-work" >/dev/null 2>&1 || status=1
+  rm -rf -- "$fixture" || status=1
+  exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM

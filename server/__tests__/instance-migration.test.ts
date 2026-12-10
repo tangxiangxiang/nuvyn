@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { readFileSync, readdirSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, lstat, readFile, rename, rm, writeFile, readdir, symlink } from 'node:fs/promises'
 import os from 'node:os'
@@ -164,6 +165,32 @@ describe('Instance Migration Phase 1A', () => {
       db.exec('DROP TABLE sqliteXsynthetic; CREATE VIEW unexpected AS SELECT id FROM users')
       expect(() => checkDatabase(db)).toThrow('database-structure-mismatch')
     } finally { db.close() }
+  })
+
+  it('accepts native CRLF migration DDL without accepting other schema changes', () => {
+    const db = new Database(':memory:')
+    try {
+      db.exec('CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)')
+      const directory = path.resolve('server/migrations')
+      for (const name of readdirSync(directory).filter(file => /^\d+_.+\.sql$/.test(file)).sort()) {
+        db.exec(readFileSync(path.join(directory, name), 'utf8').replace(/\r?\n/g, '\r\n'))
+      }
+      db.prepare('INSERT INTO schema_version VALUES (?)').run(SCHEMA_VERSION)
+      expect(db.prepare("SELECT instr(sql, char(13)) FROM sqlite_schema WHERE name='users'").pluck().get()).toBeGreaterThan(0)
+      expect(() => checkDatabase(db)).not.toThrow()
+      db.exec('CREATE VIEW unsupported_layout AS SELECT id FROM users')
+      expect(() => checkDatabase(db)).toThrow('database-structure-mismatch')
+    } finally { db.close() }
+  })
+
+  it.skipIf(process.platform === 'win32')('accepts an aliased root while still refusing links within it', async () => {
+    const f = await fixture()
+    const alias = f.source.vault + '-alias'
+    await symlink(f.source.vault, alias)
+    const before = await scan(alias, () => 'keep', signal)
+    expect(before.some(node => node.name === 'inbox')).toBe(true)
+    await symlink(f.source.data, path.join(f.source.vault, 'nested-alias'))
+    await expect(scan(alias, () => 'keep', signal)).rejects.toThrow('unsupported-file-type')
   })
 
   it.each(['standard', 'protected'] as const)('preserves actual authoritative values and key envelopes (%s Diary)', async mode => {

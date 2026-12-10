@@ -39,7 +39,12 @@ export function checkDatabase(db: Connection): void {
   const schema = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name").all() as AutoRow[]
   const expected = Object.values(storageTables).flat().sort()
   requireMigration(JSON.stringify(schema.map(row => row.name)) === JSON.stringify(expected), 'unknown-database-schema')
-  const objects = db.prepare("SELECT type,name,tbl_name, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name").all()
+  // SQLite retains line endings from the checked-out migration scripts.
+  // Keep the exact DDL gate, canonicalizing only CRLF serialization.
+  const rawObjects = db.prepare("SELECT type,name,tbl_name, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name").all() as Array<{
+    type: string; name: string; tbl_name: string; sql: string | null
+  }>
+  const objects = rawObjects.map(row => ({ ...row, sql: row.sql?.replace(/\r\n/g, '\n') ?? null }))
   requireMigration(createHash('sha256').update(JSON.stringify(objects)).digest('hex') === SCHEMA_FINGERPRINT, 'database-structure-mismatch')
   const versions = db.prepare('SELECT version FROM schema_version').pluck().all()
   requireMigration(versions.length === 1 && versions[0] === SCHEMA_VERSION, 'unsupported-database-version')

@@ -59,7 +59,10 @@ export async function requireCapacity(directory: string, bytes: number): Promise
 }
 
 export type Classifier = (name: string, kind: Node['kind']) => 'keep' | 'exclude'
-export async function scan(root: string, classify: Classifier, signal: AbortSignal): Promise<Node[]> {
+export async function scan(directory: string, classify: Classifier, signal: AbortSignal): Promise<Node[]> {
+  // Temp roots can resolve through OS aliases (for example /var on macOS).
+  // Canonicalize the root once; descendant walks still reject substitutions.
+  const root = await canonicalDir(directory)
   const entries: Node[] = []
   const seen = new Set<string>()
   let bytes = 0
