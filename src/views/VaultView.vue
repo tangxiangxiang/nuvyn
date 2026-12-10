@@ -140,6 +140,7 @@ import {
 } from '../components/vault/workspaceTabActions'
 import { disposeManagedDiaryModels } from '../components/vault/monacoModels'
 import StatusBar from '../components/vault/StatusBar.vue'
+import { getNoteReadingNeighbors, type NoteReadingNeighbors } from '../components/vault/fileTreeProjection'
 import { requireVaultId } from '../lib/vault-identity'
 import {
   buildTagIndex,
@@ -2018,6 +2019,25 @@ const isOrdinaryDocumentPresentation = computed(() => (
   && !activeWorkingTreeDiff.value
   && !activeDraftRecovery.value
 ))
+const statusBarDocumentState = computed(() => {
+  const tab = activeTab.value
+  if (!isOrdinaryDocumentPresentation.value || !tab || tab.path !== activePath.value) return 'none'
+  if (tab.loading) return 'loading'
+  if (tab.loadError) return 'load-error'
+  return 'ready'
+})
+const noteStatusReading = computed(() => activeScope.value === 'note' && isReadMode.value)
+const noteReadingNeighbors = computed(() => {
+  const path = activePath.value
+  if (!noteStatusReading.value || !isOrdinaryDocumentPresentation.value || !path) return null
+  return getNoteReadingNeighbors(tree.value, path, hiddenNotePaths.value)
+})
+
+function navigateNoteReading(direction: keyof NoteReadingNeighbors): void {
+  const target = noteReadingNeighbors.value?.[direction]
+  if (target) void openPost(target.path, { mode: 'preview' })
+}
+
 const canUseZenMode = computed(() => {
   const tab = activeTab.value
   if (
@@ -3039,9 +3059,12 @@ watch(isReadMode, async (reading) => {
       class="status-bar-row"
       :path="activeDraftRecovery?.documentPath ?? activeHistoryComparison?.documentPath ?? activeWorkingTreeDiff?.documentPath ?? activePath"
       :save="activeSavePresentation"
-      :error="activeHistoryComparison || activeWorkingTreeDiff || activeDraftRecovery ? null : (activeTab?.error ?? null)"
+      :document-state="statusBarDocumentState"
       :size="activeDraftRecovery ? activeDraftRecovery.draftRaw.length : (activeHistoryComparison ? activeHistoryComparison.afterRaw.length : activeSize)"
       :focus-width="effectiveEditorFocusWidth"
+      :reading-mode="noteStatusReading"
+      :reading-neighbors="noteReadingNeighbors"
+      @navigate-reading="navigateNoteReading"
       :external-kind="activeHistoryComparison || activeWorkingTreeDiff || activeDraftRecovery ? null : (activeTab?.externalKind ?? null)"
       @toggle-focus-width="toggleEditorFocusWidth"
       @retry-save="doSaveNow"

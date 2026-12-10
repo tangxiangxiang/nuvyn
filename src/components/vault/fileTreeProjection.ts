@@ -1,5 +1,5 @@
 import type { PostSummary, TreeNode } from '../../lib/api'
-import { isNoteItemHidden } from '../../../shared/noteVisibility'
+import { isNoteItemHidden, noteParentPath } from '../../../shared/noteVisibility'
 import { matchesTagQuery, type TagQuery } from '../../lib/tags'
 import { scopeRootsFor, type ScopeKey } from '../../../shared/scopeProtocol'
 
@@ -67,4 +67,36 @@ export function projectNoteVisibility(tree: TreeNode[], revealed: ReadonlySet<st
       .map(node => node.kind === 'folder' ? { ...node, children: visit(node.children, node.path) } : node)
   }
   return visit(tree, '')
+}
+
+export type NoteReadingTarget = Pick<Extract<TreeNode, { kind: 'file' }>, 'path' | 'title'>
+export type NoteReadingNeighbors = { previous: NoteReadingTarget | null; next: NoteReadingTarget | null }
+
+/** Read the same ordered children as FileTree, without its UI projections. */
+export function getNoteReadingNeighbors(
+  tree: readonly TreeNode[],
+  path: string,
+  hiddenPaths: ReadonlySet<string>,
+): NoteReadingNeighbors {
+  const unavailable = { previous: null, next: null }
+  const root = tree[0]
+  const parent = noteParentPath(path)
+  if (!parent || root?.kind !== 'folder' || hiddenPaths.has(path)
+    || !scopeRootsFor('note').some(root => path.startsWith(root + '/'))) return unavailable
+
+  let folder = root
+  for (const name of parent.split('/')) {
+    const child = folder.children.find(node => node.kind === 'folder' && node.name === name)
+    if (child?.kind !== 'folder') return unavailable
+    folder = child
+  }
+  const visible = folder.children.filter((node): node is Extract<TreeNode, { kind: 'file' }> => (
+    node.kind === 'file' && !hiddenPaths.has(node.path)
+  ))
+  const position = visible.findIndex(node => node.path === path)
+  if (position < 0) return unavailable
+  const target = (node: (typeof visible)[number] | undefined): NoteReadingTarget | null => node
+    ? { path: node.path, title: node.title.trim() || node.name }
+    : null
+  return { previous: target(visible[position - 1]), next: target(visible[position + 1]) }
 }

@@ -93,9 +93,9 @@ for (const viewport of [
     const surface = page.locator('.reading-pane')
     const area = page.locator('.editor-area')
     const footer = page.locator('.status-bar-row')
-    const focusControl = footer.locator('.sb-focus-width')
+    const readingControls = footer.locator('.sb-reading-actions')
     await expect(surface).toBeVisible()
-    await expect(focusControl).toBeVisible()
+    await expect(readingControls).toBeVisible()
     await expect(page.locator('.vault')).toHaveClass(/note-tablet-mode/)
 
     const areaBefore = (await area.boundingBox())!
@@ -124,7 +124,7 @@ for (const viewport of [
       await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
       await expect.poll(async () => Math.abs((await area.boundingBox())!.y - areaBefore.y)).toBeLessThan(1)
       await expect.poll(async () => Math.abs((await footer.boundingBox())!.y - footerBefore.y)).toBeLessThan(1)
-      await expect(focusControl).toBeVisible()
+      await expect(readingControls).toBeVisible()
       await expect(page).toHaveURL(new RegExp(`/vault/${path}$`))
     } finally {
       await session.detach()

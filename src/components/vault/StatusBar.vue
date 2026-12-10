@@ -1,21 +1,25 @@
 <script setup lang="ts">
 import { computed, type Component } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
-import { CircleCheck, CircleDot, CircleX, Loader, WifiOff } from '@vicons/tabler'
+import { ChevronLeft, ChevronRight, CircleCheck, CircleDot, CircleX, Loader, WifiOff } from '@vicons/tabler'
 import type { DocumentSavePresentation } from '../../composables/vault/editor-tabs/savePresentation'
+import type { NoteReadingNeighbors } from './fileTreeProjection'
 import type { ExternalChangeKind } from './tabs'
 import { useI18n } from '../../composables/useI18n'
 
 const props = defineProps<{
   path: string | null
   save: DocumentSavePresentation
-  error: string | null
+  documentState: 'ready' | 'loading' | 'load-error' | 'none'
   size: number
   focusWidth: boolean
+  readingMode?: boolean
+  readingNeighbors?: NoteReadingNeighbors | null
   externalKind?: ExternalChangeKind | null
 }>()
 const emit = defineEmits<{
   'toggle-focus-width': []
+  'navigate-reading': [direction: keyof NoteReadingNeighbors]
   'retry-save': []
   'copy-content': []
   'external-diff': []
@@ -24,10 +28,32 @@ const emit = defineEmits<{
 }>()
 const { t } = useI18n()
 
+const readingActions = computed(() => (['previous', 'next'] as const).map(direction => {
+  const target = props.readingNeighbors?.[direction]
+  const previous = direction === 'previous'
+  return {
+    direction,
+    icon: previous ? ChevronLeft : ChevronRight,
+    disabled: !target,
+    label: target
+      ? t(previous ? 'status.previous_note_target' : 'status.next_note_target', { title: target.title })
+      : t(previous ? 'status.previous_note' : 'status.next_note'),
+  }
+}))
+
 // Status icon. Each presentation status maps to a public Tabler component
-// (or no glyph for "idle"). It renders inline next to the text label.
+// (or no glyph for states without a document).
+// Clean idle and explicitly saved share a visual state only after load.
+const displayStatus = computed(() => {
+  if (!props.path || props.documentState === 'none') return null
+  if (props.documentState !== 'ready') return props.documentState
+  return props.save.status === 'idle' ? 'saved' : props.save.status
+})
+
 const statusIcon = computed<Component | null>(() => {
-  switch (props.save.status) {
+  switch (displayStatus.value) {
+    case 'loading': return Loader
+    case 'load-error': return CircleX
     case 'dirty':    return CircleDot
     case 'saving':   return Loader
     case 'saving-dirty': return Loader
@@ -40,15 +66,18 @@ const statusIcon = computed<Component | null>(() => {
 })
 
 const statusLabel = computed(() => {
-  if (!props.path) return '—'
-  if (props.save.status === 'saving') return t('status.saving')
-  if (props.save.status === 'saving-dirty') return t('status.saving_dirty')
-  if (props.save.status === 'dirty') return t('status.unsaved')
-  if (props.save.status === 'saved') return t('status.saved')
-  if (props.save.status === 'error') return props.error ?? t('status.error')
-  if (props.save.status === 'offline') return t('status.offline')
-  if (props.save.status === 'external') return t('status.external')
-  return t('status.idle')
+  switch (displayStatus.value) {
+    case 'loading': return t('status.loading_document')
+    case 'load-error': return t('status.load_error')
+    case 'saving': return t('status.saving')
+    case 'saving-dirty': return t('status.saving_dirty')
+    case 'dirty': return t('status.unsaved')
+    case 'saved': return t('status.saved')
+    case 'error': return t('status.error')
+    case 'offline': return t('status.offline')
+    case 'external': return t('status.external')
+    default: return '—'
+  }
 })
 
 const sizeLabel = computed(() => {
@@ -79,12 +108,12 @@ const pathLabel = computed(() => {
            interrupted. aria-atomic="true" re-announces the whole
            status instead of just the diff. -->
       <NButton
-        v-if="save.retryable"
+        v-if="documentState === 'ready' && save.retryable"
         attr-type="button"
         text
         :bordered="false"
         class="sb-item sb-status sb-status-retry"
-        :data-status="save.status"
+        :data-status="displayStatus ?? undefined"
         :title="t('status.retry_title', { status: statusLabel })"
         :aria-label="t('status.retry')"
         @click="emit('retry-save')"
@@ -97,8 +126,8 @@ const pathLabel = computed(() => {
       <span
         v-else
         class="sb-item sb-status"
-        :data-status="save.status"
-        :title="save.status === 'error' ? statusLabel : undefined"
+        :data-status="displayStatus ?? undefined"
+        :title="displayStatus === 'error' || displayStatus === 'load-error' ? statusLabel : undefined"
       >
         <NIcon v-if="statusIcon" class="sb-status-glyph" aria-hidden="true">
           <component :is="statusIcon" />
@@ -140,7 +169,25 @@ const pathLabel = computed(() => {
         :title="t('status.copy_content')"
         @click="emit('copy-content')"
       >⧉</NButton>
+      <div v-if="readingNeighbors" class="sb-reading-actions">
+        <NButton
+          v-for="action in readingActions"
+          :key="action.direction"
+          attr-type="button"
+          text
+          :bordered="false"
+          class="sb-reading-nav"
+          :data-reading-direction="action.direction"
+          :aria-label="action.label"
+          :title="action.label"
+          :disabled="action.disabled"
+          @click="emit('navigate-reading', action.direction)"
+        >
+          <NIcon :component="action.icon" :size="14" aria-hidden="true" />
+        </NButton>
+      </div>
       <NButton
+        v-else-if="!readingMode"
         attr-type="button"
         text
         :bordered="false"
@@ -200,7 +247,8 @@ const pathLabel = computed(() => {
   color: currentColor;
 }
 .sb-status-glyph :deep(svg) { display: block; }
-.sb-focus-width, .sb-copy-content {
+.sb-reading-actions { display: inline-flex; align-items: center; }
+.sb-focus-width, .sb-copy-content, .sb-reading-nav {
   width: 22px;
   height: 18px;
   display: inline-flex;
@@ -214,6 +262,8 @@ const pathLabel = computed(() => {
   font: inherit;
   cursor: pointer;
 }
+.sb-reading-nav:disabled { opacity: 0.45; cursor: default; }
+.sb-reading-nav:not(:disabled):hover,
 .sb-focus-width:hover { background: var(--vs-hover-bg); color: var(--vs-text-1); }
 .sb-focus-width.active { color: var(--vs-accent); }
 </style>
