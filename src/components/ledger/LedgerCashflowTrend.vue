@@ -233,8 +233,16 @@ function buildOption(): LedgerTrendChartOption {
         type: 'bar',
         stack: 'outflow',
         barMaxWidth: 20,
-        itemStyle: { color: palette.expense, borderRadius: [0, 0, 3, 3] },
-        data: props.trend.map((point) => point.expenseMinor),
+        itemStyle: { color: palette.expense },
+        data: props.trend.map((point) => {
+          if (point.expenseMinor === 0) return 0
+          // Only round the exposed end. A negative expense is not part
+          // of the positive repayment stack and extends below the axis.
+          const borderRadius = point.expenseMinor < 0
+            ? [0, 0, 3, 3]
+            : point.repaymentMinor > 0 ? [0, 0, 0, 0] : [3, 3, 0, 0]
+          return { value: point.expenseMinor, itemStyle: { borderRadius } }
+        }),
       },
       {
         name: SERIES_LABEL.repayment,

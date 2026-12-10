@@ -40,7 +40,13 @@ interface ChartOption {
   tooltip: { formatter: (params: unknown) => string }
   xAxis: { data: readonly string[] }
   yAxis: { min?: number; max?: number; axisLabel: { formatter: (value: number) => string } }
-  series: readonly { name: string; type: string; stack?: string; data: readonly number[] }[]
+  series: readonly {
+    name: string
+    type: string
+    stack?: string
+    itemStyle: { borderRadius?: number[] }
+    data: readonly (number | { value: number; itemStyle: { borderRadius: number[] } })[]
+  }[]
 }
 
 function point(month: string, incomeMinor: number, expenseMinor: number, repaymentMinor = 0): LedgerTrendPoint {
@@ -152,13 +158,41 @@ describe('LedgerCashflowTrend', () => {
       ['还款', 'bar'],
     ])
     expect(option.series[0].data).toEqual([510_000, 480_000, 500_000, 500_000, 520_000, 510_000])
-    expect(option.series[1].data).toEqual([5_290, 120_000, 640_000, 30_000, 44_000, 5_290])
+    expect(option.series[1].data.map(item => typeof item === 'number' ? item : item.value))
+      .toEqual([5_290, 120_000, 640_000, 30_000, 44_000, 5_290])
     expect(option.series[2].data).toEqual([0, 50_000, 200_000, 0, 0, 10_000])
     expect(option.series[0].stack).toBeUndefined()
     expect(option.series[1].stack).toBe('outflow')
     expect(option.series[2].stack).toBe('outflow')
     expect(Array.isArray(option.yAxis)).toBe(false)
     expect(option.legend.data).toEqual(['收入', '支出', '还款'])
+  })
+
+  it('rounds only the exposed end per month and updates in place in light and dark', async () => {
+    const income = point('2026-01', 500, 0)
+    const expense = point('2026-02', 0, 500)
+    const repayment = point('2026-03', 0, 0, 500)
+    const stacked = point('2026-04', 0, 500, 500)
+    const zero = point('2026-05', 0, 0)
+    const wrapper = mountTrend([income, expense, repayment, stacked, zero])
+    const standaloneItem = { value: 500, itemStyle: { borderRadius: [3, 3, 0, 0] } }
+    const stackedItem = { value: 500, itemStyle: { borderRadius: [0, 0, 0, 0] } }
+    function expectCorners(expenses: unknown[]) {
+      const [income, expense, repayment] = lastOption().series
+      expect(income.itemStyle.borderRadius).toEqual([3, 3, 0, 0])
+      expect(expense.data).toEqual(expenses)
+      expect(repayment.itemStyle.borderRadius).toEqual([3, 3, 0, 0])
+    }
+    expectCorners([0, standaloneItem, 0, stackedItem, 0])
+    useTheme().set('dark')
+    await nextTick()
+    expectCorners([0, standaloneItem, 0, stackedItem, 0])
+    await wrapper.setProps({ trend: [income, { ...expense, repaymentMinor: 200 }, repayment, { ...stacked, repaymentMinor: 0 }, zero] })
+    expectCorners([0, stackedItem, 0, standaloneItem, 0])
+    await wrapper.setProps({ trend: [zero] })
+    expect(lastOption().series.map(series => series.data)).toEqual([[0], [0], [0]])
+    expect(echarts.init).toHaveBeenCalledTimes(1)
+    expect(echarts.instances[0].dispose).not.toHaveBeenCalled()
   })
 
   it('qualifies month labels with the year when the window crosses one', () => {
@@ -207,7 +241,7 @@ describe('LedgerCashflowTrend', () => {
     const option = lastOption()
     const text = option.tooltip.formatter([{ dataIndex: 0 }]).replace(/<[^>]*>/g, ' ')
 
-    expect(option.series[1]?.data).toEqual([-50])
+    expect(option.series[1]?.data).toEqual([{ value: -50, itemStyle: { borderRadius: [0, 0, 3, 3] } }])
     expect(option.series[2]?.data).toEqual([100])
     expect(text).toContain('支出')
     expect(text).toContain('-¥0.5')
