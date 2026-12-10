@@ -1,3 +1,4 @@
+import { acquireRuntimeInstanceWriterOwnership } from './migration/cutoverRuntime.js'
 import { startOnlineExportServing, stopOnlineExportServing } from './migration/routes.js'
 import { recoverOnlineWorkspace } from './migration/onlineWorkspace.js'
 import { recoverNoteBatch } from './routes/noteBatch.js'
@@ -24,7 +25,6 @@ import { initializeTagUndoFoundationHealth } from './tagUndoHealth.ts'
 import { recoverInterruptedOperations } from './crashRecovery.ts'
 import { reconcileHistoryMetadata } from './history/metadataRevisions.ts'
 import {
-  acquireInstanceWriterOwnership,
   installVaultWriterShutdownHandlers,
 } from './vaultWriterOwnership.ts'
 import { resolveAuthOrigin, resolveServerHost } from './prodConfig.ts'
@@ -78,7 +78,7 @@ app.get('*', async (c) => {
 })
 
 // Lifetime ownership is acquired before any startup mutation or listener.
-const writerOwnership = await acquireInstanceWriterOwnership(CONTENT_DIR, getDataDir())
+const writerOwnership = await acquireRuntimeInstanceWriterOwnership(CONTENT_DIR, getDataDir())
 let stopLedgerMaintenance: (() => void) | undefined
 try {
   // Seed the four vault root folders (inbox / literature / archive / diary)

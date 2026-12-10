@@ -115,7 +115,7 @@ function fileEntry(index: Map<string, Entry>, name: string): Extract<Entry, { ki
 
 export type HiddenDirectoryBinding = [device: string, inode: string, birthtimeNs: string, path: string | null]
 export async function validateDatabase(
-  root: string, entries: Entry[], vaultKey: string, physical?: SourceProof,
+  data: string, entries: Entry[], vaultKey: string, physical?: SourceProof,
   expectedHidden?: HiddenDirectoryBinding[],
 ): Promise<HiddenDirectoryBinding[]> {
   const index = new Map(entries.map(e => [e.name, e]))
@@ -124,7 +124,7 @@ export async function validateDatabase(
     [`${n.stat.dev}:${n.stat.ino}:${n.stat.birthtimeNs}`, n.name]))
   const bindings: HiddenDirectoryBinding[] = []
   fileEntry(index, 'data/' + DB_NAME)
-  const db = new Database(path.join(root, 'data', DB_NAME), { readonly: true, fileMustExist: true })
+  const db = new Database(path.join(data, DB_NAME), { readonly: true, fileMustExist: true })
   try {
     db.pragma('trusted_schema = OFF')
     checkDatabase(db)
@@ -148,7 +148,7 @@ export async function validateDatabase(
     requireMigration(!db.prepare('SELECT 1 FROM auth_sessions WHERE revoked_at IS NULL LIMIT 1').get()
       && !db.prepare('SELECT 1 FROM note_import_receipts LIMIT 1').get(), 'migration-session-still-active')
     const hasKey = index.has('data/.nuvyn-master-key')
-    const keyPath = path.join(root, 'data/.nuvyn-master-key')
+    const keyPath = path.join(data, '.nuvyn-master-key')
     if (hasKey) requireMigration(fileEntry(index, 'data/.nuvyn-master-key').size === 45, 'master-key-invalid')
     const key = hasKey ? resolveExistingMasterKey({}, keyPath) : undefined
     try {
@@ -176,7 +176,7 @@ export async function validateDatabase(
       const f = fileEntry(index, 'data/diary-attachments/' + row.id)
       requireMigration(diary && row.metadata_version === '01' && row.metadata_size >= 29
         && row.metadata_size <= 20 * 1024 ** 2 + 29 && f.size >= 29 && f.size <= 20 * 1024 ** 2 + 29, 'diary-attachment-envelope-invalid')
-      const handle = await open(path.join(root, f.name), 'r')
+      const handle = await open(path.join(data, f.name.slice('data/'.length)), 'r')
       try {
         const first = Buffer.alloc(1)
         requireMigration((await handle.read(first, 0, 1, 0)).bytesRead === 1 && first[0] === 1, 'diary-attachment-envelope-invalid')
@@ -231,7 +231,7 @@ export async function validateDatabase(
   } finally {
     db.close()
   }
-  const dbStat = await lstat(path.join(root, 'data', DB_NAME))
+  const dbStat = await lstat(path.join(data, DB_NAME))
   requireMigration(dbStat.isFile() && dbStat.nlink === 1, 'unsupported-file-type')
   return bindings
 }

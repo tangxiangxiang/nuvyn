@@ -133,7 +133,7 @@ async function validateHistory(root: string, entries: Entry[], signal: AbortSign
 }
 
 export async function validateSnapshot(root: string, entries: Entry[], sourceVaultKey: string, signal: AbortSignal, physical?: { vaultKey: string; vaultNodes: Node[] }, expectedHidden?: HiddenDirectoryBinding[]) {
-  const hiddenDirectoryBindings = await validateDatabase(root, entries, sourceVaultKey, physical, expectedHidden)
+  const hiddenDirectoryBindings = await validateDatabase(path.join(root, 'data'), entries, sourceVaultKey, physical, expectedHidden)
   signal.throwIfAborted()
   return { historyVaultId: await validateHistory(root, entries, signal), hiddenDirectoryBindings }
 }

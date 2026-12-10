@@ -208,6 +208,17 @@ async function verifyInJob(filename: string, job: string, password: Buffer, sign
   return manifest
 }
 
+export async function withVerifiedCandidate<T>(
+  filename: string, workspace: string, password: Buffer, signal: AbortSignal,
+  consume: (root: string, manifest: Manifest) => Promise<T>,
+): Promise<T> {
+  return privateJob(await canonicalDir(workspace), async job => {
+    const root = path.join(job, 'validated')
+    const manifest = await verifyInJob(filename, job, password, signal, root)
+    return consume(root, manifest)
+  })
+}
+
 export async function verifyPackage(filename: string, workspace: string, password: Buffer, signal: AbortSignal): Promise<Manifest> {
   return privateJob(await canonicalDir(workspace), job => verifyInJob(filename, job, password, signal))
 }

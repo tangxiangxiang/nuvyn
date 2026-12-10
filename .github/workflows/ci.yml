@@ -207,6 +207,10 @@ jobs:
         # these two files to avoid competing KDF and filesystem workers.
         run: node node_modules/vitest/vitest.mjs run --maxWorkers=1 server/__tests__/instance-migration.test.ts server/__tests__/online-migration.test.ts
 
+      - name: Validate isolated cutover and crash recovery
+        if: runner.os == 'Linux'
+        run: node node_modules/vitest/vitest.mjs run --maxWorkers=1 server/__tests__/migration-cutover.test.ts
+
   tags-scale:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -287,7 +291,7 @@ jobs:
           DOCKER_IMAGE=nuvyn-ci-smoke \
             npm run test:deployment-vault-lifecycle
 
-      - name: Run isolated offline, online and staged migration smoke
+      - name: Run isolated offline, online, staged migration and cutover smoke
         env:
           DOCKER_IMAGE: nuvyn-ci-smoke
         run: bash scripts/migration-docker-smoke.sh

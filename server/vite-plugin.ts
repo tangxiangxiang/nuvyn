@@ -1,3 +1,4 @@
+import { acquireRuntimeInstanceWriterOwnership } from './migration/cutoverRuntime.js'
 import { isOnlineExportControl } from './migration/barrier.js'
 import { startOnlineExportServing, stopOnlineExportServing } from './migration/routes.js'
 import { recoverOnlineWorkspace } from './migration/onlineWorkspace.js'
@@ -27,7 +28,6 @@ import { AttachmentTrash } from './attachments/trash.ts'
 import { withVaultMutation } from './vaultMutation.ts'
 import { startLedgerRecycleBinMaintenance } from './ledger/recycleBinMaintenance.ts'
 import {
-  acquireInstanceWriterOwnership,
   installVaultWriterShutdownHandlers,
 } from './vaultWriterOwnership.ts'
 
@@ -36,7 +36,7 @@ export function serverPlugin(): Plugin {
   return {
     name: 'nuvyn-server',
     async configureServer(server) {
-      const writerOwnership = await acquireInstanceWriterOwnership(CONTENT_DIR, getDataDir())
+      const writerOwnership = await acquireRuntimeInstanceWriterOwnership(CONTENT_DIR, getDataDir())
       try {
         // Keep dev startup on the same root initialization contract as
         // production. Seed is idempotent and runs before auth, recovery,

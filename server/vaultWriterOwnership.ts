@@ -1,3 +1,4 @@
+import { assertNoPendingCutover } from './migration/cutoverGate.js'
 import { randomUUID } from 'node:crypto'
 import { constants, promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -336,14 +337,17 @@ export async function acquireInstanceWriterOwnership(
   dataRoot: string,
   options: { refuseExisting?: boolean } = {},
 ): Promise<VaultWriterOwnership> {
+  await Promise.all([vaultRoot, dataRoot].map(assertNoPendingCutover))
   const vault = await acquireVaultWriterOwnership(vaultRoot, options)
-  let data: VaultWriterOwnership
+  let data: VaultWriterOwnership | undefined
   try {
     await fs.mkdir(path.resolve(dataRoot), { recursive: true })
     const canonicalData = await fs.realpath(path.resolve(dataRoot))
-    if (canonicalData === vault.vaultRoot) return vault
-    data = await acquireVaultWriterOwnership(canonicalData, options)
+    if (canonicalData !== vault.vaultRoot) data = await acquireVaultWriterOwnership(canonicalData, options)
+    await Promise.all([vaultRoot, dataRoot].map(assertNoPendingCutover))
+    if (!data) return vault
   } catch (error) {
+    await data?.release()
     await vault.release()
     throw error
   }

@@ -21,6 +21,9 @@ import { checkDatabase, SCHEMA_VERSION, storageTables } from '../migration/datab
 import { AttachmentTrash, registerNoteImage } from '../attachments/trash.js'
 import { attachmentVaultKey } from '../attachments/storageIdentity.js'
 import { readNoteVisibility } from '../noteVisibility.js'
+import { applyOfflineRestore, recoverOfflineRestore } from '../migration/cutover.js'
+import { cutoverSlot } from '../migration/cutoverGate.js'
+import { acquireRuntimeInstanceWriterOwnership, RESTORE_CONTROL_ENV } from '../migration/cutoverRuntime.js'
 import { encryptArchive } from '../migration/envelope.js'
 import { assertSameScan, safeName, scan } from '../migration/inventory.js'
 import { SCRYPT_MAXMEM, SCRYPT_N, SCRYPT_P, SCRYPT_R } from '../auth/password.js'
@@ -550,5 +553,85 @@ describe('Instance Migration Phase 2A', () => {
     const matching = await stageRestorePackage(f.output, f.workspace, password, signal,
       { NUVYN_MASTER_KEY: Buffer.alloc(32, 1).toString('base64') })
     expect(matching.result).toBe('restore-staged')
+  })
+})
+
+
+describe.runIf(process.platform === 'linux' && !!process.getuid?.())('Instance Migration Phase 2B package integration', () => {
+  const suiteRoots: string[] = []
+  let source: Awaited<ReturnType<typeof fixture>>
+  let examples: Awaited<ReturnType<typeof populate>>
+  let parent: string
+  beforeAll(async () => {
+    source = await fixture(suiteRoots)
+    examples = await populate(source, 'standard')
+    await exportPackage({ ...source, password, signal })
+    // Cloud /tmp can be tmpfs. Use the persistent checkout mount only for a
+    // dedicated generated test directory, not for any real storage.
+    parent = await mkdtemp(path.join(process.cwd(), '.cutover-integration-test-'))
+    suiteRoots.push(parent)
+  })
+  afterAll(async () => { await removeFixtures(suiteRoots) })
+
+  async function destination() {
+    const target = await mkdtemp(path.join(parent, 'instance-'))
+    const vaultParent = path.join(target, 'vault-parent')
+    const dataParent = path.join(target, 'data-parent')
+    const workspace = path.join(target, 'workspace')
+    const control = path.join(target, 'control')
+    for (const dir of [vaultParent, dataParent, workspace, control]) await mkdir(dir, { mode: 0o700 })
+    const roots = { vault: path.join(vaultParent, 'vault'), data: path.join(dataParent, 'data') }
+    for (const dir of Object.values(roots)) {
+      await mkdir(dir, { mode: 0o700 })
+      await writeFile(path.join(dir, 'old.txt'), 'synthetic target')
+    }
+    const input = path.join(target, 'copy.nuvyn')
+    await writeFile(input, await readFile(source.output))
+    return { input, workspace, control, roots, signal, targetKeyEnv: {}, password, stoppedAndIsolatedConfirmed: true }
+  }
+
+  it('authenticates, publishes the new pair and rebinds attachments to the actual final root', async () => {
+    const f = await destination()
+    vi.stubEnv(RESTORE_CONTROL_ENV, f.control)
+    try {
+      const original = sha(await readFile(f.input))
+      const sourceData = sha(await readFile(source.filename))
+      const result = await applyOfflineRestore(f)
+      expect(result).toEqual({ result: 'restored', schemaVersion: SCHEMA_VERSION, activeImages: 0, recycledImages: 1 })
+      expect(sha(await readFile(f.input))).toBe(original)
+      expect(sha(await readFile(source.filename))).toBe(sourceData)
+      expect(await readdir(f.workspace)).toEqual([])
+      expect(await readFile(path.join(f.roots.vault, 'inbox/sample.md'), 'utf8')).toBe(examples.note)
+      for (const root of Object.values(f.roots)) {
+        expect(await readFile(path.join(cutoverSlot(root), 'previous/old.txt'), 'utf8')).toBe('synthetic target')
+      }
+      const db = new Database(path.join(f.roots.data, 'nuvyn.db'), { readonly: true, fileMustExist: true })
+      try {
+        const actual = await lstat(path.join(f.roots.vault, '.nuvyn/attachment-trash', examples.trashId + '.png'), { bigint: true })
+        expect(db.prepare('SELECT vault_key,dev,ino,mtime,state FROM attachment_trash WHERE id=?').get(examples.trashId))
+          .toEqual({ vault_key: attachmentVaultKey(f.roots.vault), dev: String(actual.dev), ino: String(actual.ino),
+            mtime: String(actual.mtimeNs), state: 'trashed' })
+        expect(db.prepare('SELECT COUNT(*) FROM auth_sessions WHERE revoked_at IS NULL').pluck().get()).toBe(0)
+        expect(await readNoteVisibility(db).directoryHidden('literature/hidden-empty', path.join(f.roots.vault, 'literature/hidden-empty'))).toBe(true)
+      } finally { db.close() }
+      await expect(recoverOfflineRestore(f.roots, true)).resolves.toEqual({ result: 'committed' })
+    } finally { vi.unstubAllEnvs() }
+  })
+
+  it('refuses an active instance and leaves the old pair untouched on authentication failure', async () => {
+    const f = await destination()
+    vi.stubEnv(RESTORE_CONTROL_ENV, f.control)
+    try {
+      const running = await acquireRuntimeInstanceWriterOwnership(f.roots.vault, f.roots.data)
+      try { await expect(applyOfflineRestore(f)).rejects.toMatchObject({ code: 'HISTORY_VAULT_WRITER_ACTIVE' }) }
+      finally { expect(await running.release()).toBe(true) }
+      await expect(applyOfflineRestore({ ...f, password: Buffer.from('wrong-fixture-password') }))
+        .rejects.toThrow('package-authentication-failed')
+      for (const root of Object.values(f.roots)) {
+        expect(await readFile(path.join(root, 'old.txt'), 'utf8')).toBe('synthetic target')
+        await expect(lstat(cutoverSlot(root))).rejects.toMatchObject({ code: 'ENOENT' })
+      }
+      expect(await readdir(f.workspace)).toEqual([])
+    } finally { vi.unstubAllEnvs() }
   })
 })

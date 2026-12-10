@@ -48,9 +48,44 @@ export async function rebindStagedSnapshot(root: string, manifest: Manifest, tar
   signal: AbortSignal): Promise<RestoreReport> {
   const vault = path.join(root, 'vault')
   const data = path.join(root, 'data')
-  const key = attachmentVaultKey(vault)
+  const result = await rebindRestoreRoots({ vault, data }, vault, manifest, targetKeyEnv, signal)
+  return { result: 'restore-staged', directory: root, ...result.report }
+}
+
+export type RestoreRoots = { vault: string; data: string }
+type RestoreCounts = Omit<RestoreReport, 'result' | 'directory'>
+
+async function scanPackageRoots(
+  roots: RestoreRoots, entries: Entry[], signal: AbortSignal, verifyContent: boolean,
+): Promise<Node[]> {
+  const expected = new Map(entries.map(entry => [entry.name, entry]))
+  const vaultNodes = await scan(roots.vault, () => 'keep', signal)
+  const dataNodes = await scan(roots.data, () => 'keep', signal)
+  requireMigration(vaultNodes.length + dataNodes.length + 2 === expected.size, 'restore-staged-layout-changed')
+  for (const name of ['vault', 'data'] as const) {
+    requireMigration(expected.get(name)?.kind === 'directory', 'restore-staged-layout-changed')
+    for (const node of name === 'vault' ? vaultNodes : dataNodes) {
+      const entry = expected.get(name + '/' + node.name)
+      requireMigration(entry?.kind === node.kind, 'restore-staged-layout-changed')
+      if (entry.kind === 'file') {
+        requireMigration(node.stat.size === BigInt(entry.size), 'restore-staged-content-changed')
+        if (verifyContent) requireMigration((await copyOrHash(roots[name], node, signal)).sha256 === entry.sha256,
+          'restore-staged-content-changed')
+      }
+    }
+  }
+  return vaultNodes
+}
+
+/** Both staged and cutover candidates share validation and rebinding. A
+ * cutover candidate uses its final logical path but the already local inode. */
+export async function rebindRestoreRoots(
+  roots: RestoreRoots, finalVault: string, manifest: Manifest, targetKeyEnv: RestoreKeyEnvironment, signal: AbortSignal,
+): Promise<{ report: RestoreCounts; entries: Entry[]; bindings: HiddenDirectoryBinding[] }> {
+  const { vault, data } = roots
+  const key = attachmentVaultKey(finalVault)
   checkTargetKey(data, targetKeyEnv)
-  const before = await scan(vault, () => 'keep', signal)
+  const before = await scanPackageRoots(roots, manifest.entries, signal, finalVault !== vault)
   const nodes = new Map(before.map(node => [node.name, node]))
   const files = new Map(manifest.entries.map(entry => [entry.name, entry]))
 
@@ -138,24 +173,28 @@ export async function rebindStagedSnapshot(root: string, manifest: Manifest, tar
   // Prove the changed SQLite is admissible with the staged physical identity;
   // every other byte was checked during extraction. Rescan for unexpected
   // files, SQLite sidecars and changed generations.
-  const observed = await scan(root, () => 'keep', signal)
-  requireMigration(observed.length === files.size, 'restore-staged-layout-changed')
-  let newDatabase: Entry | undefined
-  for (const node of observed) {
-    requireMigration(files.get(node.name)?.kind === node.kind, 'restore-staged-layout-changed')
-    if (node.name === 'data/' + DB_NAME) newDatabase = await copyOrHash(root, node, signal)
-  }
-  requireMigration(newDatabase, 'restore-staged-layout-changed')
-  const database = newDatabase
-  const post = await scan(vault, () => 'keep', signal)
+  const databaseNode = (await scan(data, () => 'keep', signal)).find(node => node.name === DB_NAME)
+  requireMigration(databaseNode?.kind === 'file', 'restore-staged-layout-changed')
+  const database = await copyOrHash(data, databaseNode, signal)
+  const entries = manifest.entries.map(entry => entry.name === 'data/' + DB_NAME ? { ...database, name: entry.name } : entry)
+  const post = await scanPackageRoots(roots, entries, signal, false)
   assertSameScan(before, post)
-  const verified = await validateDatabase(root, manifest.entries.map(entry => entry.name === database.name ? database : entry),
-    key, { vaultKey: key, vaultNodes: post })
+  const verified = await validateDatabase(data, entries, key, { vaultKey: key, vaultNodes: post })
   const byGeneration = new Map(rebound.map(binding => [directoryKey(binding), binding[3]]))
   requireMigration(verified.length === rebound.length && verified.every(binding => byGeneration.get(directoryKey(binding)) === binding[3]),
     'restore-directory-generation-mismatch')
   signal.throwIfAborted()
   const unresolvedHiddenDirectories = rebound.filter(binding => binding[3] === null).length
-  return { result: 'restore-staged', directory: root, schemaVersion: manifest.schemaVersion,
-    activeImages, recycledImages, hiddenDirectories: rebound.length - unresolvedHiddenDirectories, unresolvedHiddenDirectories }
+  return { entries, bindings: verified, report: { schemaVersion: manifest.schemaVersion,
+    activeImages, recycledImages, hiddenDirectories: rebound.length - unresolvedHiddenDirectories, unresolvedHiddenDirectories } }
+}
+
+export async function verifyInstalledRestore(
+  roots: RestoreRoots, entries: Entry[], bindings: HiddenDirectoryBinding[], targetKeyEnv: RestoreKeyEnvironment, signal: AbortSignal,
+): Promise<void> {
+  const vaultKey = attachmentVaultKey(roots.vault)
+  checkTargetKey(roots.data, targetKeyEnv)
+  const vaultNodes = await scanPackageRoots(roots, entries, signal, true)
+  const actual = await validateDatabase(roots.data, entries, vaultKey, { vaultKey, vaultNodes })
+  requireMigration(JSON.stringify(actual) === JSON.stringify(bindings), 'restore-directory-generation-mismatch')
 }

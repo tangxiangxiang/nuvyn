@@ -1,8 +1,10 @@
-# Instance Migration: Export, Verification and Staging
+# Instance Migration: Export, Verification and Isolated Restore
 
 Phase 1A provides stopped-instance export and independent validation. Phase
 1B provides an opt-in authenticated live export endpoint. Phase 2A prepares
-and verifies a private candidate without replacing live storage. None replaces [manual backup and restore](../deployment/backup-and-restore.md).
+and verifies a private candidate without replacing live storage. Phase 2B adds
+recoverable replacement for an isolated Linux target. These commands do not
+replace [manual backup and restore](../deployment/backup-and-restore.md).
 
 ## Source boundary
 
@@ -212,7 +214,85 @@ The command reports `restore-staged` and the candidate directory, not
 packaged Master Key. Protect and clean your private working volume; removal
 is not secure erasure. Moving the candidate invalidates its path-scoped
 attachment identity, and a copy can also change physical generations. Do not
-manually use this output to replace a running or stopped instance. Phase 2B
-must independently prove the final placement, then coordinate durable
-replacement and rollback. No restore endpoint, Settings UI or Setup import
-is included in Phase 2A.
+manually use this output to replace a running or stopped instance. Use the
+Phase 2B procedure below for independent final placement and rollback. No
+restore endpoint, Settings UI or Setup import is included in Phase 2A.
+
+## Phase 2B: offline replacement and crash recovery
+
+This phase supports a **stopped, isolated, non-root Linux target**. Keep
+Nuvyn and other writers (including SMB, sync and backup automation) stopped
+through the replacement. Do not point these commands at the source instance
+or a production mount. The exact canonical Vault and Data paths must match
+the paths the restored application will use.
+
+- Each existing target root must be a renameable directory **under** its
+  dedicated private, operator-owned storage parent. Mount the parent, not the
+  root being replaced. Direct Docker bind/volume mounts at the final root,
+  nested mounts, network/sync filesystems, and RAM disks are not supported.
+  Directory synchronization must actually succeed; no best-effort fallback
+  is allowed for publication.
+- Set `NUVYN_MIGRATION_RESTORE_CONTROL_DIR` for both the command and the
+  restored service. It must be a fresh 0700 directory in a separate 0700
+  parent, outside Vault, Data and the private staging workspace. Do not
+  automatically purge or relocate it. Configured service startup holds the
+  same external writer lease as restore, before opening SQLite.
+- Use a private, durable staging directory and an authenticated package.
+  Ensure each destination has enough space for the new copy in addition to
+  the original (retained) data. If a target Master Key file is set, keep it
+  outside Vault, Data, staging and control; its bytes must match the key in
+  the package. Existing target data is not merged.
+
+```sh
+export NUVYN_MIGRATION_RESTORE_CONTROL_DIR=/isolated-control/state
+npm run migration:offline -- apply-restore --input /backup/instance.nuvyn \
+  --staging /private/restore-work --vault /vault-volume/private/instance \
+  --data /data-volume/private/instance --stopped-isolated-target-confirmed
+```
+
+The command re-authenticates the package, places one incoming root on each
+destination filesystem and rebinds attachment generations and hidden folders
+against those files. Attachment rows use the *final* Vault path key. The
+following are separate operations, not one cross-volume atomic rename:
+
+1. Flush both incoming and original trees; publish a durable journal that
+   records both path pairs, their physical generations and their parents.
+2. Publish durable guards on both storage parents before releasing the old
+   inner writer locks. The external lease stays held.
+3. Rename each old root into its sibling reservation, then move its incoming
+   root into place. Synchronize both directories changed by each rename.
+4. Recheck final bytes, SQLite, key, hidden directory bindings and attachment
+   generations. Publish commit only after both roots validate. Keep both
+   original trees as `previous` inside the private sibling reservations.
+
+If interrupted before durable commit, recovery returns **both** roots to the
+old pair. After commit, recovery proves the new pair remains installed and
+does not revert it. There is no guesswork on unrecognized generations;
+failure to prove either side blocks startup. Startup with the same control
+configuration reconciles unfinished work before opening the stores. Without
+that configuration it still refuses to start while either guard is present.
+The same recovery is available explicitly while the target is stopped:
+
+```sh
+npm run migration:offline -- recover-restore \
+  --vault /vault-volume/private/instance --data /data-volume/private/instance \
+  --stopped-isolated-target-confirmed
+```
+
+Recovery is idempotent, returns `committed` or `rolled-back`, and does not
+delete either generation. If staging was interrupted before any journal was
+published, no formal root was moved; private unjournalled staging artifacts
+may need operator inspection before a new attempt. Do not delete guards,
+writer ownership or journal files to bypass a blocked startup. Foreign host
+or ambiguous ownership is not automatically taken over. The control
+directory and reservations describe one operation; retain the complete pair
+and the journal for this phase. In a container, a new hostname can prevent
+proof that the original lease is stale; do not override that refusal. Manual rollback of later user edits after a successful cutover is
+not provided.
+
+CI exercises a production-image restore under two independent volume mounts,
+plus exact interruption/recovery states with actual process termination.
+A SIGKILL result does not prove hardware power-loss behavior or validate a
+NAS mount. Windows/macOS remain supported for package export, verify and
+staging, not for the root replacement itself. Setup and Settings UI are
+outside this phase.

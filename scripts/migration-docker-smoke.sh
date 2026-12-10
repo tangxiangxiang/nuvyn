@@ -11,6 +11,10 @@ cleanup() {
     docker stop "$session" >/dev/null 2>&1 || status=1
     docker rm "$session" >/dev/null 2>&1 || status=1
   fi
+  if docker inspect "$session-restored" >/dev/null 2>&1; then
+    docker stop "$session-restored" >/dev/null 2>&1 || status=1
+    docker rm "$session-restored" >/dev/null 2>&1 || status=1
+  fi
   if [ -d "$fixture/vault" ]; then
     # The service-owned directories belong to UID 1000, not the CI runner.
     # Clean the dedicated synthetic bind mount with the same non-root UID.
@@ -22,7 +26,7 @@ cleanup() {
         for (const entry of fs.readdirSync(root)) fs.rmSync(path.join(root, entry), {recursive:true,force:true});
       ' || status=1
   fi
-  docker volume rm "$session-data" "$session-work" >/dev/null 2>&1 || status=1
+  docker volume rm "$session-data" "$session-work" "$session-target-vault" "$session-target-data" >/dev/null 2>&1 || status=1
   rm -rf -- "$fixture" || status=1
   exit "$status"
 }
@@ -33,6 +37,8 @@ mkdir "$fixture/vault"
 chmod 0777 "$fixture/vault"
 docker volume create "$session-data" >/dev/null
 docker volume create "$session-work" >/dev/null
+docker volume create "$session-target-vault" >/dev/null
+docker volume create "$session-target-data" >/dev/null
 common=(
   --read-only --user 1000:1000 --tmpfs /tmp:rw,size=32m --network none
   --security-opt no-new-privileges
@@ -51,15 +57,15 @@ app_env=(-e NUVYN_PUBLIC_ORIGIN=http://127.0.0.1:3000 -e NUVYN_MASTER_KEY_FILE=/
   -e NUVYN_SETUP_TOKEN=synthetic-migration-http-bootstrap-only -e NUVYN_MIGRATION_WORK_DIR=/home/node/online)
 docker run -d --name "$session" "${common[@]}" "${app_env[@]}" "$image" >/dev/null
 wait_for_health() {
-  local i
+  local i target=${1:-$session}
   for ((i=0; i<80; i++)); do
-    if docker exec "$session" node -e 'fetch("http://127.0.0.1:3000/api/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null
+    if docker exec "$target" node -e 'fetch("http://127.0.0.1:3000/api/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null
     then return
     fi
-    if [ "$(docker inspect -f '{{.State.Running}}' "$session")" = false ]; then break; fi
+    if [ "$(docker inspect -f '{{.State.Running}}' "$target")" = false ]; then break; fi
     sleep 1
   done
-  docker logs "$session"
+  docker logs "$target"
   return 1
 }
 wait_for_health
@@ -137,3 +143,66 @@ for package in fixture.nuvyn online-fixture.nuvyn; do
       fs.rmSync(path.dirname(root), {recursive:true});
     ' "$staged"
 done
+
+# The live paths must be directories *below* each private mounted parent;
+# replacing the Docker bind/volume mount point itself is not supported.
+for store in vault data; do
+  docker run --rm --read-only --user 1000:1000 --network none \
+    --mount "type=volume,src=$session-target-$store,dst=/app/data" "$image" node -e '
+      const fs = require("node:fs");
+      fs.chmodSync("/app/data", 0o700);
+      fs.mkdirSync("/app/data/instance", {mode: 0o700});
+      fs.writeFileSync("/app/data/instance/old.txt", "original isolated target");
+    '
+done
+cutover_mounts=(
+  --read-only --user 1000:1000 --tmpfs /tmp:rw,size=32m --network none
+  --security-opt no-new-privileges
+  --mount "type=volume,src=$session-target-vault,dst=/mnt/target-vault"
+  --mount "type=volume,src=$session-target-data,dst=/mnt/target-data"
+  --mount "type=volume,src=$session-work,dst=/home/node"
+)
+cutover_control=/home/node/cutover/state
+docker run --rm "${cutover_mounts[@]}" "$image" node -e '
+  const fs = require("node:fs");
+  const assert = require("node:assert/strict");
+  for (const dir of ["/home/node/cutover", "/home/node/cutover/state"]) fs.mkdirSync(dir, {mode:0o700});
+  const mounts = fs.readFileSync("/proc/self/mountinfo", "utf8").split("\n").map(line => line.split(" "));
+  const ids = ["/mnt/target-vault", "/mnt/target-data"].map(target => mounts.find(line => line[4] === target)?.[0]);
+  assert.ok(ids.every(Boolean) && ids[0] !== ids[1], "target stores are independent container mount boundaries");
+'
+result=$(
+  printf '%s\n' 'synthetic-container-passphrase-only' |
+    docker run --rm -i "${cutover_mounts[@]}" -e "NUVYN_MIGRATION_RESTORE_CONTROL_DIR=$cutover_control" \
+      "$image" node --import tsx server/migration/cli.ts apply-restore \
+        --input /home/node/output/fixture.nuvyn --staging /home/node/staging \
+        --vault /mnt/target-vault/instance --data /mnt/target-data/instance \
+        --stopped-isolated-target-confirmed --password-stdin
+)
+docker run --rm "${cutover_mounts[@]}" "$image" node --import tsx --input-type=module -e '
+  import assert from "node:assert/strict";
+  import fs from "node:fs";
+  import path from "node:path";
+  import D from "better-sqlite3";
+  import { cutoverSlot } from "./server/migration/cutoverGate.ts";
+  import { attachmentVaultKey } from "./server/attachments/storageIdentity.ts";
+  assert.equal(JSON.parse(process.argv[1]).result, "restored");
+  const vault = "/mnt/target-vault/instance", data = "/mnt/target-data/instance";
+  for (const root of [vault, data]) {
+    assert.equal(fs.readFileSync(path.join(cutoverSlot(root), "previous/old.txt"), "utf8"), "original isolated target");
+    assert.ok(!fs.existsSync(path.join(cutoverSlot(root), "pending")));
+  }
+  assert.match(fs.readFileSync(path.join(vault, "inbox/migration-fixture.md"), "utf8"), /Docker migration fixture/);
+  const db = new D(path.join(data,"nuvyn.db"), {readonly:true,fileMustExist:true});
+  try {
+    const row = db.prepare("SELECT * FROM note_image_identity").get();
+    const file = fs.lstatSync(path.join(vault,row.path), {bigint:true});
+    assert.deepEqual([row.vault_key,row.dev,row.ino,row.mtime], [attachmentVaultKey(vault),String(file.dev),String(file.ino),String(file.mtimeNs)]);
+    assert.equal(db.prepare("SELECT COUNT(*) FROM auth_sessions WHERE revoked_at IS NULL").pluck().get(), 0);
+  } finally { db.close(); }
+' "$result"
+docker run -d --name "$session-restored" "${cutover_mounts[@]}" \
+  -e "NUVYN_MIGRATION_RESTORE_CONTROL_DIR=$cutover_control" \
+  -e VAULT_DIR=/mnt/target-vault/instance -e NUVYN_E2E_DB_PATH=/mnt/target-data/instance/nuvyn.db \
+  -e NUVYN_PUBLIC_ORIGIN=http://127.0.0.1:3000 "$image" >/dev/null
+wait_for_health "$session-restored"

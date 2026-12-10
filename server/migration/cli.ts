@@ -2,6 +2,7 @@ import { stdin, stderr } from 'node:process'
 import { parseArgs } from 'node:util'
 import { MigrationError, requireMigration } from './errors.js'
 import { exportPackage, stageRestorePackage, verifyPackage } from './package.js'
+import { applyOfflineRestore, recoverOfflineRestore } from './cutover.js'
 
 async function passwordFromInput(fromStdin: boolean, signal: AbortSignal): Promise<Buffer> {
   const capacity = Buffer.alloc(1026)
@@ -82,11 +83,16 @@ async function main() {
       output: { type: 'string' }, input: { type: 'string' },
       'offline-confirmed': { type: 'boolean' }, 'isolated-staging-confirmed': { type: 'boolean' },
       'source-key': { type: 'string' }, 'master-key-file': { type: 'string' },
+      'stopped-isolated-target-confirmed': { type: 'boolean' },
       'password-stdin': { type: 'boolean' },
     },
   })
   const action = positionals[0]
-  requireMigration(positionals.length === 1 && (action === 'export' || action === 'verify' || action === 'stage-restore') && values.staging, 'migration-usage')
+  requireMigration(positionals.length === 1 && ['export', 'verify', 'stage-restore', 'apply-restore', 'recover-restore'].includes(action ?? ''),
+    'migration-usage')
+  const cutover = action === 'apply-restore' || action === 'recover-restore'
+  requireMigration(Boolean(values['stopped-isolated-target-confirmed']) === cutover, 'migration-usage')
+  requireMigration(action === 'recover-restore' ? !values.staging : values.staging, 'migration-usage')
   const controller = new AbortController()
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2 * 60 * 60_000)])
   const onInterrupt = () => controller.abort(new MigrationError('cancelled'))
@@ -94,8 +100,21 @@ async function main() {
   process.on('SIGTERM', onInterrupt)
   let password: Buffer | undefined
   try {
-    if (action === 'export') {
-      requireMigration(values.vault && values.data && values.output && values['offline-confirmed'] && !values.input && !values['isolated-staging-confirmed'], 'migration-export-usage')
+    if (action === 'apply-restore' || action === 'recover-restore') {
+      requireMigration(values.vault && values.data && !values.output && !values['source-key'] && !values['master-key-file']
+        && !values['offline-confirmed'] && !values['isolated-staging-confirmed'], 'migration-cutover-usage')
+      const roots = { vault: values.vault, data: values.data }
+      if (action === 'recover-restore') {
+        requireMigration(!values.input && !values['password-stdin'], 'migration-cutover-usage')
+        console.log(JSON.stringify(await recoverOfflineRestore(roots, true)))
+      } else {
+        requireMigration(values.input && values.staging, 'migration-cutover-usage')
+        password = await passwordFromInput(Boolean(values['password-stdin']), signal)
+        console.log(JSON.stringify(await applyOfflineRestore({ roots, workspace: values.staging, input: values.input,
+          password, stoppedAndIsolatedConfirmed: true, signal, targetKeyEnv: process.env })))
+      }
+    } else if (action === 'export') {
+      requireMigration(values.vault && values.data && values.output && values.staging && values['offline-confirmed'] && !values.input && !values['isolated-staging-confirmed'], 'migration-export-usage')
       const mode = values['source-key']
       requireMigration(mode === 'fallback' || mode === 'file' || mode === 'environment', 'confirm-source-key-mode')
       const specifiedKey = mode === 'environment' ? process.env.NUVYN_MASTER_KEY?.trim() : undefined
@@ -112,7 +131,7 @@ async function main() {
       })
       console.log(JSON.stringify({ result: 'package-verified', entries: result.entries.length, schemaVersion: result.schemaVersion }))
     } else {
-      requireMigration(values.input && !values.output && !values.vault && !values.data && !values['source-key']
+      requireMigration(values.input && values.staging && !values.output && !values.vault && !values.data && !values['source-key']
         && !values['master-key-file'] && !values['offline-confirmed']
         && (action === 'stage-restore') === Boolean(values['isolated-staging-confirmed']), 'migration-verify-or-stage-usage')
       password = await passwordFromInput(Boolean(values['password-stdin']), signal)
