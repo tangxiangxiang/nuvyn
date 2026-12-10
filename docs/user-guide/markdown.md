@@ -20,6 +20,15 @@ their own delimiters and rendering rules.
 Support for common extensions varies between Markdown readers. Nuvyn-specific
 syntax and `@/` resource paths require Nuvyn's rendering support.
 
+## Visual table editing
+
+Right-click inside a table in Note's edit mode and select **Edit Table Visually**.
+The dialog edits only that table; Markdown remains the source. Badges, links,
+and inline formatting are previewed without navigating or downloading
+images. For mixed content, edit the individual cell’s Markdown. Nested or
+irregular tables stay in the source editor. See the [editor guide](editor.md#edit-a-markdown-table-visually)
+for Apply, Cancel, and Undo behavior.
+
 ## Hard line breaks
 
 A single newline normally stays within the same paragraph as a soft line break.

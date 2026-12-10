@@ -11,6 +11,25 @@ no Note is open and does not change the editor or reading position. Examples
 that require personal Vault files or a Board are source-only, and links remain
 inside the guide rather than navigating to personal content.
 
+### Edit a Markdown table visually
+
+In Note edit mode, right-click inside an ordinary Markdown table and choose
+**Edit Table Visually**. Double-click a cell or press Enter to edit it, and use
+Tab or Shift+Tab to move between cells. Standalone badges and simple links
+have dedicated fields; for mixed content, edit the cell’s Markdown and check
+its inline preview. Row, column and alignment controls are available from
+the cell context menu and **Rows and Columns**.
+
+**Source** previews and copies the draft without changing the Note. Confirm
+applies only the selected table as one undoable Monaco edit; Cancel leaves
+the Note unchanged. If the document changed while the dialog was open,
+copy the draft and reopen the current table to avoid overwriting new content.
+
+Phase 1 supports rectangular top-level tables. Use the source editor for
+nested, irregular, or oversized tables. Use `\|` for literal pipes, including
+WikiLink aliases and pipes inside code spans. Preview links do not navigate,
+and images are not fetched or displayed in the dialog; image source is preserved.
+
 ### Images in Notes
 
 Use the existing **Insert image** control, drag a local image into the editor, or paste a local image file when the clipboard provides one. Nuvyn uploads it to the Vault and inserts a Markdown image reference; PNG, JPEG, WebP, GIF and AVIF keep their existing behavior.

@@ -2,7 +2,7 @@
 import type { IntegrityIssue } from '../../../shared/knowledgeIntegrity'
 import { findIntegrityReferenceOffset } from '../../lib/integrityReferenceLocation'
 import { hashDraftBaseline } from '../../composables/vault/draft-recovery/draftHash'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js'
 import 'monaco-editor/esm/vs/basic-languages/markdown/markdown.contribution.js'
 import 'monaco-editor/esm/vs/editor/contrib/folding/browser/folding.js'
@@ -23,6 +23,9 @@ import { brandPalettes, type ColorScheme } from '../../ui/appearance'
 import { isPotentialNoteImage, markdownImageReference, NoteImageError, uploadNoteImage } from '../../lib/noteImages'
 import { fetchAssetBlob } from '../../features/board/assetClient'
 import AttachmentPickerDialog from './AttachmentPickerDialog.vue'
+import { findVisualTable, serializeVisualTable, VISUAL_TABLE_LIMITS, type TableDraft, type VisualTable } from '../../lib/noteVisualTable'
+
+const NoteVisualTableDialog = defineAsyncComponent(() => import('./NoteVisualTableDialog.vue'))
 import type { ManagedAttachment } from '../../../shared/attachmentProtocol'
 import {
   indentMarkdownLine,
@@ -61,12 +64,13 @@ const props = defineProps<{
   zenModeAvailable?: boolean
   zenMode?: boolean
   allowImageInsertion?: boolean
+  allowVisualTable?: boolean
   tabletEditing?: boolean
   speechEnabled?: boolean
   linkTargets?: EditorLinkTarget[]
 }>()
 const preferences = useEditorPreferences()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const toast = useToast()
 const isLargeDocument = computed(() => props.modelValue.length >= 500_000)
 const emit = defineEmits<{
@@ -120,6 +124,99 @@ type ImageUploadBatch = {
 }
 const imageUploadBatches = new Map<number, ImageUploadBatch>()
 let rememberLinkCommand: string | null = null
+type TableEditSession = {
+  table: VisualTable
+  path: string
+  model: monaco.editor.ITextModel
+  version: number
+  document: string
+}
+const tableEdit = shallowRef<TableEditSession>()
+let tableAction: monaco.IDisposable | undefined
+let tableAvailable: monaco.editor.IContextKey<boolean> | undefined
+let tableCandidate: TableEditSession | undefined
+// Monaco's touch controller emits this alongside the browser contextmenu.
+const monacoTouchContextMenu = '-monaco-gesturecontextmenu'
+
+function updateTableCandidate(line?: number) {
+  tableCandidate = undefined
+  tableAvailable?.set(false)
+  if (!props.allowVisualTable || !line || !model || composing || tableEdit.value || model.getValueLength() > VISUAL_TABLE_LIMITS.document) return
+  const document = model.getValue()
+  const table = findVisualTable(document, line)
+  if (!table) return
+  tableCandidate = { table, model, document, path: props.path, version: model.getVersionId() }
+  tableAvailable?.set(true)
+}
+
+function onTableContextMenu(event: MouseEvent) {
+  const target = editor?.getTargetAtClientPoint(event.clientX, event.clientY)
+  const position = event.detail === 0 && event.clientX === 0 && event.clientY === 0
+    ? editor?.getPosition() : target?.position
+  updateTableCandidate(position?.lineNumber)
+}
+
+function onTableTouchMenu(event: Event) {
+  const { pageX, pageY } = event as Event & { pageX?: number; pageY?: number }
+  if (pageX === undefined || pageY === undefined) return
+  const target = editor?.getTargetAtClientPoint(pageX - window.scrollX, pageY - window.scrollY)
+  updateTableCandidate(target?.position?.lineNumber)
+}
+
+function onTableKeyboardMenu(event: KeyboardEvent) {
+  if (event.isComposing || (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10'))) return
+  updateTableCandidate(editor?.getPosition()?.lineNumber)
+}
+
+function tableSessionIsCurrent(session: TableEditSession) {
+  return !!editor && props.allowVisualTable && !composing && session.path === props.path
+    && session.model === model && editor.getModel() === session.model && !session.model.isDisposed()
+    && session.version === session.model.getVersionId()
+    && session.document === session.model.getValue()
+}
+
+function syncTableAction() {
+  tableAction?.dispose()
+  tableAction = editor?.addAction({
+    id: 'nuvyn.edit-table-visually',
+    label: t('visual_table.action'),
+    precondition: 'nuvynCanEditTable',
+    contextMenuGroupId: '1_modification',
+    contextMenuOrder: 5,
+    run() {
+      if (tableCandidate && tableSessionIsCurrent(tableCandidate)) tableEdit.value = tableCandidate
+      tableCandidate = undefined
+      tableAvailable?.set(false)
+    },
+  })
+}
+
+function serializeTableDraft(draft: TableDraft, structural: boolean) {
+  const session = tableEdit.value
+  return session ? serializeVisualTable(session.document, session.table, draft, structural) : null
+}
+
+function applyTableDraft(draft: TableDraft, structural: boolean): boolean {
+  const session = tableEdit.value
+  if (!editor || !session || !tableSessionIsCurrent(session)) return false
+  const text = serializeTableDraft(draft, structural)
+  if (text === null) return false
+  if (text === session.table.source) return true
+  const from = session.model.getPositionAt(session.table.start)
+  const to = session.model.getPositionAt(session.table.end)
+  const range = monaco.Range.fromPositions(from, to)
+  if (session.model.getValueInRange(range) !== session.table.source) return false
+  editor.pushUndoStop()
+  const changed = editor.executeEdits('nuvyn.edit-table-visually', [{ range, text }])
+  editor.pushUndoStop()
+  return changed
+}
+
+function closeTableEditor() {
+  tableEdit.value = undefined
+  void nextTick(() => editor?.focus())
+}
+
 let composing = false
 let compositionEdited = false
 let lastNotifiedValue = props.modelValue
@@ -1329,6 +1426,11 @@ onMounted(() => {
     // owns its Markdown decorations and does not use occurrence highlights.
     occurrencesHighlight: 'off',
   })
+  tableAvailable = editor.createContextKey('nuvynCanEditTable', false)
+  syncTableAction()
+  host.value.addEventListener('contextmenu', onTableContextMenu, true)
+  host.value.addEventListener(monacoTouchContextMenu, onTableTouchMenu, true)
+  host.value.addEventListener('keydown', onTableKeyboardMenu, true)
   zenOverlayContext = editor.createContextKey('nuvynZenBlockingOverlay', false)
   zenOverlayObserver = new MutationObserver(updateZenOverlayContext)
   // Watch only portal roots and the overlay containers themselves: observing
@@ -1538,6 +1640,10 @@ watch(() => props.tabletEditing, (enabled, wasEnabled) => {
   else document.removeEventListener('pointerdown', onTabletOutsidePointer, true)
 }, { immediate: true, flush: 'sync' })
 
+watch(locale, syncTableAction)
+watch(() => props.allowVisualTable, (allowed) => {
+  if (!allowed) { tableCandidate = undefined; tableAvailable?.set(false) }
+}, { flush: 'sync' })
 watch(() => props.allowImageInsertion, () => {
   syncImagePasteHandler()
   syncNoteImageInsertionAction()
@@ -1607,6 +1713,13 @@ onBeforeUnmount(() => {
   for (const batch of imageUploadBatches.values()) releaseImageInsertionIntent(batch.intent)
   saveViewState()
   themeObserver?.disconnect()
+  tableAction?.dispose()
+  tableAvailable?.reset()
+  tableCandidate = undefined
+  tableEdit.value = undefined
+  host.value?.removeEventListener('contextmenu', onTableContextMenu, true)
+  host.value?.removeEventListener(monacoTouchContextMenu, onTableTouchMenu, true)
+  host.value?.removeEventListener('keydown', onTableKeyboardMenu, true)
   if (decorationTimer) clearTimeout(decorationTimer)
   clearScrollbarHideTimer()
   host.value?.removeEventListener('pointerdown', onTouchFoldingPointerDown, true)
@@ -1693,6 +1806,15 @@ defineExpose({
 
 <template>
   <div ref="host" class="monaco-host" :class="{ 'focus-width': focusWidth, 'zen-mode-width': zenMode }" />
+  <NoteVisualTableDialog
+    v-if="tableEdit"
+    :table="tableEdit.table"
+    :path="tableEdit.path"
+    :link-targets="linkTargets ?? []"
+    :serialize="serializeTableDraft"
+    :apply="applyTableDraft"
+    @close="closeTableEditor"
+  />
   <AttachmentPickerDialog
     :show="showAttachmentPicker"
     target="note"

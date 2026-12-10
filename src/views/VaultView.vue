@@ -2915,6 +2915,7 @@ watch(isReadMode, async (reading) => {
             :zen-mode-available="canUseZenMode"
             :zen-mode="zenModeActive"
             :allow-image-insertion="canInsertNoteImage"
+            :allow-visual-table="canInsertNoteImage && activeSavePresentation.status !== 'external'"
             :speech-enabled="canUseNoteSpeech"
             @correct-pronunciation="correctNotePronunciation"
             :tablet-editing="tabletEditing"

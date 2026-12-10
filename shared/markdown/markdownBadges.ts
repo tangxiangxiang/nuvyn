@@ -3,7 +3,8 @@ import type MarkdownIt from 'markdown-it'
 export const BADGE_PROVENANCE_ATTR = 'data-nuvyn-badge-provenance'
 export const BADGE_TOKEN = 'nuvyn_badge'
 
-const badgeTypes = new Set(['default', 'info', 'success', 'warning', 'danger', 'purple'])
+export const MARKDOWN_BADGE_TYPES = ['default', 'info', 'success', 'warning', 'danger', 'purple'] as const
+const badgeTypes = new Set<string>(MARKDOWN_BADGE_TYPES)
 const opener = ':badge['
 
 export function markdownBadgesPlugin(md: MarkdownIt): void {

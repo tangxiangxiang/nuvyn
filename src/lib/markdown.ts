@@ -522,6 +522,27 @@ export async function render(markdown: string, options: MarkdownRenderOptions = 
   return (await renderWithMetadata(markdown, options)).html
 }
 
+// Cell previews use the Reader's inline tokens and sanitizer, but never
+// expand includes or emit network-active elements (including Markdown images).
+export async function createTableCellPreview(references?: Record<string, { href: string; title: string }>, resolver?: WikiResolver) {
+  const md = await getMd()
+  const badgeProvenance = createSecureOpaqueToken()
+  const sanitize = createMarkdownSanitizer({ badge: badgeProvenance })
+  const env = { references, badgeProvenance, wikiResolver: resolver }
+  return (source: string): string => {
+    const tokens = md.parseInline(source, env)[0]?.children ?? []
+    const safeTokens = tokens.filter(token => token.type !== 'html_inline' || /^<br\s*\/?>$/iu.test(token.content))
+    for (const token of safeTokens) {
+      if (token.type === 'link_open') token.attrs = token.attrs?.filter(([key]) => key !== 'href' && key !== 'tabindex') ?? null
+      if (token.type === 'image') {
+        token.type = 'text'
+        token.content = md.renderer.renderInlineAsText(token.children ?? [], md.options, env)
+      }
+    }
+    return sanitize(md.renderer.renderInline(safeTokens, md.options, env))
+  }
+}
+
 function safeHtmlText(source: string): string {
   if (typeof DOMParser === 'undefined') return ''
   const html = sanitizeMarkdownHtml(source)

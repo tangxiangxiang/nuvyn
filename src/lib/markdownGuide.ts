@@ -100,7 +100,7 @@ const definitions: CategoryDefinition[] = [
         usage: { zh: '用标准 Markdown 组织标题、强调、引用和列表；任务列表与表格属于通用 Markdown 扩展。', en: 'Use core Markdown for headings, emphasis, quotes, and lists; task lists and tables are common Markdown extensions.' },
         source: '# 项目计划\n\n一段普通文字，支持 **粗体**、*斜体*、~~删除线~~ 和 `行内代码`。\n\n> 一段引用。\n\n- 第一项\n- 第二项\n\n1. 先整理素材\n2. 再完成初稿\n\n- [ ] 待完成\n- [x] 已完成\n\n| 名称 | 状态 |\n| --- | --- |\n| 草稿 | 进行中 |\n\n---\n\n分割线以上是一个 Markdown 区块。\n\n行尾反斜线可创建硬换行：\\\n下一行仍在同一段落内。',
         keywords: ['heading', 'paragraph', 'bold', 'italic', 'strikethrough', 'quote', 'list', 'task list', 'table', '标题', '段落', '粗体', '斜体', '删除线', '引用', '列表', '任务', '表格'],
-        constraints: { zh: '阅读视图中的任务复选框为只读；修改任务状态需在编辑器中修改 Markdown。', en: 'Task checkboxes are read-only in Reader; change their Markdown source in the editor.' },
+        constraints: { zh: '阅读视图中的任务复选框为只读。编辑时可右键普通表格，选择「可视化编辑表格」；嵌套、不规则或超限表格请使用源码。', en: 'Task checkboxes are read-only in Reader. In edit mode, right-click an ordinary table and choose Edit Table Visually. Use source editing for nested, irregular, or oversized tables.' },
       },
       {
         id: 'links-and-anchors', category: 'basics', title: { zh: '链接与标题锚点', en: 'Links and heading anchors' },
