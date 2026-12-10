@@ -111,7 +111,7 @@ for package in fixture.nuvyn online-fixture.nuvyn; do
         "$image" node --import tsx server/migration/cli.ts stage-restore --input "/home/node/output/$package" \
           --staging /home/node/staging --isolated-staging-confirmed --password-stdin
   )
-  docker run --rm --read-only --user 1000:1000 --network none --security-opt no-new-privileges \
+  docker run --rm --read-only --user 1000:1000 --tmpfs /tmp:rw,size=32m --network none --security-opt no-new-privileges \
     --mount "type=volume,src=$session-work,dst=/home/node" "$image" node --import tsx --input-type=module -e '
       import assert from "node:assert/strict";
       import fs from "node:fs";

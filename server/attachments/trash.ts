@@ -305,8 +305,15 @@ export class AttachmentTrash {
       await verifySafePathResolution(sourceResolution)
       await verifySafePathResolution(targetResolution)
       await fs.link(sourceResolution.absolute, targetResolution.absolute)
-      const handle = await fs.open(targetResolution.absolute, 'r')
-      try { await handle.sync() } finally { await handle.close() }
+      // Windows FlushFileBuffers requires a writable file handle. Open the
+      // existing link without truncating it, and verify the handle before sync.
+      const handle = await fs.open(targetResolution.absolute, process.platform === 'win32' ? 'r+' : 'r')
+      try {
+        const generation = await handle.stat({ bigint: true })
+        if (!generation.isFile() || String(generation.dev) !== row.dev || String(generation.ino) !== row.ino
+          || String(generation.mtimeNs) !== row.mtime || generation.size !== BigInt(row.byte_size)) unavailable()
+        await handle.sync()
+      } finally { await handle.close() }
       await syncDirectory(this.root, path.posix.dirname(to))
       target = await verify(this.root, to, row)
       if (!target) unavailable()
