@@ -2125,7 +2125,9 @@ main.container.auth-page-shell {
 /* === HistoryPanel (real, replaces the old placeholder) === */
 .history-panel {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  /* Preserve a usable timeline in short windows. The changes list, not
+     the composer, gives up space when the first track has to shrink. */
+  grid-template-rows: minmax(0, max-content) minmax(min(30%, 128px), 1fr);
   width: 100%;
   min-height: 0;
   min-width: 0;
@@ -2179,6 +2181,8 @@ main.container.auth-page-shell {
 /* Commit-first History timeline. History remains one quiet, continuous sidebar. */
 .history-create-section {
   box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
   width: 100%;
   min-height: 0;
   min-width: 0;
@@ -2188,6 +2192,7 @@ main.container.auth-page-shell {
 .history-changes {
   display: flex;
   flex-direction: column;
+  min-height: 0;
   overflow: hidden;
   min-width: 0;
 }
@@ -2206,7 +2211,7 @@ main.container.auth-page-shell {
   font-weight: 600;
 }
 .history-changes-header h2 { margin: 0; font: inherit; }
-.history-changes-header { min-height: 35px; }
+.history-changes-header { flex: none; min-height: 35px; }
 .history-changes-header > span:not(.history-changes-actions) {
   min-width: 18px;
   padding: 1px 5px;
@@ -2232,15 +2237,25 @@ main.container.auth-page-shell {
 }
 .history-changes-actions button:hover:not(:disabled) { background: var(--vs-hover-bg); color: var(--vs-text-1); }
 .history-changes-actions button:disabled { opacity: 0.45; cursor: default; }
-.history-changes-list {
+/* Match the previous full-list cap regardless of how many rows exist. */
+.history-changes > :is(.history-changes-list, .history-changes-empty) {
   box-sizing: border-box;
+  flex: 0 1 180px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.history-panel :is(.history-changes-list, .history-changes-empty, .history-timeline-scroll) {
+  scrollbar-width: none;
+}
+.history-panel :is(.history-changes-list, .history-changes-empty, .history-timeline-scroll)::-webkit-scrollbar {
+  display: none;
+}
+.history-changes-list {
   width: 100%;
-  max-height: 180px;
   min-width: 0;
   margin: 0;
   padding: 0;
   border-top: 1px solid color-mix(in srgb, var(--vs-border) 50%, transparent);
-  overflow-y: auto;
   list-style: none;
 }
 .history-change-row {
@@ -2324,6 +2339,7 @@ main.container.auth-page-shell {
 .history-changes-empty { padding: 7px 9px 11px; color: var(--vs-text-3); font-size: 0.74rem; }
 .history-version-composer {
   box-sizing: border-box;
+  flex: none;
   display: grid;
   width: 100%;
   min-width: 0;
