@@ -76,4 +76,7 @@ After a recycle or restore is durable, the mutation invalidates both index
 snapshots and responds without waiting for rebuilds. A failed follow-up read
 cannot turn a committed operation into a failure response. The gallery
 removes each acknowledged recycled item immediately and reconciles the
-current query separately; it never removes an unacknowledged item.
+current query separately. If cleanup preflight returns a structured resource
+not-found response for an old row, the gallery refreshes the catalog and
+re-runs the current query. It uses the refreshed results instead of treating
+a preflight error as a successful recycle or issuing a second move.

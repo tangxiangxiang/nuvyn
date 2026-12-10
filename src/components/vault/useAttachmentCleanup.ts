@@ -10,7 +10,17 @@ export function canRecycleAttachment(item: ManagedAttachment): boolean {
   return item.key.kind === 'vault-file' && Boolean(managedNoteImage(item.key.path))
 }
 
-export function useAttachmentCleanup(onMoved: (item: ManagedAttachment) => void, refreshList: () => Promise<void>) {
+export function isMissingAttachmentError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null
+    && 'status' in error && error.status === 404
+    && 'code' in error && error.code === 'ATTACHMENT_RESOURCE_NOT_FOUND'
+}
+
+export function useAttachmentCleanup(
+  onMoved: (item: ManagedAttachment) => void,
+  refreshList: () => Promise<void>,
+  reconcileMissing: (signal: AbortSignal) => Promise<boolean>,
+) {
   const { t } = useI18n()
   const toast = useToast()
   const { confirmCancellable } = useConfirm()
@@ -33,10 +43,14 @@ export function useAttachmentCleanup(onMoved: (item: ManagedAttachment) => void,
     cleanupController = controller
     const eligible: Array<{ item: ManagedAttachment; preview: AttachmentCleanupPreview }> = []
     let blocked = items.length - targets.length
+    let missing = 0
     try {
       for (const item of targets) {
         if (disposed || controller.signal.aborted) return
-        const preview = await previewAttachmentCleanup(item.key, controller.signal).catch(() => null)
+        const preview = await previewAttachmentCleanup(item.key, controller.signal).catch((cause: unknown) => {
+          if (isMissingAttachmentError(cause)) missing++
+          return null
+        })
         if (disposed || controller.signal.aborted) return
         if (items.length === 1) {
           result.value = preview
@@ -45,6 +59,8 @@ export function useAttachmentCleanup(onMoved: (item: ManagedAttachment) => void,
         if (preview?.quarantineAllowed && preview.quarantineToken) eligible.push({ item, preview })
         else blocked++
       }
+      if (missing > 0) await reconcileMissing(controller.signal)
+      if (disposed || controller.signal.aborted) return
       checking.value = false
       if (!eligible.length) {
         const reason = items.length === 1 ? result.value?.quarantineReason : undefined

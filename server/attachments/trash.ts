@@ -45,8 +45,11 @@ function unavailable(): never {
 }
 
 class AttachmentStorageBlock extends ApiRequestError {
-  constructor(readonly reason: AttachmentStorageBlockReason) {
+  readonly reason: AttachmentStorageBlockReason
+
+  constructor(reason: AttachmentStorageBlockReason) {
     super('ATTACHMENT_TRASH_CONFLICT', 409, 'Attachment identity or storage changed. Refresh and try again.')
+    this.reason = reason
   }
 }
 

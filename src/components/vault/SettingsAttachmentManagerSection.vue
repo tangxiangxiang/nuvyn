@@ -17,7 +17,7 @@ import {
 import { formatAttachmentBytes } from '../../lib/attachmentFormat'
 import { fetchAttachmentPreview, isCanonicalVaultImagePath } from '../../lib/attachmentPreview'
 import AttachmentLibraryItems from './AttachmentLibraryItems.vue'
-import { canRecycleAttachment as canRecycle, useAttachmentCleanup } from './useAttachmentCleanup'
+import { canRecycleAttachment as canRecycle, isMissingAttachmentError, useAttachmentCleanup } from './useAttachmentCleanup'
 import { useAttachmentSelection } from './useAttachmentSelection'
 import { markdownImageReference, uploadNoteImage } from '../../lib/noteImages'
 import AttachmentImagePreview from './AttachmentImagePreview.vue'
@@ -43,7 +43,7 @@ const toast = useToast()
 const trashVisible = ref(false)
 const { busy: quarantineBusy, checking: checkingCleanup, error: cleanupError, result: cleanupPreview, recycle: requestRecycle } = useAttachmentCleanup(onAttachmentMoved, async () => {
   await loadPage()
-})
+}, reconcileMissingAttachment)
 let disposed = false
 const page = ref<AttachmentPage | null>(null)
 const loading = ref(false)
@@ -370,7 +370,7 @@ function query(): AttachmentListQuery {
   }
 }
 
-async function loadPage(failureContext: 'query' | 'after-refresh' = 'query'): Promise<boolean> {
+async function loadPage(failureContext: 'query' | 'after-refresh' = 'query', requireComplete = false): Promise<boolean> {
   pageController?.abort()
   const controller = new AbortController()
   pageController = controller
@@ -381,6 +381,7 @@ async function loadPage(failureContext: 'query' | 'after-refresh' = 'query'): Pr
   try {
     const next = await listAttachments(requestedQuery, controller.signal)
     if (current !== loadSequence) return false
+    if (requireComplete && next.indexStatus.complete !== true) return false
     page.value = next
     retainPage(next.items.map(resourceKey))
     pageQueryKey.value = JSON.stringify(requestedQuery)
@@ -393,6 +394,18 @@ async function loadPage(failureContext: 'query' | 'after-refresh' = 'query'): Pr
     return false
   } finally {
     if (current === loadSequence) loading.value = false
+  }
+}
+
+// A missing resource can be a stale catalog row, not a successful write.
+async function reconcileMissingAttachment(signal: AbortSignal): Promise<boolean> {
+  if (disposed || signal.aborted) return false
+  try {
+    const result = await refreshAttachmentIndex(signal)
+    if (disposed || signal.aborted || result.indexStatus.complete !== true) return false
+    return await loadPage('after-refresh', true)
+  } catch {
+    return false
   }
 }
 
@@ -464,7 +477,9 @@ function runRiskPreview(): void {
   riskPreview.value = null
   void previewAttachmentCleanup(selected.value.key, controller.signal).then((result) => {
     if (sequence === previewSequence && !controller.signal.aborted) riskPreview.value = result
-  }).catch(() => {
+  }).catch(async (cause: unknown) => {
+    if (sequence !== previewSequence || controller.signal.aborted) return
+    if (isMissingAttachmentError(cause)) await reconcileMissingAttachment(controller.signal)
     if (sequence === previewSequence && !controller.signal.aborted) previewError.value = true
   }).finally(() => {
     if (sequence === previewSequence) previewLoading.value = false

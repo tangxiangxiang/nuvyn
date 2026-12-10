@@ -464,6 +464,59 @@ describe('SettingsAttachmentManagerSection', () => {
     expect(wrapper.findAll('.attachment-resource-row')).toHaveLength(1)
   })
 
+  it.each(['recycle', 'risk'])('reconciles a stale row after a resource-not-found %s preflight without another move', async action => {
+    const managed = { ...vaultFile,
+      key: { kind: 'vault-file' as const, path: 'attachments/images/12345678-1234-4234-8234-123456789abc.png' } }
+    listAttachments.mockResolvedValueOnce(page([managed, asset]))
+    const refreshed = deferred<AttachmentPage>()
+    listAttachments.mockReturnValueOnce(refreshed.promise)
+    refreshAttachmentIndex.mockResolvedValueOnce({ indexStatus: page([asset]).indexStatus })
+    previewAttachmentCleanup.mockRejectedValueOnce(Object.assign(new Error('Not found'), {
+      status: 404, code: 'ATTACHMENT_RESOURCE_NOT_FOUND',
+    }))
+    const wrapper = mountManager()
+    await flushPromises()
+    await wrapper.findAll('.attachment-resource-row')[0]!.trigger('click')
+    const detail = wrapper.get('.attachment-detail-panel')
+    if (action === 'recycle') {
+      await detail.findAll('button').find(button => button.text().includes('移入回收站'))!.trigger('click')
+    } else {
+      await expand('.attachment-reference-section')
+      await detail.get('.attachment-risk-button').trigger('click')
+    }
+    await flushPromises()
+    expect(wrapper.find('.attachment-detail-panel').exists()).toBe(true)
+    expect(wrapper.findAll('.attachment-resource-row')).toHaveLength(2)
+    expect(refreshAttachmentIndex).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal))
+    expect(listAttachments).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 0, limit: 30 }), expect.any(AbortSignal))
+
+    refreshed.resolve(page([asset]))
+    await flushPromises()
+    expect(wrapper.find('.attachment-detail-panel').exists()).toBe(false)
+    expect(wrapper.findAll('.attachment-resource-row')).toHaveLength(1)
+    expect(useConfirm().queue.value).toHaveLength(0)
+    expect(quarantineAttachment).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { status: 500, code: 'ATTACHMENT_RESOURCE_NOT_FOUND' },
+    { status: 404, code: 'OTHER' },
+  ])('retains the row for an unclassified preflight error: %j', async identity => {
+    const managed = { ...vaultFile,
+      key: { kind: 'vault-file' as const, path: 'attachments/images/12345678-1234-4234-8234-123456789abc.png' } }
+    listAttachments.mockResolvedValueOnce(page([managed]))
+    previewAttachmentCleanup.mockRejectedValueOnce(Object.assign(new Error('Unavailable'), identity))
+    const wrapper = mountManager()
+    await flushPromises()
+    await wrapper.get('.attachment-resource-row').trigger('click')
+    await expand('.attachment-reference-section')
+    await wrapper.get('.attachment-risk-button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.attachment-detail-panel').exists()).toBe(true)
+    expect(refreshAttachmentIndex).not.toHaveBeenCalled()
+    expect(quarantineAttachment).not.toHaveBeenCalled()
+  })
+
   it('sends the search filter to the server', async () => {
     const wrapper = mountManager()
     await flushPromises()
