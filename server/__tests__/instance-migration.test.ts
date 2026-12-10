@@ -74,10 +74,6 @@ async function populate(f: Awaited<ReturnType<typeof fixture>>, mode: 'standard'
   await writeFile(notePath, note)
   await mkdir(path.join(f.source.vault, 'literature/hidden-empty'))
   const dirStat = await lstat(path.join(f.source.vault, 'literature/hidden-empty'), { bigint: true })
-  git(f.source.vault, 'init', '--template=')
-  git(f.source.vault, 'add', 'inbox/sample.md')
-  git(f.source.vault, 'commit', '-m', 'fixture history')
-  const head = git(f.source.vault, 'rev-parse', 'HEAD')
 
   const asset = Buffer.from('fixture image bytes')
   const assetName = randomUUID()
@@ -154,7 +150,7 @@ async function populate(f: Awaited<ReturnType<typeof fixture>>, mode: 'standard'
   } finally {
     db.close()
   }
-  return { note, head, diaryAttachment, encrypted, trashId, historyVaultId }
+  return { note, diaryAttachment, encrypted, trashId, historyVaultId }
 }
 
 function allAuthoritativeRows(filename: string) {
@@ -218,11 +214,11 @@ describe('Instance Migration Phase 1A', () => {
     let released = false
     const snapshot = await captureSnapshot(f.source, job, signal, () => { released = true })
     expect(released).toBe(true)
-    expect(await readFile(f.filename)).toEqual(sourceDb)
+    // Native Buffer equality compares every byte without diffing each indexed property.
+    expect((await readFile(f.filename)).equals(sourceDb)).toBe(true)
     expect(allAuthoritativeRows(path.join(snapshot.root, 'data/nuvyn.db'))).toEqual(before)
     expect(snapshot.manifest.historyVaultId).toBe(examples.historyVaultId)
     expect(snapshot.manifest.hiddenDirectoryBindings[0]?.[3]).toBe('literature/hidden-empty')
-    expect(git(path.join(snapshot.root, 'vault'), 'rev-parse', 'HEAD')).toBe(examples.head)
     expect(await readFile(path.join(snapshot.root, 'vault/inbox/sample.md'), 'utf8')).toBe(examples.note)
     expect(await readFile(path.join(snapshot.root, 'data/diary-attachments', examples.diaryAttachment))).toEqual(examples.encrypted)
     expect(snapshot.manifest.entries.some(entry => /vault-writer|cache\/tts/.test(entry.name))).toBe(false)
@@ -231,6 +227,23 @@ describe('Instance Migration Phase 1A', () => {
       expect(db.prepare('SELECT revoked_at FROM auth_sessions WHERE id = 9').pluck().get()).toEqual(expect.any(Number))
       expect(db.prepare("SELECT seq FROM sqlite_sequence WHERE name='auth_sessions'").pluck().get()).toBe(9)
     } finally { db.close() }
+  })
+
+  it('preserves a real self-contained Git repository and its checked-in content', async () => {
+    const f = await fixture()
+    const note = '# Versioned fixture'
+    await writeFile(path.join(f.source.vault, 'inbox/sample.md'), note)
+    git(f.source.vault, 'init', '--template=')
+    git(f.source.vault, 'add', 'inbox/sample.md')
+    git(f.source.vault, 'commit', '-m', 'fixture history')
+    const head = git(f.source.vault, 'rev-parse', 'HEAD')
+    const job = path.join(f.workspace, 'git-inspection')
+    await mkdir(job)
+    const { root } = await captureSnapshot(f.source, job, signal)
+    const snapshotVault = path.join(root, 'vault')
+    expect(git(snapshotVault, 'rev-parse', 'HEAD')).toBe(head)
+    expect(git(snapshotVault, 'show', 'HEAD:inbox/sample.md')).toBe(note)
+    expect(await readFile(path.join(snapshotVault, 'inbox/sample.md'), 'utf8')).toBe(note)
   })
 
   it('snapshots committed WAL, not a terminated process’s uncommitted write, without changing the source files', async () => {
@@ -249,7 +262,7 @@ describe('Instance Migration Phase 1A', () => {
     const job = path.join(f.workspace, 'wal-inspection')
     await mkdir(job)
     const { root } = await captureSnapshot(f.source, job, signal)
-    expect(await readFile(wal)).toEqual(original)
+    expect((await readFile(wal)).equals(original)).toBe(true)
     const db = new Database(path.join(root, 'data/nuvyn.db'), { readonly: true })
     try {
       expect(db.prepare("SELECT value FROM settings WHERE key LIKE 'wal-%'").pluck().all()).toEqual(['retained'])
@@ -289,7 +302,7 @@ describe('Instance Migration Phase 1A', () => {
     await exportPackage({ ...f, password, signal })
     const original = await readFile(f.output)
     await expect(exportPackage({ ...f, password, signal })).rejects.toThrow('destination-already-exists')
-    expect(await readFile(f.output)).toEqual(original)
+    expect((await readFile(f.output)).equals(original)).toBe(true)
     expect(await readdir(f.workspace)).toEqual([])
   })
 
