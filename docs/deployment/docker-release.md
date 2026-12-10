@@ -69,18 +69,22 @@ The application still listens inside the container on `0.0.0.0:3000`.
 
 ## Upgrade
 
-These instructions cover upgrading from Alpha.21 to Alpha.22. Record the
+These instructions cover upgrading from Alpha.22 to Alpha.23. Record the
 current image tag, digest, and database schema version, then stop Nuvyn and
 make a consistent backup. Set only `NUVYN_IMAGE` in the existing `.env`:
 
 ```dotenv
-NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.22
+NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.23
 ```
 
-The SQLite schema remains v65. There is no new migration, and an Alpha.21
-Vault does not require manual conversion. Keep the existing production Compose
-file, Content bind mount, named `nuvyn-data` volume (or its configured
-equivalent), authentication settings, and matching master-key configuration.
+The SQLite schema advances from v65 to v66 through
+`server/migrations/0066_note_visibility.sql`. The migration adds tables for
+hidden Note and folder visibility preferences. It does not rewrite or delete
+existing Notes, Ledger transactions, or other workspace data, and it is
+applied automatically in migration order. No manual Vault conversion is
+required. Keep the existing production Compose file, Content bind mount,
+named `nuvyn-data` volume (or its configured equivalent), authentication
+settings, and matching master-key configuration.
 
 Before starting the new image, stop Nuvyn and back up the complete Content/Vault
 directory, including its `.git` history and hidden state, and the complete
@@ -111,15 +115,15 @@ the same named data volume and Content bind mount.
 
 ## Rollback
 
-Alpha.21 and Alpha.22 both use schema v65, but that alone does not guarantee a
-lossless downgrade of arbitrary production data. Stop Alpha.22, preserve any
-logs and affected data needed for diagnosis, then restore the matching
+Alpha.22 uses schema v65 and Alpha.23 migrates the database to v66. Do not
+attempt to roll back by changing only the image tag. Stop Alpha.23, preserve
+any logs and affected data needed for diagnosis, then restore the matching
 pre-upgrade Content/Vault, complete data volume, and key and deployment
-configuration backup as a set. Pin the recorded Alpha.21 image and digest.
+configuration backup as a set. Pin the recorded Alpha.22 image and digest.
 For example, the version tag is:
 
 ```dotenv
-NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.21
+NUVYN_IMAGE=ghcr.io/tangxiangxiang/nuvyn:0.1.0-alpha.22
 ```
 
 After restoring the backup and setting the recorded image, pull and start

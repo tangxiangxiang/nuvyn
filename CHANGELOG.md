@@ -5,6 +5,53 @@ the Nuvyn brand baseline may refer to Nuvyn as the historical product name.
 
 ## Unreleased
 
+## Nuvyn v0.1.0-alpha.23 — 2026-12-09
+
+Changes since `v0.1.0-alpha.22`.
+
+### Added
+
+#### Note
+
+- Added hidden Notes and folders, inline Markdown badges, visual table editing, sequential reading, and a live outline in the Markdown editor.
+
+#### Ledger
+
+- Added AI-assisted natural-language transaction drafts and voice input using MiniMax ASR.
+
+#### Settings
+
+- Added a searchable keyboard-shortcut reference with Windows/macOS key formatting and notes for conditional shortcuts.
+
+### Changed
+
+#### Note
+
+- Refined focus layout, reading position, editor status, table alignment, and version-history presentation.
+- Reader and editor now share the same H2–H4 outline rules; the document H1 is consistently excluded.
+
+#### Ledger
+
+- Unified AI bookkeeping with the existing transaction-entry semantics, including repayment, withdrawal fee/time, payment-channel, and account matching.
+- Standardized asset overview colors and rounded the exposed ends of stacked cashflow bars.
+- The existing Finance Agent is frozen while its implementation and historical data are retained.
+
+#### Architecture and maintenance
+
+- Shared Ledger amount-expression evaluation between browser and server.
+- Resolved NE-01 by using the same visible H2–H4 outline rule in reading and editing modes.
+
+### Migration
+
+- SQLite schema advances from v65 to v66 through `server/migrations/0066_note_visibility.sql`. The additive migration creates tables for hidden Note and folder visibility preferences; it does not rewrite or delete existing Notes, Ledger transactions, or other workspace data.
+- Before upgrading, stop Nuvyn and make a consistent backup of Content/Vault, the complete SQLite data volume including WAL/SHM files, attachments and Board assets, and matching key material and deployment configuration. After migration, changing only the image tag is not a safe rollback; restore the complete matching pre-upgrade backup before returning to Alpha.22.
+
+### Known limitations
+
+- Voice bookkeeping has not completed real-device and real-browser acceptance. Automated coverage uses mocks and is not device acceptance.
+- The frozen Finance Agent implementation and its historical data remain; AI bookkeeping personalization Memory is not yet connected.
+- NE-02 through NE-05 remain non-blocking maintenance and observation items.
+
 ## Nuvyn v0.1.0-alpha.22 — 2026-12-08
 
 Changes since `v0.1.0-alpha.21`.
