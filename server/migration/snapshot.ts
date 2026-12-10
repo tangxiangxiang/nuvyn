@@ -136,8 +136,9 @@ export async function validateSnapshot(root: string, entries: Entry[], sourceVau
   return { historyVaultId: await validateHistory(root, entries, signal), hiddenDirectoryBindings }
 }
 
-export async function captureSnapshot(source: SnapshotSource, job: string, signal: AbortSignal, onCaptured?: () => void): Promise<{root: string; manifest: MigrationSnapshot}> {
+export async function captureSnapshot(source: SnapshotSource, workspaceJob: string, signal: AbortSignal, onCaptured?: () => void): Promise<{root: string; manifest: MigrationSnapshot}> {
   requireMigration(source.offlineConfirmed, 'offline-confirmation-required')
+  const job = await canonicalDir(workspaceJob)
   const vault = await canonicalDir(source.vault)
   const data = await canonicalDir(source.data)
   separateRoots(vault, data)

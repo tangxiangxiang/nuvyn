@@ -202,6 +202,9 @@ jobs:
       - name: Run platform compatibility smoke
         run: npm run test:platform-smoke
 
+      - name: Validate offline migration package on this platform
+        run: node node_modules/vitest/vitest.mjs run server/__tests__/instance-migration.test.ts
+
   tags-scale:
     runs-on: ubuntu-latest
     timeout-minutes: 20

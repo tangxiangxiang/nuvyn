@@ -31,7 +31,7 @@ constraints. Package changes add the streaming TAR dependency and CLI.
   password, authentication failures, cancelled/failed cleanup, unsafe
   archive paths, and unresolved external Git or cross-store states. An
   additional real startup/shutdown test reproduces the dev/prod close-listener
-  and signal-handler concurrency boundary.
+  and signal-handler concurrency boundary under a Linux mount namespace (UID 1000, read-only root, separate stores, tmpfs /tmp). This did not run Docker.
 - Source DB bytes and authoritative row values were compared in synthetic
   fixtures. Login revocation is confined to the snapshot. No production
   source, key, mount or credential was used.
