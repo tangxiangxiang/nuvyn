@@ -158,6 +158,31 @@ describe('Attachment Manager API', () => {
     expect(index.getStatus().diagnostics).toContainEqual({ code: 'scan-limit', count: 1, blocking: true, sample: [{ note: 'inbox/too-large' }] })
   })
 
+  it('acknowledges a durable recycle before rebuilding either index', async () => {
+    const resourcePath = await managedImage()
+    const index = new AttachmentReferenceIndex(db, { root: () => root })
+    __setAttachmentReferenceIndexForRoutesTesting(index)
+    const resource = { kind: 'vault-file', path: resourcePath }
+    const prepared = await jsonRequest('/api/attachments/cleanup-preview', { resource }).then(r => r.json())
+    expect(prepared.quarantineAllowed).toBe(true)
+    const original = index.refresh.bind(index)
+    const refresh = vi.spyOn(index, 'refresh')
+    // The first scan is the security recheck. Any subsequent full scan
+    // failing must not turn a completed storage move into a failed request.
+    refresh.mockImplementationOnce(original).mockRejectedValue(new Error('post-mutation indexing unavailable'))
+    const moved = await jsonRequest('/api/attachments/quarantine', { token: prepared.quarantineToken })
+    expect(await fs.stat(path.join(root, resourcePath)).catch(error => error.code)).toBe('ENOENT')
+    expect(moved.status, await moved.clone().text()).toBe(200)
+    expect(refresh).toHaveBeenCalledOnce()
+    expect(index.getStatus().state).toBe('pending')
+    const active = await app.fetch(authenticatedRequest(auth, `/api/attachments?search=${resourcePath}`))
+    expect(await active.json()).toMatchObject({ items: [], total: 0 })
+    const item = await moved.json()
+    expect((await jsonRequest('/api/attachments/trash/restore', { id: item.id })).status).toBe(200)
+    const restored = await app.fetch(authenticatedRequest(auth, `/api/attachments?search=${resourcePath}`))
+    expect(await restored.json()).toMatchObject({ total: 1 })
+  })
+
   it('exports exact authenticated resource bytes and verifies the saved fingerprint without a body', async () => {
     const resourcePath = 'inbox/sample.java'
     const original = '\uFEFF// retained\r\nclass Test {}\r\n'

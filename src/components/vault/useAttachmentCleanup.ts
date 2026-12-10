@@ -10,7 +10,7 @@ export function canRecycleAttachment(item: ManagedAttachment): boolean {
   return item.key.kind === 'vault-file' && Boolean(managedNoteImage(item.key.path))
 }
 
-export function useAttachmentCleanup(onMoved: (count: number) => Promise<void>) {
+export function useAttachmentCleanup(onMoved: (item: ManagedAttachment) => void, refreshList: () => Promise<void>) {
   const { t } = useI18n()
   const toast = useToast()
   const { confirmCancellable } = useConfirm()
@@ -70,7 +70,6 @@ export function useAttachmentCleanup(onMoved: (count: number) => Promise<void>) 
           if (disposed || controller.signal.aborted) return
           if (!preview.quarantineAllowed || !preview.quarantineToken) { blocked++; continue }
           await quarantineAttachment(preview.quarantineToken)
-          moved++
         } catch (cause) {
           blocked++
           if (items.length !== 1 || !cause || typeof cause !== 'object' || !('code' in cause)) continue
@@ -78,11 +77,15 @@ export function useAttachmentCleanup(onMoved: (count: number) => Promise<void>) 
           else if (cause.code === 'ATTACHMENT_TRASH_STALE' || cause.code === 'ATTACHMENT_TRASH_REFERENCES_UNVERIFIED') singleFailure = 'index-unverified'
           else if (cause.code === 'ATTACHMENT_TRASH_CONFLICT') singleFailure = 'storage-unavailable'
           else if (cause.code === 'ATTACHMENT_REFERENCES_UNAVAILABLE' || cause.code === 'ATTACHMENT_CATALOG_UNAVAILABLE') singleFailure = 'index-refresh-failed'
+          continue
         }
+        if (disposed || controller.signal.aborted) return
+        moved++
+        onMoved(entry.item)
       }
       if (disposed) return
       toast[blocked ? 'error' : 'success'](singleFailure ? t(`attachments.trash.reason.${singleFailure}`) : t('attachments.library.cleanup_result', { moved, blocked }))
-      await onMoved(moved)
+      await refreshList()
     } finally {
       busy.value = false
       checking.value = false

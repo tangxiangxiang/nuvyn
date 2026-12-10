@@ -41,12 +41,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const toast = useToast()
 const trashVisible = ref(false)
-const { busy: quarantineBusy, checking: checkingCleanup, error: cleanupError, result: cleanupPreview, recycle: requestRecycle } = useAttachmentCleanup(async (count) => {
-  if (count) {
-    selectedKey.value = ''
-    clearSelection()
-    offset.value = 0
-  }
+const { busy: quarantineBusy, checking: checkingCleanup, error: cleanupError, result: cleanupPreview, recycle: requestRecycle } = useAttachmentCleanup(onAttachmentMoved, async () => {
   await loadPage()
 })
 let disposed = false
@@ -251,6 +246,43 @@ const uploadBusy = ref(false)
 async function recycle(items: ManagedAttachment[]): Promise<void> {
   if (isPageQueryStale.value || loadError.value || refreshing.value || previewLoading.value || uploadBusy.value) return
   await requestRecycle(items)
+}
+
+function onAttachmentMoved(item: ManagedAttachment): void {
+  const key = resourceKey(item)
+  if (selectedKey.value === key) selectedKey.value = ''
+  const snapshot = page.value
+  if (!snapshot || !snapshot.items.some(row => resourceKey(row) === key)) return
+
+  // Only apply acknowledged moves. Cancel any earlier list response which
+  // could resurrect an item while the authoritative list is being rebuilt.
+  pageController?.abort()
+  loadSequence += 1
+  loading.value = false
+  const items = snapshot.items.filter(row => resourceKey(row) !== key)
+  const total = Math.max(0, snapshot.total - 1)
+  const { summary } = snapshot
+  const source = summary.sources[item.source]
+  const bytes = item.byteSize ?? 0
+  page.value = {
+    ...snapshot,
+    items,
+    total,
+    summary: {
+      ...summary,
+      total: Math.max(0, summary.total - 1),
+      knownBytes: Math.max(0, summary.knownBytes - bytes),
+      unknownByteSizeCount: Math.max(0, summary.unknownByteSizeCount - Number(item.byteSize === null)),
+      unknownReferenceCount: Math.max(0, summary.unknownReferenceCount - Number(item.referenceStatus === 'unknown')),
+      sources: {
+        ...summary.sources,
+        [item.source]: { count: Math.max(0, source.count - 1), knownBytes: Math.max(0, source.knownBytes - bytes) },
+      },
+    },
+  }
+  retainPage(items.map(resourceKey))
+  if (!selectedKeys.value.size) clearSelection()
+  if (snapshot.offset >= total) offset.value = Math.max(0, Math.floor((total - 1) / snapshot.limit) * snapshot.limit)
 }
 
 function onTrashChanged(): void { void loadPage() }

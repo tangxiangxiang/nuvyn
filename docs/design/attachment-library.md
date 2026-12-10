@@ -71,3 +71,9 @@ matching directory and file identities, same-filesystem hard links and the
 SQLite recovery journal. An application crash is recoverable; this
 compatibility path does not promise persistence after abrupt power loss.
 Production and other platforms still require successful directory sync.
+
+After a recycle or restore is durable, the mutation invalidates both index
+snapshots and responds without waiting for rebuilds. A failed follow-up read
+cannot turn a committed operation into a failure response. The gallery
+removes each acknowledged recycled item immediately and reconciles the
+current query separately; it never removes an unacknowledged item.

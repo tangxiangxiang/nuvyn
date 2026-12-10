@@ -430,6 +430,40 @@ describe('SettingsAttachmentManagerSection', () => {
     expect(toastError).toHaveBeenCalledWith('已移入回收站 1 项；1 项无法移入。')
   })
 
+  it('closes the preview and updates rows, count and bytes as soon as recycling is acknowledged', async () => {
+    const managed = { ...vaultFile, displayName: 'recycled-example.png',
+      key: { kind: 'vault-file' as const, path: 'attachments/images/12345678-1234-4234-8234-123456789abc.png' } }
+    listAttachments.mockResolvedValueOnce(page([managed, asset]))
+    const refreshed = deferred<AttachmentPage>()
+    listAttachments.mockReturnValueOnce(refreshed.promise)
+    previewAttachmentCleanup.mockResolvedValueOnce({ ...riskPreview, resource: managed.key,
+      quarantineAllowed: true, quarantineToken: 'approved-token' })
+    const moved = deferred<void>()
+    quarantineAttachment.mockReturnValueOnce(moved.promise)
+    const wrapper = mountManager()
+    await flushPromises()
+    await wrapper.findAll('.attachment-resource-row')[0]!.trigger('click')
+    const recycle = wrapper.get('.attachment-detail-panel').findAll('button').find(button => button.text().includes('移入回收站'))!
+    await recycle.trigger('click')
+    await flushPromises()
+    const { queue, answer } = useConfirm()
+    answer(queue.value[0]!.id, true)
+    await flushPromises()
+    expect(wrapper.find('.attachment-detail-panel').exists()).toBe(true)
+    expect(wrapper.findAll('.attachment-resource-row')).toHaveLength(2)
+    moved.resolve()
+    await flushPromises()
+
+    expect(wrapper.find('.attachment-detail-panel').exists()).toBe(false)
+    expect(wrapper.findAll('.attachment-resource-row')).toHaveLength(1)
+    expect(wrapper.get('.attachment-pagination').text()).toContain('共 1 项')
+    expect(wrapper.get('.attachment-pagination').text()).toContain('8 B')
+    expect(listAttachments).toHaveBeenCalledTimes(2)
+    refreshed.resolve(page([asset]))
+    await flushPromises()
+    expect(wrapper.findAll('.attachment-resource-row')).toHaveLength(1)
+  })
+
   it('sends the search filter to the server', async () => {
     const wrapper = mountManager()
     await flushPromises()

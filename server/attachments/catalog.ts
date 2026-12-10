@@ -93,6 +93,16 @@ export class AttachmentCatalog {
     }
   }
 
+  /** A durable write invalidates both the snapshot and any scan started
+   * before it. The next read rebuilds rather than publishing obsolete rows. */
+  invalidate(): void {
+    this.generation += 1
+    this.activeController?.abort()
+    this.activeController = null
+    this.activePromise = null
+    this.snapshot = null
+  }
+
   async ensureReady(): Promise<void> {
     while (!this.snapshot) {
       // An explicit refresh can supersede the initial scan while a reader is

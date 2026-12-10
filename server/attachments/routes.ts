@@ -205,8 +205,10 @@ export function createAttachmentRoutes(
           throw new ApiRequestError('ATTACHMENT_TRASH_REFERENCES_UNVERIFIED', 409, 'Attachment references could not be verified.')
         }
       })
-      await resolveCatalog().refresh(true)
-      await resolveIndex().refresh(true)
+      // The move is already durable. Rebuilding indexes is a read concern
+      // and must not delay or turn a successful mutation into a 500.
+      resolveCatalog().invalidate()
+      resolveIndex().invalidate()
       return c.json(result)
     } catch (error) { return apiErrorResponse(c, error, { code: 'ATTACHMENT_TRASH_FAILED', message: 'Image could not be recycled. Refresh and try again.' }) }
   })
@@ -216,8 +218,8 @@ export function createAttachmentRoutes(
       session(c)
       const input = await readReferenceRequest(c.req.raw)
       await trash().restore(input.id as string)
-      await resolveCatalog().refresh(true)
-      await resolveIndex().refresh(true)
+      resolveCatalog().invalidate()
+      resolveIndex().invalidate()
       return c.json({ restored: true })
     } catch (error) { return apiErrorResponse(c, error, { code: 'ATTACHMENT_RESTORE_FAILED', message: 'Image could not be restored. The original path may be occupied.' }) }
   })
