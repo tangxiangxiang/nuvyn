@@ -423,7 +423,7 @@ describe('SettingsAttachmentManagerSection', () => {
     expect(previewAttachmentCleanup.mock.calls.map(([key]) => key)).toEqual([managed.key, blocked.key])
     expect(quarantineAttachment).not.toHaveBeenCalled()
     const { queue, answer } = useConfirm()
-    expect(queue.value[0]?.detail).toContain('跳过 1 项')
+    expect(queue.value[0]?.detail).toContain('1 个附件无法移入回收站，将被跳过。')
     answer(queue.value[0]!.id, true)
     await flushPromises()
     expect(quarantineAttachment).toHaveBeenCalledExactlyOnceWith('new')

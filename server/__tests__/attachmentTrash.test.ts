@@ -83,10 +83,15 @@ describe('Note image recoverable trash', () => {
     await service.restore(item.id) // Idempotent retry.
   })
 
-  it('requires genuine upload provenance and rejects other resource classes', async () => {
+  it('revalidates a legacy image before recycling and rejects other resource classes', async () => {
     const raw = `attachments/images/${randomUUID()}.png`
     await fs.writeFile(path.join(root, raw), PNG)
-    expect(await service.preview(preview(raw), 1, true)).toMatchObject({ quarantineAllowed: false, quarantineReason: 'identity-unverified' })
+    const prepared = await service.preview(preview(raw), 1, true)
+    await fs.writeFile(path.join(root, raw), Buffer.concat([PNG, PNG]))
+    await expect(service.quarantine(prepared.quarantineToken!, 1, async () => {})).rejects.toThrow()
+    const trashed = await recycle(raw)
+    await service.restore(trashed.id)
+    expect(await fs.readFile(path.join(root, raw))).toEqual(Buffer.concat([PNG, PNG]))
     for (const resource of [{ kind: 'asset', id: randomUUID() }, { kind: 'board-material', id: randomUUID() },
       { kind: 'vault-file', path: 'diary/image.png' }, { kind: 'vault-file', path: '../images/a.png' },
       { kind: 'vault-file', path: 'inbox/file.md' }, { kind: 'vault-file', path: 'inbox/image.png' }] as const) {

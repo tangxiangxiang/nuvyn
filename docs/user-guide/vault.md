@@ -72,9 +72,8 @@ See [Document Lifecycle Architecture](../architecture/document-lifecycle.md) for
 
 Open Settings → Storage & attachments, select a Note image and run **Check
 reference risks**. **Move to trash** is enabled only when the server can prove
-the original upload identity and reliable current scans find no references.
-Confirm the risk notice before moving it. Existing images without upload
-provenance remain ineligible; arbitrary Vault files and Board/Diary resources
+the file identity and reliable current scans find no references.
+Confirm the risk notice before moving it. For older managed images without an upload record, the server checks that the file still matches the preview before moving it; arbitrary Vault files and Board/Diary resources
 are excluded.
 
 The **Trash** view supports search, paging, preview and **Restore** to the

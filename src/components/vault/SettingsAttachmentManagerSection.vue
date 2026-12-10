@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NEmpty, NIcon, NInput, NModal, NSelect, NSpin, NTooltip } from 'naive-ui'
-import { ArrowLeft, File, Photo, Shape, Copy, Refresh, Upload } from '@vicons/tabler'
+import { ArrowLeft, ChevronLeft, ChevronRight, File, Photo, Shape, Copy, Refresh, Upload } from '@vicons/tabler'
 import { useI18n } from '../../composables/useI18n'
 import { NUVYN_BROWSER_STORAGE_KEYS, readStorageKey, writeStorageKey } from '../../technicalNamespace'
 import { useToast } from '../../composables/useToast'
@@ -84,6 +84,15 @@ const previewItems = computed(() => (page.value?.items ?? []).filter(isPreviewab
 const previewIndex = computed(() => previewItems.value.findIndex(item => resourceKey(item) === selectedKey.value))
 const canCopyReference = computed(() => selected.value?.key.kind === 'vault-file' && selected.value.type === 'image' && isCanonicalVaultImagePath(selected.value.key.path))
 
+const uploadIdentityMissing = computed(() => {
+  const key = selected.value?.key
+  if (key?.kind !== 'vault-file') return false
+  const result = [cleanupPreview.value, riskPreview.value]
+    .filter((preview): preview is AttachmentCleanupPreview => preview?.resource.kind === 'vault-file' && preview.resource.path === key.path)
+    .sort((a, b) => b.checkedAt - a.checkedAt)[0]
+  return result?.quarantineReason === 'identity-unverified'
+})
+
 function openItem(item: ManagedAttachment, event: MouseEvent): void {
   if (selecting.value || event.ctrlKey || event.metaKey || event.shiftKey) toggleSelection(resourceKey(item), pageKeys.value, event.shiftKey)
   else selectedKey.value = resourceKey(item)
@@ -96,6 +105,7 @@ function exitSelection(event: KeyboardEvent): void {
   clearSelection()
 }
 
+const previewDirections = [-1, 1] as const
 type Direction = -1 | 1
 type PreviewNeighbor = { page: AttachmentPage; key: string } | 'retry' | null
 const previousNeighbor = ref<PreviewNeighbor>(null)
@@ -751,18 +761,26 @@ onBeforeUnmount(() => {
         <template v-if="selected">
           <div class="attachment-detail-heading">
             <NIcon aria-hidden="true"><component :is="resourceIcon(selected)" /></NIcon>
-            <div><h4>{{ displayName(selected) }}</h4><p>{{ typeLabel(selected) }} · {{ sourceLabel(selected) }}</p></div>
-          </div>
-          <div v-if="previewIndex >= 0" class="attachment-preview-actions">
-            <NButton size="small" quaternary :disabled="!canStepPreview(-1)" @click="stepPreview(-1)">{{ t('attachments.previous') }}</NButton>
-            <NButton size="small" quaternary :disabled="!canStepPreview(1)" @click="stepPreview(1)">{{ t('attachments.next') }}</NButton>
+            <div class="attachment-heading-text">
+              <h4 :title="displayName(selected)">{{ displayName(selected) }}</h4>
+              <p>{{ typeLabel(selected) }} · {{ sourceLabel(selected) }} · {{ formatBytes(selected.byteSize) }}</p>
+            </div>
+            <div v-if="previewIndex >= 0" class="attachment-preview-actions attachment-preview-nav">
+              <NButton v-for="direction in previewDirections" :key="direction" size="small" quaternary circle
+                :aria-label="t(direction < 0 ? 'attachments.preview.previous' : 'attachments.preview.next')"
+                :title="t(direction < 0 ? 'attachments.preview.previous' : 'attachments.preview.next')"
+                :disabled="!canStepPreview(direction)" @click="stepPreview(direction)">
+                <template #icon><NIcon aria-hidden="true"><component :is="direction < 0 ? ChevronLeft : ChevronRight" /></NIcon></template>
+              </NButton>
+            </div>
           </div>
           <AttachmentImagePreview v-if="isPreviewable(selected)" :item="selected" />
           <div class="attachment-preview-actions">
             <NButton v-if="canCopyReference" size="small" quaternary @click="copyReference">{{ t('attachments.library.copy_reference') }}</NButton>
             <NButton v-if="selected.type !== 'file' && !selected.archived" size="small" quaternary :loading="downloadBusy" @click="downloadImage">{{ t('attachments.library.download') }}</NButton>
-            <NButton v-if="canRecycle(selected)" size="small" quaternary :loading="quarantineBusy" :disabled="uploadBusy || refreshing" @click="recycle([selected])">{{ t('attachments.trash.quarantine') }}</NButton>
+            <NButton v-if="canRecycle(selected)" size="small" quaternary :loading="quarantineBusy" :disabled="uploadIdentityMissing || uploadBusy || refreshing || previewLoading" @click="recycle([selected])">{{ t('attachments.trash.quarantine') }}</NButton>
           </div>
+          <p v-if="uploadIdentityMissing" class="attachment-cleanup-note" role="status">{{ t('attachments.trash.reason.identity-unverified') }}</p>
           <details :open="detailsOpen" @toggle="detailsOpen = ($event.currentTarget as HTMLDetailsElement).open">
           <summary class="attachment-technical-toggle">{{ t('attachments.details') }}</summary>
           <dl class="attachment-detail-list">
@@ -856,13 +874,13 @@ onBeforeUnmount(() => {
                 <li v-for="reason in riskPreview.riskReasons" :key="reason">{{ riskReasonLabel(reason) }}</li>
               </ul>
               <small>{{ t('attachments.risk.no_delete') }}</small>
-              <p v-if="riskPreview.quarantineReason">{{ t(`attachments.trash.reason.${riskPreview.quarantineReason}`) }}</p>
+              <p v-if="riskPreview.quarantineReason && !uploadIdentityMissing">{{ t(`attachments.trash.reason.${riskPreview.quarantineReason}`) }}</p>
             </div>
             </template>
           </details>
           <div v-if="checkingCleanup" class="attachment-reference-state" role="status"><NSpin size="small" />{{ t('attachments.library.checking_cleanup') }}</div>
           <div v-else-if="!referencesOpen && (previewError || cleanupError)" class="attachment-risk-result" role="alert">{{ t('attachments.risk.failed') }}</div>
-          <p v-else-if="!referencesOpen && cleanupPreview?.quarantineReason" class="attachment-risk-result" role="status">{{ t(`attachments.trash.reason.${cleanupPreview.quarantineReason}`) }}</p>
+          <p v-else-if="!referencesOpen && !uploadIdentityMissing && cleanupPreview?.quarantineReason" class="attachment-risk-result" role="status">{{ t(`attachments.trash.reason.${cleanupPreview.quarantineReason}`) }}</p>
         </template>
         </div>
       </NModal>
@@ -894,6 +912,9 @@ onBeforeUnmount(() => {
 .attachment-state.attachment-error { color: var(--settings-danger); }
 .attachment-detail-heading { min-width: 0; display: flex; align-items: flex-start; gap: 12px; }
 .attachment-detail-heading > .n-icon { flex: 0 0 auto; margin-top: 2px; color: var(--settings-accent); font-size: 22px; }
+.attachment-heading-text { min-width: 0; flex: 1; }
+.attachment-preview-nav { flex: none; align-self: center; }
+.attachment-cleanup-note { margin: 0; color: var(--settings-muted); font-size: .8rem; }
 .attachment-detail-heading h4 { margin: 0; overflow-wrap: anywhere; font-size: 1rem; font-weight: 600; }
 .attachment-detail-heading p { margin: 5px 0 0; color: var(--settings-muted); font-size: .8rem; }
 .attachment-detail-list { display: flex; flex-direction: column; margin: 0; }

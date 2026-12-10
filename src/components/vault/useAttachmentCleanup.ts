@@ -43,6 +43,7 @@ export function useAttachmentCleanup(
     cleanupController = controller
     const eligible: Array<{ item: ManagedAttachment; preview: AttachmentCleanupPreview }> = []
     let blocked = items.length - targets.length
+    let referenced = 0
     let missing = 0
     try {
       for (const item of targets) {
@@ -57,7 +58,10 @@ export function useAttachmentCleanup(
           error.value = preview === null
         }
         if (preview?.quarantineAllowed && preview.quarantineToken) eligible.push({ item, preview })
-        else blocked++
+        else {
+          blocked++
+          if (preview?.currentFinding === 'in-use') referenced++
+        }
       }
       if (missing > 0) await reconcileMissing(controller.signal)
       if (disposed || controller.signal.aborted) return
@@ -67,9 +71,17 @@ export function useAttachmentCleanup(
         toast.error(reason ? t(`attachments.trash.reason.${reason}`) : t('attachments.library.cleanup_result', { moved: 0, blocked }))
         return
       }
-      const confirmation = confirmCancellable(t('attachments.trash.confirm'),
-        t('attachments.library.cleanup_confirm', { eligible: eligible.length, blocked }) + '\n' + t('attachments.trash.warning'),
-        { confirmLabel: t('attachments.trash.quarantine'), destructive: true })
+      const confirmationTitle = items.length === 1
+        ? t('attachments.trash.confirm')
+        : t('attachments.trash.confirm.multiple', { count: items.length })
+      const confirmationLines = [t('attachments.trash.confirm.body')]
+      if (blocked > 0) confirmationLines.push(t('attachments.trash.confirm.skipped', { count: blocked }))
+      if (referenced > 0) confirmationLines.push(t('attachments.trash.confirm.in_use', { count: referenced }))
+      const confirmation = confirmCancellable(confirmationTitle, confirmationLines.join('\n'), {
+        confirmLabel: t('attachments.trash.quarantine'),
+        cancelLabel: t('common.cancel'),
+        destructive: true,
+      })
       cancelConfirm = confirmation.cancel
       const approved = await confirmation.promise
       cancelConfirm = undefined

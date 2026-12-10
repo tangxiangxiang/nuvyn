@@ -216,14 +216,15 @@ export class AttachmentTrash {
       || preview.coverage.currentNotes !== 'complete' || preview.coverage.boardReferences !== 'complete' || !preview.snapshotId) {
       return { ...result, quarantineReason: 'index-unverified' }
     }
-    const row = this.identity(preview.resource.path)
-    if (!row) return { ...result, quarantineReason: 'identity-unverified' }
     try {
-      if (!await verify(this.root, row.path, row)) return { ...result, quarantineReason: 'identity-changed' }
+      const registered = this.identity(preview.resource.path)
+      // Bind legacy images to the inspected generation without inventing upload provenance.
+      const row = registered ?? { vault_key: vaultKey(this.root), ...await verifyNoteImageForRegistration(this.root, preview.resource.path) }
+      if (registered && !await verify(this.root, row.path, row)) return { ...result, quarantineReason: 'identity-changed' }
       await ensureTrash(this.root)
       const existing = this.db.prepare("SELECT id FROM attachment_trash WHERE vault_key = ? AND path = ? AND state != 'restored'").get(vaultKey(this.root), row.path)
       if (existing) return { ...result, quarantineReason: 'trash-operation-pending' }
-      const payload = Buffer.from(JSON.stringify({ sessionId, snapshot: preview.snapshotId, row, expires: Date.now() + TOKEN_LIFETIME_MS })).toString('base64url')
+      const payload = Buffer.from(JSON.stringify({ sessionId, snapshot: preview.snapshotId, legacy: !registered, row, expires: Date.now() + TOKEN_LIFETIME_MS })).toString('base64url')
       const signature = createHmac('sha256', tokenSecret).update(payload).digest('base64url')
       return { ...result, quarantineAllowed: true, quarantineToken: `${payload}.${signature}` }
     } catch (error) { return { ...result, quarantineReason: storageBlockReason(error) } }
@@ -238,13 +239,14 @@ export class AttachmentTrash {
     const expected = createHmac('sha256', tokenSecret).update(payload).digest()
     const supplied = Buffer.from(signature, 'base64url')
     if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) unavailable()
-    let parsed: { sessionId: number; snapshot: string; row: Identity; expires: number }
+    let parsed: { sessionId: number; snapshot: string; legacy?: boolean; row: Identity; expires: number }
     try { parsed = JSON.parse(Buffer.from(payload, 'base64url').toString()) } catch { unavailable() }
     if (parsed.sessionId !== sessionId || parsed.expires < Date.now() || parsed.row.vault_key !== vaultKey(this.root)) unavailable()
     return withVaultMutation(this.root, () => this.durable(async () => {
       this.assertImportDoesNotOwn(parsed.row.path)
-      const identity = this.identity(parsed.row.path)
-      if (!identity || JSON.stringify(identity) !== JSON.stringify(parsed.row)) unavailable()
+      const registered = this.identity(parsed.row.path)
+      if (parsed.legacy ? registered !== undefined : JSON.stringify(registered) !== JSON.stringify(parsed.row)) unavailable()
+      const identity = parsed.row
       try {
         await this.reconcile()
         await validate(parsed.snapshot, identity.path)
