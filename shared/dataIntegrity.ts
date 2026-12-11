@@ -1,4 +1,18 @@
 export const DATA_INTEGRITY_PATH = '/api/data-integrity/inspect'
+export const DATA_CLEANUP_PREVIEW_PATH = '/api/data-integrity/cleanup/preview'
+
+export interface HistoricalCleanupPreview {
+  missingNotes: { total: number; items: Array<{ resource: string; tagCount: number }> }
+  foreignImages: { total: number; items: Array<{
+    vaultKey: string
+    resource: string | null
+    protection: 'current-registration' | 'trash-registration' | 'invalid-registration' | 'review-required'
+  }> }
+  page: number
+  pageSize: number
+  complete: boolean
+  pairing: 'paired' | 'unpaired' | 'incomplete' | 'mismatched' | 'unverified'
+}
 
 export const dataIntegrityDomains = [
   'note', 'attachments', 'diary', 'board', 'ledger', 'system',

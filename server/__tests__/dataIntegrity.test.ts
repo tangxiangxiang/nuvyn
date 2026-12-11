@@ -13,7 +13,7 @@ import { Hono } from 'hono'
 import { authBoundary } from '../auth/middleware.js'
 import { instanceWriteBoundary } from '../migration/barrier.js'
 import dataIntegrityRoutes from '../routes/dataIntegrity.js'
-import { DATA_INTEGRITY_PATH } from '../../shared/dataIntegrity.js'
+import { DATA_CLEANUP_PREVIEW_PATH, DATA_INTEGRITY_PATH } from '../../shared/dataIntegrity.js'
 import { closeAuthTestContext, createAuthenticatedTestContext } from './helpers/auth.js'
 
 vi.mock('../db.js', async importOriginal => ({
@@ -75,6 +75,65 @@ describe('read-only data integrity inspection', () => {
         issues: expect.arrayContaining([expect.objectContaining({ code: 'document-file-missing', resource: 'inbox/missing.md' })]),
       })
       expect(db.prepare('SELECT total_changes()').pluck().get()).toBe(before)
+    } finally { closeAuthTestContext(auth) }
+  })
+
+  it('previews actual historical rows without changing data or counting each Vault twice', async () => {
+    const origin = 'http://127.0.0.1:3000'
+    const auth = createAuthenticatedTestContext({ db, origin })
+    const app = new Hono()
+    app.use('/api/*', instanceWriteBoundary)
+    app.use('/api/*', authBoundary)
+    app.route('/', dataIntegrityRoutes)
+    const post = (url: string) => app.request(origin + url, { method: 'POST', headers: {
+      Origin: origin, Cookie: auth.cookie,
+    } })
+    try {
+      const id = randomUUID()
+      const other = 'a'.repeat(64)
+      db.prepare('INSERT INTO documents(id,path,title,created_at,updated_at) VALUES(?,?,?,?,?)')
+        .run(id, 'inbox/missing', 'Missing', 1, 1)
+      db.exec("INSERT INTO tags(id,name,normalized_name) VALUES(1,'tag','tag')")
+      db.prepare('INSERT INTO document_tags(document_id,tag_id) VALUES(?,1)').run(id)
+      const overlap = randomUUID()
+      addImageIdentity(attachmentVaultKey(vault), overlap)
+      addImageIdentity(other, overlap)
+      const trashId = randomUUID()
+      addImageIdentity(other, trashId)
+      db.prepare(`INSERT INTO attachment_trash
+        (id,vault_key,path,resource_id,mime_type,byte_size,sha256,dev,ino,mtime,recycled_at,state)
+        SELECT ?,vault_key,path,resource_id,mime_type,byte_size,sha256,dev,ino,mtime,1,'restored'
+        FROM note_image_identity WHERE vault_key=? AND resource_id=?`).run(randomUUID(), other, trashId)
+      for (let i = 0; i < 51; i++) addImageIdentity(other, randomUUID())
+
+      const before = db.prepare('SELECT total_changes()').pluck().get()
+      const response = await post(DATA_CLEANUP_PREVIEW_PATH)
+      expect(response.status, await response.clone().text()).toBe(200)
+      const preview = await response.json()
+      expect(preview).toMatchObject({
+        pairing: 'unpaired',
+        complete: true,
+        page: 1,
+        pageSize: 50,
+        missingNotes: { total: 1, items: [{ resource: 'inbox/missing.md', tagCount: 1 }] },
+        foreignImages: { total: 53 },
+      })
+      expect(preview.foreignImages.items).toHaveLength(50)
+      const next = await post(DATA_CLEANUP_PREVIEW_PATH + '?page=2')
+      expect(next.status).toBe(200)
+      const second = await next.json()
+      expect(second.missingNotes.items).toEqual([])
+      expect(second.foreignImages.items).toHaveLength(3)
+      const all = [...preview.foreignImages.items, ...second.foreignImages.items]
+      expect(new Set(all.map(row => row.resource)).size).toBe(53)
+      expect(all.find(row => row.resource.endsWith(overlap + '.png'))).toMatchObject({
+        vaultKey: other, protection: 'current-registration',
+      })
+      expect(all.find(row => row.resource.endsWith(trashId + '.png'))).toMatchObject({ protection: 'trash-registration' })
+      expect(all.filter(row => row.protection === 'review-required')).toHaveLength(51)
+      expect((await post(DATA_CLEANUP_PREVIEW_PATH + '?page=0')).status).toBe(400)
+      expect(db.prepare('SELECT total_changes()').pluck().get()).toBe(before)
+      expect((await app.request(origin + DATA_CLEANUP_PREVIEW_PATH, { method: 'POST', headers: { Origin: origin } })).status).toBe(401)
     } finally { closeAuthTestContext(auth) }
   })
 
