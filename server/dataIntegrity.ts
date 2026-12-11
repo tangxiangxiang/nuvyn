@@ -8,8 +8,6 @@ import type {
   DataIntegrityDomain,
   DataIntegrityIssue,
   DataIntegrityReport,
-  DataIntegritySeverity,
-  DataIntegrityStatus,
 } from '../shared/dataIntegrity.js'
 import { LATEST_SCHEMA_VERSION } from './db.js'
 import { attachmentVaultKey } from './attachments/storageIdentity.js'
