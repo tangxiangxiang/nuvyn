@@ -87,7 +87,8 @@ COPY --from=build --chown=node:node /app/package.json ./package.json
 
 # data/ 放 SQLite 的 WAL；它包含 settings、加密 AI 凭据、会话历史和应用元数据。
 # src/content/ 是 markdown 笔记库 —— 两者在 docker-compose 里都挂成了卷。
-RUN mkdir -p /app/data /app/src/content && chown -R node:node /app/data /app/src/content
+RUN mkdir -p /app/data /app/src/content && chown -R node:node /app/data /app/src/content \
+ && install -d -m 0700 -o node -g node /app/migration /app/migration/work /app/migration/control
 
 USER node
 EXPOSE 3000

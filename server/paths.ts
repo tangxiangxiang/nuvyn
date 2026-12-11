@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { promises as fs } from 'node:fs'
+import { resolveManagedStorage } from './storageLayout.js'
 
 // Where the user's vault lives. In dev this defaults to
 // `<project>/src/content`; in production it can be overridden via
@@ -17,6 +18,8 @@ import { promises as fs } from 'node:fs'
 // folderPathFor) read `CONTENT_DIR` inside their function body, so
 // they pick up the current value on each call.
 function resolveInitialContentDir(): string {
+  const managed = resolveManagedStorage(process.env)
+  if (managed) return managed.vault
   const fromEnv = process.env.VAULT_DIR?.trim()
   if (fromEnv && fromEnv.length > 0) {
     return path.isAbsolute(fromEnv)

@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { NUVYN_DATABASE_FILE_NAME } from './technicalNamespace.js'
 import { readCanonicalEnv } from './env.js'
+import { resolveManagedStorage } from './storageLayout.js'
 import { initializeAiProfiles } from './ai/profiles.js'
 import { AiKeyConfigurationError } from './ai/settings.js'
 
@@ -23,6 +24,8 @@ import { AiKeyConfigurationError } from './ai/settings.js'
 // location, while E2E servers can create real owners/sessions without
 // touching a developer's database.
 function configuredDbPath(): string {
+  const managed = resolveManagedStorage(process.env)
+  if (managed) return path.join(managed.data, NUVYN_DATABASE_FILE_NAME)
   const configured = readCanonicalEnv(process.env, 'NUVYN_E2E_DB_PATH')
   return configured
     ? path.resolve(configured)

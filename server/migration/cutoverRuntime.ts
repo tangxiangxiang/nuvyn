@@ -1,5 +1,6 @@
 import { lstat, realpath } from 'node:fs/promises'
 import path from 'node:path'
+import { migrationControlPath } from '../storageLayout.js'
 import {
   acquireInstanceWriterOwnership, acquireVaultWriterOwnership, type VaultWriterOwnership,
 } from '../vaultWriterOwnership.js'
@@ -12,7 +13,7 @@ export type RestoreConfiguration = { vault: string; data: string }
 export const RESTORE_CONTROL_ENV = 'NUVYN_MIGRATION_RESTORE_CONTROL_DIR'
 
 export async function configuredRestoreControl(roots: RestoreConfiguration): Promise<string | undefined> {
-  const configured = process.env[RESTORE_CONTROL_ENV]?.trim()
+  const configured = migrationControlPath(process.env)
   if (!configured) return undefined
   requireMigration(process.platform === 'linux' && !!process.getuid?.() && path.resolve(configured) === configured
     && configured !== path.parse(configured).root && await realpath(configured) === configured,

@@ -1,3 +1,4 @@
+import { resolveManagedStorage } from './storageLayout.js'
 import { MIGRATION_SETUP_PATH } from '../shared/instanceMigration.js'
 import { acquireRuntimeInstanceWriterOwnership } from './migration/cutoverRuntime.js'
 import { isOnlineExportControl } from './migration/barrier.js'
@@ -37,6 +38,7 @@ export function serverPlugin(): Plugin {
   return {
     name: 'nuvyn-server',
     async configureServer(server) {
+      if (resolveManagedStorage(process.env)) throw new Error('managed-storage-requires-production-runtime')
       const writerOwnership = await acquireRuntimeInstanceWriterOwnership(CONTENT_DIR, getDataDir())
       try {
         // Keep dev startup on the same root initialization contract as

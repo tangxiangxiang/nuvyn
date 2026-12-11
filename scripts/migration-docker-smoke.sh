@@ -26,7 +26,7 @@ cleanup() {
         for (const entry of fs.readdirSync(root)) fs.rmSync(path.join(root, entry), {recursive:true,force:true});
       ' || status=1
   fi
-  docker volume rm "$session-data" "$session-work" "$session-target-vault" "$session-target-data" >/dev/null 2>&1 || status=1
+  docker volume rm "$session-data" "$session-work" "$session-target-vault" "$session-target-data" "$session-target-migration" >/dev/null 2>&1 || status=1
   rm -rf -- "$fixture" || status=1
   exit "$status"
 }
@@ -39,6 +39,7 @@ docker volume create "$session-data" >/dev/null
 docker volume create "$session-work" >/dev/null
 docker volume create "$session-target-vault" >/dev/null
 docker volume create "$session-target-data" >/dev/null
+docker volume create "$session-target-migration" >/dev/null
 common=(
   --read-only --user 1000:1000 --tmpfs /tmp:rw,size=32m --network none
   --security-opt no-new-privileges
@@ -144,42 +145,24 @@ for package in fixture.nuvyn online-fixture.nuvyn; do
     ' "$staged"
 done
 
-# The live paths must be directories *below* each private mounted parent;
-# replacing the Docker bind/volume mount point itself is not supported.
-for store in vault data; do
-  docker run --rm --read-only --user 1000:1000 --network none \
-    --mount "type=volume,src=$session-target-$store,dst=/app/data" "$image" node -e '
-      const fs = require("node:fs");
-      fs.chmodSync("/app/data", 0o700);
-      fs.mkdirSync("/app/data/instance", {mode: 0o700});
-      fs.writeFileSync("/app/data/instance/old.txt", "original isolated target");
-    '
-done
+# Production Compose and this target use the same root mounts and managed
+# layout. The image creates the paired private children before database open.
 cutover_mounts=(
   --read-only --user 1000:1000 --tmpfs /tmp:rw,size=32m --network none
   --security-opt no-new-privileges
-  --mount "type=volume,src=$session-target-vault,dst=/mnt/target-vault"
-  --mount "type=volume,src=$session-target-data,dst=/mnt/target-data"
+  --mount "type=volume,src=$session-target-vault,dst=/app/src/content"
+  --mount "type=volume,src=$session-target-data,dst=/app/data"
+  --mount "type=volume,src=$session-target-migration,dst=/app/migration"
   --mount "type=volume,src=$session-work,dst=/home/node"
 )
-cutover_control=/home/node/cutover/state
-docker run --rm "${cutover_mounts[@]}" "$image" node -e '
-  const fs = require("node:fs");
-  const assert = require("node:assert/strict");
-  for (const dir of ["/home/node/cutover", "/home/node/cutover/state"]) fs.mkdirSync(dir, {mode:0o700});
-  const mounts = fs.readFileSync("/proc/self/mountinfo", "utf8").split("\n").map(line => line.split(" "));
-  const ids = ["/mnt/target-vault", "/mnt/target-data"].map(target => mounts.find(line => line[4] === target)?.[0]);
-  assert.ok(ids.every(Boolean) && ids[0] !== ids[1], "target stores are independent container mount boundaries");
-'
-# First run on the blank isolated target checks the actual browser-facing
-# HTTP contract. Stop the target before the existing root replacement.
+cutover_vault=/app/src/content/.nuvyn-instance/active
+cutover_data=/app/data/.nuvyn-instance/active
 target_env=(
-  -e "NUVYN_MIGRATION_RESTORE_CONTROL_DIR=$cutover_control"
-  -e VAULT_DIR=/mnt/target-vault/instance -e NUVYN_E2E_DB_PATH=/mnt/target-data/instance/nuvyn.db
+  -e NUVYN_STORAGE_LAYOUT=managed -e NUVYN_MIGRATION_WORK_DIR=/app/migration/work
   -e NUVYN_PUBLIC_ORIGIN=http://127.0.0.1:3000
 )
 docker run -d --name "$session-restored" --hostname migration-isolated-target "${cutover_mounts[@]}" "${target_env[@]}" \
-  -e NUVYN_SETUP_TOKEN=synthetic-migration-http-bootstrap-only -e NUVYN_MIGRATION_WORK_DIR=/home/node/online "$image" >/dev/null
+  -e NUVYN_SETUP_TOKEN=synthetic-migration-http-bootstrap-only "$image" >/dev/null
 wait_for_health "$session-restored"
 docker exec "$session-restored" node --input-type=module -e '
   import assert from "node:assert/strict";
@@ -196,14 +179,32 @@ docker exec "$session-restored" node --input-type=module -e '
   const status = await fetch(base + "/api/auth/status");
   assert.deepEqual(await status.json(), {authenticated:false,setupRequired:true});
 '
+# Use an initialized target with real existing rows for the overwrite step.
+# Its standalone Setup credential is used only before replacement.
+docker exec "$session-restored" node --input-type=module -e '
+  import assert from "node:assert/strict";
+  import { writeFileSync, readFileSync } from "node:fs";
+  const root = "http://127.0.0.1:3000";
+  const ids = readFileSync("/proc/self/mountinfo", "utf8").split("\n").map(line => line.split(" "));
+  const mounted = ["/app/src/content", "/app/data", "/app/migration"].map(target => ids.find(line => line[4] === target)?.[0]);
+  assert.ok(mounted.every(Boolean) && new Set(mounted).size === 3);
+  for (const path of ["/app/src/content", "/app/data"]) {
+    writeFileSync(path + "/.nuvyn-instance/active/old.txt", "original isolated target");
+  }
+  const setup = await fetch(root + "/api/auth/setup", {method:"POST",
+     headers:{Origin:root,"Content-Type":"application/json"},
+     body:JSON.stringify({bootstrapToken:"synthetic-migration-http-bootstrap-only",
+       username:"old-target-owner",password:"synthetic-old-target-password-123"})});
+  assert.equal(setup.status, 201, await setup.clone().text());
+'
 docker stop "$session-restored" >/dev/null
 docker rm "$session-restored" >/dev/null
 result=$(
   printf '%s\n' 'synthetic-container-passphrase-only' |
-    docker run --rm -i "${cutover_mounts[@]}" -e "NUVYN_MIGRATION_RESTORE_CONTROL_DIR=$cutover_control" \
+    docker run --rm -i "${cutover_mounts[@]}" "${target_env[@]}" \
       "$image" node --import tsx server/migration/cli.ts apply-restore \
         --input /home/node/output/online-fixture.nuvyn --staging /home/node/staging \
-        --vault /mnt/target-vault/instance --data /mnt/target-data/instance \
+        --vault "$cutover_vault" --data "$cutover_data" \
         --stopped-isolated-target-confirmed --password-stdin
 )
 docker run --rm "${cutover_mounts[@]}" "$image" node --import tsx --input-type=module -e '
@@ -214,10 +215,11 @@ docker run --rm "${cutover_mounts[@]}" "$image" node --import tsx --input-type=m
   import { cutoverSlot } from "./server/migration/cutoverGate.ts";
   import { attachmentVaultKey } from "./server/attachments/storageIdentity.ts";
   assert.equal(JSON.parse(process.argv[1]).result, "restored");
-  const vault = "/mnt/target-vault/instance", data = "/mnt/target-data/instance";
+  const vault = "/app/src/content/.nuvyn-instance/active", data = "/app/data/.nuvyn-instance/active";
   for (const root of [vault, data]) {
     assert.equal(fs.readFileSync(path.join(cutoverSlot(root), "previous/old.txt"), "utf8"), "original isolated target");
     assert.ok(!fs.existsSync(path.join(cutoverSlot(root), "pending")));
+    assert.ok(!fs.existsSync(path.join(root, "old.txt")));
   }
   assert.match(fs.readFileSync(path.join(vault, "inbox/migration-fixture.md"), "utf8"), /Docker migration fixture/);
   const db = new D(path.join(data,"nuvyn.db"), {readonly:true,fileMustExist:true});
@@ -226,6 +228,7 @@ docker run --rm "${cutover_mounts[@]}" "$image" node --import tsx --input-type=m
     const file = fs.lstatSync(path.join(vault,row.path), {bigint:true});
     assert.deepEqual([row.vault_key,row.dev,row.ino,row.mtime], [attachmentVaultKey(vault),String(file.dev),String(file.ino),String(file.mtimeNs)]);
     assert.equal(db.prepare("SELECT COUNT(*) FROM auth_sessions WHERE revoked_at IS NULL").pluck().get(), 0);
+    assert.equal(db.prepare("SELECT username FROM users").pluck().get(), "migration-fixture");
   } finally { db.close(); }
 ' "$result"
 docker run -d --name "$session-restored" --hostname migration-isolated-target "${cutover_mounts[@]}" "${target_env[@]}" "$image" >/dev/null

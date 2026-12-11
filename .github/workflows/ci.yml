@@ -264,6 +264,14 @@ jobs:
           grep -F 'NUVYN_PUBLIC_ORIGIN: http://127.0.0.1:43123' <<<"$widened"
           explicit="$(NUVYN_PORT=43123 NUVYN_PUBLIC_ORIGIN=https://nuvyn.example.com docker compose config)"
           grep -F 'NUVYN_PUBLIC_ORIGIN: https://nuvyn.example.com' <<<"$explicit"
+          production="$(NUVYN_IMAGE=nuvyn-ci-smoke docker compose -f compose.production.yml config)"
+          grep -F 'NUVYN_STORAGE_LAYOUT: legacy' <<<"$production"
+          grep -F 'NUVYN_MIGRATION_WORK_DIR: /app/migration/work' <<<"$production"
+          grep -F 'target: /app/migration' <<<"$production"
+          managed="$(NUVYN_IMAGE=nuvyn-ci-smoke NUVYN_STORAGE_LAYOUT=managed docker compose -f compose.production.yml config)"
+          grep -F 'NUVYN_STORAGE_LAYOUT: managed' <<<"$managed"
+          grep -F 'target: /app/src/content' <<<"$managed"
+          grep -F 'target: /app/data' <<<"$managed"
 
       - name: Verify Docker build context exclusions
         shell: bash

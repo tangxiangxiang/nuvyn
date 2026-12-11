@@ -327,3 +327,33 @@ replace files. After starting the restored instance, sign in with the source
 Owner account. Old sessions are invalidated. Browser preflight is optional;
 when the target cannot run it, use the offline verifier and command directly.
 No network endpoint can replace either data root.
+
+## Production layout compatibility (option B)
+
+The standard Compose files leave existing instances in `legacy` mode. Their
+Vault bind path and `nuvyn-data` volume do not change. Compose supplies a
+separate private named migration volume at `/app/migration`; its `work`
+directory enables online export. None of that volume is included in a package.
+Work is not stored in the container's tmpfs.
+
+A fresh Linux target can opt into `NUVYN_STORAGE_LAYOUT=managed` using **empty,
+separate target mounts**, with the Vault bind directory owned by UID 1000.
+The existing mount destinations are now parents. Within each, the active root
+is `.nuvyn-instance/active`. Both private storage parents are bound by the
+same random identifier recorded in the independent migration control volume.
+A mismatched pair, missing control state, or existing legacy content fails
+closed. Provisioning does not move user data. If interrupted before initial
+provisioning can prove a pair, inspect the fresh mounts before retrying; the
+runtime does not adopt arbitrary partially created directories. Managed root
+renames still use the existing cutover journal and supported filesystems.
+Keep the control volume with the two managed mounts.
+
+Do not set managed mode on an existing legacy instance in place. To adopt
+managed storage, keep the legacy mounts unchanged, download an encrypted
+package, and use distinct fresh managed target mounts. Keep the previous
+deployment available until the restored instance has been checked. When a
+subsequent import targets a managed instance with existing data, the intended
+behavior is a complete replacement of both roots, never a merge, with the
+previous pair retained by the cutover protocol. The browser restore
+orchestrator and retained-generation lifecycle are separate acceptance gates;
+this layout layer does not make a Setup verification request apply a restore.

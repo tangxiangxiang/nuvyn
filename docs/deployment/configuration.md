@@ -119,3 +119,19 @@ path. Full workspace chat also requires function/tool calling support. A
 provider that only supports plain text may reject Nuvyn requests; Nuvyn keeps
 the failure visible rather than silently dropping tools or changing workspace
 mutation semantics.
+
+### Instance migration storage
+
+`NUVYN_STORAGE_LAYOUT` defaults to `legacy`; existing content and Data mounts
+are kept in place. The Compose-managed `nuvyn-migration` volume provides
+`/app/migration/work` (the default `NUVYN_MIGRATION_WORK_DIR`). It is outside
+both exported roots. Configure an alternative path only if it is mounted,
+owned by the service user, and separate from the authoritative stores.
+
+For a fresh non-root Linux restore target only, set
+`NUVYN_STORAGE_LAYOUT=managed` with an empty Vault bind directory and a new
+Data volume. Active data is in `.nuvyn-instance/active` inside each mount.
+Keep the migration volume attached; it holds the control state that binds the
+two stores. Advanced custom restore-control settings must refer to a private
+directory outside both authoritative roots. See
+[Production layout compatibility](../architecture/instance-migration.md#production-layout-compatibility-option-b).

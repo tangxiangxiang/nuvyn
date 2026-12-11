@@ -1,3 +1,6 @@
+import 'dotenv/config'
+import { resolveManagedStorage } from './storageLayout.js'
+import { assertNotManagedStorage, prepareManagedStorage } from './migration/managedStorage.js'
 import { acquireRuntimeInstanceWriterOwnership } from './migration/cutoverRuntime.js'
 import { startOnlineExportServing, stopOnlineExportServing } from './migration/routes.js'
 import { recoverOnlineWorkspace } from './migration/onlineWorkspace.js'
@@ -10,7 +13,6 @@ import { recoverNoteImport } from './noteImportTransaction.js'
 // (the router has a catch-all splat for /vault/:pathMatch(.*)*).
 //
 // Run with `tsx server/prod.ts` (or compile to JS first).
-import 'dotenv/config'
 import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { readFile } from 'node:fs/promises'
@@ -78,6 +80,9 @@ app.get('*', async (c) => {
 })
 
 // Lifetime ownership is acquired before any startup mutation or listener.
+const managedStorage = resolveManagedStorage(process.env)
+if (managedStorage) await prepareManagedStorage(managedStorage)
+else await assertNotManagedStorage([CONTENT_DIR, getDataDir()])
 const writerOwnership = await acquireRuntimeInstanceWriterOwnership(CONTENT_DIR, getDataDir())
 let stopLedgerMaintenance: (() => void) | undefined
 try {
