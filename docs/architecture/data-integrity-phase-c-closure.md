@@ -1,9 +1,13 @@
 # Data Integrity · Phase C Closure
 
+## CI #550 follow-up
+
+The Docker auth smoke retained SQLite but replaced the Vault with empty tmpfs on container restart. Startup correctly reported `storage-pairing-incomplete`. The fixture now retains both disposable roots and asserts the same paired UUID after each restart; production validation is unchanged. The next CI run is required for Docker verification.
+
 ## Scope and baseline
 
 - Baseline: `a02551a292676b0a711c4764fd149081e2518c0c`, [CI #549](https://github.com/tangxiangxiang/nuvyn/actions/runs/48732356589), 16/16.
-- Delivery: [draft verification PR #10](https://github.com/tangxiangxiang/nuvyn/pull/10), branch `verify/instance-migration-phase1a`. The delivery SHA is the commit that adds this document (`git log -1 --format=%H -- docs/architecture/data-integrity-phase-c-closure.md`); the exact SHA and workflow run are reported together after push.
+- Delivery: [draft verification PR #10](https://github.com/tangxiangxiang/nuvyn/pull/10), branch `verify/instance-migration-phase1a`. The delivery SHA is the original commit that adds this document (`git log --diff-filter=A -1 --format=%H -- docs/architecture/data-integrity-phase-c-closure.md`); the exact SHA and workflow run are reported together after push.
 - This change does not execute data repairs, remove historical registrations, modify the Owner’s existing Vault/DB, or deploy to NAS. Phase D waits for independent audit.
 
 ## Pairing protocol
