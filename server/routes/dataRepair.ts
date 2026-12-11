@@ -1,5 +1,5 @@
 import { Hono, type Handler } from 'hono'
-import { DATA_REPAIR_BACKUP_PATH, DATA_REPAIR_PLAN_PATH } from '../../shared/dataIntegrity.js'
+import { DATA_REPAIR_APPLY_PATH, DATA_REPAIR_BACKUP_PATH, DATA_REPAIR_CANDIDATES_PATH, DATA_REPAIR_MAX_BACKUP_BYTES, DATA_REPAIR_PLAN_PATH } from '../../shared/dataIntegrity.js'
 import { assertJsonContentType, readBoundedBody } from '../apiBody.js'
 import { ApiRequestError, apiErrorResponse } from '../apiErrors.js'
 import { getAuthRuntime } from '../auth/runtime.js'
@@ -18,7 +18,8 @@ const invalidRequest = () => new ApiRequestError('data-repair-invalid-request', 
 
 async function body(request: Request, signal: AbortSignal): Promise<Record<string, unknown>> {
   assertJsonContentType(request)
-  const bytes = await readBoundedBody(request, 8192, 'data-repair-request-too-large', 'Repair request is too large.', signal)
+  const max = new URL(request.url).pathname === DATA_REPAIR_APPLY_PATH ? Math.ceil(DATA_REPAIR_MAX_BACKUP_BYTES * 4 / 3) + 8192 : 8192
+  const bytes = await readBoundedBody(request, max, 'data-repair-request-too-large', 'Repair request is too large.', signal)
   try {
     const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalidRequest()
@@ -32,6 +33,8 @@ const responseCodes = new Set([
   'data-repair-issue-not-found', 'data-repair-backup-too-large', 'data-repair-plan-limit',
   'data-repair-plan-not-found', 'data-repair-plan-stale', 'instance-maintenance-busy',
   'data-repair-backup-unavailable', 'insufficient-space', 'data-repair-cancelled',
+  'data-repair-source-unverified', 'data-repair-source-not-previewed', 'data-repair-backup-mismatch',
+  'data-repair-parent-missing', 'data-repair-recovery-pending', 'data-repair-restore-verification-failed',
 ])
 
 const prepare: Handler<Env> = async c => {
@@ -56,19 +59,33 @@ const prepare: Handler<Env> = async c => {
       requireMigration(sessionValid(), 'auth-session-required')
       return c.json(plan)
     }
-    const { planId, ownerPassword, backupPassword, confirmed, externalWritersPaused, ...extra } = input
+    const { planId, ownerPassword, backupPassword, confirmed, externalWritersPaused, commitSha, savedBackup, backupSaved, ...extra } = input
+    if (typeof planId !== 'string' || !/^[a-f0-9-]{36}$/.test(planId)) throw invalidRequest()
+    const scope = { source, owner, planId, signal, sessionValid }
+    if (c.req.path === DATA_REPAIR_CANDIDATES_PATH) {
+      if (Object.keys(input).length !== 1) throw invalidRequest()
+      return c.json({ candidates: await preparation.candidates(scope) })
+    }
     delete input.ownerPassword
     delete input.backupPassword
-    if (Object.keys(extra).length || typeof planId !== 'string' || !/^[a-f0-9-]{36}$/.test(planId)
-      || typeof ownerPassword !== 'string' || typeof backupPassword !== 'string' || ownerPassword === backupPassword
-      || [...backupPassword].length < 12 || Buffer.byteLength(backupPassword) > 1024
+    if (Object.keys(extra).length || typeof ownerPassword !== 'string' || Buffer.byteLength(ownerPassword) > 1024
+      || commitSha !== undefined && (typeof commitSha !== 'string' || !/^[a-f0-9]{40}$/.test(commitSha))
       || confirmed !== true || externalWritersPaused !== true) throw invalidRequest()
     const workspace = getServingMigrationWorkspace()
     requireMigration(workspace, 'data-repair-backup-unavailable')
+    const authorize = () => auth.service.reauthenticateOwner(owner.user, owner.session, ownerPassword, signal)
+    if (c.req.path === DATA_REPAIR_APPLY_PATH) {
+      if (backupSaved !== true || backupPassword !== undefined || !commitSha || typeof savedBackup !== 'string'
+        || !/^[A-Za-z0-9+/]+={0,2}$/.test(savedBackup) || savedBackup.length % 4 !== 0) throw invalidRequest()
+      const backup = Buffer.from(savedBackup, 'base64')
+      requireMigration(backup.toString('base64') === savedBackup, 'data-repair-backup-mismatch')
+      return c.json(await preparation.restore({ ...scope, workspace, backup, commitSha, authorize }))
+    }
+    if (backupSaved !== undefined || savedBackup !== undefined || typeof backupPassword !== 'string'
+      || ownerPassword === backupPassword || [...backupPassword].length < 12 || Buffer.byteLength(backupPassword) > 1024) throw invalidRequest()
     const password = Buffer.from(backupPassword, 'utf8')
     try {
-      const backup = await preparation.backup({ source, owner, planId, workspace, password, signal, sessionValid,
-        authorize: () => auth.service.reauthenticateOwner(owner.user, owner.session, ownerPassword, signal) })
+      const backup = await preparation.backup({ ...scope, workspace, password, commitSha, authorize })
       requireMigration(sessionValid(), 'auth-session-required')
       return c.body(new Uint8Array(backup), 200, {
         'Content-Type': 'application/octet-stream', 'Content-Length': String(backup.length),
@@ -92,5 +109,7 @@ const prepare: Handler<Env> = async c => {
 
 routes.post(DATA_REPAIR_PLAN_PATH, prepare)
 routes.post(DATA_REPAIR_BACKUP_PATH, prepare)
+routes.post(DATA_REPAIR_CANDIDATES_PATH, prepare)
+routes.post(DATA_REPAIR_APPLY_PATH, prepare)
 
 export default routes

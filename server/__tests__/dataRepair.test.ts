@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
@@ -12,9 +12,14 @@ import { scanDataIntegrity } from '../dataIntegrity.js'
 import { MissingNoteRepairPreparation } from '../dataRepair.js'
 import { authenticateArchive } from '../migration/envelope.js'
 import { acquireOnlineWorkspace, recoverOnlineWorkspace, setServingMigrationWorkspace } from '../migration/onlineWorkspace.js'
+import { ensureNuvynVaultId, run } from '../history/git.js'
+import { finalizeHistoryMetadataCapture, historicalBodySha, markHistoryMetadataCaptureCommitted, prepareHistoryMetadataCapture } from '../history/metadataRevisions.js'
+import { enrollStoragePairing } from '../migration/pairing.js'
+import { acquireInstanceWriterOwnership } from '../vaultWriterOwnership.js'
+import { __setAtomicWriteTestHooksForTesting } from '../atomicTextWrite.js'
 import { hashPassword } from '../auth/password.js'
 import { closeAuthTestContext, createAuthenticatedTestContext } from './helpers/auth.js'
-import { DATA_REPAIR_BACKUP_PATH, DATA_REPAIR_PLAN_PATH } from '../../shared/dataIntegrity.js'
+import { DATA_REPAIR_APPLY_PATH, DATA_REPAIR_BACKUP_PATH, DATA_REPAIR_CANDIDATES_PATH, DATA_REPAIR_PLAN_PATH } from '../../shared/dataIntegrity.js'
 
 vi.mock('../db.js', async importOriginal => ({
   ...await importOriginal<typeof import('../db.js')>(), getDataDir: () => data,
@@ -70,6 +75,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   setServingMigrationWorkspace(undefined)
+  __setAtomicWriteTestHooksForTesting(null)
   db.close()
   await rm(root, { recursive: true, force: true })
 })
@@ -153,5 +159,114 @@ describe('repair plan and independent backup', () => {
     await recoverOnlineWorkspace({ directory: workspace, automatic: false }, source)
     await expect(lstat(lease.job)).rejects.toMatchObject({ code: 'ENOENT' })
     await expect(lstat(path.join(vault, resource))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+})
+
+async function historyFixture(covered = true, paired = true) {
+  if (paired) {
+    const lease = await acquireInstanceWriterOwnership(vault, data)
+    try { await enrollStoragePairing(db, vault, data, 'new-instance') }
+    finally { await lease.release() }
+  }
+  const git = async (...args: string[]) => {
+    const result = await run(vault, ['-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture',
+      '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args])
+    expect(result.status, result.stderr).toBe(0)
+    return result.stdout.trim()
+  }
+  await git('init')
+  const vaultId = await ensureNuvynVaultId(vault)
+  await mkdir(path.join(vault, 'inbox/nested'))
+  const raw = '# Archived source\n\n[[related]]\n'
+  await writeFile(path.join(vault, resource), raw)
+  const capture = covered ? prepareHistoryMetadataCapture({ db, vaultId, expectedParentSha: null,
+    paths: [resource], expectedHashes: { [resource]: historicalBodySha(raw) }, now: 1234 }) : null
+  await git('add', '--', resource)
+  await git('commit', '-m', 'Synthetic record')
+  const commitSha = await git('rev-parse', 'HEAD')
+  const treeSha = await git('rev-parse', 'HEAD^{tree}')
+  if (capture) {
+    await finalizeHistoryMetadataCapture({ db, repoRoot: vault, operationId: capture.operationId, commitSha, treeSha, parentSha: null })
+    markHistoryMetadataCaptureCommitted({ db, operationId: capture.operationId, commitSha })
+  }
+  await unlink(path.join(vault, resource))
+  return { commitSha, raw }
+}
+
+describe('identity-bound missing Note restore', () => {
+  it('previews real Git history, requires the exact verified backup, and restores only the original body via HTTP', async () => {
+    const { commitSha, raw } = await historyFixture(true, false)
+    const auth = createAuthenticatedTestContext({ db, passwordHash: await hashPassword(ownerPassword) })
+    setServingMigrationWorkspace({ directory: workspace, automatic: false })
+    const req = (route: string, value: object) => app.request(origin + route, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin, Cookie: auth.cookie },
+      body: JSON.stringify(value),
+    })
+    try {
+      const plan = await (await req(DATA_REPAIR_PLAN_PATH, { issueId: issue, resource })).json()
+      const values = { planId: plan.id, ownerPassword, confirmed: true, externalWritersPaused: true, commitSha }
+      expect((await req(DATA_REPAIR_BACKUP_PATH, { ...values, backupPassword })).status).toBe(409)
+      const found = await req(DATA_REPAIR_CANDIDATES_PATH, { planId: plan.id })
+      expect(found.status).toBe(200)
+      expect((await found.json()).candidates).toEqual([{ commitSha, source: 'git-history', resource, capturedAt: 1234,
+        sha256: historicalBodySha(raw), bytes: Buffer.byteLength(raw), preview: raw, previewTruncated: false }])
+      const encrypted = await req(DATA_REPAIR_BACKUP_PATH, { ...values, backupPassword })
+      expect(encrypted.status).toBe(200)
+      const backup = Buffer.from(await encrypted.arrayBuffer())
+      const apply = { ...values, savedBackup: backup.toString('base64'), backupSaved: true }
+      const wrong = Buffer.from(backup)
+      wrong[0] ^= 1
+      expect((await req(DATA_REPAIR_APPLY_PATH, { ...apply, savedBackup: wrong.toString('base64') })).status).toBe(409)
+      expect((await req(DATA_REPAIR_APPLY_PATH, { ...apply, backupSaved: false })).status).toBe(400)
+      expect((await req(DATA_REPAIR_APPLY_PATH, { ...apply, ownerPassword: 'wrong password' })).status).toBe(401)
+      await expect(lstat(path.join(vault, resource))).rejects.toMatchObject({ code: 'ENOENT' })
+      const before = db.prepare('SELECT * FROM documents').all()
+      const associations = db.prepare('SELECT * FROM document_tags').all()
+      const response = await req(DATA_REPAIR_APPLY_PATH, apply)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ result: 'note-body-restored', documentId: 'original-doc' })
+      expect(await readFile(path.join(vault, resource), 'utf8')).toBe(raw)
+      expect(db.prepare('SELECT * FROM documents').all()).toEqual(before)
+      expect(db.prepare('SELECT * FROM document_tags').all()).toEqual(associations)
+      expect(db.prepare('SELECT * FROM hidden_note_documents').all()).toEqual([{ document_id: 'original-doc' }])
+      expect((await scanDataIntegrity({ db, vault, data })).issues.some(item => item.id === issue)).toBe(false)
+      expect((await req(DATA_REPAIR_APPLY_PATH, apply)).status).toBe(409)
+    } finally { closeAuthTestContext(auth) }
+  })
+
+  it.each(['legacy', 'different-id', 'unreachable', 'bad-digest'] as const)('does not offer unproven Git history: %s', async scenario => {
+    const { commitSha } = await historyFixture(scenario !== 'legacy')
+    if (scenario === 'different-id') db.prepare("UPDATE history_metadata_revisions SET document_id='other', generation_id='other'").run()
+    if (scenario === 'bad-digest') db.prepare('UPDATE history_metadata_revisions SET body_sha=?').run('0'.repeat(64))
+    if (scenario === 'unreachable') {
+      // Create a different root commit and keep the original SHA unreachable.
+      const tree = (await run(vault, ['rev-parse', commitSha + '^{tree}'])).stdout.trim()
+      const other = await run(vault, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+        'commit-tree', tree, '-m', 'Other root'])
+      expect(other.status).toBe(0)
+      expect((await run(vault, ['update-ref', 'HEAD', other.stdout.trim(), commitSha])).status).toBe(0)
+    }
+    const service = new MissingNoteRepairPreparation()
+    const source = { db, vault, data }
+    const plan = await service.preview(source, owner, issue, resource, signal)
+    const candidates = service.candidates({ source, owner, planId: plan.id, signal, sessionValid: () => true })
+    if (scenario === 'bad-digest') await expect(candidates).rejects.toThrow('data-repair-source-unverified')
+    else await expect(candidates).resolves.toEqual([])
+  })
+
+  it.each(['before-apply', 'just-before-link'] as const)('keeps an unrelated file that appears %s', async when => {
+    const { commitSha } = await historyFixture()
+    const service = new MissingNoteRepairPreparation()
+    const source = { db, vault, data }
+    const plan = await service.preview(source, owner, issue, resource, signal)
+    const scope = { source, owner, planId: plan.id, signal, sessionValid: () => true }
+    await service.candidates(scope)
+    const options = { ...scope, commitSha, workspace, authorize: async () => {} }
+    const backup = await service.backup({ ...options, password: Buffer.from(backupPassword) })
+    const replacement = () => writeFile(path.join(vault, resource), '# unrelated replacement')
+    if (when === 'before-apply') await replacement()
+    else __setAtomicWriteTestHooksForTesting({ afterTemporaryCloseBeforeIdentity: replacement })
+    await expect(service.restore({ ...options, backup })).rejects.toThrow('data-repair-target-present')
+    expect(await readFile(path.join(vault, resource), 'utf8')).toBe('# unrelated replacement')
   })
 })

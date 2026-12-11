@@ -54,3 +54,18 @@ export interface MissingNoteRepairPlan {
   backupRequired: true
   appliesChanges: false
 }
+
+export const DATA_REPAIR_CANDIDATES_PATH = '/api/data-integrity/repair/candidates'
+export const DATA_REPAIR_APPLY_PATH = '/api/data-integrity/repair/apply'
+export const DATA_REPAIR_MAX_BACKUP_BYTES = 1024 * 1024
+
+export interface NoteRepairCandidate {
+  source: 'git-history'
+  resource: string
+  commitSha: string
+  capturedAt: number
+  sha256: string
+  bytes: number
+  preview: string
+  previewTruncated: boolean
+}

@@ -86,14 +86,12 @@ Instance Migration reuses this inspection for preflight and repeats checks on
 the captured snapshot. See [Instance Migration](instance-migration.md) for
 complete and partial package semantics and their restore restrictions.
 
-### Phase D: repair preparation (missing Note body)
+### Phase D: repair preparation and missing Note body restoration
 
 The authenticated repair preparation API previews one `document-file-missing`
 issue at a time. The plan describes restoring the body at its original
-path while keeping the original document ID and metadata. No endpoint in
-this checkpoint writes a repaired file, deletes an orphaned row, or
-authorizes a future write. Recovery-source discovery and actual restoration
-are separate steps.
+path while keeping the original document ID and metadata. Preparing a plan
+or backup does not write a Note body or delete an orphaned row.
 
 - `POST /api/data-integrity/repair/plan` accepts `issueId` and `resource` (the
   observed relative Note filename). The server rechecks the issue and binds the
@@ -115,11 +113,36 @@ are separate steps.
   purpose-marked child of the configured workspace. Only one backup uses that
   workspace at a time; temporary artifacts are cleared on exit or next
   startup. Keep the downloaded backup and password securely. This endpoint
-  returns bytes, not proof the client durably saved them. A future apply step
-  must enforce its own verified backup, confirmation, and immediate
-  revalidation before any write; it must not rely on a successful download
-  request as proof.
-- A genuinely unpaired legacy instance may prepare this read-only checkpoint;
-  mismatched, incomplete or unverifiable pairing does not qualify. This does
-  not grant a legacy instance complete export or future repair eligibility.
-  There is no new schema, Settings UI, or Migration protocol in this step.
+  returns bytes, not proof the client durably saved them. For a selected
+  Git candidate, apply requires an explicit save confirmation and the exact
+  encrypted bytes returned for that plan and candidate.
+- A genuinely unpaired legacy instance may restore an individual body only
+  when its identity-bearing Git evidence is valid. Mismatched, incomplete,
+  or unverifiable pairing blocks the flow. Restoration does not establish
+  pairing, prove any other record belongs to this Vault, or grant complete
+  export eligibility. There is no new schema, UI, or Migration protocol.
+
+`POST /api/data-integrity/repair/candidates` takes the plan ID. Discovery is
+read-only. It offers up to eight reachable, covered Git revisions of the same
+path and document generation, with captured time, SHA, byte size, and a bounded
+plain-text preview. It verifies the Vault history identity, captured tree,
+regular Git blob, the exact blob bytes and the coverage-record body digest.
+An old revision with only a matching filename is never offered. The attachment
+recycle bin is not a Note history source. Drafts, unverified standalone copies,
+and external backups are not accepted as body evidence by this API. This step
+does not import or search those backups, infer a renamed historical path,
+create missing parent folders, or create an empty placeholder.
+
+To select a candidate, pass its `commitSha` when requesting the backup. After
+saving that backup, call `POST /api/data-integrity/repair/apply` with `planId`,
+`commitSha`, `ownerPassword`, `confirmed: true`, `externalWritersPaused: true`,
+`backupSaved: true`, and the file's bytes in base64 as `savedBackup`. The server
+requires a second Owner password verification and checks that the uploaded
+bytes match the server-verified backup for this exact plan. It stages a
+durable encrypted copy before taking the maintenance and Vault write locks
+and rechecking the source, original rows, and destination. It publishes with
+an atomic create-only link and verifies the resulting bytes. It does not
+apply historic metadata or change Git or SQLite. It refreshes the link index
+and invalidates attachment references. An occupied target or pending recovery
+blocks the write. A consumed or expired plan must be rebuilt; unverified
+records are left untouched.

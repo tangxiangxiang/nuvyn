@@ -153,6 +153,18 @@ async function readVaultIdFile(filePath: string): Promise<string> {
   }
 }
 
+export async function readExistingNuvynVaultId(repoRoot: string): Promise<string | null> {
+  const filename = vaultIdPath(repoRoot)
+  try {
+    const directory = await fs.lstat(path.dirname(filename))
+    if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error('invalid history identity directory')
+    return await readVaultIdFile(filename)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
 export async function ensureNuvynVaultId(repoRoot: string): Promise<string> {
   const filePath = vaultIdPath(repoRoot)
   const directory = path.dirname(filePath)
