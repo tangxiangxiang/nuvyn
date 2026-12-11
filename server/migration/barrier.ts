@@ -1,3 +1,4 @@
+import { DATA_REPAIR_PLAN_PATH, DATA_REPAIR_BACKUP_PATH } from '../../shared/dataIntegrity.js'
 import { MIGRATION_EXPORT_PATH, MIGRATION_OWNER_RESTORE_PATH, MIGRATION_PREFLIGHT_PATH, MIGRATION_SETUP_RESTORE_PATH } from '../../shared/instanceMigration.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { MiddlewareHandler } from 'hono'
@@ -99,13 +100,18 @@ export function isBrowserRestoreConfirmation(method: string, path: string): bool
   return method === 'PUT' && (path === MIGRATION_SETUP_RESTORE_PATH || path === MIGRATION_OWNER_RESTORE_PATH)
 }
 
+export function isDataRepairPreparation(method: string, path: string): boolean {
+  return method === 'POST' && (path === DATA_REPAIR_PLAN_PATH || path === DATA_REPAIR_BACKUP_PATH)
+}
+
 export const instanceWriteBoundary: MiddlewareHandler = async (c, next) => {
-  // Health is a static liveness response. These exact export controls use
-  // read-only auth and do not mutate source storage; POST coordinates capture.
+  // Health is static. The exact maintenance control routes coordinate their
+  // own freeze; taking a request lease here would make that freeze reentrant.
   if ((c.req.method === 'GET' && c.req.path === '/api/health')
     || c.req.method === 'POST' && c.req.path === MIGRATION_PREFLIGHT_PATH
     || isOnlineExportControl(c.req.method, c.req.path)
-    || isBrowserRestoreConfirmation(c.req.method, c.req.path)) {
+    || isBrowserRestoreConfirmation(c.req.method, c.req.path)
+    || isDataRepairPreparation(c.req.method, c.req.path)) {
     return next()
   }
   const lease = instanceWriteBarrier.enterRequest()

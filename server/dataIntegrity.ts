@@ -45,7 +45,7 @@ function relativeResource(value: string): string {
   return value
 }
 
-function issueId(issue: IssueInput): string {
+export function dataIntegrityIssueId(issue: Pick<IssueInput, 'domain' | 'code' | 'resource'>): string {
   return createHash('sha256')
     .update(`${issue.domain}\0${issue.code}\0${issue.resource}`)
     .digest('hex')
@@ -72,7 +72,7 @@ export async function scanDataIntegrity(options: {
 
   function add(input: IssueInput): void {
     signal.throwIfAborted()
-    const id = issueId(input)
+    const id = dataIntegrityIssueId(input)
     const existing = issuesByKey.get(id)
     if (existing) {
       existing.occurrences += input.occurrences

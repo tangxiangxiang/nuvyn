@@ -40,3 +40,17 @@ export interface DataIntegrityReport {
   domains: DataIntegrityDomainSummary[]
   issues: DataIntegrityIssue[]
 }
+
+export const DATA_REPAIR_PLAN_PATH = '/api/data-integrity/repair/plan'
+export const DATA_REPAIR_BACKUP_PATH = '/api/data-integrity/repair/backup'
+
+export interface MissingNoteRepairPlan {
+  id: string
+  issueId: string
+  resource: string
+  operation: 'restore-missing-note-body'
+  expiresAt: number
+  impact: { documentRecords: 1; tags: number; body: 'missing' }
+  backupRequired: true
+  appliesChanges: false
+}

@@ -10,6 +10,7 @@ import { MigrationError, requireMigration } from './errors.js'
 const PURPOSES = {
   transfer: ['nuvyn-online-export-v1', 'Nuvyn online migration workspace v1\n'],
   restore: ['nuvyn-browser-restore-v1', 'Nuvyn browser restore workspace v1\n'],
+  repair: ['nuvyn-data-repair-v1', 'Nuvyn data repair workspace v1\n'],
 } as const
 const MARKER = '.owner'
 const JOB = 'active-job'
@@ -154,13 +155,30 @@ export async function acquireOnlineWorkspace(config: MigrationWorkspace, source:
 
 export async function recoverOnlineWorkspace(config: SelectedWorkspace | undefined, source: Source): Promise<void> {
   if (!config) return
+  let parent: string
   try {
-    if (config.automatic) await resolveWorkspaceParent(config, source, true)
-    const workspace = await acquireOnlineWorkspace(config, source)
-    try { await workspace.clean() } finally { await workspace.release() }
+    parent = await resolveWorkspaceParent(config, source, config.automatic)
   } catch (error) {
-    // Never log paths, configuration values, or arbitrary exception messages.
     reportWorkspaceUnavailable(error)
+    return
+  }
+  for (const purpose of ['transfer', 'repair'] as const) {
+    try {
+      // Do not create a repair workspace for installations that have never
+      // used it; restart only cleans an already provisioned repair job.
+      if (purpose === 'repair') {
+        const found = await lstat(path.join(parent, PURPOSES.repair[0])).then(() => true, error => {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+          throw error
+        })
+        if (!found) continue
+      }
+      const workspace = await acquireOnlineWorkspace(config, source, purpose)
+      try { await workspace.clean() } finally { await workspace.release() }
+    } catch (error) {
+      // Never log paths, configuration values, or arbitrary exceptions.
+      reportWorkspaceUnavailable(error)
+    }
   }
 }
 

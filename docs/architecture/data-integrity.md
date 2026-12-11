@@ -85,3 +85,41 @@ instance-specific evidence.
 Instance Migration reuses this inspection for preflight and repeats checks on
 the captured snapshot. See [Instance Migration](instance-migration.md) for
 complete and partial package semantics and their restore restrictions.
+
+### Phase D: repair preparation (missing Note body)
+
+The authenticated repair preparation API previews one `document-file-missing`
+issue at a time. The plan describes restoring the body at its original
+path while keeping the original document ID and metadata. No endpoint in
+this checkpoint writes a repaired file, deletes an orphaned row, or
+authorizes a future write. Recovery-source discovery and actual restoration
+are separate steps.
+
+- `POST /api/data-integrity/repair/plan` accepts `issueId` and `resource` (the
+  observed relative Note filename). The server rechecks the issue and binds the
+  result to the current Owner session for five minutes. The preview contains
+  only the planned action and affected counts, not metadata contents.
+- `POST /api/data-integrity/repair/backup` accepts the plan ID, Owner password,
+  distinct backup password (at least 12 characters), `confirmed: true` and
+  `externalWritersPaused: true`. Both endpoints require an allowed Origin.
+  The server re-authenticates the Owner and rechecks persisted rows, pairing,
+  storage generations and path absence while application writes are drained.
+  The session, expiry, and state are checked again before returning the backup.
+- The encrypted `.nuvyn-repair` download is limited to 1 MiB of plaintext and
+  holds the scoped plan, original document metadata, tag relationships and
+  hidden status, and expected physical/pairing evidence. The plaintext format
+  is versioned repair JSON, **not** a migration tar or a whole-instance backup.
+  The existing authenticated encryption envelope is reused; the server
+  decrypts and compares the result before releasing it.
+- Private temporary files live outside Vault and Data in a dedicated,
+  purpose-marked child of the configured workspace. Only one backup uses that
+  workspace at a time; temporary artifacts are cleared on exit or next
+  startup. Keep the downloaded backup and password securely. This endpoint
+  returns bytes, not proof the client durably saved them. A future apply step
+  must enforce its own verified backup, confirmation, and immediate
+  revalidation before any write; it must not rely on a successful download
+  request as proof.
+- A genuinely unpaired legacy instance may prepare this read-only checkpoint;
+  mismatched, incomplete or unverifiable pairing does not qualify. This does
+  not grant a legacy instance complete export or future repair eligibility.
+  There is no new schema, Settings UI, or Migration protocol in this step.
