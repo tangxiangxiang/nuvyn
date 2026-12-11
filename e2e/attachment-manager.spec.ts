@@ -246,7 +246,7 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     await expect(settings.locator('.attachment-manager')).toHaveCount(0)
     await expect(settings.locator('.settings-subnav button')).toHaveText([
       /^(文档元数据|Document metadata)$/,
-      /^(知识库完整性|Knowledge Integrity)$/,
+      /^(数据完整性|Data Integrity)$/,
       /^(实例迁移|Instance migration)$/,
     ])
     await expect(settings.getByRole('button', { name: /^(存储与附件|Storage & attachments)$/ })).toHaveCount(0)

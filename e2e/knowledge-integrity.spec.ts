@@ -16,7 +16,7 @@ async function openIntegrity(page: Page) {
   const category = settings.locator('.settings-category-select')
   if (await category.isVisible()) await category.selectOption('maintenance')
   else await settings.getByRole('button', { name: /^(数据与维护|Data & maintenance)$/ }).click()
-  await settings.getByRole('button', { name: /^(知识库完整性|Knowledge Integrity)$/ }).click()
+  await settings.getByRole('button', { name: /^(数据完整性|Data Integrity)$/ }).click()
   const trigger = settings.getByRole('button', { name: openLabel })
   await trigger.click()
   const dialog = page.getByTestId('knowledge-integrity-dialog')

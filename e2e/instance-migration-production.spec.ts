@@ -4,6 +4,7 @@ import { createServer } from 'node:net'
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout } from 'node:timers/promises'
+import { MIGRATION_PREFLIGHT_PATH } from '../shared/instanceMigration'
 
 const repo = path.resolve(import.meta.dirname, '..')
 const setupToken = 'synthetic-browser-migration-setup-token'
@@ -183,13 +184,24 @@ test('Settings exports only after failure recovery and the real browser saves a 
   const settings = page.locator('.settings-modal')
   await settings.locator('.settings-nav').getByRole('button', { name: /^(数据与维护|Data & maintenance)$/i }).click()
   await settings.getByRole('button', { name: /^(实例迁移|Instance migration)$/ }).click()
+  const checkAndChooseCompleteExport = async () => {
+    const checked = page.waitForResponse(r =>
+      new URL(r.url()).pathname === MIGRATION_PREFLIGHT_PATH && r.request().method() === 'POST')
+    await settings.getByRole('button', { name: /^(检查后导出|Check before export|重新检查|Check again)$/ }).click()
+    const response = await checked
+    expect(response.status(), await response.text()).toBe(200)
+    expect(await response.json()).toMatchObject({ completeExportAvailable: true, partialExportAvailable: false })
+    await settings.getByText(/^(完整导出|Complete export)$/).click()
+    await expect(settings.locator('#migration-owner-password')).toBeVisible()
+  }
   const prepare = async () => {
     await settings.locator('#migration-owner-password').fill(oldPassword)
     await settings.locator('#migration-package-password').fill(packagePassword)
     await settings.getByRole('checkbox', { name: /暂停 SMB|paused external writers/ }).check()
     await settings.getByRole('button', { name: /^(导出迁移包|Export package)$/ }).click()
   }
-  await expect(settings.locator('#migration-owner-password')).toBeVisible()
+  await expect(settings.locator('#migration-owner-password')).toHaveCount(0)
+  await checkAndChooseCompleteExport()
   await rm(path.join(target.directory, 'work'), { recursive: true })
   await prepare()
   await expect(settings.getByRole('alert')).toContainText(/暂存目录不存在|workspace is missing/)
@@ -197,6 +209,7 @@ test('Settings exports only after failure recovery and the real browser saves a 
   await page.evaluate(() => { Reflect.deleteProperty(window, 'showSaveFilePicker')
     Object.defineProperty(window, 'showSaveFilePicker', { value: undefined }) })
   await mkdir(path.join(target.directory, 'work'), { mode: 0o700 })
+  await checkAndChooseCompleteExport()
   await prepare()
   await expect(settings.getByRole('status').filter({ hasText: /已验证，可以保存|verified and ready to save/ })).toBeVisible()
   const transfer = page.waitForResponse(r => r.url().endsWith('/api/migration/exports') && r.request().method() === 'GET'

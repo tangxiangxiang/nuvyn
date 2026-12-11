@@ -186,7 +186,7 @@ docker exec "$session-restored" node --input-type=module -e '
       "X-Nuvyn-Package-Password": "synthetic-container-passphrase-only" },
   });
   assert.equal(check.status, 200, await check.clone().text());
-  assert.deepEqual(await check.json(), {result:"package-verified"});
+  assert.deepEqual(await check.json(), {result:"package-verified", completeness:"complete"});
   const status = await fetch(base + "/api/auth/status");
   assert.deepEqual(await status.json(), {authenticated:false,setupRequired:true});
 '
