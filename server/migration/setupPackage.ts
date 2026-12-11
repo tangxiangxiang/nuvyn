@@ -9,12 +9,12 @@ import { checkCsrfHeaders } from '../auth/csrf.js'
 import { getAuthRuntime } from '../auth/runtime.js'
 import { AuthServiceError } from '../auth/service.js'
 import { getDataDir } from '../db.js'
-import { readCanonicalEnv } from '../env.js'
 import { CONTENT_DIR } from '../paths.js'
 import { ENVELOPE_OVERHEAD_BYTES, MAX_ENVELOPE_BYTES } from './envelope.js'
 import { MigrationError, requireMigration } from './errors.js'
 import { requireCapacity } from './inventory.js'
-import { acquireOnlineWorkspace } from './onlineWorkspace.js'
+import { acquireOnlineWorkspace, getServingMigrationWorkspace, type MigrationWorkspace } from './onlineWorkspace.js'
+import { exportDiagnostic } from './exportDiagnostics.js'
 import { verifyPackage } from './package.js'
 
 export function shortSecret(headers: Headers, key: string, max: number): string {
@@ -44,7 +44,7 @@ export async function receivePackage(request: Request, job: string, size: number
 }
 
 export function createSetupPackageRoutes(deps: {
-  workDir: () => string | undefined
+  workDir: () => MigrationWorkspace | undefined
   startDisabled?: boolean
   roots: () => { vault: string; data: string }
 }) {
@@ -90,7 +90,11 @@ export function createSetupPackageRoutes(deps: {
       let workspace: Awaited<ReturnType<typeof acquireOnlineWorkspace>> | undefined
       try {
         requireMigration(password.length >= 12, 'invalid-setup-package-request')
-        workspace = await acquireOnlineWorkspace(workDir, deps.roots())
+        try { workspace = await acquireOnlineWorkspace(workDir, deps.roots()) }
+        catch (error) {
+          const diagnostic = exportDiagnostic('', 'preparing', error)
+          throw new MigrationError(diagnostic.code === 'insufficient-space' ? diagnostic.code : 'migration-workspace-unavailable')
+        }
         await workspace.clean()
         await mkdir(workspace.job, { mode: 0o700 })
         await requireCapacity(workspace.job, 3 * size + 32 * 1024 ** 2)
@@ -121,7 +125,7 @@ export function createSetupPackageRoutes(deps: {
         if (error.code === 'invalid-setup-package-request') return fail(error.code, 400)
         if (error.code === 'package-authentication-failed') return fail(error.code, 400)
         if (error.code === 'insufficient-space') return fail(error.code, 503)
-        if (error.code === 'unsafe-online-workspace' || error.code === 'online-workspace-release-failed') return fail('migration-workspace-unavailable', 503)
+        if (error.code === 'migration-workspace-unavailable' || error.code === 'online-workspace-release-failed') return fail('migration-workspace-unavailable', 503)
         return fail('migration-package-invalid', 400)
       }
       return fail('migration-verify-failed', 503)
@@ -141,7 +145,7 @@ export function createSetupPackageRoutes(deps: {
 
 export const setupPackages = createSetupPackageRoutes({
   startDisabled: true,
-  workDir: () => readCanonicalEnv(process.env, 'NUVYN_MIGRATION_WORK_DIR'),
+  workDir: getServingMigrationWorkspace,
   roots: () => ({ vault: CONTENT_DIR, data: getDataDir() }),
 })
 

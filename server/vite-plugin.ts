@@ -1,9 +1,9 @@
-import { resolveManagedStorage } from './storageLayout.js'
+import { migrationControlPath, resolveManagedStorage } from './storageLayout.js'
 import { MIGRATION_SETUP_PATH } from '../shared/instanceMigration.js'
 import { acquireRuntimeInstanceWriterOwnership } from './migration/cutoverRuntime.js'
 import { isOnlineExportControl } from './migration/barrier.js'
 import { startOnlineExportServing, stopOnlineExportServing } from './migration/routes.js'
-import { recoverOnlineWorkspace } from './migration/onlineWorkspace.js'
+import { DEFAULT_MIGRATION_WORKSPACE, recoverOnlineWorkspace, selectMigrationWorkspace } from './migration/onlineWorkspace.js'
 import { recoverNoteBatch } from './routes/noteBatch.js'
 import { recoverNoteImport } from './noteImportTransaction.js'
 import { Readable } from 'node:stream'
@@ -37,6 +37,7 @@ export function serverPlugin(): Plugin {
   let stopLedgerMaintenance: (() => void) | undefined
   return {
     name: 'nuvyn-server',
+    config: () => ({ server: { watch: { ignored: [`**/${DEFAULT_MIGRATION_WORKSPACE}`, `**/${DEFAULT_MIGRATION_WORKSPACE}/**`] } } }),
     async configureServer(server) {
       if (resolveManagedStorage(process.env)) throw new Error('managed-storage-requires-production-runtime')
       const writerOwnership = await acquireRuntimeInstanceWriterOwnership(CONTENT_DIR, getDataDir())
@@ -74,8 +75,11 @@ export function serverPlugin(): Plugin {
         console.log(`[nuvyn] tag identity health: ${JSON.stringify(tagIdentityHealth)}`)
         const tagUndoFoundationHealth = initializeTagUndoFoundationHealth(getDb())
         console.log(`[nuvyn] tag Undo foundation health: ${JSON.stringify(tagUndoFoundationHealth)}`)
-        await recoverOnlineWorkspace({ vault: CONTENT_DIR, data: getDataDir() })
-        startOnlineExportServing()
+        const workspace = selectMigrationWorkspace(process.env, {
+          projectRoot: server.config.root, control: migrationControlPath(process.env),
+        })
+        await recoverOnlineWorkspace(workspace, { vault: CONTENT_DIR, data: getDataDir() })
+        startOnlineExportServing(workspace)
         stopLedgerMaintenance = startLedgerRecycleBinMaintenance(getDb())
         server.middlewares.use(async (req, res, next) => {
           if (!req.url?.startsWith('/api/')) return next()

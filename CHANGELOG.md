@@ -5,7 +5,9 @@ the Nuvyn brand baseline may refer to Nuvyn as the historical product name.
 
 ## Unreleased
 
-- Added an internal offline instance snapshot, encrypted package export, and read-only validation tool. It does not provide online export or restore.
+- Added an internal offline instance snapshot, encrypted package export, and read-only validation tool.
+
+- Online instance migration discovers a private workspace by default in local development and standard Docker Compose, with an optional advanced override.
 
 ## Nuvyn v0.1.0-alpha.23 — 2026-12-09
 

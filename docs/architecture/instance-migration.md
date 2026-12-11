@@ -115,13 +115,23 @@ never pass it on argv or publish the package.
 
 ## Phase 1B: live export API
 
-Set server-only `NUVYN_MIGRATION_WORK_DIR` to an existing, dedicated,
-service-owned working directory entirely outside Vault and Data. The feature
-is disabled without this setting. For a non-root container with a read-only
-root, mount a third, appropriately sized writable volume, owned by the
-service UID, at the chosen path. Do not use the small `/tmp` tmpfs. On Windows
-configure private ACLs on the directory; chmod is not a Windows ACL control.
-Use trusted encrypted storage. Space, symlink and overlap checks still apply.
+Vite development creates a private, marked `.nuvyn-migration/` under the
+project root at startup. It is excluded from Git, the build context, Vite
+watching and the packaged Vault/Data. Both standard Compose files provision a
+persistent named volume at `/app/migration` with an existing non-root writable
+`work` directory. Do not use the container's small `/tmp` tmpfs.
+
+Server-only `NUVYN_MIGRATION_WORK_DIR` overrides the default. Point it to an
+existing, service-owned, writable directory outside Vault, Data and restore
+control. Invalid overrides are neither created nor silently replaced. Unknown
+pre-existing default directories are not adopted. Keep staging on trusted
+encrypted storage with adequate space for snapshot, verification and package
+copies; the task checks its required space separately. On Windows put the
+project or override on a private ACL-protected location; POSIX modes do not
+configure NTFS ACLs. Startup can continue normally when the optional
+workspace is unavailable; incomplete durable cutovers still fail closed.
+Only the marked transfer job is eligible for automatic cleanup, never the
+entire mount or any still-needed restore candidate.
 
 The same-origin `/api/migration/exports` endpoint supports:
 
@@ -300,7 +310,7 @@ outside this phase.
 ## Phase 3: browser entry points and offline handoff
 
 On the source, choose **Settings → Data & Maintenance → Instance migration**.
-When `NUVYN_MIGRATION_WORK_DIR` is configured, the Owner can re-authenticate,
+When the migration workspace is available, the Owner can re-authenticate,
 confirm external writers are paused, and download one encrypted package with a
 separate password. Leaving the section cancels a pending request. Browsers
 supporting a save-file picker stream to disk. The download fallback is limited
@@ -308,7 +318,7 @@ to 64 MiB; for larger packages use a streaming browser or the offline command
 above. Keep the package and its password separate.
 
 On an uninitialized isolated target, choose **Import from a migration package**
-on Setup. With an external `NUVYN_MIGRATION_WORK_DIR` and the one-time Setup
+on Setup. With an available migration workspace and the one-time Setup
 token, the browser can upload and verify the package. The verifier checks exact
 origin, shares the normal Setup attempt limit, admits one job at a time, checks
 declared and received size and available workspace, and uses the same

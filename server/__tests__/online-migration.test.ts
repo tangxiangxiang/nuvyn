@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
@@ -12,7 +12,9 @@ import { createAuthRuntime, installAuthRuntimeForTesting, resetAuthRuntimeForTes
 import { createSession } from '../auth/session.js'
 import { applyMigrations } from '../db.js'
 import { InstanceWriteBarrier, instanceWriteBarrier, instanceWriteBoundary, ONLINE_EXPORT_PATH } from '../migration/barrier.js'
-import { acquireOnlineWorkspace } from '../migration/onlineWorkspace.js'
+import {
+  acquireOnlineWorkspace, checkOnlineWorkspace, DEFAULT_MIGRATION_WORKSPACE, recoverOnlineWorkspace, selectMigrationWorkspace,
+} from '../migration/onlineWorkspace.js'
 import { MIGRATION_SETUP_PATH } from '../../shared/instanceMigration.js'
 import { createSetupPackageRoutes } from '../migration/setupPackage.js'
 import { withVerifiedCandidate } from '../migration/package.js'
@@ -85,6 +87,87 @@ afterEach(async () => {
   try {
     for (const action of cleanup.splice(0).reverse()) await action()
   } finally { resetAuthRuntimeForTesting() }
+})
+
+describe('migration workspace selection', () => {
+  async function workFixture() {
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'nuvyn-workspace-test-')))
+    cleanup.push(() => rm(root, { recursive: true, force: true }))
+    const source = { vault: path.join(root, 'vault'), data: path.join(root, 'data'), control: path.join(root, 'control') }
+    await Promise.all(Object.values(source).map(folder => mkdir(folder, { mode: 0o700 })))
+    return { root, source, selected: selectMigrationWorkspace({}, { projectRoot: root, control: source.control })! }
+  }
+
+  it('provisions a private default once and recovers only its recorded job', async () => {
+    const { root, source, selected } = await workFixture()
+    expect(selectMigrationWorkspace({})).toBeUndefined() // production needs a mounted path
+    expect(selected.directory).toBe(path.join(root, DEFAULT_MIGRATION_WORKSPACE))
+    await expect(checkOnlineWorkspace(selected, source)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(lstat(selected.directory)).rejects.toMatchObject({ code: 'ENOENT' })
+    await recoverOnlineWorkspace(selected, source)
+    expect(await checkOnlineWorkspace(selected, source)).toBe(selected.directory)
+    if (process.platform !== 'win32') expect((await lstat(selected.directory)).mode & 0o777).toBe(0o700)
+    const workspace = await acquireOnlineWorkspace(selected, source)
+    await mkdir(workspace.job, { mode: 0o700 })
+    await writeFile(path.join(workspace.job, 'partial'), 'isolated interrupted export')
+    await workspace.release()
+    const other = path.join(selected.directory, 'keep')
+    await writeFile(other, 'untouched')
+    await recoverOnlineWorkspace(selected, source)
+    await expect(lstat(workspace.job)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(other, 'utf8')).toBe('untouched')
+  })
+
+  it('never creates an invalid override or falls back to the default', async () => {
+    const { root, source, selected } = await workFixture()
+    const missing = path.join(root, 'missing')
+    const custom = selectMigrationWorkspace({ NUVYN_MIGRATION_WORK_DIR: missing }, { projectRoot: root })!
+    expect(custom).toMatchObject({ directory: missing, automatic: false })
+    await recoverOnlineWorkspace(custom, source)
+    await expect(checkOnlineWorkspace(custom, source)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(lstat(missing)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(lstat(selected.directory)).rejects.toMatchObject({ code: 'ENOENT' })
+    await writeFile(missing, 'not a directory')
+    await expect(checkOnlineWorkspace(custom, source)).rejects.toMatchObject({ code: 'unsafe-online-workspace' })
+    await rm(missing)
+    await mkdir(missing, { mode: 0o700 })
+    expect(await checkOnlineWorkspace(custom, source)).toBe(missing)
+  })
+
+  it('rejects both directions of root overlap, including restore control', async () => {
+    const { root, source } = await workFixture()
+    for (const directory of [root, source.vault, source.data, path.join(source.control, 'workspace')]) {
+      const selected = selectMigrationWorkspace({ NUVYN_MIGRATION_WORK_DIR: directory }, { control: source.control })!
+      await expect(checkOnlineWorkspace(selected, source)).rejects.toMatchObject({ code: 'overlapping-storage' })
+    }
+  })
+
+  it('does not adopt unmarked defaults or symbolic links to another root', async () => {
+    const { source, selected } = await workFixture()
+    await mkdir(selected.directory, { mode: 0o700 })
+    const other = path.join(selected.directory, 'existing')
+    await writeFile(other, 'not ours')
+    await recoverOnlineWorkspace(selected, source)
+    expect(await readdir(selected.directory)).toEqual(['existing'])
+    await rm(other)
+    await rmdir(selected.directory)
+    await symlink(source.vault, selected.directory, process.platform === 'win32' ? 'junction' : 'dir')
+    await recoverOnlineWorkspace(selected, source)
+    await expect(checkOnlineWorkspace(selected, source)).rejects.toMatchObject({ code: 'unsafe-online-workspace' })
+    expect(await readdir(source.vault)).toEqual([])
+  })
+
+  it.skipIf(process.platform === 'win32')('rejects directories with unsafe or missing POSIX permissions', async () => {
+    const { root, source } = await workFixture()
+    const work = path.join(root, 'work')
+    await mkdir(work, { mode: 0o700 })
+    for (const mode of [0o777, 0o500]) {
+      await chmod(work, mode)
+      await expect(checkOnlineWorkspace(work, source)).rejects.toMatchObject({ code: 'unsafe-online-workspace' })
+    }
+    await chmod(work, 0o700)
+    expect(await checkOnlineWorkspace(work, source)).toBe(work)
+  })
 })
 
 async function fixture(overrides: { sourceOverride?: () => void } = {}) {

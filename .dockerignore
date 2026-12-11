@@ -13,3 +13,6 @@ backups/
 .DS_Store
 .vscode
 .idea
+
+# Private, temporary local migration staging; never version or ship it.
+/.nuvyn-migration/

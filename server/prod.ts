@@ -1,13 +1,13 @@
 import 'dotenv/config'
-import { resolveManagedStorage } from './storageLayout.js'
+import { migrationControlPath, resolveManagedStorage } from './storageLayout.js'
 import { assertNotManagedStorage, prepareManagedStorage } from './migration/managedStorage.js'
 import { startBrowserRestore, stopBrowserRestore } from './migration/browserRestoreRoutes.js'
 import { finalizeBrowserRestoreRecovery, runConfirmedBrowserRestore } from './migration/browserRestoreCandidate.js'
 import { BROWSER_RESTORE_RESTART_EXIT } from './migration/restartProtocol.js'
-import { readCanonicalEnv } from './env.js'
+import { cutoverJournalExists } from './migration/cutoverJournal.js'
 import { acquireRuntimeInstanceWriterOwnership } from './migration/cutoverRuntime.js'
 import { startOnlineExportServing, stopOnlineExportServing } from './migration/routes.js'
-import { recoverOnlineWorkspace } from './migration/onlineWorkspace.js'
+import { checkOnlineWorkspace, recoverOnlineWorkspace, reportWorkspaceUnavailable, selectMigrationWorkspace } from './migration/onlineWorkspace.js'
 import { recoverNoteBatch } from './routes/noteBatch.js'
 import { recoverNoteImport } from './noteImportTransaction.js'
 // Production entry point. The dev server (server/vite-plugin.ts)
@@ -87,8 +87,22 @@ app.get('*', async (c) => {
 const managedStorage = resolveManagedStorage(process.env)
 if (managedStorage) await prepareManagedStorage(managedStorage)
 else await assertNotManagedStorage([CONTENT_DIR, getDataDir()])
-const workDir = readCanonicalEnv(process.env, 'NUVYN_MIGRATION_WORK_DIR')
-const managedRestore = managedStorage && workDir && process.send ? { target: managedStorage, workDir } : undefined
+const workspace = selectMigrationWorkspace(process.env, {
+  control: migrationControlPath(process.env),
+  ...(managedStorage ? { storeMounts: [managedStorage.vaultMount, managedStorage.dataMount] } : {}),
+})
+const managedRestore = managedStorage && workspace && process.send ? await (async () => {
+  // A durable cutover is not optional. Keep the established recovery
+  // behavior instead of downgrading a pending cutover to a capability error.
+  if (await cutoverJournalExists(managedStorage.control)) return { target: managedStorage, workDir: workspace.directory }
+  try {
+    const workDir = await checkOnlineWorkspace(workspace, managedStorage, 'restore')
+    return { target: managedStorage, workDir }
+  } catch (error) {
+    reportWorkspaceUnavailable(error)
+    return undefined
+  }
+})() : undefined
 const targetKeyEnv = {
   NUVYN_MASTER_KEY: process.env.NUVYN_MASTER_KEY,
   NUVYN_MASTER_KEY_FILE: process.env.NUVYN_MASTER_KEY_FILE,
@@ -145,8 +159,8 @@ try {
   console.log(`[nuvyn] tag identity health: ${JSON.stringify(tagIdentityHealth)}`)
   const tagUndoFoundationHealth = initializeTagUndoFoundationHealth(getDb())
   console.log(`[nuvyn] tag Undo foundation health: ${JSON.stringify(tagUndoFoundationHealth)}`)
-  await recoverOnlineWorkspace({ vault: CONTENT_DIR, data: getDataDir() })
-  startOnlineExportServing()
+  await recoverOnlineWorkspace(workspace, { vault: CONTENT_DIR, data: getDataDir() })
+  startOnlineExportServing(workspace)
   stopLedgerMaintenance = startLedgerRecycleBinMaintenance(getDb())
 
   const server = serve({ fetch: app.fetch, port: PORT, hostname: HOST }, (info) => {

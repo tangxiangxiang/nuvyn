@@ -207,6 +207,9 @@ jobs:
         # these two files to avoid competing KDF and filesystem workers.
         run: node node_modules/vitest/vitest.mjs run --maxWorkers=1 server/__tests__/instance-migration.test.ts server/__tests__/online-migration.test.ts
 
+      - name: Validate zero-configuration export via the real Vite server
+        run: node --import tsx scripts/migration-vite-export-smoke.mjs --default-workspace
+
       - name: Validate export via the real Windows Vite server
         if: runner.os == 'Windows'
         run: node --import tsx scripts/migration-vite-export-smoke.mjs
@@ -284,6 +287,7 @@ jobs:
           grep -Fx 'src/content/' .dockerignore
           grep -Fx 'backups/' .dockerignore
           grep -Fx 'data/' .dockerignore
+          grep -Fx '/.nuvyn-migration/' .dockerignore
 
       - name: Build production image
         run: docker build . -t nuvyn-ci-smoke
@@ -302,6 +306,11 @@ jobs:
           set -euo pipefail
           DOCKER_IMAGE=nuvyn-ci-smoke \
             npm run test:deployment-vault-lifecycle
+
+      - name: Verify standard Compose migration workspace and real export
+        env:
+          DOCKER_IMAGE: nuvyn-ci-smoke
+        run: bash scripts/migration-compose-workspace-smoke.sh
 
       - name: Run isolated offline, online, staged migration and cutover smoke
         env:

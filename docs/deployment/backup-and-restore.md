@@ -172,3 +172,14 @@ accepts one bounded line from a protected input stream, not an argument or
 environment variable. Do not use real passwords in shell commands, examples,
 or logs. See [the architecture](../architecture/instance-migration.md) for
 format limitations, staging and compatibility.
+
+
+## Online migration workspace
+
+Standard Compose and local Vite provide a dedicated workspace without user
+configuration. It is temporary staging, not a backup destination; the
+downloaded encrypted package is the artifact to retain. Allocate enough
+private, preferably encrypted disk space for snapshots and validation copies.
+Failed or interrupted exports only have their reserved transfer job cleaned
+on failure or recovery; do not erase the migration volume indiscriminately.
+For managed restore the volume also holds the durable restore-control state.

@@ -8,14 +8,12 @@ import { getAuthRuntime } from '../auth/runtime.js'
 import { findSessionById } from '../auth/session.js'
 import { AuthServiceError } from '../auth/service.js'
 import { getDataDir, getDb } from '../db.js'
-import { readCanonicalEnv } from '../env.js'
 import { CONTENT_DIR } from '../paths.js'
 import { instanceWriteBarrier, ONLINE_EXPORT_PATH } from './barrier.js'
 import { ENVELOPE_OVERHEAD_BYTES, MAX_ENVELOPE_BYTES } from './envelope.js'
-import { canonicalDir, separateRoots } from './inventory.js'
 import { exportDiagnostic, reportExportFailure, type ExportStage } from './exportDiagnostics.js'
 import { MigrationError, requireMigration } from './errors.js'
-import { acquireOnlineWorkspace } from './onlineWorkspace.js'
+import { acquireOnlineWorkspace, checkOnlineWorkspace, getServingMigrationWorkspace, setServingMigrationWorkspace, type MigrationWorkspace, type SelectedWorkspace } from './onlineWorkspace.js'
 import { exportCapturedPackage } from './package.js'
 import { captureLiveSnapshot } from './snapshot.js'
 import { setupPackages } from './setupPackage.js'
@@ -104,7 +102,7 @@ function openDownload(file: FileHandle, size: number, signal: AbortSignal, autho
 
 type Dependencies = {
   source: () => { vault: string; data: string; masterKeyEnv: Pick<NodeJS.ProcessEnv, 'NUVYN_MASTER_KEY' | 'NUVYN_MASTER_KEY_FILE'> }
-  workDir: () => string | undefined
+  workDir: () => MigrationWorkspace | undefined
   db: typeof getDb
   startDisabled?: boolean
 }
@@ -140,9 +138,7 @@ export function createOnlineExportRoutes(deps: Dependencies) {
       const work = serving && deps.workDir()
       if (!work) return c.json({ enabled: false, stage })
       try {
-        const directory = await canonicalDir(work)
-        const source = deps.source()
-        for (const root of [source.vault, source.data]) separateRoots(directory, await canonicalDir(root))
+        await checkOnlineWorkspace(work, deps.source())
         return c.json({ enabled: true, stage })
       } catch (error) {
         // Capability checks never create storage or emit repeated diagnostic
@@ -312,13 +308,14 @@ export const onlineExports = createOnlineExportRoutes({
     NUVYN_MASTER_KEY: process.env.NUVYN_MASTER_KEY,
     NUVYN_MASTER_KEY_FILE: process.env.NUVYN_MASTER_KEY_FILE,
   } }),
-  workDir: () => readCanonicalEnv(process.env, 'NUVYN_MIGRATION_WORK_DIR'),
+  workDir: getServingMigrationWorkspace,
   db: getDb,
   startDisabled: true,
 })
 
 /** Only the entry points that hold the source writer leases enable HTTP exports. */
-export function startOnlineExportServing(): void {
+export function startOnlineExportServing(workspace: SelectedWorkspace | undefined): void {
+  setServingMigrationWorkspace(workspace)
   instanceWriteBarrier.start()
   onlineExports.start()
   setupPackages.start()
@@ -329,6 +326,7 @@ export function startOnlineExportServing(): void {
 export async function stopOnlineExportServing(): Promise<void> {
   await Promise.all([onlineExports.stop(), setupPackages.stop()])
   await instanceWriteBarrier.stop(AbortSignal.timeout(20_000))
+  setServingMigrationWorkspace(undefined)
 }
 
 export default onlineExports.routes

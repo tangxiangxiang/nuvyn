@@ -125,8 +125,14 @@ mutation semantics.
 `NUVYN_STORAGE_LAYOUT` defaults to `legacy`; existing content and Data mounts
 are kept in place. The Compose-managed `nuvyn-migration` volume provides
 `/app/migration/work` (the default `NUVYN_MIGRATION_WORK_DIR`). It is outside
-both exported roots. Configure an alternative path only if it is mounted,
-owned by the service user, and separate from the authoritative stores.
+both exported roots. No environment variable or host-side directory setup is
+needed with current standard Compose. Local Vite development defaults to
+`.nuvyn-migration/` in the project root. Set `NUVYN_MIGRATION_WORK_DIR` only
+to override the default; a bad override disables migration, never falls back.
+For a custom Docker path, add a writable mount at that path in a Compose
+override, owned by the service user and separate from the authoritative stores
+and restore control. Changing the environment variable alone cannot make an
+unmounted path writable in the read-only container.
 
 For a fresh non-root Linux restore target only, set
 `NUVYN_STORAGE_LAYOUT=managed` with an empty Vault bind directory and a new
