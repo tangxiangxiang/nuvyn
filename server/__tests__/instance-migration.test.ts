@@ -470,46 +470,69 @@ describe('Instance Migration Phase 1A', () => {
     await expect(lstat(f.output)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('exports a precisely declared missing Note only after confirmation and stages the result as partial', async () => {
-    const f = await fixture()
-    const sourceDb = new Database(f.filename)
-    sourceDb.prepare('INSERT INTO documents(id,path,title,created_at,updated_at) VALUES(?,?,?,?,?)')
-      .run('missing-note-id', 'inbox/missing', 'Missing', 1, 1)
-    sourceDb.close()
+  describe('partial export with a missing Note', () => {
+    const suiteRoots: string[] = []
 
-    const inspectDb = new Database(f.filename, { readonly: true, fileMustExist: true })
-    let issueId: string
-    try {
-      const report = await scanDataIntegrity({ db: inspectDb, vault: f.source.vault, data: f.source.data })
-      const missing = report.issues.filter(issue => issue.domain === 'note' && issue.code === 'document-file-missing')
-      expect(report.complete).toBe(true)
-      expect(missing).toHaveLength(1)
-      issueId = missing[0]!.id
-    } finally { inspectDb.close() }
-
-    const options = { ...f, password, signal }
-    await expect(exportPackage(options)).rejects.toThrow('migration-partial-confirmation-required')
-    await expect(exportPackage({ ...options, confirmedPartialIssueIds: ['0'.repeat(24)] }))
-      .rejects.toThrow('migration-preflight-changed')
-    const manifest = await exportPackage({ ...options, confirmedPartialIssueIds: [issueId] })
-    if (manifest.version !== 2) throw new Error('expected a partial migration manifest')
-    expect(manifest).toMatchObject({ version: 2, completeness: 'partial', integrity: { issues: [
-      { domain: 'note', code: 'document-file-missing', resource: 'inbox/missing.md' },
-    ] } })
-    expect((await lstat(f.output)).size).toBeGreaterThan(0)
-    expect((await verifyPackage(f.output, f.workspace, password, signal)).integrity).toEqual(manifest.integrity)
-
-    const restoreWork = path.join(f.workspace, 'restore-stage')
-    await mkdir(restoreWork, { mode: 0o700 })
-    const staged = await stageRestorePackage(f.output, restoreWork, password, signal, {})
-    expect(staged).toMatchObject({ result: 'partial-package-staged', completeness: 'partial', issues: manifest.integrity.issues })
-    if (staged.result === 'partial-package-staged') {
-      await expect(lstat(path.join(staged.directory, 'vault/inbox/missing.md'))).rejects.toMatchObject({ code: 'ENOENT' })
-      const stagedDb = new Database(path.join(staged.directory, 'data/nuvyn.db'), { readonly: true })
+    async function seedMissingNote(roots = temp) {
+      const f = await fixture(roots)
+      const db = new Database(f.filename)
       try {
-        expect(stagedDb.prepare('SELECT path FROM documents WHERE id=?').pluck().get('missing-note-id')).toBe('inbox/missing')
-      } finally { stagedDb.close() }
+        db.prepare('INSERT INTO documents(id,path,title,created_at,updated_at) VALUES(?,?,?,?,?)')
+          .run('missing-note-id', 'inbox/missing', 'Missing', 1, 1)
+      } finally { db.close() }
+      return f
     }
+
+    it.each([
+      [undefined, 'migration-partial-confirmation-required'],
+      [['0'.repeat(24)], 'migration-preflight-changed'],
+    ] as const)('rejects unconfirmed or stale missing-item approval (%j)', async (ids, code) => {
+      const f = await seedMissingNote()
+      await expect(exportPackage({ ...f, password, signal, confirmedPartialIssueIds: ids })).rejects.toThrow(code)
+      await expect(lstat(f.output)).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+
+    describe('with an explicitly approved encrypted package', () => {
+      const expectedIssues = [{ domain: 'note', code: 'document-file-missing', resource: 'inbox/missing.md' }]
+      let f: Awaited<ReturnType<typeof fixture>>
+      let manifest: Awaited<ReturnType<typeof exportPackage>>
+
+      // Verify and stage the same immutable package in independent jobs.
+      // Neither test should perform a second encrypted export just to set up.
+      beforeAll(async () => {
+        f = await seedMissingNote(suiteRoots)
+        const db = new Database(f.filename, { readonly: true, fileMustExist: true })
+        let issueId: string
+        try {
+          const report = await scanDataIntegrity({ db, vault: f.source.vault, data: f.source.data })
+          const missing = report.issues.filter(issue => issue.domain === 'note' && issue.code === 'document-file-missing')
+          expect(report.complete).toBe(true)
+          expect(missing).toHaveLength(1)
+          issueId = missing[0]!.id
+        } finally { db.close() }
+        manifest = await exportPackage({ ...f, password, signal, confirmedPartialIssueIds: [issueId] })
+        expect(manifest).toMatchObject({ version: 2, completeness: 'partial', integrity: { issues: expectedIssues } })
+        expect((await lstat(f.output)).size).toBeGreaterThan(0)
+      })
+      afterAll(async () => { await removeFixtures(suiteRoots) })
+
+      it('independently verifies exactly the declared omission', async () => {
+        expect(await verifyPackage(f.output, f.workspace, password, signal)).toEqual(manifest)
+      })
+
+      it('stages as partial and preserves registration without inventing a Note file', async () => {
+        const restoreWork = path.join(f.workspace, 'restore-stage')
+        await mkdir(restoreWork, { mode: 0o700 })
+        const staged = await stageRestorePackage(f.output, restoreWork, password, signal, {})
+        expect(staged).toMatchObject({ result: 'partial-package-staged', completeness: 'partial', issues: expectedIssues })
+        if (staged.result !== 'partial-package-staged') throw new Error('expected a staged partial package')
+        await expect(lstat(path.join(staged.directory, 'vault/inbox/missing.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+        const stagedDb = new Database(path.join(staged.directory, 'data/nuvyn.db'), { readonly: true })
+        try {
+          expect(stagedDb.prepare('SELECT path FROM documents WHERE id=?').pluck().get('missing-note-id')).toBe('inbox/missing')
+        } finally { stagedDb.close() }
+      })
+    })
   })
 })
 

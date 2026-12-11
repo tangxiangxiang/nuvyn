@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { Hono } from 'hono'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { loadAuthConfig } from '../auth/config.js'
 import { authBoundary } from '../auth/middleware.js'
 import { hashPassword } from '../auth/password.js'
@@ -172,9 +172,9 @@ describe('migration workspace selection', () => {
   })
 })
 
-async function fixture(overrides: { sourceOverride?: () => void } = {}) {
+async function fixture(overrides: { sourceOverride?: () => void } = {}, disposers = cleanup) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'nuvyn-online-test-'))
-  cleanup.push(() => rm(dir, { recursive: true, force: true }))
+  disposers.push(() => rm(dir, { recursive: true, force: true }))
   const subs = { vault: path.join(dir, 'vault'), data: path.join(dir, 'data'), work: path.join(dir, 'work') }
   await Promise.all(Object.values(subs).map(x => mkdir(x, { mode: 0o700 })))
   await mkdir(path.join(subs.vault, 'inbox'))
@@ -182,7 +182,7 @@ async function fixture(overrides: { sourceOverride?: () => void } = {}) {
   const filename = path.join(subs.data, 'nuvyn.db')
   await writeFile(filename, emptyDatabaseBytes, { mode: 0o600 })
   const db = new Database(filename, { fileMustExist: true })
-  cleanup.push(() => { db.close() })
+  disposers.push(() => { db.close() })
   db.pragma('foreign_keys = ON')
   db.pragma('journal_mode = WAL')
   db.pragma('wal_autocheckpoint = 0')
@@ -196,7 +196,7 @@ async function fixture(overrides: { sourceOverride?: () => void } = {}) {
   installAuthRuntimeForTesting(runtime)
   const app = new Hono()
   const online = createOnlineExportRoutes({ source: () => { overrides.sourceOverride?.(); return { ...subs, masterKeyEnv: {} } }, workDir: () => subs.work, db: () => db })
-  cleanup.push(() => online.stop())
+  disposers.push(() => online.stop())
   app.use('/api/*', instanceWriteBoundary)
   app.use('/api/*', authBoundary)
   app.route('/', online.routes)
@@ -419,54 +419,82 @@ describe('online migration API', () => {
     } finally { warning.mockRestore() }
   })
 
-  it('streams an exported package into Setup for verification without importing into the running target', async () => {
-    const f = await fixture()
-    const beforeNote = await readFile(path.join(f.vault, 'inbox/online.md'), 'utf8')
-    const exported = await f.api('POST')
-    expect(exported.status).toBe(200)
-    const bytes = await exported.arrayBuffer()
-    const target = { vault: path.join(f.work, 'blank-vault'), data: path.join(f.work, 'blank-data') }
-    const privateWork = path.join(f.work, 'setup-private')
-    await Promise.all([...Object.values(target), privateWork].map(dir => mkdir(dir, { mode: 0o700 })))
-    const targetFilename = path.join(target.data, 'nuvyn.db')
-    await writeFile(targetFilename, emptyDatabaseBytes, { mode: 0o600 })
-    const targetDb = new Database(targetFilename, { fileMustExist: true })
-    cleanup.push(() => targetDb.close())
-    const bootstrapToken = 'synthetic-target-bootstrap-token-0123456789'
-    const runtime = createAuthRuntime({ db: targetDb, config: loadAuthConfig({ NUVYN_PUBLIC_ORIGIN: origin }),
-      env: { NUVYN_SETUP_TOKEN: bootstrapToken }, logger() {} })
-    resetAuthRuntimeForTesting()
-    installAuthRuntimeForTesting(runtime)
-    const setup = createSetupPackageRoutes({ workDir: () => privateWork, roots: () => target })
-    cleanup.push(() => setup.stop())
-    const app = new Hono()
-    app.use('/api/*', instanceWriteBoundary)
-    app.use('/api/*', authBoundary)
-    app.route('/', setup.routes)
-    const send = ({ token = bootstrapToken, password = packagePassword, requestOrigin = origin, packageBytes = bytes } = {}) =>
-      app.request(origin + MIGRATION_SETUP_PATH, { method: 'POST', body: packageBytes,
-        headers: { origin: requestOrigin, 'content-type': 'application/octet-stream',
-          'content-length': String(packageBytes.byteLength),
-          'x-nuvyn-setup-token': encodeURIComponent(token), 'x-nuvyn-package-password': encodeURIComponent(password) } })
+  describe('an authentic online export streamed into Setup', () => {
+    const sourceCleanup: typeof cleanup = []
+    let bytes: ArrayBuffer
+    let sourceNote: string
+    let beforeNote: string
 
-    expect((await send({ requestOrigin: 'https://other.invalid' })).status).toBe(403)
-    expect((await send({ token: 'invalid' })).status).toBe(401)
-    const result = await send()
-    expect(result.status, result.status === 200 ? 'verified' : await result.clone().text()).toBe(200)
-    expect(await result.json()).toEqual({ result: 'package-verified', completeness: 'complete' })
-    expect(result.headers.get('cache-control')).toBe('no-store')
-    expect(result.headers.get('set-cookie')).toBeNull()
-    const short = await send({ packageBytes: bytes.slice(0, 12) })
-    expect(short.status).toBe(413)
-    expect(await short.json()).toMatchObject({ code: 'invalid-package-size' })
-    expect(runtime.service.ownerExists()).toBe(false)
-    expect(await readdir(target.vault)).toEqual([])
-    expect(await readFile(path.join(f.vault, 'inbox/online.md'), 'utf8')).toBe(beforeNote)
-    await expect(lstat(path.join(privateWork, 'nuvyn-online-export-v1/active-job'))).rejects.toMatchObject({ code: 'ENOENT' })
-    targetDb.prepare("INSERT INTO users(id,username,username_normalized,password_hash,created_at,updated_at) VALUES(1,'owner','owner',?,1,1)")
-      .run(ownerPasswordHash)
-    targetDb.exec('INSERT INTO auth_instance VALUES(1,1,1,1)')
-    expect((await send()).status).toBe(409)
+    // Reuse bytes from one real authenticated HTTP export. Each test below
+    // has an independent target, workspace, auth runtime and request.
+    beforeAll(async () => {
+      const source = await fixture({}, sourceCleanup)
+      sourceNote = path.join(source.vault, 'inbox/online.md')
+      beforeNote = await readFile(sourceNote, 'utf8')
+      try {
+        const exported = await source.api('POST')
+        expect(exported.status).toBe(200)
+        bytes = await exported.arrayBuffer()
+        expect(bytes.byteLength).toBeGreaterThan(0)
+      } finally { resetAuthRuntimeForTesting() }
+    })
+    afterAll(async () => {
+      for (const action of sourceCleanup.splice(0).reverse()) await action()
+    })
+
+    async function setupTarget() {
+      const directory = await mkdtemp(path.join(os.tmpdir(), 'nuvyn-setup-test-'))
+      cleanup.push(() => rm(directory, { recursive: true, force: true }))
+      const target = { vault: path.join(directory, 'blank-vault'), data: path.join(directory, 'blank-data') }
+      const privateWork = path.join(directory, 'setup-private')
+      await Promise.all([...Object.values(target), privateWork].map(dir => mkdir(dir, { mode: 0o700 })))
+      const targetFilename = path.join(target.data, 'nuvyn.db')
+      await writeFile(targetFilename, emptyDatabaseBytes, { mode: 0o600 })
+      const db = new Database(targetFilename, { fileMustExist: true })
+      cleanup.push(() => db.close())
+      const bootstrapToken = 'synthetic-target-bootstrap-token-0123456789'
+      const runtime = createAuthRuntime({ db, config: loadAuthConfig({ NUVYN_PUBLIC_ORIGIN: origin }),
+        env: { NUVYN_SETUP_TOKEN: bootstrapToken }, logger() {} })
+      installAuthRuntimeForTesting(runtime)
+      const setup = createSetupPackageRoutes({ workDir: () => privateWork, roots: () => target })
+      cleanup.push(() => setup.stop())
+      const app = new Hono()
+      app.use('/api/*', instanceWriteBoundary)
+      app.use('/api/*', authBoundary)
+      app.route('/', setup.routes)
+      const send = ({ token = bootstrapToken, requestOrigin = origin, packageBytes = bytes } = {}) =>
+        app.request(origin + MIGRATION_SETUP_PATH, { method: 'POST', body: packageBytes,
+          headers: { origin: requestOrigin, 'content-type': 'application/octet-stream',
+            'content-length': String(packageBytes.byteLength),
+            'x-nuvyn-setup-token': encodeURIComponent(token), 'x-nuvyn-package-password': encodeURIComponent(packagePassword) } })
+      return { db, runtime, send, target, privateWork }
+    }
+
+    it('verifies the complete package without importing into the running target', async () => {
+      const { db, runtime, send, target, privateWork } = await setupTarget()
+      const result = await send()
+      expect(result.status, result.status === 200 ? 'verified' : await result.clone().text()).toBe(200)
+      expect(await result.json()).toEqual({ result: 'package-verified', completeness: 'complete' })
+      expect(result.headers.get('cache-control')).toBe('no-store')
+      expect(result.headers.get('set-cookie')).toBeNull()
+      expect(runtime.service.ownerExists()).toBe(false)
+      expect(await readdir(target.vault)).toEqual([])
+      expect(await readFile(sourceNote, 'utf8')).toBe(beforeNote)
+      await expect(lstat(path.join(privateWork, 'nuvyn-online-export-v1/active-job'))).rejects.toMatchObject({ code: 'ENOENT' })
+      db.prepare("INSERT INTO users(id,username,username_normalized,password_hash,created_at,updated_at) VALUES(1,'owner','owner',?,1,1)")
+        .run(ownerPasswordHash)
+      db.exec('INSERT INTO auth_instance VALUES(1,1,1,1)')
+      expect((await send()).status).toBe(409)
+    })
+
+    it('rejects invalid Origin, setup token and truncated uploads', async () => {
+      const { send } = await setupTarget()
+      expect((await send({ requestOrigin: 'https://other.invalid' })).status).toBe(403)
+      expect((await send({ token: 'invalid' })).status).toBe(401)
+      const short = await send({ packageBytes: bytes.slice(0, 12) })
+      expect(short.status).toBe(413)
+      expect(await short.json()).toMatchObject({ code: 'invalid-package-size' })
+    })
   })
 
   it('rejects write-producing GETs during draining, restricts cancellation to the creating session, and reopens writes', async () => {
