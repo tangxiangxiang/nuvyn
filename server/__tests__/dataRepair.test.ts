@@ -14,7 +14,7 @@ import { authenticateArchive } from '../migration/envelope.js'
 import { acquireOnlineWorkspace, recoverOnlineWorkspace, setServingMigrationWorkspace } from '../migration/onlineWorkspace.js'
 import { ensureNuvynVaultId, run } from '../history/git.js'
 import { finalizeHistoryMetadataCapture, historicalBodySha, markHistoryMetadataCaptureCommitted, prepareHistoryMetadataCapture } from '../history/metadataRevisions.js'
-import { enrollStoragePairing } from '../migration/pairing.js'
+import { enrollStoragePairing, PAIRING_VAULT_PATH } from '../migration/pairing.js'
 import { acquireInstanceWriterOwnership } from '../vaultWriterOwnership.js'
 import { __setAtomicWriteTestHooksForTesting } from '../atomicTextWrite.js'
 import { hashPassword } from '../auth/password.js'
@@ -70,6 +70,9 @@ beforeEach(async () => {
     INSERT INTO document_tags(document_id, tag_id) VALUES ('original-doc', 1);
     INSERT INTO hidden_note_documents(document_id) VALUES ('original-doc');
   `)
+  const lease = await acquireInstanceWriterOwnership(vault, data)
+  try { await enrollStoragePairing(db, vault, data, 'new-instance') }
+  finally { await lease.release() }
   issue = (await scanDataIntegrity({ db, vault, data })).issues.find(x => x.code === 'document-file-missing' && x.resource === resource)!.id
 })
 
@@ -162,12 +165,7 @@ describe('repair plan and independent backup', () => {
   })
 })
 
-async function historyFixture(covered = true, paired = true) {
-  if (paired) {
-    const lease = await acquireInstanceWriterOwnership(vault, data)
-    try { await enrollStoragePairing(db, vault, data, 'new-instance') }
-    finally { await lease.release() }
-  }
+async function historyFixture(covered = true) {
   const git = async (...args: string[]) => {
     const result = await run(vault, ['-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture',
       '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args])
@@ -195,7 +193,7 @@ async function historyFixture(covered = true, paired = true) {
 
 describe('identity-bound missing Note restore', () => {
   it('previews real Git history, requires the exact verified backup, and restores only the original body via HTTP', async () => {
-    const { commitSha, raw } = await historyFixture(true, false)
+    const { commitSha, raw } = await historyFixture()
     const auth = createAuthenticatedTestContext({ db, passwordHash: await hashPassword(ownerPassword) })
     setServingMigrationWorkspace({ directory: workspace, automatic: false })
     const req = (route: string, value: object) => app.request(origin + route, {
@@ -252,6 +250,17 @@ describe('identity-bound missing Note restore', () => {
     const candidates = service.candidates({ source, owner, planId: plan.id, signal, sessionValid: () => true })
     if (scenario === 'bad-digest') await expect(candidates).rejects.toThrow('data-repair-source-unverified')
     else await expect(candidates).resolves.toEqual([])
+  })
+
+  it('blocks repair when pairing is lost after preview', async () => {
+    const service = new MissingNoteRepairPreparation()
+    const source = { db, vault, data }
+    const plan = await service.preview(source, owner, issue, resource, signal)
+    db.prepare("DELETE FROM settings WHERE key='storage.pairing'").run()
+    await unlink(path.join(vault, PAIRING_VAULT_PATH))
+    await expect(service.candidates({ source, owner, planId: plan.id, signal, sessionValid: () => true }))
+      .rejects.toThrow('data-repair-storage-unverified')
+    await expect(service.preview(source, owner, issue, resource, signal)).rejects.toThrow('data-repair-storage-unverified')
   })
 
   it.each(['before-apply', 'just-before-link'] as const)('keeps an unrelated file that appears %s', async when => {

@@ -116,11 +116,7 @@ or backup does not write a Note body or delete an orphaned row.
   returns bytes, not proof the client durably saved them. For a selected
   Git candidate, apply requires an explicit save confirmation and the exact
   encrypted bytes returned for that plan and candidate.
-- A genuinely unpaired legacy instance may restore an individual body only
-  when its identity-bearing Git evidence is valid. Mismatched, incomplete,
-  or unverifiable pairing blocks the flow. Restoration does not establish
-  pairing, prove any other record belongs to this Vault, or grant complete
-  export eligibility. There is no new schema, UI, or Migration protocol.
+- Note repair requires paired storage throughout preparation and execution, in addition to document-specific Git evidence.
 
 `POST /api/data-integrity/repair/candidates` takes the plan ID. Discovery is
 read-only. It offers up to eight reachable, covered Git revisions of the same
@@ -195,3 +191,18 @@ package and cannot replace either store. There is no automatic rollback
 action or historical-row cleanup; no operation guesses an old Vault from a
 path digest. Re-run inspection after applying. Any remaining foreign
 registrations continue to block complete and partial export.
+
+### Offline verification and recovery of an attachment rebind
+
+Use an offline database and its paired Vault. Supply the saved attachment
+repair package and its password. The command reads the password from stdin
+(one line). Choose a **new directory** outside the Vault and database directory.
+
+```sh
+npx --no-install tsx scripts/recover-attachment-copy.ts /copy/data/nuvyn.db /copy/vault /backup/image.nuvyn-repair /review/restored < /private/repair-password
+```
+
+The resulting database copy contains the original registration. The input
+database and image files are preserved. Review the copy in isolation. A stale
+registration or conflicting trash record blocks recovery. Reversing a rebind
+restores the former Vault key and can reintroduce its integrity finding.

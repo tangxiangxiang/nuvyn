@@ -12,6 +12,7 @@ import { hashPassword } from '../auth/password.js'
 import { registerNoteImage } from '../attachments/trash.js'
 import { attachmentVaultKey } from '../attachments/storageIdentity.js'
 import { dataIntegrityIssueId, scanDataIntegrity } from '../dataIntegrity.js'
+import { recoverAttachmentCopy } from '../dataRepairRecovery.js'
 import { applyMigrations } from '../db.js'
 import { instanceWriteBoundary } from '../migration/barrier.js'
 import { authenticateArchive } from '../migration/envelope.js'
@@ -160,6 +161,18 @@ describe('verified attachment rebinding', () => {
     expect((await f.request(applyPath, apply)).status).toBe(409)
     const after = await scanDataIntegrity({ db: f.db, vault, data })
     expect(migrationEligibility(after).completeExportAvailable).toBe(true)
+    const copy = path.join(f.dir, 'restored-copy')
+    const restore = () => recoverAttachmentCopy(f.db.name, vault, backupFile, copy, Buffer.from(backupPassword))
+    const recovered = new Database(await restore(), { readonly: true })
+    try { expect(recovered.prepare('SELECT * FROM note_image_identity').all()).toEqual(before) }
+    finally { recovered.close() }
+    await expect(restore()).rejects.toMatchObject({ code: 'EEXIST' })
+    await rm(copy, { recursive: true })
+    const previous = f.db.prepare('SELECT mtime FROM note_image_identity').pluck().get() as string
+    f.db.prepare("UPDATE note_image_identity SET mtime='changed'").run()
+    await expect(restore()).rejects.toThrow('data-repair-plan-stale')
+    await expect(lstat(copy)).rejects.toMatchObject({ code: 'ENOENT' })
+    f.db.prepare('UPDATE note_image_identity SET mtime=?').run(previous)
     f.db.close()
     const outDir = path.join(f.dir, 're-export')
     await mkdir(outDir, { mode: 0o700 })

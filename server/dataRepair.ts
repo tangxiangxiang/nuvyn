@@ -49,7 +49,7 @@ async function evidence(source: Source, resource: string, signal: AbortSignal) {
   requireMigration(await realpath(db.name) === path.join(await realpath(data), DB_NAME), 'data-repair-storage-unverified')
   const pathname = resource.slice(0, -3)
   const pairing = await inspectStoragePairing(db, vault)
-  requireMigration(pairing.state === 'paired' || pairing.state === 'unpaired', 'data-repair-storage-unverified')
+  requireMigration(pairing.state === 'paired', 'data-repair-storage-unverified')
   const directory = async (filename: string, isDatabase = false) => {
     const stat = await lstat(filename, { bigint: true })
     requireMigration(isDatabase ? stat.isFile() && stat.nlink === 1n : stat.isDirectory(), 'data-repair-storage-unverified')
