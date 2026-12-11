@@ -4,6 +4,10 @@
 
 The Docker auth smoke retained SQLite but replaced the Vault with empty tmpfs on container restart. Startup correctly reported `storage-pairing-incomplete`. The fixture now retains both roots and asserts the same paired UUID after each restart. CI #551 then failed during host-side cleanup: the unprivileged GitHub runner could not remove the marker written by the container UID. The fixture now provisions two disposable Docker-managed named volumes and removes them through Docker after each run. Authentication assertions and production validation are unchanged. The next CI run is required for Docker verification.
 
+## Independent audit follow-up
+
+An invalid or unreadable pairing marker now blocks startup in both production and Vite before the normal writable database connection opens, so migrations, attachment cleanup, and Vault reconciliation cannot run. A read-only pairing probe distinguishes absent evidence on a legacy install from invalid evidence. Only a durable, generation-checked intent may be resumed before normal initialization. Trusted backup alternatives for legacy enrollment and the pre-intent fresh-install window were not changed. Local verification: 78 focused tests passed, server type checking passed, and real Vite rejected a corrupted marker before creating SQLite or seeding the Vault. The healthy Vite export still independently verified 772,148 bytes.
+
 ## Scope and baseline
 
 - Baseline: `a02551a292676b0a711c4764fd149081e2518c0c`, [CI #549](https://github.com/tangxiangxiang/nuvyn/actions/runs/48732356589), 16/16.

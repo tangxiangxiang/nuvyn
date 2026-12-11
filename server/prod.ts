@@ -1,6 +1,5 @@
-import { requireMigration } from './migration/errors.js'
 import 'dotenv/config'
-import { enrollStoragePairing, inspectStoragePairing, isFreshStorage, recoverStoragePairing } from './migration/pairing.js'
+import { prepareStoragePairingForStartup } from './migration/pairing.js'
 import { migrationControlPath, resolveManagedStorage } from './storageLayout.js'
 import { assertNotManagedStorage, prepareManagedStorage } from './migration/managedStorage.js'
 import { startBrowserRestore, stopBrowserRestore } from './migration/browserRestoreRoutes.js'
@@ -26,7 +25,7 @@ import path from 'node:path'
 import app from './index.ts'
 import { CONTENT_DIR } from './paths.ts'
 import { ensureInitialFolders } from './seed.ts'
-import { closeDb, getDataDir, getDb } from './db.ts'
+import { closeDb, getDataDir, getDatabasePath, getDb } from './db.ts'
 import { migrateVaultMetadata } from './metadataMigration.ts'
 import { initializeTagIdentityAndHealth } from './tagIdentityMigration.ts'
 import { initializeTagUndoFoundationHealth } from './tagUndoHealth.ts'
@@ -123,11 +122,7 @@ try {
   // before the HTTP server starts accepting requests. Idempotent — existing
   // folders and files are left alone; only missing roots are created.
   // See server/seed.ts for the rationale.
-  const freshStorage = await isFreshStorage(CONTENT_DIR, getDataDir())
-  await recoverStoragePairing(getDb(), CONTENT_DIR, getDataDir())
-  if (freshStorage) await enrollStoragePairing(getDb(), CONTENT_DIR, getDataDir(), 'new-instance')
-  const { state: pairingState } = await inspectStoragePairing(getDb(), CONTENT_DIR)
-  requireMigration(pairingState !== 'mismatched' && pairingState !== 'incomplete', 'storage-pairing-' + pairingState)
+  await prepareStoragePairingForStartup(CONTENT_DIR, getDataDir(), getDatabasePath(), getDb)
   await ensureInitialFolders(CONTENT_DIR)
   console.log(`[nuvyn] content dir: ${CONTENT_DIR}`)
 

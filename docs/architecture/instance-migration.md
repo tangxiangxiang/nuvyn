@@ -167,7 +167,7 @@ attachment data as the old inode or waive existing hash/generation checks.
 Both missing is **unpaired**; exactly one side or a pending enrollment is
 **incomplete**; unreadable or malformed evidence is **unverified**;
 contradictory valid records are **mismatched**. Only two equal valid records
-with no journal are **paired**. Incomplete or mismatched pairs stop startup
+with no journal are **paired**. Incomplete, mismatched or unverified pairs stop startup
 before mutation unless the original journal can be recovered; old unpaired
 instances still start normally. Only paired instances may create a complete
 package. Unpaired instances can create explicit non-restorable partial

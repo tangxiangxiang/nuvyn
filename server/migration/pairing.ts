@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { link, lstat, open, readdir, realpath } from 'node:fs/promises'
 import path from 'node:path'
-import type { Database as DatabaseT } from 'better-sqlite3'
+import Database, { type Database as DatabaseT } from 'better-sqlite3'
 import { captureDurableFile, removeCreatedDurableFile, writeCreateOnlyDurableFile } from '../durableCreateOnlyFile.js'
 import { captureDurableDirectoryIdentity, isDurableDirectoryIdentity, matchesDurableDirectoryIdentity, type DurableDirectoryIdentity } from '../durableDirectoryIdentity.js'
 import { syncVerifiedDirectory } from '../durableDirectorySync.js'
@@ -85,10 +85,10 @@ async function readMarker(vault: string): Promise<PairingIdentity | undefined> {
   }
 }
 
-export async function inspectStoragePairing(db: DatabaseT, vault: string): Promise<{ state: PairingState; identity?: PairingIdentity }> {
+export async function inspectStoragePairing(db: DatabaseT | undefined, vault: string): Promise<{ state: PairingState; identity?: PairingIdentity }> {
   try {
-    if (setting(db, PENDING) !== undefined) return { state: 'incomplete' }
-    const raw = setting(db, KEY)
+    if (db && setting(db, PENDING) !== undefined) return { state: 'incomplete' }
+    const raw = db ? setting(db, KEY) : undefined
     const sql = raw === undefined ? undefined : decode(raw)
     const file = await readMarker(vault)
     if (!sql && !file) return { state: 'unpaired' }
@@ -209,4 +209,46 @@ export async function enrollStoragePairing(db: DatabaseT, vault: string, data: s
   await checkpoint?.('journal-committed')
   await recoverStoragePairing(db, vault, data, checkpoint)
   return pending.identity
+}
+
+
+/** Called under both instance writer leases, before opening the application
+ * connection. Only recovery of a durable pending intent can write before
+ * the pairing is accepted. Do not run migrations or reconciliation on a
+ * database whose relationship to this Vault could not be verified. */
+export async function prepareStoragePairingForStartup(
+  vault: string, data: string, filename: string, openAppDatabase: () => DatabaseT,
+): Promise<void> {
+  const fresh = await isFreshStorage(vault, data)
+  let state: Awaited<ReturnType<typeof inspectStoragePairing>>
+  let pending = false
+  let probe: DatabaseT | undefined
+  try {
+    const stat = await lstat(filename).catch(error => {
+      if (!optionalMissing(error)) throw error
+    })
+    if (stat) {
+      requireMigration(stat.isFile() && stat.nlink === 1, 'storage-pairing-unverified')
+      probe = new Database(filename, { readonly: true, fileMustExist: true })
+      probe.pragma('trusted_schema = OFF')
+    }
+    // Old or just-created databases may not have run the first migration.
+    // An absent settings table cannot establish any SQLite-side pairing.
+    const hasSettings = probe?.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'settings'").get()
+    pending = Boolean(probe && hasSettings && setting(probe, PENDING) !== undefined)
+    state = await inspectStoragePairing(hasSettings ? probe : undefined, vault)
+  } catch (cause) {
+    throw new MigrationError('storage-pairing-unverified', { cause })
+  } finally { probe?.close() }
+  if (pending) {
+    // Open only the existing SQLite file. Do not run application migrations.
+    const recovery = new Database(filename, { fileMustExist: true })
+    try {
+      recovery.pragma('trusted_schema = OFF')
+      await recoverStoragePairing(recovery, vault, data)
+      state = await inspectStoragePairing(recovery, vault)
+    } finally { recovery.close() }
+  }
+  requireUsablePairing(state)
+  if (fresh) await enrollStoragePairing(openAppDatabase(), vault, data, 'new-instance')
 }

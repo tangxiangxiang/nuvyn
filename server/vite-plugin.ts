@@ -1,5 +1,4 @@
-import { requireMigration } from './migration/errors.js'
-import { enrollStoragePairing, inspectStoragePairing, isFreshStorage, recoverStoragePairing } from './migration/pairing.js'
+import { prepareStoragePairingForStartup } from './migration/pairing.js'
 import { migrationControlPath, resolveManagedStorage } from './storageLayout.js'
 import { MIGRATION_SETUP_PATH } from '../shared/instanceMigration.js'
 import { acquireRuntimeInstanceWriterOwnership } from './migration/cutoverRuntime.js'
@@ -19,7 +18,7 @@ import type { Plugin } from 'vite'
 import app from './index.ts'
 import { CONTENT_DIR } from './paths.ts'
 import { ensureInitialFolders } from './seed.ts'
-import { getDataDir, getDb } from './db.ts'
+import { getDataDir, getDatabasePath, getDb } from './db.ts'
 import { loadAuthConfig } from './auth/config.ts'
 import { initializeAuthRuntime } from './auth/runtime.ts'
 import { readCanonicalEnv } from './env.ts'
@@ -48,11 +47,7 @@ export function serverPlugin(): Plugin {
         // Keep dev startup on the same root initialization contract as
         // production. Seed is idempotent and runs before auth, recovery,
         // and metadata scans can observe the vault.
-        const freshStorage = await isFreshStorage(CONTENT_DIR, getDataDir())
-        await recoverStoragePairing(getDb(), CONTENT_DIR, getDataDir())
-        if (freshStorage) await enrollStoragePairing(getDb(), CONTENT_DIR, getDataDir(), 'new-instance')
-        const { state: pairingState } = await inspectStoragePairing(getDb(), CONTENT_DIR)
-        requireMigration(pairingState !== 'mismatched' && pairingState !== 'incomplete', 'storage-pairing-' + pairingState)
+        await prepareStoragePairingForStartup(CONTENT_DIR, getDataDir(), getDatabasePath(), getDb)
         await ensureInitialFolders(CONTENT_DIR)
         // Reconcile operations interrupted by a previous crash BEFORE any
         // /api request is served (see server/crashRecovery.ts). Never throws.
