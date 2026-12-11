@@ -84,6 +84,7 @@ COPY --from=build --chown=node:node /app/dist ./dist
 COPY --from=build --chown=node:node /app/server ./server
 COPY --from=build --chown=node:node /app/shared ./shared
 COPY --from=build --chown=node:node /app/package.json ./package.json
+COPY scripts/docker-entrypoint.sh ./docker-entrypoint.sh
 
 # data/ 放 SQLite 的 WAL；它包含 settings、加密 AI 凭据、会话历史和应用元数据。
 # src/content/ 是 markdown 笔记库 —— 两者在 docker-compose 里都挂成了卷。
@@ -98,7 +99,6 @@ EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:'+process.env.PORT+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
-ENTRYPOINT ["/usr/bin/tini", "--"]
-# The launcher runs legacy in-process. Managed mode forwards shutdown
-# signals and restarts only after a confirmed browser restore drains.
-CMD ["node", "--import", "tsx", "server/launch.ts"]
+ENTRYPOINT ["/bin/sh", "/app/docker-entrypoint.sh"]
+# The entrypoint preserves the direct Node child for legacy deployments.
+CMD ["node", "--import", "tsx", "server/prod.ts"]

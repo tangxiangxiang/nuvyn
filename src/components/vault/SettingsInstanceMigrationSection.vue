@@ -4,18 +4,22 @@ import { NButton, NCheckbox, NInput } from 'naive-ui'
 import InstanceBrowserRestore from '../InstanceBrowserRestore.vue'
 import { useI18n } from '../../composables/useI18n'
 import {
-  chooseMigrationDestination, downloadMigrationExport, getMigrationExportEnabled, migrationExportErrorKey, getBrowserRestoreAvailability,
+  cancelPreparedMigrationExport, chooseMigrationDestination, downloadPreparedMigrationExport,
+  getMigrationExportEnabled, migrationExportErrorKey, getBrowserRestoreAvailability, prepareMigrationExport,
+  InstanceMigrationError, type PreparedMigrationExport,
 } from '../../lib/instance-migration'
 
 const { t } = useI18n()
 const available = ref<boolean | null>(null)
 const canRestore = ref(false)
 const retainedRollback = ref(false)
-const availabilityError = ref(false)
+const availabilityError = ref('')
 const ownerPassword = ref('')
 const packagePassword = ref('')
 const paused = ref(false)
 const busy = ref(false)
+const prepared = ref<PreparedMigrationExport>()
+const destinationMayBeEmpty = ref(false)
 const notice = ref('')
 const failed = ref(false)
 const lifetime = new AbortController()
@@ -23,12 +27,13 @@ let request: AbortController | undefined
 
 async function checkAvailable() {
   available.value = null
-  availabilityError.value = false
+  availabilityError.value = ''
   try {
     const enabled = await getMigrationExportEnabled(lifetime.signal)
     if (!lifetime.signal.aborted) available.value = enabled
-  } catch {
-    if (!lifetime.signal.aborted) availabilityError.value = true
+  } catch (error) {
+    if (!lifetime.signal.aborted) availabilityError.value = error instanceof InstanceMigrationError && error.code !== 'unavailable'
+      ? t(migrationExportErrorKey(error)) : t('migration.unavailable')
   }
 }
 
@@ -36,6 +41,7 @@ async function start() {
   if (!available.value || busy.value || !paused.value || !ownerPassword.value) return
   notice.value = ''
   failed.value = false
+  destinationMayBeEmpty.value = false
   if ([...packagePassword.value].length < 12 || new TextEncoder().encode(packagePassword.value).length > 1024
     || packagePassword.value === ownerPassword.value) {
     failed.value = true
@@ -50,10 +56,12 @@ async function start() {
   packagePassword.value = ''
   paused.value = false
   try {
-    const target = await chooseMigrationDestination()
-    current.signal.throwIfAborted()
-    await downloadMigrationExport(credentials, target, current.signal)
-    if (!current.signal.aborted) notice.value = t('migration.download_ready')
+    const job = await prepareMigrationExport(credentials, current.signal)
+    if (current.signal.aborted) void cancelPreparedMigrationExport(job).catch(() => {})
+    else {
+      prepared.value = job
+      notice.value = t('migration.save_ready')
+    }
   } catch (error) {
     if (!current.signal.aborted && !(error instanceof DOMException && error.name === 'AbortError')) {
       failed.value = true
@@ -69,8 +77,47 @@ async function start() {
   }
 }
 
+function discardPrepared() {
+  const job = prepared.value
+  prepared.value = undefined
+  if (job) void cancelPreparedMigrationExport(job).catch(() => {})
+}
+
+async function save() {
+  if (!prepared.value || busy.value) return
+  const job = prepared.value
+  const current = new AbortController()
+  request = current
+  busy.value = true
+  failed.value = false
+  notice.value = ''
+  destinationMayBeEmpty.value = false
+  let picked = false
+  try {
+    // This is a new user gesture, after the server has verified the package.
+    const target = await chooseMigrationDestination()
+    picked = Boolean(target)
+    current.signal.throwIfAborted()
+    await downloadPreparedMigrationExport(job, target, current.signal)
+    notice.value = t('migration.download_ready')
+  } catch (error) {
+    destinationMayBeEmpty.value = picked && !lifetime.signal.aborted
+    if (!current.signal.aborted && !(error instanceof DOMException && error.name === 'AbortError')) {
+      failed.value = true
+      notice.value = t(migrationExportErrorKey(error))
+    } else if (!lifetime.signal.aborted) notice.value = t('migration.cancelled')
+  } finally {
+    discardPrepared()
+    if (request === current) {
+      request = undefined
+      busy.value = false
+    }
+  }
+}
+
 function cancel() {
   request?.abort()
+  discardPrepared()
   notice.value = t('migration.cancelled')
 }
 
@@ -86,6 +133,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   lifetime.abort()
   request?.abort()
+  discardPrepared()
 })
 </script>
 
@@ -93,10 +141,14 @@ onBeforeUnmount(() => {
   <section class="instance-migration" aria-labelledby="instance-migration-title">
     <h3 id="instance-migration-title">{{ t('migration.export_title') }}</h3>
     <p>{{ t('migration.export_description') }}</p>
-    <p v-if="availabilityError" role="alert">{{ t('migration.unavailable') }}
+    <p v-if="availabilityError" role="alert">{{ availabilityError }}
       <NButton text @click="checkAvailable">{{ t('migration.retry') }}</NButton>
     </p>
     <p v-else-if="available === false">{{ t('migration.export_disabled') }}</p>
+    <div v-else-if="available && prepared" class="instance-migration-actions">
+      <NButton type="primary" :loading="busy" :disabled="busy" @click="save">{{ t('migration.save_export') }}</NButton>
+      <NButton @click="cancel">{{ t('migration.cancel') }}</NButton>
+    </div>
     <form v-else-if="available" :aria-busy="busy" @submit.prevent="start">
       <label for="migration-owner-password">{{ t('migration.owner_password') }}</label>
       <NInput v-model:value="ownerPassword" type="password" :disabled="busy"
@@ -113,6 +165,7 @@ onBeforeUnmount(() => {
       </div>
     </form>
     <p v-if="notice" :role="failed ? 'alert' : 'status'">{{ notice }}</p>
+    <p v-if="destinationMayBeEmpty">{{ t('migration.empty_destination_hint') }}</p>
   </section>
   <section v-if="canRestore || retainedRollback" class="instance-migration instance-restore-section" aria-labelledby="instance-restore-title">
     <h3 id="instance-restore-title">{{ t('migration.restore_title') }}</h3>

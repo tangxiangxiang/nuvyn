@@ -92,7 +92,8 @@ async function choosePackage(page: Page, prefix: string) {
   await page.locator(`#${prefix}-package`).fill(packagePassword)
   await page.getByRole('button', { name: /^(验证迁移包|Verify package)$/ }).click()
   await expect(page.getByRole('status').filter({ hasText: /验证通过|Package verified/ })).toBeVisible()
-  await page.getByRole('checkbox', { name: /暂停 SMB|paused external writers/ }).check()
+  const form = page.locator('.browser-restore form')
+  await form.getByRole('checkbox', { name: /暂停 SMB|paused external writers/ }).check()
 }
 
 async function signIn(page: Page, username: string, password: string) {
@@ -123,7 +124,10 @@ test('Setup imports a real package into a fresh managed production instance', as
   await page.locator('#setup-token').fill(setupToken)
   await page.getByRole('button', { name: /从迁移包导入|Import from a migration package/ }).click()
   await choosePackage(page, 'setup-restore')
+  const confirmation = page.waitForResponse(r => r.url().endsWith('/api/migration/setup-restore') && r.request().method() === 'PUT')
   await page.getByRole('button', { name: /^(确认导入|Confirm import)$/ }).click()
+  const accepted = await confirmation
+  expect(accepted.status()).toBe(202)
   await assertRestored(page, target.origin)
 })
 
@@ -139,7 +143,9 @@ test('Settings verifies Owner and replaces an initialized instance without mergi
   await expect(page.locator('.vault')).toBeVisible()
   await page.locator('.navbar [data-testid="account-button"]').click()
   await page.getByTestId('account-settings').click()
-  await page.getByRole('button', { name: /^(实例迁移|Instance migration)$/ }).click()
+  const settings = page.locator('.settings-modal')
+  await settings.locator('.settings-nav').getByRole('button', { name: /^(数据与维护|Data and maintenance|Data & maintenance)$/i }).click()
+  await settings.getByRole('button', { name: /^(实例迁移|Instance migration)$/ }).click()
   await choosePackage(page, 'owner-restore')
   await page.locator('#owner-restore-owner').fill('wrong-owner-password')
   const replace = page.getByRole('button', { name: /确认覆盖此实例|Replace this instance/ })
@@ -154,4 +160,63 @@ test('Settings verifies Owner and replaces an initialized instance without mergi
     expect(slot).toBeTruthy()
     expect((await readFile(path.join(parent!, slot!, 'previous', previous!), 'utf8')).length).toBeGreaterThan(0)
   }
+})
+
+test('Settings exports only after failure recovery and the real browser saves a verified package', async ({ page }) => {
+  const target = await start('export', 'legacy')
+  const note = path.join(target.directory, 'src/content/inbox/export-fixture.md')
+  await writeFile(note, '# Browser export fixture\n')
+  await setup(target.origin, 'export-owner', oldPassword)
+  let pickerCalls = 0
+  await page.exposeFunction('recordUnexpectedPicker', () => { pickerCalls++ })
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'showSaveFilePicker', { configurable: true, value: () => {
+      void (window as Window & { recordUnexpectedPicker(): Promise<void> }).recordUnexpectedPicker()
+      throw new Error('Picker must not be opened before validation')
+    } })
+  })
+  await page.goto(target.origin)
+  await signIn(page, 'export-owner', oldPassword)
+  await expect(page.locator('.vault')).toBeVisible()
+  await page.locator('.navbar [data-testid="account-button"]').click()
+  await page.getByTestId('account-settings').click()
+  const settings = page.locator('.settings-modal')
+  await settings.locator('.settings-nav').getByRole('button', { name: /^(数据与维护|Data & maintenance)$/i }).click()
+  await settings.getByRole('button', { name: /^(实例迁移|Instance migration)$/ }).click()
+  const prepare = async () => {
+    await settings.locator('#migration-owner-password').fill(oldPassword)
+    await settings.locator('#migration-package-password').fill(packagePassword)
+    await settings.getByRole('checkbox', { name: /暂停 SMB|paused external writers/ }).check()
+    await settings.getByRole('button', { name: /^(导出迁移包|Export package)$/ }).click()
+  }
+  await expect(settings.locator('#migration-owner-password')).toBeVisible()
+  await rm(path.join(target.directory, 'work'), { recursive: true })
+  await prepare()
+  await expect(settings.getByRole('alert')).toContainText(/暂存目录不存在|workspace is missing/)
+  expect(pickerCalls).toBe(0)
+  await page.evaluate(() => { Reflect.deleteProperty(window, 'showSaveFilePicker')
+    Object.defineProperty(window, 'showSaveFilePicker', { value: undefined }) })
+  await mkdir(path.join(target.directory, 'work'), { mode: 0o700 })
+  await prepare()
+  await expect(settings.getByRole('status').filter({ hasText: /已验证，可以保存|verified and ready to save/ })).toBeVisible()
+  const transfer = page.waitForResponse(r => r.url().endsWith('/api/migration/exports') && r.request().method() === 'GET'
+    && 'x-nuvyn-export-id' in r.request().headers())
+  const downloading = page.waitForEvent('download')
+  await settings.getByRole('button', { name: /^(保存迁移包|Save migration package)$/ }).click()
+  const [response, download] = await Promise.all([transfer, downloading])
+  const result = path.join(target.directory, 'browser.nuvyn')
+  await download.saveAs(result)
+  expect(await download.failure()).toBeNull()
+  expect((await lstat(result)).size).toBe(Number((await response.allHeaders())['content-length']))
+  const verification = path.join(target.directory, 'independent')
+  await mkdir(verification, { mode: 0o700 })
+  const child = spawn(process.execPath, ['--import', import.meta.resolve('tsx'), path.join(repo, 'server/migration/cli.ts'),
+    'verify', '--input', result, '--staging', verification, '--password-stdin'], { stdio: ['pipe', 'pipe', 'pipe'] })
+  child.stdin.end(packagePassword + '\n')
+  let report = ''
+  child.stdout.on('data', data => { report += data })
+  const status = await new Promise(resolve => child.once('exit', resolve))
+  expect(status).toBe(0)
+  expect(report).toContain('"result":"package-verified"')
+  expect(await readFile(note, 'utf8')).toBe('# Browser export fixture\n')
 })

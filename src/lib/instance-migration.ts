@@ -1,6 +1,6 @@
 import { authFetch } from './auth-session'
 
-import { MIGRATION_EXPORT_PATH, MIGRATION_SETUP_PATH, MIGRATION_OWNER_RESTORE_PATH, MIGRATION_SETUP_RESTORE_PATH, MIGRATION_RESTORE_STATUS_PATH } from '../../shared/instanceMigration'
+import { MIGRATION_EXPORT_PATH, MIGRATION_SETUP_PATH, MIGRATION_OWNER_RESTORE_PATH, MIGRATION_SETUP_RESTORE_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_ENVELOPE_BYTES, MIGRATION_MAX_WIRE_BYTES } from '../../shared/instanceMigration'
 const MAX_BUFFERED_DOWNLOAD = 64 * 1024 * 1024
 const FILE_NAME = 'nuvyn-instance.nuvyn'
 
@@ -24,7 +24,9 @@ export function chooseMigrationDestination(): Promise<FileDestination> | undefin
 export async function getMigrationExportEnabled(signal: AbortSignal): Promise<boolean> {
   const response = await authFetch(MIGRATION_EXPORT_PATH, { signal })
   if (!response.ok) throw new InstanceMigrationError('unavailable')
-  return (await response.json()).enabled === true
+  const status = await response.json()
+  if (typeof status?.problem === 'string') throw new InstanceMigrationError(status.problem)
+  return status?.enabled === true
 }
 
 async function errorCode(response: Response): Promise<string> {
@@ -32,51 +34,86 @@ async function errorCode(response: Response): Promise<string> {
   return typeof payload?.code === 'string' ? payload.code : 'unavailable'
 }
 
-export async function downloadMigrationExport(
-  credentials: { ownerPassword: string; packagePassword: string; externalWritersPaused: true },
-  destination: FileDestination | undefined,
-  signal: AbortSignal,
-): Promise<void> {
+export type PreparedMigrationExport = { jobId: string; bytes: number }
+type ExportCredentials = { ownerPassword: string; packagePassword: string; externalWritersPaused: true }
+
+function validExportBytes(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > MIGRATION_ENVELOPE_BYTES && value <= MIGRATION_MAX_WIRE_BYTES
+}
+
+export async function prepareMigrationExport(credentials: ExportCredentials, signal: AbortSignal): Promise<PreparedMigrationExport> {
   const response = await authFetch(MIGRATION_EXPORT_PATH, {
-    method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(credentials),
+    method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json', 'X-Nuvyn-Export-Mode': 'prepare' },
+    body: JSON.stringify(credentials),
   })
   if (!response.ok) throw new InstanceMigrationError(await errorCode(response))
-  if (!response.body) throw new InstanceMigrationError('unavailable')
-  if (destination) {
-    try {
-      signal.throwIfAborted()
-      await response.body.pipeTo(await destination.createWritable(), { signal })
-    } catch (error) {
-      if (!response.body.locked) await response.body.cancel().catch(() => {})
-      throw error
-    }
-    return
+  if (!/^application\/json(?:\s*;|$)/i.test(response.headers.get('Content-Type') ?? '')) {
+    await response.body?.cancel()
+    throw new InstanceMigrationError('invalid-download')
+  }
+  const payload = await response.json()
+  if (typeof payload?.jobId !== 'string' || !/^[a-f0-9-]{36}$/.test(payload.jobId) || !validExportBytes(payload.bytes)) {
+    throw new InstanceMigrationError('invalid-download')
+  }
+  return { jobId: payload.jobId, bytes: payload.bytes }
+}
+
+export async function cancelPreparedMigrationExport(job: PreparedMigrationExport): Promise<void> {
+  await authFetch(MIGRATION_EXPORT_PATH, { method: 'DELETE', keepalive: true, headers: { 'X-Nuvyn-Export-Id': job.jobId } })
+}
+
+export async function downloadPreparedMigrationExport(
+  job: PreparedMigrationExport, destination: FileDestination | undefined, signal: AbortSignal,
+): Promise<void> {
+  if (!validExportBytes(job.bytes)) throw new InstanceMigrationError('invalid-download')
+  if (!destination && job.bytes > MAX_BUFFERED_DOWNLOAD) throw new InstanceMigrationError('download-too-large')
+  const response = await authFetch(MIGRATION_EXPORT_PATH, { signal, headers: { 'X-Nuvyn-Export-Id': job.jobId } })
+  if (response.status !== 200) {
+    if (!response.ok) throw new InstanceMigrationError(await errorCode(response))
+    await response.body?.cancel()
+    throw new InstanceMigrationError('invalid-download')
   }
 
-  // The fallback is bounded even if a proxy strips or misreports Content-Length.
-  const header = response.headers.get('Content-Length')
-  const size = Number(header)
-  if (header !== null && (!Number.isSafeInteger(size) || size <= 0 || size > MAX_BUFFERED_DOWNLOAD)) {
-    await response.body.cancel()
-    throw new InstanceMigrationError('download-too-large')
+  const body = response.body
+  if (!body) throw new InstanceMigrationError('invalid-download')
+  const length = response.headers.get('Content-Length')
+  if (!/^application\/octet-stream(?:\s*;|$)/i.test(response.headers.get('Content-Type') ?? '')
+    || (length !== null && (!/^\d+$/.test(length) || Number(length) !== job.bytes))) {
+    await body.cancel()
+    throw new InstanceMigrationError('invalid-download')
   }
-  const reader = response.body.getReader()
-  const parts: ArrayBuffer[] = []
+
   let counted = 0
+  // Do not close/commit a FileSystemWritableFileStream until the same size
+  // check used by the fallback succeeds. pipeTo aborts it on any error.
+  const meter = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      counted += chunk.byteLength
+      if (counted > job.bytes) throw new InstanceMigrationError('invalid-download')
+      controller.enqueue(chunk)
+    },
+    flush() {
+      if (!counted || counted !== job.bytes) throw new InstanceMigrationError('invalid-download')
+    },
+  })
+  const parts: ArrayBuffer[] = []
+  let writable: WritableStream<Uint8Array> | undefined
   try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      counted += value.byteLength
-      if (counted > MAX_BUFFERED_DOWNLOAD) throw new InstanceMigrationError('download-too-large')
-      parts.push(Uint8Array.from(value).buffer)
-    }
+    signal.throwIfAborted()
+    writable = destination ? await destination.createWritable() : new WritableStream<Uint8Array>({
+      write(chunk) { parts.push(Uint8Array.from(chunk).buffer) },
+    })
+    // The transform's failure propagates to both the response and the
+    // writable, including an incomplete stream flushed at EOF.
+    await body.pipeThrough(meter, { signal }).pipeTo(writable, { signal })
   } catch (error) {
-    await reader.cancel().catch(() => {})
+    await writable?.abort(error).catch(() => {})
+    if (!body.locked) await body.cancel().catch(() => {})
     throw error
-  } finally { reader.releaseLock() }
+  }
   signal.throwIfAborted()
-  if (!counted || (header !== null && size !== counted)) throw new InstanceMigrationError('unavailable')
+  if (destination) return
   const url = URL.createObjectURL(new Blob(parts, { type: 'application/octet-stream' }))
   try {
     const link = document.createElement('a')
@@ -93,6 +130,19 @@ export function migrationExportErrorKey(error: unknown) {
     case 'auth-rate-limited': return 'auth.rate_limited_generic' as const
     case 'download-too-large': return 'migration.download_too_large' as const
     case 'migration-job-busy': return 'migration.busy' as const
+    case 'migration-job-not-found': return 'migration.download_expired' as const
+    case 'invalid-download': return 'migration.download_invalid' as const
+    case 'overlapping-storage': return 'migration.workspace_overlap' as const
+    case 'migration-workspace-unavailable': case 'unsafe-online-workspace': case 'invalid-directory': return 'migration.workspace_failed' as const
+    case 'migration-permission-denied': return 'migration.permission_failed' as const
+    case 'migration-database-failed': case 'database-integrity-failed': case 'database-foreign-key-failed': return 'migration.database_failed' as const
+    case 'master-key-invalid': case 'master-key-file-unreadable': case 'master-key-unavailable-or-mismatched':
+      return 'migration.export_key' as const
+    case 'git-history-not-self-contained': case 'invalid-history-vault-id': return 'migration.export_history' as const
+    case 'migration-crypto-failed': return 'migration.export_crypto' as const
+    case 'migration-timeout': return 'migration.export_timeout' as const
+    case 'insufficient-space': return 'migration.restore_space' as const
+    case 'source-changed': case 'instance-drain-timeout': return 'migration.source_busy' as const
     default: return 'migration.export_failed' as const
   }
 }
@@ -159,7 +209,10 @@ export async function readRestoreStatus(id: string, signal: AbortSignal): Promis
   const response = await fetch(MIGRATION_RESTORE_STATUS_PATH, {
     signal, cache: 'no-store', credentials: 'omit', headers: { 'X-Nuvyn-Restore-Id': id },
   })
-  if (!response.ok) return
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {})
+    return
+  }
   const { result } = await response.json()
   if (result === 'restored' || result === 'rolled-back' || result === 'failed') return result
 }

@@ -4,6 +4,7 @@ import { open } from 'node:fs/promises'
 import type { Readable } from 'node:stream'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { MIGRATION_ENVELOPE_BYTES, MIGRATION_MAX_WIRE_BYTES } from '../../shared/instanceMigration.js'
 import { MigrationError, requireMigration } from './errors.js'
 import { readRange } from './readRange.js'
 import { MAX_BYTES, sameStat } from './inventory.js'
@@ -15,8 +16,9 @@ const SALT_BYTES = 16
 const NONCE_BYTES = 12
 const TAG_BYTES = 16
 export const HEADER_BYTES = MAGIC.length + SALT_BYTES + NONCE_BYTES
-export const ENVELOPE_OVERHEAD_BYTES = HEADER_BYTES + TAG_BYTES
-export const MAX_ENVELOPE_BYTES = MAX_BYTES + ENVELOPE_OVERHEAD_BYTES
+export const ENVELOPE_OVERHEAD_BYTES = MIGRATION_ENVELOPE_BYTES
+export const MAX_ENVELOPE_BYTES = MIGRATION_MAX_WIRE_BYTES
+if (HEADER_BYTES + TAG_BYTES !== ENVELOPE_OVERHEAD_BYTES) throw new Error('Migration envelope size does not match its wire contract')
 
 function derive(password: Buffer, salt: Buffer): Promise<Buffer> {
   requireMigration(password.byteLength >= 12 && password.byteLength <= 1024, 'invalid-package-password-length')

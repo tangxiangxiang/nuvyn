@@ -98,7 +98,10 @@ async function validateHistory(root: string, entries: Entry[], signal: AbortSign
   let id: string | null = null
   if (idEntry) {
     requireMigration(idEntry.kind === 'file' && idEntry.size <= 256, 'invalid-history-vault-id')
-    const raw = JSON.parse(await readFile(path.join(root, idEntry.name), 'utf8')) as { version?: number; id?: string }
+    const text = await readFile(path.join(root, idEntry.name), 'utf8')
+    let raw: { version?: number; id?: string }
+    try { raw = JSON.parse(text) }
+    catch (error) { throw new MigrationError('invalid-history-vault-id', { cause: error }) }
     requireMigration(raw?.version === 1 && typeof raw.id === 'string'
       && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(raw.id)
       && Object.keys(raw).length === 2, 'invalid-history-vault-id')
@@ -127,7 +130,7 @@ async function validateHistory(root: string, entries: Entry[], signal: AbortSign
   } catch (error) {
     signal.throwIfAborted()
     if (error instanceof MigrationError) throw error
-    throw new MigrationError('git-history-not-self-contained')
+    throw new MigrationError('git-history-not-self-contained', { cause: error })
   }
   return id
 }
@@ -215,7 +218,9 @@ async function capture(source: SourceRoots, workspaceJob: string, signal: AbortS
     await copyNodes(vault, vaultNodes, path.join(root, 'vault'), signal)
     const externalKeyPath = source.masterKeyEnv.NUVYN_MASTER_KEY?.trim() ? null : source.masterKeyEnv.NUVYN_MASTER_KEY_FILE?.trim()
     const keyFile = externalKeyPath ? path.resolve(externalKeyPath) : null
-    const before = keyFile ? await lstat(keyFile, { bigint: true }) : undefined
+    const before = keyFile ? await lstat(keyFile, { bigint: true }).catch(error => {
+      throw new MigrationError('master-key-file-unreadable', { cause: error })
+    }) : undefined
     requireMigration(!before || before.isFile() && before.nlink === 1n && before.size <= 1024n, 'invalid-master-key-source')
     const keyNode = dataNodes.find(n => n.name === MASTER_KEY_NAME)
     requireMigration(!keyNode || keyNode.stat.size <= 1024n, 'invalid-master-key-source')

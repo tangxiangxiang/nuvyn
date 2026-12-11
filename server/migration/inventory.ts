@@ -4,10 +4,11 @@ import { lstat, mkdir, open, readdir, realpath, statfs } from 'node:fs/promises'
 import path from 'node:path'
 import { Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { requireMigration } from './errors.js'
+import { MIGRATION_MAX_PAYLOAD_BYTES } from '../../shared/instanceMigration.js'
+import { MigrationError, requireMigration } from './errors.js'
 import { readRange } from './readRange.js'
 
-export const MAX_BYTES = 16 * 1024 ** 3
+export const MAX_BYTES = MIGRATION_MAX_PAYLOAD_BYTES
 export const MAX_ENTRIES = 100_000
 export const MAX_MANIFEST_BYTES = 32 * 1024 ** 2
 export type Entry = { name: string; kind: 'directory' }
@@ -109,7 +110,7 @@ export async function copyOrHash(
     const hashing = new Transform({
       transform(chunk: Buffer, _encoding, next) {
         size += chunk.length
-        if (size > Number(node.stat.size)) return next(new Error('source-changed'))
+        if (size > Number(node.stat.size)) return next(new MigrationError('source-changed'))
         hash.update(chunk)
         next(null, chunk)
       },

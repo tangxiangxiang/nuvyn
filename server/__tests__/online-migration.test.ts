@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { Hono } from 'hono'
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { loadAuthConfig } from '../auth/config.js'
 import { authBoundary } from '../auth/middleware.js'
 import { hashPassword } from '../auth/password.js'
@@ -87,7 +87,7 @@ afterEach(async () => {
   } finally { resetAuthRuntimeForTesting() }
 })
 
-async function fixture() {
+async function fixture(overrides: { sourceOverride?: () => void } = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'nuvyn-online-test-'))
   cleanup.push(() => rm(dir, { recursive: true, force: true }))
   const subs = { vault: path.join(dir, 'vault'), data: path.join(dir, 'data'), work: path.join(dir, 'work') }
@@ -107,7 +107,7 @@ async function fixture() {
   const runtime = createAuthRuntime({ db, config: loadAuthConfig({ NUVYN_PUBLIC_ORIGIN: origin }), env: {}, logger() {} })
   installAuthRuntimeForTesting(runtime)
   const app = new Hono()
-  const online = createOnlineExportRoutes({ source: () => ({ ...subs, masterKeyEnv: {} }), workDir: () => subs.work, db: () => db })
+  const online = createOnlineExportRoutes({ source: () => { overrides.sourceOverride?.(); return { ...subs, masterKeyEnv: {} } }, workDir: () => subs.work, db: () => db })
   cleanup.push(() => online.stop())
   app.use('/api/*', instanceWriteBoundary)
   app.use('/api/*', authBoundary)
@@ -120,8 +120,10 @@ async function fixture() {
   const write = createSession(db, 1, { now: Date.now() })
   const other = createSession(db, 1, { now: Date.now() })
   const cookie = (session: typeof write) => runtime.config.cookie.name + '=' + session.rawToken
-  const api = (method: string, options: { signal?: AbortSignal; origin?: string | null; session?: typeof write | null; data?: Record<string, unknown> } = {}) => {
+  const api = (method: string, options: { signal?: AbortSignal; origin?: string | null; session?: typeof write | null; data?: Record<string, unknown>; prepare?: boolean; id?: string } = {}) => {
     const headers = new Headers()
+    if (options.prepare) headers.set('X-Nuvyn-Export-Mode', 'prepare')
+    if (options.id) headers.set('X-Nuvyn-Export-Id', options.id)
     if (options.origin !== null) headers.set('Origin', options.origin ?? origin)
     if (options.session !== null) headers.set('Cookie', cookie(options.session ?? write))
     let body: string | undefined
@@ -184,6 +186,63 @@ describe('online migration API', () => {
       } finally { copy.close() }
     })
     await expect(lstat(path.join(f.work, 'nuvyn-online-export-v1/active-job'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('prepares only a verified nonempty package, binds download to the same session, and consumes it once', async () => {
+    const f = await fixture()
+    const response = await f.api('POST', { prepare: true })
+    expect(response.status).toBe(200)
+    const { jobId, bytes } = await response.json()
+    expect(bytes).toBeGreaterThan(52)
+    expect((await f.api('GET', { id: jobId, session: f.other })).status).toBe(404)
+    expect((await f.api('DELETE', { id: 'other-id' })).status).toBe(404)
+    const download = await f.api('GET', { id: jobId })
+    expect(download.status).toBe(200)
+    expect(Number(download.headers.get('Content-Length'))).toBe(bytes)
+    expect((await download.arrayBuffer()).byteLength).toBe(bytes)
+    expect((await f.api('GET', { id: jobId })).status).toBe(404)
+    await expect(lstat(path.join(f.work, 'nuvyn-online-export-v1/active-job'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('reproduces the unavailable work directory, reports sanitized diagnostics and can export after it is created', async () => {
+    const f = await fixture()
+    const spy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await rm(f.work, { recursive: true })
+      f.db.prepare("INSERT INTO settings VALUES('fixture-data', 'synthetic')").run()
+      const before = await readFile(path.join(f.vault, 'inbox/online.md'), 'utf8')
+      const response = await f.api('POST', { prepare: true })
+      expect(response.status).toBe(503)
+      const error = await response.json()
+      expect(error).toMatchObject({ code: 'migration-workspace-unavailable', jobId: expect.any(String) })
+      expect(JSON.parse(String(spy.mock.calls[0]?.[1]))).toMatchObject({
+        stage: 'preparing', systemCode: 'ENOENT', jobId: error.jobId,
+      })
+      expect(JSON.stringify(spy.mock.calls)).not.toContain(f.work)
+      expect(await readFile(path.join(f.vault, 'inbox/online.md'), 'utf8')).toBe(before)
+      expect(f.db.prepare("SELECT value FROM settings WHERE key='fixture-data'").pluck().get()).toBe('synthetic')
+      await mkdir(f.work, { mode: 0o700 })
+      const retry = await f.api('POST', { prepare: true })
+      expect(retry.status).toBe(200)
+      const { jobId } = await retry.json()
+      expect((await f.api('DELETE', { id: jobId })).status).toBe(202)
+      await f.stop()
+      await expect(lstat(path.join(f.work, 'nuvyn-online-export-v1/active-job'))).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally { spy.mockRestore() }
+  })
+
+  it('does not disclose arbitrary exception text in the response or diagnostic', async () => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const f = await fixture({ sourceOverride() { throw new Error('synthetic-secret-NeverLog /fake/path') } })
+      const response = await f.api('POST')
+      expect(response.status).toBe(500)
+      const payload = await response.text()
+      expect(JSON.parse(payload)).toMatchObject({ code: 'migration-export-failed' })
+      expect(payload).not.toContain('NeverLog')
+      expect(JSON.parse(String(warning.mock.calls[0]?.[1]))).toMatchObject({ type: 'Error', stage: 'preparing' })
+      expect(JSON.stringify(warning.mock.calls)).not.toMatch(/NeverLog|\/fake\/path/)
+    } finally { warning.mockRestore() }
   })
 
   it('streams an exported package into Setup for verification without importing into the running target', async () => {

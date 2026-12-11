@@ -157,16 +157,19 @@ try {
     stopLedgerMaintenance?.()
     await Promise.all([stopBrowserRestore(), stopOnlineExportServing()])
   })()
+  let restart = false
   let closing: Promise<void> | undefined
   const closeServer = () => closing ??= (async () => {
     await drain()
     await new Promise<void>((resolve, reject) => {
       server.close(error => error ? reject(error) : resolve())
+      // After the confirmation is flushed and all writers are drained,
+      // stale clients polling the stopped instance cannot keep it alive.
+      if (restart && 'closeAllConnections' in server) server.closeAllConnections()
     })
     closeDb()
   })()
   const removeSignalHandlers = installVaultWriterShutdownHandlers(writerOwnership, closeServer)
-  let restart = false
   if (managedRestore) startBrowserRestore({
     ...managedRestore, targetKeyEnv,
     restart() {

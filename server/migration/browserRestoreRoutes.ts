@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { ServerResponse } from 'node:http'
 import { Hono } from 'hono'
 import { MIGRATION_OWNER_RESTORE_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_SETUP_RESTORE_PATH } from '../../shared/instanceMigration.js'
 import { readBoundedBody } from '../apiBody.js'
@@ -52,7 +53,7 @@ export async function stopBrowserRestore() {
   else await job.done
 }
 
-const routes = new Hono<{ Variables: Variables }>()
+const routes = new Hono<{ Variables: Variables; Bindings: { outgoing?: ServerResponse } }>()
 
 // Status carries only the outcome of an unguessable upload ID, no owner,
 // manifest, paths, data, or capability to operate the instance.
@@ -130,9 +131,20 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
             confirmed = true
             instanceWriteBarrier.closeAdmission()
           })
-          // Run after the route has returned. The runtime waits for the HTTP
-          // server to drain before exiting; the browser connection isn't required.
-          setImmediate(deps.restart)
+          // Hand off only after the final response is flushed or the client
+          // disconnects. Neither a keep-alive socket nor a lost browser
+          // connection may stall an already confirmed replacement.
+          const response = c.env?.outgoing
+          const restart = () => {
+            response?.off('finish', restart).off('close', restart)
+            setImmediate(deps.restart)
+          }
+          if (!response || response.writableFinished || response.destroyed) restart()
+          else {
+            response.once('finish', restart)
+            response.once('close', restart)
+          }
+          c.header('Connection', 'close')
           await finish(job, false)
           return c.json({ result: 'restore-accepted' }, 202)
         } finally {

@@ -207,6 +207,10 @@ jobs:
         # these two files to avoid competing KDF and filesystem workers.
         run: node node_modules/vitest/vitest.mjs run --maxWorkers=1 server/__tests__/instance-migration.test.ts server/__tests__/online-migration.test.ts
 
+      - name: Validate export via the real Windows Vite server
+        if: runner.os == 'Windows'
+        run: node --import tsx scripts/migration-vite-export-smoke.mjs
+
       - name: Validate isolated cutover and crash recovery
         if: runner.os == 'Linux'
         run: node node_modules/vitest/vitest.mjs run --maxWorkers=1 server/__tests__/migration-cutover.test.ts

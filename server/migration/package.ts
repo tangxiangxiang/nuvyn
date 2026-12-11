@@ -252,7 +252,7 @@ export function exportPackage(options: ExportOptions & { source: SnapshotSource;
 }
 
 export async function exportCapturedPackage(options: ExportOptions, source: Pick<SnapshotSource, 'vault' | 'data'>,
-  capture: PreparedCapture, onVerifying?: () => void): Promise<Manifest> {
+  capture: PreparedCapture, onVerifying?: () => void, onEncrypting?: () => void): Promise<Manifest> {
   const { password, signal } = options
   const workspace = await canonicalDir(options.workspace)
   const outDir = await canonicalDir(path.dirname(options.output))
@@ -276,6 +276,7 @@ export async function exportCapturedPackage(options: ExportOptions, source: Pick
     await requireCapacity(outDir, payloadBytes + manifest.entries.length * 4096 + MAX_MANIFEST_BYTES)
     return privateJob(outDir, async partial => {
       const file = path.join(partial, 'encrypted.partial')
+      onEncrypting?.()
       await encryptArchive(tarArchive(root, manifest, signal), file, password, signal)
       // Drop the plaintext snapshot as soon as it is no longer needed.
       await rm(root, { recursive: true })
