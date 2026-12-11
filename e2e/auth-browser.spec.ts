@@ -97,8 +97,11 @@ test('real owner setup boots Note and protects bootstrap credentials', async ({ 
   await page.locator('#migration-setup-password').fill('synthetic-package-password')
   const check = page.waitForResponse(r => r.url().endsWith('/api/migration/setup-package'))
   await page.getByRole('button', { name: /验证迁移包|Verify package/ }).click()
-  expect((await check).status()).toBe(503) // unconfigured in this isolated browser fixture
-  await expect(page.getByRole('alert')).toContainText(/未配置浏览器预检|Browser verification is not configured/)
+  const rejected = await check
+  // Vite now configures a workspace by default, so the short package reaches size validation.
+  expect(rejected.status()).toBe(413)
+  expect(await rejected.json()).toMatchObject({ code: 'invalid-package-size' })
+  await expect(page.getByRole('alert')).toContainText(/迁移包大小无效|The package is incomplete/)
   expect(setupBody).toBeNull()
   await page.getByRole('button', { name: /返回创建 Owner|Back to creating an Owner/ }).click()
   await expect(page.locator('#setup-token')).toBeFocused()

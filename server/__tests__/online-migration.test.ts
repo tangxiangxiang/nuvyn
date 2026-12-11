@@ -82,6 +82,7 @@ const origin = 'http://127.0.0.1:5173'
 const ownerPassword = 'synthetic-owner-passphrase'
 const packagePassword = 'synthetic-export-passphrase'
 let ownerPasswordHash: string
+let emptyDatabaseBytes: Buffer
 const cleanup: Array<() => void | Promise<void>> = []
 afterEach(async () => {
   try {
@@ -177,16 +178,19 @@ async function fixture(overrides: { sourceOverride?: () => void } = {}) {
   await Promise.all(Object.values(subs).map(x => mkdir(x, { mode: 0o700 })))
   await mkdir(path.join(subs.vault, 'inbox'))
   await writeFile(path.join(subs.vault, 'inbox/online.md'), '# Synthetic live note')
-  const db = new Database(path.join(subs.data, 'nuvyn.db'))
+  const filename = path.join(subs.data, 'nuvyn.db')
+  await writeFile(filename, emptyDatabaseBytes, { mode: 0o600 })
+  const db = new Database(filename, { fileMustExist: true })
   cleanup.push(() => { db.close() })
   db.pragma('foreign_keys = ON')
   db.pragma('journal_mode = WAL')
   db.pragma('wal_autocheckpoint = 0')
-  // One fixture transaction; still runs the real migrations and WAL writes.
-  db.transaction(() => applyMigrations(db))()
-  db.prepare("INSERT INTO users(id,username,username_normalized,password_hash,created_at,updated_at) VALUES(1,'owner','owner',?,1,1)")
-    .run(ownerPasswordHash)
-  db.exec('INSERT INTO auth_instance VALUES(1,1,1,1)')
+  const [write, other] = db.transaction(() => {
+    db.prepare("INSERT INTO users(id,username,username_normalized,password_hash,created_at,updated_at) VALUES(1,'owner','owner',?,1,1)")
+      .run(ownerPasswordHash)
+    db.exec('INSERT INTO auth_instance VALUES(1,1,1,1)')
+    return [createSession(db, 1), createSession(db, 1)] as const
+  })()
   const runtime = createAuthRuntime({ db, config: loadAuthConfig({ NUVYN_PUBLIC_ORIGIN: origin }), env: {}, logger() {} })
   installAuthRuntimeForTesting(runtime)
   const app = new Hono()
@@ -200,8 +204,6 @@ async function fixture(overrides: { sourceOverride?: () => void } = {}) {
     db.prepare("INSERT INTO settings VALUES('get-mutated', 'yes')").run()
     return c.json({ ok: true })
   })
-  const write = createSession(db, 1, { now: Date.now() })
-  const other = createSession(db, 1, { now: Date.now() })
   const cookie = (session: typeof write) => runtime.config.cookie.name + '=' + session.rawToken
   const api = (method: string, options: { signal?: AbortSignal; origin?: string | null; session?: typeof write | null; data?: Record<string, unknown>; prepare?: boolean; id?: string } = {}) => {
     const headers = new Headers()
@@ -223,7 +225,17 @@ async function fixture(overrides: { sourceOverride?: () => void } = {}) {
 describe('online migration API', () => {
   // The real route still verifies the password every time. Only the fixture's
   // repeated generation of that same synthetic credential is redundant.
-  beforeAll(async () => { ownerPasswordHash = await hashPassword(ownerPassword) })
+  beforeAll(async () => {
+    ownerPasswordHash = await hashPassword(ownerPassword)
+    // Reuse only the pristine, migrated schema. Each test opens its own real
+    // file, enables WAL and commits fresh sessions and its scenario data.
+    const template = new Database(':memory:')
+    try {
+      template.pragma('foreign_keys = ON')
+      template.transaction(() => applyMigrations(template))()
+      emptyDatabaseBytes = template.serialize()
+    } finally { template.close() }
+  })
 
   it('requires the current owner session, exact Origin, independent secret and re-authentication', async () => {
     const f = await fixture()
@@ -337,9 +349,10 @@ describe('online migration API', () => {
     const target = { vault: path.join(f.work, 'blank-vault'), data: path.join(f.work, 'blank-data') }
     const privateWork = path.join(f.work, 'setup-private')
     await Promise.all([...Object.values(target), privateWork].map(dir => mkdir(dir, { mode: 0o700 })))
-    const targetDb = new Database(path.join(target.data, 'nuvyn.db'))
+    const targetFilename = path.join(target.data, 'nuvyn.db')
+    await writeFile(targetFilename, emptyDatabaseBytes, { mode: 0o600 })
+    const targetDb = new Database(targetFilename, { fileMustExist: true })
     cleanup.push(() => targetDb.close())
-    targetDb.transaction(() => applyMigrations(targetDb))()
     const bootstrapToken = 'synthetic-target-bootstrap-token-0123456789'
     const runtime = createAuthRuntime({ db: targetDb, config: loadAuthConfig({ NUVYN_PUBLIC_ORIGIN: origin }),
       env: { NUVYN_SETUP_TOKEN: bootstrapToken }, logger() {} })
