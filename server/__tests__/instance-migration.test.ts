@@ -1,3 +1,4 @@
+import { enrollStoragePairing } from '../migration/pairing.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -18,7 +19,7 @@ import { diaryAttachmentCrypto } from '../diaryAccess/attachmentCrypto.js'
 import { wrapDiaryDek, wrapDiaryDekWithMasterKey } from '../diaryAccess/crypto.js'
 import { diaryLifeCrypto } from '../diaryAccess/lifeCrypto.js'
 import { acquireInstanceWriterOwnership, acquireVaultWriterOwnership } from '../vaultWriterOwnership.js'
-import { captureSnapshot } from '../migration/snapshot.js'
+import { captureLegacyEnrollmentEvidence, captureSnapshot } from '../migration/snapshot.js'
 import { exportPackage, stageRestorePackage, verifyPackage } from '../migration/package.js'
 import { checkDatabase, SCHEMA_VERSION, storageTables } from '../migration/database.js'
 import { AttachmentTrash, registerNoteImage } from '../attachments/trash.js'
@@ -55,7 +56,7 @@ async function removeFixtures(roots: string[]) {
 }
 afterEach(() => removeFixtures(temp))
 
-async function fixture(roots = temp) {
+async function fixture(roots = temp, paired = true) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'nuvyn-migration-test-'))
   roots.push(root)
   const source = { vault: path.join(root, 'vault'), data: path.join(root, 'data'), masterKeyEnv: {}, offlineConfirmed: true }
@@ -66,6 +67,12 @@ async function fixture(roots = temp) {
   await Promise.all([source.vault, source.data, workspace, outputDir].map(dir => mkdir(dir, { mode: 0o700 })))
   await Promise.all(['inbox', 'archive', 'diary', 'literature'].map(dir => mkdir(path.join(source.vault, dir))))
   await writeFile(filename, migratedDatabaseBytes(), { flag: 'wx', mode: 0o600 })
+  if (paired) {
+    const ownership = await acquireInstanceWriterOwnership(source.vault, source.data)
+    const db = new Database(filename)
+    try { await enrollStoragePairing(db, source.vault, source.data, 'new-instance') }
+    finally { db.close(); await ownership.release() }
+  }
   return { source, workspace, output, filename }
 }
 const sha = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex')
@@ -511,7 +518,7 @@ describe('Instance Migration Phase 1A', () => {
           issueId = missing[0]!.id
         } finally { db.close() }
         manifest = await exportPackage({ ...f, password, signal, confirmedPartialIssueIds: [issueId] })
-        expect(manifest).toMatchObject({ version: 2, completeness: 'partial', integrity: { issues: expectedIssues } })
+        expect(manifest).toMatchObject({ version: 4, completeness: 'partial', integrity: { issues: expectedIssues } })
         expect((await lstat(f.output)).size).toBeGreaterThan(0)
       })
       afterAll(async () => { await removeFixtures(suiteRoots) })
@@ -741,5 +748,76 @@ describe.runIf(process.platform === 'linux' && !!process.getuid?.())('Instance M
       }
       expect(await readdir(f.workspace)).toEqual([])
     } finally { vi.unstubAllEnvs() }
+  })
+})
+
+describe('Phase C package pairing', () => {
+  const suiteRoots: string[] = []
+  let f: Awaited<ReturnType<typeof fixture>>
+  let output: string
+  let identity: Awaited<ReturnType<typeof import('../migration/enrollLegacy.js').enrollFromKnownBackup>>
+
+  beforeAll(async () => {
+    f = await fixture(suiteRoots, false)
+    const ownership = await acquireInstanceWriterOwnership(f.source.vault, f.source.data)
+    const db = new Database(f.filename, { readonly: true, fileMustExist: true })
+    try {
+      const job = await mkdir(path.join(f.workspace, 'legacy-fixture'), { mode: 0o700 }).then(() => path.join(f.workspace, 'legacy-fixture'))
+      try {
+        const captured = await captureLegacyEnrollmentEvidence(f.source, db, job, signal)
+        // Genuine legacy wire shape, built from scratch; no changing the
+        // version or adding an identity to an existing signed package.
+        const tar = pack()
+        const writing = encryptArchive(tar, f.output, password, signal)
+        const add = async (header: Parameters<typeof tar.entry>[0], body?: Buffer) =>
+          new Promise<void>((resolve, reject) => tar.entry(header, body, error => error ? reject(error) : resolve()))
+        await add({ name: 'manifest.json' }, Buffer.from(JSON.stringify({
+          ...captured.manifest, version: 1, format: 'nuvyn-instance', packageId: randomUUID(),
+        })))
+        for (const e of captured.manifest.entries) {
+          if (e.kind === 'directory') await add({ name: e.name, type: 'directory' })
+          else await add({ name: e.name, type: 'file' }, await readFile(path.join(captured.root, e.name)))
+        }
+        tar.finalize()
+        await writing
+      } finally { await rm(job, { recursive: true, force: true }) }
+    } finally { db.close(); await ownership.release() }
+    const { enrollFromKnownBackup } = await import('../migration/enrollLegacy.js')
+    identity = await enrollFromKnownBackup({ ...f, input: f.output, password, signal })
+    expect(identity.origin).toBe('verified-backup')
+    output = path.join(path.dirname(f.output), 'paired.nuvyn')
+    expect(await exportPackage({ ...f, output, password, signal })).toMatchObject({ version: 3, pairing: identity })
+  })
+  afterAll(() => removeFixtures(suiteRoots))
+
+  it('rejects a distinct legacy Vault before writing even a single marker', async () => {
+    const { enrollFromKnownBackup } = await import('../migration/enrollLegacy.js')
+    const { PAIRING_VAULT_PATH } = await import('../migration/pairing.js')
+    const different = await fixture(temp, false)
+    await writeFile(path.join(different.source.vault, 'inbox/unrelated.md'), '# Unrelated')
+    await expect(enrollFromKnownBackup({ ...different, input: f.output, password, signal }))
+      .rejects.toMatchObject({ code: 'storage-pairing-backup-differs' })
+    await expect(lstat(path.join(different.source.vault, PAIRING_VAULT_PATH))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('blocks full export for a healthy but unpaired legacy instance', async () => {
+    const unpaired = await fixture(temp, false)
+    await expect(exportPackage({ ...unpaired, password, signal })).rejects.toMatchObject({ code: 'storage-pairing-required' })
+    await expect(lstat(unpaired.output)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('retains independent verification for legacy and phase C packages', async () => {
+    expect(await verifyPackage(f.output, f.workspace, password, signal)).toMatchObject({ version: 1 })
+    expect(await verifyPackage(output, f.workspace, password, signal)).toMatchObject({ version: 3, pairing: identity })
+  })
+
+  it('keeps the pair intact when staging changes the physical Vault path', async () => {
+    const { inspectStoragePairing } = await import('../migration/pairing.js')
+    const staged = await stageRestorePackage(output, f.workspace, password, signal, {})
+    expect(staged.result).toBe('restore-staged')
+    const db = new Database(path.join(staged.directory, 'data', 'nuvyn.db'), { readonly: true })
+    try {
+      expect(await inspectStoragePairing(db, path.join(staged.directory, 'vault'))).toEqual({ state: 'paired', identity })
+    } finally { db.close() }
   })
 })

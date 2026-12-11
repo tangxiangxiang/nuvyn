@@ -162,6 +162,7 @@ export function migrationExportErrorKey(error: unknown) {
     case 'migration-partial-confirmation-required': return 'migration.partial_confirmation_required' as const
     case 'partial-package-not-restorable': case 'partial-integrity-manifest-mismatch': return 'migration.partial_package_not_restorable' as const
     case 'data-integrity-busy': case 'instance-maintenance-busy': return 'migration.preflight_busy' as const
+    case 'storage-pairing-required': case 'storage-pairing-incomplete': case 'storage-pairing-unverified': case 'storage-pairing-mismatched': case 'storage-pairing-package-mismatch': return 'migration.pairing_blocked' as const
     case 'invalid-download': return 'migration.download_invalid' as const
     case 'overlapping-storage': return 'migration.workspace_overlap' as const
     case 'migration-workspace-unavailable': case 'unsafe-online-workspace': case 'invalid-directory': return 'migration.workspace_failed' as const
@@ -180,16 +181,18 @@ export function migrationExportErrorKey(error: unknown) {
 
 
 export type PartialPackageIntegrity = { issues: Array<{ domain: string; code: string; resource: string }> }
-export type PackageVerification = { completeness: 'complete' | 'partial'; integrity?: PartialPackageIntegrity }
+export type PackageVerification = { completeness: 'complete' | 'partial'; pairing?: 'paired' | 'unpaired'; integrity?: PartialPackageIntegrity }
 
 function packageVerification(value: any): PackageVerification {
-  if (value?.completeness === 'complete') return { completeness: 'complete' }
+  const pairing = value?.pairing === 'paired' ? 'paired' as const : value?.pairing === 'unpaired' ? 'unpaired' as const : undefined
+  const pairStatus = pairing ? { pairing } : {}
+  if (value?.completeness === 'complete') return { completeness: 'complete', ...pairStatus }
   if (value?.completeness !== 'partial' || !value.integrity || !Array.isArray(value.integrity.issues)
     || !value.integrity.issues.every((issue: any) => issue && typeof issue.domain === 'string'
       && typeof issue.code === 'string' && typeof issue.resource === 'string')) {
     throw new InstanceMigrationError('invalid-package-review')
   }
-  return { completeness: 'partial', integrity: value.integrity as PartialPackageIntegrity }
+  return { completeness: 'partial', ...pairStatus, integrity: value.integrity as PartialPackageIntegrity }
 }
 
 export async function checkSetupPackage(file: File, bootstrapToken: string, packagePassword: string, signal: AbortSignal): Promise<PackageVerification> {

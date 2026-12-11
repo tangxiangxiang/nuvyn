@@ -232,6 +232,8 @@ onBeforeUnmount(() => {
           required: preflight.estimatedRequiredBytes,
         }) }}
       </p>
+      <p v-if="preflight.pairing === 'unpaired'">{{ t('migration.pairing_legacy') }}</p>
+      <p v-if="preflight.pairing === 'mismatched' || preflight.pairing === 'incomplete' || preflight.pairing === 'unverified'" role="alert">{{ t('migration.pairing_blocked') }}</p>
       <p v-if="!preflight.report.complete" role="alert">{{ t('data_integrity.incomplete') }}</p>
       <ul class="migration-domains">
         <li v-for="domain in preflight.report.domains" :key="domain.domain">

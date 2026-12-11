@@ -1,3 +1,4 @@
+import { inspectStoragePairing, PAIRING_VAULT_PATH, permitsPairingExport, requireUsablePairing, type PairingIdentity } from './pairing.js'
 import { attachmentVaultKey } from '../attachments/storageIdentity.js'
 import { execFile } from 'node:child_process'
 import { lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
@@ -28,6 +29,7 @@ export type MigrationSnapshot = {
   sourceVaultKey: string
   hiddenDirectoryBindings: HiddenDirectoryBinding[]
   entries: Entry[]
+  pairing?: PairingIdentity
   completeness?: 'partial'
   integrity?: { issues: PartialIntegrityIssue[] }
 }
@@ -55,7 +57,7 @@ function classifyVault(name: string, kind: 'file' | 'directory', source: boolean
     'external-or-dirty-git-layout')
   }
   if (name.startsWith('.nuvyn/')) {
-    requireMigration(name === '.nuvyn/vault-id' || name === '.nuvyn/attachment-trash'
+    requireMigration(name === '.nuvyn/vault-id' || name === PAIRING_VAULT_PATH && kind === 'file' || name === '.nuvyn/attachment-trash'
       || name.startsWith('.nuvyn/attachment-trash/'), 'unclassified-vault-state')
   }
   return 'keep'
@@ -156,6 +158,14 @@ export async function estimateSnapshotPayloadBytes(vault: string, data: string, 
   return bytes
 }
 
+export async function inspectSnapshotPairing(vault: string, data: string) {
+  const db = new Database(path.join(data, DB_NAME), { readonly: true, fileMustExist: true })
+  try {
+    db.pragma('trusted_schema = OFF')
+    return requireUsablePairing(await inspectStoragePairing(db, vault))
+  } finally { db.close() }
+}
+
 export async function inspectSnapshotIntegrity(vault: string, data: string, vaultKey: string, signal: AbortSignal) {
   const db = new Database(path.join(data, 'nuvyn.db'), { readonly: true, fileMustExist: true })
   try {
@@ -189,6 +199,16 @@ export function captureSnapshot(source: SnapshotSource, workspaceJob: string, si
  */
 export function captureLiveSnapshot(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal,
   onSnapshotting: () => void, onCaptured: () => void, confirmedPartialIssueIds?: readonly string[]) {
+  return captureWithConnection(source, db, workspaceJob, signal, onSnapshotting, onCaptured, confirmedPartialIssueIds, false)
+}
+
+/** Evidence comparison only. An unpaired snapshot here is never published by a public export path. */
+export function captureLegacyEnrollmentEvidence(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal) {
+  return captureWithConnection(source, db, workspaceJob, signal, () => {}, () => {}, undefined, true)
+}
+
+function captureWithConnection(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal,
+  onSnapshotting: () => void, onCaptured: () => void, confirmedPartialIssueIds: readonly string[] | undefined, legacyEvidence: boolean) {
   const drainDeadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)])
   return capture(source, workspaceJob, signal, async work => {
     try {
@@ -203,11 +223,11 @@ export function captureLiveSnapshot(source: SourceRoots, db: DatabaseT, workspac
       }
       throw error
     }
-  }, onCaptured, db, confirmedPartialIssueIds)
+  }, onCaptured, db, confirmedPartialIssueIds, legacyEvidence)
 }
 
 async function capture(source: SourceRoots, workspaceJob: string, signal: AbortSignal,
-  guard: CaptureGuard, onCaptured?: () => void, liveDb?: DatabaseT, confirmedPartialIssueIds?: readonly string[]): Promise<{root: string; manifest: MigrationSnapshot}> {
+  guard: CaptureGuard, onCaptured?: () => void, liveDb?: DatabaseT, confirmedPartialIssueIds?: readonly string[], legacyEvidence = false): Promise<{root: string; manifest: MigrationSnapshot}> {
   const job = await canonicalDir(workspaceJob)
   const vault = await canonicalDir(source.vault)
   const data = await canonicalDir(source.data)
@@ -266,6 +286,7 @@ async function capture(source: SourceRoots, workspaceJob: string, signal: AbortS
   onCaptured?.()
   signal.throwIfAborted()
   await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME))
+  const pairing = await inspectSnapshotPairing(path.join(root, 'vault'), path.join(root, 'data'))
   const entries = await measureSnapshot(root, signal)
   const integrity = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), vaultKey, signal)
   const { allowedMissing } = requireMigrationEligibility(integrity)
@@ -281,9 +302,11 @@ async function capture(source: SourceRoots, workspaceJob: string, signal: AbortS
   const declaredMissing = partialIssues
   const { historyVaultId, hiddenDirectoryBindings } = await validateSnapshot(root, entries, vaultKey, signal,
     { vaultKey, vaultNodes }, undefined, declaredMissing)
+  requireMigration(legacyEvidence || permitsPairingExport(pairing ? 'paired' : 'unpaired',
+    declaredMissing.length ? 'partial' : 'complete'), 'storage-pairing-required')
   return { root, manifest: {
     schemaVersion: SCHEMA_VERSION, snapshotAt, historyVaultId, sourceVaultKey: vaultKey,
-    hiddenDirectoryBindings, entries,
+    hiddenDirectoryBindings, entries, ...(pairing ? { pairing } : {}),
     ...(declaredMissing.length ? { completeness: 'partial' as const, integrity: { issues: declaredMissing } } : {}),
   } }
 }

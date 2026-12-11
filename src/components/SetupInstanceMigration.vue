@@ -85,7 +85,10 @@ onBeforeUnmount(() => { lifetime.abort(); active?.abort() })
         :input-props="{ id: 'migration-setup-password', autocomplete: 'off', required: true }" />
     </div>
     <p v-if="error" class="auth-error" role="alert">{{ error }}</p>
-    <p v-if="verification?.completeness === 'complete'" role="status">{{ t('migration.setup_verified') }}</p>
+    <template v-if="verification?.completeness === 'complete'">
+      <p role="status">{{ t('migration.setup_verified') }}</p>
+      <p v-if="verification.pairing === 'unpaired'">{{ t('migration.restore_legacy_pairing') }}</p>
+    </template>
     <section v-else-if="verification?.completeness === 'partial'" role="status">
       <p>{{ t('migration.setup_verified_partial', { count: verification.integrity?.issues.length ?? 0 }) }}</p>
       <ul>

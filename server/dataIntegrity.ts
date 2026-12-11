@@ -104,22 +104,37 @@ export async function scanDataIntegrity(options: {
       if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return { state: 'unsafe' }
       let resolution
       try {
-        resolution = await resolveSafeRelativePathDetailed(root, relative, { signal })
+        resolution = await resolveSafeRelativePathDetailed(root, relative, { signal, allowMissingAncestor: true })
       } catch (error) {
         signal.throwIfAborted()
-        if (errorCode(error) === 'ENOENT') {
-          const after = await fs.lstat(root, { bigint: true })
-          return { state: sameFile(rootStat, after) ? 'missing' : 'changed' }
-        }
         if (error instanceof UnsafeRelativePathError) return { state: 'unsafe' }
         throw error
       }
       inspected = true
+      const rootAtResolution = resolution.identities[0]
+      if (!rootAtResolution || Number(rootStat.dev) !== rootAtResolution.dev || Number(rootStat.ino) !== rootAtResolution.ino) return { state: 'changed' }
+      if (resolution.missingAt) {
+        // Reprove the entire existing chain and the first absent entry,
+        // rather than comparing only the Vault root for nested paths.
+        await verifySafePathResolution(resolution)
+        try { await fs.lstat(resolution.missingAt) }
+        catch (error) {
+          if (errorCode(error) !== 'ENOENT') throw error
+          await verifySafePathResolution(resolution)
+          return { state: 'missing' }
+        }
+        return { state: 'changed' }
+      }
       const stat = await fs.lstat(resolution.absolute, { bigint: true })
       if (stat.isSymbolicLink() || !stat.isFile()) return { state: 'unsafe' }
-      if (!readContent) return { state: 'verified', stat, bytes: Buffer.alloc(0) }
-      if (stat.size > BigInt(MAX_HASH_BYTES)) return { state: 'unverified' }
       await verifySafePathResolution(resolution)
+      if (!readContent) {
+        const after = await fs.lstat(resolution.absolute, { bigint: true })
+        await verifySafePathResolution(resolution)
+        if (!sameFile(stat, after)) return { state: 'changed' }
+        return { state: 'verified', stat, bytes: Buffer.alloc(0) }
+      }
+      if (stat.size > BigInt(MAX_HASH_BYTES)) return { state: 'unverified' }
       const handle = await fs.open(resolution.absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
       try {
         const opened = await handle.stat({ bigint: true })

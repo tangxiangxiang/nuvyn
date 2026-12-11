@@ -1,3 +1,4 @@
+import { inspectStoragePairing, permitsPairingExport } from './pairing.js'
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, statfs, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
@@ -156,18 +157,21 @@ export function createOnlineExportRoutes(deps: Dependencies) {
     const controller = new AbortController()
     const signal = AbortSignal.any([c.req.raw.signal, controller.signal, AbortSignal.timeout(120_000)])
     let report: DataIntegrityReport | undefined
+    let pairing: Awaited<ReturnType<typeof inspectStoragePairing>>['state'] = 'unverified'
     let payloadBytes = 0
     let workspacePath = ''
     try {
       const result = await instanceWriteBarrier.freeze(signal, async () => {
         const workspacePath = await checkOnlineWorkspace(workspaceConfig, source)
-        const [report, payloadBytes] = await Promise.all([
+        const [report, payloadBytes, pairing] = await Promise.all([
           scanDataIntegrityExclusive({ db: deps.db(), vault: source.vault, data: source.data, masterKeyEnv: source.masterKeyEnv, signal }),
           estimateSnapshotPayloadBytes(source.vault, source.data, signal),
+          inspectStoragePairing(deps.db(), source.vault),
         ])
-        return { report, payloadBytes, workspacePath }
+        return { report, payloadBytes, workspacePath, pairing: pairing.state }
       })
       report = result.report
+      pairing = result.pairing
       payloadBytes = result.payloadBytes
       workspacePath = result.workspacePath
     } catch (error) {
@@ -184,7 +188,8 @@ export function createOnlineExportRoutes(deps: Dependencies) {
     if (!stillCurrent) return c.json({ code: 'migration-preflight-stale', error: 'The inspection became stale.' }, 409)
     if (!report) return c.json({ code: 'migration-preflight-failed', error: 'Inspection did not produce a report.' }, 503)
     const eligibility = migrationEligibility(report)
-    const partialIssueIds = eligibility.partialExportAvailable
+    const permitsPartial = permitsPairingExport(pairing, 'partial')
+    const partialIssueIds = permitsPartial && eligibility.partialExportAvailable
       ? eligibility.allowedMissing.map(issue => issue.id).sort() : []
     const workStat = await statfs(workspacePath, { bigint: true }).catch(() => null)
     const availableBytes = workStat ? Number(workStat.bavail) * Number(workStat.bsize) : 0
@@ -192,9 +197,9 @@ export function createOnlineExportRoutes(deps: Dependencies) {
     const migrationWorkspaceAvailable = Number.isSafeInteger(availableBytes)
       && Number.isSafeInteger(estimatedRequiredBytes) && availableBytes >= estimatedRequiredBytes
     return c.json({
-      report,
-      completeExportAvailable: eligibility.completeExportAvailable && migrationWorkspaceAvailable,
-      partialExportAvailable: eligibility.partialExportAvailable && migrationWorkspaceAvailable,
+      report, pairing,
+      completeExportAvailable: permitsPairingExport(pairing, 'complete') && eligibility.completeExportAvailable && migrationWorkspaceAvailable,
+      partialExportAvailable: permitsPartial && eligibility.partialExportAvailable && migrationWorkspaceAvailable,
       partialIssueIds,
       migrationWorkspaceAvailable,
       estimatedRequiredBytes,

@@ -6,7 +6,7 @@ import { recoverConfiguredCutover, type RestoreConfiguration } from './cutoverRu
 import { requireMigration } from './errors.js'
 import { MAX_MANIFEST_BYTES, requireCapacity } from './inventory.js'
 import { acquireOnlineWorkspace } from './onlineWorkspace.js'
-import { checkedManifest, verifyBrowserCandidate, type Manifest } from './package.js'
+import { isPartialManifest, checkedManifest, verifyBrowserCandidate, type Manifest } from './package.js'
 import { checkTargetKey, type RestoreKeyEnvironment } from './restore.js'
 
 const MANIFEST = 'verified-manifest.json'
@@ -78,7 +78,7 @@ export async function stageBrowserRestore(workspace: Workspace, filename: string
   target: RestoreConfiguration, targetKeyEnv: RestoreKeyEnvironment, signal: AbortSignal): Promise<Manifest> {
   const manifest = await verifyBrowserCandidate(filename, workspace.job, password, signal)
   const root = path.join(workspace.job, 'validated')
-  if (manifest.version === 1) {
+  if (!isPartialManifest(manifest)) {
     checkTargetKey(path.join(root, 'data'), targetKeyEnv)
     for (const name of ['vault', 'data'] as const) {
       const needed = manifest.entries.reduce((n, entry) =>
@@ -100,7 +100,8 @@ export async function confirmBrowserRestore(workspace: Workspace, target: Target
   const body = await readRestoreRecord(workspace.job, MANIFEST, MAX_MANIFEST_BYTES)
   requireMigration(body, 'restore-confirmation-invalid')
   const manifest = checkedManifest(Buffer.from(body))
-  requireMigration(manifest.version === 1, 'partial-package-not-restorable')
+  requireMigration(!isPartialManifest(manifest), 'partial-package-not-restorable')
+  requireMigration(manifest.version === 3, 'storage-pairing-required')
   requireMigration(manifest.packageId === packageId, 'restore-confirmation-invalid')
   requireMigration(JSON.stringify(await targetGenerations(target)) === JSON.stringify(generations), 'restore-target-changed')
   signal.throwIfAborted()

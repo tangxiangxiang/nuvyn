@@ -1,3 +1,5 @@
+import { enrollStoragePairing } from '../migration/pairing.js'
+import { acquireInstanceWriterOwnership } from '../vaultWriterOwnership.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, symlink, writeFile } from 'node:fs/promises'
@@ -172,7 +174,7 @@ describe('migration workspace selection', () => {
   })
 })
 
-async function fixture(overrides: { sourceOverride?: () => void } = {}, disposers = cleanup) {
+async function fixture(overrides: { sourceOverride?: () => void; unpaired?: boolean } = {}, disposers = cleanup) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'nuvyn-online-test-'))
   disposers.push(() => rm(dir, { recursive: true, force: true }))
   const subs = { vault: path.join(dir, 'vault'), data: path.join(dir, 'data'), work: path.join(dir, 'work') }
@@ -186,6 +188,11 @@ async function fixture(overrides: { sourceOverride?: () => void } = {}, disposer
   db.pragma('foreign_keys = ON')
   db.pragma('journal_mode = WAL')
   db.pragma('wal_autocheckpoint = 0')
+  if (!overrides.unpaired) {
+    const ownership = await acquireInstanceWriterOwnership(subs.vault, subs.data)
+    try { await enrollStoragePairing(db, subs.vault, subs.data, 'new-instance') }
+    finally { await ownership.release() }
+  }
   const [write, other] = db.transaction(() => {
     db.prepare("INSERT INTO users(id,username,username_normalized,password_hash,created_at,updated_at) VALUES(1,'owner','owner',?,1,1)")
       .run(ownerPasswordHash)
@@ -249,6 +256,22 @@ describe('online migration API', () => {
     expect((await f.api('POST', { data: { ownerPassword, packagePassword: 'x'.repeat(9000) } })).status).toBe(413)
     expect(await (await f.api('GET')).json()).toEqual({ enabled: true, stage: 'idle' })
     await expect(lstat(path.join(f.work, 'nuvyn-online-export-v1'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it.each(['unpaired', 'mismatched'] as const)('blocks complete online export for %s storage', async pairing => {
+    const f = await fixture({ unpaired: pairing === 'unpaired' })
+    if (pairing === 'mismatched') {
+      await writeFile(path.join(f.vault, '.nuvyn/storage-identity.json'),
+        JSON.stringify({ id: '11223344-1122-3344-5566-123456789abc', origin: 'new-instance' }))
+    }
+    const result = await f.app.request(origin + MIGRATION_PREFLIGHT_PATH, { method: 'POST', headers: {
+      Origin: origin, Cookie: f.cookie(f.write),
+    } })
+    expect(result.status, await result.clone().text()).toBe(200)
+    expect(await result.json()).toMatchObject({ pairing, completeExportAvailable: false, partialExportAvailable: false })
+    const response = await f.api('POST', { data: { ownerPassword, packagePassword, externalWritersPaused: true } })
+    expect(response.ok).toBe(false)
+    expect(await response.json()).toMatchObject({ code: pairing === 'unpaired' ? 'storage-pairing-required' : 'storage-pairing-mismatched' })
   })
 
   it('preflights read-only and binds partial export approval to the exact missing Note set', async () => {
@@ -474,7 +497,7 @@ describe('online migration API', () => {
       const { db, runtime, send, target, privateWork } = await setupTarget()
       const result = await send()
       expect(result.status, result.status === 200 ? 'verified' : await result.clone().text()).toBe(200)
-      expect(await result.json()).toEqual({ result: 'package-verified', completeness: 'complete' })
+      expect(await result.json()).toEqual({ result: 'package-verified', completeness: 'complete', pairing: 'paired' })
       expect(result.headers.get('cache-control')).toBe('no-store')
       expect(result.headers.get('set-cookie')).toBeNull()
       expect(runtime.service.ownerExists()).toBe(false)

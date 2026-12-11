@@ -70,6 +70,45 @@ describe('read-only data integrity inspection', () => {
     expect(db.prepare('SELECT COUNT(*) AS count FROM note_image_identity').get()).toEqual({ count: 3 })
   })
 
+  it.each(['absent-parent', 'replaced-parent', 'replaced-note'] as const)(
+    'rechecks physical path identity for Note existence: %s', async scenario => {
+      const parent = path.join(vault, 'inbox/project')
+      const filename = path.join(parent, 'nested/item.md')
+      const missingAt = path.dirname(filename)
+      await fs.mkdir(parent, { recursive: true })
+      if (scenario === 'replaced-note') {
+        await fs.mkdir(missingAt)
+        await fs.writeFile(filename, '# old')
+      }
+      db.prepare('INSERT INTO documents(id,path,title,created_at,updated_at) VALUES(?,?,?,?,?)')
+        .run('identity-test', 'inbox/project/nested/item', 'test', 1, 1)
+      if (scenario !== 'absent-parent') {
+        const lstat = fs.lstat.bind(fs)
+        let swapped = false
+        const trigger = scenario === 'replaced-parent' ? missingAt : filename
+        vi.spyOn(fs, 'lstat').mockImplementation((async (...args: Parameters<typeof fs.lstat>) => {
+          if (!swapped && args[0] === trigger) {
+            swapped = true
+            if (scenario === 'replaced-parent') {
+              await fs.rename(parent, path.join(root, 'original-parent'))
+              await fs.mkdir(parent)
+            } else {
+              const prior = await Reflect.apply(lstat, fs, args)
+              await fs.rename(filename, path.join(root, 'original-note'))
+              await fs.writeFile(filename, '# new')
+              return prior
+            }
+          }
+          return Reflect.apply(lstat, fs, args)
+        }) as typeof fs.lstat)
+      }
+      const report = await scanDataIntegrity({ db, vault, data })
+      const expected = scenario === 'absent-parent' ? 'document-file-missing' : 'document-file-unverifiable'
+      expect(report.issues).toContainEqual(expect.objectContaining({ domain: 'note', code: expected,
+        resource: 'inbox/project/nested/item.md', severity: scenario === 'absent-parent' ? 'missing-data' : 'critical' }))
+      expect(migrationEligibility(report).partialExportAvailable).toBe(scenario === 'absent-parent')
+    })
+
   function registerBoardAsset() {
     const id = randomUUID()
     db.prepare('INSERT INTO assets(id,mime_type,byte_size,sha256,storage_key,created_at) VALUES(?,?,?,?,?,?)')

@@ -15,7 +15,7 @@ import { MigrationError, requireMigration } from './errors.js'
 import { requireCapacity } from './inventory.js'
 import { acquireOnlineWorkspace, getServingMigrationWorkspace, type MigrationWorkspace } from './onlineWorkspace.js'
 import { exportDiagnostic } from './exportDiagnostics.js'
-import { verifyPackage } from './package.js'
+import { isPartialManifest, verifyPackage } from './package.js'
 
 export function shortSecret(headers: Headers, key: string, max: number): string {
   const header = headers.get(key) ?? ''
@@ -104,8 +104,9 @@ export function createSetupPackageRoutes(deps: {
         signal.throwIfAborted()
         return c.json({
           result: 'package-verified',
-          completeness: manifest.version === 1 ? 'complete' : 'partial',
-          ...(manifest.version === 2 ? { integrity: manifest.integrity } : {}),
+          completeness: isPartialManifest(manifest) ? 'partial' : 'complete',
+          pairing: manifest.pairing ? 'paired' : 'unpaired',
+          ...(isPartialManifest(manifest) ? { integrity: manifest.integrity } : {}),
         })
       } finally {
         password.fill(0)

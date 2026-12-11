@@ -21,15 +21,16 @@ try {
   const dbFile = path.join(data, 'nuvyn.db')
   const note = path.join(vault, 'inbox', 'migration-fixture.md')
   const noteText = '# Synthetic ledger references\n'
-  await mkdir(path.dirname(note), { recursive: true })
+  await mkdir(vault)
   await mkdir(data)
-  await writeFile(note, noteText)
   const git = (...args) => execFileSync('git', ['-C', vault, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
     '-c', 'core.hooksPath=.git/empty-hooks', ...args], { stdio: 'pipe', encoding: 'utf8' }).trim()
-  git('init', '--template=')
-  git('add', 'inbox/migration-fixture.md')
-  git('commit', '-m', 'synthetic business history')
-  const head = git('rev-parse', 'HEAD')
+  function seedGit() {
+    git('init', '--template=')
+    git('add', 'inbox/migration-fixture.md')
+    git('commit', '-m', 'synthetic business history')
+    return git('rev-parse', 'HEAD')
+  }
   const server = createServer()
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
   const port = server.address().port
@@ -51,6 +52,8 @@ try {
     await setTimeout(250)
   }
   assert.ok(started, 'Vite fixture did not start')
+  await writeFile(note, noteText)
+  const head = seedGit()
   const post = (pathname, body, headers) => fetch(origin + pathname, {
     method: 'POST', body: JSON.stringify(body), headers: { Origin: origin, 'Content-Type': 'application/json', ...headers },
   })
@@ -109,6 +112,10 @@ try {
   const key = Buffer.from(packagePassword)
   try {
     const manifest = await verifyPackage(output, work, key, signal)
+    assert.equal(manifest.version, 3)
+    const marker = JSON.parse(await readFile(path.join(vault, '.nuvyn/storage-identity.json'), 'utf8'))
+    assert.deepEqual(manifest.pairing, marker)
+    assert.equal(marker.origin, 'new-instance')
     assert.ok(manifest.entries.some(entry => entry.name === 'vault/.git/HEAD'))
     await withVerifiedCandidate(output, work, key, signal, async (candidate) => {
       assert.equal(await readFile(path.join(candidate, 'vault/inbox/migration-fixture.md'), 'utf8'), noteText)

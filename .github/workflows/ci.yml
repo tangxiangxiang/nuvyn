@@ -204,8 +204,8 @@ jobs:
 
       - name: Validate offline, online and staged migration on this platform
         # Real scrypt + copied SQLite/Git are intentionally used. Serialize
-        # these two files to avoid competing KDF and filesystem workers.
-        run: node node_modules/vitest/vitest.mjs run --maxWorkers=1 server/__tests__/instance-migration.test.ts server/__tests__/online-migration.test.ts
+        # the migration suites to avoid competing KDF and filesystem workers.
+        run: node node_modules/vitest/vitest.mjs run --maxWorkers=1 server/__tests__/instance-migration.test.ts server/__tests__/online-migration.test.ts server/__tests__/storage-pairing.test.ts
 
       - name: Validate zero-configuration export via the real Vite server
         run: node --import tsx scripts/migration-vite-export-smoke.mjs --default-workspace

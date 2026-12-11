@@ -12,6 +12,7 @@ export const MIGRATION_MAX_WIRE_BYTES = MIGRATION_MAX_PAYLOAD_BYTES + MIGRATION_
 
 export interface MigrationPreflightResponse {
   report: DataIntegrityReport
+  pairing?: 'paired' | 'unpaired' | 'incomplete' | 'unverified' | 'mismatched'
   completeExportAvailable: boolean
   partialExportAvailable: boolean
   partialIssueIds: string[]

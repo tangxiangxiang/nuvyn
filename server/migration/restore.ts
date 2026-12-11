@@ -1,3 +1,4 @@
+import { verifyStoragePairing, type PairingIdentity } from './pairing.js'
 import { timingSafeEqual } from 'node:crypto'
 import path from 'node:path'
 import Database from 'better-sqlite3'
@@ -82,8 +83,9 @@ async function scanPackageRoots(
 export async function rebindRestoreRoots(
   roots: RestoreRoots, finalVault: string, manifest: Manifest, targetKeyEnv: RestoreKeyEnvironment, signal: AbortSignal,
 ): Promise<{ report: RestoreCounts; entries: Entry[]; bindings: HiddenDirectoryBinding[] }> {
-  requireMigration(manifest.version === 1, 'partial-package-not-restorable')
+  requireMigration((manifest.version === 1 || manifest.version === 3), 'partial-package-not-restorable')
   const { vault, data } = roots
+  await verifyRestorePairing(roots, manifest.pairing)
   const key = attachmentVaultKey(finalVault)
   checkTargetKey(data, targetKeyEnv)
   const before = await scanPackageRoots(roots, manifest.entries, signal, finalVault !== vault)
@@ -181,6 +183,7 @@ export async function rebindRestoreRoots(
   const post = await scanPackageRoots(roots, entries, signal, false)
   assertSameScan(before, post)
   const verified = await validateDatabase(data, entries, key, { vaultKey: key, vaultNodes: post })
+  await verifyRestorePairing(roots, manifest.pairing)
   const byGeneration = new Map(rebound.map(binding => [directoryKey(binding), binding[3]]))
   requireMigration(verified.length === rebound.length && verified.every(binding => byGeneration.get(directoryKey(binding)) === binding[3]),
     'restore-directory-generation-mismatch')
@@ -190,9 +193,19 @@ export async function rebindRestoreRoots(
     activeImages, recycledImages, hiddenDirectories: rebound.length - unresolvedHiddenDirectories, unresolvedHiddenDirectories } }
 }
 
+async function verifyRestorePairing(roots: RestoreRoots, expected?: PairingIdentity) {
+  const db = new Database(path.join(roots.data, DB_NAME), { readonly: true, fileMustExist: true })
+  try {
+    db.pragma('trusted_schema = OFF')
+    await verifyStoragePairing(db, roots.vault, expected)
+  } finally { db.close() }
+}
+
 export async function verifyInstalledRestore(
   roots: RestoreRoots, entries: Entry[], bindings: HiddenDirectoryBinding[], targetKeyEnv: RestoreKeyEnvironment, signal: AbortSignal,
+  expectedPairing?: PairingIdentity,
 ): Promise<void> {
+  await verifyRestorePairing(roots, expectedPairing)
   const vaultKey = attachmentVaultKey(roots.vault)
   checkTargetKey(roots.data, targetKeyEnv)
   const vaultNodes = await scanPackageRoots(roots, entries, signal, true)

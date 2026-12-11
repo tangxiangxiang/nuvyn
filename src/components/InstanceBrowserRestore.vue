@@ -160,7 +160,7 @@ onBeforeUnmount(() => {
         <NButton v-if="state === 'uploading'" @click="cancel">{{ t('migration.cancel') }}</NButton>
       </div>
     </form>
-    <form v-else-if="(state === 'review' || state === 'confirming') && review?.completeness === 'complete'"
+    <form v-else-if="(state === 'review' || state === 'confirming') && review?.completeness === 'complete' && review.pairing !== 'unpaired'"
       :aria-busy="state === 'confirming'" @submit.prevent="confirm">
       <p role="status">{{ t('migration.restore_verified', { date: new Date(review!.snapshotAt).toLocaleString(), schema: review!.schemaVersion }) }}</p>
       <p>{{ t(isSetup ? 'migration.restore_confirm_setup' : 'migration.restore_confirm_owner') }}</p>
@@ -178,6 +178,10 @@ onBeforeUnmount(() => {
         <NButton :disabled="state === 'confirming'" @click="cancel">{{ t('migration.cancel') }}</NButton>
       </div>
     </form>
+    <section v-else-if="state === 'review' && review?.completeness === 'complete' && review.pairing === 'unpaired'" role="status">
+      <p>{{ t('migration.restore_legacy_pairing') }}</p>
+      <NButton @click="cancel">{{ t('migration.cancel') }}</NButton>
+    </section>
     <section v-else-if="state === 'review' && review?.completeness === 'partial'" class="partial-restore-review" role="status">
       <p>{{ t('migration.restore_verified_incomplete', {
         date: new Date(review.snapshotAt).toLocaleString(),

@@ -54,7 +54,7 @@ silently dropped. External Git object storage, linked worktrees, shallow or
 promisor repositories, lock files, and unsupported Git configuration fail
 instead of yielding incomplete history.
 
-Nuvyn uses three distinct identifiers: the physical-path fingerprint used by
+Nuvyn keeps these identities separate: the physical-path fingerprint used by
 browser-facing Vault identity and the attachment catalog, the history Vault
 UUID in `.nuvyn/vault-id`, and the stored Diary envelope identity. Their
 values are preserved as needed, not conflated. Export validates the physical
@@ -130,8 +130,13 @@ integrity scanner against the copied database and files, and compares the
 missing-resource set with the IDs confirmed by the user. Any new, changed, or
 unsupported finding aborts publication.
 
-Complete packages use manifest version 1. Partial packages use manifest
-version 2 and contain a canonical issue list. Only these missing resources may
+Legacy complete/partial packages use manifest versions 1/2 and retain their
+original verification and isolated staging behavior. Legacy complete packages
+are no longer eligible for overwrite restore. Only paired instances can make
+new complete packages. Paired complete/partial
+packages use versions 3/4 and require the manifest identity to exactly match
+both SQLite and the Vault marker. A partial package contains a canonical issue
+list. Only these missing resources may
 be omitted: a registered Note Markdown body, a registered current-Vault Note
 image, an attached Diary ciphertext file, or a registered Board asset. All
 other missing or critical state blocks partial export. The manifest remains
@@ -149,12 +154,54 @@ those roots or removes their rows. Git self-containment and the complete
 snapshot contract are revalidated during capture; they are not a durable
 database-to-Vault pairing proof.
 
-There is not yet a stable identity stored in both SQLite and the Vault. The
-History UUID in `.nuvyn/vault-id` identifies the Git history; the attachment
-Vault key is derived from the configured path. Neither proves that an old
-database belongs with an old Vault. Do not infer a pairing from matching file
-names or a path hash. A first-time legacy pairing still needs an explicit
-operator check before migration.
+## Stable database–Vault pairing
+
+Phase C stores one UUID and its provenance in SQLite `settings` under
+`storage.pairing` and in `Vault/.nuvyn/storage-identity.json`. It represents
+the relationship between the two stores, not a deployment lease or a
+filesystem generation. History's existing UUID identifies Git history; the
+attachment `vault_key` is derived from the path; Diary's envelope ID retains
+its original cryptographic responsibility. Pairing does not authorize reading
+attachment data as the old inode or waive existing hash/generation checks.
+
+Both missing is **unpaired**; exactly one side or a pending enrollment is
+**incomplete**; unreadable or malformed evidence is **unverified**;
+contradictory valid records are **mismatched**. Only two equal valid records
+with no journal are **paired**. Incomplete or mismatched pairs stop startup
+before mutation unless the original journal can be recovered; old unpaired
+instances still start normally. Only paired instances may create a complete
+package. Unpaired instances can create explicit non-restorable partial
+packages for eligible, confirmed omissions. The database schema remains
+67. Readers without manifest 3/4 support reject them; 1/2 remain independently
+verifiable without silently gaining Phase C status. Partial packages stay
+non-restorable at every version.
+
+Startup pairs only new empty roots before seeding, while holding both writer
+leases and before admitting requests. It never bootstraps two markers on
+legacy upgrade. A stopped legacy instance can be enrolled with
+`migration:offline -- enroll-pairing` using the same `--vault`, `--data`,
+`--staging`, `--offline-confirmed`, and source-key arguments as offline
+export, but with `--input` pointing to a trusted, known matching version-1
+backup and `--known-matching-backup-confirmed`. The encrypted backup is
+independently verified before a fresh snapshot of both stores is compared by
+the full inventory of directories, lengths, and file digests, and compares
+typed SQLite rows after both snapshots pass schema/integrity verification.
+Only the export-generated session revocation timestamp is excluded from the
+row comparison. Filename matches, path equality, or operator confirmation
+do not suffice. Changes to business data or Git files cause refusal. Do not
+manufacture evidence by exporting the questionable current instance. Without
+a matching, independently trusted backup the legacy instance stays unpaired.
+
+Enrollment first commits `storage.pairing.pending` durably in SQLite with
+physical root and database generations and the expected prior unpaired state, for **replay only**. It stages and syncs the Vault
+marker, publishes it create-only, then commits the final SQLite key and
+removes the pending key atomically. Restart resumes only the previously
+recorded UUID for the same root generations, without overwriting a conflicting
+record. The transient file is never packaged. Installed restore verifies the
+pair before startup, and startup checks it before reconciliation. Both new
+markers travel with the full package; changed paths still require the normal
+attachment rebind. Process recovery does not imply uniform hardware
+power-loss guarantees on filesystems that do not support directory sync.
 
 See [Data Integrity](data-integrity.md) for the inspection boundary and
 remaining repair limitations.

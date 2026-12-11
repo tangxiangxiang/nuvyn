@@ -107,6 +107,8 @@ export function folderPathFor(p: string): string {
 
 export type SafePathOptions = {
   allowMissingFinal?: boolean
+  /** Report the first missing segment and its observed parent chain. */
+  allowMissingAncestor?: boolean
   maxBytes?: number
   signal?: AbortSignal
 }
@@ -125,6 +127,7 @@ export class SafePathChangedError extends Error {}
 
 export type SafePathResolution = {
   absolute: string
+  missingAt?: string
   identities: Array<{ path: string; dev: number; ino: number; isFinal: boolean }>
 }
 
@@ -187,6 +190,9 @@ export async function resolveSafeRelativePathDetailed(
         throw new UnsafeRelativePathError(`path segment is not a directory: ${relativePath}`)
       }
     } catch (error: any) {
+      if (error?.code === 'ENOENT' && options.allowMissingAncestor) {
+        return { absolute: path.join(rootAbs, ...segments), missingAt: current, identities }
+      }
       if (error?.code === 'ENOENT' && index === segments.length - 1 && options.allowMissingFinal) {
         return { absolute: current, identities }
       }

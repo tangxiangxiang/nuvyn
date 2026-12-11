@@ -65,10 +65,12 @@ repairs, and post-repair verification are not implemented. There are no
 automatic cleanup actions or “fix all” operation. In particular, missing
 Notes and foreign Vault registrations are preserved for manual investigation.
 
-The current work does not establish a stable Vault/database pairing for legacy
-instances. A clean scan therefore cannot prove that the configured roots are
-the intended pair. Verify pairing from a known matched local backup or
-deployment history before migration.
+A clean scan does not prove that the configured Vault and database are the
+intended pair. Phase C initializes verified pairing only for fresh roots,
+or for a stopped legacy instance compared with a trusted, authenticated
+backup. Complete export and overwrite restore require a verified pairing.
+Legacy instances remain usable without automatic enrollment; see the
+[Phase C protocol](instance-migration.md#stable-databasevault-pairing).
 
 ## Mutation prevention and migration
 

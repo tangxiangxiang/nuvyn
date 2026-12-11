@@ -91,6 +91,8 @@ docker exec "$session" node --import tsx --input-type=module -e '
   fs.writeFileSync("/app/src/content/" + image, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/h1sAAAAASUVORK5CYII=", "base64"));
   fs.writeFileSync("/app/src/content/inbox/migration-fixture.md", "# Docker migration fixture\n");
   const db = new D("/app/data/nuvyn.db");
+  const marker = JSON.parse(fs.readFileSync("/app/src/content/.nuvyn/storage-identity.json", "utf8"));
+  if (marker.origin !== "new-instance" || db.prepare("SELECT value FROM settings WHERE key = ?").pluck().get("storage.pairing") !== JSON.stringify(marker)) throw Error("new source pairing differs");
   const key = Buffer.from(fs.readFileSync("/home/node/source-key","utf8").trim(), "base64");
   db.prepare("INSERT INTO ai_profiles(id,name,provider,encrypted_api_key,created_at,updated_at) VALUES(?, ?, ?, ?, ?, ?)")
     .run("fixture-profile","Fixture","openai",encryptApiKey("synthetic-ci-credential",key),1,1);
@@ -189,7 +191,7 @@ docker exec "$session-restored" node --input-type=module -e '
   for (const [file, completeness] of [["online-fixture.nuvyn", "complete"], ["partial-fixture.nuvyn", "partial"]]) {
     const check = await send("/api/migration/setup-package", file);
     assert.equal(check.status, 200, await check.clone().text());
-    assert.deepEqual(await check.json(), {result:"package-verified", completeness,
+    assert.deepEqual(await check.json(), {result:"package-verified", completeness, pairing:"paired",
       ...(completeness === "partial" ? { integrity:{ issues:[missing] } } : {}) });
   }
   const route = "/api/migration/setup-restore";
@@ -198,6 +200,7 @@ docker exec "$session-restored" node --input-type=module -e '
   const partial = await review.json();
   assert.equal(partial.result, "package-verified");
   assert.equal(partial.completeness, "partial");
+  assert.equal(partial.pairing, "paired");
   assert.deepEqual(partial.integrity.issues.map(({domain, code, resource}) => ({domain, code, resource})),
     [missing]);
   const control = { Origin: base, "X-Nuvyn-Setup-Token": headers["X-Nuvyn-Setup-Token"], "X-Nuvyn-Restore-Id": partial.id };
@@ -244,6 +247,7 @@ docker run --rm "${cutover_mounts[@]}" "$image" node --import tsx --input-type=m
   import path from "node:path";
   import D from "better-sqlite3";
   import { cutoverSlot } from "./server/migration/cutoverGate.ts";
+  import { inspectStoragePairing } from "./server/migration/pairing.ts";
   import { attachmentVaultKey } from "./server/attachments/storageIdentity.ts";
   assert.equal(JSON.parse(process.argv[1]).result, "restored");
   const vault = "/app/src/content/.nuvyn-instance/active", data = "/app/data/.nuvyn-instance/active";
@@ -260,6 +264,7 @@ docker run --rm "${cutover_mounts[@]}" "$image" node --import tsx --input-type=m
     assert.deepEqual([row.vault_key,row.dev,row.ino,row.mtime], [attachmentVaultKey(vault),String(file.dev),String(file.ino),String(file.mtimeNs)]);
     assert.equal(db.prepare("SELECT COUNT(*) FROM auth_sessions WHERE revoked_at IS NULL").pluck().get(), 0);
     assert.equal(db.prepare("SELECT username FROM users").pluck().get(), "migration-fixture");
+    assert.equal((await inspectStoragePairing(db, vault)).state, "paired");
   } finally { db.close(); }
 ' "$result"
 docker run -d --name "$session-restored" --hostname migration-isolated-target "${cutover_mounts[@]}" "${target_env[@]}" "$image" >/dev/null

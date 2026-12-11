@@ -1,3 +1,4 @@
+import { isPartialManifest } from './package.js'
 import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import { Hono } from 'hono'
@@ -199,7 +200,7 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
         check()
         signal.throwIfAborted()
         job.packageId = manifest.packageId
-        job.completeness = manifest.version === 1 ? 'complete' : 'partial'
+        job.completeness = isPartialManifest(manifest) ? 'partial' : 'complete'
         job.state = 'ready'
         ready = true
         const deadline = Date.now() + 10 * 60_000
@@ -211,8 +212,9 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
           result: 'package-verified',
           snapshotAt: manifest.snapshotAt,
           schemaVersion: manifest.schemaVersion,
-          completeness: manifest.version === 1 ? 'complete' : 'partial',
-          ...(manifest.version === 2 ? { integrity: manifest.integrity } : {}),
+          completeness: isPartialManifest(manifest) ? 'partial' : 'complete',
+          pairing: manifest.pairing ? 'paired' : 'unpaired',
+          ...(isPartialManifest(manifest) ? { integrity: manifest.integrity } : {}),
         })
       } finally {
         password.fill(0)
@@ -233,7 +235,9 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
           case 'insufficient-space': case 'restore-target-master-key-mismatch': case 'cutover-filesystem-unsupported': return fail(error.code, 503)
           case 'package-authentication-failed': case 'migration-invalid-request': case 'invalid-setup-package-request':
             return fail(error.code, 400)
-          case 'partial-package-not-restorable': return fail(error.code, 409)
+          case 'partial-package-not-restorable': case 'storage-pairing-required': return fail(error.code, 409)
+          case 'storage-pairing-package-mismatch': case 'storage-pairing-mismatched':
+          case 'storage-pairing-incomplete': case 'storage-pairing-unverified': return fail(error.code, 400)
           default: return fail('migration-package-invalid', 400)
         }
       }

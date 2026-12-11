@@ -1,3 +1,4 @@
+import { enrollFromKnownBackup } from './enrollLegacy.js'
 import { stdin, stderr } from 'node:process'
 import { parseArgs } from 'node:util'
 import { MigrationError, requireMigration } from './errors.js'
@@ -84,12 +85,14 @@ async function main() {
       'offline-confirmed': { type: 'boolean' }, 'isolated-staging-confirmed': { type: 'boolean' },
       'source-key': { type: 'string' }, 'master-key-file': { type: 'string' },
       'stopped-isolated-target-confirmed': { type: 'boolean' },
+      'known-matching-backup-confirmed': { type: 'boolean' },
       'password-stdin': { type: 'boolean' },
     },
   })
   const action = positionals[0]
-  requireMigration(positionals.length === 1 && ['export', 'verify', 'stage-restore', 'apply-restore', 'recover-restore'].includes(action ?? ''),
+  requireMigration(positionals.length === 1 && ['export', 'verify', 'stage-restore', 'apply-restore', 'recover-restore', 'enroll-pairing'].includes(action ?? ''),
     'migration-usage')
+  requireMigration(Boolean(values['known-matching-backup-confirmed']) === (action === 'enroll-pairing'), 'migration-usage')
   const cutover = action === 'apply-restore' || action === 'recover-restore'
   requireMigration(Boolean(values['stopped-isolated-target-confirmed']) === cutover, 'migration-usage')
   requireMigration(action === 'recover-restore' ? !values.staging : values.staging, 'migration-usage')
@@ -113,23 +116,31 @@ async function main() {
         console.log(JSON.stringify(await applyOfflineRestore({ roots, workspace: values.staging, input: values.input,
           password, stoppedAndIsolatedConfirmed: true, signal, targetKeyEnv: process.env })))
       }
-    } else if (action === 'export') {
-      requireMigration(values.vault && values.data && values.output && values.staging && values['offline-confirmed'] && !values.input && !values['isolated-staging-confirmed'], 'migration-export-usage')
+    } else if (action === 'export' || action === 'enroll-pairing') {
+      requireMigration(values.vault && values.data && values.staging && values['offline-confirmed'] && !values['isolated-staging-confirmed'], 'migration-export-usage')
       const mode = values['source-key']
       requireMigration(mode === 'fallback' || mode === 'file' || mode === 'environment', 'confirm-source-key-mode')
       const specifiedKey = mode === 'environment' ? process.env.NUVYN_MASTER_KEY?.trim() : undefined
       requireMigration(mode !== 'environment' || specifiedKey, 'source-master-key-unavailable')
       requireMigration((mode === 'file') === Boolean(values['master-key-file']), 'confirm-source-key-mode')
+      const source = {
+        vault: values.vault, data: values.data, offlineConfirmed: true,
+        masterKeyEnv: { NUVYN_MASTER_KEY: specifiedKey, NUVYN_MASTER_KEY_FILE: values['master-key-file'] },
+      }
       password = await passwordFromInput(Boolean(values['password-stdin']), signal)
+      if (action === 'enroll-pairing') {
+        requireMigration(values.input && !values.output, 'migration-enroll-pairing-usage')
+        await enrollFromKnownBackup({ source, workspace: values.staging, input: values.input, password, signal })
+        console.log(JSON.stringify({ result: 'storage-paired', origin: 'verified-backup' }))
+        return
+      }
+      requireMigration(values.output && !values.input, 'migration-export-usage')
       const result = await exportPackage({
-        source: {
-          vault: values.vault, data: values.data, offlineConfirmed: true,
-          masterKeyEnv: { NUVYN_MASTER_KEY: specifiedKey, NUVYN_MASTER_KEY_FILE: values['master-key-file'] },
-        },
+        source,
         workspace: values.staging, output: values.output, password, signal,
         onCaptured: () => stderr.write('Snapshot captured and storage released. Source service may resume.\n'),
       })
-      console.log(JSON.stringify({ result: 'package-verified', entries: result.entries.length, schemaVersion: result.schemaVersion }))
+      console.log(JSON.stringify({ result: 'package-verified', entries: result.entries.length, schemaVersion: result.schemaVersion, pairing: result.pairing ? 'paired' : 'unpaired' }))
     } else {
       requireMigration(values.input && values.staging && !values.output && !values.vault && !values.data && !values['source-key']
         && !values['master-key-file'] && !values['offline-confirmed']
@@ -139,7 +150,7 @@ async function main() {
         console.log(JSON.stringify(await stageRestorePackage(values.input, values.staging, password, signal, process.env)))
       } else {
         const result = await verifyPackage(values.input, values.staging, password, signal)
-        console.log(JSON.stringify({ result: 'package-verified', entries: result.entries.length, schemaVersion: result.schemaVersion }))
+        console.log(JSON.stringify({ result: 'package-verified', entries: result.entries.length, schemaVersion: result.schemaVersion, pairing: result.pairing ? 'paired' : 'unpaired' }))
       }
     }
   } finally {

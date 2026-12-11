@@ -115,6 +115,8 @@ async function withCutoverFence(options: CutoverOptions, input: string | undefin
     await Promise.all([roots.vault, roots.data].map(assertNoPendingCutover))
     old = await acquireInstanceWriterOwnership(roots.vault, roots.data, { refuseExisting: true })
     const report = await candidate(workspace, async (verified, manifest) => {
+      requireMigration(manifest.version !== 2 && manifest.version !== 4, 'partial-package-not-restorable')
+      requireMigration(manifest.version === 3, 'storage-pairing-required')
       const local: RestoreRoots = { vault: path.join(plan.vault.slot, 'incoming'), data: path.join(plan.data.slot, 'incoming') }
       for (const name of ['vault', 'data'] as const) {
         const slot = plan[name].slot
@@ -128,7 +130,7 @@ async function withCutoverFence(options: CutoverOptions, input: string | undefin
         await copyNodes(source, await scan(source, () => 'keep', signal), local[name], signal)
       }
       const rebound = await rebindRestoreRoots(local, roots.vault, manifest, targetKeyEnv, signal)
-      await installCutover(plan, signal, () => verifyInstalledRestore(roots, rebound.entries, rebound.bindings, targetKeyEnv, signal), async () => {
+      await installCutover(plan, signal, () => verifyInstalledRestore(roots, rebound.entries, rebound.bindings, targetKeyEnv, signal, manifest.pairing), async () => {
         // Bootstrap guards while the previous roots are still exclusively
         // owned, then release only the inner ownership records before rename.
         for (const { slot } of [plan.vault, plan.data]) await publishCutoverGuard(slot, PENDING_CUTOVER)
