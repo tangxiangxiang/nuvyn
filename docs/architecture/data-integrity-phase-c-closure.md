@@ -1,8 +1,8 @@
 # Data Integrity · Phase C Closure
 
-## CI #550 follow-up
+## CI #550 and #551 follow-up
 
-The Docker auth smoke retained SQLite but replaced the Vault with empty tmpfs on container restart. Startup correctly reported `storage-pairing-incomplete`. The fixture now retains both disposable roots and asserts the same paired UUID after each restart; production validation is unchanged. The next CI run is required for Docker verification.
+The Docker auth smoke retained SQLite but replaced the Vault with empty tmpfs on container restart. Startup correctly reported `storage-pairing-incomplete`. The fixture now retains both roots and asserts the same paired UUID after each restart. CI #551 then failed during host-side cleanup: the unprivileged GitHub runner could not remove the marker written by the container UID. The fixture now provisions two disposable Docker-managed named volumes and removes them through Docker after each run. Authentication assertions and production validation are unchanged. The next CI run is required for Docker verification.
 
 ## Scope and baseline
 
