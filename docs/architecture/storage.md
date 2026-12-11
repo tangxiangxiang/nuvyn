@@ -11,10 +11,10 @@ Vault paths are validated before use. Folder and file path segments use lowercas
 ## SQLite
 
 The server opens the single `data/nuvyn.db` database and applies migrations
-from `server/migrations/`. SQLite uses write-ahead logging; the database,
-`nuvyn.db-wal`, and `nuvyn.db-shm` are one consistency boundary. There is no
-second Ledger database. The same SQLite instance is shared with document
-metadata, authentication, and AI state.
+from `server/migrations/` (currently schema 67). SQLite uses write-ahead
+logging; the database, `nuvyn.db-wal`, and `nuvyn.db-shm` are one consistency
+boundary. There is no second Ledger database. The same SQLite instance is
+shared with document metadata, authentication, and AI state.
 
 It stores:
 
@@ -24,6 +24,10 @@ It stores:
 - Ledger server-owned structured financial state in:
   `ledger_settings`, `ledger_accounts`, `ledger_categories`,
   `ledger_transactions`, and `ledger_idempotency`.
+- Board asset metadata and references, plus the pending Board asset cleanup
+  journal used to make binary deletion retryable.
+- Note attachment identities, recycle-bin records and cross-store operation
+  journals.
 
 Ledger does not write transactions to `ledger/*.md` or to Note/Diary
 frontmatter. Its financial source of truth is the Ledger rows in SQLite plus
@@ -67,3 +71,10 @@ A complete backup includes both:
 See [Backup and Restore](../deployment/backup-and-restore.md) for procedures.
 
 Instance export coverage and migration exclusions are in [Instance Migration](instance-migration.md). Browser drafts and host configuration remain separate.
+
+Data Integrity provides an explicit read-only inspection of the configured
+Vault and Data roots. It does not establish that a legacy database and Vault
+are the original pair: the attachment Vault key is path-derived and the Vault
+History UUID is a separate identifier. Keep matched backups and verify the
+source pairing before migrating older instances. See
+[Data Integrity](data-integrity.md).

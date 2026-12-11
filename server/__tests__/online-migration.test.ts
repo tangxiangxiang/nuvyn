@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -15,7 +15,7 @@ import { InstanceWriteBarrier, instanceWriteBarrier, instanceWriteBoundary, ONLI
 import {
   acquireOnlineWorkspace, checkOnlineWorkspace, DEFAULT_MIGRATION_WORKSPACE, recoverOnlineWorkspace, selectMigrationWorkspace,
 } from '../migration/onlineWorkspace.js'
-import { MIGRATION_SETUP_PATH } from '../../shared/instanceMigration.js'
+import { MIGRATION_PREFLIGHT_PATH, MIGRATION_SETUP_PATH } from '../../shared/instanceMigration.js'
 import { createSetupPackageRoutes } from '../migration/setupPackage.js'
 import { withVerifiedCandidate } from '../migration/package.js'
 import { createOnlineExportRoutes } from '../migration/routes.js'
@@ -250,6 +250,47 @@ describe('online migration API', () => {
     await expect(lstat(path.join(f.work, 'nuvyn-online-export-v1'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  it('preflights read-only and binds partial export approval to the exact missing Note set', async () => {
+    const f = await fixture()
+    f.db.prepare('INSERT INTO documents(id,path,title,created_at,updated_at) VALUES(?,?,?,?,?)')
+      .run('missing-note-id', 'inbox/missing', 'Missing', 1, 1)
+    const changesBefore = f.db.prepare('SELECT total_changes() AS changes').get()
+    const response = await f.app.request(origin + MIGRATION_PREFLIGHT_PATH, { method: 'POST', headers: {
+      Origin: origin, Cookie: f.cookie(f.write),
+    } })
+    expect(response.status, await response.clone().text()).toBe(200)
+    const result = await response.json() as {
+      report: { complete: boolean; issues: Array<{ id: string; domain: string; code: string }> }
+      completeExportAvailable: boolean
+      partialExportAvailable: boolean
+      partialIssueIds: string[]
+    }
+    const missing = result.report.issues.filter(issue => issue.domain === 'note' && issue.code === 'document-file-missing')
+    expect(result.report.complete).toBe(true)
+    expect(missing).toHaveLength(1)
+    expect(result.completeExportAvailable).toBe(false)
+    expect(result.partialExportAvailable).toBe(true)
+    expect(result.partialIssueIds).toEqual(missing.map(issue => issue.id))
+    expect(f.db.prepare('SELECT total_changes() AS changes').get()).toEqual(changesBefore)
+    expect(f.db.prepare("SELECT count(*) FROM documents WHERE id='missing-note-id'").pluck().get()).toBe(1)
+  })
+
+  it.skipIf(process.platform === 'win32')('blocks both complete and partial preflight when a registered Note resolves through a symlink', async () => {
+    const f = await fixture()
+    f.db.prepare('INSERT INTO documents(id,path,title,created_at,updated_at) VALUES(?,?,?,?,?)')
+      .run('linked-note-id', 'inbox/linked', 'Linked', 1, 1)
+    const outside = path.join(f.work, 'outside.md')
+    await writeFile(outside, '# Outside')
+    await symlink(outside, path.join(f.vault, 'inbox/linked.md'))
+    const response = await f.app.request(origin + MIGRATION_PREFLIGHT_PATH, { method: 'POST', headers: {
+      Origin: origin, Cookie: f.cookie(f.write),
+    } })
+    expect(response.status).toBe(503)
+    expect(await response.json()).toMatchObject({ code: 'migration-preflight-failed' })
+    expect(await readFile(outside, 'utf8')).toBe('# Outside')
+    expect(f.db.prepare('SELECT COUNT(*) FROM documents WHERE id=?').pluck().get('linked-note-id')).toBe(1)
+  })
+
   it('captures committed WAL via the live connection, reopens writes before download, and revokes only the copied sessions', async () => {
     const f = await fixture()
     f.db.prepare("INSERT INTO settings VALUES('wal-only', 'ready')").run()
@@ -374,7 +415,7 @@ describe('online migration API', () => {
     expect((await send({ token: 'invalid' })).status).toBe(401)
     const result = await send()
     expect(result.status, result.status === 200 ? 'verified' : await result.clone().text()).toBe(200)
-    expect(await result.json()).toEqual({ result: 'package-verified' })
+    expect(await result.json()).toEqual({ result: 'package-verified', completeness: 'complete' })
     expect(result.headers.get('cache-control')).toBe('no-store')
     expect(result.headers.get('set-cookie')).toBeNull()
     const short = await send({ packageBytes: bytes.slice(0, 12) })
@@ -424,7 +465,12 @@ describe('online migration API', () => {
 
   it.each(['disconnect', 'revocation'] as const)('stops an in-progress download after %s', async action => {
     const f = await fixture()
-    await writeFile(path.join(f.vault, 'inbox/large.md'), Buffer.alloc(3 * 1024 * 1024, 75))
+    const largeAssetId = randomUUID()
+    const largeAsset = Buffer.alloc(3 * 1024 * 1024, 75)
+    await mkdir(path.join(f.data, 'assets'))
+    await writeFile(path.join(f.data, 'assets', largeAssetId), largeAsset)
+    f.db.prepare('INSERT INTO assets(id,mime_type,byte_size,sha256,storage_key,created_at) VALUES(?,?,?,?,?,?)')
+      .run(largeAssetId, 'image/png', largeAsset.length, createHash('sha256').update(largeAsset).digest('hex'), largeAssetId, 1)
     const connection = new AbortController()
     const response = await f.api('POST', { signal: connection.signal })
     expect(response.status).toBe(200)

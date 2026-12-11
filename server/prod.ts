@@ -37,6 +37,7 @@ import { resolveAuthOrigin, resolveServerHost } from './prodConfig.ts'
 import { loadAuthConfig } from './auth/config.ts'
 import { initializeAuthRuntime } from './auth/runtime.ts'
 import { AttachmentTrash } from './attachments/trash.ts'
+import { AssetService } from './assets/service.ts'
 import { withVaultMutation } from './vaultMutation.ts'
 import { startLedgerRecycleBinMaintenance } from './ledger/recycleBinMaintenance.ts'
 
@@ -138,6 +139,11 @@ try {
   await recoverNoteImport(CONTENT_DIR, getDb())
   await recoverNoteBatch(CONTENT_DIR, getDb())
   await withVaultMutation(CONTENT_DIR, () => new AttachmentTrash(getDb(), CONTENT_DIR).reconcile())
+  const assetCleanup = await new AssetService(getDb()).reconcilePendingAssetDeletions()
+  const assetCleanupFailures = assetCleanup.filter(result => result.error !== undefined)
+  if (assetCleanupFailures.length) {
+    console.warn(`[nuvyn] Board asset cleanup: ${assetCleanupFailures.length} deletion(s) remain pending`)
+  }
   if (recovery.actions.length > 0) {
     console.log(`[nuvyn] crash recovery: resolved ${recovery.actions.length} interrupted operation(s)`)
     for (const action of recovery.actions) {

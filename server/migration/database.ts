@@ -9,10 +9,11 @@ import { managedNoteImage } from '../../shared/managedNoteImage.js'
 import { requireMigration } from './errors.js'
 import { safeName } from './inventory.js'
 import type { Entry, Node } from './inventory.js'
+import { partialMissingPackagePath, type PartialIntegrityIssue } from './partialIntegrity.js'
 
-export const SCHEMA_VERSION = 66
+export const SCHEMA_VERSION = 67
 export const DB_NAME = 'nuvyn.db'
-const SCHEMA_FINGERPRINT = 'cfcae27e78653614a8fc2a559a518ea52e0e8c8103bf5046436545277287f260'
+const SCHEMA_FINGERPRINT = '6835ca5fe3c722b2887a4953d92bc875fbf395cf23b8413800fb167bf5c1ee09'
 
 /** Snapshot is page-for-page logical SQLite, not a collection of table exports. */
 export const storageTables = {
@@ -30,7 +31,7 @@ export const storageTables = {
     'settings', 'tag_undo_association_deltas', 'tag_undo_records', 'tag_undo_state', 'tags', 'users',
   ],
   derivedPreserved: ['document_embeddings'],
-  mustBeEmpty: ['history_metadata_restore_journal', 'note_batch_journal', 'note_import_journal'],
+  mustBeEmpty: ['asset_cleanup_journal', 'history_metadata_restore_journal', 'note_batch_journal', 'note_import_journal'],
   runtimeNeutralizedInCopy: ['auth_sessions', 'note_import_receipts'],
 } as const
 
@@ -106,9 +107,13 @@ type DiaryEnvelope = {
   kdf_n: number; kdf_r: number; kdf_p: number; kdf_maxmem: number; wrap_nonce: Buffer; wrapped_dek: Buffer; wrap_tag: Buffer;
   server_wrap_algorithm: string; server_wrap_version: number;
 }
-function fileEntry(index: Map<string, Entry>, name: string): Extract<Entry, { kind: 'file' }> {
+function fileEntry(index: Map<string, Entry>, name: string, allowedMissing: ReadonlySet<string>, usedMissing: Set<string>): Extract<Entry, { kind: 'file' }> | null {
   safeName(name)
   const value = index.get(name)
+  if (!value && allowedMissing.has(name)) {
+    usedMissing.add(name)
+    return null
+  }
   requireMigration(value?.kind === 'file', 'declared-resource-missing')
   return value
 }
@@ -116,14 +121,19 @@ function fileEntry(index: Map<string, Entry>, name: string): Extract<Entry, { ki
 export type HiddenDirectoryBinding = [device: string, inode: string, birthtimeNs: string, path: string | null]
 export async function validateDatabase(
   data: string, entries: Entry[], vaultKey: string, physical?: SourceProof,
-  expectedHidden?: HiddenDirectoryBinding[],
+  expectedHidden?: HiddenDirectoryBinding[], declaredMissing: PartialIntegrityIssue[] = [],
 ): Promise<HiddenDirectoryBinding[]> {
   const index = new Map(entries.map(e => [e.name, e]))
   const sourceIndex = physical ? new Map(physical.vaultNodes.map(e => [e.name, e])) : undefined
   const physicalDirectories = new Map(physical?.vaultNodes.filter(n => n.kind === 'directory').map(n =>
     [`${n.stat.dev}:${n.stat.ino}:${n.stat.birthtimeNs}`, n.name]))
   const bindings: HiddenDirectoryBinding[] = []
-  fileEntry(index, 'data/' + DB_NAME)
+  const allowedNames = declaredMissing.map(issue => partialMissingPackagePath(issue))
+  requireMigration(allowedNames.every((name): name is string => typeof name === 'string')
+    && new Set(allowedNames).size === allowedNames.length, 'invalid-partial-integrity-manifest')
+  const allowedMissing = new Set(allowedNames as string[])
+  const usedMissing = new Set<string>()
+  fileEntry(index, 'data/' + DB_NAME, allowedMissing, usedMissing)
   const db = new Database(path.join(data, DB_NAME), { readonly: true, fileMustExist: true })
   try {
     db.pragma('trusted_schema = OFF')
@@ -143,13 +153,13 @@ export async function validateDatabase(
     }
     if (!physical) requireMigration(locations.size === bindings.length, 'unexpected-directory-binding')
     for (const { path: logicalPath } of db.prepare('SELECT path FROM documents').iterate() as Iterable<{path: string}>) {
-      fileEntry(index, 'vault/' + logicalPath + '.md')
+      fileEntry(index, 'vault/' + logicalPath + '.md', allowedMissing, usedMissing)
     }
     requireMigration(!db.prepare('SELECT 1 FROM auth_sessions WHERE revoked_at IS NULL LIMIT 1').get()
       && !db.prepare('SELECT 1 FROM note_import_receipts LIMIT 1').get(), 'migration-session-still-active')
     const hasKey = index.has('data/.nuvyn-master-key')
     const keyPath = path.join(data, '.nuvyn-master-key')
-    if (hasKey) requireMigration(fileEntry(index, 'data/.nuvyn-master-key').size === 45, 'master-key-invalid')
+    if (hasKey) requireMigration(fileEntry(index, 'data/.nuvyn-master-key', allowedMissing, usedMissing)?.size === 45, 'master-key-invalid')
     const key = hasKey ? resolveExistingMasterKey({}, keyPath) : undefined
     try {
       assertStoredMasterKeyCompatibility(db, key)
@@ -173,22 +183,25 @@ export async function validateDatabase(
     const diaryFiles = new Set<string>()
     for (const row of db.prepare("SELECT id, length(encrypted_metadata) AS metadata_size, hex(substr(encrypted_metadata, 1, 1)) AS metadata_version FROM diary_day_attachments WHERE status = 'attached'").iterate() as Iterable<{ id: string; metadata_size: number; metadata_version: string }>) {
       requireMigration(!row.id.includes('/'), 'unsafe-path')
-      const f = fileEntry(index, 'data/diary-attachments/' + row.id)
+      const f = fileEntry(index, 'data/diary-attachments/' + row.id, allowedMissing, usedMissing)
       requireMigration(diary && row.metadata_version === '01' && row.metadata_size >= 29
-        && row.metadata_size <= 20 * 1024 ** 2 + 29 && f.size >= 29 && f.size <= 20 * 1024 ** 2 + 29, 'diary-attachment-envelope-invalid')
-      const handle = await open(path.join(data, f.name.slice('data/'.length)), 'r')
-      try {
-        const first = Buffer.alloc(1)
-        requireMigration((await handle.read(first, 0, 1, 0)).bytesRead === 1 && first[0] === 1, 'diary-attachment-envelope-invalid')
-      } finally { await handle.close() }
-      diaryFiles.add(f.name)
+        && row.metadata_size <= 20 * 1024 ** 2 + 29 && (!f || f.size >= 29 && f.size <= 20 * 1024 ** 2 + 29), 'diary-attachment-envelope-invalid')
+      if (f) {
+        const handle = await open(path.join(data, f.name.slice('data/'.length)), 'r')
+        try {
+          const first = Buffer.alloc(1)
+          requireMigration((await handle.read(first, 0, 1, 0)).bytesRead === 1 && first[0] === 1, 'diary-attachment-envelope-invalid')
+        } finally { await handle.close() }
+      }
+      diaryFiles.add('data/diary-attachments/' + row.id)
     }
     const assetFiles = new Set<string>()
     for (const row of db.prepare('SELECT storage_key, byte_size, sha256 FROM assets').iterate() as Iterable<{storage_key: string; byte_size: number; sha256: string}>) {
       requireMigration(!row.storage_key.includes('/'), 'unsafe-path')
-      const f = fileEntry(index, 'data/assets/' + row.storage_key)
-      requireMigration(f.size === row.byte_size && f.sha256 === row.sha256, 'asset-content-mismatch')
-      assetFiles.add(f.name)
+      const fileName = 'data/assets/' + row.storage_key
+      const f = fileEntry(index, fileName, allowedMissing, usedMissing)
+      if (f) requireMigration(f.size === row.byte_size && f.sha256 === row.sha256, 'asset-content-mismatch')
+      assetFiles.add(fileName)
     }
     const quarantined = new Map<string, Trash>()
     const trashFiles = new Set<string>()
@@ -196,7 +209,11 @@ export async function validateDatabase(
       const managed = managedNoteImage(row.path)
       requireMigration(managed?.id === row.resource_id && managed.mimeType === row.mime_type, 'attachment-record-mismatch')
       requireMigration(row.vault_key === vaultKey, 'attachment-vault-identity-mismatch')
-      const f = fileEntry(index, 'vault/' + file)
+      const f = fileEntry(index, 'vault/' + file, allowedMissing, usedMissing)
+      if (!f) {
+        requireMigration(allowedMissing.has('vault/' + file), 'declared-resource-missing')
+        return
+      }
       requireMigration(f.size === row.byte_size && f.sha256 === row.sha256, 'attachment-content-mismatch')
       if (sourceIndex) {
         const stat = sourceIndex.get(file)?.stat
@@ -228,6 +245,8 @@ export async function validateDatabase(
       if (entry.name.startsWith('data/diary-attachments/')) requireMigration(diaryFiles.has(entry.name), 'unclassified-diary-file')
       if (entry.name.startsWith('vault/.nuvyn/attachment-trash/')) requireMigration(trashFiles.has(entry.name), 'unclassified-trash-file')
     }
+    requireMigration(usedMissing.size === allowedMissing.size
+      && [...allowedMissing].every(name => usedMissing.has(name)), 'invalid-partial-integrity-manifest')
   } finally {
     db.close()
   }

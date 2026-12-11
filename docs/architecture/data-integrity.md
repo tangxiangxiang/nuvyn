@@ -1,0 +1,76 @@
+# Data Integrity
+
+Data Integrity is an explicit, read-only inspection of the configured SQLite,
+Vault and Data roots. It is available from Settings and is also used by online
+instance-migration preflight. Inspection does not repair, delete, re-register,
+or rewrite source data. It is not a periodic background scan.
+
+## Authority and identity boundaries
+
+SQLite is authoritative for structured records and resource registrations;
+the configured Vault and Data directories are authoritative for their physical
+files. Cross-store operations can still be interrupted between those writes,
+so durable journals and recovery paths remain part of the consistency
+boundary.
+
+The current attachment Vault key is derived from the configured Vault path.
+The History UUID in `.nuvyn/vault-id` identifies a Git history, but is not a
+shared database-to-Vault identity. Neither value proves that a legacy
+database and Vault are the original pair. Records under other path-derived
+keys are reported as historical or unverified and retained. Do not infer
+ownership from a filename or attempt to recover an original path from a key.
+
+## Inspection coverage
+
+The service checks:
+
+- **Note:** document paths and Markdown-file presence, unregistered Markdown
+  files, and the existing bounded Knowledge Integrity reference scan. It does
+  not return Note bodies in the report. The reference scan reads Markdown to
+  inspect links and dependencies.
+- **Attachments:** current-Vault image registrations, resource identity,
+  MIME type, byte size, SHA-256 and (for live roots) physical generation;
+  image files without a current registration; trash records and trash-file
+  hashes; and registrations under other Vault keys. Foreign records are not
+  inspected by searching other roots.
+- **Diary:** attached ciphertext-file presence and envelope shape, pending
+  attachment transitions, and Master Key compatibility. Ciphertext content is
+  not decrypted; Password Mode Diary content is not unlocked by inspection.
+- **Board:** pending asset-cleanup journal rows, asset presence and hashes,
+  unregistered files, asset-reference owners, and stored scene validity.
+- **Ledger and system:** SQLite `integrity_check`, `foreign_key_check`, schema
+  version, Master Key compatibility, and selected unresolved cross-store
+  journals. This is not a complete semantic audit of every Ledger relationship.
+
+Inspection refuses symbolic links and unsafe paths, is bounded, and reports an
+incomplete scan when limits or filesystem errors prevent a complete result.
+Status values distinguish missing, unregistered, mismatched, orphaned,
+historical, unverified and unrecoverable states. Severity is advisory; a
+`repairable` label does not mean a repair action is available.
+
+## Repair boundary
+
+The Settings interface currently supports inspection only. Repair planning,
+Owner-confirmed repair, revalidation, recoverable pre-repair backup, applying
+repairs, and post-repair verification are not implemented. There are no
+automatic cleanup actions or “fix all” operation. In particular, missing
+Notes and foreign Vault registrations are preserved for manual investigation.
+
+The current work does not establish a stable Vault/database pairing for legacy
+instances. A clean scan therefore cannot prove that the configured roots are
+the intended pair. Verify pairing from a known matched local backup or
+deployment history before migration.
+
+## Mutation prevention and migration
+
+Board asset deletion now records a durable cleanup journal before removing a
+binary. Failed cleanup remains pending and retryable; assets in that state are
+not exposed as available resources, and new references are rejected until
+cleanup completes. This addresses the confirmed Board deletion ordering risk.
+It does not establish the cause of previously observed missing Note bodies or
+foreign-Vault image registrations; those causes remain unknown without
+instance-specific evidence.
+
+Instance Migration reuses this inspection for preflight and repeats checks on
+the captured snapshot. See [Instance Migration](instance-migration.md) for
+complete and partial package semantics and their restore restrictions.

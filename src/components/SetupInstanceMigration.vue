@@ -1,17 +1,22 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { NButton, NInput } from 'naive-ui'
 import { useI18n } from '../composables/useI18n'
 import InstanceBrowserRestore from './InstanceBrowserRestore.vue'
-import { checkSetupPackage, getBrowserRestoreAvailability, InstanceMigrationError } from '../lib/instance-migration'
+import { checkSetupPackage, getBrowserRestoreAvailability, InstanceMigrationError, type PackageVerification } from '../lib/instance-migration'
 
 defineProps<{ bootstrapToken: string }>()
 const { t } = useI18n()
 const file = ref<File>()
 const password = ref('')
 const busy = ref(false)
-const verified = ref(false)
+const verification = ref<PackageVerification>()
 const error = ref('')
+const partialDomains = computed(() => {
+  const counts = new Map<string, number>()
+  for (const issue of verification.value?.integrity?.issues ?? []) counts.set(issue.domain, (counts.get(issue.domain) ?? 0) + 1)
+  return [...counts]
+})
 let active: AbortController | undefined
 
 const managed = ref<boolean | null>(null)
@@ -24,13 +29,13 @@ onMounted(async () => {
 
 function chooseFile(event: Event) {
   file.value = (event.target as HTMLInputElement).files?.[0]
-  verified.value = false
+  verification.value = undefined
   error.value = ''
 }
 
 async function verify(token: string) {
   if (!file.value || !token || busy.value) return
-  verified.value = false
+  verification.value = undefined
   error.value = ''
   if ([...password.value].length < 12 || new TextEncoder().encode(password.value).byteLength > 1024) {
     error.value = t('migration.setup_password_rule')
@@ -42,8 +47,8 @@ async function verify(token: string) {
   try {
     const key = password.value
     password.value = ''
-    await checkSetupPackage(file.value, token, key, request.signal)
-    if (!request.signal.aborted) verified.value = true
+    const result = await checkSetupPackage(file.value, token, key, request.signal)
+    if (!request.signal.aborted) verification.value = result
   } catch (cause) {
     if (request.signal.aborted) return
     switch (cause instanceof InstanceMigrationError ? cause.code : '') {
@@ -80,7 +85,15 @@ onBeforeUnmount(() => { lifetime.abort(); active?.abort() })
         :input-props="{ id: 'migration-setup-password', autocomplete: 'off', required: true }" />
     </div>
     <p v-if="error" class="auth-error" role="alert">{{ error }}</p>
-    <p v-if="verified" role="status">{{ t('migration.setup_verified') }}</p>
+    <p v-if="verification?.completeness === 'complete'" role="status">{{ t('migration.setup_verified') }}</p>
+    <section v-else-if="verification?.completeness === 'partial'" role="status">
+      <p>{{ t('migration.setup_verified_partial', { count: verification.integrity?.issues.length ?? 0 }) }}</p>
+      <ul>
+        <li v-for="[domain, count] in partialDomains" :key="domain">
+          {{ t(`data_integrity.domain.${domain}`) }} · {{ count }}
+        </li>
+      </ul>
+    </section>
     <div class="migration-setup-actions">
       <NButton type="primary" attr-type="submit" :loading="busy" :disabled="busy || !file || !password || !bootstrapToken">
         {{ t('migration.setup_verify') }}

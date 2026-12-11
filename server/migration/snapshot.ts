@@ -6,12 +6,14 @@ import { promisify } from 'node:util'
 import { resolveExistingMasterKey } from '../ai/settings.js'
 import { acquireInstanceWriterOwnership } from '../vaultWriterOwnership.js'
 import { backupDatabase, backupLiveDatabase, DB_NAME, finalizeSnapshotDatabase, SCHEMA_VERSION, validateDatabase } from './database.js'
-import type { Database } from 'better-sqlite3'
+import Database, { type Database as DatabaseT } from 'better-sqlite3'
 import { instanceWriteBarrier } from './barrier.js'
 import type { HiddenDirectoryBinding } from './database.js'
 import { MigrationError, requireMigration } from './errors.js'
 import { assertSameScan, canonicalDir, copyNodes, copyOrHash, MAX_BYTES, requireCapacity, scan, separateRoots } from './inventory.js'
 import type { Classifier, Entry, Node } from './inventory.js'
+import { scanDataIntegrity } from '../dataIntegrity.js'
+import { declaredPartialIssues, type PartialIntegrityIssue } from './partialIntegrity.js'
 
 const MASTER_KEY_NAME = '.nuvyn-master-key'
 const OWNERSHIP = '.nuvyn/vault-writer.json'
@@ -26,6 +28,8 @@ export type MigrationSnapshot = {
   sourceVaultKey: string
   hiddenDirectoryBindings: HiddenDirectoryBinding[]
   entries: Entry[]
+  completeness?: 'partial'
+  integrity?: { issues: PartialIntegrityIssue[] }
 }
 export type SnapshotSource = {
   vault: string
@@ -135,16 +139,38 @@ async function validateHistory(root: string, entries: Entry[], signal: AbortSign
   return id
 }
 
-export async function validateSnapshot(root: string, entries: Entry[], sourceVaultKey: string, signal: AbortSignal, physical?: { vaultKey: string; vaultNodes: Node[] }, expectedHidden?: HiddenDirectoryBinding[]) {
-  const hiddenDirectoryBindings = await validateDatabase(path.join(root, 'data'), entries, sourceVaultKey, physical, expectedHidden)
+export async function validateSnapshot(root: string, entries: Entry[], sourceVaultKey: string, signal: AbortSignal,
+  physical?: { vaultKey: string; vaultNodes: Node[] }, expectedHidden?: HiddenDirectoryBinding[], declaredMissing: PartialIntegrityIssue[] = []) {
+  const hiddenDirectoryBindings = await validateDatabase(path.join(root, 'data'), entries, sourceVaultKey, physical, expectedHidden, declaredMissing)
   signal.throwIfAborted()
   return { historyVaultId: await validateHistory(root, entries, signal), hiddenDirectoryBindings }
+}
+
+/** Estimate the payload size without hashing file contents. The capture path
+ * repeats full inventory and capacity checks before publishing anything. */
+export async function estimateSnapshotPayloadBytes(vault: string, data: string, signal: AbortSignal): Promise<number> {
+  const vaultNodes = await scan(vault, (name, kind) => classifyVault(name, kind, true), signal)
+  const dataNodes = await scan(data, (name, kind) => classifyData(name, kind, true), signal)
+  const bytes = [...vaultNodes, ...dataNodes].reduce((total, node) => total + (node.kind === 'file' ? Number(node.stat.size) : 0), 0)
+  requireMigration(Number.isSafeInteger(bytes) && bytes <= MAX_BYTES, 'size-limit')
+  return bytes
+}
+
+export async function inspectSnapshotIntegrity(vault: string, data: string, vaultKey: string, signal: AbortSignal) {
+  const db = new Database(path.join(data, 'nuvyn.db'), { readonly: true, fileMustExist: true })
+  try {
+    db.pragma('trusted_schema = OFF')
+    return await scanDataIntegrity({ db, vault, data, vaultKey, signal, verifyPhysicalIdentity: false })
+  } finally {
+    db.close()
+  }
 }
 
 type SourceRoots = Omit<SnapshotSource, 'offlineConfirmed'>
 type CaptureGuard = <T>(work: () => Promise<T>) => Promise<T>
 
-export function captureSnapshot(source: SnapshotSource, workspaceJob: string, signal: AbortSignal, onCaptured?: () => void) {
+export function captureSnapshot(source: SnapshotSource, workspaceJob: string, signal: AbortSignal, onCaptured?: () => void,
+  confirmedPartialIssueIds?: readonly string[]) {
   requireMigration(source.offlineConfirmed, 'offline-confirmation-required')
   return capture(source, workspaceJob, signal, async work => {
     let ownership: Awaited<ReturnType<typeof acquireInstanceWriterOwnership>>
@@ -155,14 +181,14 @@ export function captureSnapshot(source: SnapshotSource, workspaceJob: string, si
     }
     try { return await work() }
     finally { requireMigration(await ownership.release(), 'source-ownership-release-failed') }
-  }, onCaptured)
+  }, onCaptured, undefined, confirmedPartialIssueIds)
 }
 
 /** The production entry point holds both filesystem leases for its lifetime.
  * A live capture must use that instance's connection, never copy its WAL.
  */
-export function captureLiveSnapshot(source: SourceRoots, db: Database, workspaceJob: string, signal: AbortSignal,
-  onSnapshotting: () => void, onCaptured: () => void) {
+export function captureLiveSnapshot(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal,
+  onSnapshotting: () => void, onCaptured: () => void, confirmedPartialIssueIds?: readonly string[]) {
   const drainDeadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)])
   return capture(source, workspaceJob, signal, async work => {
     try {
@@ -177,11 +203,11 @@ export function captureLiveSnapshot(source: SourceRoots, db: Database, workspace
       }
       throw error
     }
-  }, onCaptured, db)
+  }, onCaptured, db, confirmedPartialIssueIds)
 }
 
 async function capture(source: SourceRoots, workspaceJob: string, signal: AbortSignal,
-  guard: CaptureGuard, onCaptured?: () => void, liveDb?: Database): Promise<{root: string; manifest: MigrationSnapshot}> {
+  guard: CaptureGuard, onCaptured?: () => void, liveDb?: DatabaseT, confirmedPartialIssueIds?: readonly string[]): Promise<{root: string; manifest: MigrationSnapshot}> {
   const job = await canonicalDir(workspaceJob)
   const vault = await canonicalDir(source.vault)
   const data = await canonicalDir(source.data)
@@ -241,6 +267,22 @@ async function capture(source: SourceRoots, workspaceJob: string, signal: AbortS
   signal.throwIfAborted()
   await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME))
   const entries = await measureSnapshot(root, signal)
-  const { historyVaultId, hiddenDirectoryBindings } = await validateSnapshot(root, entries, vaultKey, signal, { vaultKey, vaultNodes })
-  return { root, manifest: { schemaVersion: SCHEMA_VERSION, snapshotAt, historyVaultId, sourceVaultKey: vaultKey, hiddenDirectoryBindings, entries } }
+  const integrity = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), vaultKey, signal)
+  const partialIssues = declaredPartialIssues(integrity)
+  const partialIds = integrity.issues.filter(issue => issue.severity === 'missing-data').map(issue => issue.id).sort()
+  if (partialIssues.length) {
+    const approved = [...new Set(confirmedPartialIssueIds ?? [])].sort()
+    requireMigration(approved.length === partialIds.length && approved.every((id, index) => id === partialIds[index]),
+      confirmedPartialIssueIds?.length ? 'migration-preflight-changed' : 'migration-partial-confirmation-required')
+  } else {
+    requireMigration(!confirmedPartialIssueIds?.length, 'migration-preflight-changed')
+  }
+  const declaredMissing = partialIssues
+  const { historyVaultId, hiddenDirectoryBindings } = await validateSnapshot(root, entries, vaultKey, signal,
+    { vaultKey, vaultNodes }, undefined, declaredMissing)
+  return { root, manifest: {
+    schemaVersion: SCHEMA_VERSION, snapshotAt, historyVaultId, sourceVaultKey: vaultKey,
+    hiddenDirectoryBindings, entries,
+    ...(declaredMissing.length ? { completeness: 'partial' as const, integrity: { issues: declaredMissing } } : {}),
+  } }
 }

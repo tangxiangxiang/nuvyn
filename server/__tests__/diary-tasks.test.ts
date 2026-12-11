@@ -37,6 +37,9 @@ function removeLaterNoteSchemaFromFixture() {
     DROP TABLE note_import_journal;
     DROP TABLE hidden_note_documents;
     DROP TABLE hidden_note_directories;
+    DROP TRIGGER IF EXISTS asset_cleanup_reference_insert_guard;
+    DROP TRIGGER IF EXISTS asset_cleanup_reference_update_guard;
+    DROP TABLE IF EXISTS asset_cleanup_journal;
   `)
 }
 

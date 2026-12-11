@@ -1,15 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  checkSetupPackage, downloadPreparedMigrationExport, getMigrationExportEnabled, prepareMigrationExport,
+  checkSetupPackage, downloadPreparedMigrationExport, getMigrationExportEnabled, prepareMigrationExport, preflightMigrationExport,
 } from '../instance-migration'
 
 const signal = new AbortController().signal
-const credentials = { ownerPassword: 'synthetic-owner', packagePassword: 'synthetic-package', externalWritersPaused: true as const }
+const credentials = {
+  ownerPassword: 'synthetic-owner', packagePassword: 'synthetic-package', externalWritersPaused: true as const,
+  exportMode: 'complete' as const,
+}
 
 afterEach(() => vi.unstubAllGlobals())
 
 describe('browser instance migration', () => {
-  const job = { jobId: '75ccfda7-0731-4205-9113-061fdef18dde', bytes: 60 }
+  const job = {
+    jobId: '75ccfda7-0731-4205-9113-061fdef18dde', bytes: 60,
+    filename: 'nuvyn-instance-20261211-120000Z.nuvyn',
+  }
   const octet = { 'content-type': 'application/octet-stream' }
   const data = new Uint8Array(job.bytes).fill(42)
 
@@ -110,13 +116,13 @@ describe('browser instance migration', () => {
     const fetch = vi.fn()
       .mockResolvedValueOnce(Response.json({ code: 'bootstrap-invalid' }, { status: 401 }))
       .mockResolvedValueOnce(Response.json({ result: 'restored' }))
-      .mockResolvedValueOnce(Response.json({ result: 'package-verified' }))
+      .mockResolvedValueOnce(Response.json({ result: 'package-verified', completeness: 'complete' }))
     vi.stubGlobal('fetch', fetch)
     await expect(checkSetupPackage(file, 'synthetic-token', '包 password', signal))
       .rejects.toMatchObject({ code: 'bootstrap-invalid' })
     await expect(checkSetupPackage(file, 'synthetic-token', '包 password', signal))
       .rejects.toMatchObject({ code: 'unavailable' })
-    await expect(checkSetupPackage(file, 'synthetic-token', '包 password', signal)).resolves.toBeUndefined()
+    await expect(checkSetupPackage(file, 'synthetic-token', '包 password', signal)).resolves.toEqual({ completeness: 'complete' })
     expect(fetch).toHaveBeenCalledWith('/api/migration/setup-package', {
       method: 'POST', signal, body: file, credentials: 'omit',
       headers: {
@@ -129,5 +135,26 @@ describe('browser instance migration', () => {
   it('only enables export for an explicit capability response', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ enabled: false })))
     expect(await getMigrationExportEnabled(signal)).toBe(false)
+  })
+
+  it('validates and returns a read-only preflight report', async () => {
+    const report = { checkedAt: 1, complete: true, truncated: false, domains: [], issues: [] }
+    const result = {
+      report, completeExportAvailable: true, partialExportAvailable: false, partialIssueIds: [],
+      migrationWorkspaceAvailable: true, estimatedRequiredBytes: 100, availableBytes: 200,
+    }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(result)))
+    await expect(preflightMigrationExport(signal)).resolves.toEqual(result)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ ...result, partialIssueIds: ['bad'] })))
+    await expect(preflightMigrationExport(signal)).rejects.toMatchObject({ code: 'invalid-preflight' })
+  })
+
+  it('accepts an explicit partial package name and rejects path-like names', async () => {
+    const partial = { ...job, filename: 'nuvyn-instance-20261211-120000Z-partial.nuvyn' }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(partial)))
+    await expect(prepareMigrationExport({ ...credentials, exportMode: 'partial', confirmedPartialIssueIds: ['a'.repeat(24)] }, signal))
+      .resolves.toEqual(partial)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ ...partial, filename: '../partial.nuvyn' })))
+    await expect(prepareMigrationExport(credentials, signal)).rejects.toMatchObject({ code: 'invalid-download' })
   })
 })

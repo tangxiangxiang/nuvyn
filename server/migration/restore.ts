@@ -82,6 +82,7 @@ async function scanPackageRoots(
 export async function rebindRestoreRoots(
   roots: RestoreRoots, finalVault: string, manifest: Manifest, targetKeyEnv: RestoreKeyEnvironment, signal: AbortSignal,
 ): Promise<{ report: RestoreCounts; entries: Entry[]; bindings: HiddenDirectoryBinding[] }> {
+  requireMigration(manifest.version === 1, 'partial-package-not-restorable')
   const { vault, data } = roots
   const key = attachmentVaultKey(finalVault)
   checkTargetKey(data, targetKeyEnv)

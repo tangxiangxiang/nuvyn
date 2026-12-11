@@ -40,6 +40,7 @@ import SettingsLedgerCategoriesSection from './SettingsLedgerCategoriesSection.v
 import SettingsLedgerTransactionRecycleBin from './SettingsLedgerTransactionRecycleBin.vue'
 import SettingsDiaryMoodIconsSection from './SettingsDiaryMoodIconsSection.vue'
 import SettingsAttachmentManagerSection from './SettingsAttachmentManagerSection.vue'
+import SettingsDataIntegritySection from './SettingsDataIntegritySection.vue'
 import type { AttachmentReference } from '../../../shared/attachmentProtocol'
 
 const props = withDefaults(defineProps<{
@@ -146,7 +147,7 @@ const CATEGORIES = {
   ] },
   maintenance: { label: 'settings.category_maintenance', icon: Settings, sections: [
     { id: 'metadata', label: 'settings.metadata' },
-    { id: 'knowledge-integrity', label: 'integrity.title' },
+    { id: 'data-integrity', label: 'data_integrity.title' },
     { id: 'instance-migration', label: 'migration.title' },
   ] },
 } as const
@@ -414,7 +415,8 @@ onBeforeUnmount(() => {
                 v-else-if="active === 'attachments'"
                 @navigate-reference="(reference, destination) => emit('navigateReference', reference, destination)"
               />
-              <section v-else-if="active === 'knowledge-integrity'" class="integrity-settings-entry">
+              <section v-else-if="active === 'data-integrity'" class="integrity-settings-entry">
+                <SettingsDataIntegritySection />
                 <p>{{ t('integrity.saved_only') }}</p>
                 <NButton ref="integrityTrigger" @click="integrityOpen = true">{{ t('integrity.open') }}</NButton>
               </section>

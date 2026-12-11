@@ -17,6 +17,7 @@ import migrationRoutes from './migration/routes.js'
 import { instanceWriteBoundary } from './migration/barrier.js'
 import { authBoundary } from './auth/middleware.js'
 import knowledgeIntegrityRoutes from './routes/knowledgeIntegrity.js'
+import dataIntegrityRoutes from './routes/dataIntegrity.js'
 import noteBatchRoutes from './routes/noteBatch.js'
 import noteImportRoutes from './routes/noteImport.js'
 import folderRoutes from './routes/folders.js'
@@ -53,6 +54,7 @@ app.route('/', folderRoutes)
 app.route('/', noteBatchRoutes)
 app.route('/', noteImportRoutes)
 app.route('/', knowledgeIntegrityRoutes)
+app.route('/', dataIntegrityRoutes)
 app.route('/api/diary/life', diaryLifeRoutes)
 app.route('/api/diary/attachments', diaryAttachmentRoutes)
 app.route('/', diaryAccessRoutes)

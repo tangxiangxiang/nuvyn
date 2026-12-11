@@ -22,6 +22,7 @@ type RestoreConfiguration = { vault: string; data: string; control: string }
 type Deps = { workDir: string; target: RestoreConfiguration; targetKeyEnv: RestoreKeyEnvironment; restart: () => void }
 type Job = {
   id: string; identity: string; state: 'uploading' | 'ready' | 'confirming' | 'confirmed'
+  completeness?: 'complete' | 'partial'
   cancel: AbortController; reserved?: Awaited<ReturnType<typeof reserveBrowserRestore>>
   packageId?: string; timer?: NodeJS.Timeout; done?: Promise<void>
 }
@@ -103,6 +104,9 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
         const job = current
         if (!job || job.identity !== identity || job.id !== request.headers.get('X-Nuvyn-Restore-Id') || job.state !== 'ready') {
           return fail('migration-job-not-found', 409)
+        }
+        if (request.method === 'PUT' && job.completeness === 'partial') {
+          return fail('partial-package-not-restorable', 409)
         }
         job.state = 'confirming' // Reserve synchronously before any awaits.
         let resolveDone!: () => void
@@ -195,13 +199,21 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
         check()
         signal.throwIfAborted()
         job.packageId = manifest.packageId
+        job.completeness = manifest.version === 1 ? 'complete' : 'partial'
         job.state = 'ready'
         ready = true
         const deadline = Date.now() + 10 * 60_000
         clearInterval(job.timer)
         job.timer = setInterval(() => { if (Date.now() >= deadline) expire(); else check() }, 1000)
         job.timer.unref()
-        return c.json({ id: job.id, result: 'package-verified', snapshotAt: manifest.snapshotAt, schemaVersion: manifest.schemaVersion })
+        return c.json({
+          id: job.id,
+          result: 'package-verified',
+          snapshotAt: manifest.snapshotAt,
+          schemaVersion: manifest.schemaVersion,
+          completeness: manifest.version === 1 ? 'complete' : 'partial',
+          ...(manifest.version === 2 ? { integrity: manifest.integrity } : {}),
+        })
       } finally {
         password.fill(0)
         try { if (!ready) await finish(job, true) }
@@ -221,6 +233,7 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
           case 'insufficient-space': case 'restore-target-master-key-mismatch': case 'cutover-filesystem-unsupported': return fail(error.code, 503)
           case 'package-authentication-failed': case 'migration-invalid-request': case 'invalid-setup-package-request':
             return fail(error.code, 400)
+          case 'partial-package-not-restorable': return fail(error.code, 409)
           default: return fail('migration-package-invalid', 400)
         }
       }

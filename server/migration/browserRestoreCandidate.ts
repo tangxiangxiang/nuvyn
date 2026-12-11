@@ -78,11 +78,13 @@ export async function stageBrowserRestore(workspace: Workspace, filename: string
   target: RestoreConfiguration, targetKeyEnv: RestoreKeyEnvironment, signal: AbortSignal): Promise<Manifest> {
   const manifest = await verifyBrowserCandidate(filename, workspace.job, password, signal)
   const root = path.join(workspace.job, 'validated')
-  checkTargetKey(path.join(root, 'data'), targetKeyEnv)
-  for (const name of ['vault', 'data'] as const) {
-    const needed = manifest.entries.reduce((n, entry) =>
-      n + (entry.kind === 'file' && entry.name.startsWith(name + '/') ? entry.size : 0), 0)
-    await requireCapacity(path.dirname(target[name]), needed)
+  if (manifest.version === 1) {
+    checkTargetKey(path.join(root, 'data'), targetKeyEnv)
+    for (const name of ['vault', 'data'] as const) {
+      const needed = manifest.entries.reduce((n, entry) =>
+        n + (entry.kind === 'file' && entry.name.startsWith(name + '/') ? entry.size : 0), 0)
+      await requireCapacity(path.dirname(target[name]), needed)
+    }
   }
   await rm(filename)
   await syncRestoreCandidate(root, signal)
@@ -95,10 +97,15 @@ export async function stageBrowserRestore(workspace: Workspace, filename: string
 export async function confirmBrowserRestore(workspace: Workspace, target: Target, generations: TargetGenerations,
   id: string, packageId: string, signal: AbortSignal): Promise<void> {
   requireMigration(!await cutoverJournalExists(target.control), 'cutover-control-already-used')
+  const body = await readRestoreRecord(workspace.job, MANIFEST, MAX_MANIFEST_BYTES)
+  requireMigration(body, 'restore-confirmation-invalid')
+  const manifest = checkedManifest(Buffer.from(body))
+  requireMigration(manifest.version === 1, 'partial-package-not-restorable')
+  requireMigration(manifest.packageId === packageId, 'restore-confirmation-invalid')
   requireMigration(JSON.stringify(await targetGenerations(target)) === JSON.stringify(generations), 'restore-target-changed')
   signal.throwIfAborted()
-  const body = JSON.stringify({ id, packageId, roots: generations } satisfies Marker)
-  await publishRestoreRecord(workspace.job, CONFIRMED, body)
+  const marker = JSON.stringify({ id, packageId, roots: generations } satisfies Marker)
+  await publishRestoreRecord(workspace.job, CONFIRMED, marker)
 }
 
 export async function runConfirmedBrowserRestore(workDir: string, target: Target, targetKeyEnv: RestoreKeyEnvironment) {

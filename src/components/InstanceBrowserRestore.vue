@@ -12,6 +12,12 @@ const file = ref<File>()
 const packagePassword = ref('')
 const ownerPassword = ref('')
 const review = ref<RestoreReview>()
+const partialDomains = computed(() => {
+  const counts = new Map<string, number>()
+  for (const issue of review.value?.integrity?.issues ?? []) counts.set(issue.domain, (counts.get(issue.domain) ?? 0) + 1)
+  return [...counts]
+})
+const visiblePartialIssues = computed(() => review.value?.integrity?.issues.slice(0, 100) ?? [])
 const pause = ref(false)
 const error = ref('')
 const state = ref<'choose' | 'uploading' | 'review' | 'confirming' | 'waiting' | 'restored' | 'unknown'>('choose')
@@ -30,6 +36,7 @@ function errorMessage(error: unknown) {
     case 'cutover-control-already-used': return t('migration.restore_retained')
     case 'insufficient-space': return t('migration.restore_space')
     case 'restore-target-master-key-mismatch': return t('migration.restore_key')
+    case 'partial-package-not-restorable': return t('migration.partial_package_not_restorable')
     case 'migration-job-not-found': return t('migration.restore_expired')
     case 'migration-job-busy': case 'instance-maintenance-busy': return t('migration.setup_busy')
     default: return t('migration.restore_failed')
@@ -153,7 +160,8 @@ onBeforeUnmount(() => {
         <NButton v-if="state === 'uploading'" @click="cancel">{{ t('migration.cancel') }}</NButton>
       </div>
     </form>
-    <form v-else-if="state === 'review' || state === 'confirming'" :aria-busy="state === 'confirming'" @submit.prevent="confirm">
+    <form v-else-if="(state === 'review' || state === 'confirming') && review?.completeness === 'complete'"
+      :aria-busy="state === 'confirming'" @submit.prevent="confirm">
       <p role="status">{{ t('migration.restore_verified', { date: new Date(review!.snapshotAt).toLocaleString(), schema: review!.schemaVersion }) }}</p>
       <p>{{ t(isSetup ? 'migration.restore_confirm_setup' : 'migration.restore_confirm_owner') }}</p>
       <template v-if="!isSetup">
@@ -170,6 +178,31 @@ onBeforeUnmount(() => {
         <NButton :disabled="state === 'confirming'" @click="cancel">{{ t('migration.cancel') }}</NButton>
       </div>
     </form>
+    <section v-else-if="state === 'review' && review?.completeness === 'partial'" class="partial-restore-review" role="status">
+      <p>{{ t('migration.restore_verified_incomplete', {
+        date: new Date(review.snapshotAt).toLocaleString(),
+        schema: review.schemaVersion,
+        count: review.integrity?.issues.length ?? 0,
+      }) }}</p>
+      <p>{{ t('migration.partial_package_not_restorable') }}</p>
+      <ul>
+        <li v-for="[domain, count] in partialDomains" :key="domain">
+          {{ t(`data_integrity.domain.${domain}`) }} · {{ count }}
+        </li>
+      </ul>
+      <details>
+        <summary>{{ t('migration.preflight_details', { count: review.integrity?.issues.length ?? 0 }) }}</summary>
+        <ul>
+          <li v-for="issue in visiblePartialIssues" :key="`${issue.domain}:${issue.code}:${issue.resource}`">
+            {{ t(`data_integrity.issue.${issue.code}`) }} · {{ issue.resource }}
+          </li>
+        </ul>
+      </details>
+      <p v-if="(review.integrity?.issues.length ?? 0) > visiblePartialIssues.length">
+        {{ t('migration.preflight_more', { count: (review.integrity?.issues.length ?? 0) - visiblePartialIssues.length }) }}
+      </p>
+      <NButton @click="cancel">{{ t('migration.cancel') }}</NButton>
+    </section>
     <p v-else-if="state === 'waiting'" role="status">{{ t('migration.restore_waiting') }}</p>
     <p v-else-if="state === 'unknown'" role="status">{{ t('migration.restore_unknown') }}</p>
     <div v-else-if="state === 'restored'" role="status">
@@ -185,5 +218,7 @@ onBeforeUnmount(() => {
 .browser-restore form { display: grid; gap: 8px; }
 .browser-restore input[type="file"] { max-width: 100%; }
 .browser-restore form p { margin: 0; }
+.partial-restore-review { display: grid; gap: 8px; }
+.partial-restore-review p, .partial-restore-review ul { margin: 0; }
 .browser-restore-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 </style>

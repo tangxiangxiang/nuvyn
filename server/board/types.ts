@@ -30,7 +30,7 @@ export interface SaveBoardSceneResult {
 
 export interface BoardMutationResult {
   readonly deleted: true
-  readonly cleanupFailures: readonly unknown[]
+  readonly cleanupPendingAssetIds: readonly string[]
 }
 
 export interface BoardFolderMutationResult {

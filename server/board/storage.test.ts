@@ -476,9 +476,13 @@ describe('Scene revision, references, and fail-closed reads', () => {
     })
     __setDurableArtifactTestHooksForTesting(null)
     expect(result.revision).toBe(2)
-    expect(result.cleanupFailures).toHaveLength(1)
+    expect(result.cleanupPendingAssetIds).toEqual([asset.id])
     expect(fixture.assets.getAssetMetadata(asset.id)).toBeNull()
+    expect(fixture.db.prepare('SELECT COUNT(*) AS count FROM asset_cleanup_journal WHERE asset_id = ?').get(asset.id)).toEqual({ count: 1 })
     expect(await fs.readFile(fixture.storage.pathForAssetId(asset.id), 'utf8')).toBe('cleanup-failure')
+    await expect(fixture.assets.reconcilePendingAssetDeletions()).resolves.toMatchObject([{ physicalDeleted: true }])
+    expect(fixture.db.prepare('SELECT COUNT(*) AS count FROM assets WHERE id = ?').get(asset.id)).toEqual({ count: 0 })
+    expect(fixture.db.prepare('SELECT COUNT(*) AS count FROM asset_cleanup_journal WHERE asset_id = ?').get(asset.id)).toEqual({ count: 0 })
   })
 
   it('reads a legacy V1 scene without promoting or rewriting its stored version', async () => {
@@ -594,6 +598,7 @@ describe('Atomic Asset cleanup claim concurrency', () => {
     expect(first.claimed).toBe(true)
     expect(second.claimed).toBe(false)
     expect(assetsA.getAssetMetadata(id)).toBeNull()
+    expect(dbA.prepare('SELECT COUNT(*) AS count FROM assets WHERE id = ?').get(id)).toEqual({ count: 0 })
   })
 
   it('lets a committed reference win, and rejects a reference after cleanup wins', async () => {
@@ -616,10 +621,11 @@ describe('Atomic Asset cleanup claim concurrency', () => {
       VALUES (?, 'board', 'board-b', 'scene', ?)
     `).run(cleanupWinsId, Date.now())).toThrow()
     expect(assetsA.getAssetMetadata(cleanupWinsId)).toBeNull()
+    expect(dbA.prepare('SELECT COUNT(*) AS count FROM asset_cleanup_journal WHERE asset_id = ?').get(cleanupWinsId)).toEqual({ count: 0 })
     expect(dbB.prepare('SELECT COUNT(*) AS count FROM asset_references WHERE asset_id = ?').get(cleanupWinsId)).toEqual({ count: 0 })
   })
 
-  it('does not recreate metadata during the cleanup physical-delete window', async () => {
+  it('retains a durable retry record and blocks references during the physical-delete window', async () => {
     const id = randomUUID()
     const data = Buffer.from('cleanup-window')
     await assetsA.persistAsset({ assetId: id, mimeType: 'image/png', data })
@@ -643,6 +649,7 @@ describe('Atomic Asset cleanup claim concurrency', () => {
     await physicalDeleteEntered
     try {
       expect(assetsA.getAssetMetadata(id)).toBeNull()
+      expect(dbA.prepare('SELECT COUNT(*) AS count FROM asset_cleanup_journal WHERE asset_id = ?').get(id)).toEqual({ count: 1 })
       expect(await fs.readFile(storage.pathForAssetId(id))).toEqual(data)
       await expect(assetsB.persistAsset({ assetId: id, mimeType: 'image/png', data }))
         .rejects.toMatchObject({ code: 'ASSET_BINARY_CONFLICT', status: 409 })
@@ -656,7 +663,21 @@ describe('Atomic Asset cleanup claim concurrency', () => {
       physicalDeleted: true,
     })
     expect(assetsA.getAssetMetadata(id)).toBeNull()
+    expect(dbA.prepare('SELECT COUNT(*) AS count FROM asset_cleanup_journal WHERE asset_id = ?').get(id)).toEqual({ count: 0 })
     await expect(fs.stat(storage.pathForAssetId(id))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('keeps deletion intent pending when the file no longer matches its registered content', async () => {
+    const id = randomUUID()
+    await assetsA.persistAsset({ assetId: id, mimeType: 'image/png', data: Buffer.from('registered-content') })
+    await assetsA.repository.tryClaimUnreferencedAssetForDeletion(id, Date.now())
+    await fs.writeFile(storage.pathForAssetId(id), 'externally-replaced-content')
+
+    const retry = await assetsA.tryClaimUnreferencedAssetForDeletion(id)
+
+    expect(retry.error).toBeDefined()
+    expect(dbA.prepare('SELECT COUNT(*) AS count FROM asset_cleanup_journal WHERE asset_id = ?').get(id)).toEqual({ count: 1 })
+    expect(await fs.readFile(storage.pathForAssetId(id), 'utf8')).toBe('externally-replaced-content')
   })
 })
 

@@ -8,10 +8,18 @@ Nuvyn server persistence spans the vault, the data directory, and any externally
 | Vault versions and identity | `src/content/.git/`, `src/content/.nuvyn/`, vault dotfiles | Required if History must survive. |
 | SQLite metadata, AI data, Authentication v1 state, and Ledger financial state | `data/nuvyn.db` plus active WAL/SHM files | Required for titles, summaries, tags, document IDs, migration records, `users`, `auth_instance`, `auth_sessions`, AI settings, encrypted credentials, sessions, messages, and Ledger settings, accounts, categories, transactions, idempotency, exclusion, revision and recovery metadata. |
 | Diary private attachment ciphertext | `data/diary-attachments/` (Docker: `/app/data/diary-attachments/` in the `nuvyn-data` volume) | Required alongside SQLite. Copy this directory together with the database and active WAL/SHM files at one consistent point; neither side can restore the attachment relation alone. |
+| Board assets | `data/assets/` (Docker: `/app/data/assets/` in the `nuvyn-data` volume) | Required with the Board rows and references in SQLite. Pending Board cleanup journal rows must be reconciled before a complete migration package can be created. |
+| Note attachment images and recycle-bin files | The configured Vault's `attachments/images/` and `.nuvyn/attachment-trash/` | Back up with SQLite identity/recycle-bin rows. A registration under a different Vault key is not proof that its image is deleted or safe to remove. |
 | Nuvyn master key | `data/.nuvyn-master-key` or an external environment/secret file | Required to decrypt stored AI credentials and to unwrap the Diary DEK in Standard Mode. |
 | Unsaved drafts | Browser IndexedDB `nuvyn-draft-recovery` | Browser-local; not included in server or Docker backups. |
 
 A complete server backup includes the full vault, the full data directory (including `diary-attachments/`), and the master key when it is managed outside `data/`.
+
+Settings → Data Integrity can inspect cross-store records without repairing or
+deleting them. A clean report is not proof that a legacy SQLite database and
+Vault are the original pair; verify that relationship from a matched local
+backup or deployment history before migration. See
+[Data Integrity](../architecture/data-integrity.md).
 
 Ledger has no separate database and does not store financial records in
 Markdown. Its server-owned structured state shares the SQLite database with

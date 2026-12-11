@@ -9,6 +9,8 @@ export type AssetErrorCode =
   | 'ASSET_BINARY_UNREADABLE'
   | 'ASSET_BINARY_CORRUPT'
   | 'ASSET_STORAGE_ERROR'
+  | 'ASSET_CLEANUP_PENDING'
+  | 'ASSET_REFERENCED'
   | 'ASSET_METADATA_PERSIST_FAILED'
 
 export class AssetError extends Error {

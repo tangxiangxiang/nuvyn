@@ -31,10 +31,16 @@ export interface SaveBoardSceneRequest {
 export interface SaveBoardSceneResponse {
   revision: number
   updatedAt: number
+  cleanupPendingAssetIds?: string[]
 }
 
 export interface SaveBoardThumbnailResponse {
   thumbnailAssetId: string | null
+  cleanupPendingAssetIds?: string[]
+}
+
+export interface BoardDeleteResponse {
+  cleanupPendingAssetIds: string[]
 }
 
 export class BoardApiError extends Error {
@@ -204,11 +210,20 @@ export async function renameBoard(boardId: string, title: string): Promise<Board
   )
 }
 
-export async function deleteBoard(boardId: string): Promise<void> {
+export async function deleteBoard(boardId: string): Promise<BoardDeleteResponse> {
   try {
     const response = await authFetch(`/api/board/${encodeURIComponent(boardId)}`, { method: 'DELETE' })
-    if (response.ok) return
+    if (response.status === 204) return { cleanupPendingAssetIds: [] }
+    if (response.ok) {
+      const payload = await readJson<{ cleanupPendingAssetIds?: unknown }>(response)
+      return {
+        cleanupPendingAssetIds: Array.isArray(payload.cleanupPendingAssetIds)
+          ? payload.cleanupPendingAssetIds.filter((id): id is string => typeof id === 'string')
+          : [],
+      }
+    }
     await readJson<never>(response)
+    return { cleanupPendingAssetIds: [] }
   } catch (error) {
     throw asBoardApiError(error)
   }

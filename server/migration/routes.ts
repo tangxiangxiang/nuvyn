@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, open, type FileHandle } from 'node:fs/promises'
+import { mkdir, open, statfs, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { Hono } from 'hono'
+import { MIGRATION_PREFLIGHT_PATH } from '../../shared/instanceMigration.js'
+import type { DataIntegrityReport } from '../../shared/dataIntegrity.js'
 import { ApiRequestError, apiErrorResponse } from '../apiErrors.js'
 import { assertJsonContentType, readBoundedBody } from '../apiBody.js'
 import { getAuthRuntime } from '../auth/runtime.js'
@@ -11,11 +13,13 @@ import { getDataDir, getDb } from '../db.js'
 import { CONTENT_DIR } from '../paths.js'
 import { instanceWriteBarrier, ONLINE_EXPORT_PATH } from './barrier.js'
 import { ENVELOPE_OVERHEAD_BYTES, MAX_ENVELOPE_BYTES } from './envelope.js'
+import { scanDataIntegrityExclusive } from '../dataIntegrity.js'
+import { declaredPartialIssues, partialMissingPackagePath } from './partialIntegrity.js'
 import { exportDiagnostic, reportExportFailure, type ExportStage } from './exportDiagnostics.js'
 import { MigrationError, requireMigration } from './errors.js'
 import { acquireOnlineWorkspace, checkOnlineWorkspace, getServingMigrationWorkspace, setServingMigrationWorkspace, type MigrationWorkspace, type SelectedWorkspace } from './onlineWorkspace.js'
 import { exportCapturedPackage } from './package.js'
-import { captureLiveSnapshot } from './snapshot.js'
+import { captureLiveSnapshot, estimateSnapshotPayloadBytes } from './snapshot.js'
 import { setupPackages } from './setupPackage.js'
 
 const MAX_BODY = 8192
@@ -25,7 +29,7 @@ const DOWNLOAD_TIMEOUT = 15 * 60_000
 const SAVE_WINDOW = 5 * 60_000
 const CHUNK = 1024 * 1024
 
-type ReadyExport = { size: number; take(request: AbortSignal): ReadableStream<Uint8Array> }
+type ReadyExport = { size: number; filename: string; take(request: AbortSignal): ReadableStream<Uint8Array> }
 type ActiveExport = { id: string; session: number; user: number; stage: ExportStage; controller: AbortController;
   done: Promise<void>; ready?: ReadyExport }
 type Variables = { authSessionId: number; authUser: { id: number } }
@@ -40,15 +44,22 @@ async function readCredentials(request: Request, signal: AbortSignal) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       throw new ApiRequestError('migration-invalid-request', 400, 'Invalid export request.')
     }
-    const { ownerPassword, packagePassword, externalWritersPaused, ...unknown } = value as Record<string, unknown>
+    const { ownerPassword, packagePassword, externalWritersPaused, exportMode, confirmedPartialIssueIds, ...unknown } = value as Record<string, unknown>
+    const mode = exportMode ?? 'complete'
+    const approved = confirmedPartialIssueIds ?? []
     if (Object.keys(unknown).length || typeof ownerPassword !== 'string' || typeof packagePassword !== 'string'
-      || [...packagePassword].length < 12 || Buffer.byteLength(packagePassword) > 1024 || ownerPassword === packagePassword) {
+      || [...packagePassword].length < 12 || Buffer.byteLength(packagePassword) > 1024 || ownerPassword === packagePassword
+      || mode !== 'complete' && mode !== 'partial'
+      || !Array.isArray(approved) || approved.length > 5_000
+      || !approved.every(id => typeof id === 'string' && /^[a-f0-9]{24}$/.test(id))
+      || new Set(approved).size !== approved.length
+      || mode === 'complete' && approved.length > 0 || mode === 'partial' && approved.length === 0) {
       throw new ApiRequestError('migration-invalid-request', 400, 'Use a distinct package password of at least 12 characters.')
     }
     if (externalWritersPaused !== true) {
       throw new ApiRequestError('migration-external-writers-not-paused', 400, 'Confirm that external storage writers are paused.')
     }
-    return { ownerPassword, packagePassword: Buffer.from(packagePassword, 'utf8') }
+    return { ownerPassword, packagePassword: Buffer.from(packagePassword, 'utf8'), exportMode: mode, confirmedPartialIssueIds: approved as string[] }
   } finally { bytes.fill(0) }
 }
 
@@ -107,11 +118,11 @@ type Dependencies = {
   startDisabled?: boolean
 }
 
-function downloadHeaders(size: number): Record<string, string> {
+function downloadHeaders(size: number, filename: string): Record<string, string> {
   return {
     'Content-Type': 'application/octet-stream',
     'Content-Length': String(size),
-    'Content-Disposition': 'attachment; filename="nuvyn-instance.nuvyn"',
+    'Content-Disposition': `attachment; filename="${filename}"`,
     'Cache-Control': 'no-store',
     'X-Accel-Buffering': 'no',
   }
@@ -128,6 +139,80 @@ export function createOnlineExportRoutes(deps: Dependencies) {
       return c.json({ code: 'auth-session-required', error: 'Authentication required.' }, 401)
     }
     await next()
+  })
+
+  routes.post(MIGRATION_PREFLIGHT_PATH, async c => {
+    c.header('Cache-Control', 'no-store')
+    const auth = getAuthRuntime()
+    const sessionId = c.get('authSessionId')
+    const userId = c.get('authUser')?.id
+    if (!auth || !sessionId || !userId || findSessionById(auth.db, sessionId).status !== 'valid') {
+      return c.json({ code: 'auth-session-required', error: 'Authentication required.' }, 401)
+    }
+    if (!serving || !deps.workDir()) return c.json({ code: 'migration-online-disabled', error: 'Online export is not configured.' }, 503)
+    if (active) return c.json({ code: 'migration-job-busy', error: 'An export is already running.' }, 409)
+    const source = deps.source()
+    const workspaceConfig = deps.workDir()!
+    const controller = new AbortController()
+    const signal = AbortSignal.any([c.req.raw.signal, controller.signal, AbortSignal.timeout(120_000)])
+    let report: DataIntegrityReport | undefined
+    let payloadBytes = 0
+    let workspacePath = ''
+    try {
+      const result = await instanceWriteBarrier.freeze(signal, async () => {
+        const workspacePath = await checkOnlineWorkspace(workspaceConfig, source)
+        const [report, payloadBytes] = await Promise.all([
+          scanDataIntegrityExclusive({ db: deps.db(), vault: source.vault, data: source.data, masterKeyEnv: source.masterKeyEnv, signal }),
+          estimateSnapshotPayloadBytes(source.vault, source.data, signal),
+        ])
+        return { report, payloadBytes, workspacePath }
+      })
+      report = result.report
+      payloadBytes = result.payloadBytes
+      workspacePath = result.workspacePath
+    } catch (error) {
+      if (signal.aborted) return c.json({ code: 'data-integrity-cancelled', error: 'Inspection was cancelled.' }, 409)
+      if ((error as { code?: string })?.code === 'data-integrity-busy') return c.json({ code: 'data-integrity-busy', error: 'An inspection is already running.' }, 409)
+      if (error instanceof MigrationError) {
+        return c.json({ code: 'migration-preflight-failed', error: 'Migration preflight could not complete.' }, 503)
+      }
+      return apiErrorResponse(c, error, { code: 'migration-preflight-failed', message: 'Migration preflight failed.' })
+    }
+    const stillCurrent = getAuthRuntime() === auth
+      && findSessionById(auth.db, sessionId).status === 'valid'
+      && deps.source().vault === source.vault && deps.source().data === source.data
+    if (!stillCurrent) return c.json({ code: 'migration-preflight-stale', error: 'The inspection became stale.' }, 409)
+    if (!report) return c.json({ code: 'migration-preflight-failed', error: 'Inspection did not produce a report.' }, 503)
+    const missing = report.issues.filter(issue => issue.severity === 'missing-data')
+    const blocked = !report.complete || report.issues.some(issue => issue.severity === 'critical' || issue.severity === 'repairable'
+      || issue.severity === 'missing-data' && !partialMissingPackagePath(issue)
+      || issue.code.startsWith('foreign-vault-'))
+    let partialIssueIds: string[] = []
+    let partialExportAvailable = !blocked && missing.length > 0
+    if (partialExportAvailable) {
+      try {
+        declaredPartialIssues(report)
+        partialIssueIds = missing.map(issue => issue.id).sort()
+      } catch {
+        partialExportAvailable = false
+      }
+    }
+    const workStat = await statfs(workspacePath, { bigint: true }).catch(() => null)
+    const availableBytes = workStat ? Number(workStat.bavail) * Number(workStat.bsize) : 0
+    const estimatedRequiredBytes = payloadBytes * 3 + 64 * 1024 ** 2
+    const migrationWorkspaceAvailable = Number.isSafeInteger(availableBytes)
+      && Number.isSafeInteger(estimatedRequiredBytes) && availableBytes >= estimatedRequiredBytes
+    const completeExportAvailable = !blocked && missing.length === 0 && migrationWorkspaceAvailable
+    partialExportAvailable = partialExportAvailable && migrationWorkspaceAvailable
+    return c.json({
+      report,
+      completeExportAvailable,
+      partialExportAvailable,
+      partialIssueIds,
+      migrationWorkspaceAvailable,
+      estimatedRequiredBytes,
+      availableBytes,
+    })
   })
 
   routes.get(ONLINE_EXPORT_PATH, async c => {
@@ -152,7 +237,7 @@ export function createOnlineExportRoutes(deps: Dependencies) {
       return c.json({ code: 'migration-job-not-found', error: 'The prepared package is no longer available.' }, 404)
     }
     job.ready = undefined
-    return c.body(ready.take(c.req.raw.signal), 200, downloadHeaders(ready.size))
+    return c.body(ready.take(c.req.raw.signal), 200, downloadHeaders(ready.size, ready.filename))
   })
 
   routes.delete(ONLINE_EXPORT_PATH, c => {
@@ -219,18 +304,21 @@ export function createOnlineExportRoutes(deps: Dependencies) {
           workspace = await acquireOnlineWorkspace(workDir, source)
           await workspace.clean()
           await mkdir(workspace.job, { mode: 0o700 })
-          const target = path.join(workspace.job, 'instance.nuvyn')
+          const timestamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').replace(/\.\d{3}Z$/, 'Z')
+          const filename = `nuvyn-instance-${timestamp}${pass.exportMode === 'partial' ? '-partial' : ''}.nuvyn`
+          const target = path.join(workspace.job, filename)
           job.stage = 'quiescing'
           await exportCapturedPackage({ workspace: workspace.job, output: target, password: pass.packagePassword, signal: jobSignal },
             source, dir => captureLiveSnapshot(source, deps.db(), dir, jobSignal,
-              () => { job.stage = 'snapshotting' }, () => { job.stage = 'packaging' }),
-            () => { job.stage = 'verifying' }, () => { job.stage = 'encrypting' })
-          return target
+              () => { job.stage = 'snapshotting' }, () => { job.stage = 'packaging' }, pass.confirmedPartialIssueIds),
+            () => { job.stage = 'verifying' }, () => { job.stage = 'encrypting' },
+            pass.exportMode === 'partial' ? pass.confirmedPartialIssueIds : undefined)
+          return { filename, target }
         } finally { pass.packagePassword.fill(0) }
       })()
       checkSession()
       jobSignal.throwIfAborted()
-      file = await open(output, 'r')
+      file = await open(output.target, 'r')
       const stat = await file.stat()
       requireMigration(stat.isFile() && stat.nlink === 1
         && stat.size > ENVELOPE_OVERHEAD_BYTES && stat.size <= MAX_ENVELOPE_BYTES, 'migration-download-unavailable')
@@ -251,14 +339,14 @@ export function createOnlineExportRoutes(deps: Dependencies) {
         }
         expiry.addEventListener('abort', discard, { once: true })
         job.stage = 'ready'
-        job.ready = { size: stat.size, take(downloadRequest) {
+        job.ready = { size: stat.size, filename: output.filename, take(downloadRequest) {
           expiry.removeEventListener('abort', discard)
           return take(downloadRequest)
         } }
         handedOff = true
-        return c.json({ jobId: job.id, bytes: stat.size })
+        return c.json({ jobId: job.id, bytes: stat.size, filename: output.filename })
       }
-      const response = c.body(take(client), 200, downloadHeaders(stat.size))
+      const response = c.body(take(client), 200, downloadHeaders(stat.size, output.filename))
       handedOff = true
       return response
     } catch (error) {

@@ -1,6 +1,10 @@
 import { authFetch } from './auth-session'
 
-import { MIGRATION_EXPORT_PATH, MIGRATION_SETUP_PATH, MIGRATION_OWNER_RESTORE_PATH, MIGRATION_SETUP_RESTORE_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_ENVELOPE_BYTES, MIGRATION_MAX_WIRE_BYTES } from '../../shared/instanceMigration'
+import {
+  MIGRATION_EXPORT_PATH, MIGRATION_PREFLIGHT_PATH, MIGRATION_SETUP_PATH, MIGRATION_OWNER_RESTORE_PATH,
+  MIGRATION_SETUP_RESTORE_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_ENVELOPE_BYTES,
+  MIGRATION_MAX_WIRE_BYTES, type MigrationPreflightResponse,
+} from '../../shared/instanceMigration'
 const MAX_BUFFERED_DOWNLOAD = 64 * 1024 * 1024
 const FILE_NAME = 'nuvyn-instance.nuvyn'
 
@@ -16,9 +20,9 @@ export class InstanceMigrationError extends Error {
 type FileDestination = { createWritable(): Promise<WritableStream<Uint8Array>> }
 type FilePicker = (options: { suggestedName: string }) => Promise<FileDestination>
 
-export function chooseMigrationDestination(): Promise<FileDestination> | undefined {
+export function chooseMigrationDestination(suggestedName = FILE_NAME): Promise<FileDestination> | undefined {
   const picker = (window as Window & { showSaveFilePicker?: FilePicker }).showSaveFilePicker
-  return picker?.call(window, { suggestedName: FILE_NAME })
+  return picker?.call(window, { suggestedName })
 }
 
 export async function getMigrationExportEnabled(signal: AbortSignal): Promise<boolean> {
@@ -29,13 +33,33 @@ export async function getMigrationExportEnabled(signal: AbortSignal): Promise<bo
   return status?.enabled === true
 }
 
+export async function preflightMigrationExport(signal: AbortSignal): Promise<MigrationPreflightResponse> {
+  const response = await authFetch(MIGRATION_PREFLIGHT_PATH, { method: 'POST', signal, cache: 'no-store' })
+  if (!response.ok) throw new InstanceMigrationError(await errorCode(response))
+  const result = await response.json()
+  if (!result || !result.report || !Array.isArray(result.report.issues)
+    || typeof result.completeExportAvailable !== 'boolean' || typeof result.partialExportAvailable !== 'boolean'
+    || !Array.isArray(result.partialIssueIds) || !result.partialIssueIds.every((id: unknown) => typeof id === 'string' && /^[a-f0-9]{24}$/.test(id))
+    || typeof result.migrationWorkspaceAvailable !== 'boolean'
+    || !Number.isSafeInteger(result.estimatedRequiredBytes) || !Number.isSafeInteger(result.availableBytes)) {
+    throw new InstanceMigrationError('invalid-preflight')
+  }
+  return result as MigrationPreflightResponse
+}
+
 async function errorCode(response: Response): Promise<string> {
   const payload = await response.json().catch(() => null)
   return typeof payload?.code === 'string' ? payload.code : 'unavailable'
 }
 
-export type PreparedMigrationExport = { jobId: string; bytes: number }
-type ExportCredentials = { ownerPassword: string; packagePassword: string; externalWritersPaused: true }
+export type PreparedMigrationExport = { jobId: string; bytes: number; filename: string }
+type ExportCredentials = {
+  ownerPassword: string
+  packagePassword: string
+  externalWritersPaused: true
+  exportMode: 'complete' | 'partial'
+  confirmedPartialIssueIds?: readonly string[]
+}
 
 function validExportBytes(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > MIGRATION_ENVELOPE_BYTES && value <= MIGRATION_MAX_WIRE_BYTES
@@ -53,10 +77,11 @@ export async function prepareMigrationExport(credentials: ExportCredentials, sig
     throw new InstanceMigrationError('invalid-download')
   }
   const payload = await response.json()
-  if (typeof payload?.jobId !== 'string' || !/^[a-f0-9-]{36}$/.test(payload.jobId) || !validExportBytes(payload.bytes)) {
+  if (typeof payload?.jobId !== 'string' || !/^[a-f0-9-]{36}$/.test(payload.jobId) || !validExportBytes(payload.bytes)
+    || typeof payload.filename !== 'string' || !/^nuvyn-instance-[0-9TZ-]+(?:-partial)?\.nuvyn$/.test(payload.filename)) {
     throw new InstanceMigrationError('invalid-download')
   }
-  return { jobId: payload.jobId, bytes: payload.bytes }
+  return { jobId: payload.jobId, bytes: payload.bytes, filename: payload.filename }
 }
 
 export async function cancelPreparedMigrationExport(job: PreparedMigrationExport): Promise<void> {
@@ -118,7 +143,7 @@ export async function downloadPreparedMigrationExport(
   try {
     const link = document.createElement('a')
     link.href = url
-    link.download = FILE_NAME
+    link.download = job.filename
     link.click()
   } finally { window.setTimeout(() => URL.revokeObjectURL(url), 30_000) }
 }
@@ -131,6 +156,12 @@ export function migrationExportErrorKey(error: unknown) {
     case 'download-too-large': return 'migration.download_too_large' as const
     case 'migration-job-busy': return 'migration.busy' as const
     case 'migration-job-not-found': return 'migration.download_expired' as const
+    case 'migration-preflight-stale': case 'migration-preflight-changed': return 'migration.preflight_changed' as const
+    case 'migration-preflight-failed': case 'invalid-preflight': return 'migration.preflight_failed' as const
+    case 'migration-integrity-blocked': case 'migration-integrity-scan-incomplete': return 'migration.integrity_blocked' as const
+    case 'migration-partial-confirmation-required': return 'migration.partial_confirmation_required' as const
+    case 'partial-package-not-restorable': case 'partial-integrity-manifest-mismatch': return 'migration.partial_package_not_restorable' as const
+    case 'data-integrity-busy': case 'instance-maintenance-busy': return 'migration.preflight_busy' as const
     case 'invalid-download': return 'migration.download_invalid' as const
     case 'overlapping-storage': return 'migration.workspace_overlap' as const
     case 'migration-workspace-unavailable': case 'unsafe-online-workspace': case 'invalid-directory': return 'migration.workspace_failed' as const
@@ -148,7 +179,20 @@ export function migrationExportErrorKey(error: unknown) {
 }
 
 
-export async function checkSetupPackage(file: File, bootstrapToken: string, packagePassword: string, signal: AbortSignal) {
+export type PartialPackageIntegrity = { issues: Array<{ domain: string; code: string; resource: string }> }
+export type PackageVerification = { completeness: 'complete' | 'partial'; integrity?: PartialPackageIntegrity }
+
+function packageVerification(value: any): PackageVerification {
+  if (value?.completeness === 'complete') return { completeness: 'complete' }
+  if (value?.completeness !== 'partial' || !value.integrity || !Array.isArray(value.integrity.issues)
+    || !value.integrity.issues.every((issue: any) => issue && typeof issue.domain === 'string'
+      && typeof issue.code === 'string' && typeof issue.resource === 'string')) {
+    throw new InstanceMigrationError('invalid-package-review')
+  }
+  return { completeness: 'partial', integrity: value.integrity as PartialPackageIntegrity }
+}
+
+export async function checkSetupPackage(file: File, bootstrapToken: string, packagePassword: string, signal: AbortSignal): Promise<PackageVerification> {
   const response = await fetch(MIGRATION_SETUP_PATH, {
     method: 'POST', credentials: 'omit', signal, body: file,
     headers: {
@@ -158,10 +202,12 @@ export async function checkSetupPackage(file: File, bootstrapToken: string, pack
     },
   })
   if (!response.ok) throw new InstanceMigrationError(await errorCode(response))
-  if ((await response.json()).result !== 'package-verified') throw new InstanceMigrationError('unavailable')
+  const result = await response.json()
+  if (result.result !== 'package-verified') throw new InstanceMigrationError('unavailable')
+  return packageVerification(result)
 }
 
-export type RestoreReview = { id: string; snapshotAt: string; schemaVersion: number }
+export type RestoreReview = PackageVerification & { id: string; snapshotAt: string; schemaVersion: number }
 type RestoreOutcome = 'restored' | 'rolled-back' | 'failed'
 type RestoreMode = { setupToken: string } | { setupToken?: undefined }
 
@@ -191,7 +237,7 @@ export async function prepareBrowserRestore(mode: RestoreMode, file: File, passw
   const review = await response.json()
   if (review.result !== 'package-verified' || typeof review.id !== 'string'
     || !Number.isFinite(Date.parse(review.snapshotAt)) || !Number.isInteger(review.schemaVersion)) throw new InstanceMigrationError('unavailable')
-  return { id: review.id, snapshotAt: review.snapshotAt, schemaVersion: review.schemaVersion }
+  return { ...packageVerification(review), id: review.id, snapshotAt: review.snapshotAt, schemaVersion: review.schemaVersion }
 }
 
 export async function confirmRestore(mode: RestoreMode, id: string, ownerPassword: string, signal: AbortSignal): Promise<void> {

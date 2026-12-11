@@ -99,10 +99,14 @@ export function createSetupPackageRoutes(deps: {
         await mkdir(workspace.job, { mode: 0o700 })
         await requireCapacity(workspace.job, 3 * size + 32 * 1024 ** 2)
         const target = await receivePackage(request, workspace.job, size, signal)
-        await verifyPackage(target, workspace.job, password, signal)
+        const manifest = await verifyPackage(target, workspace.job, password, signal)
         stillSetup()
         signal.throwIfAborted()
-        return c.json({ result: 'package-verified' })
+        return c.json({
+          result: 'package-verified',
+          completeness: manifest.version === 1 ? 'complete' : 'partial',
+          ...(manifest.version === 2 ? { integrity: manifest.integrity } : {}),
+        })
       } finally {
         password.fill(0)
         clearInterval(monitor)

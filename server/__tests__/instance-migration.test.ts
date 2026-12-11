@@ -10,6 +10,7 @@ import { Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { applyMigrations, LATEST_SCHEMA_VERSION } from '../db.js'
+import { scanDataIntegrity } from '../dataIntegrity.js'
 import { encryptApiKey } from '../ai/keyEncryption.js'
 import { createCanonicalEmptyBoardScene } from '../../shared/boardProtocol.js'
 import { SqliteBoardRepository } from '../board/repository.js'
@@ -179,7 +180,15 @@ describe('Instance Migration Phase 1A', () => {
     try {
       applyMigrations(db)
       expect(LATEST_SCHEMA_VERSION).toBe(SCHEMA_VERSION)
-      expect(Object.values(storageTables).flat()).toHaveLength(59)
+      expect(Object.values(storageTables).flat()).toHaveLength(60)
+      expect(() => checkDatabase(db)).not.toThrow()
+      const assetId = randomUUID()
+      db.prepare('INSERT INTO assets (id, mime_type, byte_size, sha256, storage_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(assetId, 'image/png', 1, sha('x'), assetId, 1)
+      db.prepare('INSERT INTO asset_cleanup_journal (asset_id, storage_key, byte_size, sha256, requested_at) VALUES (?, ?, ?, ?, ?)')
+        .run(assetId, assetId, 1, sha('x'), 1)
+      expect(() => checkDatabase(db)).toThrow('pending-cross-store-operation')
+      db.prepare('DELETE FROM assets WHERE id = ?').run(assetId)
       expect(() => checkDatabase(db)).not.toThrow()
       db.exec('CREATE TABLE sqliteXsynthetic (id INTEGER)')
       expect(() => checkDatabase(db)).toThrow('unknown-database-schema')
@@ -430,7 +439,7 @@ describe('Instance Migration Phase 1A', () => {
     expect(() => assertSameScan(before, after)).toThrow('source-changed')
 
     const tar = pack()
-    const manifest = { format: 'nuvyn-instance', version: 1, packageId: randomUUID(), schemaVersion: 66,
+    const manifest = { format: 'nuvyn-instance', version: 1, packageId: randomUUID(), schemaVersion: SCHEMA_VERSION,
       snapshotAt: '2026-07-01T00:00:00.000Z', sourceVaultKey: 'a'.repeat(64), historyVaultId: null, hiddenDirectoryBindings: [],
       entries: [{ name: 'vault', kind: 'directory' }, { name: 'data', kind: 'directory' }] }
     tar.entry({ name: 'manifest.json' }, JSON.stringify(manifest))
@@ -459,6 +468,48 @@ describe('Instance Migration Phase 1A', () => {
     await rm(file + '.old')
     await expect(exportPackage({ ...f, password, signal })).rejects.toThrow('source-attachment-generation-mismatch')
     await expect(lstat(f.output)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('exports a precisely declared missing Note only after confirmation and stages the result as partial', async () => {
+    const f = await fixture()
+    const sourceDb = new Database(f.filename)
+    sourceDb.prepare('INSERT INTO documents(id,path,title,created_at,updated_at) VALUES(?,?,?,?,?)')
+      .run('missing-note-id', 'inbox/missing', 'Missing', 1, 1)
+    sourceDb.close()
+
+    const inspectDb = new Database(f.filename, { readonly: true, fileMustExist: true })
+    let issueId: string
+    try {
+      const report = await scanDataIntegrity({ db: inspectDb, vault: f.source.vault, data: f.source.data })
+      const missing = report.issues.filter(issue => issue.domain === 'note' && issue.code === 'document-file-missing')
+      expect(report.complete).toBe(true)
+      expect(missing).toHaveLength(1)
+      issueId = missing[0]!.id
+    } finally { inspectDb.close() }
+
+    const options = { ...f, password, signal }
+    await expect(exportPackage(options)).rejects.toThrow('migration-partial-confirmation-required')
+    await expect(exportPackage({ ...options, confirmedPartialIssueIds: ['0'.repeat(24)] }))
+      .rejects.toThrow('migration-preflight-changed')
+    const manifest = await exportPackage({ ...options, confirmedPartialIssueIds: [issueId] })
+    if (manifest.version !== 2) throw new Error('expected a partial migration manifest')
+    expect(manifest).toMatchObject({ version: 2, completeness: 'partial', integrity: { issues: [
+      { domain: 'note', code: 'document-file-missing', resource: 'inbox/missing.md' },
+    ] } })
+    expect((await lstat(f.output)).size).toBeGreaterThan(0)
+    expect((await verifyPackage(f.output, f.workspace, password, signal)).integrity).toEqual(manifest.integrity)
+
+    const restoreWork = path.join(f.workspace, 'restore-stage')
+    await mkdir(restoreWork, { mode: 0o700 })
+    const staged = await stageRestorePackage(f.output, restoreWork, password, signal, {})
+    expect(staged).toMatchObject({ result: 'partial-package-staged', completeness: 'partial', issues: manifest.integrity.issues })
+    if (staged.result === 'partial-package-staged') {
+      await expect(lstat(path.join(staged.directory, 'vault/inbox/missing.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+      const stagedDb = new Database(path.join(staged.directory, 'data/nuvyn.db'), { readonly: true })
+      try {
+        expect(stagedDb.prepare('SELECT path FROM documents WHERE id=?').pluck().get('missing-note-id')).toBe('inbox/missing')
+      } finally { stagedDb.close() }
+    }
   })
 })
 

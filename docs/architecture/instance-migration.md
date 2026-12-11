@@ -39,14 +39,14 @@ validation, hashing for the archive, and encryption then use the private copy.
 
 | Class | Treatment |
 | --- | --- |
-| Authority | Whole schema-66 SQLite snapshot with `sqlite_sequence`, all Note content (including hidden files and empty directories), Vault ID, self-contained Git history/index/refs/packs, original attachments, recoverable attachment trash, Board binaries in `data/assets/`, encrypted Diary attachments in `data/diary-attachments/`, and the effective Master Key when present. |
+| Authority | Whole schema-67 SQLite snapshot with `sqlite_sequence`, all Note content (including hidden files and empty directories), Vault ID, self-contained Git history/index/refs/packs, original attachments, recoverable attachment trash, Board binaries in `data/assets/`, encrypted Diary attachments in `data/diary-attachments/`, and the effective Master Key when present. |
 | Derived | Document embeddings are retained with SQLite to preserve the current index; the known TTS cache under `data/cache/tts/` is excluded. Board thumbnails with rows in the asset catalog are preserved. |
 | Runtime | Ownership records and the copied DB's replaced WAL/SHM are not in the package. Existing takeover records and unresolved filesystem or DB transactions block export. The **copy** revokes login sessions and removes Note import receipts; it does not alter the source authentication state or ever export in-memory Diary grants. |
 | Browser-local | Drafts, local preferences and browser sessions are not migrated. |
 | External | Deployment volumes/configuration, proxy state, host environment and secret files are not harvested. Only the explicitly selected effective Master Key is normalized to the existing Base64 key-file format, **inside** the encrypted payload. |
 
 The [table inventory](../../server/migration/database.ts) explicitly
-classifies all 59 non-internal tables. Unknown schema objects, Data paths,
+classifies the current non-internal tables. Unknown schema objects, Data paths,
 and managed Vault state fail closed. Ordinary user files anywhere inside the
 Vault are included, not inferred from their filename. Assets, Diary
 attachments and trash files with no authoritative row fail rather than being
@@ -112,6 +112,44 @@ ensure workspace and output ACLs restrict access before use; POSIX mode
 settings do not establish Windows ACLs. A package password protects **all**
 data, including the source key and password hashes; retain it separately and
 never pass it on argv or publish the package.
+
+## Data-integrity preflight and partial packages
+
+The authenticated online export flow first runs the read-only Data Integrity
+inspection and estimates staging-space requirements. It does not repair the
+source. The capture path takes a consistent snapshot, re-runs the same
+integrity scanner against the copied database and files, and compares the
+missing-resource set with the IDs confirmed by the user. Any new, changed, or
+unsupported finding aborts publication.
+
+Complete packages use manifest version 1. Partial packages use manifest
+version 2 and contain a canonical issue list. Only these missing resources may
+be omitted: a registered Note Markdown body, a registered current-Vault Note
+image, an attached Diary ciphertext file, or a registered Board asset. All
+other missing or critical state blocks partial export. The manifest remains
+inside the authenticated encrypted archive; the validator independently
+recomputes the issue set and requires an exact match. Partial packages can be
+verified and staged in an isolated private directory, but they cannot replace
+a running or target instance.
+
+The scanner includes SQLite integrity and foreign-key checks, current Vault
+Note and image state, encrypted Diary attachment envelopes, Board scene and
+asset state, pending cross-store journals, Master Key compatibility, and the
+existing Knowledge Integrity dependency scan. It treats registrations from
+other path-derived Vault keys as historical/unverified and never searches
+those roots or removes their rows. Git self-containment and the complete
+snapshot contract are revalidated during capture; they are not a durable
+database-to-Vault pairing proof.
+
+There is not yet a stable identity stored in both SQLite and the Vault. The
+History UUID in `.nuvyn/vault-id` identifies the Git history; the attachment
+Vault key is derived from the configured path. Neither proves that an old
+database belongs with an old Vault. Do not infer a pairing from matching file
+names or a path hash. A first-time legacy pairing still needs an explicit
+operator check before migration.
+
+See [Data Integrity](data-integrity.md) for the inspection boundary and
+remaining repair limitations.
 
 ## Phase 1B: live export API
 

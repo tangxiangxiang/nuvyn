@@ -144,6 +144,7 @@ function isUnverified(reason: IntegrityReason): boolean {
 
 export async function scanKnowledgeIntegrity(options: {
   root: string
+  dataDirectory?: string
   db: Database
   signal: AbortSignal
   progress?: (processed: number, total: number, phase: 'analyzing' | 'verifying') => void | Promise<void>
@@ -255,7 +256,7 @@ export async function scanKnowledgeIntegrity(options: {
       WHERE b.id = ?
   `)
   const assetRepository = createAssetRepository(db)
-  const assetStorage = new AssetStorage()
+  const assetStorage = new AssetStorage(options.dataDirectory ? path.join(options.dataDirectory, 'assets') : undefined)
   const verifiedBoardAssets = new Map<string, boolean>()
   const boardAssetFingerprints = new Map<string, string>()
   const boardHeader = (id: string) => boardStatement.get(id) as {

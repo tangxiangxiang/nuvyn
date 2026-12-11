@@ -11,24 +11,54 @@ import { rebindStagedSnapshot, type RestoreReport, type RestoreKeyEnvironment } 
 import { SCHEMA_VERSION } from './database.js'
 import { MAX_BYTES, MAX_ENTRIES, MAX_MANIFEST_BYTES, canonicalDir, portableKey, requireCapacity, safeName, separateRoots } from './inventory.js'
 import { MigrationError, requireMigration } from './errors.js'
-import { captureSnapshot, classifyPackagePath, validateSnapshot } from './snapshot.js'
+import { captureSnapshot, classifyPackagePath, inspectSnapshotIntegrity, validateSnapshot } from './snapshot.js'
 import type { MigrationSnapshot, SnapshotSource } from './snapshot.js'
+import {
+  canonicalPartialIssues, declaredPartialIssues, partialMissingPackagePath, samePartialIssues,
+  type PartialIntegrityIssue,
+} from './partialIntegrity.js'
 
 const FORMAT = 'nuvyn-instance'
-export type Manifest = MigrationSnapshot & { format: typeof FORMAT; version: 1; packageId: string }
+type ManifestBase = Omit<MigrationSnapshot, 'completeness' | 'integrity'> & { format: typeof FORMAT; packageId: string }
+export type Manifest = (ManifestBase & { version: 1 })
+  | (ManifestBase & { version: 2; completeness: 'partial'; integrity: { issues: PartialIntegrityIssue[] } })
+
+function checkedPartialIssues(value: unknown): value is { issues: PartialIntegrityIssue[] } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const integrity = value as { issues?: unknown }
+  if (Object.keys(value).length !== 1 || !Array.isArray(integrity.issues) || integrity.issues.length > MAX_ENTRIES) return false
+  const issues = integrity.issues as unknown[]
+  if (!issues.every(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+    const issue = item as Record<string, unknown>
+    return Object.keys(issue).length === 3 && typeof issue.domain === 'string'
+      && typeof issue.code === 'string' && typeof issue.resource === 'string'
+    && Boolean(partialIssuePath(issue as unknown as PartialIntegrityIssue))
+  })) return false
+  const canonical = canonicalPartialIssues(issues as PartialIntegrityIssue[])
+  return JSON.stringify(canonical) === JSON.stringify(issues)
+}
+
+function partialIssuePath(issue: PartialIntegrityIssue): string | undefined {
+  return partialMissingPackagePath(issue)
+}
 
 export function checkedManifest(input: Buffer): Manifest {
   const json = new TextDecoder('utf-8', { fatal: true }).decode(input)
   const parsed = JSON.parse(json) as Partial<Manifest>
   requireMigration(JSON.stringify(parsed) === json, 'noncanonical-package-manifest')
-  requireMigration(parsed?.format === FORMAT && parsed.version === 1 && parsed.schemaVersion === SCHEMA_VERSION
+  const baseKeys = ['format', 'version', 'schemaVersion', 'packageId', 'snapshotAt', 'sourceVaultKey', 'historyVaultId', 'hiddenDirectoryBindings', 'entries']
+  const partial = parsed.version === 2 && parsed.completeness === 'partial' && checkedPartialIssues(parsed.integrity)
+  const complete = parsed.version === 1 && !('completeness' in parsed) && !('integrity' in parsed)
+  requireMigration(parsed?.format === FORMAT && (complete || partial) && parsed.schemaVersion === SCHEMA_VERSION
     && typeof parsed.packageId === 'string' && /^[a-f0-9-]{36}$/.test(parsed.packageId)
     && typeof parsed.snapshotAt === 'string' && Number.isFinite(Date.parse(parsed.snapshotAt))
     && typeof parsed.sourceVaultKey === 'string' && /^[a-f0-9]{64}$/.test(parsed.sourceVaultKey)
     && (parsed.historyVaultId === null || typeof parsed.historyVaultId === 'string' && /^[a-f0-9-]{36}$/.test(parsed.historyVaultId))
     && Array.isArray(parsed.hiddenDirectoryBindings) && parsed.hiddenDirectoryBindings.length <= MAX_ENTRIES
     && Array.isArray(parsed.entries) && parsed.entries.length <= MAX_ENTRIES
-    && Object.keys(parsed).every(key => ['format', 'version', 'schemaVersion', 'packageId', 'snapshotAt', 'sourceVaultKey', 'historyVaultId', 'hiddenDirectoryBindings', 'entries'].includes(key)),
+    && Object.keys(parsed).every(key => baseKeys.includes(key) || partial && (key === 'completeness' || key === 'integrity'))
+    && (complete || partial),
   'invalid-package-manifest')
   let bytes = 0
   const seen = new Set<string>()
@@ -203,7 +233,14 @@ async function verifyInJob(filename: string, job: string, password: Buffer, sign
   await authenticateArchive(filename, archive, password, signal)
   const manifest = await unpackArchive(archive, root, signal)
   await rm(archive)
-  const { historyVaultId } = await validateSnapshot(root, manifest.entries, manifest.sourceVaultKey, signal, undefined, manifest.hiddenDirectoryBindings)
+  const declaredMissing = manifest.version === 2 ? manifest.integrity.issues : []
+  if (manifest.version === 2) {
+    const report = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), manifest.sourceVaultKey, signal)
+    const actual = declaredPartialIssues(report)
+    requireMigration(actual.length > 0 && samePartialIssues(actual, declaredMissing), 'partial-integrity-manifest-mismatch')
+  }
+  const { historyVaultId } = await validateSnapshot(root, manifest.entries, manifest.sourceVaultKey, signal,
+    undefined, manifest.hiddenDirectoryBindings, declaredMissing)
   requireMigration(historyVaultId === manifest.historyVaultId, 'history-vault-id-mismatch')
   return manifest
 }
@@ -231,7 +268,7 @@ export async function verifyPackage(filename: string, workspace: string, passwor
 /** Extract only to a fresh private job and leave there on success. This cannot
  * replace either live root; moving the candidate invalidates its path binding. */
 export async function stageRestorePackage(filename: string, workspace: string, password: Buffer, signal: AbortSignal,
-  targetKeyEnv: RestoreKeyEnvironment): Promise<RestoreReport> {
+  targetKeyEnv: RestoreKeyEnvironment): Promise<RestoreReport | PartialPackageStageReport> {
   const parent = await canonicalDir(workspace)
   // Deliberately require a dedicated, empty directory. Neither existing Vault,
   // Data nor an earlier candidate can become the extraction destination.
@@ -239,20 +276,36 @@ export async function stageRestorePackage(filename: string, workspace: string, p
   return privateJob(parent, async job => {
     const root = path.join(job, 'candidate')
     const manifest = await verifyInJob(filename, job, password, signal, root)
+    if (manifest.version === 2) {
+      return {
+        result: 'partial-package-staged',
+        directory: root,
+        completeness: 'partial',
+        issues: manifest.integrity.issues,
+      }
+    }
     return rebindStagedSnapshot(root, manifest, targetKeyEnv, signal)
   }, true)
 }
 
 type ExportOptions = { workspace: string; output: string; password: Buffer; signal: AbortSignal }
-type PreparedCapture = (job: string) => ReturnType<typeof captureSnapshot>
+type PreparedCapture = (job: string, confirmedPartialIssueIds?: readonly string[]) => ReturnType<typeof captureSnapshot>
+export type PartialPackageStageReport = {
+  result: 'partial-package-staged'
+  directory: string
+  completeness: 'partial'
+  issues: PartialIntegrityIssue[]
+}
 
-export function exportPackage(options: ExportOptions & { source: SnapshotSource; onCaptured?: () => void }): Promise<Manifest> {
+export function exportPackage(options: ExportOptions & { source: SnapshotSource; onCaptured?: () => void; confirmedPartialIssueIds?: readonly string[] }): Promise<Manifest> {
   return exportCapturedPackage(options, options.source,
-    job => captureSnapshot(options.source, job, options.signal, options.onCaptured))
+    (job, confirmed) => captureSnapshot(options.source, job, options.signal, options.onCaptured, confirmed),
+    undefined, undefined, options.confirmedPartialIssueIds)
 }
 
 export async function exportCapturedPackage(options: ExportOptions, source: Pick<SnapshotSource, 'vault' | 'data'>,
-  capture: PreparedCapture, onVerifying?: () => void, onEncrypting?: () => void): Promise<Manifest> {
+  capture: PreparedCapture, onVerifying?: () => void, onEncrypting?: () => void,
+  confirmedPartialIssueIds?: readonly string[]): Promise<Manifest> {
   const { password, signal } = options
   const workspace = await canonicalDir(options.workspace)
   const outDir = await canonicalDir(path.dirname(options.output))
@@ -270,8 +323,11 @@ export async function exportCapturedPackage(options: ExportOptions, source: Pick
     separateRoots(root, outDir)
   }
   return privateJob(workspace, async job => {
-    const { root, manifest: snapshot } = await capture(job)
-    const manifest: Manifest = { ...snapshot, format: FORMAT, version: 1, packageId: randomUUID() }
+    const { root, manifest: snapshot } = await capture(job, confirmedPartialIssueIds)
+    const { completeness, integrity, ...base } = snapshot
+    const manifest: Manifest = completeness === 'partial'
+      ? { ...base, format: FORMAT, version: 2, packageId: randomUUID(), completeness, integrity: integrity! }
+      : { ...base, format: FORMAT, version: 1, packageId: randomUUID() }
     const payloadBytes = manifest.entries.reduce((sum, e) => sum + (e.kind === 'file' ? e.size : 0), 0)
     await requireCapacity(outDir, payloadBytes + manifest.entries.length * 4096 + MAX_MANIFEST_BYTES)
     return privateJob(outDir, async partial => {
