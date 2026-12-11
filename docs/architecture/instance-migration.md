@@ -192,6 +192,40 @@ do not suffice. Changes to business data or Git files cause refusal. Do not
 manufacture evidence by exporting the questionable current instance. Without
 a matching, independently trusted backup the legacy instance stays unpaired.
 
+An independently trusted **offline checkpoint** is another evidence source.
+It must be a private directory with `vault/` and `data/` copied together at
+one known quiescent checkpoint. Use the same authoritative layout as the
+migration inventory (no generated caches or writer files), including any
+required master-key material, and a standalone, fully checkpointed
+`data/nuvyn.db` in DELETE journal mode. Do not copy only the main database
+file from a running WAL-mode instance. Keep the checkpoint separate from
+live storage and the staging directory. This directory contains sensitive
+data; keep it in encrypted, access-controlled storage.
+
+Record its digest in trusted backup metadata at capture time (or verify it
+against an independently authenticated backup catalog before recording it):
+
+```sh
+npm run migration:offline -- fingerprint-pairing-checkpoint --checkpoint /backup/checkpoint
+```
+
+Then use `enroll-pairing` with the same stopped-instance/source-key arguments
+and `--known-matching-backup-confirmed`, replacing `--input` with
+`--checkpoint /backup/checkpoint --trusted-checkpoint-sha256 <recorded-digest>`.
+The digest covers both roots, including every file's bytes and the raw SQLite
+file. It detects changes, not provenance: a digest computed now from an
+unverified directory, matching timestamps, or owner confirmation alone is
+not evidence. The command hashes the checkpoint without modifying it, checks
+the digest before opening the private SQLite copy, and compares all typed
+rows (including session revocation timestamps) plus the exact non-database
+inventory against a freshly validated live snapshot taken while stopped. The
+presence of the Vault’s `.nuvyn/` container alone is ignored in this comparison
+because taking the writer lease can create it; its contents are not ignored.
+No physical file-identity or integrity check on live storage is waived.
+If SQLite, the Vault, or the authoritative inventory differ, the command
+does not enroll. This evidence path does not repair missing data, rebind moved
+attachments, or change migration package or schema versions.
+
 Enrollment first commits `storage.pairing.pending` durably in SQLite with
 physical root and database generations and the expected prior unpaired state, for **replay only**. It stages and syncs the Vault
 marker, publishes it create-only, then commits the final SQLite key and

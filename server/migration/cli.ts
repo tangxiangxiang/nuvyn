@@ -1,4 +1,4 @@
-import { enrollFromKnownBackup } from './enrollLegacy.js'
+import { enrollFromKnownBackup, enrollFromKnownCheckpoint, fingerprintPairingCheckpoint } from './enrollLegacy.js'
 import { stdin, stderr } from 'node:process'
 import { parseArgs } from 'node:util'
 import { MigrationError, requireMigration } from './errors.js'
@@ -86,16 +86,19 @@ async function main() {
       'source-key': { type: 'string' }, 'master-key-file': { type: 'string' },
       'stopped-isolated-target-confirmed': { type: 'boolean' },
       'known-matching-backup-confirmed': { type: 'boolean' },
+      checkpoint: { type: 'string' }, 'trusted-checkpoint-sha256': { type: 'string' },
       'password-stdin': { type: 'boolean' },
     },
   })
   const action = positionals[0]
-  requireMigration(positionals.length === 1 && ['export', 'verify', 'stage-restore', 'apply-restore', 'recover-restore', 'enroll-pairing'].includes(action ?? ''),
+  const fingerprint = action === 'fingerprint-pairing-checkpoint'
+  requireMigration(positionals.length === 1 && ['export', 'verify', 'stage-restore', 'apply-restore', 'recover-restore', 'enroll-pairing', 'fingerprint-pairing-checkpoint'].includes(action ?? ''),
     'migration-usage')
   requireMigration(Boolean(values['known-matching-backup-confirmed']) === (action === 'enroll-pairing'), 'migration-usage')
   const cutover = action === 'apply-restore' || action === 'recover-restore'
   requireMigration(Boolean(values['stopped-isolated-target-confirmed']) === cutover, 'migration-usage')
-  requireMigration(action === 'recover-restore' ? !values.staging : values.staging, 'migration-usage')
+  requireMigration(action === 'recover-restore' || fingerprint ? !values.staging : values.staging, 'migration-usage')
+  requireMigration(!(values.checkpoint || values['trusted-checkpoint-sha256']) || action === 'enroll-pairing' || fingerprint, 'migration-usage')
   const controller = new AbortController()
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2 * 60 * 60_000)])
   const onInterrupt = () => controller.abort(new MigrationError('cancelled'))
@@ -103,7 +106,11 @@ async function main() {
   process.on('SIGTERM', onInterrupt)
   let password: Buffer | undefined
   try {
-    if (action === 'apply-restore' || action === 'recover-restore') {
+    if (fingerprint) {
+      requireMigration(values.checkpoint && Object.keys(values).length === 1, 'migration-checkpoint-fingerprint-usage')
+      const { digest } = await fingerprintPairingCheckpoint(values.checkpoint, signal)
+      console.log(JSON.stringify({ result: 'checkpoint-fingerprinted', sha256: digest }))
+    } else if (action === 'apply-restore' || action === 'recover-restore') {
       requireMigration(values.vault && values.data && !values.output && !values['source-key'] && !values['master-key-file']
         && !values['offline-confirmed'] && !values['isolated-staging-confirmed'], 'migration-cutover-usage')
       const roots = { vault: values.vault, data: values.data }
@@ -127,14 +134,22 @@ async function main() {
         vault: values.vault, data: values.data, offlineConfirmed: true,
         masterKeyEnv: { NUVYN_MASTER_KEY: specifiedKey, NUVYN_MASTER_KEY_FILE: values['master-key-file'] },
       }
-      password = await passwordFromInput(Boolean(values['password-stdin']), signal)
       if (action === 'enroll-pairing') {
-        requireMigration(values.input && !values.output, 'migration-enroll-pairing-usage')
-        await enrollFromKnownBackup({ source, workspace: values.staging, input: values.input, password, signal })
+        requireMigration(!values.output, 'migration-enroll-pairing-usage')
+        if (values.checkpoint || values['trusted-checkpoint-sha256']) {
+          requireMigration(values.checkpoint && values['trusted-checkpoint-sha256'] && !values.input && !values['password-stdin'], 'migration-enroll-pairing-usage')
+          await enrollFromKnownCheckpoint({ source, workspace: values.staging, checkpoint: values.checkpoint,
+            trustedDigest: values['trusted-checkpoint-sha256'], signal })
+        } else {
+          requireMigration(values.input, 'migration-enroll-pairing-usage')
+          password = await passwordFromInput(Boolean(values['password-stdin']), signal)
+          await enrollFromKnownBackup({ source, workspace: values.staging, input: values.input, password, signal })
+        }
         console.log(JSON.stringify({ result: 'storage-paired', origin: 'verified-backup' }))
         return
       }
       requireMigration(values.output && !values.input, 'migration-export-usage')
+      password = await passwordFromInput(Boolean(values['password-stdin']), signal)
       const result = await exportPackage({
         source,
         workspace: values.staging, output: values.output, password, signal,

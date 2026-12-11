@@ -203,12 +203,14 @@ export function captureLiveSnapshot(source: SourceRoots, db: DatabaseT, workspac
 }
 
 /** Evidence comparison only. An unpaired snapshot here is never published by a public export path. */
-export function captureLegacyEnrollmentEvidence(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal) {
-  return captureWithConnection(source, db, workspaceJob, signal, () => {}, () => {}, undefined, true)
+export function captureLegacyEnrollmentEvidence(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal,
+  checkpoint = false) {
+  return captureWithConnection(source, db, workspaceJob, signal, () => {}, () => {}, undefined, checkpoint ? 'checkpoint' : 'package')
 }
 
 function captureWithConnection(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal,
-  onSnapshotting: () => void, onCaptured: () => void, confirmedPartialIssueIds: readonly string[] | undefined, legacyEvidence: boolean) {
+  onSnapshotting: () => void, onCaptured: () => void, confirmedPartialIssueIds: readonly string[] | undefined,
+  legacyEvidence: false | 'package' | 'checkpoint') {
   const drainDeadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)])
   return capture(source, workspaceJob, signal, async work => {
     try {
@@ -227,7 +229,8 @@ function captureWithConnection(source: SourceRoots, db: DatabaseT, workspaceJob:
 }
 
 async function capture(source: SourceRoots, workspaceJob: string, signal: AbortSignal,
-  guard: CaptureGuard, onCaptured?: () => void, liveDb?: DatabaseT, confirmedPartialIssueIds?: readonly string[], legacyEvidence = false): Promise<{root: string; manifest: MigrationSnapshot}> {
+  guard: CaptureGuard, onCaptured?: () => void, liveDb?: DatabaseT, confirmedPartialIssueIds?: readonly string[],
+  legacyEvidence: false | 'package' | 'checkpoint' = false): Promise<{root: string; manifest: MigrationSnapshot}> {
   const job = await canonicalDir(workspaceJob)
   const vault = await canonicalDir(source.vault)
   const data = await canonicalDir(source.data)
@@ -285,7 +288,7 @@ async function capture(source: SourceRoots, workspaceJob: string, signal: AbortS
   })
   onCaptured?.()
   signal.throwIfAborted()
-  await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME))
+  await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME), legacyEvidence === 'checkpoint')
   const pairing = await inspectSnapshotPairing(path.join(root, 'vault'), path.join(root, 'data'))
   const entries = await measureSnapshot(root, signal)
   const integrity = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), vaultKey, signal)

@@ -82,13 +82,14 @@ export async function backupLiveDatabase(source: Connection, output: string, sig
   await backupConnection(source, output, signal)
 }
 
-export async function finalizeSnapshotDatabase(output: string): Promise<void> {
+export async function finalizeSnapshotDatabase(output: string, preserveRows = false): Promise<void> {
   await chmod(output, 0o600)
   const snapshot = new Database(output, { fileMustExist: true })
   try {
     snapshot.pragma('trusted_schema = OFF')
     snapshot.pragma('journal_mode = DELETE')
     checkDatabase(snapshot)
+    if (preserveRows) return
     snapshot.transaction(() => {
       snapshot.prepare('UPDATE auth_sessions SET revoked_at = COALESCE(revoked_at, ?)').run(Date.now())
       snapshot.prepare('DELETE FROM note_import_receipts').run()
