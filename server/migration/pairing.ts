@@ -195,7 +195,8 @@ export async function recoverStoragePairing(db: DatabaseT, vault: string, data: 
 
 /** The caller must hold both writer leases and prove new roots or matching
  * backup evidence. No UUID is created as a side effect of inspection. */
-export async function enrollStoragePairing(db: DatabaseT, vault: string, data: string, origin: PairingIdentity['origin'], checkpoint?: EnrollmentCheckpoint) {
+export async function enrollStoragePairing(db: DatabaseT, vault: string, data: string, origin: PairingIdentity['origin'], checkpoint?: EnrollmentCheckpoint,
+  evidence?: { verifyFilesystem: () => Promise<void>; assertDatabaseUnchanged: () => void }) {
   vault = await realpath(vault)
   data = await realpath(data)
   separateRoots(vault, data)
@@ -203,7 +204,9 @@ export async function enrollStoragePairing(db: DatabaseT, vault: string, data: s
   const pending: Pending = { identity: { id: randomUUID(), origin }, expected: 'unpaired',
     vault: await captureDurableDirectoryIdentity(vault), data: await captureDurableDirectoryIdentity(data),
     database: await databaseGeneration(db, data) }
+  await evidence?.verifyFilesystem()
   durableTransaction(db, () => {
+    evidence?.assertDatabaseUnchanged()
     db.prepare('INSERT INTO settings(key, value) VALUES (?, ?)').run(PENDING, JSON.stringify(pending))
   })
   await checkpoint?.('journal-committed')

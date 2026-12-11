@@ -70,6 +70,47 @@ describe('read-only data integrity inspection', () => {
     expect(db.prepare('SELECT COUNT(*) AS count FROM note_image_identity').get()).toEqual({ count: 3 })
   })
 
+  it.each(['foreign', 'current-id-conflict', 'active-file-conflict'] as const)(
+    'keeps live and recycled attachment identities distinct: %s', async scenario => {
+      const id = randomUUID()
+      const trashId = randomUUID()
+      const resource = `attachments/images/${id}.png`
+      const key = attachmentVaultKey(vault)
+      const foreign = 'f'.repeat(64)
+      const bytes = Buffer.from('fixture image')
+      const trashDir = path.join(vault, '.nuvyn/attachment-trash')
+      const file = path.join(trashDir, trashId + '.png')
+      await fs.mkdir(trashDir, { recursive: true })
+      await fs.writeFile(file, bytes)
+      const stat = await fs.lstat(file, { bigint: true })
+      const sha = createHash('sha256').update(bytes).digest('hex')
+      const identity = [key, resource, id, 'image/png', bytes.length, sha, String(stat.dev), String(stat.ino), String(stat.mtimeNs)]
+      db.prepare(`INSERT INTO attachment_trash
+        (id,vault_key,path,resource_id,mime_type,byte_size,sha256,dev,ino,mtime,recycled_at,state)
+        VALUES (?,?,?,?,?,?,?,?,?,?,1,'trashed')`).run(trashId, ...identity)
+      db.prepare(`INSERT INTO note_image_identity
+        (vault_key,path,resource_id,mime_type,byte_size,sha256,dev,ino,mtime)
+        VALUES (?,?,?,?,?,?,?,?,?)`).run(...identity)
+      if (scenario === 'foreign') addImageIdentity(foreign, id)
+      else if (scenario === 'current-id-conflict') {
+        db.prepare('UPDATE note_image_identity SET resource_id=? WHERE vault_key=? AND path=?').run(randomUUID(), key, resource)
+      } else {
+        await fs.mkdir(path.join(vault, 'attachments/images'), { recursive: true })
+        await fs.writeFile(path.join(vault, resource), bytes)
+      }
+      const report = await scanDataIntegrity({ db, vault, data })
+      const expected = {
+        foreign: 'foreign-vault-registration',
+        'current-id-conflict': 'trashed-image-registration-mismatch',
+        'active-file-conflict': 'trashed-image-active-path-conflict',
+      }[scenario]
+      expect(report.issues).toContainEqual(expect.objectContaining({ code: expected, occurrences: 1 }))
+      expect(report.issues).not.toContainEqual(expect.objectContaining({ code: 'registered-image-missing' }))
+      if (scenario !== 'foreign') expect(report.issues).not.toContainEqual(expect.objectContaining({ code: 'foreign-vault-registration' }))
+      expect(migrationEligibility(report)).toMatchObject({ completeExportAvailable: false, partialExportAvailable: false })
+      expect(db.prepare('SELECT COUNT(*) FROM note_image_identity').pluck().get()).toBe(scenario === 'foreign' ? 2 : 1)
+    })
+
   it.each(['absent-parent', 'replaced-parent', 'replaced-note'] as const)(
     'rechecks physical path identity for Note existence: %s', async scenario => {
       const parent = path.join(vault, 'inbox/project')

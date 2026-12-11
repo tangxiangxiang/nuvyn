@@ -248,7 +248,7 @@ export async function scanDataIntegrity(options: {
   const currentVaultKey = options.vaultKey ?? attachmentVaultKey(vault)
   let foreignImageCount = 0
   const foreignVaultKeys = new Set<string>()
-  const trashedPaths = new Set<string>()
+  const trashedPaths = new Map<string, ImageIdentity>()
   const trashRows = db.prepare("SELECT * FROM attachment_trash WHERE state = 'trashed' ORDER BY id").all() as Array<ImageIdentity & { id: string }>
   for (const row of trashRows) {
     signal.throwIfAborted()
@@ -257,11 +257,15 @@ export async function scanDataIntegrity(options: {
       foreignVaultKeys.add(row.vault_key)
       continue
     }
-    trashedPaths.add(row.path)
+    trashedPaths.set(row.path, row)
     const image = managedNoteImage(row.path)
     if (!image || image.id !== row.resource_id || image.mimeType !== row.mime_type) {
       add({ domain: 'attachments', code: 'trash-registration-mismatch', status: 'mismatched', severity: 'critical', resource: `trash/${row.id}`, occurrences: 1 })
       continue
+    }
+    const activeFile = await physicalFile(vault, row.path, false)
+    if (activeFile.state !== 'missing') {
+      add({ domain: 'attachments', code: 'trashed-image-active-path-conflict', status: 'mismatched', severity: 'critical', resource: relativeResource(row.path), occurrences: 1 })
     }
     const filename = `.nuvyn/attachment-trash/${row.id}${path.posix.extname(row.path)}`
     const file = await physicalFile(vault, filename)
@@ -283,10 +287,18 @@ export async function scanDataIntegrity(options: {
   const registeredCurrentImagePaths = new Set<string>()
   for (const row of identities) {
     signal.throwIfAborted()
-    if (trashedPaths.has(row.path)) continue
     if (row.vault_key !== currentVaultKey) {
       foreignImageCount += 1
       foreignVaultKeys.add(row.vault_key)
+      continue
+    }
+    // A current trash row only accounts for the current Vault registration.
+    const trash = trashedPaths.get(row.path)
+    if (trash) {
+      if (trash.resource_id !== row.resource_id || trash.mime_type !== row.mime_type || trash.sha256 !== row.sha256
+        || trash.byte_size !== row.byte_size || trash.dev !== row.dev || trash.ino !== row.ino || trash.mtime !== row.mtime) {
+        add({ domain: 'attachments', code: 'trashed-image-registration-mismatch', status: 'mismatched', severity: 'critical', resource: relativeResource(row.path), occurrences: 1 })
+      }
       continue
     }
     registeredCurrentImagePaths.add(row.path)

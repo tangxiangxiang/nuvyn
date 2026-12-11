@@ -9,7 +9,7 @@ import { managedNoteImage } from '../../shared/managedNoteImage.js'
 import { requireMigration } from './errors.js'
 import { safeName } from './inventory.js'
 import type { Entry, Node } from './inventory.js'
-import { partialMissingPackagePath, type PartialIntegrityIssue } from './partialIntegrity.js'
+import { missingResourceInventoryPath, type InventoryResourceFinding } from './resourceInventoryPath.js'
 
 export const SCHEMA_VERSION = 67
 export const DB_NAME = 'nuvyn.db'
@@ -122,14 +122,33 @@ function fileEntry(index: Map<string, Entry>, name: string, allowedMissing: Read
 export type HiddenDirectoryBinding = [device: string, inode: string, birthtimeNs: string, path: string | null]
 export async function validateDatabase(
   data: string, entries: Entry[], vaultKey: string, physical?: SourceProof,
-  expectedHidden?: HiddenDirectoryBinding[], declaredMissing: PartialIntegrityIssue[] = [],
+  expectedHidden?: HiddenDirectoryBinding[], declaredMissing: InventoryResourceFinding[] = [],
 ): Promise<HiddenDirectoryBinding[]> {
+  return validateStorageDatabase(data, entries, vaultKey, { kind: 'package', physical, expectedHidden, declaredMissing })
+}
+
+/** For independently compared checkpoints only. A package never opts into
+ * legacy foreign registrations or retained live session/receipt records. */
+export function validatePairingCheckpointDatabase(
+  data: string, entries: Entry[], physical: SourceProof, declaredMissing: readonly InventoryResourceFinding[],
+) {
+  return validateStorageDatabase(data, entries, physical.vaultKey, {
+    kind: 'pairing-checkpoint', physical, declaredMissing,
+  })
+}
+
+type DatabaseValidation =
+  | { kind: 'package'; physical?: SourceProof; expectedHidden?: HiddenDirectoryBinding[]; declaredMissing: readonly InventoryResourceFinding[] }
+  | { kind: 'pairing-checkpoint'; physical: SourceProof; declaredMissing: readonly InventoryResourceFinding[]; expectedHidden?: never }
+
+async function validateStorageDatabase(data: string, entries: Entry[], vaultKey: string, policy: DatabaseValidation): Promise<HiddenDirectoryBinding[]> {
+  const { physical, expectedHidden, declaredMissing } = policy
   const index = new Map(entries.map(e => [e.name, e]))
   const sourceIndex = physical ? new Map(physical.vaultNodes.map(e => [e.name, e])) : undefined
   const physicalDirectories = new Map(physical?.vaultNodes.filter(n => n.kind === 'directory').map(n =>
     [`${n.stat.dev}:${n.stat.ino}:${n.stat.birthtimeNs}`, n.name]))
   const bindings: HiddenDirectoryBinding[] = []
-  const allowedNames = declaredMissing.map(issue => partialMissingPackagePath(issue))
+  const allowedNames = declaredMissing.map(issue => missingResourceInventoryPath(issue))
   requireMigration(allowedNames.every((name): name is string => typeof name === 'string')
     && new Set(allowedNames).size === allowedNames.length, 'invalid-partial-integrity-manifest')
   const allowedMissing = new Set(allowedNames as string[])
@@ -156,8 +175,10 @@ export async function validateDatabase(
     for (const { path: logicalPath } of db.prepare('SELECT path FROM documents').iterate() as Iterable<{path: string}>) {
       fileEntry(index, 'vault/' + logicalPath + '.md', allowedMissing, usedMissing)
     }
-    requireMigration(!db.prepare('SELECT 1 FROM auth_sessions WHERE revoked_at IS NULL LIMIT 1').get()
-      && !db.prepare('SELECT 1 FROM note_import_receipts LIMIT 1').get(), 'migration-session-still-active')
+    if (policy.kind === 'package') {
+      requireMigration(!db.prepare('SELECT 1 FROM auth_sessions WHERE revoked_at IS NULL LIMIT 1').get()
+        && !db.prepare('SELECT 1 FROM note_import_receipts LIMIT 1').get(), 'migration-session-still-active')
+    }
     const hasKey = index.has('data/.nuvyn-master-key')
     const keyPath = path.join(data, '.nuvyn-master-key')
     if (hasKey) requireMigration(fileEntry(index, 'data/.nuvyn-master-key', allowedMissing, usedMissing)?.size === 45, 'master-key-invalid')
@@ -206,9 +227,12 @@ export async function validateDatabase(
     }
     const quarantined = new Map<string, Trash>()
     const trashFiles = new Set<string>()
-    function checkIdentity(row: Identity, file: string) {
+    function checkRegistration(row: Identity) {
       const managed = managedNoteImage(row.path)
       requireMigration(managed?.id === row.resource_id && managed.mimeType === row.mime_type, 'attachment-record-mismatch')
+    }
+    function checkIdentity(row: Identity, file: string) {
+      checkRegistration(row)
       requireMigration(row.vault_key === vaultKey, 'attachment-vault-identity-mismatch')
       const f = fileEntry(index, 'vault/' + file, allowedMissing, usedMissing)
       if (!f) {
@@ -231,6 +255,14 @@ export async function validateDatabase(
     }
     for (const row of db.prepare('SELECT * FROM note_image_identity').iterate() as Iterable<Identity>) {
       requireMigration(/^attachments\/images\/[^/]+$/.test(row.path), 'unsafe-path')
+      if (policy.kind === 'pairing-checkpoint' && row.vault_key !== vaultKey) {
+        // Exact row comparison preserves the old registration but does not
+        // prove what it owns. Never match it to current trash or live bytes.
+        checkRegistration(row)
+        requireMigration(/^[a-f0-9]{64}$/.test(row.vault_key) && /^[a-f0-9]{64}$/.test(row.sha256)
+          && Number.isSafeInteger(row.byte_size) && row.byte_size > 0, 'attachment-record-mismatch')
+        continue
+      }
       const trash = quarantined.get(row.path)
       if (trash) {
         requireMigration(row.resource_id === trash.resource_id && row.vault_key === trash.vault_key && row.sha256 === trash.sha256

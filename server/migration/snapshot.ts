@@ -6,10 +6,11 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { resolveExistingMasterKey } from '../ai/settings.js'
 import { acquireInstanceWriterOwnership } from '../vaultWriterOwnership.js'
-import { backupDatabase, backupLiveDatabase, DB_NAME, finalizeSnapshotDatabase, SCHEMA_VERSION, validateDatabase } from './database.js'
+import { backupDatabase, backupLiveDatabase, DB_NAME, finalizeSnapshotDatabase, SCHEMA_VERSION, validateDatabase, validatePairingCheckpointDatabase } from './database.js'
 import Database, { type Database as DatabaseT } from 'better-sqlite3'
 import { instanceWriteBarrier } from './barrier.js'
 import type { HiddenDirectoryBinding } from './database.js'
+import { requirePairingEligibility } from './pairingEligibility.js'
 import { MigrationError, requireMigration } from './errors.js'
 import { assertSameScan, canonicalDir, copyNodes, copyOrHash, MAX_BYTES, requireCapacity, scan, separateRoots } from './inventory.js'
 import type { Classifier, Entry, Node } from './inventory.js'
@@ -202,17 +203,29 @@ export function captureLiveSnapshot(source: SourceRoots, db: DatabaseT, workspac
   return captureWithConnection(source, db, workspaceJob, signal, onSnapshotting, onCaptured, confirmedPartialIssueIds, false)
 }
 
-/** Evidence comparison only. An unpaired snapshot here is never published by a public export path. */
-export function captureLegacyEnrollmentEvidence(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal,
-  checkpoint = false) {
-  return captureWithConnection(source, db, workspaceJob, signal, () => {}, () => {}, undefined, checkpoint ? 'checkpoint' : 'package')
+/** The version-1 package comparison retains package-level validation. */
+export function captureLegacyEnrollmentEvidence(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal) {
+  return captureWithConnection(source, db, workspaceJob, signal, () => {}, () => {}, undefined, true)
 }
 
-function captureWithConnection(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal,
-  onSnapshotting: () => void, onCaptured: () => void, confirmedPartialIssueIds: readonly string[] | undefined,
-  legacyEvidence: false | 'package' | 'checkpoint') {
+/** Offline evidence, not a package candidate; the caller holds both writer
+ * leases and must compare it to a separately trusted checkpoint. */
+export async function captureLegacyCheckpointEvidence(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal) {
+  const storage = await captureStorage(source, workspaceJob, signal, connectionGuard(source, db, signal, () => {}), db)
+  const { root, vaultKey, vaultNodes, verifySourceUnchanged } = storage
+  await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME), true)
+  requireMigration(!await inspectSnapshotPairing(path.join(root, 'vault'), path.join(root, 'data')), 'storage-pairing-not-unpaired')
+  const entries = await measureSnapshot(root, signal)
+  const integrity = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), vaultKey, signal)
+  const missing = requirePairingEligibility(integrity)
+  await validatePairingCheckpointDatabase(path.join(root, 'data'), entries, { vaultKey, vaultNodes }, missing)
+  await validateHistory(root, entries, signal)
+  return { root, entries, integrity, verifySourceUnchanged }
+}
+
+function connectionGuard(source: SourceRoots, db: DatabaseT, signal: AbortSignal, onSnapshotting: () => void): CaptureGuard {
   const drainDeadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)])
-  return capture(source, workspaceJob, signal, async work => {
+  return async work => {
     try {
       return await instanceWriteBarrier.freeze(drainDeadline, async () => {
         requireMigration(await realpath(db.name) === path.join(await canonicalDir(source.data), DB_NAME), 'incorrect-live-database')
@@ -225,12 +238,17 @@ function captureWithConnection(source: SourceRoots, db: DatabaseT, workspaceJob:
       }
       throw error
     }
-  }, onCaptured, db, confirmedPartialIssueIds, legacyEvidence)
+  }
 }
 
-async function capture(source: SourceRoots, workspaceJob: string, signal: AbortSignal,
-  guard: CaptureGuard, onCaptured?: () => void, liveDb?: DatabaseT, confirmedPartialIssueIds?: readonly string[],
-  legacyEvidence: false | 'package' | 'checkpoint' = false): Promise<{root: string; manifest: MigrationSnapshot}> {
+function captureWithConnection(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal,
+  onSnapshotting: () => void, onCaptured: () => void, confirmedPartialIssueIds: readonly string[] | undefined,
+  legacyEvidence: boolean) {
+  return capture(source, workspaceJob, signal, connectionGuard(source, db, signal, onSnapshotting),
+    onCaptured, db, confirmedPartialIssueIds, legacyEvidence)
+}
+
+async function captureStorage(source: SourceRoots, workspaceJob: string, signal: AbortSignal, guard: CaptureGuard, liveDb?: DatabaseT) {
   const job = await canonicalDir(workspaceJob)
   const vault = await canonicalDir(source.vault)
   const data = await canonicalDir(source.data)
@@ -244,8 +262,11 @@ async function capture(source: SourceRoots, workspaceJob: string, signal: AbortS
   for (const name of ['data', 'vault']) await mkdir(path.join(root, name), { mode: 0o700 })
   const vClass: Classifier = (name, kind) => classifyVault(name, kind, true)
   const dClass: Classifier = (name, kind) => classifyData(name, kind, true)
-  const { vaultNodes, snapshotAt } = await guard(async () => {
+  const { vaultNodes, snapshotAt, verifySourceUnchanged } = await guard(async () => {
     signal.throwIfAborted()
+    const rootGenerations = async (): Promise<Node[]> => Promise.all([vault, data].map(async name =>
+      ({ name, kind: 'directory', stat: await lstat(name, { bigint: true }) })))
+    const beforeRoots = await rootGenerations()
     const vaultNodes = await scan(vault, vClass, signal)
     const dataNodes = await scan(data, dClass, signal)
     const bytes = [...vaultNodes, ...dataNodes].reduce((sum, n) => sum + (n.kind === 'file' ? Number(n.stat.size) : 0), 0)
@@ -280,15 +301,26 @@ async function capture(source: SourceRoots, workspaceJob: string, signal: AbortS
     } finally {
       key?.fill(0)
     }
-    if (keyFile && before) assertSameScan([{ name: 'key', kind: 'file', stat: before }],
-      [{ name: 'key', kind: 'file', stat: await lstat(keyFile, { bigint: true }) }])
-    assertSameScan(dataNodes, await scan(data, dClass, signal))
-    assertSameScan(vaultNodes, await scan(vault, vClass, signal))
-    return { vaultNodes, snapshotAt: new Date().toISOString() }
+    const verifySourceUnchanged = async () => {
+      if (keyFile && before) assertSameScan([{ name: 'key', kind: 'file', stat: before }],
+        [{ name: 'key', kind: 'file', stat: await lstat(keyFile, { bigint: true }) }])
+      assertSameScan(dataNodes, await scan(data, dClass, signal))
+      assertSameScan(vaultNodes, await scan(vault, vClass, signal))
+      assertSameScan(beforeRoots, await rootGenerations())
+    }
+    await verifySourceUnchanged()
+    return { vaultNodes, snapshotAt: new Date().toISOString(), verifySourceUnchanged }
   })
+  return { root, vaultKey, vaultNodes, snapshotAt, verifySourceUnchanged }
+}
+
+async function capture(source: SourceRoots, workspaceJob: string, signal: AbortSignal,
+  guard: CaptureGuard, onCaptured?: () => void, liveDb?: DatabaseT, confirmedPartialIssueIds?: readonly string[],
+  legacyEvidence = false): Promise<{root: string; manifest: MigrationSnapshot}> {
+  const { root, vaultKey, vaultNodes, snapshotAt } = await captureStorage(source, workspaceJob, signal, guard, liveDb)
   onCaptured?.()
   signal.throwIfAborted()
-  await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME), legacyEvidence === 'checkpoint')
+  await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME))
   const pairing = await inspectSnapshotPairing(path.join(root, 'vault'), path.join(root, 'data'))
   const entries = await measureSnapshot(root, signal)
   const integrity = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), vaultKey, signal)

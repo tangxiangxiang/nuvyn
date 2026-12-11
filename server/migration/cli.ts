@@ -138,8 +138,13 @@ async function main() {
         requireMigration(!values.output, 'migration-enroll-pairing-usage')
         if (values.checkpoint || values['trusted-checkpoint-sha256']) {
           requireMigration(values.checkpoint && values['trusted-checkpoint-sha256'] && !values.input && !values['password-stdin'], 'migration-enroll-pairing-usage')
-          await enrollFromKnownCheckpoint({ source, workspace: values.staging, checkpoint: values.checkpoint,
+          const { evidence } = await enrollFromKnownCheckpoint({ source, workspace: values.staging, checkpoint: values.checkpoint,
             trustedDigest: values['trusted-checkpoint-sha256'], signal })
+          const counts = new Map<string, number>()
+          for (const issue of evidence.issues) counts.set(issue.code, (counts.get(issue.code) ?? 0) + issue.occurrences)
+          console.log(JSON.stringify({ result: 'storage-paired', origin: 'verified-backup',
+            retainedFindings: [...counts].map(([code, occurrences]) => ({ code, occurrences })) }))
+          return
         } else {
           requireMigration(values.input, 'migration-enroll-pairing-usage')
           password = await passwordFromInput(Boolean(values['password-stdin']), signal)

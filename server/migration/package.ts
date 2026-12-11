@@ -1,3 +1,4 @@
+import { missingResourceInventoryPath } from './resourceInventoryPath.js'
 import { assertPackagePairing, isPairingIdentity, type PairingIdentity } from './pairing.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
@@ -15,7 +16,7 @@ import { MigrationError, requireMigration } from './errors.js'
 import { captureSnapshot, classifyPackagePath, inspectSnapshotIntegrity, inspectSnapshotPairing, validateSnapshot } from './snapshot.js'
 import type { MigrationSnapshot, SnapshotSource } from './snapshot.js'
 import {
-  canonicalPartialIssues, requireMigrationEligibility, partialMissingPackagePath, samePartialIssues,
+  canonicalPartialIssues, requireMigrationEligibility, samePartialIssues,
   type PartialIntegrityIssue,
 } from './partialIntegrity.js'
 
@@ -48,7 +49,7 @@ function checkedPartialIssues(value: unknown): value is { issues: PartialIntegri
 }
 
 function partialIssuePath(issue: PartialIntegrityIssue): string | undefined {
-  return partialMissingPackagePath(issue)
+  return missingResourceInventoryPath(issue)
 }
 
 export function checkedManifest(input: Buffer): Manifest {

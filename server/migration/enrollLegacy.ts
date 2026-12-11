@@ -4,12 +4,13 @@ import { chmod, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { acquireInstanceWriterOwnership } from '../vaultWriterOwnership.js'
+import { assertNoPendingCutover } from './cutoverGate.js'
 import { checkDatabase, DB_NAME, storageTables } from './database.js'
 import { requireMigration } from './errors.js'
 import { assertSameScan, canonicalDir, copyOrHash, requireCapacity, scan, separateRoots, type Entry } from './inventory.js'
 import { withVerifiedCandidate } from './package.js'
 import { enrollStoragePairing, inspectStoragePairing } from './pairing.js'
-import { captureLegacyEnrollmentEvidence, classifyPackagePath, type SnapshotSource } from './snapshot.js'
+import { captureLegacyCheckpointEvidence, captureLegacyEnrollmentEvidence, classifyPackagePath, type SnapshotSource } from './snapshot.js'
 
 const quote = (id: string) => '"' + id.replaceAll('"', '""') + '"'
 
@@ -71,6 +72,7 @@ export async function fingerprintPairingCheckpoint(directory: string, signal: Ab
 
 async function enrollmentRoots(options: Enrollment) {
   requireMigration(options.source.offlineConfirmed, 'offline-confirmation-required')
+  await Promise.all([options.source.vault, options.source.data].map(assertNoPendingCutover))
   const [vault, data, staging] = await Promise.all([
     canonicalDir(options.source.vault), canonicalDir(options.source.data), canonicalDir(options.workspace),
   ])
@@ -80,8 +82,8 @@ async function enrollmentRoots(options: Enrollment) {
   return { vault, data, staging }
 }
 
-async function enrollAfterComparison(options: Enrollment, roots: Awaited<ReturnType<typeof enrollmentRoots>>,
-  compare: (work: string, db: Database.Database) => Promise<void>) {
+async function enrollAfterComparison<T>(options: Enrollment, roots: Awaited<ReturnType<typeof enrollmentRoots>>,
+  compare: (work: string, db: Database.Database) => Promise<{ evidence: T; recheck?: () => Promise<void> }>) {
   const { vault, data, staging } = roots
   const ownership = await acquireInstanceWriterOwnership(vault, data, { refuseExisting: true })
   try {
@@ -90,13 +92,27 @@ async function enrollAfterComparison(options: Enrollment, roots: Awaited<ReturnT
       await chmod(work, 0o700)
       const db = new Database(path.join(data, DB_NAME), { readonly: true, fileMustExist: true })
       try {
+        db.pragma('trusted_schema = OFF')
+        await Promise.all([vault, data].map(assertNoPendingCutover))
         requireMigration((await inspectStoragePairing(db, vault)).state === 'unpaired', 'storage-pairing-not-unpaired')
-        await compare(work, db)
+        const observedVersion = db.pragma('data_version', { simple: true })
+        const { evidence, recheck } = await compare(work, db)
+        options.signal.throwIfAborted()
+        const writer = new Database(path.join(data, DB_NAME), { fileMustExist: true })
+        try {
+          writer.pragma('trusted_schema = OFF')
+          const identity = await enrollStoragePairing(writer, vault, data, 'verified-backup', undefined, {
+            verifyFilesystem: async () => {
+              await recheck?.()
+              options.signal.throwIfAborted()
+            },
+            assertDatabaseUnchanged: () => {
+              requireMigration(db.pragma('data_version', { simple: true }) === observedVersion, 'source-changed')
+            },
+          })
+          return { identity, evidence }
+        } finally { writer.close() }
       } finally { db.close() }
-      options.signal.throwIfAborted()
-      const writer = new Database(path.join(data, DB_NAME), { fileMustExist: true })
-      try { return await enrollStoragePairing(writer, vault, data, 'verified-backup') }
-      finally { writer.close() }
     } finally { await rm(work, { recursive: true, force: true }) }
   } finally { requireMigration(await ownership.release(), 'source-ownership-release-failed') }
 }
@@ -111,10 +127,10 @@ export async function enrollFromKnownCheckpoint(options: Enrollment & { checkpoi
     await mkdir(path.join(work, 'data'), { mode: 0o700 })
     const backup = await fingerprintPairingCheckpoint(checkpoint, signal, work)
     requireMigration(backup.digest === options.trustedDigest, 'storage-pairing-checkpoint-digest-mismatch')
-    const { root, manifest } = await captureLegacyEnrollmentEvidence({ ...options.source, vault: roots.vault, data: roots.data }, db, work, signal, true)
-    requireMigration(!manifest.completeness && !manifest.pairing
-      && JSON.stringify(backup.entries.filter(checkpointPayload)) === JSON.stringify(manifest.entries.filter(checkpointPayload))
-      && databaseEvidence(work, signal, true) === databaseEvidence(root, signal, true), 'storage-pairing-backup-differs')
+    const current = await captureLegacyCheckpointEvidence({ ...options.source, vault: roots.vault, data: roots.data }, db, work, signal)
+    requireMigration(JSON.stringify(backup.entries.filter(checkpointPayload)) === JSON.stringify(current.entries.filter(checkpointPayload))
+      && databaseEvidence(work, signal, true) === databaseEvidence(current.root, signal, true), 'storage-pairing-backup-differs')
+    return { evidence: current.integrity, recheck: current.verifySourceUnchanged }
   })
 }
 
@@ -133,6 +149,7 @@ export async function enrollFromKnownBackup(options: Enrollment & { input: strin
       requireMigration(!current.completeness && !current.pairing && backup.historyVaultId === current.historyVaultId
         && JSON.stringify(backup.entries.filter(excludeDatabase)) === JSON.stringify(current.entries.filter(excludeDatabase))
         && databaseEvidence(backupRoot, signal) === databaseEvidence(currentRoot, signal), 'storage-pairing-backup-differs')
-    })
+      return { evidence: undefined }
+    }).then(result => result.identity)
   })
 }

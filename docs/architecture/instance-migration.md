@@ -221,10 +221,22 @@ rows (including session revocation timestamps) plus the exact non-database
 inventory against a freshly validated live snapshot taken while stopped. The
 presence of the Vault’s `.nuvyn/` container alone is ignored in this comparison
 because taking the writer lease can create it; its contents are not ignored.
-No physical file-identity or integrity check on live storage is waived.
-If SQLite, the Vault, or the authoritative inventory differ, the command
-does not enroll. This evidence path does not repair missing data, rebind moved
-attachments, or change migration package or schema versions.
+The checkpoint can prove storage ownership even if both sides record the
+same confirmed missing Note, missing registered attachment, or well-formed
+foreign Note image registration. The CLI reports retained findings as codes
+and counts. Present files still pass the existing inventory, content and
+physical-identity checks. A foreign registration is preserved as a row, not
+matched to a live file or recycle-bin entry. Unknown findings, unsafe paths,
+unverifiable files, bad SQLite schema or foreign keys, incomplete cross-store
+transactions, and identity conflicts still stop enrollment.
+
+If the SQLite rows or authoritative inventory differ, the command does not
+enroll. The program can check the digest and exact evidence, but it cannot
+tell whether a newly supplied digest really came from a historical backup.
+Use independently trusted backup metadata; do not compute a new digest
+from the candidate instance to approve it. Pairing does not repair files,
+rebind or delete registrations, change migration eligibility, or make a
+partial export restorable. Package and SQLite schema versions are unchanged.
 
 Enrollment first commits `storage.pairing.pending` durably in SQLite with
 physical root and database generations and the expected prior unpaired state, for **replay only**. It stages and syncs the Vault

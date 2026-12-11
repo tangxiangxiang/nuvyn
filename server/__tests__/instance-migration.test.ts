@@ -1,8 +1,8 @@
-import { enrollStoragePairing } from '../migration/pairing.js'
+import { enrollStoragePairing, inspectStoragePairing } from '../migration/pairing.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { cp, mkdir, mkdtemp, lstat, open, readFile, rename, rm, writeFile, readdir, symlink } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, lstat, open, readFile, rename, rm, writeFile, readdir, realpath, symlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
@@ -20,7 +20,9 @@ import { wrapDiaryDek, wrapDiaryDekWithMasterKey } from '../diaryAccess/crypto.j
 import { diaryLifeCrypto } from '../diaryAccess/lifeCrypto.js'
 import { acquireInstanceWriterOwnership, acquireVaultWriterOwnership } from '../vaultWriterOwnership.js'
 import { captureLegacyEnrollmentEvidence, captureSnapshot } from '../migration/snapshot.js'
+import * as snapshot from '../migration/snapshot.js'
 import { exportPackage, stageRestorePackage, verifyPackage } from '../migration/package.js'
+import { migrationEligibility } from '../migration/partialIntegrity.js'
 import { checkDatabase, SCHEMA_VERSION, storageTables } from '../migration/database.js'
 import { AttachmentTrash, registerNoteImage } from '../attachments/trash.js'
 import { attachmentVaultKey } from '../attachments/storageIdentity.js'
@@ -824,13 +826,31 @@ describe('Phase C package pairing', () => {
 })
 
 describe('Phase D trusted standalone checkpoint pairing', () => {
-  async function checkpointFixture() {
+  async function checkpointFixture(options: { missingNote?: boolean; missingImage?: boolean; foreign?: number;
+    invalid?: 'pending' | 'corrupt' | 'unsafe-path' | 'unknown-schema' | 'foreign-keys' } = {}) {
     const f = await fixture(temp, false)
-    await writeFile(path.join(f.source.vault, 'inbox/checkpoint.md'), '# Checkpoint\n')
+    f.source.vault = await realpath(f.source.vault)
+    if (!options.missingNote) await writeFile(path.join(f.source.vault, 'inbox/checkpoint.md'), '# Checkpoint\n')
     const sourceDb = new Database(f.filename)
     try {
       sourceDb.prepare('INSERT INTO documents(id,path,title,created_at,updated_at) VALUES(?,?,?,?,?)')
-        .run('checkpoint-note', 'inbox/checkpoint', 'Checkpoint', 1, 1)
+        .run('checkpoint-note', options.invalid === 'unsafe-path' ? 'inbox/../other' : 'inbox/checkpoint', 'Checkpoint', 1, 1)
+      const addImage = sourceDb.prepare(`INSERT INTO note_image_identity
+        (vault_key,path,resource_id,mime_type,byte_size,sha256,dev,ino,mtime) VALUES (?,?,?,?,?,?,?,?,?)`)
+      function register(vaultKey: string) {
+        const id = randomUUID()
+        addImage.run(vaultKey, 'attachments/images/' + id + '.png', id, 'image/png', 5, sha('image'), '1', '2', '3')
+      }
+      sourceDb.transaction(() => {
+        if (options.missingImage) register(attachmentVaultKey(f.source.vault))
+        for (let index = 0; index < (options.foreign ?? 0); index++) register(sha('other-vault-' + index))
+      })()
+      if (options.invalid === 'pending') sourceDb.prepare("INSERT INTO note_batch_journal VALUES(1,'fixture','{}')").run()
+      if (options.invalid === 'unknown-schema') sourceDb.exec('CREATE TABLE unknown_test_table(id INTEGER)')
+      if (options.invalid === 'foreign-keys') {
+        sourceDb.pragma('foreign_keys = OFF')
+        sourceDb.prepare('INSERT INTO document_tags(document_id,tag_id) VALUES(?,?)').run('nonexistent-note', 99999)
+      }
     } finally { sourceDb.close() }
     const directory = await mkdtemp(path.join(os.tmpdir(), 'nuvyn-trusted-checkpoint-'))
     temp.push(directory)
@@ -838,17 +858,72 @@ describe('Phase D trusted standalone checkpoint pairing', () => {
     await cp(f.source.data, path.join(directory, 'data'), { recursive: true })
     const backupDb = new Database(path.join(directory, 'data/nuvyn.db'))
     try { backupDb.pragma('journal_mode = DELETE') } finally { backupDb.close() }
+    if (options.invalid === 'corrupt') {
+      for (const filename of [f.filename, path.join(directory, 'data/nuvyn.db')]) {
+        await writeFile(filename, Buffer.alloc(4096, 1))
+      }
+    }
     const { digest } = await fingerprintPairingCheckpoint(directory, signal)
     return { ...f, signal, checkpoint: directory, trustedDigest: digest }
   }
 
   it('enrolls an exact same-checkpoint pair without a v1 package and exports a verified complete package', async () => {
     const f = await checkpointFixture()
-    const identity = await enrollFromKnownCheckpoint(f)
+    const { identity } = await enrollFromKnownCheckpoint(f)
     expect(identity.origin).toBe('verified-backup')
     expect(await fingerprintPairingCheckpoint(f.checkpoint, signal)).toMatchObject({ digest: f.trustedDigest })
     await exportPackage({ ...f, password })
     expect(await verifyPackage(f.output, f.workspace, password, signal)).toMatchObject({ version: 3, pairing: identity })
+  })
+
+  it.each([
+    [{ missingNote: true }, [['document-file-missing', 1]], true],
+    [{ missingImage: true }, [['registered-image-missing', 1]], true],
+    [{ foreign: 2 }, [['foreign-vault-registration', 2], ['foreign-vault-records-retained', 2]], false],
+    [{ missingNote: true, foreign: 1697 }, [
+      ['document-file-missing', 1], ['foreign-vault-registration', 1697], ['foreign-vault-records-retained', 1697],
+    ], false],
+  ] as const)('pairs exact historical evidence with retained findings (%j)', async (options, expected, partial) => {
+    const f = await checkpointFixture(options)
+    const rows = (db: Database.Database) => ({
+      documents: db.prepare('SELECT * FROM documents ORDER BY id').all(),
+      images: db.prepare('SELECT * FROM note_image_identity ORDER BY vault_key,path').all(),
+      trash: db.prepare('SELECT * FROM attachment_trash ORDER BY id').all(),
+    })
+    const db = new Database(f.filename, { readonly: true })
+    try {
+      const before = rows(db)
+      const integrity = () => scanDataIntegrity({ db, vault: f.source.vault, data: f.source.data })
+      const beforeReport = await integrity()
+      const { identity, evidence } = await enrollFromKnownCheckpoint(f)
+      expect(await inspectStoragePairing(db, f.source.vault)).toEqual({ state: 'paired', identity })
+      expect(rows(db)).toEqual(before)
+      const afterReport = await integrity()
+      const findings = (report: typeof evidence) => report.issues.map(issue => [issue.code, issue.occurrences])
+      expect(findings(evidence)).toEqual(expected)
+      expect(afterReport.issues).toEqual(beforeReport.issues)
+      expect(migrationEligibility(afterReport)).toMatchObject({ completeExportAvailable: false, partialExportAvailable: partial })
+      await expect(exportPackage({ ...f, password })).rejects.toMatchObject({
+        code: partial ? 'migration-partial-confirmation-required' : 'migration-integrity-blocked',
+      })
+      await expect(lstat(f.output)).rejects.toMatchObject({ code: 'ENOENT' })
+      if (options.missingNote) await expect(lstat(path.join(f.source.vault, 'inbox/checkpoint.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally { db.close() }
+  }, 25_000)
+
+  it.each([
+    ['pending', 'pending-cross-store-operation'],
+    ['unknown-schema', 'unknown-database-schema'],
+    ['unsafe-path', 'storage-pairing-integrity-blocked'],
+    ['foreign-keys', 'database-foreign-key-failed'],
+    ['corrupt', 'storage-pairing-not-unpaired'],
+  ] as const)('blocks an exact checkpoint with %s, without enrollment', async (invalid, code) => {
+    const f = await checkpointFixture({ invalid })
+    const original = await readFile(f.filename)
+    await expect(enrollFromKnownCheckpoint(f)).rejects.toMatchObject({ code })
+    await expect(lstat(path.join(f.source.vault, '.nuvyn/storage-identity.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(f.filename)).toEqual(original)
+    expect(await readdir(f.workspace)).toEqual([])
   })
 
   it.each(['checkpoint', 'vault', 'sqlite'] as const)('rejects a changed %s without writing pairing', async changed => {
@@ -871,6 +946,43 @@ describe('Phase D trusted standalone checkpoint pairing', () => {
     expect(await readFile(f.filename)).toEqual(original)
     await expect(lstat(path.join(f.source.vault, '.nuvyn/storage-identity.json'))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await readdir(f.workspace)).toEqual([])
+  })
+
+  it.each(['filesystem', 'sqlite'] as const)('rechecks %s after taking the evidence snapshot', async changed => {
+    const f = await checkpointFixture({ missingNote: true })
+    const original = snapshot.captureLegacyCheckpointEvidence
+    const spy = vi.spyOn(snapshot, 'captureLegacyCheckpointEvidence').mockImplementationOnce(async (...args) => {
+      const captured = await original(...args)
+      if (changed === 'filesystem') await writeFile(path.join(f.source.vault, 'inbox/checkpoint.md'), '# Late write')
+      else {
+        const external = new Database(f.filename)
+        try { external.prepare('UPDATE documents SET title=?').run('Late write') }
+        finally { external.close() }
+      }
+      return captured
+    })
+    try {
+      await expect(enrollFromKnownCheckpoint(f)).rejects.toMatchObject({ code: 'source-changed' })
+      const db = new Database(f.filename, { readonly: true })
+      try { expect(await inspectStoragePairing(db, f.source.vault)).toEqual({ state: 'unpaired' }) }
+      finally { db.close() }
+    } finally { spy.mockRestore() }
+  })
+
+  it('cannot replace a Vault pairing marker or a conflicting SQLite identity', async () => {
+    const f = await checkpointFixture({ missingNote: true })
+    const marker = path.join(f.source.vault, '.nuvyn/storage-identity.json')
+    await mkdir(path.dirname(marker), { recursive: true })
+    const existing = JSON.stringify({ id: randomUUID(), origin: 'verified-backup' }) + '\n'
+    await writeFile(marker, existing)
+    const db = new Database(f.filename)
+    try {
+      const setting = JSON.stringify({ id: randomUUID(), origin: 'verified-backup' })
+      db.prepare("INSERT INTO settings VALUES ('storage.pairing', ?)").run(setting)
+      await expect(enrollFromKnownCheckpoint(f)).rejects.toMatchObject({ code: 'storage-pairing-not-unpaired' })
+      expect(db.prepare("SELECT value FROM settings WHERE key LIKE 'storage.pairing%'").pluck().all()).toEqual([setting])
+      expect(await readFile(marker, 'utf8')).toBe(existing)
+    } finally { db.close() }
   })
 
   it('rejects evidence from an overlapping location and an unrecorded digest', async () => {

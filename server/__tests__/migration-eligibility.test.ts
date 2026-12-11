@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DataIntegrityIssue, DataIntegrityReport } from '../../shared/dataIntegrity.js'
+import { requirePairingEligibility } from '../migration/pairingEligibility.js'
 import { migrationEligibility, requireMigrationEligibility } from '../migration/partialIntegrity.js'
 
 const missingNote: DataIntegrityIssue = {
@@ -40,5 +41,27 @@ describe('migration integrity eligibility', () => {
     const report = { ...healthy, ...fields, issues: [missingNote] }
     expect(migrationEligibility(report)).toMatchObject({ completeExportAvailable: false, partialExportAvailable: false })
     expect(() => requireMigrationEligibility(report)).toThrow('migration-integrity-scan-incomplete')
+  })
+})
+
+
+describe('pairing inspection eligibility', () => {
+  it('retains recognized missing files without changing migration policy', () => {
+    const report = { ...healthy, issues: [missingNote] }
+    expect(requirePairingEligibility(report)).toEqual([missingNote])
+    expect(migrationEligibility(report)).toMatchObject({ completeExportAvailable: false, partialExportAvailable: true })
+  })
+
+  it.each([
+    { ...missingNote, severity: 'informational', code: 'future-finding' } as const,
+    { ...missingNote, status: 'unverified' } as const,
+    { ...missingNote, resource: 'inbox/con.md' },
+    { ...missingNote, domain: 'attachments', code: 'trashed-image-missing' } as const,
+  ])('fails closed for $code ($resource, $status)', issue => {
+    expect(() => requirePairingEligibility({ ...healthy, issues: [issue] })).toThrow('storage-pairing-integrity-blocked')
+  })
+
+  it.each([{ complete: false }, { truncated: true }])('rejects an incomplete pairing inspection: %j', fields => {
+    expect(() => requirePairingEligibility({ ...healthy, ...fields })).toThrow('storage-pairing-inspection-incomplete')
   })
 })
