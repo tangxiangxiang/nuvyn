@@ -106,7 +106,7 @@ export_once() {
 }
 before="$(export_once 2>&1)" && { echo 'Migration unexpectedly ran against active storage'; exit 1; }
 grep -Fx 'source-storage-not-exclusive' <<< "$before"
-docker exec -i "$session" node --input-type=module - < scripts/migration-online-http-smoke.mjs
+docker exec -i -e NUVYN_TEST_PARTIAL_DB=/app/data/nuvyn.db "$session" node --input-type=module - < scripts/migration-online-http-smoke.mjs
 docker stop "$session" >/dev/null
 export_once
 docker start "$session" >/dev/null
@@ -179,14 +179,34 @@ docker exec "$session-restored" node --input-type=module -e '
   import assert from "node:assert/strict";
   import { openAsBlob } from "node:fs";
   const base = "http://127.0.0.1:3000";
-  const check = await fetch(base + "/api/migration/setup-package", {
-    method: "POST", body: await openAsBlob("/home/node/output/online-fixture.nuvyn"),
-    headers: { Origin: base, "Content-Type": "application/octet-stream",
-      "X-Nuvyn-Setup-Token": "synthetic-migration-http-bootstrap-only",
-      "X-Nuvyn-Package-Password": "synthetic-container-passphrase-only" },
+  const headers = { Origin: base, "Content-Type": "application/octet-stream",
+    "X-Nuvyn-Setup-Token": "synthetic-migration-http-bootstrap-only",
+    "X-Nuvyn-Package-Password": "synthetic-container-passphrase-only" };
+  const send = async (route, file) => fetch(base + route, {
+    method: "POST", body: await openAsBlob("/home/node/output/" + file), headers,
   });
-  assert.equal(check.status, 200, await check.clone().text());
-  assert.deepEqual(await check.json(), {result:"package-verified", completeness:"complete"});
+  const missing = { domain:"note", code:"document-file-missing", resource:"inbox/migration-smoke-missing.md" };
+  for (const [file, completeness] of [["online-fixture.nuvyn", "complete"], ["partial-fixture.nuvyn", "partial"]]) {
+    const check = await send("/api/migration/setup-package", file);
+    assert.equal(check.status, 200, await check.clone().text());
+    assert.deepEqual(await check.json(), {result:"package-verified", completeness,
+      ...(completeness === "partial" ? { integrity:{ issues:[missing] } } : {}) });
+  }
+  const route = "/api/migration/setup-restore";
+  const review = await send(route, "partial-fixture.nuvyn");
+  assert.equal(review.status, 200, await review.clone().text());
+  const partial = await review.json();
+  assert.equal(partial.result, "package-verified");
+  assert.equal(partial.completeness, "partial");
+  assert.deepEqual(partial.integrity.issues.map(({domain, code, resource}) => ({domain, code, resource})),
+    [missing]);
+  const control = { Origin: base, "X-Nuvyn-Setup-Token": headers["X-Nuvyn-Setup-Token"], "X-Nuvyn-Restore-Id": partial.id };
+  const denied = await fetch(base + route, { method:"PUT", headers:{...control, "Content-Type":"application/json"},
+    body:JSON.stringify({confirmReplacement:true, externalWritersPaused:true}) });
+  assert.equal(denied.status, 409);
+  assert.equal((await denied.json()).code, "partial-package-not-restorable");
+  assert.equal((await fetch(base + route, {method:"DELETE", headers:control})).status, 204);
+  console.log("partial-package-verified-and-restore-refused");
   const status = await fetch(base + "/api/auth/status");
   assert.deepEqual(await status.json(), {authenticated:false,setupRequired:true});
 '

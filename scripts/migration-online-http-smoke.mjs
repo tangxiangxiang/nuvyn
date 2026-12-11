@@ -4,6 +4,8 @@ import { createWriteStream } from 'node:fs'
 import { lstat } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import path from 'node:path'
+import Database from 'better-sqlite3'
 
 const origin = process.env.NUVYN_TEST_ORIGIN ?? 'http://127.0.0.1:3000'
 const output = process.env.NUVYN_TEST_EXPORT_OUTPUT ?? '/home/node/output/online-fixture.nuvyn'
@@ -42,3 +44,38 @@ assert.equal((await request(route, { headers: { Cookie: cookie, 'X-Nuvyn-Export-
 assert.deepEqual(await (await request(route, { headers: { Cookie: cookie } })).json(), { enabled: true, stage: 'idle' })
 assert.equal((await (await request('/api/auth/status', { headers: { Cookie: cookie } })).json()).authenticated, true)
 console.log('online-export-authenticated-and-streamed')
+
+// Enabled only by the disposable Docker smoke fixture. Keep the full package
+// above and remove only the synthetic registration once the partial stream ends.
+if (process.env.NUVYN_TEST_PARTIAL_DB) {
+  const db = new Database(process.env.NUVYN_TEST_PARTIAL_DB, { fileMustExist: true })
+  const id = 'migration-smoke-missing-note'
+  const missingPath = 'inbox/migration-smoke-missing'
+  let seeded = false
+  try {
+    db.prepare('INSERT INTO documents(id,path,title,created_at,updated_at) VALUES(?,?,?,?,?)')
+      .run(id, missingPath, 'Synthetic missing document', 1, 1)
+    seeded = true
+    const checked = await request('/api/migration/preflight', { method: 'POST', headers: { ...json, Cookie: cookie } })
+    assert.equal(checked.status, 200, await checked.clone().text())
+    const preflight = await checked.json()
+    assert.equal(preflight.completeExportAvailable, false)
+    assert.equal(preflight.partialExportAvailable, true)
+    const missing = preflight.report.issues.find(issue => issue.domain === 'note'
+      && issue.code === 'document-file-missing' && issue.resource === missingPath + '.md')
+    assert.ok(missing)
+    assert.deepEqual(preflight.partialIssueIds, [missing.id])
+    const partial = await exportRequest({ exportMode: 'partial', confirmedPartialIssueIds: [missing.id] })
+    assert.equal(partial.status, 200, partial.ok ? undefined : await partial.clone().text())
+    const partialOutput = path.join(path.dirname(output), 'partial-fixture.nuvyn')
+    await pipeline(Readable.fromWeb(partial.body), createWriteStream(partialOutput, { flags: 'wx', mode: 0o600 }))
+    const bytes = (await lstat(partialOutput)).size
+    assert.ok(bytes > 52)
+    assert.equal(bytes, Number(partial.headers.get('content-length')))
+    console.log('online-partial-export-confirmed-and-streamed')
+  } finally {
+    try {
+      if (seeded) db.prepare('DELETE FROM documents WHERE id=? AND path=?').run(id, missingPath)
+    } finally { db.close() }
+  }
+}
