@@ -381,12 +381,15 @@ describe('Diary database API', () => {
     const newest = Temporal.PlainDate.from('2026-11-15')
     const insert = db.prepare('INSERT INTO diary_days VALUES (?, ?, ?, ?, ?, ?)')
     await auth.runtime.diaryAccess.withBodyOperation(auth.session.id, capability, async operation => {
-      for (let index = 0; index < total; index += 1) {
-        const date = newest.subtract({ days: index }).toString()
-        const entries = [index === total - 1 ? 'oldest private history needle' : `private history row ${index}`]
-        const encrypted = operation.life!.encrypt({ moodId: null, entries }, JSON.stringify([auth.userId, 'day', date, 1]))
-        insert.run(auth.userId, date, encrypted, 1, 1, 1)
-      }
+      // Seed the same encrypted history without 1,200 on-disk autocommits.
+      db.transaction(() => {
+        for (let index = 0; index < total; index += 1) {
+          const date = newest.subtract({ days: index }).toString()
+          const entries = [index === total - 1 ? 'oldest private history needle' : `private history row ${index}`]
+          const encrypted = operation.life!.encrypt({ moodId: null, entries }, JSON.stringify([auth.userId, 'day', date, 1]))
+          insert.run(auth.userId, date, encrypted, 1, 1, 1)
+        }
+      })()
     })
     const result = await (await request('POST', '/search', { query: 'oldest private history needle' })).json()
     expect(result.items).toMatchObject([{ date: newest.subtract({ days: total - 1 }).toString(), snippet: 'oldest private history needle' }])

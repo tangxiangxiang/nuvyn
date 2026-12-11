@@ -112,6 +112,8 @@ export type FolderRaceHooks = {
   afterRenameRecheck?: () => void | Promise<void>
   afterRenamePlanBuilt?: () => void | Promise<void>
   afterDeleteRecheck?: () => void | Promise<void>
+  /** Runs while the staged tree is intact, before the cleanup journal commits. */
+  beforeDeleteCleanupCommit?: () => void | Promise<void>
   /** Fires after a folder rename's rollback move restored the tree,
    * BEFORE the metadata snapshot is re-installed — the kill point
    * "all files back, metadata pending". */
@@ -1223,6 +1225,7 @@ folderRoutes.delete('/api/folders/*', async (c) => {
   let ownedCleanupJournal
   try {
     deleteDocumentMetadataPrefix(metadataDb(), folderP)
+    if (__folderRaceHooks?.beforeDeleteCleanupCommit) await __folderRaceHooks.beforeDeleteCleanupCommit()
     if (__folderRaceHooks?.failDeleteRemoval) throw new Error('injected failure before recursive cleanup commit')
     ownedCleanupJournal = await writeDurableJournal(cleanupJournal, cleanup)
   } catch (error) {
