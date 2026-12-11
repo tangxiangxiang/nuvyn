@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { NButton, NCheckbox, NInput } from 'naive-ui'
+import InstanceBrowserRestore from '../InstanceBrowserRestore.vue'
 import { useI18n } from '../../composables/useI18n'
 import {
-  chooseMigrationDestination, downloadMigrationExport, getMigrationExportEnabled, migrationExportErrorKey,
+  chooseMigrationDestination, downloadMigrationExport, getMigrationExportEnabled, migrationExportErrorKey, getBrowserRestoreAvailability,
 } from '../../lib/instance-migration'
 
 const { t } = useI18n()
 const available = ref<boolean | null>(null)
+const canRestore = ref(false)
+const retainedRollback = ref(false)
 const availabilityError = ref(false)
 const ownerPassword = ref('')
 const packagePassword = ref('')
@@ -71,7 +74,15 @@ function cancel() {
   notice.value = t('migration.cancelled')
 }
 
-onMounted(checkAvailable)
+onMounted(() => {
+  void checkAvailable()
+  void getBrowserRestoreAvailability({}, lifetime.signal).then(status => {
+    if (!lifetime.signal.aborted) {
+      canRestore.value = status.enabled
+      retainedRollback.value = status.retainedRollback
+    }
+  }).catch(() => {})
+})
 onBeforeUnmount(() => {
   lifetime.abort()
   request?.abort()
@@ -103,10 +114,16 @@ onBeforeUnmount(() => {
     </form>
     <p v-if="notice" :role="failed ? 'alert' : 'status'">{{ notice }}</p>
   </section>
+  <section v-if="canRestore || retainedRollback" class="instance-migration instance-restore-section" aria-labelledby="instance-restore-title">
+    <h3 id="instance-restore-title">{{ t('migration.restore_title') }}</h3>
+    <InstanceBrowserRestore v-if="canRestore" />
+    <p v-else>{{ t('migration.restore_retained') }}</p>
+  </section>
 </template>
 
 <style scoped>
 .instance-migration { max-width: 34rem; overflow-wrap: anywhere; }
+.instance-restore-section { margin-top: 24px; }
 .instance-migration form { display: grid; gap: 8px; }
 .instance-migration-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 </style>

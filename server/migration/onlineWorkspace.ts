@@ -6,10 +6,12 @@ import { acquireVaultWriterOwnership } from '../vaultWriterOwnership.js'
 import { canonicalDir, separateRoots } from './inventory.js'
 import { MigrationError, requireMigration } from './errors.js'
 
-const WORKSPACE_NAME = 'nuvyn-online-export-v1'
+const PURPOSES = {
+  transfer: ['nuvyn-online-export-v1', 'Nuvyn online migration workspace v1\n'],
+  restore: ['nuvyn-browser-restore-v1', 'Nuvyn browser restore workspace v1\n'],
+} as const
 const MARKER = '.owner'
 const JOB = 'active-job'
-const MARKER_CONTENT = 'Nuvyn online migration workspace v1\n'
 
 type Source = { vault: string; data: string }
 
@@ -20,18 +22,19 @@ function requirePrivate(stat: Stats) {
 
 /** Work only in one private, purpose-marked child of the explicitly
  * configured staging mount. No arbitrary or wildcard restart deletion. */
-export async function acquireOnlineWorkspace(config: string, source: Source) {
+export async function acquireOnlineWorkspace(config: string, source: Source, purpose: keyof typeof PURPOSES = 'transfer') {
+  const [workspaceName, markerContent] = PURPOSES[purpose]
   const parent = await canonicalDir(config)
   separateRoots(await canonicalDir(source.vault), parent)
   separateRoots(await canonicalDir(source.data), parent)
   const parentStat = await lstat(parent)
   requireMigration(process.platform === 'win32' || (parentStat.mode & 0o022) === 0
     && (process.getuid === undefined || parentStat.uid === process.getuid()), 'unsafe-online-workspace')
-  const root = path.join(parent, WORKSPACE_NAME)
+  const root = path.join(parent, workspaceName)
   const marker = path.join(root, MARKER)
   try {
     await mkdir(root, { mode: 0o700 })
-    await writeFile(marker, MARKER_CONTENT, { flag: 'wx', mode: 0o600 })
+    await writeFile(marker, markerContent, { flag: 'wx', mode: 0o600 })
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
   }
@@ -39,10 +42,10 @@ export async function acquireOnlineWorkspace(config: string, source: Source) {
   requireMigration(stat.isDirectory() && await realpath(root) === root, 'unsafe-online-workspace')
   requirePrivate(stat)
   const stamp = await lstat(marker)
-  requireMigration(stamp.isFile() && stamp.nlink === 1 && stamp.size === MARKER_CONTENT.length,
+  requireMigration(stamp.isFile() && stamp.nlink === 1 && stamp.size === markerContent.length,
     'unsafe-online-workspace')
   requirePrivate(stamp)
-  requireMigration(await readFile(marker, 'utf8') === MARKER_CONTENT, 'unsafe-online-workspace')
+  requireMigration(await readFile(marker, 'utf8') === markerContent, 'unsafe-online-workspace')
 
   const lease = await acquireVaultWriterOwnership(root)
   const job = path.join(root, JOB)
@@ -60,6 +63,7 @@ export async function acquireOnlineWorkspace(config: string, source: Source) {
     await rm(job, { recursive: true })
   }
   return {
+    root,
     job,
     clean,
     async release() {

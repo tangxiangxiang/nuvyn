@@ -357,3 +357,34 @@ behavior is a complete replacement of both roots, never a merge, with the
 previous pair retained by the cutover protocol. The browser restore
 orchestrator and retained-generation lifecycle are separate acceptance gates;
 this layout layer does not make a Setup verification request apply a restore.
+
+### Managed browser restore
+
+For the opt-in managed Linux storage layout, run the production image with its
+default launcher. A fresh instance can verify and import from Setup with its
+bootstrap token. An initialized instance uses **Settings → Instance migration**
+and must reauthenticate the target Owner, pause external writers, and explicitly
+confirm whole-instance replacement. It does not merge data. The previous Vault
+and Data remain paired in the existing cutover rollback slots. The destination
+sign-in uses the source Owner; old sessions are not transferred.
+
+The browser uploads an encrypted package into a size-bounded private work volume.
+Only a fully verified candidate and a bounded manifest are retained for review,
+for ten minutes or until cancellation, session loss, or a restart before
+confirmation. Package and Owner passwords are not written to storage. The
+validated candidate contains unencrypted instance data and must remain on a
+private, trusted migration volume. Confirmation checks the active storage
+generations under the write barrier; a durable handoff starts only after the
+server drains requests and background writers, closes SQLite, and releases its
+lifetime writer leases. The launcher restarts the unprivileged application; it
+does not need a Docker socket. Before opening the live database, the cold path
+verifies the candidate against the manifest again and uses the same dual-root
+cutover journal as the offline command. Only the opaque attempt ID exposes a
+minimal final outcome, not credentials, paths, or package metadata.
+
+Legacy installations keep their storage in place and their online export and
+Setup preflight, but do not offer browser replacement. The browser cannot start
+another replacement over a retained cutover journal. This checkpoint does not
+claim production acceptance or automatic reclamation of orphan slots interrupted
+before journal publication; the existing cutover refuses to adopt unknown
+slots. Installations should continue to take independent backups.

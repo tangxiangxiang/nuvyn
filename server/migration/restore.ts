@@ -25,7 +25,7 @@ export type RestoreReport = {
   unresolvedHiddenDirectories: number
 }
 
-function checkTargetKey(data: string, env: RestoreKeyEnvironment) {
+export function checkTargetKey(data: string, env: RestoreKeyEnvironment) {
   let packaged: Buffer | undefined
   let effective: Buffer | undefined
   try {

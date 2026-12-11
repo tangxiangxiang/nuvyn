@@ -17,7 +17,7 @@ import type { MigrationSnapshot, SnapshotSource } from './snapshot.js'
 const FORMAT = 'nuvyn-instance'
 export type Manifest = MigrationSnapshot & { format: typeof FORMAT; version: 1; packageId: string }
 
-function checkedManifest(input: Buffer): Manifest {
+export function checkedManifest(input: Buffer): Manifest {
   const json = new TextDecoder('utf-8', { fatal: true }).decode(input)
   const parsed = JSON.parse(json) as Partial<Manifest>
   requireMigration(JSON.stringify(parsed) === json, 'noncanonical-package-manifest')
@@ -217,6 +217,11 @@ export async function withVerifiedCandidate<T>(
     const manifest = await verifyInJob(filename, job, password, signal, root)
     return consume(root, manifest)
   })
+}
+
+/** Caller owns the exclusively reserved private job and disposes it on failure. */
+export function verifyBrowserCandidate(filename: string, job: string, password: Buffer, signal: AbortSignal): Promise<Manifest> {
+  return verifyInJob(filename, job, password, signal)
 }
 
 export async function verifyPackage(filename: string, workspace: string, password: Buffer, signal: AbortSignal): Promise<Manifest> {

@@ -1,2 +1,5 @@
 export const MIGRATION_SETUP_PATH = '/api/migration/setup-package'
 export const MIGRATION_EXPORT_PATH = '/api/migration/exports'
+export const MIGRATION_SETUP_RESTORE_PATH = '/api/migration/setup-restore'
+export const MIGRATION_OWNER_RESTORE_PATH = '/api/migration/restore'
+export const MIGRATION_RESTORE_STATUS_PATH = '/api/migration/restore-status'

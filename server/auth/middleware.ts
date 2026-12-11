@@ -1,17 +1,19 @@
-import { MIGRATION_SETUP_PATH } from '../../shared/instanceMigration.js'
+import { MIGRATION_OWNER_RESTORE_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_SETUP_PATH, MIGRATION_SETUP_RESTORE_PATH } from '../../shared/instanceMigration.js'
 import { LEDGER_VOICE_PATH } from '../../shared/ledgerVoice.js'
 import { getCookie } from 'hono/cookie'
 import type { MiddlewareHandler } from 'hono'
 import { checkCsrfHeaders, checkJsonContentType, isUnsafeMethod } from './csrf.js'
 import { getAuthRuntime } from './runtime.js'
-import { isOnlineExportControl } from '../migration/barrier.js'
+import { isBrowserRestoreConfirmation, isOnlineExportControl } from '../migration/barrier.js'
 import { selectSessionToken } from './session.js'
 
 const PUBLIC_ENDPOINTS = new Set([
   'GET /api/health',
+  `GET ${MIGRATION_RESTORE_STATUS_PATH}`,
   'GET /api/auth/status',
   'POST /api/auth/setup',
   `POST ${MIGRATION_SETUP_PATH}`,
+  ...['GET', 'POST', 'PUT', 'DELETE'].map(method => `${method} ${MIGRATION_SETUP_RESTORE_PATH}`),
   'POST /api/auth/login',
   'POST /api/auth/logout',
 ])
@@ -39,7 +41,7 @@ function requestHasBody(request: Request): boolean {
 }
 
 const ORIGIN_REQUIRED_UPLOADS = new Set([
-  LEDGER_VOICE_PATH,
+  LEDGER_VOICE_PATH, MIGRATION_OWNER_RESTORE_PATH,
   '/api/note/images', '/api/note-import/preview', '/api/note-import/apply',
   '/api/note-import/bundle-preview', '/api/note-import/bundle-apply', '/api/note-folder-export/validate', '/api/note-bundle-export/validate',
 ])
@@ -61,7 +63,7 @@ function requiresJsonBody(method: string, path: string): boolean {
  */
 export const authBoundary: MiddlewareHandler = async (c, next) => {
   const method = c.req.method.toUpperCase()
-  const readOnlyAuth = isOnlineExportControl(method, c.req.path)
+  const readOnlyAuth = isOnlineExportControl(method, c.req.path) || isBrowserRestoreConfirmation(method, c.req.path)
   if (isPublicEndpoint(method, c.req.path)) return next()
 
   // Set the protected response cache policy before the handler runs. Hono

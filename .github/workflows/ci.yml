@@ -334,6 +334,11 @@ jobs:
       - name: Run dedicated authentication browser smoke
         run: npm run test:e2e:auth
 
+      - name: Build and run production migration browser tests
+        run: |
+          npm run build
+          npx playwright test --config playwright.migration.config.ts
+
       - name: Upload authentication browser failure evidence
         if: failure()
         uses: actions/upload-artifact@v7

@@ -17,7 +17,7 @@ import { requireCapacity } from './inventory.js'
 import { acquireOnlineWorkspace } from './onlineWorkspace.js'
 import { verifyPackage } from './package.js'
 
-function shortSecret(headers: Headers, key: string, max: number): string {
+export function shortSecret(headers: Headers, key: string, max: number): string {
   const header = headers.get(key) ?? ''
   requireMigration(header.length <= max * 3, 'invalid-setup-package-request')
   let value: string
@@ -25,6 +25,22 @@ function shortSecret(headers: Headers, key: string, max: number): string {
   catch { throw new MigrationError('invalid-setup-package-request') }
   requireMigration(Buffer.byteLength(value) <= max, 'invalid-setup-package-request')
   return value
+}
+
+export async function receivePackage(request: Request, job: string, size: number, signal: AbortSignal): Promise<string> {
+  requireMigration(request.body && Number.isSafeInteger(size)
+    && size > ENVELOPE_OVERHEAD_BYTES && size <= MAX_ENVELOPE_BYTES, 'invalid-package-size')
+  const target = path.join(job, 'incoming.nuvyn')
+  let received = 0
+  const meter = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      received += chunk.length
+      callback(received > size ? new MigrationError('invalid-package-size') : null, chunk)
+    },
+  })
+  await pipeline(Readable.fromWeb(request.body), meter, createWriteStream(target, { flags: 'wx', mode: 0o600 }), { signal })
+  requireMigration(received === size, 'invalid-package-size')
+  return target
 }
 
 export function createSetupPackageRoutes(deps: {
@@ -78,17 +94,7 @@ export function createSetupPackageRoutes(deps: {
         await workspace.clean()
         await mkdir(workspace.job, { mode: 0o700 })
         await requireCapacity(workspace.job, 3 * size + 32 * 1024 ** 2)
-        const target = path.join(workspace.job, 'incoming.nuvyn')
-        let received = 0
-        const meter = new Transform({
-          transform(chunk: Buffer, _encoding, callback) {
-            received += chunk.length
-            if (received > size) callback(new MigrationError('invalid-package-size'))
-            else callback(null, chunk)
-          },
-        })
-        await pipeline(Readable.fromWeb(request.body), meter, createWriteStream(target, { flags: 'wx', mode: 0o600 }), { signal })
-        requireMigration(received === size, 'invalid-package-size')
+        const target = await receivePackage(request, workspace.job, size, signal)
         await verifyPackage(target, workspace.job, password, signal)
         stillSetup()
         signal.throwIfAborted()

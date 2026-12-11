@@ -135,6 +135,10 @@ export function __setDbForTesting(db: DatabaseT | null): void {
  */
 export function __resetDbForTesting(): void {
   _testDbOverride = null
+  closeDb()
+}
+
+export function closeDb(): void {
   if (_db) {
     _db.close()
     _db = null

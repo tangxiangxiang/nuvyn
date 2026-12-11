@@ -127,6 +127,27 @@ export async function clearCutoverGuard(slot: string, name: string): Promise<voi
   await flushDirectory(slot, id)
 }
 
+/** A private workspace record uses the same bounded reads and durable
+ * atomic publication as the cutover journal. */
+export async function publishRestoreRecord(directory: string, name: string, body: string): Promise<void> {
+  await publish(directory, await privateDirectory(directory), name, body)
+}
+
+export async function readRestoreRecord(directory: string, name: string, limit: number): Promise<string | null> {
+  const location = await optionalDirectory(directory)
+  if (!location) return null
+  await privateDirectory(directory)
+  return readRecord(directory, name, limit)
+}
+
+export async function syncRestoreDirectory(directory: string): Promise<void> {
+  await flushDirectory(directory, await privateDirectory(directory))
+}
+
+export async function syncRestoreCandidate(directory: string, signal: AbortSignal): Promise<void> {
+  await flushTree(directory, signal)
+}
+
 function checkPlan(plan: CutoverPlan) {
   requireMigration(process.platform === 'linux' && process.getuid !== undefined && process.getuid() !== 0, 'cutover-platform-unsupported')
   const all = [plan.control, ...slots(plan).flatMap(slot => [slot.target, slot.slot])]

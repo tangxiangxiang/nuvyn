@@ -11,6 +11,7 @@ import diaryAttachmentRoutes from './routes/diaryAttachments.js'
 import diaryAccessRoutes from './routes/diaryAccess.js'
 import diaryMoodIconRoutes from './routes/diaryMoodIcons.js'
 import historyRoutes from './history/routes.js'
+import browserRestoreRoutes from './migration/browserRestoreRoutes.js'
 import migrationSetupPackageRoutes from './migration/setupPackage.js'
 import migrationRoutes from './migration/routes.js'
 import { instanceWriteBoundary } from './migration/barrier.js'
@@ -44,6 +45,7 @@ app.use('/api/*', authBoundary)
 app.route('/', healthRoutes)
 app.route('/', migrationRoutes)
 app.route('/', migrationSetupPackageRoutes)
+app.route('/', browserRestoreRoutes)
 app.route('/api/auth', authRoutes)
 app.route('/', vaultIdentityRoutes)
 app.route('/', metadataRoutes)

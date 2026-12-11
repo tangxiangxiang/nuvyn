@@ -4,6 +4,8 @@ set -euo pipefail
 image=${DOCKER_IMAGE:?Use the locally built production image}
 fixture=$(mktemp -d)
 session="nuvyn-migration-smoke-${fixture##*.}-$$"
+browser_sessions=()
+browser_volumes=()
 cleanup() {
   local status=$?
   trap - EXIT
@@ -14,6 +16,15 @@ cleanup() {
   if docker inspect "$session-restored" >/dev/null 2>&1; then
     docker stop "$session-restored" >/dev/null 2>&1 || status=1
     docker rm "$session-restored" >/dev/null 2>&1 || status=1
+  fi
+  for browser in "${browser_sessions[@]}"; do
+    if docker inspect "$browser" >/dev/null 2>&1; then
+      docker stop "$browser" >/dev/null 2>&1 || status=1
+      docker rm "$browser" >/dev/null 2>&1 || status=1
+    fi
+  done
+  if [ "${#browser_volumes[@]}" -gt 0 ]; then
+    docker volume rm "${browser_volumes[@]}" >/dev/null 2>&1 || status=1
   fi
   if [ -d "$fixture/vault" ]; then
     # The service-owned directories belong to UID 1000, not the CI runner.
@@ -250,3 +261,27 @@ docker exec "$session-restored" node --input-type=module -e '
   assert.equal(tree.status, 200);
   assert.match(await tree.text(), /migration-fixture/);
 '
+
+
+# Both web entry points exercise the real packaged launcher without a remote
+# network or access to Docker from the application container.
+for mode in setup owner; do
+  browser="$session-browser-$mode"
+  browser_sessions+=("$browser")
+  browser_mounts=()
+  for spec in 'vault:/app/src/content' 'data:/app/data' 'migration:/app/migration'; do
+    volume="$browser-${spec%%:*}"
+    docker volume create "$volume" >/dev/null
+    browser_volumes+=("$volume")
+    browser_mounts+=(--mount "type=volume,src=$volume,dst=${spec#*:}")
+  done
+  docker run -d --name "$browser" --hostname "migration-browser-$mode" \
+    --read-only --user 1000:1000 --tmpfs /tmp:rw,size=32m --network none --security-opt no-new-privileges \
+    "${browser_mounts[@]}" --mount "type=volume,src=$session-work,dst=/home/node,readonly" "${target_env[@]}" \
+    -e NUVYN_SETUP_TOKEN=synthetic-migration-http-bootstrap-only "$image" >/dev/null
+  wait_for_health "$browser"
+  if ! docker exec -i "$browser" node --input-type=module - "$mode" < scripts/migration-browser-restore-http-smoke.mjs; then
+    docker logs "$browser"
+    exit 1
+  fi
+done

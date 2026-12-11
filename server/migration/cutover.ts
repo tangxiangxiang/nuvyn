@@ -6,7 +6,7 @@ import { cutoverJournalExists, installCutover, publishCutoverGuard } from './cut
 import { configuredRestoreControl, recoverConfiguredCutover, type RestoreConfiguration } from './cutoverRuntime.js'
 import { requireMigration } from './errors.js'
 import { canonicalDir, copyNodes, requireCapacity, scan, separateRoots } from './inventory.js'
-import { withVerifiedCandidate } from './package.js'
+import { withVerifiedCandidate, type Manifest } from './package.js'
 import { rebindRestoreRoots, verifyInstalledRestore, type RestoreKeyEnvironment, type RestoreRoots } from './restore.js'
 
 // Do not infer crash durability from a successful fsync on tmpfs, network
@@ -24,7 +24,7 @@ async function privateParent(dir: string): Promise<void> {
   requireMigration(st.isDirectory() && st.uid === process.getuid!() && (st.mode & 0o077) === 0, 'cutover-directory-not-private')
 }
 
-async function strictTargets(roots: RestoreConfiguration, control: string, workspace: string, filename: string) {
+async function strictTargets(roots: RestoreConfiguration, control: string, workspace: string, filename?: string) {
   const { vault, data } = roots
   const mountinfo = await readFile('/proc/self/mountinfo', 'utf8')
   const mounts = new Set(mountinfo.trim().split('\n').map(line => (line.split(' ')[4] ?? '').replace(/\\([0-7]{3})/g, (_, octal: string) =>
@@ -39,30 +39,65 @@ async function strictTargets(roots: RestoreConfiguration, control: string, works
     await diskDirectory(path.dirname(root))
     separateRoots(root, control)
     separateRoots(root, workspace)
-    separateRoots(root, filename)
+    if (filename) separateRoots(root, filename)
   }
   separateRoots(workspace, control)
-  separateRoots(workspace, filename)
-  separateRoots(control, filename)
+  if (filename) {
+    separateRoots(workspace, filename)
+    separateRoots(control, filename)
+  }
   await diskDirectory(workspace)
   await diskDirectory(control)
 }
 
-export async function applyOfflineRestore(options: {
+export async function checkBrowserRestorePaths(roots: RestoreConfiguration, workspace: string) {
+  const control = await configuredRestoreControl(roots)
+  requireMigration(control, 'cutover-control-required')
+  await strictTargets(roots, control, await canonicalDir(workspace))
+}
+
+type CutoverOptions = {
   roots: RestoreConfiguration
   workspace: string
-  input: string
-  password: Buffer
   targetKeyEnv: RestoreKeyEnvironment
   signal: AbortSignal
+}
+
+type RestoreResult = { result: 'restored'; activeImages: number; recycledImages: number; schemaVersion: number }
+type InstallCandidate<T> = (root: string, manifest: Manifest) => Promise<T>
+
+export async function applyOfflineRestore(options: CutoverOptions & {
+  input: string
+  password: Buffer
   stoppedAndIsolatedConfirmed: boolean
-}): Promise<{ result: 'restored'; activeImages: number; recycledImages: number; schemaVersion: number }> {
+}): Promise<RestoreResult> {
   requireMigration(options.stoppedAndIsolatedConfirmed, 'cutover-isolation-confirmation-required')
-  const { roots, password, targetKeyEnv, signal } = options
+  const input = await realpath(options.input)
+  return withCutoverFence(options, input, (workspace, install) =>
+    withVerifiedCandidate(input, workspace, options.password, options.signal, install))
+}
+
+/** A managed startup may consume a verified candidate under the same
+ * offline fence as the CLI. The caller supplies only a private, canonical
+ * workspace; the installer rechecks every copied file against the manifest. */
+export async function applyVerifiedRestore(options: CutoverOptions, loadCandidate: (workspace: string) =>
+  Promise<{ root: string; manifest: Manifest }>): Promise<RestoreResult> {
+  return withCutoverFence(options, undefined, async (workspace, install) => {
+    const { root, manifest } = await loadCandidate(workspace)
+    requireMigration(root.startsWith(workspace + path.sep), 'cutover-candidate-outside-workspace')
+    await privateParent(root)
+    return install(root, manifest)
+  })
+}
+
+type InstallReport = Awaited<ReturnType<typeof rebindRestoreRoots>>['report']
+
+async function withCutoverFence(options: CutoverOptions, input: string | undefined,
+  candidate: (workspace: string, install: InstallCandidate<InstallReport>) => Promise<InstallReport>): Promise<RestoreResult> {
+  const { roots, targetKeyEnv, signal } = options
   const control = await configuredRestoreControl(roots)
   requireMigration(control, 'cutover-control-required')
   const workspace = await canonicalDir(options.workspace)
-  const input = await realpath(options.input)
   await strictTargets(roots, control, workspace, input)
   const keyFile = targetKeyEnv.NUVYN_MASTER_KEY_FILE?.trim()
   if (keyFile) {
@@ -79,7 +114,7 @@ export async function applyOfflineRestore(options: {
     // Prove no unfenced application is currently running at these paths.
     await Promise.all([roots.vault, roots.data].map(assertNoPendingCutover))
     old = await acquireInstanceWriterOwnership(roots.vault, roots.data, { refuseExisting: true })
-    const report = await withVerifiedCandidate(input, workspace, password, signal, async (verified, manifest) => {
+    const report = await candidate(workspace, async (verified, manifest) => {
       const local: RestoreRoots = { vault: path.join(plan.vault.slot, 'incoming'), data: path.join(plan.data.slot, 'incoming') }
       for (const name of ['vault', 'data'] as const) {
         const slot = plan[name].slot

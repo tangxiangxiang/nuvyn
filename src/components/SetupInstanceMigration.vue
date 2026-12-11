@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { NButton, NInput } from 'naive-ui'
 import { useI18n } from '../composables/useI18n'
-import { checkSetupPackage, InstanceMigrationError } from '../lib/instance-migration'
+import InstanceBrowserRestore from './InstanceBrowserRestore.vue'
+import { checkSetupPackage, getBrowserRestoreAvailability, InstanceMigrationError } from '../lib/instance-migration'
 
 defineProps<{ bootstrapToken: string }>()
 const { t } = useI18n()
@@ -12,6 +13,14 @@ const busy = ref(false)
 const verified = ref(false)
 const error = ref('')
 let active: AbortController | undefined
+
+const managed = ref<boolean | null>(null)
+const lifetime = new AbortController()
+onMounted(async () => {
+  try {
+    managed.value = (await getBrowserRestoreAvailability({ setupToken: '' }, lifetime.signal)).enabled
+  } catch { if (!lifetime.signal.aborted) managed.value = false }
+})
 
 function chooseFile(event: Event) {
   file.value = (event.target as HTMLInputElement).files?.[0]
@@ -54,11 +63,12 @@ async function verify(token: string) {
   }
 }
 
-onBeforeUnmount(() => active?.abort())
+onBeforeUnmount(() => { lifetime.abort(); active?.abort() })
 </script>
 
 <template>
-  <form class="auth-form migration-setup" :aria-busy="busy" @submit.prevent="verify(bootstrapToken)">
+  <InstanceBrowserRestore v-if="managed" :bootstrap-token="bootstrapToken" />
+  <form v-else-if="managed === false" class="auth-form migration-setup" :aria-busy="busy" @submit.prevent="verify(bootstrapToken)">
     <p class="auth-help">{{ t('migration.setup_description') }}</p>
     <div class="auth-field">
       <label for="migration-setup-file">{{ t('migration.setup_file') }}</label>

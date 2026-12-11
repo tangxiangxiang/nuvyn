@@ -1,6 +1,6 @@
 import { authFetch } from './auth-session'
 
-import { MIGRATION_EXPORT_PATH, MIGRATION_SETUP_PATH } from '../../shared/instanceMigration'
+import { MIGRATION_EXPORT_PATH, MIGRATION_SETUP_PATH, MIGRATION_OWNER_RESTORE_PATH, MIGRATION_SETUP_RESTORE_PATH, MIGRATION_RESTORE_STATUS_PATH } from '../../shared/instanceMigration'
 const MAX_BUFFERED_DOWNLOAD = 64 * 1024 * 1024
 const FILE_NAME = 'nuvyn-instance.nuvyn'
 
@@ -109,4 +109,57 @@ export async function checkSetupPackage(file: File, bootstrapToken: string, pack
   })
   if (!response.ok) throw new InstanceMigrationError(await errorCode(response))
   if ((await response.json()).result !== 'package-verified') throw new InstanceMigrationError('unavailable')
+}
+
+export type RestoreReview = { id: string; snapshotAt: string; schemaVersion: number }
+type RestoreOutcome = 'restored' | 'rolled-back' | 'failed'
+type RestoreMode = { setupToken: string } | { setupToken?: undefined }
+
+function restorePath(mode: RestoreMode) {
+  return mode.setupToken === undefined ? MIGRATION_OWNER_RESTORE_PATH : MIGRATION_SETUP_RESTORE_PATH
+}
+
+async function restoreRequest(mode: RestoreMode, init: RequestInit) {
+  const headers = new Headers(init.headers)
+  if (mode.setupToken === undefined) return authFetch(restorePath(mode), { ...init, headers })
+  if (init.method && init.method !== 'GET') headers.set('X-Nuvyn-Setup-Token', encodeURIComponent(mode.setupToken))
+  return fetch(restorePath(mode), { ...init, headers, credentials: 'omit' })
+}
+
+export async function getBrowserRestoreAvailability(mode: RestoreMode, signal: AbortSignal) {
+  const response = await restoreRequest(mode, { signal })
+  if (!response.ok) throw new InstanceMigrationError(await errorCode(response))
+  const result = await response.json()
+  return { enabled: result.enabled === true, retainedRollback: result.retainedRollback === true }
+}
+
+export async function prepareBrowserRestore(mode: RestoreMode, file: File, password: string, signal: AbortSignal): Promise<RestoreReview> {
+  const response = await restoreRequest(mode, { method: 'POST', signal, body: file, headers: {
+    'Content-Type': 'application/octet-stream', 'X-Nuvyn-Package-Password': encodeURIComponent(password),
+  } })
+  if (!response.ok) throw new InstanceMigrationError(await errorCode(response))
+  const review = await response.json()
+  if (review.result !== 'package-verified' || typeof review.id !== 'string'
+    || !Number.isFinite(Date.parse(review.snapshotAt)) || !Number.isInteger(review.schemaVersion)) throw new InstanceMigrationError('unavailable')
+  return { id: review.id, snapshotAt: review.snapshotAt, schemaVersion: review.schemaVersion }
+}
+
+export async function confirmRestore(mode: RestoreMode, id: string, ownerPassword: string, signal: AbortSignal): Promise<void> {
+  const response = await restoreRequest(mode, { method: 'PUT', signal, headers: {
+    'Content-Type': 'application/json', 'X-Nuvyn-Restore-Id': id,
+  }, body: JSON.stringify({ ownerPassword, confirmReplacement: true, externalWritersPaused: true }) })
+  if (response.status !== 202) throw new InstanceMigrationError(await errorCode(response))
+}
+
+export async function cancelRestore(mode: RestoreMode, id: string): Promise<void> {
+  await restoreRequest(mode, { method: 'DELETE', keepalive: true, headers: { 'X-Nuvyn-Restore-Id': id } })
+}
+
+export async function readRestoreStatus(id: string, signal: AbortSignal): Promise<RestoreOutcome | undefined> {
+  const response = await fetch(MIGRATION_RESTORE_STATUS_PATH, {
+    signal, cache: 'no-store', credentials: 'omit', headers: { 'X-Nuvyn-Restore-Id': id },
+  })
+  if (!response.ok) return
+  const { result } = await response.json()
+  if (result === 'restored' || result === 'rolled-back' || result === 'failed') return result
 }

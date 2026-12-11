@@ -1,4 +1,4 @@
-import { MIGRATION_EXPORT_PATH } from '../../shared/instanceMigration.js'
+import { MIGRATION_EXPORT_PATH, MIGRATION_OWNER_RESTORE_PATH, MIGRATION_SETUP_RESTORE_PATH } from '../../shared/instanceMigration.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { MiddlewareHandler } from 'hono'
 import { MigrationError } from './errors.js'
@@ -53,6 +53,8 @@ export class InstanceWriteBarrier {
 
   start(): void { this.stopping = false }
 
+  closeAdmission(): void { this.stopping = true }
+
   async stop(signal: AbortSignal): Promise<void> {
     this.stopping = true
     await this.freeze(signal, async () => {})
@@ -93,10 +95,15 @@ export function isOnlineExportControl(method: string, path: string): boolean {
   return path === ONLINE_EXPORT_PATH && (method === 'POST' || method === 'GET' || method === 'DELETE')
 }
 
+export function isBrowserRestoreConfirmation(method: string, path: string): boolean {
+  return method === 'PUT' && (path === MIGRATION_SETUP_RESTORE_PATH || path === MIGRATION_OWNER_RESTORE_PATH)
+}
+
 export const instanceWriteBoundary: MiddlewareHandler = async (c, next) => {
   // Health is a static liveness response. These exact export controls use
   // read-only auth and do not mutate source storage; POST coordinates capture.
-  if ((c.req.method === 'GET' && c.req.path === '/api/health') || isOnlineExportControl(c.req.method, c.req.path)) {
+  if ((c.req.method === 'GET' && c.req.path === '/api/health') || isOnlineExportControl(c.req.method, c.req.path)
+    || isBrowserRestoreConfirmation(c.req.method, c.req.path)) {
     return next()
   }
   const lease = instanceWriteBarrier.enterRequest()
