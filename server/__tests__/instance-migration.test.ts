@@ -925,7 +925,7 @@ describe('Phase D trusted standalone checkpoint pairing', () => {
     const original = await readFile(f.filename)
     await expect(enrollFromKnownCheckpoint(f)).rejects.toMatchObject({ code })
     await expect(lstat(path.join(f.source.vault, '.nuvyn/storage-identity.json'))).rejects.toMatchObject({ code: 'ENOENT' })
-    expect(await readFile(f.filename)).toEqual(original)
+    expect((await readFile(f.filename)).equals(original), 'source SQLite bytes must remain unchanged').toBe(true)
     expect(await readdir(f.workspace)).toEqual([])
   })
 
@@ -946,7 +946,7 @@ describe('Phase D trusted standalone checkpoint pairing', () => {
     try {
       expect(db.prepare("SELECT key FROM settings WHERE key LIKE 'storage.pairing%'").all()).toEqual([])
     } finally { db.close() }
-    expect(await readFile(f.filename)).toEqual(original)
+    expect((await readFile(f.filename)).equals(original), 'source SQLite bytes must remain unchanged').toBe(true)
     await expect(lstat(path.join(f.source.vault, '.nuvyn/storage-identity.json'))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await readdir(f.workspace)).toEqual([])
   })
