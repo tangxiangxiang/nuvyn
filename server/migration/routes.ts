@@ -14,7 +14,7 @@ import { CONTENT_DIR } from '../paths.js'
 import { instanceWriteBarrier, ONLINE_EXPORT_PATH } from './barrier.js'
 import { ENVELOPE_OVERHEAD_BYTES, MAX_ENVELOPE_BYTES } from './envelope.js'
 import { scanDataIntegrityExclusive } from '../dataIntegrity.js'
-import { declaredPartialIssues, partialMissingPackagePath } from './partialIntegrity.js'
+import { migrationEligibility } from './partialIntegrity.js'
 import { exportDiagnostic, reportExportFailure, type ExportStage } from './exportDiagnostics.js'
 import { MigrationError, requireMigration } from './errors.js'
 import { acquireOnlineWorkspace, checkOnlineWorkspace, getServingMigrationWorkspace, setServingMigrationWorkspace, type MigrationWorkspace, type SelectedWorkspace } from './onlineWorkspace.js'
@@ -183,31 +183,18 @@ export function createOnlineExportRoutes(deps: Dependencies) {
       && deps.source().vault === source.vault && deps.source().data === source.data
     if (!stillCurrent) return c.json({ code: 'migration-preflight-stale', error: 'The inspection became stale.' }, 409)
     if (!report) return c.json({ code: 'migration-preflight-failed', error: 'Inspection did not produce a report.' }, 503)
-    const missing = report.issues.filter(issue => issue.severity === 'missing-data')
-    const blocked = !report.complete || report.issues.some(issue => issue.severity === 'critical' || issue.severity === 'repairable'
-      || issue.severity === 'missing-data' && !partialMissingPackagePath(issue)
-      || issue.code.startsWith('foreign-vault-'))
-    let partialIssueIds: string[] = []
-    let partialExportAvailable = !blocked && missing.length > 0
-    if (partialExportAvailable) {
-      try {
-        declaredPartialIssues(report)
-        partialIssueIds = missing.map(issue => issue.id).sort()
-      } catch {
-        partialExportAvailable = false
-      }
-    }
+    const eligibility = migrationEligibility(report)
+    const partialIssueIds = eligibility.partialExportAvailable
+      ? eligibility.allowedMissing.map(issue => issue.id).sort() : []
     const workStat = await statfs(workspacePath, { bigint: true }).catch(() => null)
     const availableBytes = workStat ? Number(workStat.bavail) * Number(workStat.bsize) : 0
     const estimatedRequiredBytes = payloadBytes * 3 + 64 * 1024 ** 2
     const migrationWorkspaceAvailable = Number.isSafeInteger(availableBytes)
       && Number.isSafeInteger(estimatedRequiredBytes) && availableBytes >= estimatedRequiredBytes
-    const completeExportAvailable = !blocked && missing.length === 0 && migrationWorkspaceAvailable
-    partialExportAvailable = partialExportAvailable && migrationWorkspaceAvailable
     return c.json({
       report,
-      completeExportAvailable,
-      partialExportAvailable,
+      completeExportAvailable: eligibility.completeExportAvailable && migrationWorkspaceAvailable,
+      partialExportAvailable: eligibility.partialExportAvailable && migrationWorkspaceAvailable,
       partialIssueIds,
       migrationWorkspaceAvailable,
       estimatedRequiredBytes,

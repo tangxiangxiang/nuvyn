@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import Database from 'better-sqlite3'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { applyMigrations } from '../db.js'
 import { encryptApiKey } from '../ai/keyEncryption.js'
 import { attachmentVaultKey } from '../attachments/storageIdentity.js'
+import { migrationEligibility } from '../migration/partialIntegrity.js'
 import { scanDataIntegrity } from '../dataIntegrity.js'
 
 let root: string
@@ -27,6 +28,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   db.close()
   await fs.rm(root, { recursive: true, force: true })
 })
@@ -68,16 +70,80 @@ describe('read-only data integrity inspection', () => {
     expect(db.prepare('SELECT COUNT(*) AS count FROM note_image_identity').get()).toEqual({ count: 3 })
   })
 
-  it('reports Board asset loss without deleting registry data', async () => {
+  function registerBoardAsset() {
     const id = randomUUID()
     db.prepare('INSERT INTO assets(id,mime_type,byte_size,sha256,storage_key,created_at) VALUES(?,?,?,?,?,?)')
       .run(id, 'image/png', 3, createHash('sha256').update('abc').digest('hex'), id, 1)
+    return { id, filename: path.join(data, 'assets', id), resource: `asset/${id}` }
+  }
+
+  it('reports confirmed Board asset loss without deleting registry data', async () => {
+    const { id, resource } = registerBoardAsset()
     const report = await scanDataIntegrity({ db, vault, data })
     expect(report.issues).toContainEqual(expect.objectContaining({
-      domain: 'board', code: 'board-asset-missing', status: 'missing', resource: `asset/${id}`,
+      domain: 'board', code: 'board-asset-missing', status: 'missing', severity: 'missing-data', resource,
     }))
+    expect(migrationEligibility(report)).toMatchObject({ partialExportAvailable: true, completeExportAvailable: false })
     expect(db.prepare('SELECT id FROM assets').pluck().get()).toBe(id)
   })
+
+  it.each(['unreadable', 'stat-denied', 'symlink', 'directory', 'removed-during-read', 'changed-during-read', 'mismatched', 'verified'] as const)(
+    'correctly classifies a %s Board asset without allowing omission', async state => {
+      const { filename, resource } = registerBoardAsset()
+      if (state === 'symlink') {
+        const target = path.join(root, 'target')
+        await fs.writeFile(target, 'abc')
+        await fs.symlink(target, filename, 'file')
+      } else if (state === 'directory') {
+        await fs.mkdir(filename)
+      } else {
+        await fs.writeFile(filename, state === 'mismatched' ? 'def' : 'abc')
+      }
+
+      if (state === 'stat-denied') {
+        const lstat = fs.lstat.bind(fs)
+        vi.spyOn(fs, 'lstat').mockImplementation((async (...args: Parameters<typeof fs.lstat>) => {
+          if (args[0] === filename) throw Object.assign(new Error('fixture access denied'), { code: 'EACCES' })
+          return Reflect.apply(lstat, fs, args)
+        }) as typeof fs.lstat)
+      }
+      const open = fs.open.bind(fs)
+      if (state === 'unreadable' || state === 'removed-during-read' || state === 'changed-during-read') {
+        vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+          if (file !== filename) return open(file, flags, mode)
+          if (state === 'unreadable') throw Object.assign(new Error('fixture access denied'), { code: 'EACCES' })
+          const handle = await open(file, flags, mode)
+          const read = handle.read.bind(handle)
+          vi.spyOn(handle, 'read').mockImplementationOnce((async (...args: Parameters<typeof handle.read>) => {
+            if (state === 'removed-during-read') await fs.unlink(filename)
+            else await fs.writeFile(filename, 'new content')
+            return Reflect.apply(read, handle, args)
+          }) as typeof handle.read)
+          return handle
+        })
+      }
+
+      const report = await scanDataIntegrity({ db, vault, data })
+      const issues = report.issues.filter(issue => issue.resource === resource)
+      const eligibility = migrationEligibility(report)
+      expect(eligibility.allowedMissing).toEqual([])
+      expect(eligibility.partialExportAvailable).toBe(false)
+      if (state === 'verified') {
+        expect(issues).toEqual([])
+        expect(eligibility.completeExportAvailable).toBe(true)
+      } else {
+        const suffix = state === 'unreadable' || state === 'stat-denied' ? 'unverifiable'
+          : state === 'symlink' || state === 'directory' ? 'unsafe'
+          : state === 'mismatched' ? 'content-mismatch' : 'changed-during-inspection'
+        expect(issues).toEqual([expect.objectContaining({
+          domain: 'board', code: `board-asset-${suffix}`, severity: 'critical',
+          status: state === 'mismatched' ? 'mismatched' : 'unverified',
+        })])
+        expect(eligibility.completeExportAvailable).toBe(false)
+        expect(eligibility.blockers).toEqual(issues)
+      }
+    },
+  )
 
   it('keeps managed image files without registrations informational and does not remove them', async () => {
     const id = randomUUID()

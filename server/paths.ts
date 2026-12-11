@@ -120,6 +120,9 @@ export class SafePathResourceLimitError extends Error {
   }
 }
 
+export class UnsafeRelativePathError extends Error {}
+export class SafePathChangedError extends Error {}
+
 export type SafePathResolution = {
   absolute: string
   identities: Array<{ path: string; dev: number; ino: number; isFinal: boolean }>
@@ -153,13 +156,13 @@ export async function resolveSafeRelativePathDetailed(
     || path.posix.normalize(relativePath) !== relativePath
     || relativePath.split('/').some((segment) => !segment || segment === '.' || segment === '..')
   ) {
-    throw new Error(`invalid relative path: ${relativePath}`)
+    throw new UnsafeRelativePathError(`invalid relative path: ${relativePath}`)
   }
 
   const rootAbs = path.resolve(root)
   const rootStat = await fs.lstat(rootAbs)
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
-    throw new Error('path root is not a directory')
+    throw new UnsafeRelativePathError('path root is not a directory')
   }
 
   let current = rootAbs
@@ -178,10 +181,10 @@ export async function resolveSafeRelativePathDetailed(
     try {
       segmentStat = await fs.lstat(current)
       if (segmentStat.isSymbolicLink()) {
-        throw new Error(`symbolic links are not allowed: ${relativePath}`)
+        throw new UnsafeRelativePathError(`symbolic links are not allowed: ${relativePath}`)
       }
       if (index < segments.length - 1 && !segmentStat.isDirectory()) {
-        throw new Error(`path segment is not a directory: ${relativePath}`)
+        throw new UnsafeRelativePathError(`path segment is not a directory: ${relativePath}`)
       }
     } catch (error: any) {
       if (error?.code === 'ENOENT' && index === segments.length - 1 && options.allowMissingFinal) {
@@ -207,7 +210,7 @@ export async function verifySafePathResolution(
     try {
       stat = await fs.lstat(identity.path)
     } catch (error: any) {
-      throw new Error(`path changed while accessing ${identity.path}`, { cause: error })
+      throw new SafePathChangedError(`path changed while accessing ${identity.path}`, { cause: error })
     }
     if (
       stat.isSymbolicLink()
@@ -215,7 +218,7 @@ export async function verifySafePathResolution(
       || stat.ino !== identity.ino
       || (identity.isFinal && !stat.isFile())
     ) {
-      throw new Error(`path changed while accessing ${identity.path}`)
+      throw new SafePathChangedError(`path changed while accessing ${identity.path}`)
     }
   }
 }

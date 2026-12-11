@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { promises as fs } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -273,6 +274,43 @@ describe('online migration API', () => {
     expect(result.partialIssueIds).toEqual(missing.map(issue => issue.id))
     expect(f.db.prepare('SELECT total_changes() AS changes').get()).toEqual(changesBefore)
     expect(f.db.prepare("SELECT count(*) FROM documents WHERE id='missing-note-id'").pluck().get()).toBe(1)
+  })
+
+  it('reports an unreadable Board asset without confirming an otherwise eligible partial export', async () => {
+    const f = await fixture()
+    const id = randomUUID()
+    const bytes = Buffer.from('asset')
+    const filename = path.join(f.data, 'assets', id)
+    await mkdir(path.dirname(filename), { recursive: true })
+    await writeFile(filename, bytes)
+    f.db.prepare('INSERT INTO assets(id,mime_type,byte_size,sha256,storage_key,created_at) VALUES(?,?,?,?,?,?)')
+      .run(id, 'image/png', bytes.length, createHash('sha256').update(bytes).digest('hex'), id, 1)
+    f.db.prepare('INSERT INTO documents(id,path,title,created_at,updated_at) VALUES(?,?,?,?,?)')
+      .run('missing-note-id', 'inbox/missing', 'Missing', 1, 1)
+    const open = fs.open.bind(fs)
+    const access = vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+      if (file === filename) throw Object.assign(new Error('fixture access denied'), { code: 'EACCES' })
+      return open(file, flags, mode)
+    })
+    try {
+      const response = await f.app.request(origin + MIGRATION_PREFLIGHT_PATH, { method: 'POST', headers: {
+        Origin: origin, Cookie: f.cookie(f.write),
+      } })
+      expect(response.status, await response.clone().text()).toBe(200)
+      const result = await response.json()
+      expect(result).toMatchObject({
+        completeExportAvailable: false,
+        partialExportAvailable: false,
+        partialIssueIds: [],
+      })
+      expect(result.report.issues).toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: 'document-file-missing', severity: 'missing-data' }),
+        expect.objectContaining({ code: 'board-asset-unverifiable', resource: `asset/${id}`, severity: 'critical' }),
+      ]))
+      expect(result.report.issues).not.toEqual(expect.arrayContaining([expect.objectContaining({ code: 'board-asset-missing' })]))
+    } finally {
+      access.mockRestore()
+    }
   })
 
   it.skipIf(process.platform === 'win32')('blocks both complete and partial preflight when a registered Note resolves through a symlink', async () => {

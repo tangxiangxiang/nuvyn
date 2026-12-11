@@ -115,6 +115,14 @@ never pass it on argv or publish the package.
 
 ## Data-integrity preflight and partial packages
 
+Preflight, snapshot capture and independent verification apply the same
+data-integrity eligibility rules. Capture and verification inspect their own
+snapshot/extracted files and SQLite, not the live preflight response.
+Unverified reads, unsafe paths and changed files are not eligible omissions;
+a partial package must declare exactly the supported missing files. Package
+inventory, database and Git validation are still required. Authorization,
+workspace availability and free space are evaluated separately.
+
 The authenticated online export flow first runs the read-only Data Integrity
 inspection and estimates staging-space requirements. It does not repair the
 source. The capture path takes a consistent snapshot, re-runs the same

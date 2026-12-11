@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { constants, promises as fs, type BigIntStats, type Dirent } from 'node:fs'
 import path from 'node:path'
 import type { Database } from 'better-sqlite3'
 import { assertStoredMasterKeyCompatibility, resolveExistingMasterKey } from './ai/settings.js'
+import { isAssetId } from '../shared/assetProtocol.js'
 import { managedNoteImage } from '../shared/managedNoteImage.js'
 import type {
   DataIntegrityDomain,
@@ -13,7 +14,7 @@ import { LATEST_SCHEMA_VERSION } from './db.js'
 import { attachmentVaultKey } from './attachments/storageIdentity.js'
 import { isIntegrityNotePath, scanKnowledgeIntegrity } from './knowledgeIntegrity.js'
 import { parseStoredBoardScene } from './board/validation.js'
-import { resolveSafeRelativePath } from './paths.js'
+import { resolveSafeRelativePathDetailed, SafePathChangedError, UnsafeRelativePathError, verifySafePathResolution } from './paths.js'
 
 const MAX_ISSUES = 5_000
 const MAX_NOTE_FILES = 40_000
@@ -85,31 +86,78 @@ export async function scanDataIntegrity(options: {
     issuesByKey.set(id, { ...input, id })
   }
 
-  async function physicalFile(root: string, relative: string, readContent = true): Promise<{
-    filename: string | null
-    stat: Awaited<ReturnType<typeof fs.lstat>> | null
-    unavailable: boolean
-    bytes?: Buffer
-  }> {
+  type PhysicalFile =
+    | { state: 'verified'; stat: BigIntStats; bytes: Buffer }
+    | { state: 'missing' | 'unverified' | 'unsafe' | 'changed' }
+
+  const errorCode = (error: unknown) => (error as NodeJS.ErrnoException)?.code
+  const sameFile = (before: BigIntStats, after: BigIntStats) =>
+    before.dev === after.dev && before.ino === after.ino && before.size === after.size
+    && before.mode === after.mode && before.mtimeNs === after.mtimeNs
+    && before.ctimeNs === after.ctimeNs && before.nlink === after.nlink
+
+  async function physicalFile(root: string, relative: string, readContent = true): Promise<PhysicalFile> {
     signal.throwIfAborted()
+    let inspected = false
     try {
-      const filename = await resolveSafeRelativePath(root, relative, { signal })
-      const stat = await fs.lstat(filename, { bigint: true })
-      if (stat.isSymbolicLink() || !stat.isFile()) return { filename, stat, unavailable: true }
-      if (!readContent) return { filename, stat, unavailable: false }
-      if (stat.size > BigInt(MAX_HASH_BYTES)) return { filename, stat, unavailable: true }
-      const bytes = await fs.readFile(filename)
-      signal.throwIfAborted()
-      const after = await fs.lstat(filename, { bigint: true })
-      if (after.dev !== stat.dev || after.ino !== stat.ino || after.size !== stat.size || after.mtimeNs !== stat.mtimeNs) {
-        return { filename, stat: after, unavailable: true }
+      const rootStat = await fs.lstat(root, { bigint: true })
+      if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return { state: 'unsafe' }
+      let resolution
+      try {
+        resolution = await resolveSafeRelativePathDetailed(root, relative, { signal })
+      } catch (error) {
+        signal.throwIfAborted()
+        if (errorCode(error) === 'ENOENT') {
+          const after = await fs.lstat(root, { bigint: true })
+          return { state: sameFile(rootStat, after) ? 'missing' : 'changed' }
+        }
+        if (error instanceof UnsafeRelativePathError) return { state: 'unsafe' }
+        throw error
       }
-      return { filename, stat, unavailable: false, bytes }
+      inspected = true
+      const stat = await fs.lstat(resolution.absolute, { bigint: true })
+      if (stat.isSymbolicLink() || !stat.isFile()) return { state: 'unsafe' }
+      if (!readContent) return { state: 'verified', stat, bytes: Buffer.alloc(0) }
+      if (stat.size > BigInt(MAX_HASH_BYTES)) return { state: 'unverified' }
+      await verifySafePathResolution(resolution)
+      const handle = await fs.open(resolution.absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+      try {
+        const opened = await handle.stat({ bigint: true })
+        if (!sameFile(stat, opened)) return { state: 'changed' }
+        const bytes = Buffer.alloc(Number(stat.size))
+        let offset = 0
+        while (offset < bytes.length) {
+          signal.throwIfAborted()
+          const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset)
+          if (bytesRead === 0) return { state: 'changed' }
+          offset += bytesRead
+        }
+        signal.throwIfAborted()
+        const after = await handle.stat({ bigint: true })
+        await verifySafePathResolution(resolution)
+        const afterPath = await fs.lstat(resolution.absolute, { bigint: true })
+        if (!sameFile(stat, after) || !sameFile(stat, afterPath)) return { state: 'changed' }
+        return { state: 'verified', stat, bytes }
+      } finally {
+        await handle.close()
+      }
     } catch (error) {
       signal.throwIfAborted()
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { filename: null, stat: null, unavailable: false }
-      return { filename: null, stat: null, unavailable: true }
+      const changed = error instanceof SafePathChangedError && (!error.cause || errorCode(error.cause) === 'ENOENT')
+      return { state: inspected && (errorCode(error) === 'ENOENT' || changed)
+        ? 'changed' : 'unverified' }
     }
+  }
+
+  function addPhysicalIssue(
+    domain: DataIntegrityDomain, prefix: string, resource: string, state: Exclude<PhysicalFile['state'], 'verified'>,
+  ) {
+    const missing = state === 'missing'
+    const suffix = missing ? 'missing'
+      : domain === 'board' && state === 'unsafe' ? 'unsafe'
+      : domain === 'board' && state === 'changed' ? 'changed-during-inspection' : 'unverifiable'
+    add({ domain, code: `${prefix}-${suffix}`, resource, occurrences: 1,
+      status: missing ? 'missing' : 'unverified', severity: missing ? 'missing-data' : 'critical' })
   }
 
   const documents = db.prepare('SELECT id, path FROM documents ORDER BY path').all() as Array<{ id: string; path: string }>
@@ -124,12 +172,8 @@ export async function scanDataIntegrity(options: {
     // This pass only checks existence and filesystem type. The existing
     // bounded dependency scan below reads Markdown during explicit inspection.
     const file = await physicalFile(vault, row.path + '.md', false)
-    if (!file.stat) {
-      add({ domain: 'note', code: file.unavailable ? 'document-file-unverifiable' : 'document-file-missing',
-        status: file.unavailable ? 'unverified' : 'missing', severity: file.unavailable ? 'critical' : 'missing-data',
-        resource: relativeResource(row.path + '.md'), occurrences: 1 })
-    } else if (file.unavailable) {
-      add({ domain: 'note', code: 'document-file-unverifiable', status: 'unverified', severity: 'critical', resource: relativeResource(row.path + '.md'), occurrences: 1 })
+    if (file.state !== 'verified') {
+      addPhysicalIssue('note', 'document-file', relativeResource(row.path + '.md'), file.state)
     }
   }
 
@@ -206,17 +250,15 @@ export async function scanDataIntegrity(options: {
     }
     const filename = `.nuvyn/attachment-trash/${row.id}${path.posix.extname(row.path)}`
     const file = await physicalFile(vault, filename)
-    if (!file.stat) {
-      add({ domain: 'attachments', code: file.unavailable ? 'trashed-image-unverifiable' : 'trashed-image-missing',
-        status: file.unavailable ? 'unverified' : 'missing', severity: file.unavailable ? 'critical' : 'missing-data',
-        resource: `trash/${row.id}`, occurrences: 1 })
+    if (file.state !== 'verified') {
+      addPhysicalIssue('attachments', 'trashed-image', `trash/${row.id}`, file.state)
       continue
     }
-    if (!file.bytes || file.bytes.byteLength !== row.byte_size || createHash('sha256').update(file.bytes).digest('hex') !== row.sha256) {
+    if (file.bytes.byteLength !== row.byte_size || createHash('sha256').update(file.bytes).digest('hex') !== row.sha256) {
       add({ domain: 'attachments', code: 'trashed-image-content-mismatch', status: 'mismatched', severity: 'critical', resource: `trash/${row.id}`, occurrences: 1 })
       continue
     }
-    const stat = file.stat as typeof file.stat & { dev: bigint; ino: bigint; mtimeNs: bigint }
+    const { stat } = file
     if (verifyPhysicalIdentity && (String(stat.dev) !== row.dev || String(stat.ino) !== row.ino || String(stat.mtimeNs) !== row.mtime)) {
       add({ domain: 'attachments', code: 'trashed-image-generation-changed', status: 'mismatched', severity: 'repairable', resource: `trash/${row.id}`, occurrences: 1 })
     }
@@ -239,17 +281,15 @@ export async function scanDataIntegrity(options: {
       continue
     }
     const file = await physicalFile(vault, row.path)
-    if (!file.stat) {
-      add({ domain: 'attachments', code: file.unavailable ? 'registered-image-unverifiable' : 'registered-image-missing',
-        status: file.unavailable ? 'unverified' : 'missing', severity: file.unavailable ? 'critical' : 'missing-data',
-        resource: relativeResource(row.path), occurrences: 1 })
+    if (file.state !== 'verified') {
+      addPhysicalIssue('attachments', 'registered-image', relativeResource(row.path), file.state)
       continue
     }
-    if (!file.bytes || file.bytes.byteLength !== row.byte_size || createHash('sha256').update(file.bytes).digest('hex') !== row.sha256) {
+    if (file.bytes.byteLength !== row.byte_size || createHash('sha256').update(file.bytes).digest('hex') !== row.sha256) {
       add({ domain: 'attachments', code: 'registered-image-content-mismatch', status: 'mismatched', severity: 'critical', resource: relativeResource(row.path), occurrences: 1 })
       continue
     }
-    const stat = file.stat as typeof file.stat & { dev: bigint; ino: bigint; mtimeNs: bigint }
+    const { stat } = file
     if (verifyPhysicalIdentity && (String(stat.dev) !== row.dev || String(stat.ino) !== row.ino || String(stat.mtimeNs) !== row.mtime)) {
       add({ domain: 'attachments', code: 'image-generation-changed', status: 'mismatched', severity: 'repairable', resource: relativeResource(row.path), occurrences: 1 })
     }
@@ -259,28 +299,37 @@ export async function scanDataIntegrity(options: {
     add({ domain: 'attachments', code: 'foreign-vault-records-retained', status: 'historical', severity: 'informational', resource: 'other-vaults', occurrences: foreignVaultKeys.size })
   }
 
-  const imageDirectory = path.join(vault, 'attachments', 'images')
-  const imageDirectoryStat = await fs.lstat(imageDirectory).catch(() => null)
-  if (imageDirectoryStat?.isSymbolicLink() || imageDirectoryStat && !imageDirectoryStat.isDirectory()) {
-    add({ domain: 'attachments', code: 'image-directory-unverifiable', status: 'unverified', severity: 'critical', resource: 'attachments/images', occurrences: 1 })
-  } else if (imageDirectoryStat?.isDirectory()) {
-    const directory = await fs.opendir(imageDirectory).catch(() => null)
-    if (!directory) {
-      complete = false
-      add({ domain: 'attachments', code: 'image-directory-unverifiable', status: 'unverified', severity: 'critical', resource: 'attachments/images', occurrences: 1 })
-    } else {
-      for await (const entry of directory) {
+  async function scanAssetDirectory(
+    root: string, relative: string, visit: (entry: Dirent) => void,
+    domain: DataIntegrityDomain, code: string,
+  ) {
+    let resolved = false
+    try {
+      const resolution = await resolveSafeRelativePathDetailed(root, relative, { signal })
+      resolved = true
+      const stat = await fs.lstat(resolution.absolute)
+      if (!stat.isDirectory() || stat.isSymbolicLink()) throw new UnsafeRelativePathError('asset directory is unsafe')
+      for await (const entry of await fs.opendir(resolution.absolute)) {
         signal.throwIfAborted()
-        const resourcePath = `attachments/images/${entry.name}`
-        if (!managedNoteImage(resourcePath)) continue
-        if (!entry.isFile()) {
-          add({ domain: 'attachments', code: 'image-file-unverifiable', status: 'unverified', severity: 'critical', resource: relativeResource(resourcePath), occurrences: 1 })
-        } else if (!registeredCurrentImagePaths.has(resourcePath) && !trashedPaths.has(resourcePath)) {
-          add({ domain: 'attachments', code: 'image-file-unregistered', status: 'unregistered', severity: 'informational', resource: relativeResource(resourcePath), occurrences: 1 })
-        }
+        visit(entry)
       }
+    } catch (error) {
+      signal.throwIfAborted()
+      if (!resolved && errorCode(error) === 'ENOENT' && await fs.lstat(root).then(stat => stat.isDirectory(), () => false)) return
+      complete = false
+      add({ domain, code, status: 'unverified', severity: 'critical', resource: relative, occurrences: 1 })
     }
   }
+
+  await scanAssetDirectory(vault, 'attachments/images', (entry) => {
+    const resourcePath = `attachments/images/${entry.name}`
+    if (!managedNoteImage(resourcePath)) return
+    if (!entry.isFile()) {
+      add({ domain: 'attachments', code: 'image-file-unverifiable', status: 'unverified', severity: 'critical', resource: relativeResource(resourcePath), occurrences: 1 })
+    } else if (!registeredCurrentImagePaths.has(resourcePath) && !trashedPaths.has(resourcePath)) {
+      add({ domain: 'attachments', code: 'image-file-unregistered', status: 'unregistered', severity: 'informational', resource: relativeResource(resourcePath), occurrences: 1 })
+    }
+  }, 'attachments', 'image-directory-unverifiable')
 
   const diaryRows = db.prepare('SELECT id, status, length(encrypted_metadata) AS metadata_size FROM diary_day_attachments ORDER BY id').all() as Array<{
     id: string; status: 'staged' | 'attached' | 'deleting'; metadata_size: number
@@ -296,11 +345,9 @@ export async function scanDataIntegrity(options: {
       continue
     }
     const file = await physicalFile(data, `diary-attachments/${row.id}`)
-    if (!file.stat) {
-      add({ domain: 'diary', code: file.unavailable ? 'diary-attachment-unverifiable' : 'diary-attachment-missing',
-        status: file.unavailable ? 'unverified' : 'missing', severity: file.unavailable ? 'critical' : 'missing-data',
-        resource: `attachment/${row.id}`, occurrences: 1 })
-    } else if (!file.bytes || file.bytes.byteLength < 29 || file.bytes.byteLength > 20 * 1024 ** 2 + 29
+    if (file.state !== 'verified') {
+      addPhysicalIssue('diary', 'diary-attachment', `attachment/${row.id}`, file.state)
+    } else if (file.bytes.byteLength < 29 || file.bytes.byteLength > 20 * 1024 ** 2 + 29
       || row.metadata_size < 29 || row.metadata_size > 20 * 1024 ** 2 + 29 || file.bytes[0] !== 1) {
       add({ domain: 'diary', code: 'diary-attachment-envelope-invalid', status: 'mismatched', severity: 'critical', resource: `attachment/${row.id}`, occurrences: 1 })
     } else {
@@ -321,31 +368,23 @@ export async function scanDataIntegrity(options: {
   const knownAssetKeys = new Set<string>()
   for (const row of assets) {
     signal.throwIfAborted()
-    if (row.storage_key !== row.id || row.storage_key.includes('/')) {
+    if (!isAssetId(row.id) || row.storage_key !== row.id) {
       add({ domain: 'board', code: 'board-asset-storage-key-invalid', status: 'mismatched', severity: 'critical', resource: `asset/${row.id}`, occurrences: 1 })
       continue
     }
     knownAssetKeys.add(row.storage_key)
     const file = await physicalFile(data, `assets/${row.storage_key}`)
-    if (!file.stat) {
-      add({ domain: 'board', code: 'board-asset-missing', status: 'missing', severity: 'missing-data', resource: `asset/${row.id}`, occurrences: 1 })
-    } else if (!file.bytes || file.bytes.byteLength !== row.byte_size || createHash('sha256').update(file.bytes).digest('hex') !== row.sha256) {
+    if (file.state !== 'verified') {
+      addPhysicalIssue('board', 'board-asset', `asset/${row.id}`, file.state)
+    } else if (file.bytes.byteLength !== row.byte_size || createHash('sha256').update(file.bytes).digest('hex') !== row.sha256) {
       add({ domain: 'board', code: 'board-asset-content-mismatch', status: 'mismatched', severity: 'critical', resource: `asset/${row.id}`, occurrences: 1 })
     }
   }
-  const boardAssetDir = await physicalFile(data, 'assets').catch(() => null)
-  if (boardAssetDir && boardAssetDir.stat?.isDirectory()) {
-    // Individual directory entries are checked without following links.
-    const dir = await fs.opendir(path.join(data, 'assets')).catch(() => null)
-    if (dir) {
-      for await (const entry of dir) {
-        signal.throwIfAborted()
-        if (entry.isFile() && !knownAssetKeys.has(entry.name)) {
-          add({ domain: 'board', code: 'board-asset-unregistered', status: 'unregistered', severity: 'informational', resource: `asset/${relativeResource(entry.name)}`, occurrences: 1 })
-        }
-      }
+  await scanAssetDirectory(data, 'assets', (entry) => {
+    if (entry.isFile() && !knownAssetKeys.has(entry.name)) {
+      add({ domain: 'board', code: 'board-asset-unregistered', status: 'unregistered', severity: 'informational', resource: `asset/${relativeResource(entry.name)}`, occurrences: 1 })
     }
-  }
+  }, 'board', 'board-asset-directory-unverifiable')
   const orphanBoardReferences = db.prepare(`
     SELECT owner_id, purpose FROM asset_references
     WHERE owner_type = 'board'

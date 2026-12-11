@@ -13,7 +13,7 @@ import { MigrationError, requireMigration } from './errors.js'
 import { assertSameScan, canonicalDir, copyNodes, copyOrHash, MAX_BYTES, requireCapacity, scan, separateRoots } from './inventory.js'
 import type { Classifier, Entry, Node } from './inventory.js'
 import { scanDataIntegrity } from '../dataIntegrity.js'
-import { declaredPartialIssues, type PartialIntegrityIssue } from './partialIntegrity.js'
+import { canonicalPartialIssues, requireMigrationEligibility, type PartialIntegrityIssue } from './partialIntegrity.js'
 
 const MASTER_KEY_NAME = '.nuvyn-master-key'
 const OWNERSHIP = '.nuvyn/vault-writer.json'
@@ -268,8 +268,9 @@ async function capture(source: SourceRoots, workspaceJob: string, signal: AbortS
   await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME))
   const entries = await measureSnapshot(root, signal)
   const integrity = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), vaultKey, signal)
-  const partialIssues = declaredPartialIssues(integrity)
-  const partialIds = integrity.issues.filter(issue => issue.severity === 'missing-data').map(issue => issue.id).sort()
+  const { allowedMissing } = requireMigrationEligibility(integrity)
+  const partialIssues = canonicalPartialIssues(allowedMissing)
+  const partialIds = allowedMissing.map(issue => issue.id).sort()
   if (partialIssues.length) {
     const approved = [...new Set(confirmedPartialIssueIds ?? [])].sort()
     requireMigration(approved.length === partialIds.length && approved.every((id, index) => id === partialIds[index]),

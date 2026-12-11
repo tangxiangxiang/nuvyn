@@ -42,6 +42,15 @@ The service checks:
   version, Master Key compatibility, and selected unresolved cross-store
   journals. This is not a complete semantic audit of every Ledger relationship.
 
+A registered file is only missing when absence is confirmed under an
+available root. Permission and I/O errors are unverified, not missing.
+Unsafe paths and non-regular files are critical. Board asset reads check the
+same file before and after a bounded read; a replacement, deletion or
+modification during inspection is critical, while a stable file with the wrong
+registered size or digest is mismatched. The same physical checks prevent
+Note, Diary, registered images and trash from treating an uncertain read as
+an eligible omission.
+
 Inspection refuses symbolic links and unsafe paths, is bounded, and reports an
 incomplete scan when limits or filesystem errors prevent a complete result.
 Status values distinguish missing, unregistered, mismatched, orphaned,

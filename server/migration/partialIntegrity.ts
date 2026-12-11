@@ -2,8 +2,8 @@ import { managedNoteImage } from '../../shared/managedNoteImage.js'
 import { isAssetId } from '../../shared/assetProtocol.js'
 import { isIntegrityNotePath } from '../knowledgeIntegrity.js'
 import { safeName } from './inventory.js'
-import type { DataIntegrityReport } from '../../shared/dataIntegrity.js'
-import { requireMigration } from './errors.js'
+import type { DataIntegrityIssue, DataIntegrityReport } from '../../shared/dataIntegrity.js'
+import { MigrationError, requireMigration } from './errors.js'
 
 export type PartialIntegrityIssue = { domain: string; code: string; resource: string }
 
@@ -13,7 +13,11 @@ export function partialMissingPackagePath(issue: PartialIntegrityIssue): string 
     const logical = issue.resource.slice(0, -3)
     if (isIntegrityNotePath(logical)) {
       const name = `vault/${issue.resource}`
-      safeName(name)
+      try { safeName(name) }
+      catch (error) {
+        if (error instanceof MigrationError && error.code === 'unsafe-path') return undefined
+        throw error
+      }
       return name
     }
   }
@@ -49,14 +53,32 @@ export function samePartialIssues(left: PartialIntegrityIssue[], right: PartialI
   return JSON.stringify(a) === JSON.stringify(b)
 }
 
-export function declaredPartialIssues(report: DataIntegrityReport): PartialIntegrityIssue[] {
-  requireMigration(report.complete, 'migration-integrity-scan-incomplete')
-  requireMigration(!report.issues.some(issue => issue.code === 'master-key-unavailable-or-mismatched'),
+/** The same data-only decision applies to live scans, captured snapshots and unpacked archives. */
+export function migrationEligibility(report: DataIntegrityReport) {
+  const allowedMissing: DataIntegrityIssue[] = []
+  const blockers: DataIntegrityIssue[] = []
+  for (const issue of report.issues) {
+    if (issue.severity === 'critical' || issue.severity === 'repairable' || issue.code.startsWith('foreign-vault-')) {
+      blockers.push(issue)
+    } else if (issue.severity === 'missing-data') {
+      if (issue.status === 'missing' && partialMissingPackagePath(issue)) allowedMissing.push(issue)
+      else blockers.push(issue)
+    }
+  }
+  const eligible = report.complete && !report.truncated && blockers.length === 0
+  return {
+    completeExportAvailable: eligible && allowedMissing.length === 0,
+    partialExportAvailable: eligible && allowedMissing.length > 0,
+    blockers,
+    allowedMissing,
+  }
+}
+
+export function requireMigrationEligibility(report: DataIntegrityReport) {
+  requireMigration(report.complete && !report.truncated, 'migration-integrity-scan-incomplete')
+  const eligibility = migrationEligibility(report)
+  requireMigration(!eligibility.blockers.some(issue => issue.code === 'master-key-unavailable-or-mismatched'),
     'master-key-unavailable-or-mismatched')
-  const missing = report.issues.filter(issue => issue.severity === 'missing-data')
-  const blockers = report.issues.filter(issue => issue.severity === 'critical' || issue.severity === 'repairable'
-    || issue.severity === 'missing-data' && !partialMissingPackagePath(issue)
-    || issue.code.startsWith('foreign-vault-'))
-  requireMigration(blockers.length === 0, 'migration-integrity-blocked')
-  return canonicalPartialIssues(missing)
+  requireMigration(eligibility.completeExportAvailable || eligibility.partialExportAvailable, 'migration-integrity-blocked')
+  return eligibility
 }

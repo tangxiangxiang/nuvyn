@@ -14,7 +14,7 @@ import { MigrationError, requireMigration } from './errors.js'
 import { captureSnapshot, classifyPackagePath, inspectSnapshotIntegrity, validateSnapshot } from './snapshot.js'
 import type { MigrationSnapshot, SnapshotSource } from './snapshot.js'
 import {
-  canonicalPartialIssues, declaredPartialIssues, partialMissingPackagePath, samePartialIssues,
+  canonicalPartialIssues, requireMigrationEligibility, partialMissingPackagePath, samePartialIssues,
   type PartialIntegrityIssue,
 } from './partialIntegrity.js'
 
@@ -234,10 +234,13 @@ async function verifyInJob(filename: string, job: string, password: Buffer, sign
   const manifest = await unpackArchive(archive, root, signal)
   await rm(archive)
   const declaredMissing = manifest.version === 2 ? manifest.integrity.issues : []
+  const report = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), manifest.sourceVaultKey, signal)
+  const eligibility = requireMigrationEligibility(report)
   if (manifest.version === 2) {
-    const report = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), manifest.sourceVaultKey, signal)
-    const actual = declaredPartialIssues(report)
-    requireMigration(actual.length > 0 && samePartialIssues(actual, declaredMissing), 'partial-integrity-manifest-mismatch')
+    requireMigration(eligibility.partialExportAvailable && samePartialIssues(eligibility.allowedMissing, declaredMissing),
+      'partial-integrity-manifest-mismatch')
+  } else {
+    requireMigration(eligibility.completeExportAvailable, 'declared-resource-missing')
   }
   const { historyVaultId } = await validateSnapshot(root, manifest.entries, manifest.sourceVaultKey, signal,
     undefined, manifest.hiddenDirectoryBindings, declaredMissing)
