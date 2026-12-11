@@ -69,3 +69,24 @@ export interface NoteRepairCandidate {
   preview: string
   previewTruncated: boolean
 }
+
+export const DATA_REPAIR_ATTACHMENT_PLAN_PATH = '/api/data-integrity/repair/attachment/plan'
+export const DATA_REPAIR_ATTACHMENT_BACKUP_PATH = '/api/data-integrity/repair/attachment/backup'
+export const DATA_REPAIR_ATTACHMENT_APPLY_PATH = '/api/data-integrity/repair/attachment/apply'
+
+export interface AttachmentRebindPlan {
+  id: string
+  issueId: string
+  resource: string
+  resourceId: string
+  originalVaultKey: string
+  targetVaultKey: string
+  mimeType: string
+  sha256: string
+  bytes: number
+  references: number
+  expiresAt: number
+  operation: 'rebind-note-image'
+  backupRequired: true
+  appliesChanges: false
+}

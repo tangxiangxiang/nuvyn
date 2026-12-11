@@ -1,3 +1,4 @@
+import { DATA_REPAIR_ATTACHMENT_PLAN_PATH } from '../../shared/dataIntegrity.js'
 import { MIGRATION_OWNER_RESTORE_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_SETUP_PATH, MIGRATION_SETUP_RESTORE_PATH } from '../../shared/instanceMigration.js'
 import { LEDGER_VOICE_PATH } from '../../shared/ledgerVoice.js'
 import { getCookie } from 'hono/cookie'
@@ -41,7 +42,7 @@ function requestHasBody(request: Request): boolean {
 }
 
 const ORIGIN_REQUIRED_UPLOADS = new Set([
-  LEDGER_VOICE_PATH, MIGRATION_OWNER_RESTORE_PATH,
+  LEDGER_VOICE_PATH, MIGRATION_OWNER_RESTORE_PATH, DATA_REPAIR_ATTACHMENT_PLAN_PATH,
   '/api/note/images', '/api/note-import/preview', '/api/note-import/apply',
   '/api/note-import/bundle-preview', '/api/note-import/bundle-apply', '/api/note-folder-export/validate', '/api/note-bundle-export/validate',
 ])

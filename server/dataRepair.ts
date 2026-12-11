@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, readdir, readFile, realpath } from 'node:fs/promises'
+import { lstat, mkdir, readdir, realpath } from 'node:fs/promises'
 import path from 'node:path'
-import { Readable } from 'node:stream'
 import type { Database } from 'better-sqlite3'
 import { prepareAtomicTextCreate } from './atomicTextWrite.js'
 import { notifyAttachmentReferencesChanged } from './attachmentReferenceEvents.js'
 import { dataIntegrityIssueId } from './dataIntegrity.js'
+import { createVerifiedRepairBackup } from './dataRepairBackup.js'
 import { findNoteRepairHistory } from './dataRepairHistory.js'
 import { validateDocumentMutation } from './documentMutationPolicy.js'
 import { withDocumentWriteLock, withVaultStructureLock } from './documentWriteLock.js'
@@ -14,7 +14,7 @@ import { assertPathNotOwnedByFolderMove } from './folderMoveJournalOwnership.js'
 import { isIntegrityNotePath } from './knowledgeIntegrity.js'
 import { getIndex } from './linkIndex.js'
 import { instanceWriteBarrier } from './migration/barrier.js'
-import { authenticateArchive, encryptArchive, ENVELOPE_OVERHEAD_BYTES } from './migration/envelope.js'
+import { ENVELOPE_OVERHEAD_BYTES } from './migration/envelope.js'
 import { MigrationError, requireMigration } from './migration/errors.js'
 import { requireCapacity } from './migration/inventory.js'
 import { acquireOnlineWorkspace, type MigrationWorkspace } from './migration/onlineWorkspace.js'
@@ -153,32 +153,17 @@ export class MissingNoteRepairPreparation {
     const selection = commitSha && bodySha ? { commitSha, bodySha } : undefined
     const bytes = Buffer.from(exactJson({ format: 'nuvyn-note-repair-backup', version: 1, plan: entry.plan,
       expected: entry.expected, rows: current.rows, binding: current.binding, ...(selection ? { selection } : {}) }) + '\n')
-    let lease: Awaited<ReturnType<typeof acquireOnlineWorkspace>> | undefined
     try {
-      requireMigration(bytes.length <= MAX_BACKUP, 'data-repair-backup-too-large')
-      lease = await acquireOnlineWorkspace(workspace, source, 'repair')
-      await lease.clean()
-      await requireCapacity(lease.root, 3 * MAX_BACKUP)
-      await mkdir(lease.job, { mode: 0o700 })
-      const encrypted = path.join(lease.job, 'repair.enc')
-      const verified = path.join(lease.job, 'repair.verified')
-      await encryptArchive(Readable.from([bytes]), encrypted, password, signal)
-      await authenticateArchive(encrypted, verified, password, signal)
-      const opened = await readFile(verified)
-      try { requireMigration(opened.equals(bytes), 'data-repair-backup-verification-failed') }
-      finally { opened.fill(0) }
-      const result = await readFile(encrypted)
-      await revalidate()
-      this.check(options, entry)
+      const result = await createVerifiedRepairBackup({ workspace, source, password, signal, bytes, validate: async () => {
+        await revalidate()
+        this.check(options, entry)
+      } })
       if (selection) entry.backup = { ...selection, digest: digest(result) }
       else this.plans.delete(planId)
       return result
     } catch (error) {
       if (signal.aborted && !(error instanceof MigrationError)) throw new MigrationError('data-repair-cancelled')
       throw error
-    } finally {
-      bytes.fill(0)
-      try { await lease?.clean() } finally { await lease?.release() }
     }
   }
 

@@ -59,11 +59,11 @@ historical, unverified and unrecoverable states. Severity is advisory; a
 
 ## Repair boundary
 
-The Settings interface currently supports inspection only. Repair planning,
-Owner-confirmed repair, revalidation, recoverable pre-repair backup, applying
-repairs, and post-repair verification are not implemented. There are no
-automatic cleanup actions or “fix all” operation. In particular, missing
-Notes and foreign Vault registrations are preserved for manual investigation.
+The Settings interface currently supports inspection only. The authenticated
+repair API below supports selected missing Note bodies and individually proven
+active Note image registrations. There are no automatic cleanup actions or
+“fix all” operation. Unverified missing Notes and foreign Vault registrations
+remain untouched.
 
 A clean scan does not prove that the configured Vault and database are the
 intended pair. Phase C initializes verified pairing only for fresh roots,
@@ -146,3 +146,52 @@ apply historic metadata or change Git or SQLite. It refreshes the link index
 and invalidates attachment references. An occupied target or pending recovery
 blocks the write. A consumed or expired plan must be rebuilt; unverified
 records are left untouched.
+
+### Phase D: rebind one proven active Note image after relocation
+
+Only a known, independently trusted **v3 complete migration package from the
+original Vault location** can currently provide the required historical
+evidence. It must have an independently recorded SHA-256 and pass the existing
+whole-package validator. The package and target must have the same verified
+storage pairing and History UUID. The exact original active registry row,
+including original physical generation, and the file's ID, path, MIME, bytes
+and SHA-256 must agree. The current image must be an unchanged, safely readable
+regular file, but may have a new physical generation. A recent checkpoint
+captured from the questionable instance does not establish historical ownership,
+even if the checkpoint was sufficient to enroll the overall storage pair.
+
+1. POST the binary package to `/api/data-integrity/repair/attachment/plan`.
+   Send `Content-Type: application/octet-stream`, an allowed Origin, the
+   Owner session, content length (or `X-Nuvyn-Package-Size`), and the
+   `X-Nuvyn-Issue-Id` of the foreign-registration finding. Send the specific
+   relative `X-Nuvyn-Attachment-Path`, `X-Nuvyn-Package-Password`, and
+   `X-Nuvyn-Owner-Password` as URI-encoded headers. Send the independently
+   recorded `X-Nuvyn-Trusted-Package-Sha256` and explicitly affirm independent
+   provenance with `X-Nuvyn-Trusted-Historical-Source: true`. The server
+   authenticates the Owner, streams the evidence into bounded private
+   staging, verifies it, and removes the staging on exit; the five-minute,
+   session-bound result is a read-only plan for one image.
+2. POST to `/api/data-integrity/repair/attachment/backup` using the same
+   Owner confirmation fields as the Note backup, without a Git commit SHA.
+   Save the verified encrypted repair file separately. It contains the
+   complete original registry row, the expected replacement, and its evidence
+   identifiers. It does not copy image bytes because this operation does not
+   write the file. Keep the independent historical package as well.
+3. POST to `/api/data-integrity/repair/attachment/apply` using the Note apply
+   confirmation fields, without a Git commit SHA. An active Owner session,
+   a fresh password check and re-submission of the exact verified backup are
+   required. A write barrier and the Vault lock cover fresh verification. A
+   single SQLite transaction updates and verifies only the binding and the
+   current physical generation. The Resource ID, file bytes, path, and Note
+   references do not change. Retrying an applied or expired plan is refused.
+
+Stop if the reference scan is incomplete, if there are more than 100 matching
+references, if any other row uses the target path or Resource ID, or if any
+associated recycle-bin record exists (including restored history). Changed
+file generation, active references or database evidence invalidate the
+preview. v1, partial packages, unpaired instances and unauthenticated backups
+are not evidence for this action. The repair backup is not a migration
+package and cannot replace either store. There is no automatic rollback
+action or historical-row cleanup; no operation guesses an old Vault from a
+path digest. Re-run inspection after applying. Any remaining foreign
+registrations continue to block complete and partial export.

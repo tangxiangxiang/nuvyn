@@ -1,4 +1,4 @@
-import { DATA_REPAIR_PLAN_PATH, DATA_REPAIR_BACKUP_PATH, DATA_REPAIR_CANDIDATES_PATH, DATA_REPAIR_APPLY_PATH } from '../../shared/dataIntegrity.js'
+import { DATA_REPAIR_ATTACHMENT_PLAN_PATH, DATA_REPAIR_ATTACHMENT_BACKUP_PATH, DATA_REPAIR_ATTACHMENT_APPLY_PATH, DATA_REPAIR_PLAN_PATH, DATA_REPAIR_BACKUP_PATH, DATA_REPAIR_CANDIDATES_PATH, DATA_REPAIR_APPLY_PATH } from '../../shared/dataIntegrity.js'
 import { MIGRATION_EXPORT_PATH, MIGRATION_OWNER_RESTORE_PATH, MIGRATION_PREFLIGHT_PATH, MIGRATION_SETUP_RESTORE_PATH } from '../../shared/instanceMigration.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { MiddlewareHandler } from 'hono'
@@ -102,7 +102,8 @@ export function isBrowserRestoreConfirmation(method: string, path: string): bool
 
 export function isDataRepairPreparation(method: string, path: string): boolean {
   return method === 'POST' && (path === DATA_REPAIR_PLAN_PATH || path === DATA_REPAIR_BACKUP_PATH
-    || path === DATA_REPAIR_CANDIDATES_PATH || path === DATA_REPAIR_APPLY_PATH)
+    || path === DATA_REPAIR_CANDIDATES_PATH || path === DATA_REPAIR_APPLY_PATH
+    || path === DATA_REPAIR_ATTACHMENT_PLAN_PATH || path === DATA_REPAIR_ATTACHMENT_BACKUP_PATH || path === DATA_REPAIR_ATTACHMENT_APPLY_PATH)
 }
 
 export const instanceWriteBoundary: MiddlewareHandler = async (c, next) => {
