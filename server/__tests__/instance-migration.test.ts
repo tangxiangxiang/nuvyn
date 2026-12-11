@@ -831,7 +831,11 @@ describe('Phase D trusted standalone checkpoint pairing', () => {
     const f = await fixture(temp, false)
     f.source.vault = await realpath(f.source.vault)
     if (!options.missingNote) await writeFile(path.join(f.source.vault, 'inbox/checkpoint.md'), '# Checkpoint\n')
-    const sourceDb = new Database(f.filename)
+    // Build the synthetic checkpoint rows without committing each seed change
+    // to the runner's disk. Serialize once, then exercise enrollment against
+    // two real, independent on-disk databases with normal durability settings.
+    const sourceDb = new Database(migratedDatabaseBytes())
+    let standalone: Buffer
     try {
       sourceDb.prepare('INSERT INTO documents(id,path,title,created_at,updated_at) VALUES(?,?,?,?,?)')
         .run('checkpoint-note', options.invalid === 'unsafe-path' ? 'inbox/../other' : 'inbox/checkpoint', 'Checkpoint', 1, 1)
@@ -851,18 +855,17 @@ describe('Phase D trusted standalone checkpoint pairing', () => {
         sourceDb.pragma('foreign_keys = OFF')
         sourceDb.prepare('INSERT INTO document_tags(document_id,tag_id) VALUES(?,?)').run('nonexistent-note', 99999)
       }
+      standalone = options.invalid === 'corrupt' ? Buffer.alloc(4096, 1) : sourceDb.serialize()
     } finally { sourceDb.close() }
     const directory = await mkdtemp(path.join(os.tmpdir(), 'nuvyn-trusted-checkpoint-'))
     temp.push(directory)
-    await cp(f.source.vault, path.join(directory, 'vault'), { recursive: true })
-    await cp(f.source.data, path.join(directory, 'data'), { recursive: true })
-    const backupDb = new Database(path.join(directory, 'data/nuvyn.db'))
-    try { backupDb.pragma('journal_mode = DELETE') } finally { backupDb.close() }
-    if (options.invalid === 'corrupt') {
-      for (const filename of [f.filename, path.join(directory, 'data/nuvyn.db')]) {
-        await writeFile(filename, Buffer.alloc(4096, 1))
-      }
-    }
+    const copiedData = path.join(directory, 'data')
+    await mkdir(copiedData, { mode: 0o700 })
+    await Promise.all([
+      cp(f.source.vault, path.join(directory, 'vault'), { recursive: true }),
+      writeFile(f.filename, standalone),
+      writeFile(path.join(copiedData, 'nuvyn.db'), standalone, { flag: 'wx', mode: 0o600 }),
+    ])
     const { digest } = await fingerprintPairingCheckpoint(directory, signal)
     return { ...f, signal, checkpoint: directory, trustedDigest: digest }
   }
