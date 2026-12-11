@@ -88,6 +88,21 @@ test('real owner setup boots Note and protects bootstrap credentials', async ({ 
   await expect(page.getByRole('link', { name: /logout|sign out/i })).toHaveCount(0)
 
   await page.locator('#setup-token').fill(SETUP_TOKEN)
+  await page.getByRole('button', { name: /从迁移包导入|Import from a migration package/ }).click()
+  await expect(page.locator('#setup-username')).toHaveCount(0)
+  await expect(page.locator('#setup-token')).toBeFocused()
+  await page.locator('#migration-setup-file').setInputFiles({
+    name: 'fixture.nuvyn', mimeType: 'application/octet-stream', buffer: Buffer.from('not a migration package'),
+  })
+  await page.locator('#migration-setup-password').fill('synthetic-package-password')
+  const check = page.waitForResponse(r => r.url().endsWith('/api/migration/setup-package'))
+  await page.getByRole('button', { name: /验证迁移包|Verify package/ }).click()
+  expect((await check).status()).toBe(503) // unconfigured in this isolated browser fixture
+  await expect(page.getByRole('alert')).toContainText(/未配置浏览器预检|Browser verification is not configured/)
+  expect(setupBody).toBeNull()
+  await page.getByRole('button', { name: /返回创建 Owner|Back to creating an Owner/ }).click()
+  await expect(page.locator('#setup-token')).toBeFocused()
+  await expect(page.locator('#migration-setup-password')).toHaveCount(0)
   await page.locator('#setup-username').fill(OWNER_USERNAME)
   await page.locator('#setup-password').fill(OWNER_PASSWORD)
   await page.locator('#setup-confirm-password').fill('different-password')

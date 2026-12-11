@@ -15,7 +15,8 @@ const SALT_BYTES = 16
 const NONCE_BYTES = 12
 const TAG_BYTES = 16
 export const HEADER_BYTES = MAGIC.length + SALT_BYTES + NONCE_BYTES
-export const MAX_ENVELOPE_BYTES = MAX_BYTES + HEADER_BYTES + TAG_BYTES
+export const ENVELOPE_OVERHEAD_BYTES = HEADER_BYTES + TAG_BYTES
+export const MAX_ENVELOPE_BYTES = MAX_BYTES + ENVELOPE_OVERHEAD_BYTES
 
 function derive(password: Buffer, salt: Buffer): Promise<Buffer> {
   requireMigration(password.byteLength >= 12 && password.byteLength <= 1024, 'invalid-package-password-length')
@@ -58,7 +59,7 @@ export async function authenticateArchive(filename: string, target: string, pass
   const file = await open(filename, constants.O_RDONLY | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW))
   try {
     const stat = await file.stat({ bigint: true })
-    requireMigration(stat.isFile() && stat.nlink === 1n && stat.size > BigInt(HEADER_BYTES + TAG_BYTES)
+    requireMigration(stat.isFile() && stat.nlink === 1n && stat.size > BigInt(ENVELOPE_OVERHEAD_BYTES)
       && stat.size <= BigInt(MAX_ENVELOPE_BYTES), 'invalid-package-size')
     const bytes = Number(stat.size)
     const header = Buffer.alloc(HEADER_BYTES)

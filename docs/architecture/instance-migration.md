@@ -296,3 +296,34 @@ A SIGKILL result does not prove hardware power-loss behavior or validate a
 NAS mount. Windows/macOS remain supported for package export, verify and
 staging, not for the root replacement itself. Setup and Settings UI are
 outside this phase.
+
+## Phase 3: browser entry points and offline handoff
+
+On the source, choose **Settings → Data & Maintenance → Instance migration**.
+When `NUVYN_MIGRATION_WORK_DIR` is configured, the Owner can re-authenticate,
+confirm external writers are paused, and download one encrypted package with a
+separate password. Leaving the section cancels a pending request. Browsers
+supporting a save-file picker stream to disk. The download fallback is limited
+to 64 MiB; for larger packages use a streaming browser or the offline command
+above. Keep the package and its password separate.
+
+On an uninitialized isolated target, choose **Import from a migration package**
+on Setup. With an external `NUVYN_MIGRATION_WORK_DIR` and the one-time Setup
+token, the browser can upload and verify the package. The verifier checks exact
+origin, shares the normal Setup attempt limit, admits one job at a time, checks
+declared and received size and available workspace, and uses the same
+authenticated package verifier as the CLI. Nothing is applied. The encrypted
+upload and temporary decrypted files are removed when the check ends; startup
+recovers the marked workspace after interruption. Keep the work mount private,
+and do not log request credentials (in particular the Setup token or package
+password headers) at the server, reverse proxy or observability boundary. Use
+HTTPS or a trusted loopback connection.
+
+To apply, keep the original encrypted package, stop the target and all other
+writers, and follow the Phase 2B host command with the same target paths and
+control directory. Do not create a new Owner first. The offline command
+authenticates the package again; a successful browser check is not permission to
+replace files. After starting the restored instance, sign in with the source
+Owner account. Old sessions are invalidated. Browser preflight is optional;
+when the target cannot run it, use the offline verifier and command directly.
+No network endpoint can replace either data root.

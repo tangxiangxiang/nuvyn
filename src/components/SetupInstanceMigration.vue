@@ -1,0 +1,92 @@
+<script setup lang="ts">
+import { onBeforeUnmount, ref } from 'vue'
+import { NButton, NInput } from 'naive-ui'
+import { useI18n } from '../composables/useI18n'
+import { checkSetupPackage, InstanceMigrationError } from '../lib/instance-migration'
+
+defineProps<{ bootstrapToken: string }>()
+const { t } = useI18n()
+const file = ref<File>()
+const password = ref('')
+const busy = ref(false)
+const verified = ref(false)
+const error = ref('')
+let active: AbortController | undefined
+
+function chooseFile(event: Event) {
+  file.value = (event.target as HTMLInputElement).files?.[0]
+  verified.value = false
+  error.value = ''
+}
+
+async function verify(token: string) {
+  if (!file.value || !token || busy.value) return
+  verified.value = false
+  error.value = ''
+  if ([...password.value].length < 12 || new TextEncoder().encode(password.value).byteLength > 1024) {
+    error.value = t('migration.setup_password_rule')
+    return
+  }
+  const request = new AbortController()
+  active = request
+  busy.value = true
+  try {
+    const key = password.value
+    password.value = ''
+    await checkSetupPackage(file.value, token, key, request.signal)
+    if (!request.signal.aborted) verified.value = true
+  } catch (cause) {
+    if (request.signal.aborted) return
+    switch (cause instanceof InstanceMigrationError ? cause.code : '') {
+      case 'bootstrap-invalid': error.value = t('auth.bootstrap_invalid'); break
+      case 'auth-rate-limited': error.value = t('auth.rate_limited_generic'); break
+      case 'already-initialized': error.value = t('auth.already_initialized'); break
+      case 'migration-online-disabled': error.value = t('migration.setup_disabled'); break
+      case 'migration-job-busy': error.value = t('migration.setup_busy'); break
+      case 'package-authentication-failed': error.value = t('migration.setup_authentication_failed'); break
+      case 'invalid-package-size': error.value = t('migration.setup_invalid_size'); break
+      case 'migration-package-invalid': error.value = t('migration.setup_invalid'); break
+      default: error.value = t('migration.setup_failed')
+    }
+  } finally {
+    busy.value = false
+    active = undefined
+  }
+}
+
+onBeforeUnmount(() => active?.abort())
+</script>
+
+<template>
+  <form class="auth-form migration-setup" :aria-busy="busy" @submit.prevent="verify(bootstrapToken)">
+    <p class="auth-help">{{ t('migration.setup_description') }}</p>
+    <div class="auth-field">
+      <label for="migration-setup-file">{{ t('migration.setup_file') }}</label>
+      <input id="migration-setup-file" type="file" accept=".nuvyn" :disabled="busy" required @change="chooseFile">
+    </div>
+    <div class="auth-field">
+      <label for="migration-setup-password">{{ t('migration.package_password') }}</label>
+      <NInput v-model:value="password" type="password" :disabled="busy"
+        :input-props="{ id: 'migration-setup-password', autocomplete: 'off', required: true }" />
+    </div>
+    <p v-if="error" class="auth-error" role="alert">{{ error }}</p>
+    <p v-if="verified" role="status">{{ t('migration.setup_verified') }}</p>
+    <div class="migration-setup-actions">
+      <NButton type="primary" attr-type="submit" :loading="busy" :disabled="busy || !file || !password || !bootstrapToken">
+        {{ t('migration.setup_verify') }}
+      </NButton>
+      <NButton v-if="busy" @click="active?.abort()">{{ t('migration.cancel') }}</NButton>
+    </div>
+    <details>
+      <summary>{{ t('migration.setup_offline') }}</summary>
+      <p class="auth-help">{{ t('migration.setup_stop') }}</p>
+      <code>npm run migration:offline -- apply-restore --input /backup/instance.nuvyn --staging /private/restore-work --vault /vault/private/instance --data /data/private/instance --stopped-isolated-target-confirmed</code>
+    </details>
+  </form>
+</template>
+
+<style scoped>
+.migration-setup { overflow-wrap: anywhere; }
+.migration-setup input[type="file"] { max-width: 100%; }
+.migration-setup-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+</style>

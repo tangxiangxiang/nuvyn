@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
@@ -13,6 +13,8 @@ import { createSession } from '../auth/session.js'
 import { applyMigrations } from '../db.js'
 import { InstanceWriteBarrier, instanceWriteBarrier, instanceWriteBoundary, ONLINE_EXPORT_PATH } from '../migration/barrier.js'
 import { acquireOnlineWorkspace } from '../migration/onlineWorkspace.js'
+import { MIGRATION_SETUP_PATH } from '../../shared/instanceMigration.js'
+import { createSetupPackageRoutes } from '../migration/setupPackage.js'
 import { withVerifiedCandidate } from '../migration/package.js'
 import { createOnlineExportRoutes } from '../migration/routes.js'
 
@@ -182,6 +184,55 @@ describe('online migration API', () => {
       } finally { copy.close() }
     })
     await expect(lstat(path.join(f.work, 'nuvyn-online-export-v1/active-job'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('streams an exported package into Setup for verification without importing into the running target', async () => {
+    const f = await fixture()
+    const beforeNote = await readFile(path.join(f.vault, 'inbox/online.md'), 'utf8')
+    const exported = await f.api('POST')
+    expect(exported.status).toBe(200)
+    const bytes = await exported.arrayBuffer()
+    const target = { vault: path.join(f.work, 'blank-vault'), data: path.join(f.work, 'blank-data') }
+    const privateWork = path.join(f.work, 'setup-private')
+    await Promise.all([...Object.values(target), privateWork].map(dir => mkdir(dir, { mode: 0o700 })))
+    const targetDb = new Database(path.join(target.data, 'nuvyn.db'))
+    cleanup.push(() => targetDb.close())
+    targetDb.transaction(() => applyMigrations(targetDb))()
+    const bootstrapToken = 'synthetic-target-bootstrap-token-0123456789'
+    const runtime = createAuthRuntime({ db: targetDb, config: loadAuthConfig({ NUVYN_PUBLIC_ORIGIN: origin }),
+      env: { NUVYN_SETUP_TOKEN: bootstrapToken }, logger() {} })
+    resetAuthRuntimeForTesting()
+    installAuthRuntimeForTesting(runtime)
+    const setup = createSetupPackageRoutes({ workDir: () => privateWork, roots: () => target })
+    cleanup.push(() => setup.stop())
+    const app = new Hono()
+    app.use('/api/*', instanceWriteBoundary)
+    app.use('/api/*', authBoundary)
+    app.route('/', setup.routes)
+    const send = ({ token = bootstrapToken, password = packagePassword, requestOrigin = origin, packageBytes = bytes } = {}) =>
+      app.request(origin + MIGRATION_SETUP_PATH, { method: 'POST', body: packageBytes,
+        headers: { origin: requestOrigin, 'content-type': 'application/octet-stream',
+          'content-length': String(packageBytes.byteLength),
+          'x-nuvyn-setup-token': encodeURIComponent(token), 'x-nuvyn-package-password': encodeURIComponent(password) } })
+
+    expect((await send({ requestOrigin: 'https://other.invalid' })).status).toBe(403)
+    expect((await send({ token: 'invalid' })).status).toBe(401)
+    const result = await send()
+    expect(result.status, result.status === 200 ? 'verified' : await result.clone().text()).toBe(200)
+    expect(await result.json()).toEqual({ result: 'package-verified' })
+    expect(result.headers.get('cache-control')).toBe('no-store')
+    expect(result.headers.get('set-cookie')).toBeNull()
+    const short = await send({ packageBytes: bytes.slice(0, 12) })
+    expect(short.status).toBe(413)
+    expect(await short.json()).toMatchObject({ code: 'invalid-package-size' })
+    expect(runtime.service.ownerExists()).toBe(false)
+    expect(await readdir(target.vault)).toEqual([])
+    expect(await readFile(path.join(f.vault, 'inbox/online.md'), 'utf8')).toBe(beforeNote)
+    await expect(lstat(path.join(privateWork, 'nuvyn-online-export-v1/active-job'))).rejects.toMatchObject({ code: 'ENOENT' })
+    targetDb.prepare("INSERT INTO users(id,username,username_normalized,password_hash,created_at,updated_at) VALUES(1,'owner','owner',?,1,1)")
+      .run(ownerPasswordHash)
+    targetDb.exec('INSERT INTO auth_instance VALUES(1,1,1,1)')
+    expect((await send()).status).toBe(409)
   })
 
   it('rejects write-producing GETs during draining, restricts cancellation to the creating session, and reopens writes', async () => {

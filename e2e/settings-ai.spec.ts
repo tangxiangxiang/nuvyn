@@ -228,7 +228,10 @@ test.describe('phone settings navigation', () => {
     await expect(settings.locator('.settings-subnav button')).toHaveText([
       /^(文档元数据|Document metadata)$/,
       /^(知识库完整性|Knowledge Integrity)$/,
+      /^(实例迁移|Instance migration)$/,
     ])
+    await settings.getByRole('button', { name: /^(实例迁移|Instance migration)$/ }).click()
+    await expect(settings.getByRole('heading', { name: /导出加密迁移包|Export an encrypted migration package/ })).toBeVisible()
     for (const colorScheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme })
       for (const selector of ['.settings-nav', '.settings-subnav', '.settings-detail']) {

@@ -1,3 +1,4 @@
+import { MIGRATION_EXPORT_PATH } from '../../shared/instanceMigration.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { MiddlewareHandler } from 'hono'
 import { MigrationError } from './errors.js'
@@ -87,7 +88,7 @@ export class InstanceWriteBarrier {
 
 export const instanceWriteBarrier = new InstanceWriteBarrier()
 
-export const ONLINE_EXPORT_PATH = '/api/migration/exports'
+export const ONLINE_EXPORT_PATH = MIGRATION_EXPORT_PATH
 export function isOnlineExportControl(method: string, path: string): boolean {
   return path === ONLINE_EXPORT_PATH && (method === 'POST' || method === 'GET' || method === 'DELETE')
 }

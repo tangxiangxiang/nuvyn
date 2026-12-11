@@ -171,11 +171,38 @@ docker run --rm "${cutover_mounts[@]}" "$image" node -e '
   const ids = ["/mnt/target-vault", "/mnt/target-data"].map(target => mounts.find(line => line[4] === target)?.[0]);
   assert.ok(ids.every(Boolean) && ids[0] !== ids[1], "target stores are independent container mount boundaries");
 '
+# First run on the blank isolated target checks the actual browser-facing
+# HTTP contract. Stop the target before the existing root replacement.
+target_env=(
+  -e "NUVYN_MIGRATION_RESTORE_CONTROL_DIR=$cutover_control"
+  -e VAULT_DIR=/mnt/target-vault/instance -e NUVYN_E2E_DB_PATH=/mnt/target-data/instance/nuvyn.db
+  -e NUVYN_PUBLIC_ORIGIN=http://127.0.0.1:3000
+)
+docker run -d --name "$session-restored" --hostname migration-isolated-target "${cutover_mounts[@]}" "${target_env[@]}" \
+  -e NUVYN_SETUP_TOKEN=synthetic-migration-http-bootstrap-only -e NUVYN_MIGRATION_WORK_DIR=/home/node/online "$image" >/dev/null
+wait_for_health "$session-restored"
+docker exec "$session-restored" node --input-type=module -e '
+  import assert from "node:assert/strict";
+  import { openAsBlob } from "node:fs";
+  const base = "http://127.0.0.1:3000";
+  const check = await fetch(base + "/api/migration/setup-package", {
+    method: "POST", body: await openAsBlob("/home/node/output/online-fixture.nuvyn"),
+    headers: { Origin: base, "Content-Type": "application/octet-stream",
+      "X-Nuvyn-Setup-Token": "synthetic-migration-http-bootstrap-only",
+      "X-Nuvyn-Package-Password": "synthetic-container-passphrase-only" },
+  });
+  assert.equal(check.status, 200, await check.clone().text());
+  assert.deepEqual(await check.json(), {result:"package-verified"});
+  const status = await fetch(base + "/api/auth/status");
+  assert.deepEqual(await status.json(), {authenticated:false,setupRequired:true});
+'
+docker stop "$session-restored" >/dev/null
+docker rm "$session-restored" >/dev/null
 result=$(
   printf '%s\n' 'synthetic-container-passphrase-only' |
     docker run --rm -i "${cutover_mounts[@]}" -e "NUVYN_MIGRATION_RESTORE_CONTROL_DIR=$cutover_control" \
       "$image" node --import tsx server/migration/cli.ts apply-restore \
-        --input /home/node/output/fixture.nuvyn --staging /home/node/staging \
+        --input /home/node/output/online-fixture.nuvyn --staging /home/node/staging \
         --vault /mnt/target-vault/instance --data /mnt/target-data/instance \
         --stopped-isolated-target-confirmed --password-stdin
 )
@@ -201,8 +228,22 @@ docker run --rm "${cutover_mounts[@]}" "$image" node --import tsx --input-type=m
     assert.equal(db.prepare("SELECT COUNT(*) FROM auth_sessions WHERE revoked_at IS NULL").pluck().get(), 0);
   } finally { db.close(); }
 ' "$result"
-docker run -d --name "$session-restored" "${cutover_mounts[@]}" \
-  -e "NUVYN_MIGRATION_RESTORE_CONTROL_DIR=$cutover_control" \
-  -e VAULT_DIR=/mnt/target-vault/instance -e NUVYN_E2E_DB_PATH=/mnt/target-data/instance/nuvyn.db \
-  -e NUVYN_PUBLIC_ORIGIN=http://127.0.0.1:3000 "$image" >/dev/null
+docker run -d --name "$session-restored" --hostname migration-isolated-target "${cutover_mounts[@]}" "${target_env[@]}" "$image" >/dev/null
 wait_for_health "$session-restored"
+
+docker exec "$session-restored" node --input-type=module -e '
+  import assert from "node:assert/strict";
+  const origin = "http://127.0.0.1:3000";
+  const status = await fetch(origin + "/api/auth/status");
+  assert.deepEqual(await status.json(), {authenticated:false,setupRequired:false});
+  const login = await fetch(origin + "/api/auth/login", {
+    method:"POST", headers:{Origin:origin,"Content-Type":"application/json"},
+    body:JSON.stringify({username:"migration-fixture",password:"synthetic-http-owner-password"}),
+  });
+  assert.equal(login.status, 200, await login.clone().text());
+  const cookie = login.headers.get("set-cookie")?.split(";")[0];
+  assert.ok(cookie);
+  const tree = await fetch(origin + "/api/tree", {headers:{Cookie:cookie}});
+  assert.equal(tree.status, 200);
+  assert.match(await tree.text(), /migration-fixture/);
+'

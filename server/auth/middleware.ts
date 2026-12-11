@@ -1,3 +1,4 @@
+import { MIGRATION_SETUP_PATH } from '../../shared/instanceMigration.js'
 import { LEDGER_VOICE_PATH } from '../../shared/ledgerVoice.js'
 import { getCookie } from 'hono/cookie'
 import type { MiddlewareHandler } from 'hono'
@@ -10,6 +11,7 @@ const PUBLIC_ENDPOINTS = new Set([
   'GET /api/health',
   'GET /api/auth/status',
   'POST /api/auth/setup',
+  `POST ${MIGRATION_SETUP_PATH}`,
   'POST /api/auth/login',
   'POST /api/auth/logout',
 ])

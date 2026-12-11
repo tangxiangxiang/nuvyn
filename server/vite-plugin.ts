@@ -1,3 +1,4 @@
+import { MIGRATION_SETUP_PATH } from '../shared/instanceMigration.js'
 import { acquireRuntimeInstanceWriterOwnership } from './migration/cutoverRuntime.js'
 import { isOnlineExportControl } from './migration/barrier.js'
 import { startOnlineExportServing, stopOnlineExportServing } from './migration/routes.js'
@@ -83,13 +84,15 @@ export function serverPlugin(): Plugin {
             else if (v != null) headers.set(k, String(v))
           }
           const method = req.method ?? 'GET'
-          const exportControl = isOnlineExportControl(method, new URL(url).pathname)
+          const pathname = new URL(url).pathname
+          const exportControl = isOnlineExportControl(method, pathname)
+          const streamedRequest = exportControl || (method === 'POST' && pathname === MIGRATION_SETUP_PATH)
           const disconnect = new AbortController()
           const abort = () => { if (!res.writableFinished) disconnect.abort() }
-          if (exportControl) res.once('close', abort)
+          if (streamedRequest) res.once('close', abort)
           let body: RequestInit['body']
           if (method !== 'GET' && method !== 'HEAD' && req.readable) {
-            if (exportControl) {
+            if (streamedRequest) {
               // Let the migration route enforce its limit before buffering;
               // the regular development API keeps its existing body adapter.
               if (headers.has('content-length') || headers.has('transfer-encoding')) {

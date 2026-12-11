@@ -14,6 +14,7 @@ import { MigrationError, requireMigration } from './errors.js'
 import { acquireOnlineWorkspace } from './onlineWorkspace.js'
 import { exportCapturedPackage } from './package.js'
 import { captureLiveSnapshot } from './snapshot.js'
+import { setupPackages } from './setupPackage.js'
 
 const MAX_BODY = 8192
 const REQUEST_TIMEOUT = 30_000
@@ -258,12 +259,13 @@ export const onlineExports = createOnlineExportRoutes({
 export function startOnlineExportServing(): void {
   instanceWriteBarrier.start()
   onlineExports.start()
+  setupPackages.start()
 }
 
 /** Call both for a direct server close and for a signal. Signal and close
  * handlers in a given server must share the returned drain promise. */
 export async function stopOnlineExportServing(): Promise<void> {
-  await onlineExports.stop()
+  await Promise.all([onlineExports.stop(), setupPackages.stop()])
   await instanceWriteBarrier.stop(AbortSignal.timeout(20_000))
 }
 

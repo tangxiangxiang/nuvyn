@@ -32,6 +32,7 @@ import SettingsGeneralSection from './SettingsGeneralSection.vue'
 import SettingsAppearanceSection from './SettingsAppearanceSection.vue'
 import SettingsShortcutsSection from './SettingsShortcutsSection.vue'
 import SettingsEditorSection from './SettingsEditorSection.vue'
+import SettingsInstanceMigrationSection from './SettingsInstanceMigrationSection.vue'
 import SettingsMetadataSection from './SettingsMetadataSection.vue'
 import SettingsTagsSection from './SettingsTagsSection.vue'
 import SettingsLedgerAccountIconsSection from './SettingsLedgerAccountIconsSection.vue'
@@ -146,6 +147,7 @@ const CATEGORIES = {
   maintenance: { label: 'settings.category_maintenance', icon: Settings, sections: [
     { id: 'metadata', label: 'settings.metadata' },
     { id: 'knowledge-integrity', label: 'integrity.title' },
+    { id: 'instance-migration', label: 'migration.title' },
   ] },
 } as const
 
@@ -416,6 +418,7 @@ onBeforeUnmount(() => {
                 <p>{{ t('integrity.saved_only') }}</p>
                 <NButton ref="integrityTrigger" @click="integrityOpen = true">{{ t('integrity.open') }}</NButton>
               </section>
+              <SettingsInstanceMigrationSection v-else-if="active === 'instance-migration'" />
               <SettingsAiProfilesSection v-else-if="active === 'ai-profiles'" ref="aiSection" @loaded="focusAiField" />
               <SettingsAiSpeechSection v-else-if="active === 'ai-speech'" ref="aiSection" />
               <SettingsEditorSection v-else-if="active === 'editor'" />

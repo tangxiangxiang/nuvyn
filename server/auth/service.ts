@@ -233,17 +233,33 @@ export class AuthService {
     })
   }
 
+  private assertSetupOpen(): void {
+    if (this.ownerExists()) throw new AuthServiceError('already-initialized', 409, 'Nuvyn is already initialized.')
+    const retry = this.setupLimiter.retryAfter('setup', this.now())
+    if (retry > 0) throw retryAfterError(retry)
+  }
+
+  private checkSetupToken(token: unknown): void {
+    if (!this.bootstrap.verify(token)) {
+      const failure = this.setupLimiter.recordFailure('setup')
+      if (failure.retryAfterMs > 0) throw retryAfterError(failure.retryAfterMs)
+      throw new AuthServiceError('bootstrap-invalid', 401, 'Bootstrap token is invalid.')
+    }
+  }
+
+  /** First-run package checks share the setup credential and its attempt budget. */
+  authorizeSetupPackage(token: unknown): void {
+    this.assertSetupOpen()
+    this.checkSetupToken(token)
+  }
+
   async setup(input: {
     bootstrapToken: unknown
     username: unknown
     password: unknown
     signal?: AbortSignal
   }): Promise<{ user: SafeUser; session: CreatedSession }> {
-    if (this.ownerExists()) {
-      throw new AuthServiceError('already-initialized', 409, 'Nuvyn is already initialized.')
-    }
-    const setupRetryAfterMs = this.setupLimiter.retryAfter('setup', this.now())
-    if (setupRetryAfterMs > 0) throw retryAfterError(setupRetryAfterMs)
+    this.assertSetupOpen()
     if (typeof input.username !== 'string' || typeof input.password !== 'string') {
       throw new AuthServiceError('validation-error', 400, 'Bootstrap token, username, and password are required.')
     }
@@ -256,11 +272,7 @@ export class AuthService {
       throw new AuthServiceError('validation-error', 400, 'Invalid username or password.')
     }
 
-    if (typeof input.bootstrapToken !== 'string' || !this.bootstrap.verify(input.bootstrapToken)) {
-      const failure = this.setupLimiter.recordFailure('setup')
-      if (failure.retryAfterMs > 0) throw retryAfterError(failure.retryAfterMs)
-      throw new AuthServiceError('bootstrap-invalid', 401, 'Bootstrap token is invalid.')
-    }
+    this.checkSetupToken(input.bootstrapToken)
 
     let passwordHash: string
     try {
