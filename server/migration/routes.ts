@@ -177,6 +177,7 @@ export function createOnlineExportRoutes(deps: Dependencies) {
     } catch (error) {
       if (signal.aborted) return c.json({ code: 'data-integrity-cancelled', error: 'Inspection was cancelled.' }, 409)
       if ((error as { code?: string })?.code === 'data-integrity-busy') return c.json({ code: 'data-integrity-busy', error: 'An inspection is already running.' }, 409)
+      reportExportFailure(randomUUID(), 'preflight', error)
       if (error instanceof MigrationError) {
         return c.json({ code: 'migration-preflight-failed', error: 'Migration preflight could not complete.' }, 503)
       }

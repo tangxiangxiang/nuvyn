@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { DATA_INTEGRITY_PATH } from '../../shared/dataIntegrity.js'
 import { findSessionById } from '../auth/session.js'
 import { getAuthRuntime } from '../auth/runtime.js'
 import { getDataDir, getDb } from '../db.js'
@@ -8,7 +9,7 @@ import { scanDataIntegrityExclusive } from '../dataIntegrity.js'
 
 const routes = new Hono<{ Variables: { authSessionId: number } }>()
 
-routes.post('/api/data-integrity/inspect', async c => {
+routes.post(DATA_INTEGRITY_PATH, async c => {
   c.header('Cache-Control', 'no-store')
   const auth = getAuthRuntime()
   const sessionId = c.get('authSessionId')

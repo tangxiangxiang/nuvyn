@@ -9,6 +9,19 @@ import { encryptApiKey } from '../ai/keyEncryption.js'
 import { attachmentVaultKey } from '../attachments/storageIdentity.js'
 import { migrationEligibility } from '../migration/partialIntegrity.js'
 import { scanDataIntegrity } from '../dataIntegrity.js'
+import { Hono } from 'hono'
+import { authBoundary } from '../auth/middleware.js'
+import { instanceWriteBoundary } from '../migration/barrier.js'
+import dataIntegrityRoutes from '../routes/dataIntegrity.js'
+import { DATA_INTEGRITY_PATH } from '../../shared/dataIntegrity.js'
+import { closeAuthTestContext, createAuthenticatedTestContext } from './helpers/auth.js'
+
+vi.mock('../db.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../db.js')>(), getDataDir: () => data,
+}))
+vi.mock('../paths.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../paths.js')>(), get CONTENT_DIR() { return vault },
+}))
 
 let root: string
 let vault: string
@@ -41,6 +54,30 @@ function addImageIdentity(vaultKey: string, id: string) {
 }
 
 describe('read-only data integrity inspection', () => {
+  it('checks an authenticated request through the production write and auth boundaries', async () => {
+    const origin = 'http://127.0.0.1:3000'
+    const auth = createAuthenticatedTestContext({ db, origin })
+    const app = new Hono()
+    app.use('/api/*', instanceWriteBoundary)
+    app.use('/api/*', authBoundary)
+    app.route('/', dataIntegrityRoutes)
+    const inspect = (headers: Record<string, string>) => app.request(origin + DATA_INTEGRITY_PATH, { method: 'POST', headers })
+    try {
+      expect((await inspect({ Origin: origin })).status).toBe(401)
+      expect((await inspect({ Origin: 'https://example.invalid', Cookie: auth.cookie })).status).toBe(403)
+      db.prepare('INSERT INTO documents(id,path,title,created_at,updated_at) VALUES(?,?,?,?,?)')
+        .run(randomUUID(), 'inbox/missing', 'Missing', 1, 1)
+      const before = db.prepare('SELECT total_changes()').pluck().get()
+      const response = await inspect({ Origin: origin, Cookie: auth.cookie })
+      expect(response.status, await response.clone().text()).toBe(200)
+      expect(await response.json()).toMatchObject({
+        complete: true,
+        issues: expect.arrayContaining([expect.objectContaining({ code: 'document-file-missing', resource: 'inbox/missing.md' })]),
+      })
+      expect(db.prepare('SELECT total_changes()').pluck().get()).toBe(before)
+    } finally { closeAuthTestContext(auth) }
+  })
+
   it('classifies missing Notes, unregistered files, missing images and foreign Vault records separately', async () => {
     const missingId = randomUUID()
     db.prepare('INSERT INTO documents(id,path,title,created_at,updated_at) VALUES(?,?,?,?,?)')

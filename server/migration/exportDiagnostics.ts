@@ -3,7 +3,7 @@ import { AiKeyConfigurationError } from '../ai/settings.js'
 import { AuthServiceError } from '../auth/service.js'
 import { MigrationError } from './errors.js'
 
-export type ExportStage = 'preparing' | 'quiescing' | 'snapshotting' | 'packaging' | 'encrypting'
+export type ExportStage = 'preflight' | 'preparing' | 'quiescing' | 'snapshotting' | 'packaging' | 'encrypting'
   | 'verifying' | 'ready' | 'downloading' | 'cleanup' | 'cancelling'
 
 const SYSTEM = /^(?:EACCES|EPERM|ENOENT|ENOTDIR|ENAMETOOLONG|EEXIST|EIO|EBUSY|ENOSPC|EROFS|EXDEV|ELOOP|ENOTSUP|EOPNOTSUPP|EINVAL|EMFILE|ENFILE|ENOSYS|EPIPE|ECONNRESET|ERR_CRYPTO_[A-Z_]{1,55}|SQLITE_[A-Z_]{1,55})$/

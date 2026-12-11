@@ -343,11 +343,18 @@ describe('online migration API', () => {
     const outside = path.join(f.work, 'outside.md')
     await writeFile(outside, '# Outside')
     await symlink(outside, path.join(f.vault, 'inbox/linked.md'))
-    const response = await f.app.request(origin + MIGRATION_PREFLIGHT_PATH, { method: 'POST', headers: {
-      Origin: origin, Cookie: f.cookie(f.write),
-    } })
-    expect(response.status).toBe(503)
-    expect(await response.json()).toMatchObject({ code: 'migration-preflight-failed' })
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const response = await f.app.request(origin + MIGRATION_PREFLIGHT_PATH, { method: 'POST', headers: {
+        Origin: origin, Cookie: f.cookie(f.write),
+      } })
+      expect(response.status).toBe(503)
+      expect(await response.json()).toMatchObject({ code: 'migration-preflight-failed' })
+      const event = warning.mock.calls.find(([label]) => label === '[nuvyn] migration-export')
+      expect(event).toBeDefined()
+      expect(JSON.parse(event![1])).toMatchObject({ stage: 'preflight', code: 'unsupported-file-type' })
+      expect(event![1]).not.toContain(outside)
+    } finally { warning.mockRestore() }
     expect(await readFile(outside, 'utf8')).toBe('# Outside')
     expect(f.db.prepare('SELECT COUNT(*) FROM documents WHERE id=?').pluck().get('linked-note-id')).toBe(1)
   })
