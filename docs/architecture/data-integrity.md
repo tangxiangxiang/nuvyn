@@ -283,3 +283,11 @@ tombstone, retained tags and visibility must still match. The new database
 may report missing bodies again. Never install it over a running instance.
 A scoped repair archive cannot replace a migration package or recover files.
 Only synthetic fixtures were cleaned during D3 development.
+
+## F1 enrollment boundary (development)
+
+A fresh [pre-enrollment backup](instance-migration.md#f1-pre-enrollment-backup-format-development)
+is for recovery only. It does not prove the historical relationship between
+the two stores or make any issue safe to clean. The archived rows and the
+subsequent Owner-authorized enrollment must each be checked independently;
+cleanup and migration retain their existing independent gates.

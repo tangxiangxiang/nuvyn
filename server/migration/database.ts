@@ -137,9 +137,21 @@ export function validatePairingCheckpointDatabase(
   })
 }
 
+/** Archive readback validates logical resource bindings and checksums; copied
+ * inodes aren't source inodes. Creation must use validatePairingCheckpointDatabase. */
+export function validateArchivedPairingCheckpointDatabase(
+  data: string, entries: Entry[], vaultKey: string, expectedHidden: HiddenDirectoryBinding[],
+  declaredMissing: readonly InventoryResourceFinding[],
+) {
+  return validateStorageDatabase(data, entries, vaultKey, {
+    kind: 'pairing-checkpoint', expectedHidden, declaredMissing,
+  })
+}
+
 type DatabaseValidation =
   | { kind: 'package'; physical?: SourceProof; expectedHidden?: HiddenDirectoryBinding[]; declaredMissing: readonly InventoryResourceFinding[] }
-  | { kind: 'pairing-checkpoint'; physical: SourceProof; declaredMissing: readonly InventoryResourceFinding[]; expectedHidden?: never }
+  | ({ kind: 'pairing-checkpoint'; declaredMissing: readonly InventoryResourceFinding[] }
+    & ({ physical: SourceProof; expectedHidden?: never } | { physical?: never; expectedHidden: HiddenDirectoryBinding[] }))
 
 async function validateStorageDatabase(data: string, entries: Entry[], vaultKey: string, policy: DatabaseValidation): Promise<HiddenDirectoryBinding[]> {
   const { physical, expectedHidden, declaredMissing } = policy

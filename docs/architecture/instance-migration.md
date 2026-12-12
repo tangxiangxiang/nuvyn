@@ -551,3 +551,26 @@ With only supported missing resources remaining, the existing partial rules
 and pairing requirements apply. Complete export still requires a trusted pair,
 a clean eligible snapshot and available staging space. No manifest, restore
 allowlist or SQLite schema change accompanies this workflow.
+
+## F1 pre-enrollment backup format (development)
+
+The pre-enrollment archive is a separate authenticated checkpoint, not a
+migration package. Its version-1 manifest uses the
+`nuvyn-pre-enrollment-backup` format and records the validated storage
+inventory, original Vault key, history identity, hidden-directory bindings,
+and the allowed integrity findings. It does not assign a pairing ID. The
+ordinary Migration Package Validator rejects this format.
+
+The writer uses the existing SQLite backup, inventory, TAR framing, and
+encryption code. It authenticates and validates a separate extraction before
+publishing a file and rechecks the captured source generation. Recovery
+authenticates into a new private directory and verifies the inventory,
+database structure, resource hashes, declared findings, and Git history.
+The copy retains database rows, including runtime authentication records;
+treat the backup and extracted data as sensitive. The copy's physical
+attachment and directory identities are not those of the original Vault.
+Do not install it over a running instance or treat it as independently
+trusted historical pairing evidence.
+
+This layer does not expose browser download, perform Owner enrollment,
+rebind assets, or authorize replacement of either live store.

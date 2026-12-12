@@ -103,7 +103,7 @@ export async function measureSnapshot(root: string, signal: AbortSignal): Promis
   return result
 }
 
-async function validateHistory(root: string, entries: Entry[], signal: AbortSignal) {
+export async function validateHistory(root: string, entries: Entry[], signal: AbortSignal) {
   const git = entries.some(e => e.name === 'vault/.git')
   const idEntry = entries.find(e => e.name === 'vault/.nuvyn/vault-id')
   let id: string | null = null
@@ -222,9 +222,9 @@ export async function captureLegacyCheckpointEvidence(source: SourceRoots, db: D
   const entries = await measureSnapshot(root, signal)
   const integrity = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), vaultKey, signal)
   const missing = requirePairingEligibility(integrity)
-  await validatePairingCheckpointDatabase(path.join(root, 'data'), entries, { vaultKey, vaultNodes }, missing)
-  await validateHistory(root, entries, signal)
-  return { root, entries, integrity, verifySourceUnchanged }
+  const hiddenDirectoryBindings = await validatePairingCheckpointDatabase(path.join(root, 'data'), entries, { vaultKey, vaultNodes }, missing)
+  const historyVaultId = await validateHistory(root, entries, signal)
+  return { root, entries, integrity, vaultKey, historyVaultId, hiddenDirectoryBindings, verifySourceUnchanged }
 }
 
 function connectionGuard(source: SourceRoots, db: DatabaseT, signal: AbortSignal, onSnapshotting: () => void): CaptureGuard {

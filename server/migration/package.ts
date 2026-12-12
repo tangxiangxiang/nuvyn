@@ -10,10 +10,12 @@ import { extract, pack } from 'tar-stream'
 import type { Headers } from 'tar-stream'
 import { authenticateArchive, encryptArchive, MAX_ENVELOPE_BYTES } from './envelope.js'
 import { rebindStagedSnapshot, type RestoreReport, type RestoreKeyEnvironment } from './restore.js'
-import { SCHEMA_VERSION } from './database.js'
+import { SCHEMA_VERSION, validateArchivedPairingCheckpointDatabase } from './database.js'
 import { MAX_BYTES, MAX_ENTRIES, MAX_MANIFEST_BYTES, canonicalDir, portableKey, requireCapacity, safeName, separateRoots } from './inventory.js'
 import { MigrationError, requireMigration } from './errors.js'
-import { captureSnapshot, classifyPackagePath, inspectSnapshotIntegrity, inspectSnapshotPairing, validateSnapshot } from './snapshot.js'
+import { type captureLegacyCheckpointEvidence, captureSnapshot, classifyPackagePath, inspectSnapshotIntegrity, inspectSnapshotPairing, validateHistory, validateSnapshot } from './snapshot.js'
+import { requirePairingEligibility } from './pairingEligibility.js'
+import type { DataIntegrityReport } from '../../shared/dataIntegrity.js'
 import type { MigrationSnapshot, SnapshotSource } from './snapshot.js'
 import {
   canonicalPartialIssues, requireMigrationEligibility, samePartialIssues,
@@ -71,10 +73,15 @@ export function checkedManifest(input: Buffer): Manifest {
     && Object.keys(parsed).every(key => baseKeys.includes(key) || paired && key === 'pairing' || partial && (key === 'completeness' || key === 'integrity'))
     && (complete || partial),
   'invalid-package-manifest')
+  checkEntryInventory(parsed.entries)
+  return parsed as Manifest
+}
+
+function checkEntryInventory(entries: Manifest['entries']): void {
   let bytes = 0
   const seen = new Set<string>()
   const directories = new Set<string>()
-  for (const entry of parsed.entries) {
+  for (const entry of entries) {
     requireMigration(entry && typeof entry.name === 'string' && (entry.kind === 'file' || entry.kind === 'directory'), 'invalid-package-manifest')
     safeName(entry.name)
     classifyPackagePath(entry.name, entry.kind)
@@ -94,14 +101,14 @@ export function checkedManifest(input: Buffer): Manifest {
     }
   }
   requireMigration(directories.has('vault') && directories.has('data'), 'missing-package-root')
-  return parsed as Manifest
 }
 
-function tarArchive(root: string, manifest: Manifest, signal: AbortSignal): Readable {
+function tarArchive<M extends Pick<Manifest, 'entries'>>(root: string, manifest: M, signal: AbortSignal,
+  check: (input: Buffer) => M): Readable {
   const tar = pack()
   const encoded = Buffer.from(JSON.stringify(manifest))
   requireMigration(encoded.length <= MAX_MANIFEST_BYTES, 'manifest-size-limit')
-  checkedManifest(encoded)
+  check(encoded)
   const add = (header: Headers, data?: Buffer) => new Promise<void>((resolve, reject) => {
     const done = (err?: Error | null) => err ? reject(err) : resolve()
     if (data) tar.entry(header, data, done)
@@ -170,10 +177,11 @@ async function checkTarFraming(filename: string, signal: AbortSignal): Promise<v
   }
 }
 
-async function unpackArchive(filename: string, root: string, signal: AbortSignal): Promise<Manifest> {
+async function unpackArchive<M extends Pick<Manifest, 'entries'>>(filename: string, root: string, signal: AbortSignal,
+  check: (input: Buffer) => M): Promise<M> {
   await checkTarFraming(filename, signal)
   const parser = extract()
-  let manifest: Manifest | undefined
+  let manifest: M | undefined
   let cursor = 0
   parser.on('entry', (header, stream, next) => {
     void (async () => {
@@ -191,7 +199,7 @@ async function unpackArchive(filename: string, root: string, signal: AbortSignal
           blocks.push(chunk)
         }
         requireMigration(size === header.size, 'invalid-package-manifest')
-        manifest = checkedManifest(Buffer.concat(blocks))
+        manifest = check(Buffer.concat(blocks))
         return
       }
       const e = manifest.entries[cursor++]
@@ -234,16 +242,22 @@ async function privateJob<T>(workspace: string, task: (directory: string) => Pro
   }
 }
 
-async function verifyInJob(filename: string, job: string, password: Buffer, signal: AbortSignal,
-  root = path.join(job, 'validated')): Promise<Manifest> {
+async function authenticateAndUnpack<M extends Pick<Manifest, 'entries'>>(filename: string, job: string,
+  password: Buffer, signal: AbortSignal, root: string, check: (input: Buffer) => M) {
   const size = (await lstat(filename)).size
   requireMigration(size <= MAX_ENVELOPE_BYTES, 'invalid-package-size')
   await requireCapacity(job, 2 * size + 32 * 1024 ** 2)
   const archive = path.join(job, 'authenticated.tar')
   await mkdir(root, { mode: 0o700 })
   await authenticateArchive(filename, archive, password, signal)
-  const manifest = await unpackArchive(archive, root, signal)
+  const manifest = await unpackArchive(archive, root, signal, check)
   await rm(archive)
+  return manifest
+}
+
+async function verifyInJob(filename: string, job: string, password: Buffer, signal: AbortSignal,
+  root = path.join(job, 'validated')): Promise<Manifest> {
+  const manifest = await authenticateAndUnpack(filename, job, password, signal, root, checkedManifest)
   const pairing = await inspectSnapshotPairing(path.join(root, 'vault'), path.join(root, 'data'))
   assertPackagePairing(pairing, manifest.pairing)
   const declaredMissing = isPartialManifest(manifest) ? manifest.integrity.issues : []
@@ -352,7 +366,7 @@ export async function exportCapturedPackage(options: ExportOptions, source: Pick
     return privateJob(outDir, async partial => {
       const file = path.join(partial, 'encrypted.partial')
       onEncrypting?.()
-      await encryptArchive(tarArchive(root, manifest, signal), file, password, signal)
+      await encryptArchive(tarArchive(root, manifest, signal, checkedManifest), file, password, signal)
       // Drop the plaintext snapshot as soon as it is no longer needed.
       await rm(root, { recursive: true })
       onVerifying?.()
@@ -365,4 +379,91 @@ export async function exportCapturedPackage(options: ExportOptions, source: Pick
       return verified
     })
   })
+}
+
+
+const PRE_ENROLLMENT_FORMAT = 'nuvyn-pre-enrollment-backup'
+type PreEnrollmentBackup = Omit<ManifestBase, 'format' | 'packageId' | 'snapshotAt'> & {
+  format: typeof PRE_ENROLLMENT_FORMAT; version: 1
+  findings: ReturnType<typeof enrollmentFindings>
+}
+type LegacyCapture = Awaited<ReturnType<typeof captureLegacyCheckpointEvidence>>
+
+function enrollmentFindings(report: DataIntegrityReport) {
+  return report.issues.map(({ domain, code, resource, status, severity, occurrences }) =>
+    ({ domain, code, resource, status, severity, occurrences }))
+    .sort((a, b) => {
+      const left = JSON.stringify(a), right = JSON.stringify(b)
+      return left < right ? -1 : left > right ? 1 : 0
+    })
+}
+
+function checkedPreEnrollmentBackup(input: Buffer): PreEnrollmentBackup {
+  const json = new TextDecoder('utf-8', { fatal: true }).decode(input)
+  const manifest = JSON.parse(json) as PreEnrollmentBackup
+  const keys = ['format', 'version', 'schemaVersion', 'historyVaultId', 'sourceVaultKey', 'hiddenDirectoryBindings', 'entries', 'findings']
+  requireMigration(manifest && JSON.stringify(manifest) === json
+    && Object.keys(manifest).length === keys.length && Object.keys(manifest).every(key => keys.includes(key))
+    && manifest.format === PRE_ENROLLMENT_FORMAT && manifest.version === 1 && manifest.schemaVersion === SCHEMA_VERSION
+    && typeof manifest.sourceVaultKey === 'string' && /^[a-f0-9]{64}$/.test(manifest.sourceVaultKey)
+    && (manifest.historyVaultId === null || typeof manifest.historyVaultId === 'string' && /^[a-f0-9-]{36}$/.test(manifest.historyVaultId))
+    && Array.isArray(manifest.hiddenDirectoryBindings) && manifest.hiddenDirectoryBindings.length <= MAX_ENTRIES
+    && Array.isArray(manifest.findings) && manifest.findings.length <= MAX_ENTRIES
+    && Array.isArray(manifest.entries) && manifest.entries.length <= MAX_ENTRIES,
+  'invalid-pre-enrollment-backup')
+  checkEntryInventory(manifest.entries)
+  return manifest
+}
+
+async function verifyPreEnrollmentInJob(filename: string, job: string, root: string, password: Buffer, signal: AbortSignal) {
+  const manifest = await authenticateAndUnpack(filename, job, password, signal, root, checkedPreEnrollmentBackup)
+  const vault = path.join(root, 'vault'), data = path.join(root, 'data')
+  requireMigration(!await inspectSnapshotPairing(vault, data), 'storage-pairing-not-unpaired')
+  const integrity = await inspectSnapshotIntegrity(vault, data, manifest.sourceVaultKey, signal)
+  const missing = requirePairingEligibility(integrity)
+  requireMigration(JSON.stringify(enrollmentFindings(integrity)) === JSON.stringify(manifest.findings),
+    'pre-enrollment-backup-findings-mismatch')
+  await validateArchivedPairingCheckpointDatabase(data, manifest.entries, manifest.sourceVaultKey, manifest.hiddenDirectoryBindings, missing)
+  requireMigration(await validateHistory(root, manifest.entries, signal) === manifest.historyVaultId, 'history-vault-id-mismatch')
+  return manifest
+}
+
+/** Ciphertext in a caller-owned private job. Keep this distinct from formal
+ * migration and never use a newly created backup as historical evidence. */
+export async function writePreEnrollmentBackup(capture: LegacyCapture, output: string, job: string, password: Buffer, signal: AbortSignal) {
+  const { root, entries, integrity, vaultKey, historyVaultId, hiddenDirectoryBindings } = capture
+  requirePairingEligibility(integrity)
+  const manifest: PreEnrollmentBackup = { format: PRE_ENROLLMENT_FORMAT, version: 1, schemaVersion: SCHEMA_VERSION,
+    sourceVaultKey: vaultKey, historyVaultId, hiddenDirectoryBindings, entries, findings: enrollmentFindings(integrity) }
+  const parent = await canonicalDir(job)
+  requireMigration(await canonicalDir(path.dirname(output)) === parent && output.endsWith('.nuvyn-enrollment-backup'),
+    'invalid-pre-enrollment-backup-destination')
+  await capture.verifySourceUnchanged()
+  signal.throwIfAborted()
+  const payloadBytes = entries.reduce((sum, e) => sum + (e.kind === 'file' ? e.size : 0), 0)
+  await requireCapacity(parent, payloadBytes + entries.length * 4096 + MAX_MANIFEST_BYTES)
+  return privateJob(parent, async partial => {
+    const file = path.join(partial, 'encrypted.partial')
+    await encryptArchive(tarArchive(root, manifest, signal, checkedPreEnrollmentBackup), file, password, signal)
+    const verified = await verifyPreEnrollmentInJob(file, partial, path.join(partial, 'pre-enrollment-verified'), password, signal)
+    await capture.verifySourceUnchanged()
+    signal.throwIfAborted()
+    const fd = await open(file, 'r+')
+    try { await fd.sync() } finally { await fd.close() }
+    await link(file, output)
+    return verified
+  })
+}
+
+/** Recovery is extraction to a fresh private directory only. Preserves the
+ * recorded rows and files, not an authorization for live restore or a claim
+ * that inode bindings survive copying. */
+export async function stagePreEnrollmentBackup(filename: string, workspace: string, password: Buffer, signal: AbortSignal) {
+  const parent = await canonicalDir(workspace)
+  requireMigration((await readdir(parent)).length === 0, 'restore-staging-not-empty')
+  return privateJob(parent, async job => {
+    const root = path.join(job, 'candidate')
+    const manifest = await verifyPreEnrollmentInJob(filename, job, root, password, signal)
+    return { root, manifest }
+  }, true)
 }

@@ -19,9 +19,9 @@ import { diaryAttachmentCrypto } from '../diaryAccess/attachmentCrypto.js'
 import { wrapDiaryDek, wrapDiaryDekWithMasterKey } from '../diaryAccess/crypto.js'
 import { diaryLifeCrypto } from '../diaryAccess/lifeCrypto.js'
 import { acquireInstanceWriterOwnership, acquireVaultWriterOwnership } from '../vaultWriterOwnership.js'
-import { captureLegacyEnrollmentEvidence, captureSnapshot } from '../migration/snapshot.js'
+import { captureLegacyCheckpointEvidence, captureLegacyEnrollmentEvidence, captureSnapshot } from '../migration/snapshot.js'
 import * as snapshot from '../migration/snapshot.js'
-import { exportPackage, stageRestorePackage, verifyPackage } from '../migration/package.js'
+import { exportPackage, stagePreEnrollmentBackup, stageRestorePackage, verifyPackage, writePreEnrollmentBackup } from '../migration/package.js'
 import { migrationEligibility } from '../migration/partialIntegrity.js'
 import { checkDatabase, SCHEMA_VERSION, storageTables } from '../migration/database.js'
 import { AttachmentTrash, registerNoteImage } from '../attachments/trash.js'
@@ -827,8 +827,8 @@ describe('Phase C package pairing', () => {
 
 describe('Phase D trusted standalone checkpoint pairing', () => {
   async function checkpointFixture(options: { missingNote?: boolean; missingImage?: boolean; foreign?: number;
-    invalid?: 'pending' | 'corrupt' | 'unsafe-path' | 'unknown-schema' | 'foreign-keys' } = {}) {
-    const f = await fixture(temp, false)
+    invalid?: 'pending' | 'corrupt' | 'unsafe-path' | 'unknown-schema' | 'foreign-keys' } = {}, roots = temp) {
+    const f = await fixture(roots, false)
     f.source.vault = await realpath(f.source.vault)
     if (!options.missingNote) await writeFile(path.join(f.source.vault, 'inbox/checkpoint.md'), '# Checkpoint\n')
     // Build the synthetic checkpoint rows without committing each seed change
@@ -858,7 +858,7 @@ describe('Phase D trusted standalone checkpoint pairing', () => {
       standalone = options.invalid === 'corrupt' ? Buffer.alloc(4096, 1) : sourceDb.serialize()
     } finally { sourceDb.close() }
     const directory = await mkdtemp(path.join(os.tmpdir(), 'nuvyn-trusted-checkpoint-'))
-    temp.push(directory)
+    roots.push(directory)
     const copiedData = path.join(directory, 'data')
     await mkdir(copiedData, { mode: 0o700 })
     await Promise.all([
@@ -869,6 +869,85 @@ describe('Phase D trusted standalone checkpoint pairing', () => {
     const { digest } = await fingerprintPairingCheckpoint(directory, signal)
     return { ...f, signal, checkpoint: directory, trustedDigest: digest }
   }
+
+  describe('pre-enrollment recovery checkpoint', () => {
+    const roots: string[] = []
+    let archive: string
+    let workspace: string
+    let findings: Awaited<ReturnType<typeof writePreEnrollmentBackup>>['findings']
+    let unchanged = false
+    let unpaired = false
+
+    // Generate one sealed fixture for independent consumers. Each test still
+    // exercises its own real scrypt authentication and archive validation.
+    beforeAll(async () => {
+      const f = await checkpointFixture({ missingNote: true, foreign: 2 }, roots)
+      workspace = f.workspace
+      await writeFile(path.join(f.source.vault, 'inbox/retained.md'), '# Retained')
+      const job = await mkdtemp(path.join(workspace, 'pre-enroll-'))
+      archive = path.join(job, 'checkpoint.nuvyn-enrollment-backup')
+      const ownership = await acquireInstanceWriterOwnership(f.source.vault, f.source.data)
+      const db = new Database(f.filename, { readonly: true, fileMustExist: true })
+      try {
+        const before = sha(await readFile(f.filename))
+        const capture = await captureLegacyCheckpointEvidence(f.source, db, job, signal)
+        const result = await writePreEnrollmentBackup(capture, archive, job, password, signal)
+        findings = result.findings
+        unchanged = sha(await readFile(f.filename)) === before
+        unpaired = (await inspectStoragePairing(db, f.source.vault)).state === 'unpaired'
+      } finally { db.close(); await ownership.release() }
+    })
+    afterAll(() => removeFixtures(roots))
+
+    it('seals retained findings without changing or pairing the original storage', async () => {
+      expect(findings).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'document-file-missing' }),
+        expect.objectContaining({ code: 'foreign-vault-registration', occurrences: 2 })]))
+      expect((await lstat(archive)).size).toBeGreaterThan(52)
+      expect(unchanged).toBe(true)
+      expect(unpaired).toBe(true)
+    })
+
+    it('is not accepted by the formal migration validator', async () => {
+      await expect(verifyPackage(archive, workspace, password, signal)).rejects.toMatchObject({ code: 'invalid-package-manifest' })
+    })
+
+    it('does not leave a staged copy after failed archive authentication', async () => {
+      const stage = await mkdtemp(path.join(workspace, 'wrong-password-'))
+      await expect(stagePreEnrollmentBackup(archive, stage, Buffer.from('incorrect-test-password'), signal))
+        .rejects.toMatchObject({ code: 'package-authentication-failed' })
+      expect(await readdir(stage)).toEqual([])
+    })
+
+    it('authenticates and restores retained files and rows without pairing', async () => {
+      const stage = await mkdtemp(path.join(workspace, 'restore-isolated-'))
+      const recovered = await stagePreEnrollmentBackup(archive, stage, password, signal)
+      expect(recovered.manifest).toMatchObject({ format: 'nuvyn-pre-enrollment-backup', version: 1 })
+      const copied = new Database(path.join(recovered.root, 'data/nuvyn.db'), { readonly: true, fileMustExist: true })
+      try {
+        expect(await inspectStoragePairing(copied, path.join(recovered.root, 'vault'))).toEqual({ state: 'unpaired' })
+        expect(copied.prepare('SELECT path FROM documents').pluck().all()).toEqual(['inbox/checkpoint'])
+        expect(copied.prepare('SELECT count(*) FROM note_image_identity').pluck().get()).toBe(2)
+        expect(await readFile(path.join(recovered.root, 'vault/inbox/retained.md'), 'utf8')).toBe('# Retained')
+        await expect(lstat(path.join(recovered.root, 'vault/inbox/checkpoint.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+      } finally { copied.close() }
+    })
+  })
+
+  it('does not publish a pre-enrollment backup after source files change', async () => {
+    const f = await checkpointFixture({ missingNote: true })
+    const job = await mkdtemp(path.join(f.workspace, 'pre-enroll-'))
+    const archive = path.join(job, 'checkpoint.nuvyn-enrollment-backup')
+    const ownership = await acquireInstanceWriterOwnership(f.source.vault, f.source.data)
+    const db = new Database(f.filename, { readonly: true, fileMustExist: true })
+    try {
+      const capture = await captureLegacyCheckpointEvidence(f.source, db, job, signal)
+      await writeFile(path.join(f.source.vault, 'inbox/checkpoint.md'), '# Back')
+      await expect(writePreEnrollmentBackup(capture, archive, job, password, signal))
+        .rejects.toMatchObject({ code: 'source-changed' })
+      expect(await inspectStoragePairing(db, f.source.vault)).toEqual({ state: 'unpaired' })
+      await expect(lstat(archive)).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally { db.close(); await ownership.release() }
+  })
 
   it('enrolls an exact same-checkpoint pair without a v1 package and exports a verified complete package', async () => {
     const f = await checkpointFixture()
