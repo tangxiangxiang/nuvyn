@@ -19,6 +19,7 @@ import { authBoundary } from './auth/middleware.js'
 import knowledgeIntegrityRoutes from './routes/knowledgeIntegrity.js'
 import dataRepairRoutes from './routes/dataRepair.js'
 import dataIntegrityRoutes from './routes/dataIntegrity.js'
+import ownerEnrollmentRoutes from './routes/ownerEnrollment.js'
 import noteBatchRoutes from './routes/noteBatch.js'
 import noteImportRoutes from './routes/noteImport.js'
 import folderRoutes from './routes/folders.js'
@@ -56,6 +57,7 @@ app.route('/', noteBatchRoutes)
 app.route('/', noteImportRoutes)
 app.route('/', knowledgeIntegrityRoutes)
 app.route('/', dataIntegrityRoutes)
+app.route('/', ownerEnrollmentRoutes)
 app.route('/', dataRepairRoutes)
 app.route('/api/diary/life', diaryLifeRoutes)
 app.route('/api/diary/attachments', diaryAttachmentRoutes)

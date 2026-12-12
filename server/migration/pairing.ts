@@ -14,7 +14,7 @@ const PENDING = 'storage.pairing.pending'
 const MARKER = 'storage-identity.json'
 export const PAIRING_VAULT_PATH = '.nuvyn/' + MARKER
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
-export type PairingIdentity = { id: string; origin: 'new-instance' | 'verified-backup' }
+export type PairingIdentity = { id: string; origin: 'new-instance' | 'verified-backup' | 'owner-enrolled' }
 export type PairingState = 'paired' | 'unpaired' | 'incomplete' | 'unverified' | 'mismatched'
 type EnrollmentCheckpoint = (step: 'journal-committed' | 'vault-published') => void | Promise<void>
 type Pending = { identity: PairingIdentity; expected: 'unpaired'; vault: DurableDirectoryIdentity; data: DurableDirectoryIdentity; database: DurableDirectoryIdentity | null }
@@ -35,7 +35,7 @@ export function isPairingIdentity(value: unknown): value is PairingIdentity {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const row = value as Partial<PairingIdentity>
   return Object.keys(row).length === 2 && typeof row.id === 'string' && UUID.test(row.id)
-    && (row.origin === 'new-instance' || row.origin === 'verified-backup')
+    && (row.origin === 'new-instance' || row.origin === 'verified-backup' || row.origin === 'owner-enrolled')
 }
 
 function same(a: PairingIdentity, b: PairingIdentity) { return a.id === b.id && a.origin === b.origin }
@@ -193,10 +193,12 @@ export async function recoverStoragePairing(db: DatabaseT, vault: string, data: 
   })
 }
 
-/** The caller must hold both writer leases and prove new roots or matching
- * backup evidence. No UUID is created as a side effect of inspection. */
+/** The caller must hold both writer leases and prove new roots, match
+ * historical evidence, or complete the separate Owner enrollment workflow.
+ * No UUID is created as a side effect of inspection. */
 export async function enrollStoragePairing(db: DatabaseT, vault: string, data: string, origin: PairingIdentity['origin'], checkpoint?: EnrollmentCheckpoint,
   evidence?: { verifyFilesystem: () => Promise<void>; assertDatabaseUnchanged: () => void }) {
+  requireMigration(origin !== 'owner-enrolled' || evidence, 'storage-enrollment-evidence-required')
   vault = await realpath(vault)
   data = await realpath(data)
   separateRoots(vault, data)

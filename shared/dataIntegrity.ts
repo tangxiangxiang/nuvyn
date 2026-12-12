@@ -114,3 +114,15 @@ export const CLEANUP_PLAN = '/api/data-integrity/cleanup/plan'
 export const CLEANUP_BACKUP = '/api/data-integrity/cleanup/backup'
 export const CLEANUP_APPLY = '/api/data-integrity/cleanup/apply'
 export type CleanupPlan = { id: string; notes: number; images: number; expiresAt: number }
+
+export const STORAGE_ENROLLMENT_STATUS = '/api/data-integrity/enrollment/status'
+export const STORAGE_ENROLLMENT_BACKUP = '/api/data-integrity/enrollment/backup'
+export const STORAGE_ENROLLMENT_APPLY = '/api/data-integrity/enrollment/apply'
+
+export type StorageEnrollmentStatus = {
+  state: HistoricalCleanupPreview['pairing']
+  origin?: 'new-instance' | 'verified-backup' | 'owner-enrolled'
+  available: boolean
+  vault: string
+  database: string
+}

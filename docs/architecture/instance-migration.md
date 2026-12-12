@@ -552,7 +552,7 @@ and pairing requirements apply. Complete export still requires a trusted pair,
 a clean eligible snapshot and available staging space. No manifest, restore
 allowlist or SQLite schema change accompanies this workflow.
 
-## F1 pre-enrollment backup format (development)
+## F1 pre-enrollment backup format
 
 The pre-enrollment archive is a separate authenticated checkpoint, not a
 migration package. Its version-1 manifest uses the
@@ -572,5 +572,22 @@ attachment and directory identities are not those of the original Vault.
 Do not install it over a running instance or treat it as independently
 trusted historical pairing evidence.
 
-This layer does not expose browser download, perform Owner enrollment,
-rebind assets, or authorize replacement of either live store.
+Settings → Data & maintenance → Data Integrity shows the pairing state. Only
+an unpaired instance with a configured private work area can start Owner
+enrollment. Prefer verified historical evidence when available. Otherwise,
+confirm the exact current roots, pause external writers, generate and save the
+verified encrypted backup, then select that exact file and reauthenticate.
+The server checks the saved bytes by size and digest, repeats capture under
+maintenance, and compares both the file inventory and the typed SQLite rows.
+A changed or expired plan requires another backup. A valid plan reuses the
+existing durable pairing journal; crash recovery preserves its original ID
+and origin. Enrollment itself does not modify business records.
+
+An Owner enrollment records `owner-enrolled`, not `verified-backup`. A
+verified migration from that origin is version 5 (complete) or version 6
+(partial); versions 1–4 retain their existing interpretation. Version 6
+remains blocked from formal restore and uses exactly the existing omission
+allowlist. Complete restore preserves the original origin. A version-5
+migration package does not qualify as historical attachment rebind evidence.
+The standard browser download fallback is size-bounded; a browser that
+implements the native file picker can stream larger backups to disk.

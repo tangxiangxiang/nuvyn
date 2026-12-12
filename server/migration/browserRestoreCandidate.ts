@@ -101,7 +101,7 @@ export async function confirmBrowserRestore(workspace: Workspace, target: Target
   requireMigration(body, 'restore-confirmation-invalid')
   const manifest = checkedManifest(Buffer.from(body))
   requireMigration(!isPartialManifest(manifest), 'partial-package-not-restorable')
-  requireMigration(manifest.version === 3, 'storage-pairing-required')
+  requireMigration(manifest.version === 3 || manifest.version === 5, 'storage-pairing-required')
   requireMigration(manifest.packageId === packageId, 'restore-confirmation-invalid')
   requireMigration(JSON.stringify(await targetGenerations(target)) === JSON.stringify(generations), 'restore-target-changed')
   signal.throwIfAborted()

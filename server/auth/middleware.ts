@@ -1,3 +1,4 @@
+import { STORAGE_ENROLLMENT_APPLY } from '../../shared/dataIntegrity.js'
 import { DATA_REPAIR_ATTACHMENT_PLAN_PATH } from '../../shared/dataIntegrity.js'
 import { MIGRATION_OWNER_RESTORE_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_SETUP_PATH, MIGRATION_SETUP_RESTORE_PATH } from '../../shared/instanceMigration.js'
 import { LEDGER_VOICE_PATH } from '../../shared/ledgerVoice.js'
@@ -53,7 +54,7 @@ function requiresJsonBody(method: string, path: string): boolean {
   return !(
     (method === 'PUT' && /^\/api\/assets\/[^/]+$/.test(path))
     || (method === 'POST' && ORIGIN_REQUIRED_UPLOADS.has(path))
-    || (method === 'POST' && path === '/api/diary/attachments/stage')
+    || (method === 'POST' && (path === '/api/diary/attachments/stage' || path === STORAGE_ENROLLMENT_APPLY))
   )
 }
 

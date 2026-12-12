@@ -6,7 +6,7 @@ import { cutoverJournalExists, installCutover, publishCutoverGuard } from './cut
 import { configuredRestoreControl, recoverConfiguredCutover, type RestoreConfiguration } from './cutoverRuntime.js'
 import { requireMigration } from './errors.js'
 import { canonicalDir, copyNodes, requireCapacity, scan, separateRoots } from './inventory.js'
-import { withVerifiedCandidate, type Manifest } from './package.js'
+import { isPartialManifest, withVerifiedCandidate, type Manifest } from './package.js'
 import { rebindRestoreRoots, verifyInstalledRestore, type RestoreKeyEnvironment, type RestoreRoots } from './restore.js'
 
 // Do not infer crash durability from a successful fsync on tmpfs, network
@@ -115,8 +115,8 @@ async function withCutoverFence(options: CutoverOptions, input: string | undefin
     await Promise.all([roots.vault, roots.data].map(assertNoPendingCutover))
     old = await acquireInstanceWriterOwnership(roots.vault, roots.data, { refuseExisting: true })
     const report = await candidate(workspace, async (verified, manifest) => {
-      requireMigration(manifest.version !== 2 && manifest.version !== 4, 'partial-package-not-restorable')
-      requireMigration(manifest.version === 3, 'storage-pairing-required')
+      requireMigration(!isPartialManifest(manifest), 'partial-package-not-restorable')
+      requireMigration(manifest.version === 3 || manifest.version === 5, 'storage-pairing-required')
       const local: RestoreRoots = { vault: path.join(plan.vault.slot, 'incoming'), data: path.join(plan.data.slot, 'incoming') }
       for (const name of ['vault', 'data'] as const) {
         const slot = plan[name].slot

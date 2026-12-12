@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { NButton, NCheckbox, NPagination } from 'naive-ui'
 import type { DataIntegrityIssue, DataIntegrityReport, HistoricalCleanupPreview } from '../../../shared/dataIntegrity'
 import DataCleanupConfirmation from './DataCleanupConfirmation.vue'
+import StorageEnrollmentDialog from './StorageEnrollmentDialog.vue'
+import { readStorageEnrollment } from '../../lib/owner-enrollment'
+import type { StorageEnrollmentStatus } from '../../../shared/dataIntegrity'
 import { CLEANUP_MAX_ROWS, CLEANUP_PLAN, DATA_REPAIR_PLAN_PATH, DATA_REPAIR_CANDIDATES_PATH, type CleanupPlan, type NoteRepairCandidate } from '../../../shared/dataIntegrity'
 import { preflightMigrationExport } from '../../lib/instance-migration'
 import { inspectDataIntegrity, previewHistoricalCleanup, repairRequest } from '../../lib/data-integrity'
@@ -10,6 +13,28 @@ import { useI18n } from '../../composables/useI18n'
 
 const { t } = useI18n()
 const report = ref<DataIntegrityReport>()
+const storage = ref<StorageEnrollmentStatus>()
+const enrolling = ref(false)
+const statusRequest = new AbortController()
+async function refreshStorage() {
+  try {
+    const status = await readStorageEnrollment(statusRequest.signal)
+    if (!statusRequest.signal.aborted) storage.value = status
+  } catch {
+    if (!statusRequest.signal.aborted) storage.value = undefined
+  }
+}
+onMounted(refreshStorage)
+
+async function enrollmentFinished() {
+  enrolling.value = false
+  closeReview()
+  await refreshStorage()
+  if (statusRequest.signal.aborted) return
+  await inspect()
+  if (showCleanup.value) await inspect(1)
+}
+
 const busy = ref(false)
 const cleanup = ref<HistoricalCleanupPreview>()
 const showCleanup = computed(() => report.value?.issues.some(issue =>
@@ -152,6 +177,7 @@ function statusLabel(status: DataIntegrityIssue['status']): string {
 }
 
 onBeforeUnmount(() => {
+  statusRequest.abort()
   request?.abort()
   request = undefined
 })
@@ -161,6 +187,16 @@ onBeforeUnmount(() => {
   <section class="data-integrity" aria-labelledby="data-integrity-title">
     <h3 id="data-integrity-title">{{ t('data_integrity.title') }}</h3>
     <p>{{ t('data_integrity.read_only') }}</p>
+    <div v-if="storage" class="data-integrity-action" data-testid="storage-enrollment-status">
+      <span>{{ t('data_integrity.enrollment.title') }} · {{ t('data_integrity.enrollment.' + storage.state) }}
+        <template v-if="storage.origin === 'owner-enrolled'"> · {{ t('data_integrity.enrollment.owner-enrolled') }}</template>
+      </span>
+      <NButton v-if="storage.state === 'unpaired' && storage.available" :disabled="busy" @click="enrolling = true">
+        {{ t('data_integrity.enrollment.establish') }}
+      </NButton>
+    </div>
+    <StorageEnrollmentDialog v-if="enrolling && storage" :storage="storage" @close="enrolling = false" @done="enrollmentFinished" />
+
     <div class="data-integrity-action">
       <span>{{ report ? t('data_integrity.last_checked', { time: new Date(report.checkedAt).toLocaleString() }) : '' }}</span>
       <NButton type="primary" :loading="busy" :disabled="busy" @click="inspect()">

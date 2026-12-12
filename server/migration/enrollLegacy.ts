@@ -25,23 +25,29 @@ function databaseEvidence(root: string, signal: AbortSignal, checkpoint = false)
       requireMigration(db.pragma('journal_mode', { simple: true }) === 'delete', 'storage-pairing-checkpoint-database-not-standalone')
       checkDatabase(db)
     }
-    const digest = createHash('sha256')
-    const tables = [...Object.values(storageTables).flat(), 'sqlite_sequence']
-    for (const table of tables) {
-      const name = quote(table)
-      const columns = db.prepare('SELECT * FROM ' + name).columns().map(column => column.name)
-        .filter(column => checkpoint || table !== 'auth_sessions' || column !== 'revoked_at').map(quote).join(',')
-      digest.update(serialize([table, columns]))
-      for (const row of db.prepare(`SELECT ${columns} FROM ${name} ORDER BY ${columns}`).safeIntegers().raw().iterate()) {
-        signal.throwIfAborted()
-        const bytes = serialize(row)
-        const length = Buffer.alloc(4)
-        length.writeUInt32BE(bytes.length)
-        digest.update(length).update(bytes)
-      }
-    }
-    return digest.digest('hex')
+    return pairingDatabaseDigest(db, signal, checkpoint)
   } finally { db.close() }
+}
+
+/** Canonical typed rows. The Owner flow compares all rows, including auth.
+ * Legacy v1 evidence alone uses its established exporter exception. */
+export function pairingDatabaseDigest(db: Database.Database, signal: AbortSignal, preserveSessions = true) {
+  const digest = createHash('sha256')
+  const tables = [...Object.values(storageTables).flat(), 'sqlite_sequence']
+  for (const table of tables) {
+    const name = quote(table)
+    const columns = db.prepare('SELECT * FROM ' + name).columns().map(column => column.name)
+      .filter(column => preserveSessions || table !== 'auth_sessions' || column !== 'revoked_at').map(quote).join(',')
+    digest.update(serialize([table, columns]))
+    for (const row of db.prepare(`SELECT ${columns} FROM ${name} ORDER BY ${columns}`).safeIntegers().raw().iterate()) {
+      signal.throwIfAborted()
+      const bytes = serialize(row)
+      const length = Buffer.alloc(4)
+      length.writeUInt32BE(bytes.length)
+      digest.update(length).update(bytes)
+    }
+  }
+  return digest.digest('hex')
 }
 
 type Enrollment = { source: SnapshotSource; workspace: string; signal: AbortSignal }

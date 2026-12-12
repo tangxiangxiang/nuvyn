@@ -25,11 +25,12 @@ async function newOrigin() {
   return `http://127.0.0.1:${address.port}`
 }
 
-async function start(label: string, layout: 'legacy' | 'managed') {
+async function start(label: string, layout: 'legacy' | 'managed', prepare?: (directory: string) => Promise<void>) {
   const directory = path.join(root, label)
   await mkdir(path.join(directory, 'src', 'content'), { recursive: true })
   for (const name of ['data', 'control', 'work']) await mkdir(path.join(directory, name), { mode: 0o700 })
   await symlink(path.join(repo, 'dist'), path.join(directory, 'dist'), 'dir')
+  await prepare?.(directory)
   const origin = await newOrigin()
   const app = spawn(process.execPath, ['--import', import.meta.resolve('tsx'), path.join(repo, 'server/launch.ts')], {
     cwd: directory,
@@ -304,5 +305,68 @@ for (const width of [1280, 430]) {
     const verify = new Database(filename, { readonly: true })
     try { expect(verify.prepare('SELECT count(*) FROM note_image_identity').pluck().get()).toBe(2) }
     finally { verify.close() }
+  })
+}
+
+for (const width of [1280, 430]) {
+  test(`Unpaired legacy storage is enrolled only after saving and confirming a real backup at ${width}px`, async ({ page }) => {
+    test.setTimeout(90000)
+    const { default: Database } = await import('better-sqlite3')
+    const { applyMigrations } = await import('../server/db')
+    const target = await start('enroll-' + width, 'legacy', async directory => {
+      const db = new Database(path.join(directory, 'data/nuvyn.db'))
+      try {
+        db.transaction(() => applyMigrations(db))()
+        db.prepare("INSERT INTO documents(id,path,title,created_at,updated_at) VALUES ('legacy-note','inbox/gone','Missing',1,1)").run()
+      } finally { db.close() }
+    })
+    await setup(target.origin, sourceUsername, sourcePassword)
+    await page.setViewportSize({ width, height: 900 })
+    const theme = width === 430 ? 'dark' : 'light'
+    await page.addInitScript(value => {
+      localStorage.setItem('nuvyn.theme', value)
+      // Exercise the standard browser download fallback in Playwright.
+      Object.defineProperty(window, 'showSaveFilePicker', { value: undefined, configurable: true })
+    }, theme)
+    await page.goto(target.origin)
+    await signIn(page, sourceUsername, sourcePassword)
+    await page.getByTestId('account-button').filter({ visible: true }).first().click()
+    await page.getByTestId('account-settings').click()
+    const settings = page.locator('.settings-modal')
+    if (width === 430) await settings.locator('.settings-category-select').selectOption('maintenance')
+    else await settings.getByRole('button', { name: /^(数据与维护|Data & maintenance|Data and maintenance)$/i }).click()
+    await settings.getByRole('button', { name: /^(数据完整性|Data Integrity)$/i }).click()
+    const status = page.getByTestId('storage-enrollment-status')
+    await expect(status).toContainText(/尚未建立|Not established/)
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    await status.getByRole('button', { name: /建立配对|Establish pairing/ }).click()
+    const dialog = page.locator('.enrollment-form')
+    const downloadButton = dialog.getByRole('button', { name: /下载接管前备份|Download pre-enrollment backup/ })
+    await expect(downloadButton).toBeDisabled()
+    await dialog.getByRole('checkbox').nth(0).click()
+    await dialog.getByRole('checkbox').nth(1).click()
+    const passwords = dialog.locator('input[type=password]')
+    await passwords.nth(0).fill(sourcePassword)
+    await passwords.nth(1).fill(packagePassword)
+    await passwords.nth(2).fill(packagePassword)
+    const download = page.waitForEvent('download')
+    await downloadButton.click()
+    const backupFile = await (await download).path()
+    expect((await lstat(backupFile)).size).toBeGreaterThan(52)
+    await expect(status).toContainText(/尚未建立|Not established/)
+    await dialog.locator('input[type=file]').setInputFiles(backupFile)
+    await expect(passwords.first()).toHaveValue('')
+    await passwords.first().fill(sourcePassword)
+    const enroll = dialog.getByRole('button', { name: /建立配对|Establish pairing/ })
+    await expect(enroll).toBeDisabled()
+    await dialog.getByRole('checkbox').nth(0).click()
+    await dialog.getByRole('checkbox').nth(1).click()
+    await dialog.getByRole('checkbox').nth(2).click()
+    await enroll.click()
+    await expect(status).toContainText(/所有者接管|Owner enrollment/, { timeout: 20000 })
+    await expect(settings).toContainText(/inbox\/gone\.md/, { timeout: 20000 })
+    const db = new Database(path.join(target.directory, 'data/nuvyn.db'), { readonly: true })
+    try { expect(db.prepare("SELECT count(*) FROM documents WHERE id='legacy-note'").pluck().get()).toBe(1) }
+    finally { db.close() }
   })
 }

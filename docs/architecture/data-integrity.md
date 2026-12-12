@@ -284,10 +284,18 @@ may report missing bodies again. Never install it over a running instance.
 A scoped repair archive cannot replace a migration package or recover files.
 Only synthetic fixtures were cleaned during D3 development.
 
-## F1 enrollment boundary (development)
+## F1 enrollment boundary
 
-A fresh [pre-enrollment backup](instance-migration.md#f1-pre-enrollment-backup-format-development)
+A fresh [pre-enrollment backup](instance-migration.md#f1-pre-enrollment-backup-format)
 is for recovery only. It does not prove the historical relationship between
 the two stores or make any issue safe to clean. The archived rows and the
 subsequent Owner-authorized enrollment must each be checked independently;
 cleanup and migration retain their existing independent gates.
+
+
+The Owner enrollment flow is available only when both stores are genuinely
+unpaired. It uses the existing integrity allowlist for its recovery
+checkpoint, not the formal migration allowlist. A successful enrollment
+refreshes inspection and may enable review and cleanup, but every prior
+selection, reference, trash, identity, archive and authorization check still
+applies. No Note recovery or resource rebinding is implicit.

@@ -25,13 +25,13 @@ import {
 const FORMAT = 'nuvyn-instance'
 type ManifestBase = Omit<MigrationSnapshot, 'completeness' | 'integrity' | 'pairing'> & { format: typeof FORMAT; packageId: string }
 type CompleteManifest = (ManifestBase & { version: 1; pairing?: never })
-  | (ManifestBase & { version: 3; pairing: PairingIdentity })
+  | (ManifestBase & { version: 3 | 5; pairing: PairingIdentity })
 type PartialManifest = ManifestBase & { completeness: 'partial'; integrity: { issues: PartialIntegrityIssue[] } } &
-  ({ version: 2; pairing?: never } | { version: 4; pairing: PairingIdentity })
+  ({ version: 2; pairing?: never } | { version: 4 | 6; pairing: PairingIdentity })
 export type Manifest = CompleteManifest | PartialManifest
 
 export function isPartialManifest(manifest: Manifest): manifest is PartialManifest {
-  return manifest.version === 2 || manifest.version === 4
+  return manifest.version === 2 || manifest.version === 4 || manifest.version === 6
 }
 
 function checkedPartialIssues(value: unknown): value is { issues: PartialIntegrityIssue[] } {
@@ -59,9 +59,10 @@ export function checkedManifest(input: Buffer): Manifest {
   const parsed = JSON.parse(json) as Partial<Manifest>
   requireMigration(JSON.stringify(parsed) === json, 'noncanonical-package-manifest')
   const baseKeys = ['format', 'version', 'schemaVersion', 'packageId', 'snapshotAt', 'sourceVaultKey', 'historyVaultId', 'hiddenDirectoryBindings', 'entries']
-  const paired = parsed.version === 3 || parsed.version === 4
-  const partial = (parsed.version === 2 || parsed.version === 4) && parsed.completeness === 'partial' && checkedPartialIssues(parsed.integrity)
-  const complete = (parsed.version === 1 || parsed.version === 3) && !('completeness' in parsed) && !('integrity' in parsed)
+  const ownerEnrolled = parsed.version === 5 || parsed.version === 6
+  const paired = ownerEnrolled || parsed.version === 3 || parsed.version === 4
+  const partial = (parsed.version === 2 || parsed.version === 4 || parsed.version === 6) && parsed.completeness === 'partial' && checkedPartialIssues(parsed.integrity)
+  const complete = (parsed.version === 1 || parsed.version === 3 || parsed.version === 5) && !('completeness' in parsed) && !('integrity' in parsed)
   requireMigration(parsed?.format === FORMAT && (complete || partial) && parsed.schemaVersion === SCHEMA_VERSION
     && typeof parsed.packageId === 'string' && /^[a-f0-9-]{36}$/.test(parsed.packageId)
     && typeof parsed.snapshotAt === 'string' && Number.isFinite(Date.parse(parsed.snapshotAt))
@@ -69,7 +70,7 @@ export function checkedManifest(input: Buffer): Manifest {
     && (parsed.historyVaultId === null || typeof parsed.historyVaultId === 'string' && /^[a-f0-9-]{36}$/.test(parsed.historyVaultId))
     && Array.isArray(parsed.hiddenDirectoryBindings) && parsed.hiddenDirectoryBindings.length <= MAX_ENTRIES
     && Array.isArray(parsed.entries) && parsed.entries.length <= MAX_ENTRIES
-    && (paired ? isPairingIdentity(parsed.pairing) : !('pairing' in parsed))
+    && (paired ? isPairingIdentity(parsed.pairing) && (parsed.pairing.origin === 'owner-enrolled') === ownerEnrolled : !('pairing' in parsed))
     && Object.keys(parsed).every(key => baseKeys.includes(key) || paired && key === 'pairing' || partial && (key === 'completeness' || key === 'integrity'))
     && (complete || partial),
   'invalid-package-manifest')
@@ -357,10 +358,11 @@ export async function exportCapturedPackage(options: ExportOptions, source: Pick
     const { completeness, integrity, pairing, ...base } = snapshot
     requireMigration(completeness === 'partial' || pairing, 'storage-pairing-required')
     const head = { ...base, format: FORMAT, packageId: randomUUID() } as const
+    const ownerEnrolled = pairing?.origin === 'owner-enrolled'
     const manifest: Manifest = completeness === 'partial'
-      ? pairing ? { ...head, version: 4, pairing, completeness, integrity: integrity! }
+      ? pairing ? { ...head, version: ownerEnrolled ? 6 : 4, pairing, completeness, integrity: integrity! }
         : { ...head, version: 2, completeness, integrity: integrity! }
-      : { ...head, version: 3, pairing: pairing! }
+      : { ...head, version: ownerEnrolled ? 5 : 3, pairing: pairing! }
     const payloadBytes = manifest.entries.reduce((sum, e) => sum + (e.kind === 'file' ? e.size : 0), 0)
     await requireCapacity(outDir, payloadBytes + manifest.entries.length * 4096 + MAX_MANIFEST_BYTES)
     return privateJob(outDir, async partial => {

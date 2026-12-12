@@ -94,6 +94,12 @@ export async function downloadPreparedMigrationExport(
   if (!validExportBytes(job.bytes)) throw new InstanceMigrationError('invalid-download')
   if (!destination && job.bytes > MAX_BUFFERED_DOWNLOAD) throw new InstanceMigrationError('download-too-large')
   const response = await authFetch(MIGRATION_EXPORT_PATH, { signal, headers: { 'X-Nuvyn-Export-Id': job.jobId } })
+  await saveVerifiedDownload(response, job, destination, signal)
+}
+
+/** Enforce the same response and byte-count contract for a verified backup. */
+export async function saveVerifiedDownload(response: Response, job: Pick<PreparedMigrationExport, 'bytes' | 'filename'>,
+  destination: FileDestination | undefined, signal: AbortSignal): Promise<void> {
   if (response.status !== 200) {
     if (!response.ok) throw new InstanceMigrationError(await errorCode(response))
     await response.body?.cancel()
@@ -103,6 +109,10 @@ export async function downloadPreparedMigrationExport(
   const body = response.body
   if (!body) throw new InstanceMigrationError('invalid-download')
   const length = response.headers.get('Content-Length')
+  if (!validExportBytes(job.bytes) || !destination && job.bytes > MAX_BUFFERED_DOWNLOAD) {
+    await body.cancel()
+    throw new InstanceMigrationError(validExportBytes(job.bytes) ? 'download-too-large' : 'invalid-download')
+  }
   if (!/^application\/octet-stream(?:\s*;|$)/i.test(response.headers.get('Content-Type') ?? '')
     || (length !== null && (!/^\d+$/.test(length) || Number(length) !== job.bytes))) {
     await body.cancel()

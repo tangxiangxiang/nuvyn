@@ -215,7 +215,20 @@ export function captureLegacyEnrollmentEvidence(source: SourceRoots, db: Databas
 /** Offline evidence, not a package candidate; the caller holds both writer
  * leases and must compare it to a separately trusted checkpoint. */
 export async function captureLegacyCheckpointEvidence(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal) {
-  const storage = await captureStorage(source, workspaceJob, signal, connectionGuard(source, db, signal, () => {}), db)
+  return captureCheckpoint(source, db, workspaceJob, signal, connectionGuard(source, db, signal, () => {}))
+}
+
+/** Enrollment commit already holds the write barrier across both evidence
+ * collection and journal publication. Acquiring it again would self-deadlock. */
+export function captureQuiescedLegacyCheckpoint(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal) {
+  return captureCheckpoint(source, db, workspaceJob, signal, async work => {
+    requireMigration(await realpath(db.name) === path.join(await canonicalDir(source.data), DB_NAME), 'incorrect-live-database')
+    return work()
+  })
+}
+
+async function captureCheckpoint(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal, guard: CaptureGuard) {
+  const storage = await captureStorage(source, workspaceJob, signal, guard, db)
   const { root, vaultKey, vaultNodes, verifySourceUnchanged } = storage
   await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME), true)
   requireMigration(!await inspectSnapshotPairing(path.join(root, 'vault'), path.join(root, 'data')), 'storage-pairing-not-unpaired')

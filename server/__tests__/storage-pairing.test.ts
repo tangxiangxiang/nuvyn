@@ -85,22 +85,25 @@ describe('stable storage pairing', () => {
 
 
 describe('pairing process termination', () => {
-  for (const checkpoint of ['journal-committed', 'vault-published']) {
-    it('finishes the exact durable intent after killing the writer at ' + checkpoint, async () => fixture(async ({ vault, data, marker }) => {
+  for (const [checkpoint, origin] of [
+    ['journal-committed', 'new-instance'], ['vault-published', 'new-instance'],
+    ['journal-committed', 'owner-enrolled'], ['vault-published', 'owner-enrolled'],
+  ]) {
+    it('finishes the exact ' + origin + ' intent after killing the writer at ' + checkpoint, async () => fixture(async ({ vault, data, marker }) => {
       const filename = path.join(data, 'pairing-test.db')
       const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
         import Database from 'better-sqlite3';
         import { enrollStoragePairing } from './server/migration/pairing.ts';
-        const [filename, vault, data, checkpoint] = process.argv.slice(1);
+        const [filename, vault, data, checkpoint, origin] = process.argv.slice(1);
         const db = new Database(filename);
         db.pragma('journal_mode = WAL');
         db.exec('CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-        await enrollStoragePairing(db, vault, data, 'new-instance', async (step) => {
+        await enrollStoragePairing(db, vault, data, origin, async (step) => {
           if (step !== checkpoint) return;
           console.log('ready');
           await new Promise(() => setInterval(() => {}, 1000));
-        });
-      `, filename, vault, data, checkpoint], { stdio: ['ignore', 'pipe', 'pipe'] })
+        }, origin === 'owner-enrolled' ? { verifyFilesystem: async () => {}, assertDatabaseUnchanged: () => {} } : undefined);
+      `, filename, vault, data, checkpoint, origin], { stdio: ['ignore', 'pipe', 'pipe'] })
       const lines = createInterface({ input: child.stdout })
       let stderr = ''
       child.stderr.on('data', chunk => { stderr += chunk })
@@ -121,6 +124,7 @@ describe('pairing process termination', () => {
       const db = new Database(filename, { fileMustExist: true })
       try {
         const intent = JSON.parse(db.prepare('SELECT value FROM settings WHERE key = ?').pluck().get('storage.pairing.pending') as string)
+        expect(intent.identity.origin).toBe(origin)
         expect(await inspectStoragePairing(db, vault)).toEqual({ state: 'incomplete' })
         await prepareStoragePairingForStartup(vault, data, filename, () => {
           throw new Error('startup recovery must not run application database initialization')
