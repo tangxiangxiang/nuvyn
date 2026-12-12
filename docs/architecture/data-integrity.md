@@ -59,11 +59,10 @@ historical, unverified and unrecoverable states. Severity is advisory; a
 
 ## Repair boundary
 
-The Settings interface currently supports inspection only. The authenticated
-repair API below supports selected missing Note bodies and individually proven
-active Note image registrations. There are no automatic cleanup actions or
-“fix all” operation. Unverified missing Notes and foreign Vault registrations
-remain untouched.
+Settings supports inspection, recovery of verified missing Note bodies and
+explicit archival removal. The repair API also supports rebind of individually
+proven active Note images. Inspection never schedules a mutation. Unpaired
+storage allows inspection only for these operations.
 
 A clean scan does not prove that the configured Vault and database are the
 intended pair. Phase C initializes verified pairing only for fresh roots,
@@ -188,7 +187,7 @@ file generation, active references or database evidence invalidate the
 preview. v1, partial packages, unpaired instances and unauthenticated backups
 are not evidence for this action. The repair backup is not a migration
 package and cannot replace either store. There is no automatic rollback
-action or historical-row cleanup; no operation guesses an old Vault from a
+action. Rebind never removes unrelated registrations or guesses an old Vault from a
 path digest. Re-run inspection after applying. Any remaining foreign
 registrations continue to block complete and partial export.
 
@@ -206,3 +205,81 @@ The resulting database copy contains the original registration. The input
 database and image files are preserved. Review the copy in isolation. A stale
 registration or conflicting trash record blocks recovery. Reversing a rebind
 restores the former Vault key and can reintroduce its integrity finding.
+
+## D3 archival removal
+
+Open Settings → Data & maintenance → Data Integrity. Inspect, then open the
+cleanup preview. The session owns a five-minute review. Each page lists up
+to 50 rows per category. No selection is implicit. Select individual rows,
+the visible page, or explicitly select an entire category across pages.
+For more than 2,000 records or 1 MiB of plaintext, select fewer pages and
+complete each batch with its own fresh plan and saved file. An incomplete
+review (including the 5,000-row limit per category) cannot authorize cleanup.
+
+### Eligibility and protected records
+
+Verified obsolete cleanup would require affirmative evidence of invalidation.
+No existing evidence source establishes that for an entire foreign registry.
+D3 offers **Owner-approved archival removal** only. Absence from the current
+Vault, another path hash, age, lack of current references and migration
+blockage do not establish that a record has lost its value. Inspect the
+original storage and historical backups first. For an existing image with
+reliable historical evidence, use the separate rebind protocol above.
+
+A verified pair, History UUID, safe workspace, complete inspection, current
+schema, valid SQLite integrity and no pending operations are required. Current
+identities, physical matches, shared paths or IDs, trash associations including
+restored entries, current references, malformed identities and incomplete
+reference coverage cannot be selected for image removal. The reference index
+covers current saved sources. It cannot certify offline copies, historical
+bodies, unsaved buffers or the contents of missing Notes. No image is deleted.
+
+For missing Notes, check verified Git candidates first. A candidate offers
+body restoration. A missing candidate means this check found no verified
+source. Search external backups before giving up recovery. Missing parents,
+possible moves, ambiguous identities, historical revisions or tombstones,
+migration provenance, tag undo dependencies and linked AI sessions prevent
+metadata deletion. The existing domain operation records a generation tombstone,
+deletes the exact Note and cascades its tag links and derived embedding.
+Shared tags and ID-bound visibility remain. The archive contains the original
+document fields, visibility and association IDs with tag identities.
+Embeddings are derived and can be rebuilt. No Markdown or Git content is written
+by cleanup.
+
+### Execution and recovery
+
+All three POST requests below require a valid Owner session and allowed Origin.
+The server independently inspects the exact selection at each stage.
+
+1. `/api/data-integrity/cleanup/plan` accepts the review ID and an explicit
+   list of row digests. A separate five-minute plan binds the user, session,
+   storage generations, pair, History identity, protection checks, exact rows
+   and impact. The service retains up to 16 live plans.
+2. `/api/data-integrity/cleanup/backup` requires the plan, Owner password,
+   explicit consent, paused external writers and a distinct backup password.
+   The repair workspace encrypts and independently decrypts the v2 payload
+   and compares it byte for byte. Save the returned file and password securely.
+   Download alone cannot demonstrate durable storage on the client.
+3. `/api/data-integrity/cleanup/apply` requires renewed Owner verification,
+   confirmation of the saved archive and its exact bytes. Revalidation runs
+   under exclusive maintenance admission and Vault locks. SQLite IMMEDIATE
+   protects the batch, exact image field comparisons, Note checks, retained
+   registrations, trash and final database checks. Failure rolls back the
+   batch. Success consumes the plan. After an interrupted response inspect
+   again before planning any further changes.
+
+For offline recovery use a stopped copy of the post-cleanup database with
+its paired Vault. Supply a protected password line on stdin. Choose a new
+directory outside both storage roots.
+
+```sh
+node --import tsx scripts/recover-cleanup-copy.ts /copy/data/nuvyn.db /copy/vault /backup/cleanup.nuvyn-repair /review/restored < /private/backup-password
+```
+
+The command supports image-only v1 and mixed v2 archives. It uses the SQLite
+backup API, checks pairing and History identity, refuses collisions and
+verifies the restored rows and database. For Notes the exact deletion
+tombstone, retained tags and visibility must still match. The new database
+may report missing bodies again. Never install it over a running instance.
+A scoped repair archive cannot replace a migration package or recover files.
+Only synthetic fixtures were cleaned during D3 development.

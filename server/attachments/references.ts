@@ -610,6 +610,19 @@ export class AttachmentReferenceIndex {
     }
   }
 
+  /** Conservative for cleanup on case-insensitive filesystems and for
+   * references that use the same image ID with a different extension. */
+  protectedImageIds(): Set<string> | null {
+    const snapshot = this.snapshot
+    if (!snapshot || this.isSnapshotStale() || snapshot.coverage !== 'complete') return null
+    const ids = new Set<string>()
+    for (const key of snapshot.referencesByResource.keys()) {
+      const match = /^vault-file:attachments\/images\/([a-f0-9-]+)\./i.exec(key)
+      if (match) ids.add(match[1]!.toLowerCase())
+    }
+    return ids
+  }
+
   getCatalogProjection(): AttachmentCatalogReferenceProjection | null {
     const snapshot = this.snapshot
     if (!snapshot && !this.activePromise && !this.lastRefreshFailed) return null

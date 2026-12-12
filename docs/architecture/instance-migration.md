@@ -537,3 +537,17 @@ another replacement over a retained cutover journal. This checkpoint does not
 claim production acceptance or automatic reclamation of orphan slots interrupted
 before journal publication; the existing cutover refuses to adopt unknown
 slots. Installations should continue to take independent backups.
+
+## Eligibility after archival removal
+
+[Data Integrity cleanup](data-integrity.md#d3-archival-removal) is an explicit
+Owner operation outside export. A review, a repair archive or a successful
+cleanup never grants export permission. Settings repeats inspection and
+migration preflight after a confirmed operation. A failed preflight leaves
+eligibility unknown. Export still rechecks the captured snapshot independently.
+
+Foreign registrations, including protected ones, still block both export modes.
+With only supported missing resources remaining, the existing partial rules
+and pairing requirements apply. Complete export still requires a trusted pair,
+a clean eligible snapshot and available staging space. No manifest, restore
+allowlist or SQLite schema change accompanies this workflow.

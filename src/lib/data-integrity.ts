@@ -20,3 +20,14 @@ export async function previewHistoricalCleanup(page: number, signal: AbortSignal
   }
   return response.json() as Promise<HistoricalCleanupPreview>
 }
+
+export async function repairRequest(url: string, input: object, signal: AbortSignal) {
+  const response = await authFetch(url, {
+    method: 'POST', signal, cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+  })
+  if (!response.ok) {
+    const body = await response.json().catch(() => null)
+    throw new Error(body?.code ?? 'data-repair-failed')
+  }
+  return response
+}

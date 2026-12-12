@@ -1,9 +1,10 @@
 import { lstat, mkdir, readFile, realpath, rm, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import Database from 'better-sqlite3'
-import { DATA_REPAIR_MAX_BACKUP_BYTES } from '../shared/dataIntegrity.js'
+import { DATA_REPAIR_MAX_BACKUP_BYTES, CLEANUP_MAX_ROWS } from '../shared/dataIntegrity.js'
 import { managedNoteImage } from './attachments/managedNoteImage.js'
 import { attachmentVaultKey } from './attachments/storageIdentity.js'
+import { restoreCleanupNote, type ArchivedNote } from './dataCleanupNotes.js'
 import { createVerifiedRepairBackup } from './dataRepairBackup.js'
 import { readExistingNuvynVaultId } from './history/git.js'
 import { authenticateArchive, ENVELOPE_OVERHEAD_BYTES } from './migration/envelope.js'
@@ -13,15 +14,21 @@ import { separateRoots } from './migration/inventory.js'
 import type { MigrationWorkspace } from './migration/onlineWorkspace.js'
 import { isPairingIdentity, verifyStoragePairing, type PairingIdentity } from './migration/pairing.js'
 
-type Registration = {
+export type Registration = {
   vault_key: string; path: string; resource_id: string; mime_type: string; byte_size: number;
   sha256: string; dev: string; ino: string; mtime: string
 }
-type Archive = {
+
+export type CleanupArchive = {
+  format: 'nuvyn-historical-image-cleanup'; version: 2; planId: string; deletedAt: number
+  basis: 'owner-approved-archival-removal'; notes: ArchivedNote[]
+  pairing: PairingIdentity; history: string; registrations: Registration[]
+}
+type Archive = CleanupArchive | {
   format: 'nuvyn-historical-image-cleanup'; version: 1;
   pairing: PairingIdentity; history: string; registrations: Registration[]
 }
-const MAX_ROWS = 2000
+
 const KEY = /^[a-f0-9]{64}$/
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i
 const FIELDS = ['vault_key', 'path', 'resource_id', 'mime_type', 'byte_size', 'sha256', 'dev', 'ino', 'mtime'] as const
@@ -30,10 +37,13 @@ function sameRegistration(left: Registration | undefined, right: Registration) {
   return !!left && FIELDS.every(field => left[field] === right[field])
 }
 
-function validateArchive(archive: Archive, currentVaultKey: string) {
-  requireMigration(archive?.format === 'nuvyn-historical-image-cleanup' && archive.version === 1
+export function validateArchive(archive: Archive, currentVaultKey: string) {
+  requireMigration(archive?.format === 'nuvyn-historical-image-cleanup' && (archive.version === 1 || (archive.version === 2
+      && UUID.test(archive.planId) && archive.basis === 'owner-approved-archival-removal'
+      && Number.isSafeInteger(archive.deletedAt) && Array.isArray(archive.notes)))
     && isPairingIdentity(archive.pairing) && typeof archive.history === 'string' && UUID.test(archive.history)
-    && Array.isArray(archive.registrations) && archive.registrations.length > 0 && archive.registrations.length <= MAX_ROWS,
+    && Array.isArray(archive.registrations) && archive.registrations.length + (archive.version === 2 ? archive.notes.length : 0) <= CLEANUP_MAX_ROWS
+    && (archive.registrations.length > 0 || (archive.version === 2 && archive.notes.length > 0)),
   'data-cleanup-invalid-backup')
   const ids = new Set<string>()
   for (const row of archive.registrations) {
@@ -98,15 +108,23 @@ async function restoreArchivedRows(options: {
   await binding(db, vault, archive)
   signal.throwIfAborted()
   return db.transaction(() => {
-    const exists = db.prepare('SELECT 1 FROM note_image_identity WHERE path=? COLLATE NOCASE OR resource_id=? COLLATE NOCASE LIMIT 1')
+    const exists = db.prepare(`SELECT 1 FROM note_image_identity WHERE path=? COLLATE NOCASE OR resource_id=? COLLATE NOCASE
+      UNION ALL SELECT 1 FROM assets WHERE id=? COLLATE NOCASE LIMIT 1`)
     const trash = db.prepare('SELECT 1 FROM attachment_trash WHERE path=? COLLATE NOCASE OR resource_id=? COLLATE NOCASE LIMIT 1')
     const insert = db.prepare('INSERT INTO note_image_identity (' + FIELDS.join(',') + ') VALUES (' + FIELDS.map(field => '@' + field).join(',') + ')')
     const lookup = db.prepare('SELECT * FROM note_image_identity WHERE vault_key=? AND path=?')
     for (const row of archive.registrations) {
       signal.throwIfAborted()
-      requireMigration(!exists.get(row.path, row.resource_id) && !trash.get(row.path, row.resource_id), 'data-repair-plan-stale')
+      requireMigration(!exists.get(row.path, row.resource_id, row.resource_id) && !trash.get(row.path, row.resource_id), 'data-repair-plan-stale')
       requireMigration(insert.run(row).changes === 1
         && sameRegistration(lookup.get(row.vault_key, row.path) as Registration | undefined, row), 'data-repair-restore-verification-failed')
+    }
+    if (archive.version === 2) {
+      for (const note of archive.notes) {
+        signal.throwIfAborted()
+        restoreCleanupNote(db, note, archive.deletedAt)
+      }
+      return archive.registrations.length + archive.notes.length
     }
     return archive.registrations.length
   }).immediate()

@@ -42,6 +42,10 @@ export type SnapshotSource = {
   offlineConfirmed: boolean
 }
 
+export function scanSourceVault(vault: string, signal: AbortSignal) {
+  return scan(vault, (name, kind) => classifyVault(name, kind, true), signal)
+}
+
 function classifyVault(name: string, kind: 'file' | 'directory', source: boolean) {
   if (name === OWNERSHIP && source) return 'exclude'
   requireMigration(name !== TAKEOVER && name !== OWNERSHIP, 'source-owner-state-unresolved')
@@ -152,7 +156,7 @@ export async function validateSnapshot(root: string, entries: Entry[], sourceVau
 /** Estimate the payload size without hashing file contents. The capture path
  * repeats full inventory and capacity checks before publishing anything. */
 export async function estimateSnapshotPayloadBytes(vault: string, data: string, signal: AbortSignal): Promise<number> {
-  const vaultNodes = await scan(vault, (name, kind) => classifyVault(name, kind, true), signal)
+  const vaultNodes = await scanSourceVault(vault, signal)
   const dataNodes = await scan(data, (name, kind) => classifyData(name, kind, true), signal)
   const bytes = [...vaultNodes, ...dataNodes].reduce((total, node) => total + (node.kind === 'file' ? Number(node.stat.size) : 0), 0)
   requireMigration(Number.isSafeInteger(bytes) && bytes <= MAX_BYTES, 'size-limit')

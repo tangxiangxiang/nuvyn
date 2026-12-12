@@ -12,7 +12,7 @@ import { captureHistoricalCleanupReview, historicalCleanupPage } from '../dataCl
 type Env = { Variables: { authSessionId: number } }
 const routes = new Hono<Env>()
 
-// Keep a bounded, session-owned, read-only snapshot for pagination. A future
+// Keep a bounded, session-owned, read-only snapshot for pagination. Every
 // apply must independently revalidate current evidence; this is not authority.
 const REVIEW_TTL_MS = 5 * 60_000
 let review: {
@@ -20,6 +20,13 @@ let review: {
   vault: string; data: string; expiresAt: number
   result: Awaited<ReturnType<typeof captureHistoricalCleanupReview>>
 } | undefined
+
+export function matchesReview(sessionId: number, id: string, ids: string[]) {
+  if (!review || review.id !== id || review.sessionId !== sessionId || review.auth !== getAuthRuntime()
+    || review.vault !== CONTENT_DIR || review.data !== getDataDir() || performance.now() >= review.expiresAt) return false
+  const available = new Set([...review.result.foreignImages.items, ...review.result.missingNotes.items].map(row => row.selection))
+  return ids.every(key => available.has(key))
+}
 
 const inspect: Handler<Env> = async c => {
   c.header('Cache-Control', 'no-store')

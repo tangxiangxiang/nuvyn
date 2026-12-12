@@ -2,11 +2,13 @@ export const DATA_INTEGRITY_PATH = '/api/data-integrity/inspect'
 export const DATA_CLEANUP_PREVIEW_PATH = '/api/data-integrity/cleanup/preview'
 
 export interface HistoricalCleanupPreview {
-  missingNotes: { total: number; items: Array<{ resource: string; tagCount: number }> }
+  protectedCount?: number
+  missingNotes: { total: number; items: Array<{ resource: string; tagCount: number; selection?: string; recoverable?: boolean }> }
   foreignImages: { total: number; items: Array<{
+    selection?: string
     vaultKey: string
     resource: string | null
-    protection: 'current-registration' | 'current-reference' | 'trash-registration' | 'invalid-registration' | 'review-required'
+    protection: 'current-registration' | 'current-reference' | 'trash-registration' | 'invalid-registration' | 'review-required' | 'conflict' | 'coverage' | 'physical'
   }> }
   reviewId: string
   page: number
@@ -106,3 +108,9 @@ export interface AttachmentRebindPlan {
   backupRequired: true
   appliesChanges: false
 }
+
+export const CLEANUP_MAX_ROWS = 2000
+export const CLEANUP_PLAN = '/api/data-integrity/cleanup/plan'
+export const CLEANUP_BACKUP = '/api/data-integrity/cleanup/backup'
+export const CLEANUP_APPLY = '/api/data-integrity/cleanup/apply'
+export type CleanupPlan = { id: string; notes: number; images: number; expiresAt: number }

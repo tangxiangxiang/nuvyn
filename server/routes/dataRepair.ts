@@ -1,5 +1,7 @@
 import { Hono, type Handler } from 'hono'
-import { DATA_REPAIR_ATTACHMENT_PLAN_PATH, DATA_REPAIR_ATTACHMENT_BACKUP_PATH, DATA_REPAIR_ATTACHMENT_APPLY_PATH, DATA_REPAIR_APPLY_PATH, DATA_REPAIR_BACKUP_PATH, DATA_REPAIR_CANDIDATES_PATH, DATA_REPAIR_MAX_BACKUP_BYTES, DATA_REPAIR_PLAN_PATH } from '../../shared/dataIntegrity.js'
+import { applyCleanup, backupCleanup, planCleanup } from '../dataCleanup.js'
+import { matchesReview } from './dataIntegrity.js'
+import { CLEANUP_MAX_ROWS, CLEANUP_PLAN, CLEANUP_BACKUP, CLEANUP_APPLY, DATA_REPAIR_ATTACHMENT_PLAN_PATH, DATA_REPAIR_ATTACHMENT_BACKUP_PATH, DATA_REPAIR_ATTACHMENT_APPLY_PATH, DATA_REPAIR_APPLY_PATH, DATA_REPAIR_BACKUP_PATH, DATA_REPAIR_CANDIDATES_PATH, DATA_REPAIR_MAX_BACKUP_BYTES, DATA_REPAIR_PLAN_PATH } from '../../shared/dataIntegrity.js'
 import { assertJsonContentType, readBoundedBody } from '../apiBody.js'
 import { ApiRequestError, apiErrorResponse } from '../apiErrors.js'
 import { getAuthRuntime } from '../auth/runtime.js'
@@ -23,7 +25,7 @@ const invalidRequest = () => new ApiRequestError('data-repair-invalid-request', 
 
 async function body(request: Request, signal: AbortSignal): Promise<Record<string, unknown>> {
   assertJsonContentType(request)
-  const max = [DATA_REPAIR_APPLY_PATH, DATA_REPAIR_ATTACHMENT_APPLY_PATH].includes(new URL(request.url).pathname) ? Math.ceil(DATA_REPAIR_MAX_BACKUP_BYTES * 4 / 3) + 8192 : 8192
+  const max = [CLEANUP_PLAN, CLEANUP_APPLY, DATA_REPAIR_APPLY_PATH, DATA_REPAIR_ATTACHMENT_APPLY_PATH].includes(new URL(request.url).pathname) ? Math.ceil(DATA_REPAIR_MAX_BACKUP_BYTES * 4 / 3) + 8192 : 8192
   const bytes = await readBoundedBody(request, max, 'data-repair-request-too-large', 'Repair request is too large.', signal)
   try {
     const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
@@ -55,7 +57,8 @@ const prepare: Handler<Env> = async c => {
     return lookup.status === 'valid' && lookup.user?.id === owner.user
   }
   const uploading = c.req.path === DATA_REPAIR_ATTACHMENT_PLAN_PATH
-  const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(uploading ? 5 * 60_000 : 45_000)])
+  const cleanup = [CLEANUP_PLAN, CLEANUP_BACKUP, CLEANUP_APPLY].includes(c.req.path)
+  const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(uploading || cleanup ? 5 * 60_000 : 45_000)])
   c.header('Cache-Control', 'no-store')
   try {
     requireMigration(auth && sessionValid(), 'auth-session-required')
@@ -86,6 +89,13 @@ const prepare: Handler<Env> = async c => {
       } finally { password.fill(0) }
     }
     const input = await body(c.req.raw, signal)
+    if (c.req.path === CLEANUP_PLAN) {
+      const { reviewId, ids } = input
+      if (Object.keys(input).length !== 2 || typeof reviewId !== 'string' || !Array.isArray(ids)
+        || !ids.length || ids.length > CLEANUP_MAX_ROWS || ids.some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))) throw invalidRequest()
+      requireMigration(matchesReview(owner.session, reviewId, ids), 'data-repair-plan-stale')
+      return c.json(await planCleanup({ source, owner, signal, sessionValid }, ids))
+    }
     if (c.req.path === DATA_REPAIR_PLAN_PATH) {
       const { issueId, resource, ...extra } = input
       if (Object.keys(extra).length || typeof issueId !== 'string' || !/^[a-f0-9]{24}$/.test(issueId)
@@ -110,13 +120,15 @@ const prepare: Handler<Env> = async c => {
     requireMigration(workspace, 'data-repair-backup-unavailable')
     const authorize = () => auth.service.reauthenticateOwner(owner.user, owner.session, ownerPassword, signal)
     const applyingAttachment = c.req.path === DATA_REPAIR_ATTACHMENT_APPLY_PATH
+    const applyingCleanup = c.req.path === CLEANUP_APPLY
     const backingAttachment = c.req.path === DATA_REPAIR_ATTACHMENT_BACKUP_PATH
-    if ((applyingAttachment || backingAttachment) && commitSha !== undefined) throw invalidRequest()
-    if (c.req.path === DATA_REPAIR_APPLY_PATH || applyingAttachment) {
-      if (backupSaved !== true || backupPassword !== undefined || (!applyingAttachment && !commitSha) || typeof savedBackup !== 'string'
+    if ((cleanup || applyingAttachment || backingAttachment) && commitSha !== undefined) throw invalidRequest()
+    if (c.req.path === DATA_REPAIR_APPLY_PATH || applyingAttachment || applyingCleanup) {
+      if (backupSaved !== true || backupPassword !== undefined || (c.req.path === DATA_REPAIR_APPLY_PATH && !commitSha) || typeof savedBackup !== 'string'
         || !/^[A-Za-z0-9+/]+={0,2}$/.test(savedBackup) || savedBackup.length % 4 !== 0) throw invalidRequest()
       const backup = Buffer.from(savedBackup, 'base64')
       requireMigration(backup.toString('base64') === savedBackup, 'data-repair-backup-mismatch')
+      if (applyingCleanup) return c.json(await applyCleanup({ ...scope, backup, authorize }))
       if (applyingAttachment) return c.json(await rebind.apply({ ...scope, backup, authorize }))
       if (!commitSha) throw invalidRequest()
       return c.json(await preparation.restore({ ...scope, workspace, backup, commitSha, authorize }))
@@ -125,13 +137,13 @@ const prepare: Handler<Env> = async c => {
       || ownerPassword === backupPassword || [...backupPassword].length < 12 || Buffer.byteLength(backupPassword) > 1024) throw invalidRequest()
     const password = Buffer.from(backupPassword, 'utf8')
     try {
-      const backup = backingAttachment
+      const backup = cleanup ? await backupCleanup({ ...scope, workspace, password, authorize }) : backingAttachment
         ? await rebind.backup({ ...scope, workspace, password, authorize })
         : await preparation.backup({ ...scope, workspace, password, commitSha, authorize })
       requireMigration(sessionValid(), 'auth-session-required')
       return c.body(new Uint8Array(backup), 200, {
         'Content-Type': 'application/octet-stream', 'Content-Length': String(backup.length),
-        'Content-Disposition': 'attachment; filename="nuvyn-' + (backingAttachment ? 'attachment-rebind-' : 'note-repair-') + planId + '.nuvyn-repair"',
+        'Content-Disposition': 'attachment; filename="nuvyn-' + (cleanup ? 'cleanup-' : backingAttachment ? 'attachment-rebind-' : 'note-repair-') + planId + '.nuvyn-repair"',
         'X-Content-Type-Options': 'nosniff',
       })
     } finally { password.fill(0) }
@@ -157,5 +169,9 @@ routes.post(DATA_REPAIR_APPLY_PATH, prepare)
 routes.post(DATA_REPAIR_ATTACHMENT_PLAN_PATH, prepare)
 routes.post(DATA_REPAIR_ATTACHMENT_BACKUP_PATH, prepare)
 routes.post(DATA_REPAIR_ATTACHMENT_APPLY_PATH, prepare)
+
+routes.post(CLEANUP_PLAN, prepare)
+routes.post(CLEANUP_BACKUP, prepare)
+routes.post(CLEANUP_APPLY, prepare)
 
 export default routes
