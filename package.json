@@ -28,7 +28,8 @@
     "lint:brand": "node scripts/check-brand-residue.mjs",
     "lint:icons": "tsx scripts/icon-lint.ts --allow-file=src/components/MarkMap.vue --allow-file=src/components/Mermaid.vue",
     "lint:icons:strict": "tsx scripts/icon-lint.ts --strict --allow-file=src/components/MarkMap.vue --allow-file=src/components/Mermaid.vue",
-    "generate:emoji": "node scripts/generate-emoji-data.mjs"
+    "generate:emoji": "node scripts/generate-emoji-data.mjs",
+    "migration:offline": "node --import tsx server/migration/cli.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.102.0",
@@ -69,6 +70,7 @@
     "react-dom": "^18.3.1",
     "shiki": "^4.4.3",
     "svg-pan-zoom": "^3.6.2",
+    "tar-stream": "3.1.7",
     "tsx": "^4.22.4",
     "vue": "^3.5.34",
     "vue-router": "^4.4.5",
@@ -82,6 +84,7 @@
     "@types/react": "^18.3.31",
     "@types/react-dom": "^18.3.7",
     "@types/svg-pan-zoom": "^3.4.0",
+    "@types/tar-stream": "3.1.4",
     "@vitejs/plugin-vue": "^6.0.6",
     "@vue/test-utils": "^2.4.10",
     "@vue/tsconfig": "^0.9.1",

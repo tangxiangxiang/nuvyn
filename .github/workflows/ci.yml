@@ -180,7 +180,7 @@ jobs:
             node-version: 22
           - os: windows-latest
             node-version: 24
-          - os: macos-latest
+          - os: macos-26-intel
             node-version: 24
     name: platform-compatibility (${{ matrix.os }}, Node ${{ matrix.node-version }})
     runs-on: ${{ matrix.os }}
@@ -201,6 +201,22 @@ jobs:
 
       - name: Run platform compatibility smoke
         run: npm run test:platform-smoke
+
+      - name: Validate offline, online and staged migration on this platform
+        # Real scrypt + copied SQLite/Git are intentionally used. Serialize
+        # the migration suites to avoid competing KDF and filesystem workers.
+        run: node node_modules/vitest/vitest.mjs run --maxWorkers=1 server/__tests__/instance-migration.test.ts server/__tests__/online-migration.test.ts server/__tests__/storage-pairing.test.ts
+
+      - name: Validate zero-configuration export via the real Vite server
+        run: node --import tsx scripts/migration-vite-export-smoke.mjs --default-workspace
+
+      - name: Validate export via the real Windows Vite server
+        if: runner.os == 'Windows'
+        run: node --import tsx scripts/migration-vite-export-smoke.mjs
+
+      - name: Validate isolated cutover and crash recovery
+        if: runner.os == 'Linux'
+        run: node node_modules/vitest/vitest.mjs run --maxWorkers=1 server/__tests__/migration-cutover.test.ts
 
   tags-scale:
     runs-on: ubuntu-latest
@@ -255,6 +271,14 @@ jobs:
           grep -F 'NUVYN_PUBLIC_ORIGIN: http://127.0.0.1:43123' <<<"$widened"
           explicit="$(NUVYN_PORT=43123 NUVYN_PUBLIC_ORIGIN=https://nuvyn.example.com docker compose config)"
           grep -F 'NUVYN_PUBLIC_ORIGIN: https://nuvyn.example.com' <<<"$explicit"
+          production="$(NUVYN_IMAGE=nuvyn-ci-smoke docker compose -f compose.production.yml config)"
+          grep -F 'NUVYN_STORAGE_LAYOUT: legacy' <<<"$production"
+          grep -F 'NUVYN_MIGRATION_WORK_DIR: /app/migration/work' <<<"$production"
+          grep -F 'target: /app/migration' <<<"$production"
+          managed="$(NUVYN_IMAGE=nuvyn-ci-smoke NUVYN_STORAGE_LAYOUT=managed docker compose -f compose.production.yml config)"
+          grep -F 'NUVYN_STORAGE_LAYOUT: managed' <<<"$managed"
+          grep -F 'target: /app/src/content' <<<"$managed"
+          grep -F 'target: /app/data' <<<"$managed"
 
       - name: Verify Docker build context exclusions
         shell: bash
@@ -263,6 +287,7 @@ jobs:
           grep -Fx 'src/content/' .dockerignore
           grep -Fx 'backups/' .dockerignore
           grep -Fx 'data/' .dockerignore
+          grep -Fx '/.nuvyn-migration/' .dockerignore
 
       - name: Build production image
         run: docker build . -t nuvyn-ci-smoke
@@ -281,6 +306,16 @@ jobs:
           set -euo pipefail
           DOCKER_IMAGE=nuvyn-ci-smoke \
             npm run test:deployment-vault-lifecycle
+
+      - name: Verify standard Compose migration workspace and real export
+        env:
+          DOCKER_IMAGE: nuvyn-ci-smoke
+        run: bash scripts/migration-compose-workspace-smoke.sh
+
+      - name: Run isolated offline, online, staged migration and cutover smoke
+        env:
+          DOCKER_IMAGE: nuvyn-ci-smoke
+        run: bash scripts/migration-docker-smoke.sh
 
       - name: Install locked dependencies for Note Bundle test harness
         run: npm ci
@@ -311,6 +346,11 @@ jobs:
 
       - name: Run dedicated authentication browser smoke
         run: npm run test:e2e:auth
+
+      - name: Build and run production migration browser tests
+        run: |
+          npm run build
+          npx playwright test --config playwright.migration.config.ts
 
       - name: Upload authentication browser failure evidence
         if: failure()

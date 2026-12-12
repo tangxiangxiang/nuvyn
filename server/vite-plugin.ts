@@ -1,3 +1,10 @@
+import { prepareStoragePairingForStartup } from './migration/pairing.js'
+import { migrationControlPath, resolveManagedStorage } from './storageLayout.js'
+import { MIGRATION_SETUP_PATH } from '../shared/instanceMigration.js'
+import { acquireRuntimeInstanceWriterOwnership } from './migration/cutoverRuntime.js'
+import { isOnlineExportControl } from './migration/barrier.js'
+import { startOnlineExportServing, stopOnlineExportServing } from './migration/routes.js'
+import { DEFAULT_MIGRATION_WORKSPACE, recoverOnlineWorkspace, selectMigrationWorkspace } from './migration/onlineWorkspace.js'
 import { recoverNoteBatch } from './routes/noteBatch.js'
 import { recoverNoteImport } from './noteImportTransaction.js'
 import { Readable } from 'node:stream'
@@ -11,7 +18,7 @@ import type { Plugin } from 'vite'
 import app from './index.ts'
 import { CONTENT_DIR } from './paths.ts'
 import { ensureInitialFolders } from './seed.ts'
-import { getDb } from './db.ts'
+import { getDataDir, getDatabasePath, getDb } from './db.ts'
 import { loadAuthConfig } from './auth/config.ts'
 import { initializeAuthRuntime } from './auth/runtime.ts'
 import { readCanonicalEnv } from './env.ts'
@@ -21,10 +28,10 @@ import { initializeTagUndoFoundationHealth } from './tagUndoHealth.ts'
 import { recoverInterruptedOperations } from './crashRecovery.ts'
 import { reconcileHistoryMetadata } from './history/metadataRevisions.ts'
 import { AttachmentTrash } from './attachments/trash.ts'
+import { AssetService } from './assets/service.ts'
 import { withVaultMutation } from './vaultMutation.ts'
 import { startLedgerRecycleBinMaintenance } from './ledger/recycleBinMaintenance.ts'
 import {
-  acquireVaultWriterOwnership,
   installVaultWriterShutdownHandlers,
 } from './vaultWriterOwnership.ts'
 
@@ -32,12 +39,15 @@ export function serverPlugin(): Plugin {
   let stopLedgerMaintenance: (() => void) | undefined
   return {
     name: 'nuvyn-server',
+    config: () => ({ server: { watch: { ignored: [`**/${DEFAULT_MIGRATION_WORKSPACE}`, `**/${DEFAULT_MIGRATION_WORKSPACE}/**`] } } }),
     async configureServer(server) {
-      const writerOwnership = await acquireVaultWriterOwnership(CONTENT_DIR)
+      if (resolveManagedStorage(process.env)) throw new Error('managed-storage-requires-production-runtime')
+      const writerOwnership = await acquireRuntimeInstanceWriterOwnership(CONTENT_DIR, getDataDir())
       try {
         // Keep dev startup on the same root initialization contract as
         // production. Seed is idempotent and runs before auth, recovery,
         // and metadata scans can observe the vault.
+        await prepareStoragePairingForStartup(CONTENT_DIR, getDataDir(), getDatabasePath(), getDb)
         await ensureInitialFolders(CONTENT_DIR)
         // Reconcile operations interrupted by a previous crash BEFORE any
         // /api request is served (see server/crashRecovery.ts). Never throws.
@@ -51,6 +61,11 @@ export function serverPlugin(): Plugin {
         await recoverNoteImport(CONTENT_DIR, getDb())
         await recoverNoteBatch(CONTENT_DIR, getDb())
         await withVaultMutation(CONTENT_DIR, () => new AttachmentTrash(getDb(), CONTENT_DIR).reconcile())
+        const assetCleanup = await new AssetService(getDb()).reconcilePendingAssetDeletions()
+        const assetCleanupFailures = assetCleanup.filter(result => result.error !== undefined)
+        if (assetCleanupFailures.length) {
+          console.warn(`[nuvyn] Board asset cleanup: ${assetCleanupFailures.length} deletion(s) remain pending`)
+        }
         if (recovery.actions.length > 0) {
           console.log(`[nuvyn] crash recovery: resolved ${recovery.actions.length} interrupted operation(s)`)
           for (const action of recovery.actions) {
@@ -68,6 +83,11 @@ export function serverPlugin(): Plugin {
         console.log(`[nuvyn] tag identity health: ${JSON.stringify(tagIdentityHealth)}`)
         const tagUndoFoundationHealth = initializeTagUndoFoundationHealth(getDb())
         console.log(`[nuvyn] tag Undo foundation health: ${JSON.stringify(tagUndoFoundationHealth)}`)
+        const workspace = selectMigrationWorkspace(process.env, {
+          projectRoot: server.config.root, control: migrationControlPath(process.env),
+        })
+        await recoverOnlineWorkspace(workspace, { vault: CONTENT_DIR, data: getDataDir() })
+        startOnlineExportServing(workspace)
         stopLedgerMaintenance = startLedgerRecycleBinMaintenance(getDb())
         server.middlewares.use(async (req, res, next) => {
           if (!req.url?.startsWith('/api/')) return next()
@@ -78,25 +98,32 @@ export function serverPlugin(): Plugin {
             else if (v != null) headers.set(k, String(v))
           }
           const method = req.method ?? 'GET'
-          let body: Buffer | undefined
+          const pathname = new URL(url).pathname
+          const exportControl = isOnlineExportControl(method, pathname)
+          const streamedRequest = exportControl || (method === 'POST' && pathname === MIGRATION_SETUP_PATH)
+          const disconnect = new AbortController()
+          const abort = () => { if (!res.writableFinished) disconnect.abort() }
+          if (streamedRequest) res.once('close', abort)
+          let body: RequestInit['body']
           if (method !== 'GET' && method !== 'HEAD' && req.readable) {
-            const chunks: Buffer[] = []
-            for await (const chunk of req) chunks.push(chunk as Buffer)
-            // Keep truly bodyless mutations bodyless. Constructing a Request
-            // with Buffer.alloc(0) creates an empty ReadableStream, which the
-            // auth boundary would otherwise classify as a JSON body and
-            // reject a normal DELETE without Content-Type.
-            if (chunks.length > 0) body = Buffer.concat(chunks)
+            if (streamedRequest) {
+              // Let the migration route enforce its limit before buffering;
+              // the regular development API keeps its existing body adapter.
+              if (headers.has('content-length') || headers.has('transfer-encoding')) {
+                body = Readable.toWeb(req) as ReadableStream<Uint8Array<ArrayBuffer>>
+              }
+            } else {
+              const chunks: Buffer[] = []
+              for await (const chunk of req) chunks.push(chunk as Buffer)
+              if (chunks.length > 0) body = Buffer.concat(chunks)
+            }
           }
-          const fetchReq = new Request(url, {
-            method,
-            headers,
-            body: body as any,
-          })
-          const fetchRes = await app.fetch(fetchReq)
+          const init: RequestInit & { duplex?: 'half' } = { method, headers, body, signal: disconnect.signal }
+          if (body instanceof ReadableStream) init.duplex = 'half'
+          const fetchRes = await app.fetch(new Request(url, init))
           res.statusCode = fetchRes.status
           fetchRes.headers.forEach((v, k) => res.setHeader(k, v))
-          if (fetchRes.body && fetchRes.headers.get('content-type')?.startsWith('application/x-ndjson')) {
+          if (fetchRes.body && (exportControl || fetchRes.headers.get('content-type')?.startsWith('application/x-ndjson'))) {
             // Preserve progress framing and cancel the Fetch stream when
             // Playwright or a local browser disconnects from Vite.
             try {
@@ -111,23 +138,29 @@ export function serverPlugin(): Plugin {
             res.end()
           }
         })
-        const stopServing = typeof server.close === 'function'
-          ? () => Promise.resolve(server.close()).then(() => {})
-          : async () => {}
-        const removeSignalHandlers = installVaultWriterShutdownHandlers(
-          writerOwnership,
-          () => {
-            stopLedgerMaintenance?.()
-            return stopServing()
-          },
-        )
+        let draining: Promise<void> | undefined
+        const drain = () => draining ??= stopOnlineExportServing()
+        const closeVite = typeof server.close === 'function' ? server.close.bind(server) : async () => {}
+        let closing: Promise<void> | undefined
+        // Vite's own SIGTERM path exits as soon as server.close() resolves.
+        // Make that promise include draining and lease release as well.
+        server.close = () => closing ??= (async () => {
+          stopLedgerMaintenance?.()
+          await drain()
+          await closeVite()
+          if (!await writerOwnership.release()) throw new Error('Instance writer ownership could not be released')
+        })()
+        const removeSignalHandlers = installVaultWriterShutdownHandlers(writerOwnership, () => server.close())
         server.httpServer?.once('close', () => {
           stopLedgerMaintenance?.()
           removeSignalHandlers()
-          void writerOwnership.release()
+          void drain().then(() => writerOwnership.release()).catch(() => {
+            console.error('[nuvyn] instance writers did not drain; retained writer ownership')
+          })
         })
       } catch (error) {
         stopLedgerMaintenance?.()
+        await stopOnlineExportServing()
         await writerOwnership.release()
         throw error
       }

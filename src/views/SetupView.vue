@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SetupInstanceMigration from '../components/SetupInstanceMigration.vue'
 import BrandLogo from '../components/BrandLogo.vue'
 import { nextTick, onMounted, ref } from 'vue'
 import { NButton, NInput, type InputInst } from 'naive-ui'
@@ -15,6 +16,7 @@ const auth = useAuth()
 const { t } = useI18n()
 
 const bootstrapToken = ref('')
+const importMode = ref(false)
 const username = ref('')
 const password = ref('')
 const confirmPassword = ref('')
@@ -78,6 +80,17 @@ async function submit(): Promise<void> {
   }
 }
 
+async function toggleMode() {
+  importMode.value = !importMode.value
+  error.value = ''
+  errorCode.value = undefined
+  confirmError.value = ''
+  password.value = ''
+  confirmPassword.value = ''
+  await nextTick()
+  tokenInput.value?.focus()
+}
+
 onMounted(() => tokenInput.value?.focus())
 </script>
 
@@ -97,28 +110,30 @@ onMounted(() => tokenInput.value?.focus())
       <h1 id="setup-title">{{ t('auth.setup_title') }}</h1>
       <p class="auth-subtitle">{{ t('auth.setup_description') }}</p>
 
-      <form class="auth-form" :aria-busy="auth.submitting.value" @submit.prevent="submit">
-        <div class="auth-field">
-          <label for="setup-token">{{ t('auth.bootstrap_token') }}</label>
-          <NInput
-            ref="tokenInput"
-            v-model:value="bootstrapToken"
-            class="auth-control"
-            type="password"
-            size="medium"
-            :input-props="{
-              id: 'setup-token',
-              name: 'bootstrapToken',
-              autocomplete: 'off',
-              required: true,
-              'aria-invalid': errorCode === 'bootstrap-invalid' ? 'true' : undefined,
-              'aria-describedby': errorCode === 'bootstrap-invalid' ? 'setup-token-help setup-error' : 'setup-token-help',
-            }"
-            :disabled="auth.submitting.value"
-            :status="errorCode === 'bootstrap-invalid' ? 'error' : undefined"
-          />
-          <p id="setup-token-help" class="auth-help">{{ t('auth.bootstrap_token_help') }}</p>
-        </div>
+      <div class="auth-field setup-token-field">
+        <label for="setup-token">{{ t('auth.bootstrap_token') }}</label>
+        <NInput
+          ref="tokenInput"
+          v-model:value="bootstrapToken"
+          class="auth-control"
+          type="password"
+          size="medium"
+          :input-props="{
+            id: 'setup-token',
+            name: 'bootstrapToken',
+            form: importMode ? undefined : 'setup-owner-form',
+            autocomplete: 'off',
+            required: true,
+            'aria-invalid': errorCode === 'bootstrap-invalid' ? 'true' : undefined,
+            'aria-describedby': errorCode === 'bootstrap-invalid' ? 'setup-token-help setup-error' : 'setup-token-help',
+          }"
+          :disabled="auth.submitting.value"
+          :status="errorCode === 'bootstrap-invalid' ? 'error' : undefined"
+        />
+        <p id="setup-token-help" class="auth-help">{{ t('auth.bootstrap_token_help') }}</p>
+      </div>
+      <SetupInstanceMigration v-if="importMode" :bootstrap-token="bootstrapToken" />
+      <form v-else id="setup-owner-form" class="auth-form" :aria-busy="auth.submitting.value" @submit.prevent="submit">
         <div class="auth-field">
           <label for="setup-username">{{ t('auth.username') }}</label>
           <NInput
@@ -167,6 +182,14 @@ onMounted(() => tokenInput.value?.focus())
           {{ auth.submitting.value ? t('auth.creating_owner') : t('auth.create_owner') }}
         </NButton>
       </form>
+      <NButton class="setup-mode-toggle" text :disabled="auth.submitting.value" @click="toggleMode">
+        {{ t(importMode ? 'migration.setup_new_owner' : 'migration.setup_import') }}
+      </NButton>
     </div>
   </section>
 </template>
+
+<style scoped>
+.setup-token-field { margin-bottom: 14px; }
+.setup-mode-toggle { margin-top: 14px; }
+</style>

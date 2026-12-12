@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -74,6 +74,71 @@ describe('folder route v4 coordinator', () => {
     expect(getDocumentMetadata(db, 'ren/a')?.id).toBe('route-a-id')
     expect(getDocumentMetadata(db, 'proj/a')).toBeNull()
     expect((await fs.readdir(vault)).some(name => name.includes('.nuvyn-journal-'))).toBe(false)
+  })
+})
+
+describe('committed folder delete cleanup', () => {
+  async function deleteWithPartialPurge(folder: string) {
+    await fs.mkdir(path.join(vault, folder))
+    for (const name of ['one', 'two']) {
+      await fs.writeFile(path.join(vault, folder, name + '.md'), '# fixture\n')
+      saveDocumentMetadata(db, { id: name + '-id', path: folder + '/' + name, title: 'fixture', updatedAt: 1 })
+    }
+    const rm = fs.rm.bind(fs)
+    const remove = vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
+      if (String(target).includes(folder + '.nuvyn-delete-inflight-')) {
+        await fs.unlink(path.join(String(target), 'one.md'))
+        throw Object.assign(new Error('injected partial recursive purge'), { code: 'EPERM' })
+      }
+      await rm(target, options)
+    })
+    try {
+      const response = await app.fetch(withAuthCookie(auth, new Request('http://localhost/api/folders/' + folder + '?recursive=true', {
+        method: 'DELETE',
+      })))
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ cleanupPending: true })
+    } finally { remove.mockRestore() }
+    expect(getDocumentMetadata(db, folder + '/one')).toBeNull()
+    expect(getDocumentMetadata(db, folder + '/two')).toBeNull()
+    expect(db.prepare('SELECT document_id FROM history_metadata_document_tombstones ORDER BY document_id').pluck().all())
+      .toEqual(['one-id', 'two-id'])
+    await expect(fs.lstat(path.join(vault, folder))).rejects.toMatchObject({ code: 'ENOENT' })
+    const entries = await fs.readdir(vault)
+    const staging = path.join(vault, entries.find(name => name.startsWith(folder + '.nuvyn-delete-inflight-'))!)
+    const journal = path.join(vault, entries.find(name => name.startsWith('.' + folder + '.nuvyn-delete-manifest-'))!)
+    await expect(fs.readdir(staging)).resolves.toEqual(['two.md'])
+    await expect(fs.lstat(journal)).resolves.toBeDefined()
+    return { staging, journal }
+  }
+
+  it('keeps the delete committed after a partial purge and never removes a reused public name', async () => {
+    const { staging, journal } = await deleteWithPartialPurge('retired')
+    await fs.mkdir(path.join(vault, 'retired'))
+    await fs.writeFile(path.join(vault, 'retired/two.md'), '# new generation\n')
+    saveDocumentMetadata(db, { id: 'new-two-id', path: 'retired/two', title: 'new', updatedAt: 2 })
+
+    const report = await recoverInterruptedOperations(vault, db)
+    expect(report.actions).toContainEqual(expect.objectContaining({ action: 'completed-delete' }))
+    await expect(fs.lstat(staging)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(fs.lstat(journal)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(fs.readFile(path.join(vault, 'retired/two.md'), 'utf8')).resolves.toBe('# new generation\n')
+    expect(getDocumentMetadata(db, 'retired/two')?.id).toBe('new-two-id')
+    const second = await recoverInterruptedOperations(vault, db)
+    expect(second.actions).toEqual([])
+  })
+
+  it('retains a journal and never purges replaced staging with a different generation', async () => {
+    const { staging, journal } = await deleteWithPartialPurge('retired')
+    await fs.rename(staging, path.join(vault, 'retired-old-staging'))
+    await fs.mkdir(staging)
+    await fs.writeFile(path.join(staging, 'replacement.txt'), 'must remain')
+
+    const report = await recoverInterruptedOperations(vault, db)
+    expect(report.actions).toContainEqual(expect.objectContaining({ action: 'failed', detail: expect.stringMatching(/generation changed/) }))
+    await expect(fs.readFile(path.join(staging, 'replacement.txt'), 'utf8')).resolves.toBe('must remain')
+    await expect(fs.lstat(journal)).resolves.toBeDefined()
+    expect(getDocumentMetadata(db, 'retired/two')).toBeNull()
   })
 })
 

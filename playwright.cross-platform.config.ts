@@ -15,6 +15,8 @@ export default defineConfig({
     // The auth browser smoke owns a fresh singleton-owner database and runs
     // in its dedicated config. Shared-fixture suites must not race it.
     'auth-browser.spec.ts',
+    // Production migration uses a built frontend and dedicated live instances.
+    'instance-migration-production.spec.ts',
     // Onboarding requires an uninitialized Ledger database.
     'ledger-onboarding.spec.ts',
     // Pixel baselines are verified in the dedicated macOS visual job.

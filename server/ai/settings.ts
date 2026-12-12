@@ -267,8 +267,8 @@ function hasTable(db: DatabaseT, table: string): boolean {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table))
 }
 
-/** Create a fallback key only when no stored ciphertext depends on the missing key. */
-export function resolveOrCreateMasterKey(db: DatabaseT): Buffer {
+/** Verify existing envelopes, without resolving, creating or changing key material. */
+export function assertStoredMasterKeyCompatibility(db: DatabaseT, key: Buffer | undefined): void {
   const diary = hasTable(db, 'diary_access_config')
     ? db.prepare(`
         SELECT server_wrap_nonce AS nonce, server_wrapped_dek AS wrappedDek,
@@ -276,13 +276,11 @@ export function resolveOrCreateMasterKey(db: DatabaseT): Buffer {
         FROM diary_access_config WHERE id = 1 AND access_mode = 'standard'
       `).get() as Parameters<typeof unwrapDiaryDekWithMasterKey>[1] | undefined
     : undefined
-  const key = resolveExistingMasterKey()
   if (diary) {
     const existing = requireMasterKey(key)
     try {
       unwrapDiaryDekWithMasterKey(existing, diary).fill(0)
     } catch {
-      existing.fill(0)
       throw new AiKeyConfigurationError('master-key-required', 'The Nuvyn master key cannot unlock Standard Diary. Restore the original key before changing encrypted credentials.')
     }
   }
@@ -306,11 +304,19 @@ export function resolveOrCreateMasterKey(db: DatabaseT): Buffer {
       decryptApiKey(ciphertext, requireMasterKey(key))
     }
   } catch (error) {
-    key?.fill(0)
     if (error instanceof AiKeyConfigurationError) throw error
     throw new AiKeyConfigurationError('master-key-invalid', 'The Nuvyn master key does not match the encrypted AI credentials.')
   } finally {
     legacyKey?.fill(0)
+  }
+}
+
+/** Create a fallback key only when no stored ciphertext depends on the missing key. */
+export function resolveOrCreateMasterKey(db: DatabaseT): Buffer {
+  const key = resolveExistingMasterKey()
+  try { assertStoredMasterKeyCompatibility(db, key) } catch (error) {
+    key?.fill(0)
+    throw error
   }
   return key ?? createDefaultMasterKey(defaultMasterKeyFile())
 }

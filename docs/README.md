@@ -45,6 +45,7 @@ The canonical product definition and long-term design principles are in [Nuvyn â
 - [Diary Architecture (Current)](architecture/diary.md)
 - [Ledger Architecture (Current)](architecture/ledger.md)
 - [Storage](architecture/storage.md)
+- [Instance Migration foundation](architecture/instance-migration.md)
 - [Edit and Save](architecture/edit-and-save.md)
 - [Document Lifecycle](architecture/document-lifecycle.md)
 - [Folder Bundle Architecture](architecture/folder-bundle.md)

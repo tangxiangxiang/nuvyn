@@ -1,3 +1,4 @@
+import { assertNoPendingCutover } from './migration/cutoverGate.js'
 import { randomUUID } from 'node:crypto'
 import { constants, promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -249,6 +250,7 @@ async function notifyBeforeReplacementWrite(context: {
 
 export async function acquireVaultWriterOwnership(
   requestedVaultRoot: string,
+  options: { refuseExisting?: boolean } = {},
 ): Promise<VaultWriterOwnership> {
   await fs.mkdir(path.resolve(requestedVaultRoot), { recursive: true })
   const vaultRoot = await fs.realpath(path.resolve(requestedVaultRoot))
@@ -267,6 +269,7 @@ export async function acquireVaultWriterOwnership(
     await writeRecordExclusive(ownerPath, record)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    if (options.refuseExisting) throw new VaultWriterOwnershipError('Offline snapshot requires an unowned source; existing owner record was not changed')
     const incumbent = await readRecord(ownerPath)
     assertStaleOwner(incumbent, record.host)
 
@@ -325,6 +328,44 @@ export async function acquireVaultWriterOwnership(
   }
 }
 
+/**
+ * Fence both stores before startup mutation or migration capture. Always take
+ * Vault first, then Data; on contention do not wait while holding a lease.
+ */
+export async function acquireInstanceWriterOwnership(
+  vaultRoot: string,
+  dataRoot: string,
+  options: { refuseExisting?: boolean } = {},
+): Promise<VaultWriterOwnership> {
+  await Promise.all([vaultRoot, dataRoot].map(assertNoPendingCutover))
+  const vault = await acquireVaultWriterOwnership(vaultRoot, options)
+  let data: VaultWriterOwnership | undefined
+  try {
+    await fs.mkdir(path.resolve(dataRoot), { recursive: true })
+    const canonicalData = await fs.realpath(path.resolve(dataRoot))
+    if (canonicalData !== vault.vaultRoot) data = await acquireVaultWriterOwnership(canonicalData, options)
+    await Promise.all([vaultRoot, dataRoot].map(assertNoPendingCutover))
+    if (!data) return vault
+  } catch (error) {
+    await data?.release()
+    await vault.release()
+    throw error
+  }
+  // The HTTP close listener and signal handler can both release. They
+  // must await the same operation before either path lets the process exit.
+  let releasing: Promise<boolean> | undefined
+  return {
+    ...vault,
+    release() {
+      if (!releasing) {
+        releasing = (async () => await data.release() && await vault.release())()
+        void releasing.then(ok => { if (!ok) releasing = undefined })
+      }
+      return releasing
+    },
+  }
+}
+
 export function installVaultWriterShutdownHandlers(
   ownership: VaultWriterOwnership,
   stopServing: () => Promise<void> = async () => {},
@@ -335,7 +376,7 @@ export function installVaultWriterShutdownHandlers(
     stopping = true
     try {
       await stopServing()
-      await ownership.release()
+      if (!await ownership.release()) throw new VaultWriterOwnershipError('Writer ownership could not be released')
       process.exit(0)
     } catch (error) {
       // eslint-disable-next-line no-console

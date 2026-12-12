@@ -1,0 +1,1007 @@
+import { enrollStoragePairing, inspectStoragePairing } from '../migration/pairing.js'
+import { createHash, randomUUID } from 'node:crypto'
+import { readFileSync, readdirSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { cp, mkdir, mkdtemp, lstat, open, readFile, rename, rm, writeFile, readdir, realpath, symlink } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import Database from 'better-sqlite3'
+import { pack } from 'tar-stream'
+import { Writable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { applyMigrations, LATEST_SCHEMA_VERSION } from '../db.js'
+import { scanDataIntegrity } from '../dataIntegrity.js'
+import { encryptApiKey } from '../ai/keyEncryption.js'
+import { createCanonicalEmptyBoardScene } from '../../shared/boardProtocol.js'
+import { SqliteBoardRepository } from '../board/repository.js'
+import { diaryAttachmentCrypto } from '../diaryAccess/attachmentCrypto.js'
+import { wrapDiaryDek, wrapDiaryDekWithMasterKey } from '../diaryAccess/crypto.js'
+import { diaryLifeCrypto } from '../diaryAccess/lifeCrypto.js'
+import { acquireInstanceWriterOwnership, acquireVaultWriterOwnership } from '../vaultWriterOwnership.js'
+import { captureLegacyEnrollmentEvidence, captureSnapshot } from '../migration/snapshot.js'
+import * as snapshot from '../migration/snapshot.js'
+import { exportPackage, stageRestorePackage, verifyPackage } from '../migration/package.js'
+import { migrationEligibility } from '../migration/partialIntegrity.js'
+import { checkDatabase, SCHEMA_VERSION, storageTables } from '../migration/database.js'
+import { AttachmentTrash, registerNoteImage } from '../attachments/trash.js'
+import { attachmentVaultKey } from '../attachments/storageIdentity.js'
+import { readNoteVisibility } from '../noteVisibility.js'
+import { applyOfflineRestore, recoverOfflineRestore } from '../migration/cutover.js'
+import { cutoverSlot } from '../migration/cutoverGate.js'
+import { acquireRuntimeInstanceWriterOwnership, RESTORE_CONTROL_ENV } from '../migration/cutoverRuntime.js'
+import { readRange } from '../migration/readRange.js'
+import { encryptArchive } from '../migration/envelope.js'
+import { enrollFromKnownCheckpoint, fingerprintPairingCheckpoint } from '../migration/enrollLegacy.js'
+import { assertSameScan, safeName, scan } from '../migration/inventory.js'
+import { SCRYPT_MAXMEM, SCRYPT_N, SCRYPT_P, SCRYPT_R } from '../auth/password.js'
+
+const password = Buffer.from('synthetic-passphrase-only')
+const signal = new AbortController().signal
+// Build the schema using the real migrations, then give each disk fixture its
+// own copy. The cases below test migration packages, not repeated durable DDL
+// commits, which are particularly expensive on Windows runners.
+let emptyDatabase: Buffer | undefined
+function migratedDatabaseBytes(): Buffer {
+  if (emptyDatabase) return emptyDatabase
+  const db = new Database(':memory:')
+  try {
+    db.pragma('foreign_keys = ON')
+    applyMigrations(db)
+    emptyDatabase = db.serialize()
+    return emptyDatabase
+  } finally { db.close() }
+}
+
+const temp: string[] = []
+async function removeFixtures(roots: string[]) {
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
+}
+afterEach(() => removeFixtures(temp))
+
+async function fixture(roots = temp, paired = true) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'nuvyn-migration-test-'))
+  roots.push(root)
+  const source = { vault: path.join(root, 'vault'), data: path.join(root, 'data'), masterKeyEnv: {}, offlineConfirmed: true }
+  const workspace = path.join(root, 'staging')
+  const outputDir = path.join(root, 'output')
+  const output = path.join(outputDir, 'instance.nuvyn')
+  const filename = path.join(source.data, 'nuvyn.db')
+  await Promise.all([source.vault, source.data, workspace, outputDir].map(dir => mkdir(dir, { mode: 0o700 })))
+  await Promise.all(['inbox', 'archive', 'diary', 'literature'].map(dir => mkdir(path.join(source.vault, dir))))
+  await writeFile(filename, migratedDatabaseBytes(), { flag: 'wx', mode: 0o600 })
+  if (paired) {
+    const ownership = await acquireInstanceWriterOwnership(source.vault, source.data)
+    const db = new Database(filename)
+    try { await enrollStoragePairing(db, source.vault, source.data, 'new-instance') }
+    finally { db.close(); await ownership.release() }
+  }
+  return { source, workspace, output, filename }
+}
+const sha = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex')
+
+function git(vault: string, ...args: string[]): string {
+  return execFileSync('git', ['-C', vault, '-c', 'user.name=Migration Fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'core.hooksPath=.git/empty-hooks', '-c', 'gc.auto=0', ...args],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+}
+
+async function populate(f: Awaited<ReturnType<typeof fixture>>, mode: 'standard' | 'protected') {
+  const master = Buffer.alloc(32, 1)
+  const dek = Buffer.alloc(32, 2)
+  const diaryId = 'fixture-vault-id'
+  const note = '# Fixture\n\n[[sample]]'
+  const notePath = path.join(f.source.vault, 'inbox/sample.md')
+  await writeFile(notePath, note)
+  await mkdir(path.join(f.source.vault, 'literature/hidden-empty'))
+  const dirStat = await lstat(path.join(f.source.vault, 'literature/hidden-empty'), { bigint: true })
+
+  const asset = Buffer.from('fixture image bytes')
+  const assetName = randomUUID()
+  const trashId = randomUUID()
+  const trashResource = randomUUID()
+  const sourcePath = `attachments/images/${trashResource}.png`
+  const trashFile = path.join(f.source.vault, '.nuvyn/attachment-trash', trashId + '.png')
+  await mkdir(path.dirname(trashFile), { recursive: true })
+  const historyVaultId = randomUUID()
+  await writeFile(path.join(f.source.vault, '.nuvyn/vault-id'), JSON.stringify({ version: 1, id: historyVaultId }))
+  await writeFile(trashFile, asset)
+  const trashStat = await lstat(trashFile, { bigint: true })
+  await mkdir(path.join(f.source.data, 'assets'))
+  await writeFile(path.join(f.source.data, 'assets', assetName), asset)
+  await mkdir(path.join(f.source.data, 'cache/tts'), { recursive: true })
+  await writeFile(path.join(f.source.data, 'cache/tts', 'ignored.mp3'), 'generated cache')
+  await writeFile(path.join(f.source.data, '.nuvyn-master-key'), master.toString('base64') + '\n', { mode: 0o600 })
+  const diaryAttachment = randomUUID()
+  const ctx = { owner: 1, date: '2026-07-01', id: diaryAttachment }
+  const diaryCrypto = diaryAttachmentCrypto(dek, diaryId, () => {})
+  const life = diaryLifeCrypto(dek, diaryId, () => {})
+  const encrypted = diaryCrypto.encryptFile(Buffer.from('fixture diary attachment'), ctx)
+  await mkdir(path.join(f.source.data, 'diary-attachments'))
+  await writeFile(path.join(f.source.data, 'diary-attachments', diaryAttachment), encrypted)
+
+  const db = new Database(f.filename)
+  try {
+    db.pragma('foreign_keys = ON')
+    db.transaction(() => {
+      db.exec(`
+        INSERT INTO users(id,username,username_normalized,password_hash,created_at,updated_at) VALUES(1,'owner','owner','fixture-hash',1,1);
+        INSERT INTO auth_instance VALUES(1,1,1,1);
+        INSERT INTO auth_sessions(id,user_id,token_hash,created_at,expires_at,last_seen_at) VALUES(9,1,'fixture-session-hash',1,90000,1);
+        INSERT INTO documents(id,path,title,created_at,updated_at) VALUES('doc','inbox/sample','Fixture',1,1);
+        INSERT INTO tags(id,name,normalized_name) VALUES(3,'fixture','fixture');
+        INSERT INTO document_tags(document_id,tag_id) VALUES('doc',3);
+        INSERT INTO hidden_note_documents VALUES('doc');
+        INSERT INTO ledger_settings(singleton_id,base_currency,timezone,created_at,updated_at) VALUES(1,'CNY','Asia/Shanghai',1,1);
+        INSERT INTO ledger_accounts(id,name,type,nature,opening_balance_minor,opening_date,currency,created_at,updated_at)
+          VALUES('account','Cash','cash','asset',9007199254740992,'2026-07-01','CNY',1,1);
+        INSERT INTO ledger_categories(id,kind,name,normalized_name,created_at,updated_at) VALUES('meal','expense','Meal','meal',1,1);
+        INSERT INTO ledger_transactions(id,type,amount_minor,account_id,category_id,occurred_at,payee,deleted_at,version,created_at,updated_at)
+          VALUES('tx','expense',12345,'account','meal',1,'fixture meal',2,2,1,2);
+        INSERT INTO ledger_transaction_deletion_batches VALUES('batch','tx',2,1);
+        INSERT INTO ledger_transaction_deletion_members VALUES('tx','batch',2);
+        INSERT INTO board_materials(id,name,kind,content,created_at,updated_at) VALUES('m','Symbol','svg','<svg/>',1,1);
+      `)
+      db.prepare('INSERT INTO hidden_note_directories VALUES (?, ?, ?)').run(String(dirStat.dev), String(dirStat.ino), String(dirStat.birthtimeNs))
+      db.prepare('INSERT INTO assets VALUES (?, ?, ?, ?, ?, ?)').run(assetName, 'image/png', asset.length, sha(asset), assetName, 1)
+      const board = new SqliteBoardRepository(db)
+      board.createBoardWithScene('fixture-board', 'Fixture Board', 1, null, createCanonicalEmptyBoardScene())
+      db.prepare('INSERT INTO attachment_trash(id,vault_key,path,resource_id,mime_type,byte_size,sha256,dev,ino,mtime,recycled_at,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(trashId, sha(path.resolve(f.source.vault)), sourcePath, trashResource, 'image/png', asset.length, sha(asset),
+          String(trashStat.dev), String(trashStat.ino), String(trashStat.mtimeNs), 1, 'trashed')
+      db.prepare("INSERT INTO ai_profiles(id,name,provider,encrypted_api_key,created_at,updated_at) VALUES('p','Fixture','openai',?,1,1)")
+        .run(encryptApiKey('fixture-ai-credential', master))
+      db.prepare('INSERT INTO diary_days(owner_user_id,date,encrypted_fields,created_at,updated_at,version) VALUES(1,?,?,1,1,1)').run(ctx.date, life.encrypt({ entries: ['fixture text'] }, 'day-' + ctx.date))
+      db.prepare("INSERT INTO diary_events(owner_user_id,id,start_date,end_date,recurrence,encrypted_fields,created_at,updated_at,version) VALUES(1,'event',?,?,'none',?,1,1,1)").run(ctx.date, ctx.date, life.encrypt({ title: 'event' }, 'event'))
+      db.prepare("INSERT INTO diary_tasks(owner_user_id,id,due_date,encrypted_fields,created_at,updated_at,version) VALUES(1,'todo',?,?,1,1,1)").run(ctx.date, life.encrypt({ title: 'todo' }, 'todo'))
+      db.prepare("INSERT INTO diary_day_attachments(id,owner_user_id,day_date,encrypted_metadata,status,display_order,created_at) VALUES(?,1,?,?,'attached',0,1)")
+        .run(diaryAttachment, ctx.date, diaryCrypto.encryptMetadata({ name: 'fixture.bin' }, ctx))
+      if (mode === 'standard') {
+        const wrap = wrapDiaryDekWithMasterKey(master, dek, diaryId)
+        db.prepare(`INSERT INTO diary_access_config(id,format_version,access_mode,server_wrap_algorithm,server_wrap_version,server_wrap_nonce,server_wrapped_dek,server_wrap_tag,vault_id,created_at,updated_at)
+          VALUES(1,1,'standard','aes-256-gcm',1,?,?,?,?,1,1)`).run(wrap.nonce, wrap.wrappedDek, wrap.tag, diaryId)
+      } else {
+        const wrap = wrapDiaryDek(Buffer.alloc(32, 4), dek, diaryId)
+        db.prepare(`INSERT INTO diary_access_config(id,format_version,access_mode,kdf_algorithm,kdf_version,kdf_n,kdf_r,kdf_p,kdf_maxmem,
+          salt,wrap_algorithm,wrap_version,wrap_nonce,wrapped_dek,wrap_tag,vault_id,created_at,updated_at)
+          VALUES(1,1,'protected','scrypt',1,?,?,?,?,?,'aes-256-gcm',1,?,?,?,?,1,1)`)
+          .run(SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_MAXMEM, Buffer.alloc(16, 3), wrap.nonce, wrap.wrappedDek, wrap.tag, diaryId)
+      }
+    })()
+  } finally {
+    db.close()
+  }
+  return { note, diaryAttachment, encrypted, trashId, historyVaultId }
+}
+
+function allAuthoritativeRows(filename: string) {
+  const db = new Database(filename, { readonly: true })
+  try {
+    return Object.fromEntries(storageTables.authoritative.map(table => {
+      const rows = db.prepare(`SELECT * FROM ${table}`).safeIntegers().all()
+      return [table, rows.map(row => JSON.stringify(row, (_key, value) => typeof value === 'bigint' ? value.toString() : value)).sort()]
+    }))
+  } finally { db.close() }
+}
+
+describe('Instance Migration Phase 1A', () => {
+  it('covers every live table and refuses drift even without a schema-version bump', () => {
+    const db = new Database(':memory:')
+    try {
+      applyMigrations(db)
+      expect(LATEST_SCHEMA_VERSION).toBe(SCHEMA_VERSION)
+      expect(Object.values(storageTables).flat()).toHaveLength(60)
+      expect(() => checkDatabase(db)).not.toThrow()
+      const assetId = randomUUID()
+      db.prepare('INSERT INTO assets (id, mime_type, byte_size, sha256, storage_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(assetId, 'image/png', 1, sha('x'), assetId, 1)
+      db.prepare('INSERT INTO asset_cleanup_journal (asset_id, storage_key, byte_size, sha256, requested_at) VALUES (?, ?, ?, ?, ?)')
+        .run(assetId, assetId, 1, sha('x'), 1)
+      expect(() => checkDatabase(db)).toThrow('pending-cross-store-operation')
+      db.prepare('DELETE FROM assets WHERE id = ?').run(assetId)
+      expect(() => checkDatabase(db)).not.toThrow()
+      db.exec('CREATE TABLE sqliteXsynthetic (id INTEGER)')
+      expect(() => checkDatabase(db)).toThrow('unknown-database-schema')
+      db.exec('DROP TABLE sqliteXsynthetic; CREATE VIEW unexpected AS SELECT id FROM users')
+      expect(() => checkDatabase(db)).toThrow('database-structure-mismatch')
+    } finally { db.close() }
+  })
+
+  it('accepts native CRLF migration DDL without accepting other schema changes', () => {
+    const db = new Database(':memory:')
+    try {
+      db.exec('CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)')
+      const directory = path.resolve('server/migrations')
+      for (const name of readdirSync(directory).filter(file => /^\d+_.+\.sql$/.test(file)).sort()) {
+        db.exec(readFileSync(path.join(directory, name), 'utf8').replace(/\r?\n/g, '\r\n'))
+      }
+      db.prepare('INSERT INTO schema_version VALUES (?)').run(SCHEMA_VERSION)
+      expect(db.prepare("SELECT instr(sql, char(13)) FROM sqlite_schema WHERE name='users'").pluck().get()).toBeGreaterThan(0)
+      expect(() => checkDatabase(db)).not.toThrow()
+      db.exec('CREATE VIEW unsupported_layout AS SELECT id FROM users')
+      expect(() => checkDatabase(db)).toThrow('database-structure-mismatch')
+    } finally { db.close() }
+  })
+
+  it.skipIf(process.platform === 'win32')('accepts an aliased root while still refusing links within it', async () => {
+    const f = await fixture()
+    const alias = f.source.vault + '-alias'
+    await symlink(f.source.vault, alias)
+    const before = await scan(alias, () => 'keep', signal)
+    expect(before.some(node => node.name === 'inbox')).toBe(true)
+    await symlink(f.source.data, path.join(f.source.vault, 'nested-alias'))
+    await expect(scan(alias, () => 'keep', signal)).rejects.toThrow('unsupported-file-type')
+  })
+
+  it.each(['standard', 'protected'] as const)('preserves actual authoritative values and key envelopes (%s Diary)', async mode => {
+    const f = await fixture()
+    const examples = await populate(f, mode)
+    const before = allAuthoritativeRows(f.filename)
+    const sourceDb = await readFile(f.filename)
+    const job = path.join(f.workspace, 'inspection')
+    await mkdir(job)
+    let released = false
+    const snapshot = await captureSnapshot(f.source, job, signal, () => { released = true })
+    expect(released).toBe(true)
+    // Native Buffer equality compares every byte without diffing each indexed property.
+    expect((await readFile(f.filename)).equals(sourceDb)).toBe(true)
+    expect(allAuthoritativeRows(path.join(snapshot.root, 'data/nuvyn.db'))).toEqual(before)
+    expect(snapshot.manifest.historyVaultId).toBe(examples.historyVaultId)
+    expect(snapshot.manifest.hiddenDirectoryBindings[0]?.[3]).toBe('literature/hidden-empty')
+    expect(await readFile(path.join(snapshot.root, 'vault/inbox/sample.md'), 'utf8')).toBe(examples.note)
+    expect(await readFile(path.join(snapshot.root, 'data/diary-attachments', examples.diaryAttachment))).toEqual(examples.encrypted)
+    expect(snapshot.manifest.entries.some(entry => /vault-writer|cache\/tts/.test(entry.name))).toBe(false)
+    const db = new Database(path.join(snapshot.root, 'data/nuvyn.db'), { readonly: true })
+    try {
+      expect(db.prepare('SELECT revoked_at FROM auth_sessions WHERE id = 9').pluck().get()).toEqual(expect.any(Number))
+      expect(db.prepare("SELECT seq FROM sqlite_sequence WHERE name='auth_sessions'").pluck().get()).toBe(9)
+    } finally { db.close() }
+  })
+
+  it('preserves a real self-contained Git repository and its checked-in content', async () => {
+    const f = await fixture()
+    const note = '# Versioned fixture'
+    await writeFile(path.join(f.source.vault, 'inbox/sample.md'), note)
+    git(f.source.vault, 'init', '--template=')
+    git(f.source.vault, 'add', 'inbox/sample.md')
+    git(f.source.vault, 'commit', '-m', 'fixture history')
+    const head = git(f.source.vault, 'rev-parse', 'HEAD')
+    const job = path.join(f.workspace, 'git-inspection')
+    await mkdir(job)
+    const { root } = await captureSnapshot(f.source, job, signal)
+    const snapshotVault = path.join(root, 'vault')
+    expect(git(snapshotVault, 'rev-parse', 'HEAD')).toBe(head)
+    expect(git(snapshotVault, 'show', 'HEAD:inbox/sample.md')).toBe(note)
+    expect(await readFile(path.join(snapshotVault, 'inbox/sample.md'), 'utf8')).toBe(note)
+  })
+
+  it('snapshots committed WAL, not a terminated process’s uncommitted write, without changing the source files', async () => {
+    const f = await fixture()
+    execFileSync(process.execPath, ['-e', `
+      const D = require('better-sqlite3')
+      const db = new D(process.argv[1])
+      db.pragma('journal_mode = WAL')
+      db.pragma('wal_autocheckpoint = 0')
+      db.exec("INSERT INTO settings VALUES ('wal-committed', 'retained'); BEGIN; INSERT INTO settings VALUES ('wal-uncommitted', 'not committed')")
+      process.exit(0)
+    `, f.filename], { cwd: process.cwd() })
+    const wal = f.filename + '-wal'
+    const original = await readFile(wal)
+    expect(original.length).toBeGreaterThan(32)
+    const job = path.join(f.workspace, 'wal-inspection')
+    await mkdir(job)
+    const { root } = await captureSnapshot(f.source, job, signal)
+    expect((await readFile(wal)).equals(original)).toBe(true)
+    const db = new Database(path.join(root, 'data/nuvyn.db'), { readonly: true })
+    try {
+      expect(db.prepare("SELECT value FROM settings WHERE key LIKE 'wal-%'").pluck().all()).toEqual(['retained'])
+    } finally { db.close() }
+  })
+
+  it('keeps an owned file handle available after a downstream pipeline error', async () => {
+    const f = await fixture()
+    await writeFile(f.output, Buffer.alloc(256 * 1024, 42))
+    const file = await open(f.output, 'r')
+    try {
+      await expect(pipeline(readRange(file, 0, 256 * 1024, signal, 'fixture-short-read'),
+        new Writable({ write(_chunk, _encoding, done) { done(new Error('fixture-downstream-error')) } })))
+        .rejects.toThrow('fixture-downstream-error')
+      expect((await file.stat()).size).toBe(256 * 1024)
+      const byte = Buffer.alloc(1)
+      expect((await file.read(byte, 0, 1, 0)).bytesRead).toBe(1)
+      expect(byte[0]).toBe(42)
+    } finally { await file.close() }
+  })
+
+  describe('with an authentic encrypted package', () => {
+    const suiteRoots: string[] = []
+    let authenticPackage: Buffer
+    let authenticManifest: Awaited<ReturnType<typeof exportPackage>>
+    const filename = 'a'.repeat(120) + '.md'
+    beforeAll(async () => {
+      const f = await fixture(suiteRoots)
+      await writeFile(path.join(f.source.vault, 'inbox', filename), '# Long name fixture')
+      authenticManifest = await exportPackage({ ...f, password, signal })
+      authenticPackage = await readFile(f.output)
+    })
+    afterAll(async () => { await removeFixtures(suiteRoots) })
+
+    it('exports and independently reads long portable names', async () => {
+      const f = await fixture()
+      expect(authenticPackage.includes(Buffer.from('Long name fixture'))).toBe(false)
+      expect(authenticManifest.entries).toContainEqual(expect.objectContaining({ name: 'vault/inbox/' + filename }))
+      await writeFile(f.output, authenticPackage)
+      expect(await verifyPackage(f.output, f.workspace, password, signal)).toEqual(authenticManifest)
+      expect(await readdir(f.workspace)).toEqual([])
+    })
+    it('authenticates the package even when its structure is otherwise valid', async () => {
+      const f = await fixture()
+      await writeFile(f.output, authenticPackage)
+      await expect(verifyPackage(f.output, f.workspace, Buffer.from('incorrect fixture passphrase'), signal)).rejects.toThrow('package-authentication-failed')
+      expect(await readdir(f.workspace)).toEqual([])
+    })
+
+    it.each(['tampering', 'truncation'] as const)('rejects %s without leaving staging files', async damage => {
+      const f = await fixture()
+      await writeFile(f.output, authenticPackage)
+      const original = await readFile(f.output)
+      const changed = damage === 'truncation' ? original.subarray(0, -20) : Buffer.from(original)
+      if (damage === 'tampering') changed[12] = changed[12]! ^ 1
+      await writeFile(f.output, changed)
+      await expect(verifyPackage(f.output, f.workspace, password, signal)).rejects.toThrow('package-authentication-failed')
+      expect(await readdir(f.workspace)).toEqual([])
+    })
+
+    it('does not overwrite an existing encrypted package', async () => {
+      const f = await fixture()
+      await writeFile(f.output, authenticPackage)
+      const original = await readFile(f.output)
+      await expect(exportPackage({ ...f, password, signal })).rejects.toThrow('destination-already-exists')
+      expect((await readFile(f.output)).equals(original)).toBe(true)
+      expect(await readdir(f.workspace)).toEqual([])
+    })
+  })
+
+  it('refuses active Data even with a different Vault', async () => {
+    const f = await fixture()
+    const otherVault = path.join(path.dirname(f.source.vault), 'other')
+    const active = await acquireInstanceWriterOwnership(otherVault, f.source.data)
+    try {
+      await expect(exportPackage({ ...f, password, signal })).rejects.toThrow('source-storage-not-exclusive')
+      await expect(lstat(f.output)).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      expect(await Promise.all([active.release(), active.release()])).toEqual([true, true])
+      await expect(lstat(path.join(otherVault, '.nuvyn/vault-writer.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(lstat(path.join(f.source.data, '.nuvyn/vault-writer.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+  })
+
+  it('never takes over an existing Vault ownership record', async () => {
+    const f = await fixture()
+    const owner = await acquireVaultWriterOwnership(f.source.vault)
+    try {
+      await expect(exportPackage({ ...f, password, signal })).rejects.toThrow('source-storage-not-exclusive')
+      const lock = await readFile(path.join(f.source.vault, '.nuvyn/vault-writer.json'), 'utf8')
+      expect(JSON.parse(lock).nonce).toBe(owner.record.nonce)
+    } finally { await owner.release() }
+  })
+
+  it('refuses unclassified data and external Git layouts', async () => {
+    const f = await fixture()
+    const unfamiliar = path.join(f.source.data, 'unclassified')
+    await writeFile(unfamiliar, 'unknown authority')
+    await expect(exportPackage({ ...f, password, signal })).rejects.toThrow('unclassified-data-path')
+    await rm(unfamiliar)
+    await writeFile(path.join(f.source.vault, '.git'), 'gitdir: /other')
+    await expect(exportPackage({ ...f, password, signal })).rejects.toThrow('external-git-layout')
+  })
+
+  it.skipIf(process.platform === 'win32')('refuses external source symlinks', async () => {
+    const f = await fixture()
+    await symlink(f.filename, path.join(f.source.vault, 'attachment-link'))
+    await expect(exportPackage({ ...f, password, signal })).rejects.toThrow('unsupported-file-type')
+  })
+
+  it('refuses nonportable or escaping path names', () => {
+    for (const name of ['../x', 'data/a/../../x', 'C:/x', 'vault/a\\b', 'vault/.', 'vault/NUL']) {
+      expect(() => safeName(name)).toThrow('unsafe-path')
+    }
+  })
+
+  it('does not publish a cancelled job and removes staging files', async () => {
+    const f = await fixture()
+    const cancel = new AbortController()
+    await expect(exportPackage({ ...f, password, signal: cancel.signal, onCaptured: () => cancel.abort() })).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(lstat(f.output)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readdir(f.workspace)).toEqual([])
+  })
+
+  it('refuses unresolved cross-store records and Git repositories with external or missing objects', async () => {
+    const f = await fixture()
+    const db = new Database(f.filename)
+    try { db.prepare("INSERT INTO note_import_journal VALUES(1,'{}')").run() } finally { db.close() }
+    await expect(exportPackage({ ...f, password, signal })).rejects.toThrow('pending-cross-store-operation')
+    const cleaned = new Database(f.filename)
+    try { cleaned.prepare('DELETE FROM note_import_journal').run() } finally { cleaned.close() }
+    await writeFile(path.join(f.source.vault, 'inbox/sample.md'), '# Git sample')
+    git(f.source.vault, 'init', '--template=')
+    git(f.source.vault, 'add', 'inbox/sample.md')
+    git(f.source.vault, 'commit', '-m', 'fixture')
+    const alt = path.join(f.source.vault, '.git/objects/info/alternates')
+    await mkdir(path.dirname(alt), { recursive: true })
+    await writeFile(alt, '/external/objects\n')
+    await expect(exportPackage({ ...f, password, signal })).rejects.toThrow('external-or-dirty-git-layout')
+    await rm(alt)
+    const sha = git(f.source.vault, 'rev-parse', 'HEAD')
+    await rm(path.join(f.source.vault, '.git/objects', sha.slice(0, 2), sha.slice(2)))
+    await expect(exportPackage({ ...f, password, signal })).rejects.toThrow('git-history-not-self-contained')
+    expect(await readdir(f.workspace)).toEqual([])
+  })
+
+  it('detects a same-size source replacement and rejects an authenticated archive with an escaping entry', async () => {
+    const f = await fixture()
+    const name = path.join(f.source.vault, 'inbox/item.md')
+    await writeFile(name, 'old')
+    const before = await scan(f.source.vault, () => 'keep', signal)
+    await writeFile(name + '.replacement', 'new')
+    await rename(name + '.replacement', name)
+    const after = await scan(f.source.vault, () => 'keep', signal)
+    expect(() => assertSameScan(before, after)).toThrow('source-changed')
+
+    const tar = pack()
+    const manifest = { format: 'nuvyn-instance', version: 1, packageId: randomUUID(), schemaVersion: SCHEMA_VERSION,
+      snapshotAt: '2026-07-01T00:00:00.000Z', sourceVaultKey: 'a'.repeat(64), historyVaultId: null, hiddenDirectoryBindings: [],
+      entries: [{ name: 'vault', kind: 'directory' }, { name: 'data', kind: 'directory' }] }
+    tar.entry({ name: 'manifest.json' }, JSON.stringify(manifest))
+    tar.entry({ name: 'vault', type: 'directory' })
+    tar.entry({ name: 'data', type: 'directory' })
+    tar.entry({ name: '../outside' }, 'do not extract')
+    tar.finalize()
+    await encryptArchive(tar, f.output, password, signal)
+    await expect(verifyPackage(f.output, f.workspace, password, signal)).rejects.toThrow('unexpected-package-entry')
+    expect(await readdir(f.workspace)).toEqual([])
+  })
+
+  it('requires the original effective key, refuses changed file generations and does not publish a partial', async () => {
+    const f = await fixture()
+    const sample = await populate(f, 'standard')
+    const fallback = path.join(f.source.data, '.nuvyn-master-key')
+    const key = await readFile(fallback)
+    await rm(fallback)
+    await expect(exportPackage({ ...f, password, signal })).rejects.toThrow('master-key-unavailable-or-mismatched')
+    await writeFile(fallback, key)
+    await expect(exportPackage({ ...f, source: { ...f.source, masterKeyEnv: { NUVYN_MASTER_KEY: Buffer.alloc(32, 5).toString('base64') } }, password, signal }))
+      .rejects.toThrow('master-key-unavailable-or-mismatched')
+    const file = path.join(f.source.vault, '.nuvyn/attachment-trash', sample.trashId + '.png')
+    await rename(file, file + '.old')
+    await writeFile(file, await readFile(file + '.old'))
+    await rm(file + '.old')
+    await expect(exportPackage({ ...f, password, signal })).rejects.toThrow('source-attachment-generation-mismatch')
+    await expect(lstat(f.output)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  describe('partial export with a missing Note', () => {
+    const suiteRoots: string[] = []
+
+    async function seedMissingNote(roots = temp) {
+      const f = await fixture(roots)
+      const db = new Database(f.filename)
+      try {
+        db.prepare('INSERT INTO documents(id,path,title,created_at,updated_at) VALUES(?,?,?,?,?)')
+          .run('missing-note-id', 'inbox/missing', 'Missing', 1, 1)
+      } finally { db.close() }
+      return f
+    }
+
+    it.each([
+      [undefined, 'migration-partial-confirmation-required'],
+      [['0'.repeat(24)], 'migration-preflight-changed'],
+    ] as const)('rejects unconfirmed or stale missing-item approval (%j)', async (ids, code) => {
+      const f = await seedMissingNote()
+      await expect(exportPackage({ ...f, password, signal, confirmedPartialIssueIds: ids })).rejects.toThrow(code)
+      await expect(lstat(f.output)).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+
+    describe('with an explicitly approved encrypted package', () => {
+      const expectedIssues = [{ domain: 'note', code: 'document-file-missing', resource: 'inbox/missing.md' }]
+      let f: Awaited<ReturnType<typeof fixture>>
+      let manifest: Awaited<ReturnType<typeof exportPackage>>
+
+      // Verify and stage the same immutable package in independent jobs.
+      // Neither test should perform a second encrypted export just to set up.
+      beforeAll(async () => {
+        f = await seedMissingNote(suiteRoots)
+        const db = new Database(f.filename, { readonly: true, fileMustExist: true })
+        let issueId: string
+        try {
+          const report = await scanDataIntegrity({ db, vault: f.source.vault, data: f.source.data })
+          const missing = report.issues.filter(issue => issue.domain === 'note' && issue.code === 'document-file-missing')
+          expect(report.complete).toBe(true)
+          expect(missing).toHaveLength(1)
+          issueId = missing[0]!.id
+        } finally { db.close() }
+        manifest = await exportPackage({ ...f, password, signal, confirmedPartialIssueIds: [issueId] })
+        expect(manifest).toMatchObject({ version: 4, completeness: 'partial', integrity: { issues: expectedIssues } })
+        expect((await lstat(f.output)).size).toBeGreaterThan(0)
+      })
+      afterAll(async () => { await removeFixtures(suiteRoots) })
+
+      it('independently verifies exactly the declared omission', async () => {
+        expect(await verifyPackage(f.output, f.workspace, password, signal)).toEqual(manifest)
+      })
+
+      it('stages as partial and preserves registration without inventing a Note file', async () => {
+        const restoreWork = path.join(f.workspace, 'restore-stage')
+        await mkdir(restoreWork, { mode: 0o700 })
+        const staged = await stageRestorePackage(f.output, restoreWork, password, signal, {})
+        expect(staged).toMatchObject({ result: 'partial-package-staged', completeness: 'partial', issues: expectedIssues })
+        if (staged.result !== 'partial-package-staged') throw new Error('expected a staged partial package')
+        await expect(lstat(path.join(staged.directory, 'vault/inbox/missing.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+        const stagedDb = new Database(path.join(staged.directory, 'data/nuvyn.db'), { readonly: true })
+        try {
+          expect(stagedDb.prepare('SELECT path FROM documents WHERE id=?').pluck().get('missing-note-id')).toBe('inbox/missing')
+        } finally { stagedDb.close() }
+      })
+    })
+  })
+})
+
+describe('Instance Migration Phase 2A', () => {
+  describe.each(['standard', 'protected'] as const)('%s Diary round trip', mode => {
+    const suiteRoots: string[] = []
+    async function prepare() {
+      const f = await fixture(suiteRoots)
+      const seeded = await populate(f, mode)
+      const file = Buffer.from('independent fixture image for active registration')
+      const active = 'attachments/images/' + randomUUID() + '.png'
+      await mkdir(path.join(f.source.vault, 'attachments/images'), { recursive: true })
+      await writeFile(path.join(f.source.vault, active), file)
+      const sourceDb = new Database(f.filename)
+      const trash = sourceDb.prepare('SELECT * FROM attachment_trash').get() as { path: string; resource_id: string }
+      try {
+        await registerNoteImage(sourceDb, f.source.vault, active)
+        sourceDb.exec("INSERT INTO note_image_identity SELECT vault_key,path,resource_id,mime_type,byte_size,sha256,dev,ino,mtime FROM attachment_trash; INSERT INTO hidden_note_directories VALUES ('0','0','0')")
+        // Completed history is intentionally not a live physical binding.
+        sourceDb.prepare("INSERT INTO attachment_trash SELECT ?,vault_key,path,resource_id,mime_type,byte_size,sha256,dev,ino,mtime,recycled_at,2,'restored' FROM attachment_trash WHERE id=?").run(randomUUID(), seeded.trashId)
+      } finally { sourceDb.close() }
+      git(f.source.vault, 'init')
+      git(f.source.vault, 'add', 'inbox/sample.md')
+      git(f.source.vault, 'commit', '-m', 'fixture history')
+      const original = allAuthoritativeRows(f.filename)
+      await exportPackage({ ...f, password, signal })
+      const inputHash = sha(await readFile(f.output))
+      return { f, seeded, file, active, trash, original, inputHash }
+    }
+
+    let prepared: Awaited<ReturnType<typeof prepare>>
+    // Export a real package in setup so the staging case measures restore, not
+    // two additional scrypt derivations and Git fixture setup.
+    beforeAll(async () => { prepared = await prepare() })
+    afterAll(async () => { await removeFixtures(suiteRoots) })
+
+    it('stages and validates the package without changing source storage', async () => {
+      const { f, seeded, file, active, trash, original, inputHash } = prepared
+      const result = await stageRestorePackage(f.output, f.workspace, password, signal, {})
+      expect(result).toMatchObject({ result: 'restore-staged', schemaVersion: SCHEMA_VERSION,
+        activeImages: 1, recycledImages: 1, hiddenDirectories: 1, unresolvedHiddenDirectories: 1 })
+      const vault = path.join(result.directory, 'vault')
+      const data = path.join(result.directory, 'data')
+      const filename = path.join(data, 'nuvyn.db')
+      expect(git(vault, 'rev-parse', 'HEAD')).toBe(git(f.source.vault, 'rev-parse', 'HEAD'))
+      expect(await readFile(path.join(vault, 'inbox/sample.md'), 'utf8')).toBe(seeded.note)
+      expect((await readFile(path.join(data, 'diary-attachments', seeded.diaryAttachment))).equals(seeded.encrypted)).toBe(true)
+      expect(sha(await readFile(f.output))).toBe(inputHash)
+      expect(allAuthoritativeRows(f.filename)).toEqual(original)
+      const rebindingTables = new Set(['note_image_identity', 'attachment_trash', 'hidden_note_directories'])
+      for (const [table, rows] of Object.entries(allAuthoritativeRows(filename))) {
+        if (!rebindingTables.has(table)) expect(rows, table).toEqual(original[table])
+      }
+      const db = new Database(filename)
+      try {
+        expect(db.prepare('SELECT count(*) FROM auth_sessions WHERE revoked_at IS NULL').pluck().get()).toBe(0)
+        const physical = await lstat(path.join(vault, active), { bigint: true })
+        expect(db.prepare('SELECT * FROM note_image_identity WHERE path=?').get(active)).toMatchObject({
+          vault_key: attachmentVaultKey(vault), dev: String(physical.dev), ino: String(physical.ino), mtime: String(physical.mtimeNs), sha256: sha(file),
+        })
+        const visibility = readNoteVisibility(db)
+        expect(visibility.documentHidden('inbox/sample', 'doc')).toBe(true)
+        expect(await visibility.directoryHidden('literature/hidden-empty', path.join(vault, 'literature/hidden-empty'))).toBe(true)
+        expect(await visibility.directoryHidden('literature', path.join(vault, 'literature'))).toBe(false)
+        expect(db.prepare("SELECT vault_key FROM attachment_trash WHERE state='restored'").pluck().get()).toBe(attachmentVaultKey(f.source.vault))
+        const bin = new AttachmentTrash(db, vault)
+        expect(bin.list('', 0, 10).items).toMatchObject([{ id: seeded.trashId, resourceId: trash.resource_id }])
+        if (mode === 'standard') {
+          // Use the actual quarantine recovery path, not a mocked attachment projection.
+          // Windows dev supports directory sync with verified identity fallback.
+          vi.stubEnv('NODE_ENV', 'development')
+          try { await bin.restore(seeded.trashId) } finally { vi.unstubAllEnvs() }
+          expect((await readFile(path.join(vault, trash.path))).toString()).toBe('fixture image bytes')
+        }
+      } finally { db.close() }
+      await expect(stageRestorePackage(f.output, f.workspace, password, signal, {})).rejects.toThrow('restore-staging-not-empty')
+    })
+  })
+
+  describe('target validation with an authenticated fixture', () => {
+    const suiteRoots: string[] = []
+    let encryptedFixture: Buffer
+    let originalSource: string
+    let originalSourceHash: string
+    beforeAll(async () => {
+      const f = await fixture(suiteRoots)
+      await populate(f, 'standard')
+      await exportPackage({ ...f, password, signal })
+      encryptedFixture = await readFile(f.output)
+      originalSource = f.filename
+      originalSourceHash = sha(await readFile(originalSource))
+    })
+    afterAll(async () => { await removeFixtures(suiteRoots) })
+
+    it.each(['wrong password', 'damaged tag', 'wrong target key', 'cancelled'] as const)(
+      'discards the candidate for %s without changing the source', async scenario => {
+        const f = await fixture()
+        await writeFile(f.output, encryptedFixture)
+        const original = sha(await readFile(f.filename))
+        if (scenario === 'wrong password') {
+          await expect(stageRestorePackage(f.output, f.workspace, Buffer.from('wrong-password-only'), signal, {}))
+            .rejects.toThrow('package-authentication-failed')
+        } else if (scenario === 'damaged tag') {
+          const damaged = f.output + '.damaged'
+          const encrypted = await readFile(f.output)
+          encrypted[encrypted.length - 1] = encrypted[encrypted.length - 1]! ^ 1
+          await writeFile(damaged, encrypted)
+          await expect(stageRestorePackage(damaged, f.workspace, password, signal, {}))
+            .rejects.toThrow('package-authentication-failed')
+        } else if (scenario === 'wrong target key') {
+          await expect(stageRestorePackage(f.output, f.workspace, password, signal,
+            { NUVYN_MASTER_KEY: Buffer.alloc(32, 8).toString('base64') })).rejects.toThrow('restore-target-master-key-mismatch')
+        } else {
+          await expect(stageRestorePackage(f.output, f.workspace, password, AbortSignal.abort(new Error('cancel-fixture')), {}))
+            .rejects.toThrow('cancel-fixture')
+        }
+        expect(await readdir(f.workspace)).toEqual([])
+        expect(sha(await readFile(f.filename))).toBe(original)
+        expect(sha(await readFile(originalSource))).toBe(originalSourceHash)
+      },
+    )
+
+    it('accepts an explicit target key matching the encrypted package', async () => {
+      const f = await fixture()
+      await writeFile(f.output, encryptedFixture)
+      const matching = await stageRestorePackage(f.output, f.workspace, password, signal,
+        { NUVYN_MASTER_KEY: Buffer.alloc(32, 1).toString('base64') })
+      expect(matching.result).toBe('restore-staged')
+    })
+  })
+})
+
+describe.runIf(process.platform === 'linux' && !!process.getuid?.())('Instance Migration Phase 2B package integration', () => {
+  const suiteRoots: string[] = []
+  let source: Awaited<ReturnType<typeof fixture>>
+  let examples: Awaited<ReturnType<typeof populate>>
+  let parent: string
+  beforeAll(async () => {
+    source = await fixture(suiteRoots)
+    examples = await populate(source, 'standard')
+    await exportPackage({ ...source, password, signal })
+    // Cloud /tmp can be tmpfs. Use the persistent checkout mount only for a
+    // dedicated generated test directory, not for any real storage.
+    parent = await mkdtemp(path.join(process.cwd(), '.cutover-integration-test-'))
+    suiteRoots.push(parent)
+  })
+  afterAll(async () => { await removeFixtures(suiteRoots) })
+
+  async function destination() {
+    const target = await mkdtemp(path.join(parent, 'instance-'))
+    const vaultParent = path.join(target, 'vault-parent')
+    const dataParent = path.join(target, 'data-parent')
+    const workspace = path.join(target, 'workspace')
+    const control = path.join(target, 'control')
+    for (const dir of [vaultParent, dataParent, workspace, control]) await mkdir(dir, { mode: 0o700 })
+    const roots = { vault: path.join(vaultParent, 'vault'), data: path.join(dataParent, 'data') }
+    for (const dir of Object.values(roots)) {
+      await mkdir(dir, { mode: 0o700 })
+      await writeFile(path.join(dir, 'old.txt'), 'synthetic target')
+    }
+    const input = path.join(target, 'copy.nuvyn')
+    await writeFile(input, await readFile(source.output))
+    return { input, workspace, control, roots, signal, targetKeyEnv: {}, password, stoppedAndIsolatedConfirmed: true }
+  }
+
+  it('authenticates, publishes the new pair and rebinds attachments to the actual final root', async () => {
+    const f = await destination()
+    vi.stubEnv(RESTORE_CONTROL_ENV, f.control)
+    try {
+      const original = sha(await readFile(f.input))
+      const sourceData = sha(await readFile(source.filename))
+      const result = await applyOfflineRestore(f)
+      expect(result).toEqual({ result: 'restored', schemaVersion: SCHEMA_VERSION, activeImages: 0, recycledImages: 1 })
+      expect(sha(await readFile(f.input))).toBe(original)
+      expect(sha(await readFile(source.filename))).toBe(sourceData)
+      expect(await readdir(f.workspace)).toEqual([])
+      expect(await readFile(path.join(f.roots.vault, 'inbox/sample.md'), 'utf8')).toBe(examples.note)
+      for (const root of Object.values(f.roots)) {
+        expect(await readFile(path.join(cutoverSlot(root), 'previous/old.txt'), 'utf8')).toBe('synthetic target')
+      }
+      const db = new Database(path.join(f.roots.data, 'nuvyn.db'), { readonly: true, fileMustExist: true })
+      try {
+        const actual = await lstat(path.join(f.roots.vault, '.nuvyn/attachment-trash', examples.trashId + '.png'), { bigint: true })
+        expect(db.prepare('SELECT vault_key,dev,ino,mtime,state FROM attachment_trash WHERE id=?').get(examples.trashId))
+          .toEqual({ vault_key: attachmentVaultKey(f.roots.vault), dev: String(actual.dev), ino: String(actual.ino),
+            mtime: String(actual.mtimeNs), state: 'trashed' })
+        expect(db.prepare('SELECT COUNT(*) FROM auth_sessions WHERE revoked_at IS NULL').pluck().get()).toBe(0)
+        expect(await readNoteVisibility(db).directoryHidden('literature/hidden-empty', path.join(f.roots.vault, 'literature/hidden-empty'))).toBe(true)
+      } finally { db.close() }
+      await expect(recoverOfflineRestore(f.roots, true)).resolves.toEqual({ result: 'committed' })
+    } finally { vi.unstubAllEnvs() }
+  })
+
+  it('refuses an active instance and leaves the old pair untouched on authentication failure', async () => {
+    const f = await destination()
+    vi.stubEnv(RESTORE_CONTROL_ENV, f.control)
+    try {
+      const running = await acquireRuntimeInstanceWriterOwnership(f.roots.vault, f.roots.data)
+      try { await expect(applyOfflineRestore(f)).rejects.toMatchObject({ code: 'HISTORY_VAULT_WRITER_ACTIVE' }) }
+      finally { expect(await running.release()).toBe(true) }
+      await expect(applyOfflineRestore({ ...f, password: Buffer.from('wrong-fixture-password') }))
+        .rejects.toThrow('package-authentication-failed')
+      for (const root of Object.values(f.roots)) {
+        expect(await readFile(path.join(root, 'old.txt'), 'utf8')).toBe('synthetic target')
+        await expect(lstat(cutoverSlot(root))).rejects.toMatchObject({ code: 'ENOENT' })
+      }
+      expect(await readdir(f.workspace)).toEqual([])
+    } finally { vi.unstubAllEnvs() }
+  })
+})
+
+describe('Phase C package pairing', () => {
+  const suiteRoots: string[] = []
+  let f: Awaited<ReturnType<typeof fixture>>
+  let output: string
+  let identity: Awaited<ReturnType<typeof import('../migration/enrollLegacy.js').enrollFromKnownBackup>>
+
+  beforeAll(async () => {
+    f = await fixture(suiteRoots, false)
+    const ownership = await acquireInstanceWriterOwnership(f.source.vault, f.source.data)
+    const db = new Database(f.filename, { readonly: true, fileMustExist: true })
+    try {
+      const job = await mkdir(path.join(f.workspace, 'legacy-fixture'), { mode: 0o700 }).then(() => path.join(f.workspace, 'legacy-fixture'))
+      try {
+        const captured = await captureLegacyEnrollmentEvidence(f.source, db, job, signal)
+        // Genuine legacy wire shape, built from scratch; no changing the
+        // version or adding an identity to an existing signed package.
+        const tar = pack()
+        const writing = encryptArchive(tar, f.output, password, signal)
+        const add = async (header: Parameters<typeof tar.entry>[0], body?: Buffer) =>
+          new Promise<void>((resolve, reject) => tar.entry(header, body, error => error ? reject(error) : resolve()))
+        await add({ name: 'manifest.json' }, Buffer.from(JSON.stringify({
+          ...captured.manifest, version: 1, format: 'nuvyn-instance', packageId: randomUUID(),
+        })))
+        for (const e of captured.manifest.entries) {
+          if (e.kind === 'directory') await add({ name: e.name, type: 'directory' })
+          else await add({ name: e.name, type: 'file' }, await readFile(path.join(captured.root, e.name)))
+        }
+        tar.finalize()
+        await writing
+      } finally { await rm(job, { recursive: true, force: true }) }
+    } finally { db.close(); await ownership.release() }
+    const { enrollFromKnownBackup } = await import('../migration/enrollLegacy.js')
+    identity = await enrollFromKnownBackup({ ...f, input: f.output, password, signal })
+    expect(identity.origin).toBe('verified-backup')
+    output = path.join(path.dirname(f.output), 'paired.nuvyn')
+    expect(await exportPackage({ ...f, output, password, signal })).toMatchObject({ version: 3, pairing: identity })
+  })
+  afterAll(() => removeFixtures(suiteRoots))
+
+  it('rejects a distinct legacy Vault before writing even a single marker', async () => {
+    const { enrollFromKnownBackup } = await import('../migration/enrollLegacy.js')
+    const { PAIRING_VAULT_PATH } = await import('../migration/pairing.js')
+    const different = await fixture(temp, false)
+    await writeFile(path.join(different.source.vault, 'inbox/unrelated.md'), '# Unrelated')
+    await expect(enrollFromKnownBackup({ ...different, input: f.output, password, signal }))
+      .rejects.toMatchObject({ code: 'storage-pairing-backup-differs' })
+    await expect(lstat(path.join(different.source.vault, PAIRING_VAULT_PATH))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('blocks full export for a healthy but unpaired legacy instance', async () => {
+    const unpaired = await fixture(temp, false)
+    await expect(exportPackage({ ...unpaired, password, signal })).rejects.toMatchObject({ code: 'storage-pairing-required' })
+    await expect(lstat(unpaired.output)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('retains independent verification for legacy and phase C packages', async () => {
+    expect(await verifyPackage(f.output, f.workspace, password, signal)).toMatchObject({ version: 1 })
+    expect(await verifyPackage(output, f.workspace, password, signal)).toMatchObject({ version: 3, pairing: identity })
+  })
+
+  it('keeps the pair intact when staging changes the physical Vault path', async () => {
+    const { inspectStoragePairing } = await import('../migration/pairing.js')
+    const staged = await stageRestorePackage(output, f.workspace, password, signal, {})
+    expect(staged.result).toBe('restore-staged')
+    const db = new Database(path.join(staged.directory, 'data', 'nuvyn.db'), { readonly: true })
+    try {
+      expect(await inspectStoragePairing(db, path.join(staged.directory, 'vault'))).toEqual({ state: 'paired', identity })
+    } finally { db.close() }
+  })
+})
+
+describe('Phase D trusted standalone checkpoint pairing', () => {
+  async function checkpointFixture(options: { missingNote?: boolean; missingImage?: boolean; foreign?: number;
+    invalid?: 'pending' | 'corrupt' | 'unsafe-path' | 'unknown-schema' | 'foreign-keys' } = {}) {
+    const f = await fixture(temp, false)
+    f.source.vault = await realpath(f.source.vault)
+    if (!options.missingNote) await writeFile(path.join(f.source.vault, 'inbox/checkpoint.md'), '# Checkpoint\n')
+    // Build the synthetic checkpoint rows without committing each seed change
+    // to the runner's disk. Serialize once, then exercise enrollment against
+    // two real, independent on-disk databases with normal durability settings.
+    const sourceDb = new Database(migratedDatabaseBytes())
+    let standalone: Buffer
+    try {
+      sourceDb.prepare('INSERT INTO documents(id,path,title,created_at,updated_at) VALUES(?,?,?,?,?)')
+        .run('checkpoint-note', options.invalid === 'unsafe-path' ? 'inbox/../other' : 'inbox/checkpoint', 'Checkpoint', 1, 1)
+      const addImage = sourceDb.prepare(`INSERT INTO note_image_identity
+        (vault_key,path,resource_id,mime_type,byte_size,sha256,dev,ino,mtime) VALUES (?,?,?,?,?,?,?,?,?)`)
+      function register(vaultKey: string) {
+        const id = randomUUID()
+        addImage.run(vaultKey, 'attachments/images/' + id + '.png', id, 'image/png', 5, sha('image'), '1', '2', '3')
+      }
+      sourceDb.transaction(() => {
+        if (options.missingImage) register(attachmentVaultKey(f.source.vault))
+        for (let index = 0; index < (options.foreign ?? 0); index++) register(sha('other-vault-' + index))
+      })()
+      if (options.invalid === 'pending') sourceDb.prepare("INSERT INTO note_batch_journal VALUES(1,'fixture','{}')").run()
+      if (options.invalid === 'unknown-schema') sourceDb.exec('CREATE TABLE unknown_test_table(id INTEGER)')
+      if (options.invalid === 'foreign-keys') {
+        sourceDb.pragma('foreign_keys = OFF')
+        sourceDb.prepare('INSERT INTO document_tags(document_id,tag_id) VALUES(?,?)').run('nonexistent-note', 99999)
+      }
+      standalone = options.invalid === 'corrupt' ? Buffer.alloc(4096, 1) : sourceDb.serialize()
+    } finally { sourceDb.close() }
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'nuvyn-trusted-checkpoint-'))
+    temp.push(directory)
+    const copiedData = path.join(directory, 'data')
+    await mkdir(copiedData, { mode: 0o700 })
+    await Promise.all([
+      cp(f.source.vault, path.join(directory, 'vault'), { recursive: true }),
+      writeFile(f.filename, standalone),
+      writeFile(path.join(copiedData, 'nuvyn.db'), standalone, { flag: 'wx', mode: 0o600 }),
+    ])
+    const { digest } = await fingerprintPairingCheckpoint(directory, signal)
+    return { ...f, signal, checkpoint: directory, trustedDigest: digest }
+  }
+
+  it('enrolls an exact same-checkpoint pair without a v1 package and exports a verified complete package', async () => {
+    const f = await checkpointFixture()
+    const { identity } = await enrollFromKnownCheckpoint(f)
+    expect(identity.origin).toBe('verified-backup')
+    expect(await fingerprintPairingCheckpoint(f.checkpoint, signal)).toMatchObject({ digest: f.trustedDigest })
+    await exportPackage({ ...f, password })
+    expect(await verifyPackage(f.output, f.workspace, password, signal)).toMatchObject({ version: 3, pairing: identity })
+  })
+
+  it.each([
+    [{ missingNote: true }, [['document-file-missing', 1]], true],
+    [{ missingImage: true }, [['registered-image-missing', 1]], true],
+    [{ foreign: 2 }, [['foreign-vault-registration', 2], ['foreign-vault-records-retained', 2]], false],
+    [{ missingNote: true, foreign: 1697 }, [
+      ['document-file-missing', 1], ['foreign-vault-registration', 1697], ['foreign-vault-records-retained', 1697],
+    ], false],
+  ] as const)('pairs exact historical evidence with retained findings (%j)', async (options, expected, partial) => {
+    const f = await checkpointFixture(options)
+    const rows = (db: Database.Database) => ({
+      documents: db.prepare('SELECT * FROM documents ORDER BY id').all(),
+      images: db.prepare('SELECT * FROM note_image_identity ORDER BY vault_key,path').all(),
+      trash: db.prepare('SELECT * FROM attachment_trash ORDER BY id').all(),
+    })
+    const db = new Database(f.filename, { readonly: true })
+    try {
+      const before = rows(db)
+      const integrity = () => scanDataIntegrity({ db, vault: f.source.vault, data: f.source.data })
+      const beforeReport = await integrity()
+      const { identity, evidence } = await enrollFromKnownCheckpoint(f)
+      expect(await inspectStoragePairing(db, f.source.vault)).toEqual({ state: 'paired', identity })
+      expect(rows(db)).toEqual(before)
+      const afterReport = await integrity()
+      const findings = (report: typeof evidence) => report.issues.map(issue => [issue.code, issue.occurrences])
+      expect(findings(evidence)).toEqual(expected)
+      expect(afterReport.issues).toEqual(beforeReport.issues)
+      expect(migrationEligibility(afterReport)).toMatchObject({ completeExportAvailable: false, partialExportAvailable: partial })
+      await expect(exportPackage({ ...f, password })).rejects.toMatchObject({
+        code: partial ? 'migration-partial-confirmation-required' : 'migration-integrity-blocked',
+      })
+      await expect(lstat(f.output)).rejects.toMatchObject({ code: 'ENOENT' })
+      if (options.missingNote) await expect(lstat(path.join(f.source.vault, 'inbox/checkpoint.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally { db.close() }
+  }, 25_000)
+
+  it.each([
+    ['pending', 'pending-cross-store-operation'],
+    ['unknown-schema', 'unknown-database-schema'],
+    ['unsafe-path', 'storage-pairing-integrity-blocked'],
+    ['foreign-keys', 'database-foreign-key-failed'],
+    ['corrupt', 'storage-pairing-not-unpaired'],
+  ] as const)('blocks an exact checkpoint with %s, without enrollment', async (invalid, code) => {
+    const f = await checkpointFixture({ invalid })
+    const original = await readFile(f.filename)
+    await expect(enrollFromKnownCheckpoint(f)).rejects.toMatchObject({ code })
+    await expect(lstat(path.join(f.source.vault, '.nuvyn/storage-identity.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await readFile(f.filename)).equals(original), 'source SQLite bytes must remain unchanged').toBe(true)
+    expect(await readdir(f.workspace)).toEqual([])
+  })
+
+  it.each(['checkpoint', 'vault', 'sqlite'] as const)('rejects a changed %s without writing pairing', async changed => {
+    const f = await checkpointFixture()
+    if (changed === 'sqlite') {
+      const db = new Database(f.filename)
+      try { db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('test.checkpoint', 'changed') }
+      finally { db.close() }
+    } else {
+      const root = changed === 'vault' ? f.source.vault : path.join(f.checkpoint, 'vault')
+      await writeFile(path.join(root, 'inbox/checkpoint.md'), '# Changed\n')
+    }
+    const original = await readFile(f.filename)
+    await expect(enrollFromKnownCheckpoint(f)).rejects.toMatchObject({ code: changed === 'checkpoint'
+      ? 'storage-pairing-checkpoint-digest-mismatch' : 'storage-pairing-backup-differs' })
+    const db = new Database(f.filename, { readonly: true })
+    try {
+      expect(db.prepare("SELECT key FROM settings WHERE key LIKE 'storage.pairing%'").all()).toEqual([])
+    } finally { db.close() }
+    expect((await readFile(f.filename)).equals(original), 'source SQLite bytes must remain unchanged').toBe(true)
+    await expect(lstat(path.join(f.source.vault, '.nuvyn/storage-identity.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readdir(f.workspace)).toEqual([])
+  })
+
+  it.each(['filesystem', 'sqlite'] as const)('rechecks %s after taking the evidence snapshot', async changed => {
+    const f = await checkpointFixture({ missingNote: true })
+    const original = snapshot.captureLegacyCheckpointEvidence
+    const spy = vi.spyOn(snapshot, 'captureLegacyCheckpointEvidence').mockImplementationOnce(async (...args) => {
+      const captured = await original(...args)
+      if (changed === 'filesystem') await writeFile(path.join(f.source.vault, 'inbox/checkpoint.md'), '# Late write')
+      else {
+        const external = new Database(f.filename)
+        try { external.prepare('UPDATE documents SET title=?').run('Late write') }
+        finally { external.close() }
+      }
+      return captured
+    })
+    try {
+      await expect(enrollFromKnownCheckpoint(f)).rejects.toMatchObject({ code: 'source-changed' })
+      const db = new Database(f.filename, { readonly: true })
+      try { expect(await inspectStoragePairing(db, f.source.vault)).toEqual({ state: 'unpaired' }) }
+      finally { db.close() }
+    } finally { spy.mockRestore() }
+  })
+
+  it('cannot replace a Vault pairing marker or a conflicting SQLite identity', async () => {
+    const f = await checkpointFixture({ missingNote: true })
+    const marker = path.join(f.source.vault, '.nuvyn/storage-identity.json')
+    await mkdir(path.dirname(marker), { recursive: true })
+    const existing = JSON.stringify({ id: randomUUID(), origin: 'verified-backup' }) + '\n'
+    await writeFile(marker, existing)
+    const db = new Database(f.filename)
+    try {
+      const setting = JSON.stringify({ id: randomUUID(), origin: 'verified-backup' })
+      db.prepare("INSERT INTO settings VALUES ('storage.pairing', ?)").run(setting)
+      await expect(enrollFromKnownCheckpoint(f)).rejects.toMatchObject({ code: 'storage-pairing-not-unpaired' })
+      expect(db.prepare("SELECT value FROM settings WHERE key LIKE 'storage.pairing%'").pluck().all()).toEqual([setting])
+      expect(await readFile(marker, 'utf8')).toBe(existing)
+    } finally { db.close() }
+  })
+
+  it('rejects evidence from an overlapping location and an unrecorded digest', async () => {
+    const f = await checkpointFixture()
+    await expect(enrollFromKnownCheckpoint({ ...f, checkpoint: path.dirname(f.source.vault) }))
+      .rejects.toMatchObject({ code: 'overlapping-storage' })
+    await expect(enrollFromKnownCheckpoint({ ...f, trustedDigest: '' }))
+      .rejects.toMatchObject({ code: 'storage-pairing-checkpoint-digest-required' })
+  })
+
+  it('refuses to enroll while the live Vault and SQLite writer leases are held', async () => {
+    const f = await checkpointFixture()
+    const running = await acquireInstanceWriterOwnership(f.source.vault, f.source.data)
+    try {
+      await expect(enrollFromKnownCheckpoint(f)).rejects.toMatchObject({ code: 'HISTORY_VAULT_WRITER_ACTIVE' })
+      expect(await readdir(f.workspace)).toEqual([])
+    } finally { expect(await running.release()).toBe(true) }
+  })
+})

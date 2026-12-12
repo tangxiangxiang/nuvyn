@@ -1,3 +1,4 @@
+import { instanceWriteBarrier } from '../migration/barrier.js'
 import { findSessionById } from '../auth/session.js'
 import { syncLedgerAiContext } from '../ledger/aiContext.js'
 import { LedgerError } from '../ledger/errors.js'
@@ -1345,7 +1346,7 @@ ai.post('/chat', async (c) => {
   // Ordinary sessions are validated in runChat, which throws
   // ChatError('not-found') and the route maps it to an SSE error
   // event so the client can show a chip rather than a generic 404.
-  return streamSSE(c, async (stream) => {
+  return streamSSE(c, (stream) => instanceWriteBarrier.track(async () => {
     let authCheck: ReturnType<typeof setInterval> | undefined
     try {
       const writeEvent = async (e: ChatEvent) => {
@@ -1492,7 +1493,7 @@ ai.post('/chat', async (c) => {
       clearInterval(authCheck)
       release?.()
     }
-  })
+  }))
 })
 
 export default ai

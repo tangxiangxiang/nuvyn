@@ -5,6 +5,12 @@ the Nuvyn brand baseline may refer to Nuvyn as the historical product name.
 
 ## Unreleased
 
+- Added an internal offline instance snapshot, encrypted package export, and read-only validation tool.
+
+- Online instance migration discovers a private workspace by default in local development and standard Docker Compose, with an optional advanced override.
+- Added read-only cross-store Data Integrity inspection and migration preflight, plus explicitly confirmed partial package export and isolated staging. Repair workflows and stable legacy Vault/database pairing remain outstanding.
+- Made Board asset deletion retryable through a durable cleanup journal so failed binary cleanup does not discard the only recovery state.
+
 ## Nuvyn v0.1.0-alpha.23 — 2026-12-09
 
 Changes since `v0.1.0-alpha.22`.

@@ -200,3 +200,14 @@ and never establish that a real MiniMax/Agnes account is reachable.
 Older images cannot interpret new Profiles. A safe rollback restores the
 pre-upgrade database and matching Vault/key backup; switching only the image
 is insufficient. This development task performs no NAS deployment or migration.
+
+
+### Migration workspace on older deployments
+
+Use the updated standard Compose file to attach the new `nuvyn-migration`
+named volume at `/app/migration`, then recreate the service normally. Preserve
+the same Compose project name, existing Vault/Data mounts, keys and storage
+layout; do not run `down -v` or opt an existing pair into managed layout.
+Updating only the image cannot add the missing volume. If you already mount
+a custom workspace, keep the writable mount and its matching
+`NUVYN_MIGRATION_WORK_DIR` override. See [configuration](configuration.md#instance-migration-storage).

@@ -10,6 +10,7 @@ if (typeof plugin.configureServer !== 'function') {
 }
 
 await plugin.configureServer({
+  config: { root: process.cwd() },
   middlewares: {
     use() { /* mounted: this process is ready to serve API mutations */ },
   },

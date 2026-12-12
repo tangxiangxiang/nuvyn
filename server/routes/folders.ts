@@ -63,6 +63,7 @@ import {
   markOwnerDurable,
 } from '../renameReferenceOwnerBinding.js'
 import { captureFolderMoveDirectoryEntries } from '../folderMoveDirectoryOwnership.js'
+import { finishFolderDeleteCleanup, type FolderDeleteCleanup } from '../folderDeleteCleanup.js'
 import { captureDurableDirectoryIdentity } from '../durableDirectoryIdentity.js'
 import { CONTENT_DIR, filePathFor, folderPathFor, isValidPathSyntax } from '../paths.js'
 import { inspectNoteRelocation } from '../noteRelocationReferences.js'
@@ -111,13 +112,15 @@ export type FolderRaceHooks = {
   afterRenameRecheck?: () => void | Promise<void>
   afterRenamePlanBuilt?: () => void | Promise<void>
   afterDeleteRecheck?: () => void | Promise<void>
+  /** Runs while the staged tree is intact, before the cleanup journal commits. */
+  beforeDeleteCleanupCommit?: () => void | Promise<void>
   /** Fires after a folder rename's rollback move restored the tree,
    * BEFORE the metadata snapshot is re-installed — the kill point
    * "all files back, metadata pending". */
   afterRollbackMove?: () => void | Promise<void>
   /** Fault injection for crash children (no vi.spyOn in a spawned
-   * child): fail the staged-tree removal so the delete route takes
-   * its rollback path. */
+   * child): fail before the cleanup commit so the intact staged tree
+   * follows the genuine rollback path. */
   failDeleteRemoval?: boolean
   /** Fault injection: fail the rollback journal direction flip, to
    * prove the replayable reverse move refuses to start without its
@@ -1178,10 +1181,9 @@ folderRoutes.delete('/api/folders/*', async (c) => {
   if (all.length > 0 && !recursive) {
     return bad(c, 'folder is not empty; pass ?recursive=true to delete', 400)
   }
-  const staged = path.join(
-    path.dirname(abs),
-    recoveryMarkerName('delete-inflight', path.basename(abs), randomUUID()),
-  )
+  const deleteToken = randomUUID()
+  const staged = path.join(path.dirname(abs), recoveryMarkerName('delete-inflight', path.basename(abs), deleteToken))
+  const cleanupJournal = path.join(path.dirname(abs), recoveryMarkerName('delete-manifest', path.basename(abs), deleteToken))
   const quarantine = path.join(
     path.dirname(abs),
     recoveryMarkerName('quarantine-reuse', path.basename(abs), randomUUID()),
@@ -1210,13 +1212,30 @@ folderRoutes.delete('/api/folders/*', async (c) => {
       }
     }
   }
+  const cleanup: FolderDeleteCleanup = {
+    version: 1, op: 'folder-delete-cleanup', folder: folderP, token: deleteToken,
+    generation: await captureDurableDirectoryIdentity(abs),
+    parent: await captureDurableDirectoryIdentity(await fs.realpath(path.dirname(abs))),
+    identities: databaseSnapshot.documents.map(row => ({
+      path: String(row.path), id: String(row.id), updatedAt: Number(row.updated_at),
+    })),
+  }
   await fs.rename(abs, staged)
   await syncParentDirectoryBestEffort(staged)
+  let ownedCleanupJournal
   try {
     deleteDocumentMetadataPrefix(metadataDb(), folderP)
-    if (__folderRaceHooks?.failDeleteRemoval) throw new Error('injected recursive removal failure')
-    await fs.rm(staged, { recursive: true, force: true })
+    if (__folderRaceHooks?.beforeDeleteCleanupCommit) await __folderRaceHooks.beforeDeleteCleanupCommit()
+    if (__folderRaceHooks?.failDeleteRemoval) throw new Error('injected failure before recursive cleanup commit')
+    ownedCleanupJournal = await writeDurableJournal(cleanupJournal, cleanup)
   } catch (error) {
+    // A failed durable write can still have published the marker. Do not
+    // roll back if recovery may already own it. No bytes have been purged.
+    const marker = await fs.lstat(cleanupJournal).catch((failure: NodeJS.ErrnoException) => {
+      if (failure.code === 'ENOENT') return null
+      throw failure
+    })
+    if (marker) throw error
     const rollbackErrors: unknown[] = []
     // The failed delete never ran applyDelete; on path reuse the index
     // still carries the old subtree's links/titles. Drop the old paths
@@ -1385,11 +1404,19 @@ folderRoutes.delete('/api/folders/*', async (c) => {
     if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors], 'folder delete failed and rollback was incomplete')
     throw error
   }
+  // Logical deletion committed above. Physical reclamation can delete a
+  // prefix and then fail; it can never re-enter the rollback path.
+  let cleanupPending = false
+  try { await finishFolderDeleteCleanup(metadataDb(), CONTENT_DIR, ownedCleanupJournal, cleanup) }
+  catch {
+    cleanupPending = true
+    console.warn('[nuvyn] folder deletion committed; staged cleanup will retry during recovery')
+  }
   try {
     const idx = await getLinkIndex()
     idx.applyFolderDelete(all)
   } catch { /* ignore */ }
-  return c.json({ deleted: all })
+  return c.json({ deleted: all, ...(cleanupPending ? { cleanupPending } : {}) })
   })
   }))
 })

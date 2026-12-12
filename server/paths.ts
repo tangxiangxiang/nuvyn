@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { promises as fs } from 'node:fs'
+import { resolveManagedStorage } from './storageLayout.js'
 
 // Where the user's vault lives. In dev this defaults to
 // `<project>/src/content`; in production it can be overridden via
@@ -17,6 +18,8 @@ import { promises as fs } from 'node:fs'
 // folderPathFor) read `CONTENT_DIR` inside their function body, so
 // they pick up the current value on each call.
 function resolveInitialContentDir(): string {
+  const managed = resolveManagedStorage(process.env)
+  if (managed) return managed.vault
   const fromEnv = process.env.VAULT_DIR?.trim()
   if (fromEnv && fromEnv.length > 0) {
     return path.isAbsolute(fromEnv)
@@ -104,6 +107,8 @@ export function folderPathFor(p: string): string {
 
 export type SafePathOptions = {
   allowMissingFinal?: boolean
+  /** Report the first missing segment and its observed parent chain. */
+  allowMissingAncestor?: boolean
   maxBytes?: number
   signal?: AbortSignal
 }
@@ -117,8 +122,12 @@ export class SafePathResourceLimitError extends Error {
   }
 }
 
+export class UnsafeRelativePathError extends Error {}
+export class SafePathChangedError extends Error {}
+
 export type SafePathResolution = {
   absolute: string
+  missingAt?: string
   identities: Array<{ path: string; dev: number; ino: number; isFinal: boolean }>
 }
 
@@ -150,13 +159,13 @@ export async function resolveSafeRelativePathDetailed(
     || path.posix.normalize(relativePath) !== relativePath
     || relativePath.split('/').some((segment) => !segment || segment === '.' || segment === '..')
   ) {
-    throw new Error(`invalid relative path: ${relativePath}`)
+    throw new UnsafeRelativePathError(`invalid relative path: ${relativePath}`)
   }
 
   const rootAbs = path.resolve(root)
   const rootStat = await fs.lstat(rootAbs)
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
-    throw new Error('path root is not a directory')
+    throw new UnsafeRelativePathError('path root is not a directory')
   }
 
   let current = rootAbs
@@ -175,12 +184,15 @@ export async function resolveSafeRelativePathDetailed(
     try {
       segmentStat = await fs.lstat(current)
       if (segmentStat.isSymbolicLink()) {
-        throw new Error(`symbolic links are not allowed: ${relativePath}`)
+        throw new UnsafeRelativePathError(`symbolic links are not allowed: ${relativePath}`)
       }
       if (index < segments.length - 1 && !segmentStat.isDirectory()) {
-        throw new Error(`path segment is not a directory: ${relativePath}`)
+        throw new UnsafeRelativePathError(`path segment is not a directory: ${relativePath}`)
       }
     } catch (error: any) {
+      if (error?.code === 'ENOENT' && options.allowMissingAncestor) {
+        return { absolute: path.join(rootAbs, ...segments), missingAt: current, identities }
+      }
       if (error?.code === 'ENOENT' && index === segments.length - 1 && options.allowMissingFinal) {
         return { absolute: current, identities }
       }
@@ -204,7 +216,7 @@ export async function verifySafePathResolution(
     try {
       stat = await fs.lstat(identity.path)
     } catch (error: any) {
-      throw new Error(`path changed while accessing ${identity.path}`, { cause: error })
+      throw new SafePathChangedError(`path changed while accessing ${identity.path}`, { cause: error })
     }
     if (
       stat.isSymbolicLink()
@@ -212,7 +224,7 @@ export async function verifySafePathResolution(
       || stat.ino !== identity.ino
       || (identity.isFinal && !stat.isFile())
     ) {
-      throw new Error(`path changed while accessing ${identity.path}`)
+      throw new SafePathChangedError(`path changed while accessing ${identity.path}`)
     }
   }
 }

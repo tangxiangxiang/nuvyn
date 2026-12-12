@@ -163,6 +163,9 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
 
     await settings.locator('.attachment-resource-row').filter({ hasText: initialFileName }).click()
     const preview = page.locator('.attachment-preview-dialog')
+    // Naive UI can mount the button before the enter transition starts.
+    // The dialog focuses its panel in after-enter, once mouse coordinates are stable.
+    await expect(preview.locator('.attachment-detail-panel')).toBeFocused()
     const detailToggle = preview.locator('.attachment-technical-toggle')
     await detailToggle.hover()
     const tooltip = page.locator('.n-tooltip').filter({ hasText: /附件详情|Attachment details/ })
@@ -244,7 +247,11 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     await maintenance.click()
     await expect(maintenance).toBeFocused()
     await expect(settings.locator('.attachment-manager')).toHaveCount(0)
-    await expect(settings.locator('.settings-subnav button')).toHaveCount(2)
+    await expect(settings.locator('.settings-subnav button')).toHaveText([
+      /^(文档元数据|Document metadata)$/,
+      /^(数据完整性|Data Integrity)$/,
+      /^(实例迁移|Instance migration)$/,
+    ])
     await expect(settings.getByRole('button', { name: /^(存储与附件|Storage & attachments)$/ })).toHaveCount(0)
     await settings.getByRole('button', { name: /关闭|Close/ }).click()
     await expect(settings).toHaveCount(0)

@@ -8,10 +8,18 @@ Nuvyn server persistence spans the vault, the data directory, and any externally
 | Vault versions and identity | `src/content/.git/`, `src/content/.nuvyn/`, vault dotfiles | Required if History must survive. |
 | SQLite metadata, AI data, Authentication v1 state, and Ledger financial state | `data/nuvyn.db` plus active WAL/SHM files | Required for titles, summaries, tags, document IDs, migration records, `users`, `auth_instance`, `auth_sessions`, AI settings, encrypted credentials, sessions, messages, and Ledger settings, accounts, categories, transactions, idempotency, exclusion, revision and recovery metadata. |
 | Diary private attachment ciphertext | `data/diary-attachments/` (Docker: `/app/data/diary-attachments/` in the `nuvyn-data` volume) | Required alongside SQLite. Copy this directory together with the database and active WAL/SHM files at one consistent point; neither side can restore the attachment relation alone. |
+| Board assets | `data/assets/` (Docker: `/app/data/assets/` in the `nuvyn-data` volume) | Required with the Board rows and references in SQLite. Pending Board cleanup journal rows must be reconciled before a complete migration package can be created. |
+| Note attachment images and recycle-bin files | The configured Vault's `attachments/images/` and `.nuvyn/attachment-trash/` | Back up with SQLite identity/recycle-bin rows. A registration under a different Vault key is not proof that its image is deleted or safe to remove. |
 | Nuvyn master key | `data/.nuvyn-master-key` or an external environment/secret file | Required to decrypt stored AI credentials and to unwrap the Diary DEK in Standard Mode. |
 | Unsaved drafts | Browser IndexedDB `nuvyn-draft-recovery` | Browser-local; not included in server or Docker backups. |
 
 A complete server backup includes the full vault, the full data directory (including `diary-attachments/`), and the master key when it is managed outside `data/`.
+
+Settings → Data Integrity can inspect cross-store records without repairing or
+deleting them. A clean report is not proof that a legacy SQLite database and
+Vault are the original pair; verify that relationship from a matched local
+backup or deployment history before migration. See
+[Data Integrity](../architecture/data-integrity.md).
 
 Ledger has no separate database and does not store financial records in
 Markdown. Its server-owned structured state shares the SQLite database with
@@ -141,3 +149,45 @@ The `--delete` flag makes the restored vault match the backup and removes newer 
 - Vault files without `.git/` lose History even though current Markdown remains.
 - Clearing browser storage loses unsaved recovery drafts but does not delete server-saved notes.
 - Restoring only `data/nuvyn.db` can restore owner/session metadata without the vault; restoring a backup without the matching database can lose authentication state. Restore the complete instance stores together.
+
+
+## Internal offline package export
+
+Phase 1A is a developer/verification tool only. Continue to use the documented
+manual backup and restore for production recovery. Do not attempt to restore
+these packages by replacing production volumes.
+
+After stopping the application and all external writers to the Vault and
+Data, and preventing automatic restart during capture, run from the same
+version of Nuvyn against explicitly named source roots:
+
+```sh
+npm run migration:offline -- export --offline-confirmed \
+  --vault /path/to/vault --data /path/to/data \
+  --staging /path/to/private-staging --output /path/to/private-output/fixture.nuvyn \
+  --source-key fallback
+npm run migration:offline -- verify \
+  --input /path/to/private-output/fixture.nuvyn --staging /path/to/private-staging
+```
+
+Choose the effective key source explicitly: `fallback` for the source Data
+key file; `file --master-key-file <path>` for the actual external secret file;
+or `environment` only when the CLI receives the exact source
+`NUVYN_MASTER_KEY` through a trusted secret injection mechanism. Do not
+source an entire deployment environment just to export. The package password
+is prompted without echo. For fixture automation, `--password-stdin`
+accepts one bounded line from a protected input stream, not an argument or
+environment variable. Do not use real passwords in shell commands, examples,
+or logs. See [the architecture](../architecture/instance-migration.md) for
+format limitations, staging and compatibility.
+
+
+## Online migration workspace
+
+Standard Compose and local Vite provide a dedicated workspace without user
+configuration. It is temporary staging, not a backup destination; the
+downloaded encrypted package is the artifact to retain. Allocate enough
+private, preferably encrypted disk space for snapshots and validation copies.
+Failed or interrupted exports only have their reserved transfer job cleaned
+on failure or recovery; do not erase the migration volume indiscriminately.
+For managed restore the volume also holds the durable restore-control state.

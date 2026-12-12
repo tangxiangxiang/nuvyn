@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { NUVYN_DATABASE_FILE_NAME } from './technicalNamespace.js'
 import { readCanonicalEnv } from './env.js'
+import { resolveManagedStorage } from './storageLayout.js'
 import { initializeAiProfiles } from './ai/profiles.js'
 import { AiKeyConfigurationError } from './ai/settings.js'
 
@@ -23,6 +24,8 @@ import { AiKeyConfigurationError } from './ai/settings.js'
 // location, while E2E servers can create real owners/sessions without
 // touching a developer's database.
 function configuredDbPath(): string {
+  const managed = resolveManagedStorage(process.env)
+  if (managed) return path.join(managed.data, NUVYN_DATABASE_FILE_NAME)
   const configured = readCanonicalEnv(process.env, 'NUVYN_E2E_DB_PATH')
   return configured
     ? path.resolve(configured)
@@ -36,6 +39,8 @@ const DATA_DIR = path.dirname(DB_PATH)
 // regardless of where vite/tsx was launched from.
 const MIGRATIONS_DIR = path.resolve(import.meta.dirname, 'migrations')
 
+export function getDatabasePath(): string { return DB_PATH }
+
 /** The data root used by the current database connection configuration. */
 export function getDataDir(): string {
   return DATA_DIR
@@ -45,7 +50,7 @@ export function getDataDir(): string {
 export const SQLITE_BUSY_TIMEOUT_MS = 5_000
 
 /** Latest fully applied SQLite schema version. */
-export const LATEST_SCHEMA_VERSION = 66
+export const LATEST_SCHEMA_VERSION = 67
 
 function ensureDataDir() {
   if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true })
@@ -132,6 +137,10 @@ export function __setDbForTesting(db: DatabaseT | null): void {
  */
 export function __resetDbForTesting(): void {
   _testDbOverride = null
+  closeDb()
+}
+
+export function closeDb(): void {
   if (_db) {
     _db.close()
     _db = null

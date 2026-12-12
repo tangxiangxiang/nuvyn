@@ -32,6 +32,7 @@ import SettingsGeneralSection from './SettingsGeneralSection.vue'
 import SettingsAppearanceSection from './SettingsAppearanceSection.vue'
 import SettingsShortcutsSection from './SettingsShortcutsSection.vue'
 import SettingsEditorSection from './SettingsEditorSection.vue'
+import SettingsInstanceMigrationSection from './SettingsInstanceMigrationSection.vue'
 import SettingsMetadataSection from './SettingsMetadataSection.vue'
 import SettingsTagsSection from './SettingsTagsSection.vue'
 import SettingsLedgerAccountIconsSection from './SettingsLedgerAccountIconsSection.vue'
@@ -39,6 +40,7 @@ import SettingsLedgerCategoriesSection from './SettingsLedgerCategoriesSection.v
 import SettingsLedgerTransactionRecycleBin from './SettingsLedgerTransactionRecycleBin.vue'
 import SettingsDiaryMoodIconsSection from './SettingsDiaryMoodIconsSection.vue'
 import SettingsAttachmentManagerSection from './SettingsAttachmentManagerSection.vue'
+import SettingsDataIntegritySection from './SettingsDataIntegritySection.vue'
 import type { AttachmentReference } from '../../../shared/attachmentProtocol'
 
 const props = withDefaults(defineProps<{
@@ -145,7 +147,8 @@ const CATEGORIES = {
   ] },
   maintenance: { label: 'settings.category_maintenance', icon: Settings, sections: [
     { id: 'metadata', label: 'settings.metadata' },
-    { id: 'knowledge-integrity', label: 'integrity.title' },
+    { id: 'data-integrity', label: 'data_integrity.title' },
+    { id: 'instance-migration', label: 'migration.title' },
   ] },
 } as const
 
@@ -412,10 +415,12 @@ onBeforeUnmount(() => {
                 v-else-if="active === 'attachments'"
                 @navigate-reference="(reference, destination) => emit('navigateReference', reference, destination)"
               />
-              <section v-else-if="active === 'knowledge-integrity'" class="integrity-settings-entry">
+              <section v-else-if="active === 'data-integrity'" class="integrity-settings-entry">
+                <SettingsDataIntegritySection />
                 <p>{{ t('integrity.saved_only') }}</p>
                 <NButton ref="integrityTrigger" @click="integrityOpen = true">{{ t('integrity.open') }}</NButton>
               </section>
+              <SettingsInstanceMigrationSection v-else-if="active === 'instance-migration'" />
               <SettingsAiProfilesSection v-else-if="active === 'ai-profiles'" ref="aiSection" @loaded="focusAiField" />
               <SettingsAiSpeechSection v-else-if="active === 'ai-speech'" ref="aiSection" />
               <SettingsEditorSection v-else-if="active === 'editor'" />

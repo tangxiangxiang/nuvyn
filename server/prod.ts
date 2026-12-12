@@ -1,3 +1,14 @@
+import 'dotenv/config'
+import { prepareStoragePairingForStartup } from './migration/pairing.js'
+import { migrationControlPath, resolveManagedStorage } from './storageLayout.js'
+import { assertNotManagedStorage, prepareManagedStorage } from './migration/managedStorage.js'
+import { startBrowserRestore, stopBrowserRestore } from './migration/browserRestoreRoutes.js'
+import { finalizeBrowserRestoreRecovery, runConfirmedBrowserRestore } from './migration/browserRestoreCandidate.js'
+import { BROWSER_RESTORE_RESTART_EXIT } from './migration/restartProtocol.js'
+import { cutoverJournalExists } from './migration/cutoverJournal.js'
+import { acquireRuntimeInstanceWriterOwnership } from './migration/cutoverRuntime.js'
+import { startOnlineExportServing, stopOnlineExportServing } from './migration/routes.js'
+import { checkOnlineWorkspace, recoverOnlineWorkspace, reportWorkspaceUnavailable, selectMigrationWorkspace } from './migration/onlineWorkspace.js'
 import { recoverNoteBatch } from './routes/noteBatch.js'
 import { recoverNoteImport } from './noteImportTransaction.js'
 // Production entry point. The dev server (server/vite-plugin.ts)
@@ -7,7 +18,6 @@ import { recoverNoteImport } from './noteImportTransaction.js'
 // (the router has a catch-all splat for /vault/:pathMatch(.*)*).
 //
 // Run with `tsx server/prod.ts` (or compile to JS first).
-import 'dotenv/config'
 import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { readFile } from 'node:fs/promises'
@@ -15,20 +25,20 @@ import path from 'node:path'
 import app from './index.ts'
 import { CONTENT_DIR } from './paths.ts'
 import { ensureInitialFolders } from './seed.ts'
-import { getDb } from './db.ts'
+import { closeDb, getDataDir, getDatabasePath, getDb } from './db.ts'
 import { migrateVaultMetadata } from './metadataMigration.ts'
 import { initializeTagIdentityAndHealth } from './tagIdentityMigration.ts'
 import { initializeTagUndoFoundationHealth } from './tagUndoHealth.ts'
 import { recoverInterruptedOperations } from './crashRecovery.ts'
 import { reconcileHistoryMetadata } from './history/metadataRevisions.ts'
 import {
-  acquireVaultWriterOwnership,
   installVaultWriterShutdownHandlers,
 } from './vaultWriterOwnership.ts'
 import { resolveAuthOrigin, resolveServerHost } from './prodConfig.ts'
 import { loadAuthConfig } from './auth/config.ts'
 import { initializeAuthRuntime } from './auth/runtime.ts'
 import { AttachmentTrash } from './attachments/trash.ts'
+import { AssetService } from './assets/service.ts'
 import { withVaultMutation } from './vaultMutation.ts'
 import { startLedgerRecycleBinMaintenance } from './ledger/recycleBinMaintenance.ts'
 
@@ -76,13 +86,43 @@ app.get('*', async (c) => {
 })
 
 // Lifetime ownership is acquired before any startup mutation or listener.
-const writerOwnership = await acquireVaultWriterOwnership(CONTENT_DIR)
+const managedStorage = resolveManagedStorage(process.env)
+if (managedStorage) await prepareManagedStorage(managedStorage)
+else await assertNotManagedStorage([CONTENT_DIR, getDataDir()])
+const workspace = selectMigrationWorkspace(process.env, {
+  control: migrationControlPath(process.env),
+  ...(managedStorage ? { storeMounts: [managedStorage.vaultMount, managedStorage.dataMount] } : {}),
+})
+const managedRestore = managedStorage && workspace && process.send ? await (async () => {
+  // A durable cutover is not optional. Keep the established recovery
+  // behavior instead of downgrading a pending cutover to a capability error.
+  if (await cutoverJournalExists(managedStorage.control)) return { target: managedStorage, workDir: workspace.directory }
+  try {
+    const workDir = await checkOnlineWorkspace(workspace, managedStorage, 'restore')
+    return { target: managedStorage, workDir }
+  } catch (error) {
+    reportWorkspaceUnavailable(error)
+    return undefined
+  }
+})() : undefined
+const targetKeyEnv = {
+  NUVYN_MASTER_KEY: process.env.NUVYN_MASTER_KEY,
+  NUVYN_MASTER_KEY_FILE: process.env.NUVYN_MASTER_KEY_FILE,
+}
+const restore = managedRestore
+  ? await runConfirmedBrowserRestore(managedRestore.workDir, managedRestore.target, targetKeyEnv) : undefined
+const writerOwnership = await acquireRuntimeInstanceWriterOwnership(CONTENT_DIR, getDataDir())
 let stopLedgerMaintenance: (() => void) | undefined
 try {
+  const restoreResult = managedRestore && restore === 'recover-journal'
+    ? await finalizeBrowserRestoreRecovery(managedRestore.workDir, managedRestore.target)
+    : restore === 'recover-journal' ? undefined : restore
+  if (restoreResult) console.log(`[nuvyn] migration: browser restore ${restoreResult.outcome}`)
   // Seed the four vault root folders (inbox / literature / archive / diary)
   // before the HTTP server starts accepting requests. Idempotent — existing
   // folders and files are left alone; only missing roots are created.
   // See server/seed.ts for the rationale.
+  await prepareStoragePairingForStartup(CONTENT_DIR, getDataDir(), getDatabasePath(), getDb)
   await ensureInitialFolders(CONTENT_DIR)
   console.log(`[nuvyn] content dir: ${CONTENT_DIR}`)
 
@@ -101,6 +141,11 @@ try {
   await recoverNoteImport(CONTENT_DIR, getDb())
   await recoverNoteBatch(CONTENT_DIR, getDb())
   await withVaultMutation(CONTENT_DIR, () => new AttachmentTrash(getDb(), CONTENT_DIR).reconcile())
+  const assetCleanup = await new AssetService(getDb()).reconcilePendingAssetDeletions()
+  const assetCleanupFailures = assetCleanup.filter(result => result.error !== undefined)
+  if (assetCleanupFailures.length) {
+    console.warn(`[nuvyn] Board asset cleanup: ${assetCleanupFailures.length} deletion(s) remain pending`)
+  }
   if (recovery.actions.length > 0) {
     console.log(`[nuvyn] crash recovery: resolved ${recovery.actions.length} interrupted operation(s)`)
     for (const action of recovery.actions) {
@@ -122,27 +167,56 @@ try {
   console.log(`[nuvyn] tag identity health: ${JSON.stringify(tagIdentityHealth)}`)
   const tagUndoFoundationHealth = initializeTagUndoFoundationHealth(getDb())
   console.log(`[nuvyn] tag Undo foundation health: ${JSON.stringify(tagUndoFoundationHealth)}`)
+  await recoverOnlineWorkspace(workspace, { vault: CONTENT_DIR, data: getDataDir() })
+  startOnlineExportServing(workspace)
   stopLedgerMaintenance = startLedgerRecycleBinMaintenance(getDb())
 
   const server = serve({ fetch: app.fetch, port: PORT, hostname: HOST }, (info) => {
     console.log(`[nuvyn] listening on http://${info.address}:${info.port}`)
   })
-  const removeSignalHandlers = installVaultWriterShutdownHandlers(
-    writerOwnership,
-    () => {
-      stopLedgerMaintenance?.()
-      return new Promise<void>((resolve, reject) => {
-        server.close((error) => error ? reject(error) : resolve())
+  let draining: Promise<void> | undefined
+  const drain = () => draining ??= (async () => {
+    stopLedgerMaintenance?.()
+    await Promise.all([stopBrowserRestore(), stopOnlineExportServing()])
+  })()
+  let restart = false
+  let closing: Promise<void> | undefined
+  const closeServer = () => closing ??= (async () => {
+    await drain()
+    await new Promise<void>((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve())
+      // After the confirmation is flushed and all writers are drained,
+      // stale clients polling the stopped instance cannot keep it alive.
+      if (restart && 'closeAllConnections' in server) server.closeAllConnections()
+    })
+    closeDb()
+  })()
+  const removeSignalHandlers = installVaultWriterShutdownHandlers(writerOwnership, closeServer)
+  if (managedRestore) startBrowserRestore({
+    ...managedRestore, targetKeyEnv,
+    restart() {
+      if (restart) return
+      restart = true
+      void closeServer().then(async () => {
+        if (!await writerOwnership.release()) throw new Error('writer-release-failed')
+        process.exit(BROWSER_RESTORE_RESTART_EXIT)
+      }).catch(() => {
+        console.error('[nuvyn] migration: could not shut down cleanly for restore')
+        process.exit(1)
       })
     },
-  )
+  }, restoreResult)
   server.once('close', () => {
-    stopLedgerMaintenance?.()
     removeSignalHandlers()
-    void writerOwnership.release()
+    if (restart) return
+    void drain().then(() => { closeDb(); return writerOwnership.release() }).catch(() => {
+      console.error('[nuvyn] instance writers did not drain; retained writer ownership')
+    })
   })
 } catch (error) {
   stopLedgerMaintenance?.()
+  await Promise.all([stopBrowserRestore(), stopOnlineExportServing()])
+  closeDb()
   await writerOwnership.release()
   throw error
 }

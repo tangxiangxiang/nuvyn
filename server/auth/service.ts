@@ -1,3 +1,4 @@
+import { instanceWriteBarrier } from '../migration/barrier.js'
 import { clearLedgerAiContext } from '../ledger/aiContext.js'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import {
@@ -17,6 +18,7 @@ import {
 import {
   createSession,
   deleteExpiredSessions,
+  findSessionById,
   findSessionByRawToken,
   revokeSession,
   touchSessionLastSeen,
@@ -42,6 +44,7 @@ export type AuthServiceErrorCode =
   | 'bootstrap-invalid'
   | 'already-initialized'
   | 'invalid-credentials'
+  | 'auth-session-required'
   | 'auth-rate-limited'
   | 'auth-unavailable'
 
@@ -212,6 +215,8 @@ export class AuthService {
   maybePruneExpiredSessions(now = this.now()): void {
     if (this.expiredSessionPruneScheduled
       || now - this.lastExpiredSessionPruneAt < this.sessionPruneIntervalMs) return
+    const lease = instanceWriteBarrier.enterChild()
+    if (!lease) return
     this.lastExpiredSessionPruneAt = now
     this.expiredSessionPruneScheduled = true
     queueMicrotask(() => {
@@ -222,8 +227,30 @@ export class AuthService {
         // Housekeeping must not turn an otherwise authenticated request into
         // a user-visible failure. Authentication lookup/touch errors are
         // handled separately by the caller.
+      } finally {
+        lease.release()
       }
     })
+  }
+
+  private assertSetupOpen(): void {
+    if (this.ownerExists()) throw new AuthServiceError('already-initialized', 409, 'Nuvyn is already initialized.')
+    const retry = this.setupLimiter.retryAfter('setup', this.now())
+    if (retry > 0) throw retryAfterError(retry)
+  }
+
+  private checkSetupToken(token: unknown): void {
+    if (!this.bootstrap.verify(token)) {
+      const failure = this.setupLimiter.recordFailure('setup')
+      if (failure.retryAfterMs > 0) throw retryAfterError(failure.retryAfterMs)
+      throw new AuthServiceError('bootstrap-invalid', 401, 'Bootstrap token is invalid.')
+    }
+  }
+
+  /** First-run package checks share the setup credential and its attempt budget. */
+  authorizeSetupPackage(token: unknown): void {
+    this.assertSetupOpen()
+    this.checkSetupToken(token)
   }
 
   async setup(input: {
@@ -232,11 +259,7 @@ export class AuthService {
     password: unknown
     signal?: AbortSignal
   }): Promise<{ user: SafeUser; session: CreatedSession }> {
-    if (this.ownerExists()) {
-      throw new AuthServiceError('already-initialized', 409, 'Nuvyn is already initialized.')
-    }
-    const setupRetryAfterMs = this.setupLimiter.retryAfter('setup', this.now())
-    if (setupRetryAfterMs > 0) throw retryAfterError(setupRetryAfterMs)
+    this.assertSetupOpen()
     if (typeof input.username !== 'string' || typeof input.password !== 'string') {
       throw new AuthServiceError('validation-error', 400, 'Bootstrap token, username, and password are required.')
     }
@@ -249,11 +272,7 @@ export class AuthService {
       throw new AuthServiceError('validation-error', 400, 'Invalid username or password.')
     }
 
-    if (typeof input.bootstrapToken !== 'string' || !this.bootstrap.verify(input.bootstrapToken)) {
-      const failure = this.setupLimiter.recordFailure('setup')
-      if (failure.retryAfterMs > 0) throw retryAfterError(failure.retryAfterMs)
-      throw new AuthServiceError('bootstrap-invalid', 401, 'Bootstrap token is invalid.')
-    }
+    this.checkSetupToken(input.bootstrapToken)
 
     let passwordHash: string
     try {
@@ -348,6 +367,30 @@ export class AuthService {
       throw new AuthServiceError('auth-unavailable', 500, 'Authentication is temporarily unavailable.')
     }
     return { user: safeUser(candidate), session }
+  }
+
+  /** Reconfirm the current Owner without creating or touching a session. */
+  async reauthenticateOwner(userId: number, sessionId: number, password: unknown, signal: AbortSignal): Promise<void> {
+    const lookup = () => findSessionById(this.db, sessionId, this.now())
+    const owner = ownerRow(this.db)
+    const session = lookup()
+    if (!owner || owner.id !== userId || owner.disabled || session.user?.id !== userId || session.status !== 'valid') {
+      throw new AuthServiceError('auth-session-required', 401, 'Authentication required.')
+    }
+    const bucket = 'reauth:' + owner.username_normalized
+    const retryAfter = this.loginLimiter.retryAfter(bucket)
+    if (retryAfter > 0) throw retryAfterError(retryAfter)
+    let verified = false
+    if (isValidPassword(password)) {
+      try { verified = await verifyPassword(password, owner.password_hash, { guard: this.kdfGuard, signal }) }
+      catch (error) { signal.throwIfAborted(); throw kdfUnavailable(error) }
+    }
+    if (!verified) throwLoginFailure(this.loginLimiter, bucket)
+    signal.throwIfAborted()
+    if (lookup().status !== 'valid' || ownerRow(this.db)?.password_hash !== owner.password_hash) {
+      throw new AuthServiceError('auth-session-required', 401, 'Authentication required.')
+    }
+    this.loginLimiter.reset(bucket)
   }
 
   logout(rawToken: string | null): void {

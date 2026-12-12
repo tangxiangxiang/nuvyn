@@ -195,7 +195,14 @@ export function createAssetRoutes(getService: AssetServiceFactory = assetService
 
   routes.delete('/:assetId/unreferenced', async (c) => {
     try {
-      await getService().tryClaimUnreferencedAssetForDeletion(c.req.param('assetId'))
+      const service = getService()
+      const result = await service.tryClaimUnreferencedAssetForDeletion(c.req.param('assetId'))
+      if (result.error !== undefined) {
+        throw new AssetError('ASSET_CLEANUP_PENDING', 503, 'Asset cleanup is pending and can be retried')
+      }
+      if (!result.claimed && service.getAssetMetadata(c.req.param('assetId'))) {
+        throw new AssetError('ASSET_REFERENCED', 409, 'Asset is still referenced')
+      }
       return c.body(null, 204)
     } catch (error) {
       return apiErrorResponse(c, error, {
