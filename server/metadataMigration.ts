@@ -8,7 +8,9 @@ import {
   ensureDocumentMetadata,
   getDocumentMetadata,
 } from './documentMetadata.js'
-import { isManagedDiaryPath } from '../shared/diaryProtocol.js'
+import { isNoteMetadataPath } from './noteMetadataScope.js'
+import { readSafeRelativeFile } from './paths.js'
+import { NUVYN_VAULT_DIRECTORY } from './technicalNamespace.js'
 
 export type MetadataMigrationStatus = 'legacy' | 'imported' | 'verified' | 'cleaned' | 'failed' | 'orphaned'
 
@@ -85,6 +87,13 @@ function saveRecord(
   `).run(path, document?.id ?? null, status, sourceHash, error, Date.now(), frontmatterBackup)
 }
 
+export function isNoteMigrationTarget(db: DatabaseT, path: string): boolean {
+  if (!isNoteMetadataPath(path)) return false
+  const row = db.prepare('SELECT original_path FROM metadata_migrations WHERE path = ?')
+    .get(path) as Pick<MigrationRow, 'original_path'> | undefined
+  return !row?.original_path || isNoteMetadataPath(row.original_path)
+}
+
 export function getMetadataMigrationRecord(db: DatabaseT, path: string): MetadataMigrationRecord | null {
   const row = db.prepare(`
     SELECT path, document_id, original_path, status, source_hash, error, updated_at, frontmatter_backup, cleaned_hash
@@ -94,17 +103,20 @@ export function getMetadataMigrationRecord(db: DatabaseT, path: string): Metadat
 }
 
 export function listMetadataMigrationRecords(db: DatabaseT): MetadataMigrationRecord[] {
-  const rows = db.prepare(`
-    SELECT path, document_id, original_path, status, source_hash, error, updated_at, frontmatter_backup, cleaned_hash
-    FROM metadata_migrations ORDER BY path
-  `).all() as MigrationRow[]
-  return rows.map(hydrate)
+  // Filter identities before fetching private backup and error fields.
+  const rows = noteMigrationRows(db)
+  const read = db.prepare('SELECT * FROM metadata_migrations WHERE path = ?')
+  return rows.map(row => hydrate(read.get(row.path) as MigrationRow))
+}
+
+function noteMigrationRows(db: DatabaseT) {
+  const rows = db.prepare('SELECT path, original_path, status FROM metadata_migrations ORDER BY path')
+    .all() as Pick<MigrationRow, 'path' | 'original_path' | 'status'>[]
+  return rows.filter(row => isNoteMetadataPath(row.path) && (!row.original_path || isNoteMetadataPath(row.original_path)))
 }
 
 export function getMetadataMigrationSummary(db: DatabaseT) {
-  const counts = db.prepare(`
-    SELECT status, COUNT(*) AS count FROM metadata_migrations GROUP BY status
-  `).all() as Array<{ status: MetadataMigrationStatus; count: number }>
+  const rows = noteMigrationRows(db)
   const summary: Record<MetadataMigrationStatus, number> = {
     legacy: 0,
     imported: 0,
@@ -113,8 +125,8 @@ export function getMetadataMigrationSummary(db: DatabaseT) {
     failed: 0,
     orphaned: 0,
   }
-  for (const row of counts) summary[row.status] = row.count
-  return { total: counts.reduce((total, row) => total + row.count, 0), ...summary }
+  for (const row of rows) summary[row.status]++
+  return { total: rows.length, ...summary }
 }
 
 async function listMarkdownFiles(rootDir: string): Promise<Array<{ path: string; abs: string }>> {
@@ -122,21 +134,14 @@ async function listMarkdownFiles(rootDir: string): Promise<Array<{ path: string;
   async function walk(dir: string, prefix: string): Promise<void> {
     const entries = await fs.readdir(dir, { withFileTypes: true })
     for (const entry of entries) {
-      // Mirror server/tree.ts: skip only `.git`, not every dot-prefixed
-      // directory. Without this, `.obsidian/`, `.vscode/`, `.trash/`
-      // surface in the file tree but are invisible to migration, so the
-      // Settings → "Document metadata" panel and the tree disagree about
-      // which documents exist. See tree.ts for the rationale.
-      if (entry.name === '.git') continue
+      if (entry.name === '.git' || entry.name === NUVYN_VAULT_DIRECTORY) continue
       const abs = path.join(dir, entry.name)
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+      if (!isNoteMetadataPath(rel)) continue
       if (entry.isDirectory()) await walk(abs, rel)
       else if (entry.isFile() && entry.name.endsWith('.md')) {
         const logicalPath = rel.slice(0, -3)
-        // Managed Diary files are encrypted envelopes. Skip raw reads and
-        // backups here; existing migration rows remain untouched because this
-        // generic scan cannot inspect or rewrite their private payloads.
-        if (!isManagedDiaryPath(logicalPath)) files.push({ path: logicalPath, abs })
+        files.push({ path: logicalPath, abs })
       }
     }
   }
@@ -210,9 +215,11 @@ export async function migrateVaultMetadata(
     report.scanned++
     let sourceHash = ''
     await withDocumentWriteLock(file.path, async () => {
-    if (isPendingNoteImportPath(db, file.path)) { report.skipped++; return }
+    if (!isNoteMigrationTarget(db, file.path) || isPendingNoteImportPath(db, file.path)) { report.skipped++; return }
     try {
-      const [raw, stat] = await Promise.all([fs.readFile(file.abs, 'utf8'), fs.stat(file.abs)])
+      const raw = await readSafeRelativeFile(rootDir, `${file.path}.md`, 'utf8')
+      if (typeof raw !== 'string') throw new Error('Markdown source unavailable')
+      const stat = await fs.stat(file.abs)
       sourceHash = metadataSourceHash(raw)
       const frontmatterBackup = extractFrontmatterBackup(raw)
       const record = getMetadataMigrationRecord(db, file.path)
@@ -252,14 +259,11 @@ export async function migrateVaultMetadata(
     })
   }
 
-  const stale = db.prepare("SELECT path FROM metadata_migrations WHERE status != 'orphaned'").all() as Array<{ path: string }>
-  for (const row of stale) {
-    // Managed Diary rows have a separate encrypted lifecycle. Keep them out
-    // of the generic metadata orphan/tombstone pass.
-    if (isManagedDiaryPath(row.path)) continue
+  for (const row of noteMigrationRows(db)) {
+    if (row.status === 'orphaned') continue
     if (livePaths.has(row.path)) continue
     await withDocumentWriteLock(row.path, async () => {
-    if (isPendingNoteImportPath(db, row.path)) return
+    if (!isNoteMigrationTarget(db, row.path) || isPendingNoteImportPath(db, row.path)) return
     // It may have become live or changed status while this migration waited.
     const liveAbs = path.join(rootDir, `${row.path}.md`)
     if (await fs.stat(liveAbs).then((stat) => stat.isFile(), () => false)) return

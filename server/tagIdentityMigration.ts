@@ -1,3 +1,4 @@
+import { isNoteMetadataPath } from './noteMetadataScope.js'
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
@@ -450,10 +451,10 @@ async function liveMarkdownPaths(rootDir: string): Promise<string[]> {
     const entries = await fs.readdir(directory, { withFileTypes: true })
     for (const entry of entries) {
       if (entry.name === '.git'
-        || entry.name === NUVYN_VAULT_DIRECTORY
         || entry.name === NUVYN_VAULT_DIRECTORY) continue
       const absolute = path.join(directory, entry.name)
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+      if (!isNoteMetadataPath(relative)) continue
       if (entry.isDirectory()) await walk(absolute, relative)
       else if (entry.isFile() && entry.name.endsWith('.md')) result.push(relative.slice(0, -3))
     }

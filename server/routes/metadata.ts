@@ -29,17 +29,17 @@ import { isConfiguredDiaryMoodId } from '../diaryMoodIcons.js'
 import { bad, ensureMetadata, exists, metadataDb } from './shared.js'
 import {
   hasDiaryBodyAccess,
-  hasManagedDiaryFiles,
   requireDiaryBodyAccess,
   rejectManagedDiaryPrivateMetadata,
-  requireDiaryVaultBodyAccess,
 } from '../diaryAccess/guard.js'
+import { isNoteMetadataPath } from '../noteMetadataScope.js'
 import { readDiaryAccessCapability } from '../diaryAccess/service.js'
 
 const metadataRoutes = new Hono()
 
 function managedDiaryMetadataIsUnlocked(c: any, path: string): boolean {
-  if (classifyDiaryPath(path) !== 'managed') return true
+  if (isNoteMetadataPath(path)) return true
+  if (classifyDiaryPath(path) !== 'managed') return false
   return hasDiaryBodyAccess(
     c.get('authSessionId'),
     readDiaryAccessCapability(c.req.raw.headers),
@@ -66,10 +66,7 @@ function runMetadataMigration() {
 }
 
 metadataRoutes.get('/api/metadata/migration', (c) => {
-  // Managed Diary migration rows have private backup/error payloads; omit
-  // them from this generic projection.
   const records = listMetadataMigrationRecords(metadataDb())
-    .filter((record) => classifyDiaryPath(record.path) !== 'managed')
   const counts = records.reduce<Record<string, number>>((acc, record) => {
     acc[record.status] = (acc[record.status] ?? 0) + 1
     return acc
@@ -92,24 +89,12 @@ metadataRoutes.get('/api/metadata/migration', (c) => {
 })
 
 metadataRoutes.post('/api/metadata/migrate', async (c) => {
-  if (await hasManagedDiaryFiles()) {
-    const response = rejectManagedDiaryPrivateMetadata(c)
-    if (response) return response
-  }
-  const bodyAccess = await requireDiaryVaultBodyAccess(c)
-  if (bodyAccess) return bodyAccess
   const report = await runMetadataMigration()
   const health = await refreshTagIdentityHealth(metadataDb(), CONTENT_DIR, report)
   return c.json({ report, summary: getMetadataMigrationSummary(metadataDb()), tagIdentityHealth: health })
 })
 
 metadataRoutes.get('/api/metadata/cleanup/preview', async (c) => {
-  if (await hasManagedDiaryFiles()) {
-    const response = rejectManagedDiaryPrivateMetadata(c)
-    if (response) return response
-  }
-  const bodyAccess = await requireDiaryVaultBodyAccess(c)
-  if (bodyAccess) return bodyAccess
   return c.json(await previewFrontmatterCleanup(metadataDb()))
 })
 
@@ -117,10 +102,8 @@ metadataRoutes.get('/api/metadata/export', (c) => {
   const documentPath = c.req.query('path')
   const mode = c.req.query('mode') ?? 'canonical'
   if (!documentPath) return bad(c, 'path required')
-  const privateMetadataError = rejectManagedDiaryPrivateMetadata(c, documentPath)
-  if (privateMetadataError) return privateMetadataError
-  const bodyAccess = requireDiaryBodyAccess(c, documentPath)
-  if (bodyAccess) return bodyAccess
+  if (!isNoteMetadataPath(documentPath)) return rejectManagedDiaryPrivateMetadata(c)
+  if (!normalizeLogicalContentPath(documentPath)) return bad(c, 'invalid path')
   if (mode !== 'canonical' && mode !== 'original') return bad(c, 'invalid export mode')
   const frontmatter = exportDocumentFrontmatter(metadataDb(), documentPath, mode)
   if (frontmatter === null) return bad(c, 'frontmatter export not available', 404)
@@ -140,10 +123,8 @@ metadataRoutes.post('/api/metadata/cleanup', async (c) => {
   const paths = confirmedPaths(await c.req.json().catch(() => null), 'REMOVE_FRONTMATTER')
   if (!paths) return bad(c, 'explicit confirmation and paths are required')
   for (const documentPath of paths) {
-    const privateMetadataError = rejectManagedDiaryPrivateMetadata(c, documentPath)
-    if (privateMetadataError) return privateMetadataError
-    const bodyAccess = requireDiaryBodyAccess(c, documentPath)
-    if (bodyAccess) return bodyAccess
+    if (!isNoteMetadataPath(documentPath)) return rejectManagedDiaryPrivateMetadata(c)
+    if (!normalizeLogicalContentPath(documentPath)) return bad(c, 'invalid path')
   }
   return c.json(await cleanDocumentFrontmatter(metadataDb(), paths))
 })
@@ -155,10 +136,8 @@ metadataRoutes.post('/api/metadata/restore', async (c) => {
   if (!paths) return bad(c, 'explicit confirmation and paths are required')
   if (mode !== 'original' && mode !== 'canonical') return bad(c, 'invalid restore mode')
   for (const documentPath of paths) {
-    const privateMetadataError = rejectManagedDiaryPrivateMetadata(c, documentPath)
-    if (privateMetadataError) return privateMetadataError
-    const bodyAccess = requireDiaryBodyAccess(c, documentPath)
-    if (bodyAccess) return bodyAccess
+    if (!isNoteMetadataPath(documentPath)) return rejectManagedDiaryPrivateMetadata(c)
+    if (!normalizeLogicalContentPath(documentPath)) return bad(c, 'invalid path')
   }
   return c.json(await restoreDocumentFrontmatter(metadataDb(), paths, mode))
 })
@@ -192,8 +171,7 @@ metadataRoutes.patch('/api/metadata/documents/*', async (c) => {
     || Object.hasOwn(body, 'summary')
     || Object.hasOwn(body, 'tags')
   if (isManagedDiary && hasPrivateChange) {
-    const privateMetadataError = rejectManagedDiaryPrivateMetadata(c, documentPath)
-    if (privateMetadataError) return privateMetadataError
+    return rejectManagedDiaryPrivateMetadata(c)
   }
 
   // Validate the Diary-only field before ensureMetadata() can create a live
@@ -215,6 +193,7 @@ metadataRoutes.patch('/api/metadata/documents/*', async (c) => {
     }
   }
 
+  if (!isManagedDiary && !isNoteMetadataPath(documentPath)) return rejectManagedDiaryPrivateMetadata(c)
   const currentMetadata = getDocumentMetadata(metadataDb(), documentPath)
   if (!currentMetadata) {
     // A canonical encrypted Diary without its identity row cannot be safely

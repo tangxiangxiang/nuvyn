@@ -17,7 +17,7 @@ import {
   TAG_IDENTITY_CONTRACT_VERSION,
   validatePersistentTag,
 } from '../shared/tagNormalization.js'
-import { isManagedDiaryPath } from '../shared/diaryProtocol.js'
+import { isNoteMetadataPath } from './noteMetadataScope.js'
 
 export type TagUndoRecordingFailureStage =
   | 'parent-insert'
@@ -961,7 +961,7 @@ function readRenameDocuments(db: DatabaseT, tagId: number): TagUndoDocumentRow[]
 }
 
 function assertNoManagedUndoDocuments(documents: readonly TagUndoDocumentRow[]): void {
-  if (documents.some((document) => isManagedDiaryPath(document.path))) {
+  if (documents.some((document) => !isNoteMetadataPath(document.path))) {
     throw new TagUndoPlannerError(
       'diary-private-metadata-unsupported',
       'tag Undo is unavailable for managed Diary metadata',
