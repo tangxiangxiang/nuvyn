@@ -20,6 +20,10 @@ import {
 } from '../migration/onlineWorkspace.js'
 import { MIGRATION_PREFLIGHT_PATH, MIGRATION_SETUP_PATH } from '../../shared/instanceMigration.js'
 import { createSetupPackageRoutes } from '../migration/setupPackage.js'
+import * as packages from '../migration/package.js'
+import * as envelope from '../migration/envelope.js'
+import * as snapshot from '../migration/snapshot.js'
+import * as workspace from '../migration/onlineWorkspace.js'
 import { withVerifiedCandidate } from '../migration/package.js'
 import { createOnlineExportRoutes } from '../migration/routes.js'
 
@@ -173,6 +177,35 @@ describe('migration workspace selection', () => {
     expect(await checkOnlineWorkspace(work, source)).toBe(work)
   })
 })
+
+/** Report where a slow CI export stopped without changing its work or deadline. */
+function traceExportOnFailure(onTestFailed: (callback: () => void) => void) {
+  const start = performance.now()
+  const events: string[] = []
+  const mark = (event: string) => events.push(`${Math.round(performance.now() - start)}ms ${event}`)
+  function trace<Args extends unknown[], Result>(name: string, run: (...args: Args) => Promise<Result>) {
+    return async (...args: Args) => {
+      mark(`${name} started`)
+      try { return await run(...args) }
+      finally { mark(`${name} settled`) }
+    }
+  }
+  const acquireOnlineWorkspace = trace('reserve workspace', workspace.acquireOnlineWorkspace)
+  const captureLiveSnapshot = trace('snapshot', snapshot.captureLiveSnapshot)
+  const encryptArchive = trace('encrypt', envelope.encryptArchive)
+  const authenticateArchive = trace('authenticate archive', envelope.authenticateArchive)
+  const exportCapturedPackage = trace('build and publish', packages.exportCapturedPackage)
+  const spies = [
+    vi.spyOn(workspace, 'acquireOnlineWorkspace').mockImplementation(acquireOnlineWorkspace),
+    vi.spyOn(snapshot, 'captureLiveSnapshot').mockImplementation(captureLiveSnapshot),
+    vi.spyOn(envelope, 'encryptArchive').mockImplementation(encryptArchive),
+    vi.spyOn(envelope, 'authenticateArchive').mockImplementation(authenticateArchive),
+    vi.spyOn(packages, 'exportCapturedPackage').mockImplementation(exportCapturedPackage),
+  ]
+  cleanup.push(() => { for (const spy of spies) spy.mockRestore() })
+  onTestFailed(() => { console.error('[migration test timing]', events.join('; ')) })
+  return mark
+}
 
 async function fixture(overrides: { sourceOverride?: () => void; unpaired?: boolean } = {}, disposers = cleanup) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'nuvyn-online-test-'))
@@ -359,8 +392,10 @@ describe('online migration API', () => {
     expect(f.db.prepare('SELECT COUNT(*) FROM documents WHERE id=?').pluck().get('linked-note-id')).toBe(1)
   })
 
-  it('captures committed WAL via the live connection, reopens writes before download, and revokes only the copied sessions', async () => {
+  it('captures committed WAL via the live connection, reopens writes before download, and revokes only the copied sessions', async ({ onTestFailed }) => {
+    const mark = traceExportOnFailure(onTestFailed)
     const f = await fixture()
+    mark('fixture ready')
     f.db.prepare("INSERT INTO settings VALUES('wal-only', 'ready')").run()
     const sourceBefore = createHash('sha256').update(await readFile(path.join(f.data, 'nuvyn.db'))).digest('hex')
     expect((await lstat(path.join(f.data, 'nuvyn.db-wal'))).size).toBeGreaterThan(32)
@@ -392,8 +427,10 @@ describe('online migration API', () => {
     await expect(lstat(path.join(f.work, 'nuvyn-online-export-v1/active-job'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('prepares only a verified nonempty package, binds download to the same session, and consumes it once', async () => {
+  it('prepares only a verified nonempty package, binds download to the same session, and consumes it once', async ({ onTestFailed }) => {
+    const mark = traceExportOnFailure(onTestFailed)
     const f = await fixture()
+    mark('fixture ready')
     const response = await f.api('POST', { prepare: true })
     expect(response.status).toBe(200)
     const { jobId, bytes } = await response.json()
@@ -408,8 +445,10 @@ describe('online migration API', () => {
     await expect(lstat(path.join(f.work, 'nuvyn-online-export-v1/active-job'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('reproduces the unavailable work directory, reports sanitized diagnostics and can export after it is created', async () => {
+  it('reproduces the unavailable work directory, reports sanitized diagnostics and can export after it is created', async ({ onTestFailed }) => {
+    const mark = traceExportOnFailure(onTestFailed)
     const f = await fixture()
+    mark('fixture ready')
     const spy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       await rm(f.work, { recursive: true })
