@@ -6,10 +6,12 @@ export interface HistoricalCleanupPreview {
   foreignImages: { total: number; items: Array<{
     vaultKey: string
     resource: string | null
-    protection: 'current-registration' | 'trash-registration' | 'invalid-registration' | 'review-required'
+    protection: 'current-registration' | 'current-reference' | 'trash-registration' | 'invalid-registration' | 'review-required'
   }> }
+  reviewId: string
   page: number
   pageSize: number
+  pageCount: number
   complete: boolean
   pairing: 'paired' | 'unpaired' | 'incomplete' | 'mismatched' | 'unverified'
 }

@@ -10,8 +10,10 @@ export async function inspectDataIntegrity(signal: AbortSignal): Promise<DataInt
   return response.json() as Promise<DataIntegrityReport>
 }
 
-export async function previewHistoricalCleanup(page: number, signal: AbortSignal): Promise<HistoricalCleanupPreview> {
-  const response = await authFetch(`${DATA_CLEANUP_PREVIEW_PATH}?page=${page}`, { method: 'POST', signal, cache: 'no-store' })
+export async function previewHistoricalCleanup(page: number, signal: AbortSignal, reviewId?: string): Promise<HistoricalCleanupPreview> {
+  const query = new URLSearchParams({ page: String(page) })
+  if (reviewId) query.set('review', reviewId)
+  const response = await authFetch(`${DATA_CLEANUP_PREVIEW_PATH}?${query}`, { method: 'POST', signal, cache: 'no-store' })
   if (!response.ok) {
     const body = await response.json().catch(() => null)
     throw new Error(typeof body?.code === 'string' ? body.code : 'data-integrity-failed')

@@ -11,8 +11,6 @@ const busy = ref(false)
 const cleanup = ref<HistoricalCleanupPreview>()
 const showCleanup = computed(() => report.value?.issues.some(issue =>
   issue.code === 'document-file-missing' || issue.code === 'foreign-vault-registration'))
-const cleanupTotal = computed(() => cleanup.value
-  ? Math.max(cleanup.value.missingNotes.total, cleanup.value.foreignImages.total) : 0)
 const errorKey = ref('')
 let request: AbortController | undefined
 
@@ -31,13 +29,15 @@ async function inspect(page?: number) {
         report.value = result
       }
     } else {
-      const result = await previewHistoricalCleanup(page, current.signal)
+      const result = await previewHistoricalCleanup(page, current.signal, cleanup.value?.reviewId)
       if (request === current) cleanup.value = result
     }
   } catch (error) {
     if (request === current && !current.signal.aborted) {
-      errorKey.value = error instanceof Error && error.message === 'data-integrity-busy'
-        ? 'data_integrity.busy' : 'data_integrity.failed'
+      const code = error instanceof Error ? error.message : ''
+      if (code === 'data-cleanup-review-expired') cleanup.value = undefined
+      errorKey.value = code === 'data-cleanup-review-expired' ? 'data_integrity.cleanup.expired'
+        : code === 'data-integrity-busy' ? 'data_integrity.busy' : 'data_integrity.failed'
     }
   } finally {
     if (request === current) {
@@ -100,8 +100,8 @@ onBeforeUnmount(() => {
           <code v-if="item.vaultKey">{{ item.vaultKey }}</code>
         </li>
       </ul>
-      <NPagination v-if="cleanupTotal > cleanup.pageSize" simple
-        :page="cleanup.page" :page-size="cleanup.pageSize" :item-count="cleanupTotal"
+      <NPagination v-if="cleanup.pageCount > 1" simple
+        :page="cleanup.page" :page-count="cleanup.pageCount"
         :disabled="busy" @update:page="inspect" />
     </section>
     <ul v-else-if="report" class="data-integrity-domains">

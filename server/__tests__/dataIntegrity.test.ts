@@ -11,7 +11,7 @@ import { migrationEligibility } from '../migration/partialIntegrity.js'
 import { scanDataIntegrity } from '../dataIntegrity.js'
 import { Hono } from 'hono'
 import { authBoundary } from '../auth/middleware.js'
-import { instanceWriteBoundary } from '../migration/barrier.js'
+import { instanceWriteBarrier, instanceWriteBoundary } from '../migration/barrier.js'
 import dataIntegrityRoutes from '../routes/dataIntegrity.js'
 import { DATA_CLEANUP_PREVIEW_PATH, DATA_INTEGRITY_PATH } from '../../shared/dataIntegrity.js'
 import { closeAuthTestContext, createAuthenticatedTestContext } from './helpers/auth.js'
@@ -104,7 +104,13 @@ describe('read-only data integrity inspection', () => {
         (id,vault_key,path,resource_id,mime_type,byte_size,sha256,dev,ino,mtime,recycled_at,state)
         SELECT ?,vault_key,path,resource_id,mime_type,byte_size,sha256,dev,ino,mtime,1,'restored'
         FROM note_image_identity WHERE vault_key=? AND resource_id=?`).run(randomUUID(), other, trashId)
-      for (let i = 0; i < 51; i++) addImageIdentity(other, randomUUID())
+      const referenced = randomUUID()
+      addImageIdentity(other, referenced)
+      await fs.mkdir(path.join(vault, 'inbox'), { recursive: true })
+      await fs.mkdir(path.join(vault, 'attachments/images'), { recursive: true })
+      await fs.writeFile(path.join(vault, 'attachments/images', referenced + '.png'), 'synthetic')
+      await fs.writeFile(path.join(vault, 'inbox/keep.md'), `![Keep this image](../attachments/images/${referenced}.png)`)
+      for (let i = 0; i < 50; i++) addImageIdentity(other, randomUUID())
 
       const before = db.prepare('SELECT total_changes()').pluck().get()
       const response = await post(DATA_CLEANUP_PREVIEW_PATH)
@@ -119,9 +125,17 @@ describe('read-only data integrity inspection', () => {
         foreignImages: { total: 53 },
       })
       expect(preview.foreignImages.items).toHaveLength(50)
-      const next = await post(DATA_CLEANUP_PREVIEW_PATH + '?page=2')
+      expect(db.prepare('SELECT total_changes()').pluck().get()).toBe(before)
+      // A newly registered row sorts before the first page. Paging the old
+      // review must return exactly the original rows, without rescanning.
+      const added = '00000000-0000-4000-8000-000000000001'
+      addImageIdentity('0'.repeat(64), added)
+      const afterInsert = db.prepare('SELECT total_changes()').pluck().get()
+      const next = await instanceWriteBarrier.freeze(new AbortController().signal,
+        () => post(DATA_CLEANUP_PREVIEW_PATH + '?page=2&review=' + preview.reviewId))
       expect(next.status).toBe(200)
       const second = await next.json()
+      expect(second).toMatchObject({ reviewId: preview.reviewId, foreignImages: { total: 53 } })
       expect(second.missingNotes.items).toEqual([])
       expect(second.foreignImages.items).toHaveLength(3)
       const all = [...preview.foreignImages.items, ...second.foreignImages.items]
@@ -130,9 +144,15 @@ describe('read-only data integrity inspection', () => {
         vaultKey: other, protection: 'current-registration',
       })
       expect(all.find(row => row.resource.endsWith(trashId + '.png'))).toMatchObject({ protection: 'trash-registration' })
-      expect(all.filter(row => row.protection === 'review-required')).toHaveLength(51)
+      expect(all.find(row => row.resource.endsWith(referenced + '.png'))).toMatchObject({ protection: 'current-reference' })
+      expect(all.filter(row => row.protection === 'review-required')).toHaveLength(50)
       expect((await post(DATA_CLEANUP_PREVIEW_PATH + '?page=0')).status).toBe(400)
-      expect(db.prepare('SELECT total_changes()').pluck().get()).toBe(before)
+      expect((await post(DATA_CLEANUP_PREVIEW_PATH + '?page=2')).status).toBe(400)
+      const refreshed = await (await post(DATA_CLEANUP_PREVIEW_PATH)).json()
+      expect(refreshed).toMatchObject({ foreignImages: { total: 54 } })
+      expect(refreshed.reviewId).not.toBe(preview.reviewId)
+      expect((await post(DATA_CLEANUP_PREVIEW_PATH + '?page=2&review=' + preview.reviewId)).status).toBe(409)
+      expect(db.prepare('SELECT total_changes()').pluck().get()).toBe(afterInsert)
       expect((await app.request(origin + DATA_CLEANUP_PREVIEW_PATH, { method: 'POST', headers: { Origin: origin } })).status).toBe(401)
     } finally { closeAuthTestContext(auth) }
   })

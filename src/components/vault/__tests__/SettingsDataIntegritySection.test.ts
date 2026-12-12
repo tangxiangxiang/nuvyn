@@ -26,7 +26,7 @@ it('opens a read-only, paged cleanup review from Data Integrity settings', async
     missingNotes: { total: 1, items: [{ resource: 'inbox/gone.md', tagCount: 1 }] },
     foreignImages: { total: 52, items: [{ resource: 'attachments/images/sample.png',
       vaultKey: 'a'.repeat(64), protection: 'current-registration' }] },
-    page: 1, pageSize: 50, complete: true, pairing: 'unpaired',
+    reviewId: 'example-review', page: 1, pageSize: 50, pageCount: 2, complete: true, pairing: 'unpaired',
   } satisfies HistoricalCleanupPreview
   vi.mocked(previewHistoricalCleanup).mockResolvedValueOnce(preview)
     .mockResolvedValueOnce({ ...preview, page: 2, missingNotes: { ...preview.missingNotes, items: [] } })
@@ -45,9 +45,19 @@ it('opens a read-only, paged cleanup review from Data Integrity settings', async
     expect(button('确认清理')).toBeUndefined()
     wrapper.getComponent(NPagination).vm.$emit('update:page', 2)
     await flushPromises()
-    expect(previewHistoricalCleanup).toHaveBeenLastCalledWith(2, expect.any(AbortSignal))
+    expect(previewHistoricalCleanup).toHaveBeenLastCalledWith(2, expect.any(AbortSignal), 'example-review')
     await button('返回检查结果')!.trigger('click')
     expect(wrapper.text()).toContain('登记的 Markdown 文件缺失')
+
+    vi.mocked(previewHistoricalCleanup).mockResolvedValueOnce({ ...preview, reviewId: 'new-review' })
+      .mockRejectedValueOnce(new Error('data-cleanup-review-expired'))
+    await button('预览历史登记清理')!.trigger('click')
+    await flushPromises()
+    wrapper.getComponent(NPagination).vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(wrapper.text()).toContain('清理预览已失效，请重新打开预览。')
+    expect(button('预览历史登记清理')).toBeDefined()
+    expect(wrapper.findComponent(NPagination).exists()).toBe(false)
   } finally {
     wrapper.unmount()
     setLocale(previous)
