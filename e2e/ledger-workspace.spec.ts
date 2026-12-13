@@ -26,11 +26,13 @@ test('canonical Ledger renders inside the shared Nuvyn App Shell', async ({ page
 
 test('legacy Bills URLs redirect to the canonical Ledger routes', async ({ page }) => {
   await page.goto('/bills/transactions?period=month#recent')
-  await expect(page).toHaveURL(/\/ledger\/transactions\?period=month#recent$/)
+  // The initial document load finishes before Vue Router resolves the lazy
+  // Ledger view. Wait for the client navigation, not the Vite HTML response.
+  await page.waitForURL(/\/ledger\/transactions\?period=month#recent$/)
   await expect(page.getByTestId('ledger-transactions-page')).toBeVisible()
 
   await page.goto('/bills?period=month#summary')
-  await expect(page).toHaveURL(/\/ledger\?period=month#summary$/)
+  await page.waitForURL(/\/ledger\?period=month#summary$/)
   await expect(page.getByTestId('ledger-page')).toBeVisible()
 })
 

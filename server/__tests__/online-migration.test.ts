@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { Hono } from 'hono'
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { loadAuthConfig } from '../auth/config.js'
 import { authBoundary } from '../auth/middleware.js'
 import { hashPassword } from '../auth/password.js'
@@ -598,26 +598,47 @@ describe('online migration API', () => {
     await expect(lstat(path.join(f.work, 'nuvyn-online-export-v1/active-job'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it.each(['disconnect', 'revocation'] as const)('stops an in-progress download after %s', async action => {
-    const f = await fixture()
-    const largeAssetId = randomUUID()
-    const largeAsset = Buffer.alloc(3 * 1024 * 1024, 75)
-    await mkdir(path.join(f.data, 'assets'))
-    await writeFile(path.join(f.data, 'assets', largeAssetId), largeAsset)
-    f.db.prepare('INSERT INTO assets(id,mime_type,byte_size,sha256,storage_key,created_at) VALUES(?,?,?,?,?,?)')
-      .run(largeAssetId, 'image/png', largeAsset.length, createHash('sha256').update(largeAsset).digest('hex'), largeAssetId, 1)
-    const connection = new AbortController()
-    const response = await f.api('POST', { signal: connection.signal })
-    expect(response.status).toBe(200)
-    const body = response.body!.getReader()
-    expect((await body.read()).done).toBe(false)
-    if (action === 'disconnect') connection.abort()
-    else f.db.prepare('UPDATE auth_sessions SET revoked_at=? WHERE id=?').run(Date.now(), f.write.session.id)
-    await expect((async () => { while (!(await body.read()).done) { /* drain encrypted chunks */ } })())
-      .rejects.toThrow(/migration-download/)
-    // Wait on the actual shutdown/cleanup boundary instead of relying on a delay.
-    await f.stop()
-    await expect(lstat(path.join(f.work, 'nuvyn-online-export-v1/active-job'))).rejects.toMatchObject({ code: 'ENOENT' })
+  describe('prepared download interruption', () => {
+    let prepared: { fixture: Awaited<ReturnType<typeof fixture>>; jobId: string; bytes: number }
+
+    beforeEach(async () => {
+      const f = await fixture()
+      const assetId = randomUUID()
+      // Leave data to stream after the first read and one queued chunk.
+      const minimumBytes = 2 * 1024 * 1024
+      const asset = Buffer.alloc(minimumBytes, 75)
+      await mkdir(path.join(f.data, 'assets'))
+      await writeFile(path.join(f.data, 'assets', assetId), asset)
+      f.db.prepare('INSERT INTO assets(id,mime_type,byte_size,sha256,storage_key,created_at) VALUES(?,?,?,?,?,?)')
+        .run(assetId, 'image/png', asset.length, createHash('sha256').update(asset).digest('hex'), assetId, 1)
+      // Use the same prepare/GET boundary as the browser. The real snapshot,
+      // encryption and verification must succeed before measuring interruption.
+      const response = await f.api('POST', { prepare: true })
+      expect(response.status, response.ok ? 'prepared' : await response.clone().text()).toBe(200)
+      const { jobId, bytes } = await response.json()
+      expect(bytes).toBeGreaterThan(minimumBytes)
+      prepared = { fixture: f, jobId, bytes }
+    })
+
+    it.each(['disconnect', 'revocation'] as const)('stops an in-progress download after %s', async action => {
+      const { fixture: f, jobId, bytes } = prepared
+      const connection = new AbortController()
+      const response = await f.api('GET', { id: jobId, signal: connection.signal })
+      expect(response.status).toBe(200)
+      expect(Number(response.headers.get('Content-Length'))).toBe(bytes)
+      const body = response.body!.getReader()
+      const first = await body.read()
+      expect(first.done).toBe(false)
+      expect(first.value!.byteLength).toBeGreaterThan(0)
+      expect(first.value!.byteLength).toBeLessThan(bytes)
+      if (action === 'disconnect') connection.abort()
+      else f.db.prepare('UPDATE auth_sessions SET revoked_at=? WHERE id=?').run(Date.now(), f.write.session.id)
+      await expect((async () => { while (!(await body.read()).done) { /* drain encrypted chunks */ } })())
+        .rejects.toThrow(/migration-download/)
+      // Wait on the actual shutdown/cleanup boundary instead of relying on a delay.
+      await f.stop()
+      await expect(lstat(path.join(f.work, 'nuvyn-online-export-v1/active-job'))).rejects.toMatchObject({ code: 'ENOENT' })
+    })
   })
 
   it('clears only its reserved private slot during recovery', async () => {
