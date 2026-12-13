@@ -1,12 +1,16 @@
 import { lstat, mkdir, readFile, realpath, rm, statfs } from 'node:fs/promises'
 import path from 'node:path'
+import Database from 'better-sqlite3'
 import { acquireInstanceWriterOwnership, acquireVaultWriterOwnership } from '../vaultWriterOwnership.js'
 import { assertNoPendingCutover, cutoverPlan, PENDING_CUTOVER } from './cutoverGate.js'
-import { cutoverJournalExists, installCutover, publishCutoverGuard } from './cutoverJournal.js'
+import { cutoverJournalExists, installCutover, publishCutoverGuard, syncRestoreCandidate } from './cutoverJournal.js'
 import { configuredRestoreControl, recoverConfiguredCutover, type RestoreConfiguration } from './cutoverRuntime.js'
+import { DB_NAME } from './database.js'
 import { requireMigration } from './errors.js'
 import { canonicalDir, copyNodes, requireCapacity, scan, separateRoots } from './inventory.js'
 import { isPartialManifest, withVerifiedCandidate, type Manifest } from './package.js'
+import { verifyResetCandidate } from './resetCandidate.js'
+import { captureResetSourceProof } from './resetSourceProof.js'
 import { rebindRestoreRoots, verifyInstalledRestore, type RestoreKeyEnvironment, type RestoreRoots } from './restore.js'
 
 // Do not infer crash durability from a successful fsync on tmpfs, network
@@ -64,7 +68,10 @@ type CutoverOptions = {
 }
 
 type RestoreResult = { result: 'restored'; activeImages: number; recycledImages: number; schemaVersion: number }
-type InstallCandidate<T> = (root: string, manifest: Manifest) => Promise<T>
+type StageCutover = <T>(
+  verified: string, prepare: (local: RestoreRoots) => Promise<{ result: T; verifyInstalled: () => Promise<unknown> }>,
+  beforeIntent?: () => Promise<void>,
+) => Promise<T>
 
 export async function applyOfflineRestore(options: CutoverOptions & {
   input: string
@@ -73,27 +80,71 @@ export async function applyOfflineRestore(options: CutoverOptions & {
 }): Promise<RestoreResult> {
   requireMigration(options.stoppedAndIsolatedConfirmed, 'cutover-isolation-confirmation-required')
   const input = await realpath(options.input)
-  return withCutoverFence(options, input, (workspace, install) =>
-    withVerifiedCandidate(input, workspace, options.password, options.signal, install))
+  return withCutoverFence(options, input, (workspace, stage) =>
+    withVerifiedCandidate(input, workspace, options.password, options.signal,
+      (root, manifest) => installRestore(options, stage, root, manifest)))
 }
 
 /** A managed startup may consume a verified candidate under the same
- * offline fence as the CLI. The caller supplies only a private, canonical
- * workspace; the installer rechecks every copied file against the manifest. */
+ * offline fence as the CLI. The installer rechecks copied content. */
 export async function applyVerifiedRestore(options: CutoverOptions, loadCandidate: (workspace: string) =>
   Promise<{ root: string; manifest: Manifest }>): Promise<RestoreResult> {
-  return withCutoverFence(options, undefined, async (workspace, install) => {
+  return withCutoverFence(options, undefined, async (workspace, stage) => {
     const { root, manifest } = await loadCandidate(workspace)
-    requireMigration(root.startsWith(workspace + path.sep), 'cutover-candidate-outside-workspace')
-    await privateParent(root)
-    return install(root, manifest)
+    return installRestore(options, stage, root, manifest)
   })
 }
 
-type InstallReport = Awaited<ReturnType<typeof rebindRestoreRoots>>['report']
+async function installRestore(options: CutoverOptions, stage: StageCutover, root: string, manifest: Manifest): Promise<RestoreResult> {
+  const { roots, targetKeyEnv, signal } = options
+  requireMigration(!isPartialManifest(manifest), 'partial-package-not-restorable')
+  requireMigration(manifest.version === 3 || manifest.version === 5, 'storage-pairing-required')
+  return stage(root, async local => {
+    const rebound = await rebindRestoreRoots(local, roots.vault, manifest, targetKeyEnv, signal)
+    return {
+      result: {
+        result: 'restored', schemaVersion: rebound.report.schemaVersion,
+        activeImages: rebound.report.activeImages, recycledImages: rebound.report.recycledImages,
+      },
+      verifyInstalled: () => verifyInstalledRestore(roots, rebound.entries, rebound.bindings, targetKeyEnv,
+        signal, manifest.pairing, manifest.schemaVersion),
+    }
+  })
+}
 
-async function withCutoverFence(options: CutoverOptions, input: string | undefined,
-  candidate: (workspace: string, install: InstallCandidate<InstallReport>) => Promise<InstallReport>): Promise<RestoreResult> {
+/** Internal stopped-service seam. The caller must load this information from
+ * a verified durable confirmation; none of it can be accepted from HTTP. */
+export async function applyPreparedReset(
+  options: Omit<CutoverOptions, 'targetKeyEnv'>,
+  env: NodeJS.ProcessEnv,
+  loadConfirmed: (workspace: string) => Promise<{ root: string; seal: string; sourceProof: string }>,
+) {
+  const { roots, signal } = options
+  const targetKeyEnv = { NUVYN_MASTER_KEY: env.NUVYN_MASTER_KEY, NUVYN_MASTER_KEY_FILE: env.NUVYN_MASTER_KEY_FILE }
+  return withCutoverFence({ ...options, targetKeyEnv }, undefined, async (workspace, stage) => {
+    const confirmed = await loadConfirmed(workspace)
+    const verifySource = async () => {
+      const db = new Database(path.join(roots.data, DB_NAME), { readonly: true, fileMustExist: true })
+      try {
+        db.pragma('trusted_schema = OFF')
+        requireMigration(await captureResetSourceProof({ ...roots, masterKeyEnv: targetKeyEnv }, db, signal)
+          === confirmed.sourceProof, 'reset-source-changed')
+      } finally { db.close() }
+    }
+    await verifySource()
+    return stage(confirmed.root, async local => {
+      const result = await verifyResetCandidate(local, confirmed.seal, env, signal)
+      await Promise.all([local.vault, local.data].map(dir => syncRestoreCandidate(dir, signal)))
+      return {
+        result,
+        verifyInstalled: () => verifyResetCandidate(roots, confirmed.seal, env, signal),
+      }
+    }, verifySource)
+  })
+}
+
+async function withCutoverFence<T>(options: CutoverOptions, input: string | undefined,
+  candidate: (workspace: string, stage: StageCutover) => Promise<T>): Promise<T> {
   const { roots, targetKeyEnv, signal } = options
   const control = await configuredRestoreControl(roots)
   requireMigration(control, 'cutover-control-required')
@@ -114,9 +165,9 @@ async function withCutoverFence(options: CutoverOptions, input: string | undefin
     // Prove no unfenced application is currently running at these paths.
     await Promise.all([roots.vault, roots.data].map(assertNoPendingCutover))
     old = await acquireInstanceWriterOwnership(roots.vault, roots.data, { refuseExisting: true })
-    const report = await candidate(workspace, async (verified, manifest) => {
-      requireMigration(!isPartialManifest(manifest), 'partial-package-not-restorable')
-      requireMigration(manifest.version === 3 || manifest.version === 5, 'storage-pairing-required')
+    const result = await candidate(workspace, async (verified, prepare, beforeIntent) => {
+      requireMigration(verified.startsWith(workspace + path.sep), 'cutover-candidate-outside-workspace')
+      await privateParent(verified)
       const local: RestoreRoots = { vault: path.join(plan.vault.slot, 'incoming'), data: path.join(plan.data.slot, 'incoming') }
       for (const name of ['vault', 'data'] as const) {
         const slot = plan[name].slot
@@ -124,23 +175,24 @@ async function withCutoverFence(options: CutoverOptions, input: string | undefin
         await mkdir(slot, { mode: 0o700 })
         created.push(slot)
         await mkdir(local[name], { mode: 0o700 })
-        const entries = manifest.entries.filter(entry => entry.kind === 'file' && entry.name.startsWith(name + '/'))
-        await requireCapacity(local[name], entries.reduce((n, entry) => n + (entry.kind === 'file' ? entry.size : 0), 0))
         const source = path.join(verified, name)
-        await copyNodes(source, await scan(source, () => 'keep', signal), local[name], signal)
+        const nodes = await scan(source, () => 'keep', signal)
+        await requireCapacity(local[name], nodes.reduce((n, item) => n + (item.kind === 'file' ? Number(item.stat.size) : 0), 0))
+        await copyNodes(source, nodes, local[name], signal)
       }
-      const rebound = await rebindRestoreRoots(local, roots.vault, manifest, targetKeyEnv, signal)
-      await installCutover(plan, signal, () => verifyInstalledRestore(roots, rebound.entries, rebound.bindings, targetKeyEnv, signal, manifest.pairing, manifest.schemaVersion), async () => {
+      const prepared = await prepare(local)
+      await beforeIntent?.()
+      await installCutover(plan, signal, async () => { await prepared.verifyInstalled() }, async () => {
         // Bootstrap guards while the previous roots are still exclusively
         // owned, then release only the inner ownership records before rename.
         for (const { slot } of [plan.vault, plan.data]) await publishCutoverGuard(slot, PENDING_CUTOVER)
         requireMigration(await old?.release(), 'cutover-target-release-failed')
         old = undefined
       })
-      return rebound.report
+      return prepared.result
     })
     requireMigration(await recoverConfiguredCutover(control, roots) === 'committed', 'cutover-not-committed')
-    return { result: 'restored', schemaVersion: report.schemaVersion, activeImages: report.activeImages, recycledImages: report.recycledImages }
+    return result
   } catch (error) {
     if (await cutoverJournalExists(control)) {
       // Do not mutate unknown older work; only reconcile this invocation's

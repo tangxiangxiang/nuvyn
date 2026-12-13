@@ -9,13 +9,11 @@ import { instanceWriteBarrier } from './barrier.js'
 import { assertNoPendingCutover } from './cutoverGate.js'
 import { DB_NAME } from './database.js'
 import { pairingDatabaseDigest } from './enrollLegacy.js'
-import { ENVELOPE_OVERHEAD_BYTES, MAX_ENVELOPE_BYTES } from './envelope.js'
 import { requireMigration } from './errors.js'
-import { sameStat } from './inventory.js'
 import { acquireOnlineWorkspace, type MigrationWorkspace } from './onlineWorkspace.js'
 import { writePreEnrollmentBackup } from './package.js'
 import { enrollStoragePairing, inspectStoragePairing } from './pairing.js'
-import { readRange } from './readRange.js'
+import { ciphertextProof, compareSavedBackup } from './savedBackupProof.js'
 import { captureLegacyCheckpointEvidence, captureQuiescedLegacyCheckpoint, type SnapshotSource } from './snapshot.js'
 
 const TTL_MS = 15 * 60_000
@@ -66,40 +64,6 @@ function checkConsent(input: { confirmed: boolean; externalWritersPaused: boolea
   requireMigration(input.confirmed === true && input.externalWritersPaused === true, 'storage-enrollment-confirmation-required')
 }
 
-async function ciphertextProof(file: Awaited<ReturnType<typeof open>>, signal: AbortSignal) {
-  const before = await file.stat({ bigint: true })
-  requireMigration(before.isFile() && before.nlink === 1n && before.size > BigInt(ENVELOPE_OVERHEAD_BYTES)
-    && before.size <= BigInt(MAX_ENVELOPE_BYTES), 'invalid-package-size')
-  const bytes = Number(before.size)
-  const hash = createHash('sha256')
-  for await (const chunk of readRange(file, 0, bytes, signal, 'storage-enrollment-backup-changed')) hash.update(chunk)
-  requireMigration(sameStat(before, await file.stat({ bigint: true })), 'storage-enrollment-backup-changed')
-  return { bytes, sha256: hash.digest('hex') }
-}
-
-async function compareSavedBackup(body: ReadableStream<Uint8Array>, expected: { bytes: number; sha256: string }, signal: AbortSignal) {
-  const reader = body.getReader()
-  const hash = createHash('sha256')
-  let length = 0
-  const cancel = () => { void reader.cancel().catch(() => {}) }
-  signal.addEventListener('abort', cancel, { once: true })
-  try {
-    while (true) {
-      signal.throwIfAborted()
-      const next = await reader.read()
-      if (next.done) break
-      length += next.value.byteLength
-      requireMigration(length <= expected.bytes, 'storage-enrollment-backup-mismatch')
-      hash.update(next.value)
-    }
-    signal.throwIfAborted()
-    requireMigration(length === expected.bytes && hash.digest('hex') === expected.sha256, 'storage-enrollment-backup-mismatch')
-  } finally {
-    signal.removeEventListener('abort', cancel)
-    void reader.cancel().catch(() => {})
-    reader.releaseLock()
-  }
-}
 
 type Plan = {
   id: string; expiresAt: number; owner: Scope['owner']; db: Scope['source']['db']; roots: string
@@ -130,7 +94,7 @@ export class OwnerEnrollmentPreparation {
       const id = randomUUID()
       const file = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
       try {
-        const proof = await ciphertextProof(file, signal)
+        const proof = await ciphertextProof(file, signal, 'storage-enrollment-backup-changed')
         requireMigration(await rootProof(source) === roots, 'source-changed')
         checkOwner(scope)
         const expiresAt = Date.now() + TTL_MS
@@ -161,7 +125,7 @@ export class OwnerEnrollmentPreparation {
     }
     const expected = check()
     await scope.authorize()
-    await compareSavedBackup(scope.saved, expected, signal)
+    await compareSavedBackup(scope.saved, expected, signal, 'storage-enrollment-backup-mismatch')
     check()
     const workspace = await acquireOnlineWorkspace(scope.workspace, source, 'repair')
     try {

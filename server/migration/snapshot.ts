@@ -82,6 +82,14 @@ function classifyData(name: string, kind: 'file' | 'directory', source: boolean)
   return 'keep'
 }
 
+/** Files copied as Data payload, plus the effective key checked separately by
+ * the caller. WAL representation is not part of the logical SQLite state. */
+export async function scanAuthoritativeSourceData(data: string, signal: AbortSignal) {
+  const nodes = await scan(data, (name, kind) => classifyData(name, kind, true), signal)
+  return nodes.filter(n => n.name !== DB_NAME && n.name !== DB_NAME + '-wal' && n.name !== MASTER_KEY_NAME
+    && n.name !== '.nuvyn' && n.name !== 'cache')
+}
+
 export function classifyPackagePath(name: string, kind: 'file' | 'directory'): 'keep' | 'exclude' {
   if (name === 'vault' || name === 'data') {
     requireMigration(kind === 'directory', 'invalid-data-layout')
@@ -207,6 +215,17 @@ export function captureLiveSnapshot(source: SourceRoots, db: DatabaseT, workspac
   return captureWithConnection(source, db, workspaceJob, signal, onSnapshotting, onCaptured, confirmedPartialIssueIds, false)
 }
 
+/**
+ * Bind reset preparation to the same quiescent interval as its backup. Normal
+ * export and its partial-package contract do not change.
+ */
+export function captureResetLiveSnapshot(
+  source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal, recordSource: () => Promise<void>,
+) {
+  const guard = connectionGuard(source, db, signal, () => {})
+  return capture(source, workspaceJob, signal, guard, undefined, db, undefined, false, recordSource)
+}
+
 /** The version-1 package comparison retains package-level validation. */
 export function captureLegacyEnrollmentEvidence(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal) {
   return captureWithConnection(source, db, workspaceJob, signal, () => {}, () => {}, undefined, true)
@@ -265,7 +284,7 @@ function captureWithConnection(source: SourceRoots, db: DatabaseT, workspaceJob:
     onCaptured, db, confirmedPartialIssueIds, legacyEvidence)
 }
 
-async function captureStorage(source: SourceRoots, workspaceJob: string, signal: AbortSignal, guard: CaptureGuard, liveDb?: DatabaseT) {
+async function captureStorage(source: SourceRoots, workspaceJob: string, signal: AbortSignal, guard: CaptureGuard, liveDb?: DatabaseT, observeSource?: () => Promise<void>) {
   const job = await canonicalDir(workspaceJob)
   const vault = await canonicalDir(source.vault)
   const data = await canonicalDir(source.data)
@@ -325,6 +344,7 @@ async function captureStorage(source: SourceRoots, workspaceJob: string, signal:
       assertSameScan(vaultNodes, await scan(vault, vClass, signal))
       assertSameScan(beforeRoots, await rootGenerations())
     }
+    await observeSource?.()
     await verifySourceUnchanged()
     return { vaultNodes, snapshotAt: new Date().toISOString(), verifySourceUnchanged }
   })
@@ -333,8 +353,8 @@ async function captureStorage(source: SourceRoots, workspaceJob: string, signal:
 
 async function capture(source: SourceRoots, workspaceJob: string, signal: AbortSignal,
   guard: CaptureGuard, onCaptured?: () => void, liveDb?: DatabaseT, confirmedPartialIssueIds?: readonly string[],
-  legacyEvidence = false): Promise<{root: string; manifest: MigrationSnapshot}> {
-  const { root, vaultKey, vaultNodes, snapshotAt } = await captureStorage(source, workspaceJob, signal, guard, liveDb)
+  legacyEvidence = false, observeSource?: () => Promise<void>): Promise<{root: string; manifest: MigrationSnapshot}> {
+  const { root, vaultKey, vaultNodes, snapshotAt } = await captureStorage(source, workspaceJob, signal, guard, liveDb, observeSource)
   onCaptured?.()
   signal.throwIfAborted()
   const schemaVersion = await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME))

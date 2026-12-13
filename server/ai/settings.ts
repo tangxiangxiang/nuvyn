@@ -17,6 +17,7 @@ import {
   encryptApiKey,
   isEncryptedFormat,
 } from './keyEncryption.js'
+import { resolveManagedStorage } from '../storageLayout.js'
 import { NUVYN_MASTER_KEY_FILE_NAME } from '../technicalNamespace.js'
 import { activeProfileRuntime, profilesImported, saveLegacyProfile, clearLegacyProfileKey, legacySettingsSnapshot } from './profiles.js'
 
@@ -108,8 +109,13 @@ const KEY_ACTIVE_PROVIDER = 'ai.active.provider'
 const KEY_ENCRYPTION_KEY = 'ai.encryption.key'
 const KEY_MASTER_ENV = 'NUVYN_MASTER_KEY'
 const KEY_MASTER_FILE_ENV = 'NUVYN_MASTER_KEY_FILE'
-function defaultMasterKeyFile(): string {
+function mountMasterKeyFile(): string {
   return path.resolve(process.cwd(), 'data', NUVYN_MASTER_KEY_FILE_NAME)
+}
+
+function defaultMasterKeyFile(env: NodeJS.ProcessEnv): string {
+  const managed = resolveManagedStorage(env)
+  return managed ? path.join(managed.data, NUVYN_MASTER_KEY_FILE_NAME) : mountMasterKeyFile()
 }
 
 function keyApiKey(provider: Provider): string { return `ai.${provider}.apiKey` }
@@ -251,7 +257,7 @@ function createDefaultMasterKey(filePath: string): Buffer {
  */
 export function resolveExistingMasterKey(
   env: NodeJS.ProcessEnv = process.env,
-  fallbackFile = defaultMasterKeyFile(),
+  fallbackFile?: string,
 ): Buffer | undefined {
   const canonicalConfigured = env[KEY_MASTER_ENV]?.trim()
   if (canonicalConfigured) return decodeKeyMaterial(canonicalConfigured, KEY_MASTER_ENV, 'master')
@@ -259,8 +265,18 @@ export function resolveExistingMasterKey(
   const canonicalFile = env[KEY_MASTER_FILE_ENV]?.trim()
   if (canonicalFile) return readMasterKeyFile(canonicalFile)
 
-  const resolved = readFallbackMasterKey(fallbackFile)
-  return resolved.kind === 'found' ? resolved.key : undefined
+  const primary = fallbackFile ?? defaultMasterKeyFile(env)
+  const resolved = readFallbackMasterKey(primary)
+  if (resolved.kind === 'found') return resolved.key
+  // Preserve access to existing Managed installations whose earlier runtime
+  // created the key at the mount root. An explicit candidate path never falls
+  // back to that root, and a present active key always owns its generation.
+  const oldPath = mountMasterKeyFile()
+  if (!fallbackFile && primary !== oldPath) {
+    const previous = readFallbackMasterKey(oldPath)
+    if (previous.kind === 'found') return previous.key
+  }
+  return undefined
 }
 
 function hasTable(db: DatabaseT, table: string): boolean {
@@ -312,13 +328,15 @@ export function assertStoredMasterKeyCompatibility(db: DatabaseT, key: Buffer | 
 }
 
 /** Create a fallback key only when no stored ciphertext depends on the missing key. */
-export function resolveOrCreateMasterKey(db: DatabaseT): Buffer {
-  const key = resolveExistingMasterKey()
+export function resolveOrCreateMasterKey(
+  db: DatabaseT, env: NodeJS.ProcessEnv = process.env, fallbackFile?: string,
+): Buffer {
+  const key = resolveExistingMasterKey(env, fallbackFile)
   try { assertStoredMasterKeyCompatibility(db, key) } catch (error) {
     key?.fill(0)
     throw error
   }
-  return key ?? createDefaultMasterKey(defaultMasterKeyFile())
+  return key ?? createDefaultMasterKey(fallbackFile ?? defaultMasterKeyFile(env))
 }
 
 function requireMasterKey(masterKey: Buffer | undefined): Buffer {

@@ -109,7 +109,13 @@ export function getDb(): DatabaseT {
   if (_testDbOverride) return _testDbOverride
   if (_db) return _db
   ensureDataDir()
-  const db = new Database(DB_PATH, { timeout: SQLITE_BUSY_TIMEOUT_MS })
+  return _db = openApplicationDatabase(DB_PATH)
+}
+
+/** Initialize the standard schema and defaults at an explicitly selected path.
+ * Callers of this uncached connection own its lifetime. */
+export function openApplicationDatabase(filename: string): DatabaseT {
+  const db = new Database(filename, { timeout: SQLITE_BUSY_TIMEOUT_MS })
   try {
     db.pragma('journal_mode = WAL')
     db.pragma('foreign_keys = ON')
@@ -122,7 +128,6 @@ export function getDb(): DatabaseT {
     db.close()
     throw error
   }
-  _db = db
   return db
 }
 
