@@ -88,7 +88,7 @@ onBeforeUnmount(() => {
       </template>
       <template v-else>
         <label>{{ t('data_integrity.enrollment.select') }}
-          <input type="file" accept=".nuvyn-enrollment-backup" :disabled="busy" @change="select">
+          <input type="file" :disabled="busy" @change="select">
         </label>
         <NCheckbox v-model:checked="saved" :disabled="busy || !file">{{ t('data_integrity.cleanup.saved') }}</NCheckbox>
         <p v-if="file && file.size !== backup.bytes" role="alert">{{ t('data_integrity.enrollment.mismatch') }}</p>
