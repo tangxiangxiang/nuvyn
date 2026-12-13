@@ -33,7 +33,7 @@ export async function captureResetSourceProof(source: LiveSource, db: Database.D
   const paired = await inspectStoragePairing(db, vault)
   requireMigration(paired.state === 'paired' && paired.identity, 'storage-pairing-required')
   const rows = () => db.transaction(() => [
-    databaseSchemaFingerprint(databaseSchemaObjects(db)), pairingDatabaseDigest(db, signal),
+    databaseSchemaFingerprint(databaseSchemaObjects(db)), pairingDatabaseDigest(db, signal, true, { ignoreSessionTouch: true }),
   ].join(':'))()
   const database = rows()
   const scan = async () => Promise.all([scanSourceVault(vault, signal), scanAuthoritativeSourceData(data, signal)])

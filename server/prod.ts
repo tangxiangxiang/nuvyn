@@ -2,6 +2,7 @@ import 'dotenv/config'
 import { prepareStoragePairingForStartup } from './migration/pairing.js'
 import { migrationControlPath, resolveManagedStorage } from './storageLayout.js'
 import { assertNotManagedStorage, prepareManagedStorage } from './migration/managedStorage.js'
+import { startBrowserReset, stopBrowserReset } from './migration/browserResetRoutes.js'
 import { startBrowserRestore, stopBrowserRestore } from './migration/browserRestoreRoutes.js'
 import { finalizeBrowserRestoreRecovery, runConfirmedBrowserRestore } from './migration/browserRestoreCandidate.js'
 import { BROWSER_RESTORE_RESTART_EXIT } from './migration/restartProtocol.js'
@@ -36,7 +37,8 @@ import {
 } from './vaultWriterOwnership.ts'
 import { resolveAuthOrigin, resolveServerHost } from './prodConfig.ts'
 import { loadAuthConfig } from './auth/config.ts'
-import { initializeAuthRuntime } from './auth/runtime.ts'
+import { instanceGenerationMeta } from './auth/instanceGeneration.js'
+import { getAuthRuntime, initializeAuthRuntime } from './auth/runtime.ts'
 import { AttachmentTrash } from './attachments/trash.ts'
 import { AssetService } from './assets/service.ts'
 import { withVaultMutation } from './vaultMutation.ts'
@@ -51,7 +53,9 @@ const DIST_DIR = path.resolve(process.cwd(), 'dist')
 let indexHtmlCache: string | null = null
 async function getIndexHtml(): Promise<string> {
   if (indexHtmlCache) return indexHtmlCache
-  indexHtmlCache = await readFile(path.join(DIST_DIR, 'index.html'), 'utf8')
+  const html = await readFile(path.join(DIST_DIR, 'index.html'), 'utf8')
+  const meta = instanceGenerationMeta(getAuthRuntime()?.instanceGeneration ?? '')
+  indexHtmlCache = meta ? html.replace('<head>', `<head><meta name="${meta.name}" content="${meta.content}">`) : html
   return indexHtmlCache
 }
 
@@ -69,6 +73,9 @@ app.use('/*', async (c, next) => {
   }
   await next()
 })
+
+app.get('/', async c => c.html(await getIndexHtml()))
+app.get('/index.html', async c => c.html(await getIndexHtml()))
 
 app.use(
   '/*',
@@ -177,7 +184,7 @@ try {
   let draining: Promise<void> | undefined
   const drain = () => draining ??= (async () => {
     stopLedgerMaintenance?.()
-    await Promise.all([stopBrowserRestore(), stopOnlineExportServing()])
+    await Promise.all([stopBrowserReset(), stopBrowserRestore(), stopOnlineExportServing()])
   })()
   let restart = false
   let closing: Promise<void> | undefined
@@ -192,20 +199,21 @@ try {
     closeDb()
   })()
   const removeSignalHandlers = installVaultWriterShutdownHandlers(writerOwnership, closeServer)
-  if (managedRestore) startBrowserRestore({
-    ...managedRestore, targetKeyEnv,
-    restart() {
+  if (managedRestore) {
+    const restartForCutover = () => {
       if (restart) return
       restart = true
       void closeServer().then(async () => {
         if (!await writerOwnership.release()) throw new Error('writer-release-failed')
         process.exit(BROWSER_RESTORE_RESTART_EXIT)
       }).catch(() => {
-        console.error('[nuvyn] migration: could not shut down cleanly for restore')
+        console.error('[nuvyn] migration: could not shut down cleanly for storage cutover')
         process.exit(1)
       })
-    },
-  }, restoreResult)
+    }
+    startBrowserRestore({ ...managedRestore, targetKeyEnv, restart: restartForCutover }, restoreResult)
+    startBrowserReset({ ...managedRestore, env: process.env, restart: restartForCutover })
+  }
   server.once('close', () => {
     removeSignalHandlers()
     if (restart) return
@@ -215,7 +223,7 @@ try {
   })
 } catch (error) {
   stopLedgerMaintenance?.()
-  await Promise.all([stopBrowserRestore(), stopOnlineExportServing()])
+  await Promise.all([stopBrowserReset(), stopBrowserRestore(), stopOnlineExportServing()])
   closeDb()
   await writerOwnership.release()
   throw error

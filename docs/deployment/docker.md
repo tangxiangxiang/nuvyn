@@ -156,3 +156,11 @@ recovery while another Nuvyn instance may still have the Vault mounted.
 ## Migration workspace and upgrades
 
 Current production Compose mounts a persistent migration volume at `/app/migration` and supplies `/app/migration/work` to UID 1000. The root filesystem remains read-only. Preserve custom private workspace overrides and mount their backing storage. Older Compose files lacking a writable workspace may run the application but cannot rely on export or enrollment. Compare the Compose file before upgrading and preserve existing volume names and layout. Legacy direct mounts support export but cannot be renamed for browser cutover. Use fresh managed storage for browser replacement. Never change a populated legacy mount to managed in place. See [backup and restore](backup-and-restore.md).
+
+### Instance reset
+
+Online reset is limited to the packaged non-root Linux **Managed Storage** launcher.
+The standard Legacy mount configuration is not eligible for an in-place reset.
+Before an eligible reset, rotate the explicit `NUVYN_SETUP_TOKEN` in the
+deployment and obtain a verified full migration backup. See the [reset guide](../user-guide/instance-reset.md).
+Never delete the active mounts or a retained cutover journal to make reset available.

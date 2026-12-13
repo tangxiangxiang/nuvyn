@@ -3,13 +3,20 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { randomBytes } from 'node:crypto'
 import Database from 'better-sqlite3'
+import { Hono } from 'hono'
+import { NUVYN_INSTANCE_GENERATION_HEADER } from '../../shared/technicalNamespace.js'
+import { MIGRATION_OWNER_RESET_PATH } from '../../shared/instanceMigration.js'
 import { cp, mkdir, open, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { loadAuthConfig } from '../auth/config.js'
-import { createAuthRuntime } from '../auth/runtime.js'
+import { authBoundary } from '../auth/middleware.js'
+import { createAuthRuntime, installAuthRuntimeForTesting, resetAuthRuntimeForTesting } from '../auth/runtime.js'
 import { openApplicationDatabase } from '../db.js'
+import { instanceWriteBarrier, instanceWriteBoundary } from '../migration/barrier.js'
+import { createBrowserResetRoutes } from '../migration/browserResetRoutes.js'
+import { runConfirmedBrowserRestore } from '../migration/browserRestoreCandidate.js'
 import { applyPreparedReset } from '../migration/cutover.js'
 import { cutoverPlan } from '../migration/cutoverGate.js'
 import { cutoverJournalExists } from '../migration/cutoverJournal.js'
@@ -41,7 +48,7 @@ describe.skipIf(typeof process.getuid !== 'function')('managed reset candidate',
     await writeFile(path.join(vault, 'original.md'), '# existing note')
     await writeFile(path.join(data, NUVYN_MASTER_KEY_FILE_NAME), randomBytes(32).toString('base64'))
   })
-  afterEach(async () => { vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }) })
+  afterEach(async () => { resetAuthRuntimeForTesting(); instanceWriteBarrier.start(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }) })
 
   it('provisions two distinct empty generations without changing either live root', async () => {
     const oldKey = await readFile(path.join(data, NUVYN_MASTER_KEY_FILE_NAME), 'utf8')
@@ -82,12 +89,15 @@ describe.skipIf(typeof process.getuid !== 'function')('managed reset candidate',
       await writeFile(path.join(old.vault, 'inbox', 'original.md'), original)
       const config = loadAuthConfig({ NUVYN_PUBLIC_ORIGIN: 'http://127.0.0.1:3000' })
       const db = openApplicationDatabase(path.join(old.data, DB_NAME))
-      let oldSession: string
+      let oldSession: string, owner: number, session: number
       try {
         const auth = createAuthRuntime({ db, config, env: setup })
-        oldSession = (await auth.service.setup({
+        const created = await auth.service.setup({
           bootstrapToken: setup.NUVYN_SETUP_TOKEN, username: 'original-owner', password: 'synthetic-original-password',
-        })).session.rawToken
+        })
+        oldSession = created.session.rawToken
+        owner = created.user.id
+        session = created.session.session.id
       } finally { db.close() }
 
       const validation = path.join(root, 'validation')
@@ -150,7 +160,7 @@ describe.skipIf(typeof process.getuid !== 'function')('managed reset candidate',
       vi.stubEnv(RESTORE_CONTROL_ENV, control)
       expect(recorded).toBeDefined()
       const options = { roots: old, workspace: generationJob, signal }
-      const load = async () => ({ root: next.root, seal: next.seal, sourceProof: recorded! })
+      const load = async () => ({ root: next.root, seal: next.seal, sourceProof: recorded!, owner, session, expiresAt: Date.now() + 60_000 })
       const current = path.join(old.vault, 'inbox', 'original.md')
       await writeFile(current, original + 'changed before startup')
       await expect(applyPreparedReset(options, freshSetup, load)).rejects.toMatchObject({ code: 'reset-source-changed' })
@@ -172,6 +182,112 @@ describe.skipIf(typeof process.getuid !== 'function')('managed reset candidate',
           username: 'replacement-owner', password: 'synthetic-replacement-password' })
         expect(owner.user.username).toBe('replacement-owner')
       } finally { nextDb.close() }
+    }, 20_000,
+  )
+
+  it.runIf(process.platform === 'linux' && !!process.getuid?.())(
+    'requires the authenticated owner, reselected backup and explicit confirmation before startup authorization',
+    async () => {
+      const prior = await prepareResetCandidate(job, { vault, data }, setup, signal)
+      const work = path.join(root, 'managed-work')
+      const control = path.join(root, 'managed-control')
+      await mkdir(work, { mode: 0o700 })
+      await mkdir(control, { mode: 0o700 })
+      vi.stubEnv(RESTORE_CONTROL_ENV, control)
+      vi.stubEnv('NUVYN_SETUP_TOKEN', randomBytes(32).toString('base64url'))
+      const env = { NUVYN_SETUP_TOKEN: process.env.NUVYN_SETUP_TOKEN }
+      const configuration = loadAuthConfig({ NUVYN_PUBLIC_ORIGIN: 'http://127.0.0.1:3000' })
+      const writer = await acquireInstanceWriterOwnership(prior.vault, prior.data, { refuseExisting: true })
+      const db = openApplicationDatabase(path.join(prior.data, DB_NAME))
+      const restart = vi.fn()
+      let deps: { target: { vault: string; data: string; control: string }; env: NodeJS.ProcessEnv; workDir: string; restart: () => void } | undefined
+      const reset = createBrowserResetRoutes(() => deps)
+      const api = new Hono()
+      api.use('/api/*', instanceWriteBoundary)
+      api.use('/api/*', authBoundary)
+      api.route('/', reset.routes)
+      api.post('/api/reset-generation-fixture', c => c.json({ applied: true }))
+      const origin = 'http://127.0.0.1:3000'
+      let id: string
+      try {
+        const auth = createAuthRuntime({ db, config: configuration, env: setup })
+        installAuthRuntimeForTesting(auth)
+        const password = 'synthetic-original-password'
+        const first = await auth.service.setup({ bootstrapToken: setup.NUVYN_SETUP_TOKEN, username: 'original-owner', password })
+        const Cookie = `${auth.config.cookie.name}=${first.session.rawToken}`
+        expect((await api.request(MIGRATION_OWNER_RESET_PATH)).status).toBe(401)
+        const status = await api.request(MIGRATION_OWNER_RESET_PATH, { headers: { Cookie } })
+        expect(await status.json()).toEqual({ available: false, code: 'reset-unsupported-storage' })
+        deps = { target: { ...prior, control }, workDir: work, env, restart }
+        const post = { method: 'POST', body: JSON.stringify({ ownerPassword: password,
+          packagePassword: randomBytes(32).toString('base64url'), externalWritersPaused: true }) }
+        expect((await api.request(MIGRATION_OWNER_RESET_PATH, { ...post,
+          headers: { Cookie, Origin: 'https://untrusted.example', 'Content-Type': 'application/json' },
+        })).status).toBe(403)
+        const downloaded = await api.request(MIGRATION_OWNER_RESET_PATH, { ...post,
+          headers: { Cookie, Origin: origin, 'Content-Type': 'application/json' },
+        })
+        expect(downloaded.status).toBe(200)
+        id = downloaded.headers.get('X-Nuvyn-Reset-Id')!
+        const bytes = new Uint8Array(await downloaded.arrayBuffer())
+        expect(bytes.byteLength).toBe(Number(downloaded.headers.get('Content-Length')))
+        function confirm(body: Uint8Array<ArrayBuffer>, extra: Record<string, string> = {}) {
+          return api.request(MIGRATION_OWNER_RESET_PATH, { method: 'PUT', body, headers: {
+            Cookie, Origin: origin, 'Content-Type': 'application/octet-stream', 'Content-Length': String(body.length),
+            'X-Nuvyn-Reset-Id': id, 'X-Nuvyn-Owner-Password': password, 'X-Nuvyn-Reset-Confirmation': 'RESET',
+            'X-Nuvyn-Reset-Acknowledged': 'true', 'X-Nuvyn-Backup-Saved': 'true', 'X-Nuvyn-External-Writers-Paused': 'true',
+            ...extra,
+          } })
+        }
+        for (const overrides of [{ 'X-Nuvyn-Reset-Confirmation': 'reset' },
+          { 'X-Nuvyn-Owner-Password': 'wrong-synthetic-password' }]) {
+          expect((await confirm(bytes, overrides)).ok).toBe(false)
+        }
+        const mismatch = await confirm(bytes.subarray(1))
+        expect(await mismatch.json()).toMatchObject({ code: 'reset-backup-mismatch' })
+        expect(await cutoverJournalExists(control)).toBe(false)
+        expect(restart).not.toHaveBeenCalled()
+        const accepted = await confirm(bytes)
+        expect(accepted.status).toBe(202)
+        expect(await accepted.json()).toEqual({ result: 'reset-accepted', id })
+        await new Promise<void>(resolve => setImmediate(resolve))
+        expect(restart).toHaveBeenCalledOnce()
+        expect(instanceWriteBarrier.enterRequest()).toBeNull()
+        expect(auth.service.ownerExists()).toBe(true)
+      } finally {
+        await reset.stop()
+        db.close()
+        expect(await writer.release()).toBe(true)
+      }
+
+      await expect(runConfirmedBrowserRestore(work, { ...prior, control }, {}))
+        .resolves.toEqual({ id, outcome: 'reset' })
+      await expect(runConfirmedBrowserRestore(work, { ...prior, control }, {}))
+        .resolves.toEqual({ id, outcome: 'reset' })
+      const restored = openApplicationDatabase(path.join(prior.data, DB_NAME))
+      try {
+        const boot = () => createAuthRuntime({ db: restored, config: configuration, env: {},
+          logger: () => { throw new Error('unexpected fallback token log') } })
+        expect(boot).toThrow('Reset setup requires the explicitly configured operator token.')
+        expect(() => createAuthRuntime({ db: restored, config: configuration, env: setup }))
+          .toThrow('Reset setup requires the explicitly configured operator token.')
+        const auth = createAuthRuntime({ db: restored, config: configuration, env })
+        expect(auth.service.ownerExists()).toBe(false)
+        expect(() => auth.service.authorizeSetupPackage(setup.NUVYN_SETUP_TOKEN)).toThrow()
+        expect(() => auth.service.authorizeSetupPackage(env.NUVYN_SETUP_TOKEN)).not.toThrow()
+        expect(auth.instanceGeneration).not.toBe(id)
+        const fresh = await auth.service.setup({ bootstrapToken: env.NUVYN_SETUP_TOKEN,
+          username: 'original-owner', password: 'synthetic-new-owner-secret' })
+        installAuthRuntimeForTesting(auth)
+        instanceWriteBarrier.start()
+        const Cookie = `${auth.config.cookie.name}=${fresh.session.rawToken}`
+        const stale = await api.request('/api/reset-generation-fixture', { method: 'POST', headers: { Cookie, Origin: origin } })
+        expect(stale.status).toBe(409)
+        expect(await stale.json()).toMatchObject({ code: 'instance-generation-changed' })
+        const current = await api.request('/api/reset-generation-fixture', { method: 'POST',
+          headers: { Cookie, Origin: origin, [NUVYN_INSTANCE_GENERATION_HEADER]: auth.instanceGeneration } })
+        expect(current.status).toBe(200)
+      } finally { restored.close() }
     }, 20_000,
   )
 

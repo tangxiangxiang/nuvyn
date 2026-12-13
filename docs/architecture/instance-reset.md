@@ -1,8 +1,9 @@
 # Instance reset
 
-**Development status:** foundations only. There is no enabled reset endpoint,
-Settings action, offline reset command, or supported procedure that applies
-this operation to a running instance.
+**Implementation:** the supervised production service exposes the owner-only
+flow in Settings for eligible Managed Storage. The ordinary Vite and Legacy
+layouts return an unavailable reason, not an alternative deletion path.
+
 
 ## Contract and deployment boundary
 
@@ -49,28 +50,36 @@ shows that the proof survives a clean close but differs when a note
 or a SQLite record changes after backup. The internal offline installer checks
 the same proof under both writer leases before preparing the cutover and again
 before publishing the journal. It rechecks the isolated candidate both in the
-incoming slots and after placement. The installer is not yet connected to a
-durable reset confirmation or production startup.
+incoming slots and after placement. The typed proof excludes session last-seen
+heartbeat time in addition to physical WAL/page changes, but retains session
+identity, validity, revocation, and expiration checks.
 
-## Activation gates still to implement
+The isolated HTTP handler requires the same Owner/Session, same-origin requests,
+reauthentication, the exact downloaded bytes, explicit confirmation, and typed
+RESET. The plan is otherwise memory-only with a short deadline. Restore and
+reset share one private workspace lease and one create-only confirmation record.
+Startup validates the deadline, source, owner session and the bound Setup token
+before publishing the normal Cutover Journal. If publication has started, the
+normal journal recovery is authoritative. The candidate also carries a one-time
+Setup token binding, removed atomically at successful owner creation. Even if
+the result workspace disappears after cutover, this binding prevents Setup
+from falling back to a log token.
 
-1. Bind a short-lived plan to Owner and Session, source roots and database
-   identities, the exact backed-up source state, the package file proof, and the
-   candidate seal. Only a complete restorable package qualifies. Require owner
-   reauthentication, the published package reselected byte-for-byte, explicit
-   external-writer pause and backed-up confirmation, and exact typed RESET.
-   Fail closed on changes and on unknown/incomplete state.
-2. After write drain and before any rename in the restarted service, verify the
-   persisted authorization, the unchanged source state, the same candidate and
-   setup credential configuration, then reuse the existing pair journal. Use
-   the journal as authority after publication, even if the caller disconnects.
-   Do not claim that post-commit startup failure automatically reverts a pair.
-3. Require a deployment operator to rotate the explicitly configured Setup token
-   before reset; do not treat the ordinary first-install log fallback as proof
-   that safe Setup is available. Report only the outcome, never the token.
-4. Bind browser state to the actual generation across tabs, including dormant
-   tabs and reloads; a new owner with the same username and numeric ID must not
-   regain old data. Only then enable the two-step Settings flow.
-5. Exercise the formal HTTP flow, crash recovery and Setup through the packaged
-   launcher in isolated Docker, and run the desktop/mobile browser checks.
-   The synthetic library-level test is not that deployment acceptance.
+## Browser and deployment boundaries
+
+A successful reset installs a new browser-storage generation distinct from the
+private reset result ID. The server declares it in the HTML before first paint
+and in API response headers. Local and session storage and the Draft/Board
+IndexedDB names resolve in that generation. Other tabs recheck on focus, page
+restore, or a generation notification; the protected browser API rejects
+mutations from an older tab, even if the new Owner reused the same username
+and the browser attached a fresh cookie. Old browser namespaces are isolated,
+not claimed to be physically erased. Keep HTML and API responses uncached
+through the reverse proxy.
+
+The pre-reset encrypted package must pass the ordinary full-package validator
+and the reselected file must match both size and SHA-256. Only standard Setup
+with the rotated explicit token can acquire the new instance. Full-package
+archives remain normal migration packages; reset does not create a package
+version or loosen validation. See [Instance reset user guide](../user-guide/instance-reset.md)
+and [implementation and verification report](instance-reset-closure.md).

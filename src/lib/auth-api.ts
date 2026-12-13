@@ -1,3 +1,4 @@
+import { observeInstanceGeneration } from './instance-generation'
 import { AUTH_SESSION_REQUIRED_CODE } from './auth-session'
 
 export type AuthErrorCode =
@@ -96,6 +97,7 @@ async function jsonRequest<T>(
       body: JSON.stringify(body),
     }),
   })
+  if (observeInstanceGeneration(response)) throw new AuthApiError('The instance changed; reload Nuvyn.', 409)
   if (!response.ok) {
     const errorBody = await parseErrorBody(response)
     const message = errorBody.error ?? `Authentication request failed (${response.status}).`
@@ -183,6 +185,7 @@ export async function logout(): Promise<void> {
     credentials: 'same-origin',
   })
   if (response.status === 204) return
+  if (observeInstanceGeneration(response)) throw new AuthApiError('The instance changed; reload Nuvyn.', 409)
   if (!response.ok) {
     const errorBody = await parseErrorBody(response)
     throw new AuthApiError(

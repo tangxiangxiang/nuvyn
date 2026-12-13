@@ -310,3 +310,31 @@ for mode in setup owner; do
     exit 1
   fi
 done
+
+# A separate, empty triple of volumes keeps the reset smoke independent of
+# earlier restore generations. Recreate the container to rotate Setup first.
+browser="$session-browser-reset"
+browser_sessions+=("$browser")
+browser_mounts=()
+for spec in 'vault:/app/src/content' 'data:/app/data' 'migration:/app/migration'; do
+  volume="$browser-${spec%%:*}"
+  docker volume create "$volume" >/dev/null
+  browser_volumes+=("$volume")
+  browser_mounts+=(--mount "type=volume,src=$volume,dst=${spec#*:}")
+done
+for step in seed reset; do
+  token=synthetic-reset-original-token-for-ci-only
+  if [ "$step" = reset ]; then token=synthetic-reset-rotated-token-for-ci-only; fi
+  docker run -d --name "$browser" --hostname "$browser" \
+    --read-only --user 1000:1000 --tmpfs /tmp:rw,size=32m --network none --security-opt no-new-privileges \
+    "${browser_mounts[@]}" "${target_env[@]}" -e NUVYN_SETUP_TOKEN="$token" "$image" >/dev/null
+  wait_for_health "$browser"
+  if ! docker exec -i "$browser" node --import tsx --input-type=module - "$step" < scripts/migration-browser-reset-http-smoke.mjs; then
+    docker logs "$browser"
+    exit 1
+  fi
+  if [ "$step" = seed ]; then
+    docker stop "$browser" >/dev/null
+    docker rm "$browser" >/dev/null
+  fi
+done

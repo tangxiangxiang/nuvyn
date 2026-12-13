@@ -1,6 +1,7 @@
 import { lstat, mkdir, readFile, realpath, rm, statfs } from 'node:fs/promises'
 import path from 'node:path'
 import Database from 'better-sqlite3'
+import { findSessionById } from '../auth/session.js'
 import { acquireInstanceWriterOwnership, acquireVaultWriterOwnership } from '../vaultWriterOwnership.js'
 import { assertNoPendingCutover, cutoverPlan, PENDING_CUTOVER } from './cutoverGate.js'
 import { cutoverJournalExists, installCutover, publishCutoverGuard, syncRestoreCandidate } from './cutoverJournal.js'
@@ -117,7 +118,8 @@ async function installRestore(options: CutoverOptions, stage: StageCutover, root
 export async function applyPreparedReset(
   options: Omit<CutoverOptions, 'targetKeyEnv'>,
   env: NodeJS.ProcessEnv,
-  loadConfirmed: (workspace: string) => Promise<{ root: string; seal: string; sourceProof: string }>,
+  loadConfirmed: (workspace: string) => Promise<{ root: string; seal: string; sourceProof: string;
+    owner: number; session: number; expiresAt: number }>,
 ) {
   const { roots, signal } = options
   const targetKeyEnv = { NUVYN_MASTER_KEY: env.NUVYN_MASTER_KEY, NUVYN_MASTER_KEY_FILE: env.NUVYN_MASTER_KEY_FILE }
@@ -127,6 +129,9 @@ export async function applyPreparedReset(
       const db = new Database(path.join(roots.data, DB_NAME), { readonly: true, fileMustExist: true })
       try {
         db.pragma('trusted_schema = OFF')
+        const session = findSessionById(db, confirmed.session)
+        requireMigration(Date.now() < confirmed.expiresAt && session.status === 'valid' && session.user?.id === confirmed.owner,
+          'reset-plan-stale')
         requireMigration(await captureResetSourceProof({ ...roots, masterKeyEnv: targetKeyEnv }, db, signal)
           === confirmed.sourceProof, 'reset-source-changed')
       } finally { db.close() }

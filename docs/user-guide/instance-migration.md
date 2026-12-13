@@ -8,3 +8,5 @@
 6. 重新登录，核对笔记及历史、附件、日记解锁、账本余额、白板内容和设置，再运行完整性检查。保留原实例和备份直至验收完成。
 
 [各类备份的用途](../architecture/instance-migration.md#recovery-artifacts) · [接管前备份离线提取](../deployment/backup-and-restore.md#pre-enrollment-checkpoint)
+
+需要把受支持的托管实例恢复至首次安装状态时，请使用[实例重置](instance-reset.md)，而不是覆盖恢复或清空数据目录。

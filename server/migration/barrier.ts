@@ -1,5 +1,5 @@
 import { STORAGE_ENROLLMENT_STATUS, STORAGE_ENROLLMENT_BACKUP, STORAGE_ENROLLMENT_APPLY, CLEANUP_PLAN, CLEANUP_BACKUP, CLEANUP_APPLY, DATA_CLEANUP_PREVIEW_PATH, DATA_INTEGRITY_PATH, DATA_REPAIR_ATTACHMENT_PLAN_PATH, DATA_REPAIR_ATTACHMENT_BACKUP_PATH, DATA_REPAIR_ATTACHMENT_APPLY_PATH, DATA_REPAIR_PLAN_PATH, DATA_REPAIR_BACKUP_PATH, DATA_REPAIR_CANDIDATES_PATH, DATA_REPAIR_APPLY_PATH } from '../../shared/dataIntegrity.js'
-import { MIGRATION_EXPORT_PATH, MIGRATION_OWNER_RESTORE_PATH, MIGRATION_PREFLIGHT_PATH, MIGRATION_SETUP_RESTORE_PATH } from '../../shared/instanceMigration.js'
+import { MIGRATION_EXPORT_PATH, MIGRATION_OWNER_RESET_PATH, MIGRATION_OWNER_RESTORE_PATH, MIGRATION_PREFLIGHT_PATH, MIGRATION_SETUP_RESTORE_PATH } from '../../shared/instanceMigration.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { MiddlewareHandler } from 'hono'
 import { MigrationError } from './errors.js'
@@ -100,6 +100,10 @@ export function isBrowserRestoreConfirmation(method: string, path: string): bool
   return method === 'PUT' && (path === MIGRATION_SETUP_RESTORE_PATH || path === MIGRATION_OWNER_RESTORE_PATH)
 }
 
+export function isBrowserResetControl(method: string, path: string): boolean {
+  return path === MIGRATION_OWNER_RESET_PATH && (method === 'POST' || method === 'PUT')
+}
+
 export function isDataRepairPreparation(method: string, path: string): boolean {
   return method === 'POST' && (path === STORAGE_ENROLLMENT_STATUS || path === STORAGE_ENROLLMENT_BACKUP
     || path === STORAGE_ENROLLMENT_APPLY || path === CLEANUP_PLAN || path === CLEANUP_BACKUP || path === CLEANUP_APPLY
@@ -116,6 +120,7 @@ export const instanceWriteBoundary: MiddlewareHandler = async (c, next) => {
       || c.req.path === MIGRATION_PREFLIGHT_PATH)
     || isOnlineExportControl(c.req.method, c.req.path)
     || isBrowserRestoreConfirmation(c.req.method, c.req.path)
+    || isBrowserResetControl(c.req.method, c.req.path)
     || isDataRepairPreparation(c.req.method, c.req.path)) {
     return next()
   }

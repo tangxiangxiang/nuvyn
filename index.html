@@ -19,8 +19,11 @@
         var root = document.documentElement;
         var mode, brand;
         try {
-          mode = localStorage.getItem('nuvyn.theme');
-          brand = localStorage.getItem('nuvyn.appearance.brand');
+          var meta = document.querySelector('meta[name="nuvyn-instance-generation"]');
+          var generation = meta && meta.content;
+          var namespace = generation && /^[a-f0-9-]{36}$/.test(generation) ? 'nuvyn:instance:' + generation + ':' : '';
+          mode = localStorage.getItem(namespace + 'nuvyn.theme');
+          brand = localStorage.getItem(namespace + 'nuvyn.appearance.brand');
         } catch (e) { /* use defaults when storage is unavailable */ }
         var dark = typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches;
         root.dataset.theme = mode === 'light' || mode === 'dark' ? mode : (dark ? 'dark' : 'light');

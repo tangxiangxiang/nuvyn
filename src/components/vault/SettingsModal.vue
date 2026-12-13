@@ -32,6 +32,7 @@ import SettingsGeneralSection from './SettingsGeneralSection.vue'
 import SettingsAppearanceSection from './SettingsAppearanceSection.vue'
 import SettingsShortcutsSection from './SettingsShortcutsSection.vue'
 import SettingsEditorSection from './SettingsEditorSection.vue'
+import SettingsInstanceResetSection from './SettingsInstanceResetSection.vue'
 import SettingsInstanceMigrationSection from './SettingsInstanceMigrationSection.vue'
 import SettingsMetadataSection from './SettingsMetadataSection.vue'
 import SettingsTagsSection from './SettingsTagsSection.vue'
@@ -149,6 +150,7 @@ const CATEGORIES = {
     { id: 'metadata', label: 'settings.metadata' },
     { id: 'data-integrity', label: 'data_integrity.title' },
     { id: 'instance-migration', label: 'migration.title' },
+    { id: 'instance-reset', label: 'reset.title' },
   ] },
 } as const
 
@@ -425,6 +427,7 @@ onBeforeUnmount(() => {
                 </template>
               </SettingsDataIntegritySection>
               <SettingsInstanceMigrationSection v-else-if="active === 'instance-migration'" />
+              <SettingsInstanceResetSection v-else-if="active === 'instance-reset'" />
               <SettingsAiProfilesSection v-else-if="active === 'ai-profiles'" ref="aiSection" @loaded="focusAiField" />
               <SettingsAiSpeechSection v-else-if="active === 'ai-speech'" ref="aiSection" />
               <SettingsEditorSection v-else-if="active === 'editor'" />

@@ -1,6 +1,8 @@
+import { instanceStorageName } from './lib/instance-generation'
+
 /** Canonical browser-side technical identifiers owned by the Nuvyn runtime. */
 
-export const NUVYN_BROWSER_STORAGE_KEYS = {
+const browserKeys = {
   theme: 'nuvyn.theme',
   brandTheme: 'nuvyn.appearance.brand',
   defaultWorkspace: 'nuvyn.workspace.default',
@@ -38,12 +40,16 @@ export const NUVYN_BROWSER_STORAGE_KEYS = {
   diaryFilterOwnership: 'nuvyn.diary.filter-ownership',
 } as const
 
-export const NUVYN_DRAFT_DATABASE_NAME = 'nuvyn-draft-recovery'
-export const NUVYN_BOARD_RECOVERY_DATABASE_NAME = 'nuvyn-board-recovery'
-export const NUVYN_BOARD_LIBRARY_DATABASE_NAME = 'nuvyn-board-library'
+export const NUVYN_BROWSER_STORAGE_KEYS = Object.fromEntries(
+  Object.entries(browserKeys).map(([name, key]) => [name, instanceStorageName(key)]),
+) as { [Key in keyof typeof browserKeys]: string }
+
+export const NUVYN_DRAFT_DATABASE_NAME = instanceStorageName('nuvyn-draft-recovery')
+export const NUVYN_BOARD_RECOVERY_DATABASE_NAME = instanceStorageName('nuvyn-board-recovery')
+export const NUVYN_BOARD_LIBRARY_DATABASE_NAME = instanceStorageName('nuvyn-board-library')
 
 export function nuvynScopedTabStorageKey(vaultId: string): string {
-  return `nuvyn:tabs:v1:${vaultId}`
+  return instanceStorageName(`nuvyn:tabs:v1:${vaultId}`)
 }
 
 export function nuvynBoardDragMime(kind: 'board-id' | 'path' | 'kind'): string {

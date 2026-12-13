@@ -1,10 +1,11 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readdir, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { PROTECTED_ROOTS } from '../../shared/archiveProtocol.js'
 import { resolveExistingMasterKey, resolveOrCreateMasterKey } from '../ai/settings.js'
-import { createBootstrapState, MIN_EXPLICIT_BOOTSTRAP_TOKEN_BYTES } from '../auth/bootstrap.js'
+import { createBootstrapState, MIN_EXPLICIT_BOOTSTRAP_TOKEN_BYTES, RESET_SETUP_BINDING, resetBootstrapDigest } from '../auth/bootstrap.js'
+import { INSTANCE_GENERATION_SETTING } from '../auth/instanceGeneration.js'
 import { openApplicationDatabase } from '../db.js'
 import { readCanonicalEnv } from '../env.js'
 import { readExistingNuvynVaultId, run } from '../history/git.js'
@@ -27,7 +28,7 @@ export function requireResetSetupToken(env: NodeJS.ProcessEnv): string {
 /** Provision an empty generation under a newly reserved private workspace.
  * This does not operate on the running instance or authorize a cutover. */
 export async function prepareResetCandidate(
-  job: string, live: { vault: string; data: string }, env: NodeJS.ProcessEnv, signal: AbortSignal,
+  job: string, live: { vault: string; data: string }, env: NodeJS.ProcessEnv, signal: AbortSignal, resetId?: string,
 ) {
   const setupToken = requireResetSetupToken(env)
   // The standard History initializer runs Git in the candidate's cwd.
@@ -63,6 +64,11 @@ export async function prepareResetCandidate(
       return database
     })
     requireMigration(database, 'reset-candidate-invalid')
+    if (resetId) {
+      const put = database.prepare('INSERT INTO settings (key, value) VALUES (?, ?)')
+      put.run(RESET_SETUP_BINDING, resetId + ':' + resetBootstrapDigest(resetId, setupToken))
+      put.run(INSTANCE_GENERATION_SETTING, randomUUID())
+    }
     await ensureInitialFolders(vault)
     await ensureRepo(vault)
     resolveOrCreateMasterKey(database, env, path.join(data, NUVYN_MASTER_KEY_FILE_NAME)).fill(0)

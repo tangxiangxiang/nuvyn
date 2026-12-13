@@ -3,6 +3,14 @@ import type { Database as DatabaseT } from 'better-sqlite3'
 
 export const MIN_EXPLICIT_BOOTSTRAP_TOKEN_BYTES = 32
 
+export const RESET_SETUP_BINDING = 'auth.reset-setup-binding.v1'
+export const RESET_SETUP_BINDING_PATTERN = /^([a-f0-9-]{36}):([a-f0-9]{64})$/
+
+export function resetBootstrapDigest(id: string, token: string): string {
+  return createHash('sha256').update('nuvyn-instance-reset:setup:v1\0')
+    .update(id).update('\0').update(token).digest('hex')
+}
+
 export type AuthLogger = (message: string) => void
 
 export type BootstrapStateOptions = {
@@ -38,6 +46,14 @@ export class BootstrapState {
     if (ownerExists) return new BootstrapState(null, options.logger ?? console.log)
 
     const explicit = options.explicitToken
+    const stored = options.db.prepare('SELECT value FROM settings WHERE key = ?').get(RESET_SETUP_BINDING) as { value: string } | undefined
+    if (stored) {
+      const binding = RESET_SETUP_BINDING_PATTERN.exec(stored.value)
+      if (!binding || !explicit || Buffer.byteLength(explicit, 'utf8') < MIN_EXPLICIT_BOOTSTRAP_TOKEN_BYTES
+        || !timingSafeEqual(Buffer.from(binding[2]!, 'hex'), Buffer.from(resetBootstrapDigest(binding[1]!, explicit), 'hex'))) {
+        throw new Error('Reset setup requires the explicitly configured operator token.')
+      }
+    }
     if (typeof explicit === 'string' && explicit.length > 0) {
       if (Buffer.byteLength(explicit, 'utf8') < MIN_EXPLICIT_BOOTSTRAP_TOKEN_BYTES) {
         throw new RangeError('NUVYN_SETUP_TOKEN must contain at least 32 UTF-8 bytes.')

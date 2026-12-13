@@ -20,7 +20,8 @@ import { CONTENT_DIR } from './paths.ts'
 import { ensureInitialFolders } from './seed.ts'
 import { getDataDir, getDatabasePath, getDb } from './db.ts'
 import { loadAuthConfig } from './auth/config.ts'
-import { initializeAuthRuntime } from './auth/runtime.ts'
+import { instanceGenerationMeta } from './auth/instanceGeneration.js'
+import { getAuthRuntime, initializeAuthRuntime } from './auth/runtime.ts'
 import { readCanonicalEnv } from './env.ts'
 import { migrateVaultMetadata } from './metadataMigration.ts'
 import { initializeTagIdentityAndHealth } from './tagIdentityMigration.ts'
@@ -39,6 +40,10 @@ export function serverPlugin(): Plugin {
   let stopLedgerMaintenance: (() => void) | undefined
   return {
     name: 'nuvyn-server',
+    transformIndexHtml() {
+      const meta = instanceGenerationMeta(getAuthRuntime()?.instanceGeneration ?? '')
+      return meta ? [{ tag: 'meta', attrs: meta, injectTo: 'head-prepend' }] : []
+    },
     config: () => ({ server: { watch: { ignored: [`**/${DEFAULT_MIGRATION_WORKSPACE}`, `**/${DEFAULT_MIGRATION_WORKSPACE}/**`] } } }),
     async configureServer(server) {
       if (resolveManagedStorage(process.env)) throw new Error('managed-storage-requires-production-runtime')

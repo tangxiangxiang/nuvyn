@@ -2,7 +2,7 @@ import { instanceWriteBarrier } from '../migration/barrier.js'
 import { clearLedgerAiContext } from '../ledger/aiContext.js'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import {
-  BootstrapState,
+  BootstrapState, RESET_SETUP_BINDING,
 } from './bootstrap.js'
 import {
   KdfGuardError,
@@ -296,6 +296,7 @@ export class AuthService {
           INSERT INTO auth_instance (id, owner_user_id, created_at, updated_at)
           VALUES (1, ?, ?, ?)
         `).run(userId, now, now)
+        this.db.prepare('DELETE FROM settings WHERE key = ?').run(RESET_SETUP_BINDING)
         const created = ownerRow(this.db)
         if (!created) throw new Error('owner transaction did not create an owner')
         return created

@@ -31,13 +31,15 @@ function databaseEvidence(root: string, signal: AbortSignal, checkpoint = false)
 
 /** Canonical typed rows. The Owner flow compares all rows, including auth.
  * Legacy v1 evidence alone uses its established exporter exception. */
-export function pairingDatabaseDigest(db: Database.Database, signal: AbortSignal, preserveSessions = true) {
+export function pairingDatabaseDigest(db: Database.Database, signal: AbortSignal, preserveSessions = true,
+  options: { ignoreSessionTouch?: boolean } = {}) {
   const digest = createHash('sha256')
   const tables = [...Object.values(storageTables).flat(), 'sqlite_sequence']
   for (const table of tables) {
     const name = quote(table)
     const columns = db.prepare('SELECT * FROM ' + name).columns().map(column => column.name)
-      .filter(column => preserveSessions || table !== 'auth_sessions' || column !== 'revoked_at').map(quote).join(',')
+      .filter(column => table !== 'auth_sessions' || (preserveSessions || column !== 'revoked_at')
+        && (!options.ignoreSessionTouch || column !== 'last_seen_at')).map(quote).join(',')
     digest.update(serialize([table, columns]))
     for (const row of db.prepare(`SELECT ${columns} FROM ${name} ORDER BY ${columns}`).safeIntegers().raw().iterate()) {
       signal.throwIfAborted()
