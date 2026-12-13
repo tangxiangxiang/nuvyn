@@ -134,3 +134,139 @@ the saved file. Expired plans require new preparation.
 
 Hold release pending independent review, device acceptance and real credentials
 / business checks where applicable. No merge, release, tag or registry publication.
+
+## Final release gate — Conditional
+
+2026-12-13. The inspected remote baseline is
+[`9cc356f8900d9998027d735cfd3ca258918bd188`](https://github.com/tangxiangxiang/nuvyn/commit/9cc356f8900d9998027d735cfd3ca258918bd188),
+on PR #10, with main at `6425e29b06cc587d30419ec4e5c4edd44b656eac`.
+[CI #575](https://github.com/tangxiangxiang/nuvyn/actions/runs/49062429417)
+passed all 16 jobs at that exact SHA, including the separate production
+migration browser step and Linux Compose/restore smoke. The final software
+candidate is [`d5b1e9fc19ba7ae8897a32efa104a99d402737d7`](https://github.com/tangxiangxiang/nuvyn/commit/d5b1e9fc19ba7ae8897a32efa104a99d402737d7)
+at schema 68. The following commit adds only this report. At write time the
+new candidate had not completed GitHub Actions; #575 is the baseline result,
+not the patch's CI. Match the [PR checks](https://github.com/tangxiangxiang/nuvyn/pull/10/checks)
+to the report-bearing head at delivery before release.
+
+### Production dependency decision
+
+Reran `npm audit --omit=dev --json` against the configured npm registry.
+The initial checkout returned 52 package entries (3 critical, 32 high,
+11 moderate, 6 low). The clean, lockfile-based comparison at the same
+registry returned 32 entries (1 critical, 19 high, 9 moderate, 3 low)
+for both the baseline and main. Both pre-patch counting modes reported the
+same 83 unique underlying advisory URLs, including one intrinsic Critical.
+In particular, the installed-tree Critical entries for cross-env and
+Excalidraw inherit the cross-spawn finding; they aren't separate Critical
+advisories. After the surgical lockfile update the audit reported 29 entries
+(1 critical, 16 high, 9 moderate, 3 low), 74 underlying advisory URLs,
+and no new advisory URLs. The entries are not a count of reachable issues.
+
+| Classification | Findings and production boundary |
+| --- | --- |
+| **Release blocker — corrected in this patch** | Server attachment/reference scanning parses imported Markdown with `typographer` and `linkify` enabled; Note tree and metadata code parse imported frontmatter. These are persisted-input paths on Linux, not only browser rendering or build tools. Same-major lock updates: markdown-it 14.2.0 → 14.3.3 ([smartquotes](https://github.com/advisories/GHSA-r7fv-28h4-cvq7), [link reference definitions](https://github.com/advisories/GHSA-gfr2-rv44-r23c)); linkify-it 5.0.1 → 5.0.2 ([CVE-2026-59887](https://github.com/advisories/GHSA-v245-v573-v5vm)); gray-matter's js-yaml 3.14.2 → 3.15.3 ([merge chains](https://github.com/advisories/GHSA-52cp-r559-cp3m), [ordered mappings](https://github.com/advisories/GHSA-5p4m-2wfm-xmqj), [merge limit](https://github.com/advisories/GHSA-2883-xcg3-v3hh)). These affected pins also existed on main. Separately, [gray-matter 4.0.3](https://github.com/jonschlinkert/gray-matter/blob/e54a33b394e14a1808b88f939507f374552906e4/lib/engines.js) offers a JavaScript evaluator selected by document metadata. Routed server frontmatter parsing through one data-only wrapper which ignores JavaScript metadata while preserving the document body and existing YAML/JSON behavior. No exploitation testing performed. |
+| **Not applicable — official Linux Docker** | cross-spawn 7.0.6 is present after production prune via Excalidraw → cross-env, also on main. [CVE-2026-137199](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) and the [two](https://github.com/advisories/GHSA-m6qr-m48x-3xhh) [High findings](https://github.com/advisories/GHSA-w3gc-668g-rf8f) require native Windows subprocess handling. The shipped image stays Linux, and migration uses Node's execFile directly. 7.1.1 covers all three; [7.1.2](https://github.com/moxystudio/node-cross-spawn/releases/tag/v7.1.2) fits the existing range and is recommended separately for Windows hardening. |
+| **Not applicable — features not used** | [Hono credentialed wildcard CORS](https://github.com/advisories/GHSA-88fw-hqm2-52qc): Hono 4.12.23 does not mount the affected CORS middleware; the API does its own Origin checks. The [mount boundary issue](https://github.com/advisories/GHSA-4m76-xfj5-7975) concerns `app.mount()`, not this app's `app.route()`. [Vue SSR](https://github.com/advisories/GHSA-g2v6-rqmx-r4w6): 3.5.35 is installed but the production server serves a built SPA, not Vue SSR. [DOMPurify 3.4.10](https://github.com/advisories/GHSA-hrxw-jjj6-2g2j): the High finding requires template sanitization and then compilation; the first-party pipeline does not set SAFE_FOR_TEMPLATES, forbids forms, and inserts sanitized HTML as HTML rather than compiling it. [PostCSS 8.5.15](https://github.com/advisories/GHSA-r28c-9q8g-f849) and [source-map-js 1.2.1](https://github.com/advisories/GHSA-68fv-2mgg-jv7q): app-side export runs in the browser, without Node file or indexed source-map access; build input is repository-controlled. All existed on main. These determinations are for the linked advisories and paths, not blanket package exemptions. |
+| **Fix recommended — defense in depth** | Hono 4.13.16 and adapter 2.1.6 are compatible targets for the current advisories. Static serving uses public dist only ([double decode](https://github.com/advisories/GHSA-rmxm-3fg6-px4f)); the [proxy issue](https://github.com/advisories/GHSA-jpvv-r467-5p4w) matters when operators rely on external path ACLs and forward noncanonical paths; stock Compose uses app authentication. No affected protected wildcard route pattern was identified ([RegExpRouter](https://github.com/advisories/GHSA-h7mg-cq63-vhpq)). Production does not register WebSocket upgrades. Recommended compatible updates also exist for DOMPurify, Vue, and PostCSS; they were not bundled into this blocker-only patch. |
+| **Deferred — indirect browser-oriented chains** | Excalidraw → Mermaid/parser → Chevrotain's nested lodash-es 4.17.21 instances have the [template-import finding](https://github.com/advisories/GHSA-r5fr-rjxr-66jc), but app input was not found to control Lodash template import keys. The [nanoid findings](https://github.com/advisories/GHSA-28wg-ghj8-5hjv) involve caller-controlled generator sizes; current ID-generation paths don't expose sizing to untrusted input. Cheerio's npm undici 6.26.0 is from the Markmap chain, not the server's HTTP client; no path dispatching browser or Vault input to the affected npm WebSocket/TLS client was identified ([example advisory](https://github.com/advisories/GHSA-2m5v-pch6-74hx)). It may be present on disk after prune. Defer dependency-chain upgrades and verify again if adding SSR, server-side Markmap, configurable ID sizes, or proxy-only authorization. No Excalidraw, Vue, Vite or other core major upgrade, no forced npm audit fix. |
+
+Remaining Moderate and Low issues include client-side Mermaid diagram
+availability (an authenticated rendering path, recommend testing a compatible
+Mermaid upgrade), CSS selector processing through the Markmap dependency tree,
+Windows-only development-server behavior in esbuild, and KaTeX under a
+prototype-polluted host. These were not treated as demonstrated stock Linux
+release blockers. This audit covers npm dependencies, not the base image's
+OS packages or Node's bundled HTTP library.
+
+### Real-instance and package evidence
+
+The Cloud environment has no attached Mac for the Owner's instance. The
+read-only Mac results in F2 above are historical evidence: schema 68,
+integrity ok, FK count zero, paired / owner-enrolled, no reported findings,
+and full eligibility as of that scan. They are not a fresh check of the
+running revision or current integrity. Do not repeat enrollment or cleanup.
+
+The existing **2,321,460 B** v5 package was a separate-process read-only
+snapshot, not an HTTP download. Its authenticated independent validation and
+isolated Linux fresh/replacement restoration (97 non-DB hashes, 57 table row
+digests) still count. The dedicated production browser suite and Compose
+exercised HTTP online export on synthetic data, including the **751,668 B**
+verified synthetic Compose package; neither is acceptance of the actual
+Mac's online export. No new real package, actual HTTP Content-Length,
+maintenance-barrier result, or scratch cleanup result was observed for this
+pass.
+
+- **Ledger:** stored rows agree in the earlier restoration. Actual business
+  results were not compared in this pass. Use the same reporting period,
+  currency and timezone with official Ledger overview, account, trend and
+  transaction views on the source and isolated restoration. Check balances,
+  assets/liabilities/net assets, income/expense, principal/interest,
+  transfers/withdrawals and icons/settings; label a missing subtype as
+  unobserved, not passed.
+- **Diary:** earlier test compared encrypted rows, configuration, two events
+  and four tasks; not a password unlock or plaintext check. In the isolated
+  restoration the Owner enters credentials, confirms the protection state,
+  reads one entry and checks Events/Todo. Check attachments or recurrence
+  only where the actual dataset has a sample.
+- **Note / Board:** reuse the prior stable ID, Markdown/file, Git, Board
+  scene/material and reference evidence; no duplicated restoration and
+  no claim of interactive history replay.
+
+### Deployment and operational gate
+
+- The v66 → v68 production-container exercise and fresh/overwrite Linux
+  staging/cutover evidence above remain valid at their recorded revisions.
+  Canonical and historical v67 → v68 follow the covered SQLite migration;
+  prepare a stopped, consistent Vault + Data checkpoint before upgrading,
+  and restore both plus the matching old binary if rolling back. Image-only
+  downgrade is not a rollback for a migrated database.
+- Update the Compose definition and add the isolated migration volume
+  (`/app/migration`, with default work under `/app/migration/work`), retaining
+  the existing Vault and Data mounts. An updated image alone does not add
+  a Compose mount. See [Docker deployment](../deployment/docker-release.md).
+- Legacy Storage supports export but not in-place browser overwrite.
+  Managed Linux restore uses separate roots and retains a rollback pair;
+  don't attempt another overwrite while that pair is retained. See
+  [cutover and recovery](instance-migration.md).
+- [Pre-enrollment Backup](../deployment/backup-and-restore.md#pre-enrollment-checkpoint)
+  is an offline extraction artifact, not a formal restore package. A
+  Partial Migration Package can be validated/staged but cannot overwrite
+  an instance. The browser Blob fallback is capped at 64 MiB without the
+  native save picker; use a streaming-capable browser or documented offline
+  route where applicable.
+- Entropy review: reviewed the branch diff, filenames and candidate patch
+  for private databases, packages, scratch logs and common credential
+  patterns. None found in the changed tracked paths. No data model, protocol,
+  production config, or unrelated UI change. This is not a secret-scanner
+  guarantee or independent full-code audit.
+
+### Candidate verification
+
+Typecheck, build and diff checks passed. The 11 targeted suites passed all
+252 cases. Before committing, ran all three standard local suites: unit
+6,988 passed / 9 skipped / 2 environment failures; History 185 passed;
+Recovery 195 passed / 34 environment failures. All 36 local failures were
+confirmed to hit the cloud runner's Unix-socket permission restriction in
+tsx crash-test subprocesses (`listen EPERM`), not a failed assertion in
+the parsing patch. No tests were disabled, weakened or given more time.
+Final Actions on the pushed candidate must verify the full matrix. No new
+Docker or real-Mac data test was substituted for that check.
+
+### Release recommendation
+
+**Conditional. Do not release yet.** The final patched SHA requires green CI
+and independent review. Owner-only verification still required:
+
+1. On the current Mac instance record the running revision, SQLite integrity
+   and FK count, schema, pairing/origin, current findings and full eligibility.
+   If healthy, make no repair.
+2. Use **Settings → Data & Maintenance → Instance Migration** on that instance
+   to generate or re-use one formal production online export. Enter the
+   passwords only there. Record actual browser bytes versus HTTP Content-Length,
+   authenticated independent validation, manifest/schema and preserved
+   pairing/origin. Confirm the source remains operational and temporary
+   resources are cleaned. Share only the verification summary, not secrets or
+   the package.
+3. Stage that package into separate, disposable storage and finish the
+   Ledger and Diary checks above. Keep the source and NAS untouched.
