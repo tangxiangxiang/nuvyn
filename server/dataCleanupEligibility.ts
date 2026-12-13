@@ -98,13 +98,23 @@ export async function cleanupCandidates(db: Database, vault: string, report: Dat
     const note = readCleanupNote(db, logical)
     if (!note) continue
     const target = await resolveSafeRelativePathDetailed(vault, item.resource, { allowMissingAncestor: true, signal })
-    if (target.missingAt !== target.absolute) continue
+    if (!target.missingAt) continue
+    const missing = path.relative(vault, target.missingAt).split(path.sep).join('/')
+    if (physicalPaths.has(portableKey(missing))) continue
     await assertPathNotOwnedByFolderMove(vault, item.resource)
-    const prefixes = (['journal', 'staged', 'save', 'rename', 'remove', 'delete', 'quarantine-reuse'] as const)
-      .map(kind => recoveryMarkerPrefix(kind, path.basename(item.resource)))
-    if ((await readdir(path.dirname(target.absolute))).some(name => prefixes.some(prefix => name.startsWith(prefix)))) continue
+    if (target.missingAt === target.absolute) {
+      const prefixes = (['journal', 'staged', 'save', 'rename', 'remove', 'delete', 'quarantine-reuse'] as const)
+        .map(kind => recoveryMarkerPrefix(kind, path.basename(item.resource)))
+      if ((await readdir(path.dirname(target.absolute))).some(name => prefixes.some(prefix => name.startsWith(prefix)))) continue
+    }
     await verifySafePathResolution(target)
-    item.selection = digest(JSON.stringify([binding, target.identities, note]))
+    try {
+      await lstat(target.missingAt)
+      continue
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    item.selection = digest(JSON.stringify([binding, target.identities, missing, note]))
     result.notes.set(item.selection, note)
   }
   return result

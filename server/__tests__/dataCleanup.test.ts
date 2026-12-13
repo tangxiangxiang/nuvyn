@@ -3,6 +3,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, realpath, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { applyMigrations } from '../db.js'
+import { readCleanupNote } from '../dataCleanupNotes.js'
 import Database from 'better-sqlite3'
 import { Hono } from 'hono'
 import { expect, it, vi } from 'vitest'
@@ -94,13 +96,15 @@ async function fixture(protectedRows: boolean) {
     await writeFile(path.join(vault, image), 'fixture')
     await registerNoteImage(db, vault, image)
     for (let i = 0; i < 21; i++) {
-      const name = 'inbox/doc' + i
+      const name = i === 1 ? 'gone/nested/doc1' : 'inbox/doc' + i
       db.prepare('INSERT INTO documents(id,path,title,created_at,updated_at) VALUES(?,?,?,1,2)').run('doc' + i, name, name)
       if (i >= 5) await writeFile(path.join(vault, name + '.md'), '# Test\n![image](@/' + image + ')')
     }
     db.exec(`INSERT INTO tags VALUES(1,'tag','tag');
       INSERT INTO document_tags(document_id,tag_id) VALUES('doc0',1),('doc6',1);
-      INSERT INTO hidden_note_documents VALUES('doc0')`)
+      INSERT INTO hidden_note_documents VALUES('doc0');
+      INSERT INTO metadata_migrations(path,original_path,status,updated_at,frontmatter_backup)
+        VALUES('@deleted/previous','inbox/doc0','orphaned',1,'preserved')`)
     const add = db.prepare("INSERT INTO note_image_identity VALUES(?,?,?,'image/png',12,?,'1','2','3')")
     db.transaction(() => {
       for (let i = 0; i < 1697; i++) {
@@ -122,7 +126,7 @@ async function fixture(protectedRows: boolean) {
         foreign[0]!.path, foreign[0]!.resource_id, trash.length, createHash('sha256').update(trash).digest('hex'))
       await writeFile(path.join(vault, 'inbox/doc7.md'), '![ref](@/' + foreign[1]!.path + ')')
     }
-    const state = (connection = db) => ['documents','document_tags','tags','hidden_note_documents','note_image_identity','attachment_trash']
+    const state = (connection = db) => ['documents','metadata_migrations','document_tags','tags','hidden_note_documents','note_image_identity','attachment_trash']
       .map(table => connection.prepare('SELECT * FROM ' + table + (table === 'hidden_note_documents' ? '' : ' ORDER BY 1,2')).all())
     const original = state()
     const eligibility = async () => migrationEligibility(await scanDataIntegrity({ db, vault, data, signal }))
@@ -226,3 +230,26 @@ async function fixture(protectedRows: boolean) {
 
 it('cleans a full reviewed batch, restores it independently and verifies complete export', () => fixture(false), 90000)
 it('keeps overlapping identities and migration blockers after cleanup', () => fixture(true), 90000)
+
+it('only ignores detached migration tombstones from another generation', () => {
+  const db = new Database(':memory:')
+  try {
+    applyMigrations(db)
+    db.exec("INSERT INTO documents(id,path,title,created_at,updated_at) VALUES('current','a','a',1,2)")
+    const add = db.prepare(`INSERT INTO metadata_migrations(path,original_path,status,document_id,updated_at)
+      VALUES(?,'a',?,?,1)`)
+    for (const row of [
+      ['@deleted/current', 'orphaned', null],
+      ['@deleted/old', 'orphaned', 'current'],
+      ['@deleted/old', 'verified', null],
+      ['a', 'orphaned', null],
+      ['@deleted/old/other', 'orphaned', null],
+    ]) {
+      add.run(...row)
+      expect(readCleanupNote(db, 'a')).toBeUndefined()
+      db.exec('DELETE FROM metadata_migrations')
+    }
+    add.run('@deleted/old', 'orphaned', null)
+    expect(readCleanupNote(db, 'a')).toBeDefined()
+  } finally { db.close() }
+})

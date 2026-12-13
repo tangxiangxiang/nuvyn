@@ -16,9 +16,12 @@ export function readCleanupNote(db: Database, logical: string): ArchivedNote | u
     || (document.note_bundle_origin !== null && typeof document.note_bundle_origin !== 'string') || !Number.isSafeInteger(document.created_at)
     || !Number.isSafeInteger(document.updated_at) || document.mood !== null) return
   const id = document.id
+  // Detached tombstones for another generation stay untouched, including their backups.
   // Refuse ambiguous generations, recovery provenance, and cross-domain owners.
   if (db.prepare(`SELECT 1 WHERE
-    EXISTS (SELECT 1 FROM metadata_migrations WHERE path=@logical OR original_path=@logical OR document_id=@id OR path='@deleted/'||@id)
+    EXISTS (SELECT 1 FROM metadata_migrations WHERE path=@logical OR document_id=@id OR path='@deleted/'||@id
+      OR (original_path=@logical AND NOT (status='orphaned' AND document_id IS NULL
+        AND path GLOB '@deleted/?*' AND instr(substr(path, 10), '/')=0)))
     OR EXISTS (SELECT 1 FROM history_metadata_document_tombstones WHERE document_id=@id OR original_path=@logical)
     OR EXISTS (SELECT 1 FROM history_metadata_revisions WHERE document_id=@id OR generation_id=@id OR path_at_revision=@logical||'.md')
     OR EXISTS (SELECT 1 FROM tag_undo_association_deltas WHERE document_id=@id)
