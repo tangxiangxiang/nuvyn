@@ -9,6 +9,19 @@ import { applyLegacyLedgerSchema, insertLedgerSettings, oldIconList } from './he
 const fingerprint = (db: Database.Database) => databaseSchemaFingerprint(databaseSchemaObjects(db))
 
 describe('schema 68 reconciliation', () => {
+  it('upgrades an unpaired v66 store directly without enrolling it or dropping records', () => {
+    const db = new Database(':memory:')
+    try {
+      applyMigrations(db, 66)
+      insertLedgerSettings(db)
+      const rows = db.prepare('SELECT * FROM ledger_settings').all()
+      applyMigrations(db)
+      expect(checkDatabase(db)).toBe(68)
+      expect(db.prepare('SELECT * FROM ledger_settings').all()).toEqual(rows)
+      expect(db.prepare("SELECT key FROM settings WHERE key LIKE 'storage.pairing%'").all()).toEqual([])
+    } finally { db.close() }
+  })
+
   it.each([false, true])('upgrades the exact historical layout, preserving settings and revisions (custom=%s)', custom => {
     const db = new Database(':memory:')
     try {

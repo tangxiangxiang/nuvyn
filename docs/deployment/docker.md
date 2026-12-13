@@ -152,3 +152,7 @@ recovery while another Nuvyn instance may still have the Vault mounted.
 - **History unavailable:** the image includes Git; inspect the vault's `.git/` permissions and the History initialization error.
 - **AI key cannot be decrypted:** restore the matching master key or clear and re-enter the provider credential.
 - **SPA route returns 404 behind a proxy:** forward both `/api/*` and all other paths to the same Nuvyn port; the Nuvyn production server owns the SPA fallback.
+
+## Migration workspace and upgrades
+
+Current production Compose mounts a persistent migration volume at `/app/migration` and supplies `/app/migration/work` to UID 1000. The root filesystem remains read-only. Preserve custom private workspace overrides and mount their backing storage. Older Compose files lacking a writable workspace may run the application but cannot rely on export or enrollment. Compare the Compose file before upgrading and preserve existing volume names and layout. Legacy direct mounts support export but cannot be renamed for browser cutover. Use fresh managed storage for browser replacement. Never change a populated legacy mount to managed in place. See [backup and restore](backup-and-restore.md).

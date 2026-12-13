@@ -11,7 +11,7 @@ Vault paths are validated before use. Folder and file path segments use lowercas
 ## SQLite
 
 The server opens the single `data/nuvyn.db` database and applies migrations
-from `server/migrations/` (currently schema 67). SQLite uses write-ahead
+from `server/migrations/` (currently schema 68). SQLite uses write-ahead
 logging; the database, `nuvyn.db-wal`, and `nuvyn.db-shm` are one consistency
 boundary. There is no second Ledger database. The same SQLite instance is
 shared with document metadata, authentication, and AI state.
@@ -78,3 +78,7 @@ are the original pair: the attachment Vault key is path-derived and the Vault
 History UUID is a separate identifier. Keep matched backups and verify the
 source pairing before migrating older instances. See
 [Data Integrity](data-integrity.md).
+
+## Instance boundaries
+
+Upgrading v66 adds the Board asset cleanup journal and then runs v68 reconciliation. A standard v67 advances without rebuilding the settings table. Only the recognized historical five-icon layout qualifies for repair. Existing unpaired storage requires explicit enrollment. Keep both stores, their hidden markers and the matching key together. See [migration and recovery](instance-migration.md#recovery-artifacts).

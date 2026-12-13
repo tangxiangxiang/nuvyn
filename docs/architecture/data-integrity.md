@@ -65,9 +65,7 @@ proven active Note images. Inspection never schedules a mutation. Unpaired
 storage allows inspection only for these operations.
 
 A clean scan does not prove that the configured Vault and database are the
-intended pair. Phase C initializes verified pairing only for fresh roots,
-or for a stopped legacy instance compared with a trusted, authenticated
-backup. Complete export and overwrite restore require a verified pairing.
+intended pair. New empty stores are paired at initialization. Legacy stores can establish historical matching through independent evidence or record explicit Owner enrollment without claiming historical proof. Complete export requires a paired source. Replacement requires an eligible complete package.
 Legacy instances remain usable without automatic enrollment; see the
 [Phase C protocol](instance-migration.md#stable-databasevault-pairing).
 
@@ -299,3 +297,7 @@ checkpoint, not the formal migration allowlist. A successful enrollment
 refreshes inspection and may enable review and cleanup, but every prior
 selection, reference, trash, identity, archive and authorization check still
 applies. No Note recovery or resource rebinding is implicit.
+
+## Reviewing remaining findings
+
+An unregistered image exists on disk. Open it in Attachments from the report, check current references and use the existing Trash confirmation only if appropriate. Refresh the catalog if it has changed. An encrypted Diary attachment reported as present but unverified was not decrypted. Neither informational finding alone calls for deletion. See the [artifact matrix](instance-migration.md#recovery-artifacts).

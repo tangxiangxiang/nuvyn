@@ -6,6 +6,8 @@ import {
   DATA_REPAIR_BACKUP_PATH, type CleanupPlan, type NoteRepairCandidate,
 } from '../../../shared/dataIntegrity'
 import { repairRequest } from '../../lib/data-integrity'
+import { saveVerifiedDownload } from '../../lib/instance-migration'
+import { MIGRATION_ENVELOPE_BYTES } from '../../../shared/instanceMigration'
 import { useI18n } from '../../composables/useI18n'
 
 const props = defineProps<{ plan: CleanupPlan; candidates?: NoteRepairCandidate[] }>()
@@ -42,13 +44,15 @@ async function submit() {
     if (!downloaded.value) {
       const response = await repairRequest(commit.value ? DATA_REPAIR_BACKUP_PATH : CLEANUP_BACKUP,
         { ...input, backupPassword: secret.value }, signal)
-      const blob = await response.blob()
+      const length = response.headers.get('Content-Length') ?? ''
+      const bytes = Number(length)
+      if (!/^\d+$/.test(length) || bytes > DATA_REPAIR_MAX_BACKUP_BYTES + MIGRATION_ENVELOPE_BYTES) {
+        await response.body?.cancel()
+        throw new Error('data-repair-backup-mismatch')
+      }
+      const filename = 'nuvyn-' + props.plan.id + '.nuvyn-repair'
+      await saveVerifiedDownload(response, { bytes, filename }, undefined, signal)
       signal.throwIfAborted()
-      const link = document.createElement('a')
-      link.href = URL.createObjectURL(blob)
-      link.download = 'nuvyn-' + props.plan.id + '.nuvyn-repair'
-      link.click()
-      setTimeout(() => URL.revokeObjectURL(link.href), 30000)
       downloaded.value = true
       secret.value = repeat.value = ''
     } else {
@@ -123,7 +127,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.cleanup-form { display: grid; gap: 12px; max-height: 68dvh; overflow: auto; overflow-wrap: anywhere; }
+.cleanup-form { display: grid; gap: 12px; max-height: 68dvh; overflow: auto; overflow-wrap: anywhere; scrollbar-width: none; }
 .cleanup-form > *, input { min-width: 0; max-width: 100%; }
 .cleanup-form > div:last-child { display: flex; justify-content: end; gap: 8px; flex-wrap: wrap; }
 </style>

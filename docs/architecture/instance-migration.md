@@ -9,7 +9,7 @@ replace [manual backup and restore](../deployment/backup-and-restore.md).
 ## Source boundary
 
 Vault and Data are separate authoritative roots. Start and stop the service
-through the deployment's existing controls. Before running export, the
+through the deployment's existing controls. Before running offline export, the
 operator must stop **all** processes that can write these roots (including
 older Nuvyn versions, Git, SMB, and synchronization software), and prevent
 automatic restarts during capture. `--offline-confirmed` is an explicit
@@ -39,7 +39,7 @@ validation, hashing for the archive, and encryption then use the private copy.
 
 | Class | Treatment |
 | --- | --- |
-| Authority | Whole schema-67 SQLite snapshot with `sqlite_sequence`, all Note content (including hidden files and empty directories), Vault ID, self-contained Git history/index/refs/packs, original attachments, recoverable attachment trash, Board binaries in `data/assets/`, encrypted Diary attachments in `data/diary-attachments/`, and the effective Master Key when present. |
+| Authority | Whole SQLite snapshot (current schema 68, compatible reader for canonical 67) with `sqlite_sequence`, all Note content (including hidden files and empty directories), Vault ID, self-contained Git history/index/refs/packs, original attachments, recoverable attachment trash, Board binaries in `data/assets/`, encrypted Diary attachments in `data/diary-attachments/`, and the effective Master Key when present. |
 | Derived | Document embeddings are retained with SQLite to preserve the current index; the known TTS cache under `data/cache/tts/` is excluded. Board thumbnails with rows in the asset catalog are preserved. |
 | Runtime | Ownership records and the copied DB's replaced WAL/SHM are not in the package. Existing takeover records and unresolved filesystem or DB transactions block export. The **copy** revokes login sessions and removes Note import receipts; it does not alter the source authentication state or ever export in-memory Diary grants. |
 | Browser-local | Drafts, local preferences and browser sessions are not migrated. |
@@ -134,7 +134,7 @@ Legacy complete/partial packages use manifest versions 1/2 and retain their
 original verification and isolated staging behavior. Legacy complete packages
 are no longer eligible for overwrite restore. Only paired instances can make
 new complete packages. Paired complete/partial
-packages use versions 3/4 and require the manifest identity to exactly match
+packages use versions 3/4 (5/6 for Owner enrollment) and require the manifest identity to exactly match
 both SQLite and the Vault marker. A partial package contains a canonical issue
 list. Only these missing resources may
 be omitted: a registered Note Markdown body, a registered current-Vault Note
@@ -171,9 +171,7 @@ with no journal are **paired**. Incomplete, mismatched or unverified pairs stop 
 before mutation unless the original journal can be recovered; old unpaired
 instances still start normally. Only paired instances may create a complete
 package. Unpaired instances can create explicit non-restorable partial
-packages for eligible, confirmed omissions. The database schema remains
-67. Readers without manifest 3/4 support reject them; 1/2 remain independently
-verifiable without silently gaining Phase C status. Partial packages stay
+packages for eligible, confirmed omissions. Schema 68 is current. Readers must recognize the manifest version. Versions 1/2 remain independently verifiable without acquiring paired status. Partial packages stay
 non-restorable at every version.
 
 Startup pairs only new empty roots before seeding, while holding both writer
@@ -189,8 +187,7 @@ typed SQLite rows after both snapshots pass schema/integrity verification.
 Only the export-generated session revocation timestamp is excluded from the
 row comparison. Filename matches, path equality, or operator confirmation
 do not suffice. Changes to business data or Git files cause refusal. Do not
-manufacture evidence by exporting the questionable current instance. Without
-a matching, independently trusted backup the legacy instance stays unpaired.
+manufacture evidence by exporting the questionable current instance. If historical proof is unavailable, the Owner may separately authorize the current combination through Settings.
 
 An independently trusted **offline checkpoint** is another evidence source.
 It must be a private directory with `vault/` and `data/` copied together at
@@ -591,3 +588,17 @@ allowlist. Complete restore preserves the original origin. A version-5
 migration package does not qualify as historical attachment rebind evidence.
 The standard browser download fallback is size-bounded; a browser that
 implements the native file picker can stream larger backups to disk.
+
+## Recovery artifacts
+
+| Artifact | Verification and extraction | Replacement or evidence |
+| --- | --- | --- |
+| Complete v1 | Offline verify and stage | No cutover. An independently trusted matching v1 can establish historical pairing. |
+| Complete v3 | Verify and stage | Full replacement. Only independently trusted matching v3 with recorded digest qualifies for image rebind. |
+| Complete v5 | Verify and stage | Full replacement, Owner enrollment origin. No historical provenance claim. |
+| Partial v2 / v4 / v6 | Verify and stage with declared omissions. Respectively unpaired, paired and Owner-enrolled. | No replacement or pairing evidence. |
+| Pre-enrollment checkpoint | Separate authenticated extraction via `stage-enrollment-backup` | Retains unpaired rows and known findings. No automatic rollback or proof of prior ownership. |
+| Repair backup | Scoped validation. Attachment recovery uses the isolated copy tool. | Only the recorded operation, no full restore. |
+| Cleanup archive | Validate and recover eligible metadata on a separate database copy | No missing bodies or files, no full restore. |
+
+See [scoped recovery](data-integrity.md) and [offline extraction](../deployment/backup-and-restore.md#pre-enrollment-checkpoint).

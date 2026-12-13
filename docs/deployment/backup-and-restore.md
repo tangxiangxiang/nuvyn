@@ -153,9 +153,9 @@ The `--delete` flag makes the restored vault match the backup and removes newer 
 
 ## Internal offline package export
 
-Phase 1A is a developer/verification tool only. Continue to use the documented
-manual backup and restore for production recovery. Do not attempt to restore
-these packages by replacing production volumes.
+Follow the [migration guide](../user-guide/instance-migration.md) for supported
+replacement workflows. Keep a separate manual backup. Never unpack archives
+directly over production volumes.
 
 After stopping the application and all external writers to the Vault and
 Data, and preventing automatic restart during capture, run from the same
@@ -191,3 +191,16 @@ private, preferably encrypted disk space for snapshots and validation copies.
 Failed or interrupted exports only have their reserved transfer job cleaned
 on failure or recovery; do not erase the migration volume indiscriminately.
 For managed restore the volume also holds the durable restore-control state.
+
+## Pre-enrollment checkpoint
+
+Use a trusted offline machine with the matching Nuvyn checkout and dependencies. Keep the original backup unchanged. Create a private parent on encrypted local storage with enough space. The final staging path must not exist. Set Vault and Data arguments to the actual protected paths if different from this checkout. Never use a live storage tree for staging.
+
+```sh
+npm run migration:offline -- stage-enrollment-backup \
+  --input /backup/checkpoint.nuvyn-enrollment-backup \
+  --vault /srv/nuvyn/vault --data /srv/nuvyn/data \
+  --staging /private-review/new-copy --isolated-staging-confirmed
+```
+
+Enter the independent backup password at the hidden prompt. The command authenticates and checks inventory, SQLite, history, unpaired status and declared findings before reporting the candidate directory. Inspect only this copy offline. Treat it as sensitive, including runtime credentials. Retained anomalies and different physical file identities require review. Do not copy individual files back, edit markers or start this candidate as production. For operational rollback stop writers and use a separately verified consistent pre-change backup of both stores and key under the normal recovery procedure. If only this checkpoint exists, keep the instance intact and request supervised recovery. There is no automatic installation or online undo.

@@ -2,7 +2,12 @@ import { enrollFromKnownBackup, enrollFromKnownCheckpoint, fingerprintPairingChe
 import { stdin, stderr } from 'node:process'
 import { parseArgs } from 'node:util'
 import { MigrationError, requireMigration } from './errors.js'
-import { exportPackage, stageRestorePackage, verifyPackage } from './package.js'
+import path from 'node:path'
+import { mkdir, realpath, rmdir } from 'node:fs/promises'
+import { CONTENT_DIR } from '../paths.js'
+import { getDataDir } from '../db.js'
+import { canonicalDir, separateRoots } from './inventory.js'
+import { exportPackage, stagePreEnrollmentBackup, stageRestorePackage, verifyPackage } from './package.js'
 import { applyOfflineRestore, recoverOfflineRestore } from './cutover.js'
 
 async function passwordFromInput(fromStdin: boolean, signal: AbortSignal): Promise<Buffer> {
@@ -92,7 +97,7 @@ async function main() {
   })
   const action = positionals[0]
   const fingerprint = action === 'fingerprint-pairing-checkpoint'
-  requireMigration(positionals.length === 1 && ['export', 'verify', 'stage-restore', 'apply-restore', 'recover-restore', 'enroll-pairing', 'fingerprint-pairing-checkpoint'].includes(action ?? ''),
+  requireMigration(positionals.length === 1 && ['export', 'verify', 'stage-enrollment-backup', 'stage-restore', 'apply-restore', 'recover-restore', 'enroll-pairing', 'fingerprint-pairing-checkpoint'].includes(action ?? ''),
     'migration-usage')
   requireMigration(Boolean(values['known-matching-backup-confirmed']) === (action === 'enroll-pairing'), 'migration-usage')
   const cutover = action === 'apply-restore' || action === 'recover-restore'
@@ -106,7 +111,32 @@ async function main() {
   process.on('SIGTERM', onInterrupt)
   let password: Buffer | undefined
   try {
-    if (fingerprint) {
+    if (action === 'stage-enrollment-backup') {
+      requireMigration(values.input && values.staging && values['isolated-staging-confirmed']
+        && Object.keys(values).every(key => ['input', 'staging', 'isolated-staging-confirmed', 'password-stdin', 'vault', 'data'].includes(key)),
+        'migration-enrollment-stage-usage')
+      const destination = path.resolve(values.staging)
+      const parent = await canonicalDir(path.dirname(destination))
+      const output = path.join(parent, path.basename(destination))
+      for (const root of [CONTENT_DIR, getDataDir(), values.vault, values.data]) {
+        if (!root) continue
+        const active = await realpath(root).catch(error => {
+          if (error.code !== 'ENOENT') throw error
+          return path.resolve(root)
+        })
+        separateRoots(active, output)
+      }
+      password = await passwordFromInput(Boolean(values['password-stdin']), signal)
+      await mkdir(output, { mode: 0o700 })
+      try {
+        const { root, manifest } = await stagePreEnrollmentBackup(values.input, output, password, signal)
+        console.log(JSON.stringify({ result: 'enrollment-backup-staged', directory: root, schemaVersion: manifest.schemaVersion,
+          entries: manifest.entries.length, findings: manifest.findings.length, pairing: 'unpaired' }))
+      } catch (error) {
+        await rmdir(output).catch(() => {}) // Only remove the new directory if empty.
+        throw error
+      }
+    } else if (fingerprint) {
       requireMigration(values.checkpoint && Object.keys(values).length === 1, 'migration-checkpoint-fingerprint-usage')
       const { digest } = await fingerprintPairingCheckpoint(values.checkpoint, signal)
       console.log(JSON.stringify({ result: 'checkpoint-fingerprinted', sha256: digest }))

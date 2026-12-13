@@ -917,6 +917,20 @@ describe('Phase D trusted standalone checkpoint pairing', () => {
     })
     afterAll(() => removeFixtures(roots))
 
+    it('extracts a checkpoint offline only to a new, isolated directory', async () => {
+      const run = (destination: string) => JSON.parse(execFileSync(process.execPath, [
+        '--import', 'tsx', 'server/migration/cli.ts', 'stage-enrollment-backup', '--input', archive,
+        '--staging', destination, '--isolated-staging-confirmed', '--password-stdin',
+      ], { input: password, encoding: 'utf8', stdio: 'pipe', env: { ...process.env,
+        VAULT_DIR: path.dirname(archive), NUVYN_E2E_DB_PATH: path.join(workspace, 'active', 'nuvyn.db') } }))
+      const target = path.join(workspace, 'extracted')
+      await mkdir(path.join(workspace, 'active'))
+      expect(run(target)).toMatchObject({ result: 'enrollment-backup-staged', pairing: 'unpaired', findings: findings.length })
+      expect(() => run(target)).toThrow()
+      expect(() => run(path.join(path.dirname(archive), 'nested'))).toThrow()
+      expect(() => run(path.join(workspace, 'active', 'nested'))).toThrow()
+    }, 30000)
+
     it('seals retained findings without changing or pairing the original storage', async () => {
       expect(findings).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'document-file-missing' }),
         expect.objectContaining({ code: 'foreign-vault-registration', occurrences: 2 })]))

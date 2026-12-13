@@ -535,6 +535,32 @@ describe('SettingsModal', () => {
     expect(wrapper.exists()).toBe(true)
   })
 
+  it('routes unregistered images to Attachments and forgets the filter on ordinary navigation', async () => {
+    const resource = 'attachments/images/sample.png'
+    const api = await import('../../../lib/data-integrity')
+    const inspect = vi.spyOn(api, 'inspectDataIntegrity').mockResolvedValue({
+      checkedAt: 123, complete: true, truncated: false,
+      domains: [{ domain: 'attachments', status: 'issues', issueCount: 1 }],
+      issues: [{ id: 'image', domain: 'attachments', code: 'image-file-unregistered', occurrences: 1,
+        resource, status: 'unregistered', severity: 'informational' }],
+    })
+    try {
+      mountSettings({ startOnGeneral: true })
+      await flushPromises()
+      for (const label of ['数据与维护', '数据完整性', '检查数据完整性', '在附件管理中查看']) {
+        findButton(label).click()
+        await flushPromises()
+      }
+      expect(listAttachments.mock.calls.at(-1)?.[0]).toMatchObject({ search: resource, workspace: 'note' })
+      findButton('数据与维护').click()
+      await flushPromises()
+      expect(findButton('检查数据完整性')).toBeDefined()
+      findButton('附件管理').click()
+      await flushPromises()
+      expect(listAttachments.mock.calls.at(-1)?.[0]).toMatchObject({ search: undefined, workspace: undefined })
+    } finally { inspect.mockRestore() }
+  })
+
   it('aborts an attachment list request when leaving the category and remounts only one manager on return', async () => {
     mountSettings({ startOnGeneral: true })
     await flushPromises()

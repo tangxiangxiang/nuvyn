@@ -3418,7 +3418,8 @@ main.container.auth-page-shell {
   box-sizing: border-box;
   padding: 0 16px 0 24px;
   border-bottom: 1px solid var(--settings-border);
-  background: color-mix(in srgb, var(--settings-surface) 92%, var(--settings-sidebar));
+  /* Avoid nested color-mix in WebKit. Surface 78% × .92 + sidebar 64% × .08. */
+  background: color-mix(in srgb, var(--bg-soft) 76.88%, transparent);
 }
 .settings-header h2 {
   margin: 0;

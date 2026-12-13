@@ -3,7 +3,9 @@
 set -euo pipefail
 repo=$(pwd)
 fixture=$(mktemp -d)
-project="nuvyn-migration-workspace-$$"
+project="nuvyn-migration-workspace-$(node -p 'crypto.randomUUID()')"
+# Production names this volume explicitly, so -p alone cannot isolate down -v.
+export NUVYN_DATA_VOLUME="${project}-data"
 mkdir "$fixture/vault"
 chmod 0777 "$fixture/vault" # UID 1000 writes the isolated bind mount.
 cat > "$fixture/override.yml" <<YAML
