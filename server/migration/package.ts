@@ -10,7 +10,8 @@ import { extract, pack } from 'tar-stream'
 import type { Headers } from 'tar-stream'
 import { authenticateArchive, encryptArchive, MAX_ENVELOPE_BYTES } from './envelope.js'
 import { rebindStagedSnapshot, type RestoreReport, type RestoreKeyEnvironment } from './restore.js'
-import { SCHEMA_VERSION, validateArchivedPairingCheckpointDatabase } from './database.js'
+import { supportsMigrationSchemaVersion } from '../databaseSchema.js'
+import { validateArchivedPairingCheckpointDatabase } from './database.js'
 import { MAX_BYTES, MAX_ENTRIES, MAX_MANIFEST_BYTES, canonicalDir, portableKey, requireCapacity, safeName, separateRoots } from './inventory.js'
 import { MigrationError, requireMigration } from './errors.js'
 import { type captureLegacyCheckpointEvidence, captureSnapshot, classifyPackagePath, inspectSnapshotIntegrity, inspectSnapshotPairing, validateHistory, validateSnapshot } from './snapshot.js'
@@ -63,7 +64,7 @@ export function checkedManifest(input: Buffer): Manifest {
   const paired = ownerEnrolled || parsed.version === 3 || parsed.version === 4
   const partial = (parsed.version === 2 || parsed.version === 4 || parsed.version === 6) && parsed.completeness === 'partial' && checkedPartialIssues(parsed.integrity)
   const complete = (parsed.version === 1 || parsed.version === 3 || parsed.version === 5) && !('completeness' in parsed) && !('integrity' in parsed)
-  requireMigration(parsed?.format === FORMAT && (complete || partial) && parsed.schemaVersion === SCHEMA_VERSION
+  requireMigration(parsed?.format === FORMAT && (complete || partial) && supportsMigrationSchemaVersion(parsed.schemaVersion)
     && typeof parsed.packageId === 'string' && /^[a-f0-9-]{36}$/.test(parsed.packageId)
     && typeof parsed.snapshotAt === 'string' && Number.isFinite(Date.parse(parsed.snapshotAt))
     && typeof parsed.sourceVaultKey === 'string' && /^[a-f0-9]{64}$/.test(parsed.sourceVaultKey)
@@ -262,7 +263,7 @@ async function verifyInJob(filename: string, job: string, password: Buffer, sign
   const pairing = await inspectSnapshotPairing(path.join(root, 'vault'), path.join(root, 'data'))
   assertPackagePairing(pairing, manifest.pairing)
   const declaredMissing = isPartialManifest(manifest) ? manifest.integrity.issues : []
-  const report = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), manifest.sourceVaultKey, signal)
+  const report = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), manifest.sourceVaultKey, signal, manifest.schemaVersion)
   const eligibility = requireMigrationEligibility(report)
   if (isPartialManifest(manifest)) {
     requireMigration(eligibility.partialExportAvailable && samePartialIssues(eligibility.allowedMissing, declaredMissing),
@@ -271,7 +272,7 @@ async function verifyInJob(filename: string, job: string, password: Buffer, sign
     requireMigration(eligibility.completeExportAvailable, 'declared-resource-missing')
   }
   const { historyVaultId } = await validateSnapshot(root, manifest.entries, manifest.sourceVaultKey, signal,
-    undefined, manifest.hiddenDirectoryBindings, declaredMissing)
+    undefined, manifest.hiddenDirectoryBindings, declaredMissing, manifest.schemaVersion)
   requireMigration(historyVaultId === manifest.historyVaultId, 'history-vault-id-mismatch')
   return manifest
 }
@@ -406,7 +407,7 @@ function checkedPreEnrollmentBackup(input: Buffer): PreEnrollmentBackup {
   const keys = ['format', 'version', 'schemaVersion', 'historyVaultId', 'sourceVaultKey', 'hiddenDirectoryBindings', 'entries', 'findings']
   requireMigration(manifest && JSON.stringify(manifest) === json
     && Object.keys(manifest).length === keys.length && Object.keys(manifest).every(key => keys.includes(key))
-    && manifest.format === PRE_ENROLLMENT_FORMAT && manifest.version === 1 && manifest.schemaVersion === SCHEMA_VERSION
+    && manifest.format === PRE_ENROLLMENT_FORMAT && manifest.version === 1 && supportsMigrationSchemaVersion(manifest.schemaVersion)
     && typeof manifest.sourceVaultKey === 'string' && /^[a-f0-9]{64}$/.test(manifest.sourceVaultKey)
     && (manifest.historyVaultId === null || typeof manifest.historyVaultId === 'string' && /^[a-f0-9-]{36}$/.test(manifest.historyVaultId))
     && Array.isArray(manifest.hiddenDirectoryBindings) && manifest.hiddenDirectoryBindings.length <= MAX_ENTRIES
@@ -421,11 +422,11 @@ async function verifyPreEnrollmentInJob(filename: string, job: string, root: str
   const manifest = await authenticateAndUnpack(filename, job, password, signal, root, checkedPreEnrollmentBackup)
   const vault = path.join(root, 'vault'), data = path.join(root, 'data')
   requireMigration(!await inspectSnapshotPairing(vault, data), 'storage-pairing-not-unpaired')
-  const integrity = await inspectSnapshotIntegrity(vault, data, manifest.sourceVaultKey, signal)
+  const integrity = await inspectSnapshotIntegrity(vault, data, manifest.sourceVaultKey, signal, manifest.schemaVersion)
   const missing = requirePairingEligibility(integrity)
   requireMigration(JSON.stringify(enrollmentFindings(integrity)) === JSON.stringify(manifest.findings),
     'pre-enrollment-backup-findings-mismatch')
-  await validateArchivedPairingCheckpointDatabase(data, manifest.entries, manifest.sourceVaultKey, manifest.hiddenDirectoryBindings, missing)
+  await validateArchivedPairingCheckpointDatabase(data, manifest.entries, manifest.sourceVaultKey, manifest.hiddenDirectoryBindings, missing, manifest.schemaVersion)
   requireMigration(await validateHistory(root, manifest.entries, signal) === manifest.historyVaultId, 'history-vault-id-mismatch')
   return manifest
 }
@@ -433,9 +434,9 @@ async function verifyPreEnrollmentInJob(filename: string, job: string, root: str
 /** Ciphertext in a caller-owned private job. Keep this distinct from formal
  * migration and never use a newly created backup as historical evidence. */
 export async function writePreEnrollmentBackup(capture: LegacyCapture, output: string, job: string, password: Buffer, signal: AbortSignal) {
-  const { root, entries, integrity, vaultKey, historyVaultId, hiddenDirectoryBindings } = capture
+  const { root, entries, integrity, schemaVersion, vaultKey, historyVaultId, hiddenDirectoryBindings } = capture
   requirePairingEligibility(integrity)
-  const manifest: PreEnrollmentBackup = { format: PRE_ENROLLMENT_FORMAT, version: 1, schemaVersion: SCHEMA_VERSION,
+  const manifest: PreEnrollmentBackup = { format: PRE_ENROLLMENT_FORMAT, version: 1, schemaVersion,
     sourceVaultKey: vaultKey, historyVaultId, hiddenDirectoryBindings, entries, findings: enrollmentFindings(integrity) }
   const parent = await canonicalDir(job)
   requireMigration(await canonicalDir(path.dirname(output)) === parent && output.endsWith('.nuvyn-enrollment-backup'),

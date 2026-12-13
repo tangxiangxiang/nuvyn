@@ -6,6 +6,8 @@ import Database from 'better-sqlite3'
 import { Hono } from 'hono'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { STORAGE_ENROLLMENT_APPLY, STORAGE_ENROLLMENT_BACKUP, STORAGE_ENROLLMENT_STATUS } from '../../shared/dataIntegrity.js'
+import { applyLegacyLedgerSchema } from './helpers/legacyLedgerSchema.js'
+import { checkDatabase } from '../migration/database.js'
 import { authBoundary } from '../auth/middleware.js'
 import { hashPassword } from '../auth/password.js'
 import { createSession } from '../auth/session.js'
@@ -65,7 +67,12 @@ describe('owner enrollment over the production HTTP boundaries', () => {
     ownership = await acquireInstanceWriterOwnership(vault, data)
     db = new Database(path.join(data, 'nuvyn.db'))
     db.pragma('journal_mode = WAL')
+    applyLegacyLedgerSchema(db)
+    expect(() => checkDatabase(db, 67)).toThrow('database-structure-mismatch')
+    const ledgerSettings = db.prepare('SELECT * FROM ledger_settings').get()
     auth = createAuthenticatedTestContext({ db, origin, passwordHash: await hashPassword(password) })
+    expect(checkDatabase(db)).toBe(68)
+    expect(db.prepare('SELECT * FROM ledger_settings').get()).toEqual(ledgerSettings)
     db.prepare('INSERT INTO documents(id,path,title,created_at,updated_at) VALUES(?,?,?,?,?)')
       .run('fixture-doc', 'inbox/gone', 'Missing', 1, 1)
     imageId = randomUUID()
@@ -159,7 +166,7 @@ describe('owner enrollment over the production HTTP boundaries', () => {
       try {
         await exportPackage(options)
         const manifest = await verifyPackage(options.output, work, options.password, signal)
-        expect(manifest).toMatchObject({ version: 5, pairing: { origin: 'owner-enrolled' } })
+        expect(manifest).toMatchObject({ version: 5, schemaVersion: 68, pairing: { origin: 'owner-enrolled' } })
         expect(() => checkedManifest(Buffer.from(JSON.stringify({ ...manifest, version: 3 }))))
           .toThrow('invalid-package-manifest')
         const stage = path.join(root, 'stage')

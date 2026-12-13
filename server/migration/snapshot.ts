@@ -147,8 +147,8 @@ export async function validateHistory(root: string, entries: Entry[], signal: Ab
 }
 
 export async function validateSnapshot(root: string, entries: Entry[], sourceVaultKey: string, signal: AbortSignal,
-  physical?: { vaultKey: string; vaultNodes: Node[] }, expectedHidden?: HiddenDirectoryBinding[], declaredMissing: PartialIntegrityIssue[] = []) {
-  const hiddenDirectoryBindings = await validateDatabase(path.join(root, 'data'), entries, sourceVaultKey, physical, expectedHidden, declaredMissing)
+  physical?: { vaultKey: string; vaultNodes: Node[] }, expectedHidden?: HiddenDirectoryBinding[], declaredMissing: PartialIntegrityIssue[] = [], schemaVersion = SCHEMA_VERSION) {
+  const hiddenDirectoryBindings = await validateDatabase(path.join(root, 'data'), entries, sourceVaultKey, physical, expectedHidden, declaredMissing, schemaVersion)
   signal.throwIfAborted()
   return { historyVaultId: await validateHistory(root, entries, signal), hiddenDirectoryBindings }
 }
@@ -171,11 +171,11 @@ export async function inspectSnapshotPairing(vault: string, data: string) {
   } finally { db.close() }
 }
 
-export async function inspectSnapshotIntegrity(vault: string, data: string, vaultKey: string, signal: AbortSignal) {
+export async function inspectSnapshotIntegrity(vault: string, data: string, vaultKey: string, signal: AbortSignal, expectedSchemaVersion: number) {
   const db = new Database(path.join(data, 'nuvyn.db'), { readonly: true, fileMustExist: true })
   try {
     db.pragma('trusted_schema = OFF')
-    return await scanDataIntegrity({ db, vault, data, vaultKey, signal, verifyPhysicalIdentity: false })
+    return await scanDataIntegrity({ db, vault, data, vaultKey, signal, verifyPhysicalIdentity: false, expectedSchemaVersion })
   } finally {
     db.close()
   }
@@ -230,14 +230,14 @@ export function captureQuiescedLegacyCheckpoint(source: SourceRoots, db: Databas
 async function captureCheckpoint(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal, guard: CaptureGuard) {
   const storage = await captureStorage(source, workspaceJob, signal, guard, db)
   const { root, vaultKey, vaultNodes, verifySourceUnchanged } = storage
-  await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME), true)
+  const schemaVersion = await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME), true)
   requireMigration(!await inspectSnapshotPairing(path.join(root, 'vault'), path.join(root, 'data')), 'storage-pairing-not-unpaired')
   const entries = await measureSnapshot(root, signal)
-  const integrity = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), vaultKey, signal)
+  const integrity = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), vaultKey, signal, schemaVersion)
   const missing = requirePairingEligibility(integrity)
-  const hiddenDirectoryBindings = await validatePairingCheckpointDatabase(path.join(root, 'data'), entries, { vaultKey, vaultNodes }, missing)
+  const hiddenDirectoryBindings = await validatePairingCheckpointDatabase(path.join(root, 'data'), entries, { vaultKey, vaultNodes }, missing, schemaVersion)
   const historyVaultId = await validateHistory(root, entries, signal)
-  return { root, entries, integrity, vaultKey, historyVaultId, hiddenDirectoryBindings, verifySourceUnchanged }
+  return { root, entries, integrity, schemaVersion, vaultKey, historyVaultId, hiddenDirectoryBindings, verifySourceUnchanged }
 }
 
 function connectionGuard(source: SourceRoots, db: DatabaseT, signal: AbortSignal, onSnapshotting: () => void): CaptureGuard {
@@ -337,10 +337,10 @@ async function capture(source: SourceRoots, workspaceJob: string, signal: AbortS
   const { root, vaultKey, vaultNodes, snapshotAt } = await captureStorage(source, workspaceJob, signal, guard, liveDb)
   onCaptured?.()
   signal.throwIfAborted()
-  await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME))
+  const schemaVersion = await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME))
   const pairing = await inspectSnapshotPairing(path.join(root, 'vault'), path.join(root, 'data'))
   const entries = await measureSnapshot(root, signal)
-  const integrity = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), vaultKey, signal)
+  const integrity = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), vaultKey, signal, schemaVersion)
   const { allowedMissing } = requireMigrationEligibility(integrity)
   const partialIssues = canonicalPartialIssues(allowedMissing)
   const partialIds = allowedMissing.map(issue => issue.id).sort()
@@ -353,11 +353,11 @@ async function capture(source: SourceRoots, workspaceJob: string, signal: AbortS
   }
   const declaredMissing = partialIssues
   const { historyVaultId, hiddenDirectoryBindings } = await validateSnapshot(root, entries, vaultKey, signal,
-    { vaultKey, vaultNodes }, undefined, declaredMissing)
+    { vaultKey, vaultNodes }, undefined, declaredMissing, schemaVersion)
   requireMigration(legacyEvidence || permitsPairingExport(pairing ? 'paired' : 'unpaired',
     declaredMissing.length ? 'partial' : 'complete'), 'storage-pairing-required')
   return { root, manifest: {
-    schemaVersion: SCHEMA_VERSION, snapshotAt, historyVaultId, sourceVaultKey: vaultKey,
+    schemaVersion, snapshotAt, historyVaultId, sourceVaultKey: vaultKey,
     hiddenDirectoryBindings, entries, ...(pairing ? { pairing } : {}),
     ...(declaredMissing.length ? { completeness: 'partial' as const, integrity: { issues: declaredMissing } } : {}),
   } }

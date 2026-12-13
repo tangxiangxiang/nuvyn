@@ -130,7 +130,7 @@ async function withCutoverFence(options: CutoverOptions, input: string | undefin
         await copyNodes(source, await scan(source, () => 'keep', signal), local[name], signal)
       }
       const rebound = await rebindRestoreRoots(local, roots.vault, manifest, targetKeyEnv, signal)
-      await installCutover(plan, signal, () => verifyInstalledRestore(roots, rebound.entries, rebound.bindings, targetKeyEnv, signal, manifest.pairing), async () => {
+      await installCutover(plan, signal, () => verifyInstalledRestore(roots, rebound.entries, rebound.bindings, targetKeyEnv, signal, manifest.pairing, manifest.schemaVersion), async () => {
         // Bootstrap guards while the previous roots are still exclusively
         // owned, then release only the inner ownership records before rename.
         for (const { slot } of [plan.vault, plan.data]) await publishCutoverGuard(slot, PENDING_CUTOVER)

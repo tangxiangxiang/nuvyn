@@ -59,6 +59,7 @@ export async function scanDataIntegrity(options: {
   vaultKey?: string
   masterKeyEnv?: Pick<NodeJS.ProcessEnv, 'NUVYN_MASTER_KEY' | 'NUVYN_MASTER_KEY_FILE'>
   verifyPhysicalIdentity?: boolean
+  expectedSchemaVersion?: number
   signal?: AbortSignal
   now?: () => number
 }): Promise<DataIntegrityReport> {
@@ -480,7 +481,7 @@ export async function scanDataIntegrity(options: {
     add({ domain: 'system', code: 'sqlite-integrity-failed', status: 'unrecoverable', severity: 'critical', resource: 'sqlite', occurrences: integrity.length || 1 })
   }
   const versions = db.prepare('SELECT version FROM schema_version').pluck().all() as number[]
-  if (versions.length !== 1 || versions[0] !== LATEST_SCHEMA_VERSION) {
+  if (versions.length !== 1 || versions[0] !== (options.expectedSchemaVersion ?? LATEST_SCHEMA_VERSION)) {
     add({ domain: 'system', code: 'schema-version-mismatch', status: 'mismatched', severity: 'critical', resource: 'sqlite/schema_version', occurrences: 1 })
   }
   let masterKey: Buffer | undefined

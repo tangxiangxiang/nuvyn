@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import Database from 'better-sqlite3'
 import type { Database as Connection } from 'better-sqlite3'
 import { chmod, lstat, open } from 'node:fs/promises'
@@ -6,14 +5,17 @@ import path from 'node:path'
 import { assertStoredMasterKeyCompatibility, resolveExistingMasterKey } from '../ai/settings.js'
 import { SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_MAXMEM } from '../auth/password.js'
 import { managedNoteImage } from '../../shared/managedNoteImage.js'
+import {
+  CANONICAL_SCHEMA_FINGERPRINT, databaseSchemaFingerprint, databaseSchemaObjects,
+  LATEST_SCHEMA_VERSION, supportsMigrationSchemaVersion,
+} from '../databaseSchema.js'
 import { requireMigration } from './errors.js'
 import { safeName } from './inventory.js'
 import type { Entry, Node } from './inventory.js'
 import { missingResourceInventoryPath, type InventoryResourceFinding } from './resourceInventoryPath.js'
 
-export const SCHEMA_VERSION = 67
+export { LATEST_SCHEMA_VERSION as SCHEMA_VERSION } from '../databaseSchema.js'
 export const DB_NAME = 'nuvyn.db'
-const SCHEMA_FINGERPRINT = '6835ca5fe3c722b2887a4953d92bc875fbf395cf23b8413800fb167bf5c1ee09'
 
 /** Snapshot is page-for-page logical SQLite, not a collection of table exports. */
 export const storageTables = {
@@ -36,19 +38,17 @@ export const storageTables = {
 } as const
 
 type AutoRow = { name: string }
-export function checkDatabase(db: Connection): void {
+/** Null is reserved for offline inputs with no manifest; only a known
+ * version with the same canonical DDL can pass. */
+export function checkDatabase(db: Connection, expectedVersion: number | null = LATEST_SCHEMA_VERSION): number {
   const schema = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name").all() as AutoRow[]
   const expected = Object.values(storageTables).flat().sort()
   requireMigration(JSON.stringify(schema.map(row => row.name)) === JSON.stringify(expected), 'unknown-database-schema')
-  // SQLite retains line endings from the checked-out migration scripts.
-  // Keep the exact DDL gate, canonicalizing only CRLF serialization.
-  const rawObjects = db.prepare("SELECT type,name,tbl_name, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name").all() as Array<{
-    type: string; name: string; tbl_name: string; sql: string | null
-  }>
-  const objects = rawObjects.map(row => ({ ...row, sql: row.sql?.replace(/\r\n/g, '\n') ?? null }))
-  requireMigration(createHash('sha256').update(JSON.stringify(objects)).digest('hex') === SCHEMA_FINGERPRINT, 'database-structure-mismatch')
+  requireMigration(databaseSchemaFingerprint(databaseSchemaObjects(db)) === CANONICAL_SCHEMA_FINGERPRINT, 'database-structure-mismatch')
   const versions = db.prepare('SELECT version FROM schema_version').pluck().all()
-  requireMigration(versions.length === 1 && versions[0] === SCHEMA_VERSION, 'unsupported-database-version')
+  const version = versions[0]
+  requireMigration(versions.length === 1 && supportsMigrationSchemaVersion(version)
+    && (expectedVersion === null || version === expectedVersion), 'unsupported-database-version')
   for (const table of storageTables.mustBeEmpty) {
     requireMigration(!db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get(), 'pending-cross-store-operation')
   }
@@ -59,6 +59,7 @@ export function checkDatabase(db: Connection): void {
   const integrity = db.pragma('integrity_check') as Array<{integrity_check: string}>
   requireMigration(integrity.length === 1 && integrity[0]?.integrity_check === 'ok', 'database-integrity-failed')
   requireMigration(!(db.pragma('foreign_key_check') as unknown[]).length, 'database-foreign-key-failed')
+  return version
 }
 
 export async function backupDatabase(input: string, output: string, signal: AbortSignal): Promise<void> {
@@ -82,18 +83,19 @@ export async function backupLiveDatabase(source: Connection, output: string, sig
   await backupConnection(source, output, signal)
 }
 
-export async function finalizeSnapshotDatabase(output: string, preserveRows = false): Promise<void> {
+export async function finalizeSnapshotDatabase(output: string, preserveRows = false): Promise<number> {
   await chmod(output, 0o600)
   const snapshot = new Database(output, { fileMustExist: true })
   try {
     snapshot.pragma('trusted_schema = OFF')
     snapshot.pragma('journal_mode = DELETE')
-    checkDatabase(snapshot)
-    if (preserveRows) return
+    const version = checkDatabase(snapshot, null)
+    if (preserveRows) return version
     snapshot.transaction(() => {
       snapshot.prepare('UPDATE auth_sessions SET revoked_at = COALESCE(revoked_at, ?)').run(Date.now())
       snapshot.prepare('DELETE FROM note_import_receipts').run()
     })()
+    return version
   } finally {
     snapshot.close()
   }
@@ -122,18 +124,18 @@ function fileEntry(index: Map<string, Entry>, name: string, allowedMissing: Read
 export type HiddenDirectoryBinding = [device: string, inode: string, birthtimeNs: string, path: string | null]
 export async function validateDatabase(
   data: string, entries: Entry[], vaultKey: string, physical?: SourceProof,
-  expectedHidden?: HiddenDirectoryBinding[], declaredMissing: InventoryResourceFinding[] = [],
+  expectedHidden?: HiddenDirectoryBinding[], declaredMissing: InventoryResourceFinding[] = [], schemaVersion = LATEST_SCHEMA_VERSION,
 ): Promise<HiddenDirectoryBinding[]> {
-  return validateStorageDatabase(data, entries, vaultKey, { kind: 'package', physical, expectedHidden, declaredMissing })
+  return validateStorageDatabase(data, entries, vaultKey, { kind: 'package', physical, expectedHidden, declaredMissing, schemaVersion })
 }
 
 /** For independently compared checkpoints only. A package never opts into
  * legacy foreign registrations or retained live session/receipt records. */
 export function validatePairingCheckpointDatabase(
-  data: string, entries: Entry[], physical: SourceProof, declaredMissing: readonly InventoryResourceFinding[],
+  data: string, entries: Entry[], physical: SourceProof, declaredMissing: readonly InventoryResourceFinding[], schemaVersion: number,
 ) {
   return validateStorageDatabase(data, entries, physical.vaultKey, {
-    kind: 'pairing-checkpoint', physical, declaredMissing,
+    kind: 'pairing-checkpoint', physical, declaredMissing, schemaVersion,
   })
 }
 
@@ -141,17 +143,17 @@ export function validatePairingCheckpointDatabase(
  * inodes aren't source inodes. Creation must use validatePairingCheckpointDatabase. */
 export function validateArchivedPairingCheckpointDatabase(
   data: string, entries: Entry[], vaultKey: string, expectedHidden: HiddenDirectoryBinding[],
-  declaredMissing: readonly InventoryResourceFinding[],
+  declaredMissing: readonly InventoryResourceFinding[], schemaVersion: number,
 ) {
   return validateStorageDatabase(data, entries, vaultKey, {
-    kind: 'pairing-checkpoint', expectedHidden, declaredMissing,
+    kind: 'pairing-checkpoint', expectedHidden, declaredMissing, schemaVersion,
   })
 }
 
-type DatabaseValidation =
+type DatabaseValidation = { schemaVersion: number } & (
   | { kind: 'package'; physical?: SourceProof; expectedHidden?: HiddenDirectoryBinding[]; declaredMissing: readonly InventoryResourceFinding[] }
   | ({ kind: 'pairing-checkpoint'; declaredMissing: readonly InventoryResourceFinding[] }
-    & ({ physical: SourceProof; expectedHidden?: never } | { physical?: never; expectedHidden: HiddenDirectoryBinding[] }))
+    & ({ physical: SourceProof; expectedHidden?: never } | { physical?: never; expectedHidden: HiddenDirectoryBinding[] })))
 
 async function validateStorageDatabase(data: string, entries: Entry[], vaultKey: string, policy: DatabaseValidation): Promise<HiddenDirectoryBinding[]> {
   const { physical, expectedHidden, declaredMissing } = policy
@@ -169,7 +171,7 @@ async function validateStorageDatabase(data: string, entries: Entry[], vaultKey:
   const db = new Database(path.join(data, DB_NAME), { readonly: true, fileMustExist: true })
   try {
     db.pragma('trusted_schema = OFF')
-    checkDatabase(db)
+    checkDatabase(db, policy.schemaVersion)
     const locations = new Map<string, string | null>()
     for (const row of expectedHidden ?? []) {
       requireMigration(Array.isArray(row) && row.length === 4 && row.slice(0, 3).every(value => typeof value === 'string' && /^\d+$/.test(value)), 'invalid-directory-binding')

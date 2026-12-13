@@ -23,7 +23,7 @@ function databaseEvidence(root: string, signal: AbortSignal, checkpoint = false)
     db.pragma('trusted_schema = OFF')
     if (checkpoint) {
       requireMigration(db.pragma('journal_mode', { simple: true }) === 'delete', 'storage-pairing-checkpoint-database-not-standalone')
-      checkDatabase(db)
+      checkDatabase(db, null)
     }
     return pairingDatabaseDigest(db, signal, checkpoint)
   } finally { db.close() }

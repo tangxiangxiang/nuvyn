@@ -41,15 +41,17 @@ const signal = new AbortController().signal
 // Build the schema using the real migrations, then give each disk fixture its
 // own copy. The cases below test migration packages, not repeated durable DDL
 // commits, which are particularly expensive on Windows runners.
-let emptyDatabase: Buffer | undefined
-function migratedDatabaseBytes(): Buffer {
-  if (emptyDatabase) return emptyDatabase
+const emptyDatabases = new Map<number, Buffer>()
+function migratedDatabaseBytes(version: number): Buffer {
+  const cached = emptyDatabases.get(version)
+  if (cached) return cached
   const db = new Database(':memory:')
   try {
     db.pragma('foreign_keys = ON')
-    applyMigrations(db)
-    emptyDatabase = db.serialize()
-    return emptyDatabase
+    applyMigrations(db, version)
+    const bytes = db.serialize()
+    emptyDatabases.set(version, bytes)
+    return bytes
   } finally { db.close() }
 }
 
@@ -59,7 +61,7 @@ async function removeFixtures(roots: string[]) {
 }
 afterEach(() => removeFixtures(temp))
 
-async function fixture(roots = temp, paired = true) {
+async function fixture(roots = temp, paired = true, version = SCHEMA_VERSION) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'nuvyn-migration-test-'))
   roots.push(root)
   const source = { vault: path.join(root, 'vault'), data: path.join(root, 'data'), masterKeyEnv: {}, offlineConfirmed: true }
@@ -69,7 +71,7 @@ async function fixture(roots = temp, paired = true) {
   const filename = path.join(source.data, 'nuvyn.db')
   await Promise.all([source.vault, source.data, workspace, outputDir].map(dir => mkdir(dir, { mode: 0o700 })))
   await Promise.all(['inbox', 'archive', 'diary', 'literature'].map(dir => mkdir(path.join(source.vault, dir))))
-  await writeFile(filename, migratedDatabaseBytes(), { flag: 'wx', mode: 0o600 })
+  await writeFile(filename, migratedDatabaseBytes(version), { flag: 'wx', mode: 0o600 })
   if (paired) {
     const ownership = await acquireInstanceWriterOwnership(source.vault, source.data)
     const db = new Database(filename)
@@ -204,6 +206,22 @@ describe('Instance Migration Phase 1A', () => {
       expect(() => checkDatabase(db)).toThrow('unknown-database-schema')
       db.exec('DROP TABLE sqliteXsynthetic; CREATE VIEW unexpected AS SELECT id FROM users')
       expect(() => checkDatabase(db)).toThrow('database-structure-mismatch')
+    } finally { db.close() }
+  })
+
+  it('verifies and stages a canonical v67 package without relabeling or upgrading its SQLite', async () => {
+    const f = await fixture(temp, true, 67)
+    await writeFile(path.join(f.source.data, '.nuvyn-master-key'), Buffer.alloc(32, 7).toString('base64'))
+    await exportPackage({ ...f, password, signal })
+    expect(await verifyPackage(f.output, f.workspace, password, signal)).toMatchObject({ version: 3, schemaVersion: 67 })
+    const staging = path.join(path.dirname(f.workspace), 'compatible-restore')
+    await mkdir(staging)
+    const restored = await stageRestorePackage(f.output, staging, password, signal, {})
+    const db = new Database(path.join(restored.directory, 'data', 'nuvyn.db'))
+    try {
+      expect(checkDatabase(db, 67)).toBe(67)
+      applyMigrations(db)
+      expect(checkDatabase(db)).toBe(68)
     } finally { db.close() }
   })
 

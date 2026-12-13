@@ -44,7 +44,7 @@ export async function recoverAttachmentCopy(database: string, vault: string, bac
     const db = new Database(filename, { fileMustExist: true })
     try {
       db.pragma('trusted_schema = OFF')
-      checkDatabase(db)
+      checkDatabase(db, null)
       await verifyStoragePairing(db, vault, record.pairing)
       requireMigration(await readExistingNuvynVaultId(vault) === record.history, 'data-repair-storage-unverified')
       db.transaction(() => {

@@ -182,7 +182,7 @@ export async function rebindRestoreRoots(
   const entries = manifest.entries.map(entry => entry.name === 'data/' + DB_NAME ? { ...database, name: entry.name } : entry)
   const post = await scanPackageRoots(roots, entries, signal, false)
   assertSameScan(before, post)
-  const verified = await validateDatabase(data, entries, key, { vaultKey: key, vaultNodes: post })
+  const verified = await validateDatabase(data, entries, key, { vaultKey: key, vaultNodes: post }, undefined, [], manifest.schemaVersion)
   await verifyRestorePairing(roots, manifest.pairing)
   const byGeneration = new Map(rebound.map(binding => [directoryKey(binding), binding[3]]))
   requireMigration(verified.length === rebound.length && verified.every(binding => byGeneration.get(directoryKey(binding)) === binding[3]),
@@ -203,12 +203,12 @@ async function verifyRestorePairing(roots: RestoreRoots, expected?: PairingIdent
 
 export async function verifyInstalledRestore(
   roots: RestoreRoots, entries: Entry[], bindings: HiddenDirectoryBinding[], targetKeyEnv: RestoreKeyEnvironment, signal: AbortSignal,
-  expectedPairing?: PairingIdentity,
+  expectedPairing: PairingIdentity | undefined, schemaVersion: number,
 ): Promise<void> {
   await verifyRestorePairing(roots, expectedPairing)
   const vaultKey = attachmentVaultKey(roots.vault)
   checkTargetKey(roots.data, targetKeyEnv)
   const vaultNodes = await scanPackageRoots(roots, entries, signal, true)
-  const actual = await validateDatabase(roots.data, entries, vaultKey, { vaultKey, vaultNodes })
+  const actual = await validateDatabase(roots.data, entries, vaultKey, { vaultKey, vaultNodes }, undefined, [], schemaVersion)
   requireMigration(JSON.stringify(actual) === JSON.stringify(bindings), 'restore-directory-generation-mismatch')
 }
