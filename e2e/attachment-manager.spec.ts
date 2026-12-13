@@ -151,12 +151,19 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     await expect(settings.locator('#attachment-manager-title')).toBeVisible()
     await expect(settings.locator('.attachment-resource-row').filter({ hasText: initialFileName })).toBeVisible()
     await expect(settings.locator('.attachment-resource-row').filter({ hasText: materialName })).toHaveCount(0)
+    // This shard also uploads other UUID-named images. Assert the exact
+    // Board fixture instead of assuming the catalog contains one PNG.
+    const catalogSearch = settings.locator('.attachment-toolbar input')
+    await catalogSearch.fill(assetId)
     const unnamed = settings.getByRole('button', { name: /^(?:未命名图片|Unnamed image)$/ })
+    await expect(settings.locator('.attachment-resource-row')).toHaveCount(1)
     await expect(unnamed).toBeVisible()
     await expect(unnamed).not.toContainText(/未命名图片|Unnamed image/)
     await expect(settings.locator('.attachment-resource-list')).toHaveClass(/is-grid/)
     await expect(unnamed.locator('img')).toBeVisible()
     if (process.env.NUVYN_CAPTURE_ATTACHMENT_SCREENSHOTS === '1') await settings.screenshot({ path: testInfo.outputPath('attachment-library-grid.png') })
+    await catalogSearch.fill('')
+    await expect(settings.locator('.attachment-resource-row').filter({ hasText: initialFileName })).toBeVisible()
     await expect(page.locator('.attachment-preview-dialog .attachment-detail-panel')).toHaveCount(0)
     await expect(settings.getByRole('button', { name: /删除|Delete/ })).toHaveCount(0)
     await expect(settings.getByRole('button', { name: /^(上传图片|Upload image)$/ })).toBeVisible()
@@ -251,6 +258,7 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
       /^(文档元数据|Document metadata)$/,
       /^(数据完整性|Data Integrity)$/,
       /^(实例迁移|Instance migration)$/,
+      /^(实例重置|Instance Reset)$/,
     ])
     await expect(settings.getByRole('button', { name: /^(存储与附件|Storage & attachments)$/ })).toHaveCount(0)
     await settings.getByRole('button', { name: /关闭|Close/ }).click()
@@ -348,7 +356,8 @@ for (const viewport of [
     }
     const runId = randomUUID()
     const notePath = `inbox/attachment-layout-${runId}`
-    const filenames = Array.from({ length: 35 }, (_, index) => `attachment-layout-${runId.slice(0, 8)}-${String(index + 1).padStart(2, '0')}.txt`)
+    const prefix = `attachment-layout-${runId.slice(0, 8)}-`
+    const filenames = Array.from({ length: 35 }, (_, index) => `${prefix}${String(index + 1).padStart(2, '0')}.txt`)
     const vaultRoot = process.env.NUVYN_DRAFT_E2E_VAULT
     if (!vaultRoot) throw new Error('NUVYN_DRAFT_E2E_VAULT is required for Attachment Manager E2E')
     const absolutePaths = filenames.map((filename) => path.join(vaultRoot, 'inbox', filename))
@@ -394,6 +403,8 @@ for (const viewport of [
       await page.locator('[data-testid="account-settings"]').click()
       await recordGeometry(`${viewport.label}: settings opened`)
       await openAttachmentSettings(page.locator('.settings-modal'))
+      const searchInput = settings.locator('.attachment-toolbar input')
+      await searchInput.fill(prefix)
       await expect(settings.locator('.attachment-resource-row')).toHaveCount(30)
       if (capture && viewport.label === 'desktop') await settings.screenshot({ path: testInfo.outputPath('attachment-library-dark.png') })
       if (capture && viewport.width === 375 && viewport.height === 600) {
@@ -424,10 +435,9 @@ for (const viewport of [
       expect(Object.values(topContentLayout).every((layout) => layout.visible), `${viewport.label}: title, Settings navigation, upload, workspace tabs and toolbar fit in the viewport: ${JSON.stringify(topContentLayout)}`).toBe(true)
 
       if (viewport.width === 375 && viewport.height === 600) {
-        const searchInput = settings.locator('.attachment-toolbar input')
         await searchInput.fill(filenames[0]!)
         await expect(settings.locator('.attachment-resource-row')).toHaveCount(1)
-        await searchInput.fill('')
+        await searchInput.fill(prefix)
         await expect(settings.locator('.attachment-resource-row')).toHaveCount(30)
         await settings.getByRole('button', { name: /^(筛选|Filters)$/ }).click()
         await settings.locator('.attachment-toolbar').nth(1).locator('.n-select').first().click()

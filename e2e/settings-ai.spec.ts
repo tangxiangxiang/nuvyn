@@ -229,6 +229,7 @@ test.describe('phone settings navigation', () => {
       /^(文档元数据|Document metadata)$/,
       /^(数据完整性|Data Integrity)$/,
       /^(实例迁移|Instance migration)$/,
+      /^(实例重置|Instance Reset)$/,
     ])
     await settings.getByRole('button', { name: /^(实例迁移|Instance migration)$/ }).click()
     await expect(settings.getByRole('heading', { name: /导出加密迁移包|Export an encrypted migration package/ })).toBeVisible()

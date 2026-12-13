@@ -827,14 +827,22 @@ describe('Phase C package pairing', () => {
     await expect(lstat(unpaired.output)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('retains independent verification for legacy and phase C packages', async () => {
-    expect(await verifyPackage(f.output, f.workspace, password, signal)).toMatchObject({ version: 1 })
-    expect(await verifyPackage(output, f.workspace, password, signal)).toMatchObject({ version: 3, pairing: identity })
+  it('retains independent verification for a legacy package', async () => {
+    // Keep long, independent validations in separate jobs and give the
+    // staging test its own directory even if verification is interrupted.
+    const workspace = await mkdtemp(path.join(path.dirname(f.workspace), 'verify-legacy-'))
+    expect(await verifyPackage(f.output, workspace, password, signal)).toMatchObject({ version: 1 })
+  })
+
+  it('retains independent verification for a Phase C package', async () => {
+    const workspace = await mkdtemp(path.join(path.dirname(f.workspace), 'verify-paired-'))
+    expect(await verifyPackage(output, workspace, password, signal)).toMatchObject({ version: 3, pairing: identity })
   })
 
   it('keeps the pair intact when staging changes the physical Vault path', async () => {
     const { inspectStoragePairing } = await import('../migration/pairing.js')
-    const staged = await stageRestorePackage(output, f.workspace, password, signal, {})
+    const workspace = await mkdtemp(path.join(path.dirname(f.workspace), 'stage-paired-'))
+    const staged = await stageRestorePackage(output, workspace, password, signal, {})
     expect(staged.result).toBe('restore-staged')
     const db = new Database(path.join(staged.directory, 'data', 'nuvyn.db'), { readonly: true })
     try {

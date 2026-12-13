@@ -329,7 +329,7 @@ for step in seed reset; do
     --read-only --user 1000:1000 --tmpfs /tmp:rw,size=32m --network none --security-opt no-new-privileges \
     "${browser_mounts[@]}" "${target_env[@]}" -e NUVYN_SETUP_TOKEN="$token" "$image" >/dev/null
   wait_for_health "$browser"
-  if ! docker exec -i "$browser" node --import tsx --input-type=module - "$step" < scripts/migration-browser-reset-http-smoke.mjs; then
+  if ! docker exec -i -e NUVYN_TEST_RESET_VERIFY_DIR=/app/migration "$browser" node --import tsx --input-type=module - "$step" < scripts/migration-browser-reset-http-smoke.mjs; then
     docker logs "$browser"
     exit 1
   fi

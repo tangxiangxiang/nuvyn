@@ -210,8 +210,15 @@ test('leaving Ledger invalidates a pending export even if Ledger is reopened bef
     await expect(page.locator('.vault')).toBeVisible()
     await selectWorkspace(page, 'ledger')
     await expect(page.getByTestId('ledger-dashboard')).toBeVisible()
+    // The app may have unrelated recurring requests. Wait for the exact
+    // held export to settle instead of requiring global network inactivity.
+    const oldExport = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/ledger/analysis-export',
+    )
     release()
-    await page.waitForLoadState('networkidle')
+    const settled = await oldExport
+    expect(settled.ok()).toBe(true)
+    expect(await settled.finished()).toBeNull()
     expect(downloads).toBe(0)
     const pending = page.waitForEvent('download')
     await hoverLedgerNav(page)
@@ -220,7 +227,7 @@ test('leaving Ledger invalidates a pending export even if Ledger is reopened bef
     expect(downloads).toBe(1)
   } finally {
     release()
-    await page.unroute('**/api/ledger/analysis-export')
+    if (!page.isClosed()) await page.unroute('**/api/ledger/analysis-export')
   }
 })
 

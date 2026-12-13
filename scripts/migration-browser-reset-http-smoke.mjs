@@ -47,8 +47,11 @@ assert.match(id, /^[a-f0-9-]{36}$/)
 const backup = Buffer.from(await downloaded.arrayBuffer())
 assert.equal(backup.length, Number(downloaded.headers.get('Content-Length')))
 assert.ok(backup.length > 0)
-const verifyDir = await mkdtemp('/tmp/nuvyn-reset-check-')
-const staging = await mkdtemp('/tmp/nuvyn-reset-restore-')
+// The validator reserves more than 32 MiB for its manifest. Use the
+// dedicated CI migration volume, not the restricted application tmpfs.
+const verificationRoot = process.env.NUVYN_TEST_RESET_VERIFY_DIR ?? '/tmp'
+const verifyDir = await mkdtemp(path.join(verificationRoot, 'nuvyn-reset-check-'))
+const staging = await mkdtemp(path.join(verificationRoot, 'nuvyn-reset-restore-'))
 try {
   const filename = path.join(verifyDir, 'backup.nuvyn')
   await writeFile(filename, backup, { mode: 0o600 })
