@@ -1,16 +1,21 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils'
-import { NPagination } from 'naive-ui'
+import { NCheckbox, NPagination } from 'naive-ui'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { DataIntegrityReport, HistoricalCleanupPreview } from '../../../../shared/dataIntegrity'
+import {
+  CLEANUP_PLAN, DATA_REPAIR_CANDIDATES_PATH, DATA_REPAIR_PLAN_PATH,
+  type DataIntegrityReport, type HistoricalCleanupPreview, type NoteRepairCandidate,
+} from '../../../../shared/dataIntegrity'
 import { useI18n } from '../../../composables/useI18n'
-import { inspectDataIntegrity, previewHistoricalCleanup } from '../../../lib/data-integrity'
+import { inspectDataIntegrity, previewHistoricalCleanup, repairRequest } from '../../../lib/data-integrity'
 import { readStorageEnrollment } from '../../../lib/owner-enrollment'
+import DataCleanupConfirmation from '../DataCleanupConfirmation.vue'
 import SettingsDataIntegritySection from '../SettingsDataIntegritySection.vue'
 
 vi.mock('../../../lib/data-integrity', () => ({
   inspectDataIntegrity: vi.fn(),
   previewHistoricalCleanup: vi.fn(),
+  repairRequest: vi.fn(),
 }))
 vi.mock('../../../lib/owner-enrollment', () => ({ readStorageEnrollment: vi.fn() }))
 const storage = { vault: 'fixture-vault', database: 'fixture-database', available: true }
@@ -149,5 +154,165 @@ it('keeps recovery context for an exceptional pairing and suppresses stale healt
     await flushPromises()
     expect(instance.get('[role="alert"]').text()).toContain('无法完成检查')
     expect(instance.find('.is-positive').exists()).toBe(false)
+  } finally { wrapper.unmount() }
+})
+
+
+const missing = {
+  checkedAt: 123, complete: true, truncated: false,
+  domains: [{ domain: 'note', status: 'issues', issueCount: 2 }],
+  issues: [
+    { id: 'gone', domain: 'note', code: 'document-file-missing', occurrences: 1,
+      resource: 'inbox/gone.md', status: 'missing', severity: 'missing-data' },
+    { id: 'recover', domain: 'note', code: 'document-file-missing', occurrences: 1,
+      resource: 'inbox/recover.md', status: 'missing', severity: 'missing-data' },
+  ],
+} satisfies DataIntegrityReport
+const pairedReview = {
+  missingNotes: { total: 2, items: [
+    { resource: 'inbox/gone.md', tagCount: 0, selection: 'note-old' },
+    { resource: 'inbox/recover.md', tagCount: 1, recoverable: true },
+  ] },
+  foreignImages: { total: 0, items: [] }, protectedCount: 1,
+  reviewId: 'review-old', page: 1, pageSize: 50, pageCount: 1, complete: true, pairing: 'paired',
+} satisfies HistoricalCleanupPreview
+
+function mountReview() {
+  const wrapper = mount(SettingsDataIntegritySection, {
+    global: { stubs: { DataCleanupConfirmation: true, NPagination: true } },
+  })
+  const button = (label: string) => wrapper.findAll('button').find(node => node.text() === label)
+  async function click(label: string) {
+    const control = button(label)!
+    expect(control.attributes('disabled'), label).toBeUndefined()
+    await control.trigger('click')
+    await flushPromises()
+  }
+  const review = () => wrapper.find('[aria-labelledby="data-cleanup-preview-title"]')
+  const modal = () => wrapper.findComponent(DataCleanupConfirmation)
+  return { wrapper, button, click, review, modal }
+}
+
+it('discards an open review, selection and unexecuted plan when a recheck starts, even when the recheck fails', async () => {
+  let fail!: (error: Error) => void
+  vi.mocked(inspectDataIntegrity).mockResolvedValueOnce(missing)
+    .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+    .mockResolvedValueOnce({ ...missing, checkedAt: 456 })
+  vi.mocked(previewHistoricalCleanup).mockResolvedValueOnce(pairedReview).mockResolvedValueOnce({
+    ...pairedReview, reviewId: 'review-fresh',
+  })
+  vi.mocked(repairRequest).mockResolvedValueOnce(Response.json({ id: 'old-plan', notes: 1, images: 0, expiresAt: 12345 }))
+  const { wrapper, button, click, review, modal } = mountReview()
+  try {
+    await click('检查')
+    await click('预览历史登记清理')
+    const oldCheckbox = review().findAllComponents(NCheckbox)[0]!
+    oldCheckbox.vm.$emit('update:checked', true)
+    await flushPromises()
+    expect(review().text()).toContain('已选择 1 项')
+    await click('清理问题数据')
+    expect(modal().props('plan').id).toBe('old-plan')
+    expect(repairRequest).toHaveBeenCalledOnce()
+
+    await button('重新检查')!.trigger('click')
+    // An event from the old row (for example before Vue's DOM flush) must be inert.
+    oldCheckbox.vm.$emit('update:checked', true)
+    await flushPromises()
+    expect(wrapper.get('[aria-labelledby="instance-integrity-title"]').attributes('aria-busy')).toBe('true')
+    expect(review().exists()).toBe(false)
+    expect(modal().exists()).toBe(false)
+    expect(button('预览历史登记清理')).toBeUndefined()
+    expect(button('恢复正文')).toBeUndefined()
+    fail(new Error('inspection failed'))
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('无法完成检查')
+    expect(wrapper.text()).toContain('登记的 Markdown 文件缺失')
+    expect(button('预览历史登记清理')).toBeUndefined()
+    expect(button('清理问题数据')).toBeUndefined()
+    expect(button('恢复正文')).toBeUndefined()
+    expect(repairRequest).toHaveBeenCalledOnce()
+
+    await click('重新检查')
+    await click('预览历史登记清理')
+    expect(previewHistoricalCleanup).toHaveBeenLastCalledWith(1, expect.any(AbortSignal), undefined)
+    expect(review().text()).toContain('已选择 0 项')
+    expect(button('清理问题数据')?.attributes('disabled')).toBeDefined()
+    expect(button('恢复正文')).toBeDefined()
+    expect(modal().exists()).toBe(false)
+  } finally { wrapper.unmount() }
+})
+
+it.each([
+  ['incomplete report', { ...missing, complete: false }, pairedReview],
+  ['truncated report', { ...missing, truncated: true }, pairedReview],
+  ['unverifiable report', { ...missing, issues: [...missing.issues, {
+    id: 'unverified', domain: 'note', code: 'vault-root-unavailable', resource: 'vault',
+    occurrences: 1, status: 'unverified', severity: 'critical',
+  }] }, pairedReview],
+  ['incomplete preview', missing, { ...pairedReview, complete: false }],
+  ['unpaired preview', missing, { ...pairedReview, pairing: 'unpaired' }],
+  ['unverified pairing', missing, { ...pairedReview, pairing: 'unverified' }],
+] satisfies Array<[string, DataIntegrityReport, HistoricalCleanupPreview]>)('retains read-only preview but disallows modification: %s', async (_, report, preview) => {
+  vi.mocked(inspectDataIntegrity).mockResolvedValue(report)
+  vi.mocked(previewHistoricalCleanup).mockResolvedValue(preview)
+  const { wrapper, button, click, review, modal } = mountReview()
+  try {
+    await click('检查')
+    await click('预览历史登记清理')
+    expect(review().text()).toContain('inbox/recover.md')
+    expect(review().text()).toContain('当前仅列出供核对的登记，不执行清理')
+    expect(review().findAllComponents(NCheckbox)).toHaveLength(0)
+    expect(button('恢复正文')).toBeUndefined()
+    expect(button('清理问题数据')).toBeUndefined()
+    expect(modal().exists()).toBe(false)
+    expect(repairRequest).not.toHaveBeenCalled()
+  } finally { wrapper.unmount() }
+})
+
+it('keeps protected rows read-only and verified recovery independent of cleanup eligibility', async () => {
+  vi.mocked(inspectDataIntegrity).mockResolvedValue(missing)
+  vi.mocked(previewHistoricalCleanup).mockResolvedValue({
+    ...pairedReview, protectedCount: 2, missingNotes: { total: 2, items: [
+      { resource: 'inbox/gone.md', tagCount: 0 },
+      { resource: 'inbox/recover.md', tagCount: 1, recoverable: true },
+    ] },
+  })
+  const candidate = { source: 'git-history', resource: 'inbox/recover.md', commitSha: 'a'.repeat(40), capturedAt: 123,
+    sha256: 'b'.repeat(64), bytes: 10, preview: '# Fixture', previewTruncated: false } satisfies NoteRepairCandidate
+  vi.mocked(repairRequest).mockResolvedValueOnce(Response.json({ id: 'restore-plan', expiresAt: 456 }))
+    .mockResolvedValueOnce(Response.json({ candidates: [candidate] }))
+  const { wrapper, button, click, modal } = mountReview()
+  try {
+    await click('检查')
+    await click('预览历史登记清理')
+    expect(button('清理问题数据')).toBeUndefined()
+    await click('恢复正文')
+    expect(repairRequest).toHaveBeenNthCalledWith(1, DATA_REPAIR_PLAN_PATH,
+      { issueId: 'recover', resource: 'inbox/recover.md' }, expect.any(AbortSignal))
+    expect(repairRequest).toHaveBeenNthCalledWith(2, DATA_REPAIR_CANDIDATES_PATH,
+      { planId: 'restore-plan' }, expect.any(AbortSignal))
+    expect(modal().props('candidates')).toEqual([candidate])
+    expect(modal().props('plan')?.id).toBe('restore-plan')
+  } finally { wrapper.unmount() }
+})
+
+it('continues to batch selection across pages of a verified review and prepares only those rows', async () => {
+  vi.mocked(inspectDataIntegrity).mockResolvedValue(missing)
+  const first = { ...pairedReview, pageSize: 1, pageCount: 2, protectedCount: 0,
+    missingNotes: { total: 2, items: [{ resource: 'inbox/gone.md', tagCount: 0, selection: 'first' }] } }
+  vi.mocked(previewHistoricalCleanup).mockResolvedValueOnce(first).mockResolvedValueOnce({
+    ...first, page: 2, missingNotes: { total: 2, items: [{ resource: 'inbox/recover.md', tagCount: 1, selection: 'second' }] },
+  })
+  vi.mocked(repairRequest).mockResolvedValueOnce(Response.json({ id: 'batch-plan', expiresAt: 12345, notes: 2, images: 0 }))
+  const { wrapper, click, review, modal } = mountReview()
+  try {
+    await click('检查')
+    await click('预览历史登记清理')
+    await click('选择此类所有可清理项（含其他页）')
+    expect(previewHistoricalCleanup).toHaveBeenLastCalledWith(2, expect.any(AbortSignal), 'review-old')
+    expect(review().text()).toContain('已选择 2 项')
+    await click('清理问题数据')
+    expect(repairRequest).toHaveBeenCalledWith(CLEANUP_PLAN, { reviewId: 'review-old', ids: ['first', 'second'] }, expect.any(AbortSignal))
+    expect(modal().props('plan')?.id).toBe('batch-plan')
   } finally { wrapper.unmount() }
 })

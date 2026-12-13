@@ -68,7 +68,7 @@ const pairingHint = computed(() => {
   return ''
 })
 const cleanup = ref<HistoricalCleanupPreview>()
-const showCleanup = computed(() => report.value?.issues.some(issue =>
+const showCleanup = computed(() => !checking.value && !checkFailed.value && report.value?.issues.some(issue =>
   issue.code === 'document-file-missing' || issue.code === 'foreign-vault-registration'))
 const errorKey = ref('')
 let request: AbortController | undefined
@@ -78,30 +78,45 @@ const plan = ref<CleanupPlan>()
 const candidates = ref<NoteRepairCandidate[]>()
 const outcome = ref('')
 const migration = ref('')
+// A current report is not authorization. The server's review still has to
+// verify pairing and identify which records are safe to clean up or restore.
+const canModify = computed(() => showCleanup.value && complete.value
+  && !report.value?.issues.some(issue => issue.severity === 'critical')
+  && cleanup.value?.pairing === 'paired' && cleanup.value.complete)
 const eligible = computed(() => {
   const review = cleanup.value
-  return review?.pairing === 'paired' && review.complete && (review.protectedCount ?? Infinity)
+  return canModify.value && !!review && (review.protectedCount ?? Infinity)
     < review.foreignImages.total + review.missingNotes.total
 })
 
+function closePlan() {
+  plan.value = undefined
+  candidates.value = undefined
+}
+
 function closeReview() {
+  closePlan()
   cleanup.value = undefined
   selected.value = []
 }
 
 function selectPage(items: Array<{ selection?: string }>) {
+  if (busy.value || !eligible.value) return
   const ids = items.flatMap(item => item.selection ? [item.selection] : [])
   selected.value = [...new Set([...selected.value, ...ids])]
 }
 
 function toggle(id: string | undefined, checked: boolean) {
-  if (!id || busy.value) return
+  if (!id || busy.value || !eligible.value) return
   selected.value = checked ? [...selected.value, id] : selected.value.filter(key => key !== id)
 }
 
 async function prepare(action: 'plan' | 'missingNotes' | 'foreignImages' | 'recover', resource?: string) {
   const review = cleanup.value
-  if (!review || busy.value) return
+  if (!review || busy.value || !canModify.value) return
+  if (action === 'recover') {
+    if (!review.missingNotes.items.some(item => item.resource === resource && item.recoverable)) return
+  } else if (!eligible.value || (action === 'plan' && (!selected.value.length || selected.value.length > CLEANUP_MAX_ROWS))) return
   const current = new AbortController()
   const { signal } = current
   request = current
@@ -145,14 +160,12 @@ async function prepare(action: 'plan' | 'missingNotes' | 'foreignImages' | 'reco
 }
 
 async function finished(count: number) {
-  plan.value = undefined
-  closeReview()
   report.value = undefined
   await inspect(undefined, count)
 }
 
 async function inspect(page?: number, removed?: number) {
-  if (busy.value) return
+  if (busy.value || (page !== undefined && !showCleanup.value)) return
   request?.abort()
   const current = new AbortController()
   request = current
@@ -161,6 +174,7 @@ async function inspect(page?: number, removed?: number) {
   let inspected = false
   if (page === undefined) {
     checking.value = true
+    closeReview()
     outcome.value = removed === undefined ? '' : removed ? t('data_integrity.cleanup.done', { count: removed }) : t('data_integrity.cleanup.restored')
     migration.value = ''
   }
@@ -170,7 +184,6 @@ async function inspect(page?: number, removed?: number) {
       if (request === current) {
         inspected = true
         checkFailed.value = false
-        closeReview()
         report.value = result
         if (removed !== undefined) {
           const refreshed = await previewHistoricalCleanup(1, current.signal)
@@ -270,7 +283,7 @@ onBeforeUnmount(() => {
           </NButton>
         </div>
       </div>
-      <DataCleanupConfirmation v-if="plan" :plan="plan" :candidates="candidates" @close="plan = undefined" @done="finished" />
+      <DataCleanupConfirmation v-if="plan && canModify" :plan="plan" :candidates="candidates" @close="closePlan" @done="finished" />
       <p v-if="outcome" role="status" data-testid="cleanup-result">
         {{ outcome }}
         <span v-if="report && report.complete && !report.truncated">
@@ -314,7 +327,7 @@ onBeforeUnmount(() => {
             </NCheckbox>
             <span>{{ t('data_integrity.cleanup.note_tags', { count: item.tagCount }) }}</span>
             <code v-if="!eligible">{{ item.resource }}</code>
-            <NButton v-if="item.recoverable" class="data-integrity-issue-action" size="small" :disabled="busy" @click="prepare('recover', item.resource)">
+            <NButton v-if="canModify && item.recoverable" class="data-integrity-issue-action" size="small" :disabled="busy" @click="prepare('recover', item.resource)">
               {{ t('data_integrity.cleanup.recover') }}
             </NButton>
             <span v-else>{{ t(item.selection ? 'data_integrity.cleanup.no_source' : 'data_integrity.cleanup.unsure') }}</span>
