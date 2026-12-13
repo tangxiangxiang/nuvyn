@@ -12,6 +12,7 @@ import { inspectDataIntegrity, previewHistoricalCleanup, repairRequest } from '.
 import { useI18n } from '../../composables/useI18n'
 
 const { t } = useI18n()
+const emit = defineEmits<{ openAttachment: [path: string] }>()
 const report = ref<DataIntegrityReport>()
 const storage = ref<StorageEnrollmentStatus>()
 const enrolling = ref(false)
@@ -286,6 +287,11 @@ onBeforeUnmount(() => {
               <span>{{ describeIssue(issue) }}</span>
               <span class="data-integrity-state">{{ statusLabel(issue.status) }} · {{ issue.occurrences }}</span>
               <code>{{ issue.resource }}</code>
+              <div v-if="issue.domain === 'attachments' && issue.code === 'image-file-unregistered'">
+                <NButton size="small" :disabled="busy" @click="emit('openAttachment', issue.resource)">
+                  {{ t('data_integrity.manage_image') }}
+                </NButton>
+              </div>
             </li>
           </ul>
         </details>

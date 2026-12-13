@@ -292,9 +292,11 @@ async function leaveSection(action: () => void): Promise<void> {
   }
 }
 
-async function navigate(category: CategoryId, section: SectionId): Promise<void> {
+const attachmentPath = ref('')
+async function navigate(category: CategoryId, section: SectionId, imagePath = ''): Promise<void> {
   if (category === activeCategory.value && section === active.value) return
   await leaveSection(() => {
+    attachmentPath.value = imagePath
     rememberedSections.value[category] = section
     activeCategory.value = category
     void nextTick(() => {
@@ -413,10 +415,11 @@ onBeforeUnmount(() => {
               <SettingsShortcutsSection v-else-if="active === 'shortcuts'" />
               <SettingsAttachmentManagerSection
                 v-else-if="active === 'attachments'"
+                :initial-image-path="attachmentPath"
                 @navigate-reference="(reference, destination) => emit('navigateReference', reference, destination)"
               />
               <section v-else-if="active === 'data-integrity'" class="integrity-settings-entry">
-                <SettingsDataIntegritySection />
+                <SettingsDataIntegritySection @open-attachment="navigate('attachments', 'attachments', $event)" />
                 <p>{{ t('integrity.saved_only') }}</p>
                 <NButton ref="integrityTrigger" @click="integrityOpen = true">{{ t('integrity.open') }}</NButton>
               </section>
