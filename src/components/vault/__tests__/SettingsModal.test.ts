@@ -547,14 +547,19 @@ describe('SettingsModal', () => {
     try {
       mountSettings({ startOnGeneral: true })
       await flushPromises()
-      for (const label of ['数据与维护', '数据完整性', '检查数据完整性', '在附件管理中查看']) {
+      for (const label of ['数据与维护', '数据完整性']) {
         findButton(label).click()
         await flushPromises()
       }
+      const instanceCheck = () => document.body.querySelector<HTMLButtonElement>('[aria-labelledby="instance-integrity-title"] button')
+      instanceCheck()!.click()
+      await flushPromises()
+      findButton('在附件管理中查看').click()
+      await flushPromises()
       expect(listAttachments.mock.calls.at(-1)?.[0]).toMatchObject({ search: resource, workspace: 'note' })
       findButton('数据与维护').click()
       await flushPromises()
-      expect(findButton('检查数据完整性')).toBeDefined()
+      expect(instanceCheck()?.textContent?.trim()).toBe('检查')
       findButton('附件管理').click()
       await flushPromises()
       expect(listAttachments.mock.calls.at(-1)?.[0]).toMatchObject({ search: undefined, workspace: undefined })

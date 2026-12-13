@@ -418,11 +418,12 @@ onBeforeUnmount(() => {
                 :initial-image-path="attachmentPath"
                 @navigate-reference="(reference, destination) => emit('navigateReference', reference, destination)"
               />
-              <section v-else-if="active === 'data-integrity'" class="integrity-settings-entry">
-                <SettingsDataIntegritySection @open-attachment="navigate('attachments', 'attachments', $event)" />
-                <p>{{ t('integrity.saved_only') }}</p>
-                <NButton ref="integrityTrigger" @click="integrityOpen = true">{{ t('integrity.open') }}</NButton>
-              </section>
+              <SettingsDataIntegritySection v-else-if="active === 'data-integrity'"
+                @open-attachment="navigate('attachments', 'attachments', $event)">
+                <template #note-reference-action>
+                  <NButton ref="integrityTrigger" size="small" @click="integrityOpen = true">{{ t('data_integrity.check') }}</NButton>
+                </template>
+              </SettingsDataIntegritySection>
               <SettingsInstanceMigrationSection v-else-if="active === 'instance-migration'" />
               <SettingsAiProfilesSection v-else-if="active === 'ai-profiles'" ref="aiSection" @loaded="focusAiField" />
               <SettingsAiSpeechSection v-else-if="active === 'ai-speech'" ref="aiSection" />

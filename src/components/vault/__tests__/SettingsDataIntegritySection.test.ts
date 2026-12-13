@@ -1,16 +1,27 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils'
 import { NPagination } from 'naive-ui'
-import { expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { DataIntegrityReport, HistoricalCleanupPreview } from '../../../../shared/dataIntegrity'
 import { useI18n } from '../../../composables/useI18n'
 import { inspectDataIntegrity, previewHistoricalCleanup } from '../../../lib/data-integrity'
+import { readStorageEnrollment } from '../../../lib/owner-enrollment'
 import SettingsDataIntegritySection from '../SettingsDataIntegritySection.vue'
 
 vi.mock('../../../lib/data-integrity', () => ({
   inspectDataIntegrity: vi.fn(),
   previewHistoricalCleanup: vi.fn(),
 }))
+vi.mock('../../../lib/owner-enrollment', () => ({ readStorageEnrollment: vi.fn() }))
+const storage = { vault: 'fixture-vault', database: 'fixture-database', available: true }
+const clean = { checkedAt: 123, complete: true, truncated: false,
+  domains: [{ domain: 'note', status: 'clean', issueCount: 0 }], issues: [] } satisfies DataIntegrityReport
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.mocked(readStorageEnrollment).mockResolvedValue({ ...storage, state: 'paired', origin: 'owner-enrolled' })
+})
+afterEach(() => useI18n().setLocale('zh'))
 
 it('opens a read-only, paged cleanup review from Data Integrity settings', async () => {
   const { locale, setLocale } = useI18n()
@@ -34,7 +45,7 @@ it('opens a read-only, paged cleanup review from Data Integrity settings', async
   const button = (label: string) => wrapper.findAll('button').find(b => b.text() === label)
   try {
     expect(button('预览历史登记清理')).toBeUndefined()
-    await button('检查数据完整性')!.trigger('click')
+    await button('检查')!.trigger('click')
     await flushPromises()
     await button('预览历史登记清理')!.trigger('click')
     await flushPromises()
@@ -62,4 +73,81 @@ it('opens a read-only, paged cleanup review from Data Integrity settings', async
     wrapper.unmount()
     setLocale(previous)
   }
+})
+
+
+it.each([
+  ['zh', '存储配对', '实例完整性', '笔记引用检查', '已配对', '所有者接管', '检查数据库、文件及资源登记。', '上次检查', '检查', '重新检查', '未发现异常'],
+  ['en', 'Storage pairing', 'Instance integrity', 'Note reference check', 'Paired', 'Owner enrollment', 'Check the database, files, and resource registrations.', 'Last checked', 'Check', 'Check again', 'No issues found'],
+] as const)('presents pairing, scan and reference entry independently (%s)', async (
+  locale, pairingTitle, instanceTitle, referenceTitle, paired, origin, description, lastChecked, check, again, healthy,
+) => {
+  useI18n().setLocale(locale)
+  vi.mocked(inspectDataIntegrity).mockResolvedValue(clean)
+  const wrapper = mount(SettingsDataIntegritySection, { slots: { 'note-reference-action': '<button>Reference action</button>' } })
+  try {
+    await flushPromises()
+    expect(wrapper.findAll('h3').map(item => item.text())).toEqual([pairingTitle, instanceTitle, referenceTitle])
+    const pairing = wrapper.get('[aria-labelledby="storage-pairing-title"]')
+    expect(pairing.get('.data-integrity-status').text()).toBe(paired)
+    expect(pairing.get('.data-integrity-hint').text()).toBe(origin)
+    expect(wrapper.get('[aria-labelledby="note-reference-check-title"]').get('button').text()).toBe('Reference action')
+    const instance = wrapper.get('[aria-labelledby="instance-integrity-title"]')
+    expect(instance.get('.data-integrity-hint').text()).toBe(description)
+    const inspect = instance.get('button')
+    expect(inspect.text()).toBe(check)
+    await inspect.trigger('click')
+    await flushPromises()
+    expect(inspect.text()).toBe(again)
+    expect(instance.get('.data-integrity-hint').text()).toContain(lastChecked)
+    expect(instance.text()).not.toContain(description)
+    expect(instance.get('[role="status"]').text()).toBe(healthy)
+    expect(instance.findAll('.is-positive')).toHaveLength(2)
+    expect(instance.find('details').exists()).toBe(false)
+    expect(instance.findAll('button')).toHaveLength(1)
+  } finally { wrapper.unmount() }
+})
+
+it.each([
+  { ...clean, complete: false },
+  { ...clean, truncated: true },
+  { ...clean, domains: [{ domain: 'note', status: 'not-verified', issueCount: 0 }] },
+] satisfies DataIntegrityReport[])('never shows a positive instance result when coverage is uncertain', async (result) => {
+  vi.mocked(inspectDataIntegrity).mockResolvedValue(result)
+  const wrapper = mount(SettingsDataIntegritySection)
+  try {
+    const instance = wrapper.get('[aria-labelledby="instance-integrity-title"]')
+    await instance.get('button').trigger('click')
+    await flushPromises()
+    expect(instance.find('.is-positive').exists()).toBe(false)
+    expect(instance.text()).toContain('未验证')
+    if (!result.complete || result.truncated) expect(instance.text()).toContain('检查范围不完整')
+  } finally { wrapper.unmount() }
+})
+
+it('keeps recovery context for an exceptional pairing and suppresses stale healthy results after a failed recheck', async () => {
+  vi.mocked(readStorageEnrollment).mockResolvedValue({ ...storage, state: 'mismatched' })
+  let fail!: (reason: Error) => void
+  vi.mocked(inspectDataIntegrity).mockResolvedValueOnce(clean)
+    .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+  const wrapper = mount(SettingsDataIntegritySection)
+  try {
+    await flushPromises()
+    const pairing = wrapper.get('[aria-labelledby="storage-pairing-title"]')
+    expect(pairing.text()).toContain('身份冲突')
+    expect(pairing.text()).toContain('请核对存储位置')
+    expect(pairing.find('button').exists()).toBe(false)
+    expect(pairing.find('.is-positive').exists()).toBe(false)
+    const instance = wrapper.get('[aria-labelledby="instance-integrity-title"]')
+    await instance.get('button').trigger('click')
+    await flushPromises()
+    expect(instance.find('.is-positive').exists()).toBe(true)
+    await instance.get('button').trigger('click')
+    expect(instance.attributes('aria-busy')).toBe('true')
+    expect(instance.find('.is-positive').exists()).toBe(false)
+    fail(new Error('failed'))
+    await flushPromises()
+    expect(instance.get('[role="alert"]').text()).toContain('无法完成检查')
+    expect(instance.find('.is-positive').exists()).toBe(false)
+  } finally { wrapper.unmount() }
 })

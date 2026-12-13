@@ -264,7 +264,7 @@ for (const width of [1280, 430]) {
     if (width === 430) await settings.locator('.settings-category-select').selectOption('maintenance')
     else await settings.getByRole('button', { name: /^(数据与维护|Data & maintenance|Data and maintenance)$/i }).click()
     await settings.getByRole('button', { name: /^(数据完整性|Data Integrity)$/i }).click()
-    await settings.getByRole('button', { name: /检查数据完整性|Check data integrity/ }).click()
+    await settings.getByRole('region', { name: /^(实例完整性|Instance integrity)$/ }).getByRole('button', { name: /^(检查|Check)$/ }).click()
     await settings.getByRole('button', { name: /预览历史登记清理|Preview historical cleanup/ }).click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
     const group = settings.locator('.data-integrity')

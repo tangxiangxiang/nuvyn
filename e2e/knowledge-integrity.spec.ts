@@ -1,14 +1,15 @@
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures/auth'
+import { DATA_INTEGRITY_PATH, STORAGE_ENROLLMENT_STATUS } from '../shared/dataIntegrity'
 import { cleanupCreatedPaths, createDoc, gotoVaultReady, openDoc } from './helpers/edit-program'
 
 const captures = process.env.NUVYN_INTEGRITY_SCREENSHOTS
 const endpoint = '**/api/note/knowledge-integrity'
 const start = /^(开始检查|Start check)$/
-const openLabel = /^(打开完整性检查|Open integrity check)$/
+const checkLabel = /^(检查|Check)$/
 
-async function openIntegrity(page: Page) {
+async function openIntegritySettings(page: Page) {
   await page.getByTestId('account-button').click()
   await page.getByTestId('account-settings').click()
   const settings = page.locator('.settings-modal')
@@ -17,7 +18,12 @@ async function openIntegrity(page: Page) {
   if (await category.isVisible()) await category.selectOption('maintenance')
   else await settings.getByRole('button', { name: /^(数据与维护|Data & maintenance)$/ }).click()
   await settings.getByRole('button', { name: /^(数据完整性|Data Integrity)$/ }).click()
-  const trigger = settings.getByRole('button', { name: openLabel })
+  return settings
+}
+
+async function openIntegrity(page: Page) {
+  const settings = await openIntegritySettings(page)
+  const trigger = settings.getByRole('region', { name: /^(笔记引用检查|Note reference check)$/ }).getByRole('button', { name: checkLabel })
   await trigger.click()
   const dialog = page.getByTestId('knowledge-integrity-dialog')
   await expect(dialog).toBeVisible()
@@ -186,4 +192,62 @@ test('fits and scrolls at desktop and tablet sizes in light and dark mode', asyn
   } finally {
     await cleanupCreatedPaths(request, created)
   }
+})
+
+
+test('keeps instance and reference checks separate and aligned at desktop and 430px', async ({ page }) => {
+  const instances: string[] = []
+  const references: string[] = []
+  await page.route('**' + STORAGE_ENROLLMENT_STATUS, route => route.fulfill({ json: {
+    state: 'paired', origin: 'owner-enrolled', available: true, vault: 'fixture', database: 'fixture',
+  } }))
+  await page.route('**' + DATA_INTEGRITY_PATH, route => {
+    instances.push(route.request().method())
+    return route.fulfill({ json: { checkedAt: 123, complete: true, truncated: false, issues: [],
+      domains: [{ domain: 'note', status: 'clean', issueCount: 0 }] } })
+  })
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/note/knowledge-integrity') references.push(request.method())
+  })
+  await page.addInitScript(() => localStorage.setItem('nuvyn.theme', 'system'))
+  await page.setViewportSize({ width: 1280, height: 840 })
+  await page.emulateMedia({ colorScheme: 'light' })
+  await gotoVaultReady(page)
+  const settings = await openIntegritySettings(page)
+  const pairing = settings.getByRole('region', { name: /^(存储配对|Storage pairing)$/ })
+  const instance = settings.getByRole('region', { name: /^(实例完整性|Instance integrity)$/ })
+  const notes = settings.getByRole('region', { name: /^(笔记引用检查|Note reference check)$/ })
+  const inspect = instance.getByRole('button', { name: checkLabel })
+  const reference = notes.getByRole('button', { name: checkLabel })
+  await expect(pairing).toContainText(/所有者接管|Owner enrollment/)
+  expect(instances).toEqual([])
+  expect(references).toEqual([])
+  for (const [width, scheme] of [[1280, 'light'], [430, 'dark']] as const) {
+    await page.setViewportSize({ width, height: 840 })
+    await page.emulateMedia({ colorScheme: scheme })
+    await expect(page.locator('html')).toHaveAttribute('data-theme', scheme)
+    await expect(inspect).toBeVisible()
+    await expect(reference).toBeVisible()
+    expect(await settings.locator('.data-integrity').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    const first = (await inspect.boundingBox())!
+    const second = (await reference.boundingBox())!
+    expect(Math.abs(first.x + first.width - second.x - second.width)).toBeLessThanOrEqual(1)
+  }
+  await inspect.click()
+  await expect(instance).toContainText(/未发现异常|No issues found/)
+  await expect(instance).toContainText(/上次检查|Last checked/)
+  expect(instances).toEqual(['POST'])
+  expect(references).toEqual([])
+  await reference.click()
+  const dialog = page.getByTestId('knowledge-integrity-dialog')
+  await expect(dialog).toBeVisible()
+  expect(instances).toEqual(['POST'])
+  expect(references).toEqual([])
+  await dialog.getByRole('button', { name: start }).click()
+  await expect(dialog).toContainText(/检查基于已保存的笔记版本|The check uses saved versions of your notes/)
+  expect(references).toEqual(['POST'])
+  expect(instances).toEqual(['POST'])
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await expect(reference).toBeFocused()
 })
