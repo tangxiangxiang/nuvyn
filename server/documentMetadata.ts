@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Database as DatabaseT } from 'better-sqlite3'
-import matter from 'gray-matter'
+import matter from './noteFrontmatterParser.js'
 import {
   normalizeAndDedupeTags,
   TagNormalizationError,

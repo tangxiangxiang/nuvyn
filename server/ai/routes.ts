@@ -19,7 +19,7 @@ import { isSpeechVoiceId } from '../../shared/aiProfiles.js'
 //     to the helper in ../index.ts.
 import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
-import matter from 'gray-matter'
+import matter from '../noteFrontmatterParser.js'
 import { getDb } from '../db.js'
 import { getAuthRuntime } from '../auth/runtime.js'
 import {

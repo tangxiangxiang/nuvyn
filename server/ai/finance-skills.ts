@@ -1,4 +1,4 @@
-import matter from 'gray-matter'
+import matter from '../noteFrontmatterParser.js'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import type { Database as DatabaseT } from 'better-sqlite3'

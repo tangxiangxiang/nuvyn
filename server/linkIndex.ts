@@ -21,7 +21,7 @@
 // rebuild in v1; the lazy `getIndex()` on first request handles it.
 
 import { promises as fs } from 'node:fs'
-import matter from 'gray-matter'
+import matter from './noteFrontmatterParser.js'
 import { listPostsFlat } from './tree.js'
 import { CONTENT_DIR, filePathFor } from './paths.js'
 import { resolveWikiTarget } from '../shared/linkResolve.js'
