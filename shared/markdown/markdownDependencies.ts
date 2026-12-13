@@ -62,15 +62,27 @@ const captureDefinition: RuleBlock = (state, startLine, endLine, silent) => {
   const key = keys[0]
   const range = destinations[0]
   if (accepted && key !== undefined && range && refs[key]?.href === range.href) {
-    const prefix = range.source.slice(0, range.start)
-    const line = startLine + prefix.split('\n').length - 1
-    const columnInRule = prefix.length - prefix.lastIndexOf('\n') - 1
-    const offset = state.bMarks[line]! + state.tShift[line]!
+    let line = startLine
+    let offset: number
+    if (range.source === state.src) {
+      // Markdown-it 14.3 scans the full parser buffer. Its destination offset
+      // is absolute in this normalized/masked input, not in the raw Note.
+      while (line + 1 < state.line && state.bMarks[line + 1]! <= range.start) line++
+      offset = range.start
+    } else {
+      // Earlier 14.x versions pass a locally assembled definition string.
+      const prefix = range.source.slice(0, range.start)
+      line += prefix.split('\n').length - 1
+      const column = prefix.length - prefix.lastIndexOf('\n') - 1
+      offset = state.bMarks[line]! + state.tShift[line]! + column
+    }
     const expected = range.source.slice(range.start, range.end)
-    const physicalStart = state.src.lastIndexOf('\n', offset - 1) + 1
-    if (line < state.line && !expected.includes('\n')
-      && state.src.slice(offset + columnInRule, offset + columnInRule + expected.length) === expected) {
-      env.definitions?.set(key, { line, column: offset - physicalStart + columnInRule, expected })
+    const lineStart = state.bMarks[line]!
+    if (line < state.line && offset >= lineStart + state.tShift[line]!
+      && offset + expected.length <= state.eMarks[line]! && !expected.includes('\n')
+      && state.src.slice(offset, offset + expected.length) === expected) {
+      const physicalStart = lineStart === 0 ? 0 : state.src.lastIndexOf('\n', lineStart - 1) + 1
+      env.definitions?.set(key, { line, column: offset - physicalStart, expected })
     }
   }
   return accepted

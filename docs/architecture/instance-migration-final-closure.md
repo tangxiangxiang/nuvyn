@@ -270,3 +270,24 @@ and independent review. Owner-only verification still required:
    the package.
 3. Stage that package into separate, disposable storage and finish the
    Ledger and Diary checks above. Keep the source and NAS untouched.
+
+### Follow-up: CI #576 reference coordinates — Blocked
+
+[CI #576](https://github.com/tangxiangxiang/nuvyn/actions/runs/49065058266)
+was **14/16** at `0b8d3824d67d3c956fdbc85a2e69dffa281b026f`. The unit
+job showed failures in safe Note relocation and Bundle reference rewrites.
+The Chromium Bundle case completed the Note move but stopped before the ZIP
+download. This is a release-blocking product regression, not a runner retry.
+
+Markdown-it 14.3.3's block reference rule uses absolute offsets into its
+normalized parser input; previous versions supplied offsets into a local
+definition string. The mapper now distinguishes these contracts, only walks
+the lines consumed by that definition, and still proves the original raw
+destination bytes before editing. The locked security fixes remain. The
+added regression covers first-definition precedence, a masked directive,
+frontmatter, CRLF and a shared image/link inside a block quote. Before the
+fix, six relocation/Bundle tests reproduced the failure with the published
+markdown-it tarball verified against the lockfile. After the fix, 161 focused
+tests passed with all three updated packages verified against their locked
+tarball integrities. A new exact CI run and the previously recorded Owner
+checks are required before Ready.
