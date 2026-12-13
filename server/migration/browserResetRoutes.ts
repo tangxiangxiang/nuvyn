@@ -7,6 +7,7 @@ import { ApiRequestError } from '../apiErrors.js'
 import { getAuthRuntime } from '../auth/runtime.js'
 import { findSessionById } from '../auth/session.js'
 import { AuthServiceError } from '../auth/service.js'
+import { servingMasterKeySource } from '../storageLayout.js'
 import { BrowserResetPreparation } from './browserResetPreparation.js'
 import { cutoverJournalExists } from './cutoverJournal.js'
 import { checkBrowserRestorePaths } from './cutover.js'
@@ -76,9 +77,7 @@ export function createBrowserResetRoutes(getConfiguration: () => Configuration |
         return c.body(null, 204)
       }
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15 * 60_000)])
-      const source = { ...target, db: auth.db, masterKeyEnv: {
-        NUVYN_MASTER_KEY: env.NUVYN_MASTER_KEY, NUVYN_MASTER_KEY_FILE: env.NUVYN_MASTER_KEY_FILE,
-      } }
+      const source = { ...target, db: auth.db, ...servingMasterKeySource(target, env) }
       const common = { source, owner, sessionValid: valid, signal, env }
       if (request.method === 'PUT') {
         const saved = request.body

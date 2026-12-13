@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process'
 import { lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { resolveExistingMasterKey } from '../ai/settings.js'
+import { captureSourceMasterKey, type SourceMasterKey } from './sourceMasterKey.js'
 import { acquireInstanceWriterOwnership } from '../vaultWriterOwnership.js'
 import { backupDatabase, backupLiveDatabase, DB_NAME, finalizeSnapshotDatabase, SCHEMA_VERSION, validateDatabase, validatePairingCheckpointDatabase } from './database.js'
 import Database, { type Database as DatabaseT } from 'better-sqlite3'
@@ -189,13 +189,15 @@ export async function inspectSnapshotIntegrity(vault: string, data: string, vaul
   }
 }
 
-type SourceRoots = Omit<SnapshotSource, 'offlineConfirmed'>
+export type LiveSnapshotSource = Omit<SnapshotSource, 'offlineConfirmed'> & SourceMasterKey
+type SourceRoots = LiveSnapshotSource
 type CaptureGuard = <T>(work: () => Promise<T>) => Promise<T>
 
 export function captureSnapshot(source: SnapshotSource, workspaceJob: string, signal: AbortSignal, onCaptured?: () => void,
   confirmedPartialIssueIds?: readonly string[]) {
   requireMigration(source.offlineConfirmed, 'offline-confirmation-required')
-  return capture(source, workspaceJob, signal, async work => {
+  const { vault, data, masterKeyEnv } = source
+  return capture({ vault, data, masterKeyEnv }, workspaceJob, signal, async work => {
     let ownership: Awaited<ReturnType<typeof acquireInstanceWriterOwnership>>
     try {
       ownership = await acquireInstanceWriterOwnership(await canonicalDir(source.vault), await canonicalDir(source.data), { refuseExisting: true })
@@ -220,7 +222,7 @@ export function captureLiveSnapshot(source: SourceRoots, db: DatabaseT, workspac
  * export and its partial-package contract do not change.
  */
 export function captureResetLiveSnapshot(
-  source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal, recordSource: () => Promise<void>,
+  source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal, recordSource: (keyFingerprint: string) => Promise<void>,
 ) {
   const guard = connectionGuard(source, db, signal, () => {})
   return capture(source, workspaceJob, signal, guard, undefined, db, undefined, false, recordSource)
@@ -284,7 +286,7 @@ function captureWithConnection(source: SourceRoots, db: DatabaseT, workspaceJob:
     onCaptured, db, confirmedPartialIssueIds, legacyEvidence)
 }
 
-async function captureStorage(source: SourceRoots, workspaceJob: string, signal: AbortSignal, guard: CaptureGuard, liveDb?: DatabaseT, observeSource?: () => Promise<void>) {
+async function captureStorage(source: SourceRoots, workspaceJob: string, signal: AbortSignal, guard: CaptureGuard, liveDb?: DatabaseT, observeSource?: (keyFingerprint: string) => Promise<void>) {
   const job = await canonicalDir(workspaceJob)
   const vault = await canonicalDir(source.vault)
   const data = await canonicalDir(source.data)
@@ -322,29 +324,22 @@ async function captureStorage(source: SourceRoots, workspaceJob: string, signal:
     await copyNodes(data, dataNodes.filter(n => n.name !== DB_NAME && n.name !== DB_NAME + '-wal'
       && n.name !== MASTER_KEY_NAME && n.name !== '.nuvyn' && n.name !== 'cache'), path.join(root, 'data'), signal)
     await copyNodes(vault, vaultNodes, path.join(root, 'vault'), signal)
-    const externalKeyPath = source.masterKeyEnv.NUVYN_MASTER_KEY?.trim() ? null : source.masterKeyEnv.NUVYN_MASTER_KEY_FILE?.trim()
-    const keyFile = externalKeyPath ? path.resolve(externalKeyPath) : null
-    const before = keyFile ? await lstat(keyFile, { bigint: true }).catch(error => {
-      throw new MigrationError('master-key-file-unreadable', { cause: error })
-    }) : undefined
-    requireMigration(!before || before.isFile() && before.nlink === 1n && before.size <= 1024n, 'invalid-master-key-source')
     const keyNode = dataNodes.find(n => n.name === MASTER_KEY_NAME)
     requireMigration(!keyNode || keyNode.stat.size <= 1024n, 'invalid-master-key-source')
-    let key: Buffer | undefined
+    const keySource = captureSourceMasterKey(source, data)
+    const { key } = keySource
     try {
-      key = resolveExistingMasterKey(source.masterKeyEnv, path.join(data, MASTER_KEY_NAME))
       if (key) await writeFile(path.join(root, 'data', MASTER_KEY_NAME), key.toString('base64') + '\n', { mode: 0o600, flag: 'wx' })
     } finally {
       key?.fill(0)
     }
     const verifySourceUnchanged = async () => {
-      if (keyFile && before) assertSameScan([{ name: 'key', kind: 'file', stat: before }],
-        [{ name: 'key', kind: 'file', stat: await lstat(keyFile, { bigint: true }) }])
       assertSameScan(dataNodes, await scan(data, dClass, signal))
       assertSameScan(vaultNodes, await scan(vault, vClass, signal))
       assertSameScan(beforeRoots, await rootGenerations())
+      keySource.assertUnchanged()
     }
-    await observeSource?.()
+    await observeSource?.(keySource.fingerprint)
     await verifySourceUnchanged()
     return { vaultNodes, snapshotAt: new Date().toISOString(), verifySourceUnchanged }
   })
@@ -353,7 +348,7 @@ async function captureStorage(source: SourceRoots, workspaceJob: string, signal:
 
 async function capture(source: SourceRoots, workspaceJob: string, signal: AbortSignal,
   guard: CaptureGuard, onCaptured?: () => void, liveDb?: DatabaseT, confirmedPartialIssueIds?: readonly string[],
-  legacyEvidence = false, observeSource?: () => Promise<void>): Promise<{root: string; manifest: MigrationSnapshot}> {
+  legacyEvidence = false, observeSource?: (keyFingerprint: string) => Promise<void>): Promise<{root: string; manifest: MigrationSnapshot}> {
   const { root, vaultKey, vaultNodes, snapshotAt } = await captureStorage(source, workspaceJob, signal, guard, liveDb, observeSource)
   onCaptured?.()
   signal.throwIfAborted()

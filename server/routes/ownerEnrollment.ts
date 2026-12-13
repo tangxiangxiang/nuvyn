@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { servingMasterKeySource } from '../storageLayout.js'
 import { Hono } from 'hono'
 import { STORAGE_ENROLLMENT_STATUS, STORAGE_ENROLLMENT_BACKUP, STORAGE_ENROLLMENT_APPLY,
   type StorageEnrollmentStatus } from '../../shared/dataIntegrity.js'
@@ -61,9 +62,7 @@ export function createOwnerEnrollmentRoutes(deps = {
       requireMigration(workspace, 'storage-enrollment-unavailable')
       const owner = { user, session }
       const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(15 * 60_000)])
-      const source = { db, vault, data, masterKeyEnv: {
-        NUVYN_MASTER_KEY: process.env.NUVYN_MASTER_KEY, NUVYN_MASTER_KEY_FILE: process.env.NUVYN_MASTER_KEY_FILE,
-      } }
+      const source = { db, vault, data, ...servingMasterKeySource({ vault, data }) }
       const scope = { source, workspace, owner, sessionValid, signal }
       if (c.req.path === STORAGE_ENROLLMENT_APPLY) {
         const id = c.req.header('X-Nuvyn-Enrollment-Id') ?? ''

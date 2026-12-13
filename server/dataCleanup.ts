@@ -20,6 +20,7 @@ import { requireMigration } from './migration/errors.js'
 import type { MigrationWorkspace } from './migration/onlineWorkspace.js'
 import { scanSourceVault } from './migration/snapshot.js'
 import { assertSameScan } from './migration/inventory.js'
+import { servingMasterKeySource } from './storageLayout.js'
 import { withVaultMutation } from './vaultMutation.js'
 
 type Scope = {
@@ -62,9 +63,7 @@ async function observe(scope: Scope, ids: string[], planId: string, deletedAt: n
   requireMigration(db.name === path.join(data, DB_NAME), stale)
   const inventory = await scanSourceVault(vault, signal)
   const before = version(db)
-  const report = await scanDataIntegrityExclusive({ ...source, signal, masterKeyEnv: {
-    NUVYN_MASTER_KEY: process.env.NUVYN_MASTER_KEY, NUVYN_MASTER_KEY_FILE: process.env.NUVYN_MASTER_KEY_FILE,
-  } })
+  const report = await scanDataIntegrityExclusive({ ...source, signal, ...servingMasterKeySource(source) })
   let candidates: CleanupCandidates | undefined
   await captureHistoricalCleanupReview(db, vault, report, signal, value => { candidates = value })
   requireMigration(candidates && version(db) === before, stale)

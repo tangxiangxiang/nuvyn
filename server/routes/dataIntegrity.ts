@@ -5,6 +5,7 @@ import { findSessionById } from '../auth/session.js'
 import { getAuthRuntime } from '../auth/runtime.js'
 import { getDataDir, getDb } from '../db.js'
 import { instanceWriteBarrier } from '../migration/barrier.js'
+import { servingMasterKeySource } from '../storageLayout.js'
 import { CONTENT_DIR } from '../paths.js'
 import { scanDataIntegrityExclusive } from '../dataIntegrity.js'
 import { captureHistoricalCleanupReview, historicalCleanupPage } from '../dataCleanupPreview.js'
@@ -61,10 +62,7 @@ const inspect: Handler<Env> = async c => {
     const result = await instanceWriteBarrier.freeze(signal, async () => {
       const db = getDb()
       const report = await scanDataIntegrityExclusive({
-        db, vault, data, masterKeyEnv: {
-          NUVYN_MASTER_KEY: process.env.NUVYN_MASTER_KEY,
-          NUVYN_MASTER_KEY_FILE: process.env.NUVYN_MASTER_KEY_FILE,
-        }, signal,
+        db, vault, data, ...servingMasterKeySource({ vault, data }), signal,
       })
       return cleanup ? { review: await captureHistoricalCleanupReview(db, vault, report, signal) } : { report }
     })

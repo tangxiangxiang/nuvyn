@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import { constants, promises as fs, type BigIntStats, type Dirent } from 'node:fs'
 import path from 'node:path'
 import type { Database } from 'better-sqlite3'
-import { assertStoredMasterKeyCompatibility, resolveExistingMasterKey } from './ai/settings.js'
+import { assertStoredMasterKeyCompatibility } from './ai/settings.js'
+import { captureSourceMasterKey, type SourceMasterKey } from './migration/sourceMasterKey.js'
 import { isAssetId } from '../shared/assetProtocol.js'
 import { managedNoteImage } from '../shared/managedNoteImage.js'
 import type {
@@ -57,12 +58,11 @@ export async function scanDataIntegrity(options: {
   vault: string
   data: string
   vaultKey?: string
-  masterKeyEnv?: Pick<NodeJS.ProcessEnv, 'NUVYN_MASTER_KEY' | 'NUVYN_MASTER_KEY_FILE'>
   verifyPhysicalIdentity?: boolean
   expectedSchemaVersion?: number
   signal?: AbortSignal
   now?: () => number
-}): Promise<DataIntegrityReport> {
+} & SourceMasterKey): Promise<DataIntegrityReport> {
   const { db, vault, data } = options
   const signal = options.signal ?? new AbortController().signal
   const now = options.now ?? Date.now
@@ -486,8 +486,10 @@ export async function scanDataIntegrity(options: {
   }
   let masterKey: Buffer | undefined
   try {
-    masterKey = resolveExistingMasterKey(options.masterKeyEnv ?? {}, path.join(data, '.nuvyn-master-key'))
+    const keySource = captureSourceMasterKey(options, data)
+    masterKey = keySource.key
     assertStoredMasterKeyCompatibility(db, masterKey)
+    keySource.assertUnchanged()
   } catch {
     add({ domain: 'system', code: 'master-key-unavailable-or-mismatched', status: 'unverified', severity: 'critical', resource: 'master-key', occurrences: 1 })
   } finally {

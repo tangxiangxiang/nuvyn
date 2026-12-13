@@ -20,7 +20,8 @@ import { exportDiagnostic, reportExportFailure, type ExportStage } from './expor
 import { MigrationError, requireMigration } from './errors.js'
 import { acquireOnlineWorkspace, checkOnlineWorkspace, getServingMigrationWorkspace, setServingMigrationWorkspace, type MigrationWorkspace, type SelectedWorkspace } from './onlineWorkspace.js'
 import { exportCapturedPackage } from './package.js'
-import { captureLiveSnapshot, estimateSnapshotPayloadBytes } from './snapshot.js'
+import { servingMasterKeySource } from '../storageLayout.js'
+import { captureLiveSnapshot, estimateSnapshotPayloadBytes, type LiveSnapshotSource } from './snapshot.js'
 import { setupPackages } from './setupPackage.js'
 
 const MAX_BODY = 8192
@@ -113,7 +114,7 @@ function openDownload(file: FileHandle, size: number, signal: AbortSignal, autho
 }
 
 type Dependencies = {
-  source: () => { vault: string; data: string; masterKeyEnv: Pick<NodeJS.ProcessEnv, 'NUVYN_MASTER_KEY' | 'NUVYN_MASTER_KEY_FILE'> }
+  source: () => LiveSnapshotSource
   workDir: () => MigrationWorkspace | undefined
   db: typeof getDb
   startDisabled?: boolean
@@ -164,7 +165,7 @@ export function createOnlineExportRoutes(deps: Dependencies) {
       const result = await instanceWriteBarrier.freeze(signal, async () => {
         const workspacePath = await checkOnlineWorkspace(workspaceConfig, source)
         const [report, payloadBytes, pairing] = await Promise.all([
-          scanDataIntegrityExclusive({ db: deps.db(), vault: source.vault, data: source.data, masterKeyEnv: source.masterKeyEnv, signal }),
+          scanDataIntegrityExclusive({ db: deps.db(), ...source, signal }),
           estimateSnapshotPayloadBytes(source.vault, source.data, signal),
           inspectStoragePairing(deps.db(), source.vault),
         ])
@@ -385,10 +386,10 @@ export function createOnlineExportRoutes(deps: Dependencies) {
 }
 
 export const onlineExports = createOnlineExportRoutes({
-  source: () => ({ vault: CONTENT_DIR, data: getDataDir(), masterKeyEnv: {
-    NUVYN_MASTER_KEY: process.env.NUVYN_MASTER_KEY,
-    NUVYN_MASTER_KEY_FILE: process.env.NUVYN_MASTER_KEY_FILE,
-  } }),
+  source: () => {
+    const roots = { vault: CONTENT_DIR, data: getDataDir() }
+    return { ...roots, ...servingMasterKeySource(roots) }
+  },
   workDir: getServingMigrationWorkspace,
   db: getDb,
   startDisabled: true,

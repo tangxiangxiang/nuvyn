@@ -35,9 +35,13 @@ against the preparation record. This is a private result, not an authorization.
 Internal credentials in a Managed generation are owned by its active Data root.
 The runtime prefers that generation's master key. It may read an earlier key at
 the mount root if no active key exists, preserving existing installations; a
-private candidate never reads that fallback. Explicit externally configured keys
-retain precedence and are not modified. Deployments using an external key do
-not rotate it by resetting an instance.
+private candidate never reads that fallback. Live preflight, snapshot and both
+reset source checks resolve the same effective key. A historical file may be
+selected only for the configured live Managed pair, not an arbitrary offline
+source or restore destination. Snapshots also check selected file identity and
+compare the backup's effective key with the key included in the reset source
+proof. An invalid active file is not treated as absent. Explicit externally
+configured keys retain precedence and are not modified or rotated by reset.
 
 Full migration export already independently verifies the encrypted package before
 publication. The shared saved-file proof checks its bounded byte length and
@@ -79,7 +83,10 @@ through the reverse proxy.
 
 The pre-reset encrypted package must pass the ordinary full-package validator
 and the reselected file must match both size and SHA-256. Only standard Setup
-with the rotated explicit token can acquire the new instance. Full-package
+with the bound explicit token can acquire the new instance. Binding and
+minimum length are verified by the server; rotation is an operator prerequisite,
+not something that the server can attest. Do not change the configured token
+between preparation and successful owner creation. Full-package
 archives remain normal migration packages; reset does not create a package
 version or loosen validation. See [Instance reset user guide](../user-guide/instance-reset.md)
 and [implementation and verification report](instance-reset-closure.md).

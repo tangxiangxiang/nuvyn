@@ -2,22 +2,20 @@ import { createHash } from 'node:crypto'
 import { lstat, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type Database from 'better-sqlite3'
-import { resolveExistingMasterKey } from '../ai/settings.js'
 import { databaseSchemaFingerprint, databaseSchemaObjects } from '../databaseSchema.js'
 import { captureDurableDirectoryIdentity, isDurableDirectoryIdentity } from '../durableDirectoryIdentity.js'
-import { NUVYN_MASTER_KEY_FILE_NAME } from '../technicalNamespace.js'
+import { captureSourceMasterKey } from './sourceMasterKey.js'
 import { DB_NAME } from './database.js'
 import { pairingDatabaseDigest } from './enrollLegacy.js'
 import { requireMigration } from './errors.js'
 import { assertSameScan, copyOrHash, separateRoots } from './inventory.js'
 import { inspectStoragePairing } from './pairing.js'
-import { scanAuthoritativeSourceData, scanSourceVault, type SnapshotSource } from './snapshot.js'
-
-type LiveSource = Omit<SnapshotSource, 'offlineConfirmed'>
+import { scanAuthoritativeSourceData, scanSourceVault, type LiveSnapshotSource } from './snapshot.js'
 
 /** Caller must hold the write barrier or offline writer leases. Logical
  * SQLite rows, not raw WAL/page bytes, survive a clean stop and restart. */
-export async function captureResetSourceProof(source: LiveSource, db: Database.Database, signal: AbortSignal) {
+export async function captureResetSourceProof(source: LiveSnapshotSource, db: Database.Database, signal: AbortSignal,
+  backupKeyFingerprint?: string) {
   const { vault, data } = source
   separateRoots(vault, data)
   const filename = path.join(data, DB_NAME)
@@ -48,13 +46,16 @@ export async function captureResetSourceProof(source: LiveSource, db: Database.D
       digest.update(JSON.stringify(item))
     }
   }
-  const key = resolveExistingMasterKey(source.masterKeyEnv, path.join(data, NUVYN_MASTER_KEY_FILE_NAME))
+  const keySource = captureSourceMasterKey(source, data)
+  const { key } = keySource
   try {
+    requireMigration(backupKeyFingerprint === undefined || backupKeyFingerprint === keySource.fingerprint, 'reset-source-changed')
     digest.update(key ? 'key-present' : 'key-absent')
     if (key) digest.update(key)
   } finally { key?.fill(0) }
   const after = await scan()
   nodes.forEach((items, index) => assertSameScan(items, after[index]!))
   requireMigration(ids === JSON.stringify(await roots()) && database === rows(), 'reset-source-changed')
+  keySource.assertUnchanged()
   return digest.digest('hex')
 }

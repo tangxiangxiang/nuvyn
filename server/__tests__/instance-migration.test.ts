@@ -13,6 +13,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { applyMigrations, LATEST_SCHEMA_VERSION } from '../db.js'
 import { scanDataIntegrity } from '../dataIntegrity.js'
 import { encryptApiKey } from '../ai/keyEncryption.js'
+import { assertStoredMasterKeyCompatibility, resolveExistingMasterKey } from '../ai/settings.js'
 import { createCanonicalEmptyBoardScene } from '../../shared/boardProtocol.js'
 import { SqliteBoardRepository } from '../board/repository.js'
 import { diaryAttachmentCrypto } from '../diaryAccess/attachmentCrypto.js'
@@ -21,6 +22,8 @@ import { diaryLifeCrypto } from '../diaryAccess/lifeCrypto.js'
 import { acquireInstanceWriterOwnership, acquireVaultWriterOwnership } from '../vaultWriterOwnership.js'
 import { captureLegacyCheckpointEvidence, captureLegacyEnrollmentEvidence, captureSnapshot } from '../migration/snapshot.js'
 import * as snapshot from '../migration/snapshot.js'
+import { captureResetSourceProof } from '../migration/resetSourceProof.js'
+import { instanceMasterKeyFiles, resolveManagedStorage, servingMasterKeySource } from '../storageLayout.js'
 import { exportPackage, stagePreEnrollmentBackup, stageRestorePackage, verifyPackage, writePreEnrollmentBackup } from '../migration/package.js'
 import { migrationEligibility } from '../migration/partialIntegrity.js'
 import { checkDatabase, SCHEMA_VERSION, storageTables } from '../migration/database.js'
@@ -61,15 +64,18 @@ async function removeFixtures(roots: string[]) {
 }
 afterEach(() => removeFixtures(temp))
 
-async function fixture(roots = temp, paired = true, version = SCHEMA_VERSION) {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'nuvyn-migration-test-'))
+async function fixture(roots = temp, paired = true, version = SCHEMA_VERSION, managed = false) {
+  const created = await mkdtemp(path.join(os.tmpdir(), 'nuvyn-migration-test-'))
+  const root = managed ? await realpath(created) : created
   roots.push(root)
-  const source = { vault: path.join(root, 'vault'), data: path.join(root, 'data'), masterKeyEnv: {}, offlineConfirmed: true }
+  const managedRoots = managed ? resolveManagedStorage({ NUVYN_STORAGE_LAYOUT: 'managed' }, root) : undefined
+  const source = { vault: managedRoots?.vault ?? path.join(root, 'vault'), data: managedRoots?.data ?? path.join(root, 'data'),
+    masterKeyEnv: {}, offlineConfirmed: true }
   const workspace = path.join(root, 'staging')
   const outputDir = path.join(root, 'output')
   const output = path.join(outputDir, 'instance.nuvyn')
   const filename = path.join(source.data, 'nuvyn.db')
-  await Promise.all([source.vault, source.data, workspace, outputDir].map(dir => mkdir(dir, { mode: 0o700 })))
+  await Promise.all([source.vault, source.data, workspace, outputDir].map(dir => mkdir(dir, { mode: 0o700, recursive: managed })))
   await Promise.all(['inbox', 'archive', 'diary', 'literature'].map(dir => mkdir(path.join(source.vault, dir))))
   await writeFile(filename, migratedDatabaseBytes(version), { flag: 'wx', mode: 0o600 })
   if (paired) {
@@ -78,7 +84,7 @@ async function fixture(roots = temp, paired = true, version = SCHEMA_VERSION) {
     try { await enrollStoragePairing(db, source.vault, source.data, 'new-instance') }
     finally { db.close(); await ownership.release() }
   }
-  return { source, workspace, output, filename }
+  return { root, source, workspace, output, filename }
 }
 const sha = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex')
 
@@ -187,6 +193,51 @@ function allAuthoritativeRows(filename: string) {
 }
 
 describe('Instance Migration Phase 1A', () => {
+  it('captures the effective Managed mount key for encrypted Diary and AI and seals that key in reset source proofs', async () => {
+    const f = await fixture(temp, true, SCHEMA_VERSION, true)
+    await populate(f, 'standard')
+    const env = { NUVYN_STORAGE_LAYOUT: 'managed' }
+    const files = instanceMasterKeyFiles(env, f.root)
+    await rename(files.primary, files.historical!)
+    const source = { ...f.source, ...servingMasterKeySource(f.source, env, f.root) }
+    expect(servingMasterKeySource({ ...f.source, vault: path.join(f.root, 'unrelated') }, env, f.root)
+      .historicalMasterKeyFile).toBeUndefined()
+    const db = new Database(f.filename)
+    const writer = await acquireInstanceWriterOwnership(source.vault, source.data)
+    let proof: string | undefined
+    let backupKeyFingerprint: string | undefined
+    try {
+      const runtimeKey = resolveExistingMasterKey(env, files)!
+      try { expect(() => assertStoredMasterKeyCompatibility(db, runtimeKey)).not.toThrow() }
+      finally { runtimeKey.fill(0) }
+      const report = await scanDataIntegrity({ db, ...source, signal })
+      expect(report.issues.map(issue => issue.code)).not.toContain('master-key-unavailable-or-mismatched')
+      const captured = await snapshot.captureResetLiveSnapshot(source, db, f.workspace, signal, async fingerprint => {
+        backupKeyFingerprint = fingerprint
+        proof = await captureResetSourceProof(source, db, signal, fingerprint)
+      })
+      expect(captured.manifest.entries).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'data/.nuvyn-master-key' })]))
+      expect(proof).toMatch(/^[0-9a-f]{64}$/)
+      expect(await captureResetSourceProof(source, db, signal)).toBe(proof)
+      await writeFile(files.historical!, Buffer.alloc(32, 77).toString('base64') + '\n')
+      expect(await captureResetSourceProof(source, db, signal)).not.toBe(proof)
+      expect(backupKeyFingerprint).toMatch(/^[a-f0-9]{64}$/)
+      await expect(captureResetSourceProof(source, db, signal, backupKeyFingerprint)).rejects.toMatchObject({ code: 'reset-source-changed' })
+    } finally { db.close(); await writer.release() }
+  })
+
+  it('does not inherit the Managed mount key through the offline snapshot API', async () => {
+    const f = await fixture(temp, true, SCHEMA_VERSION, true)
+    await populate(f, 'standard')
+    const env = { NUVYN_STORAGE_LAYOUT: 'managed' }
+    const files = instanceMasterKeyFiles(env, f.root)
+    await rename(files.primary, files.historical!)
+    // Even if a live source is accidentally passed to the offline API, that
+    // API cannot borrow the mount key; it needs an explicit external config.
+    const source = { ...f.source, ...servingMasterKeySource(f.source, env, f.root) }
+    await expect(captureSnapshot(source, f.workspace, signal)).rejects.toMatchObject({ code: 'master-key-unavailable-or-mismatched' })
+  })
+
   it('covers every live table and refuses drift even without a schema-version bump', () => {
     const db = new Database(':memory:')
     try {

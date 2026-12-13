@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
-import { open, unlink } from 'node:fs/promises'
+import { constants, promises as fs } from 'node:fs'
+import { open } from 'node:fs/promises'
 import path from 'node:path'
 import type Database from 'better-sqlite3'
 import { instanceWriteBarrier } from './barrier.js'
@@ -12,10 +12,10 @@ import { requireResetSetupToken, prepareResetCandidate } from './resetCandidate.
 import { checkedResetConfirmation, matchesResetSetup, RESET_PLAN_TTL_MS, resetSetupProof, type ResetConfirmation } from './resetConfirmation.js'
 import { captureResetSourceProof } from './resetSourceProof.js'
 import { ciphertextProof, compareSavedBackup } from './savedBackupProof.js'
-import { captureResetLiveSnapshot, type SnapshotSource } from './snapshot.js'
+import { captureResetLiveSnapshot, type LiveSnapshotSource } from './snapshot.js'
 
 type Scope = {
-  source: Omit<SnapshotSource, 'offlineConfirmed'> & { db: Database.Database; control: string }
+  source: LiveSnapshotSource & { db: Database.Database; control: string }
   owner: { user: number; session: number }
   sessionValid: () => boolean
   authorize: () => Promise<void>
@@ -106,8 +106,8 @@ export class BrowserResetPreparation {
       let sourceProof: string | undefined
       const manifest = await exportCapturedPackage({ workspace: workspace.job, output: filename,
         password: scope.password, signal }, source, dir =>
-        captureResetLiveSnapshot(source, source.db, dir, signal, async () => {
-          sourceProof = await captureResetSourceProof(source, source.db, signal)
+         captureResetLiveSnapshot(source, source.db, dir, signal, async keyFingerprint => {
+           sourceProof = await captureResetSourceProof(source, source.db, signal, keyFingerprint)
         }))
       requireMigration(!isPartialManifest(manifest) && (manifest.version === 3 || manifest.version === 5) && sourceProof,
         'reset-complete-backup-required')
@@ -117,11 +117,14 @@ export class BrowserResetPreparation {
         const expiresAt = Date.now() + RESET_PLAN_TTL_MS
         check()
         const result = await deliver(file, { id: job.id, bytes: backup.bytes, expiresAt, signal })
+        const record = checkedResetConfirmation({ kind: 'reset', id: job.id, expiresAt, owner: job.owner.user,
+          session: job.owner.session, backup, seal: candidate.seal, sourceProof, setupProof: resetSetupProof(env, job.id) })
+        await fs.unlink(filename)
+        // Do not publish a ready plan after an awaited filesystem handoff
+        // if shutdown, session expiry or the request already ended.
         check()
         requireMigration(Date.now() < expiresAt, 'reset-plan-stale')
-        job.record = checkedResetConfirmation({ kind: 'reset', id: job.id, expiresAt, owner: job.owner.user,
-          session: job.owner.session, backup, seal: candidate.seal, sourceProof, setupProof: resetSetupProof(env, job.id) })
-        await unlink(filename)
+        job.record = record
         job.phase = 'ready'
         job.timer = setTimeout(() => {
           if (this.job !== job || job.phase !== 'ready') return

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { randomBytes } from 'node:crypto'
+import { promises as fs } from 'node:fs'
 import Database from 'better-sqlite3'
 import { Hono } from 'hono'
 import { NUVYN_INSTANCE_GENERATION_HEADER } from '../../shared/technicalNamespace.js'
@@ -16,6 +17,7 @@ import { createAuthRuntime, installAuthRuntimeForTesting, resetAuthRuntimeForTes
 import { openApplicationDatabase } from '../db.js'
 import { instanceWriteBarrier, instanceWriteBoundary } from '../migration/barrier.js'
 import { createBrowserResetRoutes } from '../migration/browserResetRoutes.js'
+import { BrowserResetPreparation } from '../migration/browserResetPreparation.js'
 import { runConfirmedBrowserRestore } from '../migration/browserRestoreCandidate.js'
 import { applyPreparedReset } from '../migration/cutover.js'
 import { cutoverPlan } from '../migration/cutoverGate.js'
@@ -79,6 +81,48 @@ describe.skipIf(typeof process.getuid !== 'function')('managed reset candidate',
     await writeFile(path.join(roots.vault, 'inbox', 'unexpected.md'), '# copied from the wrong generation')
     await expect(verifyResetCandidate(roots, candidate.seal, setup, signal))
       .rejects.toMatchObject({ code: 'reset-candidate-changed' })
+  })
+
+  it.runIf(process.platform === 'linux' && !!process.getuid?.())('releases preparation if shutdown begins during the final backup unlink', async () => {
+    const prior = await prepareResetCandidate(job, { vault, data }, setup, signal)
+    const workDir = path.join(root, 'work')
+    const control = path.join(root, 'control')
+    await Promise.all([workDir, control].map(dir => mkdir(dir, { mode: 0o700 })))
+    vi.stubEnv(RESTORE_CONTROL_ENV, control)
+    const db = openApplicationDatabase(path.join(prior.data, DB_NAME))
+    const writer = await acquireInstanceWriterOwnership(prior.vault, prior.data, { refuseExisting: true })
+    const service = new BrowserResetPreparation()
+    const entered = Promise.withResolvers<void>()
+    const proceed = Promise.withResolvers<void>()
+    const unlink = fs.unlink.bind(fs)
+    const spy = vi.spyOn(fs, 'unlink').mockImplementation(async filename => {
+      if (typeof filename === 'string' && path.basename(filename) === 'before-reset.nuvyn') {
+        entered.resolve()
+        await proceed.promise
+      }
+      await unlink(filename)
+    })
+    try {
+      const prepared = service.prepare({
+        source: { ...prior, control, db, masterKeyEnv: {} }, owner: { user: 1, session: 1 },
+        workDir, password: randomBytes(32), externalWritersPaused: true, env: setup, signal,
+        sessionValid: () => true, authorize: async () => {},
+      }, async () => {})
+      await Promise.race([entered.promise, prepared.then(() => { throw new Error('backup unlink was not reached') })])
+      const stopped = service.stop()
+      proceed.resolve()
+      await expect(prepared).rejects.toMatchObject({ name: 'AbortError' })
+      await stopped
+      const workspace = path.join(workDir, 'nuvyn-browser-restore-v1', 'active-job')
+      await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(cutoverJournalExists(control)).resolves.toBe(false)
+    } finally {
+      proceed.resolve()
+      spy.mockRestore()
+      await service.stop()
+      db.close()
+      await writer.release()
+    }
   })
 
   it.runIf(process.platform === 'linux' && !!process.getuid?.())(

@@ -34,3 +34,38 @@ and Actions URL in the delivery result rather than embedding a self-referential 
   startup failures. Old data is retained, not securely erased. Backups remain
   independent and can be staged into fresh supported storage.
 - No main merge, release, production deployment, or access to real data.
+
+## Safety and compatibility follow-up
+
+Baseline for this follow-up: `e2c692e59cead98f1b2c1289a939d47e42b9f686`
+([CI #583](https://github.com/tangxiangxiang/nuvyn/actions/runs/49129173583),
+16/16 passed).
+
+- Reproduced with a synthetic v68 database that had both Standard Diary and
+  AI ciphertext: the runtime could open both using the old Managed mount-root
+  key, while the live snapshot returned `master-key-unavailable-or-mismatched`.
+  Reset source proof also previously ignored a change to that mount-root key.
+- Runtime, live integrity checks, snapshot and reset now share one precedence
+  rule. Only the configured live Managed pair gets the old internal path.
+  Offline sources and private candidates remain explicitly scoped. A bounded,
+  stable-file read rechecks file identity and the effective key; the live reset
+  snapshot and source proof must agree before preparation can finish. Neither
+  the historical file nor externally configured keys are moved or rewritten.
+- The Setup binding verifies the configured explicit token and stops startup on
+  a mismatch when Setup is pending. A new token is an operator prerequisite,
+  not a server assertion of rotation. Existing one-time binding, digest-only
+  persistence and atomic removal at Owner creation are unchanged.
+- A deterministic shutdown test pauses the final temporary backup unlink.
+  The old path published a ready plan after shutdown started. The handoff now
+  rechecks cancellation, session and expiry after the unlink, before publishing
+  the plan. No durable confirmation is written on this path.
+- See [lifecycle design](instance-reset-lifecycle-design.md) for the
+  unimplemented Legacy initialization, Managed adoption and previous-generation
+  finalization recommendations. No new protocol version or database schema
+  was introduced. Exact CI outcome belongs to the resulting commit's Actions run.
+- Local typecheck, production build, and 185 History integration tests passed.
+  The full unit run reported 7,018 passed and nine skipped; two existing
+  subprocess cases could not open a `tsx` IPC pipe in the sandbox. Recovery
+  integration reported 195 passed and 34 real-process cases blocked by the
+  same IPC restriction. Full platform and browser acceptance is delegated to
+  GitHub Actions.
