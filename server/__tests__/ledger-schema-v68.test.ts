@@ -57,11 +57,12 @@ describe('schema 68 reconciliation', () => {
         migrateLedgerIconDefault(db)
         throw new Error('synthetic rollback')
       })()).toThrow('synthetic rollback')
-      expect(db.serialize()).toEqual(before)
+      // Compare SQLite images byte-for-byte without Vitest traversing each byte.
+      expect(db.serialize().equals(before), 'rollback changed database bytes').toBe(true)
       db.exec('CREATE VIEW unexpected_view AS SELECT singleton_id FROM ledger_settings')
       const unknown = db.serialize()
       expect(() => applyMigrations(db)).toThrow('database-structure-mismatch')
-      expect(db.serialize()).toEqual(unknown)
+      expect(db.serialize().equals(unknown), 'rejected migration changed database bytes').toBe(true)
     } finally { db.close() }
   })
 })
