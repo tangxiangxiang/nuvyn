@@ -29,3 +29,18 @@ Docker 的挂载和卷、项目自身 Git 仓库、宿主环境变量以及外�
 
 要恢复此前的数据，请按[实例迁移](instance-migration.md)使用正式完整迁移包和受支持的导入目标。
 缺项包和接管前备份不能用于正式覆盖恢复。重置不会事先验证外部备份，也不承诺恢复未导出的数据。
+
+### Windows 权限诊断
+
+如果网页返回 `dev-reset-windows-acl-unverified`，保留运行 `npm run dev` 的终端中以
+`[nuvyn] instance-reset Windows ACL` 开头的一行。它记录检查阶段、失败原因、异常类型和 HRESULT，
+省略路径、账号 SID 和应用数据。
+
+也可以在项目目录执行以下只读检查。把路径换成运行实例实际 Data 目录下已有的控制目录。
+这条命令只检查目录权限，不会启动服务、安装 ACL 或触发重置。
+
+~~~powershell
+node --import tsx scripts/check-reset-control-acl.ts 'C:\path\to\data\.nuvyn\instance-reset'
+~~~
+
+如果目录尚未创建，使用已报错的启动终端日志进行诊断。保留已有控制目录和事务记录供检查。

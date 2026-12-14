@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, fork, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import os from 'node:os'
@@ -15,6 +15,7 @@ import { registerNoteImage } from '../server/attachments/trash.js'
 import { SqliteBoardRepository } from '../server/board/repository.js'
 import { wrapDiaryDekWithMasterKey, unwrapDiaryDekWithMasterKey } from '../server/diaryAccess/crypto.js'
 import { diaryLifeCrypto } from '../server/diaryAccess/lifeCrypto.js'
+import { checkDatabase } from '../server/migration/database.js'
 import { stageRestorePackage, verifyPackage } from '../server/migration/package.js'
 import { createCanonicalEmptyBoardScene } from '../shared/boardProtocol.js'
 import { verifyWindowsResetDirectory } from '../server/instanceReset/windowsControl.js'
@@ -74,6 +75,50 @@ const auth = (response: Response) => response.headers.getSetCookie()[0]?.split('
 async function stop(app: ReturnType<typeof start>) {
   if (app.child.connected) app.child.send(DEV_STOP)
   assert.equal(await app.exit, 0, app.logs())
+}
+
+async function resetAuthenticated(cookie: string) {
+  const status = await req('/api/auth/status', { headers: { Cookie: cookie } })
+  const generation = status.headers.get('X-Nuvyn-Instance-Generation')
+  assert.ok(generation)
+  const headers = { Cookie: cookie, 'X-Nuvyn-Instance-Generation': generation }
+  const prepared = await req(MIGRATION_OWNER_RESET_PATH, json({ ownerPassword: password, confirmation: 'RESET' }, headers))
+  assert.equal(prepared.status, 201, await prepared.clone().text())
+  const id = (await prepared.json()).id as string
+  const receipt = auth(prepared)
+  const armed = await req(MIGRATION_OWNER_RESET_PATH, {
+    ...json({}, { ...headers, Cookie: cookie + '; ' + receipt, 'X-Nuvyn-Reset-Id': id }), method: 'PUT',
+  })
+  assert.equal(armed.status, 202, await armed.clone().text())
+  return { id, receipt, generation }
+}
+
+async function verifyWindowsControlAcl(control: string) {
+  const probe = path.join(control, 'synthetic-acl-probe')
+  await writeFile(probe, 'fixture', { flag: 'wx' })
+  const change = (outside: boolean) => {
+    const exe = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      '$file = $env:NUVYN_ACL_FIXTURE_FILE',
+      '$acl = [IO.File]::GetAccessControl($file)',
+      '$acl.SetAccessRuleProtection($true, $true)',
+      ...(outside ? [
+        "$everyone = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')",
+        "$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($everyone, 'Read', 'Allow'))",
+      ] : []),
+      '[IO.File]::SetAccessControl($file, $acl)',
+    ].join('\n')
+    execFileSync(exe, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+      env: { ...safeEnv, NUVYN_ACL_FIXTURE_FILE: probe }, timeout: 30_000,
+    })
+  }
+  try {
+    change(false)
+    await verifyWindowsResetDirectory(control)
+    change(true)
+    await assert.rejects(verifyWindowsResetDirectory(control), { code: 'dev-reset-windows-acl-unverified' })
+  } finally { await rm(probe) }
 }
 
 async function exportAndVerify(cookie: string, basename: string) {
@@ -151,8 +196,13 @@ try {
   const git = (at: string, ...args: string[]) => execFileSync('git', ['-C', at, '-c', 'user.name=Fixture',
     '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' }).trim()
   const image = 'attachments/images/' + randomUUID() + '.svg'
+  const recycled = 'attachments/images/' + randomUUID() + '.svg'
+  const trashId = randomUUID()
+  const trashPath = '.nuvyn/attachment-trash/' + trashId + '.svg'
   await mkdir(path.dirname(path.join(vault, image)), { recursive: true })
   await writeFile(path.join(vault, image), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><circle cx="0.5" cy="0.5" r="0.4"/></svg>')
+  const imageContent = await readFile(path.join(vault, image), 'utf8')
+  await writeFile(path.join(vault, recycled), imageContent)
   await writeFile(path.join(vault, 'literature/reset-fixture.md'), '# Reset fixture\n\n![Fixture](/' + image + ')\n')
   git(vault, 'add', 'literature/reset-fixture.md')
   git(vault, 'commit', '-m', 'Synthetic reset fixture')
@@ -163,6 +213,13 @@ try {
   const dek = Buffer.alloc(32, 51)
   try {
     await registerNoteImage(oldDb, vault, image)
+    await registerNoteImage(oldDb, vault, recycled)
+    await mkdir(path.dirname(path.join(vault, trashPath)), { recursive: true })
+    await rename(path.join(vault, recycled), path.join(vault, trashPath))
+    oldDb.prepare(`INSERT INTO attachment_trash
+      SELECT ?, vault_key, path, resource_id, mime_type, byte_size, sha256, dev, ino, mtime, 1, NULL, 'trashed'
+      FROM note_image_identity WHERE path=?`).run(trashId, recycled)
+    oldDb.prepare('DELETE FROM note_image_identity WHERE path=?').run(recycled)
     await writeFile(path.join(data, '.nuvyn-master-key'), master.toString('base64') + '\n', { flag: 'wx', mode: 0o600 })
     const wrap = wrapDiaryDekWithMasterKey(master, dek, diaryId)
     const diary = diaryLifeCrypto(dek, diaryId, () => {})
@@ -171,7 +228,10 @@ try {
     oldDb.exec(`INSERT INTO ledger_settings(singleton_id,base_currency,timezone,created_at,updated_at) VALUES(1,'CNY','Asia/Shanghai',1,1)
       ON CONFLICT(singleton_id) DO UPDATE SET base_currency=excluded.base_currency,timezone=excluded.timezone;
       INSERT INTO ledger_accounts(id,name,type,nature,opening_balance_minor,opening_date,currency,created_at,updated_at)
-      VALUES('fixture-account','Fixture','cash','asset',123456,'2026-01-01','CNY',1,1);`)
+      VALUES('fixture-account','Fixture','cash','asset',123456,'2026-01-01','CNY',1,1);
+      INSERT INTO ledger_transactions(id,type,amount_minor,account_id,occurred_at,adjustment_calculated_balance_minor,
+        adjustment_target_balance_minor,created_at,updated_at)
+      VALUES('fixture-adjustment','adjustment',100,'fixture-account',1,123456,123556,1,1);`)
     new SqliteBoardRepository(oldDb).createBoardWithScene('fixture-board', 'Fixture board', 1, null, createCanonicalEmptyBoardScene())
     oldDb.prepare(`INSERT INTO diary_access_config (id,format_version,access_mode,vault_id,server_wrap_algorithm,
       server_wrap_version,server_wrap_nonce,server_wrapped_dek,server_wrap_tag,created_at,updated_at)
@@ -216,7 +276,7 @@ try {
     const ready = await prepare(password, 'RESET')
     assert.equal(ready.status, 201, await ready.clone().text())
     if (process.platform === 'win32') {
-      await verifyWindowsResetDirectory(resetControlPath(data), false, true, true)
+      await verifyWindowsControlAcl(resetControlPath(data))
     }
     const challenge = await ready.json()
     const blocked = await req(MIGRATION_OWNER_RESET_PATH, {
@@ -309,6 +369,7 @@ try {
   assert.equal((await lstat(data, { bigint: true })).ino, dataIdentity)
   assert.notEqual(await readFile(path.join(vault, '.nuvyn/storage-identity.json'), 'utf8'), originalPair)
   await assert.rejects(lstat(path.join(vault, 'literature/reset-fixture.md')), { code: 'ENOENT' })
+  await assert.rejects(lstat(path.join(vault, trashPath)), { code: 'ENOENT' })
   assert.deepEqual(await (await req('/api/auth/status', { headers: { Cookie: receipt! } })).json(),
     { setupRequired: true, authenticated: false, setupAuthorized: true })
   assert.equal((await req('/api/auth/setup', json({ bootstrapToken: token, username: 'wrong-bootstrap', password }))).status, 401)
@@ -323,25 +384,12 @@ try {
     const installed = await req('/api/auth/setup', json({ bootstrapToken: '', username: 'fresh-owner', password }, { Cookie: receipt! }))
     assert.equal(installed.status, 201, await installed.clone().text())
     assert.ok(installed.headers.getSetCookie().some(value => value.startsWith('nuvyn-in-place-reset-receipt=;')))
-    const replacementAuth = auth(installed)
-    const setupStatus = await req('/api/auth/status', { headers: { Cookie: replacementAuth } })
-    const hint = setupStatus.headers.get('X-Nuvyn-Instance-Generation')
-    assert.ok(hint)
-    const repeatHeaders = { Cookie: replacementAuth, 'X-Nuvyn-Instance-Generation': hint }
-    const second = await req(MIGRATION_OWNER_RESET_PATH, json({ ownerPassword: password, confirmation: 'RESET' }, repeatHeaders))
-    assert.equal(second.status, 201, await second.clone().text())
-    const repeatedId = (await second.json()).id as string
-    const repeatedReceipt = auth(second)
-    const armedAgain = await req(MIGRATION_OWNER_RESET_PATH, {
-      ...json({}, { ...repeatHeaders, Cookie: replacementAuth + '; ' + repeatedReceipt, 'X-Nuvyn-Reset-Id': repeatedId }),
-      method: 'PUT',
-    })
-    assert.equal(armedAgain.status, 202, await armedAgain.clone().text())
+    const repeated = await resetAuthenticated(auth(installed))
     await awaitState(app, async () => {
-      const outcome = await req(MIGRATION_RESTORE_STATUS_PATH, { headers: { 'X-Nuvyn-Restore-Id': repeatedId } })
+      const outcome = await req(MIGRATION_RESTORE_STATUS_PATH, { headers: { 'X-Nuvyn-Restore-Id': repeated.id } })
       return outcome.ok && (await outcome.json()).result === 'reset'
     })
-    assert.notEqual((await req('/api/auth/status', { headers: { Cookie: repeatedReceipt } })).headers.get('X-Nuvyn-Instance-Generation'), hint)
+    assert.notEqual((await req('/api/auth/status', { headers: { Cookie: repeated.receipt } })).headers.get('X-Nuvyn-Instance-Generation'), repeated.generation)
     assert.equal((await lstat(vault, { bigint: true })).ino, vaultIdentity)
     assert.equal((await lstat(data, { bigint: true })).ino, dataIdentity)
   }
@@ -356,11 +404,17 @@ try {
   const restoredVault = path.join(restored.directory, 'vault')
   const restoredData = path.join(restored.directory, 'data')
   assert.equal(git(restoredVault, 'rev-parse', 'HEAD'), historyHead)
+  assert.equal(await readFile(path.join(restoredVault, trashPath), 'utf8'), imageContent)
+  assert.equal(await readFile(path.join(restoredVault, 'literature/reset-fixture.md'), 'utf8'), '# Reset fixture\n\n![Fixture](/' + image + ')\n')
   const restoredDb = new Database(path.join(restoredData, 'nuvyn.db'), { readonly: true, fileMustExist: true })
   try {
+    checkDatabase(restoredDb)
+    assert.equal(restoredDb.prepare("SELECT title FROM documents WHERE path='literature/reset-fixture'").pluck().get(), 'Reset fixture')
     assert.equal(restoredDb.prepare("SELECT opening_balance_minor FROM ledger_accounts WHERE id='fixture-account'").pluck().get(), 123456)
+    assert.equal(restoredDb.prepare("SELECT amount_minor FROM ledger_transactions WHERE id='fixture-adjustment'").pluck().get(), 100)
     assert.equal(restoredDb.prepare("SELECT title FROM boards WHERE id='fixture-board'").pluck().get(), 'Fixture board')
     assert.equal(restoredDb.prepare('SELECT path FROM note_image_identity').pluck().get(), image)
+    assert.equal(restoredDb.prepare("SELECT path FROM attachment_trash WHERE id=? AND state='trashed'").pluck().get(trashId), recycled)
     const wrap = restoredDb.prepare('SELECT * FROM diary_access_config WHERE id=1').get() as {
       vault_id: string; server_wrap_nonce: Buffer; server_wrapped_dek: Buffer; server_wrap_tag: Buffer
     }
@@ -382,6 +436,15 @@ try {
   const again = await exportAndVerify(auth(login), 'after-restore.nuvyn')
   assert.deepEqual(again.manifest.pairing, first.manifest.pairing)
   assert.equal(again.manifest.historyVaultId, first.manifest.historyVaultId)
+  step = 'reset the restored and re-exported instance'
+  const restoredReset = await resetAuthenticated(auth(login))
+  await awaitState(app, async () => {
+    const status = await req('/api/auth/status', { headers: { Cookie: restoredReset.receipt } })
+    if (!status.ok || status.headers.get('X-Nuvyn-Instance-Generation') === restoredReset.generation) return false
+    const result = await status.json()
+    return result.setupRequired && result.setupAuthorized && !result.authenticated
+  })
+  await assert.rejects(lstat(path.join(restoredVault, 'literature/reset-fixture.md')), { code: 'ENOENT' })
   await stop(app)
   console.log('DEV_IN_PLACE_RESET_EXPORT ' + JSON.stringify({ firstBytes: first.bytes, restoredBytes: again.bytes,
     verifyBeforeAndAfter: true, restoredDiaryLedgerBoardNoteAttachmentHistory: true }))

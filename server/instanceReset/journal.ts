@@ -3,7 +3,7 @@ import { link, lstat, open, realpath, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { syncRestoreDirectory } from '../migration/cutoverJournal.js'
-import { verifyWindowsResetDirectory } from './windowsControl.js'
+import { verifyResetControl } from './control.js'
 import { requireMigration } from '../migration/errors.js'
 import { resetPhases, type ResetPhase } from './forward.js'
 
@@ -36,13 +36,6 @@ export async function inspectResetJournal(control: string) {
   return info
 }
 
-async function checkControl(control: string) {
-  const info = await lstat(control)
-  requireMigration(info.isDirectory() && await realpath(control) === control, 'reset-control-unverified')
-  if (process.platform === 'win32') await verifyWindowsResetDirectory(control)
-  else requireMigration(info.uid === process.getuid?.() && (info.mode & 0o077) === 0, 'reset-control-unverified')
-}
-
 function configure(db: Database.Database) {
   db.pragma('trusted_schema = OFF')
   db.pragma('synchronous = EXTRA')
@@ -54,7 +47,7 @@ function configure(db: Database.Database) {
 export async function openResetJournal(control: string, create = false) {
   let info = await inspectResetJournal(control)
   if (!info && !create) return undefined
-  await checkControl(control)
+  await verifyResetControl(control)
   const filename = path.join(control, name)
   if (!info && create) {
     const stage = path.join(control, 'reset-journal-' + randomUUID())
