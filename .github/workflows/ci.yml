@@ -58,7 +58,9 @@ jobs:
         run: npm ci
 
       - name: Run unit suite
-        run: npm run test:unit
+        # This lane also runs real SQLite and durable filesystem fixtures.
+        # Bound worker contention without changing coverage or test deadlines.
+        run: npm run test:unit -- --maxWorkers=50%
 
   integration-history:
     runs-on: ubuntu-latest

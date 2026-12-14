@@ -926,12 +926,16 @@ describe('Diary task API', () => {
     const ids: string[] = []
     await auth.runtime.diaryAccess.withBodyOperation(auth.session.id, capability, operation => {
       const store = diaryTaskStore(db, auth.userId, operation)
-      for (let index = 0; index < total; index += 1) {
-        const id = randomUUID()
-        ids.push(id)
-        store.putTask(id, { title: `Status ${index}`, description: '', startDate: null, startTime: null, dueDate: '2026-11-18', dueTime: null }, 0)
-        if (index % 2 === 1) store.completeTask(id, 1)
-      }
+      // Preserve real encrypted rows and revision updates without flushing
+      // hundreds of separate SQLite transactions just to seed the fixture.
+      db.transaction(() => {
+        for (let index = 0; index < total; index += 1) {
+          const id = randomUUID()
+          ids.push(id)
+          store.putTask(id, { title: `Status ${index}`, description: '', startDate: null, startTime: null, dueDate: '2026-11-18', dueTime: null }, 0)
+          if (index % 2 === 1) store.completeTask(id, 1)
+        }
+      })()
     })
 
     const openFirstResponse = await request('GET', '/tasks/list?status=open')
