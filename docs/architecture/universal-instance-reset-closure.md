@@ -52,3 +52,59 @@ startup fence active before even opening SQLite, including after a mixed-root
 interruption. The same isolated transaction and fault cases must pass there
 before exposing the button. Do not move on to Legacy Docker or alter the
 existing Managed policy based on the Linux lab result alone.
+
+## Phase A1: native evidence in the compatibility matrix
+
+Baseline: `0775eef3ca7836f0ef215e29b0ea383317d41925` ([CI #589](https://github.com/tangxiangxiang/nuvyn/actions/runs/49190559974)).
+The existing compatibility matrix runs the filesystem probe on Ubuntu
+(Node 22), Windows (Node 24) and macOS (Node 24). Ubuntu additionally runs
+the six process-kill cutover cases and the existing Managed regressions.
+The A1 run for the exact commit is listed in the PR checks:
+[validation PR #10](https://github.com/tangxiangxiang/nuvyn/pull/10/checks).
+The native step prints an `A1_NATIVE` evidence record, not a blanket
+platform-support result.
+
+| Facility | Native result recorded by the probe / acceptance boundary |
+| --- | --- |
+| Vite and resource lifetime | An actual isolated Vite child registers a file in its watcher; it opens SQLite/WAL plus Note and Git-index handles, and executes Git. The parent confirms an active writer excludes another writer, waits for shutdown and process exit, and checks the last committed WAL row in a separately opened checkpoint. This does not exercise the production Vite plugin or Windows descendant-process management. |
+| Paths and moves | Check both root identities survive same-volume renames; reject a nonempty destination, escaping symlink or junction, overlapping roots, and case collisions on a case-sensitive fixture. Case-insensitive filesystems must resolve the alias to the same file. The probe does not use a second volume. |
+| Permission and contention | POSIX verifies owner and private mode plus an actual denied write. Windows reports the checkpoint DACL's inheritance protection, ownership and number of allow rules outside current user/SYSTEM/Administrators, and asserts that an exclusive handle held by another process blocks rename until released. An inherited ACL is evidence, not authorization. Directory access boundaries still need a protected, independently verified Windows checkpoint before product use. |
+| Publication | Flush file data, create the journal name by hard link, reject republishing without replacing it, and check bytes and inode. Directory fsync must succeed on the probed POSIX platform; known Windows open/sync limitations are explicitly reported, not treated as a completed flush. A file flush and hard-link success do not prove power-loss durability. |
+| Linux crash recovery | Keep the same six checkpoints, check the normal startup fence, and replay recovery twice before verifying the resulting pair. Non-Linux probes do not invoke the Linux transaction or change its platform gate. |
+
+Local A1 recheck (native Linux, Node 24.24.0): the Vite/WAL checkpoint and
+filesystem probe passed; directory sync succeeded. All six process-kill
+cases passed with repeat recovery. In the mixed-root case, replacing the
+Vault with an unknown directory blocked recovery without altering that
+directory or the Data tree. Reinstating the original fixture identity
+allowed the real recovery to complete.
+
+Native Windows/APFS results must be read from the exact A1 runner logs before
+claiming acceptance. The probe does not cover every reparse tag, Windows
+symlink privilege configurations, separate physical volumes, or power loss;
+unverified paths and layouts remain ineligible. If Windows cannot provide
+durable directory publication, evaluate a single independently durable
+generation selector pointing to **already verified and retained** roots,
+instead of relaxing the two-root rename journal. Do not call the alternatives
+durable until interrupted publication and recovery have been proved on the
+target filesystem.
+
+### A2 implementation boundary
+
+Keep `npm run dev` as the entry point and have a lightweight parent own an
+external control lease for the full lifetime. Start Vite as a direct Node
+child with IPC and without a shell. An authenticated, explicitly authorized
+request must be durably bound to the exact Vault/Data identities and current
+instance before the child drains. Audit of `server/vite-plugin.ts`: its current
+`server.close()` drains migration work, stops periodic maintenance, closes
+Vite and releases the writer lease; it does not explicitly close SQLite.
+For A2, close SQLite after draining and before releasing the lease, and wait
+for child exit rather than only an IPC acknowledgment. Treat a still-running
+Git subprocess, denied move or changed source identity as a stop condition.
+Use a bounded graceful handshake on Windows rather than treating the
+emulated POSIX signal as a successful drain. Verify the checkpoint after
+shutdown, then make the proven platform replacement while still holding the
+external lease. On restart, resolve any outstanding intent and prove the pair
+**before** Vite can open SQLite. Only a proven committed new pair can proceed
+to the existing Setup flow. No A2 launcher, API, or production behavior was
+changed in A1.

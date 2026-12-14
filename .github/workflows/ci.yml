@@ -218,6 +218,13 @@ jobs:
         if: runner.os == 'Windows'
         run: node --import tsx scripts/migration-vite-export-smoke.mjs
 
+      - name: Probe native development reset filesystem and Vite shutdown
+        run: node --import tsx scripts/dev-reset-isolated-prototype.ts --filesystem-probe
+
+      - name: Kill and recover isolated development reset at all six boundaries
+        if: runner.os == 'Linux'
+        run: node --import tsx scripts/dev-reset-isolated-prototype.ts
+
       - name: Validate isolated cutover and crash recovery
         if: runner.os == 'Linux'
         run: node node_modules/vitest/vitest.mjs run --maxWorkers=1 server/__tests__/migration-cutover.test.ts
