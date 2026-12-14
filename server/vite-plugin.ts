@@ -2,7 +2,7 @@ import { prepareStoragePairingForStartup } from './migration/pairing.js'
 import { migrationControlPath, resolveManagedStorage } from './storageLayout.js'
 import { MIGRATION_SETUP_PATH } from '../shared/instanceMigration.js'
 import { acquireRuntimeInstanceWriterOwnership } from './migration/cutoverRuntime.js'
-import { isOnlineExportControl } from './migration/barrier.js'
+import { instanceWriteBarrier, isOnlineExportControl } from './migration/barrier.js'
 import { startOnlineExportServing, stopOnlineExportServing } from './migration/routes.js'
 import { DEFAULT_MIGRATION_WORKSPACE, recoverOnlineWorkspace, selectMigrationWorkspace } from './migration/onlineWorkspace.js'
 import { recoverNoteBatch } from './routes/noteBatch.js'
@@ -15,10 +15,13 @@ import { pipeline } from 'node:stream/promises'
 import dotenv from 'dotenv'
 dotenv.config({ override: true })
 import type { Plugin } from 'vite'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { bindDevSupervisorShutdown } from './devSupervisorLifecycle.js'
+import { waitForGitProcesses } from './history/git.js'
 import app from './index.ts'
 import { CONTENT_DIR } from './paths.ts'
 import { ensureInitialFolders } from './seed.ts'
-import { getDataDir, getDatabasePath, getDb } from './db.ts'
+import { closeDb, getDataDir, getDatabasePath, getDb } from './db.ts'
 import { loadAuthConfig } from './auth/config.ts'
 import { instanceGenerationMeta } from './auth/instanceGeneration.js'
 import { getAuthRuntime, initializeAuthRuntime } from './auth/runtime.ts'
@@ -94,8 +97,9 @@ export function serverPlugin(): Plugin {
         await recoverOnlineWorkspace(workspace, { vault: CONTENT_DIR, data: getDataDir() })
         startOnlineExportServing(workspace)
         stopLedgerMaintenance = startLedgerRecycleBinMaintenance(getDb())
-        server.middlewares.use(async (req, res, next) => {
-          if (!req.url?.startsWith('/api/')) return next()
+        const pendingApi = new Set<Promise<void>>()
+        let stopping = false
+        const handleApi = async (req: IncomingMessage, res: ServerResponse) => {
           const url = `http://localhost${req.url}`
           const headers = new Headers()
           for (const [k, v] of Object.entries(req.headers)) {
@@ -142,30 +146,45 @@ export function serverPlugin(): Plugin {
           } else {
             res.end()
           }
-        })
-        let draining: Promise<void> | undefined
-        const drain = () => draining ??= stopOnlineExportServing()
-        const closeVite = typeof server.close === 'function' ? server.close.bind(server) : async () => {}
-        let closing: Promise<void> | undefined
-        // Vite's own SIGTERM path exits as soon as server.close() resolves.
-        // Make that promise include draining and lease release as well.
-        server.close = () => closing ??= (async () => {
-          stopLedgerMaintenance?.()
-          await drain()
-          await closeVite()
-          if (!await writerOwnership.release()) throw new Error('Instance writer ownership could not be released')
-        })()
-        const removeSignalHandlers = installVaultWriterShutdownHandlers(writerOwnership, () => server.close())
-        server.httpServer?.once('close', () => {
-          stopLedgerMaintenance?.()
-          removeSignalHandlers()
-          void drain().then(() => writerOwnership.release()).catch(() => {
-            console.error('[nuvyn] instance writers did not drain; retained writer ownership')
+        }
+        server.middlewares.use((req, res, next) => {
+          if (!req.url?.startsWith('/api/')) return next()
+          if (stopping) {
+            res.writeHead(503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+            res.end(JSON.stringify({ code: 'instance-maintenance-busy', error: 'The development service is stopping.' }))
+            return
+          }
+          const request = handleApi(req, res)
+          pendingApi.add(request)
+          void request.then(() => pendingApi.delete(request), error => {
+            pendingApi.delete(request)
+            next(error)
           })
         })
+
+        const closeVite = server.close.bind(server)
+        let closing: Promise<void> | undefined
+        let removeShutdown = () => {}
+        server.close = () => closing ??= (async () => {
+          stopping = true
+          instanceWriteBarrier.closeAdmission()
+          stopLedgerMaintenance?.()
+          // Include API maintenance requests that bypass the writer barrier.
+          // Do not release the SQLite handle or lease while they are running.
+          await Promise.allSettled(pendingApi)
+          await stopOnlineExportServing()
+          await closeVite()
+          await waitForGitProcesses()
+          closeDb()
+          if (!await writerOwnership.release()) throw new Error('Instance writer ownership could not be released')
+        })().finally(() => removeShutdown())
+        removeShutdown = bindDevSupervisorShutdown(() => server.close())
+          ?? installVaultWriterShutdownHandlers(writerOwnership, () => server.close())
       } catch (error) {
         stopLedgerMaintenance?.()
         await stopOnlineExportServing()
+        await waitForGitProcesses()
+        closeDb()
         await writerOwnership.release()
         throw error
       }

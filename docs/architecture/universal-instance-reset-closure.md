@@ -130,3 +130,35 @@ tested `55230a6c6b0de6db45f45370a6b57b4b2f0fcb36`.
 
 These were same-volume probes. No A1 result enables Windows or macOS
 online reset or proves cross-volume or power-loss durability.
+
+## A2 increment: common startup and shutdown only
+
+This increment deliberately has **no reset intent, storage replacement,
+automatic reset restart, or Setup handoff**. The existing owner reset endpoint
+still reports `reset-unsupported-storage` in the development smoke.
+
+- `npm run dev` launches a direct Node child running Vite's own CLI, with
+  inherited logs/stdin and existing arguments. The supervisor sends a stop
+  notification over private IPC, waits for real child exit, and does not
+  classify forced termination or a nonzero exit as graceful shutdown.
+- In the Vite plugin, shutdown stops new writes and API admissions, stops
+  Ledger maintenance and drains already admitted API requests and migration
+  work. Vite closes its HTTP listeners/watcher, directly managed Git processes
+  reach their close events, then SQLite explicitly closes before storage
+  writer leases are released. This does not prove containment of arbitrary
+  detached external processes.
+- The isolated smoke starts real Vite with an explicit host, port and config,
+  creates a synthetic Owner and Note, verifies watcher invalidation and
+  rejects a competing writer. It stops via IPC, verifies lease release and
+  persistent SQLite data, restarts the same fixture and tests POSIX SIGINT
+  where applicable. Windows uses the IPC stop route, not simulated SIGINT.
+- The local Linux smoke and `npm run dev -- --version` were exercised. The
+  three-platform matrix runs the same smoke; platform results must be read
+  from that commit's actual jobs. This increment does not certify an external
+  control lease for a future offline transaction, Windows checkpoint ACL,
+  a durable cross-platform selector, or complete Windows/macOS reset.
+
+Keep later destructive operations off until the corresponding platform
+storage, checkpoint, authentication and startup-fence requirements are
+actually satisfied. Development CI runs asynchronously; complete green CI
+remains required before merging or release.

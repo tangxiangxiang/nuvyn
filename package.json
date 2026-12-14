@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node --import tsx scripts/dev-supervisor.ts",
     "build": "vue-tsc -b && vite build",
     "typecheck:client": "vue-tsc --noEmit -p tsconfig.app.json",
     "typecheck:server": "tsc --noEmit -p tsconfig.server.json",

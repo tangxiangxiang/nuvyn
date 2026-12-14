@@ -218,6 +218,9 @@ jobs:
         if: runner.os == 'Windows'
         run: node --import tsx scripts/migration-vite-export-smoke.mjs
 
+      - name: Exercise supervised Vite start and graceful shutdown
+        run: node --import tsx scripts/dev-supervisor-smoke.ts
+
       - name: Probe native development reset filesystem and Vite shutdown
         run: node --import tsx scripts/dev-reset-isolated-prototype.ts --filesystem-probe
 

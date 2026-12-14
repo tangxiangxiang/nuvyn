@@ -234,6 +234,13 @@ function appendCapped(current: string, chunk: string): string {
   return current + chunk.slice(0, remaining)
 }
 
+// A cancelled request may reject before Git has actually closed its pipes.
+const activeGit = new Set<Promise<void>>()
+
+export async function waitForGitProcesses(): Promise<void> {
+  while (activeGit.size) await Promise.all(activeGit)
+}
+
 /**
  * Run a git subcommand. Resolves with the captured output; rejects
  * only on spawn failure (no shell escaping concerns, args are passed
@@ -254,6 +261,9 @@ export function run(
       windowsHide: true,
       env: options.env ? { ...process.env, ...options.env } : process.env,
     })
+    const closed = new Promise<void>(resolve => child.once('close', () => resolve()))
+    activeGit.add(closed)
+    void closed.then(() => activeGit.delete(closed))
     let stdout = ''
     let stderr = ''
     let settled = false
