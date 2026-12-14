@@ -3,7 +3,7 @@ import { lstat, readdir, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type { Database } from 'better-sqlite3'
 import { isLegacyDiaryRegistrationIssue, type DataIntegrityReport, type HistoricalCleanupPreview } from '../shared/dataIntegrity.js'
-import { DIARY_ROOT, diaryDateFromPath } from '../shared/diaryProtocol.js'
+import { DIARY_ROOT } from '../shared/diaryProtocol.js'
 import { attachmentVaultKey } from './attachments/storageIdentity.js'
 import { validateArchive, type Registration } from './dataCleanupArchive.js'
 import { readCleanupNote, type ArchivedNote } from './dataCleanupNotes.js'
@@ -113,25 +113,13 @@ export async function cleanupCandidates(db: Database, vault: string, report: Dat
     if (ambiguous) continue
     const note = readCleanupNote(db, logical, item.legacyDiary)
     if (!note) continue
-    let currentDay: unknown
     if (item.legacyDiary) {
-      const date = diaryDateFromPath(logical)
-      if (!date) continue
       if (uncertainDiaryReferences) {
         item.legacyDiaryProtection = 'references-unverified'
         continue
       }
-      // Corroborate a current Owner Diary date without reading plaintext.
-      // This record is not proof that a historical body was imported.
-      currentDay = db.prepare(`SELECT d.owner_user_id, d.version, d.updated_at, c.vault_id
-        FROM diary_days d JOIN auth_instance a ON a.id=1 AND a.owner_user_id=d.owner_user_id
-        JOIN diary_access_config c ON c.id=1
-        WHERE d.date=? AND typeof(d.encrypted_fields)='blob'
-          AND hex(substr(d.encrypted_fields, 1, 1))='01' AND length(d.encrypted_fields) BETWEEN 30 AND 65536`).get(date)
-      if (!currentDay) {
-        item.legacyDiaryProtection = 'day-unverified'
-        continue
-      }
+      // Only the obsolete Note registration is archived. An encrypted Diary entry
+      // for the date is neither required nor evidence about the old Markdown.
       const diaryParent = inventory.find(node => portableKey(node.name) === portableKey(DIARY_ROOT))
       if (diaryParent && (diaryParent.name !== DIARY_ROOT || diaryParent.kind !== 'directory')) continue
       if (!inventory.some(node => node.name === '.git' && node.kind === 'directory')) continue
@@ -163,8 +151,7 @@ export async function cleanupCandidates(db: Database, vault: string, report: Dat
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
-    item.selection = digest(JSON.stringify([binding, target.identities, missing, note,
-      ...(item.legacyDiary ? [currentDay] : [])]))
+    item.selection = digest(JSON.stringify([binding, target.identities, missing, note]))
     result.notes.set(item.selection, note)
   }
   return result

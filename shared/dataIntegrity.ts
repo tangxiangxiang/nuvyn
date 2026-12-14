@@ -8,7 +8,7 @@ export interface HistoricalCleanupPreview {
   legacyDiaryOnly?: true
   missingNotes: { total: number; items: Array<{
     resource: string; tagCount: number; selection?: string; recoverable?: boolean; legacyDiary?: true
-    legacyDiaryProtection?: 'body-present' | 'day-unverified' | 'history-present' | 'references-unverified'
+    legacyDiaryProtection?: 'body-present' | 'history-present' | 'references-unverified'
   }> }
   foreignImages: { total: number; items: Array<{
     selection?: string

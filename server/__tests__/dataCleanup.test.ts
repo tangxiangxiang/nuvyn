@@ -233,7 +233,7 @@ async function fixture(protectedRows: boolean) {
 it('cleans a full reviewed batch, restores it independently and verifies complete export', () => fixture(false), 90000)
 it('keeps overlapping identities and migration blockers after cleanup', () => fixture(true), 90000)
 
-it('archives only eligible legacy Diary registrations before ordinary cleanup can proceed', async () => {
+it('archives a legacy Diary Note registration without a same-date Diary entry', async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'nuvyn-diary-registration-cleanup-')))
   vault = path.join(root, 'vault')
   data = path.join(root, 'data')
@@ -246,10 +246,9 @@ it('archives only eligible legacy Diary registrations before ordinary cleanup ca
   const dek = Buffer.alloc(32, 27)
   const vaultId = 'synthetic-diary'
   const eligible = 'diary/2000-04-04'
-  const noDay = 'diary/2026-11-03'
-  const existing = 'diary/2026-11-04'
+  const withDay = 'diary/2026-11-02'
+  const existing = 'diary/2026-11-03'
   const historical = 'diary/2026-11-05'
-  const date = eligible.slice('diary/'.length)
   await Promise.all([data, workspace, path.join(vault, 'diary'), path.join(vault, 'inbox')]
     .map(dir => mkdir(dir, { mode: 0o700, recursive: true })))
   const lease = await acquireInstanceWriterOwnership(vault, data)
@@ -284,17 +283,18 @@ it('archives only eligible legacy Diary registrations before ordinary cleanup ca
       VALUES (1,1,'standard',?,'aes-256-gcm',1,?,?,?,1,1)`).run(vaultId, wrap.nonce, wrap.wrappedDek, wrap.tag)
     const addDay = db.prepare('INSERT INTO diary_days VALUES(?,?,?,1,1,1)')
     const encrypt = diaryLifeCrypto(dek, vaultId, () => {})
-    for (const day of [date, historical.slice('diary/'.length)]) {
+    for (const day of [withDay, historical].map(name => name.slice('diary/'.length))) {
       addDay.run(auth.userId, day, encrypt.encrypt({ entries: ['synthetic Diary text'] },
         JSON.stringify([auth.userId, 'day', day, 1])))
     }
     const diaryState = () => db.prepare('SELECT * FROM diary_days ORDER BY date').all()
     const originalDiary = diaryState()
+    expect(db.prepare('SELECT 1 FROM diary_days WHERE date=?').get(eligible.slice('diary/'.length))).toBeUndefined()
     await enrollStoragePairing(db, vault, data, 'new-instance')
     await git('init')
     await ensureNuvynVaultId(vault)
     const add = db.prepare('INSERT INTO documents(id,path,title,mood,created_at,updated_at) VALUES(?,?,?,?,1,2)')
-    for (const [id, name] of [['eligible', eligible], ['no-day', noDay], ['existing', existing], ['git', historical], ['ordinary', 'inbox/gone']]) {
+    for (const [id, name] of [['eligible', eligible], ['with-day', withDay], ['existing', existing], ['git', historical], ['ordinary', 'inbox/gone']]) {
       add.run(id, name, name, id === 'eligible' ? 'happy' : null)
     }
     await writeFile(path.join(vault, existing + '.md'), '# Existing legacy file')
@@ -315,17 +315,18 @@ it('archives only eligible legacy Diary registrations before ordinary cleanup ca
     } finally { db.prepare("DELETE FROM documents WHERE id='unrelated-invalid'").run() }
     let review = await preview()
     const items = () => review.missingNotes.items
-    expect(review).toMatchObject({ complete: true, legacyDiaryOnly: true, protectedCount: 4 })
+    expect(review).toMatchObject({ complete: true, legacyDiaryOnly: true, protectedCount: 3 })
     expect(items()).toEqual(expect.arrayContaining([
       expect.objectContaining({ resource: eligible + '.md', selection: expect.any(String), legacyDiary: true }),
-      expect.objectContaining({ resource: noDay + '.md', legacyDiaryProtection: 'day-unverified' }),
+      expect.objectContaining({ resource: withDay + '.md', selection: expect.any(String), legacyDiary: true }),
       expect.objectContaining({ resource: existing + '.md', legacyDiaryProtection: 'body-present' }),
       expect.objectContaining({ resource: historical + '.md', legacyDiaryProtection: 'history-present' }),
     ]))
     const legacyRow = db.prepare("SELECT * FROM documents WHERE id='eligible'").get()
-    const selected = items().filter(i => i.selection)
-    expect(selected.map(i => i.resource)).toEqual([eligible + '.md'])
-    const planned = await post(CLEANUP_PLAN, { reviewId: review.reviewId, ids: selected.map(i => i.selection) })
+    const selectable = items().filter(i => i.selection)
+    expect(selectable.map(i => i.resource).sort()).toEqual([eligible + '.md', withDay + '.md'])
+    const selected = selectable.find(i => i.resource === eligible + '.md')!
+    const planned = await post(CLEANUP_PLAN, { reviewId: review.reviewId, ids: [selected.selection] })
     expect(planned.status).toBe(200)
     const plan = await planned.json()
     expect(plan).toMatchObject({ notes: 1, legacyDiaryNotes: 1, images: 0 })
@@ -352,7 +353,7 @@ it('archives only eligible legacy Diary registrations before ordinary cleanup ca
     try { expect(copy.prepare("SELECT * FROM documents WHERE id='eligible'").get()).toEqual(legacyRow) }
     finally { copy.close() }
     review = await preview()
-    expect(items().some(i => i.selection)).toBe(false) // Other critical rows remain protected; no broad unlock.
+    expect(items().filter(i => i.selection).map(i => i.resource)).toEqual([withDay + '.md'])
   } finally {
     master.fill(0); dek.fill(0)
     setServingMigrationWorkspace(undefined)
