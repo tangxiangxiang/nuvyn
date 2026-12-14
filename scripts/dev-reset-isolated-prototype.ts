@@ -176,8 +176,12 @@ async function child(mode: string, root: string, name: string, token: string, st
 
 async function windowsAccessProbe(base: string, source: string) {
   const env = { ...cleanEnv, NUVYN_LAB_DIRECTORY: path.join(base, 'checkpoint'), NUVYN_LAB_FILE: source }
+  // Windows PowerShell cannot load the runner's mismatched Security
+  // module. Read the same real ACL via .NET Framework, not an estimate.
   const script = `$ErrorActionPreference = 'Stop'
-    $acl = Get-Acl -LiteralPath $env:NUVYN_LAB_DIRECTORY
+    $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
+    $sections = [Security.AccessControl.AccessControlSections]::Access -bor [Security.AccessControl.AccessControlSections]::Owner
+    $acl = [IO.Directory]::GetAccessControl($env:NUVYN_LAB_DIRECTORY, $sections)
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
     $trust = @($identity.User.Value, 'S-1-5-18', 'S-1-5-32-544')
@@ -213,9 +217,10 @@ async function windowsAccessProbe(base: string, source: string) {
     await assert.rejects(rename(source, source + '-occupied'), { code: /^(EPERM|EACCES|EBUSY)$/ })
     assert.ok((await lstat(source)).isFile())
   } finally {
-    proc.stdin.end('\n')
-    assert.equal(await exited, 0)
+    if (!proc.stdin.destroyed) proc.stdin.end('\n')
+    await exited
   }
+  assert.equal(await exited, 0)
   await rename(source, source + '-released')
   await rename(source + '-released', source)
   return { windowsAclObservation: observation, exclusiveHandleBlocksRename: true }

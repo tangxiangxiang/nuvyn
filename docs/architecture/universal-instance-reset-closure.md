@@ -108,3 +108,25 @@ external lease. On restart, resolve any outstanding intent and prove the pair
 **before** Vite can open SQLite. Only a proven committed new pair can proceed
 to the existing Setup flow. No A2 launcher, API, or production behavior was
 changed in A1.
+
+### A1 runner evidence: CI #590
+
+[Run #590](https://github.com/tangxiangxiang/nuvyn/actions/runs/49192046776)
+tested `55230a6c6b0de6db45f45370a6b57b4b2f0fcb36`.
+
+- Ubuntu Node 22 passed the native probe and all six crash boundaries.
+  Identity replacement was rejected without modifying either store.
+  Directory fsync succeeded and the fixture filesystem was case-sensitive.
+- macOS Node 24 passed native Vite shutdown, WAL/checkpoint validation,
+  identity and rename checks, POSIX permissions, link rejection,
+  create-only publication and directory fsync. The fixture was
+  case-insensitive. This job did not execute a storage transaction.
+- Windows Node 24 reached the ACL step, where Windows PowerShell failed to
+  load its `Microsoft.PowerShell.Security` module. It did not establish
+  ACL, exclusive-handle, or journal durability evidence. The lab now uses
+  .NET Framework's `Directory.GetAccessControl` to query the same real ACL
+  without that module, while preserving the original assertions and
+  separately reporting inheritance. Native re-verification is required.
+
+These were same-volume probes. No A1 result enables Windows or macOS
+online reset or proves cross-volume or power-loss durability.
