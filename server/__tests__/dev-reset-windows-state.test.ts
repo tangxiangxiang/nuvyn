@@ -6,7 +6,7 @@ import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   deleteWindowsResetRecord, initializeWindowsResetState, publishWindowsResetRecord,
-  readWindowsResetRecord, readWindowsResetSelection, selectWindowsResetGeneration, windowsResetRoots,
+  readWindowsResetRecord, readWindowsResetSelection, selectWindowsResetGeneration, windowsResetMasterKeyFingerprint, windowsResetRoots,
 } from '../migration/devResetWindows.js'
 
 const fixtures: string[] = []
@@ -48,6 +48,18 @@ describe('Windows reset selector and control records', () => {
     await rename(selector, selector + '.held')
     await expect(readWindowsResetSelection(root, control)).rejects.toMatchObject({ code: 'ENOENT' })
     await expect(lstat(selector)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('refuses a changed or missing active master key', async () => {
+    const { next } = await fixture()
+    const filename = path.join(next.data, '.nuvyn-master-key')
+    await writeFile(filename, Buffer.alloc(32, 37).toString('base64'))
+    const expected = windowsResetMasterKeyFingerprint({}, next.data)
+    expect(windowsResetMasterKeyFingerprint({}, next.data, expected)).toBe(expected)
+    await writeFile(filename, Buffer.alloc(32, 38).toString('base64'))
+    expect(() => windowsResetMasterKeyFingerprint({}, next.data, expected)).toThrow('dev-reset-active-master-key-mismatch')
+    await rm(filename)
+    expect(() => windowsResetMasterKeyFingerprint({}, next.data, expected)).toThrow('dev-reset-active-master-key-mismatch')
   })
 
   it('rejects extra schema objects and only removes an exact unarmed record', async () => {

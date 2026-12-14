@@ -26,6 +26,7 @@ import { instanceWriteBarrier } from './barrier.js'
 import {
   deleteWindowsResetRecord, initializeWindowsResetState, publishWindowsResetRecord, readWindowsResetRecord,
   readWindowsResetSelection, selectWindowsResetGeneration, syncWindowsResetFiles, verifyWindowsResetDirectory,
+  windowsResetMasterKeyFingerprint,
 } from './devResetWindows.js'
 
 export const DEV_RESET_ROOT = 'NUVYN_DEV_RESET_ROOT'
@@ -46,7 +47,7 @@ type Roots = { vault: string; data: string }
 export type DevelopmentResetProfile = { root: string; project: string; roots: Roots; control: string; work: string; env: NodeJS.ProcessEnv }
 type Intent = { version: 1; id: string; project: string; root: string; supervisor: string; expiresAt: number;
   owner: number; session: number; sourceProof: string; setupProof: string; previousPairing: string; previousHistory: string; handoff?: 'browser' }
-type Prepared = { id: string; sourceProof: string; checkpoint: { seal: string; database: string; pairing: string; history: string }; candidateSeal: string; nextPairing: string; nextHistory: string }
+type Prepared = { id: string; sourceProof: string; checkpoint: { seal: string; database: string; pairing: string; history: string }; candidateSeal: string; nextPairing: string; nextHistory: string; nextMasterKey?: string }
 
 function windowsFixture(root: string, env: NodeJS.ProcessEnv) {
   return process.platform === 'win32' && env.NUVYN_DEV_RESET_WINDOWS_TEST === '1' && path.basename(root) === 'profile'
@@ -281,7 +282,9 @@ async function readPrepared(p: DevelopmentResetProfile, intent: Intent): Promise
   const raw = await readControl(p, PREPARED, 8192)
   requireMigration(raw, 'dev-reset-checkpoint-unavailable')
   const prepared = JSON.parse(raw) as Prepared
-  requireMigration(prepared?.id === intent.id && Object.keys(prepared).length === 6
+  const windows = process.platform === 'win32'
+  requireMigration(prepared?.id === intent.id && Object.keys(prepared).length === (windows ? 7 : 6)
+    && (windows ? typeof prepared.nextMasterKey === 'string' && digest.test(prepared.nextMasterKey) : prepared.nextMasterKey === undefined)
     && prepared.sourceProof === intent.sourceProof && digest.test(prepared.candidateSeal)
     && prepared.checkpoint && Object.keys(prepared.checkpoint).length === 4
     && digest.test(prepared.checkpoint.seal) && digest.test(prepared.checkpoint.database)
@@ -356,6 +359,8 @@ export async function applyDevelopmentReset(p: DevelopmentResetProfile, lease: V
     await publishControl(p, PREPARED, JSON.stringify({
       id, sourceProof: intent.sourceProof, checkpoint, candidateSeal: candidate.seal,
       nextPairing: candidate.pairing.id, nextHistory: candidate.historyId,
+      ...(process.platform === 'win32' ? { nextMasterKey: windowsResetMasterKeyFingerprint(
+        servingMasterKeySource(candidate, env), candidate.data) } : {}),
     } satisfies Prepared))
     await interrupt?.('checkpoint')
     return { root: candidate.root, seal: candidate.seal, owner: intent.owner, session: intent.session,
@@ -412,6 +417,8 @@ export async function recoverDevelopmentProfile(p: DevelopmentResetProfile, leas
       const env = await intentSetupEnv(p, intent)
       requireMigration(intent.setupProof === resetSetupProof(env, intent.id), 'dev-reset-setup-token-mismatch')
       if (windows) {
+        requireMigration(prepared.nextMasterKey, 'dev-reset-checkpoint-invalid')
+        windowsResetMasterKeyFingerprint(servingMasterKeySource(p.roots, env), p.roots.data, prepared.nextMasterKey)
         // The complete pre-start candidate bytes must still match after
         // selector commit. Later application writes legitimately alter them.
         const boot = await readControl(p, FIRST_BOOT, 64)

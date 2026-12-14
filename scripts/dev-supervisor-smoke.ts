@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, fork } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import os from 'node:os'
@@ -396,6 +396,21 @@ try {
           servers.delete(failedBoot)
         } finally { await new Promise<void>(resolve => occupied.close(() => resolve())) }
         console.log('A2_DEV_RESET_FAULT ' + JSON.stringify({ point: 'replacement-vite-bind-failed', retry: 'required' }))
+        if (windowsReset) {
+          // The previous failed bind has already verified the first-boot
+          // seal. Losing the key now must still fail on subsequent startup.
+          const selected = await readWindowsResetSelection(profileRoot, control)
+          const key = path.join(selected.roots.data, '.nuvyn-master-key')
+          const saved = key + '.held'
+          await rename(key, saved)
+          try {
+            const noKey = start(port, true)
+            assert.equal((await noKey.exited).code, 1, noKey.logs())
+            assert.match(noKey.logs(), /dev-reset-active-master-key-mismatch/)
+            servers.delete(noKey)
+            await assert.rejects(lstat(key), { code: 'ENOENT' })
+          } finally { await rename(saved, key) }
+        }
       }
       app = start(port, true)
     }

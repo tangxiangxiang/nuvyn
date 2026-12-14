@@ -5,6 +5,7 @@ import { promisify } from 'node:util'
 import Database from 'better-sqlite3'
 import { MigrationError, requireMigration } from './errors.js'
 import { assertSameScan, sameStat, scan } from './inventory.js'
+import { captureSourceMasterKey, type SourceMasterKey } from './sourceMasterKey.js'
 
 const run = promisify(execFile)
 const stateName = 'development-reset.sqlite'
@@ -225,4 +226,15 @@ export async function syncWindowsResetFiles(root: string, signal: AbortSignal) {
     } finally { await fd.close() }
   }
   assertSameScan(entries, await scan(root, () => 'keep', signal))
+}
+
+/** The new owner's instance may legitimately change its database after the
+ * first boot. It must never regenerate a lost DEK-wrapping key on restart. */
+export function windowsResetMasterKeyFingerprint(source: SourceMasterKey, data: string, expected?: string) {
+  const captured = captureSourceMasterKey(source, data)
+  try {
+    requireMigration(captured.key && (!expected || captured.fingerprint === expected), 'dev-reset-active-master-key-mismatch')
+    captured.assertUnchanged()
+    return captured.fingerprint
+  } finally { captured.key?.fill(0) }
 }
