@@ -14,7 +14,7 @@ import { acquireOnlineWorkspace, type MigrationWorkspace } from './onlineWorkspa
 import { writePreEnrollmentBackup } from './package.js'
 import { enrollStoragePairing, inspectStoragePairing } from './pairing.js'
 import { ciphertextProof, compareSavedBackup } from './savedBackupProof.js'
-import { captureLegacyCheckpointEvidence, captureQuiescedLegacyCheckpoint, type SnapshotSource } from './snapshot.js'
+import { captureOwnerEnrollmentCheckpoint, captureQuiescedOwnerEnrollmentCheckpoint, type SnapshotSource } from './snapshot.js'
 
 const TTL_MS = 15 * 60_000
 type Scope = {
@@ -26,7 +26,7 @@ type Scope = {
   workspace: MigrationWorkspace
 }
 
-type Capture = Awaited<ReturnType<typeof captureLegacyCheckpointEvidence>>
+type Capture = Awaited<ReturnType<typeof captureOwnerEnrollmentCheckpoint>>
 function capturedDatabaseDigest(capture: Capture, signal: AbortSignal) {
   const db = new Database(path.join(capture.root, 'data', DB_NAME), { readonly: true, fileMustExist: true })
   try {
@@ -87,7 +87,7 @@ export class OwnerEnrollmentPreparation {
     try {
       await workspace.clean()
       await mkdir(workspace.job, { mode: 0o700 })
-      const capture = await captureLegacyCheckpointEvidence(source, source.db, workspace.job, signal)
+      const capture = await captureOwnerEnrollmentCheckpoint(source, source.db, workspace.job, signal)
       const database = capturedDatabaseDigest(capture, signal)
       const filename = path.join(workspace.job, 'checkpoint.nuvyn-enrollment-backup')
       await writePreEnrollmentBackup(capture, filename, workspace.job, scope.password, signal)
@@ -135,7 +135,7 @@ export class OwnerEnrollmentPreparation {
         check()
         requireMigration(await rootProof(source) === expected.roots, 'source-changed')
         requireMigration((await inspectStoragePairing(source.db, source.vault)).state === 'unpaired', 'storage-pairing-not-unpaired')
-        const observed = await captureQuiescedLegacyCheckpoint(source, source.db, workspace.job, signal)
+        const observed = await captureQuiescedOwnerEnrollmentCheckpoint(source, source.db, workspace.job, signal)
         requireMigration(payloadDigest(observed) === expected.payload
           && capturedDatabaseDigest(observed, signal) === expected.database, 'source-changed')
         const identity = await enrollStoragePairing(source.db, source.vault, source.data, 'owner-enrolled', undefined, {

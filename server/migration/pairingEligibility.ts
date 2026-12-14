@@ -1,4 +1,5 @@
 import type { DataIntegrityIssue, DataIntegrityReport } from '../../shared/dataIntegrity.js'
+import { isManagedDiaryPath } from '../../shared/diaryProtocol.js'
 import { requireMigration } from './errors.js'
 import { missingResourceInventoryPath } from './resourceInventoryPath.js'
 
@@ -29,11 +30,21 @@ const missingReferences = new Set([
 
 /** This only qualifies reported health findings for exact evidence comparison.
  * It cannot prove provenance or replace file, database or transaction checks. */
-export function requirePairingEligibility(report: DataIntegrityReport): readonly DataIntegrityIssue[] {
+export function requirePairingEligibility(report: DataIntegrityReport, scope: 'historical-evidence' | 'owner-enrollment') {
   requireMigration(report.complete && !report.truncated, 'storage-pairing-inspection-incomplete')
   const missing: DataIntegrityIssue[] = []
+  const legacyDiaryRegistrations: string[] = []
   for (const issue of report.issues) {
     const key = issue.domain + ':' + issue.code
+    // Owner enrollment preserves these exact old Note rows as evidence,
+    // whether the old payload still exists or not. It is not a migration or
+    // a judgment that the Diary data was successfully imported.
+    if (scope === 'owner-enrollment' && key === 'note:document-path-invalid'
+      && issue.status === 'mismatched' && issue.severity === 'critical'
+      && issue.occurrences === 1 && isManagedDiaryPath(issue.resource)) {
+      legacyDiaryRegistrations.push(issue.resource)
+      continue
+    }
     if (issue.severity === 'missing-data' && issue.status === 'missing' && confirmedMissing.has(key)
       && missingResourceInventoryPath(issue)) {
       missing.push(issue)
@@ -42,5 +53,5 @@ export function requirePairingEligibility(report: DataIntegrityReport): readonly
     requireMigration(issue.severity === 'informational' && (retainedFindings.has(key + ':' + issue.status)
       || issue.status === 'missing' && missingReferences.has(key)), 'storage-pairing-integrity-blocked')
   }
-  return missing
+  return { missing, legacyDiaryRegistrations }
 }

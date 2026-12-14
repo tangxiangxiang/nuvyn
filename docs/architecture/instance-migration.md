@@ -580,6 +580,14 @@ A changed or expired plan requires another backup. A valid plan reuses the
 existing durable pairing journal; crash recovery preserves its original ID
 and origin. Enrollment itself does not modify business records.
 
+Owner-enrollment backup and recheck can preserve obsolete Note registrations for
+exact, valid `diary/YYYY-MM-DD` paths. The original rows and integrity findings
+remain in the archive, and any existing Markdown is kept in the verified file
+inventory. A missing body is not reconstructed, and this is not evidence that
+the day was imported. Invalid dates, other invalid paths, ambiguous filenames
+and unsafe filesystem objects remain blocked. This exception does not apply to
+historical evidence enrollment, full/partial migration or cleanup.
+
 An Owner enrollment records `owner-enrolled`, not `verified-backup`. A
 verified migration from that origin is version 5 (complete) or version 6
 (partial); versions 1–4 retain their existing interpretation. Version 6

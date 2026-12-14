@@ -8,6 +8,10 @@ const missingNote: DataIntegrityIssue = {
   status: 'missing', severity: 'missing-data', occurrences: 1,
 }
 const healthy: DataIntegrityReport = { checkedAt: 0, complete: true, truncated: false, domains: [], issues: [] }
+const legacyDiary: DataIntegrityIssue = {
+  ...missingNote, code: 'document-path-invalid', resource: 'diary/2000-02-29',
+  status: 'mismatched', severity: 'critical',
+}
 
 describe('migration integrity eligibility', () => {
   it('allows only complete export for healthy data or non-blocking reference diagnostics', () => {
@@ -48,7 +52,9 @@ describe('migration integrity eligibility', () => {
 describe('pairing inspection eligibility', () => {
   it('retains recognized missing files without changing migration policy', () => {
     const report = { ...healthy, issues: [missingNote] }
-    expect(requirePairingEligibility(report)).toEqual([missingNote])
+    expect(requirePairingEligibility(report, 'historical-evidence')).toEqual({
+      missing: [missingNote], legacyDiaryRegistrations: [],
+    })
     expect(migrationEligibility(report)).toMatchObject({ completeExportAvailable: false, partialExportAvailable: true })
   })
 
@@ -58,10 +64,29 @@ describe('pairing inspection eligibility', () => {
     { ...missingNote, resource: 'inbox/con.md' },
     { ...missingNote, domain: 'attachments', code: 'trashed-image-missing' } as const,
   ])('fails closed for $code ($resource, $status)', issue => {
-    expect(() => requirePairingEligibility({ ...healthy, issues: [issue] })).toThrow('storage-pairing-integrity-blocked')
+    for (const scope of ['historical-evidence', 'owner-enrollment'] as const) {
+      expect(() => requirePairingEligibility({ ...healthy, issues: [issue] }, scope)).toThrow('storage-pairing-integrity-blocked')
+    }
   })
 
   it.each([{ complete: false }, { truncated: true }])('rejects an incomplete pairing inspection: %j', fields => {
-    expect(() => requirePairingEligibility({ ...healthy, ...fields })).toThrow('storage-pairing-inspection-incomplete')
+    expect(() => requirePairingEligibility({ ...healthy, ...fields }, 'historical-evidence')).toThrow('storage-pairing-inspection-incomplete')
   })
+
+  it('retains an exact legacy Diary registration only for current-owner enrollment', () => {
+    const report = { ...healthy, issues: [legacyDiary, missingNote] }
+    expect(requirePairingEligibility(report, 'owner-enrollment')).toEqual({
+      missing: [missingNote], legacyDiaryRegistrations: [legacyDiary.resource],
+    })
+    expect(() => requirePairingEligibility(report, 'historical-evidence')).toThrow('storage-pairing-integrity-blocked')
+    expect(() => requireMigrationEligibility(report)).toThrow('migration-integrity-blocked')
+  })
+
+  it.each(['diary/2001-02-29', 'diary/2020-01-01.md', 'diary/../2020-01-01',
+    'diary/sub/2020-01-01', 'diary\\2020-01-01', 'Diary/2020-01-01', 'ledger/2020-01-01'])(
+    'keeps blocking other invalid paths during Owner enrollment: %s', resource => {
+      const report = { ...healthy, issues: [{ ...legacyDiary, resource }] }
+      expect(() => requirePairingEligibility(report, 'owner-enrollment')).toThrow('storage-pairing-integrity-blocked')
+    },
+  )
 })

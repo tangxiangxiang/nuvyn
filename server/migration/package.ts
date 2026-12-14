@@ -14,7 +14,7 @@ import { supportsMigrationSchemaVersion } from '../databaseSchema.js'
 import { validateArchivedPairingCheckpointDatabase } from './database.js'
 import { MAX_BYTES, MAX_ENTRIES, MAX_MANIFEST_BYTES, canonicalDir, portableKey, requireCapacity, safeName, separateRoots } from './inventory.js'
 import { MigrationError, requireMigration } from './errors.js'
-import { type captureLegacyCheckpointEvidence, captureSnapshot, classifyPackagePath, inspectSnapshotIntegrity, inspectSnapshotPairing, validateHistory, validateSnapshot } from './snapshot.js'
+import { type captureOwnerEnrollmentCheckpoint, captureSnapshot, classifyPackagePath, inspectSnapshotIntegrity, inspectSnapshotPairing, validateHistory, validateSnapshot } from './snapshot.js'
 import { requirePairingEligibility } from './pairingEligibility.js'
 import type { DataIntegrityReport } from '../../shared/dataIntegrity.js'
 import type { MigrationSnapshot, SnapshotSource } from './snapshot.js'
@@ -390,7 +390,7 @@ type PreEnrollmentBackup = Omit<ManifestBase, 'format' | 'packageId' | 'snapshot
   format: typeof PRE_ENROLLMENT_FORMAT; version: 1
   findings: ReturnType<typeof enrollmentFindings>
 }
-type LegacyCapture = Awaited<ReturnType<typeof captureLegacyCheckpointEvidence>>
+type LegacyCapture = Awaited<ReturnType<typeof captureOwnerEnrollmentCheckpoint>>
 
 function enrollmentFindings(report: DataIntegrityReport) {
   return report.issues.map(({ domain, code, resource, status, severity, occurrences }) =>
@@ -423,10 +423,11 @@ async function verifyPreEnrollmentInJob(filename: string, job: string, root: str
   const vault = path.join(root, 'vault'), data = path.join(root, 'data')
   requireMigration(!await inspectSnapshotPairing(vault, data), 'storage-pairing-not-unpaired')
   const integrity = await inspectSnapshotIntegrity(vault, data, manifest.sourceVaultKey, signal, manifest.schemaVersion)
-  const missing = requirePairingEligibility(integrity)
+  const { missing, legacyDiaryRegistrations } = requirePairingEligibility(integrity, 'owner-enrollment')
   requireMigration(JSON.stringify(enrollmentFindings(integrity)) === JSON.stringify(manifest.findings),
     'pre-enrollment-backup-findings-mismatch')
-  await validateArchivedPairingCheckpointDatabase(data, manifest.entries, manifest.sourceVaultKey, manifest.hiddenDirectoryBindings, missing, manifest.schemaVersion)
+  await validateArchivedPairingCheckpointDatabase(data, manifest.entries, manifest.sourceVaultKey,
+    manifest.hiddenDirectoryBindings, missing, manifest.schemaVersion, legacyDiaryRegistrations)
   requireMigration(await validateHistory(root, manifest.entries, signal) === manifest.historyVaultId, 'history-vault-id-mismatch')
   return manifest
 }
@@ -435,7 +436,7 @@ async function verifyPreEnrollmentInJob(filename: string, job: string, root: str
  * migration and never use a newly created backup as historical evidence. */
 export async function writePreEnrollmentBackup(capture: LegacyCapture, output: string, job: string, password: Buffer, signal: AbortSignal) {
   const { root, entries, integrity, schemaVersion, vaultKey, historyVaultId, hiddenDirectoryBindings } = capture
-  requirePairingEligibility(integrity)
+  requirePairingEligibility(integrity, 'owner-enrollment')
   const manifest: PreEnrollmentBackup = { format: PRE_ENROLLMENT_FORMAT, version: 1, schemaVersion,
     sourceVaultKey: vaultKey, historyVaultId, hiddenDirectoryBindings, entries, findings: enrollmentFindings(integrity) }
   const parent = await canonicalDir(job)

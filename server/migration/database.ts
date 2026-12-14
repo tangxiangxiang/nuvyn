@@ -5,12 +5,13 @@ import path from 'node:path'
 import { assertStoredMasterKeyCompatibility, resolveExistingMasterKey } from '../ai/settings.js'
 import { SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_MAXMEM } from '../auth/password.js'
 import { managedNoteImage } from '../../shared/managedNoteImage.js'
+import { DIARY_ROOT, isManagedDiaryPath } from '../../shared/diaryProtocol.js'
 import {
   CANONICAL_SCHEMA_FINGERPRINT, databaseSchemaFingerprint, databaseSchemaObjects,
   LATEST_SCHEMA_VERSION, supportsMigrationSchemaVersion,
 } from '../databaseSchema.js'
 import { requireMigration } from './errors.js'
-import { safeName } from './inventory.js'
+import { portableKey, safeName } from './inventory.js'
 import type { Entry, Node } from './inventory.js'
 import { missingResourceInventoryPath, type InventoryResourceFinding } from './resourceInventoryPath.js'
 
@@ -133,9 +134,10 @@ export async function validateDatabase(
  * legacy foreign registrations or retained live session/receipt records. */
 export function validatePairingCheckpointDatabase(
   data: string, entries: Entry[], physical: SourceProof, declaredMissing: readonly InventoryResourceFinding[], schemaVersion: number,
+  legacyDiaryRegistrations: readonly string[] = [],
 ) {
   return validateStorageDatabase(data, entries, physical.vaultKey, {
-    kind: 'pairing-checkpoint', physical, declaredMissing, schemaVersion,
+    kind: 'pairing-checkpoint', physical, declaredMissing, schemaVersion, legacyDiaryRegistrations,
   })
 }
 
@@ -143,16 +145,16 @@ export function validatePairingCheckpointDatabase(
  * inodes aren't source inodes. Creation must use validatePairingCheckpointDatabase. */
 export function validateArchivedPairingCheckpointDatabase(
   data: string, entries: Entry[], vaultKey: string, expectedHidden: HiddenDirectoryBinding[],
-  declaredMissing: readonly InventoryResourceFinding[], schemaVersion: number,
+  declaredMissing: readonly InventoryResourceFinding[], schemaVersion: number, legacyDiaryRegistrations: readonly string[],
 ) {
   return validateStorageDatabase(data, entries, vaultKey, {
-    kind: 'pairing-checkpoint', expectedHidden, declaredMissing, schemaVersion,
+    kind: 'pairing-checkpoint', expectedHidden, declaredMissing, schemaVersion, legacyDiaryRegistrations,
   })
 }
 
 type DatabaseValidation = { schemaVersion: number } & (
   | { kind: 'package'; physical?: SourceProof; expectedHidden?: HiddenDirectoryBinding[]; declaredMissing: readonly InventoryResourceFinding[] }
-  | ({ kind: 'pairing-checkpoint'; declaredMissing: readonly InventoryResourceFinding[] }
+  | ({ kind: 'pairing-checkpoint'; declaredMissing: readonly InventoryResourceFinding[]; legacyDiaryRegistrations: readonly string[] }
     & ({ physical: SourceProof; expectedHidden?: never } | { physical?: never; expectedHidden: HiddenDirectoryBinding[] })))
 
 async function validateStorageDatabase(data: string, entries: Entry[], vaultKey: string, policy: DatabaseValidation): Promise<HiddenDirectoryBinding[]> {
@@ -186,9 +188,27 @@ async function validateStorageDatabase(data: string, entries: Entry[], vaultKey:
       bindings.push([row.device, row.inode, row.birthtime_ns, (physical ? physicalDirectories.get(key) : locations.get(key)) ?? null])
     }
     if (!physical) requireMigration(locations.size === bindings.length, 'unexpected-directory-binding')
+    const legacy = new Set(policy.kind === 'pairing-checkpoint' ? policy.legacyDiaryRegistrations : [])
+    if (policy.kind === 'pairing-checkpoint') requireMigration(legacy.size === policy.legacyDiaryRegistrations.length,
+      'invalid-legacy-diary-registration')
+    const portableEntries = legacy.size ? new Map(entries.map(entry => [portableKey(entry.name), entry])) : undefined
+    const diaryRoot = 'vault/' + DIARY_ROOT
     for (const { path: logicalPath } of db.prepare('SELECT path FROM documents').iterate() as Iterable<{path: string}>) {
-      fileEntry(index, 'vault/' + logicalPath + '.md', allowedMissing, usedMissing)
+      const filename = 'vault/' + logicalPath + '.md'
+      if (legacy.delete(logicalPath)) {
+        requireMigration(isManagedDiaryPath(logicalPath), 'invalid-legacy-diary-registration')
+        safeName(filename)
+        const body = portableEntries!.get(portableKey(filename))
+        const root = portableEntries!.get(portableKey(diaryRoot))
+        requireMigration((!root || root.name === diaryRoot && root.kind === 'directory')
+          && (!body || body.name === filename && body.kind === 'file'), 'invalid-legacy-diary-registration')
+        // Exact existing content is part of the checked inventory, and an
+        // absent file is never synthesized. Preserve the registration itself.
+        continue
+      }
+      fileEntry(index, filename, allowedMissing, usedMissing)
     }
+    requireMigration(legacy.size === 0, 'invalid-legacy-diary-registration')
     if (policy.kind === 'package') {
       requireMigration(!db.prepare('SELECT 1 FROM auth_sessions WHERE revoked_at IS NULL LIMIT 1').get()
         && !db.prepare('SELECT 1 FROM note_import_receipts LIMIT 1').get(), 'migration-session-still-active')

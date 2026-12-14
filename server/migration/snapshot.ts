@@ -236,27 +236,33 @@ export function captureLegacyEnrollmentEvidence(source: SourceRoots, db: Databas
 /** Offline evidence, not a package candidate; the caller holds both writer
  * leases and must compare it to a separately trusted checkpoint. */
 export async function captureLegacyCheckpointEvidence(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal) {
-  return captureCheckpoint(source, db, workspaceJob, signal, connectionGuard(source, db, signal, () => {}))
+  return captureCheckpoint(source, db, workspaceJob, signal, connectionGuard(source, db, signal, () => {}), 'historical-evidence')
+}
+
+export function captureOwnerEnrollmentCheckpoint(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal) {
+  return captureCheckpoint(source, db, workspaceJob, signal, connectionGuard(source, db, signal, () => {}), 'owner-enrollment')
 }
 
 /** Enrollment commit already holds the write barrier across both evidence
  * collection and journal publication. Acquiring it again would self-deadlock. */
-export function captureQuiescedLegacyCheckpoint(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal) {
+export function captureQuiescedOwnerEnrollmentCheckpoint(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal) {
   return captureCheckpoint(source, db, workspaceJob, signal, async work => {
     requireMigration(await realpath(db.name) === path.join(await canonicalDir(source.data), DB_NAME), 'incorrect-live-database')
     return work()
-  })
+  }, 'owner-enrollment')
 }
 
-async function captureCheckpoint(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal, guard: CaptureGuard) {
+async function captureCheckpoint(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal,
+  guard: CaptureGuard, scope: Parameters<typeof requirePairingEligibility>[1]) {
   const storage = await captureStorage(source, workspaceJob, signal, guard, db)
   const { root, vaultKey, vaultNodes, verifySourceUnchanged } = storage
   const schemaVersion = await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME), true)
   requireMigration(!await inspectSnapshotPairing(path.join(root, 'vault'), path.join(root, 'data')), 'storage-pairing-not-unpaired')
   const entries = await measureSnapshot(root, signal)
   const integrity = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), vaultKey, signal, schemaVersion)
-  const missing = requirePairingEligibility(integrity)
-  const hiddenDirectoryBindings = await validatePairingCheckpointDatabase(path.join(root, 'data'), entries, { vaultKey, vaultNodes }, missing, schemaVersion)
+  const { missing, legacyDiaryRegistrations } = requirePairingEligibility(integrity, scope)
+  const hiddenDirectoryBindings = await validatePairingCheckpointDatabase(path.join(root, 'data'), entries,
+    { vaultKey, vaultNodes }, missing, schemaVersion, legacyDiaryRegistrations)
   const historyVaultId = await validateHistory(root, entries, signal)
   return { root, entries, integrity, schemaVersion, vaultKey, historyVaultId, hiddenDirectoryBindings, verifySourceUnchanged }
 }
