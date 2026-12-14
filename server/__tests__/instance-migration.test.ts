@@ -260,20 +260,31 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  it('verifies and stages a canonical v67 package without relabeling or upgrading its SQLite', async () => {
-    const f = await fixture(temp, true, 67)
-    await writeFile(path.join(f.source.data, '.nuvyn-master-key'), Buffer.alloc(32, 7).toString('base64'))
-    await exportPackage({ ...f, password, signal })
-    expect(await verifyPackage(f.output, f.workspace, password, signal)).toMatchObject({ version: 3, schemaVersion: 67 })
-    const staging = path.join(path.dirname(f.workspace), 'compatible-restore')
-    await mkdir(staging)
-    const restored = await stageRestorePackage(f.output, staging, password, signal, {})
-    const db = new Database(path.join(restored.directory, 'data', 'nuvyn.db'))
-    try {
-      expect(checkDatabase(db, 67)).toBe(67)
-      applyMigrations(db)
-      expect(checkDatabase(db)).toBe(68)
-    } finally { db.close() }
+  describe('with a canonical v67 package', () => {
+    const suiteRoots: string[] = []
+    let f: Awaited<ReturnType<typeof fixture>>
+    beforeAll(async () => {
+      f = await fixture(suiteRoots, true, 67)
+      await writeFile(path.join(f.source.data, '.nuvyn-master-key'), Buffer.alloc(32, 7).toString('base64'))
+      await exportPackage({ ...f, password, signal })
+    })
+    afterAll(() => removeFixtures(suiteRoots))
+
+    it('independently verifies the v3 envelope and original v67 schema', async () => {
+      expect(await verifyPackage(f.output, f.workspace, password, signal)).toMatchObject({ version: 3, schemaVersion: 67 })
+    })
+
+    it('stages without upgrading SQLite and can then migrate it to v68', async () => {
+      const staging = path.join(f.root, 'compatible-restore')
+      await mkdir(staging)
+      const restored = await stageRestorePackage(f.output, staging, password, signal, {})
+      const db = new Database(path.join(restored.directory, 'data', 'nuvyn.db'))
+      try {
+        expect(checkDatabase(db, 67)).toBe(67)
+        applyMigrations(db)
+        expect(checkDatabase(db)).toBe(68)
+      } finally { db.close() }
+    })
   })
 
   it('accepts native CRLF migration DDL without accepting other schema changes', () => {
