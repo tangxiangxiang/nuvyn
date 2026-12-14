@@ -16,8 +16,13 @@ import dotenv from 'dotenv'
 dotenv.config({ override: true })
 import type { Plugin } from 'vite'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { bindDevSupervisorShutdown } from './devSupervisorLifecycle.js'
+import { bindDevSupervisorShutdown, devSupervisorEnvironment } from './devSupervisorLifecycle.js'
 import { waitForGitProcesses } from './history/git.js'
+import { DEV_RESET_NONCE, DEV_RESET_ROOT, DEV_RESET_SETUP, prepareDevelopmentReset, resolveDevelopmentResetProfile } from './migration/devReset.js'
+import { requireMigration } from './migration/errors.js'
+import { verifySupervisorWriter } from './vaultWriterOwnership.js'
+import { separateRoots } from './migration/inventory.js'
+import { realpath } from 'node:fs/promises'
 import app from './index.ts'
 import { CONTENT_DIR } from './paths.ts'
 import { ensureInitialFolders } from './seed.ts'
@@ -50,6 +55,22 @@ export function serverPlugin(): Plugin {
     config: () => ({ server: { watch: { ignored: [`**/${DEFAULT_MIGRATION_WORKSPACE}`, `**/${DEFAULT_MIGRATION_WORKSPACE}/**`] } } }),
     async configureServer(server) {
       if (resolveManagedStorage(process.env)) throw new Error('managed-storage-requires-production-runtime')
+      const inherited = devSupervisorEnvironment()
+      const resetRoot = inherited?.[DEV_RESET_ROOT] ?? process.env[DEV_RESET_ROOT]
+      let resetProfile: Awaited<ReturnType<typeof resolveDevelopmentResetProfile>>
+      if (resetRoot) {
+        requireMigration(inherited && inherited[DEV_RESET_NONCE] && inherited[DEV_RESET_ROOT] === process.env[DEV_RESET_ROOT]
+          && !readCanonicalEnv(process.env, 'NUVYN_MIGRATION_RESTORE_CONTROL_DIR'), 'dev-reset-supervisor-required')
+        for (const key of ['VAULT_DIR', 'NUVYN_E2E_DB_PATH', 'NUVYN_MIGRATION_WORK_DIR', 'NUVYN_SETUP_TOKEN',
+          'NUVYN_MASTER_KEY', 'NUVYN_MASTER_KEY_FILE', DEV_RESET_SETUP]) {
+          requireMigration(inherited[key] === process.env[key], 'dev-reset-profile-binding-mismatch')
+        }
+        resetProfile = await resolveDevelopmentResetProfile(inherited, inherited.NUVYN_DEV_SUPERVISOR_PROJECT ?? '')
+        requireMigration(resetProfile && resetProfile.roots.vault === CONTENT_DIR
+          && resetProfile.roots.data === getDataDir(), 'dev-reset-profile-binding-mismatch')
+        separateRoots(resetProfile.root, await realpath(server.config.root))
+        await verifySupervisorWriter(resetProfile.control, process.ppid, inherited[DEV_RESET_NONCE])
+      }
       const writerOwnership = await acquireRuntimeInstanceWriterOwnership(CONTENT_DIR, getDataDir())
       try {
         // Keep dev startup on the same root initialization contract as
@@ -162,7 +183,9 @@ export function serverPlugin(): Plugin {
           })
         })
 
-        const closeVite = server.close.bind(server)
+        // The small in-process middleware harness has no Vite server to
+        // close; actual Vite always exposes its watcher/server close method.
+        const closeVite = typeof server.close === 'function' ? server.close.bind(server) : async () => {}
         let closing: Promise<void> | undefined
         let removeShutdown = () => {}
         server.close = () => closing ??= (async () => {
@@ -178,7 +201,16 @@ export function serverPlugin(): Plugin {
           closeDb()
           if (!await writerOwnership.release()) throw new Error('Instance writer ownership could not be released')
         })().finally(() => removeShutdown())
-        removeShutdown = bindDevSupervisorShutdown(() => server.close())
+        const profile = resetProfile
+        removeShutdown = bindDevSupervisorShutdown(() => server.close(),
+          profile && inherited ? async credentials => {
+            requireMigration(!stopping, 'dev-reset-unavailable')
+            const auth = getAuthRuntime()
+            requireMigration(auth, 'auth-session-required')
+            await verifySupervisorWriter(profile.control, process.ppid, inherited[DEV_RESET_NONCE]!)
+            return prepareDevelopmentReset({ ...profile, env: process.env }, inherited[DEV_RESET_NONCE]!, auth.db,
+              auth.service, credentials, AbortSignal.timeout(120_000))
+          } : undefined)
           ?? installVaultWriterShutdownHandlers(writerOwnership, () => server.close())
       } catch (error) {
         stopLedgerMaintenance?.()

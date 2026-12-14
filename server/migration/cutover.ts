@@ -3,7 +3,7 @@ import path from 'node:path'
 import Database from 'better-sqlite3'
 import { servingMasterKeySource } from '../storageLayout.js'
 import { findSessionById } from '../auth/session.js'
-import { acquireInstanceWriterOwnership, acquireVaultWriterOwnership } from '../vaultWriterOwnership.js'
+import { acquireInstanceWriterOwnership, acquireVaultWriterOwnership, assertActiveVaultWriterOwnership, type VaultWriterOwnership } from '../vaultWriterOwnership.js'
 import { assertNoPendingCutover, cutoverPlan, PENDING_CUTOVER } from './cutoverGate.js'
 import { cutoverJournalExists, installCutover, publishCutoverGuard, syncRestoreCandidate } from './cutoverJournal.js'
 import { configuredRestoreControl, recoverConfiguredCutover, type RestoreConfiguration } from './cutoverRuntime.js'
@@ -56,8 +56,8 @@ async function strictTargets(roots: RestoreConfiguration, control: string, works
   await diskDirectory(control)
 }
 
-export async function checkBrowserRestorePaths(roots: RestoreConfiguration, workspace: string) {
-  const control = await configuredRestoreControl(roots)
+export async function checkBrowserRestorePaths(roots: RestoreConfiguration, workspace: string, env?: NodeJS.ProcessEnv) {
+  const control = await configuredRestoreControl(roots, env)
   requireMigration(control, 'cutover-control-required')
   await strictTargets(roots, control, await canonicalDir(workspace))
 }
@@ -120,7 +120,9 @@ export async function applyPreparedReset(
   options: Omit<CutoverOptions, 'targetKeyEnv'>,
   env: NodeJS.ProcessEnv,
   loadConfirmed: (workspace: string) => Promise<{ root: string; seal: string; sourceProof: string;
-    owner: number; session: number; expiresAt: number }>,
+    owner: number; session: number; expiresAt: number; verifyCheckpoint?: () => Promise<void> }>,
+  heldControl?: VaultWriterOwnership,
+  interrupt?: (point: string) => Promise<void>,
 ) {
   const { roots, signal } = options
   const sourceKey = servingMasterKeySource(roots, env)
@@ -128,6 +130,7 @@ export async function applyPreparedReset(
   return withCutoverFence({ ...options, targetKeyEnv }, undefined, async (workspace, stage) => {
     const confirmed = await loadConfirmed(workspace)
     const verifySource = async () => {
+      await confirmed.verifyCheckpoint?.()
       const db = new Database(path.join(roots.data, DB_NAME), { readonly: true, fileMustExist: true })
       try {
         db.pragma('trusted_schema = OFF')
@@ -147,13 +150,14 @@ export async function applyPreparedReset(
         verifyInstalled: () => verifyResetCandidate(roots, confirmed.seal, env, signal),
       }
     }, verifySource)
-  })
+  }, heldControl, heldControl ? env : undefined, interrupt)
 }
 
 async function withCutoverFence<T>(options: CutoverOptions, input: string | undefined,
-  candidate: (workspace: string, stage: StageCutover) => Promise<T>): Promise<T> {
+  candidate: (workspace: string, stage: StageCutover) => Promise<T>, heldControl?: VaultWriterOwnership, controlEnv?: NodeJS.ProcessEnv,
+  interrupt?: (point: string) => Promise<void>): Promise<T> {
   const { roots, targetKeyEnv, signal } = options
-  const control = await configuredRestoreControl(roots)
+  const control = await configuredRestoreControl(roots, controlEnv)
   requireMigration(control, 'cutover-control-required')
   const workspace = await canonicalDir(options.workspace)
   await strictTargets(roots, control, workspace, input)
@@ -163,7 +167,8 @@ async function withCutoverFence<T>(options: CutoverOptions, input: string | unde
     for (const root of [roots.vault, roots.data, workspace, control]) separateRoots(root, resolved)
   }
 
-  const external = await acquireVaultWriterOwnership(control)
+  if (heldControl) await assertActiveVaultWriterOwnership(heldControl, control)
+  const external = heldControl ?? await acquireVaultWriterOwnership(control)
   const plan = cutoverPlan(control, roots.vault, roots.data)
   const created: string[] = []
   let old: Awaited<ReturnType<typeof acquireInstanceWriterOwnership>> | undefined
@@ -195,7 +200,7 @@ async function withCutoverFence<T>(options: CutoverOptions, input: string | unde
         for (const { slot } of [plan.vault, plan.data]) await publishCutoverGuard(slot, PENDING_CUTOVER)
         requireMigration(await old?.release(), 'cutover-target-release-failed')
         old = undefined
-      })
+      }, interrupt)
       return prepared.result
     })
     requireMigration(await recoverConfiguredCutover(control, roots) === 'committed', 'cutover-not-committed')
@@ -211,7 +216,7 @@ async function withCutoverFence<T>(options: CutoverOptions, input: string | unde
     throw error
   } finally {
     try { if (old) requireMigration(await old.release(), 'cutover-target-release-failed') }
-    finally { requireMigration(await external.release(), 'cutover-control-release-failed') }
+    finally { if (!heldControl) requireMigration(await external.release(), 'cutover-control-release-failed') }
   }
 }
 

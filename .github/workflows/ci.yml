@@ -218,15 +218,27 @@ jobs:
         if: runner.os == 'Windows'
         run: node --import tsx scripts/migration-vite-export-smoke.mjs
 
-      - name: Exercise supervised Vite start and graceful shutdown
-        run: node --import tsx scripts/dev-supervisor-smoke.ts
-
       - name: Probe native development reset filesystem and Vite shutdown
         run: node --import tsx scripts/dev-reset-isolated-prototype.ts --filesystem-probe
+
+      - name: Exercise supervised Vite start and graceful shutdown
+        run: node --import tsx scripts/dev-supervisor-smoke.ts
 
       - name: Kill and recover isolated development reset at all six boundaries
         if: runner.os == 'Linux'
         run: node --import tsx scripts/dev-reset-isolated-prototype.ts
+
+      - name: Reset and recover an isolated supervised development instance
+        if: runner.os == 'Linux'
+        env:
+          NUVYN_SUPERVISOR_SMOKE_TMP: ${{ runner.temp }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --import tsx scripts/dev-supervisor-smoke.ts --reset-linux
+          for boundary in stopped checkpoint vault-installed data-installed committed; do
+            node --import tsx scripts/dev-supervisor-smoke.ts --reset-linux --fault="$boundary"
+          done
 
       - name: Validate isolated cutover and crash recovery
         if: runner.os == 'Linux'

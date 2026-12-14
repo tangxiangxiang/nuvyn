@@ -12,8 +12,8 @@ import { separateRoots } from './inventory.js'
 export type RestoreConfiguration = { vault: string; data: string }
 export const RESTORE_CONTROL_ENV = 'NUVYN_MIGRATION_RESTORE_CONTROL_DIR'
 
-export async function configuredRestoreControl(roots: RestoreConfiguration): Promise<string | undefined> {
-  const configured = migrationControlPath(process.env)
+export async function configuredRestoreControl(roots: RestoreConfiguration, env = process.env): Promise<string | undefined> {
+  const configured = migrationControlPath(env)
   if (!configured) return undefined
   requireMigration(process.platform === 'linux' && !!process.getuid?.() && path.resolve(configured) === configured
     && configured !== path.parse(configured).root && await realpath(configured) === configured,
@@ -26,10 +26,10 @@ export async function configuredRestoreControl(roots: RestoreConfiguration): Pro
 
 /** Configured instances take an external lifetime lease before touching either
  * storage tree. Replacement and recovery hold the same lease while offline. */
-export async function recoverConfiguredCutover(control: string, roots: RestoreConfiguration) {
+export async function recoverConfiguredCutover(control: string, roots: RestoreConfiguration, checkpoint?: (step: string) => Promise<void>) {
   if (!await cutoverJournalExists(control)) return undefined
   const plan = cutoverPlan(control, roots.vault, roots.data)
-  const result = await recoverCutover(plan)
+  const result = await recoverCutover(plan, checkpoint)
   // Both file systems have been proven and synchronized, even if removing
   // either guard was interrupted during the previous attempt.
   for (const slot of [plan.vault, plan.data]) await clearCutoverGuard(slot.slot, PENDING_CUTOVER)

@@ -1,57 +1,171 @@
 import { fork } from 'node:child_process'
+import { realpath } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { setTimeout as delay } from 'node:timers/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { DEV_STOP, installDevSupervisorChildLifecycle } from '../server/devSupervisorLifecycle.js'
+import {
+  DEV_RESET_COMMITTED, DEV_RESET_INTENT, DEV_RESET_REJECTED, DEV_STOP, DEV_STOPPED, DEV_TEST_RESET, DEV_RESET_TEST_BARRIER,
+  installDevSupervisorChildLifecycle,
+} from '../server/devSupervisorLifecycle.js'
+import { MigrationError } from '../server/migration/errors.js'
+import { acquireVaultWriterOwnership } from '../server/vaultWriterOwnership.js'
 
 const childMarker = '--nuvyn-supervised-vite-child'
 const args = process.argv.slice(2)
+const entry = fileURLToPath(import.meta.url)
+
+async function supervise() {
+  let stopping = false
+  const cancellation = new AbortController()
+  let stopCurrent: (() => void) | undefined
+  let forward: ((message: unknown) => void) | undefined
+  const stop = () => {
+    stopping = true
+    cancellation.abort(new Error('Development supervisor stopped'))
+    stopCurrent?.()
+  }
+  const onMessage = (message: unknown) => {
+    if (message === DEV_STOP) stop()
+    else forward?.(message)
+  }
+  process.on('SIGINT', stop)
+  process.on('SIGTERM', stop)
+  process.on('message', onMessage)
+  if (process.send) process.once('disconnect', stop)
+  let controlLease: Awaited<ReturnType<typeof acquireVaultWriterOwnership>> | undefined
+
+  try {
+    const project = await realpath(path.resolve(path.dirname(entry), '..'))
+    const reset = process.env.NUVYN_DEV_RESET_ROOT?.trim() ? await import('../server/migration/devReset.js') : undefined
+    const profile = await reset?.resolveDevelopmentResetProfile(process.env, project)
+    if (profile) controlLease = await acquireVaultWriterOwnership(profile.control)
+    const interrupt = async (point: string) => {
+      if (profile && process.connected && process.env.NUVYN_DEV_RESET_TEST_IPC === '1'
+        && process.env.NUVYN_DEV_RESET_TEST_AT === point) {
+        process.send?.({ kind: DEV_RESET_TEST_BARRIER, point })
+        // Give the isolated harness a deterministic kill boundary.
+        await delay(45_000, undefined, { signal: cancellation.signal })
+        throw new Error('Development reset fault-injection controller timed out')
+      }
+    }
+    let setupToken = profile && controlLease && reset
+      ? await reset.recoverDevelopmentProfile(profile, controlLease, interrupt)
+      : process.env.NUVYN_SETUP_TOKEN
+
+    while (!stopping) {
+      const childEnv = { ...process.env }
+      if (profile && controlLease) {
+        delete childEnv.NUVYN_MIGRATION_RESTORE_CONTROL_DIR
+        childEnv.NUVYN_DEV_SUPERVISOR_NONCE = controlLease.record.nonce
+        childEnv.NUVYN_DEV_SUPERVISOR_PROJECT = profile.project
+        if (setupToken !== undefined) childEnv.NUVYN_SETUP_TOKEN = setupToken
+        else delete childEnv.NUVYN_SETUP_TOKEN
+      }
+      const child = fork(entry, [childMarker, ...args], {
+        execArgv: process.execArgv, stdio: ['inherit', 'inherit', 'inherit', 'ipc'], env: childEnv,
+      })
+      let stoppingChild = false
+      let stopFailed = false
+      let closedGracefully = false
+      let stopTimer: NodeJS.Timeout | undefined
+      let requested = false
+      let intent: string | undefined
+
+      const requestStop = () => {
+        if (stoppingChild || child.exitCode !== null || child.signalCode !== null) return
+        stoppingChild = true
+        stopTimer = setTimeout(() => {
+          // A timed-out process is not evidence that storage can be moved.
+          stopFailed = true
+          console.error('[nuvyn] Development service did not shut down cleanly; terminating the Vite child.')
+          child.kill('SIGKILL')
+        }, 45_000)
+        if (child.connected) child.send(DEV_STOP, error => {
+          if (error && child.exitCode === null) console.error('[nuvyn] Development shutdown IPC failed:', error.message)
+        })
+      }
+      stopCurrent = requestStop
+      // Only the opt-in isolated integration path can forward this IPC
+      // request. No unauthenticated web route or arbitrary target path.
+      forward = message => {
+        if (!profile || process.env.NUVYN_DEV_RESET_TEST_IPC !== '1' || !child.connected || stoppingChild
+          || !message || typeof message !== 'object' || (message as { kind?: string }).kind !== DEV_TEST_RESET) return
+        if (requested) {
+          process.send?.({ kind: DEV_RESET_REJECTED, code: 'dev-reset-in-progress' })
+          return
+        }
+        const value = message as { sessionToken?: unknown; password?: unknown; confirmation?: unknown; externalWritersPaused?: unknown }
+        if (typeof value.sessionToken !== 'string' || value.sessionToken.length > 128
+          || typeof value.password !== 'string' || value.password.length > 1024
+          || value.confirmation !== 'RESET' || value.externalWritersPaused !== true) {
+          process.send?.({ kind: DEV_RESET_REJECTED, code: 'dev-reset-unavailable' })
+          return
+        }
+        requested = true
+        child.send({ kind: DEV_TEST_RESET, sessionToken: value.sessionToken, password: value.password,
+          confirmation: value.confirmation, externalWritersPaused: true }, error => {
+          if (!error) return
+          requested = false
+          if (process.connected) process.send?.({ kind: DEV_RESET_REJECTED, code: 'dev-reset-unavailable' })
+        })
+      }
+      child.on('message', message => {
+        if (message === DEV_STOPPED) closedGracefully = true
+        if (!profile || !message || typeof message !== 'object') return
+        const data = message as { kind?: string; id?: unknown; code?: unknown }
+        if (data.kind === DEV_RESET_REJECTED) {
+          requested = false
+          if (process.connected) process.send?.({ kind: DEV_RESET_REJECTED, code: data.code })
+        }
+        if (data.kind === DEV_RESET_INTENT && typeof data.id === 'string' && !stopping && !stoppingChild) {
+          intent = data.id
+          requestStop()
+        }
+      })
+      const closed = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => {
+        child.once('error', error => {
+          stopFailed = true
+          console.error('[nuvyn] Could not start the Vite child:', error.message)
+        })
+        child.once('close', (code, signal) => resolve({ code, signal }))
+      })
+      clearTimeout(stopTimer)
+      stopCurrent = undefined
+      forward = undefined
+      if (!intent || stopping || !profile || !controlLease || !reset || stopFailed || closed.code !== 0 || !closedGracefully) {
+        process.exitCode = stopFailed || intent && !stopping ? 1 : closed.code ?? (closed.signal === 'SIGINT' ? 130 : 1)
+        return
+      }
+      // Keep the independent parent lease attached while no Vite process
+      // exists. A clean exit and the persisted Owner intent are both required.
+      await interrupt('stopped')
+      await reset.applyDevelopmentReset(profile, controlLease, controlLease.record.nonce, intent,
+        AbortSignal.any([cancellation.signal, AbortSignal.timeout(15 * 60_000)]), interrupt)
+      setupToken = await reset.recoverDevelopmentProfile(profile, controlLease)
+      if (process.connected) process.send?.({ kind: DEV_RESET_COMMITTED, id: intent })
+    }
+  } finally {
+    process.off('SIGINT', stop)
+    process.off('SIGTERM', stop)
+    process.off('message', onMessage)
+    process.off('disconnect', stop)
+    try {
+      if (controlLease && !await controlLease.release()) throw new Error('Development supervisor control lease could not be released')
+    } finally { if (process.connected) process.disconnect?.() }
+  }
+}
 
 if (process.send && args[0] === childMarker) {
   installDevSupervisorChildLifecycle()
   const vite = path.join(path.dirname(createRequire(import.meta.url).resolve('vite/package.json')), 'bin', 'vite.js')
-  // Use Vite's actual CLI rather than mirroring its argument parser.
   process.argv = [process.execPath, vite, ...args.slice(1)]
   await import(pathToFileURL(vite).href)
 } else {
-  const child = fork(fileURLToPath(import.meta.url), [childMarker, ...args], {
-    execArgv: process.execArgv, stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
-  })
-  let stopping = false
-  let stopTimer: NodeJS.Timeout | undefined
-  let stopFailed = false
-
-  const requestStop = () => {
-    if (stopping || child.exitCode !== null || child.signalCode !== null) return
-    stopping = true
-    stopTimer = setTimeout(() => {
-      // This is a failed shutdown, never evidence that storage can be moved.
-      stopFailed = true
-      console.error('[nuvyn] Development service did not shut down cleanly; terminating the Vite child.')
-      child.kill('SIGKILL')
-    }, 45_000)
-    if (child.connected) child.send(DEV_STOP, error => {
-      if (error && child.exitCode === null) console.error('[nuvyn] Development shutdown IPC failed:', error.message)
-    })
+  try { await supervise() }
+  catch (error) {
+    const code = error instanceof MigrationError ? error.code : 'development-service-failed'
+    console.error('[nuvyn] Development supervisor stopped:', code)
+    process.exitCode = 1
   }
-  process.on('SIGINT', requestStop)
-  process.on('SIGTERM', requestStop)
-  // Allows a supervising terminal or the isolated integration runner to stop
-  // this process without emulating POSIX signals on Windows.
-  const onMessage = (message: unknown) => { if (message === DEV_STOP) requestStop() }
-  process.on('message', onMessage)
-  if (process.send) process.once('disconnect', requestStop)
-  child.once('error', error => {
-    stopFailed = true
-    console.error('[nuvyn] Could not start the Vite child:', error.message)
-  })
-  child.once('close', (code, signal) => {
-    clearTimeout(stopTimer)
-    process.off('SIGINT', requestStop)
-    process.off('SIGTERM', requestStop)
-    process.off('message', onMessage)
-    process.off('disconnect', requestStop)
-    process.exitCode = stopFailed ? 1 : code ?? (signal === 'SIGINT' ? 130 : 1)
-    if (process.connected) process.disconnect?.()
-  })
 }

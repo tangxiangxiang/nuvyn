@@ -162,3 +162,62 @@ Keep later destructive operations off until the corresponding platform
 storage, checkpoint, authentication and startup-fence requirements are
 actually satisfied. Development CI runs asynchronously; complete green CI
 remains required before merging or release.
+
+## A2: authorized offline transaction in an isolated Linux development profile
+
+The opt-in profile is intentionally not the normal checkout's Vault/Data.
+For A2 integration evidence the runner creates it on a supported local
+filesystem outside the repository and Vite root. The supervisor binds the
+project and exact Vault, SQLite, work and control paths, checks private POSIX
+ownership and modes, and keeps the existing writer lease in the independent
+control tree across child exit, replacement, recovery and restart. No HTTP
+route was added. The synthetic-only parent IPC entry requires a temporary
+fixture profile with fixed directory names, an active Owner session,
+reauthentication, `RESET`, and confirmation that outside writers are stopped.
+A3 can call the internal authorization seam without changing the transaction.
+
+The durable intent binds the initiating supervisor and Owner session, expiry,
+source physical and logical proof, previous pairing/History IDs, and the
+digest of a separately configured rotated Setup token. Raw credentials and
+tokens do not enter the record or logs. A stop notification is not permission
+to move storage: the supervisor requires both a graceful acknowledgment and
+child exit. It borrows its control lease into the existing Linux cutover
+engine; the latter owns both storage leases until it has verified the source
+again and durably installed both startup guards. Managed storage retains its
+existing configuration and protections.
+
+The offline checkpoint preserves source rows (including authentication and
+pre-existing missing-resource registrations), SQL integrity, Vault and Data
+bytes, Git history, attachments and the effective key, with logical database
+comparison and SHA-256 readback. It is private local data, not a portable
+migration package. An isolated copy of the checkpoint boots real Vite and
+serves the old Note; the test also decrypts a synthetic Diary record with
+the backed-up key. An independently initialized candidate has fresh
+pairing, Git History, internal Master Key and browser generation, no prior
+Owner or business rows, and the existing Setup binding. Before serving
+after restart, the supervisor verifies the checkpoint and both active
+identities. A journal is decisive; an intent alone is never auto-replayed.
+
+The Linux smoke exercises actual Vite before and after replacement:
+incorrect password rejected without publishing intent; correct Owner
+authorized; old session denied by the replacement; old Setup token refused,
+new token permits Setup. It kills the real supervisor after Vite stops,
+after checkpoint publication, after installing each storage root, and
+after commit. It also kills interrupted recovery again, checks a corrupt
+checkpoint blocks startup, and checks a failed replacement Vite listen
+does not undo committed data. Existing A1 six-boundary tests remain in
+the matrix. These are process-fault and integrity tests, not proof of
+power-loss behavior or of all OS-specific descendants/I/O faults. A
+tmpfs workspace was refused by the existing cutover check; the complete
+local run used ext4. The CI fixture uses the runner's local test directory
+and does not bypass filesystem validation.
+
+The latest earlier #591 checks passed common startup/shutdown on Ubuntu and
+macOS. Windows' smoke supplied an absolute drive path to Node `--import`
+and failed before starting Vite; the smoke now passes a `file:` URL. The
+history-suite Vite middleware fixture omitted `server.close`; its former
+no-server fallback is restored and the specific regression passes locally.
+Windows/macOS may run ordinary supervised development, but opt-in reset
+execution remains disabled there pending platform-specific transaction
+durability and Windows private ACL validation. Legacy Docker, generation
+release, browser reset and browser Setup handoff are not part of A2.

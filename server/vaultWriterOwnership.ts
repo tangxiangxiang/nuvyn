@@ -366,6 +366,22 @@ export async function acquireInstanceWriterOwnership(
   }
 }
 
+export async function verifySupervisorWriter(root: string, pid: number, nonce: string): Promise<void> {
+  const current = await readRecord(path.join(root, NUVYN_VAULT_DIRECTORY, OWNER_FILE))
+  if (current.host !== os.hostname() || current.pid !== pid || current.nonce !== nonce) {
+    throw new VaultWriterOwnershipError('Development supervisor ownership could not be verified')
+  }
+}
+
+/** Verify a caller-owned control lease before borrowing it for maintenance. */
+export async function assertActiveVaultWriterOwnership(ownership: VaultWriterOwnership, root: string): Promise<void> {
+  const current = await readRecord(path.join(root, NUVYN_VAULT_DIRECTORY, OWNER_FILE))
+  if (ownership.vaultRoot !== root || current.pid !== process.pid || current.nonce !== ownership.record.nonce
+    || current.host !== ownership.record.host || current.startedAt !== ownership.record.startedAt) {
+    throw new VaultWriterOwnershipError('Maintenance control lease could not be verified')
+  }
+}
+
 export function installVaultWriterShutdownHandlers(
   ownership: VaultWriterOwnership,
   stopServing: () => Promise<void> = async () => {},
