@@ -134,7 +134,9 @@ try {
     // context that is closed together with the original tab.
     const context = await browser.newContext()
     page = await context.newPage()
-    await page.goto(app.origin + '/setup')
+    // Readiness is the actual Setup form (below), not the window load event:
+    // cold Vite dependencies and unrelated assets can postpone that event.
+    await page.goto(app.origin + '/setup', { waitUntil: 'commit' })
     await page.locator('#setup-token').fill(setupToken)
     await page.locator('#setup-username').fill('supervisor-lab')
     await page.locator('#setup-password').fill(password)
@@ -499,7 +501,7 @@ try {
         const context = page.context()
         await page.close()
         page = await context.newPage()
-        await page.goto(app.origin + '/setup')
+        await page.goto(app.origin + '/setup', { waitUntil: 'commit' })
         await page.locator('#setup-username').waitFor()
         assert.equal(await page.locator('#setup-token').count(), 0)
         const handoff = (await context.cookies()).find(entry => entry.name === 'nuvyn_dev_reset' && entry.path === '/api/auth')

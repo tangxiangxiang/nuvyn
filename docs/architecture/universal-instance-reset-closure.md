@@ -358,3 +358,45 @@ The missing-selector, missing-selected-Vault, and mixed-pair scenarios
 must exit before Vite or a writable application database starts. This
 still does not authorize the Windows product path or certify sudden
 power-loss durability.
+
+## A3 closure: supervised reset on Linux, macOS and Windows
+
+The completed development flow uses Settings and the existing Setup page.
+The Owner reauthenticates, confirms the operation and pauses outside writers.
+The child durably arms the intent, drains work and exits, and only then can
+the Supervisor verify the unchanged source, create the mandatory sealed
+checkpoint, verify the fresh pair and commit the switch. The browser's
+short-lived HttpOnly proof survives the service restart; it authorizes only
+the matching Setup and is consumed when the new Owner is created. Neither
+a raw Setup token nor a Master Key is sent to browser script by this flow.
+
+Linux and macOS use the validated same-filesystem cutover. Windows on fixed
+local NTFS keeps the original Vault and Data in place: one durable SQLite
+selection commits both new paths together. The selector is bound to the
+storage identities and the selected SQLite file. Private ACL and reparse
+point inspection, control-lease fencing, candidate file flushing, first-boot
+verification and subsequent master-key checks fail closed. A missing or
+changed active generation never selects the old one automatically.
+The development profile is explicit and initially empty; ordinary Vite,
+production Managed configuration and Legacy Docker are not broadened.
+
+**Verified implementation:** [`1a21652`](https://github.com/tangxiangxiang/nuvyn/commit/1a21652a20e9176b165885f105aaf15da79f90bc),
+[CI #603, 16/16 jobs](https://github.com/tangxiangxiang/nuvyn/actions/runs/49213888731).
+
+| Native runner | Evidence |
+| --- | --- |
+| Ubuntu / Node 22 | Empty-profile HTTP and Chromium reset; Supervisor fault recovery and checkpoint replay. |
+| macOS APFS / Node 24 | Ordinary opt-in from an empty profile; HTTP and Chromium reset; process interruption and startup recovery. |
+| Windows NTFS / Node 24 | Ordinary opt-in without a Windows test flag; real HTTP and Chromium through new Owner creation; stopped/checkpoint/committed interruptions; checkpoint tamper, active master-key loss, and direct-start refusal. |
+
+The acceptance data is synthetic. Tests show independent checkpoint replay,
+old-session rejection and new-instance identity rotation; no real profile,
+production host or NAS was reset. Abrupt process interruption is tested,
+not sudden power loss, network storage or arbitrary filesystem behavior.
+A reset is a single generation switch; it does not delete the retained
+original or provide a repeated-reset or automatic rollback UI. To recover
+data, follow the verified-checkpoint or encrypted-backup procedure, rather
+than deleting or editing control files.
+
+Later browser-test-only follow-ups do not change the tested implementation.
+Their own workflow results must still be clear before merging or release.

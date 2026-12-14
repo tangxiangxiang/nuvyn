@@ -406,13 +406,20 @@ test('touch long press on the brand enters Zen Mode after the constellation fini
     // Observe the transition and dispatch pointerleave in the same browser
     // turn. Separate Playwright calls can cross the scheduled unmount and
     // measure the final state instead of the pointerleave response.
-    const transition = await page.waitForFunction(async () => {
+    const transition = await page.waitForFunction(() => {
+      const probe = window as Window & { __zenLeaveResult?: 'pending' | 'remained-mounted' | 'removed-on-leave' }
+      if (probe.__zenLeaveResult) return probe.__zenLeaveResult === 'pending' ? false : probe.__zenLeaveResult
       const navbar = document.querySelector('.navbar.is-zen-transitioning')
       const brand = navbar?.querySelector('.brand')
       if (!navbar || !brand || document.querySelector('.vault')?.getAttribute('data-zen-mode') !== 'true') return false
+      probe.__zenLeaveResult = 'pending'
       brand.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }))
-      await Promise.resolve()
-      return navbar.isConnected ? 'remained-mounted' : 'removed-on-leave'
+      queueMicrotask(() => {
+        probe.__zenLeaveResult = navbar.isConnected ? 'remained-mounted' : 'removed-on-leave'
+      })
+      // A synchronous false keeps Playwright polling; returning a Promise
+      // here would resolve the wait even when that Promise yields false.
+      return false
     })
     expect(await transition.jsonValue()).toBe('remained-mounted')
     const probe = await readBrandJourneyProbe(page, true)
