@@ -171,6 +171,10 @@ onBeforeUnmount(() => {
     <NButton type="error" size="small" :disabled="!availability?.available" @click="open = true">
       {{ t('reset.action') }}
     </NButton>
+    <dl v-if="availability?.storage" class="reset-storage">
+      <dt>{{ t('reset.current_vault_path') }}</dt><dd>{{ availability.storage.vault }}</dd>
+      <dt>{{ t('reset.current_data_path') }}</dt><dd>{{ availability.storage.data }}</dd>
+    </dl>
     <p v-if="availability && !availability.available" class="reset-unavailable">
       {{ t(unavailableMessage) }}
       <a v-if="availability.code === 'reset-unsupported-storage'"
@@ -233,7 +237,9 @@ onBeforeUnmount(() => {
 .reset-section { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: flex-start; gap: 8px 14px; }
 .reset-section h3, .reset-section p, .reset-form p { margin: 0; }
 .reset-section p { opacity: .75; margin-top: 4px; }
-.reset-unavailable { grid-column: 1 / -1; }
+.reset-storage, .reset-unavailable { grid-column: 1 / -1; }
+.reset-storage { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; }
+.reset-storage dd { margin: 0; overflow-wrap: anywhere; opacity: .75; }
 .reset-form { display: grid; gap: 12px; max-height: 68dvh; overflow: auto; overflow-wrap: anywhere; scrollbar-width: none; }
 .reset-form > *, input { min-width: 0; max-width: 100%; }
 .reset-actions { display: flex; justify-content: end; gap: 8px; flex-wrap: wrap; }

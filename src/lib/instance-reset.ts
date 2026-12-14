@@ -4,7 +4,7 @@ import { chooseMigrationDestination, InstanceMigrationError, saveVerifiedDownloa
 
 const filename = 'nuvyn-before-reset.nuvyn'
 export type ResetBackup = { id: string; bytes: number }
-export type ResetAvailability = { available: boolean; code?: string; mode?: 'development' }
+export type ResetAvailability = { available: boolean; code?: string; mode?: 'development'; storage?: { vault: string; data: string } }
 export type ResetOutcome = 'reset' | 'rolled-back' | 'failed'
 
 async function checked(response: Response) {
@@ -16,7 +16,9 @@ async function checked(response: Response) {
 export async function getInstanceResetStatus(signal: AbortSignal): Promise<ResetAvailability> {
   const status = await (await checked(await authFetch(MIGRATION_OWNER_RESET_PATH, { signal, cache: 'no-store' }))).json()
   return { available: status?.available === true, ...(typeof status?.code === 'string' ? { code: status.code } : {}),
-    ...(status?.mode === 'development' ? { mode: 'development' } : {}) }
+    ...(status?.mode === 'development' ? { mode: 'development' } : {}),
+    ...(typeof status?.storage?.vault === 'string' && typeof status.storage.data === 'string'
+      ? { storage: { vault: status.storage.vault, data: status.storage.data } } : {}) }
 }
 
 export async function cancelInstanceReset(id: string): Promise<void> {

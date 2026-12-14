@@ -209,6 +209,16 @@ export function captureSnapshot(source: SnapshotSource, workspaceJob: string, si
   }, onCaptured, undefined, confirmedPartialIssueIds)
 }
 
+/** Development adoption holds both source writer leases until publication,
+ * not just while the snapshot is captured. Use the same full validation as
+ * export; an incomplete snapshot cannot become writable storage. */
+export async function captureDevelopmentAdoptionSnapshot(source: SourceRoots, workspaceJob: string, signal: AbortSignal) {
+  const result = await capture(source, workspaceJob, signal, work => work())
+  requireMigration(result.manifest.pairing && !result.manifest.completeness && result.manifest.historyVaultId,
+    'dev-adoption-source-unverified')
+  return result
+}
+
 /** The production entry point holds both filesystem leases for its lifetime.
  * A live capture must use that instance's connection, never copy its WAL.
  */
@@ -354,8 +364,8 @@ async function captureStorage(source: SourceRoots, workspaceJob: string, signal:
 
 async function capture(source: SourceRoots, workspaceJob: string, signal: AbortSignal,
   guard: CaptureGuard, onCaptured?: () => void, liveDb?: DatabaseT, confirmedPartialIssueIds?: readonly string[],
-  legacyEvidence = false, observeSource?: (keyFingerprint: string) => Promise<void>): Promise<{root: string; manifest: MigrationSnapshot}> {
-  const { root, vaultKey, vaultNodes, snapshotAt } = await captureStorage(source, workspaceJob, signal, guard, liveDb, observeSource)
+  legacyEvidence = false, observeSource?: (keyFingerprint: string) => Promise<void>): Promise<{root: string; manifest: MigrationSnapshot; verifySourceUnchanged: () => Promise<void>}> {
+  const { root, vaultKey, vaultNodes, snapshotAt, verifySourceUnchanged } = await captureStorage(source, workspaceJob, signal, guard, liveDb, observeSource)
   onCaptured?.()
   signal.throwIfAborted()
   const schemaVersion = await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME))
@@ -377,7 +387,7 @@ async function capture(source: SourceRoots, workspaceJob: string, signal: AbortS
     { vaultKey, vaultNodes }, undefined, declaredMissing, schemaVersion)
   requireMigration(legacyEvidence || permitsPairingExport(pairing ? 'paired' : 'unpaired',
     declaredMissing.length ? 'partial' : 'complete'), 'storage-pairing-required')
-  return { root, manifest: {
+  return { root, verifySourceUnchanged, manifest: {
     schemaVersion, snapshotAt, historyVaultId, sourceVaultKey: vaultKey,
     hiddenDirectoryBindings, entries, ...(pairing ? { pairing } : {}),
     ...(declaredMissing.length ? { completeness: 'partial' as const, integrity: { issues: declaredMissing } } : {}),

@@ -1038,6 +1038,8 @@ const STRINGS: Strings = {
   'settings.categories': { zh: '设置分类', en: 'Settings categories' },
   'settings.category_general': { zh: '通用', en: 'General' },
   'settings.category_attachments': { zh: '附件管理', en: 'Attachments' },
+  'reset.current_vault_path': { zh: '当前 Vault', en: 'Current Vault' },
+  'reset.current_data_path': { zh: '当前数据目录', en: 'Current data directory' },
   'reset.title': { zh: '实例重置', en: 'Instance Reset' },
   'reset.development_checkpoint': { zh: '重置前会自动保存本地恢复检查点。', en: 'A local recovery checkpoint is saved before reset.' },
   'reset.development_extra_export': { zh: '额外导出加密备份', en: 'Also export an encrypted backup' },

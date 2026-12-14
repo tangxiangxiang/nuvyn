@@ -145,6 +145,13 @@ export async function syncRestoreDirectory(directory: string): Promise<void> {
   await flushDirectory(directory, await privateDirectory(directory))
 }
 
+export async function syncRestoreParent(privateChild: string): Promise<void> {
+  await privateDirectory(privateChild)
+  const parent = path.dirname(privateChild)
+  requireMigration(await realpath(parent) === parent, 'cutover-path-invalid')
+  await flushDirectory(parent, await directory(parent))
+}
+
 export async function syncRestoreCandidate(directory: string, signal: AbortSignal): Promise<void> {
   await flushTree(directory, signal)
 }

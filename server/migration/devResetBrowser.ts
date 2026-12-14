@@ -11,7 +11,7 @@ import {
   DEV_RESET_HANDOFF_COOKIE, DEV_RESET_HANDOFF_MAX_AGE, prepareDevelopmentReset, type BrowserResetOutcome,
   type DevelopmentResetProfile,
 } from './devReset.js'
-import { requireMigration } from './errors.js'
+import { MigrationError, requireMigration } from './errors.js'
 
 type Configuration = { profile: DevelopmentResetProfile; supervisor: string; outcome?: BrowserResetOutcome }
 type Owner = { user: number; session: number }
@@ -47,8 +47,13 @@ export async function handleDevelopmentBrowserReset(c: Context, runtime: AuthRun
   await verifySupervisorWriter(profile.control, process.ppid, supervisor)
   const method = c.req.method
   if (method === 'GET') {
-    await assertDevelopmentResetReady(profile, runtime.db)
-    return c.json({ available: true, mode: 'development' })
+    const storage = profile.env.NUVYN_DEV_ADOPTED_ROOT === profile.root ? profile.roots : undefined
+    try { await assertDevelopmentResetReady(profile, runtime.db) }
+    catch (error) {
+      if (!storage || !(error instanceof MigrationError)) throw error
+      return c.json({ available: false, code: error.code, mode: 'development', storage })
+    }
+    return c.json({ available: true, mode: 'development', ...(storage ? { storage } : {}) })
   }
   assertJsonContentType(c.req.raw)
   if (method === 'PUT') {
