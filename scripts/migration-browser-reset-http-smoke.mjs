@@ -2,7 +2,7 @@
 // deployment or user backup. Export and Import use their regular APIs.
 import assert from 'node:assert/strict'
 import { openAsBlob } from 'node:fs'
-import { lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout } from 'node:timers/promises'
 import { verifyPackage } from './server/migration/package.ts'
@@ -12,8 +12,12 @@ const origin = process.env.NUVYN_TEST_ORIGIN ?? 'http://127.0.0.1:3000'
 const mode = process.argv[2]
 assert.ok(mode === 'legacy' || mode === 'managed')
 const suffix = mode === 'managed' ? '/.nuvyn-instance/active' : ''
-const vault = '/app/src/content' + suffix
-const data = '/app/data' + suffix
+const override = process.env.NUVYN_TEST_RESET_SYNTHETIC_ROOT
+const root = override ? await realpath(override) : '/app'
+if (override) assert.match(path.basename(root), /^nuvyn-reset-prod-[a-zA-Z0-9]+$/)
+assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(new URL(origin).hostname))
+const vault = path.join(root, 'src/content') + suffix
+const data = path.join(root, 'data') + suffix
 const reset = '/api/migration/reset'
 const exportsRoute = '/api/migration/exports'
 const originalToken = 'synthetic-reset-original-token-for-ci-only'
