@@ -18,6 +18,7 @@ import { diaryLifeCrypto } from '../server/diaryAccess/lifeCrypto.js'
 import { stageRestorePackage, verifyPackage } from '../server/migration/package.js'
 import { createCanonicalEmptyBoardScene } from '../shared/boardProtocol.js'
 import { verifyWindowsResetDirectory } from '../server/instanceReset/windowsControl.js'
+import { resetControlPath } from '../server/instanceReset/paths.js'
 import { DEV_STOP, DEV_RESET_TEST_BARRIER } from '../server/devSupervisorLifecycle.js'
 import { ensureRepo } from '../server/history/repo.js'
 import { MIGRATION_EXPORT_PATH, MIGRATION_OWNER_RESET_PATH, MIGRATION_RESTORE_STATUS_PATH } from '../shared/instanceMigration.js'
@@ -198,6 +199,11 @@ try {
   step = 'formal pre-reset export and independent verification'
   const first = await exportAndVerify(session, 'before-reset.nuvyn')
   step = 'reset authorization and unknown-file protection'
+  if (process.platform === 'win32') {
+    // Simulate interruption between mkdir and ACL provisioning. The parent
+    // is private, but this leftover directory has an inherited DACL.
+    await mkdir(resetControlPath(data), { mode: 0o700 })
+  }
   const prepare = (ownerPassword: string, confirmation: string) =>
     req(MIGRATION_OWNER_RESET_PATH, json({ ownerPassword, confirmation }, { Cookie: session }))
   assert.equal((await prepare(password, 'reset')).status, 400)
@@ -209,6 +215,9 @@ try {
   try {
     const ready = await prepare(password, 'RESET')
     assert.equal(ready.status, 201, await ready.clone().text())
+    if (process.platform === 'win32') {
+      await verifyWindowsResetDirectory(resetControlPath(data), false, true, true)
+    }
     const challenge = await ready.json()
     const blocked = await req(MIGRATION_OWNER_RESET_PATH, {
       ...json({}, { Cookie: session + '; ' + auth(ready), 'X-Nuvyn-Reset-Id': challenge.id }), method: 'PUT',

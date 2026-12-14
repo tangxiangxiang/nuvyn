@@ -9,13 +9,14 @@ const run = promisify(execFile)
 export async function verifyWindowsResetDirectory(dir: string, provision = false, tree = false, protectedRoot = false) {
   requireMigration(process.platform === 'win32' && /^[a-z]:\\/i.test(dir) && (await lstat(dir)).isDirectory()
     && await realpath(dir) === dir, 'dev-reset-windows-path-unverified')
-  // Only a fresh empty opt-in root can be provisioned. Existing profiles
-  // are checked, never silently made private by rewriting their ACL.
+  // Only an empty directory owned by the calling Windows account can be
+  // provisioned. Never rewrite ACLs around an existing journal or key.
   const script = `$ErrorActionPreference = 'Stop'
 $target = $env:NUVYN_RESET_ACL_PATH
 $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($target))
 if ($drive.DriveFormat -ne 'NTFS' -or $drive.DriveType -ne 'Fixed') { throw 'Not fixed NTFS' }
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$sid = $identity.User
 $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
 $inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
 function AssertPlain($file) {
@@ -23,10 +24,18 @@ function AssertPlain($file) {
 }
 for ($p = [IO.DirectoryInfo]::new($target); $null -ne $p; $p = $p.Parent) { AssertPlain $p.FullName }
 if ($env:NUVYN_RESET_ACL_CREATE -eq '1') {
+  $acl = [IO.Directory]::GetAccessControl($target)
+  $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+  if ($owner -ne $sid.Value -and ($owner -ne 'S-1-5-32-544' -or $identity.Owner.Value -ne $owner)) {
+    throw 'Unexpected provisioning owner'
+  }
   if ([IO.Directory]::GetFileSystemEntries($target).Length -ne 0) { throw 'Not empty' }
-  $acl = [Security.AccessControl.DirectorySecurity]::new()
-  $acl.SetOwner($sid)
+  # Skip WRITE_OWNER when an ordinary account already owns the directory.
+  if ($owner -ne $sid.Value) { $acl.SetOwner($sid) }
   $acl.SetAccessRuleProtection($true, $false)
+  foreach ($rule in $acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])) {
+    $acl.RemoveAccessRuleSpecific($rule)
+  }
   foreach ($principal in @($sid, $system)) {
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
       $principal, [Security.AccessControl.FileSystemRights]::FullControl, $inherit,

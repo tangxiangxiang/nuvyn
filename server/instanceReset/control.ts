@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { link, lstat, mkdir, open, realpath, unlink } from 'node:fs/promises'
+import { link, lstat, mkdir, open, readdir, realpath, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { requireMigration } from '../migration/errors.js'
 import { verifyWindowsResetDirectory } from './windowsControl.js'
@@ -17,10 +17,20 @@ export async function prepareResetControl(data: string) {
   requireMigration(state.isDirectory() && await realpath(path.dirname(control)) === path.dirname(control), 'reset-control-unverified')
   try {
     await mkdir(control, { mode: 0o700 })
-    if (process.platform === 'win32') await verifyWindowsResetDirectory(control, true)
     await syncResetDirectory(path.dirname(control))
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+  }
+  // An interrupted preparation may have created the directory but never
+  // installed its private ACL. Recover only an empty control directory.
+  // The Windows helper independently rechecks ownership, path and emptiness.
+  if (process.platform === 'win32') {
+    const state = await lstat(control, { bigint: true })
+    requireMigration(state.isDirectory() && await realpath(control) === control, 'reset-control-unverified')
+    if ((await readdir(control)).length === 0) await verifyWindowsResetDirectory(control, true)
+    const after = await lstat(control, { bigint: true })
+    requireMigration(after.isDirectory() && after.dev === state.dev && after.ino === state.ino
+      && after.birthtimeNs === state.birthtimeNs, 'reset-control-unverified')
   }
   await verifyResetControl(control)
   await loadSecret(control, true).then(secret => secret.fill(0))
