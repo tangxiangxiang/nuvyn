@@ -95,6 +95,38 @@ async function exportAndVerify(cookie: string, basename: string) {
   } finally { pass.fill(0) }
 }
 
+async function exportDuringReset(Cookie: string) {
+  const response = await req(MIGRATION_EXPORT_PATH, json({ ownerPassword: password, packagePassword,
+    externalWritersPaused: true, exportMode: 'complete' }, { Cookie })).catch(error => {
+    assert.ok(error instanceof TypeError || error instanceof DOMException)
+    return undefined
+  })
+  if (!response) return 'transport-aborted'
+  if (!response.ok) {
+    const failure = await response.json()
+    assert.ok(['instance-maintenance-busy', 'migration-cancelled', 'auth-session-required', 'migration-session-ended',
+      'instance-maintenance-in-progress', 'migration-online-disabled'].includes(failure.code), JSON.stringify(failure))
+    return 'explicitly-rejected'
+  }
+  assert.equal(response.headers.get('content-type'), 'application/octet-stream')
+  const declared = Number(response.headers.get('content-length'))
+  assert.ok(declared > 52)
+  const content = await response.arrayBuffer().catch(error => {
+    assert.ok(error instanceof TypeError || error instanceof DOMException)
+    return undefined
+  })
+  if (!content) return 'stream-aborted'
+  assert.equal(content.byteLength, declared)
+  const file = path.join(root, 'racing-export.nuvyn')
+  await writeFile(file, Buffer.from(content), { flag: 'wx', mode: 0o600 })
+  const key = Buffer.from(packagePassword)
+  try {
+    const manifest = await verifyPackage(file, exportWork, key, AbortSignal.timeout(60_000))
+    assert.ok(manifest.entries.some(entry => entry.name === 'vault/literature/reset-fixture.md'))
+    return 'complete-verified'
+  } finally { key.fill(0) }
+}
+
 try {
   if (process.platform === 'win32') await verifyWindowsResetDirectory(root, true)
   await mkdir(exportWork, { mode: 0o700 })
@@ -200,7 +232,15 @@ try {
       ...json({}, { Cookie: cookie, 'X-Nuvyn-Reset-Id': id }), method: 'PUT',
     })
     assert.equal((await activate(session)).status, 409)
-    const activated = await activate(session + '; ' + receipt)
+    const competingExport = exportDuringReset(session)
+    let activated = await activate(session + '; ' + receipt)
+    if (activated.status === 409) {
+      // A definitive barrier rejection did not arm the operation. A
+      // dropped response is never treated as permission to send it again.
+      assert.equal((await activated.json()).code, 'instance-maintenance-busy')
+      console.log('DEV_IN_PLACE_RESET_CONCURRENT_EXPORT ' + await competingExport)
+      activated = await activate(session + '; ' + receipt)
+    } else console.log('DEV_IN_PLACE_RESET_CONCURRENT_EXPORT ' + await competingExport)
     assert.equal(activated.status, 202, await activated.clone().text())
   }
   await awaitState(app, async () => {
