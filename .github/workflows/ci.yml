@@ -235,7 +235,7 @@ jobs:
         run: node --import tsx scripts/dev-reset-isolated-prototype.ts
 
       - name: Reset and recover an isolated supervised development instance
-        if: runner.os != 'Windows'
+        if: ${{ !cancelled() && runner.os != 'Windows' && steps.platform-dependencies.outcome == 'success' }}
         env:
           NUVYN_SUPERVISOR_SMOKE_TMP: ${{ runner.temp }}
         shell: bash
@@ -248,7 +248,7 @@ jobs:
           done
 
       - name: Verify the isolated native development reset in Chromium
-        if: runner.os != 'Windows'
+        if: ${{ !cancelled() && runner.os != 'Windows' && steps.platform-dependencies.outcome == 'success' }}
         env:
           NUVYN_SUPERVISOR_SMOKE_TMP: ${{ runner.temp }}
         shell: bash

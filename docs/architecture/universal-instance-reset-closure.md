@@ -328,3 +328,18 @@ Linux without the fixture-only IPC flag. HTTP and Chromium acceptance now
 exercise automatic provisioning from an empty profile, without test IPC.
 Same-volume APFS, mode/ACL, directory sync and loopback checks remain in
 place; this does not change Managed Storage or Legacy Docker.
+
+[CI #597](https://github.com/tangxiangxiang/nuvyn/actions/runs/49205824792):
+Linux's HTTP and Chromium tests passed with an empty opted-in profile and no
+test IPC flag. The Windows platform job passed the migrations and NTFS
+selector probe. The macOS platform job stopped at unrelated canonical v67
+staging and standalone checkpoint pairing timeouts, so it did not exercise
+the new ordinary APFS opt-in. The isolated reset and browser steps now run
+after successful installation even if those unrelated checks fail; those
+failures still fail the platform job.
+
+The Windows lab now flushes every candidate file and verifies the same bytes
+afterward. It also rejects an absent selector without recreating it and an
+absent selected Vault without returning the other intact generation. That is
+evidence for a fail-closed startup decision, not for directory-entry survival
+after power loss. Product reset on Windows remains disabled.

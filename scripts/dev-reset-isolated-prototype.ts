@@ -19,7 +19,7 @@ import { cutoverPlan, PENDING_CUTOVER } from '../server/migration/cutoverGate.js
 import { installCutover, publishCutoverGuard } from '../server/migration/cutoverJournal.js'
 import { recoverConfiguredCutover } from '../server/migration/cutoverRuntime.js'
 import { checkDatabase, DB_NAME } from '../server/migration/database.js'
-import { assertSameScan, copyNodes, copyOrHash, portableKey, scan, separateRoots } from '../server/migration/inventory.js'
+import { assertSameScan, copyNodes, copyOrHash, portableKey, sameStat, scan, separateRoots } from '../server/migration/inventory.js'
 import { enrollStoragePairing, inspectStoragePairing } from '../server/migration/pairing.js'
 import { prepareResetCandidate, verifyResetCandidate } from '../server/migration/resetCandidate.js'
 import { acquireInstanceWriterOwnership, acquireVaultWriterOwnership } from '../server/vaultWriterOwnership.js'
@@ -167,15 +167,49 @@ async function readSelector(db: Database.Database, base: string) {
   return row
 }
 
+// Recover only an existing selector under the external lease. A missing or
+// replaced record must not become a fresh SQLite database or choose the old
+// pair as a fallback.
+async function openWindowsSelector(base: string) {
+  const filename = path.join(base, selectorName)
+  const before = await lstat(filename, { bigint: true })
+  assert.ok(before.isFile() && before.nlink === 1n && await realpath(filename) === filename)
+  const db = new Database(filename, { fileMustExist: true })
+  try {
+    const after = await lstat(filename, { bigint: true })
+    // A hot-journal rollback can legitimately modify bytes and timestamps.
+    assert.ok(after.isFile() && after.nlink === 1n && before.ino !== 0n
+      && before.dev === after.dev && before.ino === after.ino && before.birthtimeNs === after.birthtimeNs)
+    db.pragma('trusted_schema = OFF')
+    db.pragma('synchronous = FULL')
+    assert.equal(db.pragma('journal_mode', { simple: true }), 'delete')
+    return db
+  } catch (error) { db.close(); throw error }
+}
+
+async function flushWindowsCandidateFiles(root: string) {
+  const entries = await scan(root, () => 'keep', signal)
+  for (const entry of entries) {
+    if (entry.kind !== 'file') continue
+    const filename = path.join(root, entry.name)
+    assert.equal(await realpath(filename), filename)
+    const fd = await open(filename, 'r+')
+    try {
+      assert.ok(sameStat(entry.stat, await fd.stat({ bigint: true })))
+      await fd.sync()
+      assert.ok(sameStat(entry.stat, await fd.stat({ bigint: true })))
+    } finally { await fd.close() }
+  }
+  assertSameScan(entries, await scan(root, () => 'keep', signal))
+}
+
 async function windowsSelectorChild(base: string, point: string) {
   assert.equal(process.platform, 'win32')
   assert.ok(point === 'unused' || point === 'uncommitted' || point === 'committed')
   const lease = await acquireVaultWriterOwnership(base)
-  const db = new Database(path.join(base, selectorName), { fileMustExist: true })
+  let db: Database.Database | undefined
   try {
-    db.pragma('trusted_schema = OFF')
-    db.pragma('synchronous = FULL')
-    assert.equal(db.pragma('journal_mode', { simple: true }), 'delete')
+    db = await openWindowsSelector(base)
     assert.equal((await readSelector(db, base)).epoch, 0)
     if (point !== 'unused') {
       const incoming = await selectorRow(base, 1)
@@ -187,7 +221,7 @@ async function windowsSelectorChild(base: string, point: string) {
     process.send?.('selector-boundary')
     await new Promise<void>(() => { process.once('disconnect', () => {}) })
   } finally {
-    db.close()
+    db?.close()
     assert.ok(await lease.release())
   }
 }
@@ -259,6 +293,8 @@ async function runWindowsSelectorLab(root: string, fixture: string, token: strin
     } finally { freshDb.close(); assert.ok(await writer.release()) }
     const candidate = await verify(incoming, 'fresh')
     const candidateFiles = await seal(incoming)
+    await flushWindowsCandidateFiles(incoming)
+    assert.deepEqual(await seal(incoming), candidateFiles)
     assert.notEqual(candidate.pairing?.id, old.pairing?.id)
     assert.notEqual(candidate.history, old.history)
 
@@ -279,7 +315,13 @@ async function runWindowsSelectorLab(root: string, fixture: string, token: strin
     try {
       // Open the existing selector only; never guess based on directory names
       // or create a blank selector after publication failed.
-      const recovered = new Database(filename, { fileMustExist: true })
+      const saved = filename + '.held'
+      await rename(filename, saved)
+      try {
+        await assert.rejects(openWindowsSelector(base), { code: 'ENOENT' })
+        await assert.rejects(lstat(filename), { code: 'ENOENT' })
+      } finally { await rename(saved, filename) }
+      const recovered = await openWindowsSelector(base)
       try {
         const selected = await readSelector(recovered, base)
         assert.equal(selected.epoch, point === 'committed' ? 1 : 0)
@@ -288,12 +330,17 @@ async function runWindowsSelectorLab(root: string, fixture: string, token: strin
         assert.deepEqual(await seal(previous), await seal(fixture))
         assert.deepEqual(await verify(incoming, 'fresh'), candidate)
         assert.deepEqual(await seal(incoming), candidateFiles)
+        const selectedVault = selectorPaths(base, selected.epoch).vault
+        await rename(selectedVault, selectedVault + '.held')
+        try { await assert.rejects(readSelector(recovered, base), { code: 'ENOENT' }) }
+        finally { await rename(selectedVault + '.held', selectedVault) }
+        assert.deepEqual(await readSelector(recovered, base), selected)
         recovered.prepare('UPDATE active SET vault=? WHERE id=1').run((await selectorRow(base, selected.epoch === 0 ? 1 : 0)).vault)
         await assert.rejects(readSelector(recovered, base))
       } finally { recovered.close() }
     } finally { assert.ok(await fence.release()) }
     console.log('A3_WINDOWS_SELECTOR ' + JSON.stringify({ point, privateDacl: true, bothGenerationsVerified: true,
-      active: point === 'committed' ? 'incoming' : 'previous', mixedPairRejected: true, processKillOnly: true }))
+      active: point === 'committed' ? 'incoming' : 'previous', mixedPairRejected: true, missingSelectorRejected: true, missingSelectedRootRejected: true, candidateFilesFlushed: true, processKillOnly: true }))
   }
 }
 
