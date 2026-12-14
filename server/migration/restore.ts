@@ -84,15 +84,6 @@ export async function rebindRestoreRoots(
   roots: RestoreRoots, finalVault: string, manifest: Manifest, targetKeyEnv: RestoreKeyEnvironment, signal: AbortSignal,
 ): Promise<{ report: RestoreCounts; entries: Entry[]; bindings: HiddenDirectoryBinding[] }> {
   requireMigration((manifest.version === 1 || manifest.version === 3 || manifest.version === 5), 'partial-package-not-restorable')
-  return rebindVerifiedSnapshotRoots(roots, finalVault, manifest, targetKeyEnv, signal)
-}
-
-type VerifiedSnapshot = Pick<Manifest, 'pairing' | 'entries' | 'sourceVaultKey' | 'hiddenDirectoryBindings' | 'schemaVersion'>
-
-/** Rebind only a private, complete snapshot previously verified by capture or package validation. */
-export async function rebindVerifiedSnapshotRoots(
-  roots: RestoreRoots, finalVault: string, manifest: VerifiedSnapshot, targetKeyEnv: RestoreKeyEnvironment, signal: AbortSignal,
-): Promise<{ report: RestoreCounts; entries: Entry[]; bindings: HiddenDirectoryBinding[] }> {
   const { vault, data } = roots
   await verifyRestorePairing(roots, manifest.pairing)
   const key = attachmentVaultKey(finalVault)

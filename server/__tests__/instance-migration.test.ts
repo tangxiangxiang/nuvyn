@@ -22,8 +22,6 @@ import { diaryLifeCrypto } from '../diaryAccess/lifeCrypto.js'
 import { acquireInstanceWriterOwnership, acquireVaultWriterOwnership } from '../vaultWriterOwnership.js'
 import { captureLegacyCheckpointEvidence, captureLegacyEnrollmentEvidence, captureSnapshot } from '../migration/snapshot.js'
 import * as snapshot from '../migration/snapshot.js'
-import { adoptDevelopmentStorage, assertDevelopmentSourcesNotAdopted, readDevelopmentAdoption } from '../migration/devAdoption.js'
-import { supportedDevelopmentReset } from '../migration/devResetFilesystem.js'
 import { captureResetSourceProof } from '../migration/resetSourceProof.js'
 import { instanceMasterKeyFiles, resolveManagedStorage, servingMasterKeySource } from '../storageLayout.js'
 import { exportPackage, stagePreEnrollmentBackup, stageRestorePackage, verifyPackage, writePreEnrollmentBackup } from '../migration/package.js'
@@ -195,59 +193,6 @@ function allAuthoritativeRows(filename: string) {
 }
 
 describe('Instance Migration Phase 1A', () => {
-  it.skipIf(!supportedDevelopmentReset())('adopts a verified offline development pair once and preserves the original', async () => {
-    const f = await fixture()
-    const examples = await populate(f, 'standard')
-    const project = path.join(f.root, 'checkout')
-    const home = path.join(f.root, 'home')
-    await mkdir(project)
-    await mkdir(home)
-    git(f.source.vault, 'init', '--template=')
-    git(f.source.vault, 'add', 'inbox/sample.md')
-    git(f.source.vault, 'commit', '-m', 'fixture history')
-    const head = git(f.source.vault, 'rev-parse', 'HEAD')
-    const before = await readFile(f.filename)
-    const original = allAuthoritativeRows(f.filename)
-    const env = { VAULT_DIR: f.source.vault, NUVYN_E2E_DB_PATH: f.filename }
-    const blocked = await acquireInstanceWriterOwnership(f.source.vault, f.source.data)
-    try { await expect(adoptDevelopmentStorage(project, env, signal, home)).rejects.toThrow() }
-    finally { await blocked.release() }
-    expect(await readDevelopmentAdoption(project, home)).toBeUndefined()
-
-    const root = await adoptDevelopmentStorage(project, env, signal, home)
-    const vault = path.join(root, 'vault')
-    const data = path.join(root, 'data')
-    const filename = path.join(data, 'nuvyn.db')
-    expect(await readDevelopmentAdoption(project, home)).toBe(root)
-    expect(await readDevelopmentAdoption(project, home)).toBe(root)
-    await expect(adoptDevelopmentStorage(project, env, signal, home)).rejects.toThrow('dev-adoption-already-active')
-    await expect(assertDevelopmentSourcesNotAdopted([f.source.vault, f.source.data], project, home)).rejects
-      .toThrow('dev-adoption-source-retired')
-    expect(await readFile(f.filename)).toEqual(before)
-    expect(await readFile(path.join(vault, 'inbox/sample.md'), 'utf8')).toBe(examples.note)
-    expect(git(vault, 'rev-parse', 'HEAD')).toBe(head)
-    expect(await readFile(path.join(data, 'diary-attachments', examples.diaryAttachment))).toEqual(examples.encrypted)
-    const adopted = allAuthoritativeRows(filename)
-    for (const table of ['documents', 'ledger_accounts', 'ledger_transactions', 'diary_days', 'diary_events',
-      'diary_tasks', 'board_materials', 'board_scenes', 'ai_profiles']) {
-      expect(adopted[table]).toEqual(original[table])
-    }
-    const db = new Database(filename, { fileMustExist: true, readonly: true })
-    const sourceDb = new Database(f.filename, { fileMustExist: true, readonly: true })
-    try {
-      expect(await inspectStoragePairing(db, vault)).toEqual(await inspectStoragePairing(sourceDb, f.source.vault))
-      const key = resolveExistingMasterKey({}, path.join(data, '.nuvyn-master-key'))!
-      try { expect(() => assertStoredMasterKeyCompatibility(db, key)).not.toThrow() }
-      finally { key.fill(0) }
-      expect(db.prepare("SELECT vault_key FROM attachment_trash WHERE state='trashed'").pluck().get())
-        .toBe(attachmentVaultKey(vault))
-    } finally { db.close(); sourceDb.close() }
-
-    await rename(root, root + '-displaced')
-    await expect(readDevelopmentAdoption(project, home)).rejects.toThrow()
-    expect(await readFile(f.filename)).toEqual(before)
-  })
-
   it('captures the effective Managed mount key for encrypted Diary and AI and seals that key in reset source proofs', async () => {
     const f = await fixture(temp, true, SCHEMA_VERSION, true)
     await populate(f, 'standard')

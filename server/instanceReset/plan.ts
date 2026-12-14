@@ -1,0 +1,147 @@
+import { lstat, realpath } from 'node:fs/promises'
+import path from 'node:path'
+import Database from 'better-sqlite3'
+import { PROTECTED_ROOTS } from '../../shared/archiveProtocol.js'
+import { managedNoteImage } from '../../shared/managedNoteImage.js'
+import { attachmentVaultKey } from '../attachments/storageIdentity.js'
+import { readInstanceGeneration } from '../auth/instanceGeneration.js'
+import { isValidPathSyntax } from '../paths.js'
+import { DB_NAME, checkDatabase } from '../migration/database.js'
+import { requireMigration } from '../migration/errors.js'
+import { safeName, separateRoots } from '../migration/inventory.js'
+import { inspectStoragePairing, PAIRING_VAULT_PATH } from '../migration/pairing.js'
+import { validateHistoryAtVault } from '../migration/snapshot.js'
+import { NUVYN_MASTER_KEY_FILE_NAME } from '../technicalNamespace.js'
+import { captureOwnedResetTree } from './ownedTree.js'
+
+export const RESET_CONTROL_DIR = '.nuvyn/instance-reset'
+const writer = '.nuvyn/vault-writer.json'
+const vaultProtected = new Set([writer, '.gitignore', '.gitattributes'])
+const dataProtected = new Set([writer, RESET_CONTROL_DIR])
+
+export function retainResetPath(store: 'vault' | 'data', name: string, kind: 'file' | 'directory') {
+  const expected = store === 'vault' ? vaultProtected : dataProtected
+  if (!expected.has(name)) return false
+  requireMigration(kind === (name === RESET_CONTROL_DIR ? 'directory' : 'file'), 'reset-storage-unrecognized-entry')
+  return true
+}
+
+export type ResetSource = { vault: string; data: string; checkout: string; externalKey?: string; historicalInternalKey?: string }
+
+const leaf = (name: string) => {
+  safeName(name)
+  requireMigration(!name.includes('/'), 'reset-storage-unrecognized-entry')
+  return name
+}
+/** Called under the exclusive source writer leases after shutdown. Resource
+ * ownership is explicit; a portable export is not permission to delete. */
+export async function planInPlaceReset(source: ResetSource, signal: AbortSignal) {
+  const { vault, data } = source
+  requireMigration(vault === await realpath(vault) && data === await realpath(data)
+    && await realpath(path.join(data, DB_NAME)) === path.join(data, DB_NAME), 'reset-storage-unsafe-path')
+  separateRoots(vault, data)
+  for (const root of [vault, data]) {
+    const relative = path.relative(source.checkout, root)
+    requireMigration(relative && !source.checkout.startsWith(root + path.sep)
+      && relative.split(path.sep)[0] !== '.git', 'reset-storage-unsafe-path')
+    requireMigration(!await lstat(path.join(root, '.git')).then(stat => root === data || !stat.isDirectory(), error => {
+      if (error.code === 'ENOENT') return false
+      throw error
+    }), 'reset-storage-unsafe-path')
+  }
+  if (source.externalKey) {
+    const key = await realpath(source.externalKey)
+    for (const root of [vault, data]) separateRoots(root, key)
+  }
+  // A historical Managed fallback lives outside the active Data root. Don't
+  // leave its original internal key behind or widen the deletion boundary.
+  if (source.historicalInternalKey) {
+    const historical = await lstat(source.historicalInternalKey).catch(error => {
+      if (error.code === 'ENOENT') return null
+      throw error
+    })
+    requireMigration(!historical, 'reset-historical-internal-key-outside-data')
+  }
+  const declarations = await (async () => {
+    const db = new Database(path.join(data, DB_NAME), { readonly: true, fileMustExist: true })
+    try {
+      db.pragma('trusted_schema = OFF')
+      checkDatabase(db)
+      const pairing = await inspectStoragePairing(db, vault)
+      const owner = db.prepare('SELECT owner_user_id FROM auth_instance WHERE id=1').pluck().get()
+      const instance = readInstanceGeneration(db)
+      requireMigration(pairing.state === 'paired' && pairing.identity && typeof instance === 'string' && typeof owner === 'number',
+        'reset-source-identity-invalid')
+
+      type Resource = { size: number; sha256: string; physical?: [string, string, string] }
+      const ownedVault = new Map<string, Resource | null>()
+      const ownedData = new Map<string, Resource | null>()
+      const vaultKey = attachmentVaultKey(vault)
+      for (const value of db.prepare('SELECT path FROM documents').pluck().iterate() as Iterable<string>) {
+        if (isValidPathSyntax(value)) ownedVault.set(value + '.md', null)
+      }
+      for (const row of db.prepare('SELECT storage_key, byte_size, sha256 FROM assets').iterate() as Iterable<{
+        storage_key: string; byte_size: number; sha256: string
+      }>) ownedData.set('assets/' + leaf(row.storage_key), { size: row.byte_size, sha256: row.sha256 })
+      for (const id of db.prepare("SELECT id FROM diary_day_attachments WHERE status='attached'").pluck().iterate() as Iterable<string>) {
+        ownedData.set('diary-attachments/' + leaf(id), null)
+      }
+      const addImage = (name: string, row: Image) => {
+        const image = managedNoteImage(row.path)
+        requireMigration(image?.id === row.resource_id && image.mimeType === row.mime_type, 'reset-storage-unrecognized-entry')
+        ownedVault.set(name, { size: row.byte_size, sha256: row.sha256, physical: [row.dev, row.ino, row.mtime] })
+      }
+      type Image = { path: string; resource_id: string; mime_type: string; byte_size: number; sha256: string; dev: string; ino: string; mtime: string }
+      for (const row of db.prepare('SELECT * FROM note_image_identity WHERE vault_key=?').iterate(vaultKey) as Iterable<Image>) addImage(row.path, row)
+      for (const row of db.prepare("SELECT * FROM attachment_trash WHERE state='trashed' AND vault_key=?").iterate(vaultKey) as Iterable<Image & { id: string }>) {
+        addImage('.nuvyn/attachment-trash/' + leaf(row.id) + path.posix.extname(row.path), row)
+      }
+
+      const dataDirs = new Set(['assets', 'diary-attachments', 'cache', 'cache/tts'])
+      for (const name of [DB_NAME, DB_NAME + '-wal', DB_NAME + '-shm', NUVYN_MASTER_KEY_FILE_NAME]) ownedData.set(name, null)
+      ownedVault.set('.nuvyn/vault-id', null)
+      ownedVault.set(PAIRING_VAULT_PATH, null)
+      const vaultDirs = new Set([...PROTECTED_ROOTS, 'attachments', 'attachments/images', '.nuvyn/attachment-trash'])
+      for (const file of ownedVault.keys()) {
+        for (let parent = path.posix.dirname(file); parent !== '.' && parent !== '.nuvyn'; parent = path.posix.dirname(parent)) vaultDirs.add(parent)
+      }
+      return { pairing: pairing.identity.id, owner, instance, ownedVault, ownedData, vaultDirs, dataDirs }
+    } finally { db.close() }
+  })()
+  const { pairing, owner, instance, ownedVault, ownedData, vaultDirs, dataDirs } = declarations
+  const trees = await Promise.all((['vault', 'data'] as const).map(store => captureOwnedResetTree(source[store], (name, kind) => {
+    if (retainResetPath(store, name, kind)) return 'retain'
+    if (name === '.nuvyn' && kind === 'directory') return 'container'
+    if (store === 'vault') {
+      if (name === '.git' || name.startsWith('.git/')) {
+        requireMigration(!name.endsWith('.lock') && !name.startsWith('.git/worktrees') && !name.startsWith('.git/modules')
+          && !name.endsWith('.promisor') && !/^\.git\/(?:shallow|info\/grafts|commondir|gitdir|objects\/info\/(?:http-)?alternates)$/.test(name),
+          'external-or-dirty-git-layout')
+        return 'owned'
+      }
+      if (kind === 'file' && ownedVault.has(name)) return 'owned'
+      if (kind === 'directory' && (vaultDirs.has(name) || isValidPathSyntax(name) && PROTECTED_ROOTS.has(name.split('/')[0]!))) return 'owned'
+    } else {
+      if (kind === 'file' && (ownedData.has(name) || /^cache\/tts\/[a-f0-9]{64}\.mp3$/.test(name))) return 'owned'
+      if (kind === 'directory' && dataDirs.has(name)) return 'owned'
+    }
+    requireMigration(false, 'reset-storage-unrecognized-entry')
+  }, signal)))
+  for (const [i, tree] of trees.entries()) {
+    const resources = i === 0 ? ownedVault : ownedData
+    for (const entry of tree.entries) {
+      const declaration = resources.get(entry.name)
+      if (declaration && entry.kind === 'file') {
+        requireMigration(entry.size === declaration.size && entry.sha256 === declaration.sha256, 'reset-storage-content-changed')
+        if (declaration.physical) {
+          const stat = await lstat(path.join(tree.root, entry.name), { bigint: true })
+          requireMigration([stat.dev, stat.ino, stat.mtimeNs].every((value, j) => String(value) === declaration.physical![j]),
+            'reset-storage-identity-changed')
+        }
+      }
+    }
+  }
+  const history = await validateHistoryAtVault(vault, trees[0]!.entries.map(entry => ({ ...entry, name: 'vault/' + entry.name })), signal)
+  requireMigration(history, 'reset-source-identity-invalid')
+  return { pairing, owner, instance, history, vault: trees[0]!, data: trees[1]! }
+}

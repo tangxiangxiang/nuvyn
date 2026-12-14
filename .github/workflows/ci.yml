@@ -275,16 +275,6 @@ jobs:
           done
           node --import tsx scripts/dev-supervisor-smoke.ts --reset-browser
 
-      - name: Adopt existing development storage and verify browser reset
-        env:
-          NUVYN_SUPERVISOR_SMOKE_TMP: ${{ runner.temp }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --import tsx scripts/dev-supervisor-smoke.ts --adopt-http --adoption-fault=adoption-prepared
-          node --import tsx scripts/dev-supervisor-smoke.ts --adopt-http --adoption-fault=adoption-committed
-          node --import tsx scripts/dev-supervisor-smoke.ts --adopt-browser
-
       - name: Validate isolated cutover and crash recovery
         if: runner.os == 'Linux'
         run: node node_modules/vitest/vitest.mjs run --maxWorkers=1 server/__tests__/migration-cutover.test.ts

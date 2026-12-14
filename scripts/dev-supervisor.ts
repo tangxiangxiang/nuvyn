@@ -3,14 +3,13 @@ import { realpath } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import path from 'node:path'
-import dotenv from 'dotenv'
-import { adoptDevelopmentStorage, applyDevelopmentAdoptionEnvironment, readDevelopmentAdoption, verifyInitialDevelopmentAdoption } from '../server/migration/devAdoption.js'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   DEV_RESET_COMMITTED, DEV_RESET_INTENT, DEV_RESET_REJECTED, DEV_STOP, DEV_STOPPED, DEV_TEST_RESET, DEV_RESET_TEST_BARRIER,
   installDevSupervisorChildLifecycle,
 } from '../server/devSupervisorLifecycle.js'
 import { MigrationError } from '../server/migration/errors.js'
+import { rejectRetiredDevelopmentAdoption } from '../server/migration/retiredDevelopmentAdoption.js'
 import { acquireVaultWriterOwnership } from '../server/vaultWriterOwnership.js'
 
 const childMarker = '--nuvyn-supervised-vite-child'
@@ -38,41 +37,12 @@ async function supervise() {
   let controlLease: Awaited<ReturnType<typeof acquireVaultWriterOwnership>> | undefined
 
   try {
+    await rejectRetiredDevelopmentAdoption(await realpath(process.cwd()))
     const project = await realpath(path.resolve(path.dirname(entry), '..'))
-    const checkout = await realpath(process.cwd())
-    const stored = await readDevelopmentAdoption(checkout)
-    const adoptionFlag = '--adopt-development-storage'
-    const adopt = args.includes(adoptionFlag)
-    if (adopt && (stored || args[0] !== adoptionFlag)) throw new MigrationError('dev-adoption-already-active')
-    let launchEnv = process.env
-    if (stored || adopt) {
-      launchEnv = { ...process.env }
-      dotenv.config({ path: path.join(checkout, '.env'), processEnv: launchEnv, override: true, quiet: true })
-    }
-    if (adopt) {
-      args.shift()
-      const adoptionTestPoint = launchEnv.NUVYN_DEV_ADOPTION_TEST_AT
-      const test = adoptionTestPoint && process.connected
-        && /^nuvyn-supervisor-smoke-[A-Za-z0-9]+$/.test(path.basename(path.dirname(checkout)))
-        && path.basename(checkout) === 'checkout'
-      if (adoptionTestPoint && !test) throw new MigrationError('dev-reset-test-fixture-required')
-      await adoptDevelopmentStorage(checkout, launchEnv,
-        AbortSignal.any([cancellation.signal, AbortSignal.timeout(15 * 60_000)]), undefined,
-        test ? async point => {
-          if (point === adoptionTestPoint) {
-            process.send?.({ kind: DEV_RESET_TEST_BARRIER, point })
-            await delay(45_000, undefined, { signal: cancellation.signal })
-            throw new Error('Development adoption fault controller timed out')
-          }
-        } : undefined)
-    }
-    const adopted = stored ?? (adopt ? await readDevelopmentAdoption(checkout) : undefined)
-    if (adopt && !adopted) throw new MigrationError('dev-adoption-record-invalid')
-    if (adopted) launchEnv = applyDevelopmentAdoptionEnvironment(launchEnv, adopted)
-    const reset = launchEnv.NUVYN_DEV_RESET_ROOT?.trim() ? await import('../server/migration/devReset.js') : undefined
-    const env = reset ? await reset.initializeDevelopmentProfileEnvironment(launchEnv, project, async control => {
+    const reset = process.env.NUVYN_DEV_RESET_ROOT?.trim() ? await import('../server/migration/devReset.js') : undefined
+    const env = reset ? await reset.initializeDevelopmentProfileEnvironment(process.env, project, async control => {
       controlLease = await acquireVaultWriterOwnership(control)
-    }) : launchEnv
+    }) : process.env
     const profile = await reset?.resolveDevelopmentResetProfile(env, project)
     if (profile && reset) {
       controlLease ??= await acquireVaultWriterOwnership(profile.control)
@@ -98,11 +68,8 @@ async function supervise() {
       : { setupToken: env.NUVYN_SETUP_TOKEN, result: undefined }
 
     while (!stopping) {
-      if (adopted && active.result?.outcome !== 'reset') await verifyInitialDevelopmentAdoption(checkout, adopted)
       const childEnv: NodeJS.ProcessEnv = { ...env }
       delete childEnv.NUVYN_DEV_RESET_RESULT
-      delete childEnv.NUVYN_DEV_ADOPTED_ROOT
-      if (adopted) childEnv.NUVYN_DEV_ADOPTED_ROOT = adopted
       if (profile && controlLease) {
         delete childEnv.NUVYN_MIGRATION_RESTORE_CONTROL_DIR
         if (process.platform === 'win32') {

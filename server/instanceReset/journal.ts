@@ -1,0 +1,110 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { link, lstat, open, realpath, unlink } from 'node:fs/promises'
+import path from 'node:path'
+import Database from 'better-sqlite3'
+import { syncRestoreDirectory } from '../migration/cutoverJournal.js'
+import { verifyWindowsResetDirectory } from '../migration/devResetWindows.js'
+import { requireMigration } from '../migration/errors.js'
+import { resetPhases, type ResetPhase } from './forward.js'
+
+const name = 'instance-reset.sqlite'
+const applicationId = 0x4e565253
+const limit = 40 * 1024 ** 2
+const ddl = "CREATE TABLE reset (slot INTEGER PRIMARY KEY CHECK(slot=1), id TEXT NOT NULL, phase TEXT NOT NULL CHECK(phase IN ('authorized','deleting','initializing','verified','completed')), payload TEXT NOT NULL, digest TEXT NOT NULL) STRICT"
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
+const hash = (text: string) => createHash('sha256').update(text).digest('hex')
+
+type State = { id: string; phase: ResetPhase; payload: string; digest: string }
+
+async function checkControl(control: string) {
+  const info = await lstat(control)
+  requireMigration(info.isDirectory() && await realpath(control) === control, 'reset-control-unverified')
+  if (process.platform === 'win32') await verifyWindowsResetDirectory(control)
+  else requireMigration(info.uid === process.getuid?.() && (info.mode & 0o077) === 0, 'reset-control-unverified')
+}
+
+function configure(db: Database.Database) {
+  db.pragma('trusted_schema = OFF')
+  db.pragma('synchronous = EXTRA')
+  requireMigration(db.pragma('journal_mode', { simple: true }) === 'delete', 'reset-journal-invalid')
+}
+
+/** All callers must hold the controller's writer lease. The real deletion
+ * manifest stays outside both deletion inventories. No password/token here. */
+export async function openResetJournal(control: string, create = false) {
+  await checkControl(control)
+  const filename = path.join(control, name)
+  const optionalStat = () => lstat(filename, { bigint: true }).catch(error => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+  let info = await optionalStat()
+  if (!info && create) {
+    const stage = path.join(control, 'reset-journal-' + randomUUID())
+    const placeholder = await open(stage, 'wx', 0o600)
+    await placeholder.close()
+    try {
+      const init = new Database(stage, { fileMustExist: true })
+      try {
+        configure(init)
+        init.transaction(() => {
+          init.pragma('application_id = ' + applicationId)
+          init.exec(ddl)
+        })()
+      } finally { init.close() }
+      const handle = await open(stage, 'r+')
+      try { await handle.sync() }
+      finally { await handle.close() }
+      await link(stage, filename)
+      if (process.platform !== 'win32') await syncRestoreDirectory(control)
+    } finally { await unlink(stage) }
+    if (process.platform !== 'win32') await syncRestoreDirectory(control)
+    info = await optionalStat()
+  }
+  if (!info) return undefined
+  // An interruption after publishing and before unlink can leave the private
+  // staging hard link. It is not part of a reset data inventory.
+  requireMigration(info.isFile() && info.ino > 0n && info.size <= BigInt(limit * 3)
+    && await realpath(filename) === filename, 'reset-journal-invalid')
+  const db = new Database(filename, { fileMustExist: true })
+  try {
+    const actual = await lstat(filename, { bigint: true })
+    requireMigration(actual.isFile() && actual.dev === info.dev && actual.ino === info.ino
+      && actual.birthtimeNs === info.birthtimeNs, 'reset-journal-invalid')
+    configure(db)
+    requireMigration(db.pragma('application_id', { simple: true }) === applicationId
+      && db.pragma('quick_check', { simple: true }) === 'ok'
+      && JSON.stringify(db.prepare("SELECT name, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").raw().all())
+        === JSON.stringify([['reset', ddl]]), 'reset-journal-invalid')
+
+    const read = () => {
+      const row = db.prepare('SELECT id, phase, payload, digest FROM reset WHERE slot=1').get() as State | undefined
+      if (!row) return undefined
+      requireMigration(uuid.test(row.id) && resetPhases.includes(row.phase)
+        && Buffer.byteLength(row.payload) <= limit && hash(row.payload) === row.digest, 'reset-journal-invalid')
+      return row
+    }
+    return {
+      read,
+      begin(id: string, payload: string) {
+        requireMigration(uuid.test(id) && Buffer.byteLength(payload) > 0 && Buffer.byteLength(payload) <= limit, 'reset-intent-invalid')
+        db.transaction(() => {
+          const prior = read()
+          requireMigration(!prior || prior.id !== id && prior.phase === 'completed', 'reset-in-progress')
+          db.prepare("INSERT INTO reset VALUES (1,?,'authorized',?,?) ON CONFLICT(slot) DO UPDATE SET id=excluded.id, phase=excluded.phase, payload=excluded.payload, digest=excluded.digest")
+            .run(id, payload, hash(payload))
+        })()
+      },
+      advance(expected: Pick<State, 'id' | 'phase'>, next: ResetPhase) {
+        const position = resetPhases.indexOf(expected.phase)
+        requireMigration(position >= 0 && resetPhases[position + 1] === next, 'reset-intent-invalid')
+        requireMigration(db.prepare('UPDATE reset SET phase=? WHERE slot=1 AND id=? AND phase=?')
+          .run(next, expected.id, expected.phase).changes === 1, 'reset-intent-invalid')
+      },
+      close() { db.close() },
+    }
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}

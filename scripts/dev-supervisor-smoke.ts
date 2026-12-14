@@ -12,7 +12,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import Database from 'better-sqlite3'
 import type { Browser, Page } from '@playwright/test'
 import { DEV_RESET_COMMITTED, DEV_RESET_REJECTED, DEV_RESET_TEST_BARRIER, DEV_STOP, DEV_TEST_RESET } from '../server/devSupervisorLifecycle.js'
-import { readDevelopmentAdoption } from '../server/migration/devAdoption.js'
 import { readWindowsResetRecord, readWindowsResetSelection } from '../server/migration/devResetWindows.js'
 import { MIGRATION_OWNER_RESET_PATH } from '../shared/instanceMigration.js'
 import { ensureNuvynVaultId, readExistingNuvynVaultId } from '../server/history/git.js'
@@ -27,28 +26,21 @@ assert.equal(packageConfig.scripts.dev, 'node --import tsx scripts/dev-superviso
 const entry = path.join(repo, 'scripts/dev-supervisor.ts')
 const loader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href
 const root = await realpath(await mkdtemp(path.join(process.env.NUVYN_SUPERVISOR_SMOKE_TMP ?? os.tmpdir(), 'nuvyn-supervisor-smoke-')))
-const useBrowser = process.argv.slice(2).some(arg => arg === '--reset-browser' || arg === '--reset-browser-linux' || arg === '--adopt-browser')
-const adopt = process.argv.includes('--adopt-http') || process.argv.includes('--adopt-browser')
-const useHttp = process.argv.slice(2).some(arg => arg === '--reset-http' || arg === '--reset-http-linux' || arg === '--adopt-http')
+const useBrowser = process.argv.slice(2).some(arg => arg === '--reset-browser' || arg === '--reset-browser-linux')
+const useHttp = process.argv.slice(2).some(arg => arg === '--reset-http' || arg === '--reset-http-linux')
 const doReset = useBrowser || useHttp || process.argv.slice(2).some(arg => arg === '--reset' || arg === '--reset-linux')
-const adoptionFault = process.argv.slice(2).find(arg => arg.startsWith('--adoption-fault='))?.split('=')[1]
-assert.ok(!adoptionFault || adopt && ['adoption-prepared', 'adoption-committed'].includes(adoptionFault))
 const windowsReset = doReset && process.platform === 'win32'
 if (doReset) assert.ok(windowsReset ? useHttp || useBrowser : ['linux', 'darwin'].includes(process.platform) && !!process.getuid?.())
 const fault = process.argv.slice(2).find(arg => arg.startsWith('--fault='))?.slice(8)
 assert.ok(!fault || doReset && (windowsReset ? useHttp && ['stopped', 'checkpoint', 'committed'].includes(fault)
   : ['stopped', 'checkpoint', 'vault-installed', 'data-installed', 'committed'].includes(fault)))
-let profileRoot = doReset && !adopt ? path.join(root, 'profile') : root
-let vault = path.join(profileRoot, 'vault')
-let data = path.join(profileRoot, 'data')
-let control = path.join(profileRoot, 'control')
-const fixtureHome = path.join(root, 'home')
-const checkout = adopt ? path.join(root, 'checkout') : root
-const replayCheckout = path.join(root, 'replay-checkout')
+const profileRoot = doReset ? path.join(root, 'profile') : root
+const vault = path.join(profileRoot, 'vault')
+const data = path.join(profileRoot, 'data')
+const control = path.join(profileRoot, 'control')
 const appRoot = useBrowser ? repo : path.join(root, 'app')
-let workspace = path.join(profileRoot, 'work')
-let database = path.join(data, 'nuvyn.db')
-const original = { vault, data, workspace, database }
+const workspace = path.join(profileRoot, 'work')
+const database = path.join(data, 'nuvyn.db')
 const setupToken = randomUUID()
 const rotatedToken = randomUUID()
 const password = 'synthetic-dev-supervisor-owner'
@@ -67,17 +59,16 @@ async function freePort(): Promise<number> {
   return address.port
 }
 
-function start(port: number, resetProfile = doReset && !adopt, interrupt?: string, replay?: string, adoptNow = false, adoptionInterrupt?: string) {
+function start(port: number, resetProfile = doReset, interrupt?: string, replay?: string) {
   assert.ok(!replay || !resetProfile)
   const targets = replay ? { vault: path.join(replay, 'vault'), data: path.join(replay, 'data'),
-    work: path.join(replay, 'work') } : adopt ? { ...original, work: original.workspace } : { vault, data, work: workspace }
+    work: path.join(replay, 'work') } : { vault, data, work: workspace }
   const origin = 'http://127.0.0.1:' + port
-  const child = fork(entry, [...(adoptNow ? ['--adopt-development-storage'] : []), appRoot, '--config', path.join(repo, 'vite.config.ts'), '--host', '127.0.0.1',
+  const child = fork(entry, [appRoot, '--config', path.join(repo, 'vite.config.ts'), '--host', '127.0.0.1',
     '--port', String(port), '--strictPort'], {
-    cwd: adopt && replay ? replayCheckout : checkout, execArgv: ['--import', loader], silent: true,
-    env: { ...fixtureEnv, HOME: fixtureHome, USERPROFILE: fixtureHome, ...(resetProfile && windowsReset ? {}
+    cwd: root, execArgv: ['--import', loader], silent: true,
+    env: { ...fixtureEnv, ...(resetProfile && windowsReset ? {}
       : { VAULT_DIR: targets.vault, NUVYN_E2E_DB_PATH: path.join(targets.data, 'nuvyn.db'), NUVYN_MIGRATION_WORK_DIR: targets.work }),
-      ...(adoptionInterrupt ? { NUVYN_DEV_ADOPTION_TEST_AT: adoptionInterrupt } : {}),
       NUVYN_SETUP_TOKEN: setupToken, NUVYN_PUBLIC_ORIGIN: origin,
       ...(resetProfile ? { NUVYN_DEV_RESET_ROOT: profileRoot, ...(!useBrowser && !useHttp
         ? { NUVYN_DEV_RESET_SETUP_TOKEN: rotatedToken, NUVYN_DEV_RESET_TEST_IPC: '1', NUVYN_DEV_RESET_TEST_AT: interrupt }
@@ -122,9 +113,7 @@ async function eventually(test: () => Promise<boolean>, errorMessage: () => stri
 }
 
 try {
-  await mkdir(fixtureHome, { mode: 0o700 })
-  if (adopt) await Promise.all([checkout, replayCheckout].map(dir => mkdir(dir, { mode: 0o700 })))
-  if (doReset && !adopt) await mkdir(profileRoot, { mode: 0o700 })
+  if (doReset) await mkdir(profileRoot, { mode: 0o700 })
   // HTTP/Chromium acceptance exercises normal opt-in and automatic profile
   // provisioning; only the IPC fault-injection path supplies its own layout.
   const manualStorage = useBrowser || useHttp ? [] : [vault, data, workspace, ...(doReset ? [control] : [])]
@@ -135,7 +124,7 @@ try {
     await writeFile(module, 'export const marker = "before"\n')
   }
   const port = await freePort()
-  let app = start(port, doReset && !adopt, fault)
+  let app = start(port, doReset, fault)
   await eventually(async () => (await app.request('/api/health').catch(() => null))?.ok === true, app.logs)
   let cookie: string | undefined
   if (useBrowser) {
@@ -167,7 +156,7 @@ try {
   assert.ok(cookie)
   const reset = await app.request(MIGRATION_OWNER_RESET_PATH, { headers: { Cookie: cookie } })
   assert.equal(reset.status, 200, await reset.clone().text())
-  assert.deepEqual(await reset.json(), doReset && !adopt ? { available: true, mode: 'development' }
+  assert.deepEqual(await reset.json(), doReset ? { available: true, mode: 'development' }
     : { available: false, code: 'reset-unsupported-storage' })
   const post = await app.request('/api/posts', { method: 'POST',
     headers: { Cookie: cookie, Origin: app.origin, 'Content-Type': 'application/json' },
@@ -183,7 +172,7 @@ try {
   const duplicate = start(await freePort())
   const failed = await duplicate.exited
   assert.equal(failed.code, 1, duplicate.logs())
-  assert.match(duplicate.logs(), doReset && !adopt ? /development-service-failed|Vault writer is active/ : /HISTORY_VAULT_WRITER_ACTIVE|Vault writer is active/)
+  assert.match(duplicate.logs(), doReset ? /development-service-failed|Vault writer is active/ : /HISTORY_VAULT_WRITER_ACTIVE|Vault writer is active/)
   servers.delete(duplicate)
 
   if (doReset) {
@@ -222,67 +211,14 @@ try {
             server_wrap_nonce=excluded.server_wrap_nonce,server_wrapped_dek=excluded.server_wrapped_dek,server_wrap_tag=excluded.server_wrap_tag,
             updated_at=excluded.updated_at`).run(diaryId, wrap.nonce, wrap.wrappedDek, wrap.tag)
         db.prepare('INSERT INTO diary_days VALUES(?,?,?,1,1,1)').run(owner, '2026-11-03', oldCiphertext)
-        if (!adopt) db.exec("INSERT INTO documents(id,path,title,created_at,updated_at) VALUES('known-missing','inbox/known-missing','Missing fixture',1,1)")
-        db.exec(`INSERT INTO ledger_settings(singleton_id,base_currency,timezone,created_at,updated_at) VALUES(1,'CNY','Asia/Shanghai',1,1)
+        db.exec(`INSERT INTO documents(id,path,title,created_at,updated_at) VALUES('known-missing','inbox/known-missing','Missing fixture',1,1);
+          INSERT INTO ledger_settings(singleton_id,base_currency,timezone,created_at,updated_at) VALUES(1,'CNY','Asia/Shanghai',1,1)
             ON CONFLICT(singleton_id) DO UPDATE SET base_currency=excluded.base_currency,timezone=excluded.timezone;
           INSERT INTO ledger_accounts(id,name,type,nature,opening_balance_minor,opening_date,currency,created_at,updated_at)
             VALUES('fixture','Cash','cash','asset',12345,'2026-01-01','CNY',1,1);
           INSERT INTO board_materials(id,name,kind,content,created_at,updated_at) VALUES('fixture','Shape','svg','<svg/>',1,1);`)
       })()
     } finally { db.close(); master.fill(0); dek.fill(0) }
-
-    if (adopt) {
-      assert.deepEqual(await app.stop(), { code: 0, signal: null }, app.logs())
-      const originalBytes = await readFile(original.database)
-      if (adoptionFault) {
-        const crash = start(port, false, undefined, undefined, true, adoptionFault)
-        const hit = new Promise<void>((resolve, reject) => {
-          crash.child.once('exit', () => reject(new Error(crash.logs())))
-          crash.child.on('message', (message: { kind?: string; point?: string }) => {
-            if (message.kind === DEV_RESET_TEST_BARRIER && message.point === adoptionFault) resolve()
-          })
-        })
-        await Promise.race([hit, delay(25_000, undefined, { signal: aborted.signal, ref: false }).then(() => { throw new Error(crash.logs()) })])
-        crash.child.kill('SIGKILL')
-        assert.notEqual((await crash.exited).code, 0)
-        servers.delete(crash)
-        assert.equal(Boolean(await readDevelopmentAdoption(checkout, fixtureHome)), adoptionFault === 'adoption-committed')
-        assert.deepEqual(await readFile(original.database), originalBytes)
-      }
-      app = start(port, false, undefined, undefined, adoptionFault !== 'adoption-committed')
-      await eventually(async () => (await app.request('/api/health').catch(() => null))?.ok === true, app.logs)
-      const selected = await readDevelopmentAdoption(checkout, fixtureHome)
-      assert.ok(selected)
-      profileRoot = selected
-      vault = path.join(profileRoot, 'vault')
-      data = path.join(profileRoot, 'data')
-      control = path.join(profileRoot, 'control')
-      workspace = path.join(profileRoot, 'work')
-      database = path.join(data, 'nuvyn.db')
-      assert.deepEqual(await readFile(original.database), originalBytes)
-      assert.equal(await readFile(path.join(vault, 'literature/supervisor-fixture.md'), 'utf8'),
-        await readFile(path.join(original.vault, 'literature/supervisor-fixture.md'), 'utf8'))
-      assert.equal(git('rev-parse', 'HEAD'), execFileSync('git', ['-C', original.vault, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim())
-      const login = await app.request('/api/auth/login', { method: 'POST',
-        headers: { Origin: app.origin, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'supervisor-lab', password }) })
-      assert.equal(login.status, 200, await login.clone().text())
-      cookie = login.headers.get('set-cookie')?.split(';')[0]
-      assert.ok(cookie)
-      if (page) {
-        const [name, value] = cookie.split('=')
-        assert.ok(name && value)
-        await page.context().addCookies([{ name, value, url: app.origin }])
-      }
-      const status = await app.request(MIGRATION_OWNER_RESET_PATH, { headers: { Cookie: cookie } })
-      assert.deepEqual(await status.json(), { available: true, mode: 'development', storage: { vault, data } })
-      assert.deepEqual(await app.stop(), { code: 0, signal: null }, app.logs())
-      app = start(port)
-      await eventually(async () => (await app.request('/api/health').catch(() => null))?.ok === true, app.logs)
-      assert.equal(await readDevelopmentAdoption(checkout, fixtureHome), profileRoot)
-      assert.deepEqual(await readFile(original.database), originalBytes)
-      if (page) await page.goto(app.origin, { waitUntil: 'commit' })
-    }
 
     async function requestReset(password: string, kind: string) {
       const result = new Promise<{ kind: string; id?: string; code?: string; point?: string }>((resolve, reject) => {
@@ -310,7 +246,7 @@ try {
         if (error.code === 'ENOENT') return null
         throw error
       })
-    if (windowsReset && !adopt) {
+    if (windowsReset) {
       const bypass = start(await freePort(), false)
       assert.equal((await bypass.exited).code, 1, bypass.logs())
       assert.match(bypass.logs(), /dev-reset-supervisor-required/)
@@ -381,10 +317,6 @@ try {
       const settings = page.locator('.settings-modal')
       await settings.locator('.settings-nav').getByRole('button', { name: /^(数据与维护|Data & maintenance)$/i }).click()
       await settings.getByRole('button', { name: /^(实例重置|Instance Reset)$/ }).click()
-      if (adopt) {
-        await settings.getByText(vault, { exact: true }).waitFor({ state: 'visible' })
-        await settings.getByText(data, { exact: true }).waitFor({ state: 'visible' })
-      }
       await settings.getByRole('button', { name: /^(重置实例|Reset instance)$/ }).click()
       const dialog = page.getByRole('dialog', { name: /^(实例重置|Instance Reset)$/ })
       assert.equal(await dialog.locator('input[type=file]').count(), 0)
@@ -541,7 +473,7 @@ try {
           } finally { savedDek.fill(0) }
         } finally { savedKey.fill(0) }
         assert.deepEqual(checkpointDb.prepare('SELECT path FROM documents ORDER BY path').pluck().all(),
-          adopt ? ['literature/supervisor-fixture'] : ['inbox/known-missing', 'literature/supervisor-fixture'])
+          ['inbox/known-missing', 'literature/supervisor-fixture'])
         await assert.rejects(lstat(path.join(archive, 'vault/inbox/known-missing.md')), { code: 'ENOENT' })
       } finally { checkpointDb.close() }
 
@@ -607,7 +539,7 @@ try {
       console.log('A2_DEV_RESET ' + JSON.stringify({ platform: process.platform, ownerReauthenticated: true,
         checkpointVerified: true, setupTokenRotated: true, restartedVite: true, oldSessionRejectedByReplacement: true,
         changedPairing: true, changedHistory: true, changedBrowserGeneration: true, noteDiaryLedgerBoardAttachment: true,
-        adopted: adopt, adoptionFault, committedRecovery: fault === 'committed', checkpointReplayVite: !fault, browser: useBrowser, http: useHttp }))
+        committedRecovery: fault === 'committed', checkpointReplayVite: !fault, browser: useBrowser, http: useHttp }))
     }
   } else {
     assert.deepEqual(await app.stop(), { code: 0, signal: null }, app.logs())

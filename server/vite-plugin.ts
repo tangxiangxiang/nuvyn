@@ -1,6 +1,7 @@
 import { prepareStoragePairingForStartup } from './migration/pairing.js'
 import { migrationControlPath, resolveManagedStorage } from './storageLayout.js'
 import { MIGRATION_SETUP_PATH } from '../shared/instanceMigration.js'
+import { rejectRetiredDevelopmentAdoption } from './migration/retiredDevelopmentAdoption.js'
 import { acquireRuntimeInstanceWriterOwnership } from './migration/cutoverRuntime.js'
 import { instanceWriteBarrier, isBrowserResetControl, isOnlineExportControl } from './migration/barrier.js'
 import { startOnlineExportServing, stopOnlineExportServing } from './migration/routes.js'
@@ -14,13 +15,7 @@ import { pipeline } from 'node:stream/promises'
 // default .env handling only exposes VITE_* vars to the client
 // build; server-side process.env stays empty without this.
 import dotenv from 'dotenv'
-import { assertDevelopmentSourcesNotAdopted, developmentAdoptionEnvKeys, readDevelopmentAdoption } from './migration/devAdoption.js'
-const dotEnv = dotenv.config({ processEnv: {}, override: true }).parsed ?? {}
-const supervisedEnv = devSupervisorEnvironment()
-for (const [key, value] of Object.entries(dotEnv)) {
-  if (supervisedEnv?.NUVYN_DEV_ADOPTED_ROOT && developmentAdoptionEnvKeys.some(bound => bound === key)) continue
-  process.env[key] = value
-}
+dotenv.config({ override: true })
 import type { Plugin } from 'vite'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { bindDevSupervisorShutdown, devSupervisorEnvironment } from './devSupervisorLifecycle.js'
@@ -65,15 +60,9 @@ export function serverPlugin(): Plugin {
     },
     config: () => ({ server: { watch: { ignored: [`**/${DEFAULT_MIGRATION_WORKSPACE}`, `**/${DEFAULT_MIGRATION_WORKSPACE}/**`] } } }),
     async configureServer(server) {
+      await rejectRetiredDevelopmentAdoption(await realpath(process.cwd()))
       if (resolveManagedStorage(process.env)) throw new Error('managed-storage-requires-production-runtime')
       const inherited = devSupervisorEnvironment()
-      const project = await realpath(process.cwd())
-      const assertDevelopmentAuthority = async () => {
-        const adopted = await readDevelopmentAdoption(project)
-        requireMigration(!adopted || adopted === inherited?.NUVYN_DEV_ADOPTED_ROOT && adopted === inherited[DEV_RESET_ROOT],
-          'dev-adoption-supervisor-required')
-      }
-      await assertDevelopmentAuthority()
       const resetRoot = inherited?.[DEV_RESET_ROOT] ?? process.env[DEV_RESET_ROOT]
       let resetProfile: Awaited<ReturnType<typeof resolveDevelopmentResetProfile>>
       if (resetRoot) {
@@ -99,8 +88,7 @@ export function serverPlugin(): Plugin {
       let unbindDevelopmentBrowser: (() => void) | undefined
       const writerOwnership = await acquireRuntimeInstanceWriterOwnership(CONTENT_DIR, getDataDir())
       try {
-        await assertDevelopmentAuthority()
-        await assertDevelopmentSourcesNotAdopted([CONTENT_DIR, getDataDir()], project)
+        await rejectRetiredDevelopmentAdoption(await realpath(process.cwd()))
         // Keep dev startup on the same root initialization contract as
         // production. Seed is idempotent and runs before auth, recovery,
         // and metadata scans can observe the vault.

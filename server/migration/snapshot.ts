@@ -111,13 +111,17 @@ export async function measureSnapshot(root: string, signal: AbortSignal): Promis
   return result
 }
 
-export async function validateHistory(root: string, entries: Entry[], signal: AbortSignal) {
+export function validateHistory(root: string, entries: Entry[], signal: AbortSignal) {
+  return validateHistoryAtVault(path.join(root, 'vault'), entries, signal)
+}
+
+export async function validateHistoryAtVault(vault: string, entries: Entry[], signal: AbortSignal) {
   const git = entries.some(e => e.name === 'vault/.git')
   const idEntry = entries.find(e => e.name === 'vault/.nuvyn/vault-id')
   let id: string | null = null
   if (idEntry) {
     requireMigration(idEntry.kind === 'file' && idEntry.size <= 256, 'invalid-history-vault-id')
-    const text = await readFile(path.join(root, idEntry.name), 'utf8')
+    const text = await readFile(path.join(vault, '.nuvyn/vault-id'), 'utf8')
     let raw: { version?: number; id?: string }
     try { raw = JSON.parse(text) }
     catch (error) { throw new MigrationError('invalid-history-vault-id', { cause: error }) }
@@ -129,7 +133,7 @@ export async function validateHistory(root: string, entries: Entry[], signal: Ab
   if (!git) return id
   const config = entries.find(e => e.name === 'vault/.git/config')
   requireMigration(config?.kind === 'file' && config.size <= 64 * 1024, 'invalid-git-configuration')
-  const cwd = path.join(root, 'vault')
+  const cwd = vault
   // Do not load any external Git config or allow lazy network fetches.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)))
   const opts = {
@@ -207,16 +211,6 @@ export function captureSnapshot(source: SnapshotSource, workspaceJob: string, si
     try { return await work() }
     finally { requireMigration(await ownership.release(), 'source-ownership-release-failed') }
   }, onCaptured, undefined, confirmedPartialIssueIds)
-}
-
-/** Development adoption holds both source writer leases until publication,
- * not just while the snapshot is captured. Use the same full validation as
- * export; an incomplete snapshot cannot become writable storage. */
-export async function captureDevelopmentAdoptionSnapshot(source: SourceRoots, workspaceJob: string, signal: AbortSignal) {
-  const result = await capture(source, workspaceJob, signal, work => work())
-  requireMigration(result.manifest.pairing && !result.manifest.completeness && result.manifest.historyVaultId,
-    'dev-adoption-source-unverified')
-  return result
 }
 
 /** The production entry point holds both filesystem leases for its lifetime.
@@ -364,8 +358,8 @@ async function captureStorage(source: SourceRoots, workspaceJob: string, signal:
 
 async function capture(source: SourceRoots, workspaceJob: string, signal: AbortSignal,
   guard: CaptureGuard, onCaptured?: () => void, liveDb?: DatabaseT, confirmedPartialIssueIds?: readonly string[],
-  legacyEvidence = false, observeSource?: (keyFingerprint: string) => Promise<void>): Promise<{root: string; manifest: MigrationSnapshot; verifySourceUnchanged: () => Promise<void>}> {
-  const { root, vaultKey, vaultNodes, snapshotAt, verifySourceUnchanged } = await captureStorage(source, workspaceJob, signal, guard, liveDb, observeSource)
+  legacyEvidence = false, observeSource?: (keyFingerprint: string) => Promise<void>): Promise<{root: string; manifest: MigrationSnapshot}> {
+  const { root, vaultKey, vaultNodes, snapshotAt } = await captureStorage(source, workspaceJob, signal, guard, liveDb, observeSource)
   onCaptured?.()
   signal.throwIfAborted()
   const schemaVersion = await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME))
@@ -387,7 +381,7 @@ async function capture(source: SourceRoots, workspaceJob: string, signal: AbortS
     { vaultKey, vaultNodes }, undefined, declaredMissing, schemaVersion)
   requireMigration(legacyEvidence || permitsPairingExport(pairing ? 'paired' : 'unpaired',
     declaredMissing.length ? 'partial' : 'complete'), 'storage-pairing-required')
-  return { root, verifySourceUnchanged, manifest: {
+  return { root, manifest: {
     schemaVersion, snapshotAt, historyVaultId, sourceVaultKey: vaultKey,
     hiddenDirectoryBindings, entries, ...(pairing ? { pairing } : {}),
     ...(declaredMissing.length ? { completeness: 'partial' as const, integrity: { issues: declaredMissing } } : {}),
