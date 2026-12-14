@@ -291,3 +291,13 @@ run only for an explicitly authorized profile.
   production Managed gate, Legacy Docker behavior, package protocol or
   application database schema was changed. See the validation branch's
   [exact commits and checks](https://github.com/tangxiangxiang/nuvyn/pull/10/checks).
+
+[CI #594](https://github.com/tangxiangxiang/nuvyn/actions/runs/49199327399):
+the macOS runner passed the isolated supervised cutover, API handoff and
+process interruption checks. Chromium on Linux and macOS reached
+`/setup?redirect=/vault` but the smoke waited for a URL ending exactly in
+`/setup`; it now tests the exact pathname and origin separately from the
+query string. New Owner creation in Chromium still needs a passing native
+run. Windows stopped at a separate offline migration test timeout before
+reaching the selector probe. The selector now runs independently after
+successful installation, without masking other failures.

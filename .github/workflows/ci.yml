@@ -197,6 +197,7 @@ jobs:
           cache: npm
 
       - name: Install dependencies
+        id: platform-dependencies
         run: npm ci
 
       - name: Run platform compatibility smoke
@@ -222,7 +223,8 @@ jobs:
         run: node --import tsx scripts/dev-reset-isolated-prototype.ts --filesystem-probe
 
       - name: Probe the isolated Windows NTFS pair selector and private ACL
-        if: runner.os == 'Windows'
+        # Gather reset evidence independently of unrelated migration test failures.
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.platform-dependencies.outcome == 'success' }}
         run: node --import tsx scripts/dev-reset-isolated-prototype.ts --windows-selector-probe
 
       - name: Exercise supervised Vite start and graceful shutdown

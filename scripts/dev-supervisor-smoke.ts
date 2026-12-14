@@ -296,7 +296,9 @@ try {
       assert.equal(await execute.isDisabled(), true)
       await confirmation.fill('RESET')
       await execute.click()
-      await page.waitForURL('**/setup', { timeout: 35_000 })
+      // The router may preserve the previous route as ?redirect=/vault.
+      // Still require the same instance and the exact Setup pathname.
+      await page.waitForURL(url => url.origin === app.origin && url.pathname === '/setup', { timeout: 35_000 })
       completed = { id: JSON.parse(await readFile(path.join(control, 'development-reset-intent.json'), 'utf8')).id }
     } else {
       await requestReset('synthetic-wrong-password', DEV_RESET_REJECTED)
