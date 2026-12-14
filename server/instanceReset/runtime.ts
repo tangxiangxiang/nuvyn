@@ -45,7 +45,7 @@ export async function refuseIncompleteInPlaceReset(data: string) {
 
 /** Call before any normal business DB is opened, while no app child exists.
  * Do not prepare or initialize directories for a normal fresh dev startup. */
-export async function recoverResetForLauncher(scope: ResetRuntimeScope, signal: AbortSignal) {
+export async function recoverResetForLauncher(scope: ResetRuntimeScope, signal: AbortSignal, interrupt?: (point: string) => Promise<void>) {
   const control = await optionalControl(scope.data)
   if (!control) return
   for (const directory of [scope.vault, scope.data]) requireMigration((await lstat(directory)).isDirectory()
@@ -58,7 +58,7 @@ export async function recoverResetForLauncher(scope: ResetRuntimeScope, signal: 
     const result = await recoverInPlaceReset({ ...scope, control, tokenFor: id => {
       requireMigration(id === state.id, 'reset-intent-invalid')
       return token
-    }, sync: syncResetDirectory }, signal)
+    }, sync: syncResetDirectory }, signal, interrupt)
     requireMigration(result?.phase === 'completed', 'reset-forward-recovery-required')
     return { id: result.id, token }
   } finally { requireMigration(await leases.release(), 'source-ownership-release-failed') }

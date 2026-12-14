@@ -4,7 +4,7 @@ import { MIGRATION_SETUP_PATH } from '../shared/instanceMigration.js'
 import { bindInPlaceReset } from './instanceReset/browser.js'
 import { refuseIncompleteInPlaceReset } from './instanceReset/runtime.js'
 import { signalArmedDevelopmentReset } from './devSupervisorLifecycle.js'
-import { rejectRetiredDevelopmentAdoption } from './migration/retiredDevelopmentAdoption.js'
+import { rejectRetiredDevelopmentAdoption, rejectRetiredDevelopmentProfile } from './migration/retiredDevelopmentAdoption.js'
 import { acquireRuntimeInstanceWriterOwnership } from './migration/cutoverRuntime.js'
 import { instanceWriteBarrier, isBrowserResetControl, isOnlineExportControl } from './migration/barrier.js'
 import { startOnlineExportServing, stopOnlineExportServing } from './migration/routes.js'
@@ -22,15 +22,8 @@ dotenv.config({ override: true })
 import type { Plugin } from 'vite'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { bindDevSupervisorShutdown, devSupervisorEnvironment } from './devSupervisorLifecycle.js'
-import { ensureRepo } from './history/repo.js'
-import { bindDevelopmentBrowserReset } from './migration/devResetBrowser.js'
-import type { BrowserResetOutcome } from './migration/devReset.js'
 import { waitForGitProcesses } from './history/git.js'
-import { DEV_RESET_NONCE, DEV_RESET_ROOT, DEV_RESET_SETUP, prepareDevelopmentReset, resolveDevelopmentResetProfile } from './migration/devReset.js'
 import { requireMigration } from './migration/errors.js'
-import { assertWindowsResetPathNotStandalone } from './migration/devResetWindows.js'
-import { verifySupervisorWriter } from './vaultWriterOwnership.js'
-import { separateRoots } from './migration/inventory.js'
 import { realpath } from 'node:fs/promises'
 import app from './index.ts'
 import { CONTENT_DIR } from './paths.ts'
@@ -66,30 +59,10 @@ export function serverPlugin(): Plugin {
       await rejectRetiredDevelopmentAdoption(await realpath(process.cwd()))
       if (resolveManagedStorage(process.env)) throw new Error('managed-storage-requires-production-runtime')
       const inherited = devSupervisorEnvironment()
-      const resetRoot = inherited?.[DEV_RESET_ROOT] ?? process.env[DEV_RESET_ROOT]
-      let resetProfile: Awaited<ReturnType<typeof resolveDevelopmentResetProfile>>
-      if (resetRoot) {
-        requireMigration(inherited && inherited[DEV_RESET_NONCE] && inherited[DEV_RESET_ROOT] === process.env[DEV_RESET_ROOT]
-          && !readCanonicalEnv(process.env, 'NUVYN_MIGRATION_RESTORE_CONTROL_DIR'), 'dev-reset-supervisor-required')
-        for (const key of ['VAULT_DIR', 'NUVYN_E2E_DB_PATH', 'NUVYN_MIGRATION_WORK_DIR', 'NUVYN_SETUP_TOKEN',
-          'NUVYN_MASTER_KEY', 'NUVYN_MASTER_KEY_FILE', DEV_RESET_SETUP]) {
-          requireMigration(inherited[key] === process.env[key], 'dev-reset-profile-binding-mismatch')
-        }
-        if (process.platform === 'win32') {
-          // Reading an existing selector can replay its SQLite journal.
-          // Verify the actual parent lease before touching it.
-          await verifySupervisorWriter(path.join(resetRoot, 'control'), process.ppid, inherited[DEV_RESET_NONCE])
-        }
-        resetProfile = await resolveDevelopmentResetProfile(inherited, inherited.NUVYN_DEV_SUPERVISOR_PROJECT ?? '')
-        requireMigration(resetProfile && resetProfile.roots.vault === CONTENT_DIR
-          && resetProfile.roots.data === getDataDir(), 'dev-reset-profile-binding-mismatch')
-        separateRoots(resetProfile.root, await realpath(server.config.root))
-        await verifySupervisorWriter(resetProfile.control, process.ppid, inherited[DEV_RESET_NONCE])
-      } else if (process.platform === 'win32') {
-        await Promise.all([CONTENT_DIR, getDataDir()].map(assertWindowsResetPathNotStandalone))
-      }
+      requireMigration(!inherited?.NUVYN_DEV_RESET_ROOT?.trim() && !process.env.NUVYN_DEV_RESET_ROOT?.trim(),
+        'retired-dev-reset-profile-active')
+      await rejectRetiredDevelopmentProfile([CONTENT_DIR, getDataDir()])
       let unbindInPlaceReset: (() => void) | undefined
-      let unbindDevelopmentBrowser: (() => void) | undefined
       const writerOwnership = await acquireRuntimeInstanceWriterOwnership(CONTENT_DIR, getDataDir())
       try {
         await rejectRetiredDevelopmentAdoption(await realpath(process.cwd()))
@@ -99,7 +72,6 @@ export function serverPlugin(): Plugin {
         // and metadata scans can observe the vault.
         await prepareStoragePairingForStartup(CONTENT_DIR, getDataDir(), getDatabasePath(), getDb)
         await ensureInitialFolders(CONTENT_DIR)
-        if (resetProfile) await ensureRepo(CONTENT_DIR)
         // Reconcile operations interrupted by a previous crash BEFORE any
         // /api request is served (see server/crashRecovery.ts). Never throws.
         const authOrigin = readCanonicalEnv(process.env, 'NUVYN_PUBLIC_ORIGIN') ?? 'http://localhost:5173'
@@ -107,7 +79,7 @@ export function serverPlugin(): Plugin {
         initializeAuthRuntime({ db: getDb(), config: authConfig,
           env: inherited?.NUVYN_DEV_ORIGINAL_RESET_ID
             ? { ...process.env, NUVYN_SETUP_TOKEN: inherited.NUVYN_SETUP_TOKEN } : process.env })
-        if (!resetProfile && inherited && path.basename(getDatabasePath()) === 'nuvyn.db') {
+        if (inherited && path.basename(getDatabasePath()) === 'nuvyn.db') {
           const host = server.config.server.host
           const loopback = ['localhost', '127.0.0.1', '[::1]', '::1']
           if ((host === undefined || host === false || typeof host === 'string' && loopback.includes(host))
@@ -121,16 +93,6 @@ export function serverPlugin(): Plugin {
               },
               restart: signalArmedDevelopmentReset,
             })
-          }
-        }
-        if (resetProfile && inherited) {
-          const host = server.config.server.host
-          const loopback = ['localhost', '127.0.0.1', '[::1]', '::1']
-          if ((host === undefined || host === false || typeof host === 'string' && loopback.includes(host))
-            && authConfig.allowedOrigins.every(origin => loopback.includes(new URL(origin).hostname))) {
-            const outcome = inherited.NUVYN_DEV_RESET_RESULT
-              ? JSON.parse(inherited.NUVYN_DEV_RESET_RESULT) as BrowserResetOutcome : undefined
-            unbindDevelopmentBrowser = bindDevelopmentBrowserReset(resetProfile, inherited[DEV_RESET_NONCE]!, outcome)
           }
         }
         const recovery = await recoverInterruptedOperations(CONTENT_DIR, getDb())
@@ -240,7 +202,6 @@ export function serverPlugin(): Plugin {
         server.close = () => closing ??= (async () => {
           stopping = true
           unbindInPlaceReset?.()
-          unbindDevelopmentBrowser?.()
           instanceWriteBarrier.closeAdmission()
           stopLedgerMaintenance?.()
           // Include API maintenance requests that bypass the writer barrier.
@@ -252,20 +213,10 @@ export function serverPlugin(): Plugin {
           closeDb()
           if (!await writerOwnership.release()) throw new Error('Instance writer ownership could not be released')
         })().finally(() => removeShutdown())
-        const profile = resetProfile
-        removeShutdown = bindDevSupervisorShutdown(() => server.close(),
-          profile && inherited ? async credentials => {
-            requireMigration(!stopping, 'dev-reset-unavailable')
-            const auth = getAuthRuntime()
-            requireMigration(auth, 'auth-session-required')
-            await verifySupervisorWriter(profile.control, process.ppid, inherited[DEV_RESET_NONCE]!)
-            return prepareDevelopmentReset({ ...profile, env: process.env }, inherited[DEV_RESET_NONCE]!, auth.db,
-              auth.service, credentials, AbortSignal.timeout(120_000))
-          } : undefined)
+        removeShutdown = bindDevSupervisorShutdown(() => server.close())
           ?? installVaultWriterShutdownHandlers(writerOwnership, () => server.close())
       } catch (error) {
         unbindInPlaceReset?.()
-        unbindDevelopmentBrowser?.()
         stopLedgerMaintenance?.()
         await stopOnlineExportServing()
         await waitForGitProcesses()

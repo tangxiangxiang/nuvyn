@@ -1,13 +1,12 @@
 import { lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import path from 'node:path'
-import { applyPreparedReset, applyVerifiedRestore, checkBrowserRestorePaths } from './cutover.js'
+import { applyVerifiedRestore, checkBrowserRestorePaths } from './cutover.js'
 import { cutoverJournalExists, publishRestoreRecord, readRestoreRecord, syncRestoreCandidate, syncRestoreDirectory } from './cutoverJournal.js'
 import { recoverConfiguredCutover, type RestoreConfiguration } from './cutoverRuntime.js'
 import { requireMigration } from './errors.js'
 import { MAX_MANIFEST_BYTES, requireCapacity } from './inventory.js'
 import { acquireOnlineWorkspace } from './onlineWorkspace.js'
 import { isPartialManifest, checkedManifest, verifyBrowserCandidate, type Manifest } from './package.js'
-import { checkedResetConfirmation, matchesResetSetup, type ResetConfirmation } from './resetConfirmation.js'
 import { checkTargetKey, type RestoreKeyEnvironment } from './restore.js'
 
 const MANIFEST = 'verified-manifest.json'
@@ -20,13 +19,17 @@ type Workspace = BrowserCutoverWorkspace
 type Target = RestoreConfiguration & { control: string }
 type TargetGenerations = [string, string, string]
 type Marker = { id: string; packageId: string; roots: TargetGenerations }
+type RetiredReset = { id: string; kind: 'reset' }
 export type BrowserRestoreResult = { id: string; outcome: 'restored' | 'reset' | 'rolled-back' | 'failed' }
 
-async function readMarker(workspace: Workspace) {
+async function readMarker(workspace: Workspace): Promise<Marker | RetiredReset | undefined> {
   const raw = await readRestoreRecord(workspace.job, CONFIRMED, 4096)
   if (!raw) return
   const value = JSON.parse(raw)
-  if (value?.kind === 'reset') return checkedResetConfirmation(value)
+  if (value?.kind === 'reset') {
+    requireMigration(typeof value.id === 'string' && UUID.test(value.id), 'restore-confirmation-invalid')
+    return { id: value.id, kind: 'reset' }
+  }
   requireMigration(value?.kind === undefined, 'restore-confirmation-invalid')
   const marker = value as Partial<Marker>
   requireMigration(marker && typeof marker.id === 'string' && UUID.test(marker.id)
@@ -43,11 +46,11 @@ async function readResult(workspace: Workspace): Promise<BrowserRestoreResult | 
   return result as BrowserRestoreResult
 }
 
-async function rememberResult(workspace: Workspace, result: BrowserRestoreResult) {
+async function rememberResult(workspace: Workspace, result: BrowserRestoreResult, preserveWorkspace = false) {
   const prior = await readResult(workspace)
   if (!prior) await publishRestoreRecord(workspace.root, RESULT, JSON.stringify(result))
   else requireMigration(prior.id === result.id && prior.outcome === result.outcome, 'restore-result-conflict')
-  await workspace.clean()
+  if (!preserveWorkspace) await workspace.clean()
   return result
 }
 
@@ -60,6 +63,18 @@ async function targetGenerations({ vault, data, control }: Target): Promise<Targ
   })) as Promise<TargetGenerations>
 }
 
+async function refuseRetiredResetArtifacts(workspace: Workspace) {
+  // Old browsers may have prepared an encrypted backup without confirming a
+  // reset. Never discard it as abandoned import workspace data.
+  for (const name of ['before-reset.nuvyn', 'reset-candidate']) {
+    const stat = await lstat(path.join(workspace.job, name)).catch(error => {
+      if (error.code === 'ENOENT') return null
+      throw error
+    })
+    requireMigration(!stat, 'retired-reset-artifacts-present')
+  }
+}
+
 export async function reserveBrowserRestore(workDir: string, target: Target) {
   await checkBrowserRestorePaths(target, workDir)
   // Hold one separate job lease across upload, review, and confirmation.
@@ -68,6 +83,7 @@ export async function reserveBrowserRestore(workDir: string, target: Target) {
     requireMigration(!await cutoverJournalExists(target.control), 'cutover-control-already-used')
     // Do not discard a confirmed handoff because another upload arrived.
     requireMigration(!await readRestoreRecord(workspace.job, CONFIRMED, 4096), 'migration-job-busy')
+    await refuseRetiredResetArtifacts(workspace)
     await workspace.clean()
     await rm(path.join(workspace.root, RESULT), { force: true })
     await mkdir(workspace.job, { mode: 0o700 })
@@ -114,18 +130,8 @@ export async function confirmBrowserRestore(workspace: Workspace, target: Target
   await publishRestoreRecord(workspace.job, CONFIRMED, marker)
 }
 
-/** Restore and reset share the same exclusive workspace and create-only
- * confirmation record, so only one pending operation can reach startup. */
-export async function publishResetConfirmation(workspace: Workspace, target: Target, record: ResetConfirmation, signal: AbortSignal) {
-  requireMigration(!await cutoverJournalExists(target.control), 'cutover-control-already-used')
-  checkedResetConfirmation(record)
-  requireMigration(Date.now() < record.expiresAt, 'reset-plan-stale')
-  signal.throwIfAborted()
-  await publishRestoreRecord(workspace.job, CONFIRMED, JSON.stringify(record))
-}
-
-function isReset(marker: Marker | ResetConfirmation): marker is ResetConfirmation {
-  return 'kind' in marker && marker.kind === 'reset'
+function isRetiredReset(marker: Marker | RetiredReset): marker is RetiredReset {
+  return 'kind' in marker
 }
 
 export async function runConfirmedBrowserRestore(workDir: string, target: Target, targetKeyEnv: RestoreKeyEnvironment) {
@@ -133,48 +139,40 @@ export async function runConfirmedBrowserRestore(workDir: string, target: Target
   try {
     const marker = await readMarker(workspace)
     if (!marker) {
+      await refuseRetiredResetArtifacts(workspace)
       await workspace.clean() // Expired/unconfirmed work cannot survive a restart.
       return await readResult(workspace)
     }
     const prior = await readResult(workspace)
     if (prior?.id === marker.id) {
-      await workspace.clean()
+      if (!isRetiredReset(marker)) await workspace.clean()
       return prior
     }
     // A durable cutover journal always owns recovery. Never replay the
     // browser job over it, including if the process exited before reporting.
     if (await cutoverJournalExists(target.control)) return 'recover-journal' as const
+    // A retired reset without a durable swap must never be started by the
+    // importer. Leave its folder intact for explicit operator recovery.
+    requireMigration(!isRetiredReset(marker), 'retired-reset-confirmation')
     let admitted = false
     try {
-      if (isReset(marker)) {
-        const env = process.env
-        await applyPreparedReset({
-          roots: target, workspace: workspace.root, signal: AbortSignal.timeout(30 * 60_000),
-        }, env, async () => {
-          admitted = true
-          requireMigration(Date.now() < marker.expiresAt && matchesResetSetup(marker, env), 'reset-plan-stale')
-          return { root: path.join(workspace.job, 'reset-candidate'), seal: marker.seal,
-            sourceProof: marker.sourceProof, owner: marker.owner, session: marker.session, expiresAt: marker.expiresAt }
-        })
-      } else {
-        await applyVerifiedRestore({
-          roots: target, workspace: workspace.root, targetKeyEnv, signal: AbortSignal.timeout(30 * 60_000),
-        }, async () => {
-          admitted = true
-          requireMigration(JSON.stringify(await targetGenerations(target)) === JSON.stringify(marker.roots), 'restore-target-changed')
-          const body = await readRestoreRecord(workspace.job, MANIFEST, MAX_MANIFEST_BYTES)
-          requireMigration(body, 'restore-confirmation-invalid')
-          const manifest = checkedManifest(Buffer.from(body))
-          requireMigration(manifest.packageId === marker.packageId, 'restore-confirmation-invalid')
-          return { root: path.join(workspace.job, 'validated'), manifest }
-        })
-      }
+      await applyVerifiedRestore({
+        roots: target, workspace: workspace.root, targetKeyEnv, signal: AbortSignal.timeout(30 * 60_000),
+      }, async () => {
+        admitted = true
+        requireMigration(JSON.stringify(await targetGenerations(target)) === JSON.stringify(marker.roots), 'restore-target-changed')
+        const body = await readRestoreRecord(workspace.job, MANIFEST, MAX_MANIFEST_BYTES)
+        requireMigration(body, 'restore-confirmation-invalid')
+        const manifest = checkedManifest(Buffer.from(body))
+        requireMigration(manifest.packageId === marker.packageId, 'restore-confirmation-invalid')
+        return { root: path.join(workspace.job, 'validated'), manifest }
+      })
     } catch (error) {
       if (await cutoverJournalExists(target.control)) return 'recover-journal' as const
       if (!admitted) throw error // A competing writer or unsafe mount must remain blocked.
       return await rememberResult(workspace, { id: marker.id, outcome: 'failed' })
     }
-    return await rememberResult(workspace, { id: marker.id, outcome: isReset(marker) ? 'reset' : 'restored' })
+    return await rememberResult(workspace, { id: marker.id, outcome: 'restored' })
   } finally {
     await workspace.release()
   }
@@ -188,6 +186,6 @@ export async function finalizeBrowserRestoreRecovery(workDir: string, target: Ta
     requireMigration(marker, 'restore-confirmation-invalid')
     const resolved = await recoverConfiguredCutover(target.control, target)
     requireMigration(resolved, 'cutover-journal-missing')
-    return await rememberResult(workspace, { id: marker.id, outcome: resolved === 'committed' ? (isReset(marker) ? 'reset' : 'restored') : 'rolled-back' })
+    return await rememberResult(workspace, { id: marker.id, outcome: resolved === 'committed' ? (isRetiredReset(marker) ? 'reset' : 'restored') : 'rolled-back' }, isRetiredReset(marker))
   } finally { await workspace.release() }
 }

@@ -17,8 +17,8 @@ import { wrapDiaryDekWithMasterKey, unwrapDiaryDekWithMasterKey } from '../serve
 import { diaryLifeCrypto } from '../server/diaryAccess/lifeCrypto.js'
 import { stageRestorePackage, verifyPackage } from '../server/migration/package.js'
 import { createCanonicalEmptyBoardScene } from '../shared/boardProtocol.js'
-import { verifyWindowsResetDirectory } from '../server/migration/devResetWindows.js'
-import { DEV_STOP } from '../server/devSupervisorLifecycle.js'
+import { verifyWindowsResetDirectory } from '../server/instanceReset/windowsControl.js'
+import { DEV_STOP, DEV_RESET_TEST_BARRIER } from '../server/devSupervisorLifecycle.js'
 import { ensureRepo } from '../server/history/repo.js'
 import { MIGRATION_EXPORT_PATH, MIGRATION_OWNER_RESET_PATH, MIGRATION_RESTORE_STATUS_PATH } from '../shared/instanceMigration.js'
 
@@ -27,6 +27,8 @@ const root = await mkdtemp(path.join(await realpath(process.env.NUVYN_SUPERVISOR
 const vault = path.join(root, 'vault')
 const data = path.join(root, 'data')
 const browserFlow = process.argv.includes('--browser')
+const fault = process.argv.find(arg => arg.startsWith('--fault='))?.slice(8)
+assert.ok(!fault || !browserFlow && ['stopped', 'deleting', 'deleted:0', 'initializing', 'verified', 'completed'].includes(fault))
 const appRoot = browserFlow ? repo : path.join(root, 'html')
 let browser: Browser | undefined
 const token = randomUUID()
@@ -43,11 +45,11 @@ type App = { child: ChildProcess; exit: Promise<number | null>; logs(): string }
 const children: App[] = []
 const packagePassword = 'synthetic-instance-reset-export-password'
 const exportWork = path.join(root, 'verify')
-function start(storage = { vault, data }): App {
+function start(storage = { vault, data }, interrupt?: string): App {
   const child = fork(path.join(repo, 'scripts/dev-supervisor.ts'),
     [appRoot, '--config', path.join(repo, 'vite.config.ts'), '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
     { cwd: root, silent: true, execArgv: ['--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href],
-      env: { ...safeEnv, VAULT_DIR: storage.vault, NUVYN_E2E_DB_PATH: path.join(storage.data, 'nuvyn.db'), NUVYN_PUBLIC_ORIGIN: origin, NUVYN_SETUP_TOKEN: token } })
+      env: { ...safeEnv, VAULT_DIR: storage.vault, NUVYN_E2E_DB_PATH: path.join(storage.data, 'nuvyn.db'), NUVYN_PUBLIC_ORIGIN: origin, NUVYN_SETUP_TOKEN: token, NUVYN_TEST_IN_PLACE_RESET_AT: interrupt } })
   let logs = ''
   for (const stream of [child.stdout!, child.stderr!]) stream.on('data', chunk => { logs = (logs + chunk).slice(-9000) })
   const exit = new Promise<number | null>(resolve => child.once('close', resolve))
@@ -177,7 +179,18 @@ try {
   const vaultIdentity = (await lstat(vault, { bigint: true })).ino
   const dataIdentity = (await lstat(data, { bigint: true })).ino
   const originalPair = await readFile(path.join(vault, '.nuvyn/storage-identity.json'), 'utf8')
-  app = start()
+  app = start(undefined, fault)
+  let atFault: Promise<void> | undefined
+  if (fault) {
+    const initial = app
+    atFault = new Promise<void>((resolve, reject) => {
+      initial.child.once('exit', () => reject(new Error(initial.logs())))
+      initial.child.on('message', (message: { kind?: string; point?: string }) => {
+        if (message.kind === DEV_RESET_TEST_BARRIER && message.point === fault) resolve()
+      })
+    })
+    void atFault.catch(() => {})
+  }
   await awaitState(app, async () => (await req('/api/health')).ok)
   assert.deepEqual(await (await req(MIGRATION_OWNER_RESET_PATH, { headers: { Cookie: session } })).json(),
     { available: true, mode: 'in-place' })
@@ -186,6 +199,22 @@ try {
     req(MIGRATION_OWNER_RESET_PATH, json({ ownerPassword, confirmation }, { Cookie: session }))
   assert.equal((await prepare(password, 'reset')).status, 400)
   assert.equal((await prepare('wrong-password', 'RESET')).status, 401)
+  // A user-owned file outside the authorized inventory must stop the
+  // request before a durable reset, without touching the original pair.
+  const unknown = path.join(data, 'owner-backup.nuvyn')
+  await writeFile(unknown, 'independent backup', { flag: 'wx', mode: 0o600 })
+  try {
+    const ready = await prepare(password, 'RESET')
+    assert.equal(ready.status, 201, await ready.clone().text())
+    const challenge = await ready.json()
+    const blocked = await req(MIGRATION_OWNER_RESET_PATH, {
+      ...json({}, { Cookie: session + '; ' + auth(ready), 'X-Nuvyn-Reset-Id': challenge.id }), method: 'PUT',
+    })
+    assert.equal(blocked.status, 409)
+    assert.equal((await blocked.json()).code, 'reset-storage-unrecognized-entry')
+    assert.equal(await readFile(unknown, 'utf8'), 'independent backup')
+    assert.match(await readFile(path.join(vault, 'literature/reset-fixture.md'), 'utf8'), /Reset fixture/)
+  } finally { await rm(unknown) }
   let receipt: string | undefined
   let id: string
   let page
@@ -233,15 +262,24 @@ try {
     })
     assert.equal((await activate(session)).status, 409)
     const competingExport = exportDuringReset(session)
-    let activated = await activate(session + '; ' + receipt)
-    if (activated.status === 409) {
+    let activated = await activate(session + '; ' + receipt).catch(error => { if (!fault) throw error; return undefined })
+    if (activated?.status === 409) {
       // A definitive barrier rejection did not arm the operation. A
       // dropped response is never treated as permission to send it again.
       assert.equal((await activated.json()).code, 'instance-maintenance-busy')
       console.log('DEV_IN_PLACE_RESET_CONCURRENT_EXPORT ' + await competingExport)
       activated = await activate(session + '; ' + receipt)
     } else console.log('DEV_IN_PLACE_RESET_CONCURRENT_EXPORT ' + await competingExport)
-    assert.equal(activated.status, 202, await activated.clone().text())
+    if (activated) assert.equal(activated.status, 202, await activated.clone().text())
+    else assert.ok(fault)
+  }
+  if (atFault) {
+    const previous = app
+    await Promise.race([atFault, delay(45_000, undefined, { ref: false }).then(() => { throw new Error(previous.logs()) })])
+    assert.ok(previous.child.kill('SIGKILL'))
+    assert.notEqual(await previous.exit, 0)
+    app = start()
+    console.log('DEV_IN_PLACE_RESET_FORCED_STOP ' + fault)
   }
   await awaitState(app, async () => {
     const status = await req(MIGRATION_RESTORE_STATUS_PATH, { headers: { 'X-Nuvyn-Restore-Id': id } })

@@ -11,7 +11,6 @@ import { AuthServiceError } from './service.js'
 import { getAuthRuntime } from './runtime.js'
 import { findSessionByRawToken, selectSessionToken } from './session.js'
 import { clearInPlaceSetupCookie, inPlaceResetSetupToken } from '../instanceReset/browser.js'
-import { clearDevelopmentSetupCookie, developmentSetupToken } from '../migration/devResetBrowser.js'
 import { clearDiaryRememberCookie } from '../diaryAccess/rememberCookie.js'
 
 const authRoutes = new Hono()
@@ -123,7 +122,7 @@ authRoutes.get('/status', async (c) => {
     const status = runtime.service.status(sessionToken)
     noStore(c)
     if (!status.authenticated || !status.user) {
-      const setupAuthorized = status.setupRequired && Boolean(await inPlaceResetSetupToken(c, runtime) ?? await developmentSetupToken(c, runtime))
+      const setupAuthorized = status.setupRequired && Boolean(await inPlaceResetSetupToken(c, runtime))
       return c.json({ authenticated: false, setupRequired: status.setupRequired, ...(setupAuthorized ? { setupAuthorized } : {}) })
     }
     return c.json({
@@ -160,7 +159,7 @@ authRoutes.post('/setup', authRequestBodyLimit, async (c) => {
   if (!body) return jsonError(c, 400, 'Bootstrap token, username, and password are required.', 'validation-error')
   try {
     const handoff = body.bootstrapToken === '' || body.bootstrapToken === undefined
-      ? (await inPlaceResetSetupToken(c, runtime, true) ?? await developmentSetupToken(c, runtime, true)) : undefined
+      ? (await inPlaceResetSetupToken(c, runtime, true)) : undefined
     const result = await runtime.service.setup({
       bootstrapToken: handoff ?? body.bootstrapToken,
       username: body.username,
@@ -170,7 +169,6 @@ authRoutes.post('/setup', authRequestBodyLimit, async (c) => {
     setSessionCookie(c, runtime, result.session.rawToken, result.session.session.expiresAt)
     if (handoff) {
       clearInPlaceSetupCookie(c, runtime)
-      clearDevelopmentSetupCookie(c, runtime)
     }
     noStore(c)
     return c.json({ authenticated: true, user: result.user }, 201)

@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { openResetJournal } from '../instanceReset/journal.js'
-import { verifyWindowsResetDirectory } from '../migration/devResetWindows.js'
+import { verifyWindowsResetDirectory } from '../instanceReset/windowsControl.js'
 
 const temp: string[] = []
 afterEach(async () => {

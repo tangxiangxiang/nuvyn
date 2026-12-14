@@ -10,7 +10,7 @@ import { ensureRepo } from '../history/repo.js'
 import { planInPlaceReset, RESET_CONTROL_DIR } from '../instanceReset/plan.js'
 import { openResetJournal } from '../instanceReset/journal.js'
 import { recoverInPlaceReset } from '../instanceReset/offline.js'
-import { verifyWindowsResetDirectory } from '../migration/devResetWindows.js'
+import { verifyWindowsResetDirectory } from '../instanceReset/windowsControl.js'
 import { enrollStoragePairing } from '../migration/pairing.js'
 import { acquireInstanceWriterOwnership } from '../vaultWriterOwnership.js'
 

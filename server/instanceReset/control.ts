@@ -2,7 +2,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { link, lstat, mkdir, open, realpath, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { requireMigration } from '../migration/errors.js'
-import { verifyWindowsResetDirectory } from '../migration/devResetWindows.js'
+import { verifyWindowsResetDirectory } from './windowsControl.js'
 import { resetControlPath } from './paths.js'
 import { syncResetDirectory } from './sync.js'
 

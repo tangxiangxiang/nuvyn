@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { assertNoPendingCutover, cutoverPlan, PENDING_CUTOVER } from '../migration/cutoverGate.js'
 import { installCutover, publishCutoverGuard, recoverCutover } from '../migration/cutoverJournal.js'
 import { acquireRuntimeInstanceWriterOwnership, recoverConfiguredCutover, RESTORE_CONTROL_ENV } from '../migration/cutoverRuntime.js'
+import { runConfirmedBrowserRestore } from '../migration/browserRestoreCandidate.js'
+import { acquireOnlineWorkspace } from '../migration/onlineWorkspace.js'
 import { acquireVaultWriterOwnership } from '../vaultWriterOwnership.js'
 
 const run = promisify(execFile)
@@ -38,6 +40,27 @@ async function fixture(distinctStorage = false) {
   }
   return plan
 }
+it.skipIf(!supported)('keeps retired reset backups and refuses to launch an old confirmation', async () => {
+  const plan = await fixture()
+  const work = await makeParent(os.tmpdir())
+  const target = { vault: plan.vault.target, data: plan.data.target, control: plan.control }
+  const lease = await acquireOnlineWorkspace(work, target, 'restore')
+  const backup = path.join(lease.job, 'before-reset.nuvyn')
+  try {
+    await mkdir(lease.job, { mode: 0o700 })
+    await writeFile(backup, 'legacy fixture backup', { mode: 0o600 })
+  } finally { await lease.release() }
+  await expect(runConfirmedBrowserRestore(work, target, {})).rejects.toThrow('retired-reset-artifacts-present')
+  expect(await readFile(backup, 'utf8')).toBe('legacy fixture backup')
+  await writeFile(path.join(lease.job, 'confirmed.json'), JSON.stringify({
+    kind: 'reset', id: '12345678-1234-4123-8123-123456789012',
+  }), { mode: 0o600 })
+  await expect(runConfirmedBrowserRestore(work, target, {})).rejects.toThrow('retired-reset-confirmation')
+  expect(await readFile(backup, 'utf8')).toBe('legacy fixture backup')
+  expect(await readFile(path.join(target.vault, 'contents'), 'utf8')).toBe('old-vault')
+  expect(await readFile(path.join(target.data, 'contents'), 'utf8')).toBe('old-data')
+})
+
 type Plan = Awaited<ReturnType<typeof fixture>>
 const signal = new AbortController().signal
 async function publishGuards(plan: Plan) {
@@ -54,7 +77,9 @@ async function assertPair(plan: Plan, which: 'old' | 'new') {
 
 const crashSource = `
   import { installCutover, publishCutoverGuard } from "./server/migration/cutoverJournal.ts";
-  import { acquireVaultWriterOwnership } from "./server/vaultWriterOwnership.ts";
+  import { runConfirmedBrowserRestore } from '../migration/browserRestoreCandidate.js'
+import { acquireOnlineWorkspace } from '../migration/onlineWorkspace.js'
+import { acquireVaultWriterOwnership } from "./server/vaultWriterOwnership.ts";
   const plan = JSON.parse(process.argv[1]);
   const stop = process.argv[2];
   const fence = await acquireVaultWriterOwnership(plan.control);
@@ -118,7 +143,9 @@ describe('offline cutover journal', () => {
         JSON.stringify(plan), 'data-installed'])).rejects.toMatchObject({ signal: 'SIGKILL' })
       const recovery = `
         import { recoverCutover } from "./server/migration/cutoverJournal.ts";
-        import { acquireVaultWriterOwnership } from "./server/vaultWriterOwnership.ts";
+        import { runConfirmedBrowserRestore } from '../migration/browserRestoreCandidate.js'
+import { acquireOnlineWorkspace } from '../migration/onlineWorkspace.js'
+import { acquireVaultWriterOwnership } from "./server/vaultWriterOwnership.ts";
         const plan = JSON.parse(process.argv[1]);
         const fence = await acquireVaultWriterOwnership(plan.control);
         try {

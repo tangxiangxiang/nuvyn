@@ -3,7 +3,7 @@ import { lstat, realpath, readFile, statfs } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { MigrationError, requireMigration } from '../migration/errors.js'
-import { parseDarwinMounts } from '../migration/devResetFilesystem.js'
+import { parseDarwinMounts } from './darwinMounts.js'
 
 const run = promisify(execFile)
 

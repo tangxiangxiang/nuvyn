@@ -4,7 +4,6 @@ import type { ServerResponse } from 'node:http'
 import { Hono } from 'hono'
 import { MIGRATION_OWNER_RESTORE_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_SETUP_RESTORE_PATH } from '../../shared/instanceMigration.js'
 import { inPlaceResetOutcome } from '../instanceReset/browser.js'
-import { developmentResetOutcome } from './devResetBrowser.js'
 import { readBoundedBody } from '../apiBody.js'
 import { checkCsrfHeaders } from '../auth/csrf.js'
 import { getAuthRuntime } from '../auth/runtime.js'
@@ -68,7 +67,7 @@ const routes = new Hono<{ Variables: Variables; Bindings: { outgoing?: ServerRes
 routes.get(MIGRATION_RESTORE_STATUS_PATH, c => {
   c.header('Cache-Control', 'no-store')
   const id = c.req.header('X-Nuvyn-Restore-Id') ?? ''
-  const result = latestResult?.id === id ? latestResult.outcome : inPlaceResetOutcome(id) ?? developmentResetOutcome(id)
+  const result = latestResult?.id === id ? latestResult.outcome : inPlaceResetOutcome(id)
   return result ? c.json({ result }) : c.body(null, 404)
 })
 

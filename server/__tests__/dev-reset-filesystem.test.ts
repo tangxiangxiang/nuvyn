@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseDarwinMounts } from '../migration/devResetFilesystem.js'
+import { parseDarwinMounts } from '../instanceReset/darwinMounts.js'
 
 describe('macOS development reset mount inspection', () => {
   it('preserves APFS flags, firmlink source and paths with spaces', () => {

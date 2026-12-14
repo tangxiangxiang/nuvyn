@@ -1,5 +1,7 @@
 # Universal instance reset: verification record
 
+> Historical: this documents the retired generation-swapping reset. The current contract is [original-path reset](../user-guide/instance-reset.md); a documented reset backup or development-profile flag here is not a current prerequisite.
+
 ## Phase A isolated prototype (not a release or a support declaration)
 
 Baseline: `581d556193640040552bc8e4bfe57be35eba7fb1` on

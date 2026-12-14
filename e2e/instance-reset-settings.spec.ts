@@ -18,7 +18,8 @@ async function openReset(page: Page, mobile: boolean) {
   return settings
 }
 
-test('Legacy settings exposes the reason but not an executable reset action', async ({ page }) => {
+test('Settings explains when the mounted storage cannot reset', async ({ page }) => {
+  await page.route('**/api/migration/reset', route => route.fulfill({ json: { available: false, code: 'reset-unsupported-storage' } }))
   const settings = await openReset(page, false)
   await expect(settings.getByRole('button', { name: /^(重置实例|Reset instance)$/ })).toBeDisabled()
   await expect(settings.getByText(/当前部署不支持安全的在线重置|This deployment does not support safe online reset/)).toBeVisible()
@@ -27,54 +28,41 @@ test('Legacy settings exposes the reason but not an executable reset action', as
 for (const mobile of [false, true]) {
   test.describe(mobile ? 'phone settings' : 'desktop settings', () => {
     if (mobile) test.use({ hasTouch: true, isMobile: true, viewport: { width: 430, height: 860 }, colorScheme: 'dark' })
-    test(`reset confirmation requires the saved file and exact typed approval (${mobile ? '430px dark' : 'desktop'})`, async ({ page }) => {
-      // UI-only protocol fixture. The production Docker smoke exercises the
-      // real authenticated download, reset, restart, and protected Setup.
-      // Exercise the browser download fallback without opening an OS file picker.
-      await page.addInitScript(() => Object.defineProperty(window, 'showSaveFilePicker', { configurable: true, value: undefined }))
-      const bytes = Buffer.alloc(192, 1)
-      let attempts = 0
+    test('requires the current password and exact approval without a backup upload', async ({ page }) => {
+      const id = '12345678-1234-4123-8123-123456789012'
+      let preparations = 0
+      let activations = 0
       await page.route('**/api/migration/reset', async route => {
-        if (route.request().method() === 'GET') return route.fulfill({ json: { available: true } })
-        if (route.request().method() === 'POST') return route.fulfill({ status: 200, body: bytes, headers: {
-          'Content-Type': 'application/octet-stream', 'Content-Length': String(bytes.length),
-          'X-Nuvyn-Reset-Id': '12345678-1234-4123-8123-123456789012',
-        } })
-        if (route.request().method() === 'PUT') {
-          attempts++
-          expect(route.request().headers()['x-nuvyn-reset-confirmation']).toBe('RESET')
-          return route.fulfill({ status: 409, json: { code: 'reset-backup-mismatch' } })
+        const request = route.request()
+        if (request.method() === 'GET') return route.fulfill({ json: { available: true, mode: 'in-place' } })
+        if (request.method() === 'POST') {
+          preparations++
+          expect(request.postDataJSON()).toEqual({ ownerPassword: 'synthetic-owner-password', confirmation: 'RESET' })
+          return route.fulfill({ status: 201, json: { result: 'reset-prepared', id } })
         }
-        return route.fulfill({ status: 204 })
+        expect(request.headers()['x-nuvyn-reset-id']).toBe(id)
+        if (request.headers()['x-nuvyn-reset-cancel'] === '1') return route.fulfill({ status: 204 })
+        activations++
+        return route.fulfill({ status: 409, json: { code: 'reset-storage-unrecognized-entry' } })
       })
       const settings = await openReset(page, mobile)
       await settings.getByRole('button', { name: /^(重置实例|Reset instance)$/ }).click()
       const dialog = page.getByRole('dialog', { name: /^(实例重置|Instance Reset)$/ })
-      await expect(dialog).toBeVisible()
-      const password = dialog.locator('input[type=password]')
-      await password.nth(0).fill('synthetic-owner-password')
-      await password.nth(1).fill('synthetic-backup-password')
-      await password.nth(2).fill('synthetic-backup-password')
-      await dialog.getByRole('checkbox').first().click()
-      const download = page.waitForEvent('download')
-      await dialog.getByRole('button', { name: /^(下载备份|Download backup)$/ }).click()
-      expect((await download).suggestedFilename()).toBe('nuvyn-before-reset.nuvyn')
-      await dialog.locator('input[type=file]').setInputFiles({ name: 'before-reset.nuvyn', mimeType: 'application/octet-stream', buffer: bytes })
-      await password.first().fill('synthetic-owner-password')
-      for (const checkbox of await dialog.getByRole('checkbox').all()) {
-        await checkbox.click()
-        await expect(checkbox).toHaveAttribute('aria-checked', 'true')
-      }
+      await expect(dialog.locator('input[type=file]')).toHaveCount(0)
+      await expect(dialog.getByRole('checkbox')).toHaveCount(0)
+      await expect(dialog.getByText(/永久删除|permanently deletes/i)).toBeVisible()
+      await dialog.locator('input[type=password]').fill('synthetic-owner-password')
       const execute = dialog.getByRole('button', { name: /^(重置实例|Reset instance)$/ })
       const typed = dialog.getByRole('textbox', { name: /输入 RESET 确认|Type RESET to confirm/ })
       await typed.fill('reset')
       await expect(execute).toBeDisabled()
-      expect(attempts).toBe(0)
+      expect(preparations).toBe(0)
       await typed.fill('RESET')
       await expect(execute).toBeEnabled()
       await execute.click()
-      await expect(dialog.getByRole('alert')).toHaveText(/所选文件与本次备份不匹配|The selected file does not match this backup/)
-      expect(attempts).toBe(1)
+      await expect(dialog.getByRole('alert')).toHaveText(/未删除任何数据|No data was deleted/)
+      expect(preparations).toBe(1)
+      expect(activations).toBe(1)
       const box = await dialog.boundingBox()
       expect(box!.x).toBeGreaterThanOrEqual(0)
       expect(box!.x + box!.width).toBeLessThanOrEqual(page.viewportSize()!.width + 1)

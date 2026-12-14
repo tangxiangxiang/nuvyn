@@ -219,61 +219,18 @@ jobs:
         if: runner.os == 'Windows'
         run: node --import tsx scripts/migration-vite-export-smoke.mjs
 
-      - name: Probe native development reset filesystem and Vite shutdown
-        run: node --import tsx scripts/dev-reset-isolated-prototype.ts --filesystem-probe
-
-      - name: Probe the isolated Windows NTFS pair selector and private ACL
-        # Gather reset evidence independently of unrelated migration test failures.
-        if: ${{ !cancelled() && runner.os == 'Windows' && steps.platform-dependencies.outcome == 'success' }}
-        run: node --import tsx scripts/dev-reset-isolated-prototype.ts --windows-selector-probe
-
       - name: Exercise supervised Vite start and graceful shutdown
         run: node --import tsx scripts/dev-supervisor-smoke.ts
 
-      - name: Kill and recover isolated development reset at all six boundaries
-        if: runner.os == 'Linux'
-        run: node --import tsx scripts/dev-reset-isolated-prototype.ts
-
-      - name: Reset and recover an isolated supervised development instance
-        if: ${{ !cancelled() && runner.os != 'Windows' && steps.platform-dependencies.outcome == 'success' }}
-        env:
-          NUVYN_SUPERVISOR_SMOKE_TMP: ${{ runner.temp }}
+      - name: Install Chromium for the native reset test
         shell: bash
         run: |
           set -euo pipefail
-          node --import tsx scripts/dev-supervisor-smoke.ts --reset
-          node --import tsx scripts/dev-supervisor-smoke.ts --reset-http
-          for boundary in stopped checkpoint vault-installed data-installed committed; do
-            node --import tsx scripts/dev-supervisor-smoke.ts --reset --fault="$boundary"
-          done
-
-      - name: Verify the isolated native development reset in Chromium
-        if: ${{ !cancelled() && runner.os != 'Windows' && steps.platform-dependencies.outcome == 'success' }}
-        env:
-          NUVYN_SUPERVISOR_SMOKE_TMP: ${{ runner.temp }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "${RUNNER_OS}" == Linux ]]; then
+          if [[ "$RUNNER_OS" == Linux ]]; then
             npx playwright install --with-deps chromium
           else
             npx playwright install chromium
           fi
-          node --import tsx scripts/dev-supervisor-smoke.ts --reset-browser
-
-      - name: Verify Windows development reset on an isolated profile
-        if: ${{ !cancelled() && runner.os == 'Windows' && steps.platform-dependencies.outcome == 'success' }}
-        env:
-          NUVYN_SUPERVISOR_SMOKE_TMP: ${{ runner.temp }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          npx playwright install chromium
-          node --import tsx scripts/dev-supervisor-smoke.ts --reset-http
-          for boundary in stopped checkpoint committed; do
-            node --import tsx scripts/dev-supervisor-smoke.ts --reset-http --fault="$boundary"
-          done
-          node --import tsx scripts/dev-supervisor-smoke.ts --reset-browser
 
       - name: Verify native original-path reset via API and Chromium
         env:
@@ -283,6 +240,9 @@ jobs:
           set -euo pipefail
           node --import tsx scripts/dev-in-place-reset-smoke.ts
           node --import tsx scripts/dev-in-place-reset-smoke.ts --browser
+          for boundary in stopped deleted:0 initializing verified; do
+            node --import tsx scripts/dev-in-place-reset-smoke.ts --fault="$boundary"
+          done
 
       - name: Validate isolated cutover and crash recovery
         if: runner.os == 'Linux'

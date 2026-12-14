@@ -1,5 +1,7 @@
 # Instance replacement lifecycle: design only
 
+> Historical: this documents the retired generation-swapping reset. The current contract is [original-path reset](../user-guide/instance-reset.md); a documented reset backup or development-profile flag here is not a current prerequisite.
+
 This document does not add a Legacy reset, in-place adoption or generation
 deletion. For deployed storage, the existing migration and cutover protocol
 continues to be authoritative.

@@ -1,5 +1,7 @@
 # Instance reset
 
+> Historical: this documents the retired generation-swapping reset. The current contract is [original-path reset](../user-guide/instance-reset.md); a documented reset backup or development-profile flag here is not a current prerequisite.
+
 **Implementation:** the supervised production service exposes the owner-only
 flow in Settings for eligible Managed Storage. The ordinary Vite and Legacy
 layouts return an unavailable reason, not an alternative deletion path.

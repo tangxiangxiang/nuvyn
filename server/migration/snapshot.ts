@@ -228,17 +228,6 @@ export function captureLiveSnapshot(source: SourceRoots, db: DatabaseT, workspac
   return captureWithConnection(source, db, workspaceJob, signal, onSnapshotting, onCaptured, confirmedPartialIssueIds, false)
 }
 
-/**
- * Bind reset preparation to the same quiescent interval as its backup. Normal
- * export and its partial-package contract do not change.
- */
-export function captureResetLiveSnapshot(
-  source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal, recordSource: (keyFingerprint: string) => Promise<void>,
-) {
-  const guard = connectionGuard(source, db, signal, () => {})
-  return capture(source, workspaceJob, signal, guard, undefined, db, undefined, false, recordSource)
-}
-
 /** The version-1 package comparison retains package-level validation. */
 export function captureLegacyEnrollmentEvidence(source: SourceRoots, db: DatabaseT, workspaceJob: string, signal: AbortSignal) {
   return captureWithConnection(source, db, workspaceJob, signal, () => {}, () => {}, undefined, true)
@@ -303,7 +292,7 @@ function captureWithConnection(source: SourceRoots, db: DatabaseT, workspaceJob:
     onCaptured, db, confirmedPartialIssueIds, legacyEvidence)
 }
 
-async function captureStorage(source: SourceRoots, workspaceJob: string, signal: AbortSignal, guard: CaptureGuard, liveDb?: DatabaseT, observeSource?: (keyFingerprint: string) => Promise<void>) {
+async function captureStorage(source: SourceRoots, workspaceJob: string, signal: AbortSignal, guard: CaptureGuard, liveDb?: DatabaseT) {
   const job = await canonicalDir(workspaceJob)
   const vault = await canonicalDir(source.vault)
   const data = await canonicalDir(source.data)
@@ -356,7 +345,6 @@ async function captureStorage(source: SourceRoots, workspaceJob: string, signal:
       assertSameScan(beforeRoots, await rootGenerations())
       keySource.assertUnchanged()
     }
-    await observeSource?.(keySource.fingerprint)
     await verifySourceUnchanged()
     return { vaultNodes, snapshotAt: new Date().toISOString(), verifySourceUnchanged }
   })
@@ -365,8 +353,8 @@ async function captureStorage(source: SourceRoots, workspaceJob: string, signal:
 
 async function capture(source: SourceRoots, workspaceJob: string, signal: AbortSignal,
   guard: CaptureGuard, onCaptured?: () => void, liveDb?: DatabaseT, confirmedPartialIssueIds?: readonly string[],
-  legacyEvidence = false, observeSource?: (keyFingerprint: string) => Promise<void>): Promise<{root: string; manifest: MigrationSnapshot}> {
-  const { root, vaultKey, vaultNodes, snapshotAt } = await captureStorage(source, workspaceJob, signal, guard, liveDb, observeSource)
+  legacyEvidence = false): Promise<{root: string; manifest: MigrationSnapshot}> {
+  const { root, vaultKey, vaultNodes, snapshotAt } = await captureStorage(source, workspaceJob, signal, guard, liveDb)
   onCaptured?.()
   signal.throwIfAborted()
   const schemaVersion = await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME))

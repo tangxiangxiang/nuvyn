@@ -1,5 +1,7 @@
 # Instance reset verification
 
+> Historical: this documents the retired generation-swapping reset. The current contract is [original-path reset](../user-guide/instance-reset.md); a documented reset backup or development-profile flag here is not a current prerequisite.
+
 Baseline: `d84ec9637652d2c6d506d47187b2f2c95c27c123` (CI #580).
 Final candidate: the Git commit containing this report; record its exact SHA
 and Actions URL in the delivery result rather than embedding a self-referential hash.

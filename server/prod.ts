@@ -5,7 +5,6 @@ import { assertNotManagedStorage, prepareManagedStorage } from './migration/mana
 import { bindInPlaceReset } from './instanceReset/browser.js'
 import { recoverResetForLauncher } from './instanceReset/runtime.js'
 import { requireMigration } from './migration/errors.js'
-import { stopBrowserReset } from './migration/browserResetRoutes.js'
 import { browserRestoreInProgress, startBrowserRestore, stopBrowserRestore } from './migration/browserRestoreRoutes.js'
 import { finalizeBrowserRestoreRecovery, runConfirmedBrowserRestore } from './migration/browserRestoreCandidate.js'
 import { BROWSER_RESTORE_RESTART_EXIT } from './migration/restartProtocol.js'
@@ -190,7 +189,7 @@ try {
   let draining: Promise<void> | undefined
   const drain = () => draining ??= (async () => {
     stopLedgerMaintenance?.()
-    await Promise.all([stopBrowserReset(), stopBrowserRestore(), stopOnlineExportServing()])
+    await Promise.all([stopBrowserRestore(), stopOnlineExportServing()])
   })()
   let restart = false
   let closing: Promise<void> | undefined
@@ -237,7 +236,7 @@ try {
 } catch (error) {
   unbindInPlaceReset?.()
   stopLedgerMaintenance?.()
-  await Promise.all([stopBrowserReset(), stopBrowserRestore(), stopOnlineExportServing()])
+  await Promise.all([stopBrowserRestore(), stopOnlineExportServing()])
   closeDb()
   await writerOwnership.release()
   throw error

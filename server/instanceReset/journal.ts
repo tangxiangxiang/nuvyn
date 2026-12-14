@@ -3,7 +3,7 @@ import { link, lstat, open, realpath, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { syncRestoreDirectory } from '../migration/cutoverJournal.js'
-import { verifyWindowsResetDirectory } from '../migration/devResetWindows.js'
+import { verifyWindowsResetDirectory } from './windowsControl.js'
 import { requireMigration } from '../migration/errors.js'
 import { resetPhases, type ResetPhase } from './forward.js'
 

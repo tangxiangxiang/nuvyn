@@ -224,10 +224,9 @@ describe('Instance Migration Phase 1A', () => {
       finally { runtimeKey.fill(0) }
       const report = await scanDataIntegrity({ db, ...source, signal })
       expect(report.issues.map(issue => issue.code)).not.toContain('master-key-unavailable-or-mismatched')
-      const captured = await snapshot.captureResetLiveSnapshot(source, db, f.workspace, signal, async fingerprint => {
-        backupKeyFingerprint = fingerprint
-        proof = await captureResetSourceProof(source, db, signal, fingerprint)
-      })
+      backupKeyFingerprint = sha(Buffer.alloc(32, 1))
+      proof = await captureResetSourceProof(source, db, signal, backupKeyFingerprint)
+      const captured = await snapshot.captureLiveSnapshot(source, db, f.workspace, signal, () => {}, () => {})
       expect(captured.manifest.entries).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'data/.nuvyn-master-key' })]))
       expect(proof).toMatch(/^[0-9a-f]{64}$/)
       expect(await captureResetSourceProof(source, db, signal)).toBe(proof)
@@ -236,6 +235,18 @@ describe('Instance Migration Phase 1A', () => {
       expect(backupKeyFingerprint).toMatch(/^[a-f0-9]{64}$/)
       await expect(captureResetSourceProof(source, db, signal, backupKeyFingerprint)).rejects.toMatchObject({ code: 'reset-source-changed' })
     } finally { db.close(); await writer.release() }
+  })
+
+  it('prefers the active Managed key over the older mount-root key', async () => {
+    const f = await fixture(temp, true, SCHEMA_VERSION, true)
+    const env = { NUVYN_STORAGE_LAYOUT: 'managed' }
+    const files = instanceMasterKeyFiles(env, f.root)
+    const old = Buffer.alloc(32, 17)
+    const active = Buffer.alloc(32, 23)
+    await writeFile(files.historical!, old.toString('base64'), { mode: 0o600 })
+    expect(resolveExistingMasterKey(env, files)).toEqual(old)
+    await writeFile(files.primary, active.toString('base64'), { mode: 0o600 })
+    expect(resolveExistingMasterKey(env, files)).toEqual(active)
   })
 
   it('does not inherit the Managed mount key through the offline snapshot API', async () => {
