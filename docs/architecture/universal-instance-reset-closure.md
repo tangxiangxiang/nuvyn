@@ -343,3 +343,18 @@ afterward. It also rejects an absent selector without recreating it and an
 absent selected Vault without returning the other intact generation. That is
 evidence for a fail-closed startup decision, not for directory-entry survival
 after power loss. Product reset on Windows remains disabled.
+
+[CI #598](https://github.com/tangxiangxiang/nuvyn/actions/runs/49207226703):
+all three native compatibility jobs passed. macOS exercised the ordinary
+explicit APFS opt-in from an empty profile, without test IPC, through
+browser Setup. Windows passed candidate file sync and refused to select
+a fallback when the active record, selected Vault or pair identity was
+invalid.
+
+The Windows lab now performs the startup decision in a separate process.
+The process holds the control lease, verifies the complete selected pair,
+then starts a synthetic Vite instance with only that Vault and Data.
+The missing-selector, missing-selected-Vault, and mixed-pair scenarios
+must exit before Vite or a writable application database starts. This
+still does not authorize the Windows product path or certify sudden
+power-loss durability.

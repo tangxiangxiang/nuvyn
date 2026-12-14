@@ -226,6 +226,43 @@ async function windowsSelectorChild(base: string, point: string) {
   }
 }
 
+// Exercise the startup decision in a separate process. No application
+// listener or writable database is started until the selector and both
+// storage identities have been verified under the external lease.
+async function windowsSelectorStartup(base: string) {
+  assert.equal(process.platform, 'win32')
+  const fence = await acquireVaultWriterOwnership(base)
+  let vite: Awaited<ReturnType<typeof createServer>> | undefined
+  let inner: Awaited<ReturnType<typeof acquireInstanceWriterOwnership>> | undefined
+  try {
+    let epoch: 0 | 1
+    try {
+      const db = await openWindowsSelector(base)
+      try { epoch = (await readSelector(db, base)).epoch } finally { db.close() }
+      await verify(path.dirname(selectorPaths(base, epoch).vault), epoch === 0 ? 'old' : 'fresh')
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT' && code !== 'ERR_ASSERTION') throw error
+      process.send?.('startup-blocked-' + code)
+      return
+    }
+    const selected = selectorPaths(base, epoch)
+    inner = await acquireInstanceWriterOwnership(selected.vault, selected.data)
+    vite = await createServer({
+      root: selected.vault, configFile: false, envFile: false, logLevel: 'silent',
+      cacheDir: path.join(base, 'startup-cache'), server: { middlewareMode: true, ws: false, watch: null },
+      appType: 'custom',
+    })
+    process.send?.('startup-selected-' + epoch)
+  } finally {
+    try { await vite?.close() }
+    finally {
+      try { if (inner) assert.ok(await inner.release()) }
+      finally { assert.ok(await fence.release()); process.disconnect?.() }
+    }
+  }
+}
+
 function provisionPrivateWindowsLab(base: string) {
   const env = { ...cleanEnv, NUVYN_LAB_DIRECTORY: base }
   const script = `$ErrorActionPreference = 'Stop'
@@ -311,36 +348,42 @@ async function runWindowsSelectorLab(root: string, fixture: string, token: strin
     assert.ok(pending.c.kill('SIGKILL'))
     await pending.exit
 
+    const expectedEpoch = point === 'committed' ? 1 : 0
+    async function checkStartup(expected: string) {
+      const startup = spawn('windows-selector-startup', root, name, token)
+      await startup.message(expected)
+      assert.equal(await startup.exit, 0)
+    }
+    // A real Vite startup uses only the selected pair. Prove that there is
+    // no attempt to repair the selector or use the other intact generation.
+    await checkStartup('startup-selected-' + expectedEpoch)
+    const saved = filename + '.held'
+    await rename(filename, saved)
+    try {
+      await checkStartup('startup-blocked-ENOENT')
+      await assert.rejects(lstat(filename), { code: 'ENOENT' })
+    } finally { await rename(saved, filename) }
+    const selectedVault = selectorPaths(base, expectedEpoch).vault
+    await rename(selectedVault, selectedVault + '.held')
+    try { await checkStartup('startup-blocked-ENOENT') }
+    finally { await rename(selectedVault + '.held', selectedVault) }
+
     const fence = await acquireVaultWriterOwnership(base)
     try {
-      // Open the existing selector only; never guess based on directory names
-      // or create a blank selector after publication failed.
-      const saved = filename + '.held'
-      await rename(filename, saved)
-      try {
-        await assert.rejects(openWindowsSelector(base), { code: 'ENOENT' })
-        await assert.rejects(lstat(filename), { code: 'ENOENT' })
-      } finally { await rename(saved, filename) }
       const recovered = await openWindowsSelector(base)
       try {
         const selected = await readSelector(recovered, base)
-        assert.equal(selected.epoch, point === 'committed' ? 1 : 0)
-        assert.deepEqual(await readSelector(recovered, base), selected)
+        assert.equal(selected.epoch, expectedEpoch)
         assert.deepEqual(await verify(previous, 'old'), old)
         assert.deepEqual(await seal(previous), await seal(fixture))
         assert.deepEqual(await verify(incoming, 'fresh'), candidate)
         assert.deepEqual(await seal(incoming), candidateFiles)
-        const selectedVault = selectorPaths(base, selected.epoch).vault
-        await rename(selectedVault, selectedVault + '.held')
-        try { await assert.rejects(readSelector(recovered, base), { code: 'ENOENT' }) }
-        finally { await rename(selectedVault + '.held', selectedVault) }
-        assert.deepEqual(await readSelector(recovered, base), selected)
-        recovered.prepare('UPDATE active SET vault=? WHERE id=1').run((await selectorRow(base, selected.epoch === 0 ? 1 : 0)).vault)
-        await assert.rejects(readSelector(recovered, base))
+        recovered.prepare('UPDATE active SET vault=? WHERE id=1').run((await selectorRow(base, expectedEpoch === 0 ? 1 : 0)).vault)
       } finally { recovered.close() }
     } finally { assert.ok(await fence.release()) }
+    await checkStartup('startup-blocked-ERR_ASSERTION')
     console.log('A3_WINDOWS_SELECTOR ' + JSON.stringify({ point, privateDacl: true, bothGenerationsVerified: true,
-      active: point === 'committed' ? 'incoming' : 'previous', mixedPairRejected: true, missingSelectorRejected: true, missingSelectedRootRejected: true, candidateFilesFlushed: true, processKillOnly: true }))
+      active: point === 'committed' ? 'incoming' : 'previous', mixedPairRejected: true, missingSelectorRejected: true, missingSelectedRootRejected: true, candidateFilesFlushed: true, startupFenceInChild: true, processKillOnly: true }))
   }
 }
 
@@ -355,6 +398,7 @@ async function child(mode: string, root: string, name: string, token: string, st
   assert.equal(base, await realpath(base))
   if (mode === 'writer') return writer(base)
   if (mode === 'windows-selector') return windowsSelectorChild(base, step!)
+  if (mode === 'windows-selector-startup') return windowsSelectorStartup(base)
 
   const control = planFor(base).control
   const lease = await acquireVaultWriterOwnership(control)
