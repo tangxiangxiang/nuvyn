@@ -311,30 +311,25 @@ for mode in setup owner; do
   fi
 done
 
-# A separate, empty triple of volumes keeps the reset smoke independent of
-# earlier restore generations. Recreate the container to rotate Setup first.
-browser="$session-browser-reset"
-browser_sessions+=("$browser")
-browser_mounts=()
-for spec in 'vault:/app/src/content' 'data:/app/data' 'migration:/app/migration'; do
-  volume="$browser-${spec%%:*}"
-  docker volume create "$volume" >/dev/null
-  browser_volumes+=("$volume")
-  browser_mounts+=(--mount "type=volume,src=$volume,dst=${spec#*:}")
-done
-for step in seed reset; do
-  token=synthetic-reset-original-token-for-ci-only
-  if [ "$step" = reset ]; then token=synthetic-reset-rotated-token-for-ci-only; fi
+# Use a different isolated mount set for each packaged layout. No
+# environment token rotation or remount occurs during an in-place reset.
+for mode in legacy managed; do
+  browser="$session-reset-$mode"
+  browser_sessions+=("$browser")
+  browser_mounts=()
+  for spec in 'vault:/app/src/content' 'data:/app/data' 'migration:/app/migration'; do
+    volume="$browser-${spec%%:*}"
+    docker volume create "$volume" >/dev/null
+    browser_volumes+=("$volume")
+    browser_mounts+=(--mount "type=volume,src=$volume,dst=${spec#*:}")
+  done
   docker run -d --name "$browser" --hostname "$browser" \
     --read-only --user 1000:1000 --tmpfs /tmp:rw,size=32m --network none --security-opt no-new-privileges \
-    "${browser_mounts[@]}" "${target_env[@]}" -e NUVYN_SETUP_TOKEN="$token" "$image" >/dev/null
+    "${browser_mounts[@]}" "${target_env[@]}" -e "NUVYN_STORAGE_LAYOUT=$mode" \
+    -e NUVYN_SETUP_TOKEN=synthetic-reset-original-token-for-ci-only "$image" >/dev/null
   wait_for_health "$browser"
-  if ! docker exec -i -e NUVYN_TEST_RESET_VERIFY_DIR=/app/migration "$browser" node --import tsx --input-type=module - "$step" < scripts/migration-browser-reset-http-smoke.mjs; then
+  if ! docker exec -i -e NUVYN_TEST_RESET_VERIFY_DIR=/app/migration "$browser" node --import tsx --input-type=module - "$mode" < scripts/migration-browser-reset-http-smoke.mjs; then
     docker logs "$browser"
     exit 1
-  fi
-  if [ "$step" = seed ]; then
-    docker stop "$browser" >/dev/null
-    docker rm "$browser" >/dev/null
   fi
 done

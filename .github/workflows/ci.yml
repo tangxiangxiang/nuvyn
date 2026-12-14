@@ -275,10 +275,14 @@ jobs:
           done
           node --import tsx scripts/dev-supervisor-smoke.ts --reset-browser
 
-      - name: Verify native original-path reset via the real Vite server
+      - name: Verify native original-path reset via API and Chromium
         env:
           NUVYN_SUPERVISOR_SMOKE_TMP: ${{ runner.temp }}
-        run: node --import tsx scripts/dev-in-place-reset-smoke.ts
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --import tsx scripts/dev-in-place-reset-smoke.ts
+          node --import tsx scripts/dev-in-place-reset-smoke.ts --browser
 
       - name: Validate isolated cutover and crash recovery
         if: runner.os == 'Linux'
