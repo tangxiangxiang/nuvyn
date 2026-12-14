@@ -193,6 +193,44 @@ function mountReview() {
   return { wrapper, button, click, review, modal }
 }
 
+it.each([false, true])('only enables the server-approved legacy Diary registration (unrelated critical finding: %s)', async otherCritical => {
+  const issue = {
+    id: 'legacy', domain: 'note', code: 'document-path-invalid', occurrences: 1,
+    resource: 'diary/2000-04-04', status: 'mismatched', severity: 'critical',
+  } as const
+  vi.mocked(inspectDataIntegrity).mockResolvedValue({ ...missing, issues: [
+    issue, ...missing.issues, ...(otherCritical ? [{ ...issue, id: 'other', resource: 'diary/not-a-date' }] : []),
+  ] })
+  vi.mocked(previewHistoricalCleanup).mockResolvedValue({
+    ...pairedReview, legacyDiaryOnly: true, protectedCount: 2,
+    missingNotes: { total: 2, items: [
+      { resource: issue.resource + '.md', tagCount: 0, legacyDiary: true, selection: 'legacy-only' },
+      { resource: 'inbox/gone.md', tagCount: 0 },
+    ] },
+    foreignImages: { total: 1, items: [{ resource: 'attachments/images/example.png', vaultKey: 'a'.repeat(64), protection: 'review-required' }] },
+  })
+  vi.mocked(repairRequest).mockResolvedValue(Response.json({ id: 'plan-legacy', notes: 1, legacyDiaryNotes: 1, images: 0 }))
+  const { wrapper, button, click, review, modal } = mountReview()
+  try {
+    await click('检查')
+    await click('预览历史登记清理')
+    expect(review().text()).toContain('旧日记的笔记登记')
+    if (otherCritical) {
+      expect(button('清理问题数据')).toBeUndefined()
+      expect(repairRequest).not.toHaveBeenCalled()
+      return
+    }
+    const boxes = review().findAllComponents(NCheckbox)
+    expect(boxes).toHaveLength(2)
+    expect(boxes[1]!.props('disabled')).toBe(true)
+    boxes[0]!.vm.$emit('update:checked', true)
+    await flushPromises()
+    await click('清理问题数据')
+    expect(repairRequest).toHaveBeenCalledWith(CLEANUP_PLAN, { reviewId: 'review-old', ids: ['legacy-only'] }, expect.any(AbortSignal))
+    expect(modal().props('plan').legacyDiaryNotes).toBe(1)
+  } finally { wrapper.unmount() }
+})
+
 it('discards an open review, selection and unexecuted plan when a recheck starts, even when the recheck fails', async () => {
   let fail!: (error: Error) => void
   vi.mocked(inspectDataIntegrity).mockResolvedValueOnce(missing)

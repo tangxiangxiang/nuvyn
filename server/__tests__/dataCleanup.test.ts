@@ -15,6 +15,8 @@ import { registerNoteImage } from '../attachments/trash.js'
 import { recoverHistoricalImageCleanupCopy } from '../dataCleanupArchive.js'
 import { scanDataIntegrity } from '../dataIntegrity.js'
 import { attachmentVaultKey } from '../attachments/storageIdentity.js'
+import { wrapDiaryDekWithMasterKey } from '../diaryAccess/crypto.js'
+import { diaryLifeCrypto } from '../diaryAccess/lifeCrypto.js'
 import { finalizeHistoryMetadataCapture, historicalBodySha, markHistoryMetadataCaptureCommitted, prepareHistoryMetadataCapture } from '../history/metadataRevisions.js'
 import { ensureNuvynVaultId, run } from '../history/git.js'
 import { instanceWriteBarrier, instanceWriteBoundary } from '../migration/barrier.js'
@@ -230,6 +232,136 @@ async function fixture(protectedRows: boolean) {
 
 it('cleans a full reviewed batch, restores it independently and verifies complete export', () => fixture(false), 90000)
 it('keeps overlapping identities and migration blockers after cleanup', () => fixture(true), 90000)
+
+it('archives only eligible legacy Diary registrations before ordinary cleanup can proceed', async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'nuvyn-diary-registration-cleanup-')))
+  vault = path.join(root, 'vault')
+  data = path.join(root, 'data')
+  const workspace = path.join(root, 'work')
+  const database = path.join(data, 'nuvyn.db')
+  const ownerPassword = 'synthetic-diary-cleanup-owner'
+  const backupPassword = 'synthetic-diary-cleanup-archive'
+  const signal = new AbortController().signal
+  const master = Buffer.alloc(32, 17)
+  const dek = Buffer.alloc(32, 27)
+  const vaultId = 'synthetic-diary'
+  const eligible = 'diary/2000-04-04'
+  const noDay = 'diary/2026-11-03'
+  const existing = 'diary/2026-11-04'
+  const historical = 'diary/2026-11-05'
+  const date = eligible.slice('diary/'.length)
+  await Promise.all([data, workspace, path.join(vault, 'diary'), path.join(vault, 'inbox')]
+    .map(dir => mkdir(dir, { mode: 0o700, recursive: true })))
+  const lease = await acquireInstanceWriterOwnership(vault, data)
+  const db = new Database(database)
+  const auth = createAuthenticatedTestContext({ db, passwordHash: await hashPassword(ownerPassword) })
+  setServingMigrationWorkspace({ directory: workspace, automatic: false })
+  const origin = 'http://127.0.0.1:3000'
+  const app = new Hono()
+  app.use('/api/*', instanceWriteBoundary)
+  app.use('/api/*', authBoundary)
+  app.route('/', integrity)
+  app.route('/', repair)
+  const post = (url: string, input = {}) => app.request(origin + url, {
+    method: 'POST', headers: { Origin: origin, Cookie: auth.cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+  const preview = async (): Promise<HistoricalCleanupPreview> => {
+    const res = await post(DATA_CLEANUP_PREVIEW_PATH)
+    expect(res.status).toBe(200)
+    return res.json()
+  }
+  const git = async (...args: string[]) => {
+    const result = await run(vault, ['-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture',
+      '-c', 'commit.gpgsign=false', ...args])
+    expect(result.status, result.stderr).toBe(0)
+  }
+  try {
+    await writeFile(path.join(data, '.nuvyn-master-key'), master.toString('base64') + '\n')
+    const wrap = wrapDiaryDekWithMasterKey(master, dek, vaultId)
+    db.prepare(`INSERT INTO diary_access_config (id,format_version,access_mode,vault_id,server_wrap_algorithm,
+      server_wrap_version,server_wrap_nonce,server_wrapped_dek,server_wrap_tag,created_at,updated_at)
+      VALUES (1,1,'standard',?,'aes-256-gcm',1,?,?,?,1,1)`).run(vaultId, wrap.nonce, wrap.wrappedDek, wrap.tag)
+    const addDay = db.prepare('INSERT INTO diary_days VALUES(?,?,?,1,1,1)')
+    const encrypt = diaryLifeCrypto(dek, vaultId, () => {})
+    for (const day of [date, historical.slice('diary/'.length)]) {
+      addDay.run(auth.userId, day, encrypt.encrypt({ entries: ['synthetic Diary text'] },
+        JSON.stringify([auth.userId, 'day', day, 1])))
+    }
+    const diaryState = () => db.prepare('SELECT * FROM diary_days ORDER BY date').all()
+    const originalDiary = diaryState()
+    await enrollStoragePairing(db, vault, data, 'new-instance')
+    await git('init')
+    await ensureNuvynVaultId(vault)
+    const add = db.prepare('INSERT INTO documents(id,path,title,mood,created_at,updated_at) VALUES(?,?,?,?,1,2)')
+    for (const [id, name] of [['eligible', eligible], ['no-day', noDay], ['existing', existing], ['git', historical], ['ordinary', 'inbox/gone']]) {
+      add.run(id, name, name, id === 'eligible' ? 'happy' : null)
+    }
+    await writeFile(path.join(vault, existing + '.md'), '# Existing legacy file')
+    await writeFile(path.join(vault, historical + '.md'), '# Retained in Git')
+    await git('add', '--', historical + '.md')
+    await git('commit', '-m', 'Synthetic legacy file')
+    await unlink(path.join(vault, historical + '.md'))
+    const reference = path.join(vault, 'inbox/gone.md')
+    await writeFile(reference, '[Legacy date](@/' + eligible + '.md)')
+    try {
+      expect((await preview()).missingNotes.items.find(item => item.resource === eligible + '.md')?.selection).toBeUndefined()
+    } finally { await unlink(reference) }
+    add.run('unrelated-invalid', 'diary/not-a-date', 'Synthetic invalid path', null)
+    try {
+      const blocked = await preview()
+      expect(blocked.legacyDiaryOnly).toBeUndefined()
+      expect(blocked.missingNotes.items.some(item => item.selection)).toBe(false)
+    } finally { db.prepare("DELETE FROM documents WHERE id='unrelated-invalid'").run() }
+    let review = await preview()
+    const items = () => review.missingNotes.items
+    expect(review).toMatchObject({ complete: true, legacyDiaryOnly: true, protectedCount: 4 })
+    expect(items()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ resource: eligible + '.md', selection: expect.any(String), legacyDiary: true }),
+      expect.objectContaining({ resource: noDay + '.md', legacyDiaryProtection: 'day-unverified' }),
+      expect.objectContaining({ resource: existing + '.md', legacyDiaryProtection: 'body-present' }),
+      expect.objectContaining({ resource: historical + '.md', legacyDiaryProtection: 'history-present' }),
+    ]))
+    const legacyRow = db.prepare("SELECT * FROM documents WHERE id='eligible'").get()
+    const selected = items().filter(i => i.selection)
+    expect(selected.map(i => i.resource)).toEqual([eligible + '.md'])
+    const planned = await post(CLEANUP_PLAN, { reviewId: review.reviewId, ids: selected.map(i => i.selection) })
+    expect(planned.status).toBe(200)
+    const plan = await planned.json()
+    expect(plan).toMatchObject({ notes: 1, legacyDiaryNotes: 1, images: 0 })
+    const confirm = { planId: plan.id, ownerPassword, externalWritersPaused: true, confirmed: true }
+    const response = await post(CLEANUP_BACKUP, { ...confirm, backupPassword })
+    expect(response.status, response.ok ? '' : await response.clone().text()).toBe(200)
+    const bytes = Buffer.from(await response.arrayBuffer())
+    const apply = { ...confirm, savedBackup: bytes.toString('base64'), backupSaved: true }
+    await writeFile(path.join(vault, eligible + '.md'), '# Reappeared before confirmation')
+    expect((await post(CLEANUP_APPLY, apply)).status).toBe(409)
+    expect(db.prepare("SELECT * FROM documents WHERE id='eligible'").get()).toEqual(legacyRow)
+    await unlink(path.join(vault, eligible + '.md'))
+    const applied = await post(CLEANUP_APPLY, apply)
+    expect(applied.status, applied.ok ? '' : await applied.clone().text()).toBe(200)
+    expect(await applied.json()).toEqual({ removed: 1 })
+    expect(db.prepare("SELECT * FROM documents WHERE id='eligible'").get()).toBeUndefined()
+    expect(diaryState()).toEqual(originalDiary)
+    expect(await readFile(path.join(vault, existing + '.md'), 'utf8')).toBe('# Existing legacy file')
+    const encrypted = path.join(root, 'saved.nuvyn-repair')
+    await writeFile(encrypted, bytes)
+    const recovered = await recoverHistoricalImageCleanupCopy({ database, vault, encrypted,
+      destination: path.join(root, 'copy'), password: Buffer.from(backupPassword), signal })
+    const copy = new Database(recovered.filename, { readonly: true })
+    try { expect(copy.prepare("SELECT * FROM documents WHERE id='eligible'").get()).toEqual(legacyRow) }
+    finally { copy.close() }
+    review = await preview()
+    expect(items().some(i => i.selection)).toBe(false) // Other critical rows remain protected; no broad unlock.
+  } finally {
+    master.fill(0); dek.fill(0)
+    setServingMigrationWorkspace(undefined)
+    closeAuthTestContext(auth)
+    db.close()
+    await lease.release()
+    await rm(root, { recursive: true, force: true })
+  }
+}, 20_000)
 
 it('only ignores detached migration tombstones from another generation', () => {
   const db = new Database(':memory:')

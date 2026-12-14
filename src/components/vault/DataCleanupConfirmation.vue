@@ -91,8 +91,9 @@ onBeforeUnmount(() => {
         </label>
       </template>
       <template v-else>
-        <span>{{ t('data_integrity.cleanup.missing_notes', { count: plan.notes }) }}</span>
-        <span>{{ t('data_integrity.cleanup.foreign_images', { count: plan.images }) }}</span>
+        <span v-if="plan.legacyDiaryNotes">{{ t('data_integrity.cleanup.legacy_diary_notes', { count: plan.legacyDiaryNotes }) }}</span>
+        <span v-if="plan.notes > (plan.legacyDiaryNotes ?? 0)">{{ t('data_integrity.cleanup.missing_notes', { count: plan.notes - (plan.legacyDiaryNotes ?? 0) }) }}</span>
+        <span v-if="plan.images">{{ t('data_integrity.cleanup.foreign_images', { count: plan.images }) }}</span>
       </template>
       <NCheckbox v-model:checked="consent" :disabled="busy">
         {{ t(commit ? 'data_integrity.cleanup.restore_consent' : 'data_integrity.cleanup.consent') }}

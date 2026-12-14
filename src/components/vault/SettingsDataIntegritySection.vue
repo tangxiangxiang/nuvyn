@@ -7,7 +7,7 @@ import DataCleanupConfirmation from './DataCleanupConfirmation.vue'
 import StorageEnrollmentDialog from './StorageEnrollmentDialog.vue'
 import { readStorageEnrollment } from '../../lib/owner-enrollment'
 import type { StorageEnrollmentStatus } from '../../../shared/dataIntegrity'
-import { CLEANUP_MAX_ROWS, CLEANUP_PLAN, DATA_REPAIR_PLAN_PATH, DATA_REPAIR_CANDIDATES_PATH, type CleanupPlan, type NoteRepairCandidate } from '../../../shared/dataIntegrity'
+import { CLEANUP_MAX_ROWS, CLEANUP_PLAN, DATA_REPAIR_PLAN_PATH, DATA_REPAIR_CANDIDATES_PATH, isLegacyDiaryRegistrationIssue, type CleanupPlan, type NoteRepairCandidate } from '../../../shared/dataIntegrity'
 import { preflightMigrationExport } from '../../lib/instance-migration'
 import { inspectDataIntegrity, previewHistoricalCleanup, repairRequest } from '../../lib/data-integrity'
 import { useI18n } from '../../composables/useI18n'
@@ -69,7 +69,7 @@ const pairingHint = computed(() => {
 })
 const cleanup = ref<HistoricalCleanupPreview>()
 const showCleanup = computed(() => !checking.value && !checkFailed.value && report.value?.issues.some(issue =>
-  issue.code === 'document-file-missing' || issue.code === 'foreign-vault-registration'))
+  issue.code === 'document-file-missing' || issue.code === 'foreign-vault-registration' || isLegacyDiaryRegistrationIssue(issue)))
 const errorKey = ref('')
 let request: AbortController | undefined
 
@@ -81,7 +81,8 @@ const migration = ref('')
 // A current report is not authorization. The server's review still has to
 // verify pairing and identify which records are safe to clean up or restore.
 const canModify = computed(() => showCleanup.value && complete.value
-  && !report.value?.issues.some(issue => issue.severity === 'critical')
+  && !report.value?.issues.some(issue => issue.severity === 'critical'
+    && !(cleanup.value?.legacyDiaryOnly && isLegacyDiaryRegistrationIssue(issue)))
   && cleanup.value?.pairing === 'paired' && cleanup.value.complete)
 const eligible = computed(() => {
   const review = cleanup.value
@@ -310,7 +311,7 @@ onBeforeUnmount(() => {
         <p v-if="cleanup.pairing !== 'paired'">{{ t('data_integrity.cleanup.pairing_required') }}</p>
         <p v-if="!cleanup.complete" role="alert">{{ t('data_integrity.incomplete') }}</p>
         <div class="data-integrity-row data-integrity-review-group">
-          <h5>{{ t('data_integrity.cleanup.missing_notes', { count: cleanup.missingNotes.total }) }}</h5>
+          <h5>{{ t(cleanup.legacyDiaryOnly ? 'data_integrity.cleanup.note_registrations' : 'data_integrity.cleanup.missing_notes', { count: cleanup.missingNotes.total }) }}</h5>
           <div v-if="eligible" class="data-integrity-actions">
             <NButton v-if="cleanup.missingNotes.total > cleanup.pageSize" size="small" :disabled="busy"
               @click="selectPage(cleanup.missingNotes.items)">{{ t('data_integrity.cleanup.page') }}</NButton>
@@ -327,15 +328,18 @@ onBeforeUnmount(() => {
             </NCheckbox>
             <span>{{ t('data_integrity.cleanup.note_tags', { count: item.tagCount }) }}</span>
             <code v-if="!eligible">{{ item.resource }}</code>
+            <span v-if="item.legacyDiary">{{ t('data_integrity.cleanup.legacy_diary_item') }}</span>
             <NButton v-if="canModify && item.recoverable" class="data-integrity-issue-action" size="small" :disabled="busy" @click="prepare('recover', item.resource)">
               {{ t('data_integrity.cleanup.recover') }}
             </NButton>
-            <span v-else>{{ t(item.selection ? 'data_integrity.cleanup.no_source' : 'data_integrity.cleanup.unsure') }}</span>
+            <span v-else>{{ t(item.legacyDiaryProtection ? 'data_integrity.cleanup.legacy_diary_' + item.legacyDiaryProtection
+              : item.selection ? (item.legacyDiary ? 'data_integrity.cleanup.legacy_diary_eligible' : 'data_integrity.cleanup.no_source')
+                : 'data_integrity.cleanup.unsure') }}</span>
           </li>
         </ul>
         <div class="data-integrity-row data-integrity-review-group">
           <h5>{{ t('data_integrity.cleanup.foreign_images', { count: cleanup.foreignImages.total }) }}</h5>
-          <div v-if="eligible" class="data-integrity-actions">
+          <div v-if="eligible && !cleanup.legacyDiaryOnly" class="data-integrity-actions">
             <NButton v-if="cleanup.foreignImages.total > cleanup.pageSize" size="small" :disabled="busy"
               @click="selectPage(cleanup.foreignImages.items)">{{ t('data_integrity.cleanup.page') }}</NButton>
             <NButton v-if="cleanup.foreignImages.total" size="small" :disabled="busy" @click="prepare('foreignImages')">
@@ -345,12 +349,12 @@ onBeforeUnmount(() => {
         </div>
         <ul class="data-integrity-issues">
           <li v-for="(item, index) in cleanup.foreignImages.items" :key="index">
-            <NCheckbox v-if="eligible" :disabled="busy || !item.selection"
+            <NCheckbox v-if="eligible && !cleanup.legacyDiaryOnly" :disabled="busy || !item.selection"
               :checked="!!item.selection && selected.includes(item.selection)" @update:checked="toggle(item.selection, $event)">
               {{ item.resource ?? t('data_integrity.cleanup.invalid_path') }}
             </NCheckbox>
             <span>{{ t('data_integrity.cleanup.' + (item.protection === 'review-required' && !item.selection ? 'unsure' : item.protection)) }}</span>
-            <code v-if="!eligible">{{ item.resource ?? t('data_integrity.cleanup.invalid_path') }}</code>
+            <code v-if="!eligible || cleanup.legacyDiaryOnly">{{ item.resource ?? t('data_integrity.cleanup.invalid_path') }}</code>
             <details v-if="item.vaultKey"><summary>Vault</summary><code>{{ item.vaultKey }}</code></details>
           </li>
         </ul>

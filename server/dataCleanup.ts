@@ -93,7 +93,9 @@ export function planCleanup(scope: Scope, ids: string[]): Promise<CleanupPlan> {
     check(scope)
     for (const [key, entry] of plans) if (entry.plan.expiresAt <= Date.now()) plans.delete(key)
     requireMigration(plans.size < 16, 'data-repair-plan-limit')
-    const plan = { id, notes: archive.notes.length, images: archive.registrations.length, expiresAt: Date.now() + 300_000 }
+    const legacyDiaryNotes = archive.notes.filter(note => note.legacyDiary).length
+    const plan = { id, notes: archive.notes.length, images: archive.registrations.length, expiresAt: Date.now() + 300_000,
+      ...(legacyDiaryNotes ? { legacyDiaryNotes } : {}) }
     plans.set(id, { plan, owner: scope.owner, db: scope.source.db, ids, paths: archive.notes.map(note => note.document.path), deletedAt, expected: digest(encoded(archive)) })
     return plan
   })
@@ -134,7 +136,7 @@ function removeSelected(db: Database, vault: string, archive: CleanupArchive) {
   for (const note of archive.notes) {
     const { id, path: logical } = note.document
     requireMigration(!lstatSync(path.join(vault, logical + '.md'), { throwIfNoEntry: false })
-      && JSON.stringify(readCleanupNote(db, logical)) === JSON.stringify(note)
+      && JSON.stringify(readCleanupNote(db, logical, note.legacyDiary)) === JSON.stringify(note)
       && deleteDocumentMetadata(db, logical, archive.deletedAt)
       && !db.prepare('SELECT 1 FROM documents WHERE id=?').get(id)
       && db.prepare('SELECT 1 FROM history_metadata_document_tombstones WHERE document_id=? AND original_path=? AND deleted_at=?')

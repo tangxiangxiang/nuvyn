@@ -1,5 +1,4 @@
-import type { DataIntegrityIssue, DataIntegrityReport } from '../../shared/dataIntegrity.js'
-import { isManagedDiaryPath } from '../../shared/diaryProtocol.js'
+import { isLegacyDiaryRegistrationIssue, type DataIntegrityIssue, type DataIntegrityReport } from '../../shared/dataIntegrity.js'
 import { requireMigration } from './errors.js'
 import { missingResourceInventoryPath } from './resourceInventoryPath.js'
 
@@ -39,9 +38,7 @@ export function requirePairingEligibility(report: DataIntegrityReport, scope: 'h
     // Owner enrollment preserves these exact old Note rows as evidence,
     // whether the old payload still exists or not. It is not a migration or
     // a judgment that the Diary data was successfully imported.
-    if (scope === 'owner-enrollment' && key === 'note:document-path-invalid'
-      && issue.status === 'mismatched' && issue.severity === 'critical'
-      && issue.occurrences === 1 && isManagedDiaryPath(issue.resource)) {
+    if (scope === 'owner-enrollment' && isLegacyDiaryRegistrationIssue(issue)) {
       legacyDiaryRegistrations.push(issue.resource)
       continue
     }

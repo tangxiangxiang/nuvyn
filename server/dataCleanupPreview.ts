@@ -1,7 +1,7 @@
 import { cleanupCandidates, type CleanupCandidates } from './dataCleanupEligibility.js'
 import type { Registration } from './dataCleanupArchive.js'
 import type { Database } from 'better-sqlite3'
-import type { DataIntegrityReport, HistoricalCleanupPreview } from '../shared/dataIntegrity.js'
+import { isLegacyDiaryRegistrationIssue, type DataIntegrityReport, type HistoricalCleanupPreview } from '../shared/dataIntegrity.js'
 import { managedNoteImage } from '../shared/managedNoteImage.js'
 import { AttachmentReferenceIndex, attachmentResourceStableKey } from './attachments/references.js'
 import { attachmentVaultKey } from './attachments/storageIdentity.js'
@@ -17,13 +17,17 @@ type Review = Omit<HistoricalCleanupPreview, 'reviewId' | 'page' | 'pageSize' | 
 export async function captureHistoricalCleanupReview(
   db: Database, vault: string, report: DataIntegrityReport, signal: AbortSignal, collect?: (value: CleanupCandidates) => void,
 ): Promise<Review> {
-  const missing = report.issues.filter(issue => issue.domain === 'note'
-    && issue.code === 'document-file-missing' && issue.status === 'missing')
+  const legacy = report.issues.filter(isLegacyDiaryRegistrationIssue)
+  const missing = [...legacy, ...report.issues.filter(issue => issue.domain === 'note'
+    && issue.code === 'document-file-missing' && issue.status === 'missing')]
   const countTags = db.prepare(`SELECT count(*) FROM document_tags WHERE document_id =
     (SELECT id FROM documents WHERE path = ?)`).pluck()
-  const missingNotes: HistoricalCleanupPreview['missingNotes']['items'] = missing.slice(0, MAX_REVIEW_ROWS).map(issue => ({
-    resource: issue.resource, tagCount: Number(countTags.get(issue.resource.slice(0, -3))),
-  }))
+  const missingNotes: HistoricalCleanupPreview['missingNotes']['items'] = missing.slice(0, MAX_REVIEW_ROWS).map(issue => {
+    if (isLegacyDiaryRegistrationIssue(issue)) return {
+      resource: issue.resource + '.md', legacyDiary: true, tagCount: Number(countTags.get(issue.resource)),
+    }
+    return { resource: issue.resource, tagCount: Number(countTags.get(issue.resource.slice(0, -3))) }
+  })
 
   const key = attachmentVaultKey(vault)
   const total = Number(db.prepare('SELECT count(*) FROM note_image_identity WHERE vault_key <> ?').pluck().get(key))
@@ -82,6 +86,8 @@ export async function captureHistoricalCleanupReview(
   }
   return {
     complete, protectedCount: [...items, ...missingNotes].filter(item => !item.selection).length,
+    ...(legacy.length && report.issues.every(issue => issue.severity !== 'critical' || isLegacyDiaryRegistrationIssue(issue))
+      ? { legacyDiaryOnly: true as const } : {}),
     pairing: (await inspectStoragePairing(db, vault)).state,
     missingNotes: { total: missing.length, items: missingNotes },
     foreignImages: { total, items },

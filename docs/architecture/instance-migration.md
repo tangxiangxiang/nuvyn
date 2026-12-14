@@ -588,6 +588,18 @@ the day was imported. Invalid dates, other invalid paths, ambiguous filenames
 and unsafe filesystem objects remain blocked. This exception does not apply to
 historical evidence enrollment, full/partial migration or cleanup.
 
+The separate Data Integrity cleanup review can archive a canonical legacy
+Diary **Note registration**, never the Diary entry itself. While these are
+the only critical findings, ordinary Notes and foreign image registrations
+remain read-only. The candidate must have no current Markdown, no evidence
+of a historical body, no unresolved reference protection, and a same-date
+encrypted record for the current Owner. That record is corroboration only,
+not a claim of successful historical import. Missing corroboration or any
+ambiguity leaves the row protected. The normal encrypted cleanup backup and
+exact-file reselection are required; confirmation rechecks evidence under the
+existing writer fence. The archive can restore the metadata to an isolated
+copy without creating or changing any Diary body.
+
 An Owner enrollment records `owner-enrolled`, not `verified-backup`. A
 verified migration from that origin is version 5 (complete) or version 6
 (partial); versions 1–4 retain their existing interpretation. Version 6
