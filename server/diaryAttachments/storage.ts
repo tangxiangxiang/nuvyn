@@ -40,7 +40,11 @@ export class DiaryAttachmentStorage {
       if (error?.code !== 'EEXIST') throw error
     }
     const stat = await fs.lstat(this.directory)
-    if (stat.isSymbolicLink() || !stat.isDirectory() || (stat.mode & 0o077) !== 0) throw new Error('Diary attachment storage is unavailable')
+    // Windows inherits the data directory's ACL; Node's stat mode does not
+    // report equivalent owner/group/other permissions there.
+    if (stat.isSymbolicLink() || !stat.isDirectory() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) {
+      throw new Error('Diary attachment storage is unavailable')
+    }
   }
 
   pathFor(id: string): string {

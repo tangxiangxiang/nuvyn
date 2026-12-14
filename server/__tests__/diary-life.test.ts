@@ -50,6 +50,35 @@ describe('Diary database API', () => {
     await fs.rm(tempRoot, { recursive: true, force: true })
   })
 
+  it('opens an empty Diary day using native attachment directory permissions', async () => {
+    const storage = new DiaryAttachmentStorage(db)
+    await expect(fs.lstat(storage.directory)).rejects.toMatchObject({ code: 'ENOENT' })
+    const response = await request('GET', '/days/2026-11-16')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ day: null, version: 0, attachments: [] })
+    expect((await fs.lstat(storage.directory)).isDirectory()).toBe(true)
+  })
+
+  it.each(['file', 'link'] as const)('rejects a %s in place of the Diary attachment directory', async kind => {
+    const { directory } = new DiaryAttachmentStorage(db)
+    const outside = await fs.mkdtemp(path.join(tempRoot, 'unrelated-'))
+    if (kind === 'file') await fs.writeFile(directory, 'not an attachment directory')
+    else await fs.symlink(outside, directory, 'junction')
+    const response = await request('GET', '/days/2026-11-16')
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ code: 'diary-unavailable' })
+    expect(await fs.readdir(outside)).toEqual([])
+  })
+
+  it.skipIf(process.platform === 'win32')('rejects group or world access to the POSIX Diary attachment directory', async () => {
+    const { directory } = new DiaryAttachmentStorage(db)
+    await fs.mkdir(directory, { mode: 0o700 })
+    await fs.chmod(directory, 0o750)
+    const response = await request('GET', '/days/2026-11-16')
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ code: 'diary-unavailable' })
+  })
+
   it('uses the requesting browser timezone for Diary dates and keeps future Events available', async () => {
     const fields = { moodId: null, entries: ['测试日记'], expectedVersion: 0 }
     vi.stubEnv('TZ', 'UTC')

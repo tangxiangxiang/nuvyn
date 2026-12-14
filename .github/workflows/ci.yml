@@ -202,6 +202,10 @@ jobs:
       - name: Run platform compatibility smoke
         run: npm run test:platform-smoke
 
+      - name: Verify native Windows Diary attachment directory handling
+        if: runner.os == 'Windows'
+        run: node node_modules/vitest/vitest.mjs run server/__tests__/diary-life.test.ts -t 'opens an empty Diary day|in place of the Diary attachment directory'
+
       - name: Validate offline, online and staged migration on this platform
         # Real scrypt + copied SQLite/Git are intentionally used. Serialize
         # the migration suites to avoid competing KDF and filesystem workers.
