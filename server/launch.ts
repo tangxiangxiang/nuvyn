@@ -2,12 +2,9 @@ import 'dotenv/config'
 import { fork } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { BROWSER_RESTORE_RESTART_EXIT } from './migration/restartProtocol.js'
-import { resolveManagedStorage } from './storageLayout.js'
 
-if (!resolveManagedStorage(process.env)) {
-  await import('./prod.js')
-} else {
-  // Managed targets restart only when the running app has drained and
+{
+  // Supervised targets restart only when the running app has drained and
   // released its write leases. No Docker socket or restart-policy timing.
   let stopping: NodeJS.Signals | undefined
   let child = start()

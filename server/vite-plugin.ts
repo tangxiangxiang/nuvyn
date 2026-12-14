@@ -1,6 +1,9 @@
 import { prepareStoragePairingForStartup } from './migration/pairing.js'
 import { migrationControlPath, resolveManagedStorage } from './storageLayout.js'
 import { MIGRATION_SETUP_PATH } from '../shared/instanceMigration.js'
+import { bindInPlaceReset } from './instanceReset/browser.js'
+import { refuseIncompleteInPlaceReset } from './instanceReset/runtime.js'
+import { signalArmedDevelopmentReset } from './devSupervisorLifecycle.js'
 import { rejectRetiredDevelopmentAdoption } from './migration/retiredDevelopmentAdoption.js'
 import { acquireRuntimeInstanceWriterOwnership } from './migration/cutoverRuntime.js'
 import { instanceWriteBarrier, isBrowserResetControl, isOnlineExportControl } from './migration/barrier.js'
@@ -85,10 +88,12 @@ export function serverPlugin(): Plugin {
       } else if (process.platform === 'win32') {
         await Promise.all([CONTENT_DIR, getDataDir()].map(assertWindowsResetPathNotStandalone))
       }
+      let unbindInPlaceReset: (() => void) | undefined
       let unbindDevelopmentBrowser: (() => void) | undefined
       const writerOwnership = await acquireRuntimeInstanceWriterOwnership(CONTENT_DIR, getDataDir())
       try {
         await rejectRetiredDevelopmentAdoption(await realpath(process.cwd()))
+        await refuseIncompleteInPlaceReset(getDataDir())
         // Keep dev startup on the same root initialization contract as
         // production. Seed is idempotent and runs before auth, recovery,
         // and metadata scans can observe the vault.
@@ -99,7 +104,25 @@ export function serverPlugin(): Plugin {
         // /api request is served (see server/crashRecovery.ts). Never throws.
         const authOrigin = readCanonicalEnv(process.env, 'NUVYN_PUBLIC_ORIGIN') ?? 'http://localhost:5173'
         const authConfig = loadAuthConfig({ ...process.env, NUVYN_PUBLIC_ORIGIN: authOrigin })
-        initializeAuthRuntime({ db: getDb(), config: authConfig, env: process.env })
+        initializeAuthRuntime({ db: getDb(), config: authConfig,
+          env: inherited?.NUVYN_DEV_ORIGINAL_RESET_ID
+            ? { ...process.env, NUVYN_SETUP_TOKEN: inherited.NUVYN_SETUP_TOKEN } : process.env })
+        if (!resetProfile && inherited && path.basename(getDatabasePath()) === 'nuvyn.db') {
+          const host = server.config.server.host
+          const loopback = ['localhost', '127.0.0.1', '[::1]', '::1']
+          if ((host === undefined || host === false || typeof host === 'string' && loopback.includes(host))
+            && authConfig.allowedOrigins.every(origin => loopback.includes(new URL(origin).hostname))) {
+            unbindInPlaceReset = bindInPlaceReset({
+              vault: CONTENT_DIR, data: getDataDir(), checkout: await realpath(process.cwd()), env: process.env,
+              result: inherited.NUVYN_DEV_ORIGINAL_RESET_ID,
+              async availability() {
+                requireMigration(await realpath(CONTENT_DIR) === CONTENT_DIR && await realpath(getDataDir()) === getDataDir(),
+                  'reset-storage-unsafe-path')
+              },
+              restart: signalArmedDevelopmentReset,
+            })
+          }
+        }
         if (resetProfile && inherited) {
           const host = server.config.server.host
           const loopback = ['localhost', '127.0.0.1', '[::1]', '::1']
@@ -216,6 +239,7 @@ export function serverPlugin(): Plugin {
         let removeShutdown = () => {}
         server.close = () => closing ??= (async () => {
           stopping = true
+          unbindInPlaceReset?.()
           unbindDevelopmentBrowser?.()
           instanceWriteBarrier.closeAdmission()
           stopLedgerMaintenance?.()
@@ -240,6 +264,7 @@ export function serverPlugin(): Plugin {
           } : undefined)
           ?? installVaultWriterShutdownHandlers(writerOwnership, () => server.close())
       } catch (error) {
+        unbindInPlaceReset?.()
         unbindDevelopmentBrowser?.()
         stopLedgerMaintenance?.()
         await stopOnlineExportServing()

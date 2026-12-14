@@ -95,6 +95,12 @@ export async function openResetJournal(control: string, create = false) {
             .run(id, payload, hash(payload))
         })()
       },
+      sealPlan(expected: Pick<State, 'id' | 'phase' | 'digest'>, payload: string) {
+        requireMigration(expected.phase === 'authorized' && Buffer.byteLength(payload) > 0
+          && Buffer.byteLength(payload) <= limit, 'reset-intent-invalid')
+        requireMigration(db.prepare("UPDATE reset SET payload=?,digest=? WHERE slot=1 AND id=? AND phase='authorized' AND digest=?")
+          .run(payload, hash(payload), expected.id, expected.digest).changes === 1, 'reset-intent-invalid')
+      },
       advance(expected: Pick<State, 'id' | 'phase'>, next: ResetPhase) {
         const position = resetPhases.indexOf(expected.phase)
         requireMigration(position >= 0 && resetPhases[position + 1] === next, 'reset-intent-invalid')

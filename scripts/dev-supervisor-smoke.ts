@@ -157,7 +157,7 @@ try {
   const reset = await app.request(MIGRATION_OWNER_RESET_PATH, { headers: { Cookie: cookie } })
   assert.equal(reset.status, 200, await reset.clone().text())
   assert.deepEqual(await reset.json(), doReset ? { available: true, mode: 'development' }
-    : { available: false, code: 'reset-unsupported-storage' })
+    : { available: true, mode: 'in-place' })
   const post = await app.request('/api/posts', { method: 'POST',
     headers: { Cookie: cookie, Origin: app.origin, 'Content-Type': 'application/json' },
     body: JSON.stringify({ path: 'literature/supervisor-fixture', title: 'Supervisor fixture' }) })
@@ -559,7 +559,7 @@ try {
     assert.deepEqual(await again.stop(process.platform !== 'win32'), { code: 0, signal: null }, again.logs())
     console.log('A2_DEV_LIFECYCLE ' + JSON.stringify({ platform: process.platform, gracefulIpc: true,
       posixSigint: process.platform !== 'win32', watcherInvalidatedModule: true, repeatStart: true,
-      duplicateWriterRejected: true, persistedNote: true, resetEnabled: false }))
+      duplicateWriterRejected: true, persistedNote: true, resetMode: 'in-place' }))
   }
 } catch (error) {
   for (const app of servers) console.error(app.logs())

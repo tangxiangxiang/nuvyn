@@ -9,6 +9,7 @@ import { findSessionById } from '../auth/session.js'
 import { AuthServiceError } from '../auth/service.js'
 import { servingMasterKeySource } from '../storageLayout.js'
 import { BrowserResetPreparation } from './browserResetPreparation.js'
+import { handleInPlaceReset } from '../instanceReset/browser.js'
 import { handleDevelopmentBrowserReset } from './devResetBrowser.js'
 import { cutoverJournalExists } from './cutoverJournal.js'
 import { checkBrowserRestorePaths } from './cutover.js'
@@ -62,6 +63,8 @@ export function createBrowserResetRoutes(getConfiguration: () => Configuration |
       requireMigration(auth && user && session && valid(), 'auth-session-required')
       if (request.method !== 'GET' && (!checkCsrfHeaders(request.headers, request.method, auth.config).ok
         || !auth.config.allowedOrigins.includes(request.headers.get('origin') ?? ''))) return fail('csrf-origin-mismatch', 403)
+      const inPlace = await handleInPlaceReset(c, auth, { user, session })
+      if (inPlace) return inPlace
       if (!deps) {
         const development = await handleDevelopmentBrowserReset(c, auth, { user, session })
         if (development) return development

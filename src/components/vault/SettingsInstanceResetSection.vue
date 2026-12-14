@@ -15,7 +15,8 @@ const availability = ref<ResetAvailability>()
 const open = ref(false)
 const busy = ref(false)
 const awaitingResult = ref(false)
-const development = computed(() => availability.value?.mode === 'development')
+const inPlace = computed(() => availability.value?.mode === 'in-place')
+const development = computed(() => inPlace.value || availability.value?.mode === 'development')
 const extraExport = ref(false)
 const developmentId = ref('')
 const backup = ref<ResetBackup>()
@@ -31,7 +32,7 @@ const error = ref('')
 const validExportPassword = computed(() => [...packagePassword.value].length >= 12
   && new TextEncoder().encode(packagePassword.value).length <= 1024
   && packagePassword.value === repeat.value && packagePassword.value !== ownerPassword.value)
-const valid = computed(() => Boolean(ownerPassword.value && paused.value && !busy.value && !awaitingResult.value && (
+const valid = computed(() => Boolean(ownerPassword.value && (paused.value || inPlace.value) && !busy.value && !awaitingResult.value && (
   development.value ? confirmation.value === 'RESET' && (!extraExport.value || validExportPassword.value)
     : backup.value ? acknowledged.value && saved.value && confirmation.value === 'RESET' && file.value?.size === backup.value.bytes
       : validExportPassword.value
@@ -66,6 +67,7 @@ function errorLabel(failure: unknown) {
   const code = failure instanceof InstanceMigrationError ? failure.code : ''
   if (code === 'invalid-credentials') return 'migration.owner_invalid'
   if (code === 'download-too-large') return 'migration.download_too_large'
+  if (code === 'reset-storage-unrecognized-entry' || code === 'reset-storage-unsafe-path') return 'reset.in_place_blocked'
   if (code === 'reset-backup-mismatch') return 'reset.mismatch'
   if (code === 'reset-plan-stale' || code === 'reset-source-changed') return 'reset.stale'
   return 'reset.failed'
@@ -110,7 +112,7 @@ async function submit() {
           throw failure
         }
       }
-      const id = await prepareDevelopmentReset(ownerPassword.value, lifetime.signal)
+      const id = await prepareDevelopmentReset(ownerPassword.value, lifetime.signal, inPlace.value)
       developmentId.value = id
       try { await activateDevelopmentReset(id, lifetime.signal) }
       catch (failure) {
@@ -182,18 +184,18 @@ onBeforeUnmount(() => {
     :style="{ width: 'min(470px, 94vw)' }" :title="t('reset.title')" :aria-label="t('reset.title')" :mask-closable="false"
     :closable="!busy && !awaitingResult" :close-on-esc="!busy && !awaitingResult" @update:show="!$event && close()">
     <form class="reset-form" @submit.prevent="submit">
-      <p>{{ t(awaitingResult ? 'reset.restarting' : 'reset.effect') }}</p>
+      <p>{{ t(awaitingResult ? 'reset.restarting' : inPlace ? 'reset.in_place_effect' : 'reset.effect') }}</p>
       <template v-if="!awaitingResult">
         <label>{{ t('migration.owner_password') }}
           <NInput v-model:value="ownerPassword" type="password" :disabled="busy" :input-props="{ autocomplete: 'current-password' }" />
         </label>
-        <NCheckbox v-model:checked="paused" :disabled="busy">{{ t('migration.external_writers_paused') }}</NCheckbox>
+        <NCheckbox v-if="!inPlace" v-model:checked="paused" :disabled="busy">{{ t('migration.external_writers_paused') }}</NCheckbox>
         <template v-if="development">
-          <p>{{ t('reset.development_checkpoint') }}</p>
+          <p v-if="!inPlace">{{ t('reset.development_checkpoint') }}</p>
           <label>{{ t('reset.type_confirmation') }}
             <NInput v-model:value="confirmation" :disabled="busy" :input-props="{ autocomplete: 'off', spellcheck: false }" />
           </label>
-          <NCheckbox v-model:checked="extraExport" :disabled="busy">{{ t('reset.development_extra_export') }}</NCheckbox>
+          <NCheckbox v-if="!inPlace" v-model:checked="extraExport" :disabled="busy">{{ t('reset.development_extra_export') }}</NCheckbox>
         </template>
         <template v-if="development ? extraExport : !backup">
           <label>{{ t('data_integrity.cleanup.password') }}

@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { RESET_CONTROL_DIR } from './plan.js'
+import { RESET_CONTROL_DIR } from './paths.js'
 import { requireMigration } from '../migration/errors.js'
 import { safeName, separateRoots, MAX_ENTRIES } from '../migration/inventory.js'
 import type { ResetTree } from './ownedTree.js'

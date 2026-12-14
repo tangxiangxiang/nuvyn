@@ -1050,6 +1050,8 @@ const STRINGS: Strings = {
   'reset.retained': { zh: '已有受保护的回滚实例，无法再次切换。', en: 'A protected previous generation blocks another replacement.' },
   'reset.unpaired': { zh: '请先完成存储配对。', en: 'Pair storage before resetting this instance.' },
   'reset.unavailable': { zh: '实例重置暂不可用。', en: 'Instance reset is currently unavailable.' },
+  'reset.in_place_blocked': { zh: '无法确认存储中所有内容都属于 Nuvyn，未删除任何数据。', en: 'Some storage contents could not be verified as belonging to Nuvyn. No data was deleted.' },
+  'reset.in_place_effect': { zh: '此操作将永久删除当前实例的应用数据。如需保留数据，请先导出实例。', en: 'This permanently deletes this instance’s application data. To keep your data, export the instance first.' },
   'reset.effect': { zh: '当前账户和应用数据将被替换，之后重新进入初始化。旧实例保留在受保护的回滚存储中。', en: 'Your account and app data will be replaced and Setup will open again. The previous instance remains in protected rollback storage.' },
   'reset.select_backup': { zh: '选择刚才保存的加密备份', en: 'Select the encrypted backup you just saved' },
   'reset.acknowledge': { zh: '我确认替换当前实例的账户和全部应用数据。', en: 'I confirm replacing the current account and all app data.' },

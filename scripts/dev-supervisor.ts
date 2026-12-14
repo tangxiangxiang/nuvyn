@@ -3,6 +3,8 @@ import { realpath } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import path from 'node:path'
+import dotenv from 'dotenv'
+import { developmentResetRuntimeScope, recoverResetForLauncher } from '../server/instanceReset/runtime.js'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   DEV_RESET_COMMITTED, DEV_RESET_INTENT, DEV_RESET_REJECTED, DEV_STOP, DEV_STOPPED, DEV_TEST_RESET, DEV_RESET_TEST_BARRIER,
@@ -38,6 +40,13 @@ async function supervise() {
 
   try {
     await rejectRetiredDevelopmentAdoption(await realpath(process.cwd()))
+    const checkout = await realpath(process.cwd())
+    const nativeEnv = { ...process.env }
+    dotenv.config({ path: path.join(checkout, '.env'), processEnv: nativeEnv, override: true, quiet: true })
+    const native = nativeEnv.NUVYN_DEV_RESET_ROOT?.trim() ? undefined : developmentResetRuntimeScope(checkout, nativeEnv)
+    const recoverNative = () => native && recoverResetForLauncher(native,
+      AbortSignal.any([cancellation.signal, AbortSignal.timeout(15 * 60_000)]))
+    let originalPathReset = await recoverNative()
     const project = await realpath(path.resolve(path.dirname(entry), '..'))
     const reset = process.env.NUVYN_DEV_RESET_ROOT?.trim() ? await import('../server/migration/devReset.js') : undefined
     const env = reset ? await reset.initializeDevelopmentProfileEnvironment(process.env, project, async control => {
@@ -70,6 +79,11 @@ async function supervise() {
     while (!stopping) {
       const childEnv: NodeJS.ProcessEnv = { ...env }
       delete childEnv.NUVYN_DEV_RESET_RESULT
+      delete childEnv.NUVYN_DEV_ORIGINAL_RESET_ID
+      if (originalPathReset) {
+        childEnv.NUVYN_DEV_ORIGINAL_RESET_ID = originalPathReset.id
+        childEnv.NUVYN_SETUP_TOKEN = originalPathReset.token
+      }
       if (profile && controlLease) {
         delete childEnv.NUVYN_MIGRATION_RESTORE_CONTROL_DIR
         if (process.platform === 'win32') {
@@ -132,7 +146,7 @@ async function supervise() {
       }
       child.on('message', message => {
         if (message === DEV_STOPPED) closedGracefully = true
-        if (!profile || !message || typeof message !== 'object') return
+        if ((!profile && !native) || !message || typeof message !== 'object') return
         const data = message as { kind?: string; id?: unknown; code?: unknown }
         if (data.kind === DEV_RESET_REJECTED) {
           requested = false
@@ -153,10 +167,17 @@ async function supervise() {
       clearTimeout(stopTimer)
       stopCurrent = undefined
       forward = undefined
-      if (!intent || stopping || !profile || !controlLease || !reset || stopFailed || closed.code !== 0 || !closedGracefully) {
+      if (!intent || stopping || stopFailed || closed.code !== 0 || !closedGracefully) {
         process.exitCode = stopFailed || intent && !stopping ? 1 : closed.code ?? (closed.signal === 'SIGINT' ? 130 : 1)
         return
       }
+      if (native && !profile) {
+        originalPathReset = await recoverNative()
+        if (originalPathReset?.id !== intent) throw new MigrationError('reset-intent-invalid')
+        if (process.connected) process.send?.({ kind: DEV_RESET_COMMITTED, id: intent })
+        continue
+      }
+      if (!profile || !controlLease || !reset) throw new MigrationError('dev-reset-supervisor-required')
       // Keep the independent parent lease attached while no Vite process
       // exists. A clean exit and the persisted Owner intent are both required.
       await interrupt('stopped')

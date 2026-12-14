@@ -14,7 +14,8 @@ import { validateHistoryAtVault } from '../migration/snapshot.js'
 import { NUVYN_MASTER_KEY_FILE_NAME } from '../technicalNamespace.js'
 import { captureOwnedResetTree } from './ownedTree.js'
 
-export const RESET_CONTROL_DIR = '.nuvyn/instance-reset'
+import { RESET_CONTROL_DIR } from './paths.js'
+export { RESET_CONTROL_DIR } from './paths.js'
 const writer = '.nuvyn/vault-writer.json'
 const vaultProtected = new Set([writer, '.gitignore', '.gitattributes'])
 const dataProtected = new Set([writer, RESET_CONTROL_DIR])

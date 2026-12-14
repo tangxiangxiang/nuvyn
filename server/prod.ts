@@ -2,7 +2,10 @@ import 'dotenv/config'
 import { prepareStoragePairingForStartup } from './migration/pairing.js'
 import { migrationControlPath, resolveManagedStorage } from './storageLayout.js'
 import { assertNotManagedStorage, prepareManagedStorage } from './migration/managedStorage.js'
-import { startBrowserReset, stopBrowserReset } from './migration/browserResetRoutes.js'
+import { bindInPlaceReset } from './instanceReset/browser.js'
+import { recoverResetForLauncher } from './instanceReset/runtime.js'
+import { requireMigration } from './migration/errors.js'
+import { stopBrowserReset } from './migration/browserResetRoutes.js'
 import { startBrowserRestore, stopBrowserRestore } from './migration/browserRestoreRoutes.js'
 import { finalizeBrowserRestoreRecovery, runConfirmedBrowserRestore } from './migration/browserRestoreCandidate.js'
 import { BROWSER_RESTORE_RESTART_EXIT } from './migration/restartProtocol.js'
@@ -21,7 +24,7 @@ import { recoverNoteImport } from './noteImportTransaction.js'
 // Run with `tsx server/prod.ts` (or compile to JS first).
 import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
-import { readFile } from 'node:fs/promises'
+import { readFile, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import app from './index.ts'
 import { CONTENT_DIR } from './paths.ts'
@@ -118,8 +121,11 @@ const targetKeyEnv = {
 }
 const restore = managedRestore
   ? await runConfirmedBrowserRestore(managedRestore.workDir, managedRestore.target, targetKeyEnv) : undefined
+const resetScope = { vault: CONTENT_DIR, data: getDataDir(), checkout: await realpath(process.cwd()), env: process.env }
+const inPlaceReset = await recoverResetForLauncher(resetScope, AbortSignal.timeout(15 * 60_000))
 const writerOwnership = await acquireRuntimeInstanceWriterOwnership(CONTENT_DIR, getDataDir())
 let stopLedgerMaintenance: (() => void) | undefined
+let unbindInPlaceReset: (() => void) | undefined
 try {
   const restoreResult = managedRestore && restore === 'recover-journal'
     ? await finalizeBrowserRestoreRecovery(managedRestore.workDir, managedRestore.target)
@@ -139,7 +145,7 @@ try {
   initializeAuthRuntime({
     db: getDb(),
     config: loadAuthConfig({ ...process.env, NUVYN_PUBLIC_ORIGIN: AUTH_ORIGIN }),
-    env: process.env,
+    env: inPlaceReset ? { ...process.env, NUVYN_SETUP_TOKEN: inPlaceReset.token } : process.env,
   })
 
   // Reconcile operations interrupted by a previous crash (kill -9, power
@@ -199,22 +205,28 @@ try {
     closeDb()
   })()
   const removeSignalHandlers = installVaultWriterShutdownHandlers(writerOwnership, closeServer)
-  if (managedRestore) {
-    const restartForCutover = () => {
-      if (restart) return
-      restart = true
-      void closeServer().then(async () => {
-        if (!await writerOwnership.release()) throw new Error('writer-release-failed')
-        process.exit(BROWSER_RESTORE_RESTART_EXIT)
-      }).catch(() => {
-        console.error('[nuvyn] migration: could not shut down cleanly for storage cutover')
-        process.exit(1)
-      })
-    }
-    startBrowserRestore({ ...managedRestore, targetKeyEnv, restart: restartForCutover }, restoreResult)
-    startBrowserReset({ ...managedRestore, env: process.env, restart: restartForCutover })
+  const restartForMaintenance = () => {
+    if (restart) return
+    restart = true
+    void closeServer().then(async () => {
+      if (!await writerOwnership.release()) throw new Error('writer-release-failed')
+      process.exit(BROWSER_RESTORE_RESTART_EXIT)
+    }).catch(() => {
+      console.error('[nuvyn] could not shut down cleanly for instance maintenance')
+      process.exit(1)
+    })
   }
+  if (managedRestore) startBrowserRestore({ ...managedRestore, targetKeyEnv, restart: restartForMaintenance }, restoreResult)
+  if (process.send) unbindInPlaceReset = bindInPlaceReset({
+    ...resetScope, result: inPlaceReset?.id,
+    async availability() {
+      requireMigration(await realpath(CONTENT_DIR) === CONTENT_DIR && await realpath(getDataDir()) === getDataDir(),
+        'reset-storage-unsafe-path')
+    },
+    async restart() { restartForMaintenance() },
+  })
   server.once('close', () => {
+    unbindInPlaceReset?.()
     removeSignalHandlers()
     if (restart) return
     void drain().then(() => { closeDb(); return writerOwnership.release() }).catch(() => {
@@ -222,6 +234,7 @@ try {
     })
   })
 } catch (error) {
+  unbindInPlaceReset?.()
   stopLedgerMaintenance?.()
   await Promise.all([stopBrowserReset(), stopBrowserRestore(), stopOnlineExportServing()])
   closeDb()

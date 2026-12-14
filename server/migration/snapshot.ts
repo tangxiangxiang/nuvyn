@@ -1,3 +1,4 @@
+import { RESET_CONTROL_DIR } from '../instanceReset/paths.js'
 import { inspectStoragePairing, PAIRING_VAULT_PATH, permitsPairingExport, requireUsablePairing, type PairingIdentity } from './pairing.js'
 import { attachmentVaultKey } from '../attachments/storageIdentity.js'
 import { execFile } from 'node:child_process'
@@ -69,6 +70,12 @@ function classifyVault(name: string, kind: 'file' | 'directory', source: boolean
 }
 
 function classifyData(name: string, kind: 'file' | 'directory', source: boolean) {
+  // Native/Legacy reset coordination is host authority, not portable
+  // business data. Only this exact source directory is excluded.
+  if (source && name === RESET_CONTROL_DIR) {
+    requireMigration(kind === 'directory', 'unclassified-data-path')
+    return 'exclude'
+  }
   if (source && (name === OWNERSHIP || name === 'cache/tts' || name === DB_NAME + '-shm')) return 'exclude'
   if (source && name === 'cache') return 'keep'
   if (source && name === '.nuvyn' && kind === 'directory') return 'keep'

@@ -193,6 +193,18 @@ function allAuthoritativeRows(filename: string) {
 }
 
 describe('Instance Migration Phase 1A', () => {
+  it('exports a verified package without including original-path reset coordination', async () => {
+    const f = await fixture()
+    const control = path.join(f.source.data, '.nuvyn', 'instance-reset')
+    await mkdir(control, { recursive: true, mode: 0o700 })
+    await writeFile(path.join(control, 'handoff.key'), 'synthetic control bytes')
+    const manifest = await exportPackage({ ...f, password, signal })
+    expect(manifest.entries.some(entry => entry.name.includes('instance-reset'))).toBe(false)
+    expect(await verifyPackage(f.output, f.workspace, password, signal)).toEqual(manifest)
+    await mkdir(control + '-unknown')
+    await expect(captureSnapshot(f.source, f.workspace, signal)).rejects.toThrow('unclassified-data-path')
+  })
+
   it('captures the effective Managed mount key for encrypted Diary and AI and seals that key in reset source proofs', async () => {
     const f = await fixture(temp, true, SCHEMA_VERSION, true)
     await populate(f, 'standard')
