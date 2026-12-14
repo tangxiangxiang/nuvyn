@@ -43,6 +43,18 @@ node --import tsx scripts/check-reset-storage.ts '.\src\content' '.\data'
 对象类型、原因、主体类别、权限来源、写入权限掩码、异常类型和 HRESULT。超时或启动失败会单独标明。
 `outside-writer` 表示发现其他主体的写入授权。保留现场，避免递归修改权限。
 
+如果日志显示 `root-acl root outside-writer … inherited`，且当前账户独占本项目默认的
+`src/content` 和 `data`，可以停止服务和外部写入，确认已有独立备份，再由原运行账户执行：
+
+~~~powershell
+node --import tsx scripts/repair-reset-storage.ts --apply
+~~~
+
+此命令会永久关闭受影响根目录的权限继承，保留可信主体和只读主体的权限，移除外部写入主体在该根上的继承授权，
+并为当前账户保留修改权限。Windows 会把新权限传播到继承这些目录权限的子项。项目父目录和独立保护的控制目录保持原有权限。
+共享目录、依赖其他服务账户的目录或自定义路径请勿使用。命令会重新验证两棵目录树，成功后再启动服务。
+如遇显式外部授权、所有者不符或校验失败，保留日志并核对权限。权限修复和实例重置需要分别执行。
+
 如果网页返回 `dev-reset-windows-acl-unverified`，保留运行 `npm run dev` 的终端中以
 `[nuvyn] instance-reset Windows ACL` 开头的一行。它记录检查阶段、失败原因、异常类型和 HRESULT，
 省略路径、账号 SID 和应用数据。

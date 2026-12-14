@@ -33,6 +33,7 @@ function close() {
 function errorLabel(failure: unknown) {
   const code = failure instanceof InstanceMigrationError ? failure.code : ''
   if (code === 'invalid-credentials') return 'migration.owner_invalid'
+  if (code === 'reset-windows-filesystem-unverified') return 'reset.windows_storage'
   if (code === 'reset-storage-unrecognized-entry' || code === 'reset-storage-unsafe-path') return 'reset.in_place_blocked'
   if (code === 'reset-plan-stale' || code === 'reset-source-changed') return 'reset.stale'
   return 'reset.failed'

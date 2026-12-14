@@ -1052,6 +1052,7 @@ const STRINGS: Strings = {
   'reset.restarting': { zh: '正在等待实例重启。不要重复提交。', en: 'Waiting for the instance to restart. Do not submit again.' },
   'reset.status_unknown': { zh: '暂未确认结果，可再次检查状态。', en: 'The result is not confirmed yet. Check the status again.' },
   'reset.stale': { zh: '实例数据或重置计划已变化，请重新确认。', en: 'The instance data or reset plan changed. Confirm again.' },
+  'reset.windows_storage': { zh: 'Windows 存储校验失败。请查看服务终端中的 Windows storage 日志，核对 Vault 和 Data 的路径及写入权限。', en: 'Windows storage verification failed. Check the Windows storage log in the server terminal for Vault and Data path or write permission issues.' },
   'reset.failed': { zh: '无法完成实例重置。', en: 'Instance reset could not complete.' },
   'settings.category_maintenance': { zh: '数据与维护', en: 'Data & maintenance' },
   'settings.default_workspace': { zh: '默认工作区', en: 'Default workspace' },

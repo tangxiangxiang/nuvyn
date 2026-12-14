@@ -13,7 +13,7 @@ function within(root: string, subject: string) {
   return relative !== '' && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)
 }
 
-const fixedNtfs = `
+export const windowsStorageChecks = `
 function PrepareRoot($target) { } # Business storage is always inspected read-only.
 function PrincipalKind($value) {
   switch ($value) {
@@ -38,13 +38,17 @@ function AssertAccess($acl, $directory, $root) {
     $principal = $rule.IdentityReference.Value
     if ($principal -eq $sid.Value -or $principal -in $trustedOwners -or $principal -eq 'S-1-3-4') { continue }
     $writes = [int]$rule.FileSystemRights -band 0x500D0156
-    if ($writes -ne 0) {
-      $script:principalKind = PrincipalKind $principal
-      $script:origin = if ($rule.IsInherited) { 'inherited' } else { 'explicit' }
-      $script:mask = $writes
-      Reject 'outside-writer'
-    }
+    if ($writes -ne 0) { OutsideWriter $rule $writes $root }
   }
+}
+`
+
+const fixedNtfs = `${windowsStorageChecks}
+function OutsideWriter($rule, $writes, $root) {
+  $script:principalKind = PrincipalKind $rule.IdentityReference.Value
+  $script:origin = if ($rule.IsInherited) { 'inherited' } else { 'explicit' }
+  $script:mask = $writes
+  Reject 'outside-writer'
 }
 $store = 'vault'
 AssertTree $env:NUVYN_RESET_VAULT_PROBE
