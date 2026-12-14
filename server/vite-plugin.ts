@@ -23,6 +23,7 @@ import type { BrowserResetOutcome } from './migration/devReset.js'
 import { waitForGitProcesses } from './history/git.js'
 import { DEV_RESET_NONCE, DEV_RESET_ROOT, DEV_RESET_SETUP, prepareDevelopmentReset, resolveDevelopmentResetProfile } from './migration/devReset.js'
 import { requireMigration } from './migration/errors.js'
+import { assertWindowsResetPathNotStandalone } from './migration/devResetWindows.js'
 import { verifySupervisorWriter } from './vaultWriterOwnership.js'
 import { separateRoots } from './migration/inventory.js'
 import { realpath } from 'node:fs/promises'
@@ -73,6 +74,8 @@ export function serverPlugin(): Plugin {
           && resetProfile.roots.data === getDataDir(), 'dev-reset-profile-binding-mismatch')
         separateRoots(resetProfile.root, await realpath(server.config.root))
         await verifySupervisorWriter(resetProfile.control, process.ppid, inherited[DEV_RESET_NONCE])
+      } else if (process.platform === 'win32') {
+        await Promise.all([CONTENT_DIR, getDataDir()].map(assertWindowsResetPathNotStandalone))
       }
       let unbindDevelopmentBrowser: (() => void) | undefined
       const writerOwnership = await acquireRuntimeInstanceWriterOwnership(CONTENT_DIR, getDataDir())

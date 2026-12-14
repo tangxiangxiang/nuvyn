@@ -10,6 +10,7 @@ import { inspectStoragePairing } from './pairing.js'
 import { captureSourceMasterKey } from './sourceMasterKey.js'
 import { measureSnapshot, scanAuthoritativeSourceData, scanSourceVault, validateHistory, type LiveSnapshotSource } from './snapshot.js'
 import { syncRestoreCandidate, syncRestoreDirectory } from './cutoverJournal.js'
+import { syncWindowsResetFiles, verifyWindowsResetDirectory } from './devResetWindows.js'
 
 const masterKeyName = '.nuvyn-master-key'
 const area = (root: string) => ({ vault: path.join(root, 'vault'), data: path.join(root, 'data') })
@@ -18,7 +19,7 @@ const sealEntries = (entries: unknown) => createHash('sha256').update(JSON.strin
 /** Complete private rollback evidence, not a portable package. Caller owns the
  * offline pair exclusively; preserve typed rows (including sessions) and
  * diagnosed resource discrepancies rather than normalizing the source. */
-export async function captureDevResetCheckpoint(source: LiveSnapshotSource, db: Database.Database, root: string, signal: AbortSignal) {
+export async function captureDevResetCheckpoint(source: LiveSnapshotSource, db: Database.Database, root: string, signal: AbortSignal, windowsDevelopment = false) {
   const pairing = await inspectStoragePairing(db, source.vault)
   requireMigration(pairing.state === 'paired' && pairing.identity, 'storage-pairing-required')
   checkDatabase(db)
@@ -75,8 +76,11 @@ export async function captureDevResetCheckpoint(source: LiveSnapshotSource, db: 
     }
     assertSameScan(vaultNodes, await scanSourceVault(source.vault, signal))
     assertSameScan(dataNodes, await scanAuthoritativeSourceData(source.data, signal))
-    await syncRestoreCandidate(root, signal)
-    await syncRestoreDirectory(path.dirname(root))
+    if (windowsDevelopment && process.platform === 'win32') await syncWindowsResetFiles(root, signal)
+    else {
+      await syncRestoreCandidate(root, signal)
+      await syncRestoreDirectory(path.dirname(root))
+    }
     requireMigration(sealEntries(await measureSnapshot(root, signal)) === sealEntries(entries), 'dev-reset-checkpoint-file-mismatch')
     return { seal: sealEntries(entries), database, pairing: pairing.identity.id, history }
   } finally { sourceKey.key?.fill(0) }
@@ -84,9 +88,10 @@ export async function captureDevResetCheckpoint(source: LiveSnapshotSource, db: 
 
 /** Do not start a recovered instance with a replaced or incomplete rollback
  * copy whose independently measured bytes no longer match the sealed record. */
-export async function verifyDevResetCheckpointSeal(root: string, expected: string, signal: AbortSignal) {
+export async function verifyDevResetCheckpointSeal(root: string, expected: string, signal: AbortSignal, windowsDevelopment = false) {
   const stat = await lstat(root)
-  requireMigration(stat.isDirectory() && stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0
+  if (windowsDevelopment && process.platform === 'win32') await verifyWindowsResetDirectory(root, false, true)
+  else requireMigration(stat.isDirectory() && stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0
     && await realpath(root) === root,
     'dev-reset-checkpoint-unavailable')
   requireMigration(sealEntries(await measureSnapshot(root, signal)) === expected, 'dev-reset-checkpoint-file-mismatch')

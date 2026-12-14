@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import Database from 'better-sqlite3'
 import type { Browser, Page } from '@playwright/test'
 import { DEV_RESET_COMMITTED, DEV_RESET_REJECTED, DEV_RESET_TEST_BARRIER, DEV_STOP, DEV_TEST_RESET } from '../server/devSupervisorLifecycle.js'
+import { readWindowsResetRecord, readWindowsResetSelection } from '../server/migration/devResetWindows.js'
 import { MIGRATION_OWNER_RESET_PATH } from '../shared/instanceMigration.js'
 import { ensureNuvynVaultId, readExistingNuvynVaultId } from '../server/history/git.js'
 import { inspectStoragePairing } from '../server/migration/pairing.js'
@@ -28,9 +29,11 @@ const root = await realpath(await mkdtemp(path.join(process.env.NUVYN_SUPERVISOR
 const useBrowser = process.argv.slice(2).some(arg => arg === '--reset-browser' || arg === '--reset-browser-linux')
 const useHttp = process.argv.slice(2).some(arg => arg === '--reset-http' || arg === '--reset-http-linux')
 const doReset = useBrowser || useHttp || process.argv.slice(2).some(arg => arg === '--reset' || arg === '--reset-linux')
-if (doReset) assert.ok(['linux', 'darwin'].includes(process.platform) && !!process.getuid?.())
+const windowsReset = doReset && process.platform === 'win32'
+if (doReset) assert.ok(windowsReset ? useHttp || useBrowser : ['linux', 'darwin'].includes(process.platform) && !!process.getuid?.())
 const fault = process.argv.slice(2).find(arg => arg.startsWith('--fault='))?.slice(8)
-assert.ok(!fault || doReset && ['stopped', 'checkpoint', 'vault-installed', 'data-installed', 'committed'].includes(fault))
+assert.ok(!fault || doReset && (windowsReset ? useHttp && ['stopped', 'checkpoint', 'committed'].includes(fault)
+  : ['stopped', 'checkpoint', 'vault-installed', 'data-installed', 'committed'].includes(fault)))
 const profileRoot = doReset ? path.join(root, 'profile') : root
 const vault = path.join(profileRoot, 'vault')
 const data = path.join(profileRoot, 'data')
@@ -64,10 +67,12 @@ function start(port: number, resetProfile = doReset, interrupt?: string, replay?
   const child = fork(entry, [appRoot, '--config', path.join(repo, 'vite.config.ts'), '--host', '127.0.0.1',
     '--port', String(port), '--strictPort'], {
     cwd: root, execArgv: ['--import', loader], silent: true,
-    env: { ...fixtureEnv, VAULT_DIR: targets.vault, NUVYN_E2E_DB_PATH: path.join(targets.data, 'nuvyn.db'), NUVYN_MIGRATION_WORK_DIR: targets.work,
+    env: { ...fixtureEnv, ...(resetProfile && windowsReset ? { NUVYN_DEV_RESET_WINDOWS_TEST: '1' }
+      : { VAULT_DIR: targets.vault, NUVYN_E2E_DB_PATH: path.join(targets.data, 'nuvyn.db'), NUVYN_MIGRATION_WORK_DIR: targets.work }),
       NUVYN_SETUP_TOKEN: setupToken, NUVYN_PUBLIC_ORIGIN: origin,
       ...(resetProfile ? { NUVYN_DEV_RESET_ROOT: profileRoot, ...(!useBrowser && !useHttp
-        ? { NUVYN_DEV_RESET_SETUP_TOKEN: rotatedToken, NUVYN_DEV_RESET_TEST_IPC: '1', NUVYN_DEV_RESET_TEST_AT: interrupt } : {}) } : {}) },
+        ? { NUVYN_DEV_RESET_SETUP_TOKEN: rotatedToken, NUVYN_DEV_RESET_TEST_IPC: '1', NUVYN_DEV_RESET_TEST_AT: interrupt }
+        : interrupt ? { NUVYN_DEV_RESET_TEST_IPC: '1', NUVYN_DEV_RESET_TEST_AT: interrupt } : {}) } : {}) },
   })
   let logs = ''
   for (const stream of [child.stdout!, child.stderr!]) stream.on('data', chunk => { logs = (logs + chunk).slice(-10_000) })
@@ -233,6 +238,17 @@ try {
       return result
     }
 
+    const intentRecord = () => windowsReset
+      ? readWindowsResetRecord(control, 'development-reset-intent.json', 8192)
+      : readFile(path.join(control, 'development-reset-intent.json'), 'utf8').catch(error => {
+        if (error.code === 'ENOENT') return null
+        throw error
+      })
+    if (windowsReset) {
+      const bypass = start(await freePort(), false)
+      assert.equal((await bypass.exited).code, 1, bypass.logs())
+      assert.match(bypass.logs(), /dev-reset-supervisor-required/)
+    }
     const oldGeneration = (await app.request('/api/auth/status', { headers: { Cookie: cookie } })).headers.get('X-Nuvyn-Instance-Generation')
     let completed: { id?: string; point?: string }
     let receipt: string | undefined
@@ -246,7 +262,7 @@ try {
       assert.equal((await prepare('http://127.0.0.1:1')).status, 403)
       assert.equal((await prepare(app.origin, password, 'reset')).status, 400)
       assert.equal((await prepare(app.origin, 'synthetic-wrong-password')).status, 401)
-      await assert.rejects(lstat(path.join(control, 'development-reset-intent.json')), { code: 'ENOENT' })
+      assert.equal(await intentRecord(), null)
       async function reserve() {
         const first = await prepare()
         assert.equal(first.status, 201, await first.clone().text())
@@ -268,12 +284,21 @@ try {
       assert.equal((await activate(abandoned)).status, 409)
       assert.equal((await activate(abandoned, receipt, true)).status, 204)
       const id = await reserve()
-      assert.equal((await activate(id, receipt)).status, 202)
-      await eventually(async () => {
-        const status = await app.request('/api/migration/restore-status', { headers: { 'X-Nuvyn-Restore-Id': id } }).catch(() => null)
-        return !!status?.ok && (await status.json()).result === 'reset'
-      }, app.logs)
-      completed = { id }
+      let publishedPoint: string | undefined
+      const onPoint = (message: unknown) => {
+        const point = message as { kind?: string; point?: string } | null
+        if (point?.kind === DEV_RESET_TEST_BARRIER) publishedPoint = point.point
+      }
+      app.child.on('message', onPoint)
+      try {
+        assert.equal((await activate(id, receipt)).status, 202)
+        if (fault) await eventually(async () => publishedPoint === fault, app.logs)
+        else await eventually(async () => {
+          const status = await app.request('/api/migration/restore-status', { headers: { 'X-Nuvyn-Restore-Id': id } }).catch(() => null)
+          return !!status?.ok && (await status.json()).result === 'reset'
+        }, app.logs)
+      } finally { app.child.off('message', onPoint) }
+      completed = { id, point: publishedPoint }
     } else if (useBrowser && page) {
       const before = (origin: string, ownerPassword: string, confirmation: string) => app.request(MIGRATION_OWNER_RESET_PATH, {
         method: 'POST', headers: { Cookie: cookie!, Origin: origin, 'Content-Type': 'application/json',
@@ -283,7 +308,7 @@ try {
       assert.equal((await before('http://127.0.0.1:1', password, 'RESET')).status, 403)
       assert.equal((await before(app.origin, password, 'reset')).status, 400)
       assert.equal((await before(app.origin, 'synthetic-wrong-password', 'RESET')).status, 401)
-      await assert.rejects(lstat(path.join(control, 'development-reset-intent.json')), { code: 'ENOENT' })
+      assert.equal(await intentRecord(), null)
       assert.equal((await app.request('/api/posts/literature/supervisor-fixture', { headers: { Cookie: cookie } })).status, 200)
       await page.getByTestId('account-button').click()
       await page.getByTestId('account-settings').click()
@@ -304,19 +329,21 @@ try {
       // The router may preserve the previous route as ?redirect=/vault.
       // Still require the same instance and the exact Setup pathname.
       await page.waitForURL(url => url.origin === app.origin && url.pathname === '/setup', { timeout: 35_000 })
-      completed = { id: JSON.parse(await readFile(path.join(control, 'development-reset-intent.json'), 'utf8')).id }
+      completed = { id: JSON.parse((await intentRecord())!).id }
     } else {
       await requestReset('synthetic-wrong-password', DEV_RESET_REJECTED)
-      await assert.rejects(lstat(path.join(control, 'development-reset-intent.json')), { code: 'ENOENT' })
+      assert.equal(await intentRecord(), null)
       assert.equal((await app.request('/api/posts/literature/supervisor-fixture', { headers: { Cookie: cookie } })).status, 200)
       completed = await requestReset(password, fault ? DEV_RESET_TEST_BARRIER : DEV_RESET_COMMITTED)
     }
     if (fault) {
       assert.equal(completed.point, fault)
       assert.ok(app.child.kill('SIGKILL'))
-      assert.equal((await app.exited).signal, 'SIGKILL')
+      const killed = await app.exited
+      if (windowsReset) assert.ok(killed.signal || killed.code !== 0)
+      else assert.equal(killed.signal, 'SIGKILL')
       servers.delete(app)
-      completed.id = JSON.parse(await readFile(path.join(control, 'development-reset-intent.json'), 'utf8')).id
+      completed.id = JSON.parse((await intentRecord())!).id
       if (['vault-installed', 'data-installed', 'committed'].includes(fault)) {
         // On case-insensitive APFS the case alias must not bypass the
         // startup guard even while the original root name is missing.
@@ -328,7 +355,7 @@ try {
         }
         const bypass = start(await freePort(), false)
         assert.equal((await bypass.exited).code, 1, bypass.logs())
-        assert.match(bypass.logs(), /cutover-recovery-required/)
+        assert.match(bypass.logs(), windowsReset ? /dev-reset-supervisor-required/ : /cutover-recovery-required/)
         servers.delete(bypass)
       }
       if (fault === 'vault-installed') {
@@ -393,18 +420,21 @@ try {
       const generation = authStatus.headers.get('X-Nuvyn-Instance-Generation')
       assert.ok(generation)
       assert.notEqual(generation, oldGeneration)
-      assert.notEqual(await readExistingNuvynVaultId(vault), oldHistory)
-      await assert.rejects(lstat(attachment), { code: 'ENOENT' })
-      const fresh = new Database(database, { readonly: true, fileMustExist: true })
+      const active = windowsReset ? await readWindowsResetSelection(profileRoot, control) : { id: completed.id, roots: { vault, data } }
+      assert.equal(active.id, completed.id)
+      assert.notEqual(await readExistingNuvynVaultId(active.roots.vault), oldHistory)
+      await assert.rejects(lstat(path.join(active.roots.vault, 'attachments/images/fixture.bin')), { code: 'ENOENT' })
+      if (windowsReset) assert.equal(await readFile(attachment, 'utf8'), 'synthetic attachment')
+      const fresh = new Database(path.join(active.roots.data, 'nuvyn.db'), { readonly: true, fileMustExist: true })
       try {
-        const state = await inspectStoragePairing(fresh, vault)
+        const state = await inspectStoragePairing(fresh, active.roots.vault)
         assert.equal(state.state, 'paired')
         assert.notEqual(state.identity?.id, oldPair)
         for (const table of ['users', 'auth_sessions', 'documents', 'diary_days', 'ledger_accounts', 'board_materials']) {
           assert.equal(fresh.prepare('SELECT count(*) FROM ' + table).pluck().get(), 0)
         }
       } finally { fresh.close() }
-      assert.notEqual((await readFile(path.join(data, '.nuvyn-master-key'), 'utf8')).trim(), Buffer.alloc(32, 37).toString('base64'))
+      assert.notEqual((await readFile(path.join(active.roots.data, '.nuvyn-master-key'), 'utf8')).trim(), Buffer.alloc(32, 37).toString('base64'))
       const archive = path.join(workspace, completed.id, 'checkpoint')
       assert.equal(await readFile(path.join(archive, 'vault/attachments/images/fixture.bin'), 'utf8'), 'synthetic attachment')
       assert.equal(await readExistingNuvynVaultId(path.join(archive, 'vault')), oldHistory)
@@ -434,6 +464,9 @@ try {
         const copy = path.join(root, 'replay')
         await cp(archive, copy, { recursive: true, errorOnExist: true, force: false })
         await mkdir(path.join(copy, 'work'), { mode: 0o700 })
+        // A copy outside the protected source profile is the portable
+        // rehearsal. The profile and all of its retained generations are
+        // deliberately refused by the ordinary Vite startup on Windows.
         const replay = start(await freePort(), false, undefined, copy)
         await eventually(async () => (await replay.request('/api/health').catch(() => null))?.ok === true, replay.logs)
         assert.equal((await replay.request('/api/posts/literature/supervisor-fixture', { headers: { Cookie: cookie } })).status, 200)

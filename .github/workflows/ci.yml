@@ -261,6 +261,20 @@ jobs:
           fi
           node --import tsx scripts/dev-supervisor-smoke.ts --reset-browser
 
+      - name: Verify Windows development reset on an isolated profile
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.platform-dependencies.outcome == 'success' }}
+        env:
+          NUVYN_SUPERVISOR_SMOKE_TMP: ${{ runner.temp }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx playwright install chromium
+          node --import tsx scripts/dev-supervisor-smoke.ts --reset-http
+          for boundary in stopped checkpoint committed; do
+            node --import tsx scripts/dev-supervisor-smoke.ts --reset-http --fault="$boundary"
+          done
+          node --import tsx scripts/dev-supervisor-smoke.ts --reset-browser
+
       - name: Validate isolated cutover and crash recovery
         if: runner.os == 'Linux'
         run: node node_modules/vitest/vitest.mjs run --maxWorkers=1 server/__tests__/migration-cutover.test.ts

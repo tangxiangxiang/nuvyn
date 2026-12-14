@@ -68,6 +68,10 @@ async function supervise() {
       delete childEnv.NUVYN_DEV_RESET_RESULT
       if (profile && controlLease) {
         delete childEnv.NUVYN_MIGRATION_RESTORE_CONTROL_DIR
+        if (process.platform === 'win32') {
+          childEnv.VAULT_DIR = profile.roots.vault
+          childEnv.NUVYN_E2E_DB_PATH = path.join(profile.roots.data, 'nuvyn.db')
+        }
         childEnv.NUVYN_DEV_SUPERVISOR_NONCE = controlLease.record.nonce
         childEnv.NUVYN_DEV_SUPERVISOR_PROJECT = profile.project
         if (active.result) childEnv.NUVYN_DEV_RESET_RESULT = JSON.stringify(active.result)

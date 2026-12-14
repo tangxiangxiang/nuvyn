@@ -28,7 +28,7 @@ export function requireResetSetupToken(env: NodeJS.ProcessEnv): string {
 /** Provision an empty generation under a newly reserved private workspace.
  * This does not operate on the running instance or authorize a cutover. */
 export async function prepareResetCandidate(
-  job: string, live: { vault: string; data: string }, env: NodeJS.ProcessEnv, signal: AbortSignal, resetId?: string,
+  job: string, live: { vault: string; data: string }, env: NodeJS.ProcessEnv, signal: AbortSignal, resetId?: string, verifyPrivateWorkspace?: (root: string) => Promise<void>,
 ) {
   const setupToken = requireResetSetupToken(env)
   // The standard History initializer runs Git in the candidate's cwd.
@@ -39,8 +39,9 @@ export async function prepareResetCandidate(
   }
   const root = await realpath(job)
   const stat = await lstat(job)
-  requireMigration(root === job && stat.isDirectory() && process.getuid?.() === stat.uid
-    && (stat.mode & 0o077) === 0, 'reset-workspace-invalid')
+  requireMigration(root === job && stat.isDirectory(), 'reset-workspace-invalid')
+  if (verifyPrivateWorkspace && process.platform === 'win32') await verifyPrivateWorkspace(root)
+  else requireMigration(process.getuid?.() === stat.uid && (stat.mode & 0o077) === 0, 'reset-workspace-invalid')
   for (const active of [live.vault, live.data]) separateRoots(root, await realpath(active))
   const keyFile = readCanonicalEnv(env, 'NUVYN_MASTER_KEY_FILE')
   if (keyFile) {

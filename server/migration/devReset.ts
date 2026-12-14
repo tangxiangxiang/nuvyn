@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { lstat, mkdir, readdir, realpath } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { createBootstrapState } from '../auth/bootstrap.js'
@@ -10,7 +10,7 @@ import { readExistingNuvynVaultId } from '../history/git.js'
 import { captureDurableFile, removeCreatedDurableFile } from '../durableCreateOnlyFile.js'
 import { readCanonicalEnv } from '../env.js'
 import { servingMasterKeySource } from '../storageLayout.js'
-import { assertActiveVaultWriterOwnership, type VaultWriterOwnership } from '../vaultWriterOwnership.js'
+import { acquireInstanceWriterOwnership, assertActiveVaultWriterOwnership, type VaultWriterOwnership } from '../vaultWriterOwnership.js'
 import { applyPreparedReset, checkBrowserRestorePaths } from './cutover.js'
 import { cutoverJournalExists, publishRestoreRecord, readRestoreRecord, syncRestoreDirectory } from './cutoverJournal.js'
 import { recoverConfiguredCutover } from './cutoverRuntime.js'
@@ -19,10 +19,14 @@ import { captureDevResetCheckpoint, verifyDevResetCheckpointSeal } from './devRe
 import { requireMigration } from './errors.js'
 import { privateDevelopmentDirectory as privateDirectory, separateDevelopmentRoots, supportedDevelopmentReset } from './devResetFilesystem.js'
 import { inspectStoragePairing } from './pairing.js'
-import { prepareResetCandidate, requireResetSetupToken } from './resetCandidate.js'
+import { prepareResetCandidate, requireResetSetupToken, verifyResetCandidate } from './resetCandidate.js'
 import { resetSetupProof } from './resetConfirmation.js'
 import { captureResetSourceProof } from './resetSourceProof.js'
 import { instanceWriteBarrier } from './barrier.js'
+import {
+  deleteWindowsResetRecord, initializeWindowsResetState, publishWindowsResetRecord, readWindowsResetRecord,
+  readWindowsResetSelection, selectWindowsResetGeneration, syncWindowsResetFiles, verifyWindowsResetDirectory,
+} from './devResetWindows.js'
 
 export const DEV_RESET_ROOT = 'NUVYN_DEV_RESET_ROOT'
 export const DEV_RESET_SETUP = 'NUVYN_DEV_RESET_SETUP_TOKEN'
@@ -31,6 +35,7 @@ const INTENT = 'development-reset-intent.json'
 const PREPARED = 'development-reset-checkpoint.json'
 const ARMED = 'development-reset-armed.json'
 const BROWSER_KEY = 'development-reset-browser-key'
+const FIRST_BOOT = 'development-reset-first-boot'
 export const DEV_RESET_HANDOFF_COOKIE = 'nuvyn_dev_reset'
 export const DEV_RESET_HANDOFF_MAX_AGE = 24 * 60 * 60
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -43,23 +48,52 @@ type Intent = { version: 1; id: string; project: string; root: string; superviso
   owner: number; session: number; sourceProof: string; setupProof: string; previousPairing: string; previousHistory: string; handoff?: 'browser' }
 type Prepared = { id: string; sourceProof: string; checkpoint: { seal: string; database: string; pairing: string; history: string }; candidateSeal: string; nextPairing: string; nextHistory: string }
 
+function windowsFixture(root: string, env: NodeJS.ProcessEnv) {
+  return process.platform === 'win32' && env.NUVYN_DEV_RESET_WINDOWS_TEST === '1' && path.basename(root) === 'profile'
+    && /^nuvyn-supervisor-smoke-[A-Za-z0-9]+$/.test(path.basename(path.dirname(root)))
+}
+
+const readControl = (p: DevelopmentResetProfile, name: string, limit: number) =>
+  process.platform === 'win32' ? readWindowsResetRecord(p.control, name, limit) : readRestoreRecord(p.control, name, limit)
+const publishControl = (p: DevelopmentResetProfile, name: string, value: string) =>
+  process.platform === 'win32' ? publishWindowsResetRecord(p.control, name, value) : publishRestoreRecord(p.control, name, value)
+const controlCommitted = async (p: DevelopmentResetProfile) => process.platform === 'win32'
+  ? !!(await readWindowsResetSelection(p.root, p.control)).id : cutoverJournalExists(p.control)
+
+async function verifyActivePaths(p: DevelopmentResetProfile, tree = false) {
+  if (process.platform === 'win32') {
+    await verifyWindowsResetDirectory(p.root, false, tree, true)
+    const selected = await readWindowsResetSelection(p.root, p.control)
+    requireMigration(selected.roots.vault === p.roots.vault && selected.roots.data === p.roots.data,
+      'dev-reset-active-storage-identity-mismatch')
+  } else await checkBrowserRestorePaths(p.roots, p.work, authoritativeEnv(p), true)
+}
+
 /** The operator chooses one private local profile root. For a genuinely
  * empty root only, the supervisor provisions its four fixed directories.
  * Never create missing directories during startup recovery. */
 export async function initializeDevelopmentProfileEnvironment(env: NodeJS.ProcessEnv, project: string): Promise<NodeJS.ProcessEnv> {
   const root = readCanonicalEnv(env, DEV_RESET_ROOT)
-  requireMigration(root && supportedDevelopmentReset()
+  requireMigration(root && (supportedDevelopmentReset() || windowsFixture(root, env))
     && path.resolve(root) === root && path.dirname(root) !== root, 'dev-reset-platform-unverified')
   separateDevelopmentRoots(root, project)
-  await privateDirectory(root)
-  const derived = { VAULT_DIR: path.join(root, 'vault'), NUVYN_E2E_DB_PATH: path.join(root, 'data', DB_NAME),
+  const windows = process.platform === 'win32'
+  requireMigration((await lstat(root)).isDirectory() && await realpath(root) === root, 'dev-reset-profile-invalid')
+  const empty = (await readdir(root)).length === 0
+  if (windows) await verifyWindowsResetDirectory(root, empty, !empty, true)
+  else await privateDirectory(root)
+  const control = path.join(root, 'control')
+  if (empty) {
+    for (const dir of ['vault', 'data', 'control', 'work']) await mkdir(path.join(root, dir), { mode: 0o700 })
+    if (windows) await initializeWindowsResetState(root, control)
+  }
+  const selected = windows ? (await readWindowsResetSelection(root, control)).roots
+    : { vault: path.join(root, 'vault'), data: path.join(root, 'data') }
+  const derived = { VAULT_DIR: selected.vault, NUVYN_E2E_DB_PATH: path.join(selected.data, DB_NAME),
     NUVYN_MIGRATION_WORK_DIR: path.join(root, 'work') }
   for (const [key, value] of Object.entries(derived)) {
     const existing = readCanonicalEnv(env, key)
     requireMigration(!existing || existing === value, 'dev-reset-profile-binding-mismatch')
-  }
-  if ((await readdir(root)).length === 0) {
-    for (const dir of ['vault', 'data', 'control', 'work']) await mkdir(path.join(root, dir), { mode: 0o700 })
   }
   return { ...env, ...derived }
 }
@@ -69,21 +103,25 @@ export async function initializeDevelopmentProfileEnvironment(env: NodeJS.Proces
 export async function resolveDevelopmentResetProfile(env: NodeJS.ProcessEnv, project: string): Promise<DevelopmentResetProfile | undefined> {
   const root = readCanonicalEnv(env, DEV_RESET_ROOT)
   if (!root) return
-  requireMigration(supportedDevelopmentReset(), 'dev-reset-platform-unverified')
+  requireMigration(supportedDevelopmentReset() || windowsFixture(root, env), 'dev-reset-platform-unverified')
   requireMigration(root === path.resolve(root) && path.dirname(root) !== root && await realpath(project) === project,
     'dev-reset-profile-invalid')
   separateDevelopmentRoots(root, project)
   requireMigration(!readCanonicalEnv(env, 'NUVYN_STORAGE_LAYOUT')
     || readCanonicalEnv(env, 'NUVYN_STORAGE_LAYOUT') === 'legacy', 'dev-reset-profile-invalid')
-  const roots = { vault: path.join(root, 'vault'), data: path.join(root, 'data') }
   const control = path.join(root, 'control')
   const work = path.join(root, 'work')
+  const windows = process.platform === 'win32'
+  if (windows) await verifyWindowsResetDirectory(root, false, false, true)
+  const roots = windows ? (await readWindowsResetSelection(root, control)).roots
+    : { vault: path.join(root, 'vault'), data: path.join(root, 'data') }
   requireMigration(readCanonicalEnv(env, 'VAULT_DIR') === roots.vault
     && readCanonicalEnv(env, 'NUVYN_E2E_DB_PATH') === path.join(roots.data, DB_NAME)
     && readCanonicalEnv(env, 'NUVYN_MIGRATION_WORK_DIR') === work, 'dev-reset-profile-binding-mismatch')
   const configuredControl = readCanonicalEnv(env, 'NUVYN_MIGRATION_RESTORE_CONTROL_DIR')
   requireMigration(!configuredControl || configuredControl === control, 'dev-reset-profile-binding-mismatch')
-  await Promise.all([root, control, work].map(privateDirectory))
+  if (windows) await Promise.all([control, work].map(dir => verifyWindowsResetDirectory(dir)))
+  else await Promise.all([root, control, work].map(privateDirectory))
   if (env.NUVYN_DEV_RESET_TEST_IPC === '1') {
     requireMigration(path.basename(root) === 'profile' && /^nuvyn-supervisor-smoke-[A-Za-z0-9]+$/.test(path.basename(path.dirname(root))),
       'dev-reset-test-fixture-required')
@@ -102,16 +140,16 @@ export type BrowserResetOutcome = { id: string; outcome: 'reset' | 'rolled-back'
 
 export async function initializeDevelopmentResetBrowserKey(p: DevelopmentResetProfile, lease: VaultWriterOwnership) {
   await assertActiveVaultWriterOwnership(lease, p.control)
-  const key = await readRestoreRecord(p.control, BROWSER_KEY, 64)
+  const key = await readControl(p, BROWSER_KEY, 64)
   if (key !== null) requireMigration(digest.test(key), 'dev-reset-browser-key-invalid')
   else {
     requireMigration(!(await readIntent(p))?.handoff, 'dev-reset-browser-key-invalid')
-    await publishRestoreRecord(p.control, BROWSER_KEY, randomBytes(32).toString('hex'))
+    await publishControl(p, BROWSER_KEY, randomBytes(32).toString('hex'))
   }
 }
 
 async function browserSecret(p: DevelopmentResetProfile, id: string, purpose: 'setup' | 'receipt') {
-  const raw = await readRestoreRecord(p.control, BROWSER_KEY, 64)
+  const raw = await readControl(p, BROWSER_KEY, 64)
   requireMigration(raw && digest.test(raw) && uuid.test(id), 'dev-reset-browser-key-invalid')
   const key = Buffer.from(raw, 'hex')
   try {
@@ -137,7 +175,7 @@ export async function developmentResetBrowserReceipt(p: DevelopmentResetProfile,
 
 async function assertAvailableDevelopmentReset(p: DevelopmentResetProfile, allowExpiry: boolean) {
   const intent = await readIntent(p)
-  requireMigration(!await cutoverJournalExists(p.control) && !await readRestoreRecord(p.control, ARMED, 512),
+  requireMigration(!await controlCommitted(p) && !await readControl(p, ARMED, 512),
     'cutover-control-already-used')
   requireMigration(!intent || (allowExpiry && intent.handoff === 'browser' && intent.expiresAt <= Date.now()),
     'cutover-control-already-used')
@@ -145,6 +183,11 @@ async function assertAvailableDevelopmentReset(p: DevelopmentResetProfile, allow
 }
 
 async function removeUnarmedIntent(p: DevelopmentResetProfile, intent: Intent) {
+  if (process.platform === 'win32') {
+    const raw = await readControl(p, INTENT, 8192)
+    requireMigration(raw && JSON.parse(raw).id === intent.id, 'reset-plan-stale')
+    return deleteWindowsResetRecord(p.control, INTENT, raw)
+  }
   const artifact = await captureDurableFile(path.join(p.control, INTENT))
   requireMigration(artifact && (await readIntent(p))?.id === intent.id, 'reset-plan-stale')
   await removeCreatedDurableFile(artifact, { syncParent: () => syncRestoreDirectory(p.control) })
@@ -152,10 +195,10 @@ async function removeUnarmedIntent(p: DevelopmentResetProfile, intent: Intent) {
 
 export async function assertDevelopmentResetReady(p: DevelopmentResetProfile, db: Database.Database) {
   await assertAvailableDevelopmentReset(p, true)
-  await checkBrowserRestorePaths(p.roots, p.work, authoritativeEnv(p), true)
+  await verifyActivePaths(p)
   requireMigration((await inspectStoragePairing(db, p.roots.vault)).state === 'paired', 'storage-pairing-required')
   requireMigration(await readExistingNuvynVaultId(p.roots.vault), 'dev-reset-source-identity-invalid')
-  const key = await readRestoreRecord(p.control, BROWSER_KEY, 64)
+  const key = await readControl(p, BROWSER_KEY, 64)
   requireMigration(key && digest.test(key), 'dev-reset-browser-key-invalid')
 }
 
@@ -167,7 +210,7 @@ async function withUnarmedBrowserIntent<T>(p: DevelopmentResetProfile, db: Datab
     requireMigration(intent?.handoff === 'browser' && intent.id === id && intent.supervisor === supervisor
       && intent.owner === owner && intent.session === session && live.status === 'valid' && live.user?.id === owner
       && await matchesBrowserReceipt(p, id, cookie), 'reset-plan-stale')
-    requireMigration(!await readRestoreRecord(p.control, ARMED, 512) && !await cutoverJournalExists(p.control), 'dev-reset-in-progress')
+    requireMigration(!await readControl(p, ARMED, 512) && !await controlCommitted(p), 'dev-reset-in-progress')
     return action(intent)
   })
 }
@@ -177,7 +220,7 @@ export function armDevelopmentBrowserReset(p: DevelopmentResetProfile, db: Datab
   return withUnarmedBrowserIntent(p, db, supervisor, id, cookie, owner, session, async intent => {
     requireMigration(Date.now() < intent.expiresAt, 'reset-plan-stale')
     // Claim once; a retry or a competing tab must never schedule a second stop.
-    await publishRestoreRecord(p.control, ARMED, JSON.stringify({ id, sourceProof: intent.sourceProof }))
+    await publishControl(p, ARMED, JSON.stringify({ id, sourceProof: intent.sourceProof }))
   })
 }
 
@@ -204,12 +247,16 @@ export async function writeDevelopmentSetupRecovery(p: DevelopmentResetProfile, 
   try { requireMigration(!db.prepare('SELECT 1 FROM auth_instance WHERE id=1').get(), 'already-initialized') }
   finally { db.close() }
   const name = 'setup-recovery-' + randomUUID()
-  await publishRestoreRecord(p.control, name, state.setupToken + '\n')
-  return path.join(p.control, name)
+  const filename = path.join(p.control, name)
+  if (process.platform === 'win32') {
+    const fd = await open(filename, 'wx', 0o600)
+    try { await fd.writeFile(state.setupToken + '\n'); await fd.sync() } finally { await fd.close() }
+  } else await publishControl(p, name, state.setupToken + '\n')
+  return filename
 }
 
 async function readIntent(p: DevelopmentResetProfile): Promise<Intent | null> {
-  const raw = await readRestoreRecord(p.control, INTENT, 8192)
+  const raw = await readControl(p, INTENT, 8192)
   if (!raw) return null
   const value = JSON.parse(raw) as Intent
   requireMigration(value && value.version === 1 && (value.handoff === 'browser' ? Object.keys(value).length === 13
@@ -223,7 +270,7 @@ async function readIntent(p: DevelopmentResetProfile): Promise<Intent | null> {
 }
 
 async function readPrepared(p: DevelopmentResetProfile, intent: Intent): Promise<Prepared> {
-  const raw = await readRestoreRecord(p.control, PREPARED, 8192)
+  const raw = await readControl(p, PREPARED, 8192)
   requireMigration(raw, 'dev-reset-checkpoint-unavailable')
   const prepared = JSON.parse(raw) as Prepared
   requireMigration(prepared?.id === intent.id && Object.keys(prepared).length === 6
@@ -265,7 +312,7 @@ export async function prepareDevelopmentReset(p: DevelopmentResetProfile, superv
     const record: Intent = { version: 1, id, project: p.project, root: p.root, supervisor,
       expiresAt: Date.now() + ttl, owner: user.id, session: sessionRow.id, sourceProof, setupProof: resetSetupProof(next, id),
       previousPairing, previousHistory, ...(handoff ? { handoff } : {}) }
-    await publishRestoreRecord(p.control, INTENT, JSON.stringify(record))
+    await publishControl(p, INTENT, JSON.stringify(record))
   })
   return id
 }
@@ -282,10 +329,10 @@ export async function applyDevelopmentReset(p: DevelopmentResetProfile, lease: V
   const env = await intentSetupEnv(p, intent)
   requireMigration(intent.setupProof === resetSetupProof(env, id), 'dev-reset-intent-invalid')
   if (intent.handoff) {
-    requireMigration(await readRestoreRecord(p.control, ARMED, 512)
+    requireMigration(await readControl(p, ARMED, 512)
       === JSON.stringify({ id, sourceProof: intent.sourceProof }), 'dev-reset-intent-not-activated')
   }
-  return applyPreparedReset({ roots: p.roots, workspace: p.work, signal }, env, async workspace => {
+  const prepare = async (workspace: string) => {
     const work = path.join(workspace, intent.id)
     await mkdir(work, { mode: 0o700 })
     const connection = new Database(dbAt(p), { fileMustExist: true, readonly: true })
@@ -294,18 +341,44 @@ export async function applyDevelopmentReset(p: DevelopmentResetProfile, lease: V
       connection.pragma('trusted_schema = OFF')
       requireMigration(await captureResetSourceProof(keySource(p), connection, signal) === intent.sourceProof,
         'reset-source-changed')
-      checkpoint = await captureDevResetCheckpoint(keySource(p), connection, path.join(work, 'checkpoint'), signal)
+      checkpoint = await captureDevResetCheckpoint(keySource(p), connection, path.join(work, 'checkpoint'), signal, process.platform === 'win32')
     } finally { connection.close() }
-    const candidate = await prepareResetCandidate(work, p.roots, env, signal, id)
-    await publishRestoreRecord(p.control, PREPARED, JSON.stringify({
+    const candidate = await prepareResetCandidate(work, p.roots, env, signal, id,
+      process.platform === 'win32' ? verifyWindowsResetDirectory : undefined)
+    await publishControl(p, PREPARED, JSON.stringify({
       id, sourceProof: intent.sourceProof, checkpoint, candidateSeal: candidate.seal,
       nextPairing: candidate.pairing.id, nextHistory: candidate.historyId,
     } satisfies Prepared))
     await interrupt?.('checkpoint')
     return { root: candidate.root, seal: candidate.seal, owner: intent.owner, session: intent.session,
       expiresAt: intent.expiresAt, sourceProof: intent.sourceProof,
-      verifyCheckpoint: () => verifyDevResetCheckpointSeal(path.join(work, 'checkpoint'), checkpoint.seal, signal) }
-  }, lease, interrupt)
+      verifyCheckpoint: () => verifyDevResetCheckpointSeal(path.join(work, 'checkpoint'), checkpoint.seal, signal, process.platform === 'win32') }
+  }
+  if (process.platform !== 'win32') return applyPreparedReset({ roots: p.roots, workspace: p.work, signal }, env, prepare, lease, interrupt)
+
+  // Keep the original pair unchanged. Only one SQLite row is committed;
+  // no Windows directory rename or POSIX directory fsync is assumed.
+  await verifyActivePaths(p, true)
+  requireMigration(!await controlCommitted(p), 'cutover-control-already-used')
+  const old = await acquireInstanceWriterOwnership(p.roots.vault, p.roots.data, { refuseExisting: true })
+  try {
+    const prepared = await prepare(p.work)
+    await syncWindowsResetFiles(prepared.root, signal)
+    await prepared.verifyCheckpoint()
+    const selected = { vault: path.join(prepared.root, 'vault'), data: path.join(prepared.root, 'data') }
+    const result = await verifyResetCandidate(selected, prepared.seal, env, signal)
+    const db = new Database(dbAt(p), { fileMustExist: true, readonly: true })
+    try {
+      db.pragma('trusted_schema = OFF')
+      const owner = findSessionById(db, intent.session)
+      requireMigration(Date.now() < intent.expiresAt && owner.status === 'valid' && owner.user?.id === intent.owner
+        && await captureResetSourceProof(keySource(p), db, signal) === intent.sourceProof, 'reset-source-changed')
+    } finally { db.close() }
+    signal.throwIfAborted()
+    await selectWindowsResetGeneration(p.root, p.control, id)
+    await interrupt?.('committed')
+    return result
+  } finally { requireMigration(await old.release(), 'cutover-target-release-failed') }
 }
 
 /** Never replay an intent merely because it exists. Only the existing durable
@@ -315,14 +388,30 @@ export async function recoverDevelopmentProfile(p: DevelopmentResetProfile, leas
   await assertActiveVaultWriterOwnership(lease, p.control)
   const intent = await readIntent(p)
   let outcome: BrowserResetOutcome['outcome'] = 'failed'
-  if (await cutoverJournalExists(p.control)) {
+  if (await controlCommitted(p)) {
     requireMigration(intent, 'dev-reset-intent-invalid')
     const prepared = await readPrepared(p, intent)
     await verifyDevResetCheckpointSeal(path.join(p.work, intent.id, 'checkpoint'), prepared.checkpoint.seal,
-      AbortSignal.timeout(120_000))
-    if (await recoverConfiguredCutover(p.control, p.roots, interrupt, true) === 'committed') {
+      AbortSignal.timeout(120_000), process.platform === 'win32')
+    const windows = process.platform === 'win32'
+    const selected = windows ? await readWindowsResetSelection(p.root, p.control) : undefined
+    if (windows || await recoverConfiguredCutover(p.control, p.roots, interrupt, true) === 'committed') {
+      if (selected) {
+        requireMigration(selected.id === intent.id, 'dev-reset-intent-invalid')
+        p.roots = selected.roots
+        await verifyActivePaths(p, true)
+      }
       const env = await intentSetupEnv(p, intent)
       requireMigration(intent.setupProof === resetSetupProof(env, intent.id), 'dev-reset-setup-token-mismatch')
+      if (windows) {
+        // The complete pre-start candidate bytes must still match after
+        // selector commit. Later application writes legitimately alter them.
+        const boot = await readControl(p, FIRST_BOOT, 64)
+        if (boot === null) {
+          await verifyResetCandidate(p.roots, prepared.candidateSeal, env, AbortSignal.timeout(120_000))
+          await publishControl(p, FIRST_BOOT, intent.id)
+        } else requireMigration(boot === intent.id, 'dev-reset-windows-state-invalid')
+      }
       await checkActive(p, env.NUVYN_SETUP_TOKEN, { pairing: prepared.nextPairing, history: prepared.nextHistory })
       return { setupToken: env.NUVYN_SETUP_TOKEN, result: { id: intent.id, outcome: 'reset', browser: intent.handoff === 'browser' } }
     }
@@ -331,12 +420,13 @@ export async function recoverDevelopmentProfile(p: DevelopmentResetProfile, leas
   // Verify the resolved rollback/current roots before launching Vite, also
   // when an intent was published but no replacement began.
   await checkActive(p, p.env.NUVYN_SETUP_TOKEN, intent ? { pairing: intent.previousPairing, history: intent.previousHistory } : undefined)
-  await checkBrowserRestorePaths(p.roots, p.work, authoritativeEnv(p), true)
+  await verifyActivePaths(p)
   return { setupToken: p.env.NUVYN_SETUP_TOKEN, ...(intent ? { result: { id: intent.id, outcome, browser: intent.handoff === 'browser' } } : {}) }
 }
 
 async function checkActive(p: DevelopmentResetProfile, token?: string, expected?: { pairing: string; history: string }) {
-  await Promise.all(Object.values(p.roots).map(privateDirectory))
+  await Promise.all(Object.values(p.roots).map(dir =>
+    process.platform === 'win32' ? verifyWindowsResetDirectory(dir) : privateDirectory(dir)))
   const stat = await lstat(dbAt(p)).catch(error => {
     if (error.code === 'ENOENT') return null
     throw error
