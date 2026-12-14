@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { afterEach, expect, it } from 'vitest'
+import { NoteTtsCache, noteTtsCacheKey } from '../ai/ttsCache.js'
 import { openApplicationDatabase } from '../db.js'
 import { INSTANCE_GENERATION_SETTING } from '../auth/instanceGeneration.js'
 import { ensureRepo } from '../history/repo.js'
@@ -47,8 +48,23 @@ it('binds both roots and current Owner and rejects unrelated data without changi
     await expect(planInPlaceReset({ checkout, vault, data }, signal)).rejects.toThrow('reset-storage-unrecognized-entry')
     expect(await readFile(unrelated, 'utf8')).toBe('do not delete')
     await rm(unrelated)
+    const cache = new NoteTtsCache(() => data)
+    const audio = Buffer.alloc(417)
+    audio.set([0xff, 0xfb, 0x90, 0x64])
+    await cache.get(1, 'fixture', undefined, async () => audio)
+    const hash = noteTtsCacheKey('fixture')
+    const bucket = 'cache/tts/user-1/' + hash.slice(0, 2)
+    const mp3 = bucket + '/' + hash + '.mp3'
+    const temp = bucket + '/' + hash + '.' + randomUUID() + '.tmp'
+    await writeFile(path.join(data, temp), 'partial')
+    const misplaced = path.join(data, bucket, (hash.startsWith('0') ? '1' : '0') + hash.slice(1) + '.mp3')
+    await writeFile(misplaced, 'unrelated')
+    await expect(planInPlaceReset({ checkout, vault, data }, signal)).rejects.toThrow('reset-storage-unrecognized-entry')
+    expect(await readFile(misplaced, 'utf8')).toBe('unrelated')
+    await rm(misplaced)
     plan = await planInPlaceReset({ checkout, vault, data }, signal)
     expect(plan).toMatchObject({ owner: 1, instance, pairing: pairing.id, vault: { root: vault }, data: { root: data } })
+    expect(plan.data.entries.map(entry => entry.name)).toEqual(expect.arrayContaining([bucket, mp3, temp]))
     expect(plan.vault.entries).toContainEqual(expect.objectContaining({ kind: 'file', name: 'inbox/owned.md' }))
     expect(plan.vault.entries).not.toContainEqual(expect.objectContaining({ name: '.nuvyn/vault-writer.json' }))
     expect(await readFile(note, 'utf8')).toBe('# Managed note')
@@ -63,6 +79,7 @@ it('binds both roots and current Owner and rejects unrelated data without changi
     })).rejects.toThrow('synthetic checkpoint')
     await expect(readFile(note)).rejects.toMatchObject({ code: 'ENOENT' })
     await expect(recoverInPlaceReset(job, signal)).resolves.toMatchObject({ phase: 'completed' })
+    await expect(readFile(path.join(data, mp3))).rejects.toMatchObject({ code: 'ENOENT' })
     const fresh = new Database(path.join(data, 'nuvyn.db'), { readonly: true, fileMustExist: true })
     try {
       expect(fresh.prepare('SELECT COUNT(*) FROM users').pluck().get()).toBe(0)

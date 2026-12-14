@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import Database from 'better-sqlite3'
 import type { Browser } from '@playwright/test'
+import { NoteTtsCache } from '../server/ai/ttsCache.js'
 import { registerNoteImage } from '../server/attachments/trash.js'
 import { SqliteBoardRepository } from '../server/board/repository.js'
 import { wrapDiaryDekWithMasterKey, unwrapDiaryDekWithMasterKey } from '../server/diaryAccess/crypto.js'
@@ -247,7 +248,10 @@ try {
     await writeFile(path.join(data, '.nuvyn-master-key'), master.toString('base64') + '\n', { flag: 'wx', mode: 0o600 })
     const wrap = wrapDiaryDekWithMasterKey(master, dek, diaryId)
     const diary = diaryLifeCrypto(dek, diaryId, () => {})
-    const owner = oldDb.prepare('SELECT owner_user_id FROM auth_instance WHERE id=1').pluck().get()
+    const owner = oldDb.prepare('SELECT owner_user_id FROM auth_instance WHERE id=1').pluck().get() as number
+    // Viewing speech settings alone creates an empty per-user cache.
+    await new NoteTtsCache(() => data).usage(owner)
+    assert.ok((await lstat(path.join(data, 'cache/tts/user-' + owner))).isDirectory())
     const aad = JSON.stringify([owner, 'day', '2026-12-14', 1])
     oldDb.exec(`INSERT INTO ledger_settings(singleton_id,base_currency,timezone,created_at,updated_at) VALUES(1,'CNY','Asia/Shanghai',1,1)
       ON CONFLICT(singleton_id) DO UPDATE SET base_currency=excluded.base_currency,timezone=excluded.timezone;
@@ -445,6 +449,7 @@ try {
   })
   assert.equal((await lstat(vault, { bigint: true })).ino, vaultIdentity)
   assert.equal((await lstat(data, { bigint: true })).ino, dataIdentity)
+  await assert.rejects(lstat(path.join(data, 'cache/tts')), { code: 'ENOENT' })
   assert.notEqual(await readFile(path.join(vault, '.nuvyn/storage-identity.json'), 'utf8'), originalPair)
   await assert.rejects(lstat(path.join(vault, 'literature/reset-fixture.md')), { code: 'ENOENT' })
   await assert.rejects(lstat(path.join(vault, trashPath)), { code: 'ENOENT' })

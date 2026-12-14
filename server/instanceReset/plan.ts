@@ -35,6 +35,21 @@ const leaf = (name: string) => {
   requireMigration(!name.includes('/'), 'reset-storage-unrecognized-entry')
   return name
 }
+
+/** NoteTtsCache.usage creates even empty user directories. Only accept
+ * registered users, exact hash buckets and the cache writer's filenames. */
+function ownedSpeechCache(name: string, kind: 'directory' | 'file', users: Set<string>) {
+  const parts = name.split('/')
+  if (parts[0] !== 'cache' || parts[1] !== 'tts' || !parts[2] || !users.has(parts[2])) return false
+  if (parts.length === 3) return kind === 'directory'
+  const bucket = parts[3] ?? ''
+  if (!/^[a-f0-9]{2}$/.test(bucket)) return false
+  if (kind === 'directory') return parts.length === 4
+  const file = parts[4]
+  return parts.length === 5 && !!file && file.startsWith(bucket)
+    && /^[a-f0-9]{64}\.(?:mp3|[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.tmp)$/.test(file)
+}
+
 /** Called under the exclusive source writer leases after shutdown. Resource
  * ownership is explicit; a portable export is not permission to delete. */
 export async function planInPlaceReset(source: ResetSource, signal: AbortSignal) {
@@ -100,6 +115,8 @@ export async function planInPlaceReset(source: ResetSource, signal: AbortSignal)
         addImage('.nuvyn/attachment-trash/' + leaf(row.id) + path.posix.extname(row.path), row)
       }
 
+      const cacheUsers = new Set((db.prepare('SELECT id FROM users WHERE id > 0').pluck().all() as number[])
+        .map(id => 'user-' + id))
       const dataDirs = new Set(['assets', 'diary-attachments', 'cache', 'cache/tts'])
       for (const name of [DB_NAME, DB_NAME + '-wal', DB_NAME + '-shm', NUVYN_MASTER_KEY_FILE_NAME]) ownedData.set(name, null)
       ownedVault.set('.nuvyn/vault-id', null)
@@ -108,10 +125,10 @@ export async function planInPlaceReset(source: ResetSource, signal: AbortSignal)
       for (const file of ownedVault.keys()) {
         for (let parent = path.posix.dirname(file); parent !== '.' && parent !== '.nuvyn'; parent = path.posix.dirname(parent)) vaultDirs.add(parent)
       }
-      return { pairing: pairing.identity.id, owner, instance, ownedVault, ownedData, vaultDirs, dataDirs }
+      return { pairing: pairing.identity.id, owner, instance, ownedVault, ownedData, vaultDirs, dataDirs, cacheUsers }
     } finally { db.close() }
   })()
-  const { pairing, owner, instance, ownedVault, ownedData, vaultDirs, dataDirs } = declarations
+  const { pairing, owner, instance, ownedVault, ownedData, vaultDirs, dataDirs, cacheUsers } = declarations
   const trees = await Promise.all((['vault', 'data'] as const).map(store => captureOwnedResetTree(source[store], (name, kind) => {
     if (retainResetPath(store, name, kind)) return 'retain'
     if (name === '.nuvyn' && kind === 'directory') return 'container'
@@ -126,6 +143,7 @@ export async function planInPlaceReset(source: ResetSource, signal: AbortSignal)
       if (kind === 'directory' && (vaultDirs.has(name) || isValidPathSyntax(name) && PROTECTED_ROOTS.has(name.split('/')[0]!))) return 'owned'
     } else {
       if (kind === 'file' && (ownedData.has(name) || /^cache\/tts\/[a-f0-9]{64}\.mp3$/.test(name))) return 'owned'
+      if (ownedSpeechCache(name, kind, cacheUsers)) return 'owned'
       if (kind === 'directory' && dataDirs.has(name)) return 'owned'
     }
     requireMigration(false, 'reset-storage-unrecognized-entry')
