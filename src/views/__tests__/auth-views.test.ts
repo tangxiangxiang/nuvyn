@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   },
   auth: {
     submitting: { value: false },
+    setupAuthorized: { value: false },
     user: { value: null as { id: number; username: string } | null },
     login: vi.fn(),
     setup: vi.fn(),
@@ -66,6 +67,7 @@ beforeEach(() => {
   mocks.router.replace.mockReset()
   mocks.router.resolve.mockClear()
   mocks.auth.submitting = ref(false)
+  mocks.auth.setupAuthorized = ref(false)
   mocks.auth.user.value = null
   mocks.auth.login.mockReset()
   mocks.auth.setup.mockReset()
@@ -234,6 +236,23 @@ describe('LoginView', () => {
 })
 
 describe('SetupView', () => {
+  it('uses a browser handoff without a token input and falls back to manual setup if it expires', async () => {
+    mocks.auth.setupAuthorized.value = true
+    mocks.auth.setup.mockRejectedValueOnce(error('bootstrap-invalid'))
+    const wrapper = mountSetup()
+    expect(wrapper.find('#setup-token').exists()).toBe(false)
+    await fill(wrapper, '#setup-username', 'owner').trigger('input')
+    await fill(wrapper, '#setup-password', 'synthetic-password').trigger('input')
+    await fill(wrapper, '#setup-confirm-password', 'synthetic-password').trigger('input')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(mocks.auth.setup).toHaveBeenCalledWith({ bootstrapToken: '', username: 'owner', password: 'synthetic-password' })
+    const token = wrapper.get('#setup-token')
+    expect(token.attributes('required')).toBeDefined()
+    expect(document.activeElement).toBe(token.element)
+  })
+
   it('focuses the bootstrap token and explains its operator/fallback source', () => {
     const wrapper = mountSetup()
     const logo = wrapper.get('[data-testid="auth-logo"]')

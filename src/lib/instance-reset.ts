@@ -4,6 +4,7 @@ import { chooseMigrationDestination, InstanceMigrationError, saveVerifiedDownloa
 
 const filename = 'nuvyn-before-reset.nuvyn'
 export type ResetBackup = { id: string; bytes: number }
+export type ResetAvailability = { available: boolean; code?: string; mode?: 'development' }
 export type ResetOutcome = 'reset' | 'rolled-back' | 'failed'
 
 async function checked(response: Response) {
@@ -12,9 +13,10 @@ async function checked(response: Response) {
   throw new InstanceMigrationError(typeof error?.code === 'string' ? error.code : 'reset-failed')
 }
 
-export async function getInstanceResetStatus(signal: AbortSignal): Promise<{ available: boolean; code?: string }> {
+export async function getInstanceResetStatus(signal: AbortSignal): Promise<ResetAvailability> {
   const status = await (await checked(await authFetch(MIGRATION_OWNER_RESET_PATH, { signal, cache: 'no-store' }))).json()
-  return { available: status?.available === true, ...(typeof status?.code === 'string' ? { code: status.code } : {}) }
+  return { available: status?.available === true, ...(typeof status?.code === 'string' ? { code: status.code } : {}),
+    ...(status?.mode === 'development' ? { mode: 'development' } : {}) }
 }
 
 export async function cancelInstanceReset(id: string): Promise<void> {
@@ -66,4 +68,31 @@ export async function checkResetOutcome(id: string, signal: AbortSignal): Promis
   if (!response.ok) { await response.body?.cancel().catch(() => {}); return }
   const { result } = await response.json()
   if (result === 'reset' || result === 'rolled-back' || result === 'failed') return result
+}
+
+export async function prepareDevelopmentReset(ownerPassword: string, signal: AbortSignal): Promise<string> {
+  const response = await checked(await authFetch(MIGRATION_OWNER_RESET_PATH, {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ownerPassword, confirmation: 'RESET', externalWritersPaused: true }),
+  }))
+  const result = await response.json()
+  if (result?.result !== 'reset-prepared' || typeof result.id !== 'string' || !/^[a-f0-9-]{36}$/.test(result.id)) {
+    throw new InstanceMigrationError('reset-failed')
+  }
+  return result.id
+}
+
+export async function activateDevelopmentReset(id: string, signal: AbortSignal): Promise<void> {
+  const response = await checked(await authFetch(MIGRATION_OWNER_RESET_PATH, {
+    method: 'PUT', signal, headers: { 'Content-Type': 'application/json', 'X-Nuvyn-Reset-Id': id }, body: '{}',
+  }))
+  if (response.status !== 202) throw new InstanceMigrationError('reset-failed')
+}
+
+export async function cancelDevelopmentReset(id: string): Promise<void> {
+  await checked(await authFetch(MIGRATION_OWNER_RESET_PATH, {
+    method: 'PUT', keepalive: true, headers: {
+      'Content-Type': 'application/json', 'X-Nuvyn-Reset-Id': id, 'X-Nuvyn-Reset-Cancel': '1',
+    }, body: '{}',
+  }))
 }

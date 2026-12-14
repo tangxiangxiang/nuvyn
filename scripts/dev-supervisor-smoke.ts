@@ -10,6 +10,7 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import Database from 'better-sqlite3'
+import type { Browser, Page } from '@playwright/test'
 import { DEV_RESET_COMMITTED, DEV_RESET_REJECTED, DEV_RESET_TEST_BARRIER, DEV_STOP, DEV_TEST_RESET } from '../server/devSupervisorLifecycle.js'
 import { MIGRATION_OWNER_RESET_PATH } from '../shared/instanceMigration.js'
 import { ensureNuvynVaultId, readExistingNuvynVaultId } from '../server/history/git.js'
@@ -24,7 +25,9 @@ assert.equal(packageConfig.scripts.dev, 'node --import tsx scripts/dev-superviso
 const entry = path.join(repo, 'scripts/dev-supervisor.ts')
 const loader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href
 const root = await realpath(await mkdtemp(path.join(process.env.NUVYN_SUPERVISOR_SMOKE_TMP ?? os.tmpdir(), 'nuvyn-supervisor-smoke-')))
-const doReset = process.argv.slice(2).includes('--reset-linux')
+const useBrowser = process.argv.slice(2).includes('--reset-browser-linux')
+const useHttp = process.argv.slice(2).includes('--reset-http-linux')
+const doReset = useBrowser || useHttp || process.argv.slice(2).includes('--reset-linux')
 if (doReset) assert.ok(process.platform === 'linux' && !!process.getuid?.())
 const fault = process.argv.slice(2).find(arg => arg.startsWith('--fault='))?.slice(8)
 assert.ok(!fault || doReset && ['stopped', 'checkpoint', 'vault-installed', 'data-installed', 'committed'].includes(fault))
@@ -32,7 +35,7 @@ const profileRoot = doReset ? path.join(root, 'profile') : root
 const vault = path.join(profileRoot, 'vault')
 const data = path.join(profileRoot, 'data')
 const control = path.join(profileRoot, 'control')
-const appRoot = path.join(root, 'app')
+const appRoot = useBrowser ? repo : path.join(root, 'app')
 const workspace = path.join(profileRoot, 'work')
 const database = path.join(data, 'nuvyn.db')
 const setupToken = randomUUID()
@@ -41,6 +44,8 @@ const password = 'synthetic-dev-supervisor-owner'
 const fixtureEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
   !/^(?:NUVYN_|GIT_|VAULT_DIR$|NODE_OPTIONS$)/i.test(name)))
 const servers = new Set<ReturnType<typeof start>>()
+let browser: Browser | undefined
+let page: Page | undefined
 
 async function freePort(): Promise<number> {
   const reservation = createServer()
@@ -61,7 +66,7 @@ function start(port: number, resetProfile = doReset, interrupt?: string, replay?
     cwd: root, execArgv: ['--import', loader], silent: true,
     env: { ...fixtureEnv, VAULT_DIR: targets.vault, NUVYN_E2E_DB_PATH: path.join(targets.data, 'nuvyn.db'), NUVYN_MIGRATION_WORK_DIR: targets.work,
       NUVYN_SETUP_TOKEN: setupToken, NUVYN_PUBLIC_ORIGIN: origin,
-      ...(resetProfile ? { NUVYN_DEV_RESET_ROOT: profileRoot, NUVYN_DEV_RESET_SETUP_TOKEN: rotatedToken,
+      ...(resetProfile ? { NUVYN_DEV_RESET_ROOT: profileRoot, ...(!useBrowser && !useHttp ? { NUVYN_DEV_RESET_SETUP_TOKEN: rotatedToken } : {}),
         NUVYN_DEV_RESET_TEST_IPC: '1', NUVYN_DEV_RESET_TEST_AT: interrupt } : {}) },
   })
   let logs = ''
@@ -104,30 +109,53 @@ async function eventually(test: () => Promise<boolean>, errorMessage: () => stri
 
 try {
   if (doReset) await mkdir(profileRoot, { mode: 0o700 })
-  await Promise.all([vault, data, appRoot, workspace, ...(doReset ? [control] : [])].map(dir => mkdir(dir, { mode: 0o700 })))
-  await writeFile(path.join(appRoot, 'index.html'), '<script type="module" src="/entry.ts"></script>')
+  await Promise.all([vault, data, workspace, ...(useBrowser ? [] : [appRoot]), ...(doReset ? [control] : [])]
+    .map(dir => mkdir(dir, { mode: 0o700 })))
   const module = path.join(appRoot, 'entry.ts')
-  await writeFile(module, 'export const marker = "before"\n')
+  if (!useBrowser) {
+    await writeFile(path.join(appRoot, 'index.html'), '<script type="module" src="/entry.ts"></script>')
+    await writeFile(module, 'export const marker = "before"\n')
+  }
   const port = await freePort()
   let app = start(port, doReset, fault)
   await eventually(async () => (await app.request('/api/health').catch(() => null))?.ok === true, app.logs)
-  const setup = await app.request('/api/auth/setup', { method: 'POST',
-    headers: { Origin: app.origin, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ bootstrapToken: setupToken, username: 'supervisor-lab', password }) })
-  assert.equal(setup.status, 201, await setup.clone().text())
-  const cookie = setup.headers.get('set-cookie')?.split(';')[0]
+  let cookie: string | undefined
+  if (useBrowser) {
+    const { chromium } = await import('@playwright/test')
+    browser = await chromium.launch({ executablePath: process.env.NUVYN_CHROMIUM_PATH || undefined })
+    page = await browser.newPage()
+    await page.goto(app.origin + '/setup')
+    await page.locator('#setup-token').fill(setupToken)
+    await page.locator('#setup-username').fill('supervisor-lab')
+    await page.locator('#setup-password').fill(password)
+    await page.locator('#setup-confirm-password').fill(password)
+    await page.locator('#setup-owner-form button[type=submit]').click()
+    await page.getByTestId('account-button').waitFor()
+    const session = (await page.context().cookies()).find(entry => /nuvyn.*session/.test(entry.name))
+    assert.ok(session)
+    cookie = session.name + '=' + session.value
+  } else {
+    const setup = await app.request('/api/auth/setup', { method: 'POST',
+      headers: { Origin: app.origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bootstrapToken: setupToken, username: 'supervisor-lab', password }) })
+    assert.equal(setup.status, 201, await setup.clone().text())
+    cookie = setup.headers.get('set-cookie')?.split(';')[0]
+  }
   assert.ok(cookie)
   const reset = await app.request(MIGRATION_OWNER_RESET_PATH, { headers: { Cookie: cookie } })
   assert.equal(reset.status, 200, await reset.clone().text())
-  assert.deepEqual(await reset.json(), { available: false, code: 'reset-unsupported-storage' })
+  assert.deepEqual(await reset.json(), doReset ? { available: true, mode: 'development' }
+    : { available: false, code: 'reset-unsupported-storage' })
   const post = await app.request('/api/posts', { method: 'POST',
     headers: { Cookie: cookie, Origin: app.origin, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: 'inbox/supervisor-fixture', title: 'Supervisor fixture' }) })
+    body: JSON.stringify({ path: 'literature/supervisor-fixture', title: 'Supervisor fixture' }) })
   assert.ok([200, 201].includes(post.status), await post.text())
   await assert.rejects(acquireInstanceWriterOwnership(vault, data), { code: 'HISTORY_VAULT_WRITER_ACTIVE' })
-  assert.match(await (await app.request('/entry.ts')).text(), /before/)
-  await writeFile(module, 'export const marker = "after"\n')
-  await eventually(async () => (await (await app.request('/entry.ts')).text()).includes('"after"'), app.logs)
+  if (!useBrowser) {
+    assert.match(await (await app.request('/entry.ts')).text(), /before/)
+    await writeFile(module, 'export const marker = "after"\n')
+    await eventually(async () => (await (await app.request('/entry.ts')).text()).includes('"after"'), app.logs)
+  }
 
   const duplicate = start(await freePort())
   const failed = await duplicate.exited
@@ -140,7 +168,7 @@ try {
       '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', ...args,
     ], { cwd: vault, env: fixtureEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
     git('init', '--template=')
-    git('add', 'inbox/supervisor-fixture.md')
+    git('add', 'literature/supervisor-fixture.md')
     git('commit', '-m', 'Synthetic supervisor fixture')
     const oldHistory = await ensureNuvynVaultId(vault)
     const attachment = path.join(vault, 'attachments/images/fixture.bin')
@@ -195,11 +223,82 @@ try {
       return result
     }
 
-    await requestReset('synthetic-wrong-password', DEV_RESET_REJECTED)
-    await assert.rejects(lstat(path.join(control, 'development-reset-intent.json')), { code: 'ENOENT' })
-    assert.equal((await app.request('/api/posts/inbox/supervisor-fixture', { headers: { Cookie: cookie } })).status, 200)
     const oldGeneration = (await app.request('/api/auth/status', { headers: { Cookie: cookie } })).headers.get('X-Nuvyn-Instance-Generation')
-    const completed = await requestReset(password, fault ? DEV_RESET_TEST_BARRIER : DEV_RESET_COMMITTED)
+    let completed: { id?: string; point?: string }
+    let receipt: string | undefined
+    if (useHttp) {
+      const headers = { Cookie: cookie, Origin: app.origin, 'Content-Type': 'application/json',
+        ...(oldGeneration ? { 'X-Nuvyn-Instance-Generation': oldGeneration } : {}) }
+      async function prepare(origin = app.origin, ownerPassword = password, confirmation = 'RESET') {
+        return app.request(MIGRATION_OWNER_RESET_PATH, { method: 'POST', headers: { ...headers, Origin: origin },
+          body: JSON.stringify({ ownerPassword, confirmation, externalWritersPaused: true }) })
+      }
+      assert.equal((await prepare('http://127.0.0.1:1')).status, 403)
+      assert.equal((await prepare(app.origin, password, 'reset')).status, 400)
+      assert.equal((await prepare(app.origin, 'synthetic-wrong-password')).status, 401)
+      await assert.rejects(lstat(path.join(control, 'development-reset-intent.json')), { code: 'ENOENT' })
+      async function reserve() {
+        const first = await prepare()
+        assert.equal(first.status, 201, await first.clone().text())
+        const cookies = first.headers.getSetCookie()
+        assert.equal(cookies.length, 2)
+        assert.ok(cookies.every(c => c.includes('HttpOnly') && c.includes('SameSite=Strict')))
+        receipt = cookies[0]!.split(';')[0]
+        const result = await first.json()
+        assert.deepEqual(Object.keys(result).sort(), ['id', 'result'])
+        return result.id as string
+      }
+      async function activate(id: string, proof?: string, cancel = false) {
+        return app.request(MIGRATION_OWNER_RESET_PATH, { method: 'PUT', body: '{}', headers: { ...headers,
+          Cookie: [cookie, proof].filter(Boolean).join('; '), 'X-Nuvyn-Reset-Id': id,
+          ...(cancel ? { 'X-Nuvyn-Reset-Cancel': '1' } : {}),
+        } })
+      }
+      const abandoned = await reserve()
+      assert.equal((await activate(abandoned)).status, 409)
+      assert.equal((await activate(abandoned, receipt, true)).status, 204)
+      const id = await reserve()
+      assert.equal((await activate(id, receipt)).status, 202)
+      await eventually(async () => {
+        const status = await app.request('/api/migration/restore-status', { headers: { 'X-Nuvyn-Restore-Id': id } }).catch(() => null)
+        return !!status?.ok && (await status.json()).result === 'reset'
+      }, app.logs)
+      completed = { id }
+    } else if (useBrowser && page) {
+      const before = (origin: string, ownerPassword: string, confirmation: string) => app.request(MIGRATION_OWNER_RESET_PATH, {
+        method: 'POST', headers: { Cookie: cookie!, Origin: origin, 'Content-Type': 'application/json',
+          ...(oldGeneration ? { 'X-Nuvyn-Instance-Generation': oldGeneration } : {}) },
+        body: JSON.stringify({ ownerPassword, confirmation, externalWritersPaused: true }),
+      })
+      assert.equal((await before('http://127.0.0.1:1', password, 'RESET')).status, 403)
+      assert.equal((await before(app.origin, password, 'reset')).status, 400)
+      assert.equal((await before(app.origin, 'synthetic-wrong-password', 'RESET')).status, 401)
+      await assert.rejects(lstat(path.join(control, 'development-reset-intent.json')), { code: 'ENOENT' })
+      assert.equal((await app.request('/api/posts/literature/supervisor-fixture', { headers: { Cookie: cookie } })).status, 200)
+      await page.getByTestId('account-button').click()
+      await page.getByTestId('account-settings').click()
+      const settings = page.locator('.settings-modal')
+      await settings.locator('.settings-nav').getByRole('button', { name: /^(数据与维护|Data & maintenance)$/i }).click()
+      await settings.getByRole('button', { name: /^(实例重置|Instance Reset)$/ }).click()
+      await settings.getByRole('button', { name: /^(重置实例|Reset instance)$/ }).click()
+      const dialog = page.getByRole('dialog', { name: /^(实例重置|Instance Reset)$/ })
+      assert.equal(await dialog.locator('input[type=file]').count(), 0)
+      await dialog.locator('input[type=password]').fill(password)
+      await dialog.getByRole('checkbox').first().click()
+      const confirmation = dialog.getByRole('textbox', { name: /输入 RESET 确认|Type RESET to confirm/ })
+      const execute = dialog.getByRole('button', { name: /^(重置实例|Reset instance)$/ })
+      await confirmation.fill('reset')
+      assert.equal(await execute.isDisabled(), true)
+      await confirmation.fill('RESET')
+      await execute.click()
+      await page.waitForURL('**/setup', { timeout: 35_000 })
+      completed = { id: JSON.parse(await readFile(path.join(control, 'development-reset-intent.json'), 'utf8')).id }
+    } else {
+      await requestReset('synthetic-wrong-password', DEV_RESET_REJECTED)
+      await assert.rejects(lstat(path.join(control, 'development-reset-intent.json')), { code: 'ENOENT' })
+      assert.equal((await app.request('/api/posts/literature/supervisor-fixture', { headers: { Cookie: cookie } })).status, 200)
+      completed = await requestReset(password, fault ? DEV_RESET_TEST_BARRIER : DEV_RESET_COMMITTED)
+    }
     if (fault) {
       assert.equal(completed.point, fault)
       assert.ok(app.child.kill('SIGKILL'))
@@ -231,7 +330,7 @@ try {
         console.log('A2_DEV_RESET_FAULT ' + JSON.stringify({ point: 'recovery-interrupted', retry: 'required' }))
       }
       if (fault === 'committed') {
-        const archivedNote = path.join(workspace, completed.id!, 'checkpoint/vault/inbox/supervisor-fixture.md')
+        const archivedNote = path.join(workspace, completed.id!, 'checkpoint/vault/literature/supervisor-fixture.md')
         const original = await readFile(archivedNote)
         try {
           await writeFile(archivedNote, 'damaged fixture')
@@ -256,7 +355,7 @@ try {
     assert.ok(completed.id)
     await eventually(async () => (await app.request('/api/health').catch(() => null))?.ok === true, app.logs)
     if (fault && fault !== 'committed') {
-      assert.equal((await app.request('/api/posts/inbox/supervisor-fixture', { headers: { Cookie: cookie } })).status, 200)
+      assert.equal((await app.request('/api/posts/literature/supervisor-fixture', { headers: { Cookie: cookie } })).status, 200)
       assert.equal(await readExistingNuvynVaultId(vault), oldHistory)
       assert.equal(await readFile(attachment, 'utf8'), 'synthetic attachment')
       assert.deepEqual(await app.stop(), { code: 0, signal: null }, app.logs())
@@ -307,7 +406,7 @@ try {
           } finally { savedDek.fill(0) }
         } finally { savedKey.fill(0) }
         assert.deepEqual(checkpointDb.prepare('SELECT path FROM documents ORDER BY path').pluck().all(),
-          ['inbox/known-missing', 'inbox/supervisor-fixture'])
+          ['inbox/known-missing', 'literature/supervisor-fixture'])
         await assert.rejects(lstat(path.join(archive, 'vault/inbox/known-missing.md')), { code: 'ENOENT' })
       } finally { checkpointDb.close() }
 
@@ -317,7 +416,7 @@ try {
         await mkdir(path.join(copy, 'work'), { mode: 0o700 })
         const replay = start(await freePort(), false, undefined, copy)
         await eventually(async () => (await replay.request('/api/health').catch(() => null))?.ok === true, replay.logs)
-        assert.equal((await replay.request('/api/posts/inbox/supervisor-fixture', { headers: { Cookie: cookie } })).status, 200)
+        assert.equal((await replay.request('/api/posts/literature/supervisor-fixture', { headers: { Cookie: cookie } })).status, 200)
         assert.equal(await readFile(path.join(copy, 'vault/attachments/images/fixture.bin'), 'utf8'), 'synthetic attachment')
         assert.deepEqual(await replay.stop(), { code: 0, signal: null }, replay.logs())
       }
@@ -326,8 +425,43 @@ try {
         headers: { Origin: app.origin, 'Content-Type': 'application/json' },
         body: JSON.stringify({ bootstrapToken: token, username: 'replacement-lab', password }) })
       assert.equal((await setupAgain(setupToken)).status, 401)
-      const replacement = await setupAgain(rotatedToken)
-      assert.equal(replacement.status, 201, await replacement.clone().text())
+      if (useBrowser && page) {
+        // Closing the old page does not remove the HttpOnly handoff in this
+        // context. A new page reaches Setup without a plaintext code.
+        const context = page.context()
+        await page.close()
+        page = await context.newPage()
+        await page.goto(app.origin + '/setup')
+        await page.locator('#setup-username').waitFor()
+        assert.equal(await page.locator('#setup-token').count(), 0)
+        const handoff = (await context.cookies()).find(entry => entry.name === 'nuvyn_dev_reset' && entry.path === '/api/auth')
+        assert.ok(handoff?.httpOnly && handoff.sameSite === 'Strict')
+        assert.equal(await page.evaluate(() => document.cookie.includes('nuvyn_dev_reset')), false)
+        await page.locator('#setup-username').fill('replacement-lab')
+        await page.locator('#setup-password').fill(password)
+        await page.locator('#setup-confirm-password').fill(password)
+        await page.locator('#setup-owner-form button[type=submit]').click()
+        await page.getByTestId('account-button').waitFor()
+        assert.equal((await context.cookies()).some(entry => entry.name === 'nuvyn_dev_reset' && entry.path === '/api/auth'), false)
+      } else if (useHttp) {
+        assert.ok(receipt)
+        const authorized = await app.request('/api/auth/status', { headers: { Cookie: receipt } })
+        assert.deepEqual(await authorized.json(), { authenticated: false, setupRequired: true, setupAuthorized: true })
+        const body = JSON.stringify({ bootstrapToken: '', username: 'replacement-lab', password })
+        const noOrigin = await app.request('/api/auth/setup', { method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: receipt }, body })
+        assert.equal(noOrigin.status, 401)
+        const fromCookie = await app.request('/api/auth/setup', { method: 'POST',
+          headers: { Origin: app.origin, 'Content-Type': 'application/json', Cookie: receipt }, body })
+        assert.equal(fromCookie.status, 201, await fromCookie.clone().text())
+        assert.ok(fromCookie.headers.getSetCookie().some(c => c.startsWith('nuvyn_dev_reset=;')))
+        const replay = await app.request('/api/auth/setup', { method: 'POST',
+          headers: { Origin: app.origin, 'Content-Type': 'application/json', Cookie: receipt }, body })
+        assert.equal(replay.status, 409)
+      } else {
+        const replacement = await setupAgain(rotatedToken)
+        assert.equal(replacement.status, 201, await replacement.clone().text())
+      }
       assert.deepEqual(await app.stop(), { code: 0, signal: null }, app.logs())
       const afterRestart = start(port)
       await eventually(async () => (await afterRestart.request('/api/health').catch(() => null))?.ok === true, afterRestart.logs)
@@ -335,7 +469,7 @@ try {
       console.log('A2_DEV_RESET ' + JSON.stringify({ platform: process.platform, ownerReauthenticated: true,
         checkpointVerified: true, setupTokenRotated: true, restartedVite: true, oldSessionRejectedByReplacement: true,
         changedPairing: true, changedHistory: true, changedBrowserGeneration: true, noteDiaryLedgerBoardAttachment: true,
-        committedRecovery: fault === 'committed', checkpointReplayVite: !fault }))
+        committedRecovery: fault === 'committed', checkpointReplayVite: !fault, browser: useBrowser, http: useHttp }))
     }
   } else {
     assert.deepEqual(await app.stop(), { code: 0, signal: null }, app.logs())
@@ -344,13 +478,13 @@ try {
     assert.ok(await lease.release())
     const db = new Database(database, { readonly: true, fileMustExist: true })
     try {
-      assert.equal(db.prepare('SELECT path FROM documents WHERE path=?').pluck().get('inbox/supervisor-fixture'),
-        'inbox/supervisor-fixture')
+      assert.equal(db.prepare('SELECT path FROM documents WHERE path=?').pluck().get('literature/supervisor-fixture'),
+        'literature/supervisor-fixture')
     } finally { db.close() }
 
     const again = start(port)
     await eventually(async () => (await again.request('/api/health').catch(() => null))?.ok === true, again.logs)
-    const kept = await again.request('/api/posts/inbox/supervisor-fixture', { headers: { Cookie: cookie } })
+    const kept = await again.request('/api/posts/literature/supervisor-fixture', { headers: { Cookie: cookie } })
     assert.equal(kept.status, 200, await kept.text())
     assert.deepEqual(await again.stop(process.platform !== 'win32'), { code: 0, signal: null }, again.logs())
     console.log('A2_DEV_LIFECYCLE ' + JSON.stringify({ platform: process.platform, gracefulIpc: true,
@@ -362,6 +496,7 @@ try {
   throw error
 } finally {
   clearTimeout(timer)
+  await browser?.close()
   await Promise.all([...servers].map(app => app.stop()))
   await rm(root, { recursive: true, force: true })
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import SetupInstanceMigration from '../components/SetupInstanceMigration.vue'
 import BrandLogo from '../components/BrandLogo.vue'
-import { nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { NButton, NInput, type InputInst } from 'naive-ui'
 import { useRoute, useRouter } from 'vue-router'
 import { AuthApiError } from '../lib/auth-api'
@@ -17,6 +17,8 @@ const { t } = useI18n()
 
 const bootstrapToken = ref('')
 const importMode = ref(false)
+const manualToken = ref(false)
+const needsToken = computed(() => importMode.value || manualToken.value || !auth.setupAuthorized.value)
 const username = ref('')
 const password = ref('')
 const confirmPassword = ref('')
@@ -74,6 +76,7 @@ async function submit(): Promise<void> {
         return
       }
     }
+    if (cause instanceof AuthApiError && cause.code === 'bootstrap-invalid') manualToken.value = true
     error.value = errorText(cause)
     await nextTick()
     tokenInput.value?.focus()
@@ -110,7 +113,7 @@ onMounted(() => tokenInput.value?.focus())
       <h1 id="setup-title">{{ t('auth.setup_title') }}</h1>
       <p class="auth-subtitle">{{ t('auth.setup_description') }}</p>
 
-      <div class="auth-field setup-token-field">
+      <div v-if="needsToken" class="auth-field setup-token-field">
         <label for="setup-token">{{ t('auth.bootstrap_token') }}</label>
         <NInput
           ref="tokenInput"

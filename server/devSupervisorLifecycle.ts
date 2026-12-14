@@ -3,7 +3,7 @@
 type Close = () => Promise<void>
 export type DevResetCredentials = { sessionToken: string; password: string; confirmation: 'RESET'; externalWritersPaused: true }
 type Prepare = (credentials: DevResetCredentials) => Promise<string>
-type Lifecycle = { readonly env: NodeJS.ProcessEnv; bind(close: Close, prepare?: Prepare): () => void; request(credentials: DevResetCredentials): Promise<string> }
+type Lifecycle = { readonly env: NodeJS.ProcessEnv; bind(close: Close, prepare?: Prepare): () => void; request(credentials: DevResetCredentials): Promise<string>; signal(id: string): Promise<void> }
 type ChildProcess = NodeJS.Process & { [key: symbol]: Lifecycle | undefined }
 
 const bridge = Symbol.for('nuvyn.dev-supervisor.lifecycle.v1')
@@ -50,19 +50,24 @@ export function installDevSupervisorChildLifecycle() {
     preparing = true
     try {
       const id = await active.prepare(credentials)
-      if (stopping || !process.connected) {
-        throw Object.assign(new Error('Development supervisor is stopping'), { code: 'dev-reset-unavailable' })
-      }
-      await new Promise<void>((resolve, reject) => {
-        process.send!({ kind: DEV_RESET_INTENT, id }, error => error ? reject(error) : resolve())
-      })
+      await signal(id)
       return id
     } finally { preparing = false; drain() }
+  }
+
+  async function signal(id: string) {
+    if (stopping || !process.connected) {
+      throw Object.assign(new Error('Development supervisor is stopping'), { code: 'dev-reset-unavailable' })
+    }
+    await new Promise<void>((resolve, reject) => {
+      process.send!({ kind: DEV_RESET_INTENT, id }, error => error ? reject(error) : resolve())
+    })
   }
 
   child[bridge] = {
     env,
     request,
+    signal,
     bind(close, prepare) {
       const service = { close, prepare }
       active = service
@@ -108,4 +113,11 @@ export async function requestDevSupervisorReset(credentials: DevResetCredentials
   const service = (process as ChildProcess)[bridge]
   if (!service) throw Object.assign(new Error('Development supervisor IPC is required'), { code: 'dev-reset-unavailable' })
   return service.request(credentials)
+}
+
+/** Production HTTP must publish and verify the armed browser intent first. */
+export async function signalArmedDevelopmentReset(id: string): Promise<void> {
+  const service = (process as ChildProcess)[bridge]
+  if (!service) throw Object.assign(new Error('Development supervisor IPC is required'), { code: 'dev-reset-unavailable' })
+  await service.signal(id)
 }

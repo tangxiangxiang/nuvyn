@@ -10,6 +10,7 @@ import { checkCsrfHeaders, checkJsonContentType } from './csrf.js'
 import { AuthServiceError } from './service.js'
 import { getAuthRuntime } from './runtime.js'
 import { findSessionByRawToken, selectSessionToken } from './session.js'
+import { clearDevelopmentSetupCookie, developmentSetupToken } from '../migration/devResetBrowser.js'
 import { clearDiaryRememberCookie } from '../diaryAccess/rememberCookie.js'
 
 const authRoutes = new Hono()
@@ -112,7 +113,7 @@ function csrfError(c: any, runtime: NonNullable<ReturnType<typeof getAuthRuntime
   return null
 }
 
-authRoutes.get('/status', (c) => {
+authRoutes.get('/status', async (c) => {
   const resolved = runtimeOrError(c)
   if (!resolved.runtime) return resolved.response!
   const runtime = resolved.runtime
@@ -121,7 +122,8 @@ authRoutes.get('/status', (c) => {
     const status = runtime.service.status(sessionToken)
     noStore(c)
     if (!status.authenticated || !status.user) {
-      return c.json({ authenticated: false, setupRequired: status.setupRequired })
+      const setupAuthorized = status.setupRequired && Boolean(await developmentSetupToken(c, runtime))
+      return c.json({ authenticated: false, setupRequired: status.setupRequired, ...(setupAuthorized ? { setupAuthorized } : {}) })
     }
     return c.json({
       authenticated: true,
@@ -156,13 +158,16 @@ authRoutes.post('/setup', authRequestBodyLimit, async (c) => {
   }
   if (!body) return jsonError(c, 400, 'Bootstrap token, username, and password are required.', 'validation-error')
   try {
+    const handoff = body.bootstrapToken === '' || body.bootstrapToken === undefined
+      ? await developmentSetupToken(c, runtime, true) : undefined
     const result = await runtime.service.setup({
-      bootstrapToken: body.bootstrapToken,
+      bootstrapToken: handoff ?? body.bootstrapToken,
       username: body.username,
       password: body.password,
       signal: c.req.raw.signal,
     })
     setSessionCookie(c, runtime, result.session.rawToken, result.session.session.expiresAt)
+    if (handoff) clearDevelopmentSetupCookie(c, runtime)
     noStore(c)
     return c.json({ authenticated: true, user: result.user }, 201)
   } catch (error) {

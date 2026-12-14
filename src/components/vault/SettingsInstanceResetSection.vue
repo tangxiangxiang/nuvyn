@@ -2,18 +2,22 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { NButton, NCheckbox, NInput, NModal } from 'naive-ui'
 import { useI18n } from '../../composables/useI18n'
-import { InstanceMigrationError } from '../../lib/instance-migration'
+import { cancelPreparedMigrationExport, chooseMigrationDestination, downloadPreparedMigrationExport,
+  InstanceMigrationError, prepareMigrationExport } from '../../lib/instance-migration'
 import {
   cancelInstanceReset, checkResetOutcome, confirmInstanceReset, downloadResetBackup, getInstanceResetStatus,
-  type ResetBackup,
+  activateDevelopmentReset, cancelDevelopmentReset, prepareDevelopmentReset, type ResetAvailability, type ResetBackup,
 } from '../../lib/instance-reset'
 
 const { t } = useI18n()
 const lifetime = new AbortController()
-const availability = ref<{ available: boolean; code?: string }>()
+const availability = ref<ResetAvailability>()
 const open = ref(false)
 const busy = ref(false)
 const awaitingResult = ref(false)
+const development = computed(() => availability.value?.mode === 'development')
+const extraExport = ref(false)
+const developmentId = ref('')
 const backup = ref<ResetBackup>()
 const file = ref<File>()
 const ownerPassword = ref('')
@@ -24,11 +28,13 @@ const acknowledged = ref(false)
 const paused = ref(false)
 const saved = ref(false)
 const error = ref('')
+const validExportPassword = computed(() => [...packagePassword.value].length >= 12
+  && new TextEncoder().encode(packagePassword.value).length <= 1024
+  && packagePassword.value === repeat.value && packagePassword.value !== ownerPassword.value)
 const valid = computed(() => Boolean(ownerPassword.value && paused.value && !busy.value && !awaitingResult.value && (
-  backup.value ? acknowledged.value && saved.value && confirmation.value === 'RESET'
-    && file.value?.size === backup.value.bytes
-    : [...packagePassword.value].length >= 12 && new TextEncoder().encode(packagePassword.value).length <= 1024
-      && packagePassword.value === repeat.value && packagePassword.value !== ownerPassword.value
+  development.value ? confirmation.value === 'RESET' && (!extraExport.value || validExportPassword.value)
+    : backup.value ? acknowledged.value && saved.value && confirmation.value === 'RESET' && file.value?.size === backup.value.bytes
+      : validExportPassword.value
 )))
 const unavailableMessage = computed(() => {
   switch (availability.value?.code) {
@@ -43,7 +49,8 @@ const unavailableMessage = computed(() => {
 function clear() {
   backup.value = file.value = undefined
   ownerPassword.value = packagePassword.value = repeat.value = confirmation.value = error.value = ''
-  paused.value = acknowledged.value = saved.value = false
+  developmentId.value = ''
+  paused.value = acknowledged.value = saved.value = extraExport.value = false
 }
 function close() {
   if (busy.value || awaitingResult.value) return
@@ -92,6 +99,34 @@ async function submit() {
   busy.value = true
   error.value = ''
   try {
+    if (development.value) {
+      if (extraExport.value) {
+        const destination = await chooseMigrationDestination('nuvyn-before-reset.nuvyn')
+        const job = await prepareMigrationExport({ ownerPassword: ownerPassword.value, packagePassword: packagePassword.value,
+          externalWritersPaused: true, exportMode: 'complete' }, lifetime.signal)
+        try { await downloadPreparedMigrationExport(job, destination, lifetime.signal) }
+        catch (failure) {
+          await cancelPreparedMigrationExport(job).catch(() => {})
+          throw failure
+        }
+      }
+      const id = await prepareDevelopmentReset(ownerPassword.value, lifetime.signal)
+      developmentId.value = id
+      try { await activateDevelopmentReset(id, lifetime.signal) }
+      catch (failure) {
+        if (failure instanceof InstanceMigrationError && failure.code !== 'dev-reset-in-progress') {
+          await cancelDevelopmentReset(id).catch(() => {})
+          throw failure
+        }
+        if (lifetime.signal.aborted) return
+        // We already have the operation ID and received the cookie. Never
+        // transmit activation again on an ambiguous network disconnect.
+      }
+      awaitingResult.value = true
+      ownerPassword.value = packagePassword.value = repeat.value = ''
+      await pollResult(id)
+      return
+    }
     if (!current) {
       backup.value = await downloadResetBackup(ownerPassword.value, packagePassword.value, lifetime.signal)
       ownerPassword.value = packagePassword.value = repeat.value = ''
@@ -153,7 +188,14 @@ onBeforeUnmount(() => {
           <NInput v-model:value="ownerPassword" type="password" :disabled="busy" :input-props="{ autocomplete: 'current-password' }" />
         </label>
         <NCheckbox v-model:checked="paused" :disabled="busy">{{ t('migration.external_writers_paused') }}</NCheckbox>
-        <template v-if="!backup">
+        <template v-if="development">
+          <p>{{ t('reset.development_checkpoint') }}</p>
+          <label>{{ t('reset.type_confirmation') }}
+            <NInput v-model:value="confirmation" :disabled="busy" :input-props="{ autocomplete: 'off', spellcheck: false }" />
+          </label>
+          <NCheckbox v-model:checked="extraExport" :disabled="busy">{{ t('reset.development_extra_export') }}</NCheckbox>
+        </template>
+        <template v-if="development ? extraExport : !backup">
           <label>{{ t('data_integrity.cleanup.password') }}
             <NInput v-model:value="packagePassword" type="password" :disabled="busy" :input-props="{ autocomplete: 'new-password' }" />
           </label>
@@ -161,11 +203,11 @@ onBeforeUnmount(() => {
             <NInput v-model:value="repeat" type="password" :disabled="busy" :input-props="{ autocomplete: 'new-password' }" />
           </label>
         </template>
-        <template v-else>
+        <template v-else-if="!development">
           <label>{{ t('reset.select_backup') }}
             <input type="file" :disabled="busy" @change="select">
           </label>
-          <p v-if="file && file.size !== backup.bytes" role="alert">{{ t('reset.mismatch') }}</p>
+          <p v-if="file && backup && file.size !== backup.bytes" role="alert">{{ t('reset.mismatch') }}</p>
           <NCheckbox v-model:checked="saved" :disabled="busy || !file">{{ t('data_integrity.cleanup.saved') }}</NCheckbox>
           <NCheckbox v-model:checked="acknowledged" :disabled="busy">{{ t('reset.acknowledge') }}</NCheckbox>
           <label>{{ t('reset.type_confirmation') }}
@@ -177,11 +219,11 @@ onBeforeUnmount(() => {
       <div class="reset-actions">
         <template v-if="!awaitingResult">
           <NButton :disabled="busy" @click="close">{{ t('common.cancel') }}</NButton>
-          <NButton :type="backup ? 'error' : 'primary'" attr-type="submit" :loading="busy" :disabled="!valid">
-            {{ t(backup ? 'reset.action' : 'reset.download') }}
+          <NButton :type="backup || development ? 'error' : 'primary'" attr-type="submit" :loading="busy" :disabled="!valid">
+            {{ t(backup || development ? 'reset.action' : 'reset.download') }}
           </NButton>
         </template>
-        <NButton v-else-if="backup" :loading="busy" @click="pollResult(backup.id)">{{ t('reset.check_status') }}</NButton>
+        <NButton v-else-if="backup || developmentId" :loading="busy" @click="pollResult(backup?.id || developmentId)">{{ t('reset.check_status') }}</NButton>
       </div>
     </form>
   </NModal>

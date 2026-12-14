@@ -38,8 +38,18 @@ async function supervise() {
   try {
     const project = await realpath(path.resolve(path.dirname(entry), '..'))
     const reset = process.env.NUVYN_DEV_RESET_ROOT?.trim() ? await import('../server/migration/devReset.js') : undefined
-    const profile = await reset?.resolveDevelopmentResetProfile(process.env, project)
-    if (profile) controlLease = await acquireVaultWriterOwnership(profile.control)
+    const env = reset ? await reset.initializeDevelopmentProfileEnvironment(process.env, project) : process.env
+    const profile = await reset?.resolveDevelopmentResetProfile(env, project)
+    if (profile && reset) {
+      controlLease = await acquireVaultWriterOwnership(profile.control)
+      await reset.initializeDevelopmentResetBrowserKey(profile, controlLease)
+    }
+    if (args.length === 1 && args[0] === '--dev-reset-setup-recovery') {
+      if (!profile || !controlLease || !reset) throw new Error('An authorized profile is required')
+      const privateFile = await reset.writeDevelopmentSetupRecovery(profile, controlLease)
+      console.log('[nuvyn] Local Setup credential saved to this private file:', privateFile)
+      return
+    }
     const interrupt = async (point: string) => {
       if (profile && process.connected && process.env.NUVYN_DEV_RESET_TEST_IPC === '1'
         && process.env.NUVYN_DEV_RESET_TEST_AT === point) {
@@ -49,17 +59,19 @@ async function supervise() {
         throw new Error('Development reset fault-injection controller timed out')
       }
     }
-    let setupToken = profile && controlLease && reset
+    let active = profile && controlLease && reset
       ? await reset.recoverDevelopmentProfile(profile, controlLease, interrupt)
-      : process.env.NUVYN_SETUP_TOKEN
+      : { setupToken: env.NUVYN_SETUP_TOKEN, result: undefined }
 
     while (!stopping) {
-      const childEnv = { ...process.env }
+      const childEnv: NodeJS.ProcessEnv = { ...env }
+      delete childEnv.NUVYN_DEV_RESET_RESULT
       if (profile && controlLease) {
         delete childEnv.NUVYN_MIGRATION_RESTORE_CONTROL_DIR
         childEnv.NUVYN_DEV_SUPERVISOR_NONCE = controlLease.record.nonce
         childEnv.NUVYN_DEV_SUPERVISOR_PROJECT = profile.project
-        if (setupToken !== undefined) childEnv.NUVYN_SETUP_TOKEN = setupToken
+        if (active.result) childEnv.NUVYN_DEV_RESET_RESULT = JSON.stringify(active.result)
+        if (active.setupToken !== undefined) childEnv.NUVYN_SETUP_TOKEN = active.setupToken
         else delete childEnv.NUVYN_SETUP_TOKEN
       }
       const child = fork(entry, [childMarker, ...args], {
@@ -140,10 +152,18 @@ async function supervise() {
       // Keep the independent parent lease attached while no Vite process
       // exists. A clean exit and the persisted Owner intent are both required.
       await interrupt('stopped')
-      await reset.applyDevelopmentReset(profile, controlLease, controlLease.record.nonce, intent,
-        AbortSignal.any([cancellation.signal, AbortSignal.timeout(15 * 60_000)]), interrupt)
-      setupToken = await reset.recoverDevelopmentProfile(profile, controlLease)
-      if (process.connected) process.send?.({ kind: DEV_RESET_COMMITTED, id: intent })
+      try {
+        await reset.applyDevelopmentReset(profile, controlLease, controlLease.record.nonce, intent,
+          AbortSignal.any([cancellation.signal, AbortSignal.timeout(15 * 60_000)]), interrupt)
+      } catch (error) {
+        const code = error instanceof MigrationError ? error.code : 'development-reset-failed'
+        console.error('[nuvyn] Development reset did not finish:', code)
+      }
+      // Reopen the service only if startup recovery proves the active pair.
+      active = await reset.recoverDevelopmentProfile(profile, controlLease)
+      if (process.connected && active.result?.outcome === 'reset') {
+        process.send?.({ kind: DEV_RESET_COMMITTED, id: intent })
+      }
     }
   } finally {
     process.off('SIGINT', stop)

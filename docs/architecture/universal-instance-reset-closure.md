@@ -221,3 +221,39 @@ Windows/macOS may run ordinary supervised development, but opt-in reset
 execution remains disabled there pending platform-specific transaction
 durability and Windows private ACL validation. Legacy Docker, generation
 release, browser reset and browser Setup handoff are not part of A2.
+
+### Phase A3 — Linux browser reset and Setup handoff
+
+An explicitly opted-in Linux development profile can run the existing Settings
+reset flow on a loopback origin. The supervisor owns a private external
+`NUVYN_DEV_RESET_ROOT`; a new, empty root is initialized once, and existing
+roots must match the expected layout. Ordinary development and production
+keep their existing capability checks. Windows and macOS do not expose the
+development reset action.
+
+The browser reauthenticates the active Owner, confirms `RESET`, and confirms
+external writers are stopped. The encrypted portable export is optional;
+the independently validated local checkpoint is always required. Preparing
+a reset returns a short-lived, HttpOnly browser receipt. The same Owner
+session must prove receipt in a second request before the supervisor
+accepts a stop. An unarmed, expired request can be replaced after
+reauthentication; an armed or journaled request is never automatically reused.
+The supervisor waits for the old Vite process to exit and reuses the A2
+checkpoint, cutover and recovery implementation.
+
+After verified restart, the new Setup page accepts the original browser's
+receipt without presenting a bootstrap-token field. The server checks the
+committed transaction, the receipt and fresh instance bootstrap binding. Old
+sessions and the old Setup token do not work on the replacement. If the
+browser receipt is lost, the operator can stop Vite and run
+`npm run dev -- --dev-reset-setup-recovery` with the same profile. The command
+publishes a recovery token in a private local file and prints only its path.
+After restarting Vite, use the token on the manual Setup form and remove the
+recovery file. This does not restore the old instance.
+
+The Linux HTTP smoke runs real supervised Vite, rotates identities, checks
+negative authorization, verifies the checkpoint and replays it in isolation.
+The Linux Chromium smoke additionally drives the Settings and Setup screens
+and checks the browser handoff across page reload. The browser environment
+must supply Playwright Chromium. This phase does not prove sudden power-loss
+durability or add Windows/macOS cutover support.

@@ -18,6 +18,7 @@ export interface AuthUser {
 export interface AuthStatusResponse {
   authenticated: boolean
   setupRequired: boolean
+  setupAuthorized?: true
   user?: AuthUser
 }
 
@@ -144,6 +145,7 @@ function validateStatus(value: unknown): AuthStatusResponse {
   return {
     authenticated: status.authenticated,
     setupRequired: status.setupRequired,
+    ...(status.setupRequired && status.setupAuthorized === true ? { setupAuthorized: true as const } : {}),
     ...(status.authenticated ? { user: status.user as AuthUser } : {}),
   }
 }

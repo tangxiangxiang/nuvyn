@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import { Hono } from 'hono'
 import { MIGRATION_OWNER_RESTORE_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_SETUP_RESTORE_PATH } from '../../shared/instanceMigration.js'
+import { developmentResetOutcome } from './devResetBrowser.js'
 import { readBoundedBody } from '../apiBody.js'
 import { checkCsrfHeaders } from '../auth/csrf.js'
 import { getAuthRuntime } from '../auth/runtime.js'
@@ -61,8 +62,9 @@ const routes = new Hono<{ Variables: Variables; Bindings: { outgoing?: ServerRes
 // manifest, paths, data, or capability to operate the instance.
 routes.get(MIGRATION_RESTORE_STATUS_PATH, c => {
   c.header('Cache-Control', 'no-store')
-  if (!latestResult || latestResult.id !== c.req.header('X-Nuvyn-Restore-Id')) return c.body(null, 404)
-  return c.json({ result: latestResult.outcome })
+  const id = c.req.header('X-Nuvyn-Restore-Id') ?? ''
+  const result = latestResult?.id === id ? latestResult.outcome : developmentResetOutcome(id)
+  return result ? c.json({ result }) : c.body(null, 404)
 })
 
 for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]) {

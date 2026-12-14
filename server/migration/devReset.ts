@@ -1,17 +1,18 @@
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { lstat, mkdir, readdir, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { createBootstrapState } from '../auth/bootstrap.js'
-import { findSessionByRawToken } from '../auth/session.js'
+import { findSessionById, findSessionByRawToken } from '../auth/session.js'
 import type { AuthService } from '../auth/service.js'
 import type { DevResetCredentials } from '../devSupervisorLifecycle.js'
 import { readExistingNuvynVaultId } from '../history/git.js'
+import { captureDurableFile, removeCreatedDurableFile } from '../durableCreateOnlyFile.js'
 import { readCanonicalEnv } from '../env.js'
 import { servingMasterKeySource } from '../storageLayout.js'
 import { assertActiveVaultWriterOwnership, type VaultWriterOwnership } from '../vaultWriterOwnership.js'
 import { applyPreparedReset, checkBrowserRestorePaths } from './cutover.js'
-import { cutoverJournalExists, publishRestoreRecord, readRestoreRecord } from './cutoverJournal.js'
+import { cutoverJournalExists, publishRestoreRecord, readRestoreRecord, syncRestoreDirectory } from './cutoverJournal.js'
 import { recoverConfiguredCutover } from './cutoverRuntime.js'
 import { checkDatabase, DB_NAME } from './database.js'
 import { captureDevResetCheckpoint, verifyDevResetCheckpointSeal } from './devResetCheckpoint.js'
@@ -28,6 +29,10 @@ export const DEV_RESET_SETUP = 'NUVYN_DEV_RESET_SETUP_TOKEN'
 export const DEV_RESET_NONCE = 'NUVYN_DEV_SUPERVISOR_NONCE'
 const INTENT = 'development-reset-intent.json'
 const PREPARED = 'development-reset-checkpoint.json'
+const ARMED = 'development-reset-armed.json'
+const BROWSER_KEY = 'development-reset-browser-key'
+export const DEV_RESET_HANDOFF_COOKIE = 'nuvyn_dev_reset'
+export const DEV_RESET_HANDOFF_MAX_AGE = 24 * 60 * 60
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const digest = /^[0-9a-f]{64}$/
 const ttl = 15 * 60_000
@@ -35,13 +40,34 @@ const ttl = 15 * 60_000
 type Roots = { vault: string; data: string }
 export type DevelopmentResetProfile = { root: string; project: string; roots: Roots; control: string; work: string; env: NodeJS.ProcessEnv }
 type Intent = { version: 1; id: string; project: string; root: string; supervisor: string; expiresAt: number;
-  owner: number; session: number; sourceProof: string; setupProof: string; previousPairing: string; previousHistory: string }
+  owner: number; session: number; sourceProof: string; setupProof: string; previousPairing: string; previousHistory: string; handoff?: 'browser' }
 type Prepared = { id: string; sourceProof: string; checkpoint: { seal: string; database: string; pairing: string; history: string }; candidateSeal: string; nextPairing: string; nextHistory: string }
 
 async function privateDirectory(dir: string) {
   const st = await lstat(dir)
   requireMigration(st.isDirectory() && st.uid === process.getuid?.() && (st.mode & 0o077) === 0
     && await realpath(dir) === dir, 'dev-reset-profile-not-private')
+}
+
+/** The operator chooses one private local profile root. For a genuinely
+ * empty root only, the supervisor provisions its four fixed directories.
+ * Never create missing directories during startup recovery. */
+export async function initializeDevelopmentProfileEnvironment(env: NodeJS.ProcessEnv, project: string): Promise<NodeJS.ProcessEnv> {
+  const root = readCanonicalEnv(env, DEV_RESET_ROOT)
+  requireMigration(root && process.platform === 'linux' && !!process.getuid?.()
+    && path.resolve(root) === root && path.dirname(root) !== root, 'dev-reset-platform-unverified')
+  separateRoots(root, project)
+  await privateDirectory(root)
+  const derived = { VAULT_DIR: path.join(root, 'vault'), NUVYN_E2E_DB_PATH: path.join(root, 'data', DB_NAME),
+    NUVYN_MIGRATION_WORK_DIR: path.join(root, 'work') }
+  for (const [key, value] of Object.entries(derived)) {
+    const existing = readCanonicalEnv(env, key)
+    requireMigration(!existing || existing === value, 'dev-reset-profile-binding-mismatch')
+  }
+  if ((await readdir(root)).length === 0) {
+    for (const dir of ['vault', 'data', 'control', 'work']) await mkdir(path.join(root, dir), { mode: 0o700 })
+  }
+  return { ...env, ...derived }
 }
 
 /** Explicit local opt-in only. No server request supplies paths, and the
@@ -76,13 +102,124 @@ export async function resolveDevelopmentResetProfile(env: NodeJS.ProcessEnv, pro
 const dbAt = (p: DevelopmentResetProfile) => path.join(p.roots.data, DB_NAME)
 const keySource = (p: DevelopmentResetProfile) => ({ ...p.roots, ...servingMasterKeySource(p.roots, p.env) })
 const setupEnv = (p: DevelopmentResetProfile) => ({ ...p.env, NUVYN_SETUP_TOKEN: p.env[DEV_RESET_SETUP] })
-const authoritativeEnv = (p: DevelopmentResetProfile) => ({ ...setupEnv(p), NUVYN_MIGRATION_RESTORE_CONTROL_DIR: p.control })
+const authoritativeEnv = (p: DevelopmentResetProfile) => ({ ...p.env, NUVYN_MIGRATION_RESTORE_CONTROL_DIR: p.control })
+
+export type BrowserResetOutcome = { id: string; outcome: 'reset' | 'rolled-back' | 'failed'; browser: boolean }
+
+export async function initializeDevelopmentResetBrowserKey(p: DevelopmentResetProfile, lease: VaultWriterOwnership) {
+  await assertActiveVaultWriterOwnership(lease, p.control)
+  const key = await readRestoreRecord(p.control, BROWSER_KEY, 64)
+  if (key !== null) requireMigration(digest.test(key), 'dev-reset-browser-key-invalid')
+  else {
+    requireMigration(!(await readIntent(p))?.handoff, 'dev-reset-browser-key-invalid')
+    await publishRestoreRecord(p.control, BROWSER_KEY, randomBytes(32).toString('hex'))
+  }
+}
+
+async function browserSecret(p: DevelopmentResetProfile, id: string, purpose: 'setup' | 'receipt') {
+  const raw = await readRestoreRecord(p.control, BROWSER_KEY, 64)
+  requireMigration(raw && digest.test(raw) && uuid.test(id), 'dev-reset-browser-key-invalid')
+  const key = Buffer.from(raw, 'hex')
+  try {
+    return createHmac('sha256', key).update(JSON.stringify(['nuvyn-dev-reset-v1', p.project, p.root, id, purpose])).digest('base64url')
+  } finally { key.fill(0) }
+}
+
+async function intentSetupEnv(p: DevelopmentResetProfile, intent: Intent) {
+  return intent.handoff === 'browser'
+    ? { ...authoritativeEnv(p), NUVYN_SETUP_TOKEN: await browserSecret(p, intent.id, 'setup') }
+    : { ...authoritativeEnv(p), NUVYN_SETUP_TOKEN: setupEnv(p).NUVYN_SETUP_TOKEN }
+}
+
+async function matchesBrowserReceipt(p: DevelopmentResetProfile, id: string, cookie: string | undefined) {
+  if (!cookie || !/^[a-f0-9-]{36}\.[A-Za-z0-9_-]{43}$/.test(cookie) || !cookie.startsWith(id + '.')) return false
+  const expected = await browserSecret(p, id, 'receipt')
+  return timingSafeEqual(Buffer.from(cookie.slice(37), 'ascii'), Buffer.from(expected, 'ascii'))
+}
+
+export async function developmentResetBrowserReceipt(p: DevelopmentResetProfile, id: string) {
+  return id + '.' + await browserSecret(p, id, 'receipt')
+}
+
+async function assertAvailableDevelopmentReset(p: DevelopmentResetProfile, allowExpiry: boolean) {
+  const intent = await readIntent(p)
+  requireMigration(!await cutoverJournalExists(p.control) && !await readRestoreRecord(p.control, ARMED, 512),
+    'cutover-control-already-used')
+  requireMigration(!intent || (allowExpiry && intent.handoff === 'browser' && intent.expiresAt <= Date.now()),
+    'cutover-control-already-used')
+  return intent
+}
+
+async function removeUnarmedIntent(p: DevelopmentResetProfile, intent: Intent) {
+  const artifact = await captureDurableFile(path.join(p.control, INTENT))
+  requireMigration(artifact && (await readIntent(p))?.id === intent.id, 'reset-plan-stale')
+  await removeCreatedDurableFile(artifact, { syncParent: () => syncRestoreDirectory(p.control) })
+}
+
+export async function assertDevelopmentResetReady(p: DevelopmentResetProfile, db: Database.Database) {
+  await assertAvailableDevelopmentReset(p, true)
+  await checkBrowserRestorePaths(p.roots, p.work, authoritativeEnv(p))
+  requireMigration((await inspectStoragePairing(db, p.roots.vault)).state === 'paired', 'storage-pairing-required')
+  requireMigration(await readExistingNuvynVaultId(p.roots.vault), 'dev-reset-source-identity-invalid')
+  const key = await readRestoreRecord(p.control, BROWSER_KEY, 64)
+  requireMigration(key && digest.test(key), 'dev-reset-browser-key-invalid')
+}
+
+async function withUnarmedBrowserIntent<T>(p: DevelopmentResetProfile, db: Database.Database, supervisor: string,
+  id: string, cookie: string | undefined, owner: number, session: number, action: (intent: Intent) => Promise<T>) {
+  return instanceWriteBarrier.freeze(AbortSignal.timeout(20_000), async () => {
+    const live = findSessionById(db, session)
+    const intent = await readIntent(p)
+    requireMigration(intent?.handoff === 'browser' && intent.id === id && intent.supervisor === supervisor
+      && intent.owner === owner && intent.session === session && live.status === 'valid' && live.user?.id === owner
+      && await matchesBrowserReceipt(p, id, cookie), 'reset-plan-stale')
+    requireMigration(!await readRestoreRecord(p.control, ARMED, 512) && !await cutoverJournalExists(p.control), 'dev-reset-in-progress')
+    return action(intent)
+  })
+}
+
+export function armDevelopmentBrowserReset(p: DevelopmentResetProfile, db: Database.Database, supervisor: string,
+  id: string, cookie: string | undefined, owner: number, session: number) {
+  return withUnarmedBrowserIntent(p, db, supervisor, id, cookie, owner, session, async intent => {
+    requireMigration(Date.now() < intent.expiresAt, 'reset-plan-stale')
+    // Claim once; a retry or a competing tab must never schedule a second stop.
+    await publishRestoreRecord(p.control, ARMED, JSON.stringify({ id, sourceProof: intent.sourceProof }))
+  })
+}
+
+export function cancelUnarmedDevelopmentBrowserReset(p: DevelopmentResetProfile, db: Database.Database, supervisor: string,
+  id: string, cookie: string | undefined, owner: number, session: number) {
+  return withUnarmedBrowserIntent(p, db, supervisor, id, cookie, owner, session, intent => removeUnarmedIntent(p, intent))
+}
+
+export async function authorizeBrowserResetSetup(p: DevelopmentResetProfile, outcome: BrowserResetOutcome | undefined,
+  cookie: string | undefined) {
+  if (!outcome?.browser || outcome.outcome !== 'reset' || !cookie) return
+  const intent = await readIntent(p)
+  if (intent?.handoff !== 'browser' || intent.id !== outcome.id
+    || Date.now() > intent.expiresAt - ttl + DEV_RESET_HANDOFF_MAX_AGE * 1000
+    || !await matchesBrowserReceipt(p, intent.id, cookie)) return
+  const env = await intentSetupEnv(p, intent)
+  if (intent.setupProof === resetSetupProof(env, intent.id)) return env.NUVYN_SETUP_TOKEN
+}
+
+export async function writeDevelopmentSetupRecovery(p: DevelopmentResetProfile, lease: VaultWriterOwnership) {
+  const state = await recoverDevelopmentProfile(p, lease)
+  requireMigration(state.result?.browser && state.result.outcome === 'reset' && state.setupToken, 'dev-reset-recovery-unavailable')
+  const db = new Database(dbAt(p), { readonly: true, fileMustExist: true })
+  try { requireMigration(!db.prepare('SELECT 1 FROM auth_instance WHERE id=1').get(), 'already-initialized') }
+  finally { db.close() }
+  const name = 'setup-recovery-' + randomUUID()
+  await publishRestoreRecord(p.control, name, state.setupToken + '\n')
+  return path.join(p.control, name)
+}
 
 async function readIntent(p: DevelopmentResetProfile): Promise<Intent | null> {
   const raw = await readRestoreRecord(p.control, INTENT, 8192)
   if (!raw) return null
   const value = JSON.parse(raw) as Intent
-  requireMigration(value && value.version === 1 && Object.keys(value).length === 12
+  requireMigration(value && value.version === 1 && (value.handoff === 'browser' ? Object.keys(value).length === 13
+      : value.handoff === undefined && Object.keys(value).length === 12)
     && value.project === p.project && value.root === p.root && uuid.test(value.id) && uuid.test(value.supervisor)
     && Number.isSafeInteger(value.expiresAt) && Number.isSafeInteger(value.owner) && value.owner > 0
     && Number.isSafeInteger(value.session) && value.session > 0
@@ -107,16 +244,17 @@ async function readPrepared(p: DevelopmentResetProfile, intent: Intent): Promise
 /** Only the serving Vite process can create an intent. Authentication uses
  * that process's existing Owner/session guard and rate limiter. */
 export async function prepareDevelopmentReset(p: DevelopmentResetProfile, supervisor: string, db: Database.Database,
-  auth: AuthService, input: DevResetCredentials, signal: AbortSignal) {
+  auth: AuthService, input: DevResetCredentials, signal: AbortSignal, handoff?: 'browser') {
   requireMigration(uuid.test(supervisor), 'dev-reset-profile-binding-mismatch')
   requireMigration(input.confirmation === 'RESET' && input.externalWritersPaused === true, 'reset-confirmation-invalid')
-  requireMigration(!await readIntent(p) && !await cutoverJournalExists(p.control), 'cutover-control-already-used')
-  const newToken = requireResetSetupToken(setupEnv(p))
+  await assertAvailableDevelopmentReset(p, handoff === 'browser')
+  const id = randomUUID()
+  const next = handoff ? { ...p.env, NUVYN_SETUP_TOKEN: await browserSecret(p, id, 'setup') } : setupEnv(p)
+  const newToken = requireResetSetupToken(next)
   requireMigration(newToken !== readCanonicalEnv(p.env, 'NUVYN_SETUP_TOKEN'), 'dev-reset-setup-token-must-rotate')
   const session = findSessionByRawToken(db, input.sessionToken)
   requireMigration(session.status === 'valid' && session.user && session.session, 'auth-session-required')
   const { user, session: sessionRow } = session
-  const id = randomUUID()
   // Credentials and the source proof describe the same write-frozen state.
   // This is intentionally not callable inside a normal admitted HTTP write.
   await instanceWriteBarrier.freeze(signal, async () => {
@@ -128,10 +266,11 @@ export async function prepareDevelopmentReset(p: DevelopmentResetProfile, superv
     const confirmed = findSessionByRawToken(db, input.sessionToken)
     requireMigration(confirmed.status === 'valid' && confirmed.session?.id === sessionRow.id,
       'auth-session-required')
-    requireMigration(!await readIntent(p) && !await cutoverJournalExists(p.control), 'cutover-control-already-used')
+    const expired = await assertAvailableDevelopmentReset(p, handoff === 'browser')
+    if (expired) await removeUnarmedIntent(p, expired)
     const record: Intent = { version: 1, id, project: p.project, root: p.root, supervisor,
-      expiresAt: Date.now() + ttl, owner: user.id, session: sessionRow.id, sourceProof, setupProof: resetSetupProof(setupEnv(p), id),
-      previousPairing, previousHistory }
+      expiresAt: Date.now() + ttl, owner: user.id, session: sessionRow.id, sourceProof, setupProof: resetSetupProof(next, id),
+      previousPairing, previousHistory, ...(handoff ? { handoff } : {}) }
     await publishRestoreRecord(p.control, INTENT, JSON.stringify(record))
   })
   return id
@@ -144,9 +283,14 @@ export async function applyDevelopmentReset(p: DevelopmentResetProfile, lease: V
   supervisor: string, id: string, signal: AbortSignal, interrupt?: (point: string) => Promise<void>) {
   await assertActiveVaultWriterOwnership(lease, p.control)
   const intent = await readIntent(p)
-  requireMigration(intent && intent.id === id && intent.supervisor === supervisor && intent.expiresAt > Date.now()
-    && intent.setupProof === resetSetupProof(setupEnv(p), id), 'dev-reset-intent-invalid')
-  const env = authoritativeEnv(p)
+  requireMigration(intent && intent.id === id && intent.supervisor === supervisor && intent.expiresAt > Date.now(),
+    'dev-reset-intent-invalid')
+  const env = await intentSetupEnv(p, intent)
+  requireMigration(intent.setupProof === resetSetupProof(env, id), 'dev-reset-intent-invalid')
+  if (intent.handoff) {
+    requireMigration(await readRestoreRecord(p.control, ARMED, 512)
+      === JSON.stringify({ id, sourceProof: intent.sourceProof }), 'dev-reset-intent-not-activated')
+  }
   return applyPreparedReset({ roots: p.roots, workspace: p.work, signal }, env, async workspace => {
     const work = path.join(workspace, intent.id)
     await mkdir(work, { mode: 0o700 })
@@ -173,25 +317,28 @@ export async function applyDevelopmentReset(p: DevelopmentResetProfile, lease: V
 /** Never replay an intent merely because it exists. Only the existing durable
  * cutover journal can trigger recovery; a pre-journal crash keeps the old pair. */
 export async function recoverDevelopmentProfile(p: DevelopmentResetProfile, lease: VaultWriterOwnership,
-  interrupt?: (point: string) => Promise<void>) {
+  interrupt?: (point: string) => Promise<void>): Promise<{ setupToken?: string; result?: BrowserResetOutcome }> {
   await assertActiveVaultWriterOwnership(lease, p.control)
   const intent = await readIntent(p)
+  let outcome: BrowserResetOutcome['outcome'] = 'failed'
   if (await cutoverJournalExists(p.control)) {
     requireMigration(intent, 'dev-reset-intent-invalid')
     const prepared = await readPrepared(p, intent)
     await verifyDevResetCheckpointSeal(path.join(p.work, intent.id, 'checkpoint'), prepared.checkpoint.seal,
       AbortSignal.timeout(120_000))
     if (await recoverConfiguredCutover(p.control, p.roots, interrupt) === 'committed') {
-      requireMigration(intent.setupProof === resetSetupProof(setupEnv(p), intent.id), 'dev-reset-setup-token-mismatch')
-      await checkActive(p, setupEnv(p).NUVYN_SETUP_TOKEN, { pairing: prepared.nextPairing, history: prepared.nextHistory })
-      return setupEnv(p).NUVYN_SETUP_TOKEN
+      const env = await intentSetupEnv(p, intent)
+      requireMigration(intent.setupProof === resetSetupProof(env, intent.id), 'dev-reset-setup-token-mismatch')
+      await checkActive(p, env.NUVYN_SETUP_TOKEN, { pairing: prepared.nextPairing, history: prepared.nextHistory })
+      return { setupToken: env.NUVYN_SETUP_TOKEN, result: { id: intent.id, outcome: 'reset', browser: intent.handoff === 'browser' } }
     }
+    outcome = 'rolled-back'
   }
   // Verify the resolved rollback/current roots before launching Vite, also
   // when an intent was published but no replacement began.
   await checkActive(p, p.env.NUVYN_SETUP_TOKEN, intent ? { pairing: intent.previousPairing, history: intent.previousHistory } : undefined)
   await checkBrowserRestorePaths(p.roots, p.work, authoritativeEnv(p))
-  return p.env.NUVYN_SETUP_TOKEN
+  return { setupToken: p.env.NUVYN_SETUP_TOKEN, ...(intent ? { result: { id: intent.id, outcome, browser: intent.handoff === 'browser' } } : {}) }
 }
 
 async function checkActive(p: DevelopmentResetProfile, token?: string, expected?: { pairing: string; history: string }) {

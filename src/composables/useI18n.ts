@@ -1039,6 +1039,8 @@ const STRINGS: Strings = {
   'settings.category_general': { zh: '通用', en: 'General' },
   'settings.category_attachments': { zh: '附件管理', en: 'Attachments' },
   'reset.title': { zh: '实例重置', en: 'Instance Reset' },
+  'reset.development_checkpoint': { zh: '重置前会自动保存本地恢复检查点。', en: 'A local recovery checkpoint is saved before reset.' },
+  'reset.development_extra_export': { zh: '额外导出加密备份', en: 'Also export an encrypted backup' },
   'reset.restore_initial': { zh: '恢复初始状态', en: 'Restore initial state' },
   'reset.teaser': { zh: '删除全部业务数据及用户配置，重新初始化 Nuvyn。', en: 'Replace all app data and account settings with a new Nuvyn instance.' },
   'reset.action': { zh: '重置实例', en: 'Reset instance' },

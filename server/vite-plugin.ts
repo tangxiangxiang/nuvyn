@@ -2,7 +2,7 @@ import { prepareStoragePairingForStartup } from './migration/pairing.js'
 import { migrationControlPath, resolveManagedStorage } from './storageLayout.js'
 import { MIGRATION_SETUP_PATH } from '../shared/instanceMigration.js'
 import { acquireRuntimeInstanceWriterOwnership } from './migration/cutoverRuntime.js'
-import { instanceWriteBarrier, isOnlineExportControl } from './migration/barrier.js'
+import { instanceWriteBarrier, isBrowserResetControl, isOnlineExportControl } from './migration/barrier.js'
 import { startOnlineExportServing, stopOnlineExportServing } from './migration/routes.js'
 import { DEFAULT_MIGRATION_WORKSPACE, recoverOnlineWorkspace, selectMigrationWorkspace } from './migration/onlineWorkspace.js'
 import { recoverNoteBatch } from './routes/noteBatch.js'
@@ -17,6 +17,9 @@ dotenv.config({ override: true })
 import type { Plugin } from 'vite'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { bindDevSupervisorShutdown, devSupervisorEnvironment } from './devSupervisorLifecycle.js'
+import { ensureRepo } from './history/repo.js'
+import { bindDevelopmentBrowserReset } from './migration/devResetBrowser.js'
+import type { BrowserResetOutcome } from './migration/devReset.js'
 import { waitForGitProcesses } from './history/git.js'
 import { DEV_RESET_NONCE, DEV_RESET_ROOT, DEV_RESET_SETUP, prepareDevelopmentReset, resolveDevelopmentResetProfile } from './migration/devReset.js'
 import { requireMigration } from './migration/errors.js'
@@ -71,6 +74,7 @@ export function serverPlugin(): Plugin {
         separateRoots(resetProfile.root, await realpath(server.config.root))
         await verifySupervisorWriter(resetProfile.control, process.ppid, inherited[DEV_RESET_NONCE])
       }
+      let unbindDevelopmentBrowser: (() => void) | undefined
       const writerOwnership = await acquireRuntimeInstanceWriterOwnership(CONTENT_DIR, getDataDir())
       try {
         // Keep dev startup on the same root initialization contract as
@@ -78,14 +82,20 @@ export function serverPlugin(): Plugin {
         // and metadata scans can observe the vault.
         await prepareStoragePairingForStartup(CONTENT_DIR, getDataDir(), getDatabasePath(), getDb)
         await ensureInitialFolders(CONTENT_DIR)
+        if (resetProfile) await ensureRepo(CONTENT_DIR)
         // Reconcile operations interrupted by a previous crash BEFORE any
         // /api request is served (see server/crashRecovery.ts). Never throws.
         const authOrigin = readCanonicalEnv(process.env, 'NUVYN_PUBLIC_ORIGIN') ?? 'http://localhost:5173'
-        initializeAuthRuntime({
-          db: getDb(),
-          config: loadAuthConfig({ ...process.env, NUVYN_PUBLIC_ORIGIN: authOrigin }),
-          env: process.env,
-        })
+        const authConfig = loadAuthConfig({ ...process.env, NUVYN_PUBLIC_ORIGIN: authOrigin })
+        initializeAuthRuntime({ db: getDb(), config: authConfig, env: process.env })
+        const host = server.config.server.host
+        const loopback = ['localhost', '127.0.0.1', '[::1]', '::1']
+        if (resetProfile && inherited && (host === undefined || host === false || typeof host === 'string' && loopback.includes(host))
+          && authConfig.allowedOrigins.every(origin => loopback.includes(new URL(origin).hostname))) {
+          const outcome = inherited.NUVYN_DEV_RESET_RESULT
+            ? JSON.parse(inherited.NUVYN_DEV_RESET_RESULT) as BrowserResetOutcome : undefined
+          unbindDevelopmentBrowser = bindDevelopmentBrowserReset(resetProfile, inherited[DEV_RESET_NONCE]!, outcome)
+        }
         const recovery = await recoverInterruptedOperations(CONTENT_DIR, getDb())
         await recoverNoteImport(CONTENT_DIR, getDb())
         await recoverNoteBatch(CONTENT_DIR, getDb())
@@ -130,7 +140,7 @@ export function serverPlugin(): Plugin {
           const method = req.method ?? 'GET'
           const pathname = new URL(url).pathname
           const exportControl = isOnlineExportControl(method, pathname)
-          const streamedRequest = exportControl || (method === 'POST' && pathname === MIGRATION_SETUP_PATH)
+          const streamedRequest = exportControl || isBrowserResetControl(method, pathname) || (method === 'POST' && pathname === MIGRATION_SETUP_PATH)
           const disconnect = new AbortController()
           const abort = () => { if (!res.writableFinished) disconnect.abort() }
           if (streamedRequest) res.once('close', abort)
@@ -150,9 +160,11 @@ export function serverPlugin(): Plugin {
           }
           const init: RequestInit & { duplex?: 'half' } = { method, headers, body, signal: disconnect.signal }
           if (body instanceof ReadableStream) init.duplex = 'half'
-          const fetchRes = await app.fetch(new Request(url, init))
+          const fetchRes = await app.fetch(new Request(url, init), { outgoing: res })
           res.statusCode = fetchRes.status
-          fetchRes.headers.forEach((v, k) => res.setHeader(k, v))
+          fetchRes.headers.forEach((v, k) => { if (k !== 'set-cookie') res.setHeader(k, v) })
+          const cookies = fetchRes.headers.getSetCookie()
+          if (cookies.length) res.setHeader('Set-Cookie', cookies)
           if (fetchRes.body && (exportControl || fetchRes.headers.get('content-type')?.startsWith('application/x-ndjson'))) {
             // Preserve progress framing and cancel the Fetch stream when
             // Playwright or a local browser disconnects from Vite.
@@ -190,6 +202,7 @@ export function serverPlugin(): Plugin {
         let removeShutdown = () => {}
         server.close = () => closing ??= (async () => {
           stopping = true
+          unbindDevelopmentBrowser?.()
           instanceWriteBarrier.closeAdmission()
           stopLedgerMaintenance?.()
           // Include API maintenance requests that bypass the writer barrier.
@@ -213,6 +226,7 @@ export function serverPlugin(): Plugin {
           } : undefined)
           ?? installVaultWriterShutdownHandlers(writerOwnership, () => server.close())
       } catch (error) {
+        unbindDevelopmentBrowser?.()
         stopLedgerMaintenance?.()
         await stopOnlineExportServing()
         await waitForGitProcesses()

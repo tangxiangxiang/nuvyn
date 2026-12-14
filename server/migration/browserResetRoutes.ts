@@ -9,6 +9,7 @@ import { findSessionById } from '../auth/session.js'
 import { AuthServiceError } from '../auth/service.js'
 import { servingMasterKeySource } from '../storageLayout.js'
 import { BrowserResetPreparation } from './browserResetPreparation.js'
+import { handleDevelopmentBrowserReset } from './devResetBrowser.js'
 import { cutoverJournalExists } from './cutoverJournal.js'
 import { checkBrowserRestorePaths } from './cutover.js'
 import { MigrationError, requireMigration } from './errors.js'
@@ -61,6 +62,10 @@ export function createBrowserResetRoutes(getConfiguration: () => Configuration |
       requireMigration(auth && user && session && valid(), 'auth-session-required')
       if (request.method !== 'GET' && (!checkCsrfHeaders(request.headers, request.method, auth.config).ok
         || !auth.config.allowedOrigins.includes(request.headers.get('origin') ?? ''))) return fail('csrf-origin-mismatch', 403)
+      if (!deps) {
+        const development = await handleDevelopmentBrowserReset(c, auth, { user, session })
+        if (development) return development
+      }
       requireMigration(deps, 'reset-unsupported-storage')
       requireResetSetupToken(deps.env)
       const { target, env } = deps
