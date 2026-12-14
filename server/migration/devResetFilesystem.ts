@@ -8,10 +8,10 @@ import { separateRoots } from './inventory.js'
 
 const run = promisify(execFile)
 
-// POSIX supervision is only the preliminary gate. The profile and
-// cutover must still verify the actual local filesystem and permissions.
+// Platform support is only the preliminary gate. The profile, launcher
+// and cutover must still verify the actual local filesystem and permissions.
 export function supportedDevelopmentReset() {
-  return !!process.getuid?.() && (process.platform === 'linux' || process.platform === 'darwin')
+  return process.platform === 'win32' || (!!process.getuid?.() && (process.platform === 'linux' || process.platform === 'darwin'))
 }
 
 function pathKey(filename: string) {

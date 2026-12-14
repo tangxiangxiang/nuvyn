@@ -49,11 +49,6 @@ type Intent = { version: 1; id: string; project: string; root: string; superviso
   owner: number; session: number; sourceProof: string; setupProof: string; previousPairing: string; previousHistory: string; handoff?: 'browser' }
 type Prepared = { id: string; sourceProof: string; checkpoint: { seal: string; database: string; pairing: string; history: string }; candidateSeal: string; nextPairing: string; nextHistory: string; nextMasterKey?: string }
 
-function windowsFixture(root: string, env: NodeJS.ProcessEnv) {
-  return process.platform === 'win32' && env.NUVYN_DEV_RESET_WINDOWS_TEST === '1' && path.basename(root) === 'profile'
-    && /^nuvyn-supervisor-smoke-[A-Za-z0-9]+$/.test(path.basename(path.dirname(root)))
-}
-
 const readControl = (p: DevelopmentResetProfile, name: string, limit: number) =>
   process.platform === 'win32' ? readWindowsResetRecord(p.control, name, limit) : readRestoreRecord(p.control, name, limit)
 const publishControl = (p: DevelopmentResetProfile, name: string, value: string) =>
@@ -76,7 +71,7 @@ async function verifyActivePaths(p: DevelopmentResetProfile, tree = false) {
 export async function initializeDevelopmentProfileEnvironment(env: NodeJS.ProcessEnv, project: string,
   acquireWindowsControl: (control: string) => Promise<void>): Promise<NodeJS.ProcessEnv> {
   const root = readCanonicalEnv(env, DEV_RESET_ROOT)
-  requireMigration(root && (supportedDevelopmentReset() || windowsFixture(root, env))
+  requireMigration(root && supportedDevelopmentReset()
     && path.resolve(root) === root && path.dirname(root) !== root, 'dev-reset-platform-unverified')
   separateDevelopmentRoots(root, project)
   const windows = process.platform === 'win32'
@@ -112,7 +107,7 @@ export async function initializeDevelopmentProfileEnvironment(env: NodeJS.Proces
 export async function resolveDevelopmentResetProfile(env: NodeJS.ProcessEnv, project: string): Promise<DevelopmentResetProfile | undefined> {
   const root = readCanonicalEnv(env, DEV_RESET_ROOT)
   if (!root) return
-  requireMigration(supportedDevelopmentReset() || windowsFixture(root, env), 'dev-reset-platform-unverified')
+  requireMigration(supportedDevelopmentReset(), 'dev-reset-platform-unverified')
   requireMigration(root === path.resolve(root) && path.dirname(root) !== root && await realpath(project) === project,
     'dev-reset-profile-invalid')
   separateDevelopmentRoots(root, project)

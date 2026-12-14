@@ -67,7 +67,7 @@ function start(port: number, resetProfile = doReset, interrupt?: string, replay?
   const child = fork(entry, [appRoot, '--config', path.join(repo, 'vite.config.ts'), '--host', '127.0.0.1',
     '--port', String(port), '--strictPort'], {
     cwd: root, execArgv: ['--import', loader], silent: true,
-    env: { ...fixtureEnv, ...(resetProfile && windowsReset ? { NUVYN_DEV_RESET_WINDOWS_TEST: '1' }
+    env: { ...fixtureEnv, ...(resetProfile && windowsReset ? {}
       : { VAULT_DIR: targets.vault, NUVYN_E2E_DB_PATH: path.join(targets.data, 'nuvyn.db'), NUVYN_MIGRATION_WORK_DIR: targets.work }),
       NUVYN_SETUP_TOKEN: setupToken, NUVYN_PUBLIC_ORIGIN: origin,
       ...(resetProfile ? { NUVYN_DEV_RESET_ROOT: profileRoot, ...(!useBrowser && !useHttp
