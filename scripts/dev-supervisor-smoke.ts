@@ -123,7 +123,10 @@ try {
   if (useBrowser) {
     const { chromium } = await import('@playwright/test')
     browser = await chromium.launch({ executablePath: process.env.NUVYN_CHROMIUM_PATH || undefined })
-    page = await browser.newPage()
+    // Own the context explicitly: browser.newPage() creates a one-page
+    // context that is closed together with the original tab.
+    const context = await browser.newContext()
+    page = await context.newPage()
     await page.goto(app.origin + '/setup')
     await page.locator('#setup-token').fill(setupToken)
     await page.locator('#setup-username').fill('supervisor-lab')

@@ -213,12 +213,17 @@ function provisionPrivateWindowsLab(base: string) {
     [IO.Directory]::SetAccessControl($path, $acl)
     $actual = [IO.Directory]::GetAccessControl($path)
     $rules = $actual.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
-    if (-not $actual.AreAccessRulesProtected -or $actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value
-      -or $rules.Count -ne 2) { throw 'Private DACL or Owner not verified' }
+    $owner = $actual.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if (-not $actual.AreAccessRulesProtected -or $owner -ne $sid.Value -or $rules.Count -ne 2) {
+      throw 'Private DACL or Owner not verified'
+    }
     foreach ($rule in $rules) {
-      if ($rule.IsInherited -or $rule.AccessControlType -ne 'Allow' -or $rule.FileSystemRights -ne 'FullControl'
-        -or $rule.InheritanceFlags -ne $inherit -or $rule.IdentityReference.Value -notin @($sid.Value, 'S-1-5-18')) {
-        throw 'Unexpected ACL rule'
+      $approved = $rule.IdentityReference.Value -in @($sid.Value, 'S-1-5-18')
+      if (-not $approved -or $rule.IsInherited -or $rule.InheritanceFlags -ne $inherit) {
+        throw 'Unexpected ACL principal or inheritance'
+      }
+      if ($rule.AccessControlType -ne 'Allow' -or $rule.FileSystemRights -ne 'FullControl') {
+        throw 'Unexpected ACL permissions'
       }
     }
     [Console]::WriteLine('NTFS private owner and SYSTEM DACL verified')`

@@ -301,3 +301,14 @@ query string. New Owner creation in Chromium still needs a passing native
 run. Windows stopped at a separate offline migration test timeout before
 reaching the selector probe. The selector now runs independently after
 successful installation, without masking other failures.
+
+[CI #595](https://github.com/tangxiangxiang/nuvyn/actions/runs/49202076496):
+the browser successfully reached Setup on Linux and APFS; the harness then
+tried to reopen a tab in Playwright's single-page convenience context.
+It now owns a context explicitly so that closing one tab leaves the cookies
+and browser isolation in place for the replacement tab. The Windows
+migration suite passed, and that runner reached the independent selector
+probe. Windows PowerShell 5.1 rejected the probe's line-leading Boolean
+operators before the ACL could be installed. The same ACL checks now use
+complete conditions. No platform gate or product reset safety assertion
+was changed.
