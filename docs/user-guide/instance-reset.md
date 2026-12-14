@@ -41,7 +41,14 @@ node --import tsx scripts/check-reset-storage.ts '.\src\content' '.\data'
 
 只需提供以 `[nuvyn] instance-reset Windows storage` 开头的一行。字段依次为存储范围、阶段、
 对象类型、原因、主体类别、权限来源、写入权限掩码、异常类型和 HRESULT。超时或启动失败会单独标明。
-`outside-writer` 表示发现其他主体的写入授权。保留现场，避免递归修改权限。
+在固定本地 NTFS 上，Vault 和 Data 可以从父目录继承账户 SID 或 Authenticated Users
+的普通修改权限（Modify）。这类目录无须执行权限修复。重置控制目录仍要求私有 ACL。
+服务停止后，重置会锁定两棵目录树的待删除对象，核对文件身份和内容，并通过同一句柄删除。
+如果遇到 `reset-windows-handle-unavailable`，请关闭占用文件的程序，确认系统允许 Windows PowerShell
+运行本地句柄检查，再正常启动以继续已确认的事务。
+
+`outside-writer` 表示发现不支持的权限，例如外部主体的显式写入、删除子项、修改 ACL 或接管所有权。
+此诊断不表示已有进程正在写入。保留现场，避免递归修改权限。
 
 如果日志显示 `root-acl root outside-writer … inherited`，且当前账户独占本项目默认的
 `src/content` 和 `data`，可以停止服务和外部写入，确认已有独立备份，再由原运行账户执行：

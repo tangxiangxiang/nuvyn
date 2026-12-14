@@ -30,8 +30,7 @@ function AssertAccess($acl, $directory, $root) {
     $script:principalKind = PrincipalKind $owner
     Reject 'unexpected-owner'
   }
-  # OWNER RIGHTS applies to the owner just checked. Ordinary groups may
-  # read/execute, but may never modify content, delete or change security.
+  # OWNER RIGHTS applies to the owner just checked.
   foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
     if ($rule.AccessControlType -ne 'Allow' -or
         ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
@@ -45,6 +44,12 @@ function AssertAccess($acl, $directory, $root) {
 
 const fixedNtfs = `${windowsStorageChecks}
 function OutsideWriter($rule, $writes, $root) {
+  # An inherited account grant is not evidence of an active writer.
+  # Only allow ordinary Modify or less. Never allow DELETE_CHILD, ownership
+  # or DACL changes. Offline deletion pins and verifies both inventories.
+  $value = $rule.IdentityReference.Value
+  if ($rule.IsInherited -and ($writes -band (-bnot 0x00010116)) -eq 0 -and
+      ($value -eq 'S-1-5-11' -or $rule.IdentityReference.IsAccountSid())) { return }
   $script:principalKind = PrincipalKind $rule.IdentityReference.Value
   $script:origin = if ($rule.IsInherited) { 'inherited' } else { 'explicit' }
   $script:mask = $writes
@@ -57,7 +62,7 @@ AssertTree $env:NUVYN_RESET_DATA_PROBE
 `
 
 /** In-place reset keeps the mount roots, but never traverses nested mounts,
- * network volumes, reparse points or storage writable by another principal. */
+ * network volumes or reparse points. Control ACLs are checked separately. */
 export async function assertLocalResetStorage(vault: string, data: string) {
   for (const root of [vault, data]) {
     requireMigration(path.resolve(root) === root && path.dirname(root) !== root

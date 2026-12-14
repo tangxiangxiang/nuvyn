@@ -3,6 +3,7 @@ import type { BigIntStats } from 'node:fs'
 import path from 'node:path'
 import { copyOrHash, safeName, sameStat, scan, type Node } from '../migration/inventory.js'
 import { requireMigration } from '../migration/errors.js'
+import { openWindowsResetHandles } from './windowsDelete.js'
 
 type Identity = [device: string, inode: string, birth: string]
 type Directory = { name: string; kind: 'directory'; id: Identity; retain?: true }
@@ -63,13 +64,17 @@ export async function captureOwnedResetTree(root: string, own: (name: string, ki
  * The caller must hold active writer leases and a durable Deleting intent. */
 export async function deleteOwnedResetTree(tree: ResetTree, retain: (name: string, kind: Node['kind']) => boolean,
   signal: AbortSignal, removed?: (name: string) => Promise<void>): Promise<void> {
-  return (await validateResetRemainder(tree, retain, signal))(removed)
+  const handles = process.platform === 'win32' ? openWindowsResetHandles(signal) : undefined
+  try {
+    await (await validateResetRemainder(tree, retain, signal, handles))(removed)
+  } finally { await handles?.close() }
 }
 
 /** Both stores can be checked before any planned changes in either store. */
 export async function validateResetRemainder(tree: ResetTree, retain: (name: string, kind: Node['kind']) => boolean,
-  signal: AbortSignal) {
+  signal: AbortSignal, handles?: ReturnType<typeof openWindowsResetHandles>) {
   await directoryAt(tree.root, tree.generation)
+  await handles?.keep(tree.root, tree.generation)
   const planned = new Map<string, Owned>()
   for (const entry of tree.entries) {
     safeName(entry.name)
@@ -94,7 +99,8 @@ export async function validateResetRemainder(tree: ResetTree, retain: (name: str
     requireMigration(same(identity(node.stat), wanted.id), 'reset-storage-identity-changed')
     if (process.platform !== 'win32') requireMigration(node.stat.uid === BigInt(process.getuid!()) && (node.stat.mode & 0o022n) === 0n,
       'reset-storage-owner-unverified')
-    if (wanted.kind === 'file') {
+    if (handles) await handles.pin(path.join(tree.root, node.name), wanted)
+    else if (wanted.kind === 'file') {
       const current = await copyOrHash(tree.root, node, signal)
       requireMigration(current.size === wanted.size && current.sha256 === wanted.sha256, 'reset-storage-content-changed')
     }
@@ -111,11 +117,13 @@ export async function validateResetRemainder(tree: ResetTree, retain: (name: str
       requireMigration(same(identity(stat), planned.get(node.name)!.id)
         && (node.kind === 'directory' ? stat.isDirectory() : stat.isFile() && sameStat(stat, node.stat)),
         'reset-storage-identity-changed')
-      if (node.kind === 'directory') {
-        const plannedDirectory = planned.get(node.name) as Directory
-        if (plannedDirectory.retain) continue
-        await rmdir(target)
-      } else await unlink(target)
+      const wanted = planned.get(node.name)!
+      if (wanted.kind === 'directory' && wanted.retain) continue
+      if (process.platform === 'win32') {
+        requireMigration(handles, 'reset-windows-handle-unavailable')
+        await handles.remove(target, node.kind)
+      } else if (node.kind === 'directory') await rmdir(target)
+      else await unlink(target)
       await removed?.(node.name)
     }
   }

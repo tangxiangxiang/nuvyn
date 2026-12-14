@@ -32,8 +32,8 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const parent = process.platform === 'win32' ? os.homedir() : process.env.NUVYN_SUPERVISOR_SMOKE_TMP ?? os.tmpdir()
 const root = await mkdtemp(path.join(await realpath(parent), 'nuvyn-reset-http-'))
 const browserFlow = process.argv.includes('--browser')
-const exerciseRepair = process.platform === 'win32' && browserFlow
-const storageParent = exerciseRepair ? path.join(root, 'synthetic-project') : root
+const inheritedFixture = process.platform === 'win32' && browserFlow
+const storageParent = inheritedFixture ? path.join(root, 'synthetic-project') : root
 const vault = path.join(storageParent, 'vault')
 const data = path.join(storageParent, 'data')
 const fault = process.argv.find(arg => arg.startsWith('--fault='))?.slice(8)
@@ -76,7 +76,9 @@ async function awaitState(app: ReturnType<typeof start>, check: () => Promise<bo
   throw new Error(app.logs())
 }
 const req = (target: string, init?: RequestInit) => fetch(origin + target, {
-  ...init, signal: AbortSignal.timeout(target === MIGRATION_OWNER_RESET_PATH ? 125_000 : 6000),
+  // Complete export includes real scrypt, SQLite and Git work on hosted runners.
+  ...init, signal: AbortSignal.timeout(target === MIGRATION_OWNER_RESET_PATH ? 125_000
+    : target === MIGRATION_EXPORT_PATH ? 60_000 : 6000),
 })
 const json = (value: object, headers: Record<string, string> = {}): RequestInit =>
   ({ method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(value) })
@@ -199,7 +201,7 @@ try {
     console.log('Windows inherited project ACL, token: ' + role)
     if (process.argv.includes('--require-standard-user')) assert.equal(role, 'standard')
   }
-  if (exerciseRepair) await mkdir(storageParent)
+  if (inheritedFixture) await mkdir(storageParent)
   await mkdir(exportWork, { mode: 0o700 })
   // Use the same supervised API fixture for seeding and package validation
   // on every platform. Only the browser scenario needs the full UI graph.
@@ -263,23 +265,22 @@ try {
   const vaultIdentity = (await lstat(vault, { bigint: true })).ino
   const dataIdentity = (await lstat(data, { bigint: true })).ino
   const originalPair = await readFile(path.join(vault, '.nuvyn/storage-identity.json'), 'utf8')
-  if (exerciseRepair) {
-    step = 'repair inherited Modify from unresolved SIDs and Authenticated Users'
+  let storageAcl: string[] = []
+  const readAcl = (dir: string) => fixturePowerShell('[IO.Directory]::GetAccessControl($file).Sddl', dir)
+  if (inheritedFixture) {
+    step = 'accept inherited Modify from unresolved SIDs and Authenticated Users'
     const parentAcl = fixturePowerShell(`
       $acl = [IO.Directory]::GetAccessControl($file)
-      foreach ($value in @('S-1-5-21-111-222-333-101','S-1-5-21-111-222-333-102','S-1-5-21-111-222-333-103','S-1-5-11')) {
+      foreach ($value in @('S-1-5-21-111-222-333-101','S-1-5-21-111-222-333-102','S-1-5-21-111-222-333-103','S-1-5-21-111-222-333-104','S-1-5-11')) {
         $subject = [Security.Principal.SecurityIdentifier]::new($value)
         $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($subject, 'Modify', 'ContainerInherit, ObjectInherit', 'InheritOnly', 'Allow'))
       }
       [IO.Directory]::SetAccessControl($file, $acl)
       [IO.Directory]::GetAccessControl($file).Sddl
     `, storageParent)
-    await assert.rejects(assertLocalResetStorage(vault, data), { code: 'reset-windows-filesystem-unverified' })
-    await repairInheritedStorageAccess(vault, data)
+    storageAcl = [parentAcl, readAcl(vault), readAcl(data)]
     await assertLocalResetStorage(vault, data)
-    assert.ok(parentAcl === fixturePowerShell('[IO.Directory]::GetAccessControl($file).Sddl', storageParent))
-    assert.equal(await readFile(path.join(vault, '.nuvyn/storage-identity.json'), 'utf8'), originalPair)
-    console.log('Windows inherited Modify repaired, parent ACL and storage identity preserved')
+    console.log('Windows inherited Modify accepted without repair')
   }
   app = start(undefined, fault)
   let atFault: Promise<void> | undefined
@@ -472,6 +473,24 @@ try {
   }
   step = 'restore and independently verify a fresh export'
   await stop(app)
+  if (inheritedFixture) {
+    assert.deepEqual([storageParent, vault, data].map(readAcl), storageAcl)
+    step = 'test optional repair separately after reset'
+    const freshPair = await readFile(path.join(vault, '.nuvyn/storage-identity.json'), 'utf8')
+    fixturePowerShell(`
+      $acl = [IO.Directory]::GetAccessControl($file)
+      $subject = [Security.Principal.SecurityIdentifier]::new('S-1-5-11')
+      $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($subject, 'DeleteSubdirectoriesAndFiles', 'ContainerInherit, ObjectInherit', 'InheritOnly', 'Allow'))
+      [IO.Directory]::SetAccessControl($file, $acl)
+    `, storageParent)
+    const unsafeAcl = readAcl(storageParent)
+    await assert.rejects(assertLocalResetStorage(vault, data), { code: 'reset-windows-filesystem-unverified' })
+    await repairInheritedStorageAccess(vault, data)
+    await assertLocalResetStorage(vault, data)
+    assert.equal(readAcl(storageParent), unsafeAcl)
+    assert.equal(await readFile(path.join(vault, '.nuvyn/storage-identity.json'), 'utf8'), freshPair)
+    step = 'restore and independently verify a fresh export'
+  }
   const staging = path.join(root, 'restore')
   await mkdir(staging, { mode: 0o700 })
   const key = Buffer.from(packagePassword)

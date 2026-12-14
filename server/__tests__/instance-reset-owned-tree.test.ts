@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -47,6 +47,29 @@ describe('owned in-place reset inventory', () => {
     await writeFile(path.join(root, 'inbox/note.md'), '# New!')
     await expect(deleteOwnedResetTree(state, retained, signal)).rejects.toThrow('reset-storage-content-changed')
   })
+
+  it.runIf(process.platform === 'win32')('blocks changes to pending files and directories during deletion', async () => {
+    const { root, base } = await fixture()
+    const note = path.join(root, 'inbox/note.md')
+    await writeFile(path.join(root, 'z.md'), 'first')
+    const tree = await captureOwnedResetTree(root, name => retained(name) ? 'retain'
+      : name === '.nuvyn' ? 'container' : 'owned', signal)
+    const writer = await open(note, 'r+')
+    try {
+      await expect(deleteOwnedResetTree(tree, retained, signal)).rejects.toThrow('reset-windows-handle-unavailable')
+      expect(await readFile(path.join(root, 'z.md'), 'utf8')).toBe('first')
+    } finally { await writer.close() }
+    let attempted = false
+    await deleteOwnedResetTree(tree, retained, signal, async name => {
+      if (name !== 'z.md') return
+      attempted = true
+      await expect(rename(root, path.join(base, 'other'))).rejects.toThrow()
+      await expect(rename(path.join(root, 'inbox'), path.join(root, 'other'))).rejects.toThrow()
+      await expect(rename(note, path.join(root, 'replacement'))).rejects.toThrow()
+      await expect(writeFile(note, 'new')).rejects.toThrow()
+    })
+    expect(attempted).toBe(true)
+  }, 20_000)
 
   it('cannot replay into a newly created storage root or a different checkout', async () => {
     const { base, root, state } = await fixture()

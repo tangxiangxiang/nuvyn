@@ -72,4 +72,4 @@ it('binds both roots and current Owner and rejects unrelated data without changi
     await expect(recoverInPlaceReset(job, signal)).resolves.toMatchObject({ phase: 'completed' })
     expect(await readFile(note, 'utf8')).toBe('# After reset')
   } finally { if (db.open) db.close(); await lease.release() }
-})
+}, process.platform === 'win32' ? 30_000 : undefined)
