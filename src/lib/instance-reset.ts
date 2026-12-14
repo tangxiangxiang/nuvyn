@@ -38,13 +38,23 @@ export async function prepareInstanceReset(ownerPassword: string, signal: AbortS
 }
 
 export async function activateInstanceReset(id: string, signal: AbortSignal): Promise<void> {
-  const response = await checked(await authFetch(MIGRATION_OWNER_RESET_PATH, {
+  const response = await authFetch(MIGRATION_OWNER_RESET_PATH, {
     method: 'PUT', signal, headers: { 'Content-Type': 'application/json', 'X-Nuvyn-Reset-Id': id }, body: '{}',
-  }))
-  if (response.status !== 202) throw new InstanceMigrationError('reset-failed')
+  })
+  try {
+    await checked(response)
+    if (response.status !== 202) throw new InstanceMigrationError('reset-failed')
+  } catch (error) {
+    if (response.headers.get('X-Nuvyn-Reset-Reservation') !== 'released'
+      && error instanceof InstanceMigrationError
+      && !['reset-restart-required', 'reset-plan-stale', 'reset-in-progress'].includes(error.code)) {
+      await cancelInstanceReset(id).catch(() => {})
+    }
+    throw error
+  }
 }
 
-export async function cancelInstanceReset(id: string): Promise<void> {
+async function cancelInstanceReset(id: string): Promise<void> {
   await checked(await authFetch(MIGRATION_OWNER_RESET_PATH, {
     method: 'PUT', keepalive: true, headers: {
       'Content-Type': 'application/json', 'X-Nuvyn-Reset-Id': id, 'X-Nuvyn-Reset-Cancel': '1',

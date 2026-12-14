@@ -4,7 +4,7 @@ import { NButton, NInput, NModal } from 'naive-ui'
 import { useI18n } from '../../composables/useI18n'
 import { InstanceMigrationError } from '../../lib/instance-migration'
 import {
-  activateInstanceReset, cancelInstanceReset, checkResetOutcome, getInstanceResetStatus,
+  activateInstanceReset, checkResetOutcome, getInstanceResetStatus,
   prepareInstanceReset, type ResetAvailability,
 } from '../../lib/instance-reset'
 
@@ -65,7 +65,6 @@ async function submit() {
     try { await activateInstanceReset(id, lifetime.signal) }
     catch (failure) {
       if (failure instanceof InstanceMigrationError && failure.code !== 'reset-restart-required') {
-        await cancelInstanceReset(id).catch(() => {})
         operation.value = ''
         throw failure
       }

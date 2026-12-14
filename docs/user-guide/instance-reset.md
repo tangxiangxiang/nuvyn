@@ -32,6 +32,17 @@ Docker 的挂载和卷、项目自身 Git 仓库、宿主环境变量以及外�
 
 ### Windows 权限诊断
 
+遇到 `reset-windows-filesystem-unverified` 时，在启动服务的同一普通账户下进入项目目录，
+将参数替换为实际 Vault 和 Data 目录（数据库所在目录），执行只读检查。
+
+~~~powershell
+node --import tsx scripts/check-reset-storage.ts '.\src\content' '.\data'
+~~~
+
+只需提供以 `[nuvyn] instance-reset Windows storage` 开头的一行。字段依次为存储范围、阶段、
+对象类型、原因、主体类别、权限来源、写入权限掩码、异常类型和 HRESULT。超时或启动失败会单独标明。
+`outside-writer` 表示发现其他主体的写入授权。保留现场，避免递归修改权限。
+
 如果网页返回 `dev-reset-windows-acl-unverified`，保留运行 `npm run dev` 的终端中以
 `[nuvyn] instance-reset Windows ACL` 开头的一行。它记录检查阶段、失败原因、异常类型和 HRESULT，
 省略路径、账号 SID 和应用数据。

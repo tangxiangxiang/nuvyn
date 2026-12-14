@@ -19,13 +19,17 @@ import { checkDatabase } from '../server/migration/database.js'
 import { stageRestorePackage, verifyPackage } from '../server/migration/package.js'
 import { createCanonicalEmptyBoardScene } from '../shared/boardProtocol.js'
 import { verifyWindowsResetDirectory } from '../server/instanceReset/windowsControl.js'
+import { assertLocalResetStorage } from '../server/instanceReset/platform.js'
 import { resetControlPath } from '../server/instanceReset/paths.js'
 import { DEV_STOP, DEV_RESET_TEST_BARRIER } from '../server/devSupervisorLifecycle.js'
 import { ensureRepo } from '../server/history/repo.js'
 import { MIGRATION_EXPORT_PATH, MIGRATION_OWNER_RESET_PATH, MIGRATION_RESTORE_STATUS_PATH } from '../shared/instanceMigration.js'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const root = await mkdtemp(path.join(await realpath(process.env.NUVYN_SUPERVISOR_SMOKE_TMP ?? os.tmpdir()), 'nuvyn-reset-http-'))
+// A normal Windows checkout inherits from the user's profile. Hosted runner
+// scratch volumes can grant write access to every authenticated user.
+const parent = process.platform === 'win32' ? os.homedir() : process.env.NUVYN_SUPERVISOR_SMOKE_TMP ?? os.tmpdir()
+const root = await mkdtemp(path.join(await realpath(parent), 'nuvyn-reset-http-'))
 const vault = path.join(root, 'vault')
 const data = path.join(root, 'data')
 const browserFlow = process.argv.includes('--browser')
@@ -68,7 +72,9 @@ async function awaitState(app: ReturnType<typeof start>, check: () => Promise<bo
   }
   throw new Error(app.logs())
 }
-const req = (target: string, init?: RequestInit) => fetch(origin + target, { ...init, signal: AbortSignal.timeout(6000) })
+const req = (target: string, init?: RequestInit) => fetch(origin + target, {
+  ...init, signal: AbortSignal.timeout(target === MIGRATION_OWNER_RESET_PATH ? 125_000 : 6000),
+})
 const json = (value: object, headers: Record<string, string> = {}): RequestInit =>
   ({ method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(value) })
 const auth = (response: Response) => response.headers.getSetCookie()[0]?.split(';')[0] ?? ''
@@ -93,14 +99,19 @@ async function resetAuthenticated(cookie: string) {
   return { id, receipt, generation }
 }
 
+function fixturePowerShell(script: string, file: string) {
+  const exe = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  const source = "$ErrorActionPreference = 'Stop'\n$file = $env:NUVYN_ACL_FIXTURE_FILE\n" + script
+  return execFileSync(exe, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(source, 'utf16le').toString('base64')], {
+    env: { ...safeEnv, NUVYN_ACL_FIXTURE_FILE: file }, timeout: 30_000, encoding: 'utf8',
+  }).trim()
+}
+
 async function verifyWindowsControlAcl(control: string) {
   const probe = path.join(control, 'synthetic-acl-probe')
   await writeFile(probe, 'fixture', { flag: 'wx' })
   const change = (outside: boolean) => {
-    const exe = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     const script = [
-      "$ErrorActionPreference = 'Stop'",
-      '$file = $env:NUVYN_ACL_FIXTURE_FILE',
       '$acl = [IO.File]::GetAccessControl($file)',
       '$acl.SetAccessRuleProtection($true, $true)',
       ...(outside ? [
@@ -109,9 +120,7 @@ async function verifyWindowsControlAcl(control: string) {
       ] : []),
       '[IO.File]::SetAccessControl($file, $acl)',
     ].join('\n')
-    execFileSync(exe, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
-      env: { ...safeEnv, NUVYN_ACL_FIXTURE_FILE: probe }, timeout: 30_000,
-    })
+    fixturePowerShell(script, probe)
   }
   try {
     change(false)
@@ -177,7 +186,16 @@ async function exportDuringReset(Cookie: string) {
 }
 
 try {
-  if (process.platform === 'win32') await verifyWindowsResetDirectory(root, true)
+  if (process.platform === 'win32') {
+    const role = fixturePowerShell(`
+      $acl = [IO.Directory]::GetAccessControl($file)
+      if ($acl.AreAccessRulesProtected -or !($acl.Access | Where-Object { $_.IsInherited })) { throw 'Expected inheritance' }
+      $user = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+      if ($user.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { 'elevated' } else { 'standard' }
+    `, root)
+    console.log('Windows inherited project ACL, token: ' + role)
+    if (process.argv.includes('--require-standard-user')) assert.equal(role, 'standard')
+  }
   await mkdir(exportWork, { mode: 0o700 })
   // Use the same supervised API fixture for seeding and package validation
   // on every platform. Only the browser scenario needs the full UI graph.
@@ -260,14 +278,46 @@ try {
   const first = await exportAndVerify(session, 'before-reset.nuvyn')
   step = 'reset authorization and unknown-file protection'
   if (process.platform === 'win32') {
-    // Simulate interruption between mkdir and ACL provisioning. The parent
-    // is private, but this leftover directory has an inherited DACL.
+    // Simulate interruption between mkdir and private ACL provisioning.
     await mkdir(resetControlPath(data), { mode: 0o700 })
   }
   const prepare = (ownerPassword: string, confirmation: string) =>
     req(MIGRATION_OWNER_RESET_PATH, json({ ownerPassword, confirmation }, { Cookie: session }))
   assert.equal((await prepare(password, 'reset')).status, 400)
   assert.equal((await prepare('wrong-password', 'RESET')).status, 401)
+  if (process.platform === 'win32' && !fault) {
+    step = 'reject a writable synthetic directory before authorizing deletion'
+    const probe = path.join(data, 'acl-fixture')
+    await mkdir(probe)
+    try {
+      await assertLocalResetStorage(vault, data)
+      fixturePowerShell(`
+        $acl = [IO.Directory]::GetAccessControl($file)
+        $users = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($users, 'ReadAndExecute', 'Allow'))
+        $ownerRights = [Security.Principal.SecurityIdentifier]::new('S-1-3-4')
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($ownerRights, 'FullControl', 'Allow'))
+        [IO.Directory]::SetAccessControl($file, $acl)
+      `, probe)
+      await assertLocalResetStorage(vault, data)
+      fixturePowerShell(`
+        $acl = [IO.Directory]::GetAccessControl($file)
+        $users = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($users, 'CreateFiles', 'Allow'))
+        [IO.Directory]::SetAccessControl($file, $acl)
+      `, probe)
+      const ready = await prepare(password, 'RESET')
+      assert.equal(ready.status, 201)
+      const headers = { Cookie: session + '; ' + auth(ready), 'X-Nuvyn-Reset-Id': (await ready.json()).id }
+      const blocked = await req(MIGRATION_OWNER_RESET_PATH, { ...json({}, headers), method: 'PUT' })
+      assert.equal(blocked.status, 409)
+      assert.equal((await blocked.json()).code, 'reset-windows-filesystem-unverified')
+      assert.equal(blocked.headers.get('X-Nuvyn-Reset-Reservation'), 'released')
+      assert.match(app.logs(), /storage data descendant-acl directory outside-writer builtin-users explicit 0x00000002/)
+      assert.match(await readFile(path.join(vault, 'literature/reset-fixture.md'), 'utf8'), /Reset fixture/)
+      assert.ok((await req('/api/auth/status', { headers: { Cookie: session } }).then(r => r.json())).authenticated)
+    } finally { await rm(probe, { recursive: true }) }
+  }
   // A user-owned file outside the authorized inventory must stop the
   // request before a durable reset, without touching the original pair.
   const unknown = path.join(data, 'owner-backup.nuvyn')
@@ -284,6 +334,11 @@ try {
     })
     assert.equal(blocked.status, 409)
     assert.equal((await blocked.json()).code, 'reset-storage-unrecognized-entry')
+    assert.equal(blocked.headers.get('X-Nuvyn-Reset-Reservation'), 'released')
+    const replay = await req(MIGRATION_OWNER_RESET_PATH, {
+      ...json({}, { Cookie: session + '; ' + auth(ready), 'X-Nuvyn-Reset-Id': challenge.id }), method: 'PUT',
+    })
+    assert.equal((await replay.json()).code, 'reset-plan-stale')
     assert.equal(await readFile(unknown, 'utf8'), 'independent backup')
     assert.match(await readFile(path.join(vault, 'literature/reset-fixture.md'), 'utf8'), /Reset fixture/)
   } finally { await rm(unknown) }

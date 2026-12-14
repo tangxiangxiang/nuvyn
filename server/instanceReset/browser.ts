@@ -112,6 +112,7 @@ export async function handleInPlaceReset(c: Context, auth: AuthRuntime, owner: O
     } catch (error) {
       scope.active = false
       binding.reservation = undefined
+      c.header('X-Nuvyn-Reset-Reservation', 'released')
       throw error
     }
     instanceWriteBarrier.closeAdmission()

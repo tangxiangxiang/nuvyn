@@ -2,8 +2,9 @@ import { execFile } from 'node:child_process'
 import { lstat, realpath, readFile, statfs } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { MigrationError, requireMigration } from '../migration/errors.js'
+import { requireMigration } from '../migration/errors.js'
 import { parseDarwinMounts } from './darwinMounts.js'
+import { runWindowsProbe } from './windowsProbe.js'
 
 const run = promisify(execFile)
 
@@ -12,40 +13,44 @@ function within(root: string, subject: string) {
   return relative !== '' && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)
 }
 
-const fixedNtfs = `$ErrorActionPreference='Stop'
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$trust = @($sid, 'S-1-5-18', 'S-1-5-32-544')
-function Plain($name) {
-  if (([IO.File]::GetAttributes($name) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Reparse point' }
-}
-function Owned($name, $directory) {
-  if ($directory) { $acl = [IO.Directory]::GetAccessControl($name) }
-  else { $acl = [IO.File]::GetAccessControl($name) }
-  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trust) { throw 'Unexpected owner' }
-  foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
-    if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trust -and
-      ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0 -and
-      ([int64] $rule.FileSystemRights -band 0x000D0156) -ne 0) { throw 'Outside writer' }
+const fixedNtfs = `
+function PrepareRoot($target) { } # Business storage is always inspected read-only.
+function PrincipalKind($value) {
+  switch ($value) {
+    'S-1-1-0' { return 'everyone' }
+    'S-1-5-11' { return 'authenticated-users' }
+    'S-1-5-32-545' { return 'builtin-users' }
+    'S-1-3-0' { return 'creator-owner' }
+    default { return 'other' }
   }
 }
-foreach ($name in @($env:NUVYN_RESET_VAULT_PROBE, $env:NUVYN_RESET_DATA_PROBE)) {
-  $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($name))
-  if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS') { throw 'Not fixed NTFS' }
-  for ($p = [IO.DirectoryInfo]::new($name); $p; $p = $p.Parent) { Plain $p.FullName }
-  Owned $name $true
-  $dirs = [Collections.Generic.Stack[string]]::new()
-  $dirs.Push($name)
-  $seen = 0
-  while ($dirs.Count -ne 0) {
-    foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($dirs.Pop())) {
-      Plain $entry
-      if ((++$seen) -gt 100000) { throw 'Too many entries' }
-      $isDir = [IO.Directory]::Exists($entry)
-      Owned $entry $isDir
-      if ($isDir) { $dirs.Push($entry) }
+function AssertAccess($acl, $directory, $root) {
+  $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+  if ($owner -ne $sid.Value -and $owner -notin $trustedOwners) {
+    $script:principalKind = PrincipalKind $owner
+    Reject 'unexpected-owner'
+  }
+  # OWNER RIGHTS applies to the owner just checked. Ordinary groups may
+  # read/execute, but may never modify content, delete or change security.
+  foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+    if ($rule.AccessControlType -ne 'Allow' -or
+        ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
+    $principal = $rule.IdentityReference.Value
+    if ($principal -eq $sid.Value -or $principal -in $trustedOwners -or $principal -eq 'S-1-3-4') { continue }
+    $writes = [int]$rule.FileSystemRights -band 0x500D0156
+    if ($writes -ne 0) {
+      $script:principalKind = PrincipalKind $principal
+      $script:origin = if ($rule.IsInherited) { 'inherited' } else { 'explicit' }
+      $script:mask = $writes
+      Reject 'outside-writer'
     }
   }
-}`
+}
+$store = 'vault'
+AssertTree $env:NUVYN_RESET_VAULT_PROBE
+$store = 'data'
+AssertTree $env:NUVYN_RESET_DATA_PROBE
+`
 
 /** In-place reset keeps the mount roots, but never traverses nested mounts,
  * network volumes, reparse points or storage writable by another principal. */
@@ -60,13 +65,7 @@ export async function assertLocalResetStorage(vault: string, data: string) {
   }
   if (process.platform === 'win32') {
     requireMigration(/^[a-z]:\\/i.test(vault) && /^[a-z]:\\/i.test(data), 'reset-filesystem-unsupported')
-    try {
-      const exe = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-      await run(exe, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(fixedNtfs, 'utf16le').toString('base64')], {
-        timeout: 120_000, maxBuffer: 128 * 1024, windowsHide: true,
-        env: { ...process.env, NUVYN_RESET_VAULT_PROBE: vault, NUVYN_RESET_DATA_PROBE: data },
-      })
-    } catch (cause) { throw new MigrationError('reset-windows-filesystem-unverified', { cause }) }
+    await runWindowsProbe(fixedNtfs, { NUVYN_RESET_VAULT_PROBE: vault, NUVYN_RESET_DATA_PROBE: data })
     return
   }
   if (process.platform === 'linux') {
