@@ -34,6 +34,10 @@ let configuration: Deps | undefined
 let current: Job | undefined
 let latestResult: BrowserRestoreResult | undefined
 
+export function browserRestoreInProgress() {
+  return current !== undefined
+}
+
 export function startBrowserRestore(deps: Deps, result?: BrowserRestoreResult) {
   configuration = deps
   latestResult = result

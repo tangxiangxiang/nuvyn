@@ -3,7 +3,7 @@ import { assertJsonContentType, readBoundedBody } from '../apiBody.js'
 import type { AuthRuntime } from '../auth/runtime.js'
 import { findSessionById } from '../auth/session.js'
 import { instanceWriteBarrier } from '../migration/barrier.js'
-import { requireMigration } from '../migration/errors.js'
+import { MigrationError, requireMigration } from '../migration/errors.js'
 import { MIGRATION_OWNER_RESET_PATH } from '../../shared/instanceMigration.js'
 import type { Context } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
@@ -105,6 +105,7 @@ export async function handleInPlaceReset(c: Context, auth: AuthRuntime, owner: O
     requireMigration(!scope.active, 'reset-in-progress')
     scope.active = true
     try {
+      await config.availability()
       await persistResetAuthorization(config, auth.db, { id: scope.id, owner: owner.user }, check, signal)
     } catch (error) {
       scope.active = false
@@ -113,7 +114,8 @@ export async function handleInPlaceReset(c: Context, auth: AuthRuntime, owner: O
     }
     instanceWriteBarrier.closeAdmission()
   })
-  await config.restart(scope.id)
+  try { await config.restart(scope.id) }
+  catch (cause) { throw new MigrationError('reset-restart-required', { cause }) }
   return c.json({ id, result: 'reset-accepted' }, 202)
 }
 

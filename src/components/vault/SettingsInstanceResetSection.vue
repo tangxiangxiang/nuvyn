@@ -116,7 +116,7 @@ async function submit() {
       developmentId.value = id
       try { await activateDevelopmentReset(id, lifetime.signal) }
       catch (failure) {
-        if (failure instanceof InstanceMigrationError && failure.code !== 'dev-reset-in-progress') {
+        if (failure instanceof InstanceMigrationError && !['dev-reset-in-progress', 'reset-restart-required'].includes(failure.code)) {
           await cancelDevelopmentReset(id).catch(() => {})
           throw failure
         }

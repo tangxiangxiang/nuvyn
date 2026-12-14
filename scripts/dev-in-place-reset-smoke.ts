@@ -17,6 +17,7 @@ import { wrapDiaryDekWithMasterKey, unwrapDiaryDekWithMasterKey } from '../serve
 import { diaryLifeCrypto } from '../server/diaryAccess/lifeCrypto.js'
 import { stageRestorePackage, verifyPackage } from '../server/migration/package.js'
 import { createCanonicalEmptyBoardScene } from '../shared/boardProtocol.js'
+import { verifyWindowsResetDirectory } from '../server/migration/devResetWindows.js'
 import { DEV_STOP } from '../server/devSupervisorLifecycle.js'
 import { ensureRepo } from '../server/history/repo.js'
 import { MIGRATION_EXPORT_PATH, MIGRATION_OWNER_RESET_PATH, MIGRATION_RESTORE_STATUS_PATH } from '../shared/instanceMigration.js'
@@ -95,6 +96,7 @@ async function exportAndVerify(cookie: string, basename: string) {
 }
 
 try {
+  if (process.platform === 'win32') await verifyWindowsResetDirectory(root, true)
   await mkdir(exportWork, { mode: 0o700 })
   if (!browserFlow) {
     await mkdir(appRoot, { mode: 0o700 })
@@ -223,6 +225,27 @@ try {
     const installed = await req('/api/auth/setup', json({ bootstrapToken: '', username: 'fresh-owner', password }, { Cookie: receipt! }))
     assert.equal(installed.status, 201, await installed.clone().text())
     assert.ok(installed.headers.getSetCookie().some(value => value.startsWith('nuvyn-in-place-reset-receipt=;')))
+    const replacementAuth = auth(installed)
+    const setupStatus = await req('/api/auth/status', { headers: { Cookie: replacementAuth } })
+    const hint = setupStatus.headers.get('X-Nuvyn-Instance-Generation')
+    assert.ok(hint)
+    const repeatHeaders = { Cookie: replacementAuth, 'X-Nuvyn-Instance-Generation': hint }
+    const second = await req(MIGRATION_OWNER_RESET_PATH, json({ ownerPassword: password, confirmation: 'RESET' }, repeatHeaders))
+    assert.equal(second.status, 201, await second.clone().text())
+    const repeatedId = (await second.json()).id as string
+    const repeatedReceipt = auth(second)
+    const armedAgain = await req(MIGRATION_OWNER_RESET_PATH, {
+      ...json({}, { ...repeatHeaders, Cookie: replacementAuth + '; ' + repeatedReceipt, 'X-Nuvyn-Reset-Id': repeatedId }),
+      method: 'PUT',
+    })
+    assert.equal(armedAgain.status, 202, await armedAgain.clone().text())
+    await awaitState(app, async () => {
+      const outcome = await req(MIGRATION_RESTORE_STATUS_PATH, { headers: { 'X-Nuvyn-Restore-Id': repeatedId } })
+      return outcome.ok && (await outcome.json()).result === 'reset'
+    })
+    assert.notEqual((await req('/api/auth/status', { headers: { Cookie: repeatedReceipt } })).headers.get('X-Nuvyn-Instance-Generation'), hint)
+    assert.equal((await lstat(vault, { bigint: true })).ino, vaultIdentity)
+    assert.equal((await lstat(data, { bigint: true })).ino, dataIdentity)
   }
   await stop(app)
   const staging = path.join(root, 'restore')

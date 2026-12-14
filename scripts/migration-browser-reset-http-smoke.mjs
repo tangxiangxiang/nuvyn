@@ -120,11 +120,12 @@ try {
   if (mode === 'managed') {
     const importRoute = '/api/migration/restore'
     const staged = await request(importRoute, { method: 'POST', body: await openAsBlob(backupPath),
-      headers: { Cookie: newOwner, Origin: origin, 'Content-Type': 'application/octet-stream', 'X-Nuvyn-Package-Password': packagePassword } })
+      headers: { Cookie: newOwner, Origin: origin, 'X-Nuvyn-Instance-Generation': generation,
+        'Content-Type': 'application/octet-stream', 'X-Nuvyn-Package-Password': packagePassword } })
     assert.equal(staged.status, 200, await staged.clone().text())
     const report = await staged.json()
     const applied = await send(importRoute, { ownerPassword: replacement.password, confirmReplacement: true, externalWritersPaused: true },
-      { Cookie: newOwner, 'X-Nuvyn-Restore-Id': report.id }, 'PUT')
+      { Cookie: newOwner, 'X-Nuvyn-Instance-Generation': generation, 'X-Nuvyn-Restore-Id': report.id }, 'PUT')
     assert.equal(applied.status, 202, await applied.clone().text())
     await awaitOutcome(report.id, 'restored')
     const restored = await send('/api/auth/login', owner)

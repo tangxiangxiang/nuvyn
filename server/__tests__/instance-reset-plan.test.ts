@@ -20,6 +20,7 @@ afterEach(async () => { for (const root of cleanup.splice(0)) await rm(root, { r
 it('binds both roots and current Owner and rejects unrelated data without changing the source', async () => {
   const root = await mkdtemp(path.join(await realpath(os.tmpdir()), 'nuvyn-in-place-plan-'))
   cleanup.push(root)
+  if (process.platform === 'win32') await verifyWindowsResetDirectory(root, true)
   const checkout = path.join(root, 'checkout')
   const vault = path.join(checkout, 'vault')
   const data = path.join(checkout, 'data')

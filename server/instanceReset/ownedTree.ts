@@ -49,6 +49,8 @@ export async function captureOwnedResetTree(root: string, own: (name: string, ki
   const entries: Owned[] = []
   for (const node of nodes) {
     requireMigration(node.stat.dev === bound.dev, 'reset-storage-nested-mount')
+    if (process.platform !== 'win32') requireMigration(node.stat.uid === bound.uid && (node.stat.mode & 0o022n) === 0n,
+      'reset-storage-owner-unverified')
     const id = identity(node.stat)
     if (node.kind === 'directory') entries.push({ name: node.name, kind: 'directory', id, ...(containers.has(node.name) ? { retain: true } : {}) })
     else entries.push({ ...await copyOrHash(root, node, signal), id })
@@ -90,6 +92,8 @@ export async function validateResetRemainder(tree: ResetTree, retain: (name: str
   for (const node of nodes) {
     const wanted = planned.get(node.name)!
     requireMigration(same(identity(node.stat), wanted.id), 'reset-storage-identity-changed')
+    if (process.platform !== 'win32') requireMigration(node.stat.uid === BigInt(process.getuid!()) && (node.stat.mode & 0o022n) === 0n,
+      'reset-storage-owner-unverified')
     if (wanted.kind === 'file') {
       const current = await copyOrHash(tree.root, node, signal)
       requireMigration(current.size === wanted.size && current.sha256 === wanted.sha256, 'reset-storage-content-changed')

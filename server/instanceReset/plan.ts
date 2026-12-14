@@ -14,6 +14,7 @@ import { validateHistoryAtVault } from '../migration/snapshot.js'
 import { NUVYN_MASTER_KEY_FILE_NAME } from '../technicalNamespace.js'
 import { captureOwnedResetTree } from './ownedTree.js'
 
+import { assertLocalResetStorage } from './platform.js'
 import { RESET_CONTROL_DIR } from './paths.js'
 export { RESET_CONTROL_DIR } from './paths.js'
 const writer = '.nuvyn/vault-writer.json'
@@ -41,6 +42,7 @@ export async function planInPlaceReset(source: ResetSource, signal: AbortSignal)
   requireMigration(vault === await realpath(vault) && data === await realpath(data)
     && await realpath(path.join(data, DB_NAME)) === path.join(data, DB_NAME), 'reset-storage-unsafe-path')
   separateRoots(vault, data)
+  await assertLocalResetStorage(vault, data)
   for (const root of [vault, data]) {
     const relative = path.relative(source.checkout, root)
     requireMigration(relative && !source.checkout.startsWith(root + path.sep)

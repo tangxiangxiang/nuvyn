@@ -1,5 +1,6 @@
 import type { ResetTree } from './ownedTree.js'
 import { assertResetRoot, validateResetRemainder } from './ownedTree.js'
+import { assertLocalResetStorage } from './platform.js'
 import { retainResetPath } from './plan.js'
 import { initResetOperation } from './operationState.js'
 import { initializeOriginalResetPaths, verifyFreshResetPaths } from './initialize.js'
@@ -26,6 +27,7 @@ export async function recoverInPlaceReset(scope: OfflineScope, signal: AbortSign
     const initial = journal.read()
     if (!initial) return
     const approved = initResetOperation(initial.payload, scope)
+    if (initial.phase !== 'completed') await assertLocalResetStorage(scope.vault, scope.data)
     await Promise.all([approved.vault, approved.data].map(assertResetRoot))
     const cursor = async () => {
       const value = journal.read()

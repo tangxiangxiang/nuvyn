@@ -6,7 +6,7 @@ import { bindInPlaceReset } from './instanceReset/browser.js'
 import { recoverResetForLauncher } from './instanceReset/runtime.js'
 import { requireMigration } from './migration/errors.js'
 import { stopBrowserReset } from './migration/browserResetRoutes.js'
-import { startBrowserRestore, stopBrowserRestore } from './migration/browserRestoreRoutes.js'
+import { browserRestoreInProgress, startBrowserRestore, stopBrowserRestore } from './migration/browserRestoreRoutes.js'
 import { finalizeBrowserRestoreRecovery, runConfirmedBrowserRestore } from './migration/browserRestoreCandidate.js'
 import { BROWSER_RESTORE_RESTART_EXIT } from './migration/restartProtocol.js'
 import { cutoverJournalExists } from './migration/cutoverJournal.js'
@@ -220,6 +220,7 @@ try {
   if (process.send) unbindInPlaceReset = bindInPlaceReset({
     ...resetScope, result: inPlaceReset?.id,
     async availability() {
+      requireMigration(!browserRestoreInProgress(), 'migration-job-busy')
       requireMigration(await realpath(CONTENT_DIR) === CONTENT_DIR && await realpath(getDataDir()) === getDataDir(),
         'reset-storage-unsafe-path')
     },
