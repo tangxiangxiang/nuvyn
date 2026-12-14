@@ -56,6 +56,13 @@ export class InstanceWriteBarrier {
 
   closeAdmission(): void { this.stopping = true }
 
+  // Maintenance endpoints intentionally bypass ordinary request leases.
+  // An operation that has durably closed admission cannot be followed by
+  // a competing maintenance commit before the process exits.
+  requireOpenAdmission(): void {
+    if (this.stopping) throw new MigrationError('instance-maintenance-busy')
+  }
+
   async stop(signal: AbortSignal): Promise<void> {
     this.stopping = true
     await this.freeze(signal, async () => {})

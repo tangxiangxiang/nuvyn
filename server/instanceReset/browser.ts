@@ -67,6 +67,7 @@ export async function handleInPlaceReset(c: Context, auth: AuthRuntime, owner: O
     const password = input.ownerPassword
     const id = randomUUID()
     const proof = await instanceWriteBarrier.freeze(signal, async () => {
+      instanceWriteBarrier.requireOpenAdmission()
       requireMigration(current === binding && (!binding.reservation || !binding.reservation.active
         && binding.reservation.expires < Date.now()), 'reset-in-progress')
       await auth.service.reauthenticateOwner(owner.user, owner.session, password, signal)
@@ -101,6 +102,7 @@ export async function handleInPlaceReset(c: Context, auth: AuthRuntime, owner: O
     return c.body(null, 204)
   }
   await instanceWriteBarrier.freeze(signal, async () => {
+    instanceWriteBarrier.requireOpenAdmission()
     check()
     requireMigration(!scope.active, 'reset-in-progress')
     scope.active = true

@@ -3,7 +3,7 @@ import { prepareStoragePairingForStartup } from './migration/pairing.js'
 import { migrationControlPath, resolveManagedStorage } from './storageLayout.js'
 import { assertNotManagedStorage, prepareManagedStorage } from './migration/managedStorage.js'
 import { bindInPlaceReset } from './instanceReset/browser.js'
-import { recoverResetForLauncher } from './instanceReset/runtime.js'
+import { recoverResetForLauncher, refuseIncompleteInPlaceReset } from './instanceReset/runtime.js'
 import { requireMigration } from './migration/errors.js'
 import { browserRestoreInProgress, startBrowserRestore, stopBrowserRestore } from './migration/browserRestoreRoutes.js'
 import { finalizeBrowserRestoreRecovery, runConfirmedBrowserRestore } from './migration/browserRestoreCandidate.js'
@@ -121,11 +121,12 @@ const targetKeyEnv = {
 const restore = managedRestore
   ? await runConfirmedBrowserRestore(managedRestore.workDir, managedRestore.target, targetKeyEnv) : undefined
 const resetScope = { vault: CONTENT_DIR, data: getDataDir(), checkout: await realpath(process.cwd()), env: process.env }
-const inPlaceReset = await recoverResetForLauncher(resetScope, AbortSignal.timeout(15 * 60_000))
+const inPlaceReset = process.send ? await recoverResetForLauncher(resetScope, AbortSignal.timeout(15 * 60_000)) : undefined
 const writerOwnership = await acquireRuntimeInstanceWriterOwnership(CONTENT_DIR, getDataDir())
 let stopLedgerMaintenance: (() => void) | undefined
 let unbindInPlaceReset: (() => void) | undefined
 try {
+  if (!process.send) await refuseIncompleteInPlaceReset(getDataDir())
   const restoreResult = managedRestore && restore === 'recover-journal'
     ? await finalizeBrowserRestoreRecovery(managedRestore.workDir, managedRestore.target)
     : restore === 'recover-journal' ? undefined : restore

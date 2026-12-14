@@ -144,12 +144,23 @@ async function assertOwnerMatchesContainer(name, ownerPath) {
   return { hostname, owner }
 }
 
-async function assertDirectNodeTopology(name) {
+async function assertSupervisedNodeTopology(name, ownerPid) {
   const { stdout } = await docker(
     ['top', name, '-eo', 'pid,ppid,comm,args'],
     `inspect process tree for ${name}`,
   )
-  assert(stdout.includes('/usr/bin/tini -- node --import tsx server/prod.ts'), 'tini is not supervising Nuvyn Node directly')
+  assert(stdout.includes('/usr/bin/tini -- node --import tsx server/launch.ts'), 'tini is not supervising the Nuvyn launcher directly')
+  const { stdout: topology } = await docker(['exec', name, 'node', '--input-type=module', '-e', `
+    import { readFileSync } from 'node:fs'
+    const children = pid => readFileSync(\`/proc/\${pid}/task/\${pid}/children\`, 'utf8').trim().split(/\\s+/).filter(Boolean)
+    const command = pid => readFileSync(\`/proc/\${pid}/cmdline\`, 'utf8').split('\\0').filter(Boolean)
+    const launchers = children(1).filter(pid => command(pid).some(arg => arg.endsWith('server/launch.ts')))
+    if (launchers.length !== 1) process.exit(2)
+    const workers = children(launchers[0]).filter(pid => command(pid).some(arg => arg.endsWith('server/prod.ts')))
+    process.stdout.write(JSON.stringify(workers.map(Number)))
+  `], `verify supervised writer for ${name}`)
+  assert(JSON.stringify(JSON.parse(topology)) === JSON.stringify([ownerPid]),
+    'the Vault writer must be the single production worker of the launcher')
   assert(!/\bnpm\b/.test(stdout), 'production process tree unexpectedly contains npm')
   assert(!/\bsh -c\b/.test(stdout), 'production process tree unexpectedly contains a shell launcher')
   return stdout.trim()
@@ -163,7 +174,7 @@ async function testGracefulStopAndNewHostname(root, evidence) {
   await startContainer(oldName, store)
   await waitForHealthy(oldName)
   const old = await assertOwnerMatchesContainer(oldName, store.ownerPath)
-  evidence.processTree = await assertDirectNodeTopology(oldName)
+  evidence.processTree = await assertSupervisedNodeTopology(oldName, old.owner.pid)
   evidence.oldHostname = old.hostname
   evidence.oldOwnerPid = old.owner.pid
   evidence.oldStartedAt = old.owner.startedAt

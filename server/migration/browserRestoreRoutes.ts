@@ -136,6 +136,7 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
             finally { value.ownerPassword = '' }
           } finally { bytes.fill(0) }
           await instanceWriteBarrier.freeze(signal, async () => {
+            instanceWriteBarrier.requireOpenAdmission()
             requireMigration(authorized(), fresh ? 'already-initialized' : 'auth-session-required')
             await confirmBrowserRestore(job.reserved!.workspace, deps.target, job.reserved!.generations, job.id, job.packageId!, signal)
             job.state = 'confirmed'

@@ -77,9 +77,7 @@ async function assertPair(plan: Plan, which: 'old' | 'new') {
 
 const crashSource = `
   import { installCutover, publishCutoverGuard } from "./server/migration/cutoverJournal.ts";
-  import { runConfirmedBrowserRestore } from '../migration/browserRestoreCandidate.js'
-import { acquireOnlineWorkspace } from '../migration/onlineWorkspace.js'
-import { acquireVaultWriterOwnership } from "./server/vaultWriterOwnership.ts";
+  import { acquireVaultWriterOwnership } from "./server/vaultWriterOwnership.ts";
   const plan = JSON.parse(process.argv[1]);
   const stop = process.argv[2];
   const fence = await acquireVaultWriterOwnership(plan.control);
@@ -143,9 +141,7 @@ describe('offline cutover journal', () => {
         JSON.stringify(plan), 'data-installed'])).rejects.toMatchObject({ signal: 'SIGKILL' })
       const recovery = `
         import { recoverCutover } from "./server/migration/cutoverJournal.ts";
-        import { runConfirmedBrowserRestore } from '../migration/browserRestoreCandidate.js'
-import { acquireOnlineWorkspace } from '../migration/onlineWorkspace.js'
-import { acquireVaultWriterOwnership } from "./server/vaultWriterOwnership.ts";
+        import { acquireVaultWriterOwnership } from "./server/vaultWriterOwnership.ts";
         const plan = JSON.parse(process.argv[1]);
         const fence = await acquireVaultWriterOwnership(plan.control);
         try {

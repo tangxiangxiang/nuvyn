@@ -35,6 +35,17 @@ function deferred() {
 const healthySignal = new AbortController().signal
 
 describe('instance write barrier', () => {
+  it('rejects a second maintenance commit after shutdown admission closes but still drains', async () => {
+    const barrier = new InstanceWriteBarrier()
+    await barrier.freeze(healthySignal, async () => {
+      barrier.requireOpenAdmission()
+      barrier.closeAdmission()
+    })
+    await expect(barrier.freeze(healthySignal, async () => barrier.requireOpenAdmission()))
+      .rejects.toThrow('instance-maintenance-busy')
+    await expect(barrier.stop(healthySignal)).resolves.toBeUndefined()
+  })
+
   it('drains admitted continuations, including producer work after the route has returned', async () => {
     const barrier = new InstanceWriteBarrier()
     const request = barrier.enterRequest()!
