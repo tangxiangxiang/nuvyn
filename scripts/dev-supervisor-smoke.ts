@@ -273,7 +273,6 @@ try {
         const [name, value] = cookie.split('=')
         assert.ok(name && value)
         await page.context().addCookies([{ name, value, url: app.origin }])
-        await page.goto(app.origin, { waitUntil: 'commit' })
       }
       const status = await app.request(MIGRATION_OWNER_RESET_PATH, { headers: { Cookie: cookie } })
       assert.deepEqual(await status.json(), { available: true, mode: 'development', storage: { vault, data } })
@@ -282,6 +281,7 @@ try {
       await eventually(async () => (await app.request('/api/health').catch(() => null))?.ok === true, app.logs)
       assert.equal(await readDevelopmentAdoption(checkout, fixtureHome), profileRoot)
       assert.deepEqual(await readFile(original.database), originalBytes)
+      if (page) await page.goto(app.origin, { waitUntil: 'commit' })
     }
 
     async function requestReset(password: string, kind: string) {
@@ -381,6 +381,10 @@ try {
       const settings = page.locator('.settings-modal')
       await settings.locator('.settings-nav').getByRole('button', { name: /^(数据与维护|Data & maintenance)$/i }).click()
       await settings.getByRole('button', { name: /^(实例重置|Instance Reset)$/ }).click()
+      if (adopt) {
+        await settings.getByText(vault, { exact: true }).waitFor({ state: 'visible' })
+        await settings.getByText(data, { exact: true }).waitFor({ state: 'visible' })
+      }
       await settings.getByRole('button', { name: /^(重置实例|Reset instance)$/ }).click()
       const dialog = page.getByRole('dialog', { name: /^(实例重置|Instance Reset)$/ })
       assert.equal(await dialog.locator('input[type=file]').count(), 0)
