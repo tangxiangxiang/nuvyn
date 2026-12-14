@@ -29,8 +29,9 @@ const data = path.join(root, 'data')
 const browserFlow = process.argv.includes('--browser')
 const fault = process.argv.find(arg => arg.startsWith('--fault='))?.slice(8)
 assert.ok(!fault || !browserFlow && ['stopped', 'deleting', 'deleted:0', 'initializing', 'verified', 'completed'].includes(fault))
-const appRoot = browserFlow ? repo : path.join(root, 'html')
+const apiRoot = path.join(root, 'html')
 let browser: Browser | undefined
+let step = 'prepare fixture'
 const token = randomUUID()
 const password = 'synthetic-owner-for-in-place-reset'
 const portProbe = createServer()
@@ -45,7 +46,7 @@ type App = { child: ChildProcess; exit: Promise<number | null>; logs(): string }
 const children: App[] = []
 const packagePassword = 'synthetic-instance-reset-export-password'
 const exportWork = path.join(root, 'verify')
-function start(storage = { vault, data }, interrupt?: string): App {
+function start(storage = { vault, data }, interrupt?: string, appRoot = apiRoot): App {
   const child = fork(path.join(repo, 'scripts/dev-supervisor.ts'),
     [appRoot, '--config', path.join(repo, 'vite.config.ts'), '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
     { cwd: root, silent: true, execArgv: ['--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href],
@@ -132,10 +133,10 @@ async function exportDuringReset(Cookie: string) {
 try {
   if (process.platform === 'win32') await verifyWindowsResetDirectory(root, true)
   await mkdir(exportWork, { mode: 0o700 })
-  if (!browserFlow) {
-    await mkdir(appRoot, { mode: 0o700 })
-    await writeFile(path.join(appRoot, 'index.html'), '<title>Nuvyn synthetic instance</title>')
-  }
+  // Use the same supervised API fixture for seeding and package validation
+  // on every platform. Only the browser scenario needs the full UI graph.
+  await mkdir(apiRoot, { mode: 0o700 })
+  await writeFile(path.join(apiRoot, 'index.html'), '<title>Nuvyn synthetic instance</title>')
   let app = start()
   await awaitState(app, async () => (await req('/api/health')).ok)
   const setup = await req('/api/auth/setup', json({ bootstrapToken: token, username: 'old-owner', password }))
@@ -194,7 +195,9 @@ try {
   await awaitState(app, async () => (await req('/api/health')).ok)
   assert.deepEqual(await (await req(MIGRATION_OWNER_RESET_PATH, { headers: { Cookie: session } })).json(),
     { available: true, mode: 'in-place' })
+  step = 'formal pre-reset export and independent verification'
   const first = await exportAndVerify(session, 'before-reset.nuvyn')
+  step = 'reset authorization and unknown-file protection'
   const prepare = (ownerPassword: string, confirmation: string) =>
     req(MIGRATION_OWNER_RESET_PATH, json({ ownerPassword, confirmation }, { Cookie: session }))
   assert.equal((await prepare(password, 'reset')).status, 400)
@@ -219,6 +222,10 @@ try {
   let id: string
   let page
   if (browserFlow) {
+    step = 'start real UI and open Settings'
+    await stop(app)
+    app = start(undefined, undefined, repo)
+    await awaitState(app, async () => (await req('/api/health')).ok)
     const { chromium } = await import('@playwright/test')
     browser = await chromium.launch()
     const context = await browser.newContext()
@@ -241,17 +248,20 @@ try {
     await confirmation.fill('reset')
     assert.equal(await action.isDisabled(), true)
     await confirmation.fill('RESET')
+    step = 'submit browser reset and wait for Setup'
     const ready = page.waitForResponse(response => response.url().endsWith(MIGRATION_OWNER_RESET_PATH) && response.request().method() === 'POST')
     await action.click()
     const accepted = await ready
     assert.equal(accepted.status(), 201, await accepted.text())
     id = (await accepted.json()).id as string
     await page.waitForURL(url => url.origin === origin && url.pathname === '/setup', { timeout: 70_000 })
+    await page.locator('#setup-username').waitFor()
     assert.equal(await page.locator('#setup-token').count(), 0)
     const handoff = (await context.cookies()).find(entry => entry.name === 'nuvyn-in-place-reset-receipt' && entry.path === '/api/auth')
     assert.ok(handoff?.httpOnly)
     receipt = handoff.name + '=' + handoff.value
   } else {
+    step = 'submit reset via API'
     const ready = await prepare(password, 'RESET')
     assert.equal(ready.status, 201, await ready.clone().text())
     id = (await ready.json()).id as string
@@ -281,6 +291,7 @@ try {
     app = start()
     console.log('DEV_IN_PLACE_RESET_FORCED_STOP ' + fault)
   }
+  step = 'verify restarted instance and authorized Setup'
   await awaitState(app, async () => {
     const status = await req(MIGRATION_RESTORE_STATUS_PATH, { headers: { 'X-Nuvyn-Restore-Id': id } })
     return status.ok && (await status.json()).result === 'reset'
@@ -325,6 +336,7 @@ try {
     assert.equal((await lstat(vault, { bigint: true })).ino, vaultIdentity)
     assert.equal((await lstat(data, { bigint: true })).ino, dataIdentity)
   }
+  step = 'restore and independently verify a fresh export'
   await stop(app)
   const staging = path.join(root, 'restore')
   await mkdir(staging, { mode: 0o700 })
@@ -366,6 +378,10 @@ try {
     verifyBeforeAndAfter: true, restoredDiaryLedgerBoardNoteAttachmentHistory: true }))
   console.log('DEV_IN_PLACE_RESET_HTTP ' + JSON.stringify({ platform: process.platform, pathsPreserved: true,
     reauthenticated: true, receiptRequired: true, restarted: true, createdOwner: true, browser: browserFlow }))
+} catch (error) {
+  console.error('DEV_IN_PLACE_RESET_FAILED ' + step)
+  for (const app of children) console.error(app.logs())
+  throw error
 } finally {
   await browser?.close()
   for (const app of children) {
