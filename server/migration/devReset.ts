@@ -48,7 +48,7 @@ type Prepared = { id: string; sourceProof: string; checkpoint: { seal: string; d
  * Never create missing directories during startup recovery. */
 export async function initializeDevelopmentProfileEnvironment(env: NodeJS.ProcessEnv, project: string): Promise<NodeJS.ProcessEnv> {
   const root = readCanonicalEnv(env, DEV_RESET_ROOT)
-  requireMigration(root && supportedDevelopmentReset(env, root)
+  requireMigration(root && supportedDevelopmentReset()
     && path.resolve(root) === root && path.dirname(root) !== root, 'dev-reset-platform-unverified')
   separateDevelopmentRoots(root, project)
   await privateDirectory(root)
@@ -69,7 +69,7 @@ export async function initializeDevelopmentProfileEnvironment(env: NodeJS.Proces
 export async function resolveDevelopmentResetProfile(env: NodeJS.ProcessEnv, project: string): Promise<DevelopmentResetProfile | undefined> {
   const root = readCanonicalEnv(env, DEV_RESET_ROOT)
   if (!root) return
-  requireMigration(supportedDevelopmentReset(env, root), 'dev-reset-platform-unverified')
+  requireMigration(supportedDevelopmentReset(), 'dev-reset-platform-unverified')
   requireMigration(root === path.resolve(root) && path.dirname(root) !== root && await realpath(project) === project,
     'dev-reset-profile-invalid')
   separateDevelopmentRoots(root, project)

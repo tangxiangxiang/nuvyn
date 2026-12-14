@@ -312,3 +312,19 @@ probe. Windows PowerShell 5.1 rejected the probe's line-leading Boolean
 operators before the ACL could be installed. The same ACL checks now use
 complete conditions. No platform gate or product reset safety assertion
 was changed.
+
+[CI #596](https://github.com/tangxiangxiang/nuvyn/actions/runs/49203308776):
+Chromium completed reset, opened a new tab, created the replacement Owner,
+and consumed the handoff on both Linux and macOS APFS. Both runners also
+passed the supervised interruption and checkpoint replay tests. On Windows
+the protected DACL and all three selector process-kill cases passed, with
+both generations independently verified and mixed pairs rejected. The
+Windows platform job still failed on a separate staging migration test timeout
+and an `EBUSY` cleanup error; the selector experiment is not a Windows reset implementation or a
+power-loss guarantee.
+
+The macOS development opt-in now uses the same local private profile as
+Linux without the fixture-only IPC flag. HTTP and Chromium acceptance now
+exercise automatic provisioning from an empty profile, without test IPC.
+Same-volume APFS, mode/ACL, directory sync and loopback checks remain in
+place; this does not change Managed Storage or Legacy Docker.

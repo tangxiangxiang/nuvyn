@@ -66,8 +66,8 @@ function start(port: number, resetProfile = doReset, interrupt?: string, replay?
     cwd: root, execArgv: ['--import', loader], silent: true,
     env: { ...fixtureEnv, VAULT_DIR: targets.vault, NUVYN_E2E_DB_PATH: path.join(targets.data, 'nuvyn.db'), NUVYN_MIGRATION_WORK_DIR: targets.work,
       NUVYN_SETUP_TOKEN: setupToken, NUVYN_PUBLIC_ORIGIN: origin,
-      ...(resetProfile ? { NUVYN_DEV_RESET_ROOT: profileRoot, ...(!useBrowser && !useHttp ? { NUVYN_DEV_RESET_SETUP_TOKEN: rotatedToken } : {}),
-        NUVYN_DEV_RESET_TEST_IPC: '1', NUVYN_DEV_RESET_TEST_AT: interrupt } : {}) },
+      ...(resetProfile ? { NUVYN_DEV_RESET_ROOT: profileRoot, ...(!useBrowser && !useHttp
+        ? { NUVYN_DEV_RESET_SETUP_TOKEN: rotatedToken, NUVYN_DEV_RESET_TEST_IPC: '1', NUVYN_DEV_RESET_TEST_AT: interrupt } : {}) } : {}) },
   })
   let logs = ''
   for (const stream of [child.stdout!, child.stderr!]) stream.on('data', chunk => { logs = (logs + chunk).slice(-10_000) })
@@ -109,8 +109,10 @@ async function eventually(test: () => Promise<boolean>, errorMessage: () => stri
 
 try {
   if (doReset) await mkdir(profileRoot, { mode: 0o700 })
-  await Promise.all([vault, data, workspace, ...(useBrowser ? [] : [appRoot]), ...(doReset ? [control] : [])]
-    .map(dir => mkdir(dir, { mode: 0o700 })))
+  // HTTP/Chromium acceptance exercises normal opt-in and automatic profile
+  // provisioning; only the IPC fault-injection path supplies its own layout.
+  const manualStorage = useBrowser || useHttp ? [] : [vault, data, workspace, ...(doReset ? [control] : [])]
+  await Promise.all([...manualStorage, ...(useBrowser ? [] : [appRoot])].map(dir => mkdir(dir, { mode: 0o700 })))
   const module = path.join(appRoot, 'entry.ts')
   if (!useBrowser) {
     await writeFile(path.join(appRoot, 'index.html'), '<script type="module" src="/entry.ts"></script>')

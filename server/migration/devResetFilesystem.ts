@@ -8,12 +8,10 @@ import { separateRoots } from './inventory.js'
 
 const run = promisify(execFile)
 
-/** APFS acceptance is restricted to synthetic supervisor fixtures until the
- * native cutover, startup fence and browser handoff have actually passed. */
-export function supportedDevelopmentReset(env: NodeJS.ProcessEnv, root: string) {
-  return !!process.getuid?.() && (process.platform === 'linux' || (process.platform === 'darwin'
-    && env.NUVYN_DEV_RESET_TEST_IPC === '1' && path.basename(root) === 'profile'
-    && /^nuvyn-supervisor-smoke-[A-Za-z0-9]+$/.test(path.basename(path.dirname(root)))))
+// POSIX supervision is only the preliminary gate. The profile and
+// cutover must still verify the actual local filesystem and permissions.
+export function supportedDevelopmentReset() {
+  return !!process.getuid?.() && (process.platform === 'linux' || process.platform === 'darwin')
 }
 
 function pathKey(filename: string) {
