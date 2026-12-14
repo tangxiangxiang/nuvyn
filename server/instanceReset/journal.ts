@@ -45,6 +45,17 @@ function configure(db: Database.Database) {
 /** All callers must hold the controller's writer lease. The real deletion
  * manifest stays outside both deletion inventories. No password/token here. */
 export async function openResetJournal(control: string, create = false) {
+  return accessJournal(control, create, false)
+}
+
+/** Operator inspection must never create a journal or acquire a write transaction. */
+export async function readResetJournal(control: string) {
+  const journal = await accessJournal(control, false, true)
+  try { return journal?.read() }
+  finally { journal?.close() }
+}
+
+async function accessJournal(control: string, create: boolean, readonly: boolean) {
   let info = await inspectResetJournal(control)
   if (!info && !create) return undefined
   await verifyResetControl(control)
@@ -76,7 +87,7 @@ export async function openResetJournal(control: string, create = false) {
   // staging hard link. It is not part of a reset data inventory.
   requireMigration(info.isFile() && info.ino > 0n && info.size <= BigInt(limit * 3)
     && await realpath(filename) === filename, 'reset-journal-invalid')
-  const db = new Database(filename, { fileMustExist: true })
+  const db = new Database(filename, { fileMustExist: true, readonly })
   try {
     const actual = await lstat(filename, { bigint: true })
     requireMigration(actual.isFile() && actual.dev === info.dev && actual.ino === info.ino

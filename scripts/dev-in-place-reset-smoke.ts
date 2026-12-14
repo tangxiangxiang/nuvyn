@@ -21,11 +21,12 @@ import { stageRestorePackage, verifyPackage } from '../server/migration/package.
 import { createCanonicalEmptyBoardScene } from '../shared/boardProtocol.js'
 import { verifyWindowsResetDirectory } from '../server/instanceReset/windowsControl.js'
 import { assertLocalResetStorage } from '../server/instanceReset/platform.js'
+import { pendingResetSetup } from './reset-setup.js'
 import { repairInheritedStorageAccess } from './repair-reset-storage.js'
 import { resetControlPath } from '../server/instanceReset/paths.js'
 import { DEV_STOP, DEV_RESET_TEST_BARRIER } from '../server/devSupervisorLifecycle.js'
 import { ensureRepo } from '../server/history/repo.js'
-import { MIGRATION_EXPORT_PATH, MIGRATION_OWNER_RESET_PATH, MIGRATION_RESTORE_STATUS_PATH } from '../shared/instanceMigration.js'
+import { MIGRATION_EXPORT_PATH, MIGRATION_OWNER_RESET_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_SETUP_PATH } from '../shared/instanceMigration.js'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 // A normal Windows checkout inherits from the user's profile. Hosted runner
@@ -79,7 +80,7 @@ async function awaitState(app: ReturnType<typeof start>, check: () => Promise<bo
 const req = (target: string, init?: RequestInit) => fetch(origin + target, {
   // Complete export includes real scrypt, SQLite and Git work on hosted runners.
   ...init, signal: AbortSignal.timeout(target === MIGRATION_OWNER_RESET_PATH ? 125_000
-    : target === MIGRATION_EXPORT_PATH ? 60_000 : 6000),
+    : target === MIGRATION_EXPORT_PATH || target === MIGRATION_SETUP_PATH ? 60_000 : 6000),
 })
 const json = (value: object, headers: Record<string, string> = {}): RequestInit =>
   ({ method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(value) })
@@ -384,7 +385,7 @@ try {
     await context.addCookies([{ name: name!, value: value!, url: origin }])
     page = await context.newPage()
     await page.goto(origin, { waitUntil: 'commit' })
-    await page.getByTestId('account-button').click()
+    await page.getByTestId('account-button').click({ timeout: 90_000 })
     await page.getByTestId('account-settings').click()
     const settings = page.locator('.settings-modal')
     await settings.locator('.settings-nav').getByRole('button', { name: /^(数据与维护|Data & maintenance)$/i }).click()
@@ -456,7 +457,17 @@ try {
   assert.deepEqual(await (await req('/api/auth/status', { headers: { Cookie: receipt! } })).json(),
     { setupRequired: true, authenticated: false, setupAuthorized: true })
   assert.equal((await req('/api/auth/setup', json({ bootstrapToken: token, username: 'wrong-bootstrap', password }))).status, 401)
+  const operatorToken = await pendingResetSetup(data)
   if (page) {
+    step = 'verify the exported package using the local setup token without a cookie'
+    const verified = await req(MIGRATION_SETUP_PATH, {
+      method: 'POST', body: await readFile(first.filename),
+      headers: { Origin: origin, 'Content-Type': 'application/octet-stream',
+        'X-Nuvyn-Setup-Token': operatorToken, 'X-Nuvyn-Package-Password': packagePassword },
+    })
+    assert.equal(verified.status, 200, await verified.clone().text())
+    assert.equal((await verified.json()).completeness, 'complete')
+    step = 'create the new Owner via browser handoff'
     await page.locator('#setup-username').fill('fresh-owner')
     await page.locator('#setup-password').fill(password)
     await page.locator('#setup-confirm-password').fill(password)
@@ -467,6 +478,7 @@ try {
     const installed = await req('/api/auth/setup', json({ bootstrapToken: '', username: 'fresh-owner', password }, { Cookie: receipt! }))
     assert.equal(installed.status, 201, await installed.clone().text())
     assert.ok(installed.headers.getSetCookie().some(value => value.startsWith('nuvyn-in-place-reset-receipt=;')))
+    await assert.rejects(pendingResetSetup(data), { code: 'reset-setup-unavailable' })
     const repeated = await resetAuthenticated(auth(installed))
     await awaitState(app, async () => {
       const outcome = await req(MIGRATION_RESTORE_STATUS_PATH, { headers: { 'X-Nuvyn-Restore-Id': repeated.id } })
@@ -545,6 +557,12 @@ try {
     const result = await status.json()
     return result.setupRequired && result.setupAuthorized && !result.authenticated
   })
+  // No handoff cookie. Only the current completed reset's local capability works.
+  const setupOwner = (bootstrapToken: string) =>
+    req('/api/auth/setup', json({ bootstrapToken, username: 'recovered-owner', password }))
+  assert.equal((await setupOwner(operatorToken)).status, 401)
+  assert.equal((await setupOwner(await pendingResetSetup(restoredData))).status, 201)
+  await assert.rejects(pendingResetSetup(restoredData), { code: 'reset-setup-unavailable' })
   await assert.rejects(lstat(path.join(restoredVault, 'literature/reset-fixture.md')), { code: 'ENOENT' })
   await stop(app)
   console.log('DEV_IN_PLACE_RESET_EXPORT ' + JSON.stringify({ firstBytes: first.bytes, restoredBytes: again.bytes,
