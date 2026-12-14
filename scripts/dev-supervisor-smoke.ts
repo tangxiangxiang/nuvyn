@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { fork } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import os from 'node:os'
@@ -13,6 +13,7 @@ import Database from 'better-sqlite3'
 import { DEV_STOP } from '../server/devSupervisorLifecycle.js'
 import { MIGRATION_OWNER_RESET_PATH } from '../shared/instanceMigration.js'
 import { acquireInstanceWriterOwnership } from '../server/vaultWriterOwnership.js'
+import { resetControlPath } from '../server/instanceReset/paths.js'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const packageConfig = JSON.parse(await readFile(path.join(repo, 'package.json'), 'utf8'))
@@ -128,14 +129,19 @@ try {
       'literature/supervisor-fixture')
   } finally { db.close() }
 
+  // A failed preparation can leave reset control without durable authorization.
+  // It must not block ordinary boot or be silently repaired/rewritten by boot.
+  const unusedControl = resetControlPath(data)
+  await mkdir(unusedControl, { mode: 0o755 })
   const again = start(port)
   await eventually(async () => (await again.request('/api/health').catch(() => null))?.ok === true, again.logs)
   const kept = await again.request('/api/posts/literature/supervisor-fixture', { headers: { Cookie: cookie } })
   assert.equal(kept.status, 200, await kept.text())
+  assert.deepEqual(await readdir(unusedControl), [])
   assert.deepEqual(await again.stop(process.platform !== 'win32'), { code: 0, signal: null }, again.logs())
   console.log('A2_DEV_LIFECYCLE ' + JSON.stringify({ platform: process.platform, gracefulIpc: true,
     posixSigint: process.platform !== 'win32', watcherInvalidatedModule: true, repeatStart: true,
-    duplicateWriterRejected: true, persistedNote: true, resetMode: 'in-place' }))
+    duplicateWriterRejected: true, persistedNote: true, unusedResetControlIgnored: true, resetMode: 'in-place' }))
 } catch (error) {
   for (const app of servers) console.error(app.logs())
   throw error

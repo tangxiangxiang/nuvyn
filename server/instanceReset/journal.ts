@@ -16,6 +16,26 @@ const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 
 type State = { id: string; phase: ResetPhase; payload: string; digest: string }
 
+const statIfPresent = (filename: string) => lstat(filename, { bigint: true }).catch(error => {
+  if (error.code === 'ENOENT') return undefined
+  throw error
+})
+
+/** A failed or canceled reset preparation can leave a directory without any
+ * durable authorization. Inspect names only; never open an unverified journal. */
+export async function inspectResetJournal(control: string) {
+  const directory = await statIfPresent(control)
+  if (!directory) return undefined
+  requireMigration(directory.isDirectory() && await realpath(control) === control, 'reset-control-unverified')
+  const filename = path.join(control, name)
+  const info = await statIfPresent(filename)
+  if (!info) {
+    const sidecars = await Promise.all(['-journal', '-wal', '-shm'].map(suffix => statIfPresent(filename + suffix)))
+    requireMigration(sidecars.every(sidecar => !sidecar), 'reset-journal-invalid')
+  }
+  return info
+}
+
 async function checkControl(control: string) {
   const info = await lstat(control)
   requireMigration(info.isDirectory() && await realpath(control) === control, 'reset-control-unverified')
@@ -32,13 +52,10 @@ function configure(db: Database.Database) {
 /** All callers must hold the controller's writer lease. The real deletion
  * manifest stays outside both deletion inventories. No password/token here. */
 export async function openResetJournal(control: string, create = false) {
+  let info = await inspectResetJournal(control)
+  if (!info && !create) return undefined
   await checkControl(control)
   const filename = path.join(control, name)
-  const optionalStat = () => lstat(filename, { bigint: true }).catch(error => {
-    if (error.code === 'ENOENT') return null
-    throw error
-  })
-  let info = await optionalStat()
   if (!info && create) {
     const stage = path.join(control, 'reset-journal-' + randomUUID())
     const placeholder = await open(stage, 'wx', 0o600)
@@ -59,7 +76,7 @@ export async function openResetJournal(control: string, create = false) {
       if (process.platform !== 'win32') await syncRestoreDirectory(control)
     } finally { await unlink(stage) }
     if (process.platform !== 'win32') await syncRestoreDirectory(control)
-    info = await optionalStat()
+    info = await statIfPresent(filename)
   }
   if (!info) return undefined
   // An interruption after publishing and before unlink can leave the private
