@@ -8,6 +8,7 @@ import { DEFAULT_MIGRATION_WORKSPACE, recoverOnlineWorkspace, selectMigrationWor
 import { recoverNoteBatch } from './routes/noteBatch.js'
 import { recoverNoteImport } from './noteImportTransaction.js'
 import { Readable } from 'node:stream'
+import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 // Load .env into process.env BEFORE the Hono app reads it. Vite's
 // default .env handling only exposes VITE_* vars to the client
@@ -68,6 +69,11 @@ export function serverPlugin(): Plugin {
         for (const key of ['VAULT_DIR', 'NUVYN_E2E_DB_PATH', 'NUVYN_MIGRATION_WORK_DIR', 'NUVYN_SETUP_TOKEN',
           'NUVYN_MASTER_KEY', 'NUVYN_MASTER_KEY_FILE', DEV_RESET_SETUP]) {
           requireMigration(inherited[key] === process.env[key], 'dev-reset-profile-binding-mismatch')
+        }
+        if (process.platform === 'win32') {
+          // Reading an existing selector can replay its SQLite journal.
+          // Verify the actual parent lease before touching it.
+          await verifySupervisorWriter(path.join(resetRoot, 'control'), process.ppid, inherited[DEV_RESET_NONCE])
         }
         resetProfile = await resolveDevelopmentResetProfile(inherited, inherited.NUVYN_DEV_SUPERVISOR_PROJECT ?? '')
         requireMigration(resetProfile && resetProfile.roots.vault === CONTENT_DIR

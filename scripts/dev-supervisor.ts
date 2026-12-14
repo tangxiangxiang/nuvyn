@@ -38,10 +38,12 @@ async function supervise() {
   try {
     const project = await realpath(path.resolve(path.dirname(entry), '..'))
     const reset = process.env.NUVYN_DEV_RESET_ROOT?.trim() ? await import('../server/migration/devReset.js') : undefined
-    const env = reset ? await reset.initializeDevelopmentProfileEnvironment(process.env, project) : process.env
+    const env = reset ? await reset.initializeDevelopmentProfileEnvironment(process.env, project, async control => {
+      controlLease = await acquireVaultWriterOwnership(control)
+    }) : process.env
     const profile = await reset?.resolveDevelopmentResetProfile(env, project)
     if (profile && reset) {
-      controlLease = await acquireVaultWriterOwnership(profile.control)
+      controlLease ??= await acquireVaultWriterOwnership(profile.control)
       await reset.initializeDevelopmentResetBrowserKey(profile, controlLease)
     }
     if (args.length === 1 && args[0] === '--dev-reset-setup-recovery') {

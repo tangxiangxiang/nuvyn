@@ -8,6 +8,11 @@ import { assertSameScan, sameStat, scan } from './inventory.js'
 
 const run = promisify(execFile)
 const stateName = 'development-reset.sqlite'
+const applicationId = 0x4e565752 // NVWR
+const stateSchema = [
+  ['reset_records', 'CREATE TABLE reset_records(name TEXT PRIMARY KEY, content TEXT NOT NULL) STRICT'],
+  ['selection', 'CREATE TABLE selection (slot INTEGER PRIMARY KEY CHECK(slot=1), id TEXT, vault TEXT NOT NULL, data TEXT NOT NULL, database TEXT) STRICT'],
+] as const
 const guid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 
 export async function verifyWindowsResetDirectory(dir: string, provision = false, tree = false, protectedRoot = false) {
@@ -107,9 +112,10 @@ export function windowsResetRoots(root: string, id?: string) {
   return { vault: path.join(area, 'vault'), data: path.join(area, 'data') }
 }
 
-async function directoryIdentity(dir: string) {
-  const st = await lstat(dir, { bigint: true })
-  requireMigration(st.isDirectory() && st.ino !== 0n && st.birthtimeNs !== 0n && await realpath(dir) === dir,
+async function storageIdentity(filename: string, file = false) {
+  const st = await lstat(filename, { bigint: true })
+  requireMigration((file ? st.isFile() && st.nlink === 1n : st.isDirectory())
+    && st.ino !== 0n && st.birthtimeNs !== 0n && await realpath(filename) === filename,
     'dev-reset-active-storage-invalid')
   return [st.dev, st.ino, st.birthtimeNs].join(':')
 }
@@ -123,11 +129,11 @@ export async function initializeWindowsResetState(root: string, control: string)
     db.pragma('synchronous = EXTRA')
     requireMigration(db.pragma('journal_mode = DELETE', { simple: true }) === 'delete', 'dev-reset-windows-state-invalid')
     const roots = windowsResetRoots(root)
-    const [vault, data] = await Promise.all([directoryIdentity(roots.vault), directoryIdentity(roots.data)])
+    const [vault, data] = await Promise.all([storageIdentity(roots.vault), storageIdentity(roots.data)])
     db.transaction(() => {
-      db.exec(`CREATE TABLE reset_records(name TEXT PRIMARY KEY, content TEXT NOT NULL) STRICT;
-        CREATE TABLE selection (slot INTEGER PRIMARY KEY CHECK(slot=1), id TEXT, vault TEXT NOT NULL, data TEXT NOT NULL) STRICT`)
-      db.prepare('INSERT INTO selection VALUES (1, NULL, ?, ?)').run(vault, data)
+      db.pragma('application_id = ' + applicationId)
+      db.exec(stateSchema.map(([, ddl]) => ddl).join(';'))
+      db.prepare('INSERT INTO selection VALUES (1, NULL, ?, ?, NULL)').run(vault, data)
     })()
   } finally { db.close() }
 }
@@ -146,7 +152,10 @@ async function withState<T>(control: string, use: (db: Database.Database) => T) 
       && after.birthtimeNs === before.birthtimeNs, 'dev-reset-windows-state-invalid')
     db.pragma('trusted_schema = OFF')
     db.pragma('synchronous = EXTRA')
-    requireMigration(db.pragma('journal_mode', { simple: true }) === 'delete', 'dev-reset-windows-state-invalid')
+    const schema = db.prepare("SELECT name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").raw().all()
+    requireMigration(db.pragma('journal_mode', { simple: true }) === 'delete'
+      && db.pragma('application_id', { simple: true }) === applicationId && JSON.stringify(schema) === JSON.stringify(stateSchema),
+      'dev-reset-windows-state-invalid')
     return use(db)
   } finally { db.close() }
 }
@@ -175,14 +184,15 @@ export function deleteWindowsResetRecord(control: string, name: string, content:
 export async function readWindowsResetSelection(root: string, control: string) {
   const row = await withState(control, db => {
     requireMigration(db.pragma('quick_check', { simple: true }) === 'ok', 'dev-reset-windows-state-invalid')
-    return db.prepare('SELECT id, vault, data FROM selection WHERE slot=1').get() as
-      | { id: string | null; vault: string; data: string } | undefined
+    return db.prepare('SELECT id, vault, data, database FROM selection WHERE slot=1').get() as
+      | { id: string | null; vault: string; data: string; database: string | null } | undefined
   })
   requireMigration(row && (row.id === null || typeof row.id === 'string' && guid.test(row.id)),
     'dev-reset-windows-state-invalid')
   const roots = windowsResetRoots(root, row.id ?? undefined)
-  const [vault, data] = await Promise.all([directoryIdentity(roots.vault), directoryIdentity(roots.data)])
-  requireMigration(vault === row.vault && data === row.data, 'dev-reset-active-storage-identity-mismatch')
+  const [vault, data] = await Promise.all([storageIdentity(roots.vault), storageIdentity(roots.data)])
+  const database = row.id ? await storageIdentity(path.join(roots.data, 'nuvyn.db'), true) : null
+  requireMigration(vault === row.vault && data === row.data && database === row.database, 'dev-reset-active-storage-identity-mismatch')
   return { id: row.id, roots }
 }
 
@@ -190,10 +200,12 @@ export async function selectWindowsResetGeneration(root: string, control: string
   const selected = await readWindowsResetSelection(root, control)
   requireMigration(!selected.id, 'cutover-control-already-used')
   const candidate = windowsResetRoots(root, id)
-  const [vault, data] = await Promise.all([directoryIdentity(candidate.vault), directoryIdentity(candidate.data)])
+  const [vault, data, database] = await Promise.all([
+    storageIdentity(candidate.vault), storageIdentity(candidate.data), storageIdentity(path.join(candidate.data, 'nuvyn.db'), true),
+  ])
   await withState(control, db => {
-    requireMigration(db.prepare('UPDATE selection SET id=?, vault=?, data=? WHERE slot=1 AND id IS NULL')
-      .run(id, vault, data).changes === 1, 'cutover-control-already-used')
+    requireMigration(db.prepare('UPDATE selection SET id=?, vault=?, data=?, database=? WHERE slot=1 AND id IS NULL')
+      .run(id, vault, data, database).changes === 1, 'cutover-control-already-used')
   })
 }
 

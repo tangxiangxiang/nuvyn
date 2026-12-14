@@ -72,7 +72,8 @@ async function verifyActivePaths(p: DevelopmentResetProfile, tree = false) {
 /** The operator chooses one private local profile root. For a genuinely
  * empty root only, the supervisor provisions its four fixed directories.
  * Never create missing directories during startup recovery. */
-export async function initializeDevelopmentProfileEnvironment(env: NodeJS.ProcessEnv, project: string): Promise<NodeJS.ProcessEnv> {
+export async function initializeDevelopmentProfileEnvironment(env: NodeJS.ProcessEnv, project: string,
+  acquireWindowsControl: (control: string) => Promise<void>): Promise<NodeJS.ProcessEnv> {
   const root = readCanonicalEnv(env, DEV_RESET_ROOT)
   requireMigration(root && (supportedDevelopmentReset() || windowsFixture(root, env))
     && path.resolve(root) === root && path.dirname(root) !== root, 'dev-reset-platform-unverified')
@@ -85,7 +86,14 @@ export async function initializeDevelopmentProfileEnvironment(env: NodeJS.Proces
   const control = path.join(root, 'control')
   if (empty) {
     for (const dir of ['vault', 'data', 'control', 'work']) await mkdir(path.join(root, dir), { mode: 0o700 })
-    if (windows) await initializeWindowsResetState(root, control)
+  }
+  if (windows) {
+    // Never let lease acquisition create a missing control directory inside
+    // an existing profile. Hold the lease before initializing or recovering
+    // any selector state.
+    await verifyWindowsResetDirectory(control)
+    await acquireWindowsControl(control)
+    if (empty) await initializeWindowsResetState(root, control)
   }
   const selected = windows ? (await readWindowsResetSelection(root, control)).roots
     : { vault: path.join(root, 'vault'), data: path.join(root, 'data') }
