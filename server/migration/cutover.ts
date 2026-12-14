@@ -9,6 +9,7 @@ import { cutoverJournalExists, installCutover, publishCutoverGuard, syncRestoreC
 import { configuredRestoreControl, recoverConfiguredCutover, type RestoreConfiguration } from './cutoverRuntime.js'
 import { DB_NAME } from './database.js'
 import { requireMigration } from './errors.js'
+import { assertLocalApfsProfile } from './devResetFilesystem.js'
 import { canonicalDir, copyNodes, requireCapacity, scan, separateRoots } from './inventory.js'
 import { isPartialManifest, withVerifiedCandidate, type Manifest } from './package.js'
 import { verifyResetCandidate } from './resetCandidate.js'
@@ -30,8 +31,12 @@ async function privateParent(dir: string): Promise<void> {
   requireMigration(st.isDirectory() && st.uid === process.getuid!() && (st.mode & 0o077) === 0, 'cutover-directory-not-private')
 }
 
-async function strictTargets(roots: RestoreConfiguration, control: string, workspace: string, filename?: string) {
+async function strictTargets(roots: RestoreConfiguration, control: string, workspace: string, filename?: string, development = false) {
   const { vault, data } = roots
+  if (development && process.platform === 'darwin') {
+    requireMigration(!filename, 'cutover-filesystem-unsupported')
+    return assertLocalApfsProfile(vault, data, control, workspace)
+  }
   const mountinfo = await readFile('/proc/self/mountinfo', 'utf8')
   const mounts = new Set(mountinfo.trim().split('\n').map(line => (line.split(' ')[4] ?? '').replace(/\\([0-7]{3})/g, (_, octal: string) =>
     String.fromCharCode(Number.parseInt(octal, 8)))))
@@ -56,10 +61,10 @@ async function strictTargets(roots: RestoreConfiguration, control: string, works
   await diskDirectory(control)
 }
 
-export async function checkBrowserRestorePaths(roots: RestoreConfiguration, workspace: string, env?: NodeJS.ProcessEnv) {
-  const control = await configuredRestoreControl(roots, env)
+export async function checkBrowserRestorePaths(roots: RestoreConfiguration, workspace: string, env?: NodeJS.ProcessEnv, development = false) {
+  const control = await configuredRestoreControl(roots, env, development)
   requireMigration(control, 'cutover-control-required')
-  await strictTargets(roots, control, await canonicalDir(workspace))
+  await strictTargets(roots, control, await canonicalDir(workspace), undefined, development)
 }
 
 type CutoverOptions = {
@@ -157,10 +162,11 @@ async function withCutoverFence<T>(options: CutoverOptions, input: string | unde
   candidate: (workspace: string, stage: StageCutover) => Promise<T>, heldControl?: VaultWriterOwnership, controlEnv?: NodeJS.ProcessEnv,
   interrupt?: (point: string) => Promise<void>): Promise<T> {
   const { roots, targetKeyEnv, signal } = options
-  const control = await configuredRestoreControl(roots, controlEnv)
+  const development = !!heldControl && !!controlEnv
+  const control = await configuredRestoreControl(roots, controlEnv, development)
   requireMigration(control, 'cutover-control-required')
   const workspace = await canonicalDir(options.workspace)
-  await strictTargets(roots, control, workspace, input)
+  await strictTargets(roots, control, workspace, input, development)
   const keyFile = targetKeyEnv.NUVYN_MASTER_KEY_FILE?.trim()
   if (keyFile) {
     const resolved = await realpath(keyFile)
@@ -200,16 +206,16 @@ async function withCutoverFence<T>(options: CutoverOptions, input: string | unde
         for (const { slot } of [plan.vault, plan.data]) await publishCutoverGuard(slot, PENDING_CUTOVER)
         requireMigration(await old?.release(), 'cutover-target-release-failed')
         old = undefined
-      }, interrupt)
+      }, interrupt, development)
       return prepared.result
     })
-    requireMigration(await recoverConfiguredCutover(control, roots) === 'committed', 'cutover-not-committed')
+    requireMigration(await recoverConfiguredCutover(control, roots, undefined, development) === 'committed', 'cutover-not-committed')
     return result
   } catch (error) {
     if (await cutoverJournalExists(control)) {
       // Do not mutate unknown older work; only reconcile this invocation's
       // signed-off slots. The explicit recovery command handles older work.
-      if (created.length === 2) await recoverConfiguredCutover(control, roots)
+      if (created.length === 2) await recoverConfiguredCutover(control, roots, undefined, development)
     } else {
       for (const slot of created) await rm(slot, { recursive: true })
     }

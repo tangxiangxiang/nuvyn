@@ -25,10 +25,10 @@ assert.equal(packageConfig.scripts.dev, 'node --import tsx scripts/dev-superviso
 const entry = path.join(repo, 'scripts/dev-supervisor.ts')
 const loader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href
 const root = await realpath(await mkdtemp(path.join(process.env.NUVYN_SUPERVISOR_SMOKE_TMP ?? os.tmpdir(), 'nuvyn-supervisor-smoke-')))
-const useBrowser = process.argv.slice(2).includes('--reset-browser-linux')
-const useHttp = process.argv.slice(2).includes('--reset-http-linux')
-const doReset = useBrowser || useHttp || process.argv.slice(2).includes('--reset-linux')
-if (doReset) assert.ok(process.platform === 'linux' && !!process.getuid?.())
+const useBrowser = process.argv.slice(2).some(arg => arg === '--reset-browser' || arg === '--reset-browser-linux')
+const useHttp = process.argv.slice(2).some(arg => arg === '--reset-http' || arg === '--reset-http-linux')
+const doReset = useBrowser || useHttp || process.argv.slice(2).some(arg => arg === '--reset' || arg === '--reset-linux')
+if (doReset) assert.ok(['linux', 'darwin'].includes(process.platform) && !!process.getuid?.())
 const fault = process.argv.slice(2).find(arg => arg.startsWith('--fault='))?.slice(8)
 assert.ok(!fault || doReset && ['stopped', 'checkpoint', 'vault-installed', 'data-installed', 'committed'].includes(fault))
 const profileRoot = doReset ? path.join(root, 'profile') : root
@@ -193,10 +193,15 @@ try {
       db.transaction(() => {
         db.prepare(`INSERT INTO diary_access_config (id,format_version,access_mode,vault_id,server_wrap_algorithm,
           server_wrap_version,server_wrap_nonce,server_wrapped_dek,server_wrap_tag,created_at,updated_at)
-          VALUES (1,1,'standard',?,'aes-256-gcm',1,?,?,?,1,1)`).run(diaryId, wrap.nonce, wrap.wrappedDek, wrap.tag)
+          VALUES (1,1,'standard',?,'aes-256-gcm',1,?,?,?,1,1)
+          ON CONFLICT(id) DO UPDATE SET format_version=excluded.format_version,access_mode=excluded.access_mode,
+            vault_id=excluded.vault_id,server_wrap_algorithm=excluded.server_wrap_algorithm,server_wrap_version=excluded.server_wrap_version,
+            server_wrap_nonce=excluded.server_wrap_nonce,server_wrapped_dek=excluded.server_wrapped_dek,server_wrap_tag=excluded.server_wrap_tag,
+            updated_at=excluded.updated_at`).run(diaryId, wrap.nonce, wrap.wrappedDek, wrap.tag)
         db.prepare('INSERT INTO diary_days VALUES(?,?,?,1,1,1)').run(owner, '2026-11-03', oldCiphertext)
         db.exec(`INSERT INTO documents(id,path,title,created_at,updated_at) VALUES('known-missing','inbox/known-missing','Missing fixture',1,1);
-          INSERT INTO ledger_settings(singleton_id,base_currency,timezone,created_at,updated_at) VALUES(1,'CNY','Asia/Shanghai',1,1);
+          INSERT INTO ledger_settings(singleton_id,base_currency,timezone,created_at,updated_at) VALUES(1,'CNY','Asia/Shanghai',1,1)
+            ON CONFLICT(singleton_id) DO UPDATE SET base_currency=excluded.base_currency,timezone=excluded.timezone;
           INSERT INTO ledger_accounts(id,name,type,nature,opening_balance_minor,opening_date,currency,created_at,updated_at)
             VALUES('fixture','Cash','cash','asset',12345,'2026-01-01','CNY',1,1);
           INSERT INTO board_materials(id,name,kind,content,created_at,updated_at) VALUES('fixture','Shape','svg','<svg/>',1,1);`)
@@ -306,6 +311,14 @@ try {
       servers.delete(app)
       completed.id = JSON.parse(await readFile(path.join(control, 'development-reset-intent.json'), 'utf8')).id
       if (['vault-installed', 'data-installed', 'committed'].includes(fault)) {
+        // On case-insensitive APFS the case alias must not bypass the
+        // startup guard even while the original root name is missing.
+        if (process.platform === 'darwin') {
+          await assert.rejects(acquireInstanceWriterOwnership(path.join(profileRoot, 'VAULT'), data),
+            { code: 'cutover-recovery-required' })
+          await assert.rejects(acquireInstanceWriterOwnership(vault, path.join(profileRoot, 'DATA')),
+            { code: 'cutover-recovery-required' })
+        }
         const bypass = start(await freePort(), false)
         assert.equal((await bypass.exited).code, 1, bypass.logs())
         assert.match(bypass.logs(), /cutover-recovery-required/)

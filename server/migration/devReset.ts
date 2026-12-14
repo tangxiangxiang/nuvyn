@@ -17,7 +17,7 @@ import { recoverConfiguredCutover } from './cutoverRuntime.js'
 import { checkDatabase, DB_NAME } from './database.js'
 import { captureDevResetCheckpoint, verifyDevResetCheckpointSeal } from './devResetCheckpoint.js'
 import { requireMigration } from './errors.js'
-import { separateRoots } from './inventory.js'
+import { privateDevelopmentDirectory as privateDirectory, separateDevelopmentRoots, supportedDevelopmentReset } from './devResetFilesystem.js'
 import { inspectStoragePairing } from './pairing.js'
 import { prepareResetCandidate, requireResetSetupToken } from './resetCandidate.js'
 import { resetSetupProof } from './resetConfirmation.js'
@@ -43,20 +43,14 @@ type Intent = { version: 1; id: string; project: string; root: string; superviso
   owner: number; session: number; sourceProof: string; setupProof: string; previousPairing: string; previousHistory: string; handoff?: 'browser' }
 type Prepared = { id: string; sourceProof: string; checkpoint: { seal: string; database: string; pairing: string; history: string }; candidateSeal: string; nextPairing: string; nextHistory: string }
 
-async function privateDirectory(dir: string) {
-  const st = await lstat(dir)
-  requireMigration(st.isDirectory() && st.uid === process.getuid?.() && (st.mode & 0o077) === 0
-    && await realpath(dir) === dir, 'dev-reset-profile-not-private')
-}
-
 /** The operator chooses one private local profile root. For a genuinely
  * empty root only, the supervisor provisions its four fixed directories.
  * Never create missing directories during startup recovery. */
 export async function initializeDevelopmentProfileEnvironment(env: NodeJS.ProcessEnv, project: string): Promise<NodeJS.ProcessEnv> {
   const root = readCanonicalEnv(env, DEV_RESET_ROOT)
-  requireMigration(root && process.platform === 'linux' && !!process.getuid?.()
+  requireMigration(root && supportedDevelopmentReset(env, root)
     && path.resolve(root) === root && path.dirname(root) !== root, 'dev-reset-platform-unverified')
-  separateRoots(root, project)
+  separateDevelopmentRoots(root, project)
   await privateDirectory(root)
   const derived = { VAULT_DIR: path.join(root, 'vault'), NUVYN_E2E_DB_PATH: path.join(root, 'data', DB_NAME),
     NUVYN_MIGRATION_WORK_DIR: path.join(root, 'work') }
@@ -75,10 +69,10 @@ export async function initializeDevelopmentProfileEnvironment(env: NodeJS.Proces
 export async function resolveDevelopmentResetProfile(env: NodeJS.ProcessEnv, project: string): Promise<DevelopmentResetProfile | undefined> {
   const root = readCanonicalEnv(env, DEV_RESET_ROOT)
   if (!root) return
-  requireMigration(process.platform === 'linux' && !!process.getuid?.(), 'dev-reset-platform-unverified')
+  requireMigration(supportedDevelopmentReset(env, root), 'dev-reset-platform-unverified')
   requireMigration(root === path.resolve(root) && path.dirname(root) !== root && await realpath(project) === project,
     'dev-reset-profile-invalid')
-  separateRoots(root, project)
+  separateDevelopmentRoots(root, project)
   requireMigration(!readCanonicalEnv(env, 'NUVYN_STORAGE_LAYOUT')
     || readCanonicalEnv(env, 'NUVYN_STORAGE_LAYOUT') === 'legacy', 'dev-reset-profile-invalid')
   const roots = { vault: path.join(root, 'vault'), data: path.join(root, 'data') }
@@ -158,7 +152,7 @@ async function removeUnarmedIntent(p: DevelopmentResetProfile, intent: Intent) {
 
 export async function assertDevelopmentResetReady(p: DevelopmentResetProfile, db: Database.Database) {
   await assertAvailableDevelopmentReset(p, true)
-  await checkBrowserRestorePaths(p.roots, p.work, authoritativeEnv(p))
+  await checkBrowserRestorePaths(p.roots, p.work, authoritativeEnv(p), true)
   requireMigration((await inspectStoragePairing(db, p.roots.vault)).state === 'paired', 'storage-pairing-required')
   requireMigration(await readExistingNuvynVaultId(p.roots.vault), 'dev-reset-source-identity-invalid')
   const key = await readRestoreRecord(p.control, BROWSER_KEY, 64)
@@ -326,7 +320,7 @@ export async function recoverDevelopmentProfile(p: DevelopmentResetProfile, leas
     const prepared = await readPrepared(p, intent)
     await verifyDevResetCheckpointSeal(path.join(p.work, intent.id, 'checkpoint'), prepared.checkpoint.seal,
       AbortSignal.timeout(120_000))
-    if (await recoverConfiguredCutover(p.control, p.roots, interrupt) === 'committed') {
+    if (await recoverConfiguredCutover(p.control, p.roots, interrupt, true) === 'committed') {
       const env = await intentSetupEnv(p, intent)
       requireMigration(intent.setupProof === resetSetupProof(env, intent.id), 'dev-reset-setup-token-mismatch')
       await checkActive(p, env.NUVYN_SETUP_TOKEN, { pairing: prepared.nextPairing, history: prepared.nextHistory })
@@ -337,7 +331,7 @@ export async function recoverDevelopmentProfile(p: DevelopmentResetProfile, leas
   // Verify the resolved rollback/current roots before launching Vite, also
   // when an intent was published but no replacement began.
   await checkActive(p, p.env.NUVYN_SETUP_TOKEN, intent ? { pairing: intent.previousPairing, history: intent.previousHistory } : undefined)
-  await checkBrowserRestorePaths(p.roots, p.work, authoritativeEnv(p))
+  await checkBrowserRestorePaths(p.roots, p.work, authoritativeEnv(p), true)
   return { setupToken: p.env.NUVYN_SETUP_TOKEN, ...(intent ? { result: { id: intent.id, outcome, browser: intent.handoff === 'browser' } } : {}) }
 }
 

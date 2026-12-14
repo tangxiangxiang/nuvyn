@@ -12,10 +12,10 @@ import { separateRoots } from './inventory.js'
 export type RestoreConfiguration = { vault: string; data: string }
 export const RESTORE_CONTROL_ENV = 'NUVYN_MIGRATION_RESTORE_CONTROL_DIR'
 
-export async function configuredRestoreControl(roots: RestoreConfiguration, env = process.env): Promise<string | undefined> {
+export async function configuredRestoreControl(roots: RestoreConfiguration, env = process.env, development = false): Promise<string | undefined> {
   const configured = migrationControlPath(env)
   if (!configured) return undefined
-  requireMigration(process.platform === 'linux' && !!process.getuid?.() && path.resolve(configured) === configured
+  requireMigration((process.platform === 'linux' || development && process.platform === 'darwin') && !!process.getuid?.() && path.resolve(configured) === configured
     && configured !== path.parse(configured).root && await realpath(configured) === configured,
   'cutover-control-invalid')
   const st = await lstat(configured)
@@ -26,10 +26,10 @@ export async function configuredRestoreControl(roots: RestoreConfiguration, env 
 
 /** Configured instances take an external lifetime lease before touching either
  * storage tree. Replacement and recovery hold the same lease while offline. */
-export async function recoverConfiguredCutover(control: string, roots: RestoreConfiguration, checkpoint?: (step: string) => Promise<void>) {
+export async function recoverConfiguredCutover(control: string, roots: RestoreConfiguration, checkpoint?: (step: string) => Promise<void>, development = false) {
   if (!await cutoverJournalExists(control)) return undefined
   const plan = cutoverPlan(control, roots.vault, roots.data)
-  const result = await recoverCutover(plan, checkpoint)
+  const result = await recoverCutover(plan, checkpoint, development)
   // Both file systems have been proven and synchronized, even if removing
   // either guard was interrupted during the previous attempt.
   for (const slot of [plan.vault, plan.data]) await clearCutoverGuard(slot.slot, PENDING_CUTOVER)

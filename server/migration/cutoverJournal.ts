@@ -70,6 +70,7 @@ async function flushTree(root: string, signal: AbortSignal): Promise<void> {
   const entries = await scan(root, () => 'keep', signal)
   for (const entry of entries.toReversed()) {
     signal.throwIfAborted()
+    requireMigration(String(entry.stat.dev) === id[0], 'cutover-filesystem-unsupported')
     const filename = path.join(root, entry.name)
     if (entry.kind === 'directory') {
       await flushDirectory(filename, generation(entry.stat))
@@ -148,8 +149,8 @@ export async function syncRestoreCandidate(directory: string, signal: AbortSigna
   await flushTree(directory, signal)
 }
 
-function checkPlan(plan: CutoverPlan) {
-  requireMigration(process.platform === 'linux' && process.getuid !== undefined && process.getuid() !== 0, 'cutover-platform-unsupported')
+function checkPlan(plan: CutoverPlan, development: boolean) {
+  requireMigration((process.platform === 'linux' || development && process.platform === 'darwin') && process.getuid !== undefined && process.getuid() !== 0, 'cutover-platform-unsupported')
   const all = [plan.control, ...slots(plan).flatMap(slot => [slot.target, slot.slot])]
   for (let i = 0; i < all.length; i++) {
     const root = all[i]!
@@ -210,9 +211,9 @@ async function move(slot: Slot, bound: Binding, from: string, to: string, id: Ge
  * committing. No independently callable product entry point. */
 export async function installCutover(
   plan: CutoverPlan, signal: AbortSignal, verifyInstalled: () => Promise<void>,
-  beforeMoves: () => Promise<void>, checkpoint: Checkpoint = async () => {},
+  beforeMoves: () => Promise<void>, checkpoint: Checkpoint = async () => {}, development = false,
 ): Promise<void> {
-  checkPlan(plan)
+  checkPlan(plan, development)
   const control = await privateDirectory(plan.control)
   const [vault, data] = slots(plan)
   const roots: [Binding, Binding] = await Promise.all([vault, data].map(async slot => {
@@ -256,14 +257,14 @@ export async function installCutover(
   } catch (error) {
     // Recovery intentionally ignores the caller's cancellation after the
     // journal is durable. If recovery is itself blocked, leave it authoritative.
-    if (await recoverCutover(plan) !== 'committed') throw error
+    if (await recoverCutover(plan, undefined, development) !== 'committed') throw error
   }
 }
 
 /** Once publication committed, never discard the installed roots; otherwise
  * prefer the proven original pair even when both incoming roots were moved. */
-export async function recoverCutover(plan: CutoverPlan, checkpoint: Checkpoint = async () => {}): Promise<CutoverOutcome> {
-  checkPlan(plan)
+export async function recoverCutover(plan: CutoverPlan, checkpoint: Checkpoint = async () => {}, development = false): Promise<CutoverOutcome> {
+  checkPlan(plan, development)
   const journal = await readJournal(plan)
   const committed = await readRecord(plan.control, COMMIT, 2)
   const rolledBack = await readRecord(plan.control, ROLLBACK, 2)

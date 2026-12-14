@@ -257,3 +257,37 @@ The Linux Chromium smoke additionally drives the Settings and Setup screens
 and checks the browser handoff across page reload. The browser environment
 must supply Playwright Chromium. This phase does not prove sudden power-loss
 durability or add Windows/macOS cutover support.
+
+### A3 native continuation (isolated validation only)
+
+[CI #593](https://github.com/tangxiangxiang/nuvyn/actions/runs/49198493682)
+ran the Linux HTTP handoff and process-fault recovery successfully. Its first
+Chromium run hit a synthetic fixture collision: opening the real app had
+already initialized the Diary configuration singleton. The fixture now
+sets up its known synthetic data regardless of that initialization order.
+The History launcher regression dereferenced a Vite listener configuration
+even when no development-reset profile was selected; listener checks now
+run only for an explicitly authorized profile.
+
+- **macOS:** The same two-root journal is exercised on a native runner's
+  isolated APFS profile. The fixture path, owner/mode, lack of an extended
+  ACL, device identity, non-overlapping paths, mount boundaries and actual
+  directory sync are checked. A case alias must not bypass the startup
+  fence while a target root is absent. CI runs real Vite, Chromium and
+  supervisor interruption/recovery. The APFS adapter is deliberately
+  limited to the isolated IPC fixture until those runs supply evidence.
+- **Windows:** The native NTFS probe in #593 verified graceful Vite
+  shutdown, exclusive-handle rename refusal, file sync, create-only
+  publication and unchanged directory identities after rename. Directory
+  sync returned `EPERM`; the original lab checkpoint inherited its ACL.
+  The new isolated probe establishes and verifies a protected DACL before
+  copying data, and tests a single SQLite selector transaction that binds
+  both retained generations. Real child kills before, during and after
+  publication verify the chosen generation and rejection of a mixed pair.
+  These are pending runner evidence, not a product reset path. A
+  standard-user SQLite selector test does not prove the durability of
+  newly created generation directories under sudden power loss.
+- Windows and macOS remain disabled for ordinary browser reset. No
+  production Managed gate, Legacy Docker behavior, package protocol or
+  application database schema was changed. See the validation branch's
+  [exact commits and checks](https://github.com/tangxiangxiang/nuvyn/pull/10/checks).

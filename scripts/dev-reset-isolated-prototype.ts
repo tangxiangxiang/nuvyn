@@ -13,6 +13,8 @@ import { createServer } from 'vite'
 import { captureDurableDirectoryIdentity } from '../server/durableDirectoryIdentity.js'
 import { applyMigrations } from '../server/db.js'
 import { ensureNuvynVaultId, readExistingNuvynVaultId } from '../server/history/git.js'
+import { ensureRepo } from '../server/history/repo.js'
+import { ensureInitialFolders } from '../server/seed.js'
 import { cutoverPlan, PENDING_CUTOVER } from '../server/migration/cutoverGate.js'
 import { installCutover, publishCutoverGuard } from '../server/migration/cutoverJournal.js'
 import { recoverConfiguredCutover } from '../server/migration/cutoverRuntime.js'
@@ -137,6 +139,159 @@ async function writer(base: string) {
   }
 }
 
+// Windows experiment: a single durable row chooses the whole pair. The old
+// and new roots are independently verified and never moved or modified by
+// selector publication. This is intentionally not a serving reset strategy.
+type WindowsSelection = { epoch: 0 | 1; vault: string; data: string }
+const selectorName = 'pair-selector.sqlite'
+const selectorPaths = (base: string, epoch: 0 | 1) => roots(path.join(base, epoch === 0 ? 'previous' : 'incoming'))
+
+async function directoryProof(filename: string) {
+  const stat = await lstat(filename, { bigint: true })
+  assert.ok(stat.isDirectory() && stat.ino !== 0n && stat.birthtimeNs !== 0n)
+  assert.equal(await realpath(filename), filename)
+  return [String(stat.dev), String(stat.ino), String(stat.birthtimeNs)].join(':')
+}
+
+async function selectorRow(base: string, epoch: 0 | 1): Promise<WindowsSelection> {
+  const pair = selectorPaths(base, epoch)
+  const [vault, data] = await Promise.all([directoryProof(pair.vault), directoryProof(pair.data)])
+  return { epoch, vault, data }
+}
+
+async function readSelector(db: Database.Database, base: string) {
+  assert.equal(db.pragma('quick_check', { simple: true }), 'ok')
+  const row = db.prepare('SELECT epoch, vault, data FROM active WHERE id=1').get() as WindowsSelection | undefined
+  assert.ok(row?.epoch === 0 || row?.epoch === 1)
+  assert.deepEqual(row, await selectorRow(base, row.epoch))
+  return row
+}
+
+async function windowsSelectorChild(base: string, point: string) {
+  assert.equal(process.platform, 'win32')
+  assert.ok(point === 'unused' || point === 'uncommitted' || point === 'committed')
+  const lease = await acquireVaultWriterOwnership(base)
+  const db = new Database(path.join(base, selectorName), { fileMustExist: true })
+  try {
+    db.pragma('trusted_schema = OFF')
+    db.pragma('synchronous = FULL')
+    assert.equal(db.pragma('journal_mode', { simple: true }), 'delete')
+    assert.equal((await readSelector(db, base)).epoch, 0)
+    if (point !== 'unused') {
+      const incoming = await selectorRow(base, 1)
+      db.exec('BEGIN IMMEDIATE')
+      assert.equal(db.prepare('UPDATE active SET epoch=@epoch, vault=@vault, data=@data WHERE id=1 AND epoch=0')
+        .run(incoming).changes, 1)
+      if (point === 'committed') db.exec('COMMIT')
+    }
+    process.send?.('selector-boundary')
+    await new Promise<void>(() => { process.once('disconnect', () => {}) })
+  } finally {
+    db.close()
+    assert.ok(await lease.release())
+  }
+}
+
+function provisionPrivateWindowsLab(base: string) {
+  const env = { ...cleanEnv, NUVYN_LAB_DIRECTORY: base }
+  const script = `$ErrorActionPreference = 'Stop'
+    $path = $env:NUVYN_LAB_DIRECTORY
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $attrs = [IO.File]::GetAttributes($path)
+    if (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Unexpected reparse point' }
+    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($path))
+    if ($drive.DriveFormat -ne 'NTFS' -or $drive.DriveType -ne 'Fixed') { throw 'Not local fixed NTFS' }
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetOwner($sid)
+    $acl.SetAccessRuleProtection($true, $false)
+    $inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    foreach ($identity in @($sid, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {
+      $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        $identity, [Security.AccessControl.FileSystemRights]::FullControl, $inherit,
+        [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow))
+    }
+    [IO.Directory]::SetAccessControl($path, $acl)
+    $actual = [IO.Directory]::GetAccessControl($path)
+    $rules = $actual.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+    if (-not $actual.AreAccessRulesProtected -or $actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value
+      -or $rules.Count -ne 2) { throw 'Private DACL or Owner not verified' }
+    foreach ($rule in $rules) {
+      if ($rule.IsInherited -or $rule.AccessControlType -ne 'Allow' -or $rule.FileSystemRights -ne 'FullControl'
+        -or $rule.InheritanceFlags -ne $inherit -or $rule.IdentityReference.Value -notin @($sid.Value, 'S-1-5-18')) {
+        throw 'Unexpected ACL rule'
+      }
+    }
+    [Console]::WriteLine('NTFS private owner and SYSTEM DACL verified')`
+  assert.match(execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
+    { env, timeout: 15_000, windowsHide: true, encoding: 'utf8' }), /NTFS private owner and SYSTEM DACL verified/)
+}
+
+async function runWindowsSelectorLab(root: string, fixture: string, token: string) {
+  for (const [index, point] of ['unused', 'uncommitted', 'committed'].entries()) {
+    const name = 'case-' + (index + 1)
+    const base = path.join(root, name)
+    await mkdir(base)
+    provisionPrivateWindowsLab(base)
+    const previous = path.join(base, 'previous')
+    const incoming = path.join(base, 'incoming')
+    await mkdir(previous)
+    await mkdir(incoming)
+    for (const key of ['vault', 'data'] as const) await copy(roots(fixture)[key], roots(previous)[key])
+    const old = await verify(previous, 'old')
+    // Construct a fresh actual Nuvyn pair for the selector lab. The product
+    // candidate builder must keep its POSIX gate until Windows is supported.
+    const freshRoots = roots(incoming)
+    await mkdir(freshRoots.vault)
+    await mkdir(freshRoots.data)
+    const writer = await acquireInstanceWriterOwnership(freshRoots.vault, freshRoots.data)
+    const freshDb = new Database(path.join(freshRoots.data, DB_NAME))
+    try {
+      applyMigrations(freshDb)
+      await enrollStoragePairing(freshDb, freshRoots.vault, freshRoots.data, 'new-instance')
+      await ensureInitialFolders(freshRoots.vault)
+      await ensureRepo(freshRoots.vault)
+      await writeFile(path.join(freshRoots.data, '.nuvyn-master-key'), Buffer.alloc(32, 14).toString('base64') + '\n', { flag: 'wx' })
+    } finally { freshDb.close(); assert.ok(await writer.release()) }
+    const candidate = await verify(incoming, 'fresh')
+    const candidateFiles = await seal(incoming)
+    assert.notEqual(candidate.pairing?.id, old.pairing?.id)
+    assert.notEqual(candidate.history, old.history)
+
+    const filename = path.join(base, selectorName)
+    const db = new Database(filename)
+    try {
+      assert.equal(db.pragma('journal_mode = DELETE', { simple: true }), 'delete')
+      db.pragma('synchronous = FULL')
+      db.exec('CREATE TABLE active (id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER NOT NULL CHECK(epoch IN(0,1)), vault TEXT NOT NULL, data TEXT NOT NULL) STRICT')
+      db.prepare('INSERT INTO active VALUES (1,@epoch,@vault,@data)').run(await selectorRow(base, 0))
+    } finally { db.close() }
+    const pending = spawn('windows-selector', root, name, token, point)
+    await pending.message('selector-boundary')
+    assert.ok(pending.c.kill('SIGKILL'))
+    await pending.exit
+
+    const fence = await acquireVaultWriterOwnership(base)
+    try {
+      // Open the existing selector only; never guess based on directory names
+      // or create a blank selector after publication failed.
+      const recovered = new Database(filename, { fileMustExist: true })
+      try {
+        const selected = await readSelector(recovered, base)
+        assert.equal(selected.epoch, point === 'committed' ? 1 : 0)
+        assert.deepEqual(await readSelector(recovered, base), selected)
+        assert.deepEqual(await verify(previous, 'old'), old)
+        assert.deepEqual(await seal(previous), await seal(fixture))
+        assert.deepEqual(await verify(incoming, 'fresh'), candidate)
+        assert.deepEqual(await seal(incoming), candidateFiles)
+        recovered.prepare('UPDATE active SET vault=? WHERE id=1').run((await selectorRow(base, selected.epoch === 0 ? 1 : 0)).vault)
+        await assert.rejects(readSelector(recovered, base))
+      } finally { recovered.close() }
+    } finally { assert.ok(await fence.release()) }
+    console.log('A3_WINDOWS_SELECTOR ' + JSON.stringify({ point, privateDacl: true, bothGenerationsVerified: true,
+      active: point === 'committed' ? 'incoming' : 'previous', mixedPairRejected: true, processKillOnly: true }))
+  }
+}
+
 async function child(mode: string, root: string, name: string, token: string, step?: string, sealValue?: string, setup?: string) {
   // Only accept IPC children and the fresh private fixture owned by this runner.
   assert.ok(process.send && /^case-\d+$/.test(name) && /^[a-f0-9-]{36}$/.test(token))
@@ -147,6 +302,7 @@ async function child(mode: string, root: string, name: string, token: string, st
   const base = path.join(root, name)
   assert.equal(base, await realpath(base))
   if (mode === 'writer') return writer(base)
+  if (mode === 'windows-selector') return windowsSelectorChild(base, step!)
 
   const control = planFor(base).control
   const lease = await acquireVaultWriterOwnership(control)
@@ -306,13 +462,14 @@ async function probeFilesystem(base: string) {
     splitVolumesExercised: false, fixtureRootsSameVolume: vaultRoot!.dev === dataRoot!.dev, ...acl }
 }
 
-async function run(probeOnly: boolean) {
+async function run(probeOnly: boolean, windowsSelector = false) {
   // Unlike a real deployment, this runner controls all writers and all paths.
   assert.ok(!Object.keys(process.env).some(k => /^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|TEMPLATE_DIR)$/i.test(k)))
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), prefix)))
   const token = randomUUID()
   try {
     await writeFile(path.join(root, 'fixture-token'), token, { mode: 0o600, flag: 'wx' })
+    if (windowsSelector) assert.equal(process.platform, 'win32')
     const linuxCutover = !probeOnly && process.platform === 'linux' && !!process.getuid?.()
     const steps = linuxCutover
       ? ['journal', 'vault-backup-renamed', 'vault-incoming-renamed', 'data-backup-renamed', 'data-incoming-renamed', 'committed']
@@ -361,6 +518,7 @@ async function run(probeOnly: boolean) {
         const evidence = await probeFilesystem(base)
         console.log('A1_NATIVE ' + JSON.stringify({ platform: process.platform, node: process.version,
           viteWriterExited: true, sqliteWalVerified: true, checkpointVerified: true, cutover: false, ...evidence }))
+        if (windowsSelector) await runWindowsSelectorLab(root, checkpoint, token)
         continue
       }
       const plan = planFor(base)
@@ -414,5 +572,6 @@ async function run(probeOnly: boolean) {
 
 const [mode, root, name, token, point, sealValue, setup] = process.argv.slice(2)
 if (mode === '--filesystem-probe' && !root) await run(true)
+else if (mode === '--windows-selector-probe' && !root) await run(true, true)
 else if (!mode) await run(false)
 else await child(mode, root!, name!, token!, point, sealValue, setup)

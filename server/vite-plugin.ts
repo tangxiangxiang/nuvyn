@@ -88,13 +88,15 @@ export function serverPlugin(): Plugin {
         const authOrigin = readCanonicalEnv(process.env, 'NUVYN_PUBLIC_ORIGIN') ?? 'http://localhost:5173'
         const authConfig = loadAuthConfig({ ...process.env, NUVYN_PUBLIC_ORIGIN: authOrigin })
         initializeAuthRuntime({ db: getDb(), config: authConfig, env: process.env })
-        const host = server.config.server.host
-        const loopback = ['localhost', '127.0.0.1', '[::1]', '::1']
-        if (resetProfile && inherited && (host === undefined || host === false || typeof host === 'string' && loopback.includes(host))
-          && authConfig.allowedOrigins.every(origin => loopback.includes(new URL(origin).hostname))) {
-          const outcome = inherited.NUVYN_DEV_RESET_RESULT
-            ? JSON.parse(inherited.NUVYN_DEV_RESET_RESULT) as BrowserResetOutcome : undefined
-          unbindDevelopmentBrowser = bindDevelopmentBrowserReset(resetProfile, inherited[DEV_RESET_NONCE]!, outcome)
+        if (resetProfile && inherited) {
+          const host = server.config.server.host
+          const loopback = ['localhost', '127.0.0.1', '[::1]', '::1']
+          if ((host === undefined || host === false || typeof host === 'string' && loopback.includes(host))
+            && authConfig.allowedOrigins.every(origin => loopback.includes(new URL(origin).hostname))) {
+            const outcome = inherited.NUVYN_DEV_RESET_RESULT
+              ? JSON.parse(inherited.NUVYN_DEV_RESET_RESULT) as BrowserResetOutcome : undefined
+            unbindDevelopmentBrowser = bindDevelopmentBrowserReset(resetProfile, inherited[DEV_RESET_NONCE]!, outcome)
+          }
         }
         const recovery = await recoverInterruptedOperations(CONTENT_DIR, getDb())
         await recoverNoteImport(CONTENT_DIR, getDb())
