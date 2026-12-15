@@ -326,6 +326,7 @@ for mode in legacy managed; do
   done
   docker run -d --name "$browser" --hostname "$browser" \
     --read-only --user 1000:1000 --tmpfs /tmp:rw,size=32m --network none --security-opt no-new-privileges \
+    --mount "type=bind,src=$PWD/scripts/maintenance-fixture.ts,dst=/app/scripts/maintenance-fixture.ts,readonly" \
     "${browser_mounts[@]}" "${target_env[@]}" -e "NUVYN_STORAGE_LAYOUT=$mode" \
     -e NUVYN_SETUP_TOKEN=synthetic-reset-original-token-for-ci-only "$image" >/dev/null
   wait_for_health "$browser"

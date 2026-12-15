@@ -1,6 +1,7 @@
 import { lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { applyVerifiedRestore, checkBrowserRestorePaths } from './cutover.js'
+import { cutoverSlot } from './cutoverGate.js'
 import { cutoverJournalExists, publishRestoreRecord, readRestoreRecord, syncRestoreCandidate, syncRestoreDirectory } from './cutoverJournal.js'
 import { recoverConfiguredCutover, type RestoreConfiguration } from './cutoverRuntime.js'
 import { requireMigration } from './errors.js'
@@ -14,8 +15,7 @@ const CONFIRMED = 'confirmed.json'
 const RESULT = 'restore-result.json'
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 
-export type BrowserCutoverWorkspace = Awaited<ReturnType<typeof acquireOnlineWorkspace>>
-type Workspace = BrowserCutoverWorkspace
+type Workspace = Awaited<ReturnType<typeof acquireOnlineWorkspace>>
 type Target = RestoreConfiguration & { control: string }
 type TargetGenerations = [string, string, string]
 type Marker = { id: string; packageId: string; roots: TargetGenerations }
@@ -75,12 +75,23 @@ async function refuseRetiredResetArtifacts(workspace: Workspace) {
   }
 }
 
+export async function retainedCutover(target: Target) {
+  if (await cutoverJournalExists(target.control)) return true
+  for (const root of [target.vault, target.data]) {
+    const slot = await lstat(cutoverSlot(root)).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (slot) return true
+  }
+  return false
+}
+
 export async function reserveBrowserRestore(workDir: string, target: Target) {
   await checkBrowserRestorePaths(target, workDir)
   // Hold one separate job lease across upload, review, and confirmation.
   const workspace = await acquireOnlineWorkspace(workDir, target, 'restore')
   try {
-    requireMigration(!await cutoverJournalExists(target.control), 'cutover-control-already-used')
+    requireMigration(!await retainedCutover(target), 'cutover-control-already-used')
     // Do not discard a confirmed handoff because another upload arrived.
     requireMigration(!await readRestoreRecord(workspace.job, CONFIRMED, 4096), 'migration-job-busy')
     await refuseRetiredResetArtifacts(workspace)
@@ -117,7 +128,7 @@ export async function stageBrowserRestore(workspace: Workspace, filename: string
 
 export async function confirmBrowserRestore(workspace: Workspace, target: Target, generations: TargetGenerations,
   id: string, packageId: string, signal: AbortSignal): Promise<void> {
-  requireMigration(!await cutoverJournalExists(target.control), 'cutover-control-already-used')
+  requireMigration(!await retainedCutover(target), 'cutover-control-already-used')
   const body = await readRestoreRecord(workspace.job, MANIFEST, MAX_MANIFEST_BYTES)
   requireMigration(body, 'restore-confirmation-invalid')
   const manifest = checkedManifest(Buffer.from(body))
@@ -157,7 +168,7 @@ export async function runConfirmedBrowserRestore(workDir: string, target: Target
     let admitted = false
     try {
       await applyVerifiedRestore({
-        roots: target, workspace: workspace.root, targetKeyEnv, signal: AbortSignal.timeout(30 * 60_000),
+        generationId: marker.id, roots: target, workspace: workspace.root, targetKeyEnv, signal: AbortSignal.timeout(30 * 60_000),
       }, async () => {
         admitted = true
         requireMigration(JSON.stringify(await targetGenerations(target)) === JSON.stringify(marker.roots), 'restore-target-changed')

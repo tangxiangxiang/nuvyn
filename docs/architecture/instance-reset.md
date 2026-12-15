@@ -1,5 +1,30 @@
 # Instance reset
 
+The supervised native development server, Legacy Docker and Managed Linux
+reset the current Vault and Data in place. Reset never requires a backup.
+See [operator instructions](../user-guide/instance-reset.md).
+
+The Owner confirms RESET and reauthenticates. Under the write barrier the
+server checks the handoff receipt, storage ownership and inventory and
+records a grant bound to both roots, the Owner and source proof. The launcher
+rechecks the grant after shutdown under both writer leases and seals the
+deletion plan in Data/.nuvyn/instance-reset. Unknown resources block deletion.
+Windows uses private control ACLs and pinned handles.
+
+The durable phases are authorized, deleting, initializing, verified and
+completed. Restart validates the remaining inventory or resumes initialization.
+A completed operation never repeats deletion. Admission requires verified
+storage and a completed journal. Setup uses a new generation and a one-hour
+same-browser receipt or local setup token. An interruption test does not
+establish power-loss durability.
+
+[Original-path import](instance-migration.md) shares this forward journal but
+installs a sealed verified candidate. Managed **import** retains its separate
+cutover journal and rollback slots. Legacy adoption and candidate markers
+remain startup guards for data from older builds.
+
+## Historical design (retired)
+
 > Historical: this documents the retired generation-swapping reset. The current contract is [original-path reset](../user-guide/instance-reset.md); a documented reset backup or development-profile flag here is not a current prerequisite.
 
 **Implementation:** the supervised production service exposes the owner-only

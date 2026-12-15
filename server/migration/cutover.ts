@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, realpath, rm, statfs } from 'node:fs/promises'
 import path from 'node:path'
 import { acquireInstanceWriterOwnership, acquireVaultWriterOwnership } from '../vaultWriterOwnership.js'
@@ -77,32 +78,33 @@ export async function applyOfflineRestore(options: CutoverOptions & {
   const input = await realpath(options.input)
   return withCutoverFence(options, input, (workspace, stage) =>
     withVerifiedCandidate(input, workspace, options.password, options.signal,
-      (root, manifest) => installRestore(options, stage, root, manifest)))
+      (root, manifest) => installRestore(options, stage, root, manifest, randomUUID())))
 }
 
 /** A managed startup may consume a verified candidate under the same
  * offline fence as the CLI. The installer rechecks copied content. */
-export async function applyVerifiedRestore(options: CutoverOptions, loadCandidate: (workspace: string) =>
+export async function applyVerifiedRestore(options: CutoverOptions & { generationId: string }, loadCandidate: (workspace: string) =>
   Promise<{ root: string; manifest: Manifest }>): Promise<RestoreResult> {
   return withCutoverFence(options, undefined, async (workspace, stage) => {
     const { root, manifest } = await loadCandidate(workspace)
-    return installRestore(options, stage, root, manifest)
+    return installRestore(options, stage, root, manifest, options.generationId)
   })
 }
 
-async function installRestore(options: CutoverOptions, stage: StageCutover, root: string, manifest: Manifest): Promise<RestoreResult> {
+async function installRestore(options: CutoverOptions, stage: StageCutover, root: string, manifest: Manifest,
+  generationId: string): Promise<RestoreResult> {
   const { roots, targetKeyEnv, signal } = options
   requireMigration(!isPartialManifest(manifest), 'partial-package-not-restorable')
   requireMigration(manifest.version === 3 || manifest.version === 5, 'storage-pairing-required')
   return stage(root, async local => {
-    const rebound = await rebindRestoreRoots(local, roots.vault, manifest, targetKeyEnv, signal)
+    const rebound = await rebindRestoreRoots(local, roots.vault, manifest, targetKeyEnv, signal, { generationId, inPlace: false })
     return {
       result: {
         result: 'restored', schemaVersion: rebound.report.schemaVersion,
         activeImages: rebound.report.activeImages, recycledImages: rebound.report.recycledImages,
       },
       verifyInstalled: () => verifyInstalledRestore(roots, rebound.entries, rebound.bindings, targetKeyEnv,
-        signal, manifest.pairing, manifest.schemaVersion),
+        signal, manifest.pairing, manifest.schemaVersion, { generationId, inPlace: false }),
     }
   })
 }

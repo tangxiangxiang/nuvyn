@@ -1,10 +1,8 @@
-# Instance Migration: Export, Verification and Isolated Restore
+# Instance migration
 
-Phase 1A provides stopped-instance export and independent validation. Phase
-1B provides an opt-in authenticated live export endpoint. Phase 2A prepares
-and verifies a private candidate without replacing live storage. Phase 2B adds
-recoverable replacement for an isolated Linux target. These commands do not
-replace [manual backup and restore](../deployment/backup-and-restore.md).
+Use [web export and import](../user-guide/instance-migration.md) with a supervised service.
+Native development and Legacy Docker install in place. Managed Linux uses cutover.
+[Manual backups](../deployment/backup-and-restore.md) remain independent of these operations.
 
 ## Source boundary
 
@@ -61,7 +59,7 @@ values are preserved as needed, not conflated. Export validates the physical
 generation of managed active/trash attachments on the source and validates
 their byte hashes in the copy. The manifest maps live hidden-directory
 device/inode/birthtime records to original relative paths when resolvable;
-unmatched generations are retained with an explicit null mapping. Phase 2A rebinds the staged physical identities *after* validating content,
+unmatched generations are retained with an explicit null mapping. Staging rebinds the staged physical identities *after* validating content,
 without changing Diary envelope AAD or the History Vault ID.
 
 ## Experimental package format
@@ -93,7 +91,7 @@ Nuvyn versions will accept this candidate format.
 
 ## Operations and limitations
 
-The CLI is offline. It has no live restore or overwrite subcommand. See [offline usage](../deployment/backup-and-restore.md#internal-offline-package-export).
+The CLI is offline. Only apply-restore replaces a stopped target. See [offline usage](../deployment/backup-and-restore.md#internal-offline-package-export).
 Use separate owner-controlled staging and output paths, with space for the
 snapshot, temporary authenticated TAR, validation copy, and encrypted file.
 Preflight checks are estimates; working disk can still fill after a check.
@@ -320,7 +318,7 @@ unavailable optional workspace leaves the rest of Nuvyn operational and
 blocks export. A crashed or abruptly removed volume may still require
 operator inspection; cleanup is not secure erasure.
 
-## Phase 2A: isolated restore staging
+## Isolated restore staging
 
 Create a fresh, empty and private directory on trusted encrypted storage,
 separate from *both* existing Vault and Data. No live storage needs to be
@@ -361,10 +359,9 @@ packaged Master Key. Protect and clean your private working volume; removal
 is not secure erasure. Moving the candidate invalidates its path-scoped
 attachment identity, and a copy can also change physical generations. Do not
 manually use this output to replace a running or stopped instance. Use the
-Phase 2B procedure below for independent final placement and rollback. No
-restore endpoint, Settings UI or Setup import is included in Phase 2A.
+offline procedure below for independent final placement and rollback.
 
-## Phase 2B: offline replacement and crash recovery
+## Offline replacement and crash recovery
 
 This phase supports a **stopped, isolated, non-root Linux target**. Keep
 Nuvyn and other writers (including SMB, sync and backup automation) stopped
@@ -439,11 +436,9 @@ not provided.
 CI exercises a production-image restore under two independent volume mounts,
 plus exact interruption/recovery states with actual process termination.
 A SIGKILL result does not prove hardware power-loss behavior or validate a
-NAS mount. Windows/macOS remain supported for package export, verify and
-staging, not for the root replacement itself. Setup and Settings UI are
-outside this phase.
+NAS mount. Windows and macOS use supervised in-place import for replacement.
 
-## Phase 3: browser entry points and offline handoff
+## Browser entry points
 
 On the source, choose **Settings → Data & Maintenance → Instance migration**.
 When the migration workspace is available, the Owner can re-authenticate,
@@ -453,26 +448,22 @@ supporting a save-file picker stream to disk. The download fallback is limited
 to 64 MiB; for larger packages use a streaming browser or the offline command
 above. Keep the package and its password separate.
 
-On an uninitialized isolated target, choose **Import from a migration package**
-on Setup. With an available migration workspace and the one-time Setup
-token, the browser can upload and verify the package. The verifier checks exact
-origin, shares the normal Setup attempt limit, admits one job at a time, checks
-declared and received size and available workspace, and uses the same
-authenticated package verifier as the CLI. Nothing is applied. The encrypted
-upload and temporary decrypted files are removed when the check ends; startup
-recovers the marked workspace after interruption. Keep the work mount private,
-and do not log request credentials (in particular the Setup token or package
-password headers) at the server, reverse proxy or observability boundary. Use
-HTTPS or a trusted loopback connection.
+On Setup, verify the package and explicitly confirm import. An initialized
+target requires its current Owner password. When only verification is
+available, that endpoint removes the upload and temporary plaintext and
+cannot authorize replacement. Check launcher, filesystem and layout before
+proceeding. Offline cutover is limited to the Linux targets described above.
+Use HTTPS or trusted loopback and exclude passwords, cookies and Setup
+headers from server, proxy and observability logs.
 
-To apply, keep the original encrypted package, stop the target and all other
-writers, and follow the Phase 2B host command with the same target paths and
-control directory. Do not create a new Owner first. The offline command
-authenticates the package again; a successful browser check is not permission to
-replace files. After starting the restored instance, sign in with the source
-Owner account. Old sessions are invalidated. Browser preflight is optional;
-when the target cannot run it, use the offline verifier and command directly.
-The verification-only endpoint cannot authorize replacement.
+Each confirmed browser installation uses its own random job UUID as the
+browser generation. Offline apply generates one UUID in the incoming SQLite
+copy before journal publication. Recovery uses the same job or the already
+installed database. Rebinding and final validation check this setting
+independently of the package's storage pairing and history identity.
+Verification and staging preserve the source generation. The new namespace
+isolates local preferences, drafts and caches. Old sessions stay revoked and
+authenticated writes from stale browser tabs fail even with a new cookie.
 
 ### Supervised original-path browser restore
 
@@ -503,12 +494,7 @@ Keep the control volume with the two managed mounts.
 Do not set managed mode on an existing legacy instance in place. To adopt
 managed storage, keep the legacy mounts unchanged, download an encrypted
 package, and use distinct fresh managed target mounts. Keep the previous
-deployment available until the restored instance has been checked. When a
-subsequent import targets a managed instance with existing data, the intended
-behavior is a complete replacement of both roots, never a merge, with the
-previous pair retained by the cutover protocol. The browser restore
-orchestrator and retained-generation lifecycle are separate acceptance gates;
-this layout layer does not make a Setup verification request apply a restore.
+deployment available until the restored instance has been checked. A managed import replaces both roots and retains the previous pair.
 
 ### Managed browser restore
 
@@ -534,12 +520,10 @@ verifies the candidate against the manifest again and uses the same dual-root
 cutover journal as the offline command. Only the opaque attempt ID exposes a
 minimal final outcome, not credentials, paths, or package metadata.
 
-Legacy installations keep their storage in place and their online export and
-Setup preflight, but do not offer browser replacement. The browser cannot start
-another replacement over a retained cutover journal. This checkpoint does not
-claim production acceptance or automatic reclamation of orphan slots interrupted
-before journal publication; the existing cutover refuses to adopt unknown
-slots. Installations should continue to take independent backups.
+A prior journal or reserved slot blocks another browser installation,
+including a slot left before journal publication. Keep the paired rollback
+trees and journal intact. There is no automatic reclamation. Use a separate
+fresh target if another import is needed.
 
 ## Eligibility after archival removal
 

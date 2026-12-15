@@ -40,6 +40,13 @@ assert.equal((await send(packagePassword, auth, 'https://invalid.example')).stat
 const wrongPackage = await send('synthetic-wrong-package-password')
 assert.equal(wrongPackage.status, 400)
 assert.equal((await wrongPackage.json()).code, 'package-authentication-failed')
+const damaged = new Uint8Array(await (await openAsBlob(input)).arrayBuffer())
+damaged[0] ^= 1
+const invalid = await request(route, { method: 'POST', body: damaged, headers: {
+  ...auth, Origin: origin, 'X-Nuvyn-Package-Password': packagePassword, 'Content-Type': 'application/octet-stream',
+} })
+assert.equal(invalid.status, 400)
+assert.equal((await invalid.json()).code, 'migration-package-invalid')
 if (isSetup) {
   const cancelled = await send(packagePassword)
   assert.equal(cancelled.status, 200)
@@ -81,6 +88,8 @@ assert.equal((await request('/api/tree', { headers: oldCookie ? { Cookie: oldCoo
 if (!isSetup) assert.equal((await json('/api/auth/login', credentials(oldTargetOwner, ownerPassword))).status, 401)
 const login = await json('/api/auth/login', credentials(sourceOwner, 'synthetic-http-owner-password'))
 assert.equal(login.status, 200, await login.clone().text())
+assert.equal(login.headers.get('X-Nuvyn-Instance-Generation'), review.id)
+assert.notEqual(review.id, original.headers.get('X-Nuvyn-Instance-Generation'))
 const restoredCookie = login.headers.get('set-cookie')?.split(';')[0]
 assert.ok(restoredCookie)
 const tree = await request('/api/tree', { headers: { Cookie: restoredCookie } })

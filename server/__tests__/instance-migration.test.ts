@@ -30,6 +30,7 @@ import { checkDatabase, SCHEMA_VERSION, storageTables } from '../migration/datab
 import { AttachmentTrash, registerNoteImage } from '../attachments/trash.js'
 import { attachmentVaultKey } from '../attachments/storageIdentity.js'
 import { readNoteVisibility } from '../noteVisibility.js'
+import { readInstanceGeneration } from '../auth/instanceGeneration.js'
 import { applyOfflineRestore, recoverOfflineRestore } from '../migration/cutover.js'
 import { cutoverSlot } from '../migration/cutoverGate.js'
 import { acquireRuntimeInstanceWriterOwnership, RESTORE_CONTROL_ENV } from '../migration/cutoverRuntime.js'
@@ -837,6 +838,26 @@ describe.runIf(process.platform === 'linux' && !!process.getuid?.())('Instance M
       } finally { db.close() }
       await expect(recoverOfflineRestore(f.roots, true)).resolves.toEqual({ result: 'committed' })
     } finally { vi.unstubAllEnvs() }
+  })
+
+  it('rotates browser identity for each installation of the same package and preserves it through recovery', async () => {
+    const seen = new Set(['legacy'])
+    for (let i = 0; i < 2; i++) {
+      const f = await destination()
+      vi.stubEnv(RESTORE_CONTROL_ENV, f.control)
+      try {
+        await applyOfflineRestore(f)
+        const generation = () => {
+          const db = new Database(path.join(f.roots.data, 'nuvyn.db'), { readonly: true, fileMustExist: true })
+          try { return readInstanceGeneration(db) } finally { db.close() }
+        }
+        const installed = generation()
+        expect(seen.has(installed)).toBe(false)
+        seen.add(installed)
+        await expect(recoverOfflineRestore(f.roots, true)).resolves.toEqual({ result: 'committed' })
+        expect(generation()).toBe(installed)
+      } finally { vi.unstubAllEnvs() }
+    }
   })
 
   it('refuses an active instance and leaves the old pair untouched on authentication failure', async () => {

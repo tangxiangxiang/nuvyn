@@ -1,5 +1,5 @@
 import { RESET_CONTROL_DIR } from '../instanceReset/paths.js'
-import { INSTANCE_GENERATION_SETTING } from '../auth/instanceGeneration.js'
+import { INSTANCE_GENERATION_SETTING, readInstanceGeneration } from '../auth/instanceGeneration.js'
 import { verifyStoragePairing, type PairingIdentity } from './pairing.js'
 import { timingSafeEqual } from 'node:crypto'
 import path from 'node:path'
@@ -56,6 +56,7 @@ export async function rebindStagedSnapshot(root: string, manifest: Manifest, tar
 }
 
 export type RestoreRoots = { vault: string; data: string }
+type Installation = { generationId: string; inPlace: boolean }
 type RestoreCounts = Omit<RestoreReport, 'result' | 'directory'>
 
 async function scanPackageRoots(
@@ -86,14 +87,14 @@ async function scanPackageRoots(
  * cutover candidate uses its final logical path but the already local inode. */
 export async function rebindRestoreRoots(
   roots: RestoreRoots, finalVault: string, manifest: Manifest, targetKeyEnv: RestoreKeyEnvironment, signal: AbortSignal,
-  generationId?: string,
+  installation?: Installation,
 ): Promise<{ report: RestoreCounts; entries: Entry[]; bindings: HiddenDirectoryBinding[] }> {
   requireMigration((manifest.version === 1 || manifest.version === 3 || manifest.version === 5), 'partial-package-not-restorable')
   const { vault, data } = roots
   await verifyRestorePairing(roots, manifest.pairing)
   const key = attachmentVaultKey(finalVault)
   checkTargetKey(data, targetKeyEnv)
-  const before = await scanPackageRoots(roots, manifest.entries, signal, finalVault !== vault || !!generationId, !!generationId)
+  const before = await scanPackageRoots(roots, manifest.entries, signal, finalVault !== vault || !!installation, installation?.inPlace)
   const nodes = new Map(before.map(node => [node.name, node]))
   const files = new Map(manifest.entries.map(entry => [entry.name, entry]))
 
@@ -151,7 +152,7 @@ export async function rebindRestoreRoots(
     db.pragma('synchronous = FULL')
     const trashed = new Map<string, ReturnType<typeof generation>>()
     db.transaction(() => {
-      if (generationId) db.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(INSTANCE_GENERATION_SETTING, generationId)
+      if (installation) db.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(INSTANCE_GENERATION_SETTING, installation.generationId)
       const updateTrash = db.prepare("UPDATE attachment_trash SET vault_key=?,dev=?,ino=?,mtime=? WHERE id=? AND state='trashed'")
       for (const row of db.prepare("SELECT * FROM attachment_trash WHERE state = 'trashed'").all() as Trash[]) {
         requireMigration(isAssetId(row.id) && !nodes.has(row.path), 'restore-trash-identity-conflict')
@@ -186,10 +187,10 @@ export async function rebindRestoreRoots(
   requireMigration(databaseNode?.kind === 'file', 'restore-staged-layout-changed')
   const database = await copyOrHash(data, databaseNode, signal)
   const entries = manifest.entries.map(entry => entry.name === 'data/' + DB_NAME ? { ...database, name: entry.name } : entry)
-  const post = await scanPackageRoots(roots, entries, signal, false, !!generationId)
+  const post = await scanPackageRoots(roots, entries, signal, false, installation?.inPlace)
   assertSameScan(before, post)
   const verified = await validateDatabase(data, entries, key, { vaultKey: key, vaultNodes: post }, undefined, [], manifest.schemaVersion)
-  await verifyRestorePairing(roots, manifest.pairing)
+  await verifyRestorePairing(roots, manifest.pairing, installation)
   const byGeneration = new Map(rebound.map(binding => [directoryKey(binding), binding[3]]))
   requireMigration(verified.length === rebound.length && verified.every(binding => byGeneration.get(directoryKey(binding)) === binding[3]),
     'restore-directory-generation-mismatch')
@@ -199,22 +200,23 @@ export async function rebindRestoreRoots(
     activeImages, recycledImages, hiddenDirectories: rebound.length - unresolvedHiddenDirectories, unresolvedHiddenDirectories } }
 }
 
-async function verifyRestorePairing(roots: RestoreRoots, expected?: PairingIdentity) {
+async function verifyRestorePairing(roots: RestoreRoots, expected?: PairingIdentity, installation?: Installation) {
   const db = new Database(path.join(roots.data, DB_NAME), { readonly: true, fileMustExist: true })
   try {
     db.pragma('trusted_schema = OFF')
     await verifyStoragePairing(db, roots.vault, expected)
+    if (installation) requireMigration(readInstanceGeneration(db) === installation.generationId, 'restore-instance-generation-mismatch')
   } finally { db.close() }
 }
 
 export async function verifyInstalledRestore(
   roots: RestoreRoots, entries: Entry[], bindings: HiddenDirectoryBinding[], targetKeyEnv: RestoreKeyEnvironment, signal: AbortSignal,
-  expectedPairing: PairingIdentity | undefined, schemaVersion: number, inPlace = false,
+  expectedPairing: PairingIdentity | undefined, schemaVersion: number, installation: Installation,
 ): Promise<void> {
-  await verifyRestorePairing(roots, expectedPairing)
+  await verifyRestorePairing(roots, expectedPairing, installation)
   const vaultKey = attachmentVaultKey(roots.vault)
   checkTargetKey(roots.data, targetKeyEnv)
-  const vaultNodes = await scanPackageRoots(roots, entries, signal, true, inPlace)
+  const vaultNodes = await scanPackageRoots(roots, entries, signal, true, installation.inPlace)
   const actual = await validateDatabase(roots.data, entries, vaultKey, { vaultKey, vaultNodes }, undefined, [], schemaVersion)
   requireMigration(JSON.stringify(actual) === JSON.stringify(bindings), 'restore-directory-generation-mismatch')
 }

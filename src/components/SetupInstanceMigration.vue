@@ -20,11 +20,15 @@ const partialDomains = computed(() => {
 })
 let active: AbortController | undefined
 
+const retainedRollback = ref(false)
 const managed = ref<boolean | null>(null)
 const lifetime = new AbortController()
 onMounted(async () => {
   try {
-    managed.value = (await getBrowserRestoreAvailability({ setupToken: '' }, lifetime.signal)).enabled
+    const status = await getBrowserRestoreAvailability({ setupToken: '' }, lifetime.signal)
+    if (lifetime.signal.aborted) return
+    retainedRollback.value = status.retainedRollback
+    managed.value = status.enabled
   } catch { if (!lifetime.signal.aborted) managed.value = false }
   if (managed.value === false && props.handoff) emit('require-token')
 })
@@ -57,6 +61,8 @@ async function verify(token: string) {
       case 'bootstrap-invalid': error.value = t('auth.bootstrap_invalid'); break
       case 'auth-rate-limited': error.value = t('auth.rate_limited_generic'); break
       case 'already-initialized': error.value = t('auth.already_initialized'); break
+      case 'insufficient-space': error.value = t('migration.restore_space'); break
+      case 'migration-workspace-unavailable': error.value = t('migration.workspace_failed'); break
       case 'migration-online-disabled': error.value = t('migration.setup_disabled'); break
       case 'migration-job-busy': error.value = t('migration.setup_busy'); break
       case 'package-authentication-failed': error.value = t('migration.setup_authentication_failed'); break
@@ -76,6 +82,7 @@ onBeforeUnmount(() => { lifetime.abort(); active?.abort() })
 <template>
   <InstanceBrowserRestore v-if="managed" :bootstrap-token="bootstrapToken" :handoff="handoff" @require-token="emit('require-token')" />
   <form v-else-if="managed === false" class="auth-form migration-setup" :aria-busy="busy" @submit.prevent="verify(bootstrapToken)">
+    <p v-if="retainedRollback" role="status">{{ t('migration.restore_retained') }}</p>
     <p class="auth-help">{{ t('migration.setup_description') }}</p>
     <div class="auth-field">
       <label for="migration-setup-file">{{ t('migration.setup_file') }}</label>
@@ -105,7 +112,7 @@ onBeforeUnmount(() => { lifetime.abort(); active?.abort() })
       </NButton>
       <NButton v-if="busy" @click="active?.abort()">{{ t('migration.cancel') }}</NButton>
     </div>
-    <details>
+    <details v-if="!retainedRollback">
       <summary>{{ t('migration.setup_offline') }}</summary>
       <p class="auth-help">{{ t('migration.setup_stop') }}</p>
       <code>npm run migration:offline -- apply-restore --input /backup/instance.nuvyn --staging /private/restore-work --vault /vault/private/instance --data /data/private/instance --stopped-isolated-target-confirmed</code>

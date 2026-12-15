@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { link, lstat, mkdir, open, readFile, readdir, realpath, rm, rmdir, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import Database from 'better-sqlite3'
+import { readResetJournal } from '../instanceReset/journal.js'
 import { assertLocalResetStorage } from '../instanceReset/platform.js'
 import { deriveResetCapability, prepareResetControl, verifyResetControl } from '../instanceReset/control.js'
 import { verifyWindowsResetDirectory } from '../instanceReset/windowsControl.js'
@@ -42,6 +43,10 @@ export async function reserveLocalRestore(roots: RestoreRoots, id: string) {
   return {
     job,
     async clean() {
+      // An I/O error while closing the journal can outlive a successful
+      // commit. A cancellation or review timeout must never discard its tree.
+      const intent = await readResetJournal(control)
+      requireMigration(intent?.id !== id, 'reset-forward-recovery-required')
       await verifyResetControl(control)
       requireMigration(await realpath(job) === job, 'restore-target-changed')
       await rm(job, { recursive: true })
@@ -127,7 +132,7 @@ export async function preflightLocalRestore(roots: RestoreRoots, id: string, has
   await mkdir(data, { mode: 0o700 })
   try {
     await copyNodes(source, await scan(source, () => 'keep', signal), data, signal)
-    await rebindRestoreRoots({ vault: path.join(root, 'vault'), data }, roots.vault, manifest, env, signal, id)
+    await rebindRestoreRoots({ vault: path.join(root, 'vault'), data }, roots.vault, manifest, env, signal, { generationId: id, inPlace: true })
   } finally { await rm(data, { recursive: true, force: true }) }
 }
 
@@ -140,19 +145,20 @@ async function existing(file: string) {
 
 // Publish a complete file create-only. A crash between link and unlink is
 // recognized by inode, never by a filename alone.
-async function publish(source: string, destination: string, entry: Extract<Entry, { kind: 'file' }>, scratch: string) {
+async function publish(source: string, destination: string, entry: Extract<Entry, { kind: 'file' }>, scratch: string, interrupt?: Interrupt) {
   const temp = path.join(scratch, entry.sha256)
   const pending = await existing(temp)
   const current = await existing(destination)
+  // Interrupted installations can share one scratch name for
+  // equal-content files. Leave a later entry's link for its own inode check.
+  if (current) requireMigration(current.isFile() && current.size === BigInt(entry.size), 'restore-target-changed')
+  if (current && pending?.nlink === 2n && (current.dev !== pending.dev || current.ino !== pending.ino)) return
   if (pending) {
     requireMigration(pending.isFile() && (pending.nlink === 1n || pending.nlink === 2n
       && current?.dev === pending.dev && current.ino === pending.ino), 'restore-target-changed')
     await unlink(temp)
   }
-  if (current) {
-    requireMigration(current.isFile() && current.size === BigInt(entry.size), 'restore-target-changed')
-    return // The full installed scan verifies every digest before admission.
-  }
+  if (current) return // The full installed scan verifies every digest before admission.
   const input = await open(source, 'r')
   try {
     const output = await open(temp, 'wx', 0o600)
@@ -170,6 +176,7 @@ async function publish(source: string, destination: string, entry: Extract<Entry
     } finally { await output.close() }
   } finally { await input.close() }
   await link(temp, destination)
+  await interrupt?.('linked:' + entry.name)
   await sync(path.dirname(destination))
   await unlink(temp)
   await sync(scratch)
@@ -200,7 +207,7 @@ export async function installLocalRestore(scope: Scope, candidate: Candidate, id
       await handles?.keep(dir, [String(stat.dev), String(stat.ino), String(stat.birthtimeNs)])
     }
     if (store === 'data') rebound = await rebindRestoreRoots(
-      { vault: scope.vault, data }, scope.vault, manifest, env, signal, id)
+      { vault: scope.vault, data }, scope.vault, manifest, env, signal, { generationId: id, inPlace: true })
     await pinDirectory(scratch)
     if (process.platform === 'win32') await verifyWindowsResetDirectory(scratch, (await readdir(scratch)).length === 0)
     else await verifyResetControl(scratch)
@@ -213,7 +220,7 @@ export async function installLocalRestore(scope: Scope, candidate: Candidate, id
       if (entry.kind === 'directory') await pinDirectory(dest)
       else {
         const source = store === 'vault' ? path.join(root, entry.name) : path.join(data, relative)
-        await publish(source, dest, entry, scratch)
+        await publish(source, dest, entry, scratch, interrupt)
         await interrupt?.(store === 'data' && relative === DB_NAME ? 'installed:database' : 'installed:' + store)
       }
     }
@@ -223,5 +230,5 @@ export async function installLocalRestore(scope: Scope, candidate: Candidate, id
     await sync(target)
   }
   requireMigration(rebound, 'restore-confirmation-invalid')
-  await verifyInstalledRestore(scope, rebound.entries, rebound.bindings, env, signal, manifest.pairing, manifest.schemaVersion, true)
+  await verifyInstalledRestore(scope, rebound.entries, rebound.bindings, env, signal, manifest.pairing, manifest.schemaVersion, { generationId: id, inPlace: true })
 }

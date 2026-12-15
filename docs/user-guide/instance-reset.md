@@ -45,6 +45,8 @@ node --import tsx scripts/reset-setup.ts
 
 ### Windows 权限诊断
 
+普通账户正常使用时无需运行 ACL 修复脚本。以下诊断仅用于排查存储校验失败。
+
 遇到 `reset-windows-filesystem-unverified` 时，在启动服务的同一普通账户下进入项目目录，
 将参数替换为实际 Vault 和 Data 目录（数据库所在目录），执行只读检查。
 

@@ -88,6 +88,7 @@ try {
     const detail = diagnostic ?? (failure.killed ? 'powershell-timeout ' + (scan ?? 'before-scan')
       : typeof failure.code === 'string' && /^[A-Z_]+$/.test(failure.code) ? failure.code : 'powershell-exit-before-diagnostic')
     console.error('[nuvyn] instance-reset Windows ' + (control ? 'ACL ' : 'storage ') + detail)
+    if (diagnostic && / (not-fixed|not-ntfs) /.test(diagnostic)) throw new MigrationError('reset-filesystem-unsupported')
     throw new MigrationError(control ? 'dev-reset-windows-acl-unverified' : 'reset-windows-filesystem-unverified')
   }
 }

@@ -2,23 +2,16 @@
 import assert from 'node:assert/strict'
 import { execFileSync, fork, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import Database from 'better-sqlite3'
 import type { Browser } from '@playwright/test'
-import { NoteTtsCache } from '../server/ai/ttsCache.js'
-import { registerNoteImage } from '../server/attachments/trash.js'
-import { SqliteBoardRepository } from '../server/board/repository.js'
-import { wrapDiaryDekWithMasterKey, unwrapDiaryDekWithMasterKey } from '../server/diaryAccess/crypto.js'
-import { diaryLifeCrypto } from '../server/diaryAccess/lifeCrypto.js'
-import { checkDatabase } from '../server/migration/database.js'
+import { seedMaintenanceFixture } from './maintenance-fixture.js'
 import { stageRestorePackage, verifyPackage } from '../server/migration/package.js'
-import { createCanonicalEmptyBoardScene } from '../shared/boardProtocol.js'
 import { verifyWindowsResetDirectory } from '../server/instanceReset/windowsControl.js'
 import { assertLocalResetStorage } from '../server/instanceReset/platform.js'
 import { pendingResetSetup } from './reset-setup.js'
@@ -138,8 +131,9 @@ async function verifyWindowsControlAcl(control: string) {
 }
 
 async function exportAndVerify(cookie: string, basename: string) {
+  const generation = (await req('/api/auth/status', { headers: { Cookie: cookie } })).headers.get('X-Nuvyn-Instance-Generation')!
   const prepared = await req(MIGRATION_EXPORT_PATH, json({ ownerPassword: password, packagePassword,
-    externalWritersPaused: true, exportMode: 'complete' }, { Cookie: cookie, 'X-Nuvyn-Export-Mode': 'prepare' }))
+    externalWritersPaused: true, exportMode: 'complete' }, { Cookie: cookie, 'X-Nuvyn-Instance-Generation': generation, 'X-Nuvyn-Export-Mode': 'prepare' }))
   assert.equal(prepared.status, 200, await prepared.clone().text())
   const result = await prepared.json()
   const download = await req(MIGRATION_EXPORT_PATH, { headers: { Cookie: cookie, 'X-Nuvyn-Export-Id': result.jobId } })
@@ -160,9 +154,9 @@ async function exportAndVerify(cookie: string, basename: string) {
   } finally { pass.fill(0) }
 }
 
-async function exportDuringReset(Cookie: string) {
+async function competingExportRequest(Cookie: string, generation = 'legacy') {
   const response = await req(MIGRATION_EXPORT_PATH, json({ ownerPassword: password, packagePassword,
-    externalWritersPaused: true, exportMode: 'complete' }, { Cookie })).catch(error => {
+    externalWritersPaused: true, exportMode: 'complete' }, { Cookie, 'X-Nuvyn-Instance-Generation': generation })).catch(error => {
     assert.ok(error instanceof TypeError || error instanceof DOMException)
     return undefined
   })
@@ -182,7 +176,7 @@ async function exportDuringReset(Cookie: string) {
   })
   if (!content) return 'stream-aborted'
   assert.equal(content.byteLength, declared)
-  const file = path.join(root, 'racing-export.nuvyn')
+  const file = path.join(root, `racing-export-${generation}.nuvyn`)
   await writeFile(file, Buffer.from(content), { flag: 'wx', mode: 0o600 })
   const key = Buffer.from(packagePassword)
   try {
@@ -219,54 +213,7 @@ try {
   assert.ok([200, 201].includes(doc.status), await doc.text())
   await stop(app)
   await ensureRepo(vault)
-  const git = (at: string, ...args: string[]) => execFileSync('git', ['-C', at, '-c', 'user.name=Fixture',
-    '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' }).trim()
-  const image = 'attachments/images/' + randomUUID() + '.svg'
-  const recycled = 'attachments/images/' + randomUUID() + '.svg'
-  const trashId = randomUUID()
-  const trashPath = '.nuvyn/attachment-trash/' + trashId + '.svg'
-  await mkdir(path.dirname(path.join(vault, image)), { recursive: true })
-  await writeFile(path.join(vault, image), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><circle cx="0.5" cy="0.5" r="0.4"/></svg>')
-  const imageContent = await readFile(path.join(vault, image), 'utf8')
-  await writeFile(path.join(vault, recycled), imageContent)
-  await writeFile(path.join(vault, 'literature/reset-fixture.md'), '# Reset fixture\n\n![Fixture](/' + image + ')\n')
-  git(vault, 'add', 'literature/reset-fixture.md')
-  git(vault, 'commit', '-m', 'Synthetic reset fixture')
-  const historyHead = git(vault, 'rev-parse', 'HEAD')
-  const oldDb = new Database(path.join(data, 'nuvyn.db'), { fileMustExist: true })
-  const diaryId = randomUUID()
-  const master = Buffer.alloc(32, 72)
-  const dek = Buffer.alloc(32, 51)
-  try {
-    await registerNoteImage(oldDb, vault, image)
-    await registerNoteImage(oldDb, vault, recycled)
-    await mkdir(path.dirname(path.join(vault, trashPath)), { recursive: true })
-    await rename(path.join(vault, recycled), path.join(vault, trashPath))
-    oldDb.prepare(`INSERT INTO attachment_trash
-      SELECT ?, vault_key, path, resource_id, mime_type, byte_size, sha256, dev, ino, mtime, 1, NULL, 'trashed'
-      FROM note_image_identity WHERE path=?`).run(trashId, recycled)
-    oldDb.prepare('DELETE FROM note_image_identity WHERE path=?').run(recycled)
-    await writeFile(path.join(data, '.nuvyn-master-key'), master.toString('base64') + '\n', { flag: 'wx', mode: 0o600 })
-    const wrap = wrapDiaryDekWithMasterKey(master, dek, diaryId)
-    const diary = diaryLifeCrypto(dek, diaryId, () => {})
-    const owner = oldDb.prepare('SELECT owner_user_id FROM auth_instance WHERE id=1').pluck().get() as number
-    // Viewing speech settings alone creates an empty per-user cache.
-    await new NoteTtsCache(() => data).usage(owner)
-    assert.ok((await lstat(path.join(data, 'cache/tts/user-' + owner))).isDirectory())
-    const aad = JSON.stringify([owner, 'day', '2026-12-14', 1])
-    oldDb.exec(`INSERT INTO ledger_settings(singleton_id,base_currency,timezone,created_at,updated_at) VALUES(1,'CNY','Asia/Shanghai',1,1)
-      ON CONFLICT(singleton_id) DO UPDATE SET base_currency=excluded.base_currency,timezone=excluded.timezone;
-      INSERT INTO ledger_accounts(id,name,type,nature,opening_balance_minor,opening_date,currency,created_at,updated_at)
-      VALUES('fixture-account','Fixture','cash','asset',123456,'2026-01-01','CNY',1,1);
-      INSERT INTO ledger_transactions(id,type,amount_minor,account_id,occurred_at,adjustment_calculated_balance_minor,
-        adjustment_target_balance_minor,created_at,updated_at)
-      VALUES('fixture-adjustment','adjustment',100,'fixture-account',1,123456,123556,1,1);`)
-    new SqliteBoardRepository(oldDb).createBoardWithScene('fixture-board', 'Fixture board', 1, null, createCanonicalEmptyBoardScene())
-    oldDb.prepare(`INSERT INTO diary_access_config (id,format_version,access_mode,vault_id,server_wrap_algorithm,
-      server_wrap_version,server_wrap_nonce,server_wrapped_dek,server_wrap_tag,created_at,updated_at)
-      VALUES(1,1,'standard',?,'aes-256-gcm',1,?,?,?,1,1)`).run(diaryId, wrap.nonce, wrap.wrappedDek, wrap.tag)
-    oldDb.prepare('INSERT INTO diary_days VALUES(?,?,?,1,1,1)').run(owner, '2026-12-14', diary.encrypt({ entries: ['fixture diary'] }, aad))
-  } finally { oldDb.close(); master.fill(0); dek.fill(0) }
+  const { trashPath, image, verifyBusiness } = await seedMaintenanceFixture(vault, data)
   const vaultIdentity = (await lstat(vault, { bigint: true })).ino
   const dataIdentity = (await lstat(data, { bigint: true })).ino
   const originalPair = await readFile(path.join(vault, '.nuvyn/storage-identity.json'), 'utf8')
@@ -304,6 +251,28 @@ try {
     { available: true, mode: 'in-place' })
   step = 'formal pre-reset export and independent verification'
   const first = await exportAndVerify(session, 'before-reset.nuvyn')
+  async function verifyRunning(cookie: string, generation: string, prior: string, storage = { vault, data }) {
+    const headers = { Cookie: cookie }
+    const status = await req('/api/auth/status', { headers })
+    assert.ok((await status.json()).authenticated)
+    assert.equal(status.headers.get('X-Nuvyn-Instance-Generation'), generation)
+    assert.notEqual(generation, prior)
+    assert.equal((await (await req('/api/auth/status', { headers: { Cookie: session } })).json()).authenticated, false)
+    const stale = await req('/api/posts', json({ path: 'inbox/stale', title: 'stale' },
+      { ...headers, 'X-Nuvyn-Instance-Generation': prior }))
+    assert.equal(stale.status, 409)
+    assert.equal((await stale.json()).code, 'instance-generation-changed')
+    assert.match(await (await req('/api/tree', { headers })).text(), /reset-fixture/)
+    assert.equal(await readFile(path.join(storage.vault, '.nuvyn/storage-identity.json'), 'utf8'), originalPair)
+    await verifyBusiness(storage.vault, storage.data)
+    const next = await exportAndVerify(cookie, generation + '.nuvyn')
+    assert.deepEqual(next.manifest.pairing, first.manifest.pairing)
+    assert.equal(next.manifest.historyVaultId, first.manifest.historyVaultId)
+    for (const entry of first.manifest.entries.filter(e => e.kind === 'file' && !e.name.startsWith('vault/.git/') && e.name !== 'data/nuvyn.db')) {
+      assert.deepEqual(next.manifest.entries.find(e => e.name === entry.name), entry)
+    }
+    console.log('LIVE_WEB_IMPORT_BUSINESS_AND_REEXPORT_OK')
+  }
   step = 'reset authorization and unknown-file protection'
   if (process.platform === 'win32') {
     // Simulate interruption between mkdir and private ACL provisioning.
@@ -423,7 +392,7 @@ try {
       ...json({}, { Cookie: cookie, 'X-Nuvyn-Reset-Id': id }), method: 'PUT',
     })
     assert.equal((await activate(session)).status, 409)
-    const competingExport = exportDuringReset(session)
+    const competingExport = competingExportRequest(session)
     let activated = await activate(session + '; ' + receipt).catch(error => { if (!fault) throw error; return undefined })
     if (activated?.status === 409) {
       // A definitive barrier rejection did not arm the operation. A
@@ -476,9 +445,14 @@ try {
       const form = page.locator('.browser-restore form')
       await form.locator('button[type=submit]').click()
       await form.getByRole('checkbox').check()
+      const generation = await page.locator('meta[name="nuvyn-instance-generation"]').getAttribute('content')
+      assert.ok(generation)
       const response = page.waitForResponse(r => r.url().endsWith(MIGRATION_SETUP_RESTORE_PATH) && r.request().method() === 'PUT')
+      const submitted = page.waitForRequest(r => r.url().endsWith(MIGRATION_SETUP_RESTORE_PATH) && r.method() === 'PUT')
       await form.locator('button[type=submit]').click()
       assert.equal((await response).status(), 202)
+      const restoreId = (await submitted).headers()['x-nuvyn-restore-id']!
+      assert.ok(restoreId)
       await page.waitForURL(url => url.origin === origin && url.pathname === '/login', { timeout: 90_000 })
       await page.locator('#login-username').fill('old-owner')
       await page.locator('#login-password').fill(password)
@@ -486,6 +460,8 @@ try {
       await page.getByTestId('account-button').waitFor()
       assert.equal((await lstat(vault, { bigint: true })).ino, vaultIdentity)
       assert.equal((await lstat(data, { bigint: true })).ino, dataIdentity)
+      const cookies = await page.context().cookies(origin + '/api/auth/status')
+      await verifyRunning(cookies.map(c => c.name + '=' + c.value).join('; '), restoreId, generation)
       console.log('IMPORT_BROWSER_OK')
     } else {
       step = 'create the new Owner via browser handoff'
@@ -512,7 +488,8 @@ try {
   }
   if (process.argv.includes('--import')) {
     await stop(app)
-    app = start(undefined, 'installed:vault')
+    const linkFault = 'linked:vault/' + image
+    app = start(undefined, linkFault)
     await awaitState(app, async () => (await req('/api/health')).ok)
     const importPackage = async (cookie?: string, fresh?: { vault: string; data: string }) => {
       step = cookie ? 'owner import' : 'setup import'
@@ -522,6 +499,7 @@ try {
         headers.Cookie = cookie
         headers['X-Nuvyn-Instance-Generation'] = (await req('/api/auth/status', { headers })).headers.get('X-Nuvyn-Instance-Generation')!
       } else headers['X-Nuvyn-Setup-Token'] = fresh ? token : await pendingResetSetup(data)
+      const prior = (await req('/api/auth/status', { headers })).headers.get('X-Nuvyn-Instance-Generation')!
       const available = await req(endpoint, { headers })
       assert.ok((await available.json()).enabled)
       const uploaded = await req(endpoint, { method: 'POST', body: await readFile(first.filename), headers: {
@@ -533,18 +511,43 @@ try {
       const apply = (ownerPassword: string) => req(endpoint, { ...json({
         confirmReplacement: true, externalWritersPaused: true, ownerPassword,
       }, headers), method: 'PUT' })
-      if (cookie) assert.equal((await apply('incorrect')).status, 401)
+      if (cookie) {
+        assert.equal((await apply('incorrect')).status, 401)
+        const reset = await req(MIGRATION_OWNER_RESET_PATH, json({ ownerPassword: password, confirmation: 'RESET' }, headers))
+        assert.equal(reset.status, 409)
+        assert.equal((await reset.json()).code, 'migration-job-busy')
+        await writeFile(unknown, 'independent backup', { flag: 'wx' })
+        try {
+          const blocked = await apply(password)
+          assert.equal(blocked.status, 409)
+          assert.equal((await blocked.json()).code, 'reset-storage-unrecognized-entry')
+          assert.equal(await readFile(unknown, 'utf8'), 'independent backup')
+          await verifyBusiness(vault, data)
+        } finally { await rm(unknown) }
+      }
       const active = app
-      const interrupted = new Promise<void>(resolve => active.child.on('message', (m: {point?: string}) => {
-        if (m.point === (cookie ? 'installed:database' : 'installed:vault')) resolve()
+      const barrier = (target: App, point: string) => new Promise<void>(resolve => target.child.on('message', (m: {point?: string}) => {
+        if (m.point === point) resolve()
       }))
-      const accepted = await apply(cookie ? password : '')
+      let interrupted = barrier(active, cookie ? 'installed:database' : linkFault)
+      const competing = cookie && competingExportRequest(cookie, prior)
+      let accepted = await apply(cookie ? password : '')
+      if (competing) {
+        console.log('IMPORT_CONCURRENT_EXPORT ' + await competing)
+        if (accepted.status === 409) {
+          assert.equal((await accepted.json()).code, 'instance-maintenance-busy')
+          accepted = await apply(password)
+        }
+      }
       assert.equal(accepted.status, 202, await accepted.clone().text())
       if (!fresh) {
-        await Promise.race([interrupted, delay(60_000, undefined, { ref: false }).then(() => { throw Error(active.logs()) })])
-        active.child.kill('SIGKILL')
-        await active.exit
-        app = start()
+        for (const next of cookie ? ['verified', 'completed', undefined] : ['installed:vault', 'linked:data/nuvyn.db', undefined]) {
+          await Promise.race([interrupted, delay(90_000, undefined, { ref: false }).then(() => { throw Error(app.logs()) })])
+          assert.ok(app.child.kill('SIGKILL'))
+          await app.exit
+          app = start(undefined, next)
+          if (next) interrupted = barrier(app, next)
+        }
       }
       await awaitState(app, async () => {
         const result = await req(MIGRATION_RESTORE_STATUS_PATH, { headers: { 'X-Nuvyn-Restore-Id': review.id } })
@@ -555,14 +558,22 @@ try {
       assert.equal(signedIn.status, 200)
       assert.equal((await lstat(vault, { bigint: true })).ino, vaultIdentity)
       assert.equal((await lstat(data, { bigint: true })).ino, dataIdentity)
-      assert.match(await (await req('/api/tree', { headers: { Cookie: auth(signedIn) } })).text(), /reset-fixture/)
+      await verifyRunning(auth(signedIn), review.id, prior, fresh)
       return auth(signedIn)
     }
     const restoredSession = await importPackage()
     await stop(app)
     app = start(undefined, 'installed:database')
     await awaitState(app, async () => (await req('/api/health')).ok)
-    await importPackage(restoredSession)
+    const replaced = await importPackage(restoredSession)
+    const generation = (await req('/api/auth/status')).headers.get('X-Nuvyn-Instance-Generation')!
+    assert.ok((await req('/api/posts', json({ path: 'inbox/after-import', title: 'After import' },
+      { Cookie: replaced, 'X-Nuvyn-Instance-Generation': generation }))).ok)
+    await stop(app)
+    app = start()
+    await awaitState(app, async () => (await req('/api/health')).ok)
+    assert.ok((await req('/api/posts/inbox/after-import', { headers: { Cookie: replaced } })).ok)
+    assert.equal((await req('/api/auth/status')).headers.get('X-Nuvyn-Instance-Generation'), generation)
     await stop(app)
     const fresh = { vault: path.join(root, 'blank-vault'), data: path.join(root, 'blank-data') }
     app = start(fresh)
@@ -598,32 +609,7 @@ try {
   assert.equal(restored.result, 'restore-staged')
   const restoredVault = path.join(restored.directory, 'vault')
   const restoredData = path.join(restored.directory, 'data')
-  assert.equal(git(restoredVault, 'rev-parse', 'HEAD'), historyHead)
-  assert.equal(await readFile(path.join(restoredVault, trashPath), 'utf8'), imageContent)
-  assert.equal(await readFile(path.join(restoredVault, 'literature/reset-fixture.md'), 'utf8'), '# Reset fixture\n\n![Fixture](/' + image + ')\n')
-  const restoredDb = new Database(path.join(restoredData, 'nuvyn.db'), { readonly: true, fileMustExist: true })
-  try {
-    checkDatabase(restoredDb)
-    assert.equal(restoredDb.prepare("SELECT title FROM documents WHERE path='literature/reset-fixture'").pluck().get(), 'Reset fixture')
-    assert.equal(restoredDb.prepare("SELECT opening_balance_minor FROM ledger_accounts WHERE id='fixture-account'").pluck().get(), 123456)
-    assert.equal(restoredDb.prepare("SELECT amount_minor FROM ledger_transactions WHERE id='fixture-adjustment'").pluck().get(), 100)
-    assert.equal(restoredDb.prepare("SELECT title FROM boards WHERE id='fixture-board'").pluck().get(), 'Fixture board')
-    assert.equal(restoredDb.prepare('SELECT path FROM note_image_identity').pluck().get(), image)
-    assert.equal(restoredDb.prepare("SELECT path FROM attachment_trash WHERE id=? AND state='trashed'").pluck().get(trashId), recycled)
-    const wrap = restoredDb.prepare('SELECT * FROM diary_access_config WHERE id=1').get() as {
-      vault_id: string; server_wrap_nonce: Buffer; server_wrapped_dek: Buffer; server_wrap_tag: Buffer
-    }
-    const innerKey = Buffer.from((await readFile(path.join(restoredData, '.nuvyn-master-key'), 'utf8')).trim(), 'base64')
-    const savedDek = unwrapDiaryDekWithMasterKey(innerKey, {
-      vaultId: wrap.vault_id, nonce: wrap.server_wrap_nonce,
-      wrappedDek: wrap.server_wrapped_dek, tag: wrap.server_wrap_tag,
-    })
-    try {
-      const row = restoredDb.prepare('SELECT owner_user_id, encrypted_fields FROM diary_days').get() as { owner_user_id: number; encrypted_fields: Buffer }
-      assert.deepEqual(diaryLifeCrypto(savedDek, wrap.vault_id, () => {}).decrypt(row.encrypted_fields,
-        JSON.stringify([row.owner_user_id, 'day', '2026-12-14', 1])), { entries: ['fixture diary'] })
-    } finally { savedDek.fill(0); innerKey.fill(0) }
-  } finally { restoredDb.close() }
+  await verifyBusiness(restoredVault, restoredData)
   app = start({ vault: restoredVault, data: restoredData })
   await awaitState(app, async () => (await req('/api/health')).ok)
   const login = await req('/api/auth/login', json({ username: 'old-owner', password }))

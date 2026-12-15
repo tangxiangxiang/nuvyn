@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { assertNoPendingCutover, cutoverPlan, PENDING_CUTOVER } from '../migration/cutoverGate.js'
 import { installCutover, publishCutoverGuard, recoverCutover } from '../migration/cutoverJournal.js'
 import { acquireRuntimeInstanceWriterOwnership, recoverConfiguredCutover, RESTORE_CONTROL_ENV } from '../migration/cutoverRuntime.js'
-import { runConfirmedBrowserRestore } from '../migration/browserRestoreCandidate.js'
+import { retainedCutover, runConfirmedBrowserRestore } from '../migration/browserRestoreCandidate.js'
 import { acquireOnlineWorkspace } from '../migration/onlineWorkspace.js'
 import { acquireVaultWriterOwnership } from '../vaultWriterOwnership.js'
 
@@ -40,6 +40,13 @@ async function fixture(distinctStorage = false) {
   }
   return plan
 }
+it('blocks another web restore while a slot exists without a journal', async () => {
+  const plan = await fixture()
+  const target = { vault: plan.vault.target, data: plan.data.target, control: plan.control }
+  expect(await retainedCutover(target)).toBe(true)
+  expect(await readFile(path.join(plan.vault.slot, 'incoming/contents'), 'utf8')).toBe('new-vault')
+})
+
 it.skipIf(!supported)('keeps retired reset backups and refuses to launch an old confirmation', async () => {
   const plan = await fixture()
   const work = await makeParent(os.tmpdir())

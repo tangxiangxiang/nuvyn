@@ -13,11 +13,11 @@ import { checkCsrfHeaders } from '../auth/csrf.js'
 import { getAuthRuntime } from '../auth/runtime.js'
 import { AuthServiceError } from '../auth/service.js'
 import { findSessionById } from '../auth/session.js'
-import { confirmBrowserRestore, reserveBrowserRestore, stageBrowserRestore, type BrowserRestoreResult } from './browserRestoreCandidate.js'
+import { confirmBrowserRestore, reserveBrowserRestore, retainedCutover, stageBrowserRestore, type BrowserRestoreResult } from './browserRestoreCandidate.js'
 import { checkBrowserRestorePaths } from './cutover.js'
-import { cutoverJournalExists } from './cutoverJournal.js'
 import { ENVELOPE_OVERHEAD_BYTES, MAX_ENVELOPE_BYTES } from './envelope.js'
 import { MigrationError, requireMigration } from './errors.js'
+import { exportDiagnostic } from './exportDiagnostics.js'
 import { instanceWriteBarrier } from './barrier.js'
 import { requireCapacity } from './inventory.js'
 import type { RestoreKeyEnvironment } from './restore.js'
@@ -87,9 +87,15 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
     const auth = getAuthRuntime()
     if (!deps || !auth || (fresh && auth.service.ownerExists())) return c.json({ enabled: false })
     if (deps.local) return c.json({ enabled: true, retainedRollback: false })
-    const retainedRollback = await cutoverJournalExists(deps.target.control).catch(() => true)
-    const usable = !retainedRollback && await checkBrowserRestorePaths(deps.target, deps.workDir).then(() => true, () => false)
-    return c.json({ enabled: usable, retainedRollback })
+    try {
+      const retainedRollback = await retainedCutover(deps.target)
+      if (!retainedRollback) await checkBrowserRestorePaths(deps.target, deps.workDir)
+      return c.json({ enabled: !retainedRollback, retainedRollback })
+    } catch (error) {
+      const { code, systemCode } = exportDiagnostic('', 'preparing', error)
+      console.warn('[nuvyn] restore unavailable', { code, systemCode })
+      return c.json({ enabled: false, retainedRollback: false })
+    }
   })
 
   routes.on(['POST', 'PUT', 'DELETE'], route, async c => {
@@ -113,6 +119,7 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
       return currentSession.status === 'valid' && currentSession.user?.id === user
     }
 
+    let validatingPackage = false
     try {
       requireMigration(authorized(), fresh ? 'already-initialized' : 'auth-session-required')
       if (fresh) {
@@ -121,6 +128,9 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
       }
       if (request.method !== 'POST') {
         const job = current
+        if (job?.state === 'confirmed' && job.identity === identity && job.id === request.headers.get('X-Nuvyn-Restore-Id')) {
+          return fail('reset-forward-recovery-required', 409)
+        }
         if (!job || job.identity !== identity || job.id !== request.headers.get('X-Nuvyn-Restore-Id') || job.state !== 'ready') {
           return fail('migration-job-not-found', 409)
         }
@@ -224,9 +234,11 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
         const dir = job.local?.job ?? job.reserved!.workspace.job
         await requireCapacity(dir, 3 * size + 32 * 1024 ** 2)
         const filename = await receivePackage(request, dir, size, signal)
+        validatingPackage = true
         const manifest = await (async () => {
           if (!deps.local) return stageBrowserRestore(job.reserved!.workspace, filename, password, deps.target, deps.targetKeyEnv, signal)
           const candidate = await stageLocalRestore(dir, filename, password, deps.target.env, signal)
+          validatingPackage = false
           if (!isPartialManifest(candidate.manifest)) {
             requireMigration(candidate.manifest.pairing, 'storage-pairing-required')
             await preflightLocalRestore(deps.target, job.id, candidate.digest, deps.target.env, signal)
@@ -234,6 +246,7 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
           job.digest = candidate.digest
           return candidate.manifest
         })()
+        validatingPackage = false
         check()
         signal.throwIfAborted()
         job.packageId = manifest.packageId
@@ -264,20 +277,32 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
         if (error.retryAfterMs) c.header('Retry-After', String(Math.ceil(error.retryAfterMs / 1000)))
         if (error.status !== 500) return fail(error.code, error.status)
       }
+      const { type, code, systemCode, stack } = exportDiagnostic('', validatingPackage ? 'verifying' : 'preparing', error)
+      console.warn('[nuvyn] migration-restore', { type, code, systemCode, stack })
+      if (systemCode === 'EBUSY' || systemCode === 'SQLITE_BUSY' || systemCode === 'SQLITE_LOCKED') return fail('reset-windows-handle-unavailable', 503)
+      if (systemCode === 'ENOTSUP' || systemCode === 'EOPNOTSUPP' || systemCode === 'EXDEV') return fail('reset-filesystem-unsupported', 503)
+      if (code === 'migration-permission-denied' || code === 'migration-workspace-unavailable' || code === 'insufficient-space') return fail(code, 503)
       if (error instanceof MigrationError) {
         switch (error.code) {
+          case 'reset-in-progress': case 'reset-forward-recovery-required': return fail('reset-forward-recovery-required', 409)
+          case 'reset-storage-owner-unverified': case 'reset-storage-unsafe-path': case 'reset-storage-nested-mount':
+          case 'reset-storage-content-changed': case 'reset-storage-identity-changed': case 'reset-source-changed':
+          case 'reset-source-identity-invalid': case 'source-changed': case 'restore-confirmation-invalid':
           case 'restore-staged-content-changed': case 'restore-target-not-empty': case 'reset-storage-unrecognized-entry':
           case 'already-initialized': case 'instance-maintenance-busy': case 'migration-job-busy': case 'cutover-control-already-used': case 'restore-target-changed':
             return fail(error.code, 409)
           case 'auth-session-required': return fail(error.code, 401)
           case 'invalid-package-size': return fail(error.code, 413)
-          case 'insufficient-space': case 'restore-target-master-key-mismatch': case 'cutover-filesystem-unsupported': return fail(error.code, 503)
+          case 'reset-windows-filesystem-unverified': case 'reset-windows-handle-unavailable': case 'reset-filesystem-unsupported':
+          case 'dev-reset-windows-acl-unverified': case 'reset-control-unverified': case 'unsafe-online-workspace':
+          case 'cutover-directory-not-private': case 'cutover-target-not-owned': case 'cutover-target-not-renameable':
+          case 'restore-target-master-key-mismatch': case 'cutover-filesystem-unsupported': return fail(error.code, 503)
           case 'package-authentication-failed': case 'migration-invalid-request': case 'invalid-setup-package-request':
             return fail(error.code, 400)
           case 'partial-package-not-restorable': case 'storage-pairing-required': return fail(error.code, 409)
           case 'storage-pairing-package-mismatch': case 'storage-pairing-mismatched':
           case 'storage-pairing-incomplete': case 'storage-pairing-unverified': return fail(error.code, 400)
-          default: return fail('migration-package-invalid', 400)
+          default: return validatingPackage ? fail('migration-package-invalid', 400) : fail('migration-restore-failed', 503)
         }
       }
       if (error instanceof SyntaxError) return fail('migration-invalid-request', 400)

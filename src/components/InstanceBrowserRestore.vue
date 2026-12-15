@@ -35,6 +35,22 @@ function errorMessage(error: unknown) {
     case 'migration-package-invalid': return t('migration.setup_invalid')
     case 'invalid-package-size': return t('migration.setup_invalid_size')
     case 'cutover-control-already-used': return t('migration.restore_retained')
+    case 'storage-pairing-required': case 'storage-pairing-incomplete': case 'storage-pairing-unverified':
+    case 'storage-pairing-mismatched': case 'storage-pairing-package-mismatch': return t('migration.restore_pairing')
+    case 'reset-windows-filesystem-unverified': return t('reset.windows_storage')
+    case 'cutover-directory-not-private': case 'cutover-target-not-owned': case 'dev-reset-windows-acl-unverified':
+    case 'reset-control-unverified': case 'migration-permission-denied': case 'reset-storage-owner-unverified':
+      return t('migration.permission_failed')
+    case 'migration-workspace-unavailable': case 'unsafe-online-workspace': return t('migration.workspace_failed')
+    case 'reset-filesystem-unsupported': case 'cutover-filesystem-unsupported': case 'reset-storage-nested-mount':
+    case 'cutover-target-not-renameable': return t('migration.restore_filesystem')
+    case 'reset-windows-handle-unavailable': return t('migration.restore_busy_file')
+    case 'reset-storage-unrecognized-entry': case 'reset-storage-unsafe-path': return t('reset.in_place_blocked')
+    case 'reset-forward-recovery-required': return t('migration.restore_recovery')
+    case 'restore-staged-content-changed': case 'restore-confirmation-invalid': case 'instance-generation-changed':
+    case 'reset-storage-content-changed': case 'reset-storage-identity-changed': case 'reset-source-changed':
+    case 'reset-source-identity-invalid': case 'restore-target-not-empty': case 'source-changed': case 'restore-target-changed':
+      return t('migration.restore_changed')
     case 'insufficient-space': return t('migration.restore_space')
     case 'restore-target-master-key-mismatch': return t('migration.restore_key')
     case 'partial-package-not-restorable': return t('migration.partial_package_not_restorable')
@@ -123,6 +139,10 @@ async function confirm() {
       if (request.signal.aborted) return
       if (cause instanceof InstanceMigrationError && cause.code !== 'unavailable') {
         error.value = errorMessage(cause)
+        if (cause.code === 'reset-forward-recovery-required') {
+          await checkResult(request, id)
+          return
+        }
         if (cause.code === 'migration-job-not-found' || cause.code === 'bootstrap-invalid') { disposeReview(); state.value = 'choose' }
         else state.value = 'review'
         return
