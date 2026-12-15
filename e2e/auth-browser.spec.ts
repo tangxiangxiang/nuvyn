@@ -59,6 +59,7 @@ async function ensureAuthenticatedOwner(
 ): Promise<void> {
   await page.goto(route)
   await expect(page).toHaveURL(/\/(?:setup|login|vault)(?:[/?]|$)/)
+  await expect(page.locator('.auth-page, .vault')).toBeVisible()
   if (page.url().includes('/setup')) {
     await page.locator('#setup-token').fill(SETUP_TOKEN)
     await page.locator('#setup-username').fill(OWNER_USERNAME)
@@ -220,7 +221,21 @@ test('explicit Note links take priority and unsafe redirects use the owner defau
   await logoutFromWorkspace(page)
   await page.goto(`/login?redirect=${encodeURIComponent(noteRoute)}`)
   await expect(page).toHaveURL(/\/login\?redirect=/)
-  await signInOwner(page)
+  let releaseIdentity!: () => void
+  const identityGate = new Promise<void>(resolve => { releaseIdentity = resolve })
+  const identityPattern = '**/api/vault/identity'
+  await page.route(identityPattern, async route => {
+    await identityGate
+    await route.continue()
+  }, { times: 1 })
+  try {
+    await signInOwner(page)
+    await expect(page.getByRole('button', { name: /正在打开工作区|Opening workspace/i })).toBeDisabled()
+    await expect(page.locator('#login-username')).toBeDisabled()
+    await expect(page.locator('#login-password')).toHaveValue('')
+  } finally {
+    releaseIdentity()
+  }
   await expect(page).toHaveURL(new RegExp(`${escapedNoteRoute}(?:[?#]|$)`), { timeout: 15_000 })
   await expect(page.locator('.vault')).toBeVisible({ timeout: 15_000 })
 

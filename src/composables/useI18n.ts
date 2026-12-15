@@ -515,6 +515,7 @@ const STRINGS: Strings = {
   'auth.sign_in_description': { zh: '登录你的 Nuvyn 工作区。', en: 'Sign in to your Nuvyn workspace.' },
   'auth.sign_in': { zh: '登录', en: 'Sign in' },
   'auth.signing_in': { zh: '登录中…', en: 'Signing in…' },
+  'auth.opening_workspace': { zh: '正在打开工作区…', en: 'Opening workspace…' },
   'auth.session_expired': { zh: '会话已过期，请重新登录。可持久化的浏览器恢复草稿已保留。', en: 'Your session expired. Sign in again. Browser recovery drafts that could be persisted were kept.' },
   'auth.logging_out': { zh: '退出中…', en: 'Logging out…' },
   'auth.logout_pending': { zh: '仍有修改或浏览器恢复草稿正在处理。Nuvyn 会尽力保存可安全保存的内容，并保留浏览器恢复草稿。要退出登录吗？', en: 'Some changes or browser recovery drafts are still being processed. Nuvyn will save what it safely can and keep browser recovery drafts. Log out?' },
