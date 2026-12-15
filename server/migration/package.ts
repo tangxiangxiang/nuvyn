@@ -392,13 +392,19 @@ type PreEnrollmentBackup = Omit<ManifestBase, 'format' | 'packageId' | 'snapshot
 }
 type LegacyCapture = Awaited<ReturnType<typeof captureOwnerEnrollmentCheckpoint>>
 
-function enrollmentFindings(report: DataIntegrityReport) {
-  return report.issues.map(({ domain, code, resource, status, severity, occurrences }) =>
+function enrollmentFindings(report: DataIntegrityReport, undecryptedDiaryAttachments: readonly string[]) {
+  const findings = report.issues.map(({ domain, code, resource, status, severity, occurrences }) =>
     ({ domain, code, resource, status, severity, occurrences }))
-    .sort((a, b) => {
-      const left = JSON.stringify(a), right = JSON.stringify(b)
-      return left < right ? -1 : left > right ? 1 : 0
-    })
+  // Keep the v1 authenticated backup manifest compatible with existing
+  // readers and backups. Coverage records are not public report findings.
+  for (const resource of undecryptedDiaryAttachments) {
+    findings.push({ domain: 'diary', code: 'diary-attachment-encrypted-content-unverified',
+      resource, status: 'unverified', severity: 'informational', occurrences: 1 })
+  }
+  return findings.sort((a, b) => {
+    const left = JSON.stringify(a), right = JSON.stringify(b)
+    return left < right ? -1 : left > right ? 1 : 0
+  })
 }
 
 function checkedPreEnrollmentBackup(input: Buffer): PreEnrollmentBackup {
@@ -422,9 +428,11 @@ async function verifyPreEnrollmentInJob(filename: string, job: string, root: str
   const manifest = await authenticateAndUnpack(filename, job, password, signal, root, checkedPreEnrollmentBackup)
   const vault = path.join(root, 'vault'), data = path.join(root, 'data')
   requireMigration(!await inspectSnapshotPairing(vault, data), 'storage-pairing-not-unpaired')
-  const integrity = await inspectSnapshotIntegrity(vault, data, manifest.sourceVaultKey, signal, manifest.schemaVersion)
+  const undecryptedDiaryAttachments: string[] = []
+  const integrity = await inspectSnapshotIntegrity(vault, data, manifest.sourceVaultKey, signal,
+    manifest.schemaVersion, resource => undecryptedDiaryAttachments.push(resource))
   const { missing, legacyDiaryRegistrations } = requirePairingEligibility(integrity, 'owner-enrollment')
-  requireMigration(JSON.stringify(enrollmentFindings(integrity)) === JSON.stringify(manifest.findings),
+  requireMigration(JSON.stringify(enrollmentFindings(integrity, undecryptedDiaryAttachments)) === JSON.stringify(manifest.findings),
     'pre-enrollment-backup-findings-mismatch')
   await validateArchivedPairingCheckpointDatabase(data, manifest.entries, manifest.sourceVaultKey,
     manifest.hiddenDirectoryBindings, missing, manifest.schemaVersion, legacyDiaryRegistrations)
@@ -435,10 +443,10 @@ async function verifyPreEnrollmentInJob(filename: string, job: string, root: str
 /** Ciphertext in a caller-owned private job. Keep this distinct from formal
  * migration and never use a newly created backup as historical evidence. */
 export async function writePreEnrollmentBackup(capture: LegacyCapture, output: string, job: string, password: Buffer, signal: AbortSignal) {
-  const { root, entries, integrity, schemaVersion, vaultKey, historyVaultId, hiddenDirectoryBindings } = capture
+  const { root, entries, integrity, undecryptedDiaryAttachments, schemaVersion, vaultKey, historyVaultId, hiddenDirectoryBindings } = capture
   requirePairingEligibility(integrity, 'owner-enrollment')
   const manifest: PreEnrollmentBackup = { format: PRE_ENROLLMENT_FORMAT, version: 1, schemaVersion,
-    sourceVaultKey: vaultKey, historyVaultId, hiddenDirectoryBindings, entries, findings: enrollmentFindings(integrity) }
+    sourceVaultKey: vaultKey, historyVaultId, hiddenDirectoryBindings, entries, findings: enrollmentFindings(integrity, undecryptedDiaryAttachments) }
   const parent = await canonicalDir(job)
   requireMigration(await canonicalDir(path.dirname(output)) === parent && output.endsWith('.nuvyn-enrollment-backup'),
     'invalid-pre-enrollment-backup-destination')

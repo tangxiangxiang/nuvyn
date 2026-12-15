@@ -190,11 +190,12 @@ export async function inspectSnapshotPairing(vault: string, data: string) {
   } finally { db.close() }
 }
 
-export async function inspectSnapshotIntegrity(vault: string, data: string, vaultKey: string, signal: AbortSignal, expectedSchemaVersion: number) {
+export async function inspectSnapshotIntegrity(vault: string, data: string, vaultKey: string, signal: AbortSignal,
+  expectedSchemaVersion: number, onUndecryptedDiaryAttachment?: (resource: string) => void) {
   const db = new Database(path.join(data, 'nuvyn.db'), { readonly: true, fileMustExist: true })
   try {
     db.pragma('trusted_schema = OFF')
-    return await scanDataIntegrity({ db, vault, data, vaultKey, signal, verifyPhysicalIdentity: false, expectedSchemaVersion })
+    return await scanDataIntegrity({ db, vault, data, vaultKey, signal, verifyPhysicalIdentity: false, expectedSchemaVersion, onUndecryptedDiaryAttachment })
   } finally {
     db.close()
   }
@@ -259,12 +260,14 @@ async function captureCheckpoint(source: SourceRoots, db: DatabaseT, workspaceJo
   const schemaVersion = await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME), true)
   requireMigration(!await inspectSnapshotPairing(path.join(root, 'vault'), path.join(root, 'data')), 'storage-pairing-not-unpaired')
   const entries = await measureSnapshot(root, signal)
-  const integrity = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), vaultKey, signal, schemaVersion)
+  const undecryptedDiaryAttachments: string[] = []
+  const integrity = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), vaultKey, signal,
+    schemaVersion, resource => undecryptedDiaryAttachments.push(resource))
   const { missing, legacyDiaryRegistrations } = requirePairingEligibility(integrity, scope)
   const hiddenDirectoryBindings = await validatePairingCheckpointDatabase(path.join(root, 'data'), entries,
     { vaultKey, vaultNodes }, missing, schemaVersion, legacyDiaryRegistrations)
   const historyVaultId = await validateHistory(root, entries, signal)
-  return { root, entries, integrity, schemaVersion, vaultKey, historyVaultId, hiddenDirectoryBindings, verifySourceUnchanged }
+  return { root, entries, integrity, undecryptedDiaryAttachments, schemaVersion, vaultKey, historyVaultId, hiddenDirectoryBindings, verifySourceUnchanged }
 }
 
 function connectionGuard(source: SourceRoots, db: DatabaseT, signal: AbortSignal, onSnapshotting: () => void): CaptureGuard {

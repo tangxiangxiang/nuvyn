@@ -153,7 +153,6 @@ const STRINGS: Strings = {
   'data_integrity.issue.diary-attachment-transition-pending': { zh: '日记附件操作未完成', en: 'Diary attachment operation is pending' },
   'data_integrity.issue.image-file-unregistered': { zh: '图片文件存在，但未登记。可在附件管理中核对引用后回收。', en: 'Image exists without a registration. Review references in Attachments before moving it to Trash.' },
   'data_integrity.manage_image': { zh: '在附件管理中查看', en: 'View in Attachments' },
-  'data_integrity.issue.diary-attachment-encrypted-content-unverified': { zh: '加密附件存在，本次检查未解密验证内容，无需清理。', en: 'Encrypted attachment present. This check did not decrypt the content. No cleanup is needed.' },
   'data_integrity.issue.board-asset-cleanup-pending': { zh: '白板资源清理待恢复', en: 'Board asset cleanup is pending recovery' },
   'data_integrity.issue.board-asset-storage-key-invalid': { zh: '白板资源的存储标识无效', en: 'Board asset storage identity is invalid' },
   'data_integrity.issue.board-asset-missing': { zh: '登记的白板资源缺失', en: 'Registered Board asset is missing' },

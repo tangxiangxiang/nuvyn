@@ -146,7 +146,12 @@ a running or target instance.
 The scanner includes SQLite integrity and foreign-key checks, current Vault
 Note and image state, encrypted Diary attachment envelopes, Board scene and
 asset state, pending cross-store journals, Master Key compatibility, and the
-existing Knowledge Integrity dependency scan. It treats registrations from
+existing Knowledge Integrity dependency scan. Diary attachment checks cover
+physical files and envelope structure, not decrypted content. An attachment
+that passes these checks is not counted as a finding; missing files and
+invalid envelopes still are. The v1 pre-enrollment backup retains its existing
+coverage records inside the authenticated manifest for compatibility. The
+scanner treats registrations from
 other path-derived Vault keys as historical/unverified and never searches
 those roots or removes their rows. Git self-containment and the complete
 snapshot contract are revalidated during capture; they are not a durable
