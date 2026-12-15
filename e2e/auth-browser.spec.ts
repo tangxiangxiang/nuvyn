@@ -91,9 +91,13 @@ test('real owner setup boots Note and protects bootstrap credentials', async ({ 
   await page.getByRole('button', { name: /从迁移包导入|Import from a migration package/ }).click()
   await expect(page.locator('#setup-username')).toHaveCount(0)
   await expect(page.locator('#setup-token')).toBeFocused()
-  await page.locator('#migration-setup-file').setInputFiles({
+  const picker = page.getByRole('button', { name: /选择文件 加密迁移包|Choose file Encrypted migration package/i })
+  const opened = page.waitForEvent('filechooser')
+  await picker.press('Enter')
+  await (await opened).setFiles({
     name: 'fixture.nuvyn', mimeType: 'application/octet-stream', buffer: Buffer.from('not a migration package'),
   })
+  await expect(page.locator('#migration-setup-file-name')).toHaveText('fixture.nuvyn')
   await page.locator('#migration-setup-password').fill('synthetic-package-password')
   const check = page.waitForResponse(r => r.url().endsWith('/api/migration/setup-package'))
   await page.getByRole('button', { name: /验证迁移包|Verify package/ }).click()
@@ -103,7 +107,7 @@ test('real owner setup boots Note and protects bootstrap credentials', async ({ 
   expect(await rejected.json()).toMatchObject({ code: 'invalid-package-size' })
   await expect(page.getByRole('alert')).toContainText(/迁移包大小无效|The package is incomplete/)
   expect(setupBody).toBeNull()
-  await page.getByRole('button', { name: /返回创建 Owner|Back to creating an Owner/ }).click()
+  await page.getByRole('button', { name: /返回创建 Owner|Back to Owner setup/ }).click()
   await expect(page.locator('#setup-token')).toBeFocused()
   await expect(page.locator('#migration-setup-password')).toHaveCount(0)
   await page.locator('#setup-username').fill(OWNER_USERNAME)

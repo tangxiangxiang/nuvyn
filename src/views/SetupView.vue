@@ -158,7 +158,11 @@ onMounted(() => tokenInput.value?.focus())
           </NButton>
         </div>
       </div>
-      <SetupInstanceMigration v-if="importMode" :bootstrap-token="bootstrapToken" :handoff="!needsToken" @require-token="manualToken = true" />
+      <SetupInstanceMigration v-if="importMode" :bootstrap-token="bootstrapToken" :handoff="!needsToken" @require-token="manualToken = true">
+        <template #back>
+          <NButton text size="small" attr-type="button" @click="toggleMode">{{ t('migration.setup_new_owner') }}</NButton>
+        </template>
+      </SetupInstanceMigration>
       <form v-else id="setup-owner-form" class="auth-form" :aria-busy="auth.submitting.value" @submit.prevent="submit">
         <div class="auth-field">
           <label for="setup-username">{{ t('auth.username') }}</label>
@@ -208,8 +212,8 @@ onMounted(() => tokenInput.value?.focus())
           {{ auth.submitting.value ? t('auth.creating_owner') : t('auth.create_owner') }}
         </NButton>
       </form>
-      <NButton class="setup-mode-toggle" text size="small" :disabled="auth.submitting.value" @click="toggleMode">
-        {{ t(importMode ? 'migration.setup_new_owner' : 'migration.setup_import') }}
+      <NButton v-if="!importMode" class="setup-mode-toggle" text size="small" :disabled="auth.submitting.value" @click="toggleMode">
+        {{ t('migration.setup_import') }}
       </NButton>
     </div>
   </section>

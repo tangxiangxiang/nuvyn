@@ -18,6 +18,44 @@ it('keeps verification available but offers no replacement over retained storage
   view.unmount()
 })
 
+it('hides Setup back while confirming a restore and waiting for restart', async () => {
+  let finishConfirm!: (response: Response) => void
+  const confirmResponse = new Promise<Response>(resolve => { finishConfirm = resolve })
+  const fetch = vi.fn((_url: string, init: RequestInit) => {
+    if (init.method === 'POST') return Promise.resolve(Response.json({
+      result: 'package-verified', id: 'fixture', snapshotAt: '2026-12-15T00:00:00Z',
+      schemaVersion: 68, completeness: 'complete', pairing: 'paired',
+    }))
+    if (init.method === 'PUT') return confirmResponse
+    return new Promise<Response>(() => {})
+  })
+  vi.stubGlobal('fetch', fetch)
+  const view = mount(InstanceBrowserRestore, {
+    props: { bootstrapToken: 'fixture' },
+    slots: { back: '<button type="button" data-test="setup-back">Back</button>' },
+  })
+  try {
+    const back = '[data-test="setup-back"]'
+    expect(view.find(back).exists()).toBe(true)
+    const file = view.get('#setup-restore-file')
+    Object.defineProperty(file.element, 'files', { value: [new File(['test'], 'fixture.nuvyn')] })
+    await file.trigger('change')
+    await view.get('#setup-restore-package').setValue('fixture-password')
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(view.find(back).exists()).toBe(true)
+    await view.get('[role=checkbox]').trigger('click')
+    await view.get('form').trigger('submit')
+    expect(view.find(back).exists()).toBe(false)
+    finishConfirm(new Response(null, { status: 202 }))
+    await flushPromises()
+    expect(view.get('[role=status]').text()).toBe(useI18n().t('migration.restore_waiting'))
+    expect(view.find(back).exists()).toBe(false)
+  } finally {
+    view.unmount()
+  }
+})
+
 it.each([
   ['package-authentication-failed', 'migration.setup_authentication_failed'],
   ['migration-package-invalid', 'migration.setup_invalid'],

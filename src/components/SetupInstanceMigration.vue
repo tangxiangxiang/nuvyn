@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { NButton, NInput } from 'naive-ui'
 import { useI18n } from '../composables/useI18n'
 import InstanceBrowserRestore from './InstanceBrowserRestore.vue'
+import MigrationPackagePicker from './MigrationPackagePicker.vue'
 import { checkSetupPackage, getBrowserRestoreAvailability, InstanceMigrationError, type PackageVerification } from '../lib/instance-migration'
 
 const props = defineProps<{ bootstrapToken: string; handoff?: boolean }>()
@@ -33,8 +34,7 @@ onMounted(async () => {
   if (managed.value === false && props.handoff) emit('require-token')
 })
 
-function chooseFile(event: Event) {
-  file.value = (event.target as HTMLInputElement).files?.[0]
+function clearVerification() {
   verification.value = undefined
   error.value = ''
 }
@@ -80,15 +80,17 @@ onBeforeUnmount(() => { lifetime.abort(); active?.abort() })
 </script>
 
 <template>
-  <InstanceBrowserRestore v-if="managed" :bootstrap-token="bootstrapToken" :handoff="handoff" @require-token="emit('require-token')" />
-  <p v-else-if="managed === null" role="status" class="auth-help">{{ t('migration.checking_import') }}</p>
+  <InstanceBrowserRestore v-if="managed" :bootstrap-token="bootstrapToken" :handoff="handoff" @require-token="emit('require-token')">
+    <template v-if="$slots.back" #back><slot name="back" /></template>
+  </InstanceBrowserRestore>
+  <template v-else-if="managed === null">
+    <p role="status" class="auth-help">{{ t('migration.checking_import') }}</p>
+    <slot name="back" />
+  </template>
   <form v-else-if="managed === false" class="auth-form migration-setup" :aria-busy="busy" @submit.prevent="verify(bootstrapToken)">
     <p v-if="retainedRollback" role="status">{{ t('migration.restore_retained') }}</p>
     <p class="auth-help">{{ t('migration.setup_description') }}</p>
-    <div class="auth-field">
-      <label for="migration-setup-file">{{ t('migration.setup_file') }}</label>
-      <input id="migration-setup-file" type="file" accept=".nuvyn" :disabled="busy" required @change="chooseFile">
-    </div>
+    <MigrationPackagePicker v-model="file" class="auth-field" input-id="migration-setup-file" :disabled="busy" @update:model-value="clearVerification" />
     <div class="auth-field">
       <label for="migration-setup-password">{{ t('migration.package_password') }}</label>
       <NInput v-model:value="password" type="password" :disabled="busy"
@@ -108,6 +110,7 @@ onBeforeUnmount(() => { lifetime.abort(); active?.abort() })
       </ul>
     </section>
     <div class="migration-setup-actions">
+      <div v-if="$slots.back" class="migration-setup-back"><slot name="back" /></div>
       <NButton v-if="busy" size="small" @click="active?.abort()">{{ t('migration.cancel') }}</NButton>
       <NButton size="small" type="primary" attr-type="submit" :loading="busy" :disabled="busy || !file || !password || !bootstrapToken">
         {{ t(busy ? 'migration.setup_verifying' : 'migration.setup_verify') }}
@@ -123,8 +126,8 @@ onBeforeUnmount(() => { lifetime.abort(); active?.abort() })
 
 <style scoped>
 .migration-setup { overflow-wrap: anywhere; }
-.migration-setup input[type="file"] { max-width: 100%; min-width: 0; color: var(--nuvyn-text-muted); }
 .migration-setup p { margin: 0; }
 .migration-setup details code { display: block; margin-block-start: 6px; }
-.migration-setup-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.migration-setup-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.migration-setup-back { margin-inline-end: auto; }
 </style>

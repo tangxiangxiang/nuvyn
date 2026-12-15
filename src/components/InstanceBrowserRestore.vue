@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { NButton, NCheckbox, NInput } from 'naive-ui'
 import { useI18n } from '../composables/useI18n'
+import MigrationPackagePicker from './MigrationPackagePicker.vue'
 import { cancelRestore, confirmRestore, InstanceMigrationError, prepareBrowserRestore, readRestoreStatus, type RestoreReview } from '../lib/instance-migration'
 
 const props = defineProps<{ bootstrapToken?: string; handoff?: boolean }>()
@@ -59,8 +60,6 @@ function errorMessage(error: unknown) {
     default: return t('migration.restore_failed')
   }
 }
-
-function chooseFile(event: Event) { file.value = (event.target as HTMLInputElement).files?.[0]; error.value = '' }
 
 async function prepare() {
   if (state.value !== 'choose' || !file.value || (isSetup.value && !props.handoff && !props.bootstrapToken)) return
@@ -169,12 +168,12 @@ onBeforeUnmount(() => {
 <template>
   <div class="browser-restore">
     <form v-if="state === 'choose' || state === 'uploading'" :aria-busy="state === 'uploading'" @submit.prevent="prepare">
-      <label :for="`${prefix}-file`">{{ t('migration.setup_file') }}</label>
-      <input :id="`${prefix}-file`" type="file" accept=".nuvyn" :disabled="state === 'uploading'" required @change="chooseFile">
+      <MigrationPackagePicker v-model="file" :input-id="`${prefix}-file`" :disabled="state === 'uploading'" @update:model-value="error = ''" />
       <label :for="`${prefix}-package`">{{ t('migration.package_password') }}</label>
       <NInput v-model:value="packagePassword" type="password" :disabled="state === 'uploading'"
         :input-props="{ id: `${prefix}-package`, autocomplete: 'off', required: true }" />
       <div class="browser-restore-actions">
+        <div v-if="$slots.back" class="browser-restore-back"><slot name="back" /></div>
         <NButton v-if="state === 'uploading'" size="small" @click="cancel">{{ t('migration.cancel') }}</NButton>
         <NButton size="small" type="primary" attr-type="submit" :loading="state === 'uploading'"
           :disabled="state === 'uploading' || !file || !packagePassword || (isSetup && !handoff && !bootstrapToken)">
@@ -239,17 +238,18 @@ onBeforeUnmount(() => {
       <NButton tag="a" href="/login">{{ t('auth.sign_in') }}</NButton>
     </div>
     <p v-if="error" class="auth-error" role="alert">{{ error }}</p>
+    <slot v-if="state === 'review'" name="back" />
   </div>
 </template>
 
 <style scoped>
 .browser-restore { display: grid; gap: 10px; max-width: 34rem; min-width: 0; overflow-wrap: anywhere; }
 .browser-restore form, .browser-restore-review { display: grid; gap: 8px; }
-.browser-restore input[type="file"] { display: block; max-width: 100%; min-width: 0; color: var(--nuvyn-text-muted); }
 .browser-restore p { margin: 0; }
 .browser-restore-review { margin-bottom: 4px; }
 .browser-restore-review [role="status"] { font-weight: 600; }
 .partial-restore-review { display: grid; gap: 8px; }
 .partial-restore-review p, .partial-restore-review ul { margin: 0; }
-.browser-restore-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.browser-restore-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.browser-restore-back { margin-inline-end: auto; }
 </style>
