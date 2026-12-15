@@ -152,6 +152,13 @@ those roots or removes their rows. Git self-containment and the complete
 snapshot contract are revalidated during capture; they are not a durable
 database-to-Vault pairing proof.
 
+History Restore retains its journal for audit. Matching operation ID, Vault,
+commit and path, together with an error-free `committed`, `recovered` or
+`aborted` state, identify settled records that remain in the snapshot.
+Unsettled, errored or unbound restore records still block verification. Asset
+cleanup, Note batch and Note import journals still have to be empty: their
+normal completion removes the pending record.
+
 ## Stable database–Vault pairing
 
 Phase C stores one UUID and its provenance in SQLite `settings` under

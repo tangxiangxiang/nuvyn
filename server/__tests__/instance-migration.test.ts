@@ -12,6 +12,10 @@ import { pipeline } from 'node:stream/promises'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { applyMigrations, LATEST_SCHEMA_VERSION } from '../db.js'
 import { scanDataIntegrity } from '../dataIntegrity.js'
+import { saveDocumentMetadata } from '../documentMetadata.js'
+import { ensureNuvynVaultId } from '../history/git.js'
+import { finalizeHistoryMetadataCapture, markHistoryMetadataCaptureCommitted, prepareHistoryMetadataCapture } from '../history/metadataRevisions.js'
+import { restoreHistoricalDocument } from '../history/restore.js'
 import { encryptApiKey } from '../ai/keyEncryption.js'
 import { assertStoredMasterKeyCompatibility, resolveExistingMasterKey } from '../ai/settings.js'
 import { createCanonicalEmptyBoardScene } from '../../shared/boardProtocol.js'
@@ -1094,6 +1098,121 @@ describe('Phase D trusted standalone checkpoint pairing', () => {
       await expect(lstat(archive)).rejects.toMatchObject({ code: 'ENOENT' })
     } finally { db.close(); await ownership.release() }
   })
+
+
+  it('preserves committed History Restore journals through enrollment, verified recovery and re-export', async () => {
+    const f = await fixture(temp, false)
+    f.source.vault = await realpath(f.source.vault)
+    const { vault, data } = f.source
+    const note = 'inbox/history.md'
+    const logical = note.slice(0, -3)
+    const raw = '# History restore fixture\n'
+    await writeFile(path.join(data, '.nuvyn-master-key'), Buffer.alloc(32, 1).toString('base64') + '\n', { mode: 0o600 })
+    git(vault, 'init', '--template=')
+    const vaultId = await ensureNuvynVaultId(vault)
+    await writeFile(path.join(vault, note), raw)
+    const db = new Database(f.filename)
+    const restoreRows = (connection: Database.Database) => connection.prepare(`
+      SELECT j.*, o.state, o.error_code FROM history_metadata_restore_journal j
+      JOIN history_metadata_operations o USING (operation_id) ORDER BY j.operation_id
+    `).all()
+    let history: unknown[]
+    try {
+      const id = randomUUID()
+      saveDocumentMetadata(db, { id, path: logical, title: 'Historical title' })
+      const capture = prepareHistoryMetadataCapture({ db, vaultId, expectedParentSha: null, paths: [note], expectedHashes: { [note]: sha(raw) } })
+      git(vault, 'add', note)
+      git(vault, 'commit', '-m', 'Capture fixture metadata')
+      const commitSha = git(vault, 'rev-parse', 'HEAD')
+      await finalizeHistoryMetadataCapture({ db, repoRoot: vault, operationId: capture.operationId, commitSha,
+        parentSha: null, treeSha: git(vault, 'rev-parse', 'HEAD^{tree}') })
+      markHistoryMetadataCaptureCommitted({ db, operationId: capture.operationId, commitSha })
+      for (const title of ['Later edit one', 'Later edit two']) {
+        await writeFile(path.join(vault, note), '# ' + title + '\n')
+        saveDocumentMetadata(db, { id, path: logical, title })
+        await expect(restoreHistoricalDocument({ db, repoRoot: vault, path: note, ref: commitSha }))
+          .resolves.toMatchObject({ metadataRestored: true, raw })
+      }
+      history = restoreRows(db)
+      expect(history).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({
+        state: 'committed', error_code: null, vault_id: vaultId, commit_sha: commitSha, path_at_revision: note,
+      })))
+
+      expect(checkDatabase(db)).toBe(SCHEMA_VERSION)
+      const pending = async () => (await scanDataIntegrity({ db, vault, data })).issues
+        .filter(issue => issue.code === 'cross-store-operation-pending')
+      expect(await pending()).toEqual([])
+      const idFor = db.prepare('SELECT operation_id FROM history_metadata_restore_journal ORDER BY operation_id LIMIT 1').pluck().get()
+      const setState = db.prepare('UPDATE history_metadata_operations SET state = ? WHERE operation_id = ?')
+      for (const state of ['recovered', 'aborted']) {
+        setState.run(state, idFor)
+        expect(checkDatabase(db)).toBe(SCHEMA_VERSION)
+      }
+      setState.run('committed', idFor)
+      for (const sql of [
+        ...['prepared', 'compensating', 'ambiguous', 'failed'].map(state => `UPDATE history_metadata_operations SET state = '${state}' WHERE operation_id = ?`),
+        "UPDATE history_metadata_operations SET state = 'aborted', error_code = 'HISTORY_METADATA_CONFLICT' WHERE operation_id = ?",
+        "UPDATE history_metadata_operations SET error_message = 'unverified' WHERE operation_id = ?",
+        "UPDATE history_metadata_operations SET kind = 'capture', commit_sha = NULL WHERE operation_id = ?",
+        "UPDATE history_metadata_operations SET vault_id = 'wrong-vault' WHERE operation_id = ?",
+        "UPDATE history_metadata_operations SET commit_sha = NULL WHERE operation_id = ?",
+        "UPDATE history_metadata_operations SET paths_json = 'invalid' WHERE operation_id = ?",
+        "DELETE FROM history_metadata_restore_journal WHERE operation_id = ?",
+        "DELETE FROM history_metadata_operations WHERE operation_id = ?",
+      ]) {
+        db.pragma('foreign_keys = OFF') // Include a legacy orphan, not a cascading delete.
+        db.exec('SAVEPOINT invalid_history')
+        try {
+          db.prepare(sql).run(idFor)
+          expect(() => checkDatabase(db)).toThrow('pending-cross-store-operation')
+          expect(await pending()).toEqual([expect.objectContaining({
+            resource: 'history_metadata_restore_journal', occurrences: 1,
+          })])
+        } finally { db.exec('ROLLBACK TO invalid_history; RELEASE invalid_history') }
+      }
+      db.pragma('foreign_keys = ON')
+    } finally { db.close() }
+
+    const job = await mkdtemp(path.join(f.workspace, 'history-pre-enrollment-'))
+    const backup = path.join(job, 'backup.nuvyn-enrollment-backup')
+    const ownership = await acquireInstanceWriterOwnership(vault, data)
+    const sourceDb = new Database(f.filename, { readonly: true })
+    try {
+      const capture = await captureLegacyCheckpointEvidence(f.source, sourceDb, job, signal)
+      await writePreEnrollmentBackup(capture, backup, job, password, signal)
+    } finally { sourceDb.close(); await ownership.release() }
+
+    const recovered = await stagePreEnrollmentBackup(backup, await mkdtemp(path.join(f.workspace, 'recover-')), password, signal)
+    const recoveredDb = new Database(path.join(recovered.root, 'data/nuvyn.db'), { readonly: true })
+    try { expect(restoreRows(recoveredDb)).toEqual(history) }
+    finally { recoveredDb.close() }
+
+    const checkpoint = path.join(f.root, 'trusted-checkpoint')
+    await mkdir(checkpoint, { mode: 0o700 })
+    await cp(vault, path.join(checkpoint, 'vault'), { recursive: true })
+    await mkdir(path.join(checkpoint, 'data'), { mode: 0o700 })
+    for (const name of ['nuvyn.db', '.nuvyn-master-key']) {
+      await cp(path.join(data, name), path.join(checkpoint, 'data', name), { preserveTimestamps: true })
+    }
+    const { digest } = await fingerprintPairingCheckpoint(checkpoint, signal)
+    const { identity } = await enrollFromKnownCheckpoint({ ...f, checkpoint, trustedDigest: digest, signal })
+    await exportPackage({ ...f, password, signal })
+    expect(await verifyPackage(f.output, f.workspace, password, signal)).toMatchObject({ pairing: identity })
+
+    const workspace = await mkdtemp(path.join(f.root, 'restore-history-'))
+    const staged = await stageRestorePackage(f.output, workspace, password, signal, {})
+    if (staged.result !== 'restore-staged') throw new Error('expected complete restore')
+    const restoredSource = { ...f.source, vault: path.join(staged.directory, 'vault'), data: path.join(staged.directory, 'data') }
+    const restoredDb = new Database(path.join(restoredSource.data, 'nuvyn.db'), { readonly: true })
+    try {
+      expect(restoreRows(restoredDb)).toEqual(history)
+      expect(await readFile(path.join(restoredSource.vault, note), 'utf8')).toBe(raw)
+      expect(await inspectStoragePairing(restoredDb, restoredSource.vault)).toEqual({ state: 'paired', identity })
+    } finally { restoredDb.close() }
+    const exportedAgain = path.join(path.dirname(f.output), 'restored.nuvyn')
+    await exportPackage({ ...f, source: restoredSource, output: exportedAgain, password, signal })
+    expect(await verifyPackage(exportedAgain, f.workspace, password, signal)).toMatchObject({ pairing: identity })
+  }, 30_000)
 
   it('enrolls an exact same-checkpoint pair without a v1 package and exports a verified complete package', async () => {
     const f = await checkpointFixture()

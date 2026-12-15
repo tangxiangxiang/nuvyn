@@ -10,6 +10,7 @@ import {
   CANONICAL_SCHEMA_FINGERPRINT, databaseSchemaFingerprint, databaseSchemaObjects,
   LATEST_SCHEMA_VERSION, supportsMigrationSchemaVersion,
 } from '../databaseSchema.js'
+import { pendingHistoryMetadataOperations } from '../history/pendingMetadataOperations.js'
 import { requireMigration } from './errors.js'
 import { portableKey, safeName } from './inventory.js'
 import type { Entry, Node } from './inventory.js'
@@ -27,14 +28,14 @@ export const storageTables = {
     'diary_days', 'diary_deleted_records', 'diary_events', 'diary_task_deleted_records', 'diary_task_list_cursor_key',
     'diary_task_list_revisions', 'diary_task_occurrences', 'diary_task_series', 'diary_task_series_deleted_records',
     'diary_tasks', 'document_tags', 'documents', 'hidden_note_directories', 'hidden_note_documents',
-    'history_metadata_document_tombstones', 'history_metadata_operations', 'history_metadata_revisions',
+    'history_metadata_document_tombstones', 'history_metadata_operations', 'history_metadata_restore_journal', 'history_metadata_revisions',
     'ledger_accounts', 'ledger_ai_changes', 'ledger_categories', 'ledger_idempotency', 'ledger_settings',
     'ledger_transaction_deletion_batches', 'ledger_transaction_deletion_members', 'ledger_transaction_statistics_exclusions',
     'ledger_transactions', 'messages', 'metadata_migrations', 'note_image_identity', 'schema_version', 'sessions',
     'settings', 'tag_undo_association_deltas', 'tag_undo_records', 'tag_undo_state', 'tags', 'users',
   ],
   derivedPreserved: ['document_embeddings'],
-  mustBeEmpty: ['asset_cleanup_journal', 'history_metadata_restore_journal', 'note_batch_journal', 'note_import_journal'],
+  mustBeEmpty: ['asset_cleanup_journal', 'note_batch_journal', 'note_import_journal'],
   runtimeNeutralizedInCopy: ['auth_sessions', 'note_import_receipts'],
 } as const
 
@@ -53,7 +54,8 @@ export function checkDatabase(db: Connection, expectedVersion: number | null = L
   for (const table of storageTables.mustBeEmpty) {
     requireMigration(!db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get(), 'pending-cross-store-operation')
   }
-  requireMigration(!db.prepare("SELECT 1 FROM history_metadata_operations WHERE state IN ('prepared','compensating','ambiguous') LIMIT 1").get()
+  const { captures, restores } = pendingHistoryMetadataOperations(db)
+  requireMigration(captures === 0 && restores === 0
     && !db.prepare("SELECT 1 FROM attachment_trash WHERE state NOT IN ('trashed','restored') LIMIT 1").get()
     && !db.prepare("SELECT 1 FROM diary_day_attachments WHERE status <> 'attached' LIMIT 1").get(),
   'pending-cross-store-operation')

@@ -11,6 +11,7 @@ import { validateDocumentMutation } from './documentMutationPolicy.js'
 import { withDocumentWriteLock, withVaultStructureLock } from './documentWriteLock.js'
 import { writeCreateOnlyDurableFile } from './durableCreateOnlyFile.js'
 import { assertPathNotOwnedByFolderMove } from './folderMoveJournalOwnership.js'
+import { pendingHistoryMetadataOperations } from './history/pendingMetadataOperations.js'
 import { isIntegrityNotePath } from './knowledgeIntegrity.js'
 import { getIndex } from './linkIndex.js'
 import { instanceWriteBarrier } from './migration/barrier.js'
@@ -189,8 +190,8 @@ export class MissingNoteRepairPreparation {
           const current = await this.revalidate(options, entry)
           requireMigration(entry.backup === verified, 'data-repair-backup-mismatch')
           requireMigration(current.target.missingAt === current.target.absolute, 'data-repair-parent-missing')
-          requireMigration(!isPendingNoteImportPath(source.db, logicalPath)
-            && !source.db.prepare("SELECT 1 FROM history_metadata_operations WHERE state IN ('prepared','compensating','ambiguous') LIMIT 1").get(),
+          const { captures, restores } = pendingHistoryMetadataOperations(source.db)
+          requireMigration(!isPendingNoteImportPath(source.db, logicalPath) && captures === 0 && restores === 0,
           'data-repair-recovery-pending')
           await assertPathNotOwnedByFolderMove(source.vault, resource)
           const leaf = path.basename(resource)

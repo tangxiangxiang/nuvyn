@@ -11,6 +11,7 @@ import type {
   DataIntegrityIssue,
   DataIntegrityReport,
 } from '../shared/dataIntegrity.js'
+import { pendingHistoryMetadataOperations } from './history/pendingMetadataOperations.js'
 import { LATEST_SCHEMA_VERSION } from './db.js'
 import { attachmentVaultKey } from './attachments/storageIdentity.js'
 import { isIntegrityNotePath, scanKnowledgeIntegrity } from './knowledgeIntegrity.js'
@@ -496,15 +497,18 @@ export async function scanDataIntegrity(options: {
     masterKey?.fill(0)
   }
   const pendingQueries: Array<[string, string]> = [
-    ['history_metadata_operations', "SELECT count(*) FROM history_metadata_operations WHERE state IN ('prepared','compensating','ambiguous')"],
-    ['history_metadata_restore_journal', 'SELECT count(*) FROM history_metadata_restore_journal'],
     ['note_batch_journal', 'SELECT count(*) FROM note_batch_journal'],
     ['note_import_journal', 'SELECT count(*) FROM note_import_journal'],
     ['attachment_trash', "SELECT count(*) FROM attachment_trash WHERE state NOT IN ('trashed','restored')"],
     ['asset_cleanup_journal', 'SELECT count(*) FROM asset_cleanup_journal'],
   ]
-  for (const [resource, sql] of pendingQueries) {
-    const count = db.prepare(sql).pluck().get() as number
+  const { captures, restores } = pendingHistoryMetadataOperations(db)
+  const pending: Array<[string, number]> = [
+    ['history_metadata_operations', captures],
+    ['history_metadata_restore_journal', restores],
+    ...pendingQueries.map(([resource, sql]): [string, number] => [resource, db.prepare(sql).pluck().get() as number]),
+  ]
+  for (const [resource, count] of pending) {
     if (count) add({ domain: 'system', code: 'cross-store-operation-pending', status: 'unverified', severity: 'critical', resource, occurrences: count })
   }
 
