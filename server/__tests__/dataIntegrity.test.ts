@@ -7,6 +7,9 @@ import path from 'node:path'
 import { applyMigrations } from '../db.js'
 import { encryptApiKey } from '../ai/keyEncryption.js'
 import { attachmentVaultKey } from '../attachments/storageIdentity.js'
+import { SqliteBoardRepository } from '../board/repository.js'
+import { SqliteAssetRepository } from '../assets/repository.js'
+import { requirePairingEligibility } from '../migration/pairingEligibility.js'
 import { migrationEligibility } from '../migration/partialIntegrity.js'
 import { scanDataIntegrity } from '../dataIntegrity.js'
 import { Hono } from 'hono'
@@ -272,6 +275,34 @@ describe('read-only data integrity inspection', () => {
       .run(id, 'image/png', 3, createHash('sha256').update('abc').digest('hex'), id, 1)
     return { id, filename: path.join(data, 'assets', id), resource: `asset/${id}` }
   }
+
+  it('accepts real Board scene references without mixing in thumbnail references', async () => {
+    const drawing = registerBoardAsset()
+    const thumbnail = registerBoardAsset()
+    await Promise.all([drawing, thumbnail].map(asset => fs.writeFile(asset.filename, 'abc')))
+    const boardId = randomUUID()
+    const boards = new SqliteBoardRepository(db)
+    const assets = new SqliteAssetRepository(db)
+    boards.createBoardWithScene(boardId, 'Fixture', 1, null, {
+      engineData: { elements: [{ type: 'image', fileId: 'drawing' }], fileMap: { drawing: drawing.id } },
+      persistentAppState: {},
+      assetRefs: [drawing.id],
+    })
+    assets.replaceReferences({ ownerType: 'board', ownerId: boardId, purpose: 'thumbnail' }, [thumbnail.id], 1)
+    expect(boards.getBoard(boardId)?.sceneRecord.scene.assetRefs).toEqual([drawing.id])
+
+    const scan = () => scanDataIntegrity({ db, vault, data })
+    const valid = await scan()
+    expect(valid.issues.filter(issue => issue.domain === 'board')).toEqual([])
+    expect(() => requirePairingEligibility(valid, 'owner-enrollment')).not.toThrow()
+
+    assets.replaceReferences({ ownerType: 'board', ownerId: boardId, purpose: 'scene' }, [], 1)
+    const invalid = await scan()
+    expect(invalid.issues).toContainEqual(expect.objectContaining({
+      domain: 'board', code: 'board-scene-invalid', severity: 'critical', resource: `board/${boardId}`,
+    }))
+    expect(() => requirePairingEligibility(invalid, 'owner-enrollment')).toThrow('storage-pairing-integrity-blocked')
+  })
 
   it('reports confirmed Board asset loss without deleting registry data', async () => {
     const { id, resource } = registerBoardAsset()

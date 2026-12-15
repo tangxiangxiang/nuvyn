@@ -15,6 +15,7 @@ import { pendingHistoryMetadataOperations } from './history/pendingMetadataOpera
 import { LATEST_SCHEMA_VERSION } from './db.js'
 import { attachmentVaultKey } from './attachments/storageIdentity.js'
 import { isIntegrityNotePath, scanKnowledgeIntegrity } from './knowledgeIntegrity.js'
+import { BOARD_REFERENCE_OWNER_TYPE, BOARD_SCENE_REFERENCE_PURPOSE } from './board/types.js'
 import { parseStoredBoardScene } from './board/validation.js'
 import { resolveSafeRelativePathDetailed, SafePathChangedError, UnsafeRelativePathError, verifySafePathResolution } from './paths.js'
 
@@ -435,8 +436,7 @@ export async function scanDataIntegrity(options: {
   }>
   const boardReferences = db.prepare(`
     SELECT asset_id FROM asset_references
-    WHERE owner_type = 'board' AND owner_id = ?
-      AND purpose IN ('board-scene', 'board-thumbnail')
+    WHERE owner_type = ? AND owner_id = ? AND purpose = ?
     ORDER BY asset_id
   `)
   for (const board of boards) {
@@ -447,7 +447,8 @@ export async function scanDataIntegrity(options: {
     }
     try {
       parseStoredBoardScene(board.engine_data_json, board.persistent_app_state_json,
-        (boardReferences.all(board.id) as Array<{ asset_id: string }>).map(row => row.asset_id), board.scene_version)
+        (boardReferences.all(BOARD_REFERENCE_OWNER_TYPE, board.id, BOARD_SCENE_REFERENCE_PURPOSE) as Array<{ asset_id: string }>)
+          .map(row => row.asset_id), board.scene_version)
     } catch {
       add({ domain: 'board', code: 'board-scene-invalid', status: 'mismatched', severity: 'critical', resource: `board/${board.id}`, occurrences: 1 })
     }
