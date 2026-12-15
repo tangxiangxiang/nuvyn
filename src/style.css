@@ -3574,6 +3574,8 @@ main.container.auth-page-shell {
   background: var(--settings-surface);
   overscroll-behavior: contain;
 }
+.settings-detail.is-maintenance { scrollbar-width: none; }
+.settings-detail.is-maintenance::-webkit-scrollbar { display: none; }
 .settings-section {
   width: 100%;
   min-width: 0;

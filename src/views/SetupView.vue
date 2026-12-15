@@ -126,7 +126,7 @@ onMounted(() => tokenInput.value?.focus())
     </div>
     <div class="auth-card">
       <h1 id="setup-title">{{ t('auth.setup_title') }}</h1>
-      <p class="auth-subtitle">{{ t('auth.setup_description') }}</p>
+      <p class="auth-subtitle">{{ t(importMode ? 'auth.setup_import_description' : 'auth.setup_description') }}</p>
 
       <div v-if="needsToken" class="auth-field setup-token-field">
         <label for="setup-token">{{ t('auth.bootstrap_token') }}</label>
@@ -208,7 +208,7 @@ onMounted(() => tokenInput.value?.focus())
           {{ auth.submitting.value ? t('auth.creating_owner') : t('auth.create_owner') }}
         </NButton>
       </form>
-      <NButton class="setup-mode-toggle" text :disabled="auth.submitting.value" @click="toggleMode">
+      <NButton class="setup-mode-toggle" text size="small" :disabled="auth.submitting.value" @click="toggleMode">
         {{ t(importMode ? 'migration.setup_new_owner' : 'migration.setup_import') }}
       </NButton>
     </div>
@@ -223,5 +223,6 @@ onMounted(() => tokenInput.value?.focus())
   align-items: center;
   gap: 4px 12px;
 }
+.setup-recovery-command code { color: var(--nuvyn-text-muted); overflow-wrap: anywhere; }
 .setup-mode-toggle { margin-top: 14px; }
 </style>

@@ -213,17 +213,20 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="instance-migration" aria-labelledby="instance-migration-title">
-    <h3 id="instance-migration-title">{{ t('migration.export_title') }}</h3>
-    <p>{{ t('migration.export_description') }}</p>
+    <div class="migration-heading">
+      <div>
+        <h3 id="instance-migration-title">{{ t('migration.export_title') }}</h3>
+        <p class="migration-description">{{ t('migration.export_description') }}</p>
+      </div>
+      <NButton v-if="available && !prepared" size="small" :disabled="busy" @click="runPreflight">
+        {{ preflight ? t('migration.preflight_again') : t('migration.preflight_start') }}
+      </NButton>
+    </div>
     <p v-if="availabilityError" role="alert">{{ availabilityError }}
       <NButton text @click="checkAvailable">{{ t('migration.retry') }}</NButton>
     </p>
     <p v-else-if="available === false">{{ t('migration.export_disabled') }}</p>
-    <div v-if="available && !prepared" class="instance-migration-actions">
-      <NButton type="primary" :loading="busy" :disabled="busy" @click="runPreflight">
-        {{ preflight ? t('migration.preflight_again') : t('migration.preflight_start') }}
-      </NButton>
-    </div>
+    <p v-if="busy && !preflight && !prepared" role="status">{{ t('migration.checking') }}</p>
     <div v-if="preflight && !prepared" class="migration-preflight" :aria-busy="busy">
       <p>{{ t('migration.preflight_result', { time: new Date(preflight.report.checkedAt).toLocaleString() }) }}</p>
       <p v-if="!preflight.migrationWorkspaceAvailable" role="alert">
@@ -243,7 +246,7 @@ onBeforeUnmount(() => {
       </ul>
       <details v-if="preflight.report.issues.length">
         <summary>{{ t('migration.preflight_details', { count: preflight.report.issues.reduce((sum, issue) => sum + issue.occurrences, 0) }) }}</summary>
-      <ul class="migration-issues">
+        <ul class="migration-issues">
           <li v-for="issue in visibleIssues" :key="issue.id">
             <span>{{ describeIssue(issue) }} · {{ t(`data_integrity.status.${issue.status}`) }} · {{ issue.occurrences }}</span>
             <code>{{ issue.resource }}</code>
@@ -267,9 +270,12 @@ onBeforeUnmount(() => {
         {{ t('migration.integrity_blocked') }}
       </p>
     </div>
-    <div v-if="available && prepared" class="instance-migration-actions">
-      <NButton type="primary" :loading="busy" :disabled="busy" @click="save">{{ t('migration.save_export') }}</NButton>
-      <NButton @click="cancel">{{ t('migration.cancel') }}</NButton>
+    <div v-if="available && prepared" class="migration-heading">
+      <p v-if="notice" :role="failed ? 'alert' : 'status'">{{ notice }}</p>
+      <div class="instance-migration-actions">
+        <NButton size="small" @click="cancel">{{ t('migration.cancel') }}</NButton>
+        <NButton size="small" type="primary" :loading="busy" :disabled="busy" @click="save">{{ t('migration.save_export') }}</NButton>
+      </div>
     </div>
     <form v-if="available && exportMode && !prepared" :aria-busy="busy" @submit.prevent="start">
       <NCheckbox v-if="exportMode === 'partial'" v-model:checked="confirmedPartial" :disabled="busy">
@@ -283,29 +289,38 @@ onBeforeUnmount(() => {
         :input-props="{ id: 'migration-package-password', autocomplete: 'new-password', required: true }" />
       <NCheckbox v-model:checked="paused" :disabled="busy">{{ t('migration.external_writers_paused') }}</NCheckbox>
       <div class="instance-migration-actions">
-        <NButton type="primary" attr-type="submit" :loading="busy"
+        <NButton v-if="busy" size="small" @click="cancel">{{ t('migration.cancel') }}</NButton>
+        <NButton size="small" type="primary" attr-type="submit" :loading="busy"
           :disabled="busy || !paused || !ownerPassword || !packagePassword || exportMode === 'partial' && !confirmedPartial">
           {{ t('migration.export_start') }}
         </NButton>
-        <NButton v-if="busy" @click="cancel">{{ t('migration.cancel') }}</NButton>
       </div>
     </form>
-    <p v-if="notice" :role="failed ? 'alert' : 'status'">{{ notice }}</p>
+    <p v-if="notice && !prepared" :role="failed ? 'alert' : 'status'">{{ notice }}</p>
     <p v-if="destinationMayBeEmpty">{{ t('migration.empty_destination_hint') }}</p>
   </section>
   <section v-if="canRestore || retainedRollback" class="instance-migration instance-restore-section" aria-labelledby="instance-restore-title">
-    <h3 id="instance-restore-title">{{ t('migration.restore_title') }}</h3>
+    <div>
+      <h3 id="instance-restore-title">{{ t('migration.restore_title') }}</h3>
+      <p v-if="canRestore" class="migration-description">{{ t('migration.restore_description') }}</p>
+    </div>
     <InstanceBrowserRestore v-if="canRestore" />
     <p v-else>{{ t('migration.restore_retained') }}</p>
   </section>
 </template>
 
 <style scoped>
-.instance-migration { max-width: 34rem; overflow-wrap: anywhere; }
-.instance-restore-section { margin-top: 24px; }
-.instance-migration form { display: grid; gap: 8px; }
-.instance-migration-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.migration-preflight { display: grid; gap: 8px; margin-block: 12px; }
+.instance-migration { max-width: 48rem; display: grid; gap: 12px; overflow-wrap: anywhere; }
+.instance-migration h3, .instance-migration p { margin: 0; }
+.instance-migration h3 { font-size: .94rem; font-weight: 600; }
+.instance-migration .migration-description { margin-top: 4px; font-size: .85rem; color: var(--nuvyn-text-muted); }
+.migration-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.migration-heading > :last-child { margin-inline-start: auto; }
+.migration-heading > :first-child { margin-inline-start: 0; }
+.instance-restore-section { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--nuvyn-border); }
+.instance-migration form { display: grid; gap: 8px; max-width: 34rem; }
+.instance-migration-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.migration-preflight { display: grid; gap: 8px; }
 .migration-preflight p { margin: 0; }
 .migration-domains, .migration-issues { list-style: none; margin: 0; padding: 0; }
 .migration-domains li { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; }

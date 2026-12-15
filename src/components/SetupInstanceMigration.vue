@@ -81,6 +81,7 @@ onBeforeUnmount(() => { lifetime.abort(); active?.abort() })
 
 <template>
   <InstanceBrowserRestore v-if="managed" :bootstrap-token="bootstrapToken" :handoff="handoff" @require-token="emit('require-token')" />
+  <p v-else-if="managed === null" role="status" class="auth-help">{{ t('migration.checking_import') }}</p>
   <form v-else-if="managed === false" class="auth-form migration-setup" :aria-busy="busy" @submit.prevent="verify(bootstrapToken)">
     <p v-if="retainedRollback" role="status">{{ t('migration.restore_retained') }}</p>
     <p class="auth-help">{{ t('migration.setup_description') }}</p>
@@ -107,10 +108,10 @@ onBeforeUnmount(() => { lifetime.abort(); active?.abort() })
       </ul>
     </section>
     <div class="migration-setup-actions">
-      <NButton type="primary" attr-type="submit" :loading="busy" :disabled="busy || !file || !password || !bootstrapToken">
-        {{ t('migration.setup_verify') }}
+      <NButton v-if="busy" size="small" @click="active?.abort()">{{ t('migration.cancel') }}</NButton>
+      <NButton size="small" type="primary" attr-type="submit" :loading="busy" :disabled="busy || !file || !password || !bootstrapToken">
+        {{ t(busy ? 'migration.setup_verifying' : 'migration.setup_verify') }}
       </NButton>
-      <NButton v-if="busy" @click="active?.abort()">{{ t('migration.cancel') }}</NButton>
     </div>
     <details v-if="!retainedRollback">
       <summary>{{ t('migration.setup_offline') }}</summary>
@@ -122,6 +123,8 @@ onBeforeUnmount(() => { lifetime.abort(); active?.abort() })
 
 <style scoped>
 .migration-setup { overflow-wrap: anywhere; }
-.migration-setup input[type="file"] { max-width: 100%; }
-.migration-setup-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.migration-setup input[type="file"] { max-width: 100%; min-width: 0; color: var(--nuvyn-text-muted); }
+.migration-setup p { margin: 0; }
+.migration-setup details code { display: block; margin-block-start: 6px; }
+.migration-setup-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 </style>

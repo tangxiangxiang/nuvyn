@@ -34,6 +34,8 @@ function errorLabel(failure: unknown) {
   const code = failure instanceof InstanceMigrationError ? failure.code : ''
   if (code === 'invalid-credentials') return 'migration.owner_invalid'
   if (code === 'reset-windows-filesystem-unverified') return 'reset.windows_storage'
+  if (code === 'dev-reset-windows-acl-unverified') return 'reset.windows_control'
+  if (code === 'reset-windows-handle-unavailable') return 'migration.restore_busy_file'
   if (code === 'reset-storage-unrecognized-entry' || code === 'reset-storage-unsafe-path') return 'reset.in_place_blocked'
   if (code === 'reset-plan-stale' || code === 'reset-source-changed') return 'reset.stale'
   return 'reset.failed'
@@ -95,16 +97,16 @@ onBeforeUnmount(() => {
       <h3>{{ t('reset.restore_initial') }}</h3>
       <p>{{ t('reset.teaser') }}</p>
     </div>
-    <NButton type="error" size="small" :disabled="!availability?.available" @click="open = true">
+    <NButton type="error" secondary size="small" :disabled="!availability?.available" @click="open = true">
       {{ t('reset.action') }}
     </NButton>
-    <p v-if="availability && !availability.available" class="reset-unavailable">{{ t(unavailableMessage) }}</p>
+    <p v-if="availability && !availability.available" class="reset-unavailable" role="status">{{ t(unavailableMessage) }}</p>
   </section>
   <NModal v-if="open" show preset="card" :z-index="10000"
     :style="{ width: 'min(470px, 94vw)' }" :title="t('reset.title')" :aria-label="t('reset.title')" :mask-closable="false"
     :closable="!busy && !awaitingResult" :close-on-esc="!busy && !awaitingResult" @update:show="!$event && close()">
-    <form class="reset-form" @submit.prevent="submit">
-      <p>{{ t(awaitingResult ? 'reset.restarting' : 'reset.in_place_effect') }}</p>
+    <form class="reset-form" :aria-busy="busy" @submit.prevent="submit">
+      <p :role="awaitingResult ? 'status' : undefined">{{ t(awaitingResult ? 'reset.restarting' : 'reset.in_place_effect') }}</p>
       <template v-if="!awaitingResult">
         <label>{{ t('migration.owner_password') }}
           <NInput v-model:value="ownerPassword" type="password" :disabled="busy" :input-props="{ autocomplete: 'current-password' }" />
@@ -113,7 +115,7 @@ onBeforeUnmount(() => {
           <NInput v-model:value="confirmation" :disabled="busy" :input-props="{ autocomplete: 'off', spellcheck: false }" />
         </label>
       </template>
-      <p v-if="error" role="alert">{{ t(error) }}</p>
+      <p v-if="error" class="auth-error" role="alert">{{ t(error) }}</p>
       <div class="reset-actions">
         <template v-if="!awaitingResult">
           <NButton :disabled="busy" @click="close">{{ t('common.cancel') }}</NButton>
@@ -126,11 +128,12 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.reset-section { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: flex-start; gap: 8px 14px; }
+.reset-section { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; max-width: 48rem; gap: 8px 12px; }
 .reset-section h3, .reset-section p, .reset-form p { margin: 0; }
-.reset-section p { opacity: .75; margin-top: 4px; }
-.reset-unavailable { grid-column: 1 / -1; }
+.reset-section h3 { font-size: .94rem; font-weight: 600; }
+.reset-section p { color: var(--nuvyn-text-muted); margin-top: 4px; font-size: .85rem; }
+.reset-unavailable { flex-basis: 100%; }
 .reset-form { display: flex; flex-direction: column; gap: 12px; }
 .reset-form label { display: flex; flex-direction: column; gap: 5px; }
-.reset-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.reset-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 </style>

@@ -411,7 +411,8 @@ onBeforeUnmount(() => {
                 @click="navigate(activeCategory, section.id)"
               >{{ t(section.label) }}</NButton>
             </nav>
-            <div ref="detailRef" class="settings-detail" role="region" aria-live="polite">
+            <div ref="detailRef" class="settings-detail"
+              :class="{ 'is-maintenance': activeCategory === 'maintenance' }" role="region" aria-live="polite">
               <SettingsGeneralSection v-if="active === 'default-workspace'" />
               <SettingsAppearanceSection v-else-if="active === 'appearance'" />
               <SettingsShortcutsSection v-else-if="active === 'shortcuts'" />

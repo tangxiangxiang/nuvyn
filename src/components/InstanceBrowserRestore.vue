@@ -175,18 +175,20 @@ onBeforeUnmount(() => {
       <NInput v-model:value="packagePassword" type="password" :disabled="state === 'uploading'"
         :input-props="{ id: `${prefix}-package`, autocomplete: 'off', required: true }" />
       <div class="browser-restore-actions">
-        <NButton type="primary" attr-type="submit" :loading="state === 'uploading'"
+        <NButton v-if="state === 'uploading'" size="small" @click="cancel">{{ t('migration.cancel') }}</NButton>
+        <NButton size="small" type="primary" attr-type="submit" :loading="state === 'uploading'"
           :disabled="state === 'uploading' || !file || !packagePassword || (isSetup && !handoff && !bootstrapToken)">
-          {{ t('migration.setup_verify') }}
+          {{ t(state === 'uploading' ? 'migration.setup_verifying' : 'migration.setup_verify') }}
         </NButton>
-        <NButton v-if="state === 'uploading'" @click="cancel">{{ t('migration.cancel') }}</NButton>
       </div>
     </form>
     <form v-else-if="(state === 'review' || state === 'confirming') && review?.completeness === 'complete' && review.pairing !== 'unpaired'"
       :aria-busy="state === 'confirming'" @submit.prevent="confirm">
-      <p role="status">{{ t('migration.restore_verified', { date: new Date(review!.snapshotAt).toLocaleString(), schema: review!.schemaVersion }) }}</p>
-      <p v-if="review?.inPlace">{{ t('migration.restore_forward') }}</p>
-      <p>{{ t(isSetup ? 'migration.restore_confirm_setup' : 'migration.restore_confirm_owner') }}</p>
+      <div class="browser-restore-review">
+        <p role="status">{{ t('migration.restore_verified', { date: new Date(review!.snapshotAt).toLocaleString() }) }}</p>
+        <p>{{ t(isSetup ? 'migration.restore_confirm_setup' : 'migration.restore_confirm_owner') }}</p>
+        <p v-if="review?.inPlace">{{ t('migration.restore_forward') }}</p>
+      </div>
       <template v-if="!isSetup">
         <label :for="`${prefix}-owner`">{{ t('migration.owner_password') }}</label>
         <NInput v-model:value="ownerPassword" type="password" :disabled="state === 'confirming'"
@@ -194,11 +196,11 @@ onBeforeUnmount(() => {
       </template>
       <NCheckbox v-model:checked="pause" :disabled="state === 'confirming'">{{ t('migration.external_writers_paused') }}</NCheckbox>
       <div class="browser-restore-actions">
-        <NButton :type="isSetup ? 'primary' : 'error'" attr-type="submit" :loading="state === 'confirming'"
+        <NButton size="small" :disabled="state === 'confirming'" @click="cancel">{{ t('migration.cancel') }}</NButton>
+        <NButton size="small" :type="isSetup ? 'primary' : 'error'" attr-type="submit" :loading="state === 'confirming'"
           :disabled="state === 'confirming' || !pause || (!isSetup && !ownerPassword)">
           {{ t(isSetup ? 'migration.restore_apply' : 'migration.restore_replace') }}
         </NButton>
-        <NButton :disabled="state === 'confirming'" @click="cancel">{{ t('migration.cancel') }}</NButton>
       </div>
     </form>
     <section v-else-if="state === 'review' && review?.completeness === 'complete' && review.pairing === 'unpaired'" role="status">
@@ -241,11 +243,13 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.browser-restore { overflow-wrap: anywhere; }
-.browser-restore form { display: grid; gap: 8px; }
-.browser-restore input[type="file"] { max-width: 100%; }
-.browser-restore form p { margin: 0; }
+.browser-restore { display: grid; gap: 10px; max-width: 34rem; min-width: 0; overflow-wrap: anywhere; }
+.browser-restore form, .browser-restore-review { display: grid; gap: 8px; }
+.browser-restore input[type="file"] { display: block; max-width: 100%; min-width: 0; color: var(--nuvyn-text-muted); }
+.browser-restore p { margin: 0; }
+.browser-restore-review { margin-bottom: 4px; }
+.browser-restore-review [role="status"] { font-weight: 600; }
 .partial-restore-review { display: grid; gap: 8px; }
 .partial-restore-review p, .partial-restore-review ul { margin: 0; }
-.browser-restore-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.browser-restore-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 </style>

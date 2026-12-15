@@ -82,7 +82,7 @@ onBeforeUnmount(() => {
   <NModal show :z-index="10000" preset="card" class="cleanup-confirm" :style="{ width: 'min(450px, 94vw)' }"
     :title="t(commit ? 'data_integrity.cleanup.recover' : 'data_integrity.cleanup.title')"
     :mask-closable="false" :closable="!busy" :close-on-esc="!busy" @update:show="!$event && emit('close')">
-    <form class="cleanup-form" @submit.prevent="submit">
+    <form class="cleanup-form" :aria-busy="busy" @submit.prevent="submit">
       <template v-if="candidates">
         <label v-for="candidate in candidates" :key="candidate.commitSha">
           <input v-model="commit" type="radio" :value="candidate.commitSha" :disabled="busy || downloaded">
@@ -90,11 +90,11 @@ onBeforeUnmount(() => {
           <span v-if="candidate.commitSha === commit">{{ candidate.preview.slice(0, 240) }}</span>
         </label>
       </template>
-      <template v-else>
+      <div v-else class="cleanup-plan-summary">
         <span v-if="plan.legacyDiaryNotes">{{ t('data_integrity.cleanup.legacy_diary_notes', { count: plan.legacyDiaryNotes }) }}</span>
         <span v-if="plan.notes > (plan.legacyDiaryNotes ?? 0)">{{ t('data_integrity.cleanup.missing_notes', { count: plan.notes - (plan.legacyDiaryNotes ?? 0) }) }}</span>
         <span v-if="plan.images">{{ t('data_integrity.cleanup.foreign_images', { count: plan.images }) }}</span>
-      </template>
+      </div>
       <NCheckbox v-model:checked="consent" :disabled="busy">
         {{ t(commit ? 'data_integrity.cleanup.restore_consent' : 'data_integrity.cleanup.consent') }}
       </NCheckbox>
@@ -116,8 +116,8 @@ onBeforeUnmount(() => {
         </label>
         <NCheckbox v-model:checked="saved" :disabled="busy || !file">{{ t('data_integrity.cleanup.saved') }}</NCheckbox>
       </template>
-      <span v-if="error" role="alert">{{ t('data_integrity.cleanup.' + error) }}</span>
-      <div>
+      <p v-if="error" class="auth-error" role="alert">{{ t('data_integrity.cleanup.' + error) }}</p>
+      <div class="cleanup-form-actions">
         <NButton :disabled="busy" @click="emit('close')">{{ t('common.cancel') }}</NButton>
         <NButton type="primary" attr-type="submit" :disabled="!valid" :loading="busy">
           {{ t('data_integrity.cleanup.' + (!downloaded ? 'download' : commit ? 'recover' : 'apply')) }}
@@ -130,5 +130,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .cleanup-form { display: grid; gap: 12px; max-height: 68dvh; overflow: auto; overflow-wrap: anywhere; scrollbar-width: none; }
 .cleanup-form > *, input { min-width: 0; max-width: 100%; }
-.cleanup-form > div:last-child { display: flex; justify-content: end; gap: 8px; flex-wrap: wrap; }
+.cleanup-form p { margin: 0; }
+.cleanup-form > label { display: grid; gap: 5px; }
+.cleanup-plan-summary { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: .85rem; color: var(--nuvyn-text-muted); }
+.cleanup-form-actions { display: flex; justify-content: end; gap: 8px; flex-wrap: wrap; }
 </style>

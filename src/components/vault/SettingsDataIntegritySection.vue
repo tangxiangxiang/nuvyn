@@ -299,7 +299,7 @@ onBeforeUnmount(() => {
         <div v-if="eligible" class="data-integrity-row">
           <span class="data-integrity-hint">{{ t('data_integrity.cleanup.selected', { count: selected.length }) }}</span>
           <div class="data-integrity-actions">
-            <NButton size="small" :disabled="busy" @click="selected = []">{{ t('data_integrity.cleanup.clear') }}</NButton>
+            <NButton v-if="selected.length" size="small" :disabled="busy" @click="selected = []">{{ t('data_integrity.cleanup.clear') }}</NButton>
             <NButton type="primary" size="small" :disabled="busy || !selected.length || selected.length > CLEANUP_MAX_ROWS" @click="prepare('plan')">
               {{ t('data_integrity.cleanup.title') }}
             </NButton>
@@ -309,7 +309,9 @@ onBeforeUnmount(() => {
         <p v-if="cleanup.protectedCount !== undefined">{{ t('data_integrity.cleanup.protected', { count: cleanup.protectedCount }) }}</p>
         <p v-if="selected.length > CLEANUP_MAX_ROWS">{{ t('data_integrity.cleanup.limit') }}</p>
         <p v-if="cleanup.pairing !== 'paired'">{{ t('data_integrity.cleanup.pairing_required') }}</p>
-        <p v-if="!cleanup.complete" role="alert">{{ t('data_integrity.incomplete') }}</p>
+        <p v-if="!cleanup.complete && (!report || (report.complete && !report.truncated))" role="alert">
+          {{ t('data_integrity.incomplete') }}
+        </p>
         <div class="data-integrity-row data-integrity-review-group">
           <h5>{{ t(cleanup.legacyDiaryOnly ? 'data_integrity.cleanup.note_registrations' : 'data_integrity.cleanup.missing_notes', { count: cleanup.missingNotes.total }) }}</h5>
           <div v-if="eligible" class="data-integrity-actions">
@@ -427,6 +429,9 @@ onBeforeUnmount(() => {
 .data-integrity-status svg { width: 15px; height: 15px; flex: none; }
 .data-integrity-status.is-positive { color: var(--nuvyn-positive); }
 .data-integrity-result, .data-integrity-review { margin-top: 12px; }
+.data-integrity-review { display: grid; gap: 8px; }
+.data-integrity-review p { margin: 0; }
+.data-integrity-review > h4 { font-size: .9rem; font-weight: 600; }
 .data-integrity-review-group { margin-top: 12px; }
 .data-integrity-domains { list-style: none; margin: 8px 0 0; padding: 0; }
 .data-integrity-domains > li { padding: 7px 0; }
@@ -435,6 +440,7 @@ onBeforeUnmount(() => {
 .data-integrity summary::-webkit-details-marker { display: none; }
 .data-integrity details[open] > summary .data-integrity-chevron { transform: rotate(90deg); }
 .data-integrity-issues { list-style: none; margin: 4px 0 0; padding: 0 0 0 12px; }
+.data-integrity-review > .data-integrity-issues { margin: 0; padding-inline-start: 0; }
 .data-integrity-issues li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 7px 0; }
 .data-integrity-issues details, .data-integrity-issue-action { grid-column: 1 / -1; min-width: 0; }
 .data-integrity-issue-action { justify-self: end; }
