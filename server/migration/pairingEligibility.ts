@@ -15,7 +15,6 @@ const retainedFindings = new Set([
   'attachments:image-file-unregistered:unregistered',
   'attachments:foreign-vault-registration:unverified',
   'attachments:foreign-vault-records-retained:historical',
-  'diary:diary-attachment-encrypted-content-unverified:unverified',
   'note:markdown-reference-uncreated-wiki:unverified',
   'note:markdown-reference-ambiguous-document:unverified',
 ])

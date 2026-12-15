@@ -654,6 +654,71 @@ describe('Instance Migration Phase 1A', () => {
   })
 })
 
+describe('encrypted Diary attachment integrity findings', () => {
+  it.each(['standard', 'protected'] as const)('does not report normal encrypted attachments in %s mode', async mode => {
+    const f = await fixture()
+    const seeded = await populate(f, mode)
+    const db = new Database(f.filename, { readonly: true })
+    try {
+      const report = await scanDataIntegrity({ db, ...f.source })
+      expect(report).toMatchObject({ complete: true, truncated: false })
+      expect(report.domains).toContainEqual({ domain: 'diary', issueCount: 0, status: 'clean' })
+      expect(report.issues.filter(issue => issue.domain === 'diary')).toEqual([])
+      expect(JSON.stringify(report)).not.toContain(seeded.diaryAttachment)
+      expect(migrationEligibility(report).completeExportAvailable).toBe(true)
+    } finally { db.close() }
+  })
+
+  it('preserves v1 enrollment backup coverage without surfacing it in the report', async () => {
+    const f = await fixture(temp, false)
+    const { diaryAttachment: id } = await populate(f, 'protected')
+    const job = await mkdtemp(path.join(f.workspace, 'diary-enrollment-backup-'))
+    const archive = path.join(job, 'checkpoint.nuvyn-enrollment-backup')
+    const ownership = await acquireInstanceWriterOwnership(f.source.vault, f.source.data)
+    const db = new Database(f.filename, { readonly: true })
+    try {
+      const capture = await captureLegacyCheckpointEvidence(f.source, db, job, signal)
+      expect(capture.integrity.issues.filter(issue => issue.domain === 'diary')).toEqual([])
+      const backup = await writePreEnrollmentBackup(capture, archive, job, password, signal)
+      expect(backup.findings.filter(issue => issue.domain === 'diary')).toEqual([{
+        domain: 'diary', code: 'diary-attachment-encrypted-content-unverified', resource: `attachment/${id}`,
+        status: 'unverified', severity: 'informational', occurrences: 1,
+      }])
+      const stage = await mkdtemp(path.join(f.workspace, 'stage-diary-enrollment-backup-'))
+      const restored = await stagePreEnrollmentBackup(archive, stage, password, signal)
+      expect(restored.manifest.findings).toEqual(backup.findings)
+    } finally { db.close(); await ownership.release() }
+  })
+
+  it('retains missing, unreadable, malformed, unsafe and in-flight attachment findings', async () => {
+    const f = await fixture()
+    const { diaryAttachment: id, encrypted } = await populate(f, 'protected')
+    const file = path.join(f.source.data, 'diary-attachments', id)
+    const db = new Database(f.filename)
+    try {
+      const expectDiaryIssue = async (code: string, severity: string) => {
+        const report = await scanDataIntegrity({ db, ...f.source })
+        expect(report.issues.filter(issue => issue.domain === 'diary')).toEqual([
+          expect.objectContaining({ code, severity, occurrences: 1 }),
+        ])
+        expect(migrationEligibility(report).completeExportAvailable).toBe(false)
+      }
+      await writeFile(file, Buffer.concat([Buffer.from([0]), encrypted.subarray(1)]))
+      await expectDiaryIssue('diary-attachment-envelope-invalid', 'critical')
+      await rm(file)
+      await expectDiaryIssue('diary-attachment-missing', 'missing-data')
+      await mkdir(file)
+      await expectDiaryIssue('diary-attachment-unverifiable', 'critical')
+      await rm(file, { recursive: true })
+      await writeFile(file, encrypted)
+      db.prepare("UPDATE diary_day_attachments SET status = 'deleting' WHERE id = ?").run(id)
+      await expectDiaryIssue('diary-attachment-transition-pending', 'critical')
+      db.prepare("UPDATE diary_day_attachments SET id = '../invalid', status = 'attached' WHERE id = ?").run(id)
+      await expectDiaryIssue('diary-attachment-id-invalid', 'critical')
+    } finally { db.close() }
+  })
+})
+
 describe('Instance Migration Phase 2A', () => {
   describe.each(['standard', 'protected'] as const)('%s Diary round trip', mode => {
     const suiteRoots: string[] = []

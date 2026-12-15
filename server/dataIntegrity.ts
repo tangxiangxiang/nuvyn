@@ -61,6 +61,7 @@ export async function scanDataIntegrity(options: {
   vaultKey?: string
   verifyPhysicalIdentity?: boolean
   expectedSchemaVersion?: number
+  onUndecryptedDiaryAttachment?: (resource: string) => void
   signal?: AbortSignal
   now?: () => number
 } & SourceMasterKey): Promise<DataIntegrityReport> {
@@ -360,6 +361,8 @@ export async function scanDataIntegrity(options: {
     }
   }, 'attachments', 'image-directory-unverifiable')
 
+  // Check physical presence and envelope shape without decrypting private
+  // content. That scope limit is not a data issue for a valid envelope.
   const diaryRows = db.prepare('SELECT id, status, length(encrypted_metadata) AS metadata_size FROM diary_day_attachments ORDER BY id').all() as Array<{
     id: string; status: 'staged' | 'attached' | 'deleting'; metadata_size: number
   }>
@@ -380,7 +383,7 @@ export async function scanDataIntegrity(options: {
       || row.metadata_size < 29 || row.metadata_size > 20 * 1024 ** 2 + 29 || file.bytes[0] !== 1) {
       add({ domain: 'diary', code: 'diary-attachment-envelope-invalid', status: 'mismatched', severity: 'critical', resource: `attachment/${row.id}`, occurrences: 1 })
     } else {
-      add({ domain: 'diary', code: 'diary-attachment-encrypted-content-unverified', status: 'unverified', severity: 'informational', resource: `attachment/${row.id}`, occurrences: 1 })
+      options.onUndecryptedDiaryAttachment?.(`attachment/${row.id}`)
     }
   }
 
