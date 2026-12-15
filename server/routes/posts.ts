@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import matter from 'gray-matter'
+import matter from '../noteFrontmatterParser.js'
 import { Hono } from 'hono'
 import { isInArchive } from '../../shared/archiveProtocol.js'
 import { classifyDiaryPath } from '../../shared/diaryProtocol.js'

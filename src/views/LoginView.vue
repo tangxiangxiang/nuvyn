@@ -29,6 +29,11 @@ const password = ref('')
 const error = ref('')
 const errorCode = ref<string | undefined>()
 const usernameInput = ref<InputInst | null>(null)
+const phase = ref<'idle' | 'signing-in' | 'opening'>('idle')
+const busy = computed(() => phase.value !== 'idle' || auth.submitting.value)
+const buttonLabel = computed(() => t(phase.value === 'opening'
+  ? 'auth.opening_workspace'
+  : busy.value ? 'auth.signing_in' : 'auth.sign_in'))
 
 const credentialError = computed(() => errorCode.value === 'invalid-credentials')
 
@@ -46,17 +51,23 @@ function errorText(value: unknown): string {
 }
 
 async function submit(): Promise<void> {
-  if (auth.submitting.value) return
+  if (busy.value) return
   error.value = ''
   errorCode.value = undefined
+  phase.value = 'signing-in'
   try {
     const owner = await auth.login({ username: username.value, password: password.value })
+    phase.value = 'opening'
     password.value = ''
     await router.replace(router.resolve(resolvePostAuthPath(route.query.redirect, owner)))
   } catch (cause) {
     error.value = errorText(cause)
-    await nextTick()
-    usernameInput.value?.focus()
+  } finally {
+    phase.value = 'idle'
+    if (error.value) {
+      await nextTick()
+      usernameInput.value?.focus()
+    }
   }
 }
 
@@ -79,8 +90,9 @@ onMounted(() => usernameInput.value?.focus())
       <h1 id="login-title">{{ t('auth.welcome_back') }}</h1>
       <p class="auth-subtitle">{{ t('auth.sign_in_description') }}</p>
       <div class="sr-only" role="status">{{ expiryAnnouncement }}</div>
+      <div class="sr-only" role="status">{{ busy ? buttonLabel : '' }}</div>
 
-      <form class="auth-form" autocomplete="off" :aria-busy="auth.submitting.value" @submit.prevent="submit">
+      <form class="auth-form login-form" :class="{ 'is-opening': phase === 'opening' }" autocomplete="off" :aria-busy="busy" @submit.prevent="submit">
         <div class="auth-field">
           <label for="login-username">{{ t('auth.username') }}</label>
           <NInput
@@ -97,7 +109,7 @@ onMounted(() => usernameInput.value?.focus())
               'aria-invalid': credentialError ? 'true' : undefined,
               'aria-describedby': credentialError ? 'login-error' : undefined,
             }"
-            :disabled="auth.submitting.value"
+            :disabled="busy"
             :status="credentialError ? 'error' : undefined"
           />
         </div>
@@ -116,15 +128,22 @@ onMounted(() => usernameInput.value?.focus())
               'aria-invalid': credentialError ? 'true' : undefined,
               'aria-describedby': credentialError ? 'login-error' : undefined,
             }"
-            :disabled="auth.submitting.value"
+            :disabled="busy"
             :status="credentialError ? 'error' : undefined"
           />
         </div>
         <p v-if="error" id="login-error" class="auth-error" role="alert">{{ error }}</p>
-        <NButton class="auth-submit" attr-type="submit" type="primary" :disabled="auth.submitting.value">
-          {{ auth.submitting.value ? t('auth.signing_in') : t('auth.sign_in') }}
+        <NButton class="auth-submit" attr-type="submit" type="primary" :loading="busy" :disabled="busy">
+          {{ buttonLabel }}
         </NButton>
       </form>
     </div>
   </section>
 </template>
+
+<style scoped>
+@media (prefers-reduced-motion: no-preference) {
+  .login-form .auth-field { transition: opacity 140ms ease-out; }
+  .login-form.is-opening .auth-field { opacity: .78; }
+}
+</style>

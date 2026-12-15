@@ -14,7 +14,17 @@ export interface AssetRepository {
   replaceReferences(owner: AssetReferenceOwner, assetIds: readonly string[], createdAt: number): void
   deleteReferences(owner: AssetReferenceOwner): string[]
   deleteAllReferencesForOwner(owner: Pick<AssetReferenceOwner, 'ownerType' | 'ownerId'>): string[]
-  tryClaimUnreferencedAssetForDeletion(assetId: string): { claimed: boolean; storageKey?: string }
+  tryClaimUnreferencedAssetForDeletion(assetId: string, requestedAt: number): AssetCleanupClaim
+  listPendingAssetDeletions(): AssetCleanupClaim[]
+  completeAssetDeletion(claim: AssetCleanupClaim): boolean
+}
+
+export interface AssetCleanupClaim {
+  readonly claimed: boolean
+  readonly assetId?: string
+  readonly storageKey?: string
+  readonly byteSize?: number
+  readonly sha256?: string
 }
 
 type AssetRow = {
@@ -54,6 +64,7 @@ export class SqliteAssetRepository implements AssetRepository {
       SELECT id, mime_type, byte_size, sha256, storage_key, created_at
       FROM assets
       WHERE id = ?
+        AND NOT EXISTS (SELECT 1 FROM asset_cleanup_journal WHERE asset_id = assets.id)
     `).get(assetId) as AssetRow | undefined
     return row ? toAssetMetadata(row) : null
   }
@@ -133,19 +144,15 @@ export class SqliteAssetRepository implements AssetRepository {
     return rows.map((row) => row.asset_id)
   }
 
-  /**
-   * Claim and remove metadata under one BEGIN IMMEDIATE transaction.  The
-   * NOT EXISTS predicate is part of the DELETE itself; no count-then-delete
-   * window exists for a concurrent reference writer.
-   */
-  tryClaimUnreferencedAssetForDeletion(assetId: string): { claimed: boolean; storageKey?: string } {
+  /** Persist deletion intent while retaining enough metadata to retry safely. */
+  tryClaimUnreferencedAssetForDeletion(assetId: string, requestedAt: number): AssetCleanupClaim {
     if (this.db.inTransaction) {
       throw new Error('asset cleanup claim must run in an independent transaction')
     }
 
     return this.db.transaction(() => {
       const candidate = this.db.prepare(`
-        SELECT storage_key
+        SELECT id, storage_key, byte_size, sha256
         FROM assets
         WHERE id = @assetId
           AND NOT EXISTS (
@@ -155,20 +162,72 @@ export class SqliteAssetRepository implements AssetRepository {
           )
       `).get({ assetId }) as { storage_key: string } | undefined
 
-      if (!candidate) return { claimed: false }
+      if (candidate) {
+        this.db.prepare(`
+          INSERT INTO asset_cleanup_journal (asset_id, storage_key, byte_size, sha256, requested_at)
+          VALUES (@id, @storage_key, @byte_size, @sha256, @requestedAt)
+          ON CONFLICT(asset_id) DO NOTHING
+        `).run({ ...candidate, requestedAt })
+      }
 
-      const deleted = this.db.prepare(`
+      const pending = this.db.prepare(`
+        SELECT asset_id, storage_key, byte_size, sha256
+        FROM asset_cleanup_journal
+        WHERE asset_id = @assetId
+      `).get({ assetId }) as {
+        asset_id: string; storage_key: string; byte_size: number; sha256: string
+      } | undefined
+      if (!pending) return { claimed: false }
+      return {
+        claimed: true,
+        assetId: pending.asset_id,
+        storageKey: pending.storage_key,
+        byteSize: pending.byte_size,
+        sha256: pending.sha256,
+      }
+    }).immediate()
+  }
+
+  listPendingAssetDeletions(): AssetCleanupClaim[] {
+    const rows = this.db.prepare(`
+      SELECT asset_id, storage_key, byte_size, sha256
+      FROM asset_cleanup_journal
+      ORDER BY requested_at, asset_id
+    `).all() as Array<{ asset_id: string; storage_key: string; byte_size: number; sha256: string }>
+    return rows.map(row => ({
+      claimed: true,
+      assetId: row.asset_id,
+      storageKey: row.storage_key,
+      byteSize: row.byte_size,
+      sha256: row.sha256,
+    }))
+  }
+
+  completeAssetDeletion(claim: AssetCleanupClaim): boolean {
+    if (!claim.assetId || claim.storageKey === undefined || claim.byteSize === undefined || claim.sha256 === undefined) {
+      return false
+    }
+    if (this.db.inTransaction) throw new Error('asset cleanup completion must run in an independent transaction')
+    return this.db.transaction(() => {
+      const row = this.db.prepare(`
+        SELECT 1
+        FROM asset_cleanup_journal AS journal
+        JOIN assets ON assets.id = journal.asset_id
+        WHERE journal.asset_id = @assetId
+          AND journal.storage_key = @storageKey
+          AND journal.byte_size = @byteSize
+          AND journal.sha256 = @sha256
+          AND assets.storage_key = journal.storage_key
+          AND assets.byte_size = journal.byte_size
+          AND assets.sha256 = journal.sha256
+          AND NOT EXISTS (SELECT 1 FROM asset_references WHERE asset_id = journal.asset_id)
+      `).get(claim)
+      if (!row) return false
+      return this.db.prepare(`
         DELETE FROM assets
         WHERE id = @assetId
-          AND NOT EXISTS (
-            SELECT 1
-            FROM asset_references
-            WHERE asset_id = @assetId
-          )
-      `).run({ assetId })
-
-      if (deleted.changes !== 1) return { claimed: false }
-      return { claimed: true, storageKey: candidate.storage_key }
+          AND NOT EXISTS (SELECT 1 FROM asset_references WHERE asset_id = @assetId)
+      `).run(claim).changes === 1
     }).immediate()
   }
 }

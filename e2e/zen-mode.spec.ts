@@ -403,10 +403,25 @@ test('touch long press on the brand enters Zen Mode after the constellation fini
     await expect(page.locator('.brand-network-virtue')).not.toHaveClass(/enter-active/)
     await expect(page.locator('.brand-journey-point')).toHaveCount(0)
     await expect(page.locator('.vault')).toHaveAttribute('data-zen-mode', 'false')
-    await expect(page.locator('.vault')).toHaveAttribute('data-zen-mode', 'true')
-    await expect(page.locator('.navbar')).toHaveClass(/is-zen-transitioning/)
-    await page.locator('.navbar .brand').dispatchEvent('pointerleave', { pointerType: 'mouse' })
-    await expect(page.locator('.navbar')).toHaveCount(1)
+    // Observe the transition and dispatch pointerleave in the same browser
+    // turn. Separate Playwright calls can cross the scheduled unmount and
+    // measure the final state instead of the pointerleave response.
+    const transition = await page.waitForFunction(() => {
+      const probe = window as Window & { __zenLeaveResult?: 'pending' | 'remained-mounted' | 'removed-on-leave' }
+      if (probe.__zenLeaveResult) return probe.__zenLeaveResult === 'pending' ? false : probe.__zenLeaveResult
+      const navbar = document.querySelector('.navbar.is-zen-transitioning')
+      const brand = navbar?.querySelector('.brand')
+      if (!navbar || !brand || document.querySelector('.vault')?.getAttribute('data-zen-mode') !== 'true') return false
+      probe.__zenLeaveResult = 'pending'
+      brand.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }))
+      queueMicrotask(() => {
+        probe.__zenLeaveResult = navbar.isConnected ? 'remained-mounted' : 'removed-on-leave'
+      })
+      // A synchronous false keeps Playwright polling; returning a Promise
+      // here would resolve the wait even when that Promise yields false.
+      return false
+    })
+    expect(await transition.jsonValue()).toBe('remained-mounted')
     const probe = await readBrandJourneyProbe(page, true)
     expect(probe.maxWords).toBe(1)
     const virtues = ['courage', 'honesty', 'reflection', 'humility', 'kindness', 'patience', 'restraint', 'focus', 'clarity']

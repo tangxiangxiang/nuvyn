@@ -205,7 +205,12 @@ export function createBoardRoutes(getService: BoardServiceFactory = boardService
         sceneVersion: body.sceneVersion as number,
         scene: body.scene as BoardScene,
       })
-      return c.json({ revision: result.revision, updatedAt: result.updatedAt })
+      const payload = {
+        revision: result.revision,
+        updatedAt: result.updatedAt,
+        ...(result.cleanupPendingAssetIds.length ? { cleanupPendingAssetIds: result.cleanupPendingAssetIds } : {}),
+      }
+      return result.cleanupPendingAssetIds.length ? c.json(payload, 202) : c.json(payload)
     } catch (error) {
       return apiErrorResponse(c, error, {
         code: 'BOARD_INTERNAL_ERROR',
@@ -229,7 +234,11 @@ export function createBoardRoutes(getService: BoardServiceFactory = boardService
         c.req.param('boardId'),
         body.assetId as string | null,
       )
-      return c.json({ thumbnailAssetId: result.thumbnailAssetId })
+      const payload = {
+        thumbnailAssetId: result.thumbnailAssetId,
+        ...(result.cleanupPendingAssetIds.length ? { cleanupPendingAssetIds: result.cleanupPendingAssetIds } : {}),
+      }
+      return result.cleanupPendingAssetIds.length ? c.json(payload, 202) : c.json(payload)
     } catch (error) {
       return apiErrorResponse(c, error, {
         code: 'BOARD_INTERNAL_ERROR',
@@ -240,7 +249,10 @@ export function createBoardRoutes(getService: BoardServiceFactory = boardService
 
   routes.delete('/:boardId', async (c) => {
     try {
-      await getService().deleteBoard(c.req.param('boardId'))
+      const result = await getService().deleteBoard(c.req.param('boardId'))
+      if (result.cleanupPendingAssetIds.length) {
+        return c.json({ deleted: true, cleanupPendingAssetIds: result.cleanupPendingAssetIds }, 202)
+      }
       return c.body(null, 204)
     } catch (error) {
       return apiErrorResponse(c, error, {

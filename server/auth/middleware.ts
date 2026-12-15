@@ -1,14 +1,22 @@
+import { NUVYN_INSTANCE_GENERATION_HEADER, NUVYN_LEGACY_INSTANCE_GENERATION } from '../../shared/technicalNamespace.js'
+import { STORAGE_ENROLLMENT_APPLY } from '../../shared/dataIntegrity.js'
+import { DATA_REPAIR_ATTACHMENT_PLAN_PATH } from '../../shared/dataIntegrity.js'
+import { MIGRATION_OWNER_RESET_PATH, MIGRATION_OWNER_RESTORE_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_SETUP_PATH, MIGRATION_SETUP_RESTORE_PATH } from '../../shared/instanceMigration.js'
 import { LEDGER_VOICE_PATH } from '../../shared/ledgerVoice.js'
 import { getCookie } from 'hono/cookie'
 import type { MiddlewareHandler } from 'hono'
 import { checkCsrfHeaders, checkJsonContentType, isUnsafeMethod } from './csrf.js'
 import { getAuthRuntime } from './runtime.js'
+import { isBrowserResetControl, isBrowserRestoreConfirmation, isDataRepairPreparation, isOnlineExportControl } from '../migration/barrier.js'
 import { selectSessionToken } from './session.js'
 
 const PUBLIC_ENDPOINTS = new Set([
   'GET /api/health',
+  `GET ${MIGRATION_RESTORE_STATUS_PATH}`,
   'GET /api/auth/status',
   'POST /api/auth/setup',
+  `POST ${MIGRATION_SETUP_PATH}`,
+  ...['GET', 'POST', 'PUT', 'DELETE'].map(method => `${method} ${MIGRATION_SETUP_RESTORE_PATH}`),
   'POST /api/auth/login',
   'POST /api/auth/logout',
 ])
@@ -36,7 +44,7 @@ function requestHasBody(request: Request): boolean {
 }
 
 const ORIGIN_REQUIRED_UPLOADS = new Set([
-  LEDGER_VOICE_PATH,
+  LEDGER_VOICE_PATH, MIGRATION_OWNER_RESTORE_PATH, DATA_REPAIR_ATTACHMENT_PLAN_PATH,
   '/api/note/images', '/api/note-import/preview', '/api/note-import/apply',
   '/api/note-import/bundle-preview', '/api/note-import/bundle-apply', '/api/note-folder-export/validate', '/api/note-bundle-export/validate',
 ])
@@ -45,9 +53,10 @@ function requiresJsonBody(method: string, path: string): boolean {
   // These exact authenticated upload endpoints intentionally carry binary or
   // multipart bodies. Every other body-bearing mutation stays JSON-only.
   return !(
-    (method === 'PUT' && /^\/api\/assets\/[^/]+$/.test(path))
+    (method === 'PUT' && path === MIGRATION_OWNER_RESET_PATH)
+    || (method === 'PUT' && /^\/api\/assets\/[^/]+$/.test(path))
     || (method === 'POST' && ORIGIN_REQUIRED_UPLOADS.has(path))
-    || (method === 'POST' && path === '/api/diary/attachments/stage')
+    || (method === 'POST' && (path === '/api/diary/attachments/stage' || path === STORAGE_ENROLLMENT_APPLY))
   )
 }
 
@@ -58,13 +67,16 @@ function requiresJsonBody(method: string, path: string): boolean {
  */
 export const authBoundary: MiddlewareHandler = async (c, next) => {
   const method = c.req.method.toUpperCase()
+  const readOnlyAuth = isOnlineExportControl(method, c.req.path) || isBrowserRestoreConfirmation(method, c.req.path)
+    || isBrowserResetControl(method, c.req.path) || isDataRepairPreparation(method, c.req.path)
+  const runtime = getAuthRuntime()
+  if (runtime) c.header(NUVYN_INSTANCE_GENERATION_HEADER, runtime.instanceGeneration)
   if (isPublicEndpoint(method, c.req.path)) return next()
 
   // Set the protected response cache policy before the handler runs. Hono
   // merges context headers into handler responses, including errors.
   c.header('Cache-Control', 'no-store')
 
-  const runtime = getAuthRuntime()
   if (!runtime) {
     return jsonError(c, 503, 'Authentication is temporarily unavailable.', 'auth-unavailable')
   }
@@ -83,7 +95,7 @@ export const authBoundary: MiddlewareHandler = async (c, next) => {
     // as soon as the auth boundary observes the invalid session so a later
     // request cannot retain an otherwise stale DEK in server memory.
     const invalidSessionId = status.session?.session?.id
-    if (invalidSessionId !== undefined) {
+    if (!readOnlyAuth && invalidSessionId !== undefined) {
       await runtime.diaryAccess.invalidateAuthSession(invalidSessionId)
     }
     return jsonError(c, 401, 'Authentication required.', 'auth-session-required')
@@ -97,7 +109,7 @@ export const authBoundary: MiddlewareHandler = async (c, next) => {
     return jsonError(c, 503, 'Authentication is temporarily unavailable.', 'auth-unavailable')
   }
   try {
-    runtime.service.maintainAuthenticatedSession(status.session.session)
+    if (!readOnlyAuth) runtime.service.maintainAuthenticatedSession(status.session.session)
   } catch {
     return jsonError(c, 503, 'Authentication is temporarily unavailable.', 'auth-unavailable')
   }
@@ -109,10 +121,18 @@ export const authBoundary: MiddlewareHandler = async (c, next) => {
   c.set('authSessionId', status.session.session.id)
 
   if (isUnsafeMethod(method)) {
+    // A tab from the replaced instance can acquire a new cookie indirectly
+    // when another tab signs in. Origin alone cannot prove generation.
+    const header = c.req.header(NUVYN_INSTANCE_GENERATION_HEADER)
+    const browser = c.req.header('Origin') !== undefined || c.req.header('Sec-Fetch-Site') !== undefined
+    if ((browser && runtime.instanceGeneration !== NUVYN_LEGACY_INSTANCE_GENERATION || header !== undefined)
+      && header !== runtime.instanceGeneration) {
+      return jsonError(c, 409, 'This tab belongs to an older instance. Reload Nuvyn.', 'instance-generation-changed')
+    }
     const csrf = checkCsrfHeaders(c.req.raw.headers, method, runtime.config)
     if (!csrf.ok) return jsonError(c, 403, csrf.message, csrf.code)
 
-    if (method === 'POST' && ORIGIN_REQUIRED_UPLOADS.has(c.req.path)
+    if ((readOnlyAuth || method === 'POST' && ORIGIN_REQUIRED_UPLOADS.has(c.req.path))
       && !runtime.config.allowedOrigins.includes(c.req.raw.headers.get('origin') ?? '')) {
       return jsonError(c, 403, 'Request origin is required.', 'csrf-origin-mismatch')
     }

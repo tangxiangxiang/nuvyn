@@ -113,8 +113,12 @@ for (const config of [
         }
 
         await line('file', shown).click()
-        const readMode = page.getByRole('button', { name: 'Switch to read', exact: true })
-        if (await readMode.isVisible()) await readMode.click()
+        await expect(page).toHaveURL(new RegExp('/vault/' + shown + '$'))
+        // The toolbar only mounts once the selected document finishes loading.
+        const viewMode = page.getByTestId('view-toggle')
+        await expect(viewMode).toBeVisible()
+        if (await viewMode.getAttribute('aria-label') === 'Switch to read') await viewMode.click()
+        await expect(viewMode).toHaveAttribute('aria-label', 'Switch to edit')
         await page.getByRole('link', { name: 'Hidden link', exact: true }).click()
         await expect(page).toHaveURL(new RegExp('/vault/' + nested + '$'))
         if (config.tablet) await ensureVaultLeftDrawerOpen(page)

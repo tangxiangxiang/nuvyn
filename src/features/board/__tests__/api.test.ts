@@ -101,6 +101,30 @@ describe('Board API mutation uncertainty', () => {
     })
   })
 
+  it('preserves pending asset cleanup returned after a committed scene save', async () => {
+    authFetch.mockResolvedValueOnce(new Response(JSON.stringify({
+      revision: 5,
+      updatedAt: 456,
+      cleanupPendingAssetIds: ['asset-1'],
+    }), { status: 202, headers: { 'content-type': 'application/json' } }))
+
+    await expect(saveBoardScene('board-1', {
+      expectedRevision: 4,
+      engine: 'excalidraw',
+      sceneVersion: CURRENT_BOARD_SCENE_VERSION,
+      scene: { engineData: { elements: [], fileMap: {} }, persistentAppState: {}, assetRefs: [] },
+    })).resolves.toMatchObject({ cleanupPendingAssetIds: ['asset-1'] })
+  })
+
+  it('reports a committed Board deletion with pending physical asset cleanup', async () => {
+    authFetch.mockResolvedValueOnce(new Response(JSON.stringify({ deleted: true, cleanupPendingAssetIds: ['asset-1'] }), {
+      status: 202,
+      headers: { 'content-type': 'application/json' },
+    }))
+
+    await expect(deleteBoard('board-1')).resolves.toEqual({ cleanupPendingAssetIds: ['asset-1'] })
+  })
+
   it('updates only the thumbnail Asset reference', async () => {
     authFetch.mockResolvedValueOnce(new Response(JSON.stringify({ thumbnailAssetId: 'asset-2' }), {
       status: 200,

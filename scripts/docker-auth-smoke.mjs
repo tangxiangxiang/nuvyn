@@ -1,6 +1,4 @@
-import { chmod, mkdtemp, mkdir, rm } from 'node:fs/promises'
-import os from 'node:os'
-import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
@@ -25,7 +23,9 @@ if (Buffer.byteLength(setupToken, 'utf8') < 32) {
 
 let sequence = 0
 let currentContainer = null
-let dataDir
+const volumePrefix = 'nuvyn-auth-smoke-' + randomUUID()
+const vaultVolume = volumePrefix + '-vault'
+const dataVolume = volumePrefix + '-data'
 
 async function docker(args, label) {
   try {
@@ -64,14 +64,32 @@ async function startContainer(revokeSessionsOnStart) {
     '-e', `NUVYN_PUBLIC_ORIGIN=${origin}`,
     '-e', `NUVYN_SETUP_TOKEN=${setupToken}`,
     '-e', `NUVYN_AUTH_REVOKE_SESSIONS_ON_START=${revokeSessionsOnStart ? '1' : '0'}`,
-    '--tmpfs', '/app/src/content:rw,mode=1777',
-    '-v', `${dataDir}:/app/data`,
+    '--mount', `type=volume,src=${vaultVolume},dst=/app/src/content`,
+    '--mount', `type=volume,src=${dataVolume},dst=/app/data`,
     '-p', `127.0.0.1:${port}:3000`,
     image,
   ], 'container start')
   currentContainer = name
   if (!stdout.trim()) throw new Error('Docker auth smoke container did not start')
   await waitForHealth()
+}
+
+async function assertPairingAcrossRestart(previous) {
+  const { stdout } = await docker(['exec', currentContainer, 'node', '--import', 'tsx', '--input-type=module', '-e', `
+    import Database from 'better-sqlite3'
+    import { inspectStoragePairing } from './server/migration/pairing.ts'
+    const db = new Database('/app/data/nuvyn.db', { readonly: true, fileMustExist: true })
+    try {
+      const pairing = await inspectStoragePairing(db, '/app/src/content')
+      if (pairing.state !== 'paired' || !pairing.identity) process.exitCode = 1
+      else console.log(pairing.identity.id)
+    } finally { db.close() }
+  `], 'storage pairing check')
+  const id = stdout.trim()
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) || (previous && id !== previous)) {
+    throw new Error('Docker auth smoke must keep the same Vault and Data pair across restart')
+  }
+  return id
 }
 
 function redactSensitiveValues(value) {
@@ -319,15 +337,18 @@ async function loginAgain() {
 }
 
 async function run() {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'nuvyn-docker-auth-smoke-'))
-  dataDir = path.join(root, 'data')
-  await mkdir(dataDir, { recursive: true })
-  // The production image runs as uid 1000; the CI-owned temporary directories
-  // must be writable without changing the image's non-root runtime contract.
-  await chmod(dataDir, 0o777)
+  // Docker owns the disposable volumes and cleans private files without
+  // assuming that the host runner has the container's UID.
+  const volumes = []
   const cookies = []
+  let primaryError
   try {
+    for (const volume of [vaultVolume, dataVolume]) {
+      await docker(['volume', 'create', volume], 'fixture volume creation')
+      volumes.push(volume)
+    }
     await startContainer(false)
+    const pairingId = await assertPairingAcrossRestart()
     const fresh = await assertFreshContainer()
     cookies.push(fresh.cookie)
     await assertAuthenticated(fresh.cookie, 'fresh')
@@ -336,11 +357,13 @@ async function run() {
 
     await stopContainer()
     await startContainer(false)
+    await assertPairingAcrossRestart(pairingId)
     await assertAuthenticated(fresh.cookie, 'restart without revocation')
     await assertNoSecretsInLogs(cookies)
 
     await stopContainer()
     await startContainer(true)
+    await assertPairingAcrossRestart(pairingId)
     const revokedStatus = await request('/api/auth/status', { headers: { Cookie: fresh.cookie } })
     expectStatus(revokedStatus, 200, 'status after startup revocation')
     const revokedBody = await json(revokedStatus, 'status after startup revocation')
@@ -356,9 +379,17 @@ async function run() {
       throw new Error('Docker auth smoke health changed after authentication')
     }
     await assertNoSecretsInLogs(cookies)
+  } catch (error) {
+    primaryError = error
+    throw error
   } finally {
     await stopContainer()
-    await rm(root, { recursive: true, force: true })
+    const cleanup = await Promise.allSettled(volumes.map(volume => docker(['volume', 'rm', volume], 'fixture volume cleanup')))
+    if (cleanup.some(result => result.status === 'rejected')) {
+      const error = new Error('Docker auth smoke could not remove all fixture volumes')
+      if (!primaryError) throw error
+      console.error(error.message)
+    }
   }
 }
 

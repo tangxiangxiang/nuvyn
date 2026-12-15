@@ -14,11 +14,12 @@ import { withDocumentWriteLock } from './documentWriteLock.js'
 import {
   extractFrontmatterBackup,
   getMetadataMigrationRecord,
+  isNoteMigrationTarget,
   listMetadataMigrationRecords,
   metadataSourceHash,
 } from './metadataMigration.js'
-import { filePathFor } from './paths.js'
-import { isManagedDiaryPath } from '../shared/diaryProtocol.js'
+import { CONTENT_DIR, filePathFor, readSafeRelativeFile, resolveSafeRelativePath } from './paths.js'
+import { isNoteMetadataPath } from './noteMetadataScope.js'
 
 export interface FrontmatterCleanupCandidate {
   path: string
@@ -58,7 +59,7 @@ export class ManagedDiaryPrivateMetadataUnsupportedError extends Error {
 }
 
 function assertPrivateMetadataPath(documentPath: string): void {
-  if (isManagedDiaryPath(documentPath.replace(/\.md$/, ''))) {
+  if (!isNoteMetadataPath(documentPath)) {
     throw new ManagedDiaryPrivateMetadataUnsupportedError(documentPath)
   }
 }
@@ -94,14 +95,13 @@ export async function previewFrontmatterCleanup(
 ): Promise<FrontmatterCleanupPreview> {
   const preview: FrontmatterCleanupPreview = { candidates: [], blocked: [] }
   for (const record of listMetadataMigrationRecords(db)) {
-    // Managed Diary rows may contain private backups. Never open their
-    // encrypted envelopes or expose those backups through this generic
-    // archive surface.
-    if (isManagedDiaryPath(record.path)) continue
     if (record.status === 'orphaned') continue
     let raw: string
     try {
-      raw = await fs.readFile(filePathFor(record.path), 'utf8')
+      filePathFor(record.path)
+      const source = await readSafeRelativeFile(CONTENT_DIR, `${record.path}.md`, 'utf8')
+      if (typeof source !== 'string') throw new Error('Markdown source unavailable')
+      raw = source
     } catch {
       preview.blocked.push({ path: record.path, reason: 'file missing or unreadable' })
       continue
@@ -142,6 +142,7 @@ export function exportDocumentFrontmatter(
   mode: 'canonical' | 'original',
 ): string | null {
   assertPrivateMetadataPath(path)
+  if (!isNoteMigrationTarget(db, path)) return null
   if (mode === 'original') return getMetadataMigrationRecord(db, path)?.frontmatterBackup || null
   const metadata = getDocumentMetadata(db, path)
   return metadata ? renderCanonicalFrontmatter(metadata) : null
@@ -188,8 +189,10 @@ export async function cleanDocumentFrontmatter(
     }
     try {
       await withDocumentWriteLock(path, async () => {
+      if (!isNoteMigrationTarget(db, path)) throw new ManagedDiaryPrivateMetadataUnsupportedError(path)
       if (isPendingNoteImportPath(db, path)) throw new Error('NOTE_IMPORT_RECOVERY_REQUIRED: Note import recovery is required.')
       const abs = filePathFor(path)
+      await resolveSafeRelativePath(CONTENT_DIR, `${path}.md`)
       const snapshot = await readStableTextSnapshot(abs)
       const raw = snapshot.raw
       const record = getMetadataMigrationRecord(db, path)
@@ -230,6 +233,7 @@ export async function restoreDocumentFrontmatter(
     assertPrivateMetadataPath(path)
     try {
       await withDocumentWriteLock(path, async () => {
+      if (!isNoteMigrationTarget(db, path)) throw new ManagedDiaryPrivateMetadataUnsupportedError(path)
       if (isPendingNoteImportPath(db, path)) throw new Error('NOTE_IMPORT_RECOVERY_REQUIRED: Note import recovery is required.')
       const record = getMetadataMigrationRecord(db, path)
       const metadata = getDocumentMetadata(db, path)
@@ -238,6 +242,7 @@ export async function restoreDocumentFrontmatter(
         throw new Error('document is not in cleaned state')
       }
       const abs = filePathFor(path)
+      await resolveSafeRelativePath(CONTENT_DIR, `${path}.md`)
       const snapshot = await readStableTextSnapshot(abs)
       const raw = snapshot.raw
       if (metadataSourceHash(raw) !== record.cleanedHash) {

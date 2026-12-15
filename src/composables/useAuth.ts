@@ -43,6 +43,7 @@ export type LogoutResult =
 
 const state = ref<AuthState>('unknown')
 const user = ref<AuthUser | null>(null)
+const setupAuthorized = ref(false)
 const hydrating = ref(false)
 const submitting = ref(false)
 const hydrationError = ref<unknown>(null)
@@ -57,6 +58,7 @@ let activeLogoutPromise: Promise<LogoutResult> | null = null
 let expiryPromise: Promise<void> | null = null
 
 function applyStatus(status: AuthStatusResponse): void {
+  setupAuthorized.value = status.setupRequired && status.setupAuthorized === true
   if (status.authenticated) {
     state.value = 'authenticated'
     user.value = status.user ?? null
@@ -88,6 +90,7 @@ function beginTransition(): number {
 }
 
 function finishUnauthenticated(expired: boolean): void {
+  setupAuthorized.value = false
   resetVaultIdentity()
   state.value = 'unauthenticated'
   user.value = null
@@ -137,6 +140,7 @@ async function setup(input: SetupRequest): Promise<AuthUser> {
   try {
     const result = await setupOwnerApi(input)
     if (transitionGeneration === generation) {
+      setupAuthorized.value = false
       state.value = 'authenticated'
       user.value = result.user
       sessionExpired.value = false
@@ -153,6 +157,7 @@ async function login(input: LoginRequest): Promise<AuthUser> {
   try {
     const result = await loginApi(input)
     if (transitionGeneration === generation) {
+      setupAuthorized.value = false
       state.value = 'authenticated'
       user.value = result.user
       sessionExpired.value = false
@@ -303,6 +308,7 @@ export interface AuthCoordinator {
   readonly hydrating: Readonly<Ref<boolean>>
   readonly submitting: Readonly<Ref<boolean>>
   readonly hydrationError: Readonly<Ref<unknown>>
+  readonly setupAuthorized: Readonly<Ref<boolean>>
   readonly sessionExpired: Readonly<Ref<boolean>>
   readonly transitionKind: Readonly<Ref<AuthTransitionKind | null>>
   ensureHydrated: () => Promise<AuthState>
@@ -328,6 +334,7 @@ function registerWorkspaceTransition(adapter: WorkspaceAuthTransitionAdapter): (
 }
 
 export function resetAuthForTesting(): void {
+  setupAuthorized.value = false
   generation = advanceAuthSessionGeneration()
   resetVaultIdentity()
   hydrationPromise = null
@@ -349,6 +356,7 @@ const coordinator: AuthCoordinator = {
   hydrating: readonly(hydrating),
   submitting: readonly(submitting),
   hydrationError: readonly(hydrationError),
+  setupAuthorized: readonly(setupAuthorized),
   sessionExpired: readonly(sessionExpired),
   transitionKind: readonly(transitionKind),
   ensureHydrated,

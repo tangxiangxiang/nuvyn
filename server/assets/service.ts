@@ -11,6 +11,8 @@ import type {
 } from './types.js'
 import { assertAssetId, assertBoardAssetMimeType, normalizeAssetIds } from './validation.js'
 
+const cleanupInFlight = new Map<string, Promise<AssetCleanupResult>>()
+
 function isFileExists(error: unknown): boolean {
   return !!error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'EEXIST'
 }
@@ -147,7 +149,29 @@ export class AssetService {
   /** Claim metadata atomically, then perform physical cleanup post-commit. */
   async tryClaimUnreferencedAssetForDeletion(assetId: string): Promise<AssetCleanupResult> {
     const validated = assertAssetId(assetId)
-    const claim = this.repository.tryClaimUnreferencedAssetForDeletion(validated)
+    const active = cleanupInFlight.get(validated)
+    if (active) return active
+    const operation = this.performClaimedAssetDeletion(validated)
+    cleanupInFlight.set(validated, operation)
+    try {
+      return await operation
+    } finally {
+      if (cleanupInFlight.get(validated) === operation) cleanupInFlight.delete(validated)
+    }
+  }
+
+  async reconcilePendingAssetDeletions(): Promise<AssetCleanupResult[]> {
+    const pending = this.repository.listPendingAssetDeletions()
+    const results: AssetCleanupResult[] = []
+    for (const claim of pending) {
+      if (!claim.assetId) continue
+      results.push(await this.tryClaimUnreferencedAssetForDeletion(claim.assetId))
+    }
+    return results
+  }
+
+  private async performClaimedAssetDeletion(validated: string): Promise<AssetCleanupResult> {
+    const claim = this.repository.tryClaimUnreferencedAssetForDeletion(validated, this.now())
     if (!claim.claimed || !claim.storageKey) {
       return {
         assetId: validated,
@@ -160,7 +184,16 @@ export class AssetService {
       if (claim.storageKey !== validated) {
         throw new AssetError('ASSET_STORAGE_ERROR', 500, 'Asset storage key failed its identity check')
       }
-      const physicalDeleted = await this.storage.removeAssetBinary(claim.storageKey)
+      if (claim.assetId !== validated || claim.byteSize === undefined || claim.sha256 === undefined) {
+        throw new AssetError('ASSET_STORAGE_ERROR', 500, 'Asset cleanup record is incomplete')
+      }
+      const physicalDeleted = await this.storage.removeAssetBinary(claim.storageKey, {
+        byteSize: claim.byteSize,
+        sha256: claim.sha256,
+      })
+      if (!this.repository.completeAssetDeletion(claim)) {
+        throw new AssetError('ASSET_STORAGE_ERROR', 500, 'Asset cleanup could not be finalized')
+      }
       return {
         assetId: validated,
         claimed: true,

@@ -229,7 +229,7 @@ export class BoardService {
     return this.repository.renameBoard(assertBoardId(boardId), normalizeBoardTitle(title), this.nextTimestamp())
   }
 
-  async saveBoardScene(input: SaveBoardSceneInput): Promise<SaveBoardSceneResult & { readonly cleanupFailures: readonly unknown[] }> {
+  async saveBoardScene(input: SaveBoardSceneInput): Promise<SaveBoardSceneResult & { readonly cleanupPendingAssetIds: readonly string[] }> {
     const boardId = assertBoardId(input.boardId)
     const expectedRevision = assertExpectedRevision(input.expectedRevision)
     assertSupportedBoardSceneContract(input.engine, input.sceneVersion)
@@ -244,17 +244,17 @@ export class BoardService {
       sceneVersion: CURRENT_BOARD_SCENE_VERSION,
       scene,
     }, this.nextTimestamp())
-    const cleanupFailures = await this.cleanupAssetIds(saved.removedAssetIds)
-    return { ...saved, cleanupFailures }
+    const cleanupPendingAssetIds = await this.cleanupAssetIds(saved.removedAssetIds)
+    return { ...saved, cleanupPendingAssetIds }
   }
 
-  async setThumbnailAsset(boardId: string, assetId: string | null): Promise<{ readonly thumbnailAssetId: string | null; readonly cleanupFailures: readonly unknown[] }> {
+  async setThumbnailAsset(boardId: string, assetId: string | null): Promise<{ readonly thumbnailAssetId: string | null; readonly cleanupPendingAssetIds: readonly string[] }> {
     const id = assertBoardId(boardId)
     const normalizedAssetId = assetId === null ? null : assertAssetId(assetId)
     if (normalizedAssetId) await this.assets.assertAssetReferencesReadable([normalizedAssetId])
     const oldAssetIds = this.repository.replaceThumbnailReference(id, normalizedAssetId, this.nextTimestamp())
-    const cleanupFailures = await this.cleanupAssetIds(oldAssetIds)
-    return { thumbnailAssetId: normalizedAssetId, cleanupFailures }
+    const cleanupPendingAssetIds = await this.cleanupAssetIds(oldAssetIds)
+    return { thumbnailAssetId: normalizedAssetId, cleanupPendingAssetIds }
   }
 
   async deleteBoard(boardId: string): Promise<BoardMutationResult> {
@@ -262,8 +262,8 @@ export class BoardService {
     const candidateAssetIds = this.repository.deleteBoard(id)
     if (!candidateAssetIds) throw new BoardError('BOARD_NOT_FOUND', 404, 'Board was not found')
     notifyAttachmentReferencesChanged()
-    const cleanupFailures = await this.cleanupAssetIds(candidateAssetIds)
-    return { deleted: true, cleanupFailures }
+    const cleanupPendingAssetIds = await this.cleanupAssetIds(candidateAssetIds)
+    return { deleted: true, cleanupPendingAssetIds }
   }
 
   private nextTimestamp(): number {
@@ -274,13 +274,13 @@ export class BoardService {
     return timestamp
   }
 
-  private async cleanupAssetIds(assetIds: readonly string[]): Promise<unknown[]> {
-    const failures: unknown[] = []
+  private async cleanupAssetIds(assetIds: readonly string[]): Promise<string[]> {
+    const pending: string[] = []
     for (const assetId of new Set(assetIds)) {
       const result = await this.assets.tryClaimUnreferencedAssetForDeletion(assetId)
-      if (result.error !== undefined) failures.push({ assetId, error: result.error })
+      if (result.error !== undefined) pending.push(assetId)
     }
-    return failures
+    return pending
   }
 }
 

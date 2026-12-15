@@ -177,8 +177,9 @@ afterEach(() => {
   useI18n().setLocale('zh')
 })
 
-function mountManager() {
+function mountManager(initialImagePath?: string) {
   const wrapper = mount(SettingsAttachmentManagerSection, {
+    props: { initialImagePath },
     attachTo: document.body,
     global: { stubs: { teleport: true, Modal: { props: ['show'], template: '<section v-if="show" role="dialog"><slot name="header" /><slot /></section>' } } },
   })
@@ -192,6 +193,33 @@ async function openReferences(wrapper: VueWrapper) {
 }
 
 describe('SettingsAttachmentManagerSection', () => {
+  const target = 'attachments/images/diagram.png'
+  const match = { ...vaultFile, key: { kind: 'vault-file' as const, path: target } }
+  it('previews only the exact integrity path even with a same-name result first', async () => {
+    listAttachments.mockResolvedValue(page([vaultFile, match]))
+    const wrapper = mountManager(target)
+    await flushPromises()
+    expect(listAttachments.mock.calls[0]![0]).toMatchObject({ search: target, workspace: 'note' })
+    await wrapper.get('.attachment-technical-toggle').trigger('click')
+    expect(wrapper.get('#attachment-preview-details').text()).toContain(target)
+  })
+
+  it('leaves the preview closed when only a namesake remains', async () => {
+    const wrapper = mountManager(target)
+    await flushPromises()
+    expect(wrapper.find('.attachment-detail-panel').exists()).toBe(false)
+  })
+
+  it('does not override a manual search with a delayed integrity result', async () => {
+    const request = deferred<AttachmentPage>()
+    listAttachments.mockReturnValueOnce(request.promise)
+    const wrapper = mountManager(target)
+    await wrapper.get('.n-input input').setValue('other')
+    request.resolve(page([match]))
+    await flushPromises()
+    expect(wrapper.find('.attachment-detail-panel').exists()).toBe(false)
+  })
+
   it('shows real catalog summary, details, unknown references and only the scoped Note upload control', async () => {
     const wrapper = mountManager()
     await flushPromises()

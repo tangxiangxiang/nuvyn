@@ -152,3 +152,15 @@ recovery while another Nuvyn instance may still have the Vault mounted.
 - **History unavailable:** the image includes Git; inspect the vault's `.git/` permissions and the History initialization error.
 - **AI key cannot be decrypted:** restore the matching master key or clear and re-enter the provider credential.
 - **SPA route returns 404 behind a proxy:** forward both `/api/*` and all other paths to the same Nuvyn port; the Nuvyn production server owns the SPA fallback.
+
+## Migration workspace and upgrades
+
+Current production Compose mounts a persistent migration volume at `/app/migration` and supplies `/app/migration/work` to UID 1000. The root filesystem remains read-only. Preserve custom private workspace overrides and mount their backing storage. Older Compose files lacking a writable workspace may run the application but cannot rely on export or enrollment. Compare the Compose file before upgrading and preserve existing volume names and layout. With the default launcher, eligible local legacy mounts support web import in place. Save an independent backup before replacement. Interrupted imports resume forward without a retained rollback copy. Managed storage uses a separate cutover protocol. A retained journal or either reserved slot blocks another import. Preserve both storage mounts and the migration volume together. Do not remove records or rollback directories to retry. Use fresh isolated mounts for a new target. Never change a populated legacy mount to managed in place. See [backup and restore](backup-and-restore.md).
+
+### Instance reset
+
+Online reset is limited to the packaged non-root Linux **Managed Storage** launcher.
+The standard Legacy mount configuration is not eligible for an in-place reset.
+Before an eligible reset, rotate the explicit `NUVYN_SETUP_TOKEN` in the
+deployment and obtain a verified full migration backup. See the [reset guide](../user-guide/instance-reset.md).
+Never delete the active mounts or a retained cutover journal to make reset available.

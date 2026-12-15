@@ -17,7 +17,7 @@ import {
   type TagOperationRequest,
 } from '../tagManagement'
 import { applyTagUndo, getTagUndoAvailability, previewTagUndo } from '../tagUndo'
-import { closeAuthTestContext, createAuthenticatedTestContext, type AuthenticatedTestContext } from './helpers/auth'
+import { unlockDiaryAccessForTesting, closeAuthTestContext, createAuthenticatedTestContext, type AuthenticatedTestContext } from './helpers/auth'
 
 const mockPathState = vi.hoisted(() => ({ root: '' }))
 let root: string
@@ -451,4 +451,64 @@ describe('POST /api/metadata/migrate', () => {
     expect(JSON.parse((db.prepare('SELECT value FROM settings WHERE key = ?').get(TAG_IDENTITY_MIGRATION_KEY) as { value: string }).value))
       .toMatchObject({ status: 'failed', errorCode: 'TAG_IDENTITY_MIGRATION_FAILED' })
   })
+})
+
+it('maintains Note frontmatter while locked without entering legacy or managed Diary', async () => {
+  await unlockDiaryAccessForTesting(auth)
+  await auth.runtime.diaryAccess.lock(auth.session.id)
+  const get = (url: string) => app.fetch(new Request('http://localhost/api/metadata/' + url, {
+    headers: { Cookie: auth.cookie },
+  }))
+  const note = 'inbox/note'
+  const raw = '---\ntitle: Note\n---\n\n# Body\n'
+  await fs.writeFile(path.join(root, note + '.md'), raw)
+  const files = ['diary/2026-12-13', 'diary/old/legacy']
+  await fs.mkdir(path.join(root, 'diary/old'), { recursive: true })
+  for (const file of files) await fs.writeFile(path.join(root, file + '.md'), 'private-body')
+  for (const file of [...files, 'diary/missing']) {
+    db.prepare(`INSERT INTO metadata_migrations (path, status, source_hash, error, updated_at, frontmatter_backup)
+      VALUES (?, 'failed', '', 'private-error', 1, 'private-backup')`).run(file)
+  }
+  const records = () => db.prepare("SELECT * FROM metadata_migrations WHERE path LIKE 'diary/%' ORDER BY path").all()
+  const before = records()
+  const walk = vi.spyOn(fs, 'readdir')
+  try {
+    const migration = await post('/api/metadata/migrate', {})
+    expect(migration.status).toBe(200)
+    expect(await migration.json()).toMatchObject({ report: { scanned: 1, verified: 1, pruned: 0 }, summary: { total: 1 } })
+    expect(await (await get('migration')).json()).toMatchObject({ summary: { total: 1 }, failures: [] })
+    const preview = await get('cleanup/preview')
+    expect(preview.status).toBe(200)
+    expect(await preview.json()).toMatchObject({ candidates: [{ path: note }], blocked: [] })
+    for (const file of [...files, 'diary', 'Diary/legacy']) {
+      expect((await get('export?mode=original&path=' + file)).status).toBe(422)
+      expect((await post('/api/metadata/cleanup', { paths: [note, file], confirm: 'REMOVE_FRONTMATTER' })).status).toBe(422)
+      expect((await post('/api/metadata/restore', { paths: [file], confirm: 'RESTORE_FRONTMATTER' })).status).toBe(422)
+    }
+    expect((await post('/api/metadata/cleanup', { paths: [note], confirm: 'REMOVE_FRONTMATTER' })).status).toBe(200)
+    expect(await fs.readFile(path.join(root, note + '.md'), 'utf8')).not.toContain('title:')
+    expect((await get('export?mode=original&path=' + note)).status).toBe(200)
+    expect((await post('/api/metadata/restore', { paths: [note], confirm: 'RESTORE_FRONTMATTER' })).status).toBe(200)
+    expect(await fs.readFile(path.join(root, note + '.md'), 'utf8')).toBe(raw)
+    expect(walk.mock.calls.map(call => call[0])).not.toContain(path.join(root, 'diary'))
+    expect((await patch('diary/old/legacy', { title: 'Changed' })).status).toBe(422)
+    expect(records()).toEqual(before)
+    for (const file of files) {
+      expect(getDocumentMetadata(db, file)).toBeNull()
+      expect(await fs.readFile(path.join(root, file + '.md'), 'utf8')).toBe('private-body')
+    }
+  } finally {
+    walk.mockRestore()
+  }
+})
+
+it('redacts legacy Diary identities and excludes orphaned backups from Note status', async () => {
+  const legacy = saveDocumentMetadata(db, { path: 'diary/old', title: 'Private', summary: 'Secret', updatedAt: 2 })
+  db.prepare(`INSERT INTO metadata_migrations (path, original_path, status, source_hash, error, updated_at, frontmatter_backup)
+    VALUES ('@deleted/old', 'diary/old', 'failed', '', 'private-error', 1, 'private-backup')`).run()
+  const get = (url: string) => app.fetch(new Request('http://localhost/api/metadata/' + url, {
+    headers: { Cookie: auth.cookie },
+  }))
+  expect(await (await get('documents/' + legacy.id)).json()).toMatchObject({ title: 'old', summary: '', tags: [] })
+  expect(await (await get('migration')).json()).toMatchObject({ summary: { total: 0 }, failures: [] })
 })

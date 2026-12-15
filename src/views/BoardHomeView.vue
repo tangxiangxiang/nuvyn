@@ -604,7 +604,7 @@ async function removeBoard(board: BoardMetadata): Promise<void> {
 
   setMutationBusy(board.id, true)
   try {
-    await deleteBoard(board.id)
+    const deletion = await deleteBoard(board.id)
     boardMetadataSource.remove(board.id)
     updateFolderCount(board.folderId, -1)
     setFavorite(board.id, false)
@@ -613,7 +613,8 @@ async function removeBoard(board: BoardMetadata): Promise<void> {
     } catch {
       toast.error(t('board.recovery_cleanup_failed'))
     }
-    toast.success(t('board.deleted'))
+    if (deletion.cleanupPendingAssetIds.length) toast.info(t('board.asset_cleanup_pending'))
+    else toast.success(t('board.deleted'))
   } catch (error) {
     invalidateIfUncertain(error, true)
     toast.error(messageFor(error, t('board.delete_failed')))

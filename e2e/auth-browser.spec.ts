@@ -59,6 +59,7 @@ async function ensureAuthenticatedOwner(
 ): Promise<void> {
   await page.goto(route)
   await expect(page).toHaveURL(/\/(?:setup|login|vault)(?:[/?]|$)/)
+  await expect(page.locator('.auth-page, .vault')).toBeVisible()
   if (page.url().includes('/setup')) {
     await page.locator('#setup-token').fill(SETUP_TOKEN)
     await page.locator('#setup-username').fill(OWNER_USERNAME)
@@ -88,6 +89,28 @@ test('real owner setup boots Note and protects bootstrap credentials', async ({ 
   await expect(page.getByRole('link', { name: /logout|sign out/i })).toHaveCount(0)
 
   await page.locator('#setup-token').fill(SETUP_TOKEN)
+  await page.getByRole('button', { name: /从迁移包导入|Import from a migration package/ }).click()
+  await expect(page.locator('#setup-username')).toHaveCount(0)
+  await expect(page.locator('#setup-token')).toBeFocused()
+  const picker = page.getByRole('button', { name: /选择文件 加密迁移包|Choose file Encrypted migration package/i })
+  const opened = page.waitForEvent('filechooser')
+  await picker.press('Enter')
+  await (await opened).setFiles({
+    name: 'fixture.nuvyn', mimeType: 'application/octet-stream', buffer: Buffer.from('not a migration package'),
+  })
+  await expect(page.locator('#migration-setup-file-name')).toHaveText('fixture.nuvyn')
+  await page.locator('#migration-setup-password').fill('synthetic-package-password')
+  const check = page.waitForResponse(r => r.url().endsWith('/api/migration/setup-package'))
+  await page.getByRole('button', { name: /验证迁移包|Verify package/ }).click()
+  const rejected = await check
+  // Vite now configures a workspace by default, so the short package reaches size validation.
+  expect(rejected.status()).toBe(413)
+  expect(await rejected.json()).toMatchObject({ code: 'invalid-package-size' })
+  await expect(page.getByRole('alert')).toContainText(/迁移包大小无效|The package is incomplete/)
+  expect(setupBody).toBeNull()
+  await page.getByRole('button', { name: /返回创建 Owner|Back to Owner setup/ }).click()
+  await expect(page.locator('#setup-token')).toBeFocused()
+  await expect(page.locator('#migration-setup-password')).toHaveCount(0)
   await page.locator('#setup-username').fill(OWNER_USERNAME)
   await page.locator('#setup-password').fill(OWNER_PASSWORD)
   await page.locator('#setup-confirm-password').fill('different-password')
@@ -198,7 +221,21 @@ test('explicit Note links take priority and unsafe redirects use the owner defau
   await logoutFromWorkspace(page)
   await page.goto(`/login?redirect=${encodeURIComponent(noteRoute)}`)
   await expect(page).toHaveURL(/\/login\?redirect=/)
-  await signInOwner(page)
+  let releaseIdentity!: () => void
+  const identityGate = new Promise<void>(resolve => { releaseIdentity = resolve })
+  const identityPattern = '**/api/vault/identity'
+  await page.route(identityPattern, async route => {
+    await identityGate
+    await route.continue()
+  }, { times: 1 })
+  try {
+    await signInOwner(page)
+    await expect(page.getByRole('button', { name: /正在打开工作区|Opening workspace/i })).toBeDisabled()
+    await expect(page.locator('#login-username')).toBeDisabled()
+    await expect(page.locator('#login-password')).toHaveValue('')
+  } finally {
+    releaseIdentity()
+  }
   await expect(page).toHaveURL(new RegExp(`${escapedNoteRoute}(?:[?#]|$)`), { timeout: 15_000 })
   await expect(page.locator('.vault')).toBeVisible({ timeout: 15_000 })
 

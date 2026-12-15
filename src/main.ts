@@ -6,7 +6,9 @@ import './shiki.css'
 import 'katex/dist/katex.min.css'
 import NuvynUiRoot from './ui/NuvynUiRoot.vue'
 import router from './router'
+import { observeInstanceOnReturn } from './lib/instance-generation'
 
+observeInstanceOnReturn()
 createApp(NuvynUiRoot).use(router).mount('#app')
 
 

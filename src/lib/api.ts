@@ -1,4 +1,4 @@
-import { authFetch, diaryAuthFetch } from './auth-session'
+import { authFetch } from './auth-session'
 import { authFetchForPath, authFetchForPaths } from './diary-request'
 import type { NoteBatchEntry } from '../../shared/noteBatchProtocol'
 import type { DiaryMoodIconConfig, DiaryMoodId } from '../../shared/diaryMood'
@@ -218,7 +218,7 @@ export async function getMetadataMigrationStatus(): Promise<{
 }
 
 export async function cleanDocumentFrontmatter(paths: string[]): Promise<FrontmatterMutationResult> {
-  return jsonOrThrow(await authFetchForPaths(paths, '/api/metadata/cleanup', {
+  return jsonOrThrow(await authFetch('/api/metadata/cleanup', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ paths, confirm: 'REMOVE_FRONTMATTER' }),
@@ -229,7 +229,7 @@ export async function restoreDocumentFrontmatter(
   paths: string[],
   mode: 'canonical' | 'original' = 'original',
 ): Promise<FrontmatterMutationResult> {
-  return jsonOrThrow(await authFetchForPaths(paths, '/api/metadata/restore', {
+  return jsonOrThrow(await authFetch('/api/metadata/restore', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ paths, mode, confirm: 'RESTORE_FRONTMATTER' }),
@@ -237,7 +237,7 @@ export async function restoreDocumentFrontmatter(
 }
 
 export async function getFrontmatterCleanupPreview(): Promise<FrontmatterCleanupPreview> {
-  return jsonOrThrow(await diaryAuthFetch('/api/metadata/cleanup/preview'))
+  return jsonOrThrow(await authFetch('/api/metadata/cleanup/preview'))
 }
 
 export async function exportDocumentFrontmatter(
@@ -246,7 +246,7 @@ export async function exportDocumentFrontmatter(
 ): Promise<string> {
   const query = new URLSearchParams({ path, mode })
   const result = await jsonOrThrow<{ frontmatter: string }>(
-    await authFetchForPath(path, '/api/metadata/export?' + query.toString()),
+    await authFetch('/api/metadata/export?' + query.toString()),
   )
   return result.frontmatter
 }

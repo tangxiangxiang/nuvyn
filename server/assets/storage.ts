@@ -85,11 +85,16 @@ export class AssetStorage {
    * captured.  Missing bytes are already physically absent and are treated as
    * an idempotent cleanup success.
    */
-  async removeAssetBinary(storageKey: string): Promise<boolean> {
+  async removeAssetBinary(storageKey: string, expected: { byteSize: number; sha256: string }): Promise<boolean> {
     await this.ensureDirectory()
     const filePath = this.pathForAssetId(storageKey)
     const owned = await captureDurableFile(filePath)
     if (!owned) return false
+    const stat = await fs.lstat(filePath, { bigint: true })
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size !== BigInt(expected.byteSize)
+      || owned.contentHash !== expected.sha256) {
+      throw new AssetError('ASSET_BINARY_CORRUPT', 409, 'Asset binary no longer matches its deletion record')
+    }
     await removeCreatedDurableFile(owned)
     return true
   }

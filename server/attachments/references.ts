@@ -4,7 +4,7 @@ import path from 'node:path'
 import { isPendingNoteImportPath, pendingNoteImportFence } from '../noteImportJournalRead.js'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import MarkdownIt from 'markdown-it'
-import matter from 'gray-matter'
+import matter from '../noteFrontmatterParser.js'
 import type {
   AttachmentCleanupPreview,
   AttachmentReference,
@@ -608,6 +608,19 @@ export class AttachmentReferenceIndex {
       snapshotId: page.snapshotId,
       checkedAt: page.checkedAt,
     }
+  }
+
+  /** Conservative for cleanup on case-insensitive filesystems and for
+   * references that use the same image ID with a different extension. */
+  protectedImageIds(): Set<string> | null {
+    const snapshot = this.snapshot
+    if (!snapshot || this.isSnapshotStale() || snapshot.coverage !== 'complete') return null
+    const ids = new Set<string>()
+    for (const key of snapshot.referencesByResource.keys()) {
+      const match = /^vault-file:attachments\/images\/([a-f0-9-]+)\./i.exec(key)
+      if (match) ids.add(match[1]!.toLowerCase())
+    }
+    return ids
   }
 
   getCatalogProjection(): AttachmentCatalogReferenceProjection | null {

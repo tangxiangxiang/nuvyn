@@ -1126,15 +1126,19 @@ test.describe('AI Finance responsive layout', () => {
       await expect(panel).toHaveCSS('width', width > 640 ? '720px' : `${width}px`)
       await expect(messages).toHaveCSS('scrollbar-width', 'none')
       await expect(tableScroll).toHaveCSS('scrollbar-width', 'none')
-      const bounds = await panel.evaluate((element) => {
-        const rect = element.getBoundingClientRect()
-        const composer = element.querySelector('.ai-composer')!.getBoundingClientRect()
-        return { left: rect.left, right: rect.right, bottom: rect.bottom, composerBottom: composer.bottom }
-      })
-      expect(bounds.left).toBeGreaterThanOrEqual(0)
-      expect(bounds.right).toBeLessThanOrEqual(width)
-      expect(bounds.bottom).toBeLessThanOrEqual(840)
-      expect(bounds.composerBottom).toBeLessThanOrEqual(bounds.bottom)
+      // At desktop widths the CSS width is unchanged. Wait for the resize
+      // handler to clamp the old left coordinate before reading final bounds.
+      await expect(async () => {
+        const bounds = await panel.evaluate((element) => {
+          const rect = element.getBoundingClientRect()
+          const composer = element.querySelector('.ai-composer')!.getBoundingClientRect()
+          return { left: rect.left, right: rect.right, bottom: rect.bottom, composerBottom: composer.bottom }
+        })
+        expect(bounds.left).toBeGreaterThanOrEqual(0)
+        expect(bounds.right).toBeLessThanOrEqual(width)
+        expect(bounds.bottom).toBeLessThanOrEqual(840)
+        expect(bounds.composerBottom).toBeLessThanOrEqual(bounds.bottom)
+      }).toPass()
       expect(await tableScroll.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
     }
     await expect(panel.getByRole('heading', { name: 'Quarterly report' })).toHaveCount(1)

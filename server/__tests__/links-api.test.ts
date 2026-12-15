@@ -547,7 +547,7 @@ describe('write routes update the index', () => {
     expect(snap.paths).not.toContain('notes/b')
   })
 
-  it('restores the complete metadata graph when recursive folder removal fails', async () => {
+  it('restores the complete metadata graph when the folder delete fails before cleanup commits', async () => {
     await fs.mkdir(path.join(sandbox, 'notes'))
     await fs.writeFile(path.join(sandbox, 'notes', 'a.md'), '# a', 'utf8')
     const metadata = saveDocumentMetadata(db, { id: 'folder-delete-a', path: 'notes/a', title: 'A', tags: ['stable'] })
@@ -557,27 +557,18 @@ describe('write routes update the index', () => {
       (path, document_id, status, source_hash, cleaned_hash, error, updated_at)
       VALUES ('notes/a', ?, 'cleaned', 'source', 'cleaned', '', 11)`).run(metadata.id)
     const before = snapshotDocumentMetadataDatabase(db)
-    const originalRm = fs.rm.bind(fs)
-    const remove = vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
-      // Match the staged directory's own name, not any path merely
-      // CONTAINING it: the Windows replayable restore moves files via
-      // create-only links whose private staging names live INSIDE the
-      // staged directory (`.a.md.nuvyn-rename-*`), and those cleanups
-      // must not trip the injected removal failure.
-      if (path.basename(String(target)).includes('.nuvyn-delete-')) throw new Error('injected recursive removal failure')
-      return originalRm(target, options)
-    })
+    __setFolderRaceHooksForTesting({ failDeleteRemoval: true })
     try {
       const response = await fetchApp(new Request('http://localhost/api/folders/notes?recursive=true', { method: 'DELETE' }))
       expect(response.status).toBe(500)
       expect(await fs.readFile(path.join(sandbox, 'notes', 'a.md'), 'utf8')).toBe('# a')
       expect(snapshotDocumentMetadataDatabase(db)).toEqual(before)
-    } finally { remove.mockRestore() }
+    } finally { __setFolderRaceHooksForTesting(null) }
   })
 
-  it('never rebinds old identities when the folder path is re-used during a failed delete', async () => {
+  it('never rebinds old identities when the path is re-used before a failed delete commits', async () => {
     // Path-reuse identity contract: when an external writer recreates
-    // the folder tree while the staged removal is failing, the old
+    // the folder tree before the delete commits, the old
     // documentIds must NOT be restored onto the new generation's files.
     // The new files get fresh identities on their next API touch; the
     // old tree stays quarantined under its staging name.
@@ -585,18 +576,12 @@ describe('write routes update the index', () => {
     await fs.writeFile(path.join(sandbox, 'gone', 'a.md'), '# a', 'utf8')
     saveDocumentMetadata(db, { id: 'gone-old-id', path: 'gone/a', title: 'Old A' })
     __resetLinkIndexForTesting()
-    const originalRm = fs.rm.bind(fs)
-    const remove = vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
-      // Basename match: see the sibling test — nested per-file link
-      // staging names inside the staged directory must pass through.
-      if (path.basename(String(target)).includes('.nuvyn-delete-')) {
-        // An external writer re-creates the folder tree with a NEW
-        // generation while the staged removal is failing.
-        await fs.mkdir(path.join(sandbox, 'gone'), { recursive: true })
+    __setFolderRaceHooksForTesting({
+      beforeDeleteCleanupCommit: async () => {
+        await fs.mkdir(path.join(sandbox, 'gone'))
         await fs.writeFile(path.join(sandbox, 'gone', 'a.md'), '# new generation', 'utf8')
-        throw new Error('injected recursive removal failure')
-      }
-      return originalRm(target, options)
+        throw new Error('injected failure before recursive cleanup commit')
+      },
     })
     try {
       const response = await fetchApp(new Request('http://localhost/api/folders/gone?recursive=true', { method: 'DELETE' }))
@@ -609,7 +594,7 @@ describe('write routes update the index', () => {
       const quarantined = (await fs.readdir(sandbox)).filter((name) => name.startsWith('gone.nuvyn-quarantine-reuse-'))
       expect(quarantined).toHaveLength(1)
       expect(await fs.readFile(path.join(sandbox, quarantined[0]!, 'a.md'), 'utf8')).toBe('# a')
-    } finally { remove.mockRestore() }
+    } finally { __setFolderRaceHooksForTesting(null) }
   })
 
   it('protects system roots while allowing archive descendants', async () => {
@@ -684,7 +669,7 @@ describe('folder lifecycle vs concurrent membership changes (structure lock)', (
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ newPath: 'renamed' }),
       }))
-      expect(rename.status).toBe(200)
+      expect(rename.status, await rename.clone().text()).toBe(200)
       // The rename moved exactly the children it enumerated under lock.
       expect(((await rename.json()) as { moved: string[] }).moved).toEqual(['renamed/a'])
       expect(createResponse).not.toBeNull()
@@ -959,7 +944,7 @@ describe('round 5: rename rollback never overwrites a re-used source path', () =
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ newPath: 'renamed', updateReferences: true }),
       }))
-      expect(response.status).toBe(409)
+      expect(response.status, await response.clone().text()).toBe(409)
       expect(await response.json()).toMatchObject({
         error: expect.stringMatching(/re-used externally during rollback/),
       })
@@ -987,11 +972,7 @@ describe('round 5: folder delete rollback gates metadata on a create-only restor
     saveDocumentMetadata(db, { id: 'gate-old-id', path: 'gone/a', title: 'Old A' })
     await get('/api/links/index')
 
-    const originalRm = fs.rm.bind(fs)
-    const remove = vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
-      if (path.basename(String(target)).includes('.nuvyn-delete-')) throw new Error('injected recursive removal failure')
-      return originalRm(target, options)
-    })
+    __setFolderRaceHooksForTesting({ failDeleteRemoval: true })
     // The restore is create-only on both platforms: POSIX's atomic
     // rename and Windows's replayable per-file protocol BOTH open with
     // a mkdir gate, so external content claiming the path inside that
@@ -1027,7 +1008,7 @@ describe('round 5: folder delete rollback gates metadata on a create-only restor
       expect(snap.paths).toContain('gone/external')
       expect(snap.paths).not.toContain('gone/a')
     } finally {
-      remove.mockRestore()
+      __setFolderRaceHooksForTesting(null)
       mkdir.mockRestore()
     }
   })

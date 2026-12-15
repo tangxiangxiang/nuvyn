@@ -56,3 +56,6 @@ src/content/
 .env.local
 .env-bak
 *.tsbuildinfo
+
+# Private, temporary local migration staging; never version or ship it.
+/.nuvyn-migration/

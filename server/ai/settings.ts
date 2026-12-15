@@ -17,7 +17,7 @@ import {
   encryptApiKey,
   isEncryptedFormat,
 } from './keyEncryption.js'
-import { NUVYN_MASTER_KEY_FILE_NAME } from '../technicalNamespace.js'
+import { instanceMasterKeyFiles } from '../storageLayout.js'
 import { activeProfileRuntime, profilesImported, saveLegacyProfile, clearLegacyProfileKey, legacySettingsSnapshot } from './profiles.js'
 
 export const SUPPORTED_PROVIDERS = ['anthropic', 'openai'] as const
@@ -108,10 +108,6 @@ const KEY_ACTIVE_PROVIDER = 'ai.active.provider'
 const KEY_ENCRYPTION_KEY = 'ai.encryption.key'
 const KEY_MASTER_ENV = 'NUVYN_MASTER_KEY'
 const KEY_MASTER_FILE_ENV = 'NUVYN_MASTER_KEY_FILE'
-function defaultMasterKeyFile(): string {
-  return path.resolve(process.cwd(), 'data', NUVYN_MASTER_KEY_FILE_NAME)
-}
-
 function keyApiKey(provider: Provider): string { return `ai.${provider}.apiKey` }
 function keyBaseURL(provider: Provider): string { return `ai.${provider}.baseURL` }
 function keyModel(provider: Provider): string { return `ai.${provider}.model` }
@@ -195,27 +191,21 @@ type FallbackMasterKeyResolution =
   | { kind: 'found'; key: Buffer }
   | { kind: 'missing' }
 
-function readFallbackMasterKey(filePath: string): FallbackMasterKeyResolution {
-  let fileValue: string
+function readMasterKeyText(filePath: string): string | undefined {
   try {
-    fileValue = readFileSync(filePath, 'utf8')
+    return readFileSync(filePath, 'utf8')
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' }
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw new AiKeyConfigurationError(
       'master-key-file-unreadable',
       'The Nuvyn master key file could not be read',
     )
   }
-  return { kind: 'found', key: decodeKeyMaterial(fileValue, filePath, 'master') }
 }
 
-function readMasterKeyFile(filePath: string): Buffer {
-  const resolved = readFallbackMasterKey(filePath)
-  if (resolved.kind === 'found') return resolved.key
-  throw new AiKeyConfigurationError(
-    'master-key-file-unreadable',
-    'The Nuvyn master key file could not be read',
-  )
+function readFallbackMasterKey(filePath: string, read = readMasterKeyText): FallbackMasterKeyResolution {
+  const value = read(filePath)
+  return value === undefined ? { kind: 'missing' } : { kind: 'found', key: decodeKeyMaterial(value, filePath, 'master') }
 }
 
 function createDefaultMasterKey(filePath: string): Buffer {
@@ -251,24 +241,38 @@ function createDefaultMasterKey(filePath: string): Buffer {
  */
 export function resolveExistingMasterKey(
   env: NodeJS.ProcessEnv = process.env,
-  fallbackFile = defaultMasterKeyFile(),
+  files?: string | { primary: string; historical?: string },
+  read = readMasterKeyText,
 ): Buffer | undefined {
   const canonicalConfigured = env[KEY_MASTER_ENV]?.trim()
   if (canonicalConfigured) return decodeKeyMaterial(canonicalConfigured, KEY_MASTER_ENV, 'master')
 
   const canonicalFile = env[KEY_MASTER_FILE_ENV]?.trim()
-  if (canonicalFile) return readMasterKeyFile(canonicalFile)
+  if (canonicalFile) {
+    const resolved = readFallbackMasterKey(canonicalFile, read)
+    if (resolved.kind === 'found') return resolved.key
+    throw new AiKeyConfigurationError('master-key-file-unreadable', 'The Nuvyn master key file could not be read')
+  }
 
-  const resolved = readFallbackMasterKey(fallbackFile)
-  return resolved.kind === 'found' ? resolved.key : undefined
+  const { primary, historical } = typeof files === 'string' ? { primary: files } : files ?? instanceMasterKeyFiles(env)
+  const resolved = readFallbackMasterKey(primary, read)
+  if (resolved.kind === 'found') return resolved.key
+  // Preserve access to existing Managed installations whose earlier runtime
+  // created the key at the mount root. An explicit candidate path never falls
+  // back to that root, and a present active key always owns its generation.
+  if (historical) {
+    const previous = readFallbackMasterKey(historical, read)
+    if (previous.kind === 'found') return previous.key
+  }
+  return undefined
 }
 
 function hasTable(db: DatabaseT, table: string): boolean {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table))
 }
 
-/** Create a fallback key only when no stored ciphertext depends on the missing key. */
-export function resolveOrCreateMasterKey(db: DatabaseT): Buffer {
+/** Verify existing envelopes, without resolving, creating or changing key material. */
+export function assertStoredMasterKeyCompatibility(db: DatabaseT, key: Buffer | undefined): void {
   const diary = hasTable(db, 'diary_access_config')
     ? db.prepare(`
         SELECT server_wrap_nonce AS nonce, server_wrapped_dek AS wrappedDek,
@@ -276,13 +280,11 @@ export function resolveOrCreateMasterKey(db: DatabaseT): Buffer {
         FROM diary_access_config WHERE id = 1 AND access_mode = 'standard'
       `).get() as Parameters<typeof unwrapDiaryDekWithMasterKey>[1] | undefined
     : undefined
-  const key = resolveExistingMasterKey()
   if (diary) {
     const existing = requireMasterKey(key)
     try {
       unwrapDiaryDekWithMasterKey(existing, diary).fill(0)
     } catch {
-      existing.fill(0)
       throw new AiKeyConfigurationError('master-key-required', 'The Nuvyn master key cannot unlock Standard Diary. Restore the original key before changing encrypted credentials.')
     }
   }
@@ -306,13 +308,23 @@ export function resolveOrCreateMasterKey(db: DatabaseT): Buffer {
       decryptApiKey(ciphertext, requireMasterKey(key))
     }
   } catch (error) {
-    key?.fill(0)
     if (error instanceof AiKeyConfigurationError) throw error
     throw new AiKeyConfigurationError('master-key-invalid', 'The Nuvyn master key does not match the encrypted AI credentials.')
   } finally {
     legacyKey?.fill(0)
   }
-  return key ?? createDefaultMasterKey(defaultMasterKeyFile())
+}
+
+/** Create a fallback key only when no stored ciphertext depends on the missing key. */
+export function resolveOrCreateMasterKey(
+  db: DatabaseT, env: NodeJS.ProcessEnv = process.env, fallbackFile?: string,
+): Buffer {
+  const key = resolveExistingMasterKey(env, fallbackFile)
+  try { assertStoredMasterKeyCompatibility(db, key) } catch (error) {
+    key?.fill(0)
+    throw error
+  }
+  return key ?? createDefaultMasterKey(fallbackFile ?? instanceMasterKeyFiles(env).primary)
 }
 
 function requireMasterKey(masterKey: Buffer | undefined): Buffer {

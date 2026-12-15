@@ -77,6 +77,8 @@ import {
   captureDurableDirectoryIdentity,
   type DurableDirectoryIdentity,
 } from './durableDirectoryIdentity.js'
+import { captureDurableFile } from './durableCreateOnlyFile.js'
+import { finishFolderDeleteCleanup, isFolderDeleteCleanup } from './folderDeleteCleanup.js'
 import { isValidPathSyntax } from './paths.js'
 import { isManagedDiaryPath } from '../shared/diaryProtocol.js'
 import {
@@ -2951,7 +2953,19 @@ async function recoverDirectory(
       const manifestAbs = path.join(dir, manifestName)
       if (terminalArtifacts.has(path.resolve(manifestAbs))) continue
       try {
-        const manifest = parseDeleteReuseManifest(await fs.readFile(manifestAbs, 'utf8'))
+        const raw = await fs.readFile(manifestAbs, 'utf8')
+        let pending: unknown
+        try { pending = JSON.parse(raw) } catch { /* handled by existing manifest validation below */ }
+        if (isFolderDeleteCleanup(pending)) {
+          const owned = await captureDurableFile(manifestAbs)
+          if (!owned || owned.contentHash !== sha256Hex(raw)) {
+            throw new Error('folder delete cleanup journal changed during recovery')
+          }
+          await finishFolderDeleteCleanup(db, contentDir, owned, pending)
+          note(manifestAbs, 'completed-delete', 'committed folder delete cleanup completed')
+          continue
+        }
+        const manifest = parseDeleteReuseManifest(raw)
         if (!manifest || !isValidPathSyntax(manifest.path)) {
           note(manifestAbs, 'quarantined', 'invalid delete path-reuse manifest')
           continue

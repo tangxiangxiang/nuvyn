@@ -59,9 +59,10 @@ const riskPreview = ref<AttachmentCleanupPreview | null>(null)
 const previewLoading = ref(false)
 const previewError = ref(false)
 const pageQueryKey = ref<string | null>(null)
-const search = ref('')
+const props = defineProps<{ initialImagePath?: string }>()
+const search = ref(props.initialImagePath ?? '')
 const typeFilter = ref<AttachmentResourceType | 'all'>('all')
-const workspace = ref<AttachmentWorkspace | 'all'>('all')
+const workspace = ref<AttachmentWorkspace | 'all'>(props.initialImagePath ? 'note' : 'all')
 const filtersActive = computed(() => typeFilter.value !== 'all' || referenceFilter.value !== 'all')
 const filterScopeActive = computed(() => Boolean(search.value.trim()) || workspace.value !== 'all' || filtersActive.value)
 const hasMultiplePages = computed(() => Boolean(page.value && (page.value.offset > 0 || page.value.total > page.value.limit)))
@@ -639,7 +640,12 @@ watch(selectedKey, (key) => {
     return
   }
 })
-onMounted(() => { void loadPage() })
+onMounted(async () => {
+  const path = props.initialImagePath
+  if (!await loadPage() || !path || disposed || isPageQueryStale.value || selecting.value || selectedKey.value) return
+  const image = page.value?.items.find(item => item.key.kind === 'vault-file' && item.key.path === path && isPreviewable(item))
+  if (image) selectedKey.value = resourceKey(image)
+})
 onBeforeUnmount(() => {
   disposed = true
   pageController?.abort()

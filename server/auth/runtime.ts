@@ -17,6 +17,7 @@ import {
   type RateLimiterOptions,
 } from './rateLimit.js'
 import type { AuthConfig } from './config.js'
+import { readInstanceGeneration } from './instanceGeneration.js'
 import { AuthService } from './service.js'
 import { DiaryAccessService } from '../diaryAccess/service.js'
 import { findSessionById } from './session.js'
@@ -25,6 +26,7 @@ import { readCanonicalEnv } from '../env.js'
 export type AuthRuntime = {
   readonly db: DatabaseT
   readonly config: AuthConfig
+  readonly instanceGeneration: string
   readonly bootstrap: BootstrapState
   readonly loginLimiter: AuthRateLimiter
   readonly setupLimiter: AuthRateLimiter
@@ -95,6 +97,7 @@ export function createAuthRuntime(options: AuthRuntimeOptions): AuthRuntime {
     },
   })
   const runtime: AuthRuntime = {
+    instanceGeneration: readInstanceGeneration(options.db),
     db: options.db,
     config: options.config,
     bootstrap,

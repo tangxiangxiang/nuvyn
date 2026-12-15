@@ -52,6 +52,31 @@ describe('safe Note relocation with the Reader grammar', () => {
     expect(expanded.dependencies.some(ref => ref.source.path === 'inbox/part' && ref.target === 'target')).toBe(true)
   })
 
+  it('maps shared destinations past a masked directive into the original CRLF source', async () => {
+    const raw = [
+      '\uFEFF---', 'title: Fixture', '---', '',
+      '<!--@include: ./part.md {1-3}-->', '',
+      '> ![image][shared] and [download][Shared]', '>',
+      '> [shared]:', '>   <./album/image.svg> "keep title"', '',
+      '[SHARED]: ./album/image.svg "keep duplicate"',
+    ].join('\r\n')
+    const target = './album/image.svg'
+    const from = raw.indexOf(target)
+    const direct = analyzeDirectMarkdownReferences(raw, 'inbox/source', { portable: true })
+    expect(direct.unmapped).toBe(false)
+    const shared = direct.references.filter(row => row.target === 'inbox/album/image.svg')
+    expect(shared).toHaveLength(2)
+    expect(shared.map(row => row.rewrite)).toEqual(Array(2).fill({
+      startOffset: from, endOffset: from + target.length, expectedText: target,
+    }))
+
+    const rewrite = createNoteRelocationReferencePlanner(
+      { source: 'inbox/album', destination: 'archive/album', kind: 'folder' },
+      ['inbox/source', 'inbox/part'], async path => path === 'inbox/album/image.svg',
+    )
+    expect(await rewrite(raw, 'inbox/source')).toBe(raw.replace(target, '../archive/album/image.svg'))
+  })
+
   it('rewrites only an authenticated resource path query value, and rejects unproven source placement', async () => {
     const rewrite = createNoteRelocationReferencePlanner(
       { source: 'inbox/album', destination: 'archive/album', kind: 'folder' },

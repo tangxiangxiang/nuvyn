@@ -32,6 +32,8 @@ import SettingsGeneralSection from './SettingsGeneralSection.vue'
 import SettingsAppearanceSection from './SettingsAppearanceSection.vue'
 import SettingsShortcutsSection from './SettingsShortcutsSection.vue'
 import SettingsEditorSection from './SettingsEditorSection.vue'
+import SettingsInstanceResetSection from './SettingsInstanceResetSection.vue'
+import SettingsInstanceMigrationSection from './SettingsInstanceMigrationSection.vue'
 import SettingsMetadataSection from './SettingsMetadataSection.vue'
 import SettingsTagsSection from './SettingsTagsSection.vue'
 import SettingsLedgerAccountIconsSection from './SettingsLedgerAccountIconsSection.vue'
@@ -39,6 +41,7 @@ import SettingsLedgerCategoriesSection from './SettingsLedgerCategoriesSection.v
 import SettingsLedgerTransactionRecycleBin from './SettingsLedgerTransactionRecycleBin.vue'
 import SettingsDiaryMoodIconsSection from './SettingsDiaryMoodIconsSection.vue'
 import SettingsAttachmentManagerSection from './SettingsAttachmentManagerSection.vue'
+import SettingsDataIntegritySection from './SettingsDataIntegritySection.vue'
 import type { AttachmentReference } from '../../../shared/attachmentProtocol'
 
 const props = withDefaults(defineProps<{
@@ -145,7 +148,9 @@ const CATEGORIES = {
   ] },
   maintenance: { label: 'settings.category_maintenance', icon: Settings, sections: [
     { id: 'metadata', label: 'settings.metadata' },
-    { id: 'knowledge-integrity', label: 'integrity.title' },
+    { id: 'data-integrity', label: 'data_integrity.title' },
+    { id: 'instance-migration', label: 'migration.title' },
+    { id: 'instance-reset', label: 'reset.title' },
   ] },
 } as const
 
@@ -289,9 +294,11 @@ async function leaveSection(action: () => void): Promise<void> {
   }
 }
 
-async function navigate(category: CategoryId, section: SectionId): Promise<void> {
+const attachmentPath = ref('')
+async function navigate(category: CategoryId, section: SectionId, imagePath = ''): Promise<void> {
   if (category === activeCategory.value && section === active.value) return
   await leaveSection(() => {
+    attachmentPath.value = imagePath
     rememberedSections.value[category] = section
     activeCategory.value = category
     void nextTick(() => {
@@ -404,18 +411,24 @@ onBeforeUnmount(() => {
                 @click="navigate(activeCategory, section.id)"
               >{{ t(section.label) }}</NButton>
             </nav>
-            <div ref="detailRef" class="settings-detail" role="region" aria-live="polite">
+            <div ref="detailRef" class="settings-detail"
+              :class="{ 'is-maintenance': activeCategory === 'maintenance' }" role="region" aria-live="polite">
               <SettingsGeneralSection v-if="active === 'default-workspace'" />
               <SettingsAppearanceSection v-else-if="active === 'appearance'" />
               <SettingsShortcutsSection v-else-if="active === 'shortcuts'" />
               <SettingsAttachmentManagerSection
                 v-else-if="active === 'attachments'"
+                :initial-image-path="attachmentPath"
                 @navigate-reference="(reference, destination) => emit('navigateReference', reference, destination)"
               />
-              <section v-else-if="active === 'knowledge-integrity'" class="integrity-settings-entry">
-                <p>{{ t('integrity.saved_only') }}</p>
-                <NButton ref="integrityTrigger" @click="integrityOpen = true">{{ t('integrity.open') }}</NButton>
-              </section>
+              <SettingsDataIntegritySection v-else-if="active === 'data-integrity'"
+                @open-attachment="navigate('attachments', 'attachments', $event)">
+                <template #note-reference-action>
+                  <NButton ref="integrityTrigger" size="small" @click="integrityOpen = true">{{ t('data_integrity.check') }}</NButton>
+                </template>
+              </SettingsDataIntegritySection>
+              <SettingsInstanceMigrationSection v-else-if="active === 'instance-migration'" />
+              <SettingsInstanceResetSection v-else-if="active === 'instance-reset'" />
               <SettingsAiProfilesSection v-else-if="active === 'ai-profiles'" ref="aiSection" @loaded="focusAiField" />
               <SettingsAiSpeechSection v-else-if="active === 'ai-speech'" ref="aiSection" />
               <SettingsEditorSection v-else-if="active === 'editor'" />

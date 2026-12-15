@@ -457,7 +457,7 @@ describe('SettingsModal', () => {
       ['日程', []],
       ['账本', ['交易分类', '账户图标', '交易回收站']],
       ['附件管理', []],
-      ['数据与维护', ['文档元数据', '知识库完整性']],
+      ['数据与维护', ['文档元数据', '数据完整性', '实例迁移', '实例重置']],
       ['笔记', ['编辑器', '标签']],
     ] as const) {
       findButton(category).click()
@@ -533,6 +533,37 @@ describe('SettingsModal', () => {
     expect(document.body.querySelector('.settings-nav [aria-current]')?.textContent?.trim()).toBe('数据与维护')
     expect(document.body.querySelector('.settings-subnav [aria-current]')?.textContent?.trim()).toBe('文档元数据')
     expect(wrapper.exists()).toBe(true)
+  })
+
+  it('routes unregistered images to Attachments and forgets the filter on ordinary navigation', async () => {
+    const resource = 'attachments/images/sample.png'
+    const api = await import('../../../lib/data-integrity')
+    const inspect = vi.spyOn(api, 'inspectDataIntegrity').mockResolvedValue({
+      checkedAt: 123, complete: true, truncated: false,
+      domains: [{ domain: 'attachments', status: 'issues', issueCount: 1 }],
+      issues: [{ id: 'image', domain: 'attachments', code: 'image-file-unregistered', occurrences: 1,
+        resource, status: 'unregistered', severity: 'informational' }],
+    })
+    try {
+      mountSettings({ startOnGeneral: true })
+      await flushPromises()
+      for (const label of ['数据与维护', '数据完整性']) {
+        findButton(label).click()
+        await flushPromises()
+      }
+      const instanceCheck = () => document.body.querySelector<HTMLButtonElement>('[aria-labelledby="instance-integrity-title"] button')
+      instanceCheck()!.click()
+      await flushPromises()
+      findButton('在附件管理中查看').click()
+      await flushPromises()
+      expect(listAttachments.mock.calls.at(-1)?.[0]).toMatchObject({ search: resource, workspace: 'note' })
+      findButton('数据与维护').click()
+      await flushPromises()
+      expect(instanceCheck()?.textContent?.trim()).toBe('检查')
+      findButton('附件管理').click()
+      await flushPromises()
+      expect(listAttachments.mock.calls.at(-1)?.[0]).toMatchObject({ search: undefined, workspace: undefined })
+    } finally { inspect.mockRestore() }
   })
 
   it('aborts an attachment list request when leaving the category and remounts only one manager on return', async () => {

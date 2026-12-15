@@ -1149,8 +1149,9 @@ async function deleteCurrentBoard(): Promise<void> {
   }
   deleting.value = true
   try {
-    await deleteBoard(id)
+    const deletion = await deleteBoard(id)
     await finalizeDeletedBoard(id, folderId, snapshot)
+    if (deletion.cleanupPendingAssetIds.length) toast.info(t('board.asset_cleanup_pending'))
   } catch (error) {
     if (!(error instanceof BoardApiError) || !error.uncertain) {
       toast.error(error instanceof Error && error.message.trim()

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Database as DatabaseT } from 'better-sqlite3'
-import matter from 'gray-matter'
+import matter from './noteFrontmatterParser.js'
 import {
   normalizeAndDedupeTags,
   TagNormalizationError,
@@ -1382,10 +1382,10 @@ export function moveDocumentMetadataReplacingDestination(
   })()
 }
 
-export function deleteDocumentMetadata(db: DatabaseT, path: string): boolean {
+export function deleteDocumentMetadata(db: DatabaseT, path: string, deletedAt = Date.now()): boolean {
   return db.transaction(() => {
     const document = db.prepare('SELECT id FROM documents WHERE path = ?').get(path) as { id: string } | undefined
-    if (document) recordHistoryMetadataTombstone(db, document.id, path)
+    if (document) recordHistoryMetadataTombstone(db, document.id, path, deletedAt)
     quarantineMigrationAtPath(db, path, document?.id)
     const result = document
       ? db.prepare('DELETE FROM documents WHERE id = ?').run(document.id)

@@ -1018,7 +1018,7 @@ describe('Asset HTTP API', () => {
       method: 'PUT',
       body: { engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, expectedRevision: 0, scene: scene([sceneAssetId]) },
     })).status).toBe(200)
-    expect((await request(`/api/assets/${sceneAssetId}/unreferenced`, { method: 'DELETE' })).status).toBe(204)
+    expect((await request(`/api/assets/${sceneAssetId}/unreferenced`, { method: 'DELETE' })).status).toBe(409)
     expect((await request(`/api/assets/${sceneAssetId}`)).status).toBe(200)
 
     const thumbnailBoard = await createBoard({ title: 'Referenced thumbnail asset' })
@@ -1028,7 +1028,7 @@ describe('Asset HTTP API', () => {
       method: 'PUT',
       body: { assetId: thumbnailAssetId },
     })).status).toBe(200)
-    expect((await request(`/api/assets/${thumbnailAssetId}/unreferenced`, { method: 'DELETE' })).status).toBe(204)
+    expect((await request(`/api/assets/${thumbnailAssetId}/unreferenced`, { method: 'DELETE' })).status).toBe(409)
     expect((await request(`/api/assets/${thumbnailAssetId}`)).status).toBe(200)
   })
 
@@ -1125,7 +1125,7 @@ describe('Asset HTTP API', () => {
     expect(JSON.stringify(body)).not.toContain(root)
   })
 
-  it('returns success when post-commit Asset cleanup fails', async () => {
+  it('reports pending cleanup after a Board scene is committed and allows a retry', async () => {
     const board = await createBoard()
     const assetId = randomUUID()
     expect((await uploadAsset(assetId)).status).toBe(200)
@@ -1141,15 +1141,40 @@ describe('Asset HTTP API', () => {
       method: 'PUT',
       body: { engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, expectedRevision: 1, scene: scene([]) },
     })
-    expect(response.status).toBe(200)
+    expect(response.status).toBe(202)
     const body = await responseJson(response)
-    expect(body).toMatchObject({ revision: 2 })
-    expect(body).not.toHaveProperty('cleanupFailures')
+    expect(body).toMatchObject({ revision: 2, cleanupPendingAssetIds: [assetId] })
     expect(await responseJson(await request(`/api/board/${board.metadata.id}`))).toMatchObject({
       sceneRecord: { revision: 2, scene: { assetRefs: [] } },
     })
     expect((await request(`/api/assets/${assetId}`)).status).toBe(404)
     expect(await fs.readFile(storage.pathForAssetId(assetId))).toEqual(PNG_A)
+    __setDurableArtifactTestHooksForTesting(null)
+    expect((await request(`/api/assets/${assetId}/unreferenced`, { method: 'DELETE' })).status).toBe(204)
+    await expect(fs.stat(storage.pathForAssetId(assetId))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('returns an explicit pending response when deleting a Board cannot remove its binary', async () => {
+    const board = await createBoard()
+    const assetId = randomUUID()
+    expect((await uploadAsset(assetId)).status).toBe(200)
+    expect((await request(`/api/board/${board.metadata.id}/scene`, {
+      method: 'PUT',
+      body: { engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, expectedRevision: 0, scene: scene([assetId]) },
+    })).status).toBe(200)
+    __setDurableArtifactTestHooksForTesting({
+      beforeDurableArtifactUnlink: () => { throw new Error('cleanup unavailable') },
+    })
+
+    const response = await request(`/api/board/${board.metadata.id}`, { method: 'DELETE' })
+
+    expect(response.status).toBe(202)
+    expect(await responseJson(response)).toEqual({ deleted: true, cleanupPendingAssetIds: [assetId] })
+    expect((await request(`/api/board/${board.metadata.id}`)).status).toBe(404)
+    expect((await request(`/api/assets/${assetId}`)).status).toBe(404)
+    __setDurableArtifactTestHooksForTesting(null)
+    expect((await request(`/api/assets/${assetId}/unreferenced`, { method: 'DELETE' })).status).toBe(204)
+    await expect(fs.stat(storage.pathForAssetId(assetId))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('maps malformed JSON and enforces the Scene JSON body limit before parsing', async () => {

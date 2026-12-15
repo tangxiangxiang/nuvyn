@@ -7,7 +7,7 @@ import {
   validatePersistentTag,
   type PersistentTagValidation,
 } from '../shared/tagNormalization.js'
-import { isManagedDiaryPath } from '../shared/diaryProtocol.js'
+import { isNoteMetadataPath } from './noteMetadataScope.js'
 import {
   beginTagUndoRecording,
   captureTagUndoCreatedDestinationDeltas,
@@ -504,7 +504,7 @@ function readAffectedDocuments(db: DatabaseT, sourceTagId: number): FingerprintD
     ) source_documents ON source_documents.document_id = d.id
     ORDER BY d.id COLLATE BINARY
   `).all(sourceTagId) as DatabaseDocumentRow[]
-  if (documents.some((document) => isManagedDiaryPath(document.path))) {
+  if (documents.some((document) => !isNoteMetadataPath(document.path))) {
     throw new TagManagementError(
       'diary-private-metadata-unsupported',
       'tag operations are unavailable for managed Diary metadata',
@@ -757,7 +757,7 @@ export function listManagedTags(db: DatabaseT): ManagedTag[] {
     JOIN documents d ON d.id = dt.document_id
   `).all() as Array<{ tag_id: number; path: string }>
   for (const association of associations) {
-    if (!isManagedDiaryPath(association.path)) continue
+    if (isNoteMetadataPath(association.path)) continue
     managedCounts.set(association.tag_id, (managedCounts.get(association.tag_id) ?? 0) + 1)
   }
   return rows.flatMap((row) => {

@@ -6,6 +6,8 @@
  * response.  The observer reads a clone so each feature-specific parser keeps
  * ownership of the original response body.
  */
+import { attachInstanceGeneration, instanceGeneration, isInstanceApiRequest, observeInstanceGeneration } from './instance-generation'
+import { NUVYN_LEGACY_INSTANCE_GENERATION } from '../../shared/technicalNamespace'
 import { getDiaryCapability } from './diary-capability'
 import { NUVYN_DIARY_ACCESS_CAPABILITY_HEADER } from '../../shared/technicalNamespace'
 
@@ -128,13 +130,15 @@ async function fetchWithSessionObservation(
 ): Promise<Response> {
   const requestGeneration = captureAuthSessionGeneration()
   const observedDiaryCapability = getDiaryCapability()
+  const managedRequest = isInstanceApiRequest(input)
   let requestInput = input
   let requestInit = init
-  if (capability || includeDiaryTimeZone) {
+  if (capability || includeDiaryTimeZone || managedRequest && instanceGeneration !== NUVYN_LEGACY_INSTANCE_GENERATION) {
     const headers = new Headers(input instanceof Request ? input.headers : undefined)
     if (init?.headers) {
       new Headers(init.headers).forEach((value, name) => headers.set(name, value))
     }
+    if (managedRequest) attachInstanceGeneration(headers)
     if (capability) headers.set(NUVYN_DIARY_ACCESS_CAPABILITY_HEADER, capability)
     if (includeDiaryTimeZone) {
       let timeZone = 'UTC'
@@ -148,6 +152,7 @@ async function fetchWithSessionObservation(
     }
   }
   const response = requestInit === undefined ? await fetch(requestInput) : await fetch(requestInput, requestInit)
+  if (managedRequest && observeInstanceGeneration(response)) throw new Error('The instance changed; reload Nuvyn.')
   await observeAuthSessionResponse(response, requestGeneration)
   await observeDiaryAccessLockedResponse(response, requestGeneration, observedDiaryCapability)
   return response

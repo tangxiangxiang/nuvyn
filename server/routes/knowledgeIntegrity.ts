@@ -1,3 +1,4 @@
+import { instanceWriteBarrier } from '../migration/barrier.js'
 import { Hono } from 'hono'
 import { stream } from 'hono/streaming'
 import type { IntegrityScanEvent } from '../../shared/knowledgeIntegrity.js'
@@ -23,7 +24,7 @@ routes.post('/api/note/knowledge-integrity', (c) => {
   activeVaults.add(root)
   c.header('Content-Type', 'application/x-ndjson; charset=utf-8')
   c.header('X-Accel-Buffering', 'no')
-  return stream(c, async (out) => {
+  return stream(c, (out) => instanceWriteBarrier.track(async () => {
     const cancel = new AbortController()
     const abort = () => cancel.abort()
     out.onAbort(abort)
@@ -51,7 +52,7 @@ routes.post('/api/note/knowledge-integrity', (c) => {
       c.req.raw.signal.removeEventListener('abort', abort)
       activeVaults.delete(root)
     }
-  })
+  }))
 })
 
 export default routes

@@ -34,6 +34,8 @@ services:
       # container listener stays 0.0.0.0:3000; the default follows the host
       # published port so same-origin mutation checks work with NUVYN_PORT.
       NUVYN_PUBLIC_ORIGIN: ${NUVYN_PUBLIC_ORIGIN:-http://127.0.0.1:${NUVYN_PORT:-3000}}
+      NUVYN_STORAGE_LAYOUT: ${NUVYN_STORAGE_LAYOUT:-legacy}
+      NUVYN_MIGRATION_WORK_DIR: ${NUVYN_MIGRATION_WORK_DIR:-/app/migration/work}
       NUVYN_SETUP_TOKEN: ${NUVYN_SETUP_TOKEN:-}
       NUVYN_AUTH_REVOKE_SESSIONS_ON_START: ${NUVYN_AUTH_REVOKE_SESSIONS_ON_START:-0}
       # 容器内部需要监听所有接口,但宿主机端口默认只绑定 localhost。
@@ -53,6 +55,7 @@ services:
       GIT_AUTHOR_EMAIL: ${GIT_AUTHOR_EMAIL:-nuvyn@localhost}
 
     volumes:
+      - nuvyn-migration:/app/migration
       # SQLite 数据库 + WAL/SHM 走命名卷。Docker 自动管理权限,容器以 uid 1000
       # 跑也能写。这里不只是聊天记录,还包含 settings、加密凭据和应用元数据。
       - nuvyn-data:/app/data
@@ -119,3 +122,5 @@ volumes:
 #
 # 数据库用命名卷,不需要在宿主机创建目录 —— `docker compose up` 会自动建卷。
 # ---------------------------------------------------------------------------
+
+  nuvyn-migration:
