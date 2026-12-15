@@ -58,7 +58,9 @@ async function supervise() {
     while (!stopping) {
       const childEnv: NodeJS.ProcessEnv = { ...process.env }
       delete childEnv.NUVYN_DEV_ORIGINAL_RESET_ID
-      if (originalPathReset) {
+      delete childEnv.NUVYN_DEV_RESTORED_ID
+      if (originalPathReset?.outcome === 'restored') childEnv.NUVYN_DEV_RESTORED_ID = originalPathReset.id
+      else if (originalPathReset) {
         childEnv.NUVYN_DEV_ORIGINAL_RESET_ID = originalPathReset.id
         childEnv.NUVYN_SETUP_TOKEN = originalPathReset.token
       }

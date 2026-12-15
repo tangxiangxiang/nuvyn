@@ -52,7 +52,7 @@ function ownedSpeechCache(name: string, kind: 'directory' | 'file', users: Set<s
 
 /** Called under the exclusive source writer leases after shutdown. Resource
  * ownership is explicit; a portable export is not permission to delete. */
-export async function planInPlaceReset(source: ResetSource, signal: AbortSignal) {
+export async function planInPlaceReset(source: ResetSource, signal: AbortSignal, restore?: 'setup' | 'owner') {
   const { vault, data } = source
   requireMigration(vault === await realpath(vault) && data === await realpath(data)
     && await realpath(path.join(data, DB_NAME)) === path.join(data, DB_NAME), 'reset-storage-unsafe-path')
@@ -88,9 +88,14 @@ export async function planInPlaceReset(source: ResetSource, signal: AbortSignal)
       const pairing = await inspectStoragePairing(db, vault)
       const owner = db.prepare('SELECT owner_user_id FROM auth_instance WHERE id=1').pluck().get()
       const instance = readInstanceGeneration(db)
-      requireMigration(pairing.state === 'paired' && pairing.identity && typeof instance === 'string' && typeof owner === 'number',
+      requireMigration(pairing.state === 'paired' && pairing.identity && typeof instance === 'string' && (restore === 'setup' ? owner === undefined : typeof owner === 'number'),
         'reset-source-identity-invalid')
 
+      if (restore === 'setup') {
+        for (const table of ['users', 'documents', 'diary_days', 'boards', 'ledger_accounts', 'assets']) {
+          requireMigration(!db.prepare('SELECT 1 FROM ' + table + ' LIMIT 1').get(), 'restore-target-not-empty')
+        }
+      }
       type Resource = { size: number; sha256: string; physical?: [string, string, string] }
       const ownedVault = new Map<string, Resource | null>()
       const ownedData = new Map<string, Resource | null>()
@@ -125,11 +130,15 @@ export async function planInPlaceReset(source: ResetSource, signal: AbortSignal)
       for (const file of ownedVault.keys()) {
         for (let parent = path.posix.dirname(file); parent !== '.' && parent !== '.nuvyn'; parent = path.posix.dirname(parent)) vaultDirs.add(parent)
       }
-      return { pairing: pairing.identity.id, owner, instance, ownedVault, ownedData, vaultDirs, dataDirs, cacheUsers }
+      return { pairing: pairing.identity.id, owner: (owner ?? 0) as number, instance, ownedVault, ownedData, vaultDirs, dataDirs, cacheUsers }
     } finally { db.close() }
   })()
   const { pairing, owner, instance, ownedVault, ownedData, vaultDirs, dataDirs, cacheUsers } = declarations
   const trees = await Promise.all((['vault', 'data'] as const).map(store => captureOwnedResetTree(source[store], (name, kind) => {
+    if (restore && store === 'vault' && (name === '.gitignore' || name === '.gitattributes')) {
+      requireMigration(kind === 'file', 'reset-storage-unrecognized-entry')
+      return 'owned'
+    }
     if (retainResetPath(store, name, kind)) return 'retain'
     if (name === '.nuvyn' && kind === 'directory') return 'container'
     if (store === 'vault') {
@@ -163,6 +172,6 @@ export async function planInPlaceReset(source: ResetSource, signal: AbortSignal)
     }
   }
   const history = await validateHistoryAtVault(vault, trees[0]!.entries.map(entry => ({ ...entry, name: 'vault/' + entry.name })), signal)
-  requireMigration(history, 'reset-source-identity-invalid')
+  requireMigration(history || restore && !trees[0]!.entries.some(entry => entry.name === '.git'), 'reset-source-identity-invalid')
   return { pairing, owner, instance, history, vault: trees[0]!, data: trees[1]! }
 }

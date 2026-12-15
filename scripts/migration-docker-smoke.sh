@@ -290,8 +290,9 @@ docker exec "$session-restored" node --input-type=module -e '
 
 # Both web entry points exercise the real packaged launcher without a remote
 # network or access to Docker from the application container.
-for mode in setup owner; do
-  browser="$session-browser-$mode"
+for scenario in managed-setup managed-owner legacy-setup legacy-owner; do
+  mode=${scenario#*-}
+  browser="$session-browser-$scenario"
   browser_sessions+=("$browser")
   browser_mounts=()
   for spec in 'vault:/app/src/content' 'data:/app/data' 'migration:/app/migration'; do
@@ -303,7 +304,7 @@ for mode in setup owner; do
   docker run -d --name "$browser" --hostname "migration-browser-$mode" \
     --read-only --user 1000:1000 --tmpfs /tmp:rw,size=32m --network none --security-opt no-new-privileges \
     "${browser_mounts[@]}" --mount "type=volume,src=$session-work,dst=/home/node,readonly" "${target_env[@]}" \
-    -e NUVYN_SETUP_TOKEN=synthetic-migration-http-bootstrap-only "$image" >/dev/null
+    -e "NUVYN_STORAGE_LAYOUT=${scenario%-*}" -e NUVYN_SETUP_TOKEN=synthetic-migration-http-bootstrap-only "$image" >/dev/null
   wait_for_health "$browser"
   if ! docker exec -i "$browser" node --input-type=module - "$mode" < scripts/migration-browser-restore-http-smoke.mjs; then
     docker logs "$browser"

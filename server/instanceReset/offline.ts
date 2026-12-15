@@ -1,3 +1,4 @@
+import { checkInstallCapacity, installLocalRestore, loadLocalRestore } from '../migration/inPlaceRestore.js'
 import { openWindowsResetHandles } from './windowsDelete.js'
 import type { ResetTree } from './ownedTree.js'
 import { assertResetRoot, validateResetRemainder } from './ownedTree.js'
@@ -15,6 +16,7 @@ type OfflineScope = {
   vault: string
   data: string
   control: string
+  env?: NodeJS.ProcessEnv
   tokenFor: (id: string) => string
   sync: (directory: string) => Promise<void>
 }
@@ -40,6 +42,9 @@ export async function recoverInPlaceReset(scope: OfflineScope, signal: AbortSign
         }
       }
     }
+    const candidate = approved.restore && initial.phase !== 'completed'
+      ? await loadLocalRestore(scope, initial.id, approved.restore.digest, signal) : undefined
+    if (candidate && initial.phase === 'authorized') await checkInstallCapacity(scope, candidate.manifest)
     const cursor = async () => {
       const value = journal.read()
       requireMigration(value && value.id === initial.id && value.digest === initial.digest, 'reset-intent-invalid')
@@ -49,7 +54,9 @@ export async function recoverInPlaceReset(scope: OfflineScope, signal: AbortSign
     const validate = async (pin = false) => {
       const result = []
       for (const type of ['vault', 'data'] as const) {
-        result.push(await validateResetRemainder(approved[type], (name, kind) => retainResetPath(type, name, kind),
+        result.push(await validateResetRemainder(approved[type], (name, kind) =>
+          !(approved.restore && type === 'vault' && (name === '.gitignore' || name === '.gitattributes'))
+          && retainResetPath(type, name, kind),
           signal, pin ? handles : undefined))
       }
       return result
@@ -73,10 +80,16 @@ export async function recoverInPlaceReset(scope: OfflineScope, signal: AbortSign
       },
       async initializeOriginalPaths() {
         await Promise.all([approved.vault, approved.data].map(assertResetRoot))
-        await initializeOriginalResetPaths(job)
+        if (approved.restore) {
+          requireMigration(candidate, 'restore-confirmation-invalid')
+          await installLocalRestore(scope, candidate, initial.id, signal, handles, interrupt)
+        } else await initializeOriginalResetPaths(job)
       },
       async verifyFresh() {
-        await verifyFreshResetPaths(job)
+        if (!approved.restore) await verifyFreshResetPaths(job)
+        else if (initial.phase === 'verified' && candidate) {
+          await installLocalRestore(scope, candidate, initial.id, signal, handles, interrupt)
+        }
       },
       async advance(expected, next) {
         journal.advance(expected, next)

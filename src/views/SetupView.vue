@@ -18,7 +18,7 @@ const { t } = useI18n()
 const bootstrapToken = ref('')
 const importMode = ref(false)
 const manualToken = ref(false)
-const needsToken = computed(() => importMode.value || manualToken.value || !auth.setupAuthorized.value)
+const needsToken = computed(() => manualToken.value || !auth.setupAuthorized.value)
 const username = ref('')
 const password = ref('')
 const confirmPassword = ref('')
@@ -135,7 +135,7 @@ onMounted(() => tokenInput.value?.focus())
         />
         <p id="setup-token-help" class="auth-help">{{ t('auth.bootstrap_token_help') }}</p>
       </div>
-      <SetupInstanceMigration v-if="importMode" :bootstrap-token="bootstrapToken" />
+      <SetupInstanceMigration v-if="importMode" :bootstrap-token="bootstrapToken" :handoff="!needsToken" @require-token="manualToken = true" />
       <form v-else id="setup-owner-form" class="auth-form" :aria-busy="auth.submitting.value" @submit.prevent="submit">
         <div class="auth-field">
           <label for="setup-username">{{ t('auth.username') }}</label>

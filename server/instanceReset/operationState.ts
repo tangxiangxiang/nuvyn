@@ -9,14 +9,16 @@ const digest = /^[a-f0-9]{64}$/
 const id = (value: unknown): value is [string, string, string] => Array.isArray(value)
   && value.length === 3 && value.every(field => typeof field === 'string' && /^\d+$/.test(field))
 
-type Stored = { pairing: string; history: string; instance: string; owner: number; vault: ResetTree; data: ResetTree }
+type Stored = { restore?: import('./authorization.js').RestoreGrant; pairing: string; history: string | null; instance: string; owner: number; vault: ResetTree; data: ResetTree }
 
 export function initResetOperation(payload: string, configured: { vault: string; data: string; control: string }): Stored {
   let result: Partial<Stored> | undefined
   try { result = JSON.parse(payload) }
   catch { requireMigration(false, 'reset-intent-invalid') }
   requireMigration(result && typeof result.pairing === 'string' && uuid.test(result.pairing)
-    && typeof result.history === 'string' && uuid.test(result.history)
+    && (result.restore === undefined || result.restore && ['setup', 'owner'].includes(result.restore.mode)
+      && digest.test(result.restore.digest))
+    && (result.restore && result.history === null || typeof result.history === 'string' && uuid.test(result.history))
     && typeof result.instance === 'string' && result.instance.length > 0 && result.instance.length <= 128
     && Number.isSafeInteger(result.owner), 'reset-intent-invalid')
   separateRoots(configured.vault, configured.data)

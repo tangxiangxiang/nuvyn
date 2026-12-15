@@ -21,7 +21,7 @@ type Initialize = {
   data: string
   control: string
   token: string
-  previous: { pairing: string; history: string; instance: string }
+  previous: { pairing: string; history: string | null; instance: string }
   /** Flush the application directory on supported platforms. */
   sync: (directory: string) => Promise<void>
 }

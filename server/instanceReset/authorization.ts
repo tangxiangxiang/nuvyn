@@ -12,7 +12,8 @@ import { planInPlaceReset } from './plan.js'
 import { resetControlPath } from './paths.js'
 
 type Scope = { vault: string; data: string; checkout: string; env: NodeJS.ProcessEnv }
-type Grant = { type: 'authorization'; scope: string[]; owner: number; instance: string; proof: string; at: number }
+export type RestoreGrant = { mode: 'setup' | 'owner'; digest: string }
+type Grant = { restore?: RestoreGrant; type: 'authorization'; scope: string[]; owner: number; instance: string; proof: string; at: number }
 
 const roots = ({ vault, data }: Scope) => [vault, data]
 const ownerOf = (db: Database.Database) => db.prepare('SELECT owner_user_id FROM auth_instance WHERE id=1').pluck().get()
@@ -27,29 +28,31 @@ function readGrant(body: string, scope: Scope): Grant | undefined {
     && Number.isSafeInteger(grant.owner) && typeof grant.instance === 'string'
     && typeof grant.proof === 'string' && /^[a-f0-9]{64}$/.test(grant.proof)
     && Number.isSafeInteger(grant.at), 'reset-intent-invalid')
+  if (grant.restore !== undefined) requireMigration(grant.restore && ['setup', 'owner'].includes(grant.restore.mode)
+    && /^[a-f0-9]{64}$/.test(grant.restore.digest), 'restore-confirmation-invalid')
   return grant as Grant
 }
 
 /** Invoke only inside the serving Owner request's write barrier, after the
  * browser has proved it received its recovery capability. No raw tokens. */
-export async function persistResetAuthorization(scope: Scope, db: Database.Database, input: { id: string; owner: number },
+export async function persistResetAuthorization(scope: Scope, db: Database.Database, input: { id: string; owner: number; restore?: RestoreGrant },
   checkLiveAuthorization: () => void, signal: AbortSignal) {
   checkLiveAuthorization()
-  requireMigration(ownerOf(db) === input.owner, 'auth-session-required')
+  requireMigration(ownerOf(db) === (input.restore?.mode === 'setup' ? undefined : input.owner), 'auth-session-required')
   const instance = readInstanceGeneration(db)
   const control = await prepareResetControl(scope.data)
   const key = servingMasterKeySource(scope, scope.env, scope.checkout)
   // Identify blockers before committing an irreversible intent. The offline
   // launcher independently repeats both checks after the process has exited.
   await planInPlaceReset({ ...scope, externalKey: scope.env.NUVYN_MASTER_KEY_FILE,
-    historicalInternalKey: key.historicalMasterKeyFile }, signal)
+    historicalInternalKey: key.historicalMasterKeyFile }, signal, input.restore?.mode)
   const proof = await captureResetSourceProof({ ...scope, ...key }, db, signal)
   const journal = (await openResetJournal(control, true))!
   try {
     checkLiveAuthorization()
     signal.throwIfAborted()
     journal.begin(input.id, JSON.stringify({
-      type: 'authorization', scope: roots(scope), owner: input.owner, instance, proof, at: Date.now(),
+      type: 'authorization', restore: input.restore, scope: roots(scope), owner: input.owner, instance, proof, at: Date.now(),
     } satisfies Grant))
   } finally { journal.close() }
 }
@@ -76,7 +79,7 @@ export async function materializeResetAuthorization(scope: Scope, signal: AbortS
       const db = new Database(file, { readonly: true, fileMustExist: true })
       try {
         db.pragma('trusted_schema = OFF')
-        requireMigration(ownerOf(db) === grant.owner && readInstanceGeneration(db) === grant.instance,
+        requireMigration(ownerOf(db) === (grant.restore?.mode === 'setup' ? undefined : grant.owner) && readInstanceGeneration(db) === grant.instance,
           'reset-source-identity-invalid')
         requireMigration(await captureResetSourceProof({ ...scope, ...key }, db, signal) === grant.proof,
           'reset-source-changed')
@@ -84,11 +87,11 @@ export async function materializeResetAuthorization(scope: Scope, signal: AbortS
     }
     await verify()
     const plan = await planInPlaceReset({ ...scope, externalKey: scope.env.NUVYN_MASTER_KEY_FILE,
-      historicalInternalKey: key.historicalMasterKeyFile }, signal)
+      historicalInternalKey: key.historicalMasterKeyFile }, signal, grant.restore?.mode)
     requireMigration(plan.owner === grant.owner && plan.instance === grant.instance, 'reset-source-identity-invalid')
     await verify()
     signal.throwIfAborted()
-    journal.sealPlan(row, JSON.stringify({ ...plan, authorizedAt: grant.at }))
+    journal.sealPlan(row, JSON.stringify({ ...plan, restore: grant.restore, authorizedAt: grant.at }))
     return journal.read()
   } finally { journal.close() }
 }

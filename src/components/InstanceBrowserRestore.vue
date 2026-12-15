@@ -4,7 +4,8 @@ import { NButton, NCheckbox, NInput } from 'naive-ui'
 import { useI18n } from '../composables/useI18n'
 import { cancelRestore, confirmRestore, InstanceMigrationError, prepareBrowserRestore, readRestoreStatus, type RestoreReview } from '../lib/instance-migration'
 
-const props = defineProps<{ bootstrapToken?: string }>()
+const props = defineProps<{ bootstrapToken?: string; handoff?: boolean }>()
+const emit = defineEmits<{ 'require-token': [] }>()
 const { t } = useI18n()
 const isSetup = computed(() => props.bootstrapToken !== undefined)
 const prefix = computed(() => isSetup.value ? 'setup-restore' : 'owner-restore')
@@ -27,7 +28,7 @@ let reviewToken: string | undefined
 function errorMessage(error: unknown) {
   switch (error instanceof InstanceMigrationError ? error.code : '') {
     case 'invalid-credentials': return t('migration.owner_invalid')
-    case 'bootstrap-invalid': return t('auth.bootstrap_invalid')
+    case 'bootstrap-invalid': emit('require-token'); return t('auth.bootstrap_invalid')
     case 'already-initialized': return t('auth.already_initialized')
     case 'auth-rate-limited': return t('auth.rate_limited_generic')
     case 'package-authentication-failed': return t('migration.setup_authentication_failed')
@@ -46,7 +47,7 @@ function errorMessage(error: unknown) {
 function chooseFile(event: Event) { file.value = (event.target as HTMLInputElement).files?.[0]; error.value = '' }
 
 async function prepare() {
-  if (state.value !== 'choose' || !file.value || (isSetup.value && !props.bootstrapToken)) return
+  if (state.value !== 'choose' || !file.value || (isSetup.value && !props.handoff && !props.bootstrapToken)) return
   if ([...packagePassword.value].length < 12 || new TextEncoder().encode(packagePassword.value).byteLength > 1024) {
     error.value = t('migration.setup_password_rule')
     return
@@ -90,6 +91,7 @@ async function checkResult(request: AbortController, id: string) {
     if (result === 'restored') {
       review.value = undefined
       state.value = 'restored'
+      window.location.replace('/login')
       return
     }
     if (result) {
@@ -121,7 +123,7 @@ async function confirm() {
       if (request.signal.aborted) return
       if (cause instanceof InstanceMigrationError && cause.code !== 'unavailable') {
         error.value = errorMessage(cause)
-        if (cause.code === 'migration-job-not-found') { disposeReview(); state.value = 'choose' }
+        if (cause.code === 'migration-job-not-found' || cause.code === 'bootstrap-invalid') { disposeReview(); state.value = 'choose' }
         else state.value = 'review'
         return
       }
@@ -154,7 +156,7 @@ onBeforeUnmount(() => {
         :input-props="{ id: `${prefix}-package`, autocomplete: 'off', required: true }" />
       <div class="browser-restore-actions">
         <NButton type="primary" attr-type="submit" :loading="state === 'uploading'"
-          :disabled="state === 'uploading' || !file || !packagePassword || (isSetup && !bootstrapToken)">
+          :disabled="state === 'uploading' || !file || !packagePassword || (isSetup && !handoff && !bootstrapToken)">
           {{ t('migration.setup_verify') }}
         </NButton>
         <NButton v-if="state === 'uploading'" @click="cancel">{{ t('migration.cancel') }}</NButton>
@@ -163,6 +165,7 @@ onBeforeUnmount(() => {
     <form v-else-if="(state === 'review' || state === 'confirming') && review?.completeness === 'complete' && review.pairing !== 'unpaired'"
       :aria-busy="state === 'confirming'" @submit.prevent="confirm">
       <p role="status">{{ t('migration.restore_verified', { date: new Date(review!.snapshotAt).toLocaleString(), schema: review!.schemaVersion }) }}</p>
+      <p v-if="review?.inPlace">{{ t('migration.restore_forward') }}</p>
       <p>{{ t(isSetup ? 'migration.restore_confirm_setup' : 'migration.restore_confirm_owner') }}</p>
       <template v-if="!isSetup">
         <label :for="`${prefix}-owner`">{{ t('migration.owner_password') }}</label>

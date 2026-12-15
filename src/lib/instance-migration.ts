@@ -220,7 +220,7 @@ export async function checkSetupPackage(file: File, bootstrapToken: string, pack
   return packageVerification(result)
 }
 
-export type RestoreReview = PackageVerification & { id: string; snapshotAt: string; schemaVersion: number }
+export type RestoreReview = PackageVerification & { inPlace?: boolean; id: string; snapshotAt: string; schemaVersion: number }
 type RestoreOutcome = 'restored' | 'rolled-back' | 'failed'
 type RestoreMode = { setupToken: string } | { setupToken?: undefined }
 
@@ -232,7 +232,7 @@ async function restoreRequest(mode: RestoreMode, init: RequestInit) {
   const headers = new Headers(init.headers)
   if (mode.setupToken === undefined) return authFetch(restorePath(mode), { ...init, headers })
   if (init.method && init.method !== 'GET') headers.set('X-Nuvyn-Setup-Token', encodeURIComponent(mode.setupToken))
-  return fetch(restorePath(mode), { ...init, headers, credentials: 'omit' })
+  return fetch(restorePath(mode), { ...init, headers, credentials: mode.setupToken ? 'omit' : 'same-origin' })
 }
 
 export async function getBrowserRestoreAvailability(mode: RestoreMode, signal: AbortSignal) {
@@ -250,7 +250,7 @@ export async function prepareBrowserRestore(mode: RestoreMode, file: File, passw
   const review = await response.json()
   if (review.result !== 'package-verified' || typeof review.id !== 'string'
     || !Number.isFinite(Date.parse(review.snapshotAt)) || !Number.isInteger(review.schemaVersion)) throw new InstanceMigrationError('unavailable')
-  return { ...packageVerification(review), id: review.id, snapshotAt: review.snapshotAt, schemaVersion: review.schemaVersion }
+  return { ...packageVerification(review), ...(review.inPlace === true ? { inPlace: true } : {}), id: review.id, snapshotAt: review.snapshotAt, schemaVersion: review.schemaVersion }
 }
 
 export async function confirmRestore(mode: RestoreMode, id: string, ownerPassword: string, signal: AbortSignal): Promise<void> {

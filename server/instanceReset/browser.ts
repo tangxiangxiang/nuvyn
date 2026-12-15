@@ -4,7 +4,7 @@ import type { AuthRuntime } from '../auth/runtime.js'
 import { findSessionById } from '../auth/session.js'
 import { instanceWriteBarrier } from '../migration/barrier.js'
 import { MigrationError, requireMigration } from '../migration/errors.js'
-import { MIGRATION_OWNER_RESET_PATH } from '../../shared/instanceMigration.js'
+import { MIGRATION_OWNER_RESET_PATH, MIGRATION_SETUP_RESTORE_PATH } from '../../shared/instanceMigration.js'
 import type { Context } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { deriveResetCapability, matchesResetCapability, prepareResetControl, RESET_HANDOFF_TTL } from './control.js'
@@ -79,6 +79,7 @@ export async function handleInPlaceReset(c: Context, auth: AuthRuntime, owner: O
     })
     setCookie(c, cookie, proof, { ...cookieOptions, path: MIGRATION_OWNER_RESET_PATH })
     setCookie(c, cookie, proof, { ...cookieOptions, path: '/api/auth' })
+    setCookie(c, cookie, proof, { ...cookieOptions, path: MIGRATION_SETUP_RESTORE_PATH })
     return c.json({ id, result: 'reset-prepared' }, 201)
   }
   requireMigration(c.req.method === 'PUT', 'reset-invalid-request')
@@ -141,5 +142,6 @@ export async function inPlaceResetSetupToken(c: Context, auth: AuthRuntime, stri
 }
 
 export function clearInPlaceSetupCookie(c: Context, auth: AuthRuntime) {
+  deleteCookie(c, cookie, { path: MIGRATION_SETUP_RESTORE_PATH, secure: auth.config.cookie.secure, httpOnly: true, sameSite: 'Strict' })
   deleteCookie(c, cookie, { path: '/api/auth', secure: auth.config.cookie.secure, httpOnly: true, sameSite: 'Strict' })
 }

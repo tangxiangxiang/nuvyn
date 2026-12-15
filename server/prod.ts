@@ -145,7 +145,7 @@ try {
   initializeAuthRuntime({
     db: getDb(),
     config: loadAuthConfig({ ...process.env, NUVYN_PUBLIC_ORIGIN: AUTH_ORIGIN }),
-    env: inPlaceReset ? { ...process.env, NUVYN_SETUP_TOKEN: inPlaceReset.token } : process.env,
+    env: inPlaceReset?.outcome === 'reset' ? { ...process.env, NUVYN_SETUP_TOKEN: inPlaceReset.token } : process.env,
   })
 
   // Reconcile operations interrupted by a previous crash (kill -9, power
@@ -217,8 +217,10 @@ try {
     })
   }
   if (managedRestore) startBrowserRestore({ ...managedRestore, targetKeyEnv, restart: restartForMaintenance }, restoreResult)
+  else if (!managedStorage && process.send) startBrowserRestore({ local: true, target: resetScope, restart: restartForMaintenance },
+    inPlaceReset?.outcome === 'restored' ? inPlaceReset : undefined)
   if (process.send) unbindInPlaceReset = bindInPlaceReset({
-    ...resetScope, result: inPlaceReset?.id,
+    ...resetScope, result: inPlaceReset?.outcome === 'reset' ? inPlaceReset.id : undefined,
     async availability() {
       requireMigration(!browserRestoreInProgress(), 'migration-job-busy')
       requireMigration(await realpath(CONTENT_DIR) === CONTENT_DIR && await realpath(getDataDir()) === getDataDir(),

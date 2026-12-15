@@ -1,6 +1,7 @@
-import { lstat, realpath } from 'node:fs/promises'
+import { lstat, realpath, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { readCanonicalEnv } from '../env.js'
+import { cleanLocalRestores } from '../migration/inPlaceRestore.js'
 import { DB_NAME } from '../migration/database.js'
 import { requireMigration } from '../migration/errors.js'
 import { acquireInstanceWriterOwnership } from '../vaultWriterOwnership.js'
@@ -34,19 +35,32 @@ export async function refuseIncompleteInPlaceReset(data: string) {
  * Do not prepare or initialize directories for a normal fresh dev startup. */
 export async function recoverResetForLauncher(scope: ResetRuntimeScope, signal: AbortSignal, interrupt?: (point: string) => Promise<void>) {
   const control = resetControlPath(scope.data)
-  if (!await inspectResetJournal(control)) return
+  if (!await inspectResetJournal(control)) {
+    const names = await readdir(control).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+      return [] as string[]
+    })
+    if (!names.some(name => name.startsWith('restore-'))) return
+  }
   for (const directory of [scope.vault, scope.data]) requireMigration((await lstat(directory)).isDirectory()
     && await realpath(directory) === directory, 'reset-storage-identity-changed')
   const leases = await acquireInstanceWriterOwnership(scope.vault, scope.data)
   try {
     const state = await materializeResetAuthorization(scope, signal)
-    if (!state) return
+    if (!state) {
+      await cleanLocalRestores(control)
+      return
+    }
     const token = await deriveResetCapability(control, state.id, 'setup')
     const result = await recoverInPlaceReset({ ...scope, control, tokenFor: id => {
       requireMigration(id === state.id, 'reset-intent-invalid')
       return token
     }, sync: syncResetDirectory }, signal, interrupt)
     requireMigration(result?.phase === 'completed', 'reset-forward-recovery-required')
-    return { id: result.id, token }
+    await cleanLocalRestores(control)
+    if (JSON.parse(state.payload).restore) {
+      return { id: result.id, outcome: 'restored' as const }
+    }
+    return { id: result.id, token, outcome: 'reset' as const }
   } finally { requireMigration(await leases.release(), 'source-ownership-release-failed') }
 }

@@ -58,6 +58,11 @@ public static class ResetHandles {
 
   static void Execute(string[] fields) {
     string name = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(fields[1]));
+    if (fields[0] == "release") {
+      parents[name].Dispose();
+      parents.Remove(name);
+      return;
+    }
     if (fields[0] == "remove") {
       var target = targets[name];
       var info = Inspect(target, fields[2] == "directory");
@@ -134,6 +139,7 @@ export function openWindowsResetHandles(signal: AbortSignal) {
     pin: (target: string, entry: ResetTree['entries'][number]) =>
       entry.kind === 'file' ? send('file', target, [...entry.id, entry.size, entry.sha256])
         : entry.retain ? send('keep', target, entry.id) : send('directory', target, entry.id),
+    release: (target: string) => send('release', target, []),
     remove: (target: string, kind: string) => send('remove', target, [kind]),
     async close() {
       signal.removeEventListener('abort', stop)

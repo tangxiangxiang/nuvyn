@@ -81,7 +81,7 @@ async function loadSecret(control: string, create = false) {
   } finally { await fd.close() }
 }
 
-export async function deriveResetCapability(control: string, id: string, purpose: 'receipt' | 'setup') {
+export async function deriveResetCapability(control: string, id: string, purpose: 'receipt' | 'setup' | 'restore-workspace') {
   await verifyResetControl(control)
   const secret = await loadSecret(control)
   try { return createHmac('sha256', secret).update(JSON.stringify(['nuvyn-in-place-reset-1', purpose, id])).digest('base64url') }

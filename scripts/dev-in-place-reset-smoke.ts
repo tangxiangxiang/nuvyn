@@ -26,7 +26,7 @@ import { repairInheritedStorageAccess } from './repair-reset-storage.js'
 import { resetControlPath } from '../server/instanceReset/paths.js'
 import { DEV_STOP, DEV_RESET_TEST_BARRIER } from '../server/devSupervisorLifecycle.js'
 import { ensureRepo } from '../server/history/repo.js'
-import { MIGRATION_EXPORT_PATH, MIGRATION_OWNER_RESET_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_SETUP_PATH } from '../shared/instanceMigration.js'
+import { MIGRATION_EXPORT_PATH, MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH, MIGRATION_OWNER_RESET_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_SETUP_PATH } from '../shared/instanceMigration.js'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 // A normal Windows checkout inherits from the user's profile. Hosted runner
@@ -70,7 +70,7 @@ function start(storage = { vault, data }, interrupt?: string, appRoot = apiRoot)
   return record
 }
 async function awaitState(app: ReturnType<typeof start>, check: () => Promise<boolean>) {
-  for (let i = 0; i < 180; i++) {
+  for (let i = 0; i < 400; i++) {
     if (await check().catch(() => false)) return
     if (app.child.exitCode !== null) throw new Error(app.logs())
     await delay(150)
@@ -79,7 +79,7 @@ async function awaitState(app: ReturnType<typeof start>, check: () => Promise<bo
 }
 const req = (target: string, init?: RequestInit) => fetch(origin + target, {
   // Complete export includes real scrypt, SQLite and Git work on hosted runners.
-  ...init, signal: AbortSignal.timeout(target === MIGRATION_OWNER_RESET_PATH ? 125_000
+  ...init, signal: AbortSignal.timeout(target.endsWith('restore') || target === MIGRATION_OWNER_RESET_PATH ? 125_000
     : target === MIGRATION_EXPORT_PATH || target === MIGRATION_SETUP_PATH ? 60_000 : 6000),
 })
 const json = (value: object, headers: Record<string, string> = {}): RequestInit =>
@@ -467,13 +467,35 @@ try {
     })
     assert.equal(verified.status, 200, await verified.clone().text())
     assert.equal((await verified.json()).completeness, 'complete')
-    step = 'create the new Owner via browser handoff'
-    await page.locator('#setup-username').fill('fresh-owner')
-    await page.locator('#setup-password').fill(password)
-    await page.locator('#setup-confirm-password').fill(password)
-    await page.locator('#setup-owner-form button[type=submit]').click()
-    await page.getByTestId('account-button').waitFor()
-    assert.ok(!(await page.context().cookies()).some(entry => entry.name === 'nuvyn-in-place-reset-receipt' && entry.path === '/api/auth'))
+    if (process.argv.includes('--web-import')) {
+      step = 'browser Setup import with reset handoff'
+      await page.getByRole('button', { name: /从迁移包导入|Import from a migration package/ }).click()
+      await page.locator('#setup-restore-file').setInputFiles(first.filename)
+      assert.equal(await page.locator('#setup-token').count(), 0)
+      await page.locator('#setup-restore-package').fill(packagePassword)
+      const form = page.locator('.browser-restore form')
+      await form.locator('button[type=submit]').click()
+      await form.getByRole('checkbox').check()
+      const response = page.waitForResponse(r => r.url().endsWith(MIGRATION_SETUP_RESTORE_PATH) && r.request().method() === 'PUT')
+      await form.locator('button[type=submit]').click()
+      assert.equal((await response).status(), 202)
+      await page.waitForURL(url => url.origin === origin && url.pathname === '/login', { timeout: 90_000 })
+      await page.locator('#login-username').fill('old-owner')
+      await page.locator('#login-password').fill(password)
+      await page.locator('.auth-submit').click()
+      await page.getByTestId('account-button').waitFor()
+      assert.equal((await lstat(vault, { bigint: true })).ino, vaultIdentity)
+      assert.equal((await lstat(data, { bigint: true })).ino, dataIdentity)
+      console.log('IMPORT_BROWSER_OK')
+    } else {
+      step = 'create the new Owner via browser handoff'
+      await page.locator('#setup-username').fill('fresh-owner')
+      await page.locator('#setup-password').fill(password)
+      await page.locator('#setup-confirm-password').fill(password)
+      await page.locator('#setup-owner-form button[type=submit]').click()
+      await page.getByTestId('account-button').waitFor()
+      assert.ok(!(await page.context().cookies()).some(entry => entry.name === 'nuvyn-in-place-reset-receipt' && entry.path === '/api/auth'))
+    }
   } else {
     const installed = await req('/api/auth/setup', json({ bootstrapToken: '', username: 'fresh-owner', password }, { Cookie: receipt! }))
     assert.equal(installed.status, 201, await installed.clone().text())
@@ -487,6 +509,66 @@ try {
     assert.notEqual((await req('/api/auth/status', { headers: { Cookie: repeated.receipt } })).headers.get('X-Nuvyn-Instance-Generation'), repeated.generation)
     assert.equal((await lstat(vault, { bigint: true })).ino, vaultIdentity)
     assert.equal((await lstat(data, { bigint: true })).ino, dataIdentity)
+  }
+  if (process.argv.includes('--import')) {
+    await stop(app)
+    app = start(undefined, 'installed:vault')
+    await awaitState(app, async () => (await req('/api/health')).ok)
+    const importPackage = async (cookie?: string, fresh?: { vault: string; data: string }) => {
+      step = cookie ? 'owner import' : 'setup import'
+      const endpoint = cookie ? MIGRATION_OWNER_RESTORE_PATH : MIGRATION_SETUP_RESTORE_PATH
+      const headers: Record<string, string> = { Origin: origin }
+      if (cookie) {
+        headers.Cookie = cookie
+        headers['X-Nuvyn-Instance-Generation'] = (await req('/api/auth/status', { headers })).headers.get('X-Nuvyn-Instance-Generation')!
+      } else headers['X-Nuvyn-Setup-Token'] = fresh ? token : await pendingResetSetup(data)
+      const available = await req(endpoint, { headers })
+      assert.ok((await available.json()).enabled)
+      const uploaded = await req(endpoint, { method: 'POST', body: await readFile(first.filename), headers: {
+        ...headers, 'Content-Type': 'application/octet-stream', 'X-Nuvyn-Package-Password': packagePassword,
+      } })
+      assert.equal(uploaded.status, 200, await uploaded.clone().text())
+      const review = await uploaded.json()
+      headers['X-Nuvyn-Restore-Id'] = review.id
+      const apply = (ownerPassword: string) => req(endpoint, { ...json({
+        confirmReplacement: true, externalWritersPaused: true, ownerPassword,
+      }, headers), method: 'PUT' })
+      if (cookie) assert.equal((await apply('incorrect')).status, 401)
+      const active = app
+      const interrupted = new Promise<void>(resolve => active.child.on('message', (m: {point?: string}) => {
+        if (m.point === (cookie ? 'installed:database' : 'installed:vault')) resolve()
+      }))
+      const accepted = await apply(cookie ? password : '')
+      assert.equal(accepted.status, 202, await accepted.clone().text())
+      if (!fresh) {
+        await Promise.race([interrupted, delay(60_000, undefined, { ref: false }).then(() => { throw Error(active.logs()) })])
+        active.child.kill('SIGKILL')
+        await active.exit
+        app = start()
+      }
+      await awaitState(app, async () => {
+        const result = await req(MIGRATION_RESTORE_STATUS_PATH, { headers: { 'X-Nuvyn-Restore-Id': review.id } })
+        return result.ok && (await result.json()).result === 'restored'
+      })
+      assert.equal((await (await req('/api/auth/status', { headers: { Cookie: cookie ?? session } })).json()).authenticated, false)
+      const signedIn = await req('/api/auth/login', json({ username: 'old-owner', password }))
+      assert.equal(signedIn.status, 200)
+      assert.equal((await lstat(vault, { bigint: true })).ino, vaultIdentity)
+      assert.equal((await lstat(data, { bigint: true })).ino, dataIdentity)
+      assert.match(await (await req('/api/tree', { headers: { Cookie: auth(signedIn) } })).text(), /reset-fixture/)
+      return auth(signedIn)
+    }
+    const restoredSession = await importPackage()
+    await stop(app)
+    app = start(undefined, 'installed:database')
+    await awaitState(app, async () => (await req('/api/health')).ok)
+    await importPackage(restoredSession)
+    await stop(app)
+    const fresh = { vault: path.join(root, 'blank-vault'), data: path.join(root, 'blank-data') }
+    app = start(fresh)
+    await awaitState(app, async () => (await req('/api/health')).ok)
+    await importPackage(undefined, fresh)
+    console.log('IMPORT_SETUP_RECOVERY_AND_OWNER_OK')
   }
   step = 'restore and independently verify a fresh export'
   await stop(app)

@@ -5,7 +5,8 @@ import { useI18n } from '../composables/useI18n'
 import InstanceBrowserRestore from './InstanceBrowserRestore.vue'
 import { checkSetupPackage, getBrowserRestoreAvailability, InstanceMigrationError, type PackageVerification } from '../lib/instance-migration'
 
-defineProps<{ bootstrapToken: string }>()
+const props = defineProps<{ bootstrapToken: string; handoff?: boolean }>()
+const emit = defineEmits<{ 'require-token': [] }>()
 const { t } = useI18n()
 const file = ref<File>()
 const password = ref('')
@@ -25,6 +26,7 @@ onMounted(async () => {
   try {
     managed.value = (await getBrowserRestoreAvailability({ setupToken: '' }, lifetime.signal)).enabled
   } catch { if (!lifetime.signal.aborted) managed.value = false }
+  if (managed.value === false && props.handoff) emit('require-token')
 })
 
 function chooseFile(event: Event) {
@@ -72,7 +74,7 @@ onBeforeUnmount(() => { lifetime.abort(); active?.abort() })
 </script>
 
 <template>
-  <InstanceBrowserRestore v-if="managed" :bootstrap-token="bootstrapToken" />
+  <InstanceBrowserRestore v-if="managed" :bootstrap-token="bootstrapToken" :handoff="handoff" @require-token="emit('require-token')" />
   <form v-else-if="managed === false" class="auth-form migration-setup" :aria-busy="busy" @submit.prevent="verify(bootstrapToken)">
     <p class="auth-help">{{ t('migration.setup_description') }}</p>
     <div class="auth-field">

@@ -1,9 +1,13 @@
+import { persistResetAuthorization } from '../instanceReset/authorization.js'
+import type { ResetRuntimeScope } from '../instanceReset/runtime.js'
+import { resetControlPath } from '../instanceReset/paths.js'
+import { checkInstallCapacity, loadLocalRestore, preflightLocalRestore, reserveLocalRestore, stageLocalRestore } from './inPlaceRestore.js'
 import { isPartialManifest } from './package.js'
 import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import { Hono } from 'hono'
 import { MIGRATION_OWNER_RESTORE_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_SETUP_RESTORE_PATH } from '../../shared/instanceMigration.js'
-import { inPlaceResetOutcome } from '../instanceReset/browser.js'
+import { inPlaceResetOutcome, inPlaceResetSetupToken } from '../instanceReset/browser.js'
 import { readBoundedBody } from '../apiBody.js'
 import { checkCsrfHeaders } from '../auth/csrf.js'
 import { getAuthRuntime } from '../auth/runtime.js'
@@ -21,11 +25,14 @@ import { receivePackage, shortSecret } from './setupPackage.js'
 
 type Variables = { authSessionId: number; authUser: { id: number } }
 type RestoreConfiguration = { vault: string; data: string; control: string }
-type Deps = { workDir: string; target: RestoreConfiguration; targetKeyEnv: RestoreKeyEnvironment; restart: () => void }
+type Deps = ({ local?: false; workDir: string; target: RestoreConfiguration; targetKeyEnv: RestoreKeyEnvironment }
+  | { local: true; target: ResetRuntimeScope }) & { restart: (id: string) => void }
 type Job = {
   id: string; identity: string; state: 'uploading' | 'ready' | 'confirming' | 'confirmed'
   completeness?: 'complete' | 'partial'
   cancel: AbortController; reserved?: Awaited<ReturnType<typeof reserveBrowserRestore>>
+  local?: Awaited<ReturnType<typeof reserveLocalRestore>>
+  digest?: string
   packageId?: string; timer?: NodeJS.Timeout; done?: Promise<void>
 }
 
@@ -44,9 +51,10 @@ export function startBrowserRestore(deps: Deps, result?: BrowserRestoreResult) {
 
 async function finish(job: Job, remove: boolean) {
   clearInterval(job.timer)
-  try { if (remove) await job.reserved?.workspace.clean() }
+  const workspace = job.local ?? job.reserved?.workspace
+  try { if (remove) await workspace?.clean() }
   finally {
-    try { await job.reserved?.workspace.release() }
+    try { await workspace?.release() }
     finally { if (current === job) current = undefined }
   }
 }
@@ -78,6 +86,7 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
     const deps = configuration
     const auth = getAuthRuntime()
     if (!deps || !auth || (fresh && auth.service.ownerExists())) return c.json({ enabled: false })
+    if (deps.local) return c.json({ enabled: true, retainedRollback: false })
     const retainedRollback = await cutoverJournalExists(deps.target.control).catch(() => true)
     const usable = !retainedRollback && await checkBrowserRestorePaths(deps.target, deps.workDir).then(() => true, () => false)
     return c.json({ enabled: usable, retainedRollback })
@@ -106,7 +115,10 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
 
     try {
       requireMigration(authorized(), fresh ? 'already-initialized' : 'auth-session-required')
-      if (fresh) auth.service.authorizeSetupPackage(shortSecret(request.headers, 'X-Nuvyn-Setup-Token', 256))
+      if (fresh) {
+        const supplied = shortSecret(request.headers, 'X-Nuvyn-Setup-Token', 256)
+        auth.service.authorizeSetupPackage(supplied || await inPlaceResetSetupToken(c, auth, true))
+      }
       if (request.method !== 'POST') {
         const job = current
         if (!job || job.identity !== identity || job.id !== request.headers.get('X-Nuvyn-Restore-Id') || job.state !== 'ready') {
@@ -125,7 +137,7 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
             return c.body(null, 204)
           }
           if (request.headers.get('content-type') !== 'application/json') return fail('invalid-content-type', 415)
-          const signal = AbortSignal.any([request.signal, job.cancel.signal, AbortSignal.timeout(30_000)])
+          const signal = AbortSignal.any([request.signal, job.cancel.signal, AbortSignal.timeout(deps.local ? 180_000 : 30_000)])
           const bytes = await readBoundedBody(request, 8192, 'migration-invalid-request', 'Invalid request.', signal)
           try {
             const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
@@ -138,7 +150,15 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
           await instanceWriteBarrier.freeze(signal, async () => {
             instanceWriteBarrier.requireOpenAdmission()
             requireMigration(authorized(), fresh ? 'already-initialized' : 'auth-session-required')
-            await confirmBrowserRestore(job.reserved!.workspace, deps.target, job.reserved!.generations, job.id, job.packageId!, signal)
+            if (deps.local) {
+              requireMigration(job.digest && job.local, 'restore-confirmation-invalid')
+              const staged = await loadLocalRestore({ ...deps.target, control: resetControlPath(deps.target.data) },
+                job.id, job.digest, signal)
+              await checkInstallCapacity(deps.target, staged.manifest)
+              await persistResetAuthorization(deps.target, auth.db, {
+                id: job.id, owner: fresh ? 0 : user!, restore: { mode: fresh ? 'setup' : 'owner', digest: job.digest },
+              }, () => requireMigration(authorized() && current === job && configuration === deps, 'auth-session-required'), signal)
+            } else await confirmBrowserRestore(job.reserved!.workspace, deps.target, job.reserved!.generations, job.id, job.packageId!, signal)
             job.state = 'confirmed'
             confirmed = true
             instanceWriteBarrier.closeAdmission()
@@ -149,7 +169,7 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
           const response = c.env?.outgoing
           const restart = () => {
             response?.off('finish', restart).off('close', restart)
-            setImmediate(deps.restart)
+            setImmediate(() => deps.restart(job.id))
           }
           if (!response || response.writableFinished || response.destroyed) restart()
           else {
@@ -199,11 +219,21 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
       const signal = AbortSignal.any([job.cancel.signal, request.signal, AbortSignal.timeout(30 * 60_000)])
       try {
         requireMigration(password.length >= 12, 'migration-invalid-request')
-        job.reserved = await reserveBrowserRestore(deps.workDir, deps.target)
-        const dir = job.reserved.workspace.job
+        if (deps.local) job.local = await reserveLocalRestore(deps.target, job.id)
+        else job.reserved = await reserveBrowserRestore(deps.workDir, deps.target)
+        const dir = job.local?.job ?? job.reserved!.workspace.job
         await requireCapacity(dir, 3 * size + 32 * 1024 ** 2)
         const filename = await receivePackage(request, dir, size, signal)
-        const manifest = await stageBrowserRestore(job.reserved.workspace, filename, password, deps.target, deps.targetKeyEnv, signal)
+        const manifest = await (async () => {
+          if (!deps.local) return stageBrowserRestore(job.reserved!.workspace, filename, password, deps.target, deps.targetKeyEnv, signal)
+          const candidate = await stageLocalRestore(dir, filename, password, deps.target.env, signal)
+          if (!isPartialManifest(candidate.manifest)) {
+            requireMigration(candidate.manifest.pairing, 'storage-pairing-required')
+            await preflightLocalRestore(deps.target, job.id, candidate.digest, deps.target.env, signal)
+          }
+          job.digest = candidate.digest
+          return candidate.manifest
+        })()
         check()
         signal.throwIfAborted()
         job.packageId = manifest.packageId
@@ -220,6 +250,7 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
           snapshotAt: manifest.snapshotAt,
           schemaVersion: manifest.schemaVersion,
           completeness: isPartialManifest(manifest) ? 'partial' : 'complete',
+          ...(deps.local ? { inPlace: true } : {}),
           pairing: manifest.pairing ? 'paired' : 'unpaired',
           ...(isPartialManifest(manifest) ? { integrity: manifest.integrity } : {}),
         })
@@ -235,6 +266,7 @@ for (const route of [MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH]
       }
       if (error instanceof MigrationError) {
         switch (error.code) {
+          case 'restore-staged-content-changed': case 'restore-target-not-empty': case 'reset-storage-unrecognized-entry':
           case 'already-initialized': case 'instance-maintenance-busy': case 'migration-job-busy': case 'cutover-control-already-used': case 'restore-target-changed':
             return fail(error.code, 409)
           case 'auth-session-required': return fail(error.code, 401)

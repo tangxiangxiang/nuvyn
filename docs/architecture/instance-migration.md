@@ -472,7 +472,13 @@ authenticates the package again; a successful browser check is not permission to
 replace files. After starting the restored instance, sign in with the source
 Owner account. Old sessions are invalidated. Browser preflight is optional;
 when the target cannot run it, use the offline verifier and command directly.
-No network endpoint can replace either data root.
+The verification-only endpoint cannot authorize replacement.
+
+### Supervised original-path browser restore
+
+Native development and legacy production use the Setup and Owner restore endpoints under a supervisor. A fresh instance requires bootstrap authorization or a valid same-browser reset receipt. Replacement requires a live Owner session and password. Store the verified cleartext candidate under the private Data reset control directory. Verify pairing, key compatibility, capacity and a trial SQLite rebind before review. Only explicit confirmation under the write barrier creates a durable grant binding the manifest digest and current instance proof.
+
+After shutdown, under both writer leases, recheck the grant, source inventory and candidate before removing owned files. Preserve root directories and the sealed candidate. Publish synced files create-only, rebind a separate database copy to the installed Vault, rotate the instance generation and verify both trees before admission. Restart resumes the durable operation forward. Keep an independent encrypted backup because this mode has no rollback slot. Process interruption tests do not establish hardware power-loss durability.
 
 ## Production layout compatibility (option B)
 

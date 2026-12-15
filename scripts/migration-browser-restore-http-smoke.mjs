@@ -87,5 +87,6 @@ const tree = await request('/api/tree', { headers: { Cookie: restoredCookie } })
 assert.equal(tree.status, 200)
 assert.match(await tree.text(), /migration-fixture/)
 const availability = await request('/api/migration/restore', { headers: { Cookie: restoredCookie } })
-assert.deepEqual(await availability.json(), { enabled: false, retainedRollback: true })
+assert.deepEqual(await availability.json(), process.env.NUVYN_STORAGE_LAYOUT === 'legacy'
+  ? { enabled: true, retainedRollback: false } : { enabled: false, retainedRollback: true })
 console.log(`browser-restore-${process.argv[2]}-http-handoff-verified`)

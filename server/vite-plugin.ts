@@ -1,6 +1,7 @@
 import { prepareStoragePairingForStartup } from './migration/pairing.js'
 import { migrationControlPath, resolveManagedStorage } from './storageLayout.js'
-import { MIGRATION_SETUP_PATH } from '../shared/instanceMigration.js'
+import { browserRestoreInProgress, startBrowserRestore, stopBrowserRestore } from './migration/browserRestoreRoutes.js'
+import { MIGRATION_SETUP_PATH, MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH } from '../shared/instanceMigration.js'
 import { bindInPlaceReset } from './instanceReset/browser.js'
 import { refuseIncompleteInPlaceReset } from './instanceReset/runtime.js'
 import { signalArmedDevelopmentReset } from './devSupervisorLifecycle.js'
@@ -84,10 +85,14 @@ export function serverPlugin(): Plugin {
           const loopback = ['localhost', '127.0.0.1', '[::1]', '::1']
           if ((host === undefined || host === false || typeof host === 'string' && loopback.includes(host))
             && authConfig.allowedOrigins.every(origin => loopback.includes(new URL(origin).hostname))) {
+            const target = { vault: CONTENT_DIR, data: getDataDir(), checkout: await realpath(process.cwd()), env: process.env }
+            startBrowserRestore({ local: true, target, restart: signalArmedDevelopmentReset },
+              inherited.NUVYN_DEV_RESTORED_ID ? { id: inherited.NUVYN_DEV_RESTORED_ID, outcome: 'restored' } : undefined)
             unbindInPlaceReset = bindInPlaceReset({
-              vault: CONTENT_DIR, data: getDataDir(), checkout: await realpath(process.cwd()), env: process.env,
+              ...target,
               result: inherited.NUVYN_DEV_ORIGINAL_RESET_ID,
               async availability() {
+                requireMigration(!browserRestoreInProgress(), 'migration-job-busy')
                 requireMigration(await realpath(CONTENT_DIR) === CONTENT_DIR && await realpath(getDataDir()) === getDataDir(),
                   'reset-storage-unsafe-path')
               },
@@ -139,7 +144,8 @@ export function serverPlugin(): Plugin {
           const method = req.method ?? 'GET'
           const pathname = new URL(url).pathname
           const exportControl = isOnlineExportControl(method, pathname)
-          const streamedRequest = exportControl || isBrowserResetControl(method, pathname) || (method === 'POST' && pathname === MIGRATION_SETUP_PATH)
+          const streamedRequest = exportControl || isBrowserResetControl(method, pathname) || (method === 'POST'
+            && [MIGRATION_SETUP_PATH, MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH].includes(pathname))
           const disconnect = new AbortController()
           const abort = () => { if (!res.writableFinished) disconnect.abort() }
           if (streamedRequest) res.once('close', abort)
@@ -207,7 +213,7 @@ export function serverPlugin(): Plugin {
           // Include API maintenance requests that bypass the writer barrier.
           // Do not release the SQLite handle or lease while they are running.
           await Promise.allSettled(pendingApi)
-          await stopOnlineExportServing()
+          await Promise.all([stopBrowserRestore(), stopOnlineExportServing()])
           await closeVite()
           await waitForGitProcesses()
           closeDb()
@@ -218,7 +224,7 @@ export function serverPlugin(): Plugin {
       } catch (error) {
         unbindInPlaceReset?.()
         stopLedgerMaintenance?.()
-        await stopOnlineExportServing()
+        await Promise.all([stopBrowserRestore(), stopOnlineExportServing()])
         await waitForGitProcesses()
         closeDb()
         await writerOwnership.release()

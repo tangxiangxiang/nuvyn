@@ -105,9 +105,7 @@ async function signIn(page: Page, username: string, password: string) {
 }
 
 async function assertRestored(page: Page, origin: string, checkPreviousOwner = false) {
-  await expect(page.getByRole('status').filter({ hasText: /恢复完成|Restore complete/ })).toBeVisible()
-  await page.getByRole('link', { name: /^(登录|Sign in)$/ }).click()
-  await expect(page).toHaveURL(origin + '/login')
+  await expect(page).toHaveURL(origin + '/login', { timeout: 90_000 })
   if (checkPreviousOwner) {
     await signIn(page, 'previous-owner', oldPassword)
     await expect(page.getByRole('alert')).toBeVisible()
@@ -119,8 +117,8 @@ async function assertRestored(page: Page, origin: string, checkPreviousOwner = f
   expect(await tree.text()).toContain('migration-fixture')
 }
 
-test('Setup imports a real package into a fresh managed production instance', async ({ page }) => {
-  const target = await start('blank', 'managed')
+for (const layout of ['managed', 'legacy'] as const) test(`Setup imports a real package into a fresh ${layout} production instance`, async ({ page }) => {
+  const target = await start('blank-' + layout, layout)
   await page.goto(target.origin)
   await expect(page).toHaveURL(/\/setup/)
   await page.locator('#setup-token').fill(setupToken)
