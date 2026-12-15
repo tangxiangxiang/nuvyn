@@ -533,6 +533,13 @@ const STRINGS: Strings = {
     zh: '填写部署者配置的 NUVYN_SETUP_TOKEN；若未配置，请填写服务器首次启动时一次性打印的 fallback Token。该 Token 不会再次显示。',
     en: 'Enter the operator-provided NUVYN_SETUP_TOKEN, or the one-time fallback token printed by the server on first start when it is not configured. It cannot be shown again.',
   },
+  'auth.reset_setup_local_help': {
+    zh: '在运行 Nuvyn 的电脑上，从项目根目录打开本机终端，运行下方命令，再将显示的令牌填入此处。',
+    en: 'On the computer running Nuvyn, run this command from the project root in a local terminal, then enter the displayed token here.',
+  },
+  'auth.reset_setup_copy_command': { zh: '复制命令', en: 'Copy command' },
+  'auth.reset_setup_command_copied': { zh: '命令已复制', en: 'Command copied' },
+  'auth.reset_setup_command_copy_failed': { zh: '无法复制，请手动选中命令复制。', en: 'Could not copy. Select and copy the command manually.' },
   'auth.setup_title': { zh: '设置此 Nuvyn 实例', en: 'Set up this Nuvyn instance' },
   'auth.setup_description': { zh: '此账户控制此 Nuvyn 实例的访问权限。', en: 'This account controls access to this Nuvyn instance.' },
   'auth.create_owner': { zh: '创建所有者账户', en: 'Create owner' },

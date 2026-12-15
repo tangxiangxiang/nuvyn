@@ -19,7 +19,7 @@ import { repairInheritedStorageAccess } from './repair-reset-storage.js'
 import { resetControlPath } from '../server/instanceReset/paths.js'
 import { DEV_STOP, DEV_RESET_TEST_BARRIER } from '../server/devSupervisorLifecycle.js'
 import { ensureRepo } from '../server/history/repo.js'
-import { MIGRATION_EXPORT_PATH, MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH, MIGRATION_OWNER_RESET_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_SETUP_PATH } from '../shared/instanceMigration.js'
+import { MIGRATION_EXPORT_PATH, MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH, MIGRATION_OWNER_RESET_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_SETUP_PATH, RESET_SETUP_LOCAL_RECOVERY_META } from '../shared/instanceMigration.js'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 // A normal Windows checkout inherits from the user's profile. Hosted runner
@@ -205,6 +205,7 @@ try {
   await writeFile(path.join(apiRoot, 'index.html'), '<title>Nuvyn synthetic instance</title>')
   let app = start()
   await awaitState(app, async () => (await req('/api/health')).ok)
+  assert.ok(!(await (await req('/')).text()).includes(RESET_SETUP_LOCAL_RECOVERY_META))
   const setup = await req('/api/auth/setup', json({ bootstrapToken: token, username: 'old-owner', password }))
   assert.equal(setup.status, 201, await setup.clone().text())
   const session = auth(setup)
@@ -427,7 +428,11 @@ try {
     { setupRequired: true, authenticated: false, setupAuthorized: true })
   assert.equal((await req('/api/auth/setup', json({ bootstrapToken: token, username: 'wrong-bootstrap', password }))).status, 401)
   const operatorToken = await pendingResetSetup(data)
+  const setupHtml = await (await req('/setup')).text()
+  assert.equal(setupHtml.includes(RESET_SETUP_LOCAL_RECOVERY_META), !inheritedFixture)
+  assert.ok(!setupHtml.includes(operatorToken))
   if (page) {
+    assert.equal(await page.locator('.setup-recovery-command').count(), 0)
     step = 'verify the exported package using the local setup token without a cookie'
     const verified = await req(MIGRATION_SETUP_PATH, {
       method: 'POST', body: await readFile(first.filename),

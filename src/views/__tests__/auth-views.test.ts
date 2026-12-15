@@ -9,6 +9,7 @@ import { useI18n } from '../../composables/useI18n'
 import { useTheme } from '../../composables/useTheme'
 import { useToast } from '../../composables/useToast'
 import { writeDefaultWorkspace } from '../../lib/defaultWorkspace'
+import { RESET_SETUP_LOCAL_RECOVERY_META } from '../../../shared/instanceMigration'
 
 const mocks = vi.hoisted(() => ({
   route: { query: {} as Record<string, unknown> },
@@ -77,6 +78,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount()
   document.body.innerHTML = ''
+  document.head.querySelector(`meta[name="${RESET_SETUP_LOCAL_RECOVERY_META}"]`)?.remove()
   useI18n().setLocale('zh')
 })
 
@@ -236,11 +238,44 @@ describe('LoginView', () => {
 })
 
 describe('SetupView', () => {
+  function enableLocalResetRecovery() {
+    const meta = document.createElement('meta')
+    meta.name = RESET_SETUP_LOCAL_RECOVERY_META
+    meta.content = 'available'
+    document.head.append(meta)
+  }
+
+  it('shows the local recovery command in dark mode and copies only the command', async () => {
+    enableLocalResetRecovery()
+    useTheme().set('dark')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      const wrapper = mountSetup()
+      expect(wrapper.get('#setup-token-help').text()).toContain('本机终端')
+      expect(wrapper.get('.setup-recovery-command code').text()).toBe('npm run reset:setup')
+      await fill(wrapper, '#setup-token', 'synthetic-private-value').trigger('input')
+      await wrapper.get('.setup-recovery-command button').trigger('click')
+      expect(writeText).toHaveBeenCalledExactlyOnceWith('npm run reset:setup')
+      expect(mocks.auth.setup).not.toHaveBeenCalled()
+      useI18n().setLocale('en')
+      await nextTick()
+      expect(wrapper.get('.setup-recovery-command button').text()).toBe('Copy command')
+      expect(wrapper.get('#setup-token-help').text()).toContain('local terminal')
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
   it('uses a browser handoff without a token input and falls back to manual setup if it expires', async () => {
+    enableLocalResetRecovery()
     mocks.auth.setupAuthorized.value = true
     mocks.auth.setup.mockRejectedValueOnce(error('bootstrap-invalid'))
     const wrapper = mountSetup()
     expect(wrapper.find('#setup-token').exists()).toBe(false)
+    expect(wrapper.find('.setup-recovery-command').exists()).toBe(false)
     await fill(wrapper, '#setup-username', 'owner').trigger('input')
     await fill(wrapper, '#setup-password', 'synthetic-password').trigger('input')
     await fill(wrapper, '#setup-confirm-password', 'synthetic-password').trigger('input')
@@ -249,6 +284,7 @@ describe('SetupView', () => {
 
     expect(mocks.auth.setup).toHaveBeenCalledWith({ bootstrapToken: '', username: 'owner', password: 'synthetic-password' })
     const token = wrapper.get('#setup-token')
+    expect(wrapper.get('.setup-recovery-command code').text()).toBe('npm run reset:setup')
     expect(token.attributes('required')).toBeDefined()
     expect(document.activeElement).toBe(token.element)
   })
@@ -268,6 +304,7 @@ describe('SetupView', () => {
     expect(wrapper.get('.auth-card').find('.auth-page-brand').exists()).toBe(false)
     expect(document.activeElement).toBe(wrapper.get('#setup-token').element)
     expect(wrapper.get('#setup-token-help').text()).toContain('NUVYN_SETUP_TOKEN')
+    expect(wrapper.find('.setup-recovery-command').exists()).toBe(false)
     expect(wrapper.get('#setup-token-help').text()).not.toContain('bootstrap-secret')
     expect(wrapper.text()).not.toMatch(/logout|sign out/i)
   })

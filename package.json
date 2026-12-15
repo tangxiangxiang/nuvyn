@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "node --import tsx scripts/dev-supervisor.ts",
+    "reset:setup": "node --import tsx scripts/reset-setup.ts",
     "build": "vue-tsc -b && vite build",
     "typecheck:client": "vue-tsc --noEmit -p tsconfig.app.json",
     "typecheck:server": "tsc --noEmit -p tsconfig.server.json",

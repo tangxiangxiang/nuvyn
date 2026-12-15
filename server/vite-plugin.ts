@@ -1,7 +1,7 @@
 import { prepareStoragePairingForStartup } from './migration/pairing.js'
 import { migrationControlPath, resolveManagedStorage } from './storageLayout.js'
 import { browserRestoreInProgress, startBrowserRestore, stopBrowserRestore } from './migration/browserRestoreRoutes.js'
-import { MIGRATION_SETUP_PATH, MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH } from '../shared/instanceMigration.js'
+import { MIGRATION_SETUP_PATH, MIGRATION_SETUP_RESTORE_PATH, MIGRATION_OWNER_RESTORE_PATH, RESET_SETUP_LOCAL_RECOVERY_META } from '../shared/instanceMigration.js'
 import { bindInPlaceReset } from './instanceReset/browser.js'
 import { refuseIncompleteInPlaceReset } from './instanceReset/runtime.js'
 import { signalArmedDevelopmentReset } from './devSupervisorLifecycle.js'
@@ -20,7 +20,7 @@ import { pipeline } from 'node:stream/promises'
 // build; server-side process.env stays empty without this.
 import dotenv from 'dotenv'
 dotenv.config({ override: true })
-import type { Plugin } from 'vite'
+import type { HtmlTagDescriptor, Plugin } from 'vite'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { bindDevSupervisorShutdown, devSupervisorEnvironment } from './devSupervisorLifecycle.js'
 import { waitForGitProcesses } from './history/git.js'
@@ -49,11 +49,19 @@ import {
 
 export function serverPlugin(): Plugin {
   let stopLedgerMaintenance: (() => void) | undefined
+  let localResetSetupRecovery = false
   return {
     name: 'nuvyn-server',
     transformIndexHtml() {
-      const meta = instanceGenerationMeta(getAuthRuntime()?.instanceGeneration ?? '')
-      return meta ? [{ tag: 'meta', attrs: meta, injectTo: 'head-prepend' }] : []
+      const runtime = getAuthRuntime()
+      const meta = instanceGenerationMeta(runtime?.instanceGeneration ?? '')
+      const tags: HtmlTagDescriptor[] = meta ? [{ tag: 'meta', attrs: meta, injectTo: 'head-prepend' }] : []
+      // An HTML hint only. It contains no token, identity, or path and
+      // does not authorize Setup or change the status API contract.
+      if (localResetSetupRecovery && runtime?.bootstrap.setupRequired) {
+        tags.push({ tag: 'meta', attrs: { name: RESET_SETUP_LOCAL_RECOVERY_META, content: 'available' }, injectTo: 'head-prepend' })
+      }
+      return tags
     },
     config: () => ({ server: { watch: { ignored: [`**/${DEFAULT_MIGRATION_WORKSPACE}`, `**/${DEFAULT_MIGRATION_WORKSPACE}/**`] } } }),
     async configureServer(server) {
@@ -86,6 +94,8 @@ export function serverPlugin(): Plugin {
           if ((host === undefined || host === false || typeof host === 'string' && loopback.includes(host))
             && authConfig.allowedOrigins.every(origin => loopback.includes(new URL(origin).hostname))) {
             const target = { vault: CONTENT_DIR, data: getDataDir(), checkout: await realpath(process.cwd()), env: process.env }
+            localResetSetupRecovery = Boolean(inherited.NUVYN_DEV_ORIGINAL_RESET_ID)
+              && path.relative(path.join(target.checkout, 'data', 'nuvyn.db'), getDatabasePath()) === ''
             startBrowserRestore({ local: true, target, restart: signalArmedDevelopmentReset },
               inherited.NUVYN_DEV_RESTORED_ID ? { id: inherited.NUVYN_DEV_RESTORED_ID, outcome: 'restored' } : undefined)
             unbindInPlaceReset = bindInPlaceReset({

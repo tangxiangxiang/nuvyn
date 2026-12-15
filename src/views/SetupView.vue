@@ -9,11 +9,17 @@ import { safeInternalRedirect } from '../lib/auth-redirect'
 import { resolvePostAuthPath } from '../lib/defaultWorkspace'
 import { useAuth } from '../composables/useAuth'
 import { useI18n } from '../composables/useI18n'
+import { useToast } from '../composables/useToast'
+import { RESET_SETUP_LOCAL_RECOVERY_META } from '../../shared/instanceMigration'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuth()
 const { t } = useI18n()
+const toast = useToast()
+const recoveryCommand = 'npm run reset:setup'
+const localRecovery = document.head.querySelector(`meta[name="${RESET_SETUP_LOCAL_RECOVERY_META}"]`)
+  ?.getAttribute('content') === 'available'
 
 const bootstrapToken = ref('')
 const importMode = ref(false)
@@ -27,6 +33,15 @@ const errorCode = ref<string | undefined>()
 const confirmError = ref('')
 const tokenInput = ref<InputInst | null>(null)
 const confirmInput = ref<InputInst | null>(null)
+
+async function copyRecoveryCommand() {
+  try {
+    await navigator.clipboard.writeText(recoveryCommand)
+    toast.success(t('auth.reset_setup_command_copied'))
+  } catch {
+    toast.error(t('auth.reset_setup_command_copy_failed'))
+  }
+}
 
 function errorText(value: unknown): string {
   errorCode.value = value instanceof AuthApiError ? value.code : undefined
@@ -133,7 +148,15 @@ onMounted(() => tokenInput.value?.focus())
           :disabled="auth.submitting.value"
           :status="errorCode === 'bootstrap-invalid' ? 'error' : undefined"
         />
-        <p id="setup-token-help" class="auth-help">{{ t('auth.bootstrap_token_help') }}</p>
+        <p id="setup-token-help" class="auth-help">
+          {{ t(localRecovery ? 'auth.reset_setup_local_help' : 'auth.bootstrap_token_help') }}
+        </p>
+        <div v-if="localRecovery" class="setup-recovery-command">
+          <code>{{ recoveryCommand }}</code>
+          <NButton text size="small" attr-type="button" @click="copyRecoveryCommand">
+            {{ t('auth.reset_setup_copy_command') }}
+          </NButton>
+        </div>
       </div>
       <SetupInstanceMigration v-if="importMode" :bootstrap-token="bootstrapToken" :handoff="!needsToken" @require-token="manualToken = true" />
       <form v-else id="setup-owner-form" class="auth-form" :aria-busy="auth.submitting.value" @submit.prevent="submit">
@@ -194,5 +217,11 @@ onMounted(() => tokenInput.value?.focus())
 
 <style scoped>
 .setup-token-field { margin-bottom: 14px; }
+.setup-recovery-command {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
 .setup-mode-toggle { margin-top: 14px; }
 </style>
