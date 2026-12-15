@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { NButton, NInput, NModal } from 'naive-ui'
+import { NButton, NInput, NModal, NSpin } from 'naive-ui'
 import { useI18n } from '../../composables/useI18n'
 import { InstanceMigrationError } from '../../lib/instance-migration'
 import {
@@ -106,8 +106,12 @@ onBeforeUnmount(() => {
     :style="{ width: 'min(470px, 94vw)' }" :title="t('reset.title')" :aria-label="t('reset.title')" :mask-closable="false"
     :closable="!busy && !awaitingResult" :close-on-esc="!busy && !awaitingResult" @update:show="!$event && close()">
     <form class="reset-form" :aria-busy="busy" @submit.prevent="submit">
-      <p :role="awaitingResult ? 'status' : undefined">{{ t(awaitingResult ? 'reset.restarting' : 'reset.in_place_effect') }}</p>
+      <div v-if="awaitingResult && busy" class="reset-restart-status" role="status">
+        <NSpin :size="18" aria-hidden="true" />
+        <p>{{ t('reset.restarting') }}</p>
+      </div>
       <template v-if="!awaitingResult">
+        <p>{{ t('reset.in_place_effect') }}</p>
         <label>{{ t('migration.owner_password') }}
           <NInput v-model:value="ownerPassword" type="password" :disabled="busy" :input-props="{ autocomplete: 'current-password' }" />
         </label>
@@ -116,12 +120,12 @@ onBeforeUnmount(() => {
         </label>
       </template>
       <p v-if="error" class="auth-error" role="alert">{{ t(error) }}</p>
-      <div class="reset-actions">
+      <div v-if="!awaitingResult || !busy" class="reset-actions">
         <template v-if="!awaitingResult">
           <NButton :disabled="busy" @click="close">{{ t('common.cancel') }}</NButton>
           <NButton type="error" attr-type="submit" :loading="busy" :disabled="!valid">{{ t('reset.action') }}</NButton>
         </template>
-        <NButton v-else :loading="busy" @click="pollResult">{{ t('reset.check_status') }}</NButton>
+        <NButton v-else @click="pollResult">{{ t('reset.check_status') }}</NButton>
       </div>
     </form>
   </NModal>
@@ -135,5 +139,6 @@ onBeforeUnmount(() => {
 .reset-unavailable { flex-basis: 100%; }
 .reset-form { display: flex; flex-direction: column; gap: 12px; }
 .reset-form label { display: flex; flex-direction: column; gap: 5px; }
+.reset-restart-status { display: flex; align-items: center; gap: 10px; padding-block: 4px; }
 .reset-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 </style>

@@ -182,9 +182,12 @@ onBeforeUnmount(() => {
       </div>
     </form>
     <form v-else-if="(state === 'review' || state === 'confirming') && review?.completeness === 'complete' && review.pairing !== 'unpaired'"
-      :aria-busy="state === 'confirming'" @submit.prevent="confirm">
+      :class="{ 'browser-restore-setup-review': isSetup }" :aria-busy="state === 'confirming'" @submit.prevent="confirm">
       <div class="browser-restore-review">
-        <p role="status">{{ t('migration.restore_verified', { date: new Date(review!.snapshotAt).toLocaleString() }) }}</p>
+        <div role="status">
+          <p class="browser-restore-verified">{{ t('migration.restore_verified') }}</p>
+          <p class="browser-restore-snapshot">{{ t('migration.restore_snapshot', { date: new Date(review.snapshotAt).toLocaleString() }) }}</p>
+        </div>
         <p>{{ t(isSetup ? 'migration.restore_confirm_setup' : 'migration.restore_confirm_owner') }}</p>
         <p v-if="review?.inPlace">{{ t('migration.restore_forward') }}</p>
       </div>
@@ -195,11 +198,14 @@ onBeforeUnmount(() => {
       </template>
       <NCheckbox v-model:checked="pause" :disabled="state === 'confirming'">{{ t('migration.external_writers_paused') }}</NCheckbox>
       <div class="browser-restore-actions">
-        <NButton size="small" :disabled="state === 'confirming'" @click="cancel">{{ t('migration.cancel') }}</NButton>
-        <NButton size="small" :type="isSetup ? 'primary' : 'error'" attr-type="submit" :loading="state === 'confirming'"
-          :disabled="state === 'confirming' || !pause || (!isSetup && !ownerPassword)">
-          {{ t(isSetup ? 'migration.restore_apply' : 'migration.restore_replace') }}
-        </NButton>
+        <div v-if="state === 'review' && $slots.back" class="browser-restore-back"><slot name="back" /></div>
+        <div class="browser-restore-actions">
+          <NButton size="small" :disabled="state === 'confirming'" @click="cancel">{{ t('migration.cancel') }}</NButton>
+          <NButton size="small" :type="isSetup ? 'primary' : 'error'" attr-type="submit" :loading="state === 'confirming'"
+            :disabled="state === 'confirming' || !pause || (!isSetup && !ownerPassword)">
+            {{ t(isSetup ? 'migration.restore_apply' : 'migration.restore_replace') }}
+          </NButton>
+        </div>
       </div>
     </form>
     <section v-else-if="state === 'review' && review?.completeness === 'complete' && review.pairing === 'unpaired'" role="status">
@@ -238,7 +244,7 @@ onBeforeUnmount(() => {
       <NButton tag="a" href="/login">{{ t('auth.sign_in') }}</NButton>
     </div>
     <p v-if="error" class="auth-error" role="alert">{{ error }}</p>
-    <slot v-if="state === 'review'" name="back" />
+    <slot v-if="state === 'review' && (review?.completeness !== 'complete' || review.pairing === 'unpaired')" name="back" />
   </div>
 </template>
 
@@ -247,7 +253,9 @@ onBeforeUnmount(() => {
 .browser-restore form, .browser-restore-review { display: grid; gap: 8px; }
 .browser-restore p { margin: 0; }
 .browser-restore-review { margin-bottom: 4px; }
-.browser-restore-review [role="status"] { font-weight: 600; }
+.browser-restore form.browser-restore-setup-review { gap: 12px; }
+.browser-restore-verified { font-weight: 600; }
+.browser-restore-snapshot { color: var(--nuvyn-text-muted); font-size: .85em; }
 .partial-restore-review { display: grid; gap: 8px; }
 .partial-restore-review p, .partial-restore-review ul { margin: 0; }
 .browser-restore-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
