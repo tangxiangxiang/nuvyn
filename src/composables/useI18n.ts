@@ -1255,7 +1255,7 @@ const STRINGS: Strings = {
   'migration.export_start': { zh: '导出迁移包', en: 'Export package' },
   'migration.cancel': { zh: '取消', en: 'Cancel' },
   'migration.cancelled': { zh: '已取消导出。', en: 'Export cancelled.' },
-  'migration.save_ready': { zh: '迁移包已验证，请在 5 分钟内保存。', en: 'Package verified. Save it within 5 minutes.' },
+  'migration.save_ready': { zh: '迁移包已验证，可以保存（5 分钟内）。', en: 'Package verified and ready to save. Expires in 5 minutes.' },
   'migration.save_export': { zh: '保存迁移包', en: 'Save migration package' },
   'migration.download_expired': { zh: '迁移包已过期或已使用，请重新导出。', en: 'The package expired or was already used. Export it again.' },
   'migration.download_invalid': { zh: '下载内容为空、不完整或与预期大小不符。请重新导出。', en: 'The download was empty, incomplete, or did not match the expected size. Export again.' },
