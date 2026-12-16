@@ -173,7 +173,21 @@ describe('AttachmentCatalog', () => {
     expect(catalog.getIndexStatus().sources['board-material']).toEqual({ state: 'ready', itemCount: 1 })
     expect((await catalog.list({ source: 'board-asset', referenceStatus: 'unknown' })).items).toEqual([second])
     expect((await catalog.list({ search: 'same.png' })).total).toBe(1)
+    expect((await catalog.list({ search: ' 11111111-1111-4111-8111-111111111111 ' })).items).toEqual([first])
+    expect((await catalog.list({ search: '4111-8111' })).items).toEqual([first])
+    expect((await catalog.list({ workspace: 'note', search: '4111-8111' })).items).toEqual([])
     expect(catalog.getIndexStatus().refreshedAt).toBe(50)
+  })
+
+  it('finds managed Note images by the UUID in their existing resource path', async () => {
+    const id = '550e8400-e29b-41d4-a716-446655440000'
+    const image: ManagedAttachment = {
+      ...asset(id), source: 'vault-file', displayName: 'Reference image',
+      key: { kind: 'vault-file', path: `attachments/images/${id}.png` },
+    }
+    const catalog = new AttachmentCatalog(adapters({ vaultFiles: fixedAdapter('vault-file', [image]) }))
+    expect((await catalog.list({ search: `  ${id.toUpperCase()} `, workspace: 'note' })).items).toEqual([image])
+    expect((await catalog.list({ search: '550E8400', workspace: 'board' })).items).toEqual([])
   })
 
   it('returns no library results when the only resource is a Board material', async () => {

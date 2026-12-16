@@ -67,6 +67,17 @@ describe('shared FileTree projection', () => {
     expect(managedDiaryPathsInProjection(result)).toEqual([])
   })
 
+  it('matches ordinary Note IDs without bypassing workspace, tags, or hidden discovery', () => {
+    const id = '550e8400-e29b-41d4-a716-446655440000'
+    const note: PostSummary = { ...posts[0]!, path: 'inbox/note', documentId: id }
+    const metadata = [{ ...posts[0]!, documentId: id }, note]
+    const query = parseTagQuery('  550E8400 #work  ')
+    expect(paths(projectFileTree({ tree, posts: metadata, scope: 'note', query }))).toEqual([note.path])
+    expect(projectFileTree({ tree, posts: metadata, scope: 'diary', query })).toEqual([])
+    expect(projectFileTree({ tree, posts: [{ ...note, hidden: true }], scope: 'note', query })).toEqual([])
+    expect(projectFileTree({ tree, posts: metadata, scope: 'note', query: parseTagQuery(`${id} -#work`) })).toEqual([])
+  })
+
   it('keeps unmanaged Diary presentation but does not include it in an analysis export', () => {
     const result = projectFileTree({ tree, posts, scope: 'diary', query: parseTagQuery('legacy') })
     expect(paths(result)).toEqual(['diary/legacy/child'])

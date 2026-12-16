@@ -18,7 +18,7 @@ export interface DiarySearchItem {
   entryId?: string
   entryIndex?: number
   snippet: string
-  match: 'entry' | 'date'
+  match: 'entry' | 'date' | 'id'
 }
 export interface DiarySearchPage { items: DiarySearchItem[]; nextCursor: string | null }
 export interface DiaryEventSearchItem {
@@ -29,7 +29,7 @@ export interface DiaryEventSearchItem {
   targetDate: string | null
   subtitle: string
   snippet: string
-  match: 'title' | 'description'
+  match: 'title' | 'description' | 'id'
 }
 export interface DiaryEventSearchPage { items: DiaryEventSearchItem[]; nextCursor: string | null }
 export type EventType = 'birthday' | 'anniversary' | 'milestone' | 'period'

@@ -80,7 +80,7 @@ export interface DiaryTaskSearchItem {
   title: string
   completedAt: number | null
   snippet: string
-  match: 'title' | 'description'
+  match: 'title' | 'description' | 'id'
 }
 
 export interface DiaryTaskSearchPage { items: DiaryTaskSearchItem[]; nextCursor: string | null }

@@ -247,6 +247,11 @@ describe('Diary task API', () => {
     const upcoming = await (await request('POST', '/tasks/search', { query: 'Read vocabulary daily' })).json()
     expect(upcoming.items).toMatchObject([{ id: upcomingId, seriesId: upcomingId, kind: 'recurring', targetDate: '2026-11-17' }])
     expect(upcoming.items).toHaveLength(1)
+    const bySeries = await (await request('POST', '/tasks/search', { query: ` ${upcomingId.slice(0, 12).toUpperCase()} ` })).json()
+    expect(bySeries.items).toEqual([expect.objectContaining({
+      id: upcomingId, seriesId: upcomingId, kind: 'recurring', match: 'id', targetDate: '2026-11-17', snippet: '',
+    })])
+    expect((await request('POST', '/tasks/search', { query: upcomingId }, false)).status).toBe(423)
     const ended = await (await request('POST', '/tasks/search', { query: 'Archived weekly review' })).json()
     expect(ended.items).toMatchObject([{ id: endedId, targetDate: '2026-10-15' }])
     expect((await request('GET', `/task-series/${upcomingId}/search-target`)).status).toBe(200)

@@ -366,6 +366,41 @@ describe('Board HTTP API', () => {
     expect(after).toEqual(before)
   })
 
+  it('ranks literal Board ID matches ahead of ordinary hits and respects the recycle bin', async () => {
+    const id = '550e8400-e29b-41d4-a716-446655440000'
+    const partialId = 'imported-' + id
+    for (const [boardId, title] of [[id, id], [partialId, 'Imported diagram']] as const) {
+      expect((await request('/api/board/import', {
+        method: 'POST', body: { boardId, title, folderId: null, scene: textScene([]) },
+      })).status).toBe(201)
+    }
+    const titleExact = (await createBoard({ title: id })).metadata.id
+    const titlePartial = (await createBoard({ title: `Note about ${id}` })).metadata.id
+    const bodyOnly = (await createBoard({ title: 'Searchable diagram' })).metadata.id
+    expect((await request(`/api/board/${bodyOnly}/scene`, {
+      method: 'PUT',
+      body: { expectedRevision: 0, engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION,
+        scene: textScene([{ id: 'text-element', text: id }]) },
+    })).status).toBe(200)
+    const search = async (query: string, limit?: number) =>
+      (await responseJson<{ items: Array<{ boardId: string; match: string }> }>(
+        await request('/api/board/search', { method: 'POST', body: { query, limit } }),
+      )).items.map(item => [item.boardId, item.match])
+    expect(await search(`  ${id.toUpperCase()}  `)).toEqual([
+      [id, 'id'], [titleExact, 'title'], [partialId, 'id'], [titlePartial, 'title'], [bodyOnly, 'body'],
+    ])
+    expect(await search(id, 1)).toEqual([[id, 'id']])
+    for (const part of ['550E8400', '446655440000']) {
+      expect(await search(part)).toContainEqual([id, 'id'])
+    }
+    expect(await search('550e8400-nonexistent')).toEqual([])
+    expect((await request(`/api/board/${id}`, { method: 'DELETE' })).status).toBe(204)
+    expect(await search(id, 1)).toEqual([[titleExact, 'title']])
+    const recycled = (await trashKeys()).find(row => row.id === id)!
+    expect((await mutateTrash(id, recycled.deletedAt, 'restore')).status).toBe(200)
+    expect(await search(id, 1)).toEqual([[id, 'id']])
+  })
+
   it('indexes only the current successfully saved revision and removes deleted text and Boards', async () => {
     const board = await createBoard({ title: 'SQL notes' })
     const save = (expectedRevision: number, elements: Array<{ id: string; text: string }>) => request(
@@ -411,7 +446,7 @@ describe('Board HTTP API', () => {
     expect(invalidLimit.status).toBe(400)
   })
 
-  it('matches multiline and case-insensitive text literally without searching IDs or shapes', async () => {
+  it('matches multiline and case-insensitive text literally without searching scene element IDs or shapes', async () => {
     const board = await createBoard({ title: 'Literal search checks' })
     const response = await request(`/api/board/${board.metadata.id}/scene`, {
       method: 'PUT',

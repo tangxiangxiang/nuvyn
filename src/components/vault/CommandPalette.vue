@@ -44,6 +44,7 @@ const placeholder = computed(() => props.providers
   ? t('search.placeholder.global')
   : t('search.placeholder', { count: props.posts?.length ?? 0 }))
 function matchLabel(match: DocumentSearchPayload['match']): string {
+  if (match === 'id') return ''
   return t(`search.match.${match}`)
 }
 const documentProvider = createDocumentSearchProvider(() => props.posts ?? [])
@@ -220,7 +221,7 @@ function exactMatchParts(text: string, value: string): { before: string; match: 
   return { before: text.slice(0, start), match: text.slice(start, start + needle.length), after: text.slice(start + needle.length) }
 }
 function noteTitleMatch(hit: SearchResult) {
-  return hit.type === 'file' ? exactMatchParts(hit.title, query.value) : null
+  return hit.type === 'file' && (hit.payload as DocumentSearchPayload).match !== 'id' ? exactMatchParts(hit.title, query.value) : null
 }
 function noteSnippetMatch(hit: SearchResult) {
   if (hit.type !== 'file') return null
@@ -239,9 +240,9 @@ function boardBodyMatch(hit: SearchResult): boolean {
   return hit.type === 'board' && (hit.payload as Partial<BoardSearchPayload>).match === 'body'
 }
 function diaryRecordTitleMatch(hit: SearchResult) {
-  return hit.type === 'diary-event' || hit.type === 'diary-task'
-    ? exactMatchParts(hit.title, query.value)
-    : null
+  if (hit.type !== 'diary-event' && hit.type !== 'diary-task') return null
+  const payload = hit.payload as DiaryEventSearchPayload | DiaryTaskSearchPayload
+  return payload.match === 'id' ? null : exactMatchParts(hit.title, query.value)
 }
 function diaryRecordSnippetMatch(hit: SearchResult) {
   if (hit.type !== 'diary-event' && hit.type !== 'diary-task') return null
@@ -311,7 +312,7 @@ defineExpose({ show, hide, refresh })
                   <template v-if="noteTitleMatch(hit)"><span>{{ noteTitleMatch(hit)?.before }}</span><mark class="palette-note-highlight">{{ noteTitleMatch(hit)?.match }}</mark><span>{{ noteTitleMatch(hit)?.after }}</span></template>
                   <template v-else>{{ hit.title }}</template>
                 </span>
-                <span v-if="hit.type === 'file'" class="palette-badge">{{ matchLabel((hit.payload as DocumentSearchPayload).match) }}</span>
+                <span v-if="hit.type === 'file' && (hit.payload as DocumentSearchPayload).match !== 'id'" class="palette-badge">{{ matchLabel((hit.payload as DocumentSearchPayload).match) }}</span>
                 <span v-else-if="boardBodyMatch(hit)" class="palette-badge">{{ matchLabel('body') }}</span>
               </div>
               <div v-if="hit.type === 'file' && (hit.payload as DocumentSearchPayload).snippet" class="palette-snippet palette-note-snippet">

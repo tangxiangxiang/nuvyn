@@ -84,6 +84,7 @@ export interface TagRecord {
 export interface SearchableDoc {
   path: string
   title: string
+  documentId?: string
   tags: ReadonlyArray<string | undefined | null> | undefined | null
   summary?: string
 }
@@ -211,10 +212,8 @@ export function parseTagQuery(input: string): TagQuery {
  *   2. Include-all: not every required tag is present → false.
  *   3. Include-any (currently unused): no listed tag is present → false.
  *   4. Text tokens: every token (lowercased) must be a substring of
- *      `path` or `title` (case-insensitive). The body summary is
- *      intentionally NOT searched here — the FileTree's legacy
- *      behavior was a substring of path/title only, and this
- *      function preserves that semantic exactly.
+ *      path, title, or an explicitly supplied document ID
+ *      (case-insensitive). The body summary is intentionally not searched.
  *   5. Otherwise → true.
  *
  * An empty query (no text tokens, no includes, no excludes) matches
@@ -258,11 +257,8 @@ export function matchesTagQuery(doc: SearchableDoc, query: TagQuery): boolean {
   }
 
   if (query.textTokens.length > 0) {
-    // Search ONLY path + title (no summary). Matches the FileTree's
-    // pre-Phase-1 behavior byte-for-byte, so the legacy
-    // `"redis cache"` AND-text semantic is preserved when the user
-    // adds a tag token alongside it.
-    const hay = `${doc.path}\n${doc.title}`.toLocaleLowerCase()
+    // Keep AND-text behavior and do not search the body summary.
+    const hay = `${doc.path}\n${doc.title}\n${doc.documentId ?? ''}`.toLocaleLowerCase()
     for (const token of query.textTokens) {
       if (!hay.includes(token)) return false
     }

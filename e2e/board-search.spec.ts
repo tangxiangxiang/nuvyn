@@ -94,6 +94,27 @@ test('Ctrl/Cmd+P opens global search from Board after the app shell is ready', a
   await expect(page.getByRole('dialog', { name: /全局搜索|Global search/ })).toBeVisible()
 })
 
+test('Board ID search opens the matching canvas without requesting a body highlight', async ({ page, request }) => {
+  const title = 'Canvas identified by ID'
+  const created = await request.post('/api/board', { data: { title } })
+  expect(created.status()).toBe(201)
+  const { metadata: { id } } = await created.json() as { metadata: { id: string } }
+  try {
+    await page.goto('/board')
+    await page.locator('.board-all-search input').fill(id.slice(-12))
+    await expect(page.locator(`[data-board-id="${id}"]`)).toBeVisible()
+    const { results } = await searchFor(page, `  ${id.toUpperCase()}  `)
+    const result = results.filter({ hasText: title })
+    await expect(result).toHaveCount(1)
+    await expect(result).not.toContainText(id)
+    await expect(result.locator('mark')).toHaveCount(0)
+    await result.click()
+    await expect(page).toHaveURL(new RegExp(`/board/${id}$`))
+    await waitForEditorReady(page)
+    await expect(page.locator('[data-board-excalidraw-root]')).not.toHaveAttribute('data-search-reveal-element-id', /.+/)
+  } finally { await deleteBoardIfExists(request, id) }
+})
+
 test('Board global search finds saved text, opens the canvas, and tracks saved revisions', async ({ page, request }) => {
   const title = `B9 E2E body search ${Date.now()}`
   let boardId = ''

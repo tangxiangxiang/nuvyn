@@ -401,9 +401,10 @@ export function diaryTaskStore(db: Database, owner: number, operation: DiaryBody
           completedAt = null
         }
 
+        const idMatch = taskId.toLowerCase().includes(normalizedQuery)
         const titleMatch = title.toLowerCase().includes(normalizedQuery)
         const descriptionMatch = description.toLowerCase().includes(normalizedQuery)
-        const match = phase === 'title' ? titleMatch : !titleMatch && descriptionMatch
+        const match = phase === 'title' ? idMatch || titleMatch : !idMatch && !titleMatch && descriptionMatch
         if (match) {
           if (row.kind === 'series') {
             const currentRow = readSeriesRow(row.id)
@@ -420,7 +421,7 @@ export function diaryTaskStore(db: Database, owner: number, operation: DiaryBody
             title,
             completedAt,
             snippet: phase === 'description' ? diarySearchSnippet(description, query) : '',
-            match: phase,
+            match: idMatch ? 'id' : phase,
           })
           if (items.length >= limit) break
         }

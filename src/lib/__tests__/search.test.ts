@@ -56,6 +56,30 @@ describe('search', () => {
     expect(hits[0].match).toBe('title')
   })
 
+  it('matches visible Note IDs literally without using Diary or hidden document IDs', () => {
+    const id = '550e8400-e29b-41d4-a716-446655440000'
+    buildIndex([
+      { ...post, path: 'inbox/title', title: id },
+      { ...post, path: 'inbox/title-fragment', title: '446655440000' },
+      { ...post, path: 'inbox/partial', documentId: 'prefix-' + id },
+      { ...post, documentId: id, title: id },
+      { ...post, path: 'diary/2026-12-16', documentId: 'private-diary-id' },
+      { ...post, path: 'archive/hidden', hidden: true, documentId: '09876543-1bcd-4fed-a886-1122355234b4' },
+    ])
+    expect(search(`  ${id.toUpperCase()}  `, 1)).toEqual([
+      expect.objectContaining({ path: post.path, match: 'id' }),
+    ])
+    const partial = search('446655440000')
+    expect(partial[0]).toMatchObject({ path: 'inbox/title-fragment', match: 'title' })
+    expect(partial).toContainEqual(expect.objectContaining({ path: post.path, match: 'id' }))
+    expect(partial.filter(hit => hit.path === post.path)).toHaveLength(1)
+    expect(search('private-diary-id')).toEqual([])
+    expect(search('09876543-1bcd-4fed-a886-1122355234b4')).toEqual([])
+    rebuildIndex([{ ...post, documentId: 'replacement-id' }])
+    expect(search(id)).toEqual([])
+    expect(search('replacement-id')).toMatchObject([{ path: post.path, match: 'id' }])
+  })
+
   it('finds H3 via the body fallback when only the body matches', async () => {
     // Pretend the body endpoint is ready before the user starts typing.
     vi.stubGlobal('fetch', fakeFetchOk(body))

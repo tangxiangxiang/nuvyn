@@ -980,7 +980,9 @@ function transactionSearchPredicate(
   const typeSearchClauses = transactionTypeSearchClauses(search, alias)
   const matchesExpenseType = transactionSearchTypes(search).includes('expense')
   return `(
-    ${alias}.location LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
+    ((${alias}.group_id IS NULL OR ${alias}.type = 'transfer')
+      AND ${alias}.id LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE)
+    OR ${alias}.location LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
     OR ${alias}.payee LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
     OR ${alias}.note LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
     OR EXISTS (

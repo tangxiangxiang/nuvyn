@@ -1,3 +1,4 @@
+import { isManagedDiaryPath } from '../../../shared/diaryProtocol'
 import type { PostSummary, TreeNode } from '../../lib/api'
 import { isNoteItemHidden, noteParentPath } from '../../../shared/noteVisibility'
 import { matchesTagQuery, type TagQuery } from '../../lib/tags'
@@ -38,7 +39,11 @@ export function projectFileTree(options: {
       if (node.kind === 'file') {
         const post = postsByPath.get(node.path)
         const doc = post
-          ? { path: node.path, title: node.title, tags: post.tags, summary: post.summary }
+          ? {
+              path: node.path, title: node.title, tags: post.tags,
+              documentId: !post.hidden && !isNoteItemHidden(node) && !isManagedDiaryPath(node.path)
+                ? post.documentId : undefined,
+            }
           : { path: node.path, title: node.title, tags: [] as string[] }
         return matchesTagQuery(doc, query) ? node : null
       }

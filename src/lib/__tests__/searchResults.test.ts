@@ -68,6 +68,23 @@ describe('Search Everywhere document provider', () => {
     expect((await provider('Visible candidate')).results).toHaveLength(1)
   })
 
+  it('publishes a Note ID match as a direct path and invalidates it when only the ID changes', async () => {
+    const oldId = '350e8400-e29b-41d4-a716-446655440000'
+    const nextId = '461f8401-f20c-41d4-a716-446655440001'
+    let post: PostSummary = { ...makePost('inbox/atlas', 'Project Atlas'), documentId: oldId }
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ content: '' }) })))
+    const provider = createDocumentSearchProvider(() => [post])
+    const first = await provider(oldId)
+    expect(first.results).toEqual([expect.objectContaining({
+      payload: { path: post.path, match: 'id', snippet: undefined },
+    })])
+    post = { ...post, documentId: nextId }
+    expect((await provider(oldId)).results).toEqual([])
+    expect((await provider(nextId)).results).toMatchObject([{ payload: { path: post.path, match: 'id' } }])
+    post = { ...post, hidden: true }
+    expect((await provider(nextId)).results).toEqual([])
+  })
+
   it('rebuilds metadata when posts change', async () => {
     let posts = [makePost('inbox/old', 'Old')]
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ content: '' }) })))

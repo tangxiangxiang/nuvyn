@@ -1,6 +1,6 @@
 import type { PostSummary } from './api'
 import type { DocumentSearchSource } from './documentSearchSource'
-import { buildIndex, captureSearchEpoch, invalidateSearchState, needsBodyPrime, primeBody, rebuildIndex, search } from './search'
+import { buildIndex, captureSearchEpoch, invalidateSearchState, needsBodyPrime, primeBody, rebuildIndex, search, type SearchHit } from './search'
 import { isManagedDiaryPath } from '../../shared/diaryProtocol'
 
 export type SearchResultType = 'file' | 'heading' | 'tag' | 'alias' | 'command' | 'ai' | 'recent-file' | 'board' | 'diary-day' | 'diary-event' | 'diary-task'
@@ -12,10 +12,10 @@ export type SearchProvider = ((query: string) => SearchResultSection | Promise<S
   clear?: () => void
 }
 export type LatestSearchRunner = ((query: string) => Promise<void>) & { cancel: () => void }
-export interface DocumentSearchPayload { path: string; match: 'title' | 'path' | 'tag' | 'summary' | 'body'; snippet?: string; bodyQuery?: string }
+export interface DocumentSearchPayload { path: string; match: SearchHit['match']; snippet?: string; bodyQuery?: string }
 
 function postsSignature(posts: readonly PostSummary[]): string {
-  return posts.map((post) => `${post.path}\0${isManagedDiaryPath(post.path) ? '' : post.title}\0${post.mtime}\0${isManagedDiaryPath(post.path) ? '' : (post.summary ?? '')}\0${isManagedDiaryPath(post.path) ? '' : post.tags.join(',')}`).join('\u0001')
+  return posts.map((post) => `${post.path}\0${isManagedDiaryPath(post.path) ? '' : post.title}\0${post.mtime}\0${isManagedDiaryPath(post.path) ? '' : (post.documentId ?? '')}\0${isManagedDiaryPath(post.path) ? '' : (post.summary ?? '')}\0${isManagedDiaryPath(post.path) ? '' : post.tags.join(',')}`).join('\u0001')
 }
 
 type DocumentPostsInput =

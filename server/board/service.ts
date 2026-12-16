@@ -10,7 +10,7 @@ import {
   type TrashedBoard,
   type BoardTrashKey,
 } from '../../shared/boardProtocol.js'
-import type { BoardSearchItem } from '../../shared/boardSearchProtocol.js'
+import { foldBoardSearchText, matchBoardSearchMetadata, type BoardSearchItem } from '../../shared/boardSearchProtocol.js'
 import { AssetService } from '../assets/service.js'
 import { assertAssetId } from '../assets/validation.js'
 import type { AssetServiceDependencies } from '../assets/types.js'
@@ -144,26 +144,22 @@ export class BoardService {
     const resultLimit = normalizeBoardSearchLimit(limit)
     if (!normalizedQuery) return []
 
-    const needle = normalizeSearchText(normalizedQuery).toLocaleLowerCase()
+    const needle = foldBoardSearchText(normalizedQuery)
     const candidates: Array<{ priority: number; item: BoardSearchItem }> = []
     for (const record of this.repository.listBoardSearchRecords()) {
-      const foldedTitle = normalizeSearchText(record.title).toLocaleLowerCase()
+      const metadataMatch = matchBoardSearchMetadata(record.id, record.title, needle)
       const revision = Number.isSafeInteger(record.revision) && (record.revision ?? -1) >= 0
         ? record.revision!
         : 0
-      if (foldedTitle === needle) {
-        candidates.push({ priority: 0, item: searchItem(record, revision, 'title') })
-        continue
-      }
-      if (foldedTitle.includes(needle)) {
-        candidates.push({ priority: 1, item: searchItem(record, revision, 'title') })
+      if (metadataMatch) {
+        candidates.push({ priority: metadataMatch.priority, item: searchItem(record, revision, metadataMatch.match) })
         continue
       }
 
       const bodyMatch = findBodyMatch(record, needle)
       if (bodyMatch) {
         candidates.push({
-          priority: 2,
+          priority: 4,
           item: {
             ...searchItem(record, revision, 'body'),
             snippet: makeSearchSnippet(bodyMatch.text, needle),
@@ -379,7 +375,7 @@ function normalizeSearchText(value: string): string {
   return value.replace(/\s+/gu, ' ').trim()
 }
 
-function searchItem(record: BoardSearchRecord, revision: number, match: 'title' | 'body'): BoardSearchItem {
+function searchItem(record: BoardSearchRecord, revision: number, match: BoardSearchItem['match']): BoardSearchItem {
   return {
     boardId: record.id,
     title: record.title,
@@ -400,7 +396,7 @@ function findBodyMatch(record: BoardSearchRecord, needle: string): { elementId: 
     const engineData: unknown = JSON.parse(record.engineDataJson)
     for (const element of extractBoardSearchText(engineData)) {
       const text = normalizeSearchText(element.text)
-      if (text.toLocaleLowerCase().includes(needle)) return { elementId: element.elementId, text }
+      if (text.toLowerCase().includes(needle)) return { elementId: element.elementId, text }
     }
   } catch {
     // A damaged or unsupported scene should not hide a matching Board title

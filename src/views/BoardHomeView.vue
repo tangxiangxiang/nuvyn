@@ -21,6 +21,7 @@ import { BoardAssetError } from '../features/board/assetClient'
 import { boardFolderSource } from '../features/board/boardFolderSource'
 import { boardMetadataSource } from '../features/board/boardMetadataSource'
 import type { BoardFolderSummary, BoardMetadata } from '../../shared/boardProtocol'
+import { foldBoardSearchText, matchBoardSearchMetadata } from '../../shared/boardSearchProtocol'
 import { useBoardFavorites } from '../composables/useBoardFavorites'
 import { useConfirm } from '../composables/useConfirm'
 import { useI18n } from '../composables/useI18n'
@@ -78,7 +79,7 @@ const recoveryStore = createIndexedDbBoardCheckpointStore()
 type BoardFilter = 'all' | 'favorites'
 type BoardSortKey = 'recent' | 'updated' | 'name'
 
-const normalizedQuery = computed(() => query.value.trim().toLocaleLowerCase())
+const normalizedQuery = computed(() => foldBoardSearchText(query.value))
 const filterBy = ref<BoardFilter>('all')
 const sortBy = ref<BoardSortKey>('recent')
 const sortOptions = computed<SelectOption[]>(() => [
@@ -97,10 +98,17 @@ const filteredBoards = computed(() => {
   const favoriteFiltered = filterBy.value === 'favorites'
     ? scopedBoards.value.filter((board) => isFavorite(board.id))
     : scopedBoards.value
-  if (!normalizedQuery.value) return favoriteFiltered
-  return favoriteFiltered.filter((board) => board.title.toLocaleLowerCase().includes(normalizedQuery.value))
+  const needle = normalizedQuery.value
+  return favoriteFiltered.flatMap((board) => {
+    if (!needle) return [{ board, priority: 0 }]
+    const match = matchBoardSearchMetadata(board.id, board.title, needle)
+    return match ? [{ board, priority: match.priority }] : []
+  })
 })
-const sortedBoards = computed(() => [...filteredBoards.value].sort((left, right) => {
+const sortedBoards = computed(() => [...filteredBoards.value].sort((a, b) => {
+  if (a.priority !== b.priority) return a.priority - b.priority
+  const { board: left } = a
+  const { board: right } = b
   if (sortBy.value === 'recent') {
     return boardActivityTimestamp(right) - boardActivityTimestamp(left)
       || right.updatedAt - left.updatedAt
@@ -111,7 +119,7 @@ const sortedBoards = computed(() => [...filteredBoards.value].sort((left, right)
     return sortCollator.value.compare(left.title, right.title) || right.updatedAt - left.updatedAt
   }
   return right.updatedAt - left.updatedAt || right.id.localeCompare(left.id)
-}))
+}).map(({ board }) => board))
 const defaultBoardPageSize = 50
 const boardPageSize = ref(defaultBoardPageSize)
 const boardPageSizeOptions = [25, 50, 100, 200]

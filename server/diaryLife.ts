@@ -80,8 +80,10 @@ export function diaryLifeStore(db: Database, owner: number, operation: DiaryBody
     async searchDays(query: string, limit: number, cursor: string | null, signal?: AbortSignal): Promise<DiarySearchPage> {
       operation.assertCurrent()
       if (signal?.aborted) return { items: [], nextCursor: null }
-      const normalizedQuery = query.toLowerCase()
-      const exactDate = /^\d{4}-\d{2}-\d{2}$/.test(query) ? query : null
+      const trimmedQuery = query.trim()
+      const normalizedQuery = trimmedQuery.toLowerCase()
+      if (!normalizedQuery) return { items: [], nextCursor: null }
+      const exactDate = /^\d{4}-\d{2}-\d{2}$/.test(trimmedQuery) ? trimmedQuery : null
       const statement = db.prepare(`SELECT date, encrypted_fields, version FROM diary_days WHERE owner_user_id = ? ${cursor ? 'AND date < ?' : ''} ORDER BY date DESC`)
       const rows = (cursor ? statement.iterate(owner, cursor) : statement.iterate(owner)) as Iterable<{ date: string; encrypted_fields: Buffer; version: number }>
       const items: DiarySearchItem[] = []
@@ -93,7 +95,10 @@ export function diaryLifeStore(db: Database, owner: number, operation: DiaryBody
         const fields = parseDay(crypto!.decrypt(row.encrypted_fields, identity('day', row.date, row.version)))
         if (!fields) throw new Error('Invalid Diary day')
         const entryIndex = fields.entries.findIndex(entry => entry.toLowerCase().includes(normalizedQuery))
-        if (entryIndex >= 0) {
+        const entryId = fields.entryIds?.find(id => id.toLowerCase().includes(normalizedQuery))
+        if (entryId) {
+          items.push({ date: row.date, entryId, snippet: '', match: 'id' })
+        } else if (entryIndex >= 0) {
           const text = fields.entries[entryIndex]!.replace(/\s+/g, ' ').trim()
           const matchAt = text.toLowerCase().indexOf(normalizedQuery)
           const contextBefore = Math.min(56, Math.max(0, 160 - normalizedQuery.length))
@@ -160,9 +165,10 @@ export function diaryLifeStore(db: Database, owner: number, operation: DiaryBody
           const value = event(row)
           const targetDate = eventSearchTargetDate(value, today)
           const title = displayEventTitle(value, targetDate)
+          const idMatch = value.id.toLowerCase().includes(normalizedQuery)
           const titleMatch = title.toLowerCase().includes(normalizedQuery) || value.title.toLowerCase().includes(normalizedQuery)
           const descriptionMatch = value.description.toLowerCase().includes(normalizedQuery)
-          const match = phase === 'title' ? titleMatch : !titleMatch && descriptionMatch
+          const match = phase === 'title' ? idMatch || titleMatch : !idMatch && !titleMatch && descriptionMatch
           afterId = row.id
           scanned += 1
           if (match) {
@@ -174,7 +180,7 @@ export function diaryLifeStore(db: Database, owner: number, operation: DiaryBody
               targetDate,
               subtitle: eventSearchSubtitle(value, targetDate),
               snippet: phase === 'description' ? diarySearchSnippet(value.description, query) : '',
-              match: phase,
+              match: idMatch ? 'id' : phase,
             })
             if (items.length >= limit) break
           }

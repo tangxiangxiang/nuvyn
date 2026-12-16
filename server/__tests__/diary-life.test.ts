@@ -203,6 +203,10 @@ describe('Diary database API', () => {
     const chinese = await (await request('POST', '/search', { query: '南瓜饼' })).json()
     expect(chinese).toMatchObject({ nextCursor: null, items: [{ date: firstDate, entryId: firstIds[0], snippet: '早餐做了南瓜饼', match: 'entry' }] })
     expect(chinese.items).toHaveLength(1)
+    const idQuery = `  ${firstIds[1]!.toUpperCase()}  `
+    const idHits = await (await request('POST', '/search', { query: idQuery })).json()
+    expect(idHits.items).toEqual([{ date: firstDate, entryId: firstIds[1], snippet: '', match: 'id' }])
+    expect((await request('POST', '/search', { query: idQuery }, false)).status).toBe(423)
     const english = await (await request('POST', '/search', { query: 'NUVYN CONFIDENTIAL' })).json()
     expect(english.items).toMatchObject([{ date: '2026-11-14', snippet: 'nUvYn confidential phrase 2026-11-15', match: 'entry' }])
     const dateHits = (await (await request('POST', '/search', { query: '2026-11-15' })).json()).items
@@ -284,6 +288,9 @@ describe('Diary database API', () => {
     }] })
     expect(descriptionResult.items).toHaveLength(1)
 
+    const idResult = await (await request('POST', '/events/search', { query: oldId.slice(-9) })).json()
+    expect(idResult.items).toEqual([expect.objectContaining({ id: oldId, snippet: '', match: 'id' })])
+    expect((await request('POST', '/events/search', { query: oldId }, false)).status).toBe(423)
     const encrypted = db.prepare('SELECT encrypted_fields FROM diary_events WHERE owner_user_id = ? AND id = ?').get(auth.userId, oldId) as { encrypted_fields: Buffer }
     expect(encrypted.encrypted_fields.toString()).not.toContain('searchable private keepsake note')
   })

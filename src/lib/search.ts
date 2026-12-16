@@ -19,7 +19,7 @@ export interface SearchHit {
   path: string
   title: string
   score: number
-  match: 'title' | 'path' | 'tag' | 'summary' | 'body'
+  match: 'id' | 'title' | 'path' | 'tag' | 'summary' | 'body'
   snippet?: string
   bodyQuery?: string
 }
@@ -34,6 +34,7 @@ let searchEpoch = 0
 let indexGeneration = 0
 let indexedPaths = new Set<string>()
 let indexedMtimes = new Map<string, number>()
+let indexedDocumentIds: Array<{ path: string; title: string; id: string }> = []
 
 const BODY_PRIME_CONCURRENCY = 6
 
@@ -88,6 +89,9 @@ export function buildIndex(posts: PostSummary[]): void {
   indexGeneration += 1
   indexedPaths = new Set(docs.map((doc) => doc.path))
   indexedMtimes = new Map(posts.map((post) => [post.path, post.mtime]))
+  indexedDocumentIds = posts.flatMap(post => post.documentId && !post.hidden && !isManagedDiaryPath(post.path)
+    ? [{ path: post.path, title: post.title, id: post.documentId.toLowerCase() }]
+    : [])
   mini = makeIndex()
   mini.addAll(docs)
   for (const key of [...bodyCache.keys()]) {
@@ -221,19 +225,46 @@ export function search(query: string, limit = 12): SearchHit[] {
   if (!mini || !query.trim()) return []
   const q = query.trim()
   const needle = q.toLowerCase()
+  const exactIds: SearchHit[] = []
+  const partialIds: SearchHit[] = []
+  for (const { id, path, title } of indexedDocumentIds) {
+    if (id === needle) exactIds.push({ path, title, match: 'id', score: 2 })
+    else if (id.includes(needle)) partialIds.push({ path, title, match: 'id', score: 1 })
+  }
+  if (exactIds.length >= limit) return exactIds.slice(0, limit)
+  const seen = new Set(exactIds.map(hit => hit.path))
   // MiniSearch fuzzy matching is useful for ordinary Notes, but it can make
   // an unrelated query hit a managed Diary basename.  Managed entries may
   // only match the structural path/date projection that we intentionally
   // indexed; never let fuzzy scoring turn that projection into a broad
   // private-metadata side channel.
   const titleHits = mini.search(q).filter((h) => {
+    if (seen.has(String(h.path ?? ''))) return false
     if (!isManagedDiaryPath(String(h.path ?? ''))) return true
     const path = String(h.path ?? '').toLowerCase()
     const title = String(h.title ?? '').toLowerCase()
     return path.includes(needle) || title.includes(needle)
-  }).slice(0, limit)
-  const seen = new Set(titleHits.map((h) => h.path))
-  const hits: SearchHit[] = titleHits.map((h) => {
+  })
+  const hits = [...exactIds]
+  // An exact human-readable title still wins over a coincidental short ID fragment.
+  if (partialIds.length) {
+    for (const hit of titleHits) {
+      const title = String(hit.title ?? '')
+      if (title.toLowerCase() !== needle || hits.length >= limit) continue
+      const path = String(hit.path ?? '')
+      seen.add(path)
+      hits.push({ path, title, score: hit.score, match: 'title' })
+    }
+    for (const hit of partialIds) {
+      if (hits.length >= limit) break
+      if (seen.has(hit.path)) continue
+      seen.add(hit.path)
+      hits.push(hit)
+    }
+  }
+  for (const h of titleHits) {
+    if (hits.length >= limit) break
+    if (seen.has(String(h.path ?? ''))) continue
     const title = String(h.title ?? '')
     const path = String(h.path ?? '')
     const tags = String(h.tags ?? '')
@@ -247,8 +278,9 @@ export function search(query: string, limit = 12): SearchHit[] {
       : path.toLowerCase().includes(needle) ? 'path'
       : tags.toLowerCase().includes(needle) ? 'tag'
       : 'summary'
-    return { path, title, score: h.score, match, ...(match === 'summary' && summary ? { snippet: snippet(summary, q) } : {}) }
-  })
+    seen.add(path)
+    hits.push({ path, title, score: h.score, match, ...(match === 'summary' && summary ? { snippet: snippet(summary, q) } : {}) })
+  }
 
   // 正文补充:在 title 没吃饱时去 body 找
   if (hits.length < limit) {
@@ -274,5 +306,6 @@ export function dispose(): void {
   mini = null
   indexedPaths.clear()
   indexedMtimes.clear()
+  indexedDocumentIds = []
   bodyCache.clear()
 }
