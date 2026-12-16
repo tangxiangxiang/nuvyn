@@ -1,6 +1,6 @@
 import { authFetch } from './auth-session'
 import { jsonOrThrow } from './api'
-import { BOARD_ATTACHMENT_QUARANTINE_PATH } from '../../shared/attachmentProtocol'
+import { ATTACHMENT_TRASH_EMPTY_PATH, ATTACHMENT_TRASH_EMPTY_PREVIEW_PATH, ATTACHMENT_TRASH_PURGE_PATH, BOARD_ATTACHMENT_QUARANTINE_PATH } from '../../shared/attachmentProtocol'
 import type {
   AttachmentIndexStatus,
   AttachmentListQuery,
@@ -11,6 +11,8 @@ import type {
   AttachmentResourceKey,
   AttachmentAuditEntry,
   AttachmentTrashPage,
+  AttachmentTrashEmptyPreview,
+  AttachmentTrashEmptyResult,
 } from '../../shared/attachmentProtocol'
 
 export async function listAttachmentTrash(search = '', offset = 0, signal?: AbortSignal): Promise<AttachmentTrashPage> {
@@ -20,6 +22,22 @@ export async function listAttachmentTrash(search = '', offset = 0, signal?: Abor
 export async function quarantineAttachment(token: string, kind?: AttachmentResourceKey['kind']): Promise<void> {
   await jsonOrThrow(await authFetch(kind === 'asset' ? BOARD_ATTACHMENT_QUARANTINE_PATH : '/api/attachments/quarantine', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
+  }))
+}
+
+export async function previewEmptyAttachmentTrash(signal?: AbortSignal): Promise<AttachmentTrashEmptyPreview> {
+  return jsonOrThrow(await authFetch(ATTACHMENT_TRASH_EMPTY_PREVIEW_PATH, { method: 'POST', signal }))
+}
+
+export async function emptyAttachmentTrash(token: string): Promise<AttachmentTrashEmptyResult> {
+  return jsonOrThrow(await authFetch(ATTACHMENT_TRASH_EMPTY_PATH, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, confirm: true }),
+  }))
+}
+
+export async function purgeAttachment(id: string): Promise<void> {
+  await jsonOrThrow(await authFetch(ATTACHMENT_TRASH_PURGE_PATH, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, confirm: true }),
   }))
 }
 

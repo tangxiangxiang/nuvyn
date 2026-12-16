@@ -291,7 +291,7 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  describe.each([67, 68])('with a canonical v%i package', schemaVersion => {
+  describe.each([67, 68, 69])('with a canonical v%i package', schemaVersion => {
     const suiteRoots: string[] = []
     let f: Awaited<ReturnType<typeof fixture>>
     beforeAll(async () => {

@@ -4,6 +4,8 @@ import { isAssetId } from '../../shared/assetProtocol.js'
 import type { AttachmentCleanupPreview } from '../../shared/attachmentProtocol.js'
 import { ApiRequestError } from '../apiErrors.js'
 import { createAssetService } from '../assets/service.js'
+import { createAssetRepository } from '../assets/repository.js'
+import type { PurgeReferenceCheck } from './purgeProtection.js'
 import { recordAttachmentOperation } from './audit.js'
 import type { AttachmentReferenceIndex } from './references.js'
 import { attachmentVaultKey } from './storageIdentity.js'
@@ -38,7 +40,7 @@ function readClaim(token: unknown, session: number, root: string): Claim {
   return claim
 }
 
-function audit(db: DatabaseT, id: string, operation: 'attachment-quarantine' | 'attachment-restore') {
+function audit(db: DatabaseT, id: string, operation: 'attachment-quarantine' | 'attachment-restore' | 'attachment-purge') {
   try {
     recordAttachmentOperation(db, { operation, resourceType: 'board-asset', resourceId: id,
       sourceWorkspace: 'board-asset', sourceResourceId: id, targetWorkspace: 'board', result: 'success' })
@@ -109,4 +111,40 @@ export function restoreBoardImage(db: DatabaseT, trashId: string): void {
   `).get(BOARD_TRASH_OWNER, BOARD_TRASH_PURPOSE, marker) as { asset_id: string } | undefined
   if (!removed) return stale()
   audit(db, removed.asset_id, 'attachment-restore')
+}
+
+/** A trash marker is an owner, but is not a business reference. Exchange that
+ * exact marker for the existing cleanup journal in one transaction. */
+export async function purgeBoardImage(db: DatabaseT, trashId: string, validate: PurgeReferenceCheck, signal: AbortSignal): Promise<void> {
+  const marker = trashId.slice(BOARD_TRASH_ID_PREFIX.length)
+  if (!isAssetId(marker)) return stale()
+  const row = db.prepare(`
+    SELECT asset_id FROM asset_references WHERE owner_type = ? AND purpose = ? AND owner_id = ?
+  `).get(BOARD_TRASH_OWNER, BOARD_TRASH_PURPOSE, marker) as { asset_id: string } | undefined
+  if (!row || !isAssetId(row.asset_id)) return stale()
+  const id = row.asset_id
+  const assets = createAssetService(db)
+  await assets.readAssetBinary(id)
+  await validate({ kind: 'asset', id }, id)
+  signal.throwIfAborted()
+  db.transaction(() => {
+    const removed = db.prepare(`
+      DELETE FROM asset_references
+      WHERE asset_id = @id AND owner_type = @owner AND purpose = @purpose AND owner_id = @marker
+        AND NOT EXISTS (SELECT 1 FROM asset_references
+          WHERE asset_id = @id AND NOT (owner_type = @owner AND purpose = @purpose AND owner_id = @marker))
+        AND NOT EXISTS (SELECT 1 FROM asset_cleanup_journal WHERE asset_id = @id)
+        -- Protect saved canvas bytes even if a scene reference row is missing.
+        AND NOT EXISTS (SELECT 1 FROM board_scenes WHERE instr(lower(engine_data_json), lower(@id)) > 0)
+    `).run({ id, owner: BOARD_TRASH_OWNER, purpose: BOARD_TRASH_PURPOSE, marker })
+    if (removed.changes !== 1) {
+      throw new ApiRequestError('ATTACHMENT_TRASH_IN_USE', 409, 'The attachment has another owner or changed.')
+    }
+    createAssetRepository(db).queueUnreferencedAssetDeletions([id], Date.now())
+    if (!db.prepare('SELECT 1 FROM asset_cleanup_journal WHERE asset_id = ?').get(id)) return stale()
+  }).immediate()
+  const pending = () => new ApiRequestError('ATTACHMENT_PURGE_PENDING', 503, 'The attachment cleanup is pending recovery.')
+  const result = await assets.tryClaimUnreferencedAssetForDeletion(id).catch(() => { throw pending() })
+  if (!result.claimed || result.error) throw pending()
+  audit(db, id, 'attachment-purge')
 }

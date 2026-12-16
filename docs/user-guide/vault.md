@@ -94,7 +94,15 @@ Original authenticated Markdown image URLs still work, including historical
 versions and later references. SVG safety checks remain in effect.
 
 Trash does not immediately free disk space; its storage is shown separately.
-There is no permanent delete or automatic expiration. Back up both the Vault
+To free storage, open an individual trashed image, choose **Permanently delete**,
+and confirm. Nuvyn blocks deletion when a live reference or saved Markdown
+history reference is found, or when it cannot finish checking. Local browser
+drafts and Board checkpoints on other devices are not verifiable on the
+server. **Empty recycle bin** checks the contents across all pages, independent
+of the current search. It only processes the entries from that confirmation
+(up to 1,000), keeps protected and unverified items, and reports partial
+results. Items added afterwards need a new confirmation. There is no
+automatic expiration. Back up both the Vault
 (including `.nuvyn/attachment-trash/`) and SQLite data volume together. After
 NAS mount relocation or independent file changes, identity validation may
 reject an operation; see the [Phase 4 safety notes](../design/attachment-manager-phase4.md).

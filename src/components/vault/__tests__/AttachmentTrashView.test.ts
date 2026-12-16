@@ -2,21 +2,29 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { NButton, NInput } from 'naive-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useConfirm } from '../../../composables/useConfirm'
 import AttachmentTrashView from '../AttachmentTrashView.vue'
 import type { AttachmentTrashItem, AttachmentTrashPage } from '../../../../shared/attachmentProtocol'
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   restore: vi.fn(),
+  purge: vi.fn(),
+  previewEmpty: vi.fn(),
+  empty: vi.fn(),
+  info: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
 }))
 vi.mock('../../../lib/attachments-api', () => ({
   listAttachmentTrash: mocks.list,
   restoreAttachment: mocks.restore,
+  purgeAttachment: mocks.purge,
+  previewEmptyAttachmentTrash: mocks.previewEmpty,
+  emptyAttachmentTrash: mocks.empty,
 }))
 vi.mock('../../../composables/useToast', () => ({
-  useToast: () => ({ success: mocks.success, error: mocks.error }),
+  useToast: () => ({ success: mocks.success, error: mocks.error, info: mocks.info }),
 }))
 vi.mock('../AttachmentImagePreview.vue', () => ({
   default: { props: ['item'], template: '<div class="attachment-image-preview" />' },
@@ -29,11 +37,11 @@ function trashPage(state: AttachmentTrashItem['state'] = 'trashed'): AttachmentT
   return {
     items: [{ id: ID, path: `attachments/images/${ID}.png`, resourceId: ID,
       mimeType: 'image/png', byteSize: 100, sha256: 'a'.repeat(64), recycledAt: 1_700_000_000_000, state }],
-    total: 1, knownBytes: 100, offset: 0, limit: 30,
+    total: 1, overallTotal: 1, knownBytes: 100, offset: 0, limit: 30,
   }
 }
 function emptyPage(): AttachmentTrashPage {
-  return { items: [], total: 0, knownBytes: 0, offset: 0, limit: 30 }
+  return { items: [], total: 0, overallTotal: 0, knownBytes: 0, offset: 0, limit: 30 }
 }
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -62,6 +70,9 @@ describe('AttachmentTrashView restore eligibility', () => {
     vi.clearAllMocks()
     mocks.list.mockReset()
     mocks.restore.mockReset().mockResolvedValue(undefined)
+    mocks.purge.mockReset().mockResolvedValue(undefined)
+    mocks.previewEmpty.mockReset().mockResolvedValue({ token: 'whole-bin', count: 4, readyCount: 4 })
+    mocks.empty.mockReset().mockResolvedValue({ deleted: 3, retained: 1, skipped: 0, failed: 0, pending: 0 })
   })
   afterEach(() => {
     wrapper?.unmount()
@@ -96,7 +107,7 @@ describe('AttachmentTrashView restore eligibility', () => {
     expect(view.find('.trash-detail').exists()).toBe(false)
   })
 
-  it.each(['recycling', 'restoring', 'blocked'] as const)('keeps %s visible but disables and defensively rejects restore', async (state) => {
+  it.each(['recycling', 'restoring', 'blocked', 'purging'] as const)('keeps %s visible but disables and defensively rejects restore', async (state) => {
     const view = await select(state)
     expect(view.get('.trash-path').text()).toContain(ID)
     expect(view.get('.trash-detail').text()).toMatch(/尚待协调|awaits reconciliation/)
@@ -135,6 +146,52 @@ describe('AttachmentTrashView restore eligibility', () => {
     mocks.list.mockResolvedValueOnce(emptyPage())
     pending.resolve(undefined)
     await flushPromises()
+    expect(view.emitted('changed')).toHaveLength(1)
+  })
+
+  it('requires confirmation for permanent deletion and operates on only the selected item', async () => {
+    const view = await select()
+    const button = view.get('.trash-actions button:last-child')
+    const { queue, answer } = useConfirm()
+    await button.trigger('click')
+    expect(mocks.purge).not.toHaveBeenCalled()
+    expect(queue.value[0]).toMatchObject({ destructive: true })
+    answer(queue.value[0]!.id, false)
+    await flushPromises()
+    expect(mocks.purge).not.toHaveBeenCalled()
+    await button.trigger('click')
+    mocks.list.mockResolvedValueOnce(emptyPage())
+    answer(queue.value[0]!.id, true)
+    await flushPromises()
+    expect(mocks.purge).toHaveBeenCalledExactlyOnceWith(ID)
+    expect(mocks.restore).not.toHaveBeenCalled()
+    expect(view.emitted('changed')).toHaveLength(1)
+  })
+
+  it('confirms the entire trash scope even if the search shows no matches and reports partial results', async () => {
+    const view = await select()
+    const { queue, answer } = useConfirm()
+    vi.useFakeTimers()
+    mocks.list.mockResolvedValue({ ...emptyPage(), overallTotal: 4 })
+    view.getComponent(NInput).vm.$emit('update:value', 'no matches')
+    await vi.advanceTimersByTimeAsync(180)
+    await flushPromises()
+    const button = view.get('.trash-toolbar button')
+    expect(button.attributes('disabled')).toBeUndefined()
+    await button.trigger('click')
+    await flushPromises()
+    expect(queue.value[0]?.detail).toContain('4')
+    expect(mocks.empty).not.toHaveBeenCalled()
+    answer(queue.value[0]!.id, false)
+    await flushPromises()
+    expect(mocks.empty).not.toHaveBeenCalled()
+    await button.trigger('click')
+    await flushPromises()
+    answer(queue.value[0]!.id, true)
+    await flushPromises()
+    expect(mocks.empty).toHaveBeenCalledExactlyOnceWith('whole-bin')
+    expect(mocks.info).toHaveBeenCalledOnce()
+    expect(mocks.success).not.toHaveBeenCalled()
     expect(view.emitted('changed')).toHaveLength(1)
   })
 

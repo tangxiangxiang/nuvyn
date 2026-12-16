@@ -168,7 +168,7 @@ beforeEach(() => {
   queryAttachmentReferences.mockResolvedValue(referencePage())
   previewAttachmentCleanup.mockResolvedValue(riskPreview)
   listAttachmentAudit.mockResolvedValue([])
-  listAttachmentTrash.mockResolvedValue({ items: [], total: 0, knownBytes: 0, offset: 0, limit: 30 })
+  listAttachmentTrash.mockResolvedValue({ items: [], total: 0, overallTotal: 0, knownBytes: 0, offset: 0, limit: 30 })
 })
 
 afterEach(() => {

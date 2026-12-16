@@ -211,3 +211,110 @@ test('orphaned Board image can be recycled and restored without changing its his
     await request.delete(`${url}/unreferenced`).catch(() => {})
   }
 })
+
+
+test('permanently deletes only a confirmed unreferenced attachment from Trash', async ({ page, request }) => {
+  const assetId = randomUUID()
+  const url = `/api/assets/${assetId}`
+  const uploaded = await request.put(url, { headers: { 'Content-Type': 'image/png' }, data: PNG })
+  expect(uploaded.status(), await uploaded.text()).toBe(200)
+  let recycledId: string | undefined
+  try {
+    await gotoVaultReady(page)
+    const preview = await request.post('/api/attachments/cleanup-preview', { data: { resource: { kind: 'asset', id: assetId } } })
+    expect(preview.ok()).toBe(true)
+    const status = await request.get('/api/auth/status')
+    const generation = status.headers()['x-nuvyn-instance-generation']
+    const recycled = await request.post('/api/attachments/board-quarantine', {
+      headers: { Origin: process.env.NUVYN_PUBLIC_ORIGIN!, 'X-Nuvyn-Instance-Generation': generation },
+      data: { token: (await preview.json()).quarantineToken },
+    })
+    expect(recycled.ok(), await recycled.text()).toBe(true)
+    const trash = await (await request.get('/api/attachments/trash')).json() as AttachmentTrashPage
+    recycledId = trash.items.find(item => item.resourceId === assetId)?.id
+    expect(recycledId).toBeTruthy()
+    await page.locator('[data-testid="account-button"]').click()
+    await page.locator('[data-testid="account-settings"]').click()
+    const settings = page.locator('.settings-modal')
+    await openAttachmentSettings(settings)
+    await settings.getByRole('button', { name: /^(回收站|Trash)$/ }).click()
+    await settings.locator('.attachment-trash input').fill(assetId)
+    const row = settings.locator('.trash-list button').filter({ hasText: assetId })
+    await row.click()
+    const purge = page.locator('.trash-detail').getByRole('button', { name: /^(彻底删除|Permanently delete)$/ })
+    const confirmation = page.locator('.n-dialog[role="dialog"]')
+    await purge.click()
+    await expect(confirmation).toContainText(/不可恢复|cannot be undone/)
+    await confirmation.getByRole('button', { name: /^(取消|Cancel)$/ }).click()
+    await expect(confirmation).toHaveCount(0)
+    expect((await request.get(`${url}/preview`)).ok()).toBe(true)
+    await purge.click()
+    const deleting = page.waitForResponse(response => response.url().endsWith('/api/attachments/trash/purge'))
+    await confirmation.getByRole('button', { name: /^(彻底删除|Permanently delete)$/ }).click()
+    const response = await deleting
+    expect(response.ok(), await response.text()).toBe(true)
+    await expect(row).toHaveCount(0)
+    expect((await request.get(`${url}/preview`)).status()).toBe(404)
+    recycledId = undefined
+  } finally {
+    if (recycledId) await request.post('/api/attachments/trash/restore', { data: { id: recycledId } }).catch(() => {})
+    await request.delete(`${url}/unreferenced`).catch(() => {})
+  }
+})
+
+test('empty Attachment Trash ignores search and preserves an attachment added after confirmation opens', async ({ page, request }) => {
+  const status = await request.get('/api/auth/status')
+  const headers = { Origin: process.env.NUVYN_PUBLIC_ORIGIN!, 'X-Nuvyn-Instance-Generation': status.headers()['x-nuvyn-instance-generation'] }
+  const assets: Array<{ id: string; marker?: string }> = []
+  async function addToTrash() {
+    const entry: typeof assets[number] = { id: randomUUID() }
+    assets.push(entry)
+    const upload = await request.put(`/api/assets/${entry.id}`, { headers: { ...headers, 'Content-Type': 'image/png' }, data: PNG })
+    expect(upload.ok(), await upload.text()).toBe(true)
+    const preview = await request.post('/api/attachments/cleanup-preview', { data: { resource: { kind: 'asset', id: entry.id } } })
+    expect(preview.ok(), await preview.text()).toBe(true)
+    const recycled = await request.post('/api/attachments/board-quarantine', { headers, data: { token: (await preview.json()).quarantineToken } })
+    expect(recycled.ok(), await recycled.text()).toBe(true)
+    const list = await (await request.get('/api/attachments/trash')).json() as AttachmentTrashPage
+    entry.marker = list.items.find(item => item.resourceId === entry.id)?.id
+    expect(entry.marker).toBeTruthy()
+    return entry
+  }
+  try {
+    await gotoVaultReady(page)
+    const first = await addToTrash()
+    const second = await addToTrash()
+    await page.locator('[data-testid="account-button"]').click()
+    await page.locator('[data-testid="account-settings"]').click()
+    const settings = page.locator('.settings-modal')
+    await openAttachmentSettings(settings)
+    await settings.getByRole('button', { name: /^(回收站|Trash)$/ }).click()
+    const pane = settings.locator('.attachment-trash')
+    await pane.locator('input').fill('certainly-not-a-trash-match')
+    await expect(pane.locator('.trash-list button')).toHaveCount(0)
+    const empty = pane.getByRole('button', { name: /^(清空回收站|Empty recycle bin)$/ })
+    await expect(empty).toBeEnabled()
+    await empty.click()
+    const confirmation = page.locator('.n-dialog[role="dialog"]')
+    await expect(confirmation).toContainText(/所有分页|across all pages/)
+    await confirmation.getByRole('button', { name: /^(取消|Cancel)$/ }).click()
+    await expect(confirmation).toHaveCount(0)
+    expect((await request.get(`/api/assets/${first.id}/preview`)).ok()).toBe(true)
+    await empty.click()
+    await expect(confirmation).toBeVisible()
+    const late = await addToTrash()
+    const completed = page.waitForResponse(response => response.url().endsWith('/api/attachments/trash/empty'))
+    await confirmation.getByRole('button', { name: /^(清空回收站|Empty recycle bin)$/ }).click()
+    const response = await completed
+    expect(response.ok(), await response.text()).toBe(true)
+    expect(await response.json()).toEqual({ deleted: 2, retained: 0, skipped: 0, failed: 0, pending: 0 })
+    for (const entry of [first, second]) expect((await request.get(`/api/assets/${entry.id}/preview`)).status()).toBe(404)
+    await pane.locator('input').fill(late.id)
+    await expect(pane.locator('.trash-list button').filter({ hasText: late.id })).toBeVisible()
+  } finally {
+    for (const entry of assets) {
+      if (entry.marker) await request.post('/api/attachments/trash/restore', { data: { id: entry.marker } }).catch(() => {})
+      await request.delete(`/api/assets/${entry.id}/unreferenced`).catch(() => {})
+    }
+  }
+})

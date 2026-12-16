@@ -25,6 +25,8 @@ export function listBoardAssetCatalog(db: DatabaseT): ManagedAttachment[] {
     WHERE NOT EXISTS (
       SELECT 1 FROM asset_references AS retained
       WHERE retained.asset_id = assets.id AND retained.owner_type = ? AND retained.purpose = ?
+    ) AND NOT EXISTS (
+      SELECT 1 FROM asset_cleanup_journal AS pending WHERE pending.asset_id = assets.id
     )
     GROUP BY assets.id
     ORDER BY assets.created_at DESC, assets.id ASC

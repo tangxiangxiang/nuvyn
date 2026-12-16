@@ -1,16 +1,21 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NEmpty, NInput, NModal, NSpin } from 'naive-ui'
+import { useConfirm } from '../../composables/useConfirm'
 import { useI18n } from '../../composables/useI18n'
 import { useToast } from '../../composables/useToast'
 import { formatAttachmentBytes as size } from '../../lib/attachmentFormat'
-import { listAttachmentTrash, restoreAttachment } from '../../lib/attachments-api'
-import type { AttachmentTrashItem, AttachmentTrashPage, ManagedAttachment } from '../../../shared/attachmentProtocol'
+import { emptyAttachmentTrash, listAttachmentTrash, previewEmptyAttachmentTrash, purgeAttachment, restoreAttachment } from '../../lib/attachments-api'
+import { ATTACHMENT_TRASH_EMPTY_LIMIT, type AttachmentTrashItem, type AttachmentTrashPage, type ManagedAttachment } from '../../../shared/attachmentProtocol'
 import AttachmentImagePreview from './AttachmentImagePreview.vue'
 
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
 const toast = useToast()
+const { confirmCancellable } = useConfirm()
+let cancelConfirm: (() => void) | undefined
+let emptyPreviewController: AbortController | undefined
+let disposed = false
 const search = ref('')
 const offset = ref(0)
 const appliedSearch = ref('')
@@ -18,7 +23,10 @@ const page = ref<AttachmentTrashPage | null>(null)
 const selectedId = ref('')
 const loading = ref(false)
 const failed = ref(false)
-const busy = ref(false)
+const restoring = ref(false)
+const purging = ref(false)
+const emptying = ref(false)
+const busy = computed(() => restoring.value || purging.value || emptying.value)
 let sequence = 0
 let controller: AbortController | null = null
 let searchTimer: ReturnType<typeof setTimeout> | undefined
@@ -51,15 +59,83 @@ async function load(nextOffset = offset.value): Promise<void> {
 async function restore(): Promise<void> {
   const item = selected.value
   if (!item || busy.value || loading.value || item.state !== 'trashed') return
-  busy.value = true
+  restoring.value = true
   try {
     await restoreAttachment(item.id)
     toast.success(t('attachments.trash.restored'))
     await load(0)
     emit('changed')
   } catch { toast.error(t('attachments.trash.failed')); await load() }
-  finally { busy.value = false }
+  finally { restoring.value = false }
 }
+async function purge(): Promise<void> {
+  const item = selected.value
+  if (!item || busy.value || loading.value || item.state !== 'trashed') return
+  purging.value = true
+  try {
+    const confirmation = confirmCancellable(t('attachments.trash.purge.confirm'),
+      t('attachments.trash.purge.warning'), { confirmLabel: t('attachments.trash.purge'), destructive: true })
+    cancelConfirm = confirmation.cancel
+    const approved = await confirmation.promise
+    cancelConfirm = undefined
+    if (!approved || disposed || selected.value?.id !== item.id) return
+    await purgeAttachment(item.id)
+    if (disposed) return
+    toast.success(t('attachments.trash.purged'))
+    await load(0)
+    emit('changed')
+  } catch (cause) {
+    if (disposed) return
+    const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
+    const key = code === 'ATTACHMENT_TRASH_IN_USE' ? 'attachments.trash.purge.in_use'
+      : code === 'ATTACHMENT_TRASH_REFERENCES_UNVERIFIED' ? 'attachments.trash.purge.unverified'
+        : code === 'ATTACHMENT_PURGE_PENDING' ? 'attachments.trash.purge.pending'
+          : 'attachments.trash.purge.failed'
+    toast.error(t(key))
+    await load()
+    emit('changed')
+  } finally { purging.value = false }
+}
+async function emptyTrash(): Promise<void> {
+  if (busy.value || loading.value || failed.value || !page.value?.overallTotal) return
+  emptying.value = true
+  const controller = new AbortController()
+  emptyPreviewController = controller
+  try {
+    const plan = await previewEmptyAttachmentTrash(controller.signal)
+    if (disposed) return
+    if (!plan.readyCount) {
+      toast.info(t('attachments.trash.empty.no_candidates'))
+      await load(0)
+      return
+    }
+    const confirmation = confirmCancellable(t('attachments.trash.empty.confirm'),
+      [t('attachments.trash.empty.scope', { count: plan.count, ready: plan.readyCount }), t('attachments.trash.purge.warning')].join('\n'), {
+        confirmLabel: t('attachments.trash.empty.action'), destructive: true,
+      })
+    cancelConfirm = confirmation.cancel
+    const approved = await confirmation.promise
+    cancelConfirm = undefined
+    if (!approved || disposed) return
+    const result = await emptyAttachmentTrash(plan.token)
+    if (disposed) return
+    selectedId.value = ''
+    const kept = result.retained + result.skipped + result.failed + result.pending
+    if (kept) toast.info(t('attachments.trash.empty.partial', { ...result }))
+    else toast.success(t('attachments.trash.empty.deleted', { count: result.deleted }))
+    await load(0)
+    emit('changed')
+  } catch (cause) {
+    if (disposed) return
+    const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
+    const key = code === 'ATTACHMENT_EMPTY_LIMIT' ? 'attachments.trash.empty.limit'
+      : code === 'ATTACHMENT_TRASH_STALE' ? 'attachments.trash.empty.stale' : 'attachments.trash.empty.failed'
+    toast.error(t(key, { limit: ATTACHMENT_TRASH_EMPTY_LIMIT }))
+    await load(0)
+    emit('changed')
+  } finally { emptyPreviewController = undefined; emptying.value = false }
+}
+
 watch(search, () => {
   sequence += 1
   controller?.abort()
@@ -67,12 +143,23 @@ watch(search, () => {
   searchTimer = setTimeout(() => { void load(0) }, 180)
 })
 onMounted(() => { void load() })
-onBeforeUnmount(() => { sequence += 1; controller?.abort(); if (searchTimer) clearTimeout(searchTimer) })
+onBeforeUnmount(() => {
+  disposed = true
+  cancelConfirm?.()
+  emptyPreviewController?.abort()
+  sequence += 1
+  controller?.abort()
+  if (searchTimer) clearTimeout(searchTimer)
+})
 </script>
 
 <template>
   <section class="attachment-trash" :aria-label="t('attachments.trash.title')">
-    <NInput v-model:value="search" clearable :placeholder="t('attachments.search')" :aria-label="t('attachments.search')" />
+    <div class="trash-toolbar">
+      <NInput v-model:value="search" clearable :placeholder="t('attachments.search')" :aria-label="t('attachments.search')" />
+      <NButton size="small" quaternary type="error" :loading="emptying"
+        :disabled="busy || loading || failed || !page?.overallTotal" @click="emptyTrash">{{ t('attachments.trash.empty.action') }}</NButton>
+    </div>
     <div v-if="loading" role="status"><NSpin size="small" /></div>
     <div v-if="failed" role="alert">{{ t('attachments.trash.failed') }} <NButton size="small" @click="load()">{{ t('attachments.retry') }}</NButton></div>
     <NEmpty v-else-if="page?.total === 0" :description="t('attachments.trash.empty')" />
@@ -91,7 +178,10 @@ onBeforeUnmount(() => { sequence += 1; controller?.abort(); if (searchTimer) cle
         <p>{{ t('attachments.trash.date') }}: {{ date(selected.recycledAt) }}</p>
         <p>{{ size(selected.byteSize) }}</p>
         <p v-if="selected.state !== 'trashed'">{{ t('attachments.trash.pending') }}</p>
-        <NButton size="small" :loading="busy" :disabled="loading || busy || selected.state !== 'trashed'" @click="restore">{{ t('attachments.trash.restore') }}</NButton>
+        <div class="trash-actions">
+          <NButton size="small" :loading="restoring" :disabled="loading || busy || selected.state !== 'trashed'" @click="restore">{{ t('attachments.trash.restore') }}</NButton>
+          <NButton size="small" quaternary type="error" :loading="purging" :disabled="loading || busy || selected.state !== 'trashed'" @click="purge">{{ t('attachments.trash.purge') }}</NButton>
+        </div>
         </div>
       </NModal>
     </div>
@@ -112,6 +202,9 @@ onBeforeUnmount(() => { sequence += 1; controller?.abort(); if (searchTimer) cle
 
 <style scoped>
 .attachment-trash { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; gap: 10px; }
+.trash-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.trash-toolbar > :first-child { min-width: 0; flex: 1 1 145px; }
+.trash-toolbar > :last-child { margin-inline-start: auto; }
 .trash-content { display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 12px; }
 .trash-list { overflow: auto; scrollbar-width: none; }
 .trash-list, .trash-detail { min-width: 0; }
@@ -119,6 +212,7 @@ onBeforeUnmount(() => { sequence += 1; controller?.abort(); if (searchTimer) cle
 .trash-list button[aria-pressed="true"] { background: var(--settings-card); }
 .trash-list strong, .trash-path { overflow-wrap: anywhere; }
 .trash-list small { color: var(--settings-muted); }
+.trash-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .attachment-pagination { margin-top: auto; flex-shrink: 0; }
 @media (max-width: 900px) {
   .trash-list { overflow: visible; }

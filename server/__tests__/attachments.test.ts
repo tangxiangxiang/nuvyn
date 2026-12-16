@@ -7,8 +7,9 @@ import app from '../index.js'
 import { __setDbForTesting } from '../db.js'
 import * as database from '../db.js'
 import { createAssetService } from '../assets/service.js'
+import { AssetStorage } from '../assets/storage.js'
 import { CURRENT_BOARD_SCENE_VERSION } from '../../shared/boardProtocol.js'
-import { BOARD_ATTACHMENT_QUARANTINE_PATH, type AttachmentCleanupPreview } from '../../shared/attachmentProtocol.js'
+import { ATTACHMENT_TRASH_EMPTY_PATH, ATTACHMENT_TRASH_EMPTY_PREVIEW_PATH, ATTACHMENT_TRASH_PURGE_PATH, BOARD_ATTACHMENT_QUARANTINE_PATH, type AttachmentCleanupPreview } from '../../shared/attachmentProtocol.js'
 import { CONTENT_DIR, setContentDir } from '../paths.js'
 import { __setAttachmentCatalogForTesting, __setAttachmentReferenceIndexForRoutesTesting } from '../attachments/routes.js'
 import { AttachmentCatalog, type AttachmentCatalogAdapter } from '../attachments/catalog.js'
@@ -18,6 +19,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { registerNoteImage } from '../attachments/trash.js'
 import { NOTE_DELETE_ATTACHMENTS_HEADER, NOTE_DELETE_REVISION_HEADER, type NoteDeletePreview } from '../../shared/noteApiProtocol.js'
 import { AttachmentTrash } from '../attachments/trash.js'
+import { initRepo, run as git } from '../history/git.js'
 import { instanceWriteBarrier } from '../migration/barrier.js'
 import type { AttachmentPage, AttachmentSource } from '../../shared/attachmentProtocol.js'
 import {
@@ -143,6 +145,181 @@ describe('Attachment Manager API', () => {
       await fs.writeFile(path.join(root, 'inbox/missing-include.md'), '<!--@include: ./missing.md-->')
       expect(await boardPreview(id)).toMatchObject({ quarantineAllowed: false, quarantineReason: 'index-unverified' })
     } finally { data.mockRestore() }
+  })
+
+  async function recycleNoteImage(): Promise<{ image: string; id: string }> {
+    const image = await managedImage()
+    const preflight = await jsonRequest('/api/attachments/cleanup-preview', { resource: { kind: 'vault-file', path: image } })
+    const { quarantineToken } = await preflight.json() as AttachmentCleanupPreview
+    expect(quarantineToken).toBeTruthy()
+    const recycled = await jsonRequest('/api/attachments/quarantine', { token: quarantineToken })
+    expect(recycled.ok, await recycled.clone().text()).toBe(true)
+    return { image, id: (await recycled.json()).id as string }
+  }
+
+  function purge(id: string, confirm = true) {
+    return jsonRequest(ATTACHMENT_TRASH_PURGE_PATH, { id, confirm })
+  }
+
+  async function commitFixture(message: string) {
+    const status = await git(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+      '-c', 'commit.gpgSign=false', 'commit', '-m', message])
+    expect(status.status, status.stderr).toBe(0)
+  }
+
+  it('permanently deletes just one unused Note attachment and removes its identity with confirmation', async () => {
+    await initRepo(root)
+    const { image, id } = await recycleNoteImage()
+    const other = await recycleNoteImage()
+    expect((await purge(id, false)).status).toBe(400)
+    expect((await purge(randomUUID())).status).toBe(404)
+    expect(new AttachmentTrash(db, root).list().total).toBe(2)
+    const deleted = await purge(id)
+    expect(deleted.ok, await deleted.clone().text()).toBe(true)
+    expect(new AttachmentTrash(db, root).list().items).toMatchObject([{ id: other.id }])
+    expect(db.prepare('SELECT 1 FROM note_image_identity WHERE path = ?').get(image)).toBeUndefined()
+    await expect(fs.access(path.join(root, '.nuvyn', 'attachment-trash', id + '.png'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await new AttachmentTrash(db, root).read(image)).toBeNull()
+    expect((await jsonRequest('/api/attachments/trash/restore', { id })).status).toBe(404)
+  })
+
+  it('refuses a currently used or historically referenced Note image, even if still in Trash', async () => {
+    await initRepo(root)
+    const { image, id } = await recycleNoteImage()
+    const note = path.join(root, 'inbox', 'recent-link.md')
+    await fs.writeFile(note, `[Still used](@/${image})`)
+    const live = await purge(id)
+    expect(live.status, await live.clone().text()).toBe(409)
+    expect(await live.json()).toMatchObject({ code: 'ATTACHMENT_TRASH_IN_USE' })
+    await fs.mkdir(path.join(root, 'literature'), { recursive: true })
+    // Cases and escaped URL characters must not bypass historical protection.
+    const [left, right] = image.split('/').at(-1)!.split('-', 2) as [string, string]
+    expect(right).toBeTruthy()
+    const old = path.join(root, 'literature', 'saved.md')
+    await fs.writeFile(old, `![History](@/${image.replace(left + '-', left.toUpperCase() + '%2D')})`)
+    expect((await git(root, ['add', 'literature/saved.md'])).status).toBe(0)
+    await commitFixture('History with attachment')
+    await fs.rm(note)
+    await fs.writeFile(old, '# No longer references the attachment\n')
+    expect((await git(root, ['add', 'literature/saved.md'])).status).toBe(0)
+    await commitFixture('Remove current reference')
+    const historical = await purge(id)
+    expect(historical.status, await historical.clone().text()).toBe(409)
+    expect(await historical.json()).toMatchObject({ code: 'ATTACHMENT_TRASH_IN_USE' })
+    expect(await new AttachmentTrash(db, root).read(image)).not.toBeNull()
+  })
+
+  it('refuses purge when the reference scan is incomplete, or Git cannot be verified', async () => {
+    const { id } = await recycleNoteImage()
+    const missingHistory = await purge(id)
+    expect(await missingHistory.json()).toMatchObject({ code: 'ATTACHMENT_TRASH_REFERENCES_UNVERIFIED' })
+    await initRepo(root)
+    await fs.writeFile(path.join(root, 'inbox', 'incomplete.md'), '<!--@include: ./absent.md-->')
+    const incomplete = await purge(id)
+    expect(incomplete.status).toBe(409)
+    expect(await incomplete.json()).toMatchObject({ code: 'ATTACHMENT_TRASH_REFERENCES_UNVERIFIED' })
+    expect(new AttachmentTrash(db, root).list().total).toBe(1)
+  })
+
+  it('protects a recycled Board image cited in a Note, then durably releases its storage after the reference is removed', async () => {
+    await initRepo(root)
+    const data = vi.spyOn(database, 'getDataDir').mockReturnValue(path.join(root, 'data'))
+    try {
+      const { id } = await boardImage()
+      const preview = await boardPreview(id)
+      expect((await jsonRequest(BOARD_ATTACHMENT_QUARANTINE_PATH, { token: preview.quarantineToken })).status).toBe(200)
+      const { id: marker } = new AttachmentTrash(db, root).list().items[0]!
+      const note = path.join(root, 'inbox', 'board-image.md')
+      await fs.writeFile(note, `![Board image](/api/assets/${id})`)
+      const retained = await purge(marker)
+      expect(retained.status, await retained.clone().text()).toBe(409)
+      expect(await retained.json()).toMatchObject({ code: 'ATTACHMENT_TRASH_IN_USE' })
+      await fs.rm(note)
+      const result = await purge(marker)
+      expect(result.status, await result.clone().text()).toBe(200)
+      expect(new AttachmentTrash(db, root).list().total).toBe(0)
+      expect(createAssetService(db).getAssetMetadata(id)).toBeNull()
+      await expect(fs.access(path.join(root, 'data', 'assets', id))).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(db.prepare('SELECT count(*) AS count FROM asset_cleanup_journal').get()).toEqual({ count: 0 })
+    } finally { data.mockRestore() }
+  })
+
+  async function emptyPreview(): Promise<{ token: string; count: number; readyCount: number }> {
+    const response = await jsonRequest(ATTACHMENT_TRASH_EMPTY_PREVIEW_PATH, {})
+    expect(response.status, await response.clone().text()).toBe(200)
+    return response.json()
+  }
+
+  it('empties all pages of a mixed trash snapshot, but protects a new reference and skips restored or newly recycled records', async () => {
+    await initRepo(root)
+    const data = vi.spyOn(database, 'getDataDir').mockReturnValue(path.join(root, 'data'))
+    try {
+      const notes = []
+      for (let i = 0; i < 31; i++) notes.push(await recycleNoteImage())
+      const { id: assetId } = await boardImage()
+      const preview = await boardPreview(assetId)
+      expect((await jsonRequest(BOARD_ATTACHMENT_QUARANTINE_PATH, { token: preview.quarantineToken })).ok).toBe(true)
+      const trash = new AttachmentTrash(db, root)
+      expect(trash.list('does-not-match')).toMatchObject({ total: 0, overallTotal: 32 })
+      expect(trash.list().items).toHaveLength(30)
+      const plan = await emptyPreview()
+      expect(plan).toMatchObject({ count: 32, readyCount: 32 })
+
+      // A selection change after confirmation must never target a newer entry.
+      const stale = notes[0]!
+      expect((await jsonRequest('/api/attachments/trash/restore', { id: stale.id })).ok).toBe(true)
+      const recheck = await jsonRequest('/api/attachments/cleanup-preview', { resource: { kind: 'vault-file', path: stale.image } })
+      const recreated = await jsonRequest('/api/attachments/quarantine', { token: (await recheck.json()).quarantineToken })
+      expect(recreated.ok, await recreated.clone().text()).toBe(true)
+      const { id: newEntry } = await recreated.json()
+      const kept = notes[1]!
+      await fs.writeFile(path.join(root, 'inbox/late-reference.md'), `![Image](@/${kept.image})`)
+      const late = await recycleNoteImage()
+      const denied = await jsonRequest(ATTACHMENT_TRASH_EMPTY_PATH, { token: plan.token, confirm: false })
+      expect(denied.status).toBe(400)
+
+      const result = await jsonRequest(ATTACHMENT_TRASH_EMPTY_PATH, { token: plan.token, confirm: true })
+      expect(result.ok, await result.clone().text()).toBe(true)
+      expect(await result.json()).toEqual({ deleted: 30, retained: 1, skipped: 1, failed: 0, pending: 0 })
+      expect(new Set(trash.list().items.map(item => item.id))).toEqual(new Set([newEntry, kept.id, late.id]))
+      expect(createAssetService(db).getAssetMetadata(assetId)).toBeNull()
+      expect(await trash.read(kept.image)).not.toBeNull()
+      expect((await jsonRequest(ATTACHMENT_TRASH_EMPTY_PATH, { token: plan.token, confirm: true })).status).toBe(409)
+    } finally { data.mockRestore() }
+  })
+
+  it('counts incomplete scans as protected instead of claiming the bin was cleared', async () => {
+    await initRepo(root)
+    const item = await recycleNoteImage()
+    const plan = await emptyPreview()
+    await fs.writeFile(path.join(root, 'inbox/incomplete.md'), '<!--@include: ./missing.md-->')
+    const r = await jsonRequest(ATTACHMENT_TRASH_EMPTY_PATH, { token: plan.token, confirm: true })
+    expect(await r.json()).toEqual({ deleted: 0, retained: 1, skipped: 0, failed: 0, pending: 0 })
+    expect(new AttachmentTrash(db, root).list().items).toMatchObject([{ id: item.id }])
+  })
+
+  it('reports committed physical cleanup failures as pending, and lets the existing journal complete them', async () => {
+    await initRepo(root)
+    const fixture = vi.spyOn(database, 'getDataDir').mockReturnValue(path.join(root, 'data'))
+    try {
+      const { id, bytes } = await boardImage()
+      const note = await recycleNoteImage()
+      const preview = await boardPreview(id)
+      expect((await jsonRequest(BOARD_ATTACHMENT_QUARANTINE_PATH, { token: preview.quarantineToken })).ok).toBe(true)
+      const plan = await emptyPreview()
+      const failing = vi.spyOn(AssetStorage.prototype, 'removeAssetBinary').mockRejectedValueOnce(new Error('fixture I/O failure'))
+      try {
+        const r = await jsonRequest(ATTACHMENT_TRASH_EMPTY_PATH, { token: plan.token, confirm: true })
+        expect(await r.json()).toEqual({ deleted: 1, retained: 0, skipped: 0, failed: 0, pending: 1 })
+        expect(await new AttachmentTrash(db, root).read(note.image)).toBeNull()
+        expect(await fs.readFile(path.join(root, 'data', 'assets', id))).toEqual(bytes)
+        expect(db.prepare('SELECT asset_id FROM asset_cleanup_journal').all()).toEqual([{ asset_id: id }])
+        const catalog = await app.fetch(authenticatedRequest(auth, '/api/attachments?workspace=board'))
+        expect(await catalog.json()).toMatchObject({ total: 0 })
+      } finally { failing.mockRestore() }
+      expect(await createAssetService(db).reconcilePendingAssetDeletions()).toMatchObject([{ assetId: id, physicalDeleted: true }])
+      expect(db.prepare('SELECT asset_id FROM asset_cleanup_journal').all()).toEqual([])
+    } finally { fixture.mockRestore() }
   })
 
   const noteRoute = '/api/posts/inbox/to-delete'

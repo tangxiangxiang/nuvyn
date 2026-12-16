@@ -31,6 +31,22 @@ function removeLedgerRecoverySchemaFromFixture() {
 }
 
 function removeLaterWorkspaceSchemaFromFixture() {
+  // This fixture starts from latest so it can write real encrypted rows
+  // through today's API. Reset the unrelated v70 tables to their actual
+  // pre-v68 shape before replaying the historical schema fingerprint check.
+  const legacy = new Database(':memory:')
+  try {
+    database.applyMigrations(legacy, 67)
+    for (const table of ['attachment_trash', 'attachment_operation_audit']) {
+      expect(db.prepare(`SELECT count(*) FROM ${table}`).pluck().get()).toBe(0)
+      const objects = legacy.prepare(`
+        SELECT sql FROM sqlite_schema WHERE tbl_name = ? AND sql IS NOT NULL
+        ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name
+      `).pluck().all(table) as string[]
+      db.exec(`DROP TABLE ${table};
+${objects.join(';\n')};`)
+    }
+  } finally { legacy.close() }
   db.exec(`
     DROP INDEX idx_boards_deleted_at;
     ALTER TABLE boards DROP COLUMN deleted_at;

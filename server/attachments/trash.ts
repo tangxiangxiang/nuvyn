@@ -35,7 +35,7 @@ interface TrashRow extends Identity {
   id: string
   recycled_at: number
   restored_at: number | null
-  state: 'recycling' | 'trashed' | 'restoring' | 'restored' | 'blocked'
+  state: 'recycling' | 'trashed' | 'restoring' | 'restored' | 'blocked' | 'purging'
 }
 
 function unavailable(): never {
@@ -171,6 +171,17 @@ function publicRow(row: TrashDisplayRow): AttachmentTrashItem {
     byteSize: row.byte_size, sha256: row.sha256, recycledAt: row.recycled_at, state: row.state }
 }
 
+const RECYCLED_TRASH = `
+  WITH recycled AS (
+    SELECT id, path, resource_id, mime_type, byte_size, sha256, recycled_at, state, NULL AS kind
+    FROM attachment_trash WHERE vault_key = @vaultKey AND state != 'restored'
+    UNION ALL
+    SELECT @prefix || ar.owner_id, a.id, a.id, a.mime_type, a.byte_size, a.sha256, ar.created_at, 'trashed', 'board-asset'
+    FROM asset_references ar JOIN assets a ON a.id = ar.asset_id
+    WHERE ar.owner_type = @owner AND ar.purpose = @purpose
+  )
+`
+
 export class AttachmentTrash {
   readonly db: DatabaseT
   readonly root: string
@@ -199,7 +210,7 @@ export class AttachmentTrash {
     return row
   }
 
-  private audit(row: Identity, operation: 'attachment-quarantine' | 'attachment-restore', error?: unknown): void {
+  private audit(row: Identity, operation: 'attachment-quarantine' | 'attachment-restore' | 'attachment-purge', error?: unknown): void {
     try {
       recordAttachmentOperation(this.db, { operation, resourceType: 'vault-image', resourceId: row.resource_id,
         sourceWorkspace: 'vault-image', sourceResourceId: row.path, targetWorkspace: 'note-library',
@@ -281,6 +292,78 @@ export class AttachmentTrash {
     }))
   }
 
+  /** Caller holds the instance write fence and Vault mutation lock. */
+  async purge(id: string, validate: (resourcePath: string, resourceId: string) => Promise<void>, signal: AbortSignal): Promise<void> {
+    await this.durable(async () => {
+      const row = this.row(id)
+      if (row.state !== 'trashed') {
+        throw new ApiRequestError('ATTACHMENT_TRASH_STALE', 409, 'The trash entry is no longer available for deletion.')
+      }
+      this.assertImportDoesNotOwn(row.path)
+      const relative = trashPath(row)
+      let claimed = false
+      try {
+        if (await inspect(this.root, row.path) || !await verify(this.root, relative, row)) unavailable()
+        this.assertPurgeRegistration(row)
+        await validate(row.path, row.resource_id)
+        await ensureTrash(this.root)
+        // Do not cross the irreversible boundary for a new file generation.
+        const target = await resolveSafeRelativePathDetailed(this.root, relative)
+        if (await inspect(this.root, row.path) || !await verify(this.root, relative, row)) unavailable()
+        await verifySafePathResolution(target)
+        signal.throwIfAborted()
+        claimed = this.db.prepare("UPDATE attachment_trash SET state = 'purging' WHERE id = ? AND state = 'trashed'").run(id).changes === 1
+        if (!claimed) unavailable()
+        await fs.unlink(target.absolute)
+        await this.finishPurge({ ...row, state: 'purging' })
+      } catch (error) {
+        this.audit(row, 'attachment-purge', error)
+        if (claimed) {
+          try {
+            // Do not leave a recoverable, unchanged file stuck in a busy state
+            // merely because the filesystem refused to unlink it.
+            if (await this.recoverPurge({ ...row, state: 'purging' })) return
+          } catch {
+            throw new ApiRequestError('ATTACHMENT_PURGE_PENDING', 503, 'The attachment cleanup is pending recovery.')
+          }
+        }
+        throw error
+      }
+    })
+  }
+
+  private assertPurgeRegistration(row: TrashRow): void {
+    const registered = this.identity(row.path)
+    if (registered && (registered.resource_id !== row.resource_id || registered.sha256 !== row.sha256
+      || registered.dev !== row.dev || registered.ino !== row.ino || registered.mtime !== row.mtime
+      || registered.byte_size !== row.byte_size)) unavailable()
+  }
+
+  private async finishPurge(row: TrashRow): Promise<void> {
+    this.assertImportDoesNotOwn(row.path)
+    this.assertPurgeRegistration(row)
+    if (await inspect(this.root, row.path) || await verify(this.root, trashPath(row), row)) unavailable()
+    await syncDirectory(this.root, ATTACHMENT_TRASH_DIRECTORY)
+    this.db.transaction(() => {
+      this.assertPurgeRegistration(row)
+      this.db.prepare('DELETE FROM note_image_identity WHERE vault_key = ? AND path = ?').run(row.vault_key, row.path)
+      const deleted = this.db.prepare("DELETE FROM attachment_trash WHERE id = ? AND state = 'purging'").run(row.id)
+      if (deleted.changes !== 1) unavailable()
+    }).immediate()
+    this.audit(row, 'attachment-purge')
+  }
+
+  /** True when a previous unlink had completed; false when cancelled
+   * without any change to the verified bytes. */
+  private async recoverPurge(row: TrashRow): Promise<boolean> {
+    if (await verify(this.root, trashPath(row), row)) {
+      this.db.prepare("UPDATE attachment_trash SET state = 'trashed' WHERE id = ? AND state = 'purging'").run(row.id)
+      return false
+    }
+    await this.finishPurge(row)
+    return true
+  }
+
   /** Hard-link publication is exclusive, same-filesystem, and preserves generation.
    * The journal is committed BEFORE linking/unlinking. Each restart can prove
    * both entries against the same inode/hash before finishing an interrupted move. */
@@ -334,13 +417,20 @@ export class AttachmentTrash {
   /** Caller holds the Vault mutation lock, including startup recovery. */
   async reconcile(): Promise<void> {
     return this.durable(async () => {
-      const rows = this.db.prepare("SELECT * FROM attachment_trash WHERE vault_key = ? AND state IN ('recycling', 'restoring')").all(attachmentVaultKey(this.root)) as TrashRow[]
+      const rows = this.db.prepare("SELECT * FROM attachment_trash WHERE vault_key = ? AND state IN ('recycling', 'restoring', 'purging')").all(attachmentVaultKey(this.root)) as TrashRow[]
       for (const row of rows) {
+        const operation = row.state === 'purging' ? 'attachment-purge' : row.state === 'recycling' ? 'attachment-quarantine' : 'attachment-restore'
         try {
+          if (row.state === 'purging') {
+            // A crash before unlink is not permission to delete on startup:
+            // current or historical references might have changed meanwhile.
+            await this.recoverPurge(row)
+            continue
+          }
           await this.finish(row)
-          this.audit(row, row.state === 'recycling' ? 'attachment-quarantine' : 'attachment-restore')
+          this.audit(row, operation)
         } catch (error) {
-          this.audit(row, row.state === 'recycling' ? 'attachment-quarantine' : 'attachment-restore', error)
+          this.audit(row, operation, error)
           // Keep the journal and binaries intact; retry on the next recovery.
         }
       }
@@ -348,27 +438,26 @@ export class AttachmentTrash {
   }
 
   list(search = '', offset = 0, limit = 30): AttachmentTrashPage {
-    const combined = `
-      WITH recycled AS (
-        SELECT id, path, resource_id, mime_type, byte_size, sha256, recycled_at, state, NULL AS kind
-        FROM attachment_trash WHERE vault_key = @vaultKey AND state != 'restored'
-        UNION ALL
-        SELECT @prefix || ar.owner_id, a.id, a.id, a.mime_type, a.byte_size, a.sha256, ar.created_at, 'trashed', 'board-asset'
-        FROM asset_references ar JOIN assets a ON a.id = ar.asset_id
-        WHERE ar.owner_type = @owner AND ar.purpose = @purpose
-      )
-    `
     const parameters = {
       vaultKey: attachmentVaultKey(this.root), prefix: BOARD_TRASH_ID_PREFIX,
       owner: BOARD_TRASH_OWNER, purpose: BOARD_TRASH_PURPOSE,
       pattern: `%${search.replace(/[\\%_]/gu, '\\$&')}%`, limit, offset,
     }
-    const stats = this.db.prepare(`${combined} SELECT coalesce(sum(byte_size), 0) AS bytes FROM recycled`).get(parameters) as { bytes: number }
+    const stats = this.db.prepare(`${RECYCLED_TRASH} SELECT count(*) AS overallTotal, coalesce(sum(byte_size), 0) AS bytes FROM recycled`).get(parameters) as { overallTotal: number; bytes: number }
     const filter = "path LIKE @pattern ESCAPE '\\'"
-    const total = this.db.prepare(`${combined} SELECT count(*) AS total FROM recycled WHERE ${filter}`).get(parameters) as { total: number }
-    const rows = this.db.prepare(`${combined} SELECT * FROM recycled WHERE ${filter} ORDER BY recycled_at DESC, id LIMIT @limit OFFSET @offset`).all(parameters) as Array<TrashDisplayRow & { kind: 'board-asset' | null }>
+    const total = this.db.prepare(`${RECYCLED_TRASH} SELECT count(*) AS total FROM recycled WHERE ${filter}`).get(parameters) as { total: number }
+    const rows = this.db.prepare(`${RECYCLED_TRASH} SELECT * FROM recycled WHERE ${filter} ORDER BY recycled_at DESC, id LIMIT @limit OFFSET @offset`).all(parameters) as Array<TrashDisplayRow & { kind: 'board-asset' | null }>
     return { items: rows.map(row => row.kind ? { ...publicRow(row), kind: row.kind } : publicRow(row)),
-      total: total.total, knownBytes: stats.bytes, offset, limit }
+      total: total.total, overallTotal: stats.overallTotal, knownBytes: stats.bytes, offset, limit }
+  }
+
+  snapshot(limit: number): Pick<AttachmentTrashItem, 'id' | 'state'>[] {
+    return this.db.prepare(`${RECYCLED_TRASH}
+      SELECT id, state FROM recycled ORDER BY recycled_at DESC, id LIMIT @limit
+    `).all({
+      vaultKey: attachmentVaultKey(this.root), prefix: BOARD_TRASH_ID_PREFIX,
+      owner: BOARD_TRASH_OWNER, purpose: BOARD_TRASH_PURPOSE, limit,
+    }) as Pick<AttachmentTrashItem, 'id' | 'state'>[]
   }
 
   async read(resourcePath: string): Promise<Buffer | null> {

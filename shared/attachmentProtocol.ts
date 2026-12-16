@@ -225,11 +225,31 @@ export interface AttachmentListQuery {
 export type AttachmentAuditOperation =
   | 'attachment-quarantine'
   | 'attachment-restore'
+  | 'attachment-purge'
   | 'attachment-manager-upload'
   | 'note-import-from-board-asset'
   | 'board-import-from-vault-image'
   | 'board-reuse-asset'
 
+export const ATTACHMENT_TRASH_EMPTY_PREVIEW_PATH = '/api/attachments/trash/empty-preview'
+export const ATTACHMENT_TRASH_EMPTY_PATH = '/api/attachments/trash/empty'
+export const ATTACHMENT_TRASH_EMPTY_LIMIT = 1000
+
+export interface AttachmentTrashEmptyPreview {
+  token: string
+  count: number
+  readyCount: number
+}
+
+export interface AttachmentTrashEmptyResult {
+  deleted: number
+  retained: number
+  skipped: number
+  failed: number
+  pending: number
+}
+
+export const ATTACHMENT_TRASH_PURGE_PATH = '/api/attachments/trash/purge'
 export const BOARD_ATTACHMENT_QUARANTINE_PATH = '/api/attachments/board-quarantine'
 
 export interface AttachmentTrashItem {
@@ -241,12 +261,13 @@ export interface AttachmentTrashItem {
   byteSize: number
   sha256: string
   recycledAt: number
-  state: 'recycling' | 'trashed' | 'restoring' | 'blocked'
+  state: 'recycling' | 'trashed' | 'restoring' | 'blocked' | 'purging'
 }
 
 export interface AttachmentTrashPage {
   items: AttachmentTrashItem[]
   total: number
+  overallTotal: number
   knownBytes: number
   offset: number
   limit: number

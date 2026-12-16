@@ -64,6 +64,29 @@ describe('Note image recoverable trash', () => {
     await fs.rm(root, { recursive: true, force: true })
   })
 
+  it('recovers the purge journal without deleting remaining bytes on startup', async () => {
+    const resourcePath = await image()
+    const item = await recycle(resourcePath)
+    const file = path.join(root, ATTACHMENT_TRASH_DIRECTORY, item.id + '.png')
+    const unlink = vi.spyOn(fs, 'unlink').mockRejectedValueOnce(Object.assign(new Error('no access'), { code: 'EPERM' }))
+    try {
+      await expect(service.purge(item.id, async () => {}, new AbortController().signal)).rejects.toMatchObject({ code: 'EPERM' })
+      expect(service.list().items[0]).toMatchObject({ id: item.id, state: 'trashed' })
+    } finally { unlink.mockRestore() }
+    db.prepare("UPDATE attachment_trash SET state = 'purging' WHERE id = ?").run(item.id)
+    await service.reconcile()
+    expect(service.list().items[0]).toMatchObject({ id: item.id, state: 'trashed' })
+    expect(await fs.readFile(file)).toEqual(PNG)
+
+    // Simulate process termination after unlink and before database finalization.
+    db.prepare("UPDATE attachment_trash SET state = 'purging' WHERE id = ?").run(item.id)
+    await fs.unlink(file)
+    await service.reconcile()
+    await service.reconcile()
+    expect(service.list().total).toBe(0)
+    expect(db.prepare("SELECT 1 FROM note_image_identity WHERE path = ?").get(resourcePath)).toBeUndefined()
+  })
+
   it.each([['.png', PNG], ['.svg', SVG], ['.jpg', Buffer.from([255, 216, 255])], ['.jpeg', Buffer.from([255, 216, 255])],
     ['.gif', Buffer.from('GIF89a')], ['.webp', Buffer.from('RIFF0000WEBP')], ['.avif', Buffer.from('0000ftypavif')]])('recycles and restores %s with unchanged bytes and original generation', async (extension, bytes) => {
     const resourcePath = await image(extension, bytes)
@@ -416,6 +439,22 @@ describe('Note image recoverable trash', () => {
     expect(await service.read(resourcePath)).toEqual(PNG)
     await service.restore(service.list().items[0]!.id)
     expect(await fs.readFile(path.join(root, resourcePath))).toEqual(PNG)
+  })
+  it.each(['before-unlink', 'unlink'])('recovers after real SIGKILL at permanent delete %s boundary', async (boundary) => {
+    const resourcePath = await image()
+    const item = await recycle(resourcePath)
+    await crash(boundary, 'purge', resourcePath, item.id)
+    expect(service.list().items[0]?.state).toBe('purging')
+    await service.reconcile()
+    await service.reconcile()
+    if (boundary === 'before-unlink') {
+      expect(service.list().items[0]?.state).toBe('trashed')
+      expect(await service.read(resourcePath)).toEqual(PNG)
+    } else {
+      expect(service.list().total).toBe(0)
+      expect(await service.read(resourcePath)).toBeNull()
+      expect(db.prepare('SELECT 1 FROM note_image_identity WHERE path = ?').get(resourcePath)).toBeUndefined()
+    }
   })
   it.each(['before-link', 'link', 'unlink'])('recovers after real SIGKILL at restore %s boundary', async (boundary) => {
     const resourcePath = await image()

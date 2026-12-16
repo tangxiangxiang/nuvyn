@@ -17,11 +17,14 @@ fs.link = async (...args) => {
   if (boundary === 'link') process.kill(process.pid, 'SIGKILL')
 }
 fs.unlink = async (...args) => {
+  if (boundary === 'before-unlink') process.kill(process.pid, 'SIGKILL')
   await unlink(...args)
   if (boundary === 'unlink') process.kill(process.pid, 'SIGKILL')
 }
 if (operation === 'restore') {
   await service.restore(recordId!)
+} else if (operation === 'purge') {
+  await service.purge(recordId!, async () => {}, new AbortController().signal)
 } else {
   const preview: AttachmentCleanupPreview = {
     resource: { kind: 'vault-file', path: resourcePath }, currentFinding: 'no-current-reference',

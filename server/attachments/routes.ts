@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import { Hono } from 'hono'
 import type { AttachmentCatalogAdapter, AttachmentCatalogAdapters } from './catalog.js'
@@ -15,10 +16,12 @@ import {
   attachmentResourceStableKey,
   type AttachmentReferenceIndex,
 } from './references.js'
-import { BOARD_ATTACHMENT_QUARANTINE_PATH, ATTACHMENT_SORTS, ATTACHMENT_WORKSPACES, type AttachmentResourceKey, type AttachmentSort, type AttachmentWorkspace } from '../../shared/attachmentProtocol.js'
+import { ATTACHMENT_TRASH_EMPTY_LIMIT, ATTACHMENT_TRASH_EMPTY_PATH, ATTACHMENT_TRASH_EMPTY_PREVIEW_PATH, ATTACHMENT_TRASH_PURGE_PATH, type AttachmentTrashEmptyPreview, type AttachmentTrashEmptyResult, BOARD_ATTACHMENT_QUARANTINE_PATH, ATTACHMENT_SORTS, ATTACHMENT_WORKSPACES, type AttachmentResourceKey, type AttachmentSort, type AttachmentWorkspace } from '../../shared/attachmentProtocol.js'
 import { listAttachmentOperations } from './audit.js'
 import { AttachmentTrash } from './trash.js'
-import { BOARD_TRASH_ID_PREFIX, previewBoardTrash, quarantineBoardImage, restoreBoardImage } from './boardTrash.js'
+import { createPurgeReferenceCheck, type PurgeReferenceCheck } from './purgeProtection.js'
+import { isAssetId } from '../../shared/assetProtocol.js'
+import { BOARD_TRASH_ID_PREFIX, previewBoardTrash, purgeBoardImage, quarantineBoardImage, restoreBoardImage } from './boardTrash.js'
 import { instanceWriteBarrier } from '../migration/barrier.js'
 import { MigrationError } from '../migration/errors.js'
 import { getAuthRuntime } from '../auth/runtime.js'
@@ -237,6 +240,13 @@ export function createAttachmentRoutes(
   resolveIndex: () => AttachmentReferenceIndex = getReferenceIndex,
 ): Hono {
   const routes = new Hono()
+  const emptyPlans = new Map<number, {
+    token: string
+    auth: ReturnType<typeof getAuthRuntime>
+    vault: string
+    expires: number
+    rows: ReturnType<AttachmentTrash['snapshot']>
+  }>()
 
   async function libraryProjection(index = resolveIndex(), requireNoteLinks = false) {
     // An empty or incomplete Note index is not proof that a thumbnail has
@@ -250,6 +260,29 @@ export function createAttachmentRoutes(
     const id = c.get('authSessionId')
     if (!Number.isSafeInteger(id)) throw new ApiRequestError('auth-session-required', 401, 'Owner session required.')
     return id
+  }
+
+  async function withAttachmentWriteFence(sessionId: number, client: AbortSignal, operation: (signal: AbortSignal) => Promise<void>) {
+    const auth = getAuthRuntime()
+    const signal = AbortSignal.any([client, AbortSignal.timeout(45_000)])
+    instanceWriteBarrier.requireOpenAdmission()
+    await instanceWriteBarrier.freeze(signal, () => withVaultMutation(CONTENT_DIR, async () => {
+      signal.throwIfAborted()
+      if (!auth || getAuthRuntime() !== auth || findSessionById(auth.db, sessionId).status !== 'valid') {
+        throw new ApiRequestError('auth-session-required', 401, 'Owner session required.')
+      }
+      try { await operation(signal) }
+      catch (error) {
+        // A durable claim can change visibility before physical cleanup ends.
+        if (error instanceof ApiRequestError && error.code === 'ATTACHMENT_PURGE_PENDING') {
+          resolveCatalog().invalidate()
+          resolveIndex().invalidate()
+        }
+        throw error
+      }
+      resolveCatalog().invalidate()
+      resolveIndex().invalidate()
+    }))
   }
 
   routes.get('/trash', async (c) => {
@@ -292,23 +325,89 @@ export function createAttachmentRoutes(
   routes.post(BOARD_ATTACHMENT_QUARANTINE_PATH.slice('/api/attachments'.length), async (c) => {
     try {
       const sessionId = session(c)
-      const auth = getAuthRuntime()
       const { token } = await readReferenceRequest(c.req.raw)
-      const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(45_000)])
-      instanceWriteBarrier.requireOpenAdmission()
-      await instanceWriteBarrier.freeze(signal, () => withVaultMutation(CONTENT_DIR, async () => {
-        signal.throwIfAborted()
-        if (!auth || getAuthRuntime() !== auth || findSessionById(auth.db, sessionId).status !== 'valid') {
-          throw new ApiRequestError('auth-session-required', 401, 'Owner session required.')
-        }
-        await quarantineBoardImage(getDb(), resolveIndex(), token, sessionId, CONTENT_DIR, signal)
-        resolveCatalog().invalidate()
-        resolveIndex().invalidate()
-      }))
+      await withAttachmentWriteFence(sessionId, c.req.raw.signal,
+        signal => quarantineBoardImage(getDb(), resolveIndex(), token, sessionId, CONTENT_DIR, signal))
       return c.json({ recycled: true })
     } catch (error) {
       if (error instanceof MigrationError) return c.json({ code: error.code, error: 'Instance maintenance is in progress.' }, 503)
       return apiErrorResponse(c, error, { code: 'ATTACHMENT_TRASH_FAILED', message: 'Image could not be recycled. Refresh and try again.' })
+    }
+  })
+
+  async function purgeEntry(id: string, validate: PurgeReferenceCheck, signal: AbortSignal) {
+    if (id.startsWith(BOARD_TRASH_ID_PREFIX)) await purgeBoardImage(getDb(), id, validate, signal)
+    else await trash().purge(id, (path, resourceId) => validate({ kind: 'vault-file', path }, resourceId), signal)
+  }
+
+  routes.post(ATTACHMENT_TRASH_EMPTY_PREVIEW_PATH.slice('/api/attachments'.length), (c) => {
+    try {
+      const sessionId = session(c)
+      const rows = trash().snapshot(ATTACHMENT_TRASH_EMPTY_LIMIT + 1)
+      if (rows.length > ATTACHMENT_TRASH_EMPTY_LIMIT) {
+        throw new ApiRequestError('ATTACHMENT_EMPTY_LIMIT', 409, 'The recycle bin exceeds the single-operation safety limit.')
+      }
+      const token = randomUUID()
+      // Ephemeral, bounded, single-use consent. A restart safely expires all plans.
+      emptyPlans.delete(sessionId)
+      for (const [id, plan] of emptyPlans) if (plan.expires <= Date.now()) emptyPlans.delete(id)
+      if (emptyPlans.size >= 16) emptyPlans.delete(emptyPlans.keys().next().value!)
+      emptyPlans.set(sessionId, { token, auth: getAuthRuntime(), vault: CONTENT_DIR, expires: Date.now() + 120_000, rows })
+      return c.json({ token, count: rows.length, readyCount: rows.filter(row => row.state === 'trashed').length } satisfies AttachmentTrashEmptyPreview)
+    } catch (error) { return apiErrorResponse(c, error, { code: 'ATTACHMENT_EMPTY_UNAVAILABLE', message: 'The recycle bin could not be checked.' }) }
+  })
+
+  routes.post(ATTACHMENT_TRASH_EMPTY_PATH.slice('/api/attachments'.length), async (c) => {
+    const result: AttachmentTrashEmptyResult = { deleted: 0, retained: 0, skipped: 0, failed: 0, pending: 0 }
+    try {
+      const sessionId = session(c)
+      const { token, confirm } = await readReferenceRequest(c.req.raw)
+      if (!isAssetId(token) || confirm !== true) throw new ApiRequestError('ATTACHMENT_PURGE_INVALID', 400, 'Confirm the recycle bin plan.')
+      await withAttachmentWriteFence(sessionId, c.req.raw.signal, async (signal) => {
+        const plan = emptyPlans.get(sessionId)
+        if (!plan || plan.token !== token || plan.expires <= Date.now() || plan.vault !== CONTENT_DIR || plan.auth !== getAuthRuntime()) {
+          throw new ApiRequestError('ATTACHMENT_TRASH_STALE', 409, 'The recycle bin confirmation expired.')
+        }
+        emptyPlans.delete(sessionId)
+        const validate = createPurgeReferenceCheck(resolveIndex(), CONTENT_DIR, signal)
+        for (const [i, row] of plan.rows.entries()) {
+          if (signal.aborted) {
+            result.retained += plan.rows.length - i
+            break
+          }
+          if (row.state !== 'trashed') { result.skipped++; continue }
+          try {
+            await purgeEntry(row.id, validate, signal)
+            result.deleted++
+          } catch (error) {
+            const code = error instanceof ApiRequestError ? error.code : null
+            if (code === 'ATTACHMENT_PURGE_PENDING') result.pending++
+            else if (code === 'ATTACHMENT_TRASH_STALE' || code === 'ATTACHMENT_TRASH_NOT_FOUND') result.skipped++
+            else if (signal.aborted || code === 'ATTACHMENT_TRASH_IN_USE' || code === 'ATTACHMENT_TRASH_REFERENCES_UNVERIFIED') result.retained++
+            else result.failed++
+          }
+        }
+      })
+      return c.json(result)
+    } catch (error) {
+      if (error instanceof MigrationError) return c.json({ code: error.code, error: 'Instance maintenance is in progress.' }, 503)
+      return apiErrorResponse(c, error, { code: 'ATTACHMENT_EMPTY_FAILED', message: 'The recycle bin could not be emptied.' })
+    }
+  })
+
+  routes.post(ATTACHMENT_TRASH_PURGE_PATH.slice('/api/attachments'.length), async (c) => {
+    try {
+      const sessionId = session(c)
+      const { id, confirm } = await readReferenceRequest(c.req.raw)
+      if (typeof id !== 'string' || !isAssetId(id.startsWith(BOARD_TRASH_ID_PREFIX) ? id.slice(BOARD_TRASH_ID_PREFIX.length) : id) || confirm !== true) {
+        throw new ApiRequestError('ATTACHMENT_PURGE_INVALID', 400, 'Confirm one recycled attachment.')
+      }
+      await withAttachmentWriteFence(sessionId, c.req.raw.signal,
+        signal => purgeEntry(id, createPurgeReferenceCheck(resolveIndex(), CONTENT_DIR, signal), signal))
+      return c.json({ purged: true })
+    } catch (error) {
+      if (error instanceof MigrationError) return c.json({ code: error.code, error: 'Instance maintenance is in progress.' }, 503)
+      return apiErrorResponse(c, error, { code: 'ATTACHMENT_PURGE_FAILED', message: 'Attachment could not be permanently deleted.' })
     }
   })
 
