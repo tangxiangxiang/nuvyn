@@ -24,7 +24,7 @@ export type MarkdownDependency =
 export type IntegrityReason =
   | 'missing-document' | 'uncreated-wiki' | 'ambiguous-document' | 'missing-anchor'
   | 'missing-asset' | 'invalid-asset' | 'missing-board' | 'invalid-board'
-  | 'board-preview-unavailable' | 'invalid-directive' | 'invalid-resource-path'
+  | 'board-preview-unavailable' | 'board-in-trash' | 'invalid-directive' | 'invalid-resource-path'
   | 'missing-resource' | 'invalid-selection' | 'include-cycle' | 'resource-limit'
   | 'protected-target' | 'unverifiable'
 

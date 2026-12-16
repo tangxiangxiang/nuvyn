@@ -623,6 +623,18 @@ export class AttachmentReferenceIndex {
     return ids
   }
 
+  /** Note-side protection for Board asset cleanup. A missing or incomplete
+   * index is not a reason to remove an asset when its last Board is purged. */
+  protectedBoardAssetIds(): Set<string> | null {
+    const snapshot = this.snapshot
+    if (!snapshot || this.isSnapshotStale() || snapshot.coverage !== 'complete') return null
+    const ids = new Set(snapshot.potentialHtmlAssetImages)
+    for (const key of snapshot.referencesByResource.keys()) {
+      if (key.startsWith('asset:')) ids.add(key.slice('asset:'.length))
+    }
+    return ids
+  }
+
   getCatalogProjection(): AttachmentCatalogReferenceProjection | null {
     const snapshot = this.snapshot
     if (!snapshot && !this.activePromise && !this.lastRefreshFailed) return null

@@ -39,7 +39,7 @@ const MAX_BOARD_ASSET_BYTES = 32 * 1024 * 1024
 
 type SourceData = { title: string; documentId?: string; savedHash?: string }
 type Finding = { category: IntegrityCategory; reason: IntegrityReason; chain?: string[] }
-type BoardPreviewState = 'available' | 'missing' | 'unavailable' | 'unverifiable'
+type BoardPreviewState = 'available' | 'trashed' | 'missing' | 'unavailable' | 'unverifiable'
 
 function compare(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
@@ -219,7 +219,7 @@ export async function scanKnowledgeIntegrity(options: {
     // A failed dependency limits both the saved source and the Reader surface
     // that included it. Advice remains visible without counting as damage.
     const limited = isUnverified(reason) || reason === 'protected-target'
-    const advisory = reason === 'ambiguous-document' || reason === 'uncreated-wiki'
+    const advisory = reason === 'ambiguous-document' || reason === 'uncreated-wiki' || reason === 'board-in-trash'
     for (const note of [rootNote, source.path]) {
       if (limited) incomplete.add(note)
       else if (!advisory) affected.add(note)
@@ -236,7 +236,7 @@ export async function scanKnowledgeIntegrity(options: {
     const info = sourceInfo.get(source.path)
     const issue: IntegrityIssue = {
       id, category, reason,
-      severity: reason === 'protected-target' ? 'info'
+      severity: reason === 'protected-target' || reason === 'board-in-trash' ? 'info'
         : advisory || limited ? 'warning' : 'error',
       source: {
         ...source, ...info, title: info?.title ?? source.path.split('/').at(-1)!,
@@ -250,8 +250,11 @@ export async function scanKnowledgeIntegrity(options: {
     issues.set(id, issue)
   }
 
+  // Legacy archives are checked in their original schema before any upgrade.
+  const hasBoardTrash = db.prepare("SELECT 1 FROM pragma_table_info('boards') WHERE name = 'deleted_at'").get()
   const boardStatement = db.prepare(`
-    SELECT b.updated_at, s.engine, s.scene_version, s.revision
+    SELECT b.updated_at, s.engine, s.scene_version, s.revision,
+           ${hasBoardTrash ? 'b.deleted_at' : 'NULL'} AS deleted_at
       FROM boards b LEFT JOIN board_scenes s ON s.board_id = b.id
       WHERE b.id = ?
   `)
@@ -260,7 +263,7 @@ export async function scanKnowledgeIntegrity(options: {
   const verifiedBoardAssets = new Map<string, boolean>()
   const boardAssetFingerprints = new Map<string, string>()
   const boardHeader = (id: string) => boardStatement.get(id) as {
-    engine: unknown; scene_version: unknown; revision: number | null; updated_at: number
+    engine: unknown; scene_version: unknown; revision: number | null; updated_at: number; deleted_at: number | null
   } | undefined
   async function checkBoard(id: string): Promise<BoardPreviewState> {
     const cached = boards.get(id)
@@ -270,7 +273,7 @@ export async function scanKnowledgeIntegrity(options: {
     boardRevisions.set(id, JSON.stringify(header ?? null))
     let state: BoardPreviewState = 'missing'
     if (header) {
-      state = 'available'
+      state = header.deleted_at === null ? 'available' : 'trashed'
       try {
         assertSupportedBoardSceneContract(header.engine, header.scene_version)
         const refs = assetRepository.listReferenceIds({
@@ -421,7 +424,7 @@ export async function scanKnowledgeIntegrity(options: {
           const id = parseBoardReference(target)
           const state = id ? await checkBoard(id) : null
           const reason = state === 'missing' ? 'missing-board' : state === 'unavailable' ? 'board-preview-unavailable'
-            : state === 'unverifiable' ? 'unverifiable' : id ? null : 'invalid-board'
+            : state === 'trashed' ? 'board-in-trash' : state === 'unverifiable' ? 'unverifiable' : id ? null : 'invalid-board'
           if (reason) finding = { category: 'board', reason }
         }
         if (finding) record(source, location, finding)

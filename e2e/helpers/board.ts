@@ -41,6 +41,11 @@ export async function deleteBoardIfExists(request: APIRequestContext, boardId: s
   if (response.status() !== 204 && response.status() !== 404) {
     throw new Error(`DELETE Board ${boardId} returned ${response.status()}: ${await response.text()}`)
   }
+  // Test teardown must remove the fixture rather than leave it in the recycle bin.
+  const purge = await request.delete(`/api/board/trash/${encodeURIComponent(boardId)}`)
+  if (!purge.ok() && purge.status() !== 404) {
+    throw new Error(`DELETE recycled Board ${boardId} returned ${purge.status()}: ${await purge.text()}`)
+  }
 }
 
 export async function waitForServerRevision(

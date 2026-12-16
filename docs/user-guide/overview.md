@@ -11,6 +11,8 @@ Nuvyn is a Personal OS for your digital life. Its product model has four first-l
 | Ledger | What happens to my money — personal financial events |
 | Board | What I am thinking — visual thinking and exploration |
 
+Deleted Boards move to **Settings → Recycle bin** for 30 days. Restoring a Board keeps its scene, images, and original links. If its folder was removed, the Board returns to the Board root. Deleting permanently or emptying the Board recycle bin cannot be undone.
+
 These are specialized entry points in one Personal OS, not four unrelated apps. Shared files, metadata, links, search, history, security, and owner context may be implemented at system level even when a Workspace uses its own UI and data model.
 
 ## Main Areas

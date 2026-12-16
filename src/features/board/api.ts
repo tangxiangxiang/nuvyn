@@ -39,6 +39,10 @@ export interface SaveBoardThumbnailResponse {
   cleanupPendingAssetIds?: string[]
 }
 
+export interface TrashedBoardMetadata extends BoardMetadata {
+  deletedAt: number
+}
+
 export interface BoardDeleteResponse {
   cleanupPendingAssetIds: string[]
 }
@@ -110,6 +114,39 @@ export async function listBoards(): Promise<BoardMetadata[]> {
   } catch (error) {
     throw asBoardApiError(error)
   }
+}
+
+export async function listTrashedBoards(signal?: AbortSignal): Promise<TrashedBoardMetadata[]> {
+  try {
+    const { boards } = await readJson<{ boards: TrashedBoardMetadata[] }>(
+      await authFetch('/api/board/trash', { signal, cache: 'no-store' }),
+    )
+    return boards
+  } catch (error) {
+    throw asBoardApiError(error)
+  }
+}
+
+async function mutateBoardTrash(path: string, method: 'POST' | 'DELETE'): Promise<{ cleanupPending: boolean }> {
+  try {
+    const response = await authFetch(path, { method })
+    if (!response.ok) await readJson<never>(response)
+    return { cleanupPending: response.status === 202 }
+  } catch (error) {
+    throw asBoardApiError(error)
+  }
+}
+
+export async function restoreTrashedBoard(boardId: string): Promise<void> {
+  await mutateBoardTrash(`/api/board/trash/${encodeURIComponent(boardId)}/restore`, 'POST')
+}
+
+export function purgeTrashedBoard(boardId: string): Promise<{ cleanupPending: boolean }> {
+  return mutateBoardTrash(`/api/board/trash/${encodeURIComponent(boardId)}`, 'DELETE')
+}
+
+export function emptyBoardTrash(): Promise<{ cleanupPending: boolean }> {
+  return mutateBoardTrash('/api/board/trash', 'DELETE')
 }
 
 export async function searchBoardContent(

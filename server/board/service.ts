@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import {
   BOARD_ENGINE_EXCALIDRAW,
+  BOARD_RECYCLE_BIN_RETENTION_MS,
   CURRENT_BOARD_SCENE_VERSION,
   DEFAULT_BOARD_TITLE,
   type BoardFolderSummary,
   type BoardMetadata,
+  type TrashedBoard,
 } from '../../shared/boardProtocol.js'
 import type { BoardSearchItem } from '../../shared/boardSearchProtocol.js'
 import { AssetService } from '../assets/service.js'
@@ -14,6 +16,9 @@ import type { AssetServiceDependencies } from '../assets/types.js'
 import { BoardError } from './errors.js'
 import { createBoardRepository, type BoardRepository, type BoardSearchRecord } from './repository.js'
 import { notifyAttachmentReferencesChanged } from '../attachmentReferenceEvents.js'
+import { getAttachmentReferenceIndex } from '../attachments/references.js'
+import { CONTENT_DIR } from '../paths.js'
+import { withVaultMutation } from '../vaultMutation.js'
 import {
   assertBoardId,
   assertBoardFolderId,
@@ -41,6 +46,7 @@ export interface BoardServiceDependencies {
   readonly assetRepository?: AssetServiceDependencies['repository']
   readonly createId?: () => string
   readonly repository?: BoardRepository
+  readonly vault?: string
 }
 
 export type CreateBoardInput = {
@@ -63,10 +69,13 @@ export type CreateBoardFolderInput = {
 export class BoardService {
   readonly repository: BoardRepository
   readonly assets: AssetService
+  private readonly db: DatabaseT
   private readonly now: () => number
   private readonly createId: () => string
+  private readonly vault: string
 
   constructor(db: DatabaseT, dependencies: BoardServiceDependencies = {}) {
+    this.db = db
     this.repository = dependencies.repository ?? createBoardRepository(db)
     this.assets = new AssetService(db, {
       now: dependencies.now,
@@ -75,6 +84,7 @@ export class BoardService {
     })
     this.now = dependencies.now ?? Date.now
     this.createId = dependencies.createId ?? randomUUID
+    this.vault = dependencies.vault ?? CONTENT_DIR
   }
 
   createBoard(input: CreateBoardInput = {}): BoardAggregate {
@@ -118,8 +128,9 @@ export class BoardService {
   }
 
   getBoardMetadata(boardId: string): BoardMetadata {
-    const metadata = this.repository.getBoardMetadata(assertBoardId(boardId))
-    if (!metadata) throw new BoardError('BOARD_NOT_FOUND', 404, 'Board was not found')
+    const id = assertBoardId(boardId)
+    const metadata = this.repository.getBoardMetadata(id)
+    if (!metadata) throw this.unavailableBoard(id)
     return metadata
   }
 
@@ -211,8 +222,9 @@ export class BoardService {
   async getBoardPreview(boardId: string): Promise<BoardAggregate> {
     const id = assertBoardId(boardId)
     const board = this.repository.getBoard(id)
-    if (!board) throw new BoardError('BOARD_NOT_FOUND', 404, 'Board was not found')
+    if (!board) throw this.unavailableBoard(id)
     await this.assets.assertAssetReferencesReadable(board.sceneRecord.scene.assetRefs)
+    if (!this.repository.getBoardMetadata(id)) throw this.unavailableBoard(id)
     return board
   }
 
@@ -257,13 +269,74 @@ export class BoardService {
     return { thumbnailAssetId: normalizedAssetId, cleanupPendingAssetIds }
   }
 
-  async deleteBoard(boardId: string): Promise<BoardMutationResult> {
+  deleteBoard(boardId: string): void {
     const id = assertBoardId(boardId)
-    const candidateAssetIds = this.repository.deleteBoard(id)
-    if (!candidateAssetIds) throw new BoardError('BOARD_NOT_FOUND', 404, 'Board was not found')
+    if (this.repository.trashBoard(id, this.nextTimestamp())) {
+      notifyAttachmentReferencesChanged()
+    } else if (this.repository.boardDeletedAt(id) === null) {
+      throw this.unavailableBoard(id)
+    }
+  }
+
+  listTrashedBoards(): TrashedBoard[] {
+    return this.repository.listTrashedBoards()
+  }
+
+  restoreBoard(boardId: string): BoardMetadata {
+    const metadata = this.repository.restoreTrashedBoard(assertBoardId(boardId))
+    if (!metadata) throw new BoardError('BOARD_NOT_FOUND', 404, 'Board was not found in the recycle bin')
     notifyAttachmentReferencesChanged()
-    const cleanupPendingAssetIds = await this.cleanupAssetIds(candidateAssetIds)
-    return { deleted: true, cleanupPendingAssetIds }
+    return metadata
+  }
+
+  async purgeBoard(boardId: string): Promise<BoardMutationResult> {
+    const id = assertBoardId(boardId)
+    return withVaultMutation(this.vault, async () => {
+      const deletedAt = this.repository.boardDeletedAt(id)
+      if (deletedAt === null) {
+        throw new BoardError('BOARD_NOT_FOUND', 404, 'Board was not found in the recycle bin')
+      }
+      const protectedIds = await this.protectedAssetIds()
+      const now = this.nextTimestamp()
+      const assetIds = this.repository.purgeTrashedBoard(id, now, protectedIds, deletedAt)
+      if (!assetIds) throw new BoardError('BOARD_NOT_FOUND', 404, 'Board was not found in the recycle bin')
+      notifyAttachmentReferencesChanged()
+      return { deleted: true, cleanupPendingAssetIds: await this.cleanupAssetIds(assetIds) }
+    })
+  }
+
+  async purgeBoards(expiredOnly = false): Promise<{ purgedCount: number; cleanupPendingAssetIds: string[] }> {
+    return withVaultMutation(this.vault, async () => {
+      const now = this.nextTimestamp()
+      const candidates = this.repository.listTrashedBoardKeys(expiredOnly ? now - BOARD_RECYCLE_BIN_RETENTION_MS : undefined)
+      if (!candidates.length) return { purgedCount: 0, cleanupPendingAssetIds: [] }
+      const protectedIds = await this.protectedAssetIds()
+      const assetIds = new Set<string>()
+      let purgedCount = 0
+      try {
+        for (const { id, deletedAt } of candidates) {
+          const removed = this.repository.purgeTrashedBoard(id, now, protectedIds, deletedAt)
+          if (!removed) continue
+          purgedCount++
+          for (const asset of removed) assetIds.add(asset)
+        }
+      } finally {
+        if (purgedCount > 0) notifyAttachmentReferencesChanged()
+      }
+      return { purgedCount, cleanupPendingAssetIds: await this.cleanupAssetIds([...assetIds]) }
+    })
+  }
+
+  private async protectedAssetIds(): Promise<ReadonlySet<string> | null> {
+    const index = getAttachmentReferenceIndex(this.db, this.vault)
+    if (!await index.refreshForCleanup()) return null
+    return index.protectedBoardAssetIds()
+  }
+
+  private unavailableBoard(id: string): BoardError {
+    return this.repository.boardDeletedAt(id) !== null
+      ? new BoardError('BOARD_IN_TRASH', 404, 'Board is in the recycle bin')
+      : new BoardError('BOARD_NOT_FOUND', 404, 'Board was not found')
   }
 
   private nextTimestamp(): number {
@@ -277,8 +350,12 @@ export class BoardService {
   private async cleanupAssetIds(assetIds: readonly string[]): Promise<string[]> {
     const pending: string[] = []
     for (const assetId of new Set(assetIds)) {
-      const result = await this.assets.tryClaimUnreferencedAssetForDeletion(assetId)
-      if (result.error !== undefined) pending.push(assetId)
+      try {
+        const result = await this.assets.tryClaimUnreferencedAssetForDeletion(assetId)
+        if (result.error !== undefined) pending.push(assetId)
+      } catch {
+        pending.push(assetId)
+      }
     }
     return pending
   }

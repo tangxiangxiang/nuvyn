@@ -9,14 +9,43 @@ import {
   createBoardFolder,
   deleteBoard,
   deleteBoardFolder,
+  emptyBoardTrash,
+  listTrashedBoards,
   listBoardFolders,
   moveBoard,
+  purgeTrashedBoard,
+  restoreTrashedBoard,
   renameBoard,
   searchBoardContent,
   renameBoardFolder,
   saveBoardScene,
   setBoardThumbnail,
 } from '../api'
+
+describe('Board recycle bin API', () => {
+  it('loads uncached recycle bin records, scoped to the Board trash endpoint', async () => {
+    const boards = [{ id: 'board/1', deletedAt: 123 }]
+    const signal = new AbortController().signal
+    authFetch.mockResolvedValueOnce(Response.json({ boards }))
+
+    await expect(listTrashedBoards(signal)).resolves.toEqual(boards)
+    expect(authFetch).toHaveBeenLastCalledWith('/api/board/trash', { cache: 'no-store', signal })
+  })
+
+  it('uses explicit restore and permanent-delete endpoints and reports queued cleanup', async () => {
+    authFetch.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    await restoreTrashedBoard('board/1')
+    expect(authFetch).toHaveBeenLastCalledWith('/api/board/trash/board%2F1/restore', { method: 'POST' })
+
+    authFetch.mockResolvedValueOnce(new Response(null, { status: 202 }))
+    await expect(purgeTrashedBoard('board/1')).resolves.toEqual({ cleanupPending: true })
+    expect(authFetch).toHaveBeenLastCalledWith('/api/board/trash/board%2F1', { method: 'DELETE' })
+
+    authFetch.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    await expect(emptyBoardTrash()).resolves.toEqual({ cleanupPending: false })
+    expect(authFetch).toHaveBeenLastCalledWith('/api/board/trash', { method: 'DELETE' })
+  })
+})
 
 describe('Board API mutation uncertainty', () => {
   it('searches saved Board text through the authenticated uncached endpoint', async () => {

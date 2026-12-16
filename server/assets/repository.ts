@@ -14,6 +14,7 @@ export interface AssetRepository {
   replaceReferences(owner: AssetReferenceOwner, assetIds: readonly string[], createdAt: number): void
   deleteReferences(owner: AssetReferenceOwner): string[]
   deleteAllReferencesForOwner(owner: Pick<AssetReferenceOwner, 'ownerType' | 'ownerId'>): string[]
+  queueUnreferencedAssetDeletions(assetIds: readonly string[], requestedAt: number): void
   tryClaimUnreferencedAssetForDeletion(assetId: string, requestedAt: number): AssetCleanupClaim
   listPendingAssetDeletions(): AssetCleanupClaim[]
   completeAssetDeletion(claim: AssetCleanupClaim): boolean
@@ -144,6 +145,20 @@ export class SqliteAssetRepository implements AssetRepository {
     return rows.map((row) => row.asset_id)
   }
 
+  /** Record orphan cleanup in the same transaction that removes its owners. */
+  queueUnreferencedAssetDeletions(assetIds: readonly string[], requestedAt: number): void {
+    if (!this.db.inTransaction) throw new Error('asset cleanup queue requires a transaction')
+    if (!assetIds.length) return
+    const queue = this.db.prepare(`
+      INSERT INTO asset_cleanup_journal (asset_id, storage_key, byte_size, sha256, requested_at)
+      SELECT id, storage_key, byte_size, sha256, @requestedAt FROM assets
+      WHERE id = @assetId
+        AND NOT EXISTS (SELECT 1 FROM asset_references WHERE asset_id = @assetId)
+      ON CONFLICT(asset_id) DO NOTHING
+    `)
+    for (const assetId of new Set(assetIds)) queue.run({ assetId, requestedAt })
+  }
+
   /** Persist deletion intent while retaining enough metadata to retry safely. */
   tryClaimUnreferencedAssetForDeletion(assetId: string, requestedAt: number): AssetCleanupClaim {
     if (this.db.inTransaction) {
@@ -151,25 +166,7 @@ export class SqliteAssetRepository implements AssetRepository {
     }
 
     return this.db.transaction(() => {
-      const candidate = this.db.prepare(`
-        SELECT id, storage_key, byte_size, sha256
-        FROM assets
-        WHERE id = @assetId
-          AND NOT EXISTS (
-            SELECT 1
-            FROM asset_references
-            WHERE asset_id = @assetId
-          )
-      `).get({ assetId }) as { storage_key: string } | undefined
-
-      if (candidate) {
-        this.db.prepare(`
-          INSERT INTO asset_cleanup_journal (asset_id, storage_key, byte_size, sha256, requested_at)
-          VALUES (@id, @storage_key, @byte_size, @sha256, @requestedAt)
-          ON CONFLICT(asset_id) DO NOTHING
-        `).run({ ...candidate, requestedAt })
-      }
-
+      this.queueUnreferencedAssetDeletions([assetId], requestedAt)
       const pending = this.db.prepare(`
         SELECT asset_id, storage_key, byte_size, sha256
         FROM asset_cleanup_journal

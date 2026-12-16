@@ -30,8 +30,10 @@ function removeLedgerRecoverySchemaFromFixture() {
   `)
 }
 
-function removeLaterNoteSchemaFromFixture() {
+function removeLaterWorkspaceSchemaFromFixture() {
   db.exec(`
+    DROP INDEX idx_boards_deleted_at;
+    ALTER TABLE boards DROP COLUMN deleted_at;
     ALTER TABLE documents DROP COLUMN note_bundle_origin;
     DROP TABLE note_import_receipts;
     DROP TABLE note_import_journal;
@@ -1291,7 +1293,7 @@ describe('Diary task API', () => {
 
     removeLedgerRecoverySchemaFromFixture()
     removeAiProfileModelFieldsFromFixture()
-    removeLaterNoteSchemaFromFixture()
+    removeLaterWorkspaceSchemaFromFixture()
     db.exec('DROP TRIGGER IF EXISTS diary_events_mark_attachments_deleting; DROP TABLE IF EXISTS diary_event_attachments; DROP TABLE diary_task_occurrences; DROP TABLE diary_task_series_deleted_records; DROP TABLE diary_task_series; DROP TABLE diary_task_list_cursor_key; DROP TABLE diary_task_list_revisions; DROP TABLE diary_task_deleted_records; DROP TABLE diary_tasks; DROP TABLE IF EXISTS ai_finance_skill_tombstones; DROP TABLE IF EXISTS ai_finance_skills; DROP TABLE IF EXISTS ai_finance_memory_tombstones; DROP TABLE IF EXISTS ai_finance_memory; DROP TABLE IF EXISTS note_batch_journal; UPDATE schema_version SET version = 46')
     database.applyMigrations(db)
 
@@ -1319,7 +1321,7 @@ describe('Diary task API', () => {
 
     removeLedgerRecoverySchemaFromFixture()
     removeAiProfileModelFieldsFromFixture()
-    removeLaterNoteSchemaFromFixture()
+    removeLaterWorkspaceSchemaFromFixture()
     db.exec('DROP TRIGGER IF EXISTS diary_events_mark_attachments_deleting; DROP TABLE IF EXISTS diary_event_attachments; DROP TABLE diary_task_occurrences; DROP TABLE diary_task_series_deleted_records; DROP TABLE diary_task_series; DROP TABLE diary_task_list_cursor_key; DROP TABLE diary_task_list_revisions; DROP TABLE IF EXISTS ai_finance_skill_tombstones; DROP TABLE IF EXISTS ai_finance_skills; DROP TABLE IF EXISTS ai_finance_memory_tombstones; DROP TABLE IF EXISTS ai_finance_memory; DROP TABLE IF EXISTS note_batch_journal; UPDATE schema_version SET version = 47')
     database.applyMigrations(db)
 

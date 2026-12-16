@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
-import { Book, FileText, Home2, Keyboard, Palette, Paperclip, Robot, Settings, Wallet, X } from '@vicons/tabler'
+import { Book, FileText, Home2, Keyboard, Palette, Paperclip, Robot, Settings, Trash, Wallet, X } from '@vicons/tabler'
 import { routeLocationKey } from 'vue-router'
 import { useAuth } from '../../composables/useAuth'
 import { getVaultIdentityState } from '../../lib/vault-identity'
@@ -42,6 +42,7 @@ import SettingsLedgerTransactionRecycleBin from './SettingsLedgerTransactionRecy
 import SettingsDiaryMoodIconsSection from './SettingsDiaryMoodIconsSection.vue'
 import SettingsAttachmentManagerSection from './SettingsAttachmentManagerSection.vue'
 import SettingsDataIntegritySection from './SettingsDataIntegritySection.vue'
+import SettingsBoardRecycleBin from './SettingsBoardRecycleBin.vue'
 import type { AttachmentReference } from '../../../shared/attachmentProtocol'
 
 const props = withDefaults(defineProps<{
@@ -145,6 +146,9 @@ const CATEGORIES = {
   ] },
   attachments: { label: 'settings.category_attachments', icon: Paperclip, sections: [
     { id: 'attachments', label: 'settings.category_attachments' },
+  ] },
+  'recycle-bin': { label: 'settings.category_recycle_bin', icon: Trash, sections: [
+    { id: 'board-recycle-bin', label: 'board.trash_title' },
   ] },
   maintenance: { label: 'settings.category_maintenance', icon: Settings, sections: [
     { id: 'metadata', label: 'settings.metadata' },
@@ -412,7 +416,7 @@ onBeforeUnmount(() => {
               >{{ t(section.label) }}</NButton>
             </nav>
             <div ref="detailRef" class="settings-detail"
-              :class="{ 'is-maintenance': activeCategory === 'maintenance' }" role="region" aria-live="polite">
+              :class="{ 'is-maintenance': activeCategory === 'maintenance', 'is-recycle-bin': activeCategory === 'recycle-bin' }" role="region" aria-live="polite">
               <SettingsGeneralSection v-if="active === 'default-workspace'" />
               <SettingsAppearanceSection v-else-if="active === 'appearance'" />
               <SettingsShortcutsSection v-else-if="active === 'shortcuts'" />
@@ -427,6 +431,7 @@ onBeforeUnmount(() => {
                   <NButton ref="integrityTrigger" size="small" @click="integrityOpen = true">{{ t('data_integrity.check') }}</NButton>
                 </template>
               </SettingsDataIntegritySection>
+              <SettingsBoardRecycleBin v-else-if="active === 'board-recycle-bin'" />
               <SettingsInstanceMigrationSection v-else-if="active === 'instance-migration'" />
               <SettingsInstanceResetSection v-else-if="active === 'instance-reset'" />
               <SettingsAiProfilesSection v-else-if="active === 'ai-profiles'" ref="aiSection" @loaded="focusAiField" />

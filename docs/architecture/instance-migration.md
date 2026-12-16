@@ -37,7 +37,7 @@ validation, hashing for the archive, and encryption then use the private copy.
 
 | Class | Treatment |
 | --- | --- |
-| Authority | Whole SQLite snapshot (current schema 68, compatible reader for canonical 67) with `sqlite_sequence`, all Note content (including hidden files and empty directories), Vault ID, self-contained Git history/index/refs/packs, original attachments, recoverable attachment trash, Board binaries in `data/assets/`, encrypted Diary attachments in `data/diary-attachments/`, and the effective Master Key when present. |
+| Authority | Whole SQLite snapshot (current schema 69, compatible reader for canonical 67 and 68) with `sqlite_sequence`, all Note content (including hidden files and empty directories), Vault ID, self-contained Git history/index/refs/packs, original attachments, recoverable attachment trash, active and recycled Board scenes, references and binaries in `data/assets/`, encrypted Diary attachments in `data/diary-attachments/`, and the effective Master Key when present. |
 | Derived | Document embeddings are retained with SQLite to preserve the current index; the known TTS cache under `data/cache/tts/` is excluded. Board thumbnails with rows in the asset catalog are preserved. |
 | Runtime | Ownership records and the copied DB's replaced WAL/SHM are not in the package. Existing takeover records and unresolved filesystem or DB transactions block export. The **copy** revokes login sessions and removes Note import receipts; it does not alter the source authentication state or ever export in-memory Diary grants. |
 | Browser-local | Drafts, local preferences and browser sessions are not migrated. |

@@ -17,11 +17,12 @@ const { t } = useI18n()
 const title = ref(props.label || t('board.embed_label'))
 const imageUrl = ref('')
 const state = ref<PdfEnhancementState>('pending')
-const outcome = ref<'image' | 'empty' | 'missing' | 'failed'>('empty')
+const outcome = ref<'image' | 'empty' | 'missing' | 'trashed' | 'failed'>('empty')
 const revision = ref<number | null>(null)
 const href = computed(() => `/board/${encodeURIComponent(props.boardId)}`)
 const statusText = computed(() => {
   if (state.value === 'pending') return t('board.embed_loading')
+  if (outcome.value === 'trashed') return t('board.embed_trashed')
   if (outcome.value === 'missing') return t('board.embed_missing')
   if (outcome.value === 'failed') return t('board.embed_failed')
   return t('board.embed_empty')
@@ -43,7 +44,9 @@ function replaceImage(url = ''): void {
 
 function showError(error: unknown): void {
   replaceImage()
-  outcome.value = error instanceof BoardApiError && error.status === 404 ? 'missing' : 'failed'
+  outcome.value = error instanceof BoardApiError
+    ? error.code === 'BOARD_IN_TRASH' ? 'trashed' : error.status === 404 ? 'missing' : 'failed'
+    : 'failed'
   state.value = 'error'
 }
 

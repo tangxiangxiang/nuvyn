@@ -6,6 +6,8 @@
  * `engineData`.
  */
 
+export const BOARD_RECYCLE_BIN_RETENTION_MS = 30 * 24 * 60 * 60_000
+
 export const BOARD_ENGINE_EXCALIDRAW = 'excalidraw' as const
 export type BoardEngine = typeof BOARD_ENGINE_EXCALIDRAW
 
@@ -26,6 +28,10 @@ export interface BoardMetadata {
   updatedAt: number
   /** Last time the user opened this Board; null for a Board that has never been opened. */
   lastOpenedAt: number | null
+}
+
+export interface TrashedBoard extends BoardMetadata {
+  deletedAt: number
 }
 
 export interface BoardFolder {

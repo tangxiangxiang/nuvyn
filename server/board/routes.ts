@@ -41,6 +41,41 @@ async function readBoardObject(request: Request, tooLargeCode: string, tooLargeM
 export function createBoardRoutes(getService: BoardServiceFactory = boardServiceForRequest): Hono {
   const routes = new Hono()
 
+  routes.get('/trash', (c) => {
+    c.header('Cache-Control', 'no-store')
+    try {
+      return c.json({ boards: getService().listTrashedBoards() })
+    } catch (error) {
+      return apiErrorResponse(c, error, { code: 'BOARD_INTERNAL_ERROR', message: 'Board recycle bin could not be loaded.' })
+    }
+  })
+
+  routes.post('/trash/:boardId/restore', (c) => {
+    try {
+      return c.json(getService().restoreBoard(c.req.param('boardId')))
+    } catch (error) {
+      return apiErrorResponse(c, error, { code: 'BOARD_INTERNAL_ERROR', message: 'Board could not be restored.' })
+    }
+  })
+
+  routes.delete('/trash/:boardId', async (c) => {
+    try {
+      const result = await getService().purgeBoard(c.req.param('boardId'))
+      return result.cleanupPendingAssetIds.length ? c.json(result, 202) : c.body(null, 204)
+    } catch (error) {
+      return apiErrorResponse(c, error, { code: 'BOARD_INTERNAL_ERROR', message: 'Board could not be permanently deleted.' })
+    }
+  })
+
+  routes.delete('/trash', async (c) => {
+    try {
+      const result = await getService().purgeBoards()
+      return result.cleanupPendingAssetIds.length ? c.json(result, 202) : c.json(result)
+    } catch (error) {
+      return apiErrorResponse(c, error, { code: 'BOARD_INTERNAL_ERROR', message: 'Board recycle bin could not be emptied.' })
+    }
+  })
+
   // Register before dynamic Board paths and return metadata/snippets only.
   routes.post('/search', async (c) => {
     c.header('Cache-Control', 'no-store, max-age=0')
@@ -247,17 +282,14 @@ export function createBoardRoutes(getService: BoardServiceFactory = boardService
     }
   })
 
-  routes.delete('/:boardId', async (c) => {
+  routes.delete('/:boardId', (c) => {
     try {
-      const result = await getService().deleteBoard(c.req.param('boardId'))
-      if (result.cleanupPendingAssetIds.length) {
-        return c.json({ deleted: true, cleanupPendingAssetIds: result.cleanupPendingAssetIds }, 202)
-      }
+      getService().deleteBoard(c.req.param('boardId'))
       return c.body(null, 204)
     } catch (error) {
       return apiErrorResponse(c, error, {
         code: 'BOARD_INTERNAL_ERROR',
-        message: 'Board could not be deleted.',
+        message: 'Board could not be moved to the recycle bin.',
       })
     }
   })

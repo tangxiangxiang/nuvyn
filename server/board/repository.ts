@@ -5,6 +5,7 @@ import {
   createCanonicalEmptyBoardScene,
   type BoardFolderSummary,
   type BoardMetadata,
+  type TrashedBoard,
   type BoardScene,
   type BoardSceneRecord,
 } from '../../shared/boardProtocol.js'
@@ -92,7 +93,12 @@ export interface BoardRepository {
   markBoardOpened(boardId: string, lastOpenedAt: number): BoardMetadata
   getBoard(boardId: string): BoardAggregate | null
   renameBoard(boardId: string, title: string, updatedAt: number): BoardMetadata
-  deleteBoard(boardId: string): string[] | null
+  boardDeletedAt(boardId: string): number | null
+  trashBoard(boardId: string, deletedAt: number): boolean
+  listTrashedBoards(): TrashedBoard[]
+  listTrashedBoardKeys(expiredBy?: number): Array<Pick<TrashedBoard, 'id' | 'deletedAt'>>
+  restoreTrashedBoard(boardId: string): BoardMetadata | null
+  purgeTrashedBoard(boardId: string, now: number, protectedAssetIds: ReadonlySet<string> | null, expectedDeletedAt?: number): string[] | null
   saveBoardScene(input: SaveBoardSceneInput, updatedAt: number): SaveBoardSceneResult
   replaceThumbnailReference(boardId: string, assetId: string | null, referenceCreatedAt: number): string[]
 }
@@ -198,6 +204,9 @@ export class SqliteBoardRepository implements BoardRepository {
     try {
       return runImmediate(this.db, () => {
         const existing = this.getBoard(boardId)
+        if (!existing && this.boardDeletedAt(boardId) !== null) {
+          throw new BoardError('BOARD_ID_CONFLICT', 409, 'Board ID is in the recycle bin')
+        }
         if (existing) {
           const existingAssetIds = [...existing.sceneRecord.scene.assetRefs].sort()
           const sameImport = existing.metadata.title === title
@@ -260,7 +269,7 @@ export class SqliteBoardRepository implements BoardRepository {
              b.folder_id,
              ${THUMBNAIL_PROJECTION}
       FROM boards AS b
-      WHERE b.id = ?
+      WHERE b.id = ? AND b.deleted_at IS NULL
     `).get(id) as BoardRow | undefined
     return row ? metadataFromRow(row) : null
   }
@@ -271,6 +280,7 @@ export class SqliteBoardRepository implements BoardRepository {
              b.folder_id,
              ${THUMBNAIL_PROJECTION}
       FROM boards AS b
+      WHERE b.deleted_at IS NULL
       ORDER BY b.updated_at DESC, b.id DESC
     `).all() as BoardRow[]
     return rows.map(metadataFromRow)
@@ -282,6 +292,7 @@ export class SqliteBoardRepository implements BoardRepository {
              s.engine, s.scene_version, s.revision, s.engine_data_json
       FROM boards AS b
       LEFT JOIN board_scenes AS s ON s.board_id = b.id
+      WHERE b.deleted_at IS NULL
       ORDER BY b.updated_at DESC, b.id DESC
     `).all() as BoardSearchRow[]
     return rows.map((row) => ({
@@ -300,7 +311,7 @@ export class SqliteBoardRepository implements BoardRepository {
       SELECT f.id, f.name, f.parent_id, f.created_at, f.updated_at,
              COUNT(b.id) AS board_count
       FROM board_folders AS f
-      LEFT JOIN boards AS b ON b.folder_id = f.id
+      LEFT JOIN boards AS b ON b.folder_id = f.id AND b.deleted_at IS NULL
       GROUP BY f.id
       ORDER BY f.name COLLATE NOCASE ASC, f.id ASC
     `).all() as BoardFolderRow[]
@@ -313,7 +324,7 @@ export class SqliteBoardRepository implements BoardRepository {
       SELECT f.id, f.name, f.parent_id, f.created_at, f.updated_at,
              COUNT(b.id) AS board_count
       FROM board_folders AS f
-      LEFT JOIN boards AS b ON b.folder_id = f.id
+      LEFT JOIN boards AS b ON b.folder_id = f.id AND b.deleted_at IS NULL
       WHERE f.id = ?
       GROUP BY f.id
     `).get(id) as BoardFolderRow | undefined
@@ -364,13 +375,13 @@ export class SqliteBoardRepository implements BoardRepository {
   moveBoardToFolder(boardId: string, folderId: string | null): BoardMetadata {
     const id = assertBoardId(boardId)
     runImmediate(this.db, () => {
-      const board = this.db.prepare('SELECT 1 AS present FROM boards WHERE id = ?').get(id)
+      const board = this.db.prepare('SELECT 1 AS present FROM boards WHERE id = ? AND deleted_at IS NULL').get(id)
       if (!board) throw new BoardError('BOARD_NOT_FOUND', 404, 'Board was not found')
       if (folderId !== null) {
         const folder = this.db.prepare('SELECT 1 AS present FROM board_folders WHERE id = ?').get(folderId)
         if (!folder) throw new BoardError('BOARD_FOLDER_NOT_FOUND', 404, 'Board folder was not found')
       }
-      this.db.prepare('UPDATE boards SET folder_id = ? WHERE id = ?').run(folderId, id)
+      this.db.prepare('UPDATE boards SET folder_id = ? WHERE id = ? AND deleted_at IS NULL').run(folderId, id)
     })
     const metadata = this.getBoardMetadata(id)
     if (!metadata) throw new BoardError('BOARD_STORAGE_ERROR', 500, 'Board disappeared after move')
@@ -386,7 +397,7 @@ export class SqliteBoardRepository implements BoardRepository {
           WHEN last_opened_at IS NULL OR last_opened_at < @lastOpenedAt THEN @lastOpenedAt
           ELSE last_opened_at
         END
-        WHERE id = @id
+        WHERE id = @id AND deleted_at IS NULL
       `).run({ id, lastOpenedAt })
       if (result.changes !== 1) throw new BoardError('BOARD_NOT_FOUND', 404, 'Board was not found')
     })
@@ -409,7 +420,7 @@ export class SqliteBoardRepository implements BoardRepository {
       const result = this.db.prepare(`
         UPDATE boards
         SET title = @title, updated_at = @updatedAt
-        WHERE id = @id
+        WHERE id = @id AND deleted_at IS NULL
       `).run({ id, title, updatedAt })
       if (result.changes !== 1) throw new BoardError('BOARD_NOT_FOUND', 404, 'Board was not found')
     })
@@ -418,19 +429,62 @@ export class SqliteBoardRepository implements BoardRepository {
     return metadata
   }
 
-  deleteBoard(boardId: string): string[] | null {
+  boardDeletedAt(boardId: string): number | null {
+    return (this.db.prepare('SELECT deleted_at FROM boards WHERE id = ?').pluck().get(assertBoardId(boardId)) as number | null | undefined) ?? null
+  }
+
+  trashBoard(boardId: string, deletedAt: number): boolean {
+    const id = assertBoardId(boardId)
+    return this.db.prepare('UPDATE boards SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL').run(deletedAt, id).changes === 1
+  }
+
+  listTrashedBoards(): TrashedBoard[] {
+    const rows = this.db.prepare(`
+      SELECT b.id, b.title, b.created_at, b.updated_at, b.last_opened_at,
+             b.folder_id, b.deleted_at, ${THUMBNAIL_PROJECTION}
+      FROM boards AS b WHERE b.deleted_at IS NOT NULL
+      ORDER BY b.deleted_at DESC, b.id DESC
+    `).all() as Array<BoardRow & { deleted_at: number }>
+    return rows.map(row => ({ ...metadataFromRow(row), deletedAt: row.deleted_at }))
+  }
+
+  listTrashedBoardKeys(expiredBy?: number): Array<Pick<TrashedBoard, 'id' | 'deletedAt'>> {
+    const predicate = expiredBy === undefined ? 'deleted_at IS NOT NULL' : 'deleted_at <= ?'
+    const rows = this.db.prepare(`
+      SELECT id, deleted_at AS deletedAt FROM boards
+      WHERE ${predicate} ORDER BY deleted_at, id
+    `).all(...(expiredBy === undefined ? [] : [expiredBy]))
+    return rows as Array<Pick<TrashedBoard, 'id' | 'deletedAt'>>
+  }
+
+  restoreTrashedBoard(boardId: string): BoardMetadata | null {
     const id = assertBoardId(boardId)
     return runImmediate(this.db, () => {
-      const exists = this.db.prepare('SELECT 1 AS present FROM boards WHERE id = ?').get(id)
-      if (!exists) return null
+      const restored = this.db.prepare(`
+        UPDATE boards SET deleted_at = NULL
+        WHERE id = ? AND deleted_at IS NOT NULL
+      `).run(id)
+      return restored.changes === 1 ? this.getBoardMetadata(id) : null
+    })
+  }
+
+  purgeTrashedBoard(boardId: string, now: number, protectedAssetIds: ReadonlySet<string> | null, expectedDeletedAt?: number): string[] | null {
+    const id = assertBoardId(boardId)
+    return runImmediate(this.db, () => {
+      const row = this.db.prepare('SELECT deleted_at FROM boards WHERE id = ? AND deleted_at IS NOT NULL')
+        .get(id) as { deleted_at: number } | undefined
+      if (!row || (expectedDeletedAt !== undefined && row.deleted_at !== expectedDeletedAt)) return null
 
       const assetIds = this.assets.deleteAllReferencesForOwner({
         ownerType: BOARD_REFERENCE_OWNER_TYPE,
         ownerId: id,
       })
-      const deleted = this.db.prepare('DELETE FROM boards WHERE id = ?').run(id)
-      if (deleted.changes !== 1) throw new BoardError('BOARD_STORAGE_ERROR', 500, 'Board delete lost its row')
-      return assetIds
+      const deleted = this.db.prepare('DELETE FROM boards WHERE id = ? AND deleted_at = ?').run(id, row.deleted_at)
+      if (deleted.changes !== 1) throw new BoardError('BOARD_STORAGE_ERROR', 500, 'Board purge lost its row')
+      // No crash window between losing the last owner and recording its cleanup.
+      const candidates = protectedAssetIds ? assetIds.filter(assetId => !protectedAssetIds.has(assetId)) : []
+      this.assets.queueUnreferencedAssetDeletions(candidates, now)
+      return candidates
     })
   }
 
@@ -454,9 +508,10 @@ export class SqliteBoardRepository implements BoardRepository {
           SELECT revision
           FROM board_scenes
           WHERE board_id = ?
+            AND EXISTS (SELECT 1 FROM boards WHERE id = board_scenes.board_id AND deleted_at IS NULL)
         `).get(boardId) as { revision: number } | undefined
         if (!current) {
-          const board = this.db.prepare('SELECT 1 AS present FROM boards WHERE id = ?').get(boardId)
+          const board = this.db.prepare('SELECT 1 AS present FROM boards WHERE id = ? AND deleted_at IS NULL').get(boardId)
           if (!board) throw new BoardError('BOARD_NOT_FOUND', 404, 'Board was not found')
           throw new BoardError('BOARD_STORAGE_ERROR', 500, 'Board scene row is missing')
         }
@@ -499,7 +554,7 @@ export class SqliteBoardRepository implements BoardRepository {
         const boardUpdated = this.db.prepare(`
           UPDATE boards
           SET updated_at = @updatedAt
-          WHERE id = @boardId
+          WHERE id = @boardId AND deleted_at IS NULL
         `).run({ boardId, updatedAt })
         if (boardUpdated.changes !== 1) {
           throw new BoardError('BOARD_STORAGE_ERROR', 500, 'Board metadata update did not change its row')
@@ -529,7 +584,7 @@ export class SqliteBoardRepository implements BoardRepository {
     const id = assertBoardId(boardId)
     try {
       return this.db.transaction(() => {
-        const board = this.db.prepare('SELECT 1 AS present FROM boards WHERE id = ?').get(id)
+        const board = this.db.prepare('SELECT 1 AS present FROM boards WHERE id = ? AND deleted_at IS NULL').get(id)
         if (!board) throw new BoardError('BOARD_NOT_FOUND', 404, 'Board was not found')
         const owner = {
           ownerType: BOARD_REFERENCE_OWNER_TYPE,

@@ -7,7 +7,7 @@ import { SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_MAXMEM } from '../auth/password.js
 import { managedNoteImage } from '../../shared/managedNoteImage.js'
 import { DIARY_ROOT, isManagedDiaryPath } from '../../shared/diaryProtocol.js'
 import {
-  CANONICAL_SCHEMA_FINGERPRINT, databaseSchemaFingerprint, databaseSchemaObjects,
+  databaseSchemaFingerprint, databaseSchemaObjects, migrationSchemaFingerprint,
   LATEST_SCHEMA_VERSION, supportsMigrationSchemaVersion,
 } from '../databaseSchema.js'
 import { pendingHistoryMetadataOperations } from '../history/pendingMetadataOperations.js'
@@ -47,11 +47,11 @@ export function checkDatabase(db: Connection, expectedVersion: number | null = L
   const schema = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name").all() as AutoRow[]
   const expected = Object.values(storageTables).flat().sort()
   requireMigration(JSON.stringify(schema.map(row => row.name)) === JSON.stringify(expected), 'unknown-database-schema')
-  requireMigration(databaseSchemaFingerprint(databaseSchemaObjects(db)) === CANONICAL_SCHEMA_FINGERPRINT, 'database-structure-mismatch')
   const versions = db.prepare('SELECT version FROM schema_version').pluck().all()
   const version = versions[0]
   requireMigration(versions.length === 1 && supportsMigrationSchemaVersion(version)
     && (expectedVersion === null || version === expectedVersion), 'unsupported-database-version')
+  requireMigration(databaseSchemaFingerprint(databaseSchemaObjects(db)) === migrationSchemaFingerprint(version), 'database-structure-mismatch')
   for (const table of storageTables.mustBeEmpty) {
     requireMigration(!db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get(), 'pending-cross-store-operation')
   }

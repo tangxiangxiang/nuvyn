@@ -19,7 +19,7 @@ import {
 } from '../assets/routes.js'
 import { __setBoardMaterialServiceForTesting } from './materialRoutes.js'
 import { BoardMaterialService } from './materialService.js'
-import { CURRENT_BOARD_SCENE_VERSION } from '../../shared/boardProtocol.js'
+import { BOARD_RECYCLE_BIN_RETENTION_MS, CURRENT_BOARD_SCENE_VERSION } from '../../shared/boardProtocol.js'
 import {
   closeAuthTestContext,
   createAuthenticatedTestContext,
@@ -173,7 +173,7 @@ beforeAll(async () => {
   applyMigrations(db)
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'nuvyn-board-b2-api-'))
   storage = new AssetStorage(path.join(root, 'assets'))
-  boards = new BoardService(db, { storage, now: () => now })
+  boards = new BoardService(db, { storage, vault: path.join(root, 'vault'), now: () => now })
   materials = new BoardMaterialService(db, { now: () => now })
   auth = createAuthenticatedTestContext({ db, now: () => now })
   __setBoardServiceForTesting(boards)
@@ -185,6 +185,7 @@ beforeEach(async () => {
   now = BASE_TIME
   db.exec('DELETE FROM asset_references; DELETE FROM board_scenes; DELETE FROM boards; DELETE FROM board_folders; DELETE FROM assets; DELETE FROM board_materials;')
   await fs.rm(root, { recursive: true, force: true })
+  await fs.mkdir(path.join(root, 'vault'), { recursive: true })
 })
 
 afterEach(() => {
@@ -915,7 +916,90 @@ describe('Board HTTP API', () => {
     expect((await request(`/api/assets/${secondId}`)).status).toBe(404)
   })
 
-  it('deletes Boards through the service and retains shared Assets until the last reference is gone', async () => {
+  it('hides a recycled Board from normal lists and blocks stale writes while preserving its scene and thumbnail', async () => {
+    const folder = boards.createBoardFolder({ name: 'Source' })
+    const { metadata: { id } } = await createBoard({ title: 'Recyclable', folderId: folder.id })
+    const assetId = randomUUID()
+    const thumbnailId = randomUUID()
+    expect((await uploadAsset(assetId)).status).toBe(200)
+    expect((await uploadAsset(thumbnailId, PNG_B)).status).toBe(200)
+    const originalScene = scene([assetId])
+    const save = { engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, expectedRevision: 0, scene: originalScene }
+    expect((await request(`/api/board/${id}/scene`, { method: 'PUT', body: save })).status).toBe(200)
+    expect((await request(`/api/board/${id}/thumbnail`, { method: 'PUT', body: { assetId: thumbnailId } })).status).toBe(200)
+    const original = await responseJson<BoardJson>(await request(`/api/board/${id}/preview`))
+    const deletedAt = ++now
+    expect((await request(`/api/board/${id}`, { method: 'DELETE' })).status).toBe(204)
+    now++
+    expect((await request(`/api/board/${id}`, { method: 'DELETE' })).status).toBe(204)
+    expect(await responseJson(await request('/api/board/trash'))).toEqual({ boards: [{ ...original.metadata, deletedAt }] })
+    expect(await responseJson(await request('/api/board'))).toEqual([])
+    expect(await responseJson(await request('/api/board/search', { method: 'POST', body: { query: 'Recyclable' } }))).toEqual({ items: [] })
+    expect(boards.listBoardFolders()[0]?.boardCount).toBe(0)
+    expect(await responseJson(await request(`/api/board/${id}/preview`))).toMatchObject({ code: 'BOARD_IN_TRASH' })
+    expect((await request(`/api/board/${id}/scene`, { method: 'PUT', body: { ...save, expectedRevision: 1 } })).status).toBe(404)
+    expect((await request(`/api/board/${id}/thumbnail`, { method: 'PUT', body: { assetId: null } })).status).toBe(404)
+    expect((await request('/api/board/import', { method: 'POST', body: {
+      boardId: id, title: 'Recyclable', folderId: folder.id, scene: originalScene,
+    } })).status).toBe(409)
+    expect((await request(`/api/assets/${thumbnailId}/unreferenced`, { method: 'DELETE' })).status).toBe(409)
+
+    expect(await responseJson(await request(`/api/board/trash/${id}/restore`, { method: 'POST' }))).toEqual(original.metadata)
+    expect(await responseJson(await request(`/api/board/${id}/preview`))).toEqual(original)
+    expect((await request(`/api/board/trash/${id}`, { method: 'DELETE' })).status).toBe(404)
+    boards.deleteBoard(id)
+    boards.deleteBoardFolder(folder.id)
+    expect(boards.restoreBoard(id)).toMatchObject({ id, folderId: null, createdAt: original.metadata.createdAt })
+  })
+
+  it('expires only Boards recycled for at least 30 days', async () => {
+    const stale = (await createBoard()).metadata.id
+    const recent = (await createBoard()).metadata.id
+    const active = (await createBoard()).metadata.id
+    boards.deleteBoard(stale)
+    now += BOARD_RECYCLE_BIN_RETENTION_MS - 1
+    boards.deleteBoard(recent)
+    expect(await boards.purgeBoards(true)).toMatchObject({ purgedCount: 0 })
+    now++
+    expect(await boards.purgeBoards(true)).toMatchObject({ purgedCount: 1 })
+    expect(boards.listTrashedBoards().map(row => row.id)).toEqual([recent])
+    expect(boards.listBoards().map(row => row.id)).toEqual([active])
+  })
+
+  it('clears only recycled Boards and rejects a stale purge after restore or a second deletion', async () => {
+    const active = (await createBoard()).metadata.id
+    const id = (await createBoard()).metadata.id
+    boards.deleteBoard(id)
+    const firstDeletion = now
+    boards.restoreBoard(id)
+    expect(boards.repository.purgeTrashedBoard(id, now, new Set(), firstDeletion)).toBeNull()
+    now++
+    boards.deleteBoard(id)
+    expect(boards.repository.purgeTrashedBoard(id, now, new Set(), firstDeletion)).toBeNull()
+    expect((await request('/api/board/trash', { method: 'DELETE', authenticated: false })).status).toBe(401)
+    expect(await responseJson(await request('/api/board/trash', { method: 'DELETE' }))).toMatchObject({ purgedCount: 1 })
+    expect(boards.listTrashedBoards()).toEqual([])
+    expect(boards.listBoards().map(row => row.id)).toEqual([active])
+  })
+
+  it('never removes a directly referenced Note image when the last Board is purged', async () => {
+    const { metadata: { id } } = await createBoard()
+    const assetId = randomUUID()
+    expect((await uploadAsset(assetId)).status).toBe(200)
+    const saved = await request(`/api/board/${id}/scene`, {
+      method: 'PUT',
+      body: { engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, expectedRevision: 0, scene: scene([assetId]) },
+    })
+    expect(saved.status).toBe(200)
+    const inbox = path.join(root, 'vault', 'inbox')
+    await fs.mkdir(inbox)
+    await fs.writeFile(path.join(inbox, 'note.md'), `![Retain](/api/assets/${assetId})`)
+    boards.deleteBoard(id)
+    expect((await request(`/api/board/trash/${id}`, { method: 'DELETE' })).status).toBe(204)
+    expect((await request(`/api/assets/${assetId}`)).status).toBe(200)
+  })
+
+  it('retains shared Assets until the last Board is permanently deleted', async () => {
     const first = await createBoard({ title: 'First' })
     const second = await createBoard({ title: 'Second' })
     const assetId = randomUUID()
@@ -940,6 +1024,10 @@ describe('Board HTTP API', () => {
 
     expect((await request(`/api/board/${second.metadata.id}`, { method: 'DELETE' })).status).toBe(204)
     expect((await request(`/api/board/${second.metadata.id}`)).status).toBe(404)
+    expect((await request(`/api/assets/${assetId}`)).status).toBe(200)
+    expect((await request(`/api/board/trash/${first.metadata.id}`, { method: 'DELETE' })).status).toBe(204)
+    expect((await request(`/api/assets/${assetId}`)).status).toBe(200)
+    expect((await request(`/api/board/trash/${second.metadata.id}`, { method: 'DELETE' })).status).toBe(204)
     expect((await request(`/api/assets/${assetId}`)).status).toBe(404)
   })
 })
@@ -1154,7 +1242,7 @@ describe('Asset HTTP API', () => {
     await expect(fs.stat(storage.pathForAssetId(assetId))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('returns an explicit pending response when deleting a Board cannot remove its binary', async () => {
+  it('journals permanent Board cleanup and permits a retry after a binary deletion fails', async () => {
     const board = await createBoard()
     const assetId = randomUUID()
     expect((await uploadAsset(assetId)).status).toBe(200)
@@ -1166,7 +1254,9 @@ describe('Asset HTTP API', () => {
       beforeDurableArtifactUnlink: () => { throw new Error('cleanup unavailable') },
     })
 
-    const response = await request(`/api/board/${board.metadata.id}`, { method: 'DELETE' })
+    expect((await request(`/api/board/${board.metadata.id}`, { method: 'DELETE' })).status).toBe(204)
+    expect((await request(`/api/assets/${assetId}`)).status).toBe(200)
+    const response = await request(`/api/board/trash/${board.metadata.id}`, { method: 'DELETE' })
 
     expect(response.status).toBe(202)
     expect(await responseJson(response)).toEqual({ deleted: true, cleanupPendingAssetIds: [assetId] })

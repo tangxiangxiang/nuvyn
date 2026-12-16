@@ -43,12 +43,14 @@ import { AttachmentTrash } from './attachments/trash.ts'
 import { AssetService } from './assets/service.ts'
 import { withVaultMutation } from './vaultMutation.ts'
 import { startLedgerRecycleBinMaintenance } from './ledger/recycleBinMaintenance.ts'
+import { startBoardRecycleBinMaintenance } from './board/recycleBinMaintenance.ts'
 import {
   installVaultWriterShutdownHandlers,
 } from './vaultWriterOwnership.ts'
 
 export function serverPlugin(): Plugin {
   let stopLedgerMaintenance: (() => void) | undefined
+  let stopBoardMaintenance: (() => Promise<void>) | undefined
   let localResetSetupRecovery = false
   return {
     name: 'nuvyn-server',
@@ -142,6 +144,7 @@ export function serverPlugin(): Plugin {
         await recoverOnlineWorkspace(workspace, { vault: CONTENT_DIR, data: getDataDir() })
         startOnlineExportServing(workspace)
         stopLedgerMaintenance = startLedgerRecycleBinMaintenance(getDb())
+        stopBoardMaintenance = startBoardRecycleBinMaintenance(getDb())
         const pendingApi = new Set<Promise<void>>()
         let stopping = false
         const handleApi = async (req: IncomingMessage, res: ServerResponse) => {
@@ -223,7 +226,7 @@ export function serverPlugin(): Plugin {
           // Include API maintenance requests that bypass the writer barrier.
           // Do not release the SQLite handle or lease while they are running.
           await Promise.allSettled(pendingApi)
-          await Promise.all([stopBrowserRestore(), stopOnlineExportServing()])
+          await Promise.all([stopBrowserRestore(), stopOnlineExportServing(), stopBoardMaintenance?.()])
           await closeVite()
           await waitForGitProcesses()
           closeDb()
@@ -234,15 +237,16 @@ export function serverPlugin(): Plugin {
       } catch (error) {
         unbindInPlaceReset?.()
         stopLedgerMaintenance?.()
-        await Promise.all([stopBrowserRestore(), stopOnlineExportServing()])
+        await Promise.all([stopBrowserRestore(), stopOnlineExportServing(), stopBoardMaintenance?.()])
         await waitForGitProcesses()
         closeDb()
         await writerOwnership.release()
         throw error
       }
     },
-    closeBundle() {
+    async closeBundle() {
       stopLedgerMaintenance?.()
+      await stopBoardMaintenance?.()
     },
   }
 }

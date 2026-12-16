@@ -288,31 +288,102 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  describe('with a canonical v67 package', () => {
+  describe.each([67, 68])('with a canonical v%i package', schemaVersion => {
     const suiteRoots: string[] = []
     let f: Awaited<ReturnType<typeof fixture>>
     beforeAll(async () => {
-      f = await fixture(suiteRoots, true, 67)
+      f = await fixture(suiteRoots, true, schemaVersion)
+      const db = new Database(f.filename)
+      try {
+        db.prepare('INSERT INTO boards (id,title,created_at,updated_at) VALUES (?,?,?,?)').run('legacy-board','Legacy board',1,1)
+        const { engineData, persistentAppState } = createCanonicalEmptyBoardScene()
+        db.prepare('INSERT INTO board_scenes VALUES (?,?,?,?,?,?)').run('legacy-board','excalidraw',1,0,
+          JSON.stringify(engineData), JSON.stringify(persistentAppState))
+      } finally { db.close() }
       await writeFile(path.join(f.source.data, '.nuvyn-master-key'), Buffer.alloc(32, 7).toString('base64'))
       await exportPackage({ ...f, password, signal })
     })
     afterAll(() => removeFixtures(suiteRoots))
 
-    it('independently verifies the v3 envelope and original v67 schema', async () => {
-      expect(await verifyPackage(f.output, f.workspace, password, signal)).toMatchObject({ version: 3, schemaVersion: 67 })
+    it('independently verifies the v3 envelope and pre-recycle-bin schema', async () => {
+      expect(await verifyPackage(f.output, f.workspace, password, signal)).toMatchObject({ version: 3, schemaVersion })
     })
 
-    it('stages without upgrading SQLite and can then migrate it to v68', async () => {
+    it('stages the original SQLite and can then upgrade existing boards as active', async () => {
       const staging = path.join(f.root, 'compatible-restore')
       await mkdir(staging)
       const restored = await stageRestorePackage(f.output, staging, password, signal, {})
       const db = new Database(path.join(restored.directory, 'data', 'nuvyn.db'))
       try {
-        expect(checkDatabase(db, 67)).toBe(67)
+        expect(checkDatabase(db, schemaVersion)).toBe(schemaVersion)
         applyMigrations(db)
-        expect(checkDatabase(db)).toBe(68)
+        expect(checkDatabase(db)).toBe(SCHEMA_VERSION)
+        expect(db.prepare("SELECT title, deleted_at FROM boards WHERE id = 'legacy-board'").get())
+          .toEqual({ title: 'Legacy board', deleted_at: null })
       } finally { db.close() }
     })
+  })
+
+  it('rejects the current SQLite layout masquerading as a historical schema', () => {
+    const db = new Database(':memory:')
+    try {
+      applyMigrations(db)
+      db.exec('UPDATE schema_version SET version = 68')
+      expect(() => checkDatabase(db, 68)).toThrow('database-structure-mismatch')
+    } finally { db.close() }
+  })
+
+  it('exports and restores a recycled board, its scene revision and retained assets', async () => {
+    const f = await fixture()
+    const boardId = randomUUID()
+    const sceneImage = randomUUID()
+    const thumbnail = randomUUID()
+    const sceneBytes = Buffer.from('scene image fixture')
+    const thumbnailBytes = Buffer.from('thumbnail fixture')
+    const deletedAt = Date.now() - 86_400_000
+    const scene = {
+      engineData: { elements: [{ id: 'image', type: 'image', fileId: 'im', isDeleted: false }], fileMap: { im: sceneImage } },
+      persistentAppState: { zoom: 1 },
+      assetRefs: [sceneImage],
+    }
+    const assets = [[sceneImage, sceneBytes], [thumbnail, thumbnailBytes]] as const
+    await mkdir(path.join(f.source.data, 'assets'))
+    await writeFile(path.join(f.source.vault, 'inbox', 'board-reference.md'), `![Recycled board](board:${boardId})\n`)
+    const db = new Database(f.filename)
+    try {
+      const insert = db.prepare('INSERT INTO assets (id,mime_type,byte_size,sha256,storage_key,created_at) VALUES (?,?,?,?,?,1)')
+      for (const [id, bytes] of assets) {
+        await writeFile(path.join(f.source.data, 'assets', id), bytes)
+        insert.run(id, 'image/png', bytes.length, sha(bytes), id)
+      }
+      const boards = new SqliteBoardRepository(db)
+      boards.createBoardWithScene(boardId, 'Recycled board', 1, null, scene)
+      boards.replaceThumbnailReference(boardId, thumbnail, 1)
+      db.prepare('UPDATE board_scenes SET revision = 5 WHERE board_id = ?').run(boardId)
+      db.prepare('UPDATE boards SET deleted_at = ? WHERE id = ?').run(deletedAt, boardId)
+      const report = await scanDataIntegrity({ db, ...f.source })
+      expect(report.issues.filter(issue => issue.domain === 'board')).toEqual([
+        expect.objectContaining({ code: 'markdown-reference-board-in-trash', severity: 'informational' }),
+      ])
+      expect(migrationEligibility(report).completeExportAvailable).toBe(true)
+    } finally { db.close() }
+
+    const manifest = await exportPackage({ ...f, password, signal })
+    expect(manifest.schemaVersion).toBe(SCHEMA_VERSION)
+    const restored = await stageRestorePackage(f.output, f.workspace, password, signal, {})
+    const data = path.join(restored.directory, 'data')
+    const stagedDb = new Database(path.join(data, 'nuvyn.db'))
+    try {
+      expect(stagedDb.prepare('SELECT deleted_at FROM boards WHERE id = ?').pluck().get(boardId)).toBe(deletedAt)
+      expect(stagedDb.prepare('SELECT purpose,asset_id FROM asset_references WHERE owner_id = ? ORDER BY purpose').all(boardId))
+        .toEqual([{ purpose: 'scene', asset_id: sceneImage }, { purpose: 'thumbnail', asset_id: thumbnail }])
+      for (const [id, bytes] of assets) expect(await readFile(path.join(data, 'assets', id))).toEqual(bytes)
+      const boards = new SqliteBoardRepository(stagedDb)
+      expect(boards.getBoard(boardId)).toBeNull()
+      expect(boards.restoreTrashedBoard(boardId)).toMatchObject({ id: boardId, thumbnailAssetId: thumbnail })
+      expect(stagedDb.prepare('SELECT deleted_at FROM boards WHERE id = ?').pluck().get(boardId)).toBeNull()
+      expect(boards.getBoard(boardId)).toMatchObject({ metadata: { id: boardId, thumbnailAssetId: thumbnail }, sceneRecord: { revision: 5, scene } })
+    } finally { stagedDb.close() }
   })
 
   it('accepts native CRLF migration DDL without accepting other schema changes', () => {

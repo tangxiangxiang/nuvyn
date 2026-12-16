@@ -45,6 +45,7 @@ import { AttachmentTrash } from './attachments/trash.ts'
 import { AssetService } from './assets/service.ts'
 import { withVaultMutation } from './vaultMutation.ts'
 import { startLedgerRecycleBinMaintenance } from './ledger/recycleBinMaintenance.ts'
+import { startBoardRecycleBinMaintenance } from './board/recycleBinMaintenance.ts'
 
 const PORT = Number(process.env.PORT ?? 3000)
 const HOST = resolveServerHost()
@@ -124,6 +125,7 @@ const resetScope = { vault: CONTENT_DIR, data: getDataDir(), checkout: await rea
 const inPlaceReset = process.send ? await recoverResetForLauncher(resetScope, AbortSignal.timeout(15 * 60_000)) : undefined
 const writerOwnership = await acquireRuntimeInstanceWriterOwnership(CONTENT_DIR, getDataDir())
 let stopLedgerMaintenance: (() => void) | undefined
+let stopBoardMaintenance: (() => Promise<void>) | undefined
 let unbindInPlaceReset: (() => void) | undefined
 try {
   if (!process.send) await refuseIncompleteInPlaceReset(getDataDir())
@@ -183,6 +185,7 @@ try {
   await recoverOnlineWorkspace(workspace, { vault: CONTENT_DIR, data: getDataDir() })
   startOnlineExportServing(workspace)
   stopLedgerMaintenance = startLedgerRecycleBinMaintenance(getDb())
+  stopBoardMaintenance = startBoardRecycleBinMaintenance(getDb())
 
   const server = serve({ fetch: app.fetch, port: PORT, hostname: HOST }, (info) => {
     console.log(`[nuvyn] listening on http://${info.address}:${info.port}`)
@@ -190,7 +193,7 @@ try {
   let draining: Promise<void> | undefined
   const drain = () => draining ??= (async () => {
     stopLedgerMaintenance?.()
-    await Promise.all([stopBrowserRestore(), stopOnlineExportServing()])
+    await Promise.all([stopBrowserRestore(), stopOnlineExportServing(), stopBoardMaintenance?.()])
   })()
   let restart = false
   let closing: Promise<void> | undefined
@@ -239,7 +242,7 @@ try {
 } catch (error) {
   unbindInPlaceReset?.()
   stopLedgerMaintenance?.()
-  await Promise.all([stopBrowserRestore(), stopOnlineExportServing()])
+  await Promise.all([stopBrowserRestore(), stopOnlineExportServing(), stopBoardMaintenance?.()])
   closeDb()
   await writerOwnership.release()
   throw error

@@ -71,7 +71,7 @@ test('Board V1 recovers a durable local checkpoint after an interrupted save', a
     expect(diagnostics.serverErrors).toEqual([])
   }
 })
-test('Board V1 permanently deletes an editor Board without ghost metadata', async ({ page, request }) => {
+test('Board V1 recycles an editor Board without ghost active metadata', async ({ page, request }) => {
   const diagnostics = attachBrowserDiagnostics(page)
   let boardId = ''
   try {
@@ -93,6 +93,7 @@ test('Board V1 permanently deletes an editor Board without ghost metadata', asyn
     await expect(page.locator(`[data-board-id="${boardId}"]`)).toHaveCount(0)
     const deleted = await request.get(`/api/board/${boardId}`)
     expect(deleted.status()).toBe(404)
+    expect(await deleted.json()).toMatchObject({ code: 'BOARD_IN_TRASH' })
     await expect.poll(() => readCheckpoint(page, boardId), { timeout: 10_000 }).toBeNull()
     await expect.poll(() => listPendingAssetIds(page, boardId), { timeout: 10_000 }).toEqual([])
     expect(diagnostics.pageErrors).toEqual([])

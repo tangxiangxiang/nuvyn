@@ -32,8 +32,11 @@ async function createFixture(prefix = 'nuvyn-board-b1-'): Promise<Fixture> {
   const storage = new AssetStorage(path.join(root, 'assets'))
   const now = { value: 1_700_000_000_000 }
   const assets = new AssetService(db, { storage, now: () => now.value })
+  const vault = path.join(root, 'vault')
+  await fs.mkdir(vault)
   const boards = new BoardService(db, {
     storage,
+    vault,
     now: () => now.value,
     createId: randomUUID,
   })
@@ -181,7 +184,7 @@ describe('Board metadata and canonical scene storage', () => {
     }
   })
 
-  it('deletes Board rows and only releases assets that are no longer referenced', async () => {
+  it('keeps shared assets until both recycled Boards have been purged', async () => {
     const shared = await persistPng(fixture, 'shared')
     const first = fixture.boards.createBoard({ title: 'First' })
     const second = fixture.boards.createBoard({ title: 'Second' })
@@ -214,11 +217,14 @@ describe('Board metadata and canonical scene storage', () => {
       },
     })
 
-    await fixture.boards.deleteBoard(first.metadata.id)
+    fixture.boards.deleteBoard(first.metadata.id)
+    await fixture.boards.purgeBoard(first.metadata.id)
     expect(fixture.assets.getAssetMetadata(shared.id)).not.toBeNull()
     expect(await fs.readFile(fixture.storage.pathForAssetId(shared.id))).toEqual(shared.data)
 
-    await fixture.boards.deleteBoard(second.metadata.id)
+    fixture.boards.deleteBoard(second.metadata.id)
+    expect(fixture.assets.getAssetMetadata(shared.id)).not.toBeNull()
+    await fixture.boards.purgeBoard(second.metadata.id)
     expect(fixture.assets.getAssetMetadata(shared.id)).toBeNull()
     await expect(fs.stat(fixture.storage.pathForAssetId(shared.id))).rejects.toMatchObject({ code: 'ENOENT' })
   })

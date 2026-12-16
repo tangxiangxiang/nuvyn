@@ -1,12 +1,22 @@
 import { createHash } from 'node:crypto'
 import type { Database } from 'better-sqlite3'
 
-export const LATEST_SCHEMA_VERSION = 68
-export const PREVIOUS_MIGRATION_SCHEMA_VERSION = 67
+export const LATEST_SCHEMA_VERSION = 69
+// The v68 migration imports this historical fingerprint; never redefine it for a later schema.
 export const CANONICAL_SCHEMA_FINGERPRINT = '6835ca5fe3c722b2887a4953d92bc875fbf395cf23b8413800fb167bf5c1ee09'
 
+const supportedMigrationFingerprints = new Map([
+  [67, CANONICAL_SCHEMA_FINGERPRINT],
+  [68, CANONICAL_SCHEMA_FINGERPRINT],
+  [69, '57b11c7706de9b871f507782789d970a3b95646dde1cf8a20fb7f3886654f398'],
+])
+
 export function supportsMigrationSchemaVersion(version: unknown): version is number {
-  return version === PREVIOUS_MIGRATION_SCHEMA_VERSION || version === LATEST_SCHEMA_VERSION
+  return typeof version === 'number' && supportedMigrationFingerprints.has(version)
+}
+
+export function migrationSchemaFingerprint(version: number): string | undefined {
+  return supportedMigrationFingerprints.get(version)
 }
 
 export function databaseSchemaObjects(db: Database) {
