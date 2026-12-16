@@ -701,6 +701,27 @@ test('transaction table grows with desktop viewport height and keeps pagination 
   await expect(page.getByTestId('ledger-transaction-detail-sheet')).toBeVisible()
 })
 
+test('transaction page-size selection shows the full label across viewports', async ({ page, request }) => {
+  await ensureTransactionHistoryFixture(request)
+  await page.setViewportSize({ width: 1920, height: 908 })
+  await page.goto('/ledger/transactions')
+
+  const picker = page.locator('.ledger-pagination-controls .n-select')
+  const label = picker.locator('.n-base-selection-input__content')
+  await expect(label).toHaveText('25 / 页')
+  await picker.click()
+  await page.getByText('100 / 页', { exact: true }).click()
+  await expect(label).toHaveText('100 / 页')
+
+  for (const width of [1920, 768, 430, 320]) {
+    await page.setViewportSize({ width, height: 908 })
+    await expect.poll(() => label.evaluate((el) => {
+      const bounds = el.getBoundingClientRect()
+      return el.scrollWidth <= el.clientWidth && bounds.left >= 0 && bounds.right <= window.innerWidth
+    }), { message: `The full page-size label fits at ${width}px` }).toBe(true)
+  }
+})
+
 test('desktop transaction table has no horizontal scroll and keeps the original row spacing', async ({ page, request }) => {
   await ensureTransactionHistoryFixture(request, 25)
   for (const width of [1200, 1280, 1440, 1920, 2560]) {

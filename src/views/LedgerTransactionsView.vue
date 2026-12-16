@@ -1039,6 +1039,7 @@ const visibleTransactionColumns = computed(() => {
             :page-sizes="pageSizeOptions"
             :disabled="loading"
             :page-slot="paginationPageSlot"
+            :theme-overrides="{ selectWidthMedium: '104px' }"
             show-size-picker
             size="medium"
             @update:page="changeTablePage"
@@ -1664,7 +1665,6 @@ const visibleTransactionColumns = computed(() => {
 .ledger-statistics-excluded-count { color: var(--text-muted); }
 .ledger-pagination-controls { display: flex; align-items: center; gap: 12px; }
 .ledger-pagination-controls :deep(.n-pagination) { align-items: center; }
-.ledger-pagination-controls :deep(.n-pagination .n-select) { width: 82px; }
 .ledger-table-skeleton { display: grid; min-width: 1000px; padding: 0 22px; }
 .ledger-skeleton-row { display: grid; grid-template-columns: 21% 9% 9% 15% 20% 13% 13%; gap: 0; min-height: 46px; align-items: center; border-bottom: 1px solid var(--ledger-divider); }
 .ledger-skeleton-row:last-child { border-bottom: 0; }
