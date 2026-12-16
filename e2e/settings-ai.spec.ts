@@ -175,7 +175,7 @@ test.describe('phone settings navigation', () => {
     await expect(settings.locator('.settings-category-list')).toBeHidden()
     await expect.poll(() => categories.locator('option').evaluateAll(options =>
       options.map(option => (option as HTMLOptionElement).value),
-    )).toEqual(['general', 'appearance', 'shortcuts', 'ai', 'note', 'diary', 'ledger', 'attachments', 'recycle-bin', 'maintenance'])
+    )).toEqual(['general', 'appearance', 'shortcuts', 'ai', 'note', 'diary', 'ledger', 'board', 'attachments', 'maintenance'])
     await expect(categories).toHaveValue('general')
     await expect(settings.getByTestId('default-workspace-select')).toBeVisible()
     await expect(settings.locator('.settings-subnav')).toHaveCount(0)

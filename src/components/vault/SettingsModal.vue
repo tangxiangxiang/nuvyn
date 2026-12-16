@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
-import { Book, FileText, Home2, Keyboard, Palette, Paperclip, Robot, Settings, Trash, Wallet, X } from '@vicons/tabler'
+import { Book, FileText, Home2, Keyboard, LayoutGrid, Palette, Paperclip, Robot, Settings, Wallet, X } from '@vicons/tabler'
 import { routeLocationKey } from 'vue-router'
 import { useAuth } from '../../composables/useAuth'
 import { getVaultIdentityState } from '../../lib/vault-identity'
@@ -144,11 +144,11 @@ const CATEGORIES = {
     { id: 'ledger-account-icons', label: 'settings.ledger_account_icons' },
     { id: 'ledger-transaction-recycle-bin', label: 'settings.ledger_transaction_recycle_bin' },
   ] },
+  board: { label: 'board.title', icon: LayoutGrid, sections: [
+    { id: 'board-recycle-bin', label: 'board.trash_title' },
+  ] },
   attachments: { label: 'settings.category_attachments', icon: Paperclip, sections: [
     { id: 'attachments', label: 'settings.category_attachments' },
-  ] },
-  'recycle-bin': { label: 'settings.category_recycle_bin', icon: Trash, sections: [
-    { id: 'board-recycle-bin', label: 'board.trash_title' },
   ] },
   maintenance: { label: 'settings.category_maintenance', icon: Settings, sections: [
     { id: 'metadata', label: 'settings.metadata' },
@@ -416,7 +416,7 @@ onBeforeUnmount(() => {
               >{{ t(section.label) }}</NButton>
             </nav>
             <div ref="detailRef" class="settings-detail"
-              :class="{ 'is-maintenance': activeCategory === 'maintenance', 'is-recycle-bin': activeCategory === 'recycle-bin' }" role="region" aria-live="polite">
+              :class="{ 'is-maintenance': activeCategory === 'maintenance', 'is-board': activeCategory === 'board' }" role="region" aria-live="polite">
               <SettingsGeneralSection v-if="active === 'default-workspace'" />
               <SettingsAppearanceSection v-else-if="active === 'appearance'" />
               <SettingsShortcutsSection v-else-if="active === 'shortcuts'" />

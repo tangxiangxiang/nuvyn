@@ -1064,7 +1064,6 @@ const STRINGS: Strings = {
   'reset.windows_storage': { zh: 'Windows 存储校验失败。请查看服务终端中的 Windows storage 日志，核对 Vault 和 Data 的路径及写入权限。', en: 'Windows storage verification failed. Check the Windows storage log in the server terminal for Vault and Data path or write permission issues.' },
   'reset.windows_control': { zh: '无法确认重置目录的权限。请查看服务终端中的 Windows ACL 日志，不要手动删除目录。', en: 'Could not verify permissions for the reset directory. Check the Windows ACL log in the server terminal; do not delete the directory.' },
   'reset.failed': { zh: '无法完成实例重置。', en: 'Instance reset could not complete.' },
-  'settings.category_recycle_bin': { zh: '回收站', en: 'Recycle bin' },
   'settings.category_maintenance': { zh: '数据与维护', en: 'Data & maintenance' },
   'settings.default_workspace': { zh: '默认工作区', en: 'Default workspace' },
   'appearance.title': { zh: '外观', en: 'Appearance' },

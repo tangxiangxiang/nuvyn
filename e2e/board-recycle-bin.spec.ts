@@ -22,7 +22,7 @@ test('Settings restores the original whiteboard and confirms permanent deletion'
     const openBin = async () => {
       await page.getByTestId('account-button').click()
       await page.getByTestId('account-settings').click()
-      await settings.getByRole('button', { name: /^(回收站|Recycle bin)$/ }).click()
+      await settings.getByRole('button', { name: /^(白板|Board)$/ }).click()
       await expect(bin).toBeVisible()
     }
     await openBin()

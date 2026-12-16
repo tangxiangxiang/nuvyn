@@ -3574,8 +3574,8 @@ main.container.auth-page-shell {
   background: var(--settings-surface);
   overscroll-behavior: contain;
 }
-.settings-detail:is(.is-maintenance, .is-recycle-bin) { scrollbar-width: none; }
-.settings-detail:is(.is-maintenance, .is-recycle-bin)::-webkit-scrollbar { display: none; }
+.settings-detail:is(.is-maintenance, .is-board) { scrollbar-width: none; }
+.settings-detail:is(.is-maintenance, .is-board)::-webkit-scrollbar { display: none; }
 .settings-section {
   width: 100%;
   min-width: 0;
