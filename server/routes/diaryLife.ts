@@ -103,7 +103,7 @@ routes.post('/search', async c => {
     const limit = body?.limit ?? 20
     const cursor = body?.cursor ?? null
     if (!query || query.length > 120 || !Number.isSafeInteger(limit) || limit < 1 || limit > 20
-      || (cursor !== null && !civilDate(cursor))) return c.json({ code: 'invalid-diary-search' }, 400)
+      || !(cursor === null || (typeof cursor === 'string' && cursor.length <= 1024))) return c.json({ code: 'invalid-diary-search' }, 400)
     return c.json(await store.searchDays(query, limit, cursor, c.req.raw.signal))
   })
 })

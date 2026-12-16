@@ -97,6 +97,26 @@ test('Diary private search opens current and cross-year hits in reading mode and
   }
 })
 
+test('Diary ID search ranks the exact entry before newer text hits and opens it without a search highlight', async ({ page }) => {
+  const older = '2023-08-11'
+  const newer = '2023-08-12'
+  const id = '12345678-1111-4111-8111-123456789abc'
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto('/diary')
+  await unlockDiary(page)
+  await seedDiary(page, older, ['Open the exact Diary entry'], [id])
+  await seedDiary(page, newer, ['Only a text mention: ' + id], ['12345678-1111-4111-8111-123456789def'])
+
+  const exact = await findSearchResult(page, ' ' + id.toUpperCase() + ' ', older)
+  const hits = page.getByRole('option').filter({ hasText: /2023-08-1[12]/ })
+  await expect(hits).toHaveCount(2)
+  await expect(hits.first()).toContainText(older)
+  await expect(exact).not.toContainText(id)
+  await expect(exact.locator('mark')).toHaveCount(0)
+  await exact.click()
+  await expect(page.getByTestId('diary-day-dialog').locator('[data-entry-id="' + id + '"]')).toContainText('Open the exact Diary entry')
+})
+
 test('Diary lock clears search results and locked search does not query private text', async ({ page }) => {
   await page.clock.install({ time: new Date('2024-06-10T12:00:00') })
   await page.goto('/diary')

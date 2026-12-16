@@ -1,14 +1,13 @@
 import type { Database } from 'better-sqlite3'
 import type { DiaryBodyOperation } from './diaryAccess/service.js'
-import { displayEventTitle, nextOccurrence, occursOn, parseDay, parseEvent, parseLegacySchedule, type DiaryDay, type DiaryEvent, type DiaryEventSearchItem, type DiaryEventSearchPage, type DiarySearchItem, type DiarySearchPage, type DayFields, type EventFields } from '../shared/diaryLife.js'
+import { civilDate, displayEventTitle, nextOccurrence, occursOn, parseDay, parseEvent, parseLegacySchedule, type DiaryDay, type DiaryEvent, type DiaryEventSearchItem, type DiaryEventSearchPage, type DiarySearchItem, type DiarySearchPage, type DayFields, type EventFields } from '../shared/diaryLife.js'
 import { formatLunarRule } from '../shared/lunarCalendar.js'
 import { isDiaryAttachmentMimeType, MAX_DIARY_DAY_ATTACHMENTS } from '../shared/diaryAttachments.js'
 import { DiaryAttachmentError, listDiaryDayAttachments } from './diaryAttachments/service.js'
-import { decodeDiarySearchCursor, diarySearchSnippet, encodeDiarySearchCursor, type DiarySearchCursor } from './diarySearch.js'
+import { diaryRecordSearchMatch, diarySearchSnippet, searchDiaryByPriority } from './diarySearch.js'
 
 export class DiaryConflict extends Error {}
 type Row = { id: string; date: string; start_date: string; end_date: string | null; recurrence: string; encrypted_fields: Buffer; version: number; created_at: number; updated_at: number }
-const SEARCH_SCAN_LIMIT = 1000
 const EVENT_TYPE_LABEL: Record<EventFields['type'], string> = {
   birthday: '生日',
   anniversary: '纪念日',
@@ -77,140 +76,64 @@ export function diaryLifeStore(db: Database, owner: number, operation: DiaryBody
         yield event(row)
       }
     },
-    async searchDays(query: string, limit: number, cursor: string | null, signal?: AbortSignal): Promise<DiarySearchPage> {
-      operation.assertCurrent()
-      if (signal?.aborted) return { items: [], nextCursor: null }
-      const trimmedQuery = query.trim()
-      const normalizedQuery = trimmedQuery.toLowerCase()
-      if (!normalizedQuery) return { items: [], nextCursor: null }
-      const exactDate = /^\d{4}-\d{2}-\d{2}$/.test(trimmedQuery) ? trimmedQuery : null
-      const statement = db.prepare(`SELECT date, encrypted_fields, version FROM diary_days WHERE owner_user_id = ? ${cursor ? 'AND date < ?' : ''} ORDER BY date DESC`)
-      const rows = (cursor ? statement.iterate(owner, cursor) : statement.iterate(owner)) as Iterable<{ date: string; encrypted_fields: Buffer; version: number }>
-      const items: DiarySearchItem[] = []
-      let scanned = 0
-      let lastReturnedDate: string | null = null
-      for (const row of rows) {
-        operation.assertCurrent()
-        if (signal?.aborted) return { items: [], nextCursor: null }
-        const fields = parseDay(crypto!.decrypt(row.encrypted_fields, identity('day', row.date, row.version)))
-        if (!fields) throw new Error('Invalid Diary day')
-        const entryIndex = fields.entries.findIndex(entry => entry.toLowerCase().includes(normalizedQuery))
-        const entryId = fields.entryIds?.find(id => id.toLowerCase().includes(normalizedQuery))
-        if (entryId) {
-          items.push({ date: row.date, entryId, snippet: '', match: 'id' })
-        } else if (entryIndex >= 0) {
-          const text = fields.entries[entryIndex]!.replace(/\s+/g, ' ').trim()
-          const matchAt = text.toLowerCase().indexOf(normalizedQuery)
-          const contextBefore = Math.min(56, Math.max(0, 160 - normalizedQuery.length))
-          const start = Math.max(0, matchAt - contextBefore)
-          const end = Math.min(text.length, Math.max(start + 160, matchAt + normalizedQuery.length))
-          const snippet = `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
-          items.push({
-            date: row.date,
-            ...(fields.entryIds?.[entryIndex] ? { entryId: fields.entryIds[entryIndex] } : { entryIndex }),
-            snippet,
-            match: 'entry',
-          })
-        } else if (exactDate && row.date === exactDate) {
-          items.push({ date: row.date, snippet: '', match: 'date' })
-        }
-        scanned += 1
-        if (items.length > limit) {
-          items.pop()
-          lastReturnedDate = items.at(-1)?.date ?? null
-          break
-        }
-        if (scanned % 100 === 0) {
-          await new Promise<void>(resolve => setImmediate(resolve))
-          operation.assertCurrent()
-          if (signal?.aborted) return { items: [], nextCursor: null }
-        }
-      }
-      return { items, nextCursor: lastReturnedDate }
-    },
-    async searchEvents(query: string, limit: number, cursor: string | null, today: string, signal?: AbortSignal): Promise<DiaryEventSearchPage> {
-      operation.assertCurrent()
-      if (signal?.aborted) return { items: [], nextCursor: null }
-      const normalizedQuery = query.trim().toLowerCase()
-      let phase: DiarySearchCursor['phase'] = 'title'
-      let afterId: string | null = null
-      if (cursor !== null) {
-        const parsed = decodeDiarySearchCursor(db, cursor, { owner, scope: 'events', query })
-        phase = parsed.phase
-        afterId = parsed.afterId
-      }
-      const items: DiaryEventSearchItem[] = []
-      let scanned = 0
-      let exhausted = false
-
-      while (items.length < limit && scanned < SEARCH_SCAN_LIMIT && !exhausted) {
-        const batchLimit = Math.min(100, SEARCH_SCAN_LIMIT - scanned)
-        const rows = (afterId === null
-          ? db.prepare('SELECT * FROM diary_events WHERE owner_user_id = ? ORDER BY id DESC LIMIT ?').all(owner, batchLimit)
-          : db.prepare('SELECT * FROM diary_events WHERE owner_user_id = ? AND id < ? ORDER BY id DESC LIMIT ?').all(owner, afterId, batchLimit)) as Row[]
-
-        if (!rows.length) {
-          if (phase === 'title') {
-            phase = 'description'
-            afterId = null
-            continue
+    searchDays(query: string, limit: number, cursor: string | null, signal?: AbortSignal): Promise<DiarySearchPage> {
+      type DayRow = { id: string; encrypted_fields: Buffer; version: number }
+      return searchDiaryByPriority({
+        db, owner, scope: 'days', query, limit, cursor, operation, signal,
+        readBatch({ phase, afterId }, count, needle): DayRow[] {
+          const select = 'SELECT date AS id, encrypted_fields, version FROM diary_days WHERE owner_user_id = ?'
+          if (phase === 'date') {
+            return afterId === null ? db.prepare(select + ' AND date = ?').all(owner, needle) as DayRow[] : []
           }
-          exhausted = true
-          break
-        }
-
-        for (const row of rows) {
-          operation.assertCurrent()
-          if (signal?.aborted) return { items: [], nextCursor: null }
+          return (afterId === null
+            ? db.prepare(select + ' ORDER BY date DESC LIMIT ?').all(owner, count)
+            : db.prepare(select + ' AND date < ? ORDER BY date DESC LIMIT ?').all(owner, afterId, count)) as DayRow[]
+        },
+        classify(row, needle) {
+          const date = row.id
+          const fields = parseDay(crypto!.decrypt(row.encrypted_fields, identity('day', date, row.version)))
+          if (!fields) throw new Error('Invalid Diary day')
+          const exactId = fields.entryIds?.find(id => id === needle)
+          if (exactId) return { phase: 'exact-id', item: (): DiarySearchItem => ({ date, entryId: exactId, snippet: '', match: 'id' }) }
+          if (date === needle && civilDate(needle)) return { phase: 'date', item: (): DiarySearchItem => ({ date, snippet: '', match: 'date' }) }
+          const partialId = fields.entryIds?.find(id => id.includes(needle))
+          if (partialId) return { phase: 'partial-id', item: (): DiarySearchItem => ({ date, entryId: partialId, snippet: '', match: 'id' }) }
+          const entryIndex = fields.entries.findIndex(entry => entry.toLowerCase().includes(needle))
+          if (entryIndex < 0) return null
+          const entryId = fields.entryIds?.[entryIndex]
+          return { phase: 'description', item: (): DiarySearchItem => ({
+            date, ...(entryId ? { entryId } : { entryIndex }),
+            snippet: diarySearchSnippet(fields.entries[entryIndex]!, query), match: 'entry',
+          }) }
+        },
+      })
+    },
+    searchEvents(query: string, limit: number, cursor: string | null, today: string, signal?: AbortSignal): Promise<DiaryEventSearchPage> {
+      return searchDiaryByPriority({
+        db, owner, scope: 'events', query, limit, cursor, operation, signal,
+        readBatch({ phase, afterId }, count, needle): Row[] {
+          const select = 'SELECT * FROM diary_events WHERE owner_user_id = ?'
+          if (phase === 'exact-id') {
+            return afterId === null ? db.prepare(select + ' AND id = ?').all(owner, needle) as Row[] : []
+          }
+          return (afterId === null
+            ? db.prepare(select + ' ORDER BY id DESC LIMIT ?').all(owner, count)
+            : db.prepare(select + ' AND id < ? ORDER BY id DESC LIMIT ?').all(owner, afterId, count)) as Row[]
+        },
+        classify(row, needle) {
           const value = event(row)
           const targetDate = eventSearchTargetDate(value, today)
           const title = displayEventTitle(value, targetDate)
-          const idMatch = value.id.toLowerCase().includes(normalizedQuery)
-          const titleMatch = title.toLowerCase().includes(normalizedQuery) || value.title.toLowerCase().includes(normalizedQuery)
-          const descriptionMatch = value.description.toLowerCase().includes(normalizedQuery)
-          const match = phase === 'title' ? idMatch || titleMatch : !idMatch && !titleMatch && descriptionMatch
-          afterId = row.id
-          scanned += 1
-          if (match) {
-            items.push({
-              id: value.id,
-              title,
-              emoji: value.emoji,
-              type: value.type,
-              targetDate,
-              subtitle: eventSearchSubtitle(value, targetDate),
-              snippet: phase === 'description' ? diarySearchSnippet(value.description, query) : '',
-              match: idMatch ? 'id' : phase,
-            })
-            if (items.length >= limit) break
-          }
-          if (scanned % 100 === 0) {
-            await new Promise<void>(resolve => setImmediate(resolve))
-            operation.assertCurrent()
-            if (signal?.aborted) return { items: [], nextCursor: null }
-          }
-        }
-
-        if (items.length >= limit) break
-        if (rows.length < batchLimit || scanned >= SEARCH_SCAN_LIMIT) {
-          if (phase === 'title' && rows.length < batchLimit) {
-            phase = 'description'
-            afterId = null
-          } else if (phase === 'description' && rows.length < batchLimit) {
-            exhausted = true
-          }
-        }
-      }
-
-      const nextCursor = exhausted ? null : encodeDiarySearchCursor(db, {
-        v: 1,
-        owner,
-        scope: 'events',
-        query,
-        phase,
-        afterId,
+          const phase = diaryRecordSearchMatch(value.id, [title, value.title], value.description, needle)
+          if (!phase) return null
+          return { phase, item: (): DiaryEventSearchItem => ({
+            id: value.id, title, emoji: value.emoji, type: value.type, targetDate,
+            subtitle: eventSearchSubtitle(value, targetDate),
+            snippet: phase === 'description' ? diarySearchSnippet(value.description, query) : '',
+            match: phase === 'exact-id' || phase === 'partial-id' ? 'id' : phase === 'description' ? 'description' : 'title',
+          }) }
+        },
       })
-      return { items, nextCursor }
     },
     dayAttachments(date: string) {
       return listDiaryDayAttachments(db, owner, date, operation)

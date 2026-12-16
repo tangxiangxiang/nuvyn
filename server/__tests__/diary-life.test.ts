@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -193,7 +193,7 @@ describe('Diary database API', () => {
   })
   it('searches only unlocked encrypted Diary entries and returns one hit per day', async () => {
     const firstDate = '2026-11-15'
-    const firstEntries = ['早餐做了南瓜饼', '晚上又吃了南瓜饼']
+    const firstEntries = ['早餐做了南瓜饼', '晚上又吃了南瓜饼，2026-11-15']
     const firstIds = [randomUUID(), randomUUID()]
     expect((await request('PUT', `/days/${firstDate}`, { moodId: null, entries: firstEntries, entryIds: firstIds, expectedVersion: 0 })).status).toBe(200)
     expect((await request('PUT', '/days/2026-11-14', { moodId: null, entries: ['nUvYn confidential phrase 2026-11-15'], expectedVersion: 0 })).status).toBe(200)
@@ -226,11 +226,64 @@ describe('Diary database API', () => {
     const first = await (await request('POST', '/search', { query: 'shared page marker', limit: 20 })).json()
     expect(first.items).toHaveLength(20)
     expect(first.items.map((item: { date: string }) => item.date)).toEqual([...dates].slice(0, 20))
-    expect(first.nextCursor).toBe(dates[19])
+    expect(first.nextCursor).toEqual(expect.any(String))
+    for (const body of [
+      { query: 'different query', cursor: first.nextCursor },
+      { query: 'shared page marker', cursor: dates[19] },
+      { query: 'shared page marker', cursor: first.nextCursor + 'x' },
+    ]) expect((await request('POST', '/search', body)).status).toBe(400)
+    const oldPayload = Buffer.from(JSON.stringify({
+      v: 1, owner: auth.userId, scope: 'events', phase: 'title', afterId: null,
+      queryHash: createHash('sha256').update('shared page marker').digest('hex'),
+    })).toString('base64url')
+    const { secret } = db.prepare('SELECT secret FROM diary_task_list_cursor_key WHERE id = 1').get() as { secret: Buffer }
+    const oldCursor = oldPayload + '.' + createHmac('sha256', secret).update(oldPayload).digest('base64url')
+    expect((await request('POST', '/events/search', { query: 'shared page marker', cursor: oldCursor })).status).toBe(400)
     const second = await (await request('POST', '/search', { query: 'shared page marker', limit: 20, cursor: first.nextCursor })).json()
     expect(second.items.map((item: { date: string }) => item.date)).toEqual(dates.slice(20))
     expect(second.nextCursor).toBeNull()
   })
+  it('keeps exact Diary IDs ahead of newer body hits across the scan budget', async () => {
+    const exactId = '00000000-0000-4000-8000-00000000abcd'
+    const partialId = '00000000-0000-4000-8000-0000000abcd1'
+    const newest = Temporal.PlainDate.from('2026-11-15')
+    const last = newest.subtract({ days: 1000 }).toString()
+    const second = newest.subtract({ days: 1 }).toString()
+    const insert = db.prepare('INSERT INTO diary_days VALUES (?, ?, ?, ?, ?, ?)')
+    await auth.runtime.diaryAccess.withBodyOperation(auth.session.id, capability, operation => {
+      db.transaction(() => {
+        for (let i = 0; i <= 1000; i++) {
+          const date = newest.subtract({ days: i }).toString()
+          const fields = i === 1000 ? { entries: [exactId], entryIds: [exactId] }
+            : i === 1 ? { entries: ['another entry'], entryIds: [partialId] }
+              : { entries: [i === 0 ? exactId : 'unrelated text'] }
+          const encrypted = operation.life!.encrypt({ moodId: null, ...fields }, JSON.stringify([auth.userId, 'day', date, 1]))
+          insert.run(auth.userId, date, encrypted, 1, 1, 1)
+        }
+      })()
+    })
+    const query = '  ' + exactId.toUpperCase() + ' '
+    const first = await auth.runtime.diaryAccess.withBodyOperation(auth.session.id, capability, async operation => {
+      const life = operation.life!
+      const decrypt = vi.spyOn(life, 'decrypt')
+      try {
+        const page = await diaryLifeStore(db, auth.userId, { ...operation, life }).searchDays(query, 1, null)
+        expect(decrypt).toHaveBeenCalledTimes(1000)
+        return page
+      } finally { decrypt.mockRestore() }
+    })
+    expect(first.items).toEqual([])
+    expect(first.nextCursor).toEqual(expect.any(String))
+    const exact = await (await request('POST', '/search', { query, limit: 1, cursor: first.nextCursor })).json()
+    expect(exact.items).toEqual([{ date: last, entryId: exactId, snippet: '', match: 'id' }])
+    const body = await (await request('POST', '/search', { query, limit: 1, cursor: exact.nextCursor })).json()
+    expect(body.items).toMatchObject([{ date: newest.toString(), match: 'entry' }])
+
+    const partial = await (await request('POST', '/search', { query: 'AbCd', limit: 1 })).json()
+    expect(partial.items).toEqual([{ date: second, entryId: partialId, snippet: '', match: 'id' }])
+    expect((await request('POST', '/search', { query, cursor: exact.nextCursor }, false)).status).toBe(423)
+  })
+
   it('searches encrypted Events by title and description and resolves one useful occurrence', async () => {
     const oldId = '00000000-0000-4000-8000-000000000011'
     const anniversaryId = '00000000-0000-4000-8000-000000000012'
@@ -294,6 +347,70 @@ describe('Diary database API', () => {
     const encrypted = db.prepare('SELECT encrypted_fields FROM diary_events WHERE owner_user_id = ? AND id = ?').get(auth.userId, oldId) as { encrypted_fields: Buffer }
     expect(encrypted.encrypted_fields.toString()).not.toContain('searchable private keepsake note')
   })
+  it('ranks exact Event ID, exact title, partial ID, partial title, and body across pages', async () => {
+    const id = (tail: string) => '00000000-0000-4000-8000-' + tail.padStart(12, '0')
+    const exact = id('abcd')
+    const title = id('ffff')
+    const partial = id('abcd1')
+    const titlePart = id('ffee')
+    const body = id('ffdd')
+    for (const [eventId, name, description] of [
+      [exact, exact, 'abcd'], [title, 'abcd', exact], [partial, 'Unrelated', 'abcd'],
+      [titlePart, 'About abcd', 'abcd'], [body, 'Other title', 'abcd'],
+    ]) {
+      expect((await request('PUT', '/events/' + eventId, { ...event, title: name, description, expectedVersion: 0 })).status).toBe(200)
+    }
+    const exactResult = await (await request('POST', '/events/search', { query: ' ' + exact.toUpperCase() + ' ', limit: 1 })).json()
+    expect(exactResult.items).toMatchObject([{ id: exact, match: 'id', snippet: '' }])
+    const query = 'AbCd'
+    const hits: Array<{ id: string; match: string }> = []
+    let cursor = null
+    for (let page = 0; page < 7; page++) {
+      const response = await request('POST', '/events/search', { query, cursor, limit: 2 })
+      expect(response.status).toBe(200)
+      const data = await response.json()
+      hits.push(...data.items.map(({ id: eventId, match }: { id: string; match: string }) => ({ id: eventId, match })))
+      cursor = data.nextCursor
+      if (cursor === null) break
+    }
+    expect(cursor).toBeNull()
+    expect(hits).toEqual([
+      { id: title, match: 'title' }, { id: partial, match: 'id' }, { id: exact, match: 'id' },
+      { id: titlePart, match: 'title' }, { id: body, match: 'description' },
+    ])
+  })
+
+  it('uses bounded work for encrypted Event searches and indexed exact IDs', async () => {
+    const total = 320
+    const id = (index: number) => '00000000-0000-4000-8000-' + String(index).padStart(12, '0')
+    const exact = id(1)
+    await auth.runtime.diaryAccess.withBodyOperation(auth.session.id, capability, async operation => {
+      const insert = db.prepare(`INSERT INTO diary_events
+        (owner_user_id, id, start_date, end_date, recurrence, encrypted_fields, created_at, updated_at, version)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`)
+      db.transaction(() => {
+        for (let i = 1; i <= total; i++) {
+          const eventId = id(i)
+          const fields = { ...event, title: i === 2 ? 'Words containing needle' : 'Fixture', description: '' }
+          insert.run(auth.userId, eventId, fields.startDate, fields.endDate, fields.recurrence,
+            operation.life!.encrypt(fields, JSON.stringify([auth.userId, 'event', eventId, 1])), 1, 1)
+        }
+      })()
+      const life = operation.life!
+      const store = diaryLifeStore(db, auth.userId, { ...operation, life })
+      const decrypt = vi.spyOn(life, 'decrypt')
+      try {
+        const byId = await store.searchEvents(exact, 1, null, diaryToday())
+        expect(byId.items).toMatchObject([{ id: exact, match: 'id' }])
+        expect(decrypt).toHaveBeenCalledTimes(1)
+        decrypt.mockClear()
+        const byText = await store.searchEvents('needle', 20, null, diaryToday())
+        expect(byText.items).toMatchObject([{ id: id(2), match: 'title' }])
+        expect(decrypt).toHaveBeenCalledTimes(total + 1)
+      } finally { decrypt.mockRestore() }
+    })
+  })
+
   it('paginates Event search with a stable, non-repeating cursor', async () => {
     const ids = Array.from({ length: 23 }, (_, index) => `00000000-0000-4000-8000-${String(index + 100).padStart(12, '0')}`)
     for (const id of ids) {
@@ -427,7 +544,11 @@ describe('Diary database API', () => {
         }
       })()
     })
-    const result = await (await request('POST', '/search', { query: 'oldest private history needle' })).json()
+    const query = 'oldest private history needle'
+    const first = await (await request('POST', '/search', { query })).json()
+    expect(first.items).toEqual([])
+    expect(first.nextCursor).toEqual(expect.any(String))
+    const result = await (await request('POST', '/search', { query, cursor: first.nextCursor })).json()
     expect(result.items).toMatchObject([{ date: newest.subtract({ days: total - 1 }).toString(), snippet: 'oldest private history needle' }])
     const stored = db.prepare('SELECT encrypted_fields FROM diary_days ORDER BY date ASC LIMIT 1').get() as { encrypted_fields: Buffer }
     expect(stored.encrypted_fields.toString()).not.toContain('oldest private history needle')

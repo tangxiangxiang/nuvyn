@@ -257,6 +257,34 @@ describe('Diary task API', () => {
     expect((await request('GET', `/task-series/${upcomingId}/search-target`)).status).toBe(200)
   })
 
+  it('ranks one-off and recurring Todo ID matches with the same title/description order', async () => {
+    const id = (tail: string) => '00000000-0000-4000-8000-' + tail.padStart(12, '0')
+    const exact = id('abcd')
+    const title = id('ffff')
+    const partial = id('abcd1')
+    const titlePart = id('ffee')
+    const body = id('ffdd')
+    for (const [taskId, name, description] of [
+      [exact, exact, 'abcd'], [title, 'abcd', exact], [titlePart, 'About abcd', 'abcd'], [body, 'Other title', 'abcd'],
+    ]) {
+      expect((await request('PUT', '/tasks/' + taskId, { ...fields({ title: name, description }), expectedVersion: 0 })).status).toBe(200)
+    }
+    expect((await request('PUT', '/task-series/' + partial, {
+      ...seriesFields({ title: 'Unrelated', description: 'abcd' }), expectedVersion: 0,
+    })).status).toBe(200)
+    const first = await (await request('POST', '/tasks/search', { query: ' ' + exact.toUpperCase() + ' ', limit: 1 })).json()
+    expect(first.items).toMatchObject([{ id: exact, match: 'id', kind: 'one-off', snippet: '' }])
+    const q = { query: 'AbCd', limit: 2 }
+    const a = await (await request('POST', '/tasks/search', q)).json()
+    const b = await (await request('POST', '/tasks/search', { ...q, cursor: a.nextCursor })).json()
+    const c = await (await request('POST', '/tasks/search', { ...q, cursor: b.nextCursor })).json()
+    expect([a, b, c].flatMap(page => page.items.map(({ id: taskId, match }: { id: string; match: string }) => [taskId, match]))).toEqual([
+      [title, 'title'], [exact, 'id'], [partial, 'id'], [titlePart, 'title'], [body, 'description'],
+    ])
+    expect(b.items[0]).toMatchObject({ kind: 'recurring', seriesId: partial, snippet: '' })
+    expect(c.nextCursor).toBeNull()
+  })
+
   it('paginates Todo series and one-off search hits without duplicate identities', async () => {
     const ids = Array.from({ length: 23 }, (_, index) => `00000000-0000-4000-8000-${String(index + 300).padStart(12, '0')}`)
     for (const id of ids) {

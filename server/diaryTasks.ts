@@ -6,7 +6,7 @@ import { civilDate } from '../shared/diaryLife.js'
 import { parseTaskFields, parseTaskOccurrenceState, parseTaskSeriesFields, parseWritableTaskFields, type DiaryRecurringTaskOccurrence, type DiaryTask, type DiaryTaskItemPage, type DiaryTaskListItem, type DiaryTaskPage, type DiaryTaskSearchItem, type DiaryTaskSearchPage, type DiaryTaskSeries, type OneOffTaskFields, type TaskOccurrenceState, type TaskSeriesFields } from '../shared/diaryTasks.js'
 import { taskRecurrenceDates, taskRecurrenceOccursOn, taskSearchOccurrenceDate } from '../shared/diaryTaskRecurrence.js'
 import { DiaryConflict } from './diaryLife.js'
-import { decodeDiarySearchCursor, diarySearchSnippet, encodeDiarySearchCursor, type DiarySearchCursor } from './diarySearch.js'
+import { diaryRecordSearchMatch, diarySearchSnippet, searchDiaryByPriority, type DiarySearchEntityKind } from './diarySearch.js'
 
 export class DiaryTaskNotFound extends Error {}
 export class DiaryTaskCursorError extends Error {}
@@ -19,7 +19,6 @@ export class DiaryTaskValidationError extends Error {}
 const PAGE_SIZE = 200
 const MAX_CURSOR_LENGTH = 1024
 const MAX_REVISION = Number.MAX_SAFE_INTEGER
-const SEARCH_SCAN_LIMIT = 1000
 const TASK_ID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 
 type TaskListQuery =
@@ -140,8 +139,7 @@ export function diaryTaskStore(db: Database, owner: number, operation: DiaryBody
     return { state, version: row.version, updatedAt: row.updated_at }
   }
 
-  function recurringOccurrence(row: TaskSeriesRow, date: string, occurrenceRow?: TaskOccurrenceRow): DiaryRecurringTaskOccurrence {
-    const currentSeries = series(row)
+  function recurringOccurrence(row: TaskSeriesRow, date: string, occurrenceRow?: TaskOccurrenceRow, currentSeries = series(row)): DiaryRecurringTaskOccurrence {
     const currentOccurrence = occurrenceState(occurrenceRow, row.id, date)
     const id = `${row.id}:${date}`
     return {
@@ -165,14 +163,13 @@ export function diaryTaskStore(db: Database, owner: number, operation: DiaryBody
     }
   }
 
-  function searchTargetForSeries(row: TaskSeriesRow, today: string): DiaryRecurringTaskOccurrence | null {
-    const current = series(row)
+  function searchTargetForSeries(row: TaskSeriesRow, today: string, current = series(row)): DiaryRecurringTaskOccurrence | null {
     const states = new Map<string, TaskOccurrenceRow | undefined>()
     const targetDate = taskSearchOccurrenceDate(current.recurrence, row.effective_from, today, date => {
       if (!states.has(date)) states.set(date, readOccurrenceRow(row.id, date))
       return occurrenceState(states.get(date), row.id, date).state.status === 'skipped'
     })
-    return targetDate ? recurringOccurrence(row, targetDate, states.get(targetDate)) : null
+    return targetDate ? recurringOccurrence(row, targetDate, states.get(targetDate), current) : null
   }
 
   function listRevision(): number {
@@ -325,138 +322,61 @@ export function diaryTaskStore(db: Database, owner: number, operation: DiaryBody
     })()
   }
 
-  async function searchTasks(query: string, limit: number, cursor: string | null, today: string, signal?: AbortSignal): Promise<DiaryTaskSearchPage> {
+  function searchTasks(query: string, limit: number, cursor: string | null, today: string, signal?: AbortSignal): Promise<DiaryTaskSearchPage> {
     operation.assertCurrent()
-    if (signal?.aborted) return { items: [], nextCursor: null }
-    const normalizedQuery = query.trim().toLowerCase()
-    let phase: DiarySearchCursor['phase'] = 'title'
-    let afterId: string | null = null
-    let afterKind: DiarySearchCursor['afterKind'] = null
-    const revision = listRevision()
-    if (cursor !== null) {
-      const parsed = decodeDiarySearchCursor(db, cursor, { owner, scope: 'tasks', query })
-      if (parsed.revision !== revision) throw new DiaryTaskListChanged()
-      phase = parsed.phase
-      afterId = parsed.afterId
-      afterKind = parsed.afterKind ?? null
-    }
-
-    const items: DiaryTaskSearchItem[] = []
-    let scanned = 0
-    let exhausted = false
-    while (items.length < limit && scanned < SEARCH_SCAN_LIMIT && !exhausted) {
-      const batchLimit = Math.min(100, SEARCH_SCAN_LIMIT - scanned)
-      const rows = (afterId === null
-        ? db.prepare(`SELECT id, kind FROM (
-            SELECT id, 'one-off' AS kind FROM diary_tasks WHERE owner_user_id = ?
-            UNION ALL SELECT id, 'series' AS kind FROM diary_task_series WHERE owner_user_id = ?
-          ) ORDER BY id, kind LIMIT ?`).all(owner, owner, batchLimit)
-        : db.prepare(`SELECT id, kind FROM (
-            SELECT id, 'one-off' AS kind FROM diary_tasks WHERE owner_user_id = ?
-            UNION ALL SELECT id, 'series' AS kind FROM diary_task_series WHERE owner_user_id = ?
-          ) WHERE id > ? OR (id = ? AND kind > ?) ORDER BY id, kind LIMIT ?`)
-          .all(owner, owner, afterId, afterId, afterKind ?? '', batchLimit)) as Array<{ id: string; kind: 'one-off' | 'series' }>
-
-      if (!rows.length) {
-        if (phase === 'title') {
-          phase = 'description'
-          afterId = null
-          afterKind = null
-          continue
+    return searchDiaryByPriority({
+      db, owner, scope: 'tasks', query, limit, cursor, operation, signal, revision: listRevision(),
+      checkRevision(revision) { if (listRevision() !== revision) throw new DiaryTaskListChanged() },
+      readBatch({ phase, afterId, afterKind }, count, needle): Array<{ id: string; kind: DiarySearchEntityKind }> {
+        // Exact ID lookup uses the existing owner/key indexes, including both task kinds.
+        if (phase === 'exact-id') {
+          return db.prepare(`SELECT id, kind FROM (
+            SELECT id, 'one-off' AS kind FROM diary_tasks WHERE owner_user_id = ? AND id = ?
+            UNION ALL SELECT id, 'series' AS kind FROM diary_task_series WHERE owner_user_id = ? AND id = ?
+          ) WHERE kind > ? ORDER BY kind LIMIT ?`).all(owner, needle, owner, needle, afterKind ?? '', count) as Array<{ id: string; kind: DiarySearchEntityKind }>
         }
-        exhausted = true
-        break
-      }
-
-      for (const row of rows) {
-        operation.assertCurrent()
-        if (signal?.aborted) return { items: [], nextCursor: null }
-        afterId = row.id
-        afterKind = row.kind
-        scanned += 1
+        const select = `SELECT id, kind FROM (
+          SELECT id, 'one-off' AS kind FROM diary_tasks WHERE owner_user_id = ?
+          UNION ALL SELECT id, 'series' AS kind FROM diary_task_series WHERE owner_user_id = ?
+        )`
+        return (afterId === null
+          ? db.prepare(select + ' ORDER BY id, kind LIMIT ?').all(owner, owner, count)
+          : db.prepare(select + ' WHERE id > ? OR (id = ? AND kind > ?) ORDER BY id, kind LIMIT ?')
+            .all(owner, owner, afterId, afterId, afterKind ?? '', count)) as Array<{ id: string; kind: DiarySearchEntityKind }>
+      },
+      classify(row, needle) {
         let title: string
         let description: string
-        let taskId: string
-        let seriesId: string | undefined
-        let targetDate: string | null = null
-        let completedAt: number | null
-
+        let location: () => Pick<DiaryTaskSearchItem, 'targetDate' | 'completedAt'>
         if (row.kind === 'one-off') {
           const currentRow = readTaskRow(row.id)
-          if (!currentRow) continue
+          if (!currentRow) return null
           const current = task(currentRow)
           title = current.title
           description = current.description
-          taskId = current.id
-          targetDate = current.dueDate
-          completedAt = current.completedAt
+          location = () => ({ targetDate: current.dueDate, completedAt: current.completedAt })
         } else {
           const currentRow = readSeriesRow(row.id)
-          if (!currentRow) continue
+          if (!currentRow) return null
           const current = series(currentRow)
           title = current.title
           description = current.description
-          taskId = current.id
-          seriesId = current.id
-          completedAt = null
-        }
-
-        const idMatch = taskId.toLowerCase().includes(normalizedQuery)
-        const titleMatch = title.toLowerCase().includes(normalizedQuery)
-        const descriptionMatch = description.toLowerCase().includes(normalizedQuery)
-        const match = phase === 'title' ? idMatch || titleMatch : !idMatch && !titleMatch && descriptionMatch
-        if (match) {
-          if (row.kind === 'series') {
-            const currentRow = readSeriesRow(row.id)
-            if (!currentRow) continue
-            const occurrence = searchTargetForSeries(currentRow, today)
-            targetDate = occurrence?.occurrenceDate ?? null
-            completedAt = occurrence?.completedAt ?? null
+          location = () => {
+            const occurrence = searchTargetForSeries(currentRow, today, current)
+            return { targetDate: occurrence?.occurrenceDate ?? null, completedAt: occurrence?.completedAt ?? null }
           }
-          items.push({
-            id: taskId,
-            kind: row.kind === 'one-off' ? 'one-off' : 'recurring',
-            ...(seriesId ? { seriesId } : {}),
-            targetDate,
-            title,
-            completedAt,
-            snippet: phase === 'description' ? diarySearchSnippet(description, query) : '',
-            match: idMatch ? 'id' : phase,
-          })
-          if (items.length >= limit) break
         }
-        if (scanned % 100 === 0) {
-          await new Promise<void>(resolve => setImmediate(resolve))
-          operation.assertCurrent()
-          if (signal?.aborted) return { items: [], nextCursor: null }
-        }
-      }
-
-      if (items.length >= limit) break
-      if (rows.length < batchLimit || scanned >= SEARCH_SCAN_LIMIT) {
-        if (phase === 'title' && rows.length < batchLimit) {
-          phase = 'description'
-          afterId = null
-          afterKind = null
-        } else if (phase === 'description' && rows.length < batchLimit) {
-          exhausted = true
-        }
-      }
-    }
-
-    operation.assertCurrent()
-    if (listRevision() !== revision) throw new DiaryTaskListChanged()
-    const nextCursor = exhausted ? null : encodeDiarySearchCursor(db, {
-      v: 1,
-      owner,
-      scope: 'tasks',
-      query,
-      phase,
-      afterId,
-      afterKind,
-      revision,
+        const phase = diaryRecordSearchMatch(row.id, [title], description, needle)
+        if (!phase) return null
+        return { phase, item: (): DiaryTaskSearchItem => ({
+          id: row.id, kind: row.kind === 'one-off' ? 'one-off' : 'recurring',
+          ...(row.kind === 'series' ? { seriesId: row.id } : {}),
+          ...location(), title,
+          snippet: phase === 'description' ? diarySearchSnippet(description, query) : '',
+          match: phase === 'exact-id' || phase === 'partial-id' ? 'id' : phase === 'description' ? 'description' : 'title',
+        }) }
+      },
     })
-    return { items, nextCursor }
   }
 
   function cursorMatchesItemQuery(value: unknown, query: TaskItemQuery): boolean {
