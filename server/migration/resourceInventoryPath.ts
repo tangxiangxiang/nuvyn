@@ -1,6 +1,7 @@
 import { managedNoteImage } from '../../shared/managedNoteImage.js'
 import { isAssetId } from '../../shared/assetProtocol.js'
 import { isIntegrityNotePath } from '../knowledgeIntegrity.js'
+import { isDiaryAttachmentUuid } from '../diaryAttachments/envelope.js'
 import { safeName } from './inventory.js'
 import { MigrationError } from './errors.js'
 
@@ -28,7 +29,7 @@ export function missingResourceInventoryPath(issue: InventoryResourceFinding): s
     return name
   }
   if (issue.domain === 'diary' && issue.code === 'diary-attachment-missing'
-    && /^attachment\/[0-9a-f-]{36}$/i.test(issue.resource)) {
+    && issue.resource.startsWith('attachment/') && isDiaryAttachmentUuid(issue.resource.slice('attachment/'.length))) {
     return `data/diary-attachments/${issue.resource.slice('attachment/'.length)}`
   }
   if (issue.domain === 'board' && issue.code === 'board-asset-missing'

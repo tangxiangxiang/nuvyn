@@ -11,6 +11,7 @@ import {
   LATEST_SCHEMA_VERSION, supportsMigrationSchemaVersion,
 } from '../databaseSchema.js'
 import { pendingHistoryMetadataOperations } from '../history/pendingMetadataOperations.js'
+import { isDiaryAttachmentEnvelope, isDiaryAttachmentUuid } from '../diaryAttachments/envelope.js'
 import { requireMigration } from './errors.js'
 import { portableKey, safeName } from './inventory.js'
 import type { Entry, Node } from './inventory.js'
@@ -239,16 +240,20 @@ async function validateStorageDatabase(data: string, entries: Entry[], vaultKey:
       }
     }
     const diaryFiles = new Set<string>()
-    for (const row of db.prepare("SELECT id, length(encrypted_metadata) AS metadata_size, hex(substr(encrypted_metadata, 1, 1)) AS metadata_version FROM diary_day_attachments WHERE status = 'attached'").iterate() as Iterable<{ id: string; metadata_size: number; metadata_version: string }>) {
-      requireMigration(!row.id.includes('/'), 'unsafe-path')
+    const diaryAttachments = db.prepare(`
+      SELECT id, length(encrypted_metadata) AS metadata_size, substr(encrypted_metadata, 1, 1) AS metadata_prefix
+      FROM diary_day_attachments WHERE status = 'attached'
+    `).iterate() as Iterable<{ id: string; metadata_size: number; metadata_prefix: Buffer }>
+    for (const row of diaryAttachments) {
+      requireMigration(isDiaryAttachmentUuid(row.id), 'diary-attachment-id-invalid')
+      requireMigration(diary && isDiaryAttachmentEnvelope(row.metadata_size, row.metadata_prefix?.[0]), 'diary-attachment-envelope-invalid')
       const f = fileEntry(index, 'data/diary-attachments/' + row.id, allowedMissing, usedMissing)
-      requireMigration(diary && row.metadata_version === '01' && row.metadata_size >= 29
-        && row.metadata_size <= 20 * 1024 ** 2 + 29 && (!f || f.size >= 29 && f.size <= 20 * 1024 ** 2 + 29), 'diary-attachment-envelope-invalid')
       if (f) {
         const handle = await open(path.join(data, f.name.slice('data/'.length)), 'r')
         try {
           const first = Buffer.alloc(1)
-          requireMigration((await handle.read(first, 0, 1, 0)).bytesRead === 1 && first[0] === 1, 'diary-attachment-envelope-invalid')
+          const { bytesRead } = await handle.read(first, 0, 1, 0)
+          requireMigration(isDiaryAttachmentEnvelope(f.size, bytesRead === 1 ? first[0] : undefined), 'diary-attachment-envelope-invalid')
         } finally { await handle.close() }
       }
       diaryFiles.add('data/diary-attachments/' + row.id)

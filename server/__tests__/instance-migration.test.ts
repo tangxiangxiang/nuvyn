@@ -30,7 +30,7 @@ import { captureResetSourceProof } from '../migration/resetSourceProof.js'
 import { instanceMasterKeyFiles, resolveManagedStorage, servingMasterKeySource } from '../storageLayout.js'
 import { exportPackage, stagePreEnrollmentBackup, stageRestorePackage, verifyPackage, writePreEnrollmentBackup } from '../migration/package.js'
 import { migrationEligibility } from '../migration/partialIntegrity.js'
-import { checkDatabase, SCHEMA_VERSION, storageTables } from '../migration/database.js'
+import { checkDatabase, SCHEMA_VERSION, storageTables, validateDatabase } from '../migration/database.js'
 import { AttachmentTrash, registerNoteImage } from '../attachments/trash.js'
 import { attachmentVaultKey } from '../attachments/storageIdentity.js'
 import { readNoteVisibility } from '../noteVisibility.js'
@@ -688,6 +688,84 @@ describe('encrypted Diary attachment integrity findings', () => {
       const restored = await stagePreEnrollmentBackup(archive, stage, password, signal)
       expect(restored.manifest.findings).toEqual(backup.findings)
     } finally { db.close(); await ownership.release() }
+  })
+
+  it.each(['file version', 'file minimum', 'file maximum', 'metadata version', 'metadata minimum', 'metadata maximum'] as const)(
+    'agrees on invalid Diary attachment %s across scan and migration validation',
+    async field => {
+      const f = await fixture()
+      const { diaryAttachment: id } = await populate(f, 'protected')
+      const captured = await captureSnapshot(f.source, await mkdtemp(path.join(f.workspace, 'diary-candidate-')), signal)
+      const data = path.join(captured.root, 'data')
+      const db = new Database(path.join(data, 'nuvyn.db'))
+      const file = path.join(data, 'diary-attachments', id)
+      const size = field.endsWith('minimum') ? 28 : field.endsWith('maximum') ? 20 * 1024 ** 2 + 30 : 30
+      const envelope = Buffer.alloc(size)
+      envelope[0] = field.endsWith('version') ? 2 : 1
+      const entries = captured.manifest.entries.map(entry => entry.kind === 'file'
+        && entry.name === `data/diary-attachments/${id}` && field.startsWith('file') ? { ...entry, size } : entry)
+      try {
+        if (field.startsWith('file')) await writeFile(file, envelope)
+        else db.prepare('UPDATE diary_day_attachments SET encrypted_metadata = ? WHERE id = ?').run(envelope, id)
+        const report = await scanDataIntegrity({ db, data, vault: path.join(captured.root, 'vault'), vaultKey: captured.manifest.sourceVaultKey })
+        expect(report.issues.filter(issue => issue.domain === 'diary')).toEqual([
+          expect.objectContaining({ code: 'diary-attachment-envelope-invalid', severity: 'critical' }),
+        ])
+        expect(migrationEligibility(report).completeExportAvailable).toBe(false)
+        expect(migrationEligibility(report).partialExportAvailable).toBe(false)
+      } finally { db.close() }
+      await expect(validateDatabase(data, entries, captured.manifest.sourceVaultKey, undefined, captured.manifest.hiddenDirectoryBindings))
+        .rejects.toThrow('diary-attachment-envelope-invalid')
+    },
+  )
+
+  it('verifies a declared missing Diary attachment but blocks missing files with invalid metadata', async () => {
+    const f = await fixture()
+    const { diaryAttachment: id } = await populate(f, 'protected')
+    await rm(path.join(f.source.data, 'diary-attachments', id))
+    const db = new Database(f.filename)
+    let missingId: string
+    try {
+      const report = await scanDataIntegrity({ db, ...f.source })
+      const eligibility = migrationEligibility(report)
+      expect(eligibility).toMatchObject({ completeExportAvailable: false, partialExportAvailable: true })
+      expect(eligibility.allowedMissing).toEqual([
+        expect.objectContaining({ domain: 'diary', code: 'diary-attachment-missing', resource: `attachment/${id}` }),
+      ])
+      missingId = eligibility.allowedMissing[0]!.id
+    } finally { db.close() }
+    const manifest = await exportPackage({ ...f, password, signal, confirmedPartialIssueIds: [missingId] })
+    expect(manifest).toMatchObject({ completeness: 'partial' })
+    expect(await verifyPackage(f.output, f.workspace, password, signal)).toEqual(manifest)
+
+    const sourceDb = new Database(f.filename)
+    try {
+      sourceDb.prepare('UPDATE diary_day_attachments SET encrypted_metadata = ? WHERE id = ?')
+        .run(Buffer.alloc(30, 2), id)
+      const report = await scanDataIntegrity({ db: sourceDb, ...f.source })
+      expect(migrationEligibility(report)).toMatchObject({ completeExportAvailable: false, partialExportAvailable: false })
+      expect(report.issues).toContainEqual(expect.objectContaining({ code: 'diary-attachment-envelope-invalid' }))
+    } finally { sourceDb.close() }
+  })
+
+  it('rejects a noncanonical attachment ID and a pending lifecycle in both scans and database validation', async () => {
+    const f = await fixture()
+    const { diaryAttachment: id } = await populate(f, 'protected')
+    const captured = await captureSnapshot(f.source, await mkdtemp(path.join(f.workspace, 'diary-candidate-')), signal)
+    const data = path.join(captured.root, 'data')
+    const db = new Database(path.join(data, 'nuvyn.db'))
+    const scan = () => scanDataIntegrity({ db, data, vault: path.join(captured.root, 'vault'), vaultKey: captured.manifest.sourceVaultKey })
+    const validate = () => validateDatabase(data, captured.manifest.entries, captured.manifest.sourceVaultKey,
+      undefined, captured.manifest.hiddenDirectoryBindings)
+    try {
+      db.prepare("UPDATE diary_day_attachments SET status = 'deleting' WHERE id = ?").run(id)
+      expect((await scan()).issues).toContainEqual(expect.objectContaining({ code: 'diary-attachment-transition-pending' }))
+      await expect(validate()).rejects.toThrow('pending-cross-store-operation')
+      db.prepare("UPDATE diary_day_attachments SET id = ?, status = 'attached' WHERE id = ?")
+        .run('a'.repeat(36), id)
+      expect((await scan()).issues).toContainEqual(expect.objectContaining({ code: 'diary-attachment-id-invalid' }))
+      await expect(validate()).rejects.toThrow('diary-attachment-id-invalid')
+    } finally { db.close() }
   })
 
   it('retains missing, unreadable, malformed, unsafe and in-flight attachment findings', async () => {

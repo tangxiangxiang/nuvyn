@@ -2,11 +2,9 @@ import { constants } from 'node:fs'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { Database } from 'better-sqlite3'
-import { MAX_DIARY_ATTACHMENT_BYTES } from '../../shared/diaryAttachments.js'
+import { isDiaryAttachmentUuid, MAX_DIARY_ATTACHMENT_ENVELOPE_BYTES } from './envelope.js'
 import { captureDurableFile, removeCreatedDurableFile, writeCreateOnlyDurableFile } from '../durableCreateOnlyFile.js'
 
-const UUID_V4 = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u
-const HEADER_BYTES = 29
 const readyByDatabase = new WeakMap<Database, Promise<void>>()
 const orphanScanRequired = new WeakSet<Database>()
 let storageQueue = Promise.resolve()
@@ -48,7 +46,7 @@ export class DiaryAttachmentStorage {
   }
 
   pathFor(id: string): string {
-    if (!UUID_V4.test(id)) throw new Error('Invalid Diary attachment ID')
+    if (!isDiaryAttachmentUuid(id)) throw new Error('Invalid Diary attachment ID')
     const file = path.resolve(this.directory, id)
     if (file !== path.join(this.directory, id)) throw new Error('Invalid Diary attachment ID')
     return file
@@ -63,7 +61,7 @@ export class DiaryAttachmentStorage {
     await this.ensureDirectory()
     const file = this.pathFor(id)
     const before = await fs.lstat(file, { bigint: true })
-    if (before.isSymbolicLink() || !before.isFile() || (before.mode & 0o077n) !== 0n || before.size > BigInt(MAX_DIARY_ATTACHMENT_BYTES + HEADER_BYTES)) {
+    if (before.isSymbolicLink() || !before.isFile() || (before.mode & 0o077n) !== 0n || before.size > BigInt(MAX_DIARY_ATTACHMENT_ENVELOPE_BYTES)) {
       throw new Error('Diary attachment is unavailable')
     }
     const noFollow = constants.O_NOFOLLOW ?? 0
@@ -158,7 +156,7 @@ async function cleanupOrphans(db: Database, storage: DiaryAttachmentStorage): Pr
   let complete = true
   const known = new Set((db.prepare('SELECT id FROM diary_day_attachments').all() as Array<{ id: string }>).map(row => row.id))
   for (const name of await storage.list()) {
-    if (!UUID_V4.test(name) || known.has(name)) continue
+    if (!isDiaryAttachmentUuid(name) || known.has(name)) continue
     let stat
     try { stat = await fs.lstat(storage.pathFor(name), { bigint: true }) } catch (error: any) {
       if (error?.code === 'ENOENT') continue

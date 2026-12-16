@@ -13,6 +13,7 @@ import type {
 } from '../shared/dataIntegrity.js'
 import { pendingHistoryMetadataOperations } from './history/pendingMetadataOperations.js'
 import { LATEST_SCHEMA_VERSION } from './db.js'
+import { isDiaryAttachmentEnvelope, isDiaryAttachmentUuid } from './diaryAttachments/envelope.js'
 import { attachmentVaultKey } from './attachments/storageIdentity.js'
 import { isIntegrityNotePath, scanKnowledgeIntegrity } from './knowledgeIntegrity.js'
 import { BOARD_REFERENCE_OWNER_TYPE, BOARD_SCENE_REFERENCE_PURPOSE } from './board/types.js'
@@ -364,12 +365,14 @@ export async function scanDataIntegrity(options: {
 
   // Check physical presence and envelope shape without decrypting private
   // content. That scope limit is not a data issue for a valid envelope.
-  const diaryRows = db.prepare('SELECT id, status, length(encrypted_metadata) AS metadata_size FROM diary_day_attachments ORDER BY id').all() as Array<{
-    id: string; status: 'staged' | 'attached' | 'deleting'; metadata_size: number
-  }>
+  const diaryRows = db.prepare(`
+    SELECT id, status, length(encrypted_metadata) AS metadata_size, substr(encrypted_metadata, 1, 1) AS metadata_prefix
+    FROM diary_day_attachments ORDER BY id
+  `).all() as Array<{ id: string; status: string; metadata_size: number; metadata_prefix: Buffer }>
+  const hasDiaryConfig = Boolean(db.prepare('SELECT 1 FROM diary_access_config WHERE id = 1').get())
   for (const row of diaryRows) {
     signal.throwIfAborted()
-    if (!/^[a-f0-9-]{36}$/i.test(row.id)) {
+    if (!isDiaryAttachmentUuid(row.id)) {
       add({ domain: 'diary', code: 'diary-attachment-id-invalid', status: 'mismatched', severity: 'critical', resource: 'attachment/[invalid id]', occurrences: 1 })
       continue
     }
@@ -377,14 +380,14 @@ export async function scanDataIntegrity(options: {
       add({ domain: 'diary', code: 'diary-attachment-transition-pending', status: 'unverified', severity: 'critical', resource: `attachment/${row.id}`, occurrences: 1 })
       continue
     }
+    const resource = `attachment/${row.id}`
     const file = await physicalFile(data, `diary-attachments/${row.id}`)
-    if (file.state !== 'verified') {
-      addPhysicalIssue('diary', 'diary-attachment', `attachment/${row.id}`, file.state)
-    } else if (file.bytes.byteLength < 29 || file.bytes.byteLength > 20 * 1024 ** 2 + 29
-      || row.metadata_size < 29 || row.metadata_size > 20 * 1024 ** 2 + 29 || file.bytes[0] !== 1) {
-      add({ domain: 'diary', code: 'diary-attachment-envelope-invalid', status: 'mismatched', severity: 'critical', resource: `attachment/${row.id}`, occurrences: 1 })
-    } else {
-      options.onUndecryptedDiaryAttachment?.(`attachment/${row.id}`)
+    if (file.state !== 'verified') addPhysicalIssue('diary', 'diary-attachment', resource, file.state)
+    if (!hasDiaryConfig || !isDiaryAttachmentEnvelope(row.metadata_size, row.metadata_prefix?.[0])
+      || (file.state === 'verified' && !isDiaryAttachmentEnvelope(file.bytes.byteLength, file.bytes[0]))) {
+      add({ domain: 'diary', code: 'diary-attachment-envelope-invalid', status: 'mismatched', severity: 'critical', resource, occurrences: 1 })
+    } else if (file.state === 'verified') {
+      options.onUndecryptedDiaryAttachment?.(resource)
     }
   }
 

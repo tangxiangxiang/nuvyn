@@ -1,5 +1,12 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto'
 
+import {
+  DIARY_ATTACHMENT_ENVELOPE_VERSION as VERSION,
+  DIARY_ATTACHMENT_NONCE_BYTES as NONCE_BYTES,
+  DIARY_ATTACHMENT_HEADER_BYTES as HEADER_BYTES,
+  isDiaryAttachmentEnvelope,
+} from '../diaryAttachments/envelope.js'
+
 export type DiaryAttachmentCryptoContext = {
   readonly owner: number
   readonly date: string
@@ -7,10 +14,6 @@ export type DiaryAttachmentCryptoContext = {
 }
 
 const DOMAIN = 'nuvyn/diary-attachments/v1'
-const NONCE_BYTES = 12
-const TAG_BYTES = 16
-const HEADER_BYTES = 1 + NONCE_BYTES + TAG_BYTES
-const MAX_CIPHERTEXT_BYTES = 20 * 1024 * 1024 + HEADER_BYTES
 
 export function diaryAttachmentCrypto(
   dek: Buffer,
@@ -24,7 +27,7 @@ export function diaryAttachmentCrypto(
   ): T {
     assertCurrent()
     const key = createHmac('sha256', dek).update(DOMAIN).digest()
-    const aad = Buffer.from(JSON.stringify([DOMAIN, 1, vaultId, context.owner, context.date, context.id, purpose]))
+    const aad = Buffer.from(JSON.stringify([DOMAIN, VERSION, vaultId, context.owner, context.date, context.id, purpose]))
     try {
       const result = run(key, aad)
       assertCurrent()
@@ -40,12 +43,12 @@ export function diaryAttachmentCrypto(
       const cipher = createCipheriv('aes-256-gcm', key, nonce)
       cipher.setAAD(aad)
       const ciphertext = Buffer.concat([cipher.update(bytes), cipher.final()])
-      return Buffer.concat([Buffer.from([1]), nonce, cipher.getAuthTag(), ciphertext])
+      return Buffer.concat([Buffer.from([VERSION]), nonce, cipher.getAuthTag(), ciphertext])
     })
   }
 
   function decrypt(bytes: Uint8Array, context: DiaryAttachmentCryptoContext, purpose: 'metadata' | 'file'): Buffer {
-    if (bytes.byteLength < HEADER_BYTES || bytes.byteLength > MAX_CIPHERTEXT_BYTES || bytes[0] !== 1) {
+    if (!isDiaryAttachmentEnvelope(bytes.byteLength, bytes[0])) {
       throw new Error('Invalid Diary attachment payload')
     }
     return withKey(context, purpose, (key, aad) => {

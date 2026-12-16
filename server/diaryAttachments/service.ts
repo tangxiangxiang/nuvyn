@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isDiaryAttachmentUuid } from './envelope.js'
 import type { Database } from 'better-sqlite3'
 import { DIARY_ATTACHMENT_STAGE_LEASE_MS, MAX_DIARY_ATTACHMENT_BYTES, MAX_DIARY_DAY_ATTACHMENTS, isDiaryAttachmentMimeType, type DiaryAttachment, type DiaryAttachmentMimeType } from '../../shared/diaryAttachments.js'
 import type { DiaryBodyOperation } from '../diaryAccess/service.js'
@@ -28,7 +29,6 @@ type AttachmentRow = {
   request_key: string | null
   stage_session_id: string | null
 }
-const UUID_V4 = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u
 
 function metadataFromRow(row: AttachmentRow, owner: number, operation: DiaryBodyOperation): DiaryAttachment {
   const date = row.day_date!
@@ -77,7 +77,7 @@ export async function stageDiaryAttachment(options: {
 }): Promise<DiaryAttachment> {
   const { db, owner, date, sessionId, name, mimeType, bytes, requestKey, operation, storage } = options
   operation.assertCurrent()
-  if (!UUID_V4.test(requestKey) || !UUID_V4.test(sessionId) || !name || !isDiaryAttachmentMimeType(mimeType) || bytes.byteLength < 1) throw new DiaryAttachmentError('invalid', 400)
+  if (!isDiaryAttachmentUuid(requestKey) || !isDiaryAttachmentUuid(sessionId) || !name || !isDiaryAttachmentMimeType(mimeType) || bytes.byteLength < 1) throw new DiaryAttachmentError('invalid', 400)
   if (bytes.byteLength > MAX_DIARY_ATTACHMENT_BYTES) throw new DiaryAttachmentError('too-large', 413)
   await ensureDiaryAttachmentStorage(db, storage)
   await cleanupDiaryAttachmentStorage(db, storage, owner)
@@ -170,7 +170,7 @@ export async function renewDiaryAttachmentStageSession(options: {
 }): Promise<void> {
   const { db, owner, date, sessionId, operation, storage } = options
   operation.assertCurrent()
-  if (!UUID_V4.test(sessionId)) throw new DiaryAttachmentError('invalid', 400)
+  if (!isDiaryAttachmentUuid(sessionId)) throw new DiaryAttachmentError('invalid', 400)
   await cleanupDiaryAttachmentStorage(db, storage, owner)
   operation.assertCurrent()
   const now = Date.now()
@@ -191,7 +191,7 @@ export async function discardStagedDiaryAttachment(options: {
 }): Promise<void> {
   const { db, owner, id, operation, storage } = options
   operation.assertCurrent()
-  if (!UUID_V4.test(id)) throw new DiaryAttachmentError('not-found', 404)
+  if (!isDiaryAttachmentUuid(id)) throw new DiaryAttachmentError('not-found', 404)
   let found = false
   db.transaction(() => {
     const row = db.prepare('SELECT status FROM diary_day_attachments WHERE owner_user_id = ? AND id = ?').get(owner, id) as { status: string } | undefined
@@ -218,7 +218,7 @@ export async function readDiaryAttachment(options: {
 }): Promise<{ metadata: DiaryAttachment; bytes: Buffer } | null> {
   const { db, owner, id, operation, storage } = options
   operation.assertCurrent()
-  if (!UUID_V4.test(id)) return null
+  if (!isDiaryAttachmentUuid(id)) return null
   let row = db.prepare(`SELECT a.* FROM diary_day_attachments a
     JOIN diary_days d ON d.owner_user_id = a.owner_user_id AND d.date = a.day_date
     WHERE a.owner_user_id = ? AND a.id = ? AND a.status = 'attached'`)
