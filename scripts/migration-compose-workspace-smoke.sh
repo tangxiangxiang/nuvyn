@@ -47,6 +47,7 @@ test "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$project")" = true
 compose exec -T nuvyn node --import tsx --input-type=module - <<'JS'
 import assert from 'node:assert/strict'
 import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import { verifyPackage, withVerifiedCandidate } from './server/migration/package.ts'
 const base = 'http://127.0.0.1:18091', internal = 'http://127.0.0.1:3000'
 const workspace = '/app/migration/work', job = workspace + '/nuvyn-online-export-v1/active-job'
@@ -73,6 +74,22 @@ assert.equal(download.status, 200, await download.clone().text())
 const bytes = Buffer.from(await download.arrayBuffer())
 assert.ok(bytes.length > 52)
 assert.equal(bytes.length, Number(download.headers.get('content-length')))
+// The last Content-Length byte can reach the client before the server has
+// closed its file handle and removed the job. Wait for the actual idle
+// transition, then still require the directory to be absent.
+const cleanupSignal = AbortSignal.timeout(5_000)
+for (;;) {
+  const status = await fetch(internal + url, { headers: { Cookie }, signal: cleanupSignal })
+  assert.equal(status.status, 200, await status.clone().text())
+  const state = await status.json()
+  if (state.stage === 'idle') {
+    assert.deepEqual(state, { enabled: true, stage: 'idle' })
+    break
+  }
+  assert.ok(state.stage === 'downloading' || state.stage === 'cleanup',
+    `Unexpected export stage after download: ${state.stage}`)
+  await delay(50, undefined, { signal: cleanupSignal })
+}
 await assert.rejects(lstat(job), { code: 'ENOENT' })
 const output = workspace + '/compose-fixture.nuvyn'
 await writeFile(output, bytes, { flag: 'wx', mode: 0o600 })
