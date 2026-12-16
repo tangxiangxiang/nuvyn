@@ -12,6 +12,9 @@ import { AttachmentReferenceIndex } from '../attachments/references.js'
 import { recordAttachmentOperation } from '../attachments/audit.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { registerNoteImage } from '../attachments/trash.js'
+import { NOTE_DELETE_ATTACHMENTS_HEADER, NOTE_DELETE_REVISION_HEADER, type NoteDeletePreview } from '../../shared/noteApiProtocol.js'
+import { AttachmentTrash } from '../attachments/trash.js'
+import { instanceWriteBarrier } from '../migration/barrier.js'
 import type { AttachmentPage, AttachmentSource } from '../../shared/attachmentProtocol.js'
 import {
   authenticatedRequest,
@@ -54,6 +57,135 @@ describe('Attachment Manager API', () => {
   async function jsonRequest(route: string, data: unknown): Promise<Response> {
     return app.fetch(authenticatedRequest(auth, route, { method: 'POST', origin: auth.runtime.config.publicOrigin, body: data }))
   }
+  const noteRoute = '/api/posts/inbox/to-delete'
+
+  async function writeNote(raw: string): Promise<void> {
+    await fs.writeFile(path.join(root, 'inbox/to-delete.md'), raw)
+  }
+
+  async function deletePreview(): Promise<NoteDeletePreview> {
+    const response = await app.fetch(authenticatedRequest(auth, noteRoute + '?deletePreview=1'))
+    expect(response.status, await response.clone().text()).toBe(200)
+    return response.json()
+  }
+
+  function deleteNote(revision: string, cleanup: boolean) {
+    const request = authenticatedRequest(auth, noteRoute, { method: 'DELETE', origin: auth.runtime.config.publicOrigin })
+    request.headers.set(NOTE_DELETE_REVISION_HEADER, revision)
+    if (cleanup) request.headers.set(NOTE_DELETE_ATTACHMENTS_HEADER, '1')
+    return app.fetch(request)
+  }
+
+  it('does not clean attachments by default or while only preparing a confirmation', async () => {
+    const image = await managedImage()
+    await writeNote(`![Image](@/${image})`)
+    const preview = await deletePreview()
+    expect(preview.hasAttachments).toBe(true)
+    await expect(fs.access(path.join(root, 'inbox/to-delete.md'))).resolves.toBeUndefined()
+    const response = await deleteNote(preview.revision, false)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ ok: true })
+    await expect(fs.access(path.join(root, image))).resolves.toBeUndefined()
+    expect(new AttachmentTrash(db, root).list().total).toBe(0)
+  })
+
+  it('recycles only the unique eligible images and can restore them from the existing bin', async () => {
+    const [own, shared, linked, unrelated] = await Promise.all([managedImage(), managedImage(), managedImage(), managedImage()])
+    await writeNote(`![Own](@/${own}) ![Same](@/${own}) ![Shared](@/${shared}) ![Linked](@/${linked})
+
+![Remote](https://example.test/image.png) ![Board](board:${randomUUID()})`)
+    const preview = await deletePreview()
+    // The reference did not exist when the user opened the confirmation.
+    await fs.writeFile(path.join(root, 'inbox/other.md'), `![Shared](@/${shared}) [Open](@/${linked})`)
+    const response = await deleteNote(preview.revision, true)
+    expect(response.status, await response.clone().text()).toBe(200)
+    expect(await response.json()).toEqual({ ok: true, attachments: { recycled: 1, retained: 2, failed: 0 } })
+    await expect(fs.access(path.join(root, own))).rejects.toMatchObject({ code: 'ENOENT' })
+    for (const image of [shared, linked, unrelated]) await expect(fs.access(path.join(root, image))).resolves.toBeUndefined()
+    const trash = new AttachmentTrash(db, root).list()
+    expect(trash.items).toMatchObject([{ path: own, state: 'trashed' }])
+    expect((await jsonRequest('/api/attachments/trash/restore', { id: trash.items[0]!.id })).status).toBe(200)
+    await expect(fs.access(path.join(root, own))).resolves.toBeUndefined()
+  })
+
+  it('rejects stale content and a byte-identical replacement without touching any attachments', async () => {
+    const image = await managedImage()
+    const raw = `![Image](@/${image})`
+    await writeNote(raw)
+    const preview = await deletePreview()
+    await writeNote(raw + '\nChanged')
+    expect(await (await deleteNote(preview.revision, true)).json()).toMatchObject({ code: 'NOTE_DELETE_STALE' })
+    const newPreview = await deletePreview()
+    await fs.rename(path.join(root, 'inbox/to-delete.md'), path.join(root, 'inbox/previous.md'))
+    await writeNote(raw + '\nChanged')
+    expect((await deleteNote(newPreview.revision, true)).status).toBe(409)
+    await expect(fs.access(path.join(root, image))).resolves.toBeUndefined()
+    expect(new AttachmentTrash(db, root).list().total).toBe(0)
+  })
+
+  it('keeps every candidate on an incomplete reference scan and hides the option for unsupported-only notes', async () => {
+    await writeNote(`![Remote](https://example.test/image.png) ![Board](board:${randomUUID()})`)
+    expect((await deletePreview()).hasAttachments).toBe(false)
+    const image = await managedImage()
+    await writeNote(`![Image](@/${image})`)
+    await fs.writeFile(path.join(root, 'inbox/incomplete.md'), '<!--@include: ./missing.md-->')
+    const response = await deleteNote((await deletePreview()).revision, true)
+    expect(await response.json()).toMatchObject({ ok: true, attachments: { recycled: 0, retained: 1, failed: 0 } })
+    await expect(fs.access(path.join(root, image))).resolves.toBeUndefined()
+  })
+
+  it('waits for an admitted writer and rejects new application writes until recycling is done', async () => {
+    const image = await managedImage()
+    await writeNote(`![Image](@/${image})`)
+    const { revision } = await deletePreview()
+    const writer = instanceWriteBarrier.enterRequest()!
+    const deleting = deleteNote(revision, true)
+    try {
+      // The independent route must reject new requests rather than queuing
+      // behind the already admitted writer and letting a late write race it.
+      await vi.waitFor(async () => {
+        const reading = await app.fetch(authenticatedRequest(auth, '/api/posts'))
+        expect(reading.status).toBe(503)
+      })
+      await fs.writeFile(path.join(root, 'inbox/concurrent.md'), `![Shared](@/${image})`)
+    } finally { writer.release() }
+    expect(await (await deleting).json()).toMatchObject({ attachments: { recycled: 0, retained: 1 } })
+  })
+
+  it('does not clean attachments if the Note deletion rolls back', async () => {
+    const image = await managedImage()
+    await writeNote(`![Image](@/${image})`)
+    const { revision } = await deletePreview()
+    const unlink = fs.unlink
+    let failed = false
+    const spy = vi.spyOn(fs, 'unlink').mockImplementation(async (candidate) => {
+      if (!failed && String(candidate).includes('delete-inflight')) {
+        failed = true
+        throw new Error('Note unlink failed')
+      }
+      return unlink(candidate)
+    })
+    try {
+      expect((await deleteNote(revision, true)).status).toBe(500)
+      expect(failed).toBe(true)
+      await expect(fs.access(path.join(root, 'inbox/to-delete.md'))).resolves.toBeUndefined()
+      await expect(fs.access(path.join(root, image))).resolves.toBeUndefined()
+      expect(new AttachmentTrash(db, root).list().total).toBe(0)
+    } finally { spy.mockRestore() }
+  })
+
+  it('reports a failed trash operation separately from the completed Note deletion', async () => {
+    const [own, failure] = await Promise.all([managedImage(), managedImage()])
+    await writeNote(`![Image](@/${own}) ![Other](@/${failure})`)
+    const spy = vi.spyOn(AttachmentTrash.prototype, 'quarantine').mockRejectedValueOnce(new Error('could not move file'))
+    try {
+      const response = await deleteNote((await deletePreview()).revision, true)
+      expect(await response.json()).toMatchObject({ ok: true, attachments: { recycled: 1, retained: 0, failed: 1 } })
+      await expect(fs.access(path.join(root, own))).resolves.toBeUndefined()
+      await expect(fs.access(path.join(root, 'inbox/to-delete.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally { spy.mockRestore() }
+  })
+
   it('recycles and restores managed Note images via authenticated endpoints without breaking historical reads', async () => {
     const resourcePath = await managedImage()
     const preflight = await jsonRequest('/api/attachments/cleanup-preview', { resource: { kind: 'vault-file', path: resourcePath } })

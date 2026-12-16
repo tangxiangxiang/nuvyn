@@ -1,4 +1,4 @@
-import type { PostSummary, NoteBatchPreview, NoteBatchResult } from '../../lib/api'
+import type { PostSummary, NoteBatchPreview, NoteBatchResult, NoteDeleteOptions } from '../../lib/api'
 import {
   applyNoteBatch,
   createFolder,
@@ -8,6 +8,7 @@ import {
   patchPost,
   renameFolder,
 } from '../../lib/api'
+import type { NoteDeleteResult } from '../../../shared/noteApiProtocol'
 import type { VaultFileChanges } from './context/fileChanges'
 import type { DocumentMutationBarrier } from './editor-tabs/useDocumentSave'
 import type {
@@ -49,8 +50,9 @@ export interface DocumentLifecycle {
     options?: {
       draftPolicy?: DraftDeletePolicy
       draftConfirmations?: readonly DraftDeleteConfirmation[]
+      noteDelete?: NoteDeleteOptions
     },
-  ): Promise<{ ok: true }>
+  ): Promise<NoteDeleteResult>
   deleteFolder(
     path: string,
     affectedPaths: readonly string[],
@@ -544,8 +546,9 @@ export function useDocumentLifecycle(options: LifecycleOptions): DocumentLifecyc
     lifecycleOptions: {
       draftPolicy?: DraftDeletePolicy
       draftConfirmations?: readonly DraftDeleteConfirmation[]
+      noteDelete?: NoteDeleteOptions
     } = {},
-  ): Promise<{ ok: true }> {
+  ): Promise<NoteDeleteResult> {
     return withMutation([path], async (barrier) => {
       const before = (await identities([path]))[0] ?? null
       const unresolvedDrafts = before
@@ -555,9 +558,9 @@ export function useDocumentLifecycle(options: LifecycleOptions): DocumentLifecyc
       const draftBarrier = preparedDrafts.length > 0 && options.prepareDraftFileMutation
         ? await options.prepareDraftFileMutation(preparedDrafts)
         : null
-      let result: { ok: true }
+      let result: NoteDeleteResult
       try {
-        result = await deletePost(path)
+        result = lifecycleOptions.noteDelete ? await deletePost(path, lifecycleOptions.noteDelete) : await deletePost(path)
       } catch (error) {
         await draftBarrier?.rollback()
         throw error

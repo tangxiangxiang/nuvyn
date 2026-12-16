@@ -15,7 +15,7 @@ import { useConfirm } from '../../composables/useConfirm'
 import { usePrompt } from '../../composables/usePrompt'
 import { useToast } from '../../composables/useToast'
 import { blockedMessage, isProtectedRoot } from '../../../shared/archiveProtocol'
-import { applyNoteBatch, createPost, createFolder as createFolderApi, patchPost, deletePost, renameFolder, deleteFolder, getRenameImpact, setNoteItemHidden } from '../../lib/api'
+import { applyNoteBatch, createPost, createFolder as createFolderApi, patchPost, deletePost, getNoteDeletePreview, renameFolder, deleteFolder, getRenameImpact, setNoteItemHidden } from '../../lib/api'
 import { canHideNoteItem, isNoteItemHidden, noteParentPath } from '../../../shared/noteVisibility'
 import { isNuvynShortcutBlocked } from '../../lib/keyboard'
 import { noteTreeHideKey } from '../../features/shortcuts/catalog'
@@ -875,10 +875,24 @@ async function onDelete(p: string, kind: 'file' | 'folder') {
     if (msg) { toast.error(msg); return }
   }
   const count = node.kind === 'folder' ? countDescendants(node) + 1 : 1
+  const preview = node.kind === 'file' && classifyDiaryPath(p) === 'outside'
+    ? await getNoteDeletePreview(p).catch(() => null)
+    : null
+  if (node.kind === 'file' && classifyDiaryPath(p) === 'outside' && !preview) {
+    toast.error(t('file_tree.delete_changed'))
+    return
+  }
+  let cleanupAttachments = false
   const ok = await confirm(
     node.kind === 'folder'
       ? t('file_tree.delete_folder_confirm_drafts', { name: node.name, count: count - 1 })
       : t('file_tree.delete_file_confirm_drafts', { name: node.name }),
+    undefined,
+    preview?.hasAttachments ? { checkbox: {
+      label: t('file_tree.delete_attachments'),
+      detail: t('file_tree.delete_attachments_detail'),
+      accept: (checked) => { cleanupAttachments = checked },
+    } } : undefined,
   )
   if (!ok) return
   // Capture discard authority synchronously at the user's confirmation
@@ -896,18 +910,32 @@ async function onDelete(p: string, kind: 'file' | 'folder') {
         )
       }
       else await deleteFolder(p, true)
-    } else if (lifecycle) {
-      await lifecycle.deleteFile(p, {
-        draftPolicy: 'discard-confirmed',
-        draftConfirmations,
-      })
+    } else {
+      const noteDelete = preview ? { revision: preview.revision, cleanupAttachments } : undefined
+      const result = lifecycle
+        ? await lifecycle.deleteFile(p, {
+          draftPolicy: 'discard-confirmed', draftConfirmations,
+          ...(noteDelete ? { noteDelete } : {}),
+        })
+        : noteDelete ? await deletePost(p, noteDelete) : await deletePost(p)
+      const attachments = result.attachments
+      if (attachments?.failed || attachments?.unverified) {
+        toast.info(t('file_tree.delete_attachments_incomplete', { recycled: attachments.recycled }))
+      } else if (attachments?.retained) {
+        toast.success(t('file_tree.delete_attachments_retained', { recycled: attachments.recycled, retained: attachments.retained }))
+      } else if (attachments?.recycled) {
+        toast.success(t('file_tree.delete_attachments_recycled', { recycled: attachments.recycled }))
+      }
     }
-    else await deletePost(p)
     for (const deletedPath of node.kind === 'folder' ? filePaths(node) : [p]) {
       clearMetadataDraftForPath(deletedPath)
     }
     if (!lifecycle) emit('refresh')
-  } catch (e: any) { toast.error(t('file_tree.delete_failed', { error: e.message })) }
+  } catch (e: any) {
+    toast.error(e.code === 'NOTE_DELETE_STALE'
+      ? t('file_tree.delete_changed')
+      : t('file_tree.delete_failed', { error: e.message }))
+  }
 }
 
 async function onMove(srcPath: string, targetFolder: string, srcKind: 'file' | 'folder') {

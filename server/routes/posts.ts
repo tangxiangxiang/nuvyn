@@ -5,7 +5,10 @@ import matter from '../noteFrontmatterParser.js'
 import { Hono } from 'hono'
 import { isInArchive } from '../../shared/archiveProtocol.js'
 import { classifyDiaryPath } from '../../shared/diaryProtocol.js'
-import type { PostDetail, PostSummary, SavePostResult } from '../../shared/noteApiProtocol.js'
+import {
+  NOTE_DELETE_ATTACHMENTS_HEADER, NOTE_DELETE_REVISION_HEADER,
+  type NoteDeletePreview, type NoteDeleteResult, type PostDetail, type PostSummary, type SavePostResult,
+} from '../../shared/noteApiProtocol.js'
 import {
   deleteDocumentMetadata,
   createDocumentMetadata,
@@ -32,6 +35,7 @@ import {
   writeDurableJournal,
   prepareAtomicTextWrite,
   readStableTextSnapshot,
+  sha256Hex, sha256HexBuffer,
   UnstableTextSnapshotError,
   type StableTextSnapshot,
 } from '../atomicTextWrite.js'
@@ -42,7 +46,16 @@ import { withDocumentWriteLock, withDocumentWriteLocks, withVaultStructureLock }
 import { getIndex as getLinkIndex } from '../linkIndex.js'
 import { prepareRenameReferenceJournal, type PreparedRenameReferenceJournal } from '../renameReferenceJournal.js'
 import { trackCleanedDocumentWrite } from '../metadataMigration.js'
-import { CONTENT_DIR, filePathFor, isValidPathSyntax, isValidSegment } from '../paths.js'
+import { CONTENT_DIR, filePathFor, isValidPathSyntax, isValidSegment, readSafeRelativeFile,
+  resolveSafeRelativePathDetailed, verifySafePathResolution } from '../paths.js'
+import { getAttachmentReferenceIndex, MAX_REFERENCE_SCAN_DOCUMENT_BYTES } from '../attachments/references.js'
+import { recycleDeletedNoteImages } from '../attachments/routes.js'
+import { withVaultMutation } from '../vaultMutation.js'
+import { instanceWriteBarrier } from '../migration/barrier.js'
+import { getAuthRuntime } from '../auth/runtime.js'
+import { findSessionById } from '../auth/session.js'
+import { MigrationError } from '../migration/errors.js'
+import { notifyAttachmentReferencesChanged } from '../attachmentReferenceEvents.js'
 import { inspectNoteRelocation } from '../noteRelocationReferences.js'
 import { validateDocumentMutation } from '../documentMutationPolicy.js'
 import { listPostsFlat, readFrontmatter } from '../tree.js'
@@ -53,7 +66,7 @@ import { DiaryAccessServiceError, type DiaryBodyOperation } from '../diaryAccess
 import { deleteManagedDiaryDocument, ManagedDiaryDeleteError } from '../diaryAccess/delete.js'
 import { recoveryMarkerName } from '../technicalNamespace.js'
 
-const postRoutes = new Hono()
+const postRoutes = new Hono<{ Variables: { authSessionId: number; authUser: { id: number } } }>()
 
 function diaryBodyContext(logicalPath: string, documentId: string) {
   return { documentId, logicalPath }
@@ -884,6 +897,31 @@ postRoutes.patch('/api/posts/*', async (c) => {
   })
 })
 
+async function noteDeleteSnapshot(notePath: string, inspectAttachments: boolean) {
+  const relative = notePath + '.md'
+  const resolution = await resolveSafeRelativePathDetailed(CONTENT_DIR, relative)
+  const stat = await fs.lstat(resolution.absolute, { bigint: true })
+  const raw = await readSafeRelativeFile(CONTENT_DIR, relative) as Buffer | null
+  const current = await fs.lstat(resolution.absolute, { bigint: true })
+  await verifySafePathResolution(resolution)
+  if (!raw || !current.isFile() || current.isSymbolicLink()
+    || current.dev !== stat.dev || current.ino !== stat.ino
+    || current.mtimeNs !== stat.mtimeNs || current.ctimeNs !== stat.ctimeNs
+    || current.size !== BigInt(raw.length)) throw new Error('Document changed while preparing deletion.')
+  const hash = sha256HexBuffer(raw)
+  const docId = getDocumentMetadata(metadataDb(), notePath)?.id ?? null
+  return {
+    resolution, stat, hash,
+    revision: sha256Hex(JSON.stringify([notePath, docId, String(stat.dev), String(stat.ino),
+      String(stat.mtimeNs), String(stat.ctimeNs), hash])),
+    candidates: inspectAttachments && raw.length <= MAX_REFERENCE_SCAN_DOCUMENT_BYTES
+      ? getAttachmentReferenceIndex(metadataDb()).noteImageCandidates(notePath, parseDoc(raw.toString('utf8')).content)
+      : null,
+  }
+}
+
+class StaleNoteDeletionError extends Error {}
+
 // Delete a file. Archive descendants use the same lifecycle as other files;
 // path validation and the reserved-root contract remain in force.
 postRoutes.delete('/api/posts/*', async (c) => {
@@ -892,6 +930,15 @@ postRoutes.delete('/api/posts/*', async (c) => {
   try { abs = filePathFor(splat) } catch (e: any) { return bad(c, e.message) }
   try { validateDocumentMutation({ operation: 'delete', sourcePath: splat }) }
   catch (error) { return bad(c, (error as Error).message, 422) }
+
+  const expected = c.req.header(NOTE_DELETE_REVISION_HEADER)
+  const cleanup = c.req.header(NOTE_DELETE_ATTACHMENTS_HEADER) === '1'
+  const sessionId = c.get('authSessionId')
+  if ((expected !== undefined || cleanup) && (classifyDiaryPath(splat) !== 'outside'
+    || !expected || !/^[0-9a-f]{64}$/u.test(expected))) {
+    return bad(c, 'Invalid note deletion confirmation.', 400, 'NOTE_DELETE_CONFIRMATION_INVALID')
+  }
+  if (cleanup && !Number.isSafeInteger(sessionId)) return bad(c, 'Owner session required.', 401, 'auth-session-required')
 
   if (classifyDiaryPath(splat) === 'managed') {
     // The encrypted-Diary owner deliberately receives only the existing
@@ -923,10 +970,17 @@ postRoutes.delete('/api/posts/*', async (c) => {
 
   const bodyAccess = requireDiaryBodyAccess(c, splat)
   if (bodyAccess) return bodyAccess
-  // Deleting a file changes tree membership: structure lock first.
-  return withVaultStructureLock(() => withDocumentWriteLock(splat, async () => {
+  // The cleanup path acquires the instance fence, then Vault, structure,
+  // and document locks. The existing deletion path and its rollback are shared.
+  const stale = () => bad(c, 'The note changed. Reopen the deletion confirmation.', 409, 'NOTE_DELETE_STALE')
+  const removeNote = () => withVaultStructureLock(() => withDocumentWriteLock(splat, async () => {
   if (isPendingNoteImportPath(metadataDb(), splat)) return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
-  if (!await exists(abs)) return bad(c, 'not found', 404)
+  if (!await exists(abs)) return expected ? stale() : bad(c, 'not found', 404)
+  let prepared: Awaited<ReturnType<typeof noteDeleteSnapshot>> | undefined
+  if (expected) {
+    try { prepared = await noteDeleteSnapshot(splat, cleanup) } catch { return stale() }
+    if (expected !== prepared.revision) return stale()
+  }
   const staged = path.join(
     path.dirname(abs),
     recoveryMarkerName('delete-inflight', path.basename(abs), randomUUID()),
@@ -952,9 +1006,19 @@ postRoutes.delete('/api/posts/*', async (c) => {
     await syncParentDirectoryBestEffort(quarantine)
   }
   await verifyNoteBatchSource(splat)
+  if (prepared) {
+    try { await verifySafePathResolution(prepared.resolution) } catch { return stale() }
+  }
   await fs.rename(abs, staged)
   await syncParentDirectoryBestEffort(staged)
   try {
+    if (prepared) {
+      const observed = await fs.lstat(staged, { bigint: true })
+      if (!observed.isFile() || observed.isSymbolicLink() || observed.dev !== prepared.stat.dev
+        || observed.ino !== prepared.stat.ino || sha256HexBuffer(await fs.readFile(staged)) !== prepared.hash) {
+        throw new StaleNoteDeletionError()
+      }
+    }
     deleteDocumentMetadata(metadataDb(), splat)
     await fs.unlink(staged)
   } catch (error) {
@@ -1001,14 +1065,47 @@ postRoutes.delete('/api/posts/*', async (c) => {
       }
     } catch (rollbackError) { failures.push(rollbackError) }
     if (failures.length > 1) throw new AggregateError(failures, 'post deletion failed and rollback was incomplete')
+    if (error instanceof StaleNoteDeletionError) return stale()
     throw error
   }
   try {
     const idx = await getLinkIndex()
     idx.applyDelete(splat)
-  } catch { /* ignore */ }
-  return c.json({ ok: true })
+  } catch { notifyAttachmentReferencesChanged() }
+  const result: NoteDeleteResult = { ok: true }
+  if (cleanup && prepared) {
+    const candidates = prepared.candidates
+    if (!candidates) return c.json({ ...result, attachments: { recycled: 0, retained: 0, failed: 0, unverified: true } } satisfies NoteDeleteResult)
+    try {
+      result.attachments = await recycleDeletedNoteImages(metadataDb(), candidates, sessionId, c.req.raw.signal)
+    } catch {
+      // The Note is already deleted. Never roll it back or report its
+      // deletion as failed because the follow-up could not be verified.
+      result.attachments = { recycled: 0, retained: 0, failed: candidates.size }
+    }
+  }
+  return c.json(result)
   }))
+  if (!cleanup) return removeNote()
+  const auth = getAuthRuntime()
+  const owner = c.get('authUser')?.id
+  const admission = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(15_000)])
+  try {
+    instanceWriteBarrier.requireOpenAdmission()
+    return await instanceWriteBarrier.freeze(admission, () => withVaultMutation(CONTENT_DIR, () => {
+      admission.throwIfAborted()
+      const latest = auth && getAuthRuntime() === auth ? findSessionById(auth.db, sessionId) : null
+      if (latest?.status !== 'valid' || latest.user?.id !== owner) {
+        return bad(c, 'Owner session required.', 401, 'auth-session-required')
+      }
+      return removeNote()
+    }))
+  } catch (error) {
+    if (error instanceof MigrationError || (admission.aborted && error === admission.reason)) {
+      return bad(c, 'Instance maintenance is in progress. Retry shortly.', 503, 'instance-maintenance-busy')
+    }
+    throw error
+  }
 })
 
 // Read a single post (raw + frontmatter)
@@ -1020,6 +1117,15 @@ postRoutes.get('/api/posts/*', async (c) => {
   try { abs = filePathFor(splat) } catch (e: any) { return bad(c, e.message) }
   if (isPendingNoteImportPath(metadataDb(), splat)) return bad(c, 'Note import is not yet committed', 409, 'NOTE_IMPORT_PENDING')
   if (!await exists(abs)) return bad(c, 'not found', 404)
+  if (c.req.query('deletePreview') === '1' && classifyDiaryPath(splat) === 'outside') {
+    return withDocumentWriteLock(splat, async () => {
+      try {
+        const { revision, candidates } = await noteDeleteSnapshot(splat, true)
+        c.header('Cache-Control', 'no-store')
+        return c.json({ revision, hasAttachments: candidates === null || candidates.size > 0 } satisfies NoteDeletePreview)
+      } catch { return bad(c, 'The note changed or could not be read.', 409, 'NOTE_DELETE_STALE') }
+    })
+  }
   const metadata = getDocumentMetadata(metadataDb(), splat)
   let raw: string
   let size: number

@@ -20,7 +20,8 @@ import { listAttachmentOperations } from './audit.js'
 import { AttachmentTrash } from './trash.js'
 import { managedNoteImage } from './managedNoteImage.js'
 import { pendingNoteImportFence } from '../noteImportJournalRead.js'
-import { withVaultMutation } from '../vaultMutation.js'
+import { withOwnedVaultSubstep, withVaultMutation } from '../vaultMutation.js'
+import type { NoteDeleteResult } from '../../shared/noteApiProtocol.js'
 
 let defaultCatalog: { db: DatabaseT; contentDir: string; catalog: AttachmentCatalog } | null = null
 let catalogOverride: AttachmentCatalog | null = null
@@ -60,6 +61,69 @@ function getCatalog(): AttachmentCatalog {
     defaultCatalog = { db, contentDir: CONTENT_DIR, catalog: createDefaultCatalog(db) }
   }
   return defaultCatalog.catalog
+}
+
+/** Runs after Note deletion, with both the instance write fence and Vault
+ * mutation lock held. The existing trash service still owns reconciliation,
+ * identity checks, the journal, and durable publication. */
+export async function recycleDeletedNoteImages(
+  db: DatabaseT,
+  candidates: ReadonlySet<string>,
+  sessionId: number,
+  signal: AbortSignal,
+): Promise<NonNullable<NoteDeleteResult['attachments']>> {
+  const result = { recycled: 0, retained: candidates.size, failed: 0 }
+  if (!candidates.size || signal.aborted) return result
+  const index = getAttachmentReferenceIndex(db)
+  const trash = new AttachmentTrash(db, CONTENT_DIR)
+  const catalog = getCatalog()
+  try {
+    await trash.reconcile()
+    await catalog.refresh(true)
+    await index.refresh(true)
+  } catch { return result }
+  const status = index.getStatus()
+  const protectedIds = index.protectedImageIds()
+  if (!catalog.getIndexStatus().complete || !status.complete || !protectedIds) return result
+  try {
+    // Bound the exclusive request; any remaining attachments are kept.
+    for (const resourcePath of [...candidates].slice(0, 100)) {
+      if (signal.aborted || index.getStatus().snapshotId !== status.snapshotId
+        || index.getStatus().state !== 'ready') break
+      const image = managedNoteImage(resourcePath)
+      if (!image || protectedIds.has(image.id.toLowerCase())) continue
+      try {
+        const resource = { kind: 'vault-file', path: resourcePath } as const
+        if (!await catalog.hasResourceKey(attachmentResourceStableKey(resource))) continue
+        const preview = await trash.preview(await index.preview(resource), sessionId, true)
+        if (!preview.quarantineToken) continue
+        await withOwnedVaultSubstep(CONTENT_DIR, () => trash.quarantine(
+          preview.quarantineToken!, sessionId, async (snapshot) => {
+            // No application writer can enter under the instance fence.
+            // An invalidation (e.g. watcher activity) still fails closed.
+            const current = index.getStatus()
+            if (signal.aborted || current.snapshotId !== snapshot || current.state !== 'ready'
+              || !current.complete) {
+              throw new ApiRequestError('ATTACHMENT_TRASH_STALE', 409, 'Attachment references changed.')
+            }
+          },
+        ))
+        result.recycled++
+        result.retained--
+      } catch {
+        result.failed++
+        result.retained--
+      }
+    }
+  } finally {
+    // Also invalidate after an uncertain outcome; the trash journal owns
+    // recovery and the next catalog read must not reuse pre-move data.
+    if (result.recycled || result.failed) {
+      catalog.invalidate()
+      index.invalidate()
+    }
+  }
+  return result
 }
 
 export function __setAttachmentCatalogForTesting(catalog: AttachmentCatalog | null): void {

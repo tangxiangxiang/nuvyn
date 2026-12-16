@@ -42,6 +42,7 @@ import {
 } from '../paths.js'
 import { onAttachmentReferencesChanged } from '../attachmentReferenceEvents.js'
 import { ApiRequestError } from '../apiErrors.js'
+import { managedNoteImage } from './managedNoteImage.js'
 
 export const MAX_REFERENCE_SCAN_NOTES = 20_000
 export const MAX_REFERENCE_SCAN_DIRECTORIES = 5_000
@@ -65,6 +66,7 @@ interface NoteReferenceSnapshot {
   referencesByResource: Map<string, AttachmentReference[]>
   boardEmbedsByBoard: Map<string, AttachmentReference[]>
   potentialHtmlAssetImages: Set<string>
+  potentialManagedImageIds: Set<string>
   titles: Map<string, string>
   fingerprints: Map<string, NoteFingerprint>
   noteCount: number
@@ -612,10 +614,24 @@ export class AttachmentReferenceIndex {
 
   /** Conservative for cleanup on case-insensitive filesystems and for
    * references that use the same image ID with a different extension. */
+  /** Only direct Markdown usage owned by the Note itself is a candidate,
+   * never includes, external objects or unrestricted Vault files. */
+  noteImageCandidates(notePath: string, body: string): Set<string> {
+    const paths = new Set<string>()
+    for (const token of this.markdown.parse(body, {})) {
+      for (const child of token.children ?? []) {
+        if (child.type !== 'image') continue
+        const target = resolveLogicalResourceReference(notePath + '.md', child.attrGet('src') ?? '')
+        if (target && managedNoteImage(target)) paths.add(target)
+      }
+    }
+    return paths
+  }
+
   protectedImageIds(): Set<string> | null {
     const snapshot = this.snapshot
     if (!snapshot || this.isSnapshotStale() || snapshot.coverage !== 'complete') return null
-    const ids = new Set<string>()
+    const ids = new Set(snapshot.potentialManagedImageIds)
     for (const key of snapshot.referencesByResource.keys()) {
       const match = /^vault-file:attachments\/images\/([a-f0-9-]+)\./i.exec(key)
       if (match) ids.add(match[1]!.toLowerCase())
@@ -884,6 +900,18 @@ export class AttachmentReferenceIndex {
     const referencesByResource = new Map<string, AttachmentReference[]>()
     const boardEmbedsByBoard = new Map<string, AttachmentReference[]>()
     const potentialHtmlAssetImages = new Set<string>()
+    const potentialManagedImageIds = new Set<string>()
+    const protectPossibleImage = (source: string) => {
+      // Links and raw HTML are not displayed as verified image edges. Keep
+      // matching IDs conservatively even with ambiguous URL encoding or case.
+      for (const match of mdParser.utils.unescapeAll(source).matchAll(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/giu)) {
+        const id = match[0].toLowerCase()
+        if (!potentialManagedImageIds.has(id)) {
+          if (!reserveReference()) return
+          potentialManagedImageIds.add(id)
+        }
+      }
+    }
     const allowedOrigins = new Set((readCanonicalEnv(process.env, 'NUVYN_PUBLIC_ORIGIN') ?? '')
       .split(',').map(origin => origin.trim()).filter(Boolean))
     const titles = new Map<string, string>()
@@ -1086,6 +1114,7 @@ export class AttachmentReferenceIndex {
           const html = token.type === 'html_block' ? [token]
             : token.children?.filter(child => child.type === 'html_inline') ?? []
           for (const raw of html) {
+            protectPossibleImage(raw.content)
             for (const match of mdParser.utils.unescapeAll(raw.content).matchAll(/\/api\/assets\/([0-9a-f-]{36})(?![0-9a-f-])/giu)) {
               if (isAssetId(match[1]) && !potentialHtmlAssetImages.has(match[1])) {
                 if (!reserveReference()) return
@@ -1096,6 +1125,7 @@ export class AttachmentReferenceIndex {
           if (token.type !== 'inline' || !token.children || !token.map) continue
           const ownership = findMarkdownInlineSourceOwnership(token.content, token.children, parserHelpers)
           for (const [childIndex, child] of token.children.entries()) {
+            if (child.type === 'link_open') protectPossibleImage(child.attrGet('href') ?? '')
             if (child.type !== 'image') continue
             if (signal.aborted) throw new Error('operation aborted')
             if (Date.now() - startedAt > this.options.maxDurationMs) {
@@ -1207,6 +1237,7 @@ export class AttachmentReferenceIndex {
       referencesByResource,
       boardEmbedsByBoard,
       potentialHtmlAssetImages,
+      potentialManagedImageIds,
       titles,
       fingerprints,
       noteCount: scannedNotes,

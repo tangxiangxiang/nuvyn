@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { h, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { NModal } from 'naive-ui'
+import { NCheckbox, NModal } from 'naive-ui'
 import { useConfirm, type ConfirmRequest } from '../composables/useConfirm'
 import { useI18n } from '../composables/useI18n'
 
@@ -9,6 +9,7 @@ const { t } = useI18n()
 const displayed = ref<ConfirmRequest | null>(null)
 const show = ref(false)
 const detailContent = ref<(() => ReturnType<typeof h>) | undefined>(undefined)
+const checked = ref(false)
 let closing = false
 
 function closeDisplayed(id: number): void {
@@ -20,8 +21,19 @@ function closeDisplayed(id: number): void {
 function startNext(): void {
   if (show.value || closing || displayed.value || !queue.value[0]) return
   displayed.value = queue.value[0]
-  detailContent.value = displayed.value.detail
-    ? () => h('div', { style: { whiteSpace: 'pre-line' } }, displayed.value?.detail)
+  checked.value = false
+  const { checkbox, detail } = displayed.value
+  detailContent.value = detail || checkbox
+    ? () => h('div', { style: { whiteSpace: 'pre-line' } }, [
+      detail ? h('div', detail) : null,
+      checkbox ? h(NCheckbox, {
+        checked: checked.value,
+        'onUpdate:checked': (value) => { checked.value = value },
+      }, { default: () => checkbox.label }) : null,
+      checkbox && checked.value
+        ? h('div', { style: { marginTop: '4px', color: 'var(--n-text-color)', opacity: 0.75, fontSize: '0.9em' } }, checkbox.detail)
+        : null,
+    ])
     : undefined
   show.value = true
 }
@@ -41,7 +53,7 @@ function settle(id: number, value: boolean): boolean {
   // visible transition deterministic when the confirm is opened above
   // another modal (for example, the ledger transaction sheet).
   closeDisplayed(id)
-  answer(id, value)
+  answer(id, value, checked.value)
   return true
 }
 

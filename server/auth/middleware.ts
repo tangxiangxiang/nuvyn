@@ -2,12 +2,13 @@ import { NUVYN_INSTANCE_GENERATION_HEADER, NUVYN_LEGACY_INSTANCE_GENERATION } fr
 import { STORAGE_ENROLLMENT_APPLY } from '../../shared/dataIntegrity.js'
 import { DATA_REPAIR_ATTACHMENT_PLAN_PATH } from '../../shared/dataIntegrity.js'
 import { MIGRATION_OWNER_RESET_PATH, MIGRATION_OWNER_RESTORE_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_SETUP_PATH, MIGRATION_SETUP_RESTORE_PATH } from '../../shared/instanceMigration.js'
+import { NOTE_DELETE_ATTACHMENTS_HEADER } from '../../shared/noteApiProtocol.js'
 import { LEDGER_VOICE_PATH } from '../../shared/ledgerVoice.js'
 import { getCookie } from 'hono/cookie'
 import type { MiddlewareHandler } from 'hono'
 import { checkCsrfHeaders, checkJsonContentType, isUnsafeMethod } from './csrf.js'
 import { getAuthRuntime } from './runtime.js'
-import { isBrowserResetControl, isBrowserRestoreConfirmation, isDataRepairPreparation, isOnlineExportControl } from '../migration/barrier.js'
+import { isBrowserResetControl, isBrowserRestoreConfirmation, isDataRepairPreparation, isNoteAttachmentCleanup, isOnlineExportControl } from '../migration/barrier.js'
 import { selectSessionToken } from './session.js'
 
 const PUBLIC_ENDPOINTS = new Set([
@@ -69,6 +70,7 @@ export const authBoundary: MiddlewareHandler = async (c, next) => {
   const method = c.req.method.toUpperCase()
   const readOnlyAuth = isOnlineExportControl(method, c.req.path) || isBrowserRestoreConfirmation(method, c.req.path)
     || isBrowserResetControl(method, c.req.path) || isDataRepairPreparation(method, c.req.path)
+    || isNoteAttachmentCleanup(method, c.req.path, c.req.header(NOTE_DELETE_ATTACHMENTS_HEADER))
   const runtime = getAuthRuntime()
   if (runtime) c.header(NUVYN_INSTANCE_GENERATION_HEADER, runtime.instanceGeneration)
   if (isPublicEndpoint(method, c.req.path)) return next()

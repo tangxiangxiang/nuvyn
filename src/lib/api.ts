@@ -2,7 +2,10 @@ import { authFetch } from './auth-session'
 import { authFetchForPath, authFetchForPaths } from './diary-request'
 import type { NoteBatchEntry } from '../../shared/noteBatchProtocol'
 import type { DiaryMoodIconConfig, DiaryMoodId } from '../../shared/diaryMood'
-import type { DocumentMetadata, PostDetail, PostSummary, SavePostResult, TreeNode } from '../../shared/noteApiProtocol'
+import {
+  NOTE_DELETE_ATTACHMENTS_HEADER, NOTE_DELETE_REVISION_HEADER,
+  type DocumentMetadata, type NoteDeletePreview, type NoteDeleteResult, type PostDetail, type PostSummary, type SavePostResult, type TreeNode,
+} from '../../shared/noteApiProtocol'
 
 export type { DocumentMetadata, PostDetail, PostSummary, SavePostResult, TreeNode } from '../../shared/noteApiProtocol'
 
@@ -276,12 +279,25 @@ export async function getRenameImpact(path: string, recursive = false, destinati
   ))
 }
 
-export async function deletePost(path: string): Promise<{ ok: true }> {
-  return jsonOrThrow<{ ok: true }>(await authFetchForPath(
-    path,
-    '/api/posts/' + splat(path),
-    { method: 'DELETE' },
-  ))
+export interface NoteDeleteOptions {
+  revision: string
+  cleanupAttachments: boolean
+}
+
+export async function getNoteDeletePreview(path: string): Promise<NoteDeletePreview> {
+  return jsonOrThrow(await authFetchForPath(path, '/api/posts/' + splat(path) + '?deletePreview=1'))
+}
+
+export async function deletePost(path: string, options?: NoteDeleteOptions): Promise<NoteDeleteResult> {
+  return jsonOrThrow(await authFetchForPath(path, '/api/posts/' + splat(path), {
+    method: 'DELETE',
+    ...(options ? {
+      headers: {
+        [NOTE_DELETE_REVISION_HEADER]: options.revision,
+        ...(options.cleanupAttachments ? { [NOTE_DELETE_ATTACHMENTS_HEADER]: '1' } : {}),
+      },
+    } : {}),
+  }))
 }
 
 export async function createFolder(path: string): Promise<{ path: string }> {

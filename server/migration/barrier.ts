@@ -1,5 +1,6 @@
 import { STORAGE_ENROLLMENT_STATUS, STORAGE_ENROLLMENT_BACKUP, STORAGE_ENROLLMENT_APPLY, CLEANUP_PLAN, CLEANUP_BACKUP, CLEANUP_APPLY, DATA_CLEANUP_PREVIEW_PATH, DATA_INTEGRITY_PATH, DATA_REPAIR_ATTACHMENT_PLAN_PATH, DATA_REPAIR_ATTACHMENT_BACKUP_PATH, DATA_REPAIR_ATTACHMENT_APPLY_PATH, DATA_REPAIR_PLAN_PATH, DATA_REPAIR_BACKUP_PATH, DATA_REPAIR_CANDIDATES_PATH, DATA_REPAIR_APPLY_PATH } from '../../shared/dataIntegrity.js'
 import { MIGRATION_EXPORT_PATH, MIGRATION_OWNER_RESET_PATH, MIGRATION_OWNER_RESTORE_PATH, MIGRATION_PREFLIGHT_PATH, MIGRATION_SETUP_RESTORE_PATH } from '../../shared/instanceMigration.js'
+import { NOTE_DELETE_ATTACHMENTS_HEADER } from '../../shared/noteApiProtocol.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { MiddlewareHandler } from 'hono'
 import { MigrationError } from './errors.js'
@@ -119,12 +120,18 @@ export function isDataRepairPreparation(method: string, path: string): boolean {
     || path === DATA_REPAIR_ATTACHMENT_PLAN_PATH || path === DATA_REPAIR_ATTACHMENT_BACKUP_PATH || path === DATA_REPAIR_ATTACHMENT_APPLY_PATH)
 }
 
+export function isNoteAttachmentCleanup(method: string, path: string, header: string | undefined): boolean {
+  return method === 'DELETE' && path.startsWith('/api/posts/') && header === '1'
+}
+
 export const instanceWriteBoundary: MiddlewareHandler = async (c, next) => {
   // Health is static. The exact maintenance control routes coordinate their
   // own freeze; taking a request lease here would make that freeze reentrant.
   if ((c.req.method === 'GET' && c.req.path === '/api/health')
     || c.req.method === 'POST' && (c.req.path === DATA_INTEGRITY_PATH || c.req.path === DATA_CLEANUP_PREVIEW_PATH
       || c.req.path === MIGRATION_PREFLIGHT_PATH)
+    // Optional Note attachment cleanup takes its own exclusive write fence.
+    || isNoteAttachmentCleanup(c.req.method, c.req.path, c.req.header(NOTE_DELETE_ATTACHMENTS_HEADER))
     || isOnlineExportControl(c.req.method, c.req.path)
     || isBrowserRestoreConfirmation(c.req.method, c.req.path)
     || isBrowserResetControl(c.req.method, c.req.path)

@@ -44,6 +44,7 @@ describe('FileTree nested delete', () => {
     localStorage.clear()
     vi.clearAllMocks()
     resetDialogMocks()
+    vi.spyOn(api, 'getNoteDeletePreview').mockResolvedValue({ revision: 'fixture', hasAttachments: false })
     document.querySelectorAll('.tree-context-menu').forEach((el) => el.remove())
   })
 
@@ -67,10 +68,10 @@ describe('FileTree nested delete', () => {
     await clickMenuButton('删除')
 
     expect(dialogStubs.confirm).toHaveBeenCalledWith(
-      '删除“old”？如果存在本地未保存的恢复内容，也会被丢弃。',
+      '删除“old”？如果存在本地未保存的恢复内容，也会被丢弃。', undefined, undefined,
     )
     expect(deleteFolderSpy).not.toHaveBeenCalled()
-    expect(deleteSpy).toHaveBeenCalledWith('inbox/notes/old')
+    expect(deleteSpy).toHaveBeenCalledWith('inbox/notes/old', { revision: 'fixture', cleanupAttachments: false })
     expect(w.emitted('refresh')).toBeTruthy()
     w.unmount()
   })
@@ -118,6 +119,7 @@ describe('FileTree nested delete', () => {
     expect(deleteFile).toHaveBeenCalledWith('inbox/notes/old', {
       draftPolicy: 'discard-confirmed',
       draftConfirmations: [confirmation],
+      noteDelete: { revision: 'fixture', cleanupAttachments: false },
     })
     expect(deleteFile.mock.invocationCallOrder[0]).toBeGreaterThan(
       capture.mock.invocationCallOrder[0]!,

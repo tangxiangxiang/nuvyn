@@ -111,3 +111,62 @@ test('Note image trash preserves authenticated Markdown reads, preview, refresh 
     await request.delete(`/api/posts/${notePath}`).catch(() => {})
   }
 })
+
+test('Note deletion only recycles associated images after explicit opt-in', async ({ page, request }) => {
+  const tag = randomUUID()
+  const notePath = `inbox/note-delete-attachments-${tag}`
+  const origin = process.env.NUVYN_PUBLIC_ORIGIN
+  const upload = await request.post('/api/note/images', {
+    headers: { Origin: origin },
+    multipart: { image: { name: 'note-delete.png', mimeType: 'image/png', buffer: PNG } },
+  })
+  expect(upload.status(), await upload.text()).toBe(201)
+  const image = await upload.json() as { path: string }
+  let recycledId: string | undefined
+  try {
+    const created = await request.post('/api/posts', { data: { path: notePath, title: 'Delete with image' } })
+    expect(created.status(), await created.text()).toBe(201)
+    const initial = await (await request.get(`/api/posts/${notePath}`)).json() as { raw: string }
+    const saved = await request.put(`/api/posts/${notePath}`, {
+      data: { baseRaw: initial.raw, raw: `${initial.raw}\n\n![Owned image](@/${image.path})` },
+    })
+    expect(saved.ok()).toBe(true)
+    await gotoVaultReady(page)
+    const inbox = page.locator('[data-tree-key="folder:inbox"]')
+    if (await inbox.getAttribute('aria-expanded') === 'false') await inbox.locator(':scope > .row-line .chevron').click()
+    const row = page.locator(`[data-tree-key="file:${notePath}"] > .row-line`)
+    const dialog = page.getByRole('dialog', { name: /删除|Delete/ })
+    const checkbox = dialog.getByRole('checkbox', { name: /同时删除关联附件|Also delete associated attachments/ })
+    const openDelete = async () => {
+      await row.click({ button: 'right' })
+      await page.locator('.tree-context-menu').getByRole('button', { name: /^(删除|Delete)(?:\s+(?:删除|Delete))?$/ }).click()
+      await expect(checkbox).not.toBeChecked()
+    }
+    await openDelete()
+    await checkbox.click()
+    await expect(dialog).toContainText(/仍被其他文档引用|still referenced by other notes/)
+    await dialog.getByRole('button', { name: /^(取消|Cancel)$/ }).click()
+    await expect(dialog).toHaveCount(0)
+    expect((await request.get(`/api/posts/${notePath}`)).ok()).toBe(true)
+    expect((await (await request.get('/api/attachments/trash')).json() as AttachmentTrashPage)
+      .items.some(item => item.path === image.path)).toBe(false)
+    await openDelete()
+    await checkbox.click()
+    const deletion = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/posts/${notePath}` && response.request().method() === 'DELETE')
+    await dialog.getByRole('button', { name: /^(确定|Confirm)$/ }).click()
+    const response = await deletion
+    expect(response.ok(), await response.text()).toBe(true)
+    expect(await response.json()).toMatchObject({ ok: true, attachments: { recycled: 1, retained: 0, failed: 0 } })
+    await expect(row).toHaveCount(0)
+    const trash = await (await request.get('/api/attachments/trash')).json() as AttachmentTrashPage
+    recycledId = trash.items.find(item => item.path === image.path)?.id
+    expect(recycledId).toBeTruthy()
+    expect((await request.post('/api/attachments/trash/restore', { data: { id: recycledId } })).ok()).toBe(true)
+    recycledId = undefined
+    expect(await (await request.get(`/api/markdown-resources?kind=image&path=${image.path}`)).body()).toEqual(PNG)
+  } finally {
+    if (recycledId) await request.post('/api/attachments/trash/restore', { data: { id: recycledId } }).catch(() => {})
+    await request.delete(`/api/posts/${notePath}`).catch(() => {})
+  }
+})

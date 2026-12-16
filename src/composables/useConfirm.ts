@@ -13,13 +13,21 @@ export interface ConfirmRequest {
   confirmLabel?: string
   cancelLabel?: string
   destructive?: boolean
-  resolve: (ok: boolean) => void
+  checkbox?: ConfirmCheckbox
+  resolve: (ok: boolean, checked?: boolean) => void
+}
+
+interface ConfirmCheckbox {
+  label: string
+  detail: string
+  accept: (checked: boolean) => void
 }
 
 export interface ConfirmOptions {
   confirmLabel?: string
   cancelLabel?: string
   destructive?: boolean
+  checkbox?: ConfirmCheckbox
 }
 
 export interface CancellableConfirm {
@@ -51,9 +59,10 @@ export function useConfirm() {
       message,
       detail,
       ...options,
-      resolve: (ok: boolean) => {
+      resolve: (ok: boolean, checked = false) => {
         if (settled) return
         settled = true
+        if (ok) options.checkbox?.accept(checked)
         resolveRequest(ok)
       },
     }]
@@ -63,11 +72,11 @@ export function useConfirm() {
   function confirm(message: string, detail?: string, options: ConfirmOptions = {}): Promise<boolean> {
     return confirmCancellable(message, detail, options).promise
   }
-  function answer(id: number, ok: boolean) {
+  function answer(id: number, ok: boolean, checked = false) {
     const req = queue.value.find((r) => r.id === id)
     if (!req) return
     queue.value = queue.value.filter((r) => r.id !== id)
-    req.resolve(ok)
+    req.resolve(ok, checked)
   }
   return { queue, confirm, confirmCancellable, answer }
 }

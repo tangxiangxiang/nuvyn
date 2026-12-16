@@ -70,6 +70,14 @@ See [Document Lifecycle Architecture](../architecture/document-lifecycle.md) for
 
 ## Note image trash
 
+When deleting a single Note, **Also delete associated attachments** is off by
+default. If selected, eligible managed images directly referenced by the saved
+Note move to the same Trash after the Note is deleted. Other current references
+and uncertain files are kept. This does not delete Board embeds, Diary files,
+external images, or arbitrary files. The scan checks saved references, not
+unsaved editors or all historical versions. The operation checks at most 100
+candidate images in one deletion; additional images remain in the library.
+
 Open Settings → Attachments, select a Note image and run **Check
 reference risks**. **Move to trash** is enabled only when the server can prove
 the file identity and reliable current scans find no references.

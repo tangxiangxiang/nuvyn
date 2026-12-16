@@ -19,6 +19,19 @@ export interface PostSummary {
   updatedReferences?: Array<{ path: string; raw: string; mtime: number }>
 }
 
+export const NOTE_DELETE_REVISION_HEADER = 'x-nuvyn-note-delete-revision'
+export const NOTE_DELETE_ATTACHMENTS_HEADER = 'x-nuvyn-note-delete-attachments'
+
+export interface NoteDeletePreview {
+  revision: string
+  hasAttachments: boolean
+}
+
+export interface NoteDeleteResult {
+  ok: true
+  attachments?: { recycled: number; retained: number; failed: number; unverified?: boolean }
+}
+
 export interface SavePostResult {
   ok: true
   raw: string
