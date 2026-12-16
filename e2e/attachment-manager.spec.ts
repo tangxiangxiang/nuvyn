@@ -404,8 +404,17 @@ for (const viewport of [
       await recordGeometry(`${viewport.label}: settings opened`)
       await openAttachmentSettings(page.locator('.settings-modal'))
       const searchInput = settings.locator('.attachment-toolbar input')
+      const rows = settings.locator('.attachment-resource-row')
+      const lastRow = rows.last()
+      async function waitForCurrentFirstPage() {
+        await expect(rows).toHaveCount(30)
+        await expect(lastRow).toHaveAccessibleName(filenames[29]!)
+        // The library keeps the previous page rendered but disables its rows
+        // until the new query commits. A full page can still contain 30 rows.
+        await expect(lastRow).toBeEnabled()
+      }
       await searchInput.fill(prefix)
-      await expect(settings.locator('.attachment-resource-row')).toHaveCount(30)
+      await waitForCurrentFirstPage()
       if (capture && viewport.label === 'desktop') await settings.screenshot({ path: testInfo.outputPath('attachment-library-dark.png') })
       if (capture && viewport.width === 375 && viewport.height === 600) {
         await settings.screenshot({ path: testInfo.outputPath('attachment-library-narrow.png') })
@@ -436,18 +445,17 @@ for (const viewport of [
 
       if (viewport.width === 375 && viewport.height === 600) {
         await searchInput.fill(filenames[0]!)
-        await expect(settings.locator('.attachment-resource-row')).toHaveCount(1)
+        await expect(rows).toHaveCount(1)
         await searchInput.fill(prefix)
-        await expect(settings.locator('.attachment-resource-row')).toHaveCount(30)
+        await waitForCurrentFirstPage()
         await settings.getByRole('button', { name: /^(筛选|Filters)$/ }).click()
         await settings.locator('.attachment-toolbar').nth(1).locator('.n-select').first().click()
         const fileTypeOption = page.getByText(/^(?:文件|File)$/)
         await expect(fileTypeOption).toBeVisible()
         await fileTypeOption.click()
-        await expect(settings.locator('.attachment-resource-row')).toHaveCount(30)
+        await waitForCurrentFirstPage()
       }
 
-      const lastRow = settings.locator('.attachment-resource-row').last()
       await lastRow.scrollIntoViewIfNeeded()
       await expect(lastRow).toBeVisible()
       const lastRowReachable = await lastRow.evaluate((element) => {
