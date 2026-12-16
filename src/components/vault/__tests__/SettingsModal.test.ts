@@ -445,7 +445,7 @@ describe('SettingsModal', () => {
     const wrapper = mountSettings({ startOnGeneral: true })
     await flushPromises()
     const labels = (selector: string) => Array.from(document.body.querySelectorAll(selector), el => el.textContent?.trim())
-    expect(labels('.settings-category-list button')).toEqual(['通用', '外观', '快捷键', 'AI', '笔记', '日程', '账本', '附件管理', '回收站', '数据与维护'])
+    expect(labels('.settings-category-list button')).toEqual(['通用', '外观', '快捷键', 'AI', '笔记', '日程', '账本', '白板', '附件管理', '数据与维护'])
     expect(labels('.settings-nav [aria-current]')).toEqual(['通用'])
     expect(labels('.settings-subnav button')).toEqual([])
     findButton('AI').click()
