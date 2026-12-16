@@ -5,6 +5,10 @@ import os from 'node:os'
 import path from 'node:path'
 import app from '../index.js'
 import { __setDbForTesting } from '../db.js'
+import * as database from '../db.js'
+import { createAssetService } from '../assets/service.js'
+import { CURRENT_BOARD_SCENE_VERSION } from '../../shared/boardProtocol.js'
+import { BOARD_ATTACHMENT_QUARANTINE_PATH, type AttachmentCleanupPreview } from '../../shared/attachmentProtocol.js'
 import { CONTENT_DIR, setContentDir } from '../paths.js'
 import { __setAttachmentCatalogForTesting, __setAttachmentReferenceIndexForRoutesTesting } from '../attachments/routes.js'
 import { AttachmentCatalog, type AttachmentCatalogAdapter } from '../attachments/catalog.js'
@@ -57,6 +61,90 @@ describe('Attachment Manager API', () => {
   async function jsonRequest(route: string, data: unknown): Promise<Response> {
     return app.fetch(authenticatedRequest(auth, route, { method: 'POST', origin: auth.runtime.config.publicOrigin, body: data }))
   }
+  async function boardImage(): Promise<{ id: string; bytes: Buffer }> {
+    const id = randomUUID()
+    const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+    await createAssetService(db).persistAsset({ assetId: id, mimeType: 'image/png', data: bytes })
+    return { id, bytes }
+  }
+
+  async function boardPreview(id: string): Promise<AttachmentCleanupPreview> {
+    const response = await jsonRequest('/api/attachments/cleanup-preview', { resource: { kind: 'asset', id } })
+    expect(response.status, await response.clone().text()).toBe(200)
+    return response.json()
+  }
+
+  it('moves an orphaned Board image into the existing Trash without breaking its saved binary URL, then restores it', async () => {
+    const data = vi.spyOn(database, 'getDataDir').mockReturnValue(path.join(root, 'data'))
+    try {
+      const { id, bytes } = await boardImage()
+      const catalog = () => app.fetch(authenticatedRequest(auth, '/api/attachments?workspace=board')).then(r => r.json())
+      expect(await catalog()).toMatchObject({ total: 1 })
+      const preview = await boardPreview(id)
+      expect(preview).toMatchObject({ quarantineAllowed: true, deletionAllowed: false })
+      const replaced = await jsonRequest(BOARD_ATTACHMENT_QUARANTINE_PATH, { token: preview.quarantineToken + 'x' })
+      expect(replaced.status).toBe(409)
+      const recycled = await jsonRequest(BOARD_ATTACHMENT_QUARANTINE_PATH, { token: preview.quarantineToken })
+      expect(recycled.status, await recycled.clone().text()).toBe(200)
+      expect(await catalog()).toMatchObject({ total: 0 })
+      const trash = new AttachmentTrash(db, root)
+      expect(trash.list(id, 0, 1)).toMatchObject({ total: 1, knownBytes: bytes.length, items: [{ kind: 'board-asset', resourceId: id }] })
+      const held = await createAssetService(db).tryClaimUnreferencedAssetForDeletion(id)
+      expect(held.claimed).toBe(false)
+      const historical = await app.fetch(authenticatedRequest(auth, `/api/assets/${id}/preview`))
+      expect(historical.ok).toBe(true)
+      expect(Buffer.from(await historical.arrayBuffer())).toEqual(bytes)
+      const committed = trash.list().items[0]!
+      expect((await jsonRequest('/api/attachments/trash/restore', { id: committed.id })).status).toBe(200)
+      expect(trash.list().total).toBe(0)
+      expect(await catalog()).toMatchObject({ total: 1 })
+      expect((await jsonRequest(BOARD_ATTACHMENT_QUARANTINE_PATH, { token: preview.quarantineToken })).status).toBe(409)
+      expect(await createAssetService(db).readAssetBinary(id)).toEqual(bytes)
+    } finally { data.mockRestore() }
+  })
+
+  it('keeps Board images with live or trashed Board ownership and a Note link added after preview', async () => {
+    const data = vi.spyOn(database, 'getDataDir').mockReturnValue(path.join(root, 'data'))
+    try {
+      const { id } = await boardImage()
+      const { id: linked } = await boardImage()
+      const boardResponse = await jsonRequest('/api/board', { title: 'Reference owner' })
+      expect(boardResponse.status).toBe(201)
+      const { metadata: { id: boardId } } = await boardResponse.json()
+      const scene = authenticatedRequest(auth, `/api/board/${boardId}/scene`, {
+        method: 'PUT', origin: auth.runtime.config.publicOrigin, body: {
+          engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, expectedRevision: 0,
+          scene: {
+            engineData: { elements: [{ id: 'e', type: 'image', fileId: 'file', isDeleted: false }], fileMap: { file: id } },
+            persistentAppState: {}, assetRefs: [id],
+          },
+        },
+      })
+      const saved = await app.fetch(scene)
+      expect(saved.status, await saved.text()).toBe(200)
+      expect(await boardPreview(id)).toMatchObject({ quarantineAllowed: false, quarantineReason: 'in-use' })
+      const deleted = await app.fetch(authenticatedRequest(auth, `/api/board/${boardId}`, { method: 'DELETE', origin: auth.runtime.config.publicOrigin }))
+      expect(deleted.ok).toBe(true)
+      expect(await boardPreview(id)).toMatchObject({ quarantineAllowed: false, quarantineReason: 'in-use' })
+      const pending = await boardPreview(linked)
+      expect(pending.quarantineAllowed).toBe(true)
+      await fs.writeFile(path.join(root, 'inbox/late-link.md'), `[Referenced attachment](/api/assets/${linked}/preview)`)
+      const reject = await jsonRequest(BOARD_ATTACHMENT_QUARANTINE_PATH, { token: pending.quarantineToken })
+      expect(reject.status, await reject.clone().text()).toBe(409)
+      expect(await reject.json()).toMatchObject({ code: 'ATTACHMENT_TRASH_IN_USE' })
+      expect(new AttachmentTrash(db, root).list().total).toBe(0)
+    } finally { data.mockRestore() }
+  })
+
+  it('does not offer Board image recycling when the saved Note scan is incomplete', async () => {
+    const data = vi.spyOn(database, 'getDataDir').mockReturnValue(path.join(root, 'data'))
+    try {
+      const { id } = await boardImage()
+      await fs.writeFile(path.join(root, 'inbox/missing-include.md'), '<!--@include: ./missing.md-->')
+      expect(await boardPreview(id)).toMatchObject({ quarantineAllowed: false, quarantineReason: 'index-unverified' })
+    } finally { data.mockRestore() }
+  })
+
   const noteRoute = '/api/posts/inbox/to-delete'
 
   async function writeNote(raw: string): Promise<void> {

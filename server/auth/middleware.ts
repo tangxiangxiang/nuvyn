@@ -8,7 +8,7 @@ import { getCookie } from 'hono/cookie'
 import type { MiddlewareHandler } from 'hono'
 import { checkCsrfHeaders, checkJsonContentType, isUnsafeMethod } from './csrf.js'
 import { getAuthRuntime } from './runtime.js'
-import { isBrowserResetControl, isBrowserRestoreConfirmation, isDataRepairPreparation, isNoteAttachmentCleanup, isOnlineExportControl } from '../migration/barrier.js'
+import { isBoardAttachmentQuarantine, isBrowserResetControl, isBrowserRestoreConfirmation, isDataRepairPreparation, isNoteAttachmentCleanup, isOnlineExportControl } from '../migration/barrier.js'
 import { selectSessionToken } from './session.js'
 
 const PUBLIC_ENDPOINTS = new Set([
@@ -70,6 +70,7 @@ export const authBoundary: MiddlewareHandler = async (c, next) => {
   const method = c.req.method.toUpperCase()
   const readOnlyAuth = isOnlineExportControl(method, c.req.path) || isBrowserRestoreConfirmation(method, c.req.path)
     || isBrowserResetControl(method, c.req.path) || isDataRepairPreparation(method, c.req.path)
+    || isBoardAttachmentQuarantine(method, c.req.path)
     || isNoteAttachmentCleanup(method, c.req.path, c.req.header(NOTE_DELETE_ATTACHMENTS_HEADER))
   const runtime = getAuthRuntime()
   if (runtime) c.header(NUVYN_INSTANCE_GENERATION_HEADER, runtime.instanceGeneration)

@@ -15,9 +15,14 @@ import {
   attachmentResourceStableKey,
   type AttachmentReferenceIndex,
 } from './references.js'
-import { ATTACHMENT_SORTS, ATTACHMENT_WORKSPACES, type AttachmentResourceKey, type AttachmentSort, type AttachmentWorkspace } from '../../shared/attachmentProtocol.js'
+import { BOARD_ATTACHMENT_QUARANTINE_PATH, ATTACHMENT_SORTS, ATTACHMENT_WORKSPACES, type AttachmentResourceKey, type AttachmentSort, type AttachmentWorkspace } from '../../shared/attachmentProtocol.js'
 import { listAttachmentOperations } from './audit.js'
 import { AttachmentTrash } from './trash.js'
+import { BOARD_TRASH_ID_PREFIX, previewBoardTrash, quarantineBoardImage, restoreBoardImage } from './boardTrash.js'
+import { instanceWriteBarrier } from '../migration/barrier.js'
+import { MigrationError } from '../migration/errors.js'
+import { getAuthRuntime } from '../auth/runtime.js'
+import { findSessionById } from '../auth/session.js'
 import { managedNoteImage } from './managedNoteImage.js'
 import { pendingNoteImportFence } from '../noteImportJournalRead.js'
 import { withOwnedVaultSubstep, withVaultMutation } from '../vaultMutation.js'
@@ -284,11 +289,38 @@ export function createAttachmentRoutes(
     } catch (error) { return apiErrorResponse(c, error, { code: 'ATTACHMENT_TRASH_FAILED', message: 'Image could not be recycled. Refresh and try again.' }) }
   })
 
+  routes.post(BOARD_ATTACHMENT_QUARANTINE_PATH.slice('/api/attachments'.length), async (c) => {
+    try {
+      const sessionId = session(c)
+      const auth = getAuthRuntime()
+      const { token } = await readReferenceRequest(c.req.raw)
+      const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(45_000)])
+      instanceWriteBarrier.requireOpenAdmission()
+      await instanceWriteBarrier.freeze(signal, () => withVaultMutation(CONTENT_DIR, async () => {
+        signal.throwIfAborted()
+        if (!auth || getAuthRuntime() !== auth || findSessionById(auth.db, sessionId).status !== 'valid') {
+          throw new ApiRequestError('auth-session-required', 401, 'Owner session required.')
+        }
+        await quarantineBoardImage(getDb(), resolveIndex(), token, sessionId, CONTENT_DIR, signal)
+        resolveCatalog().invalidate()
+        resolveIndex().invalidate()
+      }))
+      return c.json({ recycled: true })
+    } catch (error) {
+      if (error instanceof MigrationError) return c.json({ code: error.code, error: 'Instance maintenance is in progress.' }, 503)
+      return apiErrorResponse(c, error, { code: 'ATTACHMENT_TRASH_FAILED', message: 'Image could not be recycled. Refresh and try again.' })
+    }
+  })
+
   routes.post('/trash/restore', async (c) => {
     try {
       session(c)
       const input = await readReferenceRequest(c.req.raw)
-      await trash().restore(input.id as string)
+      if (typeof input.id === 'string' && input.id.startsWith(BOARD_TRASH_ID_PREFIX)) {
+        await withVaultMutation(CONTENT_DIR, async () => restoreBoardImage(getDb(), input.id as string))
+      } else {
+        await trash().restore(input.id as string)
+      }
       resolveCatalog().invalidate()
       resolveIndex().invalidate()
       return c.json({ restored: true })
@@ -413,6 +445,7 @@ export function createAttachmentRoutes(
       const notFound = () => new ApiRequestError('ATTACHMENT_RESOURCE_NOT_FOUND', 404, 'Attachment resource is unavailable')
       if (!await index.hasResource(resource)) throw notFound()
       const result = await withVaultMutation(CONTENT_DIR, async () => {
+        if (resource.kind === 'asset') return previewBoardTrash(getDb(), index, resource.id, sessionId, CONTENT_DIR)
         const bin = trash()
         await bin.reconcile()
         if (!managedImage) {

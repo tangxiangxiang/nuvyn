@@ -1,3 +1,5 @@
+import { BOARD_TRASH_ID_PREFIX, BOARD_TRASH_OWNER, BOARD_TRASH_PURPOSE, restoreBoardImage } from '../attachments/boardTrash.js'
+import { listBoardAssetCatalog } from '../attachments/adapters/boardAssets.js'
 import { enrollStoragePairing, inspectStoragePairing } from '../migration/pairing.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
@@ -416,6 +418,17 @@ describe('Instance Migration Phase 1A', () => {
   it('exports and restores a referenced recycled board, its scene revision and retained assets', async () => {
     const f = await recycledBoardFixture(true)
     const { boardId, sceneImage, thumbnail, deletedAt, scene, assets } = f
+    const retainedImage = randomUUID()
+    const holder = randomUUID()
+    const retainedBytes = Buffer.from('recycled Board image fixture')
+    const sourceDb = new Database(f.filename)
+    try {
+      await writeFile(path.join(f.source.data, 'assets', retainedImage), retainedBytes)
+      sourceDb.prepare('INSERT INTO assets (id,mime_type,byte_size,sha256,storage_key,created_at) VALUES (?,?,?,?,?,1)')
+        .run(retainedImage, 'image/png', retainedBytes.length, sha(retainedBytes), retainedImage)
+      sourceDb.prepare('INSERT INTO asset_references (asset_id,owner_type,owner_id,purpose,created_at) VALUES (?,?,?,?,?)')
+        .run(retainedImage, BOARD_TRASH_OWNER, holder, BOARD_TRASH_PURPOSE, deletedAt)
+    } finally { sourceDb.close() }
     const manifest = await exportPackage({ ...f, password, signal })
     expect(manifest.schemaVersion).toBe(SCHEMA_VERSION)
     const restored = await stageRestorePackage(f.output, f.workspace, password, signal, {})
@@ -426,6 +439,10 @@ describe('Instance Migration Phase 1A', () => {
       expect(stagedDb.prepare('SELECT purpose,asset_id FROM asset_references WHERE owner_id = ? ORDER BY purpose').all(boardId))
         .toEqual([{ purpose: 'scene', asset_id: sceneImage }, { purpose: 'thumbnail', asset_id: thumbnail }])
       for (const [id, bytes] of assets) expect(await readFile(path.join(data, 'assets', id))).toEqual(bytes)
+      expect(await readFile(path.join(data, 'assets', retainedImage))).toEqual(retainedBytes)
+      expect(listBoardAssetCatalog(stagedDb)).not.toContainEqual(expect.objectContaining({ key: { kind: 'asset', id: retainedImage } }))
+      restoreBoardImage(stagedDb, BOARD_TRASH_ID_PREFIX + holder)
+      expect(listBoardAssetCatalog(stagedDb)).toContainEqual(expect.objectContaining({ key: { kind: 'asset', id: retainedImage } }))
       const boards = new SqliteBoardRepository(stagedDb)
       expect(boards.getBoard(boardId)).toBeNull()
       expect(boards.restoreTrashedBoard(boardId, deletedAt)).toMatchObject({ id: boardId, thumbnailAssetId: thumbnail })

@@ -1,6 +1,7 @@
 import type { Database as DatabaseT } from 'better-sqlite3'
 import type { ManagedAttachment } from '../../../shared/attachmentProtocol.js'
 import { isBoardAssetMimeType } from '../../../shared/assetProtocol.js'
+import { BOARD_TRASH_OWNER, BOARD_TRASH_PURPOSE } from '../boardTrash.js'
 
 interface BoardAssetCatalogRow {
   id: string
@@ -21,9 +22,13 @@ export function listBoardAssetCatalog(db: DatabaseT): ManagedAttachment[] {
       COUNT(asset_references.asset_id) AS reference_count
     FROM assets
     LEFT JOIN asset_references ON asset_references.asset_id = assets.id
+    WHERE NOT EXISTS (
+      SELECT 1 FROM asset_references AS retained
+      WHERE retained.asset_id = assets.id AND retained.owner_type = ? AND retained.purpose = ?
+    )
     GROUP BY assets.id
     ORDER BY assets.created_at DESC, assets.id ASC
-  `).all() as BoardAssetCatalogRow[]
+  `).all(BOARD_TRASH_OWNER, BOARD_TRASH_PURPOSE) as BoardAssetCatalogRow[]
 
   return rows.map((row) => {
     const mimeType = isBoardAssetMimeType(row.mime_type) ? row.mime_type : null

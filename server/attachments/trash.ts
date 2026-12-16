@@ -13,6 +13,7 @@ import { captureDurableDirectoryIdentity, matchesDurableDirectoryIdentity } from
 import { isWindowsDirectorySyncUnsupported } from '../durableDirectorySync.js'
 import { recordAttachmentOperation, attachmentFailureCategory } from './audit.js'
 import { managedNoteImage } from './managedNoteImage.js'
+import { BOARD_TRASH_ID_PREFIX, BOARD_TRASH_OWNER, BOARD_TRASH_PURPOSE } from './boardTrash.js'
 import { attachmentVaultKey } from './storageIdentity.js'
 
 export const ATTACHMENT_TRASH_DIRECTORY = '.nuvyn/attachment-trash'
@@ -163,7 +164,8 @@ function trashPath(row: TrashRow): string {
   return `${ATTACHMENT_TRASH_DIRECTORY}/${row.id}${path.posix.extname(row.path)}`
 }
 
-function publicRow(row: TrashRow): AttachmentTrashItem {
+type TrashDisplayRow = Pick<TrashRow, 'id' | 'path' | 'resource_id' | 'mime_type' | 'byte_size' | 'sha256' | 'recycled_at' | 'state'>
+function publicRow(row: TrashDisplayRow): AttachmentTrashItem {
   if (row.state === 'restored') unavailable()
   return { id: row.id, path: row.path, resourceId: row.resource_id, mimeType: row.mime_type,
     byteSize: row.byte_size, sha256: row.sha256, recycledAt: row.recycled_at, state: row.state }
@@ -346,12 +348,27 @@ export class AttachmentTrash {
   }
 
   list(search = '', offset = 0, limit = 30): AttachmentTrashPage {
-    const filter = "vault_key = ? AND state != 'restored'"
-    const stats = this.db.prepare(`SELECT count(*) AS total, coalesce(sum(byte_size), 0) AS bytes FROM attachment_trash WHERE ${filter}`).get(attachmentVaultKey(this.root)) as { total: number; bytes: number }
-    const pattern = `%${search.replace(/[\\%_]/gu, '\\$&')}%`
-    const total = this.db.prepare(`SELECT count(*) AS total FROM attachment_trash WHERE ${filter} AND path LIKE ? ESCAPE '\\'`).get(attachmentVaultKey(this.root), pattern) as { total: number }
-    const rows = this.db.prepare(`SELECT * FROM attachment_trash WHERE ${filter} AND path LIKE ? ESCAPE '\\' ORDER BY recycled_at DESC, id LIMIT ? OFFSET ?`).all(attachmentVaultKey(this.root), pattern, limit, offset) as TrashRow[]
-    return { items: rows.map(publicRow), total: total.total, knownBytes: stats.bytes, offset, limit }
+    const combined = `
+      WITH recycled AS (
+        SELECT id, path, resource_id, mime_type, byte_size, sha256, recycled_at, state, NULL AS kind
+        FROM attachment_trash WHERE vault_key = @vaultKey AND state != 'restored'
+        UNION ALL
+        SELECT @prefix || ar.owner_id, a.id, a.id, a.mime_type, a.byte_size, a.sha256, ar.created_at, 'trashed', 'board-asset'
+        FROM asset_references ar JOIN assets a ON a.id = ar.asset_id
+        WHERE ar.owner_type = @owner AND ar.purpose = @purpose
+      )
+    `
+    const parameters = {
+      vaultKey: attachmentVaultKey(this.root), prefix: BOARD_TRASH_ID_PREFIX,
+      owner: BOARD_TRASH_OWNER, purpose: BOARD_TRASH_PURPOSE,
+      pattern: `%${search.replace(/[\\%_]/gu, '\\$&')}%`, limit, offset,
+    }
+    const stats = this.db.prepare(`${combined} SELECT coalesce(sum(byte_size), 0) AS bytes FROM recycled`).get(parameters) as { bytes: number }
+    const filter = "path LIKE @pattern ESCAPE '\\'"
+    const total = this.db.prepare(`${combined} SELECT count(*) AS total FROM recycled WHERE ${filter}`).get(parameters) as { total: number }
+    const rows = this.db.prepare(`${combined} SELECT * FROM recycled WHERE ${filter} ORDER BY recycled_at DESC, id LIMIT @limit OFFSET @offset`).all(parameters) as Array<TrashDisplayRow & { kind: 'board-asset' | null }>
+    return { items: rows.map(row => row.kind ? { ...publicRow(row), kind: row.kind } : publicRow(row)),
+      total: total.total, knownBytes: stats.bytes, offset, limit }
   }
 
   async read(resourcePath: string): Promise<Buffer | null> {

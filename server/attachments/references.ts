@@ -65,7 +65,7 @@ interface NoteFingerprint {
 interface NoteReferenceSnapshot {
   referencesByResource: Map<string, AttachmentReference[]>
   boardEmbedsByBoard: Map<string, AttachmentReference[]>
-  potentialHtmlAssetImages: Set<string>
+  potentialBoardAssetIds: Set<string>
   potentialManagedImageIds: Set<string>
   titles: Map<string, string>
   fingerprints: Map<string, NoteFingerprint>
@@ -644,7 +644,7 @@ export class AttachmentReferenceIndex {
   protectedBoardAssetIds(): Set<string> | null {
     const snapshot = this.snapshot
     if (!snapshot || this.isSnapshotStale() || snapshot.coverage !== 'complete') return null
-    const ids = new Set(snapshot.potentialHtmlAssetImages)
+    const ids = new Set(snapshot.potentialBoardAssetIds)
     for (const key of snapshot.referencesByResource.keys()) {
       if (key.startsWith('asset:')) ids.add(key.slice('asset:'.length))
     }
@@ -702,7 +702,7 @@ export class AttachmentReferenceIndex {
       for (const assetId of thumbnailAssets) {
         const key = `asset:${assetId}`
         if (!otherUses.has(assetId) && !snapshot.referencesByResource.has(key)
-          && !snapshot.potentialHtmlAssetImages.has(assetId)) hidden.add(key)
+          && !snapshot.potentialBoardAssetIds.has(assetId)) hidden.add(key)
       }
     }
 
@@ -899,7 +899,7 @@ export class AttachmentReferenceIndex {
     let scannedNotes = 0
     const referencesByResource = new Map<string, AttachmentReference[]>()
     const boardEmbedsByBoard = new Map<string, AttachmentReference[]>()
-    const potentialHtmlAssetImages = new Set<string>()
+    const potentialBoardAssetIds = new Set<string>()
     const potentialManagedImageIds = new Set<string>()
     const protectPossibleImage = (source: string) => {
       // Links and raw HTML are not displayed as verified image edges. Keep
@@ -1040,10 +1040,9 @@ export class AttachmentReferenceIndex {
       fingerprints.set(notePath, fingerprint)
       scannedNotes += 1
 
-      // Avoid an extra MarkdownIt expansion pass for ordinary notes. Every
-      // supported image or resource directive necessarily contains one of
-      // these marker characters, so this is only a safe negative fast path.
-      if (!raw.includes('!') && !raw.includes('<<<') && !raw.includes('<!--@include:')) return
+      // A plain Note can still link a managed image without embedding it.
+      // Only skip parsing when there can be neither a link nor a directive.
+      if (!raw.includes('!') && !raw.includes('[') && !raw.includes('<') && !raw.includes('/api/assets/')) return
 
       let frontmatterLineOffset = 0
       let markdownBody = raw
@@ -1115,17 +1114,23 @@ export class AttachmentReferenceIndex {
             : token.children?.filter(child => child.type === 'html_inline') ?? []
           for (const raw of html) {
             protectPossibleImage(raw.content)
-            for (const match of mdParser.utils.unescapeAll(raw.content).matchAll(/\/api\/assets\/([0-9a-f-]{36})(?![0-9a-f-])/giu)) {
-              if (isAssetId(match[1]) && !potentialHtmlAssetImages.has(match[1])) {
+            for (const match of mdParser.utils.unescapeAll(raw.content).matchAll(/\/api\/assets\/([0-9a-f%-]+)/giu)) {
+              const id = parseNoteBoardAssetImage(match[0], allowedOrigins)
+              if (id && !potentialBoardAssetIds.has(id)) {
                 if (!reserveReference()) return
-                potentialHtmlAssetImages.add(match[1])
+                potentialBoardAssetIds.add(id)
               }
             }
           }
           if (token.type !== 'inline' || !token.children || !token.map) continue
           const ownership = findMarkdownInlineSourceOwnership(token.content, token.children, parserHelpers)
           for (const [childIndex, child] of token.children.entries()) {
-            if (child.type === 'link_open') protectPossibleImage(child.attrGet('href') ?? '')
+            if (child.type === 'link_open') {
+              const href = child.attrGet('href') ?? ''
+              protectPossibleImage(href)
+              const assetId = parseNoteBoardAssetImage(href, allowedOrigins)
+              if (assetId && !potentialBoardAssetIds.has(assetId) && reserveReference()) potentialBoardAssetIds.add(assetId)
+            }
             if (child.type !== 'image') continue
             if (signal.aborted) throw new Error('operation aborted')
             if (Date.now() - startedAt > this.options.maxDurationMs) {
@@ -1236,7 +1241,7 @@ export class AttachmentReferenceIndex {
     const snapshot: NoteReferenceSnapshot = {
       referencesByResource,
       boardEmbedsByBoard,
-      potentialHtmlAssetImages,
+      potentialBoardAssetIds,
       potentialManagedImageIds,
       titles,
       fingerprints,

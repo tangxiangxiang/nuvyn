@@ -25,7 +25,8 @@ let searchTimer: ReturnType<typeof setTimeout> | undefined
 const selected = computed(() => page.value?.items.find((item) => item.id === selectedId.value))
 
 function previewItem(item: AttachmentTrashItem): ManagedAttachment {
-  return { key: { kind: 'vault-file', path: item.path }, source: 'vault-file', type: 'image',
+  const key = item.kind === 'board-asset' ? { kind: 'asset', id: item.resourceId } as const : { kind: 'vault-file', path: item.path } as const
+  return { key, source: item.kind === 'board-asset' ? 'board-asset' : 'vault-file', type: 'image',
     displayName: item.path.split('/').at(-1) ?? item.path, mimeType: item.mimeType, byteSize: item.byteSize,
     createdAt: null, modifiedAt: item.recycledAt, referenceStatus: 'unknown' }
 }

@@ -170,3 +170,44 @@ test('Note deletion only recycles associated images after explicit opt-in', asyn
     await request.delete(`/api/posts/${notePath}`).catch(() => {})
   }
 })
+
+test('orphaned Board image can be recycled and restored without changing its historical URL', async ({ page, request }) => {
+  const assetId = randomUUID()
+  const url = `/api/assets/${assetId}`
+  const uploaded = await request.put(url, { headers: { 'Content-Type': 'image/png' }, data: PNG })
+  expect(uploaded.status(), await uploaded.text()).toBe(200)
+  let recycledId: string | undefined
+  try {
+    await gotoVaultReady(page)
+    await page.locator('[data-testid="account-button"]').click()
+    await page.locator('[data-testid="account-settings"]').click()
+    const settings = page.locator('.settings-modal')
+    await openAttachmentSettings(settings)
+    await settings.locator('.attachment-toolbar input').fill(assetId)
+    const resource = settings.locator('.attachment-resource-row')
+    await expect(resource).toHaveCount(1)
+    await resource.click()
+    await page.locator('.attachment-preview-dialog').getByRole('button', { name: /移入回收站|Move to trash/ }).click()
+    await page.locator('.n-dialog[role="dialog"]').getByRole('button', { name: /移入回收站|Move to trash/ }).click()
+    await expect(resource).toHaveCount(0)
+    const trash = await (await request.get('/api/attachments/trash')).json() as AttachmentTrashPage
+    const item = trash.items.find(entry => entry.resourceId === assetId)
+    expect(item).toMatchObject({ kind: 'board-asset', state: 'trashed' })
+    recycledId = item?.id
+    const historical = await request.get(`${url}/preview`)
+    expect(historical.ok()).toBe(true)
+    expect(await historical.body()).toEqual(PNG)
+    await settings.getByRole('button', { name: /^(回收站|Trash)$/ }).click()
+    await settings.locator('.attachment-trash input').fill(assetId)
+    await settings.locator('.trash-list button').filter({ hasText: assetId }).click()
+    await expect(page.locator('.trash-detail img')).toBeVisible()
+    await page.locator('.trash-detail').getByRole('button', { name: /^(恢复|Restore)$/ }).click()
+    await expect(settings.locator('.trash-list button').filter({ hasText: assetId })).toHaveCount(0)
+    recycledId = undefined
+    await settings.getByRole('button', { name: /^(活动附件|Active attachments)$/ }).click()
+    await expect(resource).toHaveCount(1)
+  } finally {
+    if (recycledId) await request.post('/api/attachments/trash/restore', { data: { id: recycledId } }).catch(() => {})
+    await request.delete(`${url}/unreferenced`).catch(() => {})
+  }
+})

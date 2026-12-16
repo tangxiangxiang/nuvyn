@@ -7,7 +7,7 @@ import { useI18n } from '../../composables/useI18n'
 import { useToast } from '../../composables/useToast'
 
 export function canRecycleAttachment(item: ManagedAttachment): boolean {
-  return item.key.kind === 'vault-file' && Boolean(managedNoteImage(item.key.path))
+  return item.key.kind === 'asset' || (item.key.kind === 'vault-file' && Boolean(managedNoteImage(item.key.path)))
 }
 
 export function isMissingAttachmentError(error: unknown): boolean {
@@ -97,7 +97,14 @@ export function useAttachmentCleanup(
             : await previewAttachmentCleanup(entry.item.key, controller.signal)
           if (disposed || controller.signal.aborted) return
           if (!preview.quarantineAllowed || !preview.quarantineToken) { blocked++; continue }
-          await quarantineAttachment(preview.quarantineToken)
+          if (entry.item.key.kind === 'asset') {
+            if (!entry.preview.quarantineGeneration || preview.quarantineGeneration !== entry.preview.quarantineGeneration) {
+              blocked++
+              if (items.length === 1) singleFailure = 'identity-changed'
+              continue
+            }
+            await quarantineAttachment(preview.quarantineToken, 'asset')
+          } else await quarantineAttachment(preview.quarantineToken)
         } catch (cause) {
           blocked++
           if (items.length !== 1 || !cause || typeof cause !== 'object' || !('code' in cause)) continue

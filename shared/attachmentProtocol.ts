@@ -139,6 +139,8 @@ export interface AttachmentCleanupPreview {
   deletionAllowed: false
   quarantineAllowed?: boolean
   quarantineToken?: string
+  /** Opaque identity retained across Board preflights in a batch. */
+  quarantineGeneration?: string
   quarantineReason?: 'unsupported' | 'in-use' | 'identity-unverified' | 'index-unverified' | 'index-refresh-failed' | AttachmentStorageBlockReason
   snapshotId: string | null
   checkedAt: number
@@ -228,7 +230,10 @@ export type AttachmentAuditOperation =
   | 'board-import-from-vault-image'
   | 'board-reuse-asset'
 
+export const BOARD_ATTACHMENT_QUARANTINE_PATH = '/api/attachments/board-quarantine'
+
 export interface AttachmentTrashItem {
+  kind?: 'board-asset'
   id: string
   path: string
   resourceId: string

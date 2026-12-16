@@ -1,5 +1,6 @@
 import { authFetch } from './auth-session'
 import { jsonOrThrow } from './api'
+import { BOARD_ATTACHMENT_QUARANTINE_PATH } from '../../shared/attachmentProtocol'
 import type {
   AttachmentIndexStatus,
   AttachmentListQuery,
@@ -16,8 +17,8 @@ export async function listAttachmentTrash(search = '', offset = 0, signal?: Abor
   return jsonOrThrow(await authFetch(`/api/attachments/trash?${new URLSearchParams({ search, offset: String(offset), limit: '30' })}`, { signal }))
 }
 
-export async function quarantineAttachment(token: string): Promise<void> {
-  await jsonOrThrow(await authFetch('/api/attachments/quarantine', {
+export async function quarantineAttachment(token: string, kind?: AttachmentResourceKey['kind']): Promise<void> {
+  await jsonOrThrow(await authFetch(kind === 'asset' ? BOARD_ATTACHMENT_QUARANTINE_PATH : '/api/attachments/quarantine', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
   }))
 }
