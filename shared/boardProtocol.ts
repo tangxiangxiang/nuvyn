@@ -34,6 +34,8 @@ export interface TrashedBoard extends BoardMetadata {
   deletedAt: number
 }
 
+export type BoardTrashKey = Pick<TrashedBoard, 'id' | 'deletedAt'>
+
 export interface BoardFolder {
   id: string
   name: string

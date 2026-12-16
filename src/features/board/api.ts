@@ -1,6 +1,6 @@
 import { authFetch } from '../../lib/auth-session'
 import { jsonOrThrow } from '../../lib/api'
-import type { BoardFolderSummary, BoardMetadata, BoardScene, BoardSceneRecord } from '../../../shared/boardProtocol'
+import type { BoardFolderSummary, BoardMetadata, BoardScene, BoardSceneRecord, BoardTrashKey } from '../../../shared/boardProtocol'
 import type { BoardSearchResponse } from '../../../shared/boardSearchProtocol'
 import type { BoardMaterial } from '../../../shared/boardMaterialProtocol'
 
@@ -127,9 +127,9 @@ export async function listTrashedBoards(signal?: AbortSignal): Promise<TrashedBo
   }
 }
 
-async function mutateBoardTrash(path: string, method: 'POST' | 'DELETE'): Promise<{ cleanupPending: boolean }> {
+async function mutateBoardTrash(path: string, method: 'POST' | 'DELETE', body: { expectedDeletedAt: number } | { boards: readonly BoardTrashKey[] }): Promise<{ cleanupPending: boolean }> {
   try {
-    const response = await authFetch(path, { method })
+    const response = await authFetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     if (!response.ok) await readJson<never>(response)
     return { cleanupPending: response.status === 202 }
   } catch (error) {
@@ -137,16 +137,16 @@ async function mutateBoardTrash(path: string, method: 'POST' | 'DELETE'): Promis
   }
 }
 
-export async function restoreTrashedBoard(boardId: string): Promise<void> {
-  await mutateBoardTrash(`/api/board/trash/${encodeURIComponent(boardId)}/restore`, 'POST')
+export async function restoreTrashedBoard(boardId: string, expectedDeletedAt: number): Promise<void> {
+  await mutateBoardTrash(`/api/board/trash/${encodeURIComponent(boardId)}/restore`, 'POST', { expectedDeletedAt })
 }
 
-export function purgeTrashedBoard(boardId: string): Promise<{ cleanupPending: boolean }> {
-  return mutateBoardTrash(`/api/board/trash/${encodeURIComponent(boardId)}`, 'DELETE')
+export function purgeTrashedBoard(boardId: string, expectedDeletedAt: number): Promise<{ cleanupPending: boolean }> {
+  return mutateBoardTrash(`/api/board/trash/${encodeURIComponent(boardId)}`, 'DELETE', { expectedDeletedAt })
 }
 
-export function emptyBoardTrash(): Promise<{ cleanupPending: boolean }> {
-  return mutateBoardTrash('/api/board/trash', 'DELETE')
+export function emptyBoardTrash(boards: readonly BoardTrashKey[]): Promise<{ cleanupPending: boolean }> {
+  return mutateBoardTrash('/api/board/trash', 'DELETE', { boards })
 }
 
 export async function searchBoardContent(

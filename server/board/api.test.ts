@@ -8,6 +8,7 @@ import app from '../index.js'
 import { applyMigrations } from '../db.js'
 import { __setDurableArtifactTestHooksForTesting } from '../durableCreateOnlyFile.js'
 import { AssetStorage } from '../assets/storage.js'
+import { getAttachmentReferenceIndex } from '../attachments/references.js'
 import { BoardService } from './service.js'
 import {
   __setBoardServiceForTesting,
@@ -19,7 +20,7 @@ import {
 } from '../assets/routes.js'
 import { __setBoardMaterialServiceForTesting } from './materialRoutes.js'
 import { BoardMaterialService } from './materialService.js'
-import { BOARD_RECYCLE_BIN_RETENTION_MS, CURRENT_BOARD_SCENE_VERSION } from '../../shared/boardProtocol.js'
+import { BOARD_RECYCLE_BIN_RETENTION_MS, CURRENT_BOARD_SCENE_VERSION, type BoardTrashKey } from '../../shared/boardProtocol.js'
 import {
   closeAuthTestContext,
   createAuthenticatedTestContext,
@@ -122,6 +123,24 @@ async function createBoard(body: unknown = {}): Promise<BoardJson> {
   return responseJson<BoardJson>(response)
 }
 
+async function trashKeys(): Promise<BoardTrashKey[]> {
+  const { boards } = await responseJson<{ boards: BoardTrashKey[] }>(await request('/api/board/trash'))
+  return boards.map(({ id, deletedAt }) => ({ id, deletedAt }))
+}
+
+async function mutateTrash(boardId: string, expectedDeletedAt: number, action: 'purge' | 'restore' = 'purge') {
+  return request(`/api/board/trash/${boardId}${action === 'restore' ? '/restore' : ''}`, {
+    method: action === 'restore' ? 'POST' : 'DELETE',
+    body: { expectedDeletedAt },
+  })
+}
+
+async function purgeLatestTrash(boardId: string) {
+  const board = (await trashKeys()).find(item => item.id === boardId)
+  expect(board).toBeDefined()
+  return mutateTrash(boardId, board!.deletedAt)
+}
+
 async function uploadAsset(
   assetId = randomUUID(),
   data: Uint8Array | ReadableStream<Uint8Array> = PNG_A,
@@ -184,6 +203,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   now = BASE_TIME
   db.exec('DELETE FROM asset_references; DELETE FROM board_scenes; DELETE FROM boards; DELETE FROM board_folders; DELETE FROM assets; DELETE FROM board_materials;')
+  db.prepare('DELETE FROM settings WHERE key = ?').run('board_trash_last_deleted_at')
   await fs.rm(root, { recursive: true, force: true })
   await fs.mkdir(path.join(root, 'vault'), { recursive: true })
 })
@@ -944,12 +964,12 @@ describe('Board HTTP API', () => {
     } })).status).toBe(409)
     expect((await request(`/api/assets/${thumbnailId}/unreferenced`, { method: 'DELETE' })).status).toBe(409)
 
-    expect(await responseJson(await request(`/api/board/trash/${id}/restore`, { method: 'POST' }))).toEqual(original.metadata)
+    expect(await responseJson(await mutateTrash(id, deletedAt, 'restore'))).toEqual(original.metadata)
     expect(await responseJson(await request(`/api/board/${id}/preview`))).toEqual(original)
-    expect((await request(`/api/board/trash/${id}`, { method: 'DELETE' })).status).toBe(404)
+    expect((await mutateTrash(id, deletedAt)).status).toBe(409)
     boards.deleteBoard(id)
     boards.deleteBoardFolder(folder.id)
-    expect(boards.restoreBoard(id)).toMatchObject({ id, folderId: null, createdAt: original.metadata.createdAt })
+    expect(boards.restoreBoard(id, boards.repository.boardDeletedAt(id)!)).toMatchObject({ id, folderId: null, createdAt: original.metadata.createdAt })
   })
 
   it('expires only Boards recycled for at least 30 days', async () => {
@@ -959,27 +979,77 @@ describe('Board HTTP API', () => {
     boards.deleteBoard(stale)
     now += BOARD_RECYCLE_BIN_RETENTION_MS - 1
     boards.deleteBoard(recent)
-    expect(await boards.purgeBoards(true)).toMatchObject({ purgedCount: 0 })
+    expect(await boards.purgeExpiredBoards()).toMatchObject({ purgedCount: 0 })
     now++
-    expect(await boards.purgeBoards(true)).toMatchObject({ purgedCount: 1 })
+    expect(await boards.purgeExpiredBoards()).toMatchObject({ purgedCount: 1 })
     expect(boards.listTrashedBoards().map(row => row.id)).toEqual([recent])
     expect(boards.listBoards().map(row => row.id)).toEqual([active])
   })
 
-  it('clears only recycled Boards and rejects a stale purge after restore or a second deletion', async () => {
-    const active = (await createBoard()).metadata.id
+  it('rejects both stale operations and duplicate permanent deletion across same-tick lifecycles', async () => {
     const id = (await createBoard()).metadata.id
-    boards.deleteBoard(id)
-    const firstDeletion = now
-    boards.restoreBoard(id)
-    expect(boards.repository.purgeTrashedBoard(id, now, new Set(), firstDeletion)).toBeNull()
-    now++
-    boards.deleteBoard(id)
-    expect(boards.repository.purgeTrashedBoard(id, now, new Set(), firstDeletion)).toBeNull()
+    expect((await request(`/api/board/${id}`, { method: 'DELETE' })).status).toBe(204)
+    const [first] = await trashKeys()
+    expect((await request(`/api/board/trash/${id}`, { method: 'DELETE', body: {} })).status).toBe(400)
+    expect((await mutateTrash(id, first!.deletedAt, 'restore')).status).toBe(200)
+    expect(await responseJson(await mutateTrash(id, first!.deletedAt))).toMatchObject({ code: 'BOARD_TRASH_CHANGED' })
+    // Keep the same clock tick and recreate the service, as after restart.
+    boards = new BoardService(db, { now: () => now, vault: path.join(root, 'vault'), storage })
+    __setBoardServiceForTesting(boards)
+    expect((await request(`/api/board/${id}`, { method: 'DELETE' })).status).toBe(204)
+    const [second] = await trashKeys()
+    expect(second!.deletedAt).toBeGreaterThan(first!.deletedAt)
+    for (const action of ['purge', 'restore'] as const) {
+      const conflict = await mutateTrash(id, first!.deletedAt, action)
+      expect(conflict.status).toBe(409)
+      expect(await responseJson(conflict)).toMatchObject({ code: 'BOARD_TRASH_CHANGED' })
+    }
+    expect(await trashKeys()).toEqual([second])
+    const simultaneous = await Promise.all([mutateTrash(id, second!.deletedAt), mutateTrash(id, second!.deletedAt)])
+    expect(simultaneous.map(response => response.status).sort()).toEqual([204, 409])
+    expect(await trashKeys()).toEqual([])
+  })
+
+  it('clears only the confirmed set and rejects a stale batch without deleting any part', async () => {
+    const active = (await createBoard()).metadata.id
+    const first = (await createBoard()).metadata.id
+    const second = (await createBoard()).metadata.id
+    const newcomer = (await createBoard()).metadata.id
+    boards.deleteBoard(first)
+    boards.deleteBoard(second)
+    const confirmed = await trashKeys()
+    const clear = (keys: BoardTrashKey[]) => request('/api/board/trash', { method: 'DELETE', body: { boards: keys } })
     expect((await request('/api/board/trash', { method: 'DELETE', authenticated: false })).status).toBe(401)
-    expect(await responseJson(await request('/api/board/trash', { method: 'DELETE' }))).toMatchObject({ purgedCount: 1 })
-    expect(boards.listTrashedBoards()).toEqual([])
+    expect((await request('/api/board/trash', { method: 'DELETE', body: {} })).status).toBe(400)
+    expect((await clear([confirmed[0]!, confirmed[0]!])).status).toBe(400)
+    boards.deleteBoard(newcomer)
+    const old = confirmed.find(key => key.id === first)!
+    expect((await mutateTrash(first, old.deletedAt, 'restore')).status).toBe(200)
+    boards.deleteBoard(first)
+    const current = await trashKeys()
+    const stale = await clear(confirmed)
+    expect(stale.status).toBe(409)
+    expect(await responseJson(stale)).toMatchObject({ code: 'BOARD_TRASH_CHANGED' })
+    expect(await trashKeys()).toEqual(current)
+    expect(await responseJson(await clear(current.filter(key => key.id !== newcomer)))).toMatchObject({ purgedCount: 2 })
+    expect(await trashKeys()).toEqual(current.filter(key => key.id === newcomer))
     expect(boards.listBoards().map(row => row.id)).toEqual([active])
+  })
+
+  it('does not let the automatic sweep purge a row restored and deleted during reference verification', async () => {
+    const { metadata: { id } } = await createBoard()
+    expect(boards.repository.trashBoard(id, now - BOARD_RECYCLE_BIN_RETENTION_MS)).toBe(true)
+    const [first] = await trashKeys()
+    const refresh = vi.spyOn(getAttachmentReferenceIndex(db, path.join(root, 'vault')), 'refreshForCleanup')
+      .mockImplementationOnce(async () => {
+        expect((await mutateTrash(id, first!.deletedAt, 'restore')).status).toBe(200)
+        expect((await request(`/api/board/${id}`, { method: 'DELETE' })).status).toBe(204)
+        return true
+      })
+    try {
+      expect(await boards.purgeExpiredBoards()).toMatchObject({ purgedCount: 0 })
+      expect(await trashKeys()).toEqual([{ id, deletedAt: now }])
+    } finally { refresh.mockRestore() }
   })
 
   it('never removes a directly referenced Note image when the last Board is purged', async () => {
@@ -995,7 +1065,7 @@ describe('Board HTTP API', () => {
     await fs.mkdir(inbox)
     await fs.writeFile(path.join(inbox, 'note.md'), `![Retain](/api/assets/${assetId})`)
     boards.deleteBoard(id)
-    expect((await request(`/api/board/trash/${id}`, { method: 'DELETE' })).status).toBe(204)
+    expect((await purgeLatestTrash(id)).status).toBe(204)
     expect((await request(`/api/assets/${assetId}`)).status).toBe(200)
   })
 
@@ -1025,9 +1095,9 @@ describe('Board HTTP API', () => {
     expect((await request(`/api/board/${second.metadata.id}`, { method: 'DELETE' })).status).toBe(204)
     expect((await request(`/api/board/${second.metadata.id}`)).status).toBe(404)
     expect((await request(`/api/assets/${assetId}`)).status).toBe(200)
-    expect((await request(`/api/board/trash/${first.metadata.id}`, { method: 'DELETE' })).status).toBe(204)
+    expect((await purgeLatestTrash(first.metadata.id)).status).toBe(204)
     expect((await request(`/api/assets/${assetId}`)).status).toBe(200)
-    expect((await request(`/api/board/trash/${second.metadata.id}`, { method: 'DELETE' })).status).toBe(204)
+    expect((await purgeLatestTrash(second.metadata.id)).status).toBe(204)
     expect((await request(`/api/assets/${assetId}`)).status).toBe(404)
   })
 })
@@ -1256,7 +1326,7 @@ describe('Asset HTTP API', () => {
 
     expect((await request(`/api/board/${board.metadata.id}`, { method: 'DELETE' })).status).toBe(204)
     expect((await request(`/api/assets/${assetId}`)).status).toBe(200)
-    const response = await request(`/api/board/trash/${board.metadata.id}`, { method: 'DELETE' })
+    const response = await purgeLatestTrash(board.metadata.id)
 
     expect(response.status).toBe(202)
     expect(await responseJson(response)).toEqual({ deleted: true, cleanupPendingAssetIds: [assetId] })

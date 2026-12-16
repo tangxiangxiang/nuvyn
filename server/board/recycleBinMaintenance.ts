@@ -13,7 +13,7 @@ export function startBoardRecycleBinMaintenance(db: Database, vault?: string): (
     active = Promise.resolve().then(async () => {
       const boards = createBoardService(db, { vault })
       const retries = await boards.assets.reconcilePendingAssetDeletions()
-      const result = await boards.purgeBoards(true)
+      const result = await boards.purgeExpiredBoards()
       if (result.cleanupPendingAssetIds.length || retries.some(retry => retry.error !== undefined)) {
         console.warn('[nuvyn] Board recycle bin: asset cleanup remains queued')
       }

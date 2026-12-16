@@ -8,6 +8,7 @@ import {
   type BoardFolderSummary,
   type BoardMetadata,
   type TrashedBoard,
+  type BoardTrashKey,
 } from '../../shared/boardProtocol.js'
 import type { BoardSearchItem } from '../../shared/boardSearchProtocol.js'
 import { AssetService } from '../assets/service.js'
@@ -282,33 +283,42 @@ export class BoardService {
     return this.repository.listTrashedBoards()
   }
 
-  restoreBoard(boardId: string): BoardMetadata {
-    const metadata = this.repository.restoreTrashedBoard(assertBoardId(boardId))
-    if (!metadata) throw new BoardError('BOARD_NOT_FOUND', 404, 'Board was not found in the recycle bin')
+  restoreBoard(boardId: string, expectedDeletedAt: number): BoardMetadata {
+    const metadata = this.repository.restoreTrashedBoard(assertBoardId(boardId), expectedDeletedAt)
+    if (!metadata) throw this.trashChanged()
     notifyAttachmentReferencesChanged()
     return metadata
   }
 
-  async purgeBoard(boardId: string): Promise<BoardMutationResult> {
+  async purgeBoard(boardId: string, expectedDeletedAt: number): Promise<BoardMutationResult> {
     const id = assertBoardId(boardId)
     return withVaultMutation(this.vault, async () => {
-      const deletedAt = this.repository.boardDeletedAt(id)
-      if (deletedAt === null) {
-        throw new BoardError('BOARD_NOT_FOUND', 404, 'Board was not found in the recycle bin')
-      }
+      if (this.repository.boardDeletedAt(id) !== expectedDeletedAt) throw this.trashChanged()
       const protectedIds = await this.protectedAssetIds()
-      const now = this.nextTimestamp()
-      const assetIds = this.repository.purgeTrashedBoard(id, now, protectedIds, deletedAt)
-      if (!assetIds) throw new BoardError('BOARD_NOT_FOUND', 404, 'Board was not found in the recycle bin')
+      const assetIds = this.repository.purgeTrashedBoard(id, this.nextTimestamp(), protectedIds, expectedDeletedAt)
+      if (!assetIds) throw this.trashChanged()
       notifyAttachmentReferencesChanged()
       return { deleted: true, cleanupPendingAssetIds: await this.cleanupAssetIds(assetIds) }
     })
   }
 
-  async purgeBoards(expiredOnly = false): Promise<{ purgedCount: number; cleanupPendingAssetIds: string[] }> {
+  async purgeConfirmedBoards(keys: readonly BoardTrashKey[]): Promise<{ purgedCount: number; cleanupPendingAssetIds: string[] }> {
+    return withVaultMutation(this.vault, async () => {
+      if (!keys.length) return { purgedCount: 0, cleanupPendingAssetIds: [] }
+      const protectedIds = await this.protectedAssetIds()
+      // Check every confirmed key in the same transaction as the deletes.
+      // Newly trashed Boards are not part of this request.
+      const assetIds = this.repository.purgeConfirmedBoards(keys, this.nextTimestamp(), protectedIds)
+      if (!assetIds) throw this.trashChanged()
+      notifyAttachmentReferencesChanged()
+      return { purgedCount: keys.length, cleanupPendingAssetIds: await this.cleanupAssetIds(assetIds) }
+    })
+  }
+
+  async purgeExpiredBoards(): Promise<{ purgedCount: number; cleanupPendingAssetIds: string[] }> {
     return withVaultMutation(this.vault, async () => {
       const now = this.nextTimestamp()
-      const candidates = this.repository.listTrashedBoardKeys(expiredOnly ? now - BOARD_RECYCLE_BIN_RETENTION_MS : undefined)
+      const candidates = this.repository.listTrashedBoardKeys(now - BOARD_RECYCLE_BIN_RETENTION_MS)
       if (!candidates.length) return { purgedCount: 0, cleanupPendingAssetIds: [] }
       const protectedIds = await this.protectedAssetIds()
       const assetIds = new Set<string>()
@@ -325,6 +335,10 @@ export class BoardService {
       }
       return { purgedCount, cleanupPendingAssetIds: await this.cleanupAssetIds([...assetIds]) }
     })
+  }
+
+  private trashChanged(): BoardError {
+    return new BoardError('BOARD_TRASH_CHANGED', 409, 'The Board recycle bin changed. Reload it and try again.')
   }
 
   private async protectedAssetIds(): Promise<ReadonlySet<string> | null> {

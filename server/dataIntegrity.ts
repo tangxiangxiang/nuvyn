@@ -472,7 +472,7 @@ export async function scanDataIntegrity(options: {
     add({
       domain,
       code: `markdown-reference-${issue.reason}`,
-      status: missing ? 'missing' : issue.severity === 'warning' ? 'unverified' : 'mismatched',
+      status: issue.reason === 'board-in-trash' ? 'historical' : missing ? 'missing' : issue.severity === 'warning' ? 'unverified' : 'mismatched',
       severity: 'informational',
       resource: relativeResource(`${issue.source.path}.md:${issue.source.line}`),
       occurrences: 1,

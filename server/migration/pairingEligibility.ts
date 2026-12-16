@@ -17,6 +17,7 @@ const retainedFindings = new Set([
   'attachments:foreign-vault-records-retained:historical',
   'note:markdown-reference-uncreated-wiki:unverified',
   'note:markdown-reference-ambiguous-document:unverified',
+  'board:markdown-reference-board-in-trash:historical',
 ])
 const missingReferences = new Set([
   'note:markdown-reference-missing-document',

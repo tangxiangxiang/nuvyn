@@ -2,6 +2,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BOARD_RECYCLE_BIN_RETENTION_MS } from '../../../../shared/boardProtocol'
+import { BoardApiError } from '../../../features/board/api'
 import { useConfirm } from '../../../composables/useConfirm'
 import { useI18n } from '../../../composables/useI18n'
 import SettingsBoardRecycleBin from '../SettingsBoardRecycleBin.vue'
@@ -14,7 +15,8 @@ const mocks = vi.hoisted(() => ({
   invalidate: vi.fn(),
   loadSource: vi.fn(),
 }))
-vi.mock('../../../features/board/api', () => ({
+vi.mock('../../../features/board/api', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../features/board/api')>(),
   boardAssetUrl: (id: string) => '/api/assets/' + id,
   listTrashedBoards: mocks.list,
   restoreTrashedBoard: mocks.restore,
@@ -70,7 +72,7 @@ describe('Board recycle bin settings', () => {
       mocks.list.mockResolvedValue([])
       await wrapper.get('button[aria-label="Restore: Planning diagram"]').trigger('click')
       await flushPromises()
-      expect(mocks.restore).toHaveBeenCalledExactlyOnceWith(fixture.id)
+      expect(mocks.restore).toHaveBeenCalledExactlyOnceWith(fixture.id, fixture.deletedAt)
       expect(mocks.invalidate).toHaveBeenCalledTimes(2)
       expect(mocks.loadSource).toHaveBeenCalledTimes(2)
       expect(wrapper.text()).toContain('No boards in the recycle bin')
@@ -92,14 +94,39 @@ describe('Board recycle bin settings', () => {
       await wrapper.get('button[aria-label="Delete permanently: Planning diagram"]').trigger('click')
       confirmations.answer(confirmations.queue.value[0]!.id, true)
       await flushPromises()
-      expect(mocks.purge).toHaveBeenCalledExactlyOnceWith(fixture.id)
+      expect(mocks.purge).toHaveBeenCalledExactlyOnceWith(fixture.id, fixture.deletedAt)
 
       await wrapper.get('header button').trigger('click')
       expect(mocks.empty).not.toHaveBeenCalled()
       expect(confirmations.queue.value[0]).toMatchObject({ message: 'Empty the Board recycle bin?', destructive: true })
       confirmations.answer(confirmations.queue.value[0]!.id, true)
       await flushPromises()
-      expect(mocks.empty).toHaveBeenCalledTimes(1)
+      expect(mocks.empty).toHaveBeenCalledExactlyOnceWith([{ id: fixture.id, deletedAt: fixture.deletedAt }])
+    } finally { wrapper.unmount() }
+  })
+
+  it('reloads after a 409 and requires a new confirmation for the new deletion', async () => {
+    const wrapper = mountBin()
+    try {
+      await flushPromises()
+      await wrapper.get('button[aria-label="Delete permanently: Planning diagram"]').trigger('click')
+      const newer = { ...fixture, deletedAt: fixture.deletedAt + 1 }
+      mocks.list.mockResolvedValue([newer])
+      // Simulate the displayed object changing while the dialog is open.
+      const original = fixture.deletedAt
+      fixture.deletedAt = newer.deletedAt
+      try {
+        mocks.purge.mockRejectedValueOnce(new BoardApiError('conflict', 409, 'BOARD_TRASH_CHANGED', false))
+        confirmations.answer(confirmations.queue.value[0]!.id, true)
+        await flushPromises()
+      } finally { fixture.deletedAt = original }
+      expect(mocks.purge).toHaveBeenCalledExactlyOnceWith(fixture.id, original)
+      expect(mocks.list).toHaveBeenCalledTimes(2)
+      expect(wrapper.text()).toContain('Review the refreshed list')
+      await wrapper.get('button[aria-label="Delete permanently: Planning diagram"]').trigger('click')
+      confirmations.answer(confirmations.queue.value[0]!.id, true)
+      await flushPromises()
+      expect(mocks.purge).toHaveBeenLastCalledWith(fixture.id, newer.deletedAt)
     } finally { wrapper.unmount() }
   })
 

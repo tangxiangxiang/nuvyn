@@ -24,6 +24,7 @@ import { diaryAttachmentCrypto } from '../diaryAccess/attachmentCrypto.js'
 import { wrapDiaryDek, wrapDiaryDekWithMasterKey } from '../diaryAccess/crypto.js'
 import { diaryLifeCrypto } from '../diaryAccess/lifeCrypto.js'
 import { acquireInstanceWriterOwnership, acquireVaultWriterOwnership } from '../vaultWriterOwnership.js'
+import { requirePairingEligibility } from '../migration/pairingEligibility.js'
 import { captureLegacyCheckpointEvidence, captureLegacyEnrollmentEvidence, captureSnapshot } from '../migration/snapshot.js'
 import * as snapshot from '../migration/snapshot.js'
 import { captureResetSourceProof } from '../migration/resetSourceProof.js'
@@ -333,8 +334,8 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  it('exports and restores a recycled board, its scene revision and retained assets', async () => {
-    const f = await fixture()
+  async function recycledBoardFixture(paired: boolean) {
+    const f = await fixture(temp, paired)
     const boardId = randomUUID()
     const sceneImage = randomUUID()
     const thumbnail = randomUUID()
@@ -360,14 +361,61 @@ describe('Instance Migration Phase 1A', () => {
       boards.createBoardWithScene(boardId, 'Recycled board', 1, null, scene)
       boards.replaceThumbnailReference(boardId, thumbnail, 1)
       db.prepare('UPDATE board_scenes SET revision = 5 WHERE board_id = ?').run(boardId)
-      db.prepare('UPDATE boards SET deleted_at = ? WHERE id = ?').run(deletedAt, boardId)
+      expect(boards.trashBoard(boardId, deletedAt)).toBe(true)
+    } finally { db.close() }
+    return { ...f, boardId, sceneImage, thumbnail, sceneBytes, deletedAt, scene, assets }
+  }
+
+  it('allows pairing and v1 enrollment backup of a referenced recycled board without ignoring corruption', async () => {
+    const f = await recycledBoardFixture(false)
+    const { sceneImage, sceneBytes } = f
+    const db = new Database(f.filename)
+    try {
       const report = await scanDataIntegrity({ db, ...f.source })
       expect(report.issues.filter(issue => issue.domain === 'board')).toEqual([
-        expect.objectContaining({ code: 'markdown-reference-board-in-trash', severity: 'informational' }),
+        expect.objectContaining({ domain: 'board', code: 'markdown-reference-board-in-trash', status: 'historical', severity: 'informational' }),
       ])
       expect(migrationEligibility(report).completeExportAvailable).toBe(true)
+      for (const scope of ['owner-enrollment', 'historical-evidence'] as const) {
+        expect(requirePairingEligibility(report, scope)).toEqual({ missing: [], legacyDiaryRegistrations: [] })
+      }
+      const scenePath = path.join(f.source.data, 'assets', sceneImage)
+      await writeFile(scenePath, Buffer.from('corrupted board payload'))
+      const damaged = await scanDataIntegrity({ db, ...f.source })
+      expect(damaged.issues).toEqual(expect.arrayContaining([
+        expect.objectContaining({ domain: 'board', code: 'markdown-reference-board-preview-unavailable' }),
+        expect.objectContaining({ domain: 'board', code: 'board-asset-content-mismatch', severity: 'critical' }),
+      ]))
+      expect(migrationEligibility(damaged).completeExportAvailable).toBe(false)
+      expect(() => requirePairingEligibility(damaged, 'owner-enrollment')).toThrow('storage-pairing-integrity-blocked')
+      await writeFile(scenePath, sceneBytes)
     } finally { db.close() }
 
+    const ownership = await acquireInstanceWriterOwnership(f.source.vault, f.source.data)
+    const enrollmentDb = new Database(f.filename)
+    try {
+      const job = await mkdtemp(path.join(f.root, 'board-enrollment-'))
+      const capture = await captureLegacyCheckpointEvidence(f.source, enrollmentDb, job, signal)
+      const backup = path.join(job, 'board.nuvyn-enrollment-backup')
+      await writePreEnrollmentBackup(capture, backup, job, password, signal)
+      const staging = await mkdtemp(path.join(f.root, 'board-enrollment-restore-'))
+      const staged = await stagePreEnrollmentBackup(backup, staging, password, signal)
+      expect(staged.manifest).toMatchObject({ version: 1, schemaVersion: SCHEMA_VERSION })
+      expect(await readFile(path.join(staged.root, 'data', 'assets', sceneImage))).toEqual(sceneBytes)
+      const expectedDb = sha(enrollmentDb.serialize())
+      await enrollStoragePairing(enrollmentDb, f.source.vault, f.source.data, 'owner-enrolled', undefined, {
+        verifyFilesystem: capture.verifySourceUnchanged,
+        assertDatabaseUnchanged: () => expect(sha(enrollmentDb.serialize())).toBe(expectedDb),
+      })
+    } finally {
+      enrollmentDb.close()
+      await ownership.release()
+    }
+  })
+
+  it('exports and restores a referenced recycled board, its scene revision and retained assets', async () => {
+    const f = await recycledBoardFixture(true)
+    const { boardId, sceneImage, thumbnail, deletedAt, scene, assets } = f
     const manifest = await exportPackage({ ...f, password, signal })
     expect(manifest.schemaVersion).toBe(SCHEMA_VERSION)
     const restored = await stageRestorePackage(f.output, f.workspace, password, signal, {})
@@ -380,7 +428,7 @@ describe('Instance Migration Phase 1A', () => {
       for (const [id, bytes] of assets) expect(await readFile(path.join(data, 'assets', id))).toEqual(bytes)
       const boards = new SqliteBoardRepository(stagedDb)
       expect(boards.getBoard(boardId)).toBeNull()
-      expect(boards.restoreTrashedBoard(boardId)).toMatchObject({ id: boardId, thumbnailAssetId: thumbnail })
+      expect(boards.restoreTrashedBoard(boardId, deletedAt)).toMatchObject({ id: boardId, thumbnailAssetId: thumbnail })
       expect(stagedDb.prepare('SELECT deleted_at FROM boards WHERE id = ?').pluck().get(boardId)).toBeNull()
       expect(boards.getBoard(boardId)).toMatchObject({ metadata: { id: boardId, thumbnailAssetId: thumbnail }, sceneRecord: { revision: 5, scene } })
     } finally { stagedDb.close() }

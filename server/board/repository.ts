@@ -6,6 +6,7 @@ import {
   type BoardFolderSummary,
   type BoardMetadata,
   type TrashedBoard,
+  type BoardTrashKey,
   type BoardScene,
   type BoardSceneRecord,
 } from '../../shared/boardProtocol.js'
@@ -96,9 +97,10 @@ export interface BoardRepository {
   boardDeletedAt(boardId: string): number | null
   trashBoard(boardId: string, deletedAt: number): boolean
   listTrashedBoards(): TrashedBoard[]
-  listTrashedBoardKeys(expiredBy?: number): Array<Pick<TrashedBoard, 'id' | 'deletedAt'>>
-  restoreTrashedBoard(boardId: string): BoardMetadata | null
-  purgeTrashedBoard(boardId: string, now: number, protectedAssetIds: ReadonlySet<string> | null, expectedDeletedAt?: number): string[] | null
+  listTrashedBoardKeys(expiredBy: number): BoardTrashKey[]
+  restoreTrashedBoard(boardId: string, expectedDeletedAt: number): BoardMetadata | null
+  purgeTrashedBoard(boardId: string, now: number, protectedAssetIds: ReadonlySet<string> | null, expectedDeletedAt: number): string[] | null
+  purgeConfirmedBoards(keys: readonly BoardTrashKey[], now: number, protectedAssetIds: ReadonlySet<string> | null): string[] | null
   saveBoardScene(input: SaveBoardSceneInput, updatedAt: number): SaveBoardSceneResult
   replaceThumbnailReference(boardId: string, assetId: string | null, referenceCreatedAt: number): string[]
 }
@@ -114,6 +116,8 @@ const THUMBNAIL_PROJECTION = `
     LIMIT 1
   ) AS thumbnail_asset_id
 `
+
+const TRASH_TIMESTAMP_KEY = 'board_trash_last_deleted_at'
 
 function runImmediate<T>(db: DatabaseT, callback: () => T): T {
   if (db.inTransaction) return callback()
@@ -435,7 +439,17 @@ export class SqliteBoardRepository implements BoardRepository {
 
   trashBoard(boardId: string, deletedAt: number): boolean {
     const id = assertBoardId(boardId)
-    return this.db.prepare('UPDATE boards SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL').run(deletedAt, id).changes === 1
+    return runImmediate(this.db, () => {
+      const previous = this.db.prepare('SELECT value FROM settings WHERE key = ?').pluck().get(TRASH_TIMESTAMP_KEY)
+      const latest = this.db.prepare('SELECT max(deleted_at) FROM boards WHERE deleted_at IS NOT NULL').pluck().get() as number | null
+      const timestamp = Math.max(deletedAt, Math.max(Number(previous ?? -1), latest ?? -1) + 1)
+      if (!Number.isSafeInteger(timestamp) || timestamp < 0) {
+        throw new BoardError('BOARD_STORAGE_ERROR', 500, 'Board trash timestamp cannot be incremented safely')
+      }
+      const changed = this.db.prepare('UPDATE boards SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL').run(timestamp, id).changes === 1
+      if (changed) this.recordTrashTimestamp(timestamp)
+      return changed
+    })
   }
 
   listTrashedBoards(): TrashedBoard[] {
@@ -448,32 +462,32 @@ export class SqliteBoardRepository implements BoardRepository {
     return rows.map(row => ({ ...metadataFromRow(row), deletedAt: row.deleted_at }))
   }
 
-  listTrashedBoardKeys(expiredBy?: number): Array<Pick<TrashedBoard, 'id' | 'deletedAt'>> {
-    const predicate = expiredBy === undefined ? 'deleted_at IS NOT NULL' : 'deleted_at <= ?'
-    const rows = this.db.prepare(`
+  listTrashedBoardKeys(expiredBy: number): BoardTrashKey[] {
+    return this.db.prepare(`
       SELECT id, deleted_at AS deletedAt FROM boards
-      WHERE ${predicate} ORDER BY deleted_at, id
-    `).all(...(expiredBy === undefined ? [] : [expiredBy]))
-    return rows as Array<Pick<TrashedBoard, 'id' | 'deletedAt'>>
+      WHERE deleted_at <= ? ORDER BY deleted_at, id
+    `).all(expiredBy) as BoardTrashKey[]
   }
 
-  restoreTrashedBoard(boardId: string): BoardMetadata | null {
+  restoreTrashedBoard(boardId: string, expectedDeletedAt: number): BoardMetadata | null {
     const id = assertBoardId(boardId)
     return runImmediate(this.db, () => {
       const restored = this.db.prepare(`
         UPDATE boards SET deleted_at = NULL
-        WHERE id = ? AND deleted_at IS NOT NULL
-      `).run(id)
-      return restored.changes === 1 ? this.getBoardMetadata(id) : null
+        WHERE id = ? AND deleted_at = ?
+      `).run(id, expectedDeletedAt)
+      if (restored.changes !== 1) return null
+      this.recordTrashTimestamp(expectedDeletedAt)
+      return this.getBoardMetadata(id)
     })
   }
 
-  purgeTrashedBoard(boardId: string, now: number, protectedAssetIds: ReadonlySet<string> | null, expectedDeletedAt?: number): string[] | null {
+  purgeTrashedBoard(boardId: string, now: number, protectedAssetIds: ReadonlySet<string> | null, expectedDeletedAt: number): string[] | null {
     const id = assertBoardId(boardId)
     return runImmediate(this.db, () => {
       const row = this.db.prepare('SELECT deleted_at FROM boards WHERE id = ? AND deleted_at IS NOT NULL')
         .get(id) as { deleted_at: number } | undefined
-      if (!row || (expectedDeletedAt !== undefined && row.deleted_at !== expectedDeletedAt)) return null
+      if (!row || row.deleted_at !== expectedDeletedAt) return null
 
       const assetIds = this.assets.deleteAllReferencesForOwner({
         ownerType: BOARD_REFERENCE_OWNER_TYPE,
@@ -483,9 +497,33 @@ export class SqliteBoardRepository implements BoardRepository {
       if (deleted.changes !== 1) throw new BoardError('BOARD_STORAGE_ERROR', 500, 'Board purge lost its row')
       // No crash window between losing the last owner and recording its cleanup.
       const candidates = protectedAssetIds ? assetIds.filter(assetId => !protectedAssetIds.has(assetId)) : []
+      this.recordTrashTimestamp(expectedDeletedAt)
       this.assets.queueUnreferencedAssetDeletions(candidates, now)
       return candidates
     })
+  }
+
+  purgeConfirmedBoards(keys: readonly BoardTrashKey[], now: number, protectedAssetIds: ReadonlySet<string> | null): string[] | null {
+    return runImmediate(this.db, () => {
+      if (keys.some(key => this.boardDeletedAt(key.id) !== key.deletedAt)) return null
+      const assets = new Set<string>()
+      for (const key of keys) {
+        const removed = this.purgeTrashedBoard(key.id, now, protectedAssetIds, key.deletedAt)
+        if (!removed) throw new BoardError('BOARD_STORAGE_ERROR', 500, 'Board purge lost its confirmed row')
+        for (const id of removed) assets.add(id)
+      }
+      return [...assets]
+    })
+  }
+
+  // Retain the high-water mark after restore/purge, including pre-hotfix rows.
+  // This survives restarts and clock rollback without changing Board metadata or schema.
+  private recordTrashTimestamp(timestamp: number): void {
+    this.db.prepare(`
+      INSERT INTO settings (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      WHERE CAST(excluded.value AS INTEGER) > CAST(settings.value AS INTEGER)
+    `).run(TRASH_TIMESTAMP_KEY, String(timestamp))
   }
 
   saveBoardScene(input: SaveBoardSceneInput, updatedAt: number): SaveBoardSceneResult {

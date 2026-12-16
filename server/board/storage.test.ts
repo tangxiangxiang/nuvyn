@@ -218,13 +218,13 @@ describe('Board metadata and canonical scene storage', () => {
     })
 
     fixture.boards.deleteBoard(first.metadata.id)
-    await fixture.boards.purgeBoard(first.metadata.id)
+    await fixture.boards.purgeBoard(first.metadata.id, fixture.boards.repository.boardDeletedAt(first.metadata.id)!)
     expect(fixture.assets.getAssetMetadata(shared.id)).not.toBeNull()
     expect(await fs.readFile(fixture.storage.pathForAssetId(shared.id))).toEqual(shared.data)
 
     fixture.boards.deleteBoard(second.metadata.id)
     expect(fixture.assets.getAssetMetadata(shared.id)).not.toBeNull()
-    await fixture.boards.purgeBoard(second.metadata.id)
+    await fixture.boards.purgeBoard(second.metadata.id, fixture.boards.repository.boardDeletedAt(second.metadata.id)!)
     expect(fixture.assets.getAssetMetadata(shared.id)).toBeNull()
     await expect(fs.stat(fixture.storage.pathForAssetId(shared.id))).rejects.toMatchObject({ code: 'ENOENT' })
   })

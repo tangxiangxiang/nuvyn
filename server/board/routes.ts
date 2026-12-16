@@ -3,8 +3,9 @@ import { readBoundedJson } from '../apiBody.js'
 import { apiErrorResponse } from '../apiErrors.js'
 import { getDb } from '../db.js'
 import { BoardError } from './errors.js'
+import { assertBoardId } from './validation.js'
 import { createBoardService, type BoardService } from './service.js'
-import { BOARD_SCENE_MAX_JSON_BYTES, type BoardScene } from '../../shared/boardProtocol.js'
+import { BOARD_SCENE_MAX_JSON_BYTES, type BoardScene, type BoardTrashKey } from '../../shared/boardProtocol.js'
 
 export { BOARD_SCENE_MAX_JSON_BYTES } from '../../shared/boardProtocol.js'
 export const BOARD_SEARCH_MAX_JSON_BYTES = 8 * 1024
@@ -38,6 +39,29 @@ async function readBoardObject(request: Request, tooLargeCode: string, tooLargeM
   ))
 }
 
+function assertTrashTimestamp(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new BoardError('BOARD_VALIDATION_ERROR', 400, 'Expected a valid recycle bin timestamp')
+  }
+  return value
+}
+
+function parseConfirmedTrashKeys(value: unknown): BoardTrashKey[] {
+  if (!Array.isArray(value)) throw new BoardError('BOARD_VALIDATION_ERROR', 400, 'Expected the confirmed Board list')
+  const seen = new Set<string>()
+  return value.map(item => {
+    const record = parseObject(item)
+    const id = assertBoardId(record.id)
+    if (seen.has(id)) throw new BoardError('BOARD_VALIDATION_ERROR', 400, 'Duplicate Board in the confirmed list')
+    seen.add(id)
+    return { id, deletedAt: assertTrashTimestamp(record.deletedAt) }
+  })
+}
+
+function readTrashAction(request: Request) {
+  return readBoardObject(request, 'BOARD_REQUEST_TOO_LARGE', 'Board recycle bin request is too large.')
+}
+
 export function createBoardRoutes(getService: BoardServiceFactory = boardServiceForRequest): Hono {
   const routes = new Hono()
 
@@ -50,9 +74,10 @@ export function createBoardRoutes(getService: BoardServiceFactory = boardService
     }
   })
 
-  routes.post('/trash/:boardId/restore', (c) => {
+  routes.post('/trash/:boardId/restore', async (c) => {
     try {
-      return c.json(getService().restoreBoard(c.req.param('boardId')))
+      const body = await readTrashAction(c.req.raw)
+      return c.json(getService().restoreBoard(c.req.param('boardId'), assertTrashTimestamp(body.expectedDeletedAt)))
     } catch (error) {
       return apiErrorResponse(c, error, { code: 'BOARD_INTERNAL_ERROR', message: 'Board could not be restored.' })
     }
@@ -60,7 +85,8 @@ export function createBoardRoutes(getService: BoardServiceFactory = boardService
 
   routes.delete('/trash/:boardId', async (c) => {
     try {
-      const result = await getService().purgeBoard(c.req.param('boardId'))
+      const body = await readTrashAction(c.req.raw)
+      const result = await getService().purgeBoard(c.req.param('boardId'), assertTrashTimestamp(body.expectedDeletedAt))
       return result.cleanupPendingAssetIds.length ? c.json(result, 202) : c.body(null, 204)
     } catch (error) {
       return apiErrorResponse(c, error, { code: 'BOARD_INTERNAL_ERROR', message: 'Board could not be permanently deleted.' })
@@ -69,7 +95,8 @@ export function createBoardRoutes(getService: BoardServiceFactory = boardService
 
   routes.delete('/trash', async (c) => {
     try {
-      const result = await getService().purgeBoards()
+      const body = await readTrashAction(c.req.raw)
+      const result = await getService().purgeConfirmedBoards(parseConfirmedTrashKeys(body.boards))
       return result.cleanupPendingAssetIds.length ? c.json(result, 202) : c.json(result)
     } catch (error) {
       return apiErrorResponse(c, error, { code: 'BOARD_INTERNAL_ERROR', message: 'Board recycle bin could not be emptied.' })

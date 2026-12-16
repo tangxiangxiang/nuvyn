@@ -6,7 +6,7 @@ import { BOARD_RECYCLE_BIN_RETENTION_MS } from '../../../shared/boardProtocol'
 import { useConfirm } from '../../composables/useConfirm'
 import { useI18n } from '../../composables/useI18n'
 import { useToast } from '../../composables/useToast'
-import { boardAssetUrl, emptyBoardTrash, listTrashedBoards, purgeTrashedBoard, restoreTrashedBoard, type TrashedBoardMetadata } from '../../features/board/api'
+import { BoardApiError, boardAssetUrl, emptyBoardTrash, listTrashedBoards, purgeTrashedBoard, restoreTrashedBoard, type TrashedBoardMetadata } from '../../features/board/api'
 import { boardFolderSource } from '../../features/board/boardFolderSource'
 import { boardMetadataSource } from '../../features/board/boardMetadataSource'
 import { captureAuthSessionGeneration } from '../../lib/auth-session'
@@ -22,7 +22,7 @@ const failedThumbnails = ref(new Set<string>())
 const activeAction = shallowRef<Action>()
 const loading = ref(true)
 const loadFailed = ref(false)
-const mutationFailed = ref(false)
+const mutationError = ref<'failed' | 'changed'>()
 const now = ref(Date.now())
 const dates = computed(() => new Intl.DateTimeFormat(locale.value === 'zh' ? 'zh-CN' : 'en', { dateStyle: 'medium' }))
 let disposed = false
@@ -75,8 +75,9 @@ function refreshActiveBoardLists(): void {
 
 async function mutate(action: Action): Promise<void> {
   if (activeAction.value || loading.value || loadFailed.value) return
+  const confirmedBoards = (action.kind === 'clear' ? boards.value : [action.board]).map(({ id, deletedAt }) => ({ id, deletedAt }))
   activeAction.value = action
-  mutationFailed.value = false
+  mutationError.value = undefined
   const session = captureAuthSessionGeneration()
   const isSameSession = () => captureAuthSessionGeneration() === session
   try {
@@ -93,10 +94,11 @@ async function mutate(action: Action): Promise<void> {
       if (!confirmed || disposed || !isSameSession()) return
     }
     let cleanupPending = false
-    if (action.kind === 'restore') await restoreTrashedBoard(action.board.id)
+    if (action.kind === 'clear') cleanupPending = (await emptyBoardTrash(confirmedBoards)).cleanupPending
     else {
-      const result = action.kind === 'purge' ? await purgeTrashedBoard(action.board.id) : await emptyBoardTrash()
-      cleanupPending = result.cleanupPending
+      const { id, deletedAt } = confirmedBoards[0]!
+      if (action.kind === 'restore') await restoreTrashedBoard(id, deletedAt)
+      else cleanupPending = (await purgeTrashedBoard(id, deletedAt)).cleanupPending
     }
     if (!isSameSession()) return
     if (action.kind === 'restore') refreshActiveBoardLists()
@@ -105,13 +107,13 @@ async function mutate(action: Action): Promise<void> {
     if (cleanupPending) toast.info(t('board.trash_cleanup_pending'))
     else toast.success(t(messages[action.kind]))
     await load()
-  } catch {
+  } catch (error) {
     // A dropped response may still represent a committed change. Reload the
     // authoritative list before exposing actions again.
     if (!isSameSession()) return
     if (action.kind === 'restore') refreshActiveBoardLists()
     if (!disposed) {
-      mutationFailed.value = true
+      mutationError.value = error instanceof BoardApiError && error.code === 'BOARD_TRASH_CHANGED' ? 'changed' : 'failed'
       await load()
     }
   } finally {
@@ -147,7 +149,7 @@ onBeforeUnmount(() => {
       >{{ t('board.trash_clear') }}</NButton>
     </header>
     <div class="settings-section-body" :aria-busy="loading">
-      <NAlert v-if="mutationFailed" type="error">{{ t('board.trash_operation_failed') }}</NAlert>
+      <NAlert v-if="mutationError" type="error">{{ t(mutationError === 'changed' ? 'board.trash_changed' : 'board.trash_operation_failed') }}</NAlert>
       <NSpin :show="loading">
         <div v-if="loadFailed" class="board-trash-load-error">
           <p role="alert">{{ t('board.trash_load_failed') }}</p>

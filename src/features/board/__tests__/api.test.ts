@@ -34,16 +34,16 @@ describe('Board recycle bin API', () => {
 
   it('uses explicit restore and permanent-delete endpoints and reports queued cleanup', async () => {
     authFetch.mockResolvedValueOnce(new Response(null, { status: 204 }))
-    await restoreTrashedBoard('board/1')
-    expect(authFetch).toHaveBeenLastCalledWith('/api/board/trash/board%2F1/restore', { method: 'POST' })
+    await restoreTrashedBoard('board/1', 42)
+    expect(authFetch).toHaveBeenLastCalledWith('/api/board/trash/board%2F1/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"expectedDeletedAt":42}' })
 
     authFetch.mockResolvedValueOnce(new Response(null, { status: 202 }))
-    await expect(purgeTrashedBoard('board/1')).resolves.toEqual({ cleanupPending: true })
-    expect(authFetch).toHaveBeenLastCalledWith('/api/board/trash/board%2F1', { method: 'DELETE' })
+    await expect(purgeTrashedBoard('board/1', 42)).resolves.toEqual({ cleanupPending: true })
+    expect(authFetch).toHaveBeenLastCalledWith('/api/board/trash/board%2F1', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: '{"expectedDeletedAt":42}' })
 
     authFetch.mockResolvedValueOnce(new Response(null, { status: 204 }))
-    await expect(emptyBoardTrash()).resolves.toEqual({ cleanupPending: false })
-    expect(authFetch).toHaveBeenLastCalledWith('/api/board/trash', { method: 'DELETE' })
+    await expect(emptyBoardTrash([{ id: 'board/1', deletedAt: 42 }])).resolves.toEqual({ cleanupPending: false })
+    expect(authFetch).toHaveBeenLastCalledWith('/api/board/trash', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: '{"boards":[{"id":"board/1","deletedAt":42}]}' })
   })
 })
 

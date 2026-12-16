@@ -1,5 +1,5 @@
 import { expect, type APIRequestContext, type Page } from '@playwright/test'
-import type { BoardMetadata, BoardSceneRecord } from '../../shared/boardProtocol'
+import type { BoardMetadata, BoardSceneRecord, BoardTrashKey } from '../../shared/boardProtocol'
 
 export interface BoardAggregate {
   metadata: BoardMetadata
@@ -42,8 +42,15 @@ export async function deleteBoardIfExists(request: APIRequestContext, boardId: s
     throw new Error(`DELETE Board ${boardId} returned ${response.status()}: ${await response.text()}`)
   }
   // Test teardown must remove the fixture rather than leave it in the recycle bin.
-  const purge = await request.delete(`/api/board/trash/${encodeURIComponent(boardId)}`)
-  if (!purge.ok() && purge.status() !== 404) {
+  const trash = await request.get('/api/board/trash')
+  if (!trash.ok()) throw new Error(`GET Board recycle bin returned ${trash.status()}: ${await trash.text()}`)
+  const { boards } = await trash.json() as { boards: BoardTrashKey[] }
+  const recycled = boards.find(board => board.id === boardId)
+  if (!recycled) return
+  const purge = await request.delete(`/api/board/trash/${encodeURIComponent(boardId)}`, {
+    data: { expectedDeletedAt: recycled.deletedAt },
+  })
+  if (!purge.ok()) {
     throw new Error(`DELETE recycled Board ${boardId} returned ${purge.status()}: ${await purge.text()}`)
   }
 }

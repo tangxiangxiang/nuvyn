@@ -1,3 +1,4 @@
+import type { BoardTrashKey } from '../shared/boardProtocol'
 import { expect, test } from './fixtures/auth'
 import { deleteBoardIfExists, getBoard, uniqueBoardTitle } from './helpers/board'
 
@@ -49,6 +50,17 @@ test('Settings restores the original whiteboard and confirms permanent deletion'
     await expect(purgeConfirmation).toBeVisible()
     await purgeConfirmation.getByRole('button', { name: /^(取消|Cancel)$/ }).click()
     await expect(row).toBeVisible()
+    await row.getByRole('button', { name: /^(彻底删除：|Delete permanently:)/ }).click()
+    const { boards } = await (await request.get('/api/board/trash')).json() as { boards: BoardTrashKey[] }
+    const confirmed = boards.find(board => board.id === id)!
+    expect((await request.post(`/api/board/trash/${id}/restore`, {
+      data: { expectedDeletedAt: confirmed.deletedAt },
+    })).status()).toBe(200)
+    expect((await request.delete(url)).status()).toBe(204)
+    await purgeConfirmation.getByRole('button', { name: /^(彻底删除|Delete permanently)$/ }).click()
+    await expect(bin.getByText(/请核对刷新后的列表|Review the refreshed list/)).toBeVisible()
+    await expect(row).toBeVisible()
+
     await row.getByRole('button', { name: /^(彻底删除：|Delete permanently:)/ }).click()
     await purgeConfirmation.getByRole('button', { name: /^(彻底删除|Delete permanently)$/ }).click()
     await expect(row).toHaveCount(0)
