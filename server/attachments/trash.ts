@@ -423,7 +423,7 @@ export class AttachmentTrash {
         try {
           if (row.state === 'purging') {
             // A crash before unlink is not permission to delete on startup:
-            // current or historical references might have changed meanwhile.
+            // current references might have changed meanwhile.
             await this.recoverPurge(row)
             continue
           }

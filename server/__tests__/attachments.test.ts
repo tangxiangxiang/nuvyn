@@ -110,6 +110,10 @@ describe('Attachment Manager API', () => {
     try {
       const { id } = await boardImage()
       const { id: linked } = await boardImage()
+      const { id: recycled } = await boardImage()
+      const existing = await boardPreview(recycled)
+      expect((await jsonRequest(BOARD_ATTACHMENT_QUARANTINE_PATH, { token: existing.quarantineToken })).ok).toBe(true)
+      const marker = new AttachmentTrash(db, root).list(recycled).items[0]!.id
       const boardResponse = await jsonRequest('/api/board', { title: 'Reference owner' })
       expect(boardResponse.status).toBe(201)
       const { metadata: { id: boardId } } = await boardResponse.json()
@@ -117,24 +121,36 @@ describe('Attachment Manager API', () => {
         method: 'PUT', origin: auth.runtime.config.publicOrigin, body: {
           engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, expectedRevision: 0,
           scene: {
-            engineData: { elements: [{ id: 'e', type: 'image', fileId: 'file', isDeleted: false }], fileMap: { file: id } },
-            persistentAppState: {}, assetRefs: [id],
+            engineData: {
+              elements: [
+                { id: 'e', type: 'image', fileId: 'file', isDeleted: false },
+                { id: 'e2', type: 'image', fileId: 'recycled', isDeleted: false },
+              ],
+              fileMap: { file: id, recycled },
+            },
+            persistentAppState: {}, assetRefs: [id, recycled],
           },
         },
       })
       const saved = await app.fetch(scene)
       expect(saved.status, await saved.text()).toBe(200)
       expect(await boardPreview(id)).toMatchObject({ quarantineAllowed: false, quarantineReason: 'in-use' })
+      const current = await purge(marker)
+      expect(current.status).toBe(409)
+      expect(await current.json()).toMatchObject({ code: 'ATTACHMENT_TRASH_IN_USE' })
       const deleted = await app.fetch(authenticatedRequest(auth, `/api/board/${boardId}`, { method: 'DELETE', origin: auth.runtime.config.publicOrigin }))
       expect(deleted.ok).toBe(true)
       expect(await boardPreview(id)).toMatchObject({ quarantineAllowed: false, quarantineReason: 'in-use' })
+      const trashed = await purge(marker)
+      expect(trashed.status).toBe(409)
+      expect(await trashed.json()).toMatchObject({ code: 'ATTACHMENT_TRASH_IN_USE' })
       const pending = await boardPreview(linked)
       expect(pending.quarantineAllowed).toBe(true)
       await fs.writeFile(path.join(root, 'inbox/late-link.md'), `[Referenced attachment](/api/assets/${linked}/preview)`)
       const reject = await jsonRequest(BOARD_ATTACHMENT_QUARANTINE_PATH, { token: pending.quarantineToken })
       expect(reject.status, await reject.clone().text()).toBe(409)
       expect(await reject.json()).toMatchObject({ code: 'ATTACHMENT_TRASH_IN_USE' })
-      expect(new AttachmentTrash(db, root).list().total).toBe(0)
+      expect(new AttachmentTrash(db, root).list().items).toMatchObject([{ id: marker }])
     } finally { data.mockRestore() }
   })
 
@@ -183,42 +199,106 @@ describe('Attachment Manager API', () => {
     expect((await jsonRequest('/api/attachments/trash/restore', { id })).status).toBe(404)
   })
 
-  it('refuses a currently used or historically referenced Note image, even if still in Trash', async () => {
-    await initRepo(root)
-    const { image, id } = await recycleNoteImage()
-    const note = path.join(root, 'inbox', 'recent-link.md')
-    await fs.writeFile(note, `[Still used](@/${image})`)
-    const live = await purge(id)
-    expect(live.status, await live.clone().text()).toBe(409)
-    expect(await live.json()).toMatchObject({ code: 'ATTACHMENT_TRASH_IN_USE' })
-    await fs.mkdir(path.join(root, 'literature'), { recursive: true })
-    // Cases and escaped URL characters must not bypass historical protection.
-    const [left, right] = image.split('/').at(-1)!.split('-', 2) as [string, string]
-    expect(right).toBeTruthy()
-    const old = path.join(root, 'literature', 'saved.md')
-    await fs.writeFile(old, `![History](@/${image.replace(left + '-', left.toUpperCase() + '%2D')})`)
-    expect((await git(root, ['add', 'literature/saved.md'])).status).toBe(0)
-    await commitFixture('History with attachment')
-    await fs.rm(note)
-    await fs.writeFile(old, '# No longer references the attachment\n')
-    expect((await git(root, ['add', 'literature/saved.md'])).status).toBe(0)
-    await commitFixture('Remove current reference')
-    const historical = await purge(id)
-    expect(historical.status, await historical.clone().text()).toBe(409)
-    expect(await historical.json()).toMatchObject({ code: 'ATTACHMENT_TRASH_IN_USE' })
-    expect(await new AttachmentTrash(db, root).read(image)).not.toBeNull()
+  it('does not unlink a replaced trash file even without Git or current references', async () => {
+    const { id } = await recycleNoteImage()
+    const filename = path.join(root, '.nuvyn', 'attachment-trash', id + '.png')
+    const replacement = Buffer.from('unrelated replacement')
+    await fs.writeFile(filename, replacement)
+    const response = await purge(id)
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'ATTACHMENT_TRASH_CONFLICT' })
+    expect(await fs.readFile(filename)).toEqual(replacement)
+    expect(new AttachmentTrash(db, root).list().items).toMatchObject([{ id, state: 'trashed' }])
   })
 
-  it('refuses purge when the reference scan is incomplete, or Git cannot be verified', async () => {
-    const { id } = await recycleNoteImage()
-    const missingHistory = await purge(id)
-    expect(await missingHistory.json()).toMatchObject({ code: 'ATTACHMENT_TRASH_REFERENCES_UNVERIFIED' })
-    await initRepo(root)
-    await fs.writeFile(path.join(root, 'inbox', 'incomplete.md'), '<!--@include: ./absent.md-->')
-    const incomplete = await purge(id)
-    expect(incomplete.status).toBe(409)
-    expect(await incomplete.json()).toMatchObject({ code: 'ATTACHMENT_TRASH_REFERENCES_UNVERIFIED' })
-    expect(new AttachmentTrash(db, root).list().total).toBe(1)
+  async function gitFixture(...args: string[]): Promise<string> {
+    const result = await git(root, ['-c', 'core.autocrlf=false', ...args])
+    expect(result.status, result.stderr).toBe(0)
+    return result.stdout.trim()
+  }
+
+  it.each(['history', 'index', 'reflog', 'uninitialized', 'unreadable'] as const)(
+    'protects current Note links to both image kinds but does not require Git: %s', async mode => {
+      const data = vi.spyOn(database, 'getDataDir').mockReturnValue(path.join(root, 'data'))
+      try {
+        const note = await recycleNoteImage()
+        const { id: assetId } = await boardImage()
+        const preview = await boardPreview(assetId)
+        expect((await jsonRequest(BOARD_ATTACHMENT_QUARANTINE_PATH, { token: preview.quarantineToken })).ok).toBe(true)
+        const trash = new AttachmentTrash(db, root)
+        const board = trash.list(assetId).items[0]!
+        const file = 'inbox/references.md'
+        const filename = path.join(root, file)
+        const links = `[Note image](@/${note.image})\n![Board image](/api/assets/${assetId})\n`
+        if (mode !== 'uninitialized') await initRepo(root)
+        if (mode === 'reflog') {
+          await gitFixture('config', 'core.logAllRefUpdates', 'true')
+          await fs.writeFile(filename, '# No references\n')
+          await gitFixture('add', file)
+          await commitFixture('Initial note')
+        }
+        await fs.writeFile(filename, links)
+        let historicalCommit: string | undefined
+        if (mode === 'history' || mode === 'reflog' || mode === 'index' || mode === 'unreadable') {
+          await gitFixture('add', file)
+          if (mode !== 'index') {
+            await commitFixture('Saved attachment references')
+            historicalCommit = await gitFixture('rev-parse', 'HEAD')
+          }
+        }
+        for (const entry of [note.id, board.id]) {
+          const live = await purge(entry)
+          expect(live.status, await live.clone().text()).toBe(409)
+          expect(await live.json()).toMatchObject({ code: 'ATTACHMENT_TRASH_IN_USE' })
+        }
+        if (mode === 'reflog') {
+          await gitFixture('reset', '--hard', 'HEAD^')
+          expect(await gitFixture('log', '--all', '--format=%H')).not.toContain(historicalCommit)
+          expect(await gitFixture('reflog', '--format=%H')).toContain(historicalCommit)
+        }
+        await fs.writeFile(filename, '# No references\n')
+        if (mode === 'history') {
+          await gitFixture('add', file)
+          await commitFixture('Remove current references')
+        }
+        if (mode === 'index') expect(await gitFixture('show', `:${file}`)).toContain(assetId)
+        if (mode === 'unreadable') {
+          await fs.writeFile(path.join(root, '.git', 'HEAD'), 'not a readable Git HEAD\n')
+          expect((await git(root, ['log', '-1'])).status).not.toBe(0)
+        }
+        for (const entry of [note.id, board.id]) {
+          const result = await purge(entry)
+          expect(result.status, await result.clone().text()).toBe(200)
+        }
+        expect(trash.list().total).toBe(0)
+        expect(await trash.read(note.image)).toBeNull()
+        expect(createAssetService(db).getAssetMetadata(assetId)).toBeNull()
+        if (mode === 'history') {
+          // The old Markdown is still restorable even though its images are gone.
+          await gitFixture('restore', '--source', historicalCommit!, '--', file)
+          expect(await fs.readFile(filename, 'utf8')).toBe(links)
+        }
+      } finally { data.mockRestore() }
+    },
+  )
+
+  it('refuses purge when the current reference scan is incomplete, even without Git', async () => {
+    const data = vi.spyOn(database, 'getDataDir').mockReturnValue(path.join(root, 'data'))
+    try {
+      const note = await recycleNoteImage()
+      const { id: assetId } = await boardImage()
+      const preview = await boardPreview(assetId)
+      expect((await jsonRequest(BOARD_ATTACHMENT_QUARANTINE_PATH, { token: preview.quarantineToken })).ok).toBe(true)
+      const trash = new AttachmentTrash(db, root)
+      const board = trash.list(assetId).items[0]!
+      await fs.writeFile(path.join(root, 'inbox', 'incomplete.md'), '<!--@include: ./absent.md-->')
+      for (const entry of [note.id, board.id]) {
+        const incomplete = await purge(entry)
+        expect(incomplete.status).toBe(409)
+        expect(await incomplete.json()).toMatchObject({ code: 'ATTACHMENT_TRASH_REFERENCES_UNVERIFIED' })
+      }
+      expect(trash.list().total).toBe(2)
+    } finally { data.mockRestore() }
   })
 
   it('protects a recycled Board image cited in a Note, then durably releases its storage after the reference is removed', async () => {
@@ -285,6 +365,29 @@ describe('Attachment Manager API', () => {
       expect(createAssetService(db).getAssetMetadata(assetId)).toBeNull()
       expect(await trash.read(kept.image)).not.toBeNull()
       expect((await jsonRequest(ATTACHMENT_TRASH_EMPTY_PATH, { token: plan.token, confirm: true })).status).toBe(409)
+    } finally { data.mockRestore() }
+  })
+
+  it('empties historically referenced Note and Board images while keeping those referenced by current content', async () => {
+    await initRepo(root)
+    const data = vi.spyOn(database, 'getDataDir').mockReturnValue(path.join(root, 'data'))
+    try {
+      const historical = await recycleNoteImage()
+      const current = await recycleNoteImage()
+      const { id: assetId } = await boardImage()
+      const preview = await boardPreview(assetId)
+      expect((await jsonRequest(BOARD_ATTACHMENT_QUARANTINE_PATH, { token: preview.quarantineToken })).ok).toBe(true)
+      const file = 'inbox/references.md'
+      await fs.writeFile(path.join(root, file), `![Note](@/${historical.image})\n![Board](/api/assets/${assetId})\n`)
+      await gitFixture('add', file)
+      await commitFixture('References to both image kinds')
+      await fs.writeFile(path.join(root, file), `![Current](@/${current.image})\n`)
+      const { token } = await emptyPreview()
+      const result = await jsonRequest(ATTACHMENT_TRASH_EMPTY_PATH, { token, confirm: true })
+      expect(result.status, await result.clone().text()).toBe(200)
+      expect(await result.json()).toEqual({ deleted: 2, retained: 1, skipped: 0, failed: 0, pending: 0 })
+      expect(new AttachmentTrash(db, root).list().items).toMatchObject([{ id: current.id }])
+      expect(createAssetService(db).getAssetMetadata(assetId)).toBeNull()
     } finally { data.mockRestore() }
   })
 

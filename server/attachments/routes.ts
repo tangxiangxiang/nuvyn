@@ -369,7 +369,7 @@ export function createAttachmentRoutes(
           throw new ApiRequestError('ATTACHMENT_TRASH_STALE', 409, 'The recycle bin confirmation expired.')
         }
         emptyPlans.delete(sessionId)
-        const validate = createPurgeReferenceCheck(resolveIndex(), CONTENT_DIR, signal)
+        const validate = createPurgeReferenceCheck(resolveIndex(), signal)
         for (const [i, row] of plan.rows.entries()) {
           if (signal.aborted) {
             result.retained += plan.rows.length - i
@@ -403,7 +403,7 @@ export function createAttachmentRoutes(
         throw new ApiRequestError('ATTACHMENT_PURGE_INVALID', 400, 'Confirm one recycled attachment.')
       }
       await withAttachmentWriteFence(sessionId, c.req.raw.signal,
-        signal => purgeEntry(id, createPurgeReferenceCheck(resolveIndex(), CONTENT_DIR, signal), signal))
+        signal => purgeEntry(id, createPurgeReferenceCheck(resolveIndex(), signal), signal))
       return c.json({ purged: true })
     } catch (error) {
       if (error instanceof MigrationError) return c.json({ code: error.code, error: 'Instance maintenance is in progress.' }, 503)

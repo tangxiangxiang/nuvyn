@@ -95,10 +95,12 @@ versions and later references. SVG safety checks remain in effect.
 
 Trash does not immediately free disk space; its storage is shown separately.
 To free storage, open an individual trashed image, choose **Permanently delete**,
-and confirm. Nuvyn blocks deletion when a live reference or saved Markdown
-history reference is found, or when it cannot finish checking. Local browser
-drafts and Board checkpoints on other devices are not verifiable on the
-server. **Empty recycle bin** checks the contents across all pages, independent
+and confirm. Nuvyn blocks deletion when current content (including Boards
+in their recycle bin) still references the attachment, or when current
+references or resource identity cannot be verified. Git history, staged
+changes, reflog, unsynced drafts and Board checkpoints do not block deletion.
+An older Markdown version can still be restored, but it may no longer display
+deleted attachments. **Empty recycle bin** checks the contents across all pages, independent
 of the current search. It only processes the entries from that confirmation
 (up to 1,000), keeps protected and unverified items, and reports partial
 results. Items added afterwards need a new confirmation. There is no
