@@ -789,7 +789,7 @@ onBeforeUnmount(() => {
           :selected-keys="selectedKeys" :disabled="isPageQueryStale || quarantineBusy"
           :key-for="resourceKey" :name-for="displayName" :size-for="formatBytes" :date-for="formatDate"
           @open="openItem" @toggle="(item, event) => toggleSelection(resourceKey(item), pageKeys, (event as MouseEvent).shiftKey)" />
-        <footer v-if="page" class="attachment-pagination">
+        <footer v-if="page" class="attachment-pagination attachment-library-footer">
           <div v-if="checkedItems.length" class="attachment-batch" role="status">
             <span>{{ t('attachments.library.selected', { count: checkedItems.length }) }}</span>
             <NButton size="small" quaternary :disabled="quarantineBusy" @click="selectAll(pageKeys)">{{ t('attachments.library.select_page') }}</NButton>
@@ -1076,7 +1076,8 @@ onBeforeUnmount(() => {
 .attachment-toolbar :deep(.n-select) { flex: 0 1 170px; width: 170px; max-width: 100%; }
 .attachment-workspaces, .attachment-batch { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .attachment-workspaces [aria-pressed="true"] { background: color-mix(in srgb, var(--settings-accent) 10%, transparent); }
-.attachment-select-page { align-self: start; }
+.attachment-library-footer { box-sizing: border-box; flex: none; padding-block: 6px; }
+.attachment-library-footer > .attachment-batch { gap: 6px 10px; }
 .attachment-detail-panel {
   border: 0; background: transparent; gap: 8px; padding: 2px;
   max-height: calc(100vh - 116px); max-height: calc(100dvh - 116px);
