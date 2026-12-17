@@ -451,13 +451,40 @@ export class AttachmentTrash {
       total: total.total, overallTotal: stats.overallTotal, knownBytes: stats.bytes, offset, limit }
   }
 
-  snapshot(limit: number): Pick<AttachmentTrashItem, 'id' | 'state'>[] {
-    return this.db.prepare(`${RECYCLED_TRASH}
-      SELECT id, state FROM recycled ORDER BY recycled_at DESC, id LIMIT @limit
-    `).all({
-      vaultKey: attachmentVaultKey(this.root), prefix: BOARD_TRASH_ID_PREFIX,
-      owner: BOARD_TRASH_OWNER, purpose: BOARD_TRASH_PURPOSE, limit,
-    }) as Pick<AttachmentTrashItem, 'id' | 'state'>[]
+  /** SQLite snapshots only bounded-size lifecycle IDs, never an in-memory JS
+   * list of the bin. TEMP stays out of exports and dies with the connection.
+   * The table is indexed by plan and ID so fetching a batch is bounded. */
+  snapshotForEmpty(plan: string): { count: number; readyCount: number } {
+    this.db.exec(`CREATE TEMP TABLE IF NOT EXISTS attachment_empty_snapshot (
+      plan TEXT NOT NULL,
+      id TEXT NOT NULL CHECK(length(CAST(id AS BLOB)) BETWEEN 1 AND 42),
+      ready INTEGER NOT NULL,
+      PRIMARY KEY (plan, id)
+    ) WITHOUT ROWID`)
+    return this.db.transaction(() => {
+      this.db.prepare(`${RECYCLED_TRASH}
+        INSERT INTO temp.attachment_empty_snapshot (plan, id, ready)
+        SELECT @plan, id, state = 'trashed' FROM recycled
+      `).run({
+        vaultKey: attachmentVaultKey(this.root), prefix: BOARD_TRASH_ID_PREFIX,
+        owner: BOARD_TRASH_OWNER, purpose: BOARD_TRASH_PURPOSE, plan,
+      })
+      return this.db.prepare(`
+        SELECT count(*) AS count, coalesce(sum(ready), 0) AS readyCount
+        FROM temp.attachment_empty_snapshot WHERE plan = ?
+      `).get(plan) as { count: number; readyCount: number }
+    })()
+  }
+
+  emptySnapshotBatch(plan: string, after: string, limit: number): Array<{ id: string; ready: 0 | 1 }> {
+    return this.db.prepare(`
+      SELECT id, ready FROM temp.attachment_empty_snapshot
+      WHERE plan = ? AND id > ? ORDER BY id LIMIT ?
+    `).all(plan, after, limit) as Array<{ id: string; ready: 0 | 1 }>
+  }
+
+  discardEmptySnapshot(plan: string): void {
+    this.db.prepare('DELETE FROM temp.attachment_empty_snapshot WHERE plan = ?').run(plan)
   }
 
   async read(resourcePath: string): Promise<Buffer | null> {

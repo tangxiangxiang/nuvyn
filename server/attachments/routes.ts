@@ -16,7 +16,7 @@ import {
   attachmentResourceStableKey,
   type AttachmentReferenceIndex,
 } from './references.js'
-import { ATTACHMENT_TRASH_EMPTY_LIMIT, ATTACHMENT_TRASH_EMPTY_PATH, ATTACHMENT_TRASH_EMPTY_PREVIEW_PATH, ATTACHMENT_TRASH_PURGE_PATH, type AttachmentTrashEmptyPreview, type AttachmentTrashEmptyResult, BOARD_ATTACHMENT_QUARANTINE_PATH, ATTACHMENT_SORTS, ATTACHMENT_WORKSPACES, type AttachmentResourceKey, type AttachmentSort, type AttachmentWorkspace } from '../../shared/attachmentProtocol.js'
+import { ATTACHMENT_TRASH_EMPTY_PATH, ATTACHMENT_TRASH_EMPTY_PREVIEW_PATH, ATTACHMENT_TRASH_PURGE_PATH, type AttachmentTrashEmptyBatch, type AttachmentTrashEmptyPreview, type AttachmentTrashEmptyResult, BOARD_ATTACHMENT_QUARANTINE_PATH, ATTACHMENT_SORTS, ATTACHMENT_WORKSPACES, type AttachmentResourceKey, type AttachmentSort, type AttachmentWorkspace } from '../../shared/attachmentProtocol.js'
 import { listAttachmentOperations } from './audit.js'
 import { AttachmentTrash } from './trash.js'
 import { createPurgeReferenceCheck, type PurgeReferenceCheck } from './purgeProtection.js'
@@ -243,10 +243,30 @@ export function createAttachmentRoutes(
   const emptyPlans = new Map<number, {
     token: string
     auth: ReturnType<typeof getAuthRuntime>
-    vault: string
+    trash: AttachmentTrash
     expires: number
-    rows: ReturnType<AttachmentTrash['snapshot']>
+    count: number
+    after: string
+    batch: number
+    busy: boolean
+    result: AttachmentTrashEmptyResult
+    receipt?: AttachmentTrashEmptyBatch
   }>()
+  const emptyBatchSize = 32
+  const maxEmptyPlans = 4
+
+  function staleEmptyPlan(): never {
+    throw new ApiRequestError('ATTACHMENT_TRASH_STALE', 409, 'The recycle bin confirmation expired or the batch changed.')
+  }
+
+  function forgetEmptyPlan(sessionId: number) {
+    const plan = emptyPlans.get(sessionId)
+    if (!plan) return
+    if (plan.trash.db.open && (!plan.receipt || plan.receipt.nextBatch !== null)) {
+      plan.trash.discardEmptySnapshot(plan.token)
+    }
+    emptyPlans.delete(sessionId)
+  }
 
   async function libraryProjection(index = resolveIndex(), requireNoteLinks = false) {
     // An empty or incomplete Note index is not proof that a thumbnail has
@@ -262,9 +282,9 @@ export function createAttachmentRoutes(
     return id
   }
 
-  async function withAttachmentWriteFence(sessionId: number, client: AbortSignal, operation: (signal: AbortSignal) => Promise<void>) {
+  async function withAttachmentWriteFence(sessionId: number, client: AbortSignal, operation: (signal: AbortSignal) => Promise<void>, timeoutMs = 45_000) {
     const auth = getAuthRuntime()
-    const signal = AbortSignal.any([client, AbortSignal.timeout(45_000)])
+    const signal = AbortSignal.any([client, AbortSignal.timeout(timeoutMs)])
     instanceWriteBarrier.requireOpenAdmission()
     await instanceWriteBarrier.freeze(signal, () => withVaultMutation(CONTENT_DIR, async () => {
       signal.throwIfAborted()
@@ -343,52 +363,83 @@ export function createAttachmentRoutes(
   routes.post(ATTACHMENT_TRASH_EMPTY_PREVIEW_PATH.slice('/api/attachments'.length), (c) => {
     try {
       const sessionId = session(c)
-      const rows = trash().snapshot(ATTACHMENT_TRASH_EMPTY_LIMIT + 1)
-      if (rows.length > ATTACHMENT_TRASH_EMPTY_LIMIT) {
-        throw new ApiRequestError('ATTACHMENT_EMPTY_LIMIT', 409, 'The recycle bin exceeds the single-operation safety limit.')
+      const snapshotTrash = trash()
+      const auth = getAuthRuntime()
+      const now = Date.now()
+      for (const [id, plan] of emptyPlans) {
+        if (!plan.busy && (plan.expires <= now || plan.trash.db !== snapshotTrash.db
+          || plan.trash.root !== snapshotTrash.root || plan.auth !== auth)) forgetEmptyPlan(id)
+      }
+      if (emptyPlans.get(sessionId)?.busy) return staleEmptyPlan()
+      forgetEmptyPlan(sessionId)
+      if (emptyPlans.size >= maxEmptyPlans) {
+        throw new ApiRequestError('ATTACHMENT_EMPTY_BUSY', 409, 'Other recycle bin confirmations are active. Try again shortly.')
       }
       const token = randomUUID()
-      // Ephemeral, bounded, single-use consent. A restart safely expires all plans.
-      emptyPlans.delete(sessionId)
-      for (const [id, plan] of emptyPlans) if (plan.expires <= Date.now()) emptyPlans.delete(id)
-      if (emptyPlans.size >= 16) emptyPlans.delete(emptyPlans.keys().next().value!)
-      emptyPlans.set(sessionId, { token, auth: getAuthRuntime(), vault: CONTENT_DIR, expires: Date.now() + 120_000, rows })
-      return c.json({ token, count: rows.length, readyCount: rows.filter(row => row.state === 'trashed').length } satisfies AttachmentTrashEmptyPreview)
+      const { count, readyCount } = snapshotTrash.snapshotForEmpty(token)
+      emptyPlans.set(sessionId, {
+        token, auth, trash: snapshotTrash, expires: now + 120_000, count, after: '', batch: 0, busy: false,
+        result: { deleted: 0, retained: 0, skipped: 0, failed: 0, pending: 0 },
+      })
+      return c.json({ token, count, readyCount } satisfies AttachmentTrashEmptyPreview)
     } catch (error) { return apiErrorResponse(c, error, { code: 'ATTACHMENT_EMPTY_UNAVAILABLE', message: 'The recycle bin could not be checked.' }) }
   })
 
   routes.post(ATTACHMENT_TRASH_EMPTY_PATH.slice('/api/attachments'.length), async (c) => {
-    const result: AttachmentTrashEmptyResult = { deleted: 0, retained: 0, skipped: 0, failed: 0, pending: 0 }
     try {
       const sessionId = session(c)
-      const { token, confirm } = await readReferenceRequest(c.req.raw)
-      if (!isAssetId(token) || confirm !== true) throw new ApiRequestError('ATTACHMENT_PURGE_INVALID', 400, 'Confirm the recycle bin plan.')
-      await withAttachmentWriteFence(sessionId, c.req.raw.signal, async (signal) => {
-        const plan = emptyPlans.get(sessionId)
-        if (!plan || plan.token !== token || plan.expires <= Date.now() || plan.vault !== CONTENT_DIR || plan.auth !== getAuthRuntime()) {
-          throw new ApiRequestError('ATTACHMENT_TRASH_STALE', 409, 'The recycle bin confirmation expired.')
-        }
-        emptyPlans.delete(sessionId)
-        const validate = createPurgeReferenceCheck(resolveIndex(), signal)
-        for (const [i, row] of plan.rows.entries()) {
-          if (signal.aborted) {
-            result.retained += plan.rows.length - i
-            break
+      const { token, confirm, batch } = await readReferenceRequest(c.req.raw)
+      if (!isAssetId(token) || confirm !== true || typeof batch !== 'number' || !Number.isSafeInteger(batch) || batch < 0) {
+        throw new ApiRequestError('ATTACHMENT_PURGE_INVALID', 400, 'Confirm the recycle bin plan and batch.')
+      }
+      const plan = emptyPlans.get(sessionId)
+      if (!plan || plan.token !== token || plan.expires <= Date.now() || plan.trash.root !== CONTENT_DIR
+        || plan.trash.db !== getDb() || plan.auth !== getAuthRuntime() || plan.busy) return staleEmptyPlan()
+      if (plan.receipt && batch === plan.batch - 1) return c.json(plan.receipt)
+      if (batch !== plan.batch || plan.receipt?.nextBatch === null) return staleEmptyPlan()
+      plan.busy = true
+      try {
+        const client = c.req.raw.signal
+        await withAttachmentWriteFence(sessionId, client, async (signal) => {
+          if (plan.trash.root !== CONTENT_DIR || plan.trash.db !== getDb() || Date.now() >= plan.expires) return staleEmptyPlan()
+          // First explicit confirmation starts a bounded execution window.
+          if (batch === 0) plan.expires = Date.now() + 30 * 60_000
+          const validate = createPurgeReferenceCheck(resolveIndex(), signal)
+          const result = plan.result
+          const deadline = Math.min(Date.now() + 4_000, plan.expires)
+          const rows = plan.trash.emptySnapshotBatch(token, plan.after, emptyBatchSize)
+          let processed = 0
+          for (const row of rows) {
+            if (signal.aborted || Date.now() >= plan.expires || (processed && Date.now() >= deadline)) break
+            if (!row.ready) result.skipped++
+            else {
+              try {
+                await purgeEntry(row.id, validate, signal)
+                result.deleted++
+              } catch (error) {
+                const code = error instanceof ApiRequestError ? error.code : null
+                if (code === 'ATTACHMENT_PURGE_PENDING') result.pending++
+                else if (signal.aborted) break
+                else if (code === 'ATTACHMENT_TRASH_STALE' || code === 'ATTACHMENT_TRASH_NOT_FOUND') result.skipped++
+                else if (code === 'ATTACHMENT_TRASH_IN_USE' || code === 'ATTACHMENT_TRASH_REFERENCES_UNVERIFIED') result.retained++
+                else result.failed++
+              }
+            }
+            plan.after = row.id
+            processed++
           }
-          if (row.state !== 'trashed') { result.skipped++; continue }
-          try {
-            await purgeEntry(row.id, validate, signal)
-            result.deleted++
-          } catch (error) {
-            const code = error instanceof ApiRequestError ? error.code : null
-            if (code === 'ATTACHMENT_PURGE_PENDING') result.pending++
-            else if (code === 'ATTACHMENT_TRASH_STALE' || code === 'ATTACHMENT_TRASH_NOT_FOUND') result.skipped++
-            else if (signal.aborted || code === 'ATTACHMENT_TRASH_IN_USE' || code === 'ATTACHMENT_TRASH_REFERENCES_UNVERIFIED') result.retained++
-            else result.failed++
+          const remaining = plan.count - (result.deleted + result.retained + result.skipped + result.failed + result.pending)
+          const continueLater = remaining > 0 && processed > 0 && !signal.aborted && Date.now() < plan.expires
+          plan.batch++
+          plan.receipt = { ...result, remaining, nextBatch: continueLater ? plan.batch : null }
+          if (!continueLater) {
+            // Finished or interrupted: replay the last receipt, never execute again.
+            plan.expires = Date.now() + 120_000
+            plan.trash.discardEmptySnapshot(token)
           }
-        }
-      })
-      return c.json(result)
+        }, 12_000)
+        return c.json(plan.receipt!)
+      } finally { plan.busy = false }
     } catch (error) {
       if (error instanceof MigrationError) return c.json({ code: error.code, error: 'Instance maintenance is in progress.' }, 503)
       return apiErrorResponse(c, error, { code: 'ATTACHMENT_EMPTY_FAILED', message: 'The recycle bin could not be emptied.' })

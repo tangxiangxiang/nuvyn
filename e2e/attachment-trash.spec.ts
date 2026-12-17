@@ -308,7 +308,7 @@ test('empty Attachment Trash ignores search and preserves an attachment added af
     await confirmation.getByRole('button', { name: /^(清空回收站|Empty recycle bin)$/ }).click()
     const response = await completed
     expect(response.ok(), await response.text()).toBe(true)
-    expect(await response.json()).toEqual({ deleted: 2, retained: 0, skipped: 0, failed: 0, pending: 0 })
+    expect(await response.json()).toEqual({ deleted: 2, retained: 0, skipped: 0, failed: 0, pending: 0, remaining: 0, nextBatch: null })
     for (const entry of [first, second]) expect((await request.get(`/api/assets/${entry.id}/preview`)).status()).toBe(404)
     await pane.locator('input').fill(late.id)
     await expect(pane.locator('.trash-list button').filter({ hasText: late.id })).toBeVisible()

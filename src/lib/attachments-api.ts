@@ -12,7 +12,7 @@ import type {
   AttachmentAuditEntry,
   AttachmentTrashPage,
   AttachmentTrashEmptyPreview,
-  AttachmentTrashEmptyResult,
+  AttachmentTrashEmptyBatch,
 } from '../../shared/attachmentProtocol'
 
 export async function listAttachmentTrash(search = '', offset = 0, signal?: AbortSignal): Promise<AttachmentTrashPage> {
@@ -29,9 +29,9 @@ export async function previewEmptyAttachmentTrash(signal?: AbortSignal): Promise
   return jsonOrThrow(await authFetch(ATTACHMENT_TRASH_EMPTY_PREVIEW_PATH, { method: 'POST', signal }))
 }
 
-export async function emptyAttachmentTrash(token: string): Promise<AttachmentTrashEmptyResult> {
+export async function emptyAttachmentTrash(token: string, batch: number, signal?: AbortSignal): Promise<AttachmentTrashEmptyBatch> {
   return jsonOrThrow(await authFetch(ATTACHMENT_TRASH_EMPTY_PATH, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, confirm: true }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, batch, confirm: true }), signal,
   }))
 }
 

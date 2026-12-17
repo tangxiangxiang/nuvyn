@@ -9,7 +9,7 @@ import * as database from '../db.js'
 import { createAssetService } from '../assets/service.js'
 import { AssetStorage } from '../assets/storage.js'
 import { CURRENT_BOARD_SCENE_VERSION } from '../../shared/boardProtocol.js'
-import { ATTACHMENT_TRASH_EMPTY_PATH, ATTACHMENT_TRASH_EMPTY_PREVIEW_PATH, ATTACHMENT_TRASH_PURGE_PATH, BOARD_ATTACHMENT_QUARANTINE_PATH, type AttachmentCleanupPreview } from '../../shared/attachmentProtocol.js'
+import { ATTACHMENT_TRASH_EMPTY_PATH, ATTACHMENT_TRASH_EMPTY_PREVIEW_PATH, ATTACHMENT_TRASH_PURGE_PATH, BOARD_ATTACHMENT_QUARANTINE_PATH, type AttachmentCleanupPreview, type AttachmentTrashEmptyBatch } from '../../shared/attachmentProtocol.js'
 import { CONTENT_DIR, setContentDir } from '../paths.js'
 import { __setAttachmentCatalogForTesting, __setAttachmentReferenceIndexForRoutesTesting } from '../attachments/routes.js'
 import { AttachmentCatalog, type AttachmentCatalogAdapter } from '../attachments/catalog.js'
@@ -19,8 +19,10 @@ import { createHash, randomUUID } from 'node:crypto'
 import { registerNoteImage } from '../attachments/trash.js'
 import { NOTE_DELETE_ATTACHMENTS_HEADER, NOTE_DELETE_REVISION_HEADER, type NoteDeletePreview } from '../../shared/noteApiProtocol.js'
 import { AttachmentTrash } from '../attachments/trash.js'
+import { attachmentVaultKey } from '../attachments/storageIdentity.js'
 import { initRepo, run as git } from '../history/git.js'
 import { instanceWriteBarrier } from '../migration/barrier.js'
+import { createSession } from '../auth/session.js'
 import type { AttachmentPage, AttachmentSource } from '../../shared/attachmentProtocol.js'
 import {
   authenticatedRequest,
@@ -330,6 +332,167 @@ describe('Attachment Manager API', () => {
     return response.json()
   }
 
+  function emptyBatch(token: string, batch = 0) {
+    return jsonRequest(ATTACHMENT_TRASH_EMPTY_PATH, { token, batch, confirm: true })
+  }
+
+  async function emptyThroughEnd(token: string): Promise<AttachmentTrashEmptyBatch> {
+    let batch = 0
+    while (true) {
+      const response = await emptyBatch(token, batch)
+      expect(response.status, await response.clone().text()).toBe(200)
+      const receipt = await response.json() as AttachmentTrashEmptyBatch
+      if (receipt.nextBatch === null) return receipt
+      expect(receipt.nextBatch).toBe(++batch)
+    }
+  }
+
+  function seedBlockedTrash(count: number) {
+    const add = db.prepare(`INSERT INTO attachment_trash
+      (id, vault_key, path, resource_id, mime_type, byte_size, sha256, dev, ino, mtime, recycled_at, state)
+      VALUES (?, ?, ?, ?, 'image/png', 1, 'fixture', '0', '0', '0', 0, 'blocked')`)
+    const vault = attachmentVaultKey(root)
+    db.transaction(() => {
+      for (let i = 0; i < count; i++) {
+        const id = `00000000-0000-4000-8000-${i.toString(16).padStart(12, '0')}`
+        add.run(id, vault, `attachments/images/${id}.png`, id)
+      }
+    })()
+  }
+
+  it.each([999, 1000, 1001])('captures %i entries without a user-facing limit and advances bounded receipts', async count => {
+    seedBlockedTrash(count - 1)
+    const note = await recycleNoteImage()
+    const plan = await emptyPreview()
+    expect(plan).toMatchObject({ count, readyCount: 1 })
+    expect((await emptyBatch(plan.token, 1)).status).toBe(409)
+    const first = await emptyBatch(plan.token)
+    expect(first.status).toBe(200)
+    expect(await first.json()).toEqual({ deleted: 0, retained: 0, skipped: 32, failed: 0, pending: 0, remaining: count - 32, nextBatch: 1 })
+    const replay = await emptyBatch(plan.token)
+    expect(await replay.json()).toMatchObject({ skipped: 32, nextBatch: 1 })
+    for (let batch = 1; batch < Math.ceil(count / 32); batch++) {
+      const response = await emptyBatch(plan.token, batch)
+      expect(response.ok, await response.clone().text()).toBe(true)
+      const expected = Math.min((batch + 1) * 32, count)
+      expect(await response.json()).toMatchObject({
+        deleted: expected === count ? 1 : 0, skipped: Math.min(expected, count - 1),
+        remaining: count - expected, nextBatch: expected < count ? batch + 1 : null,
+      })
+    }
+    expect(db.prepare('SELECT count(*) AS n FROM temp.attachment_empty_snapshot').get()).toEqual({ n: 0 })
+    const trash = new AttachmentTrash(db, root)
+    expect(trash.list().overallTotal).toBe(count - 1)
+    expect(await trash.read(note.image)).toBeNull()
+  })
+
+  it('keeps a fixed mixed cohort across batches, rechecks references, and rejects changes to its authorization', async () => {
+    const getData = vi.spyOn(database, 'getDataDir').mockReturnValue(path.join(root, 'data'))
+    try {
+      seedBlockedTrash(32)
+      const note = await recycleNoteImage()
+      const stale = await recycleNoteImage()
+      const { id: boardId } = await boardImage()
+      const preview = await boardPreview(boardId)
+      expect((await jsonRequest(BOARD_ATTACHMENT_QUARANTINE_PATH, { token: preview.quarantineToken })).ok).toBe(true)
+      const plan = await emptyPreview()
+      expect(plan).toMatchObject({ count: 35, readyCount: 3 })
+      const other = createSession(db, auth.userId, { now: Date.now() })
+      const cookie = `${auth.runtime.config.cookie.name}=${other.rawToken}`
+      expect((await app.fetch(authenticatedRequest({ cookie }, ATTACHMENT_TRASH_EMPTY_PATH, {
+        method: 'POST', origin: auth.runtime.config.publicOrigin, body: { token: plan.token, batch: 0, confirm: true },
+      }))).status).toBe(409)
+      const writer = instanceWriteBarrier.enterRequest()!
+      const pending = emptyBatch(plan.token)
+      try {
+        await vi.waitFor(async () => {
+          expect((await app.fetch(authenticatedRequest(auth, '/api/posts'))).status).toBe(503)
+        })
+        expect((await emptyBatch(plan.token)).status).toBe(409)
+      } finally { writer.release() }
+      const first = await pending
+      expect(await first.json()).toMatchObject({ skipped: 32, remaining: 3, nextBatch: 1 })
+
+      // Simulate a concurrent change between requests, when normal writes are admitted.
+      const late = await recycleNoteImage()
+      expect((await jsonRequest('/api/attachments/trash/restore', { id: stale.id })).ok).toBe(true)
+      const checks = await jsonRequest('/api/attachments/cleanup-preview', { resource: { kind: 'vault-file', path: stale.image } })
+      const restored = await jsonRequest('/api/attachments/quarantine', { token: (await checks.json()).quarantineToken })
+      expect(restored.ok, await restored.clone().text()).toBe(true)
+      const { id: latest } = await restored.json()
+      await fs.writeFile(path.join(root, 'inbox/new-board-link.md'), `![Board image](/api/assets/${boardId})`)
+      const freeze = instanceWriteBarrier.freeze(new AbortController().signal, async () => {
+        expect((await emptyBatch(plan.token, 1)).status).toBe(503)
+      })
+      await freeze
+      const finished = await emptyBatch(plan.token, 1)
+      expect(finished.status, await finished.clone().text()).toBe(200)
+      expect(await finished.json()).toEqual({ deleted: 1, retained: 1, skipped: 33, failed: 0, pending: 0, remaining: 0, nextBatch: null })
+      const trash = new AttachmentTrash(db, root)
+      expect(await trash.read(note.image)).toBeNull()
+      expect(await trash.read(late.image)).not.toBeNull()
+      expect(trash.list(stale.image).items).toMatchObject([{ id: latest }])
+      expect(createAssetService(db).getAssetMetadata(boardId)).not.toBeNull()
+      expect(await (await emptyBatch(plan.token, 1)).json()).toMatchObject({ deleted: 1, remaining: 0 })
+      expect((await emptyBatch(plan.token, 2)).status).toBe(409)
+    } finally { getData.mockRestore() }
+  })
+
+  it('never continues an approved but expired plan after the first batch', async () => {
+    seedBlockedTrash(32)
+    const item = await recycleNoteImage()
+    const plan = await emptyPreview()
+    expect(await (await emptyBatch(plan.token)).json()).toMatchObject({ nextBatch: 1, remaining: 1 })
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 30 * 60_000 + 1)
+    try { expect((await emptyBatch(plan.token, 1)).status).toBe(409) } finally { clock.mockRestore() }
+    expect(await new AttachmentTrash(db, root).read(item.image)).not.toBeNull()
+  })
+
+  it('records the committed deletion but stops the rest of a disconnected batch', async () => {
+    const data = vi.spyOn(database, 'getDataDir').mockReturnValue(path.join(root, 'data'))
+    const controller = new AbortController()
+    const remove = AssetStorage.prototype.removeAssetBinary
+    const deleting = vi.spyOn(AssetStorage.prototype, 'removeAssetBinary').mockImplementation(async function (this: AssetStorage, id, expected) {
+      const result = await remove.call(this, id, expected)
+      controller.abort()
+      return result
+    })
+    try {
+      const assets = [await boardImage(), await boardImage()]
+      for (const item of assets) {
+        const preview = await boardPreview(item.id)
+        expect((await jsonRequest(BOARD_ATTACHMENT_QUARANTINE_PATH, { token: preview.quarantineToken })).ok).toBe(true)
+      }
+      const plan = await emptyPreview()
+      const request = authenticatedRequest(auth, ATTACHMENT_TRASH_EMPTY_PATH, {
+        method: 'POST', origin: auth.runtime.config.publicOrigin, body: { token: plan.token, confirm: true, batch: 0 },
+      })
+      const first = await app.fetch(new Request(request, { signal: controller.signal }))
+      expect(first.status, await first.clone().text()).toBe(200)
+      const receipt = { deleted: 1, retained: 0, skipped: 0, failed: 0, pending: 0, remaining: 1, nextBatch: null }
+      expect(await first.json()).toEqual(receipt)
+      expect(await (await emptyBatch(plan.token)).json()).toEqual(receipt)
+      expect((await emptyBatch(plan.token, 1)).status).toBe(409)
+      expect(deleting).toHaveBeenCalledTimes(1)
+      expect(new AttachmentTrash(db, root).list().total).toBe(1)
+    } finally { deleting.mockRestore(); data.mockRestore() }
+  })
+
+  it('does not advance expired or aborted empty requests', async () => {
+    const item = await recycleNoteImage()
+    const expired = await emptyPreview()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_001)
+    try { expect((await emptyBatch(expired.token)).status).toBe(409) } finally { clock.mockRestore() }
+    const plan = await emptyPreview()
+    const controller = new AbortController()
+    controller.abort()
+    const request = authenticatedRequest(auth, ATTACHMENT_TRASH_EMPTY_PATH, {
+      method: 'POST', origin: auth.runtime.config.publicOrigin, body: { token: plan.token, confirm: true, batch: 0 },
+    })
+    expect((await app.fetch(new Request(request, { signal: controller.signal }))).ok).toBe(false)
+    expect(new AttachmentTrash(db, root).list().items).toMatchObject([{ id: item.id }])
+  })
+
   it('empties all pages of a mixed trash snapshot, but protects a new reference and skips restored or newly recycled records', async () => {
     await initRepo(root)
     const data = vi.spyOn(database, 'getDataDir').mockReturnValue(path.join(root, 'data'))
@@ -355,16 +518,15 @@ describe('Attachment Manager API', () => {
       const kept = notes[1]!
       await fs.writeFile(path.join(root, 'inbox/late-reference.md'), `![Image](@/${kept.image})`)
       const late = await recycleNoteImage()
-      const denied = await jsonRequest(ATTACHMENT_TRASH_EMPTY_PATH, { token: plan.token, confirm: false })
+      const denied = await jsonRequest(ATTACHMENT_TRASH_EMPTY_PATH, { token: plan.token, batch: 0, confirm: false })
       expect(denied.status).toBe(400)
 
-      const result = await jsonRequest(ATTACHMENT_TRASH_EMPTY_PATH, { token: plan.token, confirm: true })
-      expect(result.ok, await result.clone().text()).toBe(true)
-      expect(await result.json()).toEqual({ deleted: 30, retained: 1, skipped: 1, failed: 0, pending: 0 })
+      const result = await emptyThroughEnd(plan.token)
+      expect(result).toEqual({ deleted: 30, retained: 1, skipped: 1, failed: 0, pending: 0, remaining: 0, nextBatch: null })
       expect(new Set(trash.list().items.map(item => item.id))).toEqual(new Set([newEntry, kept.id, late.id]))
       expect(createAssetService(db).getAssetMetadata(assetId)).toBeNull()
       expect(await trash.read(kept.image)).not.toBeNull()
-      expect((await jsonRequest(ATTACHMENT_TRASH_EMPTY_PATH, { token: plan.token, confirm: true })).status).toBe(409)
+      expect((await emptyBatch(plan.token, 99)).status).toBe(409)
     } finally { data.mockRestore() }
   })
 
@@ -383,9 +545,7 @@ describe('Attachment Manager API', () => {
       await commitFixture('References to both image kinds')
       await fs.writeFile(path.join(root, file), `![Current](@/${current.image})\n`)
       const { token } = await emptyPreview()
-      const result = await jsonRequest(ATTACHMENT_TRASH_EMPTY_PATH, { token, confirm: true })
-      expect(result.status, await result.clone().text()).toBe(200)
-      expect(await result.json()).toEqual({ deleted: 2, retained: 1, skipped: 0, failed: 0, pending: 0 })
+      expect(await emptyThroughEnd(token)).toEqual({ deleted: 2, retained: 1, skipped: 0, failed: 0, pending: 0, remaining: 0, nextBatch: null })
       expect(new AttachmentTrash(db, root).list().items).toMatchObject([{ id: current.id }])
       expect(createAssetService(db).getAssetMetadata(assetId)).toBeNull()
     } finally { data.mockRestore() }
@@ -396,8 +556,7 @@ describe('Attachment Manager API', () => {
     const item = await recycleNoteImage()
     const plan = await emptyPreview()
     await fs.writeFile(path.join(root, 'inbox/incomplete.md'), '<!--@include: ./missing.md-->')
-    const r = await jsonRequest(ATTACHMENT_TRASH_EMPTY_PATH, { token: plan.token, confirm: true })
-    expect(await r.json()).toEqual({ deleted: 0, retained: 1, skipped: 0, failed: 0, pending: 0 })
+    expect(await emptyThroughEnd(plan.token)).toEqual({ deleted: 0, retained: 1, skipped: 0, failed: 0, pending: 0, remaining: 0, nextBatch: null })
     expect(new AttachmentTrash(db, root).list().items).toMatchObject([{ id: item.id }])
   })
 
@@ -412,8 +571,7 @@ describe('Attachment Manager API', () => {
       const plan = await emptyPreview()
       const failing = vi.spyOn(AssetStorage.prototype, 'removeAssetBinary').mockRejectedValueOnce(new Error('fixture I/O failure'))
       try {
-        const r = await jsonRequest(ATTACHMENT_TRASH_EMPTY_PATH, { token: plan.token, confirm: true })
-        expect(await r.json()).toEqual({ deleted: 1, retained: 0, skipped: 0, failed: 0, pending: 1 })
+        expect(await emptyThroughEnd(plan.token)).toEqual({ deleted: 1, retained: 0, skipped: 0, failed: 0, pending: 1, remaining: 0, nextBatch: null })
         expect(await new AttachmentTrash(db, root).read(note.image)).toBeNull()
         expect(await fs.readFile(path.join(root, 'data', 'assets', id))).toEqual(bytes)
         expect(db.prepare('SELECT asset_id FROM asset_cleanup_journal').all()).toEqual([{ asset_id: id }])

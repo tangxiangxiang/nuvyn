@@ -6,7 +6,7 @@ import { useI18n } from '../../composables/useI18n'
 import { useToast } from '../../composables/useToast'
 import { formatAttachmentBytes as size } from '../../lib/attachmentFormat'
 import { emptyAttachmentTrash, listAttachmentTrash, previewEmptyAttachmentTrash, purgeAttachment, restoreAttachment } from '../../lib/attachments-api'
-import { ATTACHMENT_TRASH_EMPTY_LIMIT, type AttachmentTrashItem, type AttachmentTrashPage, type ManagedAttachment } from '../../../shared/attachmentProtocol'
+import type { AttachmentTrashEmptyBatch, AttachmentTrashItem, AttachmentTrashPage, ManagedAttachment } from '../../../shared/attachmentProtocol'
 import AttachmentImagePreview from './AttachmentImagePreview.vue'
 
 const emit = defineEmits<{ changed: [] }>()
@@ -101,6 +101,7 @@ async function emptyTrash(): Promise<void> {
   emptying.value = true
   const controller = new AbortController()
   emptyPreviewController = controller
+  let result: AttachmentTrashEmptyBatch | undefined
   try {
     const plan = await previewEmptyAttachmentTrash(controller.signal)
     if (disposed) return
@@ -117,20 +118,36 @@ async function emptyTrash(): Promise<void> {
     const approved = await confirmation.promise
     cancelConfirm = undefined
     if (!approved || disposed) return
-    const result = await emptyAttachmentTrash(plan.token)
-    if (disposed) return
+    let batch = 0
+    let remaining = plan.count
+    while (!controller.signal.aborted) {
+      const next = await emptyAttachmentTrash(plan.token, batch, controller.signal)
+      if (disposed) return
+      if (!Number.isSafeInteger(next.remaining) || next.remaining < 0 || next.remaining > remaining
+        || (next.nextBatch !== null && (next.nextBatch !== batch + 1 || next.remaining === 0 || next.remaining >= remaining))) {
+        throw new Error('Invalid recycle bin batch receipt')
+      }
+      result = next
+      remaining = next.remaining
+      if (next.nextBatch === null) break
+      batch = next.nextBatch
+    }
+    if (!result || disposed) return
     selectedId.value = ''
-    const kept = result.retained + result.skipped + result.failed + result.pending
-    if (kept) toast.info(t('attachments.trash.empty.partial', { ...result }))
+    const { nextBatch: _nextBatch, ...counts } = result
+    const kept = counts.retained + counts.skipped + counts.failed + counts.pending
+    if (counts.remaining > 0) toast.info(t('attachments.trash.empty.stopped', counts))
+    else if (kept) toast.info(t('attachments.trash.empty.partial', counts))
     else toast.success(t('attachments.trash.empty.deleted', { count: result.deleted }))
     await load(0)
     emit('changed')
   } catch (cause) {
     if (disposed) return
     const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
-    const key = code === 'ATTACHMENT_EMPTY_LIMIT' ? 'attachments.trash.empty.limit'
-      : code === 'ATTACHMENT_TRASH_STALE' ? 'attachments.trash.empty.stale' : 'attachments.trash.empty.failed'
-    toast.error(t(key, { limit: ATTACHMENT_TRASH_EMPTY_LIMIT }))
+    if (result) {
+      const { nextBatch: _nextBatch, ...counts } = result
+      toast.error(t('attachments.trash.empty.interrupted', counts))
+    } else toast.error(t(code === 'ATTACHMENT_TRASH_STALE' ? 'attachments.trash.empty.stale' : 'attachments.trash.empty.failed'))
     await load(0)
     emit('changed')
   } finally { emptyPreviewController = undefined; emptying.value = false }

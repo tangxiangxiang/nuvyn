@@ -233,7 +233,6 @@ export type AttachmentAuditOperation =
 
 export const ATTACHMENT_TRASH_EMPTY_PREVIEW_PATH = '/api/attachments/trash/empty-preview'
 export const ATTACHMENT_TRASH_EMPTY_PATH = '/api/attachments/trash/empty'
-export const ATTACHMENT_TRASH_EMPTY_LIMIT = 1000
 
 export interface AttachmentTrashEmptyPreview {
   token: string
@@ -247,6 +246,12 @@ export interface AttachmentTrashEmptyResult {
   skipped: number
   failed: number
   pending: number
+}
+
+/** Counts are cumulative; repeating a completed batch never adds to them. */
+export interface AttachmentTrashEmptyBatch extends AttachmentTrashEmptyResult {
+  nextBatch: number | null
+  remaining: number
 }
 
 export const ATTACHMENT_TRASH_PURGE_PATH = '/api/attachments/trash/purge'

@@ -101,9 +101,10 @@ references or resource identity cannot be verified. Git history, staged
 changes, reflog, unsynced drafts and Board checkpoints do not block deletion.
 An older Markdown version can still be restored, but it may no longer display
 deleted attachments. **Empty recycle bin** checks the contents across all pages, independent
-of the current search. It only processes the entries from that confirmation
-(up to 1,000), keeps protected and unverified items, and reports partial
-results. Items added afterwards need a new confirmation. There is no
+of the current search. It processes only the entries from that confirmation,
+in batches, keeps protected and unverified items, and reports partial results.
+Items added afterwards need a new confirmation. If you close the view or
+the operation is interrupted, it does not start any more batches. There is no
 automatic expiration. Back up both the Vault
 (including `.nuvyn/attachment-trash/`) and SQLite data volume together. After
 NAS mount relocation or independent file changes, identity validation may
