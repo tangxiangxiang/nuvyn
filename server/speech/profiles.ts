@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import type { Database } from 'better-sqlite3'
-import type { SpeechCapability, SpeechProfile, SpeechProfileInput, SpeechSelection, SpeechSettings } from '../../shared/speechProtocol.js'
+import type { SpeechCapability, SpeechProfile, SpeechProfileInput, SpeechProvider, SpeechSelection, SpeechSettings } from '../../shared/speechProtocol.js'
 import { decryptApiKey, encryptApiKey } from '../ai/keyEncryption.js'
 import { resolveExistingMasterKey, resolveOrCreateMasterKey } from '../ai/settings.js'
 import { enrollLegacySpeech, SPEECH_ASR_DEFAULT, SPEECH_TTS_DEFAULT, ttsConsentKey } from './legacyEnrollment.js'
-import { MINIMAX_SPEECH_BASE_URL } from '../../shared/speechProtocol.js'
+import { isSpeechProvider, SPEECH_PROVIDERS } from '../../shared/speechProtocol.js'
 
-type Row = { id: string; name: string; provider: 'minimax'; base_url: string; encrypted_api_key: string; tts_model: string | null; tts_voice: string | null; asr_model: string | null; version: number }
+type Row = { id: string; name: string; provider: SpeechProvider; base_url: string; encrypted_api_key: string; tts_model: string | null; tts_voice: string | null; asr_model: string | null; version: number }
 
 export class SpeechError extends Error {
   readonly code: string
@@ -35,17 +35,28 @@ function requireRow(db: Database, id: string, version?: number) {
   return row
 }
 
-export function normalizeSpeechBaseURL(value: string): string {
+export function normalizeSpeechBaseURL(value: string, provider: SpeechProvider = 'minimax'): string {
   try {
-    const url = new URL(value.trim() || MINIMAX_SPEECH_BASE_URL)
-    if (url.href.length > 2048 || url.username || url.password || url.search || url.hash
+    const root = value.trim() || SPEECH_PROVIDERS[provider].baseURL
+    const url = new URL(root)
+    if (url.href.length > 2048 || url.username || url.password || /[?#]/.test(root)
       || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) {
       throw new Error('invalid destination')
     }
     url.pathname = url.pathname.replace(/\/+$/, '')
-    if (/\/(t2a_v2|speech_to_text)$/i.test(url.pathname)) throw new Error('only API roots')
+    const audioEndpoint = provider === 'openai' ? /\/audio\/(speech|transcriptions)$/i : /\/(t2a_v2|speech_to_text)$/i
+    if (audioEndpoint.test(url.pathname)) throw new Error('only API roots')
     return url.href.replace(/\/+$/, '')
   } catch { throw new SpeechError('speech-base-url-invalid') }
+}
+
+function runtimeProfile(row: Row) {
+  // A restored or edited database does not grant permission to send a key to
+  // a different or noncanonical destination.
+  if (normalizeSpeechBaseURL(row.base_url, row.provider) !== row.base_url) {
+    throw new SpeechError('speech-base-url-invalid')
+  }
+  return { ...toProfile(row), apiKey: unwrap(row) }
 }
 
 function unwrap(row: Row): string {
@@ -66,7 +77,7 @@ export function listSpeechProfiles(db: Database): SpeechSettings {
 }
 
 export function saveSpeechProfile(db: Database, input: SpeechProfileInput, id?: string): SpeechProfile {
-  if (!input || typeof input !== 'object' || input.provider !== 'minimax' || typeof input.name !== 'string'
+  if (!input || typeof input !== 'object' || !isSpeechProvider(input.provider) || typeof input.name !== 'string'
     || !input.name.trim() || input.name.length > 100 || typeof input.baseURL !== 'string'
     || (input.apiKey !== undefined && (typeof input.apiKey !== 'string' || input.apiKey.length > 256 || /[\r\n]/.test(input.apiKey)))
     || (input.clearKey !== undefined && typeof input.clearKey !== 'boolean')
@@ -80,10 +91,11 @@ export function saveSpeechProfile(db: Database, input: SpeechProfileInput, id?: 
   const ttsModel = model(input.ttsModel)
   const ttsVoice = model(input.ttsVoice)
   const asrModel = model(input.asrModel)
-  if (Boolean(ttsModel) !== Boolean(ttsVoice) || (ttsVoice && !/^[A-Za-z0-9_-]+$/.test(ttsVoice))) throw new SpeechError('speech-profile-invalid')
-  const baseURL = normalizeSpeechBaseURL(input.baseURL)
+  if (Boolean(ttsModel) !== Boolean(ttsVoice) || (input.provider === 'minimax' && ttsVoice && !/^[A-Za-z0-9_-]+$/.test(ttsVoice))) throw new SpeechError('speech-profile-invalid')
+  const baseURL = normalizeSpeechBaseURL(input.baseURL, input.provider)
   return db.transaction(() => {
     const previous = id ? requireRow(db, id, input.expectedVersion) : undefined
+    if (previous && previous.provider !== input.provider) throw new SpeechError('speech-provider-immutable', 409)
     const addressChanged = Boolean(previous && baseURL !== previous.base_url)
     let ciphertext = input.clearKey ? '' : previous?.encrypted_api_key ?? ''
     if (addressChanged && ciphertext && !input.apiKey?.trim()) throw new SpeechError('speech-destination-needs-key', 409)
@@ -101,7 +113,7 @@ export function saveSpeechProfile(db: Database, input: SpeechProfileInput, id?: 
       if ((!asrModel || !ciphertext) && readSetting(db, SPEECH_ASR_DEFAULT) === id) putSetting(db, SPEECH_ASR_DEFAULT, '')
     } else {
       db.prepare(`INSERT INTO speech_profiles (id,name,provider,encrypted_api_key,base_url,tts_model,tts_voice,asr_model,created_at,updated_at)
-        VALUES (?,?,'minimax',?,?,?,?,?,?,?)`).run(profileId, input.name.trim(), ciphertext, baseURL, ttsModel, ttsVoice, asrModel, now, now)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`).run(profileId, input.name.trim(), input.provider, ciphertext, baseURL, ttsModel, ttsVoice, asrModel, now, now)
     }
     return toProfile(requireRow(db, profileId))
   }).immediate()
@@ -157,5 +169,12 @@ export function speechRuntime(db: Database, capability: SpeechCapability, select
   const row = requireRow(db, selection.id, selection.version)
   if (!isCapable(row, capability)) throw new SpeechError('speech-profile-unconfigured', 503)
   if (capability === 'tts' && readSetting(db, ttsConsentKey(row.id)) !== row.base_url) throw new SpeechError('tts-privacy-consent-required', 403)
-  return { ...toProfile(row), apiKey: unwrap(row) }
+  return runtimeProfile(row)
+}
+
+/** A connection test may send only the fixed probe, never user content. */
+export function speechProbeRuntime(db: Database, capability: SpeechCapability, selection: SpeechSelection) {
+  const row = requireRow(db, selection.id, selection.version)
+  if (!isCapable(row, capability)) throw new SpeechError('speech-profile-unconfigured', 409)
+  return runtimeProfile(row)
 }

@@ -20,3 +20,5 @@ export class NoteTtsError extends Error {
     this.retryAfterSeconds = retryAfterSeconds
   }
 }
+
+export const TTS_AUDIO_MAX_BYTES = NOTE_TTS_LIMITS.responseHexChars / 2

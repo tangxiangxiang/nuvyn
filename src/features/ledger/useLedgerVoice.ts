@@ -2,6 +2,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   LEDGER_VOICE_MAX_BYTES, LEDGER_VOICE_MAX_SECONDS, ledgerVoiceMime,
 } from '../../../shared/ledgerVoice'
+import { useI18n } from '../../composables/useI18n'
 import { speechOffer } from '../../lib/speech-api'
 import type { SpeechSelection } from '../../../shared/speechProtocol'
 import { transcribeLedgerBookkeeping } from './api'
@@ -33,7 +34,15 @@ const errors: Record<string, string> = {
   'ledger-voice-busy': '还有一段录音正在转写，请稍后再试。',
 }
 
+const providerErrors = {
+  'speech-provider-credentials': 'settings.speech_test_credentials',
+  'speech-provider-model': 'settings.speech_test_model',
+  'speech-provider-rate-limited': 'settings.speech_test_rate',
+  'speech-provider-invalid-transcript': 'settings.speech_test_transcript',
+} as const
+
 export function useLedgerVoice(onTranscript: (text: string) => void, onError: (message: string) => void, confirmUpload: (target: string, signal: AbortSignal) => Promise<boolean>) {
+  const { t } = useI18n()
   const phase = ref<Phase>('idle')
   const seconds = ref(0)
   let current: Recording | null = null
@@ -96,8 +105,11 @@ export function useLedgerVoice(onTranscript: (text: string) => void, onError: (m
       const transcript = await transcribeLedgerBookkeeping(audio, directMime ?? 'audio/wav', job.controller.signal, job.selection)
       if (current === job) onTranscript(transcript)
     } catch (error) {
-      if (current === job) onError((isLedgerApiError(error) ? errors[error.code] : undefined)
-        ?? '转写失败，可重新录音或继续输入文字。')
+      if (current === job) {
+        const code = isLedgerApiError(error) ? error.code : ''
+        const message = providerErrors[code as keyof typeof providerErrors]
+        onError(message ? t(message) : errors[code] ?? '转写失败，可重新录音或继续输入文字。')
+      }
     } finally {
       if (current === job) cancel()
     }

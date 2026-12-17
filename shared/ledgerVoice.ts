@@ -1,4 +1,4 @@
-// Only formats MiniMax documents for file transcription are offered. An MP4
+// Offer the established shared recording formats. An MP4
 // audio container is sent as .m4a. WebM is never uploaded; the client
 // may decode it locally and send a new PCM WAV file.
 export const LEDGER_VOICE_MAX_BYTES = 1024 * 1024

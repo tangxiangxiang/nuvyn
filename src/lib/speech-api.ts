@@ -40,3 +40,6 @@ export async function synthesizeSpeech(text: string, selection: SpeechSelection,
   }
   return blob
 }
+
+export const testSpeechProfile = (capability: SpeechCapability, selection: SpeechSelection, signal: AbortSignal) =>
+  request<{ ready: true }>('/profiles/test/' + capability, signal, 'POST', { selection, confirm: true })

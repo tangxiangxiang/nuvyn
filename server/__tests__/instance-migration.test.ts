@@ -292,7 +292,7 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  describe.each([67, 68, 69, 70, 71, 72, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
+  describe.each([67, 68, 69, 70, 71, 72, 73, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
     const suiteRoots: string[] = []
     let f: Awaited<ReturnType<typeof fixture>>
     beforeAll(async () => {
@@ -318,7 +318,7 @@ describe('Instance Migration Phase 1A', () => {
             VALUES ('speech-v72','Legacy credential','anthropic',?,1,1)`).run(encryptApiKey('sk-cp-test-packaged-credential', Buffer.alloc(32, 7)))
           db.prepare("INSERT INTO settings (key,value) VALUES ('ai.speech.profileId','speech-v72')").run()
         }
-        if (schemaVersion === SCHEMA_VERSION) {
+        if (schemaVersion >= 73) {
           db.prepare("INSERT INTO settings (key,value) VALUES ('ai.speech.profileId','missing-old-llm')").run()
           const blocked = enrollLegacySpeech(db, () => undefined)
           if (blocked.status !== 'blocked') throw new Error('expected blocked speech enrollment')
@@ -326,6 +326,10 @@ describe('Instance Migration Phase 1A', () => {
           db.prepare(`INSERT INTO speech_profiles (id,name,provider,encrypted_api_key,base_url,asr_model,created_at,updated_at)
             VALUES ('speech-v73','Standalone','minimax',?,'https://speech.example.test/v1','fixture-asr',1,1)`)
             .run(encryptApiKey('test-standalone-credential', Buffer.alloc(32, 7)))
+          if (schemaVersion >= 74) db.prepare(`INSERT INTO speech_profiles (id,name,provider,encrypted_api_key,base_url,asr_model,created_at,updated_at)
+            VALUES ('openai-fixture','Compatible','openai',?,'https://api.example.test/v1','fixture-asr',1,1)`)
+            .run(encryptApiKey('compatible-test-credential', Buffer.alloc(32, 7)))
+          db.prepare("INSERT INTO settings VALUES ('speech.active.asrProfileId', ?)").run(schemaVersion >= 74 ? 'openai-fixture' : 'speech-v73')
         }
         const { engineData, persistentAppState } = createCanonicalEmptyBoardScene()
         db.prepare('INSERT INTO board_scenes VALUES (?,?,?,?,?,?)').run('legacy-board','excalidraw',1,0,
@@ -354,11 +358,18 @@ describe('Instance Migration Phase 1A', () => {
           const encrypted = db.prepare('SELECT encrypted_api_key FROM speech_profiles').pluck().get()
           expect(decryptApiKey(encrypted as string, Buffer.alloc(32, 7))).toBe('sk-cp-test-packaged-credential')
         }
-        if (schemaVersion === SCHEMA_VERSION) {
+        if (schemaVersion >= 73) {
           expect(enrollLegacySpeech(db, () => Buffer.alloc(32, 7))).toEqual({ status: 'skipped' })
           expect(db.prepare("SELECT value FROM settings WHERE key = 'ai.speech.profileId'").pluck().get()).toBe('missing-old-llm')
           const encrypted = db.prepare("SELECT encrypted_api_key FROM speech_profiles WHERE id = 'speech-v73'").pluck().get()
           expect(decryptApiKey(encrypted as string, Buffer.alloc(32, 7))).toBe('test-standalone-credential')
+          expect(db.prepare("SELECT value FROM settings WHERE key = 'speech.active.asrProfileId'").pluck().get())
+            .toBe(schemaVersion >= 74 ? 'openai-fixture' : 'speech-v73')
+          if (schemaVersion >= 74) {
+            const row = db.prepare("SELECT provider, encrypted_api_key FROM speech_profiles WHERE id = 'openai-fixture'").get() as { provider: string; encrypted_api_key: string }
+            expect(row.provider).toBe('openai')
+            expect(decryptApiKey(row.encrypted_api_key, Buffer.alloc(32, 7))).toBe('compatible-test-credential')
+          }
           expect(() => assertStoredMasterKeyCompatibility(db, Buffer.alloc(32, 8))).toThrow()
         }
         expect(db.prepare("SELECT title, deleted_at FROM boards WHERE id = 'legacy-board'").get())

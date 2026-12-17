@@ -294,3 +294,52 @@ test.describe('phone settings navigation', () => {
     await expect(page.locator('.attachment-manager, .attachment-library-overlay')).toHaveCount(0)
   })
 })
+
+for (const mobile of [false, true]) test(`saves an OpenAI-compatible profile and explicitly tests its saved settings (${mobile ? 'mobile/dark' : 'desktop'})`, async ({ page, request }) => {
+  if (mobile) await page.setViewportSize({ width: 430, height: 820 })
+  await page.emulateMedia({ colorScheme: mobile ? 'dark' : 'light' })
+  let profile: { id: string; version: number } | undefined
+  let probes = 0
+  await page.route('**/api/speech/profiles/test/tts', route => {
+    probes += 1
+    expect(route.request().postDataJSON()).toEqual({ confirm: true, selection: { id: profile?.id, version: profile?.version } })
+    return route.fulfill({ json: { ready: true } })
+  })
+  try {
+    const settings = await openSettings(page, mobile ? 'general' : 'ai')
+    if (mobile) await settings.getByRole('combobox', { name: /设置分类|Settings categories/ }).selectOption('ai')
+    await settings.getByRole('button', { name: /^(智能朗读|语音服务|Speech services?|Read aloud)$/i }).click()
+    await settings.getByRole('button', { name: /新增配置|Add profile/ }).click()
+    const editor = page.locator('.speech-profile-editor')
+    await editor.getByRole('textbox', { name: /^(名称|Name)/ }).fill('Compatible demo')
+    await editor.locator('input[type=password]').fill('temporary-minimax-key')
+    await editor.getByLabel(/^(协议|服务商|Protocol|Provider)$/, { exact: true }).click()
+    await editor.getByText('OpenAI Compatible', { exact: true }).click()
+    await expect(editor.locator('input[type=password]')).toHaveValue('')
+    await editor.locator('input[type=password]').fill('synthetic-compatible-key')
+    await editor.getByPlaceholder('https://api.openai.com/v1').fill('https://fixture.example.test/v1')
+    await editor.getByRole('textbox', { name: /^(模型|Model)/ }).fill('fixture-tts')
+    await editor.getByRole('textbox', { name: /^(音色|Voice)/ }).fill('fixture-voice')
+    const saved = page.waitForResponse(r => r.url().endsWith('/api/speech/profiles') && r.request().method() === 'POST')
+    await editor.getByRole('button', { name: /^(保存|Save)$/ }).click()
+    const response = await saved
+    expect(response.status()).toBe(201)
+    profile = await response.json()
+    await settings.getByRole('button', { name: /Compatible demo/ }).click()
+    await expect(editor.locator('input[readonly]')).toHaveValue('OpenAI Compatible')
+    const testButton = editor.getByRole('button', { name: /^(测试朗读|Test synthesis)$/ })
+    const dialog = page.getByRole('dialog').filter({ hasText: /可能产生 API 用量|may incur API usage/ })
+    if (process.env.NUVYN_SPEECH_SCREENSHOTS) await editor.screenshot({ path: process.env.NUVYN_SPEECH_SCREENSHOTS + (`/speech-profile-${mobile ? 'mobile-dark' : 'desktop'}.png`), animations: 'disabled' })
+    expect(await editor.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    await testButton.click()
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: /^(取消|Cancel)$/ }).click()
+    expect(probes).toBe(0)
+    await testButton.click()
+    await dialog.getByRole('button', { name: /^(测试|Test)$/ }).click()
+    await expect.poll(() => probes).toBe(1)
+    await expect(testButton).toBeEnabled()
+  } finally {
+    if (profile) expect((await request.delete('/api/speech/profiles/' + profile.id, { data: { version: profile.version, disableDefaults: true } })).ok()).toBe(true)
+  }
+})

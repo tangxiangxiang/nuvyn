@@ -424,3 +424,82 @@ describe('Note TTS routes', () => {
     expect(body).not.toContain('safe text')
   })
 })
+
+describe('OpenAI-compatible profiles through the Speech API', () => {
+  const audio = Buffer.concat([Buffer.from([255, 251, 144, 0]), Buffer.alloc(413)])
+  const input = { provider: 'openai', name: 'Compatible', baseURL: 'https://compat.example.test/v1/',
+    apiKey: 'fixture-key', ttsModel: 'custom-tts', ttsVoice: 'custom-voice', asrModel: 'custom-asr' } as const
+
+  it('uses binary MP3 and cached results without sending MiniMax options or applying its dictionary', async () => {
+    const app = authenticatedApp()
+    const profile = saveSpeechProfile(db, input)
+    const rules = [{ id: 'tianmu', text: '天姥', pinyin: 'tian1 mu3' }]
+    setSpeechDefault(db, 'tts', profile, null)
+    setTtsConsent(db, profile, true)
+    const upstream = vi.fn(async (url: string, init: RequestInit) => {
+      expect(url).toBe('https://compat.example.test/v1/audio/speech')
+      expect(init.redirect).toBe('error')
+      expect(new Headers(init.headers).get('authorization')).toBe('Bearer fixture-key')
+      expect(JSON.parse(String(init.body))).toEqual({
+        input: '天姥', model: 'custom-tts', voice: 'custom-voice', response_format: 'mp3',
+      })
+      return new Response(audio, { headers: { 'content-type': 'audio/mpeg' } })
+    })
+    globalThis.fetch = upstream as typeof fetch
+    const speak = () => request(app, 'POST', '/api/speech/tts/synthesize', segment('天姥', profile))
+    expect((await speak()).status).toBe(200)
+    expect((await request(app, 'PUT', '/api/speech/pronunciations', rules)).status).toBe(200)
+    expect((await speak()).status).toBe(200)
+    expect(upstream).toHaveBeenCalledTimes(1)
+  })
+
+  it('transcribes through independent defaults and tests saved profiles without granting consent or caching a probe', async () => {
+    const ctx = createAuthenticatedTestContext({ db })
+    const app = new Hono()
+    app.use('/api/*', authBoundary)
+    app.route('/api/speech', speechRoutes)
+    try {
+      const profile = saveSpeechProfile(db, input)
+      const other = configuredSpeech()
+      setSpeechDefault(db, 'tts', other, null)
+      setSpeechDefault(db, 'asr', profile, null)
+      const upstream = vi.fn(async (url: string, init: RequestInit) => {
+        expect(init.redirect).toBe('error')
+        expect(new Headers(init.headers).get('authorization')).toBe('Bearer fixture-key')
+        if (url.endsWith('/audio/speech')) {
+          expect(JSON.parse(String(init.body)).input).toBe('你好，欢迎使用 Nuvyn。')
+          return new Response(audio, { headers: { 'content-type': 'application/octet-stream' } })
+        }
+        expect(url).toBe('https://compat.example.test/v1/audio/transcriptions')
+        const form = init.body as FormData
+        expect([...form.keys()].sort()).toEqual(['file', 'model', 'response_format'])
+        expect(form.get('model')).toBe('custom-asr')
+        expect(form.get('response_format')).toBe('json')
+        expect((form.get('file') as File).name).toBe('recording.mp3')
+        return Response.json({ text: ' 记一笔早餐 ' })
+      })
+      globalThis.fetch = upstream as typeof fetch
+      const probe = (cap: string, confirm = true, selection: SpeechSelection = profile) =>
+        app.fetch(authenticatedRequest(ctx, '/api/speech/profiles/test/' + cap, {
+          method: 'POST', body: { confirm, selection },
+        }))
+      expect((await probe('tts', false)).status).toBe(400)
+      expect((await probe('tts', true, { id: profile.id, version: 2 })).status).toBe(409)
+      expect((await probe('tts')).status).toBe(200)
+      expect((await probe('asr')).status).toBe(200)
+      const upload = new FormData()
+      upload.set('file', new Blob([audio], { type: 'audio/mpeg' }), 'voice.mp3')
+      const result = await authenticatedApp().request('/api/speech/asr/transcribe', {
+        method: 'POST', body: upload, headers: {
+          'X-Nuvyn-Speech-Profile': profile.id, 'X-Nuvyn-Speech-Version': String(profile.version),
+        },
+      })
+      expect(result.status).toBe(200)
+      expect(await result.json()).toEqual({ text: '记一笔早餐' })
+      const tts = await app.fetch(authenticatedRequest(ctx, '/api/speech/tts/synthesize', { method: 'POST', body: segment('private', profile) }))
+      expect(tts.status).toBe(403)
+      expect((await noteTtsCache.usage(1)).bytes).toBe(0)
+      expect(upstream).toHaveBeenCalledTimes(3)
+    } finally { closeAuthTestContext(ctx) }
+  })
+})

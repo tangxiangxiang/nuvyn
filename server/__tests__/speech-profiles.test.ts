@@ -19,7 +19,7 @@ afterEach(() => { db.close(); vi.unstubAllEnvs() })
 
 describe('Speech profile ownership', () => {
   it('selects independent defaults, does not reveal key material and survives changing the LLM', () => {
-    const note = saveSpeechProfile(db, tts), recording = saveSpeechProfile(db, asr)
+    const note = saveSpeechProfile(db, tts), recording = saveSpeechProfile(db, { ...asr, provider: 'openai' })
     const llm = createAiProfile(db, { name: 'LLM', provider: 'openai', apiKey: 'llm-fixture' })
     activateAiProfile(db, llm.id)
     expect(() => setSpeechDefault(db, 'tts', recording, null)).toThrow('speech-profile-unconfigured')
@@ -55,6 +55,15 @@ describe('Speech profile ownership', () => {
     expect(() => deleteSpeechProfile(db, current, false)).toThrow('speech-profile-active')
     deleteSpeechProfile(db, current, true)
     expect(listSpeechProfiles(db)).toMatchObject({ profiles: [], ttsProfileId: null, asrProfileId: null })
+  })
+
+  it('keeps protocol immutable and normalizes OpenAI-compatible roots without adding another v1', () => {
+    const cfg = { ...tts, provider: 'openai' as const, baseURL: '' }
+    const profile = saveSpeechProfile(db, cfg)
+    expect(profile.baseURL).toBe('https://api.openai.com/v1')
+    expect(() => normalizeSpeechBaseURL('https://svc.example/v1/audio/speech', 'openai')).toThrow('speech-base-url-invalid')
+    expect(normalizeSpeechBaseURL('https://svc.example/custom/v1/', 'openai')).toBe('https://svc.example/custom/v1')
+    expect(() => saveSpeechProfile(db, { ...tts, expectedVersion: profile.version }, profile.id)).toThrow('speech-provider-immutable')
   })
 
   it('isolates audio by profile, provider, destination and actual parameters', () => {

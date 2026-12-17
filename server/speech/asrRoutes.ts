@@ -5,6 +5,7 @@ import { hasLedgerAudioHeader } from './asr.js'
 import type { SpeechSelection } from '../../shared/speechProtocol.js'
 import { SpeechError, speechRuntime } from './profiles.js'
 import { speechProviders } from './providers/index.js'
+import { SpeechProviderError } from './providerError.js'
 import { getDb } from '../db.js'
 
 type AsrRuntime = { provider: keyof typeof speechProviders; baseURL: string; apiKey: string; asrModel: string }
@@ -14,11 +15,19 @@ function resolveAsr(selection: SpeechSelection): AsrRuntime {
   return { ...profile, asrModel: profile.asrModel }
 }
 
+export const SPEECH_ASR_TIMEOUT_MS = 20_000
+let active = false
+export function acquireSpeechAsrSlot() {
+  if (active) return null
+  active = true
+  return () => { active = false }
+}
+
 export function createSpeechAsrRoutes({
   resolve = resolveAsr,
   transcribe = (audio: Blob, mime: import('../../shared/ledgerVoice.js').LedgerVoiceMime, runtime: AsrRuntime, signal: AbortSignal) =>
     speechProviders[runtime.provider].transcribe(audio, mime, runtime, signal),
-  timeoutMs = 20_000,
+  timeoutMs = SPEECH_ASR_TIMEOUT_MS,
 } = {}) {
   const routes = new Hono()
   const limit = bodyLimit({
@@ -27,12 +36,11 @@ export function createSpeechAsrRoutes({
   })
   // The app only has one authenticated owner. Hold the slot while accepting
   // the body too, so other tabs cannot buffer parallel audio uploads.
-  let active = false
   routes.post('/', async (c, next) => {
     c.header('Cache-Control', 'no-store')
-    if (active) return c.json({ code: 'ledger-voice-busy' }, 429)
-    active = true
-    try { await next() } finally { active = false }
+    const release = acquireSpeechAsrSlot()
+    if (!release) return c.json({ code: 'ledger-voice-busy' }, 429)
+    try { await next() } finally { release() }
   }, limit, async (c) => {
     if (!/^multipart\/form-data\s*;/i.test(c.req.header('content-type') ?? '')) {
       return c.json({ code: 'ledger-voice-format' }, 415)
@@ -65,6 +73,7 @@ export function createSpeechAsrRoutes({
         ? c.json({ code: 'ledger-voice-profile-changed' }, 409) : c.json({ code: 'ledger-voice-unconfigured' }, 503)
       if (timeout.aborted) return c.json({ code: 'ledger-voice-timeout' }, 504)
       if (c.req.raw.signal.aborted) return c.json({ code: 'ledger-voice-cancelled' }, 408)
+      if (error instanceof SpeechProviderError) return c.json({ code: error.code }, error.status === 429 ? 429 : 502)
       return c.json({ code: 'ledger-voice-failed' }, 502)
     }
   })

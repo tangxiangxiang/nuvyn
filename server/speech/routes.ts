@@ -1,17 +1,20 @@
 import { Hono } from 'hono'
-import { createSpeechAsrRoutes } from './asrRoutes.js'
+import { acquireSpeechAsrSlot, createSpeechAsrRoutes, SPEECH_ASR_TIMEOUT_MS } from './asrRoutes.js'
 import { bodyLimit } from 'hono/body-limit'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
-import type { SpeechProfileInput, SpeechSelection } from '../../shared/speechProtocol.js'
+import { SPEECH_PROVIDERS, type SpeechProfileInput, type SpeechSelection } from '../../shared/speechProtocol.js'
 import { matchSpeechPronunciations, SpeechPronunciationError, SPEECH_PRONUNCIATION_LIMITS } from '../../shared/speechPronunciations.js'
 import { AiKeyConfigurationError } from '../ai/settings.js'
 import { getDb } from '../db.js'
 import { acquireNoteTtsSlot, validateNoteSpeechText } from './tts.js'
 import { noteTtsCache } from './cache.js'
 import { readSpeechPronunciations, saveSpeechPronunciations, resetCorruptSpeechPronunciations } from './pronunciations.js'
-import { deleteSpeechProfile, listSpeechProfiles, saveSpeechProfile, setSpeechDefault, setTtsConsent, SpeechError, speechOffer, speechRuntime } from './profiles.js'
+import { deleteSpeechProfile, listSpeechProfiles, saveSpeechProfile, setSpeechDefault, setTtsConsent, SpeechError, speechOffer, speechProbeRuntime, speechRuntime } from './profiles.js'
 import { skipLegacySpeechEnrollment } from './legacyEnrollment.js'
 import { speechProviders } from './providers/index.js'
+import { SpeechProviderError } from './providerError.js'
+import { speechProbeAudio } from './probeAudio.js'
+import { validCachedMp3 } from './mp3.js'
 import { NoteTtsError, NOTE_TTS_LIMITS } from './ttsLimits.js'
 
 function readSpeechSelection(value: unknown): SpeechSelection {
@@ -30,7 +33,7 @@ routes.use('*', async (c, next) => {
 })
 routes.onError((error, c) => {
   if (error instanceof NoteTtsError && error.retryAfterSeconds) c.header('Retry-After', String(error.retryAfterSeconds))
-  if (error instanceof SpeechError || error instanceof NoteTtsError) return c.json({ code: error.code }, error.status as ContentfulStatusCode)
+  if (error instanceof SpeechError || error instanceof NoteTtsError || error instanceof SpeechProviderError) return c.json({ code: error.code }, error.status as ContentfulStatusCode)
   if (error instanceof AiKeyConfigurationError) return c.json({ code: error.code }, 503)
   if (error instanceof SpeechPronunciationError) return c.json({ code: error.code }, c.req.method === 'PUT' ? 400 : 503)
   if (error instanceof SyntaxError || error instanceof TypeError) return c.json({ code: 'speech-request-invalid' }, 400)
@@ -99,22 +102,59 @@ routes.post('/tts/synthesize', jsonLimit, async c => {
   validateNoteSpeechText(text)
   const db = getDb()
   const runtime = speechRuntime(db, 'tts', selection)
-  const entries = matchSpeechPronunciations(text, readSpeechPronunciations(db))
+  const entries = SPEECH_PROVIDERS[runtime.provider].pronunciationDictionary
+    ? matchSpeechPronunciations(text, readSpeechPronunciations(db)) : []
   const adapter = speechProviders[runtime.provider]
-  const parameters = adapter.synthesisOptions(runtime.ttsModel!, runtime.ttsVoice!, entries)
+  const { parameters, generate } = adapter.prepareSynthesis(runtime.ttsModel!, runtime.ttsVoice!, entries)
   const user = c.get('authUser')
   const identity = { profileId: runtime.id, profileVersion: runtime.version, baseURL: runtime.baseURL, provider: runtime.provider }
   const audio = await noteTtsCache.get(user.id, text, c.req.raw.signal, parameters, identity, async signal => {
     const release = acquireNoteTtsSlot(String(user.id))
     try {
       speechRuntime(db, 'tts', selection)
-      const bytes = await adapter.synthesize(runtime, text, signal, fetch, parameters)
+      const bytes = await generate(runtime, text, signal)
       speechRuntime(db, 'tts', selection)
       return bytes
     } finally { release() }
   })
   speechRuntime(db, 'tts', selection)
   return c.body(new Uint8Array(audio), 200, { 'Content-Type': 'audio/mpeg', 'X-Content-Type-Options': 'nosniff' })
+})
+
+routes.post('/profiles/test/:capability', jsonLimit, async c => {
+  const cap = c.req.param('capability')
+  const body = await c.req.json()
+  if ((cap !== 'tts' && cap !== 'asr') || body?.confirm !== true) throw new SpeechError('speech-request-invalid')
+  const db = getDb()
+  const user = c.get('authUser')
+  if (db.prepare('SELECT owner_user_id FROM auth_instance WHERE id = 1').pluck().get() !== user.id) {
+    throw new SpeechError('auth-owner-required', 403)
+  }
+  const selection = readSpeechSelection(body.selection)
+  const runtime = speechProbeRuntime(db, cap, selection)
+  const adapter = speechProviders[runtime.provider]
+  const release = cap === 'tts' ? acquireNoteTtsSlot(String(user.id)) : acquireSpeechAsrSlot()
+  if (!release) throw new SpeechError('ledger-voice-busy', 429)
+  const timeout = AbortSignal.timeout(cap === 'tts' ? NOTE_TTS_LIMITS.requestTimeoutMs : SPEECH_ASR_TIMEOUT_MS)
+  const signal = AbortSignal.any([c.req.raw.signal, timeout])
+  try {
+    signal.throwIfAborted()
+    if (cap === 'tts') {
+      const { generate } = adapter.prepareSynthesis(runtime.ttsModel!, runtime.ttsVoice!, [])
+      if (!validCachedMp3(await generate(runtime, '你好，欢迎使用 Nuvyn。', signal))) throw new SpeechError('tts-invalid-audio', 502)
+    } else {
+      const transcript = await adapter.transcribe(speechProbeAudio(), 'audio/mpeg', { ...runtime, asrModel: runtime.asrModel! }, signal)
+      if (!transcript) throw new SpeechError('ledger-voice-no-transcript', 422)
+    }
+    signal.throwIfAborted()
+    speechProbeRuntime(db, cap, selection)
+    return c.json({ ready: true })
+  } catch (error) {
+    if (c.req.raw.signal.aborted) throw new SpeechError('speech-test-cancelled', 408)
+    if (timeout.aborted) throw new SpeechError('speech-test-timeout', 504)
+    if (error instanceof SpeechError || error instanceof SpeechProviderError || error instanceof NoteTtsError) throw error
+    throw new SpeechError('speech-provider-error', 502)
+  } finally { release() }
 })
 
 routes.route('/asr/transcribe', createSpeechAsrRoutes())

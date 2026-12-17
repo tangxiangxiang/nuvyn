@@ -42,17 +42,27 @@ The UI and server protect only the reserved root names. Filesystem confinement, 
 
 ## Read Aloud
 
-Open **Settings → AI → Speech services** to add a MiniMax configuration and
-choose the default reading service. In Note, read the whole document or a
-selection. The first use asks before sending text to the displayed service.
-You can withdraw that permission in Settings. Ledger voice input uses the
-separate default transcription service and asks before uploading a recording.
+Open **Settings → AI → Speech services** to add a **MiniMax** or
+**OpenAI Compatible** profile. Configure synthesis, transcription, or both.
+For compatible services, enter the API root (not an audio endpoint), API key,
+and the model and voice supported by that service. Nuvyn connects from the
+server, not your browser. HTTPS and HTTP loopback work; in Docker, loopback
+points to the container. This version requires an API key.
 
-The pronunciation dictionary is shared within Nuvyn. The server keeps
-generated MP3s unencrypted in the user-scoped cache for up to 30 days after
-their last use within a 512 MiB limit. Clear it from **Speech services** if
-you no longer need the audio. Instance migration packages do not contain
-this cache.
+Save the profile, then reopen it to **Test synthesis** or **Test transcription**.
+These tests send a fixed sample, may use API quota, and don't change your
+default services or give permission to upload your content.
+
+Select the reading and transcription defaults independently. In Note, read the
+whole document or a selection. The first use asks before sending text to the
+displayed service; you can withdraw that permission in Settings. Ledger asks
+before uploading each recording to the selected transcription service.
+
+The pronunciation dictionary applies to MiniMax. Compatible providers receive
+the original text; switching protocols does not delete your dictionary.
+Generated MP3s are unencrypted in the user-scoped cache for up to 30 days
+after their last use, within a 512 MiB limit. Clear it from **Speech services**
+if you no longer need the audio. Instance migration packages omit this cache.
 
 ## File Operations
 

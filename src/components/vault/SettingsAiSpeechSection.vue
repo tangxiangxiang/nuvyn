@@ -4,8 +4,8 @@ import { NButton, NCheckbox, NInput, NModal, NSelect } from 'naive-ui'
 import { useI18n } from '../../composables/useI18n'
 import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
-import type { SpeechCapability, SpeechProfile, SpeechSettings } from '../../../shared/speechProtocol'
-import { DEFAULT_SPEECH_VOICE, MINIMAX_ASR_MODEL, MINIMAX_SPEECH_BASE_URL, MINIMAX_TTS_MODEL, SPEECH_VOICE_IDS } from '../../../shared/speechProtocol'
+import type { SpeechCapability, SpeechProfile, SpeechProvider, SpeechSettings } from '../../../shared/speechProtocol'
+import { DEFAULT_SPEECH_VOICE, MINIMAX_ASR_MODEL, MINIMAX_TTS_MODEL, SPEECH_VOICE_IDS, SPEECH_PROVIDERS, isSpeechProvider } from '../../../shared/speechProtocol'
 import { clearNoteSpeechCache, getNoteSpeechCacheUsage, type NoteSpeechCacheUsage } from '../../lib/ai-api'
 import * as api from '../../lib/speech-api'
 import SpeechPronunciationDialog from './SpeechPronunciationDialog.vue'
@@ -23,9 +23,14 @@ const selected = ref<SpeechProfile | null>(null)
 const pronunciationDialogOpen = ref(false)
 const dictionaryButton = ref<InstanceType<typeof NButton> | null>(null)
 const cache = ref<NoteSpeechCacheUsage | null>(null)
-const form = ref({ name: '', baseURL: '', apiKey: '', tts: true, ttsModel: '', ttsVoice: '', asr: false, asrModel: '' })
+const form = ref({ provider: 'minimax' as SpeechProvider, name: '', baseURL: '', apiKey: '', tts: true, ttsModel: '', ttsVoice: '', asr: false, asrModel: '' })
 const initial = ref('')
 let opener: HTMLElement | null = null
+const providerOptions = Object.entries(SPEECH_PROVIDERS).map(([value, provider]) => ({ value, label: provider.label }))
+const miniMax = computed(() => form.value.provider === 'minimax')
+const activeTts = computed(() => settings.value.profiles.find(p => p.id === settings.value.ttsProfileId))
+const testing = ref<SpeechCapability | null>(null)
+let testController: AbortController | null = null
 const dirty = computed(() => editorOpen.value && JSON.stringify(form.value) !== initial.value)
 const ttsOptions = computed(() => settings.value.profiles.filter(p => p.configured && p.ttsModel).map(p => ({ label: p.name, value: p.id })))
 const asrOptions = computed(() => settings.value.profiles.filter(p => p.configured && p.asrModel).map(p => ({ label: p.name, value: p.id })))
@@ -40,9 +45,9 @@ function captureEscape(event: KeyboardEvent) {
   asrMenuOpen.value = false
 }
 
-async function ask(title: string, detail: string, confirmLabel?: string) {
+async function ask(title: string, detail: string, confirmLabel?: string, destructive = true) {
   if (controller.signal.aborted) return false
-  const c = confirmCancellable(title, detail, { destructive: true, confirmLabel })
+  const c = confirmCancellable(title, detail, { destructive, confirmLabel })
   confirmation = c
   try { return await c.promise && !controller.signal.aborted }
   finally { if (confirmation === c) confirmation = null }
@@ -73,7 +78,7 @@ function openEditor(event: MouseEvent, profile?: SpeechProfile) {
   opener = event.currentTarget as HTMLElement
   selected.value = profile ?? null
   form.value = {
-    name: profile?.name ?? '', baseURL: profile?.baseURL ?? '', apiKey: '',
+    provider: profile?.provider ?? 'minimax', name: profile?.name ?? '', baseURL: profile?.baseURL ?? '', apiKey: '',
     tts: profile ? Boolean(profile.ttsModel) : true,
     ttsModel: profile?.ttsModel ?? '', ttsVoice: profile?.ttsVoice ?? '',
     asr: Boolean(profile?.asrModel), asrModel: profile?.asrModel ?? '',
@@ -82,6 +87,48 @@ function openEditor(event: MouseEvent, profile?: SpeechProfile) {
   initial.value = JSON.stringify(form.value)
   editorOpen.value = true
 }
+function switchProvider(provider: string) {
+  if (selected.value || !isSpeechProvider(provider) || provider === form.value.provider) return
+  form.value = { ...form.value, provider, baseURL: '', apiKey: '', ttsModel: '', ttsVoice: '', asrModel: '' }
+}
+const validDraft = computed(() => Boolean(form.value.name.trim()) && (miniMax.value || (
+  (!form.value.tts || Boolean(form.value.ttsModel.trim() && form.value.ttsVoice.trim()))
+  && (!form.value.asr || Boolean(form.value.asrModel.trim()))
+)))
+const testErrors = {
+  'speech-provider-credentials': 'settings.speech_test_credentials',
+  'speech-provider-model': 'settings.speech_test_model',
+  'speech-provider-voice': 'settings.speech_test_voice',
+  'speech-provider-rate-limited': 'settings.speech_test_rate',
+  'tts-invalid-audio': 'settings.speech_test_audio',
+  'speech-provider-invalid-transcript': 'settings.speech_test_transcript',
+  'ledger-voice-no-transcript': 'settings.speech_test_transcript',
+  'speech-test-timeout': 'settings.speech_test_timeout',
+  'tts-timeout': 'settings.speech_test_timeout',
+} as const
+async function testProfile(capability: SpeechCapability) {
+  const profile = selected.value
+  if (!profile?.configured || busy.value || confirmation || dirty.value) return
+  if (!await ask(t(capability === 'tts' ? 'settings.speech_test_tts' : 'settings.speech_test_asr'),
+    t('settings.speech_test_detail', { destination: profile.baseURL }), t('settings.speech_test'), false)) return
+  if (!editorOpen.value || selected.value !== profile || dirty.value) return
+  await work(async () => {
+    const request = new AbortController()
+    testController = request
+    testing.value = capability
+    try {
+      await api.testSpeechProfile(capability, { id: profile.id, version: profile.version }, AbortSignal.any([controller.signal, request.signal]))
+      if (!request.signal.aborted && !controller.signal.aborted) toast.success(t('settings.speech_test_ready'))
+    } catch (reason) {
+      if (!request.signal.aborted && !controller.signal.aborted) {
+        const code = (reason as { code?: string })?.code
+        error.value = code === 'speech-profile-changed' || code === 'master-key-invalid' || code === 'master-key-required' ? explain(reason)
+          : t(testErrors[code as keyof typeof testErrors] ?? 'settings.speech_test_failed')
+      }
+    } finally { testController = null; testing.value = null }
+  })
+}
+function cancelTest() { testController?.abort() }
 function hideEditor() {
   form.value.apiKey = ''
   error.value = ''
@@ -98,10 +145,10 @@ function save() {
   const draft = form.value
   void work(async () => {
     await api.saveSpeechProfile(old?.id ?? null, {
-      provider: 'minimax', name: draft.name, baseURL: draft.baseURL, apiKey: draft.apiKey || undefined,
-      ttsModel: draft.tts ? draft.ttsModel.trim() || MINIMAX_TTS_MODEL : null,
-      ttsVoice: draft.tts ? draft.ttsVoice.trim() || DEFAULT_SPEECH_VOICE : null,
-      asrModel: draft.asr ? draft.asrModel.trim() || MINIMAX_ASR_MODEL : null,
+      provider: draft.provider, name: draft.name, baseURL: draft.baseURL, apiKey: draft.apiKey || undefined,
+      ttsModel: draft.tts ? draft.ttsModel.trim() || (miniMax.value ? MINIMAX_TTS_MODEL : '') : null,
+      ttsVoice: draft.tts ? draft.ttsVoice.trim() || (miniMax.value ? DEFAULT_SPEECH_VOICE : '') : null,
+      asrModel: draft.asr ? draft.asrModel.trim() || (miniMax.value ? MINIMAX_ASR_MODEL : '') : null,
       expectedVersion: old?.version,
     }, controller.signal)
     hideEditor()
@@ -178,7 +225,7 @@ defineExpose({ canLeave, editorOpen })
         <NButton v-for="p in settings.profiles" :key="p.id" class="settings-ai-profile" :disabled="busy" aria-haspopup="dialog" @click="openEditor($event, p)">
           <span class="settings-ai-profile-copy">
             <strong>{{ p.name }}</strong>
-            <small>{{ ['MiniMax', p.ttsModel, p.asrModel].filter(Boolean).join(' · ') }}</small>
+            <small>{{ [SPEECH_PROVIDERS[p.provider].label, p.ttsModel, p.asrModel].filter(Boolean).join(' · ') }}</small>
           </span>
         </NButton>
       </div>
@@ -194,6 +241,7 @@ defineExpose({ canLeave, editorOpen })
       </label>
       <div class="speech-tools">
         <NButton ref="dictionaryButton" :disabled="busy" @click="pronunciationDialogOpen = true">{{ t('speech.dictionary') }}</NButton>
+        <small v-if="activeTts && !SPEECH_PROVIDERS[activeTts.provider].pronunciationDictionary">{{ t('settings.speech_dictionary_unsupported') }}</small>
         <NButton v-if="canRevoke" :disabled="busy" @click="revoke">{{ t('settings.speech_revoke') }}</NButton>
         <NButton :disabled="busy || !cache?.bytes" @click="clearCache">{{ t('settings.speech_cache_clear') }}</NButton>
         <small v-if="cache" :title="t('settings.speech_cache_detail')">{{ t('settings.speech_cache_usage', { used: (cache.bytes / 1048576).toFixed(1), limit: (cache.limitBytes / 1048576).toFixed(0) }) }}</small>
@@ -206,25 +254,32 @@ defineExpose({ canLeave, editorOpen })
       @update:show="!$event && closeEditor()">
       <div class="settings-field-grid">
         <label class="settings-field"><span class="settings-field-label">{{ t('settings.profile_name') }}</span><NInput v-model:value="form.name" :disabled="busy" :maxlength="100" /></label>
-        <label class="settings-field"><span class="settings-field-label">{{ t('settings.provider') }}</span><NInput value="MiniMax" readonly /></label>
+        <label class="settings-field"><span class="settings-field-label">{{ t('settings.provider') }}</span><NSelect v-if="!selected" :value="form.provider" :options="providerOptions" :disabled="busy"
+          :aria-label="t('settings.provider')" to=".speech-profile-editor" @update:value="switchProvider" />
+          <NInput v-else :value="SPEECH_PROVIDERS[selected.provider].label" readonly /></label>
         <label class="settings-field"><span class="settings-field-label">{{ t('settings.api_key') }}</span><NInput v-model:value="form.apiKey" :disabled="busy" type="password"
           :placeholder="selected?.configured ? '••••••••' : undefined" :input-props="{ autocomplete: 'off' }" /></label>
-        <label class="settings-field"><span class="settings-field-label">{{ t('settings.base_url') }}</span><NInput v-model:value="form.baseURL" :disabled="busy" :placeholder="MINIMAX_SPEECH_BASE_URL" /></label>
+        <label class="settings-field"><span class="settings-field-label">{{ t('settings.base_url') }}</span><NInput v-model:value="form.baseURL" :disabled="busy" :placeholder="SPEECH_PROVIDERS[form.provider].baseURL" /></label>
         <NCheckbox v-model:checked="form.tts" :disabled="busy">{{ t('settings.speech_tts') }}</NCheckbox>
         <template v-if="form.tts">
-          <label class="settings-field"><span class="settings-field-label">{{ t('settings.model') }}</span><NInput v-model:value="form.ttsModel" :disabled="busy" :placeholder="MINIMAX_TTS_MODEL" /></label>
-          <label class="settings-field"><span class="settings-field-label">{{ t('speech.voice') }}</span><NInput v-model:value="form.ttsVoice" :disabled="busy" :input-props="{ list: 'speech-voice-presets' }" :placeholder="DEFAULT_SPEECH_VOICE" />
-            <datalist id="speech-voice-presets"><option v-for="voice in SPEECH_VOICE_IDS" :key="voice" :value="voice">{{ t(`speech.voice_${voice}`) }}</option></datalist>
+          <label class="settings-field"><span class="settings-field-label">{{ t('settings.model') }}</span><NInput v-model:value="form.ttsModel" :aria-label="t('settings.model')" :disabled="busy" :placeholder="miniMax ? MINIMAX_TTS_MODEL : undefined" /></label>
+          <label class="settings-field"><span class="settings-field-label">{{ t('speech.voice') }}</span><NInput v-model:value="form.ttsVoice" :aria-label="t('speech.voice')" :disabled="busy" :input-props="miniMax ? { list: 'speech-voice-presets' } : undefined" :placeholder="miniMax ? DEFAULT_SPEECH_VOICE : undefined" />
+            <datalist v-if="miniMax" id="speech-voice-presets"><option v-for="voice in SPEECH_VOICE_IDS" :key="voice" :value="voice">{{ t(`speech.voice_${voice}`) }}</option></datalist>
           </label>
         </template>
         <NCheckbox v-model:checked="form.asr" :disabled="busy">{{ t('settings.speech_asr') }}</NCheckbox>
-        <label v-if="form.asr" class="settings-field"><span class="settings-field-label">{{ t('settings.model') }}</span><NInput v-model:value="form.asrModel" :disabled="busy" :placeholder="MINIMAX_ASR_MODEL" /></label>
+        <label v-if="form.asr" class="settings-field"><span class="settings-field-label">{{ t('settings.model') }}</span><NInput v-model:value="form.asrModel" :aria-label="t('settings.model')" :disabled="busy" :placeholder="miniMax ? MINIMAX_ASR_MODEL : undefined" /></label>
+      </div>
+      <div v-if="selected?.configured" class="speech-tools speech-profile-tests">
+        <NButton v-if="selected.ttsModel" :disabled="busy || dirty" :loading="testing === 'tts'" @click="testProfile('tts')">{{ t('settings.speech_test_tts') }}</NButton>
+        <NButton v-if="selected.asrModel" :disabled="busy || dirty" :loading="testing === 'asr'" @click="testProfile('asr')">{{ t('settings.speech_test_asr') }}</NButton>
+        <NButton v-if="testing" @click="cancelTest">{{ t('common.cancel') }}</NButton>
       </div>
       <p v-if="error" role="alert">{{ error }}</p>
       <div class="settings-section-actions">
         <NButton :disabled="busy" @click="closeEditor">{{ t('common.cancel') }}</NButton>
         <NButton v-if="selected" type="error" ghost :disabled="busy" @click="remove">{{ t('settings.profile_delete') }}</NButton>
-        <NButton type="primary" :loading="busy" :disabled="busy || !form.name.trim()" @click="save">{{ t('settings.save') }}</NButton>
+        <NButton type="primary" :loading="busy" :disabled="busy || !validDraft" @click="save">{{ t('settings.save') }}</NButton>
       </div>
     </NModal>
   </section>
@@ -232,6 +287,7 @@ defineExpose({ canLeave, editorOpen })
 
 <style scoped>
 .speech-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.speech-profile-tests { margin-top: 12px; }
 .speech-tools small { color: var(--settings-muted); }
 .speech-profile-editor .settings-section-actions { margin-top: 16px; }
 .speech-profile-editor .settings-section-actions > :last-child { margin-inline-start: auto; }

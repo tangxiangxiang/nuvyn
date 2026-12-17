@@ -1,11 +1,20 @@
 export const SPEECH_ASR_PATH = '/api/speech/asr/transcribe'
 
+export const SPEECH_PROVIDERS = {
+  minimax: { label: 'MiniMax', baseURL: 'https://api.minimaxi.com/v1', pronunciationDictionary: true },
+  openai: { label: 'OpenAI Compatible', baseURL: 'https://api.openai.com/v1', pronunciationDictionary: false },
+} as const
+export type SpeechProvider = keyof typeof SPEECH_PROVIDERS
+export function isSpeechProvider(value: unknown): value is SpeechProvider {
+  return typeof value === 'string' && Object.hasOwn(SPEECH_PROVIDERS, value)
+}
+
 export type SpeechCapability = 'tts' | 'asr'
 
 export interface SpeechProfile {
   id: string
   name: string
-  provider: 'minimax'
+  provider: SpeechProvider
   baseURL: string
   configured: boolean
   ttsModel: string | null
@@ -24,7 +33,7 @@ export interface SpeechSettings {
 
 export interface SpeechProfileInput {
   name: string
-  provider: 'minimax'
+  provider: SpeechProvider
   baseURL: string
   apiKey?: string
   clearKey?: boolean
@@ -39,7 +48,7 @@ export interface SpeechSelection {
   version: number
 }
 
-export const MINIMAX_SPEECH_BASE_URL = 'https://api.minimaxi.com/v1'
+export const MINIMAX_SPEECH_BASE_URL = SPEECH_PROVIDERS.minimax.baseURL
 export const MINIMAX_TTS_MODEL = 'speech-2.8-turbo'
 export const MINIMAX_ASR_MODEL = 'asr-1.0'
 

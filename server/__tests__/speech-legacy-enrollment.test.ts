@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
-import { applyMigrations } from '../db.js'
+import { applyMigrations, LATEST_SCHEMA_VERSION } from '../db.js'
 import { encryptApiKey } from '../ai/keyEncryption.js'
 import { assertStoredMasterKeyCompatibility } from '../ai/settings.js'
 import { checkDatabase } from '../migration/database.js'
@@ -23,8 +23,10 @@ function fixture(withConfig = true) {
     write.run('ai.speech.pronunciations.v1', '[]')
   }
   expect(checkDatabase(db, 72)).toBe(72)
-  applyMigrations(db)
+  applyMigrations(db, 73)
   expect(checkDatabase(db, 73)).toBe(73)
+  applyMigrations(db)
+  expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
   return db
 }
 function setting(db: Database.Database, id: string) {

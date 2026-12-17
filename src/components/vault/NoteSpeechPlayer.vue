@@ -62,9 +62,15 @@ const errorMessage = computed(() => {
   if (code === 'tts-playback-blocked') return t('note.speech_playback_blocked')
   if (code === 'tts-too-long' || code === 'tts-text-too-long') return t('note.speech_too_long')
   if (code === 'tts-empty' || code === 'tts-empty-text') return t('note.speech_empty')
-  if (code === 'ai-speech-profile-missing' || code === 'ai-profile-not-found') return t('note.speech_profile_missing')
+  if (code === 'ai-speech-profile-missing' || code === 'ai-profile-not-found' || code === 'speech-profile-missing' || code === 'speech-profile-unconfigured') return t('note.speech_profile_missing')
   if (code === 'tts-privacy-consent-required') return t('note.speech_consent_required')
-  if (code === 'tts-concurrency-limit' || code === 'tts-rate-limit') return t('note.speech_too_many')
+  if (code === 'tts-concurrency-limit' || code === 'tts-rate-limit' || code === 'speech-provider-rate-limited') return t('note.speech_too_many')
+  if (code === 'speech-provider-credentials') return t('settings.speech_test_credentials')
+  if (code === 'speech-provider-model') return t('settings.speech_test_model')
+  if (code === 'speech-provider-voice') return t('settings.speech_test_voice')
+  if (code === 'tts-invalid-audio') return t('settings.speech_test_audio')
+  if (code === 'tts-timeout') return t('settings.speech_test_timeout')
+  if (code === 'speech-profile-changed') return t('settings.speech_stale')
   return code ? t('note.speech_unavailable') : ''
 })
 </script>
