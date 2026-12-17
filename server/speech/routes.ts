@@ -1,0 +1,107 @@
+import { Hono } from 'hono'
+import { createSpeechAsrRoutes } from './asrRoutes.js'
+import { bodyLimit } from 'hono/body-limit'
+import type { ContentfulStatusCode } from 'hono/utils/http-status'
+import type { SpeechProfileInput, SpeechSelection } from '../../shared/speechProtocol.js'
+import { matchSpeechPronunciations, SpeechPronunciationError, SPEECH_PRONUNCIATION_LIMITS } from '../../shared/speechPronunciations.js'
+import { AiKeyConfigurationError } from '../ai/settings.js'
+import { getDb } from '../db.js'
+import { acquireNoteTtsSlot, validateNoteSpeechText } from './tts.js'
+import { noteTtsCache } from './cache.js'
+import { readSpeechPronunciations, saveSpeechPronunciations, resetCorruptSpeechPronunciations } from './pronunciations.js'
+import { deleteSpeechProfile, listSpeechProfiles, saveSpeechProfile, setSpeechDefault, setTtsConsent, SpeechError, speechOffer, speechRuntime } from './profiles.js'
+import { speechProviders } from './providers/index.js'
+import { NoteTtsError, NOTE_TTS_LIMITS } from './ttsLimits.js'
+
+function readSpeechSelection(value: unknown): SpeechSelection {
+  const v = value as Partial<SpeechSelection> | null
+  if (!v || typeof v !== 'object' || typeof v.id !== 'string' || !v.id || v.id.length > 100
+    || !Number.isSafeInteger(v.version) || v.version! <= 0) throw new SpeechError('speech-selection-invalid')
+  return { id: v.id, version: v.version! }
+}
+
+const routes = new Hono<{ Variables: { authUser: { id: number } } }>()
+
+routes.use('*', async (c, next) => {
+  c.header('Cache-Control', 'no-store')
+  if (!c.get('authUser')?.id) return c.json({ code: 'auth-session-required' }, 401)
+  await next()
+})
+routes.onError((error, c) => {
+  if (error instanceof NoteTtsError && error.retryAfterSeconds) c.header('Retry-After', String(error.retryAfterSeconds))
+  if (error instanceof SpeechError || error instanceof NoteTtsError) return c.json({ code: error.code }, error.status as ContentfulStatusCode)
+  if (error instanceof AiKeyConfigurationError) return c.json({ code: error.code }, 503)
+  if (error instanceof SpeechPronunciationError) return c.json({ code: error.code }, c.req.method === 'PUT' ? 400 : 503)
+  if (error instanceof SyntaxError || error instanceof TypeError) return c.json({ code: 'speech-request-invalid' }, 400)
+  return c.json({ code: 'speech-operation-failed' }, 500)
+})
+
+const jsonLimit = bodyLimit({ maxSize: NOTE_TTS_LIMITS.requestBodyBytes, onError: c => c.json({ code: 'tts-request-too-large' }, 413) })
+routes.get('/profiles', c => c.json(listSpeechProfiles(getDb())))
+routes.post('/profiles', jsonLimit, async c => c.json(saveSpeechProfile(getDb(), await c.req.json<SpeechProfileInput>()), 201))
+routes.put('/profiles/:id', jsonLimit, async c => c.json(saveSpeechProfile(getDb(), await c.req.json<SpeechProfileInput>(), c.req.param('id'))))
+routes.delete('/profiles/:id', jsonLimit, async c => {
+  const body = await c.req.json()
+  deleteSpeechProfile(getDb(), readSpeechSelection({ id: c.req.param('id'), version: body?.version }), body?.disableDefaults === true)
+  return c.json({ deleted: true })
+})
+routes.put('/settings/:capability', jsonLimit, async c => {
+  const cap = c.req.param('capability')
+  const body = await c.req.json()
+  if ((cap !== 'tts' && cap !== 'asr') || !body || !(body.expectedId === null || typeof body.expectedId === 'string')) {
+    throw new SpeechError('speech-request-invalid')
+  }
+  setSpeechDefault(getDb(), cap, body.selection === null ? null : readSpeechSelection(body.selection), body.expectedId)
+  return c.json(listSpeechProfiles(getDb()))
+})
+routes.get('/offer/:capability', c => {
+  const cap = c.req.param('capability')
+  if (cap !== 'tts' && cap !== 'asr') throw new SpeechError('speech-request-invalid')
+  return c.json(speechOffer(getDb(), cap))
+})
+routes.put('/tts/consent', jsonLimit, async c => {
+  const body = await c.req.json()
+  if (typeof body?.consent !== 'boolean') throw new SpeechError('speech-request-invalid')
+  setTtsConsent(getDb(), readSpeechSelection(body.selection), body.consent)
+  return c.json({ consent: body.consent })
+})
+routes.get('/pronunciations', c => c.json(readSpeechPronunciations(getDb())))
+routes.put('/pronunciations', bodyLimit({ maxSize: SPEECH_PRONUNCIATION_LIMITS.bodyBytes, onError: c => c.json({ code: 'tts-request-too-large' }, 413) }),
+  async c => c.json(saveSpeechPronunciations(getDb(), await c.req.json())))
+routes.post('/pronunciations/reset', c => {
+  try { return c.json(resetCorruptSpeechPronunciations(getDb())) }
+  catch { return c.json({ code: 'tts-pronunciations-reset-failed' }, 409) }
+})
+routes.get('/cache', async c => c.json(await noteTtsCache.usage(c.get('authUser').id)))
+routes.delete('/cache', async c => c.json(await noteTtsCache.clear(c.get('authUser').id)))
+routes.post('/tts/check', jsonLimit, async c => {
+  const body = await c.req.json()
+  speechRuntime(getDb(), 'tts', readSpeechSelection(body?.selection))
+  return c.json({ ready: true })
+})
+routes.post('/tts/synthesize', jsonLimit, async c => {
+  const body = await c.req.json()
+  if (typeof body?.text !== 'string' || Object.keys(body).some(key => key !== 'text' && key !== 'selection')) throw new SpeechError('tts-invalid-request')
+  const selection = readSpeechSelection(body.selection)
+  const text: string = body.text
+  validateNoteSpeechText(text)
+  const db = getDb()
+  const runtime = speechRuntime(db, 'tts', selection)
+  const entries = matchSpeechPronunciations(text, readSpeechPronunciations(db))
+  const adapter = speechProviders[runtime.provider]
+  const parameters = adapter.synthesisOptions(runtime.ttsModel!, runtime.ttsVoice!, entries)
+  const user = c.get('authUser')
+  const audio = await noteTtsCache.get(user.id, text, c.req.raw.signal, async signal => {
+    const release = acquireNoteTtsSlot(String(user.id))
+    try {
+      speechRuntime(db, 'tts', selection)
+      return await adapter.synthesize(runtime, text, signal, fetch, parameters)
+    } finally { release() }
+  }, parameters, { profileId: runtime.id, baseURL: runtime.baseURL, provider: runtime.provider })
+  speechRuntime(db, 'tts', selection)
+  return c.body(new Uint8Array(audio), 200, { 'Content-Type': 'audio/mpeg', 'X-Content-Type-Options': 'nosniff' })
+})
+
+routes.route('/asr/transcribe', createSpeechAsrRoutes())
+
+export default routes

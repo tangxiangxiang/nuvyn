@@ -778,14 +778,14 @@ describe('Ledger default category V3 data upgrade', () => {
     const transaction = db.prepare("SELECT * FROM ledger_transactions WHERE id = 'historical-income'")
     const before = transaction.get()
     const existing = (db.prepare('SELECT id FROM ledger_categories').pluck().all() as string[])
-    applyMigrations(db)
+    applyMigrations(db, 72)
     const service = createLedgerService(db)
     for (const kind of ['income', 'expense'] as const) {
       expect(service.listCategories(kind, true).map(x => x.name))
         .toEqual(DEFAULT_LEDGER_CATEGORIES_V3.filter(x => x.kind === kind).map(x => x.name))
     }
     const catalog = service.listCategories(undefined, true)
-    expect(checkDatabase(db)).toBe(72)
+    expect(checkDatabase(db, 72)).toBe(72)
     expect(catalog).toHaveLength(51)
     expect(catalog.map(x => x.id)).toEqual(expect.arrayContaining(existing))
     expect(catalog.find(x => x.id === categoryId)?.icon).toBe('custom_user_gift')

@@ -288,9 +288,9 @@ export function assertStoredMasterKeyCompatibility(db: DatabaseT, key: Buffer | 
       throw new AiKeyConfigurationError('master-key-required', 'The Nuvyn master key cannot unlock Standard Diary. Restore the original key before changing encrypted credentials.')
     }
   }
-  const encryptedProfiles = hasTable(db, 'ai_profiles')
-    ? db.prepare("SELECT encrypted_api_key AS ciphertext FROM ai_profiles WHERE encrypted_api_key <> ''").all() as Array<{ ciphertext: string }>
-    : []
+  const encryptedProfiles = ['ai_profiles', 'speech_profiles'].flatMap(table => hasTable(db, table)
+    ? db.prepare(`SELECT encrypted_api_key AS ciphertext FROM ${table} WHERE encrypted_api_key <> ''`).all() as Array<{ ciphertext: string }>
+    : [])
   const hasSettings = hasTable(db, 'settings')
   const encryptedLegacyKeys = hasSettings ? [...storedApiKeyRows(db).values()].filter(isEncryptedFormat) : []
   const legacyKeyValue = hasSettings && encryptedLegacyKeys.length ? getSetting(db, KEY_ENCRYPTION_KEY) : ''
@@ -309,7 +309,7 @@ export function assertStoredMasterKeyCompatibility(db: DatabaseT, key: Buffer | 
     }
   } catch (error) {
     if (error instanceof AiKeyConfigurationError) throw error
-    throw new AiKeyConfigurationError('master-key-invalid', 'The Nuvyn master key does not match the encrypted AI credentials.')
+    throw new AiKeyConfigurationError('master-key-invalid', 'The Nuvyn master key does not match the encrypted provider credentials.')
   } finally {
     legacyKey?.fill(0)
   }

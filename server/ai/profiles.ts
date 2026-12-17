@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { Database } from 'better-sqlite3'
 import {
-  AI_MODEL_CAPABILITY_LIMITS, DEFAULT_SPEECH_VOICE, isAiReasoningEffort, isSpeechVoiceId,
-  type AiProfile, type AiProfileInput, type AiProfileList, type AiProvider, type AiReasoningEffort, type AiSpeechSettings,
+  AI_MODEL_CAPABILITY_LIMITS, isAiReasoningEffort,
+  type AiProfile, type AiProfileInput, type AiProfileList, type AiProvider, type AiReasoningEffort,
 } from '../../shared/aiProfiles.js'
 import { miniMaxM31Protocol } from './provider-compatibility.js'
 import { decryptApiKey, encryptApiKey, isEncryptedFormat } from './keyEncryption.js'
@@ -41,8 +41,6 @@ export class AiProfileError extends Error {
 
 const IMPORTED = 'ai.profiles.imported.v1'
 const ACTIVE = 'ai.active.profileId'
-const SPEECH_PROFILE = 'ai.speech.profileId'
-const SPEECH_PRIVACY_CONSENT = 'ai.speech.privacyConsent.v1'
 const failedImports = new WeakMap<Database, AiKeyConfigurationError>()
 function setting(db: Database, key: string): string {
   return (db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined)?.value ?? ''
@@ -281,50 +279,6 @@ export function activeProfileRuntime(db: Database): AiRuntimeConfig {
   return id ? profileRuntime(db, id) : { provider: 'anthropic', model: DEFAULT_ANTHROPIC_MODEL, source: 'none' }
 }
 
-export function aiSpeechSettings(db: Database): AiSpeechSettings {
-  initializeAiProfiles(db)
-  const voiceId = setting(db, 'ai.speech.voiceId')
-  return {
-    profileId: setting(db, SPEECH_PROFILE) || null,
-    privacyConsent: setting(db, SPEECH_PRIVACY_CONSENT) === '1',
-    voiceId: isSpeechVoiceId(voiceId) ? voiceId : DEFAULT_SPEECH_VOICE,
-  }
-}
-
-export function saveAiSpeechSettings(
-  db: Database,
-  input: Omit<AiSpeechSettings, 'voiceId'> & { voiceId?: unknown },
-): AiSpeechSettings {
-  initializeAiProfiles(db)
-  if (input.profileId !== null) {
-    if (typeof input.profileId !== 'string' || input.profileId.length > 100) {
-      throw new AiProfileError('ai-speech-profile-invalid', 'Invalid speech profile')
-    }
-    const runtime = profileRuntime(db, input.profileId)
-    if (!runtime.apiKey) throw new AiProfileError('ai-speech-profile-unconfigured', 'Speech profile has no API key', 409)
-    if (!runtime.apiKey.startsWith('sk-cp')) {
-      throw new AiProfileError('ai-speech-key-type-invalid', 'Speech requires a MiniMax subscription API key', 409)
-    }
-  }
-  if (input.voiceId !== undefined && !isSpeechVoiceId(input.voiceId)) throw new AiProfileError('tts-invalid-voice', 'Invalid speech voice')
-  db.transaction(() => {
-    if (isSpeechVoiceId(input.voiceId)) putSetting(db, 'ai.speech.voiceId', input.voiceId)
-    putSetting(db, SPEECH_PROFILE, input.profileId ?? '')
-    putSetting(db, SPEECH_PRIVACY_CONSENT, input.privacyConsent ? '1' : '0')
-  })()
-  return aiSpeechSettings(db)
-}
-
-export function aiSpeechRuntime(db: Database): AiRuntimeConfig {
-  const { profileId } = aiSpeechSettings(db)
-  if (!profileId) throw new AiProfileError('ai-speech-profile-missing', 'Choose a MiniMax speech profile in AI settings', 503)
-  const runtime = profileRuntime(db, profileId)
-  if (!runtime.apiKey) throw new AiProfileError('ai-speech-profile-unconfigured', 'Speech profile has no API key', 503)
-  if (!runtime.apiKey.startsWith('sk-cp')) {
-    throw new AiProfileError('ai-speech-key-type-invalid', 'Speech requires a MiniMax subscription API key', 409)
-  }
-  return runtime
-}
 export function activateAiProfile(db: Database, id: string): void {
   db.transaction(() => {
     const config = profileRuntime(db, id)

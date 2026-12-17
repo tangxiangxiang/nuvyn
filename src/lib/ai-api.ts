@@ -1,77 +1,37 @@
 import type { FinanceActivity, FinanceActivityEvent, FinanceAgentProgress } from '../../shared/ledgerAiAnalysis'
-import type { SpeechVoiceId } from '../../shared/aiProfiles'
 // Wire types + typed fetch wrappers for /api/ai/*. The shapes
 // (Session, Message) are the single source of truth — the server
 // imports them via `from '../../src/lib/ai-api.js'` and the
 // components import them from this file.
 import type { AiLiveContextSnapshot } from '../composables/vault/aiLiveContext'
 import { authFetch } from './auth-session'
-import type { AiProfile, AiProfileInput, AiProfileList, AiSpeechSettings } from '../../shared/aiProfiles'
+import type { AiProfile, AiProfileInput, AiProfileList } from '../../shared/aiProfiles'
 export type { AiProfile, AiProfileInput, AiProfileList } from '../../shared/aiProfiles'
-export type { AiSpeechSettings } from '../../shared/aiProfiles'
 import type { SpeechPronunciationEntry } from '../../shared/speechPronunciations'
 import type { CustomFinanceSkillMetadata, FinanceSkill, FinanceSkillMetadata, FinanceSkillName } from '../../shared/financeSkills'
 export type { FinanceSkill, FinanceSkillMetadata, FinanceSkillName } from '../../shared/financeSkills'
 export type { SpeechPronunciationEntry } from '../../shared/speechPronunciations'
 
 export async function getSpeechPronunciations(signal?: AbortSignal): Promise<SpeechPronunciationEntry[]> {
-  return jsonOrThrow(await authFetch('/api/ai/tts/pronunciations', { signal }))
+  return jsonOrThrow(await authFetch('/api/speech/pronunciations', { signal }))
 }
 
 export async function saveSpeechPronunciations(entries: SpeechPronunciationEntry[], signal?: AbortSignal): Promise<SpeechPronunciationEntry[]> {
-  return jsonOrThrow(await authFetch('/api/ai/tts/pronunciations', { method: 'PUT', ...jsonBody(entries), signal }))
+  return jsonOrThrow(await authFetch('/api/speech/pronunciations', { method: 'PUT', ...jsonBody(entries), signal }))
 }
 
 export async function resetSpeechPronunciations(signal?: AbortSignal): Promise<SpeechPronunciationEntry[]> {
-  return jsonOrThrow(await authFetch('/api/ai/tts/pronunciations/reset', { method: 'POST', signal }))
-}
-
-export type NoteSpeechApiError = Error & { status: number; code?: string }
-
-async function noteSpeechError(response: Response): Promise<NoteSpeechApiError> {
-  const body = await response.json().catch(() => ({})) as { error?: unknown; code?: unknown }
-  return Object.assign(
-    new Error(typeof body.error === 'string' ? body.error : `Speech request failed (HTTP ${response.status})`),
-    { status: response.status, ...(typeof body.code === 'string' ? { code: body.code } : {}) },
-  )
-}
-
-export async function getAiSpeechSettings(signal?: AbortSignal): Promise<AiSpeechSettings> {
-  return jsonOrThrow(await authFetch('/api/ai/tts/settings', { signal }))
+  return jsonOrThrow(await authFetch('/api/speech/pronunciations/reset', { method: 'POST', signal }))
 }
 
 export type NoteSpeechCacheUsage = { bytes: number; limitBytes: number }
 
 export async function getNoteSpeechCacheUsage(signal?: AbortSignal): Promise<NoteSpeechCacheUsage> {
-  return jsonOrThrow(await authFetch('/api/ai/tts/cache', { signal }))
+  return jsonOrThrow(await authFetch('/api/speech/cache', { signal }))
 }
 
 export async function clearNoteSpeechCache(signal?: AbortSignal): Promise<NoteSpeechCacheUsage> {
-  return jsonOrThrow(await authFetch('/api/ai/tts/cache', { method: 'DELETE', signal }))
-}
-
-export async function saveAiSpeechSettings(
-  input: Omit<AiSpeechSettings, 'voiceId'> & { voiceId?: SpeechVoiceId },
-  signal?: AbortSignal,
-): Promise<AiSpeechSettings> {
-  return jsonOrThrow(await authFetch('/api/ai/tts/settings', {
-    method: 'PUT', ...jsonBody(input), signal,
-  }))
-}
-
-export async function synthesizeNoteSpeech(text: string, signal?: AbortSignal, voiceId?: SpeechVoiceId): Promise<Blob> {
-  const response = await authFetch('/api/ai/tts/synthesize', {
-    method: 'POST', ...jsonBody({ text, ...(voiceId ? { voiceId } : {}) }), signal,
-  })
-  if (!response.ok) throw await noteSpeechError(response)
-  const audio = await response.blob()
-  if (audio.size === 0 || audio.type && audio.type !== 'audio/mpeg') {
-    throw Object.assign(new Error('Speech response contained no playable audio'), {
-      status: 502,
-      code: 'tts-invalid-audio',
-    }) as NoteSpeechApiError
-  }
-  return audio
+  return jsonOrThrow(await authFetch('/api/speech/cache', { method: 'DELETE', signal }))
 }
 
 export interface Session {

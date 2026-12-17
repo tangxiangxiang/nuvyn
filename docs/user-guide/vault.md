@@ -40,6 +40,20 @@ The UI and server protect only the reserved root names. Filesystem confinement, 
 - Generic file/folder creation under `diary/` is rejected so arbitrary content cannot become a managed Diary identity. Existing unmanaged or invalid files remain visible to FileTree, but Calendar ignores them.
 - Diary entries continue to use the ordinary editor, History, Recovery, and save/delete lifecycle. Diary does not change the vault's authentication or filesystem-confinement rules.
 
+## Read Aloud
+
+Open **Settings → AI → Speech services** to add a MiniMax configuration and
+choose the default reading service. In Note, read the whole document or a
+selection. The first use asks before sending text to the displayed service.
+You can withdraw that permission in Settings. Ledger voice input uses the
+separate default transcription service and asks before uploading a recording.
+
+The pronunciation dictionary is shared within Nuvyn. The server keeps
+generated MP3s unencrypted in the user-scoped cache for up to 30 days after
+their last use within a 512 MiB limit. Clear it from **Speech services** if
+you no longer need the audio. Instance migration packages do not contain
+this cache.
+
 ## File Operations
 
 The file tree supports create, rename, move, recursive folder deletion, document properties, link-aware renames, and archive actions. Before a rename or move, Nuvyn can update affected [Note references](links.md) in both directions, including relative references in the moved Notes. Mutations are serialized against editor saves, History actions, and other lifecycle work; a conflicting operation is rejected instead of silently overwriting another writer. If a batch reports that recovery is required, affected editors retain drafts without saving to uncertain paths; unrelated notes may continue to be edited.

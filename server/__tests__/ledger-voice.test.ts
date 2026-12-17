@@ -1,11 +1,14 @@
 import { Hono } from 'hono'
 import { describe, expect, it, vi } from 'vitest'
 import { LEDGER_VOICE_MAX_BYTES } from '../../shared/ledgerVoice.js'
-import { hasLedgerAudioHeader, transcribeLedgerAudio } from '../ai/ledgerAsr.js'
-import { createLedgerVoiceRoutes } from '../ledger/routes/voice.js'
+import { hasLedgerAudioHeader } from '../speech/asr.js'
+import { transcribeMiniMaxAudio } from '../speech/providers/minimaxAsr.js'
+import { SpeechError } from '../speech/profiles.js'
+import { createSpeechAsrRoutes } from '../speech/asrRoutes.js'
 
 const mp4 = Uint8Array.from([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0, 0, 0, 0, 8, 109, 111, 111, 102])
 const audio = new Blob([mp4], { type: 'audio/mp4' })
+const runtime = { provider: 'minimax' as const, baseURL: 'https://api.minimaxi.com/v1', apiKey: 'fixture-key', asrModel: 'asr-1.0' }
 const ok = { text: ' 今天午餐吃了牛肉面，花了二十五块钱。 ', duration: 3.6 }
 
 function form(file = audio) {
@@ -18,7 +21,7 @@ describe('MiniMax ASR transport', () => {
   it('sends one multipart request to the fixed endpoint, containing only the validated audio and ASR options', async () => {
     const send = vi.fn(async (_: string | URL | Request, __?: RequestInit) => Response.json(ok))
     const signal = new AbortController().signal
-    expect(await transcribeLedgerAudio(audio, 'audio/mp4', 'fixture-key', signal, send)).toBe(ok.text.trim())
+    expect(await transcribeMiniMaxAudio(audio, 'audio/mp4', runtime, signal, send)).toBe(ok.text.trim())
     expect(send).toHaveBeenCalledOnce()
     const [url, options] = send.mock.calls[0]!
     expect(url).toBe('https://api.minimaxi.com/v1/speech_to_text')
@@ -41,7 +44,7 @@ describe('MiniMax ASR transport', () => {
     [Response.json({ ...ok, text: 'a'.repeat(17_000) })],
   ])('rejects unsuccessful HTTP, business or invalid JSON responses without retry', async response => {
     const send = vi.fn(async () => response)
-    await expect(transcribeLedgerAudio(audio, 'audio/mp4', 'fixture-key', new AbortController().signal, send)).rejects.toThrow()
+    await expect(transcribeMiniMaxAudio(audio, 'audio/mp4', runtime, new AbortController().signal, send)).rejects.toThrow()
     expect(send).toHaveBeenCalledOnce()
   })
 
@@ -49,7 +52,7 @@ describe('MiniMax ASR transport', () => {
     { ...ok, text: ' ' }, { ...ok, text: 'a'.repeat(601) }, { ...ok, text: 'a\x00b' },
     { ...ok, duration: '3.6' }, { ...ok, duration: 0 }, { ...ok, duration: 38 },
   ])('refuses an invalid transcript or recording duration', async result => {
-    expect(await transcribeLedgerAudio(audio, 'audio/mp4', 'fixture-key', new AbortController().signal,
+    expect(await transcribeMiniMaxAudio(audio, 'audio/mp4', runtime, new AbortController().signal,
       async () => Response.json(result))).toBeNull()
   })
 
@@ -70,10 +73,10 @@ describe('MiniMax ASR transport', () => {
 
 describe('Ledger ASR route', () => {
   function setup(timeoutMs = 1000) {
-    const getKey = vi.fn(() => 'fixture-key')
-    const transcribe = vi.fn<typeof transcribeLedgerAudio>().mockResolvedValue(ok.text.trim())
-    const app = new Hono().route('/voice', createLedgerVoiceRoutes({ getKey, transcribe, timeoutMs }))
-    return { getKey, transcribe, send: (body = form(), signal?: AbortSignal) => app.request('/voice', { method: 'POST', body, signal }) }
+    const getKey = vi.fn(() => runtime)
+    const transcribe = vi.fn<typeof transcribeMiniMaxAudio>().mockResolvedValue(ok.text.trim())
+    const app = new Hono().route('/voice', createSpeechAsrRoutes({ resolve: getKey, transcribe, timeoutMs }))
+    return { getKey, transcribe, send: (body = form(), signal?: AbortSignal) => app.request('/voice', { method: 'POST', body, signal, headers: { 'X-Nuvyn-Speech-Profile': 'fixture', 'X-Nuvyn-Speech-Version': '1' } }) }
   }
 
   it('accepts only one bounded audio upload with a supported container before the provider is called', async () => {
@@ -93,7 +96,7 @@ describe('Ledger ASR route', () => {
 
   it('returns safe errors for missing credentials and provider failure', async () => {
     const { getKey, send, transcribe } = setup()
-    getKey.mockImplementationOnce(() => { throw new Error('private-key') })
+    getKey.mockImplementationOnce(() => { throw new SpeechError('master-key-required', 503) })
     const noKey = await send()
     expect(noKey.status).toBe(503)
     expect(await noKey.json()).toEqual({ code: 'ledger-voice-unconfigured' })

@@ -1,13 +1,23 @@
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import { LEDGER_VOICE_MAX_BYTES, ledgerVoiceMime } from '../../../shared/ledgerVoice.js'
-import { hasLedgerAudioHeader, transcribeLedgerAudio } from '../../ai/ledgerAsr.js'
-import { aiSpeechRuntime } from '../../ai/profiles.js'
-import { getDb } from '../../db.js'
+import { LEDGER_VOICE_MAX_BYTES, ledgerVoiceMime } from '../../shared/ledgerVoice.js'
+import { hasLedgerAudioHeader } from './asr.js'
+import type { SpeechSelection } from '../../shared/speechProtocol.js'
+import { SpeechError, speechRuntime } from './profiles.js'
+import { speechProviders } from './providers/index.js'
+import { getDb } from '../db.js'
 
-export function createLedgerVoiceRoutes({
-  getKey = () => aiSpeechRuntime(getDb()).apiKey,
-  transcribe = transcribeLedgerAudio,
+type AsrRuntime = { provider: keyof typeof speechProviders; baseURL: string; apiKey: string; asrModel: string }
+function resolveAsr(selection: SpeechSelection): AsrRuntime {
+  const profile = speechRuntime(getDb(), 'asr', selection)
+  if (!profile.asrModel) throw new SpeechError('speech-profile-unconfigured', 503)
+  return { ...profile, asrModel: profile.asrModel }
+}
+
+export function createSpeechAsrRoutes({
+  resolve = resolveAsr,
+  transcribe = (audio: Blob, mime: import('../../shared/ledgerVoice.js').LedgerVoiceMime, runtime: AsrRuntime, signal: AbortSignal) =>
+    speechProviders[runtime.provider].transcribe(audio, mime, runtime, signal),
   timeoutMs = 20_000,
 } = {}) {
   const routes = new Hono()
@@ -19,6 +29,7 @@ export function createLedgerVoiceRoutes({
   // the body too, so other tabs cannot buffer parallel audio uploads.
   let active = false
   routes.post('/', async (c, next) => {
+    c.header('Cache-Control', 'no-store')
     if (active) return c.json({ code: 'ledger-voice-busy' }, 429)
     active = true
     try { await next() } finally { active = false }
@@ -34,19 +45,24 @@ export function createLedgerVoiceRoutes({
     if (file.size > LEDGER_VOICE_MAX_BYTES) return c.json({ code: 'ledger-voice-too-large' }, 413)
     const mime = ledgerVoiceMime(file.type)
     if (!mime || !await hasLedgerAudioHeader(file, mime)) return c.json({ code: 'ledger-voice-format' }, 415)
-    let key: string | undefined
-    try { key = getKey() } catch { /* Missing or unreadable credential. */ }
-    if (!key) return c.json({ code: 'ledger-voice-unconfigured' }, 503)
     const timeout = AbortSignal.timeout(timeoutMs)
     const signal = AbortSignal.any([c.req.raw.signal, timeout])
+    const selected = { id: c.req.header('X-Nuvyn-Speech-Profile') ?? '', version: Number(c.req.header('X-Nuvyn-Speech-Version')) }
     try {
       signal.throwIfAborted()
-      // Discard the client filename and normalize only a validated container's MIME.
-      const text = await transcribe(file.slice(0, file.size, mime), mime, key, signal)
+      const audio = file.slice(0, file.size, mime)
+      if (!selected.id || selected.id.length > 100 || !Number.isSafeInteger(selected.version) || selected.version <= 0) {
+        return c.json({ code: 'ledger-voice-profile-changed' }, 409)
+      }
+      const runtime = resolve(selected)
+      const text = await transcribe(audio, mime, runtime, signal)
+      resolve(selected)
       signal.throwIfAborted()
       if (!text) return c.json({ code: 'ledger-voice-no-transcript' }, 422)
       return c.json({ text })
-    } catch {
+    } catch (error) {
+      if (error instanceof SpeechError) return error.code === 'speech-profile-changed'
+        ? c.json({ code: 'ledger-voice-profile-changed' }, 409) : c.json({ code: 'ledger-voice-unconfigured' }, 503)
       if (timeout.aborted) return c.json({ code: 'ledger-voice-timeout' }, 504)
       if (c.req.raw.signal.aborted) return c.json({ code: 'ledger-voice-cancelled' }, 408)
       return c.json({ code: 'ledger-voice-failed' }, 502)

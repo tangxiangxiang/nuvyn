@@ -6,6 +6,7 @@ import { LEDGER_BOOKKEEPING_INPUT_LIMIT, type LedgerBookkeepingDraft } from '../
 import { recognizeLedgerBookkeeping } from '../../features/ledger/api'
 import { isLedgerApiError } from '../../features/ledger/ledgerErrors'
 
+import { useConfirm } from '../../composables/useConfirm'
 import { useLedgerVoice } from '../../features/ledger/useLedgerVoice'
 
 const emit = defineEmits<{ close: []; manual: []; draft: [draft: LedgerBookkeepingDraft] }>()
@@ -13,6 +14,7 @@ const text = ref('')
 const busy = ref(false)
 const error = ref('')
 let request: AbortController | null = null
+const { confirmCancellable } = useConfirm()
 const { phase, seconds, cancel: cancelVoice, start, stop } = useLedgerVoice(transcript => {
   const combined = text.value.trim() ? `${text.value}\n${transcript}` : transcript
   if (combined.length > LEDGER_BOOKKEEPING_INPUT_LIMIT) {
@@ -20,7 +22,12 @@ const { phase, seconds, cancel: cancelVoice, start, stop } = useLedgerVoice(tran
     return
   }
   text.value = combined
-}, message => { error.value = message })
+}, message => { error.value = message }, async (target, signal) => {
+  if (signal.aborted) return false
+  const pending = confirmCancellable('使用语音识别？', `录音将发送至 ${target} 转写，Nuvyn 不保存录音。`)
+  signal.addEventListener('abort', pending.cancel, { once: true })
+  try { return await pending.promise } finally { signal.removeEventListener('abort', pending.cancel) }
+})
 
 function toggleRecording(): void {
   if (busy.value) return
@@ -103,7 +110,7 @@ async function recognize(): Promise<void> {
           <div v-if="phase !== 'idle'" class="ledger-bookkeeping-voice-status">
             <span role="status">{{ phase === 'recording' ? '正在录音' : phase === 'permission' ? '等待麦克风权限' : '正在转写' }}</span>
             <span v-if="phase === 'recording'" class="ledger-bookkeeping-clock">00:{{ String(seconds).padStart(2, '0') }} / 00:30</span>
-            <span v-if="phase === 'recording'" class="ledger-bookkeeping-privacy">结束后音频发送到 MiniMax 转写，Nuvyn 不保存。</span>
+            <span v-if="phase === 'recording'" class="ledger-bookkeeping-privacy">结束后上传转写，Nuvyn 不保存录音。</span>
           </div>
         </div>
         <p v-if="error" class="ledger-bookkeeping-error" role="alert">{{ error }}</p>
@@ -112,7 +119,7 @@ async function recognize(): Promise<void> {
             class="ledger-bookkeeping-mic" attr-type="button" size="small" :bordered="false"
             :disabled="busy || phase === 'permission' || phase === 'transcribing'"
             :aria-label="phase === 'recording' ? '结束录音并转写' : '开始录音'"
-            :title="phase === 'recording' ? '结束录音并转写' : '开始录音，结束后发送至 MiniMax 转写'"
+            :title="phase === 'recording' ? '结束录音并转写' : '开始录音'"
             @click="toggleRecording"
           >
             <NIcon aria-hidden="true" :size="18"><PlayerStop v-if="phase === 'recording'" /><Microphone v-else /></NIcon>

@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { NOTE_TTS_CACHE_LIMITS, NoteTtsCache, noteTtsCacheKey, validCachedMp3 } from '../ai/ttsCache'
-import { NOTE_TTS_PARAMETERS } from '../ai/tts'
+import { NOTE_TTS_CACHE_LIMITS, NoteTtsCache, noteTtsCacheKey, validCachedMp3 } from '../speech/cache'
+import { MINIMAX_TTS_PARAMETERS as NOTE_TTS_PARAMETERS } from '../speech/providers/minimaxTts'
 import { splitNoteSpeechText } from '../../src/lib/noteSpeechText'
 
 // One complete MPEG-1 Layer III frame (128 kbps, 44.1 kHz); no real provider calls.

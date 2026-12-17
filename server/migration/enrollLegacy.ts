@@ -5,8 +5,9 @@ import path from 'node:path'
 import Database from 'better-sqlite3'
 import { acquireInstanceWriterOwnership } from '../vaultWriterOwnership.js'
 import { assertNoPendingCutover } from './cutoverGate.js'
-import { checkDatabase, DB_NAME, storageTables } from './database.js'
+import { checkDatabase, DB_NAME, storageTablesAtVersion } from './database.js'
 import { requireMigration } from './errors.js'
+import { supportsMigrationSchemaVersion } from '../databaseSchema.js'
 import { assertSameScan, canonicalDir, copyOrHash, requireCapacity, scan, separateRoots, type Entry } from './inventory.js'
 import { withVerifiedCandidate } from './package.js'
 import { enrollStoragePairing, inspectStoragePairing } from './pairing.js'
@@ -34,7 +35,10 @@ function databaseEvidence(root: string, signal: AbortSignal, checkpoint = false)
 export function pairingDatabaseDigest(db: Database.Database, signal: AbortSignal, preserveSessions = true,
   options: { ignoreSessionTouch?: boolean } = {}) {
   const digest = createHash('sha256')
-  const tables = [...Object.values(storageTables).flat(), 'sqlite_sequence']
+  const versions = db.prepare('SELECT version FROM schema_version').pluck().all()
+  const version = versions[0]
+  requireMigration(versions.length === 1 && supportsMigrationSchemaVersion(version), 'unsupported-database-version')
+  const tables = [...storageTablesAtVersion(version), 'sqlite_sequence']
   for (const table of tables) {
     const name = quote(table)
     const columns = db.prepare('SELECT * FROM ' + name).columns().map(column => column.name)

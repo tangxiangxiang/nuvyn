@@ -48,6 +48,7 @@ ${objects.join(';\n')};`)
     }
   } finally { legacy.close() }
   db.exec(`
+    DROP TABLE speech_profiles;
     DROP INDEX idx_boards_deleted_at;
     ALTER TABLE boards DROP COLUMN deleted_at;
     ALTER TABLE documents DROP COLUMN note_bundle_origin;

@@ -1,7 +1,6 @@
-import { DEFAULT_SPEECH_VOICE, type SpeechVoiceId } from '../../../shared/aiProfiles'
+import { DEFAULT_SPEECH_VOICE, type SpeechVoiceId } from '../../../shared/speechProtocol'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { NoteSpeechTextError, splitNoteSpeechText } from '../../lib/noteSpeechText'
-import { synthesizeNoteSpeech } from '../../lib/ai-api'
 
 export type NoteSpeechStatus = 'idle' | 'preparing' | 'playing' | 'paused' | 'buffering' | 'error'
 export type NoteSpeechRate = 0.75 | 1 | 1.25 | 1.5
@@ -40,7 +39,7 @@ export function useNoteSpeech(options: NoteSpeechOptions = {}) {
   const canGoPrevious = computed(() => isActive.value && currentIndex.value > 0)
   const canGoNext = computed(() => isActive.value && currentIndex.value < segments.value.length - 1)
 
-  const synthesize = options.synthesize ?? synthesizeNoteSpeech
+  const synthesize = options.synthesize ?? (() => Promise.reject(Object.assign(new Error('No speech profile is bound'), { code: 'speech-profile-missing' })))
   const createAudio = options.createAudio ?? (() => new Audio())
   const createObjectURL = options.createObjectURL ?? ((blob) => URL.createObjectURL(blob))
   const revokeObjectURL = options.revokeObjectURL ?? ((url) => URL.revokeObjectURL(url))
@@ -49,7 +48,9 @@ export function useNoteSpeech(options: NoteSpeechOptions = {}) {
   let audio: HTMLAudioElement | null = null
   let currentObjectUrl: string | null = null
   let pending: PendingRequest | null = null
-  let taskVoiceId: SpeechVoiceId = DEFAULT_SPEECH_VOICE
+  let taskSynthesize: (text: string, signal: AbortSignal) => Promise<Blob> = (text, signal) => synthesize(text, signal, DEFAULT_SPEECH_VOICE)
+  let validateTask: ((signal: AbortSignal) => Promise<unknown>) | undefined
+  let validity = new AbortController()
   let taskId = 0
   let playbackAttempt = 0
   let disposed = false
@@ -92,6 +93,8 @@ export function useNoteSpeech(options: NoteSpeechOptions = {}) {
   function stop(): void {
     taskId += 1
     pending?.controller.abort()
+    validity.abort()
+    validateTask = undefined
     clearTaskState()
   }
 
@@ -111,13 +114,13 @@ export function useNoteSpeech(options: NoteSpeechOptions = {}) {
     }
 
     const text = segments.value[index]!
-    const voiceId = taskVoiceId
+    const run = taskSynthesize
     const controller = new AbortController()
     const entry: PendingRequest = {
       task,
       index,
       controller,
-      promise: Promise.resolve().then(() => synthesize(text, controller.signal, voiceId)),
+      promise: Promise.resolve().then(() => run(text, controller.signal)),
     }
     pending = entry
     try {
@@ -145,6 +148,10 @@ export function useNoteSpeech(options: NoteSpeechOptions = {}) {
     status.value = loadingStatus
     let blob: Blob
     try {
+      if (validateTask && (cache.has(index) || pending?.index === index)) {
+        await validateTask(validity.signal)
+        if (!isCurrent(task) || attempt !== playbackAttempt) return
+      }
       blob = await requestSegment(task, index)
     } catch (reason) {
       if (!isCurrent(task) || (reason instanceof DOMException && reason.name === 'AbortError')) return
@@ -200,9 +207,11 @@ export function useNoteSpeech(options: NoteSpeechOptions = {}) {
     }
   }
 
-  function start(text: string, voiceId: SpeechVoiceId = DEFAULT_SPEECH_VOICE): void {
+  function start(text: string, voiceId: SpeechVoiceId = DEFAULT_SPEECH_VOICE, renderer?: typeof taskSynthesize, validate?: typeof validateTask): void {
     stop()
-    taskVoiceId = voiceId
+    validity = new AbortController()
+    validateTask = validate
+    taskSynthesize = renderer ?? ((segment, signal) => synthesize(segment, signal, voiceId))
     const task = ++taskId
     try {
       segments.value = splitNoteSpeechText(text)

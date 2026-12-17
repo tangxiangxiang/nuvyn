@@ -16,6 +16,7 @@ import path from 'node:path'
 import { NUVYN_DATABASE_FILE_NAME } from './technicalNamespace.js'
 import { readCanonicalEnv } from './env.js'
 import { resolveManagedStorage } from './storageLayout.js'
+import { enrollLegacySpeech } from './speech/legacyEnrollment.js'
 import { initializeAiProfiles } from './ai/profiles.js'
 import { AiKeyConfigurationError } from './ai/settings.js'
 import { migrateLedgerIconDefault } from './migrations/0068_ledger_icon_default.js'
@@ -115,7 +116,9 @@ export function getDb(): DatabaseT {
   if (_testDbOverride) return _testDbOverride
   if (_db) return _db
   ensureDataDir()
-  return _db = openApplicationDatabase(DB_PATH)
+  const db = openApplicationDatabase(DB_PATH)
+  try { enrollLegacySpeech(db); return _db = db }
+  catch (error) { db.close(); throw error }
 }
 
 /** Initialize the standard schema and defaults at an explicitly selected path.

@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { selectWorkspace } from './helpers/workspace-navigation'
 import { expect, test } from './fixtures/auth'
-import { LEDGER_VOICE_PATH } from '../shared/ledgerVoice'
+import { SPEECH_ASR_PATH } from '../shared/speechProtocol'
 import type { LedgerBookkeepingDraft } from '../shared/ledgerBookkeeping'
 import { ensureLedgerDashboardFixtures, getTransactions } from './helpers/ledger-live'
 
@@ -13,6 +13,9 @@ const mockDraft: LedgerBookkeepingDraft = {
 }
 
 async function mockMicrophone(page: Page, mode: 'record' | 'denied' | 'unsupported' | 'empty' | 'oversize' | 'pending' = 'record') {
+  await page.route('**/api/speech/offer/asr', route => route.fulfill({ json: { profile: {
+    id: 'asr-fixture', version: 3, name: 'Speech fixture', baseURL: 'https://speech.example.test/v1',
+  } } }))
   await page.addInitScript(mode => {
     const counters = { permission: 0, stopped: 0, recordings: 0 }
     Object.assign(window, { voiceCounters: counters })
@@ -61,6 +64,14 @@ async function openDialog(page: Page) {
   return dialog
 }
 
+async function startWithConsent(page: Page, dialog: Awaited<ReturnType<typeof openDialog>>, consent = true) {
+  await dialog.getByRole('button', { name: '开始录音' }).click()
+  if (!consent) return
+  const prompt = page.getByRole('dialog', { name: '使用语音识别？' })
+  await expect(prompt).toContainText('https://speech.example.test/v1')
+  await prompt.getByRole('button', { name: /^(确定|Confirm)$/ }).click()
+}
+
 for (const width of [1280, 430]) {
   test(`record, review and explicitly recognize voice at ${width}px without a transaction write`, async ({ page, request }) => {
     await page.setViewportSize({ width, height: 850 })
@@ -71,8 +82,10 @@ for (const width of [1280, 430]) {
     let draftCalls = 0
     const prefix = '给今天补记一笔。'
     const revised = `${prefix}\n今天午餐吃了牛肉面，花了25元。`
-    await page.route(`**${LEDGER_VOICE_PATH}`, async route => {
+    await page.route(`**${SPEECH_ASR_PATH}`, async route => {
       voiceCalls++
+      expect(route.request().headers()['x-nuvyn-speech-profile']).toBe('asr-fixture')
+      expect(route.request().headers()['x-nuvyn-speech-version']).toBe('3')
       expect(route.request().headers()['content-type']).toMatch(/^multipart\/form-data; boundary=/)
       expect(route.request().postDataBuffer()?.toString('latin1')).toContain('filename="recording.m4a"')
       await route.fulfill({ json: { text: voiceText } })
@@ -87,7 +100,7 @@ for (const width of [1280, 430]) {
     const input = dialog.getByRole('textbox', { name: '交易描述' })
     await input.fill(prefix)
     const size = await dialog.boundingBox()
-    await dialog.getByRole('button', { name: '开始录音' }).click()
+    await startWithConsent(page, dialog, true)
     await expect(dialog.getByRole('status')).toHaveText('正在录音')
     expect(await dialog.boundingBox()).toEqual(size)
     expect(size!.x + size!.width).toBeLessThanOrEqual(width + 1)
@@ -116,11 +129,11 @@ for (const [mode, message] of [
     await ensureLedgerDashboardFixtures(request)
     await mockMicrophone(page, mode)
     let sent = 0
-    await page.route(`**${LEDGER_VOICE_PATH}`, async route => { sent++; await route.abort() })
+    await page.route(`**${SPEECH_ASR_PATH}`, async route => { sent++; await route.abort() })
     const dialog = await openDialog(page)
     const input = dialog.getByRole('textbox', { name: '交易描述' })
     await input.fill('原有文字')
-    await dialog.getByRole('button', { name: '开始录音' }).click()
+    await startWithConsent(page, dialog, mode !== 'unsupported')
     if (mode === 'empty' || mode === 'oversize') {
       await dialog.getByRole('button', { name: '结束录音并转写' }).click()
       expect((await counters(page)).stopped).toBe(1)
@@ -136,9 +149,9 @@ test('closing before permission resolves releases the late microphone stream', a
   await ensureLedgerDashboardFixtures(request)
   await mockMicrophone(page, 'pending')
   let sent = 0
-  await page.route(`**${LEDGER_VOICE_PATH}`, async route => { sent++; await route.abort() })
+  await page.route(`**${SPEECH_ASR_PATH}`, async route => { sent++; await route.abort() })
   const dialog = await openDialog(page)
-  await dialog.getByRole('button', { name: '开始录音' }).click()
+  await startWithConsent(page, dialog, true)
   await expect(dialog.getByRole('status')).toHaveText('等待麦克风权限')
   await dialog.getByRole('button', { name: '关闭 AI 记账' }).click()
   await page.evaluate(() => (window as unknown as { resolveMicrophone(): void }).resolveMicrophone())
@@ -153,14 +166,14 @@ test('the 30-second limit uploads once; closing during ASR cannot modify a new d
   let voiceCalls = 0
   let release!: () => void
   const held = new Promise<void>(resolve => { release = resolve })
-  await page.route(`**${LEDGER_VOICE_PATH}`, async route => {
+  await page.route(`**${SPEECH_ASR_PATH}`, async route => {
     voiceCalls++
     await held
     await route.fulfill({ json: { text: '不应出现' } }).catch(() => {})
   })
   const dialog = await openDialog(page)
   await page.clock.install()
-  await dialog.getByRole('button', { name: '开始录音' }).click()
+  await startWithConsent(page, dialog, true)
   await expect(dialog.getByRole('status')).toHaveText('正在录音')
   await page.clock.fastForward(30_000)
   await expect(dialog.getByRole('status')).toHaveText('正在转写')
@@ -177,7 +190,7 @@ test('an ASR error leaves the text editable and allows another recording', async
   await ensureLedgerDashboardFixtures(request)
   await mockMicrophone(page)
   let count = 0
-  await page.route(`**${LEDGER_VOICE_PATH}`, async route => {
+  await page.route(`**${SPEECH_ASR_PATH}`, async route => {
     count++
     if (count === 1) await route.fulfill({ status: 504, json: { code: 'ledger-voice-timeout' } })
     else await route.fulfill({ json: { text: voiceText } })
@@ -186,7 +199,7 @@ test('an ASR error leaves the text editable and allows another recording', async
   const input = dialog.getByRole('textbox', { name: '交易描述' })
   await input.fill('保留文字')
   async function record() {
-    await dialog.getByRole('button', { name: '开始录音' }).click()
+    await startWithConsent(page, dialog, true)
     await dialog.getByRole('button', { name: '结束录音并转写' }).click()
   }
   await record()
@@ -203,12 +216,12 @@ test('leaving Ledger while recording releases the microphone and cannot transcri
   await ensureLedgerDashboardFixtures(request)
   await mockMicrophone(page)
   let voiceCalls = 0
-  await page.route(`**${LEDGER_VOICE_PATH}`, async route => { voiceCalls++; await route.abort() })
+  await page.route(`**${SPEECH_ASR_PATH}`, async route => { voiceCalls++; await route.abort() })
   await page.goto('/vault')
   await selectWorkspace(page, 'ledger')
   await page.getByTestId('global-ai-trigger').click()
   const dialog = page.getByRole('dialog', { name: 'AI 记账' })
-  await dialog.getByRole('button', { name: '开始录音' }).click()
+  await startWithConsent(page, dialog, true)
   await expect(dialog.getByRole('status')).toHaveText('正在录音')
   // Browser Back changes the SPA route even while the modal traps focus.
   await page.evaluate(() => { history.back() })

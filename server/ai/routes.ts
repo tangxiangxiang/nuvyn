@@ -3,7 +3,6 @@ import { findSessionById } from '../auth/session.js'
 import { syncLedgerAiContext } from '../ledger/aiContext.js'
 import { LedgerError } from '../ledger/errors.js'
 import { createLedgerAnalysis } from './ledger-analysis.js'
-import { isSpeechVoiceId } from '../../shared/aiProfiles.js'
 // Hono sub-router for /api/ai. The handlers are intentionally thin:
 // parse the request, call the matching service function, translate
 // the service result to an HTTP status + JSON body.
@@ -73,17 +72,11 @@ import type { AssistantBlocks, AiThreadScope, Message } from '../../src/lib/ai-a
 import profileRoutes from './profileRoutes.js'
 import {
   AiProfileError,
-  aiSpeechSettings,
   initializeAiProfiles,
   legacyProfileId,
   profileRuntime,
   profileProbeConfig,
-  saveAiSpeechSettings,
 } from './profiles.js'
-import { acquireNoteTtsSlot, NOTE_TTS_LIMITS, NoteTtsError, synthesizeNoteSpeech, requireNoteSpeechRuntime, validateNoteSpeechText, noteSpeechParameters } from './tts.js'
-import { noteTtsCache } from './ttsCache.js'
-import { readSpeechPronunciations, saveSpeechPronunciations, resetCorruptSpeechPronunciations } from './speechPronunciations.js'
-import { SpeechPronunciationError, SPEECH_PRONUNCIATION_LIMITS } from '../../shared/speechPronunciations.js'
 
 function bad(c: any, msg: string, status = 400, errorCode?: string) {
   c.header('Cache-Control', 'no-store')
@@ -295,159 +288,6 @@ function threadScopeMatchesContext(scope: AiThreadScope, ctx: ChatContext): bool
 
 const ai = new Hono<{ Variables: { authUser: { id: number; username: string }; authSessionId: number } }>()
 ai.route('/profiles', profileRoutes)
-
-function requireSpeechUser(c: any): { id: number } | null {
-  const user = c.get('authUser') as { id?: unknown } | undefined
-  return user && typeof user.id === 'number' && Number.isSafeInteger(user.id) && user.id > 0 ? { id: user.id } : null
-}
-
-async function readLimitedJson(request: Request, maxBytes: number): Promise<unknown> {
-  const contentLength = Number(request.headers.get('content-length'))
-  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-    await request.body?.cancel()
-    throw new NoteTtsError('tts-request-too-large', 'Request body exceeds the size limit', 413)
-  }
-  if (!request.body) throw new NoteTtsError('tts-invalid-request', 'JSON request body required', 400)
-  const reader = request.body.getReader()
-  const decoder = new TextDecoder()
-  let size = 0
-  let raw = ''
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      size += value.byteLength
-      if (size > maxBytes) {
-        await reader.cancel()
-        throw new NoteTtsError('tts-request-too-large', 'Request body exceeds the size limit', 413)
-      }
-      raw += decoder.decode(value, { stream: true })
-    }
-    raw += decoder.decode()
-    return JSON.parse(raw) as unknown
-  } catch (error) {
-    if (error instanceof NoteTtsError) throw error
-    throw new NoteTtsError('tts-invalid-request', 'Invalid JSON request body', 400)
-  } finally {
-    reader.releaseLock()
-  }
-}
-
-for (const method of ['get', 'put'] as const) {
-  ai[method]('/tts/pronunciations', async (c) => {
-    c.header('Cache-Control', 'no-store')
-    if (!requireSpeechUser(c)) return bad(c, 'Authentication required', 401, 'auth-session-required')
-    try {
-      if (method === 'get') return c.json(readSpeechPronunciations(getDb()))
-      const body = await readLimitedJson(c.req.raw, SPEECH_PRONUNCIATION_LIMITS.bodyBytes)
-      return c.json(saveSpeechPronunciations(getDb(), body))
-    } catch (error) {
-      if (error instanceof SpeechPronunciationError) return bad(c, error.message, method === 'get' ? 503 : 400, error.code)
-      if (error instanceof NoteTtsError) return bad(c, error.message, error.status, error.code)
-      return bad(c, 'Pronunciation dictionary is unavailable', 503, 'tts-pronunciations-unavailable')
-    }
-  })
-}
-
-ai.post('/tts/pronunciations/reset', (c) => {
-  c.header('Cache-Control', 'no-store')
-  if (!requireSpeechUser(c)) return bad(c, 'Authentication required', 401, 'auth-session-required')
-  try { return c.json(resetCorruptSpeechPronunciations(getDb())) }
-  catch { return bad(c, 'Dictionary cannot be reset', 409, 'tts-pronunciations-reset-failed') }
-})
-
-ai.get('/tts/settings', (c) => {
-  c.header('Cache-Control', 'no-store')
-  if (!requireSpeechUser(c)) return bad(c, 'Authentication required', 401, 'auth-session-required')
-  return c.json(aiSpeechSettings(getDb()))
-})
-
-ai.put('/tts/settings', async (c) => {
-  c.header('Cache-Control', 'no-store')
-  try {
-    if (!requireSpeechUser(c)) throw new NoteTtsError('auth-session-required', 'Authentication required', 401)
-    const body = await readLimitedJson(c.req.raw, 2 * 1024)
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      throw new NoteTtsError('tts-invalid-settings', 'Invalid speech settings', 400)
-    }
-    const value = body as Record<string, unknown>
-    if (Object.keys(value).some((key) => !['profileId', 'privacyConsent', 'voiceId'].includes(key))
-      || !(value.profileId === null || typeof value.profileId === 'string')
-      || typeof value.privacyConsent !== 'boolean'
-      || value.voiceId !== undefined && !isSpeechVoiceId(value.voiceId)) {
-      throw new NoteTtsError('tts-invalid-settings', 'Invalid speech settings', 400)
-    }
-    return c.json(saveAiSpeechSettings(getDb(), {
-      profileId: value.profileId as string | null,
-      privacyConsent: value.privacyConsent,
-      voiceId: value.voiceId,
-    }))
-  } catch (error) {
-    if (error instanceof NoteTtsError) return bad(c, error.message, error.status, error.code)
-    const response = aiSettingsValidationResponse(c, error)
-    if (response) return response
-    const credential = aiKeyErrorResponse(c, error)
-    if (credential) return credential
-    return bad(c, 'Speech settings could not be saved', 500, 'tts-settings-failed')
-  }
-})
-
-for (const method of ['get', 'delete'] as const) {
-  ai[method]('/tts/cache', async (c) => {
-    c.header('Cache-Control', 'no-store')
-    const user = requireSpeechUser(c)
-    if (!user) return bad(c, 'Authentication required', 401, 'auth-session-required')
-    try {
-      return c.json(await (method === 'delete' ? noteTtsCache.clear(user.id) : noteTtsCache.usage(user.id)))
-    } catch {
-      return bad(c, 'Speech cache is unavailable', 503, 'tts-cache-unavailable')
-    }
-  })
-}
-
-ai.post('/tts/synthesize', async (c) => {
-  c.header('Cache-Control', 'no-store')
-  try {
-    const body = await readLimitedJson(c.req.raw, NOTE_TTS_LIMITS.requestBodyBytes)
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      throw new NoteTtsError('tts-invalid-request', 'JSON request body required', 400)
-    }
-    const value = body as Record<string, unknown>
-    if (Object.keys(value).some((key) => !['text', 'voiceId'].includes(key)) || typeof value.text !== 'string'
-      || value.voiceId !== undefined && !isSpeechVoiceId(value.voiceId)) {
-      throw new NoteTtsError('tts-invalid-request', 'Text and an optional supported voice are accepted', 400)
-    }
-    const user = requireSpeechUser(c)
-    if (!user) throw new NoteTtsError('auth-session-required', 'Authentication required', 401)
-    if (!aiSpeechSettings(getDb()).privacyConsent) {
-      throw new NoteTtsError('tts-privacy-consent-required', 'Confirm the speech privacy notice before using this service', 403)
-    }
-    validateNoteSpeechText(value.text)
-    requireNoteSpeechRuntime(getDb()) // Profile/credential validity is required even on cache hits.
-    const text = value.text
-    const parameters = noteSpeechParameters(getDb(), text, isSpeechVoiceId(value.voiceId) ? value.voiceId : undefined)
-    const audio = await noteTtsCache.get(user.id, text, c.req.raw.signal, async (signal) => {
-      const release = acquireNoteTtsSlot(String(user.id))
-      try { return await synthesizeNoteSpeech(getDb(), text, signal, fetch, parameters) } finally { release() }
-    }, parameters)
-    return c.body(new Uint8Array(audio), 200, {
-      'Content-Type': 'audio/mpeg',
-      'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff',
-    })
-  } catch (error) {
-    if (error instanceof SpeechPronunciationError) return bad(c, error.message, 503, error.code)
-    if (error instanceof NoteTtsError) {
-      if (error.retryAfterSeconds) c.header('Retry-After', String(error.retryAfterSeconds))
-      return bad(c, error.message, error.status, error.code)
-    }
-    if (error instanceof AiProfileError) return bad(c, error.message, error.status, error.code)
-    if (error instanceof AiKeyConfigurationError) {
-      return bad(c, 'The selected speech credential is unavailable', 503, error.code)
-    }
-    return bad(c, 'Speech generation failed', 500, 'tts-internal-error')
-  }
-})
 
 // ---- /thread ----
 // The UI addresses one durable thread by document identity. Sessions

@@ -8,24 +8,28 @@ type SpeechMock = {
   settingsReads: number
   syntheses: Array<{ text: string }>
   synthResponses: Array<{ status: number; contentType: string | undefined }>
-  settingsWrites: Array<{ profileId: string | null; privacyConsent: boolean }>
+  settingsWrites: Array<{ selection: { id: string; version: number }; consent: boolean }>
+  defaultWrites: Array<{ selection: { id: string; version: number }; expectedId: string | null }>
   cacheClears: number
   pronunciations: Array<{ id: string; text: string; pinyin: string }>
 }
 
 async function mockSpeech(page: Page, privacyConsent: boolean, blockFirstPlay = false): Promise<SpeechMock> {
-  const state: SpeechMock = { settingsReads: 0, syntheses: [], synthResponses: [], settingsWrites: [], cacheClears: 0, pronunciations: [] }
-  await page.route('**/api/ai/tts/pronunciations', async (route) => {
+  const state: SpeechMock = { settingsReads: 0, syntheses: [], synthResponses: [], settingsWrites: [], defaultWrites: [], cacheClears: 0, pronunciations: [] }
+  await page.route('**/api/speech/pronunciations', async (route) => {
     if (route.request().method() === 'PUT') state.pronunciations = route.request().postDataJSON()
     return route.fulfill({ json: state.pronunciations })
   })
   page.on('response', (response) => {
-    if (response.url().endsWith('/api/ai/tts/synthesize')) {
+    if (response.url().endsWith('/api/speech/tts/synthesize')) {
       state.synthResponses.push({ status: response.status(), contentType: response.headers()['content-type'] })
     }
   })
-  let settings = { profileId: 'speech-profile-fixture', privacyConsent, voiceId: 'audiobook_male_1' }
-  await page.route('**/api/ai/tts/cache', async (route) => {
+  let profile = { id: 'speech-profile-fixture', name: 'Speech fixture', provider: 'minimax', version: 1,
+    baseURL: 'https://speech.example.test/v1', configured: true, ttsModel: 'fixture-tts', ttsVoice: 'audiobook_male_1', asrModel: 'fixture-asr' }
+  let active: string | null = null
+  const list = () => ({ profiles: [profile], ttsProfileId: active, asrProfileId: null })
+  await page.route('**/api/speech/cache', async (route) => {
     if (route.request().method() === 'DELETE') state.cacheClears++
     return route.fulfill({ json: { bytes: state.cacheClears ? 0 : 1048576, limitBytes: 536870912 } })
   })
@@ -53,17 +57,29 @@ async function mockSpeech(page: Page, privacyConsent: boolean, blockFirstPlay = 
     }
     HTMLMediaElement.prototype.load = function load() {}
   }, blockFirstPlay)
-  await page.route('**/api/ai/tts/settings', async (route) => {
-    if (route.request().method() === 'GET') {
-      state.settingsReads += 1
-      return route.fulfill({ json: settings })
-    }
-    const input = JSON.parse(route.request().postData() ?? '{}') as typeof settings
-    state.settingsWrites.push(input)
-    settings = input
-    return route.fulfill({ json: settings })
+  await page.route('**/api/speech/profiles', route => route.fulfill({ json: list() }))
+  await page.route('**/api/speech/profiles/speech-profile-fixture', route => {
+    profile = { ...profile, ...route.request().postDataJSON(), version: profile.version + 1 }
+    return route.fulfill({ json: profile })
   })
-  await page.route('**/api/ai/tts/synthesize', async (route) => {
+  await page.route('**/api/speech/settings/tts', route => {
+    const input = route.request().postDataJSON()
+    state.defaultWrites.push(input)
+    active = input.selection?.id ?? null
+    return route.fulfill({ json: list() })
+  })
+  await page.route('**/api/speech/offer/tts', route => {
+    state.settingsReads += 1
+    return route.fulfill({ json: { profile, consent: privacyConsent } })
+  })
+  await page.route('**/api/speech/tts/consent', route => {
+    const input = route.request().postDataJSON()
+    state.settingsWrites.push(input)
+    privacyConsent = input.consent
+    return route.fulfill({ json: { consent: privacyConsent } })
+  })
+  await page.route('**/api/speech/tts/check', route => route.fulfill({ json: { ready: true } }))
+  await page.route('**/api/speech/tts/synthesize', async (route) => {
     state.syntheses.push(JSON.parse(route.request().postData() ?? '{}') as { text: string })
     return route.fulfill({
       status: 200,
@@ -113,13 +129,13 @@ test('reads the active unsaved Markdown snapshot, asks consent once, and control
     await readAllOption.click()
     const privacyDialog = page.getByRole('dialog', { name: /Confirm before using Read Aloud|确认使用朗读/ })
     await expect(privacyDialog).toBeVisible()
-    await expect(privacyDialog).toContainText(/MiniMax/)
+    await expect(privacyDialog).toContainText('https://speech.example.test/v1')
     expect(mock.syntheses).toHaveLength(0)
     await privacyDialog.getByRole('button', { name: /确认|Confirm/i }).click()
 
     await expect.poll(() => mock.settingsWrites.length).toBe(1)
     await expect.poll(() => mock.syntheses.length).toBe(2)
-    expect(mock.settingsWrites[0]).toEqual({ profileId: 'speech-profile-fixture', privacyConsent: true })
+    expect(mock.settingsWrites[0]).toEqual({ selection: { id: 'speech-profile-fixture', version: 1 }, consent: true })
     expect(mock.syntheses.map(({ text }) => text)).toEqual(['Unsaved reading\n\n', 'This sentence was not saved yet.'])
     const spoken = mock.syntheses.map(({ text }) => text).join('')
     expect(spoken).not.toContain('Saved title')
@@ -278,7 +294,7 @@ async function openReadAloudSettings(page: Page): Promise<void> {
   const categories = settings.getByRole('combobox', { name: /^(设置分类|Settings categories)$/ })
   if (await categories.isVisible()) await categories.selectOption('ai')
   else await settings.locator('.settings-nav').getByRole('button', { name: /^(AI|人工智能)$/ }).click()
-  await settings.locator('.settings-subnav').getByRole('button', { name: /^(智能朗读|Read aloud)$/ }).click()
+  await settings.locator('.settings-subnav').getByRole('button', { name: /^(语音服务|Speech services)$/ }).click()
 }
 
 test('speech profile menu is clickable above the Settings backdrop and saves the selected profile', async ({ page }) => {
@@ -293,7 +309,7 @@ test('speech profile menu is clickable above the Settings backdrop and saves the
   await page.getByTestId('account-settings').click()
   const settings = page.locator('.settings-modal')
   await openReadAloudSettings(page)
-  const select = page.getByTestId('settings-speech-profile')
+  const select = settings.locator('.settings-field').filter({ hasText: /默认朗读服务|Default TTS/ }).locator('.n-select')
   await select.click()
   const option = page.locator('.n-base-select-option').filter({ hasText: 'Speech fixture' })
   await expect(option).toBeVisible()
@@ -307,18 +323,16 @@ test('speech profile menu is clickable above the Settings backdrop and saves the
   await page.keyboard.press('Escape')
   await expect(page.locator('.n-base-select-menu:visible')).toHaveCount(0)
   await expect(settings).toBeVisible()
-  await page.getByTestId('settings-speech-voice').click()
-  await page.locator('.n-base-select-option').filter({ hasText: /有声书女声|Audiobook female/ }).click()
-  await settings.locator('.settings-speech-card').getByRole('button', { name: /^(保存|Save)$/ }).click()
-  await expect.poll(() => mock.settingsWrites).toEqual([{ profileId: 'speech-profile-fixture', privacyConsent: false, voiceId: 'audiobook_female_1' }])
-  await settings.getByRole('button', { name: /^(关闭|Close)$/ }).click()
-  await expect(settings).toHaveCount(0)
-  await page.getByTestId('account-button').click()
-  await page.getByTestId('account-settings').click()
-  await openReadAloudSettings(page)
-  await expect(page.getByTestId('settings-speech-voice')).toContainText(/有声书女声|Audiobook female/)
-  await page.getByTestId('settings-speech-voice').click()
-  await page.keyboard.press('Escape')
+  await expect.poll(() => mock.defaultWrites).toEqual([{ selection: { id: 'speech-profile-fixture', version: 1 }, expectedId: null }])
+  await settings.getByRole('button', { name: /Speech fixture/ }).click()
+  const editor = page.locator('.speech-profile-editor')
+  const voice = editor.getByPlaceholder('audiobook_male_1')
+  await voice.fill('audiobook_female_1')
+  await editor.getByRole('button', { name: /^(保存|Save)$/ }).click()
+  await expect(editor).toBeHidden()
+  await settings.getByRole('button', { name: /Speech fixture/ }).click()
+  await expect(voice).toHaveValue('audiobook_female_1')
+  await editor.getByRole('button', { name: /^(取消|Cancel)$/ }).click()
   await expect(settings).toBeVisible()
 
   const speech = settings
@@ -326,7 +340,7 @@ test('speech profile menu is clickable above the Settings backdrop and saves the
     await page.setViewportSize({ width, height: 900 })
     for (const colorScheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme })
-      for (const selector of ['.settings-speech-card', '.settings-speech-dictionary', '.settings-speech-cache']) {
+      for (const selector of ['.settings-ai-profiles', '.speech-tools']) {
         const group = settings.locator(selector)
         await group.scrollIntoViewIfNeeded()
         await expect(group).toBeVisible()
@@ -376,12 +390,12 @@ test('corrupt pronunciation recovery requires confirmation and works above Setti
   const mock = await mockSpeech(page, false)
   let corrupt = true
   let resets = 0
-  await page.route('**/api/ai/tts/pronunciations', async (route) => {
+  await page.route('**/api/speech/pronunciations', async (route) => {
     if (corrupt) return route.fulfill({ status: 503, json: { error: 'Dictionary is corrupt', code: 'tts-pronunciations-corrupt' } })
     if (route.request().method() === 'PUT') mock.pronunciations = route.request().postDataJSON()
     return route.fulfill({ json: mock.pronunciations })
   })
-  await page.route('**/api/ai/tts/pronunciations/reset', async (route) => {
+  await page.route('**/api/speech/pronunciations/reset', async (route) => {
     resets++
     corrupt = false
     return route.fulfill({ json: [] })
@@ -390,7 +404,7 @@ test('corrupt pronunciation recovery requires confirmation and works above Setti
   await page.getByTestId('account-button').click()
   await page.getByTestId('account-settings').click()
   await openReadAloudSettings(page)
-  await page.locator('.settings-speech-dictionary').getByRole('button', { name: /发音词典|Pronunciation dictionary/ }).click()
+  await page.locator('.speech-tools').getByRole('button', { name: /发音词典|Pronunciation dictionary/ }).click()
   const dictionary = page.getByTestId('speech-pronunciations')
   await expect(dictionary.getByRole('alert')).toContainText(/损坏|corrupt/)
   const recover = dictionary.getByRole('button', { name: /重置发音词典|Reset pronunciation dictionary/ })
@@ -617,4 +631,40 @@ test.describe('phone read aloud', () => {
       await cleanupCreatedPaths(request, created)
     }
   })
+})
+
+test('independent Speech Profiles render and persist through the real settings API', async ({ page, request }) => {
+  const input = { name: 'Narration fixture', provider: 'minimax', baseURL: 'https://speech.example.test/v1',
+    apiKey: 'fixture-only-not-a-real-key', ttsModel: 'fixture-tts', ttsVoice: 'audiobook_male_1', asrModel: 'fixture-asr' }
+  const response = await request.post('/api/speech/profiles', { data: input })
+  expect(response.status()).toBe(201)
+  const profile = await response.json()
+  expect(JSON.stringify(profile)).not.toContain(input.apiKey)
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await gotoVaultReady(page)
+    await page.getByTestId('account-button').click()
+    await page.getByTestId('account-settings').click()
+    await openReadAloudSettings(page)
+    const settings = page.locator('.settings-modal')
+    const entry = settings.getByRole('button', { name: /Narration fixture/ })
+    await expect(entry).toBeVisible()
+    if (process.env.NUVYN_SPEECH_PREVIEW_DIR) await settings.screenshot({ path: process.env.NUVYN_SPEECH_PREVIEW_DIR + '/speech-profiles.png', animations: 'disabled' })
+    await entry.click()
+    const editor = page.locator('.speech-profile-editor')
+    await expect(editor.locator('input[type="password"]')).toHaveValue('')
+    await expect(editor.getByPlaceholder('audiobook_male_1')).toHaveValue('audiobook_male_1')
+    if (process.env.NUVYN_SPEECH_PREVIEW_DIR) await editor.screenshot({ path: process.env.NUVYN_SPEECH_PREVIEW_DIR + '/speech-editor.png', animations: 'disabled' })
+    await editor.getByPlaceholder('audiobook_male_1').fill('audiobook_female_1')
+    await editor.getByRole('button', { name: /^(保存|Save)$/ }).click()
+    await expect(editor).toBeHidden()
+    const list = await (await request.get('/api/speech/profiles')).json()
+    expect(list.profiles.find((item: { id: string }) => item.id === profile.id)).toMatchObject({ ttsVoice: 'audiobook_female_1', version: profile.version + 1 })
+    expect(list.ttsProfileId).not.toBe(profile.id)
+    expect(list.asrProfileId).not.toBe(profile.id)
+  } finally {
+    const list = await (await request.get('/api/speech/profiles')).json()
+    const current = list.profiles.find((item: { id: string }) => item.id === profile.id)
+    if (current) expect((await request.delete('/api/speech/profiles/' + profile.id, { data: { version: current.version } })).status()).toBe(200)
+  }
 })

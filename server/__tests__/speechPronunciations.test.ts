@@ -3,10 +3,15 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { validateSpeechPronunciations, matchSpeechPronunciations } from '../../shared/speechPronunciations'
-import { readSpeechPronunciations, saveSpeechPronunciations, resetCorruptSpeechPronunciations } from '../ai/speechPronunciations'
+import { miniMaxTtsOptions } from '../speech/providers/minimaxTts'
+import { validateSpeechPronunciations, matchSpeechPronunciations as matchEntries } from '../../shared/speechPronunciations'
+import { readSpeechPronunciations, saveSpeechPronunciations, resetCorruptSpeechPronunciations } from '../speech/pronunciations'
 
 const entry = (text = '天姥', pinyin = 'tian1 mu3', id = 'entry-1') => ({ id, text, pinyin })
+
+function matchSpeechPronunciations(text: string, entries: Parameters<typeof matchEntries>[1]) {
+  return miniMaxTtsOptions('fixture-model', 'fixture-voice', matchEntries(text, entries)).pronunciation_dict?.tone ?? []
+}
 
 describe('speech pronunciations', () => {
   it('retains the dictionary after closing and reopening the database', () => {

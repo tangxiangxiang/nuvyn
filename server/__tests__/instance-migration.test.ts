@@ -18,7 +18,8 @@ import { saveDocumentMetadata } from '../documentMetadata.js'
 import { ensureNuvynVaultId } from '../history/git.js'
 import { finalizeHistoryMetadataCapture, markHistoryMetadataCaptureCommitted, prepareHistoryMetadataCapture } from '../history/metadataRevisions.js'
 import { restoreHistoricalDocument } from '../history/restore.js'
-import { encryptApiKey } from '../ai/keyEncryption.js'
+import { enrollLegacySpeech } from '../speech/legacyEnrollment.js'
+import { encryptApiKey, decryptApiKey } from '../ai/keyEncryption.js'
 import { assertStoredMasterKeyCompatibility, resolveExistingMasterKey } from '../ai/settings.js'
 import { createCanonicalEmptyBoardScene } from '../../shared/boardProtocol.js'
 import { SqliteBoardRepository } from '../board/repository.js'
@@ -274,7 +275,7 @@ describe('Instance Migration Phase 1A', () => {
     try {
       applyMigrations(db)
       expect(LATEST_SCHEMA_VERSION).toBe(SCHEMA_VERSION)
-      expect(Object.values(storageTables).flat()).toHaveLength(60)
+      expect(Object.values(storageTables).flat()).toHaveLength(61)
       expect(() => checkDatabase(db)).not.toThrow()
       const assetId = randomUUID()
       db.prepare('INSERT INTO assets (id, mime_type, byte_size, sha256, storage_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -291,7 +292,7 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  describe.each([67, 68, 69, 70, 71, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
+  describe.each([67, 68, 69, 70, 71, 72, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
     const suiteRoots: string[] = []
     let f: Awaited<ReturnType<typeof fixture>>
     beforeAll(async () => {
@@ -308,10 +309,20 @@ describe('Instance Migration Phase 1A', () => {
           INSERT INTO ledger_transactions(id,type,amount_minor,account_id,category_id,occurred_at,created_at,updated_at)
             VALUES('legacy-pay','income',12345,'legacy-wallet','legacy-salary',2,1,1);
         `)
-        if (schemaVersion === SCHEMA_VERSION) db.exec(`
+        if (schemaVersion >= 72) db.exec(`
           INSERT INTO ledger_categories(id,kind,name,normalized_name,icon,is_default,sort_order,created_at,updated_at)
             VALUES('latest-housing-fund','income','公积金提取','公积金提取','custom_builtin_category_income_housing_fund',1,14,1,1);
         `)
+        if (schemaVersion === 72) {
+          db.prepare(`INSERT INTO ai_profiles (id,name,provider,encrypted_api_key,created_at,updated_at)
+            VALUES ('speech-v72','Legacy credential','anthropic',?,1,1)`).run(encryptApiKey('sk-cp-test-packaged-credential', Buffer.alloc(32, 7)))
+          db.prepare("INSERT INTO settings (key,value) VALUES ('ai.speech.profileId','speech-v72')").run()
+        }
+        if (schemaVersion === SCHEMA_VERSION) {
+          db.prepare(`INSERT INTO speech_profiles (id,name,provider,encrypted_api_key,base_url,asr_model,created_at,updated_at)
+            VALUES ('speech-v73','Standalone','minimax',?,'https://speech.example.test/v1','fixture-asr',1,1)`)
+            .run(encryptApiKey('test-standalone-credential', Buffer.alloc(32, 7)))
+        }
         const { engineData, persistentAppState } = createCanonicalEmptyBoardScene()
         db.prepare('INSERT INTO board_scenes VALUES (?,?,?,?,?,?)').run('legacy-board','excalidraw',1,0,
           JSON.stringify(engineData), JSON.stringify(persistentAppState))
@@ -334,6 +345,16 @@ describe('Instance Migration Phase 1A', () => {
         expect(checkDatabase(db, schemaVersion)).toBe(schemaVersion)
         applyMigrations(db)
         expect(checkDatabase(db)).toBe(SCHEMA_VERSION)
+        if (schemaVersion === 72) {
+          expect(enrollLegacySpeech(db, () => Buffer.alloc(32, 7))).toEqual({ status: 'ready' })
+          const encrypted = db.prepare('SELECT encrypted_api_key FROM speech_profiles').pluck().get()
+          expect(decryptApiKey(encrypted as string, Buffer.alloc(32, 7))).toBe('sk-cp-test-packaged-credential')
+        }
+        if (schemaVersion === SCHEMA_VERSION) {
+          const encrypted = db.prepare("SELECT encrypted_api_key FROM speech_profiles WHERE id = 'speech-v73'").pluck().get()
+          expect(decryptApiKey(encrypted as string, Buffer.alloc(32, 7))).toBe('test-standalone-credential')
+          expect(() => assertStoredMasterKeyCompatibility(db, Buffer.alloc(32, 8))).toThrow()
+        }
         expect(db.prepare("SELECT title, deleted_at FROM boards WHERE id = 'legacy-board'").get())
           .toEqual({ title: 'Legacy board', deleted_at: null })
         if (schemaVersion >= 70) {
@@ -345,7 +366,7 @@ describe('Instance Migration Phase 1A', () => {
           else expect(interest).toBeUndefined()
           expect(db.prepare("SELECT icon, system_key FROM ledger_categories WHERE kind='income' AND normalized_name='公积金提取'").get())
             .toEqual({ icon: 'custom_builtin_category_income_housing_fund', system_key: null })
-          if (schemaVersion === SCHEMA_VERSION) {
+          if (schemaVersion >= 72) {
             expect(db.prepare("SELECT name FROM ledger_categories WHERE id='latest-housing-fund'").pluck().get()).toBe('公积金提取')
           }
         }
@@ -358,7 +379,7 @@ describe('Instance Migration Phase 1A', () => {
     try {
       applyMigrations(db)
       db.exec('UPDATE schema_version SET version = 68')
-      expect(() => checkDatabase(db, 68)).toThrow('database-structure-mismatch')
+      expect(() => checkDatabase(db, 68)).toThrow('unknown-database-schema')
     } finally { db.close() }
   })
 

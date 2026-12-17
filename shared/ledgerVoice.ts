@@ -1,7 +1,6 @@
 // Only formats MiniMax documents for file transcription are offered. An MP4
 // audio container is sent as .m4a. WebM is never uploaded; the client
 // may decode it locally and send a new PCM WAV file.
-export const LEDGER_VOICE_PATH = '/api/ledger/bookkeeping/transcribe'
 export const LEDGER_VOICE_MAX_BYTES = 1024 * 1024
 export const LEDGER_VOICE_MAX_SECONDS = 30
 export const LEDGER_VOICE_WAV_SAMPLE_RATE = 16_000

@@ -41,7 +41,7 @@ export function validateSpeechPronunciations(value: unknown): SpeechPronunciatio
 }
 
 /** Longest word first, then position and lexical order; independent of saved order. */
-export function matchSpeechPronunciations(text: string, entries: readonly SpeechPronunciationEntry[]): string[] {
+export function matchSpeechPronunciations(text: string, entries: readonly SpeechPronunciationEntry[]): SpeechPronunciationEntry[] {
   const candidates = entries.flatMap((entry) => {
     const matches: { entry: SpeechPronunciationEntry; start: number; end: number }[] = []
     for (let start = text.indexOf(entry.text); start >= 0; start = text.indexOf(entry.text, start + 1)) {
@@ -57,5 +57,4 @@ export function matchSpeechPronunciations(text: string, entries: readonly Speech
     used.set(candidate.entry.text, candidate.entry)
   }
   return [...used.values()].sort((a, b) => b.text.length - a.text.length || (a.text < b.text ? -1 : 1))
-    .map((entry) => `${entry.text}/${entry.pinyin.split(' ').map((part) => `(${part})`).join('')}`)
 }

@@ -1,3 +1,5 @@
+import * as speech from '../speech-api'
+const speechSelection = { id: 'profile-1', version: 1 }
 // Tests for the typed fetch wrappers. We stub global.fetch so no
 // real network is hit; the assertions are about request shape
 // (method, URL, body) and response mapping.
@@ -26,7 +28,7 @@ describe('ai-api', () => {
     responses.push({ status: 200, body: entries }, { status: 200, body: entries })
     const controller = new AbortController()
     expect(await api.getSpeechPronunciations(controller.signal)).toEqual(entries)
-    expect(calls[0].url).toBe('/api/ai/tts/pronunciations')
+    expect(calls[0].url).toBe('/api/speech/pronunciations')
     expect(await api.saveSpeechPronunciations(entries, controller.signal)).toEqual(entries)
     expect(calls[1].init.method).toBe('PUT')
     expect(JSON.parse(calls[1].init.body as string)).toEqual(entries)
@@ -126,18 +128,15 @@ describe('ai-api', () => {
     expect(calls[0].init.method).toBe('DELETE')
   })
 
-  it('gets and saves explicit speech profile and privacy settings', async () => {
-    responses.push({ status: 200, body: { profileId: null, privacyConsent: false } })
-    expect(await api.getAiSpeechSettings()).toEqual({ profileId: null, privacyConsent: false })
-    expect(calls[0]?.url).toBe('/api/ai/tts/settings')
-    expect(calls[0]?.init.method ?? 'GET').toBe('GET')
-
-    responses.push({ status: 200, body: { profileId: 'profile-1', privacyConsent: true } })
-    expect(await api.saveAiSpeechSettings({ profileId: 'profile-1', privacyConsent: true }))
-      .toEqual({ profileId: 'profile-1', privacyConsent: true })
-    expect(calls[1]?.url).toBe('/api/ai/tts/settings')
+  it('reads the destination and saves only the named version’s synthesis consent', async () => {
+    responses.push({ status: 200, body: { profile: speechSelection, consent: false } })
+    expect(await speech.speechOffer('tts')).toEqual({ profile: speechSelection, consent: false })
+    expect(calls[0]?.url).toBe('/api/speech/offer/tts')
+    responses.push({ status: 200, body: { consent: true } })
+    expect(await speech.setTtsConsent(speechSelection, true)).toEqual({ consent: true })
+    expect(calls[1]?.url).toBe('/api/speech/tts/consent')
     expect(calls[1]?.init.method).toBe('PUT')
-    expect(JSON.parse(calls[1]?.init.body as string)).toEqual({ profileId: 'profile-1', privacyConsent: true })
+    expect(JSON.parse(calls[1]?.init.body as string)).toEqual({ selection: speechSelection, consent: true })
   })
 
   it('posts text with cancellation and returns an MP3 Blob', async () => {
@@ -148,11 +147,11 @@ describe('ai-api', () => {
       return new Response(bytes, { status: 200, headers: { 'content-type': 'audio/mpeg' } })
     }) as unknown as typeof fetch
 
-    const blob = await api.synthesizeNoteSpeech('say this', controller.signal)
-    expect(calls[0]?.url).toBe('/api/ai/tts/synthesize')
+    const blob = await speech.synthesizeSpeech('say this', speechSelection, controller.signal)
+    expect(calls[0]?.url).toBe('/api/speech/tts/synthesize')
     expect(calls[0]?.init.method).toBe('POST')
     expect(calls[0]?.init.signal).toBe(controller.signal)
-    expect(JSON.parse(calls[0]?.init.body as string)).toEqual({ text: 'say this' })
+    expect(JSON.parse(calls[0]?.init.body as string)).toEqual({ text: 'say this', selection: speechSelection })
     expect(blob.type).toBe('audio/mpeg')
     expect([...new Uint8Array(await blob.arrayBuffer())]).toEqual([...bytes])
   })
@@ -161,7 +160,7 @@ describe('ai-api', () => {
     const usage = { bytes: 1234, limitBytes: 536870912 }
     responses.push({ status: 200, body: usage })
     expect(await api.getNoteSpeechCacheUsage()).toEqual(usage)
-    expect(calls[0]?.url).toBe('/api/ai/tts/cache')
+    expect(calls[0]?.url).toBe('/api/speech/cache')
     responses.push({ status: 200, body: { ...usage, bytes: 0 } })
     expect(await api.clearNoteSpeechCache()).toEqual({ ...usage, bytes: 0 })
     expect(calls[1]?.init.method).toBe('DELETE')
@@ -173,16 +172,16 @@ describe('ai-api', () => {
       JSON.stringify({ error: 'consent required', code: 'tts-privacy-consent-required' }),
       { status: 403, headers: { 'content-type': 'application/json' } },
     )) as unknown as typeof fetch
-    await expect(api.synthesizeNoteSpeech('say this')).rejects.toMatchObject({
+    await expect(speech.synthesizeSpeech('say this', speechSelection, new AbortController().signal)).rejects.toMatchObject({
       status: 403,
       code: 'tts-privacy-consent-required',
     })
 
     globalThis.fetch = vi.fn(async () => new Response('', { status: 200, headers: { 'content-type': 'audio/mpeg' } })) as unknown as typeof fetch
-    await expect(api.synthesizeNoteSpeech('say this')).rejects.toMatchObject({ code: 'tts-invalid-audio' })
+    await expect(speech.synthesizeSpeech('say this', speechSelection, new AbortController().signal)).rejects.toMatchObject({ code: 'tts-invalid-audio' })
 
     globalThis.fetch = vi.fn(async () => new Response('not audio', { status: 200, headers: { 'content-type': 'text/plain' } })) as unknown as typeof fetch
-    await expect(api.synthesizeNoteSpeech('say this')).rejects.toMatchObject({ code: 'tts-invalid-audio' })
+    await expect(speech.synthesizeSpeech('say this', speechSelection, new AbortController().signal)).rejects.toMatchObject({ code: 'tts-invalid-audio' })
   })
 
   it('testAiConnection posts transient provider settings and forwards AbortSignal', async () => {

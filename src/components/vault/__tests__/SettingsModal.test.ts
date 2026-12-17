@@ -21,8 +21,11 @@ vi.mock('../../../composables/useAuth', () => ({
 }))
 
 const getAiProfiles = vi.fn()
-const getAiSpeechSettings = vi.fn()
-const saveAiSpeechSettings = vi.fn()
+const listSpeechProfiles = vi.fn()
+const saveSpeechProfile = vi.fn()
+const setSpeechDefault = vi.fn()
+const setTtsConsent = vi.fn()
+const speechOffer = vi.fn()
 const clearNoteSpeechCache = vi.fn(async (_signal?: AbortSignal) => ({ bytes: 0, limitBytes: 536870912 }))
 const createAiProfile = vi.fn()
 const updateAiProfile = vi.fn()
@@ -50,17 +53,27 @@ const setDiaryAccessPolicy = vi.hoisted(() => vi.fn())
 const refreshDiaryAccessSession = vi.hoisted(() => vi.fn())
 
 vi.mock('../../../lib/ai-api', () => ({
-  getNoteSpeechCacheUsage: vi.fn(async () => ({ bytes: 0, limitBytes: 536870912 })),
+  getNoteSpeechCacheUsage: vi.fn(async () => ({ bytes: 1048576, limitBytes: 536870912 })),
   clearNoteSpeechCache: (signal?: AbortSignal) => clearNoteSpeechCache(signal),
   getAiProfiles: (...args: unknown[]) => getAiProfiles(...args),
-  getAiSpeechSettings: (...args: unknown[]) => getAiSpeechSettings(...args),
-  saveAiSpeechSettings: (...args: unknown[]) => saveAiSpeechSettings(...args),
   createAiProfile: (...args: unknown[]) => createAiProfile(...args),
   updateAiProfile: (...args: unknown[]) => updateAiProfile(...args),
   activateAiProfile: (...args: unknown[]) => activateAiProfile(...args),
   deleteAiProfile: (...args: unknown[]) => deleteAiProfile(...args),
   testAiProfileConnection: (...args: unknown[]) => testAiProfileConnection(...args),
 }))
+
+vi.mock('../../../lib/speech-api', () => ({
+  listSpeechProfiles: (...args: unknown[]) => listSpeechProfiles(...args),
+  speechOffer: (...args: unknown[]) => speechOffer(...args),
+  saveSpeechProfile: (...args: unknown[]) => saveSpeechProfile(...args),
+  setSpeechDefault: (...args: unknown[]) => setSpeechDefault(...args),
+  setTtsConsent: (...args: unknown[]) => setTtsConsent(...args),
+}))
+
+const speechProfile = { id: 'speech-only', name: 'Speech fixture', provider: 'minimax', baseURL: 'https://speech.example.test',
+  configured: true, ttsModel: 'tts-fixture', ttsVoice: 'audiobook_male_1', asrModel: 'asr-fixture', version: 2 }
+const speechDefaults = { profiles: [speechProfile], ttsProfileId: null, asrProfileId: null }
 
 vi.mock('../../../lib/api', () => ({
   getMetadataMigrationStatus: (...args: unknown[]) => getMetadataMigrationStatus(...args),
@@ -218,8 +231,11 @@ beforeEach(() => {
   settingsAuth.user.value = { id: 1, username: 'owner' }
   vi.clearAllMocks()
   getAiProfiles.mockResolvedValue({ profiles: [openAiSettings(), anthropicSettings()], activeProfileId: 'openai-profile' })
-  getAiSpeechSettings.mockResolvedValue({ profileId: null, privacyConsent: false })
-  saveAiSpeechSettings.mockImplementation(async (settings: { profileId: string | null; privacyConsent: boolean }) => settings)
+  listSpeechProfiles.mockResolvedValue(speechDefaults)
+  saveSpeechProfile.mockResolvedValue(speechProfile)
+  setSpeechDefault.mockResolvedValue(speechDefaults)
+  speechOffer.mockResolvedValue({ profile: speechProfile, consent: false })
+  setTtsConsent.mockResolvedValue({ consent: false })
   updateAiProfile.mockResolvedValue(openAiSettings())
   createAiProfile.mockResolvedValue({ ...anthropicSettings(), id: 'new-profile', name: 'New' })
   activateAiProfile.mockImplementation(async (id: string) => ({ activeProfileId: id }))
@@ -463,7 +479,7 @@ describe('SettingsModal', () => {
     expect(labels('.settings-subnav button')).toEqual([])
     findButton('AI').click()
     await flushPromises()
-    expect(labels('.settings-subnav button')).toEqual(['模型配置', '智能朗读'])
+    expect(labels('.settings-subnav button')).toEqual(['模型配置', '语音服务'])
 
     for (const [category, pages] of [
       ['快捷键', []],
@@ -617,105 +633,83 @@ describe('SettingsModal', () => {
     expect(document.body.querySelector('.settings-connection-status')?.textContent).toContain('326 ms')
   })
 
-  it('protects unsaved profiles when entering speech and keeps speech drafts on cancelled navigation', async () => {
-    const wrapper = mountSettings()
+  async function openSpeechSettings() {
+    findButton('语音服务').click()
+    await flushPromises()
+  }
+
+  it('protects unsaved LLM and speech profile drafts independently', async () => {
+    mountSettings()
     await flushPromises()
     await editModel()
     inputValue(fieldControl<HTMLInputElement>('API Key', 'input'), 'unsaved-key')
     confirm.mockResolvedValueOnce(false)
-    findButton('智能朗读').click()
-    await flushPromises()
-    expect(document.body.querySelector('[data-testid="settings-provider"]')).toBeTruthy()
+    await openSpeechSettings()
     expect(fieldControl<HTMLInputElement>('API Key', 'input').value).toBe('unsaved-key')
-    findButton('智能朗读').click()
+    await openSpeechSettings()
+    findButton('新增配置').click()
     await flushPromises()
-    expect(document.body.querySelector('[data-testid="settings-provider"]')).toBeNull()
-    wrapper.findAllComponents(NSelect)[1]!.vm.$emit('update:value', 'audiobook_female_1')
+    inputValue(fieldControl<HTMLInputElement>('名称', 'input'), 'unsaved speech')
     confirm.mockResolvedValueOnce(false)
-    findButton('模型配置').click()
+    findButton('取消').click()
     await flushPromises()
-    expect(wrapper.findAllComponents(NSelect)[1]!.props('value')).toBe('audiobook_female_1')
-    confirm.mockResolvedValueOnce(false)
-    document.body.querySelector<HTMLButtonElement>('.settings-icon-btn')!.click()
+    expect(fieldControl<HTMLInputElement>('名称', 'input').value).toBe('unsaved speech')
+    findButton('取消').click()
     await flushPromises()
-    expect(wrapper.emitted('close')).toBeUndefined()
-    findButton('模型配置').click()
-    await flushPromises()
-    findButton('智能朗读').click()
-    await flushPromises()
-    expect(wrapper.findAllComponents(NSelect)[1]!.props('value')).toBe('audiobook_male_1')
+    expect(document.body.querySelector('.speech-profile-editor')).toBeNull()
+    expect(saveSpeechProfile).not.toHaveBeenCalled()
   })
 
-  it('retains failed speech saves and marks a successful voice save clean without changing chat defaults', async () => {
-    getAiSpeechSettings.mockResolvedValue({ profileId: 'anthropic-profile', privacyConsent: false, voiceId: 'audiobook_female_1' })
-    const wrapper = mountSettings()
-    await flushPromises()
-    findButton('智能朗读').click()
-    await flushPromises()
-    const voice = wrapper.findAllComponents(NSelect)[1]!
-    expect(voice.props('value')).toBe('audiobook_female_1')
-    voice.vm.$emit('update:value', 'female-yujie')
-    saveAiSpeechSettings.mockRejectedValueOnce(new Error('save failed'))
-    findButton('保存').click()
-    await flushPromises()
-    expect(voice.props('value')).toBe('female-yujie')
-    expect(document.body.querySelector('[role="alert"]')).toBeTruthy()
-    confirm.mockResolvedValueOnce(false)
-    findButton('笔记').click()
-    await flushPromises()
-    expect(document.body.querySelector('.settings-speech-card')).toBeTruthy()
-    findButton('保存').click()
-    await flushPromises()
-    expect(saveAiSpeechSettings).toHaveBeenLastCalledWith({
-      profileId: 'anthropic-profile', privacyConsent: false, voiceId: 'female-yujie',
-    }, expect.any(AbortSignal))
-    const confirmations = confirm.mock.calls.length
-    findButton('笔记').click()
-    await flushPromises()
-    expect(confirm.mock.calls).toHaveLength(confirmations)
-    expect(activateAiProfile).not.toHaveBeenCalled()
-    expect(clearNoteSpeechCache).not.toHaveBeenCalled()
-  })
-
-  it('refreshes profiles when speech mounts and preserves a deleted speech selection as an error', async () => {
-    getAiSpeechSettings.mockResolvedValue({ profileId: 'removed-profile', privacyConsent: true, voiceId: 'audiobook_male_1' })
-    const wrapper = mountSettings()
-    await flushPromises()
-    getAiProfiles.mockResolvedValueOnce({ profiles: [], activeProfileId: null })
-    findButton('智能朗读').click()
-    await flushPromises()
-    expect(getAiProfiles).toHaveBeenCalledTimes(2)
-    expect(wrapper.findAllComponents(NSelect)[0]!.props('value')).toBe('removed-profile')
-    expect(wrapper.findAllComponents(NSelect)[0]!.props('options')).toEqual([
-      expect.objectContaining({ value: 'removed-profile', disabled: true }),
-    ])
-    expect(document.body.querySelector('[role="alert"]')).toBeTruthy()
-    expect(saveAiSpeechSettings).not.toHaveBeenCalled()
-  })
-
-  it('saves an explicit speech profile and privacy consent', async () => {
-    const wrapper = mountSettings()
-    await flushPromises()
-    findButton('智能朗读').click()
-    await flushPromises()
-
-    wrapper.findAllComponents(NSelect)[0]!.vm.$emit('update:value', 'anthropic-profile')
-    wrapper.getComponent(NCheckbox).vm.$emit('update:checked', true)
-    await flushPromises()
-    const saveButton = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.settings-speech-card button'))
-      .find((button) => button.textContent?.trim() === '保存')!
-    saveButton.click()
-    await flushPromises()
-
-    expect(saveAiSpeechSettings).toHaveBeenCalledWith({ profileId: 'anthropic-profile', privacyConsent: true, voiceId: 'audiobook_male_1' }, expect.any(AbortSignal))
-  })
-
-  it('confirms before clearing speech audio and refreshes usage without changing speech settings', async () => {
+  it('retains failed speech saves and persists audio settings without changing chat defaults', async () => {
     mountSettings()
     await flushPromises()
-    findButton('智能朗读').click()
+    await openSpeechSettings()
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('.settings-ai-profile')).find(button => button.textContent?.includes('Speech fixture'))!.click()
     await flushPromises()
-    expect(document.body.textContent).toContain('朗读缓存：0.0 / 512 MiB')
+    inputValue(fieldControl<HTMLInputElement>('音色', 'input'), 'custom-voice')
+    saveSpeechProfile.mockRejectedValueOnce(new Error('save failed'))
+    findButton('保存').click()
+    await flushPromises()
+    expect(fieldControl<HTMLInputElement>('音色', 'input').value).toBe('custom-voice')
+    expect(document.body.querySelector('.speech-profile-editor [role="alert"]')).toBeTruthy()
+    findButton('保存').click()
+    await flushPromises()
+    expect(saveSpeechProfile).toHaveBeenLastCalledWith('speech-only', expect.objectContaining({
+      ttsVoice: 'custom-voice', expectedVersion: 2, asrModel: 'asr-fixture',
+    }), expect.any(AbortSignal))
+    expect(document.body.querySelector('.speech-profile-editor')).toBeNull()
+    expect(activateAiProfile).not.toHaveBeenCalled()
+  })
+
+  it('reports a recoverable legacy migration failure without using LLM profiles as speech', async () => {
+    listSpeechProfiles.mockResolvedValue({ profiles: [], ttsProfileId: null, asrProfileId: null, migrationError: 'master-key-required' })
+    mountSettings()
+    await flushPromises()
+    await openSpeechSettings()
+    expect(document.body.textContent).toContain('旧语音配置未能迁移')
+    expect(getAiProfiles).toHaveBeenCalledTimes(1)
+  })
+
+  it('selects default synthesis and recognition independently', async () => {
+    const wrapper = mountSettings()
+    await flushPromises()
+    await openSpeechSettings()
+    wrapper.findAllComponents(NSelect)[0]!.vm.$emit('update:value', 'speech-only')
+    await flushPromises()
+    wrapper.findAllComponents(NSelect)[1]!.vm.$emit('update:value', 'speech-only')
+    await flushPromises()
+    expect(setSpeechDefault.mock.calls.map(call => call.slice(0, 3))).toEqual([
+      ['tts', { id: 'speech-only', version: 2 }, null],
+      ['asr', { id: 'speech-only', version: 2 }, null],
+    ])
+    expect(setTtsConsent).not.toHaveBeenCalled()
+  })
+
+  it('confirms before clearing speech audio and refreshes usage without changing speech profiles', async () => {
+    mountSettings()
+    await flushPromises()
+    await openSpeechSettings()
+    expect(document.body.textContent).toContain('朗读缓存：1.0 / 512 MiB')
     const button = findButton('清除朗读缓存')
     confirm.mockResolvedValueOnce(false)
     button.click()
@@ -725,26 +719,20 @@ describe('SettingsModal', () => {
     button.click()
     await flushPromises()
     expect(clearNoteSpeechCache).toHaveBeenCalledTimes(1)
-    expect(saveAiSpeechSettings).not.toHaveBeenCalled()
-    expect(toastSuccess).toHaveBeenCalledWith('朗读缓存已清除')
+    expect(document.body.textContent).toContain('朗读缓存：0.0 / 512 MiB')
+    expect(saveSpeechProfile).not.toHaveBeenCalled()
   })
 
-  it('persists speech privacy consent revocation', async () => {
-    getAiSpeechSettings.mockResolvedValueOnce({ profileId: 'anthropic-profile', privacyConsent: true })
-    const wrapper = mountSettings()
+  it('revokes only the selected TTS profile consent', async () => {
+    listSpeechProfiles.mockResolvedValue({ ...speechDefaults, ttsProfileId: 'speech-only' })
+    speechOffer.mockResolvedValueOnce({ profile: speechProfile, consent: true })
+    mountSettings()
     await flushPromises()
-    findButton('智能朗读').click()
+    await openSpeechSettings()
+    findButton('撤回朗读授权').click()
     await flushPromises()
-
-    wrapper.getComponent(NCheckbox).vm.$emit('update:checked', false)
-    await flushPromises()
-    expect(document.body.textContent).toContain('保存后将撤回此授权。')
-    const saveButton = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.settings-speech-card button'))
-      .find((button) => button.textContent?.trim() === '保存')!
-    saveButton.click()
-    await flushPromises()
-
-    expect(saveAiSpeechSettings).toHaveBeenCalledWith({ profileId: 'anthropic-profile', privacyConsent: false, voiceId: 'audiobook_male_1' }, expect.any(AbortSignal))
+    expect(setTtsConsent).toHaveBeenCalledWith({ id: 'speech-only', version: 2 }, false, expect.any(AbortSignal))
+    expect(setSpeechDefault).not.toHaveBeenCalled()
   })
 
   it('resets a connected status when the displayed configuration changes', async () => {

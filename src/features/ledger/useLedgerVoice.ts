@@ -2,6 +2,8 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   LEDGER_VOICE_MAX_BYTES, LEDGER_VOICE_MAX_SECONDS, ledgerVoiceMime,
 } from '../../../shared/ledgerVoice'
+import { speechOffer } from '../../lib/speech-api'
+import type { SpeechSelection } from '../../../shared/speechProtocol'
 import { transcribeLedgerBookkeeping } from './api'
 import { isLedgerApiError } from './ledgerErrors'
 import { ledgerVoiceWav } from './ledgerVoiceWav'
@@ -15,6 +17,7 @@ type Recording = {
   chunks: Blob[]
   bytes: number
   startedAt: number
+  selection?: SpeechSelection
   timer?: ReturnType<typeof setInterval>
   limit?: ReturnType<typeof setTimeout>
 }
@@ -23,13 +26,14 @@ const errors: Record<string, string> = {
   'ledger-voice-empty': '没有录到音频，请重试。',
   'ledger-voice-format': '当前录音格式暂不支持，可继续输入文字。',
   'ledger-voice-too-large': '录音过大，请缩短后重试。',
-  'ledger-voice-unconfigured': '请先在 AI 设置的语音服务中选择 MiniMax 凭证。',
+  'ledger-voice-unconfigured': '请先在 AI 设置的语音服务中设定默认识别服务。',
+  'ledger-voice-profile-changed': '识别服务已变化，请重新录音。',
   'ledger-voice-timeout': '转写超时，可重新录音或继续输入文字。',
   'ledger-voice-no-transcript': '未收到可用的转录文字，请重试。',
   'ledger-voice-busy': '还有一段录音正在转写，请稍后再试。',
 }
 
-export function useLedgerVoice(onTranscript: (text: string) => void, onError: (message: string) => void) {
+export function useLedgerVoice(onTranscript: (text: string) => void, onError: (message: string) => void, confirmUpload: (target: string, signal: AbortSignal) => Promise<boolean>) {
   const phase = ref<Phase>('idle')
   const seconds = ref(0)
   let current: Recording | null = null
@@ -88,7 +92,8 @@ export function useLedgerVoice(onTranscript: (text: string) => void, onError: (m
       const audio = directMime ? raw : await ledgerVoiceWav(raw, job.controller.signal).catch(() => null)
       if (current !== job) return
       if (!audio) return fail(errors['ledger-voice-format']!)
-      const transcript = await transcribeLedgerBookkeeping(audio, directMime ?? 'audio/wav', job.controller.signal)
+      if (!job.selection) return fail(errors['ledger-voice-unconfigured']!)
+      const transcript = await transcribeLedgerBookkeeping(audio, directMime ?? 'audio/wav', job.controller.signal, job.selection)
       if (current === job) onTranscript(transcript)
     } catch (error) {
       if (current === job) onError((isLedgerApiError(error) ? errors[error.code] : undefined)
@@ -124,6 +129,15 @@ export function useLedgerVoice(onTranscript: (text: string) => void, onError: (m
     current = job
     phase.value = 'permission'
     try {
+      const offer = await speechOffer('asr', job.controller.signal).catch(() => null)
+      if (current !== job) return
+      if (!offer) return fail(errors['ledger-voice-unconfigured']!)
+      if (!await confirmUpload(`${offer.profile.name} (${offer.profile.baseURL})`, job.controller.signal)) {
+        if (current === job) cancel()
+        return
+      }
+      if (current !== job) return
+      job.selection = { id: offer.profile.id, version: offer.profile.version }
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false })
       if (current !== job) {
         stream.getTracks().forEach(track => track.stop())

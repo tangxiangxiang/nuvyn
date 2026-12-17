@@ -1,0 +1,50 @@
+export const SPEECH_ASR_PATH = '/api/speech/asr/transcribe'
+
+export type SpeechCapability = 'tts' | 'asr'
+
+export interface SpeechProfile {
+  id: string
+  name: string
+  provider: 'minimax'
+  baseURL: string
+  configured: boolean
+  ttsModel: string | null
+  ttsVoice: string | null
+  asrModel: string | null
+  version: number
+}
+
+export interface SpeechSettings {
+  profiles: SpeechProfile[]
+  ttsProfileId: string | null
+  asrProfileId: string | null
+  migrationError?: string
+}
+
+export interface SpeechProfileInput {
+  name: string
+  provider: 'minimax'
+  baseURL: string
+  apiKey?: string
+  clearKey?: boolean
+  ttsModel: string | null
+  ttsVoice: string | null
+  asrModel: string | null
+  expectedVersion?: number
+}
+
+export interface SpeechSelection {
+  id: string
+  version: number
+}
+
+export const MINIMAX_SPEECH_BASE_URL = 'https://api.minimaxi.com/v1'
+export const MINIMAX_TTS_MODEL = 'speech-2.8-turbo'
+export const MINIMAX_ASR_MODEL = 'asr-1.0'
+
+export const SPEECH_VOICE_IDS = ['audiobook_male_1', 'audiobook_female_1', 'male-qn-qingse', 'male-qn-jingying', 'female-shaonv', 'female-yujie'] as const
+export type SpeechVoiceId = typeof SPEECH_VOICE_IDS[number]
+export const DEFAULT_SPEECH_VOICE: SpeechVoiceId = 'audiobook_male_1'
+export function isSpeechVoiceId(value: unknown): value is SpeechVoiceId {
+  return SPEECH_VOICE_IDS.some((id) => id === value)
+}

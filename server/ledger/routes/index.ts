@@ -1,6 +1,4 @@
 import { Hono } from 'hono'
-import { LEDGER_VOICE_PATH } from '../../../shared/ledgerVoice.js'
-import { createLedgerVoiceRoutes } from './voice.js'
 import { createAccountRoutes } from './accounts.js'
 import { createBookkeepingRoutes } from './bookkeeping.js'
 import { createCategoryRoutes } from './categories.js'
@@ -28,7 +26,6 @@ export function createLedgerRoutes(
   routes.route('/categories', createCategoryRoutes(getService))
   routes.route('/transactions', createTransactionRoutes(getService, getProjections))
   routes.route('/bookkeeping', createBookkeepingRoutes())
-  routes.route(LEDGER_VOICE_PATH.slice('/api/ledger'.length), createLedgerVoiceRoutes())
   routes.route('/', createProjectionRoutes(getProjections))
   return routes
 }

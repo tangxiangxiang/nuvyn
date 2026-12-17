@@ -3,7 +3,7 @@ import { STORAGE_ENROLLMENT_APPLY } from '../../shared/dataIntegrity.js'
 import { DATA_REPAIR_ATTACHMENT_PLAN_PATH } from '../../shared/dataIntegrity.js'
 import { MIGRATION_OWNER_RESET_PATH, MIGRATION_OWNER_RESTORE_PATH, MIGRATION_RESTORE_STATUS_PATH, MIGRATION_SETUP_PATH, MIGRATION_SETUP_RESTORE_PATH } from '../../shared/instanceMigration.js'
 import { NOTE_DELETE_ATTACHMENTS_HEADER } from '../../shared/noteApiProtocol.js'
-import { LEDGER_VOICE_PATH } from '../../shared/ledgerVoice.js'
+import { SPEECH_ASR_PATH } from '../../shared/speechProtocol.js'
 import { getCookie } from 'hono/cookie'
 import type { MiddlewareHandler } from 'hono'
 import { checkCsrfHeaders, checkJsonContentType, isUnsafeMethod } from './csrf.js'
@@ -45,7 +45,7 @@ function requestHasBody(request: Request): boolean {
 }
 
 const ORIGIN_REQUIRED_UPLOADS = new Set([
-  LEDGER_VOICE_PATH, MIGRATION_OWNER_RESTORE_PATH, DATA_REPAIR_ATTACHMENT_PLAN_PATH,
+  SPEECH_ASR_PATH, MIGRATION_OWNER_RESTORE_PATH, DATA_REPAIR_ATTACHMENT_PLAN_PATH,
   '/api/note/images', '/api/note-import/preview', '/api/note-import/apply',
   '/api/note-import/bundle-preview', '/api/note-import/bundle-apply', '/api/note-folder-export/validate', '/api/note-bundle-export/validate',
 ])

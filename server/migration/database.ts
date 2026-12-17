@@ -8,7 +8,7 @@ import { managedNoteImage } from '../../shared/managedNoteImage.js'
 import { DIARY_ROOT, isManagedDiaryPath } from '../../shared/diaryProtocol.js'
 import {
   databaseSchemaFingerprint, databaseSchemaObjects, migrationSchemaFingerprint,
-  LATEST_SCHEMA_VERSION, supportsMigrationSchemaVersion,
+  LATEST_SCHEMA_VERSION, SPEECH_PROFILE_SCHEMA_VERSION, supportsMigrationSchemaVersion,
 } from '../databaseSchema.js'
 import { pendingHistoryMetadataOperations } from '../history/pendingMetadataOperations.js'
 import { isDiaryAttachmentEnvelope, isDiaryAttachmentUuid } from '../diaryAttachments/envelope.js'
@@ -33,24 +33,29 @@ export const storageTables = {
     'ledger_accounts', 'ledger_ai_changes', 'ledger_categories', 'ledger_idempotency', 'ledger_settings',
     'ledger_transaction_deletion_batches', 'ledger_transaction_deletion_members', 'ledger_transaction_statistics_exclusions',
     'ledger_transactions', 'messages', 'metadata_migrations', 'note_image_identity', 'schema_version', 'sessions',
-    'settings', 'tag_undo_association_deltas', 'tag_undo_records', 'tag_undo_state', 'tags', 'users',
+    'settings', 'speech_profiles', 'tag_undo_association_deltas', 'tag_undo_records', 'tag_undo_state', 'tags', 'users',
   ],
   derivedPreserved: ['document_embeddings'],
   mustBeEmpty: ['asset_cleanup_journal', 'note_batch_journal', 'note_import_journal'],
   runtimeNeutralizedInCopy: ['auth_sessions', 'note_import_receipts'],
 } as const
 
+export function storageTablesAtVersion(version: number) {
+  return Object.values(storageTables).flat().filter(table => table !== 'speech_profiles' || version >= SPEECH_PROFILE_SCHEMA_VERSION)
+}
+
 type AutoRow = { name: string }
 /** Null is reserved for offline inputs with no manifest; only a known
  * version with the same canonical DDL can pass. */
 export function checkDatabase(db: Connection, expectedVersion: number | null = LATEST_SCHEMA_VERSION): number {
   const schema = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name").all() as AutoRow[]
-  const expected = Object.values(storageTables).flat().sort()
-  requireMigration(JSON.stringify(schema.map(row => row.name)) === JSON.stringify(expected), 'unknown-database-schema')
+  requireMigration(schema.some(row => row.name === 'schema_version'), 'unknown-database-schema')
   const versions = db.prepare('SELECT version FROM schema_version').pluck().all()
   const version = versions[0]
   requireMigration(versions.length === 1 && supportsMigrationSchemaVersion(version)
     && (expectedVersion === null || version === expectedVersion), 'unsupported-database-version')
+  const expected = storageTablesAtVersion(version).sort()
+  requireMigration(JSON.stringify(schema.map(row => row.name)) === JSON.stringify(expected), 'unknown-database-schema')
   requireMigration(databaseSchemaFingerprint(databaseSchemaObjects(db)) === migrationSchemaFingerprint(version), 'database-structure-mismatch')
   for (const table of storageTables.mustBeEmpty) {
     requireMigration(!db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get(), 'pending-cross-store-operation')

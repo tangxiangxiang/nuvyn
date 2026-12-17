@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import app from '../index.js'
-import { activateAiProfile, aiSpeechSettings, createAiProfile, saveAiSpeechSettings } from '../ai/profiles.js'
-import { LEDGER_VOICE_PATH } from '../../shared/ledgerVoice.js'
+import { listSpeechProfiles, saveSpeechProfile, setSpeechDefault } from '../speech/profiles.js'
+import { activateAiProfile, createAiProfile } from '../ai/profiles.js'
+import { SPEECH_ASR_PATH } from '../../shared/speechProtocol.js'
 import { __setDbForTesting, applyMigrations } from '../db.js'
 import { createSession } from '../auth/session.js'
 import { syncLedgerAiContext } from '../ledger/aiContext.js'
@@ -83,7 +84,7 @@ describe('Ledger API auth inheritance', () => {
       const headers = new Headers()
       if (cookie) headers.set('Cookie', cookie)
       if (origin) headers.set('Origin', origin)
-      return app.fetch(new Request(`http://localhost${LEDGER_VOICE_PATH}`, { method: 'POST', body, headers }))
+      return app.fetch(new Request(`http://localhost${SPEECH_ASR_PATH}`, { method: 'POST', body, headers }))
     }
     expect((await send()).status).toBe(401)
     expect((await send(auth.cookie)).status).toBe(403)
@@ -100,10 +101,11 @@ describe('Ledger API auth inheritance', () => {
     const provider = vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json({ text: '午餐花了25元。', duration: 2 }))
     vi.stubGlobal('fetch', provider)
     try {
-      const speech = createAiProfile(db, { name: 'ASR fixture', provider: 'anthropic', apiKey: 'sk-cp-fixture-asr' })
+      const speech = saveSpeechProfile(db, { name: 'ASR fixture', provider: 'minimax', apiKey: 'fixture-asr', baseURL: 'https://speech.example.test/v1', ttsModel: null, ttsVoice: null, asrModel: 'configured-asr' })
       const language = createAiProfile(db, { name: 'LLM fixture', provider: 'openai', apiKey: 'fixture-llm' })
       activateAiProfile(db, language.id)
-      const saved = saveAiSpeechSettings(db, { profileId: speech.id, privacyConsent: false })
+      setSpeechDefault(db, 'asr', speech, null)
+      const saved = listSpeechProfiles(db)
       const pcm = Buffer.alloc(48)
       pcm.write('RIFF'); pcm.writeUInt32LE(40, 4); pcm.write('WAVEfmt ', 8)
       pcm.writeUInt32LE(16, 16); pcm.writeUInt16LE(1, 20); pcm.writeUInt16LE(1, 22)
@@ -111,17 +113,21 @@ describe('Ledger API auth inheritance', () => {
       pcm.writeUInt16LE(16, 34); pcm.write('data', 36); pcm.writeUInt32LE(4, 40)
       const body = new FormData()
       body.append('file', new Blob([new Uint8Array(pcm)], { type: 'audio/wav' }), 'discarded.wav')
-      const response = await app.fetch(new Request(`http://localhost${LEDGER_VOICE_PATH}`, {
-        method: 'POST', headers: { Cookie: auth.cookie, Origin: auth.runtime.config.allowedOrigins[0]! }, body,
+      const response = await app.fetch(new Request(`http://localhost${SPEECH_ASR_PATH}`, {
+        method: 'POST', headers: { Cookie: auth.cookie, Origin: auth.runtime.config.allowedOrigins[0]!,
+          'X-Nuvyn-Speech-Profile': speech.id, 'X-Nuvyn-Speech-Version': String(speech.version) }, body,
       }))
       expect(response.status).toBe(200)
       expect(await response.json()).toEqual({ text: '午餐花了25元。' })
       expect(provider).toHaveBeenCalledOnce()
       const [url, init] = provider.mock.calls[0]!
-      expect(url).toBe('https://api.minimaxi.com/v1/speech_to_text')
-      expect(init?.headers).toEqual({ Authorization: 'Bearer sk-cp-fixture-asr' })
+      expect(url).toBe('https://speech.example.test/v1/speech_to_text')
+      expect(init?.headers).toEqual({ Authorization: 'Bearer fixture-asr' })
+      expect(init?.redirect).toBe('error')
+      expect((init?.body as FormData).get('model')).toBe('configured-asr')
       expect((init?.body as FormData).get('file')).toMatchObject({ type: 'audio/wav', name: 'recording.wav' })
-      expect(aiSpeechSettings(db)).toEqual(saved)
+      expect(listSpeechProfiles(db)).toEqual(saved)
+      expect(saved.ttsProfileId).toBeNull()
       expect(db.prepare('SELECT COUNT(*) AS count FROM ledger_transactions').get()).toEqual({ count: 0 })
     } finally {
       vi.unstubAllGlobals()

@@ -1,0 +1,69 @@
+import Database from 'better-sqlite3'
+import { afterEach, describe, expect, it } from 'vitest'
+import { applyMigrations } from '../db.js'
+import { encryptApiKey } from '../ai/keyEncryption.js'
+import { assertStoredMasterKeyCompatibility } from '../ai/settings.js'
+import { checkDatabase } from '../migration/database.js'
+import { enrollLegacySpeech, SPEECH_ASR_DEFAULT, SPEECH_LEGACY_ENROLLED, SPEECH_TTS_DEFAULT, ttsConsentKey } from '../speech/legacyEnrollment.js'
+
+const master = Buffer.alloc(32, 13)
+const ciphertext = encryptApiKey('sk-cp-synthetic-credential', master)
+const opened: Database.Database[] = []
+function fixture(withConfig = true) {
+  const db = new Database(':memory:')
+  opened.push(db)
+  applyMigrations(db, 72)
+  if (withConfig) {
+    db.prepare(`INSERT INTO ai_profiles (id,name,provider,encrypted_api_key,base_url,model,created_at,updated_at)
+      VALUES ('old','Existing LLM','openai',?,'https://irrelevant.example.test/v1','llm-model',1,1)`).run(ciphertext)
+    const write = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)')
+    write.run('ai.speech.profileId', 'old')
+    write.run('ai.speech.privacyConsent.v1', '1')
+    write.run('ai.speech.voiceId', 'audiobook_female_1')
+    write.run('ai.speech.pronunciations.v1', '[]')
+  }
+  expect(checkDatabase(db, 72)).toBe(72)
+  applyMigrations(db)
+  expect(checkDatabase(db, 73)).toBe(73)
+  return db
+}
+function setting(db: Database.Database, id: string) {
+  return db.prepare('SELECT value FROM settings WHERE key = ?').pluck().get(id)
+}
+afterEach(() => { for (const db of opened.splice(0)) db.close() })
+describe('independent speech credential enrollment', () => {
+  it('copies verified ciphertext once, preserves the LLM, and transfers only the old TTS destination grant', () => {
+    const db = fixture()
+    expect(enrollLegacySpeech(db, () => Buffer.from(master))).toEqual({ status: 'ready' })
+    expect(enrollLegacySpeech(db, () => undefined)).toEqual({ status: 'ready' })
+    const profiles = db.prepare('SELECT * FROM speech_profiles').all()
+    expect(profiles).toHaveLength(1)
+    const id = String(setting(db, SPEECH_TTS_DEFAULT))
+    expect(profiles[0]).toMatchObject({ id, provider: 'minimax', encrypted_api_key: ciphertext,
+      base_url: 'https://api.minimaxi.com/v1', tts_model: 'speech-2.8-turbo', tts_voice: 'audiobook_female_1', asr_model: 'asr-1.0' })
+    expect(setting(db, SPEECH_ASR_DEFAULT)).toBe(id)
+    expect(setting(db, ttsConsentKey(id))).toBe('https://api.minimaxi.com/v1')
+    expect(db.prepare("SELECT key FROM settings WHERE key LIKE 'speech.consent.%'").pluck().all()).toEqual([ttsConsentKey(id)])
+    expect(setting(db, 'ai.speech.pronunciations.v1')).toBe('[]')
+    expect(db.prepare('SELECT model, encrypted_api_key FROM ai_profiles WHERE id = ?').get('old')).toEqual({ model: 'llm-model', encrypted_api_key: ciphertext })
+    db.prepare('DELETE FROM ai_profiles WHERE id = ?').run('old')
+    expect(() => assertStoredMasterKeyCompatibility(db, master)).not.toThrow()
+    expect(() => assertStoredMasterKeyCompatibility(db, Buffer.alloc(32, 15))).toThrow()
+    expect(() => assertStoredMasterKeyCompatibility(db, undefined)).toThrow()
+  })
+  it('leaves the source and completion marker untouched when the key is absent or wrong', () => {
+    const db = fixture()
+    expect(enrollLegacySpeech(db, () => undefined)).toEqual({ status: 'blocked', code: 'master-key-required' })
+    expect(enrollLegacySpeech(db, () => Buffer.alloc(32, 9))).toEqual({ status: 'blocked', code: 'master-key-invalid' })
+    expect(setting(db, SPEECH_LEGACY_ENROLLED)).toBeUndefined()
+    expect(db.prepare('SELECT * FROM speech_profiles').all()).toEqual([])
+    expect(setting(db, 'ai.speech.profileId')).toBe('old')
+    expect(enrollLegacySpeech(db, () => Buffer.from(master))).toEqual({ status: 'ready' })
+  })
+  it('keeps speech disabled for an instance without a legacy selection', () => {
+    const db = fixture(false)
+    expect(enrollLegacySpeech(db, () => { throw new Error('key access not expected') })).toEqual({ status: 'ready' })
+    expect(setting(db, SPEECH_TTS_DEFAULT)).toBeUndefined()
+    expect(setting(db, SPEECH_ASR_DEFAULT)).toBeUndefined()
+  })
+})
