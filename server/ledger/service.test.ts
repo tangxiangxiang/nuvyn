@@ -8,7 +8,7 @@ import type {
   LedgerTransactionCreateRequest,
 } from '../../shared/ledgerProtocol.js'
 import { LEDGER_BUILTIN_CATEGORY_ICONS } from '../../shared/ledgerProtocol.js'
-import { DEFAULT_LEDGER_CATEGORIES_V2 } from './defaultCategories.js'
+import { DEFAULT_LEDGER_CATEGORIES_V3 } from './defaultCategories.js'
 import { LedgerError } from './errors.js'
 import { createLedgerProjections } from './projections.js'
 import { createLedgerAnalysisExportSnapshot } from './analysisExport.js'
@@ -32,7 +32,7 @@ import {
 const databases: LedgerTestDatabase[] = []
 const TEST_NOW = Date.parse('2026-01-01T00:00:00.000Z')
 
-const EXPECTED_DEFAULT_LEDGER_CATEGORIES_V2 = LEDGER_BUILTIN_CATEGORY_ICONS.map(({ kind, name, id: icon, sortOrder, systemKey }) => ({ kind, name, icon, sortOrder, ...(systemKey ? { systemKey } : {}) }))
+const EXPECTED_DEFAULT_LEDGER_CATEGORIES_V3 = LEDGER_BUILTIN_CATEGORY_ICONS.map(({ kind, name, id: icon, sortOrder, systemKey }) => ({ kind, name, icon, sortOrder, ...(systemKey ? { systemKey } : {}) }))
 
 function freshService(): {
   database: LedgerTestDatabase
@@ -149,16 +149,28 @@ function transactionFromResult(result: ReturnType<LedgerService['createTransacti
 }
 
 describe('Ledger Settings and default Category service', () => {
-  it('initializes Settings and seeds the exact ordered v2 catalog once', () => {
+  it('initializes Settings and seeds the exact ordered V3 catalog once', () => {
     const { service } = freshService()
 
     initialize(service)
 
-    expect(DEFAULT_LEDGER_CATEGORIES_V2).toEqual(EXPECTED_DEFAULT_LEDGER_CATEGORIES_V2)
+    expect(DEFAULT_LEDGER_CATEGORIES_V3).toEqual(EXPECTED_DEFAULT_LEDGER_CATEGORIES_V3)
     const categories = service.listCategories(undefined, true)
-    expect(categories).toHaveLength(DEFAULT_LEDGER_CATEGORIES_V2.length)
+    expect(categories.filter(category => category.kind === 'income').map(category => category.name)).toEqual([
+      '工资', '奖金', '兼职', '投资收益', '利息收入', '红包 / 礼金', '退款', '报销', '补贴', '租金收入', '闲置出售', '赔偿 / 理赔', '其他',
+    ])
+    expect(categories.filter(category => category.kind === 'expense').map(category => category.name)).toEqual([
+      '餐饮', '食材', '水果', '零食 / 饮料', '交通', '汽车', '充电 / 加油', '购物', '数码', '服饰', '日用', '美容 / 个护', '住房',
+      '水电燃气', '物业', '通讯', '订阅', '娱乐', '运动健身', '医疗', '教育', '旅行', '宠物', '家庭', '人情往来',
+      '维修', '保险', '税费', '利息', '手续费', '其他',
+    ])
+    expect(new Set(categories.map(category => category.icon)).size).toBe(44)
+    expect(categories.filter(category => category.systemKey).map(category => [category.name, category.systemKey])).toEqual([
+      ['利息', 'interest'], ['手续费', 'fee'],
+    ])
+    expect(categories).toHaveLength(DEFAULT_LEDGER_CATEGORIES_V3.length)
     expect(new Set(categories.map((category) => `${category.kind}:${category.name}`))).toEqual(
-      new Set(DEFAULT_LEDGER_CATEGORIES_V2.map((category) => `${category.kind}:${category.name}`)),
+      new Set(DEFAULT_LEDGER_CATEGORIES_V3.map((category) => `${category.kind}:${category.name}`)),
     )
     expect(categories.every((category) => category.protected)).toBe(true)
     expect(service.getSettings()).toMatchObject({
@@ -187,7 +199,7 @@ describe('Ledger Settings and default Category service', () => {
       archivedAt: 1_700_000_000_100,
       version: 7,
     })
-    expect(service.listCategories(undefined, true)).toHaveLength(DEFAULT_LEDGER_CATEGORIES_V2.length)
+    expect(service.listCategories(undefined, true)).toHaveLength(DEFAULT_LEDGER_CATEGORIES_V3.length)
   })
 
   it('protects every built-in category from lifecycle changes', () => {
@@ -254,7 +266,7 @@ describe('Ledger Settings and default Category service', () => {
     })
     expect(retryService.createSettings(settingsRequest(), 'atomic-settings').responseStatus).toBe(201)
     expect(repository.getSettings()).not.toBeNull()
-    expect(repository.listCategories({ includeArchived: true })).toHaveLength(DEFAULT_LEDGER_CATEGORIES_V2.length)
+    expect(repository.listCategories({ includeArchived: true })).toHaveLength(DEFAULT_LEDGER_CATEGORIES_V3.length)
     expect(database.db.prepare('SELECT COUNT(*) AS count FROM ledger_idempotency').get()).toEqual({ count: 1 })
   })
 

@@ -19,6 +19,7 @@ import { resolveManagedStorage } from './storageLayout.js'
 import { initializeAiProfiles } from './ai/profiles.js'
 import { AiKeyConfigurationError } from './ai/settings.js'
 import { migrateLedgerIconDefault } from './migrations/0068_ledger_icon_default.js'
+import { migrateLedgerCategoryCatalogV3 } from './migrations/0071_ledger_category_catalog_v3.js'
 
 export { LATEST_SCHEMA_VERSION } from './databaseSchema.js'
 
@@ -79,7 +80,10 @@ export function applyMigrations(db: DatabaseT, maxVersion = Number.POSITIVE_INFI
       file, version: Number.parseInt(file, 10),
       apply: () => db.exec(readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8')),
     }))
-  steps.push({ file: '0068_ledger_icon_default.ts', version: 68, apply: () => migrateLedgerIconDefault(db) })
+  steps.push(
+    { file: '0068_ledger_icon_default.ts', version: 68, apply: () => migrateLedgerIconDefault(db) },
+    { file: '0071_ledger_category_catalog_v3.ts', version: 71, apply: () => migrateLedgerCategoryCatalogV3(db) },
+  )
   steps.sort((a, b) => a.version - b.version)
 
   for (const { file, version, apply } of steps) {

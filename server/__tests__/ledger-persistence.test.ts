@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { applyMigrations, LATEST_SCHEMA_VERSION } from '../db.js'
+import { DEFAULT_LEDGER_CATEGORIES_V3 } from '../ledger/defaultCategories.js'
 import type { LedgerAccount } from '../ledger/domain.js'
 import type {
   LedgerAccountDto,
@@ -250,7 +251,7 @@ describe('Ledger persistent idempotency replay', () => {
     expect(counts).toEqual({
       settings_count: 1,
       account_count: 1,
-      category_count: 24,
+      category_count: DEFAULT_LEDGER_CATEGORIES_V3.length + 1,
       transaction_count: 1,
       idempotency_count: 4,
     })

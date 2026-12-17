@@ -8,7 +8,7 @@ import {
   type AuthenticatedTestContext,
 } from './helpers/auth.js'
 import { calendarMonthRanges } from '../ledger/time.js'
-import { DEFAULT_LEDGER_CATEGORIES_V2 } from '../ledger/defaultCategories.js'
+import { DEFAULT_LEDGER_CATEGORIES_V3 } from '../ledger/defaultCategories.js'
 
 const db = new Database(':memory:')
 let auth: AuthenticatedTestContext
@@ -142,7 +142,7 @@ describe('Ledger API owner boundary and Settings', () => {
 
     const categories = await authenticated('/api/ledger/categories')
     expect(categories.status).toBe(200)
-    expect(await json(categories)).toHaveLength(DEFAULT_LEDGER_CATEGORIES_V2.length)
+    expect(await json(categories)).toHaveLength(DEFAULT_LEDGER_CATEGORIES_V3.length)
 
     const replay = await authenticated('/api/ledger/settings', {
       method: 'POST',
@@ -151,6 +151,43 @@ describe('Ledger API owner boundary and Settings', () => {
     })
     expect(replay.status).toBe(201)
     expect(await replay.text()).toBe(firstText)
+  })
+
+  it('uses new categories in transaction edits, search, filters and ordinary income/expense stats', async () => {
+    await initialize()
+    const account = await json(await authenticated('/api/ledger/accounts', {
+      method: 'POST', body: accountBody(), idempotencyKey: 'v3-categories-account',
+    }))
+    const categories = await json(await authenticated('/api/ledger/categories'))
+    const interest = categories.find((category: any) => category.name === '利息收入')
+    const fruit = categories.find((category: any) => category.name === '水果')
+    const groceries = categories.find((category: any) => category.name === '食材')
+    expect(interest.systemKey).toBeUndefined()
+    const occurredAt = Date.now() - 1_000
+    const income = await authenticated('/api/ledger/transactions', {
+      method: 'POST', idempotencyKey: 'v3-categories-income',
+      body: { type: 'income', amountMinor: 350, accountId: account.id, categoryId: interest.id, occurredAt },
+    })
+    expect(income.status).toBe(201)
+    const expense = await authenticated('/api/ledger/transactions', {
+      method: 'POST', idempotencyKey: 'v3-categories-expense',
+      body: { type: 'expense', amountMinor: 200, accountId: account.id, categoryId: fruit.id, occurredAt },
+    })
+    expect(expense.status).toBe(201)
+    const { id } = await json(expense)
+    const update = await authenticated(`/api/ledger/transactions/${id}`, {
+      method: 'PATCH', body: { expectedVersion: 1, categoryId: groceries.id },
+    })
+    expect(update.status).toBe(200)
+    expect(await json(update)).toMatchObject({ categoryId: groceries.id })
+    for (const filter of [`categoryId=${groceries.id}`, `search=${encodeURIComponent('食材')}`]) {
+      const list = await json(await authenticated(`/api/ledger/transactions?${filter}`))
+      expect(list.transactions.map((transaction: any) => transaction.id)).toEqual([id])
+    }
+    const overview = await json(await authenticated('/api/ledger/overview?scope=all'))
+    expect(overview.cashflow).toEqual({ incomeMinor: 350, expenseMinor: 200, repaymentMinor: 0, balanceMinor: 150 })
+    expect(overview.categoryBreakdown.income).toMatchObject([{ categoryId: interest.id, amountMinor: 350 }])
+    expect(overview.categoryBreakdown.expense).toMatchObject([{ categoryId: groceries.id, amountMinor: 200 }])
   })
 
   it('uses Idempotency-Key replay and centralizes malformed JSON errors', async () => {

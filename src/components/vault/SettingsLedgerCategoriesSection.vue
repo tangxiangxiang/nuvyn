@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { NButton, NCard, NDropdown, NModal, type DropdownOption } from 'naive-ui'
-import { LEDGER_BUILTIN_CATEGORY_ICONS, type LedgerAccountIcon, type LedgerCategoryDto } from '../../../shared/ledgerProtocol'
+import type { LedgerAccountIcon, LedgerCategoryDto } from '../../../shared/ledgerProtocol'
 import { isLedgerApiError, ledgerErrorMessage } from '../../features/ledger/ledgerErrors'
 import { DEFAULT_CATEGORY_ICON, migrateLegacyCategoryIcons } from '../../features/ledger/categoryIconMigration'
 import { useLedgerStore } from '../../features/ledger/ledgerStore'
@@ -67,17 +67,8 @@ function categoryIconSource(icon: LedgerAccountIcon | undefined): string | undef
 
 async function bootstrapAndMigrate(): Promise<void> {
   await store.bootstrap()
-  await migrateBuiltinCategoryIcons()
   await migrateLegacyCategoryIcons(store.categories.value, async (id, patch) => store.patchCategory(id, patch))
   await migrateLegacyAccountIcons()
-}
-
-async function migrateBuiltinCategoryIcons(): Promise<void> {
-  for (const category of store.categories.value) {
-    if (category.icon) continue
-    const builtin = LEDGER_BUILTIN_CATEGORY_ICONS.find((entry) => entry.kind === category.kind && entry.name === category.name)
-    if (builtin) await store.patchCategory(category.id, { expectedVersion: category.version, icon: builtin.id })
-  }
 }
 
 async function migrateLegacyAccountIcons(): Promise<void> {

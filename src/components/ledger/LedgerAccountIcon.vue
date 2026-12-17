@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { NIcon } from 'naive-ui'
-import { Book, Briefcase, BuildingBank, Car, Cash, CashBanknote, ChartLine, CirclePlus, CreditCard, DeviceGamepad, DeviceMobile, Dots, FirstAidKit, Gift, Home, Luggage, Receipt, ReceiptRefund, ShieldCheck, ShoppingCart, ToiletPaper, ToolsKitchen2, Trophy, Wallet } from '@vicons/tabler'
-import type { LedgerAccountIcon as AccountIcon } from '../../../shared/ledgerProtocol'
+import { Apple, Barbell, Book, Bottle, Briefcase, BuildingBank, BuildingCommunity, Car, Cash, CashBanknote, ChargingPile, ChartLine, CirclePlus, Coin, CreditCard, Cup, DeviceGamepad, DeviceMobile, Devices, Dots, Droplet, FileInvoice, FirstAidKit, Gift, Home, Home2, Leaf, Luggage, Package, Paw, Percentage, Receipt, ReceiptRefund, ReceiptTax, ShieldCheck, Shirt, ShoppingCart, SteeringWheel, ToiletPaper, Tool, ToolsKitchen2, Trophy, Users, Wallet } from '@vicons/tabler'
+import type { LedgerAccountIcon as AccountIcon, LedgerBuiltinCategoryIcon } from '../../../shared/ledgerProtocol'
 import { LEDGER_BUILTIN_ACCOUNT_ICONS } from '../../../shared/ledgerProtocol'
 import { useLedgerAccountIconPreferences } from '../../composables/useLedgerAccountIconPreferences'
 
 const props = withDefaults(defineProps<{ icon?: AccountIcon; size?: number }>(), { icon: 'wallet', size: 17 })
 const preferences = useLedgerAccountIconPreferences()
 const builtinSources: Readonly<Record<string, string>> = Object.fromEntries(LEDGER_BUILTIN_ACCOUNT_ICONS.map(({ id, src }) => [id, src]))
-const builtinCategoryIcons: Readonly<Record<string, typeof Wallet>> = {
+const builtinCategoryIcons = {
   custom_builtin_category_expense_food: ToolsKitchen2,
   custom_builtin_category_expense_transport: Car,
   custom_builtin_category_expense_shopping: ShoppingCart,
@@ -30,6 +30,33 @@ const builtinCategoryIcons: Readonly<Record<string, typeof Wallet>> = {
   custom_builtin_category_income_refund: ReceiptRefund,
   custom_builtin_category_income_red_packet: Gift,
   custom_builtin_category_income_other: CirclePlus,
+  custom_builtin_category_income_interest: Percentage,
+  custom_builtin_category_income_reimbursement: FileInvoice,
+  custom_builtin_category_income_subsidy: Coin,
+  custom_builtin_category_income_rental: Home2,
+  custom_builtin_category_income_resale: Package,
+  custom_builtin_category_income_compensation: ShieldCheck,
+  custom_builtin_category_expense_ingredients: Leaf,
+  custom_builtin_category_expense_fruit: Apple,
+  custom_builtin_category_expense_snacks_drinks: Cup,
+  custom_builtin_category_expense_car: SteeringWheel,
+  custom_builtin_category_expense_vehicle_energy: ChargingPile,
+  custom_builtin_category_expense_electronics: Devices,
+  custom_builtin_category_expense_clothing: Shirt,
+  custom_builtin_category_expense_personal_care: Bottle,
+  custom_builtin_category_expense_utilities: Droplet,
+  custom_builtin_category_expense_property: BuildingCommunity,
+  custom_builtin_category_expense_fitness: Barbell,
+  custom_builtin_category_expense_pets: Paw,
+  custom_builtin_category_expense_family: Users,
+  custom_builtin_category_expense_repairs: Tool,
+  custom_builtin_category_expense_taxes: ReceiptTax,
+  custom_builtin_category_expense_interest: Briefcase,
+  custom_builtin_category_expense_fee: Briefcase,
+} satisfies Record<LedgerBuiltinCategoryIcon, typeof Wallet>
+
+function builtinCategoryIcon(icon: AccountIcon) {
+  return Object.hasOwn(builtinCategoryIcons, icon) ? builtinCategoryIcons[icon as LedgerBuiltinCategoryIcon] : undefined
 }
 </script>
 
@@ -37,7 +64,7 @@ const builtinCategoryIcons: Readonly<Record<string, typeof Wallet>> = {
   <img v-if="builtinSources[props.icon]" class="ledger-custom-account-icon" :src="builtinSources[props.icon]" :width="size" :height="size" alt="" aria-hidden="true">
   <img v-else-if="props.icon?.startsWith('custom_') && preferences.getCustomIcon(props.icon)" class="ledger-custom-account-icon" :src="`data:image/svg+xml;charset=utf-8,${encodeURIComponent(preferences.getCustomIcon(props.icon)!)}`" :width="size" :height="size" alt="" aria-hidden="true">
   <NIcon v-else :size="size" aria-hidden="true">
-    <component :is="builtinCategoryIcons[props.icon ?? '']" v-if="builtinCategoryIcons[props.icon ?? '']" />
+    <component :is="builtinCategoryIcon(props.icon)" v-if="builtinCategoryIcon(props.icon)" />
     <Wallet v-else-if="icon === 'wallet'" />
     <CreditCard v-else-if="icon === 'credit_card'" />
     <Cash v-else-if="icon === 'cash'" />

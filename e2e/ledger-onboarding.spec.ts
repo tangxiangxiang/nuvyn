@@ -200,11 +200,11 @@ test('real Ledger onboarding and expense survive dashboard refresh', async ({ pa
   await expect(page.getByRole('dialog')).toBeVisible()
   await page.locator('#ledger-transaction-amount').fill('38')
   await selectOptionContaining(page, '账户', '招商银行')
-  await selectOptionContaining(page, '分类', '餐饮')
+  await selectOptionContaining(page, '分类', '食材')
   await page.getByRole('button', { name: '保存' }).click()
 
   await expect(page.getByRole('dialog')).toBeHidden()
-  await expect(page.getByTestId('ledger-recent-transactions')).toContainText('餐饮')
+  await expect(page.getByTestId('ledger-recent-transactions')).toContainText('食材')
   await expect(page.getByTestId('ledger-recent-transactions')).toContainText('-¥38')
   const recentRow = page.locator('.ledger-recent-row').first()
   await expect(recentRow).toHaveCSS('display', 'grid')

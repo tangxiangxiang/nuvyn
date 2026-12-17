@@ -291,7 +291,7 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  describe.each([67, 68, 69])('with a canonical v%i package', schemaVersion => {
+  describe.each([67, 68, 69, 70])('with a canonical v%i package', schemaVersion => {
     const suiteRoots: string[] = []
     let f: Awaited<ReturnType<typeof fixture>>
     beforeAll(async () => {
@@ -299,6 +299,15 @@ describe('Instance Migration Phase 1A', () => {
       const db = new Database(f.filename)
       try {
         db.prepare('INSERT INTO boards (id,title,created_at,updated_at) VALUES (?,?,?,?)').run('legacy-board','Legacy board',1,1)
+        if (schemaVersion === 70) db.exec(`
+          INSERT INTO ledger_settings(singleton_id,base_currency,timezone,created_at,updated_at) VALUES(1,'CNY','UTC',1,1);
+          INSERT INTO ledger_accounts(id,name,type,nature,opening_balance_minor,opening_date,currency,created_at,updated_at)
+            VALUES('legacy-wallet','Cash','cash','asset',0,'2026-01-01','CNY',1,1);
+          INSERT INTO ledger_categories(id,kind,name,normalized_name,icon,is_default,sort_order,created_at,updated_at)
+            VALUES('legacy-salary','income','工资','工资','custom_salary',1,1,1,1);
+          INSERT INTO ledger_transactions(id,type,amount_minor,account_id,category_id,occurred_at,created_at,updated_at)
+            VALUES('legacy-pay','income',12345,'legacy-wallet','legacy-salary',2,1,1);
+        `)
         const { engineData, persistentAppState } = createCanonicalEmptyBoardScene()
         db.prepare('INSERT INTO board_scenes VALUES (?,?,?,?,?,?)').run('legacy-board','excalidraw',1,0,
           JSON.stringify(engineData), JSON.stringify(persistentAppState))
@@ -308,7 +317,7 @@ describe('Instance Migration Phase 1A', () => {
     })
     afterAll(() => removeFixtures(suiteRoots))
 
-    it('independently verifies the v3 envelope and pre-recycle-bin schema', async () => {
+    it('independently verifies the v3 envelope and historical schema', async () => {
       expect(await verifyPackage(f.output, f.workspace, password, signal)).toMatchObject({ version: 3, schemaVersion })
     })
 
@@ -323,6 +332,13 @@ describe('Instance Migration Phase 1A', () => {
         expect(checkDatabase(db)).toBe(SCHEMA_VERSION)
         expect(db.prepare("SELECT title, deleted_at FROM boards WHERE id = 'legacy-board'").get())
           .toEqual({ title: 'Legacy board', deleted_at: null })
+        if (schemaVersion === 70) {
+          expect(db.prepare("SELECT category_id, amount_minor FROM ledger_transactions WHERE id='legacy-pay'").get())
+            .toEqual({ category_id: 'legacy-salary', amount_minor: 12345 })
+          expect(db.prepare("SELECT icon FROM ledger_categories WHERE id='legacy-salary'").pluck().get()).toBe('custom_salary')
+          expect(db.prepare("SELECT icon, system_key FROM ledger_categories WHERE kind='income' AND normalized_name='利息收入'").get())
+            .toEqual({ icon: 'custom_builtin_category_income_interest', system_key: null })
+        }
       } finally { db.close() }
     })
   })

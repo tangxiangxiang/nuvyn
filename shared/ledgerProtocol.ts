@@ -48,37 +48,66 @@ export interface LedgerAccountIconConfig {
 }
 export type LedgerCategoryKind = 'income' | 'expense'
 export type LedgerCategorySystemKey = 'interest' | 'fee'
-export const LEDGER_BUILTIN_CATEGORY_ICONS: readonly {
+interface LedgerBuiltinCategoryDefinition {
   readonly kind: LedgerCategoryKind
   readonly name: string
   readonly id: LedgerAccountIcon
   readonly sortOrder: number
   readonly systemKey?: LedgerCategorySystemKey
-}[] = [
+  readonly introducedIn?: 3
+}
+
+/** V3 is also the input to migration 71; future upgrades must preserve it. */
+export const LEDGER_BUILTIN_CATEGORY_ICONS_V3 = [
   { kind: 'income', name: '工资', id: 'custom_builtin_category_income_salary', sortOrder: 1 },
   { kind: 'income', name: '奖金', id: 'custom_builtin_category_income_bonus', sortOrder: 2 },
   { kind: 'income', name: '兼职', id: 'custom_builtin_category_income_part_time', sortOrder: 3 },
   { kind: 'income', name: '投资收益', id: 'custom_builtin_category_income_investment', sortOrder: 4 },
-  { kind: 'income', name: '红包 / 礼金', id: 'custom_builtin_category_income_red_packet', sortOrder: 5 },
-  { kind: 'income', name: '退款', id: 'custom_builtin_category_income_refund', sortOrder: 6 },
-  { kind: 'income', name: '其他', id: 'custom_builtin_category_income_other', sortOrder: 7 },
+  { kind: 'income', name: '利息收入', id: 'custom_builtin_category_income_interest', sortOrder: 5, introducedIn: 3 },
+  { kind: 'income', name: '红包 / 礼金', id: 'custom_builtin_category_income_red_packet', sortOrder: 6 },
+  { kind: 'income', name: '退款', id: 'custom_builtin_category_income_refund', sortOrder: 7 },
+  { kind: 'income', name: '报销', id: 'custom_builtin_category_income_reimbursement', sortOrder: 8, introducedIn: 3 },
+  { kind: 'income', name: '补贴', id: 'custom_builtin_category_income_subsidy', sortOrder: 9, introducedIn: 3 },
+  { kind: 'income', name: '租金收入', id: 'custom_builtin_category_income_rental', sortOrder: 10, introducedIn: 3 },
+  { kind: 'income', name: '闲置出售', id: 'custom_builtin_category_income_resale', sortOrder: 11, introducedIn: 3 },
+  { kind: 'income', name: '赔偿 / 理赔', id: 'custom_builtin_category_income_compensation', sortOrder: 12, introducedIn: 3 },
+  { kind: 'income', name: '其他', id: 'custom_builtin_category_income_other', sortOrder: 13 },
   { kind: 'expense', name: '餐饮', id: 'custom_builtin_category_expense_food', sortOrder: 1 },
-  { kind: 'expense', name: '交通', id: 'custom_builtin_category_expense_transport', sortOrder: 2 },
-  { kind: 'expense', name: '购物', id: 'custom_builtin_category_expense_shopping', sortOrder: 3 },
-  { kind: 'expense', name: '日用', id: 'custom_builtin_category_expense_daily', sortOrder: 4 },
-  { kind: 'expense', name: '住房', id: 'custom_builtin_category_expense_home', sortOrder: 5 },
-  { kind: 'expense', name: '通讯', id: 'custom_builtin_category_expense_communication', sortOrder: 6 },
-  { kind: 'expense', name: '订阅', id: 'custom_builtin_category_expense_subscription', sortOrder: 7 },
-  { kind: 'expense', name: '娱乐', id: 'custom_builtin_category_expense_entertainment', sortOrder: 8 },
-  { kind: 'expense', name: '医疗', id: 'custom_builtin_category_expense_medical', sortOrder: 9 },
-  { kind: 'expense', name: '教育', id: 'custom_builtin_category_expense_education', sortOrder: 10 },
-  { kind: 'expense', name: '旅行', id: 'custom_builtin_category_expense_travel', sortOrder: 11 },
-  { kind: 'expense', name: '人情往来', id: 'custom_builtin_category_expense_gift', sortOrder: 12 },
-  { kind: 'expense', name: '保险', id: 'custom_builtin_category_expense_insurance', sortOrder: 13 },
-  { kind: 'expense', name: '利息', id: 'custom_builtin_category_expense_interest', sortOrder: 14, systemKey: 'interest' },
-  { kind: 'expense', name: '手续费', id: 'custom_builtin_category_expense_fee', sortOrder: 15, systemKey: 'fee' },
-  { kind: 'expense', name: '其他', id: 'custom_builtin_category_expense_other', sortOrder: 16 },
-] as const
+  { kind: 'expense', name: '食材', id: 'custom_builtin_category_expense_ingredients', sortOrder: 2, introducedIn: 3 },
+  { kind: 'expense', name: '水果', id: 'custom_builtin_category_expense_fruit', sortOrder: 3, introducedIn: 3 },
+  { kind: 'expense', name: '零食 / 饮料', id: 'custom_builtin_category_expense_snacks_drinks', sortOrder: 4, introducedIn: 3 },
+  { kind: 'expense', name: '交通', id: 'custom_builtin_category_expense_transport', sortOrder: 5 },
+  { kind: 'expense', name: '汽车', id: 'custom_builtin_category_expense_car', sortOrder: 6, introducedIn: 3 },
+  { kind: 'expense', name: '充电 / 加油', id: 'custom_builtin_category_expense_vehicle_energy', sortOrder: 7, introducedIn: 3 },
+  { kind: 'expense', name: '购物', id: 'custom_builtin_category_expense_shopping', sortOrder: 8 },
+  { kind: 'expense', name: '数码', id: 'custom_builtin_category_expense_electronics', sortOrder: 9, introducedIn: 3 },
+  { kind: 'expense', name: '服饰', id: 'custom_builtin_category_expense_clothing', sortOrder: 10, introducedIn: 3 },
+  { kind: 'expense', name: '日用', id: 'custom_builtin_category_expense_daily', sortOrder: 11 },
+  { kind: 'expense', name: '美容 / 个护', id: 'custom_builtin_category_expense_personal_care', sortOrder: 12, introducedIn: 3 },
+  { kind: 'expense', name: '住房', id: 'custom_builtin_category_expense_home', sortOrder: 13 },
+  { kind: 'expense', name: '水电燃气', id: 'custom_builtin_category_expense_utilities', sortOrder: 14, introducedIn: 3 },
+  { kind: 'expense', name: '物业', id: 'custom_builtin_category_expense_property', sortOrder: 15, introducedIn: 3 },
+  { kind: 'expense', name: '通讯', id: 'custom_builtin_category_expense_communication', sortOrder: 16 },
+  { kind: 'expense', name: '订阅', id: 'custom_builtin_category_expense_subscription', sortOrder: 17 },
+  { kind: 'expense', name: '娱乐', id: 'custom_builtin_category_expense_entertainment', sortOrder: 18 },
+  { kind: 'expense', name: '运动健身', id: 'custom_builtin_category_expense_fitness', sortOrder: 19, introducedIn: 3 },
+  { kind: 'expense', name: '医疗', id: 'custom_builtin_category_expense_medical', sortOrder: 20 },
+  { kind: 'expense', name: '教育', id: 'custom_builtin_category_expense_education', sortOrder: 21 },
+  { kind: 'expense', name: '旅行', id: 'custom_builtin_category_expense_travel', sortOrder: 22 },
+  { kind: 'expense', name: '宠物', id: 'custom_builtin_category_expense_pets', sortOrder: 23, introducedIn: 3 },
+  { kind: 'expense', name: '家庭', id: 'custom_builtin_category_expense_family', sortOrder: 24, introducedIn: 3 },
+  { kind: 'expense', name: '人情往来', id: 'custom_builtin_category_expense_gift', sortOrder: 25 },
+  { kind: 'expense', name: '维修', id: 'custom_builtin_category_expense_repairs', sortOrder: 26, introducedIn: 3 },
+  { kind: 'expense', name: '保险', id: 'custom_builtin_category_expense_insurance', sortOrder: 27 },
+  { kind: 'expense', name: '税费', id: 'custom_builtin_category_expense_taxes', sortOrder: 28, introducedIn: 3 },
+  { kind: 'expense', name: '利息', id: 'custom_builtin_category_expense_interest', sortOrder: 29, systemKey: 'interest' },
+  { kind: 'expense', name: '手续费', id: 'custom_builtin_category_expense_fee', sortOrder: 30, systemKey: 'fee' },
+  { kind: 'expense', name: '其他', id: 'custom_builtin_category_expense_other', sortOrder: 31 },
+] as const satisfies readonly LedgerBuiltinCategoryDefinition[]
+
+export const LEDGER_BUILTIN_CATEGORY_ICONS: readonly LedgerBuiltinCategoryDefinition[] = LEDGER_BUILTIN_CATEGORY_ICONS_V3
+export type LedgerBuiltinCategoryIcon = typeof LEDGER_BUILTIN_CATEGORY_ICONS_V3[number]['id']
+
 export type LedgerTransactionType = 'income' | 'expense' | 'transfer' | 'adjustment'
 export type LedgerTransactionFilterType = 'income' | 'expense' | 'transfer'
 export type LedgerTransferKind = 'general' | 'repayment' | 'withdrawal'

@@ -1,8 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import Database from 'better-sqlite3'
 import { applyMigrations, LATEST_SCHEMA_VERSION } from '../db.js'
-import { DEFAULT_LEDGER_CATEGORIES_V2 } from '../ledger/defaultCategories.js'
+import { LEDGER_BUILTIN_CATEGORY_ICONS } from '../../shared/ledgerProtocol.js'
+import { DEFAULT_LEDGER_CATEGORIES_V3 } from '../ledger/defaultCategories.js'
+import { checkDatabase } from '../migration/database.js'
 import { createLedgerService } from '../ledger/service.js'
+
+const DEFAULT_LEDGER_CATEGORIES_V2 = (['income', 'expense'] as const).flatMap(kind => LEDGER_BUILTIN_CATEGORY_ICONS
+  .filter(entry => entry.kind === kind && !entry.introducedIn)
+  .map((entry, i) => ({ kind, name: entry.name, icon: entry.id, sortOrder: i + 1, systemKey: entry.systemKey })))
 
 const databases: Database.Database[] = []
 
@@ -651,7 +657,7 @@ describe('Ledger 0013 foundation migration', () => {
       )
     }
 
-    applyMigrations(db)
+    applyMigrations(db, 27)
 
     expect(db.prepare(`
       SELECT id, name, normalized_name AS normalizedName, icon, is_default AS isDefault, sort_order AS sortOrder
@@ -674,8 +680,93 @@ describe('Ledger 0013 foundation migration', () => {
       .map(({ kind, name, icon, sortOrder }) => ({ kind, name, icon, sortOrder, isDefault: 1 }))
       .sort((left, right) => left.kind.localeCompare(right.kind) || left.sortOrder - right.sortOrder))
 
-    applyMigrations(db)
+    applyMigrations(db, 27)
     expect((db.prepare('SELECT COUNT(*) AS count FROM ledger_categories').get() as { count: number }).count).toBe(DEFAULT_LEDGER_CATEGORIES_V2.length)
+  })
+})
+
+describe('Ledger default category V3 data upgrade', () => {
+  function legacyLedger() {
+    const db = freshDb()
+    applyMigrations(db, 70)
+    db.prepare(`
+      INSERT INTO ledger_settings (singleton_id, base_currency, timezone, created_at, updated_at)
+      VALUES (1, 'CNY', 'UTC', 1, 1)
+    `).run()
+    const insert = db.prepare(`
+      INSERT INTO ledger_categories (id, kind, name, normalized_name, system_key, icon,
+        is_default, sort_order, archived_at, version, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, ?, NULL, 1, 1, 1)
+    `)
+    for (const entry of DEFAULT_LEDGER_CATEGORIES_V2) {
+      insert.run(entry.icon, entry.kind, entry.name, entry.name, entry.systemKey ?? null, entry.icon, entry.sortOrder)
+    }
+    return db
+  }
+
+  it('upgrades an unchanged V2 catalog in V3 order and preserves IDs, custom icons and transaction links', () => {
+    const db = legacyLedger()
+    const categoryId = 'custom_builtin_category_income_red_packet'
+    db.prepare("UPDATE ledger_categories SET icon = 'custom_user_gift' WHERE id = ?").run(categoryId)
+    insertAccount(db, 'existing-account')
+    insertIncome(db, 'historical-income', 'existing-account', categoryId)
+    const transaction = db.prepare("SELECT * FROM ledger_transactions WHERE id = 'historical-income'").get()
+    expect(checkDatabase(db, 70)).toBe(70)
+    applyMigrations(db)
+    expect(checkDatabase(db)).toBe(71)
+    const service = createLedgerService(db)
+    for (const kind of ['income', 'expense'] as const) {
+      const categories = service.listCategories(kind, true)
+      expect(categories.map(x => x.name)).toEqual(DEFAULT_LEDGER_CATEGORIES_V3.filter(x => x.kind === kind).map(x => x.name))
+      for (const old of DEFAULT_LEDGER_CATEGORIES_V2.filter(x => x.kind === kind)) {
+        expect(categories.find(x => x.name === old.name)?.id).toBe(old.icon)
+      }
+    }
+    const catalog = service.listCategories(undefined, true)
+    expect(catalog).toHaveLength(44)
+    expect(catalog.find(x => x.id === categoryId)?.icon).toBe('custom_user_gift')
+    expect(catalog.find(x => x.name === '利息收入')).toMatchObject({ kind: 'income', protected: true })
+    expect(catalog.find(x => x.name === '利息收入')?.systemKey).toBeUndefined()
+    expect(db.prepare("SELECT * FROM ledger_transactions WHERE id = 'historical-income'").get()).toEqual(transaction)
+    applyMigrations(db)
+    expect(service.listCategories(undefined, true)).toEqual(catalog)
+  })
+
+  it('keeps customized or archived same-name rows byte-for-byte and preserves custom rankings', () => {
+    const db = legacyLedger()
+    db.exec(`
+      UPDATE ledger_categories SET name = '自家工资', normalized_name = '自家工资', icon = 'custom_mine', sort_order = 36
+      WHERE id = 'custom_builtin_category_income_salary';
+      UPDATE ledger_categories SET archived_at = 17 WHERE id = 'custom_builtin_category_expense_entertainment';
+      INSERT INTO ledger_categories (id, kind, name, normalized_name, icon, is_default, sort_order, archived_at, version, created_at, updated_at)
+      VALUES ('mine-fruit', 'expense', '水果', '水果', 'wallet', 0, 1000, NULL, 2, 3, 4),
+        ('old-snacks', 'expense', '零食/饮料', '零食/饮料', 'custom_old', 0, 1000, 5, 6, 7, 8),
+        ('expense-interest-income-name', 'expense', '利息收入', '利息收入', 'wallet', 0, 1000, NULL, 1, 1, 1);
+    `)
+    const unchanged = db.prepare(`
+      SELECT * FROM ledger_categories WHERE id IN ('mine-fruit', 'old-snacks',
+        'custom_builtin_category_income_salary', 'custom_builtin_category_expense_entertainment')
+      ORDER BY id
+    `)
+    const before = unchanged.all()
+    applyMigrations(db)
+    expect(unchanged.all()).toEqual(before)
+    const service = createLedgerService(db)
+    expect(service.listCategories('income', true).map(x => x.name)).toEqual([
+      '奖金', '兼职', '投资收益', '红包 / 礼金', '退款', '其他', '自家工资',
+      '利息收入', '报销', '补贴', '租金收入', '闲置出售', '赔偿 / 理赔',
+    ])
+    expect(service.listCategories('expense', true).filter(x => ['水果', '零食/饮料', '零食 / 饮料'].includes(x.name))
+      .map(x => x.id)).toEqual(['mine-fruit', 'old-snacks'])
+    expect(service.listCategories('income', true).some(x => x.name === '利息收入')).toBe(true)
+  })
+
+  it('does not initialize Ledger during upgrade when Settings have not been created', () => {
+    const db = freshDb()
+    applyMigrations(db, 70)
+    applyMigrations(db)
+    expect(db.prepare('SELECT count(*) FROM ledger_categories').pluck().get()).toBe(0)
+    expect(db.prepare('SELECT count(*) FROM ledger_settings').pluck().get()).toBe(0)
   })
 })
 
