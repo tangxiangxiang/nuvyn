@@ -453,6 +453,39 @@ describe('OpenAI-compatible profiles through the Speech API', () => {
     expect(upstream).toHaveBeenCalledTimes(1)
   })
 
+  it('allows only valid MiniMax voice overrides in an authenticated owner preview', async () => {
+    const ctx = createAuthenticatedTestContext({ db })
+    const app = new Hono()
+    app.use('/api/*', authBoundary)
+    app.route('/api/speech', speechRoutes)
+    try {
+      const profile = configuredSpeech()
+      const url = '/api/speech/profiles/test/tts'
+      const body = { confirm: true, selection: { id: profile.id, version: profile.version }, preview: 'zh', voiceId: 'male-qn-badao' }
+      const upstream = vi.fn(async (destination: string, init: RequestInit) => {
+        expect(destination).toBe('https://api.minimaxi.com/v1/t2a_v2')
+        expect(new Headers(init.headers).get('authorization')).toBe('Bearer sk-cp-route-test-key')
+        expect(JSON.parse(String(init.body))).toMatchObject({
+          model: 'speech-2.8-turbo',
+          voice_setting: { voice_id: 'male-qn-badao' },
+          text: '你好，欢迎使用 Nuvyn。愿每一次记录，都能留下生活的痕迹。',
+        })
+        return Response.json({ base_resp: { status_code: 0 }, data: { audio: Buffer.from(audio).toString('hex') } })
+      })
+      globalThis.fetch = upstream as typeof fetch
+      expect((await request(app, 'POST', url, body)).status).toBe(401)
+      expect((await request(authenticatedApp(999), 'POST', url, body)).status).toBe(403)
+      const probe = (input: unknown) => app.fetch(authenticatedRequest(ctx, url, { method: 'POST', body: input }))
+      expect((await probe({ ...body, voiceId: 'bad voice?' })).status).toBe(400)
+      expect(upstream).not.toHaveBeenCalled()
+      expect((await probe(body)).status).toBe(200)
+      expect(upstream).toHaveBeenCalledTimes(1)
+      expect(db.prepare('SELECT tts_voice, version FROM speech_profiles WHERE id = ?').get(profile.id))
+        .toEqual({ tts_voice: profile.ttsVoice, version: profile.version })
+      expect((await noteTtsCache.usage(1)).bytes).toBe(0)
+    } finally { closeAuthTestContext(ctx) }
+  })
+
   it('transcribes through independent defaults and tests saved profiles without granting consent or caching a probe', async () => {
     const ctx = createAuthenticatedTestContext({ db })
     const app = new Hono()
@@ -489,12 +522,29 @@ describe('OpenAI-compatible profiles through the Speech API', () => {
       expect((await probe('asr')).status).toBe(200)
       expect((await probe('tts', true, profile, { text: 'private note', preview: 'en' })).status).toBe(400)
       expect((await probe('asr', true, profile, { preview: 'en' })).status).toBe(400)
-      const preview = await probe('tts', true, profile, { preview: 'en' })
+      for (const extras of [
+        { voiceId: 'alternate' },
+        { preview: 'en', voiceId: null },
+        { preview: 'en', voiceId: 'x'.repeat(101) },
+        { preview: 'en', voiceId: 'line\nbreak' },
+        ...['model', 'baseURL', 'apiKey', 'provider', 'text'].map(field => ({ preview: 'en', [field]: 'forbidden' })),
+      ]) expect((await probe('tts', true, profile, extras)).status).toBe(400)
+      expect((await probe('asr', true, profile, { voiceId: 'alternate' })).status).toBe(400)
+      const preview = await probe('tts', true, profile, { preview: 'en', voiceId: 'custom preview voice' })
       expect(preview.status).toBe(200)
       expect(preview.headers.get('cache-control')).toBe('no-store')
       expect(preview.headers.get('content-type')).toBe('audio/mpeg')
       expect(Buffer.from(await preview.arrayBuffer())).toEqual(Buffer.from(audio))
-      expect(JSON.parse(String(upstream.mock.calls[2]?.[1].body)).input).toBe('Hello, and welcome to Nuvyn. Every note leaves a little trace of life.')
+      expect(JSON.parse(String(upstream.mock.calls[0]?.[1].body)).voice).toBe(input.ttsVoice)
+      expect(JSON.parse(String(upstream.mock.calls[2]?.[1].body))).toMatchObject({
+        model: input.ttsModel, voice: 'custom preview voice',
+        input: 'Hello, and welcome to Nuvyn. Every note leaves a little trace of life.',
+      })
+      expect(db.prepare('SELECT tts_voice, version FROM speech_profiles WHERE id = ?').get(profile.id))
+        .toEqual({ tts_voice: input.ttsVoice, version: profile.version })
+      expect((await app.fetch(authenticatedRequest(ctx, '/api/speech/tts/synthesize', {
+        method: 'POST', body: { ...segment('private', profile), voiceId: 'alternate' },
+      }))).status).toBe(400)
       const upload = new FormData()
       upload.set('file', new Blob([audio], { type: 'audio/mpeg' }), 'voice.mp3')
       const result = await authenticatedApp().request('/api/speech/asr/transcribe', {
@@ -513,7 +563,7 @@ describe('OpenAI-compatible profiles through the Speech API', () => {
         saveSpeechProfile(db, { ...input, name: 'Modified during preview', expectedVersion: profile.version }, profile.id)
         return new Response(audio, { headers: { 'content-type': 'audio/mpeg' } })
       })
-      const outdated = await probe('tts', true, profile, { preview: 'en' })
+      const outdated = await probe('tts', true, profile, { preview: 'en', voiceId: 'alternate' })
       expect(outdated.status).toBe(409)
       expect(await outdated.json()).toEqual({ code: 'speech-profile-changed' })
       expect((await noteTtsCache.usage(1)).bytes).toBe(0)

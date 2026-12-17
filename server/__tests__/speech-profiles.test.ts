@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { applyMigrations } from '../db.js'
 import { createAiProfile, activateAiProfile, deleteAiProfile } from '../ai/profiles.js'
 import { deleteSpeechProfile, listSpeechProfiles, normalizeSpeechBaseURL, saveSpeechProfile, setSpeechDefault, setTtsConsent, speechOffer, speechRuntime } from '../speech/profiles.js'
+import { DEFAULT_SPEECH_VOICE, isSpeechVoiceId, MINIMAX_VOICE_PRESETS, SPEECH_VOICE_IDS } from '../../shared/speechProtocol.js'
 import { noteTtsCacheKey } from '../speech/cache.js'
 
 const tts = { name: 'Reading', provider: 'minimax', baseURL: 'https://read.example.test/v1', apiKey: 'fixture-tts',
@@ -18,6 +19,18 @@ beforeEach(() => {
 afterEach(() => { db.close(); vi.unstubAllEnvs() })
 
 describe('Speech profile ownership', () => {
+  it('keeps the MiniMax recommendation catalog independent of legacy enrollment', () => {
+    const { male, female } = MINIMAX_VOICE_PRESETS
+    expect(male).toHaveLength(7)
+    expect(female).toHaveLength(7)
+    const ids = new Set<string>([...male, ...female])
+    expect(ids.size).toBe(14)
+    expect(SPEECH_VOICE_IDS).toHaveLength(6)
+    for (const legacy of SPEECH_VOICE_IDS) expect(ids.has(legacy)).toBe(true)
+    expect(isSpeechVoiceId('male-qn-badao')).toBe(false)
+    expect(DEFAULT_SPEECH_VOICE).toBe('audiobook_male_1')
+  })
+
   it('selects independent defaults, does not reveal key material and survives changing the LLM', () => {
     const note = saveSpeechProfile(db, tts), recording = saveSpeechProfile(db, { ...asr, provider: 'openai' })
     const llm = createAiProfile(db, { name: 'LLM', provider: 'openai', apiKey: 'llm-fixture' })

@@ -48,10 +48,10 @@ async function requireMp3(response: Response): Promise<Blob> {
 export const testSpeechProfile = (capability: SpeechCapability, selection: SpeechSelection, signal: AbortSignal) =>
   request<{ ready: true }>('/profiles/test/' + capability, signal, 'POST', { selection, confirm: true })
 
-export async function previewSpeechProfile(selection: SpeechSelection, preview: 'zh' | 'en', signal: AbortSignal) {
+export async function previewSpeechProfile(selection: SpeechSelection, preview: 'zh' | 'en', signal: AbortSignal, voiceId?: string) {
   return requireMp3(await requireOk(await authFetch('/api/speech/profiles/test/tts', {
     method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ selection, confirm: true, preview }),
+    body: JSON.stringify({ selection, confirm: true, preview, voiceId }),
   })))
 }
 

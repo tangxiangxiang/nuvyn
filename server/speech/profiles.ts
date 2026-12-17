@@ -4,7 +4,7 @@ import type { SpeechCapability, SpeechProfile, SpeechProfileInput, SpeechProvide
 import { decryptApiKey, encryptApiKey } from '../ai/keyEncryption.js'
 import { resolveExistingMasterKey, resolveOrCreateMasterKey } from '../ai/settings.js'
 import { enrollLegacySpeech, SPEECH_ASR_DEFAULT, SPEECH_TTS_DEFAULT, ttsConsentKey } from './legacyEnrollment.js'
-import { isSpeechProvider, SPEECH_PROVIDERS } from '../../shared/speechProtocol.js'
+import { isSpeechProvider, normalizeSpeechVoiceId, SPEECH_PROVIDERS } from '../../shared/speechProtocol.js'
 
 type Row = { id: string; name: string; provider: SpeechProvider; base_url: string; encrypted_api_key: string; tts_model: string | null; tts_voice: string | null; asr_model: string | null; version: number }
 
@@ -91,9 +91,9 @@ export function saveSpeechProfile(db: Database, input: SpeechProfileInput, id?: 
     return value.trim()
   }
   const ttsModel = model(input.ttsModel)
-  const ttsVoice = model(input.ttsVoice)
+  const ttsVoice = normalizeSpeechVoiceId(input.ttsVoice, input.provider)
   const asrModel = model(input.asrModel)
-  if (Boolean(ttsModel) !== Boolean(ttsVoice) || (input.provider === 'minimax' && ttsVoice && !/^[A-Za-z0-9_-]+$/.test(ttsVoice))) throw new SpeechError('speech-profile-invalid')
+  if (Boolean(ttsModel) !== Boolean(ttsVoice) || (input.ttsVoice !== null && !ttsVoice)) throw new SpeechError('speech-profile-invalid')
   const baseURL = normalizeSpeechBaseURL(input.baseURL, input.provider)
   return db.transaction(() => {
     const previous = id ? requireRow(db, id, input.expectedVersion) : undefined

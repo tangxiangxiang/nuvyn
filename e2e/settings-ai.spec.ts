@@ -304,6 +304,7 @@ for (const mobile of [false, true]) for (const scheme of ['light', 'dark'] as co
       let profile: { id: string; version: number } | undefined
       let probes = 0
       let asrProbes = 0
+      let expectedVoice: string | undefined
       let action: 'ok' | 'stale' | 'failure' | 'hold' = 'ok'
       let resolveProbe: (() => void) | undefined
       await page.addInitScript(() => {
@@ -323,7 +324,7 @@ for (const mobile of [false, true]) for (const scheme of ['light', 'dark'] as co
         if (synthesis) probes++
         else asrProbes++
         expect(route.request().postDataJSON()).toEqual({ confirm: true, selection: { id: profile?.id, version: profile?.version },
-          ...(synthesis ? { preview: expect.stringMatching(/^(zh|en)$/) } : {}) })
+          ...(synthesis ? { preview: expect.stringMatching(/^(zh|en)$/), ...(expectedVoice ? { voiceId: expectedVoice } : {}) } : {}) })
         const current = action
         if (current === 'hold') await new Promise<void>(resolve => { resolveProbe = resolve })
         if (current === 'failure' || current === 'stale') {
@@ -347,7 +348,7 @@ for (const mobile of [false, true]) for (const scheme of ['light', 'dark'] as co
         await editor.getByPlaceholder('https://api.openai.com/v1').fill('https://fixture.example.test/v1')
         await editor.getByRole('textbox', { name: /^(模型|Model)/ }).fill('fixture-tts')
         await editor.getByRole('textbox', { name: /^(音色|Voice)/ }).fill('fixture-voice')
-        await editor.getByText(/语音识别|Speech recognition/i).click()
+        await editor.getByRole('checkbox', { name: /语音识别|Speech recognition/i }).click()
         await editor.getByRole('textbox', { name: /^(模型|Model)/ }).last().fill('fixture-asr')
         const saved = page.waitForResponse(r => r.url().endsWith('/api/speech/profiles') && r.request().method() === 'POST')
         await editor.getByRole('button', { name: /^(保存|Save)$/ }).click()
@@ -395,9 +396,27 @@ for (const mobile of [false, true]) for (const scheme of ['light', 'dark'] as co
 
         const voice = editor.getByRole('textbox', { name: /^(音色|Voice)/ })
         await voice.fill('not-saved-voice')
-        await expect(preview).toBeDisabled()
-        await expect(editor.getByText(/保存后可试听|Save before previewing/)).toBeVisible()
+        await expect(preview).toBeEnabled()
+        await expect(asr).toBeEnabled()
+        expectedVoice = 'not-saved-voice'
+        await choose(preview, /^(试听音色|Preview voice)$/)
+        await expect.poll(() => probes).toBe(4)
+        await voice.fill('next-voice')
+        resolveProbe?.()
+        await expect(stop).toBeHidden()
+        await expect.poll(evidence).toEqual({ played: 2, revoked: 1 })
         await voice.fill('fixture-voice')
+        expectedVoice = undefined
+        const models = editor.getByRole('textbox', { name: /^(模型|Model)/ })
+        await models.first().fill('different-model')
+        await expect(preview).toBeDisabled()
+        await expect(asr).toBeEnabled()
+        await models.first().fill('fixture-tts')
+        const destination = editor.getByPlaceholder('https://api.openai.com/v1')
+        await destination.fill('https://elsewhere.example.test/v1')
+        await expect(preview).toBeDisabled()
+        await expect(asr).toBeDisabled()
+        await destination.fill('https://fixture.example.test/v1')
         await choose(asr, /^(取消|Cancel)$/)
         expect(asrProbes).toBe(0)
         action = 'ok'
@@ -416,7 +435,7 @@ for (const mobile of [false, true]) for (const scheme of ['light', 'dark'] as co
         await expect(voice).toBeEditable()
 
         await choose(preview, /^(试听音色|Preview voice)$/)
-        await expect.poll(() => probes).toBe(4)
+        await expect.poll(() => probes).toBe(5)
         await page.keyboard.press('Escape')
         await expect(editor).toHaveCount(0)
         resolveProbe?.()
@@ -426,6 +445,80 @@ for (const mobile of [false, true]) for (const scheme of ['light', 'dark'] as co
         expect(await settingsResponse.json()).toMatchObject({ ttsProfileId: defaults.ttsProfileId, asrProfileId: defaults.asrProfileId })
       } finally {
         if (profile) expect((await request.delete('/api/speech/profiles/' + profile.id, { data: { version: profile.version, disableDefaults: true } })).ok()).toBe(true)
+      }
+    })
+    test('selects localized MiniMax voices and stages credential removal', async ({ page, request }) => {
+      const created = await request.post('/api/speech/profiles', { data: {
+        provider: 'minimax', name: 'MiniMax voice fixture', apiKey: 'sk-cp-synthetic', baseURL: '',
+        ttsModel: 'speech-2.8-turbo', ttsVoice: 'workspace-custom', asrModel: 'asr-1.0',
+      } })
+      expect(created.status()).toBe(201)
+      const profile = await created.json()
+      let previewed: string | undefined
+      await page.route('**/api/speech/profiles/test/tts', async route => {
+        const { voiceId, selection, confirm } = route.request().postDataJSON()
+        expect(selection).toEqual({ id: profile.id, version: profile.version })
+        expect(confirm).toBe(true)
+        previewed = voiceId
+        await route.fulfill({ contentType: 'audio/mpeg', body: Buffer.from(await speechProbeAudio().arrayBuffer()) })
+      })
+      try {
+        const settings = await openSettings(page, mobile ? 'general' : 'ai')
+        if (mobile) await settings.getByRole('combobox', { name: /设置分类|Settings categories/ }).selectOption('ai')
+        await settings.getByRole('button', { name: /^(语音服务|Speech services)$/ }).click()
+        const profileRow = settings.getByRole('button', { name: /MiniMax voice fixture/ })
+        await profileRow.click()
+        const editor = page.locator('.speech-profile-editor')
+        const select = editor.getByTestId('speech-voice-select')
+        const voiceId = editor.getByRole('textbox', { name: /^(音色 ID|Voice ID)$/ })
+        await expect(select).toContainText(/自定义音色|Custom voice/)
+        await expect(voiceId).toHaveValue('workspace-custom')
+        await (mobile ? select.tap() : select.click())
+        const menu = page.locator('.n-base-select-menu:visible')
+        await expect(menu).toBeVisible()
+        await expect(menu).toContainText(/男性音色|Male voices/)
+        await expect(menu).toContainText(/女性音色|Female voices/)
+        const search = select.locator('input')
+        await search.fill('male-qn-jingying')
+        const elite = menu.getByText(/^(精英青年|Elite young male)$/)
+        if (mobile) await elite.tap()
+        else { await search.press('ArrowDown'); await search.press('Enter') }
+        await expect(select).toContainText(/精英青年|Elite young male/)
+        await expect(voiceId).toHaveCount(0)
+        const preview = editor.getByRole('button', { name: /^(试听音色|Preview voice)$/ })
+        await preview.click()
+        const probe = page.getByRole('dialog').filter({ hasText: /可能产生 API 用量|may incur API usage/ })
+        await probe.getByRole('button', { name: /^(试听音色|Preview voice)$/ }).click()
+        await expect.poll(() => previewed).toBe('male-qn-jingying')
+        const saved = (await (await request.get('/api/speech/profiles')).json()).profiles.find((p: { id: string }) => p.id === profile.id)
+        expect(saved).toMatchObject({ ttsVoice: 'workspace-custom', version: profile.version, configured: true })
+        if (process.env.NUVYN_SPEECH_SCREENSHOTS) await editor.screenshot({
+          path: process.env.NUVYN_SPEECH_SCREENSHOTS + `/minimax-profile-${mobile ? 'mobile' : 'desktop'}-${scheme}.png`, animations: 'disabled',
+        })
+        expect(await editor.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+        const clear = editor.getByRole('button', { name: /^(清除 Key|Clear key)$/ })
+        const undo = editor.getByRole('button', { name: /^(撤销清除|Undo clear)$/ })
+        const confirmClear = page.getByRole('dialog').filter({ hasText: /保存配置时清除|will be cleared when you save/ })
+        await clear.click()
+        await confirmClear.getByRole('button', { name: /清除 Key|Clear key/ }).click()
+        await expect(undo).toBeVisible()
+        await expect(preview).toBeDisabled()
+        await undo.click()
+        await expect(clear).toBeVisible()
+        await clear.click()
+        await confirmClear.getByRole('button', { name: /清除 Key|Clear key/ }).click()
+        await editor.locator('input[type=password]').fill('sk-cp-replacement')
+        await expect(clear).toBeVisible()
+        await expect(preview).toBeDisabled()
+        await editor.getByRole('button', { name: /^(取消|Cancel)$/ }).click()
+        const discard = page.getByRole('dialog').filter({ hasText: /放弃尚未保存的朗读|Discard unsaved speech/ })
+        await discard.getByRole('button', { name: /确定|确认|Discard|Confirm/ }).click()
+        await profileRow.click()
+        await expect(editor.locator('input[type=password]')).toHaveValue('')
+        await expect(clear).toBeVisible()
+        await expect(voiceId).toHaveValue('workspace-custom')
+      } finally {
+        expect((await request.delete('/api/speech/profiles/' + profile.id, { data: { version: profile.version, disableDefaults: true } })).ok()).toBe(true)
       }
     })
   })

@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { acquireSpeechAsrSlot, createSpeechAsrRoutes, SPEECH_ASR_TIMEOUT_MS } from './asrRoutes.js'
 import { bodyLimit } from 'hono/body-limit'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
-import { SPEECH_PROVIDERS, type SpeechProfileInput, type SpeechSelection } from '../../shared/speechProtocol.js'
+import { normalizeSpeechVoiceId, SPEECH_PROVIDERS, type SpeechProfileInput, type SpeechSelection } from '../../shared/speechProtocol.js'
 import { matchSpeechPronunciations, SpeechPronunciationError, SPEECH_PRONUNCIATION_LIMITS } from '../../shared/speechPronunciations.js'
 import { AiKeyConfigurationError } from '../ai/settings.js'
 import { getDb } from '../db.js'
@@ -126,7 +126,8 @@ routes.post('/profiles/test/:capability', jsonLimit, async c => {
   const body = await c.req.json()
   const preview = cap === 'tts' && (body?.preview === 'zh' || body?.preview === 'en')
   if ((cap !== 'tts' && cap !== 'asr') || body?.confirm !== true || (body.preview !== undefined && !preview)
-    || Object.keys(body).some(key => key !== 'selection' && key !== 'confirm' && key !== 'preview')) {
+    || (body.voiceId !== undefined && !preview)
+    || Object.keys(body).some(key => key !== 'selection' && key !== 'confirm' && key !== 'preview' && key !== 'voiceId')) {
     throw new SpeechError('speech-request-invalid')
   }
   const db = getDb()
@@ -136,6 +137,8 @@ routes.post('/profiles/test/:capability', jsonLimit, async c => {
   }
   const selection = readSpeechSelection(body.selection)
   const runtime = speechProbeRuntime(db, cap, selection)
+  const voiceId = body.voiceId === undefined ? runtime.ttsVoice : normalizeSpeechVoiceId(body.voiceId, runtime.provider)
+  if (cap === 'tts' && !voiceId) throw new SpeechError('speech-request-invalid')
   const adapter = speechProviders[runtime.provider]
   const release = cap === 'tts' ? acquireNoteTtsSlot(String(user.id)) : acquireSpeechAsrSlot()
   if (!release) throw new SpeechError('ledger-voice-busy', 429)
@@ -145,7 +148,7 @@ routes.post('/profiles/test/:capability', jsonLimit, async c => {
     signal.throwIfAborted()
     let audio: Uint8Array | undefined
     if (cap === 'tts') {
-      const { generate } = adapter.prepareSynthesis(runtime.ttsModel!, runtime.ttsVoice!, [])
+      const { generate } = adapter.prepareSynthesis(runtime.ttsModel!, voiceId!, [])
       const sample = !preview ? '你好，欢迎使用 Nuvyn。' : body.preview === 'en'
         ? 'Hello, and welcome to Nuvyn. Every note leaves a little trace of life.'
         : '你好，欢迎使用 Nuvyn。愿每一次记录，都能留下生活的痕迹。'

@@ -4,7 +4,7 @@
 
 - **Foundation** (`c3c470d`, closure fix `290a89c`, CI #663): independent Speech Profiles, encrypted MiniMax migration, explicit consent, and cache isolation. Blocked legacy migration remains retryable or can be explicitly abandoned.
 - **OpenAI Compatible** (`185d354`, [CI #664](https://github.com/tangxiangxiang/nuvyn/actions/runs/49970944692)): comparable configuration, native MP3 and multipart transcription adapters, independent TTS/ASR defaults, and saved-profile tests.
-- **Final closure** (this commit): a compact editor and capability controls; voice preview replaces the duplicate TTS test; provider errors, historical fingerprint binding and browser regressions are addressed below.
+- **Final closure** (`b5bbeea`, [CI #665](https://github.com/tangxiangxiang/nuvyn/actions/runs/49986779411)): a compact editor and capability controls; voice preview replaces the duplicate TTS test; provider errors, historical fingerprint binding and browser regressions are addressed below.
 
 ## Architecture and capabilities
 
@@ -22,9 +22,9 @@ New adapters go through `server/speech/providers/index.ts`: keep wire format, pr
 
 ## Settings and preview
 
-The list shows name, protocol and configured models without exposing the key or full root. Editing, provider selection on creation, clearable defaults, and tools use the model-settings visual language. The Voice row has one play button rather than a separate synthesis test. A changed draft requires saving before any subsequent probe.
+The list shows name, protocol and configured models without exposing the key or full root. Editing, provider selection on creation, clearable defaults, and tools use the model-settings visual language. The Voice row has one play button rather than a separate synthesis test. The original closure required saving changed drafts before a probe. The UI hotfix below permits only a temporary voice override and retains the saved runtime configuration.
 
-The server validates the authenticated Owner, explicit confirmation and saved Profile ID/version before and after the network operation. Preview accepts only a supported language preset, selects a fixed text on the server, and returns bounded validated MP3 with no-store headers. Transcription sends a repository-owned synthetic MP3 and requires a valid nonempty transcript, not a particular answer. Neither operation sends user content, changes defaults/revisions/grants, or enters the Note cache. The editor aborts outstanding requests and releases the audio/object URL on close, edit, cancel or unmount. If autoplay is blocked, the generated clip can be played without a new request. Cancellation does not recall a request already received by the provider.
+The server validates the authenticated Owner, explicit confirmation and saved Profile ID/version before and after the network operation. Preview accepts only a supported language preset and, optionally, a provider-validated voice ID. The server selects a fixed text and returns bounded validated MP3 with no-store headers. Transcription sends a repository-owned synthetic MP3 and requires a valid nonempty transcript, not a particular answer. Neither operation sends user content, changes defaults/revisions/grants, or enters the Note cache. The editor aborts outstanding requests and releases the audio/object URL on close, edit, cancel or unmount. If autoplay is blocked, the generated clip can be played without a new request. Cancellation does not recall a request already received by the provider.
 
 ## Security, storage and compatibility
 
@@ -72,3 +72,39 @@ desktop/phone and light/dark, 14 Note Speech cases, 10 Ledger voice cases,
 and 6 existing Settings cases. The phone confirmation controls were also
 exercised with Chromium touch input. These runs are not physical-device or
 real-provider acceptance.
+
+## Speech UI hotfix
+
+The editor now separates General, Speech synthesis and Speech recognition. Key removal is staged and reversible until Save. The transcription test sits beside its model field; Delete is on the left, with Cancel and Save on the right.
+
+MiniMax uses a searchable Naive UI selector with localized names. Search works by name or ID; **Custom voice** reveals a Voice ID field and is selected automatically for saved IDs outside the catalog. OpenAI Compatible still uses a free-form Voice ID. IDs, not labels, are stored.
+
+| Group | System voice IDs |
+| --- | --- |
+| Male | `male-qn-qingse`, `male-qn-jingying`, `male-qn-badao`, `male-qn-daxuesheng`, `presenter_male`, `audiobook_male_1`, `audiobook_male_2` |
+| Female | `female-shaonv`, `female-yujie`, `female-chengshu`, `female-tianmei`, `presenter_female`, `audiobook_female_1`, `audiobook_female_2` |
+
+The [official system-voice documentation](https://platform.minimaxi.com/document/T2A%20V2?key=66719005a427f0c8a5701643) identifies all 14 IDs; the [current T2A reference](https://platform.minimax.io/docs/api-reference/speech-t2a-websocket) documents the 2.8 model family. Neither guarantees all account/model combinations. The six-ID legacy-enrollment allowlist and the saved/default voices are unchanged. SQLite remains v74; fingerprints and package/cache formats are unchanged.
+
+Preview sends only the saved profile selection, confirmation, sample language and an optional temporary voice ID. Editing the destination, replacing/clearing the key, or changing the TTS model requires saving first. Disabled or new TTS profiles cannot preview. ASR probes are independent of voice edits. Voice switches and editor closure cancel outstanding previews and release the old audio. The server rechecks Owner and profile-version boundaries and does not persist preview audio or voice overrides. Note synthesis rejects voice overrides.
+
+### Hotfix screenshots
+
+| View | Before (Phase 3) | After (OpenAI Compatible) | After (MiniMax) |
+| --- | --- | --- | --- |
+| Desktop light | [Before](speech-final/speech-profile-desktop-light.png) | [After](speech-ui-hotfix/speech-profile-desktop-light.png) | [MiniMax](speech-ui-hotfix/minimax-profile-desktop-light.png) |
+| Desktop dark | [Before](speech-final/speech-profile-desktop-dark.png) | [After](speech-ui-hotfix/speech-profile-desktop-dark.png) | [MiniMax](speech-ui-hotfix/minimax-profile-desktop-dark.png) |
+| 430 px light | [Before](speech-final/speech-profile-mobile-light.png) | [After](speech-ui-hotfix/speech-profile-mobile-light.png) | [MiniMax](speech-ui-hotfix/minimax-profile-mobile-light.png) |
+| 430 px dark | [Before](speech-final/speech-profile-mobile-dark.png) | [After](speech-ui-hotfix/speech-profile-mobile-dark.png) | [MiniMax](speech-ui-hotfix/minimax-profile-mobile-dark.png) |
+
+The isolated browser uses synthetic credentials and audio. It covers temporary voices, delayed responses, unchanged profile versions, keyboard/touch selection, saved custom IDs, staged key removal, and mobile/desktop layout. The authenticated route tests also exercise both provider adapters and field rejection. Use the commit containing this report and its [main CI run](https://github.com/tangxiangxiang/nuvyn/actions/workflows/ci.yml?query=branch%3Amain) for the final SHA and CI status; real provider/model availability and Owner UI acceptance are separate.
+
+Local hotfix evidence: 80/80 focused tests, 185/185 History integration tests,
+and 14 distinct Chromium Settings cases passed, including all eight Speech
+desktop/mobile and light/dark combinations after fixing the two initial
+desktop-light failures. Type checking, production build, and icon checks
+passed. The local full unit run passed 7,224 and skipped 10; two subprocess
+cases failed before their recovery assertions because the sandbox denied the
+`tsx` CLI IPC listener. The local Recovery integration attempt also did not
+provide a green gate. Full-suite acceptance is tracked in the candidate's
+GitHub Actions run; no test was skipped or weakened for this hotfix.

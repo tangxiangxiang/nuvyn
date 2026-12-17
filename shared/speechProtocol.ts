@@ -59,3 +59,16 @@ export const DEFAULT_SPEECH_VOICE: SpeechVoiceId = 'audiobook_male_1'
 export function isSpeechVoiceId(value: unknown): value is SpeechVoiceId {
   return SPEECH_VOICE_IDS.some((id) => id === value)
 }
+
+// UI recommendations only. SPEECH_VOICE_IDS is the legacy enrollment allowlist.
+export const MINIMAX_VOICE_PRESETS = {
+  male: ['male-qn-qingse', 'male-qn-jingying', 'male-qn-badao', 'male-qn-daxuesheng', 'presenter_male', 'audiobook_male_1', 'audiobook_male_2'],
+  female: ['female-shaonv', 'female-yujie', 'female-chengshu', 'female-tianmei', 'presenter_female', 'audiobook_female_1', 'audiobook_female_2'],
+} as const
+
+export function normalizeSpeechVoiceId(value: unknown, provider: SpeechProvider): string | null {
+  if (typeof value !== 'string' || value.length > 100 || /[\u0000-\u001f\u007f]/.test(value)) return null
+  const id = value.trim()
+  if (!id || (provider === 'minimax' && !/^[A-Za-z0-9_-]+$/.test(id))) return null
+  return id
+}
