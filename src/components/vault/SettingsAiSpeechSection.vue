@@ -40,9 +40,9 @@ function captureEscape(event: KeyboardEvent) {
   asrMenuOpen.value = false
 }
 
-async function ask(title: string, detail: string) {
+async function ask(title: string, detail: string, confirmLabel?: string) {
   if (controller.signal.aborted) return false
-  const c = confirmCancellable(title, detail, { destructive: true })
+  const c = confirmCancellable(title, detail, { destructive: true, confirmLabel })
   confirmation = c
   try { return await c.promise && !controller.signal.aborted }
   finally { if (confirmation === c) confirmation = null }
@@ -50,7 +50,7 @@ async function ask(title: string, detail: string) {
 function explain(reason: unknown) {
   const code = (reason as { code?: string })?.code
   return t(code === 'speech-destination-needs-key' ? 'settings.speech_destination_needs_key'
-    : code === 'speech-profile-changed' || code === 'speech-default-changed' ? 'settings.speech_stale'
+    : code === 'speech-profile-changed' || code === 'speech-default-changed' || code === 'speech-enrollment-changed' ? 'settings.speech_stale'
       : code === 'speech-base-url-invalid' ? 'settings.speech_invalid_url'
         : code === 'master-key-required' || code === 'master-key-invalid' ? 'settings.speech_key_unavailable'
           : 'settings.speech_save_failed')
@@ -134,6 +134,19 @@ function revoke() {
     await refresh()
   })
 }
+async function skipMigration() {
+  const expected = settings.value.migrationConfirmation
+  if (!expected || busy.value || confirmation) return
+  if (!await ask(t('settings.speech_legacy_skip_title'), t('settings.speech_legacy_skip_detail'), t('settings.speech_legacy_skip'))) return
+  void work(async () => {
+    try { settings.value = await api.skipLegacySpeechEnrollment(expected, controller.signal) }
+    catch (reason) {
+      if ((reason as { code?: string })?.code === 'speech-enrollment-changed') await refresh()
+      throw reason
+    }
+    toast.success(t('settings.speech_legacy_skipped'))
+  })
+}
 async function clearCache() {
   if (busy.value || confirmation || !await ask(t('settings.speech_cache_clear'), t('settings.speech_cache_confirm'))) return
   void work(async () => { cache.value = await clearNoteSpeechCache(controller.signal); toast.success(t('settings.speech_cache_cleared')) })
@@ -158,6 +171,7 @@ defineExpose({ canLeave, editorOpen })
     <div class="settings-section-body">
       <p v-if="settings.migrationError" role="alert">{{ t('settings.speech_legacy_unavailable') }}
         <NButton text :disabled="busy" @click="work(refresh)">{{ t('settings.profile_retry') }}</NButton>
+        <NButton v-if="settings.migrationConfirmation" text :disabled="busy" @click="skipMigration">{{ t('settings.speech_legacy_skip') }}</NButton>
       </p>
       <p v-if="error && !editorOpen" role="alert">{{ error }}</p>
       <div class="settings-ai-profiles">

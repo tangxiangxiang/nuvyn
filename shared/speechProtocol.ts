@@ -19,6 +19,7 @@ export interface SpeechSettings {
   ttsProfileId: string | null
   asrProfileId: string | null
   migrationError?: string
+  migrationConfirmation?: string
 }
 
 export interface SpeechProfileInput {

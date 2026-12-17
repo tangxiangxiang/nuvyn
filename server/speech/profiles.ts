@@ -61,7 +61,7 @@ export function listSpeechProfiles(db: Database): SpeechSettings {
   return {
     profiles: rows(db).map(toProfile), ttsProfileId: readSetting(db, SPEECH_TTS_DEFAULT),
     asrProfileId: readSetting(db, SPEECH_ASR_DEFAULT),
-    ...(enrollment.status === 'blocked' ? { migrationError: enrollment.code } : {}),
+    ...(enrollment.status === 'blocked' ? { migrationError: enrollment.code, migrationConfirmation: enrollment.confirmation } : {}),
   }
 }
 

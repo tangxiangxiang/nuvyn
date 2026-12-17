@@ -130,6 +130,74 @@ describe('Note TTS routes', () => {
       audio_setting: { sample_rate: 32000, bitrate: 128000, format: 'mp3', channel: 1 } })
   })
 
+  it('does not share a pending generation or persisted audio after a key-only change', async () => {
+    const profile = configuredSpeech()
+    const app = authenticatedApp()
+    setSpeechDefault(db, 'tts', profile, null)
+    setTtsConsent(db, profile, true)
+    const audio = (fill: number) => Buffer.concat([Buffer.from([255, 251, 144, 0]), Buffer.alloc(413, fill)])
+    const response = (fill: number) => new Response(JSON.stringify({ data: { audio: audio(fill).toString('hex') }, base_resp: { status_code: 0 } }))
+    let started!: () => void
+    let release!: () => void
+    const entered = new Promise<void>(resolve => { started = resolve })
+    const held = new Promise<void>(resolve => { release = resolve })
+    const upstream = vi.fn(async () => {
+      if (upstream.mock.calls.length === 1) { started(); await held; return response(1) }
+      return response(2)
+    })
+    globalThis.fetch = upstream as typeof fetch
+    const speak = (selected: SpeechSelection) => request(app, 'POST', '/api/speech/tts/synthesize', segment('同一段文字', selected))
+    const pending = speak(profile)
+    try {
+      await entered
+      const updated = saveSpeechProfile(db, { ...profile, apiKey: 'replacement-test-key', expectedVersion: profile.version }, profile.id)
+      // A new job must honor the per-user limit instead of joining the held job.
+      expect((await speak(updated)).status).toBe(429)
+      expect(upstream).toHaveBeenCalledTimes(1)
+      release()
+      expect((await pending).status).toBe(409)
+      const current = await speak(updated)
+      expect(current.status).toBe(200)
+      expect(Buffer.from(await current.arrayBuffer())).toEqual(audio(2))
+      expect(upstream).toHaveBeenCalledTimes(2)
+      const cached = await speak(updated)
+      expect(Buffer.from(await cached.arrayBuffer())).toEqual(audio(2))
+      expect(upstream).toHaveBeenCalledTimes(2)
+      setTtsConsent(db, updated, false)
+      expect((await speak({ ...updated, version: updated.version + 1 })).status).toBe(403)
+      expect(upstream).toHaveBeenCalledTimes(2)
+    } finally { release(); await pending }
+  })
+
+  it('requires an authenticated owner and current explicit confirmation to skip blocked speech enrollment', async () => {
+    const context = createAuthenticatedTestContext({ db })
+    const app = new Hono()
+    app.use('/api/*', authBoundary)
+    app.route('/api/speech', speechRoutes)
+    const endpoint = '/api/speech/legacy-enrollment/skip'
+    const set = db.prepare('INSERT INTO settings(key,value) VALUES (?,?)')
+    set.run('ai.speech.profileId', 'missing-profile')
+    try {
+      const send = (body: unknown, origin = context.runtime.config.allowedOrigins[0]) =>
+        app.fetch(authenticatedRequest(context, endpoint, { method: 'POST', origin, body }))
+      const list = async () => (await app.fetch(authenticatedRequest(context, '/api/speech/profiles', { method: 'GET' }))).json()
+      const { migrationConfirmation } = await list()
+      expect(migrationConfirmation).toMatch(/^[a-f0-9]{64}$/)
+      const confirmation = { confirm: true, expected: migrationConfirmation }
+      expect((await request(app, 'POST', endpoint, confirmation)).status).toBe(401)
+      expect((await request(authenticatedApp(99), 'POST', endpoint, confirmation)).status).toBe(403)
+      expect((await send(confirmation, 'https://other.example.test')).status).toBe(403)
+      expect((await send({ ...confirmation, confirm: false })).status).toBe(400)
+      set.run('ai.speech.voiceId', 'audiobook_female_1')
+      expect((await send(confirmation)).status).toBe(409)
+      const current = { confirm: true, expected: (await list()).migrationConfirmation }
+      expect((await send(current)).status).toBe(200)
+      expect((await send(current)).status).toBe(200)
+      expect(await list()).not.toHaveProperty('migrationError')
+      expect(db.prepare("SELECT value FROM settings WHERE key = 'ai.speech.profileId'").pluck().get()).toBe('missing-profile')
+    } finally { closeAuthTestContext(context) }
+  })
+
   it('restricts corrupt dictionary recovery to authenticated same-origin users', async () => {
     const context = createAuthenticatedTestContext({ db })
     const app = new Hono()

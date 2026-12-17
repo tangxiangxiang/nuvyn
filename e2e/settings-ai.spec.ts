@@ -181,6 +181,35 @@ test.describe('tablet touch', () => {
 test.describe('phone settings navigation', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 780 } })
 
+  test('confirms before skipping blocked speech enrollment on a dark mobile layout', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'dark' })
+    const data = { profiles: [], ttsProfileId: null, asrProfileId: null }
+    let skipped = false
+    await page.route('**/api/speech/profiles', route => route.fulfill({ json: skipped ? data : {
+      ...data, migrationError: 'legacy-profile-missing', migrationConfirmation: 'fixture-confirmation',
+    } }))
+    await page.route('**/api/speech/legacy-enrollment/skip', async route => {
+      expect(route.request().postDataJSON()).toEqual({ confirm: true, expected: 'fixture-confirmation' })
+      skipped = true
+      await route.fulfill({ json: data })
+    })
+    const settings = await openSettings(page, 'general')
+    await settings.getByRole('combobox', { name: /设置分类|Settings categories/ }).selectOption('ai')
+    await settings.getByRole('button', { name: /^(语音服务|Speech services)$/ }).tap()
+    const skip = settings.getByRole('button', { name: /^(放弃迁移|Skip migration)$/ })
+    const dialog = page.getByRole('dialog').filter({ hasText: /放弃旧语音配置迁移|Skip migration of old speech/ })
+    await skip.tap()
+    await dialog.getByRole('button', { name: /^(取消|Cancel)$/ }).tap()
+    expect(skipped).toBe(false)
+    await expect(skip).toBeVisible()
+    expect(await settings.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    await skip.tap()
+    await dialog.getByRole('button', { name: /^(放弃迁移|Skip migration)$/ }).tap()
+    await expect(skip).toBeHidden()
+    expect(skipped).toBe(true)
+    await expect(page.locator('.speech-profile-editor')).toBeHidden()
+  })
+
   test('keeps focus out of inputs and switches pages without horizontal overflow', async ({ page }) => {
     const settings = await openSettings(page, 'general')
     const categories = settings.getByRole('combobox', { name: /设置分类|Settings categories/ })

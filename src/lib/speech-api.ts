@@ -14,6 +14,8 @@ async function request<T>(path: string, signal?: AbortSignal, method = 'GET', bo
 }
 
 export const listSpeechProfiles = (signal?: AbortSignal) => request<SpeechSettings>('/profiles', signal)
+export const skipLegacySpeechEnrollment = (expected: string, signal?: AbortSignal) =>
+  request<SpeechSettings>('/legacy-enrollment/skip', signal, 'POST', { confirm: true, expected })
 export const saveSpeechProfile = (id: string | null, input: SpeechProfileInput, signal?: AbortSignal) =>
   request<SpeechProfile>(id ? '/profiles/' + encodeURIComponent(id) : '/profiles', signal, id ? 'PUT' : 'POST', input)
 export const deleteSpeechProfile = (selection: SpeechSelection, disableDefaults: boolean, signal?: AbortSignal) =>

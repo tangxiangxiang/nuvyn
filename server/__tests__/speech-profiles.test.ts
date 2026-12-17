@@ -58,10 +58,11 @@ describe('Speech profile ownership', () => {
   })
 
   it('isolates audio by profile, provider, destination and actual parameters', () => {
-    const id = { profileId: 'a', provider: 'minimax', baseURL: 'https://service.example.test' }
+    const id = { profileId: 'a', profileVersion: 1, provider: 'minimax', baseURL: 'https://service.example.test' }
     const part = { model: 'a', voice: 'b', tone: ['word'] }
     const key = noteTtsCacheKey('text', part, id)
     expect(noteTtsCacheKey('text', part, id)).toBe(key)
+    expect(noteTtsCacheKey('text', part, { ...id, profileVersion: 2 })).not.toBe(key)
     expect(noteTtsCacheKey('text', part, { ...id, profileId: 'b' })).not.toBe(key)
     expect(noteTtsCacheKey('text', part, { ...id, provider: 'different' })).not.toBe(key)
     expect(noteTtsCacheKey('text', part, { ...id, baseURL: 'https://else.example.test' })).not.toBe(key)

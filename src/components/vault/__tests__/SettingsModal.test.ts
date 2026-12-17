@@ -22,6 +22,7 @@ vi.mock('../../../composables/useAuth', () => ({
 
 const getAiProfiles = vi.fn()
 const listSpeechProfiles = vi.fn()
+const skipLegacySpeechEnrollment = vi.fn()
 const saveSpeechProfile = vi.fn()
 const setSpeechDefault = vi.fn()
 const setTtsConsent = vi.fn()
@@ -65,6 +66,7 @@ vi.mock('../../../lib/ai-api', () => ({
 
 vi.mock('../../../lib/speech-api', () => ({
   listSpeechProfiles: (...args: unknown[]) => listSpeechProfiles(...args),
+  skipLegacySpeechEnrollment: (...args: unknown[]) => skipLegacySpeechEnrollment(...args),
   speechOffer: (...args: unknown[]) => speechOffer(...args),
   saveSpeechProfile: (...args: unknown[]) => saveSpeechProfile(...args),
   setSpeechDefault: (...args: unknown[]) => setSpeechDefault(...args),
@@ -682,11 +684,25 @@ describe('SettingsModal', () => {
   })
 
   it('reports a recoverable legacy migration failure without using LLM profiles as speech', async () => {
-    listSpeechProfiles.mockResolvedValue({ profiles: [], ttsProfileId: null, asrProfileId: null, migrationError: 'master-key-required' })
+    listSpeechProfiles.mockResolvedValue({ profiles: [], ttsProfileId: null, asrProfileId: null, migrationError: 'master-key-required', migrationConfirmation: 'fixture-confirmation' })
     mountSettings()
     await flushPromises()
     await openSpeechSettings()
     expect(document.body.textContent).toContain('旧语音配置未能迁移')
+    findButton('重试').click()
+    await flushPromises()
+    expect(listSpeechProfiles).toHaveBeenCalledTimes(2)
+    confirm.mockResolvedValueOnce(false)
+    findButton('放弃迁移').click()
+    await flushPromises()
+    expect(skipLegacySpeechEnrollment).not.toHaveBeenCalled()
+    skipLegacySpeechEnrollment.mockResolvedValue(speechDefaults)
+    confirm.mockResolvedValueOnce(true)
+    findButton('放弃迁移').click()
+    await flushPromises()
+    expect(skipLegacySpeechEnrollment).toHaveBeenCalledWith('fixture-confirmation', expect.any(AbortSignal))
+    expect(document.body.textContent).not.toContain('旧语音配置未能迁移')
+    expect(document.body.querySelector('.speech-profile-editor')).toBeNull()
     expect(getAiProfiles).toHaveBeenCalledTimes(1)
   })
 

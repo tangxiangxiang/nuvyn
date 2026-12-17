@@ -18,7 +18,7 @@ import { saveDocumentMetadata } from '../documentMetadata.js'
 import { ensureNuvynVaultId } from '../history/git.js'
 import { finalizeHistoryMetadataCapture, markHistoryMetadataCaptureCommitted, prepareHistoryMetadataCapture } from '../history/metadataRevisions.js'
 import { restoreHistoricalDocument } from '../history/restore.js'
-import { enrollLegacySpeech } from '../speech/legacyEnrollment.js'
+import { enrollLegacySpeech, skipLegacySpeechEnrollment } from '../speech/legacyEnrollment.js'
 import { encryptApiKey, decryptApiKey } from '../ai/keyEncryption.js'
 import { assertStoredMasterKeyCompatibility, resolveExistingMasterKey } from '../ai/settings.js'
 import { createCanonicalEmptyBoardScene } from '../../shared/boardProtocol.js'
@@ -319,6 +319,10 @@ describe('Instance Migration Phase 1A', () => {
           db.prepare("INSERT INTO settings (key,value) VALUES ('ai.speech.profileId','speech-v72')").run()
         }
         if (schemaVersion === SCHEMA_VERSION) {
+          db.prepare("INSERT INTO settings (key,value) VALUES ('ai.speech.profileId','missing-old-llm')").run()
+          const blocked = enrollLegacySpeech(db, () => undefined)
+          if (blocked.status !== 'blocked') throw new Error('expected blocked speech enrollment')
+          expect(skipLegacySpeechEnrollment(db, blocked.confirmation)).toBe(true)
           db.prepare(`INSERT INTO speech_profiles (id,name,provider,encrypted_api_key,base_url,asr_model,created_at,updated_at)
             VALUES ('speech-v73','Standalone','minimax',?,'https://speech.example.test/v1','fixture-asr',1,1)`)
             .run(encryptApiKey('test-standalone-credential', Buffer.alloc(32, 7)))
@@ -351,6 +355,8 @@ describe('Instance Migration Phase 1A', () => {
           expect(decryptApiKey(encrypted as string, Buffer.alloc(32, 7))).toBe('sk-cp-test-packaged-credential')
         }
         if (schemaVersion === SCHEMA_VERSION) {
+          expect(enrollLegacySpeech(db, () => Buffer.alloc(32, 7))).toEqual({ status: 'skipped' })
+          expect(db.prepare("SELECT value FROM settings WHERE key = 'ai.speech.profileId'").pluck().get()).toBe('missing-old-llm')
           const encrypted = db.prepare("SELECT encrypted_api_key FROM speech_profiles WHERE id = 'speech-v73'").pluck().get()
           expect(decryptApiKey(encrypted as string, Buffer.alloc(32, 7))).toBe('test-standalone-credential')
           expect(() => assertStoredMasterKeyCompatibility(db, Buffer.alloc(32, 8))).toThrow()

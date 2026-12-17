@@ -39,9 +39,13 @@ credentials retain the original data and leave the migration retryable.
 The pronunciation dictionary stays in its existing storage location.
 A used profile is never replaced by a silent fallback.
 
-A browser reading session carries the exact profile/version. The cache
-hash also commits to profile, protocol, destination, effective synthesis
-parameters (including pronunciation rules), and text. Generation uses the
+A browser reading session carries the exact profile/version. The v3 cache
+hash includes the format version, profile ID and configuration version,
+provider, normalized destination, effective synthesis parameters (including
+model, voice and pronunciation rules), and text. The same hash scopes
+persistent entries and in-flight requests. Credentials are never hashed
+into a cache key. The cache has no provider dependency; callers explicitly
+supply the parameters built by the adapter. Generation uses the
 resolved configuration of the same request. Old cache files are not reused
 by the new identity format and expire naturally under the existing 30-day,
 512 MiB user limit.
@@ -67,3 +71,35 @@ voice cloning, automatic provider switching, or a Diary speech entry.
   reproduce on the unchanged baseline. Recovery ran 195 successful cases
   and hit the same local Unix IPC permission limit in 34 subprocess cases.
   Full runner validation is tracked in GitHub Actions.
+
+## Foundation closure hotfix
+
+- **P2-01:** A key-only profile update changes the cache namespace. New
+  requests cannot join old generation tasks. The route checks configuration
+  and consent before generation, after the provider responds, and before
+  returning cached audio. A request already sent upstream cannot be recalled.
+- **P3-01:** The generic MP3 cache has no MiniMax defaults. The existing
+  storage, publication, cancellation, concurrency and eviction rules are
+  unchanged. Earlier entries expire naturally; a version change intentionally
+  produces a cache miss.
+- **P3-02:** Only the authenticated instance owner can explicitly skip a
+  blocked legacy enrollment. Its confirmation is bound to the observed
+  blocked state and becomes stale if the legacy inputs or blocker change, or
+  if the server restarts. The SQLite transaction rechecks the current state
+  before writing the distinct `skipped` marker in existing settings. A
+  completed migration cannot be overwritten. Repeating an already-applied
+  skip is harmless. No credential, voice, dictionary, profile, default or
+  privacy grant is deleted or changed. The master-key check still validates
+  the original credentials, regardless of the marker.
+- SQLite remains **v73**. The fingerprint, migration envelope and reset
+  semantics are unchanged. The encrypted export/restore regression covers
+  retention of the skipped marker and the original configuration reference.
+- Regression coverage includes parallel key rotation with a held provider
+  response, authorization on cache hits, stale and unauthorized skip requests,
+  persistence through restart/export/restore, and cancellation and confirmation
+  in mobile Settings. Provider responses are synthetic.
+- Baseline: `c3c470dff420613a09202f8019a6c4a223df927d`,
+  [CI #662](https://github.com/tangxiangxiang/nuvyn/actions/runs/49959170738)
+  (16/16). The hotfix commit's checks are linked from the
+  [main CI runs](https://github.com/tangxiangxiang/nuvyn/actions/workflows/ci.yml?query=branch%3Amain).
+  This is Phase 1 only; no release or Phase 2 changes.

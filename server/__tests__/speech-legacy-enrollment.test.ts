@@ -4,7 +4,7 @@ import { applyMigrations } from '../db.js'
 import { encryptApiKey } from '../ai/keyEncryption.js'
 import { assertStoredMasterKeyCompatibility } from '../ai/settings.js'
 import { checkDatabase } from '../migration/database.js'
-import { enrollLegacySpeech, SPEECH_ASR_DEFAULT, SPEECH_LEGACY_ENROLLED, SPEECH_TTS_DEFAULT, ttsConsentKey } from '../speech/legacyEnrollment.js'
+import { enrollLegacySpeech, skipLegacySpeechEnrollment, SPEECH_ASR_DEFAULT, SPEECH_LEGACY_ENROLLED, SPEECH_TTS_DEFAULT, ttsConsentKey } from '../speech/legacyEnrollment.js'
 
 const master = Buffer.alloc(32, 13)
 const ciphertext = encryptApiKey('sk-cp-synthetic-credential', master)
@@ -53,12 +53,47 @@ describe('independent speech credential enrollment', () => {
   })
   it('leaves the source and completion marker untouched when the key is absent or wrong', () => {
     const db = fixture()
-    expect(enrollLegacySpeech(db, () => undefined)).toEqual({ status: 'blocked', code: 'master-key-required' })
-    expect(enrollLegacySpeech(db, () => Buffer.alloc(32, 9))).toEqual({ status: 'blocked', code: 'master-key-invalid' })
+    expect(enrollLegacySpeech(db, () => undefined)).toMatchObject({ status: 'blocked', code: 'master-key-required' })
+    expect(enrollLegacySpeech(db, () => Buffer.alloc(32, 9))).toMatchObject({ status: 'blocked', code: 'master-key-invalid' })
     expect(setting(db, SPEECH_LEGACY_ENROLLED)).toBeUndefined()
     expect(db.prepare('SELECT * FROM speech_profiles').all()).toEqual([])
     expect(setting(db, 'ai.speech.profileId')).toBe('old')
     expect(enrollLegacySpeech(db, () => Buffer.from(master))).toEqual({ status: 'ready' })
+  })
+  it('rejects stale confirmation, preserves all original settings and credentials, and persists the skipped state', () => {
+    const db = fixture()
+    const missingKey = () => undefined
+    const blocked = enrollLegacySpeech(db, missingKey)
+    expect(blocked.status).toBe('blocked')
+    if (blocked.status !== 'blocked') throw new Error('expected blocker')
+    expect(skipLegacySpeechEnrollment(db, blocked.confirmation, () => Buffer.from(master))).toBe(false)
+    db.prepare("UPDATE settings SET value = 'male-qn-qingse' WHERE key = 'ai.speech.voiceId'").run()
+    expect(skipLegacySpeechEnrollment(db, blocked.confirmation, missingKey)).toBe(false)
+    db.prepare("INSERT INTO settings VALUES (?, 'user-choice')").run(SPEECH_TTS_DEFAULT)
+    db.prepare("INSERT INTO settings VALUES (?, 'asr-choice')").run(SPEECH_ASR_DEFAULT)
+    const source = db.prepare('SELECT * FROM ai_profiles').all()
+    const settings = db.prepare('SELECT * FROM settings ORDER BY key').all()
+    const fresh = enrollLegacySpeech(db, missingKey)
+    if (fresh.status !== 'blocked') throw new Error('expected blocker')
+    expect(skipLegacySpeechEnrollment(db, fresh.confirmation, missingKey)).toBe(true)
+    expect(skipLegacySpeechEnrollment(db, fresh.confirmation, missingKey)).toBe(true)
+    expect(db.prepare('SELECT * FROM ai_profiles').all()).toEqual(source)
+    expect(db.prepare('SELECT * FROM settings WHERE key != ? ORDER BY key').all(SPEECH_LEGACY_ENROLLED)).toEqual(settings)
+    expect(db.prepare('SELECT * FROM speech_profiles').all()).toEqual([])
+    const reopened = new Database(db.serialize())
+    opened.push(reopened)
+    expect(enrollLegacySpeech(reopened, () => Buffer.from(master))).toEqual({ status: 'skipped' })
+    expect(() => assertStoredMasterKeyCompatibility(reopened, undefined)).toThrow()
+    expect(() => assertStoredMasterKeyCompatibility(reopened, Buffer.alloc(32, 9))).toThrow()
+    expect(() => assertStoredMasterKeyCompatibility(reopened, master)).not.toThrow()
+  })
+  it('does not overwrite a successfully completed migration', () => {
+    const db = fixture()
+    const blocked = enrollLegacySpeech(db, () => undefined)
+    if (blocked.status !== 'blocked') throw new Error('expected blocker')
+    expect(enrollLegacySpeech(db, () => Buffer.from(master))).toEqual({ status: 'ready' })
+    expect(skipLegacySpeechEnrollment(db, blocked.confirmation, () => undefined)).toBe(false)
+    expect(setting(db, SPEECH_LEGACY_ENROLLED)).toBe('1')
   })
   it('keeps speech disabled for an instance without a legacy selection', () => {
     const db = fixture(false)

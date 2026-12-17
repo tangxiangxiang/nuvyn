@@ -51,8 +51,10 @@ it('binds both roots and current Owner and rejects unrelated data without changi
     const cache = new NoteTtsCache(() => data)
     const audio = Buffer.alloc(417)
     audio.set([0xff, 0xfb, 0x90, 0x64])
-    await cache.get(1, 'fixture', undefined, async () => audio)
-    const hash = noteTtsCacheKey('fixture')
+    const parameters = { format: 'mp3' }
+    const identity = { profileId: 'fixture', profileVersion: 1, provider: 'fixture', baseURL: 'https://example.test' }
+    await cache.get(1, 'fixture', undefined, parameters, identity, async () => audio)
+    const hash = noteTtsCacheKey('fixture', parameters, identity)
     const bucket = 'cache/tts/user-1/' + hash.slice(0, 2)
     const mp3 = bucket + '/' + hash + '.mp3'
     const temp = bucket + '/' + hash + '.' + randomUUID() + '.tmp'

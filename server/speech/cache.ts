@@ -4,7 +4,6 @@ import { link, lstat, mkdir, open, opendir, realpath, unlink } from 'node:fs/pro
 import path from 'node:path'
 import { getDataDir } from '../db.js'
 import { NOTE_TTS_LIMITS, NoteTtsError } from './ttsLimits.js'
-import { MINIMAX_TTS_PARAMETERS } from './providers/minimaxTts.js'
 
 export const NOTE_TTS_CACHE_LIMITS = {
   bytesPerUser: 512 * 1024 * 1024,
@@ -19,9 +18,9 @@ export const NOTE_TTS_CACHE_LIMITS = {
   waitersPerKey: 32,
 } as const
 
-export type SpeechCacheIdentity = { profileId: string; provider: string; baseURL: string }
-export function noteTtsCacheKey(text: string, parameters: unknown = MINIMAX_TTS_PARAMETERS, identity?: SpeechCacheIdentity): string {
-  return createHash('sha256').update(JSON.stringify({ version: 2, identity, parameters, text })).digest('hex')
+export type SpeechCacheIdentity = { profileId: string; profileVersion: number; provider: string; baseURL: string }
+export function noteTtsCacheKey(text: string, parameters: unknown, identity: SpeechCacheIdentity): string {
+  return createHash('sha256').update(JSON.stringify({ version: 3, identity, parameters, text })).digest('hex')
 }
 
 /** Basic MPEG frame validation, including optional bounded ID3v2 header. Not a decoder. */
@@ -195,7 +194,7 @@ export class NoteTtsCache {
     } finally { await unlink(temp).catch(() => {}) }
   }
 
-  async get(user: number, text: string, signal: AbortSignal | undefined, generate: (signal: AbortSignal) => Promise<Uint8Array>, parameters: unknown = MINIMAX_TTS_PARAMETERS, profile?: SpeechCacheIdentity): Promise<Uint8Array> {
+  async get(user: number, text: string, signal: AbortSignal | undefined, parameters: unknown, profile: SpeechCacheIdentity, generate: (signal: AbortSignal) => Promise<Uint8Array>): Promise<Uint8Array> {
     const scope = this.scope(user)
     if (signal?.aborted) throw new NoteTtsError('tts-cancelled', 'Speech request was cancelled', 499)
     const key = noteTtsCacheKey(text, parameters, profile)

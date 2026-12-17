@@ -10,6 +10,7 @@ import { acquireNoteTtsSlot, validateNoteSpeechText } from './tts.js'
 import { noteTtsCache } from './cache.js'
 import { readSpeechPronunciations, saveSpeechPronunciations, resetCorruptSpeechPronunciations } from './pronunciations.js'
 import { deleteSpeechProfile, listSpeechProfiles, saveSpeechProfile, setSpeechDefault, setTtsConsent, SpeechError, speechOffer, speechRuntime } from './profiles.js'
+import { skipLegacySpeechEnrollment } from './legacyEnrollment.js'
 import { speechProviders } from './providers/index.js'
 import { NoteTtsError, NOTE_TTS_LIMITS } from './ttsLimits.js'
 
@@ -38,6 +39,17 @@ routes.onError((error, c) => {
 
 const jsonLimit = bodyLimit({ maxSize: NOTE_TTS_LIMITS.requestBodyBytes, onError: c => c.json({ code: 'tts-request-too-large' }, 413) })
 routes.get('/profiles', c => c.json(listSpeechProfiles(getDb())))
+routes.post('/legacy-enrollment/skip', jsonLimit, async c => {
+  const body = await c.req.json()
+  if (body?.confirm !== true || typeof body.expected !== 'string' || !/^[a-f0-9]{64}$/.test(body.expected)) {
+    throw new SpeechError('speech-request-invalid')
+  }
+  const db = getDb()
+  const owner = db.prepare('SELECT owner_user_id FROM auth_instance WHERE id = 1').pluck().get()
+  if (owner !== c.get('authUser').id) throw new SpeechError('auth-owner-required', 403)
+  if (!skipLegacySpeechEnrollment(db, body.expected)) throw new SpeechError('speech-enrollment-changed', 409)
+  return c.json(listSpeechProfiles(db))
+})
 routes.post('/profiles', jsonLimit, async c => c.json(saveSpeechProfile(getDb(), await c.req.json<SpeechProfileInput>()), 201))
 routes.put('/profiles/:id', jsonLimit, async c => c.json(saveSpeechProfile(getDb(), await c.req.json<SpeechProfileInput>(), c.req.param('id'))))
 routes.delete('/profiles/:id', jsonLimit, async c => {
@@ -91,13 +103,16 @@ routes.post('/tts/synthesize', jsonLimit, async c => {
   const adapter = speechProviders[runtime.provider]
   const parameters = adapter.synthesisOptions(runtime.ttsModel!, runtime.ttsVoice!, entries)
   const user = c.get('authUser')
-  const audio = await noteTtsCache.get(user.id, text, c.req.raw.signal, async signal => {
+  const identity = { profileId: runtime.id, profileVersion: runtime.version, baseURL: runtime.baseURL, provider: runtime.provider }
+  const audio = await noteTtsCache.get(user.id, text, c.req.raw.signal, parameters, identity, async signal => {
     const release = acquireNoteTtsSlot(String(user.id))
     try {
       speechRuntime(db, 'tts', selection)
-      return await adapter.synthesize(runtime, text, signal, fetch, parameters)
+      const bytes = await adapter.synthesize(runtime, text, signal, fetch, parameters)
+      speechRuntime(db, 'tts', selection)
+      return bytes
     } finally { release() }
-  }, parameters, { profileId: runtime.id, baseURL: runtime.baseURL, provider: runtime.provider })
+  })
   speechRuntime(db, 'tts', selection)
   return c.body(new Uint8Array(audio), 200, { 'Content-Type': 'audio/mpeg', 'X-Content-Type-Options': 'nosniff' })
 })
