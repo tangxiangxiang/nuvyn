@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { expect, test } from './fixtures/auth'
 import { cleanupCreatedPaths, createDoc, gotoVaultReady, interceptHistory, openDoc } from './helpers/edit-program'
 import { ensureVaultLeftDrawerOpen, selectCompactNoteAction, selectWorkspace } from './helpers/workspace-navigation'
@@ -297,6 +297,16 @@ async function openReadAloudSettings(page: Page): Promise<void> {
   await settings.locator('.settings-subnav').getByRole('button', { name: /^(语音服务|Speech services)$/ }).click()
 }
 
+const maleAudiobook = /^(男性有声书 1|Male audiobook 1)$/
+const femaleAudiobook = /^(女性有声书 1|Female audiobook 1)$/
+
+async function chooseFemaleAudiobook(page: Page, voice: Locator) {
+  await voice.click()
+  await voice.locator('input').fill('audiobook_female_1')
+  await page.locator('.n-base-select-menu:visible').getByText(femaleAudiobook).click()
+  await expect(voice).toHaveText(femaleAudiobook)
+}
+
 test('speech profile menu is clickable above the Settings backdrop and saves the selected profile', async ({ page }) => {
   const mock = await mockSpeech(page, false)
   await page.route('**/api/ai/profiles', (route) => route.fulfill({ json: {
@@ -326,12 +336,13 @@ test('speech profile menu is clickable above the Settings backdrop and saves the
   await expect.poll(() => mock.defaultWrites).toEqual([{ selection: { id: 'speech-profile-fixture', version: 1 }, expectedId: null }])
   await settings.getByRole('button', { name: /Speech fixture/ }).click()
   const editor = page.locator('.speech-profile-editor')
-  const voice = editor.getByPlaceholder('audiobook_male_1')
-  await voice.fill('audiobook_female_1')
+  const voice = editor.getByTestId('speech-voice-select')
+  await expect(voice).toHaveText(maleAudiobook)
+  await chooseFemaleAudiobook(page, voice)
   await editor.getByRole('button', { name: /^(保存|Save)$/ }).click()
   await expect(editor).toBeHidden()
   await settings.getByRole('button', { name: /Speech fixture/ }).click()
-  await expect(voice).toHaveValue('audiobook_female_1')
+  await expect(voice).toHaveText(femaleAudiobook)
   await editor.getByRole('button', { name: /^(取消|Cancel)$/ }).click()
   await expect(settings).toBeVisible()
 
@@ -653,15 +664,18 @@ test('independent Speech Profiles render and persist through the real settings A
     await entry.click()
     const editor = page.locator('.speech-profile-editor')
     await expect(editor.locator('input[type="password"]')).toHaveValue('')
-    await expect(editor.getByPlaceholder('audiobook_male_1')).toHaveValue('audiobook_male_1')
+    const voice = editor.getByTestId('speech-voice-select')
+    await expect(voice).toHaveText(maleAudiobook)
     if (process.env.NUVYN_SPEECH_PREVIEW_DIR) await editor.screenshot({ path: process.env.NUVYN_SPEECH_PREVIEW_DIR + '/speech-editor.png', animations: 'disabled' })
-    await editor.getByPlaceholder('audiobook_male_1').fill('audiobook_female_1')
+    await chooseFemaleAudiobook(page, voice)
     await editor.getByRole('button', { name: /^(保存|Save)$/ }).click()
     await expect(editor).toBeHidden()
     const list = await (await request.get('/api/speech/profiles')).json()
     expect(list.profiles.find((item: { id: string }) => item.id === profile.id)).toMatchObject({ ttsVoice: 'audiobook_female_1', version: profile.version + 1 })
     expect(list.ttsProfileId).not.toBe(profile.id)
     expect(list.asrProfileId).not.toBe(profile.id)
+    await entry.click()
+    await expect(voice).toHaveText(femaleAudiobook)
   } finally {
     const list = await (await request.get('/api/speech/profiles')).json()
     const current = list.profiles.find((item: { id: string }) => item.id === profile.id)
