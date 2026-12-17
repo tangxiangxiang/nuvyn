@@ -4,6 +4,10 @@ export interface DiarySearchProviderPage<T> { items: T[]; nextCursor: string | n
 export type DiarySearchPageRequest<T> = (query: string, cursor: string | null, signal: AbortSignal) => Promise<DiarySearchProviderPage<T>>
 export type DiarySearchResultMapper<T> = (item: T, query: string) => SearchResult
 
+// Each server page has its own scan budget. Search past empty pages without
+// turning a single search (or a click on Search more) into an unbounded scan.
+const PAGE_REQUEST_BUDGET = 3
+
 /** Keeps each encrypted Diary provider's cursor, cancellation, and private result lifetime local. */
 export function createPagedDiarySearchProvider<T>(
   id: string,
@@ -14,66 +18,59 @@ export function createPagedDiarySearchProvider<T>(
   let activeQuery = ''
   let nextCursor: string | null = null
   let controller: AbortController | null = null
-  let generation = 0
+  const empty = { id, label, results: [], showLabel: true }
 
-  const provider: SearchProvider = async rawQuery => {
-    const query = rawQuery.trim()
-    controller?.abort()
-    controller = null
-    generation += 1
-    activeQuery = query
-    nextCursor = null
-    if (!query) return { id, label, results: [], showLabel: true }
-    const requestController = new AbortController()
-    controller = requestController
-    const requestGeneration = generation
-    try {
-      const page = await requestPage(query, null, requestController.signal)
-      if (requestController.signal.aborted || requestGeneration !== generation) return { id, label, results: [], showLabel: true }
-      nextCursor = page.nextCursor
-      return { id, label, results: page.items.map(item => mapItem(item, query)), showLabel: true, hasMore: nextCursor !== null }
-    } catch {
-      if (requestController.signal.aborted || requestGeneration !== generation) return { id, label, results: [], showLabel: true }
-      nextCursor = null
-      return { id, label, results: [], error: true, showLabel: true }
-    } finally {
-      if (controller === requestController) controller = null
-    }
-  }
-
-  provider.loadMore = async rawQuery => {
-    const query = rawQuery.trim()
-    const cursor = nextCursor
-    if (!query || query !== activeQuery || !cursor) return null
-    controller?.abort()
-    const requestController = new AbortController()
-    controller = requestController
-    const requestGeneration = generation
-    try {
-      const page = await requestPage(query, cursor, requestController.signal)
-      if (requestController.signal.aborted || requestGeneration !== generation || query !== activeQuery) return null
-      nextCursor = page.nextCursor
-      return {
-        id,
-        label,
-        results: page.items.map(item => mapItem(item, query)),
-        showLabel: true,
-        hasMore: nextCursor !== null,
-      } satisfies SearchResultSection
-    } catch {
-      if (requestController.signal.aborted || requestGeneration !== generation) return null
-      return { id, label, results: [], error: true, showLabel: true }
-    } finally {
-      if (controller === requestController) controller = null
-    }
-  }
-
-  provider.clear = () => {
-    generation += 1
+  function clear() {
     controller?.abort()
     controller = null
     activeQuery = ''
     nextCursor = null
   }
+
+  async function request(query: string, cursor: string | null): Promise<SearchResultSection | null> {
+    const abort = new AbortController()
+    controller = abort
+    const isCurrent = () => controller === abort && !abort.signal.aborted
+    const visited = new Set<string | null>()
+    try {
+      for (let attempt = 0; attempt < PAGE_REQUEST_BUDGET; attempt++) {
+        visited.add(cursor)
+        const page = await requestPage(query, cursor, abort.signal)
+        if (!isCurrent()) return null
+        if (page.nextCursor !== null && visited.has(page.nextCursor)) {
+          throw new Error('Diary search cursor did not advance')
+        }
+        nextCursor = page.nextCursor
+        if (page.items.length || nextCursor === null) {
+          return { ...empty, results: page.items.map(item => mapItem(item, query)), hasMore: nextCursor !== null }
+        }
+        cursor = nextCursor
+      }
+      return { ...empty, hasMore: true, requiresManualContinuation: true }
+    } catch {
+      if (!isCurrent()) return null
+      // A failed cursor may be stale (e.g. a task revision changed). Retry
+      // starts a fresh search instead of replaying a rejected cursor.
+      nextCursor = null
+      return { ...empty, error: true }
+    } finally {
+      if (controller === abort) controller = null
+    }
+  }
+
+  const provider: SearchProvider = async rawQuery => {
+    const query = rawQuery.trim()
+    clear()
+    activeQuery = query
+    return query ? await request(query, null) ?? empty : empty
+  }
+
+  provider.loadMore = async rawQuery => {
+    const query = rawQuery.trim()
+    if (!query || query !== activeQuery || nextCursor === null || controller) return null
+    return request(query, nextCursor)
+  }
+
+  provider.clear = clear
   return provider
 }

@@ -374,7 +374,7 @@ describe('App-level GlobalSearchHost', () => {
   })
 
   it('searches Diary only while unlocked and opens a result through a transient navigation intent', async () => {
-    diarySearch.mockResolvedValue({
+    diarySearch.mockResolvedValueOnce({ items: [], nextCursor: 'after-1000' }).mockResolvedValueOnce({
       items: [{ date: '2025-08-12', entryId: 'entry-uuid', snippet: '回忆到南瓜饼', match: 'entry' }],
       nextCursor: null,
     })
@@ -395,6 +395,7 @@ describe('App-level GlobalSearchHost', () => {
     expect(api.searchBoardContent).not.toHaveBeenCalled()
     expect(api.listPosts).not.toHaveBeenCalled()
     expect(diarySearch).toHaveBeenCalledWith('南瓜饼', 20, null, expect.any(AbortSignal))
+    expect(diarySearch).toHaveBeenLastCalledWith('南瓜饼', 20, 'after-1000', expect.any(AbortSignal))
     expect(document.body.querySelector('.palette-item')?.textContent).toContain('回忆到南瓜饼')
     document.body.querySelector<HTMLElement>('[role="option"]')?.click()
     await flushPromises()
@@ -429,13 +430,46 @@ describe('App-level GlobalSearchHost', () => {
     unmountHost(wrapper)
   })
 
+  it.each(['lock', 'close'] as const)('aborts an ongoing Diary continuation on %s', async (action) => {
+    let finish!: (page: { items: unknown[]; nextCursor: string | null }) => void
+    diarySearch.mockResolvedValueOnce({ items: [], nextCursor: 'next' })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/diary', name: 'diary', component: { template: '<div />' }, meta: { workspace: true, workspaceKind: 'diary', chromeStyle: 'workspace' } }],
+    })
+    await router.push('/diary')
+    await router.isReady()
+    const wrapper = mountHost(router)
+    const host = wrapper.vm as unknown as { show: () => void; hide: () => void }
+    host.show()
+    await flushPromises()
+    const input = document.body.querySelector<HTMLInputElement>('.palette-input input')!
+    input.value = 'private'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushSearchDebounce()
+    expect(diarySearch).toHaveBeenCalledTimes(2)
+    const signal: AbortSignal = diarySearch.mock.calls[1]![3]
+    expect(signal.aborted).toBe(false)
+
+    if (action === 'lock') diarySessionState.accessRef!.value = false
+    else host.hide()
+    expect(signal.aborted).toBe(true)
+    finish({ items: [{ date: '2026-11-15', snippet: 'stale private content' }], nextCursor: 'not-requested' })
+    await flushPromises()
+    expect(diarySearch).toHaveBeenCalledTimes(2)
+    expect(document.body.querySelector('.palette')).toBeNull()
+    expect(document.body.textContent).not.toContain('stale private content')
+    unmountHost(wrapper)
+  })
+
   it('groups Event and Todo hits and creates precise Diary navigation intents', async () => {
     diarySearch.mockResolvedValue({ items: [], nextCursor: null })
-    diaryEventSearch.mockResolvedValue({ items: [{
+    diaryEventSearch.mockResolvedValueOnce({ items: [], nextCursor: 'later-event' }).mockResolvedValueOnce({ items: [{
       id: 'event-uuid', title: '买下第一套房', emoji: '🏠', type: 'milestone', targetDate: '2025-08-16',
       subtitle: '人生时刻 · 2025-08-16', snippet: '', match: 'title',
     }], nextCursor: null })
-    diaryTaskSearch.mockResolvedValue({ items: [{
+    diaryTaskSearch.mockResolvedValueOnce({ items: [], nextCursor: 'later-task' }).mockResolvedValueOnce({ items: [{
       id: 'task-uuid', kind: 'one-off', targetDate: '2025-08-20', title: '联系中介', completedAt: null,
       snippet: '', match: 'title',
     }], nextCursor: null })
@@ -453,8 +487,8 @@ describe('App-level GlobalSearchHost', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await flushSearchDebounce()
     expect([...document.body.querySelectorAll('.palette-section-label')].map(label => label.textContent)).toEqual(['事件', '待办'])
-    expect(diaryEventSearch).toHaveBeenLastCalledWith('买房', 20, null, expect.any(AbortSignal))
-    expect(diaryTaskSearch).toHaveBeenLastCalledWith('买房', 20, null, expect.any(AbortSignal))
+    expect(diaryEventSearch).toHaveBeenLastCalledWith('买房', 20, 'later-event', expect.any(AbortSignal))
+    expect(diaryTaskSearch).toHaveBeenLastCalledWith('买房', 20, 'later-task', expect.any(AbortSignal))
 
     document.body.querySelector<HTMLElement>('[role="option"]')?.click()
     await flushPromises()

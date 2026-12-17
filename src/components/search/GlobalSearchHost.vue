@@ -179,9 +179,12 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
-watch([boardMetadataSource.snapshot, documentSearchSource.snapshot], () => {
-  if (paletteRef.value) void paletteRef.value.refresh()
-}, { deep: false })
+watch(boardMetadataSource.snapshot, () => {
+  if (workspaceKind.value === 'board') void paletteRef.value?.refresh()
+})
+watch(documentSearchSource.snapshot, () => {
+  if (workspaceKind.value === 'vault') void paletteRef.value?.refresh()
+})
 
 onMounted(() => document.addEventListener('keydown', onKeydown))
 onBeforeUnmount(() => {

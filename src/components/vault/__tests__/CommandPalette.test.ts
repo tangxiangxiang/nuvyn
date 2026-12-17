@@ -210,12 +210,90 @@ describe('CommandPalette Chinese copy', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await vi.advanceTimersByTimeAsync(250)
     await flushPromises()
-    expect(document.body.querySelector('.palette-empty [role="status"]')?.textContent).toContain('没有找到相关内容')
+    expect(document.body.querySelector('.palette-empty [role="status"]')).toBeNull()
 
     document.body.querySelector<HTMLButtonElement>('.palette-search-more-button')?.click()
     await flushPromises()
     expect(document.body.querySelector('[role="option"]')?.textContent).toContain('A later matching event')
     expect(provider.loadMore).toHaveBeenCalledWith('later')
+    wrapper.unmount()
+  })
+
+  it('shows completed provider hits while Diary is still scanning, then preserves section order and selection', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const hit = (id: string): SearchResult => ({ id, type: 'diary-event', title: id, score: 0, payload: {} })
+    let finishDiary!: (section: SearchResultSection) => void
+    const diary: SearchProvider = () => new Promise(resolve => { finishDiary = resolve })
+    const events: SearchProvider = () => ({ id: 'events', label: '事件', results: [hit('event1'), hit('event2')] })
+    const wrapper = mount(CommandPalette, { props: { providers: [diary, events], allowCreate: false } })
+    ;(wrapper.vm as unknown as { show: () => void }).show()
+    await flushPromises()
+    const input = document.body.querySelector<HTMLInputElement>('.palette-input input')!
+    input.value = 'example'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+    expect(document.body.querySelectorAll('[role="option"]')).toHaveLength(2)
+    expect(document.body.querySelector('.palette-search-status')?.textContent).toContain('正在搜索')
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    await flushPromises()
+    finishDiary({ id: 'diary', label: '日记', results: [hit('diary result')] })
+    await flushPromises()
+    expect([...document.body.querySelectorAll('[role="option"]')].map(option => option.textContent)).toEqual([
+      expect.stringContaining('diary result'), expect.stringContaining('event1'), expect.stringContaining('event2'),
+    ])
+    expect(document.body.querySelector('[role="option"][aria-selected="true"]')?.textContent).toContain('event2')
+    expect(document.body.querySelector('.palette-search-status')).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('requires the Continue button to resume an exhausted empty-page budget even when other hits are visible', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const day: SearchResult = { id: 'day', type: 'diary-day', title: 'Diary hit', score: 0, payload: {} }
+    const event: SearchResult = { id: 'event', type: 'diary-event', title: 'Event hit', score: 0, payload: {} }
+    const diary: SearchProvider = () => ({
+      id: 'diary', label: '日记', results: [], hasMore: true, requiresManualContinuation: true,
+    })
+    diary.loadMore = vi.fn(async () => ({ id: 'diary', label: '日记', results: [day] }))
+    const events: SearchProvider = () => ({ id: 'events', label: '事件', results: [event], hasMore: true })
+    events.loadMore = vi.fn(async () => ({ id: 'events', label: '事件', results: [event, event] }))
+    const wrapper = mount(CommandPalette, { props: { providers: [diary, events], allowCreate: false } })
+    ;(wrapper.vm as unknown as { show: () => void }).show()
+    await flushPromises()
+    const input = document.body.querySelector<HTMLInputElement>('.palette-input input')!
+    input.value = 'example'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+    document.body.querySelector('[role="listbox"]')?.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    expect(diary.loadMore).not.toHaveBeenCalled()
+    expect(events.loadMore).not.toHaveBeenCalled()
+
+    document.body.querySelector<HTMLButtonElement>('.palette-search-more button')?.click()
+    await flushPromises()
+    expect(diary.loadMore).toHaveBeenCalledWith('example')
+    expect(document.body.querySelectorAll('[role="option"]')).toHaveLength(2)
+    wrapper.unmount()
+  })
+
+  it('only shows no matches when all eligible providers have finished and have no cursors', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let finishDiary!: (section: SearchResultSection) => void
+    const diary: SearchProvider = () => new Promise(resolve => { finishDiary = resolve })
+    const events: SearchProvider = () => ({ id: 'events', label: '事件', results: [] })
+    const wrapper = mount(CommandPalette, { props: { providers: [events, diary], allowCreate: false } })
+    ;(wrapper.vm as unknown as { show: () => void }).show()
+    await flushPromises()
+    const input = document.body.querySelector<HTMLInputElement>('.palette-input input')!
+    input.value = 'example'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+    expect(document.body.querySelector('.palette-empty [role="status"]')?.textContent).toContain('正在搜索')
+    finishDiary({ id: 'diary', label: '日记', results: [], hasMore: false })
+    await flushPromises()
+    expect(document.body.querySelector('.palette-empty [role="status"]')?.textContent).toContain('没有找到相关内容')
     wrapper.unmount()
   })
 

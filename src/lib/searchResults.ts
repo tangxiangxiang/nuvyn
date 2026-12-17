@@ -5,7 +5,7 @@ import { isManagedDiaryPath } from '../../shared/diaryProtocol'
 
 export type SearchResultType = 'file' | 'heading' | 'tag' | 'alias' | 'command' | 'ai' | 'recent-file' | 'board' | 'diary-day' | 'diary-event' | 'diary-task'
 export interface SearchResult<T = unknown> { id: string; type: SearchResultType; title: string; subtitle?: string; icon?: string; score: number; payload: T }
-export interface SearchResultSection { id: string; label: string; results: SearchResult[]; error?: boolean; showLabel?: boolean; hasMore?: boolean }
+export interface SearchResultSection { id: string; label: string; results: SearchResult[]; error?: boolean; showLabel?: boolean; hasMore?: boolean; requiresManualContinuation?: boolean }
 export type SearchProvider = ((query: string) => SearchResultSection | Promise<SearchResultSection>) & {
   subscribe?: (listener: () => void) => () => void
   loadMore?: (query: string) => Promise<SearchResultSection | null>
@@ -91,13 +91,27 @@ export function createDocumentSearchProvider(input: DocumentPostsInput): SearchP
   return provider
 }
 
-export async function searchEverywhere(query: string, providers: SearchProvider[]): Promise<SearchResultSection[]> {
+export async function searchEverywhere(
+  query: string,
+  providers: SearchProvider[],
+  onProgress?: (sections: SearchResultSection[]) => void,
+): Promise<SearchResultSection[]> {
   if (!query.trim()) return []
-  const results = await Promise.allSettled(providers.map((provider) => provider(query)))
-  return results
-    .filter((result): result is PromiseFulfilledResult<SearchResultSection> => result.status === 'fulfilled')
-    .map((result) => result.value)
-    .filter((section) => section.results.length > 0 || section.error === true || section.hasMore === true)
+  const results: Array<SearchResultSection | undefined> = new Array(providers.length)
+  const visible = () => results.filter((section): section is SearchResultSection => section !== undefined)
+  await Promise.all(providers.map(async (provider, index) => {
+    // Independent providers publish as they settle, but keep provider order.
+    let section: SearchResultSection
+    try {
+      section = await provider(query)
+    } catch {
+      return
+    }
+    if (!section.results.length && !section.error && !section.hasMore) return
+    results[index] = section
+    onProgress?.(visible())
+  }))
+  return visible()
 }
 
 export function createLatestSearchRunner(
@@ -108,8 +122,11 @@ export function createLatestSearchRunner(
   const run = async (query: string): Promise<void> => {
     const requestVersion = ++version
     const requestEpoch = captureSearchEpoch()
-    const sections = await searchEverywhere(query, getProviders())
-    if (requestVersion === version && requestEpoch === captureSearchEpoch()) apply(sections)
+    const applyIfCurrent = (sections: SearchResultSection[]) => {
+      if (requestVersion === version && requestEpoch === captureSearchEpoch()) apply(sections)
+    }
+    const sections = await searchEverywhere(query, getProviders(), applyIfCurrent)
+    if (!sections.length) applyIfCurrent([])
   }
   return Object.assign(run, { cancel: () => { version += 1 } })
 }

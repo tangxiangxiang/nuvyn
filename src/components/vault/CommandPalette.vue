@@ -50,7 +50,16 @@ function matchLabel(match: DocumentSearchPayload['match']): string {
 const documentProvider = createDocumentSearchProvider(() => props.posts ?? [])
 const runLatestSearch = createLatestSearchRunner(
   () => props.providers ?? [documentProvider],
-  (next) => { sections.value = next; activeIdx.value = 0; keyboardNavigated.value = false },
+  (next) => {
+    const selected = hits.value[activeIdx.value]
+    sections.value = next
+    // As slower providers arrive, keep the focused option rather than
+    // silently moving keyboard selection to another group.
+    const retainedIdx = selected && keyboardNavigated.value
+      ? hits.value.findIndex(hit => hit.id === selected.id) : -1
+    activeIdx.value = Math.max(0, retainedIdx)
+    if (retainedIdx < 0) keyboardNavigated.value = false
+  },
 )
 
 let debounceTimer: ReturnType<typeof setTimeout> | undefined
@@ -71,6 +80,7 @@ async function refresh() {
     loadingMore.value = false
     return
   }
+  loadingMore.value = false
   searching.value = true
   await runLatestSearch(query.value)
   if (version === refreshVersion) searching.value = false
@@ -153,14 +163,14 @@ watch(query, () => {
   activeIdx.value = 0
   keyboardNavigated.value = false
   sections.value = []
+  loadingMore.value = false
   if (!query.value.trim()) {
     searching.value = false
-    loadingMore.value = false
     return
   }
   searching.value = true
   debounceTimer = setTimeout(() => { void refresh() }, 250)
-})
+}, { flush: 'sync' })
 watch(() => props.posts, () => { if (open.value) void refresh() }, { deep: false })
 
 async function loadMore() {
@@ -171,10 +181,9 @@ async function loadMore() {
   const activeQuery = query.value.trim()
   loadingMore.value = true
   try {
-    const pages = await Promise.all(providers.map(provider => provider.loadMore!(activeQuery)))
-    if (!open.value || version !== refreshVersion || activeQuery !== query.value.trim()) return
-    for (const page of pages) {
-      if (!page) continue
+    await Promise.all(providers.map(async provider => {
+      const page = await provider.loadMore!(activeQuery)
+      if (!page || !open.value || version !== refreshVersion || activeQuery !== query.value.trim()) return
       const index = sections.value.findIndex(section => section.id === page.id)
       if (index < 0) {
         if (page.results.length || page.error || page.hasMore) sections.value = [...sections.value, page]
@@ -182,24 +191,38 @@ async function loadMore() {
         const next = [...sections.value]
         const prior = next[index]!
         const existingIds = new Set(prior.results.map(result => result.id))
-        const additions = page.results.filter(result => !existingIds.has(result.id))
-        next[index] = { ...prior, results: [...prior.results, ...additions], error: page.error, hasMore: page.hasMore }
+        const additions = page.results.filter(result => {
+          if (existingIds.has(result.id)) return false
+          existingIds.add(result.id)
+          return true
+        })
+        next[index] = {
+          ...prior,
+          results: [...prior.results, ...additions],
+          error: page.error,
+          hasMore: page.hasMore,
+          requiresManualContinuation: page.requiresManualContinuation,
+        }
+        const selected = hits.value[activeIdx.value]
         sections.value = next
+        if (selected) activeIdx.value = Math.max(0, hits.value.findIndex(hit => hit.id === selected.id))
       }
-    }
+    }))
   } finally {
     if (open.value && version === refreshVersion) loadingMore.value = false
   }
 }
 
 function onListScroll(event: Event) {
+  // A provider exhausted its empty-page budget; only an explicit click may
+  // restart scanning, even if another provider already has visible hits.
+  if (sections.value.some(section => section.requiresManualContinuation)) return
   const element = event.currentTarget as HTMLElement
   if (element.scrollHeight - element.scrollTop - element.clientHeight < 80) void loadMore()
 }
 
 function retrySearch() {
-  if (hasMoreSearchResults.value && (props.providers ?? []).some(provider => provider.loadMore)) void loadMore()
-  else void refresh()
+  if (!searching.value && !loadingMore.value) void refresh()
 }
 
 function diarySnippet(hit: SearchResult): { before: string; match: string; after: string } | null {
@@ -328,10 +351,15 @@ defineExpose({ show, hide, refresh })
             </div>
             <div v-if="section.error" class="palette-search-error" role="alert">{{ t('search.failed') }} <button type="button" @click="retrySearch">{{ t('search.retry') }}</button></div>
           </section>
-          <div v-if="loadingMore" class="palette-search-status" role="status">{{ t('search.loading') }}</div>
+          <div v-if="searching || loadingMore" class="palette-search-status" role="status">{{ t('search.loading') }}</div>
           <div v-else-if="hasMoreSearchResults" class="palette-search-more"><button type="button" @click="loadMore">{{ t('search.more') }}</button></div>
         </div>
-        <div v-else class="palette-empty"><div role="status">{{ searching ? t('search.loading') : searchFailed ? t('search.failed') : query.trim() ? t('search.no_results') : t('search.start_prompt') }}</div><NButton v-if="hasMoreSearchResults" attr-type="button" class="palette-search-more-button" :disabled="loadingMore" @click="loadMore">{{ t('search.more') }}</NButton><NButton v-if="searchFailed" attr-type="button" class="palette-new" @click="retrySearch">{{ t('search.retry') }}</NButton><NButton v-if="query.trim() && props.allowCreate !== false" attr-type="button" type="primary" class="palette-new" @click="commitNew">{{ t('search.create', { query: query.trim() }) }}</NButton></div>
+        <div v-else class="palette-empty">
+          <div v-if="searching || loadingMore || searchFailed || !hasMoreSearchResults" role="status">{{ searching || loadingMore ? t('search.loading') : searchFailed ? t('search.failed') : query.trim() ? t('search.no_results') : t('search.start_prompt') }}</div>
+          <NButton v-if="hasMoreSearchResults && !searching && !loadingMore" attr-type="button" class="palette-search-more-button" @click="loadMore">{{ t('search.more') }}</NButton>
+          <NButton v-if="searchFailed && !searching && !loadingMore" attr-type="button" class="palette-new" @click="retrySearch">{{ t('search.retry') }}</NButton>
+          <NButton v-if="query.trim() && props.allowCreate !== false" attr-type="button" type="primary" class="palette-new" @click="commitNew">{{ t('search.create', { query: query.trim() }) }}</NButton>
+        </div>
         <div class="palette-foot"><span>{{ t('search.navigate') }}</span><span>{{ t('search.open') }}</span><span>{{ t('search.close') }}</span></div>
       </div>
     </div>
