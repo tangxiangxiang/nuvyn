@@ -259,7 +259,13 @@ onBeforeUnmount(() => {
     <section class="data-integrity-area" aria-labelledby="instance-integrity-title" :aria-busy="checking">
       <div class="data-integrity-row">
         <div>
-          <h3 id="instance-integrity-title">{{ t('data_integrity.instance_title') }}</h3>
+          <div class="data-integrity-heading">
+            <h3 id="instance-integrity-title">{{ t('data_integrity.instance_title') }}</h3>
+            <span v-if="healthy" class="data-integrity-status is-positive" role="status">
+              <Check aria-hidden="true" />
+              {{ t('data_integrity.healthy') }}
+            </span>
+          </div>
           <p class="data-integrity-hint">
             {{ report ? t('data_integrity.last_checked', { time: new Date(report.checkedAt).toLocaleString(locale) }) : t('data_integrity.instance_description') }}
           </p>
@@ -270,12 +276,8 @@ onBeforeUnmount(() => {
           </NButton>
         </div>
       </div>
-      <div v-if="healthy || showCleanup" class="data-integrity-result data-integrity-row">
-        <span v-if="healthy" class="data-integrity-status is-positive" role="status">
-          <Check aria-hidden="true" />
-          {{ t('data_integrity.healthy') }}
-        </span>
-        <div v-if="showCleanup" class="data-integrity-actions">
+      <div v-if="showCleanup" class="data-integrity-result data-integrity-row">
+        <div class="data-integrity-actions">
           <NButton v-if="!cleanup" size="small" :disabled="busy" @click="inspect(1)">
             {{ t('data_integrity.cleanup.preview') }}
           </NButton>
@@ -418,6 +420,7 @@ onBeforeUnmount(() => {
 .data-integrity-area h3, .data-integrity-area h4, .data-integrity-area h5 { margin: 0; }
 .data-integrity-area h3 { font-size: 0.94rem; font-weight: 600; }
 .data-integrity-area h5 { font-size: 0.88rem; font-weight: 600; }
+.data-integrity-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .data-integrity-hint { margin: 4px 0 0; font-size: 0.85rem; }
 .data-integrity-row, .data-integrity-clean, .data-integrity summary {
   display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap;

@@ -166,19 +166,21 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="browser-restore">
+  <div class="browser-restore" :class="{ 'browser-restore-wide-picker': !isSetup && (state === 'choose' || state === 'uploading') }">
     <form v-if="state === 'choose' || state === 'uploading'" :aria-busy="state === 'uploading'" @submit.prevent="prepare">
       <MigrationPackagePicker v-model="file" :input-id="`${prefix}-file`" :disabled="state === 'uploading'" @update:model-value="error = ''" />
       <label :for="`${prefix}-package`">{{ t('migration.package_password') }}</label>
-      <NInput v-model:value="packagePassword" type="password" :disabled="state === 'uploading'"
-        :input-props="{ id: `${prefix}-package`, autocomplete: 'off', required: true }" />
-      <div class="browser-restore-actions">
-        <div v-if="$slots.back" class="browser-restore-back"><slot name="back" /></div>
-        <NButton v-if="state === 'uploading'" size="small" @click="cancel">{{ t('migration.cancel') }}</NButton>
-        <NButton size="small" type="primary" attr-type="submit" :loading="state === 'uploading'"
-          :disabled="state === 'uploading' || !file || !packagePassword || (isSetup && !handoff && !bootstrapToken)">
-          {{ t(state === 'uploading' ? 'migration.setup_verifying' : 'migration.setup_verify') }}
-        </NButton>
+      <div class="browser-restore-package-controls">
+        <NInput v-model:value="packagePassword" class="browser-restore-package-password" type="password" :disabled="state === 'uploading'"
+          :input-props="{ id: `${prefix}-package`, autocomplete: 'off', required: true }" />
+        <div class="browser-restore-actions">
+          <div v-if="$slots.back" class="browser-restore-back"><slot name="back" /></div>
+          <NButton v-if="state === 'uploading'" :size="isSetup ? 'small' : 'medium'" @click="cancel">{{ t('migration.cancel') }}</NButton>
+          <NButton :size="isSetup ? 'small' : 'medium'" type="primary" attr-type="submit" :loading="state === 'uploading'"
+            :disabled="state === 'uploading' || !file || !packagePassword || (isSetup && !handoff && !bootstrapToken)">
+            {{ t(state === 'uploading' ? 'migration.setup_verifying' : 'migration.setup_verify') }}
+          </NButton>
+        </div>
       </div>
     </form>
     <form v-else-if="(state === 'review' || state === 'confirming') && review?.completeness === 'complete' && review.pairing !== 'unpaired'"
@@ -250,6 +252,10 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .browser-restore { display: grid; gap: 10px; max-width: 34rem; min-width: 0; overflow-wrap: anywhere; }
+.browser-restore-wide-picker { max-width: none; }
+.browser-restore-package-controls { display: grid; gap: 8px; }
+.browser-restore-wide-picker .browser-restore-package-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
+.browser-restore-wide-picker .browser-restore-package-password { flex: 1 1 10rem; min-width: 0; }
 .browser-restore form, .browser-restore-review { display: grid; gap: 8px; }
 .browser-restore p { margin: 0; }
 .browser-restore-review { margin-bottom: 4px; }

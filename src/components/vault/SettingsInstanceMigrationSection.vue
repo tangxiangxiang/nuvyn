@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { NButton, NCheckbox, NInput, NRadioButton, NRadioGroup } from 'naive-ui'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { NButton, NCheckbox, NInput, NRadioButton, NRadioGroup, type InputInst } from 'naive-ui'
+import { Check } from '@vicons/tabler'
 import InstanceBrowserRestore from '../InstanceBrowserRestore.vue'
 import { useI18n } from '../../composables/useI18n'
 import {
@@ -18,10 +19,12 @@ const canRestore = ref(false)
 const retainedRollback = ref(false)
 const availabilityError = ref('')
 const ownerPassword = ref('')
+const ownerPasswordInput = ref<InputInst>()
 const packagePassword = ref('')
 const paused = ref(false)
 const busy = ref(false)
 const preflight = ref<MigrationPreflightResponse>()
+const reportComplete = computed(() => preflight.value?.report.complete === true && preflight.value.report.truncated === false)
 const exportMode = ref<'complete' | 'partial'>()
 const confirmedPartial = ref(false)
 const prepared = ref<PreparedMigrationExport>()
@@ -92,6 +95,12 @@ function selectExportMode(mode: 'complete' | 'partial') {
   ownerPassword.value = ''
   packagePassword.value = ''
   paused.value = false
+}
+
+async function openCompleteExport() {
+  selectExportMode('complete')
+  await nextTick()
+  ownerPasswordInput.value?.focus()
 }
 
 async function start() {
@@ -237,11 +246,16 @@ onBeforeUnmount(() => {
       </p>
       <p v-if="preflight.pairing === 'unpaired'">{{ t('migration.pairing_legacy') }}</p>
       <p v-if="preflight.pairing === 'mismatched' || preflight.pairing === 'incomplete' || preflight.pairing === 'unverified'" role="alert">{{ t('migration.pairing_blocked') }}</p>
-      <p v-if="!preflight.report.complete" role="alert">{{ t('data_integrity.incomplete') }}</p>
+      <p v-if="!reportComplete" role="alert">{{ t('data_integrity.incomplete') }}</p>
       <ul class="migration-domains">
         <li v-for="domain in preflight.report.domains" :key="domain.domain">
           <span>{{ t(`data_integrity.domain.${domain.domain}`) }}</span>
-          <span>{{ t(`data_integrity.domain_status.${domain.status}`, { count: domain.issueCount }) }}</span>
+          <span v-if="domain.status === 'clean' && reportComplete" class="migration-domain-clean">
+            <Check aria-hidden="true" />
+            <span class="sr-only">{{ t('data_integrity.domain_status.clean') }}</span>
+          </span>
+          <span v-else-if="domain.status === 'clean'">{{ t('data_integrity.domain_unverified') }}</span>
+          <span v-else>{{ t(`data_integrity.domain_status.${domain.status}`, { count: domain.issueCount }) }}</span>
         </li>
       </ul>
       <details v-if="preflight.report.issues.length">
@@ -256,7 +270,10 @@ onBeforeUnmount(() => {
           {{ t('migration.preflight_more', { count: preflight.report.issues.length - visibleIssues.length }) }}
         </p>
       </details>
-      <NRadioGroup v-if="preflight.completeExportAvailable || preflight.partialExportAvailable"
+      <div v-if="preflight.completeExportAvailable && !preflight.partialExportAvailable && !exportMode" class="instance-migration-actions">
+        <NButton type="primary" :disabled="busy" @click="openCompleteExport">{{ t('migration.mode_complete') }}</NButton>
+      </div>
+      <NRadioGroup v-if="preflight.partialExportAvailable"
         :value="exportMode ?? ''" :disabled="busy" @update:value="value => {
           if (value === 'complete' || value === 'partial') selectExportMode(value)
         }">
@@ -282,7 +299,7 @@ onBeforeUnmount(() => {
         {{ t('migration.partial_confirm', { count: partialResourceCount }) }}
       </NCheckbox>
       <label for="migration-owner-password">{{ t('migration.owner_password') }}</label>
-      <NInput v-model:value="ownerPassword" type="password" :disabled="busy"
+      <NInput ref="ownerPasswordInput" v-model:value="ownerPassword" type="password" :disabled="busy"
         :input-props="{ id: 'migration-owner-password', autocomplete: 'current-password', required: true }" />
       <label for="migration-package-password">{{ t('migration.package_password') }}</label>
       <NInput v-model:value="packagePassword" type="password" :disabled="busy"
@@ -324,6 +341,8 @@ onBeforeUnmount(() => {
 .migration-preflight p { margin: 0; }
 .migration-domains, .migration-issues { list-style: none; margin: 0; padding: 0; }
 .migration-domains li { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; }
+.migration-domain-clean { display: inline-flex; align-items: center; color: var(--nuvyn-positive); }
+.migration-domain-clean svg { width: 15px; height: 15px; }
 .migration-issues { padding-inline-start: 16px; }
 .migration-issues li { display: grid; gap: 3px; padding-block: 5px; }
 .migration-issues code { color: var(--nuvyn-text-muted); overflow-wrap: anywhere; }
