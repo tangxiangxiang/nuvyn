@@ -666,10 +666,16 @@ onBeforeUnmount(() => {
       <div class="attachment-manager-heading">
         <div class="attachment-title-row">
           <h3 id="attachment-manager-title">{{ t('attachments.title') }}</h3>
-          <NButton size="tiny" quaternary :disabled="quarantineBusy" @click="trashVisible = !trashVisible">{{ t(trashVisible ? 'attachments.trash.active' : 'attachments.trash.title') }}</NButton>
+          <NButton size="tiny" quaternary :disabled="quarantineBusy"
+            :aria-label="t(trashVisible ? 'attachments.trash.active' : 'attachments.trash.title')" @click="trashVisible = !trashVisible">
+            <span class="attachment-switch-label" aria-hidden="true">
+              <span :class="{ 'is-hidden': trashVisible }">{{ t('attachments.trash.title') }}</span>
+              <span :class="{ 'is-hidden': !trashVisible }">{{ t('attachments.trash.active') }}</span>
+            </span>
+          </NButton>
         </div>
       </div>
-      <div v-if="!trashVisible" class="attachment-header-actions">
+      <div class="attachment-header-actions" :class="{ 'is-hidden': trashVisible }" :inert="trashVisible">
         <NTooltip :z-index="tooltipLayer" :show-arrow="false" placement="bottom">
           <template #trigger>
             <NButton attr-type="button" size="medium" quaternary circle class="attachment-refresh"
@@ -697,16 +703,18 @@ onBeforeUnmount(() => {
 
     <template v-else>
 
-    <nav class="attachment-workspaces" :aria-label="t('attachments.library.workspace')">
-      <NButton v-for="option in (['all', 'note', 'board'] as const)" :key="option" size="small"
-        quaternary :aria-pressed="workspace === option" :disabled="quarantineBusy" @click="workspace = option">
-        {{ t(`attachments.library.${option}`) }}
-      </NButton>
-    </nav>
     <div class="attachment-toolbar" role="search">
       <NInput v-model:value="search" clearable maxlength="200" :disabled="quarantineBusy" :placeholder="t('attachments.search')" :aria-label="t('attachments.search')" />
-      <NSelect v-model:value="sort" :options="sortOptions" :disabled="quarantineBusy" :to="false" :aria-label="t('attachments.library.sort')" />
+    </div>
+    <div class="attachment-library-controls">
+      <nav class="attachment-workspaces" :aria-label="t('attachments.library.workspace')">
+        <NButton v-for="option in (['all', 'note', 'board'] as const)" :key="option" size="small"
+          quaternary :aria-pressed="workspace === option" :disabled="quarantineBusy" @click="workspace = option">
+          {{ t(`attachments.library.${option}`) }}
+        </NButton>
+      </nav>
       <div class="attachment-toolbar-actions">
+        <NSelect v-model:value="sort" :options="sortOptions" :disabled="quarantineBusy" :to="false" :aria-label="t('attachments.library.sort')" />
         <NTooltip :z-index="tooltipLayer">
           <template #trigger>
             <NButton attr-type="button" size="small" quaternary circle class="attachment-filters-toggle"
@@ -1007,6 +1015,9 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .attachment-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.attachment-switch-label { display: grid; }
+.attachment-switch-label > span { grid-area: 1 / 1; }
+.attachment-switch-label > .is-hidden, .attachment-header-actions.is-hidden { visibility: hidden; }
 .attachment-manager { gap: 16px; height: 100%; min-height: 0; }
 .attachment-manager-header { flex: 0 0 auto; align-items: flex-end; }
 .attachment-manager-heading { min-width: 0; }
@@ -1070,7 +1081,9 @@ onBeforeUnmount(() => {
 .attachment-manager-content { display: flex; flex: 1; min-height: 120px; overflow: hidden; }
 .attachment-list-panel { flex: 1; border: 0; background: transparent; }
 .attachment-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.attachment-library-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .attachment-toolbar-actions { display: flex; flex: none; align-items: center; gap: 4px; margin-inline-start: auto; }
+.attachment-toolbar-actions :deep(.n-select) { width: 170px; }
 .attachment-toolbar-actions :is(.is-active, [aria-pressed="true"], [aria-expanded="true"]) { background-color: color-mix(in srgb, var(--settings-accent) 10%, transparent); }
 .attachment-toolbar :deep(.n-input) { flex: 2 1 155px; width: auto; }
 .attachment-toolbar :deep(.n-select) { flex: 0 1 170px; width: 170px; max-width: 100%; }

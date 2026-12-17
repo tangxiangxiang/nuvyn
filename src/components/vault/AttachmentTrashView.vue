@@ -174,14 +174,14 @@ onBeforeUnmount(() => {
   <section class="attachment-trash" :aria-label="t('attachments.trash.title')">
     <div class="trash-toolbar">
       <NInput v-model:value="search" clearable :placeholder="t('attachments.search')" :aria-label="t('attachments.search')" />
-      <NButton size="small" quaternary type="error" :loading="emptying"
+      <NButton size="medium" quaternary type="error" :loading="emptying"
         :disabled="busy || loading || failed || !page?.overallTotal" @click="emptyTrash">{{ t('attachments.trash.empty.action') }}</NButton>
     </div>
     <div v-if="loading" role="status"><NSpin size="small" /></div>
     <div v-if="failed" role="alert">{{ t('attachments.trash.failed') }} <NButton size="small" @click="load()">{{ t('attachments.retry') }}</NButton></div>
-    <NEmpty v-else-if="page?.total === 0" :description="t('attachments.trash.empty')" />
     <div v-if="page && !failed" class="trash-content">
-      <div class="trash-list" role="list">
+      <NEmpty v-if="!loading && page.total === 0" class="trash-empty" :description="t('attachments.trash.empty')" />
+      <div v-else class="trash-list" role="list">
         <button v-for="item in page.items" :key="item.id" type="button" role="listitem" :aria-pressed="selectedId === item.id" :disabled="loading || busy" @click="selectedId = item.id">
           <strong :title="item.path">{{ item.path.split('/').at(-1) }}</strong><small>{{ date(item.recycledAt) }} · {{ size(item.byteSize) }}</small>
         </button>
@@ -218,11 +218,11 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.attachment-trash { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; gap: 10px; }
-.trash-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.trash-toolbar > :first-child { min-width: 0; flex: 1 1 145px; }
-.trash-toolbar > :last-child { margin-inline-start: auto; }
+.attachment-trash { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; }
+.trash-toolbar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-bottom: 16px; }
+.trash-toolbar > :last-child { justify-self: end; }
 .trash-content { display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 12px; }
+.trash-empty { margin: auto; }
 .trash-list { overflow: auto; scrollbar-width: none; }
 .trash-list, .trash-detail { min-width: 0; }
 .trash-list button { display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 12px; text-align: start; background: transparent; color: var(--settings-text); border: 0; border-bottom: 1px solid var(--settings-border); cursor: pointer; }
