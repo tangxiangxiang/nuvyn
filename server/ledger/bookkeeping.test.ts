@@ -3,6 +3,7 @@ import { getAiRuntimeConfig, type AiRuntimeConfig } from '../ai/settings.js'
 import type { GenerateTextOpts, GenerateTextResult } from '../ai/llm.js'
 import { parseBookkeepingOutput, type BookkeepingContext } from './bookkeeping.js'
 import { createBookkeepingRoutes } from './routes/bookkeeping.js'
+import { LEDGER_BUILTIN_CATEGORY_ICONS } from '../../shared/ledgerProtocol.js'
 
 const context: BookkeepingContext = {
   currency: 'CNY', timezone: 'Asia/Shanghai', now: Date.parse('2026-12-07T16:05:00Z'),
@@ -55,6 +56,14 @@ function makeRoute(text = response()) {
 }
 
 describe('Ledger bookkeeping output', () => {
+  it('resolves a new income category from the catalog without treating account transfers as income', () => {
+    const expanded = { ...context, categories: LEDGER_BUILTIN_CATEGORY_ICONS.map(({ id, name, kind }) => ({ id, name, kind })) }
+    expect(parseBookkeepingOutput(response({ type: 'income', category: '股息 / 分红' }), expanded, '收到股票分红八元'))
+      .toMatchObject({ type: 'income', categoryId: 'custom_builtin_category_income_dividends' })
+    expect(parseBookkeepingOutput(response({ type: 'transfer', fromAccount: 'cash', toAccount: 'bank', category: '公积金提取' }), expanded, '现金转入自己的银行卡八元'))
+      .toMatchObject({ type: 'transfer', categoryId: null })
+  })
+
   it.each([
     ['expense', '今天微信余额买早餐八元', { account: 'wx', accountEvidence: '微信余额', category: 'food', date: 'today' },
       { accountId: 'wx', categoryId: 'food', date: '2026-12-08' }],

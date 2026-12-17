@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import Database from 'better-sqlite3'
 import { applyMigrations, LATEST_SCHEMA_VERSION } from '../db.js'
-import { LEDGER_BUILTIN_CATEGORY_ICONS } from '../../shared/ledgerProtocol.js'
+import { LEDGER_BUILTIN_CATEGORY_ICONS_V3 } from '../../shared/ledgerProtocol.js'
 import { DEFAULT_LEDGER_CATEGORIES_V3 } from '../ledger/defaultCategories.js'
 import { checkDatabase } from '../migration/database.js'
 import { createLedgerService } from '../ledger/service.js'
 
-const DEFAULT_LEDGER_CATEGORIES_V2 = (['income', 'expense'] as const).flatMap(kind => LEDGER_BUILTIN_CATEGORY_ICONS
-  .filter(entry => entry.kind === kind && !entry.introducedIn)
-  .map((entry, i) => ({ kind, name: entry.name, icon: entry.id, sortOrder: i + 1, systemKey: entry.systemKey })))
+const DEFAULT_LEDGER_CATEGORIES_V2 = (['income', 'expense'] as const).flatMap(kind => LEDGER_BUILTIN_CATEGORY_ICONS_V3
+  .filter(entry => entry.kind === kind && !('introducedIn' in entry))
+  .map((entry, i) => ({ kind, name: entry.name, icon: entry.id, sortOrder: i + 1, systemKey: 'systemKey' in entry ? entry.systemKey : undefined })))
 
 const databases: Database.Database[] = []
 
@@ -712,12 +712,12 @@ describe('Ledger default category V3 data upgrade', () => {
     insertIncome(db, 'historical-income', 'existing-account', categoryId)
     const transaction = db.prepare("SELECT * FROM ledger_transactions WHERE id = 'historical-income'").get()
     expect(checkDatabase(db, 70)).toBe(70)
-    applyMigrations(db)
-    expect(checkDatabase(db)).toBe(71)
+    applyMigrations(db, 71)
+    expect(checkDatabase(db, 71)).toBe(71)
     const service = createLedgerService(db)
     for (const kind of ['income', 'expense'] as const) {
       const categories = service.listCategories(kind, true)
-      expect(categories.map(x => x.name)).toEqual(DEFAULT_LEDGER_CATEGORIES_V3.filter(x => x.kind === kind).map(x => x.name))
+      expect(categories.map(x => x.name)).toEqual(LEDGER_BUILTIN_CATEGORY_ICONS_V3.filter(x => x.kind === kind).map(x => x.name))
       for (const old of DEFAULT_LEDGER_CATEGORIES_V2.filter(x => x.kind === kind)) {
         expect(categories.find(x => x.name === old.name)?.id).toBe(old.icon)
       }
@@ -728,7 +728,7 @@ describe('Ledger default category V3 data upgrade', () => {
     expect(catalog.find(x => x.name === '利息收入')).toMatchObject({ kind: 'income', protected: true })
     expect(catalog.find(x => x.name === '利息收入')?.systemKey).toBeUndefined()
     expect(db.prepare("SELECT * FROM ledger_transactions WHERE id = 'historical-income'").get()).toEqual(transaction)
-    applyMigrations(db)
+    applyMigrations(db, 71)
     expect(service.listCategories(undefined, true)).toEqual(catalog)
   })
 
@@ -749,7 +749,7 @@ describe('Ledger default category V3 data upgrade', () => {
       ORDER BY id
     `)
     const before = unchanged.all()
-    applyMigrations(db)
+    applyMigrations(db, 71)
     expect(unchanged.all()).toEqual(before)
     const service = createLedgerService(db)
     expect(service.listCategories('income', true).map(x => x.name)).toEqual([
@@ -764,10 +764,60 @@ describe('Ledger default category V3 data upgrade', () => {
   it('does not initialize Ledger during upgrade when Settings have not been created', () => {
     const db = freshDb()
     applyMigrations(db, 70)
-    applyMigrations(db)
+    applyMigrations(db, 71)
     expect(db.prepare('SELECT count(*) FROM ledger_categories').pluck().get()).toBe(0)
     expect(db.prepare('SELECT count(*) FROM ledger_settings').pluck().get()).toBe(0)
   })
+  it.each([70, 71])('upgrades v%i to 51 entries without changing a historical transaction', oldVersion => {
+    const db = legacyLedger()
+    applyMigrations(db, oldVersion)
+    const categoryId = 'custom_builtin_category_income_red_packet'
+    db.prepare("UPDATE ledger_categories SET icon = 'custom_user_gift' WHERE id = ?").run(categoryId)
+    insertAccount(db, 'existing-account')
+    insertIncome(db, 'historical-income', 'existing-account', categoryId)
+    const transaction = db.prepare("SELECT * FROM ledger_transactions WHERE id = 'historical-income'")
+    const before = transaction.get()
+    const existing = (db.prepare('SELECT id FROM ledger_categories').pluck().all() as string[])
+    applyMigrations(db)
+    const service = createLedgerService(db)
+    for (const kind of ['income', 'expense'] as const) {
+      expect(service.listCategories(kind, true).map(x => x.name))
+        .toEqual(DEFAULT_LEDGER_CATEGORIES_V3.filter(x => x.kind === kind).map(x => x.name))
+    }
+    const catalog = service.listCategories(undefined, true)
+    expect(checkDatabase(db)).toBe(72)
+    expect(catalog).toHaveLength(51)
+    expect(catalog.map(x => x.id)).toEqual(expect.arrayContaining(existing))
+    expect(catalog.find(x => x.id === categoryId)?.icon).toBe('custom_user_gift')
+    expect(transaction.get()).toEqual(before)
+    applyMigrations(db)
+    expect(service.listCategories(undefined, true)).toEqual(catalog)
+  })
+
+  it('adds only missing v72 identities and preserves custom order, archived rows and prior deletions', () => {
+    const db = legacyLedger()
+    applyMigrations(db, 71)
+    db.exec(`
+      UPDATE ledger_categories SET name='工资收入', normalized_name='工资收入', icon='custom_my_salary', sort_order=42
+        WHERE id='custom_builtin_category_income_salary';
+      DELETE FROM ledger_categories WHERE kind='income' AND name='闲置出售';
+      INSERT INTO ledger_categories (id, kind, name, normalized_name, icon, is_default, sort_order, archived_at, version, created_at, updated_at)
+      VALUES ('my-dividends','income','股息／分红','股息／分红','wallet',0,1000,50,3,1,2),
+        ('my-business','income','经营收入','经营收入','custom_business',0,39,NULL,4,1,2),
+        ('expense-prize','expense','中奖','中奖','wallet',0,1000,NULL,1,1,1);
+    `)
+    const unchanged = db.prepare("SELECT * FROM ledger_categories WHERE kind='expense' OR id IN ('my-dividends','my-business','custom_builtin_category_income_salary') ORDER BY id")
+    const before = unchanged.all()
+    applyMigrations(db)
+    expect(unchanged.all()).toEqual(before)
+    expect(db.prepare("SELECT name FROM ledger_categories WHERE kind='income' AND sort_order BETWEEN 43 AND 47 ORDER BY sort_order").pluck().all())
+      .toEqual(['家庭支持', '公积金提取', '养老金', '返现', '中奖'])
+    expect(db.prepare("SELECT id FROM ledger_categories WHERE kind='income' AND name='闲置出售'").get()).toBeUndefined()
+    db.exec("DELETE FROM ledger_categories WHERE kind='income' AND name='返现'")
+    applyMigrations(db)
+    expect(db.prepare("SELECT id FROM ledger_categories WHERE kind='income' AND name='返现'").get()).toBeUndefined()
+  })
+
 })
 
 describe('Ledger transaction recycle bin migration', () => {

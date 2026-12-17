@@ -53,6 +53,27 @@ test('mobile account and category selectors open on touch and retain selected ID
   await expect(categoryDialog.locator(`[data-ledger-option="${categoryId}"]`)).toHaveAttribute('aria-selected', 'true')
 })
 
+test('selects an added income category in the dark mobile picker', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  await page.addInitScript(() => localStorage.setItem('nuvyn.theme', 'system'))
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/ledger')
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await page.getByTestId('ledger-record-button').tap()
+  const sheet = page.getByTestId('ledger-transaction-sheet')
+  await sheet.getByRole('tab', { name: '收入', exact: true }).tap()
+  const trigger = sheet.getByRole('combobox', { name: '分类' })
+  await trigger.tap()
+  const picker = page.getByRole('dialog', { name: '选择分类' })
+  const dividends = picker.locator('.ledger-option-picker-option').filter({ hasText: '股息 / 分红' })
+  await expect(dividends.locator('svg')).toBeVisible()
+  await dividends.tap()
+  await expect(picker).toBeHidden()
+  await trigger.tap()
+  await expect(dividends).toHaveAttribute('aria-selected', 'true')
+})
+
 test('phone history shows the category label and source account for each transfer kind', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
   const { currency } = await ensurePeriodNavigationFixtures(request)

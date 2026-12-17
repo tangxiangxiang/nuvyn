@@ -284,9 +284,20 @@ describe('Finance Agent execution', () => {
       expect.objectContaining({ id: 'provider-secret-note', noteOmitted: 'sensitive' }),
     ]) })
     expect(JSON.stringify(secret)).not.toMatch(/fake-private-token|fixture-provider-secret|4111/)
-    expect(analysis.read({ kind: 'categories' })).toMatchObject({
-      categories: expect.arrayContaining([expect.objectContaining({ id: seed.categoryId })]),
-    })
+    // The category catalog is paginated; a stable ID need not be on page one.
+    const catalog: string[] = []
+    let offset: number | null = 0
+    while (offset !== null) {
+      const page = analysis.read({ kind: 'categories', offset })
+      if (!('categories' in page) || !page.categories || !('nextOffset' in page)) throw new Error('missing category page')
+      catalog.push(...page.categories.map(category => category.id))
+      if (page.nextOffset !== null) expect(page.nextOffset).toBeGreaterThan(offset)
+      offset = page.nextOffset ?? null
+      expect(catalog.length).toBeLessThanOrEqual(page.count)
+    }
+    const expectedCategoryIds = repository.listCategories({ includeArchived: true }).map(category => category.id)
+    expect(catalog.toSorted()).toEqual(expectedCategoryIds.toSorted())
+    expect(catalog).toContain(seed.categoryId)
     for (const invalid of [
       { kind: 'cashflow', search: '桥南' }, { kind: 'accounts', from: '2026-01-10' },
       { kind: 'details', accountId: 'unknown' }, { kind: 'details', categoryId: 'unknown' },

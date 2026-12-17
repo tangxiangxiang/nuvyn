@@ -157,14 +157,15 @@ describe('Ledger Settings and default Category service', () => {
     expect(DEFAULT_LEDGER_CATEGORIES_V3).toEqual(EXPECTED_DEFAULT_LEDGER_CATEGORIES_V3)
     const categories = service.listCategories(undefined, true)
     expect(categories.filter(category => category.kind === 'income').map(category => category.name)).toEqual([
-      '工资', '奖金', '兼职', '投资收益', '利息收入', '红包 / 礼金', '退款', '报销', '补贴', '租金收入', '闲置出售', '赔偿 / 理赔', '其他',
+      '工资', '奖金', '兼职', '经营收入', '投资收益', '利息收入', '股息 / 分红', '租金收入', '红包 / 礼金', '家庭支持',
+      '退款', '报销', '补贴', '公积金提取', '养老金', '闲置出售', '赔偿 / 理赔', '返现', '中奖', '其他',
     ])
     expect(categories.filter(category => category.kind === 'expense').map(category => category.name)).toEqual([
       '餐饮', '食材', '水果', '零食 / 饮料', '交通', '汽车', '充电 / 加油', '购物', '数码', '服饰', '日用', '美容 / 个护', '住房',
       '水电燃气', '物业', '通讯', '订阅', '娱乐', '运动健身', '医疗', '教育', '旅行', '宠物', '家庭', '人情往来',
       '维修', '保险', '税费', '利息', '手续费', '其他',
     ])
-    expect(new Set(categories.map(category => category.icon)).size).toBe(44)
+    expect(new Set(categories.map(category => category.icon)).size).toBe(51)
     expect(categories.filter(category => category.systemKey).map(category => [category.name, category.systemKey])).toEqual([
       ['利息', 'interest'], ['手续费', 'fee'],
     ])

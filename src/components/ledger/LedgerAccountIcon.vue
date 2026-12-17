@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { NIcon } from 'naive-ui'
-import { Apple, Barbell, Book, Bottle, Briefcase, BuildingBank, BuildingCommunity, Car, Cash, CashBanknote, ChargingPile, ChartLine, CirclePlus, Coin, CreditCard, Cup, DeviceGamepad, DeviceMobile, Devices, Dots, Droplet, FileInvoice, FirstAidKit, Gift, Home, Home2, Leaf, Luggage, Package, Paw, Percentage, Receipt, ReceiptRefund, ReceiptTax, ShieldCheck, Shirt, ShoppingCart, SteeringWheel, ToiletPaper, Tool, ToolsKitchen2, Trophy, Users, Wallet } from '@vicons/tabler'
+import { Apple, Barbell, Book, Bottle, Briefcase, BuildingBank, BuildingCommunity, BuildingStore, Car, Cash, CashBanknote, ChargingPile, ChartLine, ChartPie, CirclePlus, Coin, CreditCard, Cup, DeviceGamepad, DeviceMobile, Devices, Dots, Droplet, FileInvoice, FirstAidKit, Gift, Home, Home2, Leaf, Luggage, Package, Paw, Percentage, Pig, Receipt, ReceiptRefund, ReceiptTax, ShieldCheck, Shirt, ShoppingCart, SteeringWheel, Ticket, ToiletPaper, Tool, ToolsKitchen2, Trophy, Users, Wallet } from '@vicons/tabler'
 import type { LedgerAccountIcon as AccountIcon, LedgerBuiltinCategoryIcon } from '../../../shared/ledgerProtocol'
 import { LEDGER_BUILTIN_ACCOUNT_ICONS } from '../../../shared/ledgerProtocol'
 import { useLedgerAccountIconPreferences } from '../../composables/useLedgerAccountIconPreferences'
@@ -36,6 +36,13 @@ const builtinCategoryIcons = {
   custom_builtin_category_income_rental: Home2,
   custom_builtin_category_income_resale: Package,
   custom_builtin_category_income_compensation: ShieldCheck,
+  custom_builtin_category_income_business: BuildingStore,
+  custom_builtin_category_income_dividends: ChartPie,
+  custom_builtin_category_income_family_support: Users,
+  custom_builtin_category_income_housing_fund: BuildingBank,
+  custom_builtin_category_income_pension: Pig,
+  custom_builtin_category_income_cashback: Cash,
+  custom_builtin_category_income_prize: Ticket,
   custom_builtin_category_expense_ingredients: Leaf,
   custom_builtin_category_expense_fruit: Apple,
   custom_builtin_category_expense_snacks_drinks: Cup,

@@ -105,8 +105,31 @@ export const LEDGER_BUILTIN_CATEGORY_ICONS_V3 = [
   { kind: 'expense', name: '其他', id: 'custom_builtin_category_expense_other', sortOrder: 31 },
 ] as const satisfies readonly LedgerBuiltinCategoryDefinition[]
 
-export const LEDGER_BUILTIN_CATEGORY_ICONS: readonly LedgerBuiltinCategoryDefinition[] = LEDGER_BUILTIN_CATEGORY_ICONS_V3
+/** Migration 72 adds these seven ordinary income categories. Keep the data pinned. */
+export const LEDGER_INCOME_ADDITIONS_V72 = [
+  { kind: 'income', name: '经营收入', id: 'custom_builtin_category_income_business', sortOrder: 4 },
+  { kind: 'income', name: '股息 / 分红', id: 'custom_builtin_category_income_dividends', sortOrder: 7 },
+  { kind: 'income', name: '家庭支持', id: 'custom_builtin_category_income_family_support', sortOrder: 10 },
+  { kind: 'income', name: '公积金提取', id: 'custom_builtin_category_income_housing_fund', sortOrder: 14 },
+  { kind: 'income', name: '养老金', id: 'custom_builtin_category_income_pension', sortOrder: 15 },
+  { kind: 'income', name: '返现', id: 'custom_builtin_category_income_cashback', sortOrder: 18 },
+  { kind: 'income', name: '中奖', id: 'custom_builtin_category_income_prize', sortOrder: 19 },
+] as const satisfies readonly LedgerBuiltinCategoryDefinition[]
+
+// Index by the 1-based income rank in the frozen v71 catalog.
+export const LEDGER_INCOME_ORDER_V72 = [0, 1, 2, 3, 5, 6, 9, 11, 12, 13, 8, 16, 17, 20] as const
+
+export const LEDGER_BUILTIN_CATEGORY_ICONS: readonly LedgerBuiltinCategoryDefinition[] = [
+  ...[
+    ...LEDGER_BUILTIN_CATEGORY_ICONS_V3
+      .filter(entry => entry.kind === 'income')
+      .map(entry => ({ ...entry, sortOrder: LEDGER_INCOME_ORDER_V72[entry.sortOrder] })),
+    ...LEDGER_INCOME_ADDITIONS_V72,
+  ].sort((left, right) => left.sortOrder - right.sortOrder),
+  ...LEDGER_BUILTIN_CATEGORY_ICONS_V3.filter(entry => entry.kind === 'expense'),
+]
 export type LedgerBuiltinCategoryIcon = typeof LEDGER_BUILTIN_CATEGORY_ICONS_V3[number]['id']
+  | typeof LEDGER_INCOME_ADDITIONS_V72[number]['id']
 
 export type LedgerTransactionType = 'income' | 'expense' | 'transfer' | 'adjustment'
 export type LedgerTransactionFilterType = 'income' | 'expense' | 'transfer'

@@ -160,6 +160,7 @@ describe('Ledger API owner boundary and Settings', () => {
     }))
     const categories = await json(await authenticated('/api/ledger/categories'))
     const interest = categories.find((category: any) => category.name === '利息收入')
+    const dividends = categories.find((category: any) => category.name === '股息 / 分红')
     const fruit = categories.find((category: any) => category.name === '水果')
     const groceries = categories.find((category: any) => category.name === '食材')
     expect(interest.systemKey).toBeUndefined()
@@ -169,6 +170,14 @@ describe('Ledger API owner boundary and Settings', () => {
       body: { type: 'income', amountMinor: 350, accountId: account.id, categoryId: interest.id, occurredAt },
     })
     expect(income.status).toBe(201)
+    const { id: incomeId } = await json(income)
+    const updateIncome = await authenticated(`/api/ledger/transactions/${incomeId}`, {
+      method: 'PATCH', body: { expectedVersion: 1, categoryId: dividends.id },
+    })
+    expect(updateIncome.status).toBe(200)
+    expect(await json(updateIncome)).toMatchObject({ categoryId: dividends.id })
+    const dividendSearch = await json(await authenticated(`/api/ledger/transactions?search=${encodeURIComponent('分红')}`))
+    expect(dividendSearch.transactions.map((transaction: any) => transaction.id)).toEqual([incomeId])
     const expense = await authenticated('/api/ledger/transactions', {
       method: 'POST', idempotencyKey: 'v3-categories-expense',
       body: { type: 'expense', amountMinor: 200, accountId: account.id, categoryId: fruit.id, occurredAt },
@@ -186,7 +195,7 @@ describe('Ledger API owner boundary and Settings', () => {
     }
     const overview = await json(await authenticated('/api/ledger/overview?scope=all'))
     expect(overview.cashflow).toEqual({ incomeMinor: 350, expenseMinor: 200, repaymentMinor: 0, balanceMinor: 150 })
-    expect(overview.categoryBreakdown.income).toMatchObject([{ categoryId: interest.id, amountMinor: 350 }])
+    expect(overview.categoryBreakdown.income).toMatchObject([{ categoryId: dividends.id, amountMinor: 350 }])
     expect(overview.categoryBreakdown.expense).toMatchObject([{ categoryId: groceries.id, amountMinor: 200 }])
   })
 
