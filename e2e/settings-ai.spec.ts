@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures/auth'
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 
 async function openSettings(page: Page, initialCategory: 'general' | 'ai' = 'ai') {
   await page.goto('/vault')
@@ -12,11 +12,12 @@ async function openSettings(page: Page, initialCategory: 'general' | 'ai' = 'ai'
   }
   return settings
 }
-const fields = (page: Page) => ({
-  name: page.getByRole('textbox', { name: /^(名称|Name)/ }),
-  key: page.locator('input[type="password"]'),
-  url: page.locator('input[type="url"]'),
-  model: page.getByPlaceholder('claude-sonnet-4-6'),
+const profileEditor = (page: Page) => page.locator('.settings-ai-editor')
+const fields = (editor: Locator) => ({
+  name: editor.getByRole('textbox', { name: /^(名称|Name)/ }),
+  key: editor.locator('input[type="password"]'),
+  url: editor.locator('input[type="url"]'),
+  model: editor.getByPlaceholder('claude-sonnet-4-6'),
 })
 // Only this isolated E2E server is mutated. Track IDs, not global deletions.
 let ids: string[] = []
@@ -40,24 +41,30 @@ test('creates same-protocol profiles, explicitly selects default, and keeps prof
   const settings = await openSettings(page)
   for (const [name, model] of [['E2E Profile A', 'model-a'], ['E2E Profile B', 'model-b']]) {
     await settings.getByRole('button', { name: /新增配置|Add profile/ }).click()
-    await fields(page).name.fill(name!)
-    await fields(page).key.fill(`sk-e2e-${model}-not-a-real-key`)
-    await fields(page).url.fill(`https://${model}.example.test`)
-    await fields(page).model.fill(model!)
+    await fields(profileEditor(page)).name.fill(name!)
+    await fields(profileEditor(page)).key.fill(`sk-e2e-${model}-not-a-real-key`)
+    await fields(profileEditor(page)).url.fill(`https://${model}.example.test`)
+    await fields(profileEditor(page)).model.fill(model!)
     const saved = page.waitForResponse((r) => r.url().endsWith('/api/ai/profiles') && r.request().method() === 'POST')
-    await settings.locator('.settings-ai-profile-actions').getByRole('button', { name: /^(保存|Save)$/ }).click()
+    await profileEditor(page).locator('.settings-ai-profile-actions').getByRole('button', { name: /^(保存|Save)$/ }).click()
     const result = await saved
     expect(result.status()).toBe(201)
     ids.push((await result.json()).id)
-    await expect(settings.locator('.settings-ai-profile.is-selected')).toContainText(name!)
-    await expect(fields(page).key).toHaveValue('')
-    await expect(fields(page).key).toHaveAttribute('placeholder', '••••••••')
+    await expect(settings.locator('.settings-ai-profile').filter({ hasText: name! })).toBeVisible()
+    await expect(fields(profileEditor(page)).key).toHaveValue('')
+    await expect(fields(profileEditor(page)).key).toHaveAttribute('placeholder', '••••••••')
+    await profileEditor(page).getByRole('button', { name: /^(取消|Cancel)$/ }).click()
+    await expect(profileEditor(page)).toBeHidden()
   }
   const data = await (await request.get('/api/ai/profiles')).json()
   expect(data.activeProfileId).toBe(previousDefault)
   expect(JSON.stringify(data)).not.toContain('not-a-real-key')
-  await settings.getByRole('button', { name: /设为默认|Set as default/ }).click()
-  await expect(settings.locator('.settings-ai-profile.is-selected .settings-ai-profile-default')).toBeVisible()
+  const nextDefault = settings.locator('.settings-ai-profile').filter({ hasText: 'E2E Profile B' })
+  await nextDefault.click()
+  await profileEditor(page).getByRole('button', { name: /设为默认|Set as default/ }).click()
+  await expect(nextDefault.locator('.settings-ai-profile-default')).toBeVisible()
+  await profileEditor(page).getByRole('button', { name: /^(取消|Cancel)$/ }).click()
+  await expect(nextDefault).toBeFocused()
   await settings.getByRole('button', { name: /关闭|Close/, exact: true }).click()
   await expect(settings).toHaveCount(0)
   await page.getByTestId('account-button').click()
@@ -65,17 +72,19 @@ test('creates same-protocol profiles, explicitly selects default, and keeps prof
   const reopenedSettings = page.locator('.settings-modal')
   await expect(reopenedSettings).toBeVisible()
   await reopenedSettings.locator('.settings-category-list').getByRole('button', { name: 'AI', exact: true }).click()
-  await expect(fields(page).model).toHaveValue('model-b')
+  await expect(profileEditor(page)).toBeHidden()
+  await reopenedSettings.locator('.settings-ai-profile').filter({ hasText: 'E2E Profile B' }).click()
+  await expect(fields(profileEditor(page)).model).toHaveValue('model-b')
   await page.reload()
   await page.getByTestId('account-button').click()
   await page.getByTestId('account-settings').click()
   const refreshedSettings = page.locator('.settings-modal')
   await expect(refreshedSettings).toBeVisible()
   await refreshedSettings.locator('.settings-category-list').getByRole('button', { name: 'AI', exact: true }).click()
-  await expect(fields(page).model).toHaveValue('model-b')
-  await page.locator('.settings-ai-profile').filter({ hasText: 'E2E Profile A' }).click()
-  await expect(fields(page).model).toHaveValue('model-a')
-  await expect(fields(page).url).toHaveValue('https://model-a.example.test')
+  await expect(refreshedSettings.locator('.settings-ai-profile').filter({ hasText: 'E2E Profile B' }).locator('.settings-ai-profile-default')).toBeVisible()
+  await refreshedSettings.locator('.settings-ai-profile').filter({ hasText: 'E2E Profile A' }).click()
+  await expect(fields(profileEditor(page)).model).toHaveValue('model-a')
+  await expect(fields(profileEditor(page)).url).toHaveValue('https://model-a.example.test')
 })
 
 test('protocol menu supports real pointer and keyboard selection, Escape, and Settings focus trap', async ({ page }) => {
@@ -101,6 +110,10 @@ test('protocol menu supports real pointer and keyboard selection, Escape, and Se
   await page.keyboard.press('Enter')
   await expect(provider).toContainText('Anthropic')
   await expect(settings).toBeVisible()
+  expect(await profileEditor(page).evaluate(editor => editor.contains(document.activeElement))).toBe(true)
+  await page.keyboard.press('Escape')
+  await expect(profileEditor(page)).toBeHidden()
+  await expect(settings.getByRole('button', { name: /新增配置|Add profile/ })).toBeFocused()
   const close = settings.getByRole('button', { name: /关闭|Close/, exact: true })
   await close.focus()
   await page.keyboard.press('Shift+Tab')
@@ -117,18 +130,19 @@ test('protects unsaved fields and failed saves, tests only the selected profile,
   }
   expect((await request.put(`/api/ai/profiles/${ids[0]}/activate`)).ok()).toBe(true)
   const settings = await openSettings(page)
-  const current = fields(page)
+  const editor = profileEditor(page)
+  await settings.locator('.settings-ai-profile').filter({ hasText: 'E2E Saved A' }).click()
+  const current = fields(editor)
   await current.model.fill('unsaved-model')
-  await settings.locator('.settings-ai-profile').filter({ hasText: 'E2E Saved B' }).click()
-  // The shared confirmation host uses a dialog role across themes.
-  const discard = page.getByRole('dialog').filter({ hasText: /放弃尚未保存|Discard unsaved/ })
+  await page.keyboard.press('Escape')
+  const discard = page.locator('[role="alertdialog"], [role="dialog"]').filter({ hasText: /放弃尚未保存|Discard unsaved/ })
   await expect(discard).toBeVisible()
   await discard.getByRole('button', { name: /取消|Cancel/ }).click()
   await expect(current.model).toHaveValue('unsaved-model')
   await page.route(`**/api/ai/profiles/${ids[0]}`, (route) => route.request().method() === 'PATCH'
     ? route.fulfill({ status: 500, json: { error: 'Fixture save failure' } }) : route.continue())
   await current.key.fill('sk-unsaved-test')
-  await settings.locator('.settings-ai-profile-actions').getByRole('button', { name: /^(保存|Save)$/ }).click()
+  await profileEditor(page).locator('.settings-ai-profile-actions').getByRole('button', { name: /^(保存|Save)$/ }).click()
   await expect(page.getByText(/Fixture save failure/)).toBeVisible()
   await expect(current.model).toHaveValue('unsaved-model')
   await expect(current.key).toHaveValue('sk-unsaved-test')
@@ -136,14 +150,14 @@ test('protects unsaved fields and failed saves, tests only the selected profile,
     expect(route.request().postDataJSON()).toMatchObject({ name: 'E2E Saved A', model: 'unsaved-model', apiKey: 'sk-unsaved-test' })
     await route.fulfill({ json: { ok: true, provider: 'anthropic', model: 'unsaved-model', checkedAt: 1, latencyMs: 12 } })
   })
-  await settings.getByRole('button', { name: /测试连接|Test connection/ }).click()
-  await expect(settings.locator('.settings-connection-status')).toContainText(/已连接|Connected/)
+  await editor.getByRole('button', { name: /测试连接|Test connection/ }).click()
+  await expect(editor.locator('.settings-connection-status')).toContainText(/已连接|Connected/)
   expect((await (await request.get('/api/ai/profiles')).json()).profiles.find((p: { id: string }) => p.id === ids[0]).model).toBe('model-saved')
   await current.model.fill('changed-again')
-  await expect(settings.locator('.settings-connection-status')).toContainText(/未检测|Not tested/)
-  await settings.getByRole('button', { name: /^(删除|Delete)$/ }).click()
+  await expect(editor.locator('.settings-connection-status')).toContainText(/未检测|Not tested/)
+  await editor.getByRole('button', { name: /^(删除|Delete)$/ }).click()
   await discard.getByRole('button', { name: /确定|Confirm/ }).click()
-  const deletion = page.getByRole('dialog').filter({ hasText: /删除配置|Delete profile/ })
+  const deletion = page.locator('[role="alertdialog"], [role="dialog"]').filter({ hasText: /删除配置|Delete profile/ })
   await expect(deletion).toContainText('E2E Saved A')
   await expect(deletion).toContainText(/禁用 AI|disables AI/)
   await deletion.getByRole('button', { name: /确定|Confirm/ }).click()
@@ -160,7 +174,7 @@ test.describe('tablet touch', () => {
     await page.getByTestId('settings-provider').tap()
     await page.locator('.n-base-select-option').filter({ hasText: /^OpenAI$/ }).tap()
     await expect(page.getByTestId('settings-provider')).toContainText('OpenAI')
-    await expect.poll(() => settings.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    await expect.poll(() => profileEditor(page).evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
   })
 })
 

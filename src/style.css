@@ -3307,7 +3307,6 @@ main.container.auth-page-shell {
 .settings-ai-profile .n-button__content { width: 100%; justify-content: space-between; gap: 12px; }
 .settings-ai-profile-copy { display: flex; flex-direction: column; gap: 3px; text-align: left; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .settings-ai-profile-copy small { color: var(--text-muted); }
-.settings-ai-profile.is-selected { background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .settings-ai-profile-default { color: var(--accent); font-size: 12px; flex-shrink: 0; }
 .settings-ai-profile-actions { margin-top: 16px; flex-wrap: wrap; }
 
@@ -3353,7 +3352,7 @@ main.container.auth-page-shell {
   .diary-life-dialog.n-card { background: var(--bg-soft); }
 }
 
-:is(.settings-modal, .attachment-library-overlay) {
+:is(.settings-modal, .attachment-library-overlay, .settings-ai-editor) {
   --settings-surface: color-mix(in srgb, var(--bg-soft) 78%, transparent);
   --settings-sidebar: color-mix(in srgb, var(--bg-soft) 64%, transparent);
   --settings-card: color-mix(in srgb, var(--bg-soft) 42%, transparent);
@@ -3699,9 +3698,6 @@ main.container.auth-page-shell {
   justify-content: space-between;
   gap: 12px;
 }
-.settings-connection-header .settings-card-title {
-  margin-bottom: 0;
-}
 .settings-connection-btn {
   flex: 0 0 auto;
 }
@@ -3710,7 +3706,6 @@ main.container.auth-page-shell {
   display: flex;
   align-items: flex-start;
   gap: 9px;
-  margin-top: 14px;
   color: var(--settings-muted);
   font-size: 12px;
   line-height: 1.45;

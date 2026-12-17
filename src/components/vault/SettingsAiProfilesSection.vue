@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { NButton, NInput, NInputNumber, NSelect } from 'naive-ui'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { NButton, NInput, NInputNumber, NModal, NSelect } from 'naive-ui'
 import { miniMaxM31Protocol } from '../../../shared/aiProviderCompatibility'
 import { AI_MODEL_CAPABILITY_LIMITS, AI_REASONING_EFFORTS, type AiReasoningEffort } from '../../../shared/aiProfiles'
 import { useI18n } from '../../composables/useI18n'
@@ -31,11 +31,14 @@ const loadError = ref(false)
 const migrationError = ref<string | undefined>()
 const form = reactive({ name: '', provider: 'anthropic' as AiProvider, apiKey: '', baseURL: '', model: '', contextWindowTokens: null as number | null, maxOutputTokens: null as number | null, reasoningEffort: 'auto' as AiReasoningEffort | 'auto' })
 const initial = ref(JSON.stringify(form))
-const emit = defineEmits<{ loaded: [] }>()
+const editorOpen = ref(false)
+const addButton = ref<InstanceType<typeof NButton>>()
+let opener: HTMLElement | undefined
 const dirty = computed(() => JSON.stringify(form) !== initial.value)
 const selected = computed(() => profiles.value.find((p) => p.id === selectedId.value))
 const blocked = computed(() => loading.value || saving.value || confirming.value)
 const menuOpen = ref(false)
+const effortMenuOpen = ref(false)
 const connectionState = ref<AiConnectionState>('untested')
 const connectionResult = ref<AiConnectionTestResult | null>(null)
 const connectionError = ref('')
@@ -83,9 +86,27 @@ async function canLeave(): Promise<boolean> {
     return await confirm(t('settings.profile_discard'), t('settings.profile_discard_detail'), { destructive: true }) && !disposed
   } finally { confirming.value = false }
 }
-async function choose(profile?: AiProfile) {
-  if (blocked.value || profile?.id === selectedId.value && profile) return
-  if (await canLeave() && !disposed) select(profile)
+function openEditor(event: MouseEvent, profile?: AiProfile) {
+  if (blocked.value || editorOpen.value) return
+  opener = event.currentTarget as HTMLElement
+  select(profile)
+  editorOpen.value = true
+}
+async function dismissEditor() {
+  menuOpen.value = false
+  effortMenuOpen.value = false
+  select()
+  editorOpen.value = false
+  const target = opener
+  opener = undefined
+  await nextTick()
+  if (!disposed && !editorOpen.value) {
+    if (target?.isConnected) target.focus()
+    else addButton.value?.$el.focus()
+  }
+}
+async function closeEditor() {
+  if (editorOpen.value && await canLeave() && !disposed) await dismissEditor()
 }
 async function reload(preferredId: string | null = selectedId.value) {
   const data = await api.getAiProfiles(controller.signal)
@@ -146,7 +167,9 @@ async function save() {
       : await api.createAiProfile(input(), controller.signal)
     if (disposed) return
     // Apply the successful response immediately, even if a later refresh fails.
-    profiles.value = [...profiles.value.filter((p) => p.id !== result.id), result]
+    profiles.value = profiles.value.some(p => p.id === result.id)
+      ? profiles.value.map(p => p.id === result.id ? result : p)
+      : [...profiles.value, result]
     select(result)
     await history.loadSettings()
     if (!disposed) toast.success(t('settings.saved'))
@@ -179,7 +202,7 @@ async function remove() {
     if (disposed) return
     profiles.value = profiles.value.filter((p) => p.id !== profile.id)
     if (activeId.value === profile.id) activeId.value = null
-    select(profiles.value[0])
+    await dismissEditor()
     await history.loadSettings()
   } catch (error) { if (!disposed) showError(error) } finally { saving.value = false }
 }
@@ -228,40 +251,36 @@ async function testConnection() {
   } finally { if (run === testRun) testController = null }
 }
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && menuOpen.value) {
+  if (event.key === 'Escape' && (menuOpen.value || effortMenuOpen.value)) {
     event.preventDefault()
     event.stopPropagation()
     menuOpen.value = false
+    effortMenuOpen.value = false
   }
 }
-onMounted(async () => {
-  await load()
-  if (!disposed) emit('loaded')
-})
+onMounted(load)
 onBeforeUnmount(() => { disposed = true; pendingConfirmation?.cancel(); controller.abort(); resetTest(); form.apiKey = '' })
-defineExpose({ canLeave })
+defineExpose({ canLeave, editorOpen })
 </script>
 
 <template>
-  <section class="settings-section" aria-labelledby="settings-ai-title" @keydown.capture="onKeydown">
+  <section class="settings-section" aria-labelledby="settings-ai-title">
     <header class="settings-section-header">
       <div>
         <h3 id="settings-ai-title">{{ t('settings.ai_profiles') }}</h3>
-        <p>{{ t('settings.ai_subtitle') }}</p>
         <p>{{ t('ai.ledger_provider_privacy') }}</p>
       </div>
-      <NButton :disabled="blocked" @click="choose()">{{ t('settings.profile_add') }}</NButton>
+      <NButton ref="addButton" :disabled="blocked || loadError" aria-haspopup="dialog" @click="openEditor($event)">{{ t('settings.profile_add') }}</NButton>
     </header>
     <div class="settings-section-body">
       <div v-if="loadError" role="alert" class="settings-warning-card">
         {{ t('settings.profile_load_error') }}
         <NButton @click="load">{{ t('settings.profile_retry') }}</NButton>
       </div>
-      <div class="settings-card settings-ai-profiles" :aria-label="t('settings.profile_list')">
+      <div class="settings-ai-profiles" role="group" :aria-label="t('settings.profile_list')">
         <p v-if="!loading && !profiles.length">{{ t('settings.profile_empty') }}</p>
         <NButton v-for="profile in profiles" :key="profile.id" class="settings-ai-profile"
-          :class="{ 'is-selected': selectedId === profile.id }" :aria-pressed="selectedId === profile.id"
-          :disabled="blocked" @click="choose(profile)">
+          aria-haspopup="dialog" :disabled="blocked" @click="openEditor($event, profile)">
           <span class="settings-ai-profile-copy">
             <strong>{{ profile.name }}</strong>
             <small>{{ profile.provider === 'openai' ? 'OpenAI' : 'Anthropic' }} · {{ profile.model || '—' }}</small>
@@ -269,89 +288,102 @@ defineExpose({ canLeave })
           <span v-if="activeId === profile.id" class="settings-ai-profile-default">{{ t('settings.profile_default') }}</span>
         </NButton>
       </div>
-      <div v-if="selected?.credentialError" role="alert" class="settings-warning-card">
-        {{ t('settings.profile_key_error', { code: selected.credentialError }) }}
-        <NButton v-if="migrationError" :disabled="blocked" @click="retryMigration">{{ t('settings.profile_retry') }}</NButton>
-      </div>
-      <div class="settings-card" aria-labelledby="settings-ai-configuration-title">
-        <h4 id="settings-ai-configuration-title" class="settings-card-title">{{ t('settings.configuration') }}</h4>
-        <div class="settings-field-grid">
-          <label class="settings-field">
-            <span class="settings-field-label">{{ t('settings.profile_name') }}</span>
-            <NInput v-model:value="form.name" :maxlength="100" :disabled="blocked || loadError" />
-          </label>
-          <label class="settings-field">
-            <span class="settings-field-label">{{ t('settings.provider') }}</span>
-            <NSelect data-testid="settings-provider" :aria-label="t('settings.provider')" v-model:value="form.provider"
-              :options="providerOptions" to=".settings-backdrop" v-model:show="menuOpen" :disabled="blocked || loadError" />
-          </label>
-          <label class="settings-field">
-            <span class="settings-field-label">{{ t('settings.api_key') }}</span>
-            <span class="settings-input-wrap" :class="{ 'is-saved': selected?.configured && !form.apiKey }">
-              <NInput v-model:value="form.apiKey" type="password" :disabled="blocked || loadError"
-                :input-props="{ autocomplete: 'off' }" :placeholder="selected?.maskedKey || (form.provider === 'openai' ? 'sk-...' : 'sk-ant-...')" />
-              <span v-if="selected?.configured && !form.apiKey" class="settings-key-status" role="status">✓ {{ t('settings.key_saved') }}</span>
-            </span>
-          </label>
-          <label class="settings-field">
-            <span class="settings-field-label">{{ t('settings.base_url') }}</span>
-            <NInput v-model:value="form.baseURL" :disabled="blocked || loadError" :input-props="{ type: 'url' }"
-              :placeholder="form.provider === 'openai' ? 'https://api.openai.com/v1' : t('settings.optional')" />
-          </label>
-          <label class="settings-field">
-            <span class="settings-field-label">{{ t('settings.model') }}</span>
-            <NInput v-model:value="form.model" :disabled="blocked || loadError" :placeholder="form.provider === 'openai' ? 'gpt-4o' : 'claude-sonnet-4-6'" />
-          </label>
+    </div>
+    <NModal v-if="editorOpen" show preset="card" class="settings-ai-editor" :z-index="10000"
+      :title="t(selected ? 'settings.profile_edit' : 'settings.profile_add')"
+      :aria-label="t(selected ? 'settings.profile_edit' : 'settings.profile_add')"
+      :style="{ width: 'min(620px, calc(100vw - 24px))' }" :mask-closable="false" :closable="!blocked"
+      :close-on-esc="!blocked" @update:show="!$event && closeEditor()">
+      <div class="settings-ai-editor-content" @keydown.capture="onKeydown">
+        <div v-if="selected?.credentialError" role="alert" class="settings-warning-card">
+          {{ t('settings.profile_key_error', { code: selected.credentialError }) }}
+          <NButton v-if="migrationError" :disabled="blocked" @click="retryMigration">{{ t('settings.profile_retry') }}</NButton>
         </div>
-        <details class="settings-ai-model-capabilities">
-          <summary>{{ t('settings.profile_model_capabilities') }}</summary>
+        <div>
           <div class="settings-field-grid">
             <label class="settings-field">
-              <span class="settings-field-label">{{ t('settings.profile_context_window') }}</span>
-              <NInputNumber v-model:value="form.contextWindowTokens" :show-button="false"
-                :min="AI_MODEL_CAPABILITY_LIMITS.contextWindowTokens.min" :max="AI_MODEL_CAPABILITY_LIMITS.contextWindowTokens.max"
-                :placeholder="t('settings.profile_capability_auto')" :disabled="blocked || loadError" />
+              <span class="settings-field-label">{{ t('settings.profile_name') }}</span>
+              <NInput v-model:value="form.name" :maxlength="100" :disabled="blocked || loadError" />
             </label>
             <label class="settings-field">
-              <span class="settings-field-label">{{ t('settings.profile_max_output') }}</span>
-              <NInputNumber v-model:value="form.maxOutputTokens" :show-button="false"
-                :min="AI_MODEL_CAPABILITY_LIMITS.maxOutputTokens.min" :max="AI_MODEL_CAPABILITY_LIMITS.maxOutputTokens.max"
-                :placeholder="t('settings.profile_capability_auto')" :disabled="blocked || loadError" />
+              <span class="settings-field-label">{{ t('settings.provider') }}</span>
+              <NSelect data-testid="settings-provider" :aria-label="t('settings.provider')" v-model:value="form.provider"
+                :options="providerOptions" to=".settings-ai-editor" v-model:show="menuOpen" :disabled="blocked || loadError" />
             </label>
-            <label v-if="supportsReasoningEffort" class="settings-field">
-              <span class="settings-field-label">{{ t('settings.profile_reasoning_effort') }}</span>
-              <NSelect v-model:value="form.reasoningEffort" :options="reasoningEffortOptions"
-                :aria-label="t('settings.profile_reasoning_effort')" :disabled="blocked || loadError" />
+            <label class="settings-field">
+              <span class="settings-field-label">{{ t('settings.api_key') }}</span>
+              <span class="settings-input-wrap" :class="{ 'is-saved': selected?.configured && !form.apiKey }">
+                <NInput v-model:value="form.apiKey" type="password" :disabled="blocked || loadError"
+                  :input-props="{ autocomplete: 'off' }" :placeholder="selected?.maskedKey || (form.provider === 'openai' ? 'sk-...' : 'sk-ant-...')" />
+                <span v-if="selected?.configured && !form.apiKey" class="settings-key-status" role="status">✓ {{ t('settings.key_saved') }}</span>
+              </span>
+            </label>
+            <label class="settings-field">
+              <span class="settings-field-label">{{ t('settings.base_url') }}</span>
+              <NInput v-model:value="form.baseURL" :disabled="blocked || loadError" :input-props="{ type: 'url' }"
+                :placeholder="form.provider === 'openai' ? 'https://api.openai.com/v1' : t('settings.optional')" />
+            </label>
+            <label class="settings-field">
+              <span class="settings-field-label">{{ t('settings.model') }}</span>
+              <NInput v-model:value="form.model" :disabled="blocked || loadError" :placeholder="form.provider === 'openai' ? 'gpt-4o' : 'claude-sonnet-4-6'" />
             </label>
           </div>
-        </details>
+          <details class="settings-ai-model-capabilities">
+            <summary>{{ t('settings.profile_model_capabilities') }}</summary>
+            <div class="settings-field-grid">
+              <label class="settings-field">
+                <span class="settings-field-label">{{ t('settings.profile_context_window') }}</span>
+                <NInputNumber v-model:value="form.contextWindowTokens" :show-button="false"
+                  :min="AI_MODEL_CAPABILITY_LIMITS.contextWindowTokens.min" :max="AI_MODEL_CAPABILITY_LIMITS.contextWindowTokens.max"
+                  :placeholder="t('settings.profile_capability_auto')" :disabled="blocked || loadError" />
+              </label>
+              <label class="settings-field">
+                <span class="settings-field-label">{{ t('settings.profile_max_output') }}</span>
+                <NInputNumber v-model:value="form.maxOutputTokens" :show-button="false"
+                  :min="AI_MODEL_CAPABILITY_LIMITS.maxOutputTokens.min" :max="AI_MODEL_CAPABILITY_LIMITS.maxOutputTokens.max"
+                  :placeholder="t('settings.profile_capability_auto')" :disabled="blocked || loadError" />
+              </label>
+              <label v-if="supportsReasoningEffort" class="settings-field">
+                <span class="settings-field-label">{{ t('settings.profile_reasoning_effort') }}</span>
+                <NSelect v-model:value="form.reasoningEffort" :options="reasoningEffortOptions"
+                  :aria-label="t('settings.profile_reasoning_effort')" to=".settings-ai-editor"
+                  v-model:show="effortMenuOpen" :disabled="blocked || loadError" />
+              </label>
+            </div>
+          </details>
+        </div>
+        <div class="settings-connection-card settings-connection-header">
+          <div class="settings-connection-status" :class="`is-${connectionState}`" role="status" aria-live="polite">
+            <span class="settings-connection-dot" aria-hidden="true" />
+            <div class="settings-connection-copy">
+              <strong>{{ t(connectionState === 'connected' ? 'settings.connection_connected' : connectionState === 'checking' ? 'settings.connection_checking' : connectionState === 'failed' ? 'settings.connection_failed' : 'settings.connection_untested') }}</strong>
+              <p v-if="connectionResult">{{ connectionResult.model }} · {{ connectionResult.latencyMs }} ms</p>
+              <p v-else-if="connectionState === 'failed'">{{ connectionError }}</p>
+            </div>
+          </div>
+          <NButton class="settings-connection-btn" :loading="connectionState === 'checking'"
+            :disabled="blocked || loadError || connectionState === 'checking'" @click="testConnection">
+            {{ t(connectionState === 'failed' ? 'settings.retest_connection' : 'settings.test_connection') }}
+          </NButton>
+        </div>
         <div class="settings-section-actions settings-ai-profile-actions">
+          <NButton :disabled="blocked" @click="closeEditor">{{ t('common.cancel') }}</NButton>
           <NButton v-if="selected?.configured" :disabled="blocked" @click="clearKey">{{ t('settings.clear_key') }}</NButton>
           <NButton v-if="selected" :disabled="blocked || dirty || !selected.configured || !!selected.credentialError || activeId === selectedId" @click="activate">{{ t('settings.profile_activate') }}</NButton>
           <NButton v-if="selected" type="error" ghost :disabled="blocked" @click="remove">{{ t('settings.profile_delete') }}</NButton>
           <NButton type="primary" :loading="saving" :disabled="blocked || loadError || !form.name.trim()" @click="save">{{ t(saving ? 'settings.saving' : 'settings.save') }}</NButton>
         </div>
       </div>
-      <div class="settings-card settings-connection-card">
-        <div class="settings-connection-header">
-          <h4 class="settings-card-title">{{ t('settings.connection_status') }}</h4>
-          <NButton :disabled="blocked || loadError || connectionState === 'checking'" @click="testConnection">{{ t(connectionState === 'checking' ? 'settings.connection_checking' : connectionState === 'failed' ? 'settings.retest_connection' : 'settings.test_connection') }}</NButton>
-        </div>
-        <div class="settings-connection-status" :class="`is-${connectionState}`" role="status" aria-live="polite">
-          <span class="settings-connection-dot" aria-hidden="true" />
-          <div class="settings-connection-copy">
-            <strong>{{ t(connectionState === 'connected' ? 'settings.connection_connected' : connectionState === 'checking' ? 'settings.connection_checking' : connectionState === 'failed' ? 'settings.connection_failed' : 'settings.connection_untested') }}</strong>
-            <p v-if="connectionResult">{{ form.name }} · {{ connectionResult.model }} · {{ connectionResult.latencyMs }} ms</p>
-            <p v-else-if="connectionState === 'failed'">{{ connectionError }}</p>
-            <p v-else>{{ t('settings.connection_untested_detail') }}</p>
-          </div>
-        </div>
-      </div>
-    </div>
+    </NModal>
   </section>
 </template>
 
 <style scoped>
+.settings-ai-editor-content { display: grid; gap: 16px; min-width: 0; }
+.settings-ai-editor :deep(.n-card__content) { max-height: calc(100dvh - 116px); overflow: auto; scrollbar-width: none; }
+.settings-ai-editor-content > .settings-connection-card { border-top: 1px solid var(--border); padding-top: 16px; }
+.settings-ai-editor-content > .settings-ai-profile-actions { margin-top: 0; }
+.settings-ai-profile-actions > :last-child { margin-inline-start: auto; }
 .settings-ai-model-capabilities > summary {
   color: var(--text-muted);
   cursor: pointer;

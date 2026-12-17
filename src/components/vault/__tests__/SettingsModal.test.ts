@@ -188,6 +188,14 @@ function findButton(label: string): HTMLButtonElement {
   return button
 }
 
+async function editModel(name = 'Agnes AI') {
+  const button = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.settings-ai-profile'))
+    .find(item => item.textContent?.includes(name))
+  if (!button) throw new Error(`Profile not found: ${name}`)
+  button.click()
+  await flushPromises()
+}
+
 function fieldControl<T extends HTMLInputElement | HTMLSelectElement>(
   label: string,
   selector: 'input' | 'select',
@@ -419,11 +427,16 @@ describe('SettingsModal', () => {
     expect(dialog?.getAttribute('aria-modal')).toBe('true')
     expect(dialog?.getAttribute('aria-label')).toBe('设置')
     expect(document.body.querySelector('.settings-nav [aria-current]')?.textContent?.trim()).toBe('AI')
-    expect(document.body.textContent).toContain('命名配置与默认模型')
-    expect(document.body.textContent).toContain('配置')
+    expect(document.body.querySelector('#settings-ai-title')?.textContent).toBe('模型配置')
+    expect(document.body.textContent).not.toContain('命名配置与默认模型')
+
+    expect(document.body.querySelector('.settings-ai-editor')).toBeNull()
+    expect(document.body.querySelector('.settings-ai-profile-default')?.textContent).toBe('默认')
+    await editModel()
+    expect(document.body.querySelector('.settings-ai-editor')?.getAttribute('aria-label')).toBe('编辑配置')
 
     const provider = wrapper.getComponent(NSelect)
-    expect(provider.props('to')).toBe('.settings-backdrop')
+    expect(provider.props('to')).toBe('.settings-ai-editor')
     expect(provider.props('options')).toEqual([
       { value: 'anthropic', label: 'Anthropic' },
       { value: 'openai', label: 'OpenAI' },
@@ -489,6 +502,7 @@ describe('SettingsModal', () => {
   it('guards category changes before the AI form unmounts and only confirms once', async () => {
     mountSettings()
     await flushPromises()
+    await editModel()
     inputValue(fieldControl<HTMLInputElement>('API Key', 'input'), 'sk-unsaved')
     confirm.mockResolvedValueOnce(false)
     findButton('笔记').click()
@@ -587,6 +601,7 @@ describe('SettingsModal', () => {
   it('does not test automatically and shows a real probe result after clicking Test connection', async () => {
     mountSettings()
     await flushPromises()
+    await editModel()
 
     expect(testAiProfileConnection).not.toHaveBeenCalled()
     findButton('测试连接').click()
@@ -605,6 +620,7 @@ describe('SettingsModal', () => {
   it('protects unsaved profiles when entering speech and keeps speech drafts on cancelled navigation', async () => {
     const wrapper = mountSettings()
     await flushPromises()
+    await editModel()
     inputValue(fieldControl<HTMLInputElement>('API Key', 'input'), 'unsaved-key')
     confirm.mockResolvedValueOnce(false)
     findButton('智能朗读').click()
@@ -734,6 +750,7 @@ describe('SettingsModal', () => {
   it('resets a connected status when the displayed configuration changes', async () => {
     mountSettings()
     await flushPromises()
+    await editModel()
     findButton('测试连接').click()
     await flushPromises()
     expect(document.body.textContent).toContain('已连接')
@@ -750,6 +767,7 @@ describe('SettingsModal', () => {
     }))
     mountSettings()
     await flushPromises()
+    await editModel()
     findButton('测试连接').click()
     await flushPromises()
 
@@ -766,15 +784,18 @@ describe('SettingsModal', () => {
     })
     mountSettings()
     await flushPromises()
+    await editModel()
     findButton('测试连接').click()
     await flushPromises()
-    document.body.querySelector<HTMLButtonElement>('[aria-label="关闭"]')?.click()
+    findButton('取消').click()
+    await flushPromises()
     expect(signal?.aborted).toBe(true)
   })
 
   it('changes protocol locally without activating another profile and keeps the optional Anthropic URL placeholder', async () => {
     const wrapper = mountSettings()
     await flushPromises()
+    await editModel()
     const provider = wrapper.getComponent(NSelect)
     provider.vm.$emit('update:value', 'anthropic')
     await flushPromises()
@@ -791,6 +812,7 @@ describe('SettingsModal', () => {
   it('saves edited AI fields without changing the existing settings payload semantics', async () => {
     mountSettings()
     await flushPromises()
+    await editModel()
 
     inputValue(fieldControl<HTMLInputElement>('API Key', 'input'), 'sk-new')
     inputValue(fieldControl<HTMLInputElement>('Base URL', 'input'), 'https://example.test/v1')
@@ -812,6 +834,7 @@ describe('SettingsModal', () => {
   it('keeps Clear Key behind a profile-specific destructive confirmation', async () => {
     mountSettings()
     await flushPromises()
+    await editModel()
     findButton('清除 Key').click()
     await flushPromises()
     expect(confirm).toHaveBeenCalledWith('清除「Agnes AI」（openai）的 API Key？', expect.any(String), expect.objectContaining({ destructive: true }))
@@ -822,6 +845,7 @@ describe('SettingsModal', () => {
     getAiProfiles.mockResolvedValueOnce({ profiles: [{ ...openAiSettings(), credentialError: code }], activeProfileId: 'openai-profile' })
     mountSettings()
     await flushPromises()
+    await editModel()
     expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(code)
     expect(fieldControl<HTMLInputElement>('名称', 'input').value).toBe('Agnes AI')
     expect(findButton('清除 Key').disabled).toBe(false)
@@ -832,6 +856,7 @@ describe('SettingsModal', () => {
     updateAiProfile.mockRejectedValueOnce(Object.assign(new Error('master key mismatch'), { code: 'master-key-invalid' }))
     mountSettings()
     await flushPromises()
+    await editModel()
     inputValue(fieldControl<HTMLInputElement>('API Key', 'input'), 'replacement-key')
     inputValue(fieldControl<HTMLInputElement>('模型', 'input'), 'unsaved-model')
     findButton('保存').click()
@@ -845,18 +870,17 @@ describe('SettingsModal', () => {
   it('preserves unsaved fields on cancelled switching or closing and never carries an entered key to another profile', async () => {
     const wrapper = mountSettings()
     await flushPromises()
+    await editModel()
     inputValue(fieldControl<HTMLInputElement>('API Key', 'input'), 'sk-unsaved')
-    const target = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.settings-ai-profile')).find((el) => el.textContent?.includes('MiniMax'))!
     confirm.mockResolvedValueOnce(false)
-    target.click()
+    findButton('取消').click()
     await flushPromises()
     expect(fieldControl<HTMLInputElement>('API Key', 'input').value).toBe('sk-unsaved')
-    confirm.mockResolvedValueOnce(false)
-    document.body.querySelector<HTMLButtonElement>('[aria-label="关闭"]')!.click()
-    await flushPromises()
     expect(wrapper.emitted('close')).toBeUndefined()
-    target.click()
+    findButton('取消').click()
     await flushPromises()
+    expect(document.body.querySelector('.settings-ai-editor')).toBeNull()
+    await editModel('MiniMax')
     expect(fieldControl<HTMLInputElement>('名称', 'input').value).toBe('MiniMax')
     expect(fieldControl<HTMLInputElement>('API Key', 'input').value).toBe('')
     expect(activateAiProfile).not.toHaveBeenCalled()
@@ -865,6 +889,7 @@ describe('SettingsModal', () => {
   it('saves model context and output overrides through the existing Profile editor', async () => {
     const wrapper = mountSettings()
     await flushPromises()
+    await editModel()
     const advanced = document.body.querySelector<HTMLDetailsElement>('.settings-ai-model-capabilities')!
     expect(advanced.open).toBe(false)
     advanced.open = true
@@ -884,6 +909,7 @@ describe('SettingsModal', () => {
   it('offers reasoning effort only for the official MiniMax model and saves it as a Profile option', async () => {
     const wrapper = mountSettings()
     await flushPromises()
+    await editModel()
     const selector = () => wrapper.findAllComponents(NSelect).find(control => control.attributes('aria-label') === '推理强度')
     expect(selector()).toBeUndefined()
 
@@ -920,7 +946,7 @@ describe('SettingsModal', () => {
     expect(createAiProfile).toHaveBeenCalledWith(expect.objectContaining({ name: 'New', provider: 'anthropic', apiKey: 'sk-new' }), expect.any(AbortSignal))
     expect(activateAiProfile).not.toHaveBeenCalled()
     expect(fieldControl<HTMLInputElement>('API Key', 'input').value).toBe('')
-    expect(document.body.querySelector('.settings-ai-profile.is-selected')?.textContent).toContain('New')
+    expect(Array.from(document.body.querySelectorAll('.settings-ai-profile')).map(profile => profile.querySelector('strong')?.textContent)).toContain('New')
   })
 
   it('activates only by explicit action and refreshes the displayed runtime model', async () => {
@@ -932,12 +958,13 @@ describe('SettingsModal', () => {
     await flushPromises()
     expect(activateAiProfile).toHaveBeenCalledWith('anthropic-profile', expect.any(AbortSignal))
     expect(loadSettings).toHaveBeenCalled()
-    expect(document.body.querySelector('.settings-ai-profile.is-selected .settings-ai-profile-default')?.textContent).toBe('默认')
+    expect(document.body.querySelector('.settings-ai-profile-default')?.textContent).toBe('默认')
   })
 
   it('requires explicit confirmation to delete a default profile and disables AI rather than selecting another default', async () => {
     mountSettings()
     await flushPromises()
+    await editModel()
     findButton('删除').click()
     await flushPromises()
     expect(confirm).toHaveBeenCalledWith('删除配置「Agnes AI」（openai）？', expect.stringContaining('禁用 AI'), expect.objectContaining({ destructive: true }))
@@ -951,10 +978,12 @@ describe('SettingsModal', () => {
     testAiProfileConnection.mockImplementationOnce(() => new Promise((r) => { resolve = r }))
     mountSettings()
     await flushPromises()
+    await editModel()
     findButton('测试连接').click()
     await flushPromises()
-    Array.from(document.body.querySelectorAll<HTMLButtonElement>('.settings-ai-profile')).find((el) => el.textContent?.includes('MiniMax'))!.click()
+    findButton('取消').click()
     await flushPromises()
+    await editModel('MiniMax')
     resolve({ ok: true, provider: 'openai', model: 'old-model', checkedAt: 1, latencyMs: 42 })
     await flushPromises()
     expect(document.body.querySelector('.settings-connection-status')?.textContent).toContain('未检测')

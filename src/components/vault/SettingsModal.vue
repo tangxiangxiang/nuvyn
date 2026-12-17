@@ -110,7 +110,7 @@ async function locateIntegrityReference(source: IntegrityIssue['source']): Promi
   }
 }
 
-const aiSection = ref<{ canLeave: () => Promise<boolean> } | null>(null)
+const aiSection = ref<{ canLeave: () => Promise<boolean>; editorOpen?: boolean } | null>(null)
 const modalRef = ref<HTMLElement | null>(null)
 const migrationSummary = ref<MetadataMigrationSummary | null>(null)
 const cleanupPreview = ref<FrontmatterCleanupPreview | null>(null)
@@ -267,15 +267,8 @@ onMounted(() => {
   if (props.open) openSettings()
 })
 
-async function focusAiField(): Promise<void> {
-  await nextTick()
-  if (!props.open || active.value !== 'ai-profiles' || document.activeElement !== closeButton.value?.$el) return
-  if (window.matchMedia?.('(max-width: 600px), (pointer: coarse)').matches) return
-  modalRef.value?.querySelector<HTMLInputElement>('input:not([disabled]):not([type="hidden"])')?.focus()
-}
-
 function onKeydown(e: KeyboardEvent) {
-  if (e.defaultPrevented || integrityOpen.value) return
+  if (e.defaultPrevented || integrityOpen.value || aiSection.value?.editorOpen) return
   if (e.key === 'Escape') {
     e.preventDefault()
     closeSettings()
@@ -355,7 +348,7 @@ onBeforeUnmount(() => {
         role="dialog"
         aria-modal="true"
         :aria-label="t('settings.title')"
-        :inert="integrityOpen"
+        :inert="integrityOpen || aiSection?.editorOpen"
       >
         <header class="settings-header">
           <h2>{{ t('settings.title') }}</h2>
@@ -434,7 +427,7 @@ onBeforeUnmount(() => {
               <SettingsBoardRecycleBin v-else-if="active === 'board-recycle-bin'" />
               <SettingsInstanceMigrationSection v-else-if="active === 'instance-migration'" />
               <SettingsInstanceResetSection v-else-if="active === 'instance-reset'" />
-              <SettingsAiProfilesSection v-else-if="active === 'ai-profiles'" ref="aiSection" @loaded="focusAiField" />
+              <SettingsAiProfilesSection v-else-if="active === 'ai-profiles'" ref="aiSection" />
               <SettingsAiSpeechSection v-else-if="active === 'ai-speech'" ref="aiSection" />
               <SettingsEditorSection v-else-if="active === 'editor'" />
               <SettingsMetadataSection
