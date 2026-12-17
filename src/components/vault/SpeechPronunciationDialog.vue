@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { NButton, NInput, NModal } from 'naive-ui'
-import { getSpeechPronunciations, saveSpeechPronunciations, resetSpeechPronunciations, type SpeechPronunciationEntry } from '../../lib/ai-api'
+import { getSpeechPronunciations, saveSpeechPronunciations, resetSpeechPronunciations, type SpeechPronunciationEntry } from '../../lib/speech-api'
 import { validateSpeechPronunciations, SPEECH_PRONUNCIATION_LIMITS } from '../../../shared/speechPronunciations'
 import { useI18n } from '../../composables/useI18n'
 import { useConfirm } from '../../composables/useConfirm'

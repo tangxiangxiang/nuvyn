@@ -1,10 +1,11 @@
+import { miniMaxBusinessError, SpeechProviderError, speechHttpError } from '../providerError.js'
 import { LEDGER_BOOKKEEPING_INPUT_LIMIT } from '../../../shared/ledgerBookkeeping.js'
 import { LEDGER_VOICE_MAX_SECONDS, ledgerVoiceFormats, type LedgerVoiceMime } from '../../../shared/ledgerVoice.js'
 
 const responseLimit = 16 * 1024
 
 async function readResult(response: Response): Promise<unknown> {
-  if (!response.ok || !response.body || Number(response.headers.get('content-length')) > responseLimit) {
+  if (!response.body || Number(response.headers.get('content-length')) > responseLimit) {
     await response.body?.cancel()
     throw new Error('ASR response unavailable')
   }
@@ -40,20 +41,36 @@ export async function transcribeMiniMaxAudio(
   body.append('response_format', 'json')
   body.append('file', audio, `recording.${ledgerVoiceFormats[mime]}`)
   signal.throwIfAborted()
-  const response = await fetchImpl(`${runtime.baseURL}/speech_to_text`, {
-    method: 'POST', headers: { Authorization: `Bearer ${runtime.apiKey}` }, body, signal, redirect: 'error',
-  })
-  const result = record(await readResult(response))
+  let response: Response
+  try {
+    response = await fetchImpl(`${runtime.baseURL}/speech_to_text`, {
+      method: 'POST', headers: { Authorization: `Bearer ${runtime.apiKey}` }, body, signal, redirect: 'error',
+    })
+  } catch {
+    signal.throwIfAborted()
+    throw speechHttpError(502)
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {})
+    signal.throwIfAborted()
+    throw speechHttpError(response.status)
+  }
+  const invalid = () => new SpeechProviderError('speech-provider-invalid-transcript', 502)
+  let result: Record<string, unknown> | null
+  try { result = record(await readResult(response)) }
+  catch { signal.throwIfAborted(); throw invalid() }
   signal.throwIfAborted()
   // Documented JSON success has no envelope; if the gateway supplies a
   // business status, it must explicitly indicate success.
-  if (!result || ('base_resp' in result && record(result.base_resp)?.status_code !== 0)
-    || ('status_code' in result && result.status_code !== 0) || 'error' in result) {
-    throw new Error('ASR business error')
-  }
+  if (!result) throw invalid()
+  if ('base_resp' in result && record(result.base_resp)?.status_code !== 0) throw miniMaxBusinessError(record(result.base_resp)?.status_code, 'asr')
+  if ('status_code' in result && result.status_code !== 0) throw miniMaxBusinessError(result.status_code, 'asr')
+  if ('error' in result) throw speechHttpError(400)
+  if (typeof result.text !== 'string') throw invalid()
   const transcript = typeof result.text === 'string' ? result.text.trim() : ''
-  return typeof result.duration === 'number' && Number.isFinite(result.duration)
-    && result.duration > 0 && result.duration <= LEDGER_VOICE_MAX_SECONDS + 1
-    && transcript.length > 0 && transcript.length <= LEDGER_BOOKKEEPING_INPUT_LIMIT
-    && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(transcript) ? transcript : null
+  if (typeof result.duration !== 'number' || !Number.isFinite(result.duration)
+    || result.duration <= 0 || result.duration > LEDGER_VOICE_MAX_SECONDS + 1
+    || transcript.length > LEDGER_BOOKKEEPING_INPUT_LIMIT
+    || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(transcript)) throw invalid()
+  return transcript || null
 }

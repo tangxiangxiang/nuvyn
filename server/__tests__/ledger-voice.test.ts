@@ -49,11 +49,30 @@ describe('MiniMax ASR transport', () => {
   })
 
   it.each([
-    { ...ok, text: ' ' }, { ...ok, text: 'a'.repeat(601) }, { ...ok, text: 'a\x00b' },
+    { ...ok, text: 'a'.repeat(601) }, { ...ok, text: 'a\x00b' },
     { ...ok, duration: '3.6' }, { ...ok, duration: 0 }, { ...ok, duration: 38 },
   ])('refuses an invalid transcript or recording duration', async result => {
+    await expect(transcribeMiniMaxAudio(audio, 'audio/mp4', runtime, new AbortController().signal,
+      async () => Response.json(result))).rejects.toMatchObject({ code: 'speech-provider-invalid-transcript' })
+  })
+
+  it('does not invent a transcript when the provider returns whitespace', async () => {
     expect(await transcribeMiniMaxAudio(audio, 'audio/mp4', runtime, new AbortController().signal,
-      async () => Response.json(result))).toBeNull()
+      async () => Response.json({ ...ok, text: ' ' }))).toBeNull()
+  })
+
+  it.each([
+    [401, null, 'speech-provider-credentials'],
+    [403, null, 'speech-provider-credentials'],
+    [429, null, 'speech-provider-rate-limited'],
+    [503, null, 'speech-provider-unavailable'],
+    [200, 2022, 'speech-provider-model'],
+    [200, 2049, 'speech-provider-credentials'],
+    [200, 299999, 'speech-provider-error'],
+  ])('classifies MiniMax ASR HTTP %s, business %s', async (status, code, expected) => {
+    await expect(transcribeMiniMaxAudio(audio, 'audio/mp4', runtime, new AbortController().signal,
+      async () => Response.json({ base_resp: { status_code: code, status_msg: 'private' } }, { status })))
+      .rejects.toMatchObject({ code: expected, message: expected })
   })
 
   it('recognizes MP4, Ogg Opus and MP3 headers but does not accept a renamed WebM recording', async () => {

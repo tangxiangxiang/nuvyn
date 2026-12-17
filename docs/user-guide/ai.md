@@ -152,3 +152,23 @@ a safe recovery code. Restore the original master key; for a failed historical
 format conversion, click **Retry** after restoring it. Explicitly clearing a
 credential is permanent and should only be used when you intend to replace it.
 Do not create a replacement master key while unrecovered encrypted keys remain.
+
+## Speech services
+
+Open **Settings → AI → Speech services** to configure MiniMax or an
+OpenAI-compatible audio API. Speech Profiles are separate from model profiles.
+Choose independent defaults for Note read-aloud and Ledger voice input; a
+profile can support one or both. Enter the API root, not a full audio endpoint.
+
+Save before testing. Use the play button beside **Voice** to preview a fixed
+sample, or **Test transcription** to send a synthetic clip. The confirmation
+shows the destination and warns of possible API usage. Neither test sends a
+note or recording of yours, sets a default, or grants read-aloud consent.
+If the browser blocks autoplay, click play again without generating new audio.
+
+Leave **API Key** blank to keep it, or select **Clear key** and save to remove
+it. A different destination needs a new key or explicit clearance. Revoke
+read-aloud consent in Speech services or in the editor for a different
+previously authorized profile. MiniMax supports the pronunciation dictionary;
+the OpenAI-compatible adapter reads unmodified text. See the
+[Speech Service notes](../architecture/speech-final-closure.md) for limits.

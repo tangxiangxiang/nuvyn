@@ -54,7 +54,7 @@ describe('MiniMax Note TTS service', () => {
 
   it('rejects provider errors and malformed or oversized audio responses', async () => {
     await expect(synthesize('text', undefined, vi.fn(async () => new Response('{}', { status: 503 })) as typeof fetch))
-      .rejects.toMatchObject({ code: 'tts-provider-error', status: 502 })
+      .rejects.toMatchObject({ code: 'speech-provider-unavailable', status: 502 })
     await expect(synthesize('text', undefined, vi.fn(async () => providerResponse('xyz')) as typeof fetch))
       .rejects.toMatchObject({ code: 'tts-invalid-audio', status: 502 })
     const oversized = vi.fn(async () => new Response('{}', {
@@ -63,6 +63,20 @@ describe('MiniMax Note TTS service', () => {
     }))
     await expect(synthesize('text', undefined, oversized as typeof fetch))
       .rejects.toMatchObject({ code: 'tts-upstream-too-large', status: 502 })
+  })
+
+  it.each([
+    [401, 0, 'speech-provider-credentials'],
+    [403, 0, 'speech-provider-credentials'],
+    [429, 0, 'speech-provider-rate-limited'],
+    [200, 1002, 'speech-provider-rate-limited'],
+    [200, 2022, 'speech-provider-model'],
+    [200, 20132, 'speech-provider-voice'],
+    [200, 2043, 'speech-provider-voice'],
+    [200, 2013, 'speech-provider-error'],
+  ])('classifies MiniMax TTS HTTP %s, business %s without echoing the upstream message', async (status, code, expected) => {
+    await expect(synthesize('text', undefined, async () => Response.json({ base_resp: { status_code: code, status_msg: 'private' } }, { status })))
+      .rejects.toMatchObject({ code: expected, message: expected })
   })
 
   it('maps client cancellation and provider timeout without exposing provider details', async () => {

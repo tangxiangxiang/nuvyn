@@ -1,3 +1,4 @@
+import { speechProviderMessage } from '../../lib/speech-errors'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   LEDGER_VOICE_MAX_BYTES, LEDGER_VOICE_MAX_SECONDS, ledgerVoiceMime,
@@ -33,13 +34,6 @@ const errors: Record<string, string> = {
   'ledger-voice-no-transcript': '未收到可用的转录文字，请重试。',
   'ledger-voice-busy': '还有一段录音正在转写，请稍后再试。',
 }
-
-const providerErrors = {
-  'speech-provider-credentials': 'settings.speech_test_credentials',
-  'speech-provider-model': 'settings.speech_test_model',
-  'speech-provider-rate-limited': 'settings.speech_test_rate',
-  'speech-provider-invalid-transcript': 'settings.speech_test_transcript',
-} as const
 
 export function useLedgerVoice(onTranscript: (text: string) => void, onError: (message: string) => void, confirmUpload: (target: string, signal: AbortSignal) => Promise<boolean>) {
   const { t } = useI18n()
@@ -107,7 +101,7 @@ export function useLedgerVoice(onTranscript: (text: string) => void, onError: (m
     } catch (error) {
       if (current === job) {
         const code = isLedgerApiError(error) ? error.code : ''
-        const message = providerErrors[code as keyof typeof providerErrors]
+        const message = speechProviderMessage(code)
         onError(message ? t(message) : errors[code] ?? '转写失败，可重新录音或继续输入文字。')
       }
     } finally {

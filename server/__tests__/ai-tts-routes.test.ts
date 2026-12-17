@@ -418,7 +418,7 @@ describe('Note TTS routes', () => {
     const response = await request(authenticatedApp(), 'POST', '/api/speech/tts/synthesize', segment('safe text', profile))
     const body = await response.text()
     expect(response.status).toBe(502)
-    expect(body).toContain('tts-provider-error')
+    expect(body).toContain('speech-provider-unavailable')
     expect(body).not.toContain('secret provider details')
     expect(body).not.toContain('sk-cp-route-test-key')
     expect(body).not.toContain('safe text')
@@ -467,7 +467,7 @@ describe('OpenAI-compatible profiles through the Speech API', () => {
         expect(init.redirect).toBe('error')
         expect(new Headers(init.headers).get('authorization')).toBe('Bearer fixture-key')
         if (url.endsWith('/audio/speech')) {
-          expect(JSON.parse(String(init.body)).input).toBe('你好，欢迎使用 Nuvyn。')
+          expect(['你好，欢迎使用 Nuvyn。', 'Hello, and welcome to Nuvyn. Every note leaves a little trace of life.']).toContain(JSON.parse(String(init.body)).input)
           return new Response(audio, { headers: { 'content-type': 'application/octet-stream' } })
         }
         expect(url).toBe('https://compat.example.test/v1/audio/transcriptions')
@@ -479,14 +479,22 @@ describe('OpenAI-compatible profiles through the Speech API', () => {
         return Response.json({ text: ' 记一笔早餐 ' })
       })
       globalThis.fetch = upstream as typeof fetch
-      const probe = (cap: string, confirm = true, selection: SpeechSelection = profile) =>
+      const probe = (cap: string, confirm = true, selection: SpeechSelection = profile, extras = {}) =>
         app.fetch(authenticatedRequest(ctx, '/api/speech/profiles/test/' + cap, {
-          method: 'POST', body: { confirm, selection },
+          method: 'POST', body: { confirm, selection, ...extras },
         }))
       expect((await probe('tts', false)).status).toBe(400)
       expect((await probe('tts', true, { id: profile.id, version: 2 })).status).toBe(409)
       expect((await probe('tts')).status).toBe(200)
       expect((await probe('asr')).status).toBe(200)
+      expect((await probe('tts', true, profile, { text: 'private note', preview: 'en' })).status).toBe(400)
+      expect((await probe('asr', true, profile, { preview: 'en' })).status).toBe(400)
+      const preview = await probe('tts', true, profile, { preview: 'en' })
+      expect(preview.status).toBe(200)
+      expect(preview.headers.get('cache-control')).toBe('no-store')
+      expect(preview.headers.get('content-type')).toBe('audio/mpeg')
+      expect(Buffer.from(await preview.arrayBuffer())).toEqual(Buffer.from(audio))
+      expect(JSON.parse(String(upstream.mock.calls[2]?.[1].body)).input).toBe('Hello, and welcome to Nuvyn. Every note leaves a little trace of life.')
       const upload = new FormData()
       upload.set('file', new Blob([audio], { type: 'audio/mpeg' }), 'voice.mp3')
       const result = await authenticatedApp().request('/api/speech/asr/transcribe', {
@@ -499,7 +507,16 @@ describe('OpenAI-compatible profiles through the Speech API', () => {
       const tts = await app.fetch(authenticatedRequest(ctx, '/api/speech/tts/synthesize', { method: 'POST', body: segment('private', profile) }))
       expect(tts.status).toBe(403)
       expect((await noteTtsCache.usage(1)).bytes).toBe(0)
-      expect(upstream).toHaveBeenCalledTimes(3)
+      expect(upstream).toHaveBeenCalledTimes(4)
+      // Do not disclose in-flight preview audio if another window edited the profile.
+      upstream.mockImplementationOnce(async () => {
+        saveSpeechProfile(db, { ...input, name: 'Modified during preview', expectedVersion: profile.version }, profile.id)
+        return new Response(audio, { headers: { 'content-type': 'audio/mpeg' } })
+      })
+      const outdated = await probe('tts', true, profile, { preview: 'en' })
+      expect(outdated.status).toBe(409)
+      expect(await outdated.json()).toEqual({ code: 'speech-profile-changed' })
+      expect((await noteTtsCache.usage(1)).bytes).toBe(0)
     } finally { closeAuthTestContext(ctx) }
   })
 })

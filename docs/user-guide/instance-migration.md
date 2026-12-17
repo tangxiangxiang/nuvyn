@@ -14,3 +14,12 @@
 [各类备份的用途](../architecture/instance-migration.md#recovery-artifacts) · [接管前备份离线提取](../deployment/backup-and-restore.md#pre-enrollment-checkpoint)
 
 需要把受支持的托管实例恢复至首次安装状态时，请使用[实例重置](instance-reset.md)，而不是覆盖恢复或清空数据目录。
+
+### Speech profiles and older deployments
+
+The current schema is v74. Compatible v67–v74 packages can restore forward.
+Speech settings, defaults and encrypted credentials move with a complete
+package; the playback cache and temporary preview audio do not. Validate a
+pre-upgrade package against the old version before upgrading. A v74 export
+cannot be used to roll back to alpha.26 (v67/v68), even though the package
+format is unchanged.

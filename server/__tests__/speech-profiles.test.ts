@@ -57,6 +57,25 @@ describe('Speech profile ownership', () => {
     expect(listSpeechProfiles(db)).toMatchObject({ profiles: [], ttsProfileId: null, asrProfileId: null })
   })
 
+  it('reports and revokes non-default grants, and clearing a key removes defaults and consent', () => {
+    const reading = saveSpeechProfile(db, { ...tts, asrModel: 'recognition' })
+    const other = saveSpeechProfile(db, { ...tts, name: 'Other' })
+    setSpeechDefault(db, 'tts', other, null)
+    setSpeechDefault(db, 'asr', reading, null)
+    setTtsConsent(db, reading, true)
+    expect(listSpeechProfiles(db).ttsConsentProfileIds).toEqual([reading.id])
+    setTtsConsent(db, reading, false)
+    expect(listSpeechProfiles(db).ttsConsentProfileIds).toEqual([])
+    expect(() => speechRuntime(db, 'tts', reading)).toThrow('speech-profile-changed')
+    const current = listSpeechProfiles(db).profiles.find(row => row.id === reading.id)!
+    setTtsConsent(db, current, true)
+    const cleared = saveSpeechProfile(db, { ...tts, apiKey: undefined, clearKey: true, asrModel: 'recognition',
+      baseURL: 'https://new.example.test/v1', expectedVersion: current.version }, current.id)
+    expect(cleared.configured).toBe(false)
+    expect(listSpeechProfiles(db)).toMatchObject({ ttsProfileId: other.id, asrProfileId: null, ttsConsentProfileIds: [] })
+    expect(() => speechRuntime(db, 'tts', cleared)).toThrow('speech-profile-unconfigured')
+  })
+
   it('keeps protocol immutable and normalizes OpenAI-compatible roots without adding another v1', () => {
     const cfg = { ...tts, provider: 'openai' as const, baseURL: '' }
     const profile = saveSpeechProfile(db, cfg)

@@ -7,33 +7,8 @@ import type { AiLiveContextSnapshot } from '../composables/vault/aiLiveContext'
 import { authFetch } from './auth-session'
 import type { AiProfile, AiProfileInput, AiProfileList } from '../../shared/aiProfiles'
 export type { AiProfile, AiProfileInput, AiProfileList } from '../../shared/aiProfiles'
-import type { SpeechPronunciationEntry } from '../../shared/speechPronunciations'
 import type { CustomFinanceSkillMetadata, FinanceSkill, FinanceSkillMetadata, FinanceSkillName } from '../../shared/financeSkills'
 export type { FinanceSkill, FinanceSkillMetadata, FinanceSkillName } from '../../shared/financeSkills'
-export type { SpeechPronunciationEntry } from '../../shared/speechPronunciations'
-
-export async function getSpeechPronunciations(signal?: AbortSignal): Promise<SpeechPronunciationEntry[]> {
-  return jsonOrThrow(await authFetch('/api/speech/pronunciations', { signal }))
-}
-
-export async function saveSpeechPronunciations(entries: SpeechPronunciationEntry[], signal?: AbortSignal): Promise<SpeechPronunciationEntry[]> {
-  return jsonOrThrow(await authFetch('/api/speech/pronunciations', { method: 'PUT', ...jsonBody(entries), signal }))
-}
-
-export async function resetSpeechPronunciations(signal?: AbortSignal): Promise<SpeechPronunciationEntry[]> {
-  return jsonOrThrow(await authFetch('/api/speech/pronunciations/reset', { method: 'POST', signal }))
-}
-
-export type NoteSpeechCacheUsage = { bytes: number; limitBytes: number }
-
-export async function getNoteSpeechCacheUsage(signal?: AbortSignal): Promise<NoteSpeechCacheUsage> {
-  return jsonOrThrow(await authFetch('/api/speech/cache', { signal }))
-}
-
-export async function clearNoteSpeechCache(signal?: AbortSignal): Promise<NoteSpeechCacheUsage> {
-  return jsonOrThrow(await authFetch('/api/speech/cache', { method: 'DELETE', signal }))
-}
-
 export interface Session {
   id: number
   title: string

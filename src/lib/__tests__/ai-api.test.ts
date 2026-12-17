@@ -27,9 +27,9 @@ describe('ai-api', () => {
     const entries = [{ id: 'tianmu', text: '天姥', pinyin: 'tian1 mu3' }]
     responses.push({ status: 200, body: entries }, { status: 200, body: entries })
     const controller = new AbortController()
-    expect(await api.getSpeechPronunciations(controller.signal)).toEqual(entries)
+    expect(await speech.getSpeechPronunciations(controller.signal)).toEqual(entries)
     expect(calls[0].url).toBe('/api/speech/pronunciations')
-    expect(await api.saveSpeechPronunciations(entries, controller.signal)).toEqual(entries)
+    expect(await speech.saveSpeechPronunciations(entries, controller.signal)).toEqual(entries)
     expect(calls[1].init.method).toBe('PUT')
     expect(JSON.parse(calls[1].init.body as string)).toEqual(entries)
     expect(calls[1].init.signal).toBe(controller.signal)
@@ -159,10 +159,10 @@ describe('ai-api', () => {
   it('reads and clears the authenticated speech cache without accepting a path or user identifier', async () => {
     const usage = { bytes: 1234, limitBytes: 536870912 }
     responses.push({ status: 200, body: usage })
-    expect(await api.getNoteSpeechCacheUsage()).toEqual(usage)
+    expect(await speech.getNoteSpeechCacheUsage()).toEqual(usage)
     expect(calls[0]?.url).toBe('/api/speech/cache')
     responses.push({ status: 200, body: { ...usage, bytes: 0 } })
-    expect(await api.clearNoteSpeechCache()).toEqual({ ...usage, bytes: 0 })
+    expect(await speech.clearNoteSpeechCache()).toEqual({ ...usage, bytes: 0 })
     expect(calls[1]?.init.method).toBe('DELETE')
     expect(calls[1]?.init.body).toBeUndefined()
   })

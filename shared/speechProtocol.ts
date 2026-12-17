@@ -24,6 +24,7 @@ export interface SpeechProfile {
 }
 
 export interface SpeechSettings {
+  ttsConsentProfileIds?: string[]
   profiles: SpeechProfile[]
   ttsProfileId: string | null
   asrProfileId: string | null

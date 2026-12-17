@@ -124,7 +124,11 @@ routes.post('/tts/synthesize', jsonLimit, async c => {
 routes.post('/profiles/test/:capability', jsonLimit, async c => {
   const cap = c.req.param('capability')
   const body = await c.req.json()
-  if ((cap !== 'tts' && cap !== 'asr') || body?.confirm !== true) throw new SpeechError('speech-request-invalid')
+  const preview = cap === 'tts' && (body?.preview === 'zh' || body?.preview === 'en')
+  if ((cap !== 'tts' && cap !== 'asr') || body?.confirm !== true || (body.preview !== undefined && !preview)
+    || Object.keys(body).some(key => key !== 'selection' && key !== 'confirm' && key !== 'preview')) {
+    throw new SpeechError('speech-request-invalid')
+  }
   const db = getDb()
   const user = c.get('authUser')
   if (db.prepare('SELECT owner_user_id FROM auth_instance WHERE id = 1').pluck().get() !== user.id) {
@@ -139,15 +143,21 @@ routes.post('/profiles/test/:capability', jsonLimit, async c => {
   const signal = AbortSignal.any([c.req.raw.signal, timeout])
   try {
     signal.throwIfAborted()
+    let audio: Uint8Array | undefined
     if (cap === 'tts') {
       const { generate } = adapter.prepareSynthesis(runtime.ttsModel!, runtime.ttsVoice!, [])
-      if (!validCachedMp3(await generate(runtime, '你好，欢迎使用 Nuvyn。', signal))) throw new SpeechError('tts-invalid-audio', 502)
+      const sample = !preview ? '你好，欢迎使用 Nuvyn。' : body.preview === 'en'
+        ? 'Hello, and welcome to Nuvyn. Every note leaves a little trace of life.'
+        : '你好，欢迎使用 Nuvyn。愿每一次记录，都能留下生活的痕迹。'
+      audio = await generate(runtime, sample, signal)
+      if (!validCachedMp3(audio)) throw new SpeechError('tts-invalid-audio', 502)
     } else {
       const transcript = await adapter.transcribe(speechProbeAudio(), 'audio/mpeg', { ...runtime, asrModel: runtime.asrModel! }, signal)
       if (!transcript) throw new SpeechError('ledger-voice-no-transcript', 422)
     }
     signal.throwIfAborted()
     speechProbeRuntime(db, cap, selection)
+    if (preview && audio) return c.body(new Uint8Array(audio), 200, { 'Content-Type': 'audio/mpeg', 'X-Content-Type-Options': 'nosniff' })
     return c.json({ ready: true })
   } catch (error) {
     if (c.req.raw.signal.aborted) throw new SpeechError('speech-test-cancelled', 408)

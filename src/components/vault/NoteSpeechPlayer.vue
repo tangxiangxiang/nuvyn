@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { speechProviderMessage } from '../../lib/speech-errors'
 import { computed, ref, watch } from 'vue'
 import { NButton, NIcon, NSelect } from 'naive-ui'
 import { PlayerPause, PlayerPlay, PlayerSkipBack, PlayerSkipForward, PlayerStop } from '@vicons/tabler'
@@ -64,12 +65,9 @@ const errorMessage = computed(() => {
   if (code === 'tts-empty' || code === 'tts-empty-text') return t('note.speech_empty')
   if (code === 'ai-speech-profile-missing' || code === 'ai-profile-not-found' || code === 'speech-profile-missing' || code === 'speech-profile-unconfigured') return t('note.speech_profile_missing')
   if (code === 'tts-privacy-consent-required') return t('note.speech_consent_required')
-  if (code === 'tts-concurrency-limit' || code === 'tts-rate-limit' || code === 'speech-provider-rate-limited') return t('note.speech_too_many')
-  if (code === 'speech-provider-credentials') return t('settings.speech_test_credentials')
-  if (code === 'speech-provider-model') return t('settings.speech_test_model')
-  if (code === 'speech-provider-voice') return t('settings.speech_test_voice')
-  if (code === 'tts-invalid-audio') return t('settings.speech_test_audio')
-  if (code === 'tts-timeout') return t('settings.speech_test_timeout')
+  if (code === 'tts-concurrency-limit' || code === 'tts-rate-limit') return t('note.speech_too_many')
+  const providerMessage = speechProviderMessage(code)
+  if (providerMessage) return t(providerMessage)
   if (code === 'speech-profile-changed') return t('settings.speech_stale')
   return code ? t('note.speech_unavailable') : ''
 })

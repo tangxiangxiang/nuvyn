@@ -6,7 +6,7 @@ import { useConfirm } from '../../../composables/useConfirm'
 import SpeechPronunciationDialog from '../SpeechPronunciationDialog.vue'
 
 const api = vi.hoisted(() => ({ get: vi.fn(), save: vi.fn(), recover: vi.fn(), success: vi.fn(), error: vi.fn() }))
-vi.mock('../../../lib/ai-api', () => ({ getSpeechPronunciations: api.get, saveSpeechPronunciations: api.save, resetSpeechPronunciations: api.recover }))
+vi.mock('../../../lib/speech-api', () => ({ getSpeechPronunciations: api.get, saveSpeechPronunciations: api.save, resetSpeechPronunciations: api.recover }))
 vi.mock('../../../composables/useToast', () => ({ useToast: () => ({ success: api.success, error: api.error }) }))
 const Input = defineComponent({ props: ['value'], emits: ['update:value'], template: '<input :value="value" @input="$emit(\'update:value\', $event.target.value)" />' })
 const global = { stubs: {

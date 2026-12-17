@@ -1,3 +1,4 @@
+import { speechProbeAudio } from '../server/speech/probeAudio'
 import { expect, test } from './fixtures/auth'
 import type { Locator, Page } from '@playwright/test'
 
@@ -295,51 +296,137 @@ test.describe('phone settings navigation', () => {
   })
 })
 
-for (const mobile of [false, true]) test(`saves an OpenAI-compatible profile and explicitly tests its saved settings (${mobile ? 'mobile/dark' : 'desktop'})`, async ({ page, request }) => {
-  if (mobile) await page.setViewportSize({ width: 430, height: 820 })
-  await page.emulateMedia({ colorScheme: mobile ? 'dark' : 'light' })
-  let profile: { id: string; version: number } | undefined
-  let probes = 0
-  await page.route('**/api/speech/profiles/test/tts', route => {
-    probes += 1
-    expect(route.request().postDataJSON()).toEqual({ confirm: true, selection: { id: profile?.id, version: profile?.version } })
-    return route.fulfill({ json: { ready: true } })
+for (const mobile of [false, true]) for (const scheme of ['light', 'dark'] as const) {
+  test.describe(`speech profile ${mobile ? 'mobile' : 'desktop'}/${scheme}`, () => {
+    test.use({ colorScheme: scheme, ...(mobile ? { viewport: { width: 430, height: 820 }, hasTouch: true } : {}) })
+    test('previews a saved speech profile and tests ASR', async ({ page, request }) => {
+      const defaults = await (await request.get('/api/speech/profiles')).json() as { ttsProfileId: string | null; asrProfileId: string | null }
+      let profile: { id: string; version: number } | undefined
+      let probes = 0
+      let asrProbes = 0
+      let action: 'ok' | 'stale' | 'failure' | 'hold' = 'ok'
+      let resolveProbe: (() => void) | undefined
+      await page.addInitScript(() => {
+        const state = { played: 0, revoked: 0 }
+        Object.assign(window, { speechPreviewEvidence: state })
+        const play = HTMLMediaElement.prototype.play
+        HTMLMediaElement.prototype.play = function () {
+          state.played++
+          if (state.played === 1) return Promise.reject(new DOMException('Autoplay blocked', 'NotAllowedError'))
+          return play.call(this)
+        }
+        const revoke = URL.revokeObjectURL
+        URL.revokeObjectURL = url => { state.revoked++; revoke(url) }
+      })
+      await page.route('**/api/speech/profiles/test/*', async route => {
+        const synthesis = route.request().url().endsWith('/tts')
+        if (synthesis) probes++
+        else asrProbes++
+        expect(route.request().postDataJSON()).toEqual({ confirm: true, selection: { id: profile?.id, version: profile?.version },
+          ...(synthesis ? { preview: expect.stringMatching(/^(zh|en)$/) } : {}) })
+        const current = action
+        if (current === 'hold') await new Promise<void>(resolve => { resolveProbe = resolve })
+        if (current === 'failure' || current === 'stale') {
+          return route.fulfill({ status: current === 'stale' ? 409 : 502, json: { code: current === 'stale' ? 'speech-profile-changed' : 'speech-provider-model' } })
+        }
+        if (synthesis) await route.fulfill({ contentType: 'audio/mpeg', body: Buffer.from(await speechProbeAudio().arrayBuffer()) }).catch(() => {})
+        else await route.fulfill({ json: { ready: true } }).catch(() => {})
+      })
+      try {
+        const settings = await openSettings(page, mobile ? 'general' : 'ai')
+        if (mobile) await settings.getByRole('combobox', { name: /设置分类|Settings categories/ }).selectOption('ai')
+        await settings.getByRole('button', { name: /^(智能朗读|语音服务|Speech services?|Read aloud)$/i }).click()
+        await settings.getByRole('button', { name: /新增配置|Add profile/ }).click()
+        const editor = page.locator('.speech-profile-editor')
+        await editor.getByRole('textbox', { name: /^(名称|Name)/ }).fill('Compatible demo')
+        await editor.locator('input[type=password]').fill('temporary-minimax-key')
+        await editor.getByLabel(/^(协议|服务商|Protocol|Provider)$/, { exact: true }).click()
+        await editor.getByText('OpenAI Compatible', { exact: true }).click()
+        await expect(editor.locator('input[type=password]')).toHaveValue('')
+        await editor.locator('input[type=password]').fill('synthetic-compatible-key')
+        await editor.getByPlaceholder('https://api.openai.com/v1').fill('https://fixture.example.test/v1')
+        await editor.getByRole('textbox', { name: /^(模型|Model)/ }).fill('fixture-tts')
+        await editor.getByRole('textbox', { name: /^(音色|Voice)/ }).fill('fixture-voice')
+        await editor.getByText(/语音识别|Speech recognition/i).click()
+        await editor.getByRole('textbox', { name: /^(模型|Model)/ }).last().fill('fixture-asr')
+        const saved = page.waitForResponse(r => r.url().endsWith('/api/speech/profiles') && r.request().method() === 'POST')
+        await editor.getByRole('button', { name: /^(保存|Save)$/ }).click()
+        const response = await saved
+        expect(response.status()).toBe(201)
+        profile = await response.json()
+        await settings.getByRole('button', { name: /Compatible demo/ }).click()
+        await expect(editor.locator('input[readonly]')).toHaveValue('OpenAI Compatible')
+        const preview = editor.getByRole('button', { name: /^(试听音色|Preview voice)$/ })
+        const stop = editor.getByRole('button', { name: /^(停止试听|Stop preview)$/ })
+        const asr = editor.getByRole('button', { name: /测试识别|Test transcription/ })
+        const cancel = editor.getByRole('button', { name: /取消测试|Cancel test/ })
+        const dialog = page.getByRole('dialog').filter({ hasText: /可能产生 API 用量|may incur API usage/ })
+        if (process.env.NUVYN_SPEECH_SCREENSHOTS) await editor.screenshot({ path: process.env.NUVYN_SPEECH_SCREENSHOTS + `/speech-profile-${mobile ? 'mobile' : 'desktop'}-${scheme}.png`, animations: 'disabled' })
+        expect(await editor.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+        const choose = async (button: Locator, choice: RegExp) => {
+          const activate = (control: Locator) => mobile ? control.tap() : control.click()
+          await activate(button)
+          await expect(dialog).toBeVisible()
+          await activate(dialog.getByRole('button', { name: choice }))
+        }
+        await choose(preview, /^(取消|Cancel)$/)
+        expect(probes).toBe(0)
+        await choose(preview, /^(试听音色|Preview voice)$/)
+        await expect(editor.getByText(/音频已就绪|Audio is ready/)).toBeVisible()
+        await preview.click()
+        await expect(stop).toBeVisible()
+        await stop.click()
+        const evidence = () => page.evaluate(() => (window as typeof window & { speechPreviewEvidence: { played: number; revoked: number } }).speechPreviewEvidence)
+        await expect.poll(evidence).toEqual({ played: 2, revoked: 1 })
+        expect(probes).toBe(1)
+
+        action = 'failure'
+        await choose(preview, /^(试听音色|Preview voice)$/)
+        await expect(editor.getByRole('alert')).toContainText(/不支持所配置的模型|does not support the configured model/)
+        await expect(preview).toBeEnabled()
+
+        action = 'hold'
+        await choose(preview, /^(试听音色|Preview voice)$/)
+        await expect.poll(() => probes).toBe(3)
+        await cancel.click()
+        resolveProbe?.()
+        await expect(editor.getByRole('status')).toContainText(/已取消|Cancelled/)
+        await expect.poll(evidence).toEqual({ played: 2, revoked: 1 })
+
+        const voice = editor.getByRole('textbox', { name: /^(音色|Voice)/ })
+        await voice.fill('not-saved-voice')
+        await expect(preview).toBeDisabled()
+        await expect(editor.getByText(/保存后可试听|Save before previewing/)).toBeVisible()
+        await voice.fill('fixture-voice')
+        await choose(asr, /^(取消|Cancel)$/)
+        expect(asrProbes).toBe(0)
+        action = 'ok'
+        await choose(asr, /^(测试|Test)$/)
+        await expect(editor.getByRole('status')).toContainText(/测试通过|test passed/)
+        action = 'stale'
+        await choose(asr, /^(测试|Test)$/)
+        await expect(editor.getByRole('alert')).toContainText(/已变化|changed/i)
+
+        action = 'hold'
+        await choose(asr, /^(测试|Test)$/)
+        await expect.poll(() => asrProbes).toBe(3)
+        await cancel.click()
+        resolveProbe?.()
+        await expect(editor.getByRole('status')).toContainText(/已取消|Cancelled/)
+        await expect(voice).toBeEditable()
+
+        await choose(preview, /^(试听音色|Preview voice)$/)
+        await expect.poll(() => probes).toBe(4)
+        await page.keyboard.press('Escape')
+        await expect(editor).toHaveCount(0)
+        resolveProbe?.()
+        await expect(settings.getByRole('button', { name: /Compatible demo/ })).toBeFocused()
+        await expect.poll(evidence).toEqual({ played: 2, revoked: 1 })
+        const settingsResponse = await request.get('/api/speech/profiles')
+        expect(await settingsResponse.json()).toMatchObject({ ttsProfileId: defaults.ttsProfileId, asrProfileId: defaults.asrProfileId })
+      } finally {
+        if (profile) expect((await request.delete('/api/speech/profiles/' + profile.id, { data: { version: profile.version, disableDefaults: true } })).ok()).toBe(true)
+      }
+    })
   })
-  try {
-    const settings = await openSettings(page, mobile ? 'general' : 'ai')
-    if (mobile) await settings.getByRole('combobox', { name: /设置分类|Settings categories/ }).selectOption('ai')
-    await settings.getByRole('button', { name: /^(智能朗读|语音服务|Speech services?|Read aloud)$/i }).click()
-    await settings.getByRole('button', { name: /新增配置|Add profile/ }).click()
-    const editor = page.locator('.speech-profile-editor')
-    await editor.getByRole('textbox', { name: /^(名称|Name)/ }).fill('Compatible demo')
-    await editor.locator('input[type=password]').fill('temporary-minimax-key')
-    await editor.getByLabel(/^(协议|服务商|Protocol|Provider)$/, { exact: true }).click()
-    await editor.getByText('OpenAI Compatible', { exact: true }).click()
-    await expect(editor.locator('input[type=password]')).toHaveValue('')
-    await editor.locator('input[type=password]').fill('synthetic-compatible-key')
-    await editor.getByPlaceholder('https://api.openai.com/v1').fill('https://fixture.example.test/v1')
-    await editor.getByRole('textbox', { name: /^(模型|Model)/ }).fill('fixture-tts')
-    await editor.getByRole('textbox', { name: /^(音色|Voice)/ }).fill('fixture-voice')
-    const saved = page.waitForResponse(r => r.url().endsWith('/api/speech/profiles') && r.request().method() === 'POST')
-    await editor.getByRole('button', { name: /^(保存|Save)$/ }).click()
-    const response = await saved
-    expect(response.status()).toBe(201)
-    profile = await response.json()
-    await settings.getByRole('button', { name: /Compatible demo/ }).click()
-    await expect(editor.locator('input[readonly]')).toHaveValue('OpenAI Compatible')
-    const testButton = editor.getByRole('button', { name: /^(测试朗读|Test synthesis)$/ })
-    const dialog = page.getByRole('dialog').filter({ hasText: /可能产生 API 用量|may incur API usage/ })
-    if (process.env.NUVYN_SPEECH_SCREENSHOTS) await editor.screenshot({ path: process.env.NUVYN_SPEECH_SCREENSHOTS + (`/speech-profile-${mobile ? 'mobile-dark' : 'desktop'}.png`), animations: 'disabled' })
-    expect(await editor.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
-    await testButton.click()
-    await expect(dialog).toBeVisible()
-    await dialog.getByRole('button', { name: /^(取消|Cancel)$/ }).click()
-    expect(probes).toBe(0)
-    await testButton.click()
-    await dialog.getByRole('button', { name: /^(测试|Test)$/ }).click()
-    await expect.poll(() => probes).toBe(1)
-    await expect(testButton).toBeEnabled()
-  } finally {
-    if (profile) expect((await request.delete('/api/speech/profiles/' + profile.id, { data: { version: profile.version, disableDefaults: true } })).ok()).toBe(true)
-  }
-})
+}

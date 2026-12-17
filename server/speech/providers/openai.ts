@@ -1,4 +1,4 @@
-import { SpeechProviderError } from '../providerError.js'
+import { SpeechProviderError, speechHttpError } from '../providerError.js'
 import { LEDGER_BOOKKEEPING_INPUT_LIMIT } from '../../../shared/ledgerBookkeeping.js'
 import { ledgerVoiceFormats, type LedgerVoiceMime } from '../../../shared/ledgerVoice.js'
 import { validCachedMp3 } from '../mp3.js'
@@ -48,12 +48,9 @@ async function checkStatus(response: Response) {
     try { code = JSON.parse(new TextDecoder().decode(await readLimited(response, 4096, 'speech-provider-error')))?.error?.code }
     catch { /* Do not propagate upstream error text. */ }
   } else await response.body?.cancel()
-  if (status === 401 || status === 403) throw new SpeechProviderError('speech-provider-credentials', 502)
-  if (status === 429) throw new SpeechProviderError('speech-provider-rate-limited', 429)
   if (code === 'model_not_found' || code === 'unsupported_model') throw new SpeechProviderError('speech-provider-model', 502)
   if (code === 'invalid_voice' || code === 'voice_not_found') throw new SpeechProviderError('speech-provider-voice', 502)
-  if (status >= 500) throw new SpeechProviderError('speech-provider-unavailable', 502)
-  throw new SpeechProviderError('speech-provider-error', 502)
+  throw speechHttpError(status)
 }
 
 export async function synthesizeOpenAiSpeech(runtime: Destination, input: string, parent: AbortSignal,

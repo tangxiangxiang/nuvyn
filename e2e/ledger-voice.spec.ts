@@ -203,7 +203,7 @@ test('an ASR error leaves the text editable and allows another recording', async
     await dialog.getByRole('button', { name: '结束录音并转写' }).click()
   }
   await record()
-  await expect(dialog.getByRole('alert')).toContainText('转写超时')
+  await expect(dialog.getByRole('alert')).toHaveText(/^(语音服务请求超时。|The speech service request timed out\.)$/)
   await expect(input).toHaveValue('保留文字')
   await expect(input).toBeEditable()
   await record()

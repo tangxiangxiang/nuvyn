@@ -1,3 +1,4 @@
+import { miniMaxBusinessError, speechHttpError } from '../providerError.js'
 import type { SpeechPronunciationEntry } from '../../../shared/speechPronunciations.js'
 import { DEFAULT_SPEECH_VOICE } from '../../../shared/speechProtocol.js'
 import { NOTE_TTS_LIMITS, NoteTtsError } from '../ttsLimits.js'
@@ -88,7 +89,7 @@ function parseProviderResponse(raw: string): { data?: { audio?: unknown }; base_
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid object')
     return parsed as { data?: { audio?: unknown }; base_resp?: { status_code?: unknown } }
   } catch {
-    throw new NoteTtsError('tts-provider-error', 'Speech provider returned an invalid response', 502)
+    throw speechHttpError(400)
   }
 }
 
@@ -117,7 +118,12 @@ export async function synthesizeMiniMaxSpeech(
     } catch {
       if (request.timedOut()) throw new NoteTtsError('tts-timeout', 'Speech generation timed out', 504)
       if (signal?.aborted) throw new NoteTtsError('tts-cancelled', 'Speech request was cancelled', 499)
-      throw new NoteTtsError('tts-provider-unavailable', 'Speech provider is temporarily unavailable', 502)
+      throw speechHttpError(502)
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
+      request.signal.throwIfAborted()
+      throw speechHttpError(response.status)
     }
     let raw: string
     try {
@@ -126,13 +132,15 @@ export async function synthesizeMiniMaxSpeech(
       if (error instanceof NoteTtsError) throw error
       if (request.timedOut()) throw new NoteTtsError('tts-timeout', 'Speech generation timed out', 504)
       if (signal?.aborted) throw new NoteTtsError('tts-cancelled', 'Speech request was cancelled', 499)
-      throw new NoteTtsError('tts-provider-unavailable', 'Speech provider is temporarily unavailable', 502)
+      throw speechHttpError(502)
     }
     const result = parseProviderResponse(raw)
-    if (!response.ok || result.base_resp?.status_code !== 0) {
-      throw new NoteTtsError('tts-provider-error', 'Speech generation failed at the provider', 502)
-    }
+    if (result.base_resp?.status_code !== 0) throw miniMaxBusinessError(result.base_resp?.status_code, 'tts')
     return decodeAudioHex(result.data?.audio)
+  } catch (error) {
+    if (signal?.aborted) throw new NoteTtsError('tts-cancelled', 'Speech request was cancelled', 499)
+    if (request.timedOut()) throw new NoteTtsError('tts-timeout', 'Speech generation timed out', 504)
+    throw error
   } finally {
     request.cleanup()
   }

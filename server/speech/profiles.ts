@@ -69,8 +69,10 @@ function unwrap(row: Row): string {
 
 export function listSpeechProfiles(db: Database): SpeechSettings {
   const enrollment = enrollLegacySpeech(db)
+  const profiles = rows(db)
   return {
-    profiles: rows(db).map(toProfile), ttsProfileId: readSetting(db, SPEECH_TTS_DEFAULT),
+    ttsConsentProfileIds: profiles.filter(p => readSetting(db, ttsConsentKey(p.id)) === p.base_url).map(p => p.id),
+    profiles: profiles.map(toProfile), ttsProfileId: readSetting(db, SPEECH_TTS_DEFAULT),
     asrProfileId: readSetting(db, SPEECH_ASR_DEFAULT),
     ...(enrollment.status === 'blocked' ? { migrationError: enrollment.code, migrationConfirmation: enrollment.confirmation } : {}),
   }
@@ -108,7 +110,7 @@ export function saveSpeechProfile(db: Database, input: SpeechProfileInput, id?: 
     if (id && previous) {
       db.prepare(`UPDATE speech_profiles SET name=?, encrypted_api_key=?, base_url=?, tts_model=?, tts_voice=?, asr_model=?, version=version+1, updated_at=? WHERE id=?`)
         .run(input.name.trim(), ciphertext, baseURL, ttsModel, ttsVoice, asrModel, now, id)
-      if (addressChanged) putSetting(db, ttsConsentKey(id), '')
+      if (addressChanged || !ciphertext) putSetting(db, ttsConsentKey(id), '')
       if ((!ttsModel || !ciphertext) && readSetting(db, SPEECH_TTS_DEFAULT) === id) putSetting(db, SPEECH_TTS_DEFAULT, '')
       if ((!asrModel || !ciphertext) && readSetting(db, SPEECH_ASR_DEFAULT) === id) putSetting(db, SPEECH_ASR_DEFAULT, '')
     } else {
@@ -145,7 +147,7 @@ export function setSpeechDefault(db: Database, capability: SpeechCapability, sel
 export function setTtsConsent(db: Database, selection: SpeechSelection, consent: boolean) {
   db.transaction(() => {
     const row = requireRow(db, selection.id, selection.version)
-    if (!isCapable(row, 'tts')) throw new SpeechError('speech-profile-unconfigured', 409)
+    if (consent && !isCapable(row, 'tts')) throw new SpeechError('speech-profile-unconfigured', 409)
     if (!consent && readSetting(db, ttsConsentKey(row.id)) !== null) {
       db.prepare('UPDATE speech_profiles SET version = version + 1, updated_at = ? WHERE id = ?').run(Date.now(), row.id)
     }

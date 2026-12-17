@@ -54,8 +54,6 @@ const setDiaryAccessPolicy = vi.hoisted(() => vi.fn())
 const refreshDiaryAccessSession = vi.hoisted(() => vi.fn())
 
 vi.mock('../../../lib/ai-api', () => ({
-  getNoteSpeechCacheUsage: vi.fn(async () => ({ bytes: 1048576, limitBytes: 536870912 })),
-  clearNoteSpeechCache: (signal?: AbortSignal) => clearNoteSpeechCache(signal),
   getAiProfiles: (...args: unknown[]) => getAiProfiles(...args),
   createAiProfile: (...args: unknown[]) => createAiProfile(...args),
   updateAiProfile: (...args: unknown[]) => updateAiProfile(...args),
@@ -65,6 +63,8 @@ vi.mock('../../../lib/ai-api', () => ({
 }))
 
 vi.mock('../../../lib/speech-api', () => ({
+  getNoteSpeechCacheUsage: vi.fn(async () => ({ bytes: 1048576, limitBytes: 536870912 })),
+  clearNoteSpeechCache: (signal?: AbortSignal) => clearNoteSpeechCache(signal),
   listSpeechProfiles: (...args: unknown[]) => listSpeechProfiles(...args),
   skipLegacySpeechEnrollment: (...args: unknown[]) => skipLegacySpeechEnrollment(...args),
   speechOffer: (...args: unknown[]) => speechOffer(...args),
@@ -740,8 +740,7 @@ describe('SettingsModal', () => {
   })
 
   it('revokes only the selected TTS profile consent', async () => {
-    listSpeechProfiles.mockResolvedValue({ ...speechDefaults, ttsProfileId: 'speech-only' })
-    speechOffer.mockResolvedValueOnce({ profile: speechProfile, consent: true })
+    listSpeechProfiles.mockResolvedValue({ ...speechDefaults, ttsProfileId: 'speech-only', ttsConsentProfileIds: ['speech-only'] })
     mountSettings()
     await flushPromises()
     await openSpeechSettings()

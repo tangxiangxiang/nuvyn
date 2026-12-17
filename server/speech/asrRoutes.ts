@@ -73,7 +73,7 @@ export function createSpeechAsrRoutes({
         ? c.json({ code: 'ledger-voice-profile-changed' }, 409) : c.json({ code: 'ledger-voice-unconfigured' }, 503)
       if (timeout.aborted) return c.json({ code: 'ledger-voice-timeout' }, 504)
       if (c.req.raw.signal.aborted) return c.json({ code: 'ledger-voice-cancelled' }, 408)
-      if (error instanceof SpeechProviderError) return c.json({ code: error.code }, error.status === 429 ? 429 : 502)
+      if (error instanceof SpeechProviderError) return c.json({ code: error.code }, error.status === 429 ? 429 : error.status === 504 ? 504 : 502)
       return c.json({ code: 'ledger-voice-failed' }, 502)
     }
   })
