@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { NButton, NCard, NModal, NUpload, type UploadFileInfo } from 'naive-ui'
-import { LEDGER_BUILTIN_ACCOUNT_ICON_NAMES, LEDGER_DEFAULT_ACCOUNT_ICONS, type LedgerAccountIcon as AccountIcon } from '../../../shared/ledgerProtocol'
+import { LEDGER_BUILTIN_ACCOUNT_ICONS, LEDGER_DEFAULT_ACCOUNT_ICONS, type LedgerAccountIcon as AccountIcon } from '../../../shared/ledgerProtocol'
 import { useLedgerAccountIconPreferences } from '../../composables/useLedgerAccountIconPreferences'
 import { useSettingsIconManagement } from '../../composables/useSettingsIconManagement'
 import { useLedgerStore } from '../../features/ledger/ledgerStore'
@@ -22,7 +22,8 @@ const options: ReadonlyArray<{ value: AccountIcon; label: string }> = [
 ]
 const enabled = (value: AccountIcon) => preferences.availableIcons.value.includes(value)
 const protectedIcons = new Set<AccountIcon>(LEDGER_DEFAULT_ACCOUNT_ICONS)
-const protectedIconNames = new Set([...Object.values(LEDGER_BUILTIN_ACCOUNT_ICON_NAMES), '现金'])
+// Preserve protection for older branded SVGs without locking same-name user uploads for new defaults.
+const protectedIconNames = new Set<string>(['现金', ...LEDGER_BUILTIN_ACCOUNT_ICONS.flatMap((entry) => 'src' in entry ? [entry.name] : [])])
 const isProtected = (icon: AccountIcon) => protectedIcons.has(icon)
   || icon.startsWith('custom_builtin_')
   || (icon.startsWith('custom_') && protectedIconNames.has(preferences.customIconNames.value[icon] ?? ''))

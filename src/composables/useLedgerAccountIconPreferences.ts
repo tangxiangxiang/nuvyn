@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { LEDGER_BUILTIN_ACCOUNT_ICON_NAMES, LEDGER_DEFAULT_ACCOUNT_ICONS } from '../../shared/ledgerProtocol'
+import { LEDGER_BUILTIN_ACCOUNT_ICON_NAMES, LEDGER_DEFAULT_ACCOUNT_ICONS, mergeLedgerAccountIconCatalog } from '../../shared/ledgerProtocol'
 import type { LedgerAccountIcon, LedgerAccountIconConfig } from '../../shared/ledgerProtocol'
 import { getLedgerSettings, patchLedgerSettings } from '../features/ledger/api'
 
@@ -13,17 +13,16 @@ let loadPromise: Promise<void> | null = null
 
 function hydrate(config?: LedgerAccountIconConfig, version?: number): void {
   if (!config) return
-  const configuredNames = new Set(Object.values(config.customIconNames))
-  const missingDefaults = LEDGER_DEFAULT_ACCOUNT_ICONS.filter((icon) => {
-    const builtinName = LEDGER_BUILTIN_ACCOUNT_ICON_NAMES[icon]
-    return !builtinName || !configuredNames.has(builtinName)
-  })
   defaultIcon.value = config.defaultIcon
   const customNames = { ...LEDGER_BUILTIN_ACCOUNT_ICON_NAMES, ...config.customIconNames }
   const accidentalTestIcons = new Set<string>(config.availableIcons.filter((icon) => (
     icon.startsWith('custom_') && customNames[icon] === '测试'
   )))
-  availableIcons.value = [...new Set([...missingDefaults, ...config.availableIcons.filter((icon) => !accidentalTestIcons.has(icon))])]
+  availableIcons.value = mergeLedgerAccountIconCatalog(
+    config.availableIcons.filter((icon) => !accidentalTestIcons.has(icon)),
+    config.archivedIcons ?? [],
+    customNames,
+  )
   archivedIcons.value = [...new Set((config.archivedIcons ?? []).filter((icon) => !availableIcons.value.includes(icon) && !accidentalTestIcons.has(icon)))]
   customIcons.value = Object.fromEntries(Object.entries(config.customIcons).filter(([icon]) => !accidentalTestIcons.has(icon)))
   customIconNames.value = Object.fromEntries(Object.entries(customNames).filter(([icon]) => !accidentalTestIcons.has(icon)))

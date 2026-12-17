@@ -15,29 +15,105 @@ export type LedgerAccountType =
   | 'other'
 
 export type LedgerAccountNature = 'asset' | 'liability'
-export const LEDGER_BUILTIN_ACCOUNT_ICONS = [
+const generalAccountIcons = [
+  { id: 'custom_builtin_savings_card', name: '储蓄卡', glyph: 'Pig' },
+  { id: 'custom_builtin_debit_card', name: '借记卡', glyph: 'Id' },
+  { id: 'custom_builtin_e_wallet', name: '电子钱包', glyph: 'DeviceMobile' },
+  { id: 'custom_builtin_cash_red_packet', name: '现金红包', glyph: 'CashBanknote' },
+  { id: 'custom_builtin_family_card', name: '亲情卡', glyph: 'Users' },
+  { id: 'custom_builtin_gift_card', name: '礼品卡', glyph: 'Gift' },
+  { id: 'custom_builtin_campus_card', name: '校园卡', glyph: 'School' },
+] as const
+
+const brandedAndSpecialAccountIcons = [
   { id: 'custom_builtin_boc', name: '中国银行', src: '/account-icons/boc.svg' },
   { id: 'custom_builtin_icbc', name: '工商银行', src: '/account-icons/icbc.svg' },
-  { id: 'custom_builtin_cmb', name: '招商银行', src: '/account-icons/cmb.svg' },
-  { id: 'custom_builtin_abc', name: '农业银行', src: '/account-icons/abc.svg' },
-  { id: 'custom_builtin_psbc', name: '邮政银行', src: '/account-icons/psbc.svg' },
   { id: 'custom_builtin_ccb', name: '建设银行', src: '/account-icons/ccb.svg' },
+  { id: 'custom_builtin_abc', name: '农业银行', src: '/account-icons/abc.svg' },
+  { id: 'custom_builtin_cmb', name: '招商银行', src: '/account-icons/cmb.svg' },
+  { id: 'custom_builtin_bocom', name: '交通银行', glyph: 'BuildingBank' },
+  { id: 'custom_builtin_psbc', name: '邮政银行', src: '/account-icons/psbc.svg' },
+  { id: 'custom_builtin_citic', name: '中信银行', glyph: 'BuildingBank' },
+  { id: 'custom_builtin_ceb', name: '光大银行', glyph: 'BuildingBank' },
+  { id: 'custom_builtin_cmbc', name: '民生银行', glyph: 'BuildingBank' },
+  { id: 'custom_builtin_spdb', name: '浦发银行', glyph: 'BuildingBank' },
+  { id: 'custom_builtin_cgb', name: '广发银行', glyph: 'BuildingBank' },
+  { id: 'custom_builtin_pingan', name: '平安银行', glyph: 'BuildingBank' },
+  { id: 'custom_builtin_cib', name: '兴业银行', glyph: 'BuildingBank' },
+  { id: 'custom_builtin_hxb', name: '华夏银行', glyph: 'BuildingBank' },
+  { id: 'custom_builtin_bank_of_beijing', name: '北京银行', glyph: 'BuildingBank' },
+  { id: 'custom_builtin_bank_of_shanghai', name: '上海银行', glyph: 'BuildingBank' },
+  { id: 'custom_builtin_bank_of_ningbo', name: '宁波银行', glyph: 'BuildingBank' },
+
   { id: 'custom_builtin_wechat_pay', name: '微信钱包', src: '/account-icons/wechat-pay.svg' },
   { id: 'custom_builtin_alipay', name: '支付宝', src: '/account-icons/alipay.svg' },
   { id: 'custom_builtin_unionpay', name: '云闪付', src: '/account-icons/unionpay.svg' },
+  { id: 'custom_builtin_digital_cny', name: '数字人民币', glyph: 'DeviceMobile' },
+  { id: 'custom_builtin_huabei', name: '花呗', glyph: 'CreditCard' },
+  { id: 'custom_builtin_jiebei', name: '借呗', glyph: 'CreditCard' },
+  { id: 'custom_builtin_baitiao', name: '白条', glyph: 'CreditCard' },
+  { id: 'custom_builtin_yuebao', name: '余额宝', glyph: 'Pig' },
+  { id: 'custom_builtin_tenpay', name: '财付通', glyph: 'Wallet' },
+  { id: 'custom_builtin_paypal', name: 'PayPal', glyph: 'Wallet' },
+
+  { id: 'custom_builtin_jd', name: '京东', glyph: 'ShoppingCart' },
+  { id: 'custom_builtin_taobao', name: '淘宝', glyph: 'ShoppingCart' },
+  { id: 'custom_builtin_pinduoduo', name: '拼多多', glyph: 'ShoppingCart' },
+  { id: 'custom_builtin_xianyu', name: '闲鱼', glyph: 'Package' },
+  { id: 'custom_builtin_suning', name: '苏宁', glyph: 'BuildingStore' },
+  { id: 'custom_builtin_vipshop', name: '唯品会', glyph: 'BuildingStore' },
+  { id: 'custom_builtin_meituan', name: '美团', glyph: 'ToolsKitchen2' },
+  { id: 'custom_builtin_douyin', name: '抖音', glyph: 'DeviceMobile' },
+
+  { id: 'custom_builtin_didi', name: '滴滴', glyph: 'Car' },
+  { id: 'custom_builtin_railway_12306', name: '铁路12306', glyph: 'Train' },
+  { id: 'custom_builtin_etc', name: 'ETC', glyph: 'RoadSign' },
+
+  { id: 'custom_builtin_securities', name: '证券', glyph: 'ChartLine' },
+  { id: 'custom_builtin_fund', name: '基金', glyph: 'ChartPie' },
+  { id: 'custom_builtin_wealth_management', name: '理财', glyph: 'ChartBar' },
+  { id: 'custom_builtin_gold', name: '黄金', glyph: 'Diamond' },
+  { id: 'custom_builtin_housing_fund', name: '公积金', glyph: 'BuildingCommunity' },
+  { id: 'custom_builtin_medical_insurance', name: '医保', glyph: 'FirstAidKit' },
+  { id: 'custom_builtin_social_security', name: '社保', glyph: 'ShieldCheck' },
+  { id: 'custom_builtin_housing_subsidy', name: '住房补贴', glyph: 'Home2' },
+  { id: 'custom_builtin_pension', name: '养老金', glyph: 'Coin' },
 ] as const
+
+export const LEDGER_BUILTIN_ACCOUNT_ICONS = [...generalAccountIcons, ...brandedAndSpecialAccountIcons] as const
 
 export type LedgerBuiltinAccountIcon = typeof LEDGER_BUILTIN_ACCOUNT_ICONS[number]['id']
 export type LedgerAccountIcon = 'wallet' | 'credit_card' | 'cash' | 'building_bank' | 'briefcase' | LedgerBuiltinAccountIcon | `custom_${string}`
 
 export const LEDGER_DEFAULT_ACCOUNT_ICONS: readonly LedgerAccountIcon[] = [
-  'wallet', 'credit_card', 'cash', 'building_bank', 'briefcase',
-  ...LEDGER_BUILTIN_ACCOUNT_ICONS.map(({ id }) => id),
+  'wallet', 'credit_card', generalAccountIcons[0].id, generalAccountIcons[1].id, 'cash', 'building_bank',
+  generalAccountIcons[2].id, 'briefcase', ...generalAccountIcons.slice(3).map(({ id }) => id),
+  ...brandedAndSpecialAccountIcons.map(({ id }) => id),
 ]
 
 export const LEDGER_BUILTIN_ACCOUNT_ICON_NAMES: Readonly<Record<string, string>> = Object.fromEntries(
   LEDGER_BUILTIN_ACCOUNT_ICONS.map(({ id, name }) => [id, name]),
 )
+
+/** Keep locally configured IDs and names while exposing the current catalog without a data migration. */
+export function mergeLedgerAccountIconCatalog(
+  available: readonly LedgerAccountIcon[],
+  archived: readonly LedgerAccountIcon[],
+  names: Readonly<Record<string, string>>,
+): LedgerAccountIcon[] {
+  const availableIds = new Set(available)
+  const archivedIds = new Set(archived)
+  const builtinIds = new Set(LEDGER_DEFAULT_ACCOUNT_ICONS)
+  const customNames = new Set([...available, ...archived]
+    .filter((id) => !builtinIds.has(id))
+    .map((id) => names[id]))
+  const defaults = LEDGER_DEFAULT_ACCOUNT_ICONS.filter((id) => {
+    const name = LEDGER_BUILTIN_ACCOUNT_ICON_NAMES[id]
+    return availableIds.has(id) || (!archivedIds.has(id) && (!name || !customNames.has(name)))
+  })
+  return [...new Set([...defaults, ...available])]
+}
+
 export interface LedgerAccountIconConfig {
   readonly defaultIcon: LedgerAccountIcon
   readonly availableIcons: readonly LedgerAccountIcon[]

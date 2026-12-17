@@ -21,7 +21,7 @@ import type {
   LedgerTransferFeeMode,
   LedgerTransferKind,
 } from '../../shared/ledgerProtocol.js'
-import { LEDGER_BUILTIN_ACCOUNT_ICON_NAMES, LEDGER_DEFAULT_ACCOUNT_ICONS, type LedgerCategorySystemKey } from '../../shared/ledgerProtocol.js'
+import { LEDGER_BUILTIN_ACCOUNT_ICON_NAMES, mergeLedgerAccountIconCatalog, type LedgerCategorySystemKey } from '../../shared/ledgerProtocol.js'
 import {
   assertPositiveMinor,
   assertSafeMinor,
@@ -458,12 +458,7 @@ export function ledgerSettingsFromRow(row: unknown): LedgerSettings {
   const storedAvailableIcons = jsonArray(record.account_icon_available_json, []) as LedgerAccountIcon[]
   const storedArchivedIcons = jsonArray(record.account_icon_archived_json, []) as LedgerAccountIcon[]
   const storedIconNames = jsonRecord(record.account_icon_names_json)
-  const storedNames = new Set(Object.values(storedIconNames))
-  const missingDefaults = LEDGER_DEFAULT_ACCOUNT_ICONS.filter((icon) => {
-    const builtinName = LEDGER_BUILTIN_ACCOUNT_ICON_NAMES[icon]
-    return !builtinName || !storedNames.has(builtinName)
-  })
-  const availableIcons = [...new Set([...missingDefaults, ...storedAvailableIcons])]
+  const availableIcons = mergeLedgerAccountIconCatalog(storedAvailableIcons, storedArchivedIcons, storedIconNames)
   const accountIcons: LedgerAccountIconConfig = {
     defaultIcon: (typeof record.account_icon_default === 'string' ? record.account_icon_default : 'wallet') as LedgerAccountIcon,
     availableIcons,
