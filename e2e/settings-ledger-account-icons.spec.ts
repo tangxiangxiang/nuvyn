@@ -22,17 +22,62 @@ for (const { mode, width, height } of [
     else await settings.getByRole('button', { name: '账本', exact: true }).click()
     await settings.getByRole('button', { name: /^(账户图标|Account icons)$/i }).click()
     const catalog = settings.getByRole('radiogroup', { name: '默认账户图标' })
-    await expect(catalog.getByRole('radio')).toHaveCount(60)
+    await expect(catalog.getByRole('radio')).toHaveCount(80)
     await expect(catalog.getByRole('radio', { name: '交通银行' }).locator('svg')).toBeVisible()
-    await expect(catalog.getByRole('radio', { name: '中国银行' }).locator('img')).toHaveAttribute('src', '/account-icons/boc.svg')
-    await expect.poll(() => catalog.locator('img').evaluateAll((images) =>
-      images.every((img) => (img as HTMLImageElement).naturalWidth > 0),
-    )).toBe(true)
+    await expect(catalog.getByRole('radio', { name: '中国银行' }).locator('svg')).toBeVisible()
+    await expect(catalog.locator('img')).toHaveCount(0)
     expect(await catalog.locator('.settings-ledger-icon-label').evaluateAll((labels) =>
       labels.filter((label) => label.scrollWidth > label.clientWidth + 1).map((label) => label.textContent),
     )).toEqual([])
 
     await settings.screenshot({ path: testInfo.outputPath('account-icon-settings.png'), animations: 'disabled' })
+    await settings.getByRole('button', { name: '编辑', exact: true }).click()
+    const bank = catalog.getByRole('radio', { name: '交通银行' })
+    await bank.click()
+    const editor = page.getByRole('dialog', { name: '编辑图标' })
+    await expect(editor.getByRole('button', { name: '恢复默认' })).toHaveCount(0)
+    const iconUpload = editor.locator('input[type="file"]')
+    const upload = { name: 'fixture.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path fill="#5179aa" d="M3 6h14v8H3z"/><circle fill="white" cx="7" cy="10" r="2"/></svg>',
+    ) }
+    await iconUpload.setInputFiles(upload)
+    await expect.poll(() => editor.locator('img').evaluate((img) => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+    await editor.getByRole('button', { name: '取消' }).click()
+    await expect(bank.locator('img')).toHaveCount(0)
+
+    await bank.click()
+    if (mode === 'light' && width === 1440) {
+      await iconUpload.setInputFiles({
+        ...upload,
+        buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><image href="https://example.invalid/a.png"/></svg>'),
+      })
+      await expect(editor.getByRole('alert')).toContainText('不能包含外部资源')
+      await expect(bank.locator('img')).toHaveCount(0)
+    }
+    await iconUpload.setInputFiles(upload)
+    await expect(editor.locator('img')).toBeVisible()
+    if (mode === 'light' && width === 1440) {
+      await page.route('**/api/ledger/settings', async (route) => {
+        if (route.request().method() === 'PATCH') await route.fulfill({ status: 409, json: { code: 'ledger-version-conflict' } })
+        else await route.continue()
+      })
+      await editor.getByRole('button', { name: '保存' }).click()
+      await expect(editor.getByRole('alert')).toContainText('图标未保存')
+      await expect(bank.locator('img')).toHaveCount(0)
+      await page.unroute('**/api/ledger/settings')
+    }
+    await editor.getByRole('button', { name: '保存' }).click()
+    await expect(editor).toBeHidden()
+    await expect(bank.locator('img')).toHaveAttribute('src', /^data:image\/svg/)
+    await bank.click()
+    await expect(editor.getByRole('button', { name: '恢复默认' })).toBeVisible()
+    await editor.screenshot({ path: testInfo.outputPath('account-icon-editor.png'), animations: 'disabled' })
+    await editor.getByRole('button', { name: '恢复默认' }).click()
+    await expect(editor.locator('img')).toHaveCount(0)
+    await editor.getByRole('button', { name: '保存' }).click()
+    await expect(editor).toBeHidden()
+    await expect(bank.locator('img')).toHaveCount(0)
+    await settings.getByRole('button', { name: '完成', exact: true }).click()
     if (await catalog.evaluate((grid) => grid.scrollHeight > grid.clientHeight + 4)) {
       await catalog.getByRole('radio', { name: '养老金' }).scrollIntoViewIfNeeded()
       await settings.screenshot({ path: testInfo.outputPath('account-icon-settings-scrolled.png'), animations: 'disabled' })
@@ -74,4 +119,34 @@ test('new icon saves for a new account and can be changed without affecting othe
   for (const account of previous) {
     expect(after.find((item) => item.id === account.id)?.icon).toBe(account.icon)
   }
+})
+
+test('a user SVG survives reloading, archiving, and restoring in the existing recycle bin', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  await page.goto('/ledger')
+  await page.getByTestId('account-button').click()
+  await page.getByTestId('account-settings').click()
+  const settings = page.locator('.settings-modal')
+  await settings.getByRole('button', { name: '账本', exact: true }).click()
+  await settings.getByRole('button', { name: /^(账户图标|Account icons)$/i }).click()
+
+  // The former startup cleanup matched this name, even for legitimate uploads.
+  await settings.locator('input[type="file"]').setInputFiles({
+    name: '测试.svg',
+    mimeType: 'image/svg+xml',
+    buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>'),
+  })
+  const icon = settings.getByRole('radio', { name: '测试', exact: true })
+  await expect(icon.locator('img')).toBeVisible()
+  await settings.getByRole('button', { name: '编辑', exact: true }).click()
+  await icon.locator('.settings-ledger-icon-delete').click()
+  await expect(icon).toHaveCount(0)
+  await settings.getByTestId('settings-ledger-account-icons-recycle-bin').click()
+  const recycle = page.getByTestId('settings-ledger-account-icons-recycle-modal')
+  const archived = recycle.getByRole('listitem').filter({ hasText: '测试' })
+  await expect(archived.locator('img')).toBeVisible()
+  await archived.getByRole('button', { name: '恢复', exact: true }).click()
+  await expect(archived).toHaveCount(0)
+  await recycle.getByRole('button', { name: '关闭回收站' }).click()
+  await expect(icon.locator('img')).toBeVisible()
 })

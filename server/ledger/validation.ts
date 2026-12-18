@@ -1,3 +1,5 @@
+import { sanitizeNoteSvg } from '../noteSvg.js'
+import { LEDGER_ACCOUNT_ICON_SVG_MAX_BYTES } from '../../shared/ledgerProtocol.js'
 import {
   assertSupportedLedgerCurrency,
   normalizeLedgerCurrencyCode,
@@ -447,6 +449,28 @@ function parseAccountIconConfig(value: unknown): LedgerAccountIconConfig {
   const customIcons = Object.fromEntries(Object.entries(config.customIcons).filter(([, svg]) => typeof svg === 'string'))
   const customIconNames = Object.fromEntries(Object.entries(config.customIconNames).filter(([, name]) => typeof name === 'string'))
   return { defaultIcon: config.defaultIcon as LedgerAccountIcon, availableIcons: availableIcons as LedgerAccountIcon[], archivedIcons: archivedIcons as LedgerAccountIcon[], customIcons, customIconNames }
+}
+
+/** Preserve untouched legacy uploads byte for byte; enforce the current static SVG rules on every write of new bytes. */
+export function validateAccountIconUploads(
+  config: LedgerAccountIconConfig,
+  previous: LedgerAccountIconConfig,
+): LedgerAccountIconConfig {
+  const registeredIds = new Set([...config.availableIcons, ...config.archivedIcons ?? []])
+  const customIcons = Object.fromEntries(Object.entries(config.customIcons).map(([id, svg]) => {
+    if (Object.hasOwn(previous.customIcons, id) && previous.customIcons[id] === svg) return [id, svg]
+    if (!registeredIds.has(parseAccountIcon({ icon: id })) || Buffer.byteLength(svg) > LEDGER_ACCOUNT_ICON_SVG_MAX_BYTES) {
+      throw ledgerValidationError('Invalid account icon ID or SVG size', { field: 'accountIcons' })
+    }
+    try {
+      const sanitized = sanitizeNoteSvg(Buffer.from(svg))
+      if (sanitized.byteLength > LEDGER_ACCOUNT_ICON_SVG_MAX_BYTES) throw new Error('SVG exceeds size limit')
+      return [id, sanitized.toString('utf8')]
+    } catch {
+      throw ledgerValidationError('Account icon must be a safe static SVG', { field: 'accountIcons' })
+    }
+  }))
+  return { ...config, customIcons }
 }
 
 export interface LedgerAccountPatchRequest {

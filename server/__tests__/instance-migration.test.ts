@@ -30,6 +30,9 @@ import { acquireInstanceWriterOwnership, acquireVaultWriterOwnership } from '../
 import { requirePairingEligibility } from '../migration/pairingEligibility.js'
 import { captureLegacyCheckpointEvidence, captureLegacyEnrollmentEvidence, captureSnapshot } from '../migration/snapshot.js'
 import * as snapshot from '../migration/snapshot.js'
+import { createLedgerRepository } from '../ledger/repository.js'
+import { createLedgerService } from '../ledger/service.js'
+import { parseAccountCreateRequest } from '../ledger/validation.js'
 import { captureResetSourceProof } from '../migration/resetSourceProof.js'
 import { instanceMasterKeyFiles, resolveManagedStorage, servingMasterKeySource } from '../storageLayout.js'
 import { exportPackage, stagePreEnrollmentBackup, stageRestorePackage, verifyPackage, writePreEnrollmentBackup } from '../migration/package.js'
@@ -202,6 +205,40 @@ function allAuthoritativeRows(filename: string) {
 }
 
 describe('Instance Migration Phase 1A', () => {
+  it('round-trips built-in account icon overrides and archived icon resources without changing identities', async () => {
+    const f = await fixture()
+    const icon = 'custom_builtin_bocom'
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>'
+    const db = new Database(f.filename)
+    let saved: ReturnType<ReturnType<typeof createLedgerService>['getSettings']>
+    let before: ReturnType<ReturnType<typeof createLedgerService>['listAccounts']>
+    try {
+      const ledger = createLedgerService(db, createLedgerRepository(db))
+      ledger.createSettings({ baseCurrency: 'CNY', timezone: 'Asia/Shanghai' }, 'fixture-settings')
+      ledger.createAccount(parseAccountCreateRequest({
+        name: 'Migration account', type: 'bank', nature: 'asset', openingBalanceMinor: 0,
+        openingDate: '2026-01-01', currency: 'CNY', icon,
+      }), 'fixture-account')
+      const { accountIcons, version } = ledger.getSettings()
+      saved = ledger.patchSettings({ expectedVersion: version, accountIcons: {
+        ...accountIcons, archivedIcons: ['custom_archived_fixture'], customIcons: { [icon]: svg, custom_archived_fixture: svg },
+      } })
+      before = ledger.listAccounts(true)
+      const report = await scanDataIntegrity({ db, ...f.source, signal })
+      expect(migrationEligibility(report).completeExportAvailable).toBe(true)
+    } finally { db.close() }
+
+    const manifest = await exportPackage({ ...f, password, signal })
+    expect(await verifyPackage(f.output, f.workspace, password, signal)).toEqual(manifest)
+    const restored = await stageRestorePackage(f.output, f.workspace, password, signal, {})
+    const restoredDb = new Database(path.join(restored.directory, 'data', 'nuvyn.db'))
+    try {
+      const ledger = createLedgerService(restoredDb, createLedgerRepository(restoredDb))
+      expect(ledger.getSettings()).toEqual(saved)
+      expect(ledger.listAccounts(true)).toEqual(before)
+    } finally { restoredDb.close() }
+  })
+
   it('exports a verified package without including original-path reset coordination', async () => {
     const f = await fixture()
     const control = path.join(f.source.data, '.nuvyn', 'instance-reset')

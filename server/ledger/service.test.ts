@@ -148,6 +148,46 @@ function transactionFromResult(result: ReturnType<LedgerService['createTransacti
   }
 }
 
+describe('Ledger account icon SVG resources', () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'
+  const replace = (service: LedgerService, customIcons: Record<string, string>) => {
+    const { accountIcons, version } = service.getSettings()
+    return service.patchSettings({ expectedVersion: version, accountIcons: { ...accountIcons, customIcons } })
+  }
+
+  it('updates and resets a shared builtin resource without mutating accounts, IDs or other uploads', () => {
+    const { service, database } = freshService()
+    initialize(service)
+    const icon = 'custom_builtin_bocom'
+    const account = createAccount(service, 'shared-a', { icon })
+    const other = createAccount(service, 'shared-b', { icon })
+    const unrelated = createAccount(service, 'custom-a', { icon: 'custom_old' })
+    const legacySvg = '<svg viewBox="0 0 10 10"><circle r="2"/></svg>'
+    database.db.prepare('UPDATE ledger_settings SET account_icon_custom_json = ?')
+      .run(JSON.stringify({ custom_old: legacySvg }))
+    const before = service.listAccounts(true)
+    expect(replace(service, { custom_old: legacySvg, [icon]: svg }).accountIcons?.customIcons[icon]).toContain('<rect')
+    expect(replace(service, { custom_old: legacySvg, [icon]: svg.replace('<rect', '<rect fill="red"') }).accountIcons?.customIcons[icon]).toContain('fill="red"')
+    expect(replace(service, { custom_old: legacySvg }).accountIcons?.customIcons).toEqual({ custom_old: legacySvg })
+    expect(service.listAccounts(true)).toEqual(before)
+    expect(before.map(({ id }) => id)).toEqual(expect.arrayContaining([account.id, other.id, unrelated.id]))
+    expectLedgerError(() => replace(service, {}), 'ledger-validation-failed')
+    expect(service.getSettings().accountIcons?.customIcons).toEqual({ custom_old: legacySvg })
+  })
+
+  it.each([
+    '<svg xmlns="http://www.w3.org/2000/svg"><script>bad</script></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://example.invalid/image.png"/></svg>',
+    'oversize',
+  ])('atomically rejects invalid replacement bytes', (invalid) => {
+    const { service } = freshService()
+    initialize(service)
+    const previous = replace(service, { wallet: svg })
+    expectLedgerError(() => replace(service, { wallet: invalid === 'oversize' ? 'x'.repeat(256 * 1024 + 1) : invalid }), 'ledger-validation-failed')
+    expect(service.getSettings()).toEqual(previous)
+  })
+})
+
 describe('Ledger Settings and default Category service', () => {
   it('initializes Settings and seeds the exact ordered V3 catalog once', () => {
     const { service } = freshService()

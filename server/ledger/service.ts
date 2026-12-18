@@ -8,6 +8,7 @@ import { normalizeLedgerCategoryName } from '../../shared/ledgerNormalization.js
 import type {
   LedgerAccountCreateRequest,
   LedgerAccountDto,
+  LedgerAccountIcon,
   LedgerAccountNature,
   LedgerAccountType,
   LedgerAdjustmentAppliedDto,
@@ -64,6 +65,7 @@ import {
   parseExpectedVersion,
   parseExpectedVersionCommand,
   parseSettingsPatchRequest,
+  validateAccountIconUploads,
   parseTransactionRecoveryCommand,
   parseTransactionPatchRequest,
   type LedgerAccountPatchRequest,
@@ -649,11 +651,29 @@ export function createLedgerService(
       const patch = parseSettingsPatchRequest(value)
       assertExpectedVersion(settings.version, patch.expectedVersion)
 
+      const accountIcons = patch.accountIcons && validateAccountIconUploads(patch.accountIcons, settings.accountIcons)
+      if (accountIcons) {
+        const removedCustomIds = new Set(Object.keys(settings.accountIcons.customIcons).filter((id) =>
+          !LEDGER_DEFAULT_ACCOUNT_ICONS.includes(id as LedgerAccountIcon) && !Object.hasOwn(accountIcons.customIcons, id),
+        ))
+        if (removedCustomIds.size > 0 && [
+          ...repository.listAccounts({ includeArchived: true }),
+          ...repository.listCategories({ includeArchived: true }),
+        ].some((item) => item.icon && removedCustomIds.has(item.icon))) {
+          throw ledgerValidationError('Account icon is still in use', { field: 'accountIcons' })
+        }
+        // Archived defaults are retained as tombstones unless intentionally restored.
+        const visible = new Set([...accountIcons.availableIcons, ...accountIcons.archivedIcons ?? []])
+        if (settings.accountIcons.archivedIcons?.some((id) => LEDGER_DEFAULT_ACCOUNT_ICONS.includes(id) && !visible.has(id))) {
+          throw ledgerValidationError('Archived default account icons must be retained', { field: 'accountIcons' })
+        }
+      }
+
       const updated: LedgerSettings = {
         ...settings,
         ...(patch.baseCurrency === undefined ? {} : { baseCurrency: patch.baseCurrency }),
         ...(patch.timezone === undefined ? {} : { timezone: patch.timezone }),
-        ...(patch.accountIcons === undefined ? {} : { accountIcons: patch.accountIcons }),
+        ...(accountIcons === undefined ? {} : { accountIcons }),
         version: nextVersion(settings.version),
         updatedAt: generatedTimestamp(now),
       }

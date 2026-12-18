@@ -1,17 +1,22 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { NIcon } from 'naive-ui'
 import { Apple, Barbell, Book, Bottle, Briefcase, BuildingBank, BuildingCommunity, BuildingStore, Car, Cash, CashBanknote, ChargingPile, ChartBar, ChartLine, ChartPie, CirclePlus, Coin, CreditCard, Cup, DeviceGamepad, DeviceMobile, Devices, Diamond, Dots, Droplet, FileInvoice, FirstAidKit, Gift, Home, Home2, Id, Leaf, Luggage, Package, Paw, Percentage, Pig, Receipt, ReceiptRefund, ReceiptTax, RoadSign, School, ShieldCheck, Shirt, ShoppingCart, SteeringWheel, Ticket, ToiletPaper, Tool, ToolsKitchen2, Train, Trophy, Users, Wallet } from '@vicons/tabler'
 import type { LedgerAccountIcon as AccountIcon, LedgerBuiltinCategoryIcon } from '../../../shared/ledgerProtocol'
 import { LEDGER_BUILTIN_ACCOUNT_ICONS } from '../../../shared/ledgerProtocol'
 import { useLedgerAccountIconPreferences } from '../../composables/useLedgerAccountIconPreferences'
 
-const props = withDefaults(defineProps<{ icon?: AccountIcon; size?: number }>(), { icon: 'wallet', size: 17 })
+const props = withDefaults(defineProps<{ icon?: AccountIcon; size?: number; previewSvg?: string | null }>(), { icon: 'wallet', size: 17 })
 const preferences = useLedgerAccountIconPreferences()
 type AccountIconEntry = typeof LEDGER_BUILTIN_ACCOUNT_ICONS[number]
 const builtinIcons = new Map<AccountIcon, AccountIconEntry>(LEDGER_BUILTIN_ACCOUNT_ICONS.map((entry) => [entry.id, entry]))
 const builtinIcon = computed(() => builtinIcons.get(props.icon))
-const builtinAccountGlyphs = { BuildingBank, BuildingCommunity, BuildingStore, Car, CashBanknote, ChartBar, ChartLine, ChartPie, Coin, CreditCard, DeviceMobile, Diamond, FirstAidKit, Gift, Home2, Id, Package, Pig, RoadSign, School, ShieldCheck, ShoppingCart, ToolsKitchen2, Train, Users, Wallet } satisfies Record<Extract<AccountIconEntry, { glyph: string }>['glyph'], typeof Wallet>
+const builtinAccountGlyphs = { BuildingBank, BuildingCommunity, Car, CashBanknote, ChartBar, ChartLine, ChartPie, Coin, CreditCard, DeviceMobile, Diamond, FirstAidKit, Gift, Home2, Id, Pig, RoadSign, School, ShieldCheck, ShoppingCart, ToolsKitchen2, Train, Users, Wallet } satisfies Record<Extract<AccountIconEntry, { glyph: string }>['glyph'], typeof Wallet>
+const failedSrc = ref('')
+const customSrc = computed(() => {
+  const svg = props.previewSvg === undefined ? preferences.getCustomIcon(props.icon) : props.previewSvg
+  return svg ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` : ''
+})
 const builtinCategoryIcons = {
   custom_builtin_category_expense_food: ToolsKitchen2,
   custom_builtin_category_expense_transport: Car,
@@ -72,11 +77,10 @@ function builtinCategoryIcon(icon: AccountIcon) {
 </script>
 
 <template>
-  <img v-if="builtinIcon && 'src' in builtinIcon" class="ledger-custom-account-icon" :src="builtinIcon.src" :width="size" :height="size" alt="" aria-hidden="true">
-  <NIcon v-else-if="builtinIcon && 'glyph' in builtinIcon" :size="size" aria-hidden="true">
+  <img v-if="customSrc && customSrc !== failedSrc" :key="customSrc" class="ledger-custom-account-icon" :src="customSrc" @error="failedSrc = ($event.currentTarget as HTMLImageElement).getAttribute('src') ?? ''" :width="size" :height="size" alt="" aria-hidden="true">
+  <NIcon v-else-if="builtinIcon" :size="size" aria-hidden="true">
     <component :is="builtinAccountGlyphs[builtinIcon.glyph]" />
   </NIcon>
-  <img v-else-if="props.icon?.startsWith('custom_') && preferences.getCustomIcon(props.icon)" class="ledger-custom-account-icon" :src="`data:image/svg+xml;charset=utf-8,${encodeURIComponent(preferences.getCustomIcon(props.icon)!)}`" :width="size" :height="size" alt="" aria-hidden="true">
   <NIcon v-else :size="size" aria-hidden="true">
     <component :is="builtinCategoryIcon(props.icon)" v-if="builtinCategoryIcon(props.icon)" />
     <Wallet v-else-if="icon === 'wallet'" />

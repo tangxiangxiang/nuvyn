@@ -15,40 +15,17 @@ function hydrate(config?: LedgerAccountIconConfig, version?: number): void {
   if (!config) return
   defaultIcon.value = config.defaultIcon
   const customNames = { ...LEDGER_BUILTIN_ACCOUNT_ICON_NAMES, ...config.customIconNames }
-  const accidentalTestIcons = new Set<string>(config.availableIcons.filter((icon) => (
-    icon.startsWith('custom_') && customNames[icon] === '测试'
-  )))
-  availableIcons.value = mergeLedgerAccountIconCatalog(
-    config.availableIcons.filter((icon) => !accidentalTestIcons.has(icon)),
-    config.archivedIcons ?? [],
-    customNames,
-  )
-  archivedIcons.value = [...new Set((config.archivedIcons ?? []).filter((icon) => !availableIcons.value.includes(icon) && !accidentalTestIcons.has(icon)))]
-  customIcons.value = Object.fromEntries(Object.entries(config.customIcons).filter(([icon]) => !accidentalTestIcons.has(icon)))
-  customIconNames.value = Object.fromEntries(Object.entries(customNames).filter(([icon]) => !accidentalTestIcons.has(icon)))
+  availableIcons.value = mergeLedgerAccountIconCatalog(config.availableIcons, config.archivedIcons ?? [], customNames)
+  archivedIcons.value = [...new Set(config.archivedIcons ?? [])]
+  customIcons.value = { ...config.customIcons }
+  customIconNames.value = customNames
   if (version !== undefined) settingsVersion.value = version
 }
 
 async function loadSettings(): Promise<void> {
   const settings = await getLedgerSettings()
   if (settings === null) return
-  const configuredIcons = settings.accountIcons
-  const accidentalTestIcons = configuredIcons?.availableIcons.filter((icon) => (
-    icon.startsWith('custom_') && configuredIcons.customIconNames[icon] === '测试'
-  )) ?? []
   hydrate(settings.accountIcons, settings.version)
-
-  // Remove the accidental test icon created by the earlier category-upload
-  // implementation. The exact label keeps this cleanup limited to that
-  // mistaken entry and leaves all other user-defined account icons intact.
-  if (accidentalTestIcons.length > 0) {
-    accidentalTestIcons.forEach((icon) => {
-      removeIcon(icon)
-      deleteIcon(icon)
-    })
-    await persist()
-  }
-
 }
 
 function load(): Promise<void> {
@@ -59,55 +36,63 @@ function load(): Promise<void> {
   return loadPromise
 }
 
-async function persist(): Promise<void> {
-  if (settingsVersion.value === null) return
+async function persist(changes?: Partial<LedgerAccountIconConfig>, expectedVersion = settingsVersion.value): Promise<void> {
+  if (expectedVersion === null || expectedVersion !== settingsVersion.value) {
+    throw new Error('Account icon settings changed')
+  }
   const settings = await patchLedgerSettings({
-    expectedVersion: settingsVersion.value,
-    accountIcons: { defaultIcon: defaultIcon.value, availableIcons: availableIcons.value, archivedIcons: archivedIcons.value, customIcons: customIcons.value, customIconNames: customIconNames.value },
+    expectedVersion,
+    accountIcons: { defaultIcon: defaultIcon.value, availableIcons: availableIcons.value, archivedIcons: archivedIcons.value, customIcons: customIcons.value, customIconNames: customIconNames.value, ...changes },
   })
   hydrate(settings.accountIcons, settings.version)
 }
 
-function addIcon(icon: LedgerAccountIcon): void {
-  if (!availableIcons.value.includes(icon)) availableIcons.value = [...availableIcons.value, icon]
+async function saveIcon(icon: LedgerAccountIcon, svg: string | null, name: string | undefined, version: number | null): Promise<void> {
+  if (!availableIcons.value.includes(icon)) throw new Error('Account icon is not available')
+  const icons = { ...customIcons.value }
+  if (svg === null) delete icons[icon]
+  else icons[icon] = svg
+  await persist({
+    customIcons: icons,
+    ...(name === undefined ? {} : { customIconNames: { ...customIconNames.value, [icon]: name } }),
+  }, version)
 }
 
-function removeIcon(icon: LedgerAccountIcon): void {
+async function removeIcon(icon: LedgerAccountIcon): Promise<void> {
   if (!icon.startsWith('custom_') || icon.startsWith('custom_builtin_')) return
-  if (defaultIcon.value === icon) return
-  if (availableIcons.value.length <= 1) return
-  availableIcons.value = availableIcons.value.filter((item) => item !== icon)
-  if (icon.startsWith('custom_')) archivedIcons.value = [...new Set([...archivedIcons.value, icon])]
+  if (defaultIcon.value === icon || availableIcons.value.length <= 1) return
+  await persist({
+    availableIcons: availableIcons.value.filter((item) => item !== icon),
+    archivedIcons: [...new Set([...archivedIcons.value, icon])],
+  })
 }
 
-function restoreIcon(icon: LedgerAccountIcon): void {
+async function restoreIcon(icon: LedgerAccountIcon): Promise<void> {
   if (!archivedIcons.value.includes(icon)) return
-  archivedIcons.value = archivedIcons.value.filter((item) => item !== icon)
-  availableIcons.value = [...availableIcons.value, icon]
+  await persist({
+    archivedIcons: archivedIcons.value.filter((item) => item !== icon),
+    availableIcons: [...availableIcons.value, icon],
+  })
 }
 
-function deleteIcon(icon: LedgerAccountIcon): void {
-  if (!archivedIcons.value.includes(icon) || !icon.startsWith('custom_')) return
-  archivedIcons.value = archivedIcons.value.filter((item) => item !== icon)
+async function deleteIcon(icon: LedgerAccountIcon): Promise<void> {
+  if (!archivedIcons.value.includes(icon) || !icon.startsWith('custom_') || icon.startsWith('custom_builtin_')) return
   const { [icon]: _removed, ...remainingNames } = customIconNames.value
-  customIconNames.value = remainingNames
   const { [icon]: _removedSvg, ...remainingIcons } = customIcons.value
-  customIcons.value = remainingIcons
+  await persist({
+    archivedIcons: archivedIcons.value.filter((item) => item !== icon),
+    customIconNames: remainingNames,
+    customIcons: remainingIcons,
+  })
 }
 
-function addCustomIcon(svg: string, name = '自定义图标'): LedgerAccountIcon {
-  const id = `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
-  customIcons.value = { ...customIcons.value, [id]: svg }
-  customIconNames.value = { ...customIconNames.value, [id]: name.trim() || '自定义图标' }
-  addIcon(id as LedgerAccountIcon)
-  return id as LedgerAccountIcon
-}
-
-function renameCustomIcon(icon: LedgerAccountIcon, name: string): void {
-  if (!icon.startsWith('custom_') || icon.startsWith('custom_builtin_')) return
-  const nextName = name.trim()
-  if (!nextName) return
-  customIconNames.value = { ...customIconNames.value, [icon]: nextName }
+async function addCustomIcon(svg: string, name: string): Promise<void> {
+  const id = `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}` as const
+  await persist({
+    availableIcons: [...availableIcons.value, id],
+    customIcons: { ...customIcons.value, [id]: svg },
+    customIconNames: { ...customIconNames.value, [id]: name.trim() || '自定义图标' },
+  })
 }
 
 function getCustomIcon(icon: LedgerAccountIcon): string | undefined {
@@ -116,5 +101,5 @@ function getCustomIcon(icon: LedgerAccountIcon): string | undefined {
 
 export function useLedgerAccountIconPreferences() {
   void load().catch(() => undefined)
-  return { defaultIcon, availableIcons, archivedIcons, customIcons, customIconNames, addIcon, removeIcon, restoreIcon, deleteIcon, addCustomIcon, renameCustomIcon, getCustomIcon, hydrate, load, persist }
+  return { defaultIcon, availableIcons, archivedIcons, customIcons, customIconNames, removeIcon, restoreIcon, deleteIcon, addCustomIcon, saveIcon, settingsVersion, getCustomIcon, hydrate, load, persist }
 }

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { NButton, NCard, NModal, NUpload, type UploadFileInfo } from 'naive-ui'
-import { LEDGER_BUILTIN_ACCOUNT_ICONS, LEDGER_DEFAULT_ACCOUNT_ICONS, type LedgerAccountIcon as AccountIcon } from '../../../shared/ledgerProtocol'
+import { NButton, NCard, NInput, NModal, NUpload, type UploadFileInfo } from 'naive-ui'
+import { LEDGER_ACCOUNT_ICON_SVG_MAX_BYTES, LEDGER_DEFAULT_ACCOUNT_ICONS, type LedgerAccountIcon as AccountIcon } from '../../../shared/ledgerProtocol'
+import { sanitizeStaticNoteSvg } from '../../../shared/noteSvg'
 import { useLedgerAccountIconPreferences } from '../../composables/useLedgerAccountIconPreferences'
 import { useSettingsIconManagement } from '../../composables/useSettingsIconManagement'
 import { useLedgerStore } from '../../features/ledger/ledgerStore'
@@ -22,11 +23,7 @@ const options: ReadonlyArray<{ value: AccountIcon; label: string }> = [
 ]
 const enabled = (value: AccountIcon) => preferences.availableIcons.value.includes(value)
 const protectedIcons = new Set<AccountIcon>(LEDGER_DEFAULT_ACCOUNT_ICONS)
-// Preserve protection for older branded SVGs without locking same-name user uploads for new defaults.
-const protectedIconNames = new Set<string>(['现金', ...LEDGER_BUILTIN_ACCOUNT_ICONS.flatMap((entry) => 'src' in entry ? [entry.name] : [])])
-const isProtected = (icon: AccountIcon) => protectedIcons.has(icon)
-  || icon.startsWith('custom_builtin_')
-  || (icon.startsWith('custom_') && protectedIconNames.has(preferences.customIconNames.value[icon] ?? ''))
+const isProtected = (icon: AccountIcon) => protectedIcons.has(icon) || icon.startsWith('custom_builtin_')
 const hasMultipleIcons = computed(() => preferences.availableIcons.value.length > 1)
 const usedIcons = computed(() => new Set([
   ...ledgerStore.accounts.value.map((account) => account.icon ?? 'wallet'),
@@ -45,48 +42,107 @@ const allOptions = computed(() => preferences.availableIcons.value.map((value, i
 })))
 const archivedOptions = computed(() => preferences.archivedIcons.value.map((value, index) => ({
   value,
-  label: preferences.customIconNames.value[value] || `自定义图标 ${index + 1}`,
+  label: preferences.customIconNames.value[value] || builtinLabels[value] || `自定义图标 ${index + 1}`,
 })))
 const uploadError = ref('')
 const showRecycleBin = ref(false)
 const iconActionId = ref<AccountIcon | null>(null)
-const { managing, editingId: editingIcon, editingName, startHold, cancelHold, enterManaging, startRename: beginRename, cancelRename, stopManaging } = useSettingsIconManagement<AccountIcon>()
-let lastUploadedSvg = ''
+const { managing, startHold, cancelHold, enterManaging, stopManaging } = useSettingsIconManagement<AccountIcon>()
+const edit = ref<{ id: AccountIcon; label: string; version: number | null } | null>(null)
+const editName = ref('')
+const editSvg = ref<string | null>(null)
+const editError = ref('')
+const editSaving = ref(false)
+const editReading = ref(false)
+let uploadRequest = 0
+const editCanRestore = computed(() => edit.value !== null && isProtected(edit.value.id)
+  && !!preferences.getCustomIcon(edit.value.id) && editSvg.value !== null)
 
 onMounted(() => {
   void ledgerStore.bootstrap()
 })
 
-async function addSvgFile(file: UploadFileInfo): Promise<void> {
-  uploadError.value = ''
-  const rawFile = file.file
-  if (!rawFile) {
-    uploadError.value = '无法读取所选文件。'
-    return
+async function readSvg(file: UploadFileInfo): Promise<string> {
+  const raw = file.file
+  if (!raw || !raw.name.toLowerCase().endsWith('.svg')) throw new Error('请选择有效的 SVG 文件。')
+  if (raw.size > LEDGER_ACCOUNT_ICON_SVG_MAX_BYTES) throw new Error('SVG 文件不能超过 256 KB。')
+  try {
+    const svg = sanitizeStaticNoteSvg(new Uint8Array(await raw.arrayBuffer()))
+    if (svg.byteLength > LEDGER_ACCOUNT_ICON_SVG_MAX_BYTES) throw new Error()
+    return new TextDecoder().decode(svg)
+  } catch {
+    throw new Error('请选择有效的静态 SVG，不能包含外部资源。')
   }
-  const source = rawFile.name.toLowerCase().endsWith('.svg') && rawFile.size <= 256 * 1024
-    ? await rawFile.text()
-    : ''
-  const svgStart = source.search(/<svg(?:\s|>)/i)
-  const prefix = svgStart >= 0 ? source.slice(0, svgStart) : source
-  const validPrefix = /^(?:\uFEFF|\s|<\?xml[\s\S]*?\?>|<!DOCTYPE[\s\S]*?>|<!--[\s\S]*?-->)*$/i.test(prefix)
-  if (svgStart < 0 || !validPrefix) {
-    uploadError.value = rawFile.size > 256 * 1024 ? 'SVG 文件不能超过 256 KB。' : '请选择有效的 SVG 文件。'
-    return
-  }
-  if (source === lastUploadedSvg) return
-  lastUploadedSvg = source
-  const name = rawFile.name.replace(/\.svg$/i, '').trim()
-  preferences.addCustomIcon(source, name)
-  await preferences.persist()
 }
 
-function finishRename(): void {
-  if (editingIcon.value !== null) {
-    preferences.renameCustomIcon(editingIcon.value, editingName.value)
-    void preferences.persist()
+async function addSvgFile({ file }: { file: UploadFileInfo }): Promise<void> {
+  uploadError.value = ''
+  try {
+    const svg = await readSvg(file)
+    await preferences.addCustomIcon(svg, file.name.replace(/\.svg$/i, ''))
+  } catch (error) {
+    uploadError.value = error instanceof Error ? error.message : '图标未保存，请重试。'
   }
-  cancelRename()
+}
+
+function activateIcon(option: { value: AccountIcon; label: string }): void {
+  cancelHold()
+  if (managing.value) {
+    openEdit(option)
+  } else if (preferences.defaultIcon.value !== option.value) {
+    void preferences.persist({ defaultIcon: option.value }).catch(() => {
+      uploadError.value = '默认图标未保存，请重试。'
+    })
+  }
+}
+
+function openEdit(option: { value: AccountIcon; label: string }): void {
+  editName.value = option.label
+  editSvg.value = preferences.getCustomIcon(option.value) ?? null
+  editError.value = ''
+  edit.value = { id: option.value, label: option.label, version: preferences.settingsVersion.value }
+}
+
+function closeEdit(): void {
+  if (editSaving.value) return
+  uploadRequest++
+  editReading.value = false
+  edit.value = null
+  editSvg.value = null
+}
+
+async function changeEditSvg({ file }: { file: UploadFileInfo }): Promise<void> {
+  const request = ++uploadRequest
+  editReading.value = true
+  editError.value = ''
+  try {
+    const svg = await readSvg(file)
+    if (request === uploadRequest && edit.value) editSvg.value = svg
+  } catch (error) {
+    if (request === uploadRequest && edit.value) editError.value = (error as Error).message
+  } finally {
+    if (request === uploadRequest) editReading.value = false
+  }
+}
+
+async function saveEdit(): Promise<void> {
+  const target = edit.value
+  if (!target || editSaving.value || editReading.value) return
+  uploadRequest++
+  const name = isProtected(target.id) ? undefined : editName.value.trim()
+  if (name === '') return
+  editSaving.value = true
+  editError.value = ''
+  try {
+    await preferences.saveIcon(target.id, editSvg.value, name, target.version)
+    editSaving.value = false
+    closeEdit()
+  } catch {
+    editError.value = '图标未保存。请重新打开编辑窗口后重试。'
+    await preferences.load().catch(() => undefined)
+  } finally {
+    editSaving.value = false
+  }
 }
 
 async function permanentlyDeleteIcon(option: { value: AccountIcon; label: string }): Promise<void> {
@@ -99,8 +155,7 @@ async function permanentlyDeleteIcon(option: { value: AccountIcon; label: string
   if (!confirmed) return
   iconActionId.value = option.value
   try {
-    preferences.deleteIcon(option.value)
-    await preferences.persist()
+    await preferences.deleteIcon(option.value)
     toast.success('图标已永久删除')
   } catch {
     uploadError.value = '图标没有删除，请稍后重试。'
@@ -113,8 +168,7 @@ async function restoreArchivedIcon(option: { value: AccountIcon }): Promise<void
   if (iconActionId.value !== null) return
   iconActionId.value = option.value
   try {
-    preferences.restoreIcon(option.value)
-    await preferences.persist()
+    await preferences.restoreIcon(option.value)
     toast.success('图标已恢复')
   } catch {
     uploadError.value = '图标没有恢复，请稍后重试。'
@@ -123,14 +177,6 @@ async function restoreArchivedIcon(option: { value: AccountIcon }): Promise<void
   }
 }
 
-async function onBeforeUpload({ file }: { file: UploadFileInfo }): Promise<boolean> {
-  await addSvgFile(file)
-  return false
-}
-
-async function onFileChange({ file }: { file: UploadFileInfo }): Promise<void> {
-  await addSvgFile(file)
-}
 </script>
 
 <template>
@@ -142,7 +188,8 @@ async function onFileChange({ file }: { file: UploadFileInfo }): Promise<void> {
       </div>
       <div class="settings-section-actions">
         <NButton data-testid="settings-ledger-account-icons-recycle-bin" size="small" secondary @click="showRecycleBin = true">回收站 {{ archivedOptions.length }}</NButton>
-        <NUpload accept=".svg,image/svg+xml" :show-file-list="false" :default-upload="false" @before-upload="onBeforeUpload" @change="onFileChange">
+        <NButton size="small" secondary @click="managing ? stopManaging() : enterManaging()">{{ managing ? '完成' : '编辑' }}</NButton>
+        <NUpload accept=".svg,image/svg+xml" :show-file-list="false" :default-upload="false" @change="addSvgFile">
           <NButton type="primary" size="small">＋ 添加图标</NButton>
         </NUpload>
         <span v-if="uploadError" class="settings-ledger-icon-upload-error" role="alert">{{ uploadError }}</span>
@@ -152,29 +199,37 @@ async function onFileChange({ file }: { file: UploadFileInfo }): Promise<void> {
       <div class="settings-card settings-ledger-icon-card">
         <h4 class="settings-card-title">账户图标</h4>
         <div class="settings-ledger-icon-options ledger-scroll-area" role="radiogroup" aria-label="默认账户图标" @click.self="stopManaging">
-          <button v-for="option in allOptions" v-show="enabled(option.value)" :key="option.value" type="button" class="settings-ledger-icon-option" :class="{ managing, 'is-system': isProtected(option.value) }" :aria-label="option.label" :aria-checked="preferences.defaultIcon.value === option.value" role="radio" @pointerdown="startHold" @pointerup="cancelHold" @pointerleave="cancelHold" @pointercancel="cancelHold" @contextmenu.prevent="enterManaging" @click="cancelHold(); preferences.defaultIcon.value = option.value; void preferences.persist()">
+          <button v-for="option in allOptions" v-show="enabled(option.value)" :key="option.value" type="button" class="settings-ledger-icon-option" :class="{ 'is-system': isProtected(option.value) }" :aria-label="option.label" :aria-checked="preferences.defaultIcon.value === option.value" role="radio" @pointerdown="startHold" @pointerup="cancelHold" @pointerleave="cancelHold" @pointercancel="cancelHold" @contextmenu.prevent="enterManaging" @click="activateIcon(option)">
             <span class="settings-ledger-icon-glyph" aria-hidden="true">
               <LedgerAccountIcon :icon="option.value" :size="20" />
             </span>
-            <input
-              v-if="managing && editingIcon === option.value && option.value.startsWith('custom_') && !isProtected(option.value)"
-              v-model="editingName"
-              class="settings-ledger-icon-name-input"
-              aria-label="图标名称"
-              autofocus
-              @click.stop
-              @pointerdown.stop
-              @keydown.enter.prevent="finishRename"
-              @keydown.esc.prevent="editingIcon = null"
-              @blur="finishRename"
-            >
-            <span v-else class="settings-ledger-icon-label" @dblclick.stop="beginRename(option.value, option.label, option.value.startsWith('custom_') && !isProtected(option.value))">{{ option.label }}</span>
-            <span v-if="managing && canDelete(option.value)" class="settings-ledger-icon-delete" aria-hidden="true" @click.stop="preferences.removeIcon(option.value); void preferences.persist()">×</span>
+            <span class="settings-ledger-icon-label" :title="option.label">{{ option.label }}</span>
+            <span v-if="managing && canDelete(option.value)" class="settings-ledger-icon-delete" aria-hidden="true" @click.stop="void preferences.removeIcon(option.value).catch(() => uploadError = '图标未移入回收站，请重试。')">×</span>
           </button>
         </div>
       </div>
     </div>
   </section>
+
+  <NModal :show="edit !== null" :z-index="10000" :mask-closable="!editSaving" :close-on-esc="!editSaving" @update:show="(show) => { if (!show) closeEdit() }">
+    <NCard v-if="edit" class="settings-ledger-icon-edit-modal" role="dialog" aria-modal="true" aria-label="编辑图标" :title="edit.label">
+      <div class="settings-ledger-icon-preview">
+        <LedgerAccountIcon :icon="edit.id" :preview-svg="editSvg" :size="32" />
+        <NUpload accept=".svg,image/svg+xml" :show-file-list="false" :default-upload="false" :disabled="editSaving" @change="changeEditSvg">
+          <NButton size="small">更换图标</NButton>
+        </NUpload>
+        <NButton v-if="editCanRestore" size="small" quaternary :disabled="editSaving" @click="uploadRequest++; editReading = false; editSvg = null; editError = ''">恢复默认</NButton>
+      </div>
+      <NInput v-if="!isProtected(edit.id)" v-model:value="editName" aria-label="图标名称" :disabled="editSaving" />
+      <span v-if="editError" class="settings-ledger-icon-upload-error" role="alert">{{ editError }}</span>
+      <template #footer>
+        <div class="settings-ledger-icon-edit-actions">
+          <NButton size="small" :disabled="editSaving" @click="closeEdit">取消</NButton>
+          <NButton size="small" type="primary" :loading="editSaving" :disabled="editReading || !editName.trim()" @click="saveEdit">保存</NButton>
+        </div>
+      </template>
+    </NCard>
+  </NModal>
 
   <NModal v-model:show="showRecycleBin" :z-index="10000" :mask-closable="true" :auto-focus="false">
     <NCard class="settings-ledger-icon-recycle-modal" data-testid="settings-ledger-account-icons-recycle-modal" :bordered="false" size="small" role="dialog" aria-modal="true" aria-labelledby="settings-ledger-icon-recycle-title">
@@ -192,7 +247,7 @@ async function onFileChange({ file }: { file: UploadFileInfo }): Promise<void> {
             <span class="settings-ledger-icon-label" :title="option.label">{{ option.label }}</span>
             <span class="settings-ledger-icon-recycle-actions">
               <NButton class="settings-ledger-icon-recycle-action" attr-type="button" size="small" :bordered="false" :disabled="iconActionId !== null" @click="restoreArchivedIcon(option)">恢复</NButton>
-              <NButton class="settings-ledger-icon-recycle-action settings-ledger-icon-recycle-danger" attr-type="button" type="error" secondary size="small" :disabled="iconActionId !== null" @click="permanentlyDeleteIcon(option)">永久删除</NButton>
+              <NButton v-if="!isProtected(option.value)" class="settings-ledger-icon-recycle-action settings-ledger-icon-recycle-danger" attr-type="button" type="error" secondary size="small" :disabled="iconActionId !== null" @click="permanentlyDeleteIcon(option)">永久删除</NButton>
             </span>
           </div>
         </div>
@@ -207,15 +262,14 @@ async function onFileChange({ file }: { file: UploadFileInfo }): Promise<void> {
 .settings-section-body { flex: 1 1 auto; min-height: 0; }
 .settings-ledger-icon-card { display: flex; flex-direction: column; height: 100%; box-sizing: border-box; }
 .settings-ledger-icon-options { display: grid; flex: 1 1 auto; grid-template-columns: repeat(5, minmax(0, 1fr)); align-content: start; gap: 10px; height: 70%; min-height: 0; box-sizing: border-box; overflow-y: auto; padding: 8px 10px 8px 2px; }
-.settings-ledger-icon-file { display: none; }
+.settings-ledger-icon-edit-modal { width: min(400px, calc(100vw - 32px)); }
+.settings-ledger-icon-preview { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 8px; }
+.settings-ledger-icon-preview :deep(.n-upload) { width: auto; }
+.settings-ledger-icon-edit-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .settings-ledger-icon-option { position: relative; display: inline-flex; width: 100%; min-width: 0; min-height: 40px; box-sizing: border-box; align-items: center; justify-content: flex-start; gap: 7px; padding: 6px 12px; overflow: visible; border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text-muted); cursor: pointer; font: inherit; text-align: left; transform-origin: 50% 55%; }
 .settings-ledger-icon-option.is-system { border-color: color-mix(in srgb, var(--accent) 24%, var(--border)); }
 .settings-ledger-icon-glyph { display: grid; width: 22px; height: 22px; flex: 0 0 22px; place-items: center; }
 .settings-ledger-icon-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.settings-ledger-icon-option.managing { animation: settings-ledger-icon-wiggle 180ms ease-in-out infinite alternate; }
-.settings-ledger-icon-option.managing:nth-child(2n) { animation-delay: -90ms; animation-direction: alternate-reverse; }
-.settings-ledger-icon-option.managing:nth-child(3n) { animation-delay: -45ms; animation-duration: 200ms; }
-.settings-ledger-icon-name-input { width: 8em; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; }
 .settings-ledger-icon-delete { position: absolute; top: 0; right: 0; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border: 2px solid var(--surface); border-radius: 50%; background: #ef4444; color: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 18%); font-size: 11px; font-weight: 700; line-height: 1; cursor: pointer; transform: translate(38%, -38%); }
 .settings-ledger-icon-upload-error { color: #dc4c4c; font-size: .75rem; }
 .settings-ledger-icon-recycle-modal { --settings-icon-surface: var(--bg-soft); width: min(520px, calc(100vw - 32px)); max-height: min(560px, calc(100vh - 64px)); overflow: hidden; border: 1px solid var(--border); border-radius: 14px; background: var(--settings-icon-surface); color: var(--text-h); box-shadow: 0 18px 48px rgb(0 0 0 / 22%); }
@@ -241,12 +295,4 @@ async function onFileChange({ file }: { file: UploadFileInfo }): Promise<void> {
   .settings-ledger-icon-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-@keyframes settings-ledger-icon-wiggle {
-  from { transform: rotate(-.7deg) translateY(-.25px); }
-  to { transform: rotate(.7deg) translateY(.25px); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .settings-ledger-icon-option.managing { animation: none; }
-}
 </style>
