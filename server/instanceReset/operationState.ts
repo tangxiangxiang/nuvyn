@@ -29,9 +29,11 @@ export function initResetOperation(payload: string, configured: { vault: string;
     requireMigration(tree && tree.root === configured[key] && id(tree.generation)
       && Array.isArray(tree.entries) && tree.entries.length <= MAX_ENTRIES, 'reset-intent-invalid')
     const names = new Set<string>()
+    // Linux OverlayFS can legitimately seal different device IDs. Live replay
+    // validates the mount boundary before deleting; IDs still bind each file.
     for (const entry of tree.entries) {
       requireMigration(entry && typeof entry.name === 'string' && !names.has(entry.name)
-        && id(entry.id) && entry.id[0] === tree.generation[0], 'reset-intent-invalid')
+        && id(entry.id) && (process.platform === 'linux' || entry.id[0] === tree.generation[0]), 'reset-intent-invalid')
       safeName(entry.name)
       names.add(entry.name)
       requireMigration(entry.kind === 'directory' ? (entry.retain === true || entry.retain === undefined)

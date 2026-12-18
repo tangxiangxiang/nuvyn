@@ -17,6 +17,7 @@ import { isValidPathSyntax, readSafeRelativeFile, resolveSafeRelativePathDetaile
 import { withVaultMutation } from '../vaultMutation.js'
 import { withVaultStructureLock } from '../documentWriteLock.js'
 import { resetStorageBlockers } from './blockers.js'
+import { bindResetMount } from './mountBoundary.js'
 
 type Bytes = { size: number; sha256: string }
 type Member = { id: string; path: string; origin: string }
@@ -29,18 +30,24 @@ function sameRegularFile(first: BigIntStats, next: BigIntStats) {
   return next.isFile() && next.nlink === 1n && first.birthtimeNs === next.birthtimeNs && sameStat(first, next)
 }
 
-async function fromStableFile<T>(vault: string, relative: string, signal: AbortSignal, read: () => Promise<T>) {
+async function fromStableFile<T>(vault: string, relative: string, signal: AbortSignal,
+  sourceMount: () => ReturnType<typeof bindResetMount>, read: () => Promise<T>) {
+  const mount = sourceMount()
   const resolved = await resolveSafeRelativePathDetailed(vault, relative, { signal })
   const first = lstatSync(resolved.absolute, { bigint: true })
-  requireMigration(first.isFile() && first.nlink === 1n
-    && first.dev === lstatSync(vault, { bigint: true }).dev, 'reset-note-bundle-entry-unverifiable')
+  requireMigration(first.isFile() && first.nlink === 1n, 'reset-note-bundle-entry-unverifiable')
+  mount.assertMember(resolved.absolute, first)
   const evidence = {
     current() {
       try {
         // A case-insensitive lookup may resolve the right bytes under the
         // wrong inventory name. Never persist that alias.
         return realpathSync.native(resolved.absolute) === resolved.absolute && resolved.identities.every(step => {
-          if (step.isFinal) return sameRegularFile(first, lstatSync(step.path, { bigint: true }))
+          if (step.isFinal) {
+            const current = lstatSync(step.path, { bigint: true })
+            mount.assertMember(step.path, current)
+            return sameRegularFile(first, current)
+          }
           const stat = lstatSync(step.path)
           return stat.isDirectory() && stat.dev === step.dev && stat.ino === step.ino
         })
@@ -80,12 +87,15 @@ export async function collectLegacyBundleReferences(db: Database, vault: string,
   })
 
   const candidates = new Map<string, Candidate | null>()
+  // Lazy: current-generation or empty Vaults have no legacy evidence to read.
+  let mount: ReturnType<typeof bindResetMount> | undefined
+  const sourceMount = () => mount ??= bindResetMount(vault, lstatSync(vault, { bigint: true }))
   let noteBytes = 0
   for (const { member, origin, root } of eligible) {
     signal.throwIfAborted()
     if (projectRoots.get(origin.group) !== root) continue
     const note = member.path + '.md'
-    const read = await fromStableFile(vault, note, signal,
+    const read = await fromStableFile(vault, note, signal, sourceMount,
       () => readSafeRelativeFile(vault, note, undefined, { maxBytes: NOTE_BUNDLE_LIMITS.entryBytes, signal })).catch(error => {
       signal.throwIfAborted()
       if (mode === 'reconcile' || (error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
@@ -125,7 +135,7 @@ export async function collectLegacyBundleReferences(db: Database, vault: string,
     const { kind, witness } = candidate
     const mime = kind === 'image' ? imageMimeTypeForPath(name) : undefined
     try {
-      const { value, evidence } = await fromStableFile(vault, name, signal,
+      const { value, evidence } = await fromStableFile(vault, name, signal, sourceMount,
         () => readMarkdownResource(kind, name, signal, vault, async () => null, { exactBytes: true }))
       const input = typeof value.content === 'string' ? Buffer.from(value.content) : value.content
       bytes += input.byteLength

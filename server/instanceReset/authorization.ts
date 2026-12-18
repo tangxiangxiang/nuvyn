@@ -9,6 +9,7 @@ import { readInstanceGeneration } from '../auth/instanceGeneration.js'
 import { prepareResetControl } from './control.js'
 import { openResetJournal } from './journal.js'
 import { planInPlaceReset } from './plan.js'
+import { stabilizeOverlayResetDirectories } from './ownedTree.js'
 import { resetControlPath } from './paths.js'
 
 type Scope = { vault: string; data: string; checkout: string; env: NodeJS.ProcessEnv }
@@ -44,8 +45,15 @@ export async function persistResetAuthorization(scope: Scope, db: Database.Datab
   const key = servingMasterKeySource(scope, scope.env, scope.checkout)
   // Identify blockers before committing an irreversible intent. The offline
   // launcher independently repeats both checks after the process has exited.
-  await planInPlaceReset({ ...scope, externalKey: scope.env.NUVYN_MASTER_KEY_FILE,
-    historicalInternalKey: key.historicalMasterKeyFile }, signal, input.restore?.mode)
+  const source = { ...scope, externalKey: scope.env.NUVYN_MASTER_KEY_FILE, historicalInternalKey: key.historicalMasterKeyFile }
+  const plan = await planInPlaceReset(source, signal, input.restore?.mode)
+  checkLiveAuthorization()
+  const vault = await stabilizeOverlayResetDirectories(plan.vault, signal)
+  const data = await stabilizeOverlayResetDirectories(plan.data, signal)
+  if (vault !== plan.vault || data !== plan.data) {
+    const prepared = await planInPlaceReset(source, signal, input.restore?.mode)
+    requireMigration(JSON.stringify(prepared) === JSON.stringify({ ...plan, vault, data }), 'reset-source-changed')
+  }
   const proof = await captureResetSourceProof({ ...scope, ...key }, db, signal)
   const journal = (await openResetJournal(control, true))!
   try {

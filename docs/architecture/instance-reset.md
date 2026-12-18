@@ -9,7 +9,15 @@ server checks the handoff receipt, storage ownership and inventory and
 records a grant bound to both roots, the Owner and source proof. The launcher
 rechecks the grant after shutdown under both writer leases and seals the
 deletion plan in Data/.nuvyn/instance-reset. Unknown resources block deletion.
-Windows uses private control ACLs and pinned handles.
+Windows uses private control ACLs and pinned handles. On Linux OverlayFS,
+device numbers can differ within one mount. Reset uses kernel mount IDs
+from file descriptors to verify boundary membership, without replacing the
+device, inode, birth time or hash in each sealed file's identity. True
+nested mounts remain unsupported. Before publishing an authenticated reset
+grant, OverlayFS directories are copied up with a same-mode operation and
+the inventory is checked again. This keeps a later whiteout from changing
+a sealed lower directory's identity during interrupted reset recovery.
+The read-only inventory check never performs this preparation.
 
 The durable phases are authorized, deleting, initializing, verified and
 completed. Restart validates the remaining inventory or resumes initialization.
