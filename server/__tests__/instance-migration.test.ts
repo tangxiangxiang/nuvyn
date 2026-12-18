@@ -91,10 +91,12 @@ async function removeFixtures(roots: string[]) {
 }
 afterEach(() => removeFixtures(temp))
 
-async function fixture(roots = temp, paired = true, version = SCHEMA_VERSION, managed = false) {
+async function fixture(roots = temp, paired = true, version = SCHEMA_VERSION, managed = false,
+  beforeSeed?: (root: string) => Promise<void>) {
   const created = await mkdtemp(path.join(os.tmpdir(), 'nuvyn-migration-test-'))
-  const root = managed ? await realpath(created) : created
+  const root = managed || beforeSeed ? await realpath(created) : created
   roots.push(root)
+  await beforeSeed?.(root)
   const managedRoots = managed ? resolveManagedStorage({ NUVYN_STORAGE_LAYOUT: 'managed' }, root) : undefined
   const source = { vault: managedRoots?.vault ?? path.join(root, 'vault'), data: managedRoots?.data ?? path.join(root, 'data'),
     masterKeyEnv: {}, offlineConfirmed: true }
@@ -222,13 +224,12 @@ function allAuthoritativeRows(filename: string) {
 
 describe('Instance Migration Phase 1A', () => {
   it('round-trips a real folder import with 15 SVGs, verifies durable bytes and safely recovers legacy references', async () => {
-    const f = await fixture()
-    const checkout = await realpath(f.root)
-    if (process.platform === 'win32') {
-      await verifyWindowsResetDirectory(checkout, true)
-      await verifyWindowsResetDirectory(f.source.vault, true)
-      await verifyWindowsResetDirectory(f.source.data, true)
-    }
+    const f = await fixture(temp, true, SCHEMA_VERSION, false, async root => {
+      // Windows only provisions a fresh empty root. Vault and Data inherit
+      // its verified ACL when the fixture subsequently creates them.
+      if (process.platform === 'win32') await verifyWindowsResetDirectory(root, true)
+    })
+    const checkout = f.root
     await ensureRepo(f.source.vault)
     const author = path.join(f.root, 'bundle-author')
     const project = 'archive/example/project'
