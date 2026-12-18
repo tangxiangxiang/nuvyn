@@ -25,16 +25,23 @@ const enabled = (value: AccountIcon) => preferences.availableIcons.value.include
 const protectedIcons = new Set<AccountIcon>(LEDGER_DEFAULT_ACCOUNT_ICONS)
 const isProtected = (icon: AccountIcon) => protectedIcons.has(icon) || icon.startsWith('custom_builtin_')
 const hasMultipleIcons = computed(() => preferences.availableIcons.value.length > 1)
-const usedIcons = computed(() => new Set([
-  ...ledgerStore.accounts.value.map((account) => account.icon ?? 'wallet'),
-  ...ledgerStore.categories.value.map((category) => category.icon ?? 'wallet'),
-]))
-const canDelete = (icon: AccountIcon) => hasMultipleIcons.value
-  && icon.startsWith('custom_')
-  && !icon.startsWith('custom_builtin_')
-  && !isProtected(icon)
+const isCustom = (icon: AccountIcon) => icon.startsWith('custom_') && !isProtected(icon)
+const iconReferences = computed(() => {
+  const references = new Map<AccountIcon, string[]>()
+  function add(icon: AccountIcon | null | undefined, label: string): void {
+    if (!icon || !isCustom(icon)) return
+    const existing = references.get(icon)
+    if (existing) existing.push(label)
+    else references.set(icon, [label])
+  }
+  for (const account of ledgerStore.accounts.value) add(account.icon, `${account.archivedAt !== null ? '已归档' : ''}账户「${account.name}」`)
+  for (const category of ledgerStore.categories.value) add(category.icon, `${category.archivedAt !== null ? '已归档' : ''}交易分类「${category.name}」`)
+  return references
+})
+const canDelete = (icon: AccountIcon) => isCustom(icon)
+  && hasMultipleIcons.value
   && preferences.defaultIcon.value !== icon
-  && !usedIcons.value.has(icon)
+  && !iconReferences.value.has(icon)
 const builtinLabels = Object.fromEntries(options.map(({ value, label }) => [value, label]))
 const allOptions = computed(() => preferences.availableIcons.value.map((value, index) => ({
   value,
@@ -47,7 +54,7 @@ const archivedOptions = computed(() => preferences.archivedIcons.value.map((valu
 const uploadError = ref('')
 const showRecycleBin = ref(false)
 const iconActionId = ref<AccountIcon | null>(null)
-const { managing, startHold, cancelHold, enterManaging, stopManaging } = useSettingsIconManagement<AccountIcon>()
+const { managing, startHold, cancelHold, consumeHoldClick, enterManaging, stopManaging } = useSettingsIconManagement<AccountIcon>()
 const edit = ref<{ id: AccountIcon; label: string; version: number | null } | null>(null)
 const editName = ref('')
 const editSvg = ref<string | null>(null)
@@ -57,6 +64,20 @@ const editReading = ref(false)
 let uploadRequest = 0
 const editCanRestore = computed(() => edit.value !== null && isProtected(edit.value.id)
   && !!preferences.getCustomIcon(edit.value.id) && editSvg.value !== null)
+
+const editDeleteHint = computed(() => {
+  const icon = edit.value?.id
+  if (!icon || !isCustom(icon)) return ''
+  const references = iconReferences.value.get(icon) ?? []
+  const reasons = []
+  if (preferences.defaultIcon.value === icon) reasons.push('它是新账户的默认图标')
+  if (references.length) {
+    const names = references.slice(0, 3).join('、')
+    reasons.push(`仍被${names}${references.length > 3 ? `等 ${references.length} 项` : ''}使用`)
+  }
+  if (reasons.length) return `无法移入回收站：${reasons.join('，')}。请先改用其他图标。`
+  return hasMultipleIcons.value ? '' : '至少保留一个账户图标。'
+})
 
 onMounted(() => {
   void ledgerStore.bootstrap()
@@ -85,8 +106,9 @@ async function addSvgFile({ file }: { file: UploadFileInfo }): Promise<void> {
   }
 }
 
-function activateIcon(option: { value: AccountIcon; label: string }): void {
+function activateIcon(option: { value: AccountIcon; label: string }, event: MouseEvent): void {
   cancelHold()
+  if (consumeHoldClick() && event.detail !== 0) return
   if (managing.value) {
     openEdit(option)
   } else if (preferences.defaultIcon.value !== option.value) {
@@ -199,7 +221,7 @@ async function restoreArchivedIcon(option: { value: AccountIcon }): Promise<void
       <div class="settings-card settings-ledger-icon-card">
         <h4 class="settings-card-title">账户图标</h4>
         <div class="settings-ledger-icon-options ledger-scroll-area" role="radiogroup" aria-label="默认账户图标" @click.self="stopManaging">
-          <button v-for="option in allOptions" v-show="enabled(option.value)" :key="option.value" type="button" class="settings-ledger-icon-option" :class="{ 'is-system': isProtected(option.value) }" :aria-label="option.label" :aria-checked="preferences.defaultIcon.value === option.value" role="radio" @pointerdown="startHold" @pointerup="cancelHold" @pointerleave="cancelHold" @pointercancel="cancelHold" @contextmenu.prevent="enterManaging" @click="activateIcon(option)">
+          <button v-for="option in allOptions" v-show="enabled(option.value)" :key="option.value" type="button" class="settings-ledger-icon-option" :class="{ 'is-system': isProtected(option.value) }" :aria-label="option.label" :aria-checked="preferences.defaultIcon.value === option.value" role="radio" @pointerdown="startHold" @pointerup="cancelHold" @pointerleave="cancelHold" @pointercancel="cancelHold" @contextmenu.prevent="enterManaging" @click="activateIcon(option, $event)">
             <span class="settings-ledger-icon-glyph" aria-hidden="true">
               <LedgerAccountIcon :icon="option.value" :size="20" />
             </span>
@@ -221,6 +243,7 @@ async function restoreArchivedIcon(option: { value: AccountIcon }): Promise<void
         <NButton v-if="editCanRestore" size="small" quaternary :disabled="editSaving" @click="uploadRequest++; editReading = false; editSvg = null; editError = ''">恢复默认</NButton>
       </div>
       <NInput v-if="!isProtected(edit.id)" v-model:value="editName" aria-label="图标名称" :disabled="editSaving" />
+      <p v-if="editDeleteHint" class="settings-ledger-icon-delete-hint">{{ editDeleteHint }}</p>
       <span v-if="editError" class="settings-ledger-icon-upload-error" role="alert">{{ editError }}</span>
       <template #footer>
         <div class="settings-ledger-icon-edit-actions">
@@ -270,6 +293,7 @@ async function restoreArchivedIcon(option: { value: AccountIcon }): Promise<void
 .settings-ledger-icon-option.is-system { border-color: color-mix(in srgb, var(--accent) 24%, var(--border)); }
 .settings-ledger-icon-glyph { display: grid; width: 22px; height: 22px; flex: 0 0 22px; place-items: center; }
 .settings-ledger-icon-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-ledger-icon-delete-hint { margin: 8px 0 0; color: var(--text-muted); font-size: .78rem; overflow-wrap: anywhere; }
 .settings-ledger-icon-delete { position: absolute; top: 0; right: 0; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border: 2px solid var(--surface); border-radius: 50%; background: #ef4444; color: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 18%); font-size: 11px; font-weight: 700; line-height: 1; cursor: pointer; transform: translate(38%, -38%); }
 .settings-ledger-icon-upload-error { color: #dc4c4c; font-size: .75rem; }
 .settings-ledger-icon-recycle-modal { --settings-icon-surface: var(--bg-soft); width: min(520px, calc(100vw - 32px)); max-height: min(560px, calc(100vh - 64px)); overflow: hidden; border: 1px solid var(--border); border-radius: 14px; background: var(--settings-icon-surface); color: var(--text-h); box-shadow: 0 18px 48px rgb(0 0 0 / 22%); }

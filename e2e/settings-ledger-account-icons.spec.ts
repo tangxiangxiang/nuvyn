@@ -138,7 +138,65 @@ test('a user SVG survives reloading, archiving, and restoring in the existing re
   })
   const icon = settings.getByRole('radio', { name: '测试', exact: true })
   await expect(icon.locator('img')).toBeVisible()
-  await settings.getByRole('button', { name: '编辑', exact: true }).click()
+  await icon.click()
+  await expect(icon).toHaveAttribute('aria-checked', 'true')
+  await icon.hover()
+  await page.mouse.down()
+  try {
+    await expect(settings.getByRole('button', { name: '完成', exact: true })).toBeVisible()
+  } finally {
+    await page.mouse.up()
+  }
+  const editor = page.getByRole('dialog', { name: '编辑图标' })
+  await expect(editor).toBeHidden()
+  await expect(icon.locator('.settings-ledger-icon-delete')).toHaveCount(0)
+  await icon.click()
+  await expect(editor.getByText('无法移入回收站：它是新账户的默认图标。请先改用其他图标。')).toBeVisible()
+  await editor.getByRole('button', { name: '取消' }).click()
+  await settings.getByRole('button', { name: '完成', exact: true }).click()
+  const wallet = settings.getByRole('radio', { name: '钱包', exact: true })
+  await wallet.click()
+  await expect(wallet).toHaveAttribute('aria-checked', 'true')
+
+  const ledgerSettings = await (await request.get('/api/ledger/settings')).json()
+  const iconId = Object.entries(ledgerSettings.accountIcons.customIconNames).find(([, name]) => name === '测试')?.[0]
+  expect(iconId).toBeTruthy()
+  const created = await request.post('/api/ledger/accounts', {
+    data: {
+      name: '图标引用测试账户', type: 'bank', nature: 'asset', currency: ledgerSettings.baseCurrency,
+      openingDate: '2026-01-01', openingBalanceMinor: 0, icon: iconId,
+    },
+    headers: { 'Idempotency-Key': 'ledger-account-icon-reference-fixture' },
+  })
+  expect(created.status(), await created.text()).toBe(201)
+  const account = await created.json()
+  const accountPath = `/api/ledger/accounts/${account.id}`
+  const archivedAccount = await request.post(`${accountPath}/archive`, { data: { expectedVersion: account.version } })
+  expect(archivedAccount.ok(), await archivedAccount.text()).toBeTruthy()
+
+  async function reopenIconSettings() {
+    await page.reload()
+    await page.getByTestId('account-button').click()
+    await page.getByTestId('account-settings').click()
+    await settings.getByRole('button', { name: '账本', exact: true }).click()
+    await settings.getByRole('button', { name: /^(账户图标|Account icons)$/i }).click()
+    await expect(icon.locator('img')).toBeVisible()
+    await settings.getByRole('button', { name: '编辑', exact: true }).click()
+  }
+
+  await reopenIconSettings()
+  await icon.click()
+  await expect(editor.getByText(/已归档账户「图标引用测试账户」/)).toBeVisible()
+  await expect(icon.locator('.settings-ledger-icon-delete')).toHaveCount(0)
+  const restoredAccount = await request.post(`${accountPath}/restore`, {
+    data: { expectedVersion: (await archivedAccount.json()).version },
+  })
+  expect(restoredAccount.ok(), await restoredAccount.text()).toBeTruthy()
+  const changed = await request.patch(accountPath, {
+    data: { expectedVersion: (await restoredAccount.json()).version, icon: 'wallet' },
+  })
+  expect(changed.ok(), await changed.text()).toBeTruthy()
+  await reopenIconSettings()
   await icon.locator('.settings-ledger-icon-delete').click()
   await expect(icon).toHaveCount(0)
   await settings.getByTestId('settings-ledger-account-icons-recycle-bin').click()

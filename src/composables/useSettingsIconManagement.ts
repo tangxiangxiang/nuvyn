@@ -6,6 +6,7 @@ export function useSettingsIconManagement<T extends string>() {
   const managing = ref(false)
   const editingId = ref<T | null>(null)
   const editingName = ref('')
+  let held = false
   let holdTimer: ReturnType<typeof setTimeout> | null = null
 
   function cancelHold(): void {
@@ -15,10 +16,18 @@ export function useSettingsIconManagement<T extends string>() {
 
   function startHold(): void {
     cancelHold()
+    held = false
     holdTimer = setTimeout(() => {
+      held = true
       managing.value = true
       holdTimer = null
     }, HOLD_DURATION)
+  }
+
+  function consumeHoldClick(): boolean {
+    const wasHeld = held
+    held = false
+    return wasHeld
   }
 
   function enterManaging(): void {
@@ -50,6 +59,7 @@ export function useSettingsIconManagement<T extends string>() {
     editingId,
     editingName,
     startHold,
+    consumeHoldClick,
     cancelHold,
     enterManaging,
     startRename,
