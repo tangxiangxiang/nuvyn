@@ -207,7 +207,7 @@ function allAuthoritativeRows(filename: string) {
 describe('Instance Migration Phase 1A', () => {
   it('round-trips built-in account icon overrides and archived icon resources without changing identities', async () => {
     const f = await fixture()
-    const icon = 'custom_builtin_bocom'
+    const icon = 'custom_builtin_gold'
     const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>'
     const db = new Database(f.filename)
     let saved: ReturnType<ReturnType<typeof createLedgerService>['getSettings']>
@@ -215,13 +215,16 @@ describe('Instance Migration Phase 1A', () => {
     try {
       const ledger = createLedgerService(db, createLedgerRepository(db))
       ledger.createSettings({ baseCurrency: 'CNY', timezone: 'Asia/Shanghai' }, 'fixture-settings')
+      // Simulate a retained retired preset after the v75 one-time upgrade.
+      db.prepare('UPDATE ledger_settings SET account_icon_available_json = ?, account_icon_archived_json = ?')
+        .run(JSON.stringify([...ledger.getSettings().accountIcons!.availableIcons, icon]), JSON.stringify(['custom_builtin_etc']))
       ledger.createAccount(parseAccountCreateRequest({
         name: 'Migration account', type: 'bank', nature: 'asset', openingBalanceMinor: 0,
         openingDate: '2026-01-01', currency: 'CNY', icon,
       }), 'fixture-account')
       const { accountIcons, version } = ledger.getSettings()
       saved = ledger.patchSettings({ expectedVersion: version, accountIcons: {
-        ...accountIcons, archivedIcons: ['custom_archived_fixture'], customIcons: { [icon]: svg, custom_archived_fixture: svg },
+        ...accountIcons, archivedIcons: ['custom_builtin_etc', 'custom_archived_fixture'], customIcons: { [icon]: svg, custom_archived_fixture: svg },
       } })
       before = ledger.listAccounts(true)
       const report = await scanDataIntegrity({ db, ...f.source, signal })
@@ -329,7 +332,7 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  describe.each([67, 68, 69, 70, 71, 72, 73, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
+  describe.each([67, 68, 69, 70, 71, 72, 73, 74, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
     const suiteRoots: string[] = []
     let f: Awaited<ReturnType<typeof fixture>>
     beforeAll(async () => {
@@ -350,6 +353,12 @@ describe('Instance Migration Phase 1A', () => {
           INSERT INTO ledger_categories(id,kind,name,normalized_name,icon,is_default,sort_order,created_at,updated_at)
             VALUES('latest-housing-fund','income','公积金提取','公积金提取','custom_builtin_category_income_housing_fund',1,14,1,1);
         `)
+        if (schemaVersion === 74) {
+          db.prepare("UPDATE ledger_settings SET account_icon_available_json = ?").run(
+            JSON.stringify(['wallet', 'custom_builtin_paypal', 'custom_builtin_gold']),
+          )
+          db.prepare("UPDATE ledger_accounts SET icon = 'custom_builtin_gold' WHERE id = 'legacy-wallet'").run()
+        }
         if (schemaVersion === 72) {
           db.prepare(`INSERT INTO ai_profiles (id,name,provider,encrypted_api_key,created_at,updated_at)
             VALUES ('speech-v72','Legacy credential','anthropic',?,1,1)`).run(encryptApiKey('sk-cp-test-packaged-credential', Buffer.alloc(32, 7)))
@@ -390,6 +399,12 @@ describe('Instance Migration Phase 1A', () => {
         expect(checkDatabase(db, schemaVersion)).toBe(schemaVersion)
         applyMigrations(db)
         expect(checkDatabase(db)).toBe(SCHEMA_VERSION)
+        if (schemaVersion === 74) {
+          const icons = createLedgerService(db, createLedgerRepository(db)).getSettings().accountIcons!
+          expect(icons.availableIcons).toContain('custom_builtin_gold')
+          expect(icons.availableIcons).not.toContain('custom_builtin_paypal')
+          expect(db.prepare("SELECT icon FROM ledger_accounts WHERE id = 'legacy-wallet'").pluck().get()).toBe('custom_builtin_gold')
+        }
         if (schemaVersion === 72) {
           expect(enrollLegacySpeech(db, () => Buffer.alloc(32, 7))).toEqual({ status: 'ready' })
           const encrypted = db.prepare('SELECT encrypted_api_key FROM speech_profiles').pluck().get()

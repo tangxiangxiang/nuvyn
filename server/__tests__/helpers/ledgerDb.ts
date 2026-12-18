@@ -28,7 +28,7 @@ function configureConnection(db: DatabaseT, timeout: number): void {
  * Create a migrated, file-backed Ledger database and track every connection
  * so cleanup closes handles before removing the directory on all platforms.
  */
-export function createLedgerTestDatabase(): LedgerTestDatabase {
+export function createLedgerTestDatabase(maxVersion?: number): LedgerTestDatabase {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'nuvyn-ledger-'))
   const databasePath = path.join(directory, 'ledger.sqlite')
   const handles = new Set<DatabaseT>()
@@ -43,7 +43,7 @@ export function createLedgerTestDatabase(): LedgerTestDatabase {
   }
 
   const db = openConnection()
-  applyMigrations(db)
+  applyMigrations(db, maxVersion)
 
   let cleaned = false
   const close = (): void => {

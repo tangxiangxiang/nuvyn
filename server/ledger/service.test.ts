@@ -7,7 +7,8 @@ import type {
   LedgerSettingsCreateRequest,
   LedgerTransactionCreateRequest,
 } from '../../shared/ledgerProtocol.js'
-import { LEDGER_BUILTIN_CATEGORY_ICONS } from '../../shared/ledgerProtocol.js'
+import { LEDGER_BUILTIN_ACCOUNT_ICONS, LEDGER_BUILTIN_CATEGORY_ICONS, LEDGER_DEFAULT_ACCOUNT_ICONS } from '../../shared/ledgerProtocol.js'
+import { applyMigrations } from '../db.js'
 import { DEFAULT_LEDGER_CATEGORIES_V3 } from './defaultCategories.js'
 import { LedgerError } from './errors.js'
 import { createLedgerProjections } from './projections.js'
@@ -34,12 +35,12 @@ const TEST_NOW = Date.parse('2026-01-01T00:00:00.000Z')
 
 const EXPECTED_DEFAULT_LEDGER_CATEGORIES_V3 = LEDGER_BUILTIN_CATEGORY_ICONS.map(({ kind, name, id: icon, sortOrder, systemKey }) => ({ kind, name, icon, sortOrder, ...(systemKey ? { systemKey } : {}) }))
 
-function freshService(): {
+function freshService(maxVersion?: number): {
   database: LedgerTestDatabase
   repository: LedgerRepository
   service: LedgerService
 } {
-  const database = createLedgerTestDatabase()
+  const database = createLedgerTestDatabase(maxVersion)
   databases.push(database)
   const repository = createLedgerRepository(database.db)
   let nextId = 0
@@ -173,6 +174,69 @@ describe('Ledger account icon SVG resources', () => {
     expect(before.map(({ id }) => id)).toEqual(expect.arrayContaining([account.id, other.id, unrelated.id]))
     expectLedgerError(() => replace(service, {}), 'ledger-validation-failed')
     expect(service.getSettings().accountIcons?.customIcons).toEqual({ custom_old: legacySvg })
+  })
+
+  it('upgrades an old picker once and safely retires retained presets after references are released', () => {
+    const { service, database: { db } } = freshService(74)
+    initialize(service)
+    const allIcons = ['wallet', 'cash', 'building_bank', 'credit_card', 'briefcase',
+      ...LEDGER_BUILTIN_ACCOUNT_ICONS.map(({ id }) => id)]
+    const customIcons = { custom_fixture: svg, custom_builtin_taobao: svg, custom_archived: svg }
+    db.prepare(`UPDATE ledger_settings SET account_icon_default = 'custom_builtin_paypal',
+      account_icon_available_json = ?, account_icon_archived_json = ?, account_icon_custom_json = ?, account_icon_names_json = ?`)
+      .run(JSON.stringify(allIcons.filter(id => id !== 'custom_builtin_icbc').concat('custom_fixture')),
+        JSON.stringify(['custom_builtin_icbc', 'custom_builtin_etc', 'custom_archived']), JSON.stringify(customIcons),
+        JSON.stringify({ custom_builtin_baitiao: '白条', custom_builtin_securities: '证券', custom_fixture: '个人图标' }))
+    const account = createAccount(service, 'retired-account', { icon: 'custom_builtin_gold' })
+    const category = createCategory(service, 'retired-category', { icon: 'custom_builtin_gold' })
+    const archivedCategory = service.archiveCategory(category.id, { expectedVersion: category.version })
+    const archivedAccount = service.archiveAccount(account.id, { expectedVersion: account.version })
+
+    applyMigrations(db)
+    const current = service.getSettings()
+    expect(current.accountIcons).toMatchObject({
+      defaultIcon: 'custom_builtin_paypal',
+      archivedIcons: ['custom_builtin_icbc', 'custom_builtin_etc', 'custom_archived'],
+      customIcons,
+      customIconNames: { custom_fixture: '个人图标' },
+    })
+    expect(current.accountIcons!.customIconNames).not.toHaveProperty('custom_builtin_baitiao')
+    expect(current.accountIcons!.availableIcons).toEqual([
+      ...LEDGER_DEFAULT_ACCOUNT_ICONS.filter(id => id !== 'custom_builtin_icbc'),
+      'custom_builtin_paypal', 'custom_builtin_taobao', 'custom_builtin_gold', 'custom_fixture',
+    ])
+    expect(service.getAccount(account.id)).toEqual(archivedAccount)
+    expect(service.listCategories(undefined, true)).toContainEqual(archivedCategory)
+    applyMigrations(db)
+    expect(service.getSettings()).toEqual(current)
+
+    const archive = () => {
+      const { version, accountIcons } = service.getSettings()
+      return service.patchSettings({ expectedVersion: version, accountIcons: {
+        ...accountIcons, availableIcons: accountIcons!.availableIcons.filter(id => id !== 'custom_builtin_gold'),
+        archivedIcons: [...accountIcons!.archivedIcons ?? [], 'custom_builtin_gold'],
+      } })
+    }
+    expect(expectLedgerError(archive, 'ledger-validation-failed').message).toBe('Account icon is still in use')
+    const restoredAccount = service.restoreAccount(account.id, { expectedVersion: archivedAccount.version })
+    service.patchAccount(account.id, { expectedVersion: restoredAccount.version, icon: 'wallet' })
+    expect(expectLedgerError(archive, 'ledger-validation-failed').message).toBe('Account icon is still in use')
+    const restoredCategory = service.restoreCategory(category.id, { expectedVersion: archivedCategory.version })
+    service.patchCategory(category.id, { expectedVersion: restoredCategory.version, icon: 'wallet' })
+    const removed = archive()
+    expect(removed.accountIcons!.archivedIcons).toContain('custom_builtin_gold')
+    expect(removed.accountIcons!.availableIcons).not.toContain('custom_builtin_gold')
+    expectLedgerError(() => createAccount(service, 'stale-picker', { icon: 'custom_builtin_gold' }), 'ledger-validation-failed')
+    const purged = service.patchSettings({ expectedVersion: removed.version, accountIcons: {
+      ...removed.accountIcons, archivedIcons: removed.accountIcons!.archivedIcons!.filter(id => id !== 'custom_builtin_gold'),
+    } })
+    applyMigrations(db)
+    expect(service.getSettings()).toEqual(purged)
+    expect(purged.accountIcons!.archivedIcons).not.toContain('custom_builtin_gold')
+    expect(purged.accountIcons!.availableIcons).not.toContain('custom_builtin_gold')
+    expectLedgerError(() => service.patchSettings({ expectedVersion: purged.version, accountIcons: {
+      ...purged.accountIcons, availableIcons: [...purged.accountIcons!.availableIcons, 'custom_builtin_gold'],
+    } }), 'ledger-validation-failed')
   })
 
   it.each([

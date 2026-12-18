@@ -29,7 +29,7 @@ import type {
   LedgerTransferKind,
 } from '../../shared/ledgerProtocol.js'
 import { ledgerTransactionContributesToStatistics } from '../../shared/ledgerAnalytics.js'
-import { LEDGER_BUILTIN_ACCOUNT_ICON_NAMES, LEDGER_DEFAULT_ACCOUNT_ICONS } from '../../shared/ledgerProtocol.js'
+import { LEDGER_DEFAULT_ACCOUNT_ICONS, isBuiltinLedgerAccountIcon, isRemovableLedgerAccountIcon, isRetiredLedgerAccountIcon } from '../../shared/ledgerProtocol.js'
 import {
   deriveCurrentBalance,
 } from './balance.js'
@@ -653,19 +653,39 @@ export function createLedgerService(
 
       const accountIcons = patch.accountIcons && validateAccountIconUploads(patch.accountIcons, settings.accountIcons)
       if (accountIcons) {
-        const removedCustomIds = new Set(Object.keys(settings.accountIcons.customIcons).filter((id) =>
-          !LEDGER_DEFAULT_ACCOUNT_ICONS.includes(id as LedgerAccountIcon) && !Object.hasOwn(accountIcons.customIcons, id),
-        ))
-        if (removedCustomIds.size > 0 && [
+        const previous = settings.accountIcons
+        const active = new Set(accountIcons.availableIcons)
+        const archived = new Set(accountIcons.archivedIcons ?? [])
+        const previousActive = new Set(previous.availableIcons)
+        const previousArchived = new Set(previous.archivedIcons ?? [])
+        for (const id of active) {
+          if (archived.has(id)) throw ledgerValidationError('Account icon cannot be active and archived', { field: 'accountIcons' })
+        }
+        for (const id of [...active, ...archived]) {
+          if (isRetiredLedgerAccountIcon(id) && !previousActive.has(id) && !previousArchived.has(id)) {
+            throw ledgerValidationError('Retired account icon is no longer available', { field: 'accountIcons' })
+          }
+        }
+        for (const id of previousActive) {
+          if (!active.has(id) && (LEDGER_DEFAULT_ACCOUNT_ICONS.includes(id)
+            || (isRetiredLedgerAccountIcon(id) && !archived.has(id)))) {
+            throw ledgerValidationError('Account icon cannot be removed from the active catalog', { field: 'accountIcons' })
+          }
+        }
+        if ([...previousArchived].some(id => LEDGER_DEFAULT_ACCOUNT_ICONS.includes(id) && !active.has(id) && !archived.has(id))) {
+          throw ledgerValidationError('Archived default account icons must be retained', { field: 'accountIcons' })
+        }
+        const removedIds = new Set<LedgerAccountIcon>([
+          ...[...previousActive].filter(id => isRemovableLedgerAccountIcon(id) && !active.has(id)),
+          ...[...previousArchived].filter(id => isRemovableLedgerAccountIcon(id) && !active.has(id) && !archived.has(id)),
+          ...Object.keys(previous.customIcons).filter(id => !isBuiltinLedgerAccountIcon(id)
+            && !Object.hasOwn(accountIcons.customIcons, id)) as LedgerAccountIcon[],
+        ])
+        if (removedIds.size && [
           ...repository.listAccounts({ includeArchived: true }),
           ...repository.listCategories({ includeArchived: true }),
-        ].some((item) => item.icon && removedCustomIds.has(item.icon))) {
+        ].some(item => item.icon && removedIds.has(item.icon))) {
           throw ledgerValidationError('Account icon is still in use', { field: 'accountIcons' })
-        }
-        // Archived defaults are retained as tombstones unless intentionally restored.
-        const visible = new Set([...accountIcons.availableIcons, ...accountIcons.archivedIcons ?? []])
-        if (settings.accountIcons.archivedIcons?.some((id) => LEDGER_DEFAULT_ACCOUNT_ICONS.includes(id) && !visible.has(id))) {
-          throw ledgerValidationError('Archived default account icons must be retained', { field: 'accountIcons' })
         }
       }
 
@@ -712,7 +732,7 @@ export function createLedgerService(
             defaultIcon: 'wallet',
             availableIcons: LEDGER_DEFAULT_ACCOUNT_ICONS,
             customIcons: {},
-            customIconNames: LEDGER_BUILTIN_ACCOUNT_ICON_NAMES,
+            customIconNames: {},
           },
         }
         repository.insertSettings(settings)
@@ -745,6 +765,12 @@ export function createLedgerService(
     return toAccountDto(account)
   }
 
+  function assertAvailableRetiredIcon(settings: LedgerSettings, icon: LedgerAccountIcon | undefined): void {
+    if (icon && isRetiredLedgerAccountIcon(icon) && !settings.accountIcons.availableIcons.includes(icon)) {
+      throw ledgerValidationError('Retired account icon is no longer available', { field: 'icon' })
+    }
+  }
+
   function createAccount(
     request: LedgerAccountCreateRequest,
     idempotencyKey: string,
@@ -755,6 +781,7 @@ export function createLedgerService(
       request,
       mutation: (): LedgerIdempotentResult => {
         const settings = requireSettings()
+        assertAvailableRetiredIcon(settings, request.icon)
         assertAccountPair(request.type, request.nature)
         if (request.currency !== settings.baseCurrency) {
           throw new LedgerError(
@@ -810,7 +837,7 @@ export function createLedgerService(
 
   function patchAccount(id: string, value: unknown): LedgerAccountDto {
     return runLedgerWrite(db, () => {
-      requireSettings()
+      const settings = requireSettings()
       const account = repository.getAccount(id)
       if (account === null) notFound('Ledger Account')
 
@@ -826,6 +853,7 @@ export function createLedgerService(
       }
       const patch = parseAccountPatchRequest(value)
       assertExpectedVersion(account.version, patch.expectedVersion)
+      if (patch.icon !== account.icon) assertAvailableRetiredIcon(settings, patch.icon)
 
       const hasHistory = repository.hasAccountHistory(id)
       const financialFields: readonly (keyof LedgerAccountPatchRequest)[] = [
@@ -1739,7 +1767,7 @@ export function createLedgerService(
       idempotencyKey,
       request,
       mutation: (): LedgerIdempotentResult => {
-        requireSettings()
+        assertAvailableRetiredIcon(requireSettings(), request.icon)
         const normalizedName = normalizeLedgerCategoryName(request.name)
         if (repository.findCategoryByIdentity(request.kind, normalizedName) !== null) {
           duplicateCategory()
@@ -1771,7 +1799,7 @@ export function createLedgerService(
 
   function patchCategory(id: string, value: unknown): LedgerCategoryDto {
     return runLedgerWrite(db, () => {
-      requireSettings()
+      const settings = requireSettings()
       const category = repository.getCategory(id)
       if (category === null) notFound('Ledger Category')
       if (category.archivedAt !== null) archivedCategory()
@@ -1783,6 +1811,7 @@ export function createLedgerService(
       }
       const patch = parseCategoryPatchRequest(value)
       assertExpectedVersion(category.version, patch.expectedVersion)
+      if (patch.icon !== category.icon) assertAvailableRetiredIcon(settings, patch.icon)
 
       if ((category.isDefault || category.systemKey) && (hasOwn(patch, 'name') || hasOwn(patch, 'kind'))) {
         throw ledgerValidationError('Default categories cannot be renamed or moved to another kind', {

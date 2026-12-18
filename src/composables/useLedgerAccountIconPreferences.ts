@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { LEDGER_BUILTIN_ACCOUNT_ICON_NAMES, LEDGER_DEFAULT_ACCOUNT_ICONS, mergeLedgerAccountIconCatalog } from '../../shared/ledgerProtocol'
+import { LEDGER_BUILTIN_ACCOUNT_ICON_NAMES, LEDGER_DEFAULT_ACCOUNT_ICONS, isRemovableLedgerAccountIcon, mergeLedgerAccountIconCatalog } from '../../shared/ledgerProtocol'
 import type { LedgerAccountIcon, LedgerAccountIconConfig } from '../../shared/ledgerProtocol'
 import { getLedgerSettings, patchLedgerSettings } from '../features/ledger/api'
 
@@ -14,11 +14,10 @@ let loadPromise: Promise<void> | null = null
 function hydrate(config?: LedgerAccountIconConfig, version?: number): void {
   if (!config) return
   defaultIcon.value = config.defaultIcon
-  const customNames = { ...LEDGER_BUILTIN_ACCOUNT_ICON_NAMES, ...config.customIconNames }
-  availableIcons.value = mergeLedgerAccountIconCatalog(config.availableIcons, config.archivedIcons ?? [], customNames)
+  availableIcons.value = mergeLedgerAccountIconCatalog(config.availableIcons, config.archivedIcons ?? [], config.customIconNames)
   archivedIcons.value = [...new Set(config.archivedIcons ?? [])]
   customIcons.value = { ...config.customIcons }
-  customIconNames.value = customNames
+  customIconNames.value = { ...config.customIconNames }
   if (version !== undefined) settingsVersion.value = version
 }
 
@@ -59,7 +58,7 @@ async function saveIcon(icon: LedgerAccountIcon, svg: string | null, name: strin
 }
 
 async function removeIcon(icon: LedgerAccountIcon): Promise<void> {
-  if (!icon.startsWith('custom_') || icon.startsWith('custom_builtin_')) return
+  if (!isRemovableLedgerAccountIcon(icon)) return
   if (defaultIcon.value === icon || availableIcons.value.length <= 1) return
   await persist({
     availableIcons: availableIcons.value.filter((item) => item !== icon),
@@ -76,7 +75,7 @@ async function restoreIcon(icon: LedgerAccountIcon): Promise<void> {
 }
 
 async function deleteIcon(icon: LedgerAccountIcon): Promise<void> {
-  if (!archivedIcons.value.includes(icon) || !icon.startsWith('custom_') || icon.startsWith('custom_builtin_')) return
+  if (!archivedIcons.value.includes(icon) || !isRemovableLedgerAccountIcon(icon)) return
   const { [icon]: _removed, ...remainingNames } = customIconNames.value
   const { [icon]: _removedSvg, ...remainingIcons } = customIcons.value
   await persist({
@@ -99,7 +98,11 @@ function getCustomIcon(icon: LedgerAccountIcon): string | undefined {
   return customIcons.value[icon]
 }
 
+function getIconName(icon: LedgerAccountIcon): string | undefined {
+  return customIconNames.value[icon] || LEDGER_BUILTIN_ACCOUNT_ICON_NAMES[icon]
+}
+
 export function useLedgerAccountIconPreferences() {
   void load().catch(() => undefined)
-  return { defaultIcon, availableIcons, archivedIcons, customIcons, customIconNames, removeIcon, restoreIcon, deleteIcon, addCustomIcon, saveIcon, settingsVersion, getCustomIcon, hydrate, load, persist }
+  return { defaultIcon, availableIcons, archivedIcons, customIcons, customIconNames, removeIcon, restoreIcon, deleteIcon, addCustomIcon, saveIcon, settingsVersion, getCustomIcon, getIconName, hydrate, load, persist }
 }

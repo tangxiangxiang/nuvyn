@@ -22,6 +22,7 @@ import { AiKeyConfigurationError } from './ai/settings.js'
 import { migrateLedgerIconDefault } from './migrations/0068_ledger_icon_default.js'
 import { migrateLedgerCategoryCatalogV3 } from './migrations/0071_ledger_category_catalog_v3.js'
 import { migrateLedgerIncomeCategories } from './migrations/0072_ledger_income_categories.js'
+import { migrateLedgerAccountIconCatalog } from './migrations/0075_ledger_account_icon_catalog.js'
 
 export { LATEST_SCHEMA_VERSION } from './databaseSchema.js'
 
@@ -86,6 +87,7 @@ export function applyMigrations(db: DatabaseT, maxVersion = Number.POSITIVE_INFI
     { file: '0068_ledger_icon_default.ts', version: 68, apply: () => migrateLedgerIconDefault(db) },
     { file: '0071_ledger_category_catalog_v3.ts', version: 71, apply: () => migrateLedgerCategoryCatalogV3(db) },
     { file: '0072_ledger_income_categories.ts', version: 72, apply: () => migrateLedgerIncomeCategories(db) },
+    { file: '0075_ledger_account_icon_catalog.ts', version: 75, apply: () => migrateLedgerAccountIconCatalog(db) },
   )
   steps.sort((a, b) => a.version - b.version)
 

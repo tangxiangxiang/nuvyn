@@ -2,12 +2,15 @@ import { createHash } from 'node:crypto'
 import type { Database } from 'better-sqlite3'
 
 export const SPEECH_PROFILE_SCHEMA_VERSION = 73
-export const LATEST_SCHEMA_VERSION = 74
+export const LATEST_SCHEMA_VERSION = 75
 // The v68 migration imports this historical fingerprint; never redefine it for a later schema.
 export const CANONICAL_SCHEMA_FINGERPRINT = '6835ca5fe3c722b2887a4953d92bc875fbf395cf23b8413800fb167bf5c1ee09'
 
 // V71 and v72 change Ledger data only; v70–v72 share the exact same DDL.
 const ATTACHMENT_PURGE_SCHEMA_FINGERPRINT = '2ac8c6da843eb52d0944a6a98ceea1d687b117dea61e5d7090ee3ade2ae070dd'
+
+// V75 only retires unused Ledger icon presets; the SQLite structure is unchanged.
+const SPEECH_PROVIDER_SCHEMA_FINGERPRINT = '351f9ef1b0463ca7832904811d4ffb475a4794f0a9226f49f0504a18534927e4'
 
 const supportedMigrationFingerprints = new Map([
   [67, CANONICAL_SCHEMA_FINGERPRINT],
@@ -17,7 +20,8 @@ const supportedMigrationFingerprints = new Map([
   [71, ATTACHMENT_PURGE_SCHEMA_FINGERPRINT],
   [72, ATTACHMENT_PURGE_SCHEMA_FINGERPRINT],
   [73, '90bfb44ac52968afbb8719a3ab06fb76c15539ff22514e80b091ff0d46766336'],
-  [74, '351f9ef1b0463ca7832904811d4ffb475a4794f0a9226f49f0504a18534927e4'],
+  [74, SPEECH_PROVIDER_SCHEMA_FINGERPRINT],
+  [75, SPEECH_PROVIDER_SCHEMA_FINGERPRINT],
 ])
 
 export function supportsMigrationSchemaVersion(version: unknown): version is number {

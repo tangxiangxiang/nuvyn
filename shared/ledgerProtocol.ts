@@ -66,7 +66,7 @@ const brandedAndSpecialAccountIcons = [
   { id: 'custom_builtin_digital_cny', name: '数字人民币', glyph: 'Wallet' },
   { id: 'custom_builtin_huabei', name: '花呗', glyph: 'CreditCard' },
   { id: 'custom_builtin_jiebei', name: '借呗', glyph: 'CreditCard' },
-  { id: 'custom_builtin_baitiao', name: '白条', glyph: 'CreditCard' },
+  { id: 'custom_builtin_baitiao', name: '京东白条', glyph: 'CreditCard' },
   { id: 'custom_builtin_yuebao', name: '余额宝', glyph: 'Wallet' },
   { id: 'custom_builtin_tenpay', name: '财付通', glyph: 'Wallet' },
   { id: 'custom_builtin_paypal', name: 'PayPal', glyph: 'Wallet' },
@@ -89,7 +89,7 @@ const brandedAndSpecialAccountIcons = [
   { id: 'custom_builtin_etc', name: 'ETC', glyph: 'RoadSign' },
   { id: 'custom_builtin_transit_card', name: '交通一卡通', glyph: 'Train' },
 
-  { id: 'custom_builtin_securities', name: '证券', glyph: 'ChartLine' },
+  { id: 'custom_builtin_securities', name: '股票', glyph: 'ChartLine' },
   { id: 'custom_builtin_fund', name: '基金', glyph: 'ChartPie' },
   { id: 'custom_builtin_wealth_management', name: '理财', glyph: 'ChartBar' },
   { id: 'custom_builtin_gold', name: '黄金', glyph: 'Diamond' },
@@ -105,28 +105,53 @@ export const LEDGER_BUILTIN_ACCOUNT_ICONS = [...generalAccountIcons, ...brandedA
 export type LedgerBuiltinAccountIcon = typeof LEDGER_BUILTIN_ACCOUNT_ICONS[number]['id']
 export type LedgerAccountIcon = 'wallet' | 'credit_card' | 'cash' | 'building_bank' | 'briefcase' | LedgerBuiltinAccountIcon | `custom_${string}`
 
-export const LEDGER_DEFAULT_ACCOUNT_ICONS: readonly LedgerAccountIcon[] = [
-  'wallet', 'credit_card', generalAccountIcons[0].id, generalAccountIcons[1].id, 'cash', 'building_bank',
-  generalAccountIcons[2].id, 'briefcase', ...generalAccountIcons.slice(3).map(({ id }) => id),
-  ...brandedAndSpecialAccountIcons.map(({ id }) => id),
+// V75 is used by the one-time catalog upgrade. Keep its IDs and order stable.
+export const LEDGER_DEFAULT_ACCOUNT_ICONS_V75: readonly LedgerAccountIcon[] = [
+  'wallet', 'cash', 'building_bank', 'credit_card', 'briefcase',
+  'custom_builtin_icbc', 'custom_builtin_abc', 'custom_builtin_boc', 'custom_builtin_ccb', 'custom_builtin_bocom',
+  'custom_builtin_psbc', 'custom_builtin_cmb', 'custom_builtin_pingan', 'custom_builtin_citic', 'custom_builtin_cgb',
+  'custom_builtin_wechat_pay', 'custom_builtin_alipay', 'custom_builtin_unionpay', 'custom_builtin_digital_cny',
+  'custom_builtin_huabei', 'custom_builtin_jiebei', 'custom_builtin_baitiao',
+  'custom_builtin_jd', 'custom_builtin_meituan', 'custom_builtin_douyin',
+  'custom_builtin_securities', 'custom_builtin_fund', 'custom_builtin_wealth_management',
+  'custom_builtin_housing_fund', 'custom_builtin_medical_insurance',
 ]
+export const LEDGER_DEFAULT_ACCOUNT_ICONS = LEDGER_DEFAULT_ACCOUNT_ICONS_V75
 
-export const LEDGER_BUILTIN_ACCOUNT_ICON_NAMES: Readonly<Record<string, string>> = Object.fromEntries(
-  LEDGER_BUILTIN_ACCOUNT_ICONS.map(({ id, name }) => [id, name]),
-)
+export const LEDGER_BUILTIN_ACCOUNT_ICON_NAMES: Readonly<Record<string, string>> = {
+  wallet: '钱包',
+  cash: '现金',
+  building_bank: '银行卡',
+  credit_card: '信用卡',
+  briefcase: '其他',
+  ...Object.fromEntries(LEDGER_BUILTIN_ACCOUNT_ICONS.map(({ id, name }) => [id, name])),
+}
+
+export function isBuiltinLedgerAccountIcon(icon: string): boolean {
+  return Object.hasOwn(LEDGER_BUILTIN_ACCOUNT_ICON_NAMES, icon)
+}
+
+const defaultAccountIconIds = new Set(LEDGER_DEFAULT_ACCOUNT_ICONS)
+export function isRetiredLedgerAccountIcon(icon: LedgerAccountIcon): boolean {
+  return isBuiltinLedgerAccountIcon(icon) && !defaultAccountIconIds.has(icon)
+}
+
+export function isRemovableLedgerAccountIcon(icon: LedgerAccountIcon): boolean {
+  return isRetiredLedgerAccountIcon(icon) || (icon.startsWith('custom_') && !icon.startsWith('custom_builtin_'))
+}
 
 const accountIconNameAliases: Readonly<Record<string, readonly string[]>> = {
-  custom_builtin_baitiao: ['京东白条'],
+  custom_builtin_baitiao: ['白条'],
   custom_builtin_suning: ['苏宁易购'],
   custom_builtin_didi: ['滴滴出行'],
   custom_builtin_railway_12306: ['铁路 12306'],
-  custom_builtin_securities: ['股票', '股票 / 证券'],
+  custom_builtin_securities: ['证券', '股票 / 证券'],
   custom_builtin_cash_red_packet: ['红包'],
 }
 
 export const LEDGER_ACCOUNT_ICON_SVG_MAX_BYTES = 256 * 1024
 
-/** Keep locally configured IDs and names while exposing the current catalog without a data migration. */
+/** Keep locally configured IDs and names while exposing the current catalog without re-adding retired presets. */
 export function mergeLedgerAccountIconCatalog(
   available: readonly LedgerAccountIcon[],
   archived: readonly LedgerAccountIcon[],
@@ -134,9 +159,8 @@ export function mergeLedgerAccountIconCatalog(
 ): LedgerAccountIcon[] {
   const availableIds = new Set(available)
   const archivedIds = new Set(archived)
-  const builtinIds = new Set(LEDGER_DEFAULT_ACCOUNT_ICONS)
   const customNames = new Set([...available, ...archived]
-    .filter((id) => !builtinIds.has(id))
+    .filter((id) => !isBuiltinLedgerAccountIcon(id))
     .map((id) => names[id]))
   const defaults = LEDGER_DEFAULT_ACCOUNT_ICONS.filter((id) => {
     const name = LEDGER_BUILTIN_ACCOUNT_ICON_NAMES[id]

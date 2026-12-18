@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { NButton, NCard, NInput, NModal, NUpload, type UploadFileInfo } from 'naive-ui'
-import { LEDGER_ACCOUNT_ICON_SVG_MAX_BYTES, LEDGER_DEFAULT_ACCOUNT_ICONS, type LedgerAccountIcon as AccountIcon } from '../../../shared/ledgerProtocol'
+import { LEDGER_ACCOUNT_ICON_SVG_MAX_BYTES, isBuiltinLedgerAccountIcon, isRemovableLedgerAccountIcon, type LedgerAccountIcon as AccountIcon } from '../../../shared/ledgerProtocol'
 import { sanitizeStaticNoteSvg } from '../../../shared/noteSvg'
 import { useLedgerAccountIconPreferences } from '../../composables/useLedgerAccountIconPreferences'
 import { useSettingsIconManagement } from '../../composables/useSettingsIconManagement'
@@ -14,22 +14,12 @@ const preferences = useLedgerAccountIconPreferences()
 const ledgerStore = useLedgerStore()
 const { confirm } = useConfirm()
 const toast = useToast()
-const options: ReadonlyArray<{ value: AccountIcon; label: string }> = [
-  { value: 'wallet', label: '钱包' },
-  { value: 'credit_card', label: '信用卡' },
-  { value: 'cash', label: '现金' },
-  { value: 'building_bank', label: '银行' },
-  { value: 'briefcase', label: '其他' },
-]
 const enabled = (value: AccountIcon) => preferences.availableIcons.value.includes(value)
-const protectedIcons = new Set<AccountIcon>(LEDGER_DEFAULT_ACCOUNT_ICONS)
-const isProtected = (icon: AccountIcon) => protectedIcons.has(icon) || icon.startsWith('custom_builtin_')
 const hasMultipleIcons = computed(() => preferences.availableIcons.value.length > 1)
-const isCustom = (icon: AccountIcon) => icon.startsWith('custom_') && !isProtected(icon)
 const iconReferences = computed(() => {
   const references = new Map<AccountIcon, string[]>()
   function add(icon: AccountIcon | null | undefined, label: string): void {
-    if (!icon || !isCustom(icon)) return
+    if (!icon || !isRemovableLedgerAccountIcon(icon)) return
     const existing = references.get(icon)
     if (existing) existing.push(label)
     else references.set(icon, [label])
@@ -38,18 +28,17 @@ const iconReferences = computed(() => {
   for (const category of ledgerStore.categories.value) add(category.icon, `${category.archivedAt !== null ? '已归档' : ''}交易分类「${category.name}」`)
   return references
 })
-const canDelete = (icon: AccountIcon) => isCustom(icon)
+const canDelete = (icon: AccountIcon) => isRemovableLedgerAccountIcon(icon)
   && hasMultipleIcons.value
   && preferences.defaultIcon.value !== icon
   && !iconReferences.value.has(icon)
-const builtinLabels = Object.fromEntries(options.map(({ value, label }) => [value, label]))
 const allOptions = computed(() => preferences.availableIcons.value.map((value, index) => ({
   value,
-  label: preferences.customIconNames.value[value] || builtinLabels[value] || `自定义图标 ${index + 1}`,
+  label: preferences.getIconName(value) || `自定义图标 ${index + 1}`,
 })))
 const archivedOptions = computed(() => preferences.archivedIcons.value.map((value, index) => ({
   value,
-  label: preferences.customIconNames.value[value] || builtinLabels[value] || `自定义图标 ${index + 1}`,
+  label: preferences.getIconName(value) || `自定义图标 ${index + 1}`,
 })))
 const uploadError = ref('')
 const showRecycleBin = ref(false)
@@ -62,12 +51,12 @@ const editError = ref('')
 const editSaving = ref(false)
 const editReading = ref(false)
 let uploadRequest = 0
-const editCanRestore = computed(() => edit.value !== null && isProtected(edit.value.id)
+const editCanRestore = computed(() => edit.value !== null && isBuiltinLedgerAccountIcon(edit.value.id)
   && !!preferences.getCustomIcon(edit.value.id) && editSvg.value !== null)
 
 const editDeleteHint = computed(() => {
   const icon = edit.value?.id
-  if (!icon || !isCustom(icon)) return ''
+  if (!icon || !isRemovableLedgerAccountIcon(icon)) return ''
   const references = iconReferences.value.get(icon) ?? []
   const reasons = []
   if (preferences.defaultIcon.value === icon) reasons.push('它是新账户的默认图标')
@@ -151,7 +140,7 @@ async function saveEdit(): Promise<void> {
   const target = edit.value
   if (!target || editSaving.value || editReading.value) return
   uploadRequest++
-  const name = isProtected(target.id) ? undefined : editName.value.trim()
+  const name = isBuiltinLedgerAccountIcon(target.id) ? undefined : editName.value.trim()
   if (name === '') return
   editSaving.value = true
   editError.value = ''
@@ -221,7 +210,7 @@ async function restoreArchivedIcon(option: { value: AccountIcon }): Promise<void
       <div class="settings-card settings-ledger-icon-card">
         <h4 class="settings-card-title">账户图标</h4>
         <div class="settings-ledger-icon-options ledger-scroll-area" role="radiogroup" aria-label="默认账户图标" @click.self="stopManaging">
-          <button v-for="option in allOptions" v-show="enabled(option.value)" :key="option.value" type="button" class="settings-ledger-icon-option" :class="{ 'is-system': isProtected(option.value) }" :aria-label="option.label" :aria-checked="preferences.defaultIcon.value === option.value" role="radio" @pointerdown="startHold" @pointerup="cancelHold" @pointerleave="cancelHold" @pointercancel="cancelHold" @contextmenu.prevent="enterManaging" @click="activateIcon(option, $event)">
+          <button v-for="option in allOptions" v-show="enabled(option.value)" :key="option.value" type="button" class="settings-ledger-icon-option" :class="{ 'is-system': isBuiltinLedgerAccountIcon(option.value) }" :aria-label="option.label" :aria-checked="preferences.defaultIcon.value === option.value" role="radio" @pointerdown="startHold" @pointerup="cancelHold" @pointerleave="cancelHold" @pointercancel="cancelHold" @contextmenu.prevent="enterManaging" @click="activateIcon(option, $event)">
             <span class="settings-ledger-icon-glyph" aria-hidden="true">
               <LedgerAccountIcon :icon="option.value" :size="20" />
             </span>
@@ -242,7 +231,7 @@ async function restoreArchivedIcon(option: { value: AccountIcon }): Promise<void
         </NUpload>
         <NButton v-if="editCanRestore" size="small" quaternary :disabled="editSaving" @click="uploadRequest++; editReading = false; editSvg = null; editError = ''">恢复默认</NButton>
       </div>
-      <NInput v-if="!isProtected(edit.id)" v-model:value="editName" aria-label="图标名称" :disabled="editSaving" />
+      <NInput v-if="!isBuiltinLedgerAccountIcon(edit.id)" v-model:value="editName" aria-label="图标名称" :disabled="editSaving" />
       <p v-if="editDeleteHint" class="settings-ledger-icon-delete-hint">{{ editDeleteHint }}</p>
       <span v-if="editError" class="settings-ledger-icon-upload-error" role="alert">{{ editError }}</span>
       <template #footer>
@@ -270,7 +259,7 @@ async function restoreArchivedIcon(option: { value: AccountIcon }): Promise<void
             <span class="settings-ledger-icon-label" :title="option.label">{{ option.label }}</span>
             <span class="settings-ledger-icon-recycle-actions">
               <NButton class="settings-ledger-icon-recycle-action" attr-type="button" size="small" :bordered="false" :disabled="iconActionId !== null" @click="restoreArchivedIcon(option)">恢复</NButton>
-              <NButton v-if="!isProtected(option.value)" class="settings-ledger-icon-recycle-action settings-ledger-icon-recycle-danger" attr-type="button" type="error" secondary size="small" :disabled="iconActionId !== null" @click="permanentlyDeleteIcon(option)">永久删除</NButton>
+              <NButton v-if="isRemovableLedgerAccountIcon(option.value)" class="settings-ledger-icon-recycle-action settings-ledger-icon-recycle-danger" attr-type="button" type="error" secondary size="small" :disabled="iconActionId !== null" @click="permanentlyDeleteIcon(option)">永久删除</NButton>
             </span>
           </div>
         </div>

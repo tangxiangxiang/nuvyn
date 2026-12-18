@@ -21,7 +21,7 @@ import type {
   LedgerTransferFeeMode,
   LedgerTransferKind,
 } from '../../shared/ledgerProtocol.js'
-import { LEDGER_BUILTIN_ACCOUNT_ICON_NAMES, mergeLedgerAccountIconCatalog, type LedgerCategorySystemKey } from '../../shared/ledgerProtocol.js'
+import { mergeLedgerAccountIconCatalog, type LedgerCategorySystemKey } from '../../shared/ledgerProtocol.js'
 import {
   assertPositiveMinor,
   assertSafeMinor,
@@ -464,7 +464,7 @@ export function ledgerSettingsFromRow(row: unknown): LedgerSettings {
     availableIcons,
     archivedIcons: storedArchivedIcons.filter((icon) => !availableIcons.includes(icon)),
     customIcons: jsonRecord(record.account_icon_custom_json),
-    customIconNames: { ...LEDGER_BUILTIN_ACCOUNT_ICON_NAMES, ...storedIconNames },
+    customIconNames: storedIconNames,
   }
   return {
     baseCurrency: persistedCurrency(record, 'settings', 'base_currency'),

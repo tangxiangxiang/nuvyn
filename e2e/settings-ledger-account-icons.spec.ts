@@ -22,7 +22,7 @@ for (const { mode, width, height } of [
     else await settings.getByRole('button', { name: '账本', exact: true }).click()
     await settings.getByRole('button', { name: /^(账户图标|Account icons)$/i }).click()
     const catalog = settings.getByRole('radiogroup', { name: '默认账户图标' })
-    await expect(catalog.getByRole('radio')).toHaveCount(80)
+    await expect(catalog.getByRole('radio')).toHaveCount(30)
     await expect(catalog.getByRole('radio', { name: '交通银行' }).locator('svg')).toBeVisible()
     await expect(catalog.getByRole('radio', { name: '中国银行' }).locator('svg')).toBeVisible()
     await expect(catalog.locator('img')).toHaveCount(0)
@@ -79,7 +79,7 @@ for (const { mode, width, height } of [
     await expect(bank.locator('img')).toHaveCount(0)
     await settings.getByRole('button', { name: '完成', exact: true }).click()
     if (await catalog.evaluate((grid) => grid.scrollHeight > grid.clientHeight + 4)) {
-      await catalog.getByRole('radio', { name: '养老金' }).scrollIntoViewIfNeeded()
+      await catalog.getByRole('radio', { name: '医保' }).scrollIntoViewIfNeeded()
       await settings.screenshot({ path: testInfo.outputPath('account-icon-settings-scrolled.png'), animations: 'disabled' })
     }
   })
@@ -110,12 +110,12 @@ test('new icon saves for a new account and can be changed without affecting othe
   const edit = page.locator('.ledger-account-edit-modal-card')
   await edit.getByRole('button', { name: '选择账户图标' }).click()
   await expect(picker.getByRole('radio', { name: '交通银行' })).toHaveAttribute('aria-checked', 'true')
-  await picker.getByRole('radio', { name: '黄金' }).click()
+  await picker.getByRole('radio', { name: '基金' }).click()
   await edit.getByRole('button', { name: '保存', exact: true }).click()
   await expect(edit).toBeHidden()
 
   const after = await getAccounts(request)
-  expect(after.find((account) => account.id === created!.id)?.icon).toBe('custom_builtin_gold')
+  expect(after.find((account) => account.id === created!.id)?.icon).toBe('custom_builtin_fund')
   for (const account of previous) {
     expect(after.find((item) => item.id === account.id)?.icon).toBe(account.icon)
   }

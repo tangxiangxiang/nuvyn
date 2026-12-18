@@ -10,16 +10,9 @@ const props = defineProps<{ modelValue: AccountIcon; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [icon: AccountIcon] }>()
 const preferences = useLedgerAccountIconPreferences()
 const show = ref(false)
-const builtinLabels: Readonly<Record<string, string>> = {
-  wallet: '钱包',
-  credit_card: '信用卡',
-  cash: '现金',
-  building_bank: '银行',
-  briefcase: '其他',
-}
 const options = computed(() => preferences.availableIcons.value.map((value) => ({
   value,
-  label: preferences.customIconNames.value[value] || builtinLabels[value] || '自定义图标',
+  label: preferences.getIconName(value) || '自定义图标',
 })))
 
 function select(icon: AccountIcon): void {
