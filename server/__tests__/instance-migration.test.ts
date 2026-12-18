@@ -12,7 +12,7 @@ import { readMarkdownResource } from '../markdownResources.js'
 import { planNoteBundle } from '../noteBundlePlan.js'
 import { executeNoteBundle } from '../noteImportTransaction.js'
 import { readBundleEntries } from '../noteBundleOwnership.js'
-import { collectLegacyBundleReferences } from '../instanceReset/legacyBundleOwnership.js'
+import { collectLegacyBundleReferences, reconcileLegacyBundleOwnership } from '../instanceReset/legacyBundleOwnership.js'
 import { BOARD_TRASH_ID_PREFIX, BOARD_TRASH_OWNER, BOARD_TRASH_PURPOSE, restoreBoardImage } from '../attachments/boardTrash.js'
 import { listBoardAssetCatalog } from '../attachments/adapters/boardAssets.js'
 import { enrollStoragePairing, inspectStoragePairing } from '../migration/pairing.js'
@@ -284,18 +284,54 @@ describe('Instance Migration Phase 1A', () => {
     const raw = await readFile(guide, 'utf8')
     try {
       historical.exec('DELETE FROM note_bundle_entries')
+      // The boot reconciliation records only proved files, without requiring
+      // the Owner to re-import or recover an unrelated unreferenced file.
+      historical.prepare('INSERT INTO note_bundle_entries VALUES (?, ?, ?, ?, ?)')
+        .run('../not-owned.svg', randomUUID(), 'project-image', 0, sha(''))
+      expect(await reconcileLegacyBundleOwnership(historical, local.vault, signal)).toBe(0)
+      expect((await scanDataIntegrity({ db: historical, ...f.source, signal })).issues)
+        .toContainEqual(expect.objectContaining({ code: 'note-bundle-registration-invalid' }))
+      historical.prepare('DELETE FROM note_bundle_entries WHERE path = ?').run('../not-owned.svg')
+      expect(await reconcileLegacyBundleOwnership(historical, local.vault, signal)).toBe(14)
+      expect(await reconcileLegacyBundleOwnership(historical, local.vault, signal)).toBe(0)
+      const backfilled = readBundleEntries(historical, SCHEMA_VERSION)
+      expect(backfilled).toHaveLength(14)
+      for (const entry of backfilled) {
+        expect(entry).toMatchObject({ kind: 'project-image', sha256: sha(await readFile(path.join(local.vault, entry.name))) })
+      }
       // A legitimate but unreferenced old file has no verifiable per-entry
       // evidence. Neither the project scope nor its extension is sufficient.
       await expect(planInPlaceReset(local, signal)).rejects.toMatchObject({
         code: 'reset-storage-unrecognized-entry', count: 1,
         paths: [{ store: 'vault', path: project + '/assets/' + names[14] }],
       })
+      await writeFile(guide, raw + '\n\n![Example](./assets/' + names[14]!.toUpperCase() + ')\n')
+      expect(await reconcileLegacyBundleOwnership(historical, local.vault, signal)).toBe(0)
       await writeFile(guide, raw + '\n\n![Example](./assets/' + names[14] + ')\n')
+      if (process.platform !== 'win32') {
+        const candidate = path.join(local.vault, project, 'assets', names[14]!)
+        const original = path.join(checkout, 'original.svg')
+        await rename(candidate, original)
+        try {
+          await symlink(original, candidate)
+          expect(await reconcileLegacyBundleOwnership(historical, local.vault, signal)).toBe(0)
+          expect(readBundleEntries(historical, SCHEMA_VERSION)).toHaveLength(14)
+        } finally {
+          await rm(candidate, { force: true })
+          await rename(original, candidate)
+        }
+      }
+      expect(await reconcileLegacyBundleOwnership(historical, local.vault, signal)).toBe(1)
+      expect(await reconcileLegacyBundleOwnership(historical, local.vault, signal)).toBe(0)
+      await writeFile(guide, raw)
       expect((await planInPlaceReset(local, signal)).vault.entries.filter(entry => entry.name.endsWith('.svg'))).toHaveLength(15)
     } finally {
       await writeFile(guide, raw)
       const insert = historical.prepare('INSERT INTO note_bundle_entries VALUES (@path, @import_id, @kind, @byte_size, @sha256)')
-      historical.transaction(() => { for (const row of entries) insert.run(row) })()
+      historical.transaction(() => {
+        historical.exec('DELETE FROM note_bundle_entries')
+        for (const row of entries) insert.run(row)
+      })()
       historical.close()
     }
 

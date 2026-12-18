@@ -1,3 +1,4 @@
+import { reconcileLegacyBundleOwnership } from './instanceReset/legacyBundleOwnership.js'
 import 'dotenv/config'
 import { prepareStoragePairingForStartup } from './migration/pairing.js'
 import { migrationControlPath, resolveManagedStorage } from './storageLayout.js'
@@ -173,6 +174,7 @@ try {
   // cross-store state fails startup closed instead of being guessed by a
   // later History request.
   await reconcileHistoryMetadata(getDb(), CONTENT_DIR)
+  await reconcileLegacyBundleOwnership(getDb(), CONTENT_DIR)
   // Only scan live vault metadata after crash recovery has restored every
   // formal path. Otherwise an interrupted takeover can be misclassified
   // as an orphan during this very startup.

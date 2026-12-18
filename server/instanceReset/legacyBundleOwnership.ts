@@ -1,88 +1,185 @@
 import { createHash } from 'node:crypto'
+import { lstatSync, realpathSync, type BigIntStats } from 'node:fs'
 import type { Database } from 'better-sqlite3'
 import { isFolderBundleExcludedPath } from '../../shared/folderBundleProtocol.js'
 import { analyzeDirectMarkdownReferences } from '../../shared/markdown/markdownDependencies.js'
 import { imageMimeTypeForPath, isAllowedResourcePath } from '../../shared/markdown/markdownResources.js'
 import { NOTE_BUNDLE_LIMITS } from '../../shared/noteBundleLimits.js'
+import { NOTE_BUNDLE_OWNERSHIP_SCHEMA_VERSION } from '../databaseSchema.js'
 import { readMarkdownResource } from '../markdownResources.js'
-import { requireMigration } from '../migration/errors.js'
-import { safeName } from '../migration/inventory.js'
+import { MigrationError, requireMigration } from '../migration/errors.js'
+import { safeName, sameStat } from '../migration/inventory.js'
 import { validateBundleRaster, validateBundleSvg } from '../noteBundleImages.js'
 import { noteBundleOriginRoot, parseNoteBundleOrigin } from '../noteBundleOrigin.js'
-import { isBundleResourceLocation, type BundleEntry } from '../noteBundleOwnership.js'
+import { isBundleResourceLocation, readBundleEntries, type BundleEntry } from '../noteBundleOwnership.js'
 import { noteBundleRasterBudget } from '../noteBundleRaster.js'
-import { isValidPathSyntax, readSafeRelativeFile } from '../paths.js'
+import { isValidPathSyntax, readSafeRelativeFile, resolveSafeRelativePathDetailed } from '../paths.js'
+import { withVaultMutation } from '../vaultMutation.js'
+import { withVaultStructureLock } from '../documentWriteLock.js'
 import { resetStorageBlockers } from './blockers.js'
 
 type Bytes = { size: number; sha256: string }
+type Member = { id: string; path: string; origin: string }
+type Evidence = { current(): boolean }
+type Witness = { member: Member; file: Evidence; bytes: Bytes }
+type Candidate = { kind: 'image' | 'snippet'; importId: string; witness: Witness }
+const digest = (bytes: Uint8Array): Bytes => ({ size: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex') })
 
-/** Older folder imports kept the transaction-issued document origin but
- * discarded the per-file journal on commit. Only parser-proven local
- * dependencies of an imported member can recover ownership without that
- * journal. Neither a matching extension nor directory membership suffices.
- * Do not write inferred registrations back into the source database. */
-export async function collectLegacyBundleReferences(db: Database, vault: string, known: readonly BundleEntry[], signal: AbortSignal) {
-  const currentGroups = new Set(known.map(entry => entry.importId))
+function sameRegularFile(first: BigIntStats, next: BigIntStats) {
+  return next.isFile() && next.nlink === 1n && first.birthtimeNs === next.birthtimeNs && sameStat(first, next)
+}
+
+async function fromStableFile<T>(vault: string, relative: string, signal: AbortSignal, read: () => Promise<T>) {
+  const resolved = await resolveSafeRelativePathDetailed(vault, relative, { signal })
+  const first = lstatSync(resolved.absolute, { bigint: true })
+  requireMigration(first.isFile() && first.nlink === 1n
+    && first.dev === lstatSync(vault, { bigint: true }).dev, 'reset-note-bundle-entry-unverifiable')
+  const evidence = {
+    current() {
+      try {
+        // A case-insensitive lookup may resolve the right bytes under the
+        // wrong inventory name. Never persist that alias.
+        return realpathSync.native(resolved.absolute) === resolved.absolute && resolved.identities.every(step => {
+          if (step.isFinal) return sameRegularFile(first, lstatSync(step.path, { bigint: true }))
+          const stat = lstatSync(step.path)
+          return stat.isDirectory() && stat.dev === step.dev && stat.ino === step.ino
+        })
+      } catch { return false }
+    },
+  }
+  requireMigration(evidence.current(), 'reset-note-bundle-entry-unverifiable')
+  const value = await read()
+  requireMigration(evidence.current(), 'reset-note-bundle-entry-unverifiable')
+  return { value, evidence }
+}
+
+/** Old folder imports kept document origin, but discarded file-level evidence.
+ * A candidate must be parser-proven and inside the one unambiguous project
+ * root of a genuine import. Neither a matching suffix nor a directory name
+ * provides ownership. Startup considers independent valid candidates even if
+ * some files cannot be proved; Reset retains strict error handling. */
+export async function collectLegacyBundleReferences(db: Database, vault: string, known: readonly BundleEntry[],
+  signal: AbortSignal, mode: 'reset' | 'reconcile' = 'reset') {
+  // A current folder import records the directory as part of its transaction.
+  // A backfill must not mint that evidence or prevent later independent
+  // backfill of another resource from the same old group.
+  vault = realpathSync.native(vault)
+  const nativeGroups = new Set(known.filter(entry => entry.kind === 'directory').map(entry => entry.importId))
   const knownPaths = new Set(known.map(entry => entry.name))
-  const candidates = new Map<string, 'image' | 'snippet'>()
-  const witnesses = new Map<string, Bytes>()
-  const digest = (bytes: Uint8Array) => ({ size: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex') })
+  const members = db.prepare("SELECT id, path, note_bundle_origin AS origin FROM documents WHERE note_bundle_origin LIKE 'm:%' ORDER BY path LIMIT 40001")
+    .all() as Member[]
+  requireMigration(members.length <= 40_000, 'reset-note-bundle-inspection-limit')
+  const projectRoots = new Map<string, string | null>()
+  const eligible = members.flatMap(member => {
+    const origin = parseNoteBundleOrigin(member.origin)
+    const root = origin && noteBundleOriginRoot(origin, member.path)
+    if (!origin || nativeGroups.has(origin.group) || !root || !isValidPathSyntax(member.path) || !isBundleResourceLocation(root)) return []
+    const former = projectRoots.get(origin.group)
+    projectRoots.set(origin.group, former === undefined || former === root ? root : null)
+    return [{ member, origin, root }]
+  })
+
+  const candidates = new Map<string, Candidate | null>()
   let noteBytes = 0
-  let processed = 0
-  for (const row of db.prepare("SELECT path, note_bundle_origin AS origin FROM documents WHERE note_bundle_origin LIKE 'm:%' ORDER BY path")
-    .iterate() as Iterable<{ path: string; origin: string }>) {
+  for (const { member, origin, root } of eligible) {
     signal.throwIfAborted()
-    const origin = parseNoteBundleOrigin(row.origin)
-    const root = origin && noteBundleOriginRoot(origin, row.path)
-    if (!origin || currentGroups.has(origin.group) || !root || !isValidPathSyntax(row.path) || !isBundleResourceLocation(root)) continue
-    requireMigration(++processed <= 40_000, 'reset-note-bundle-inspection-limit')
-    const note = row.path + '.md'
-    const body = await readSafeRelativeFile(vault, note, undefined, { maxBytes: NOTE_BUNDLE_LIMITS.entryBytes, signal })
-      .catch(error => {
-        signal.throwIfAborted()
-        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
-        throw resetStorageBlockers('reset-note-bundle-entry-unverifiable', 'vault', [note], error)
-      })
-    if (!Buffer.isBuffer(body)) continue
+    if (projectRoots.get(origin.group) !== root) continue
+    const note = member.path + '.md'
+    const read = await fromStableFile(vault, note, signal,
+      () => readSafeRelativeFile(vault, note, undefined, { maxBytes: NOTE_BUNDLE_LIMITS.entryBytes, signal })).catch(error => {
+      signal.throwIfAborted()
+      if (mode === 'reconcile' || (error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+      throw resetStorageBlockers('reset-note-bundle-entry-unverifiable', 'vault', [note], error)
+    })
+    if (!Buffer.isBuffer(read?.value)) continue
+    const body = read.value
     noteBytes += body.length
     requireMigration(noteBytes <= NOTE_BUNDLE_LIMITS.expandedBytes, 'reset-note-bundle-inspection-limit')
-    const analysis = analyzeDirectMarkdownReferences(body.toString('utf8'), row.path)
+    const analysis = analyzeDirectMarkdownReferences(body.toString('utf8'), member.path)
     if (analysis.unmapped) continue
+    let witness: Witness | undefined
     for (const ref of analysis.references) {
       if ((ref.kind !== 'image' && ref.kind !== 'snippet') || !ref.rewrite
-        || !ref.target.startsWith(root + '/') || knownPaths.has(ref.target) || !isBundleResourceLocation(ref.target) || isFolderBundleExcludedPath(ref.target)
-        || !isAllowedResourcePath(ref.kind, ref.target)) continue
+        || !ref.target.startsWith(root + '/') || knownPaths.has(ref.target) || !isBundleResourceLocation(ref.target)
+        || isFolderBundleExcludedPath(ref.target) || !isAllowedResourcePath(ref.kind, ref.target)) continue
       requireMigration(candidates.size < 100_000 || candidates.has(ref.target), 'reset-note-bundle-inspection-limit')
-      safeName(ref.target)
-      candidates.set(ref.target, ref.kind)
-      if (!witnesses.has(note)) witnesses.set(note, digest(body))
+      try { safeName(ref.target) } catch { if (mode === 'reconcile') continue; throw resetStorageBlockers('reset-note-bundle-entry-unverifiable', 'vault', [note]) }
+      const former = candidates.get(ref.target)
+      if (former !== undefined) {
+        if (former && (former.importId !== origin.group || former.kind !== ref.kind)) candidates.set(ref.target, null)
+        continue
+      }
+      witness ??= { member, file: read.evidence, bytes: digest(body) }
+      candidates.set(ref.target, { kind: ref.kind, importId: origin.group, witness })
     }
   }
 
-  const result = new Map<string, Bytes>()
+  const resources = new Map<string, Bytes>()
+  const witnesses = new Map<string, Bytes>()
+  const proven = new Map<string, Candidate & { file: Evidence; bytes: Bytes }>()
   const budget = noteBundleRasterBudget()
   let bytes = 0
-  for (const [name, kind] of candidates) {
+  for (const [name, candidate] of candidates) {
     signal.throwIfAborted()
+    if (!candidate) continue
+    const { kind, witness } = candidate
     const mime = kind === 'image' ? imageMimeTypeForPath(name) : undefined
-    // The renderer and raw reader enforce the same canonical, no-link path.
-    // Check and hash exact bytes, not a sanitized or decoded representation.
-    const read = await readMarkdownResource(kind, name, signal, vault, async () => null, { exactBytes: true }).catch(error => {
-      signal.throwIfAborted()
-      throw resetStorageBlockers(error?.code === 'resource-unavailable' ? 'reset-note-bundle-entry-missing'
-        : 'reset-note-bundle-entry-unverifiable', 'vault', [name], error)
-    })
-    const input = typeof read.content === 'string' ? Buffer.from(read.content) : read.content
-    bytes += input.byteLength
-    requireMigration(bytes <= NOTE_BUNDLE_LIMITS.expandedBytes, 'reset-note-bundle-inspection-limit')
     try {
+      const { value, evidence } = await fromStableFile(vault, name, signal,
+        () => readMarkdownResource(kind, name, signal, vault, async () => null, { exactBytes: true }))
+      const input = typeof value.content === 'string' ? Buffer.from(value.content) : value.content
+      bytes += input.byteLength
+      requireMigration(bytes <= NOTE_BUNDLE_LIMITS.expandedBytes, 'reset-note-bundle-inspection-limit')
       if (mime === 'image/svg+xml') validateBundleSvg(input, name)
       else if (mime) await validateBundleRaster(input, mime, name, signal, budget)
+      const verified = digest(input)
+      resources.set(name, verified)
+      witnesses.set(witness.member.path + '.md', witness.bytes)
+      proven.set(name, { ...candidate, file: evidence, bytes: verified })
     } catch (error) {
       signal.throwIfAborted()
-      throw resetStorageBlockers('reset-note-bundle-entry-unverifiable', 'vault', [name], error)
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code === 'reset-note-bundle-inspection-limit') throw error
+      if (mode === 'reset') throw resetStorageBlockers(code === 'ENOENT' || code === 'resource-unavailable' ? 'reset-note-bundle-entry-missing'
+        : 'reset-note-bundle-entry-unverifiable', 'vault', [name], error)
     }
-    result.set(name, digest(input))
   }
-  return { resources: result, witnesses }
+  return { resources, witnesses, proven }
+}
+
+/** Called before serving, after all filesystem and metadata recovery. Only
+ * existing bytes are registered; no document, directory or file is written. */
+export async function reconcileLegacyBundleOwnership(db: Database, vault: string, signal = AbortSignal.timeout(45_000)): Promise<number> {
+  const version = db.prepare('SELECT version FROM schema_version').pluck().get() as number
+  if (version < NOTE_BUNDLE_OWNERSHIP_SCHEMA_VERSION) return 0
+  return withVaultMutation(vault, () => withVaultStructureLock(async () => {
+    if (db.prepare("SELECT 1 FROM note_import_journal UNION ALL SELECT 1 FROM note_batch_journal LIMIT 1").get()) return 0
+    let known: BundleEntry[]
+    try { known = readBundleEntries(db, version) }
+    catch (error) {
+      // Leave damaged registries available for read-only diagnostics. Never
+      // try to repair or overwrite them by attributing files at startup.
+      if (error instanceof MigrationError && ['invalid-note-bundle-registration', 'unsafe-path'].includes(error.code)) return 0
+      throw error
+    }
+    const evidence = await collectLegacyBundleReferences(db, vault, known, signal, 'reconcile').catch(error => {
+      if (signal.aborted || error?.code === 'reset-note-bundle-inspection-limit') return null
+      throw error
+    })
+    if (!evidence || signal.aborted || !evidence.proven.size) return 0
+    const check = db.prepare('SELECT 1 FROM documents WHERE id = ? AND path = ? AND note_bundle_origin = ?')
+    const insert = db.prepare(`INSERT INTO note_bundle_entries(path, import_id, kind, byte_size, sha256) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(path) DO NOTHING`)
+    return db.transaction(() => {
+      let inserted = 0
+      for (const [name, candidate] of evidence.proven) {
+        signal.throwIfAborted()
+        const { member, file } = candidate.witness
+        if (!check.get(member.id, member.path, member.origin) || !file.current() || !candidate.file.current()) continue
+        inserted += insert.run(name, candidate.importId, candidate.kind === 'image' ? 'project-image' : 'snippet',
+          candidate.bytes.size, candidate.bytes.sha256).changes
+      }
+      return inserted
+    }).immediate()
+  }))
 }

@@ -1,3 +1,4 @@
+import { reconcileLegacyBundleOwnership } from './instanceReset/legacyBundleOwnership.js'
 import { prepareStoragePairingForStartup } from './migration/pairing.js'
 import { migrationControlPath, resolveManagedStorage } from './storageLayout.js'
 import { browserRestoreInProgress, startBrowserRestore, stopBrowserRestore } from './migration/browserRestoreRoutes.js'
@@ -132,6 +133,7 @@ export function serverPlugin(): Plugin {
         // generic History metadata journals fail closed before any request
         // can observe an unproven cross-store state.
         await reconcileHistoryMetadata(getDb(), CONTENT_DIR)
+        await reconcileLegacyBundleOwnership(getDb(), CONTENT_DIR)
         const report = await migrateVaultMetadata(getDb(), CONTENT_DIR)
         console.log(`[nuvyn] metadata migration: ${JSON.stringify(report)}`)
         const tagIdentityHealth = await initializeTagIdentityAndHealth(getDb(), CONTENT_DIR, report)
