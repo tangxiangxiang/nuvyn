@@ -12,6 +12,9 @@ import { safeName, separateRoots } from '../migration/inventory.js'
 import { inspectStoragePairing, PAIRING_VAULT_PATH } from '../migration/pairing.js'
 import { validateHistoryAtVault } from '../migration/snapshot.js'
 import { NUVYN_MASTER_KEY_FILE_NAME } from '../technicalNamespace.js'
+import { readBundleEntries } from '../noteBundleOwnership.js'
+import { collectLegacyBundleReferences } from './legacyBundleOwnership.js'
+import { resetStorageBlockers, ResetStorageBlockers } from './blockers.js'
 import { captureOwnedResetTree } from './ownedTree.js'
 
 import { assertLocalResetStorage } from './platform.js'
@@ -84,7 +87,7 @@ export async function planInPlaceReset(source: ResetSource, signal: AbortSignal,
     const db = new Database(path.join(data, DB_NAME), { readonly: true, fileMustExist: true })
     try {
       db.pragma('trusted_schema = OFF')
-      checkDatabase(db)
+      const schemaVersion = checkDatabase(db)
       const pairing = await inspectStoragePairing(db, vault)
       const owner = db.prepare('SELECT owner_user_id FROM auth_instance WHERE id=1').pluck().get()
       const instance = readInstanceGeneration(db)
@@ -127,14 +130,37 @@ export async function planInPlaceReset(source: ResetSource, signal: AbortSignal,
       ownedVault.set('.nuvyn/vault-id', null)
       ownedVault.set(PAIRING_VAULT_PATH, null)
       const vaultDirs = new Set([...PROTECTED_ROOTS, 'attachments', 'attachments/images', '.nuvyn/attachment-trash'])
-      for (const file of ownedVault.keys()) {
+      const bundleEntries = readBundleEntries(db, schemaVersion)
+      const bundleFiles = new Set<string>()
+      const bundleDirs = new Set<string>()
+      for (const entry of bundleEntries) {
+        if (entry.kind === 'directory') {
+          vaultDirs.add(entry.name)
+          bundleDirs.add(entry.name)
+        } else {
+          requireMigration(!ownedVault.has(entry.name), 'invalid-note-bundle-registration')
+          bundleFiles.add(entry.name)
+          ownedVault.set(entry.name, entry)
+        }
+      }
+      const legacy = await collectLegacyBundleReferences(db, vault, bundleEntries, signal)
+      for (const [name, evidence] of legacy.witnesses) {
+        bundleFiles.add(name)
+        ownedVault.set(name, evidence)
+      }
+      for (const [name, entry] of legacy.resources) {
+        if (ownedVault.has(name)) continue
+        bundleFiles.add(name)
+        ownedVault.set(name, entry)
+      }
+      for (const file of [...ownedVault.keys(), ...bundleDirs]) {
         for (let parent = path.posix.dirname(file); parent !== '.' && parent !== '.nuvyn'; parent = path.posix.dirname(parent)) vaultDirs.add(parent)
       }
-      return { pairing: pairing.identity.id, owner: (owner ?? 0) as number, instance, ownedVault, ownedData, vaultDirs, dataDirs, cacheUsers }
+      return { pairing: pairing.identity.id, owner: (owner ?? 0) as number, instance, ownedVault, ownedData, vaultDirs, dataDirs, cacheUsers, bundleFiles, bundleDirs }
     } finally { db.close() }
   })()
-  const { pairing, owner, instance, ownedVault, ownedData, vaultDirs, dataDirs, cacheUsers } = declarations
-  const trees = await Promise.all((['vault', 'data'] as const).map(store => captureOwnedResetTree(source[store], (name, kind) => {
+  const { pairing, owner, instance, ownedVault, ownedData, vaultDirs, dataDirs, cacheUsers, bundleFiles, bundleDirs } = declarations
+  const results = await Promise.allSettled((['vault', 'data'] as const).map(store => captureOwnedResetTree(source[store], (name, kind) => {
     if (restore && store === 'vault' && (name === '.gitignore' || name === '.gitattributes')) {
       requireMigration(kind === 'file', 'reset-storage-unrecognized-entry')
       return 'owned'
@@ -156,13 +182,32 @@ export async function planInPlaceReset(source: ResetSource, signal: AbortSignal,
       if (kind === 'directory' && dataDirs.has(name)) return 'owned'
     }
     requireMigration(false, 'reset-storage-unrecognized-entry')
-  }, signal)))
+  }, signal, store)))
+  const blockers = results.flatMap(result => {
+    if (result.status === 'fulfilled') return []
+    if (!(result.reason instanceof ResetStorageBlockers)) throw result.reason
+    return [result.reason]
+  })
+  if (blockers.length) throw new ResetStorageBlockers('reset-storage-unrecognized-entry',
+    blockers.reduce((count, error) => count + error.count, 0), blockers.flatMap(error => error.paths).slice(0, 30))
+  const trees = results.map(result => {
+    if (result.status === 'rejected') throw result.reason
+    return result.value
+  })
+  const sealed = new Set(trees[0]!.entries.map(entry => entry.kind + ':' + entry.name))
+  const absent = [
+    ...[...bundleFiles].filter(name => !sealed.has('file:' + name)),
+    ...[...bundleDirs].filter(name => !sealed.has('directory:' + name)),
+  ]
+  if (absent.length) throw resetStorageBlockers('reset-note-bundle-entry-missing', 'vault', absent)
   for (const [i, tree] of trees.entries()) {
     const resources = i === 0 ? ownedVault : ownedData
     for (const entry of tree.entries) {
       const declaration = resources.get(entry.name)
       if (declaration && entry.kind === 'file') {
-        requireMigration(entry.size === declaration.size && entry.sha256 === declaration.sha256, 'reset-storage-content-changed')
+        if (entry.size !== declaration.size || entry.sha256 !== declaration.sha256) {
+          throw resetStorageBlockers('reset-storage-content-changed', i === 0 ? 'vault' : 'data', [entry.name])
+        }
         if (declaration.physical) {
           const stat = await lstat(path.join(tree.root, entry.name), { bigint: true })
           requireMigration([stat.dev, stat.ino, stat.mtimeNs].every((value, j) => String(value) === declaration.physical![j]),

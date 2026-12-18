@@ -208,6 +208,7 @@ describe('Folder Bundle cross-Vault migration', () => {
     await expect(executeNoteBundle(target, receiver.db, prepared, 'interrupt', 1, Date.now() + 30_000)).rejects.toMatchObject({ code: 'write-failed' })
     expect(await fs.readdir(path.join(target, 'inbox'))).toEqual([])
     expect(readBundleImportReceipt(receiver.db, 'interrupt', 1, archive.zip, 'inbox', 'keep-both')).toBeNull()
+    expect(receiver.db.prepare('SELECT COUNT(*) FROM note_bundle_entries').pluck().get()).toBe(0)
     __setNoteBundleTestHook()
     await expect(executeNoteBundle(target, receiver.db, prepared, 'retry', 1, Date.now() + 30_000)).resolves.toMatchObject({ projectFolder: 'inbox/project' })
   })
@@ -253,6 +254,7 @@ describe('Folder Bundle cross-Vault migration', () => {
       await recoverNoteImport(target, db)
       expect(await fs.readdir(path.join(target, 'inbox'))).toEqual([])
       expect(db.prepare('SELECT id FROM note_import_journal').get()).toBeUndefined()
+      expect(db.prepare('SELECT COUNT(*) FROM note_bundle_entries').pluck().get()).toBe(0)
     } finally { db.close() }
   }, 10_000)
 

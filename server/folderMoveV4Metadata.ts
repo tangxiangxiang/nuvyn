@@ -1,3 +1,4 @@
+import { moveBundleEntryPrefix } from './noteBundleOwnership.js'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { Database as DatabaseT } from 'better-sqlite3'
@@ -642,32 +643,37 @@ export async function completeFolderMoveV4Metadata(
       .map((row) => row.id)
     revived.preexistingTagIds = [...new Set([...liveTagIds, ...revived.preexistingTagIds])]
     try {
-      if (disposition.expectedCurrentSnapshot) {
-        const cas = restoreDocumentMetadataMutationCASIdempotent(
-          db,
-          revived,
-          reviveMetadataSnapshot(disposition.expectedCurrentSnapshot),
-          disposition.ownershipFootprint
-            ? {
-                ownershipFootprint: disposition.ownershipFootprint,
-                createdMetadataIds: disposition.createdMetadataIds,
-              }
-            : undefined,
-        )
-        if (cas.kind === 'conflict') {
-          throw new Error(cas.reason)
-        }
-      } else {
-        restoreDocumentMetadataMutationCAS(
-          db,
-          revived,
-          current => snapshotRestoreOwnershipMatches(
-            current,
+      db.transaction(() => {
+        if (disposition.expectedCurrentSnapshot) {
+          const cas = restoreDocumentMetadataMutationCASIdempotent(
+            db,
             revived,
-            durableJournal,
-          ),
-        )
-      }
+            reviveMetadataSnapshot(disposition.expectedCurrentSnapshot),
+            disposition.ownershipFootprint
+              ? {
+                  ownershipFootprint: disposition.ownershipFootprint,
+                  createdMetadataIds: disposition.createdMetadataIds,
+                }
+              : undefined,
+          )
+          if (cas.kind === 'conflict') {
+            throw new Error(cas.reason)
+          }
+        } else {
+          restoreDocumentMetadataMutationCAS(
+            db,
+            revived,
+            current => snapshotRestoreOwnershipMatches(
+              current,
+              revived,
+              durableJournal,
+            ),
+          )
+        }
+        // A reverse move may be restoring the physical project after its
+        // forward metadata move. Move only the existing durable registry.
+        moveBundleEntryPrefix(db, durableJournal.srcRel, durableJournal.destRel)
+      }).immediate()
     } catch (error) {
       return result(durableJournal, 'quarantined', `snapshot metadata CAS failed: ${(error as Error).message}`)
     }
@@ -721,6 +727,9 @@ export async function completeFolderMoveV4Metadata(
             )
           const current = readCurrent()
           if (metadataSnapshotsExactlyEqual(current, committed)) {
+            // A project with only resources or empty directories can have
+            // the same document graph on both sides of its filesystem move.
+            moveBundleEntryPrefix(db, durableJournal.srcRel, durableJournal.destRel)
             return 'already-committed'
           }
           if (!metadataSnapshotsExactlyEqual(current, prepared)) {

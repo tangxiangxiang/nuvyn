@@ -5,6 +5,8 @@ import { assertBundlePath, assertUniqueBundlePaths } from '../shared/markdownBun
 import { isFolderBundleExcludedPath, type FolderBundleInventory } from '../shared/folderBundleProtocol.js'
 import { isNoteImportNamespace } from '../shared/noteImportProtocol.js'
 import { isAllowedResourcePath, resolveLogicalResourceReference } from '../shared/markdown/markdownResources.js'
+import { LATEST_SCHEMA_VERSION } from './databaseSchema.js'
+import { readBundleEntries } from './noteBundleOwnership.js'
 import { getDocumentMetadata } from './documentMetadata.js'
 import { NOTE_BUNDLE_LIMITS, NoteBundleValidationError } from './noteBundleZip.js'
 import { pendingNoteImportFence } from './noteImportJournalRead.js'
@@ -22,6 +24,7 @@ export async function inspectFolderBundle(root: string, db: Database, folder: st
   if (protectedPath(folder)) fail('resource-changed')
   const result: FolderBundleInventory = { sourceFolder: folder, directories: [], documents: [], resources: [], excludedFiles: [], notePaths: [] }
   const hash = createHash('sha256')
+  const bundleEntries = new Map(readBundleEntries(db, LATEST_SCHEMA_VERSION, folder).map(entry => [entry.name, entry]))
   const readOrigin = db.prepare('SELECT note_bundle_origin FROM documents WHERE id = ?')
     .pluck()
   const groups = new Map<string, number>()
@@ -40,6 +43,9 @@ export async function inspectFolderBundle(root: string, db: Database, folder: st
     const stat = await fs.lstat(resolution.absolute, { bigint: true })
     if (!stat.isDirectory()) fail('resource-unavailable')
     result.directories.push(relative)
+    const registered = bundleEntries.get(relative)
+    if (registered && registered.kind !== 'directory') fail('resource-changed')
+    bundleEntries.delete(relative)
     const dir = await fs.opendir(resolution.absolute)
     const children = []
     for await (const entry of dir) {
@@ -93,13 +99,24 @@ export async function inspectFolderBundle(root: string, db: Database, folder: st
           } else result.documents.push({ path: child, raw: parsed.raw, metadata })
           hash.update(stored.id)
         } else result.documents.push({ path: child, raw: parsed.raw })
-      } else if (kind) result.resources.push({ path: child, kind })
+      } else if (kind) {
+        const registered = bundleEntries.get(child)
+        if (registered) {
+          if (registered.kind === 'directory' || registered.size !== Number(file.size)
+            || (registered.kind === 'project-image' ? 'image' : 'snippet') !== kind) fail('resource-changed')
+          const raw = await readSafeRelativeFile(root, child, undefined, { maxBytes: NOTE_BUNDLE_LIMITS.entryBytes, signal })
+          if (!Buffer.isBuffer(raw) || createHash('sha256').update(raw).digest('hex') !== registered.sha256) fail('resource-changed')
+          bundleEntries.delete(child)
+        }
+        result.resources.push({ path: child, kind })
+      }
     }
     await verifySafePathResolution(resolution)
     const after = await fs.lstat(resolution.absolute, { bigint: true })
     if (after.mtimeNs !== stat.mtimeNs || after.ctimeNs !== stat.ctimeNs) fail('resource-changed')
   }
   await walk(folder)
+  if (bundleEntries.size) fail('resource-unavailable')
   try {
     assertUniqueBundlePaths([...result.documents, ...result.resources].map(entry => entry.path), result.directories)
   } catch { fail('invalid-bundle-path') }

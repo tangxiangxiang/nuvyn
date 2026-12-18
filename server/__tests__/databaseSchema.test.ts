@@ -13,3 +13,8 @@ it('resolves the immutable v73, v74, v75 through v77 migration fingerprints by p
   expect(supportsMigrationSchemaVersion(77)).toBe(true)
   expect(migrationSchemaFingerprint(77)).toBe(migrationSchemaFingerprint(76))
 })
+
+it('keeps the v77 fingerprint while pinning the distinct Note Bundle ownership schema', () => {
+  expect(supportsMigrationSchemaVersion(78)).toBe(true)
+  expect(migrationSchemaFingerprint(78)).not.toBe(migrationSchemaFingerprint(77))
+})

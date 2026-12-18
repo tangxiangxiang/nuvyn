@@ -3,6 +3,7 @@ import type { BigIntStats } from 'node:fs'
 import path from 'node:path'
 import { copyOrHash, safeName, sameStat, scan, type Node } from '../migration/inventory.js'
 import { requireMigration } from '../migration/errors.js'
+import { resetStorageBlockers } from './blockers.js'
 import { openWindowsResetHandles } from './windowsDelete.js'
 
 type Identity = [device: string, inode: string, birth: string]
@@ -32,12 +33,19 @@ export async function assertResetRoot(tree: ResetTree) {
 /** Ownership classification is reset-specific. Migration's broader export
  * inventory must never decide which files can be destroyed. */
 export async function captureOwnedResetTree(root: string, own: (name: string, kind: Node['kind']) => 'owned' | 'retain' | 'container',
-  signal: AbortSignal): Promise<ResetTree> {
+  signal: AbortSignal, store?: 'vault' | 'data'): Promise<ResetTree> {
   const bound = await directoryAt(root)
   const generation = identity(bound)
   const containers = new Set<string>()
+  const blocked: string[] = []
   const nodes = await scan(root, (name, kind) => {
-    const decision = own(name, kind)
+    let decision: ReturnType<typeof own>
+    try { decision = own(name, kind) }
+    catch (error) {
+      if (!store || (error as { code?: string })?.code !== 'reset-storage-unrecognized-entry') throw error
+      blocked.push(name)
+      return 'keep'
+    }
     if (decision === 'container') {
       requireMigration(kind === 'directory', 'reset-storage-unrecognized-entry')
       containers.add(name)
@@ -47,6 +55,7 @@ export async function captureOwnedResetTree(root: string, own: (name: string, ki
     }
     return decision === 'retain' ? 'exclude' : 'keep'
   }, signal)
+  if (store && blocked.length) throw resetStorageBlockers('reset-storage-unrecognized-entry', store, blocked)
   const entries: Owned[] = []
   for (const node of nodes) {
     requireMigration(node.stat.dev === bound.dev, 'reset-storage-nested-mount')

@@ -5,10 +5,32 @@ import { InstanceMigrationError } from './instance-migration'
 export type ResetAvailability = { available: boolean; code?: string }
 export type ResetOutcome = 'reset'
 
+export class InstanceResetStorageError extends InstanceMigrationError {
+  readonly count: number
+  readonly paths: { store: 'vault' | 'data'; path: string }[]
+
+  constructor(code: string, count: number, paths: InstanceResetStorageError['paths']) {
+    super(code)
+    this.count = count
+    this.paths = paths
+  }
+}
+
 async function checked(response: Response) {
   if (response.ok) return response
   const error = await response.json().catch(() => null)
-  throw new InstanceMigrationError(typeof error?.code === 'string' ? error.code : 'reset-failed')
+  const code = typeof error?.code === 'string' ? error.code : 'reset-failed'
+  const blocked = error?.blocked
+  if (Number.isSafeInteger(blocked?.count) && blocked.count > 0 && Array.isArray(blocked.paths)) {
+    const paths = blocked.paths.slice(0, 30).filter((entry: unknown): entry is { store: 'vault' | 'data'; path: string } => {
+      if (!entry || typeof entry !== 'object' || !('path' in entry) || !('store' in entry)) return false
+      return (entry.store === 'vault' || entry.store === 'data') && typeof entry.path === 'string'
+        && entry.path.length <= 1024 && !/[\\:\u0000-\u001f\u007f]/u.test(entry.path)
+        && entry.path.split('/').every(part => part && part !== '.' && part !== '..')
+    })
+    if (paths.length) throw new InstanceResetStorageError(code, blocked.count, paths)
+  }
+  throw new InstanceMigrationError(code)
 }
 
 export async function getInstanceResetStatus(signal: AbortSignal): Promise<ResetAvailability> {

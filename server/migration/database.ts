@@ -7,9 +7,10 @@ import { SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_MAXMEM } from '../auth/password.js
 import { managedNoteImage } from '../../shared/managedNoteImage.js'
 import { DIARY_ROOT, isManagedDiaryPath } from '../../shared/diaryProtocol.js'
 import {
-  databaseSchemaFingerprint, databaseSchemaObjects, migrationSchemaFingerprint,
+  databaseSchemaFingerprint, databaseSchemaObjects, migrationSchemaFingerprint, NOTE_BUNDLE_OWNERSHIP_SCHEMA_VERSION,
   LATEST_SCHEMA_VERSION, SPEECH_PROFILE_SCHEMA_VERSION, supportsMigrationSchemaVersion,
 } from '../databaseSchema.js'
+import { readBundleEntries } from '../noteBundleOwnership.js'
 import { pendingHistoryMetadataOperations } from '../history/pendingMetadataOperations.js'
 import { isDiaryAttachmentEnvelope, isDiaryAttachmentUuid } from '../diaryAttachments/envelope.js'
 import { requireMigration } from './errors.js'
@@ -32,7 +33,7 @@ export const storageTables = {
     'history_metadata_document_tombstones', 'history_metadata_operations', 'history_metadata_restore_journal', 'history_metadata_revisions',
     'ledger_accounts', 'ledger_ai_changes', 'ledger_categories', 'ledger_idempotency', 'ledger_settings',
     'ledger_transaction_deletion_batches', 'ledger_transaction_deletion_members', 'ledger_transaction_statistics_exclusions',
-    'ledger_transactions', 'messages', 'metadata_migrations', 'note_image_identity', 'schema_version', 'sessions',
+    'ledger_transactions', 'messages', 'metadata_migrations', 'note_bundle_entries', 'note_image_identity', 'schema_version', 'sessions',
     'settings', 'speech_profiles', 'tag_undo_association_deltas', 'tag_undo_records', 'tag_undo_state', 'tags', 'users',
   ],
   derivedPreserved: ['document_embeddings'],
@@ -41,7 +42,8 @@ export const storageTables = {
 } as const
 
 export function storageTablesAtVersion(version: number) {
-  return Object.values(storageTables).flat().filter(table => table !== 'speech_profiles' || version >= SPEECH_PROFILE_SCHEMA_VERSION)
+  return Object.values(storageTables).flat().filter(table => (table !== 'speech_profiles' || version >= SPEECH_PROFILE_SCHEMA_VERSION)
+    && (table !== 'note_bundle_entries' || version >= NOTE_BUNDLE_OWNERSHIP_SCHEMA_VERSION))
 }
 
 type AutoRow = { name: string }
@@ -217,6 +219,15 @@ async function validateStorageDatabase(data: string, entries: Entry[], vaultKey:
       fileEntry(index, filename, allowedMissing, usedMissing)
     }
     requireMigration(legacy.size === 0, 'invalid-legacy-diary-registration')
+    for (const entry of readBundleEntries(db, policy.schemaVersion)) {
+      const observed = index.get('vault/' + entry.name)
+      requireMigration(observed?.kind === (entry.kind === 'directory' ? 'directory' : 'file'), 'declared-note-bundle-entry-missing')
+      if (entry.kind !== 'directory') {
+        requireMigration(observed.kind === 'file' && observed.size === entry.size && observed.sha256 === entry.sha256,
+          'declared-note-bundle-entry-mismatch')
+      }
+    }
+
     if (policy.kind === 'package') {
       requireMigration(!db.prepare('SELECT 1 FROM auth_sessions WHERE revoked_at IS NULL LIMIT 1').get()
         && !db.prepare('SELECT 1 FROM note_import_receipts LIMIT 1').get(), 'migration-session-still-active')

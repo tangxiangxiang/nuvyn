@@ -43,7 +43,10 @@ for (const mobile of [false, true]) {
         expect(request.headers()['x-nuvyn-reset-id']).toBe(id)
         if (request.headers()['x-nuvyn-reset-cancel'] === '1') return route.fulfill({ status: 204 })
         activations++
-        return route.fulfill({ status: 409, json: { code: 'reset-storage-unrecognized-entry' } })
+        return route.fulfill({ status: 409, json: { code: 'reset-storage-unrecognized-entry', blocked: {
+          count: 2, paths: [{ store: 'vault', path: 'archive/project/assets/unknown.svg' },
+            { store: 'data', path: 'C:\\private\\not-for-display' }],
+        } } })
       })
       const settings = await openReset(page, mobile)
       await settings.getByRole('button', { name: /^(重置实例|Reset instance)$/ }).click()
@@ -61,6 +64,10 @@ for (const mobile of [false, true]) {
       await expect(execute).toBeEnabled()
       await execute.click()
       await expect(dialog.getByRole('alert')).toHaveText(/未删除任何数据|No data was deleted/)
+      const blocked = dialog.locator('details')
+      await blocked.locator('summary').click()
+      await expect(blocked.locator('code')).toHaveText(['vault/archive/project/assets/unknown.svg'])
+      await expect(blocked).toContainText(/2 blocked entries|2 个阻断条目/u)
       expect(preparations).toBe(1)
       expect(activations).toBe(1)
       const box = await dialog.boundingBox()

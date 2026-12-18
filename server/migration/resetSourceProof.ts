@@ -43,7 +43,11 @@ export async function captureResetSourceProof(source: LiveSnapshotSource, db: Da
     for (const node of nodes[i]!) {
       signal.throwIfAborted()
       const item = node.kind === 'file' ? await copyOrHash(root, node, signal) : { name: node.name, kind: node.kind }
-      digest.update(JSON.stringify(item))
+      // Bytes alone cannot bind an Owner's approval to a particular file.
+      // A same-content replacement after approval is still a different
+      // physical Vault entry; shutdown must not authorize deleting it.
+      const identity = i === 0 ? [node.stat.dev, node.stat.ino, node.stat.birthtimeNs].map(String) : undefined
+      digest.update(JSON.stringify([item, identity]))
     }
   }
   const keySource = captureSourceMasterKey(source, data)

@@ -15,6 +15,7 @@ import { pendingHistoryMetadataOperations } from './history/pendingMetadataOpera
 import { LATEST_SCHEMA_VERSION } from './db.js'
 import { isDiaryAttachmentEnvelope, isDiaryAttachmentUuid } from './diaryAttachments/envelope.js'
 import { attachmentVaultKey } from './attachments/storageIdentity.js'
+import { readBundleEntries } from './noteBundleOwnership.js'
 import { isIntegrityNotePath, scanKnowledgeIntegrity } from './knowledgeIntegrity.js'
 import { BOARD_REFERENCE_OWNER_TYPE, BOARD_SCENE_REFERENCE_PURPOSE } from './board/types.js'
 import { parseStoredBoardScene } from './board/validation.js'
@@ -458,6 +459,31 @@ export async function scanDataIntegrity(options: {
     } catch {
       add({ domain: 'board', code: 'board-scene-invalid', status: 'mismatched', severity: 'critical', resource: `board/${board.id}`, occurrences: 1 })
     }
+  }
+
+  try {
+    for (const entry of readBundleEntries(db, options.expectedSchemaVersion ?? LATEST_SCHEMA_VERSION)) {
+      signal.throwIfAborted()
+      let state: 'verified' | 'missing' | 'mismatched' | 'unverified'
+      if (entry.kind === 'directory') {
+        try {
+          const dir = await resolveSafeRelativePathDetailed(vault, entry.name, { signal, allowMissingAncestor: true })
+          await verifySafePathResolution({ ...dir, identities: dir.identities.map(step => ({ ...step, isFinal: false })) })
+          state = dir.missingAt ? 'missing' : (await fs.lstat(dir.absolute)).isDirectory() ? 'verified' : 'mismatched'
+        } catch { state = 'unverified' }
+      } else {
+        const file = await physicalFile(vault, entry.name)
+        state = file.state === 'verified'
+          ? file.bytes.length === entry.size && createHash('sha256').update(file.bytes).digest('hex') === entry.sha256 ? 'verified' : 'mismatched'
+          : file.state === 'missing' ? 'missing' : 'unverified'
+      }
+      if (state !== 'verified') add({ domain: 'note', code: 'note-bundle-entry-' + state, status: state,
+        severity: 'critical', resource: relativeResource(entry.name), occurrences: 1 })
+    }
+  } catch {
+    signal.throwIfAborted()
+    add({ domain: 'note', code: 'note-bundle-registration-invalid', status: 'unverified',
+      severity: 'critical', resource: 'notes', occurrences: 1 })
   }
 
   const knowledge = await scanKnowledgeIntegrity({ root: vault, dataDirectory: data, db, signal, now })

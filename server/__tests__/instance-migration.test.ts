@@ -1,3 +1,18 @@
+import { ensureRepo } from '../history/repo.js'
+import { verifyWindowsResetDirectory } from '../instanceReset/windowsControl.js'
+import { planInPlaceReset, RESET_CONTROL_DIR } from '../instanceReset/plan.js'
+import { recoverInPlaceReset } from '../instanceReset/offline.js'
+import { validateResetRemainder } from '../instanceReset/ownedTree.js'
+import { retainResetPath } from '../instanceReset/plan.js'
+import { openResetJournal } from '../instanceReset/journal.js'
+import { INSTANCE_GENERATION_SETTING } from '../auth/instanceGeneration.js'
+import { buildFolderBundle } from '../../src/lib/markdownBundle'
+import { inspectFolderBundle } from '../folderBundleInventory.js'
+import { readMarkdownResource } from '../markdownResources.js'
+import { planNoteBundle } from '../noteBundlePlan.js'
+import { executeNoteBundle } from '../noteImportTransaction.js'
+import { readBundleEntries } from '../noteBundleOwnership.js'
+import { collectLegacyBundleReferences } from '../instanceReset/legacyBundleOwnership.js'
 import { BOARD_TRASH_ID_PREFIX, BOARD_TRASH_OWNER, BOARD_TRASH_PURPOSE, restoreBoardImage } from '../attachments/boardTrash.js'
 import { listBoardAssetCatalog } from '../attachments/adapters/boardAssets.js'
 import { enrollStoragePairing, inspectStoragePairing } from '../migration/pairing.js'
@@ -37,7 +52,7 @@ import { captureResetSourceProof } from '../migration/resetSourceProof.js'
 import { instanceMasterKeyFiles, resolveManagedStorage, servingMasterKeySource } from '../storageLayout.js'
 import { exportPackage, stagePreEnrollmentBackup, stageRestorePackage, verifyPackage, writePreEnrollmentBackup } from '../migration/package.js'
 import { migrationEligibility } from '../migration/partialIntegrity.js'
-import { checkDatabase, SCHEMA_VERSION, storageTables, validateDatabase } from '../migration/database.js'
+import { checkDatabase, SCHEMA_VERSION, storageTables, storageTablesAtVersion, validateDatabase } from '../migration/database.js'
 import { AttachmentTrash, registerNoteImage } from '../attachments/trash.js'
 import { attachmentVaultKey } from '../attachments/storageIdentity.js'
 import { readNoteVisibility } from '../noteVisibility.js'
@@ -197,7 +212,8 @@ async function populate(f: Awaited<ReturnType<typeof fixture>>, mode: 'standard'
 function allAuthoritativeRows(filename: string) {
   const db = new Database(filename, { readonly: true })
   try {
-    return Object.fromEntries(storageTables.authoritative.map(table => {
+    const tables = storageTablesAtVersion(db.prepare('SELECT version FROM schema_version').pluck().get() as number)
+    return Object.fromEntries(storageTables.authoritative.filter(table => tables.includes(table)).map(table => {
       const rows = db.prepare(`SELECT * FROM ${table}`).safeIntegers().all()
       return [table, rows.map(row => JSON.stringify(row, (_key, value) => typeof value === 'bigint' ? value.toString() : value)).sort()]
     }))
@@ -205,6 +221,136 @@ function allAuthoritativeRows(filename: string) {
 }
 
 describe('Instance Migration Phase 1A', () => {
+  it('round-trips a real folder import with 15 SVGs, verifies durable bytes and safely recovers legacy references', async () => {
+    const f = await fixture()
+    const checkout = await realpath(f.root)
+    if (process.platform === 'win32') {
+      await verifyWindowsResetDirectory(checkout, true)
+      await verifyWindowsResetDirectory(f.source.vault, true)
+      await verifyWindowsResetDirectory(f.source.data, true)
+    }
+    await ensureRepo(f.source.vault)
+    const author = path.join(f.root, 'bundle-author')
+    const project = 'archive/example/project'
+    const names = Array.from({ length: 15 }, (_, i) => 'picture-' + i + '.svg')
+    await mkdir(path.join(author, project, 'assets'), { recursive: true })
+    await Promise.all(names.map((name, i) => writeFile(path.join(author, project, 'assets', name),
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="${i + 1}" cy="12" r="1"/></svg>`)))
+    await writeFile(path.join(author, project, 'guide.md'), names.slice(0, 14).map(name => `![Example](./assets/${name})`).join('\n\n'))
+    const db = new Database(f.filename)
+    try {
+      db.exec(`INSERT INTO users(id,username,username_normalized,password_hash,created_at,updated_at) VALUES(1,'owner','owner','fixture',1,1);
+        INSERT INTO auth_instance VALUES(1,1,1,1)`)
+      db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run(INSTANCE_GENERATION_SETTING, randomUUID())
+      const { inventory } = await inspectFolderBundle(author, db, project, signal)
+      const archive = await buildFolderBundle(inventory, {
+        notePaths: inventory.notePaths,
+        async read({ kind, path: relative }) {
+          const result = await readMarkdownResource(kind, relative, signal, author, async () => null, { exactBytes: true })
+          return { content: result.content, verify: async () => true }
+        },
+        async board() { throw Error('unexpected board') },
+      }, signal)
+      await mkdir(path.join(f.source.vault, 'archive/example'))
+      const plan = await planNoteBundle(f.source.vault, db, 'archive/example', 'keep-both', archive.zip, randomUUID(), [], signal)
+      await executeNoteBundle(f.source.vault, db, plan, 'bundle-storage', 1, Date.now() + 45_000)
+      const registered = readBundleEntries(db, SCHEMA_VERSION)
+      expect(registered.filter(x => x.kind === 'project-image')).toHaveLength(15)
+      expect((await collectLegacyBundleReferences(db, f.source.vault, registered, signal)).resources.size).toBe(0)
+      const syntheticLegacy = await collectLegacyBundleReferences(db, f.source.vault, [], signal)
+      expect([...syntheticLegacy.resources.keys()].sort()).toEqual(names.slice(0, 14).map(name => project + '/assets/' + name).sort())
+      const integrity = await scanDataIntegrity({ db, ...f.source, signal })
+      expect(migrationEligibility(integrity).blockers).toEqual([])
+      expect(migrationEligibility(integrity).completeExportAvailable).toBe(true)
+    } finally { db.close() }
+    const local = { checkout, vault: await realpath(f.source.vault), data: await realpath(f.source.data) }
+    const unrelated = path.join(f.source.vault, project, 'assets', 'unknown.svg')
+    await writeFile(unrelated, '<svg xmlns="http://www.w3.org/2000/svg"/>')
+    await expect(planInPlaceReset(local, signal)).rejects.toMatchObject({
+      code: 'reset-storage-unrecognized-entry', count: 1, paths: [{ store: 'vault', path: project + '/assets/unknown.svg' }],
+    })
+    await rm(unrelated)
+    if (process.platform !== 'win32') {
+      await symlink('picture-0.svg', unrelated)
+      await expect(planInPlaceReset(local, signal)).rejects.toThrow('unsupported-file-type')
+      await rm(unrelated)
+    }
+    const sealed = await planInPlaceReset(local, signal)
+    expect(sealed.vault.entries.filter(entry => entry.name.endsWith('.svg'))).toHaveLength(15)
+
+    const historical = new Database(f.filename)
+    const entries = historical.prepare('SELECT * FROM note_bundle_entries').all() as Record<string, unknown>[]
+    const guide = path.join(local.vault, project, 'guide.md')
+    const raw = await readFile(guide, 'utf8')
+    try {
+      historical.exec('DELETE FROM note_bundle_entries')
+      // A legitimate but unreferenced old file has no verifiable per-entry
+      // evidence. Neither the project scope nor its extension is sufficient.
+      await expect(planInPlaceReset(local, signal)).rejects.toMatchObject({
+        code: 'reset-storage-unrecognized-entry', count: 1,
+        paths: [{ store: 'vault', path: project + '/assets/' + names[14] }],
+      })
+      await writeFile(guide, raw + '\n\n![Example](./assets/' + names[14] + ')\n')
+      expect((await planInPlaceReset(local, signal)).vault.entries.filter(entry => entry.name.endsWith('.svg'))).toHaveLength(15)
+    } finally {
+      await writeFile(guide, raw)
+      const insert = historical.prepare('INSERT INTO note_bundle_entries VALUES (@path, @import_id, @kind, @byte_size, @sha256)')
+      historical.transaction(() => { for (const row of entries) insert.run(row) })()
+      historical.close()
+    }
+
+    const manifest = await exportPackage({ ...f, password, signal })
+    const checked = await verifyPackage(f.output, f.workspace, password, signal)
+    expect(checked).toEqual(manifest)
+    const staged = await stageRestorePackage(f.output, f.workspace, password, signal, {})
+    expect(staged.result).toBe('restore-staged')
+    const stagedVault = path.join(staged.directory, 'vault')
+    try {
+      for (const name of names) {
+        const relative = project + '/assets/' + name
+        const contents = await readFile(path.join(stagedVault, relative))
+        expect(contents).toEqual(await readFile(path.join(f.source.vault, relative)))
+        expect(checked.entries).toContainEqual({ kind: 'file', name: 'vault/' + relative, size: contents.length, sha256: sha(contents) })
+        const rendered = await readMarkdownResource('image', relative, signal, stagedVault, async () => null)
+        expect(rendered.kind === 'image' && rendered.contentType).toBe('image/svg+xml')
+      }
+    } finally { await rm(path.dirname(staged.directory), { recursive: true, force: true }) }
+
+    const broken = path.join(f.source.vault, project, 'assets', names[0]!)
+    const original = await readFile(broken)
+    const beforeReplacement = await planInPlaceReset(local, signal)
+    await writeFile(broken, '<svg xmlns="http://www.w3.org/2000/svg"><circle r="9"/></svg>')
+    await expect(validateResetRemainder(beforeReplacement.vault, (name, kind) => retainResetPath('vault', name, kind), signal)).rejects.toThrow()
+    const reopened = new Database(f.filename)
+    try {
+      expect((await scanDataIntegrity({ db: reopened, ...f.source, signal })).issues)
+        .toContainEqual(expect.objectContaining({ code: 'note-bundle-entry-mismatched' }))
+      await expect(inspectFolderBundle(f.source.vault, reopened, project, signal)).rejects.toMatchObject({ code: 'resource-changed' })
+      await rm(broken)
+      expect((await scanDataIntegrity({ db: reopened, ...f.source, signal })).issues)
+        .toContainEqual(expect.objectContaining({ code: 'note-bundle-entry-missing' }))
+    } finally { reopened.close() }
+    await expect(exportPackage({ ...f, output: f.output + '.invalid.nuvyn', password, signal })).rejects.toThrow('migration-integrity-blocked')
+    await expect(planInPlaceReset(local, signal)).rejects.toMatchObject({ code: 'reset-note-bundle-entry-missing' })
+
+    const control = path.join(local.data, RESET_CONTROL_DIR)
+    await mkdir(control, { recursive: true, mode: 0o700 })
+    if (process.platform === 'win32') await verifyWindowsResetDirectory(control, true)
+    // The sealed plan of an actual reset is produced after the final bytes
+    // have settled. Restore known bytes and recapture their physical identity.
+    await writeFile(broken, original)
+    const final = await planInPlaceReset(local, signal)
+    const journal = (await openResetJournal(control, true))!
+    try { journal.begin(randomUUID(), JSON.stringify(final)) }
+    finally { journal.close() }
+    const lease = await acquireInstanceWriterOwnership(local.vault, local.data)
+    try {
+      await expect(recoverInPlaceReset({ control, ...local, tokenFor: () => 'isolated-reset-capability-at-least-32', sync: async () => {} }, signal))
+        .resolves.toMatchObject({ phase: 'completed' })
+      await expect(readFile(broken)).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally { await lease.release() }
+  }, 90_000)
+
   it('round-trips built-in account icon overrides and archived icon resources without changing identities', async () => {
     const f = await fixture()
     const icon = 'custom_builtin_gold'
@@ -279,6 +425,15 @@ describe('Instance Migration Phase 1A', () => {
       expect(captured.manifest.entries).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'data/.nuvyn-master-key' })]))
       expect(proof).toMatch(/^[0-9a-f]{64}$/)
       expect(await captureResetSourceProof(source, db, signal)).toBe(proof)
+      const note = path.join(source.vault, 'inbox/sample.md')
+      const identical = await readFile(note)
+      const original = path.join(f.root, 'held-original.md')
+      await rename(note, original)
+      await writeFile(note, identical)
+      expect(await captureResetSourceProof(source, db, signal)).not.toBe(proof)
+      await rm(note)
+      await rename(original, note)
+      expect(await captureResetSourceProof(source, db, signal)).toBe(proof)
       await writeFile(files.historical!, Buffer.alloc(32, 77).toString('base64') + '\n')
       expect(await captureResetSourceProof(source, db, signal)).not.toBe(proof)
       expect(backupKeyFingerprint).toMatch(/^[a-f0-9]{64}$/)
@@ -315,7 +470,7 @@ describe('Instance Migration Phase 1A', () => {
     try {
       applyMigrations(db)
       expect(LATEST_SCHEMA_VERSION).toBe(SCHEMA_VERSION)
-      expect(Object.values(storageTables).flat()).toHaveLength(61)
+      expect(Object.values(storageTables).flat()).toHaveLength(62)
       expect(() => checkDatabase(db)).not.toThrow()
       const assetId = randomUUID()
       db.prepare('INSERT INTO assets (id, mime_type, byte_size, sha256, storage_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -332,7 +487,7 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
+  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
     const suiteRoots: string[] = []
     let f: Awaited<ReturnType<typeof fixture>>
     beforeAll(async () => {

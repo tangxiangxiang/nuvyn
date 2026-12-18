@@ -67,6 +67,11 @@ export async function finishFolderDeleteCleanup(
       for (const identity of record.identities) {
         if (matches.get(identity.path, identity.id, identity.updatedAt)) deleteDocumentMetadata(db, identity.path)
       }
+      // Only after the cleanup journal commits. Failed folder deletion can
+      // still restore the original tree without reconstructing this registry.
+      if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'note_bundle_entries'").get()) {
+        db.prepare('DELETE FROM note_bundle_entries WHERE path = ? OR path LIKE ?').run(record.folder, record.folder + '/%')
+      }
     })()
   }
   if (staged) {

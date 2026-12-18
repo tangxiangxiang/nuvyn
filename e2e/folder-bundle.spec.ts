@@ -90,13 +90,17 @@ test('exports saved project content and imports it into a new folder without tou
     expect(changed.ok(), await changed.text()).toBe(true)
     expect(await readdir(path.join(vault, renamed, 'empty/nested'))).toEqual([])
     expect(await readFile(path.join(vault, renamed, 'images/unreferenced.png'))).toEqual(png)
+    const localImage = await request.get('/api/markdown-resources?' + new URLSearchParams({
+      kind: 'image', path: renamed + '/images/unreferenced.png',
+    }))
+    expect(localImage.ok(), await localImage.text()).toBe(true)
+    expect(await localImage.body()).toEqual(png)
     const retained = await request.get('/api/note-folder-export/inventory?' + new URLSearchParams({ folder: renamed }))
     expect(retained.ok(), await retained.text()).toBe(true)
     expect((await retained.json()).inventory.documents).toHaveLength(2)
   } finally {
     for (const folder of [source, target, renamed]) {
-      for (const file of ['start', 'guide']) await request.delete('/api/posts/' + folder + '/' + file)
-      await rm(path.join(vault, folder), { force: true, recursive: true })
+      await request.delete('/api/folders/' + folder + '?recursive=true')
     }
   }
 })
@@ -248,6 +252,10 @@ test('retains Folder Bundle files and references across the real Note lifecycle'
 
     await batch('delete', archived)
     await expect(readdir(path.join(vault, archived))).rejects.toMatchObject({ code: 'ENOENT' })
+    const integrity = await request.post('/api/data-integrity/inspect')
+    expect(integrity.ok(), await integrity.text()).toBe(true)
+    expect((await integrity.json()).issues.filter((issue: { code: string; resource: string }) =>
+      issue.code.startsWith('note-bundle-entry-') && issue.resource.includes(name))).toEqual([])
   } finally {
     for (const folder of [root, renamed, moved, archived]) {
       await request.delete('/api/folders/' + folder + '?recursive=true')

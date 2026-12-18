@@ -886,9 +886,9 @@ describe('Ledger v77 category protection', () => {
     const custom = ledger.listCategories('expense', true).find(row => row.id === 'user-social')!
     expect(contribution.protected).toBeUndefined()
     expect(custom.protected).toBeUndefined()
-    applyMigrations(db)
+    applyMigrations(db, 77)
     const all = ledger.listCategories(undefined, true)
-    expect(checkDatabase(db)).toBe(77)
+    expect(checkDatabase(db, 77)).toBe(77)
     expect(all.find(row => row.id === contribution.id)).toEqual({ ...contribution, protected: true, version: contribution.version + 1 })
     expect(all.find(row => row.id === fund.id)).toEqual(archived)
     expect(all.find(row => row.id === social.id)).toBeUndefined()

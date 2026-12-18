@@ -4,7 +4,7 @@ import { NButton, NInput, NModal, NSpin } from 'naive-ui'
 import { useI18n } from '../../composables/useI18n'
 import { InstanceMigrationError } from '../../lib/instance-migration'
 import {
-  activateInstanceReset, checkResetOutcome, getInstanceResetStatus,
+  activateInstanceReset, checkResetOutcome, getInstanceResetStatus, InstanceResetStorageError,
   prepareInstanceReset, type ResetAvailability,
 } from '../../lib/instance-reset'
 
@@ -18,6 +18,7 @@ const operation = ref('')
 const ownerPassword = ref('')
 const confirmation = ref('')
 const error = ref('')
+const blocked = ref<InstanceResetStorageError>()
 const valid = computed(() => ownerPassword.value.length > 0 && confirmation.value === 'RESET' && !busy.value)
 const unavailableMessage = computed(() => {
   if (availability.value?.code === 'reset-unsupported-storage') return 'reset.unsupported'
@@ -28,6 +29,7 @@ const unavailableMessage = computed(() => {
 function close() {
   if (busy.value || awaitingResult.value) return
   ownerPassword.value = confirmation.value = error.value = ''
+  blocked.value = undefined
   open.value = false
 }
 function errorLabel(failure: unknown) {
@@ -37,6 +39,8 @@ function errorLabel(failure: unknown) {
   if (code === 'dev-reset-windows-acl-unverified') return 'reset.windows_control'
   if (code === 'reset-windows-handle-unavailable') return 'migration.restore_busy_file'
   if (code === 'reset-storage-unrecognized-entry' || code === 'reset-storage-unsafe-path') return 'reset.in_place_blocked'
+  if (code === 'reset-note-bundle-entry-missing') return 'reset.bundle_missing'
+  if (code === 'reset-note-bundle-entry-unverifiable' || code === 'reset-storage-content-changed') return 'reset.bundle_unverified'
   if (code === 'reset-plan-stale' || code === 'reset-source-changed') return 'reset.stale'
   return 'reset.failed'
 }
@@ -61,6 +65,7 @@ async function submit() {
   if (!valid.value || awaitingResult.value) return
   busy.value = true
   error.value = ''
+  blocked.value = undefined
   try {
     const id = await prepareInstanceReset(ownerPassword.value, lifetime.signal)
     operation.value = id
@@ -77,7 +82,10 @@ async function submit() {
     awaitingResult.value = true
     await pollResult()
   } catch (failure) {
-    if (!lifetime.signal.aborted) error.value = errorLabel(failure)
+    if (!lifetime.signal.aborted) {
+      error.value = errorLabel(failure)
+      blocked.value = failure instanceof InstanceResetStorageError ? failure : undefined
+    }
   } finally { busy.value = false }
 }
 
@@ -120,6 +128,13 @@ onBeforeUnmount(() => {
         </label>
       </template>
       <p v-if="error" class="auth-error" role="alert">{{ t(error) }}</p>
+      <details v-if="blocked">
+        <summary>{{ t('reset.blocked_count', { count: blocked.count }) }}</summary>
+        <ul class="reset-blocked-paths">
+          <li v-for="entry in blocked.paths" :key="entry.store + '/' + entry.path"><code>{{ entry.store }}/{{ entry.path }}</code></li>
+        </ul>
+        <small v-if="blocked.count > blocked.paths.length">{{ t('reset.blocked_sample', { count: blocked.paths.length }) }}</small>
+      </details>
       <div v-if="!awaitingResult || !busy" class="reset-actions">
         <template v-if="!awaitingResult">
           <NButton :disabled="busy" @click="close">{{ t('common.cancel') }}</NButton>
@@ -141,4 +156,5 @@ onBeforeUnmount(() => {
 .reset-form label { display: flex; flex-direction: column; gap: 5px; }
 .reset-restart-status { display: flex; align-items: center; gap: 10px; padding-block: 4px; }
 .reset-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.reset-blocked-paths { max-block-size: 9rem; overflow: auto; overflow-wrap: anywhere; scrollbar-width: none; }
 </style>

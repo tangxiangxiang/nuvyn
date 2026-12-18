@@ -1,3 +1,4 @@
+import { moveBundleEntryPrefix } from './noteBundleOwnership.js'
 import { randomUUID } from 'node:crypto'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import matter from './noteFrontmatterParser.js'
@@ -1574,6 +1575,7 @@ export function moveDocumentMetadataPrefix(
         )
       }
     }
+    moveBundleEntryPrefix(db, fromPrefix, toPrefix)
     return rows.length
   })()
 }

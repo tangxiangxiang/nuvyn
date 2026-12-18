@@ -5,6 +5,7 @@ import { ApiRequestError } from '../apiErrors.js'
 import { getAuthRuntime } from '../auth/runtime.js'
 import { findSessionById } from '../auth/session.js'
 import { AuthServiceError } from '../auth/service.js'
+import { ResetStorageBlockers } from '../instanceReset/blockers.js'
 import { handleInPlaceReset } from '../instanceReset/browser.js'
 import { MigrationError, requireMigration } from './errors.js'
 
@@ -35,6 +36,10 @@ routes.on(['GET', 'POST', 'PUT'], MIGRATION_OWNER_RESET_PATH, async c => {
   } catch (error) {
     if (error instanceof ApiRequestError) return fail('reset-invalid-request', error.status === 413 ? 413 : error.status === 415 ? 415 : 400)
     if (error instanceof AuthServiceError) return c.json({ code: error.code, error: 'Reset authorization failed.' }, error.status)
+    if (request.method === 'PUT' && error instanceof ResetStorageBlockers) {
+      return c.json({ code: error.code, error: 'Could not prepare or apply the instance reset.',
+        blocked: { count: error.count, paths: error.paths } }, 409)
+    }
     if (error instanceof MigrationError) {
       if (request.method === 'GET' && error.code !== 'auth-session-required') return c.json({ available: false, code: error.code })
       return fail(error.code, error.code === 'auth-session-required' ? 401

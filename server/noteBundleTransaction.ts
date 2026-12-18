@@ -209,6 +209,17 @@ export async function writeBundlePlan(root: string, db: Database, plan: Plan, de
           }
           if (!doc.entry.warnings.includes('metadata')) recordNewImportFrontmatter(db, doc.path, doc.raw)
         }
+        const register = db.prepare('INSERT INTO note_bundle_entries(path, import_id, kind, byte_size, sha256) VALUES (?, ?, ?, ?, ?)')
+        for (const directory of record.directories) {
+          if (directory.owned && !['attachments', 'attachments/images'].includes(directory.path)) {
+            register.run(directory.path, record.id, 'directory', null, null)
+          }
+        }
+        for (const file of record.files) {
+          if (file.kind === 'project-image' || file.kind === 'snippet') {
+            register.run(file.path, record.id, file.kind, file.size, file.hash)
+          }
+        }
         for (const image of images) registerVerifiedNoteImage(db, root, image)
       })
     } catch (error) { return coordinator.recoverFailure(error) }
