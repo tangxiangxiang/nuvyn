@@ -33,7 +33,7 @@ import {
 const databases: LedgerTestDatabase[] = []
 const TEST_NOW = Date.parse('2026-01-01T00:00:00.000Z')
 
-const EXPECTED_DEFAULT_LEDGER_CATEGORIES = LEDGER_BUILTIN_CATEGORY_ICONS.map(({ kind, name, id: icon, sortOrder, systemKey, manageable }) => ({ kind, name, icon, sortOrder, isDefault: !manageable, ...(systemKey ? { systemKey } : {}) }))
+const EXPECTED_DEFAULT_LEDGER_CATEGORIES = LEDGER_BUILTIN_CATEGORY_ICONS.map(({ kind, name, id: icon, sortOrder, systemKey }) => ({ kind, name, icon, sortOrder, ...(systemKey ? { systemKey } : {}) }))
 
 function freshService(maxVersion?: number): {
   database: LedgerTestDatabase
@@ -277,7 +277,7 @@ describe('Ledger Settings and default Category service', () => {
     expect(new Set(categories.map((category) => `${category.kind}:${category.name}`))).toEqual(
       new Set(DEFAULT_LEDGER_CATEGORIES.map((category) => `${category.kind}:${category.name}`)),
     )
-    expect(categories.filter(category => !category.protected).map(category => category.name)).toEqual(['公积金', '社保', '公积金缴存'])
+    expect(categories.every(category => category.protected)).toBe(true)
     expect(service.getSettings()).toMatchObject({
       baseCurrency: 'CNY',
       currencyExponent: 2,
@@ -307,11 +307,11 @@ describe('Ledger Settings and default Category service', () => {
     expect(service.listCategories(undefined, true)).toHaveLength(DEFAULT_LEDGER_CATEGORIES.length)
   })
 
-  it('keeps all original built-in categories protected from lifecycle changes', () => {
+  it('keeps every system built-in category protected from lifecycle changes', () => {
     const { service } = freshService()
     initialize(service)
 
-    for (const category of service.listCategories(undefined, true).filter(category => category.protected)) {
+    for (const category of service.listCategories(undefined, true)) {
       expect(category.protected).toBe(true)
       expectLedgerError(
         () => service.patchCategory(category.id, { expectedVersion: category.version, name: `${category.name} 修改` }),
@@ -328,7 +328,7 @@ describe('Ledger Settings and default Category service', () => {
     }
   })
 
-  it('keeps the three new presets independently editable and usable in ordinary Ledger transactions', () => {
+  it('keeps the three protected presets independently usable in ordinary Ledger transactions', () => {
     const { repository, service } = freshService()
     initialize(service)
     const account = createAccount(service, 'fund-account')
@@ -338,12 +338,9 @@ describe('Ledger Settings and default Category service', () => {
     const expense = service.listCategories('expense', false)
     const fund = expense.find(category => category.name === '公积金')!
     const social = expense.find(category => category.name === '社保')!
-    const renamed = service.patchCategory(social.id, { expectedVersion: social.version, name: '个人社保' })
-    const archived = service.archiveCategory(renamed.id, { expectedVersion: renamed.version })
-    expect(archived).toMatchObject({ archivedAt: TEST_NOW, name: '个人社保' })
-    expect(service.listCategories('expense', false).some(category => category.id === social.id)).toBe(false)
-    const restored = service.restoreCategory(social.id, { expectedVersion: archived.version })
-    for (const [category, amountMinor] of [[contribution, 2100], [withdrawal, 700], [fund, 900], [restored, 400]] as const) {
+    const editedIcon = service.patchCategory(social.id, { expectedVersion: social.version, icon: 'custom_user_social' })
+    expect(editedIcon).toMatchObject({ protected: true, icon: 'custom_user_social' })
+    for (const [category, amountMinor] of [[contribution, 2100], [withdrawal, 700], [fund, 900], [editedIcon, 400]] as const) {
       const request = transactionRequest({ type: category.kind, accountId: account.id, categoryId: category.id, amountMinor })
       expect(transactionFromResult(service.createTransaction(request, `classification-${category.id}`))).toMatchObject({ categoryId: category.id })
     }

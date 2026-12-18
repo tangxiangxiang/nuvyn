@@ -188,7 +188,6 @@ interface LedgerBuiltinCategoryDefinition {
   readonly sortOrder: number
   readonly systemKey?: LedgerCategorySystemKey
   readonly introducedIn?: 3
-  readonly manageable?: true
 }
 
 /** V3 is also the input to migration 71; future upgrades must preserve it. */
@@ -262,11 +261,11 @@ export const LEDGER_BUILTIN_CATEGORY_ICONS_V72: readonly LedgerBuiltinCategoryDe
   ].sort((left, right) => left.sortOrder - right.sortOrder),
   ...LEDGER_BUILTIN_CATEGORY_ICONS_V3.filter(entry => entry.kind === 'expense'),
 ]
-/** V76 seeds these as ordinary categories so users can manage or remove them. */
+/** Frozen V76 supplement identities, also used for system protection in V77. */
 export const LEDGER_CATEGORY_SUPPLEMENT_V76 = [
-  { kind: 'income', name: '公积金缴存', id: 'custom_builtin_category_income_housing_fund_contribution', sortOrder: 14, manageable: true },
-  { kind: 'expense', name: '公积金', id: 'custom_builtin_category_expense_housing_fund', sortOrder: 31, manageable: true },
-  { kind: 'expense', name: '社保', id: 'custom_builtin_category_expense_social_insurance', sortOrder: 32, manageable: true },
+  { kind: 'income', name: '公积金缴存', id: 'custom_builtin_category_income_housing_fund_contribution', sortOrder: 14 },
+  { kind: 'expense', name: '公积金', id: 'custom_builtin_category_expense_housing_fund', sortOrder: 31 },
+  { kind: 'expense', name: '社保', id: 'custom_builtin_category_expense_social_insurance', sortOrder: 32 },
 ] as const satisfies readonly LedgerBuiltinCategoryDefinition[]
 
 export const LEDGER_BUILTIN_CATEGORY_ICONS_V76: readonly LedgerBuiltinCategoryDefinition[] = [

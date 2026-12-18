@@ -828,8 +828,8 @@ describe('Ledger v76 category supplement', () => {
     insertAccount(db, 'previous-account')
     insertIncome(db, 'previous-transaction', 'previous-account', 'custom_builtin_category_income_salary')
     const transactions = db.prepare('SELECT * FROM ledger_transactions').all()
-    applyMigrations(db)
-    expect(checkDatabase(db)).toBe(76)
+    applyMigrations(db, 76)
+    expect(checkDatabase(db, 76)).toBe(76)
     expect(service.listCategories('income', true).map(category => category.name)).toHaveLength(21)
     const income = service.listCategories('income', true).map(category => category.name)
     expect(income.slice(income.indexOf('公积金缴存'), income.indexOf('公积金缴存') + 2)).toEqual(['公积金缴存', '公积金提取'])
@@ -854,7 +854,7 @@ describe('Ledger v76 category supplement', () => {
         VALUES ('user-social','expense','社会保险','社会保险','custom_social',0,501,7,2,1,2);
     `)
     const old = db.prepare('SELECT * FROM ledger_categories ORDER BY id').all()
-    applyMigrations(db)
+    applyMigrations(db, 76)
     expect(db.prepare('SELECT * FROM ledger_categories ORDER BY id').all()).toEqual(expect.arrayContaining(old))
     const service = createLedgerService(db)
     expect(service.listCategories('expense', true).filter(category => /社保|社会保险/.test(category.name)).map(category => category.id)).toEqual(['user-social'])
@@ -864,6 +864,38 @@ describe('Ledger v76 category supplement', () => {
     applyMigrations(db)
     expect(service.listCategories('expense', true).some(category => category.name === '公积金')).toBe(false)
     expect(service.listCategories('income', true).some(category => category.name === '闲置出售')).toBe(false)
+  })
+})
+
+describe('Ledger v77 category protection', () => {
+  it('protects unchanged active presets without restoring deleted or archived categories or touching custom categories', () => {
+    const db = legacyLedger()
+    applyMigrations(db, 76)
+    const ledger = createLedgerService(db)
+    const contribution = ledger.listCategories('income', true).find(row => row.name === '公积金缴存')!
+    const fund = ledger.listCategories('expense', true).find(row => row.name === '公积金')!
+    const social = ledger.listCategories('expense', true).find(row => row.name === '社保')!
+    const archived = ledger.archiveCategory(fund.id, { expectedVersion: fund.version })
+    ledger.deleteCategory(social.id, { expectedVersion: social.version })
+    db.prepare(`INSERT INTO ledger_categories
+      (id,kind,name,normalized_name,icon,is_default,sort_order,version,created_at,updated_at)
+      VALUES ('user-social','expense','社保','社保','custom_own_social',0,1000,1,1,1)`).run()
+    insertAccount(db, 'fund-account')
+    insertIncome(db, 'fund-income', 'fund-account', contribution.id)
+    const transactions = db.prepare('SELECT * FROM ledger_transactions').all()
+    const custom = ledger.listCategories('expense', true).find(row => row.id === 'user-social')!
+    expect(contribution.protected).toBeUndefined()
+    expect(custom.protected).toBeUndefined()
+    applyMigrations(db)
+    const all = ledger.listCategories(undefined, true)
+    expect(checkDatabase(db)).toBe(77)
+    expect(all.find(row => row.id === contribution.id)).toEqual({ ...contribution, protected: true, version: contribution.version + 1 })
+    expect(all.find(row => row.id === fund.id)).toEqual(archived)
+    expect(all.find(row => row.id === social.id)).toBeUndefined()
+    expect(all.find(row => row.id === 'user-social')).toEqual(custom)
+    expect(db.prepare('SELECT * FROM ledger_transactions').all()).toEqual(transactions)
+    applyMigrations(db)
+    expect(ledger.listCategories(undefined, true)).toEqual(all)
   })
 })
 

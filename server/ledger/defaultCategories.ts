@@ -4,9 +4,9 @@ import type { LedgerCategory } from './domain.js'
 import type { LedgerRepository } from './repository.js'
 
 /** The exact ordered preset catalog created with the first Ledger Settings row. */
-export const DEFAULT_LEDGER_CATEGORIES: readonly { kind: LedgerCategoryKind; name: string; icon: NonNullable<LedgerCategory['icon']>; sortOrder: number; isDefault: boolean; systemKey?: LedgerCategory['systemKey'] }[] = LEDGER_BUILTIN_CATEGORY_ICONS
+export const DEFAULT_LEDGER_CATEGORIES: readonly { kind: LedgerCategoryKind; name: string; icon: NonNullable<LedgerCategory['icon']>; sortOrder: number; systemKey?: LedgerCategory['systemKey'] }[] = LEDGER_BUILTIN_CATEGORY_ICONS
   .map(entry => ({
-    kind: entry.kind, name: entry.name, icon: entry.id, sortOrder: entry.sortOrder, isDefault: !entry.manageable,
+    kind: entry.kind, name: entry.name, icon: entry.id, sortOrder: entry.sortOrder,
     ...('systemKey' in entry ? { systemKey: entry.systemKey } : {}),
   }))
 
@@ -34,7 +34,7 @@ export function seedDefaultLedgerCategories(
       name: entry.name,
       normalizedName,
       ...(entry.systemKey ? { systemKey: entry.systemKey } : {}),
-      isDefault: entry.isDefault,
+      isDefault: true,
       icon: entry.icon,
       sortOrder: entry.sortOrder,
       archivedAt: null,

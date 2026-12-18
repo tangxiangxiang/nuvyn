@@ -24,6 +24,7 @@ import { migrateLedgerCategoryCatalogV3 } from './migrations/0071_ledger_categor
 import { migrateLedgerIncomeCategories } from './migrations/0072_ledger_income_categories.js'
 import { migrateLedgerAccountIconCatalog } from './migrations/0075_ledger_account_icon_catalog.js'
 import { migrateLedgerCategorySupplement } from './migrations/0076_ledger_category_supplement.js'
+import { protectLedgerSupplementCategories } from './migrations/0077_ledger_category_protection.js'
 
 export { LATEST_SCHEMA_VERSION } from './databaseSchema.js'
 
@@ -90,6 +91,7 @@ export function applyMigrations(db: DatabaseT, maxVersion = Number.POSITIVE_INFI
     { file: '0072_ledger_income_categories.ts', version: 72, apply: () => migrateLedgerIncomeCategories(db) },
     { file: '0075_ledger_account_icon_catalog.ts', version: 75, apply: () => migrateLedgerAccountIconCatalog(db) },
     { file: '0076_ledger_category_supplement.ts', version: 76, apply: () => migrateLedgerCategorySupplement(db) },
+    { file: '0077_ledger_category_protection.ts', version: 77, apply: () => protectLedgerSupplementCategories(db) },
   )
   steps.sort((a, b) => a.version - b.version)
 

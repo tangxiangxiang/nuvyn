@@ -332,7 +332,7 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
+  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
     const suiteRoots: string[] = []
     let f: Awaited<ReturnType<typeof fixture>>
     beforeAll(async () => {
@@ -431,7 +431,7 @@ describe('Instance Migration Phase 1A', () => {
             .toEqual({ category_id: 'legacy-salary', amount_minor: 12345 })
           expect(db.prepare("SELECT icon FROM ledger_categories WHERE id='legacy-salary'").pluck().get()).toBe('custom_salary')
           if (schemaVersion === 75) {
-            expect(db.prepare("SELECT name FROM ledger_categories WHERE icon IN (?, ?, ?) AND is_default = 0 ORDER BY name")
+            expect(db.prepare("SELECT name FROM ledger_categories WHERE icon IN (?, ?, ?) AND is_default = 1 ORDER BY name")
               .pluck().all('custom_builtin_category_income_housing_fund_contribution',
                 'custom_builtin_category_expense_housing_fund', 'custom_builtin_category_expense_social_insurance'))
               .toEqual(['公积金', '公积金缴存', '社保'])
