@@ -188,6 +188,7 @@ interface LedgerBuiltinCategoryDefinition {
   readonly sortOrder: number
   readonly systemKey?: LedgerCategorySystemKey
   readonly introducedIn?: 3
+  readonly manageable?: true
 }
 
 /** V3 is also the input to migration 71; future upgrades must preserve it. */
@@ -252,7 +253,7 @@ export const LEDGER_INCOME_ADDITIONS_V72 = [
 // Index by the 1-based income rank in the frozen v71 catalog.
 export const LEDGER_INCOME_ORDER_V72 = [0, 1, 2, 3, 5, 6, 9, 11, 12, 13, 8, 16, 17, 20] as const
 
-export const LEDGER_BUILTIN_CATEGORY_ICONS: readonly LedgerBuiltinCategoryDefinition[] = [
+export const LEDGER_BUILTIN_CATEGORY_ICONS_V72: readonly LedgerBuiltinCategoryDefinition[] = [
   ...[
     ...LEDGER_BUILTIN_CATEGORY_ICONS_V3
       .filter(entry => entry.kind === 'income')
@@ -261,8 +262,27 @@ export const LEDGER_BUILTIN_CATEGORY_ICONS: readonly LedgerBuiltinCategoryDefini
   ].sort((left, right) => left.sortOrder - right.sortOrder),
   ...LEDGER_BUILTIN_CATEGORY_ICONS_V3.filter(entry => entry.kind === 'expense'),
 ]
+/** V76 seeds these as ordinary categories so users can manage or remove them. */
+export const LEDGER_CATEGORY_SUPPLEMENT_V76 = [
+  { kind: 'income', name: '公积金缴存', id: 'custom_builtin_category_income_housing_fund_contribution', sortOrder: 14, manageable: true },
+  { kind: 'expense', name: '公积金', id: 'custom_builtin_category_expense_housing_fund', sortOrder: 31, manageable: true },
+  { kind: 'expense', name: '社保', id: 'custom_builtin_category_expense_social_insurance', sortOrder: 32, manageable: true },
+] as const satisfies readonly LedgerBuiltinCategoryDefinition[]
+
+export const LEDGER_BUILTIN_CATEGORY_ICONS_V76: readonly LedgerBuiltinCategoryDefinition[] = [
+  ...LEDGER_BUILTIN_CATEGORY_ICONS_V72.map(entry => {
+    const rank = entry.sortOrder
+    const sortOrder = entry.kind === 'income' ? (rank >= 14 ? rank + 1 : rank)
+      : rank === 9 ? 10 : rank === 10 ? 9 : rank === 31 ? 33 : rank
+    return { ...entry, sortOrder }
+  }),
+  ...LEDGER_CATEGORY_SUPPLEMENT_V76,
+].sort((a, b) => a.kind === b.kind ? a.sortOrder - b.sortOrder : a.kind === 'income' ? -1 : 1)
+
+export const LEDGER_BUILTIN_CATEGORY_ICONS = LEDGER_BUILTIN_CATEGORY_ICONS_V76
 export type LedgerBuiltinCategoryIcon = typeof LEDGER_BUILTIN_CATEGORY_ICONS_V3[number]['id']
   | typeof LEDGER_INCOME_ADDITIONS_V72[number]['id']
+  | typeof LEDGER_CATEGORY_SUPPLEMENT_V76[number]['id']
 
 export type LedgerTransactionType = 'income' | 'expense' | 'transfer' | 'adjustment'
 export type LedgerTransactionFilterType = 'income' | 'expense' | 'transfer'

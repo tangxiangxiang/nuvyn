@@ -9,7 +9,7 @@ import type {
 } from '../../shared/ledgerProtocol.js'
 import { LEDGER_BUILTIN_ACCOUNT_ICONS, LEDGER_BUILTIN_CATEGORY_ICONS, LEDGER_DEFAULT_ACCOUNT_ICONS } from '../../shared/ledgerProtocol.js'
 import { applyMigrations } from '../db.js'
-import { DEFAULT_LEDGER_CATEGORIES_V3 } from './defaultCategories.js'
+import { DEFAULT_LEDGER_CATEGORIES } from './defaultCategories.js'
 import { LedgerError } from './errors.js'
 import { createLedgerProjections } from './projections.js'
 import { createLedgerAnalysisExportSnapshot } from './analysisExport.js'
@@ -33,7 +33,7 @@ import {
 const databases: LedgerTestDatabase[] = []
 const TEST_NOW = Date.parse('2026-01-01T00:00:00.000Z')
 
-const EXPECTED_DEFAULT_LEDGER_CATEGORIES_V3 = LEDGER_BUILTIN_CATEGORY_ICONS.map(({ kind, name, id: icon, sortOrder, systemKey }) => ({ kind, name, icon, sortOrder, ...(systemKey ? { systemKey } : {}) }))
+const EXPECTED_DEFAULT_LEDGER_CATEGORIES = LEDGER_BUILTIN_CATEGORY_ICONS.map(({ kind, name, id: icon, sortOrder, systemKey, manageable }) => ({ kind, name, icon, sortOrder, isDefault: !manageable, ...(systemKey ? { systemKey } : {}) }))
 
 function freshService(maxVersion?: number): {
   database: LedgerTestDatabase
@@ -253,31 +253,31 @@ describe('Ledger account icon SVG resources', () => {
 })
 
 describe('Ledger Settings and default Category service', () => {
-  it('initializes Settings and seeds the exact ordered V3 catalog once', () => {
+  it('initializes Settings and seeds the exact ordered catalog once', () => {
     const { service } = freshService()
 
     initialize(service)
 
-    expect(DEFAULT_LEDGER_CATEGORIES_V3).toEqual(EXPECTED_DEFAULT_LEDGER_CATEGORIES_V3)
+    expect(DEFAULT_LEDGER_CATEGORIES).toEqual(EXPECTED_DEFAULT_LEDGER_CATEGORIES)
     const categories = service.listCategories(undefined, true)
     expect(categories.filter(category => category.kind === 'income').map(category => category.name)).toEqual([
       '工资', '奖金', '兼职', '经营收入', '投资收益', '利息收入', '股息 / 分红', '租金收入', '红包 / 礼金', '家庭支持',
-      '退款', '报销', '补贴', '公积金提取', '养老金', '闲置出售', '赔偿 / 理赔', '返现', '中奖', '其他',
+      '退款', '报销', '补贴', '公积金缴存', '公积金提取', '养老金', '闲置出售', '赔偿 / 理赔', '返现', '中奖', '其他',
     ])
     expect(categories.filter(category => category.kind === 'expense').map(category => category.name)).toEqual([
-      '餐饮', '食材', '水果', '零食 / 饮料', '交通', '汽车', '充电 / 加油', '购物', '数码', '服饰', '日用', '美容 / 个护', '住房',
+      '餐饮', '食材', '水果', '零食 / 饮料', '交通', '汽车', '充电 / 加油', '购物', '服饰', '数码', '日用', '美容 / 个护', '住房',
       '水电燃气', '物业', '通讯', '订阅', '娱乐', '运动健身', '医疗', '教育', '旅行', '宠物', '家庭', '人情往来',
-      '维修', '保险', '税费', '利息', '手续费', '其他',
+      '维修', '保险', '税费', '利息', '手续费', '公积金', '社保', '其他',
     ])
-    expect(new Set(categories.map(category => category.icon)).size).toBe(51)
+    expect(new Set(categories.map(category => category.icon)).size).toBe(54)
     expect(categories.filter(category => category.systemKey).map(category => [category.name, category.systemKey])).toEqual([
       ['利息', 'interest'], ['手续费', 'fee'],
     ])
-    expect(categories).toHaveLength(DEFAULT_LEDGER_CATEGORIES_V3.length)
+    expect(categories).toHaveLength(DEFAULT_LEDGER_CATEGORIES.length)
     expect(new Set(categories.map((category) => `${category.kind}:${category.name}`))).toEqual(
-      new Set(DEFAULT_LEDGER_CATEGORIES_V3.map((category) => `${category.kind}:${category.name}`)),
+      new Set(DEFAULT_LEDGER_CATEGORIES.map((category) => `${category.kind}:${category.name}`)),
     )
-    expect(categories.every((category) => category.protected)).toBe(true)
+    expect(categories.filter(category => !category.protected).map(category => category.name)).toEqual(['公积金', '社保', '公积金缴存'])
     expect(service.getSettings()).toMatchObject({
       baseCurrency: 'CNY',
       currencyExponent: 2,
@@ -304,14 +304,14 @@ describe('Ledger Settings and default Category service', () => {
       archivedAt: 1_700_000_000_100,
       version: 7,
     })
-    expect(service.listCategories(undefined, true)).toHaveLength(DEFAULT_LEDGER_CATEGORIES_V3.length)
+    expect(service.listCategories(undefined, true)).toHaveLength(DEFAULT_LEDGER_CATEGORIES.length)
   })
 
-  it('protects every built-in category from lifecycle changes', () => {
+  it('keeps all original built-in categories protected from lifecycle changes', () => {
     const { service } = freshService()
     initialize(service)
 
-    for (const category of service.listCategories(undefined, true)) {
+    for (const category of service.listCategories(undefined, true).filter(category => category.protected)) {
       expect(category.protected).toBe(true)
       expectLedgerError(
         () => service.patchCategory(category.id, { expectedVersion: category.version, name: `${category.name} 修改` }),
@@ -326,6 +326,29 @@ describe('Ledger Settings and default Category service', () => {
         'ledger-validation-failed',
       )
     }
+  })
+
+  it('keeps the three new presets independently editable and usable in ordinary Ledger transactions', () => {
+    const { repository, service } = freshService()
+    initialize(service)
+    const account = createAccount(service, 'fund-account')
+    const income = service.listCategories('income', false)
+    const contribution = income.find(category => category.name === '公积金缴存')!
+    const withdrawal = income.find(category => category.name === '公积金提取')!
+    const expense = service.listCategories('expense', false)
+    const fund = expense.find(category => category.name === '公积金')!
+    const social = expense.find(category => category.name === '社保')!
+    const renamed = service.patchCategory(social.id, { expectedVersion: social.version, name: '个人社保' })
+    const archived = service.archiveCategory(renamed.id, { expectedVersion: renamed.version })
+    expect(archived).toMatchObject({ archivedAt: TEST_NOW, name: '个人社保' })
+    expect(service.listCategories('expense', false).some(category => category.id === social.id)).toBe(false)
+    const restored = service.restoreCategory(social.id, { expectedVersion: archived.version })
+    for (const [category, amountMinor] of [[contribution, 2100], [withdrawal, 700], [fund, 900], [restored, 400]] as const) {
+      const request = transactionRequest({ type: category.kind, accountId: account.id, categoryId: category.id, amountMinor })
+      expect(transactionFromResult(service.createTransaction(request, `classification-${category.id}`))).toMatchObject({ categoryId: category.id })
+    }
+    const overview = createLedgerProjections(repository, { now: () => TEST_NOW }).getOverview({ scope: 'month' })
+    expect(overview.cashflow).toMatchObject({ incomeMinor: 2800, expenseMinor: 1300, balanceMinor: 1500 })
   })
 
   it('replays the original Settings snapshot and rejects a new identity after initialization', () => {
@@ -371,7 +394,7 @@ describe('Ledger Settings and default Category service', () => {
     })
     expect(retryService.createSettings(settingsRequest(), 'atomic-settings').responseStatus).toBe(201)
     expect(repository.getSettings()).not.toBeNull()
-    expect(repository.listCategories({ includeArchived: true })).toHaveLength(DEFAULT_LEDGER_CATEGORIES_V3.length)
+    expect(repository.listCategories({ includeArchived: true })).toHaveLength(DEFAULT_LEDGER_CATEGORIES.length)
     expect(database.db.prepare('SELECT COUNT(*) AS count FROM ledger_idempotency').get()).toEqual({ count: 1 })
   })
 

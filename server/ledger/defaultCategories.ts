@@ -3,10 +3,10 @@ import { LEDGER_BUILTIN_CATEGORY_ICONS, type LedgerCategoryKind } from '../../sh
 import type { LedgerCategory } from './domain.js'
 import type { LedgerRepository } from './repository.js'
 
-/** The exact ordered V3 catalog created with the first Ledger Settings row. */
-export const DEFAULT_LEDGER_CATEGORIES_V3: readonly { kind: LedgerCategoryKind; name: string; icon: NonNullable<LedgerCategory['icon']>; sortOrder: number; systemKey?: LedgerCategory['systemKey'] }[] = LEDGER_BUILTIN_CATEGORY_ICONS
+/** The exact ordered preset catalog created with the first Ledger Settings row. */
+export const DEFAULT_LEDGER_CATEGORIES: readonly { kind: LedgerCategoryKind; name: string; icon: NonNullable<LedgerCategory['icon']>; sortOrder: number; isDefault: boolean; systemKey?: LedgerCategory['systemKey'] }[] = LEDGER_BUILTIN_CATEGORY_ICONS
   .map(entry => ({
-    kind: entry.kind, name: entry.name, icon: entry.id, sortOrder: entry.sortOrder,
+    kind: entry.kind, name: entry.name, icon: entry.id, sortOrder: entry.sortOrder, isDefault: !entry.manageable,
     ...('systemKey' in entry ? { systemKey: entry.systemKey } : {}),
   }))
 
@@ -23,7 +23,7 @@ export function seedDefaultLedgerCategories(
   repository: LedgerRepository,
   dependencies: LedgerCategorySeedDependencies,
 ): void {
-  for (const entry of DEFAULT_LEDGER_CATEGORIES_V3) {
+  for (const entry of DEFAULT_LEDGER_CATEGORIES) {
     const normalizedName = normalizeLedgerCategoryName(entry.name)
     if (repository.findCategoryByIdentity(entry.kind, normalizedName) !== null) continue
 
@@ -34,7 +34,7 @@ export function seedDefaultLedgerCategories(
       name: entry.name,
       normalizedName,
       ...(entry.systemKey ? { systemKey: entry.systemKey } : {}),
-      isDefault: true,
+      isDefault: entry.isDefault,
       icon: entry.icon,
       sortOrder: entry.sortOrder,
       archivedAt: null,

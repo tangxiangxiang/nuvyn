@@ -74,6 +74,33 @@ test('selects an added income category in the dark mobile picker', async ({ page
   await expect(dividends).toHaveAttribute('aria-selected', 'true')
 })
 
+test('selects the housing fund and social insurance presets independently on mobile', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/ledger')
+  await page.getByTestId('ledger-record-button').tap()
+  const sheet = page.getByTestId('ledger-transaction-sheet')
+  const trigger = sheet.getByRole('combobox', { name: '分类' })
+  const picker = page.getByRole('dialog', { name: '选择分类' })
+  const selectedIds = new Set<string>()
+
+  for (const [kind, names] of [['收入', ['公积金缴存', '公积金提取']], ['支出', ['公积金', '社保']]] as const) {
+    await sheet.getByRole('tab', { name: kind, exact: true }).tap()
+    for (const name of names) {
+      await trigger.tap()
+      const option = picker.locator('.ledger-option-picker-option').filter({ has: page.getByText(name, { exact: true }) })
+      await expect(option.locator('svg')).toBeVisible()
+      const id = await option.getAttribute('data-ledger-option')
+      expect(id).toBeTruthy()
+      selectedIds.add(id!)
+      await option.tap()
+      await expect(picker).toBeHidden()
+      await expect(trigger).toContainText(name)
+    }
+  }
+  expect(selectedIds.size).toBe(4)
+})
+
 test('phone history shows the category label and source account for each transfer kind', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
   const { currency } = await ensurePeriodNavigationFixtures(request)

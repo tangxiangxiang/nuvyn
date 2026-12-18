@@ -8,7 +8,7 @@ import {
   type AuthenticatedTestContext,
 } from './helpers/auth.js'
 import { calendarMonthRanges } from '../ledger/time.js'
-import { DEFAULT_LEDGER_CATEGORIES_V3 } from '../ledger/defaultCategories.js'
+import { DEFAULT_LEDGER_CATEGORIES } from '../ledger/defaultCategories.js'
 
 const db = new Database(':memory:')
 let auth: AuthenticatedTestContext
@@ -142,7 +142,7 @@ describe('Ledger API owner boundary and Settings', () => {
 
     const categories = await authenticated('/api/ledger/categories')
     expect(categories.status).toBe(200)
-    expect(await json(categories)).toHaveLength(DEFAULT_LEDGER_CATEGORIES_V3.length)
+    expect(await json(categories)).toHaveLength(DEFAULT_LEDGER_CATEGORIES.length)
 
     const replay = await authenticated('/api/ledger/settings', {
       method: 'POST',

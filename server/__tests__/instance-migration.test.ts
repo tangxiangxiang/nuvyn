@@ -332,7 +332,7 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  describe.each([67, 68, 69, 70, 71, 72, 73, 74, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
+  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
     const suiteRoots: string[] = []
     let f: Awaited<ReturnType<typeof fixture>>
     beforeAll(async () => {
@@ -430,6 +430,12 @@ describe('Instance Migration Phase 1A', () => {
           expect(db.prepare("SELECT category_id, amount_minor FROM ledger_transactions WHERE id='legacy-pay'").get())
             .toEqual({ category_id: 'legacy-salary', amount_minor: 12345 })
           expect(db.prepare("SELECT icon FROM ledger_categories WHERE id='legacy-salary'").pluck().get()).toBe('custom_salary')
+          if (schemaVersion === 75) {
+            expect(db.prepare("SELECT name FROM ledger_categories WHERE icon IN (?, ?, ?) AND is_default = 0 ORDER BY name")
+              .pluck().all('custom_builtin_category_income_housing_fund_contribution',
+                'custom_builtin_category_expense_housing_fund', 'custom_builtin_category_expense_social_insurance'))
+              .toEqual(['公积金', '公积金缴存', '社保'])
+          }
           const interest = db.prepare("SELECT icon, system_key FROM ledger_categories WHERE kind='income' AND normalized_name='利息收入'").get()
           if (schemaVersion === 70) expect(interest).toEqual({ icon: 'custom_builtin_category_income_interest', system_key: null })
           else expect(interest).toBeUndefined()

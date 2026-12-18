@@ -1,11 +1,13 @@
 import { expect, it } from 'vitest'
 import { LATEST_SCHEMA_VERSION, migrationSchemaFingerprint, supportsMigrationSchemaVersion } from '../databaseSchema'
 
-it('resolves the immutable v73, v74 and v75 migration fingerprints by package schema version', () => {
-  expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(75)
+it('resolves the immutable v73, v74, v75 and v76 migration fingerprints by package schema version', () => {
+  expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(76)
   expect(migrationSchemaFingerprint(73)).toBe('90bfb44ac52968afbb8719a3ab06fb76c15539ff22514e80b091ff0d46766336')
   expect(migrationSchemaFingerprint(74)).toBe('351f9ef1b0463ca7832904811d4ffb475a4794f0a9226f49f0504a18534927e4')
   expect(supportsMigrationSchemaVersion(74)).toBe(true)
   expect(supportsMigrationSchemaVersion(75)).toBe(true)
   expect(migrationSchemaFingerprint(75)).toBe(migrationSchemaFingerprint(74))
+  expect(supportsMigrationSchemaVersion(76)).toBe(true)
+  expect(migrationSchemaFingerprint(76)).toBe(migrationSchemaFingerprint(75))
 })
