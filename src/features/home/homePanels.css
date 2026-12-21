@@ -1,14 +1,19 @@
+main.container.full-width:has(> .home-page) {
+  min-height: calc(100dvh - var(--navbar-h));
+  background: var(--bg-soft);
+}
+
 .home-page {
   --home-panel-border: color-mix(in srgb, var(--border) 76%, transparent);
   --home-divider: color-mix(in srgb, var(--border) 58%, transparent);
-  --home-panel-surface: color-mix(in srgb, var(--bg-soft) 74%, transparent);
+  --home-panel-surface: color-mix(in srgb, var(--bg) 82%, var(--bg-soft));
   --home-hover: color-mix(in srgb, var(--accent) 5%, transparent);
   --home-panel-gap: 14px;
 }
 
 .home-page .home-panel {
   min-width: 0;
-  padding: 18px 20px;
+  padding: 14px 18px;
   border: 1px solid var(--home-panel-border);
   border-radius: 12px;
   background: var(--home-panel-surface);
@@ -20,7 +25,7 @@
   justify-content: space-between;
   gap: 10px;
   min-height: 32px;
-  margin-bottom: 10px;
+  margin-bottom: 7px;
 }
 
 .home-page .home-panel-heading h2 {
@@ -28,8 +33,15 @@
   color: var(--text-h);
   font-size: .9rem;
   font-weight: 700;
-  letter-spacing: .03em;
-  text-transform: uppercase;
+  letter-spacing: .015em;
+}
+
+.home-page .home-panel-heading h2 small {
+  margin-inline-start: .65em;
+  color: var(--text);
+  font-size: .62rem;
+  font-weight: 600;
+  letter-spacing: .09em;
 }
 
 @media (max-width: 600px) {

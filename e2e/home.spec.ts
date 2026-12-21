@@ -10,7 +10,7 @@ test.use({ locale: 'zh-CN', timezoneId: 'Asia/Shanghai', viewport: { width: 1440
 
 test('Home keeps project actions visible when no project is pinned', async ({ page }) => {
   await page.goto('/')
-  const projects = page.getByRole('region', { name: 'PROJECTS' })
+  const projects = page.getByRole('region', { name: '项目', exact: true })
   await expect(projects.getByRole('list')).toHaveCount(0)
   await expect(projects.getByRole('link', { name: '新建项目' })).toBeVisible()
   await expect(projects.getByRole('link', { name: '全部项目' })).toBeVisible()
@@ -23,21 +23,26 @@ test('Home cat stays decorative, fits the header, and stops for reduced motion',
   const cat = header.locator('.home-cat')
   await expect(page.getByRole('heading', { level: 1, name: 'HOME' })).toHaveClass('sr-only')
   await expect(cat).toHaveAttribute('aria-hidden', 'true')
-  await expect(cat.locator('svg')).toHaveAttribute('focusable', 'false')
+  await expect(cat.locator('img[alt=""]')).toHaveCount(2)
+  await expect.poll(() => cat.locator('img').evaluateAll(images =>
+    images.every(image => (image as HTMLImageElement).naturalWidth > 0)
+    && new Set(images.map(image => (image as HTMLImageElement).currentSrc)).size === 1)).toBe(true)
   const initialBounds = await cat.boundingBox()
   const motion = await cat.evaluate(root => {
     const animations = root.getAnimations({ subtree: true })
-    const paw = root.querySelector('.cat-paw')!
+    const yarn = root.querySelector('.cat-yarn')!
+    const subject = root.querySelector('.cat-subject')!
     for (const animation of animations) {
       animation.pause()
       animation.currentTime = 0
     }
-    const rest = getComputedStyle(paw).transform
+    const rest = getComputedStyle(yarn).transform
     for (const animation of animations) animation.currentTime = 4000
-    return { count: animations.length, rest, playing: getComputedStyle(paw).transform }
+    return { count: animations.length, rest, playing: getComputedStyle(yarn).transform, subject: getComputedStyle(subject).transform }
   })
   expect(motion.count).toBeGreaterThan(0)
   expect(motion.playing).not.toBe(motion.rest)
+  expect(motion.subject).toBe('none')
   expect(await cat.boundingBox()).toEqual(initialBounds)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect.poll(() => cat.evaluate(root => root.getAnimations({ subtree: true }).length)).toBe(0)
@@ -60,9 +65,9 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
   const note = '这段日记正文不应出现在首页'
   const olderTitle = '读完《程序员修炼之道》'
   const futureTitle = '周末路线确认'
-  const upcoming = page.getByRole('region', { name: 'UPCOMING' })
-  const recent = page.getByRole('region', { name: 'RECENT' })
-  const projects = page.getByRole('region', { name: 'PROJECTS' })
+  const upcoming = page.getByRole('region', { name: '即将发生', exact: true })
+  const recent = page.getByRole('region', { name: '最近访问', exact: true })
+  const projects = page.getByRole('region', { name: '项目', exact: true })
   const notePaths: string[] = []
   const projectIds: string[] = []
   let boardId: string | undefined
@@ -85,7 +90,7 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
 
   const home = page.getByRole('button', { name: 'Nuvyn 首页', exact: true })
   const unlock = page.getByRole('button', { name: '解锁日程', exact: true })
-  const timeline = page.getByRole('region', { name: 'TIMELINE' })
+  const timeline = page.getByRole('region', { name: '时间线', exact: true })
   const day = timeline.locator(`[data-date="${date}"]`)
   const showHome = async () => {
     await home.click()
