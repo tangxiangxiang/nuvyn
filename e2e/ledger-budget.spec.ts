@@ -49,7 +49,7 @@ test('Home and Ledger budget show the same official period and amount', async ({
   try {
     await page.goto('/', { waitUntil: 'domcontentloaded' })
     const home = page.getByRole('region', { name: '预算', exact: true })
-    await expect(home.getByText('BUDGET', { exact: true })).toBeVisible()
+    await expect(home.getByRole('heading', { name: '预算', exact: true })).toContainText('BUDGET')
     await expect(home).toContainText(range(budget.cycle))
     await expect(home.locator('.home-budget-details dl > div').first()).toContainText(/[¥￥]3,000/)
     await home.getByRole('link', { name: '月度支出预算' }).click()
