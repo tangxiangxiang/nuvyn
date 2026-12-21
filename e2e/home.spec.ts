@@ -413,7 +413,7 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
   const account = (await getAccounts(request)).find(item => item.archivedAt === null)!
   const occurredAt = Temporal.PlainDate.from(date).toZonedDateTime({ timeZone: timezone, plainTime: '12:00' }).epochMilliseconds
   await createPeriodExpense(request, { accountId: account.id, categoryId, amountMinor: 3250, occurredAt, payee: '午餐', key: randomUUID() })
-  const budget = page.getByRole('region', { name: 'BUDGET', exact: true })
+  const budget = page.getByRole('region', { name: '预算', exact: true })
   const setBudget = async (amountMinor: number | null) => {
     const response = await request.put('/api/ledger/budgets', { data: { kind: 'default', amountMinor } })
     expect(response.ok(), await response.text()).toBe(true)

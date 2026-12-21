@@ -224,7 +224,9 @@ function openActivityDate(date: string): void {
 
     <section v-if="budget?.budgetMinor != null" class="home-panel" aria-labelledby="home-budget-title">
       <header class="home-panel-heading">
-        <h2 id="home-budget-title">BUDGET</h2>
+        <h2 id="home-budget-title">
+          {{ t('ledger.budget.title') }}<small v-if="locale === 'zh'" aria-hidden="true">BUDGET</small>
+        </h2>
         <div class="home-budget-actions">
           <span>{{ budget.cycle.start.replaceAll('-', '.') }} — {{ budget.cycle.end.replaceAll('-', '.') }}</span>
           <RouterLink :to="{ name: 'ledger-budget' }" custom v-slot="{ href, navigate }">
