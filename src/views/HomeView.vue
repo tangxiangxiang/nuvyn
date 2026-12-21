@@ -443,6 +443,7 @@ function openDiary(row: DiaryHomeActivity): void {
   gap: 12px;
   margin-bottom: 2px;
 }
+.home-page-heading time { flex: none; }
 .home-page-heading time, .home-timeline-actions { color: var(--text); font-size: .79rem; font-variant-numeric: tabular-nums; }
 .home-overview {
   display: grid;

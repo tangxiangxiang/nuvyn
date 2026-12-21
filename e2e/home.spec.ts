@@ -16,44 +16,62 @@ test('Home keeps project actions visible when no project is pinned', async ({ pa
   await expect(projects.getByRole('link', { name: '全部项目' })).toBeVisible()
 })
 
-test('Home cat stays decorative, fits the header, and stops for reduced motion', async ({ page }) => {
+test('Home cat moves independently of yarn and stops safely on resize or reduced motion', async ({ page }) => {
+  await page.addInitScript(() => { Math.random = () => .55 }) // weighted Walk, including a destination to the right
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto('/')
   const header = page.locator('.home-page-heading')
-  const cat = header.locator('.home-cat')
+  const stage = header.locator('.home-cat')
+  const cat = stage.locator('.cat-track')
+  const yarn = stage.locator('.cat-ball-track')
   await expect(page.getByRole('heading', { level: 1, name: 'HOME' })).toHaveClass('sr-only')
-  await expect(cat).toHaveAttribute('aria-hidden', 'true')
-  await expect(cat.locator('img[alt=""]')).toHaveCount(2)
-  await expect.poll(() => cat.locator('img').evaluateAll(images =>
-    images.every(image => (image as HTMLImageElement).naturalWidth > 0)
-    && new Set(images.map(image => (image as HTMLImageElement).currentSrc)).size === 1)).toBe(true)
-  const initialBounds = await cat.boundingBox()
-  const motion = await cat.evaluate(root => {
-    const animations = root.getAnimations({ subtree: true })
-    const yarn = root.querySelector('.cat-yarn')!
-    const subject = root.querySelector('.cat-subject')!
-    for (const animation of animations) {
-      animation.pause()
-      animation.currentTime = 0
-    }
-    const rest = getComputedStyle(yarn).transform
-    for (const animation of animations) animation.currentTime = 4000
-    return { count: animations.length, rest, playing: getComputedStyle(yarn).transform, subject: getComputedStyle(subject).transform }
+  await expect(stage).toHaveAttribute('aria-hidden', 'true')
+  await expect(cat.locator('svg')).toHaveAttribute('focusable', 'false')
+  const initialCat = await cat.boundingBox()
+  const initialYarn = await yarn.boundingBox()
+  const initialHeader = await header.boundingBox()
+
+  await expect(stage).toHaveAttribute('data-pose', 'walk', { timeout: 7000 })
+  await expect.poll(async () => (await cat.boundingBox())!.x - initialCat!.x).toBeGreaterThan(8)
+  expect(await yarn.boundingBox()).toEqual(initialYarn)
+  expect(await header.boundingBox()).toEqual(initialHeader)
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+    document.dispatchEvent(new Event('visibilitychange'))
   })
-  expect(motion.count).toBeGreaterThan(0)
-  expect(motion.playing).not.toBe(motion.rest)
-  expect(motion.subject).toBe('none')
-  expect(await cat.boundingBox()).toEqual(initialBounds)
-  await page.emulateMedia({ reducedMotion: 'reduce' })
-  await expect.poll(() => cat.evaluate(root => root.getAnimations({ subtree: true }).length)).toBe(0)
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  await expect.poll(() => stage.evaluate(node => node.getAnimations({ subtree: true }).length)).toBe(0)
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, 'hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+
   await page.setViewportSize({ width: 430, height: 850 })
-  const mobile = await cat.boundingBox()
-  const date = await header.locator('time').boundingBox()
-  expect(mobile).not.toBeNull()
-  expect(date).not.toBeNull()
-  expect(mobile!.x + mobile!.width).toBeLessThan(date!.x)
-  expect(Math.abs(mobile!.y + mobile!.height / 2 - date!.y - date!.height / 2)).toBeLessThan(1)
+  const inBounds = () => stage.evaluate(el => {
+    const track = el.getBoundingClientRect()
+    const date = el.nextElementSibling!.getBoundingClientRect()
+    return track.right <= date.left && [...el.children].every(child => {
+      const b = child.getBoundingClientRect()
+      return b.left >= track.left - .5 && b.right <= track.right + .5
+    })
+  })
+  await expect.poll(inBounds).toBe(true)
+  await page.setViewportSize({ width: 430, height: 230 })
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  await expect.poll(() => stage.evaluate(node => node.getAnimations({ subtree: true }).length)).toBe(0)
+  if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
+  await expect.poll(() => cat.locator('svg').evaluate(svg => getComputedStyle(svg).filter)).toContain('drop-shadow')
+  expect(await inBounds()).toBe(true)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.goto('/projects')
+  await expect(stage).toHaveCount(0)
 })
 
 test('Home shows activity and recent visits, opens sources, and hides protected rows on lock', async ({ page, request, baseURL }) => {
