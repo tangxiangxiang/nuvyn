@@ -14,6 +14,8 @@ describe('safe internal auth redirects', () => {
     '/ledger/transactions?period=month#recent',
     '/board',
     '/board/atlas',
+    '/projects?create=1',
+    '/project/723622ef-e8d5-4946-ba11-1090a2c40905?a=one%26two#refs',
     '/bills',
     '/bills/transactions?period=month',
   ])('accepts %s', (value) => {
@@ -40,6 +42,7 @@ describe('safe internal auth redirects', () => {
     '%68%74%74%70%3A%2F%2Fevil.example',
     'https%253A%252F%252Fevil.example',
     '/note/%E0%A4%A',
+    '/project/not-a-stable-id',
     '/note/\u0000bad',
   ])('rejects %s', (value) => {
     expect(safeInternalRedirect(value)).toBe('/note')
