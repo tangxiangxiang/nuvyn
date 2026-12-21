@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Temporal } from '@js-temporal/polyfill'
+import { NUVYN_BROWSER_STORAGE_KEYS, ownerScopedStorageKey } from '../src/technicalNamespace'
 import { NUVYN_DIARY_ACCESS_CAPABILITY_HEADER } from '../shared/technicalNamespace'
 import { expect, test } from './fixtures/auth'
 import { cleanupCreatedPaths, createDoc } from './helpers/edit-program'
@@ -48,7 +49,7 @@ test('Home cat moves independently of yarn and stops safely on resize or reduced
   })
   await expect(stage).toHaveAttribute('data-pose', 'idle')
 
-  await page.setViewportSize({ width: 430, height: 850 })
+  await page.setViewportSize({ width: 760, height: 850 })
   const inBounds = () => stage.evaluate(el => {
     const track = el.getBoundingClientRect()
     const date = el.nextElementSibling!.getBoundingClientRect()
@@ -58,7 +59,7 @@ test('Home cat moves independently of yarn and stops safely on resize or reduced
     })
   })
   await expect.poll(inBounds).toBe(true)
-  await page.setViewportSize({ width: 430, height: 230 })
+  await page.setViewportSize({ width: 760, height: 230 })
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
   await expect(stage).toHaveAttribute('data-pose', 'static')
   await page.evaluate(() => window.scrollTo(0, 0))
@@ -119,22 +120,56 @@ test('Timeline pans and scales in a fixed viewport and locates empty historical 
   await expect(selected).toHaveCount(0)
   await expect(axis.locator('.timeline-today')).toBeInViewport()
   await axis.getByRole('button', { name: '周', exact: true }).click()
-  await page.setViewportSize({ width: 430, height: 850 })
+  await page.setViewportSize({ width: 760, height: 850 })
   await rail.scrollIntoViewIfNeeded()
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(430)
-  const beforeTouch = await readLeft()
-  const mobile = (await rail.boundingBox())!
-  const session = await page.context().newCDPSession(page)
-  await session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
-  const y = Math.round(mobile.y + 22)
-  const x = Math.round(mobile.x + 34)
-  await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
-  for (let step = 1; step <= 9; step++) {
-    await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + step * 22, y }] })
-  }
-  await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
-  await expect.poll(readLeft).toBeLessThan(beforeTouch - 60)
-  await session.detach()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(760)
+  await expect(axis.locator('.timeline-today')).toBeInViewport()
+})
+
+test('Phone Home visits and live resizing use the saved workspace without starting Home requests', async ({ page, request }) => {
+  const { user } = await (await request.get('/api/auth/status')).json()
+  const key = ownerScopedStorageKey(NUVYN_BROWSER_STORAGE_KEYS.defaultWorkspace, user)
+  const homeRequests: string[] = []
+  page.on('request', outgoing => {
+    if (/\/api\/(projects(?:\b|\/)|home\/recent|diary\/life\/home-(?:upcoming|activity))/.test(outgoing.url())) homeRequests.push(outgoing.url())
+  })
+  await page.setViewportSize({ width: 430, height: 850 })
+  await page.goto('/diary')
+  await page.evaluate(key => localStorage.setItem(key, 'diary'), key)
+  await page.goto('/')
+  await expect(page).toHaveURL('/diary')
+  await expect(page.getByRole('button', { name: 'Nuvyn 首页' })).toHaveCount(0)
+  await expect(page.locator('.home-page')).toHaveCount(0)
+  await page.goto('/projects?create=1')
+  await expect(page).toHaveURL('/diary')
+  await page.reload()
+  await expect(page).toHaveURL('/diary')
+  expect(homeRequests).toEqual([])
+
+  await page.evaluate(key => localStorage.setItem(key, 'ledger'), key)
+  await page.goto('/')
+  await expect(page).toHaveURL('/ledger')
+  await expect(page.getByRole('button', { name: 'Nuvyn 首页' })).toHaveCount(0)
+
+  await page.context().clearCookies()
+  await page.goto('/?from=phone')
+  await expect(page).toHaveURL(/\/login\?/)
+  await page.locator('#login-username').fill('e2e-owner')
+  await page.locator('#login-password').fill('e2e-owner-password-strong-123')
+  await page.locator('form button[type="submit"]').click()
+  await expect(page).toHaveURL('/ledger')
+  expect(homeRequests).toEqual([])
+
+  await page.setViewportSize({ width: 760, height: 850 })
+  await page.getByRole('button', { name: 'Nuvyn 首页' }).click()
+  await expect(page.locator('.home-cat')).toBeVisible()
+  await page.setViewportSize({ width: 430, height: 850 })
+  await expect(page).toHaveURL('/ledger')
+  await expect(page.locator('.home-cat')).toHaveCount(0)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await expect(page).toHaveURL('/ledger')
+  await page.getByRole('button', { name: 'Nuvyn 首页' }).click()
+  await expect(page.locator('.home-cat')).toBeVisible()
 })
 
 test('Home shows activity and recent visits, opens sources, and hides protected rows on lock', async ({ page, request, baseURL }) => {
@@ -358,7 +393,7 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     await selectWorkspace(page, 'note')
     await showHome()
 
-    await page.setViewportSize({ width: 430, height: 850 })
+    await page.setViewportSize({ width: 760, height: 850 })
     if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
     await expect(day.getByRole('button', { name: new RegExp(title) })).toBeVisible()

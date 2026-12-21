@@ -61,5 +61,4 @@ const money = (value: number | null) => value === null ? '—' : formatLedgerMon
 .home-budget-details .budget-remaining { color: var(--ledger-income); }
 .is-over .home-budget-ring, .is-over .budget-remaining, .budget-warning { color: var(--ledger-expense); }
 .budget-warning { margin-inline-start: .5em; font-size: .68rem; }
-@media (max-width: 350px) { .home-budget-body { grid-template-columns: 1fr; } }
 </style>

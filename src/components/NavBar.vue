@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, h, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance } from 'vue'
+import { useMediaQuery } from '@vueuse/core'
 import { NButton, NDropdown, NIcon, NModal, type DropdownOption } from 'naive-ui'
 import {
   CalendarEvent,
@@ -39,6 +40,7 @@ import {
   isWorkspaceNavigationAvailable,
   workspaceDisplayNames,
   workspaceCompactNavigationQuery,
+  workspaceMobileNavigationQuery,
   type ChromeStyle,
   type WorkspaceKind,
   type WorkspaceNavigationKey,
@@ -79,6 +81,7 @@ const { t } = useI18n()
 const { format: formatShortcut } = useShortcutDisplay()
 const route = useRoute()
 const router = useRouter()
+const phoneWorkspace = useMediaQuery(workspaceMobileNavigationQuery)
 const workspaceCompactMediaQuery = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
   ? window.matchMedia(workspaceCompactNavigationQuery)
   : null
@@ -937,6 +940,10 @@ function onBrandClick(event: MouseEvent) {
     clearSuppressedBrandClick()
     return
   }
+  if (phoneWorkspace.value) {
+    if (event.detail === 0 && brandZenEligibility.value) appShell?.zenModeBrandEntry?.value?.enter()
+    return
+  }
   void router.push('/')
 }
 
@@ -1011,11 +1018,12 @@ onBeforeUnmount(() => {
   >
     <div :class="['navbar-inner', { container: !isWorkspace, 'full-width': isWorkspace }]">
       <NButton
+        v-if="!phoneWorkspace || brandZenEligibility"
         attr-type="button"
         text
         :bordered="false"
         class="brand"
-        :aria-label="t('nav.home')"
+        :aria-label="t(phoneWorkspace ? 'nav.brand_zen' : 'nav.home')"
         @pointerenter="onBrandPointerEnter"
         @pointerleave="onBrandPointerLeave"
         @pointerdown="onBrandPointerDown"
@@ -1032,6 +1040,10 @@ onBeforeUnmount(() => {
           <span class="brand-wordmark">Nuvyn</span>
         </span>
       </NButton>
+      <span v-else class="brand brand-content brand-static">
+        <BrandLogo class="brand-logo" :alt="t('nav.logo_alt')" :width="24" :height="24" />
+        <span class="brand-wordmark">Nuvyn</span>
+      </span>
       <!-- A single workspace entry opens the same picker at every viewport. -->
       <div v-if="isWorkspace" class="workspace-navigation">
         <NButton

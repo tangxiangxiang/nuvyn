@@ -110,7 +110,4 @@ onBeforeUnmount(() => request.abort())
   .home-project-actions { grid-column: 3; grid-row: 1; }
   .home-project-cards { grid-column: 2; grid-row: 1; }
 }
-@media (max-width: 600px) {
-  .home-project-cards li { max-width: min(220px, 68vw); }
-}
 </style>

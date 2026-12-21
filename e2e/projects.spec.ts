@@ -47,14 +47,14 @@ test('Home projects create, edit, pin, search references and delete without dele
     await expect(page.getByRole('link', { name: boardTitle, exact: true })).toHaveAttribute('href', '/board/' + board)
     await page.screenshot({ path: testInfo.outputPath('projects-desktop-light.png'), animations: 'disabled' })
 
-    for (const width of [820, 430]) {
+    for (const width of [1024, 680]) {
       await page.setViewportSize({ width, height: 850 })
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
       await expect(page.getByRole('link', { name: boardTitle })).toBeVisible()
     }
     if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
-    await page.screenshot({ path: testInfo.outputPath('projects-mobile-dark.png'), animations: 'disabled' })
+    await page.screenshot({ path: testInfo.outputPath('projects-narrow-dark.png'), animations: 'disabled' })
     await page.setViewportSize({ width: 1440, height: 900 })
 
     await page.getByRole('link', { name: noteTitle }).click()

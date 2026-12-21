@@ -43,7 +43,3 @@ main.container.full-width:has(> .home-page) {
   font-weight: 600;
   letter-spacing: .09em;
 }
-
-@media (max-width: 600px) {
-  .home-page .home-panel { padding: 13px 14px; }
-}

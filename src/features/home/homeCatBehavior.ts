@@ -10,11 +10,11 @@ export function clampCatPosition(position: number, limit: number): number {
   return Math.max(0, Math.min(limit, position))
 }
 
-export function chooseCatAction(limit: number, compact: boolean, random = Math.random): CatAction {
+export function chooseCatAction(limit: number, random = Math.random): CatAction {
   // A short stage still allows blinking and sleep without shuffling at the edge.
   const rolls: readonly [CatAction, number][] = limit < 20
     ? [['idle', 7], ['sleep', 2], ['play', 1]]
-    : [['idle', compact ? 44 : 40], ['walk', 25], ['sleep', 20], ['play', 10], ['run', compact ? 1 : 5]]
+    : [['idle', 40], ['walk', 25], ['sleep', 20], ['play', 10], ['run', 5]]
   let roll = random() * rolls.reduce((sum, [, weight]) => sum + weight, 0)
   for (const [action, weight] of rolls) {
     roll -= weight
@@ -23,8 +23,8 @@ export function chooseCatAction(limit: number, compact: boolean, random = Math.r
   return 'idle'
 }
 
-export function chooseCatTarget(position: number, limit: number, compact: boolean, random = Math.random): number {
-  const span = Math.min(compact ? 77 : 190, limit)
+export function chooseCatTarget(position: number, limit: number, random = Math.random): number {
+  const span = Math.min(190, limit)
   const left = position >= Math.min(14, span)
   const right = limit - position >= Math.min(14, span)
   const direction = left && (!right || random() < .5) ? -1 : 1

@@ -234,7 +234,8 @@ function changeScale(next: TimelineScale) {
   const oldLeft = scroller.value?.scrollLeft ?? left.value
   const usableFocus = focus.value !== undefined && focus.value >= visible.value.first && focus.value <= visible.value.last
     ? focus.value : undefined
-  const anchor = usableFocus ?? Math.min(end.value, Math.max(origin.value, positionDay(oldLeft + width.value / 2, origin.value, scale.value)))
+  const anchor = usableFocus ?? (pinnedToToday ? today.value
+    : Math.min(end.value, Math.max(origin.value, positionDay(oldLeft + width.value / 2, origin.value, scale.value))))
   const offset = Math.max(0, Math.min(width.value, x(anchor) - oldLeft))
   scale.value = next
   openDay.value = undefined
@@ -253,7 +254,6 @@ function goToday() {
 }
 
 function pointerDown(event: PointerEvent) {
-  if (event.pointerType === 'touch') { manualScroll = true; return }
   if (event.pointerType !== 'mouse' || event.button !== 0 || (event.target as Element).closest('button, a')) return
   ignoreClick = false
   const view = scroller.value
@@ -463,10 +463,4 @@ onBeforeUnmount(() => {
 .timeline-day-list { list-style: none; max-height: 220px; max-width: min(320px, 75vw); overflow-y: auto; scrollbar-width: none; padding: 0; margin: 0; }
 .timeline-day-list li + li { margin-top: 5px; }
 .timeline-day-list :deep(button) { max-width: 100%; height: auto; white-space: normal; text-align: start; }
-@media (max-width: 520px) {
-  .timeline-panel .home-panel-heading { align-items: start; }
-  .timeline-actions { gap: 5px; }
-  .timeline-range { flex-basis: 100%; text-align: end; }
-  .timeline-scales button { min-width: 29px; height: 26px; }
-}
 </style>

@@ -118,12 +118,11 @@ async function live(signal: AbortSignal) {
   await sleep(randomBetween(2400, 4800), signal)
   while (!signal.aborted) {
     const limit = cap(element)
-    const compact = width < 290
-    const next = chooseCatAction(limit, compact)
+    const next = chooseCatAction(limit)
     if (next === 'walk' || next === 'run') {
       const chase = next === 'run' && Math.abs(offset(ball) - offset(element)) < 120 && Math.random() < .35
       if (chase) await play(element, ball, signal, true)
-      else await travel(element, chooseCatTarget(offset(element), limit, compact), next === 'run', signal)
+      else await travel(element, chooseCatTarget(offset(element), limit), next === 'run', signal)
       if (!signal.aborted) {
         setPose('idle')
         await sleep(randomBetween(1700, 3500), signal)
@@ -286,11 +285,6 @@ onBeforeUnmount(() => {
 @keyframes cat-grin { 0%, 100% { opacity: 0; } 40%, 70% { opacity: 1; } }
 @keyframes cat-rest { 0%, 100% { transform: scaleY(.83); } 50% { transform: scaleY(.86); } }
 @keyframes cat-roll { to { transform: rotate(var(--cat-roll-angle, 135deg)); } }
-@media (max-width: 600px) {
-  .home-cat, .cat-track { height: 44px; }
-  .cat-track { width: min(56px, 100%); }
-  .cat-ball-track { width: min(15px, 100%); height: 15px; }
-}
 @media (prefers-reduced-motion: reduce) {
   .home-cat *, .home-cat *::before, .home-cat *::after { animation: none !important; }
 }

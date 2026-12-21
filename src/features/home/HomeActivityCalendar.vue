@@ -64,7 +64,7 @@ async function load() {
 const stopTeardown = subscribeDiaryTeardown(clear)
 watch([year, unlocked, () => diary?.session.epoch.value, () => auth.state.value], load, { flush: 'sync' })
 watch(currentYear, (value, previous) => { if (year.value === previous) changeYear(value) })
-onMounted(() => { void load(); void positionMonth() })
+onMounted(load)
 onBeforeUnmount(() => { stopTeardown(); clear() })
 
 function monthLabel(date: string) {
@@ -104,20 +104,11 @@ function show(event: Event, date: string) {
 
 function hide() { tooltip.value = undefined }
 
-async function positionMonth() {
-  await nextTick()
-  if (!scroller.value) return
-  const month = scroller.value.querySelector<HTMLElement>(`[data-month="${today.value.slice(5, 7)}"]`)
-  const viewport = scroller.value.getBoundingClientRect()
-  if (month) scroller.value.scrollLeft += month.getBoundingClientRect().left - viewport.left - viewport.width / 2
-}
-
 function changeYear(value: number) {
   if (value < 1 || value > currentYear.value) return
   focusDate.value = value === currentYear.value ? props.today : `${String(value).padStart(4, '0')}-01-01`
   year.value = value
-  if (value === currentYear.value) void positionMonth()
-  else if (scroller.value) scroller.value.scrollLeft = 0
+  if (scroller.value) scroller.value.scrollLeft = 0
 }
 
 async function keydown(event: KeyboardEvent, date: string) {
@@ -191,7 +182,7 @@ function activate(event: MouseEvent, date: string) {
 .activity-years button { width: 25px; height: 28px; }
 .activity-scroll { overflow-x: auto; scrollbar-width: none; }
 .activity-scroll::-webkit-scrollbar { display: none; }
-.activity-calendar { min-width: calc(var(--weeks) * 16px); }
+.activity-calendar { min-width: calc(var(--weeks) * 9px); }
 .activity-track { display: grid; grid-template-columns: repeat(var(--weeks), minmax(0, 1fr)); gap: 3px; }
 .activity-months { height: 21px; color: var(--text); font-size: .68rem; white-space: nowrap; }
 .activity-grid { display: grid; gap: 3px; padding-bottom: 2px; }

@@ -536,6 +536,7 @@ hr {
   -webkit-touch-callout: none;
 }
 .brand:hover { text-decoration: none; color: var(--accent); }
+.brand-static, .brand-static:hover { cursor: default; color: var(--text-h); }
 .brand-content {
   display: inline-flex;
   align-items: center;

@@ -3,7 +3,6 @@ import { Temporal } from '@js-temporal/polyfill'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
 import { ArrowUpRight, CalendarEvent, ListCheck, Notebook, LayoutBoard } from '@vicons/tabler'
-import { useMediaQuery } from '@vueuse/core'
 import { RouterLink, useRouter } from 'vue-router'
 import type { LedgerBudget } from '../../shared/ledgerBudget'
 import type { DiaryHomeActivity, HomeRecentItem, HomeUpcomingItem } from '../../shared/homeActivity'
@@ -21,7 +20,6 @@ import HomeActivityCalendar from '../features/home/HomeActivityCalendar.vue'
 import HomeProjects from '../features/projects/HomeProjects.vue'
 import HomeCat from '../features/home/HomeCat.vue'
 import { readHomeRecent } from '../features/home/recent'
-import { isWorkspaceNavigationAvailable, workspaceCompactNavigationQuery } from '../lib/workspace'
 import '../features/home/homePanels.css'
 import { DiaryLifeApiError, diaryLifeApi } from '../lib/diary-life-api'
 
@@ -32,9 +30,6 @@ const auth = useAuth()
 const budget = shallowRef<LedgerBudget | null>(null)
 const upcoming = shallowRef<HomeUpcomingItem[]>([])
 const recent = shallowRef<HomeRecentItem[]>([])
-const compact = useMediaQuery(workspaceCompactNavigationQuery)
-const visibleRecent = computed(() => recent.value.filter(item =>
-  isWorkspaceNavigationAvailable(item.kind, compact.value ? 'compact' : 'desktop')))
 const icons = { task: ListCheck, event: CalendarEvent, note: Notebook, board: LayoutBoard }
 const timeline = ref<InstanceType<typeof HomeTimeline>>()
 const today = ref(Temporal.Now.plainDateISO().toString())
@@ -212,8 +207,8 @@ function openDiary(row: DiaryHomeActivity): void {
             {{ t('home.recent') }}<small v-if="locale === 'zh'" aria-hidden="true">RECENT</small>
           </h2>
         </header>
-        <ul v-if="visibleRecent.length" class="home-overview-list">
-          <li v-for="item in visibleRecent" :key="`${item.kind}:${item.id}`">
+        <ul v-if="recent.length" class="home-overview-list">
+          <li v-for="item in recent" :key="`${item.kind}:${item.id}`">
             <RouterLink
               class="home-overview-row"
               :to="item.kind === 'note' ? { name: 'note-editor', params: { noteId: item.id } } : { name: 'board-editor', params: { boardId: item.id } }"
@@ -301,8 +296,7 @@ function openDiary(row: DiaryHomeActivity): void {
 .home-budget-actions { display: flex; align-items: center; gap: 12px; }
 .home-budget-actions :deep(button) { min-width: 26px; min-height: 26px; }
 .home-state { margin: 0; padding: 6px 0; }
-@media (max-width: 700px) {
-  .home-overview { grid-template-columns: minmax(0, 1fr); }
-  .home-page { padding: 26px 16px 24px; }
+@media (max-width: 850px) {
+  .home-page { padding-inline: 18px; }
 }
 </style>

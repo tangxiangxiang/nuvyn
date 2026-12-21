@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch, watchEffect } from 'vue'
 import { NButton } from 'naive-ui'
+import { useMediaQuery } from '@vueuse/core'
+import { resolveDefaultWorkspacePath } from './lib/defaultWorkspace'
 import { useRoute, useRouter } from 'vue-router'
 import { noteDocumentUrl } from './lib/note-route'
 import NavBar from './components/NavBar.vue'
@@ -30,7 +32,7 @@ import { boardMetadataSource } from './features/board/boardMetadataSource'
 import { documentSearchSource } from './lib/documentSearchSource'
 import { clearSearchReveal, consumeSearchReveal, requestSearchReveal } from './composables/useSearchReveal'
 import { clearLinkNavigation } from './composables/useLinkNavigation'
-import { workspaceKindForPath, type ChromeStyle, type WorkspaceKind } from './lib/workspace'
+import { workspaceMobileNavigationQuery, workspaceKindForPath, type ChromeStyle, type WorkspaceKind } from './lib/workspace'
 import { createLedgerAnalysisExportCommand } from './features/ledger/ledgerAnalysisExport'
 import { preventNativePullRefresh } from './lib/preventNativePullRefresh'
 import { createIndexedDbBoardCheckpointStore } from './features/board/checkpointStore'
@@ -47,6 +49,13 @@ void router.isReady().then(
   () => { initialRouteReady.value = true },
 )
 const auth = useAuth()
+const phoneWorkspace = useMediaQuery(workspaceMobileNavigationQuery)
+const homeBlocked = computed(() => route.meta.desktopHome === true && phoneWorkspace.value)
+watch(homeBlocked, (blocked) => {
+  if (blocked && auth.state.value === 'authenticated') {
+    void router.replace(resolveDefaultWorkspacePath(auth.user.value))
+  }
+}, { flush: 'sync' })
 const vaultIdentity = getVaultIdentityState()
 const { t } = useI18n()
 const toast = useToast()
@@ -685,6 +694,7 @@ provide(VaultViewModeKey, { mode: viewMode, set: setViewMode, toggle: toggleView
          itself is keyed by the router, and re-mounting on every
          navigation is what we explicitly want to avoid. -->
     <main
+      v-if="!homeBlocked"
       :class="['container', {
         'full-width': r.meta.fullWidth,
         'auth-page-shell': r.meta.authPage === true,

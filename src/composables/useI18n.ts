@@ -465,6 +465,7 @@ const STRINGS: Strings = {
   'attachments.trash.reason.storage-sync-unsupported': { zh: '存储不支持回收所需的目录同步操作，未移动图片。', en: 'The storage cannot sync directory changes required for recycling. The image was not moved.' },
   'attachments.trash.reason.trash-operation-pending': { zh: '这张图片有尚未完成的回收或恢复操作。请先查看回收站。', en: 'This image has an unfinished recycle or restore operation. Check the recycle bin first.' },
   'attachments.trash.reason.storage-unavailable': { zh: '文件身份或存储安全条件无法验证，请刷新重试。', en: 'File identity or safe storage could not be verified. Refresh and retry.' },
+  'nav.brand_zen': { zh: '进入专注模式', en: 'Enter focus mode' },
   'nav.home': { zh: 'Nuvyn 首页', en: 'Nuvyn home' },
   'nav.logo_alt': { zh: 'Nuvyn 标志', en: 'Nuvyn logo' },
   'brand.virtue.courage': { zh: '勇气', en: 'Courage' },

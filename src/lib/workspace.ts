@@ -38,6 +38,11 @@ export const workspaceNoteTabletQuery = '(min-width: 601px) and (max-width: 1199
 // the tablet-only Diary pull-to-refresh behavior.
 export const workspaceNoteCompactQuery = '(max-width: 1199px)'
 
+export function isPhoneWorkspaceViewport(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    && window.matchMedia(workspaceMobileNavigationQuery).matches
+}
+
 export function isWorkspaceNavigationAvailable(
   workspace: WorkspaceNavigationKey,
   viewport: WorkspaceNavigationViewport,

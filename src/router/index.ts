@@ -2,18 +2,19 @@ import { PROJECT_ID_PATTERN } from '../../shared/projects'
 import { createRouter, createWebHistory, type RouteLocationNormalized, type RouteLocationRaw } from 'vue-router'
 import { useAuth } from '../composables/useAuth'
 import { safeInternalRedirect } from '../lib/auth-redirect'
-import { resolvePostAuthPath } from '../lib/defaultWorkspace'
+import { resolveDefaultWorkspacePath, resolvePostAuthPath } from '../lib/defaultWorkspace'
 import { getDocumentMetadataById, getPost, getTree, type PostDetail, type TreeNode } from '../lib/api'
 import { noteDocumentIdPattern, noteDocumentUrl } from '../lib/note-route'
 import { classifyDiaryPath } from '../../shared/diaryProtocol'
 import { ensureVaultIdentity } from '../lib/vault-identity'
-import type { ChromeStyle, WorkspaceKind } from '../lib/workspace'
+import { isPhoneWorkspaceViewport, type ChromeStyle, type WorkspaceKind } from '../lib/workspace'
 
 declare module 'vue-router' {
   interface RouteMeta {
     authPage?: boolean
     publicDevPreview?: boolean
     workspace?: boolean
+    desktopHome?: boolean
     workspaceKind?: WorkspaceKind
     chromeStyle?: ChromeStyle
     immersive?: boolean
@@ -61,19 +62,19 @@ const router = createRouter({
       path: '/',
       name: 'home',
       component: () => import('../views/HomeView.vue'),
-      meta: { fullWidth: true, workspace: true, requiresVaultIdentity: false },
+      meta: { desktopHome: true, fullWidth: true, workspace: true, requiresVaultIdentity: false },
     },
     {
       path: '/projects',
       name: 'projects',
       component: () => import('../views/ProjectView.vue'),
-      meta: { workspace: true, requiresVaultIdentity: false },
+      meta: { desktopHome: true, workspace: true, requiresVaultIdentity: false },
     },
     {
       path: `/project/:projectId(${PROJECT_ID_PATTERN})`,
       name: 'project-detail',
       component: () => import('../views/ProjectView.vue'),
-      meta: { workspace: true, requiresVaultIdentity: false },
+      meta: { desktopHome: true, workspace: true, requiresVaultIdentity: false },
     },
     {
       path: '/login',
@@ -279,6 +280,9 @@ router.beforeEach(async (to) => {
       return { name: 'login', query: { redirect: intendedRedirect(to) } }
     }
     if (state === 'authenticated') {
+      if (to.meta.desktopHome && isPhoneWorkspaceViewport()) {
+        return { path: resolveDefaultWorkspacePath(auth.user.value), replace: true }
+      }
       if (to.meta.requiresVaultIdentity === false) return true
       try {
         await ensureVaultIdentity()
