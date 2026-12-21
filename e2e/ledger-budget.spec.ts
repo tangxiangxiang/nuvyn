@@ -85,3 +85,19 @@ test('rapid budget navigation only applies the newest period response', async ({
   await expect(nav).toContainText(displayed(initial.nextStart!))
   await expect(nav).not.toContainText(displayed(initial.previousStart!))
 })
+
+test('start-day options remain clickable inside the Settings backdrop', async ({ page, request }) => {
+  await ensureLedgerDashboardFixtures(request)
+  const current = await (await request.get(budgetApi)).json() as LedgerBudget
+  const candidate = [10, 15, 25].find(day => day !== current.startDay && day !== current.pending?.startDay)!
+  await page.goto('/ledger/budget', { waitUntil: 'domcontentloaded' })
+  await page.getByTestId('account-button').click()
+  await page.getByTestId('account-settings').click()
+  const modal = page.locator('.settings-modal')
+  await modal.getByRole('button', { name: '账本', exact: true }).click()
+  const day = modal.locator('form').filter({ has: page.getByText('预算起始日', { exact: true }) })
+  await day.locator('.n-select').click()
+  const option = page.locator('.settings-backdrop').getByText(`每月 ${candidate} 日`, { exact: true })
+  await option.click()
+  await expect(day.getByRole('button', { name: '保存', exact: true })).toBeEnabled()
+})

@@ -443,7 +443,7 @@ onBeforeUnmount(() => {
                 @restore="restoreOriginalFrontmatter"
                 @remove="removeFrontmatter"
               />
-              <LedgerBudgetManagement v-else-if="active === 'ledger-budget'" />
+              <LedgerBudgetManagement v-else-if="active === 'ledger-budget'" dropdown-target=".settings-backdrop" />
               <SettingsLedgerAccountIconsSection v-else-if="active === 'ledger-account-icons'" />
               <SettingsLedgerCategoriesSection v-else-if="active === 'ledger-categories'" />
               <SettingsLedgerTransactionRecycleBin v-else-if="active === 'ledger-transaction-recycle-bin'" />

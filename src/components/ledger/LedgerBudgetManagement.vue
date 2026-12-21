@@ -9,6 +9,7 @@ import { ledgerDecimalFromMinor, parseLedgerMoney } from '../../features/ledger/
 import type { LedgerBudget, LedgerBudgetChange, LedgerBudgetCycle, LedgerBudgetCyclePreview } from '../../../shared/ledgerBudget'
 import LedgerBudgetSummary from './LedgerBudgetSummary.vue'
 
+defineProps<{ dropdownTarget?: string }>()
 const id = useId()
 const { t } = useI18n()
 const toast = useToast()
@@ -184,7 +185,7 @@ onBeforeUnmount(() => { active?.abort(); previewRequest?.abort() })
             </div>
           </div>
           <div class="budget-controls">
-            <NSelect v-model:value="startDay" size="small" :options="dayOptions" :virtual-scroll="false" :disabled="busy"
+            <NSelect v-model:value="startDay" size="small" :options="dayOptions" :virtual-scroll="false" :disabled="busy" :to="dropdownTarget"
               :aria-label="t('ledger.budget.start_day')" />
             <NButton size="small" attr-type="submit" type="primary" :loading="previewLoading"
               :disabled="busy || !dayDirty || !preview || !!preview.conflicts.length">
