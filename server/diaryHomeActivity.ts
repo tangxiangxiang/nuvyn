@@ -31,7 +31,7 @@ export function readDiaryHomeActivity(
           ? null
           : Temporal.PlainDate.from(date).toZonedDateTime({ timeZone, plainTime: event.startTime }).epochMilliseconds
         if (occurredAt !== null && occurredAt > now) continue
-        items.push({ kind: 'event', date, eventId: event.id, title: event.title, occurredAt })
+        items.push({ kind: 'event', date, eventId: event.id, title: event.title, emoji: event.emoji, occurredAt })
       }
     }
     if (page.next === null) break

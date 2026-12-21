@@ -36,6 +36,7 @@ import SettingsInstanceResetSection from './SettingsInstanceResetSection.vue'
 import SettingsInstanceMigrationSection from './SettingsInstanceMigrationSection.vue'
 import SettingsMetadataSection from './SettingsMetadataSection.vue'
 import SettingsTagsSection from './SettingsTagsSection.vue'
+import LedgerBudgetManagement from '../ledger/LedgerBudgetManagement.vue'
 import SettingsLedgerAccountIconsSection from './SettingsLedgerAccountIconsSection.vue'
 import SettingsLedgerCategoriesSection from './SettingsLedgerCategoriesSection.vue'
 import SettingsLedgerTransactionRecycleBin from './SettingsLedgerTransactionRecycleBin.vue'
@@ -140,6 +141,7 @@ const CATEGORIES = {
     { id: 'diary-mood-icons', label: 'settings.diary_mood_icons' },
   ] },
   ledger: { workspaceName: 'ledger', icon: Wallet, sections: [
+    { id: 'ledger-budget', label: 'ledger.budget.title' },
     { id: 'ledger-categories', label: 'settings.ledger_categories' },
     { id: 'ledger-account-icons', label: 'settings.ledger_account_icons' },
     { id: 'ledger-transaction-recycle-bin', label: 'settings.ledger_transaction_recycle_bin' },
@@ -441,6 +443,7 @@ onBeforeUnmount(() => {
                 @restore="restoreOriginalFrontmatter"
                 @remove="removeFrontmatter"
               />
+              <LedgerBudgetManagement v-else-if="active === 'ledger-budget'" />
               <SettingsLedgerAccountIconsSection v-else-if="active === 'ledger-account-icons'" />
               <SettingsLedgerCategoriesSection v-else-if="active === 'ledger-categories'" />
               <SettingsLedgerTransactionRecycleBin v-else-if="active === 'ledger-transaction-recycle-bin'" />

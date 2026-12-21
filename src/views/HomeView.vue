@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { Temporal } from '@js-temporal/polyfill'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { NButton, NIcon, NPopover, NCheckboxGroup, NCheckbox } from 'naive-ui'
-import { Book, CalendarEvent, Filter, ListCheck, Notebook, Receipt, LayoutBoard } from '@vicons/tabler'
+import { NButton, NIcon, NPopover, NCheckboxGroup, NCheckbox, NTooltip } from 'naive-ui'
+import { ArrowUpRight, Book, CalendarEvent, Filter, ListCheck, Notebook, LayoutBoard } from '@vicons/tabler'
 import { useMediaQuery } from '@vueuse/core'
 import { RouterLink, useRouter } from 'vue-router'
 import { addDays } from '../../shared/diaryLife'
+import type { LedgerBudget } from '../../shared/ledgerBudget'
 import type { DiaryHomeActivity, HomeRecentItem, HomeUpcomingItem } from '../../shared/homeActivity'
 import { DiaryAccessContextKey } from '../composables/diary/diaryAccessContext'
 import { subscribeDiaryTeardown } from '../composables/diary/useDiaryAccessSession'
@@ -15,19 +16,23 @@ import {
 import { useI18n } from '../composables/useI18n'
 import { useAuth } from '../composables/useAuth'
 import { groupHomeActivity, homeActivityKey, homeActivityWindow, readHomeLedgerActivity, type HomeLedgerActivity } from '../features/home/activity'
-import { getLedgerSettings } from '../features/ledger/api'
+import { getCurrentLedgerBudget, getLedgerSettings } from '../features/ledger/api'
+import { formatLedgerMoney, formatLedgerSignedMoney } from '../features/ledger/money'
+import { eventEmojiSource } from '../features/diary/eventEmoji'
+import { PARTY_POPPER_ASSET } from '../features/diary/deadlineReminderAssets'
+import LedgerBudgetSummary from '../components/ledger/LedgerBudgetSummary.vue'
 import HomeProjects from '../features/projects/HomeProjects.vue'
 import HomeCat from '../features/home/HomeCat.vue'
 import { readHomeRecent } from '../features/home/recent'
 import { isWorkspaceNavigationAvailable, workspaceCompactNavigationQuery } from '../lib/workspace'
 import '../features/home/homePanels.css'
-import { formatLedgerMoney } from '../features/ledger/money'
 import { DiaryLifeApiError, diaryLifeApi } from '../lib/diary-life-api'
 
 const diary = inject(DiaryAccessContextKey)
 const router = useRouter()
 const { t, locale } = useI18n()
 const auth = useAuth()
+const budget = shallowRef<LedgerBudget | null>(null)
 const ledger = shallowRef<HomeLedgerActivity[]>([])
 const privateRows = shallowRef<DiaryHomeActivity[]>([])
 const upcoming = shallowRef<HomeUpcomingItem[]>([])
@@ -36,12 +41,16 @@ const compact = useMediaQuery(workspaceCompactNavigationQuery)
 const visibleRecent = computed(() => recent.value.filter(item =>
   isWorkspaceNavigationAvailable(item.kind, compact.value ? 'compact' : 'desktop')))
 const kinds = ['diary', 'event', 'task', 'ledger'] as const
-const icons = { task: ListCheck, event: CalendarEvent, diary: Book, ledger: Receipt, note: Notebook, board: LayoutBoard }
+const icons = { task: ListCheck, event: CalendarEvent, diary: Book, note: Notebook, board: LayoutBoard }
 const filters = ref<string[]>([...kinds])
 const accessibleKinds = computed(() => diaryUnlocked.value ? kinds : ['ledger'] as const)
 const days = computed(() => groupHomeActivity([
   ...ledger.value, ...(diaryUnlocked.value ? privateRows.value : []),
-].filter(row => filters.value.includes(row.kind))))
+].filter(row => filters.value.includes(row.kind))).map(day => ({
+  date: day.date,
+  diary: day.entries.filter((entry): entry is DiaryHomeActivity => entry.kind !== 'ledger'),
+  finance: day.entries.find((entry): entry is HomeLedgerActivity => entry.kind === 'ledger'),
+})))
 const today = ref(Temporal.Now.plainDateISO().toString())
 const upcomingToday = ref(today.value)
 const language = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
@@ -60,6 +69,7 @@ const failed = computed(() => publicFailed.value || (diaryUnlocked.value && priv
 const diaryUnlocked = computed(() => diary?.session.isUnlocked.value === true)
 const locked = computed(() => diary?.session.statusResolved.value && diary.session.state.value === 'LOCKED')
 let request: AbortController | undefined
+let budgetRequest: AbortController | undefined
 let diaryRequest: AbortController | undefined
 let upcomingRequest: AbortController | undefined
 let recentRequest: AbortController | undefined
@@ -168,6 +178,19 @@ async function loadWindow(): Promise<void> {
   loading.value = false
 }
 
+async function loadBudget(): Promise<void> {
+  if (!mounted || auth.state.value !== 'authenticated') return
+  budgetRequest?.abort()
+  const active = new AbortController()
+  budgetRequest = active
+  try {
+    const result = await getCurrentLedgerBudget(active.signal)
+    if (!active.signal.aborted && budgetRequest === active && auth.state.value === 'authenticated') budget.value = result
+  } catch {
+    if (!active.signal.aborted && budgetRequest === active) budget.value = null
+  }
+}
+
 function reload(): void {
   clearDiary()
   ledger.value = []
@@ -181,19 +204,22 @@ watch([diaryUnlocked, () => diary?.session.epoch.value], ([unlocked]) => {
   else clearDiary()
 })
 watch(() => auth.state.value, (state) => {
-  if (state === 'authenticated') { reload(); void loadRecent() }
+  if (state === 'authenticated') { reload(); void loadRecent(); void loadBudget() }
   else {
     request?.abort()
-    clearDiary()
+    budgetRequest?.abort()
     ledger.value = []
+    budget.value = null
+    clearDiary()
     recentRequest?.abort()
     recent.value = []
   }
 }, { flush: 'sync' })
-onMounted(() => { mounted = true; reload(); void loadRecent() })
+onMounted(() => { mounted = true; reload(); void loadRecent(); void loadBudget() })
 onBeforeUnmount(() => {
   mounted = false
   request?.abort()
+  budgetRequest?.abort()
   recentRequest?.abort()
   clearDiary()
   stopDiaryTeardown()
@@ -216,9 +242,21 @@ function recentTime(value: number): string {
 }
 const ledgerKinds = ['income', 'expense', 'repayment'] as const
 function ledgerAmounts(row: HomeLedgerActivity) {
-  return ledgerKinds.filter(kind => row[`${kind}Minor`] !== 0).map(kind => ({
-    kind, amount: formatLedgerMoney(row[`${kind}Minor`], row.currency, language.value),
-  }))
+  return ledgerKinds.flatMap(kind => {
+    const minor = row[`${kind}Minor`]
+    if (minor === 0) return []
+    const amount = kind === 'repayment' ? formatLedgerMoney(minor, row.currency, language.value)
+      : formatLedgerSignedMoney(kind === 'expense' ? -minor : minor, row.currency, language.value).replace(/^-/, '−')
+    return [{ kind, amount, label: t(`home.${kind}`) }]
+  })
+}
+function activityIcon(row: DiaryHomeActivity): string | undefined {
+  if (row.kind === 'task') return PARTY_POPPER_ASSET
+  if (row.kind === 'event') return eventEmojiSource(row.emoji)
+  return undefined
+}
+function activityLabel(row: DiaryHomeActivity): string {
+  return row.kind === 'diary' ? t('home.diary_entry') : row.title
 }
 
 async function enterDiary(open: () => void): Promise<void> {
@@ -302,6 +340,21 @@ function openDiary(row: DiaryHomeActivity): void {
       </section>
     </div>
 
+    <section v-if="budget?.budgetMinor != null" class="home-panel" aria-labelledby="home-budget-title">
+      <header class="home-panel-heading">
+        <h2 id="home-budget-title">BUDGET</h2>
+        <div class="home-timeline-actions">
+          <span>{{ budget.month.replace('-', '.') }}</span>
+          <RouterLink :to="{ name: 'ledger-budget' }" custom v-slot="{ href, navigate }">
+            <NButton tag="a" text size="small" :href="href" :aria-label="t('ledger.budget.manage')" @click="navigate">
+              <NIcon :component="ArrowUpRight" :size="17" aria-hidden="true" />
+            </NButton>
+          </RouterLink>
+        </div>
+      </header>
+      <LedgerBudgetSummary :budget="budget" />
+    </section>
+
     <section class="home-panel home-timeline" aria-labelledby="home-timeline-title">
       <header class="home-panel-heading">
         <h2 id="home-timeline-title">
@@ -323,40 +376,45 @@ function openDiary(row: DiaryHomeActivity): void {
       </header>
 
       <div class="home-timeline-viewport" :aria-busy="loading">
-        <p v-if="!days.length && !loading && !failed" class="home-state">{{ t('home.empty') }}</p>
+        <NButton v-if="locked" text size="small" @click="diary?.requestAccess()">{{ t('home.unlock_timeline') }}</NButton>
+        <p v-else-if="!days.length && !loading && !failed" class="home-state">{{ t('home.empty') }}</p>
         <div v-for="(day, index) in days" :key="day.date" class="home-day" :data-date="day.date">
           <div
             v-if="day.date.slice(0, 7) !== (index === 0 ? today.slice(0, 7) : days[index - 1]?.date.slice(0, 7))"
             class="home-month-divider"
           >{{ day.date.slice(0, 7).replace('-', '.') }}</div>
-          <h3>
-            <time :datetime="day.date" :aria-label="dayLabel(day.date)">
-              <strong>{{ day.date.slice(-2) }}</strong>
-              <span>{{ weekday(day.date) }}</span>
-            </time>
-          </h3>
-          <ul class="home-rows">
-            <li v-for="row in day.entries" :key="homeActivityKey(row)">
+          <div class="home-day-columns">
+            <h3>
+              <time :datetime="day.date" :aria-label="dayLabel(day.date)">
+                <strong>{{ day.date.slice(-2) }}</strong>
+                <span>{{ weekday(day.date) }}</span>
+              </time>
+            </h3>
+            <div class="home-day-agenda">
+              <NTooltip v-for="row in day.diary" :key="homeActivityKey(row)" :keep-alive-on-hover="false">
+                <template #trigger>
+                  <button type="button" class="home-day-icon" :aria-label="activityLabel(row)" @click="openDiary(row)">
+                    <img v-if="activityIcon(row)" :src="activityIcon(row)" width="19" height="19" alt="" />
+                    <span v-else-if="row.kind === 'event'" aria-hidden="true">{{ row.emoji }}</span>
+                    <NIcon v-else :component="Book" :size="18" aria-hidden="true" />
+                  </button>
+                </template>
+                {{ activityLabel(row) }}
+              </NTooltip>
+            </div>
+            <div class="home-day-finance">
               <RouterLink
-                v-if="row.kind === 'ledger'" class="home-row home-ledger-row"
-                :to="{ name: 'ledger-transactions', query: { from: row.date, to: row.date } }"
+                v-if="day.finance" class="home-day-money"
+                :to="{ name: 'ledger-transactions', query: { from: day.date, to: day.date } }"
+                :aria-label="`${t('home.ledger')} · ${ledgerAmounts(day.finance).map(entry => `${entry.label} ${entry.amount}`).join(' · ')}`"
               >
-                <NIcon :component="icons.ledger" :size="17" aria-hidden="true" />
-                <span>{{ t('home.ledger') }}</span>
-                <span class="home-ledger-summary">
-                  <span v-for="entry in ledgerAmounts(row)" :key="entry.kind" class="home-ledger-metric">
-                    {{ t(`home.${entry.kind}`) }}
-                    <strong :class="`is-${entry.kind}`">{{ entry.amount }}</strong>
-                  </span>
-                </span>
+                <NTooltip v-for="entry in ledgerAmounts(day.finance)" :key="entry.kind" :keep-alive-on-hover="false">
+                  <template #trigger><span :class="`is-${entry.kind}`">{{ entry.amount }}</span></template>
+                  {{ entry.label }}
+                </NTooltip>
               </RouterLink>
-              <button v-else type="button" class="home-row" @click="openDiary(row)">
-                <NIcon :component="icons[row.kind]" :size="17" aria-hidden="true" />
-                <span>{{ row.kind === 'diary' ? t('home.diary_entry') : row.title }}</span>
-                <span class="home-row-kind" aria-hidden="true">{{ t(`home.${row.kind}`) }}</span>
-              </button>
-            </li>
-          </ul>
+            </div>
+          </div>
         </div>
         <footer class="home-pagination">
           <p v-if="failed" role="status" class="home-state">{{ t('home.load_error') }}</p>
@@ -388,13 +446,13 @@ function openDiary(row: DiaryHomeActivity): void {
 .home-page-heading time, .home-timeline-actions { color: var(--text); font-size: .79rem; font-variant-numeric: tabular-nums; }
 .home-overview {
   display: grid;
-  grid-template-columns: minmax(0, 41fr) minmax(0, 59fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: stretch;
   gap: var(--home-panel-gap);
 }
-.home-overview-list, .home-rows { margin: 0; padding: 0; list-style: none; }
+.home-overview-list { margin: 0; padding: 0; list-style: none; }
 .home-overview-list li + li { border-top: 1px solid var(--home-divider); }
-.home-overview-row, .home-row {
+.home-overview-row {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -412,39 +470,70 @@ function openDiary(row: DiaryHomeActivity): void {
   font-size: .85rem;
   cursor: pointer;
 }
-.home-overview-row:hover, .home-row:hover { background: var(--home-hover); color: var(--text-h); }
-.home-overview-row > :first-child, .home-row > :first-child { flex: none; color: var(--text); }
+.home-overview-row:hover { background: var(--home-hover); color: var(--text-h); }
+.home-overview-row > :first-child { flex: none; color: var(--text); }
 .home-overview-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.home-recent-kind, .home-row-kind, .home-overview-row time { flex: none; color: var(--text); font-size: .73rem; }
+.home-recent-kind, .home-overview-row time { flex: none; color: var(--text); font-size: .73rem; }
 .home-timeline { display: flex; min-height: 0; flex-direction: column; }
 .home-timeline-actions { display: flex; align-items: center; gap: 12px; }
 .home-timeline-actions :deep(button) { min-width: 26px; min-height: 26px; }
 .home-timeline-actions :deep([aria-pressed='true']) { color: var(--accent); }
 .home-filters { display: grid; gap: 8px; padding: 4px; }
 .home-timeline-viewport { min-height: 0; }
-.home-day { display: grid; grid-template-columns: 68px minmax(0, 1fr); padding: 10px 0; border-top: 1px solid var(--home-divider); }
-.home-month-divider { grid-column: 1 / -1; margin-bottom: 5px; color: var(--text); font-size: .73rem; }
-.home-day h3 { margin: 0; padding-top: 5px; font-size: inherit; }
-.home-day time { display: grid; justify-items: start; line-height: 1.28; }
-.home-day time strong { color: var(--text-h); font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+.home-day { padding: 5px 0; border-top: 1px solid var(--home-divider); }
+.home-day-columns {
+  display: grid;
+  grid-template-columns: 54px repeat(2, minmax(0, 1fr));
+  align-items: center;
+  column-gap: 10px;
+  min-height: 37px;
+}
+.home-month-divider { margin: 1px 0 4px; color: var(--text); font-size: .73rem; }
+.home-day h3 { margin: 0; font-size: inherit; }
+.home-day time { display: grid; justify-items: start; line-height: 1.18; }
+.home-day time strong { color: var(--text-h); font-size: 1rem; font-variant-numeric: tabular-nums; }
 .home-day time span { color: var(--text); font-size: .67rem; font-weight: 400; }
-.home-row > :nth-child(2) { min-width: 0; overflow-wrap: anywhere; }
-.home-row-kind { margin-inline-start: auto; }
-.home-ledger-row, .home-ledger-summary, .home-state { color: var(--text); font-size: .78rem; }
-.home-ledger-row { max-width: 540px; }
-.home-ledger-row > :nth-child(2) { flex: none; }
-.home-ledger-summary { display: flex; flex-wrap: wrap; gap: 3px 14px; min-width: 0; font-variant-numeric: tabular-nums; }
-.home-ledger-metric strong { margin-inline-start: .2em; overflow-wrap: anywhere; font-weight: 650; }
-.home-ledger-metric .is-income { color: var(--ledger-income); }
-.home-ledger-metric .is-expense { color: var(--ledger-expense); }
-.home-ledger-metric .is-repayment { color: var(--ledger-repayment); }
+.home-day-agenda, .home-day-money { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; }
+.home-day-agenda { gap: 2px 5px; }
+.home-day-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 30px;
+  height: 30px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.home-day-icon img { display: block; object-fit: contain; }
+.home-day-money {
+  gap: 1px 11px;
+  border-radius: 5px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px 3px;
+  font-size: .79rem;
+  font-variant-numeric: tabular-nums;
+  text-decoration: none;
+}
+.home-day-money > span { min-width: 0; overflow-wrap: anywhere; }
+.home-day-icon:hover, .home-day-money:hover { background: var(--home-hover); }
+.home-day-money .is-income { color: var(--ledger-income); }
+.home-day-money .is-expense { color: var(--ledger-expense); }
+.home-day-money .is-repayment { color: var(--ledger-repayment); }
 .home-state { margin: 0; padding: 6px 0; }
 .home-pagination { padding-top: 10px; }
 @media (max-width: 700px) {
   .home-overview { grid-template-columns: minmax(0, 1fr); }
   .home-page { padding: 26px 16px 24px; }
-  .home-day { grid-template-columns: 48px minmax(0, 1fr); }
-  .home-row { gap: 6px; }
-  .home-row-kind { display: none; }
+  .home-day-columns { grid-template-columns: 35px repeat(2, minmax(0, 1fr)); column-gap: 8px; }
+  .home-day-money { gap: 1px 8px; }
+}
+@media (max-width: 340px) {
+  .home-day-columns { grid-template-columns: 35px minmax(0, 1fr); grid-template-rows: auto auto; }
+  .home-day-columns > h3 { grid-row: 1 / 3; }
+  .home-day-agenda, .home-day-finance { grid-column: 2; }
 }
 </style>

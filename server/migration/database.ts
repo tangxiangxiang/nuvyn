@@ -8,7 +8,7 @@ import { managedNoteImage } from '../../shared/managedNoteImage.js'
 import { DIARY_ROOT, isManagedDiaryPath } from '../../shared/diaryProtocol.js'
 import {
   databaseSchemaFingerprint, databaseSchemaObjects, migrationSchemaFingerprint, NOTE_BUNDLE_OWNERSHIP_SCHEMA_VERSION,
-  LATEST_SCHEMA_VERSION, NOTE_RECENT_ACCESS_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, SPEECH_PROFILE_SCHEMA_VERSION, supportsMigrationSchemaVersion,
+  LATEST_SCHEMA_VERSION, LEDGER_BUDGET_SCHEMA_VERSION, NOTE_RECENT_ACCESS_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, SPEECH_PROFILE_SCHEMA_VERSION, supportsMigrationSchemaVersion,
 } from '../databaseSchema.js'
 import { hasInvalidProjectReferences } from '../projectIntegrity.js'
 import { readBundleEntries } from '../noteBundleOwnership.js'
@@ -32,7 +32,7 @@ export const storageTables = {
     'diary_task_list_revisions', 'diary_task_occurrences', 'diary_task_series', 'diary_task_series_deleted_records',
     'diary_tasks', 'document_tags', 'documents', 'hidden_note_directories', 'hidden_note_documents',
     'history_metadata_document_tombstones', 'history_metadata_operations', 'history_metadata_restore_journal', 'history_metadata_revisions',
-    'ledger_accounts', 'ledger_ai_changes', 'ledger_categories', 'ledger_idempotency', 'ledger_settings',
+    'ledger_accounts', 'ledger_ai_changes', 'ledger_categories', 'ledger_idempotency', 'ledger_monthly_budgets', 'ledger_settings',
     'ledger_transaction_deletion_batches', 'ledger_transaction_deletion_members', 'ledger_transaction_statistics_exclusions',
     'ledger_transactions', 'messages', 'metadata_migrations', 'note_bundle_entries', 'note_image_identity', 'note_recent_access', 'project_references', 'projects', 'schema_version', 'sessions',
     'settings', 'speech_profiles', 'tag_undo_association_deltas', 'tag_undo_records', 'tag_undo_state', 'tags', 'users',
@@ -44,6 +44,7 @@ export const storageTables = {
 
 export function storageTablesAtVersion(version: number) {
   return Object.values(storageTables).flat().filter(table => (table !== 'speech_profiles' || version >= SPEECH_PROFILE_SCHEMA_VERSION)
+    && (table !== 'ledger_monthly_budgets' || version >= LEDGER_BUDGET_SCHEMA_VERSION)
     && (table !== 'note_recent_access' || version >= NOTE_RECENT_ACCESS_SCHEMA_VERSION)
     && (table !== 'note_bundle_entries' || version >= NOTE_BUNDLE_OWNERSHIP_SCHEMA_VERSION)
     && ((table !== 'projects' && table !== 'project_references') || version >= PROJECT_SCHEMA_VERSION))

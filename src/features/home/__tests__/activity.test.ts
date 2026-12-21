@@ -14,7 +14,7 @@ describe('Home activity', () => {
     const date = '2024-02-29'
     const journal = { kind: 'diary', date } as const
     const older = { kind: 'diary', date: '2024-02-28' } as const
-    const event = { kind: 'event', date, eventId: 'one', title: 'event', occurredAt: null } as const
+    const event = { kind: 'event', date, eventId: 'one', title: 'event', emoji: '🎯', occurredAt: null } as const
     const earlier = { kind: 'task', date, taskId: 'one', title: 'first', occurredAt: 1 } as const
     const later = { kind: 'task', date, seriesId: 'one', occurrenceDate: '2024-02-27', title: 'later', occurredAt: 2 } as const
     expect(groupHomeActivity([later, older, event, earlier, journal])).toEqual([

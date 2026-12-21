@@ -4,7 +4,7 @@ export const HOME_ACTIVITY_WINDOW_DAYS = 14
 
 export type DiaryHomeActivity =
   | { kind: 'diary'; date: string }
-  | { kind: 'event'; date: string; eventId: string; title: string; occurredAt: number | null }
+  | { kind: 'event'; date: string; eventId: string; title: string; emoji: string; occurredAt: number | null }
   | { kind: 'task'; date: string; taskId: string; title: string; occurredAt: number }
   | { kind: 'task'; date: string; seriesId: string; occurrenceDate: string; title: string; occurredAt: number }
 

@@ -76,7 +76,7 @@ describe('Diary database API', () => {
     expect(body.items).toHaveLength(4)
     expect(body.items).toEqual(expect.arrayContaining([
       { kind: 'diary', date: '2026-11-16' },
-      { kind: 'event', date: '2026-11-17', title: 'Past event', eventId, occurredAt: null },
+      { kind: 'event', date: '2026-11-17', title: 'Past event', eventId, emoji: '🎯', occurredAt: null },
       { kind: 'task', date: '2026-11-18', title: 'Late task', taskId, occurredAt: Date.now() },
       { kind: 'task', date: '2026-11-18', title: 'Recurring task', seriesId, occurrenceDate: '2026-11-16', occurredAt: Date.now() },
     ]))

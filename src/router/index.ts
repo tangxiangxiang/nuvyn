@@ -145,6 +145,12 @@ const router = createRouter({
       },
     },
     {
+      path: '/ledger/budget',
+      name: 'ledger-budget',
+      component: () => import('../views/LedgerBudgetView.vue'),
+      meta: { fullWidth: true, workspace: true, workspaceKind: 'ledger', chromeStyle: 'workspace', sidebar: false },
+    },
+    {
       path: '/ledger/calendar',
       name: 'ledger-finance-calendar',
       component: () => import('../views/LedgerFinanceCalendarView.vue'),

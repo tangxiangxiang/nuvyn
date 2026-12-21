@@ -498,6 +498,11 @@ describe('Instance Migration Phase 1A', () => {
       oldProjectDb.prepare("INSERT INTO projects VALUES (?, 'Reset project', '', 1, 1, 1)").run(projectId)
       oldProjectDb.prepare("INSERT INTO project_references VALUES (?, 'note', ?, 1)").run(projectId, noteId)
       oldProjectDb.prepare('INSERT INTO note_recent_access VALUES (?, 100)').run(noteId)
+      if (!createLedgerRepository(oldProjectDb).getSettings()) {
+        createLedgerService(oldProjectDb, createLedgerRepository(oldProjectDb))
+          .createSettings({ baseCurrency: 'CNY', timezone: 'Asia/Shanghai' }, 'reset-budget-settings')
+      }
+      oldProjectDb.prepare("INSERT INTO ledger_monthly_budgets (month, kind, amount_minor) VALUES ('2026-12', 'default', 300000)").run()
       expect(checkDatabase(oldProjectDb)).toBe(SCHEMA_VERSION)
     } finally { oldProjectDb.close() }
     const final = await planInPlaceReset(local, signal)
@@ -515,6 +520,7 @@ describe('Instance Migration Phase 1A', () => {
         expect(fresh.prepare('SELECT * FROM projects').all()).toEqual([])
         expect(fresh.prepare('SELECT * FROM project_references').all()).toEqual([])
         expect(fresh.prepare('SELECT * FROM note_recent_access').all()).toEqual([])
+        expect(fresh.prepare('SELECT * FROM ledger_monthly_budgets').all()).toEqual([])
       } finally { fresh.close() }
     } finally { await lease.release() }
   }, 90_000)
@@ -638,7 +644,7 @@ describe('Instance Migration Phase 1A', () => {
     try {
       applyMigrations(db)
       expect(LATEST_SCHEMA_VERSION).toBe(SCHEMA_VERSION)
-      expect(Object.values(storageTables).flat()).toHaveLength(65)
+      expect(Object.values(storageTables).flat()).toHaveLength(66)
       expect(() => checkDatabase(db)).not.toThrow()
       const assetId = randomUUID()
       db.prepare('INSERT INTO assets (id, mime_type, byte_size, sha256, storage_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -1525,6 +1531,11 @@ describe.runIf(process.platform === 'linux' && !!process.getuid?.())('Instance M
       expect(projectsDb.prepare('SELECT opened_at FROM note_recent_access').pluck().all()).toEqual([100])
       projectsDb.prepare("INSERT INTO projects VALUES (?, 'Exported project', 'Only references', 1, 1, 1)").run(projectId)
       projectsDb.prepare("INSERT INTO project_references VALUES (?, 'board', ?, 1)").run(projectId, recycledBoard)
+      if (!createLedgerRepository(projectsDb).getSettings()) {
+        createLedgerService(projectsDb, createLedgerRepository(projectsDb))
+          .createSettings({ baseCurrency: 'CNY', timezone: 'Asia/Shanghai' }, 'restore-budget-settings')
+      }
+      projectsDb.prepare("INSERT INTO ledger_monthly_budgets (month, kind, amount_minor) VALUES ('2026-12', 'default', 300000), ('2027-01', 'month', 0)").run()
       expect((await scanDataIntegrity({ db: projectsDb, ...source.source, signal })).issues
         .filter(issue => issue.code.startsWith('project-reference-'))).toEqual([])
     } finally { projectsDb.close() }
@@ -1579,6 +1590,8 @@ describe.runIf(process.platform === 'linux' && !!process.getuid?.())('Instance M
         expect(db.prepare('SELECT project_id, kind, target_id FROM project_references').all())
           .toEqual([{ project_id: projectId, kind: 'board', target_id: recycledBoard }])
         expect(db.prepare('SELECT deleted_at FROM boards WHERE id=?').pluck().get(recycledBoard)).toBe(2)
+        expect(db.prepare('SELECT month, kind, amount_minor FROM ledger_monthly_budgets ORDER BY month').all())
+          .toEqual([{ month: '2026-12', kind: 'default', amount_minor: 300000 }, { month: '2027-01', kind: 'month', amount_minor: 0 }])
         expect(db.prepare('SELECT d.path, r.opened_at FROM note_recent_access r JOIN documents d ON d.id = r.document_id').all())
           .toEqual([{ path: 'inbox/sample', opened_at: 100 }])
         expect(await readNoteVisibility(db).directoryHidden('literature/hidden-empty', path.join(f.roots.vault, 'literature/hidden-empty'))).toBe(true)

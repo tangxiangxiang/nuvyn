@@ -290,6 +290,20 @@ function statisticsTransactions(
   ))
 }
 
+/** Monthly budgets use the same net expense projection as the Ledger calendar. */
+export function projectLedgerMonthExpense(repository: LedgerRepository, month: string, timezone: string): number {
+  const first = Temporal.PlainDate.from(`${month}-01`)
+  const last = first.with({ day: first.daysInMonth })
+  const range = {
+    from: localDateRange(first.toString(), timezone).startMs,
+    to: localDateRange(last.toString(), timezone).endMs,
+  }
+  return cashflowForTransactions(statisticsTransactions(
+    repository.listActiveTransactionsInRange(range),
+    new Set(repository.listStatisticsExcludedTransactionIds(range)),
+  )).expenseMinor
+}
+
 function categorySlicesForTransactions(
   transactions: readonly LedgerTransaction[],
   categories: ReadonlyMap<string, LedgerCategory>,

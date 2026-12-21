@@ -603,7 +603,7 @@ export function createLedgerService(
   }
 
   function checkSettingsLock(settings: LedgerSettings, value: unknown): void {
-    if (!settings.hasCreatedAccount) return
+    if (!settings.hasCreatedAccount && !db.prepare('SELECT 1 FROM ledger_monthly_budgets LIMIT 1').get()) return
     const record = asMutationRecord(value)
     if (record === null) return
 
@@ -611,7 +611,7 @@ export function createLedgerService(
       throw new LedgerError(
         'ledger-timezone-locked',
         409,
-        'Ledger timezone is locked after the first Account is created',
+        'Ledger timezone is locked after the first Account or Budget is created',
         { field: 'timezone' },
       )
     }
@@ -629,7 +629,7 @@ export function createLedgerService(
         throw new LedgerError(
           'ledger-base-currency-locked',
           409,
-          'Ledger base currency is locked after the first Account is created',
+          'Ledger base currency is locked after the first Account or Budget is created',
           { field: 'baseCurrency' },
         )
       }

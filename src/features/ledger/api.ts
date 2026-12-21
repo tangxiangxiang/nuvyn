@@ -1,3 +1,4 @@
+import type { LedgerBudget, LedgerBudgetChange } from '../../../shared/ledgerBudget'
 import { LEDGER_BOOKKEEPING_INPUT_LIMIT, type LedgerBookkeepingDraft } from '../../../shared/ledgerBookkeeping'
 import { ledgerVoiceFormats, type LedgerVoiceMime } from '../../../shared/ledgerVoice'
 import { SPEECH_ASR_PATH, type SpeechSelection } from '../../../shared/speechProtocol'
@@ -725,4 +726,19 @@ export function getLedgerFinanceCalendar(
 
 export function getLedgerTrend(months = 12, anchorDate?: string): Promise<readonly LedgerTrendPoint[]> {
   return request(`/api/ledger/trend${queryString({ months, anchorDate })}`, {}, arrayResponse<LedgerTrendPoint>('Trend response'))
+}
+
+
+export function getLedgerBudget(month?: string, signal?: AbortSignal): Promise<LedgerBudget | null> {
+  return request(`/api/ledger/budgets${queryString({ month })}`, { signal }, value =>
+    value === null ? null : objectResponse<LedgerBudget>('budget')(value))
+}
+
+export function getCurrentLedgerBudget(signal?: AbortSignal): Promise<LedgerBudget | null> {
+  return request('/api/ledger/budgets/current', { signal }, value =>
+    value === null ? null : objectResponse<LedgerBudget>('budget')(value))
+}
+
+export function saveLedgerBudget(change: LedgerBudgetChange, signal?: AbortSignal): Promise<LedgerBudget> {
+  return request('/api/ledger/budgets', { ...jsonInit('PUT', change), signal }, objectResponse<LedgerBudget>('budget'))
 }
