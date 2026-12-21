@@ -1,20 +1,57 @@
 import { Temporal } from '@js-temporal/polyfill'
 import type { Database } from 'better-sqlite3'
-import type { LedgerBudget } from '../../shared/ledgerBudget.js'
+import type { LedgerBudget, LedgerBudgetCycle, LedgerBudgetCyclePreview } from '../../shared/ledgerBudget.js'
 import { LedgerError, ledgerValidationError } from './errors.js'
 import { assertNonNegativeSafeInteger, checkedSubMinor } from './money.js'
 import { ledgerLocalDateForInstant } from './time.js'
-import { parseLedgerCalendarMonth } from './validation.js'
 import { createLedgerRepository } from './repository.js'
-import { projectLedgerMonthExpense } from './projections.js'
+import { projectLedgerBudgetExpense } from './projections.js'
 import { runLedgerWrite } from './writeTransaction.js'
 
-type Rule = { amount_minor: number | null }
+type Amount = { amount_minor: number | null }
+type Date = Temporal.PlainDate
+type CycleRule = { effectiveOn: string; startDay: number }
+const compare = Temporal.PlainDate.compare
 
-function monthKey(value: unknown): string {
-  const month = parseLedgerCalendarMonth(value)
-  if (month.startsWith('0000')) throw ledgerValidationError('month is out of range', { field: 'month' })
-  return month
+function parseDate(value: unknown): Date {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !value.startsWith('0000')) {
+    try { return Temporal.PlainDate.from(value) } catch { /* report the same validation error */ }
+  }
+  throw ledgerValidationError('invalid budget cycle date', { field: 'cycleStart' })
+}
+
+function parseStartDay(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 31) {
+    throw ledgerValidationError('invalid budget start day', { field: 'startDay' })
+  }
+  return value
+}
+
+function anchor(date: Date, startDay: number): Date {
+  return date.with({ day: Math.min(startDay, date.daysInMonth) })
+}
+
+function naturalCycle(date: Date, startDay: number) {
+  const candidate = anchor(date, startDay)
+  const start = compare(date, candidate) < 0 ? anchor(date.subtract({ months: 1 }), startDay) : candidate
+  return { start, until: anchor(start.add({ months: 1 }), startDay) }
+}
+
+function cycleAt(date: Date, rules: readonly CycleRule[]) {
+  const index = rules.findLastIndex(rule => rule.effectiveOn <= date.toString())
+  const rule = rules[index]
+  const { start, until } = naturalCycle(date, rule?.startDay ?? 1)
+  const effective = rule && Temporal.PlainDate.from(rule.effectiveOn)
+  const upcoming = rules[index + 1]
+  const cutoff = upcoming && Temporal.PlainDate.from(upcoming.effectiveOn)
+  return {
+    start: effective && compare(effective, start) > 0 ? effective : start,
+    until: cutoff && compare(cutoff, until) < 0 ? cutoff : until,
+  }
+}
+
+function displayCycle(cycle: ReturnType<typeof cycleAt>): LedgerBudgetCycle {
+  return { start: cycle.start.toString(), end: cycle.until.subtract({ days: 1 }).toString() }
 }
 
 export function projectBudgetAmounts(budgetMinor: number | null, spentMinor: number, daysRemaining: number | null) {
@@ -28,54 +65,125 @@ export function projectBudgetAmounts(budgetMinor: number | null, spentMinor: num
   const progress = basis === null ? (spentMinor > 0 ? 100 : 0) : basis <= 0 ? 0 : basis >= 10000 ? 100 : Number(basis) / 100
   return {
     spentMinor, remainingMinor, usagePercent, progress, daysRemaining,
-    dailyAllowanceMinor: daysRemaining === null ? null : Number(BigInt(Math.max(0, remainingMinor)) / BigInt(daysRemaining)),
+    dailyAllowanceMinor: daysRemaining === null || daysRemaining <= 0 ? null : Number(BigInt(Math.max(0, remainingMinor)) / BigInt(daysRemaining)),
   }
 }
 
-export function createLedgerBudgetService(db: Database, now = Date.now) {
+export function createLedgerBudgetService(db: Database, now = globalThis.Date.now) {
   const repository = createLedgerRepository(db)
-  const defaultAt = (month: string) => (db.prepare(
-    "SELECT amount_minor FROM ledger_monthly_budgets WHERE kind = 'default' AND month <= ? ORDER BY month DESC LIMIT 1",
-  ).get(month) as Rule | undefined)?.amount_minor ?? null
+  const readRules = () => db.prepare(
+    'SELECT effective_on AS effectiveOn, start_day AS startDay FROM ledger_budget_cycle_rules ORDER BY effective_on',
+  ).all() as CycleRule[]
+  const defaultAt = (start: string) => (db.prepare(
+    "SELECT amount_minor FROM ledger_budget_amounts WHERE kind = 'default' AND cycle_start <= ? ORDER BY cycle_start DESC LIMIT 1",
+  ).get(start) as Amount | undefined)?.amount_minor ?? null
 
-  function snapshot(monthValue: unknown, currentOnly: boolean, instant = now()): LedgerBudget | null {
+  function snapshot(cycleValue: unknown, currentOnly: boolean, instant = now()): LedgerBudget | null {
     return repository.readSnapshot(() => {
       const settings = repository.getSettings()
       if (!settings) return null
       const today = Temporal.PlainDate.from(ledgerLocalDateForInstant(instant, settings.timezone))
-      const currentMonth = today.toPlainYearMonth().toString()
-      const month = monthValue === undefined ? currentMonth : monthKey(monthValue)
-      const override = db.prepare("SELECT amount_minor FROM ledger_monthly_budgets WHERE kind = 'month' AND month = ?").get(month) as Rule | undefined
-      const currentDefaultMinor = defaultAt(currentMonth)
-      const budgetMinor = override ? override.amount_minor : (month === currentMonth ? currentDefaultMinor : defaultAt(month))
-      if (currentOnly && budgetMinor === null) return null
-      const daysRemaining = month === currentMonth ? today.daysInMonth - today.day + 1 : null
-      return {
-        month, currentMonth, currency: settings.baseCurrency, source: override ? 'month' : 'default', budgetMinor, currentDefaultMinor,
-        ...projectBudgetAmounts(budgetMinor, projectLedgerMonthExpense(repository, month, settings.timezone), daysRemaining),
+      const rules = readRules()
+      const current = cycleAt(today, rules)
+      const selected = cycleValue === undefined ? current : cycleAt(parseDate(cycleValue), rules)
+      const cycle = displayCycle(selected)
+      if (cycleValue !== undefined && cycle.start !== cycleValue) {
+        throw new LedgerError('ledger-budget-cycle-changed', 409, 'The selected budget cycle has changed.')
       }
+      const override = db.prepare(
+        "SELECT amount_minor FROM ledger_budget_amounts WHERE kind = 'cycle' AND cycle_start = ?",
+      ).get(cycle.start) as Amount | undefined
+      const currentStart = current.start.toString()
+      const currentDefaultMinor = defaultAt(currentStart)
+      const budgetMinor = override ? override.amount_minor : defaultAt(cycle.start)
+      if (currentOnly && budgetMinor === null) return null
+      const daysRemaining = cycle.start === currentStart ? today.until(current.until).days : null
+      const previous = selected.start.subtract({ days: 1 })
+      return {
+        cycle, currentStart, currency: settings.baseCurrency, source: override ? 'cycle' : 'default', budgetMinor, currentDefaultMinor,
+        previousStart: previous.year > 0 ? cycleAt(previous, rules).start.toString() : null,
+        nextStart: selected.until.year <= 9999 ? selected.until.toString() : null,
+        startDay: rules.findLast(rule => rule.effectiveOn <= today.toString())?.startDay ?? 1,
+        pending: rules.find(rule => rule.effectiveOn > today.toString()) ?? null,
+        ...projectBudgetAmounts(budgetMinor, projectLedgerBudgetExpense(repository, cycle.start, cycle.end, settings.timezone), daysRemaining),
+      }
+    })
+  }
+
+  function plan(today: Date, startDay: number) {
+    const rules = readRules()
+    const todayKey = today.toString()
+    const activeRules = rules.filter(rule => rule.effectiveOn <= todayKey)
+    const activeDay = activeRules.at(-1)?.startDay ?? 1
+    const effective = cycleAt(today, activeRules).until
+    const effectiveOn = effective.toString()
+    parseDate(effectiveOn)
+    const candidateRules = startDay === activeDay ? activeRules : [...activeRules, { effectiveOn, startDay }]
+    const upcoming = cycleAt(effective, candidateRules)
+    const transition = compare(upcoming.start, anchor(upcoming.start, startDay)) !== 0
+    const conflicts = (db.prepare(
+      "SELECT cycle_start FROM ledger_budget_amounts WHERE kind = 'cycle' AND cycle_start >= ? ORDER BY cycle_start",
+    ).pluck().all(effectiveOn) as string[]).flatMap(start => {
+      const date = Temporal.PlainDate.from(start)
+      const before = cycleAt(date, rules)
+      const after = cycleAt(date, candidateRules)
+      return compare(before.start, after.start) !== 0 || compare(before.until, after.until) !== 0 ? [displayCycle(before)] : []
+    })
+    const preview: LedgerBudgetCyclePreview = {
+      effectiveOn, regularStart: transition ? upcoming.until.toString() : effectiveOn, next: displayCycle(upcoming), transition: transition ? displayCycle(upcoming) : null, conflicts,
+    }
+    return { preview, activeDay }
+  }
+
+  function previewStartDay(startDay: number): LedgerBudgetCyclePreview {
+    return repository.readSnapshot(() => {
+      const settings = repository.getSettings()
+      if (!settings) throw new LedgerError('ledger-not-found', 404, 'Ledger Settings not found')
+      return plan(Temporal.PlainDate.from(ledgerLocalDateForInstant(now(), settings.timezone)), parseStartDay(startDay)).preview
     })
   }
 
   function change(value: unknown): LedgerBudget {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw ledgerValidationError('invalid budget action')
-    const { kind, month: inputMonth, amountMinor } = value as Record<string, unknown>
-    if (kind !== 'default' && kind !== 'month' && kind !== 'inherit') throw ledgerValidationError('invalid budget action')
-    if (kind !== 'inherit' && amountMinor !== null) assertNonNegativeSafeInteger(amountMinor, 'amountMinor')
+    const { kind, cycleStart, cycleEnd, amountMinor, startDay, effectiveOn } = value as Record<string, unknown>
+    if (kind !== 'default' && kind !== 'cycle' && kind !== 'inherit' && kind !== 'start-day') throw ledgerValidationError('invalid budget action')
+    if ((kind === 'default' || kind === 'cycle') && amountMinor !== null) assertNonNegativeSafeInteger(amountMinor, 'amountMinor')
     return runLedgerWrite(db, () => {
       const settings = repository.getSettings()
       if (!settings) throw new LedgerError('ledger-not-found', 404, 'Ledger Settings not found')
       const instant = now()
-      const currentMonth = ledgerLocalDateForInstant(instant, settings.timezone).slice(0, 7)
-      const month = kind === 'default' ? currentMonth : monthKey(inputMonth)
-      if (kind === 'inherit') {
-        db.prepare("DELETE FROM ledger_monthly_budgets WHERE kind = 'month' AND month = ?").run(month)
-      } else {
-        db.prepare(`INSERT INTO ledger_monthly_budgets (month, kind, amount_minor) VALUES (?, ?, ?)
-          ON CONFLICT(kind, month) DO UPDATE SET amount_minor = excluded.amount_minor`).run(month, kind, amountMinor)
+      const today = Temporal.PlainDate.from(ledgerLocalDateForInstant(instant, settings.timezone))
+      if (kind === 'start-day') {
+        const day = parseStartDay(startDay)
+        const { preview, activeDay } = plan(today, day)
+        if (preview.effectiveOn !== effectiveOn) {
+          throw new LedgerError('ledger-budget-cycle-changed', 409, 'The current budget cycle has changed; review the preview again.')
+        }
+        if (preview.conflicts.length) {
+          throw new LedgerError('ledger-budget-override-conflict', 409, 'Future overrides would change cycles.')
+        }
+        db.prepare('DELETE FROM ledger_budget_cycle_rules WHERE effective_on > ?').run(today.toString())
+        if (day !== activeDay) {
+          db.prepare('INSERT INTO ledger_budget_cycle_rules (effective_on, start_day) VALUES (?, ?)').run(preview.effectiveOn, day)
+        }
+        return snapshot(undefined, false, instant)!
       }
-      return snapshot(month, false, instant)!
+      const rules = readRules()
+      const start = kind === 'default' ? cycleAt(today, rules).start.toString() : parseDate(cycleStart).toString()
+      if (kind !== 'default') {
+        const cycle = displayCycle(cycleAt(Temporal.PlainDate.from(start), rules))
+        if (cycle.start !== start || cycle.end !== cycleEnd) {
+          throw new LedgerError('ledger-budget-cycle-changed', 409, 'The selected budget cycle has changed.')
+        }
+      }
+      if (kind === 'inherit') {
+        db.prepare("DELETE FROM ledger_budget_amounts WHERE kind = 'cycle' AND cycle_start = ?").run(start)
+      } else {
+        db.prepare(`INSERT INTO ledger_budget_amounts (cycle_start, kind, amount_minor) VALUES (?, ?, ?)
+          ON CONFLICT(kind, cycle_start) DO UPDATE SET amount_minor = excluded.amount_minor`).run(start, kind, amountMinor)
+      }
+      return snapshot(start, false, instant)!
     })
   }
-  return { read: (month?: string) => snapshot(month, false), readCurrent: () => snapshot(undefined, true), change }
+  return { read: (cycleStart?: string) => snapshot(cycleStart, false), readCurrent: () => snapshot(undefined, true), previewStartDay, change }
 }

@@ -1,15 +1,33 @@
-/** Default changes take effect from their Ledger month forward. A null amount
- * disables budgeting; removing a month override is the only way to inherit. */
+export type LedgerBudgetCycle = {
+  /** Stable cycle key and inclusive start (Ledger civil date). */
+  start: string
+  /** Inclusive end for display. */
+  end: string
+}
+
+export type LedgerBudgetCyclePreview = {
+  effectiveOn: string
+  regularStart: string
+  next: LedgerBudgetCycle
+  transition: LedgerBudgetCycle | null
+  conflicts: LedgerBudgetCycle[]
+}
+
 export type LedgerBudgetChange =
   | { kind: 'default'; amountMinor: number | null }
-  | { kind: 'month'; month: string; amountMinor: number | null }
-  | { kind: 'inherit'; month: string }
+  | { kind: 'cycle'; cycleStart: string; cycleEnd: string; amountMinor: number | null }
+  | { kind: 'inherit'; cycleStart: string; cycleEnd: string }
+  | { kind: 'start-day'; startDay: number; effectiveOn: string }
 
 export type LedgerBudget = {
-  month: string
-  currentMonth: string
+  cycle: LedgerBudgetCycle
+  previousStart: string | null
+  nextStart: string | null
+  currentStart: string
+  startDay: number
+  pending: { startDay: number; effectiveOn: string } | null
   currency: string
-  source: 'default' | 'month'
+  source: 'default' | 'cycle'
   budgetMinor: number | null
   currentDefaultMinor: number | null
   spentMinor: number

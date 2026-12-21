@@ -23,6 +23,8 @@ export type LedgerClientErrorCode =
   | 'ledger-transaction-type-immutable'
   | 'ledger-transaction-deleted'
   | 'ledger-transaction-purged'
+  | 'ledger-budget-cycle-changed'
+  | 'ledger-budget-override-conflict'
   | 'ledger-transaction-recovery-blocked'
   | 'ledger-adjustment-immutable'
   | 'ledger-idempotency-conflict'

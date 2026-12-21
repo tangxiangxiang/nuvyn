@@ -1,4 +1,4 @@
-import type { LedgerBudget, LedgerBudgetChange } from '../../../shared/ledgerBudget'
+import type { LedgerBudget, LedgerBudgetChange, LedgerBudgetCyclePreview } from '../../../shared/ledgerBudget'
 import { LEDGER_BOOKKEEPING_INPUT_LIMIT, type LedgerBookkeepingDraft } from '../../../shared/ledgerBookkeeping'
 import { ledgerVoiceFormats, type LedgerVoiceMime } from '../../../shared/ledgerVoice'
 import { SPEECH_ASR_PATH, type SpeechSelection } from '../../../shared/speechProtocol'
@@ -729,9 +729,13 @@ export function getLedgerTrend(months = 12, anchorDate?: string): Promise<readon
 }
 
 
-export function getLedgerBudget(month?: string, signal?: AbortSignal): Promise<LedgerBudget | null> {
-  return request(`/api/ledger/budgets${queryString({ month })}`, { signal }, value =>
+export function getLedgerBudget(cycleStart?: string, signal?: AbortSignal): Promise<LedgerBudget | null> {
+  return request(`/api/ledger/budgets${queryString({ cycleStart })}`, { signal }, value =>
     value === null ? null : objectResponse<LedgerBudget>('budget')(value))
+}
+
+export function previewLedgerBudgetStartDay(startDay: number, signal?: AbortSignal): Promise<LedgerBudgetCyclePreview> {
+  return request(`/api/ledger/budgets/cycle-preview${queryString({ startDay })}`, { signal }, objectResponse<LedgerBudgetCyclePreview>('budget cycle preview'))
 }
 
 export function getCurrentLedgerBudget(signal?: AbortSignal): Promise<LedgerBudget | null> {

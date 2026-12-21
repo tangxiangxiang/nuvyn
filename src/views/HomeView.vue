@@ -226,7 +226,7 @@ function openActivityDate(date: string): void {
       <header class="home-panel-heading">
         <h2 id="home-budget-title">BUDGET</h2>
         <div class="home-budget-actions">
-          <span>{{ budget.month.replace('-', '.') }}</span>
+          <span>{{ budget.cycle.start.replaceAll('-', '.') }} — {{ budget.cycle.end.replaceAll('-', '.') }}</span>
           <RouterLink :to="{ name: 'ledger-budget' }" custom v-slot="{ href, navigate }">
             <NButton tag="a" text size="small" :href="href" :aria-label="t('ledger.budget.manage')" @click="navigate">
               <NIcon :component="ArrowUpRight" :size="17" aria-hidden="true" />

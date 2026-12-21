@@ -9,16 +9,16 @@ const { t, locale } = useI18n()
 const language = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
 const over = computed(() => (props.budget.remainingMinor ?? 0) < 0)
 const usage = computed(() => props.budget.usagePercent?.replace(/0+$/, '').replace(/\.$/, ''))
-const money = (value: number | null) => value === null ? '—' : formatLedgerMoney(value, props.budget.currency, language.value)
+const money = (value: number | null) => value === null ? t('ledger.budget.unset') : formatLedgerMoney(value, props.budget.currency, language.value)
 </script>
 
 <template>
-  <div class="budget-summary" :class="{ 'is-over': over }">
+  <div class="budget-summary" :class="{ 'is-over': over, 'is-unset': budget.budgetMinor === null }">
     <dl class="budget-values">
       <div><dt>{{ t('ledger.budget.amount') }}</dt><dd>{{ money(budget.budgetMinor) }}</dd></div>
       <div><dt>{{ t('ledger.budget.spent') }}</dt><dd>{{ money(budget.spentMinor) }}</dd></div>
       <div><dt>{{ t(over ? 'ledger.budget.over' : 'ledger.budget.remaining') }}</dt>
-        <dd>{{ money(over ? -(budget.remainingMinor ?? 0) : budget.remainingMinor) }}</dd>
+        <dd>{{ money(budget.remainingMinor) }}</dd>
       </div>
     </dl>
     <template v-if="budget.budgetMinor !== null">
@@ -38,10 +38,11 @@ const money = (value: number | null) => value === null ? '—' : formatLedgerMon
 <style scoped>
 .budget-summary { min-width: 0; font-variant-numeric: tabular-nums; }
 .budget-values { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0 0 9px; }
-.budget-values > div { min-width: 0; text-align: end; }
+.budget-values > div { min-width: 0; text-align: start; }
 .budget-values dt, .budget-meta, .budget-daily { color: var(--text); font-size: .77rem; }
 .budget-values dd { margin: 4px 0 0; color: var(--text-h); font-size: clamp(.85rem, 2.1vw, 1.17rem); font-weight: 650; overflow-wrap: anywhere; }
 .budget-values > div:last-child dd { color: var(--ledger-income); }
+.is-unset .budget-values > div:last-child dd { color: var(--text-muted); }
 .is-over .budget-values > div:last-child dd { color: var(--ledger-expense); }
 progress { display: block; width: 100%; height: 4px; border: 0; border-radius: 2px; appearance: none; color: var(--ledger-income); accent-color: currentColor; background: var(--border); overflow: hidden; }
 .is-over progress { color: var(--ledger-expense); }

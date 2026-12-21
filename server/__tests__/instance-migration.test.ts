@@ -502,7 +502,8 @@ describe('Instance Migration Phase 1A', () => {
         createLedgerService(oldProjectDb, createLedgerRepository(oldProjectDb))
           .createSettings({ baseCurrency: 'CNY', timezone: 'Asia/Shanghai' }, 'reset-budget-settings')
       }
-      oldProjectDb.prepare("INSERT INTO ledger_monthly_budgets (month, kind, amount_minor) VALUES ('2026-12', 'default', 300000)").run()
+      oldProjectDb.prepare("INSERT INTO ledger_budget_amounts (cycle_start, kind, amount_minor) VALUES ('2026-12-01', 'default', 300000)").run()
+      oldProjectDb.prepare("INSERT INTO ledger_budget_cycle_rules (effective_on, start_day) VALUES ('2027-01-01', 15)").run()
       expect(checkDatabase(oldProjectDb)).toBe(SCHEMA_VERSION)
     } finally { oldProjectDb.close() }
     const final = await planInPlaceReset(local, signal)
@@ -520,7 +521,8 @@ describe('Instance Migration Phase 1A', () => {
         expect(fresh.prepare('SELECT * FROM projects').all()).toEqual([])
         expect(fresh.prepare('SELECT * FROM project_references').all()).toEqual([])
         expect(fresh.prepare('SELECT * FROM note_recent_access').all()).toEqual([])
-        expect(fresh.prepare('SELECT * FROM ledger_monthly_budgets').all()).toEqual([])
+        expect(fresh.prepare('SELECT * FROM ledger_budget_amounts').all()).toEqual([])
+        expect(fresh.prepare('SELECT * FROM ledger_budget_cycle_rules').all()).toEqual([])
       } finally { fresh.close() }
     } finally { await lease.release() }
   }, 90_000)
@@ -1535,7 +1537,8 @@ describe.runIf(process.platform === 'linux' && !!process.getuid?.())('Instance M
         createLedgerService(projectsDb, createLedgerRepository(projectsDb))
           .createSettings({ baseCurrency: 'CNY', timezone: 'Asia/Shanghai' }, 'restore-budget-settings')
       }
-      projectsDb.prepare("INSERT INTO ledger_monthly_budgets (month, kind, amount_minor) VALUES ('2026-12', 'default', 300000), ('2027-01', 'month', 0)").run()
+      projectsDb.prepare("INSERT INTO ledger_budget_amounts (cycle_start, kind, amount_minor) VALUES ('2026-12-01', 'default', 300000), ('2027-01-15', 'cycle', 0)").run()
+      projectsDb.prepare("INSERT INTO ledger_budget_cycle_rules (effective_on, start_day) VALUES ('2027-01-01', 15)").run()
       expect((await scanDataIntegrity({ db: projectsDb, ...source.source, signal })).issues
         .filter(issue => issue.code.startsWith('project-reference-'))).toEqual([])
     } finally { projectsDb.close() }
@@ -1590,8 +1593,10 @@ describe.runIf(process.platform === 'linux' && !!process.getuid?.())('Instance M
         expect(db.prepare('SELECT project_id, kind, target_id FROM project_references').all())
           .toEqual([{ project_id: projectId, kind: 'board', target_id: recycledBoard }])
         expect(db.prepare('SELECT deleted_at FROM boards WHERE id=?').pluck().get(recycledBoard)).toBe(2)
-        expect(db.prepare('SELECT month, kind, amount_minor FROM ledger_monthly_budgets ORDER BY month').all())
-          .toEqual([{ month: '2026-12', kind: 'default', amount_minor: 300000 }, { month: '2027-01', kind: 'month', amount_minor: 0 }])
+        expect(db.prepare('SELECT cycle_start, kind, amount_minor FROM ledger_budget_amounts ORDER BY cycle_start').all())
+          .toEqual([{ cycle_start: '2026-12-01', kind: 'default', amount_minor: 300000 }, { cycle_start: '2027-01-15', kind: 'cycle', amount_minor: 0 }])
+        expect(db.prepare('SELECT effective_on, start_day FROM ledger_budget_cycle_rules').all())
+          .toEqual([{ effective_on: '2027-01-01', start_day: 15 }])
         expect(db.prepare('SELECT d.path, r.opened_at FROM note_recent_access r JOIN documents d ON d.id = r.document_id').all())
           .toEqual([{ path: 'inbox/sample', opened_at: 100 }])
         expect(await readNoteVisibility(db).directoryHidden('literature/hidden-empty', path.join(f.roots.vault, 'literature/hidden-empty'))).toBe(true)

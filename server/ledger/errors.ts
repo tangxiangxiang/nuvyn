@@ -43,6 +43,8 @@ export type LedgerErrorCode =
   | 'ledger-write-busy'
   | 'ledger-transaction-recovery-blocked'
   | 'ledger-transaction-purged'
+  | 'ledger-budget-cycle-changed'
+  | 'ledger-budget-override-conflict'
 
 export type LedgerErrorDetail =
   | string

@@ -290,14 +290,13 @@ function statisticsTransactions(
   ))
 }
 
-/** Monthly budgets use the same net expense projection as the Ledger calendar. */
-export function projectLedgerMonthExpense(repository: LedgerRepository, month: string, timezone: string): number {
-  const first = Temporal.PlainDate.from(`${month}-01`)
-  const last = first.with({ day: first.daysInMonth })
+/** Budgets use the same net expense projection as the Ledger calendar. */
+export function projectLedgerBudgetExpense(repository: LedgerRepository, start: string, end: string, timezone: string): number {
   const range = {
-    from: localDateRange(first.toString(), timezone).startMs,
-    to: localDateRange(last.toString(), timezone).endMs,
+    from: localDateRange(start, timezone).startMs,
+    to: localDateRange(end, timezone).endMs,
   }
+  if (range.from === range.to) return 0 // A civil date skipped by a timezone transition has no instants.
   return cashflowForTransactions(statisticsTransactions(
     repository.listActiveTransactionsInRange(range),
     new Set(repository.listStatisticsExcludedTransactionIds(range)),
