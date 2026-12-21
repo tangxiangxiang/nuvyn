@@ -36,6 +36,7 @@ import vaultIdentityRoutes from './routes/vaultIdentity.js'
 import { __setMetadataDbForTesting } from './routes/shared.js'
 import vaultRoutes from './routes/vault.js'
 import ledgerRoutes from './ledger/routes/index.js'
+import projectRoutes from './routes/projects.js'
 
 const app = new Hono()
 
@@ -81,5 +82,6 @@ app.route('/api/board-folders', boardFolderRoutes)
 app.route('/api/board-materials', boardMaterialRoutes)
 app.route('/api/history', historyRoutes)
 app.route('/api/ledger', ledgerRoutes)
+app.route('/api/projects', projectRoutes)
 
 export default app

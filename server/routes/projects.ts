@@ -1,0 +1,215 @@
+import { randomUUID } from 'node:crypto'
+import { lstat } from 'node:fs/promises'
+import type { Database } from 'better-sqlite3'
+import { Hono, type Context } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import {
+  PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX, isPrivateProjectReference, isProjectReferenceKind, isProjectResourceId,
+  type Project, type ProjectReference, type ProjectReferenceKey,
+} from '../../shared/projects.js'
+import { withDiaryBodyOperation } from '../diaryAccess/guard.js'
+import { DiaryAccessServiceError, type DiaryBodyOperation } from '../diaryAccess/service.js'
+import { diaryLifeStore } from '../diaryLife.js'
+import { diaryTaskStore } from '../diaryTasks.js'
+import { isIntegrityNotePath } from '../knowledgeIntegrity.js'
+import { isPendingNoteImportPath } from '../noteImportJournalRead.js'
+import { CONTENT_DIR, resolveSafeRelativePath } from '../paths.js'
+import { metadataDb } from './shared.js'
+
+type Env = { Variables: { authUser: { id: number }; authSessionId: number } }
+type ProjectRow = Omit<Project, 'pinned'> & { pinned: number }
+type NoteRow = { path: string; title: string }
+type PublicRead = ProjectReference & { notePath?: string }
+const routes = new Hono<Env>()
+routes.use('*', async (c, next) => { c.header('Cache-Control', 'no-store'); await next() })
+routes.use('*', bodyLimit({ maxSize: 4096 }))
+
+function projectFromRow(row: ProjectRow): Project {
+  return { ...row, pinned: row.pinned === 1 }
+}
+function readProject(db: Database, id: string): Project | null {
+  if (!isProjectResourceId(id)) return null
+  const row = db.prepare('SELECT id, name, description, pinned FROM projects WHERE id = ?').get(id) as ProjectRow | undefined
+  return row ? projectFromRow(row) : null
+}
+function fields(value: unknown) {
+  if (!value || typeof value !== 'object') return null
+  const { name, description = '', pinned = false } = value as Partial<Project>
+  if (typeof name !== 'string' || typeof description !== 'string' || typeof pinned !== 'boolean') return null
+  const title = name.trim()
+  const details = description.trim()
+  return title && title.length <= PROJECT_NAME_MAX && details.length <= PROJECT_DESCRIPTION_MAX
+    ? { name: title, description: details, pinned } : null
+}
+function notFound(c: Context<Env>) { return c.json({ code: 'project-not-found' }, 404) }
+function targetUnavailable(c: Context<Env>) { return c.json({ code: 'project-reference-unavailable' }, 404) }
+function refKey(c: Context<Env>): ProjectReferenceKey | null {
+  const kind = c.req.param('kind')
+  const id = c.req.param('target')
+  return isProjectReferenceKind(kind) && isProjectResourceId(id) ? { kind, id } : null
+}
+
+async function notePresent(path: string, signal: AbortSignal): Promise<boolean> {
+  try {
+    const file = await resolveSafeRelativePath(CONTENT_DIR, path + '.md', { signal })
+    return (await lstat(file)).isFile()
+  } catch {
+    signal.throwIfAborted()
+    return false
+  }
+}
+
+function readPublicTarget(db: Database, key: ProjectReferenceKey): PublicRead | null {
+  if (key.kind === 'board') {
+    const row = db.prepare('SELECT title FROM boards WHERE id = ? AND deleted_at IS NULL').get(key.id) as { title: string } | undefined
+    return row ? { ...key, title: row.title } : null
+  }
+  if (key.kind !== 'note') return null
+  const row = db.prepare('SELECT path, title FROM documents WHERE id = ?').get(key.id) as NoteRow | undefined
+  return row && isIntegrityNotePath(row.path) && !isPendingNoteImportPath(db, row.path)
+    ? { ...key, title: row.title, notePath: row.path } : null
+}
+
+function readPrivateTarget(db: Database, owner: number, op: DiaryBodyOperation, key: ProjectReferenceKey): ProjectReference | null {
+  op.assertCurrent()
+  if (key.kind === 'event') {
+    const record = diaryLifeStore(db, owner, op).getEvent(key.id)
+    return record ? { ...key, title: record.title } : null
+  }
+  const tasks = diaryTaskStore(db, owner, op)
+  if (key.kind === 'todo-series') {
+    const record = tasks.getSeries(key.id)
+    return record ? { ...key, title: record.title } : null
+  }
+  if (key.kind === 'todo') {
+    const record = tasks.getTask(key.id)
+    return record ? { ...key, title: record.title, completed: record.completedAt !== null } : null
+  }
+  return null
+}
+
+function linked(db: Database, project: string, privateOnly: boolean): ProjectReferenceKey[] {
+  // Separate subsets before mapping, not after fetching. No total, timestamps,
+  // placeholder, or cursor derived from invisible rows leaves either endpoint.
+  return db.prepare(`SELECT kind, target_id AS id FROM project_references
+    WHERE project_id = ? AND kind IN (${privateOnly ? "'todo','todo-series','event'" : "'note','board'"})
+    ORDER BY created_at, kind, target_id`).all(project) as ProjectReferenceKey[]
+}
+
+async function guardedPrivate(c: Context<Env>, action: (db: Database, owner: number, op: DiaryBodyOperation) => Response) {
+  const locked = () => c.json({ code: 'diary-locked' }, 423)
+  const owner = c.get('authUser')?.id
+  if (typeof owner !== 'number') return locked()
+  try {
+    return await withDiaryBodyOperation(c, op => {
+      const result = action(metadataDb(), owner, op)
+      op.assertCurrent()
+      return result
+    }) ?? locked()
+  } catch (error) {
+    if (error instanceof DiaryAccessServiceError) return locked()
+    throw error
+  }
+}
+
+function setReference(db: Database, project: string, key: ProjectReferenceKey, add: boolean): void {
+  if (add) {
+    db.prepare(`INSERT INTO project_references(project_id,kind,target_id,created_at) VALUES (?,?,?,?)
+      ON CONFLICT(project_id,kind,target_id) DO NOTHING`).run(project, key.kind, key.id, Date.now())
+  } else {
+    db.prepare('DELETE FROM project_references WHERE project_id=? AND kind=? AND target_id=?').run(project, key.kind, key.id)
+  }
+}
+
+routes.get('/', c => {
+  const rows = metadataDb().prepare('SELECT id, name, description, pinned FROM projects ORDER BY pinned DESC, updated_at DESC, id').all() as ProjectRow[]
+  return c.json({ projects: rows.map(projectFromRow) })
+})
+routes.post('/', async c => {
+  const input = fields(await c.req.json().catch(() => null))
+  if (!input) return c.json({ code: 'invalid-project' }, 400)
+  const project = { id: randomUUID(), ...input }
+  const now = Date.now()
+  metadataDb().prepare('INSERT INTO projects VALUES (?,?,?,?,?,?)')
+    .run(project.id, project.name, project.description, Number(project.pinned), now, now)
+  return c.json({ project }, 201)
+})
+routes.patch('/:project', async c => {
+  const input = fields(await c.req.json().catch(() => null))
+  if (!input) return c.json({ code: 'invalid-project' }, 400)
+  const id = c.req.param('project')
+  if (!isProjectResourceId(id)) return notFound(c)
+  const result = metadataDb().prepare('UPDATE projects SET name=?, description=?, pinned=?, updated_at=? WHERE id=?')
+    .run(input.name, input.description, Number(input.pinned), Date.now(), id)
+  return result.changes ? c.json({ project: { id, ...input } }) : notFound(c)
+})
+routes.delete('/:project', c => {
+  const id = c.req.param('project')
+  if (!isProjectResourceId(id)) return notFound(c)
+  return metadataDb().prepare('DELETE FROM projects WHERE id=?').run(id).changes
+    ? c.body(null, 204) : notFound(c)
+})
+routes.get('/:project', async c => {
+  const db = metadataDb()
+  const id = c.req.param('project')
+  const project = readProject(db, id)
+  if (!project) return notFound(c)
+  const references: ProjectReference[] = []
+  for (const key of linked(db, id, false)) {
+    c.req.raw.signal.throwIfAborted()
+    const target = readPublicTarget(db, key)
+    if (!target) continue
+    const { notePath, ...item } = target
+    if (notePath && !await notePresent(notePath, c.req.raw.signal)) continue
+    // Rename, trash, or unlink during the file check must not publish a stale row.
+    const current = readPublicTarget(db, key)
+    if (current?.notePath !== notePath || !current
+      || !db.prepare('SELECT 1 FROM project_references WHERE project_id=? AND kind=? AND target_id=?')
+        .get(id, key.kind, key.id)) continue
+    references.push({ ...item, title: current.title })
+  }
+  const updated = readProject(db, id)
+  return updated ? c.json({ project: updated, references }) : notFound(c)
+})
+routes.get('/:project/diary', c => guardedPrivate(c, (db, owner, op) => {
+  const id = c.req.param('project')
+  if (!readProject(db, id)) return notFound(c)
+  const references = linked(db, id, true).flatMap(key => {
+    c.req.raw.signal.throwIfAborted()
+    const target = readPrivateTarget(db, owner, op, key)
+    return target ? [target] : []
+  })
+  return c.json({ references })
+}))
+routes.on(['PUT', 'DELETE'], '/:project/references/:kind/:target', async c => {
+  const key = refKey(c)
+  if (!key) return c.json({ code: 'invalid-project-reference' }, 400)
+  const id = c.req.param('project')
+  const add = c.req.method === 'PUT'
+  if (isPrivateProjectReference(key.kind)) {
+    // Gate before looking for the project, target, or association. A locked
+    // caller sees one response for existing, missing, and duplicate links.
+    return guardedPrivate(c, (db, owner, op) => db.transaction(() => {
+      if (!readProject(db, id)) return notFound(c)
+      if (add && !readPrivateTarget(db, owner, op, key)) return targetUnavailable(c)
+      op.assertCurrent()
+      setReference(db, id, key, add)
+      return c.body(null, 204)
+    })())
+  }
+  const db = metadataDb()
+  if (!readProject(db, id)) return notFound(c)
+  const target = add ? readPublicTarget(db, key) : null
+  if (add && (!target || (target.notePath && !await notePresent(target.notePath, c.req.raw.signal)))) return targetUnavailable(c)
+  return db.transaction(() => {
+    if (!readProject(db, id)) return notFound(c)
+    if (add) {
+      const current = readPublicTarget(db, key)
+      if (!current || current.notePath !== target?.notePath) return targetUnavailable(c)
+    }
+    setReference(db, id, key, add)
+    return c.body(null, 204)
+  })()
+})
+
+export default routes

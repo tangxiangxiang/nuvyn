@@ -1,0 +1,19 @@
+export const PROJECT_REFERENCE_KINDS = ['note', 'board', 'todo', 'todo-series', 'event'] as const
+export type ProjectReferenceKind = typeof PROJECT_REFERENCE_KINDS[number]
+
+export const PROJECT_NAME_MAX = 100
+export const PROJECT_DESCRIPTION_MAX = 500
+export const PROJECT_ID_PATTERN = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+const uuid = new RegExp(`^${PROJECT_ID_PATTERN}$`)
+export function isProjectResourceId(value: unknown): value is string {
+  return typeof value === 'string' && uuid.test(value)
+}
+export function isProjectReferenceKind(value: unknown): value is ProjectReferenceKind {
+  return PROJECT_REFERENCE_KINDS.some(kind => kind === value)
+}
+export function isPrivateProjectReference(kind: ProjectReferenceKind): boolean {
+  return kind === 'todo' || kind === 'todo-series' || kind === 'event'
+}
+export type Project = { id: string; name: string; description: string; pinned: boolean }
+export type ProjectReferenceKey = { kind: ProjectReferenceKind; id: string }
+export type ProjectReference = ProjectReferenceKey & { title: string; completed?: boolean }

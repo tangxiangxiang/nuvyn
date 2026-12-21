@@ -8,8 +8,9 @@ import { managedNoteImage } from '../../shared/managedNoteImage.js'
 import { DIARY_ROOT, isManagedDiaryPath } from '../../shared/diaryProtocol.js'
 import {
   databaseSchemaFingerprint, databaseSchemaObjects, migrationSchemaFingerprint, NOTE_BUNDLE_OWNERSHIP_SCHEMA_VERSION,
-  LATEST_SCHEMA_VERSION, SPEECH_PROFILE_SCHEMA_VERSION, supportsMigrationSchemaVersion,
+  LATEST_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, SPEECH_PROFILE_SCHEMA_VERSION, supportsMigrationSchemaVersion,
 } from '../databaseSchema.js'
+import { hasInvalidProjectReferences } from '../projectIntegrity.js'
 import { readBundleEntries } from '../noteBundleOwnership.js'
 import { pendingHistoryMetadataOperations } from '../history/pendingMetadataOperations.js'
 import { isDiaryAttachmentEnvelope, isDiaryAttachmentUuid } from '../diaryAttachments/envelope.js'
@@ -33,7 +34,7 @@ export const storageTables = {
     'history_metadata_document_tombstones', 'history_metadata_operations', 'history_metadata_restore_journal', 'history_metadata_revisions',
     'ledger_accounts', 'ledger_ai_changes', 'ledger_categories', 'ledger_idempotency', 'ledger_settings',
     'ledger_transaction_deletion_batches', 'ledger_transaction_deletion_members', 'ledger_transaction_statistics_exclusions',
-    'ledger_transactions', 'messages', 'metadata_migrations', 'note_bundle_entries', 'note_image_identity', 'schema_version', 'sessions',
+    'ledger_transactions', 'messages', 'metadata_migrations', 'note_bundle_entries', 'note_image_identity', 'project_references', 'projects', 'schema_version', 'sessions',
     'settings', 'speech_profiles', 'tag_undo_association_deltas', 'tag_undo_records', 'tag_undo_state', 'tags', 'users',
   ],
   derivedPreserved: ['document_embeddings'],
@@ -43,7 +44,8 @@ export const storageTables = {
 
 export function storageTablesAtVersion(version: number) {
   return Object.values(storageTables).flat().filter(table => (table !== 'speech_profiles' || version >= SPEECH_PROFILE_SCHEMA_VERSION)
-    && (table !== 'note_bundle_entries' || version >= NOTE_BUNDLE_OWNERSHIP_SCHEMA_VERSION))
+    && (table !== 'note_bundle_entries' || version >= NOTE_BUNDLE_OWNERSHIP_SCHEMA_VERSION)
+    && ((table !== 'projects' && table !== 'project_references') || version >= PROJECT_SCHEMA_VERSION))
 }
 
 type AutoRow = { name: string }
@@ -70,6 +72,7 @@ export function checkDatabase(db: Connection, expectedVersion: number | null = L
   const integrity = db.pragma('integrity_check') as Array<{integrity_check: string}>
   requireMigration(integrity.length === 1 && integrity[0]?.integrity_check === 'ok', 'database-integrity-failed')
   requireMigration(!(db.pragma('foreign_key_check') as unknown[]).length, 'database-foreign-key-failed')
+  requireMigration(version < PROJECT_SCHEMA_VERSION || !hasInvalidProjectReferences(db), 'database-foreign-key-failed')
   return version
 }
 

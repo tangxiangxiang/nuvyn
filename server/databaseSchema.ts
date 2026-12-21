@@ -3,7 +3,8 @@ import type { Database } from 'better-sqlite3'
 
 export const SPEECH_PROFILE_SCHEMA_VERSION = 73
 export const NOTE_BUNDLE_OWNERSHIP_SCHEMA_VERSION = 78
-export const LATEST_SCHEMA_VERSION = NOTE_BUNDLE_OWNERSHIP_SCHEMA_VERSION
+export const PROJECT_SCHEMA_VERSION = 79
+export const LATEST_SCHEMA_VERSION = PROJECT_SCHEMA_VERSION
 // The v68 migration imports this historical fingerprint; never redefine it for a later schema.
 export const CANONICAL_SCHEMA_FINGERPRINT = '6835ca5fe3c722b2887a4953d92bc875fbf395cf23b8413800fb167bf5c1ee09'
 
@@ -26,6 +27,7 @@ const supportedMigrationFingerprints = new Map([
   [76, SPEECH_PROVIDER_SCHEMA_FINGERPRINT],
   [77, SPEECH_PROVIDER_SCHEMA_FINGERPRINT],
   [78, '57145bf0ee128e77cd16c285126a083f7ec912a2de9ed9665b95be4f3120fe1c'],
+  [79, '067611a14bd28a85b926641eea03ed6d603ff5e1c58eeb95b9d6f74d3dd0a474'],
 ])
 
 export function supportsMigrationSchemaVersion(version: unknown): version is number {
