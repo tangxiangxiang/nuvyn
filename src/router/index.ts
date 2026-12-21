@@ -1,7 +1,7 @@
 import { createRouter, createWebHistory, type RouteLocationNormalized, type RouteLocationRaw } from 'vue-router'
 import { useAuth } from '../composables/useAuth'
 import { safeInternalRedirect } from '../lib/auth-redirect'
-import { resolveDefaultWorkspacePath, resolvePostAuthPath } from '../lib/defaultWorkspace'
+import { resolvePostAuthPath } from '../lib/defaultWorkspace'
 import { ensureVaultIdentity } from '../lib/vault-identity'
 import type { ChromeStyle, WorkspaceKind } from '../lib/workspace'
 
@@ -48,9 +48,7 @@ const router = createRouter({
     {
       path: '/',
       name: 'home',
-      // The guard resolves this route after authentication, using the active
-      // owner's device preference. VaultView is never mounted for the root.
-      component: () => import('../views/VaultView.vue'),
+      component: () => import('../views/HomeView.vue'),
       meta: { workspace: true, requiresVaultIdentity: false },
     },
     {
@@ -263,7 +261,6 @@ router.beforeEach(async (to) => {
       return { name: 'login', query: { redirect: intendedRedirect(to) } }
     }
     if (state === 'authenticated') {
-      if (to.path === '/') return resolveDefaultWorkspacePath(auth.user.value)
       if (to.meta.requiresVaultIdentity === false) return true
       try {
         await ensureVaultIdentity()

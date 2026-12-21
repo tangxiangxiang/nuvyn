@@ -93,7 +93,8 @@ const effectiveWorkspaceKind = computed<WorkspaceKind>(() => {
   if (props.workspaceKind !== null && props.workspaceKind !== undefined) return props.workspaceKind
   return props.isVault ? 'vault' : null
 })
-const isWorkspace = computed(() => effectiveWorkspaceKind.value !== null)
+const isHome = computed(() => route?.name === 'home')
+const isWorkspace = computed(() => isHome.value || effectiveWorkspaceKind.value !== null)
 const isVault = computed(() => effectiveWorkspaceKind.value === 'vault')
 const isDiary = computed(() => effectiveWorkspaceKind.value === 'diary')
 const diaryViewOptions = [
@@ -145,7 +146,7 @@ const activeWorkspaceKey = computed<WorkspaceNavigationKey>(() => {
   if (isBoard.value) return 'board'
   return (['note', 'diary', 'ledger'] as const).find(isScopeActive) ?? 'note'
 })
-const activeWorkspaceLabel = computed(() => workspaceDisplayNames[activeWorkspaceKey.value])
+const activeWorkspaceLabel = computed(() => isHome.value ? t('home.title') : workspaceDisplayNames[activeWorkspaceKey.value])
 const workspacePickerOpen = ref(false)
 const workspacePickerTrigger = ref<ComponentPublicInstance | null>(null)
 const workspaceCards = computed(() => ([
