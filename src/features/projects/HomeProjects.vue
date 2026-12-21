@@ -70,7 +70,7 @@ onBeforeUnmount(() => request.abort())
 .home-project-cards {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: minmax(0, calc((100% - 24px) / 3));
+  grid-auto-columns: calc((100% - 24px) / 3);
   gap: 12px;
   margin: 0;
   padding: 2px;
@@ -101,11 +101,10 @@ onBeforeUnmount(() => request.abort())
 .home-project-text strong { color: var(--text-h); font-size: .87rem; font-weight: 650; }
 .home-project-text small { font-size: .75rem; }
 @media (max-width: 1000px) {
-  .home-project-cards { grid-auto-columns: minmax(0, calc((100% - 12px) / 2)); }
+  .home-project-cards { grid-auto-columns: calc((100% - 12px) / 2); }
 }
 @media (max-width: 600px) {
-  .home-project-cards { grid-auto-columns: minmax(0, 84%); }
-  .home-project-cards li:only-child { grid-column: 1 / 3; }
-  .home-project-cards:has(li:only-child) { grid-template-columns: minmax(0, 1fr); grid-auto-columns: 0; gap: 0; }
+  .home-project-cards { grid-auto-columns: 84%; }
+  .home-project-cards:has(li:only-child) { grid-auto-columns: 100%; }
 }
 </style>
