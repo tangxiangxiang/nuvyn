@@ -5,18 +5,17 @@ import { NButton, NIcon } from 'naive-ui'
 import { ArrowUpRight, CalendarEvent, ListCheck, Notebook, LayoutBoard } from '@vicons/tabler'
 import { RouterLink, useRouter } from 'vue-router'
 import type { LedgerBudget } from '../../shared/ledgerBudget'
-import type { DiaryHomeActivity, HomeRecentItem, HomeUpcomingItem } from '../../shared/homeActivity'
+import type { HomeRecentItem, HomeUpcomingItem } from '../../shared/homeActivity'
 import { DiaryAccessContextKey } from '../composables/diary/diaryAccessContext'
 import { subscribeDiaryTeardown } from '../composables/diary/useDiaryAccessSession'
 import {
-  requestDiaryEventSearchOpen, requestDiarySearchOpen, requestDiaryTaskSearchOpen,
+  requestDiaryEventSearchOpen, requestDiaryTaskSearchOpen,
 } from '../composables/diary/useDiarySearchNavigation'
 import { useI18n } from '../composables/useI18n'
 import { useAuth } from '../composables/useAuth'
 import { getCurrentLedgerBudget } from '../features/ledger/api'
 import { eventEmojiSource } from '../features/diary/eventEmoji'
 import HomeBudgetRing from '../features/home/HomeBudgetRing.vue'
-import HomeTimeline from '../features/home/HomeTimeline.vue'
 import HomeActivityCalendar from '../features/home/HomeActivityCalendar.vue'
 import HomeProjects from '../features/projects/HomeProjects.vue'
 import HomeCat from '../features/home/HomeCat.vue'
@@ -32,7 +31,6 @@ const budget = shallowRef<LedgerBudget | null>(null)
 const upcoming = shallowRef<HomeUpcomingItem[]>([])
 const recent = shallowRef<HomeRecentItem[]>([])
 const icons = { task: ListCheck, event: CalendarEvent, note: Notebook, board: LayoutBoard }
-const timeline = ref<InstanceType<typeof HomeTimeline>>()
 const today = ref(Temporal.Now.plainDateISO().toString())
 const upcomingToday = ref(today.value)
 const language = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
@@ -158,13 +156,8 @@ function openUpcoming(item: HomeUpcomingItem): void {
   })
 }
 
-function openDiary(row: DiaryHomeActivity): void {
-  void enterDiary(() => {
-    if (row.kind === 'diary') requestDiarySearchOpen({ date: row.date })
-    else if (row.kind === 'event') requestDiaryEventSearchOpen({ eventId: row.eventId, date: row.date, occurrenceDate: row.date })
-    else if ('seriesId' in row) requestDiaryTaskSearchOpen({ seriesId: row.seriesId, date: row.date, occurrenceDate: row.occurrenceDate })
-    else requestDiaryTaskSearchOpen({ taskId: row.taskId, date: null })
-  })
+function openActivityDate(date: string): void {
+  void router.push({ name: 'diary', query: { date } })
 }
 </script>
 
@@ -176,7 +169,7 @@ function openDiary(row: DiaryHomeActivity): void {
     </header>
 
     <HomeProjects />
-    <HomeActivityCalendar :today="today" @locate="timeline?.locate($event)" />
+    <HomeActivityCalendar :today="today" @locate="openActivityDate" />
 
     <div class="home-overview">
       <section class="home-panel" aria-labelledby="home-upcoming-title">
@@ -243,8 +236,6 @@ function openDiary(row: DiaryHomeActivity): void {
       </header>
       <HomeBudgetRing :budget="budget" />
     </section>
-
-    <HomeTimeline ref="timeline" :today="today" @open="openDiary" />
   </article>
 </template>
 
@@ -256,7 +247,7 @@ function openDiary(row: DiaryHomeActivity): void {
   width: min(100%, 1320px);
   box-sizing: border-box;
   margin: 0 auto;
-  padding: 20px clamp(18px, 2.5vw, 32px) 24px;
+  padding: 20px clamp(18px, 2.5vw, 32px) 28px;
 }
 .home-page-heading {
   display: flex;

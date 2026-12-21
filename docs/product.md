@@ -157,7 +157,7 @@ Ledger
 - `Reference`：从一个内容或记录指向另一个对象；
 - `Relation`：表达对象之间的结构化关系；
 - `Backlink`：发现反向引用；
-- `Tag`、`Project Context`、`Timeline` 和 `Unified Search`：帮助跨 Workspace 找回上下文。
+- `Tag`、`Project Context` 和 `Unified Search`：帮助跨 Workspace 找回上下文。
 
 现有 Wiki links、Markdown links 和 backlinks 是这一方向的已实现基础；更通用的跨 Workspace Relation 不属于本次文档任务的实现范围。
 
@@ -169,7 +169,6 @@ Ledger
 Search
 Tags
 Relations
-Timeline
 Command Palette
 AI
 Storage
@@ -221,7 +220,7 @@ Nuvyn — Personal OS
 ┌────────────────────────────────┐
 │          Intelligence          │
 │                                │
-│ AI · Search · Timeline         │
+│ AI · Search                    │
 │ Relations · Command            │
 ├────────────────────────────────┤
 │           Workspaces           │
@@ -237,9 +236,9 @@ Nuvyn — Personal OS
 
 - `Core` 提供身份、安全、共享元数据、基础设施和公共存储能力；不同 Workspace 可以保留自己的领域数据模型和持久化方式；
 - `Workspaces` 提供针对信息类型的专业化入口；
-- `Intelligence` 跨 Workspace 提供搜索、关系、时间线、命令和 AI 等理解与操作能力。
+- `Intelligence` 跨 Workspace 提供搜索、关系、命令和 AI 等理解与操作能力。
 
-Core 的“共享”指公共能力与产品上下文，不指一套统一的领域数据模型；统一产品上下文也不等于所有 Workspace 使用相同的存储结构。`Relation`、`Timeline`、`Sync` 等概念在图中出现，不代表本次已经实现或需要立即修改代码架构。未来实现必须先有独立的产品和架构契约。
+Core 的“共享”指公共能力与产品上下文，不指一套统一的领域数据模型；统一产品上下文也不等于所有 Workspace 使用相同的存储结构。`Relation`、`Sync` 等概念在图中出现，不代表本次已经实现或需要立即修改代码架构。未来实现必须先有独立的产品和架构契约。
 
 ## AI and the Intelligence Layer
 
@@ -299,7 +298,7 @@ Personal OS 是限制产品边界的原则，而不是扩大产品边界的理�
 | `Project Context` | 跨 Workspace 聚合同一个项目相关内容的上下文概念；当前不是一级 Workspace，也不代表完整的 Project 数据模型。 |
 | `Vault` | Nuvyn 的 Markdown 文件与文件生命周期边界，是 Personal OS 的文档存储基础之一，不是一级 Workspace。 |
 | `Core` | 由多个 Workspace 共享的身份、安全、共享元数据、基础设施和公共存储能力；不要求统一的领域数据模型或持久化方式。 |
-| `Intelligence Layer` | 跨 Workspace 进行搜索、关系、时间线、命令和 AI 理解的系统层。 |
+| `Intelligence Layer` | 跨 Workspace 进行搜索、关系、命令和 AI 理解的系统层。 |
 | `Workspace Feature` | 只服务某个 Workspace 的具体能力，例如 Board 画笔或 Ledger 账户筛选。 |
 | `Personal OS Capability` | 连接或增强多个 Workspace 的系统级能力，例如 Relation、Backlink 或 Unified Search。 |
 | `Module` | 代码或服务的技术组织边界；可以支撑一个或多个 Workspace，不等同于产品层级。 |
@@ -336,4 +335,4 @@ Nuvyn is a Personal OS for your digital life.
 - 不新增功能，不重构现有架构，不删除已经成立的领域定义；
 - 不改变 Note、Diary、Ledger 的现有业务契约，也不改写 Board 的开发计划；
 - 当前运行时行为仍以 `docs/architecture/` 和 `docs/user-guide/` 中的 authority 为准；
-- 未来 Relation、跨 Workspace AI、Timeline、Sync 等能力需要另行设计、实现和验证。
+- 未来 Relation、跨 Workspace AI、Sync 等能力需要另行设计、实现和验证。

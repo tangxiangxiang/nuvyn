@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import { NButton, NIcon, NModal, NSpin } from 'naive-ui'
 import { Plus, X } from '@vicons/tabler'
 import { Temporal } from '@js-temporal/polyfill'
@@ -14,7 +14,7 @@ import { useToast } from '../composables/useToast'
 import { createDiaryEntryId, createDiaryEventId, diaryLifeApi, DiaryLifeApiError } from '../lib/diary-life-api'
 import { createDiaryAttachmentClientId, diaryAttachmentsApi } from '../lib/diary-attachments-api'
 import { DiaryAttachmentPreviewUrls } from '../lib/diaryAttachmentPreviewUrls'
-import { addDays, compareEvents, displayEventTitle, eventOccurrenceStart, localToday, MAX_DIARY_IMAGE_GROUP_SIZE, nextOccurrence, occursOn, parseDay, parseEvent, type DiaryDay, type DiaryDaySummary, type DiaryEvent, type DayFields, type DiaryImageGroup, type EventFields } from '../../shared/diaryLife'
+import { addDays, civilDate, compareEvents, displayEventTitle, eventOccurrenceStart, localToday, MAX_DIARY_IMAGE_GROUP_SIZE, nextOccurrence, occursOn, parseDay, parseEvent, type DiaryDay, type DiaryDaySummary, type DiaryEvent, type DayFields, type DiaryImageGroup, type EventFields } from '../../shared/diaryLife'
 import { parseTaskSeriesFields, parseWritableTaskFields, taskTimeFieldsError, type DiaryRecurringTaskOccurrence, type DiaryTask, type DiaryTaskListItem, type TaskEditorFields } from '../../shared/diaryTasks'
 import { DIARY_ATTACHMENT_STAGE_HEARTBEAT_INTERVAL_MS, MAX_DIARY_ATTACHMENT_BYTES, MAX_DIARY_DAY_ATTACHMENTS, type DiaryAttachment } from '../../shared/diaryAttachments'
 import { NUVYN_BROWSER_STORAGE_KEYS, ownerScopedStorageKey, readStorageKey, writeStorageKey } from '../technicalNamespace'
@@ -56,11 +56,19 @@ async function confirm(message: string) {
   }
 }
 const mode = ref<DiaryCalendarMode>('diary')
-const month = ref(`${localToday().slice(0, 7)}-01`)
+const route = useRoute()
+// A calendar link highlights a civil day; it is not a request to open a diary record.
+const linkedDate = computed(() => {
+  const date = route.query.date
+  return civilDate(date) ? date : null
+})
+const month = ref(`${(linkedDate.value ?? localToday()).slice(0, 7)}-01`)
 const calendarRevision = ref(0)
 const days = ref<DiaryDaySummary[]>([])
 const events = ref<DiaryEvent[]>([])
 const selected = ref<string | null>(null)
+const calendarSelection = computed(() => selected.value
+  ?? (linkedDate.value?.slice(0, 7) === month.value.slice(0, 7) ? linkedDate.value : null))
 const closingKeyboardDay = ref<{ date: string; isCurrent: () => boolean } | null>(null)
 const day = ref<DiaryDay | null>(null)
 const dayAttachments = ref<DiaryAttachment[]>([])
@@ -545,6 +553,10 @@ function syncCalendarToDate(date: string) {
   month.value = targetMonth
   calendarRevision.value += 1
 }
+
+watch(linkedDate, date => {
+  if (date) syncCalendarToDate(date)
+})
 
 function eventNavigationDate(event: DiaryEvent, fromDate = today.value): string {
   if (event.type === 'period') return event.startDate
@@ -1616,7 +1628,7 @@ onBeforeUnmount(() => {
     <template v-if="access.isUnlocked.value">
       <div class="calendar-layout-stage">
         <div v-if="calendarError" class="diary-life-error" role="alert">{{ calendarError }} <NButton text @click="retryCalendarStage()">重试</NButton></div>
-        <DiaryLifeCalendar :markers="markers" :today="today" :selected-date="selected" :month="month" :revision="calendarRevision" :view-mode="mode" @select="(date, keyboardActivated) => open(date, { keyboardActivated })" @month="month = $event" />
+        <DiaryLifeCalendar :markers="markers" :today="today" :selected-date="calendarSelection" :month="month" :revision="calendarRevision" :view-mode="mode" @select="(date, keyboardActivated) => open(date, { keyboardActivated })" @month="month = $event" />
       </div>
       <div v-if="mode === 'tasks' && undatedTaskCount > 0" class="diary-undated-task-notice" data-testid="diary-undated-task-notice" role="status">
         <span>发现 {{ undatedTaskCount }} 条历史待办缺少截止日期，补充后会显示在日历中。</span>

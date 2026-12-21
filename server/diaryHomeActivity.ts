@@ -1,6 +1,6 @@
 import { Temporal } from '@js-temporal/polyfill'
 import { addDays, eventOccurrenceStart, occursOn, occurrenceInYear } from '../shared/diaryLife.js'
-import type { DiaryHomeActivity, HomeActivityDay, HomeActivityYear } from '../shared/homeActivity.js'
+import type { HomeActivityDay, HomeActivityYear } from '../shared/homeActivity.js'
 import { diaryToday } from './diaryDate.js'
 import type { diaryLifeStore } from './diaryLife.js'
 import { DiaryTaskExpansionLimit, type diaryTaskStore } from './diaryTasks.js'
@@ -8,14 +8,28 @@ import { DiaryTaskExpansionLimit, type diaryTaskStore } from './diaryTasks.js'
 type Store = ReturnType<typeof diaryLifeStore>
 type Tasks = ReturnType<typeof diaryTaskStore>
 
-function* projectHomeActivity(store: Store, tasks: Tasks, start: string, last: string, timeZone: string, now: number, details: boolean): Generator<DiaryHomeActivity> {
-  if (start > last) return
+export function readDiaryHomeActivityYear(store: Store, tasks: Tasks, year: string, timeZone: string, now: number): HomeActivityYear {
+  const today = diaryToday(timeZone, now)
+  const start = `${year}-01-01`
+  const end = `${year}-12-31`
+  const last = end < today ? end : today
+  const days = new Map<string, HomeActivityDay>()
+  if (start > last) return { today, days: [] }
+
+  function count(date: string, kind: 'diary' | 'event' | 'task') {
+    let day = days.get(date)
+    if (!day) {
+      day = { date, diary: 0, event: 0, task: 0 }
+      days.set(date, day)
+    }
+    day[kind]++
+  }
   const startOf = (date: string) => Temporal.PlainDate.from(date).toZonedDateTime(timeZone).epochMilliseconds
   // The encrypted day record is the only authority for a mood/text entry.
   // Use the existing day projection with a single attachment-count query;
   // plaintext stays in the guarded server operation and is never returned.
   for (const day of store.analysisDays(start, last)) {
-    if (day.moodId || day.entries.length || day.attachmentCount) yield { kind: 'diary', date: day.date }
+    if (day.moodId || day.entries.length || day.attachmentCount) count(day.date, 'diary')
   }
 
   // Check candidate starts, not every day for every event. The prior lunar
@@ -40,34 +54,15 @@ function* projectHomeActivity(store: Store, tasks: Tasks, start: string, last: s
           ? null
           : Temporal.PlainDate.from(date).toZonedDateTime({ timeZone, plainTime: event.startTime }).epochMilliseconds
         if (occurredAt !== null && occurredAt > now) continue
-        yield { kind: 'event', date, eventId: event.id, title: details ? event.title : '', emoji: details ? event.emoji : '', occurredAt }
+        count(date, 'event')
       }
     }
     if (page.next === null) break
     if (page.next >= 4000) throw new DiaryTaskExpansionLimit()
     offset = page.next
   }
-  for (const task of tasks.homeCompletions(startOf(start), Math.min(now + 1, startOf(addDays(last, 1))), details)) {
-    yield { kind: 'task', date: diaryToday(timeZone, task.occurredAt), ...task }
-  }
-}
-
-export function readDiaryHomeActivity(store: Store, tasks: Tasks, start: string, end: string, timeZone: string, now: number): DiaryHomeActivity[] {
-  const today = diaryToday(timeZone, now)
-  return [...projectHomeActivity(store, tasks, start, end < today ? end : today, timeZone, now, true)]
-}
-
-export function readDiaryHomeActivityYear(store: Store, tasks: Tasks, year: string, timeZone: string, now: number): HomeActivityYear {
-  const today = diaryToday(timeZone, now)
-  const end = `${year}-12-31`
-  const days = new Map<string, HomeActivityDay>()
-  for (const row of projectHomeActivity(store, tasks, `${year}-01-01`, end < today ? end : today, timeZone, now, false)) {
-    let day = days.get(row.date)
-    if (!day) {
-      day = { date: row.date, diary: 0, event: 0, task: 0 }
-      days.set(row.date, day)
-    }
-    day[row.kind]++
+  for (const completedAt of tasks.homeCompletionTimes(startOf(start), Math.min(now + 1, startOf(addDays(last, 1))))) {
+    count(diaryToday(timeZone, completedAt), 'task')
   }
   return { today, days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)) }
 }

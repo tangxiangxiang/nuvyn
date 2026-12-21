@@ -1,6 +1,5 @@
 import { Hono, type Context } from 'hono'
-import { HOME_ACTIVITY_WINDOW_DAYS } from '../../shared/homeActivity.js'
-import { readDiaryHomeActivity, readDiaryHomeActivityYear } from '../diaryHomeActivity.js'
+import { readDiaryHomeActivityYear } from '../diaryHomeActivity.js'
 import { readDiaryHomeUpcoming } from '../diaryHomeUpcoming.js'
 import type { Database } from 'better-sqlite3'
 import { bodyLimit } from 'hono/body-limit'
@@ -136,13 +135,6 @@ routes.get('/home-activity/year', c => guarded(c, (store, _db, tasks) => {
     return c.json({ code: 'invalid-diary-range' }, 400)
   }
   return c.json(readDiaryHomeActivityYear(store, tasks, year, timeZone, now))
-}))
-routes.get('/home-activity', c => guarded(c, (store, _db, tasks) => {
-  const { start, end } = c.req.query()
-  if (!civilDate(start) || !civilDate(end) || end < start || dayDistance(start, end) >= HOME_ACTIVITY_WINDOW_DAYS) {
-    return c.json({ code: 'invalid-diary-range' }, 400)
-  }
-  return c.json({ items: readDiaryHomeActivity(store, tasks, start, end, c.get('diaryTimeZone'), Date.now()) })
 }))
 routes.get('/days', c => guarded(c, store => {
   const { start, end } = c.req.query()

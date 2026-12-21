@@ -50,9 +50,8 @@ describe('Diary database API', () => {
     await fs.rm(tempRoot, { recursive: true, force: true })
   })
 
-  it('projects Home dates without a second Diary access boundary or private bodies', async () => {
+  it('counts annual Home activity without exposing records or adding a second access boundary', async () => {
     const zone = 'Asia/Shanghai'
-    const window = '/home-activity?start=2026-11-16&end=2026-11-22'
     const eventId = randomUUID()
     const futureId = randomUUID()
     const taskId = randomUUID()
@@ -72,6 +71,7 @@ describe('Diary database API', () => {
     expect((await save('PUT', '/days/2026-11-15', { moodId: null, entries: [], expectedVersion: 0 })).status).toBe(400)
     expect((await save('PUT', `/events/${randomUUID()}`, event)).status).toBe(200)
     const annualPath = '/home-activity/year?year=2026'
+    expect((await request('GET', '/home-activity?start=2026-11-16&end=2026-11-22', undefined, true, zone)).status).toBe(404)
     const annual = await request('GET', annualPath, undefined, true, zone)
     expect(annual.status).toBe(200)
     expect(annual.headers.get('Cache-Control')).toBe('no-store')
@@ -87,24 +87,10 @@ describe('Diary database API', () => {
     expect(lockedAnnual.status).toBe(423)
     expect(await lockedAnnual.json()).toEqual({ code: 'diary-locked' })
     expect((await request('GET', '/home-activity/year?year=2027', undefined, true, zone)).status).toBe(400)
-    const response = await request('GET', window, undefined, true, zone)
-    expect(response.status).toBe(200)
-    expect(response.headers.get('Cache-Control')).toBe('no-store')
-    const body = await response.json()
-    expect(body.items).toHaveLength(4)
-    expect(body.items).toEqual(expect.arrayContaining([
-      { kind: 'diary', date: '2026-11-16' },
-      { kind: 'event', date: '2026-11-17', title: 'Past event', eventId, emoji: '🎯', occurredAt: null },
-      { kind: 'task', date: '2026-11-18', title: 'Late task', taskId, occurredAt: Date.now() },
-      { kind: 'task', date: '2026-11-18', title: 'Recurring task', seriesId, occurrenceDate: '2026-11-16', occurredAt: Date.now() },
-    ]))
     const restored = await save('POST', `/tasks/${taskId}/reopen`, { expectedVersion: 2 })
     expect(restored.status).toBe(200)
-    expect((await (await request('GET', window, undefined, true, zone)).json()).items).toHaveLength(3)
-    const locked = await request('GET', window, undefined, false, zone)
-    expect(locked.status).toBe(423)
-    expect(await locked.json()).toEqual({ code: 'diary-locked' })
-    expect((await request('GET', '/home-activity?start=2026-10-01&end=2026-11-22', undefined, true, zone)).status).toBe(400)
+    const afterReopen = await request('GET', annualPath, undefined, true, zone)
+    expect((await afterReopen.json()).days.at(-1)).toEqual({ date: '2026-11-18', diary: 0, event: 0, task: 1 })
   })
 
   it('opens an empty Diary day using native attachment directory permissions', async () => {

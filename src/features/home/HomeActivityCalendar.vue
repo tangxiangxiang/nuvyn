@@ -23,7 +23,6 @@ const currentYear = computed(() => Number(props.today.slice(0, 4)))
 const year = ref(currentYear.value)
 const today = computed(() => result.value?.today ?? props.today)
 const focusDate = ref(props.today)
-const selectedDate = ref<string>()
 const result = shallowRef<HomeActivityYear | null>(null)
 const totals = computed(() => new Map((unlocked.value ? result.value?.days : undefined)?.map(day => [day.date, day])))
 const calendar = computed(() => activityCalendar(year.value))
@@ -131,11 +130,8 @@ async function keydown(event: KeyboardEvent, date: string) {
   scroller.value?.querySelector<HTMLElement>(`[data-activity-date="${focusDate.value}"]`)?.focus()
 }
 
-function activate(event: MouseEvent, date: string) {
-  if (date > today.value) return
-  selectedDate.value = date
-  show(event, date)
-  emit('locate', date)
+function activate(date: string) {
+  if (date <= today.value) emit('locate', date)
 }
 </script>
 
@@ -166,12 +162,12 @@ function activate(event: MouseEvent, date: string) {
             <div v-for="(date, column) in row" :key="column" role="gridcell" :aria-hidden="!date || undefined">
               <button v-if="date" type="button" class="activity-cell" :data-activity-date="date"
                 :data-level="activityLevel(count(date))" :data-future="date > today"
-                :aria-disabled="date > today || undefined" :aria-pressed="date === selectedDate"
+                :aria-disabled="date > today || undefined"
                 :tabindex="date === focusDate ? 0 : -1" :aria-current="date === today ? 'date' : undefined"
                 :aria-label="[dateLabel(date), detail(date)].filter(Boolean).join(' · ')"
                 @focus="focusDate = date; show($event, date)" @blur="hide"
                 @mouseenter="show($event, date)" @mouseleave="hide"
-                @keydown="keydown($event, date)" @click="activate($event, date)"
+                @keydown="keydown($event, date)" @click="activate(date)"
               />
             </div>
           </div>
@@ -210,7 +206,6 @@ function activate(event: MouseEvent, date: string) {
 .activity-cell[data-level='3'] { background: color-mix(in srgb, var(--ledger-income) 74%, var(--home-panel-surface)); }
 .activity-cell[data-level='4'] { background: color-mix(in srgb, var(--ledger-income) 94%, var(--home-panel-surface)); }
 .activity-cell[aria-current='date'] { border-color: var(--text-muted); }
-.activity-cell[aria-pressed='true'] { border-color: var(--text-h); outline: 1px solid var(--home-panel-surface); outline-offset: -2px; }
 .activity-cell:focus-visible, .activity-cell:hover { outline: 1px solid var(--text-h); outline-offset: -1px; }
 .activity-cell:not([aria-disabled='true']) { cursor: pointer; }
 .activity-tooltip {
