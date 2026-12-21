@@ -1,4 +1,5 @@
 import type { Tab } from '../../../components/vault/tabs'
+import { noteDocumentUrl } from '../../../lib/note-route'
 
 /* Tab-count limits. vault is a personal knowledge base — heavy
    multi-tab editing (20+ tabs) signals the user should be using
@@ -27,5 +28,8 @@ export function makeEmptyTab(path: string, title = ''): Tab {
 }
 
 export function pathToUrl(path: string): string {
-  return '/note/' + path
+  // A known filename without an ID can still be UUID-shaped; do not issue
+  // a broken canonical permalink for such a historical document.
+  const prefix = noteDocumentUrl(path) ? '/vault/' : '/note/'
+  return prefix + path.split('/').map(encodeURIComponent).join('/')
 }

@@ -186,7 +186,7 @@ describe('NavBar — view-toggle button', () => {
       history: createMemoryHistory(),
       routes: [
         { path: '/note', name: 'note', component: { template: '<div />' } },
-        { path: '/note/:pathMatch(.*)*', name: 'note-doc', component: { template: '<div />' } },
+        { path: '/note/:pathMatch(.*)*', name: 'note-path', component: { template: '<div />' } },
       ],
     })
     await router.push('/note')

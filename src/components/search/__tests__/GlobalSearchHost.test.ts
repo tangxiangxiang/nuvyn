@@ -248,8 +248,9 @@ describe('App-level GlobalSearchHost', () => {
   })
 
   it('clears a stale reveal before navigating a metadata result', async () => {
+    const noteId = '350e8400-e29b-41d4-a716-446655440000'
     api.listPosts.mockResolvedValue([{
-      path: 'inbox/redis', title: 'Redis Guide', created: '', updated: '', tags: [], size: 0, mtime: 1,
+      path: 'inbox/redis', documentId: noteId, title: 'Redis Guide', created: '', updated: '', tags: [], size: 0, mtime: 1,
     }])
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ content: '' }) })))
     const router = createRouter({
@@ -259,12 +260,12 @@ describe('App-level GlobalSearchHost', () => {
           path: '/note', name: 'note', component: { template: '<div />' },
           meta: { workspace: true, workspaceKind: 'vault', chromeStyle: 'workspace' },
         },
-        { path: '/note/:pathMatch(.*)*', name: 'note-path', component: { template: '<div />' } },
+        { path: '/note/:noteId', name: 'note-editor', component: { template: '<div />' } },
       ],
     })
     let intentAtNavigation: typeof searchRevealIntent.value = null
     router.beforeEach((to) => {
-      if (to.name === 'note-path') intentAtNavigation = searchRevealIntent.value
+      if (to.name === 'note-editor') intentAtNavigation = searchRevealIntent.value
       return true
     })
     await router.push('/note')
@@ -284,7 +285,8 @@ describe('App-level GlobalSearchHost', () => {
     await flushPromises()
 
     expect(intentAtNavigation).toBeNull()
-    expect(router.currentRoute.value.name).toBe('note-path')
+    expect(router.currentRoute.value.name).toBe('note-editor')
+    expect(router.currentRoute.value.params.noteId).toBe(noteId)
     expect(searchRevealIntent.value).toBeNull()
     unmountHost(wrapper)
   })

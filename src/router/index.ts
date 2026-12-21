@@ -75,7 +75,7 @@ const router = createRouter({
       meta: { authPage: true },
     },
     { path: '/note', name: 'note', component: noteView, meta: noteWorkspace },
-    { path: `/note/:id(${noteDocumentIdPattern})`, name: 'note-doc', component: noteView, meta: noteWorkspace },
+    { path: `/note/:noteId(${noteDocumentIdPattern})`, name: 'note-editor', component: noteView, meta: noteWorkspace },
     { path: '/note/:pathMatch(.*)*', name: 'note-path', component: noteView, meta: noteWorkspace },
     { path: '/vault', redirect: to => ({ name: 'note', query: to.query, hash: to.hash }) },
     { path: '/vault/:pathMatch(.*)*', name: 'legacy-note', component: noteView, meta: noteWorkspace },
@@ -286,7 +286,7 @@ function hasNoteFolder(nodes: readonly TreeNode[], target: string): boolean {
 // the reads must never open the new occupant of the old path.
 router.beforeResolve(async to => {
   if (auth.state.value !== 'authenticated') return
-  const id = to.name === 'note-doc' ? String(to.params.id) : null
+  const id = to.name === 'note-editor' ? String(to.params.noteId) : null
   const legacy = to.name === 'note-path' || to.name === 'legacy-note'
   if (!id && !legacy) return
   const pending = new AbortController()
@@ -296,6 +296,11 @@ router.beforeResolve(async to => {
   const legacyPath = Array.isArray(ids) ? ids.join('/') : ''
   const problem = (kind: 'missing' | 'unavailable') => { to.meta.noteProblem = kind }
   try {
+    // Named navigation to the compatibility matcher cannot override the ID
+    // matcher for a UUID URL. /vault retains explicit historical path lookup.
+    if (to.name === 'note-path' && noteDocumentUrl(legacyPath)) {
+      return { name: 'note-editor', params: { noteId: legacyPath }, query: to.query, hash: to.hash }
+    }
     const location = id ? await getDocumentMetadataById(id, signal) : null
     if (signal.aborted) return false
     if (id && (!location || location.id !== id)) return problem('missing')
@@ -305,9 +310,11 @@ router.beforeResolve(async to => {
     if (signal.aborted) return false
     if (post.path !== target || (id && post.metadata?.id !== id)) return problem('missing')
     // These references are in-memory route data, not saved in browser history.
-    const canonical = noteDocumentUrl(post.metadata?.id)
-    if (!id && canonical) return { path: canonical, query: to.query, hash: to.hash }
-    if (to.name === 'legacy-note' && !canonical) {
+    const noteId = post.metadata?.id
+    if (!id && noteId && noteDocumentUrl(noteId)) {
+      return { name: 'note-editor', params: { noteId }, query: to.query, hash: to.hash }
+    }
+    if (to.name === 'legacy-note') {
       // A readable legacy file without an ID keeps its path as compatibility.
       // A UUID-looking filename must not be reinterpreted as a document ID.
       if (!noteDocumentUrl(target)) return { name: 'note-path', params: { pathMatch: ids }, query: to.query, hash: to.hash }

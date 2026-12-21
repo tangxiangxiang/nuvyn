@@ -287,7 +287,7 @@ function isScopeActive(scope: ScopeKey): boolean {
    been opened. Keep the isolated NavBar mount fallback visible for callers
    that do not install a router; the real app always has a named route. */
 const isVaultDocumentVisible = computed(() => (
-  !route?.name || route.name === 'note-doc' || route.name === 'note-path' || route.name === 'legacy-note'
+  !route?.name || route.name === 'note-editor' || route.name === 'note-path' || route.name === 'legacy-note'
 ))
 
 function onScopeClick(scope: ScopeKey): void {

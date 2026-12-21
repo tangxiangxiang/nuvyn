@@ -17,6 +17,7 @@ export interface NoteAiContextBridge {
   publishFileChange: (event: FileChangeEvent) => void
   /** Resolve AI Markdown links only against the active Note workspace. */
   linkPaths: () => string[]
+  linkUrls?: () => ReadonlyMap<string, string>
   /** Open a resolved AI Markdown link through the active Note editor. */
   openLink: (path: string, anchor?: string) => Promise<void>
 }

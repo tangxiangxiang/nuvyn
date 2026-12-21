@@ -29,15 +29,16 @@ describe('AiMarkdown navigation', () => {
 
   it('resolves and opens Note links through the app-shell bridge when globally mounted', () => {
     const openLink = vi.fn(async () => {})
+    const href = '/note/350e8400-e29b-41d4-a716-446655440000'
     const wrapper = mount(AiMarkdown, {
       props: {
         content: '[Note](target.md#section)',
         sourcePath: 'notes/source',
-        noteLinkContext: { paths: ['notes/target'], openLink },
+        noteLinkContext: { paths: ['notes/target'], urls: new Map([['notes/target', href]]), openLink },
       },
     })
     const link = wrapper.get('a')
-    expect(link.attributes('href')).toBe('/note/notes/target#section')
+    expect(link.attributes('href')).toBe(`${href}#section`)
     const event = new MouseEvent('click', { bubbles: true, cancelable: true })
     link.element.dispatchEvent(event)
     expect(event.defaultPrevented).toBe(true)

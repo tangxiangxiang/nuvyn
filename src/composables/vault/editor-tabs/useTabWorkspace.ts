@@ -98,7 +98,7 @@ export function useTabWorkspace(options: {
 
   function hasDocumentRoute(): boolean {
     const name = router.currentRoute.value.name
-    return name === 'note-doc' || name === 'note-path' || name === 'legacy-note'
+    return name === 'note-editor' || name === 'note-path' || name === 'legacy-note'
   }
 
   /** Persist immediately. Best-effort — if persist is not bound

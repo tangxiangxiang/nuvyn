@@ -43,7 +43,7 @@ function pathFromRoute(route: RouteLocationNormalizedLoaded): string | null {
   // Production stable URLs carry a server-verified logical path in route meta.
   // The splat is only for backwards compatibility and isolated route tests.
   if (route.meta.notePost) return route.meta.notePost.path
-  if (route.name !== 'note' && route.name !== 'note-doc' && route.name !== 'note-path' && route.name !== 'legacy-note') return null
+  if (route.name !== 'note' && route.name !== 'note-editor' && route.name !== 'note-path' && route.name !== 'legacy-note') return null
   const splat = (route.params.path ?? route.params.pathMatch) as
     | string | string[] | undefined
   if (!splat) return null

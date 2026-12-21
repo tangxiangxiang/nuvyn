@@ -10,7 +10,7 @@ const props = defineProps<{
   sourcePath?: string | null
   finance?: boolean
   streaming?: boolean
-  noteLinkContext?: { paths: string[]; openLink: (path: string, anchor?: string) => Promise<void> } | null
+  noteLinkContext?: { paths: string[]; urls?: ReadonlyMap<string, string>; openLink: (path: string, anchor?: string) => Promise<void> } | null
 }>()
 
 const vaultContext = useOptionalVaultContext()
@@ -25,16 +25,17 @@ function cancelScheduledRender(): void {
 }
 
 function renderCurrent(): void {
+  const paths = vaultContext ? [...linkIndex.value.paths] : props.noteLinkContext?.paths ?? []
   html.value = renderAiMarkdown(props.content, {
     sourcePath: props.sourcePath ?? undefined,
     finance: props.finance,
-    resolver: (ref, _anchor, context) => ({
-      target: resolveWikiTarget(
-        ref,
-        context?.sourcePath ?? props.sourcePath ?? '',
-        vaultContext ? [...linkIndex.value.paths] : props.noteLinkContext?.paths ?? [],
-      ),
-    }),
+    resolver: (ref, _anchor, context) => {
+      const target = resolveWikiTarget(ref, context?.sourcePath ?? props.sourcePath ?? '', paths)
+      return {
+        target,
+        href: target && props.noteLinkContext?.urls ? props.noteLinkContext.urls.get(target) ?? null : undefined,
+      }
+    },
   })
 }
 
@@ -55,7 +56,7 @@ function scheduleRender(): void {
   })
 }
 
-watch(() => [props.content, props.sourcePath, props.finance, props.noteLinkContext?.paths, linkIndex.value.paths], scheduleRender, { immediate: true, deep: true })
+watch(() => [props.content, props.sourcePath, props.finance, props.noteLinkContext?.paths, props.noteLinkContext?.urls, linkIndex.value.paths], scheduleRender, { immediate: true, deep: true })
 watch(() => props.streaming, (streaming) => {
   if (!streaming) {
     cancelScheduledRender()

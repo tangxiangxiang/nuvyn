@@ -229,6 +229,34 @@ test('Wiki and relative Markdown links reuse the preview slot and preserve ancho
   } finally { await f.cleanup() }
 })
 
+test('reading many repeated links needs no target body or metadata requests', async ({ page, request }) => {
+  const f = await fixture(request)
+  const links = Array.from({ length: 60 }, (_, i) => `[[${f.paths.b}#preview-section|Repeat ${i}]]`).join('\n\n')
+  const source = `inbox/linked-reader-${randomUUID().slice(0, 8)}`
+  try {
+    const { documentId } = await createDoc(request, source, `# Lots of links\n\n${links}`, [])
+    const { metadata } = await (await request.get('/api/posts/' + f.paths.b)).json()
+    const targetRequests: string[] = []
+    page.on('request', req => {
+      const path = new URL(req.url()).pathname
+      if (path === '/api/posts/' + f.paths.b || path === '/api/metadata/documents/' + metadata.id) targetRequests.push(path)
+    })
+    await page.goto('/note/' + documentId)
+    await expect(host(page)).toBeVisible()
+    await page.getByTestId('view-toggle').click()
+    const reader = page.locator('.reading-pane')
+    await expect(reader.locator(`a[href="/note/${metadata.id}#preview-section"]`)).toHaveCount(60)
+    expect(targetRequests).toEqual([])
+    await reader.getByRole('link', { name: 'Repeat 59', exact: true }).click()
+    await expect(page).toHaveURL(new RegExp(`/note/${metadata.id}$`))
+    await expect(reader.locator('#preview-section')).toBeInViewport()
+    expect(targetRequests).toContain('/api/posts/' + f.paths.b)
+  } finally {
+    await request.delete('/api/posts/' + source)
+    await f.cleanup()
+  }
+})
+
 test('delayed replaced and closed preview requests cannot resurrect tabs; pinning while loading is retained', async ({ page, request }) => {
   const f = await fixture(request)
   let releaseA!: () => void

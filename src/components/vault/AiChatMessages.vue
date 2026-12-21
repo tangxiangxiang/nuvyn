@@ -12,7 +12,7 @@ import { useI18n } from '../../composables/useI18n'
 const props = withDefaults(defineProps<{
   messages: Message[]
   currentPath: string | null
-  noteLinkContext?: { paths: string[]; openLink: (path: string, anchor?: string) => Promise<void> } | null
+  noteLinkContext?: { paths: string[]; urls?: ReadonlyMap<string, string>; openLink: (path: string, anchor?: string) => Promise<void> } | null
   quickPrompts: Array<{ label: string; text: string }>
   emptyHint?: string
   finance?: boolean

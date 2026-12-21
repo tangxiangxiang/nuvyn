@@ -12,7 +12,7 @@ export type SearchProvider = ((query: string) => SearchResultSection | Promise<S
   clear?: () => void
 }
 export type LatestSearchRunner = ((query: string) => Promise<void>) & { cancel: () => void }
-export interface DocumentSearchPayload { path: string; match: SearchHit['match']; snippet?: string; bodyQuery?: string }
+export interface DocumentSearchPayload { path: string; documentId?: string; match: SearchHit['match']; snippet?: string; bodyQuery?: string }
 
 function postsSignature(posts: readonly PostSummary[]): string {
   return posts.map((post) => `${post.path}\0${isManagedDiaryPath(post.path) ? '' : post.title}\0${post.mtime}\0${isManagedDiaryPath(post.path) ? '' : (post.documentId ?? '')}\0${isManagedDiaryPath(post.path) ? '' : (post.summary ?? '')}\0${isManagedDiaryPath(post.path) ? '' : post.tags.join(',')}`).join('\u0001')
@@ -72,15 +72,21 @@ export function createDocumentSearchProvider(input: DocumentPostsInput): SearchP
       void attempt.then(finish, () => finish(false))
     }
 
-    const results = search(query, 12).map<SearchResult<DocumentSearchPayload>>((hit) => ({
-      id: `file:${hit.path}`, type: 'file', title: hit.title, subtitle: hit.path, score: hit.score,
-      payload: {
-        path: hit.path,
-        match: hit.match,
-        snippet: hit.snippet,
-        ...(hit.bodyQuery ? { bodyQuery: hit.bodyQuery } : {}),
-      },
-    }))
+    const results = search(query, 12).map<SearchResult<DocumentSearchPayload>>((hit) => {
+      const documentId = !isManagedDiaryPath(hit.path)
+        ? posts.find(post => post.path === hit.path)?.documentId
+        : undefined
+      return {
+        id: `file:${hit.path}`, type: 'file', title: hit.title, subtitle: hit.path, score: hit.score,
+        payload: {
+          path: hit.path,
+          ...(documentId ? { documentId } : {}),
+          match: hit.match,
+          snippet: hit.snippet,
+          ...(hit.bodyQuery ? { bodyQuery: hit.bodyQuery } : {}),
+        },
+      }
+    })
     return { id: 'files', label: 'Files', results }
   }
 

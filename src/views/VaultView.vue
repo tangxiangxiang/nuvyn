@@ -1444,10 +1444,28 @@ captureWorkspaceAiContext = () => captureAiLiveContext({
 }, {
   liveDocument: (path) => liveEditorForPath(tabs.value, path),
 })
+// Use only the exact-path identities already loaded by the workspace. There
+// is no request per link and no async render-specific resolver to race.
+const noteUrls = computed(() => {
+  const urls = new Map<string, string>()
+  for (const { path, documentId } of tabs.value) {
+    const href = noteDocumentUrl(documentId)
+    if (href && classifyDiaryPath(path) === 'outside') urls.set(path, href)
+  }
+  for (const { path, documentId } of posts.value) {
+    if (!documentId || classifyDiaryPath(path) !== 'outside') continue
+    const href = noteDocumentUrl(documentId)
+    if (href) urls.set(path, href)
+    else urls.delete(path)
+  }
+  return urls
+})
+
 const unregisterNoteAiContext = appShell?.registerNoteAiContext?.({
   capture: () => captureWorkspaceAiContext(),
   publishFileChange: (event) => vaultContext.fileChanges.publish(event),
   linkPaths: () => [...getLinkIndex(fileChanges).value.paths],
+  linkUrls: () => noteUrls.value,
   openLink: (path, anchor) => vaultContext.editor.openLink(path, anchor),
 })
 if (unregisterNoteAiContext) onBeforeUnmount(unregisterNoteAiContext)
@@ -2154,41 +2172,28 @@ watchLinkNavigationHandoff({
   isOrdinaryPresentation: isOrdinaryDocumentPresentation,
 })
 
-let renderedLinksRequest: AbortController | undefined
-watch(activePath, () => renderedLinksRequest?.abort(), { flush: 'sync' })
-onBeforeUnmount(() => renderedLinksRequest?.abort())
+let readingArticle: HTMLElement | null = null
+watch([activePath, () => activeTab.value?.raw, isReadMode], () => { readingArticle = null }, { flush: 'sync' })
+function syncReadingLinkUrls(): void {
+  if (!readingArticle?.isConnected) return
+  for (const anchor of readingArticle.querySelectorAll<HTMLAnchorElement>('a.wiki-link[data-missing="false"]')) {
+    const href = noteUrls.value.get(anchor.dataset.target ?? '')
+    const fragment = anchor.dataset.anchor
+    // Relative Markdown fragments may already be encoded by markdown-it.
+    let decoded = fragment
+    if (fragment) {
+      try { decoded = decodeURIComponent(fragment) } catch { /* Preserve a literal percent. */ }
+    }
+    anchor.setAttribute('href', href ? href + (decoded ? '#' + encodeURIComponent(decoded) : '') : '#')
+  }
+}
+watch(noteUrls, syncReadingLinkUrls, { flush: 'post' })
+
 function onReadingPaneRendered(path: string | null, article: HTMLElement | null): void {
   if (path !== activePath.value) return
+  readingArticle = article
+  syncReadingLinkUrls()
   readingPaneReady.value = true
-  renderedLinksRequest?.abort()
-  if (!article) return
-  const pending = new AbortController()
-  renderedLinksRequest = pending
-  // Only enrich the rendered article. Do not fetch every body in the Vault
-  // just to produce hrefs, or add a second persisted identity index.
-  const links = new Map<string, HTMLAnchorElement[]>()
-  for (const anchor of article.querySelectorAll<HTMLAnchorElement>('a.wiki-link[data-missing="false"][href="#"]')) {
-    const target = anchor.dataset.target
-    if (target && classifyDiaryPath(target) === 'outside') {
-      if (links.has(target)) links.get(target)!.push(anchor)
-      else if (links.size < 48) links.set(target, [anchor])
-    }
-  }
-  const entries = [...links.entries()]
-  void Promise.all(Array.from({ length: Math.min(entries.length, 4) }, async () => {
-    while (entries.length && !pending.signal.aborted) {
-      const [target, anchors] = entries.shift()!
-      try {
-        const result = await getPost(target, pending.signal)
-        const href = noteDocumentUrl(result.metadata?.id)
-        if (!href || result.path !== target || pending.signal.aborted || path !== activePath.value) continue
-        for (const anchor of anchors) {
-          if (!article.contains(anchor) || !anchor.isConnected) continue
-          anchor.setAttribute('href', href + (anchor.dataset.anchor ? '#' + encodeURIComponent(anchor.dataset.anchor) : ''))
-        }
-      } catch { /* The existing path-click handler still works when lookup is unavailable. */ }
-    }
-  }))
 }
 
 async function changeVaultScope(scope: 'note' | 'diary'): Promise<boolean> {
@@ -2476,7 +2481,7 @@ const wikiResolver = (ref: string, _anchor?: string, context?: { sourcePath?: st
   return {
     target,
     alias: ref,
-    href: noteDocumentUrl(tabs.value.find(tab => tab.path === target)?.documentId),
+    href: null,
   }
 }
 
@@ -2588,7 +2593,7 @@ const pdfWikiResolver = (ref: string, _anchor?: string, context?: { sourcePath?:
   return {
     target,
     alias: ref,
-    href: noteDocumentUrl(tabs.value.find(tab => tab.path === target)?.documentId),
+    href: target ? noteUrls.value.get(target) ?? null : null,
   }
 }
 

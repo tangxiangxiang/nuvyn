@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { noteDocumentUrl } from '../../lib/note-route'
 import CommandPalette from '../vault/CommandPalette.vue'
 import { createDocumentSearchProvider, type SearchResult } from '../../lib/searchResults'
 import { documentSearchSource } from '../../lib/documentSearchSource'
@@ -125,7 +126,7 @@ function commit(result: SearchResult): void {
     return
   }
   if (result.type === 'file') {
-    const payload = result.payload as { path?: unknown; match?: unknown; bodyQuery?: unknown }
+    const payload = result.payload as { path?: unknown; documentId?: unknown; match?: unknown; bodyQuery?: unknown }
     const path = payload.path
     if (typeof path === 'string' && path.length > 0) {
       clearLinkNavigation()
@@ -134,7 +135,9 @@ function commit(result: SearchResult): void {
       } else {
         clearSearchReveal()
       }
-      void router.push({ name: 'note-path', params: { pathMatch: path.split('/') }, state: { nuvynTabMode: 'preview' } })
+      const state = { nuvynTabMode: 'preview' }
+      const href = typeof payload.documentId === 'string' ? noteDocumentUrl(payload.documentId) : null
+      void router.push(href ? { path: href, state } : { name: 'note-path', params: { pathMatch: path.split('/') }, state })
     }
     return
   }

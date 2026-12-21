@@ -68,7 +68,7 @@ describe('Search Everywhere document provider', () => {
     expect((await provider('Visible candidate')).results).toHaveLength(1)
   })
 
-  it('publishes a Note ID match as a direct path and invalidates it when only the ID changes', async () => {
+  it('publishes the stable Note ID and source path and invalidates it when only the ID changes', async () => {
     const oldId = '350e8400-e29b-41d4-a716-446655440000'
     const nextId = '461f8401-f20c-41d4-a716-446655440001'
     let post: PostSummary = { ...makePost('inbox/atlas', 'Project Atlas'), documentId: oldId }
@@ -76,11 +76,11 @@ describe('Search Everywhere document provider', () => {
     const provider = createDocumentSearchProvider(() => [post])
     const first = await provider(oldId)
     expect(first.results).toEqual([expect.objectContaining({
-      payload: { path: post.path, match: 'id', snippet: undefined },
+      payload: { path: post.path, documentId: oldId, match: 'id', snippet: undefined },
     })])
     post = { ...post, documentId: nextId }
     expect((await provider(oldId)).results).toEqual([])
-    expect((await provider(nextId)).results).toMatchObject([{ payload: { path: post.path, match: 'id' } }])
+    expect((await provider(nextId)).results).toMatchObject([{ payload: { path: post.path, documentId: nextId, match: 'id' } }])
     post = { ...post, hidden: true }
     expect((await provider(nextId)).results).toEqual([])
   })

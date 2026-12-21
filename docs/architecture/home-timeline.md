@@ -4,7 +4,7 @@ The authenticated root and the Nuvyn logo open Home. Login with no explicit dest
 
 ## Phase 1: workspace routes and stable Note URLs
 
-- Home uses `/`. Note uses `/note` and `/note/<full document UUID>`. Diary, Ledger and Board retain `/diary`, `/ledger` and `/board`. Board already addresses resources via `/board/:boardId`.
+- Home uses `/`. Note uses `/note` and `/note/<full document UUID>`. Diary, Ledger and Board retain `/diary`, `/ledger` and `/board`. The Note editor uses route name `note-editor` and parameter `noteId`; Board remains `/board/:boardId`. Note reading links use IDs from existing workspace summaries and loaded tabs, with no target body lookups during render.
 - Note reuses the SQLite `documents.id` primary key, not the file path. Creation assigns a UUID; metadata moves update the path, not the ID. History uses the same identity for existing documents; verified full-instance migration snapshots/restores the database. Restoring a genuine earlier identity is separate from reusing a deleted path.
 - Navigation uses the existing authenticated metadata-by-ID and post APIs. The current body identity must match the requested ID. Route navigation owns the selected document; tabs retain unsaved work but cannot override deep links or resurrect deleted IDs. Explicit document opens add history; internal route normalization does not.
 - For old `/vault/<path>` links, only a verified file-to-ID match becomes a canonical link. Query values and fragments survive navigation and auth. File-tree paths remain useful for legacy ID-less files and folders, and the historical Diary subtree still enters Diary. No old Markdown or saved preferences are rewritten.

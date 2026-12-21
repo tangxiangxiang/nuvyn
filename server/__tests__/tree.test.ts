@@ -27,7 +27,7 @@ describe('listPostsFlat', () => {
   it('prefers database metadata while retaining file statistics', async () => {
     const db = new Database(':memory:')
     applyMigrations(db)
-    saveDocumentMetadata(db, {
+    const saved = saveDocumentMetadata(db, {
       path: 'hello', title: 'Database title', summary: 'Database summary', tags: ['database'],
       createdAt: Date.UTC(2025, 0, 2), updatedAt: Date.UTC(2026, 1, 3),
     })
@@ -35,7 +35,7 @@ describe('listPostsFlat', () => {
     const hello = posts.find((post) => post.path === 'hello')!
     expect(hello).toMatchObject({
       title: 'Database title', summary: 'Database summary', tags: ['database'],
-      created: '2025-01-02', updated: '2026-02-03',
+      created: '2025-01-02', updated: '2026-02-03', documentId: saved.id,
     })
     expect(hello.size).toBeGreaterThan(0)
     db.close()

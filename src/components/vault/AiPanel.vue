@@ -163,6 +163,7 @@ const noteLinkContext = computed(() => {
   if (!bridge || !displayPath.value) return null
   return {
     paths: bridge.linkPaths(),
+    urls: bridge.linkUrls?.(),
     openLink: bridge.openLink,
   }
 })

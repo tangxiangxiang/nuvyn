@@ -303,7 +303,7 @@ describe('useCurrentNote — file-change bus', () => {
 })
 
 // Regression: the production router (src/router/index.ts) declares TWO
-// vault routes — 'vault' for the /note index and 'note-doc' for
+// vault routes — 'vault' for the /note index and 'note-path' for
 // /note/:pathMatch(.*)* — using the `pathMatch` splat param. The
 // composable was originally written assuming a single 'vault' route
 // with a `path` param (which is what the rest of this test file uses),
@@ -328,7 +328,7 @@ describe('useCurrentNote — production router config', () => {
         { path: '/note', name: 'note', component: { template: '<div/>' } },
         {
           path: '/note/:pathMatch(.*)*',
-          name: 'note-doc',
+          name: 'note-path',
           component: { template: '<div/>' },
         },
       ],
@@ -363,7 +363,7 @@ describe('useCurrentNote — production router config', () => {
     return { note: note!, wrap }
   }
 
-  it('reads path and content from /note/:pathMatch (note-doc route)', async () => {
+  it('reads path and content from /note/:pathMatch (note-path route)', async () => {
     const live = getLiveTabs()!
     live.value = [makeTab({ path: 'foo.md', raw: 'live content' })]
 

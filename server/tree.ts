@@ -191,13 +191,9 @@ export async function listPostsFlat(
       summary: isManagedDiary ? '' : metadata?.summary ?? fm.summary ?? '',
       size: stat.size,
       mtime: stat.mtimeMs,
+      ...(metadata ? { documentId: metadata.id } : {}),
       ...(isManagedDiary
-        ? {
-            mood: metadata?.mood ?? null,
-            ...(metadata
-              ? { documentId: metadata.id, metadataUpdatedAt: metadata.updatedAt }
-              : {}),
-          }
+        ? { mood: metadata?.mood ?? null, ...(metadata ? { metadataUpdatedAt: metadata.updatedAt } : {}) }
         : {}),
     })
   }

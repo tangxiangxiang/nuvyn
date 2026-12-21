@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch, watchEffect } from 'vue'
 import { NButton } from 'naive-ui'
 import { useRoute, useRouter } from 'vue-router'
+import { noteDocumentUrl } from './lib/note-route'
 import NavBar from './components/NavBar.vue'
 import AiPanel from './components/vault/AiPanel.vue'
 import GlobalSearchHost from './components/search/GlobalSearchHost.vue'
@@ -133,7 +134,8 @@ async function navigateToIntegrityReference(source: IntegrityIssue['source']): P
   setViewMode('edit')
   const intent = requestSearchReveal({ path: source.path, text: source.raw, integritySource: source })
   try {
-    const failure = await router.push({ name: 'note-path', params: { pathMatch: source.path.split('/') } })
+    const href = noteDocumentUrl(source.documentId)
+    const failure = await router.push(href ?? { name: 'note-path', params: { pathMatch: source.path.split('/') } })
     if (failure) consumeSearchReveal(intent.id)
   } catch {
     consumeSearchReveal(intent.id)
