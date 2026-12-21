@@ -300,7 +300,7 @@ watch([isLedgerRoute, () => auth.state.value, () => auth.user.value?.username ??
 }, { immediate: true, flush: 'sync' })
 const isWorkspaceChrome = computed(() => (
   auth.state.value === 'authenticated'
-  && (workspaceKind.value !== null || route.name === 'home')
+  && (workspaceKind.value !== null || route.meta.desktopHome === true)
   && chromeStyle.value === 'workspace'
 ))
 const isImmersive = computed(() => chromeStyle.value === 'immersive')

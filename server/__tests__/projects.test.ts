@@ -82,11 +82,11 @@ describe('Minimal Projects', () => {
     await writeFile(path.join(vault, old + '.md'), '# Note')
     saveDocumentMetadata(db, { id: note, path: old, title: 'Original' })
     for (let i = 0; i < 2; i++) expect((await call('PUT', ref('note', note))).status).toBe(204)
-    expect(await references()).toEqual([{ kind: 'note', id: note, title: 'Original' }])
+    expect(await references()).toEqual([{ kind: 'note', id: note, title: 'Original', updatedAt: expect.any(Number) }])
     expect(db.prepare('SELECT count(*) FROM project_references').pluck().get()).toBe(1)
     await rename(path.join(vault, old + '.md'), path.join(vault, moved + '.md'))
     moveDocumentMetadataReplacingDestination(db, old, moved)
-    expect(await references()).toEqual([{ kind: 'note', id: note, title: 'Original' }])
+    expect(await references()).toEqual([{ kind: 'note', id: note, title: 'Original', updatedAt: expect.any(Number) }])
     // A temporarily unobservable file never removes the persisted association.
     await rm(path.join(vault, moved + '.md'))
     expect(await references()).toEqual([])
@@ -98,7 +98,7 @@ describe('Minimal Projects', () => {
     expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
     deleteDocumentMetadata(db, moved)
     saveDocumentMetadata(db, { id: note, path: moved, title: 'Recovered same identity' })
-    expect(await references()).toEqual([{ kind: 'note', id: note, title: 'Recovered same identity' }])
+    expect(await references()).toEqual([{ kind: 'note', id: note, title: 'Recovered same identity', updatedAt: expect.any(Number) }])
     expect((await call('DELETE', ref('note', note))).status).toBe(204)
     expect(db.prepare('SELECT id FROM documents WHERE path=?').pluck().get(moved)).toBe(note)
   })
@@ -111,7 +111,7 @@ describe('Minimal Projects', () => {
     expect(await references()).toEqual([])
     expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
     db.prepare('UPDATE boards SET deleted_at=NULL, title=? WHERE id=?').run('Restored Board', board)
-    expect(await references()).toEqual([{ kind: 'board', id: board, title: 'Restored Board' }])
+    expect(await references()).toEqual([{ kind: 'board', id: board, title: 'Restored Board', updatedAt: 1, thumbnailAssetId: null }])
     db.prepare('DELETE FROM boards WHERE id=?').run(board)
     expect(db.prepare('SELECT * FROM project_references').all()).toEqual([])
   })
@@ -142,9 +142,9 @@ describe('Minimal Projects', () => {
     const privateRead = await call('GET', project + '/diary', undefined, capability)
     expect(privateRead.headers.get('cache-control')).toBe('no-store')
     expect((await privateRead.json()).references).toEqual(expect.arrayContaining([
-      { kind: 'event', id: event, title: 'Private event' },
-      { kind: 'todo', id: task, title: 'Private todo', completed: true },
-      { kind: 'todo-series', id: series, title: 'Private series' },
+      { kind: 'event', id: event, title: 'Private event', updatedAt: expect.any(Number), date, emoji: '🎯' },
+      { kind: 'todo', id: task, title: 'Private todo', completed: true, date, updatedAt: expect.any(Number) },
+      { kind: 'todo-series', id: series, title: 'Private series', updatedAt: expect.any(Number) },
     ]))
     for (const [method, endpoint] of [
       ['GET', project + '/diary'], ['GET', '/api/projects/' + randomUUID() + '/diary'],

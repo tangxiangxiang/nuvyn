@@ -16,4 +16,11 @@ export function isPrivateProjectReference(kind: ProjectReferenceKind): boolean {
 }
 export type Project = { id: string; name: string; description: string; pinned: boolean }
 export type ProjectReferenceKey = { kind: ProjectReferenceKind; id: string }
-export type ProjectReference = ProjectReferenceKey & { title: string; completed?: boolean }
+export type ProjectReference = ProjectReferenceKey & {
+  title: string
+  completed?: boolean
+  date?: string | null
+  emoji?: string
+  updatedAt?: number
+  thumbnailAssetId?: string | null
+}

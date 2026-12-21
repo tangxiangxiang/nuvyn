@@ -7,6 +7,7 @@ import {
   PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX, isPrivateProjectReference, isProjectReferenceKind, isProjectResourceId,
   type Project, type ProjectReference, type ProjectReferenceKey,
 } from '../../shared/projects.js'
+import { SqliteBoardRepository } from '../board/repository.js'
 import { withDiaryBodyOperation } from '../diaryAccess/guard.js'
 import { DiaryAccessServiceError, type DiaryBodyOperation } from '../diaryAccess/service.js'
 import { diaryLifeStore } from '../diaryLife.js'
@@ -18,7 +19,7 @@ import { metadataDb } from './shared.js'
 
 type Env = { Variables: { authUser: { id: number }; authSessionId: number } }
 type ProjectRow = Omit<Project, 'pinned'> & { pinned: number }
-type NoteRow = { path: string; title: string }
+type NoteRow = { path: string; title: string; updatedAt: number }
 type PublicRead = ProjectReference & { notePath?: string }
 const routes = new Hono<Env>()
 routes.use('*', async (c, next) => { c.header('Cache-Control', 'no-store'); await next() })
@@ -61,29 +62,29 @@ async function notePresent(path: string, signal: AbortSignal): Promise<boolean> 
 
 function readPublicTarget(db: Database, key: ProjectReferenceKey): PublicRead | null {
   if (key.kind === 'board') {
-    const row = db.prepare('SELECT title FROM boards WHERE id = ? AND deleted_at IS NULL').get(key.id) as { title: string } | undefined
-    return row ? { ...key, title: row.title } : null
+    const row = new SqliteBoardRepository(db).getBoardMetadata(key.id)
+    return row ? { ...key, title: row.title, updatedAt: row.updatedAt, thumbnailAssetId: row.thumbnailAssetId } : null
   }
   if (key.kind !== 'note') return null
-  const row = db.prepare('SELECT path, title FROM documents WHERE id = ?').get(key.id) as NoteRow | undefined
+  const row = db.prepare('SELECT path, title, updated_at AS updatedAt FROM documents WHERE id = ?').get(key.id) as NoteRow | undefined
   return row && isIntegrityNotePath(row.path) && !isPendingNoteImportPath(db, row.path)
-    ? { ...key, title: row.title, notePath: row.path } : null
+    ? { ...key, title: row.title, updatedAt: row.updatedAt, notePath: row.path } : null
 }
 
 function readPrivateTarget(db: Database, owner: number, op: DiaryBodyOperation, key: ProjectReferenceKey): ProjectReference | null {
   op.assertCurrent()
   if (key.kind === 'event') {
     const record = diaryLifeStore(db, owner, op).getEvent(key.id)
-    return record ? { ...key, title: record.title } : null
+    return record ? { ...key, title: record.title, updatedAt: record.updatedAt, date: record.startDate, emoji: record.emoji } : null
   }
   const tasks = diaryTaskStore(db, owner, op)
   if (key.kind === 'todo-series') {
     const record = tasks.getSeries(key.id)
-    return record ? { ...key, title: record.title } : null
+    return record ? { ...key, title: record.title, updatedAt: record.updatedAt } : null
   }
   if (key.kind === 'todo') {
     const record = tasks.getTask(key.id)
-    return record ? { ...key, title: record.title, completed: record.completedAt !== null } : null
+    return record ? { ...key, title: record.title, completed: record.completedAt !== null, date: record.dueDate, updatedAt: record.updatedAt } : null
   }
   return null
 }
@@ -159,14 +160,15 @@ routes.get('/:project', async c => {
     c.req.raw.signal.throwIfAborted()
     const target = readPublicTarget(db, key)
     if (!target) continue
-    const { notePath, ...item } = target
+    const { notePath } = target
     if (notePath && !await notePresent(notePath, c.req.raw.signal)) continue
     // Rename, trash, or unlink during the file check must not publish a stale row.
     const current = readPublicTarget(db, key)
     if (current?.notePath !== notePath || !current
       || !db.prepare('SELECT 1 FROM project_references WHERE project_id=? AND kind=? AND target_id=?')
         .get(id, key.kind, key.id)) continue
-    references.push({ ...item, title: current.title })
+    const { notePath: _currentPath, ...reference } = current
+    references.push(reference)
   }
   const updated = readProject(db, id)
   return updated ? c.json({ project: updated, references }) : notFound(c)

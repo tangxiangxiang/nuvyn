@@ -15,6 +15,8 @@ describe('safe internal auth redirects', () => {
     '/board',
     '/board/atlas',
     '/projects?create=1',
+    '/collections?create=1',
+    '/collection/723622ef-e8d5-4946-ba11-1090a2c40905?a=one%26two#refs',
     '/project/723622ef-e8d5-4946-ba11-1090a2c40905?a=one%26two#refs',
     '/bills',
     '/bills/transactions?period=month',
@@ -43,6 +45,7 @@ describe('safe internal auth redirects', () => {
     'https%253A%252F%252Fevil.example',
     '/note/%E0%A4%A',
     '/project/not-a-stable-id',
+    '/collection/not-a-stable-id',
     '/note/\u0000bad',
   ])('rejects %s', (value) => {
     expect(safeInternalRedirect(value)).toBe('/note')

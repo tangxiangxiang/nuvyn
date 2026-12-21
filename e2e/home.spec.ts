@@ -11,10 +11,10 @@ test.use({ locale: 'zh-CN', timezoneId: 'Asia/Shanghai', viewport: { width: 1440
 
 test('Home keeps project actions visible when no project is pinned', async ({ page }) => {
   await page.goto('/')
-  const projects = page.getByRole('region', { name: '项目', exact: true })
+  const projects = page.getByRole('region', { name: '集合', exact: true })
   await expect(projects.getByRole('list')).toHaveCount(0)
-  await expect(projects.getByRole('link', { name: '新建项目' })).toBeVisible()
-  await expect(projects.getByRole('link', { name: '全部项目' })).toBeVisible()
+  await expect(projects.getByRole('link', { name: '新建集合' })).toBeVisible()
+  await expect(projects.getByRole('link', { name: '全部集合' })).toBeVisible()
 })
 
 test('Home cat moves independently of yarn and stops safely on resize or reduced motion', async ({ page }) => {
@@ -132,7 +132,7 @@ test('Cat interactions interrupt each other without queued actions or escaped pr
   await expect(scene).toHaveAttribute('data-pose', 'static')
   await fish.click()
   const actor = await scene.elementHandle()
-  await page.getByRole('link', { name: '全部项目' }).click()
+  await page.getByRole('link', { name: '全部集合' }).click()
   await expect(scene).toHaveCount(0)
   expect(await actor!.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
 })
@@ -221,7 +221,7 @@ test('Home cat resumes after a motion failure and releases the moving track on S
     motion.pause()
     return motion
   }, undefined, { timeout: 8000 })
-  await page.getByRole('link', { name: '全部项目' }).click()
+  await page.getByRole('link', { name: '全部集合' }).click()
   await expect(scene).toHaveCount(0)
   expect(await walk.evaluate(animation => animation?.playState)).toBe('idle')
   await walk.dispose()
@@ -404,7 +404,7 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
   const futureTitle = '周末路线确认'
   const upcoming = page.getByRole('region', { name: '即将发生', exact: true })
   const recent = page.getByRole('region', { name: '最近访问', exact: true })
-  const projects = page.getByRole('region', { name: '项目', exact: true })
+  const projects = page.getByRole('region', { name: '集合', exact: true })
   const notePaths: string[] = []
   const projectIds: string[] = []
   let boardId: string | undefined

@@ -17,7 +17,7 @@ import { getCurrentLedgerBudget } from '../features/ledger/api'
 import { eventEmojiSource } from '../features/diary/eventEmoji'
 import HomeBudgetRing from '../features/home/HomeBudgetRing.vue'
 import HomeActivityCalendar from '../features/home/HomeActivityCalendar.vue'
-import HomeProjects from '../features/projects/HomeProjects.vue'
+import HomeCollections from '../features/projects/HomeCollections.vue'
 import HomeCat from '../features/home/HomeCat.vue'
 import { readHomeRecent } from '../features/home/recent'
 import '../features/home/homePanels.css'
@@ -168,7 +168,7 @@ function openActivityDate(date: string): void {
       <HomeCat />
     </header>
 
-    <HomeProjects />
+    <HomeCollections />
     <HomeActivityCalendar :today="today" @locate="openActivityDate" />
 
     <div class="home-overview">

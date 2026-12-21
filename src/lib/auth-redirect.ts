@@ -1,6 +1,6 @@
 import { PROJECT_ID_PATTERN } from '../../shared/projects'
 
-const projectDetailPath = new RegExp(`^/project/${PROJECT_ID_PATTERN}/?$`)
+const projectDetailPath = new RegExp(`^/(?:project|collection)/${PROJECT_ID_PATTERN}/?$`)
 const REDIRECT_FALLBACK = '/note'
 const REDIRECT_ORIGIN = 'http://nuvyn.internal'
 
@@ -54,7 +54,7 @@ export function safeInternalRedirect(value: unknown, fallback = REDIRECT_FALLBAC
   const isLedgerPath = url.pathname === '/ledger' || url.pathname.startsWith('/ledger/')
   const isBoardPath = url.pathname === '/board' || url.pathname.startsWith('/board/')
   const isLegacyBillsPath = url.pathname === '/bills' || url.pathname.startsWith('/bills/')
-  const isProjectPath = pathname === '/projects' || projectDetailPath.test(pathname)
+  const isProjectPath = (pathname === '/projects' || pathname === '/collections') || projectDetailPath.test(pathname)
   if (!isProjectPath && !isDiaryPath && !isNotePath && !isLedgerPath && !isBoardPath && !isLegacyBillsPath) return fallback
   return `${pathname}${url.search}${url.hash}` || fallback
 }

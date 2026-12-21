@@ -1,0 +1,617 @@
+<script setup lang="ts">
+import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { NButton, NIcon, NInput, NModal, NTooltip } from 'naive-ui'
+import {
+  ArrowLeft, Artboard, Calendar, ChevronRight, Database, ExternalLink, FileText,
+  Folder, LayoutGrid, Pin, PinnedOff, Plus, Square, SquareCheck, X,
+} from '@vicons/tabler'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import {
+  PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX, isPrivateProjectReference,
+  type Project, type ProjectReference,
+} from '../../shared/projects'
+import { DiaryAccessContextKey } from '../composables/diary/diaryAccessContext'
+import { subscribeDiaryTeardown } from '../composables/diary/useDiaryAccessSession'
+import { requestDiaryEventSearchOpen, requestDiaryTaskSearchOpen } from '../composables/diary/useDiarySearchNavigation'
+import { useConfirm } from '../composables/useConfirm'
+import { useI18n } from '../composables/useI18n'
+import { boardAssetUrl } from '../features/board/api'
+import { ProjectApiError, projectsApi } from '../features/projects/api'
+import { createProjectSearch, type ProjectPickerKind } from '../features/projects/search'
+
+const { t, locale } = useI18n()
+const { confirm } = useConfirm()
+const route = useRoute()
+const router = useRouter()
+const diary = inject(DiaryAccessContextKey)
+const unlocked = computed(() => diary?.session.isUnlocked.value === true)
+const diaryLocked = computed(() => diary?.session.statusResolved.value && diary.session.state.value === 'LOCKED')
+const epoch = () => diary?.session.epoch.value
+const id = computed(() => typeof route.params.projectId === 'string' ? route.params.projectId : null)
+const project = shallowRef<Project | null>(null)
+const projects = shallowRef<Project[]>([])
+const publicRows = shallowRef<ProjectReference[]>([])
+const diaryRows = shallowRef<ProjectReference[]>([])
+const loading = ref(true)
+const missing = ref(false)
+const failed = ref(false)
+let read: AbortController | undefined
+let privateRead: AbortController | undefined
+let mutation: AbortController | undefined
+let privateMutation: AbortController | undefined
+let disposed = false
+
+const editOpen = ref(false)
+const draftName = ref('')
+const draftDescription = ref('')
+const editing = ref(false)
+const busy = ref(false)
+const picker = ref(false)
+const kind = ref<ProjectPickerKind>('note')
+const query = ref('')
+const candidates = shallowRef<ProjectReference[]>([])
+const cursor = ref<string | null>(null)
+const searching = ref(false)
+const searchFailed = ref(false)
+let searchRequest: AbortController | undefined
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+const runSearch = createProjectSearch()
+const key = (row: ProjectReference) => row.kind + ':' + row.id
+const groupOrder = ['todo', 'note', 'event', 'board'] as const
+const modules = [
+  { id: 'note', label: 'note', icon: FileText },
+  { id: 'schedule', label: 'schedule', icon: Calendar },
+  { id: 'finance', label: 'finance', icon: Database },
+  { id: 'board', label: 'board', icon: LayoutGrid },
+] as const
+const tabs = [{ id: 'all', label: 'everything' }, ...modules] as const
+type Category = typeof tabs[number]['id']
+const category = ref<Category>('all')
+const rows = computed(() => [...publicRows.value, ...(unlocked.value ? diaryRows.value : [])])
+const groups = computed(() => groupOrder.map(kind => ({
+  kind,
+  label: kind === 'todo' ? 'todo_heading' : kind === 'event' ? 'schedule' : kind,
+  category: kind === 'todo' || kind === 'event' ? 'schedule' : kind,
+  rows: rows.value.filter(row => row.kind === kind || (kind === 'todo' && row.kind === 'todo-series'))
+    .sort((a, b) => Number(a.completed === true) - Number(b.completed === true)),
+})))
+const visibleGroups = computed(() => groups.value.filter(group =>
+  (group.category !== 'schedule' || unlocked.value) && (category.value === 'all' || group.category === category.value),
+))
+const counts = computed(() => ({
+  note: publicRows.value.filter(row => row.kind === 'note').length,
+  schedule: unlocked.value ? diaryRows.value.length : null,
+  finance: null,
+  board: publicRows.value.filter(row => row.kind === 'board').length,
+}))
+const recent = computed(() => rows.value.filter(row => row.updatedAt !== undefined)
+  .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || key(a).localeCompare(key(b))).slice(0, 5))
+const recentDateFormat = computed(() => new Intl.DateTimeFormat(locale.value === 'zh' ? 'zh-CN' : 'en', {
+  month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
+}))
+const failedThumbnails = shallowRef(new Set<string>())
+function markThumbnailFailed(assetId: string) {
+  failedThumbnails.value = new Set([...failedThumbnails.value, assetId])
+}
+function rowIcon(row: ProjectReference) {
+  if (row.kind === 'note') return FileText
+  if (row.kind === 'board') return LayoutGrid
+  if (row.kind === 'event') return Calendar
+  return row.completed ? SquareCheck : Square
+}
+const linked = computed(() => new Set(rows.value.map(key)))
+const shownCandidates = computed(() => isPrivateProjectReference(kind.value) && !unlocked.value
+  ? [] : candidates.value.filter(row => !linked.value.has(key(row))))
+const pickerKinds = computed(() => groupOrder.filter(value => unlocked.value || !isPrivateProjectReference(value)))
+
+function openEdit(existing?: Project) {
+  editing.value = !!existing
+  draftName.value = existing?.name ?? ''
+  draftDescription.value = existing?.description ?? ''
+  editOpen.value = true
+}
+
+async function load() {
+  read?.abort()
+  const active = new AbortController()
+  read = active
+  const identity = id.value
+  loading.value = true
+  failed.value = false
+  missing.value = false
+  try {
+    if (identity) {
+      const result = await projectsApi.detail(identity, active.signal)
+      if (active.signal.aborted || id.value !== identity) return
+      project.value = result.project
+      publicRows.value = result.references
+      void loadPrivate()
+    } else {
+      const result = await projectsApi.list(active.signal)
+      if (!active.signal.aborted && id.value === null) projects.value = result.projects
+    }
+  } catch (error) {
+    if (active.signal.aborted) return
+    missing.value = error instanceof ProjectApiError && error.status === 404
+    failed.value = !missing.value
+  } finally {
+    if (!active.signal.aborted) loading.value = false
+  }
+}
+
+async function loadPrivate() {
+  privateRead?.abort()
+  if (!unlocked.value || !id.value || !project.value || disposed) return
+  const active = new AbortController()
+  const identity = id.value
+  const generation = epoch()
+  privateRead = active
+  try {
+    const result = await projectsApi.diary(identity, active.signal)
+    if (!active.signal.aborted && id.value === identity && unlocked.value && generation === epoch()) {
+      diaryRows.value = result.references
+    }
+  } catch {
+    if (!active.signal.aborted && privateRead === active) diaryRows.value = []
+  }
+}
+
+function resetSearch() {
+  if (searchTimer !== undefined) clearTimeout(searchTimer)
+  searchTimer = undefined
+  searchRequest?.abort()
+  searchRequest = undefined
+  candidates.value = []
+  cursor.value = null
+  searching.value = false
+  searchFailed.value = false
+}
+function clearPrivate() {
+  privateRead?.abort()
+  privateRead = undefined
+  privateMutation?.abort()
+  privateMutation = undefined
+  diaryRows.value = []
+  if (isPrivateProjectReference(kind.value)) {
+    resetSearch()
+    query.value = ''
+    kind.value = 'note'
+    picker.value = false
+  }
+}
+const stopTeardown = subscribeDiaryTeardown(clearPrivate)
+watch([unlocked, epoch], ([allowed]) => {
+  clearPrivate()
+  if (allowed) void loadPrivate()
+}, { flush: 'sync' })
+
+watch(id, () => {
+  mutation?.abort()
+  mutation = undefined
+  busy.value = false
+  clearPrivate()
+  project.value = null
+  category.value = 'all'
+  failedThumbnails.value = new Set()
+  publicRows.value = []
+  picker.value = false
+  editOpen.value = false
+  void load()
+}, { immediate: true, flush: 'sync' })
+watch(() => [route.name, route.query.create], ([name, create]) => {
+  if (name !== 'collections' || create !== '1') return
+  openEdit()
+  void router.replace({ name: 'collections' })
+}, { immediate: true })
+onBeforeUnmount(() => {
+  disposed = true
+  read?.abort()
+  mutation?.abort()
+  clearPrivate()
+  resetSearch()
+  stopTeardown()
+})
+
+async function mutate(action: (signal: AbortSignal) => Promise<void>, privateAction = false) {
+  if (busy.value || (privateAction && !unlocked.value) || disposed) return
+  const active = new AbortController()
+  mutation = active
+  if (privateAction) privateMutation = active
+  busy.value = true
+  failed.value = false
+  try {
+    await action(active.signal)
+  } catch {
+    if (!active.signal.aborted) failed.value = true
+  } finally {
+    if (mutation === active) {
+      busy.value = false
+      mutation = undefined
+    }
+    if (privateMutation === active) privateMutation = undefined
+  }
+}
+
+function save() {
+  const previous = project.value
+  const fields = { name: draftName.value.trim(), description: draftDescription.value.trim(), pinned: previous?.pinned ?? false }
+  if (!fields.name) return
+  void mutate(async signal => {
+    if (editing.value && previous) {
+      const result = await projectsApi.update(previous.id, fields, signal)
+      if (!signal.aborted) project.value = result.project
+    } else {
+      const result = await projectsApi.create(fields, signal)
+      if (!signal.aborted) await router.push({ name: 'collection-detail', params: { projectId: result.project.id } })
+    }
+    if (!signal.aborted) editOpen.value = false
+  })
+}
+function togglePin() {
+  const current = project.value
+  if (!current) return
+  void mutate(async signal => {
+    const result = await projectsApi.update(current.id, { ...current, pinned: !current.pinned }, signal)
+    if (!signal.aborted) project.value = result.project
+  })
+}
+async function deleteProject() {
+  const current = project.value
+  if (!current || !(await confirm(t('collections.confirm_delete'))) || project.value?.id !== current.id) return
+  void mutate(async signal => {
+    await projectsApi.delete(current.id, signal)
+    if (!signal.aborted) await router.push({ name: 'collections' })
+  })
+}
+function editReference(row: ProjectReference, add: boolean) {
+  const projectId = id.value
+  if (!projectId) return
+  const privateAction = isPrivateProjectReference(row.kind)
+  void mutate(async signal => {
+    await projectsApi.reference(projectId, row, add, signal)
+    if (!signal.aborted) {
+      if (privateAction) await loadPrivate()
+      else await load()
+    }
+  }, privateAction)
+}
+
+async function search(append = false) {
+  const input = query.value.trim()
+  const type = kind.value
+  if (!picker.value || !input || (isPrivateProjectReference(type) && !unlocked.value)) return
+  const active = new AbortController()
+  const generation = epoch()
+  searchRequest?.abort()
+  searchRequest = active
+  searching.value = true
+  searchFailed.value = false
+  try {
+    const result = await runSearch(type, input, append ? cursor.value : null, active.signal)
+    if (active.signal.aborted || !picker.value || (isPrivateProjectReference(type) && (!unlocked.value || generation !== epoch()))) return
+    const next = new Map((append ? candidates.value : []).map(item => [key(item), item]))
+    for (const item of result.results) next.set(key(item), item)
+    candidates.value = [...next.values()]
+    cursor.value = result.cursor
+  } catch {
+    if (!active.signal.aborted) searchFailed.value = true
+  } finally {
+    if (searchRequest === active) searching.value = false
+  }
+}
+
+watch([picker, kind, query], () => {
+  resetSearch()
+  if (picker.value && query.value.trim()) {
+    searchTimer = setTimeout(() => { void search() }, 200)
+  }
+}, { flush: 'sync' })
+
+async function unlockForPicker() {
+  const identity = id.value
+  // The shared Diary dialog owns focus. Do not leave the picker (and its
+  // modal focus trap) mounted above it while the owner enters a password.
+  picker.value = false
+  await nextTick()
+  if (await diary?.requestAccess()) {
+    if (!disposed && id.value === identity) showPicker()
+  }
+}
+
+function showPicker(choice: ProjectPickerKind = 'note') {
+  query.value = ''
+  kind.value = unlocked.value || !isPrivateProjectReference(choice) ? choice : 'note'
+  picker.value = true
+}
+
+async function openDiary(row: ProjectReference) {
+  if (!unlocked.value) return
+  const generation = epoch()
+  if (await router.push({ name: 'diary' }).catch(() => true)) return
+  await nextTick()
+  if (route.name !== 'diary' || !unlocked.value || generation !== epoch()) return
+  if (row.kind === 'event') requestDiaryEventSearchOpen({ eventId: row.id, date: null })
+  else if (row.kind === 'todo-series') requestDiaryTaskSearchOpen({ seriesId: row.id, date: null })
+  else requestDiaryTaskSearchOpen({ taskId: row.id, date: null })
+}
+
+function sourceLocation(row: ProjectReference) {
+  return row.kind === 'note'
+    ? { name: 'note-editor', params: { noteId: row.id } }
+    : { name: 'board-editor', params: { boardId: row.id } }
+}
+</script>
+
+<template>
+  <article class="project-page">
+    <nav class="collection-crumbs" :aria-label="t('collections.title')">
+      <RouterLink class="project-back" :to="{ name: id ? 'collections' : 'home' }">
+        <NIcon :component="ArrowLeft" :size="18" aria-hidden="true" />
+        {{ t(id ? 'collections.title' : 'home.title') }}
+      </RouterLink>
+      <template v-if="project">
+        <NIcon :component="ChevronRight" :size="14" aria-hidden="true" />
+        <strong aria-current="page">{{ project.name }}</strong>
+      </template>
+    </nav>
+
+    <header v-if="!id" class="project-heading">
+      <h1>{{ t('collections.title') }}</h1>
+      <NButton size="small" secondary @click="openEdit()">{{ t('collections.create') }}</NButton>
+    </header>
+
+    <p v-if="missing" role="status">{{ t('collections.not_found') }}</p>
+    <p v-else-if="failed" role="status">{{ t('collections.failed') }}</p>
+    <p v-else-if="loading && !project" role="status">{{ t('collections.load') }}</p>
+
+    <template v-if="!id && !loading">
+      <ul v-if="projects.length" class="project-list">
+        <li v-for="item in projects" :key="item.id">
+          <RouterLink :to="{ name: 'collection-detail', params: { projectId: item.id } }">{{ item.name }}</RouterLink>
+        </li>
+      </ul>
+      <p v-else-if="!failed" class="project-muted">{{ t('collections.empty') }}</p>
+    </template>
+
+    <template v-if="project">
+      <header class="collection-header">
+        <span class="collection-emblem"><NIcon :component="Folder" :size="30" aria-hidden="true" /></span>
+        <div class="collection-title">
+          <h1>{{ project.name }}</h1>
+          <p v-if="project.description" class="project-description">{{ project.description }}</p>
+        </div>
+        <div class="collection-actions">
+          <NTooltip>
+            <template #trigger>
+              <NButton quaternary :disabled="busy" :aria-label="t(project.pinned ? 'collections.unpin' : 'collections.pin')"
+                :aria-pressed="project.pinned" @click="togglePin">
+                <NIcon :component="project.pinned ? PinnedOff : Pin" :size="22" aria-hidden="true" />
+              </NButton>
+            </template>
+            {{ t(project.pinned ? 'collections.unpin' : 'collections.pin') }}
+          </NTooltip>
+          <NButton type="primary" @click="showPicker()">
+            <template #icon><NIcon :component="Plus" aria-hidden="true" /></template>
+            {{ t('collections.add') }}
+          </NButton>
+        </div>
+      </header>
+
+      <nav class="collection-tabs" :aria-label="t('collections.sections')">
+        <button v-for="tab in tabs" :key="tab.id" type="button" :aria-pressed="category === tab.id" @click="category = tab.id">
+          <NIcon v-if="'icon' in tab" :component="tab.icon" :size="21" aria-hidden="true" />
+          {{ t(`collections.${tab.label}`) }}
+          <span v-if="tab.id !== 'all' && counts[tab.id] !== null" class="collection-count">{{ counts[tab.id] }}</span>
+        </button>
+      </nav>
+
+      <div class="collection-grid" :class="{ 'collection-grid--all': category === 'all' }">
+        <div class="collection-main">
+          <section v-for="group in visibleGroups" :key="group.kind" class="collection-panel" :data-project-group="group.kind"
+            :aria-labelledby="`collection-group-${group.kind}`">
+            <header class="collection-panel-heading">
+              <h2 :id="`collection-group-${group.kind}`">{{ t(`collections.${group.label}`) }}</h2>
+              <span v-if="group.rows.length" class="collection-count">{{ group.rows.length }}</span>
+              <NButton text class="collection-action-end" :aria-label="t('collections.add_to', { section: t(`collections.${group.label}`) })"
+                @click="showPicker(group.kind)">
+                <NIcon :component="Plus" :size="21" aria-hidden="true" />
+              </NButton>
+            </header>
+            <ul v-if="group.rows.length" class="collection-rows" :class="{ 'collection-boards': group.kind === 'board' }">
+              <li v-for="row in group.rows" :key="key(row)" class="collection-row">
+                <RouterLink v-if="row.kind === 'board'" class="collection-board" :to="sourceLocation(row)">
+                  <span class="collection-board-image" aria-hidden="true">
+                    <img v-if="row.thumbnailAssetId && !failedThumbnails.has(row.thumbnailAssetId)" :src="boardAssetUrl(row.thumbnailAssetId)"
+                      alt="" loading="lazy" @error="markThumbnailFailed(row.thumbnailAssetId)" />
+                    <NIcon v-else :component="Artboard" :size="25" />
+                  </span>
+                  <span class="collection-board-caption">
+                    <span class="collection-row-title">{{ row.title }}</span>
+                    <NIcon :component="ExternalLink" :size="17" aria-hidden="true" />
+                  </span>
+                </RouterLink>
+                <button v-else-if="isPrivateProjectReference(row.kind)" type="button" class="project-target collection-row-source" @click="openDiary(row)">
+                  <span v-if="row.emoji" class="collection-row-emoji" aria-hidden="true">{{ row.emoji }}</span>
+                  <NIcon v-else :component="rowIcon(row)" :size="20" aria-hidden="true" />
+                  <span v-if="row.completed" class="sr-only">{{ t('collections.completed') }}</span>
+                  <span class="collection-row-title" :class="{ 'collection-task-completed': row.completed }">{{ row.title }}</span>
+                  <time v-if="row.date" :datetime="row.date">{{ row.date.slice(5).replace('-', '/') }}</time>
+                </button>
+                <RouterLink v-else class="project-target collection-row-source" :to="sourceLocation(row)">
+                  <NIcon :component="FileText" :size="20" aria-hidden="true" />
+                  <span class="collection-row-title">{{ row.title }}</span>
+                </RouterLink>
+                <NButton size="tiny" quaternary class="collection-unlink" :disabled="busy"
+                  :aria-label="`${t('collections.unlink')}: ${row.title}`" @click="editReference(row, false)">
+                  <NIcon :component="X" :size="15" aria-hidden="true" />
+                </NButton>
+              </li>
+            </ul>
+            <p v-else class="project-muted collection-empty">{{ t('collections.no_content') }}</p>
+          </section>
+          <section v-if="category === 'schedule' && !unlocked" class="collection-panel">
+            <header class="collection-panel-heading"><h2>{{ t('collections.schedule') }}</h2></header>
+            <p class="project-muted collection-empty">{{ t('collections.no_content') }}</p>
+          </section>
+          <section v-if="category === 'finance'" class="collection-panel">
+            <header class="collection-panel-heading"><h2>{{ t('collections.linked_finance') }}</h2></header>
+            <p class="project-muted collection-empty">{{ t('collections.finance_pending') }}</p>
+          </section>
+        </div>
+
+        <aside v-if="category === 'all'" class="collection-side">
+          <section class="collection-panel" aria-labelledby="collection-overview">
+            <header class="collection-panel-heading"><h2 id="collection-overview">{{ t('collections.overview') }}</h2></header>
+            <dl class="collection-overview">
+              <div v-for="tab in modules" :key="tab.id">
+                <dt><NIcon :component="tab.icon" :size="21" aria-hidden="true" /><span>{{ t(`collections.${tab.label}`) }}</span></dt>
+                <dd>{{ counts[tab.id] ?? '—' }}</dd>
+              </div>
+            </dl>
+          </section>
+          <section class="collection-panel" aria-labelledby="collection-finances">
+            <header class="collection-panel-heading">
+              <h2 id="collection-finances">{{ t('collections.linked_finance') }}</h2>
+            </header>
+            <p class="project-muted collection-empty">{{ t('collections.finance_pending') }}</p>
+          </section>
+          <section class="collection-panel" aria-labelledby="collection-recent">
+            <header class="collection-panel-heading"><h2 id="collection-recent">{{ t('collections.recent') }}</h2></header>
+            <ul v-if="recent.length" class="collection-rows">
+              <li v-for="row in recent" :key="key(row)" class="collection-row">
+                <component :is="isPrivateProjectReference(row.kind) ? 'button' : RouterLink" class="project-target collection-row-source"
+                  v-bind="isPrivateProjectReference(row.kind) ? { type: 'button' } : { to: sourceLocation(row) }"
+                  @click="isPrivateProjectReference(row.kind) && openDiary(row)">
+                  <NIcon :component="rowIcon(row)" :size="19" aria-hidden="true" />
+                  <span class="collection-row-title">{{ row.title }}</span>
+                  <time v-if="row.updatedAt !== undefined" :datetime="new Date(row.updatedAt).toISOString()">{{ recentDateFormat.format(row.updatedAt) }}</time>
+                </component>
+              </li>
+            </ul>
+            <p v-else class="project-muted collection-empty">{{ t('collections.no_content') }}</p>
+          </section>
+        </aside>
+      </div>
+      <footer class="collection-footer">
+        <NButton size="small" quaternary :disabled="busy" @click="openEdit(project)">{{ t('collections.edit') }}</NButton>
+        <NButton size="small" type="error" quaternary :disabled="busy" @click="deleteProject">{{ t('collections.remove') }}</NButton>
+      </footer>
+    </template>
+
+    <NModal v-model:show="editOpen" preset="card" class="project-dialog" :title="t(editing ? 'collections.edit' : 'collections.create')">
+      <form class="project-form" @submit.prevent="save">
+        <label>
+          {{ t('collections.name') }}
+          <NInput v-model:value="draftName" :maxlength="PROJECT_NAME_MAX" :input-props="{ 'aria-label': t('collections.name') }" autofocus />
+        </label>
+        <label>
+          {{ t('collections.description') }}
+          <NInput v-model:value="draftDescription" type="textarea" :maxlength="PROJECT_DESCRIPTION_MAX" :input-props="{ 'aria-label': t('collections.description') }" />
+        </label>
+        <p v-if="failed" role="status">{{ t('collections.failed') }}</p>
+        <div class="project-form-actions">
+          <NButton @click="editOpen = false">{{ t('collections.cancel') }}</NButton>
+          <NButton type="primary" attr-type="submit" :disabled="!draftName.trim() || busy" :loading="busy">{{ t('collections.save') }}</NButton>
+        </div>
+      </form>
+    </NModal>
+
+    <NModal v-model:show="picker" preset="card" class="project-dialog" :title="t('collections.add')">
+      <div class="project-picker-kinds">
+        <NButton v-for="choice in pickerKinds" :key="choice" size="small" :secondary="kind === choice" :quaternary="kind !== choice"
+          :aria-pressed="kind === choice" @click="kind = choice; query = ''">{{ t(`collections.${choice}`) }}</NButton>
+        <NButton v-if="diaryLocked" size="small" text @click="unlockForPicker">{{ t('home.unlock_diary') }}</NButton>
+      </div>
+      <NInput v-model:value="query" :maxlength="120" :placeholder="t('collections.search')" :input-props="{ 'aria-label': t('collections.search') }" />
+      <p v-if="searchFailed || failed" role="status">{{ t('collections.failed') }}</p>
+      <p v-else-if="query.trim() && !searching && !shownCandidates.length && !cursor" class="project-muted">{{ t('collections.no_results') }}</p>
+      <ul v-if="shownCandidates.length" class="project-picker-results">
+        <li v-for="row in shownCandidates" :key="key(row)">
+          <NButton text :disabled="busy" @click="editReference(row, true)">{{ row.title }}</NButton>
+        </li>
+      </ul>
+      <NButton v-if="cursor" text size="small" :loading="searching" @click="search(true)">{{ t('collections.more') }}</NButton>
+    </NModal>
+  </article>
+</template>
+
+<style scoped>
+.project-page { max-width: 1540px; margin-inline: auto; padding: 20px clamp(24px, 5.25vw, 84px) 30px; }
+.collection-crumbs, .project-back { display: flex; align-items: center; gap: 12px; }
+.collection-crumbs { min-height: 26px; font-size: .92rem; }
+.collection-crumbs strong { min-width: 0; overflow: hidden; color: var(--text-h); text-overflow: ellipsis; white-space: nowrap; }
+.project-back { color: var(--text); text-decoration: none; white-space: nowrap; }
+.project-back:hover, .project-list a:hover { color: var(--accent); }
+.project-heading { margin: 18px 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.project-heading h1, .collection-title h1 { margin: 0; color: var(--text-h); font-size: 2rem; line-height: 1.15; overflow-wrap: anywhere; }
+.collection-header { display: flex; align-items: center; gap: 16px; margin-block: 22px 14px; }
+.collection-title { min-width: 0; }
+.collection-emblem { display: grid; place-items: center; width: 66px; height: 66px; flex: none; border: 1px solid var(--border); border-radius: 50%; color: var(--text-h); }
+.project-description { margin: 5px 0 0; color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.collection-actions { display: flex; align-items: center; gap: 10px; margin-inline-start: auto; flex: none; }
+.collection-tabs { display: flex; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+.collection-tabs button {
+  display: flex; justify-content: center; align-items: center; gap: 9px; padding: 13px clamp(12px, 2.2vw, 34px); min-width: 0;
+  color: var(--text-muted); background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px;
+  font: inherit; white-space: nowrap; cursor: pointer;
+}
+.collection-tabs button:hover { color: var(--text-h); }
+.collection-tabs button[aria-pressed='true'] { color: var(--text-h); font-weight: 700; border-bottom-color: currentColor; }
+.collection-grid { display: grid; gap: 16px; align-items: stretch; }
+.collection-grid--all { grid-template-columns: minmax(0, 64fr) minmax(0, 36fr); }
+.collection-main, .collection-side { display: grid; min-width: 0; gap: 14px; grid-auto-rows: max-content; }
+
+.collection-grid--all .collection-main { display: flex; flex-direction: column; }
+.collection-grid--all .collection-main > :last-child { flex: 1; }
+.collection-side { grid-template-rows: auto auto 1fr; }
+.collection-panel { box-sizing: border-box; min-width: 0; border: 1px solid var(--border); background: var(--bg); border-radius: 12px; padding: 12px clamp(12px, 1.55vw, 22px) 14px; }
+.collection-panel-heading { display: flex; align-items: center; gap: 11px; min-height: 29px; margin-bottom: 4px; }
+.collection-panel-heading h2 { color: var(--text-h); font-size: 1.17rem; margin: 0; line-height: 1.3; }
+.collection-count, .collection-row time, .collection-overview dd { font-variant-numeric: tabular-nums; }
+.collection-count, .project-muted, .collection-row time { color: var(--text-muted); }
+.collection-action-end { margin-inline-start: auto; min-width: 26px; min-height: 26px; }
+.collection-empty { font-size: .88rem; margin: 9px 0 2px; }
+.collection-rows, .project-list, .project-picker-results { padding: 0; margin: 0; list-style: none; }
+.collection-row { position: relative; min-width: 0; display: flex; align-items: stretch; border-bottom: 1px solid var(--border); }
+.collection-row:last-child { border-bottom: 0; }
+.project-target, .project-list a, .collection-board { color: var(--text); background: none; border: 0; font: inherit; text-decoration: none; text-align: start; }
+.project-target { cursor: pointer; }
+.collection-row-source { display: flex; flex: 1; width: 100%; min-width: 0; gap: 10px; align-items: center; min-height: 42px; padding: 5px 4px; }
+.collection-row-source > .n-icon, .collection-row-emoji { width: 20px; flex: none; text-align: center; }
+.collection-row-source:hover, .collection-board:hover { color: var(--accent); }
+.collection-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.collection-row time { margin-inline-start: auto; flex: none; white-space: nowrap; font-size: .8rem; }
+.collection-task-completed { text-decoration: line-through; color: var(--text-muted); }
+.collection-unlink { width: 24px; align-self: center; color: var(--text-muted); opacity: 0; }
+.collection-row:hover .collection-unlink, .collection-row:focus-within .collection-unlink { opacity: 1; }
+.collection-boards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding-top: 4px; }
+.collection-boards .collection-row { border: 1px solid var(--border); border-radius: 9px; }
+.collection-board { display: block; flex: 1; min-width: 0; }
+.collection-board-image { display: grid; place-items: center; background: var(--bg-soft); border-radius: 8px 8px 0 0; height: clamp(72px, 6.8vw, 104px); color: var(--text-muted); overflow: hidden; }
+.collection-board-image img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.collection-board-caption { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border); min-height: 36px; padding-inline: 10px; }
+.collection-board-caption .n-icon { flex: none; }
+.collection-boards .collection-unlink { position: absolute; top: 4px; right: 4px; background: var(--bg); }
+.collection-overview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 12px 0 0; }
+.collection-overview div { display: grid; grid-template-rows: 24px auto auto; justify-items: center; align-items: center; min-width: 0; row-gap: 3px; text-align: center; }
+.collection-overview div + div { border-inline-start: 1px solid var(--border); }
+.collection-overview dt { display: contents; color: var(--text-muted); font-size: .78rem; }
+.collection-overview dt span { grid-row: 3; }
+.collection-overview dt .n-icon { grid-row: 1; color: var(--text-h); }
+.collection-overview dd { grid-row: 2; margin: 0; color: var(--text-h); font-weight: 700; font-size: 1.1rem; }
+.collection-footer { margin-top: 10px; display: flex; justify-content: end; gap: 5px; }
+.project-list li { border-top: 1px solid var(--border); padding: 10px 0; }
+.project-picker-kinds { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+@media (max-width: 850px) {
+  .collection-grid--all { grid-template-columns: minmax(0, 61fr) minmax(0, 39fr); gap: 10px; }
+  .collection-panel { padding-inline: 10px; }
+  .collection-row-source { gap: 6px; }
+}
+.project-dialog { width: min(480px, calc(100vw - 32px)); }
+.project-form { display: grid; gap: 12px; }
+.project-form label { display: grid; gap: 4px; }
+.project-form-actions { display: flex; justify-content: end; gap: 8px; }
+.project-picker-results { padding: 8px 0; max-height: min(48vh, 360px); overflow-y: auto; scrollbar-width: none; }
+.project-picker-results li { padding: 5px 0; }
+.project-picker-results :deep(.n-button__content) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
+</style>
