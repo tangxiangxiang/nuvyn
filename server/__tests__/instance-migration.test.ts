@@ -9,6 +9,7 @@ import { INSTANCE_GENERATION_SETTING } from '../auth/instanceGeneration.js'
 import { buildFolderBundle } from '../../src/lib/markdownBundle'
 import { inspectFolderBundle } from '../folderBundleInventory.js'
 import { readMarkdownResource } from '../markdownResources.js'
+import { analyzeDirectMarkdownReferences } from '../../shared/markdown/markdownDependencies.js'
 import { planNoteBundle } from '../noteBundlePlan.js'
 import { executeNoteBundle } from '../noteImportTransaction.js'
 import { readBundleEntries } from '../noteBundleOwnership.js'
@@ -239,6 +240,7 @@ describe('Instance Migration Phase 1A', () => {
       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="${i + 1}" cy="12" r="1"/></svg>`)))
     await writeFile(path.join(author, project, 'guide.md'), names.slice(0, 14).map(name => `![Example](./assets/${name})`).join('\n\n'))
     const db = new Database(f.filename)
+    let originalBundle: Uint8Array
     try {
       db.exec(`INSERT INTO users(id,username,username_normalized,password_hash,created_at,updated_at) VALUES(1,'owner','owner','fixture',1,1);
         INSERT INTO auth_instance VALUES(1,1,1,1)`)
@@ -253,6 +255,7 @@ describe('Instance Migration Phase 1A', () => {
         async board() { throw Error('unexpected board') },
       }, signal)
       await mkdir(path.join(f.source.vault, 'archive/example'))
+      originalBundle = archive.zip
       const plan = await planNoteBundle(f.source.vault, db, 'archive/example', 'keep-both', archive.zip, randomUUID(), [], signal)
       await executeNoteBundle(f.source.vault, db, plan, 'bundle-storage', 1, Date.now() + 45_000)
       const registered = readBundleEntries(db, SCHEMA_VERSION)
@@ -351,6 +354,117 @@ describe('Instance Migration Phase 1A', () => {
         const rendered = await readMarkdownResource('image', relative, signal, stagedVault, async () => null)
         expect(rendered.kind === 'image' && rendered.contentType).toBe('image/svg+xml')
       }
+      // The genuine import registry remains the authority when a Note loses
+      // its origin. Conversely, a restored export is not proof of ownership
+      // for a legacy file whose per-entry record was never written.
+      const restored = {
+        checkout, vault: await realpath(stagedVault),
+        data: await realpath(path.join(staged.directory, 'data')),
+      }
+      const lost = names.slice(0, 2).map(name => project + '/assets/' + name)
+      const db = new Database(path.join(restored.data, 'nuvyn.db'))
+      try {
+        expect(db.prepare('UPDATE documents SET note_bundle_origin = NULL WHERE path = ?')
+          .run(project + '/guide').changes).toBe(1)
+        expect(await reconcileLegacyBundleOwnership(db, restored.vault, signal)).toBe(0)
+        expect(readBundleEntries(db, SCHEMA_VERSION).filter(entry => entry.kind === 'project-image')).toHaveLength(15)
+        expect((await planInPlaceReset(restored, signal)).vault.entries.filter(entry => entry.name.endsWith('.svg'))).toHaveLength(15)
+
+        // Remove only the evidence that a pre-registry import would lack.
+        // The saved Note references both, and the archive, staged files, and
+        // original importer-generated SHA-256 values still agree exactly.
+        const remove = db.prepare('DELETE FROM note_bundle_entries WHERE path = ?')
+        for (const relative of lost) expect(remove.run(relative).changes).toBe(1)
+        const duplicate = project + '/assets/copied.svg'
+        const registeredImage = await readFile(path.join(restored.vault, project, 'assets', names[2]!))
+        await writeFile(path.join(restored.vault, duplicate), registeredImage)
+        await writeFile(path.join(restored.vault, project, 'guide.md'), raw + '\n\n![Copied](./assets/copied.svg)\n')
+        for (let startup = 0; startup < 2; startup++) {
+          expect(await reconcileLegacyBundleOwnership(db, restored.vault, signal)).toBe(0)
+        }
+        expect(readBundleEntries(db, SCHEMA_VERSION).filter(entry => entry.kind === 'project-image')).toHaveLength(13)
+        await expect(planInPlaceReset(restored, signal)).rejects.toMatchObject({
+          code: 'reset-storage-unrecognized-entry', count: 3,
+          paths: [...lost, duplicate].sort().map(relative => ({ store: 'vault', path: relative })),
+        })
+        expect(await readFile(path.join(restored.vault, duplicate))).toEqual(registeredImage)
+      } finally { db.close() }
+      const legacyOutput = f.output + '.legacy.nuvyn'
+      const legacyWorkspace = path.join(checkout, 'legacy-export')
+      await mkdir(legacyWorkspace, { mode: 0o700 })
+      await exportPackage({ ...f, source: { ...f.source, ...restored }, workspace: legacyWorkspace,
+        output: legacyOutput, password, signal })
+      const legacyPackage = await verifyPackage(legacyOutput, legacyWorkspace, password, signal)
+      for (const relative of [...lost, project + '/assets/copied.svg']) {
+        const bytes = await readFile(path.join(restored.vault, relative))
+        expect(legacyPackage.entries).toContainEqual({
+          kind: 'file', name: 'vault/' + relative, size: bytes.length, sha256: sha(bytes),
+        })
+      }
+
+      // Isolated operator repair: independently supply the actual original
+      // archive, not an export of the affected instance. Re-run the real
+      // import planner to derive the normalized destination bytes, and tie
+      // them to the existing project registrations and current saved Note.
+      // Do not give startup or reset a new rule for unrecognized files.
+      await rm(path.join(restored.vault, project, 'assets/copied.svg'))
+      await writeFile(path.join(restored.vault, project, 'guide.md'), raw)
+      const evidenceVault = path.join(checkout, 'repair-evidence')
+      await mkdir(path.join(evidenceVault, 'archive/example'), { recursive: true, mode: 0o700 })
+      const repairedDb = new Database(path.join(restored.data, 'nuvyn.db'))
+      try {
+        const evidenceDb = new Database(':memory:')
+        let evidence
+        try {
+          applyMigrations(evidenceDb)
+          evidence = await planNoteBundle(evidenceVault, evidenceDb, 'archive/example',
+            'keep-both', originalBundle!, randomUUID(), [], signal)
+        } finally { evidenceDb.close() }
+        expect(evidence.preview.projectFolder).toBe(project)
+        const entries = [...evidence.results.values()].filter(entry => entry.kinds.has('image'))
+        expect(entries).toHaveLength(15)
+        const saved = readBundleEntries(repairedDb, SCHEMA_VERSION, project).filter(entry => entry.kind === 'project-image')
+        const group = new Set(saved.map(entry => entry.importId))
+        expect(group.size).toBe(1)
+        const importId = [...group][0]!
+        const current = analyzeDirectMarkdownReferences(raw, project + '/guide')
+        expect(current.unmapped).toBe(false)
+        const pending = []
+        for (const entry of entries) {
+          const hash = sha(Buffer.from(entry.bytes))
+          const bytes = await readFile(path.join(restored.vault, entry.path))
+          expect(sha(bytes)).toBe(hash)
+          const previous = saved.find(row => row.name === entry.path)
+          if (previous) {
+            expect(previous).toMatchObject({ sha256: hash, size: bytes.length })
+          } else {
+            expect(current.references.some(reference => reference.kind === 'image'
+              && reference.target === entry.path && reference.rewrite)).toBe(true)
+            pending.push({ path: entry.path, size: bytes.length, hash })
+          }
+        }
+        expect(pending.map(entry => entry.path).sort()).toEqual(lost)
+        const backup = path.join(checkout, 'before-legacy-registration-repair.db')
+        await repairedDb.backup(backup)
+        const backupDb = new Database(backup, { readonly: true, fileMustExist: true })
+        try {
+          expect(backupDb.pragma('quick_check', { simple: true })).toBe('ok')
+          expect(readBundleEntries(backupDb, SCHEMA_VERSION, project).filter(entry => entry.kind === 'project-image')).toHaveLength(13)
+        } finally { backupDb.close() }
+        const insert = repairedDb.prepare(`INSERT INTO note_bundle_entries VALUES (?, ?, 'project-image', ?, ?)
+          ON CONFLICT(path) DO NOTHING`)
+        const apply = repairedDb.transaction(() => pending.reduce((count, entry) =>
+          count + insert.run(entry.path, importId, entry.size, entry.hash).changes, 0))
+        expect(apply.immediate()).toBe(2)
+        expect(apply.immediate()).toBe(0)
+        expect(await readFile(path.join(restored.vault, project, 'guide.md'), 'utf8')).toBe(raw)
+        for (const entry of entries) expect(await readFile(path.join(restored.vault, entry.path))).toEqual(Buffer.from(entry.bytes))
+        expect(repairedDb.prepare('SELECT note_bundle_origin FROM documents WHERE path = ?')
+          .pluck().get(project + '/guide')).toBeNull()
+        expect((await scanDataIntegrity({ db: repairedDb, ...restored, signal })).issues
+          .filter(issue => issue.code.startsWith('note-bundle-entry-'))).toEqual([])
+      } finally { repairedDb.close() }
+      expect((await planInPlaceReset(restored, signal)).vault.entries.filter(entry => entry.name.endsWith('.svg'))).toHaveLength(15)
     } finally { await rm(path.dirname(staged.directory), { recursive: true, force: true }) }
 
     const broken = path.join(f.source.vault, project, 'assets', names[0]!)
