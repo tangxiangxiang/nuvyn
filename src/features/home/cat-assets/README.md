@@ -10,7 +10,15 @@ baked-in yarn so the independent ball can be handed off without duplication.
 
 Walk and run alternate their original poses with short, offline lower-leg
 recovery variants; the supplied sheet is not a continuous animation.
-Petting uses the closed-eye stretch, and feeding uses a gentle nod of the
-plain crouch pose rather than the cat with yarn in its mouth. Faces and tails
-are not rigged separately. The fish and wand remain independent line-art props.
-No art-processing library runs in the browser.
+The 96×48 CSS pixel slots include transparent margins. Local CSS layers reuse
+the same slot for the idle tail, alternating hind paws and closed-eye nuzzle.
+The fish and wand are independent line-art props anchored to the crouching
+muzzle and extended paw. The independent ball is 13px across including padding
+to match the 10–12px visible yarn in the baked poses. Sleep and computing
+include yarn in the original art and are used only when the ball is nearby.
+
+Rebuild with `python scripts/home-cat-sprites.py SOURCE.png OUTPUT_DIR` using
+the exact original above and Pillow, NumPy and SciPy. A clipboard copy or
+re-encoded PNG may look identical but fail the source hash check. Keep that
+check intact. The atlas and manifest are sufficient for playback. No
+art-processing library runs in the browser.

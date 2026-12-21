@@ -137,6 +137,157 @@ test('Cat interactions interrupt each other without queued actions or escaped pr
   expect(await actor!.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
 })
 
+test('Home cat keeps only the last interaction and cancels it on resize or hide', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/')
+  const scene = page.locator('.home-cat')
+  const controls = page.locator('.cat-controls')
+  const active = controls.locator('button[data-active="true"]')
+  await expect(scene).toHaveAttribute('data-pose', 'idle')
+
+  // Retire several actions in the same task, before any abort continuations can run.
+  await controls.evaluate(el => {
+    const buttons = el.querySelectorAll('button')
+    for (let i = 0; i < 8; i++) buttons.forEach(button => button.click())
+  })
+  await expect(active).toHaveAttribute('aria-label', '逗猫棒')
+  await expect(scene).toHaveAttribute('data-pose', 'pounce')
+  await expect(scene).toHaveAttribute('data-prop', 'wand')
+
+  // Read after ResizeObserver delivery, while an uncancelled tease would still be running.
+  expect(await scene.evaluate(async el => {
+    el.style.flex = '0 0 68px'
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    return el.hasAttribute('data-prop')
+  })).toBe(false)
+  await expect(active).toHaveCount(0)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(scene).toHaveAttribute('data-pose', 'static')
+  await controls.getByRole('button', { name: '喂食' }).click()
+  await expect(scene).toHaveAttribute('data-prop', 'fish')
+  expect(await scene.evaluate(el => {
+    const lane = el.getBoundingClientRect()
+    return lane.width === 68 && el.getAnimations({ subtree: true }).length === 0 &&
+      [...el.children].every(child => {
+        const rect = child.getBoundingClientRect()
+        return rect.left >= lane.left - .5 && rect.right <= lane.right + .5 &&
+          rect.top >= lane.top - .5 && rect.bottom <= lane.bottom + .5
+      })
+  })).toBe(true)
+
+  expect(await scene.evaluate(el => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    return el.hasAttribute('data-prop')
+  })).toBe(false)
+  await expect(active).toHaveCount(0)
+  await scene.evaluate(el => el.style.removeProperty('flex'))
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await expect(scene).toHaveAttribute('data-pose', 'static')
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, 'hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect(scene).toHaveAttribute('data-pose', 'idle')
+  expect(errors).toEqual([])
+})
+
+test('Home cat resumes after a motion failure and releases the moving track on SPA navigation', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.addInitScript(() => { Math.random = () => .55 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/')
+  const scene = page.locator('.home-cat')
+  const track = scene.locator('.cat-track')
+  await expect(scene).toHaveAttribute('data-pose', 'idle')
+  await track.evaluate(el => {
+    el.animate = () => {
+      Reflect.deleteProperty(el, 'animate')
+      throw new Error('Injected cat motion failure')
+    }
+  })
+  await page.getByRole('button', { name: '喂食' }).click()
+  await expect.poll(() => track.evaluate(el => Object.hasOwn(el, 'animate'))).toBe(false)
+  await expect(scene).toHaveAttribute('data-pose', 'idle')
+  await expect(scene).not.toHaveAttribute('data-prop')
+
+  // Hold the next walk open so natural completion cannot mask missing cleanup.
+  const walk = await page.waitForFunction(() => {
+    const motion = document.querySelector('.home-cat[data-pose="walk"] .cat-track')?.getAnimations()[0]
+    if (!motion) return
+    motion.pause()
+    return motion
+  }, undefined, { timeout: 8000 })
+  await page.getByRole('link', { name: '全部项目' }).click()
+  await expect(scene).toHaveCount(0)
+  expect(await walk.evaluate(animation => animation?.playState)).toBe('idle')
+  await walk.dispose()
+  await page.getByRole('button', { name: 'Nuvyn 首页', exact: true }).click()
+  await expect(scene).toHaveAttribute('data-pose', 'idle')
+  await expect(scene).toHaveAttribute('data-pose', 'walk', { timeout: 7000 })
+  expect(await track.evaluate(el => el.getAnimations().length)).toBe(1)
+  expect(errors).toEqual([])
+})
+
+for (const [kind, seed] of [['chase', .45], ['roll', .7], ['carry', .96]] as const) {
+  test(`Home cat makes contact before ${kind} and releases a single ball on interruption`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await page.goto('/')
+    const stage = page.locator('.home-cat')
+    await expect(stage).toHaveAttribute('data-pose', 'idle')
+    const original = await stage.locator('.cat-ball-track').boundingBox()
+    // The action and its variant are drawn in the same turn after initial idle.
+    await page.evaluate(variant => {
+      let second = false
+      Math.random = () => {
+        if (second) return variant
+        second = true
+        queueMicrotask(() => { second = false })
+        return .8
+      }
+    }, seed)
+
+    const first = kind === 'chase' ? 'yarn-tap' : `yarn-${kind}`
+    await page.waitForFunction(name => document.querySelector('.home-cat')?.getAttribute('data-pose') === name,
+      first, { timeout: 9500 })
+    await expect(stage.locator('.cat-ball')).toBeHidden()
+    if (kind === 'chase') {
+      const together = await page.waitForFunction(() => {
+        const el = document.querySelector('.home-cat[data-pose="run"]')
+        const ball = el?.querySelector('.cat-ball-track')
+        if (ball?.getAnimations().length && el?.querySelector('.cat-track')?.getAnimations().length) {
+          return ball.getBoundingClientRect().x
+        }
+      }, undefined, { timeout: 2500 })
+      expect(await together.jsonValue()).toBeGreaterThan(original!.x)
+      await page.waitForFunction(() => document.querySelector('.home-cat[data-pose="yarn-chase"]'))
+    }
+
+    const result = await stage.evaluate(el => {
+      const actor = el.querySelector('.cat-track')!.getBoundingClientRect()
+      const [x, y] = getComputedStyle(el).getPropertyValue('--cat-pivot').split(' ').map(parseFloat)
+      const expected = el.getAttribute('data-facing') === 'right' ? actor.left + x! : actor.right - x!
+      el.nextElementSibling!.querySelector('button')!.click()
+      const ball = el.querySelector('.cat-ball')!.getBoundingClientRect()
+      return {
+        dx: Math.abs(ball.left + ball.width / 2 - expected),
+        dy: Math.abs(ball.top + ball.height / 2 - actor.top - y!),
+        actorShift: el.querySelector('.cat-track')!.getBoundingClientRect().left - actor.left,
+      }
+    })
+    expect(result.dx).toBeLessThan(1)
+    expect(result.dy).toBeLessThan(1)
+    expect(result.actorShift).toBeCloseTo(0, 1)
+    await expect(stage.locator('.cat-ball')).toBeVisible()
+    await expect(stage).toHaveAttribute('data-pose', 'petting')
+    await expect(stage).toHaveAttribute('data-pose', 'idle')
+    expect(await stage.locator('.cat-ball-track').evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
+  })
+}
+
 test('Sprite yarn poses use the embedded ball without painting a second copy', async ({ page }) => {
   await page.addInitScript(() => { Math.random = () => .83 })
   await page.emulateMedia({ reducedMotion: 'no-preference' })

@@ -1,0 +1,202 @@
+import { clampCatPosition, planStride, spriteFor, yarnAnchor, type CatDirection, type CatPose, type YarnPose } from './homeCatBehavior'
+
+export interface CatElements {
+  stage: HTMLElement
+  cat: HTMLElement
+  yarn: HTMLElement
+  yarnArt: HTMLElement
+  prop: HTMLElement
+}
+
+export function pause(ms: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', abort)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', abort, { once: true })
+  })
+}
+
+function offset(element: HTMLElement, axis: 'm41' | 'm42' = 'm41') {
+  const transform = getComputedStyle(element).transform
+  return transform === 'none' ? 0 : new DOMMatrixReadOnly(transform)[axis]
+}
+
+function atlasPosition(frame: { column: number; row: number }) {
+  return `${-frame.column * 96}px ${-frame.row * 48}px`
+}
+
+const translate = (x: number) => `translateX(${x}px)`
+const ground = 48
+const yarnRadius = 6.5
+
+/** All native motion is owned by the same signal as its choreography.
+ * Snapshot the in-flight position synchronously, before the next owner starts. */
+async function animate(element: HTMLElement, frames: Keyframe[], duration: number, signal: AbortSignal,
+  easing: string, freeze?: () => void) {
+  signal.throwIfAborted()
+  const animation = element.animate(frames, { duration, easing, fill: 'both' })
+  const cancel = () => {
+    try { freeze?.() } finally { animation.cancel() }
+  }
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    await animation.finished
+    signal.throwIfAborted()
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    animation.cancel()
+  }
+}
+
+export function createCatMotion({ stage, cat, prop, yarn, yarnArt }: CatElements) {
+  let direction: CatDirection = 1
+  let width = 0
+  let embedded: YarnPose | undefined
+  let altitude = 0
+  const limit = (el: HTMLElement) => Math.max(0, width - el.offsetWidth)
+  const place = (el: HTMLElement, x: number) => { el.style.transform = translate(clampCatPosition(x, limit(el))) }
+
+  function resize(initial = false) {
+    width = stage.clientWidth
+    stage.style.setProperty('--cat-scale', String(Math.min(1, width / 96)))
+    place(cat, offset(cat))
+    // Leave enough room after a shrink for a paw to reach the ball again.
+    const position = initial ? cat.offsetWidth * .79 : offset(yarn)
+    place(yarn, limit(cat) < 20 ? 0 : Math.max(24, Math.min(position, limit(yarn) - 24)))
+    place(prop, offset(prop))
+  }
+
+  function pose(next: CatPose) {
+    const { frame, step } = spriteFor(next)
+    stage.dataset.pose = next
+    stage.style.setProperty('--cat-frame', atlasPosition(frame))
+    stage.style.setProperty('--cat-step', atlasPosition(step))
+  }
+
+  function embed(next: YarnPose) {
+    const { x, y } = yarnAnchor(next)
+    embedded = next
+    yarnArt.style.rotate = ''
+    stage.style.setProperty('--cat-pivot', `${x}px ${y}px`)
+    stage.dataset.embeddedYarn = 'true'
+    pose(next)
+  }
+
+  function orient(next: CatDirection) {
+    direction = next
+    stage.dataset.facing = next === -1 ? 'left' : 'right'
+  }
+
+  async function face(next: CatDirection, signal: AbortSignal) {
+    signal.throwIfAborted()
+    if (direction === next) return
+    pose('turn')
+    await pause(115, signal)
+    signal.throwIfAborted()
+    orient(next)
+    await pause(115, signal)
+  }
+
+  async function move(el: HTMLElement, to: number, duration: number, signal: AbortSignal, easing = 'ease-in-out') {
+    signal.throwIfAborted()
+    const target = clampCatPosition(to, limit(el))
+    const from = offset(el)
+    if (Math.abs(target - from) > .25) {
+      await animate(el, [{ transform: translate(from) }, { transform: translate(target) }], duration, signal,
+        easing, () => place(el, offset(el)))
+      signal.throwIfAborted()
+    }
+    place(el, target)
+  }
+
+  function strideDuration(distance: number, run: boolean) {
+    const stride = planStride(distance, run)
+    stage.style.setProperty('--cat-period', stride.step + 'ms')
+    return stride.duration
+  }
+
+  async function travel(to: number, run: boolean, signal: AbortSignal) {
+    const distance = to - offset(cat)
+    signal.throwIfAborted()
+    if (Math.abs(distance) < 2) {
+      place(cat, to)
+      return
+    }
+    await face(distance < 0 ? -1 : 1, signal)
+    signal.throwIfAborted()
+    pose(run ? 'run' : 'walk')
+    await move(cat, to, strideDuration(distance, run), signal,
+      run ? 'cubic-bezier(.2,.06,.67,.99)' : 'cubic-bezier(.2,.15,.8,.88)')
+    signal.throwIfAborted()
+    pose('idle')
+  }
+
+  function liftYarn(from: number, to: number, duration: number, signal: AbortSignal) {
+    yarnArt.style.rotate = ''
+    return animate(yarnArt, [from, to].map(y => ({ transform: `translateY(${y}px)` })), duration, signal, 'ease-in-out',
+      () => { altitude = offset(yarnArt, 'm42') })
+  }
+
+  // Baked poses rotate/breathe around this exact pivot. The actor's track may
+  // be moving (carry), so resolve world coordinates only at release.
+  function revealYarn() {
+    if (!embedded) return 0
+    const { x, y } = yarnAnchor(embedded)
+    place(yarn, offset(cat) + (direction === 1 ? x : cat.offsetWidth - x) - yarnRadius)
+    embedded = undefined
+    delete stage.dataset.embeddedYarn
+    return y - (ground - yarnRadius)
+  }
+
+  async function roll(distance: number, duration: number, signal: AbortSignal) {
+    const easing = 'cubic-bezier(.18,.54,.45,1)'
+    const turn = parseFloat(yarnArt.style.rotate) || 0
+    const end = turn + distance / yarnRadius * 180 / Math.PI
+    await Promise.all([
+      move(yarn, offset(yarn) + distance, duration, signal, easing),
+      animate(yarnArt, [{ rotate: turn + 'deg' }, { rotate: end + 'deg' }], duration, signal, easing,
+        () => { yarnArt.style.rotate = getComputedStyle(yarnArt).rotate }),
+    ])
+    signal.throwIfAborted()
+    yarnArt.style.rotate = end % 360 + 'deg'
+  }
+
+  function reset() {
+    const dy = revealYarn() || altitude
+    altitude = 0
+    delete stage.dataset.prop
+    pose('static')
+    return dy
+  }
+
+  resize(true)
+  return {
+    get limit() { return limit(cat) },
+    get width() { return width },
+    get x() { return offset(cat) },
+    get ball() { return offset(yarn) + yarnRadius },
+    get direction() { return direction },
+    resize, reset, pose, orient, face, travel, embed, revealYarn, roll,
+    carry: (distance: number, signal: AbortSignal) =>
+      move(cat, offset(cat) + distance, strideDuration(distance, false), signal, 'cubic-bezier(.2,.15,.8,.88)'),
+    moveCat: (target: number, ms: number, signal: AbortSignal) => move(cat, target, ms, signal),
+    moveProp: (target: number, ms: number, signal: AbortSignal) => move(prop, target, ms, signal),
+    showProp(kind?: 'fish' | 'wand', x = 0) {
+      if (kind) {
+        stage.dataset.prop = kind
+        place(prop, x)
+      } else delete stage.dataset.prop
+    },
+    lift: (y: number, signal: AbortSignal) => liftYarn(0, y - (ground - yarnRadius), 260, signal),
+    drop: (dy: number, signal: AbortSignal) => liftYarn(dy, 0, 240, signal),
+  }
+}
+
+export type CatMotion = ReturnType<typeof createCatMotion>
