@@ -135,7 +135,7 @@ async function keydown(event: KeyboardEvent, date: string) {
 
 function activate(event: MouseEvent, date: string) {
   show(event, date)
-  if (count(date)) emit('locate', date)
+  if (date <= today.value) emit('locate', date)
 }
 </script>
 

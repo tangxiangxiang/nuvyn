@@ -104,7 +104,7 @@ describe('Diary database API', () => {
     const locked = await request('GET', window, undefined, false, zone)
     expect(locked.status).toBe(423)
     expect(await locked.json()).toEqual({ code: 'diary-locked' })
-    expect((await request('GET', '/home-activity?start=2026-11-01&end=2026-11-22', undefined, true, zone)).status).toBe(400)
+    expect((await request('GET', '/home-activity?start=2026-10-01&end=2026-11-22', undefined, true, zone)).status).toBe(400)
   })
 
   it('opens an empty Diary day using native attachment directory permissions', async () => {

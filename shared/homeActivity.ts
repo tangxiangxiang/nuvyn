@@ -1,6 +1,6 @@
 /** The Home reader requests one date window at a time. The protected payload
  * contains only what the view needs; no Diary body, attachment or counts. */
-export const HOME_ACTIVITY_WINDOW_DAYS = 14
+export const HOME_ACTIVITY_WINDOW_DAYS = 42
 
 export type DiaryHomeActivity =
   | { kind: 'diary'; date: string }

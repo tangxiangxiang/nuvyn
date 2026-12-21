@@ -74,11 +74,74 @@ test('Home cat moves independently of yarn and stops safely on resize or reduced
   await expect(stage).toHaveCount(0)
 })
 
+test('Timeline pans and scales in a fixed viewport and locates empty historical dates', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/')
+  const rail = page.locator('.timeline-scroll')
+  const axis = page.getByRole('region', { name: '时间轴', exact: true })
+  const activity = page.getByRole('region', { name: '年度活动', exact: true })
+  const today = Temporal.Now.plainDateISO('Asia/Shanghai').toString()
+  const readLeft = () => rail.evaluate(node => node.scrollLeft)
+  await expect.poll(readLeft).toBeGreaterThan(1000)
+  await rail.scrollIntoViewIfNeeded()
+  const height = (await axis.boundingBox())!.height
+  const original = await readLeft()
+  const box = (await rail.boundingBox())!
+  await page.mouse.move(box.x + box.width * .31, box.y + 14)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width * .67, box.y + 14, { steps: 14 })
+  await page.mouse.up()
+  await expect.poll(readLeft).toBeLessThan(original - 250)
+  const dragged = await readLeft()
+  await page.mouse.wheel(-150, 0)
+  await expect.poll(readLeft).toBeLessThan(dragged - 50)
+  await expect(axis).toHaveAttribute('data-scale', 'week')
+  await expect(axis.getByRole('button', { name: '查看更早' })).toHaveCount(0)
+
+  await activity.getByRole('button', { name: '上一年' }).click()
+  const date = `${Number(today.slice(0, 4)) - 1}-02-28`
+  await activity.locator(`[data-activity-date="${date}"]`).click()
+  const selected = axis.locator(`[data-selected-date="${date}"]`)
+  await expect(selected).toBeInViewport()
+  const before = (await selected.boundingBox())!.x
+  await axis.getByRole('button', { name: '日', exact: true }).click()
+  await expect(axis).toHaveAttribute('data-scale', 'day')
+  await expect(selected).toBeInViewport()
+  expect(Math.abs((await selected.boundingBox())!.x - before)).toBeLessThan(2)
+  await axis.getByRole('button', { name: '月', exact: true }).click()
+  await expect(selected).toBeInViewport()
+  expect(Math.abs((await selected.boundingBox())!.x - before)).toBeLessThan(2)
+  expect((await axis.boundingBox())!.height).toBe(height)
+  expect(await axis.locator('[data-tick]').count()).toBeLessThan(20)
+
+  await axis.getByRole('button', { name: '今天', exact: true }).click()
+  await expect(axis).toHaveAttribute('data-scale', 'month')
+  await expect(selected).toHaveCount(0)
+  await expect(axis.locator('.timeline-today')).toBeInViewport()
+  await axis.getByRole('button', { name: '周', exact: true }).click()
+  await page.setViewportSize({ width: 430, height: 850 })
+  await rail.scrollIntoViewIfNeeded()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(430)
+  const beforeTouch = await readLeft()
+  const mobile = (await rail.boundingBox())!
+  const session = await page.context().newCDPSession(page)
+  await session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+  const y = Math.round(mobile.y + 22)
+  const x = Math.round(mobile.x + 34)
+  await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+  for (let step = 1; step <= 9; step++) {
+    await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + step * 22, y }] })
+  }
+  await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await expect.poll(readLeft).toBeLessThan(beforeTouch - 60)
+  await session.detach()
+})
+
 test('Home shows activity and recent visits, opens sources, and hides protected rows on lock', async ({ page, request, baseURL }) => {
   test.setTimeout(75_000)
   const password = 'e2e-diary-access-password-strong-123'
   const date = Temporal.Now.plainDateISO('Asia/Shanghai').subtract({ days: 1 }).toString()
-  const earlier = Temporal.PlainDate.from(date).subtract({ days: 15 }).toString()
+  const earlier = Temporal.PlainDate.from(date).subtract({ days: 63 }).toString()
   const title = '周末散步'
   const note = '这段日记正文不应出现在首页'
   const olderTitle = '读完《程序员修炼之道》'
@@ -125,8 +188,10 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
 
   const home = page.getByRole('button', { name: 'Nuvyn 首页', exact: true })
   const unlock = page.getByRole('button', { name: '解锁日程', exact: true })
-  const timeline = page.getByRole('region', { name: '时间线', exact: true })
+  const timeline = page.getByRole('region', { name: '时间轴', exact: true })
   const day = timeline.locator(`[data-date="${date}"]`)
+  const ledgerDay = timeline.locator(`[data-finance-date="${date}"]`)
+  const rail = timeline.locator('.timeline-scroll')
   const showHome = async () => {
     await home.click()
     await expect(page.getByRole('heading', { level: 1, name: 'HOME' })).toBeVisible()
@@ -156,7 +221,7 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     await expect(recent.locator('a[href="/note/' + documentId + '"]')).toBeVisible()
     await expect(unlock).toBeVisible()
     await expect(budget).toHaveCount(0)
-    await expect(day.getByRole('link', { name: /收入.*支出.*还款本金/ })).toBeVisible()
+    await expect(ledgerDay).toBeVisible()
     expect((await setBudget(0)).budgetMinor).toBe(0)
     await page.reload()
     await expect(budget.getByText('零预算')).toBeVisible()
@@ -211,7 +276,7 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     await expect(day.getByRole('button', { name: /日记记录/ })).toBeVisible()
     await expect(timeline.getByRole('button', { name: /整理家庭账单/ })).toBeVisible()
     await expect(timeline.getByText(note)).toHaveCount(0)
-    await expect(timeline.getByRole('button', { name: olderTitle, exact: true })).toHaveCount(0)
+    await expect(timeline.getByRole('button', { name: new RegExp(olderTitle) })).toHaveCount(0)
     await expect(unlock).toBeHidden()
     await expect(upcoming.getByRole('button', { name: new RegExp(futureTitle) })).toBeVisible()
     await expect(upcoming.getByText('整理家庭账单')).toHaveCount(0)
@@ -230,25 +295,22 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
     await timeline.getByRole('button', { name: '筛选动态类型' }).click()
     const ledgerFilter = page.getByRole('checkbox', { name: '账本' })
-    const entry = day.getByRole('button', { name: title, exact: true })
-    const ledgerDay = day.getByRole('link', { name: /收入.*支出.*还款本金/ })
+    const entry = day.getByRole('button', { name: new RegExp(title) })
     await expect(ledgerFilter).toBeVisible()
     await expect(page.getByRole('checkbox', { name: '日记' })).toBeVisible()
     const beforeFilter = await entry.boundingBox()
-    const columns = await day.locator('.home-day-columns').evaluate(el => {
-      const [, agenda, ledger] = [...el.children].map(child => child.getBoundingClientRect())
-      return { agenda: agenda!.width, ledger: ledger!.width }
-    })
-    expect(Math.abs(columns.agenda - columns.ledger)).toBeLessThan(1)
+    const track = await day.evaluate(el => (el as HTMLElement).style.left)
+    expect(await ledgerDay.evaluate(el => (el as HTMLElement).style.left)).toBe(track)
     await ledgerFilter.click()
     await expect(ledgerDay).toHaveCount(0)
     expect((await entry.boundingBox())?.x).toBe(beforeFilter?.x)
     await ledgerFilter.click()
-    await expect(ledgerDay.locator('span')).toHaveText(['+¥9,876,543.21', '−¥32.5', '¥30'])
+    await expect(ledgerDay.locator('span')).toHaveText(['●', '−¥32.5', '¥30'])
+    await expect(ledgerDay).toHaveAccessibleName(/收入.*9,876,543.21.*支出.*还款本金/)
     await timeline.getByRole('button', { name: '筛选动态类型' }).click()
     await expect(ledgerFilter).toBeHidden()
     await entry.hover()
-    await expect(page.getByText(title, { exact: true })).toBeVisible()
+    await expect(page.getByText(new RegExp(title))).toBeVisible()
     await expect(entry.locator('img')).toHaveAttribute('src', '/emoji/event-goal.svg')
 
     const activity = page.getByRole('region', { name: '年度活动', exact: true })
@@ -259,16 +321,20 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     await expect(oldCell).toHaveAttribute('data-level', '1')
     await oldCell.hover()
     await expect(activity.getByRole('tooltip')).toContainText('日记 0 · 日程 1 · 完成待办 0')
-    const datedResponse = page.waitForResponse(r => r.url().includes(`/home-activity?start=${earlier}&end=${earlier}`))
     await oldCell.click()
-    expect((await datedResponse).status()).toBe(200)
-    await expect(timeline.locator(`[data-date="${earlier}"] h3`)).toBeFocused()
-    await expect(timeline.getByRole('button', { name: olderTitle, exact: true })).toBeVisible()
+    await expect(timeline.locator('[data-selected-date]')).toHaveAttribute('data-selected-date', earlier)
+    await expect(timeline.getByRole('button', { name: new RegExp(olderTitle) })).toBeInViewport()
     await expect(activity.locator('button.activity-cell[tabindex="0"]')).toHaveCount(1)
-
-    await timeline.getByRole('button', { name: '查看更早' }).click()
-    await expect(timeline.getByRole('button', { name: olderTitle, exact: true })).toBeVisible()
-    await expect(day.getByRole('button', { name: title, exact: true })).toHaveCount(1)
+    await timeline.getByRole('button', { name: '月', exact: true }).click()
+    await expect(timeline).toHaveAttribute('data-scale', 'month')
+    await expect(timeline.locator('[data-selected-date]')).toHaveAttribute('data-selected-date', earlier)
+    await expect(timeline.getByRole('button', { name: new RegExp(`放大月份.*${earlier.slice(0, 7)}`) }).first()).toBeInViewport()
+    await timeline.getByRole('button', { name: new RegExp(`放大月份.*${earlier.slice(0, 7)}`) }).first().click()
+    await expect(timeline).toHaveAttribute('data-scale', 'week')
+    await timeline.getByRole('button', { name: '今天', exact: true }).click()
+    await expect(timeline.locator('[data-selected-date]')).toHaveCount(0)
+    await expect(day.getByRole('button', { name: new RegExp(title) })).toBeInViewport()
+    expect(await rail.evaluate(el => el.scrollLeft)).toBeGreaterThan(0)
     await day.getByRole('button', { name: new RegExp(title) }).click()
     await expect(page).toHaveURL(/\/diary(?:\/|$)/)
     await expect(page.locator('.diary-life-calendar')).toBeVisible()
@@ -276,7 +342,7 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     await page.keyboard.press('Escape')
     await expect(page.locator('.diary-life-dialog')).toBeHidden()
     await showHome()
-    await day.getByRole('link', { name: /收入.*支出.*还款本金/ }).click()
+    await ledgerDay.click()
     await expect(page).toHaveURL(new RegExp(`/ledger/transactions\\?from=${date}&to=${date}`))
     await showHome()
     await budget.getByRole('link', { name: '月度支出预算' }).click()
@@ -295,7 +361,7 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     await page.setViewportSize({ width: 430, height: 850 })
     if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
-    await expect(day.getByRole('button', { name: title, exact: true })).toBeVisible()
+    await expect(day.getByRole('button', { name: new RegExp(title) })).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     await expect(recent.getByRole('link', { name: /产品草图/ })).toBeVisible()
 
@@ -309,24 +375,23 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     const upcomingLocked = await request.get('/api/diary/life/home-upcoming')
     expect(upcomingLocked.status()).toBe(423)
     expect(await upcomingLocked.json()).toEqual({ code: 'diary-locked' })
-    await expect(timeline.getByRole('button', { name: title, exact: true })).toHaveCount(0)
-    await expect(timeline.getByRole('button', { name: '整理家庭账单', exact: true })).toHaveCount(0)
-    await expect(day.getByRole('link', { name: /收入.*支出.*还款本金/ })).toBeVisible()
+    await expect(timeline.getByRole('button', { name: new RegExp(title) })).toHaveCount(0)
+    await expect(timeline.getByRole('button', { name: /整理家庭账单/ })).toHaveCount(0)
+    await expect(ledgerDay).toBeVisible()
     await expect(budget).toBeVisible()
     const locked = await request.get(`/api/diary/life/home-activity?start=${date}&end=${date}`)
     expect(locked.status()).toBe(423)
     expect(await locked.json()).toEqual({ code: 'diary-locked' })
 
     // Hold a successful authorized response across a lock. It must not
-    // repopulate Upcoming or the heatmap after its session has been retired.
+    // repopulate the Timeline after its session has been retired.
     let release!: () => void
     let captured!: () => void
     const gate = new Promise<void>(resolve => { release = resolve })
-    let capturedCount = 0
     const fetched = new Promise<void>(resolve => { captured = resolve })
-    await page.route(/\/api\/diary\/life\/(home-upcoming|home-activity\/year\?year=\d{4})$/, async route => {
+    await page.route('**/api/diary/life/home-activity?start=**', async route => {
       const response = await route.fetch()
-      if (++capturedCount === 2) captured()
+      captured()
       await gate
       await route.fulfill({ response }).catch(() => {})
     })
@@ -345,6 +410,7 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     }
     await expect(upcoming.getByText(futureTitle)).toHaveCount(0)
     await expect(activity.locator('.activity-cell:not([data-level="0"])')).toHaveCount(0)
+    await expect(timeline.locator('.timeline-agenda')).toHaveCount(0)
   } finally {
     await setBudget(null)
     for (const id of projectIds) await request.delete('/api/projects/' + id)
