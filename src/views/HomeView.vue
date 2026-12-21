@@ -17,6 +17,7 @@ import { useAuth } from '../composables/useAuth'
 import { groupHomeActivity, homeActivityKey, homeActivityWindow, readHomeLedgerActivity, type HomeLedgerActivity } from '../features/home/activity'
 import { getLedgerSettings } from '../features/ledger/api'
 import HomeProjects from '../features/projects/HomeProjects.vue'
+import HomeCat from '../features/home/HomeCat.vue'
 import { readHomeRecent } from '../features/home/recent'
 import { isWorkspaceNavigationAvailable, workspaceCompactNavigationQuery } from '../lib/workspace'
 import '../features/home/homePanels.css'
@@ -249,7 +250,8 @@ function openDiary(row: DiaryHomeActivity): void {
 <template>
   <article class="home-page" aria-labelledby="home-title">
     <header class="home-page-heading">
-      <h1 id="home-title">HOME</h1>
+      <h1 id="home-title" class="sr-only">HOME</h1>
+      <HomeCat />
       <time :datetime="today">{{ pageDate }}</time>
     </header>
 
@@ -363,14 +365,6 @@ function openDiary(row: DiaryHomeActivity): void {
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 5px;
-}
-.home-page-heading h1 {
-  margin: 0;
-  color: var(--text-h);
-  font-size: clamp(1.85rem, 3vw, 2.35rem);
-  font-weight: 720;
-  letter-spacing: -.035em;
-  line-height: 1.16;
 }
 .home-page-heading time, .home-timeline-actions { color: var(--text-muted); font-size: .79rem; font-variant-numeric: tabular-nums; }
 .home-overview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--home-panel-gap); }

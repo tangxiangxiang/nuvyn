@@ -16,6 +16,41 @@ test('Home keeps project actions visible when no project is pinned', async ({ pa
   await expect(projects.getByRole('link', { name: '全部项目' })).toBeVisible()
 })
 
+test('Home cat stays decorative, fits the header, and stops for reduced motion', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/')
+  const header = page.locator('.home-page-heading')
+  const cat = header.locator('.home-cat')
+  await expect(page.getByRole('heading', { level: 1, name: 'HOME' })).toHaveClass('sr-only')
+  await expect(cat).toHaveAttribute('aria-hidden', 'true')
+  await expect(cat.locator('svg')).toHaveAttribute('focusable', 'false')
+  const initialBounds = await cat.boundingBox()
+  const motion = await cat.evaluate(root => {
+    const animations = root.getAnimations({ subtree: true })
+    const paw = root.querySelector('.cat-paw')!
+    for (const animation of animations) {
+      animation.pause()
+      animation.currentTime = 0
+    }
+    const rest = getComputedStyle(paw).transform
+    for (const animation of animations) animation.currentTime = 4000
+    return { count: animations.length, rest, playing: getComputedStyle(paw).transform }
+  })
+  expect(motion.count).toBeGreaterThan(0)
+  expect(motion.playing).not.toBe(motion.rest)
+  expect(await cat.boundingBox()).toEqual(initialBounds)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect.poll(() => cat.evaluate(root => root.getAnimations({ subtree: true }).length)).toBe(0)
+  await page.setViewportSize({ width: 430, height: 850 })
+  const mobile = await cat.boundingBox()
+  const date = await header.locator('time').boundingBox()
+  expect(mobile).not.toBeNull()
+  expect(date).not.toBeNull()
+  expect(mobile!.x + mobile!.width).toBeLessThan(date!.x)
+  expect(Math.abs(mobile!.y + mobile!.height / 2 - date!.y - date!.height / 2)).toBeLessThan(1)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+
 test('Home shows activity and recent visits, opens sources, and hides protected rows on lock', async ({ page, request, baseURL }) => {
   test.setTimeout(75_000)
   const password = 'e2e-diary-access-password-strong-123'
