@@ -1,5 +1,7 @@
 import { Hono, type Context } from 'hono'
 import { readDiaryHomeActivityYear } from '../diaryHomeActivity.js'
+import { readLedgerActivityYear } from '../ledger/repository.js'
+import type { HomeActivityDay, HomeActivityYear } from '../../shared/homeActivity.js'
 import { readDiaryHomeUpcoming } from '../diaryHomeUpcoming.js'
 import type { Database } from 'better-sqlite3'
 import { bodyLimit } from 'hono/body-limit'
@@ -127,15 +129,43 @@ routes.post('/events/search', async c => {
 })
 routes.get('/home-upcoming', c => guarded(c, (store, _db, tasks) =>
   c.json(readDiaryHomeUpcoming(store, tasks, c.get('diaryTimeZone'), Date.now()))))
-routes.get('/home-activity/year', c => guarded(c, (store, _db, tasks) => {
+routes.get('/home-activity/year', async c => {
+  const owner = c.get('authUser')?.id
+  if (!owner) return c.json({ code: 'auth-session-required' }, 401)
   const year = c.req.query('year') ?? ''
   const timeZone = c.get('diaryTimeZone')
   const now = Date.now()
-  if (!/^[0-9]{4}$/.test(year) || year === '0000' || year > diaryToday(timeZone, now).slice(0, 4)) {
+  const today = diaryToday(timeZone, now)
+  if (!/^[0-9]{4}$/.test(year) || year === '0000' || year > today.slice(0, 4)) {
     return c.json({ code: 'invalid-diary-range' }, 400)
   }
-  return c.json(readDiaryHomeActivityYear(store, tasks, year, timeZone, now))
-}))
+
+  try {
+    const db = metadataDb()
+    const ledger = readLedgerActivityYear(db, year, today, now)
+    // An omitted, stale or locked capability never enters the protected read.
+    // The owner's Ledger counts remain visible regardless of Diary access.
+    const diary = await withDiaryBodyOperation(c, op => {
+      const days = readDiaryHomeActivityYear(diaryLifeStore(db, owner, op), diaryTaskStore(db, owner, op), year, timeZone, now)
+      op.assertCurrent()
+      return days
+    }).catch(error => {
+      if (error instanceof DiaryAccessServiceError) return null
+      throw error
+    })
+    const days = new Map<string, HomeActivityDay>()
+    for (const row of ledger) days.set(row.date, { diary: 0, event: 0, task: 0, ...row })
+    for (const row of diary ?? []) {
+      const current = days.get(row.date)
+      days.set(row.date, { income: current?.income ?? 0, expense: current?.expense ?? 0, ...row })
+    }
+    const result: HomeActivityYear = { today, days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)) }
+    return c.json(result)
+  } catch (error) {
+    if (error instanceof DiaryTaskExpansionLimit) return c.json({ code: 'diary-task-range-too-large' }, 413)
+    return c.json({ code: 'home-activity-unavailable' }, 503)
+  }
+})
 routes.get('/days', c => guarded(c, store => {
   const { start, end } = c.req.query()
   if (!civilDate(start) || !civilDate(end) || end < start || dayDistance(start, end) > 62) return c.json({ code: 'invalid-diary-range' }, 400)

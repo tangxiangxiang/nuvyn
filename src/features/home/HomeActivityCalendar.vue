@@ -3,12 +3,12 @@ import { Temporal } from '@js-temporal/polyfill'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
 import { ChevronLeft, ChevronRight } from '@vicons/tabler'
-import type { HomeActivityYear } from '../../../shared/homeActivity'
+import type { HomeActivityDay, HomeActivityYear } from '../../../shared/homeActivity'
 import { DiaryAccessContextKey } from '../../composables/diary/diaryAccessContext'
 import { subscribeDiaryTeardown } from '../../composables/diary/useDiaryAccessSession'
 import { useAuth } from '../../composables/useAuth'
 import { useI18n } from '../../composables/useI18n'
-import { DiaryLifeApiError, diaryLifeApi } from '../../lib/diary-life-api'
+import { diaryLifeApi } from '../../lib/diary-life-api'
 import { activityCalendar, activityLevel } from './activityCalendar'
 
 const props = defineProps<{ today: string }>()
@@ -17,6 +17,7 @@ const diary = inject(DiaryAccessContextKey)
 const auth = useAuth()
 const { t, locale } = useI18n()
 const language = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
+const resolved = computed(() => !diary || diary.session.statusResolved.value)
 const unlocked = computed(() => diary?.session.isUnlocked.value === true)
 const locked = computed(() => diary?.session.statusResolved.value && diary.session.state.value === 'LOCKED')
 const currentYear = computed(() => Number(props.today.slice(0, 4)))
@@ -24,7 +25,16 @@ const year = ref(currentYear.value)
 const today = computed(() => result.value?.today ?? props.today)
 const focusDate = ref(props.today)
 const result = shallowRef<HomeActivityYear | null>(null)
-const totals = computed(() => new Map((unlocked.value ? result.value?.days : undefined)?.map(day => [day.date, day])))
+const totals = computed(() => new Map(result.value?.days.map(day => [day.date, day])))
+const activityKinds = ['diary', 'event', 'task', 'income', 'expense'] as const
+
+function ledgerOnly(data: HomeActivityYear): HomeActivityYear {
+  return {
+    today: data.today,
+    days: data.days.filter(day => day.income || day.expense)
+      .map(({ date, income, expense }) => ({ date, income, expense, diary: 0, event: 0, task: 0 })),
+  }
+}
 const calendar = computed(() => activityCalendar(year.value))
 const panel = ref<HTMLElement>()
 const scroller = ref<HTMLElement>()
@@ -33,40 +43,43 @@ const loading = ref(false)
 const failed = ref(false)
 let request: AbortController | undefined
 
-function clear() {
+function clear(keepLedger = false) {
   request?.abort()
   request = undefined
-  result.value = null
+  result.value = keepLedger && result.value ? ledgerOnly(result.value) : null
   tooltip.value = undefined
   loading.value = false
   failed.value = false
 }
 
-async function load() {
-  clear()
-  if (!unlocked.value || auth.state.value !== 'authenticated') return
+async function load(keepLedger = false) {
+  const access = unlocked.value
+  clear(keepLedger && auth.state.value === 'authenticated')
+  if (auth.state.value !== 'authenticated' || !resolved.value) return
   const active = new AbortController()
   const epoch = diary?.session.epoch.value
   request = active
   loading.value = true
-  const current = () => request === active && !active.signal.aborted && unlocked.value
+  const current = () => request === active && !active.signal.aborted && access === unlocked.value
     && diary?.session.epoch.value === epoch && auth.state.value === 'authenticated'
   try {
     const data = await diaryLifeApi.homeActivityYear(String(year.value).padStart(4, '0'), active.signal)
-    if (current()) result.value = data
-  } catch (error) {
-    if (current() && (!(error instanceof DiaryLifeApiError) || error.status !== 423)) failed.value = true
+    if (current()) result.value = access ? data : ledgerOnly(data)
+  } catch {
+    if (current()) failed.value = true
   } finally {
     if (current()) loading.value = false
   }
 }
 
-const stopTeardown = subscribeDiaryTeardown(clear)
-// Unlock and its epoch publish together. Coalesce them into one fetch;
-// the teardown above still clears protected data synchronously.
-watch([year, unlocked, () => diary?.session.epoch.value, () => auth.state.value], load)
+const stopTeardown = subscribeDiaryTeardown(({ reason }) =>
+  clear(reason === 'lock' || reason === 'capability-expired' || reason === 'capability-replaced'))
+// Coalesce a change of access and epoch into a single reload. Teardown above
+// discards private counts immediately, keeping the same year's Ledger counts.
+watch([year, unlocked, resolved, () => diary?.session.epoch.value, () => auth.state.value],
+  ([selectedYear], [previousYear]) => void load(selectedYear === previousYear))
 watch(currentYear, (value, previous) => { if (year.value === previous) changeYear(value) })
-onMounted(load)
+onMounted(() => void load())
 onBeforeUnmount(() => { stopTeardown(); clear() })
 
 function monthLabel(date: string) {
@@ -84,23 +97,29 @@ const weekdays = computed(() => {
 })
 const dateLabel = (date: string) => dateLabels.value.get(date) ?? date
 
-function count(date: string) {
-  const row = totals.value.get(date)
-  return row ? row.diary + row.event + row.task : 0
+function count(row: HomeActivityDay | undefined) {
+  return row ? activityKinds.reduce((sum, kind) => sum + row[kind], 0) : 0
 }
 
-function detail(date: string) {
-  if (date > today.value) return t('home.activity_future')
-  if (!unlocked.value || !result.value) return ''
+function detail(date: string): string[] {
+  if (date > today.value) return [t('home.activity_future')]
+  if (!result.value) return []
   const row = totals.value.get(date)
-  return t('home.activity_counts', { diary: row?.diary ?? 0, events: row?.event ?? 0, tasks: row?.task ?? 0 })
+  const total = count(row)
+  return [
+    t(total === 1 ? 'home.activity_total_one' : 'home.activity_total', { count: total }),
+    ...(row ? activityKinds.filter(kind => row[kind] > 0)
+      .map(kind => t(`home.activity_count_${kind}`, { count: row[kind] })) : []),
+  ]
 }
+
+const tooltipLines = computed(() => tooltip.value ? detail(tooltip.value.date) : [])
 
 function show(event: Event, date: string) {
   const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
   const host = panel.value?.getBoundingClientRect()
   if (!host) return
-  const above = host.bottom - bounds.bottom < 54
+  const above = host.bottom - bounds.bottom < 98
   tooltip.value = {
     date, above,
     x: Math.max(0, Math.min(host.width, bounds.left + bounds.width / 2 - host.left)),
@@ -161,10 +180,10 @@ function activate(date: string) {
             <span class="activity-weekday" role="rowheader">{{ weekdays[index] }}</span>
             <div v-for="(date, column) in row" :key="column" role="gridcell" :aria-hidden="!date || undefined">
               <button v-if="date" type="button" class="activity-cell" :data-activity-date="date"
-                :data-level="activityLevel(count(date))" :data-future="date > today"
+                :data-level="activityLevel(count(totals.get(date)))" :data-future="date > today"
                 :aria-disabled="date > today || undefined"
                 :tabindex="date === focusDate ? 0 : -1" :aria-current="date === today ? 'date' : undefined"
-                :aria-label="[dateLabel(date), detail(date)].filter(Boolean).join(' · ')"
+                :aria-label="[dateLabel(date), ...detail(date)].join(' · ')"
                 @focus="focusDate = date; show($event, date)" @blur="hide"
                 @mouseenter="show($event, date)" @mouseleave="hide"
                 @keydown="keydown($event, date)" @click="activate(date)"
@@ -177,10 +196,11 @@ function activate(date: string) {
     <div v-if="tooltip" class="activity-tooltip" :class="{ 'is-above': tooltip.above }" role="tooltip"
       :style="{ '--x': tooltip.x + 'px', '--y': tooltip.y + 'px' }">
       <strong>{{ dateLabel(tooltip.date) }}</strong>
-      <span v-if="detail(tooltip.date)">{{ detail(tooltip.date) }}</span>
+      <strong v-if="tooltipLines[0]">{{ tooltipLines[0] }}</strong>
+      <span v-for="line in tooltipLines.slice(1)" :key="line">{{ line }}</span>
     </div>
     <NButton v-if="locked" class="activity-status" text size="small" @click="diary?.requestAccess()">{{ t('home.activity_unlock') }}</NButton>
-    <NButton v-else-if="failed" class="activity-status" text size="small" @click="load">{{ t('home.retry') }}</NButton>
+    <NButton v-if="failed" class="activity-status" text size="small" @click="load(true)">{{ t('home.retry') }}</NButton>
   </section>
 </template>
 

@@ -16,5 +16,5 @@ export function activityCalendar(year: number) {
 }
 
 export function activityLevel(total: number): number {
-  return total === 0 ? 0 : total === 1 ? 1 : total <= 3 ? 2 : total <= 5 ? 3 : 4
+  return total === 0 ? 0 : total <= 2 ? 1 : total <= 5 ? 2 : total <= 9 ? 3 : 4
 }

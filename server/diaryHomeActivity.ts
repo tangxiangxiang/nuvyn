@@ -1,6 +1,6 @@
 import { Temporal } from '@js-temporal/polyfill'
 import { addDays, eventOccurrenceStart, occursOn, occurrenceInYear } from '../shared/diaryLife.js'
-import type { HomeActivityDay, HomeActivityYear } from '../shared/homeActivity.js'
+import type { DiaryActivityDay } from '../shared/homeActivity.js'
 import { diaryToday } from './diaryDate.js'
 import type { diaryLifeStore } from './diaryLife.js'
 import { DiaryTaskExpansionLimit, type diaryTaskStore } from './diaryTasks.js'
@@ -8,13 +8,13 @@ import { DiaryTaskExpansionLimit, type diaryTaskStore } from './diaryTasks.js'
 type Store = ReturnType<typeof diaryLifeStore>
 type Tasks = ReturnType<typeof diaryTaskStore>
 
-export function readDiaryHomeActivityYear(store: Store, tasks: Tasks, year: string, timeZone: string, now: number): HomeActivityYear {
+export function readDiaryHomeActivityYear(store: Store, tasks: Tasks, year: string, timeZone: string, now: number): DiaryActivityDay[] {
   const today = diaryToday(timeZone, now)
   const start = `${year}-01-01`
   const end = `${year}-12-31`
   const last = end < today ? end : today
-  const days = new Map<string, HomeActivityDay>()
-  if (start > last) return { today, days: [] }
+  const days = new Map<string, DiaryActivityDay>()
+  if (start > last) return []
 
   function count(date: string, kind: 'diary' | 'event' | 'task') {
     let day = days.get(date)
@@ -64,5 +64,5 @@ export function readDiaryHomeActivityYear(store: Store, tasks: Tasks, year: stri
   for (const completedAt of tasks.homeCompletionTimes(startOf(start), Math.min(now + 1, startOf(addDays(last, 1))))) {
     count(diaryToday(timeZone, completedAt), 'task')
   }
-  return { today, days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)) }
+  return [...days.values()]
 }

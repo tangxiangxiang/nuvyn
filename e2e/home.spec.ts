@@ -325,11 +325,18 @@ test('Activity opens an empty date in Diary without opening a record', async ({ 
   const selected = page.locator(`.diary-life-calendar [data-date="${date}"] .life-date-action`)
   await expect(selected).toHaveAttribute('aria-pressed', 'true')
   await expect(page.locator('.diary-life-dialog')).toHaveCount(0)
+  expect(legacyRequests).toEqual([])
+})
+
+test('Diary date links retain the highlighted day on reload without opening a record', async ({ page }) => {
+  const date = `${Temporal.Now.plainDateISO('Asia/Shanghai').year - 1}-01-07`
+  await page.goto(`/diary?date=${date}`)
+  await page.locator('.diary-life-calendar').waitFor({ state: 'visible' })
   await page.reload()
+  const selected = page.locator(`.diary-life-calendar [data-date="${date}"] .life-date-action`)
   await selected.waitFor({ state: 'visible' })
   await expect(selected).toHaveAttribute('aria-pressed', 'true')
   await expect(page.locator('.diary-life-dialog')).toHaveCount(0)
-  expect(legacyRequests).toEqual([])
 })
 
 test('Phone Home visits and live resizing use the saved workspace without starting Home requests', async ({ page, request }) => {
@@ -535,8 +542,18 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     }
     await expect(oldCell).toHaveAttribute('data-level', '1')
     await oldCell.hover()
-    await expect(activity.getByRole('tooltip')).toContainText('日记 0 · 日程 1 · 完成待办 0')
+    await expect(activity.getByRole('tooltip')).toContainText('1 次活动')
+    await expect(activity.getByRole('tooltip')).toContainText('日程：1')
+    await expect(activity.getByRole('tooltip')).not.toContainText('日记：')
+    await expect(activity.getByRole('tooltip')).not.toContainText('支出：')
     await expect(activity.locator('button.activity-cell[tabindex="0"]')).toHaveCount(1)
+    if (earlier.slice(0, 4) !== date.slice(0, 4)) await activity.getByRole('button', { name: '下一年' }).click()
+    const mixed = activity.locator(`[data-activity-date="${date}"]`)
+    await expect(mixed).toHaveAccessibleName(/3 次活动 · 日记：1 · 日程：1 · 支出：1$/)
+    await mixed.hover()
+    await expect(activity.getByRole('tooltip')).toContainText('支出：1')
+    await expect(activity.getByRole('tooltip')).not.toContainText('32.50')
+    if (earlier.slice(0, 4) !== date.slice(0, 4)) await activity.getByRole('button', { name: '上一年' }).click()
     const selectedDay = (day: string) => page.locator(`.diary-life-calendar [data-date="${day}"] .life-date-action`)
     await oldCell.click()
     await expect(page).toHaveURL(`/diary?date=${earlier}`)
@@ -575,15 +592,19 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     await page.getByTestId('account-lock-diary').click()
     await expect(unlock).toBeVisible()
     await expect(upcoming.getByText(futureTitle)).toHaveCount(0)
-    await expect(activity.getByRole('button', { name: '解锁年度活动' })).toBeVisible()
-    await expect(activity.locator('.activity-cell:not([data-level="0"])')).toHaveCount(0)
+    await expect(activity.getByRole('button', { name: '解锁日程活动' })).toBeVisible()
+    await expect(activity.locator('.activity-cell:not([data-level="0"])')).toHaveCount(1)
     await expect(activity.locator('button[aria-label*="完成待办"]')).toHaveCount(0)
+    const ledgerCell = activity.locator(`[data-activity-date="${date}"]`)
+    await expect(ledgerCell).toHaveAccessibleName(/1 次活动 · 支出：1$/)
+    await expect(ledgerCell).not.toHaveAccessibleName(/日记：|日程：/)
     const upcomingLocked = await request.get('/api/diary/life/home-upcoming')
     expect(upcomingLocked.status()).toBe(423)
     expect(await upcomingLocked.json()).toEqual({ code: 'diary-locked' })
     await expect(budget).toBeVisible()
     const annualLocked = await request.get(`/api/diary/life/home-activity/year?year=${today.year}`)
-    expect(annualLocked.status()).toBe(423)
+    expect(annualLocked.status()).toBe(200)
+    expect((await annualLocked.json()).days).toEqual([{ date, diary: 0, event: 0, task: 0, income: 0, expense: 1 }])
     await activity.locator(`[data-activity-date="${date}"]`).click()
     await expect(page).toHaveURL(`/diary?date=${date}`)
     await expect(page.locator('.diary-access-dialog')).toBeVisible()
@@ -598,8 +619,10 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     const fetched = new Promise<void>(resolve => { captured = resolve })
     await page.route('**/api/diary/life/home-activity/year?year=**', async route => {
       const response = await route.fetch()
-      if (response.ok()) captured()
-      await gate
+      if (response.ok() && (await response.json()).days.some((day: { diary: number }) => day.diary > 0)) {
+        captured()
+        await gate
+      }
       await route.fulfill({ response }).catch(() => {})
     })
     try {
@@ -616,8 +639,9 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
       await page.unrouteAll({ behavior: 'wait' })
     }
     await expect(upcoming.getByText(futureTitle)).toHaveCount(0)
-    await expect(activity.locator('.activity-cell:not([data-level="0"])')).toHaveCount(0)
+    await expect(activity.locator('.activity-cell:not([data-level="0"])')).toHaveCount(1)
     await expect(activity.locator('button[aria-label*="完成待办"]')).toHaveCount(0)
+    await expect(ledgerCell).toHaveAccessibleName(/1 次活动 · 支出：1$/)
   } finally {
     await setBudget(null)
     for (const id of projectIds) await request.delete('/api/projects/' + id)

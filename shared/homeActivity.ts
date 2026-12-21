@@ -8,5 +8,7 @@ export type HomeUpcomingItem = {
 
 export type HomeRecentItem = { kind: 'note' | 'board'; id: string; title: string; openedAt: number }
 
-export type HomeActivityDay = { date: string; diary: number; event: number; task: number }
+export type DiaryActivityDay = { date: string; diary: number; event: number; task: number }
+export type LedgerActivityDay = { date: string; income: number; expense: number }
+export type HomeActivityDay = DiaryActivityDay & LedgerActivityDay
 export type HomeActivityYear = { today: string; days: HomeActivityDay[] }

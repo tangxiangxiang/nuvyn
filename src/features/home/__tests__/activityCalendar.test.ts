@@ -18,6 +18,6 @@ describe('Home annual activity calendar', () => {
     expect(activityCalendar(2024).rows[3]?.[8]).toBe('2024-02-29')
     expect(activityCalendar(2026).rows[3]?.[0]).toBe('2026-01-01')
     expect(activityCalendar(2012).weeks).toBe(54)
-    expect([0, 1, 2, 3, 4, 5, 6, 90].map(activityLevel)).toEqual([0, 1, 2, 2, 3, 3, 4, 4])
+    expect([0, 1, 2, 3, 5, 6, 9, 10, 90].map(activityLevel)).toEqual([0, 1, 1, 2, 2, 3, 3, 4, 4])
   })
 })

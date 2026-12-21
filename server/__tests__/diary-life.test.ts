@@ -1,3 +1,6 @@
+import { createLedgerRepository } from '../ledger/repository.js'
+import { createLedgerService } from '../ledger/service.js'
+import { parseAccountCreateRequest, parseSettingsCreateRequest, parseTransactionCreateRequest } from '../ledger/validation.js'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -70,27 +73,60 @@ describe('Diary database API', () => {
     expect((await save('POST', `/task-series/${seriesId}/occurrences/2026-11-17/skip`, { expectedVersion: 0 })).status).toBe(200)
     expect((await save('PUT', '/days/2026-11-15', { moodId: null, entries: [], expectedVersion: 0 })).status).toBe(400)
     expect((await save('PUT', `/events/${randomUUID()}`, event)).status).toBe(200)
+    const ledger = createLedgerService(db, createLedgerRepository(db))
+    ledger.createSettings(parseSettingsCreateRequest({ baseCurrency: 'CNY', timezone: zone }), 'activity-settings')
+    ledger.createAccount(parseAccountCreateRequest({
+      name: 'Private account', type: 'bank', nature: 'asset',
+      openingBalanceMinor: 0, openingDate: '2026-01-01', currency: 'CNY',
+    }), 'activity-account')
+    const accountId = ledger.listAccounts(false)[0]!.id
+    for (const [type, amountMinor, time] of [
+      ['income', 10000, '2026-11-16T02:00:00Z'],
+      ['expense', 1, '2026-11-16T03:00:00Z'],
+      ['expense', 1000000, '2026-11-16T04:00:00Z'],
+      ['expense', 12, '2026-11-17T01:00:00Z'],
+    ] as const) {
+      ledger.createTransaction(parseTransactionCreateRequest({
+        type, amountMinor, accountId, categoryId: ledger.listCategories(type, false)[0]!.id,
+        occurredAt: Date.parse(time), note: 'Private transaction', payee: 'Private payee',
+      }), randomUUID())
+    }
     const annualPath = '/home-activity/year?year=2026'
     expect((await request('GET', '/home-activity?start=2026-11-16&end=2026-11-22', undefined, true, zone)).status).toBe(404)
     const annual = await request('GET', annualPath, undefined, true, zone)
     expect(annual.status).toBe(200)
     expect(annual.headers.get('Cache-Control')).toBe('no-store')
     expect(await annual.json()).toEqual({ today: '2026-11-18', days: [
-      { date: '2026-02-28', diary: 0, event: 1, task: 0 },
-      { date: '2026-11-16', diary: 1, event: 0, task: 0 },
-      { date: '2026-11-17', diary: 0, event: 1, task: 0 },
-      { date: '2026-11-18', diary: 0, event: 0, task: 2 },
+      { date: '2026-02-28', diary: 0, event: 1, task: 0, income: 0, expense: 0 },
+      { date: '2026-11-16', diary: 1, event: 0, task: 0, income: 1, expense: 2 },
+      { date: '2026-11-17', diary: 0, event: 1, task: 0, income: 0, expense: 1 },
+      { date: '2026-11-18', diary: 0, event: 0, task: 2, income: 0, expense: 0 },
     ] })
     const leap = await request('GET', '/home-activity/year?year=2024', undefined, true, zone)
-    expect((await leap.json()).days).toEqual([{ date: '2024-02-29', diary: 0, event: 1, task: 0 }])
+    expect((await leap.json()).days).toEqual([{ date: '2024-02-29', diary: 0, event: 1, task: 0, income: 0, expense: 0 }])
     const lockedAnnual = await request('GET', annualPath, undefined, false, zone)
-    expect(lockedAnnual.status).toBe(423)
-    expect(await lockedAnnual.json()).toEqual({ code: 'diary-locked' })
+    expect(lockedAnnual.status).toBe(200)
+    expect(lockedAnnual.headers.get('Cache-Control')).toBe('no-store')
+    expect(await lockedAnnual.json()).toEqual({ today: '2026-11-18', days: [
+      { date: '2026-11-16', diary: 0, event: 0, task: 0, income: 1, expense: 2 },
+      { date: '2026-11-17', diary: 0, event: 0, task: 0, income: 0, expense: 1 },
+    ] })
+    expect((await app.fetch(jsonRequest(`${base}${annualPath}`, { method: 'GET' }))).status).toBe(401)
     expect((await request('GET', '/home-activity/year?year=2027', undefined, true, zone)).status).toBe(400)
     const restored = await save('POST', `/tasks/${taskId}/reopen`, { expectedVersion: 2 })
     expect(restored.status).toBe(200)
     const afterReopen = await request('GET', annualPath, undefined, true, zone)
-    expect((await afterReopen.json()).days.at(-1)).toEqual({ date: '2026-11-18', diary: 0, event: 0, task: 1 })
+    expect((await afterReopen.json()).days.at(-1)).toEqual({ date: '2026-11-18', diary: 0, event: 0, task: 1, income: 0, expense: 0 })
+    const lock = await app.fetch(withDiaryCapability(auth, jsonRequest('/api/diary/access/lock', {
+      method: 'POST', origin: auth.runtime.config.publicOrigin,
+    }), capability))
+    expect(lock.status).toBe(200)
+    const stale = await request('GET', annualPath, undefined, true, zone)
+    expect(stale.status).toBe(200)
+    expect((await stale.json()).days).toEqual([
+      { date: '2026-11-16', diary: 0, event: 0, task: 0, income: 1, expense: 2 },
+      { date: '2026-11-17', diary: 0, event: 0, task: 0, income: 0, expense: 1 },
+    ])
   })
 
   it('opens an empty Diary day using native attachment directory permissions', async () => {

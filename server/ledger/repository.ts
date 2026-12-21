@@ -1,4 +1,6 @@
 import type { Database as DatabaseT } from 'better-sqlite3'
+import type { LedgerActivityDay } from '../../shared/homeActivity.js'
+import { ledgerLocalDateForInstant, localDateRange } from './time.js'
 import {
   ledgerAccountFromRow,
   ledgerCategoryFromRow,
@@ -972,7 +974,7 @@ function transactionTypeSearchClauses(search: string, alias: string): string[] {
 }
 
 function transactionSearchPredicate(
-  options: LedgerTransactionQueryOptions,
+  options: Pick<LedgerTransactionQueryOptions, 'search' | 'searchAmountMinor'>,
   alias: 'ledger_transactions' | 'search_match' = 'ledger_transactions',
 ): string {
   const search = options.search ?? ''
@@ -1032,7 +1034,7 @@ export function isLogicalTransactionQuery(options: Pick<LedgerTransactionQueryOp
 }
 
 function transactionQueryFilter(
-  options: LedgerTransactionQueryOptions,
+  options: Omit<LedgerTransactionQueryOptions, 'limit'>,
   includeCursor: boolean,
   hideGroupedCompanions = false,
   expandGroupedSearch = false,
@@ -1175,6 +1177,47 @@ function transactionOrderBy(options: LedgerTransactionQueryOptions): string {
     return `${transactionPresentationAmountSql()} ${direction}, occurred_at DESC, created_at DESC, id DESC`
   }
   return `occurred_at ${direction}, created_at DESC, id DESC`
+}
+
+// Read only the business timestamps and types of active, logical cashflow
+// records. The usual logical transaction filter excludes transfer companions
+// (including rebates); those are not independent income or expense entries.
+export function readLedgerActivityYear(db: DatabaseT, year: string, through: string, now: number): LedgerActivityDay[] {
+  return db.transaction(() => {
+    const settings = db.prepare('SELECT timezone FROM ledger_settings WHERE singleton_id = 1').get() as { timezone: string } | undefined
+    if (!settings) return []
+    const zone = settings.timezone
+    const start = `${year}-01-01`
+    const ledgerToday = ledgerLocalDateForInstant(now, zone)
+    const last = [`${year}-12-31`, through, ledgerToday].sort()[0]!
+    if (last < start) return []
+
+    const from = localDateRange(start, zone).startMs
+    const to = Math.min(localDateRange(last, zone).endMs, now + 1)
+    const { clauses, params } = transactionQueryFilter({ from, to }, false, true)
+    const entries = db.prepare(`
+      SELECT occurred_at AS occurredAt, type FROM ledger_transactions
+      WHERE ${clauses.join(' AND ')}
+        AND type IN ('income', 'expense')
+        AND NOT EXISTS (SELECT 1 FROM ledger_transaction_statistics_exclusions
+          WHERE transaction_id = ledger_transactions.id)
+      ORDER BY occurred_at
+    `).iterate(params) as Iterable<{ occurredAt: number; type: 'income' | 'expense' }>
+
+    const days = new Map<string, LedgerActivityDay>()
+    let current: LedgerActivityDay | undefined
+    let end = from
+    for (const { occurredAt, type } of entries) {
+      if (!current || occurredAt >= end) {
+        const date = ledgerLocalDateForInstant(occurredAt, zone)
+        current = days.get(date) ?? { date, income: 0, expense: 0 }
+        days.set(date, current)
+        end = localDateRange(date, zone).endMs
+      }
+      current[type]++
+    }
+    return [...days.values()]
+  })()
 }
 
 export function createLedgerRepository(db: DatabaseT): LedgerRepository {
