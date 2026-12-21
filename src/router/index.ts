@@ -1,3 +1,4 @@
+import { PROJECT_ID_PATTERN } from '../../shared/projects'
 import { createRouter, createWebHistory, type RouteLocationNormalized, type RouteLocationRaw } from 'vue-router'
 import { useAuth } from '../composables/useAuth'
 import { safeInternalRedirect } from '../lib/auth-redirect'
@@ -60,6 +61,18 @@ const router = createRouter({
       path: '/',
       name: 'home',
       component: () => import('../views/HomeView.vue'),
+      meta: { workspace: true, requiresVaultIdentity: false },
+    },
+    {
+      path: '/projects',
+      name: 'projects',
+      component: () => import('../views/ProjectView.vue'),
+      meta: { workspace: true, requiresVaultIdentity: false },
+    },
+    {
+      path: `/project/:projectId(${PROJECT_ID_PATTERN})`,
+      name: 'project-detail',
+      component: () => import('../views/ProjectView.vue'),
       meta: { workspace: true, requiresVaultIdentity: false },
     },
     {

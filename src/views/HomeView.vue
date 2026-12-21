@@ -14,6 +14,7 @@ import { useI18n } from '../composables/useI18n'
 import { useAuth } from '../composables/useAuth'
 import { groupHomeActivity, homeActivityKey, homeActivityWindow, readHomeLedgerActivity, type HomeLedgerActivity } from '../features/home/activity'
 import { getLedgerSettings } from '../features/ledger/api'
+import HomeProjects from '../features/projects/HomeProjects.vue'
 import { formatLedgerMoney } from '../features/ledger/money'
 import { DiaryLifeApiError, diaryLifeApi } from '../lib/diary-life-api'
 
@@ -148,6 +149,7 @@ async function openDiary(row: DiaryHomeActivity): Promise<void> {
 <template>
   <article class="home-page" aria-labelledby="home-title">
     <h1 id="home-title">{{ t('home.title') }}</h1>
+    <HomeProjects />
     <section aria-labelledby="home-timeline-title">
       <header class="home-timeline-heading">
         <h2 id="home-timeline-title">{{ t('home.timeline') }}</h2>

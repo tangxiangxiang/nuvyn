@@ -18,3 +18,37 @@ Home is a read-only view. No records are copied, indexed or saved by Home. Proje
 - Ledger uses its configured business timezone and existing finance calendar aggregates. Repayment shows principal, rather than classifying it again as an expense.
 - Diary reads share the existing owner-scoped authorization, lock, unlock and remembered-device session. A lock clears rows and cancels in-flight reads; Ledger remains separate. The protected endpoint has no shared cache. Event and task scans have explicit limits; they fail visibly rather than returning data as though a partial scan were complete.
 - Timeline rows lead to their source workspaces. No Projects, future agenda, technical activity feed, new privacy settings or database schema are introduced.
+
+## Phase 3: Minimal Projects
+
+Projects are an app-level Home surface, not a workspace or Vault scope.
+Home shows only pinned projects, with permanent links to creation and
+`/projects`. `/project/:projectId` opens a compact list of live references.
+
+SQLite v79 stores project fields and deduplicated `(project_id, kind, target_id)`
+links. Titles and completion state are read from the source, not copied. The
+Todo series subtype stores the stable series ID and does not claim that an
+entire series is complete. Diary resolves a suitable occurrence on open. Splitting a recurrence rule
+creates a different series ID in Diary; Projects do not infer a relationship
+or transfer the original reference to that new series.
+Notes without a stable UUID are not offered by the selector.
+
+The public project API returns only Notes and Boards, without aggregate counts
+or timestamps from reference mutations. A separate Diary request requires the
+current Diary capability to list, add, or remove Todo and Event associations.
+The client cancels private reads and search and clears the corresponding
+presentation on a session epoch change. This does not delete any associations.
+
+Moves and renames preserve the target ID. Board trash hides a reference; its
+restore makes it visible and permanent purge deletes the association in the
+same SQLite transaction. Notes have no separate irreversible purge command;
+the existing History identity tombstone retains a hidden reference so real
+history recovery can restore it. Reuse of a path never transfers a reference.
+Diary delete operations remove live records rather than offering a recycle bin;
+their version tombstones do not preserve project associations. Missing files
+and read failures never trigger cleanup.
+
+The migration fingerprint and authoritative snapshot table inventory include
+both tables. Restoration starts from checked SQLite and reset initializes an
+empty database at its original location. Historical v78 packages remain
+supported. Projects do not create a new storage root or an independent backup.
