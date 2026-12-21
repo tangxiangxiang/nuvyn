@@ -1,3 +1,5 @@
+import type { LedgerAccountIcon } from './ledgerProtocol.js'
+
 export type LedgerBudgetCycle = {
   /** Stable cycle key and inclusive start (Ledger civil date). */
   start: string
@@ -37,4 +39,21 @@ export type LedgerBudget = {
   progress: number
   daysRemaining: number | null
   dailyAllowanceMinor: number | null
+}
+
+export type LedgerBudgetExpense = {
+  id: string
+  title: string
+  date: string
+  category: string
+  icon?: LedgerAccountIcon
+  /** Positive = spend; negative = a discount/credit against spend. */
+  expenseMinor: number
+}
+
+export type LedgerBudgetExpensesPage = {
+  budget: LedgerBudget
+  rows: LedgerBudgetExpense[]
+  snapshot: string
+  nextCursor: string | null
 }

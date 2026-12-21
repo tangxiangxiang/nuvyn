@@ -41,3 +41,10 @@ main.container.full-width:has(> .home-page) {
   font-weight: 600;
   letter-spacing: .09em;
 }
+
+.home-page .home-overview {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  gap: var(--home-panel-gap);
+}

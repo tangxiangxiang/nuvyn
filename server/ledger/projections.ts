@@ -253,20 +253,24 @@ function exclusiveInstant(instantMs: number): number {
   return assertUtcMilliseconds(instantMs + 1, 'projection now exclusive')
 }
 
+/** The expense contribution of one statistics-eligible transaction, excluding principal. */
+export function ledgerExpenseContribution(transaction: LedgerTransaction): number | null {
+  if (transaction.type === 'expense') return transaction.amountMinor
+  if (transaction.type === 'income' && transaction.groupId !== undefined) return -transaction.amountMinor
+  return null
+}
+
 function cashflowForTransactions(transactions: readonly LedgerTransaction[]): LedgerCashflowSummary {
   let incomeMinor = 0
   let expenseMinor = 0
   let repaymentMinor = 0
 
   for (const transaction of transactions) {
-    if (transaction.type === 'income') {
-      if (transaction.groupId !== undefined) {
-        expenseMinor = checkedSubMinor(expenseMinor, transaction.amountMinor)
-      } else {
-        incomeMinor = checkedAddMinor(incomeMinor, transaction.amountMinor)
-      }
-    } else if (transaction.type === 'expense') {
-      expenseMinor = checkedAddMinor(expenseMinor, transaction.amountMinor)
+    const expense = ledgerExpenseContribution(transaction)
+    if (expense !== null) {
+      expenseMinor = checkedAddMinor(expenseMinor, expense)
+    } else if (transaction.type === 'income') {
+      incomeMinor = checkedAddMinor(incomeMinor, transaction.amountMinor)
     } else if (transaction.type === 'transfer' && transaction.transferKind === 'repayment') {
       repaymentMinor = checkedAddMinor(repaymentMinor, transaction.amountMinor)
     }
@@ -290,17 +294,25 @@ function statisticsTransactions(
   ))
 }
 
-/** Budgets use the same net expense projection as the Ledger calendar. */
-export function projectLedgerBudgetExpense(repository: LedgerRepository, start: string, end: string, timezone: string): number {
+/** Budget totals and drill-down use the same date boundaries and statistics exclusions. */
+export function readLedgerBudgetTransactions(repository: LedgerRepository, start: string, end: string, timezone: string) {
   const range = {
     from: localDateRange(start, timezone).startMs,
     to: localDateRange(end, timezone).endMs,
   }
-  if (range.from === range.to) return 0 // A civil date skipped by a timezone transition has no instants.
-  return cashflowForTransactions(statisticsTransactions(
-    repository.listActiveTransactionsInRange(range),
-    new Set(repository.listStatisticsExcludedTransactionIds(range)),
-  )).expenseMinor
+  const rows = range.from === range.to ? [] : repository.listActiveTransactionsInRange(range)
+  return {
+    rows,
+    counted: statisticsTransactions(rows, new Set(repository.listStatisticsExcludedTransactionIds(range))),
+  }
+}
+
+export function totalLedgerBudgetExpense(transactions: readonly LedgerTransaction[]): number {
+  return checkedSumMinor(transactions.map(transaction => ledgerExpenseContribution(transaction) ?? 0))
+}
+
+export function projectLedgerBudgetExpense(repository: LedgerRepository, start: string, end: string, timezone: string): number {
+  return totalLedgerBudgetExpense(readLedgerBudgetTransactions(repository, start, end, timezone).counted)
 }
 
 function categorySlicesForTransactions(

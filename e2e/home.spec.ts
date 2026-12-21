@@ -466,7 +466,7 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     await expect(recent.getByRole('link', { name: /产品草图/ })).toHaveAttribute('href', '/board/' + boardId)
     await expect(recent.locator('a[href="/note/' + documentId + '"]')).toBeVisible()
     await expect(unlock).toBeVisible()
-    await expect(budget).toHaveCount(0)
+    await expect(budget.getByText('本周期未设置预算')).toBeVisible()
     expect((await setBudget(0)).budgetMinor).toBe(0)
     await page.reload()
     await expect(budget.getByText('零预算')).toBeVisible()

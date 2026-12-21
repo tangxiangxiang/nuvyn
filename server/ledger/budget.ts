@@ -1,11 +1,12 @@
+import { createHash } from 'node:crypto'
 import { Temporal } from '@js-temporal/polyfill'
 import type { Database } from 'better-sqlite3'
-import type { LedgerBudget, LedgerBudgetCycle, LedgerBudgetCyclePreview } from '../../shared/ledgerBudget.js'
+import type { LedgerBudget, LedgerBudgetCycle, LedgerBudgetCyclePreview, LedgerBudgetExpense, LedgerBudgetExpensesPage } from '../../shared/ledgerBudget.js'
 import { LedgerError, ledgerValidationError } from './errors.js'
-import { assertNonNegativeSafeInteger, checkedSubMinor } from './money.js'
+import { assertNonNegativeSafeInteger, checkedAddMinor, checkedSubMinor } from './money.js'
 import { ledgerLocalDateForInstant } from './time.js'
 import { createLedgerRepository } from './repository.js'
-import { projectLedgerBudgetExpense } from './projections.js'
+import { ledgerExpenseContribution, projectLedgerBudgetExpense, readLedgerBudgetTransactions, totalLedgerBudgetExpense } from './projections.js'
 import { runLedgerWrite } from './writeTransaction.js'
 
 type Amount = { amount_minor: number | null }
@@ -78,7 +79,9 @@ export function createLedgerBudgetService(db: Database, now = globalThis.Date.no
     "SELECT amount_minor FROM ledger_budget_amounts WHERE kind = 'default' AND cycle_start <= ? ORDER BY cycle_start DESC LIMIT 1",
   ).get(start) as Amount | undefined)?.amount_minor ?? null
 
-  function snapshot(cycleValue: unknown, currentOnly: boolean, instant = now()): LedgerBudget | null {
+  function snapshot(cycleValue: unknown, currentOnly: boolean, instant = now(),
+    projectExpense = (cycle: LedgerBudgetCycle, timezone: string) => projectLedgerBudgetExpense(repository, cycle.start, cycle.end, timezone),
+  ): LedgerBudget | null {
     return repository.readSnapshot(() => {
       const settings = repository.getSettings()
       if (!settings) return null
@@ -105,9 +108,51 @@ export function createLedgerBudgetService(db: Database, now = globalThis.Date.no
         nextStart: selected.until.year <= 9999 ? selected.until.toString() : null,
         startDay: rules.findLast(rule => rule.effectiveOn <= today.toString())?.startDay ?? 1,
         pending: rules.find(rule => rule.effectiveOn > today.toString()) ?? null,
-        ...projectBudgetAmounts(budgetMinor, projectLedgerBudgetExpense(repository, cycle.start, cycle.end, settings.timezone), daysRemaining),
+        ...projectBudgetAmounts(budgetMinor, projectExpense(cycle, settings.timezone), daysRemaining),
       }
     })
+  }
+
+  function readCurrentExpenses(cursor?: string): LedgerBudgetExpensesPage | null {
+    const parsed = cursor === undefined ? null : /^([a-f0-9]{64}):(\d{1,15})$/.exec(cursor)
+    if (cursor !== undefined && !parsed) throw ledgerValidationError('invalid budget expenses cursor')
+    const offset = parsed ? Number(parsed[2]) : 0
+    const rows = new Map<string, LedgerBudgetExpense>()
+    const budget = snapshot(undefined, false, now(), (cycle, timezone) => {
+      const { rows: all, counted } = readLedgerBudgetTransactions(repository, cycle.start, cycle.end, timezone)
+      const categories = new Map(repository.listCategories({ includeArchived: true }).map(category => [category.id, category]))
+      const parents = new Map(all.flatMap(item => item.type === 'transfer' && item.groupId ? [[item.groupId, item] as const] : []))
+      for (const item of counted) {
+        if (item.type !== 'expense' && item.type !== 'income') continue
+        const contribution = ledgerExpenseContribution(item)
+        if (contribution === null) continue
+        const parent = item.groupId ? parents.get(item.groupId) : undefined
+        const category = categories.get(item.categoryId)
+        if ((item.groupId && !parent) || !category) {
+          throw new Error('Budget expense references an unavailable transaction or category.')
+        }
+        const id = parent?.id ?? item.id
+        const existing = rows.get(id)
+        if (existing) {
+          existing.expenseMinor = checkedAddMinor(existing.expenseMinor, contribution)
+        } else {
+          rows.set(id, {
+            id, title: parent?.payee || item.payee || category.name,
+            date: ledgerLocalDateForInstant(item.occurredAt, timezone),
+            category: category.name, icon: category.icon, expenseMinor: contribution,
+          })
+        }
+      }
+      return totalLedgerBudgetExpense(counted)
+    })
+    if (!budget) return null
+    const expenses = [...rows.values()]
+    const key = createHash('sha256').update(JSON.stringify([budget.cycle, budget.currency, expenses])).digest('hex')
+    if (parsed && parsed[1] !== key) {
+      throw new LedgerError('ledger-budget-cycle-changed', 409, 'Budget expense records have changed.')
+    }
+    const next = offset + 25
+    return { budget, rows: expenses.slice(offset, next), snapshot: key, nextCursor: next < expenses.length ? `${key}:${next}` : null }
   }
 
   function plan(today: Date, startDay: number) {
@@ -185,5 +230,5 @@ export function createLedgerBudgetService(db: Database, now = globalThis.Date.no
       return snapshot(start, false, instant)!
     })
   }
-  return { read: (cycleStart?: string) => snapshot(cycleStart, false), readCurrent: () => snapshot(undefined, true), previewStartDay, change }
+  return { read: (cycleStart?: string) => snapshot(cycleStart, false), readCurrent: () => snapshot(undefined, true), readCurrentExpenses, previewStartDay, change }
 }

@@ -37,6 +37,7 @@ import LedgerTransactionDetailSheet from '../components/ledger/LedgerTransaction
 import LedgerPendingCreateGate from '../components/ledger/LedgerPendingCreateGate.vue'
 import LedgerBookkeepingDialog from '../components/ledger/LedgerBookkeepingDialog.vue'
 import LedgerTransactionSheet from '../components/ledger/LedgerTransactionSheet.vue'
+import { getLedgerTransaction } from '../features/ledger/api'
 import { ledgerErrorMessage, ledgerWorkspaceReadErrorMessage } from '../features/ledger/ledgerErrors'
 import { formatLedgerDateTime, formatLedgerTransactionDateTime, instantFromLedgerDate } from '../features/ledger/time'
 import { ledgerTransactionDisplayMinor, ledgerTransactionPresentationKind } from '../features/ledger/presentation'
@@ -395,6 +396,21 @@ onMounted(async () => {
   initializeFiltersFromRoute()
   await bootstrapHistory()
 })
+
+watch([() => route.query.transactionId, historyAvailable], async ([value, ready], _, onCleanup) => {
+  if (!ready || typeof value !== 'string' || !value) return
+  const active = new AbortController()
+  onCleanup(() => active.abort())
+  try {
+    const transaction = await getLedgerTransaction(value, active.signal)
+    if (!active.signal.aborted) {
+      if (transaction.deletedAt === null) inspect(transaction)
+      else toast.error('找不到这笔交易。')
+    }
+  } catch (cause) {
+    if (!active.signal.aborted) toast.error(ledgerErrorMessage(cause, '无法打开这笔交易。'))
+  }
+}, { immediate: true })
 
 async function bootstrapHistory(): Promise<void> {
   await store.bootstrap()

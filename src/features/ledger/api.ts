@@ -1,4 +1,4 @@
-import type { LedgerBudget, LedgerBudgetChange, LedgerBudgetCyclePreview } from '../../../shared/ledgerBudget'
+import type { LedgerBudget, LedgerBudgetChange, LedgerBudgetCyclePreview, LedgerBudgetExpensesPage } from '../../../shared/ledgerBudget'
 import { LEDGER_BOOKKEEPING_INPUT_LIMIT, type LedgerBookkeepingDraft } from '../../../shared/ledgerBookkeeping'
 import { ledgerVoiceFormats, type LedgerVoiceMime } from '../../../shared/ledgerVoice'
 import { SPEECH_ASR_PATH, type SpeechSelection } from '../../../shared/speechProtocol'
@@ -592,8 +592,8 @@ export function createLedgerTransaction(
   return request('/api/ledger/transactions', jsonInit('POST', body, idempotencyKey), transactionResponse, { createMutation: true })
 }
 
-export function getLedgerTransaction(id: string): Promise<LedgerTransactionDto> {
-  return request(`/api/ledger/transactions/${encodeURIComponent(id)}`, {}, transactionResponse)
+export function getLedgerTransaction(id: string, signal?: AbortSignal): Promise<LedgerTransactionDto> {
+  return request(`/api/ledger/transactions/${encodeURIComponent(id)}`, { signal }, transactionResponse)
 }
 
 export function setLedgerTransactionStatisticsExcluded(
@@ -738,9 +738,9 @@ export function previewLedgerBudgetStartDay(startDay: number, signal?: AbortSign
   return request(`/api/ledger/budgets/cycle-preview${queryString({ startDay })}`, { signal }, objectResponse<LedgerBudgetCyclePreview>('budget cycle preview'))
 }
 
-export function getCurrentLedgerBudget(signal?: AbortSignal): Promise<LedgerBudget | null> {
-  return request('/api/ledger/budgets/current', { signal }, value =>
-    value === null ? null : objectResponse<LedgerBudget>('budget')(value))
+export function getCurrentLedgerBudgetExpenses(cursor?: string, signal?: AbortSignal): Promise<LedgerBudgetExpensesPage | null> {
+  return request(`/api/ledger/budgets/current/expenses${queryString({ cursor })}`, { signal }, value =>
+    value === null ? null : objectResponse<LedgerBudgetExpensesPage>('budget expenses')(value))
 }
 
 export function saveLedgerBudget(change: LedgerBudgetChange, signal?: AbortSignal): Promise<LedgerBudget> {

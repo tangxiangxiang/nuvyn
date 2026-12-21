@@ -35,15 +35,20 @@ const money = (value: number | null) => value === null ? '—' : formatLedgerMon
           <dt>{{ t('ledger.budget.remaining') }}<span v-if="over" class="budget-warning">{{ t('ledger.budget.over') }}</span></dt>
           <dd class="budget-remaining">{{ money(budget.remainingMinor) }}</dd>
         </div>
-        <div v-if="budget.dailyAllowanceMinor !== null"><dt>{{ t('ledger.budget.daily') }}</dt><dd>{{ money(budget.dailyAllowanceMinor) }}</dd></div>
+        <div v-if="budget.dailyAllowanceMinor !== null">
+          <dt>
+            {{ t('home.budget_daily') }}
+            <small v-if="budget.daysRemaining !== null"> · {{ t('home.budget_days', { count: budget.daysRemaining }) }}</small>
+          </dt>
+          <dd>{{ money(budget.dailyAllowanceMinor) }}</dd>
+        </div>
       </dl>
-      <p v-if="budget.daysRemaining !== null">{{ t('ledger.budget.days', { count: budget.daysRemaining }) }}</p>
     </div>
   </div>
 </template>
 
 <style scoped>
-.home-budget-body { display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr); gap: clamp(16px, 3vw, 32px); max-width: 560px; font-variant-numeric: tabular-nums; }
+.home-budget-body { display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr); gap: clamp(16px, 3vw, 32px); font-variant-numeric: tabular-nums; }
 .home-budget-ring { position: relative; width: clamp(82px, 9vw, 100px); aspect-ratio: 1; color: var(--ledger-income); }
 .home-budget-ring svg { display: block; width: 100%; stroke-width: 3.5; }
 .ring-track { stroke: var(--border); }
@@ -56,7 +61,7 @@ const money = (value: number | null) => value === null ? '—' : formatLedgerMon
 .home-budget-details dl > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); gap: 8px; align-items: baseline; padding: 4px 0; }
 .home-budget-details dd { margin: 0; text-align: end; color: var(--text-h); font-weight: 650; overflow-wrap: anywhere; }
 .home-budget-details dt { min-width: 0; overflow-wrap: anywhere; }
-.home-budget-details p { margin: 4px 0 0; font-size: .69rem; }
+.home-budget-details small { color: var(--text-muted); opacity: .85; font-size: .69rem; white-space: nowrap; }
 .home-budget-details .budget-remaining { color: var(--ledger-income); }
 .is-over .home-budget-ring, .is-over .budget-remaining, .budget-warning { color: var(--ledger-expense); }
 .budget-warning { margin-inline-start: .5em; font-size: .68rem; }

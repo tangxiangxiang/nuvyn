@@ -206,4 +206,68 @@ describe('budget cycles', () => {
     ledger.restoreDeletedTransaction(moved.id, { batchId: deleted.batchId, expectedVersion: deleted.transaction.version })
     expect(budget.read('2024-03-01')).toMatchObject({ spentMinor:323 })
   })
+  it('pages the exact transition-cycle spend without a budget, including signed charges once per parent', () => {
+    const { db, repo, ledger } = fixture(undefined, 'Asia/Shanghai', () => Date.parse('2027-01-15T08:00Z'))
+    let now = Date.parse('2026-12-21T08:00Z')
+    const service = createLedgerBudgetService(db, () => now)
+    const preview = service.previewStartDay(15)
+    service.change({ kind: 'start-day', startDay: 15, effectiveOn: preview.effectiveOn })
+    now = Date.parse('2027-01-07T08:00Z')
+    const account = (name: string, type: 'bank' | 'loan', nature: 'asset' | 'liability') => {
+      ledger.createAccount(parseAccountCreateRequest({
+        name, type, nature, openingBalanceMinor: 0, openingDate: '2024-01-01', currency: 'CNY',
+      }), name)
+      return ledger.listAccounts(false).find(row => row.name === name)!.id
+    }
+    const accountId = account('Test bank', 'bank', 'asset')
+    const loanId = account('Test loan', 'loan', 'liability')
+    const categoryId = ledger.listCategories('expense', false)[0]!.id
+    const create = (input: Record<string, unknown>, key: string) =>
+      JSON.parse(ledger.createTransaction(parseTransactionCreateRequest({
+        note: '', payee: key, ...input,
+      }), key).responseBodyJson)
+    const transfer = (feeMinor: number) => create({
+      type: 'transfer', transferKind: 'repayment', amountMinor: 18000, feeMinor,
+      fromAccountId: accountId, toAccountId: loanId, occurredAt: now,
+    }, `repayment-${feeMinor}`)
+    const interest = transfer(500)
+    const rebate = transfer(-200)
+    const principal = transfer(0)
+    const expense = (index: number, occurredAt: number) => create({
+      type: 'expense', accountId, categoryId, amountMinor: 100, occurredAt,
+    }, `expense-${index}`)
+    const expenses = Array.from({ length: 27 }, (_, i) => expense(i, now - i * 1000))
+    expense(90, Date.parse('2026-12-31T15:59:59Z'))
+    expense(91, Date.parse('2027-01-14T16:00:00Z'))
+    ledger.excludeTransactionFromStatistics(expenses[0].id)
+    expect(service.readCurrent()).toBeNull()
+    const first = service.readCurrentExpenses()!
+    expect(first.budget).toMatchObject({
+      cycle: { start: '2027-01-01', end: '2027-01-14' }, budgetMinor: null, spentMinor: 2900,
+    })
+    expect(first.rows).toHaveLength(25)
+    expect(first.nextCursor).not.toBeNull()
+    const last = service.readCurrentExpenses(first.nextCursor!)!
+    expect(last.nextCursor).toBeNull()
+    const all = [...first.rows, ...last.rows]
+    expect(all).toHaveLength(28)
+    expect(new Set(all.map(row => row.id)).size).toBe(28)
+    expect(all.find(row => row.id === interest.id)?.expenseMinor).toBe(500)
+    expect(all.find(row => row.id === rebate.id)?.expenseMinor).toBe(-200)
+    expect(all.some(row => row.id === principal.id || row.id === expenses[0].id)).toBe(false)
+    expect(all.reduce((sum, row) => sum + row.expenseMinor, 0)).toBe(first.budget.spentMinor)
+
+    // Excluding only principal does not change the fee's presence or parent ID.
+    ledger.excludeTransactionFromStatistics(interest.id)
+    expect(service.readCurrentExpenses()!.snapshot).toBe(first.snapshot)
+    const fee = repo.listTransactionsByGroupId(interest.groupId).find(item => item.type === 'expense')!
+    ledger.excludeTransactionFromStatistics(fee.id)
+    expect(() => service.readCurrentExpenses(first.nextCursor!)).toThrow('Budget expense records have changed')
+    expect(service.readCurrentExpenses()!.budget.spentMinor).toBe(2400)
+    now = Date.parse('2027-01-14T16:00:00Z')
+    expect(service.readCurrentExpenses()!.budget.cycle).toEqual({ start: '2027-01-15', end: '2027-02-14' })
+    expect(service.readCurrentExpenses()!.rows).toHaveLength(1)
+    expect(() => service.readCurrentExpenses(first.nextCursor!)).toThrow('Budget expense records have changed')
+  })
+
 })

@@ -2,9 +2,8 @@
 import { Temporal } from '@js-temporal/polyfill'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
-import { ArrowUpRight, CalendarEvent, ListCheck, Notebook, LayoutBoard } from '@vicons/tabler'
+import { CalendarEvent, ListCheck, Notebook, LayoutBoard } from '@vicons/tabler'
 import { RouterLink, useRouter } from 'vue-router'
-import type { LedgerBudget } from '../../shared/ledgerBudget'
 import type { HomeRecentItem, HomeUpcomingItem } from '../../shared/homeActivity'
 import { DiaryAccessContextKey } from '../composables/diary/diaryAccessContext'
 import { subscribeDiaryTeardown } from '../composables/diary/useDiaryAccessSession'
@@ -13,9 +12,8 @@ import {
 } from '../composables/diary/useDiarySearchNavigation'
 import { useI18n } from '../composables/useI18n'
 import { useAuth } from '../composables/useAuth'
-import { getCurrentLedgerBudget } from '../features/ledger/api'
 import { eventEmojiSource } from '../features/diary/eventEmoji'
-import HomeBudgetRing from '../features/home/HomeBudgetRing.vue'
+import HomeBudgetExpenses from '../features/home/HomeBudgetExpenses.vue'
 import HomeActivityCalendar from '../features/home/HomeActivityCalendar.vue'
 import HomeCollections from '../features/projects/HomeCollections.vue'
 import HomeCat from '../features/home/HomeCat.vue'
@@ -27,7 +25,6 @@ const diary = inject(DiaryAccessContextKey)
 const router = useRouter()
 const { t, locale } = useI18n()
 const auth = useAuth()
-const budget = shallowRef<LedgerBudget | null>(null)
 const upcoming = shallowRef<HomeUpcomingItem[]>([])
 const recent = shallowRef<HomeRecentItem[]>([])
 const icons = { task: ListCheck, event: CalendarEvent, note: Notebook, board: LayoutBoard }
@@ -40,7 +37,6 @@ const recentLoading = ref(false)
 const recentFailed = ref(false)
 const diaryUnlocked = computed(() => diary?.session.isUnlocked.value === true)
 const locked = computed(() => diary?.session.statusResolved.value && diary.session.state.value === 'LOCKED')
-let budgetRequest: AbortController | undefined
 let upcomingRequest: AbortController | undefined
 let recentRequest: AbortController | undefined
 let mounted = false
@@ -95,37 +91,21 @@ async function loadRecent(): Promise<void> {
 
 const stopDiaryTeardown = subscribeDiaryTeardown(clearDiary)
 
-async function loadBudget(): Promise<void> {
-  if (!mounted || auth.state.value !== 'authenticated') return
-  budgetRequest?.abort()
-  const active = new AbortController()
-  budgetRequest = active
-  try {
-    const result = await getCurrentLedgerBudget(active.signal)
-    if (!active.signal.aborted && budgetRequest === active && auth.state.value === 'authenticated') budget.value = result
-  } catch {
-    if (!active.signal.aborted && budgetRequest === active) budget.value = null
-  }
-}
-
 watch([diaryUnlocked, () => diary?.session.epoch.value], ([unlocked]) => {
   if (unlocked) void loadUpcoming()
   else clearDiary()
 })
 watch(() => auth.state.value, (state) => {
-  if (state === 'authenticated') { void loadUpcoming(); void loadRecent(); void loadBudget() }
+  if (state === 'authenticated') { void loadUpcoming(); void loadRecent() }
   else {
-    budgetRequest?.abort()
-    budget.value = null
     clearDiary()
     recentRequest?.abort()
     recent.value = []
   }
 }, { flush: 'sync' })
-onMounted(() => { mounted = true; void loadUpcoming(); void loadRecent(); void loadBudget() })
+onMounted(() => { mounted = true; void loadUpcoming(); void loadRecent() })
 onBeforeUnmount(() => {
   mounted = false
-  budgetRequest?.abort()
   recentRequest?.abort()
   clearDiary()
   stopDiaryTeardown()
@@ -222,22 +202,7 @@ function openActivityDate(date: string): void {
       </section>
     </div>
 
-    <section v-if="budget?.budgetMinor != null" class="home-panel" aria-labelledby="home-budget-title">
-      <header class="home-panel-heading">
-        <h2 id="home-budget-title">
-          {{ t('ledger.budget.title') }}<small v-if="locale === 'zh'" aria-hidden="true">BUDGET</small>
-        </h2>
-        <div class="home-budget-actions">
-          <span>{{ budget.cycle.start.replaceAll('-', '.') }} — {{ budget.cycle.end.replaceAll('-', '.') }}</span>
-          <RouterLink :to="{ name: 'ledger-budget' }" custom v-slot="{ href, navigate }">
-            <NButton tag="a" text size="small" :href="href" :aria-label="t('ledger.budget.manage')" @click="navigate">
-              <NIcon :component="ArrowUpRight" :size="17" aria-hidden="true" />
-            </NButton>
-          </RouterLink>
-        </div>
-      </header>
-      <HomeBudgetRing :budget="budget" />
-    </section>
+    <HomeBudgetExpenses />
   </article>
 </template>
 
@@ -256,13 +221,6 @@ function openActivityDate(date: string): void {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-}
-.home-budget-actions { color: var(--text); font-size: .79rem; font-variant-numeric: tabular-nums; }
-.home-overview {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: stretch;
-  gap: var(--home-panel-gap);
 }
 .home-overview-list { margin: 0; padding: 0; list-style: none; }
 .home-overview-row {
@@ -287,7 +245,5 @@ function openActivityDate(date: string): void {
 .home-overview-icon { display: inline-grid; place-items: center; flex: 0 0 20px; height: 20px; color: var(--text-muted); }
 .home-overview-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-overview-row time { flex: none; color: var(--text-muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
-.home-budget-actions { display: flex; align-items: center; gap: 12px; }
-.home-budget-actions :deep(button) { min-width: 26px; min-height: 26px; }
 .home-state { margin: 0; padding: 6px 4px; color: var(--text-muted); font-size: .81rem; }
 </style>
