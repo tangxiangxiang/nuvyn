@@ -35,8 +35,6 @@ const timeline = ref<InstanceType<typeof HomeTimeline>>()
 const today = ref(Temporal.Now.plainDateISO().toString())
 const upcomingToday = ref(today.value)
 const language = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
-const pageDate = computed(() => today.value.replaceAll('-', '.') + ' '
-  + Temporal.PlainDate.from(today.value).toLocaleString('en', { weekday: 'short' }).toUpperCase())
 const upcomingLoading = ref(false)
 const upcomingFailed = ref(false)
 const recentLoading = ref(false)
@@ -174,7 +172,6 @@ function openDiary(row: DiaryHomeActivity): void {
     <header class="home-page-heading">
       <h1 id="home-title" class="sr-only">HOME</h1>
       <HomeCat />
-      <time :datetime="today">{{ pageDate }}</time>
     </header>
 
     <HomeProjects />
@@ -261,8 +258,7 @@ function openDiary(row: DiaryHomeActivity): void {
   gap: 12px;
   margin-bottom: 2px;
 }
-.home-page-heading time { flex: none; }
-.home-page-heading time, .home-budget-actions { color: var(--text); font-size: .79rem; font-variant-numeric: tabular-nums; }
+.home-budget-actions { color: var(--text); font-size: .79rem; font-variant-numeric: tabular-nums; }
 .home-overview {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

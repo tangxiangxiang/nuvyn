@@ -75,6 +75,67 @@ test('Home cat moves independently of yarn and stops safely on resize or reduced
   await expect(stage).toHaveCount(0)
 })
 
+test('Cat interactions interrupt each other without queued actions or escaped props', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/')
+  const scene = page.locator('.home-cat')
+  const controls = page.getByRole('group', { name: '小黑猫互动' })
+  const hand = controls.getByRole('button', { name: '抚摸' })
+  const fish = controls.getByRole('button', { name: '喂食' })
+  const wand = controls.getByRole('button', { name: '逗猫棒' })
+  const cat = scene.locator('.cat-track')
+  const prop = scene.locator('.cat-prop-track')
+  await expect(scene).toHaveAttribute('data-pose', 'idle')
+  await expect(page.locator('.home-page-heading time')).toHaveCount(0)
+
+  await hand.click()
+  await expect(scene).toHaveAttribute('data-pose', 'petting')
+  const petX = (await cat.boundingBox())!.x
+  await hand.click()
+  await expect.poll(async () => (await cat.boundingBox())!.x).toBe(petX)
+  await expect(scene).toHaveAttribute('data-pose', 'idle')
+
+  await fish.click()
+  await expect(scene).toHaveAttribute('data-prop', 'fish')
+  await expect(scene).toHaveAttribute('data-pose', 'eating')
+  await expect(scene).toHaveAttribute('data-pose', 'satisfied')
+  await expect(scene).not.toHaveAttribute('data-prop', 'fish')
+  await expect(scene).toHaveAttribute('data-pose', 'idle')
+
+  await wand.click()
+  await expect(wand).toHaveAttribute('aria-pressed', 'true')
+  await expect(scene).toHaveAttribute('data-pose', 'pounce')
+  await expect(scene).toHaveAttribute('data-prop', 'wand')
+  const lane = (await scene.boundingBox())!
+  for (const item of [cat, prop, scene.locator('.cat-ball-track')]) {
+    const box = (await item.boundingBox())!
+    expect(box.x).toBeGreaterThanOrEqual(lane.x - .5)
+    expect(box.x + box.width).toBeLessThanOrEqual(lane.x + lane.width + .5)
+  }
+  await wand.click()
+  await expect(wand).toHaveAttribute('aria-pressed', 'false')
+  await expect(scene).not.toHaveAttribute('data-prop', 'wand')
+  await expect(scene).toHaveAttribute('data-pose', 'idle')
+
+  await fish.click()
+  await hand.click()
+  await expect(scene).toHaveAttribute('data-pose', 'petting')
+  await expect(scene).not.toHaveAttribute('data-prop', 'fish')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(scene).toHaveAttribute('data-pose', 'static')
+  const staticX = (await cat.boundingBox())!.x
+  await wand.click()
+  await expect(scene).toHaveAttribute('data-pose', 'teasing')
+  expect((await cat.boundingBox())!.x).toBe(staticX)
+  expect(await scene.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
+  await expect(scene).toHaveAttribute('data-pose', 'static')
+  await fish.click()
+  const actor = await scene.elementHandle()
+  await page.getByRole('link', { name: '全部项目' }).click()
+  await expect(scene).toHaveCount(0)
+  expect(await actor!.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
+})
+
 test('Timeline pans and scales in a fixed viewport and locates empty historical dates', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/')

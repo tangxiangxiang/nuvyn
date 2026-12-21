@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { chooseCatAction, chooseCatTarget, clampCatPosition, planCatPlay } from '../homeCatBehavior'
+import { chooseCatAction, chooseCatTarget, clampCatPosition, planCatPlay, planCatProp } from '../homeCatBehavior'
 
 describe('Home cat behavior', () => {
   it('weights calm poses above travel and restricts motion on a narrow stage', () => {
@@ -23,6 +23,20 @@ describe('Home cat behavior', () => {
       expect(chooseCatTarget(0, 0, () => seed)).toBe(0)
     }
     expect(clampCatPosition(90, 40)).toBe(40)
+  })
+
+  it('puts interactive props in reach of the cat from either edge', () => {
+    for (const [width, initial] of [[290, 0], [290, 225], [81, 2], [61, 0]] as const) {
+      const actor = Math.min(65, width)
+      const limit = width - actor
+      const prop = Math.min(26, width)
+      const result = planCatProp(initial, actor, prop, limit, width - prop, 90, () => .98)
+      expect(result.target).toBeGreaterThanOrEqual(0)
+      expect(result.target + actor).toBeLessThanOrEqual(width)
+      expect(result.prop).toBeGreaterThanOrEqual(0)
+      expect(result.prop + prop).toBeLessThanOrEqual(width)
+      expect(Math.abs(result.target - initial)).toBeLessThanOrEqual(90)
+    }
   })
 
   it('approaches yarn from a reachable side and rolls it inward at both edges', () => {

@@ -1,5 +1,6 @@
 export type CatAction = 'idle' | 'walk' | 'run' | 'play' | 'sleep'
-export type CatPose = CatAction | 'turn' | 'static'
+export type CatInteraction = 'pet' | 'feed' | 'tease'
+export type CatPose = CatAction | 'turn' | 'static' | 'petting' | 'eating' | 'satisfied' | 'teasing' | 'pounce'
 export type CatDirection = 1 | -1
 
 export function randomBetween(low: number, high: number, random = Math.random): number {
@@ -47,4 +48,18 @@ export function planCatPlay(ball: number, actorWidth: number, ballWidth: number,
     target: clampCatPosition(rightward ? targetRight : targetLeft, catLimit),
     yarn: clampCatPosition(ball + direction * 22, ballLimit),
   }
+}
+
+/** Put the prop just beyond a reachable snout, facing into the stage when
+ * the cat is near either edge. Limit the approach length for short actions. */
+export function planCatProp(position: number, actorWidth: number, propWidth: number, catLimit: number, propLimit: number,
+  reach: number, random = Math.random) {
+  const roomLeft = position
+  const roomRight = catLimit - position
+  const direction: CatDirection = roomLeft < 24 ? 1 : roomRight < 24 ? -1 : random() < .5 ? -1 : 1
+  const travel = randomBetween(Math.min(22, reach), reach, random)
+  const destination = clampCatPosition(position + direction * travel, catLimit)
+  const prop = clampCatPosition(direction === 1 ? destination + actorWidth - 3 : destination - propWidth + 3, propLimit)
+  const target = clampCatPosition(direction === 1 ? prop - actorWidth + 3 : prop + propWidth - 3, catLimit)
+  return { direction, prop, target }
 }
