@@ -1,0 +1,113 @@
+{
+  "idle": {
+    "column": 0,
+    "row": 0,
+    "yarn": null
+  },
+  "walk": {
+    "column": 1,
+    "row": 0,
+    "yarn": null
+  },
+  "walk-alt": {
+    "column": 0,
+    "row": 4,
+    "yarn": null
+  },
+  "run": {
+    "column": 2,
+    "row": 0,
+    "yarn": null
+  },
+  "run-alt": {
+    "column": 1,
+    "row": 4,
+    "yarn": null
+  },
+  "crouch": {
+    "column": 3,
+    "row": 0,
+    "yarn": null
+  },
+  "yarn-chase": {
+    "column": 0,
+    "row": 1,
+    "yarn": [
+      65.98,
+      41.27
+    ]
+  },
+  "yarn-tap": {
+    "column": 1,
+    "row": 1,
+    "yarn": [
+      66.31,
+      40.4
+    ]
+  },
+  "yarn-roll": {
+    "column": 2,
+    "row": 1,
+    "yarn": [
+      44.84,
+      18.16
+    ]
+  },
+  "yarn-tangled": {
+    "column": 3,
+    "row": 1,
+    "yarn": [
+      29.36,
+      38.98
+    ]
+  },
+  "yarn-carry": {
+    "column": 0,
+    "row": 2,
+    "yarn": [
+      61.08,
+      31.35
+    ]
+  },
+  "sleep": {
+    "column": 1,
+    "row": 2,
+    "yarn": [
+      65.77,
+      40.07
+    ]
+  },
+  "peek": {
+    "column": 2,
+    "row": 2,
+    "yarn": null
+  },
+  "writing": {
+    "column": 3,
+    "row": 2,
+    "yarn": null
+  },
+  "planning": {
+    "column": 0,
+    "row": 3,
+    "yarn": null
+  },
+  "computing": {
+    "column": 1,
+    "row": 3,
+    "yarn": [
+      33.94,
+      39.96
+    ]
+  },
+  "begging": {
+    "column": 2,
+    "row": 3,
+    "yarn": null
+  },
+  "stretch": {
+    "column": 3,
+    "row": 3,
+    "yarn": null
+  }
+}

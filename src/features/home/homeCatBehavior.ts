@@ -1,6 +1,7 @@
-export type CatAction = 'idle' | 'walk' | 'run' | 'play' | 'sleep'
+export type CatAction = 'idle' | 'walk' | 'run' | 'play' | 'sleep' | 'crouch' | 'peek' | 'stretch' | 'writing' | 'planning' | 'computing'
+export type YarnAction = 'tap' | 'chase' | 'roll' | 'tangled' | 'carry'
 export type CatInteraction = 'pet' | 'feed' | 'tease'
-export type CatPose = CatAction | 'turn' | 'static' | 'petting' | 'eating' | 'satisfied' | 'teasing' | 'pounce'
+export type CatPose = CatAction | 'turn' | 'static' | 'petting' | 'eating' | 'satisfied' | 'teasing' | 'pounce' | 'begging' | `yarn-${YarnAction}`
 export type CatDirection = 1 | -1
 
 export function randomBetween(low: number, high: number, random = Math.random): number {
@@ -15,7 +16,8 @@ export function chooseCatAction(limit: number, random = Math.random): CatAction 
   // A short stage still allows blinking and sleep without shuffling at the edge.
   const rolls: readonly [CatAction, number][] = limit < 20
     ? [['idle', 7], ['sleep', 2], ['play', 1]]
-    : [['idle', 40], ['walk', 25], ['sleep', 20], ['play', 10], ['run', 5]]
+    : [['idle', 36], ['walk', 25], ['sleep', 16], ['play', 10], ['run', 4],
+      ['crouch', 2], ['peek', 1], ['stretch', 2], ['writing', 2], ['planning', 1], ['computing', 1]]
   let roll = random() * rolls.reduce((sum, [, weight]) => sum + weight, 0)
   for (const [action, weight] of rolls) {
     roll -= weight
@@ -32,22 +34,18 @@ export function chooseCatTarget(position: number, limit: number, random = Math.r
   return clampCatPosition(position + direction * randomBetween(Math.min(17, span), span, random), limit)
 }
 
-export function planCatPlay(ball: number, actorWidth: number, ballWidth: number, catLimit: number, ballLimit: number) {
-  // Try the near side first. At either edge switch sides so a paw can push
-  // the yarn inward without placing any part of the drawing outside the stage.
-  const gap = 2
-  const targetRight = ball - actorWidth + gap
-  const targetLeft = ball + ballWidth - gap
-  const nearLeftEdge = ball < 12
-  const nearRightEdge = ballLimit - ball < 12
-  const rightward = nearLeftEdge || (!nearRightEdge && targetRight >= 0
-    && (targetLeft > catLimit || ballLimit - ball > 22))
-  const direction: CatDirection = rightward ? 1 : -1
-  return {
-    direction,
-    target: clampCatPosition(rightward ? targetRight : targetLeft, catLimit),
-    yarn: clampCatPosition(ball + direction * 22, ballLimit),
-  }
+export function chooseYarnAction(random = Math.random): YarnAction {
+  const roll = random()
+  return roll < .33 ? 'tap' : roll < .61 ? 'chase' : roll < .79 ? 'roll' : roll < .87 ? 'tangled' : 'carry'
+}
+
+export function planYarnPose(ballCenter: number, actor: number, actorWidth: number, actorLimit: number, bakedX: number) {
+  const choices = ([1, -1] as const).map(direction => {
+    const anchor = direction === 1 ? bakedX : actorWidth - bakedX
+    const target = clampCatPosition(ballCenter - anchor, actorLimit)
+    return { direction, target, anchor, score: Math.abs(target + anchor - ballCenter) * 8 + Math.abs(target - actor) }
+  })
+  return choices[0]!.score <= choices[1]!.score ? choices[0]! : choices[1]!
 }
 
 /** Put the prop just beyond a reachable snout, facing into the stage when

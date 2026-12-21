@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { chooseCatAction, chooseCatTarget, clampCatPosition, planCatPlay, planCatProp } from '../homeCatBehavior'
+import { chooseCatAction, chooseCatTarget, clampCatPosition, chooseYarnAction, planYarnPose, planCatProp } from '../homeCatBehavior'
 
 describe('Home cat behavior', () => {
   it('weights calm poses above travel and restricts motion on a narrow stage', () => {
     const sample = (limit: number) => Array.from({ length: 100 }, (_, i) =>
       chooseCatAction(limit, () => (i + .5) / 100))
     const desktop = sample(500)
-    expect(desktop.filter(x => x === 'idle')).toHaveLength(40)
-    expect(desktop.filter(x => x === 'sleep')).toHaveLength(20)
-    expect(desktop.filter(x => x === 'run')).toHaveLength(5)
+    expect(desktop.filter(x => x === 'idle')).toHaveLength(36)
+    expect(desktop.filter(x => x === 'sleep')).toHaveLength(16)
+    expect(desktop.filter(x => x === 'run')).toHaveLength(4)
     expect(sample(8)).not.toContain('walk')
     expect(sample(8)).not.toContain('run')
   })
@@ -39,16 +39,16 @@ describe('Home cat behavior', () => {
     }
   })
 
-  it('approaches yarn from a reachable side and rolls it inward at both edges', () => {
-    expect(planCatPlay(0, 65, 18, 235, 282)).toMatchObject({ direction: 1, target: 0, yarn: 22 })
-    expect(planCatPlay(282, 65, 18, 235, 282)).toMatchObject({ direction: -1, target: 235, yarn: 260 })
-    for (const ball of [0, 19, 130, 270, 282]) {
-      const plan = planCatPlay(ball, 65, 18, 235, 282)
+  it('keeps every yarn pose eligible and prefers the closest reachable embedded anchor', () => {
+    expect([0, .4, .65, .83, .95].map(seed => chooseYarnAction(() => seed)))
+      .toEqual(['tap', 'chase', 'roll', 'tangled', 'carry'])
+    expect(planYarnPose(9, 0, 96, 600, 73)).toMatchObject({ direction: -1, target: 0, anchor: 23 })
+    for (const ball of [9, 30, 140, 688]) {
+      const plan = planYarnPose(ball, 112, 96, 600, 73)
       expect(plan.target).toBeGreaterThanOrEqual(0)
-      expect(plan.target).toBeLessThanOrEqual(235)
-      expect(plan.yarn).toBeGreaterThanOrEqual(0)
-      expect(plan.yarn).toBeLessThanOrEqual(282)
-      expect(Math.abs(plan.yarn - ball)).toBeLessThanOrEqual(22)
+      expect(plan.target).toBeLessThanOrEqual(600)
+      expect(plan.anchor).toBeGreaterThan(0)
+      expect(plan.anchor).toBeLessThan(96)
     }
   })
 })
