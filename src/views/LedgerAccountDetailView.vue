@@ -47,8 +47,11 @@ const {
   transactionBalanceMap, beginLoad, isCurrentLoad, invalidateLoads, resetPagination,
   fetchTransactionHistory, acceptHistory, loadMoreTransactions,
 } = useAccountTransactionHistory(accountId, () => account.value?.id, loading, store.getAccountTransactions)
-const initialTransactionRows = ref<HTMLElement[]>([])
-const { height: initialTransactionHeight } = useElementSize(computed(() => initialTransactionRows.value[0]))
+const initialTransactionGroup = ref<HTMLElement | null>(null)
+const { height: initialTransactionHeight } = useElementSize(initialTransactionGroup)
+function captureInitialTransactionGroup(element: unknown) {
+  initialTransactionGroup.value = element instanceof HTMLElement ? element : null
+}
 const transactionRowGroups = computed(() => [
   recentTransactions.value.slice(0, initialTransactionLimit),
   recentTransactions.value.slice(initialTransactionLimit),
@@ -486,7 +489,7 @@ const netMovement = computed(() => {
                 :role="hasOlderTransactions ? 'region' : undefined"
                 :aria-labelledby="hasOlderTransactions ? 'ledger-recent-title' : undefined"
               >
-                <div v-for="(rows, index) in transactionRowGroups" :key="index" :ref="index === 0 ? 'initialTransactionRows' : undefined">
+                <div v-for="(rows, index) in transactionRowGroups" :key="index" :ref="index === 0 ? captureInitialTransactionGroup : undefined">
                   <div v-for="transaction in rows" :key="transaction.id" v-bind="recentTransactionRowProps(transaction)">
                     <time>{{ formatTransactionTimestamp(transaction.occurredAt) }}</time>
                     <span class="ledger-recent-meta">
