@@ -2,13 +2,21 @@ import { randomUUID } from 'node:crypto'
 import { Temporal } from '@js-temporal/polyfill'
 import { NUVYN_DIARY_ACCESS_CAPABILITY_HEADER } from '../shared/technicalNamespace'
 import { expect, test } from './fixtures/auth'
-import { setDiaryAccessLock } from './helpers/diary-life'
+import { cleanupCreatedPaths, createDoc } from './helpers/edit-program'
 import { createPeriodExpense, ensureLedgerDashboardFixtures, ensurePeriodNavigationFixtures, getAccounts } from './helpers/ledger-live'
 import { selectWorkspace } from './helpers/workspace-navigation'
 
 test.use({ locale: 'zh-CN', timezoneId: 'Asia/Shanghai', viewport: { width: 1440, height: 900 } })
 
-test('Home projects real activity, opens its source, and removes private rows on lock', async ({ page, request, baseURL }, testInfo) => {
+test('Home keeps project actions visible when no project is pinned', async ({ page }) => {
+  await page.goto('/')
+  const projects = page.getByRole('region', { name: 'PROJECTS' })
+  await expect(projects.getByRole('list')).toHaveCount(0)
+  await expect(projects.getByRole('link', { name: '新建项目' })).toBeVisible()
+  await expect(projects.getByRole('link', { name: '全部项目' })).toBeVisible()
+})
+
+test('Home shows activity and recent visits, opens sources, and hides protected rows on lock', async ({ page, request, baseURL }) => {
   test.setTimeout(75_000)
   const password = 'e2e-diary-access-password-strong-123'
   const date = Temporal.Now.plainDateISO('Asia/Shanghai').subtract({ days: 1 }).toString()
@@ -16,28 +24,61 @@ test('Home projects real activity, opens its source, and removes private rows on
   const title = '周末散步'
   const note = '这段日记正文不应出现在首页'
   const olderTitle = '读完《程序员修炼之道》'
+  const futureTitle = '周末路线确认'
+  const upcoming = page.getByRole('region', { name: 'UPCOMING' })
+  const recent = page.getByRole('region', { name: 'RECENT' })
+  const projects = page.getByRole('region', { name: 'PROJECTS' })
+  const notePaths: string[] = []
+  const projectIds: string[] = []
+  let boardId: string | undefined
   await ensureLedgerDashboardFixtures(request)
   const { categoryId, timezone } = await ensurePeriodNavigationFixtures(request)
   const account = (await getAccounts(request)).find(item => item.archivedAt === null)!
   const occurredAt = Temporal.PlainDate.from(date).toZonedDateTime({ timeZone: timezone, plainTime: '12:00' }).epochMilliseconds
   await createPeriodExpense(request, { accountId: account.id, categoryId, amountMinor: 3250, occurredAt, payee: '午餐', key: randomUUID() })
 
-  await page.goto('/diary')
   const initialMode = await request.get('/api/diary/access/status')
   const originallyProtected = (await initialMode.json()).mode === 'protected'
-  await setDiaryAccessLock(page, true, password)
+  if (!originallyProtected) {
+    const setPolicy = await request.post('/api/diary/access/policy', {
+      headers: { Origin: baseURL! }, data: { mode: 'protected', password },
+    })
+    expect(setPolicy.status(), await setPolicy.text()).toBe(200)
+  }
+  const lock = await request.post('/api/diary/access/lock', { headers: { Origin: baseURL! } })
+  expect(lock.ok()).toBe(true)
 
   const home = page.getByRole('button', { name: 'Nuvyn 首页', exact: true })
   const unlock = page.getByRole('button', { name: '解锁日程', exact: true })
-  const timeline = page.getByRole('region', { name: '最近动态' })
+  const timeline = page.getByRole('region', { name: 'TIMELINE' })
   const day = timeline.locator(`[data-date="${date}"]`)
   const showHome = async () => {
     await home.click()
-    await expect(page.getByRole('heading', { level: 1, name: '首页' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'HOME' })).toBeVisible()
   }
 
   try {
-    await showHome()
+    for (const [name, description] of [['Nuvyn', '整理本周验收清单'], ['English', '精读与词汇笔记'], ['Guitar', '']]) {
+      const made = await request.post('/api/projects', { data: { name, description, pinned: true } })
+      expect(made.status()).toBe(201)
+      projectIds.push((await made.json()).project.id)
+    }
+    const source = 'inbox/home-reading-' + randomUUID().slice(0, 6)
+    const { documentId } = await createDoc(request, source, '# Reading notes\n', notePaths)
+    expect((await request.get('/api/posts/' + source)).ok()).toBe(true)
+    const board = await request.post('/api/board', { data: { title: '产品草图', folderId: null } })
+    expect(board.status()).toBe(201)
+    boardId = (await board.json()).metadata.id
+    expect(await (await request.get('/api/home/recent')).json()).toEqual({ items: [] })
+    const recorded = page.waitForResponse(response => response.url().endsWith('/api/home/recent/notes/' + documentId))
+    await page.goto('/note/' + documentId)
+    expect((await recorded).status()).toBe(204)
+    await page.goto('/board/' + boardId)
+    await expect(page.getByTestId('board-editor-surface')).toBeVisible()
+    // The Board editor is immersive and intentionally has no global logo.
+    await page.goto('/')
+    await expect(recent.getByRole('link', { name: /产品草图/ })).toHaveAttribute('href', '/board/' + boardId)
+    await expect(recent.locator('a[href="/note/' + documentId + '"]')).toBeVisible()
     await expect(unlock).toBeVisible()
     await expect(day.getByRole('link', { name: /支出/ })).toBeVisible()
     const [response] = await Promise.all([
@@ -72,6 +113,16 @@ test('Home projects real activity, opens its source, and removes private rows on
     const complete = await request.post(`/api/diary/life/tasks/${taskId}/complete`, { headers, data: { expectedVersion: 1 } })
     expect(complete.status(), await complete.text()).toBe(200)
 
+    const upcomingDate = Temporal.Now.plainDateISO('Asia/Shanghai').add({ days: 2 }).toString()
+    const upcomingEvent = randomUUID()
+    await save(`/events/${upcomingEvent}`, {
+      title: futureTitle, description: 'Do not expose this', emoji: '🎯', type: 'milestone',
+      startDate: upcomingDate, endDate: upcomingDate, recurrence: 'none', allDay: true, startTime: null, endTime: null,
+      isPrimary: false, showCountdown: false, expectedVersion: 0,
+    })
+    await save(`/tasks/${randomUUID()}`, {
+      title: '打印手册', description: '', startDate: null, dueDate: upcomingDate, dueTime: null, expectedVersion: 0,
+    })
     await page.reload() // Existing remember-device restores access after reload.
     await expect(day.getByRole('button', { name: new RegExp(title) })).toBeVisible()
     await expect(day.getByRole('button', { name: /日记记录/ })).toBeVisible()
@@ -79,7 +130,26 @@ test('Home projects real activity, opens its source, and removes private rows on
     await expect(timeline.getByText(note)).toHaveCount(0)
     await expect(timeline.getByText(olderTitle)).toHaveCount(0)
     await expect(unlock).toBeHidden()
-    await page.screenshot({ path: testInfo.outputPath('home-desktop-light.png'), animations: 'disabled' })
+    await expect(upcoming.getByRole('button', { name: new RegExp(futureTitle) })).toBeVisible()
+    await expect(upcoming.getByText('整理家庭账单')).toHaveCount(0)
+    await expect(upcoming.getByText('Do not expose this')).toHaveCount(0)
+    if (await page.locator('html').getAttribute('data-theme') === 'dark') await page.locator('.theme-toggle').click()
+    const wide = await upcoming.boundingBox()
+    const recentWide = await recent.boundingBox()
+    expect(wide?.y).toBe(recentWide?.y)
+    expect(wide?.height).toBe(recentWide?.height)
+    await page.setViewportSize({ width: 820, height: 900 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await expect(upcoming.getByText(futureTitle)).toBeVisible()
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.locator('.theme-toggle').click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await timeline.getByRole('button', { name: '筛选动态类型' }).click()
+    await page.getByRole('checkbox', { name: '账本' }).click()
+    await expect(day.getByRole('link', { name: /支出/ })).toHaveCount(0)
+    await expect(upcoming.getByText(futureTitle)).toBeVisible()
+    await page.getByRole('checkbox', { name: '账本' }).click()
+    await page.keyboard.press('Escape')
 
     await timeline.getByRole('button', { name: '查看更早' }).click()
     await expect(timeline.getByText(olderTitle)).toBeVisible()
@@ -102,19 +172,52 @@ test('Home projects real activity, opens its source, and removes private rows on
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
     await expect(day.getByText(title)).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-    await page.screenshot({ path: testInfo.outputPath('home-mobile-dark.png'), animations: 'disabled' })
+    await expect(recent.getByRole('link', { name: /产品草图/ })).toBeVisible()
 
     await page.getByTestId('account-button').click()
     await page.getByTestId('account-lock-diary').click()
     await expect(unlock).toBeVisible()
+    await expect(upcoming.getByText(futureTitle)).toHaveCount(0)
+    const upcomingLocked = await request.get('/api/diary/life/home-upcoming')
+    expect(upcomingLocked.status()).toBe(423)
+    expect(await upcomingLocked.json()).toEqual({ code: 'diary-locked' })
     await expect(timeline.getByText(title)).toHaveCount(0)
     await expect(timeline.getByText('整理家庭账单')).toHaveCount(0)
     await expect(day.getByRole('link', { name: /支出/ })).toBeVisible()
     const locked = await request.get(`/api/diary/life/home-activity?start=${date}&end=${date}`)
     expect(locked.status()).toBe(423)
     expect(await locked.json()).toEqual({ code: 'diary-locked' })
-    await page.screenshot({ path: testInfo.outputPath('home-mobile-locked.png'), animations: 'disabled' })
+
+    // Hold a successful authorized response across a lock. It must not
+    // repopulate Upcoming after its session has been retired.
+    let release!: () => void
+    let captured!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const fetched = new Promise<void>(resolve => { captured = resolve })
+    await page.route('**/api/diary/life/home-upcoming', async route => {
+      const response = await route.fetch()
+      captured()
+      await gate
+      await route.fulfill({ response }).catch(() => {})
+    })
+    try {
+      await unlock.click()
+      const dialog = page.locator('.diary-access-dialog')
+      await dialog.locator('#diary-access-password').fill(password)
+      await dialog.getByRole('button', { name: '解锁', exact: true }).click()
+      await fetched
+      await page.getByTestId('account-button').click()
+      await page.getByTestId('account-lock-diary').click()
+      await expect(unlock).toBeVisible()
+    } finally {
+      release()
+      await page.unrouteAll({ behavior: 'wait' })
+    }
+    await expect(upcoming.getByText(futureTitle)).toHaveCount(0)
   } finally {
+    for (const id of projectIds) await request.delete('/api/projects/' + id)
+    if (boardId) await request.delete('/api/board/' + boardId)
+    await cleanupCreatedPaths(request, notePaths)
     if (!originallyProtected) {
       const restored = await request.post('/api/diary/access/policy', {
         headers: { Origin: baseURL! }, data: { mode: 'standard', password },

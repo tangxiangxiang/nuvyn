@@ -7,3 +7,13 @@ export type DiaryHomeActivity =
   | { kind: 'event'; date: string; eventId: string; title: string; occurredAt: number | null }
   | { kind: 'task'; date: string; taskId: string; title: string; occurredAt: number }
   | { kind: 'task'; date: string; seriesId: string; occurrenceDate: string; title: string; occurredAt: number }
+
+export type HomeUpcomingItem = {
+  date: string
+  title: string
+} & (
+  | { kind: 'event'; id: string; occurrenceDate: string }
+  | { kind: 'task'; id: string; occurrenceDate?: string }
+)
+
+export type HomeRecentItem = { kind: 'note' | 'board'; id: string; title: string; openedAt: number }

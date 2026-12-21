@@ -497,6 +497,7 @@ describe('Instance Migration Phase 1A', () => {
       expect(noteId).toMatch(/^[0-9a-f-]{36}$/)
       oldProjectDb.prepare("INSERT INTO projects VALUES (?, 'Reset project', '', 1, 1, 1)").run(projectId)
       oldProjectDb.prepare("INSERT INTO project_references VALUES (?, 'note', ?, 1)").run(projectId, noteId)
+      oldProjectDb.prepare('INSERT INTO note_recent_access VALUES (?, 100)').run(noteId)
       expect(checkDatabase(oldProjectDb)).toBe(SCHEMA_VERSION)
     } finally { oldProjectDb.close() }
     const final = await planInPlaceReset(local, signal)
@@ -513,6 +514,7 @@ describe('Instance Migration Phase 1A', () => {
         expect(checkDatabase(fresh)).toBe(SCHEMA_VERSION)
         expect(fresh.prepare('SELECT * FROM projects').all()).toEqual([])
         expect(fresh.prepare('SELECT * FROM project_references').all()).toEqual([])
+        expect(fresh.prepare('SELECT * FROM note_recent_access').all()).toEqual([])
       } finally { fresh.close() }
     } finally { await lease.release() }
   }, 90_000)
@@ -636,7 +638,7 @@ describe('Instance Migration Phase 1A', () => {
     try {
       applyMigrations(db)
       expect(LATEST_SCHEMA_VERSION).toBe(SCHEMA_VERSION)
-      expect(Object.values(storageTables).flat()).toHaveLength(62)
+      expect(Object.values(storageTables).flat()).toHaveLength(65)
       expect(() => checkDatabase(db)).not.toThrow()
       const assetId = randomUUID()
       db.prepare('INSERT INTO assets (id, mime_type, byte_size, sha256, storage_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -653,7 +655,7 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
+  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
     const suiteRoots: string[] = []
     let f: Awaited<ReturnType<typeof fixture>>
     beforeAll(async () => {
@@ -1519,6 +1521,8 @@ describe.runIf(process.platform === 'linux' && !!process.getuid?.())('Instance M
     try {
       new SqliteBoardRepository(projectsDb).createBoardWithScene(recycledBoard, 'Related recycled board', 1, null, createCanonicalEmptyBoardScene())
       projectsDb.prepare('UPDATE boards SET deleted_at=? WHERE id=?').run(2, recycledBoard)
+      projectsDb.prepare("INSERT INTO note_recent_access SELECT id, 100 FROM documents WHERE path = 'inbox/sample'").run()
+      expect(projectsDb.prepare('SELECT opened_at FROM note_recent_access').pluck().all()).toEqual([100])
       projectsDb.prepare("INSERT INTO projects VALUES (?, 'Exported project', 'Only references', 1, 1, 1)").run(projectId)
       projectsDb.prepare("INSERT INTO project_references VALUES (?, 'board', ?, 1)").run(projectId, recycledBoard)
       expect((await scanDataIntegrity({ db: projectsDb, ...source.source, signal })).issues
@@ -1575,6 +1579,8 @@ describe.runIf(process.platform === 'linux' && !!process.getuid?.())('Instance M
         expect(db.prepare('SELECT project_id, kind, target_id FROM project_references').all())
           .toEqual([{ project_id: projectId, kind: 'board', target_id: recycledBoard }])
         expect(db.prepare('SELECT deleted_at FROM boards WHERE id=?').pluck().get(recycledBoard)).toBe(2)
+        expect(db.prepare('SELECT d.path, r.opened_at FROM note_recent_access r JOIN documents d ON d.id = r.document_id').all())
+          .toEqual([{ path: 'inbox/sample', opened_at: 100 }])
         expect(await readNoteVisibility(db).directoryHidden('literature/hidden-empty', path.join(f.roots.vault, 'literature/hidden-empty'))).toBe(true)
       } finally { db.close() }
       await expect(recoverOfflineRestore(f.roots, true)).resolves.toEqual({ result: 'committed' })

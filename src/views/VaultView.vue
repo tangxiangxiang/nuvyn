@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { EditorOutline } from '../lib/noteEditorOutline'
+import { recordHomeNoteVisit } from '../features/home/recent'
 import type { IntegrityIssue } from '../../shared/knowledgeIntegrity'
 import { consumeSearchReveal, requestSearchReveal, searchRevealIntent } from '../composables/useSearchReveal'
 import { ref, inject, shallowRef, watch, computed, defineAsyncComponent, onBeforeUnmount, onMounted, nextTick } from 'vue'
@@ -2148,6 +2149,33 @@ watch(
   },
   { flush: 'sync' },
 )
+
+// Only a successfully opened foreground editor counts. Metadata lookup,
+// background preloads, saving, and temporary/failed routes do not.
+const foregroundNoteId = computed(() => {
+  const tab = activeTab.value
+  return route.name === 'note-editor' && typeof route.params.noteId === 'string'
+    && tab?.documentId === route.params.noteId && !tab.loading && !tab.loadError
+    ? tab.documentId : null
+})
+let recordedNote: string | null = null
+let visitRequest: AbortController | undefined
+function recordForegroundNote() {
+  const id = foregroundNoteId.value
+  if (!id || recordedNote === id || document.visibilityState !== 'visible') return
+  recordedNote = id
+  visitRequest = new AbortController()
+  void recordHomeNoteVisit(id, visitRequest.signal).catch(() => {
+    // Recent is best effort and never blocks or changes the editing session.
+  })
+}
+watch(foregroundNoteId, () => {
+  visitRequest?.abort()
+  recordedNote = null
+  recordForegroundNote()
+}, { flush: 'post', immediate: true })
+useEventListener(document, 'visibilitychange', recordForegroundNote)
+onBeforeUnmount(() => visitRequest?.abort())
 
 watch([activePath, () => activeTab.value?.raw, isReadMode], () => {
   readingPaneReady.value = false

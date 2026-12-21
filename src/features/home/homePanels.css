@@ -1,0 +1,37 @@
+.home-page {
+  --home-panel-border: color-mix(in srgb, var(--border) 76%, transparent);
+  --home-divider: color-mix(in srgb, var(--border) 58%, transparent);
+  --home-panel-surface: color-mix(in srgb, var(--bg-soft) 74%, transparent);
+  --home-hover: color-mix(in srgb, var(--accent) 5%, transparent);
+  --home-panel-gap: 14px;
+}
+
+.home-page .home-panel {
+  min-width: 0;
+  padding: 18px 20px;
+  border: 1px solid var(--home-panel-border);
+  border-radius: 12px;
+  background: var(--home-panel-surface);
+}
+
+.home-page .home-panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 32px;
+  margin-bottom: 10px;
+}
+
+.home-page .home-panel-heading h2 {
+  margin: 0;
+  color: var(--text-h);
+  font-size: .9rem;
+  font-weight: 700;
+  letter-spacing: .03em;
+  text-transform: uppercase;
+}
+
+@media (max-width: 600px) {
+  .home-page .home-panel { padding: 13px 14px; }
+}

@@ -61,7 +61,7 @@ const router = createRouter({
       path: '/',
       name: 'home',
       component: () => import('../views/HomeView.vue'),
-      meta: { workspace: true, requiresVaultIdentity: false },
+      meta: { fullWidth: true, workspace: true, requiresVaultIdentity: false },
     },
     {
       path: '/projects',

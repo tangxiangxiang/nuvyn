@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { Temporal } from '@js-temporal/polyfill'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { NButton } from 'naive-ui'
+import { NButton, NIcon, NPopover, NCheckboxGroup, NCheckbox } from 'naive-ui'
+import { Book, CalendarEvent, Filter, ListCheck, Notebook, Receipt, LayoutBoard } from '@vicons/tabler'
+import { useMediaQuery } from '@vueuse/core'
 import { RouterLink, useRouter } from 'vue-router'
 import { addDays } from '../../shared/diaryLife'
-import type { DiaryHomeActivity } from '../../shared/homeActivity'
+import type { DiaryHomeActivity, HomeRecentItem, HomeUpcomingItem } from '../../shared/homeActivity'
 import { DiaryAccessContextKey } from '../composables/diary/diaryAccessContext'
 import { subscribeDiaryTeardown } from '../composables/diary/useDiaryAccessSession'
 import {
@@ -15,6 +17,9 @@ import { useAuth } from '../composables/useAuth'
 import { groupHomeActivity, homeActivityKey, homeActivityWindow, readHomeLedgerActivity, type HomeLedgerActivity } from '../features/home/activity'
 import { getLedgerSettings } from '../features/ledger/api'
 import HomeProjects from '../features/projects/HomeProjects.vue'
+import { readHomeRecent } from '../features/home/recent'
+import { isWorkspaceNavigationAvailable, workspaceCompactNavigationQuery } from '../lib/workspace'
+import '../features/home/homePanels.css'
 import { formatLedgerMoney } from '../features/ledger/money'
 import { DiaryLifeApiError, diaryLifeApi } from '../lib/diary-life-api'
 
@@ -24,20 +29,91 @@ const { t, locale } = useI18n()
 const auth = useAuth()
 const ledger = shallowRef<HomeLedgerActivity[]>([])
 const privateRows = shallowRef<DiaryHomeActivity[]>([])
-const days = computed(() => groupHomeActivity([...ledger.value, ...privateRows.value]))
+const upcoming = shallowRef<HomeUpcomingItem[]>([])
+const recent = shallowRef<HomeRecentItem[]>([])
+const compact = useMediaQuery(workspaceCompactNavigationQuery)
+const visibleRecent = computed(() => recent.value.filter(item =>
+  isWorkspaceNavigationAvailable(item.kind, compact.value ? 'compact' : 'desktop')))
+const kinds = ['diary', 'event', 'task', 'ledger'] as const
+const icons = { task: ListCheck, event: CalendarEvent, diary: Book, ledger: Receipt, note: Notebook, board: LayoutBoard }
+const filters = ref<string[]>([...kinds])
+const accessibleKinds = computed(() => diaryUnlocked.value ? kinds : ['ledger'] as const)
+const days = computed(() => groupHomeActivity([
+  ...ledger.value, ...(diaryUnlocked.value ? privateRows.value : []),
+].filter(row => filters.value.includes(row.kind))))
+const today = ref(Temporal.Now.plainDateISO().toString())
+const upcomingToday = ref(today.value)
+const language = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
+const monthLabel = computed(() => today.value.slice(0, 7).replace('-', '.'))
+const pageDate = computed(() => today.value.replaceAll('-', '.') + ' '
+  + Temporal.PlainDate.from(today.value).toLocaleString('en', { weekday: 'short' }).toUpperCase())
+const upcomingLoading = ref(false)
+const upcomingFailed = ref(false)
+const recentLoading = ref(false)
+const recentFailed = ref(false)
 let nextEnd: string | undefined
 const loading = ref(false)
-const failed = ref(false)
+const publicFailed = ref(false)
+const privateFailed = ref(false)
+const failed = computed(() => publicFailed.value || (diaryUnlocked.value && privateFailed.value))
 const diaryUnlocked = computed(() => diary?.session.isUnlocked.value === true)
 const locked = computed(() => diary?.session.statusResolved.value && diary.session.state.value === 'LOCKED')
 let request: AbortController | undefined
 let diaryRequest: AbortController | undefined
+let upcomingRequest: AbortController | undefined
+let recentRequest: AbortController | undefined
 let mounted = false
 
 function clearDiary(): void {
   diaryRequest?.abort()
   diaryRequest = undefined
   privateRows.value = []
+  privateFailed.value = false
+  upcomingRequest?.abort()
+  upcomingRequest = undefined
+  upcoming.value = []
+  upcomingLoading.value = false
+  upcomingFailed.value = false
+}
+
+async function loadUpcoming(): Promise<void> {
+  if (!mounted || !diaryUnlocked.value || auth.state.value !== 'authenticated') return
+  upcomingRequest?.abort()
+  const active = new AbortController()
+  const epoch = diary?.session.epoch.value
+  upcomingRequest = active
+  upcomingLoading.value = true
+  upcomingFailed.value = false
+  const current = () => upcomingRequest === active && !active.signal.aborted
+    && diaryUnlocked.value && diary?.session.epoch.value === epoch
+  try {
+    const result = await diaryLifeApi.homeUpcoming(active.signal)
+    if (current()) {
+      upcomingToday.value = result.today
+      upcoming.value = result.items
+    }
+  } catch (error) {
+    if (current() && (!(error instanceof DiaryLifeApiError) || error.status !== 423)) upcomingFailed.value = true
+  } finally {
+    if (current()) upcomingLoading.value = false
+  }
+}
+
+async function loadRecent(): Promise<void> {
+  if (!mounted || auth.state.value !== 'authenticated') return
+  recentRequest?.abort()
+  const active = new AbortController()
+  recentRequest = active
+  recentLoading.value = true
+  recentFailed.value = false
+  try {
+    const items = await readHomeRecent(active.signal)
+    if (!active.signal.aborted) recent.value = items
+  } catch {
+    if (!active.signal.aborted) recentFailed.value = true
+  } finally {
+    if (!active.signal.aborted) recentLoading.value = false
+  }
 }
 
 const stopDiaryTeardown = subscribeDiaryTeardown(clearDiary)
@@ -48,7 +124,8 @@ async function loadWindow(): Promise<void> {
   const active = new AbortController()
   request = active
   loading.value = true
-  failed.value = false
+  publicFailed.value = false
+  privateFailed.value = false
   // Home shows each module's business dates, even when its configured day
   // differs from the browser's day around midnight.
   let ledgerToday: string | undefined
@@ -57,14 +134,16 @@ async function loadWindow(): Promise<void> {
     if (settings) ledgerToday = Temporal.Now.plainDateISO(settings.timezone).toString()
   } catch {
     if (active.signal.aborted) return
-    failed.value = true
+    publicFailed.value = true
   }
   if (!mounted || active.signal.aborted) return
   const browserToday = Temporal.Now.plainDateISO().toString()
+  today.value = browserToday
   const window = homeActivityWindow(nextEnd ?? (ledgerToday && ledgerToday > browserToday ? ledgerToday : browserToday))
   const protectedRequest = diaryUnlocked.value ? new AbortController() : undefined
   diaryRequest?.abort()
   diaryRequest = protectedRequest
+  const diaryEpoch = diary?.session.epoch.value
   const [publicResult, privateResult] = await Promise.allSettled([
     ledgerToday ? readHomeLedgerActivity(window.start, window.end, ledgerToday, active.signal) : Promise.resolve([]),
     protectedRequest
@@ -75,13 +154,13 @@ async function loadWindow(): Promise<void> {
   if (publicResult.status === 'fulfilled') {
     ledger.value = [...ledger.value.filter(row => row.date < window.start || row.date > window.end), ...publicResult.value]
   } else {
-    failed.value = true
+    publicFailed.value = true
   }
-  if (protectedRequest && diaryRequest === protectedRequest && !protectedRequest.signal.aborted && diaryUnlocked.value) {
+  if (protectedRequest && diaryRequest === protectedRequest && !protectedRequest.signal.aborted && diaryUnlocked.value && diary?.session.epoch.value === diaryEpoch) {
     if (privateResult.status === 'fulfilled') {
       privateRows.value = [...privateRows.value.filter(row => row.date < window.start || row.date > window.end), ...(privateResult.value?.items ?? [])]
     } else if (!(privateResult.reason instanceof DiaryLifeApiError) || privateResult.reason.status !== 423) {
-      failed.value = true
+      privateFailed.value = true
     }
   }
   if (!failed.value) nextEnd = addDays(window.start, -1)
@@ -93,6 +172,7 @@ function reload(): void {
   ledger.value = []
   nextEnd = undefined
   void loadWindow()
+  void loadUpcoming()
 }
 
 watch([diaryUnlocked, () => diary?.session.epoch.value], ([unlocked]) => {
@@ -100,132 +180,251 @@ watch([diaryUnlocked, () => diary?.session.epoch.value], ([unlocked]) => {
   else clearDiary()
 })
 watch(() => auth.state.value, (state) => {
-  if (state === 'authenticated') reload()
+  if (state === 'authenticated') { reload(); void loadRecent() }
   else {
     request?.abort()
     clearDiary()
     ledger.value = []
+    recentRequest?.abort()
+    recent.value = []
   }
 }, { flush: 'sync' })
-onMounted(() => { mounted = true; void loadWindow() })
+onMounted(() => { mounted = true; reload(); void loadRecent() })
 onBeforeUnmount(() => {
   mounted = false
   request?.abort()
+  recentRequest?.abort()
   clearDiary()
   stopDiaryTeardown()
 })
 
 function dayLabel(date: string): string {
-  return new Intl.DateTimeFormat(locale.value === 'zh' ? 'zh-CN' : 'en', {
-    year: date.slice(0, 4) !== Temporal.Now.plainDateISO().toString().slice(0, 4) ? 'numeric' : undefined,
-    month: 'long', day: 'numeric', weekday: 'short', timeZone: 'UTC',
-  }).format(new Date(`${date}T00:00:00Z`))
+  return Temporal.PlainDate.from(date).toLocaleString(language.value, { dateStyle: 'full' })
 }
-
+function shortDate(date: string): string {
+  return Temporal.PlainDate.from(date).toLocaleString(language.value, { month: 'short', day: 'numeric' })
+}
+function weekday(date: string): string {
+  return Temporal.PlainDate.from(date).toLocaleString(language.value, { weekday: 'short' })
+}
+function recentTime(value: number): string {
+  const date = Temporal.Instant.fromEpochMilliseconds(value).toZonedDateTimeISO(Temporal.Now.timeZoneId()).toPlainDate().toString()
+  return date === today.value
+    ? new Intl.DateTimeFormat(language.value, { hour: 'numeric', minute: '2-digit' }).format(value)
+    : shortDate(date)
+}
+const ledgerKinds = ['income', 'expense', 'repayment'] as const
 function ledgerSummary(row: HomeLedgerActivity): string {
-  return (['income', 'expense', 'repayment'] as const).filter(kind => row[`${kind}Minor`] !== 0)
-    .map(kind => `${t(`home.${kind}`)} ${formatLedgerMoney(row[`${kind}Minor`], row.currency, locale.value === 'zh' ? 'zh-CN' : 'en')}`)
+  return ledgerKinds.filter(kind => row[`${kind}Minor`] !== 0)
+    .map(kind => `${t(`home.${kind}`)} ${formatLedgerMoney(row[`${kind}Minor`], row.currency, language.value)}`)
     .join(' · ')
 }
 
-async function openDiary(row: DiaryHomeActivity): Promise<void> {
+async function enterDiary(open: () => void): Promise<void> {
   if (!diaryUnlocked.value) return
   const epoch = diary?.session.epoch.value
-  // The existing search-open watcher only receives intents after Diary mounts.
   if (await router.push({ name: 'diary' }).catch(() => true)) return
   await nextTick()
-  if (router.currentRoute.value.name !== 'diary' || !diaryUnlocked.value || diary?.session.epoch.value !== epoch) return
-  if (row.kind === 'diary') requestDiarySearchOpen({ date: row.date })
-  else if (row.kind === 'event') {
-    requestDiaryEventSearchOpen({ eventId: row.eventId, date: row.date, occurrenceDate: row.date })
-  } else if ('seriesId' in row) {
-    requestDiaryTaskSearchOpen({ seriesId: row.seriesId, date: row.date, occurrenceDate: row.occurrenceDate })
-  } else {
-    requestDiaryTaskSearchOpen({ taskId: row.taskId, date: null })
-  }
+  if (router.currentRoute.value.name === 'diary' && diaryUnlocked.value && diary?.session.epoch.value === epoch) open()
+}
+
+function openUpcoming(item: HomeUpcomingItem): void {
+  void enterDiary(() => {
+    if (item.kind === 'event') requestDiaryEventSearchOpen({ eventId: item.id, date: item.date, occurrenceDate: item.occurrenceDate })
+    else if (item.occurrenceDate) requestDiaryTaskSearchOpen({ seriesId: item.id, date: item.date, occurrenceDate: item.occurrenceDate })
+    else requestDiaryTaskSearchOpen({ taskId: item.id, date: null })
+  })
+}
+
+function openDiary(row: DiaryHomeActivity): void {
+  void enterDiary(() => {
+    if (row.kind === 'diary') requestDiarySearchOpen({ date: row.date })
+    else if (row.kind === 'event') requestDiaryEventSearchOpen({ eventId: row.eventId, date: row.date, occurrenceDate: row.date })
+    else if ('seriesId' in row) requestDiaryTaskSearchOpen({ seriesId: row.seriesId, date: row.date, occurrenceDate: row.occurrenceDate })
+    else requestDiaryTaskSearchOpen({ taskId: row.taskId, date: null })
+  })
 }
 </script>
 
 <template>
   <article class="home-page" aria-labelledby="home-title">
-    <h1 id="home-title">{{ t('home.title') }}</h1>
+    <header class="home-page-heading">
+      <h1 id="home-title">HOME</h1>
+      <time :datetime="today">{{ pageDate }}</time>
+    </header>
+
     <HomeProjects />
-    <section aria-labelledby="home-timeline-title">
-      <header class="home-timeline-heading">
-        <h2 id="home-timeline-title">{{ t('home.timeline') }}</h2>
-        <NButton v-if="locked" text size="small" @click="diary?.requestAccess()">{{ t('home.unlock_diary') }}</NButton>
-      </header>
-      <p v-if="!days.length && !loading && !failed" class="home-state">{{ t('home.empty') }}</p>
-      <div v-for="day in days" :key="day.date" class="home-day" :data-date="day.date">
-        <h3><time :datetime="day.date">{{ dayLabel(day.date) }}</time></h3>
-        <ul class="home-rows">
-          <li v-for="row in day.entries" :key="homeActivityKey(row)">
-            <RouterLink
-              v-if="row.kind === 'ledger'"
-              class="home-row"
-              :to="{ name: 'ledger-transactions', query: { from: row.date, to: row.date } }"
-            >
-              <span class="home-kind">{{ t('home.ledger') }}</span>
-              <span>{{ ledgerSummary(row) }}</span>
-            </RouterLink>
-            <button v-else type="button" class="home-row" @click="openDiary(row)">
-              <span class="home-kind">{{ t(`home.${row.kind}`) }}</span>
-              <span>{{ row.kind === 'diary' ? t('home.diary_entry') : row.title }}</span>
+
+    <div class="home-overview">
+      <section class="home-panel" aria-labelledby="home-upcoming-title">
+        <header class="home-panel-heading"><h2 id="home-upcoming-title">UPCOMING</h2></header>
+        <ul v-if="diaryUnlocked && upcoming.length" class="home-overview-list">
+          <li v-for="item in upcoming" :key="`${item.kind}:${item.id}:${item.occurrenceDate ?? ''}`">
+            <button class="home-overview-row" type="button" @click="openUpcoming(item)">
+              <NIcon :component="icons[item.kind]" :size="17" aria-hidden="true" />
+              <span class="home-overview-name">{{ item.title }}</span>
+              <time :datetime="item.date">{{ item.date === upcomingToday ? t('home.today') : shortDate(item.date) }}</time>
             </button>
           </li>
         </ul>
+        <p v-else-if="!upcomingLoading && !upcomingFailed && !locked" class="home-state">{{ t('home.upcoming_empty') }}</p>
+        <NButton v-if="upcomingFailed" text size="small" @click="loadUpcoming">{{ t('home.retry') }}</NButton>
+        <NButton v-if="locked" text size="small" @click="diary?.requestAccess()">{{ t('home.unlock_diary') }}</NButton>
+      </section>
+
+      <section class="home-panel" aria-labelledby="home-recent-title">
+        <header class="home-panel-heading"><h2 id="home-recent-title">RECENT</h2></header>
+        <ul v-if="visibleRecent.length" class="home-overview-list">
+          <li v-for="item in visibleRecent" :key="`${item.kind}:${item.id}`">
+            <RouterLink
+              class="home-overview-row"
+              :to="item.kind === 'note' ? { name: 'note-editor', params: { noteId: item.id } } : { name: 'board-editor', params: { boardId: item.id } }"
+            >
+              <NIcon :component="icons[item.kind]" :size="17" aria-hidden="true" />
+              <span class="home-overview-name">{{ item.title }}</span>
+              <span class="home-recent-kind">{{ t(`home.${item.kind}`) }}</span>
+              <time :datetime="new Date(item.openedAt).toISOString()">{{ recentTime(item.openedAt) }}</time>
+            </RouterLink>
+          </li>
+        </ul>
+        <p v-else-if="!recentLoading && !recentFailed" class="home-state">{{ t('home.recent_empty') }}</p>
+        <NButton v-if="recentFailed" text size="small" @click="loadRecent">{{ t('home.retry') }}</NButton>
+      </section>
+    </div>
+
+    <section class="home-panel home-timeline" aria-labelledby="home-timeline-title">
+      <header class="home-panel-heading">
+        <h2 id="home-timeline-title">TIMELINE</h2>
+        <div class="home-timeline-actions">
+          <span>{{ monthLabel }}</span>
+          <NPopover trigger="click" placement="bottom-end">
+            <template #trigger>
+              <NButton text size="small" :aria-label="t('home.filter')" :aria-pressed="accessibleKinds.some(kind => !filters.includes(kind))">
+                <NIcon :component="Filter" :size="17" aria-hidden="true" />
+              </NButton>
+            </template>
+            <NCheckboxGroup v-model:value="filters" class="home-filters" :aria-label="t('home.filter')">
+              <NCheckbox v-for="kind in accessibleKinds" :key="kind" :value="kind" :label="t(`home.${kind}`)" />
+            </NCheckboxGroup>
+          </NPopover>
+        </div>
+      </header>
+
+      <div class="home-timeline-viewport" :aria-busy="loading">
+        <p v-if="!days.length && !loading && !failed" class="home-state">{{ t('home.empty') }}</p>
+        <div v-for="day in days" :key="day.date" class="home-day" :data-date="day.date">
+          <h3>
+            <time :datetime="day.date" :aria-label="dayLabel(day.date)">
+              <strong>{{ day.date.slice(-2) }}</strong>
+              <span>{{ weekday(day.date) }} · {{ day.date.slice(5, 7) }}</span>
+            </time>
+          </h3>
+          <ul class="home-rows">
+            <li v-for="row in day.entries" :key="homeActivityKey(row)">
+              <RouterLink
+                v-if="row.kind === 'ledger'" class="home-row home-ledger-row"
+                :to="{ name: 'ledger-transactions', query: { from: row.date, to: row.date } }"
+              >
+                <NIcon :component="icons.ledger" :size="17" aria-hidden="true" />
+                <span>{{ t('home.ledger') }}</span>
+                <span class="home-ledger-summary">{{ ledgerSummary(row) }}</span>
+              </RouterLink>
+              <button v-else type="button" class="home-row" @click="openDiary(row)">
+                <NIcon :component="icons[row.kind]" :size="17" aria-hidden="true" />
+                <span>{{ row.kind === 'diary' ? t('home.diary_entry') : row.title }}</span>
+                <span class="home-row-kind" aria-hidden="true">{{ t(`home.${row.kind}`) }}</span>
+              </button>
+            </li>
+          </ul>
+        </div>
+        <footer class="home-pagination">
+          <p v-if="failed" role="status" class="home-state">{{ t('home.load_error') }}</p>
+          <NButton text :loading="loading" :disabled="loading" @click="loadWindow">
+            {{ t(failed ? 'home.retry' : 'home.load_earlier') }}
+          </NButton>
+        </footer>
       </div>
-      <footer class="home-pagination">
-        <p v-if="failed" role="status" class="home-state">{{ t('home.load_error') }}</p>
-        <NButton text :loading="loading" :disabled="loading" @click="loadWindow">
-          {{ t(failed ? 'home.retry' : 'home.load_earlier') }}
-        </NButton>
-      </footer>
     </section>
   </article>
 </template>
 
 <style scoped>
 .home-page {
-  max-width: 800px;
-  margin-inline: auto;
-  padding: clamp(28px, 6vw, 64px) clamp(16px, 4vw, 32px);
+  display: grid;
+  gap: var(--home-panel-gap);
+  width: min(100%, 1240px);
+  box-sizing: border-box;
+  margin: 0 auto;
+  padding: 36px 28px 24px;
 }
-.home-page h1 {
-  margin: 0 0 28px;
-  color: var(--text-h);
-  font-size: clamp(1.65rem, 3.5vw, 2rem);
-  line-height: 1.2;
-}
-.home-timeline-heading {
+.home-page-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 18px;
+  margin-bottom: 5px;
 }
-.home-timeline-heading h2 { margin: 0; font-size: 1.02rem; color: var(--text-h); }
-.home-day { padding: 18px 0; border-top: 1px solid var(--border); }
-.home-day h3 { margin: 0 0 8px; color: var(--text-h); font-size: .94rem; }
-.home-rows { margin: 0; padding: 0; list-style: none; }
-.home-row {
-  display: grid;
-  grid-template-columns: 5rem minmax(0, 1fr);
-  align-items: baseline;
-  gap: 8px;
+.home-page-heading h1 {
+  margin: 0;
+  color: var(--text-h);
+  font-size: clamp(1.85rem, 3vw, 2.35rem);
+  font-weight: 720;
+  letter-spacing: -.035em;
+  line-height: 1.16;
+}
+.home-page-heading time, .home-timeline-actions { color: var(--text-muted); font-size: .79rem; font-variant-numeric: tabular-nums; }
+.home-overview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--home-panel-gap); }
+.home-overview-list, .home-rows { margin: 0; padding: 0; list-style: none; }
+.home-overview-list li + li { border-top: 1px solid var(--home-divider); }
+.home-overview-row, .home-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   width: 100%;
-  padding: 5px 0;
-  color: var(--text);
-  background: none;
+  box-sizing: border-box;
+  min-height: 35px;
+  padding: 5px 4px;
   border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
   text-align: start;
   text-decoration: none;
   font: inherit;
-  overflow-wrap: anywhere;
+  font-size: .85rem;
   cursor: pointer;
 }
-.home-row:hover > :last-child { color: var(--accent); }
-.home-kind, .home-state { color: var(--text-muted); }
-.home-pagination { padding-top: 16px; }
-.home-pagination p { margin: 0 0 8px; }
+.home-overview-row:hover, .home-row:hover { background: var(--home-hover); color: var(--text-h); }
+.home-overview-row > :first-child, .home-row > :first-child { flex: none; color: var(--text-muted); }
+.home-overview-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-recent-kind, .home-row-kind, .home-overview-row time { flex: none; color: var(--text-muted); font-size: .73rem; }
+.home-timeline { display: flex; min-height: 0; flex-direction: column; }
+.home-timeline-actions { display: flex; align-items: center; gap: 12px; }
+.home-timeline-actions :deep(button) { min-width: 26px; min-height: 26px; }
+.home-timeline-actions :deep([aria-pressed='true']) { color: var(--accent); }
+.home-filters { display: grid; gap: 8px; padding: 4px; }
+.home-timeline-viewport { min-height: 0; }
+.home-day { display: grid; grid-template-columns: 68px minmax(0, 1fr); padding: 10px 0; border-top: 1px solid var(--home-divider); }
+.home-day h3 { margin: 0; padding-top: 5px; font-size: inherit; }
+.home-day time { display: grid; justify-items: start; line-height: 1.28; }
+.home-day time strong { color: var(--text-h); font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+.home-day time span { color: var(--text-muted); font-size: .67rem; font-weight: 400; }
+.home-row > :nth-child(2) { min-width: 0; overflow-wrap: anywhere; }
+.home-row-kind, .home-ledger-summary { margin-inline-start: auto; }
+.home-ledger-row, .home-ledger-summary, .home-state { color: var(--text-muted); font-size: .78rem; }
+.home-ledger-summary { min-width: 0; text-align: end; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.home-state { margin: 0; padding: 6px 0; }
+.home-pagination { padding-top: 10px; }
+@media (min-width: 901px) and (min-height: 760px) {
+  .home-page { height: calc(100dvh - var(--navbar-h, 56px)); grid-template-rows: auto auto auto minmax(0, 1fr); }
+  .home-timeline-viewport { overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: none; }
+  .home-timeline-viewport::-webkit-scrollbar { display: none; }
+}
+@media (max-width: 700px) {
+  .home-overview { grid-template-columns: minmax(0, 1fr); }
+  .home-page { padding: 26px 16px 24px; }
+  .home-day { grid-template-columns: 48px minmax(0, 1fr); }
+  .home-row { gap: 6px; }
+  .home-row-kind { display: none; }
+}
 </style>

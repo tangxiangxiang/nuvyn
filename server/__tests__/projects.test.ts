@@ -6,6 +6,7 @@ import Database from 'better-sqlite3'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import app from '../index.js'
 import { applyMigrations } from '../db.js'
+import { LATEST_SCHEMA_VERSION } from '../databaseSchema.js'
 import { checkDatabase } from '../migration/database.js'
 import { CONTENT_DIR, setContentDir } from '../paths.js'
 import { deleteDocumentMetadata, moveDocumentMetadataReplacingDestination, saveDocumentMetadata } from '../documentMetadata.js'
@@ -53,7 +54,7 @@ describe('Minimal Projects', () => {
       old.prepare("INSERT INTO settings VALUES ('project-test-unrelated', 'retained')").run()
       applyMigrations(old)
       applyMigrations(old)
-      expect(checkDatabase(old)).toBe(79)
+      expect(checkDatabase(old)).toBe(LATEST_SCHEMA_VERSION)
       expect(old.prepare('SELECT * FROM projects').all()).toEqual([])
       expect(old.prepare("SELECT value FROM settings WHERE key='project-test-unrelated'").pluck().get()).toBe('retained')
     } finally { old.close() }
@@ -94,7 +95,7 @@ describe('Minimal Projects', () => {
     await writeFile(path.join(vault, moved + '.md'), '# Replacement')
     saveDocumentMetadata(db, { id: other, path: moved, title: 'Replacement' })
     expect(await references()).toEqual([])
-    expect(checkDatabase(db)).toBe(79)
+    expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
     deleteDocumentMetadata(db, moved)
     saveDocumentMetadata(db, { id: note, path: moved, title: 'Recovered same identity' })
     expect(await references()).toEqual([{ kind: 'note', id: note, title: 'Recovered same identity' }])
@@ -108,7 +109,7 @@ describe('Minimal Projects', () => {
     expect((await call('PUT', ref('board', board))).status).toBe(204)
     db.prepare('UPDATE boards SET deleted_at=2 WHERE id=?').run(board)
     expect(await references()).toEqual([])
-    expect(checkDatabase(db)).toBe(79)
+    expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
     db.prepare('UPDATE boards SET deleted_at=NULL, title=? WHERE id=?').run('Restored Board', board)
     expect(await references()).toEqual([{ kind: 'board', id: board, title: 'Restored Board' }])
     db.prepare('DELETE FROM boards WHERE id=?').run(board)
@@ -162,6 +163,6 @@ describe('Minimal Projects', () => {
     expect(stale.status).toBe(423)
     expect(await stale.json()).toEqual({ code: 'diary-locked' })
     expect(db.prepare('SELECT count(*) FROM project_references').pluck().get()).toBe(2)
-    expect(checkDatabase(db)).toBe(79)
+    expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
   })
 })

@@ -37,6 +37,7 @@ import { __setMetadataDbForTesting } from './routes/shared.js'
 import vaultRoutes from './routes/vault.js'
 import ledgerRoutes from './ledger/routes/index.js'
 import projectRoutes from './routes/projects.js'
+import homeRecentRoutes from './routes/homeRecent.js'
 
 const app = new Hono()
 
@@ -83,5 +84,6 @@ app.route('/api/board-materials', boardMaterialRoutes)
 app.route('/api/history', historyRoutes)
 app.route('/api/ledger', ledgerRoutes)
 app.route('/api/projects', projectRoutes)
+app.route('/api/home/recent', homeRecentRoutes)
 
 export default app

@@ -108,7 +108,7 @@ function verifyEmpty(db: Database.Database, job: Initialize) {
     'reset-initialization-db-invalid')
   for (const table of ['users', 'auth_instance', 'auth_sessions', 'documents', 'diary_days', 'diary_events',
     'diary_tasks', 'ledger_accounts', 'ledger_transactions', 'boards', 'board_materials', 'assets', 'note_image_identity',
-    'projects', 'project_references']) {
+    'projects', 'project_references', 'note_recent_access']) {
     requireMigration(!db.prepare('SELECT 1 FROM ' + table + ' LIMIT 1').get(), 'reset-initialization-db-not-empty')
   }
   const instance = db.prepare('SELECT value FROM settings WHERE key=?').pluck().get(INSTANCE_GENERATION_SETTING)

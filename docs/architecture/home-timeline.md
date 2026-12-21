@@ -52,3 +52,23 @@ The migration fingerprint and authoritative snapshot table inventory include
 both tables. Restoration starts from checked SQLite and reset initializes an
 empty database at its original location. Historical v78 packages remain
 supported. Projects do not create a new storage root or an independent backup.
+
+## Home overview
+
+Home now shows four panels: pinned Projects, Upcoming, Recent, and Timeline.
+Upcoming reads the next seven Diary civil days (including today) through the
+existing protected Diary operation, returning at most five navigable events or
+open task occurrences. A lock clears both Upcoming and private Timeline rows;
+no pending response can repopulate them after the session epoch changes.
+Timeline keeps its existing 14-day windows and business dates; its type
+filter is display-only and Ledger remains one secondary summary per day.
+
+Recent uses completed, foreground Note editor navigation by full UUID and the
+Board editor's existing last-open timestamp. Preview, file reads, autosaves and
+recent edits do not count. SQLite v80 stores one timestamp per Note with a
+foreign key cascading on real document deletion; transient read failures do
+not remove it. Board trash hides an entry while preserving its timestamp for
+restoration; purge removes it. A Note restored through History appears in
+Recent after it is opened again. The v80 table is included in the canonical
+database fingerprint, snapshot inventory, foreign-key checks and reset.
+No titles or other business fields are duplicated.
