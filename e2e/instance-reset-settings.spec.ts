@@ -2,7 +2,7 @@ import { expect, test } from './fixtures/auth'
 import type { Page } from '@playwright/test'
 
 async function openReset(page: Page, mobile: boolean) {
-  await page.goto(mobile ? '/ledger' : '/vault')
+  await page.goto(mobile ? '/ledger' : '/note')
   await page.getByTestId('account-button').click()
   await page.getByTestId('account-settings').click()
   const settings = page.locator('.settings-modal')

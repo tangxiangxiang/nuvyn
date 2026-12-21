@@ -5,7 +5,7 @@
 //   - the tab list + active path,
 //   - the save state machine (idle / dirty / saving / saved / error),
 //   - the 800ms debounce on editor edits,
-//   - the route sync (`/vault/notes/draft` → openPost),
+//   - the route sync (`/note/notes/draft` → openPost),
 //   - the keyboard shortcuts (Cmd-S, Cmd-W, Cmd-B, Ctrl-Tab),
 //   - and the command-palette "new" flow (slugify + createPost + openPost).
 //
@@ -65,10 +65,10 @@ function makeRouter() {
   return createRouter({
     history: createMemoryHistory(),
     routes: [
-      { path: '/vault', component: { template: '<div/>' } },
+      { path: '/note', component: { template: '<div/>' } },
       // The composable reads `route.params.pathMatch` as a string[]; vue-
-      // router's splat turns `/vault/a/b` into `['a', 'b']`.
-      { path: '/vault/:pathMatch(.*)*', component: { template: '<div/>' } },
+      // router's splat turns `/note/a/b` into `['a', 'b']`.
+      { path: '/note/:pathMatch(.*)*', component: { template: '<div/>' } },
     ],
   })
 }
@@ -132,7 +132,7 @@ afterEach(() => {
 
 function setup(
   overrides: Partial<Parameters<typeof useEditorTabs>[0]> = {},
-  initialPath = '/vault',
+  initialPath = '/note',
 ): Promise<Harness> {
   return new Promise(async (resolveOuter) => {
     let captured: Harness | null = null
@@ -164,7 +164,7 @@ function setup(
 
 async function mountWithRouter(
   overrides: Partial<Parameters<typeof useEditorTabs>[0]> = {},
-  initialPath = '/vault',
+  initialPath = '/note',
   beforeMount?: (router: ReturnType<typeof makeRouter>) => void,
 ): Promise<{ harness: Harness; router: ReturnType<typeof makeRouter> }> {
   let captured: Harness | null = null
@@ -364,14 +364,14 @@ describe('useEditorTabs', () => {
 
   it('consumes search browsing intent once, then reloads the current URL as a pinned document', async () => {
     const store = previewFixture()
-    const { harness, router } = await mountWithRouter({ draftStore: store }, '/vault/inbox/a', (router) => {
+    const { harness, router } = await mountWithRouter({ draftStore: store }, '/note/inbox/a', (router) => {
       const history = router.options.history
       history.replace(history.location, { ...history.state, nuvynTabMode: 'preview' })
     })
     expect(harness.tabs.value.map((tab) => [tab.path, tab.mode])).toEqual([['inbox/a', 'preview']])
     expect(router.options.history.state.nuvynTabMode).toBeNull()
     harness.unmount()
-    const reopened = await setup({ draftStore: store }, '/vault/inbox/a')
+    const reopened = await setup({ draftStore: store }, '/note/inbox/a')
     expect(reopened.tabs.value.map((tab) => [tab.path, tab.mode])).toEqual([['inbox/a', 'pinned']])
   })
 
@@ -380,7 +380,7 @@ describe('useEditorTabs', () => {
     const { harness, router } = await mountWithRouter({ draftStore: store })
     await harness.openPost('inbox/a', { mode: 'preview', refresh: false })
     await flushPromises()
-    await router.push({ path: '/vault/inbox/b', state: { nuvynTabMode: 'preview' } })
+    await router.push({ path: '/note/inbox/b', state: { nuvynTabMode: 'preview' } })
     await flushPromises()
     expect(harness.tabs.value.map((tab) => [tab.path, tab.mode])).toEqual([['inbox/b', 'preview']])
     expect(router.options.history.state.nuvynTabMode).toBeNull()
@@ -2044,7 +2044,7 @@ describe('useEditorTabs — tab persistence', () => {
         isDiaryAccessReady: () => false,
         authorizeDocumentPath,
       },
-      '/vault/diary/2026-08-27',
+      '/note/diary/2026-08-27',
     )
 
     expect(authorizeDocumentPath).not.toHaveBeenCalled()
@@ -2070,7 +2070,7 @@ describe('useEditorTabs — tab persistence', () => {
         isDiaryAccessReady: () => false,
         authorizeDocumentPath,
       },
-      '/vault/diary/2026-08-27',
+      '/note/diary/2026-08-27',
     )
 
     expect(authorizeDocumentPath).not.toHaveBeenCalled()
@@ -2163,15 +2163,15 @@ describe('useEditorTabs — tab persistence', () => {
     localStorage.setItem(PERSIST_KEY, JSON.stringify({
       v: 1, paths: ['a', 'b'], active: 'b',
     }))
-    // Stand up a router pointed at /vault/c BEFORE mounting.
+    // Stand up a router pointed at /note/c BEFORE mounting.
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
-        { path: '/vault', component: { template: '<div/>' } },
-        { path: '/vault/:pathMatch(.*)*', component: { template: '<div/>' } },
+        { path: '/note', component: { template: '<div/>' } },
+        { path: '/note/:pathMatch(.*)*', component: { template: '<div/>' } },
       ],
     })
-    router.push('/vault/c').catch(() => {})
+    router.push('/note/c').catch(() => {})
     await router.isReady()
     // Use `harness` (not `h`) here — `h` shadows the module-level
     // hyperscript import and the render closure would hit a TDZ when
@@ -2209,7 +2209,7 @@ describe('useEditorTabs — tab persistence', () => {
     }))
 
     const replacements: string[] = []
-    const { harness, router } = await mountWithRouter({}, '/vault/inbox/b', (router) => {
+    const { harness, router } = await mountWithRouter({}, '/note/inbox/b', (router) => {
       const originalReplace = router.replace.bind(router)
       vi.spyOn(router, 'replace').mockImplementation((to) => {
         replacements.push(typeof to === 'string' ? to : router.resolve(to).fullPath)
@@ -2217,8 +2217,8 @@ describe('useEditorTabs — tab persistence', () => {
       })
     })
     expect(harness.activePath.value).toBe('inbox/b')
-    expect(router.currentRoute.value.path).toBe('/vault/inbox/b')
-    expect(replacements).not.toContain('/vault/inbox/a')
+    expect(router.currentRoute.value.path).toBe('/note/inbox/b')
+    expect(replacements).not.toContain('/note/inbox/a')
   })
 
   it('restores the persisted active tab only when the initial route is the Vault home', async () => {
@@ -2229,10 +2229,10 @@ describe('useEditorTabs — tab persistence', () => {
       active: 'inbox/saved',
     }))
 
-    const { harness, router } = await mountWithRouter({}, '/vault')
+    const { harness, router } = await mountWithRouter({}, '/note')
 
     expect(harness.activePath.value).toBe('inbox/saved')
-    expect(router.currentRoute.value.path).toBe('/vault/inbox/saved')
+    expect(router.currentRoute.value.path).toBe('/note/inbox/saved')
   })
 
   it('does nothing on mount when localStorage is empty', async () => {
@@ -2593,7 +2593,7 @@ function mountWorkspaceTabsDom(): Promise<DomHarness> {
   return new Promise(async (resolveOuter) => {
     let captured: DomHarness | null = null
     const router = makeRouter()
-    router.push('/vault').catch(() => {})
+    router.push('/note').catch(() => {})
     await router.isReady()
     const Comp = defineComponent({
       setup() {

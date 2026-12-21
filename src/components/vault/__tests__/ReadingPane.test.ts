@@ -170,14 +170,14 @@ describe('ReadingPane scroll-spy', () => {
 
     const routerState = {
       back: null,
-      current: '/vault/notes/current',
+      current: '/note/notes/current',
       forward: null,
       position: 4,
       replaced: true,
       scroll: null,
       marker: 'preserve-me',
     }
-    window.history.replaceState(routerState, '', '/vault/notes/current')
+    window.history.replaceState(routerState, '', '/note/notes/current')
 
     tocScrollTo.value?.('section')
 

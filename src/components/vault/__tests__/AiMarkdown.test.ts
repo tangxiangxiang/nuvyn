@@ -18,7 +18,7 @@ describe('AiMarkdown navigation', () => {
         global: { provide: { [VaultContextKey as symbol]: { editor: { openLink } } } },
       })
       const link = wrapper.get('a')
-      expect(link.attributes('href')).toBe('/vault/notes/target#section')
+      expect(link.attributes('href')).toBe('/note/notes/target#section')
       const event = new MouseEvent('click', { bubbles: true, cancelable: true })
       link.element.dispatchEvent(event)
       expect(event.defaultPrevented).toBe(true)
@@ -37,7 +37,7 @@ describe('AiMarkdown navigation', () => {
       },
     })
     const link = wrapper.get('a')
-    expect(link.attributes('href')).toBe('/vault/notes/target#section')
+    expect(link.attributes('href')).toBe('/note/notes/target#section')
     const event = new MouseEvent('click', { bubbles: true, cancelable: true })
     link.element.dispatchEvent(event)
     expect(event.defaultPrevented).toBe(true)

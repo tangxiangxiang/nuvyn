@@ -565,6 +565,7 @@ async function revealPath(path: string, kind: 'file' | 'folder' = 'file'): Promi
     ancestor = ancestor ? `${ancestor}/${segments[i]}` : segments[i]
     expanded.value.add(ancestor)
   }
+  if (kind === 'folder') expanded.value.add(path)
   expanded.value = new Set(expanded.value)
   saveExpanded()
   focusedNodeKey.value = `${kind}:${path}`
@@ -573,7 +574,7 @@ async function revealPath(path: string, kind: 'file' | 'folder' = 'file'): Promi
   const row = Array.from(rows).find((candidate) => candidate.dataset.treeKey === `${kind}:${path}`)
   if (!row) return false
   row.focus()
-  row.scrollIntoView({ block: 'nearest' })
+  row.scrollIntoView?.({ block: 'nearest' })
   return true
 }
 
@@ -625,8 +626,10 @@ function remapFocusedNodeKey(
 
 // Default-expand ancestors of currentPath. Archive can now contain
 // classification folders, so the active archived note should be revealed too.
-watch(() => props.currentPath, (p) => {
-  if (!p) return
+let scrolledDocument: string | null = null
+watch([() => props.currentPath, () => props.tree], async ([p]) => {
+  if (!p) { scrolledDocument = null; return }
+  if (scrolledDocument === p) return
   const segs = p.split('/')
   const ancestors: string[] = []
   let acc = ''
@@ -637,6 +640,14 @@ watch(() => props.currentPath, (p) => {
   let changed = false
   for (const a of ancestors) if (!expanded.value.has(a)) { expanded.value.add(a); changed = true }
   if (changed) { expanded.value = new Set(expanded.value); saveExpanded() }
+  await nextTick()
+  if (props.currentPath !== p) return
+  const rows = fileTreeRootRef.value?.querySelectorAll<HTMLElement>('[data-tree-key]') ?? []
+  const current = Array.from(rows).find(row => row.dataset.treeKey === `file:${p}`)
+  if (current) {
+    scrolledDocument = p
+    current.scrollIntoView?.({ block: 'nearest' })
+  }
 }, { immediate: true })
 
 // --- drag on root (move to content root) ---

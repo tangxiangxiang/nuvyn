@@ -230,9 +230,9 @@ describe('markdown render()', () => {
       render('[[note]] and [Text](note.md)', { resolver: resolverB }),
     ])
 
-    expect(htmlA).toContain('href="/vault/vault-a/note"')
+    expect(htmlA).toContain('href="/note/vault-a/note"')
     expect(htmlA).not.toContain('vault-b/note')
-    expect(htmlB).toContain('href="/vault/vault-b/note"')
+    expect(htmlB).toContain('href="/note/vault-b/note"')
     expect(htmlB).not.toContain('vault-a/note')
   })
 
@@ -259,7 +259,7 @@ describe('markdown render()', () => {
 
     expect(doc.querySelector('h1')?.textContent).toContain('Integration')
     expect(doc.querySelector('.callout-important')).not.toBeNull()
-    expect(doc.querySelector('.callout-important a.wiki-link')?.getAttribute('href')).toBe('/vault/notes/math-note')
+    expect(doc.querySelector('.callout-important a.wiki-link')?.getAttribute('href')).toBe('/note/notes/math-note')
     expect(doc.querySelector('.callout-important strong .math-inline')).not.toBeNull()
     expect(doc.querySelector('.callout-important ul.contains-task-list')).not.toBeNull()
     expect(doc.querySelector('.callout-important input[checked]')).not.toBeNull()
@@ -579,7 +579,7 @@ describe('markdown render()', () => {
     expect(doc.querySelector('.math-inline')?.textContent).toBe('')
     expect(doc.body.textContent).toContain('🚀')
     expect(doc.querySelector('a.wiki-link')?.textContent).toBe('😄')
-    expect(doc.querySelector('a.wiki-link')?.getAttribute('href')).toBe('/vault/notes/Target')
+    expect(doc.querySelector('a.wiki-link')?.getAttribute('href')).toBe('/note/notes/Target')
   })
 
   it('keeps Emoji working through task, callout, highlight, definition, and footnote output', async () => {
@@ -856,8 +856,8 @@ describe('markdown H2 fence preparation', () => {
     expect(resolver).toHaveBeenCalledTimes(2)
     expect(resolver).toHaveBeenNthCalledWith(1, 'Some Note', undefined)
     expect(resolver).toHaveBeenNthCalledWith(2, 'some-note', undefined)
-    expect(html).toContain('href="/vault/notes/Some%20Note"')
-    expect(html).toContain('href="/vault/notes/some-note"')
+    expect(html).toContain('href="/note/notes/Some%20Note"')
+    expect(html).toContain('href="/note/notes/some-note"')
   })
 
   it('keeps concurrent resolver state isolated when preflight runs', async () => {
@@ -873,9 +873,9 @@ describe('markdown H2 fence preparation', () => {
 
     expect(resolverA).toHaveBeenCalledTimes(1)
     expect(resolverB).toHaveBeenCalledTimes(1)
-    expect(htmlA).toContain('href="/vault/vault-a/note"')
+    expect(htmlA).toContain('href="/note/vault-a/note"')
     expect(htmlA).not.toContain('vault-b/note')
-    expect(htmlB).toContain('href="/vault/vault-b/note"')
+    expect(htmlB).toContain('href="/note/vault-b/note"')
     expect(htmlB).not.toContain('vault-a/note')
   })
 

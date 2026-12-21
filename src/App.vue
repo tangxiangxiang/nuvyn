@@ -54,7 +54,7 @@ const { active: zenModeActive, enter: enterZenMode, exit: exitZenMode } = useZen
 const { activeScope, selectScope, diaryScopeRestorePending, settleDiaryScopeRestore } = useScopeFilter()
 watch(activeScope, (scope) => {
   if (scope === 'diary') {
-    if (route.path.startsWith('/vault')) void router.replace({ name: 'diary' })
+    if (route.meta.workspaceKind === 'vault') void router.replace({ name: 'diary' })
     selectScope('note')
   }
 }, { flush: 'post' })
@@ -120,7 +120,7 @@ function navigateToAttachmentReference(reference: AttachmentReference, destinati
       const path = destination === 'source' && reference.sourcePath && reference.navigable
         ? reference.sourcePath.replace(/\.md$/iu, '')
         : reference.owner.id
-      void router.push({ name: 'vault-doc', params: { pathMatch: path.split('/') } })
+      void router.push({ name: 'note-path', params: { pathMatch: path.split('/') } })
       return
     }
     void router.push({ name: 'board-editor', params: { boardId: reference.owner.id } })
@@ -133,7 +133,7 @@ async function navigateToIntegrityReference(source: IntegrityIssue['source']): P
   setViewMode('edit')
   const intent = requestSearchReveal({ path: source.path, text: source.raw, integritySource: source })
   try {
-    const failure = await router.push({ name: 'vault-doc', params: { pathMatch: source.path.split('/') } })
+    const failure = await router.push({ name: 'note-path', params: { pathMatch: source.path.split('/') } })
     if (failure) consumeSearchReveal(intent.id)
   } catch {
     consumeSearchReveal(intent.id)
@@ -352,12 +352,12 @@ const bootstrapBusy = computed(() => authLoading.value || identityLoading.value 
 const bootstrapFailure = computed(() => Boolean(authFailureMessage.value || identityFailure.value))
 async function retryAuth(): Promise<void> {
   const nextState = await auth.refreshStatus()
-  if (nextState !== 'unknown') await router.replace(route.fullPath || '/vault')
+  if (nextState !== 'unknown') await router.replace(route.fullPath || '/note')
 }
 async function retryVaultIdentity(): Promise<void> {
   try {
     await ensureVaultIdentity()
-    await router.replace(route.fullPath || '/vault')
+    await router.replace(route.fullPath || '/note')
   } catch {
     // Keep the retry surface visible; the next click starts a new request.
   }
@@ -415,7 +415,7 @@ async function requestScopeChange(scope: ScopeKey): Promise<void> {
   const scopeTransition = vaultScopeChangeCommand.value
   if (
     scope === 'note'
-    && route.path.startsWith('/vault')
+    && route.meta.workspaceKind === 'vault'
     && scopeTransition
   ) {
     await scopeTransition(scope)

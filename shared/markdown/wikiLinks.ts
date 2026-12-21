@@ -36,6 +36,8 @@ export type Resolver = (ref: string, anchor?: string, context?: WikiLinkResoluti
   target: string | null
   /** Optional display text (used as the link body for wiki links). */
   alias?: string
+  /** An app-proven stable page URL; null leaves click navigation available without a permalink. */
+  href?: string | null
 }
 
 export interface WikiLinkOptions {
@@ -67,6 +69,11 @@ export interface WikiLinkEnv {
 
 /** Temporary marker used only between MarkdownIt rendering and sanitization. */
 export const EXTERNAL_LINK_PROVENANCE_ATTR = 'data-nuvyn-external-provenance'
+
+function resolvedHref(href: string | null | undefined, target: string, anchor?: string, alreadyEncoded = false): string {
+  if (href === null) return '#'
+  return (href ?? '/note/' + encodeURI(target)) + (anchor ? '#' + (alreadyEncoded ? anchor : encodeURIComponent(anchor)) : '')
+}
 
 const identityResolver: Resolver = (ref) => ({ target: ref })
 
@@ -208,7 +215,7 @@ function wikiLinkRule(
   const target = resolved?.target ?? ref
   const missing = resolved?.target ? 'false' : 'true'
   const href = resolved?.target
-    ? '/vault/' + encodeURI(resolved.target) + (anchor ? '#' + encodeURIComponent(anchor) : '')
+    ? resolvedHref(resolved.href, resolved.target, anchor)
     : '#'
 
   const open = state.push('link_open', 'a', 1)
@@ -273,7 +280,7 @@ function classifyLinkOpenToken(
     const missing = resolved?.target ? 'false' : 'true'
     const target = resolved?.target ?? deferred.ref
     const href = resolved?.target
-      ? '/vault/' + encodeURI(resolved.target) + (deferred.anchor ? '#' + encodeURIComponent(deferred.anchor) : '')
+      ? resolvedHref(resolved.href, resolved.target, deferred.anchor)
       : '#'
     t.attrSet('class', `wiki-link${missing === 'true' ? ' wiki-link-missing' : ''}`)
     t.attrSet('href', href)
@@ -302,7 +309,7 @@ function classifyLinkOpenToken(
   const missing = resolved?.target ? 'false' : 'true'
   const target = resolved?.target ?? cleanPath
   const newHref = resolved?.target
-    ? '/vault/' + encodeURI(resolved.target) + (hash ? '#' + hash : '')
+    ? resolvedHref(resolved.href, resolved.target, hash, true)
     : hrefAttr  // leave the original href so a click still goes somewhere
   const existing = t.attrGet('class') ?? ''
   t.attrSet('class', (existing + ' wiki-link' + (missing === 'true' ? ' wiki-link-missing' : '')).trim())

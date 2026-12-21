@@ -40,13 +40,10 @@ export function __resetForTesting(): void {
 }
 
 function pathFromRoute(route: RouteLocationNormalizedLoaded): string | null {
-  // The production router declares TWO vault routes (see src/router/index.ts):
-  //   - 'vault'      for the /vault index (no path)
-  //   - 'vault-doc'  for /vault/:pathMatch(.*)* (a path-bearing URL)
-  // Either way, when a document is open, the path is in params.pathMatch.
-  // Some tests still use a single 'vault' route with a 'path' param — we
-  // accept both param names for the same reason.
-  if (route.name !== 'vault' && route.name !== 'vault-doc') return null
+  // Production stable URLs carry a server-verified logical path in route meta.
+  // The splat is only for backwards compatibility and isolated route tests.
+  if (route.meta.notePost) return route.meta.notePost.path
+  if (route.name !== 'note' && route.name !== 'note-doc' && route.name !== 'note-path' && route.name !== 'legacy-note') return null
   const splat = (route.params.path ?? route.params.pathMatch) as
     | string | string[] | undefined
   if (!splat) return null
@@ -110,7 +107,8 @@ export function useCurrentNote(): CurrentNote {
     // never re-fired on navigation.
     [() => route.fullPath, liveTabs],
     async () => {
-      const p = pathFromRoute(route)
+      const id = route.meta.notePost?.metadata?.id
+      const p = (id && liveTabs?.value.find(tab => tab.documentId === id)?.path) || pathFromRoute(route)
       path.value = p
       if (!p) {
         content.value = ''
@@ -119,7 +117,7 @@ export function useCurrentNote(): CurrentNote {
       const managed = isManagedDiaryPath(p)
       const requestGeneration = managed ? captureDiarySessionGeneration() : null
       const resolved = await resolveContent(p)
-      if (requestGeneration !== null && !isDiarySessionGenerationCurrent(requestGeneration)) return
+      if (path.value !== p || (requestGeneration !== null && !isDiarySessionGenerationCurrent(requestGeneration))) return
       content.value = resolved
     },
     { immediate: true, deep: true },

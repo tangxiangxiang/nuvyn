@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from './fixtures/auth'
-import { createDoc } from './helpers/edit-program'
+import { createDoc, expectNoteRoute } from './helpers/edit-program'
 
 test.use({ hasTouch: true, viewport: { width: 768, height: 1024 } })
 
@@ -11,7 +11,7 @@ for (const mode of ['edit', 'read']) {
     await createDoc(request, path, raw, [])
     let release = () => {}
     try {
-      await page.goto(`/vault/${path}`)
+      await page.goto(`/note/${path}`)
       const toggle = page.getByTestId('view-toggle')
       await expect(toggle).toBeVisible()
       const label = await toggle.getAttribute('aria-label') ?? ''
@@ -61,7 +61,7 @@ for (const mode of ['edit', 'read']) {
       release()
       await expect(page.locator('.vault-tablet-refresh-indicator')).toHaveCount(0)
       await expect.poll(async () => Math.abs((await area.boundingBox())!.y - before.y)).toBeLessThan(1)
-      await expect(page).toHaveURL(new RegExp(`/vault/${path}$`))
+      await expectNoteRoute(page, path)
       if (mode === 'edit') expect(await surface.evaluate((element) => {
         const editor = (element as any).__vueParentComponent.setupState.editor
         return editor === (window as any).__pullEditor && editor.getModel() === (window as any).__pullModel
@@ -85,7 +85,7 @@ for (const viewport of [
   await createDoc(request, path, '# Phone refresh\n\nContent remains readable.', [])
   try {
     await page.setViewportSize({ width: viewport.width, height: viewport.height })
-    await page.goto(`/vault/${path}`)
+    await page.goto(`/note/${path}`)
     const toggle = page.getByTestId('view-toggle')
     await expect(toggle).toBeVisible()
     const label = await toggle.getAttribute('aria-label') ?? ''
@@ -125,7 +125,7 @@ for (const viewport of [
       await expect.poll(async () => Math.abs((await area.boundingBox())!.y - areaBefore.y)).toBeLessThan(1)
       await expect.poll(async () => Math.abs((await footer.boundingBox())!.y - footerBefore.y)).toBeLessThan(1)
       await expect(readingControls).toBeVisible()
-      await expect(page).toHaveURL(new RegExp(`/vault/${path}$`))
+      await expectNoteRoute(page, path)
     } finally {
       await session.detach()
     }

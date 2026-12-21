@@ -72,7 +72,7 @@ async function exportFixture(
   const slug = 'inbox/pdf-flex-pagination-e2e'
   try {
     await seedPdfDocument(request, { slug, title: 'Flex pagination', raw })
-    await page.goto('/vault')
+    await page.goto('/note')
     await page.evaluate(async () => {
       const { __testing__ } = await import('/src/lib/pdfExport.ts')
       const readLayout = (root: HTMLElement): Layout => {

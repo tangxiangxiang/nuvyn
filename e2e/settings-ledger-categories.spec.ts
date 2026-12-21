@@ -11,7 +11,7 @@ test('uploaded category icon creates a category in the matching Settings list', 
     expect(initialize.status(), await initialize.text()).toBe(201)
   }
 
-  await page.goto('/vault')
+  await page.goto('/note')
   await expect(page.locator('.vault')).toBeVisible({ timeout: 15_000 })
   await page.locator('.navbar [data-testid="account-button"]').click()
   await page.locator('[data-testid="account-settings"]').click()

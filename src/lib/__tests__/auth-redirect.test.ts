@@ -4,9 +4,10 @@ import { isSafeInternalRedirect, safeInternalRedirect } from '../auth-redirect'
 describe('safe internal auth redirects', () => {
   it.each([
     '/',
-    '/vault',
-    '/vault/a/b',
-    '/vault/a?view=read#section',
+    '/note',
+    '/note/a/b',
+    '/note/a?view=read#section',
+    '/note/inbox/a%20b?tag=a%26b&tag=c%2Bd&progress=100%25#part%23two',
     '/diary',
     '/diary?date=2026-11-30',
     '/ledger',
@@ -20,6 +21,13 @@ describe('safe internal auth redirects', () => {
     expect(isSafeInternalRedirect(value)).toBe(true)
   })
 
+  it('canonicalizes old auth targets while retaining their encoded suffixes', () => {
+    expect(safeInternalRedirect('/vault')).toBe('/note')
+    expect(safeInternalRedirect('/vault/inbox/a%20b?x=one%26two#section%23two'))
+      .toBe('/vault/inbox/a%20b?x=one%26two#section%23two')
+    expect(safeInternalRedirect('/vault-tools', '')).toBe('')
+  })
+
   it.each([
     'https://evil.example',
     'http://evil.example',
@@ -31,10 +39,10 @@ describe('safe internal auth redirects', () => {
     'data:text/html,evil',
     '%68%74%74%70%3A%2F%2Fevil.example',
     'https%253A%252F%252Fevil.example',
-    '/vault/%E0%A4%A',
-    '/vault/\u0000bad',
+    '/note/%E0%A4%A',
+    '/note/\u0000bad',
   ])('rejects %s', (value) => {
-    expect(safeInternalRedirect(value)).toBe('/vault')
+    expect(safeInternalRedirect(value)).toBe('/note')
     expect(isSafeInternalRedirect(value)).toBe(false)
   })
 })

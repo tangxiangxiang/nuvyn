@@ -127,7 +127,7 @@ test('guide entry changes reset only article scroll and local anchors stay insid
   const created: string[] = []
   await createDoc(request, slug, '## Same anchor {#database-transaction}\n\n' + 'Reader content.\n\n'.repeat(70), created)
   try {
-    await page.goto(`/vault/${slug}`)
+    await page.goto(`/note/${slug}`)
     const toggle = page.getByTestId('view-toggle')
     await expect(toggle).toBeVisible()
     if (/read|阅读/i.test(await toggle.getAttribute('aria-label') ?? '')) await toggle.click()

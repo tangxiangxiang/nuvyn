@@ -32,7 +32,7 @@ for (const theme of ['light', 'dark'] as const) {
         await route.continue()
       })
       try {
-        await page.goto('/vault/' + first)
+        await page.goto('/note/' + first)
         await expect(host(page)).toBeVisible()
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
         await expect(links(page)).toHaveText(['First', 'Repeat', 'Repeat', 'Four'])
@@ -97,7 +97,7 @@ test('preserves outline scroll across reader/editor changes on a long note', asy
   await page.setViewportSize({ width: 1440, height: 700 })
   await createDoc(request, path, Array.from({ length: 70 }, (_, i) => `## Section ${i + 1}\n\nBody.`).join('\n\n'), [])
   try {
-    await page.goto('/vault/' + path)
+    await page.goto('/note/' + path)
     await expect(host(page)).toBeVisible()
     await expect(links(page)).toHaveCount(70)
     await rail(page).evaluate(el => { el.scrollTop = 520 })
@@ -124,7 +124,7 @@ test.describe('touch editor outline', () => {
     const path = 'inbox/outline-tablet-' + randomUUID().slice(0, 8)
     await createDoc(request, path, '# Main\n\nBody.\n\n## Target', [])
     try {
-      await page.goto('/vault/' + path)
+      await page.goto('/note/' + path)
       const toggle = page.getByTestId('view-toggle')
       await expect(toggle).toBeVisible()
       if (/edit|编辑/i.test(await toggle.getAttribute('aria-label') ?? '')) await toggle.tap()
@@ -150,7 +150,7 @@ test('hidden headings track a visible parent only within the same H1 section', a
   const active = () => rail(page).locator('.toc-panel-link[aria-current="location"]')
   await createDoc(request, path, raw, [])
   try {
-    await page.goto('/vault/' + path)
+    await page.goto('/note/' + path)
     await expect(host(page)).toBeVisible()
     await expect(links(page)).toHaveText(['Parent', 'New section'])
     const moveCursor = async (label: string) => {

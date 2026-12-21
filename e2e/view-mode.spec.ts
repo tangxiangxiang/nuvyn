@@ -32,7 +32,7 @@ test.describe('View mode toggle', () => {
     await page.request.post('/api/posts', {
       data: { path: TEST_DOC_PATH, title: 'Shortcut Test' },
     }).catch(() => {})
-    await page.goto('/vault')
+    await page.goto('/note')
   })
 
   test('hides the view toggle on Vault Home until a document is opened', async ({ page }) => {

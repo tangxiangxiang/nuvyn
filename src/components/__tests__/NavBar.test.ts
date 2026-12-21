@@ -185,11 +185,11 @@ describe('NavBar — view-toggle button', () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
-        { path: '/vault', name: 'vault', component: { template: '<div />' } },
-        { path: '/vault/:pathMatch(.*)*', name: 'vault-doc', component: { template: '<div />' } },
+        { path: '/note', name: 'note', component: { template: '<div />' } },
+        { path: '/note/:pathMatch(.*)*', name: 'note-doc', component: { template: '<div />' } },
       ],
     })
-    await router.push('/vault')
+    await router.push('/note')
     await router.isReady()
 
     const api = makeViewModeApi()
@@ -204,7 +204,7 @@ describe('NavBar — view-toggle button', () => {
     expect(wrapper.find('[data-testid="view-toggle"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="note-layout"]').exists()).toBe(true)
 
-    await router.push('/vault/inbox/kept-note')
+    await router.push('/note/inbox/kept-note')
     await nextTick()
     expect(wrapper.find('[data-testid="view-toggle"]').exists()).toBe(true)
     wrapper.unmount()
@@ -277,9 +277,9 @@ describe('NavBar — workspace picker', () => {
   it('closes when the current workspace is selected without navigating again', async () => {
     const router = createRouter({
       history: createMemoryHistory(),
-      routes: [{ path: '/vault', name: 'vault', component: { template: '<div />' } }],
+      routes: [{ path: '/note', name: 'note', component: { template: '<div />' } }],
     })
-    await router.push('/vault')
+    await router.push('/note')
     const push = vi.spyOn(router, 'push')
     const wrapper = mount(NavBar, {
       props: { workspaceKind: 'vault' },
@@ -294,7 +294,7 @@ describe('NavBar — workspace picker', () => {
 
     expect(push).not.toHaveBeenCalled()
     expect(trigger.attributes('aria-expanded')).toBe('false')
-    expect(router.currentRoute.value.name).toBe('vault')
+    expect(router.currentRoute.value.name).toBe('note')
     wrapper.unmount()
   })
 
@@ -372,11 +372,11 @@ describe('NavBar — workspace picker', () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
-        { path: '/vault', name: 'vault', component: { template: '<div />' } },
+        { path: '/note', name: 'note', component: { template: '<div />' } },
         { path: '/ledger', name: 'ledger', component: { template: '<div />' } },
       ],
     })
-    await router.push('/vault')
+    await router.push('/note')
     await router.isReady()
 
     const wrapper = mount(NavBar, {
@@ -400,7 +400,7 @@ describe('NavBar — workspace picker', () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
-        { path: '/vault', name: 'vault', component: { template: '<div />' } },
+        { path: '/note', name: 'note', component: { template: '<div />' } },
         { path: '/ledger', name: 'ledger', component: { template: '<div />' } },
       ],
     })
@@ -426,7 +426,7 @@ describe('NavBar — workspace picker', () => {
     await flushPromises()
     document.body.querySelector<HTMLButtonElement>('[data-workspace="note"]')?.click()
     await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(router.currentRoute.value.name).toBe('vault')
+    expect(router.currentRoute.value.name).toBe('note')
     expect(useScopeFilter().activeScope.value).toBe('note')
     wrapper.unmount()
   })
@@ -458,7 +458,7 @@ describe('NavBar — workspace picker', () => {
       history: createMemoryHistory(),
       routes: [
         { path: '/board', name: 'board', component: { template: '<div />' } },
-        { path: '/vault', name: 'vault', component: { template: '<div />' } },
+        { path: '/note', name: 'note', component: { template: '<div />' } },
       ],
     })
     await router.push('/board')
@@ -481,7 +481,7 @@ describe('NavBar — workspace picker', () => {
     expect(wrapper.emitted('open-search')).toHaveLength(1)
     document.body.querySelector<HTMLButtonElement>('[data-workspace="note"]')?.click()
     await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(router.currentRoute.value.name).toBe('vault')
+    expect(router.currentRoute.value.name).toBe('note')
     expect(useScopeFilter().activeScope.value).toBe('note')
     wrapper.unmount()
   })
@@ -525,10 +525,10 @@ describe('NavBar — brand constellation', () => {
       history: createMemoryHistory(),
       routes: [
         { path: '/', name: 'home', component: { template: '<div />' } },
-        { path: '/vault', name: 'vault', component: { template: '<div />' } },
+        { path: '/note', name: 'note', component: { template: '<div />' } },
       ],
     })
-    await router.push('/vault')
+    await router.push('/note')
     await router.isReady()
     const wrapper = mount(NavBar, {
       props: { isVault: true },
@@ -607,7 +607,7 @@ describe('NavBar — brand constellation', () => {
       history: createMemoryHistory(),
       routes: [
         { path: '/', component: { template: '<div />' } },
-        { path: '/vault', component: { template: '<div />' } },
+        { path: '/note', component: { template: '<div />' } },
       ],
     })
     const wrapper = mount(NavBar, {
@@ -624,7 +624,7 @@ describe('NavBar — brand constellation', () => {
     await nextTick()
     expect(document.body.classList.contains('brand-constellation-active')).toBe(true)
 
-    await router.push('/vault')
+    await router.push('/note')
     await nextTick()
     expect(document.body.classList.contains('brand-constellation-active')).toBe(false)
     wrapper.unmount()
@@ -912,11 +912,11 @@ describe('NavBar — brand constellation', () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
-        { path: '/vault', component: { template: '<div />' } },
+        { path: '/note', component: { template: '<div />' } },
         { path: '/other', component: { template: '<div />' } },
       ],
     })
-    await router.push('/vault')
+    await router.push('/note')
     await router.isReady()
     const zenModeBrandTransitioning = ref(false)
     const zenModeActive = ref(false)
@@ -1148,15 +1148,15 @@ describe('NavBar — brand constellation', () => {
 
   it.each([
     { name: 'Ledger', path: '/ledger', scope: 'ledger' as const, diaryCalendarVisible: false },
-    { name: 'Diary Calendar', path: '/vault', scope: 'diary' as const, diaryCalendarVisible: true },
-    { name: 'Vault blank page', path: '/vault', scope: 'note' as const, diaryCalendarVisible: false },
+    { name: 'Diary Calendar', path: '/note', scope: 'diary' as const, diaryCalendarVisible: true },
+    { name: 'Vault blank page', path: '/note', scope: 'note' as const, diaryCalendarVisible: false },
   ])('closes a released touch constellation after its decorative animation on $name', async ({ path, scope, diaryCalendarVisible }) => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
         { path: '/', component: { template: '<div />' } },
         { path: '/ledger', component: { template: '<div />' } },
-        { path: '/vault', component: { template: '<div />' } },
+        { path: '/note', component: { template: '<div />' } },
       ],
     })
     await router.push(path)
@@ -1215,10 +1215,10 @@ describe('NavBar — brand constellation', () => {
       history: createMemoryHistory(),
       routes: [
         { path: '/', component: { template: '<div />' } },
-        { path: '/vault', component: { template: '<div />' } },
+        { path: '/note', component: { template: '<div />' } },
       ],
     })
-    await router.push('/vault')
+    await router.push('/note')
     await router.isReady()
     const wrapper = mount(NavBar, {
       props: { isVault: true },
@@ -1243,7 +1243,7 @@ describe('NavBar — brand constellation', () => {
       const compatibilityClick = new MouseEvent('click', { bubbles: true, cancelable: true })
       brand.element.dispatchEvent(compatibilityClick)
       expect(compatibilityClick.defaultPrevented).toBe(true)
-      expect(router.currentRoute.value.fullPath).toBe('/vault')
+      expect(router.currentRoute.value.fullPath).toBe('/note')
       expect(wrapper.find('.brand-constellation').exists()).toBe(true)
 
       // A new normal pointer interaction cannot inherit suppression if the

@@ -246,7 +246,7 @@ test('Zen Mode preserves Vault layout and the mounted editor across edit and rea
     await expect(page.locator(`[role="tab"][data-tab-id="${path}"]`)).toHaveAttribute('aria-label', /Saved/)
     await page.locator(`[role="tab"][data-tab-id="${path}"] .tab-close`).click()
     await expect(page.locator(`[role="tab"][data-tab-id="${path}"]`)).toHaveCount(0)
-    await page.goto('/vault')
+    await page.goto('/note')
     await page.locator('.vault').focus()
     await page.keyboard.press('ControlOrMeta+K')
     await page.keyboard.press('z')

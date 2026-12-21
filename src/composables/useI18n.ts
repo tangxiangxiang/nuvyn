@@ -25,6 +25,9 @@ type Strings = Record<string, Record<Locale, string>>
 
 const STRINGS: Strings = {
   ...shortcutStrings,
+  'note.route_missing': { zh: '这篇笔记不存在', en: 'This note does not exist' },
+  'note.route_unavailable': { zh: '暂时无法打开笔记', en: 'This note could not be opened' },
+  'note.route_back': { zh: '返回笔记', en: 'Back to Note' },
   'home.title': { zh: '首页', en: 'Home' },
   'home.timeline': { zh: '最近动态', en: 'Recent activity' },
   'home.diary': { zh: '日记', en: 'Diary' },

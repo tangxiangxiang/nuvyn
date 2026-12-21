@@ -3,7 +3,7 @@ import { expect, test } from './fixtures/auth'
 import type { Locator, Page } from '@playwright/test'
 
 async function openSettings(page: Page, initialCategory: 'general' | 'ai' = 'ai') {
-  await page.goto('/vault')
+  await page.goto('/note')
   await page.getByTestId('account-button').click()
   await page.getByTestId('account-settings').click()
   const settings = page.locator('.settings-modal')

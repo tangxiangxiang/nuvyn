@@ -18,7 +18,7 @@ export type DefaultWorkspace = WorkspaceNavigationKey
 export const DEFAULT_WORKSPACES: readonly DefaultWorkspace[] = ['note', 'diary', 'ledger', 'board']
 
 const DEFAULT_WORKSPACE_ROUTES: Record<DefaultWorkspace, string> = {
-  note: '/vault',
+  note: '/note',
   diary: '/diary',
   ledger: '/ledger',
   board: '/board',

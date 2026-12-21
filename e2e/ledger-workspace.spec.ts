@@ -40,7 +40,7 @@ test('Ledger scope switches back to the shared Vault body', async ({ page }) => 
   await page.goto('/ledger')
   await selectWorkspace(page, 'note')
 
-  await expect(page).toHaveURL(/\/vault(?:[/?#]|$)/)
+  await expect(page).toHaveURL(/\/note(?:[/?#]|$)/)
   await expect(page.locator('body')).not.toHaveClass(/ledger-mode/)
   await expect(page.locator('html')).not.toHaveClass(/ledger-mode/)
   await expect(page.locator('.navbar')).toHaveCount(1)
@@ -58,7 +58,7 @@ test('Ledger keeps the shared theme readable', async ({ page }) => {
 })
 
 test('shared workspace navbar keeps the workspace navigation at phone width', async ({ page }) => {
-  await page.goto('/vault')
+  await page.goto('/note')
   await page.setViewportSize({ width: 320, height: 700 })
 
   await expect(page.locator('.workspace-board-link')).toHaveCount(0)

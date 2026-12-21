@@ -256,14 +256,13 @@ function requestGlobalSearch(): void {
 function isVaultLedgerDocument(): boolean {
   return isVault.value
     && !isLedger.value
-    && route?.name === 'vault-doc'
-    && route.path.startsWith('/vault/ledger/')
+    && activeVaultDocumentScope() === 'ledger'
 }
 
 function activeVaultDocumentScope(): ScopeKey | null {
-  if (!isVault.value || route?.name !== 'vault-doc') return null
+  if (!isVault.value || !route || route.name === 'note') return null
   const pathMatch = route.params.pathMatch as string[] | string | undefined
-  const path = Array.isArray(pathMatch) ? pathMatch.join('/') : pathMatch ?? ''
+  const path = route.meta.notePost?.path ?? (Array.isArray(pathMatch) ? pathMatch.join('/') : pathMatch ?? '')
   if (!path) return null
   // A Diary URL does not prove an unlocked Diary scope. During lock recovery
   // the same document route remains while App normalizes the scope to Note.
@@ -288,7 +287,7 @@ function isScopeActive(scope: ScopeKey): boolean {
    been opened. Keep the isolated NavBar mount fallback visible for callers
    that do not install a router; the real app always has a named route. */
 const isVaultDocumentVisible = computed(() => (
-  !route?.name || route.name === 'vault-doc'
+  !route?.name || route.name === 'note-doc' || route.name === 'note-path' || route.name === 'legacy-note'
 ))
 
 function onScopeClick(scope: ScopeKey): void {
@@ -298,7 +297,7 @@ function onScopeClick(scope: ScopeKey): void {
   }
   if (route?.name === 'diary' && scope === 'note') {
     selectScope('note')
-    void router.push({ name: 'vault' })
+    void router.push({ name: 'note' })
     return
   }
   if (scope === 'ledger') {
@@ -318,12 +317,12 @@ function onScopeClick(scope: ScopeKey): void {
   if (isLedger.value) {
     selectScope(scope)
     navigationSelectedScope.value = scope
-    void router.push({ name: 'vault' })
+    void router.push({ name: 'note' })
     return
   }
   selectScope(scope)
   navigationSelectedScope.value = scope
-  if (isBoard.value || isHome.value) void router.push({ name: 'vault' })
+  if (isBoard.value || isHome.value) void router.push({ name: 'note' })
 }
 
 async function toggleLedgerFinanceCalendar(): Promise<void> {

@@ -4,8 +4,9 @@ import type { OpenPostOptions } from '../../../components/vault/tabs'
 
 export function useRouteSync(options: {
   activePath: Ref<string | null>
+  activeDocumentId?: () => string | null | undefined
   openPost: (path: string, options?: OpenPostOptions) => Promise<void>
-  onRouteIntent?: (path: string | null, previousPath: string | null) => void
+  onRouteIntent?: (path: string | null) => void
 }) {
   const route = useRoute()
   const router = useRouter()
@@ -18,18 +19,31 @@ export function useRouteSync(options: {
     return 'preview'
   }
   const initialMode = takeMode()
+  const routeProblem = computed(() => route.meta.noteProblem)
   const routePath = computed<string | null>(() => {
+    if (route.meta.notePost) return route.meta.notePost.path
+    if (routeProblem.value || route.meta.noteFolder) return null
     const pathMatch = (route.params.pathMatch as string[] | undefined) ?? []
     return pathMatch.length ? pathMatch.join('/') : null
   })
 
-  watch(routePath, (path, previousPath) => {
-    options.onRouteIntent?.(path, previousPath)
-    if (path && path !== options.activePath.value) {
-      if (takeMode() === 'preview') void options.openPost(path, { mode: 'preview' })
-      else void options.openPost(path)
+  function routeOpenOptions(mode?: 'preview'): OpenPostOptions {
+    return {
+      ...(mode ? { mode } : {}),
+      ...(route.meta.notePost ? { routePost: route.meta.notePost, fromRoute: true } : {}),
+    }
+  }
+
+  watch(() => route.fullPath, () => {
+    const path = routePath.value
+    if (route.name === 'note' || routeProblem.value || route.meta.noteFolder) options.activePath.value = null
+    options.onRouteIntent?.(path)
+    const mode = takeMode()
+    const expectedId = route.meta.notePost?.metadata?.id
+    if (path && (path !== options.activePath.value || (expectedId && expectedId !== options.activeDocumentId?.()))) {
+      void options.openPost(path, routeOpenOptions(mode))
     }
   }, { flush: 'sync' })
 
-  return { routePath, initialMode }
+  return { routePath, routeProblem, routeOpenOptions, initialMode, isBlankNoteRoute: () => route.name === 'note' || Boolean(route.meta.noteFolder) }
 }

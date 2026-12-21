@@ -59,7 +59,7 @@ async function seed(request: APIRequestContext) {
 }
 
 async function read(page: Page, path: string) {
-  await page.goto(`/vault/${path}`)
+  await page.goto(`/note/${path}`)
   const width = page.viewportSize()!.width
   if (width < 1200) {
     await expect(page.locator('.editor-tabs-shell')).toHaveCount(0)

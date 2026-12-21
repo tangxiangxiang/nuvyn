@@ -172,7 +172,7 @@ describe('GitHub-style Markdown Alerts', () => {
     expect(content?.querySelector('code')?.textContent).toBe('code')
     expect(content?.querySelector('mark')?.textContent).toBe('highlight')
     expect(content?.querySelector('a[href="https://example.com"]')?.textContent).toBe('external')
-    expect(content?.querySelector('a.wiki-link')?.getAttribute('href')).toBe('/vault/notes/note')
+    expect(content?.querySelector('a.wiki-link')?.getAttribute('href')).toBe('/note/notes/note')
     expect(content?.querySelectorAll('ul > li')).toHaveLength(2)
   })
 

@@ -156,7 +156,7 @@ test('keeps ordinary paragraphs and list items intact at an A4 page boundary', a
       readSnapshot()
     })
 
-    await page.goto('/vault')
+    await page.goto('/note')
     const inbox = page.locator('.tree-row[data-tree-kind="folder"][data-tree-path="inbox"]')
     await inbox.locator('.chevron').click()
     const row = page.locator(`.tree-row[data-tree-kind="file"][data-tree-path="${slug}"]`)

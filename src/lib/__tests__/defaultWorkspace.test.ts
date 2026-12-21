@@ -12,12 +12,12 @@ beforeEach(() => localStorage.clear())
 describe('default workspace preference', () => {
   it('defaults to Note when no valid owner preference exists', () => {
     expect(readDefaultWorkspace(owner)).toBe('note')
-    expect(resolveDefaultWorkspacePath(owner)).toBe('/vault')
-    expect(resolveDefaultWorkspacePath(null)).toBe('/vault')
+    expect(resolveDefaultWorkspacePath(owner)).toBe('/note')
+    expect(resolveDefaultWorkspacePath(null)).toBe('/note')
   })
 
   it.each([
-    ['note', '/vault'],
+    ['note', '/note'],
     ['diary', '/diary'],
     ['ledger', '/ledger'],
     ['board', '/board'],
@@ -40,7 +40,7 @@ describe('default workspace preference', () => {
     writeStorageKey(key, '/ledger/transactions')
 
     expect(readDefaultWorkspace(owner)).toBe('note')
-    expect(resolveDefaultWorkspacePath(owner)).toBe('/vault')
+    expect(resolveDefaultWorkspacePath(owner)).toBe('/note')
   })
 
   it('uses safe explicit internal redirects before the preference', () => {
@@ -55,7 +55,7 @@ describe('default workspace preference', () => {
 
   it('falls back safely when local storage is unavailable', () => {
     expect(readDefaultWorkspace(owner, null)).toBe('note')
-    expect(resolveDefaultWorkspacePath(owner)).toBe('/vault')
+    expect(resolveDefaultWorkspacePath(owner)).toBe('/note')
     expect(() => writeDefaultWorkspace('diary', owner, null)).not.toThrow()
   })
 })

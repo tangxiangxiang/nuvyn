@@ -27,5 +27,5 @@ export function makeEmptyTab(path: string, title = ''): Tab {
 }
 
 export function pathToUrl(path: string): string {
-  return '/vault/' + path
+  return '/note/' + path
 }

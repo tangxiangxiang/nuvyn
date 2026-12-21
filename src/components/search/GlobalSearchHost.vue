@@ -134,7 +134,7 @@ function commit(result: SearchResult): void {
       } else {
         clearSearchReveal()
       }
-      void router.push({ name: 'vault-doc', params: { pathMatch: path.split('/') }, state: { nuvynTabMode: 'preview' } })
+      void router.push({ name: 'note-path', params: { pathMatch: path.split('/') }, state: { nuvynTabMode: 'preview' } })
     }
     return
   }

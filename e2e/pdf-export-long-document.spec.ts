@@ -219,7 +219,7 @@ async function captureLongDocumentExport(
   testInfo: TestInfo,
 ): Promise<{ download: Download; snapshot: LongDocumentSnapshot }> {
   await installLongDocumentObserver(page)
-  await page.goto('/vault')
+  await page.goto('/note')
 
   const inbox = page.locator('.tree-row[data-tree-kind="folder"][data-tree-path="inbox"]')
   await inbox.locator('.chevron').click()

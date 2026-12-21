@@ -2,6 +2,9 @@ import { createRouter, createWebHistory, type RouteLocationNormalized, type Rout
 import { useAuth } from '../composables/useAuth'
 import { safeInternalRedirect } from '../lib/auth-redirect'
 import { resolvePostAuthPath } from '../lib/defaultWorkspace'
+import { getDocumentMetadataById, getPost, getTree, type PostDetail, type TreeNode } from '../lib/api'
+import { noteDocumentIdPattern, noteDocumentUrl } from '../lib/note-route'
+import { classifyDiaryPath } from '../../shared/diaryProtocol'
 import { ensureVaultIdentity } from '../lib/vault-identity'
 import type { ChromeStyle, WorkspaceKind } from '../lib/workspace'
 
@@ -16,6 +19,9 @@ declare module 'vue-router' {
     requiresVaultIdentity?: boolean
     fullWidth?: boolean
     sidebar?: boolean
+    notePost?: PostDetail
+    noteProblem?: 'missing' | 'unavailable'
+    noteFolder?: string
   }
 }
 
@@ -34,6 +40,11 @@ const devRoutes = import.meta.env.DEV
       },
     ]
   : []
+
+const noteWorkspace = {
+  fullWidth: true, workspace: true, workspaceKind: 'vault', chromeStyle: 'workspace', sidebar: true,
+} as const
+const noteView = () => import('../views/VaultView.vue')
 
 const router = createRouter({
   history: createWebHistory(),
@@ -63,30 +74,11 @@ const router = createRouter({
       component: () => import('../views/SetupView.vue'),
       meta: { authPage: true },
     },
-    {
-      path: '/vault',
-      name: 'vault',
-      component: () => import('../views/VaultView.vue'),
-      meta: {
-        fullWidth: true,
-        workspace: true,
-        workspaceKind: 'vault',
-        chromeStyle: 'workspace',
-        sidebar: true,
-      },
-    },
-    {
-      path: '/vault/:pathMatch(.*)*',
-      name: 'vault-doc',
-      component: () => import('../views/VaultView.vue'),
-      meta: {
-        fullWidth: true,
-        workspace: true,
-        workspaceKind: 'vault',
-        chromeStyle: 'workspace',
-        sidebar: true,
-      },
-    },
+    { path: '/note', name: 'note', component: noteView, meta: noteWorkspace },
+    { path: `/note/:id(${noteDocumentIdPattern})`, name: 'note-doc', component: noteView, meta: noteWorkspace },
+    { path: '/note/:pathMatch(.*)*', name: 'note-path', component: noteView, meta: noteWorkspace },
+    { path: '/vault', redirect: to => ({ name: 'note', query: to.query, hash: to.hash }) },
+    { path: '/vault/:pathMatch(.*)*', name: 'legacy-note', component: noteView, meta: noteWorkspace },
     {
       path: '/board',
       name: 'board',
@@ -197,7 +189,7 @@ const router = createRouter({
       redirect: (to) => ({ name: 'ledger', query: to.query, hash: to.hash }),
       meta: { fullWidth: true, workspace: true, sidebar: false },
     },
-    { path: '/:pathMatch(.*)*', redirect: '/vault', meta: { workspace: true } },
+    { path: '/:pathMatch(.*)*', redirect: '/note', meta: { workspace: true } },
   ],
   scrollBehavior() {
     return { top: 0 }
@@ -207,7 +199,7 @@ const router = createRouter({
 const auth = useAuth()
 
 function intendedRedirect(route: RouteLocationNormalized): string {
-  return safeInternalRedirect(route.fullPath, '/vault')
+  return safeInternalRedirect(route.fullPath, '/note')
 }
 
 function authRouteTarget(route: RouteLocationNormalized, name: 'login' | 'setup'): true | RouteLocationRaw {
@@ -231,9 +223,16 @@ function authRouteTarget(route: RouteLocationNormalized, name: 'login' | 'setup'
     : { name }
 }
 
+let noteRead: AbortController | undefined
 router.beforeEach(async (to) => {
+  noteRead?.abort()
+  noteRead = undefined
   if (to.meta.publicDevPreview) return true
-  if (to.path === '/vault/diary' || to.path.startsWith('/vault/diary/')) return { name: 'diary' }
+  // The former Diary subtree is not a Note document. Keep its existing Diary gate.
+  const notePath = to.params.pathMatch
+  if ((to.name === 'note-path' || to.name === 'legacy-note') && Array.isArray(notePath) && notePath[0] === 'diary') {
+    return { name: 'diary', query: to.query, hash: to.hash }
+  }
 
   const state = await auth.ensureHydrated()
   // A failed status request remains recoverable through the App shell. Do not
@@ -277,12 +276,72 @@ router.beforeEach(async (to) => {
   return true
 })
 
+function hasNoteFolder(nodes: readonly TreeNode[], target: string): boolean {
+  return nodes.some(node => node.kind === 'folder'
+    && (node.path === target || (target.startsWith(node.path + '/') && hasNoteFolder(node.children, target))))
+}
+
+// Resolve only after the owner session and Vault identity gates. Both reads
+// must agree before a stable ID can open a path; a rename or path reuse between
+// the reads must never open the new occupant of the old path.
+router.beforeResolve(async to => {
+  if (auth.state.value !== 'authenticated') return
+  const id = to.name === 'note-doc' ? String(to.params.id) : null
+  const legacy = to.name === 'note-path' || to.name === 'legacy-note'
+  if (!id && !legacy) return
+  const pending = new AbortController()
+  noteRead = pending
+  const { signal } = pending
+  const ids = to.params.pathMatch
+  const legacyPath = Array.isArray(ids) ? ids.join('/') : ''
+  const problem = (kind: 'missing' | 'unavailable') => { to.meta.noteProblem = kind }
+  try {
+    const location = id ? await getDocumentMetadataById(id, signal) : null
+    if (signal.aborted) return false
+    if (id && (!location || location.id !== id)) return problem('missing')
+    const target = location?.path ?? legacyPath
+    if (!target || target.startsWith('@') || classifyDiaryPath(target) !== 'outside') return problem('missing')
+    const post = await getPost(target, signal)
+    if (signal.aborted) return false
+    if (post.path !== target || (id && post.metadata?.id !== id)) return problem('missing')
+    // These references are in-memory route data, not saved in browser history.
+    const canonical = noteDocumentUrl(post.metadata?.id)
+    if (!id && canonical) return { path: canonical, query: to.query, hash: to.hash }
+    if (to.name === 'legacy-note' && !canonical) {
+      // A readable legacy file without an ID keeps its path as compatibility.
+      // A UUID-looking filename must not be reinterpreted as a document ID.
+      if (!noteDocumentUrl(target)) return { name: 'note-path', params: { pathMatch: ids }, query: to.query, hash: to.hash }
+    }
+    to.meta.notePost = post
+  } catch (error) {
+    if (signal.aborted) return false
+    if ((error as { status?: number })?.status !== 404) return problem('unavailable')
+    if (!id && legacyPath) {
+      try {
+        if (hasNoteFolder(await getTree(signal), legacyPath) && !signal.aborted) {
+          if (to.name === 'legacy-note' && !noteDocumentUrl(legacyPath)) {
+            return { name: 'note-path', params: { pathMatch: ids }, query: to.query, hash: to.hash }
+          }
+          to.meta.noteFolder = legacyPath
+          return
+        }
+      } catch {
+        if (!signal.aborted) return problem('unavailable')
+      }
+    }
+    if (signal.aborted) return false
+    problem('missing')
+  } finally {
+    if (noteRead === pending) noteRead = undefined
+  }
+})
+
 // The coordinator owns the state transition; the router owns the navigation
 // side effect. This keeps the auth module free of a router import/cycle.
 auth.onSessionExpired(() => {
   const current = router.currentRoute.value
   if (current.meta.authPage || current.meta.publicDevPreview) return
-  const redirect = safeInternalRedirect(current.fullPath, '/vault')
+  const redirect = safeInternalRedirect(current.fullPath, '/note')
   void router.replace({ name: 'login', query: { reason: 'expired', redirect } })
 })
 

@@ -33,7 +33,7 @@ test('edits the active table, previews safe Markdown, and applies a single undoa
   const outbound: string[] = []
   await page.route('https://invalid.example/**', route => { outbound.push(route.request().url()); return route.abort() })
   await createDoc(request, path, raw, [])
-  await page.goto('/vault/' + path)
+  await page.goto('/note/' + path)
   await expect(host(page)).toBeVisible()
   try {
     await menu(page, 'Fence example')
@@ -95,7 +95,7 @@ test('keeps the draft available to copy after the source model changes', async (
   const raw = '| Feature | Status |\n| --- | --- |\n| Badge sample | :badge[Familiar]{success} |'
   await createDoc(request, path, raw, [])
   try {
-    await page.goto('/vault/' + path)
+    await page.goto('/note/' + path)
     await open(page)
     const dialog = modal(page)
     await dialog.getByRole('button', { name: 'Row 2, column 2' }).dblclick()
@@ -120,7 +120,7 @@ test('applies row moves, column moves and alignment without changing adjacent Ma
   const raw = ['# Before', '', '| Feature | Name |', '| --- | --- |', '| Badge sample | Label |', '| Other | Text |', '', '# After'].join('\n')
   await createDoc(request, path, raw, [])
   try {
-    await page.goto('/vault/' + path)
+    await page.goto('/note/' + path)
     await open(page)
     const dialog = modal(page)
     const cell = (row: number, col: number) => dialog.getByRole('button', { name: `Row ${row}, column ${col}` })
@@ -167,7 +167,7 @@ test.describe('visual tables on a narrow touch viewport', () => {
       await createDoc(request, hidden, '## Hidden chapter', [])
       expect((await request.put('/api/tree/visibility', { data: { kind: 'file', path: hidden, hidden: true } })).ok()).toBe(true)
       await page.addInitScript(() => localStorage.setItem('nuvyn.theme', 'dark'))
-      await page.goto('/vault/' + path)
+      await page.goto('/note/' + path)
       await expect(host(page)).toBeVisible()
       // Send the same touch context event Monaco dispatches after recognizing
       // a held tap. Physical device gesture recognition is not simulated.
@@ -220,7 +220,7 @@ test('edits in place, retains cell geometry, and scopes badge actions to the cli
   ].join('\n')
   await createDoc(request, path, raw, [])
   try {
-    await page.goto('/vault/' + path)
+    await page.goto('/note/' + path)
     await page.getByTestId('view-toggle').click()
     await page.locator('.reading-pane article .table-scroll').screenshot({ path: info.outputPath('reader-comparison.png'), animations: 'disabled' })
     await page.getByTestId('view-toggle').click()

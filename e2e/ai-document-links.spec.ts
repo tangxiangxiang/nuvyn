@@ -24,7 +24,7 @@ test('assistant note links open workspace tabs without reloading the application
     await openAiRail(page)
     await sendAi(page, 'Recommend a note')
     const link = page.locator('.ai-markdown').getByRole('link', { name: 'Recommended note' })
-    await expect(link).toHaveAttribute('href', `/vault/${target}#section`)
+    await expect(link).toHaveAttribute('href', `/note/${target}#section`)
     await page.evaluate(() => { (window as unknown as { aiLinkNavigationMarker: boolean }).aiLinkNavigationMarker = true })
     await link.click()
     await expect(page.locator(`[data-tab-id="${target}"]`)).toHaveAttribute('aria-selected', 'true')

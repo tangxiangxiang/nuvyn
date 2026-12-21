@@ -181,7 +181,7 @@ test('authenticated Rename transport preserves Markdown and Git boundaries', asy
 
     // The focused Rename flow still uses the dialog harness so its transport
     // and selection assertions remain independent from the production entry.
-    await page.goto('/vault')
+    await page.goto('/note')
     await waitForVaultReady(page)
 
     await mountTagManagementHarness(page)
@@ -245,7 +245,7 @@ test('authenticated Rename transport preserves Markdown and Git boundaries', asy
     expect(gitSnapshot()).toEqual(originalGit)
 
     await unmountTagManagementHarness(page)
-    await page.goto('/vault')
+    await page.goto('/note')
     await waitForVaultReady(page)
     await page.locator('.activity-bar .ab-btn').nth(1).click()
     await expect(page.locator('.tag-entry')).toContainText('Backend')
@@ -384,7 +384,7 @@ test('authenticated Merge preserves the destination identity, deduplicates overl
     expect(raceSource?.id).toBeGreaterThan(0)
     expect(raceDestination?.id).toBeGreaterThan(0)
 
-    await page.goto('/vault')
+    await page.goto('/note')
     await waitForVaultReady(page)
 
     // T2-6 production-entry hardening: the Merge flow must work through the
@@ -642,7 +642,7 @@ test('production Remove previews, confirms once, clears selection, and preserves
     expect(source?.id).toBeGreaterThan(0)
     expect(unrelated?.id).toBeGreaterThan(0)
 
-    await page.goto('/vault')
+    await page.goto('/note')
     await waitForVaultReady(page)
     await page.locator('.activity-bar .ab-btn').nth(1).click()
     const sourceRow = page.locator('.tag-entry').filter({ hasText: `#${sourceName}` })
@@ -840,7 +840,7 @@ test('production Undo previews, confirms, and restores Rename, Display Rename, M
       await setDocumentTags(request, fixture.slug, fixture.tags)
     }
 
-    await page.goto('/vault')
+    await page.goto('/note')
     await waitForVaultReady(page)
     await page.locator('.activity-bar .ab-btn').nth(1).click()
 

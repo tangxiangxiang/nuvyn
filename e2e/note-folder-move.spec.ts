@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Locator } from '@playwright/test'
 import { expect, test } from './fixtures/auth'
-import { createDoc, gotoVaultReady } from './helpers/edit-program'
+import { createDoc, gotoVaultReady, expectNoteRoute } from './helpers/edit-program'
 import { ensureVaultLeftDrawerOpen } from './helpers/workspace-navigation'
 
 async function inspectTreeRow(line: Locator) {
@@ -113,7 +113,7 @@ test('moves a Note folder through the keyboard picker and keeps the open tab', a
     await dialog.getByRole('button', { name: /^(确认执行|Confirm)$/ }).click()
     await expect(dialog).toBeHidden()
     await expect(row('folder', target)).toBeVisible()
-    await expect(page).toHaveURL(new RegExp(`/vault/${targetNote}$`))
+    await expectNoteRoute(page, targetNote)
     await expect(page.locator(`[data-tab-id="${targetNote}"]`)).toHaveCount(1)
     await expect(page.locator(`[data-tab-id="${note}"]`)).toHaveCount(0)
   } finally {

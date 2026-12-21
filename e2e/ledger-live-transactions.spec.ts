@@ -1578,7 +1578,7 @@ test('transaction recycle bin restores a deleted entry and lets the owner fully 
   expect(blocked.status()).toBe(409)
   expect(await blocked.json()).toMatchObject({ code: 'ledger-account-has-history' })
 
-  await page.goto('/vault')
+  await page.goto('/note')
   await page.locator('.navbar [data-testid="account-button"]').click()
   await page.getByTestId('account-settings').click()
   const settings = page.locator('.settings-modal')
@@ -1676,7 +1676,7 @@ test('transaction recycle bin confirms clear once and reports retained records',
     } })
   })
 
-  await page.goto('/vault')
+  await page.goto('/note')
   await page.locator('.navbar [data-testid="account-button"]').click()
   await page.getByTestId('account-settings').click()
   const settings = page.locator('.settings-modal')
@@ -1725,7 +1725,7 @@ test('transaction recycle bin presents verified totals and scrolls without a vis
     await route.fulfill({ json: { entries, total: legacy ? 1 : 21, canClear: true, currency: 'CNY', timezone: 'Asia/Shanghai' } })
   })
 
-  await page.goto('/vault')
+  await page.goto('/note')
   const openBin = async () => {
     await page.locator('.navbar [data-testid="account-button"]').click()
     await page.getByTestId('account-settings').click()

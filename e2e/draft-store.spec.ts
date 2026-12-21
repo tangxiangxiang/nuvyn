@@ -2721,7 +2721,7 @@ async function typeAndAwaitDraft(
   await page.route('**/api/posts/**', (route) =>
     route.request().method() === 'PUT' ? route.abort() : route.continue())
   await page.request.post('/api/posts', { data: { path, title } })
-  await page.goto('/vault')
+  await page.goto('/note')
   await openTreeDocument(page, path)
   const editor = await focusMonacoEditor(page)
   await page.keyboard.press('Control+End')
@@ -2766,7 +2766,7 @@ test('E2E-1: a hard restart adopts a baseline-matching autosaved draft without s
   // discovery must classify the draft as baseline-match and adopt it into
   // the dirty editor buffer — WITHOUT calling the server Save API and
   // WITHOUT raising the prompt (baseline-match never reaches the prompt).
-  await page.goto('/vault')
+  await page.goto('/note')
   await expect(page.locator('.editor-pane .monaco-editor .view-lines'))
     .toContainText(line, { timeout: 15_000 })
   await expect(page.locator('.draft-recovery-backdrop')).toHaveCount(0)
@@ -2789,7 +2789,7 @@ test('E2E-2: an external disk change makes the draft divergent and offers a diff
 
   // Fresh boot: divergent records are never auto-adopted — the prompt
   // surfaces them for an explicit decision, with a diff of both sides.
-  await page.goto('/vault')
+  await page.goto('/note')
   const dialog = page.locator('.draft-recovery-dialog')
   await expect(dialog).toBeVisible({ timeout: 15_000 })
   await expect(dialog).toContainText(path)
@@ -2982,7 +2982,7 @@ test('E2E-8: external delete and path reuse remain identity-mismatched', async (
   // stable identity must keep it identity-mismatched instead.
   await fs.writeFile(file, aDraftBody, 'utf8')
 
-  await page.goto('/vault')
+  await page.goto('/note')
 
   // No auto-adoption: the draft never flows into B. The prompt shows
   // the identity-mismatch verdict for A's orphaned draft.
@@ -3051,7 +3051,7 @@ test('E2E-9: document and recovery viewers coexist without cross-saving', async 
   await fs.appendFile(file, `\n${externalLine}\n`)
 
   // Open the divergent recovery viewer (diff) …
-  await page.goto('/vault')
+  await page.goto('/note')
   const dialog = page.locator('.draft-recovery-dialog')
   await expect(dialog).toBeVisible({ timeout: 15_000 })
   await dialog.getByRole('button', { name: 'View Diff' }).click()
@@ -3170,7 +3170,7 @@ test('E2E-10: a blocked upgrade preserves seeded records and recovers into adopt
   }, { databaseName: DATABASE_NAME, path, seededLine })
 
   // Boot the app under the blocked upgrade — the first upgrade attempt.
-  await page.goto('/vault')
+  await page.goto('/note')
 
   // Frozen 13a43ab contract for startup under a blocked upgrade: the
   // workspace stays entirely normal. The first open rejects with

@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures/auth'
-import { createDoc } from './helpers/edit-program'
+import { createDoc, expectNoteRoute } from './helpers/edit-program'
 import { ensureVaultLeftDrawerOpen, selectCompactNoteAction, toggleNotePanel } from './helpers/workspace-navigation'
 
 test.use({ hasTouch: true })
@@ -11,7 +11,7 @@ const host = (page: Page) => page.locator('.monaco-host')
 const moreActions = (page: Page) => page.getByTestId('compact-note-actions')
 
 async function edit(page: Page, document: string) {
-  await page.goto(`/vault/${document}`)
+  await page.goto(`/note/${document}`)
   const toggle = page.getByTestId('view-toggle')
   await expect(toggle).toBeVisible()
   if (/edit|编辑/i.test(await toggle.getAttribute('aria-label') ?? '')) await toggle.tap()
@@ -30,7 +30,7 @@ async function openTreeDocument(page: Page, document: string) {
   const row = page.locator(`[data-tree-key="file:${document}"] > .row-line`)
   if (!await row.isVisible()) await page.locator('[data-tree-key="folder:inbox"] > .row-line').tap()
   await row.tap()
-  await expect(page).toHaveURL(new RegExp(`/vault/${document}$`))
+  await expectNoteRoute(page, document)
   await expect(host(page)).toBeVisible()
 }
 
@@ -40,7 +40,7 @@ for (const [width, height] of [[320, 740], [390, 844], [430, 932], [600, 900], [
     const document = `inbox/tablet-edit-${randomUUID()}`
     await createDoc(request, document, '# Tablet edit\n\n中英文 writing', [])
     try {
-      await page.goto(`/vault/${document}`)
+      await page.goto(`/note/${document}`)
       const tablet = width! < 1200
       if (!tablet) {
         await expect(page.locator('.vault')).not.toHaveClass(/note-tablet-mode/)
@@ -243,7 +243,7 @@ test('controlled composition protects a Preview before programmatic document nav
       editor.trigger('tablet-composition-test', 'type', { text: '合成中文' })
     })
     expect(writes).toEqual([])
-    await page.locator('.vault').evaluate((el, destination) => (el as any).__vueParentComponent.setupState.router.push(`/vault/${destination}`), b)
+    await page.locator('.vault').evaluate((el, destination) => (el as any).__vueParentComponent.setupState.router.push(`/note/${destination}`), b)
     await expect(page.locator('.monaco-editor .view-lines')).toContainText('Destination')
     await expect.poll(async () => (await (await request.get(`/api/posts/${a}`)).json()).raw).toBe('合成中文# Composition source')
     expect((await (await request.get(`/api/posts/${b}`)).json()).raw).toBe('# Destination')

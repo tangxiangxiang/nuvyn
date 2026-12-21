@@ -28,7 +28,7 @@ describe('wikiLinkPlugin', () => {
       const md = mdWith(allExist)
       const html = md.render('see [[foo]] here')
       expect(html).toContain('class="wiki-link"')
-      expect(html).toContain('href="/vault/foo"')
+      expect(html).toContain('href="/note/foo"')
       expect(html).toContain('data-target="foo"')
       expect(html).toContain('data-missing="false"')
       expect(html).toContain('>foo</a>')
@@ -44,14 +44,14 @@ describe('wikiLinkPlugin', () => {
     it('rewrites [[ref#anchor]] with anchor', () => {
       const md = mdWith(allExist)
       const html = md.render('see [[foo#section]]')
-      expect(html).toContain('href="/vault/foo#section"')
+      expect(html).toContain('href="/note/foo#section"')
       expect(html).toContain('data-anchor="section"')
     })
 
     it('rewrites [[ref#anchor|alias]] with both', () => {
       const md = mdWith(allExist)
       const html = md.render('see [[foo#section|the section]]')
-      expect(html).toContain('href="/vault/foo#section"')
+      expect(html).toContain('href="/note/foo#section"')
       expect(html).toContain('data-anchor="section"')
       expect(html).toContain('>the section</a>')
     })
@@ -116,7 +116,7 @@ describe('wikiLinkPlugin', () => {
       const md = mdWith(allExist)
       const html = md.render('see [the foo file](foo.md) here')
       expect(html).toContain('class="wiki-link"')
-      expect(html).toContain('href="/vault/foo"')
+      expect(html).toContain('href="/note/foo"')
       expect(html).toContain('data-target="foo"')
       expect(html).toContain('>the foo file</a>')
     })
@@ -125,13 +125,13 @@ describe('wikiLinkPlugin', () => {
       const md = mdWith(allExist)
       const html = md.render('see [t](notes/draft.md)')
       expect(html).toContain('class="wiki-link"')
-      expect(html).toContain('href="/vault/notes/draft"')
+      expect(html).toContain('href="/note/notes/draft"')
     })
 
     it('preserves anchor in [t](path.md#a)', () => {
       const md = mdWith(allExist)
       const html = md.render('see [t](foo.md#section)')
-      expect(html).toContain('href="/vault/foo#section"')
+      expect(html).toContain('href="/note/foo#section"')
       expect(html).toContain('data-anchor="section"')
     })
 

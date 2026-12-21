@@ -11,7 +11,7 @@ test('quick prompt previews and fills the composer without sending', async ({ pa
   try {
     await createDoc(request, slug, '# Example\n\nA note about component design.', created)
     await page.route('**/api/ai/profiles', route => route.fulfill(jsonResponse(AI_E2E_PROFILES)))
-    await page.goto('/vault')
+    await page.goto('/note')
     await waitForVaultReady(page)
     await openDoc(page, slug)
     await page.getByTestId('global-ai-trigger').click()

@@ -11,7 +11,7 @@ const workspaceLabels: Record<WorkspaceName, string> = {
 }
 
 const workspacePaths: Record<WorkspaceName, RegExp> = {
-  note: /\/vault(?:\/|$)/,
+  note: /\/note(?:\/|$)/,
   diary: /\/diary(?:\/|$)/,
   ledger: /\/ledger(?:\/|$)/,
   board: /\/board(?:\/|$)/,

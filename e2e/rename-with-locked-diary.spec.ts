@@ -45,7 +45,7 @@ test('ordinary rename updates references while Diary remains locked', async ({ p
     expect((await request.get(dayUrl)).status()).toBe(423)
     await createDoc(request, source, '# Source\n', created)
     await createDoc(request, backlink, `# Backlink\n\n[[${source}]]\n`, created)
-    await page.goto('/vault')
+    await page.goto('/note')
     await waitForVaultReady(page)
     await openDoc(page, source)
     await page.locator(`[data-tree-key="file:${source}"]`).click({ button: 'right' })

@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures/auth'
 import { DATA_INTEGRITY_PATH, STORAGE_ENROLLMENT_STATUS } from '../shared/dataIntegrity'
-import { cleanupCreatedPaths, createDoc, gotoVaultReady, openDoc } from './helpers/edit-program'
+import { cleanupCreatedPaths, createDoc, gotoVaultReady, openDoc, expectNoteRoute } from './helpers/edit-program'
 
 const captures = process.env.NUVYN_INTEGRITY_SCREENSHOTS
 const endpoint = '**/api/note/knowledge-integrity'
@@ -96,7 +96,7 @@ test('follows a stable document identity and relocates a unique reference after 
     const changed = '# Move fixture\n\nNew paragraph\n\n' + missing
     expect((await request.put('/api/posts/' + moved, { data: { raw: changed, baseRaw: original.raw } })).ok()).toBe(true)
     await issue.click()
-    await expect(page).toHaveURL(/\/vault\/archive\/integrity-after-move$/)
+    await expectNoteRoute(page, 'archive/integrity-after-move')
     await expect(page.locator('.editor-pane .monaco-editor .selected-text')).toHaveCount(1)
     await page.keyboard.press('ControlOrMeta+c')
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(missing)

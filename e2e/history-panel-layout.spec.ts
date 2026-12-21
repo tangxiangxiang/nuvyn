@@ -62,7 +62,7 @@ for (const theme of ['light', 'dark'] as const) {
       const view = async (rows: number, versions: number) => {
         count = rows
         historyCount = versions
-        await page.goto('/vault')
+        await page.goto('/note')
         await openHistory(page)
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
         await expect(changed(page)).toHaveCount(rows)
@@ -126,7 +126,7 @@ test('real version creation and withdrawal keep the composer in place', async ({
   await page.setViewportSize({ width: 1440, height: 760 })
   await createDoc(request, path, '# Geometry lifecycle\n\nKeep this file after withdrawal.', [])
   try {
-    await page.goto('/vault')
+    await page.goto('/note')
     await openHistory(page)
     const row = changed(page).filter({ has: page.getByRole('checkbox', { name: path + '.md', exact: false }) })
     await expect(row).toHaveCount(1)

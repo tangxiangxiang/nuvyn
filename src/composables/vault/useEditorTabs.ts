@@ -404,11 +404,12 @@ export function useEditorTabs(opts: {
     prepareWorkspaceRename: opts.prepareWorkspaceRename,
   })
 
-  const { routePath, initialMode } = useRouteSync({
+  const { routePath, routeProblem, routeOpenOptions, initialMode, isBlankNoteRoute } = useRouteSync({
     activePath,
+    activeDocumentId: () => activeTab.value?.documentId,
     openPost: openAuthorizedPost,
     // Non-empty route changes are handed to openAuthorizedPost, which captures
-    // their intent. Only /vault Home lacks an openPost call of its own.
+    // their intent. Only /note index lacks an openPost call of its own.
     onRouteIntent: (path) => {
       if (path === null) beginNavigationIntent()
     },
@@ -416,37 +417,26 @@ export function useEditorTabs(opts: {
   let disposed = false
   let stopFileChangeSubscription: (() => void) | null = null
 
-  // Initial load: capture the route-led intent before any asynchronous
-  // restore work, refresh the tree + posts, then restore any tabs persisted
-  // from the previous session. A document route is the initialization
-  // authority; persisted active state only owns navigation from the bare
-  // /vault home.
-  // Order matters:
-  //   0. Capture routePath before restore can issue a router.replace().
-  //   1. refresh() — needed for getPost calls inside restoreOneTab.
-  //   2. Restore persisted tabs. Each path is probed via getPost so
-  //      a deleted/renamed file silently drops out (and is reported
-  //      in one aggregate toast). Restore is capped at TAB_HARD_LIMIT
-  //      to match the runtime cap, so we never end up with more tabs
-  //      than the UI accepts.
-  //   3. If a route intent was captured, open it additively (or reactivate
-  //      the restored tab) without first navigating to the persisted active.
-  //      Otherwise restore the persisted active from /vault.
-  // The routePath watcher (no `immediate: true`) handles subsequent
-  // URL changes; we don't want it to also fire on mount or we'd
-  // double-open.
+  // The URL is the initial selection authority. Open a verified route before
+  // waiting for the Explorer, and restore the remembered tabs without choosing
+  // a different document. For path-only compatibility callers, retain the
+  // path-based load after the initial snapshot.
   onMounted(async () => {
     const initialNavigationIntent = beginNavigationIntent()
     const initialRoutePath = routePath.value
+    const initialRouteOptions = routeOpenOptions(initialMode)
     window.addEventListener('beforeunload', handleBeforeUnload)
     window.addEventListener('online', handleOnline)
-    await refresh()
-    if (disposed) return
-    // VaultView is mounted only after the protected identity gate has
-    // resolved a non-null authoritative id. Read that already-resolved
-    // value directly; tab persistence has no network or late identity
-    // resolution step of its own.
+    // Capture persisted tabs before opening a verified route can write them.
+    // A verified body need not wait for the unrelated Explorer snapshot.
     const saved = readPersistedTabs(vaultId.value)
+    const openVerifiedFirst = Boolean(initialRoutePath && initialRouteOptions.routePost)
+    if (openVerifiedFirst && initialRoutePath) {
+      await openAuthorizedPost(initialRoutePath, { ...initialRouteOptions, refresh: false }, initialNavigationIntent)
+    }
+    if (disposed) return
+    await refresh().catch(() => { /* The tree exposes its own retry surface. */ })
+    if (disposed) return
     if (saved && saved.paths.length > 0) {
       const missing: string[] = []
       const toRestore = saved.paths.filter(path => classifyDiaryPath(path) !== 'managed').slice(0, TAB_HARD_LIMIT)
@@ -455,7 +445,7 @@ export function useEditorTabs(opts: {
         if (disposed) return
         if (!ok) missing.push(p)
       }
-      if (!initialRoutePath
+      if (!initialRoutePath && !routeProblem.value && !isBlankNoteRoute()
         && isCurrentNavigationIntent(initialNavigationIntent)
         && tabs.value.length > 0
 ) {
@@ -471,6 +461,11 @@ export function useEditorTabs(opts: {
           navigateTo(target)
         }
       }
+      if (openVerifiedFirst && isCurrentNavigationIntent(initialNavigationIntent)) {
+        const current = tabs.value.map(tab => tab.path)
+        const restoredOrder = saved.paths.filter(path => current.includes(path))
+        reorderOpenDocuments([...restoredOrder, ...current.filter(path => !restoredOrder.includes(path))])
+      }
       if (missing.length > 0) {
         const sample = missing.slice(0, 3).map((p) => `· ${p}`).join('\n')
         const more = missing.length > 3 ? t('editor.missing_more', { count: missing.length - 3 }) : ''
@@ -478,8 +473,8 @@ export function useEditorTabs(opts: {
       }
     }
 
-    if (initialRoutePath && isCurrentNavigationIntent(initialNavigationIntent)) {
-      await openAuthorizedPost(initialRoutePath, initialMode ? { mode: initialMode } : {}, initialNavigationIntent)
+    if (!openVerifiedFirst && initialRoutePath && isCurrentNavigationIntent(initialNavigationIntent)) {
+      await openAuthorizedPost(initialRoutePath, initialRouteOptions, initialNavigationIntent)
       if (disposed) return
     }
     // Subscribe to the file-change bus so AI tool writes/deletes/
@@ -506,6 +501,7 @@ export function useEditorTabs(opts: {
   startExternalPolling()
 
   return {
+    routeProblem,
     tree,
     treeLoading,
     treeError,

@@ -14,7 +14,7 @@ for (const locale of ['en-US', 'zh-CN']) {
           { path: 'inbox/new.md', index: '?', worktree: '?' },
         ] },
       }))
-      await page.goto('/vault')
+      await page.goto('/note')
       await page.locator(`button.ab-btn[aria-label="${locale === 'zh-CN' ? '历史' : 'History'}"]`).click()
       await expect(page.locator('.history-selected-count')).toHaveCount(0)
       await expect(page.locator('.history-create-version')).toBeDisabled()
@@ -63,7 +63,7 @@ for (const locale of ['en-US', 'zh-CN']) {
 
     test('history rows use sidebar hover colors without accent text', async ({ page }) => {
       await interceptHistory(page, { files: ['inbox/hover-note.md'], raw: '# Hover note', sha: 'hover-test', subject: 'Hover test' })
-      await page.goto('/vault')
+      await page.goto('/note')
       await page.locator(`button.ab-btn[aria-label="${locale === 'zh-CN' ? '历史' : 'History'}"]`).click()
       const day = page.locator('.history-timeline-group-header').first()
       await expect(day.locator('.history-timeline-group-title')).toHaveText(locale === 'zh-CN' ? '2026-07-21 周二' : '2026-07-21 Tue')

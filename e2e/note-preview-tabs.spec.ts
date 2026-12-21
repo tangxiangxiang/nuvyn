@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Page, APIRequestContext } from '@playwright/test'
 import { expect, test } from './fixtures/auth'
-import { createDoc, gotoVaultReady } from './helpers/edit-program'
+import { createDoc, gotoVaultReady, expectNoteRoute } from './helpers/edit-program'
 import { ensureVaultLeftDrawerOpen } from './helpers/workspace-navigation'
 
 const tab = (page: Page, path: string) => page.locator(`[data-tab-id="${path}"]`)
@@ -81,7 +81,7 @@ test('single-click previews, real double-click pinning, first-edit pinning and U
     })
     expect(persisted.paths).toEqual([b, c])
     expect(persisted.active).toBeNull()
-    await expect(page).toHaveURL(new RegExp(`/vault/${d}$`))
+    await expectNoteRoute(page, d)
     await page.reload()
     await expect(tab(page, d)).toHaveAttribute('data-tab-mode', 'pinned')
     await expect(tab(page, b)).toHaveAttribute('data-tab-mode', 'pinned')
@@ -126,6 +126,7 @@ test('global search previews documents and refresh retains the route document', 
     await page.getByRole('option').filter({ hasText: f.paths.b.split('/').at(-1)! }).click()
     await expect(tab(page, f.paths.b)).toHaveAttribute('data-tab-mode', 'preview')
     await expect(tab(page, f.paths.a)).toHaveCount(0)
+    await expectNoteRoute(page, f.paths.b)
     await page.reload()
     await expect(tab(page, f.paths.b)).toHaveAttribute('data-tab-mode', 'pinned')
   } finally { await f.cleanup() }
@@ -213,11 +214,15 @@ test('Wiki and relative Markdown links reuse the preview slot and preserve ancho
     await expect(host(page)).toBeVisible()
     await page.getByTestId('view-toggle').click()
     for (const name of ['Wiki target', 'Relative target']) {
-      await page.locator('.reading-pane').getByRole('link', { name, exact: true }).click()
+      const link = page.locator('.reading-pane').getByRole('link', { name, exact: true })
+      const response = await page.request.get('/api/posts/' + f.paths.b)
+      const { metadata } = await response.json()
+      await expect(link).toHaveAttribute('href', `/note/${metadata.id}#preview-section`)
+      await link.click()
       await expect(tab(page, f.paths.b)).toHaveAttribute('data-tab-mode', 'preview')
       await expect(noteTabs(page)).toHaveCount(1)
       await expect(page.locator('.reading-pane #preview-section')).toBeInViewport()
-      await expect(page).toHaveURL(new RegExp(`/vault/${f.paths.b}$`))
+      await expectNoteRoute(page, f.paths.b)
       await (await row(page, f.paths.a)).click()
       await expect(page.locator('.reading-pane').getByRole('link', { name: 'Wiki target', exact: true })).toBeVisible()
     }

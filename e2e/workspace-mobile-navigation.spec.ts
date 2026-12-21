@@ -1,3 +1,4 @@
+import { expectNoteRoute } from './helpers/edit-program'
 import { expect, test, type APIRequestContext, type Page } from './fixtures/auth'
 import { unlockDiary } from './helpers/diary-life'
 import { selectWorkspace } from './helpers/workspace-navigation'
@@ -220,7 +221,7 @@ test('switching to Note does not enlarge the shared tablet header', async ({ pag
       await expect(page).toHaveURL(next === 'board'
         ? /\/board(?:[/?#]|$)/
         : next === 'note'
-          ? /\/vault(?:[/?#]|$)/
+          ? /\/note(?:[/?#]|$)/
           : /\/ledger(?:[/?#]|$)/)
       await expect(page.locator('.navbar-inner')).toHaveCSS('height', '36px')
       const header = await page.locator('.navbar').boundingBox()
@@ -242,7 +243,7 @@ test('switching to Note does not enlarge the shared tablet header', async ({ pag
 test('tablet and desktop align the first workspace equally beside the Nuvyn brand', async ({ page }) => {
   for (const width of [768, 1024, 1280]) {
     await page.setViewportSize({ width, height: 900 })
-    for (const route of ['/vault', '/ledger', '/board']) {
+    for (const route of ['/note', '/ledger', '/board']) {
       await page.goto(route)
       const brand = page.locator('.navbar .brand-content')
       const { logoInset, gap: brandGap, centerOffset } = await brand.evaluate((element) => {
@@ -254,7 +255,7 @@ test('tablet and desktop align the first workspace equally beside the Nuvyn bran
           centerOffset: (wordmark.top + wordmark.height / 2) - (logo.top + logo.height / 2),
         }
       })
-      const desktopVault = route === '/vault' && width >= 1200
+      const desktopVault = route === '/note' && width >= 1200
       expect(logoInset).toBeCloseTo(desktopVault ? 8.5 : 10, 1)
       expect(brandGap).toBeCloseTo(desktopVault ? 7.5 : 6, 1)
       expect(centerOffset).toBeCloseTo(0, 1)
@@ -267,7 +268,7 @@ test('tablet and desktop align the first workspace equally beside the Nuvyn bran
 
 test('the Note toolbar folder icon lines up with the brand logo', async ({ page }) => {
   await page.setViewportSize(DESKTOP_VIEWPORT)
-  await page.goto('/vault')
+  await page.goto('/note')
   const logo = page.locator('.navbar .brand-logo')
   const folder = page.locator('.activity-bar .ab-btn').first().locator('.ab-btn-icon')
   const logoBounds = await logo.boundingBox()
@@ -279,7 +280,7 @@ test('the Note toolbar folder icon lines up with the brand logo', async ({ page 
 
 test('mobile nav shows all four workspaces at the 600px boundary and common phone widths', async ({ page }) => {
   await page.setViewportSize(DESKTOP_VIEWPORT)
-  await page.goto('/vault')
+  await page.goto('/note')
 
   await expect(page.getByTestId('mobile-workspace-selector')).toBeVisible()
 
@@ -291,7 +292,7 @@ test('mobile nav shows all four workspaces at the 600px boundary and common phon
 
 test('workspace navigation remains available on resize without reloading', async ({ page }) => {
   await page.setViewportSize(DESKTOP_VIEWPORT)
-  await page.goto('/vault')
+  await page.goto('/note')
   const navigation = page.locator('.workspace-navigation')
 
   await expect(page.getByTestId('mobile-workspace-selector')).toBeVisible()
@@ -314,9 +315,9 @@ test('mobile direct Note route selects Note without activating Diary or Ledger',
   try {
     await createNote(request, path)
     await page.setViewportSize(MOBILE_VIEWPORT)
-    await page.goto(`/vault/${path}`)
+    await page.goto(`/note/${path}`)
 
-    await expect(page).toHaveURL(new RegExp(`/vault/${path}$`))
+    await expectNoteRoute(page, path)
     await expect(page.locator('.vault')).toBeVisible()
     await expect(page.locator('.vault')).toHaveClass(/note-tablet-mode/)
     await expect(page.locator('.editor-tabs-shell')).toHaveCount(0)
@@ -346,7 +347,7 @@ test('mobile navigation switches between Note, Board and Ledger', async ({ page 
   await expectMobileNavigation(page)
 
   await selectWorkspace(page, 'note')
-  await expect(page).toHaveURL(/\/vault(?:[/?#]|$)/)
+  await expect(page).toHaveURL(/\/note(?:[/?#]|$)/)
   await expect(page.getByTestId('mobile-workspace-selector')).toHaveText(WORKSPACE_NAMES.note)
   await expectMobileNavigation(page)
 
@@ -364,7 +365,7 @@ test('mobile navigation switches between Note, Board and Ledger', async ({ page 
 
 test('Diary Calendar matches Note navbar geometry across tablet breakpoints', async ({ page }) => {
   await page.setViewportSize(DESKTOP_VIEWPORT)
-  await page.goto('/vault')
+  await page.goto('/note')
   const tabletWidths = [601, 768, 899, 900, 901, 1024, 1199]
   const noteGeometry = new Map<number, Awaited<ReturnType<typeof navbarGeometry>>>()
   for (const width of tabletWidths) {
@@ -394,7 +395,7 @@ test('Diary Calendar matches Note navbar geometry across tablet breakpoints', as
 
 test('Diary and Ledger entries remain usable from the mobile navigation', async ({ page }) => {
   await page.setViewportSize(DESKTOP_VIEWPORT)
-  await page.goto('/vault')
+  await page.goto('/note')
   await page.setViewportSize(MOBILE_VIEWPORT)
   await expectMobileNavigation(page)
 

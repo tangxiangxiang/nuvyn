@@ -55,7 +55,7 @@ async function mountAtRoute(initialPath: string) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
-      { path: '/vault/:path(.*)*', name: 'vault', component: { template: '<div/>' } },
+      { path: '/note/:path(.*)*', name: 'note', component: { template: '<div/>' } },
       { path: '/:catchAll(.*)', name: 'other', component: { template: '<div/>' } },
     ],
   })
@@ -95,9 +95,9 @@ describe('useCurrentNote', () => {
     expect(note.content.value).toBe('')
   })
 
-  it('derives path from /vault/:path and fetches the post', async () => {
+  it('derives path from /note/:path and fetches the post', async () => {
     responses.push({ status: 200, body: { content: 'hello world', frontmatter: {} } })
-    const { note } = await mountAtRoute('/vault/archive/foo.md')
+    const { note } = await mountAtRoute('/note/archive/foo.md')
     expect(note.path.value).toBe('archive/foo.md')
     expect(note.content.value).toBe('hello world')
   })
@@ -105,9 +105,9 @@ describe('useCurrentNote', () => {
   it('updates path and refetches content when the route changes', async () => {
     responses.push({ status: 200, body: { content: 'first' } })
     responses.push({ status: 200, body: { content: 'second' } })
-    const { router, note } = await mountAtRoute('/vault/archive/a.md')
+    const { router, note } = await mountAtRoute('/note/archive/a.md')
     expect(note.content.value).toBe('first')
-    await router.push('/vault/archive/b.md')
+    await router.push('/note/archive/b.md')
     await flushPromises()
     expect(note.path.value).toBe('archive/b.md')
     expect(note.content.value).toBe('second')
@@ -115,7 +115,7 @@ describe('useCurrentNote', () => {
 
   it('clears content on a fetch error', async () => {
     responses.push({ status: 404, body: { error: 'not found' } })
-    const { note } = await mountAtRoute('/vault/missing.md')
+    const { note } = await mountAtRoute('/note/missing.md')
     expect(note.path.value).toBe('missing.md')
     expect(note.content.value).toBe('')
   })
@@ -133,14 +133,14 @@ describe('useCurrentNote — live tab integration', () => {
   it('uses tab.raw when a live tab exists for the route path', async () => {
     const live = getLiveTabs()!
     live.value = [makeTab({ path: 'foo.md', raw: 'live content' })]
-    const { note } = await mountAtRoute('/vault/foo.md')
+    const { note } = await mountAtRoute('/note/foo.md')
     expect(note.path.value).toBe('foo.md')
     expect(note.content.value).toBe('live content')
   })
 
   it('falls back to getPost when no live tab exists for the route path', async () => {
     responses.push({ status: 200, body: { content: 'from-server', frontmatter: {} } })
-    const { note } = await mountAtRoute('/vault/missing.md')
+    const { note } = await mountAtRoute('/note/missing.md')
     expect(note.path.value).toBe('missing.md')
     expect(note.content.value).toBe('from-server')
   })
@@ -148,7 +148,7 @@ describe('useCurrentNote — live tab integration', () => {
   it('updates content when the live tab.raw mutates (typing)', async () => {
     const live = getLiveTabs()!
     live.value = [makeTab({ path: 'foo.md', raw: 'a' })]
-    const { note } = await mountAtRoute('/vault/foo.md')
+    const { note } = await mountAtRoute('/note/foo.md')
     expect(note.content.value).toBe('a')
 
     // Simulate a keystroke: useEditorTabs would call onEditorChange →
@@ -183,11 +183,11 @@ describe('useCurrentNote — live tab integration', () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
-        { path: '/vault/:path(.*)*', name: 'vault', component: { template: '<div/>' } },
+        { path: '/note/:path(.*)*', name: 'note', component: { template: '<div/>' } },
         { path: '/:catchAll(.*)', name: 'other', component: { template: '<div/>' } },
       ],
     })
-    router.push('/vault')
+    router.push('/note')
     await router.isReady()
 
     let editorApi: ReturnType<typeof useEditorTabs> | null = null
@@ -255,7 +255,7 @@ describe('useCurrentNote — file-change bus', () => {
       status: 200,
       body: { path: 'a.md', raw: 'A', content: 'A', frontmatter: {}, size: 1, mtime: 0 },
     })
-    const { note } = await mountAtRoute('/vault/a.md')
+    const { note } = await mountAtRoute('/note/a.md')
     expect(note.content.value).toBe('A')
     testFileChanges.publish({ path: 'a.md', kind: 'write', newMtime: 1, newRaw: 'A from AI' })
     await flushPromises()
@@ -267,7 +267,7 @@ describe('useCurrentNote — file-change bus', () => {
       status: 200,
       body: { path: 'a.md', raw: 'A', content: 'A', frontmatter: {}, size: 1, mtime: 0 },
     })
-    const { note } = await mountAtRoute('/vault/a.md')
+    const { note } = await mountAtRoute('/note/a.md')
     expect(note.content.value).toBe('A')
     testFileChanges.publish({ path: 'b.md', kind: 'write', newMtime: 1, newRaw: 'B' })
     await flushPromises()
@@ -277,7 +277,7 @@ describe('useCurrentNote — file-change bus', () => {
   it('keeps live v2 content when an editor-save acknowledgement arrives', async () => {
     const live = getLiveTabs()!
     live.value = [makeTab({ path: 'a.md', raw: 'v2', originalRaw: 'v1' })]
-    const { note } = await mountAtRoute('/vault/a.md')
+    const { note } = await mountAtRoute('/note/a.md')
     expect(note.content.value).toBe('v2')
 
     testFileChanges.publish({ path: 'a.md', kind: 'write', source: 'editor-save' })
@@ -290,7 +290,7 @@ describe('useCurrentNote — file-change bus', () => {
   it('keeps live content when history restore publishes an older disk snapshot', async () => {
     const live = getLiveTabs()!
     live.value = [makeTab({ path: 'a.md', raw: 'live A', originalRaw: 'historical H' })]
-    const { note } = await mountAtRoute('/vault/a.md')
+    const { note } = await mountAtRoute('/note/a.md')
     expect(note.content.value).toBe('live A')
 
     testFileChanges.publish({
@@ -303,8 +303,8 @@ describe('useCurrentNote — file-change bus', () => {
 })
 
 // Regression: the production router (src/router/index.ts) declares TWO
-// vault routes — 'vault' for the /vault index and 'vault-doc' for
-// /vault/:pathMatch(.*)* — using the `pathMatch` splat param. The
+// vault routes — 'vault' for the /note index and 'note-doc' for
+// /note/:pathMatch(.*)* — using the `pathMatch` splat param. The
 // composable was originally written assuming a single 'vault' route
 // with a `path` param (which is what the rest of this test file uses),
 // and silently returned null path and empty content whenever a
@@ -325,10 +325,10 @@ describe('useCurrentNote — production router config', () => {
     return createRouter({
       history: createMemoryHistory(),
       routes: [
-        { path: '/vault', name: 'vault', component: { template: '<div/>' } },
+        { path: '/note', name: 'note', component: { template: '<div/>' } },
         {
-          path: '/vault/:pathMatch(.*)*',
-          name: 'vault-doc',
+          path: '/note/:pathMatch(.*)*',
+          name: 'note-doc',
           component: { template: '<div/>' },
         },
       ],
@@ -363,12 +363,12 @@ describe('useCurrentNote — production router config', () => {
     return { note: note!, wrap }
   }
 
-  it('reads path and content from /vault/:pathMatch (vault-doc route)', async () => {
+  it('reads path and content from /note/:pathMatch (note-doc route)', async () => {
     const live = getLiveTabs()!
     live.value = [makeTab({ path: 'foo.md', raw: 'live content' })]
 
     const router = makeProdRouter()
-    await router.push('/vault/foo.md')
+    await router.push('/note/foo.md')
     await router.isReady()
 
     const { note, wrap } = await mountOn(router)
@@ -378,17 +378,17 @@ describe('useCurrentNote — production router config', () => {
     wrap.unmount()
   })
 
-  it('clears path and content when navigating to /vault (no path)', async () => {
+  it('clears path and content when navigating to /note (no path)', async () => {
     const live = getLiveTabs()!
     live.value = [makeTab({ path: 'foo.md', raw: 'live content' })]
 
     const router = makeProdRouter()
-    await router.push('/vault/foo.md')
+    await router.push('/note/foo.md')
     await router.isReady()
     const { note, wrap } = await mountOn(router)
     expect(note.path.value).toBe('foo.md')
 
-    await router.push('/vault')
+    await router.push('/note')
     await flushPromises()
     expect(note.path.value).toBeNull()
     expect(note.content.value).toBe('')
@@ -404,12 +404,12 @@ describe('useCurrentNote — production router config', () => {
     ]
 
     const router = makeProdRouter()
-    await router.push('/vault/a.md')
+    await router.push('/note/a.md')
     await router.isReady()
     const { note, wrap } = await mountOn(router)
     expect(note.content.value).toBe('aaa')
 
-    await router.push('/vault/b.md')
+    await router.push('/note/b.md')
     await flushPromises()
     expect(note.path.value).toBe('b.md')
     expect(note.content.value).toBe('bbb')

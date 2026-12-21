@@ -1,3 +1,4 @@
+import type { PostDetail } from '../../lib/api'
 import type { DocumentSavePresentation } from '../../composables/vault/editor-tabs/savePresentation'
 
 export type SaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error' | 'offline' | 'external'
@@ -6,6 +7,10 @@ export type TabMode = 'preview' | 'pinned'
 
 export interface OpenPostOptions {
   refresh?: boolean
+  /** Body already checked by the authenticated route lookup. */
+  routePost?: PostDetail
+  /** The router already owns this browser history entry. */
+  fromRoute?: boolean
   mode?: TabMode
   /** Explicit tree open may keep the preview slot while pinning its target. */
   reusePreview?: boolean

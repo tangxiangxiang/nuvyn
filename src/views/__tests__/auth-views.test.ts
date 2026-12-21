@@ -93,7 +93,7 @@ describe('LoginView', () => {
 
   it('submits username and password, including Enter/form submission', async () => {
     mocks.auth.login.mockResolvedValue({ authenticated: true, user: { id: 1, username: 'owner' } })
-    mocks.route.query = { redirect: '/vault/a?view=read#section' }
+    mocks.route.query = { redirect: '/note/a?view=read#section' }
     const wrapper = mountLogin()
     await fill(wrapper, '#login-username', 'owner').trigger('input')
     await fill(wrapper, '#login-password', 'secret').trigger('input')
@@ -101,7 +101,7 @@ describe('LoginView', () => {
     await flushPromises()
 
     expect(mocks.auth.login).toHaveBeenCalledWith({ username: 'owner', password: 'secret' })
-    expect(mocks.router.replace).toHaveBeenCalledWith('/vault/a?view=read#section')
+    expect(mocks.router.replace).toHaveBeenCalledWith('/note/a?view=read#section')
     expect((wrapper.get('#login-password').element as HTMLInputElement).value).toBe('')
   })
 
@@ -205,7 +205,7 @@ describe('LoginView', () => {
   it('automatically clears the expiry toast without removing the login destination', async () => {
     vi.useFakeTimers()
     try {
-      mocks.route.query = { reason: 'expired', redirect: '/vault/a?view=read#section' }
+      mocks.route.query = { reason: 'expired', redirect: '/note/a?view=read#section' }
       mocks.auth.login.mockResolvedValue({ id: 1, username: 'owner' })
       const wrapper = mountLogin()
 
@@ -215,7 +215,7 @@ describe('LoginView', () => {
 
       await wrapper.get('form').trigger('submit')
       await flushPromises()
-      expect(mocks.router.replace).toHaveBeenCalledWith('/vault/a?view=read#section')
+      expect(mocks.router.replace).toHaveBeenCalledWith('/note/a?view=read#section')
     } finally {
       vi.useRealTimers()
     }
@@ -233,7 +233,7 @@ describe('LoginView', () => {
     mocks.auth.login.mockResolvedValue({ authenticated: true, user: { id: 1, username: 'owner' } })
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(mocks.router.replace).toHaveBeenCalledWith('/vault')
+    expect(mocks.router.replace).toHaveBeenCalledWith('/note')
   })
 })
 
@@ -339,7 +339,7 @@ describe('SetupView', () => {
   })
 
   it('sends only bootstrapToken, username, and password, then restores a deep link', async () => {
-    mocks.route.query = { redirect: '/vault/inbox/note?view=read#section' }
+    mocks.route.query = { redirect: '/note/inbox/note?view=read#section' }
     mocks.auth.setup.mockResolvedValue({ authenticated: true, user: { id: 1, username: 'owner' } })
     const wrapper = mountSetup()
     await fill(wrapper, '#setup-token', 'bootstrap-secret').trigger('input')
@@ -355,7 +355,7 @@ describe('SetupView', () => {
       password: 'secret',
     })
     expect(JSON.stringify(mocks.auth.setup.mock.calls[0]?.[0])).not.toContain('confirmPassword')
-    expect(mocks.router.replace).toHaveBeenCalledWith('/vault/inbox/note?view=read#section')
+    expect(mocks.router.replace).toHaveBeenCalledWith('/note/inbox/note?view=read#section')
     expect((wrapper.get('#setup-token').element as HTMLInputElement).value).toBe('')
     expect((wrapper.get('#setup-password').element as HTMLInputElement).value).toBe('')
     expect((wrapper.get('#setup-confirm-password').element as HTMLInputElement).value).toBe('')
@@ -408,7 +408,7 @@ describe('SetupView', () => {
   })
 
   it('re-resolves already-initialized setup instead of getting stuck', async () => {
-    mocks.route.query = { redirect: '/vault/inbox/note' }
+    mocks.route.query = { redirect: '/note/inbox/note' }
     mocks.auth.setup.mockRejectedValue(error('already-initialized', 409))
     mocks.auth.refreshStatus.mockResolvedValue('unauthenticated')
     const wrapper = mountSetup()
@@ -418,19 +418,19 @@ describe('SetupView', () => {
     expect(mocks.auth.refreshStatus).toHaveBeenCalledOnce()
     expect(mocks.router.replace).toHaveBeenCalledWith({
       name: 'login',
-      query: { redirect: '/vault/inbox/note' },
+      query: { redirect: '/note/inbox/note' },
     })
   })
 
   it('restores the requested route when already-initialized refresh is authenticated', async () => {
-    mocks.route.query = { redirect: '/vault/inbox/recovered' }
+    mocks.route.query = { redirect: '/note/inbox/recovered' }
     mocks.auth.setup.mockRejectedValue(error('already-initialized', 409))
     mocks.auth.refreshStatus.mockResolvedValue('authenticated')
     const wrapper = mountSetup()
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
-    expect(mocks.router.replace).toHaveBeenCalledWith('/vault/inbox/recovered')
+    expect(mocks.router.replace).toHaveBeenCalledWith('/note/inbox/recovered')
   })
 
   it('rejects malicious redirects after successful setup', async () => {
@@ -439,6 +439,6 @@ describe('SetupView', () => {
     const wrapper = mountSetup()
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(mocks.router.replace).toHaveBeenCalledWith('/vault')
+    expect(mocks.router.replace).toHaveBeenCalledWith('/note')
   })
 })

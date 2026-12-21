@@ -9,6 +9,8 @@ import { getHiddenNotePaths } from '../../shared/noteVisibility'
 import { useShortcutDisplay } from '../composables/useShortcutDisplay'
 import { commonShortcutCombos } from '../features/shortcuts/catalog'
 import { useVaultLayout } from '../composables/vault/useVaultLayout'
+import { NButton } from 'naive-ui'
+import { noteDocumentUrl } from '../lib/note-route'
 import { workspaceNoteCompactQuery } from '../lib/workspace'
 import { useZenMode } from '../composables/vault/useZenMode'
 import { useSplitterDrag } from '../composables/vault/useSplitterDrag'
@@ -449,7 +451,7 @@ const draftPersistence = createUnsavedDraftPersistence({
 const authoritativeVaultId = requireVaultId()
 let lifecycleCreateFile: DocumentLifecycle['createFile'] | null = null
 const {
-  tree, treeLoading, vaultId, posts, tabs, activePath, activeTab, activeSize,
+  routeProblem, tree, treeLoading, vaultId, posts, tabs, activePath, activeTab, activeSize,
   refresh, applyPostSummary, openPost: openEditorPost, closeTab: closeEditorTab, pinTab: pinEditorTab,
   confirmCloseMany: confirmCloseEditorTabs,
   closeManyConfirmed: closeManyEditorTabsConfirmed,
@@ -484,6 +486,10 @@ const {
     workspaceTabOrder.value = migrateWorkspaceTabIds(workspaceTabOrder.value, [{ from, to }])
   },
 })
+
+watch([() => route.meta.noteFolder, fileTreeRef, tree], ([folder, fileTree]) => {
+  if (folder && fileTree) void fileTree.revealPath(folder, 'folder')
+}, { flush: 'post' })
 
 watch([activeScope, activePath], ([scope, path]) => {
   if (applyingScopeTransition) return
@@ -1592,6 +1598,7 @@ function focusAfterWorkspaceTabChange(): void {
 }
 
 async function closeWorkspaceTab(id: string): Promise<boolean> {
+  const closesRouteDocument = id === activePath.value && id === activeWorkspaceTabId.value
   if (id === activePath.value) editorPaneRef.value?.finishComposition()
   const result = await closeWorkspaceTabState(id, {
     workspaceTabs: workspaceTabs.value,
@@ -1605,7 +1612,7 @@ async function closeWorkspaceTab(id: string): Promise<boolean> {
     refreshDocumentComparison: historyComparisons.refreshDocumentComparison,
   })
   if (!result.closed) return false
-  if (!result.activeWillClose) {
+  if (!result.activeWillClose || closesRouteDocument) {
     await nextTick()
     focusAfterWorkspaceTabChange()
     return true
@@ -1613,7 +1620,7 @@ async function closeWorkspaceTab(id: string): Promise<boolean> {
   if (!result.fallbackId) {
     if (activePath.value && scopeForWorkspacePath(activePath.value) !== activeScope.value) {
       activePath.value = null
-      await router.replace('/vault')
+      await router.replace('/note')
     }
     await nextTick()
     focusAfterWorkspaceTabChange()
@@ -1627,6 +1634,8 @@ async function closeWorkspaceTab(id: string): Promise<boolean> {
 }
 
 async function closeManyWorkspaceTabs(ids: string[]): Promise<void> {
+  const closesRouteDocument = activePath.value !== null && activePath.value === activeWorkspaceTabId.value
+    && ids.includes(activePath.value)
   if (activePath.value && ids.includes(activePath.value)) editorPaneRef.value?.finishComposition()
   const result = await closeManyWorkspaceTabState(ids, {
     workspaceTabs: workspaceTabs.value,
@@ -1641,7 +1650,7 @@ async function closeManyWorkspaceTabs(ids: string[]): Promise<void> {
     refreshDocumentComparison: historyComparisons.refreshDocumentComparison,
   })
   if (!result.closed) return
-  if (!result.activeWillClose) {
+  if (!result.activeWillClose || closesRouteDocument) {
     await nextTick()
     focusAfterWorkspaceTabChange()
     return
@@ -1649,7 +1658,7 @@ async function closeManyWorkspaceTabs(ids: string[]): Promise<void> {
   if (!result.fallbackId) {
     if (activePath.value && scopeForWorkspacePath(activePath.value) !== activeScope.value) {
       activePath.value = null
-      await router.replace('/vault')
+      await router.replace('/note')
     }
     await nextTick()
     focusAfterWorkspaceTabChange()
@@ -2145,9 +2154,41 @@ watchLinkNavigationHandoff({
   isOrdinaryPresentation: isOrdinaryDocumentPresentation,
 })
 
-function onReadingPaneRendered(path: string | null): void {
+let renderedLinksRequest: AbortController | undefined
+watch(activePath, () => renderedLinksRequest?.abort(), { flush: 'sync' })
+onBeforeUnmount(() => renderedLinksRequest?.abort())
+function onReadingPaneRendered(path: string | null, article: HTMLElement | null): void {
   if (path !== activePath.value) return
   readingPaneReady.value = true
+  renderedLinksRequest?.abort()
+  if (!article) return
+  const pending = new AbortController()
+  renderedLinksRequest = pending
+  // Only enrich the rendered article. Do not fetch every body in the Vault
+  // just to produce hrefs, or add a second persisted identity index.
+  const links = new Map<string, HTMLAnchorElement[]>()
+  for (const anchor of article.querySelectorAll<HTMLAnchorElement>('a.wiki-link[data-missing="false"][href="#"]')) {
+    const target = anchor.dataset.target
+    if (target && classifyDiaryPath(target) === 'outside') {
+      if (links.has(target)) links.get(target)!.push(anchor)
+      else if (links.size < 48) links.set(target, [anchor])
+    }
+  }
+  const entries = [...links.entries()]
+  void Promise.all(Array.from({ length: Math.min(entries.length, 4) }, async () => {
+    while (entries.length && !pending.signal.aborted) {
+      const [target, anchors] = entries.shift()!
+      try {
+        const result = await getPost(target, pending.signal)
+        const href = noteDocumentUrl(result.metadata?.id)
+        if (!href || result.path !== target || pending.signal.aborted || path !== activePath.value) continue
+        for (const anchor of anchors) {
+          if (!article.contains(anchor) || !anchor.isConnected) continue
+          anchor.setAttribute('href', href + (anchor.dataset.anchor ? '#' + encodeURIComponent(anchor.dataset.anchor) : ''))
+        }
+      } catch { /* The existing path-click handler still works when lookup is unavailable. */ }
+    }
+  }))
 }
 
 async function changeVaultScope(scope: 'note' | 'diary'): Promise<boolean> {
@@ -2431,9 +2472,11 @@ const linkIndex = getLinkIndex(fileChanges)
 const wikiResolver = (ref: string, _anchor?: string, context?: { sourcePath?: string }) => {
   const allPaths = Array.from(linkIndex.value.paths)
   const sourcePath = context?.sourcePath?.replace(/\.md$/iu, '') ?? activePath.value ?? ''
+  const target = resolveWikiTarget(ref, sourcePath, allPaths)
   return {
-    target: resolveWikiTarget(ref, sourcePath, allPaths),
+    target,
     alias: ref,
+    href: noteDocumentUrl(tabs.value.find(tab => tab.path === target)?.documentId),
   }
 }
 
@@ -2541,9 +2584,11 @@ const pdfWikiResolver = (ref: string, _anchor?: string, context?: { sourcePath?:
     ?? pdfExportRequest.value?.path
     ?? activePath.value
     ?? ''
+  const target = resolveWikiTarget(ref, sourcePath, allPaths)
   return {
-    target: resolveWikiTarget(ref, sourcePath, allPaths),
+    target,
     alias: ref,
+    href: noteDocumentUrl(tabs.value.find(tab => tab.path === target)?.documentId),
   }
 }
 
@@ -2896,12 +2941,17 @@ watch(isReadMode, async (reading) => {
         @reorder="reorderWorkspaceTabs"
       />
 
+      <div v-if="routeProblem" class="content-empty" data-testid="note-route-problem">
+        <EmptyState :title="t(routeProblem === 'missing' ? 'note.route_missing' : 'note.route_unavailable')">
+          <NButton text @click="router.replace({ name: 'note' })">{{ t('note.route_back') }}</NButton>
+        </EmptyState>
+      </div>
       <!-- Calendar Home is the only Diary-owned surface. The subtree stays
            mounted for the whole Diary scope while native Vault documents use
            the ordinary editor/reader surfaces below. -->
       <!-- Edit mode: single Monaco editor surface. -->
       <div
-        v-if="!isReadMode"
+        v-if="!isReadMode && !routeProblem"
         v-show="!activeHistoryComparison && !activeWorkingTreeDiff && !activeDraftRecovery"
         class="content"
       >
@@ -2939,7 +2989,7 @@ watch(isReadMode, async (reading) => {
             @read-selection="readSelectedEditorText"
           />
         </div>
-        <div v-if="!tabs.length" class="content-empty">
+        <div v-if="!activeTab" class="content-empty">
           <EmptyState :title="t('vault.no_file_open')">
             <span v-for="a in emptyActions" :key="a.label" class="hint-row">
               <span class="hint-label">{{ a.label }}</span>
@@ -2953,7 +3003,7 @@ watch(isReadMode, async (reading) => {
            panel, tabs, and status bar above/below stay untouched so
            navigation still works while reading. -->
       <div
-        v-if="isReadMode && !activeHistoryComparison && !activeWorkingTreeDiff && !activeDraftRecovery"
+        v-if="isReadMode && !routeProblem && !activeHistoryComparison && !activeWorkingTreeDiff && !activeDraftRecovery"
         class="content reading-content"
       >
         <!-- Only the active tab is mounted. Mounting one ReadingPane
@@ -2985,7 +3035,7 @@ watch(isReadMode, async (reading) => {
             @correct-pronunciation="correctNotePronunciation"
           />
         </div>
-        <div v-if="!tabs.length" class="content-empty">
+        <div v-if="!activeTab" class="content-empty">
           <EmptyState :title="t('vault.no_file_open')">
             <span v-for="a in emptyActions" :key="a.label" class="hint-row">
               <span class="hint-label">{{ a.label }}</span>

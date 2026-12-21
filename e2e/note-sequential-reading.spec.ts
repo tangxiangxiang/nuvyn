@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Page } from '@playwright/test'
 import { test, expect } from './fixtures/auth'
-import { createDoc, gotoVaultReady, interceptAutosaveAborted, interceptAutosaveHeld, interceptHistory, openRecoveryDialog, seedRecoveryDraft, setEditorContent } from './helpers/edit-program'
+import { createDoc, gotoVaultReady, interceptAutosaveAborted, interceptAutosaveHeld, interceptHistory, openRecoveryDialog, seedRecoveryDraft, setEditorContent, expectNoteRoute } from './helpers/edit-program'
 
 const footer = (page: Page) => page.locator('.status-bar')
 const previous = (page: Page) => footer(page).locator('[data-reading-direction="previous"]')
@@ -16,7 +16,7 @@ async function expand(page: Page, path: string) {
 }
 
 async function expectReader(page: Page, slug: string, text: string) {
-  await expect(page).toHaveURL(new RegExp('/vault/' + slug + '$'))
+  await expectNoteRoute(page, slug)
   await expect(footer(page).locator('.sb-path')).toHaveText(slug.split('/').join(' › '))
   await expect(page.locator('.reading-pane article')).toContainText(text)
 }
@@ -145,7 +145,7 @@ test.describe('tablet sequential reading', () => {
         localStorage.setItem('nuvyn.theme', 'dark')
         localStorage.setItem('nuvyn.vault.viewMode', 'read')
       })
-      await page.goto('/vault/' + first)
+      await page.goto('/note/' + first)
       await expectReader(page, first, '第一篇')
       await expect(previous(page)).toBeDisabled()
       await expect(next(page)).toHaveAttribute('title', '下一篇：ch2')
@@ -157,7 +157,7 @@ test.describe('tablet sequential reading', () => {
 
       // An explicit URL may still open a hidden note, but neither neighbor
       // can be discovered via the status bar.
-      await page.goto('/vault/' + secret)
+      await page.goto('/note/' + secret)
       await expectReader(page, secret, '隐藏目录下的文件')
       await expect(previous(page)).toBeDisabled()
       await expect(next(page)).toBeDisabled()
@@ -186,7 +186,7 @@ test('reads the latest directory after rename, move and deletion and omits histo
     }))
     await page.addInitScript(() => localStorage.setItem('nuvyn.vault.viewMode', 'read'))
     const visit = async () => {
-      await page.goto('/vault/' + current)
+      await page.goto('/note/' + current)
       await expectReader(page, current, 'Current chapter')
       await expect(previous(page)).toBeDisabled()
     }
@@ -251,7 +251,7 @@ for (const locale of ['en-US', 'zh-CN']) {
         await page.route(`**/api/posts/${unavailable}`, route => route.fulfill({
           status: 500, json: { error: 'Internal unpublished load diagnostic' },
         }))
-        await page.goto('/vault/' + first)
+        await page.goto('/note/' + first)
         await expect(page.locator('.monaco-editor .view-lines')).toBeVisible()
         await expect(status).toHaveText(zh ? '已保存' : 'Saved')
         await expect(status).toHaveAttribute('data-status', 'saved')
@@ -265,7 +265,7 @@ for (const locale of ['en-US', 'zh-CN']) {
 
         await page.getByTestId('view-toggle').click()
         await next(page).click()
-        await expect(page).toHaveURL(new RegExp('/vault/' + second + '$'))
+        await expectNoteRoute(page, second)
         await expect(status).toHaveText(zh ? '正在加载…' : 'Loading…')
         await expect(status).not.toHaveAttribute('data-status', 'saved')
         releaseLoad()
@@ -331,7 +331,7 @@ test('keeps footer controls still when note paths and file sizes change', async 
     }
     for (const width of [1440, 820]) {
       await page.setViewportSize({ width, height: 900 })
-      await page.goto('/vault/' + short)
+      await page.goto('/note/' + short)
       await expectReader(page, short, 'Small chapter')
       await expect(bar.getByText(/^[\d.]+ B$/)).toBeVisible()
       await page.evaluate(() => document.fonts.ready.then(() => undefined))

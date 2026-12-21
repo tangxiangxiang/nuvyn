@@ -17,7 +17,7 @@ async function setup(page: import('@playwright/test').Page, request: import('@pl
   await createDoc(request, path, body, [])
   // Folding exercises document content on desktop and tablets. A deep link
   // avoids assuming a mounted desktop file tree or tab strip during setup.
-  await page.goto(`/vault/${path}`)
+  await page.goto(`/note/${path}`)
   const toggle = page.getByTestId('view-toggle')
   await expect(toggle).toBeVisible()
   if (/edit|编辑/i.test(await toggle.getAttribute('aria-label') ?? '')) await toggle.click()

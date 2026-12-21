@@ -7,7 +7,7 @@ for (const locale of ['en-US', 'zh-CN']) {
 
     test('keeps the withdraw menu compact and left aligned', async ({ page }) => {
       await interceptHistory(page, { files: ['inbox/menu-preview.md'], raw: '# Preview', sha: 'menu-revision' })
-      await page.goto('/vault')
+      await page.goto('/note')
       await page.locator(`button.ab-btn[aria-label="${locale === 'zh-CN' ? '历史' : 'History'}"]`).click()
       await page.locator('.history-timeline-group-header').first().click()
       await page.locator('.history-commit-row').first().click({ button: 'right' })
@@ -46,7 +46,7 @@ for (const locale of ['en-US', 'zh-CN']) {
       expect(created.ok()).toBe(true)
       try {
         await interceptHistory(page, { files: [`${path}.md`], raw: '# Historical content', sha: 'context-revision', subject: 'Context actions' })
-        await page.goto('/vault')
+        await page.goto('/note')
         await page.locator(`button.ab-btn[aria-label="${locale === 'zh-CN' ? '历史' : 'History'}"]`).click()
         await page.locator('.history-timeline-group-header').first().click()
         await page.locator('.history-commit-row').first().click()
@@ -71,7 +71,7 @@ for (const locale of ['en-US', 'zh-CN']) {
       await interceptHistory(page, {
         files: ['inbox/diff-preview.md'], raw: '# Identical content', sha: 'same-revision', parents: ['parent-revision'], subject: 'Same content comparison',
       })
-      await page.goto('/vault')
+      await page.goto('/note')
       await page.locator(`button.ab-btn[aria-label="${locale === 'zh-CN' ? '历史' : 'History'}"]`).click()
       await page.locator('.history-timeline-group-header').first().click()
       await page.locator('.history-commit-row').first().click()
@@ -122,7 +122,7 @@ for (const locale of ['en-US', 'zh-CN']) {
           content: ref === 'parent-revision' ? '# Previous content' : '# New content',
         } })
       })
-      await page.goto('/vault')
+      await page.goto('/note')
       await page.locator(`button.ab-btn[aria-label="${locale === 'zh-CN' ? '历史' : 'History'}"]`).click()
       await page.locator('.history-timeline-group-header').first().click()
       await page.locator('.history-commit-row').first().click()

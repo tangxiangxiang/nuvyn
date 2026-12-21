@@ -14,7 +14,7 @@ for (const config of [
         }))
       }
       const zh = config.locale === 'zh-CN'
-      await page.goto('/vault')
+      await page.goto('/note')
       await page.getByTestId('account-button').click()
       await page.getByTestId('account-settings').click()
       const settings = page.locator('.settings-modal')

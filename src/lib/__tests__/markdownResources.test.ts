@@ -608,7 +608,7 @@ describe('Markdown resource logical resolution and expansion', () => {
     )
     expect(html).toContain('class="shiki')
     expect(html).toContain('print')
-    expect(html).toContain('/vault/docs/parts.md:wiki-child')
+    expect(html).toContain('/note/docs/parts.md:wiki-child')
     expect(html).toContain('/api/markdown-resources?kind=image&amp;path=docs%2Flogo.png')
     expect(wikiResolver).toHaveBeenCalledWith('wiki-child', undefined, { sourcePath: 'docs/parts.md' })
   })
@@ -645,7 +645,7 @@ describe('Markdown resource logical resolution and expansion', () => {
     expect(html).toContain('path=docs%2Froot-before.png')
     expect(html).toContain('path=docs%2Fincluded.png')
     expect(html).toContain('path=docs%2Froot-after.png')
-    expect(html).toContain('/vault/docs/part.md:included-wiki')
+    expect(html).toContain('/note/docs/part.md:included-wiki')
   })
 
   it('tracks source context when an included line opens a code span and root closes it', async () => {

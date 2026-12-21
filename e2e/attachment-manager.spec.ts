@@ -1,4 +1,4 @@
-import { gotoVaultReady, openDoc } from './helpers/edit-program'
+import { gotoVaultReady, openDoc, expectNoteRoute } from './helpers/edit-program'
 import { openAttachmentSettings } from './helpers/settings'
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
@@ -291,7 +291,7 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     await expect(riskReport).toContainText(/历史版本未检查|Git history was not checked/)
     await sourceLink.click()
     await expect(settings).toHaveCount(0)
-    await expect(page).toHaveURL(new RegExp(`/vault/${sourceNotePath}$`))
+    await expectNoteRoute(page, sourceNotePath)
     await expect(page.locator('.editor-pane .monaco-editor').first()).toBeVisible()
 
     await page.locator('[data-testid="account-button"]').click()
@@ -305,7 +305,7 @@ test('Attachment Manager lists real sources, filters, refreshes, and preserves t
     const ownerReference = page.locator('.attachment-preview-dialog .attachment-reference-row').filter({ hasText: 'Attachment reference consumer' })
     await ownerReference.click()
     await expect(settings).toHaveCount(0)
-    await expect(page).toHaveURL(new RegExp(`/vault/${consumerNotePath}$`))
+    await expectNoteRoute(page, consumerNotePath)
     await expect(page.locator('.editor-pane .monaco-editor').first()).toBeVisible()
   } finally {
     page.off('request', countAssetPreviewRequests)

@@ -305,7 +305,7 @@ export async function captureFileTreePdfExport(
   artifactName: string,
 ): Promise<PdfExportCapture> {
   await installPdfExportObserver(page, options)
-  await page.goto('/vault')
+  await page.goto('/note')
 
   const inbox = page.locator('.tree-row[data-tree-kind="folder"][data-tree-path="inbox"]')
   await inbox.locator('.chevron').click()

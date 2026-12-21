@@ -40,7 +40,7 @@ describe('workspace navigation availability', () => {
   })
 
   it('keeps workspace routes available regardless of navigation visibility', () => {
-    expect(workspaceKindForPath('/vault/inbox/example')).toBe('vault')
+    expect(workspaceKindForPath('/note/inbox/example')).toBe('vault')
     expect(workspaceKindForPath('/board')).toBe('board')
   })
 })

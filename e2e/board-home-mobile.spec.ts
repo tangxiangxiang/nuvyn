@@ -98,7 +98,7 @@ test('Board scrollbar mode is removed outside Board Home and Folder pages', asyn
   await page.goto('/board/folder/e2e-missing-folder')
   await expect.poll(() => page.locator('body').evaluate((element) => element.classList.contains('board-mode'))).toBe(true)
 
-  for (const route of ['/ledger', '/vault', '/diary']) {
+  for (const route of ['/ledger', '/note', '/diary']) {
     await page.goto(route)
     await expect.poll(() => page.locator('html').evaluate((element) => element.classList.contains('board-mode'))).toBe(false)
     await expect(page.locator('body')).not.toHaveClass(/board-mode/)

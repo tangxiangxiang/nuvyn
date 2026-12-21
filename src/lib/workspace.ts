@@ -49,6 +49,6 @@ export function workspaceKindForPath(path: string): WorkspaceKind {
   if (path === '/diary') return 'diary'
   if (path === '/board' || path.startsWith('/board/')) return 'board'
   if (path === '/ledger' || path.startsWith('/ledger/')) return 'ledger'
-  if (path === '/vault' || path.startsWith('/vault/')) return 'vault'
+  if (path === '/note' || path.startsWith('/note/')) return 'vault'
   return null
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Locator, Page } from '@playwright/test'
 import { expect, test } from './fixtures/auth'
-import { cleanupCreatedPaths, createDoc, gotoVaultReady, interceptHistory, openDoc } from './helpers/edit-program'
+import { cleanupCreatedPaths, createDoc, gotoVaultReady, interceptHistory, openDoc, expectNoteRoute } from './helpers/edit-program'
 import { ensureVaultLeftDrawerOpen, selectCompactNoteAction, selectWorkspace } from './helpers/workspace-navigation'
 
 type SpeechMock = {
@@ -513,7 +513,7 @@ test.describe('phone read aloud', () => {
       try {
         await createDoc(request, path, '# Phone Note\n\nFirst paragraph.\n\nSecond paragraph.', created)
         await gotoVaultReady(page)
-        await page.goto(`/vault/${path}`)
+        await page.goto(`/note/${path}`)
         await expect(menu).toBeInViewport({ ratio: 1 })
         await start()
         await expect(player.getByRole('alert')).toContainText(/阻止了自动播放|Playback was blocked/)
@@ -596,7 +596,7 @@ test.describe('phone read aloud', () => {
     try {
       await createDoc(request, path, source, created)
       await createDoc(request, nextPath, source, created)
-      await page.goto(`/vault/${path}`)
+      await page.goto(`/note/${path}`)
       const host = page.locator('.monaco-host')
       await expect(host.locator('.view-lines')).toBeVisible()
       await host.evaluate((element) => {
@@ -613,7 +613,7 @@ test.describe('phone read aloud', () => {
       const nextRow = page.locator(`[data-tree-key="file:${nextPath}"] > .row-line`)
       if (!await nextRow.isVisible()) await page.locator('[data-tree-key="folder:inbox"] > .row-line').tap()
       await nextRow.tap()
-      await expect(page).toHaveURL(new RegExp(`/vault/${nextPath}$`))
+      await expectNoteRoute(page, nextPath)
       await expect(player).toHaveCount(0)
       await page.getByTestId('view-toggle').tap()
       const paragraph = page.locator('.reading-pane .article p').filter({ hasText: 'Read this only.' })

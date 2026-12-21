@@ -217,7 +217,7 @@ test('leaving Ledger while recording releases the microphone and cannot transcri
   await mockMicrophone(page)
   let voiceCalls = 0
   await page.route(`**${SPEECH_ASR_PATH}`, async route => { voiceCalls++; await route.abort() })
-  await page.goto('/vault')
+  await page.goto('/note')
   await selectWorkspace(page, 'ledger')
   await page.getByTestId('global-ai-trigger').click()
   const dialog = page.getByRole('dialog', { name: 'AI 记账' })

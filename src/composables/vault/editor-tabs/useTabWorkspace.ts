@@ -4,6 +4,7 @@ import { getPost, getTree, listPosts, type PostDetail, type PostSummary, type Tr
 import { disposeMarkdownModel, renameMarkdownModel } from '../../../components/vault/monacoModelRegistry'
 import type { OpenPostOptions, Tab } from '../../../components/vault/tabs'
 import { makeEmptyTab, pathToUrl, TAB_HARD_LIMIT, TAB_SOFT_LIMIT } from './tabState'
+import { noteDocumentUrl } from '../../../lib/note-route'
 import { useI18n } from '../../useI18n'
 import { scopeRootsFor } from '../../../../shared/scopeProtocol'
 import {
@@ -86,8 +87,18 @@ export function useTabWorkspace(options: {
     return posts.value.find((post) => post.path === path)?.size ?? activeTab.value?.raw.length ?? 0
   })
 
-  function navigateTo(path: string | null) {
-    void router.replace(path ? pathToUrl(path) : '/vault')
+  function navigateTo(path: string | null, userNavigation = false) {
+    const route = router.currentRoute.value
+    const tab = tabs.value.find(tab => tab.path === path)
+    const stableUrl = noteDocumentUrl(tab?.documentId)
+    const target = path ? (stableUrl ?? pathToUrl(path)) : '/note'
+    if (route.path === target && (route.hash || Object.keys(route.query).length > 0)) return
+    void (userNavigation ? router.push(target) : router.replace(target))
+  }
+
+  function hasDocumentRoute(): boolean {
+    const name = router.currentRoute.value.name
+    return name === 'note-doc' || name === 'note-path' || name === 'legacy-note'
   }
 
   /** Persist immediately. Best-effort — if persist is not bound
@@ -302,11 +313,27 @@ export function useTabWorkspace(options: {
     const generation = ++openGeneration
     const current = () => !disposed && generation === openGeneration && (openOptions.isCurrent?.() ?? true)
     const mode = openOptions.mode === 'preview' && isNoteTabPath(path) ? 'preview' : 'pinned'
-    const existing = tabs.value.find((tab) => tab.path === path)
+    let existing = tabs.value.find((tab) => tab.path === path)
+    const verified = openOptions.routePost
+    if (existing && verified?.metadata && existing.documentId !== verified.metadata.id) {
+      if (requiresCloseConfirmation(existing)) {
+        // The URL must not show a stale tab from a different document identity.
+        // Keep that draft open and protected under its original identity.
+        activePath.value = null
+        return
+      }
+      tabs.value.splice(tabs.value.indexOf(existing), 1)
+      disposeMarkdownModel(path)
+      existing = undefined
+    }
     if (existing) {
       if (mode === 'pinned') pinTab(path)
       activePath.value = path
-      navigateTo(path)
+      if (!openOptions.fromRoute) {
+        // Double-clicking a preview can occur before its first body read.
+        // The new user intent still owns navigation, even without a cached ID.
+        navigateTo(path, Boolean(noteDocumentUrl(existing.documentId)) || hasDocumentRoute() || router.currentRoute.value.name === 'note')
+      }
       return
     }
     let replacement: Tab | null = null
@@ -343,6 +370,7 @@ export function useTabWorkspace(options: {
       options.toastInfo(t('editor.many_tabs'))
     }
     const plainTab = makeEmptyTab(path)
+    if (verified) applyPostDetail(plainTab, verified)
     if (isNoteTabPath(path)) plainTab.mode = mode
     if (replacement) {
       const index = tabs.value.indexOf(replacement)
@@ -352,10 +380,14 @@ export function useTabWorkspace(options: {
       barrier!.commit()
     } else tabs.value.push(plainTab)
     activePath.value = path
-    navigateTo(path)
+    if (!openOptions.fromRoute && !hasDocumentRoute() && router.currentRoute.value.name !== 'note') navigateTo(path)
     flushPersist()
-    await populateTab(plainTab, path)
-    if (!liveTabFor(plainTab)) return
+    if (!verified) await populateTab(plainTab, path)
+    const live = liveTabFor(plainTab)
+    if (!live) return
+    if (!openOptions.fromRoute && current() && activePath.value === live.path) {
+      navigateTo(live.path, Boolean(noteDocumentUrl(live.documentId)))
+    }
     flushPersist()
     if (openOptions.refresh !== false) await refresh()
   }
@@ -423,7 +455,7 @@ export function useTabWorkspace(options: {
     tabs.value.splice(index, 1)
     disposeMarkdownModel(path)
     if (activePath.value === path) {
-      const next = tabs.value[index] ?? tabs.value[index - 1] ?? null
+      const next = hasDocumentRoute() ? null : tabs.value[index] ?? tabs.value[index - 1] ?? null
       activePath.value = next ? next.path : null
       navigateTo(activePath.value)
     }
@@ -467,7 +499,7 @@ export function useTabWorkspace(options: {
       disposeMarkdownModel(path)
     }
     if (closesActive) {
-      const next = tabs.value[activeIndex] ?? tabs.value[activeIndex - 1] ?? null
+      const next = hasDocumentRoute() ? null : tabs.value[activeIndex] ?? tabs.value[activeIndex - 1] ?? null
       activePath.value = next?.path ?? null
       navigateTo(activePath.value)
     }
@@ -487,7 +519,7 @@ export function useTabWorkspace(options: {
     const tab = tabs.value.find((candidate) => candidate.path === path)
     if (!tab) return
     activePath.value = path
-    navigateTo(path)
+    navigateTo(path, Boolean(noteDocumentUrl(tab.documentId)))
   }
 
   function reorderTabs(paths: readonly string[]): boolean {

@@ -294,7 +294,7 @@ export async function gotoVaultReady(page: Page) {
       && new URL(response.url()).pathname === '/api/posts',
     { timeout: VAULT_READY_TIMEOUT_MS },
   )
-  await page.goto('/vault')
+  await page.goto('/note')
   const [tree, posts] = await Promise.all([treeResponse, postsResponse])
   expect(tree.ok(), `Vault tree request failed: ${tree.status()}`).toBe(true)
   expect(posts.ok(), `Vault posts request failed: ${posts.status()}`).toBe(true)
@@ -460,4 +460,13 @@ export async function cleanupCreatedPaths(request: APIRequestContext, createdPat
     await request.delete(`/api/posts/${slug}`).catch(() => {})
     await fs.rm(path.join(E2E_VAULT, `${slug}.md`), { force: true }).catch(() => {})
   }
+}
+
+/** Assert both the canonical ID URL and the selected logical Note. */
+export async function expectNoteRoute(page: Page, path: string): Promise<void> {
+  const response = await page.request.get('/api/posts/' + path)
+  expect(response.ok(), await response.text()).toBe(true)
+  const note = await response.json() as { metadata?: { id: string } }
+  expect(note.metadata?.id, `document identity for ${path}`).toBeTruthy()
+  await expect.poll(() => new URL(page.url()).pathname).toBe(`/note/${note.metadata!.id}`)
 }

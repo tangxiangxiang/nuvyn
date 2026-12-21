@@ -112,7 +112,7 @@ describe('Markdown math placeholders', () => {
 
     expect(doc.querySelector('strong .math-inline')).not.toBeNull()
     expect(doc.querySelector('mark .math-inline')).not.toBeNull()
-    expect(doc.querySelector('a.wiki-link')?.getAttribute('href')).toBe('/vault/notes/math-note')
+    expect(doc.querySelector('a.wiki-link')?.getAttribute('href')).toBe('/note/notes/math-note')
   })
 
   it('keeps math placeholders inside a callout', async () => {

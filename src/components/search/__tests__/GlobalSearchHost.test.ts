@@ -215,18 +215,18 @@ describe('App-level GlobalSearchHost', () => {
       history: createMemoryHistory(),
       routes: [
         {
-          path: '/vault', name: 'vault', component: { template: '<div />' },
+          path: '/note', name: 'note', component: { template: '<div />' },
           meta: { workspace: true, workspaceKind: 'vault', chromeStyle: 'workspace' },
         },
-        { path: '/vault/:pathMatch(.*)*', name: 'vault-doc', component: { template: '<div />' } },
+        { path: '/note/:pathMatch(.*)*', name: 'note-path', component: { template: '<div />' } },
       ],
     })
     let intentAtNavigation: typeof searchRevealIntent.value = null
     router.beforeEach((to) => {
-      if (to.name === 'vault-doc') intentAtNavigation = searchRevealIntent.value
+      if (to.name === 'note-path') intentAtNavigation = searchRevealIntent.value
       return true
     })
-    await router.push('/vault')
+    await router.push('/note')
     await router.isReady()
     const wrapper = mountHost(router)
 
@@ -242,7 +242,7 @@ describe('App-level GlobalSearchHost', () => {
     await flushPromises()
 
     expect(intentAtNavigation).toMatchObject({ path: 'inbox/engineering-guide', text: 'transaction isolation' })
-    expect(router.currentRoute.value.name).toBe('vault-doc')
+    expect(router.currentRoute.value.name).toBe('note-path')
     expect(searchRevealIntent.value).toEqual(intentAtNavigation)
     unmountHost(wrapper)
   })
@@ -256,18 +256,18 @@ describe('App-level GlobalSearchHost', () => {
       history: createMemoryHistory(),
       routes: [
         {
-          path: '/vault', name: 'vault', component: { template: '<div />' },
+          path: '/note', name: 'note', component: { template: '<div />' },
           meta: { workspace: true, workspaceKind: 'vault', chromeStyle: 'workspace' },
         },
-        { path: '/vault/:pathMatch(.*)*', name: 'vault-doc', component: { template: '<div />' } },
+        { path: '/note/:pathMatch(.*)*', name: 'note-path', component: { template: '<div />' } },
       ],
     })
     let intentAtNavigation: typeof searchRevealIntent.value = null
     router.beforeEach((to) => {
-      if (to.name === 'vault-doc') intentAtNavigation = searchRevealIntent.value
+      if (to.name === 'note-path') intentAtNavigation = searchRevealIntent.value
       return true
     })
-    await router.push('/vault')
+    await router.push('/note')
     await router.isReady()
     requestSearchReveal({ path: 'inbox/old', text: 'stale query' })
     const wrapper = mountHost(router)
@@ -284,7 +284,7 @@ describe('App-level GlobalSearchHost', () => {
     await flushPromises()
 
     expect(intentAtNavigation).toBeNull()
-    expect(router.currentRoute.value.name).toBe('vault-doc')
+    expect(router.currentRoute.value.name).toBe('note-path')
     expect(searchRevealIntent.value).toBeNull()
     unmountHost(wrapper)
   })
@@ -302,7 +302,7 @@ describe('App-level GlobalSearchHost', () => {
         meta: { workspace: true, chromeStyle: 'workspace' },
       }],
     })
-    await router.push('/vault')
+    await router.push('/note')
     await router.isReady()
     const wrapper = mountHost(router)
 

@@ -44,7 +44,7 @@ describe('NavBar hidden Ledger analysis gesture', () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
-        { path: '/vault', name: 'vault', component: { template: '<div />' } },
+        { path: '/note', name: 'note', component: { template: '<div />' } },
         { path: '/ledger', name: 'ledger', component: { template: '<div />' } },
         { path: '/ledger/accounts', name: 'ledger-accounts', component: { template: '<div />' } },
         { path: '/board', name: 'board', component: { template: '<div />' } },
@@ -116,7 +116,7 @@ describe('NavBar hidden Ledger analysis gesture', () => {
     await chip.trigger('mouseenter')
     calendarVisible.value = false
     useScopeFilter().activeScope.value = 'note'
-    await router.push(workspace === 'board' ? '/board' : '/vault')
+    await router.push(workspace === 'board' ? '/board' : '/note')
     await wrapper!.setProps({ workspaceKind: workspace === 'board' ? 'board' : 'vault' })
     key()
     expect(command).not.toHaveBeenCalled()

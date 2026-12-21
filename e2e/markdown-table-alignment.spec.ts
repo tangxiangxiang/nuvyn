@@ -30,7 +30,7 @@ for (const theme of ['light', 'dark'] as const) {
     }, theme)
     await createDoc(request, path, '# Column alignment\n\n' + alignedTable, [])
     try {
-      await page.goto('/vault/' + path)
+      await page.goto('/note/' + path)
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
       const table = page.locator('.reading-pane article table')
       await expectAligned(table)
@@ -51,7 +51,7 @@ test('keeps the Markdown Guide table aligned and leaves revision comparisons as 
   await createDoc(request, path, raw, [])
   await interceptHistory(page, { files: [path + '.md'], raw, sha: 'alignment-revision' })
   try {
-    await page.goto('/vault/' + path)
+    await page.goto('/note/' + path)
     await expectAligned(page.locator('.reading-pane article table'))
     await page.getByTestId('markdown-guide-trigger').click()
     const guide = page.getByTestId('markdown-guide-dialog')
@@ -83,7 +83,7 @@ test('downloads aligned HTML and PDF using the rendered table', async ({ page, r
   await createDoc(request, path, raw, [])
   const offline = await browser.newContext({ offline: true })
   try {
-    await page.goto('/vault/' + path)
+    await page.goto('/note/' + path)
     await expectAligned(page.locator('.reading-pane article table'))
     const row = page.locator(`[data-tree-key="file:${path}"]`)
     if (!await row.isVisible()) await page.locator('[data-tree-key="folder:inbox"] > .row-line .chevron').click()

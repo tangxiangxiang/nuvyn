@@ -351,7 +351,7 @@ test('exports the Kitchen Sink with settled content from the file-tree menu', as
     check()
   })
 
-  await page.goto('/vault')
+  await page.goto('/note')
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
   const themeBeforeExport = await page.locator('html').getAttribute('data-theme')
   await page.evaluate(async () => {
@@ -612,7 +612,7 @@ title: Delayed PDF Image
   })
 
   try {
-    await page.goto('/vault')
+    await page.goto('/note')
     const inbox = page.locator('.tree-row[data-tree-kind="folder"][data-tree-path="inbox"]')
     await inbox.locator('.chevron').click()
     const row = page.locator(`.tree-row[data-tree-kind="file"][data-tree-path="${delayedSlug}"]`)

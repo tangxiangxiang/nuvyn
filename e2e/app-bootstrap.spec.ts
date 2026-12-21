@@ -25,8 +25,8 @@ async function holdFirstRequest(page: Page, url: string): Promise<{
 }
 
 const coldStartRoutes = [
-  { path: '/vault', gate: '**/api/auth/status', workspace: 'vault' },
-  { path: '/vault/inbox/example', gate: '**/api/vault/identity', workspace: 'vault' },
+  { path: '/note', gate: '**/api/auth/status', workspace: 'vault' },
+  { path: '/note/inbox/example', gate: '**/api/vault/identity', workspace: 'vault' },
   { path: '/ledger', gate: '**/api/vault/identity', workspace: 'ledger' },
   { path: '/board', gate: '**/api/auth/status', workspace: 'board' },
 ] as const
@@ -86,12 +86,12 @@ test('keeps the bootstrap recovery surface after auth initialization fails, then
     await route.continue()
   })
 
-  await page.goto('/vault')
+  await page.goto('/note')
   await expect(page.locator('.auth-bootstrap-surface.is-error')).toBeVisible()
   await expect(page.locator('.navbar')).toHaveCount(0)
   await expect(page.locator('main.container')).toHaveCount(0)
   await page.getByRole('button', { name: /retry|重试/i }).click()
-  await expect(page).toHaveURL(/\/vault(?:$|[?#])/)
+  await expect(page).toHaveURL(/\/note(?:$|[?#])/)
   await expect(page.locator('.vault')).toBeVisible()
   await expect(page.locator('.navbar.is-workspace.is-vault')).toBeVisible()
 })
@@ -107,7 +107,7 @@ test('keeps the Vault Identity retry path available without showing the wrong na
     await route.continue()
   })
 
-  await page.goto('/vault')
+  await page.goto('/note')
   await expect(page.locator('.auth-bootstrap-surface.is-error')).toBeVisible()
   await expect(page.locator('.navbar')).toHaveCount(0)
   await expect(page.locator('main.container')).toHaveCount(0)

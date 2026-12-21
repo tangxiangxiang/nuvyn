@@ -11,7 +11,7 @@ test('overflow tags stay in one row and can be removed in a popover', async ({ p
     await request.patch(`/api/metadata/documents/${slug}`, {
       data: { tags, expectedUpdatedAt: before.metadata.updatedAt },
     })
-    await page.goto('/vault')
+    await page.goto('/note')
     await waitForVaultReady(page)
     await openDoc(page, slug)
     await page.locator('.right-rail').getByRole('tab', { name: /^(Properties|属性)$/ }).click()
@@ -64,7 +64,7 @@ test('AI tags merge into the properties draft and persist only on Save', async (
       await route.fulfill({ json: { tags: ['vue', 'TypeScript', 'Components'] } })
     })
     await page.route('**/api/ai/title', route => route.fulfill({ json: { title: 'Vue component patterns' } }))
-    await page.goto('/vault')
+    await page.goto('/note')
     await waitForVaultReady(page)
     await openDoc(page, slug)
     await page.locator('.right-rail').getByRole('tab', { name: /^(Properties|属性)$/ }).click()

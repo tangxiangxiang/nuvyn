@@ -96,8 +96,8 @@ function splat(path: string): string {
   return path
 }
 
-export async function getTree(): Promise<TreeNode[]> {
-  return jsonOrThrow<TreeNode[]>(await authFetch('/api/tree'))
+export async function getTree(signal?: AbortSignal): Promise<TreeNode[]> {
+  return jsonOrThrow<TreeNode[]>(await authFetch('/api/tree', signal ? { signal, cache: 'no-store' } : undefined))
 }
 
 export async function setNoteItemHidden(path: string, kind: TreeNode['kind'], hidden: boolean): Promise<void> {
@@ -180,8 +180,8 @@ export async function recoverPost(path: string, raw: string): Promise<RecoverPos
  *  document's CURRENT path. Returns null when the document no longer
  *  exists server-side (404); any other failure throws so callers can
  *  fail closed instead of trusting a stale path. */
-export async function getDocumentMetadataById(id: string): Promise<DocumentMetadata | null> {
-  const response = await authFetch(`/api/metadata/documents/${encodeURIComponent(id)}`)
+export async function getDocumentMetadataById(id: string, signal?: AbortSignal): Promise<DocumentMetadata | null> {
+  const response = await authFetch(`/api/metadata/documents/${encodeURIComponent(id)}`, { signal, cache: 'no-store' })
   if (response.status === 404) return null
   return jsonOrThrow<DocumentMetadata>(response)
 }

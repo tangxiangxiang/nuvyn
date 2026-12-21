@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from './fixtures/auth'
-import { createDoc, gotoVaultReady, interceptAutosaveAborted, setEditorContent } from './helpers/edit-program'
+import { createDoc, gotoVaultReady, interceptAutosaveAborted, setEditorContent, expectNoteRoute } from './helpers/edit-program'
 import { ensureVaultLeftDrawerOpen, selectWorkspace } from './helpers/workspace-navigation'
 
 for (const config of [
@@ -113,18 +113,18 @@ for (const config of [
         }
 
         await line('file', shown).click()
-        await expect(page).toHaveURL(new RegExp('/vault/' + shown + '$'))
+        await expectNoteRoute(page, shown)
         // The toolbar only mounts once the selected document finishes loading.
         const viewMode = page.getByTestId('view-toggle')
         await expect(viewMode).toBeVisible()
         if (await viewMode.getAttribute('aria-label') === 'Switch to read') await viewMode.click()
         await expect(viewMode).toHaveAttribute('aria-label', 'Switch to edit')
         await page.getByRole('link', { name: 'Hidden link', exact: true }).click()
-        await expect(page).toHaveURL(new RegExp('/vault/' + nested + '$'))
+        await expectNoteRoute(page, nested)
         if (config.tablet) await ensureVaultLeftDrawerOpen(page)
         await line('file', shown).click()
         await page.getByRole('link', { name: 'Relative target', exact: true }).click()
-        await expect(page).toHaveURL(new RegExp('/vault/' + nested + '$'))
+        await expectNoteRoute(page, nested)
         await expect(page.getByRole('heading', { name: 'Nested inside assets' })).toBeVisible()
       } finally {
         await request.delete(`/api/folders/${project}?recursive=true`)

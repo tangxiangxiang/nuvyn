@@ -145,7 +145,7 @@ test('E2E-7 recovery beats the route: deep-linked document does not win', async 
 
   // Deep link straight to the document: the route opens a document tab,
   // and the recovery prompt appears on top of it. Recovery must win.
-  await page.goto(`/vault/${slug}`)
+  await page.goto(`/note/${slug}`)
   const dialog = await openRecoveryDialog(page)
   await dialog.getByRole('button', { name: 'Open Recovered Content' }).click()
   await expect(page.locator('.draft-recovery-pane')).toBeVisible({ timeout: 10000 })
