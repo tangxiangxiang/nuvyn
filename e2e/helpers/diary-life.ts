@@ -146,7 +146,7 @@ export async function setDiaryAccessLock(page: Page, enabled: boolean, password:
     await expect(dialog).toBeVisible()
     await dialog.locator('#diary-access-policy-password').fill(password)
     if (enabled) await dialog.locator('#diary-access-policy-confirm').fill(password)
-    await dialog.getByRole('button', { name: /^(确认|Confirm)$/ }).click()
+    await dialog.getByRole('button', { name: /^(确认|确定|Confirm)$/ }).click()
     await expect(policySwitch).toHaveAttribute('aria-checked', String(enabled))
   }
   await settings.getByRole('button', { name: /^(关闭|Close)$/ }).click()

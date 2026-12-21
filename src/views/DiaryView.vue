@@ -1186,18 +1186,20 @@ async function openDiaryRecordSearchIntent(intent: DiaryEventSearchOpenIntent | 
       if (!isCurrent()) return
       highlightKind = 'event'
       highlightId = current.id
-      targetDate = current.recurrence === 'none'
+      targetDate = intent.occurrenceDate ?? (current.recurrence === 'none'
         ? current.startDate
         : occursOn(current, today.value)
           ? today.value
-          : nextOccurrence(current, today.value)
+          : nextOccurrence(current, today.value))
       if (!targetDate) {
         toast.error('这条事件暂无可定位的发生日期。')
         consumeDiarySearchOpen(intent.id)
         return
       }
     } else if (intent.seriesId) {
-      const occurrence = (await diaryTasksApi.searchTarget(intent.seriesId, controller.signal)).occurrence
+      const occurrence = intent.occurrenceDate
+        ? (await diaryTasksApi.getOccurrence(intent.seriesId, intent.occurrenceDate, controller.signal)).occurrence
+        : (await diaryTasksApi.searchTarget(intent.seriesId, controller.signal)).occurrence
       if (!isCurrent()) return
       targetDate = occurrence.occurrenceDate
       highlightKind = 'task'

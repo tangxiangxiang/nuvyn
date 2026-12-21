@@ -3,7 +3,7 @@ import { expect, test } from './fixtures/auth'
 const DATABASE_NAME = 'nuvyn-draft-recovery'
 
 test.beforeEach(async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/vault')
   await page.evaluate(async (databaseName) => {
     await new Promise<void>((resolve, reject) => {
       const request = indexedDB.deleteDatabase(databaseName)

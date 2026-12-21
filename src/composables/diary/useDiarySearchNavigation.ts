@@ -12,6 +12,7 @@ export interface DiaryEventSearchOpenIntent {
   id: number
   kind: 'event'
   eventId: string
+  occurrenceDate?: string
   date: string | null
 }
 
@@ -20,6 +21,7 @@ export interface DiaryTaskSearchOpenIntent {
   kind: 'task'
   taskId?: string
   seriesId?: string
+  occurrenceDate?: string
   date: string | null
 }
 

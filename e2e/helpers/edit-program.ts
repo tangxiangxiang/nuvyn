@@ -294,7 +294,7 @@ export async function gotoVaultReady(page: Page) {
       && new URL(response.url()).pathname === '/api/posts',
     { timeout: VAULT_READY_TIMEOUT_MS },
   )
-  await page.goto('/')
+  await page.goto('/vault')
   const [tree, posts] = await Promise.all([treeResponse, postsResponse])
   expect(tree.ok(), `Vault tree request failed: ${tree.status()}`).toBe(true)
   expect(posts.ok(), `Vault posts request failed: ${posts.status()}`).toBe(true)

@@ -50,6 +50,45 @@ describe('Diary database API', () => {
     await fs.rm(tempRoot, { recursive: true, force: true })
   })
 
+  it('projects Home dates without a second Diary access boundary or private bodies', async () => {
+    const zone = 'Asia/Shanghai'
+    const window = '/home-activity?start=2026-11-16&end=2026-11-22'
+    const eventId = randomUUID()
+    const futureId = randomUUID()
+    const taskId = randomUUID()
+    const seriesId = randomUUID()
+    const save = (method: string, path: string, body: unknown) => request(method, path, body, true, zone)
+    vi.setSystemTime(new Date('2026-11-17T16:08:00Z')) // November 18 in Diary
+    expect((await save('PUT', '/days/2026-11-16', { moodId: null, entries: ['Private body'], expectedVersion: 0 })).status).toBe(200)
+    const oneOff = { title: 'Past event', description: 'Private description', emoji: '🎯', type: 'milestone', startDate: '2026-11-17', endDate: '2026-11-17', recurrence: 'none', allDay: true, startTime: null, endTime: null, isPrimary: false, showCountdown: false, expectedVersion: 0 }
+    expect((await save('PUT', `/events/${eventId}`, oneOff)).status).toBe(200)
+    expect((await save('PUT', `/events/${futureId}`, { ...oneOff, title: 'Future', startDate: '2026-11-19', endDate: '2026-11-19' })).status).toBe(200)
+    expect((await save('PUT', `/tasks/${taskId}`, { title: 'Late task', description: '', startDate: null, dueDate: '2026-11-02', dueTime: null, expectedVersion: 0 })).status).toBe(200)
+    expect((await save('POST', `/tasks/${taskId}/complete`, { expectedVersion: 1 })).status).toBe(200)
+    const recurring = { title: 'Recurring task', description: '', dueTime: null, recurrence: { frequency: 'daily', interval: 1, startDate: '2026-11-16', untilDate: null }, expectedVersion: 0 }
+    expect((await save('PUT', `/task-series/${seriesId}`, recurring)).status).toBe(200)
+    expect((await save('POST', `/task-series/${seriesId}/occurrences/2026-11-16/complete`, { expectedVersion: 0 })).status).toBe(200)
+    expect((await save('POST', `/task-series/${seriesId}/occurrences/2026-11-17/skip`, { expectedVersion: 0 })).status).toBe(200)
+    const response = await request('GET', window, undefined, true, zone)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+    const body = await response.json()
+    expect(body.items).toHaveLength(4)
+    expect(body.items).toEqual(expect.arrayContaining([
+      { kind: 'diary', date: '2026-11-16' },
+      { kind: 'event', date: '2026-11-17', title: 'Past event', eventId, occurredAt: null },
+      { kind: 'task', date: '2026-11-18', title: 'Late task', taskId, occurredAt: Date.now() },
+      { kind: 'task', date: '2026-11-18', title: 'Recurring task', seriesId, occurrenceDate: '2026-11-16', occurredAt: Date.now() },
+    ]))
+    const restored = await save('POST', `/tasks/${taskId}/reopen`, { expectedVersion: 2 })
+    expect(restored.status).toBe(200)
+    expect((await (await request('GET', window, undefined, true, zone)).json()).items).toHaveLength(3)
+    const locked = await request('GET', window, undefined, false, zone)
+    expect(locked.status).toBe(423)
+    expect(await locked.json()).toEqual({ code: 'diary-locked' })
+    expect((await request('GET', '/home-activity?start=2026-11-01&end=2026-11-22', undefined, true, zone)).status).toBe(400)
+  })
+
   it('opens an empty Diary day using native attachment directory permissions', async () => {
     const storage = new DiaryAttachmentStorage(db)
     await expect(fs.lstat(storage.directory)).rejects.toMatchObject({ code: 'ENOENT' })

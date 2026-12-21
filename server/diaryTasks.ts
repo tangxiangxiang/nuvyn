@@ -670,6 +670,41 @@ export function diaryTaskStore(db: Database, owner: number, operation: DiaryBody
       const row = readSeriesRow(id)
       return row ? searchTargetForSeries(row, today) : null
     },
+    *homeCompletions(startMs: number, endMs: number) {
+      operation.assertCurrent()
+      // The completion timestamp is encrypted. updated_at is only a lower
+      // bound for candidates; later edits must not change the completion day.
+      let inspected = 0
+      function inspect() {
+        operation.assertCurrent()
+        if (++inspected > 10_000) throw new DiaryTaskExpansionLimit()
+      }
+      const rows = db.prepare('SELECT * FROM diary_tasks WHERE owner_user_id = ? AND updated_at >= ?')
+        .iterate(owner, startMs) as Iterable<TaskRow>
+      for (const row of rows) {
+        inspect()
+        const item = task(row)
+        if (item.completedAt !== null && item.completedAt >= startMs && item.completedAt < endMs) {
+          yield { taskId: item.id, title: item.title, occurredAt: item.completedAt }
+        }
+      }
+      const occurrences = db.prepare(`SELECT * FROM diary_task_occurrences WHERE owner_user_id = ? AND updated_at >= ?`)
+        .iterate(owner, startMs) as Iterable<TaskOccurrenceRow>
+      const titles = new Map<string, string>()
+      for (const row of occurrences) {
+        inspect()
+        const { state } = occurrenceState(row, row.series_id, row.occurrence_date)
+        if (state.status !== 'completed' || state.completedAt === null || state.completedAt < startMs || state.completedAt >= endMs) continue
+        let title = titles.get(row.series_id)
+        if (title === undefined) {
+          const current = readSeriesRow(row.series_id)
+          if (!current) continue
+          title = series(current).title
+          titles.set(row.series_id, title)
+        }
+        yield { seriesId: row.series_id, occurrenceDate: row.occurrence_date, title, occurredAt: state.completedAt }
+      }
+    },
     *analysisTasks() {
       const rows = db.prepare('SELECT * FROM diary_tasks WHERE owner_user_id = ? ORDER BY id')
         .iterate(owner) as Iterable<TaskRow>

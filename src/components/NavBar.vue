@@ -160,7 +160,7 @@ const workspaceCards = computed(() => ([
 
 function onWorkspaceSelect(key: WorkspaceNavigationKey): void {
   workspacePickerOpen.value = false
-  if (key === activeWorkspaceKey.value) return
+  if (!isHome.value && key === activeWorkspaceKey.value) return
   if (key === 'board') {
     void router.push({ name: 'board' })
     return
@@ -323,7 +323,7 @@ function onScopeClick(scope: ScopeKey): void {
   }
   selectScope(scope)
   navigationSelectedScope.value = scope
-  if (isBoard.value) void router.push({ name: 'vault' })
+  if (isBoard.value || isHome.value) void router.push({ name: 'vault' })
 }
 
 async function toggleLedgerFinanceCalendar(): Promise<void> {
@@ -1074,8 +1074,8 @@ onBeforeUnmount(() => {
             :key="workspace.key"
             type="button"
             class="workspace-switcher-card"
-            :class="{ 'is-active': workspace.key === activeWorkspaceKey }"
-            :aria-current="workspace.key === activeWorkspaceKey ? 'page' : undefined"
+            :class="{ 'is-active': !isHome && workspace.key === activeWorkspaceKey }"
+            :aria-current="!isHome && workspace.key === activeWorkspaceKey ? 'page' : undefined"
             :data-workspace="workspace.key"
             :data-testid="`workspace-switcher-${workspace.key}`"
             @click="onWorkspaceSelect(workspace.key)"

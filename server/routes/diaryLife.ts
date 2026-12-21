@@ -1,4 +1,6 @@
 import { Hono, type Context } from 'hono'
+import { HOME_ACTIVITY_WINDOW_DAYS } from '../../shared/homeActivity.js'
+import { readDiaryHomeActivity } from '../diaryHomeActivity.js'
 import type { Database } from 'better-sqlite3'
 import { bodyLimit } from 'hono/body-limit'
 import { civilDate, dayDistance, parseDay, parseEvent, occursOn, nextOccurrence } from '../../shared/diaryLife.js'
@@ -123,6 +125,13 @@ routes.post('/events/search', async c => {
     return c.json(await store.searchEvents(query, limit, cursor, diaryToday(c.get('diaryTimeZone')), c.req.raw.signal))
   })
 })
+routes.get('/home-activity', c => guarded(c, (store, _db, tasks) => {
+  const { start, end } = c.req.query()
+  if (!civilDate(start) || !civilDate(end) || end < start || dayDistance(start, end) >= HOME_ACTIVITY_WINDOW_DAYS) {
+    return c.json({ code: 'invalid-diary-range' }, 400)
+  }
+  return c.json({ items: readDiaryHomeActivity(store, tasks, start, end, c.get('diaryTimeZone'), Date.now()) })
+}))
 routes.get('/days', c => guarded(c, store => {
   const { start, end } = c.req.query()
   if (!civilDate(start) || !civilDate(end) || end < start || dayDistance(start, end) > 62) return c.json({ code: 'invalid-diary-range' }, 400)

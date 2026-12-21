@@ -486,8 +486,8 @@ export function createLedgerAdjustment(body: LedgerAdjustmentCreateRequest, key:
   }, { createMutation: true })
 }
 
-export function getLedgerSettings(): Promise<LedgerSettingsDto | null> {
-  return request('/api/ledger/settings', {}, settingsOrNullResponse)
+export function getLedgerSettings(signal?: AbortSignal): Promise<LedgerSettingsDto | null> {
+  return request('/api/ledger/settings', { signal }, settingsOrNullResponse)
 }
 
 export function getLedgerAnalysisExport(): Promise<LedgerAnalysisExportDto> {

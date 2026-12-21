@@ -146,7 +146,7 @@ test('real owner setup boots Note and protects bootstrap credentials', async ({ 
   expect(JSON.stringify(browserStorage)).not.toContain('browser-owner-password-strong-123')
 })
 
-test('owner settings persist Ledger startup across login and the root route', async ({ page }, testInfo) => {
+test('owner settings persist Ledger startup while the authenticated root opens Home', async ({ page }, testInfo) => {
   await ensureAuthenticatedOwner(page, '/vault')
   let loginBody: Record<string, unknown> | null = null
   page.on('request', (request) => {
@@ -199,8 +199,8 @@ test('owner settings persist Ledger startup across login and the root route', as
   expect((await page.request.get('/api/tree')).status()).toBe(200)
 
   await page.goto('/')
-  await expect(page).toHaveURL(/\/ledger(?:$|[?#])/, { timeout: 15_000 })
-  await expect(page.getByTestId('ledger-onboarding')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByRole('heading', { name: /^(Home|首页)$/ })).toBeVisible()
+  await expect(page.getByTestId('ledger-onboarding')).toHaveCount(0)
 })
 
 test('explicit Note links take priority and unsafe redirects use the owner default', async ({ page }) => {
@@ -377,7 +377,7 @@ test('a second browser loses Standard Diary access after protection is enabled',
   }
 })
 
-test('Board default launches through login and the authenticated or unauthenticated root', async ({ page }) => {
+test('Board default launches after login while authenticated root opens Home', async ({ page }) => {
   await ensureAuthenticatedOwner(page, '/vault')
   await setDefaultWorkspace(page, /^(白板|Board)$/)
   await expect(page).toHaveURL(/\/vault(?:$|[?#])/)
@@ -386,7 +386,7 @@ test('Board default launches through login and the authenticated or unauthentica
   await expect(page).toHaveURL(/\/board(?:$|[?#])/, { timeout: 15_000 })
   await expect(page.getByTestId('board-home')).toBeVisible({ timeout: 15_000 })
   await page.goto('/')
-  await expect(page).toHaveURL(/\/board(?:$|[?#])/, { timeout: 15_000 })
+  await expect(page.getByRole('heading', { name: /^(Home|首页)$/ })).toBeVisible()
 
   await logoutFromWorkspace(page)
   await page.goto('/')
