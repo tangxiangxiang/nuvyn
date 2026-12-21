@@ -670,7 +670,7 @@ export function diaryTaskStore(db: Database, owner: number, operation: DiaryBody
       const row = readSeriesRow(id)
       return row ? searchTargetForSeries(row, today) : null
     },
-    *homeCompletions(startMs: number, endMs: number) {
+    *homeCompletions(startMs: number, endMs: number, includeTitles = true) {
       operation.assertCurrent()
       // The completion timestamp is encrypted. updated_at is only a lower
       // bound for candidates; later edits must not change the completion day.
@@ -685,17 +685,19 @@ export function diaryTaskStore(db: Database, owner: number, operation: DiaryBody
         inspect()
         const item = task(row)
         if (item.completedAt !== null && item.completedAt >= startMs && item.completedAt < endMs) {
-          yield { taskId: item.id, title: item.title, occurredAt: item.completedAt }
+          yield { taskId: item.id, title: includeTitles ? item.title : '', occurredAt: item.completedAt }
         }
       }
-      const occurrences = db.prepare(`SELECT * FROM diary_task_occurrences WHERE owner_user_id = ? AND updated_at >= ?`)
+      const occurrences = db.prepare(`SELECT o.* FROM diary_task_occurrences o
+        JOIN diary_task_series s ON s.owner_user_id = o.owner_user_id AND s.id = o.series_id
+        WHERE o.owner_user_id = ? AND o.updated_at >= ?`)
         .iterate(owner, startMs) as Iterable<TaskOccurrenceRow>
       const titles = new Map<string, string>()
       for (const row of occurrences) {
         inspect()
         const { state } = occurrenceState(row, row.series_id, row.occurrence_date)
         if (state.status !== 'completed' || state.completedAt === null || state.completedAt < startMs || state.completedAt >= endMs) continue
-        let title = titles.get(row.series_id)
+        let title = includeTitles ? titles.get(row.series_id) : ''
         if (title === undefined) {
           const current = readSeriesRow(row.series_id)
           if (!current) continue

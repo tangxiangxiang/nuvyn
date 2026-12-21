@@ -69,6 +69,24 @@ describe('Diary database API', () => {
     expect((await save('PUT', `/task-series/${seriesId}`, recurring)).status).toBe(200)
     expect((await save('POST', `/task-series/${seriesId}/occurrences/2026-11-16/complete`, { expectedVersion: 0 })).status).toBe(200)
     expect((await save('POST', `/task-series/${seriesId}/occurrences/2026-11-17/skip`, { expectedVersion: 0 })).status).toBe(200)
+    expect((await save('PUT', '/days/2026-11-15', { moodId: null, entries: [], expectedVersion: 0 })).status).toBe(400)
+    expect((await save('PUT', `/events/${randomUUID()}`, event)).status).toBe(200)
+    const annualPath = '/home-activity/year?year=2026'
+    const annual = await request('GET', annualPath, undefined, true, zone)
+    expect(annual.status).toBe(200)
+    expect(annual.headers.get('Cache-Control')).toBe('no-store')
+    expect(await annual.json()).toEqual({ today: '2026-11-18', days: [
+      { date: '2026-02-28', diary: 0, event: 1, task: 0 },
+      { date: '2026-11-16', diary: 1, event: 0, task: 0 },
+      { date: '2026-11-17', diary: 0, event: 1, task: 0 },
+      { date: '2026-11-18', diary: 0, event: 0, task: 2 },
+    ] })
+    const leap = await request('GET', '/home-activity/year?year=2024', undefined, true, zone)
+    expect((await leap.json()).days).toEqual([{ date: '2024-02-29', diary: 0, event: 1, task: 0 }])
+    const lockedAnnual = await request('GET', annualPath, undefined, false, zone)
+    expect(lockedAnnual.status).toBe(423)
+    expect(await lockedAnnual.json()).toEqual({ code: 'diary-locked' })
+    expect((await request('GET', '/home-activity/year?year=2027', undefined, true, zone)).status).toBe(400)
     const response = await request('GET', window, undefined, true, zone)
     expect(response.status).toBe(200)
     expect(response.headers.get('Cache-Control')).toBe('no-store')

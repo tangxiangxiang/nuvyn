@@ -20,7 +20,8 @@ import { getCurrentLedgerBudget, getLedgerSettings } from '../features/ledger/ap
 import { formatLedgerMoney, formatLedgerSignedMoney } from '../features/ledger/money'
 import { eventEmojiSource } from '../features/diary/eventEmoji'
 import { PARTY_POPPER_ASSET } from '../features/diary/deadlineReminderAssets'
-import LedgerBudgetSummary from '../components/ledger/LedgerBudgetSummary.vue'
+import HomeBudgetRing from '../features/home/HomeBudgetRing.vue'
+import HomeActivityCalendar from '../features/home/HomeActivityCalendar.vue'
 import HomeProjects from '../features/projects/HomeProjects.vue'
 import HomeCat from '../features/home/HomeCat.vue'
 import { readHomeRecent } from '../features/home/recent'
@@ -74,8 +75,14 @@ let diaryRequest: AbortController | undefined
 let upcomingRequest: AbortController | undefined
 let recentRequest: AbortController | undefined
 let mounted = false
+let timelineJump: AbortController | undefined
+const timeline = ref<HTMLElement>()
+const jumpFailed = ref(false)
 
 function clearDiary(): void {
+  timelineJump?.abort()
+  timelineJump = undefined
+  jumpFailed.value = false
   diaryRequest?.abort()
   diaryRequest = undefined
   privateRows.value = []
@@ -176,6 +183,45 @@ async function loadWindow(): Promise<void> {
   }
   if (!failed.value) nextEnd = addDays(window.start, -1)
   loading.value = false
+}
+
+/** A heatmap jump requests at most one civil day; it never advances the
+ * history cursor or fetches intermediate pages. */
+async function locateTimelineDate(date: string): Promise<void> {
+  if (!mounted || !diaryUnlocked.value || auth.state.value !== 'authenticated') return
+  timelineJump?.abort()
+  const active = new AbortController()
+  const epoch = diary?.session.epoch.value
+  timelineJump = active
+  jumpFailed.value = false
+  const current = () => timelineJump === active && !active.signal.aborted && diaryUnlocked.value
+    && diary?.session.epoch.value === epoch && auth.state.value === 'authenticated'
+  function focusDay() {
+    const row = timeline.value?.querySelector<HTMLElement>(`[data-date="${date}"] h3`)
+    if (!row) return false
+    row.focus({ preventScroll: true })
+    row.scrollIntoView({ block: 'center', behavior: 'instant' })
+    return true
+  }
+
+  try {
+    // Restore only the filters needed for the selected date's protected records.
+    const result = privateRows.value.some(row => row.date === date)
+      ? { items: privateRows.value.filter(row => row.date === date) }
+      : await diaryLifeApi.homeActivity(date, date, active.signal)
+    if (!current()) return
+    if (!result.items.length) throw new Error('The selected day no longer has activity')
+    filters.value = [...new Set([...filters.value, ...result.items.map(row => row.kind)])]
+    privateRows.value = [...privateRows.value.filter(row => row.date !== date), ...result.items]
+    await nextTick()
+    if (current() && !focusDay()) jumpFailed.value = true
+  } catch (error) {
+    if (current() && (!(error instanceof DiaryLifeApiError) || error.status !== 423)) jumpFailed.value = true
+  }
+  if (current() && jumpFailed.value) {
+    await nextTick()
+    if (current()) timeline.value?.querySelector<HTMLElement>('[role="status"]')?.focus()
+  }
 }
 
 async function loadBudget(): Promise<void> {
@@ -294,6 +340,7 @@ function openDiary(row: DiaryHomeActivity): void {
     </header>
 
     <HomeProjects />
+    <HomeActivityCalendar :today="today" @locate="locateTimelineDate" />
 
     <div class="home-overview">
       <section class="home-panel" aria-labelledby="home-upcoming-title">
@@ -352,10 +399,10 @@ function openDiary(row: DiaryHomeActivity): void {
           </RouterLink>
         </div>
       </header>
-      <LedgerBudgetSummary :budget="budget" />
+      <HomeBudgetRing :budget="budget" />
     </section>
 
-    <section class="home-panel home-timeline" aria-labelledby="home-timeline-title">
+    <section ref="timeline" class="home-panel home-timeline" aria-labelledby="home-timeline-title">
       <header class="home-panel-heading">
         <h2 id="home-timeline-title">
           {{ t('home.timeline') }}<small v-if="locale === 'zh'" aria-hidden="true">TIMELINE</small>
@@ -376,6 +423,7 @@ function openDiary(row: DiaryHomeActivity): void {
       </header>
 
       <div class="home-timeline-viewport" :aria-busy="loading">
+        <p v-if="jumpFailed" role="status" tabindex="-1" class="home-state">{{ t('home.load_error') }}</p>
         <NButton v-if="locked" text size="small" @click="diary?.requestAccess()">{{ t('home.unlock_timeline') }}</NButton>
         <p v-else-if="!days.length && !loading && !failed" class="home-state">{{ t('home.empty') }}</p>
         <div v-for="(day, index) in days" :key="day.date" class="home-day" :data-date="day.date">
@@ -384,7 +432,7 @@ function openDiary(row: DiaryHomeActivity): void {
             class="home-month-divider"
           >{{ day.date.slice(0, 7).replace('-', '.') }}</div>
           <div class="home-day-columns">
-            <h3>
+            <h3 tabindex="-1">
               <time :datetime="day.date" :aria-label="dayLabel(day.date)">
                 <strong>{{ day.date.slice(-2) }}</strong>
                 <span>{{ weekday(day.date) }}</span>

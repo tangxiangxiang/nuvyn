@@ -251,6 +251,21 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     await expect(page.getByText(title, { exact: true })).toBeVisible()
     await expect(entry.locator('img')).toHaveAttribute('src', '/emoji/event-goal.svg')
 
+    const activity = page.getByRole('region', { name: '年度活动', exact: true })
+    const oldCell = activity.locator(`[data-activity-date="${earlier}"]`)
+    if (earlier.slice(0, 4) !== Temporal.Now.plainDateISO('Asia/Shanghai').toString().slice(0, 4)) {
+      await activity.getByRole('button', { name: '上一年' }).click()
+    }
+    await expect(oldCell).toHaveAttribute('data-level', '1')
+    await oldCell.hover()
+    await expect(activity.getByRole('tooltip')).toContainText('日记 0 · 日程 1 · 完成待办 0')
+    const datedResponse = page.waitForResponse(r => r.url().includes(`/home-activity?start=${earlier}&end=${earlier}`))
+    await oldCell.click()
+    expect((await datedResponse).status()).toBe(200)
+    await expect(timeline.locator(`[data-date="${earlier}"] h3`)).toBeFocused()
+    await expect(timeline.getByRole('button', { name: olderTitle, exact: true })).toBeVisible()
+    await expect(activity.locator('button.activity-cell[tabindex="0"]')).toHaveCount(1)
+
     await timeline.getByRole('button', { name: '查看更早' }).click()
     await expect(timeline.getByRole('button', { name: olderTitle, exact: true })).toBeVisible()
     await expect(day.getByRole('button', { name: title, exact: true })).toHaveCount(1)
@@ -288,6 +303,9 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     await page.getByTestId('account-lock-diary').click()
     await expect(unlock).toBeVisible()
     await expect(upcoming.getByText(futureTitle)).toHaveCount(0)
+    await expect(activity.getByRole('button', { name: '解锁年度活动' })).toBeVisible()
+    await expect(activity.locator('.activity-cell:not([data-level="0"])')).toHaveCount(0)
+    await expect(activity.locator('button[aria-label*="完成待办"]')).toHaveCount(0)
     const upcomingLocked = await request.get('/api/diary/life/home-upcoming')
     expect(upcomingLocked.status()).toBe(423)
     expect(await upcomingLocked.json()).toEqual({ code: 'diary-locked' })
@@ -300,14 +318,15 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     expect(await locked.json()).toEqual({ code: 'diary-locked' })
 
     // Hold a successful authorized response across a lock. It must not
-    // repopulate Upcoming after its session has been retired.
+    // repopulate Upcoming or the heatmap after its session has been retired.
     let release!: () => void
     let captured!: () => void
     const gate = new Promise<void>(resolve => { release = resolve })
+    let capturedCount = 0
     const fetched = new Promise<void>(resolve => { captured = resolve })
-    await page.route('**/api/diary/life/home-upcoming', async route => {
+    await page.route(/\/api\/diary\/life\/(home-upcoming|home-activity\/year\?year=\d{4})$/, async route => {
       const response = await route.fetch()
-      captured()
+      if (++capturedCount === 2) captured()
       await gate
       await route.fulfill({ response }).catch(() => {})
     })
@@ -325,6 +344,7 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
       await page.unrouteAll({ behavior: 'wait' })
     }
     await expect(upcoming.getByText(futureTitle)).toHaveCount(0)
+    await expect(activity.locator('.activity-cell:not([data-level="0"])')).toHaveCount(0)
   } finally {
     await setBudget(null)
     for (const id of projectIds) await request.delete('/api/projects/' + id)

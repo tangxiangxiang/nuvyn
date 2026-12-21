@@ -17,3 +17,6 @@ export type HomeUpcomingItem = {
 )
 
 export type HomeRecentItem = { kind: 'note' | 'board'; id: string; title: string; openedAt: number }
+
+export type HomeActivityDay = { date: string; diary: number; event: number; task: number }
+export type HomeActivityYear = { today: string; days: HomeActivityDay[] }
