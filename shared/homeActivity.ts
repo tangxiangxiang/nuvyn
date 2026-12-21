@@ -12,7 +12,7 @@ export type HomeUpcomingItem = {
   date: string
   title: string
 } & (
-  | { kind: 'event'; id: string; occurrenceDate: string }
+  | { kind: 'event'; id: string; occurrenceDate: string; emoji: string }
   | { kind: 'task'; id: string; occurrenceDate?: string }
 )
 

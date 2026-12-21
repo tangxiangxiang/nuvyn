@@ -10,7 +10,7 @@ import { subscribeDiaryTeardown } from '../../composables/diary/useDiaryAccessSe
 import { useI18n } from '../../composables/useI18n'
 import { eventEmojiSource } from '../diary/eventEmoji'
 import { PARTY_POPPER_ASSET } from '../diary/deadlineReminderAssets'
-import { formatLedgerMoney, formatLedgerSignedMoney } from '../ledger/money'
+import { formatLedgerCompactMoney, formatLedgerMoney, formatLedgerSignedMoney } from '../ledger/money'
 import { homeActivityKey, type HomeLedgerActivity } from './activity'
 import {
   dayPosition, positionDay, rangeMonths, timelineDate, timelineDay, timelineFirstDay,
@@ -27,7 +27,7 @@ const language = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
 const kinds = ['diary', 'event', 'task', 'ledger'] as const
 const filters = ref<string[]>([...kinds])
 const scroller = ref<HTMLElement>()
-const heading = ref<HTMLElement>()
+const dragging = ref(false)
 const focus = ref<number>()
 const scale = ref<TimelineScale>('week')
 const today = computed(() => timelineDay(props.today))
@@ -51,7 +51,9 @@ function viewportRange(previous: TimelineRange | undefined, buffer = 0) {
 }
 const visible = computed<TimelineRange>(previous => viewportRange(previous))
 const buffered = computed<TimelineRange>(previous => viewportRange(previous, scale.value === 'month' ? 35 : 5))
-const { agenda, finance, failed, unlocked, retry } = useTimelineRecords(buffered, diary, ledgerToday)
+// Keep the loaded records during a mouse drag. Only its final viewport can request another window.
+const dataRange = computed<TimelineRange>(previous => dragging.value && previous ? previous : buffered.value)
+const { agenda, finance, failed, unlocked, retry } = useTimelineRecords(dataRange, diary, ledgerToday)
 const accessKinds = computed(() => unlocked.value ? kinds : ['ledger'] as const)
 const railWidth = computed(() => Math.max(width.value, x(end.value) + timelinePadding))
 const recentre = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -68,19 +70,19 @@ const agendaByDay = computed(() => {
 })
 const financeByDay = computed(() => new Map(filters.value.includes('ledger') ? finance.value.map(row => [row.date, row]) : []))
 const ticks = computed(() => {
-  const result: { day: number; date: string; label: string }[] = []
+  const result: { day: number; date: string; label: string; major: boolean }[] = []
   if (scale.value === 'month') {
     for (const month of rangeMonths(buffered.value.first, buffered.value.last)) {
       const date = `${month}-01`
       const day = timelineDay(date)
       if (day < buffered.value.first) continue
-      result.push({ day, date, label: Temporal.PlainDate.from(date).toLocaleString(language.value, { month: 'short' }) })
+      result.push({ day, date, major: true, label: Temporal.PlainDate.from(date).toLocaleString(language.value, { month: 'short' }) })
     }
   } else {
     for (let day = buffered.value.first; day <= buffered.value.last; day++) {
       const date = timelineDate(day)
-      const month: boolean = date.endsWith('-01')
-      result.push({ day, date, label: month ? date.slice(5).replace('-', '/') : date.slice(-2) })
+      const month = date.endsWith('-01')
+      result.push({ day, date, major: month || Temporal.PlainDate.from(date).dayOfWeek === 1, label: month ? date.slice(5).replace('-', '/') : date.slice(-2) })
     }
   }
   return result
@@ -135,15 +137,15 @@ function amounts(row: HomeLedgerActivity) {
   return financeKinds.flatMap(kind => {
     const minor = row[`${kind}Minor`]
     if (!minor) return []
-    return [{
-      kind,
-      label: t(`home.${kind}`),
-      value: kind === 'repayment' ? formatLedgerMoney(minor, row.currency, language.value)
-        : formatLedgerSignedMoney(kind === 'expense' ? -minor : minor, row.currency, language.value).replace(/^-/, '−'),
-    }]
+    const signed = kind === 'expense' ? -minor : minor
+    const value = kind === 'repayment' ? formatLedgerMoney(minor, row.currency, language.value)
+      : formatLedgerSignedMoney(signed, row.currency, language.value).replace(/^-/, '−')
+    const display = scale.value === 'day' || value.length <= 9 ? value
+      : (kind === 'income' ? '+' : '') + formatLedgerCompactMoney(signed, row.currency).replace(/^-/, '−')
+    return [{ kind, label: t(`home.${kind}`), value, display }]
   })
 }
-function showAmount(value: string) { return scale.value === 'day' || value.length <= 8 }
+
 function financeLabel(row: HomeLedgerActivity) {
   return [t('home.ledger'), ...amounts(row).map(item => `${item.label} ${item.value}`), dateLabel(row.date)].join(' · ')
 }
@@ -154,7 +156,6 @@ let settle: ReturnType<typeof setTimeout> | undefined
 let observer: ResizeObserver | undefined
 let moveId = 0
 let drag: { id: number; x: number; left: number; active: boolean } | undefined
-const dragging = ref(false)
 let ignoreClick = false
 let manualScroll = false
 let viewAnchor: number | undefined
@@ -223,7 +224,7 @@ async function locate(date: string) {
   await place(requested, width.value / 2)
   if (focus.value !== requested) return
   const target = scroller.value?.querySelector<HTMLElement>(`[data-tick="${date}"]`)
-  const focusTarget = target ?? heading.value
+  const focusTarget = target ?? scroller.value
   focusTarget?.focus({ preventScroll: true })
   scroller.value?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: recentre() ? 'instant' : 'smooth' })
 }
@@ -254,7 +255,7 @@ function goToday() {
 }
 
 function pointerDown(event: PointerEvent) {
-  if (event.pointerType !== 'mouse' || event.button !== 0 || (event.target as Element).closest('button, a')) return
+  if (event.pointerType !== 'mouse' || event.button !== 0 || !event.isPrimary) return
   ignoreClick = false
   const view = scroller.value
   if (view) drag = { id: event.pointerId, x: event.clientX, left: view.scrollLeft, active: false }
@@ -266,6 +267,7 @@ function pointerMove(event: PointerEvent) {
   if (!drag.active && Math.abs(delta) < 6) return
   if (!drag.active) {
     drag.active = true
+    ++moveId
     manualScroll = true
     view.setPointerCapture(event.pointerId)
     dragging.value = true
@@ -277,14 +279,17 @@ function pointerEnd(event: PointerEvent) {
   if (!drag || event.pointerId !== drag.id) return
   ignoreClick = drag.active
   drag = undefined
+  if (scroller.value) left.value = scroller.value.scrollLeft
   dragging.value = false
   if (scroller.value?.hasPointerCapture(event.pointerId)) scroller.value.releasePointerCapture(event.pointerId)
   if (ignoreClick) onScroll()
 }
-function registerWheel() { manualScroll = true }
+function registerWheel(event: WheelEvent) {
+  if (!event.ctrlKey && (event.deltaX || event.shiftKey && event.deltaY)) manualScroll = true
+}
 function forgetUncapturedDrag() { if (drag && !drag.active) drag = undefined }
 function clickCapture(event: MouseEvent) {
-  if (!ignoreClick) return
+  if (!ignoreClick || !event.detail) return
   ignoreClick = false
   event.preventDefault()
   event.stopPropagation()
@@ -307,7 +312,8 @@ function resize() {
   if (!view) return
   const oldWidth = width.value
   if (view.clientWidth === oldWidth || !view.clientWidth) return
-  const anchor = focus.value ?? viewAnchor ?? today.value
+  const anchor = focus.value !== undefined && focus.value >= visible.value.first && focus.value <= visible.value.last
+    ? focus.value : viewAnchor ?? today.value
   width.value = view.clientWidth
   if (!oldWidth || pinnedToToday) goToday()
   else void place(anchor, width.value / 2)
@@ -336,7 +342,7 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="home-panel timeline-panel" aria-labelledby="home-timeline-title" :data-scale="scale">
-    <header ref="heading" class="home-panel-heading" tabindex="-1">
+    <header class="home-panel-heading">
       <h2 id="home-timeline-title">{{ t('home.timeline') }}<small v-if="locale === 'zh'" aria-hidden="true">TIMELINE</small></h2>
       <div class="timeline-actions">
         <span class="timeline-range" :title="monthRange">{{ monthRange }}</span>
@@ -363,11 +369,15 @@ onBeforeUnmount(() => {
       @click.capture="clickCapture" @wheel.passive="registerWheel" @keydown.self="keydown" @pointerdown.capture="ignoreClick = false">
       <div class="timeline-rail" :style="{ width: railWidth + 'px', '--day-width': timelineScale[scale] + 'px' }">
         <div class="timeline-axis" aria-hidden="true" />
-        <div v-if="today >= buffered.first && today <= buffered.last" class="timeline-today" :style="{ left: x(today) + 'px' }" aria-hidden="true" />
+        <div v-if="today >= buffered.first && today <= buffered.last" class="timeline-today" :style="{ left: x(today) + 'px' }" aria-hidden="true">
+          <span>{{ t('home.today') }}</span>
+        </div>
         <div v-if="focus !== undefined && focus >= buffered.first && focus <= buffered.last" class="timeline-selection"
-          :data-selected-date="timelineDate(focus)" :style="{ left: x(focus) + 'px' }" aria-hidden="true" />
+          :data-selected-date="timelineDate(focus)" :style="{ left: x(focus) + 'px' }" aria-hidden="true">
+          <span v-if="scale === 'month'">{{ timelineDate(focus).slice(5).replace('-', '/') }}</span>
+        </div>
         <button v-for="tick in ticks" :key="tick.date" type="button" class="timeline-tick"
-          :style="{ left: x(tick.day) + 'px' }" :data-tick="tick.date" tabindex="-1"
+          :style="{ left: x(tick.day) + 'px' }" :data-tick="tick.date" :data-major="tick.major" tabindex="-1"
           :aria-label="dateLabel(tick.date)" :aria-current="tick.day === today ? 'date' : undefined" :aria-pressed="tick.day === focus"
           @click="select(tick.day)" @keydown="keydown">{{ tick.label }}</button>
         <template v-for="day in daily" :key="day.date">
@@ -402,7 +412,7 @@ onBeforeUnmount(() => {
               <RouterLink :data-finance-date="day.date" class="timeline-finance" :style="{ left: x(day.day) + 'px' }"
                 :to="{ name: 'ledger-transactions', query: { from: day.date, to: day.date } }" :aria-label="financeLabel(day.finance)">
                 <span v-for="item in amounts(day.finance)" :key="item.kind" :class="`is-${item.kind}`">
-                  {{ showAmount(item.value) ? item.value : '●' }}
+                  {{ item.display }}
                 </span>
               </RouterLink>
             </template>
@@ -429,37 +439,50 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.timeline-panel { min-height: 225px; }
 .timeline-actions, .timeline-scales { display: flex; align-items: center; gap: 8px; }
 .timeline-actions { flex-wrap: wrap; justify-content: end; font-size: .75rem; color: var(--text); font-variant-numeric: tabular-nums; }
 .timeline-range { white-space: nowrap; }
-.timeline-scales { gap: 2px; padding: 2px; border: 1px solid var(--home-panel-border); border-radius: 6px; }
+.timeline-scales { gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 6px; }
 .timeline-scales button { min-width: 27px; height: 22px; padding: 0 4px; border: 0; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
 .timeline-scales button[aria-pressed='true'] { background: var(--home-hover); color: var(--text-h); font-weight: 650; }
 .timeline-filters { display: grid; gap: 5px; }
 .timeline-scroll { min-width: 0; max-width: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overflow-anchor: none; cursor: grab; user-select: none; }
 .timeline-scroll::-webkit-scrollbar { display: none; }
 .timeline-scroll.is-dragging { cursor: grabbing; }
-.timeline-rail { position: relative; height: 172px; --axis: 77px; }
+.timeline-rail { position: relative; height: 150px; --axis: 59px; }
 .timeline-axis { position: absolute; inset: var(--axis) 0 auto; height: 1px; background: var(--border); }
-.timeline-today, .timeline-selection { position: absolute; top: 3px; bottom: 4px; width: 1px; background: var(--border); pointer-events: none; }
-.timeline-selection { width: 30px; transform: translateX(-50%); border-radius: 5px; background: var(--home-hover); }
+.timeline-today, .timeline-selection {
+  position: absolute; inset-block: 0 3px; width: 1px; background: var(--border); pointer-events: none;
+}
+.timeline-today span, .timeline-selection span {
+  position: absolute; left: 0; transform: translateX(-50%); padding-inline: 4px;
+  background: var(--home-panel-surface); color: var(--text-h); font-size: .67rem;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.timeline-selection { inset-block: 19px 3px; width: 28px; transform: translateX(-50%); border-radius: 5px; background: var(--home-hover); }
+.timeline-selection span { left: 50%; }
+[data-scale='month'] .timeline-selection { width: 1px; background: var(--text); }
+[data-scale='month'] .timeline-selection span { top: -7px; line-height: 1; }
 .timeline-tick { position: absolute; top: calc(var(--axis) + 1px); transform: translateX(-50%); height: 26px; padding: 4px 5px 0; border: 0; background: transparent; color: var(--text); font-variant-numeric: tabular-nums; font-size: .72rem; cursor: pointer; }
-.timeline-tick::before { content: ''; position: absolute; inset: 0 auto auto 50%; height: 4px; width: 1px; background: var(--border); }
+.timeline-tick::before { content: ''; position: absolute; inset: 0 auto auto 50%; height: 3px; width: 1px; background: var(--border); }
+.timeline-tick[data-major='true']::before { height: 6px; background: var(--text-muted); }
+.timeline-tick[data-major='true'] { color: var(--text-h); }
 .timeline-tick[aria-current='date'], .timeline-tick[aria-pressed='true'] { color: var(--text-h); font-weight: 700; }
 .timeline-node { position: absolute; top: var(--axis); transform: translate(-50%, -40%); width: 5px; height: 5px; border-radius: 50%; background: var(--text); pointer-events: none; }
 .timeline-agenda, .timeline-finance, .timeline-month-node { position: absolute; transform: translateX(-50%); }
-.timeline-agenda { top: 35px; display: flex; gap: 2px; align-items: center; justify-content: center; }
+.timeline-agenda { top: calc(var(--axis) - 35px); display: flex; gap: 2px; align-items: center; justify-content: center; }
 .timeline-icon, .timeline-month-node {
   display: inline-grid; place-items: center; box-sizing: border-box; min-width: 28px; height: 28px; padding: 0 3px; border: 0;
   border-radius: 5px; color: var(--text-h); background: transparent; cursor: pointer;
 }
 .timeline-icon:hover, .timeline-month-node:hover, .timeline-finance:hover { background: var(--home-hover); }
 .timeline-overflow { color: var(--text); font-size: .73rem; }
-.timeline-finance { top: 106px; display: grid; justify-items: center; gap: 2px; text-decoration: none; font-size: .72rem; border-radius: 5px; padding: 3px; font-variant-numeric: tabular-nums; min-width: 27px; max-width: calc(var(--day-width) - 6px); overflow-wrap: anywhere; }
+.timeline-finance { top: calc(var(--axis) + 28px); display: grid; justify-items: center; gap: 2px; text-decoration: none; font-size: .72rem; border-radius: 5px; padding: 3px; font-variant-numeric: tabular-nums; min-width: 27px; max-width: calc(var(--day-width) - 6px); white-space: nowrap; }
+.timeline-finance span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .is-income { color: var(--ledger-income); } .is-expense { color: var(--ledger-expense); } .is-repayment { color: var(--ledger-repayment); }
-.month-agenda { top: 35px; } .month-finance { top: 106px; color: var(--text); font-size: .65rem; }
-.timeline-status { display: flex; min-height: 20px; gap: 8px; align-items: center; color: var(--text); font-size: .78rem; }
+.month-agenda { top: calc(var(--axis) - 35px); } .month-finance { top: calc(var(--axis) + 28px); color: var(--text); font-size: .65rem; }
+.timeline-status:empty { display: none; }
+.timeline-status { display: flex; gap: 8px; align-items: center; color: var(--text); font-size: .78rem; }
 .timeline-day-list { list-style: none; max-height: 220px; max-width: min(320px, 75vw); overflow-y: auto; scrollbar-width: none; padding: 0; margin: 0; }
 .timeline-day-list li + li { margin-top: 5px; }
 .timeline-day-list :deep(button) { max-width: 100%; height: auto; white-space: normal; text-align: start; }

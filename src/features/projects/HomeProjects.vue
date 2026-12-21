@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue'
 import { NButton, NIcon, NTooltip } from 'naive-ui'
-import { ArrowUpRight, ChevronRight, Folder, Plus } from '@vicons/tabler'
+import { ArrowUpRight, Folder, Plus } from '@vicons/tabler'
 import { RouterLink } from 'vue-router'
 import type { Project } from '../../../shared/projects'
 import { useI18n } from '../../composables/useI18n'
@@ -57,7 +57,6 @@ onBeforeUnmount(() => request.abort())
             <strong>{{ project.name }}</strong>
             <small v-if="project.description">{{ project.description }}</small>
           </span>
-          <NIcon :component="ChevronRight" :size="15" aria-hidden="true" />
         </RouterLink>
       </li>
     </ul>
@@ -65,49 +64,34 @@ onBeforeUnmount(() => request.abort())
 </template>
 
 <style scoped>
-.home-page .home-projects { padding-block: 9px; }
 .home-projects:not(:has(ul)) header { margin-bottom: 0; }
 .home-projects h2 { white-space: nowrap; }
 .home-project-actions { display: flex; gap: 8px; }
 .home-project-actions :deep(a) { min-width: 28px; min-height: 28px; justify-content: center; color: var(--text-muted); }
 .home-project-cards {
   display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(130px, max-content);
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
   gap: 8px;
   margin: 0;
-  padding: 2px;
+  padding: 0;
   list-style: none;
-  overflow-x: auto;
-  scrollbar-width: none;
-  scroll-snap-type: x proximity;
-  overscroll-behavior-inline: contain;
 }
-.home-project-cards::-webkit-scrollbar { display: none; }
-.home-project-cards li { min-width: 0; max-width: 245px; scroll-snap-align: start; }
+.home-project-cards li { min-width: 0; }
 .home-project-cards a {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 10px;
-  min-height: 40px;
-  padding: 4px 10px;
+  height: 46px;
+  padding: 5px 9px;
   box-sizing: border-box;
-  border: 1px solid var(--home-divider);
   border-radius: 8px;
   color: var(--text-muted);
   text-decoration: none;
 }
-.home-project-cards a:hover { background: var(--home-hover); border-color: var(--home-panel-border); }
+.home-project-cards a:hover { background: var(--home-hover); }
 .home-project-text { display: grid; min-width: 0; line-height: 1.45; }
 .home-project-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-project-text strong { color: var(--text-h); font-size: .87rem; font-weight: 650; }
 .home-project-text small { font-size: .75rem; }
-@media (min-width: 701px) {
-  .home-projects { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 14px; }
-  .home-page .home-projects > header { display: contents; }
-  .home-projects h2 { grid-column: 1; grid-row: 1; }
-  .home-project-actions { grid-column: 3; grid-row: 1; }
-  .home-project-cards { grid-column: 2; grid-row: 1; }
-}
 </style>

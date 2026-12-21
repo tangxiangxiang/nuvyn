@@ -23,6 +23,7 @@ const currentYear = computed(() => Number(props.today.slice(0, 4)))
 const year = ref(currentYear.value)
 const today = computed(() => result.value?.today ?? props.today)
 const focusDate = ref(props.today)
+const selectedDate = ref<string>()
 const result = shallowRef<HomeActivityYear | null>(null)
 const totals = computed(() => new Map((unlocked.value ? result.value?.days : undefined)?.map(day => [day.date, day])))
 const calendar = computed(() => activityCalendar(year.value))
@@ -62,7 +63,9 @@ async function load() {
 }
 
 const stopTeardown = subscribeDiaryTeardown(clear)
-watch([year, unlocked, () => diary?.session.epoch.value, () => auth.state.value], load, { flush: 'sync' })
+// Unlock and its epoch publish together. Coalesce them into one fetch;
+// the teardown above still clears protected data synchronously.
+watch([year, unlocked, () => diary?.session.epoch.value, () => auth.state.value], load)
 watch(currentYear, (value, previous) => { if (year.value === previous) changeYear(value) })
 onMounted(load)
 onBeforeUnmount(() => { stopTeardown(); clear() })
@@ -75,6 +78,10 @@ const dateLabels = computed(() => {
   const format = new Intl.DateTimeFormat(language.value, { timeZone: 'UTC', dateStyle: 'full' })
   return new Map(calendar.value.rows.flatMap(row => row.flatMap(date =>
     date ? [[date, format.format(new Date(`${date}T00:00:00Z`))] as const] : [])))
+})
+const weekdays = computed(() => {
+  const format = new Intl.DateTimeFormat(language.value, { weekday: 'short', timeZone: 'UTC' })
+  return calendar.value.rows.map((_, index) => format.format(Date.UTC(2021, 0, 4 + index)))
 })
 const dateLabel = (date: string) => dateLabels.value.get(date) ?? date
 
@@ -125,8 +132,10 @@ async function keydown(event: KeyboardEvent, date: string) {
 }
 
 function activate(event: MouseEvent, date: string) {
+  if (date > today.value) return
+  selectedDate.value = date
   show(event, date)
-  if (date <= today.value) emit('locate', date)
+  emit('locate', date)
 }
 </script>
 
@@ -147,14 +156,17 @@ function activate(event: MouseEvent, date: string) {
     <div ref="scroller" class="activity-scroll" @scroll="hide">
       <div class="activity-calendar" :style="{ '--weeks': calendar.weeks }">
         <div class="activity-track activity-months" aria-hidden="true">
+          <span aria-hidden="true"></span>
           <span v-for="month in calendar.months" :key="month.date" :data-month="month.date.slice(5, 7)"
-            :style="{ gridColumn: month.column }">{{ monthLabel(month.date) }}</span>
+            :style="{ gridColumn: month.column + 1 }">{{ monthLabel(month.date) }}</span>
         </div>
         <div role="grid" :aria-label="`${t('home.activity')} ${year}`" class="activity-grid">
           <div v-for="(row, index) in calendar.rows" :key="index" class="activity-track" role="row">
+            <span class="activity-weekday" role="rowheader">{{ weekdays[index] }}</span>
             <div v-for="(date, column) in row" :key="column" role="gridcell" :aria-hidden="!date || undefined">
               <button v-if="date" type="button" class="activity-cell" :data-activity-date="date"
                 :data-level="activityLevel(count(date))" :data-future="date > today"
+                :aria-disabled="date > today || undefined" :aria-pressed="date === selectedDate"
                 :tabindex="date === focusDate ? 0 : -1" :aria-current="date === today ? 'date' : undefined"
                 :aria-label="[dateLabel(date), detail(date)].filter(Boolean).join(' · ')"
                 @focus="focusDate = date; show($event, date)" @blur="hide"
@@ -182,22 +194,25 @@ function activate(event: MouseEvent, date: string) {
 .activity-years button { width: 25px; height: 28px; }
 .activity-scroll { overflow-x: auto; scrollbar-width: none; }
 .activity-scroll::-webkit-scrollbar { display: none; }
-.activity-calendar { min-width: calc(var(--weeks) * 9px); }
-.activity-track { display: grid; grid-template-columns: repeat(var(--weeks), minmax(0, 1fr)); gap: 3px; }
-.activity-months { height: 21px; color: var(--text); font-size: .68rem; white-space: nowrap; }
+.activity-calendar { min-width: calc(var(--weeks) * 9px + 34px); }
+.activity-track { display: grid; grid-template-columns: 31px repeat(var(--weeks), minmax(0, 1fr)); align-items: center; gap: 3px; }
+.activity-months, .activity-weekday { color: var(--text-muted); font-size: .7rem; white-space: nowrap; }
+.activity-months { align-items: start; height: 22px; }
+.activity-weekday { align-self: center; }
 .activity-grid { display: grid; gap: 3px; padding-bottom: 2px; }
 .activity-cell {
   display: block; box-sizing: border-box; width: 100%; aspect-ratio: 1; padding: 0; border: 1px solid transparent;
-  border-radius: 2px; background: color-mix(in srgb, var(--text) 13%, var(--home-panel-surface));
+  border-radius: 3px; background: color-mix(in srgb, var(--text) 16%, var(--home-panel-surface));
 }
 .activity-cell[data-future='true'] { background: color-mix(in srgb, var(--text) 6%, var(--home-panel-surface)); }
 .activity-cell[data-level='1'] { background: color-mix(in srgb, var(--ledger-income) 32%, var(--home-panel-surface)); }
 .activity-cell[data-level='2'] { background: color-mix(in srgb, var(--ledger-income) 53%, var(--home-panel-surface)); }
 .activity-cell[data-level='3'] { background: color-mix(in srgb, var(--ledger-income) 74%, var(--home-panel-surface)); }
 .activity-cell[data-level='4'] { background: color-mix(in srgb, var(--ledger-income) 94%, var(--home-panel-surface)); }
-.activity-cell[aria-current='date'] { border-color: var(--text); }
+.activity-cell[aria-current='date'] { border-color: var(--text-muted); }
+.activity-cell[aria-pressed='true'] { border-color: var(--text-h); outline: 1px solid var(--home-panel-surface); outline-offset: -2px; }
 .activity-cell:focus-visible, .activity-cell:hover { outline: 1px solid var(--text-h); outline-offset: -1px; }
-.activity-cell:not([data-level='0']) { cursor: pointer; }
+.activity-cell:not([aria-disabled='true']) { cursor: pointer; }
 .activity-tooltip {
   position: absolute; z-index: 3; inset-block-start: var(--y); inset-inline-start: clamp(7.5rem, var(--x), calc(100% - 7.5rem));
   transform: translateX(-50%); width: max-content; max-width: min(15rem, 90%); padding: 6px 9px;

@@ -311,6 +311,8 @@ test('Timeline pans and scales in a fixed viewport and locates empty historical 
   const activity = page.getByRole('region', { name: '年度活动', exact: true })
   const today = Temporal.Now.plainDateISO('Asia/Shanghai').toString()
   const readLeft = () => rail.evaluate(node => node.scrollLeft)
+  await expect(rail).toBeVisible()
+  await expect(axis.locator('.timeline-today')).toBeAttached()
   await expect.poll(readLeft).toBeGreaterThan(1000)
   await rail.scrollIntoViewIfNeeded()
   const height = (await axis.boundingBox())!.height
@@ -325,6 +327,17 @@ test('Timeline pans and scales in a fixed viewport and locates empty historical 
   await page.mouse.wheel(-150, 0)
   await expect.poll(readLeft).toBeLessThan(dragged - 50)
   await expect(axis).toHaveAttribute('data-scale', 'week')
+  // Dragging from a tick must pan rather than activating the tick on release.
+  const tick = axis.locator('[data-tick]').filter({ visible: true })
+  const midTick = tick.nth(Math.floor(await tick.count() / 2))
+  const tickBox = (await midTick.boundingBox())!
+  await page.mouse.move(tickBox.x + tickBox.width / 2, tickBox.y + tickBox.height / 2)
+  const beforeTickDrag = await readLeft()
+  await page.mouse.down()
+  await page.mouse.move(tickBox.x + tickBox.width / 2 + 90, tickBox.y + tickBox.height / 2, { steps: 8 })
+  await page.mouse.up()
+  await expect.poll(readLeft).toBeLessThan(beforeTickDrag - 50)
+  await expect(axis.locator('[data-selected-date]')).toHaveCount(0)
   await expect(axis.getByRole('button', { name: '查看更早' })).toHaveCount(0)
 
   await activity.getByRole('button', { name: '上一年' }).click()
@@ -332,14 +345,19 @@ test('Timeline pans and scales in a fixed viewport and locates empty historical 
   await activity.locator(`[data-activity-date="${date}"]`).click()
   const selected = axis.locator(`[data-selected-date="${date}"]`)
   await expect(selected).toBeInViewport()
-  const before = (await selected.boundingBox())!.x
+  const selectionCenter = async () => {
+    const box = (await selected.boundingBox())!
+    return box.x + box.width / 2
+  }
+  await expect(activity.locator(`[data-activity-date="${date}"]`)).toHaveAttribute('aria-pressed', 'true')
+  const before = await selectionCenter()
   await axis.getByRole('button', { name: '日', exact: true }).click()
   await expect(axis).toHaveAttribute('data-scale', 'day')
   await expect(selected).toBeInViewport()
-  expect(Math.abs((await selected.boundingBox())!.x - before)).toBeLessThan(2)
+  expect(Math.abs(await selectionCenter() - before)).toBeLessThan(2)
   await axis.getByRole('button', { name: '月', exact: true }).click()
   await expect(selected).toBeInViewport()
-  expect(Math.abs((await selected.boundingBox())!.x - before)).toBeLessThan(2)
+  expect(Math.abs(await selectionCenter() - before)).toBeLessThan(2)
   expect((await axis.boundingBox())!.height).toBe(height)
   expect(await axis.locator('[data-tick]').count()).toBeLessThan(20)
 
@@ -347,7 +365,13 @@ test('Timeline pans and scales in a fixed viewport and locates empty historical 
   await expect(axis).toHaveAttribute('data-scale', 'month')
   await expect(selected).toHaveCount(0)
   await expect(axis.locator('.timeline-today')).toBeInViewport()
+  // Activity must locate an empty date at the current scale, not silently reset to Week.
+  await activity.locator(`[data-activity-date="${date}"]`).click()
+  await expect(axis).toHaveAttribute('data-scale', 'month')
+  await expect(selected).toBeInViewport()
+  await expect(selected).toHaveText('02/28')
   await axis.getByRole('button', { name: '周', exact: true }).click()
+  await axis.getByRole('button', { name: '今天', exact: true }).click()
   await page.setViewportSize({ width: 760, height: 850 })
   await rail.scrollIntoViewIfNeeded()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(760)
@@ -541,7 +565,9 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     await expect(timeline.getByText(note)).toHaveCount(0)
     await expect(timeline.getByRole('button', { name: new RegExp(olderTitle) })).toHaveCount(0)
     await expect(unlock).toBeHidden()
-    await expect(upcoming.getByRole('button', { name: new RegExp(futureTitle) })).toBeVisible()
+    const upcomingEventRow = upcoming.getByRole('button', { name: new RegExp(futureTitle) })
+    await expect(upcomingEventRow).toBeVisible()
+    await expect(upcomingEventRow.locator('img')).toHaveAttribute('src', '/emoji/event-goal.svg')
     await expect(upcoming.getByText('整理家庭账单')).toHaveCount(0)
     await expect(upcoming.getByText('Do not expose this')).toHaveCount(0)
     if (await page.locator('html').getAttribute('data-theme') === 'dark') await page.locator('.theme-toggle').click()
@@ -568,7 +594,7 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     await expect(ledgerDay).toHaveCount(0)
     expect((await entry.boundingBox())?.x).toBe(beforeFilter?.x)
     await ledgerFilter.click()
-    await expect(ledgerDay.locator('span')).toHaveText(['●', '−¥32.5', '¥30'])
+    await expect(ledgerDay.locator('span')).toHaveText(['+¥9.9M', '−¥32.5', '¥30'])
     await expect(ledgerDay).toHaveAccessibleName(/收入.*9,876,543.21.*支出.*还款本金/)
     await timeline.getByRole('button', { name: '筛选动态类型' }).click()
     await expect(ledgerFilter).toBeHidden()

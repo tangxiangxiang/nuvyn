@@ -43,18 +43,17 @@ const money = (value: number | null) => value === null ? '—' : formatLedgerMon
 </template>
 
 <style scoped>
-.home-budget-body { display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr); gap: clamp(14px, 3.5vw, 42px); font-variant-numeric: tabular-nums; }
-.home-budget-ring { position: relative; width: clamp(94px, 14vw, 116px); aspect-ratio: 1; color: var(--ledger-income); }
-.home-budget-ring svg { display: block; width: 100%; stroke-width: 4; }
+.home-budget-body { display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr); gap: clamp(16px, 3vw, 32px); max-width: 560px; font-variant-numeric: tabular-nums; }
+.home-budget-ring { position: relative; width: clamp(82px, 9vw, 100px); aspect-ratio: 1; color: var(--ledger-income); }
+.home-budget-ring svg { display: block; width: 100%; stroke-width: 3.5; }
 .ring-track { stroke: var(--border); }
 .ring-fill { stroke: currentColor; }
 .ring-label { position: absolute; inset: 14%; display: grid; align-content: center; gap: 3px; text-align: center; }
-.ring-label strong { font-size: 1.21rem; font-weight: 650; overflow-wrap: anywhere; line-height: 1.08; }
-.ring-label strong.is-wide { font-size: .8rem; }
-.ring-label span, .home-budget-details { font-size: .78rem; color: var(--text); }
+.ring-label strong { font-size: 1.1rem; font-weight: 650; overflow-wrap: anywhere; line-height: 1.08; }
+.ring-label strong.is-wide { font-size: .76rem; }
+.ring-label span, .home-budget-details { font-size: .8rem; color: var(--text-muted); }
 .home-budget-details dl { margin: 0; }
 .home-budget-details dl > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); gap: 8px; align-items: baseline; padding: 4px 0; }
-.home-budget-details dl > div + div { border-top: 1px solid var(--home-divider); }
 .home-budget-details dd { margin: 0; text-align: end; color: var(--text-h); font-weight: 650; overflow-wrap: anywhere; }
 .home-budget-details dt { min-width: 0; overflow-wrap: anywhere; }
 .home-budget-details p { margin: 4px 0 0; font-size: .69rem; }

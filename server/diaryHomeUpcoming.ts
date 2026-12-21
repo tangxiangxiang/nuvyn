@@ -17,7 +17,7 @@ function eventItem(event: DiaryEvent, today: string, end: string, timeZone: stri
     const dayEnds = event.recurrence === 'none' ? date === event.endDate : !occursOn(event, addDays(date, 1))
     if (date === today && dayEnds && !event.allDay && event.endTime
       && Temporal.PlainDate.from(date).toZonedDateTime({ timeZone, plainTime: event.endTime }).epochMilliseconds <= now) continue
-    return { kind: 'event', id: event.id, date, title: event.title, occurrenceDate: start }
+    return { kind: 'event', id: event.id, date, title: event.title, occurrenceDate: start, emoji: event.emoji }
   }
 }
 

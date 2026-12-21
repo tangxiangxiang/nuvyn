@@ -4,17 +4,15 @@ main.container.full-width:has(> .home-page) {
 }
 
 .home-page {
-  --home-panel-border: color-mix(in srgb, var(--border) 76%, transparent);
-  --home-divider: color-mix(in srgb, var(--border) 58%, transparent);
-  --home-panel-surface: color-mix(in srgb, var(--bg) 82%, var(--bg-soft));
+  --home-panel-surface: var(--bg);
   --home-hover: color-mix(in srgb, var(--accent) 5%, transparent);
-  --home-panel-gap: 14px;
+  --home-panel-gap: 12px;
 }
 
 .home-page .home-panel {
   min-width: 0;
-  padding: 14px 18px;
-  border: 1px solid var(--home-panel-border);
+  padding: 12px 16px;
+  border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--home-panel-surface);
 }
@@ -24,22 +22,22 @@ main.container.full-width:has(> .home-page) {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  min-height: 32px;
-  margin-bottom: 7px;
+  min-height: 28px;
+  margin-bottom: 8px;
 }
 
 .home-page .home-panel-heading h2 {
   margin: 0;
   color: var(--text-h);
-  font-size: .9rem;
-  font-weight: 700;
-  letter-spacing: .015em;
+  font-size: .95rem;
+  font-weight: 680;
+  letter-spacing: -.01em;
 }
 
 .home-page .home-panel-heading h2 small {
   margin-inline-start: .65em;
-  color: var(--text);
-  font-size: .62rem;
+  color: var(--text-muted);
+  font-size: .67rem;
   font-weight: 600;
   letter-spacing: .09em;
 }

@@ -9,7 +9,7 @@ const now = Date.parse('2026-12-21T04:00:00Z')
 const event = (values: Partial<DiaryEvent>): DiaryEvent => ({
   id: 'event', title: 'Event', description: 'Do not send', allDay: true,
   startTime: null, endTime: null, startDate: '2026-12-21', endDate: '2026-12-21',
-  recurrence: 'none', type: 'milestone', ...values,
+  recurrence: 'none', type: 'milestone', emoji: '🎯', ...values,
 } as DiaryEvent)
 const task = (values: Partial<DiaryTaskListItem>): DiaryTaskListItem => ({
   id: 'task', title: 'Todo', description: 'Do not send', dueDate: '2026-12-21', dueTime: null,
@@ -37,8 +37,8 @@ describe('Home Upcoming', () => {
     expect(readDiaryHomeUpcoming(store, tasks, 'Asia/Shanghai', now)).toEqual({
       today: '2026-12-21',
       items: [
-        { kind: 'event', id: 'today', date: '2026-12-21', title: 'Event', occurrenceDate: '2026-12-21' },
-        { kind: 'event', id: 'annual', date: '2026-12-22', title: 'Annual', occurrenceDate: '2026-12-22' },
+        { kind: 'event', id: 'today', date: '2026-12-21', title: 'Event', emoji: '🎯', occurrenceDate: '2026-12-21' },
+        { kind: 'event', id: 'annual', date: '2026-12-22', title: 'Annual', emoji: '🎯', occurrenceDate: '2026-12-22' },
         { kind: 'task', id: 'series', date: '2026-12-23', title: 'Daily', occurrenceDate: '2026-12-23' },
       ],
     })

@@ -14,6 +14,7 @@ import {
 import { useI18n } from '../composables/useI18n'
 import { useAuth } from '../composables/useAuth'
 import { getCurrentLedgerBudget } from '../features/ledger/api'
+import { eventEmojiSource } from '../features/diary/eventEmoji'
 import HomeBudgetRing from '../features/home/HomeBudgetRing.vue'
 import HomeTimeline from '../features/home/HomeTimeline.vue'
 import HomeActivityCalendar from '../features/home/HomeActivityCalendar.vue'
@@ -187,7 +188,11 @@ function openDiary(row: DiaryHomeActivity): void {
         <ul v-if="diaryUnlocked && upcoming.length" class="home-overview-list">
           <li v-for="item in upcoming" :key="`${item.kind}:${item.id}:${item.occurrenceDate ?? ''}`">
             <button class="home-overview-row" type="button" @click="openUpcoming(item)">
-              <NIcon :component="icons[item.kind]" :size="17" aria-hidden="true" />
+              <span class="home-overview-icon" aria-hidden="true">
+                <img v-if="item.kind === 'event' && eventEmojiSource(item.emoji)" :src="eventEmojiSource(item.emoji)" alt="" width="16" height="16">
+                <span v-else-if="item.kind === 'event' && item.emoji">{{ item.emoji }}</span>
+                <NIcon v-else :component="icons[item.kind]" :size="16" />
+              </span>
               <span class="home-overview-name">{{ item.title }}</span>
               <time :datetime="item.date">{{ item.date === upcomingToday ? t('home.today') : shortDate(item.date) }}</time>
             </button>
@@ -210,8 +215,10 @@ function openDiary(row: DiaryHomeActivity): void {
               class="home-overview-row"
               :to="item.kind === 'note' ? { name: 'note-editor', params: { noteId: item.id } } : { name: 'board-editor', params: { boardId: item.id } }"
             >
-              <NIcon :component="icons[item.kind]" :size="17" aria-hidden="true" />
-              <span class="home-recent-kind">{{ t(`home.${item.kind}`) }}</span>
+              <span class="home-overview-icon">
+                <NIcon :component="icons[item.kind]" :size="16" aria-hidden="true" />
+                <span class="sr-only">{{ t(`home.${item.kind}`) }}</span>
+              </span>
               <span class="home-overview-name">{{ item.title }}</span>
               <time :datetime="new Date(item.openedAt).toISOString()">{{ recentTime(item.openedAt) }}</time>
             </RouterLink>
@@ -246,17 +253,16 @@ function openDiary(row: DiaryHomeActivity): void {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--home-panel-gap);
-  width: min(100%, 1240px);
+  width: min(100%, 1320px);
   box-sizing: border-box;
   margin: 0 auto;
-  padding: 26px 28px 24px;
+  padding: 20px clamp(18px, 2.5vw, 32px) 24px;
 }
 .home-page-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 2px;
 }
 .home-budget-actions { color: var(--text); font-size: .79rem; font-variant-numeric: tabular-nums; }
 .home-overview {
@@ -266,14 +272,13 @@ function openDiary(row: DiaryHomeActivity): void {
   gap: var(--home-panel-gap);
 }
 .home-overview-list { margin: 0; padding: 0; list-style: none; }
-.home-overview-list li + li { border-top: 1px solid var(--home-divider); }
 .home-overview-row {
   display: flex;
   align-items: center;
   gap: 10px;
   width: 100%;
   box-sizing: border-box;
-  min-height: 35px;
+  min-height: 32px;
   padding: 5px 4px;
   border: 0;
   border-radius: 5px;
@@ -286,13 +291,10 @@ function openDiary(row: DiaryHomeActivity): void {
   cursor: pointer;
 }
 .home-overview-row:hover { background: var(--home-hover); color: var(--text-h); }
-.home-overview-row > :first-child { flex: none; color: var(--text); }
+.home-overview-icon { display: inline-grid; place-items: center; flex: 0 0 20px; height: 20px; color: var(--text-muted); }
 .home-overview-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.home-recent-kind, .home-overview-row time { flex: none; color: var(--text); font-size: .73rem; }
+.home-overview-row time { flex: none; color: var(--text-muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
 .home-budget-actions { display: flex; align-items: center; gap: 12px; }
 .home-budget-actions :deep(button) { min-width: 26px; min-height: 26px; }
-.home-state { margin: 0; padding: 6px 0; }
-@media (max-width: 850px) {
-  .home-page { padding-inline: 18px; }
-}
+.home-state { margin: 0; padding: 6px 4px; color: var(--text-muted); font-size: .81rem; }
 </style>
