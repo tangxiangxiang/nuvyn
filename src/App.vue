@@ -2,7 +2,6 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch, watchEffect } from 'vue'
 import { NButton } from 'naive-ui'
 import { useMediaQuery } from '@vueuse/core'
-import { resolveDefaultWorkspacePath } from './lib/defaultWorkspace'
 import { useRoute, useRouter } from 'vue-router'
 import { noteDocumentUrl } from './lib/note-route'
 import NavBar from './components/NavBar.vue'
@@ -33,11 +32,11 @@ import { boardMetadataSource } from './features/board/boardMetadataSource'
 import { documentSearchSource } from './lib/documentSearchSource'
 import { clearSearchReveal, consumeSearchReveal, requestSearchReveal } from './composables/useSearchReveal'
 import { clearLinkNavigation } from './composables/useLinkNavigation'
-import { workspaceMobileNavigationQuery, workspaceKindForPath, type ChromeStyle, type WorkspaceKind } from './lib/workspace'
+import { workspaceMobileNavigationQuery, phoneHomeFallbackPath, workspaceKindForPath, type ChromeStyle, type WorkspaceKind } from './lib/workspace'
 import { createLedgerAnalysisExportCommand } from './features/ledger/ledgerAnalysisExport'
 import { preventNativePullRefresh } from './lib/preventNativePullRefresh'
 import { createIndexedDbBoardCheckpointStore } from './features/board/checkpointStore'
-import { NUVYN_BROWSER_STORAGE_KEYS, ownerScopedStorageKey, readStorageKey, writeStorageKey } from './technicalNamespace'
+import { NUVYN_BROWSER_STORAGE_KEYS, ownerScopedStorageKey, readStorageKey, writeStorageKey, removeRetiredWorkspacePreference } from './technicalNamespace'
 import { resetLegacyAiHistory } from './composables/vault/useAiHistory'
 import type { IntegrityIssue } from '../shared/knowledgeIntegrity'
 import type { AttachmentReference } from '../shared/attachmentProtocol'
@@ -50,11 +49,12 @@ void router.isReady().then(
   () => { initialRouteReady.value = true },
 )
 const auth = useAuth()
+watch(auth.user, owner => { if (owner) removeRetiredWorkspacePreference(owner) }, { immediate: true })
 const phoneWorkspace = useMediaQuery(workspaceMobileNavigationQuery)
 const homeBlocked = computed(() => route.meta.desktopHome === true && phoneWorkspace.value)
 watch(homeBlocked, (blocked) => {
   if (blocked && auth.state.value === 'authenticated') {
-    void router.replace(resolveDefaultWorkspacePath(auth.user.value))
+    void router.replace(phoneHomeFallbackPath)
   }
 }, { flush: 'sync' })
 const vaultIdentity = getVaultIdentityState()
@@ -100,6 +100,7 @@ const noteTabletImageCommand = ref<(() => void) | null>(null)
 const ledgerSettingsOpen = ref(false)
 const diarySettingsOpen = ref(false)
 const boardSettingsOpen = ref(false)
+const homeSettingsOpen = ref(false)
 const ledgerAnalysisExportCommand = ref<(() => Promise<void>) | null>(null)
 const vaultScopeChangeCommand = ref<((scope: 'note' | 'diary') => Promise<boolean>) | null>(null)
 const diaryViewToggleCommand = ref<((mode: 'diary' | 'events' | 'tasks') => void) | null>(null)
@@ -142,12 +143,14 @@ function requestSettings(): void {
   if (route.path === '/ledger' || route.path.startsWith('/ledger/')) ledgerSettingsOpen.value = true
   else if (route.path === '/diary' || route.path.startsWith('/diary/')) diarySettingsOpen.value = true
   else if (isBoardHomeRoute.value) boardSettingsOpen.value = true
+  else if (isHomeRoute.value) homeSettingsOpen.value = true
 }
 
 function closeWorkspaceSettings(): void {
   ledgerSettingsOpen.value = false
   diarySettingsOpen.value = false
   boardSettingsOpen.value = false
+  homeSettingsOpen.value = false
 }
 
 function navigateToAttachmentReference(reference: AttachmentReference, destination: 'owner' | 'source' = 'owner'): void {
@@ -243,6 +246,10 @@ watch(isDiaryRoute, (isDiary) => {
 const isBoardHomeRoute = computed(() => route.name === 'board' || route.name === 'board-folder')
 watch(isBoardHomeRoute, (isBoardHome) => {
   if (!isBoardHome) boardSettingsOpen.value = false
+}, { flush: 'sync' })
+const isHomeRoute = computed(() => route.meta.desktopHome === true && !phoneWorkspace.value)
+watch(isHomeRoute, (isHome) => {
+  if (!isHome) homeSettingsOpen.value = false
 }, { flush: 'sync' })
 const usesWorkspacePullRefresh = computed(() => isLedgerRoute.value || isBoardHomeRoute.value || workspaceKind.value === 'diary')
 const ledgerZenEligible = computed(() => (
@@ -393,7 +400,7 @@ const bootstrapBusy = computed(() => authLoading.value || identityLoading.value 
 const bootstrapFailure = computed(() => Boolean(authFailureMessage.value || identityFailure.value))
 async function retryAuth(): Promise<void> {
   const nextState = await auth.refreshStatus()
-  if (nextState !== 'unknown') await router.replace(route.fullPath || '/note')
+  if (nextState !== 'unknown') await router.replace(route.fullPath || '/')
 }
 async function retryVaultIdentity(): Promise<void> {
   try {
@@ -691,8 +698,8 @@ provide(VaultViewModeKey, { mode: viewMode, set: setViewMode, toggle: toggleView
     @close="closeGlobalAi"
   />
   <SettingsModal
-    v-if="auth.state.value === 'authenticated' && (isLedgerRoute || isDiaryRoute || isBoardHomeRoute)"
-    :open="isLedgerRoute ? ledgerSettingsOpen : isDiaryRoute ? diarySettingsOpen : boardSettingsOpen"
+    v-if="auth.state.value === 'authenticated' && (isLedgerRoute || isDiaryRoute || isBoardHomeRoute || isHomeRoute)"
+    :open="isLedgerRoute ? ledgerSettingsOpen : isDiaryRoute ? diarySettingsOpen : isBoardHomeRoute ? boardSettingsOpen : homeSettingsOpen"
     @close="closeWorkspaceSettings"
     @navigate-reference="navigateToAttachmentReference"
     @locate-integrity-reference="navigateToIntegrityReference"

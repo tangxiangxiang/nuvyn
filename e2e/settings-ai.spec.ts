@@ -221,7 +221,8 @@ test.describe('phone settings navigation', () => {
       options.map(option => (option as HTMLOptionElement).value),
     )).toEqual(['general', 'appearance', 'shortcuts', 'ai', 'note', 'diary', 'ledger', 'board', 'attachments', 'maintenance'])
     await expect(categories).toHaveValue('general')
-    await expect(settings.getByTestId('default-workspace-select')).toBeVisible()
+    await expect(settings.getByTestId('diary-access-policy-switch')).toBeVisible()
+    await expect(settings.getByTestId('default-workspace-select')).toHaveCount(0)
     await expect(settings.locator('.settings-subnav')).toHaveCount(0)
     await categories.selectOption('shortcuts')
     await expect(settings.locator('[data-shortcut-id="note-layout-menu"]')).toBeVisible()

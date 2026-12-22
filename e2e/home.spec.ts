@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Temporal } from '@js-temporal/polyfill'
-import { NUVYN_BROWSER_STORAGE_KEYS, ownerScopedStorageKey } from '../src/technicalNamespace'
+import { ownerScopedStorageKey } from '../src/technicalNamespace'
 import { NUVYN_DIARY_ACCESS_CAPABILITY_HEADER } from '../shared/technicalNamespace'
 import { expect, test } from './fixtures/auth'
 import { cleanupCreatedPaths, createDoc } from './helpers/edit-program'
@@ -394,16 +394,16 @@ test('Diary date links retain the highlighted day on reload without opening a re
   await expect(page.locator('.diary-life-dialog')).toHaveCount(0)
 })
 
-test('Phone Home visits and live resizing use the saved workspace without starting Home requests', async ({ page, request }) => {
+test('Phone Home visits and live resizing use Diary without starting Home requests', async ({ page, request }) => {
   const { user } = await (await request.get('/api/auth/status')).json()
-  const key = ownerScopedStorageKey(NUVYN_BROWSER_STORAGE_KEYS.defaultWorkspace, user)
+  const key = ownerScopedStorageKey('nuvyn.workspace.default', user)
   const homeRequests: string[] = []
   page.on('request', outgoing => {
-    if (/\/api\/(projects(?:\b|\/)|home\/recent|diary\/life\/home-(?:upcoming|activity))/.test(outgoing.url())) homeRequests.push(outgoing.url())
+    if (/\/api\/(projects(?:\b|\/)|home\/recent|diary\/life\/home-(?:upcoming|activity)|ledger\/budgets\/current\/overview)/.test(outgoing.url())) homeRequests.push(outgoing.url())
   })
   await page.setViewportSize({ width: 430, height: 850 })
   await page.goto('/diary')
-  await page.evaluate(key => localStorage.setItem(key, 'diary'), key)
+  await page.evaluate(key => localStorage.setItem(key, 'board'), key)
   await page.goto('/')
   await expect(page).toHaveURL('/diary')
   await expect(page.getByRole('button', { name: 'Nuvyn 首页' })).toHaveCount(0)
@@ -416,26 +416,31 @@ test('Phone Home visits and live resizing use the saved workspace without starti
 
   await page.evaluate(key => localStorage.setItem(key, 'ledger'), key)
   await page.goto('/')
-  await expect(page).toHaveURL('/ledger')
+  await expect(page).toHaveURL('/diary')
   await expect(page.getByRole('button', { name: 'Nuvyn 首页' })).toHaveCount(0)
 
+  await page.goto('/ledger')
+  await expect(page).toHaveURL('/ledger')
+  await page.reload()
+  await expect(page).toHaveURL('/ledger')
+  expect(await page.evaluate(key => localStorage.getItem(key), key)).toBeNull()
   await page.context().clearCookies()
   await page.goto('/?from=phone')
   await expect(page).toHaveURL(/\/login\?/)
   await page.locator('#login-username').fill('e2e-owner')
   await page.locator('#login-password').fill('e2e-owner-password-strong-123')
   await page.locator('form button[type="submit"]').click()
-  await expect(page).toHaveURL('/ledger')
+  await expect(page).toHaveURL('/diary')
   expect(homeRequests).toEqual([])
 
   await page.setViewportSize({ width: 760, height: 850 })
   await page.getByRole('button', { name: 'Nuvyn 首页' }).click()
   await expect(page.locator('.home-cat')).toBeVisible()
   await page.setViewportSize({ width: 430, height: 850 })
-  await expect(page).toHaveURL('/ledger')
+  await expect(page).toHaveURL('/diary')
   await expect(page.locator('.home-cat')).toHaveCount(0)
   await page.setViewportSize({ width: 1440, height: 900 })
-  await expect(page).toHaveURL('/ledger')
+  await expect(page).toHaveURL('/diary')
   await page.getByRole('button', { name: 'Nuvyn 首页' }).click()
   await expect(page.locator('.home-cat')).toBeVisible()
 })

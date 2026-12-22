@@ -4,7 +4,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { NButton, NInput, type InputInst } from 'naive-ui'
 import { useRoute, useRouter } from 'vue-router'
 import { AuthApiError } from '../lib/auth-api'
-import { resolvePostAuthPath } from '../lib/defaultWorkspace'
+import { resolvePostAuthPath } from '../lib/auth-redirect'
 import { useAuth } from '../composables/useAuth'
 import { useI18n } from '../composables/useI18n'
 import { useToast } from '../composables/useToast'
@@ -56,10 +56,10 @@ async function submit(): Promise<void> {
   errorCode.value = undefined
   phase.value = 'signing-in'
   try {
-    const owner = await auth.login({ username: username.value, password: password.value })
+    await auth.login({ username: username.value, password: password.value })
     phase.value = 'opening'
     password.value = ''
-    await router.replace(router.resolve(resolvePostAuthPath(route.query.redirect, owner)))
+    await router.replace(router.resolve(resolvePostAuthPath(route.query.redirect)))
   } catch (cause) {
     error.value = errorText(cause)
   } finally {

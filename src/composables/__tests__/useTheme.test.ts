@@ -19,7 +19,7 @@ describe('appearance preferences', () => {
     vi.stubGlobal('matchMedia', vi.fn(() => media))
     document.head.innerHTML = '<link id="nuvyn-favicon" rel="icon">'
     localStorage.setItem(keys.theme, 'light')
-    localStorage.setItem(keys.defaultWorkspace, 'board')
+    localStorage.setItem(keys.aiPanelPosition, '{"x":0,"y":0}')
 
     const { useTheme } = await import('../useTheme')
     const { brandTheme, displayMode, theme, set, setBrandTheme, toggle } = useTheme()
@@ -49,7 +49,7 @@ describe('appearance preferences', () => {
     expect([displayMode.value, theme.value]).toEqual(['dark', 'dark'])
     media.dispatchEvent(new Event('change'))
     expect(root.dataset.theme).toBe('dark')
-    expect(localStorage.getItem(keys.defaultWorkspace)).toBe('board')
+    expect(localStorage.getItem(keys.aiPanelPosition)).toBe('{"x":0,"y":0}')
 
     localStorage.setItem(keys.brandTheme, 'ink')
     window.dispatchEvent(new StorageEvent('storage', { key: keys.brandTheme, newValue: 'ink' }))

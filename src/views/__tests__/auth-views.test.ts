@@ -8,7 +8,7 @@ import SetupView from '../SetupView.vue'
 import { useI18n } from '../../composables/useI18n'
 import { useTheme } from '../../composables/useTheme'
 import { useToast } from '../../composables/useToast'
-import { writeDefaultWorkspace } from '../../lib/defaultWorkspace'
+import { ownerScopedStorageKey } from '../../technicalNamespace'
 import { RESET_SETUP_LOCAL_RECOVERY_META } from '../../../shared/instanceMigration'
 
 const mocks = vi.hoisted(() => ({
@@ -105,15 +105,15 @@ describe('LoginView', () => {
     expect((wrapper.get('#login-password').element as HTMLInputElement).value).toBe('')
   })
 
-  it('uses the signed-in owner default when login has no explicit destination', async () => {
+  it('opens Home when login has no explicit destination despite an old preference', async () => {
     const owner = { id: 19, username: 'owner' }
-    writeDefaultWorkspace('ledger', owner)
+    localStorage.setItem(ownerScopedStorageKey('nuvyn.workspace.default', owner), 'ledger')
     mocks.auth.login.mockResolvedValue(owner)
     const wrapper = mountLogin()
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
-    expect(mocks.router.replace).toHaveBeenCalledWith('/ledger')
+    expect(mocks.router.replace).toHaveBeenCalledWith('/')
   })
 
   it('keeps native required, name, and validity semantics inside Naive inputs', () => {
@@ -233,7 +233,7 @@ describe('LoginView', () => {
     mocks.auth.login.mockResolvedValue({ authenticated: true, user: { id: 1, username: 'owner' } })
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(mocks.router.replace).toHaveBeenCalledWith('/note')
+    expect(mocks.router.replace).toHaveBeenCalledWith('/')
   })
 })
 
@@ -361,15 +361,15 @@ describe('SetupView', () => {
     expect((wrapper.get('#setup-confirm-password').element as HTMLInputElement).value).toBe('')
   })
 
-  it('uses the newly created owner default after first setup', async () => {
+  it('opens Home after first setup despite an old preference', async () => {
     const owner = { id: 20, username: 'new-owner' }
-    writeDefaultWorkspace('board', owner)
+    localStorage.setItem(ownerScopedStorageKey('nuvyn.workspace.default', owner), 'board')
     mocks.auth.setup.mockResolvedValue(owner)
     const wrapper = mountSetup()
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
-    expect(mocks.router.replace).toHaveBeenCalledWith('/board')
+    expect(mocks.router.replace).toHaveBeenCalledWith('/')
   })
 
   it('shows bootstrap-invalid and rate-limit errors', async () => {
@@ -439,6 +439,6 @@ describe('SetupView', () => {
     const wrapper = mountSetup()
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(mocks.router.replace).toHaveBeenCalledWith('/note')
+    expect(mocks.router.replace).toHaveBeenCalledWith('/')
   })
 })

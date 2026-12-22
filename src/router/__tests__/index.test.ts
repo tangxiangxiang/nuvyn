@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getDocumentMetadataById, getPost } from '../../lib/api'
 import { getAuthStatus } from '../../lib/auth-api'
 import { useAuth } from '../../composables/useAuth'
-import { NUVYN_BROWSER_STORAGE_KEYS, ownerScopedStorageKey, writeStorageKey } from '../../technicalNamespace'
+import { ownerScopedStorageKey, writeStorageKey } from '../../technicalNamespace'
 import router from '../index'
 
 vi.mock('../../lib/auth-api', () => ({
@@ -13,6 +13,7 @@ vi.mock('../../lib/auth-api', () => ({
 }))
 vi.mock('../../lib/api', () => ({ getPost: vi.fn(), getDocumentMetadataById: vi.fn(), getTree: vi.fn() }))
 vi.mock('../../views/HomeView.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('../../views/DiaryView.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('../../views/BoardHomeView.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('../../views/LoginView.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('../../views/SetupView.vue', () => ({ default: { template: '<div />' } }))
@@ -53,7 +54,7 @@ describe('authentication router guard', () => {
   it('keeps an authenticated root visit on Home regardless of the saved startup preference', async () => {
     const owner = { id: 23, username: 'owner' }
     vi.mocked(getAuthStatus).mockResolvedValue({ authenticated: true, setupRequired: false, user: owner })
-    writeStorageKey(ownerScopedStorageKey(NUVYN_BROWSER_STORAGE_KEYS.defaultWorkspace, owner), 'ledger')
+    writeStorageKey(ownerScopedStorageKey('nuvyn.workspace.default', owner), 'ledger')
 
     await router.push('/?from=home')
 
@@ -69,14 +70,31 @@ describe('authentication router guard', () => {
     expect(router.currentRoute.value.query.redirect).toBe('/?from=anonymous')
   })
 
-  it('sends authenticated visits to the login page to the configured workspace', async () => {
+  it('sends authenticated visits to the login page to Home despite a retired preference', async () => {
     const owner = { id: 24, username: 'owner' }
     vi.mocked(getAuthStatus).mockResolvedValue({ authenticated: true, setupRequired: false, user: owner })
-    writeStorageKey(ownerScopedStorageKey(NUVYN_BROWSER_STORAGE_KEYS.defaultWorkspace, owner), 'board')
+    writeStorageKey(ownerScopedStorageKey('nuvyn.workspace.default', owner), 'board')
 
     await router.push('/login')
 
-    expect(router.currentRoute.value.path).toBe('/board')
+    expect(router.currentRoute.value.path).toBe('/')
+  })
+
+  it('redirects a phone Home visit to Diary even when a retired Ledger preference exists', async () => {
+    const owner = { id: 25, username: 'owner' }
+    vi.mocked(getAuthStatus).mockResolvedValue({ authenticated: true, setupRequired: false, user: owner })
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })))
+    writeStorageKey(ownerScopedStorageKey('nuvyn.workspace.default', owner), 'ledger')
+    await router.push('/?from=phone')
+    expect(router.currentRoute.value.path).toBe('/diary')
+    await router.push('/login')
+    expect(router.currentRoute.value.path).toBe('/diary')
+  })
+
+  it('uses Home for an unknown desktop route', async () => {
+    vi.mocked(getAuthStatus).mockResolvedValue({ authenticated: true, setupRequired: false, user: { id: 26, username: 'owner' } })
+    await router.push('/not-a-workspace')
+    expect(router.currentRoute.value.path).toBe('/')
   })
 
   it('preserves the complete setup deep link for a first-run workspace visit', async () => {
@@ -150,8 +168,8 @@ describe('authentication router guard', () => {
 
     await router.push('/login?redirect=https%3A%2F%2Fevil.example')
 
-    expect(router.currentRoute.value.name).toBe('note')
-    expect(router.currentRoute.value.fullPath).toBe('/note')
+    expect(router.currentRoute.value.name).toBe('home')
+    expect(router.currentRoute.value.fullPath).toBe('/')
   })
 
   it('normalizes auth-page query values without dropping the expiry notice', async () => {

@@ -5,8 +5,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { NButton, NInput, type InputInst } from 'naive-ui'
 import { useRoute, useRouter } from 'vue-router'
 import { AuthApiError } from '../lib/auth-api'
-import { safeInternalRedirect } from '../lib/auth-redirect'
-import { resolvePostAuthPath } from '../lib/defaultWorkspace'
+import { safeInternalRedirect, resolvePostAuthPath } from '../lib/auth-redirect'
 import { useAuth } from '../composables/useAuth'
 import { useI18n } from '../composables/useI18n'
 import { useToast } from '../composables/useToast'
@@ -69,7 +68,7 @@ async function submit(): Promise<void> {
     return
   }
   try {
-    const owner = await auth.setup({
+    await auth.setup({
       bootstrapToken: bootstrapToken.value,
       username: username.value,
       password: password.value,
@@ -77,12 +76,12 @@ async function submit(): Promise<void> {
     bootstrapToken.value = ''
     password.value = ''
     confirmPassword.value = ''
-    await router.replace(router.resolve(resolvePostAuthPath(route.query.redirect, owner)))
+    await router.replace(router.resolve(resolvePostAuthPath(route.query.redirect)))
   } catch (cause) {
     if (cause instanceof AuthApiError && cause.code === 'already-initialized') {
       const refreshedState = await auth.refreshStatus()
       if (refreshedState === 'authenticated') {
-        await router.replace(router.resolve(resolvePostAuthPath(route.query.redirect, auth.user.value)))
+        await router.replace(router.resolve(resolvePostAuthPath(route.query.redirect)))
         return
       }
       if (refreshedState === 'unauthenticated') {

@@ -31,6 +31,8 @@ export const workspaceNavigationAvailability = {
 
 /** Phone-specific width used by phone-only layout rules. */
 export const workspaceMobileNavigationQuery = '(max-width: 600px)'
+/** Home is unavailable on phones; Diary is the fixed phone entry. */
+export const phoneHomeFallbackPath = '/diary'
 /** Use a single current-workspace menu on both phones and tablets. */
 export const workspaceCompactNavigationQuery = '(max-width: 1199px)'
 export const workspaceNoteTabletQuery = '(min-width: 601px) and (max-width: 1199px)'

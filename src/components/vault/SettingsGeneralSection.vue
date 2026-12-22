@@ -1,26 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { NSelect, NSwitch, type SelectOption } from 'naive-ui'
+import { onMounted, ref } from 'vue'
+import { NSwitch } from 'naive-ui'
 import DiaryAccessPolicyDialog from '../diary/DiaryAccessPolicyDialog.vue'
 import { refreshDiaryAccessSession } from '../../composables/diary/useDiaryAccessSession'
 import { captureAuthSessionGeneration } from '../../lib/auth-session'
-import { useAuth } from '../../composables/useAuth'
 import { useI18n } from '../../composables/useI18n'
 import {
   getDiaryAccessPolicy,
   setDiaryAccessPolicy,
   type DiaryAccessMode,
 } from '../../lib/diary-access-api'
-import {
-  DEFAULT_WORKSPACES,
-  isDefaultWorkspace,
-  readDefaultWorkspace,
-  writeDefaultWorkspace,
-} from '../../lib/defaultWorkspace'
-
-const auth = useAuth()
 const { t } = useI18n()
-const selectedWorkspace = ref('note')
 const accessMode = ref<DiaryAccessMode>('standard')
 const policyLoaded = ref(false)
 const policyLoading = ref(true)
@@ -28,15 +18,6 @@ const policySaving = ref(false)
 const policyError = ref('')
 const dialogTargetMode = ref<DiaryAccessMode>('protected')
 const policyDialogOpen = ref(false)
-
-const options = computed<SelectOption[]>(() => DEFAULT_WORKSPACES.map((workspace) => ({
-  value: workspace,
-  label: t(`workspace.${workspace}`),
-})))
-
-watch(() => auth.user.value, (owner) => {
-  selectedWorkspace.value = readDefaultWorkspace(owner)
-}, { immediate: true })
 
 onMounted(async () => {
   try {
@@ -49,15 +30,6 @@ onMounted(async () => {
     policyLoading.value = false
   }
 })
-
-function updateWorkspace(value: unknown): void {
-  if (!isDefaultWorkspace(value)) {
-    selectedWorkspace.value = readDefaultWorkspace(auth.user.value)
-    return
-  }
-  selectedWorkspace.value = value
-  writeDefaultWorkspace(value, auth.user.value)
-}
 
 function requestPolicyChange(enabled: boolean): void {
   if (!policyLoaded.value || policyLoading.value || policySaving.value) return
@@ -120,20 +92,6 @@ async function submitPolicyChange(password: string): Promise<void> {
       </div>
     </header>
     <div class="settings-section-body">
-      <div class="settings-card">
-        <label class="settings-field">
-          <span class="settings-field-label">{{ t('settings.default_workspace') }}</span>
-          <NSelect
-            :value="selectedWorkspace"
-            :options="options"
-            :to="'.settings-backdrop'"
-            size="medium"
-            :aria-label="t('settings.default_workspace')"
-            data-testid="default-workspace-select"
-            @update:value="updateWorkspace"
-          />
-        </label>
-      </div>
       <div class="settings-card settings-general-policy-card">
         <div class="settings-general-policy-row">
           <div>

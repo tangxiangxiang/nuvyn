@@ -1,13 +1,12 @@
 import { PROJECT_ID_PATTERN } from '../../shared/projects'
 import { createRouter, createWebHistory, type RouteLocationNormalized, type RouteLocationRaw } from 'vue-router'
 import { useAuth } from '../composables/useAuth'
-import { safeInternalRedirect } from '../lib/auth-redirect'
-import { resolveDefaultWorkspacePath, resolvePostAuthPath } from '../lib/defaultWorkspace'
+import { safeInternalRedirect, resolvePostAuthPath } from '../lib/auth-redirect'
 import { getDocumentMetadataById, getPost, getTree, type PostDetail, type TreeNode } from '../lib/api'
 import { noteDocumentIdPattern, noteDocumentUrl } from '../lib/note-route'
 import { classifyDiaryPath } from '../../shared/diaryProtocol'
 import { ensureVaultIdentity } from '../lib/vault-identity'
-import { isPhoneWorkspaceViewport, type ChromeStyle, type WorkspaceKind } from '../lib/workspace'
+import { isPhoneWorkspaceViewport, phoneHomeFallbackPath, type ChromeStyle, type WorkspaceKind } from '../lib/workspace'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -210,7 +209,7 @@ const router = createRouter({
       redirect: (to) => ({ name: 'ledger', query: to.query, hash: to.hash }),
       meta: { fullWidth: true, workspace: true, sidebar: false },
     },
-    { path: '/:pathMatch(.*)*', redirect: '/note', meta: { workspace: true } },
+    { path: '/:pathMatch(.*)*', redirect: '/', meta: { workspace: true } },
   ],
   scrollBehavior() {
     return { top: 0 }
@@ -220,7 +219,7 @@ const router = createRouter({
 const auth = useAuth()
 
 function intendedRedirect(route: RouteLocationNormalized): string {
-  return safeInternalRedirect(route.fullPath, '/note')
+  return safeInternalRedirect(route.fullPath)
 }
 
 function authRouteTarget(route: RouteLocationNormalized, name: 'login' | 'setup'): true | RouteLocationRaw {
@@ -268,7 +267,7 @@ router.beforeEach(async (to) => {
       return authRouteTarget(to, 'login')
     }
     if (state === 'authenticated') {
-      return resolvePostAuthPath(to.query.redirect, auth.user.value)
+      return resolvePostAuthPath(to.query.redirect)
     }
     return false
   }
@@ -282,7 +281,7 @@ router.beforeEach(async (to) => {
     }
     if (state === 'authenticated') {
       if (to.meta.desktopHome && isPhoneWorkspaceViewport()) {
-        return { path: resolveDefaultWorkspacePath(auth.user.value), replace: true }
+        return { path: phoneHomeFallbackPath, replace: true }
       }
       if (to.meta.requiresVaultIdentity === false) return true
       try {
@@ -372,7 +371,7 @@ router.beforeResolve(async to => {
 auth.onSessionExpired(() => {
   const current = router.currentRoute.value
   if (current.meta.authPage || current.meta.publicDevPreview) return
-  const redirect = safeInternalRedirect(current.fullPath, '/note')
+  const redirect = safeInternalRedirect(current.fullPath)
   void router.replace({ name: 'login', query: { reason: 'expired', redirect } })
 })
 

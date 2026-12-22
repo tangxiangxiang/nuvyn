@@ -9,7 +9,6 @@ import SettingsModal from '../SettingsModal.vue'
 import TagManagementPanel from '../TagManagementPanel.vue'
 import { useEditorPreferences } from '../../../composables/vault/useEditorPreferences'
 import { useFileTreePreferences } from '../../../composables/vault/useFileTreePreferences'
-import { NUVYN_BROWSER_STORAGE_KEYS, ownerScopedStorageKey } from '../../../technicalNamespace'
 
 const settingsAuth = vi.hoisted(() => ({
   state: { value: 'authenticated' },
@@ -289,29 +288,14 @@ afterEach(() => {
 })
 
 describe('SettingsModal', () => {
-  it('opens on General and immediately saves the owner-scoped default workspace', async () => {
+  it('opens on General with Diary privacy but no retired workspace selector', async () => {
     const wrapper = mountSettings({ startOnGeneral: true })
     await flushPromises()
-
     expect(document.body.querySelector('.settings-nav [aria-current]')?.textContent?.trim()).toBe('通用')
     expect(document.body.querySelector('#settings-general-title')?.textContent).toBe('通用')
-    expect(document.body.textContent).toContain('默认工作区')
-    const select = wrapper.getComponent(NSelect)
-    expect(select.props('value')).toBe('note')
-    expect(select.props('options')).toEqual([
-      { value: 'note', label: '笔记' },
-      { value: 'diary', label: '日程' },
-      { value: 'ledger', label: '账本' },
-      { value: 'board', label: '白板' },
-    ])
-
-    select.vm.$emit('update:value', 'ledger')
-    await flushPromises()
-    expect(localStorage.getItem(ownerScopedStorageKey(NUVYN_BROWSER_STORAGE_KEYS.defaultWorkspace, settingsAuth.user.value!)))
-      .toBe('ledger')
-    expect(select.props('value')).toBe('ledger')
-    expect(document.body.querySelector('.settings-modal')).not.toBeNull()
-    expect(document.body.querySelector('.settings-nav [aria-current]')?.textContent?.trim()).toBe('通用')
+    expect(document.body.textContent).not.toContain('默认工作区')
+    expect(wrapper.findComponent(NSelect).exists()).toBe(false)
+    expect(wrapper.findComponent(NSwitch).exists()).toBe(true)
   })
 
   it('loads Diary lock policy from the server and changes it only after password confirmation', async () => {
@@ -1106,7 +1090,8 @@ describe('SettingsModal', () => {
     await flushPromises()
     expect(document.body.querySelector('.settings-nav [aria-current]')?.textContent?.trim()).toBe('通用')
     expect(document.body.querySelector('.settings-icon-btn')).toBe(document.activeElement)
-    expect(document.body.querySelector('[data-testid="default-workspace-select"]')).toBeTruthy()
+    expect(document.body.querySelector('[data-testid="diary-access-policy-switch"]')).toBeTruthy()
+    expect(document.body.querySelector('[data-testid="default-workspace-select"]')).toBeNull()
   })
 
   it('closes on Escape and continues routing Tab through the focus trap', async () => {

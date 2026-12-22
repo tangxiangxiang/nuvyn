@@ -1209,7 +1209,6 @@ const STRINGS: Strings = {
   'reset.windows_control': { zh: '无法确认重置目录的权限。请查看服务终端中的 Windows ACL 日志，不要手动删除目录。', en: 'Could not verify permissions for the reset directory. Check the Windows ACL log in the server terminal; do not delete the directory.' },
   'reset.failed': { zh: '无法完成实例重置。', en: 'Instance reset could not complete.' },
   'settings.category_maintenance': { zh: '数据与维护', en: 'Data & maintenance' },
-  'settings.default_workspace': { zh: '默认工作区', en: 'Default workspace' },
   'appearance.title': { zh: '外观', en: 'Appearance' },
   'appearance.display_mode': { zh: '显示模式', en: 'Display mode' },
   'appearance.brand_theme': { zh: '品牌主题', en: 'Brand theme' },

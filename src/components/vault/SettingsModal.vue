@@ -122,7 +122,7 @@ const cleanedPaths = ref<string[]>([])
 
 const CATEGORIES = {
   general: { label: 'settings.category_general', icon: Home2, sections: [
-    { id: 'default-workspace', label: 'settings.default_workspace' },
+    { id: 'general', label: 'settings.category_general' },
   ] },
   appearance: { label: 'appearance.title', icon: Palette, sections: [
     { id: 'appearance', label: 'appearance.title' },
@@ -427,7 +427,7 @@ onBeforeUnmount(() => {
             </nav>
             <div ref="detailRef" class="settings-detail"
               :class="{ 'is-maintenance': activeCategory === 'maintenance', 'is-board': activeCategory === 'board' }" role="region" aria-live="polite">
-              <SettingsGeneralSection v-if="active === 'default-workspace'" />
+              <SettingsGeneralSection v-if="active === 'general'" />
               <SettingsAppearanceSection v-else-if="active === 'appearance'" />
               <SettingsShortcutsSection v-else-if="active === 'shortcuts'" />
               <SettingsAttachmentManagerSection

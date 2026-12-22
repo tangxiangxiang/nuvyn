@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { isSafeInternalRedirect, safeInternalRedirect } from '../auth-redirect'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { isSafeInternalRedirect, safeInternalRedirect, resolvePostAuthPath } from '../auth-redirect'
 
 describe('safe internal auth redirects', () => {
   it.each([
@@ -48,7 +48,25 @@ describe('safe internal auth redirects', () => {
     '/collection/not-a-stable-id',
     '/note/\u0000bad',
   ])('rejects %s', (value) => {
-    expect(safeInternalRedirect(value)).toBe('/note')
+    expect(safeInternalRedirect(value)).toBe('/')
     expect(isSafeInternalRedirect(value)).toBe(false)
+  })
+})
+
+describe('Home entry after authentication', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  it('defaults to Home and preserves valid explicit path, query and hash', () => {
+    vi.stubGlobal('window', { matchMedia: () => ({ matches: false }) })
+    expect(resolvePostAuthPath(undefined)).toBe('/')
+    expect(resolvePostAuthPath('https://evil.example')).toBe('/')
+    expect(resolvePostAuthPath('/?from=login#home')).toBe('/?from=login#home')
+    expect(resolvePostAuthPath('/note/inbox/a?tag=x%26y#section')).toBe('/note/inbox/a?tag=x%26y#section')
+    expect(resolvePostAuthPath('/ledger/transactions?period=month')).toBe('/ledger/transactions?period=month')
+  })
+  it('uses Diary as the phone fallback without swallowing a Ledger deep link', () => {
+    vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) })
+    expect(resolvePostAuthPath(undefined)).toBe('/diary')
+    expect(resolvePostAuthPath('/?from=phone')).toBe('/diary')
+    expect(resolvePostAuthPath('/ledger/transactions?period=month')).toBe('/ledger/transactions?period=month')
   })
 })

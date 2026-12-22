@@ -1,7 +1,8 @@
 import { PROJECT_ID_PATTERN } from '../../shared/projects'
+import { isPhoneWorkspaceViewport, phoneHomeFallbackPath } from './workspace'
 
 const projectDetailPath = new RegExp(`^/(?:project|collection)/${PROJECT_ID_PATTERN}/?$`)
-const REDIRECT_FALLBACK = '/note'
+const REDIRECT_FALLBACK = '/'
 const REDIRECT_ORIGIN = 'http://nuvyn.internal'
 
 function decodeFully(value: string): string | null {
@@ -29,7 +30,7 @@ function decodeFully(value: string): string | null {
 /**
  * Normalize a redirect supplied by a login/setup route to a same-origin
  * workspace path. Invalid, external, scheme-relative, backslash-containing,
- * and malformed values all resolve to the safe Note root. Workspace modules
+ * and malformed values all resolve to the safe Home root. Workspace modules
  * such as Ledger and Board are also valid same-origin destinations.
  */
 export function safeInternalRedirect(value: unknown, fallback = REDIRECT_FALLBACK): string {
@@ -61,4 +62,11 @@ export function safeInternalRedirect(value: unknown, fallback = REDIRECT_FALLBAC
 
 export function isSafeInternalRedirect(value: unknown): value is string {
   return typeof value === 'string' && safeInternalRedirect(value, '') === value
+}
+
+/** An explicit safe workspace deep link wins; Home is the desktop entry. */
+export function resolvePostAuthPath(redirect: unknown): string {
+  const target = safeInternalRedirect(redirect)
+  const isHomeTarget = target === '/' || target.startsWith('/?') || target.startsWith('/#')
+  return isHomeTarget && isPhoneWorkspaceViewport() ? phoneHomeFallbackPath : target
 }

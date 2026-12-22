@@ -5,7 +5,6 @@ import { instanceStorageName } from './lib/instance-generation'
 const browserKeys = {
   theme: 'nuvyn.theme',
   brandTheme: 'nuvyn.appearance.brand',
-  defaultWorkspace: 'nuvyn.workspace.default',
   aiPanelPosition: 'nuvyn.ai.panel-position',
   aiModelProfile: 'nuvyn.ai.model-profile',
   vaultViewMode: 'nuvyn.vault.viewMode',
@@ -112,6 +111,15 @@ export function removeStorageKey(
 ): void {
   if (!storage) return
   try { storage.removeItem(storageKey) } catch { /* best effort */ }
+}
+
+// Retired browser-only preference. Never read it; remove only the authenticated
+// owner's old keys, preserving all other preferences and instance namespaces.
+export function removeRetiredWorkspacePreference(owner: { id: number; username: string }, storage: Storage | null = storageOrNull()): void {
+  const retired = 'nuvyn.workspace.default'
+  removeStorageKey(ownerScopedStorageKey(retired, owner), storage)
+  const scoped = instanceStorageName(retired)
+  if (scoped !== retired) removeStorageKey(ownerScopedStorageKey(scoped, owner), storage)
 }
 
 function storageOrNull(): Storage | null {

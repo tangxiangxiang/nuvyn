@@ -83,7 +83,7 @@ test('direct notes and intentional tab opens participate in back and forward', a
   } finally { await cleanupCreatedPaths(request, created) }
 })
 
-test('anonymous historical Note links resume after login and keep the Note startup preference', async ({ page, request }) => {
+test('anonymous historical Note links resume after login and plain login opens Home', async ({ page, request }) => {
   const path = `inbox/login-permalink-${randomUUID().slice(0, 8)}`
   const created: string[] = []
   const login = async () => {
@@ -121,7 +121,8 @@ test('anonymous historical Note links resume after login and keep the Note start
     await logout()
     await page.goto('/login')
     await login()
-    await expect(page).toHaveURL(/\/note$/)
+    await expect(page).toHaveURL('/')
+    await expect(page.getByRole('heading', { name: /^(Home|首页)$/ })).toBeVisible()
     await expect(page.locator('.editor-pane')).toHaveCount(0)
   } finally { await cleanupCreatedPaths(request, created) }
 })
