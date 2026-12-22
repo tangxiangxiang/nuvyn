@@ -24,6 +24,7 @@ const categories = computed(() => {
 const loading = ref(true)
 const failed = ref(false)
 const scroller = ref<HTMLElement>()
+const hasClippedCategories = ref(false)
 const details = shallowRef<{ category?: LedgerBudgetExpenseCategory } | null>(null)
 const heading = computed(() => {
   const selected = details.value?.category
@@ -87,6 +88,7 @@ async function refresh(force = false): Promise<void> {
     viewport.scrollTop = row
       ? viewport.scrollTop + row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - offset
       : scrollTop
+    updateCompositionEdge()
   } catch {
     if (current()) failed.value = true
   } finally {
@@ -100,6 +102,24 @@ async function refresh(force = false): Promise<void> {
     }
   }
 }
+
+function updateCompositionEdge(): void {
+  const viewport = scroller.value
+  const list = viewport?.firstElementChild
+  // Measure the list, not scrollHeight: the trailing gutter alone should not
+  // show a fade over a last row that is already fully visible.
+  hasClippedCategories.value = !!(viewport && list
+    && list.getBoundingClientRect().bottom - viewport.getBoundingClientRect().bottom > 1)
+}
+
+watch(scroller, (viewport, _previous, onCleanup) => {
+  updateCompositionEdge()
+  if (!viewport?.firstElementChild) return
+  const observer = new ResizeObserver(updateCompositionEdge)
+  observer.observe(viewport)
+  observer.observe(viewport.firstElementChild)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
 
 function refreshVisible(): void {
   if (!document.hidden) void refresh()
@@ -172,7 +192,8 @@ onBeforeUnmount(() => {
           <p class="state" role="alert">{{ t('home.expenses_failed') }}</p>
           <NButton text size="small" @click="refresh()">{{ t('home.retry') }}</NButton>
         </div>
-        <div v-if="data && categories.length" ref="scroller" class="composition-scroll ledger-scroll-area" tabindex="0" role="group" :aria-label="t('home.expenses')">
+        <div v-if="data && categories.length" ref="scroller" class="composition-scroll ledger-scroll-area"
+          :class="{ 'has-clipped-categories': hasClippedCategories }" @scroll.passive="updateCompositionEdge" tabindex="0" role="group" :aria-label="t('home.expenses')">
           <ul>
             <li v-for="category in categories" :key="category.categoryId" :data-category-id="category.categoryId">
               <button type="button" class="ledger-breakdown-row composition-row" @click="openDetails(category)">
@@ -207,7 +228,17 @@ onBeforeUnmount(() => {
 .budget-body { min-height: 122px; display: grid; align-content: center; }
 .budget-actions { display: flex; align-items: center; gap: 12px; color: var(--text-muted); font-size: .79rem; font-variant-numeric: tabular-nums; text-align: end; }
 .expenses-content { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; contain: size; }
-.composition-scroll { grid-row: 2; min-height: 0; overflow: auto; overflow-anchor: none; padding: 1px; }
+.composition-scroll {
+  grid-row: 2;
+  min-height: 0;
+  overflow: hidden auto;
+  overflow-anchor: none;
+  padding: 1px 1px 8px;
+  scroll-padding-block-end: 8px;
+}
+.composition-scroll.has-clipped-categories {
+  mask-image: linear-gradient(to bottom, black calc(100% - 14px), transparent);
+}
 .composition-scroll ul { margin: 0; padding: 0; list-style: none; }
 .composition-row { width: 100%; padding: 2px 4px; border: 0; border-radius: 5px; background: transparent; font-family: inherit; text-align: start; gap: 4px 12px; }
 .composition-row:hover { background: var(--home-hover); }

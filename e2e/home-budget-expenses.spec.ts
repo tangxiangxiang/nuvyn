@@ -166,9 +166,14 @@ test('Modal rejects stale pages and cancels a pending detail request when closed
     await create('后来新增', 99)
     const stale = page.waitForResponse(r => isPath(r.url(), detailPath) && r.status() === 409)
     const refreshed = page.waitForResponse(r => isPath(r.url(), overviewPath) && r.ok())
+    const updatedDetails = page.waitForResponse(r => {
+      const url = new URL(r.url())
+      return url.pathname === detailPath && !url.searchParams.has('cursor') && r.ok()
+    })
     held.resolve()
     await stale
     await refreshed
+    expect(await (await updatedDetails).finished()).toBeNull()
     await expect(dialog.getByText('构成验收 后来新增', { exact: true })).toBeVisible()
     await expect(list.getByRole('listitem')).toHaveCount(25)
   } finally {
@@ -196,4 +201,96 @@ test('Modal rejects stale pages and cancels a pending detail request when closed
   }
   await target.click()
   await expect(dialog.getByText('构成验收 后来新增', { exact: true })).toBeVisible()
+})
+
+test('Expense composition fades only while categories are clipped, without growing the panels', async ({ page, period }) => {
+  expect(period.category.id).not.toBe('')
+  let limit: number | undefined = 1
+  await page.route(url => isPath(url.href, overviewPath), async route => {
+    const response = await route.fetch()
+    const overview = await response.json()
+    if (limit === undefined) await route.fulfill({ response })
+    else await route.fulfill({ response, json: {
+      ...overview, categories: overview.categories.slice(0, limit), snapshot: overview.snapshot + ':' + limit,
+    } })
+  })
+  const loaded = page.waitForResponse(r => isPath(r.url(), overviewPath) && r.ok())
+  await page.goto('/')
+  await loaded
+
+  const budget = page.getByRole('region', { name: '预算', exact: true })
+  const expenses = page.getByRole('region', { name: '支出构成', exact: true })
+  const scroller = expenses.getByRole('group', { name: '支出构成' })
+  const rows = scroller.getByRole('listitem')
+  const header = expenses.getByRole('heading')
+  const details = expenses.getByRole('button', { name: '周期支出明细' })
+  const overflow = () => scroller.evaluate(el => el.scrollHeight - el.clientHeight)
+  const refreshOverview = () => Promise.all([
+    page.waitForResponse(r => isPath(r.url(), overviewPath) && r.ok()),
+    page.evaluate(() => window.dispatchEvent(new Event('focus'))),
+  ])
+  const aligned = async () => {
+    const left = (await budget.boundingBox())!
+    const right = (await expenses.boundingBox())!
+    expect(right.y).toBeCloseTo(left.y)
+    expect(right.height).toBeCloseTo(left.height)
+    expect(right.width).toBeCloseTo(left.width)
+    return right.height
+  }
+
+  await expect(rows).toHaveCount(1)
+  await scroller.scrollIntoViewIfNeeded()
+  await expect(scroller).toHaveCSS('mask-image', 'none')
+  expect(await overflow()).toBe(0)
+  const height = await aligned()
+
+  // Exercise the exact-fit boundary independently of font metrics and density.
+  await scroller.evaluate(el => {
+    const { paddingTop, paddingBottom } = getComputedStyle(el)
+    el.querySelector('ul')!.style.minHeight = `${el.clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom)}px`
+  })
+  expect(await overflow()).toBe(0)
+  await expect(scroller).toHaveCSS('mask-image', 'none')
+  await scroller.evaluate(el => { el.querySelector('ul')!.style.removeProperty('min-height') })
+
+  limit = undefined
+  await refreshOverview()
+  await expect(rows).toHaveCount(13)
+  expect(await overflow()).toBeGreaterThan(0)
+  await expect(scroller).toHaveCSS('mask-image', /linear-gradient/)
+  expect(await aligned()).toBeCloseTo(height)
+  const headingY = (await header.boundingBox())!.y
+  const buttonY = (await details.boundingBox())!.y
+
+  await scroller.hover()
+  await page.mouse.wheel(0, 65)
+  await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+  await expect(scroller).toHaveCSS('mask-image', /linear-gradient/)
+  expect((await header.boundingBox())!.y).toBe(headingY)
+  expect((await details.boundingBox())!.y).toBe(buttonY)
+  const output = process.env.NUVYN_HOME_EXPENSES_SCREENSHOTS
+  if (output) await page.screenshot({ path: `${output}/expense-fade-light.png` })
+
+  await scroller.focus()
+  await page.keyboard.press('End')
+  await expect(scroller).toHaveCSS('mask-image', 'none')
+  await expect.poll(() => rows.last().evaluate(row => {
+    const viewport = row.closest('.composition-scroll')!
+    const bounds = viewport.getBoundingClientRect()
+    const last = row.getBoundingClientRect()
+    return last.top >= bounds.top && last.bottom <= bounds.bottom - 7
+  })).toBe(true)
+  expect(await aligned()).toBeCloseTo(height)
+
+  await page.setViewportSize({ width: 1024, height: 820 })
+  if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await scroller.scrollIntoViewIfNeeded()
+  await scroller.evaluate(el => { el.scrollTop = 0 })
+  await expect(scroller).toHaveCSS('mask-image', /linear-gradient/)
+  await aligned()
+  if (output) await page.screenshot({ path: `${output}/expense-fade-dark.png` })
+  await scroller.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await expect(scroller).toHaveCSS('mask-image', 'none')
+  if (output) await page.screenshot({ path: `${output}/expense-end-dark.png` })
 })
