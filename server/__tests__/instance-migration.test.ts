@@ -666,7 +666,7 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
+  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
     const suiteRoots: string[] = []
     let f: Awaited<ReturnType<typeof fixture>>
     beforeAll(async () => {
@@ -714,6 +714,11 @@ describe('Instance Migration Phase 1A', () => {
         const { engineData, persistentAppState } = createCanonicalEmptyBoardScene()
         db.prepare('INSERT INTO board_scenes VALUES (?,?,?,?,?,?)').run('legacy-board','excalidraw',1,0,
           JSON.stringify(engineData), JSON.stringify(persistentAppState))
+        if (schemaVersion === SCHEMA_VERSION) {
+          const boards = new SqliteBoardRepository(db)
+          boards.createBoard('native-board', 'Native board', 2, null)
+          boards.createBoardWithScene('import-board', 'Imported board', 3, null, createCanonicalEmptyBoardScene())
+        }
       } finally { db.close() }
       await writeFile(path.join(f.source.data, '.nuvyn-master-key'), Buffer.alloc(32, 7).toString('base64'))
       await exportPackage({ ...f, password, signal })
@@ -760,6 +765,12 @@ describe('Instance Migration Phase 1A', () => {
         }
         expect(db.prepare("SELECT title, deleted_at FROM boards WHERE id = 'legacy-board'").get())
           .toEqual({ title: 'Legacy board', deleted_at: null })
+        expect(db.prepare("SELECT creation_source FROM boards WHERE id = 'legacy-board'").pluck().get()).toBeNull()
+        if (schemaVersion === SCHEMA_VERSION) {
+          expect(db.prepare("SELECT id, creation_source, created_at FROM boards WHERE id IN ('native-board', 'import-board') ORDER BY id").all())
+            .toEqual([{ id: 'import-board', creation_source: 'imported-scene', created_at: 3 },
+              { id: 'native-board', creation_source: 'native', created_at: 2 }])
+        }
         if (schemaVersion >= 70) {
           expect(db.prepare("SELECT category_id, amount_minor FROM ledger_transactions WHERE id='legacy-pay'").get())
             .toEqual({ category_id: 'legacy-salary', amount_minor: 12345 })

@@ -251,6 +251,33 @@ describe('Board V1 HTTP authentication boundary', () => {
 })
 
 describe('Board HTTP API', () => {
+  it('excludes a newly imported scene from both authenticated Activity endpoints', async () => {
+    const date = new Date(now).toISOString().slice(0, 10)
+    const headers = { 'X-Diary-Time-Zone': 'UTC' }
+    const readCounts = async () => {
+      const [annual, daily] = await Promise.all([
+        request('/api/home/activity/year?year=' + date.slice(0, 4), { headers }),
+        request('/api/home/activity/day?date=' + date, { headers }),
+      ])
+      expect(annual.status).toBe(200)
+      expect(daily.status).toBe(200)
+      const year = await responseJson(annual)
+      const day = await responseJson(daily)
+      expect(year.days.find((item: { date: string }) => item.date === date)?.board ?? 0).toBe(day.counts.board)
+      return day
+    }
+    expect((await readCounts()).counts.board).toBe(0)
+    const native = await createBoard({ title: 'Native' })
+    const body = { boardId: randomUUID(), title: 'Imported history', folderId: null, scene: textScene([]) }
+    expect((await request('/api/board/import', { method: 'POST', body })).status).toBe(201)
+    expect((await request('/api/board/import', { method: 'POST', body })).status).toBe(201)
+    const result = await readCounts()
+    expect(result.counts.board).toBe(1)
+    expect(result.items.filter((item: { kind: string }) => item.kind === 'board'))
+      .toMatchObject([{ kind: 'board', id: native.metadata.id, title: 'Native' }])
+    expect(boards.listBoards()).toHaveLength(2)
+  })
+
   it('imports a complete Board atomically and makes the endpoint idempotent by generated ID', async () => {
     const folderResponse = await request('/api/board-folders', {
       method: 'POST',

@@ -379,8 +379,15 @@ test('Activity opens each historical file of one commit after moving, renaming a
       created[i] = targetPath
     }
     await createDoc(request, original[0]!, 'Replacement', created)
+    await page.goto('/')
     for (const [i, note] of notes.entries()) {
-      await page.goto('/')
+      // Return through the real Home entry point between historical files.
+      // A second full document reload re-evaluates the entire Note chunk and
+      // makes this identity test depend on cold browser startup throughput.
+      if (i > 0) {
+        await page.getByRole('button', { name: 'Nuvyn 首页', exact: true }).click()
+        await expect(page).toHaveURL('/')
+      }
       await page.locator('.activity-cell[aria-current="date"]').click()
       const group = page.locator('.recap-note').filter({ hasText: prefix })
       await expect(group).toHaveCount(1)

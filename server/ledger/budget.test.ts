@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { applyMigrations } from '../db.js'
+import { applyMigrations, LATEST_SCHEMA_VERSION } from '../db.js'
 import { checkDatabase } from '../migration/database.js'
 import Database from 'better-sqlite3'
 import { createLedgerBudgetService, projectBudgetAmounts } from './budget.js'
@@ -29,7 +29,7 @@ describe('budget cycles', () => {
     const settings = repo.getSettings()
     expect(checkDatabase(db, 80)).toBe(80)
     applyMigrations(db)
-    expect(checkDatabase(db)).toBe(82)
+    expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
     expect(repo.getSettings()).toEqual(settings)
     expect(createLedgerBudgetService(db).readCurrent()).toBeNull()
     expect(() => db.exec("INSERT INTO ledger_budget_amounts (cycle_start,kind,amount_minor) VALUES ('2026-02-30','default',3)")).toThrow()
@@ -62,7 +62,7 @@ describe('budget cycles', () => {
     db.exec(`INSERT INTO ledger_monthly_budgets (month, kind, amount_minor) VALUES
       ('2026-10', 'default', 30000), ('2026-11', 'default', 40000), ('2026-11', 'month', NULL), ('2026-12', 'month', 0)`)
     applyMigrations(db)
-    expect(checkDatabase(db)).toBe(82)
+    expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
     const service = createLedgerBudgetService(db, () => Date.parse('2026-12-21T00:00Z'))
     expect(service.read('2026-10-01')).toMatchObject({ startDay: 1, legacyPending: null, budgetMinor: 30000 })
     expect(service.read('2026-11-01')).toMatchObject({ source: 'cycle', budgetMinor: null })

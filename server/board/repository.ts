@@ -173,8 +173,8 @@ export class SqliteBoardRepository implements BoardRepository {
         if (!folder) throw new BoardError('BOARD_FOLDER_NOT_FOUND', 404, 'Board folder was not found')
       }
       this.db.prepare(`
-        INSERT INTO boards (id, title, folder_id, created_at, updated_at)
-        VALUES (@id, @title, @folderId, @createdAt, @updatedAt)
+        INSERT INTO boards (id, title, folder_id, created_at, updated_at, creation_source)
+        VALUES (@id, @title, @folderId, @createdAt, @updatedAt, 'native')
       `).run({ id: boardId, title, folderId, createdAt, updatedAt: createdAt })
 
       const scene = createCanonicalEmptyBoardScene()
@@ -230,8 +230,8 @@ export class SqliteBoardRepository implements BoardRepository {
           if (!folder) throw new BoardError('BOARD_FOLDER_NOT_FOUND', 404, 'Board folder was not found')
         }
         this.db.prepare(`
-          INSERT INTO boards (id, title, folder_id, created_at, updated_at)
-          VALUES (@id, @title, @folderId, @createdAt, @updatedAt)
+          INSERT INTO boards (id, title, folder_id, created_at, updated_at, creation_source)
+          VALUES (@id, @title, @folderId, @createdAt, @updatedAt, 'imported-scene')
         `).run({ id: boardId, title, folderId, createdAt, updatedAt: createdAt })
         this.db.prepare(`
           INSERT INTO board_scenes (

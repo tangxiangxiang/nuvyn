@@ -4,6 +4,11 @@ import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { applyMigrations } from './db.js'
+import { randomUUID } from 'node:crypto'
+import { BoardService } from './board/service.js'
+import { AssetStorage } from './assets/storage.js'
+import { checkDatabase } from './migration/database.js'
+import { createCanonicalEmptyBoardScene } from '../shared/boardProtocol.js'
 import { currentHead, ensureNuvynVaultId, run } from './history/git.js'
 import { finalizeHistoryMetadataCapture, historicalBodySha, markHistoryMetadataCaptureCommitted, prepareHistoryMetadataCapture } from './history/metadataRevisions.js'
 import { activityEnd, activityStart, dailyActivityPage, HomeActivityChanged, readBoardHomeActivity, readNoteHomeActivity } from './homeActivity.js'
@@ -112,6 +117,58 @@ describe('cross-workspace Activity projections', () => {
       db.prepare('UPDATE boards SET deleted_at = NULL WHERE id = ?').run('board-a')
       expect(read()[0]?.item.at).toBe(at)
     } finally { db.close() }
+  })
+
+  it('preserves legacy creation dates but never counts standalone scene import time as activity', async () => {
+    const db = new Database(':memory:')
+    db.pragma('foreign_keys = ON')
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'nuvyn-activity-board-source-'))
+    const now = Date.parse('2026-12-22T12:00:00Z')
+    const legacyAt = now - 86400000
+    try {
+      applyMigrations(db, 82)
+      expect(checkDatabase(db, 82)).toBe(82)
+      db.prepare('INSERT INTO boards (id,title,created_at,updated_at) VALUES (?,?,?,?)')
+        .run('legacy', 'Legacy board', legacyAt, now)
+      // An old database has no source evidence. Preserve its stored times.
+      applyMigrations(db)
+      applyMigrations(db)
+      expect(checkDatabase(db)).toBe(83)
+      expect(db.prepare('SELECT creation_source,created_at,updated_at FROM boards WHERE id = ?').get('legacy'))
+        .toEqual({ creation_source: null, created_at: legacyAt, updated_at: now })
+      const service = new BoardService(db, { now: () => now, storage: new AssetStorage(path.join(root, 'assets')), vault: root })
+      const native = service.createBoard('Native')
+      const scene = createCanonicalEmptyBoardScene()
+      const input = { boardId: randomUUID(), title: 'Imported', folderId: null, scene }
+      const imported = await service.createBoardWithScene(input)
+      await service.createBoardWithScene(input)
+      const boardId = native.metadata.id
+      const importedId = imported.metadata.id
+      const read = (database: Database.Database, detail: boolean, start = '2026-01-01', end = '2026-12-31') =>
+        [...readBoardHomeActivity(database, start, end, 'UTC', now + 10000, detail)]
+          .map(row => [row.date, row.item.id])
+      const expected = [['2026-12-21', 'legacy'], ['2026-12-22', boardId]]
+      expect(read(db, false)).toEqual(expected)
+      expect(read(db, true, '2026-12-22', '2026-12-22')).toEqual([expected[1]])
+      expect(db.prepare('SELECT id, creation_source, created_at FROM boards WHERE id IN (?,?) ORDER BY creation_source').all(importedId, boardId))
+        .toEqual([{ id: importedId, creation_source: 'imported-scene', created_at: now },
+          { id: boardId, creation_source: 'native', created_at: now }])
+      // Subsequent edits and a recycle/restore are not new creation events.
+      service.repository.renameBoard(importedId, 'Renamed import', now + 1)
+      service.repository.trashBoard(importedId, now + 2)
+      expect(service.repository.restoreTrashedBoard(importedId, now + 2)).not.toBeNull()
+      expect(read(db, false)).toEqual(expected)
+      service.repository.trashBoard(boardId, now + 3)
+      expect(read(db, false)).toEqual([expected[0]])
+      expect(service.repository.restoreTrashedBoard(boardId, now + 3)).not.toBeNull()
+      expect(read(db, false)).toEqual(expected)
+      const restored = new Database(db.serialize())
+      try {
+        expect(checkDatabase(restored)).toBe(83)
+        expect(read(restored, false)).toEqual(expected)
+        expect(read(restored, true, '2026-12-22', '2026-12-22')).toEqual([expected[1]])
+      } finally { restored.close() }
+    } finally { db.close(); await fs.rm(root, { recursive: true, force: true }) }
   })
 
   it('counts the entire selected scope, pages without duplication and rejects stale cursors', () => {
