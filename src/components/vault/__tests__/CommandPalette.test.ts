@@ -162,14 +162,17 @@ describe('CommandPalette Chinese copy', () => {
       payload: { id: 'event-id', query: '爷爷', snippet: '', match: 'title' },
     }
     const taskHit: SearchResult = {
-      id: 'diary-task:task-id', type: 'diary-task', title: '给爷爷打电话', subtitle: '截止 2026-11-20 · 未完成', icon: '○', score: 1,
-      payload: { id: 'task-id', query: '爷爷', snippet: '今天要给爷爷打电话。', match: 'description' },
+      id: 'diary-task:task-id', type: 'diary-task', title: '给爷爷打电话', subtitle: '截止 2026-11-20 · 未完成', score: 1,
+      payload: { id: 'task-id', query: '爷爷', snippet: '今天要给爷爷打电话。', match: 'description', completedAt: null },
     }
     const eventProvider = vi.fn(async (query: string): Promise<SearchResultSection> => ({
       id: 'diary-events', label: '事件', showLabel: true, results: query ? [eventHit] : [],
     })) as SearchProvider
     const taskProvider = vi.fn(async (query: string): Promise<SearchResultSection> => ({
-      id: 'diary-tasks', label: '待办', showLabel: true, results: query ? [taskHit] : [],
+      id: 'diary-tasks', label: '待办', showLabel: true, results: query ? [taskHit, {
+        ...taskHit, id: 'diary-task:done', title: '给爷爷买礼物', subtitle: '已完成',
+        payload: { query: '爷爷', match: 'title', completedAt: 1 },
+      }] : [],
     })) as SearchProvider
     const emptyDiaryProvider = vi.fn(async (): Promise<SearchResultSection> => ({ id: 'diary', label: '日记', showLabel: true, results: [] })) as SearchProvider
     const wrapper = mount(CommandPalette, { props: { providers: [emptyDiaryProvider, eventProvider, taskProvider], allowCreate: false } })
@@ -183,7 +186,9 @@ describe('CommandPalette Chinese copy', () => {
     await flushPromises()
 
     expect([...document.body.querySelectorAll('.palette-section-label')].map(label => label.textContent)).toEqual(['事件', '待办'])
-    expect(document.body.querySelectorAll('[role="option"]')).toHaveLength(2)
+    expect(document.body.querySelectorAll('[role="option"]')).toHaveLength(3)
+    expect([...document.body.querySelectorAll('.palette-record-icon img')].map(icon => icon.getAttribute('src')))
+      .toEqual(['/emoji/event-birthday.svg', '/emoji/plan-clipboard.svg', '/emoji/party-popper.svg'])
     expect(document.body.querySelector('.palette-record-title mark')?.textContent).toBe('爷爷')
     expect(document.body.querySelectorAll('.palette-snippet mark')[0]?.textContent).toBe('爷爷')
     expect(document.body.querySelector('.palette-empty')).toBeNull()

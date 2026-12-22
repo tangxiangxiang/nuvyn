@@ -3,7 +3,7 @@ import { mount, enableAutoUnmount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import DiaryLifeCalendar from '../DiaryLifeCalendar.vue'
 import LunarCalendarModal from '../../calendar/LunarCalendarModal.vue'
-import { alarmClockAsset, BOMB_ANIMATED_ASSET, BOMB_STATIC_ASSET, PARTY_POPPER_ASSET } from '../../../features/diary/deadlineReminderAssets'
+import { alarmClockAsset, BOMB_ANIMATED_ASSET, BOMB_STATIC_ASSET } from '../../../features/diary/deadlineReminderAssets'
 import { useI18n } from '../../../composables/useI18n'
 
 enableAutoUnmount(afterEach)
@@ -105,12 +105,12 @@ describe('Diary calendar wheel navigation', () => {
     const eventAndTask = wrapper.get('.life-date[data-date="2026-11-18"] .life-marker')
     expect(eventAndTask.find('img:not(.life-task-marker)').attributes('src')).toBe('/emoji/event-birthday.svg')
     expect(eventAndTask.find('img:not(.life-task-marker)').classes()).toContain('life-event-marker')
-    expect(eventAndTask.find('.life-task-marker').attributes('src')).toBe('/emoji/stopwatch.svg')
+    expect(eventAndTask.find('.life-task-marker').attributes('src')).toBe('/emoji/plan-clipboard.svg')
     expect(eventAndTask.find('.life-task-marker').attributes('alt')).toBe('有未完成待办')
     expect(eventAndTask.findAll('img')).toHaveLength(2)
     const taskOnly = wrapper.get('.life-date[data-date="2026-11-19"] .life-marker')
     expect(taskOnly.findAll('.life-task-marker')).toHaveLength(1)
-    expect(taskOnly.find('.life-task-marker').attributes('src')).toBe('/emoji/stopwatch.svg')
+    expect(taskOnly.find('.life-task-marker').attributes('src')).toBe('/emoji/plan-clipboard.svg')
     expect(taskOnly.find('.life-entry-marker').exists()).toBe(false)
     expect(taskOnly.text()).not.toContain('⏱️')
     expect(taskOnly.text()).not.toContain('⏰')
@@ -138,7 +138,7 @@ describe('Diary calendar wheel navigation', () => {
     })
 
     const completed = wrapper.get('.life-date[data-date="2026-11-18"] .life-task-marker')
-    expect(completed.attributes('src')).toBe(PARTY_POPPER_ASSET)
+    expect(completed.attributes('src')).toBe('/emoji/party-popper.svg')
     expect(completed.attributes('alt')).toBe('当天待办已全部完成')
     expect(wrapper.get('.life-date[data-date="2026-11-18"] .life-marker img:not(.life-task-marker)').attributes('src')).toBe('/emoji/event-birthday.svg')
     const overdue = wrapper.get('.life-date[data-date="2026-11-17"] .life-task-marker')
@@ -156,7 +156,7 @@ describe('Diary calendar wheel navigation', () => {
     const marker = wrapper.get('.life-date[data-date="2026-10-18"] .life-task-marker')
     const eventEmoji = wrapper.get('.life-date[data-date="2026-10-18"] .life-marker img:not(.life-task-marker)')
 
-    expect(marker.attributes('src')).toBe(PARTY_POPPER_ASSET)
+    expect(marker.attributes('src')).toBe('/emoji/party-popper.svg')
     expect(marker.attributes('alt')).toBe('当天待办已全部完成（含逾期完成）')
     expect(marker.classes()).toContain('life-task-marker--completed-late')
     expect(marker.attributes('data-todo-day-state')).toBe('completed-late')

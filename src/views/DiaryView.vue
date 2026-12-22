@@ -28,6 +28,7 @@ import '../components/diary/diaryDayList.css'
 import { DiaryTaskApiError, DiaryTaskConflictError, DiaryTaskHistoryProtectedError, diaryTasksApi } from '../lib/diary-tasks-api'
 import { groupTasksByDueDate, listDiaryTasksInRange } from '../features/diary/diaryTaskCalendar'
 import { eventEmojiSource } from '../features/diary/eventEmoji'
+import { todoStatusEmojiSource } from '../features/diary/deadlineReminderAssets'
 import { eventDistanceLabel } from '../features/diary/eventDistance'
 import { todoDayVisualState, type TodoDayVisualState } from '../features/diary/deadlineVisualState'
 import { clearDiarySearchOpen, consumeDiarySearchOpen, diarySearchOpenIntent, type DiaryDiarySearchOpenIntent, type DiaryEventSearchOpenIntent, type DiaryTaskSearchOpenIntent } from '../composables/diary/useDiarySearchNavigation'
@@ -1684,7 +1685,10 @@ onBeforeUnmount(() => {
       >
         <template #header>
           <span v-if="eventSurface?.kind === 'edit'">{{ eventSurface.event ? '编辑事件' : '新增事件' }}</span>
-          <span v-else-if="eventSurface?.kind === 'task-edit'">{{ eventSurface.task ? '编辑待办' : '新增待办' }}</span>
+          <span v-else-if="eventSurface?.kind === 'task-edit'" class="diary-task-editor-heading">
+            <img v-if="eventSurface.task" :src="todoStatusEmojiSource(eventSurface.task.completedAt !== null)" alt="" width="20" height="20">
+            {{ eventSurface.task ? '编辑待办' : '新增待办' }}
+          </span>
           <span v-else>{{ selected }}</span>
         </template>
         <template #header-extra>
@@ -1808,6 +1812,7 @@ onBeforeUnmount(() => {
 
 <style src="../components/calendar/calendarLayout.css"></style>
 <style scoped>
+.diary-task-editor-heading { display: inline-flex; align-items: center; gap: 8px; }
 .diary-life-error { margin-top: 8px; padding: 8px 0; }
 .diary-undated-task-notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 auto 12px; padding: 10px 14px; max-width: 1100px; border: 1px solid var(--border, #e5e7eb); border-radius: 12px; background: var(--surface-muted, #f9fafb); color: var(--text-muted, #6b7280); font-size: 13px; }
 .diary-undated-task-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }

@@ -34,7 +34,7 @@ export function createProjectSearch() {
       results: page.items.flatMap<ProjectReference>(item => {
         if (item.kind === 'recurring') return item.seriesId
           ? [{ kind: 'todo-series' as const, id: item.seriesId, title: item.title }] : []
-        return [{ kind: 'todo' as const, id: item.id, title: item.title }]
+        return [{ kind: 'todo' as const, id: item.id, title: item.title, completed: item.completedAt !== null }]
       }),
       cursor: page.nextCursor,
     }

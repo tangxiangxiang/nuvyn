@@ -2,7 +2,7 @@
 import type { DiaryTaskListItem } from '../../../shared/diaryTasks'
 import { taskDueDateLabel } from '../../features/diary/diaryTaskCalendar'
 import { taskDeadlineVisualState } from '../../features/diary/deadlineVisualState'
-import { taskDeadlineReminderAsset } from '../../features/diary/deadlineReminderAssets'
+import { taskDeadlineReminderAsset, todoStatusEmojiSource } from '../../features/diary/deadlineReminderAssets'
 import { taskCompletionInfo, taskOverdueLabel } from '../../features/diary/taskCompletion'
 import { usePrefersReducedMotion } from '../../composables/usePrefersReducedMotion'
 import DiaryAlarmClockIcon from './DiaryAlarmClockIcon.vue'
@@ -73,7 +73,7 @@ function deadlineReminderSource(task: DiaryTaskListItem): string {
         :disabled="busyIds.has(task.id)"
         @click.stop="emit('toggle', task)"
       >
-        <span aria-hidden="true">✓</span>
+        <img :src="todoStatusEmojiSource(task.completedAt !== null)" alt="" width="20" height="20">
       </button>
       <button
         v-if="editable"
@@ -139,19 +139,7 @@ function deadlineReminderSource(task: DiaryTaskListItem): string {
   color: var(--text-muted, #6b7280);
   cursor: pointer;
 }
-.diary-task-toggle::before {
-  position: absolute;
-  width: 18px;
-  height: 18px;
-  box-sizing: border-box;
-  border: 1.5px solid currentColor;
-  border-radius: 50%;
-  content: '';
-}
-.diary-task-toggle > span { position: relative; z-index: 1; font-size: 11px; opacity: 0; }
-.diary-task-toggle[aria-checked='true'] { color: var(--nuvyn-diary-accent, var(--accent)); }
-.diary-task-toggle[aria-checked='true']::before { border-color: currentColor; background: currentColor; }
-.diary-task-toggle[aria-checked='true'] > span { color: var(--bg, #fff); opacity: 1; }
+.diary-task-toggle img { display: block; object-fit: contain; }
 .diary-task-toggle:focus-visible,
 .diary-task-edit:focus-visible { outline: 2px solid var(--nuvyn-diary-accent, var(--accent)); outline-offset: -2px; border-radius: 6px; }
 .diary-task-toggle:disabled { opacity: .55; cursor: wait; }

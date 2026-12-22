@@ -2,7 +2,7 @@
 import { Temporal } from '@js-temporal/polyfill'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { NButton, NIcon, NTooltip } from 'naive-ui'
-import { CalendarEvent, ListCheck, Notebook, LayoutBoard, PlaylistAdd } from '@vicons/tabler'
+import { CalendarEvent, Notebook, LayoutBoard, PlaylistAdd } from '@vicons/tabler'
 import { RouterLink, useRouter } from 'vue-router'
 import { dayDistance } from '../../shared/diaryLife'
 import type { HomeRecentItem, HomeUpcomingItem } from '../../shared/homeActivity'
@@ -14,6 +14,7 @@ import {
 import { useI18n } from '../composables/useI18n'
 import { useAuth } from '../composables/useAuth'
 import { eventEmojiSource } from '../features/diary/eventEmoji'
+import { todoStatusEmojiSource } from '../features/diary/deadlineReminderAssets'
 import HomeBudgetExpenses from '../features/home/HomeBudgetExpenses.vue'
 import HomeActivityCalendar from '../features/home/HomeActivityCalendar.vue'
 import HomeProjects from '../features/projects/HomeProjects.vue'
@@ -28,7 +29,7 @@ const { t, locale } = useI18n()
 const auth = useAuth()
 const upcoming = shallowRef<HomeUpcomingItem[]>([])
 const recent = shallowRef<HomeRecentItem[]>([])
-const icons = { task: ListCheck, event: CalendarEvent, note: Notebook, board: LayoutBoard }
+const icons = { event: CalendarEvent, note: Notebook, board: LayoutBoard }
 const today = ref(Temporal.Now.plainDateISO().toString())
 const upcomingToday = ref(today.value)
 const language = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
@@ -252,9 +253,10 @@ function openActivityDate(date: string): void {
           <li v-for="item in upcoming" :key="`${item.kind}:${item.id}:${item.occurrenceDate ?? ''}`">
             <button class="home-overview-row" type="button" @click="openUpcoming(item)">
               <span class="home-overview-icon" aria-hidden="true">
-                <img v-if="item.kind === 'event' && eventEmojiSource(item.emoji)" :src="eventEmojiSource(item.emoji)" alt="" width="16" height="16">
-                <span v-else-if="item.kind === 'event' && item.emoji">{{ item.emoji }}</span>
-                <NIcon v-else :component="icons[item.kind]" :size="16" />
+                <img v-if="item.kind === 'task'" :src="todoStatusEmojiSource(false)" alt="" width="16" height="16">
+                <img v-else-if="eventEmojiSource(item.emoji)" :src="eventEmojiSource(item.emoji)" alt="" width="16" height="16">
+                <span v-else-if="item.emoji">{{ item.emoji }}</span>
+                <NIcon v-else :component="icons.event" :size="16" />
               </span>
               <span class="home-overview-name">{{ item.title }}</span>
               <span class="home-upcoming-when">

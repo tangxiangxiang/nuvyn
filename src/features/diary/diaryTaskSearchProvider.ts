@@ -17,7 +17,6 @@ function mapTask(item: DiaryTaskSearchItem, query: string): SearchResult<DiaryTa
     type: 'diary-task',
     title: item.title,
     subtitle,
-    icon: item.completedAt === null ? '○' : '✓',
     score: item.match === 'title' ? 2 : 1,
     payload: { ...item, query },
   }

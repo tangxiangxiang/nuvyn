@@ -4,8 +4,6 @@ import {
   ALARM_CLOCK_STATIC_ASSET,
   BOMB_ANIMATED_ASSET,
   BOMB_STATIC_ASSET,
-  PARTY_POPPER_ASSET,
-  STOPWATCH_ASSET,
   shouldAnimateTodoDayMarker,
   todoDayMarkerAssets,
 } from '../deadlineReminderAssets'
@@ -13,11 +11,11 @@ import {
 describe('Diary Todo day marker assets', () => {
   it('maps each derived state to a single Fluent Emoji asset', () => {
     expect(todoDayMarkerAssets('none')).toBeNull()
-    expect(todoDayMarkerAssets('pending')).toEqual({ animatedSrc: null, staticSrc: STOPWATCH_ASSET })
+    expect(todoDayMarkerAssets('pending')).toEqual({ animatedSrc: null, staticSrc: '/emoji/plan-clipboard.svg' })
     expect(todoDayMarkerAssets('due-soon')).toEqual({ animatedSrc: ALARM_CLOCK_ANIMATED_ASSET, staticSrc: ALARM_CLOCK_STATIC_ASSET })
     expect(todoDayMarkerAssets('overdue')).toEqual({ animatedSrc: BOMB_ANIMATED_ASSET, staticSrc: BOMB_STATIC_ASSET })
-    expect(todoDayMarkerAssets('completed')).toEqual({ animatedSrc: null, staticSrc: PARTY_POPPER_ASSET })
-    expect(todoDayMarkerAssets('completed-late')).toEqual({ animatedSrc: null, staticSrc: PARTY_POPPER_ASSET })
+    expect(todoDayMarkerAssets('completed')).toEqual({ animatedSrc: null, staticSrc: '/emoji/party-popper.svg' })
+    expect(todoDayMarkerAssets('completed-late')).toEqual({ animatedSrc: null, staticSrc: '/emoji/party-popper.svg' })
   })
 
   it('allows animation only for dates inside the currently viewed current month', () => {

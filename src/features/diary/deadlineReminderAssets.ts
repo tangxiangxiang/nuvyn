@@ -1,11 +1,16 @@
 import type { DeadlineVisualState, TodoDayVisualState } from './deadlineVisualState'
 
-export const STOPWATCH_ASSET = '/emoji/stopwatch.svg'
+const CLIPBOARD_ASSET = '/emoji/plan-clipboard.svg'
 export const ALARM_CLOCK_ANIMATED_ASSET = '/emoji/alarm-clock-animated.png'
 export const ALARM_CLOCK_STATIC_ASSET = '/emoji/alarm-clock.svg'
 export const BOMB_ANIMATED_ASSET = '/emoji/bomb-animated.png'
 export const BOMB_STATIC_ASSET = '/emoji/bomb.svg'
-export const PARTY_POPPER_ASSET = '/emoji/party-popper.svg'
+const PARTY_POPPER_ASSET = '/emoji/party-popper.svg'
+
+/** The normal Todo state artwork, shared by all entry points. */
+export function todoStatusEmojiSource(completed: boolean): string {
+  return completed ? PARTY_POPPER_ASSET : CLIPBOARD_ASSET
+}
 
 export interface TodoDayMarkerAssets {
   animatedSrc: string | null
@@ -19,7 +24,7 @@ export function alarmClockAsset(prefersReducedMotion: boolean): string {
 export function taskDeadlineAsset(state: DeadlineVisualState, prefersReducedMotion: boolean): string {
   if (state === 'due-soon') return alarmClockAsset(prefersReducedMotion)
   if (state === 'overdue') return ALARM_CLOCK_STATIC_ASSET
-  return STOPWATCH_ASSET
+  return todoStatusEmojiSource(false)
 }
 
 export function taskDeadlineReminderAsset(state: DeadlineVisualState, prefersReducedMotion: boolean): string | null {
@@ -29,10 +34,10 @@ export function taskDeadlineReminderAsset(state: DeadlineVisualState, prefersRed
 }
 
 export function todoDayMarkerAssets(state: TodoDayVisualState): TodoDayMarkerAssets | null {
-  if (state === 'pending') return { animatedSrc: null, staticSrc: STOPWATCH_ASSET }
+  if (state === 'pending') return { animatedSrc: null, staticSrc: todoStatusEmojiSource(false) }
   if (state === 'due-soon') return { animatedSrc: ALARM_CLOCK_ANIMATED_ASSET, staticSrc: ALARM_CLOCK_STATIC_ASSET }
   if (state === 'overdue') return { animatedSrc: BOMB_ANIMATED_ASSET, staticSrc: BOMB_STATIC_ASSET }
-  if (state === 'completed' || state === 'completed-late') return { animatedSrc: null, staticSrc: PARTY_POPPER_ASSET }
+  if (state === 'completed' || state === 'completed-late') return { animatedSrc: null, staticSrc: todoStatusEmojiSource(true) }
   return null
 }
 

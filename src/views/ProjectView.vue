@@ -3,7 +3,7 @@ import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } f
 import { NButton, NIcon, NInput, NModal, NTooltip } from 'naive-ui'
 import {
   ArrowLeft, Artboard, Calendar, ChevronRight, Database, ExternalLink, FileText,
-  Folder, LayoutGrid, Pin, PinnedOff, Plus, Square, SquareCheck, X,
+  Folder, LayoutGrid, Pin, PinnedOff, Plus, X,
 } from '@vicons/tabler'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
@@ -17,6 +17,7 @@ import { useConfirm } from '../composables/useConfirm'
 import { useI18n } from '../composables/useI18n'
 import { boardAssetUrl } from '../features/board/api'
 import { ProjectApiError, projectsApi } from '../features/projects/api'
+import { todoStatusEmojiSource } from '../features/diary/deadlineReminderAssets'
 import { createProjectSearch, type ProjectPickerKind } from '../features/projects/search'
 
 const { t, locale } = useI18n()
@@ -96,8 +97,10 @@ function markThumbnailFailed(assetId: string) {
 function rowIcon(row: ProjectReference) {
   if (row.kind === 'note') return FileText
   if (row.kind === 'board') return LayoutGrid
-  if (row.kind === 'event') return Calendar
-  return row.completed ? SquareCheck : Square
+  return Calendar
+}
+function todoEmoji(row: ProjectReference): string | undefined {
+  return row.kind === 'todo' || row.kind === 'todo-series' ? todoStatusEmojiSource(row.completed === true) : undefined
 }
 const linked = computed(() => new Set(rows.value.map(key)))
 const shownCandidates = computed(() => isPrivateProjectReference(kind.value) && !unlocked.value
@@ -431,7 +434,8 @@ function sourceLocation(row: ProjectReference) {
                   </span>
                 </RouterLink>
                 <button v-else-if="isPrivateProjectReference(row.kind)" type="button" class="project-target project-row-source" @click="openDiary(row)">
-                  <span v-if="row.emoji" class="project-row-emoji" aria-hidden="true">{{ row.emoji }}</span>
+                  <img v-if="todoEmoji(row)" :src="todoEmoji(row)" alt="" width="20" height="20" class="project-row-emoji">
+                  <span v-else-if="row.emoji" class="project-row-emoji" aria-hidden="true">{{ row.emoji }}</span>
                   <NIcon v-else :component="rowIcon(row)" :size="20" aria-hidden="true" />
                   <span v-if="row.completed" class="sr-only">{{ t('projects.completed') }}</span>
                   <span class="project-row-title" :class="{ 'project-task-completed': row.completed }">{{ row.title }}</span>
@@ -482,7 +486,8 @@ function sourceLocation(row: ProjectReference) {
                 <component :is="isPrivateProjectReference(row.kind) ? 'button' : RouterLink" class="project-target project-row-source"
                   v-bind="isPrivateProjectReference(row.kind) ? { type: 'button' } : { to: sourceLocation(row) }"
                   @click="isPrivateProjectReference(row.kind) && openDiary(row)">
-                  <NIcon :component="rowIcon(row)" :size="19" aria-hidden="true" />
+                  <img v-if="todoEmoji(row)" :src="todoEmoji(row)" alt="" width="20" height="20" class="project-row-emoji">
+                  <NIcon v-else :component="rowIcon(row)" :size="19" aria-hidden="true" />
                   <span class="project-row-title">{{ row.title }}</span>
                   <time v-if="row.updatedAt !== undefined" :datetime="new Date(row.updatedAt).toISOString()">{{ recentDateFormat.format(row.updatedAt) }}</time>
                 </component>
@@ -527,7 +532,10 @@ function sourceLocation(row: ProjectReference) {
       <p v-else-if="query.trim() && !searching && !shownCandidates.length && !cursor" class="project-muted">{{ t('projects.no_results') }}</p>
       <ul v-if="shownCandidates.length" class="project-picker-results">
         <li v-for="row in shownCandidates" :key="key(row)">
-          <NButton text :disabled="busy" @click="editReference(row, true)">{{ row.title }}</NButton>
+          <NButton text :disabled="busy" @click="editReference(row, true)">
+            <template v-if="todoEmoji(row)" #icon><img :src="todoEmoji(row)" alt="" width="16" height="16"></template>
+            {{ row.title }}
+          </NButton>
         </li>
       </ul>
       <NButton v-if="cursor" text size="small" :loading="searching" @click="search(true)">{{ t('projects.more') }}</NButton>

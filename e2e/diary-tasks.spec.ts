@@ -209,7 +209,7 @@ test('creates a dated task, completes it, restores it, and moves it to a new cal
   await expect(nextCell.locator('.life-task-marker')).toBeVisible()
   await page.getByRole('button', { name: '关闭当天待办' }).click()
   await nextCell.click()
-  await expect(nextCell.locator('.life-task-marker')).toHaveAttribute('src', '/emoji/stopwatch.svg')
+  await expect(nextCell.locator('.life-task-marker')).toHaveAttribute('src', '/emoji/plan-clipboard.svg')
   await page.getByRole('button', { name: `编辑待办：${title}`, exact: true }).click()
   await expect(page.locator('.diary-task-edit-dialog [data-testid="diary-task-completion"]')).toHaveCount(0)
   await page.getByRole('button', { name: '删除', exact: true }).click()

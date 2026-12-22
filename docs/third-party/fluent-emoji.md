@@ -105,11 +105,7 @@ license. They are separate from the configurable Mood catalog.
 | `public/emoji/plan-clipboard.svg` | `assets/Clipboard/Color/clipboard_color.svg` |
 | `public/emoji/plan-completed.svg` | `assets/Check mark button/Color/check_mark_button_color.svg` |
 
-The Diary Todo calendar marker uses the same pinned source and license.
-
-| Nuvyn bundled asset | Microsoft Fluent Emoji upstream Color SVG |
-| --- | --- |
-| `public/emoji/stopwatch.svg` | `assets/Stopwatch/Color/stopwatch_color.svg` |
+The pending Todo icon reuses the bundled Clipboard SVG above. The completed Todo icon reuses the Party popper below. Calendar deadline and overdue reminders keep their distinct Fluent artwork.
 
 The Diary deadline reminder uses the animated Fluent Emoji repository for its
 APNG and the static Fluent Emoji repository for its reduced-motion fallback.

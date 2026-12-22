@@ -50,12 +50,14 @@ describe('DiaryTaskRows', () => {
     const wrapper = mount(DiaryTaskRows, { props: { items: [completed], today: '2026-11-18', now, showDueDate: false } })
 
     expect(wrapper.get('.diary-task-row').classes()).toContain('is-completed')
+    expect(wrapper.get('.diary-task-toggle img').attributes('src')).toBe('/emoji/party-popper.svg')
     expect(wrapper.get('.diary-task-detail').text()).toBe('已完成')
     expect(wrapper.get('.diary-task-edit').attributes('aria-label')).toBe(`编辑待办：${completed.title}`)
 
     await wrapper.get('.diary-task-toggle').trigger('click')
     expect(wrapper.emitted('toggle')?.[0]?.[0]).toEqual(completed)
     await wrapper.setProps({ items: [{ ...completed, completedAt: null }] })
+    expect(wrapper.get('.diary-task-toggle img').attributes('src')).toBe('/emoji/plan-clipboard.svg')
     expect(wrapper.get('.diary-task-detail').text()).toBe('截止 12:00')
     wrapper.unmount()
   })

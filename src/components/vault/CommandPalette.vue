@@ -8,6 +8,7 @@ import { useI18n } from '../../composables/useI18n'
 import { isNuvynShortcutBlocked } from '../../lib/keyboard'
 import type { DiarySearchPayload } from '../../features/diary/diarySearchProvider'
 import type { DiaryEventSearchPayload } from '../../features/diary/diaryEventSearchProvider'
+import { todoStatusEmojiSource } from '../../features/diary/deadlineReminderAssets'
 import type { DiaryTaskSearchPayload } from '../../features/diary/diaryTaskSearchProvider'
 import type { BoardSearchPayload } from '../../features/board/searchProvider'
 import { eventEmojiSource } from '../../features/diary/eventEmoji'
@@ -273,6 +274,10 @@ function diaryRecordSnippetMatch(hit: SearchResult) {
   return payload.snippet ? exactMatchParts(payload.snippet, query.value) : null
 }
 function recordIconSource(hit: SearchResult): string {
+  if (hit.type === 'diary-task') {
+    const { completedAt } = hit.payload as Partial<DiaryTaskSearchPayload>
+    return todoStatusEmojiSource(typeof completedAt === 'number')
+  }
   return hit.type === 'diary-event' && hit.icon ? eventEmojiSource(hit.icon) ?? '' : ''
 }
 function isDiaryRecord(hit: SearchResult): boolean {
@@ -324,7 +329,7 @@ defineExpose({ show, hide, refresh })
             <div v-for="hit in section.results" :id="optionDomId(hit)" :key="hit.id" :class="['palette-item', { active: hits.indexOf(hit) === activeIdx, 'keyboard-focus': keyboardNavigated && hits.indexOf(hit) === activeIdx }]" role="option" :aria-selected="hits.indexOf(hit) === activeIdx" @mouseenter="activeIdx = hits.indexOf(hit); keyboardNavigated = false" @click="commit(hit)">
               <div :class="['palette-row', { 'palette-note-row': hit.type === 'file' }]">
                 <div v-if="isDiaryRecord(hit)" class="palette-record-title-line">
-                  <span v-if="hit.type === 'diary-event' && recordIconSource(hit)" class="palette-record-icon"><img :src="recordIconSource(hit)" alt=""></span>
+                  <span v-if="recordIconSource(hit)" class="palette-record-icon"><img :src="recordIconSource(hit)" alt=""></span>
                   <span v-else class="palette-record-icon" aria-hidden="true">{{ hit.icon }}</span>
                   <span class="palette-title palette-record-title">
                     <template v-if="diaryRecordTitleMatch(hit)"><span>{{ diaryRecordTitleMatch(hit)?.before }}</span><mark>{{ diaryRecordTitleMatch(hit)?.match }}</mark><span>{{ diaryRecordTitleMatch(hit)?.after }}</span></template>
