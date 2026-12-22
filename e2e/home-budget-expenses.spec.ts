@@ -257,6 +257,7 @@ test('Expense composition fades only while categories are clipped, without growi
   await refreshOverview()
   await expect(rows).toHaveCount(13)
   expect(await overflow()).toBeGreaterThan(0)
+  await expect(scroller).toHaveCSS('scrollbar-width', 'none')
   await expect(scroller).toHaveCSS('mask-image', /linear-gradient/)
   expect(await aligned()).toBeCloseTo(height)
   const headingY = (await header.boundingBox())!.y

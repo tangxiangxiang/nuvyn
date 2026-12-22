@@ -1,3 +1,13 @@
+/* Match Diary/Ledger's route-scoped document scrollbar treatment. */
+:is(html, body).home-mode {
+  scrollbar-width: none;
+}
+:is(html, body).home-mode::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
 main.container.full-width:has(> .home-page) {
   min-height: calc(100dvh - var(--navbar-h));
   background: var(--bg-soft);

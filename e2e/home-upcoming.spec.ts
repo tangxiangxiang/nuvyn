@@ -177,6 +177,7 @@ test('Upcoming pages without growing or moving its viewport, and retries a faile
   await pageFulfilled.promise
   await expect(panel.getByRole('listitem')).toHaveCount(10)
   expect(pageRequests).toBe(1)
+  await expect(list).toHaveCSS('scrollbar-width', 'none')
   await list.focus()
   await page.keyboard.press('PageDown')
   await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0)

@@ -17,6 +17,61 @@ test('Home keeps project actions visible when no project is pinned', async ({ pa
   await expect(projects.getByRole('link', { name: '全部项目' })).toBeVisible()
 })
 
+test('Home hides the document scrollbar without disabling scroll or affecting other routes', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const root = page.locator('html')
+  await page.goto('/projects')
+  const projects = page.getByRole('navigation', { name: '项目', exact: true })
+  const otherRouteWidth = await projects.evaluate(() => getComputedStyle(document.documentElement).scrollbarWidth)
+  await projects.getByRole('link', { name: '首页' }).click()
+  const home = page.getByRole('article', { name: 'HOME' })
+  await home.waitFor()
+  await expect(root).toHaveClass(/\bhome-mode\b/)
+  const width = (await home.boundingBox())!.width
+  await page.setViewportSize({ width: 1440, height: 400 })
+
+  for (const theme of ['light', 'dark']) {
+    if (await root.getAttribute('data-theme') !== theme) await page.locator('.theme-toggle').click()
+    await expect(root).toHaveAttribute('data-theme', theme)
+    const state = await home.evaluate(article => {
+      const root = document.documentElement
+      return {
+        rootScrollbar: getComputedStyle(root).scrollbarWidth,
+        bodyScrollbar: getComputedStyle(document.body).scrollbarWidth,
+        hidesLegacyScrollbar: !CSS.supports('selector(::-webkit-scrollbar)')
+          || getComputedStyle(root, '::-webkit-scrollbar').display === 'none',
+        noGutter: root.clientWidth === innerWidth,
+        noHorizontalOverflow: root.scrollWidth === root.clientWidth,
+        width: article.getBoundingClientRect().width,
+      }
+    })
+    expect(state).toMatchObject({
+      rootScrollbar: 'none', bodyScrollbar: 'none', hidesLegacyScrollbar: true,
+      noGutter: true, noHorizontalOverflow: true,
+    })
+    expect(state.width).toBeCloseTo(width)
+  }
+
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    window.scrollTo(0, 0)
+  })
+  await page.mouse.move(12, 200)
+  await page.mouse.wheel(0, 120)
+  await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0)
+  await page.keyboard.press('End')
+  await expect.poll(() => page.evaluate(() => {
+    const root = document.scrollingElement!
+    return root.scrollHeight - root.clientHeight - root.scrollTop
+  })).toBeLessThanOrEqual(1)
+
+  await home.getByRole('link', { name: '全部项目' }).click()
+  await expect(page).toHaveURL(/\/projects$/)
+  await expect(home).toHaveCount(0)
+  await expect(root).not.toHaveClass(/\bhome-mode\b/)
+  await expect(root).toHaveCSS('scrollbar-width', otherRouteWidth)
+})
+
 test('Home cat moves independently of yarn and stops safely on resize or reduced motion', async ({ page }) => {
   await page.addInitScript(() => { Math.random = () => .55 }) // weighted Walk, including a destination to the right
   await page.emulateMedia({ reducedMotion: 'no-preference' })

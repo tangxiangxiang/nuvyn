@@ -591,6 +591,9 @@ watch(
    two scrollbars fight and the page wobbles. Route-scoped classes keep
    workspace scrollbar treatments isolated. */
 watchEffect(() => {
+  const homeMode = route.name === 'home' && !homeBlocked.value && auth.state.value === 'authenticated'
+  document.body.classList.toggle('home-mode', homeMode)
+  document.documentElement.classList.toggle('home-mode', homeMode)
   document.body.classList.toggle('vault-mode', isVaultRoute.value)
   document.body.classList.toggle('diary-mode', isDiaryRoute.value)
   document.documentElement.classList.toggle('diary-mode', isDiaryRoute.value)
