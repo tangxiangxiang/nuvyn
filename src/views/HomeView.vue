@@ -311,7 +311,7 @@ function openActivityDate(date: string): void {
   width: min(100%, 1320px);
   box-sizing: border-box;
   margin: 0 auto;
-  padding: 12px clamp(18px, 2.5vw, 32px) 28px;
+  padding: 10px clamp(18px, 2.5vw, 32px) 28px;
 }
 .home-page-heading {
   display: flex;
