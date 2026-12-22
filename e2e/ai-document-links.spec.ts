@@ -8,7 +8,7 @@ test('assistant note links open workspace tabs without reloading the application
   const created: string[] = []
   try {
     await createDoc(request, source, '# Source', created)
-    await createDoc(request, target, '# Target\n\n## Section\n\nTarget body', created)
+    const { documentId } = await createDoc(request, target, '# Target\n\n## Section\n\nTarget body', created)
     await interceptAiChat(page, [])
     await page.route('**/api/ai/chat', route => route.fulfill({
       status: 200,
@@ -24,7 +24,8 @@ test('assistant note links open workspace tabs without reloading the application
     await openAiRail(page)
     await sendAi(page, 'Recommend a note')
     const link = page.locator('.ai-markdown').getByRole('link', { name: 'Recommended note' })
-    await expect(link).toHaveAttribute('href', `/note/${target}#section`)
+    await expect(link).toHaveAttribute('href', `/note/${documentId}#section`)
+    await expect(link).toHaveAttribute('data-target', target)
     await page.evaluate(() => { (window as unknown as { aiLinkNavigationMarker: boolean }).aiLinkNavigationMarker = true })
     await link.click()
     await expect(page.locator(`[data-tab-id="${target}"]`)).toHaveAttribute('aria-selected', 'true')

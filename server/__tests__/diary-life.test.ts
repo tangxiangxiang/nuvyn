@@ -9,6 +9,7 @@ import Database from 'better-sqlite3'
 import { Temporal } from '@js-temporal/polyfill'
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest'
 import app from '../index'
+import { createSession } from '../auth/session'
 import { closeAuthTestContext, createAuthenticatedTestContext, jsonRequest, unlockDiaryAccessForTesting, withAuthCookie, withDiaryCapability, type AuthenticatedTestContext } from './helpers/auth'
 import { diaryLifeCrypto } from '../diaryAccess/lifeCrypto'
 import { diaryLifeStore } from '../diaryLife'
@@ -51,6 +52,35 @@ describe('Diary database API', () => {
     closeAuthTestContext(auth)
     db.close()
     await fs.rm(tempRoot, { recursive: true, force: true })
+  })
+
+  it.each([
+    ['America/Los_Angeles', 'Asia/Shanghai', '2026-12-31', '2027-01-01'],
+    ['Asia/Shanghai', 'America/Los_Angeles', '2027-01-01', '2026-12-31'],
+  ])('keeps the same instant on each business date for Diary %s and Ledger %s', async (zone, ledgerZone, localDate, ledgerDate) => {
+    vi.setSystemTime(new Date('2026-12-31T16:00:00Z'))
+    const session = createSession(db, auth.userId)
+    auth = { ...auth, ...session, cookie: `${auth.runtime.config.cookie.name}=${session.rawToken}` }
+    const ledger = createLedgerService(db, createLedgerRepository(db))
+    ledger.createSettings(parseSettingsCreateRequest({ baseCurrency: 'CNY', timezone: ledgerZone }), 'activity-settings')
+    ledger.createAccount(parseAccountCreateRequest({
+      name: 'Bank', type: 'bank', nature: 'asset', openingBalanceMinor: 0, openingDate: '2026-01-01', currency: 'CNY',
+    }), 'activity-account')
+    ledger.createTransaction(parseTransactionCreateRequest({
+      type: 'income', amountMinor: 50, accountId: ledger.listAccounts(false)[0]!.id,
+      categoryId: ledger.listCategories('income', false)[0]!.id, occurredAt: Date.now(),
+    }), randomUUID())
+    db.prepare('INSERT INTO boards (id,title,created_at,updated_at) VALUES (?,?,?,?)').run('board', 'Board', Date.now(), Date.now())
+    for (const date of [localDate, ledgerDate]) {
+      const annual = await request('GET', '/api/home/activity/year?year=' + date.slice(0, 4), undefined, false, zone)
+      const detail = await request('GET', '/api/home/activity/day?date=' + date, undefined, false, zone)
+      expect(annual.status).toBe(200)
+      expect(detail.status).toBe(200)
+      const day = await detail.json()
+      expect(day.items).toMatchObject([{ kind: date === localDate ? 'board' : 'ledger', at: Date.now() }])
+      expect(await annual.json()).toEqual({ today: '2027-01-01', days: [{ date, ...day.counts }] })
+    }
+    expect((await request('GET', '/api/home/activity/day?date=2027-01-02', undefined, false, zone)).status).toBe(400)
   })
 
   it('counts annual Home activity without exposing records or adding a second access boundary', async () => {

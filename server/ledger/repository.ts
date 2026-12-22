@@ -1187,12 +1187,16 @@ function transactionOrderBy(options: LedgerTransactionQueryOptions): string {
   return `occurred_at ${direction}, created_at DESC, id DESC`
 }
 
-// Shared logical-transaction selection for the annual count and daily detail.
-export function* readLedgerHomeActivity(db: DatabaseT, start: string, through: string, now: number, detail: boolean): Iterable<{ date: string; item: Extract<HomeActivityItem, { kind: 'ledger' }> }> {
+export function ledgerActivityCalendar(db: DatabaseT, now: number) {
   const settings = db.prepare('SELECT timezone, base_currency AS currency FROM ledger_settings WHERE singleton_id = 1').get() as { timezone: string; currency: string } | undefined
+  return settings ? { ...settings, today: ledgerLocalDateForInstant(now, settings.timezone) } : null
+}
+
+// Shared logical-transaction selection for the annual count and daily detail.
+export function* readLedgerHomeActivity(db: DatabaseT, start: string, through: string, now: number, detail: boolean, settings = ledgerActivityCalendar(db, now)): Iterable<{ date: string; item: Extract<HomeActivityItem, { kind: 'ledger' }> }> {
   if (!settings) return
   const zone = settings.timezone
-  const last = [through, ledgerLocalDateForInstant(now, zone)].sort()[0]!
+  const last = through < settings.today ? through : settings.today
   if (last < start) return
   const from = localDateRange(start, zone).startMs
   const to = Math.min(localDateRange(last, zone).endMs, now + 1)

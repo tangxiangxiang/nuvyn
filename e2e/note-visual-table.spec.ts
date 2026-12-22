@@ -68,9 +68,11 @@ test('edits the active table, previews safe Markdown, and applies a single undoa
     await expect(dialog).toHaveCount(0)
     const next = raw.replace('Familiar]{success}', 'Skilled]{purple}').replace('./docs.md#intro', './next.md#intro')
     expect(await source(page)).toBe(next)
-    await page.keyboard.press('ControlOrMeta+z')
+    // Match Monaco's emulated desktop platform, independent of the Playwright host.
+    const mac = await page.evaluate(() => navigator.userAgent.includes('Macintosh'))
+    await page.keyboard.press(mac ? 'Meta+z' : 'Control+z')
     await expect.poll(() => source(page)).toBe(raw)
-    await page.keyboard.press('ControlOrMeta+y')
+    await page.keyboard.press(mac ? 'Meta+Shift+z' : 'Control+y')
     await expect.poll(() => source(page)).toBe(next)
     await expect.poll(async () => (await (await request.get('/api/posts/' + path)).json()).raw).toBe(next)
 

@@ -6,12 +6,13 @@ const primaryModifier = 'Control'
 const TEST_DOC_PATH = 'inbox/e2e-shortcut-test'
 
 async function openShortcutDocument(page: import('@playwright/test').Page) {
-  const testRow = page.locator('.tree-row').filter({ hasText: 'Shortcut Test' }).first()
+  const testRow = page.locator(`[data-tree-key="file:${TEST_DOC_PATH}"] > .row-line`)
   if (!await testRow.isVisible()) {
     const inbox = page.locator('.tree-row.folder').filter({ hasText: 'inbox' }).first()
     await inbox.locator('.chevron').click()
   }
   await testRow.click()
+  await expect(page.locator(`[role="tab"][data-tab-id="${TEST_DOC_PATH}"]`)).toHaveAttribute('aria-selected', 'true')
 }
 
 async function focusMonacoInput(page: import('@playwright/test').Page) {

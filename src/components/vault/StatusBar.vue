@@ -45,6 +45,8 @@ const readingActions = computed(() => (['previous', 'next'] as const).map(direct
 // (or no glyph for states without a document).
 // Clean idle and explicitly saved share a visual state only after load.
 const displayStatus = computed(() => {
+  // A rejected document route has no verified path to display.
+  if (props.documentState === 'load-error') return 'load-error'
   if (!props.path || props.documentState === 'none') return null
   if (props.documentState !== 'ready') return props.documentState
   return props.save.status === 'idle' ? 'saved' : props.save.status

@@ -4,7 +4,7 @@ import os from 'node:os'
 import nodePath from 'node:path'
 import type { Page, APIRequestContext } from '@playwright/test'
 import { expect, test } from './fixtures/auth'
-import { createDoc } from './helpers/edit-program'
+import { createDoc, expectNoteRoute } from './helpers/edit-program'
 import { ensureVaultLeftDrawerOpen, toggleNotePanel } from './helpers/workspace-navigation'
 import { CURRENT_BOARD_SCENE_VERSION } from '../shared/boardProtocol'
 
@@ -213,7 +213,12 @@ test('tablet hides the open-documents list while retaining desktop tabs and sear
       if (!await row.isVisible()) await page.locator('[data-tree-key="folder:inbox"] > .row-line').tap()
       await row.locator('.row-line').tap()
       await expect(tab(page, path)).toHaveAttribute('data-tab-mode', 'preview')
+      await expectNoteRoute(page, path)
+      await expect(page.locator('.reading-pane h1')).toHaveText('Tablet ' + paths.indexOf(path))
+      // The menu closes on external scroll. Let focus and the active tab's
+      // scrollIntoView finish before opening it with the keyboard.
       await tab(page, path).focus()
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
       await page.keyboard.press('Shift+F10')
       await page.getByRole('menuitem', { name: /固定标签|Pin Tab/ }).click()
       await expect(tab(page, path)).toHaveAttribute('data-tab-mode', 'pinned')

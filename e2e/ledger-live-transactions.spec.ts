@@ -578,8 +578,10 @@ test.describe(() => {
     await expect.poll(async () => (await getTransactions(request)).transactions.length).toBe(before.transactions.length + 1)
 
     const after = await getTransactions(request)
-    const created = after.transactions.filter((transaction) => transaction.amountMinor === 1200 && transaction.type === 'expense')
+    const previousIds = new Set(before.transactions.map(row => row.id))
+    const created = after.transactions.filter(transaction => !previousIds.has(transaction.id))
     expect(created).toHaveLength(1)
+    expect(created[0]).toMatchObject({ type: 'expense', amountMinor: 1200 })
     expect(await page.evaluate(() => sessionStorage.getItem('nuvyn.ledger.pending-create'))).toBeNull()
 
   })
@@ -633,8 +635,10 @@ test.describe(() => {
     await expect.poll(async () => (await getTransactions(request)).transactions.length).toBe(before.transactions.length + 1)
 
     const after = await getTransactions(request)
-    const created = after.transactions.filter((transaction) => transaction.amountMinor === 1300 && transaction.type === 'expense')
+    const previousIds = new Set(before.transactions.map(row => row.id))
+    const created = after.transactions.filter(transaction => !previousIds.has(transaction.id))
     expect(created).toHaveLength(1)
+    expect(created[0]).toMatchObject({ type: 'expense', amountMinor: 1300 })
     expect((await getAccounts(request)).find((candidate) => candidate.id === account!.id)?.currentBalanceMinor)
       .toBe(account!.currentBalanceMinor - 1300)
     expect(await page.evaluate(() => sessionStorage.getItem('nuvyn.ledger.pending-create'))).toBeNull()

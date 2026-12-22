@@ -453,7 +453,7 @@ export async function log(
     `-n${limit}`,
   ]
   if (opts.activityRange) {
-    args.push('--since-as-filter=' + new Date(opts.activityRange.from).toISOString(), '--until=' + new Date(opts.activityRange.to).toISOString(), '--find-renames', '--diff-filter=AM')
+    args.push('--since-as-filter=' + new Date(opts.activityRange.from).toISOString(), '--until=' + new Date(opts.activityRange.to).toISOString(), '--find-renames', '--diff-filter=AMR')
   }
   if (opts.path) {
     // No `--follow` for now: on a vanilla "create new file" commit,

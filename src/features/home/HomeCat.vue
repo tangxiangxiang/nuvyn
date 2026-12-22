@@ -120,13 +120,15 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div ref="prop" class="cat-prop-track">
-        <svg class="cat-fish" viewBox="0 0 26 38" focusable="false">
-          <path d="M3 32Q7 28 14 30L19 28 18 32 19 35 14 34Q7 36 3 32Z" />
-          <circle cx="7" cy="31.5" r=".8" />
-        </svg>
-        <svg class="cat-wand" viewBox="0 0 26 38" focusable="false">
-          <path d="M24 4L12 17Q7 21 10 26" />
-          <path d="M10 26Q3 27 6 33Q12 33 11 27L10 26Z" />
+        <svg viewBox="0 0 26 38" focusable="false">
+          <g class="cat-fish">
+            <path d="M3 32Q7 28 14 30L19 28 18 32 19 35 14 34Q7 36 3 32Z" />
+            <circle cx="7" cy="31.5" r=".8" />
+          </g>
+          <g class="cat-wand">
+            <path d="M24 4L12 17Q7 21 10 26" />
+            <path d="M10 26Q3 27 6 33Q12 33 11 27L10 26Z" />
+          </g>
         </svg>
       </div>
     </div>
@@ -151,7 +153,8 @@ onBeforeUnmount(() => {
 .cat-controls button { width: 27px; height: 30px; color: inherit; }
 .cat-controls button[data-active='true'] { color: var(--text-h); }
 .cat-prop-track { position: absolute; bottom: 0; left: 0; width: min(26px, 100%); height: 38px; pointer-events: none; }
-.cat-prop-track svg { display: none; width: 100%; height: 100%; }
+.cat-prop-track svg { display: block; width: 100%; height: 100%; }
+.cat-prop-track g { display: none; }
 .home-cat[data-prop='fish'] .cat-fish, .home-cat[data-prop='wand'] .cat-wand { display: block; }
 .cat-fish path { fill: #829b9a; stroke: #6d8586; stroke-width: 1; stroke-linejoin: round; }
 .cat-fish circle { fill: #273337; }
@@ -248,7 +251,7 @@ onBeforeUnmount(() => {
   animation: cat-tail 1.55s ease-in-out;
 }
 .home-cat[data-pose='pounce'] .cat-sprite { animation: cat-pounce .44s ease-out; }
-.home-cat[data-pose='pounce'] .cat-wand { animation: cat-lure .44s ease-in-out; }
+.home-cat[data-pose='pounce'][data-prop='wand'] .cat-prop-track svg { animation: cat-lure .44s ease-in-out; }
 @keyframes cat-step { 0%, 100% { background-position: var(--cat-frame); } 50% { background-position: var(--cat-step); } }
 @keyframes cat-stride { 25%, 75% { transform: translateY(var(--cat-rise)); } 50% { transform: none; } }
 @keyframes cat-push {

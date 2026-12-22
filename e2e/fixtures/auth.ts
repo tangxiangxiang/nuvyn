@@ -20,8 +20,8 @@ const SETUP_TOKEN = process.env.NUVYN_SETUP_TOKEN
  * no localStorage token or auth bypass is involved.
  */
 export const test = base.extend<{}, { authStorageState: StorageState }>({
-  authStorageState: [async ({ playwright }, use) => {
-    const baseURL = process.env.NUVYN_PUBLIC_ORIGIN
+  authStorageState: [async ({ playwright }, use, workerInfo) => {
+    const baseURL = workerInfo.project.use.baseURL ?? process.env.NUVYN_PUBLIC_ORIGIN
       ?? DEFAULT_BASE_URL
     const api = await playwright.request.newContext({
       baseURL,

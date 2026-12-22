@@ -179,7 +179,11 @@ test('Upcoming pages without growing or moving its viewport, and retries a faile
   expect(pageRequests).toBe(1)
   await expect(list).toHaveCSS('scrollbar-width', 'none')
   await list.focus()
+  await list.evaluate(node => {
+    node.addEventListener('scrollend', () => node.setAttribute('data-scroll-ended', ''), { once: true })
+  })
   await page.keyboard.press('PageDown')
+  await expect(list).toHaveAttribute('data-scroll-ended', '')
   await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
   const scrollTop = await list.evaluate(el => el.scrollTop)
   expect((await panel.boundingBox())!.height).toBe(height)

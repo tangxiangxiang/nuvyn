@@ -17,10 +17,10 @@ const money = (value: number | null) => value === null ? '—' : formatLedgerMon
   <div class="home-budget-body" :class="{ 'is-over': over }">
     <div class="home-budget-ring" role="img"
       :aria-label="percent === undefined ? t('ledger.budget.zero') : t('ledger.budget.percent', { percent })">
-      <svg viewBox="0 0 116 116" fill="none" aria-hidden="true" focusable="false">
-        <circle class="ring-track" cx="58" cy="58" r="53" />
-        <circle v-if="budget.progress > 0" class="ring-fill" cx="58" cy="58" r="53" pathLength="100"
-          :stroke-dasharray="`${budget.progress} 100`" transform="rotate(-90 58 58)" />
+      <svg viewBox="0 0 58 58" fill="none" aria-hidden="true" focusable="false">
+        <circle class="ring-track" cx="29" cy="29" r="26.5" />
+        <circle v-if="budget.progress > 0" class="ring-fill" cx="29" cy="29" r="26.5" pathLength="100"
+          :stroke-dasharray="`${budget.progress} 100`" transform="rotate(-90 29 29)" />
       </svg>
       <div class="ring-label" aria-hidden="true">
         <strong :class="{ 'is-wide': center.length > 7 }">{{ center }}</strong>
@@ -50,7 +50,7 @@ const money = (value: number | null) => value === null ? '—' : formatLedgerMon
 <style scoped>
 .home-budget-body { display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr); gap: clamp(16px, 3vw, 32px); font-variant-numeric: tabular-nums; }
 .home-budget-ring { position: relative; width: clamp(82px, 9vw, 100px); aspect-ratio: 1; color: var(--ledger-income); }
-.home-budget-ring svg { display: block; width: 100%; stroke-width: 3.5; }
+.home-budget-ring svg { display: block; width: 100%; stroke-width: 1.75; }
 .ring-track { stroke: var(--border); }
 .ring-fill { stroke: currentColor; }
 .ring-label { position: absolute; inset: 14%; display: grid; align-content: center; gap: 3px; text-align: center; }

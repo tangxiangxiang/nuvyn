@@ -32,9 +32,19 @@ type LedgerCategory = {
 }
 
 export async function getTransactions(request: APIRequestContext): Promise<LedgerTransactionPage> {
-  const response = await request.get('/api/ledger/transactions?limit=100&includeDeleted=true')
-  expect(response.status()).toBe(200)
-  return await response.json() as LedgerTransactionPage
+  const params = new URLSearchParams({ limit: '100', includeDeleted: 'true' })
+  const transactions: LedgerTransaction[] = []
+  const seen = new Set<string>()
+  while (true) {
+    const response = await request.get('/api/ledger/transactions?' + params)
+    expect(response.status()).toBe(200)
+    const { transactions: rows, page } = await response.json() as LedgerTransactionPage
+    transactions.push(...rows)
+    if (!page.nextCursor) return { transactions, page }
+    expect(seen.has(page.nextCursor)).toBe(false)
+    seen.add(page.nextCursor)
+    params.set('cursor', page.nextCursor)
+  }
 }
 
 export async function getAccounts(request: APIRequestContext): Promise<LedgerAccount[]> {

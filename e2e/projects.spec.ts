@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Temporal } from '@js-temporal/polyfill'
 import { expect, test } from './fixtures/auth'
 import { cleanupCreatedPaths, createDoc } from './helpers/edit-program'
-import { deleteBoardIfExists, drawRectangle, waitForThumbnail } from './helpers/board'
+import { deleteBoardIfExists, drawRectangle, goBackToBoardHome, waitForBoardSaved, waitForLocalRevision, waitForThumbnail } from './helpers/board'
 import { setDiaryAccessLock } from './helpers/diary-life'
 import { NUVYN_DIARY_ACCESS_CAPABILITY_HEADER } from '../shared/technicalNamespace'
 
@@ -181,6 +181,9 @@ test('Project Diary references vanish on lock and stale reads cannot repopulate 
     }
     await page.goto('/board/' + boards[0])
     await drawRectangle(page)
+    await waitForLocalRevision(page, 1)
+    await waitForBoardSaved(page)
+    await goBackToBoardHome(page)
     const thumbnail = (await waitForThumbnail(request, boards[0]!)).metadata.thumbnailAssetId
     await page.goto('/project/' + id)
     await page.getByRole('button', { name: '关联内容' }).click()
@@ -223,6 +226,7 @@ test('Project Diary references vanish on lock and stale reads cannot repopulate 
     if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
     await capture('projects-all-dark-1024')
+    await expect(page).toHaveURL('/project/' + id)
     await page.setViewportSize({ width: 1440, height: 900 })
     await expect(page.locator('.project-main').getByRole('button', { name: new RegExp('^' + second) })).toBeVisible()
     await page.locator('.project-main').getByRole('button', { name: new RegExp('^' + first) }).click()

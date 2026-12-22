@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Temporal } from '@js-temporal/polyfill'
+import { emptyHomeActivityCounts } from '../shared/homeActivity'
 import { ownerScopedStorageKey } from '../src/technicalNamespace'
 import { NUVYN_DIARY_ACCESS_CAPABILITY_HEADER } from '../shared/technicalNamespace'
 import { expect, test } from './fixtures/auth'
@@ -358,6 +359,76 @@ test('Sprite yarn poses use the embedded ball without painting a second copy', a
   await expect(scene).not.toHaveAttribute('data-embedded-yarn', 'true')
 })
 
+test('Activity opens each historical file of one commit after moving, renaming and reusing a path', async ({ page, request }) => {
+  const created: string[] = []
+  const prefix = 'recap-' + randomUUID()
+  const original = ['literature/' + prefix + '-a', 'literature/' + prefix + '-b']
+  const targets = ['archive/' + prefix + '-moved', 'literature/' + prefix + '-renamed']
+  try {
+    const notes = []
+    for (const slug of original) notes.push(await createDoc(request, slug, '# ' + slug + '\n', created))
+    const paths = original.map(path => path + '.md')
+    const hashes = await request.post('/api/history/content-hashes', { data: { paths } })
+    expect(hashes.ok(), await hashes.text()).toBe(true)
+    const commit = await request.post('/api/history/commits', { data: { paths, expected: (await hashes.json()).hashes, message: prefix } })
+    expect(commit.ok(), await commit.text()).toBe(true)
+    const { sha } = await commit.json()
+    for (const [i, targetPath] of targets.entries()) {
+      const moved = await request.patch('/api/posts/' + original[i], { data: { targetPath } })
+      expect(moved.ok(), await moved.text()).toBe(true)
+      created[i] = targetPath
+    }
+    await createDoc(request, original[0]!, 'Replacement', created)
+    for (const [i, note] of notes.entries()) {
+      await page.goto('/')
+      await page.locator('.activity-cell[aria-current="date"]').click()
+      const group = page.locator('.recap-note').filter({ hasText: prefix })
+      await expect(group).toHaveCount(1)
+      await expect(group.locator('.recap-note-heading')).toHaveCount(1)
+      await expect(group.getByRole('button')).toHaveCount(2)
+      const version = page.waitForResponse(response => {
+        const url = new URL(response.url())
+        return url.pathname === '/api/history/file' && url.searchParams.get('path') === paths[i] && url.searchParams.get('ref') === sha
+      })
+      await group.getByRole('button').nth(i).click()
+      await expect(page).toHaveURL('/note/' + note.documentId)
+      expect((await (await version).json()).content).toBe(note.raw)
+      await expect(page.locator('.history-comparison-pane .history-diff-stats')).toBeVisible()
+    }
+  } finally { await cleanupCreatedPaths(request, created) }
+})
+
+test('Activity replaces a stale page once and refreshes both the recap and the year', async ({ page }) => {
+  const date = Temporal.Now.plainDateISO('Asia/Shanghai').toString()
+  const cursors: (string | null)[] = []
+  let changed = false
+  const counts = () => ({ ...emptyHomeActivityCounts(), board: changed ? 1 : 51 })
+  await page.route('**/api/home/activity/year?**', route => route.fulfill({ json: { today: date, days: [{ date, ...counts() }] } }))
+  await page.route('**/api/home/activity/day?**', route => {
+    const cursor = new URL(route.request().url()).searchParams.get('cursor')
+    cursors.push(cursor)
+    if (cursor) {
+      changed = true
+      return route.fulfill({ status: 409, json: { code: 'home-activity-changed' } })
+    }
+    const items = Array.from({ length: changed ? 1 : 50 }, (_, i) => ({ kind: 'board', id: String(i), at: i, title: changed ? 'Current' : 'Stale' }))
+    return route.fulfill({ json: { date, today: date, items, counts: counts(), cursor: changed ? null : 'previous:50' } })
+  })
+  await page.goto('/')
+  const cell = page.locator(`[data-activity-date="${date}"]`)
+  await expect(cell).toHaveAccessibleName(/51 次活动$/)
+  await cell.click()
+  const dialog = page.locator('.daily-activity-modal')
+  await expect(dialog.getByText('Stale')).toHaveCount(50)
+  await dialog.getByRole('button', { name: '加载更多' }).click()
+  await expect(dialog.getByText('Current')).toHaveCount(1)
+  await expect(dialog.getByText('Stale')).toHaveCount(0)
+  await expect(dialog.locator('.recap-total')).toHaveText('1 次活动')
+  await expect(dialog.locator('.recap-category strong')).toHaveText('1')
+  await expect(cell).toHaveAccessibleName(/1 次活动$/)
+  expect(cursors).toEqual([null, 'previous:50', null])
+})
+
 test('Activity opens an empty date in the recap and preserves Home', async ({ page }) => {
   const year = Temporal.Now.plainDateISO('Asia/Shanghai').year - 1
   const date = `${year}-01-07`
@@ -385,7 +456,23 @@ test('Activity opens an empty date in the recap and preserves Home', async ({ pa
 })
 
 
-test('Activity drops a pending authorized recap response immediately on Diary lock', async ({ page, request, baseURL }) => {
+test('Activity permits the next Ledger year and never retries a failed first page automatically', async ({ page }) => {
+  const year = Temporal.Now.plainDateISO('Asia/Shanghai').year + 1
+  const date = year + '-01-01'
+  let calls = 0
+  await page.route('**/api/home/activity/year?**', route => route.fulfill({ json: { today: date, days: [] } }))
+  await page.route('**/api/home/activity/day?**', route => {
+    calls++
+    return route.fulfill({ status: 409, json: { code: 'home-activity-changed' } })
+  })
+  await page.goto('/')
+  await page.locator('.activity-years').getByRole('button', { name: '下一年' }).click()
+  await page.locator(`[data-activity-date="${date}"]`).click()
+  await expect(page.locator('.daily-activity-modal').getByRole('button', { name: '重试' })).toBeVisible()
+  expect(calls).toBe(1)
+})
+
+for (const recovering of [false, true]) test(`Activity drops a pending authorized ${recovering ? 'snapshot recovery' : 'recap'} response immediately on Diary lock`, async ({ page, request, baseURL }) => {
   test.setTimeout(75_000)
   const password = 'e2e-diary-access-password-strong-123'
   const date = `${Temporal.Now.plainDateISO('Asia/Shanghai').year - 1}-07-13`
@@ -420,9 +507,19 @@ test('Activity drops a pending authorized recap response immediately on Diary lo
     let capture!: () => void
     const gate = new Promise<void>(resolve => { release = resolve })
     const received = new Promise<void>(resolve => { capture = resolve })
+    let first = true
     await page.route('**/api/home/activity/day?**', async route => {
+      if (recovering && new URL(route.request().url()).searchParams.has('cursor')) {
+        await route.fulfill({ status: 409, json: { code: 'home-activity-changed' } })
+        return
+      }
       const response = await route.fetch()
       if (response.ok() && (await response.json()).counts.diary > 0) {
+        if (recovering && first) {
+          first = false
+          await route.fulfill({ response, json: { ...await response.json(), cursor: 'stale:50' } })
+          return
+        }
         capture()
         await gate
       }
@@ -430,8 +527,13 @@ test('Activity drops a pending authorized recap response immediately on Diary lo
     })
     try {
       await cell.click()
+      if (recovering) {
+        await expect(modal.getByText(privateEntry)).toBeVisible()
+        await modal.getByRole('button', { name: '加载更多' }).click()
+      }
       await received
       await expect(modal).toBeVisible()
+      await expect(modal.getByText(privateEntry)).toHaveCount(0)
       expect((await request.post('/api/diary/access/lock', { headers: origin })).ok()).toBe(true)
       await page.evaluate(() => window.dispatchEvent(new Event('focus')))
       await expect(modal.locator('.recap-total')).toHaveText('0 次活动')
@@ -778,8 +880,12 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
       await dialog.getByRole('button', { name: '解锁', exact: true }).click()
       await fetched
       await page.getByTestId('account-button').click()
+      const lockedYear = page.waitForResponse(response => response.url().includes('/api/home/activity/year?')
+        && !response.request().headers()[NUVYN_DIARY_ACCESS_CAPABILITY_HEADER.toLowerCase()])
       await page.getByTestId('account-lock-diary').click()
       await expect(unlock).toBeVisible()
+      // Let the public request finish before removing the route handling both requests.
+      expect((await lockedYear).ok()).toBe(true)
     } finally {
       release()
       await page.unrouteAll({ behavior: 'wait' })

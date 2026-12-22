@@ -248,6 +248,8 @@ test.describe('phone settings navigation', () => {
     await expect(categories).toHaveValue('ai')
 
     await categories.selectOption('ledger')
+    await expect(settings.locator('.settings-subnav [aria-current]')).toHaveText(/^(预算|Budget)$/)
+    await settings.locator('.settings-subnav').getByRole('button', { name: /交易分类|Transaction categories/ }).tap()
     await expect(settings.locator('.settings-subnav [aria-current]')).toHaveText(/交易分类|Transaction categories/)
     await settings.locator('.settings-subnav').getByRole('button', { name: /账户图标|Account icons/ }).tap()
     await expect(settings.locator('.settings-ledger-icon-options')).toBeVisible()

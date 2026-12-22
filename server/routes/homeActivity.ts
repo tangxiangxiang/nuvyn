@@ -3,7 +3,7 @@ import { civilDate } from '../../shared/diaryLife.js'
 import { emptyHomeActivityCounts, homeActivityKinds, type HomeActivityDay } from '../../shared/homeActivity.js'
 import { diaryToday, DIARY_TIME_ZONE_HEADER, resolveDiaryTimeZone } from '../diaryDate.js'
 import { readDiaryHomeActivity } from '../diaryHomeActivity.js'
-import { readLedgerHomeActivity } from '../ledger/repository.js'
+import { ledgerActivityCalendar, readLedgerHomeActivity } from '../ledger/repository.js'
 import { dailyActivityPage, HomeActivityChanged, HomeActivityLimit, HOME_ACTIVITY_READ_LIMIT, readBoardHomeActivity, readNoteHomeActivity, type ActivityRow } from '../homeActivity.js'
 import { withDiaryBodyOperation } from '../diaryAccess/guard.js'
 import { DiaryAccessServiceError } from '../diaryAccess/service.js'
@@ -30,18 +30,23 @@ routes.get('/:mode', async c => {
   const detail = mode === 'day'
   const zone = c.get('diaryTimeZone')
   const now = Date.now()
-  const today = diaryToday(zone, now)
+  const localToday = diaryToday(zone, now)
   const year = c.req.query('year') ?? ''
   const date = c.req.query('date') ?? ''
-  if (detail ? !civilDate(date) || date > today : !/^[0-9]{4}$/.test(year) || year === '0000' || year > today.slice(0, 4)) {
+  if (detail ? !civilDate(date) : !/^[0-9]{4}$/.test(year) || year === '0000') {
     return c.json({ code: 'invalid-home-activity-range' }, 400)
   }
   const start = detail ? date : year + '-01-01'
-  const end = detail ? date : [year + '-12-31', today].sort()[0]!
   const cursor = c.req.query('cursor')
   if (cursor && (!detail || cursor.length > 70)) return c.json({ code: 'invalid-home-activity-cursor' }, 400)
   try {
     const db = metadataDb()
+    // The latest selectable civil date can already be next year in Ledger.
+    // Each source still caps its own range at the same physical instant.
+    const ledger = ledgerActivityCalendar(db, now)
+    const today = ledger && ledger.today > localToday ? ledger.today : localToday
+    if (detail ? date > today : year > today.slice(0, 4)) return c.json({ code: 'invalid-home-activity-range' }, 400)
+    const end = detail ? date : [year + '-12-31', today].sort()[0]!
     const note = await readNoteHomeActivity(db, CONTENT_DIR, start, end, zone, now, detail, c.req.raw.signal)
     const publicRows: ActivityRow[] = []
     const publicCounts = new Map<string, HomeActivityDay>()
@@ -60,7 +65,7 @@ routes.get('/:mode', async c => {
     }
     collect(note, publicRows, publicCounts)
     collect(readBoardHomeActivity(db, start, end, zone, now, detail), publicRows, publicCounts)
-    collect(readLedgerHomeActivity(db, start, end, now, detail), publicRows, publicCounts)
+    collect(readLedgerHomeActivity(db, start, end, now, detail, ledger), publicRows, publicCounts)
     const privateData = await withDiaryBodyOperation(c, op => {
       const rows: ActivityRow[] = []
       const counts = new Map<string, HomeActivityDay>()

@@ -122,7 +122,7 @@ test('anonymous historical Note links resume after login and plain login opens H
     await page.goto('/login')
     await login()
     await expect(page).toHaveURL('/')
-    await expect(page.getByRole('heading', { name: /^(Home|首页)$/ })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'HOME', exact: true })).toBeVisible()
     await expect(page.locator('.editor-pane')).toHaveCount(0)
   } finally { await cleanupCreatedPaths(request, created) }
 })

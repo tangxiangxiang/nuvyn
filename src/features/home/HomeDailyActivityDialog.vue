@@ -16,11 +16,11 @@ import { eventEmojiSource } from '../diary/eventEmoji'
 import { todoStatusEmojiSource } from '../diary/deadlineReminderAssets'
 import { formatLedgerMoney } from '../ledger/money'
 import { transactionTypeIcon } from '../ledger/transactionTypeIcon'
-import { homeActivityApi } from './activityApi'
+import { homeActivityApi, HomeActivityChanged } from './activityApi'
 import { activityLevel } from './activityCalendar'
 
 const props = defineProps<{ date: string | null; today: string }>()
-const emit = defineEmits<{ close: []; date: [value: string]; counts: [date: string, counts: HomeActivityCounts] }>()
+const emit = defineEmits<{ close: []; date: [value: string]; counts: [date: string, counts: HomeActivityCounts]; changed: [] }>()
 const { t, locale } = useI18n()
 const router = useRouter()
 const auth = useAuth()
@@ -42,17 +42,6 @@ const dateMonth = computed(() => dateObject.value?.toLocaleString(language.value
 const weekday = computed(() => dateObject.value?.toLocaleString(language.value, { weekday: 'long' }))
 const sections = computed(() => homeActivityKinds.map(kind => ({ kind, items: result.value?.items.filter(item => item.kind === kind) ?? [] })).filter(section => section.items.length))
 type NoteItem = Extract<HomeActivityItem, { kind: 'note' }>
-function noteGroups(items: HomeActivityItem[]) {
-  const groups = new Map<string, { note: NoteItem['notes'][number]; commits: NoteItem[] }>()
-  for (const item of items) {
-    if (item.kind !== 'note' || !item.notes[0]) continue
-    const note = item.notes[0]
-    const group = groups.get(note.id) ?? { note, commits: [] }
-    group.commits.push(item)
-    groups.set(note.id, group)
-  }
-  return [...groups.values()]
-}
 function publicOnly(data: HomeActivityDetail): HomeActivityDetail {
   const counts = emptyHomeActivityCounts()
   for (const kind of homeActivityKinds) if (publicKind(kind)) counts[kind] = data.counts[kind]
@@ -64,7 +53,7 @@ function clear(privateOnly = false) {
   result.value = privateOnly && result.value ? publicOnly(result.value) : null
   failed.value = false
 }
-async function load(more = false) {
+async function load(more = false): Promise<void> {
   if (!props.date || !accessResolved.value || auth.state.value !== 'authenticated') return
   if (more && (!result.value?.cursor || loading.value)) return
   abort()
@@ -86,14 +75,22 @@ async function load(more = false) {
     const data = access ? response : { ...publicOnly(response), cursor: response.counts.diary || response.counts.event || response.counts.task ? null : response.cursor }
     result.value = more && result.value ? { ...data, items: [...result.value.items, ...data.items] } : data
     emit('counts', date, data.counts)
-  } catch {
-    if (current()) failed.value = true
+  } catch (error) {
+    if (!current()) return
+    // Only a continuation can restart. A failed first page goes to manual retry.
+    if (cursor && error instanceof HomeActivityChanged) {
+      result.value = null
+      if (scroller.value) scroller.value.scrollTop = 0
+      emit('changed')
+      return load()
+    }
+    failed.value = true
   } finally {
     if (current()) loading.value = false
   }
 }
 const teardown = subscribeDiaryTeardown(({ reason }) => {
-  clear(reason === 'lock' || reason === 'capability-expired' || reason === 'capability-replaced')
+  clear(reason !== 'logout' && reason !== 'reset' && auth.state.value === 'authenticated')
 })
 watch([() => props.date, unlocked, accessResolved, () => diary?.session.epoch.value, () => auth.state.value], ([date], previous) => {
   const previousDate = previous?.[0]
@@ -116,10 +113,12 @@ function ledgerAmount(item: Extract<HomeActivityItem, { kind: 'ledger' }>) {
   const amount = formatLedgerMoney(item.type === 'transfer' ? item.amountMinor : Math.abs(item.amountMinor), item.currency, language.value)
   return (item.type === 'income' ? '+' : item.type === 'expense' ? '−' : '') + amount
 }
-async function openNote(note: NoteItem['notes'][number], commit?: NoteItem) {
+async function openNote(note: NoteItem['notes'][number], commit: NoteItem) {
+  const authEpoch = captureAuthSessionGeneration()
   emit('close')
   if (await router.push({ name: 'note-editor', params: { noteId: note.id } }).catch(() => true)) return
-  if (commit && auth.state.value === 'authenticated') requestActivityHistory(note.id, {
+  if (auth.state.value !== 'authenticated' || captureAuthSessionGeneration() !== authEpoch) return
+  requestActivityHistory(note.id, {
     documentPath: note.historicalPath, documentTitle: note.title, revisionId: commit.id,
     parentRevisionId: commit.parentId, revisionTime: commit.at, summary: commit.summary || t('home.activity_version'),
   })
@@ -166,12 +165,9 @@ async function openItem(item: HomeActivityItem) {
         <section v-for="section in sections" :key="section.kind" class="recap-section">
           <h3>{{ t(`home.activity_${section.kind}`) }}</h3>
           <template v-if="section.kind === 'note'">
-            <div v-for="group in noteGroups(section.items)" :key="group.note.id" class="recap-note">
-              <button type="button" class="recap-row recap-note-heading" @click="openNote(group.note)"><NIcon :component="Notebook" :size="16" /><span :title="group.note.title">{{ group.note.title }}</span></button>
-              <div v-for="commit in group.commits" :key="commit.id">
-                <button type="button" class="recap-row recap-commit" @click="openNote(commit.notes[0]!, commit)"><NIcon :component="GitCommit" :size="15" /><span :title="commit.summary">{{ commit.summary || t('home.activity_version') }}</span><small>{{ time(commit.at) }}</small></button>
-                <button v-for="note in commit.notes.slice(1)" :key="note.id" type="button" class="recap-row recap-commit secondary-note" @click="openNote(note, commit)"><NIcon :component="Notebook" :size="14" /><span :title="note.title">{{ note.title }}</span></button>
-              </div>
+            <div v-for="commit in section.items.filter(item => item.kind === 'note')" :key="commit.id" class="recap-note">
+              <div class="recap-row recap-note-heading"><NIcon :component="GitCommit" :size="15" /><span :title="commit.summary">{{ commit.summary || t('home.activity_version') }}</span><small>{{ time(commit.at) }}</small></div>
+              <button v-for="note in commit.notes" :key="note.id" type="button" class="recap-row recap-commit" @click="openNote(note, commit)"><NIcon :component="Notebook" :size="16" /><span :title="note.title">{{ note.title }}</span></button>
             </div>
           </template>
           <template v-else>
@@ -195,11 +191,14 @@ async function openItem(item: HomeActivityItem) {
 </template>
 
 <style scoped>
+.daily-activity-modal.n-card { max-height: calc(100dvh - 32px); }
+.daily-activity-modal :deep(.n-card-header) { flex: none; }
+.daily-activity-modal :deep(.n-card-content) { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; }
 .activity-modal-title { display: flex; align-items: baseline; gap: 9px; font-size: 1rem; }
 .activity-modal-title small { color: var(--text-muted); font-size: .66rem; letter-spacing: .09em; }
 .day-nav { display: flex; gap: 8px; }
-.activity-dialog-grid { display: grid; grid-template-columns: minmax(135px, 28%) minmax(0, 1fr); gap: 24px; max-height: min(68dvh, 600px); min-height: 180px; }
-.activity-summary { min-width: 0; padding-right: 18px; border-right: 1px solid var(--border); overflow: auto; scrollbar-width: none; }
+.activity-dialog-grid { display: grid; grid-template-columns: minmax(135px, 28%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 24px; max-height: min(68dvh, 600px); min-height: 0; }
+.activity-summary { min-width: 0; min-height: 0; padding-right: 18px; border-right: 1px solid var(--border); }
 .recap-month, .recap-weekday { font-size: .82rem; color: var(--text-muted); }
 .recap-date { display: flex; align-items: center; gap: 12px; margin: 3px 0; }
 .recap-date strong { font-size: 2.8rem; line-height: 1.12; letter-spacing: -.035em; color: var(--text-h); font-variant-numeric: tabular-nums; }
@@ -211,19 +210,18 @@ async function openItem(item: HomeActivityItem) {
 .recap-total { font-size: .94rem; font-weight: 600; margin: 18px 0 12px; }
 .recap-category { display: grid; grid-template-columns: 16px minmax(0,1fr) auto; align-items: center; gap: 9px; min-height: 31px; font-size: .8rem; color: var(--text-muted); }
 .recap-category strong { font-variant-numeric: tabular-nums; font-weight: 550; color: var(--text-h); }
-.recap-details { min-width: 0; overflow: auto; scrollbar-width: none; padding-right: 4px; }
-.recap-details::-webkit-scrollbar, .activity-summary::-webkit-scrollbar { display: none; }
+.recap-details { min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; padding-right: 4px; }
+.recap-details::-webkit-scrollbar { display: none; }
 .recap-section + .recap-section { margin-top: 15px; }
 .recap-section h3 { margin: 0 0 5px; font-size: .71rem; letter-spacing: .04em; font-weight: 600; color: var(--text-muted); text-transform: uppercase; }
-.recap-row { width: 100%; border: 0; background: transparent; color: var(--text); display: flex; align-items: center; gap: 10px; text-align: left; padding: 6px 4px; min-height: 32px; border-radius: 5px; cursor: pointer; font: inherit; font-size: .86rem; }
-.recap-row:hover { background: var(--bg-soft); }
+.recap-row { box-sizing: border-box; width: 100%; border: 0; background: transparent; color: var(--text); display: flex; align-items: center; gap: 10px; text-align: left; padding: 6px 4px; min-height: 32px; border-radius: 5px; cursor: pointer; font: inherit; font-size: .86rem; }
+button.recap-row:hover { background: var(--bg-soft); }
 .recap-row > :is(img, .n-icon) { flex-shrink: 0; color: var(--text-muted); }
 .recap-row > span:not(.n-icon) { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recap-row small { flex: 0 0 auto; color: var(--text-muted); font-size: .73rem; font-variant-numeric: tabular-nums; }
-.recap-note-heading { font-weight: 570; }
+.recap-note-heading { font-weight: 570; cursor: default; }
 .recap-note + .recap-note { margin-top: 5px; }
 .recap-commit { padding-left: 28px; }
-.secondary-note { padding-left: 48px; font-size: .76rem; color: var(--text-muted); }
 .recap-row > span.recap-preview { white-space: pre-wrap; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .ledger-record { display: grid; gap: 1px; }
 .ledger-record > :is(span,small) { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }

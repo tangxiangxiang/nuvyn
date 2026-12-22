@@ -144,6 +144,8 @@ test('Category details request the stable category ID and paginate without inclu
   await expect(subtotal).toHaveText(formatLedgerMoney(detail.totalMinor, detail.budget.currency))
   await page.mouse.move(0, 0)
   await expect(subtotal).toHaveCSS('opacity', '0')
+  // The modal entry transform also scales its children.
+  await expect.poll(() => dialog.evaluate(el => el.getAnimations().length)).toBe(0)
   const subtotalBox = (await subtotal.boundingBox())!
   await dialog.locator('.expense-day-heading').hover()
   await expect(subtotal).toHaveCSS('opacity', '1')

@@ -5,9 +5,13 @@ const api = vi.hoisted(() => ({
   getTree: vi.fn(),
   listPosts: vi.fn(),
 }))
+const router = vi.hoisted(() => ({
+  currentRoute: { value: { name: 'note', path: '/note', query: {}, hash: '' } },
+  push: vi.fn(async () => {}), replace: vi.fn(async () => {}), beforeResolve: vi.fn(),
+}))
 
 vi.mock('../../../../lib/api', () => api)
-vi.mock('vue-router', () => ({ useRouter: () => ({ replace: vi.fn() }) }))
+vi.mock('vue-router', () => ({ useRouter: () => router }))
 
 import { useTabWorkspace, type PreviewCloseBarrier } from '../useTabWorkspace'
 import { getMarkdownModel, registerMarkdownModel, resetMarkdownModelsForTesting } from '../../../../components/vault/monacoModelRegistry'
@@ -96,6 +100,33 @@ describe('Note preview slots', () => {
     return { workspace: useTabWorkspace(options), options, commit, rollback }
   }
   const preview = { refresh: false, mode: 'preview' as const }
+
+  it('rejects a late ID route while the replacing preview is loading, then removes its guard', async () => {
+    const { workspace } = createWorkspace()
+    const pending = deferred<void>()
+    const release = vi.fn()
+    router.beforeResolve.mockReturnValueOnce(release)
+    router.push.mockReturnValueOnce(pending.promise)
+    const post = postDetail('inbox/a')
+    post.metadata.id = '10000000-0000-4000-8000-000000000001'
+    api.getPost.mockResolvedValueOnce(post)
+    await workspace.openPost(post.path, preview)
+    const guard = router.beforeResolve.mock.calls.at(-1)![0]
+    const target = { path: '/note/' + post.metadata.id }
+    expect(guard(target)).not.toBe(false)
+    const loading = deferred<typeof post>()
+    const started = deferred<void>()
+    api.getPost.mockImplementationOnce(() => { started.resolve(); return loading.promise })
+    const next = workspace.openPost('inbox/b', preview)
+    await started.promise
+    expect(guard(target)).toBe(false)
+    expect(guard({ path: '/board' })).not.toBe(false)
+    pending.resolve()
+    await pending.promise
+    expect(release).toHaveBeenCalledOnce()
+    loading.resolve(postDetail('inbox/b'))
+    await next
+  })
 
   it('keeps one preview in its original sorted slot without replacing pinned tabs or retaining its model', async () => {
     const { workspace, options } = createWorkspace()

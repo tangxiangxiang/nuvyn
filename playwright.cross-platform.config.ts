@@ -1,4 +1,5 @@
-import { defineConfig, devices } from '@playwright/test'
+import { defineConfig } from '@playwright/test'
+import { applicationProjects, diaryServer } from './e2e/fixtures/applicationProjects'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -9,7 +10,7 @@ process.env.NUVYN_SETUP_TOKEN = 'nuvyn-e2e-setup-token-0123456789abcdef'
 
 export default defineConfig({
   testDir: './e2e',
-  testIgnore: [
+  projects: applicationProjects([
     'draft-store.spec.ts',
     'draft-file-transactions.spec.ts',
     // The auth browser smoke owns a fresh singleton-owner database and runs
@@ -21,7 +22,7 @@ export default defineConfig({
     'ledger-onboarding.spec.ts',
     // Pixel baselines are verified in the dedicated macOS visual job.
     'markdown-visual.spec.ts',
-  ],
+  ]),
   fullyParallel: false,
   // These integration flows mutate one shared Vault and browser-side
   // persistence. File-level Playwright workers would make otherwise
@@ -32,10 +33,9 @@ export default defineConfig({
     baseURL: 'http://127.0.0.1:4174',
     trace: 'retain-on-failure',
   },
-  webServer: {
+  webServer: [{
     command: `"${process.execPath}" scripts/start-draft-e2e.mjs 4174`,
     url: 'http://127.0.0.1:4174/__markdown-test?mode=reading',
     reuseExistingServer: false,
-  },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  }, diaryServer],
 })

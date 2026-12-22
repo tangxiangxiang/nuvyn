@@ -2057,6 +2057,7 @@ const isOrdinaryDocumentPresentation = computed(() => (
   && !activeDraftRecovery.value
 ))
 const statusBarDocumentState = computed(() => {
+  if (routeProblem.value) return 'load-error'
   const tab = activeTab.value
   if (!isOrdinaryDocumentPresentation.value || !tab || tab.path !== activePath.value) return 'none'
   if (tab.loading) return 'loading'

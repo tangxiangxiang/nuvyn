@@ -647,7 +647,9 @@ describe('Instance Migration Phase 1A', () => {
     try {
       applyMigrations(db)
       expect(LATEST_SCHEMA_VERSION).toBe(SCHEMA_VERSION)
-      expect(Object.values(storageTables).flat()).toHaveLength(66)
+      expect(Object.values(storageTables).flat()).toHaveLength(68)
+      expect(storageTablesAtVersion(SCHEMA_VERSION)).toHaveLength(67)
+      expect(storageTablesAtVersion(SCHEMA_VERSION)).not.toContain('ledger_monthly_budgets')
       expect(() => checkDatabase(db)).not.toThrow()
       const assetId = randomUUID()
       db.prepare('INSERT INTO assets (id, mime_type, byte_size, sha256, storage_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')

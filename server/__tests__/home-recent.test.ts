@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 import app from '../index.js'
 import { applyMigrations } from '../db.js'
 import { deleteDocumentMetadata, moveDocumentMetadataReplacingDestination, saveDocumentMetadata } from '../documentMetadata.js'
-import { checkDatabase } from '../migration/database.js'
+import { checkDatabase, SCHEMA_VERSION } from '../migration/database.js'
 import { CONTENT_DIR, setContentDir } from '../paths.js'
 import { closeAuthTestContext, createAuthenticatedTestContext, jsonRequest, withAuthCookie } from './helpers/auth.js'
 
@@ -17,9 +17,11 @@ describe('Home Recent', () => {
     try {
       applyMigrations(db, 79)
       expect(checkDatabase(db, 79)).toBe(79)
-      applyMigrations(db)
-      applyMigrations(db)
+      applyMigrations(db, 80)
       expect(checkDatabase(db, 80)).toBe(80)
+      applyMigrations(db)
+      applyMigrations(db)
+      expect(checkDatabase(db)).toBe(SCHEMA_VERSION)
       expect(db.prepare('SELECT * FROM note_recent_access').all()).toEqual([])
     } finally { db.close() }
   })

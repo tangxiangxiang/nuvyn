@@ -16,8 +16,7 @@ export class HomeActivityChanged extends Error {}
 export const activityStart = (date: string, zone: string) => Temporal.PlainDate.from(date).toZonedDateTime(zone).epochMilliseconds
 export const activityEnd = (date: string, zone: string) => Temporal.PlainDate.from(date).add({ days: 1 }).toZonedDateTime(zone).epochMilliseconds
 
-type Note = { id: string; title: string; path: string; createdAt: number }
-type NoteRevision = { commitSha: string; path: string; id: string | null }
+type NoteRevision = { commitSha: string; historicalPath: string; id: string; title: string; path: string }
 export type ActivityRow = { date: string; item: HomeActivityItem }
 
 export async function readNoteHomeActivity(db: Database, root: string, start: string, end: string, zone: string, now: number, detail: boolean, signal?: AbortSignal): Promise<ActivityRow[]> {
@@ -37,19 +36,17 @@ export async function readNoteHomeActivity(db: Database, root: string, start: st
   })
   if (!eligible.length) return []
   const fenced = pendingNoteImportFence(db)
-  const notes = (db.prepare('SELECT id, title, path, created_at AS createdAt FROM documents').all() as Note[]).filter(note =>
-    isIntegrityNotePath(note.path) && !isInboxDraftPath(note.path) && !fenced(note.path))
-  if (!notes.length) return []
-  const byId = new Map(notes.map(note => [note.id, note]))
-  const byPath = new Map(notes.map(note => [note.path + '.md', note]))
-  // Captured identity takes precedence over a path that might now belong to
-  // a different Note. Legacy versions retain the existing path-based history.
-  const revisions = db.prepare(`SELECT r.commit_sha AS commitSha, r.path_at_revision AS path, r.document_id AS id
-    FROM history_metadata_revisions r JOIN history_metadata_operations o ON o.operation_id = r.operation_id
-    WHERE r.vault_id = ? AND o.kind = 'capture' AND o.state = 'committed'
+  // A different, older document can move into a former path. Neither its
+  // creation time nor the path proves ownership of a pre-capture revision.
+  const revisions = db.prepare(`SELECT r.commit_sha AS commitSha, r.path_at_revision AS historicalPath,
+      d.id, d.path, ${detail ? 'd.title' : "'' AS title"}
+    FROM history_metadata_revisions r
+    JOIN history_metadata_operations o ON o.operation_id = r.operation_id AND o.vault_id = r.vault_id AND o.commit_sha = r.commit_sha
+    JOIN documents d ON d.id = r.document_id AND d.id = r.generation_id
+    WHERE r.vault_id = ? AND o.kind = 'capture' AND o.state = 'committed' AND r.coverage_kind = 'covered'
       AND r.commit_sha IN (SELECT value FROM json_each(?))`)
     .all(vaultId, JSON.stringify(eligible.map(c => c.sha))) as NoteRevision[]
-  const byRevision = new Map(revisions.map(r => [r.commitSha + ':' + r.path, r]))
+  const byRevision = new Map(revisions.map(r => [r.commitSha + ':' + r.historicalPath, r]))
   const result: ActivityRow[] = []
   for (const commit of eligible) {
     signal?.throwIfAborted()
@@ -58,9 +55,8 @@ export async function readNoteHomeActivity(db: Database, root: string, start: st
     const items: Extract<HomeActivityItem, { kind: 'note' }>['notes'] = []
     for (const path of commit.files) {
       if (!path.endsWith('.md') || !isIntegrityNotePath(path.slice(0, -3)) || isInboxDraftPath(path)) continue
-      const revision = byRevision.get(commit.sha + ':' + path)
-      const note = revision?.id ? byId.get(revision.id) : byPath.get(path)
-      if (!note || (!revision?.id && note.createdAt > at) || seen.has(note.id)) continue
+      const note = byRevision.get(commit.sha + ':' + path)
+      if (!note || seen.has(note.id) || !isIntegrityNotePath(note.path) || isInboxDraftPath(note.path) || fenced(note.path)) continue
       seen.add(note.id)
       if (detail) items.push({ id: note.id, title: note.title, historicalPath: path.slice(0, -3) })
     }

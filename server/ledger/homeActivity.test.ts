@@ -56,7 +56,13 @@ it('projects independent logical transactions by business date without counting 
   const oldDate = '2024-02-29'
   const movedDate = '2024-12-31'
   expect(read()).toEqual([{ date: oldDate, ledger: 7 }])
-  expect([...readLedgerHomeActivity(db, oldDate, oldDate, now, true)].map(row => row.item)).toHaveLength(7)
+  const items = [...readLedgerHomeActivity(db, oldDate, oldDate, now, true)].map(row => row.item)
+  expect(items).toHaveLength(7)
+  expect(new Set(items.map(item => item.id)).size).toBe(7)
+  expect(items.map(item => [item.transferKind ?? item.type, item.amountMinor])).toEqual(expect.arrayContaining([
+    ['income', 999], ['expense', -1], ['expense', -1000000], ['general', 100],
+    ['repayment', 203], ['repayment', 196], ['withdrawal', 108],
+  ]))
   expect(read('2025')).toEqual([{ date: '2025-01-01', ledger: 1 }])
   expect(read('2025', '2024-12-31')).toEqual([])
 

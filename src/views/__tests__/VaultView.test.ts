@@ -451,7 +451,7 @@ describe('VaultView editor tab wiring', () => {
 
     for (const handler of [closeOne, closeMany]) {
       expect(handler).toBeDefined()
-      expect(handler).toContain('if (!result.activeWillClose)')
+      expect(handler).toContain('if (!result.activeWillClose || closesRouteDocument)')
       expect(handler).toContain('focusAfterWorkspaceTabChange()')
     }
     expect(focusAfterChange).toContain('activeId && workspaceTabStripVisible.value')

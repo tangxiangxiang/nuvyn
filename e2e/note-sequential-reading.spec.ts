@@ -265,9 +265,10 @@ for (const locale of ['en-US', 'zh-CN']) {
 
         await page.getByTestId('view-toggle').click()
         await next(page).click()
-        await expectNoteRoute(page, second)
         await expect(status).toHaveText(zh ? '正在加载…' : 'Loading…')
         await expect(status).not.toHaveAttribute('data-status', 'saved')
+        // A stable URL is published only after the body confirms the identity.
+        await expectNoteRoute(page, first)
         releaseLoad()
         await expectReader(page, second, 'Second chapter')
         await expect(status).toHaveText(zh ? '已保存' : 'Saved')

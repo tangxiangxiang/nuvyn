@@ -93,7 +93,12 @@ export function useTabWorkspace(options: {
     const stableUrl = noteDocumentUrl(tab?.documentId)
     const target = path ? (stableUrl ?? pathToUrl(path)) : '/note'
     if (route.path === target && (route.hash || Object.keys(route.query).length > 0)) return
-    void (userNavigation ? router.push(target) : router.replace(target))
+    // The router verifies document identity asynchronously. A replaced preview
+    // must not reopen while its successor is still waiting for its own body.
+    const release = tab && stableUrl ? router.beforeResolve(to => {
+      if (to.path === target && (disposed || activeTab.value !== tab)) return false
+    }) : undefined
+    void (userNavigation ? router.push(target) : router.replace(target)).finally(release)
   }
 
   function hasDocumentRoute(): boolean {

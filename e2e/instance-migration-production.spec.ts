@@ -111,6 +111,8 @@ async function assertRestored(page: Page, origin: string, checkPreviousOwner = f
     await expect(page.getByRole('alert')).toBeVisible()
   }
   await signIn(page, sourceUsername, sourcePassword)
+  await expect(page.getByRole('heading', { level: 1, name: 'HOME', exact: true })).toBeVisible()
+  await page.goto(origin + '/note')
   await expect(page.locator('.vault')).toBeVisible()
   const tree = await page.request.get(origin + '/api/tree')
   expect(tree.status()).toBe(200)
@@ -140,7 +142,7 @@ test('Settings verifies Owner and replaces an initialized instance without mergi
   await writeFile(path.join(dataParent, 'active/previous-sentinel'), 'old data')
   await page.goto(target.origin)
   await signIn(page, 'previous-owner', oldPassword)
-  await expect(page.locator('.vault')).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'HOME', exact: true })).toBeVisible()
   await page.locator('.navbar [data-testid="account-button"]').click()
   await page.getByTestId('account-settings').click()
   const settings = page.locator('.settings-modal')
@@ -177,7 +179,7 @@ test('Settings exports only after failure recovery and the real browser saves a 
   })
   await page.goto(target.origin)
   await signIn(page, 'export-owner', oldPassword)
-  await expect(page.locator('.vault')).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'HOME', exact: true })).toBeVisible()
   await page.locator('.navbar [data-testid="account-button"]').click()
   await page.getByTestId('account-settings').click()
   const settings = page.locator('.settings-modal')
@@ -239,8 +241,11 @@ for (const width of [1280, 430]) {
     page.setDefaultTimeout(10000)
     const { default: Database } = await import('better-sqlite3')
     const { randomUUID } = await import('node:crypto')
+    const { ensureNuvynVaultId } = await import('../server/history/git')
     const target = await start('cleanup-' + width, 'legacy')
     await setup(target.origin, sourceUsername, sourcePassword)
+    // Start empty for new-instance pairing, then provision the history identity required for cleanup.
+    await ensureNuvynVaultId(path.join(target.directory, 'src/content'))
     const filename = path.join(target.directory, 'data/nuvyn.db')
     const db = new Database(filename, { fileMustExist: true })
     try {

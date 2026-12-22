@@ -8,6 +8,7 @@ import { DiaryAccessContextKey } from '../../composables/diary/diaryAccessContex
 import { subscribeDiaryTeardown } from '../../composables/diary/useDiaryAccessSession'
 import { useAuth } from '../../composables/useAuth'
 import { useI18n } from '../../composables/useI18n'
+import { captureAuthSessionGeneration } from '../../lib/auth-session'
 import { homeActivityApi } from './activityApi'
 import HomeDailyActivityDialog from './HomeDailyActivityDialog.vue'
 import { activityCalendar, activityLevel } from './activityCalendar'
@@ -20,11 +21,11 @@ const language = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
 const resolved = computed(() => !diary || diary.session.statusResolved.value)
 const unlocked = computed(() => diary?.session.isUnlocked.value === true)
 const locked = computed(() => diary?.session.statusResolved.value && diary.session.state.value === 'LOCKED')
-const currentYear = computed(() => Number(props.today.slice(0, 4)))
-const year = ref(currentYear.value)
-const today = computed(() => result.value?.today ?? props.today)
-const focusDate = ref(props.today)
 const result = shallowRef<HomeActivityYear | null>(null)
+const today = ref(props.today)
+const currentYear = computed(() => Number(today.value.slice(0, 4)))
+const year = ref(currentYear.value)
+const focusDate = ref(props.today)
 const totals = computed(() => new Map(result.value?.days.map(day => [day.date, day])))
 const selectedDate = ref<string | null>(null)
 
@@ -39,43 +40,60 @@ const tooltip = ref<{ date: string; x: number; y: number; above: boolean }>()
 const loading = ref(false)
 const failed = ref(false)
 let request: AbortController | undefined
+let pendingDay: HomeActivityDay | undefined
 
-function clear(keepLedger = false) {
+function clear(keepPublic = false) {
   request?.abort()
   request = undefined
-  result.value = keepLedger && result.value ? publicOnly(result.value) : null
+  pendingDay = undefined
+  result.value = keepPublic && result.value ? publicOnly(result.value) : null
   tooltip.value = undefined
   loading.value = false
   failed.value = false
 }
 
-async function load(keepLedger = false) {
+async function load(keepPublic = false) {
   const access = unlocked.value
-  clear(keepLedger && auth.state.value === 'authenticated')
+  clear(keepPublic && auth.state.value === 'authenticated')
   if (auth.state.value !== 'authenticated' || !resolved.value) return
   const active = new AbortController()
   const epoch = diary?.session.epoch.value
+  const authEpoch = captureAuthSessionGeneration()
+  const selectedYear = year.value
   request = active
   loading.value = true
   const current = () => request === active && !active.signal.aborted && access === unlocked.value
     && diary?.session.epoch.value === epoch && auth.state.value === 'authenticated'
+    && captureAuthSessionGeneration() === authEpoch && year.value === selectedYear
   try {
-    const data = await homeActivityApi.year(String(year.value).padStart(4, '0'), active.signal)
-    if (current()) result.value = access ? data : publicOnly(data)
+    const data = await homeActivityApi.year(String(selectedYear).padStart(4, '0'), active.signal)
+    if (!current()) return
+    today.value = data.today
+    result.value = access ? data : publicOnly(data)
+    // A recap can finish before the annual request it invalidated.
+    if (pendingDay) updateCounts(pendingDay.date, pendingDay)
   } catch {
     if (current()) failed.value = true
   } finally {
-    if (current()) loading.value = false
+    if (current()) {
+      pendingDay = undefined
+      loading.value = false
+    }
   }
 }
 
 const stopTeardown = subscribeDiaryTeardown(({ reason }) =>
-  clear(reason === 'lock' || reason === 'capability-expired' || reason === 'capability-replaced'))
+  clear(reason !== 'logout' && reason !== 'reset' && auth.state.value === 'authenticated'))
 // Coalesce a change of access and epoch into a single reload. Teardown above
-// discards private counts immediately, keeping the same year's Ledger counts.
+// discards private counts immediately, keeping the same year's public counts.
 watch([year, unlocked, resolved, () => diary?.session.epoch.value, () => auth.state.value],
   ([selectedYear], [previousYear]) => void load(selectedYear === previousYear))
-watch(currentYear, (value, previous) => { if (year.value === previous) changeYear(value) })
+watch(() => props.today, (value, old) => {
+  today.value = value
+  if (year.value === Number(old.slice(0, 4)) && year.value !== currentYear.value) changeYear(currentYear.value)
+  else void load()
+})
+watch(currentYear, value => { if (year.value > value) changeYear(value) })
 onMounted(() => void load())
 onBeforeUnmount(() => { stopTeardown(); clear() })
 
@@ -102,11 +120,12 @@ function detail(date: string): string[] {
   return [t(total === 1 ? 'home.activity_total_one' : 'home.activity_total', { count: total })]
 }
 function updateCounts(date: string, counts: HomeActivityCounts) {
-  if (!result.value || !date.startsWith(String(year.value).padStart(4, '0'))) return
+  if (!date.startsWith(String(year.value).padStart(4, '0'))) return
   const row = { date, ...counts }
-  const days = result.value.days.filter(value => value.date !== date)
+  if (loading.value) pendingDay = row
+  const days = result.value?.days.filter(value => value.date !== date) ?? []
   if (homeActivityTotal(row)) days.push(row)
-  result.value = { ...result.value, days }
+  result.value = { today: today.value, days }
 }
 const tooltipLines = computed(() => tooltip.value ? detail(tooltip.value.date) : [])
 
@@ -126,7 +145,7 @@ function hide() { tooltip.value = undefined }
 
 function changeYear(value: number) {
   if (value < 1 || value > currentYear.value) return
-  focusDate.value = value === currentYear.value ? props.today : `${String(value).padStart(4, '0')}-01-01`
+  focusDate.value = value === currentYear.value ? today.value : `${String(value).padStart(4, '0')}-01-01`
   year.value = value
   if (scroller.value) scroller.value.scrollLeft = 0
 }
@@ -177,7 +196,7 @@ function activate(date: string) {
               <button v-if="date" type="button" class="activity-cell" :data-activity-date="date"
                 :data-level="activityLevel(count(totals.get(date)))" :data-future="date > today"
                 :aria-disabled="date > today || undefined"
-                :tabindex="date === focusDate ? 0 : -1" :aria-current="date === today ? 'date' : undefined"
+                :tabindex="date === focusDate ? 0 : -1" :aria-current="date === props.today ? 'date' : undefined"
                 :aria-label="[dateLabel(date), ...detail(date)].join(' · ')"
                 @focus="focusDate = date; show($event, date)" @blur="hide"
                 @mouseenter="show($event, date)" @mouseleave="hide"
@@ -196,7 +215,7 @@ function activate(date: string) {
     </div>
     <NButton v-if="locked" class="activity-status" text size="small" @click="diary?.requestAccess()">{{ t('home.activity_unlock') }}</NButton>
     <NButton v-if="failed" class="activity-status" text size="small" @click="load(true)">{{ t('home.retry') }}</NButton>
-    <HomeDailyActivityDialog :date="selectedDate" :today="today" @close="selectedDate = null" @date="selectedDate = $event" @counts="updateCounts" />
+    <HomeDailyActivityDialog :date="selectedDate" :today="today" @close="selectedDate = null" @date="selectedDate = $event" @counts="updateCounts" @changed="load()" />
   </section>
 </template>
 

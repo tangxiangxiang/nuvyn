@@ -161,6 +161,8 @@ describe('StatusBar committed and loading presentation', () => {
     await wrapper.setProps({ documentState: 'ready', save: save({ status: 'error', dirty: true, retryable: true }) })
     expect(status().text()).toBe(saveError)
     expect(status().attributes('title')).toContain(saveError)
+    await wrapper.setProps({ path: null, documentState: 'load-error' })
+    expect(status().text()).toBe(loadError)
     wrapper.unmount()
     useI18n().setLocale('en')
   })

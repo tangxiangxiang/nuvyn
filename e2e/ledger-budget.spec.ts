@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Temporal } from '@js-temporal/polyfill'
-import type { LedgerBudget } from '../shared/ledgerBudget'
+import { formatLedgerMoney } from '../src/features/ledger/money'
+import type { LedgerBudget, LedgerBudgetExpenseOverview } from '../shared/ledgerBudget'
 import { expect, test } from './fixtures/auth'
 import { ensureLedgerDashboardFixtures, ensurePeriodNavigationFixtures, getAccounts } from './helpers/ledger-live'
 
@@ -67,6 +68,10 @@ test('Home opens existing budget settings, saves and refreshes both panels witho
     projectId = (await project.json()).project.id
     const { categoryId, timezone } = await ensurePeriodNavigationFixtures(request)
     const account = (await getAccounts(request)).find(row => row.archivedAt === null)!
+    const overviewPath = `${budgetApi}/current/overview`
+    const initial = await (await request.get(overviewPath)).json() as LedgerBudgetExpenseOverview
+    const previousMinor = initial.categories.find(row => row.categoryId === categoryId)?.amountMinor ?? 0
+    const expectedExpense = formatLedgerMoney(previousMinor + 2500, initial.budget.currency, 'zh-CN')
     const created = await request.post('/api/ledger/transactions', {
       data: { type: 'expense', accountId: account.id, categoryId, amountMinor: 2500, payee: '首页预算验收', note: '',
         occurredAt: Temporal.PlainDate.from(budget.cycle.start).toZonedDateTime({ timeZone: timezone, plainTime: '00:00' }).epochMilliseconds },
@@ -83,8 +88,7 @@ test('Home opens existing budget settings, saves and refreshes both panels witho
     await expect(projects.getByRole('link', { name: '全部项目' })).toHaveAttribute('href', '/projects')
     await expect(projects.getByRole('link', { name: 'Nuvyn UI 验收' })).toBeVisible()
     const expenses = page.getByRole('region', { name: '支出构成', exact: true })
-    await expect(expenses.locator(`[data-category-id="${categoryId}"] .ledger-breakdown-amount`)).toHaveText(/[¥￥]25/)
-    const overviewPath = `${budgetApi}/current/overview`
+    await expect(expenses.locator(`[data-category-id="${categoryId}"] .ledger-breakdown-amount`)).toHaveText(expectedExpense)
     const before = await (await request.get(overviewPath)).json()
     const writes: string[] = []
     page.on('request', r => { if (r.url().endsWith(budgetApi) && r.method() === 'PUT') writes.push(r.url()) })
@@ -105,7 +109,7 @@ test('Home opens existing budget settings, saves and refreshes both panels witho
     await modal.locator('form').filter({ has: page.getByRole('textbox', { name: '默认月度预算' }) }).getByRole('button', { name: '保存', exact: true }).click()
     const after = await (await refreshed).json()
     expect(after.categories).toEqual(before.categories)
-    await expect(expenses.locator(`[data-category-id="${categoryId}"] .ledger-breakdown-amount`)).toHaveText(/[¥￥]25/)
+    await expect(expenses.locator(`[data-category-id="${categoryId}"] .ledger-breakdown-amount`)).toHaveText(expectedExpense)
     await page.keyboard.press('Escape')
     await expect(modal).toBeHidden()
     await expect(home.locator('.home-budget-details dl > div').first()).toContainText(/[¥￥]4,100/)

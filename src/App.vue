@@ -51,12 +51,15 @@ void router.isReady().then(
 const auth = useAuth()
 watch(auth.user, owner => { if (owner) removeRetiredWorkspacePreference(owner) }, { immediate: true })
 const phoneWorkspace = useMediaQuery(workspaceMobileNavigationQuery)
-const homeBlocked = computed(() => route.meta.desktopHome === true && phoneWorkspace.value)
+// Chromium can report a collapsed 1px viewport during a full-page capture.
+// Keep the phone gate reactive so a subsequent real phone size still redirects.
+const collapsedViewport = useMediaQuery('(max-width: 1px)')
+const homeBlocked = computed(() => route.meta.desktopHome === true && phoneWorkspace.value && !collapsedViewport.value)
 watch(homeBlocked, (blocked) => {
   if (blocked && auth.state.value === 'authenticated') {
     void router.replace(phoneHomeFallbackPath)
   }
-}, { flush: 'sync' })
+}, { flush: 'post' })
 const vaultIdentity = getVaultIdentityState()
 const { t } = useI18n()
 const toast = useToast()
@@ -399,8 +402,11 @@ const authFailureMessage = computed(() => {
 const bootstrapBusy = computed(() => authLoading.value || identityLoading.value || diaryScopeBootstrap.value)
 const bootstrapFailure = computed(() => Boolean(authFailureMessage.value || identityFailure.value))
 async function retryAuth(): Promise<void> {
+  // A failed initial guard leaves currentRoute at START_LOCATION ('/').
+  // The history still holds the requested path, query and fragment.
+  const target = router.options.history.location
   const nextState = await auth.refreshStatus()
-  if (nextState !== 'unknown') await router.replace(route.fullPath || '/')
+  if (nextState !== 'unknown' && router.options.history.location === target) await router.replace(target)
 }
 async function retryVaultIdentity(): Promise<void> {
   try {

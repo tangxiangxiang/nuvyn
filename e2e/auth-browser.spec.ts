@@ -113,7 +113,7 @@ test('real owner setup boots Home and protects bootstrap credentials', async ({ 
   })
 
   await expect(page).toHaveURL('/')
-  await expect(page.getByRole('heading', { name: /^(Home|首页)$/ })).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByRole('heading', { level: 1, name: 'HOME', exact: true })).toBeVisible({ timeout: 15_000 })
   await page.getByTestId('account-button').click()
   await page.getByTestId('account-settings').click()
   const homeSettings = page.locator('.settings-modal')
@@ -188,13 +188,13 @@ test('retired workspace preferences are ignored and Settings keeps Diary privacy
   await signInOwner(page)
   expect(loginBody).toEqual({ username: OWNER_USERNAME, password: OWNER_PASSWORD })
   await expect(page).toHaveURL('/', { timeout: 15_000 })
-  await expect(page.getByRole('heading', { name: /^(Home|首页)$/ })).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByRole('heading', { level: 1, name: 'HOME', exact: true })).toBeVisible({ timeout: 15_000 })
   expect(await page.evaluate(key => localStorage.getItem(key), preferenceKey)).toBeNull()
   expect((await page.request.get('/api/vault/identity')).status()).toBe(200)
   expect((await page.request.get('/api/tree')).status()).toBe(200)
 
   await page.goto('/')
-  await expect(page.getByRole('heading', { name: /^(Home|首页)$/ })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'HOME', exact: true })).toBeVisible()
   await expect(page.getByTestId('ledger-onboarding')).toHaveCount(0)
 })
 
@@ -225,11 +225,11 @@ test('explicit Note links take priority and unsafe redirects use Home', async ({
   await page.reload()
   await expectDeepLink()
   await page.getByRole('button', { name: /Nuvyn (?:首页|home)/ }).click()
-  await expect(page.getByRole('heading', { name: /^(Home|首页)$/ })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'HOME', exact: true })).toBeVisible()
   await page.goBack()
   await expectDeepLink()
   await page.goForward()
-  await expect(page.getByRole('heading', { name: /^(Home|首页)$/ })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'HOME', exact: true })).toBeVisible()
 
   await logoutFromWorkspace(page)
   await page.goto(legacyRoute)
@@ -404,7 +404,7 @@ test('Board deep links survive login while root opens Home', async ({ page }) =>
   await expect(page).toHaveURL(/\/board(?:$|[?#])/, { timeout: 15_000 })
   await expect(page.getByTestId('board-home')).toBeVisible({ timeout: 15_000 })
   await page.goto('/')
-  await expect(page.getByRole('heading', { name: /^(Home|首页)$/ })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'HOME', exact: true })).toBeVisible()
 
   await logoutFromWorkspace(page)
   await page.goto('/')
