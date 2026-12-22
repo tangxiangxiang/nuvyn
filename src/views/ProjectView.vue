@@ -3,7 +3,7 @@ import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } f
 import { NButton, NIcon, NInput, NModal, NTooltip } from 'naive-ui'
 import {
   ArrowLeft, Artboard, Calendar, ChevronRight, Database, ExternalLink, FileText,
-  Folder, LayoutGrid, Pin, PinnedOff, Plus, X,
+  Folder, LayoutGrid, Paperclip, Pin, PinnedOff, Plus, X,
 } from '@vicons/tabler'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
@@ -65,7 +65,10 @@ const modules = [
   { id: 'finance', label: 'finance', icon: Database },
   { id: 'board', label: 'board', icon: LayoutGrid },
 ] as const
-const tabs = [{ id: 'all', label: 'everything' }, ...modules] as const
+const tabs = [
+  { id: 'all', label: 'everything' }, ...modules,
+  { id: 'attachments', label: 'attachments', icon: Paperclip },
+] as const
 type Category = typeof tabs[number]['id']
 const category = ref<Category>('all')
 const rows = computed(() => [...publicRows.value, ...(unlocked.value ? diaryRows.value : [])])
@@ -84,6 +87,7 @@ const counts = computed(() => ({
   schedule: unlocked.value ? diaryRows.value.length : null,
   finance: null,
   board: publicRows.value.filter(row => row.kind === 'board').length,
+  attachments: null,
 }))
 const recent = computed(() => rows.value.filter(row => row.updatedAt !== undefined)
   .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || key(a).localeCompare(key(b))).slice(0, 5))
@@ -460,6 +464,16 @@ function sourceLocation(row: ProjectReference) {
           <section v-if="category === 'finance'" class="project-panel">
             <header class="project-panel-heading"><h2>{{ t('projects.linked_finance') }}</h2></header>
             <p class="project-muted project-empty">{{ t('projects.finance_pending') }}</p>
+          </section>
+          <section v-if="category === 'attachments'" class="project-panel" aria-labelledby="project-attachments">
+            <header class="project-panel-heading">
+              <h2 id="project-attachments">{{ t('projects.attachments') }}</h2>
+              <NButton text disabled class="project-action-end" :aria-label="t('projects.add_attachment')"
+                aria-describedby="project-attachments-status">
+                <NIcon :component="Plus" :size="21" aria-hidden="true" />
+              </NButton>
+            </header>
+            <p id="project-attachments-status" class="project-muted project-empty">{{ t('projects.attachments_pending') }}</p>
           </section>
         </div>
 
