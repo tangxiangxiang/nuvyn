@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { NButton, NIcon, NTooltip } from 'naive-ui'
-import { ArrowUpRight, Calendar, FileText, LayoutGrid, Plus } from '@vicons/tabler'
+import { Calendar, FileText, LayoutGrid, Plus } from '@vicons/tabler'
 import { RouterLink } from 'vue-router'
 import type { HomeProject } from '../../../shared/projects'
 import { DiaryAccessContextKey } from '../../composables/diary/diaryAccessContext'
@@ -103,7 +103,7 @@ onBeforeUnmount(() => {
           <NTooltip>
             <template #trigger>
               <NButton tag="a" :href="href" text size="small" :aria-label="t('projects.all')" @click="navigate">
-                <NIcon :component="ArrowUpRight" :size="18" aria-hidden="true" />
+                <NIcon :component="LayoutGrid" :size="17" aria-hidden="true" />
               </NButton>
             </template>
             {{ t('projects.all') }}

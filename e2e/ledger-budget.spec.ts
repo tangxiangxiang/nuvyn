@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
+import { Temporal } from '@js-temporal/polyfill'
 import type { LedgerBudget } from '../shared/ledgerBudget'
 import { expect, test } from './fixtures/auth'
-import { ensureLedgerDashboardFixtures } from './helpers/ledger-live'
+import { ensureLedgerDashboardFixtures, ensurePeriodNavigationFixtures, getAccounts } from './helpers/ledger-live'
 
 test.use({ locale: 'zh-CN', timezoneId: 'Asia/Shanghai', viewport: { width: 1440, height: 900 } })
 
@@ -41,21 +43,84 @@ test('budget settings preview, schedule and cancel a future start day', async ({
   }
 })
 
-test('Home and Ledger budget show the same official period and amount', async ({ page, request }) => {
+test('Home opens existing budget settings, saves and refreshes both panels without navigation', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
   const configured = await request.put(budgetApi, { data: { kind: 'default', amountMinor: 300000 } })
   expect(configured.ok()).toBe(true)
   const budget = await configured.json() as LedgerBudget
+  let projectId: string | undefined
+  let expense: { id: string; version: number } | undefined
   try {
+    const project = await request.post('/api/projects', { data: { name: 'Nuvyn UI 验收', description: '首页项目快捷入口', pinned: true } })
+    expect(project.status()).toBe(201)
+    projectId = (await project.json()).project.id
+    const { categoryId, timezone } = await ensurePeriodNavigationFixtures(request)
+    const account = (await getAccounts(request)).find(row => row.archivedAt === null)!
+    const created = await request.post('/api/ledger/transactions', {
+      data: { type: 'expense', accountId: account.id, categoryId, amountMinor: 2500, payee: '首页预算验收', note: '',
+        occurredAt: Temporal.PlainDate.from(budget.cycle.start).toZonedDateTime({ timeZone: timezone, plainTime: '00:00' }).epochMilliseconds },
+      headers: { 'Idempotency-Key': randomUUID() },
+    })
+    expect(created.status()).toBe(201)
+    expense = await created.json()
     await page.goto('/', { waitUntil: 'domcontentloaded' })
     const home = page.getByRole('region', { name: '预算', exact: true })
     await expect(home.getByRole('heading', { name: '预算', exact: true })).toContainText('BUDGET')
     await expect(home).toContainText(range(budget.cycle))
     await expect(home.locator('.home-budget-details dl > div').first()).toContainText(/[¥￥]3,000/)
-    await home.getByRole('link', { name: '月度支出预算' }).click()
-    await expect(page.getByRole('navigation', { name: '预算周期' })).toContainText(range(budget.cycle))
-    await expect(page.getByRole('textbox', { name: '默认月度预算' })).toHaveValue('3000.00')
+    const projects = page.getByRole('region', { name: '项目', exact: true })
+    await expect(projects.getByRole('link', { name: '全部项目' })).toHaveAttribute('href', '/projects')
+    await expect(projects.getByRole('link', { name: 'Nuvyn UI 验收' })).toBeVisible()
+    const expenses = page.getByRole('region', { name: '支出构成', exact: true })
+    await expect(expenses.locator(`[data-category-id="${categoryId}"] .ledger-breakdown-amount`)).toHaveText(/[¥￥]25/)
+    const overviewPath = `${budgetApi}/current/overview`
+    const before = await (await request.get(overviewPath)).json()
+    const writes: string[] = []
+    page.on('request', r => { if (r.url().endsWith(budgetApi) && r.method() === 'PUT') writes.push(r.url()) })
+    const output = process.env.NUVYN_HOME_BUDGET_SETTINGS_SCREENSHOTS
+    if (output) await page.screenshot({ path: `${output}/home-action-icons.png`, fullPage: true })
+    const settingsButton = home.getByRole('button', { name: '预算设置' })
+    await settingsButton.click()
+    const modal = page.getByRole('dialog', { name: '预算设置', exact: true })
+    await expect(modal).toBeVisible()
+    await expect(page).toHaveURL('/')
+    await expect(modal.getByRole('navigation', { name: '预算周期' })).toContainText(range(budget.cycle))
+    const amount = modal.getByRole('textbox', { name: '默认月度预算' })
+    await expect(amount).toHaveValue('3000.00')
+    if (output) await page.screenshot({ path: `${output}/home-budget-settings.png` })
+    await amount.fill('4100')
+    const refreshed = page.waitForResponse(async r => r.url().endsWith(overviewPath) && r.ok()
+      && (await r.json()).budget.budgetMinor === 410000)
+    await modal.locator('form').filter({ has: page.getByRole('textbox', { name: '默认月度预算' }) }).getByRole('button', { name: '保存', exact: true }).click()
+    const after = await (await refreshed).json()
+    expect(after.categories).toEqual(before.categories)
+    await expect(expenses.locator(`[data-category-id="${categoryId}"] .ledger-breakdown-amount`)).toHaveText(/[¥￥]25/)
+    await page.keyboard.press('Escape')
+    await expect(modal).toBeHidden()
+    await expect(home.locator('.home-budget-details dl > div').first()).toContainText(/[¥￥]4,100/)
+    expect(writes).toHaveLength(1)
+    if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    if (output) await page.screenshot({ path: `${output}/home-action-icons-dark.png`, fullPage: true })
+    await settingsButton.click()
+    await expect(amount).toHaveValue('4100.00')
+    if (output) await page.screenshot({ path: `${output}/home-budget-settings-dark.png` })
+    await amount.fill('5200')
+    const day = modal.locator('form').filter({ has: page.getByText('预算起始日', { exact: true }) })
+    const candidate = budget.startDay === 15 ? 25 : 15
+    await day.locator('.n-select').click()
+    await page.getByText(`每月 ${candidate} 日`, { exact: true }).click()
+    await expect(day.getByRole('button', { name: '保存', exact: true })).toBeEnabled()
+    await page.keyboard.press('Escape')
+    await expect(modal).toBeHidden()
+    expect(writes).toHaveLength(1)
+    expect((await (await request.get(budgetApi)).json()).currentDefaultMinor).toBe(410000)
+    await expect(home.locator('.home-budget-details dl > div').first()).toContainText(/[¥￥]4,100/)
+    await projects.getByRole('link', { name: '全部项目' }).click()
+    await expect(page).toHaveURL('/projects')
   } finally {
+    if (projectId) await request.delete('/api/projects/' + projectId)
+    if (expense) await request.delete('/api/ledger/transactions/' + expense.id, { data: { expectedVersion: expense.version } })
     await request.put(budgetApi, { data: { kind: 'default', amountMinor: null } })
   }
 })

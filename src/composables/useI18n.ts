@@ -71,6 +71,7 @@ const STRINGS: Strings = {
   'projects.sections': { zh: '项目分类', en: 'Project categories' },
   'ledger.budget.title': { zh: '预算', en: 'Budget' },
   'ledger.budget.manage': { zh: '月度支出预算', en: 'Monthly expense budget' },
+  'ledger.budget.settings': { zh: '预算设置', en: 'Budget settings' },
   'ledger.budget.amount': { zh: '周期预算', en: 'Period budget' },
   'ledger.budget.spent': { zh: '已支出', en: 'Spent' },
   'ledger.budget.remaining': { zh: '剩余预算', en: 'Remaining' },

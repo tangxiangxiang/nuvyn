@@ -10,6 +10,7 @@ import type { LedgerBudget, LedgerBudgetChange, LedgerBudgetCycle, LedgerBudgetC
 import LedgerBudgetSummary from './LedgerBudgetSummary.vue'
 
 defineProps<{ dropdownTarget?: string }>()
+const emit = defineEmits<{ saved: [] }>()
 const id = useId()
 const { t } = useI18n()
 const toast = useToast()
@@ -17,6 +18,7 @@ const result = shallowRef<LedgerBudget | null>()
 const preview = shallowRef<LedgerBudgetCyclePreview>()
 const loading = ref(false)
 const saving = ref(false)
+defineExpose({ saving })
 const failed = ref(false)
 const cycleChanged = ref(false)
 const previewFailed = ref(false)
@@ -122,6 +124,7 @@ async function save(kind: LedgerBudgetChange['kind'], clear = false) {
   try {
     const updated = await saveLedgerBudget(change, request.signal)
     if (request.signal.aborted) return
+    emit('saved')
     if (value.cycle.start === updated.cycle.start || kind === 'start-day') apply(updated, kind !== 'start-day' && dayDirty.value)
     else await load(value.cycle.start)
     if (!failed.value && !cycleChanged.value) toast.success(t('ledger.budget.saved'))

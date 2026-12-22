@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { NButton, NIcon, NModal, NTooltip } from 'naive-ui'
-import { ArrowUpRight, ListDetails } from '@vicons/tabler'
-import { RouterLink } from 'vue-router'
+import { ListDetails, Settings } from '@vicons/tabler'
 import { ledgerPositiveCategoryTotalMinor, ledgerRoundedCategorySharePercent } from '../../../shared/ledgerAnalytics'
 import type { LedgerBudgetExpenseCategory, LedgerBudgetExpenseOverview } from '../../../shared/ledgerBudget'
 import { useAuth } from '../../composables/useAuth'
@@ -11,6 +10,7 @@ import { getCurrentLedgerBudgetExpenseOverview } from '../ledger/api'
 import { formatLedgerMoney } from '../ledger/money'
 import HomeBudgetExpenseDetails from './HomeBudgetExpenseDetails.vue'
 import HomeBudgetRing from './HomeBudgetRing.vue'
+import LedgerBudgetManagement from '../../components/ledger/LedgerBudgetManagement.vue'
 
 const auth = useAuth()
 const { t, locale } = useI18n()
@@ -25,6 +25,11 @@ const loading = ref(true)
 const failed = ref(false)
 const scroller = ref<HTMLElement>()
 const hasClippedCategories = ref(false)
+const budgetSettingsOpen = ref(false)
+const budgetSettings = ref<InstanceType<typeof LedgerBudgetManagement> | null>(null)
+function closeBudgetSettings(): void {
+  if (!budgetSettings.value?.saving) budgetSettingsOpen.value = false
+}
 const details = shallowRef<{ category?: LedgerBudgetExpenseCategory } | null>(null)
 const heading = computed(() => {
   const selected = details.value?.category
@@ -131,6 +136,7 @@ watch(() => auth.state.value, state => {
     job?.abort()
     job = undefined
     refreshQueued = false
+    budgetSettingsOpen.value = false
     details.value = data.value = null
     loading.value = true
     failed.value = false
@@ -162,11 +168,14 @@ onBeforeUnmount(() => {
         <h2 id="home-budget-title">{{ t('ledger.budget.title') }}<small v-if="locale === 'zh'" aria-hidden="true">BUDGET</small></h2>
         <div class="budget-actions">
           <span v-if="budget">{{ budget.cycle.start.replaceAll('-', '.') }} — {{ budget.cycle.end.replaceAll('-', '.') }}</span>
-          <RouterLink :to="{ name: 'ledger-budget' }" custom v-slot="{ href, navigate }">
-            <NButton tag="a" text size="small" :href="href" :aria-label="t('ledger.budget.manage')" @click="navigate">
-              <NIcon :component="ArrowUpRight" :size="17" aria-hidden="true" />
-            </NButton>
-          </RouterLink>
+          <NTooltip>
+            <template #trigger>
+              <NButton class="budget-settings-action" text size="small" :aria-label="t('ledger.budget.settings')" @click="budgetSettingsOpen = true">
+                <NIcon :component="Settings" :size="17" aria-hidden="true" />
+              </NButton>
+            </template>
+            {{ t('ledger.budget.settings') }}
+          </NTooltip>
         </div>
       </header>
       <div class="budget-body">
@@ -216,6 +225,13 @@ onBeforeUnmount(() => {
       </div>
     </section>
   </div>
+  <NModal :show="budgetSettingsOpen" preset="card" class="home-budget-settings-dialog ledger-scroll-area"
+    :title="t('ledger.budget.settings')" :aria-label="t('ledger.budget.settings')"
+    :style="{ width: 'min(680px, calc(100vw - 24px))', maxHeight: 'calc(100dvh - 32px)', overflow: 'auto' }"
+    :closable="!budgetSettings?.saving" :mask-closable="!budgetSettings?.saving" :close-on-esc="!budgetSettings?.saving"
+    @update:show="show => !show && closeBudgetSettings()">
+    <LedgerBudgetManagement v-if="budgetSettingsOpen" ref="budgetSettings" @saved="refresh(true)" />
+  </NModal>
   <NModal :show="!!details" preset="card" :title="heading" :aria-label="heading"
     :style="{ width: 'min(540px, calc(100vw - 24px))', height: 'min(640px, calc(100dvh - 32px))' }"
     :content-style="{ display: 'flex', flexDirection: 'column', minHeight: '0' }" @update:show="show => !show && (details = null)">
@@ -228,6 +244,7 @@ onBeforeUnmount(() => {
 .budget-panel, .expenses-panel { display: grid; grid-template-rows: auto minmax(0, 1fr); }
 .budget-body { min-height: 122px; display: grid; align-content: center; }
 .budget-actions { display: flex; align-items: center; gap: 12px; color: var(--text-muted); font-size: .79rem; font-variant-numeric: tabular-nums; text-align: end; }
+.budget-settings-action { inline-size: 28px; block-size: 28px; color: var(--text-muted); }
 .expenses-content { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; contain: size; }
 .composition-scroll {
   grid-row: 2;
