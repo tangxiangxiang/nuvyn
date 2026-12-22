@@ -24,11 +24,11 @@ test('Home projects create, edit, pin, search references and delete without dele
     expect(boardResponse.status()).toBe(201)
     board = (await boardResponse.json()).metadata.id
     await page.goto('/')
-    await page.getByRole('link', { name: '新建集合' }).click()
+    await page.getByRole('link', { name: '新建项目' }).click()
     await page.getByRole('textbox', { name: '名称', exact: true }).fill(name)
     await page.getByRole('textbox', { name: '描述（可选）' }).fill('集中整理路线和出行资料。')
     await page.getByRole('button', { name: '保存', exact: true }).click()
-    await expect(page).toHaveURL(/\/collection\/[0-9a-f-]{36}$/)
+    await expect(page).toHaveURL(/\/project\/[0-9a-f-]{36}$/)
     project = new URL(page.url()).pathname.split('/').at(-1)!
     await expect(page.getByRole('heading', { name })).toBeVisible()
     await page.getByRole('button', { name: '置顶', exact: true }).click()
@@ -79,11 +79,11 @@ test('Home projects create, edit, pin, search references and delete without dele
     await expect(page.getByRole('heading', { name: '行程整理' })).toBeVisible()
     await page.goto('/')
     await expect(page.getByRole('link', { name: '行程整理' })).toHaveCount(0)
-    await page.getByRole('link', { name: '全部集合' }).click()
+    await page.getByRole('link', { name: '全部项目' }).click()
     await page.getByRole('link', { name: '行程整理' }).click()
-    await page.getByRole('button', { name: '删除集合' }).click()
+    await page.getByRole('button', { name: '删除项目' }).click()
     await page.getByRole('dialog').getByRole('button', { name: /确认|确定|删除/ }).click()
-    await expect(page).toHaveURL('/collections')
+    await expect(page).toHaveURL('/projects')
     await expect(page.getByRole('link', { name: '行程整理' })).toHaveCount(0)
     expect((await request.get('/api/posts/' + sourcePath)).ok()).toBe(true)
     expect((await request.get('/api/board/' + board)).ok()).toBe(true)
@@ -91,6 +91,35 @@ test('Home projects create, edit, pin, search references and delete without dele
     if (project) await request.delete('/api/projects/' + project)
     if (board) await request.delete('/api/board/' + board)
     await cleanupCreatedPaths(request, created)
+  }
+})
+
+test('Project bookmarks keep working while navigation uses Projects routes', async ({ page, request }) => {
+  const name = '项目链接 ' + randomUUID().slice(0, 8)
+  const response = await request.post('/api/projects', { data: { name } })
+  expect(response.status()).toBe(201)
+  const { project: { id } } = await response.json()
+  try {
+    const bookmark = '/collection/' + id + '?source=bookmark#references'
+    await page.goto(bookmark)
+    await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
+    await expect(page).toHaveURL(bookmark)
+    await page.getByRole('navigation', { name: '项目', exact: true }).getByRole('link', { name: '项目', exact: true }).click()
+    await expect(page).toHaveURL('/projects')
+    const projectLink = page.getByRole('link', { name, exact: true })
+    await expect(projectLink).toHaveAttribute('href', '/project/' + id)
+    await projectLink.click()
+    await expect(page).toHaveURL('/project/' + id)
+    await expect(page.getByRole('navigation', { name: '项目分类' }).getByRole('button'))
+      .toHaveText(['全部', /^\s*笔记\s*0\s*$/, /^\s*日程\s*0\s*$/, '财务', /^\s*白板\s*0\s*$/])
+    await page.getByRole('button', { name: '删除项目' }).click()
+    const confirmation = page.getByRole('dialog')
+    await expect(confirmation.getByText('删除此项目？原始记录不会被删除。')).toBeVisible()
+    await confirmation.getByRole('button', { name: /确认|确定|删除/ }).click()
+    await expect(page).toHaveURL('/projects')
+    await expect(projectLink).toHaveCount(0)
+  } finally {
+    await request.delete('/api/projects/' + id)
   }
 })
 
@@ -133,7 +162,7 @@ test('Project Diary references vanish on lock and stale reads cannot repopulate 
       title: second, description: '', emoji: '🎯', type: 'milestone', startDate: date, endDate: date,
       recurrence: 'none', allDay: true, startTime: null, endTime: null, isPrimary: false, showCountdown: false, expectedVersion: 0,
     } })).status()).toBe(200)
-    const { documentId } = await createDoc(request, 'inbox/collection-travel-' + id.slice(0, 6), '# 出行资料\n', created)
+    const { documentId } = await createDoc(request, 'inbox/project-travel-' + id.slice(0, 6), '# 出行资料\n', created)
     expect((await request.put(project + '/references/note/' + documentId)).status()).toBe(204)
     for (const title of ['路线规划', '出行备忘']) {
       const result = await request.post('/api/board', { data: { title, folderId: null } })
@@ -155,29 +184,29 @@ test('Project Diary references vanish on lock and stale reads cannot repopulate 
       await expect(dialog.getByRole('button', { name: title!, exact: true })).toHaveCount(0)
     }
     await page.keyboard.press('Escape')
-    const tabs = page.getByRole('navigation', { name: '集合分类' })
-    await expect(tabs.getByRole('button')).toHaveText(['全部', /^笔记\s*1$/, /^日程\s*2$/, '财务', /^白板\s*2$/])
-    const all = page.locator('.collection-grid--all')
+    const tabs = page.getByRole('navigation', { name: '项目分类' })
+    await expect(tabs.getByRole('button')).toHaveText(['全部', /^\s*笔记\s*1\s*$/, /^\s*日程\s*2\s*$/, '财务', /^\s*白板\s*2\s*$/])
+    const all = page.locator('.project-grid--all')
     const aligned = () => all.evaluate(el => {
       const [left, right] = Array.from(el.children, column => column.getBoundingClientRect())
       return Math.abs(left!.top - right!.top) < 1 && Math.abs(left!.bottom - right!.bottom) < 1
         && Math.abs(left!.width / (left!.width + right!.width) - .64) < .02
     })
-    const thumbnailImage = page.locator('.collection-boards img')
+    const thumbnailImage = page.locator('.project-boards img')
     await expect(thumbnailImage).toHaveAttribute('src', '/api/assets/' + thumbnail)
     await expect.poll(() => thumbnailImage.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0)
     await expect.poll(aligned).toBe(true)
     const capture = (name: string) => page.screenshot({ path: testInfo.outputPath(name + '.png'), fullPage: true, animations: 'disabled' })
-    await capture('collections-all-light-1440')
+    await capture('projects-all-light-1440')
     for (const [name, file, section] of [
       [/^笔记/, 'note', '笔记'], [/^日程/, 'schedule', '待办事项'], [/^财务/, 'finance', '关联财务'], [/^白板/, 'board', '白板'],
     ] as const) {
       const tab = tabs.getByRole('button', { name })
       await tab.click()
       await expect(tab).toHaveAttribute('aria-pressed', 'true')
-      await expect(page.locator('.collection-main').getByRole('heading', { name: section, exact: true })).toBeVisible()
+      await expect(page.locator('.project-main').getByRole('heading', { name: section, exact: true })).toBeVisible()
       await expect(page.getByRole('heading', { name: '概览' })).toHaveCount(0)
-      await capture('collections-' + file)
+      await capture('projects-' + file)
     }
     await tabs.getByRole('button', { name: '全部', exact: true }).click()
     await page.setViewportSize({ width: 1024, height: 850 })
@@ -185,15 +214,15 @@ test('Project Diary references vanish on lock and stale reads cannot repopulate 
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
-    await capture('collections-all-dark-1024')
+    await capture('projects-all-dark-1024')
     await page.setViewportSize({ width: 1440, height: 900 })
-    await expect(page.locator('.collection-main').getByRole('button', { name: new RegExp('^' + second) })).toBeVisible()
-    await page.locator('.collection-main').getByRole('button', { name: new RegExp('^' + first) }).click()
+    await expect(page.locator('.project-main').getByRole('button', { name: new RegExp('^' + second) })).toBeVisible()
+    await page.locator('.project-main').getByRole('button', { name: new RegExp('^' + first) }).click()
     await expect(page).toHaveURL('/diary')
     await expect(page.locator('.diary-life-calendar')).toBeVisible()
 
     await page.goBack()
-    await expect(page.locator('.collection-main').getByRole('button', { name: new RegExp('^' + second) })).toBeVisible()
+    await expect(page.locator('.project-main').getByRole('button', { name: new RegExp('^' + second) })).toBeVisible()
     let captured = false
     const unblock = new Promise<void>(resolve => { release = resolve })
     await page.route('**' + project + '/diary', async intercepted => {
@@ -228,8 +257,8 @@ test('Project Diary references vanish on lock and stale reads cannot repopulate 
     await unlock.getByRole('button', { name: '解锁', exact: true }).click()
     await expect(unlock).toBeHidden()
     await page.keyboard.press('Escape')
-    await expect(page.locator('.collection-main').getByRole('button', { name: new RegExp('^' + first) })).toHaveCount(0)
-    await expect(page.locator('.collection-main').getByRole('button', { name: new RegExp('^' + second) })).toBeVisible()
+    await expect(page.locator('.project-main').getByRole('button', { name: new RegExp('^' + first) })).toHaveCount(0)
+    await expect(page.locator('.project-main').getByRole('button', { name: new RegExp('^' + second) })).toBeVisible()
   } finally {
     release?.()
     await request.delete(project)

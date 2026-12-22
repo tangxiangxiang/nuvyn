@@ -97,7 +97,7 @@ const effectiveWorkspaceKind = computed<WorkspaceKind>(() => {
   return props.isVault ? 'vault' : null
 })
 // Projects live under Home; their routes do not add a workspace or scope.
-const isHome = computed(() => route?.name === 'home' || route?.name === 'collections' || route?.name === 'collection-detail')
+const isHome = computed(() => route?.name === 'home' || route?.name === 'projects' || route?.name === 'project-detail')
 const isWorkspace = computed(() => isHome.value || effectiveWorkspaceKind.value !== null)
 const isVault = computed(() => effectiveWorkspaceKind.value === 'vault')
 const isDiary = computed(() => effectiveWorkspaceKind.value === 'diary')

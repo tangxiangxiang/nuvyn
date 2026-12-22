@@ -65,17 +65,17 @@ const router = createRouter({
       meta: { desktopHome: true, fullWidth: true, workspace: true, requiresVaultIdentity: false },
     },
     {
-      path: '/collections',
-      alias: '/projects',
-      name: 'collections',
-      component: () => import('../views/CollectionView.vue'),
+      path: '/projects',
+      alias: '/collections', // Keep existing bookmarks working without generating the old URL.
+      name: 'projects',
+      component: () => import('../views/ProjectView.vue'),
       meta: { desktopHome: true, fullWidth: true, workspace: true, requiresVaultIdentity: false },
     },
     {
-      path: `/collection/:projectId(${PROJECT_ID_PATTERN})`,
-      alias: `/project/:projectId(${PROJECT_ID_PATTERN})`,
-      name: 'collection-detail',
-      component: () => import('../views/CollectionView.vue'),
+      path: `/project/:projectId(${PROJECT_ID_PATTERN})`,
+      alias: `/collection/:projectId(${PROJECT_ID_PATTERN})`,
+      name: 'project-detail',
+      component: () => import('../views/ProjectView.vue'),
       meta: { desktopHome: true, fullWidth: true, workspace: true, requiresVaultIdentity: false },
     },
     {

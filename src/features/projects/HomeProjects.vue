@@ -24,34 +24,34 @@ onBeforeUnmount(() => request.abort())
   <section class="home-projects" :class="{ 'home-panel': pinned.length > 0 }" aria-labelledby="home-projects-title">
     <header class="home-panel-heading">
       <h2 id="home-projects-title">
-        {{ t('collections.title') }}<small v-if="locale === 'zh'" aria-hidden="true">COLLECTIONS</small>
+        {{ t('projects.title') }}<small v-if="locale === 'zh'" aria-hidden="true">PROJECTS</small>
       </h2>
       <div class="home-project-actions">
-        <RouterLink :to="{ name: 'collections', query: { create: '1' } }" custom v-slot="{ href, navigate }">
+        <RouterLink :to="{ name: 'projects', query: { create: '1' } }" custom v-slot="{ href, navigate }">
           <NTooltip>
             <template #trigger>
-              <NButton tag="a" :href="href" text size="small" :aria-label="t('collections.create')" @click="navigate">
+              <NButton tag="a" :href="href" text size="small" :aria-label="t('projects.create')" @click="navigate">
                 <NIcon :component="Plus" :size="18" aria-hidden="true" />
               </NButton>
             </template>
-            {{ t('collections.create') }}
+            {{ t('projects.create') }}
           </NTooltip>
         </RouterLink>
-        <RouterLink :to="{ name: 'collections' }" custom v-slot="{ href, navigate }">
+        <RouterLink :to="{ name: 'projects' }" custom v-slot="{ href, navigate }">
           <NTooltip>
             <template #trigger>
-              <NButton tag="a" :href="href" text size="small" :aria-label="t('collections.all')" @click="navigate">
+              <NButton tag="a" :href="href" text size="small" :aria-label="t('projects.all')" @click="navigate">
                 <NIcon :component="ArrowUpRight" :size="18" aria-hidden="true" />
               </NButton>
             </template>
-            {{ t('collections.all') }}
+            {{ t('projects.all') }}
           </NTooltip>
         </RouterLink>
       </div>
     </header>
     <ul v-if="pinned.length" class="home-project-cards">
       <li v-for="project in pinned" :key="project.id">
-        <RouterLink :to="{ name: 'collection-detail', params: { projectId: project.id } }" :aria-label="project.name">
+        <RouterLink :to="{ name: 'project-detail', params: { projectId: project.id } }" :aria-label="project.name">
           <NIcon :component="Folder" :size="19" aria-hidden="true" />
           <span class="home-project-text">
             <strong>{{ project.name }}</strong>

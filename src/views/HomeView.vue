@@ -16,7 +16,7 @@ import { useAuth } from '../composables/useAuth'
 import { eventEmojiSource } from '../features/diary/eventEmoji'
 import HomeBudgetExpenses from '../features/home/HomeBudgetExpenses.vue'
 import HomeActivityCalendar from '../features/home/HomeActivityCalendar.vue'
-import HomeCollections from '../features/projects/HomeCollections.vue'
+import HomeProjects from '../features/projects/HomeProjects.vue'
 import HomeCat from '../features/home/HomeCat.vue'
 import { readHomeRecent } from '../features/home/recent'
 import '../features/home/homePanels.css'
@@ -185,7 +185,7 @@ function openActivityDate(date: string): void {
       <HomeCat />
     </header>
 
-    <HomeCollections />
+    <HomeProjects />
     <HomeActivityCalendar :today="today" @locate="openActivityDate" />
 
     <div class="home-overview">

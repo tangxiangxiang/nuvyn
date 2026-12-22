@@ -15,6 +15,12 @@ Deleted Boards move to **Settings → Recycle bin** for 30 days. Restoring a Boa
 
 These are specialized entry points in one Personal OS, not four unrelated apps. Shared files, metadata, links, search, history, security, and owner context may be implemented at system level even when a Workspace uses its own UI and data model.
 
+## Projects
+
+On desktop Home, **Projects** shows pinned projects. Use **All projects** to open any project, including ones you haven't pinned. A project links to existing records; removing a project or a link does not delete the original record.
+
+New links use `/projects` for the list and `/project/:projectId` for project details. Existing bookmarks still work.
+
 ## Main Areas
 
 - **Files** browses the folder tree, creates and moves notes, and filters by path, title, and tag expressions.
