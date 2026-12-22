@@ -57,3 +57,6 @@ export type LedgerBudgetExpensesPage = {
   snapshot: string
   nextCursor: string | null
 }
+
+export const LEDGER_BUDGET_EXPENSE_PAGE_SIZE = 25
+export const LEDGER_BUDGET_EXPENSE_REFRESH_LIMIT = 100

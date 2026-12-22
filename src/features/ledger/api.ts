@@ -738,8 +738,8 @@ export function previewLedgerBudgetStartDay(startDay: number, signal?: AbortSign
   return request(`/api/ledger/budgets/cycle-preview${queryString({ startDay })}`, { signal }, objectResponse<LedgerBudgetCyclePreview>('budget cycle preview'))
 }
 
-export function getCurrentLedgerBudgetExpenses(cursor?: string, signal?: AbortSignal): Promise<LedgerBudgetExpensesPage | null> {
-  return request(`/api/ledger/budgets/current/expenses${queryString({ cursor })}`, { signal }, value =>
+export function getCurrentLedgerBudgetExpenses(cursor?: string, signal?: AbortSignal, refreshSize?: number): Promise<LedgerBudgetExpensesPage | null> {
+  return request(`/api/ledger/budgets/current/expenses${queryString({ cursor, refreshSize })}`, { signal }, value =>
     value === null ? null : objectResponse<LedgerBudgetExpensesPage>('budget expenses')(value))
 }
 

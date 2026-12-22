@@ -3,9 +3,10 @@ import { applyMigrations } from '../db.js'
 import { checkDatabase } from '../migration/database.js'
 import Database from 'better-sqlite3'
 import { createLedgerBudgetService, projectBudgetAmounts } from './budget.js'
+import { createLedgerProjections, ledgerBudgetExpenseRange } from './projections.js'
 import { createLedgerRepository } from './repository.js'
 import { createLedgerService } from './service.js'
-import { parseAccountCreateRequest, parseSettingsCreateRequest, parseTransactionCreateRequest } from './validation.js'
+import { parseAccountCreateRequest, parseSettingsCreateRequest, parseTransactionCreateRequest, parseTransactionQuery } from './validation.js'
 
 const cleanups: (() => void)[] = []
 afterEach(() => { for (const close of cleanups.splice(0)) close() })
@@ -213,7 +214,7 @@ describe('budget cycles', () => {
     const preview = service.previewStartDay(15)
     service.change({ kind: 'start-day', startDay: 15, effectiveOn: preview.effectiveOn })
     now = Date.parse('2027-01-07T08:00Z')
-    const account = (name: string, type: 'bank' | 'loan', nature: 'asset' | 'liability') => {
+    const account = (name: string, type: 'bank' | 'loan' | 'wallet', nature: 'asset' | 'liability') => {
       ledger.createAccount(parseAccountCreateRequest({
         name, type, nature, openingBalanceMinor: 0, openingDate: '2024-01-01', currency: 'CNY',
       }), name)
@@ -233,6 +234,16 @@ describe('budget cycles', () => {
     const interest = transfer(500)
     const rebate = transfer(-200)
     const principal = transfer(0)
+    const walletId = account('Test wallet', 'wallet', 'asset')
+    const withdrawal = create({
+      type: 'transfer', transferKind: 'withdrawal', amountMinor: 9000, feeMinor: 60,
+      fromAccountId: accountId, toAccountId: walletId, occurredAt: now,
+    }, 'withdrawal-fee')
+    const income = create({
+      type: 'income', accountId, categoryId: ledger.listCategories('income', false)[0]!.id,
+      amountMinor: 3100, occurredAt: now,
+    }, 'unrelated-income')
+
     const expense = (index: number, occurredAt: number) => create({
       type: 'expense', accountId, categoryId, amountMinor: 100, occurredAt,
     }, `expense-${index}`)
@@ -243,19 +254,34 @@ describe('budget cycles', () => {
     expect(service.readCurrent()).toBeNull()
     const first = service.readCurrentExpenses()!
     expect(first.budget).toMatchObject({
-      cycle: { start: '2027-01-01', end: '2027-01-14' }, budgetMinor: null, spentMinor: 2900,
+      cycle: { start: '2027-01-01', end: '2027-01-14' }, budgetMinor: null, spentMinor: 2960,
     })
     expect(first.rows).toHaveLength(25)
     expect(first.nextCursor).not.toBeNull()
     const last = service.readCurrentExpenses(first.nextCursor!)!
     expect(last.nextCursor).toBeNull()
     const all = [...first.rows, ...last.rows]
-    expect(all).toHaveLength(28)
-    expect(new Set(all.map(row => row.id)).size).toBe(28)
+    expect(all).toHaveLength(29)
+    expect(new Set(all.map(row => row.id)).size).toBe(29)
     expect(all.find(row => row.id === interest.id)?.expenseMinor).toBe(500)
     expect(all.find(row => row.id === rebate.id)?.expenseMinor).toBe(-200)
     expect(all.some(row => row.id === principal.id || row.id === expenses[0].id)).toBe(false)
     expect(all.reduce((sum, row) => sum + row.expenseMinor, 0)).toBe(first.budget.spentMinor)
+
+    const period = ledgerBudgetExpenseRange(first.budget.cycle.start, first.budget.cycle.end, 'Asia/Shanghai')
+    const projections = createLedgerProjections(repo)
+    const query = parseTransactionQuery({ type: 'budget-expense', from: String(period.from), to: String(period.to), limit: '25' })
+    const history = projections.listTransactions(query)
+    expect(history.page).toMatchObject({ total: 29, expenseMinor: 2960, incomeMinor: 0, repaymentMinor: 0, statisticsExcludedCount: 0 })
+    expect(history.page.nextCursor).not.toBeNull()
+    const remaining = projections.listTransactions({ ...query, cursor: history.page.nextCursor! })
+    const actual = new Map([...history.transactions, ...remaining.transactions].map(row => [row.id, row.budgetExpenseMinor]))
+    expect(actual).toEqual(new Map(all.map(row => [row.id, row.expenseMinor])))
+    expect(actual.get(withdrawal.id)).toBe(60)
+    expect(actual.has(income.id)).toBe(false)
+    expect(projections.listTransactions({ ...query, sortBy: 'amount', sortDirection: 'desc' }).transactions[0]?.id).toBe(interest.id)
+    expect(service.readCurrentExpenses(undefined, '50')!.rows).toHaveLength(29)
+    expect(() => service.readCurrentExpenses(undefined, '101')).toThrow('invalid budget expenses refresh size')
 
     // Excluding only principal does not change the fee's presence or parent ID.
     ledger.excludeTransactionFromStatistics(interest.id)
@@ -263,7 +289,7 @@ describe('budget cycles', () => {
     const fee = repo.listTransactionsByGroupId(interest.groupId).find(item => item.type === 'expense')!
     ledger.excludeTransactionFromStatistics(fee.id)
     expect(() => service.readCurrentExpenses(first.nextCursor!)).toThrow('Budget expense records have changed')
-    expect(service.readCurrentExpenses()!.budget.spentMinor).toBe(2400)
+    expect(service.readCurrentExpenses()!.budget.spentMinor).toBe(2460)
     now = Date.parse('2027-01-14T16:00:00Z')
     expect(service.readCurrentExpenses()!.budget.cycle).toEqual({ start: '2027-01-15', end: '2027-02-14' })
     expect(service.readCurrentExpenses()!.rows).toHaveLength(1)

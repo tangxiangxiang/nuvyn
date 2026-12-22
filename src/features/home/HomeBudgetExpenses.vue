@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { NButton, NIcon } from 'naive-ui'
 import { ArrowUpRight, Tag } from '@vicons/tabler'
 import { RouterLink } from 'vue-router'
-import type { LedgerBudgetExpensesPage } from '../../../shared/ledgerBudget'
+import { LEDGER_BUDGET_EXPENSE_PAGE_SIZE, LEDGER_BUDGET_EXPENSE_REFRESH_LIMIT, type LedgerBudgetExpensesPage } from '../../../shared/ledgerBudget'
 import { useAuth } from '../../composables/useAuth'
 import { useI18n } from '../../composables/useI18n'
 import { getCurrentLedgerBudgetExpenses } from '../ledger/api'
@@ -16,72 +16,121 @@ const auth = useAuth()
 const { t, locale } = useI18n()
 const data = shallowRef<LedgerBudgetExpensesPage | null>(null)
 const budget = computed(() => data.value?.budget)
-const criteria = computed(() => ({ from: budget.value?.cycle.start, to: budget.value?.cycle.end, type: 'expense' }))
+const criteria = computed(() => ({ from: budget.value?.cycle.start, to: budget.value?.cycle.end, type: 'budget-expense' }))
 const loading = ref(true)
 const failed = ref(false)
 const moreFailed = ref(false)
 const loadingMore = ref(false)
 const scroller = ref<HTMLElement>()
 const sentinel = ref<HTMLElement>()
-let job: AbortController | undefined
+const job = shallowRef<AbortController>()
+let refreshQueued = false
+let pauseAutomaticPaging = false
 let timer: number | undefined
 let observer: IntersectionObserver | undefined
 let mounted = false
 
 function current(active: AbortController): boolean {
-  return job === active && !active.signal.aborted && auth.state.value === 'authenticated'
+  return mounted && job.value === active && !active.signal.aborted && auth.state.value === 'authenticated'
+}
+
+function visibleAnchor(root: HTMLElement) {
+  const top = root.getBoundingClientRect().top
+  const rows = [...root.querySelectorAll<HTMLElement>('[data-expense-id]')]
+  const first = rows.findIndex(row => row.getBoundingClientRect().bottom > top)
+  const neighbours = first < 0 ? [] : [rows[first], rows[first + 1], rows[first - 1], rows[first + 2]]
+  return neighbours.flatMap(row => row?.dataset.expenseId
+    ? [{ id: row.dataset.expenseId, offset: row.getBoundingClientRect().top - top }]
+    : [])
+}
+
+function finish(active: AbortController): void {
+  if (!current(active)) return
+  job.value = undefined
+  loading.value = loadingMore.value = false
+  if (refreshQueued) {
+    refreshQueued = false
+    if (!document.hidden) void refresh()
+  }
 }
 
 async function refresh(): Promise<void> {
-  if (!mounted || auth.state.value !== 'authenticated' || job) return
-  const active = job = new AbortController()
+  if (!mounted || auth.state.value !== 'authenticated') return
+  if (job.value) {
+    // Focus, visibility and timer notifications coalesce while a page is loading.
+    if (loadingMore.value) refreshQueued = true
+    return
+  }
+  const active = job.value = new AbortController()
   if (!data.value) loading.value = true
   failed.value = false
+  const previous = data.value
+  const retained = scroller.value?.scrollTop && previous
+    ? Math.min(LEDGER_BUDGET_EXPENSE_REFRESH_LIMIT, previous.rows.length + LEDGER_BUDGET_EXPENSE_PAGE_SIZE)
+    : undefined
   try {
-    const result = await getCurrentLedgerBudgetExpenses(undefined, active.signal)
+    const result = await getCurrentLedgerBudgetExpenses(undefined, active.signal, retained)
     if (!current(active)) return
-    const previous = data.value
+    moreFailed.value = false
     if (result && previous?.snapshot === result.snapshot) {
       data.value = { ...previous, budget: result.budget }
-    } else {
-      data.value = result
-      moreFailed.value = false
-      await nextTick()
-      if (current(active) && scroller.value) scroller.value.scrollTop = 0
+      return
     }
+    const root = scroller.value
+    const sameCycle = previous && result
+      && previous.budget.cycle.start === result.budget.cycle.start
+      && previous.budget.cycle.end === result.budget.cycle.end
+    if (!sameCycle) pauseAutomaticPaging = false
+    const scrollTop = sameCycle ? root?.scrollTop ?? 0 : 0
+    const anchors = root && scrollTop > 1 ? visibleAnchor(root) : []
+    data.value = result
+    await nextTick()
+    if (!current(active) || !scroller.value) return
+    const viewport = scroller.value
+    const rows = [...viewport.querySelectorAll<HTMLElement>('[data-expense-id]')]
+    for (const anchor of anchors) {
+      const row = rows.find(item => item.dataset.expenseId === anchor.id)
+      if (row) {
+        viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - anchor.offset
+        return
+      }
+    }
+    viewport.scrollTop = scrollTop <= 1 ? 0 : scrollTop
   } catch {
     if (current(active)) {
-      failed.value = true
-      data.value = null
+      if (data.value?.nextCursor) moreFailed.value = true
+      else if (!data.value) failed.value = true
     }
   } finally {
-    if (current(active)) { job = undefined; loading.value = false }
+    finish(active)
   }
 }
 
 async function loadMore(): Promise<void> {
   const previous = data.value
-  if (!mounted || auth.state.value !== 'authenticated' || job || !previous?.nextCursor) return
-  const active = job = new AbortController()
+  if (!mounted || auth.state.value !== 'authenticated' || job.value || !previous?.nextCursor) return
+  const active = job.value = new AbortController()
   loadingMore.value = true
   moreFailed.value = false
-  let changed = false
   try {
     const result = await getCurrentLedgerBudgetExpenses(previous.nextCursor, active.signal)
     if (!current(active)) return
-    if (result?.snapshot !== previous.snapshot) changed = true
-    else if (result) data.value = { ...result, rows: [...previous.rows, ...result.rows] }
+    if (result?.snapshot !== previous.snapshot) {
+      refreshQueued = true
+      pauseAutomaticPaging = true
+    } else if (result) {
+      pauseAutomaticPaging = false
+      data.value = { ...result, rows: [...previous.rows, ...result.rows] }
+    }
   } catch (error) {
     if (current(active)) {
-      changed = error instanceof LedgerApiError && error.status === 409
-      moreFailed.value = !changed
+      const staleCursor = error instanceof LedgerApiError && error.status === 409
+      refreshQueued ||= staleCursor
+      pauseAutomaticPaging ||= staleCursor
+      moreFailed.value = !staleCursor
     }
   } finally {
-    if (current(active)) {
-      job = undefined
-      loadingMore.value = false
-      if (changed) void refresh()
-    }
+    finish(active)
   }
 }
 
@@ -89,20 +138,28 @@ function refreshVisible(): void {
   if (!document.hidden) void refresh()
 }
 
-watch([scroller, sentinel], ([root, target]) => {
+watch([scroller, sentinel, job], ([root, target, busy]) => {
   observer?.disconnect()
-  if (!root || !target || typeof IntersectionObserver === 'undefined') return
-  observer = new IntersectionObserver(entries => {
-    if (entries.some(entry => entry.isIntersecting) && !moreFailed.value) void loadMore()
+  observer = undefined
+  if (busy || !root || !target || typeof IntersectionObserver === 'undefined') return
+  const active = new IntersectionObserver(entries => {
+    if (observer !== active || target !== sentinel.value) return
+    // A stale cursor can refresh the list once, but not spin on a sentinel
+    // that stays in view. Scrolling away or the manual button can resume.
+    if (!entries.some(entry => entry.isIntersecting)) pauseAutomaticPaging = false
+    else if (!pauseAutomaticPaging && !moreFailed.value && !document.hidden) void loadMore()
   }, { root, rootMargin: '0px 0px 40px 0px' })
+  observer = active
   observer.observe(target)
 }, { flush: 'post' })
 
 watch(() => auth.state.value, state => {
   if (state === 'authenticated') void refresh()
   else {
-    job?.abort()
-    job = undefined
+    job.value?.abort()
+    job.value = undefined
+    refreshQueued = false
+    pauseAutomaticPaging = false
     data.value = null
     loading.value = true
     loadingMore.value = failed.value = moreFailed.value = false
@@ -118,7 +175,9 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   mounted = false
-  job?.abort()
+  job.value?.abort()
+  job.value = undefined
+  refreshQueued = false
   observer?.disconnect()
   window.clearInterval(timer)
   window.removeEventListener('focus', refreshVisible)
@@ -162,7 +221,7 @@ function amount(minor: number, currency: string): string {
       </header>
       <div v-if="data?.rows.length" ref="scroller" class="expenses-scroll" tabindex="0" role="group" :aria-label="t('home.expenses')">
         <ul>
-          <li v-for="row in data.rows" :key="row.id">
+          <li v-for="row in data.rows" :key="row.id" :data-expense-id="row.id">
             <RouterLink class="expense-row" :to="{ name: 'ledger-transactions', query: { ...criteria, transactionId: row.id } }">
               <span class="expense-icon" aria-hidden="true">
                 <LedgerAccountIcon v-if="row.icon" :icon="row.icon" :size="16" />
@@ -195,7 +254,7 @@ function amount(minor: number, currency: string): string {
 .budget-panel, .expenses-panel { display: grid; grid-template-rows: auto minmax(0, 1fr); }
 .budget-body { min-height: 122px; display: grid; align-content: center; }
 .budget-actions { display: flex; align-items: center; gap: 12px; color: var(--text-muted); font-size: .79rem; font-variant-numeric: tabular-nums; text-align: end; }
-.expenses-scroll { min-height: 0; contain: size; overflow: auto; scrollbar-width: none; padding: 1px; }
+.expenses-scroll { min-height: 0; contain: size; overflow: auto; overflow-anchor: none; scrollbar-width: none; padding: 1px; }
 .expenses-scroll::-webkit-scrollbar { display: none; }
 .expenses-scroll ul { margin: 0; padding: 0; list-style: none; }
 .expense-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 8px; align-items: center; box-sizing: border-box; min-height: 40px; padding: 4px; border-radius: 5px; color: var(--text); text-decoration: none; font-size: .85rem; line-height: 1.25; }

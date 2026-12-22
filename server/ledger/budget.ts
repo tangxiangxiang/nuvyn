@@ -2,11 +2,12 @@ import { createHash } from 'node:crypto'
 import { Temporal } from '@js-temporal/polyfill'
 import type { Database } from 'better-sqlite3'
 import type { LedgerBudget, LedgerBudgetCycle, LedgerBudgetCyclePreview, LedgerBudgetExpense, LedgerBudgetExpensesPage } from '../../shared/ledgerBudget.js'
+import { LEDGER_BUDGET_EXPENSE_PAGE_SIZE, LEDGER_BUDGET_EXPENSE_REFRESH_LIMIT } from '../../shared/ledgerBudget.js'
 import { LedgerError, ledgerValidationError } from './errors.js'
-import { assertNonNegativeSafeInteger, checkedAddMinor, checkedSubMinor } from './money.js'
+import { assertNonNegativeSafeInteger, checkedSubMinor } from './money.js'
 import { ledgerLocalDateForInstant } from './time.js'
 import { createLedgerRepository } from './repository.js'
-import { ledgerExpenseContribution, projectLedgerBudgetExpense, readLedgerBudgetTransactions, totalLedgerBudgetExpense } from './projections.js'
+import { ledgerBudgetExpenseRange, projectLedgerBudgetExpense, projectLedgerBudgetExpenseSources } from './projections.js'
 import { runLedgerWrite } from './writeTransaction.js'
 
 type Amount = { amount_minor: number | null }
@@ -113,46 +114,41 @@ export function createLedgerBudgetService(db: Database, now = globalThis.Date.no
     })
   }
 
-  function readCurrentExpenses(cursor?: string): LedgerBudgetExpensesPage | null {
+  function readCurrentExpenses(cursor?: string, refreshSize?: string): LedgerBudgetExpensesPage | null {
     const parsed = cursor === undefined ? null : /^([a-f0-9]{64}):(\d{1,15})$/.exec(cursor)
     if (cursor !== undefined && !parsed) throw ledgerValidationError('invalid budget expenses cursor')
     const offset = parsed ? Number(parsed[2]) : 0
-    const rows = new Map<string, LedgerBudgetExpense>()
-    const budget = snapshot(undefined, false, now(), (cycle, timezone) => {
-      const { rows: all, counted } = readLedgerBudgetTransactions(repository, cycle.start, cycle.end, timezone)
+    const size = refreshSize === undefined ? LEDGER_BUDGET_EXPENSE_PAGE_SIZE : Number(refreshSize)
+    if ((!Number.isInteger(size) || size < 1 || size > LEDGER_BUDGET_EXPENSE_REFRESH_LIMIT)
+      || (cursor !== undefined && refreshSize !== undefined)) {
+      throw ledgerValidationError('invalid budget expenses refresh size')
+    }
+    let timezone = ''
+    let expenses: Array<Omit<LedgerBudgetExpense, 'date'> & { occurredAt: number }> = []
+    const budget = snapshot(undefined, false, now(), (cycle, zone) => {
+      timezone = zone
+      const projected = projectLedgerBudgetExpenseSources(repository, ledgerBudgetExpenseRange(cycle.start, cycle.end, zone))
+      if (!projected.expenses.size) return projected.spentMinor
       const categories = new Map(repository.listCategories({ includeArchived: true }).map(category => [category.id, category]))
-      const parents = new Map(all.flatMap(item => item.type === 'transfer' && item.groupId ? [[item.groupId, item] as const] : []))
-      for (const item of counted) {
-        if (item.type !== 'expense' && item.type !== 'income') continue
-        const contribution = ledgerExpenseContribution(item)
-        if (contribution === null) continue
-        const parent = item.groupId ? parents.get(item.groupId) : undefined
-        const category = categories.get(item.categoryId)
-        if ((item.groupId && !parent) || !category) {
-          throw new Error('Budget expense references an unavailable transaction or category.')
-        }
-        const id = parent?.id ?? item.id
-        const existing = rows.get(id)
-        if (existing) {
-          existing.expenseMinor = checkedAddMinor(existing.expenseMinor, contribution)
-        } else {
-          rows.set(id, {
-            id, title: parent?.payee || item.payee || category.name,
-            date: ledgerLocalDateForInstant(item.occurredAt, timezone),
-            category: category.name, icon: category.icon, expenseMinor: contribution,
-          })
-        }
-      }
-      return totalLedgerBudgetExpense(counted)
+      expenses = Array.from(projected.expenses.values(), ({ id, payee, categoryId, occurredAt, expenseMinor }) => {
+        const category = categories.get(categoryId)
+        if (!category) throw new Error('Budget expense references an unavailable category.')
+        return { id, title: payee || category.name, category: category.name, icon: category.icon, occurredAt, expenseMinor }
+      })
+      return projected.spentMinor
     })
     if (!budget) return null
-    const expenses = [...rows.values()]
-    const key = createHash('sha256').update(JSON.stringify([budget.cycle, budget.currency, expenses])).digest('hex')
+    // The raw business instant plus the zone fully describes the displayed date.
+    // Hash the whole cycle, but format civil dates only for the returned window.
+    const key = createHash('sha256').update(JSON.stringify([budget.cycle, budget.currency, timezone, expenses])).digest('hex')
     if (parsed && parsed[1] !== key) {
       throw new LedgerError('ledger-budget-cycle-changed', 409, 'Budget expense records have changed.')
     }
-    const next = offset + 25
-    return { budget, rows: expenses.slice(offset, next), snapshot: key, nextCursor: next < expenses.length ? `${key}:${next}` : null }
+    const next = offset + size
+    const rows = expenses.slice(offset, next).map(({ occurredAt, ...row }) => ({
+      ...row, date: ledgerLocalDateForInstant(occurredAt, timezone),
+    }))
+    return { budget, rows, snapshot: key, nextCursor: next < expenses.length ? `${key}:${next}` : null }
   }
 
   function plan(today: Date, startDay: number) {

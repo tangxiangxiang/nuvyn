@@ -294,25 +294,52 @@ function statisticsTransactions(
   ))
 }
 
-/** Budget totals and drill-down use the same date boundaries and statistics exclusions. */
-export function readLedgerBudgetTransactions(repository: LedgerRepository, start: string, end: string, timezone: string) {
-  const range = {
-    from: localDateRange(start, timezone).startMs,
-    to: localDateRange(end, timezone).endMs,
-  }
-  const rows = range.from === range.to ? [] : repository.listActiveTransactionsInRange(range)
-  return {
-    rows,
-    counted: statisticsTransactions(rows, new Set(repository.listStatisticsExcludedTransactionIds(range))),
-  }
+export function ledgerBudgetExpenseRange(start: string, end: string, timezone: string) {
+  return { from: localDateRange(start, timezone).startMs, to: localDateRange(end, timezone).endMs }
 }
 
-export function totalLedgerBudgetExpense(transactions: readonly LedgerTransaction[]): number {
-  return checkedSumMinor(transactions.map(transaction => ledgerExpenseContribution(transaction) ?? 0))
+type BudgetExpenseSource = {
+  id: string
+  occurredAt: number
+  categoryId: string
+  payee: string
+  expenseMinor: number
+}
+
+/** A fee or rebate contributes its signed amount, but opens its original transaction. */
+export function projectLedgerBudgetExpenseSources(repository: LedgerRepository, range: { from: number; to: number }) {
+  const expenses = new Map<string, BudgetExpenseSource>()
+  let spentMinor = 0
+  if (range.from === range.to) return { expenses, spentMinor, excluded: new Set<string>() }
+  const rows = repository.listActiveTransactionsInRange(range)
+  const excluded = new Set(repository.listStatisticsExcludedTransactionIds(range))
+  const parents = new Map<string, TransferTransaction>()
+  for (const row of rows) {
+    if (row.type === 'transfer' && row.groupId) parents.set(row.groupId, row)
+  }
+  for (const row of rows) {
+    if ((row.type !== 'expense' && row.type !== 'income') || excluded.has(row.id)) continue
+    const contribution = ledgerExpenseContribution(row)
+    if (contribution === null) continue
+    const parent = row.groupId ? parents.get(row.groupId) : undefined
+    if (row.groupId && !parent) {
+      throw new Error('Budget expense references an unavailable original transaction.')
+    }
+    spentMinor = checkedAddMinor(spentMinor, contribution)
+    const id = parent?.id ?? row.id
+    const existing = expenses.get(id)
+    if (existing) existing.expenseMinor = checkedAddMinor(existing.expenseMinor, contribution)
+    else expenses.set(id, { id, occurredAt: row.occurredAt, categoryId: row.categoryId, payee: parent?.payee || row.payee, expenseMinor: contribution })
+  }
+  return { expenses, spentMinor, excluded }
 }
 
 export function projectLedgerBudgetExpense(repository: LedgerRepository, start: string, end: string, timezone: string): number {
-  return totalLedgerBudgetExpense(readLedgerBudgetTransactions(repository, start, end, timezone).counted)
+  const range = ledgerBudgetExpenseRange(start, end, timezone)
+  if (range.from === range.to) return 0
+  const excluded = new Set(repository.listStatisticsExcludedTransactionIds(range))
+  return checkedSumMinor(repository.listActiveTransactionsInRange(range).map(row => excluded.has(row.id)
+    ? 0 : ledgerExpenseContribution(row) ?? 0))
 }
 
 function categorySlicesForTransactions(
@@ -514,7 +541,7 @@ function normalizeTransactionQuery(
   }
 
   return {
-    type: query.type ?? 'all',
+    type: query.type === 'budget-expense' ? 'all' : query.type ?? 'all',
     accountId: query.accountId,
     categoryId: query.categoryId,
     groupId: query.groupId,
@@ -561,11 +588,11 @@ export function createLedgerProjections(
   function transactionPage(
     query: LedgerTransactionQuery,
     currency: string,
-    pageOptions: { readonly includeSummary?: boolean } = {},
+    pageOptions: { readonly includeSummary?: boolean; readonly budgetRows?: string } = {},
   ): ProjectedTransactionPage {
-    const queryOptions = normalizeTransactionQuery(query, currency)
+    const queryOptions = { ...normalizeTransactionQuery(query, currency), budgetRows: pageOptions.budgetRows }
     const rows = repository.queryTransactions(queryOptions)
-    const excludedIds = new Set(repository.listStatisticsExcludedTransactionIds())
+    const excludedIds = new Set(pageOptions.budgetRows === undefined ? repository.listStatisticsExcludedTransactionIds() : [])
     const summary = pageOptions.includeSummary === false
       ? null
       : repository.summarizeTransactions(queryOptions)
@@ -608,6 +635,23 @@ export function createLedgerProjections(
 
   function listTransactions(query: LedgerTransactionQuery): LedgerTransactionPageDto {
     const settings = requireSettings()
+    if (query.type === 'budget-expense') {
+      const { from, to } = query
+      if (from === undefined || to === undefined || from >= to || query.groupId !== undefined || query.includeDeleted) {
+        throw ledgerValidationError('budget expenses require an active transaction date range')
+      }
+      return repository.readSnapshot(() => {
+        const { expenses, excluded } = projectLedgerBudgetExpenseSources(repository, { from, to })
+        const budgetRows = JSON.stringify([...expenses.values()].map(row => [row.id, row.expenseMinor]))
+        const page = transactionPage(query, settings.baseCurrency, { budgetRows })
+        return {
+          transactions: page.rows.map(row => ({
+            ...transactionDto(row, excluded.has(row.id)), budgetExpenseMinor: expenses.get(row.id)!.expenseMinor,
+          })),
+          page: page.page,
+        }
+      })
+    }
     const page = transactionPage(query, settings.baseCurrency)
     return {
       transactions: page.rows.map((transaction) => transactionDtoWithBundle(transaction, page.excludedIds)),
@@ -620,6 +664,7 @@ export function createLedgerProjections(
     query: LedgerTransactionQuery,
   ): LedgerAccountTransactionsDto {
     const settings = requireSettings()
+    if (query.type === 'budget-expense') throw ledgerValidationError('budget expenses must use the transaction history')
     const account = repository.getAccount(accountId)
     if (account === null) notFound('Ledger Account')
 

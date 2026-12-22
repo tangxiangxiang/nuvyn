@@ -506,6 +506,7 @@ export interface LedgerIdempotencyRecord {
 
 export interface LedgerTransactionQueryOptions {
   readonly type?: 'all' | 'income' | 'expense' | 'transfer'
+  readonly budgetRows?: string
   readonly accountId?: string
   readonly categoryId?: string
   readonly groupId?: string
@@ -1042,6 +1043,7 @@ function transactionQueryFilter(
   const clauses: string[] = []
   const params: Record<string, string | number> = {}
 
+  if (options.budgetRows !== undefined) params.budgetRows = options.budgetRows
   if (options.includeDeleted !== true) clauses.push('deleted_at IS NULL')
 
   if (options.type === 'expense') {
@@ -1171,10 +1173,16 @@ function transactionPresentationAmountSql(alias = 'ledger_transactions'): string
   END`
 }
 
+// The budget projection supplies exactly the counted original IDs and net amounts.
+const BUDGET_EXPENSE_JOIN = `JOIN (
+  SELECT json_extract(value, '$[0]') AS budget_id, json_extract(value, '$[1]') AS budget_minor
+  FROM json_each(@budgetRows)
+) AS budget ON budget.budget_id = ledger_transactions.id`
+
 function transactionOrderBy(options: LedgerTransactionQueryOptions): string {
   const direction = options.sortDirection === 'asc' ? 'ASC' : 'DESC'
   if (options.sortBy === 'amount') {
-    return `${transactionPresentationAmountSql()} ${direction}, occurred_at DESC, created_at DESC, id DESC`
+    return `${options.budgetRows === undefined ? transactionPresentationAmountSql() : 'ABS(budget_minor)'} ${direction}, occurred_at DESC, created_at DESC, id DESC`
   }
   return `occurred_at ${direction}, created_at DESC, id DESC`
 }
@@ -1554,6 +1562,7 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
         options,
         true,
         true,
+        options.budgetRows !== undefined,
       )
       params.limit = options.limit + 1
       params.offset = options.offset ?? 0
@@ -1564,6 +1573,7 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
                adjustment_calculated_balance_minor, adjustment_target_balance_minor,
                deleted_at, version, created_at, updated_at
         FROM ledger_transactions
+        ${options.budgetRows === undefined ? '' : BUDGET_EXPENSE_JOIN}
         ${clauses.length === 0 ? '' : `WHERE ${clauses.join('\n          AND ')}`}
         ORDER BY ${transactionOrderBy(options)}
         LIMIT @limit OFFSET @offset
@@ -1574,6 +1584,15 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
     summarizeTransactions(options: LedgerTransactionQueryOptions): LedgerTransactionQuerySummary {
       const logicalQuery = isLogicalTransactionQuery(options)
       const { clauses, params } = transactionQueryFilter(options, false, false, logicalQuery)
+      if (options.budgetRows !== undefined) {
+        const result = db.prepare(`
+          SELECT COUNT(*) AS total, COALESCE(SUM(budget_minor), 0) AS expenseMinor
+          FROM ledger_transactions ${BUDGET_EXPENSE_JOIN}
+          WHERE ${clauses.join(' AND ')}
+        `).get(params) as { total: number; expenseMinor: number }
+        if (!Number.isSafeInteger(result.expenseMinor)) throw new Error('Unsafe budget expense summary')
+        return { ...result, incomeMinor: 0, repaymentMinor: 0, statisticsExcludedCount: 0 }
+      }
       const analyticsCategoryFilter = options.categoryId === undefined
         ? ''
         : 'AND category_id = @categoryId'

@@ -691,7 +691,7 @@ export function parseTransactionTypeFilter(value: unknown): LedgerTransactionFil
   if (value === undefined || value === 'all') return 'all'
   if (
     typeof value !== 'string'
-    || (value !== 'income' && value !== 'expense' && value !== 'transfer')
+    || (value !== 'income' && value !== 'expense' && value !== 'transfer' && value !== 'budget-expense')
   ) {
     throw ledgerValidationError('type has an unsupported transaction filter', { field: 'type' })
   }

@@ -25,7 +25,7 @@ import {
 } from 'naive-ui'
 import { ArrowDown, ArrowDownRight, ArrowRight, ArrowUp, ArrowsSort, ArrowsVertical, Calendar, Check, Search, Tag, Wallet } from '@vicons/tabler'
 import { Temporal } from '@js-temporal/polyfill'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import type {
   LedgerCategoryDto,
   LedgerTransactionDto,
@@ -56,6 +56,7 @@ import { ledgerAccountSelectOptions, renderLedgerAccountLabel, renderLedgerCateg
 const store = useLedgerStore()
 const toast = useToast()
 const route = useRoute()
+const router = useRouter()
 const transactionSheetRef = ref<InstanceType<typeof LedgerTransactionSheet> | null>(null)
 const transactionDetailRef = ref<InstanceType<typeof LedgerTransactionDetailSheet> | null>(null)
 const desktopTableFlexHeight = useMediaQuery('(min-width: 651px)')
@@ -137,12 +138,18 @@ const contextMenuItems = computed<readonly { action: TransactionContextMenuActio
   ]
 })
 
-const typeOptions: SelectOption[] = [
+const standardTypeOptions: SelectOption[] = [
   { value: 'all', label: '全部类型' },
   { value: 'income', label: '收入' },
   { value: 'expense', label: '支出' },
   { value: 'transfer', label: '转账' },
 ]
+const typeOptions = computed(() => filterFrom.value && filterTo.value && route.query.type === 'budget-expense'
+  ? [...standardTypeOptions, { value: 'budget-expense', label: '计入预算' }]
+  : standardTypeOptions)
+watch([filterFrom, filterTo], ([from, to]) => {
+  if (filterType.value === 'budget-expense' && (!from || !to)) filterType.value = 'expense'
+})
 const datePresetOptions: SelectOption[] = [
   { value: 'all', label: '全部日期' },
   { value: 'today', label: '今天' },
@@ -369,7 +376,7 @@ function initializeFiltersFromRoute(): void {
   filterAccountId.value = queryValue(route.query.accountId)
   filterCategoryId.value = queryValue(route.query.categoryId)
   const type = queryValue(route.query.type)
-  if (type === 'income' || type === 'expense' || type === 'transfer' || type === 'all') {
+  if (type === 'income' || type === 'expense' || type === 'transfer' || type === 'all' || (type === 'budget-expense' && route.query.from && route.query.to)) {
     filterType.value = type
   }
   filterFrom.value = queryValue(route.query.from)
@@ -409,6 +416,11 @@ watch([() => route.query.transactionId, historyAvailable], async ([value, ready]
     }
   } catch (cause) {
     if (!active.signal.aborted) toast.error(ledgerErrorMessage(cause, '无法打开这笔交易。'))
+  } finally {
+    if (!active.signal.aborted && route.name === 'ledger-transactions' && route.query.transactionId === value) {
+      const { transactionId: _, ...query } = route.query
+      await router.replace({ name: 'ledger-transactions', query, hash: route.hash }).catch(() => undefined)
+    }
   }
 }, { immediate: true })
 
@@ -510,12 +522,22 @@ function transactionTypeIcon(type: string) {
   return ArrowRight
 }
 
+function tableAmount(transaction: LedgerTransactionDto): number {
+  return transaction.budgetExpenseMinor === undefined ? ledgerTransactionDisplayMinor(transaction) : -transaction.budgetExpenseMinor
+}
+
+function amountKind(transaction: LedgerTransactionDto): string {
+  return transaction.budgetExpenseMinor === undefined
+    ? presentationKind(transaction)
+    : transaction.budgetExpenseMinor < 0 ? 'income' : 'expense'
+}
+
 function presentationKind(transaction: LedgerTransactionDto): string {
   return ledgerTransactionPresentationKind(transaction)
 }
 
 function filterTypeLabel(value: string): string {
-  return value === 'all' ? '全部' : typeLabel(value)
+  return value === 'all' ? '全部' : value === 'budget-expense' ? '计入预算' : typeLabel(value)
 }
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined
@@ -581,7 +603,7 @@ function buildQuery(pageNumber = tablePage.value): LedgerTransactionQuery {
   const timezone = store.settings.value?.timezone ?? 'UTC'
   const offset = (pageNumber - 1) * tablePageSize.value
   return {
-    type: filterType.value,
+    type: filterType.value === 'budget-expense' && (!filterFrom.value || !filterTo.value) ? 'expense' : filterType.value,
     limit: tablePageSize.value,
     ...(offset > 0 ? { offset } : {}),
     ...(filterAccountId.value ? { accountId: filterAccountId.value } : {}),
@@ -678,7 +700,7 @@ function transactionRowElement(event: Event): HTMLElement {
 
 function transactionRowProps(transaction: LedgerTransactionDto) {
   return {
-    class: transaction.excludedFromStatistics
+    class: transaction.excludedFromStatistics && transaction.budgetExpenseMinor === undefined
       ? 'ledger-transaction-row is-statistics-excluded'
       : 'ledger-transaction-row',
     'data-testid': `ledger-transaction-row-${transaction.id}`,
@@ -768,11 +790,11 @@ const transactionColumns = computed<DataTableColumns<LedgerTransactionDto>>(() =
     sortOrder: tableSortOrder('amount'),
     customNextSortOrder: nextTableSortOrder,
     render: (transaction) => {
-      return h('strong', { class: ['ledger-transaction-amount', `is-${presentationKind(transaction)}`] }, [
+      return h('strong', { class: ['ledger-transaction-amount', `is-${amountKind(transaction)}`] }, [
         h(LedgerAnimatedMoney, {
-          minor: ledgerTransactionDisplayMinor(transaction),
+          minor: tableAmount(transaction),
           currency: store.settings.value?.baseCurrency ?? 'CNY',
-          signed: transaction.type !== 'transfer',
+          signed: transaction.type !== 'transfer' || transaction.budgetExpenseMinor !== undefined,
           animateOnMount: false,
           animateOnChange: false,
         }),
@@ -981,14 +1003,14 @@ const visibleTransactionColumns = computed(() => {
           <button
             type="button"
             class="ledger-transaction-row ledger-phone-transaction"
-            :class="{ 'is-statistics-excluded': transaction.excludedFromStatistics }"
+            :class="{ 'is-statistics-excluded': transaction.excludedFromStatistics && transaction.budgetExpenseMinor === undefined }"
             :data-testid="`ledger-transaction-row-${transaction.id}`"
             aria-haspopup="dialog"
             @click="inspect(transaction)"
           >
             <strong class="ledger-phone-transaction-title">{{ phoneTransactionTitle(transaction) }}</strong>
-            <strong class="ledger-transaction-amount" :class="`is-${presentationKind(transaction)}`">
-              <LedgerAnimatedMoney :minor="ledgerTransactionDisplayMinor(transaction)" :currency="store.settings.value?.baseCurrency ?? 'CNY'" :signed="transaction.type !== 'transfer'" :animate-on-mount="false" :animate-on-change="false" />
+            <strong class="ledger-transaction-amount" :class="`is-${amountKind(transaction)}`">
+              <LedgerAnimatedMoney :minor="tableAmount(transaction)" :currency="store.settings.value?.baseCurrency ?? 'CNY'" :signed="transaction.type !== 'transfer' || transaction.budgetExpenseMinor !== undefined" :animate-on-mount="false" :animate-on-change="false" />
             </strong>
             <span class="ledger-phone-transaction-meta">
               <template v-if="transaction.type === 'income' || transaction.type === 'expense'">
