@@ -48,6 +48,7 @@ import { captureLegacyCheckpointEvidence, captureLegacyEnrollmentEvidence, captu
 import * as snapshot from '../migration/snapshot.js'
 import { createLedgerRepository } from '../ledger/repository.js'
 import { createLedgerService } from '../ledger/service.js'
+import { createLedgerBudgetService } from '../ledger/budget.js'
 import { parseAccountCreateRequest } from '../ledger/validation.js'
 import { captureResetSourceProof } from '../migration/resetSourceProof.js'
 import { instanceMasterKeyFiles, resolveManagedStorage, servingMasterKeySource } from '../storageLayout.js'
@@ -1539,6 +1540,10 @@ describe.runIf(process.platform === 'linux' && !!process.getuid?.())('Instance M
       }
       projectsDb.prepare("INSERT INTO ledger_budget_amounts (cycle_start, kind, amount_minor) VALUES ('2026-12-01', 'default', 300000), ('2027-01-15', 'cycle', 0)").run()
       projectsDb.prepare("INSERT INTO ledger_budget_cycle_rules (effective_on, start_day) VALUES ('2027-01-01', 15)").run()
+      const budget = createLedgerBudgetService(projectsDb, () => Date.parse('2026-12-22T00:00Z'))
+      const preview = budget.previewStartDay(15)
+      expect(budget.change({ kind: 'start-day', startDay: 15, effectiveOn: preview.effectiveOn }))
+        .toMatchObject({ cycle: { start: '2026-12-15', end: '2027-01-14' }, legacyPending: null, budgetMinor: 300000 })
       expect((await scanDataIntegrity({ db: projectsDb, ...source.source, signal })).issues
         .filter(issue => issue.code.startsWith('project-reference-'))).toEqual([])
     } finally { projectsDb.close() }
@@ -1596,7 +1601,10 @@ describe.runIf(process.platform === 'linux' && !!process.getuid?.())('Instance M
         expect(db.prepare('SELECT cycle_start, kind, amount_minor FROM ledger_budget_amounts ORDER BY cycle_start').all())
           .toEqual([{ cycle_start: '2026-12-01', kind: 'default', amount_minor: 300000 }, { cycle_start: '2027-01-15', kind: 'cycle', amount_minor: 0 }])
         expect(db.prepare('SELECT effective_on, start_day FROM ledger_budget_cycle_rules').all())
-          .toEqual([{ effective_on: '2027-01-01', start_day: 15 }])
+          .toEqual([{ effective_on: '2026-12-15', start_day: 15 }])
+        const restoredBudget = createLedgerBudgetService(db, () => Date.parse('2026-12-22T00:00Z'))
+        expect(restoredBudget.readCurrent()).toMatchObject({ cycle: { start: '2026-12-15', end: '2027-01-14' }, legacyPending: null, budgetMinor: 300000 })
+        expect(restoredBudget.read('2027-01-15')).toMatchObject({ source: 'cycle', budgetMinor: 0 })
         expect(db.prepare('SELECT d.path, r.opened_at FROM note_recent_access r JOIN documents d ON d.id = r.document_id').all())
           .toEqual([{ path: 'inbox/sample', opened_at: 100 }])
         expect(await readNoteVisibility(db).directoryHidden('literature/hidden-empty', path.join(f.roots.vault, 'literature/hidden-empty'))).toBe(true)

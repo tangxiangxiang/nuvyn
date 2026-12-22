@@ -9,9 +9,8 @@ export type LedgerBudgetCycle = {
 
 export type LedgerBudgetCyclePreview = {
   effectiveOn: string
-  regularStart: string
-  next: LedgerBudgetCycle
-  transition: LedgerBudgetCycle | null
+  /** The complete current cycle after applying the new anchor. */
+  current: LedgerBudgetCycle
   conflicts: LedgerBudgetCycle[]
 }
 
@@ -27,7 +26,8 @@ export type LedgerBudget = {
   nextStart: string | null
   currentStart: string
   startDay: number
-  pending: { startDay: number; effectiveOn: string } | null
+  /** Only persisted schedules from previous versions; new writes are immediate. */
+  legacyPending: { startDay: number; effectiveOn: string } | null
   currency: string
   source: 'default' | 'cycle'
   budgetMinor: number | null

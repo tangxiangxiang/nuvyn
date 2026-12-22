@@ -64,34 +64,37 @@ describe('budget cycles', () => {
     applyMigrations(db)
     expect(checkDatabase(db)).toBe(82)
     const service = createLedgerBudgetService(db, () => Date.parse('2026-12-21T00:00Z'))
-    expect(service.read('2026-10-01')).toMatchObject({ startDay: 1, pending: null, budgetMinor: 30000 })
+    expect(service.read('2026-10-01')).toMatchObject({ startDay: 1, legacyPending: null, budgetMinor: 30000 })
     expect(service.read('2026-11-01')).toMatchObject({ source: 'cycle', budgetMinor: null })
     expect(service.readCurrent()).toMatchObject({ source: 'cycle', budgetMinor: 0, currentDefaultMinor: 40000 })
     expect(service.read('2027-01-01')).toMatchObject({ budgetMinor: 40000 })
   })
 
-  it('keeps current and past periods; replaces and cancels a pending change without multiple rules', () => {
+  it('immediately reclassifies adjacent periods without losing historical amounts', () => {
     const { db } = fixture()
-    let instant = Date.parse('2026-12-21T00:00Z')
+    let instant = Date.parse('2026-11-21T00:00Z')
     const service = createLedgerBudgetService(db, () => instant)
     const set = (startDay: number) => service.change({ kind: 'start-day', startDay, effectiveOn: service.previewStartDay(startDay).effectiveOn })
+    service.change({ kind: 'default', amountMinor: 9000 })
+    service.change({ kind: 'cycle', cycleStart: '2026-11-01', cycleEnd: '2026-11-30', amountMinor: 12000 })
+    instant = Date.parse('2026-12-22T00:00Z')
     service.change({ kind: 'default', amountMinor: 10000 })
-    expect(service.previewStartDay(15)).toEqual({
-      effectiveOn: '2027-01-01', regularStart: '2027-01-15', next: { start: '2027-01-01', end: '2027-01-14' },
-      transition: { start: '2027-01-01', end: '2027-01-14' }, conflicts: [],
+    const amounts = db.prepare('SELECT * FROM ledger_budget_amounts ORDER BY kind, cycle_start').all()
+    expect(service.previewStartDay(20)).toEqual({
+      effectiveOn: '2026-12-20', current: { start: '2026-12-20', end: '2027-01-19' }, conflicts: [],
     })
-    expect(set(15)).toMatchObject({ startDay: 1, pending: { startDay: 15 }, cycle: { start: '2026-12-01', end: '2026-12-31' } })
-    expect(set(25)).toMatchObject({ pending: { startDay: 25 } })
-    expect(db.prepare('SELECT count(*) FROM ledger_budget_cycle_rules').pluck().get()).toBe(1)
-    expect(set(1).pending).toBeNull()
-    set(15)
-    instant = Date.parse('2026-12-31T16:00:00Z')
-    expect(service.readCurrent()).toMatchObject({
-      startDay: 15, pending: null, cycle: { start: '2027-01-01', end: '2027-01-14' }, budgetMinor: 10000, daysRemaining: 14,
-    })
-    service.change({ kind: 'default', amountMinor: 20000 })
-    expect(service.read('2026-12-01')).toMatchObject({ budgetMinor: 10000, nextStart: '2027-01-01' })
-    expect(service.read('2027-01-15')).toMatchObject({ budgetMinor: 20000, previousStart: '2027-01-01', nextStart: '2027-02-15' })
+    expect(set(20)).toMatchObject({ startDay: 20, legacyPending: null, cycle: { start: '2026-12-20', end: '2027-01-19' }, budgetMinor: 10000 })
+    expect(service.read('2026-12-01')).toMatchObject({ cycle: { end: '2026-12-19' }, nextStart: '2026-12-20' })
+    expect(set(25)).toMatchObject({ cycle: { start: '2026-11-25', end: '2026-12-24' }, budgetMinor: 10000, currentDefaultMinor: 10000 })
+    expect(service.read('2026-11-01')).toMatchObject({ cycle: { end: '2026-11-24' }, budgetMinor: 12000, nextStart: '2026-11-25' })
+    expect(db.prepare('SELECT * FROM ledger_budget_amounts ORDER BY kind, cycle_start').all()).toEqual(amounts)
+    expect(service.change({ kind: 'default', amountMinor: 11000 })).toMatchObject({ cycle: { start: '2026-11-25' }, budgetMinor: 11000 })
+    expect(db.prepare("SELECT count(*) FROM ledger_budget_amounts WHERE kind = 'default'").pluck().get()).toBe(2)
+    expect(set(22)).toMatchObject({ cycle: { start: '2026-12-22', end: '2027-01-21' }, daysRemaining: 31, budgetMinor: 11000 })
+    expect(service.read('2026-11-25')).toMatchObject({ cycle: { end: '2026-12-21' }, nextStart: '2026-12-22' })
+    const rules = db.prepare('SELECT * FROM ledger_budget_cycle_rules ORDER BY effective_on').all()
+    set(22)
+    expect(db.prepare('SELECT * FROM ledger_budget_cycle_rules ORDER BY effective_on').all()).toEqual(rules)
     expect(() => service.change({ kind: 'start-day', startDay: 10, effectiveOn: '2027-01-01' }))
       .toThrow(expect.objectContaining({ code: 'ledger-budget-cycle-changed' }))
   })
@@ -112,32 +115,38 @@ describe('budget cycles', () => {
     }
   })
 
-  it('skips a transition when the next boundary is already the new anchor', () => {
+  it('retains legacy transitions and replaces or cancels an existing pending rule without a new schedule', () => {
     const { db } = fixture()
-    let instant = Date.parse('2026-12-21T00:00Z')
-    const budget = createLedgerBudgetService(db, () => instant)
-    budget.change({ kind: 'start-day', startDay: 31, effectiveOn: '2027-01-01' })
-    instant = Date.parse('2027-02-10T00:00Z')
-    expect(budget.previewStartDay(28)).toEqual({
-      effectiveOn: '2027-02-28', regularStart: '2027-02-28', next: { start: '2027-02-28', end: '2027-03-27' }, transition: null, conflicts: [],
-    })
+    const budget = createLedgerBudgetService(db, () => Date.parse('2026-12-22T00:00Z'))
+    const insert = db.prepare('INSERT INTO ledger_budget_cycle_rules (effective_on,start_day) VALUES (?,?)')
+    insert.run('2026-09-01', 15)
+    insert.run('2027-01-15', 25)
+    const set = (day: number) => budget.change({ kind: 'start-day', startDay: day, effectiveOn: budget.previewStartDay(day).effectiveOn })
+    expect(budget.read('2026-09-01')).toMatchObject({ cycle: { start: '2026-09-01', end: '2026-09-14' } })
+    expect(budget.read('2026-12-15')).toMatchObject({ legacyPending: { startDay: 25 } })
+    expect(set(15)).toMatchObject({ legacyPending: null, cycle: { start: '2026-12-15', end: '2027-01-14' } })
+    insert.run('2027-01-15', 25)
+    expect(set(25)).toMatchObject({ legacyPending: null, startDay: 25, cycle: { start: '2026-11-25', end: '2026-12-24' } })
+    expect(budget.read('2026-09-01')).toMatchObject({ cycle: { start: '2026-09-01', end: '2026-09-14' } })
+    expect(db.prepare("SELECT count(*) FROM ledger_budget_cycle_rules WHERE effective_on > '2026-12-22'").pluck().get()).toBe(0)
   })
 
-  it('rejects conflicting future overrides on schedule changes and cancellation, including explicit zero and unset', () => {
+  it('rejects displaced independent overrides atomically including explicit zero and unset', () => {
     const { db } = fixture()
-    const service = createLedgerBudgetService(db, () => Date.parse('2026-12-21T00:00Z'))
-    const set = (startDay: number) => service.change({ kind: 'start-day', startDay, effectiveOn: '2027-01-01' })
+    const service = createLedgerBudgetService(db, () => Date.parse('2026-12-22T00:00Z'))
+    const set = (startDay: number) => service.change({ kind: 'start-day', startDay, effectiveOn: service.previewStartDay(startDay).effectiveOn })
     const legacy = { cycleStart: '2027-01-01', cycleEnd: '2027-01-31' }
+    const current = { cycleStart: '2026-12-01', cycleEnd: '2026-12-31' }
     service.change({ kind: 'cycle', ...legacy, amountMinor: 0 })
-    expect(service.previewStartDay(15).conflicts).toEqual([{ start: legacy.cycleStart, end: legacy.cycleEnd }])
-    expect(() => set(15)).toThrow(expect.objectContaining({ code: 'ledger-budget-override-conflict' }))
+    service.change({ kind: 'cycle', ...current, amountMinor: null })
+    const before = db.prepare('SELECT * FROM ledger_budget_amounts ORDER BY cycle_start').all()
+    expect(service.previewStartDay(25).conflicts).toEqual([{ start: current.cycleStart, end: current.cycleEnd }, { start: legacy.cycleStart, end: legacy.cycleEnd }])
+    expect(() => set(25)).toThrow(expect.objectContaining({ code: 'ledger-budget-override-conflict' }))
+    expect(db.prepare('SELECT * FROM ledger_budget_amounts ORDER BY cycle_start').all()).toEqual(before)
+    expect(db.prepare('SELECT count(*) FROM ledger_budget_cycle_rules').pluck().get()).toBe(0)
     service.change({ kind: 'inherit', ...legacy })
-    set(15)
-    expect(() => service.change({ kind: 'cycle', ...legacy, amountMinor: 0 }))
-      .toThrow(expect.objectContaining({ code: 'ledger-budget-cycle-changed' }))
-    service.change({ kind: 'cycle', cycleStart: '2027-01-15', cycleEnd: '2027-02-14', amountMinor: null })
-    expect(() => set(1)).toThrow(expect.objectContaining({ code: 'ledger-budget-override-conflict' }))
-    expect(service.read('2027-01-15')).toMatchObject({ source: 'cycle', budgetMinor: null })
+    expect(set(20)).toMatchObject({ cycle: { start: '2026-12-20' } })
+    expect(service.read('2026-12-01')).toMatchObject({ cycle: { end: '2026-12-19' }, source: 'cycle', budgetMinor: null })
   })
 
   it('uses Ledger local midnight and civil remaining days across daylight saving time', () => {
@@ -145,7 +154,7 @@ describe('budget cycles', () => {
     let instant = Date.parse('2027-02-18T00:00Z')
     const budget = createLedgerBudgetService(db, () => instant)
     budget.change({ kind: 'default', amountMinor: 50000 })
-    budget.change({ kind: 'start-day', startDay: 15, effectiveOn: '2027-03-01' })
+    db.prepare('INSERT INTO ledger_budget_cycle_rules (effective_on,start_day) VALUES (?,?)').run('2027-03-01', 15)
     ledger.createAccount(parseAccountCreateRequest({
       name: 'DST', type: 'bank', nature: 'asset', openingDate: '2027-01-01', openingBalanceMinor: 0, currency: 'CNY',
     }), 'dst-account')
@@ -160,6 +169,37 @@ describe('budget cycles', () => {
     expect(budget.readCurrent()).toMatchObject({ cycle: { end: '2027-03-14' }, spentMinor: 101, daysRemaining: 1 })
     instant = Date.parse('2027-03-15T04:00:00Z')
     expect(budget.readCurrent()).toMatchObject({ cycle: { start: '2027-03-15', end: '2027-04-14' }, spentMinor: 202, daysRemaining: 31 })
+  })
+
+  it('repartitions real transactions exactly once and invalidates old expense snapshots', () => {
+    const { db, ledger } = fixture(undefined, 'Asia/Shanghai', () => Date.parse('2027-01-21T00:00Z'))
+    const now = Date.parse('2026-12-22T08:00Z')
+    const service = createLedgerBudgetService(db, () => now)
+    ledger.createAccount(parseAccountCreateRequest({
+      name: 'Boundary', type: 'bank', nature: 'asset', openingDate: '2026-01-01', openingBalanceMinor: 0, currency: 'CNY',
+    }), 'boundary-account')
+    const accountId = ledger.listAccounts(false)[0]!.id
+    const categoryId = ledger.listCategories('expense', false)[0]!.id
+    for (const [amountMinor, time] of [[101, '2026-12-19T15:59:59Z'], [202, '2026-12-19T16:00:00Z'], [303, '2027-01-19T15:59:59Z'], [404, '2027-01-19T16:00:00Z']] as const) {
+      ledger.createTransaction(parseTransactionCreateRequest({
+        type: 'expense', amountMinor, accountId, categoryId, occurredAt: Date.parse(time), note: '', payee: '',
+      }), 'boundary-' + amountMinor)
+    }
+    service.change({ kind: 'default', amountMinor: 20000 })
+    const old = service.readCurrentExpenseOverview()!
+    expect(old.budget.spentMinor).toBe(303)
+    const preview = service.previewStartDay(20)
+    const result = service.change({ kind: 'start-day', startDay: 20, effectiveOn: preview.effectiveOn })
+    expect(result).toMatchObject({ cycle: { start: '2026-12-20', end: '2027-01-19' }, spentMinor: 505, remainingMinor: 19495 })
+    const previous = service.read(result.previousStart!)!
+    const next = service.read(result.nextStart!)!
+    expect([previous.spentMinor, result.spentMinor, next.spentMinor]).toEqual([101, 505, 404])
+    expect(previous.nextStart).toBe(result.cycle.start)
+    expect(next.previousStart).toBe(result.cycle.start)
+    expect(() => service.readCurrentExpenses(undefined, undefined, undefined, old.snapshot)).toThrow('Budget expense records have changed')
+    const overview = service.readCurrentExpenseOverview()!
+    expect(overview.categories.reduce((sum, value) => sum + value.amountMinor, 0)).toBe(result.spentMinor)
+    expect(service.readCurrentExpenses(undefined, undefined, undefined, overview.snapshot)?.totalMinor).toBe(505)
   })
 
   it('derives precise usage, capped progress and conservative daily allowance', () => {
@@ -211,8 +251,7 @@ describe('budget cycles', () => {
     const { db, repo, ledger } = fixture(undefined, 'Asia/Shanghai', () => Date.parse('2027-01-15T08:00Z'))
     let now = Date.parse('2026-12-21T08:00Z')
     const service = createLedgerBudgetService(db, () => now)
-    const preview = service.previewStartDay(15)
-    service.change({ kind: 'start-day', startDay: 15, effectiveOn: preview.effectiveOn })
+    db.prepare('INSERT INTO ledger_budget_cycle_rules (effective_on,start_day) VALUES (?,?)').run('2027-01-01', 15)
     now = Date.parse('2027-01-07T08:00Z')
     const account = (name: string, type: 'bank' | 'loan' | 'wallet', nature: 'asset' | 'liability') => {
       ledger.createAccount(parseAccountCreateRequest({

@@ -31,8 +31,7 @@ let previewRequest: AbortController | undefined
 const dayOptions = computed(() => Array.from({ length: 31 }, (_, i) => ({
   value: i + 1, label: t('ledger.budget.day_option', { day: i + 1 }),
 })))
-const dayDirty = computed(() => result.value != null && startDay.value !== (result.value.pending?.startDay ?? result.value.startDay))
-const isCancel = computed(() => dayDirty.value && startDay.value === result.value?.startDay)
+const dayDirty = computed(() => result.value != null && (startDay.value !== result.value.startDay || result.value.legacyPending !== null))
 const busy = computed(() => loading.value || saving.value)
 const range = ({ start, end }: LedgerBudgetCycle) => `${start.replaceAll('-', '.')} — ${end.replaceAll('-', '.')}`
 
@@ -41,7 +40,7 @@ function apply(value: LedgerBudget | null, preserveDay: boolean) {
   if (!value) return
   amount.value = decimal(value.budgetMinor)
   defaultAmount.value = decimal(value.currentDefaultMinor)
-  if (!preserveDay) startDay.value = value.pending?.startDay ?? value.startDay
+  if (!preserveDay) startDay.value = value.legacyPending?.startDay ?? value.startDay
 }
 
 function decimal(value: number | null) {
@@ -164,15 +163,11 @@ onBeforeUnmount(() => { active?.abort(); previewRequest?.abort() })
         <form class="budget-row" @submit.prevent="save('start-day')">
           <div>
             <span class="budget-label">{{ t('ledger.budget.start_day') }}</span>
-            <p v-if="result.pending" class="budget-source">
-              {{ t('ledger.budget.scheduled', { day: result.pending.startDay, date: result.pending.effectiveOn }) }}
+            <p class="budget-source">{{ t('ledger.budget.immediate') }}</p>
+            <p v-if="result.legacyPending" class="budget-source">
+              {{ t('ledger.budget.legacy_pending', { day: result.legacyPending.startDay }) }}
             </p>
-            <p v-if="preview" class="budget-source">
-              {{ t(preview.transition ? 'ledger.budget.transition_period' : 'ledger.budget.next_period', { range: range(preview.next) }) }}
-              <template v-if="!isCancel">
-                <br>{{ t('ledger.budget.effective', { date: preview.regularStart }) }}
-              </template>
-            </p>
+            <p v-if="preview && dayDirty" class="budget-source">{{ t('ledger.budget.recalculated_period', { range: range(preview.current) }) }}</p>
             <p v-if="previewFailed" class="budget-error" role="alert">
               {{ t('ledger.budget.preview_failed') }}
               <NButton text @click="updatePreview">{{ t('home.retry') }}</NButton>
@@ -191,7 +186,7 @@ onBeforeUnmount(() => { active?.abort(); previewRequest?.abort() })
               :aria-label="t('ledger.budget.start_day')" />
             <NButton size="small" attr-type="submit" type="primary" :loading="previewLoading"
               :disabled="busy || !dayDirty || !preview || !!preview.conflicts.length">
-              {{ t(isCancel ? 'ledger.budget.cancel_change' : 'projects.save') }}
+              {{ t('projects.save') }}
             </NButton>
           </div>
         </form>

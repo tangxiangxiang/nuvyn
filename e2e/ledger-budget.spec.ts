@@ -10,40 +10,46 @@ const budgetApi = '/api/ledger/budgets'
 const displayed = (date: string) => date.replaceAll('-', '.')
 const range = ({ start, end }: LedgerBudget['cycle']) => `${displayed(start)} — ${displayed(end)}`
 
-test('budget settings preview, schedule and cancel a future start day', async ({ page, request }) => {
+test('legacy budget link opens settings and applying a start day immediately updates the current period', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
   const response = await request.put(budgetApi, { data: { kind: 'default', amountMinor: 300000 } })
   expect(response.ok()).toBe(true)
   const initial = await response.json() as LedgerBudget
-  const startDay = initial.startDay === 15 ? 25 : 15
-
+  const today = Temporal.Now.plainDateISO('Asia/Shanghai')
+  const startDay = initial.startDay === today.day ? (today.day === 31 ? 30 : today.day + 1) : today.day
+  const anchor = (date: Temporal.PlainDate) => date.with({ day: Math.min(startDay, date.daysInMonth) })
+  const start = Temporal.PlainDate.compare(today, anchor(today)) < 0 ? anchor(today.subtract({ months: 1 })) : anchor(today)
+  const expected = { start: start.toString(), end: anchor(start.add({ months: 1 })).subtract({ days: 1 }).toString() }
+  const output = process.env.NUVYN_HOME_BUDGET_SETTINGS_SCREENSHOTS
   try {
     await page.goto('/ledger/budget?source=bookmark#budget', { waitUntil: 'domcontentloaded' })
     await expect(page).toHaveURL('/ledger?source=bookmark#budget')
-    const legacyModal = page.getByRole('dialog', { name: '预算设置', exact: true })
-    const settings = legacyModal.getByRole('region', { name: '月度支出预算' })
+    const modal = page.getByRole('dialog', { name: '预算设置', exact: true })
+    const settings = modal.getByRole('region', { name: '月度支出预算' })
     const day = settings.locator('form').filter({ has: page.getByText('预算起始日', { exact: true }) })
     await expect(day.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
+    await expect(day).toContainText('保存后立即生效。')
+    if (output) await page.screenshot({ path: output + '/budget-cycle-before.png', animations: 'disabled' })
     await day.locator('.n-select').click()
-    await page.getByText(`每月 ${startDay} 日`, { exact: true }).click()
-    await expect(day).toContainText('下个周期（过渡）')
-    const scheduled = page.waitForResponse(r => r.url().endsWith(budgetApi) && r.request().method() === 'PUT')
+    await page.getByText('每月 ' + startDay + ' 日', { exact: true }).click()
+    await expect(day).toContainText(range(expected))
+    const saved = page.waitForResponse(r => r.url().endsWith(budgetApi) && r.request().method() === 'PUT')
     await day.getByRole('button', { name: '保存', exact: true }).click()
-    expect((await scheduled).ok()).toBe(true)
-    await expect(day).toContainText(`已安排：切换至每月 ${startDay} 日`)
-    await expect(settings.getByRole('navigation', { name: '预算周期' })).toContainText(range(initial.cycle))
-
-    await day.locator('.n-select').click()
-    await page.getByText(`每月 ${initial.startDay} 日`, { exact: true }).click()
-    await day.getByRole('button', { name: '取消待生效变更' }).click()
-    await expect(day).not.toContainText('已安排')
-    const latest = await request.get(`${budgetApi}/current`)
-    expect(await latest.json()).toMatchObject({ cycle: initial.cycle, pending: null, budgetMinor: 300000 })
+    const update = await saved
+    expect(update.ok()).toBe(true)
+    expect(await update.json()).toMatchObject({ cycle: expected, startDay, legacyPending: null, budgetMinor: 300000 })
+    await expect(settings.getByRole('navigation', { name: '预算周期' })).toContainText(range(expected))
+    await expect(day.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
+    if (output) await page.screenshot({ path: output + '/budget-cycle-after.png', animations: 'disabled' })
+    const overview = await (await request.get(budgetApi + '/current/overview')).json()
+    expect(overview.budget.cycle).toEqual(expected)
     await page.keyboard.press('Escape')
-    await expect(legacyModal).toBeHidden()
+    await expect(modal).toBeHidden()
     await expect(page).toHaveURL('/ledger?source=bookmark#budget')
   } finally {
-    await request.put(budgetApi, { data: { kind: 'start-day', startDay: initial.startDay, effectiveOn: initial.nextStart } })
+    const preview = await (await request.get(budgetApi + '/cycle-preview?startDay=' + initial.startDay)).json()
+    const restored = await request.put(budgetApi, { data: { kind: 'start-day', startDay: initial.startDay, effectiveOn: preview.effectiveOn } })
+    expect(restored.ok()).toBe(true)
     await request.put(budgetApi, { data: { kind: 'default', amountMinor: null } })
   }
 })
@@ -161,7 +167,7 @@ test('rapid budget navigation only applies the newest period response', async ({
 test('Ledger opens the same budget dialog from Settings and retains its workspace state', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
   const current = await (await request.get(budgetApi)).json() as LedgerBudget
-  const candidate = [10, 15, 25].find(day => day !== current.startDay && day !== current.pending?.startDay)!
+  const candidate = [10, 15, 25].find(day => day !== current.startDay && day !== current.legacyPending?.startDay)!
   await page.goto('/ledger', { waitUntil: 'domcontentloaded' })
   await expect(page.getByTestId('ledger-dashboard')).toBeVisible()
   const originalUrl = page.url()
@@ -197,7 +203,7 @@ test('Ledger opens the same budget dialog from Settings and retains its workspac
     await expect(page).toHaveURL(originalUrl)
     await expect(dashboard).toHaveAttribute('data-budget-mount-probe', 'original')
     expect(await page.evaluate(() => document.scrollingElement!.scrollTop)).toBe(originalScroll)
-    expect(await (await request.get(budgetApi)).json()).toMatchObject({ currentDefaultMinor: 365000, pending: current.pending, startDay: current.startDay })
+    expect(await (await request.get(budgetApi)).json()).toMatchObject({ currentDefaultMinor: 365000, legacyPending: current.legacyPending, startDay: current.startDay })
   } finally {
     await request.put(budgetApi, { data: { kind: 'default', amountMinor: current.currentDefaultMinor } })
   }
