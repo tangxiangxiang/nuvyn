@@ -6,7 +6,7 @@ import { createLedgerBudgetService, projectBudgetAmounts } from './budget.js'
 import { createLedgerProjections, ledgerBudgetExpenseRange } from './projections.js'
 import { createLedgerRepository } from './repository.js'
 import { createLedgerService } from './service.js'
-import { parseAccountCreateRequest, parseSettingsCreateRequest, parseTransactionCreateRequest, parseTransactionQuery } from './validation.js'
+import { parseAccountCreateRequest, parseCategoryCreateRequest, parseSettingsCreateRequest, parseTransactionCreateRequest, parseTransactionQuery } from './validation.js'
 
 const cleanups: (() => void)[] = []
 afterEach(() => { for (const close of cleanups.splice(0)) close() })
@@ -268,6 +268,25 @@ describe('budget cycles', () => {
     expect(all.some(row => row.id === principal.id || row.id === expenses[0].id)).toBe(false)
     expect(all.reduce((sum, row) => sum + row.expenseMinor, 0)).toBe(first.budget.spentMinor)
 
+    const overview = service.readCurrentExpenseOverview()!
+    const interestCategory = ledger.listCategories('expense', false).find(row => row.systemKey === 'interest')!
+    const feeCategory = ledger.listCategories('expense', false).find(row => row.systemKey === 'fee')!
+    expect(overview.budget).toEqual(first.budget)
+    expect(overview.snapshot).toBe(first.snapshot)
+    expect(overview).not.toHaveProperty('rows')
+    expect(overview.categories.map(({ categoryId, amountMinor }) => [categoryId, amountMinor]))
+      .toEqual([[categoryId, 2600], [interestCategory.id, 300], [feeCategory.id, 60]])
+    const selected = service.readCurrentExpenses(undefined, undefined, interestCategory.id, overview.snapshot)!
+    expect(new Map(selected.rows.map(row => [row.id, row.expenseMinor])))
+      .toEqual(new Map([[interest.id, 500], [rebate.id, -200]]))
+    expect(service.readCurrentExpenses(undefined, undefined, feeCategory.id, overview.snapshot)?.rows.map(row => row.id))
+      .toEqual([withdrawal.id])
+    expect(() => service.readCurrentExpenses(first.nextCursor!, undefined, categoryId, overview.snapshot))
+      .toThrow('Budget expense records have changed')
+    const categoryPage = service.readCurrentExpenses(undefined, undefined, categoryId, overview.snapshot)!
+    const categoryLast = service.readCurrentExpenses(categoryPage.nextCursor!, undefined, categoryId, overview.snapshot)!
+    expect(new Set([...categoryPage.rows, ...categoryLast.rows].map(row => row.id)).size).toBe(26)
+
     const period = ledgerBudgetExpenseRange(first.budget.cycle.start, first.budget.cycle.end, 'Asia/Shanghai')
     const projections = createLedgerProjections(repo)
     const query = parseTransactionQuery({ type: 'budget-expense', from: String(period.from), to: String(period.to), limit: '25' })
@@ -290,10 +309,44 @@ describe('budget cycles', () => {
     ledger.excludeTransactionFromStatistics(fee.id)
     expect(() => service.readCurrentExpenses(first.nextCursor!)).toThrow('Budget expense records have changed')
     expect(service.readCurrentExpenses()!.budget.spentMinor).toBe(2460)
+    expect(() => service.readCurrentExpenses(undefined, undefined, interestCategory.id, overview.snapshot))
+      .toThrow('Budget expense records have changed')
+    expect(service.readCurrentExpenseOverview()!.categories.at(-1))
+      .toMatchObject({ categoryId: interestCategory.id, amountMinor: -200 })
     now = Date.parse('2027-01-14T16:00:00Z')
     expect(service.readCurrentExpenses()!.budget.cycle).toEqual({ start: '2027-01-15', end: '2027-02-14' })
     expect(service.readCurrentExpenses()!.rows).toHaveLength(1)
     expect(() => service.readCurrentExpenses(first.nextCursor!)).toThrow('Budget expense records have changed')
+  })
+
+  it('retains archived categories and sorts tied net amounts by stable ID', () => {
+    const now = Date.parse('2027-02-05T06:00Z')
+    const { db, repo, ledger } = fixture(undefined, 'Asia/Shanghai', () => now)
+    const service = createLedgerBudgetService(db, () => now)
+    expect(service.readCurrentExpenseOverview()).toMatchObject({ budget: { spentMinor: 0 }, categories: [] })
+    const account = JSON.parse(ledger.createAccount(parseAccountCreateRequest({
+      name: 'Cash', type: 'cash', nature: 'asset', openingBalanceMinor: 0, openingDate: '2024-01-01', currency: 'CNY',
+    }), 'test-overview-account').responseBodyJson)
+    const categories = ['Test A', 'Test B'].map(name => JSON.parse(
+      ledger.createCategory(parseCategoryCreateRequest({ kind: 'expense', name }), name).responseBodyJson,
+    ))
+    for (const category of categories) {
+      ledger.createTransaction(parseTransactionCreateRequest({
+        accountId: account.id, categoryId: category.id, amountMinor: 75, occurredAt: now,
+        type: 'expense', note: '', payee: '',
+      }), 'overview-' + category.id)
+    }
+    // A grandfathered record may be archived, even though current writes
+    // reject archiving a category with existing transaction history.
+    const legacy = repo.getCategory(categories[0].id)!
+    expect(repo.updateCategory({ category: { ...legacy, archivedAt: now, version: legacy.version + 1 },
+      expectedVersion: legacy.version })).toBe(1)
+    const overview = service.readCurrentExpenseOverview()!
+    expect(overview.categories.map(row => row.categoryId)).toEqual(categories.map(row => row.id).sort())
+    expect(overview.categories.map(row => row.amountMinor)).toEqual([75, 75])
+    expect(overview.budget.spentMinor).toBe(150)
+    expect(service.readCurrentExpenses(undefined, undefined, categories[0].id, overview.snapshot)?.rows[0]?.category)
+      .toBe('Test A')
   })
 
 })

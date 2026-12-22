@@ -36,3 +36,10 @@ export function ledgerCategoryShareBasisPoints(
   const basisPoints = BigInt(amountMinor) * 10_000n / positiveTotalMinor
   return Number.isSafeInteger(Number(basisPoints)) ? Number(basisPoints) : null
 }
+
+/** The rounded whole-percent label and progress width used by Ledger cards. */
+export function ledgerRoundedCategorySharePercent(amountMinor: number, positiveTotalMinor: bigint): number | null {
+  if (amountMinor <= 0 || positiveTotalMinor <= 0n) return null
+  const percent = (BigInt(amountMinor) * 100n + positiveTotalMinor / 2n) / positiveTotalMinor
+  return Math.min(100, Math.max(0, Number(percent)))
+}

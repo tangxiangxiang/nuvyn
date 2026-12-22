@@ -10,7 +10,7 @@ import type {
   LedgerTrendPoint,
   LedgerWealthTrendDto,
 } from '../../../shared/ledgerProtocol'
-import { ledgerPositiveCategoryTotalMinor } from '../../../shared/ledgerAnalytics'
+import { ledgerPositiveCategoryTotalMinor, ledgerRoundedCategorySharePercent } from '../../../shared/ledgerAnalytics'
 import { getLedgerOverview, getLedgerTrend, getLedgerWealthTrend } from '../../features/ledger/api'
 import { formatLedgerMoney, formatLedgerSignedMoney } from '../../features/ledger/money'
 import { ledgerPresentationBalanceMinor, ledgerTransactionPresentationKind } from '../../features/ledger/presentation'
@@ -258,11 +258,7 @@ function periodPickerTestId(period: LedgerPeriodName): string {
  * from the same number, so the width can never disagree with the label.
  */
 function categorySharePercent(items: readonly { amountMinor: number }[], amountMinor: number): number | null {
-  if (amountMinor <= 0) return null
-  const total = ledgerPositiveCategoryTotalMinor(items)
-  if (total === 0n) return null
-  const roundedPercent = (BigInt(amountMinor) * 100n + total / 2n) / total
-  return Math.min(100, Math.max(0, Number(roundedPercent)))
+  return ledgerRoundedCategorySharePercent(amountMinor, ledgerPositiveCategoryTotalMinor(items))
 }
 
 function categoryShare(items: readonly { amountMinor: number }[], amountMinor: number): string | null {
@@ -1602,70 +1598,6 @@ onBeforeUnmount(() => {
 .ledger-breakdown-list :deep(.n-list-item__main) { width: 100%; }
 
 .ledger-breakdown-list-item + .ledger-breakdown-list-item { border-top: 1px solid var(--ledger-divider); }
-
-.ledger-breakdown-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  min-width: 0;
-  align-items: center;
-  gap: 7px 12px;
-  font-size: .77rem;
-  cursor: pointer;
-}
-
-.ledger-breakdown-label {
-  display: flex;
-  min-width: 0;
-  align-items: baseline;
-  gap: 8px;
-  overflow: hidden;
-}
-
-.ledger-breakdown-name {
-  overflow: hidden;
-  color: var(--text);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ledger-breakdown-share {
-  flex: 0 0 auto;
-  color: var(--text-muted);
-  font-size: .69rem;
-  font-weight: 400;
-  white-space: nowrap;
-}
-
-.ledger-breakdown-amount {
-  flex: 0 0 auto;
-  color: var(--text-h);
-  font-size: .76rem;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  white-space: nowrap;
-}
-
-.ledger-breakdown-bar {
-  grid-column: 1 / -1;
-  overflow: hidden;
-  height: 4px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--text-muted) 13%, transparent);
-}
-
-.ledger-breakdown-bar-placeholder {
-  grid-column: 1 / -1;
-  height: 4px;
-}
-
-.ledger-breakdown-bar-fill {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-}
-
-.ledger-breakdown-bar-fill.is-income { background: var(--ledger-income); }
-.ledger-breakdown-bar-fill.is-expense { background: var(--ledger-expense); }
 
 .ledger-inline-empty {
   margin: 0;

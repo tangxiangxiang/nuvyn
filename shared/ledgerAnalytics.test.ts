@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ledgerCategoryShareBasisPoints, ledgerPositiveCategoryTotalMinor } from './ledgerAnalytics.js'
+import { ledgerCategoryShareBasisPoints, ledgerPositiveCategoryTotalMinor, ledgerRoundedCategorySharePercent } from './ledgerAnalytics.js'
 
 describe('Ledger category share arithmetic', () => {
   it('uses only positive net categories and leaves zero or negative amounts without a share', () => {
@@ -41,4 +41,13 @@ describe('Ledger category share arithmetic', () => {
       { amountMinor: 15 }, { amountMinor: 15 },
     ]))).toBe(5_000)
   })
+  it('rounds bars and labels to the same whole percentage without assigning credits a negative width', () => {
+    const total = ledgerPositiveCategoryTotalMinor([{ amountMinor: 1 }, { amountMinor: 2 }, { amountMinor: -4 }])
+    expect(ledgerRoundedCategorySharePercent(1, total)).toBe(33)
+    expect(ledgerRoundedCategorySharePercent(2, total)).toBe(67)
+    expect(ledgerRoundedCategorySharePercent(-4, total)).toBeNull()
+    expect(ledgerRoundedCategorySharePercent(0, 0n)).toBeNull()
+    expect(ledgerRoundedCategorySharePercent(1, 0n)).toBeNull()
+  })
+
 })

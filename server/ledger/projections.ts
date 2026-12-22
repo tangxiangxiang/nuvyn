@@ -307,7 +307,11 @@ type BudgetExpenseSource = {
 }
 
 /** A fee or rebate contributes its signed amount, but opens its original transaction. */
-export function projectLedgerBudgetExpenseSources(repository: LedgerRepository, range: { from: number; to: number }) {
+export function projectLedgerBudgetExpenseSources(repository: LedgerRepository, range: { from: number; to: number }, options?: {
+  omitRows?: boolean
+  categoryId?: string
+  visitContribution?: (row: BudgetExpenseSource) => void
+}) {
   const expenses = new Map<string, BudgetExpenseSource>()
   let spentMinor = 0
   if (range.from === range.to) return { expenses, spentMinor, excluded: new Set<string>() }
@@ -327,9 +331,14 @@ export function projectLedgerBudgetExpenseSources(repository: LedgerRepository, 
     }
     spentMinor = checkedAddMinor(spentMinor, contribution)
     const id = parent?.id ?? row.id
+    const source = { id, occurredAt: row.occurredAt, categoryId: row.categoryId, payee: parent?.payee || row.payee, expenseMinor: contribution }
+    options?.visitContribution?.(source)
+    // Filter the contribution before folding the internal rows into their
+    // original transaction; the original's own category may be unrelated.
+    if (options?.omitRows || (options?.categoryId !== undefined && options.categoryId !== row.categoryId)) continue
     const existing = expenses.get(id)
     if (existing) existing.expenseMinor = checkedAddMinor(existing.expenseMinor, contribution)
-    else expenses.set(id, { id, occurredAt: row.occurredAt, categoryId: row.categoryId, payee: parent?.payee || row.payee, expenseMinor: contribution })
+    else expenses.set(id, source)
   }
   return { expenses, spentMinor, excluded }
 }

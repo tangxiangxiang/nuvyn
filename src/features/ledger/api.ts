@@ -1,4 +1,4 @@
-import type { LedgerBudget, LedgerBudgetChange, LedgerBudgetCyclePreview, LedgerBudgetExpensesPage } from '../../../shared/ledgerBudget'
+import type { LedgerBudget, LedgerBudgetChange, LedgerBudgetCyclePreview, LedgerBudgetExpenseOverview, LedgerBudgetExpensesPage } from '../../../shared/ledgerBudget'
 import { LEDGER_BOOKKEEPING_INPUT_LIMIT, type LedgerBookkeepingDraft } from '../../../shared/ledgerBookkeeping'
 import { ledgerVoiceFormats, type LedgerVoiceMime } from '../../../shared/ledgerVoice'
 import { SPEECH_ASR_PATH, type SpeechSelection } from '../../../shared/speechProtocol'
@@ -738,8 +738,13 @@ export function previewLedgerBudgetStartDay(startDay: number, signal?: AbortSign
   return request(`/api/ledger/budgets/cycle-preview${queryString({ startDay })}`, { signal }, objectResponse<LedgerBudgetCyclePreview>('budget cycle preview'))
 }
 
-export function getCurrentLedgerBudgetExpenses(cursor?: string, signal?: AbortSignal, refreshSize?: number): Promise<LedgerBudgetExpensesPage | null> {
-  return request(`/api/ledger/budgets/current/expenses${queryString({ cursor, refreshSize })}`, { signal }, value =>
+export function getCurrentLedgerBudgetExpenseOverview(signal?: AbortSignal): Promise<LedgerBudgetExpenseOverview | null> {
+  return request('/api/ledger/budgets/current/overview', { signal }, value =>
+    value === null ? null : objectResponse<LedgerBudgetExpenseOverview>('budget expense overview')(value))
+}
+
+export function getCurrentLedgerBudgetExpenses(params: { cursor?: string; categoryId?: string; snapshot: string }, signal?: AbortSignal): Promise<LedgerBudgetExpensesPage | null> {
+  return request(`/api/ledger/budgets/current/expenses${queryString(params)}`, { signal }, value =>
     value === null ? null : objectResponse<LedgerBudgetExpensesPage>('budget expenses')(value))
 }
 

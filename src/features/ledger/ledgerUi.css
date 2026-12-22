@@ -113,3 +113,68 @@
     border-radius: 16px 16px 0 0;
   }
 }
+
+/* Category composition rows shared by Ledger and Home. */
+.ledger-breakdown-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-width: 0;
+  align-items: center;
+  gap: 7px 12px;
+  font-size: .77rem;
+  cursor: pointer;
+}
+
+.ledger-breakdown-label {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.ledger-breakdown-name {
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ledger-breakdown-share {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: .69rem;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.ledger-breakdown-amount {
+  flex: 0 0 auto;
+  color: var(--text-h);
+  font-size: .76rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.ledger-breakdown-bar {
+  grid-column: 1 / -1;
+  overflow: hidden;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-muted) 13%, transparent);
+}
+
+.ledger-breakdown-bar-placeholder {
+  grid-column: 1 / -1;
+  height: 4px;
+}
+
+.ledger-breakdown-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+}
+
+.ledger-breakdown-bar-fill.is-income { background: var(--ledger-income); }
+.ledger-breakdown-bar-fill.is-expense { background: var(--ledger-expense); }
