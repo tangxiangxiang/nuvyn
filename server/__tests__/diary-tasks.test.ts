@@ -177,9 +177,15 @@ describe('Diary task API', () => {
       { kind: 'task', id: daily, title: 'Daily', date: '2026-11-17', occurrenceDate: '2026-11-17' },
       { kind: 'task', id: expect.any(String), title: 'Far deadline', date: '2027-08-17' },
     ])
-    const locked = await request('GET', '/home-upcoming', undefined, false)
-    expect(locked.status).toBe(423)
-    expect(await locked.json()).toEqual({ code: 'diary-locked' })
+    const nextPage = '/home-upcoming?cursor=' + result.cursor
+    const last = await request('GET', nextPage)
+    expect(await last.json()).toMatchObject({ items: [], hasMore: false })
+    expect((await request('GET', '/home-upcoming?cursor=invalid')).status).toBe(400)
+    for (const path of ['/home-upcoming', nextPage, '/home-upcoming?cursor=invalid']) {
+      const locked = await request('GET', path, undefined, false)
+      expect(locked.status).toBe(423)
+      expect(await locked.json()).toEqual({ code: 'diary-locked' })
+    }
   })
 
   it('validates task fields, defaults optional values, and rejects client completion timestamps', async () => {

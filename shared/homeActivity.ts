@@ -6,7 +6,14 @@ export type HomeUpcomingItem = {
   | { kind: 'task'; id: string; occurrenceDate?: string }
 )
 
-export type HomeUpcoming = { today: string; refreshAfterMs: number; items: HomeUpcomingItem[] }
+export type HomeUpcoming = {
+  today: string
+  refreshAfterMs: number
+  items: HomeUpcomingItem[]
+  /** Identifies the validated displayed prefix, even on the last page. */
+  cursor: string | null
+  hasMore: boolean
+}
 
 export type HomeRecentItem = { kind: 'note' | 'board'; id: string; title: string; openedAt: number }
 

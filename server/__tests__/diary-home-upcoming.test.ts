@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readDiaryHomeUpcoming } from '../diaryHomeUpcoming.js'
+import { HomeUpcomingChanged, InvalidHomeUpcomingCursor, readDiaryHomeUpcoming } from '../diaryHomeUpcoming.js'
 import type { DiaryEvent } from '../../shared/diaryLife.js'
 import { lunarOccurrenceInYear } from '../../shared/lunarCalendar.js'
 import type { DiaryTaskListItem } from '../../shared/diaryTasks.js'
@@ -14,13 +14,15 @@ const task = (values: Partial<DiaryTaskListItem>): DiaryTaskListItem => ({
   id: 'task', title: 'Todo', description: 'Do not send', dueDate: '2026-12-21', dueTime: null,
   kind: 'one-off', completedAt: null, ...values,
 } as DiaryTaskListItem)
-function upcoming(events: DiaryEvent[], tasks: DiaryTaskListItem[] = [], instant = now) {
+function upcoming(events: DiaryEvent[], tasks: DiaryTaskListItem[] = [], instant = now, cursor?: string, check = false) {
   return readDiaryHomeUpcoming({ upcomingEventCandidates: () => events }, {
     upcomingTasks(today, zone, when, limit) {
-      expect([today, zone, when, limit]).toEqual(['2026-12-21', 'Asia/Shanghai', instant, 5])
+      expect([zone, when]).toEqual(['Asia/Shanghai', instant])
+      expect(limit).toBeGreaterThanOrEqual(6)
+      expect(today).toMatch(/^2026-12-2[12]$/)
       return tasks
     },
-  }, 'Asia/Shanghai', instant)
+  }, 'Asia/Shanghai', instant, cursor, check)
 }
 
 describe('Home Upcoming', () => {
@@ -87,6 +89,45 @@ describe('Home Upcoming', () => {
       ['period', '2027-01-03', '2027-01-03'],
     ])
     expect(result.refreshAfterMs).toBe(15 * 60_000 + 1)
-    expect(upcoming([])).toEqual({ today: '2026-12-21', refreshAfterMs: 12 * 3600_000, items: [] })
+    expect(upcoming([])).toEqual({ today: '2026-12-21', refreshAfterMs: 12 * 3600_000, items: [], cursor: null, hasMore: false })
   })
+  it('pages mixed same-day data without duplicates, including a partial last page', () => {
+    const events = ['07', '0b', '0f', '02', '05', '06', '08'].map(id => event({ id, recurrence: 'yearly' }))
+    const tasks = ['a', 'c', 'd', 'e', 'f', 'z'].map(id => task({ id }))
+    const first = upcoming(events, tasks)
+    const second = upcoming(events, tasks, now, first.cursor!)
+    const last = upcoming(events, tasks, now, second.cursor!)
+    expect([first.items.length, second.items.length, last.items.length]).toEqual([5, 5, 3])
+    expect([first.hasMore, second.hasMore, last.hasMore]).toEqual([true, true, false])
+    expect([...first.items, ...second.items, ...last.items].map(item => item.id))
+      .toEqual(['02', '05', '06', '07', '08', '0b', '0f', 'a', 'c', 'd', 'e', 'f', 'z'])
+    expect(upcoming(events, tasks, now, last.cursor!, true)).toMatchObject({ items: [], cursor: last.cursor, hasMore: false })
+  })
+
+  it('refreshes an unchanged prefix without fetching another page, but rejects edits, insertion and removal before the boundary', () => {
+    const events = Array.from({ length: 8 }, (_, i) => event({ id: String(i + 1) }))
+    const first = upcoming(events)
+    expect(upcoming(events, [], now + 60_000, first.cursor!, true))
+      .toMatchObject({ items: [], cursor: first.cursor, hasMore: true })
+    expect(upcoming([...events, event({ id: '9' })], [], now, first.cursor!).items.map(item => item.id))
+      .toEqual(['6', '7', '8', '9'])
+    for (const changed of [
+      [...events, event({ id: '0' })],
+      events.slice(1),
+      [event({ id: '1', title: 'changed' }), ...events.slice(1)],
+      [event({ id: '1', startDate: '2026-12-22', endDate: '2026-12-22' }), ...events.slice(1)],
+    ]) {
+      expect(() => upcoming(changed, [], now, first.cursor!)).toThrow(HomeUpcomingChanged)
+    }
+  })
+
+  it('expires a cursor when a visible task fails or the civil day changes', () => {
+    const tasks = [task({ dueTime: '12:15' })]
+    const first = upcoming([], tasks)
+    expect(() => upcoming([], [], now + 16 * 60_000, first.cursor!)).toThrow(HomeUpcomingChanged)
+    expect(() => upcoming([], tasks, now + 24 * 3600_000, first.cursor!)).toThrow(HomeUpcomingChanged)
+    expect(() => upcoming([], [], now, 'garbage')).toThrow(InvalidHomeUpcomingCursor)
+    expect(() => upcoming([], [], now, `99999.${'0'.repeat(64)}`)).toThrow(InvalidHomeUpcomingCursor)
+  })
+
 })

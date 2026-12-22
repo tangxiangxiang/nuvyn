@@ -44,8 +44,10 @@ async function request<T>(path: string, method = 'GET', body?: unknown, signal?:
   return response.json()
 }
 export const diaryLifeApi = {
-  homeUpcoming: (signal: AbortSignal) =>
-    request<HomeUpcoming>('/home-upcoming', 'GET', undefined, signal),
+  homeUpcoming: (signal: AbortSignal, cursor?: string, check = false) => {
+    const query = cursor ? `?cursor=${encodeURIComponent(cursor)}${check ? '&check=1' : ''}` : ''
+    return request<HomeUpcoming>('/home-upcoming' + query, 'GET', undefined, signal)
+  },
   homeActivityYear: (year: string, signal: AbortSignal) =>
     request<HomeActivityYear>(`/home-activity/year?year=${encodeURIComponent(year)}`, 'GET', undefined, signal),
   analysisExport: (input: DiaryAnalysisRequest, signal: AbortSignal) => request<DiaryAnalysisExport>('/analysis-export', 'POST', input, signal),

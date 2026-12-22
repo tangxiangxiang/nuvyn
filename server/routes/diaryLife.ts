@@ -2,7 +2,7 @@ import { Hono, type Context } from 'hono'
 import { readDiaryHomeActivityYear } from '../diaryHomeActivity.js'
 import { readLedgerActivityYear } from '../ledger/repository.js'
 import type { HomeActivityDay, HomeActivityYear } from '../../shared/homeActivity.js'
-import { readDiaryHomeUpcoming } from '../diaryHomeUpcoming.js'
+import { HomeUpcomingChanged, InvalidHomeUpcomingCursor, readDiaryHomeUpcoming } from '../diaryHomeUpcoming.js'
 import type { Database } from 'better-sqlite3'
 import { bodyLimit } from 'hono/body-limit'
 import { civilDate, dayDistance, parseDay, parseEvent, occursOn, nextOccurrence } from '../../shared/diaryLife.js'
@@ -127,8 +127,16 @@ routes.post('/events/search', async c => {
     return c.json(await store.searchEvents(query, limit, cursor, diaryToday(c.get('diaryTimeZone')), c.req.raw.signal))
   })
 })
-routes.get('/home-upcoming', c => guarded(c, (store, _db, tasks) =>
-  c.json(readDiaryHomeUpcoming(store, tasks, c.get('diaryTimeZone'), Date.now()))))
+routes.get('/home-upcoming', c => guarded(c, (store, _db, tasks) => {
+  try {
+    return c.json(readDiaryHomeUpcoming(store, tasks, c.get('diaryTimeZone'), Date.now(),
+      c.req.query('cursor'), c.req.query('check') === '1'))
+  } catch (error) {
+    if (error instanceof HomeUpcomingChanged) return c.json({ code: 'home-upcoming-changed' }, 409)
+    if (error instanceof InvalidHomeUpcomingCursor) return c.json({ code: 'invalid-home-upcoming-cursor' }, 400)
+    throw error
+  }
+}))
 routes.get('/home-activity/year', async c => {
   const owner = c.get('authUser')?.id
   if (!owner) return c.json({ code: 'auth-session-required' }, 401)

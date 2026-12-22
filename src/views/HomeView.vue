@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { Temporal } from '@js-temporal/polyfill'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { NButton, NIcon } from 'naive-ui'
-import { CalendarEvent, ListCheck, Notebook, LayoutBoard } from '@vicons/tabler'
+import { NButton, NIcon, NTooltip } from 'naive-ui'
+import { CalendarEvent, ListCheck, Notebook, LayoutBoard, PlaylistAdd } from '@vicons/tabler'
 import { RouterLink, useRouter } from 'vue-router'
 import { dayDistance } from '../../shared/diaryLife'
 import type { HomeRecentItem, HomeUpcomingItem } from '../../shared/homeActivity'
@@ -33,6 +33,12 @@ const today = ref(Temporal.Now.plainDateISO().toString())
 const upcomingToday = ref(today.value)
 const language = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
 const upcomingLoading = ref(false)
+const upcomingPaging = ref(false)
+const upcomingMoreFailed = ref(false)
+const upcomingHasMore = ref(false)
+const upcomingScroll = ref<HTMLUListElement>()
+let upcomingCursor: string | null = null
+let upcomingRefreshQueued = false
 const upcomingFailed = ref(false)
 const upcomingReady = ref(false)
 const recentLoading = ref(false)
@@ -51,40 +57,74 @@ function clearDiary(): void {
   upcomingRequest = undefined
   upcoming.value = []
   upcomingReady.value = false
+  upcomingCursor = null
+  upcomingHasMore.value = upcomingPaging.value = upcomingMoreFailed.value = false
+  upcomingRefreshQueued = false
+  if (upcomingScroll.value) upcomingScroll.value.scrollTop = 0
   upcomingLoading.value = false
   upcomingFailed.value = false
 }
 
-async function loadUpcoming(): Promise<void> {
-  if (!mounted || !diaryUnlocked.value || auth.state.value !== 'authenticated' || upcomingRequest) return
-  window.clearTimeout(upcomingTimer)
-  const active = new AbortController()
+async function loadUpcoming(mode: 'refresh' | 'more' = 'refresh'): Promise<void> {
+  if (!mounted || !diaryUnlocked.value || auth.state.value !== 'authenticated') return
+  if (upcomingRequest) {
+    if (mode === 'refresh' && upcomingPaging.value) upcomingRefreshQueued = true
+    return
+  }
+  const cursor = upcomingCursor
+  const more = mode === 'more'
+  if (more && (!upcomingHasMore.value || !cursor)) return
+  const active = upcomingRequest = new AbortController()
   const epoch = diary?.session.epoch.value
-  upcomingRequest = active
+  upcomingPaging.value = more
   upcomingLoading.value = true
   upcomingFailed.value = false
+  if (more) upcomingMoreFailed.value = false
   const current = () => mounted && upcomingRequest === active && !active.signal.aborted
     && auth.state.value === 'authenticated' && diaryUnlocked.value && diary?.session.epoch.value === epoch
+  let reset = false
   try {
-    const result = await diaryLifeApi.homeUpcoming(active.signal)
-    if (current()) {
-      upcomingToday.value = result.today
-      upcoming.value = result.items
-      upcomingReady.value = true
-      if (Number.isFinite(result.refreshAfterMs) && result.refreshAfterMs > 0) {
-        upcomingTimer = window.setTimeout(refreshUpcomingWhenVisible, result.refreshAfterMs)
-      }
+    let result
+    try {
+      result = await diaryLifeApi.homeUpcoming(active.signal, cursor ?? undefined, !more)
+    } catch (error) {
+      if (!current() || !(error instanceof DiaryLifeApiError) || error.code !== 'home-upcoming-changed') throw error
+      // Retry exactly once, without the old cursor. Never append to a stale list.
+      reset = true
+      result = await diaryLifeApi.homeUpcoming(active.signal)
     }
+    if (!current()) return
+    if (!cursor || reset) {
+      if (upcomingToday.value !== result.today && upcomingScroll.value) upcomingScroll.value.scrollTop = 0
+      upcoming.value = result.items
+    } else if (more) {
+      upcoming.value = [...upcoming.value, ...result.items]
+    }
+    upcomingMoreFailed.value = false
+    upcomingToday.value = result.today
+    upcomingCursor = result.cursor
+    upcomingHasMore.value = result.hasMore
+    upcomingReady.value = true
+    window.clearTimeout(upcomingTimer)
+    upcomingTimer = window.setTimeout(refreshUpcomingWhenVisible, result.refreshAfterMs)
   } catch (error) {
-    if (current()) {
+    if (!current()) return
+    if (error instanceof DiaryLifeApiError && error.status === 423) clearDiary()
+    else if (more && !reset) upcomingMoreFailed.value = true
+    else if (!upcoming.value.length || reset) {
       upcoming.value = []
-      upcomingReady.value = false
-      upcomingFailed.value = !(error instanceof DiaryLifeApiError) || error.status !== 423
+      upcomingCursor = null
+      upcomingHasMore.value = upcomingReady.value = false
+      upcomingFailed.value = true
     }
   } finally {
     if (current()) {
       upcomingRequest = undefined
-      upcomingLoading.value = false
+      upcomingPaging.value = upcomingLoading.value = false
+      if (upcomingRefreshQueued) {
+        upcomingRefreshQueued = false
+        refreshUpcomingWhenVisible()
+      }
     }
   }
 }
@@ -194,8 +234,21 @@ function openActivityDate(date: string): void {
           <h2 id="home-upcoming-title">
             {{ t('home.upcoming') }}<small v-if="locale === 'zh'" aria-hidden="true">UPCOMING</small>
           </h2>
+          <NTooltip v-if="diaryUnlocked && upcomingHasMore">
+            <template #trigger>
+              <NButton class="home-upcoming-more" text size="small" :loading="upcomingPaging"
+                :aria-disabled="upcomingLoading" :aria-label="t('home.upcoming_more')"
+                aria-controls="home-upcoming-list" @click="loadUpcoming('more')">
+                <template #icon><NIcon :component="PlaylistAdd" aria-hidden="true" /></template>
+              </NButton>
+            </template>
+            {{ t(upcomingMoreFailed ? 'home.upcoming_more_failed' : 'home.upcoming_more') }}
+          </NTooltip>
         </header>
-        <ul v-if="diaryUnlocked && upcoming.length" class="home-overview-list">
+        <span v-if="diaryUnlocked && upcomingMoreFailed" class="sr-only" role="alert">{{ t('home.upcoming_more_failed') }}</span>
+        <ul v-if="diaryUnlocked && upcoming.length" id="home-upcoming-list" ref="upcomingScroll"
+          class="home-overview-list home-upcoming-scroll" :tabindex="upcoming.length > 5 ? 0 : undefined"
+          :aria-busy="upcomingPaging" aria-labelledby="home-upcoming-title">
           <li v-for="item in upcoming" :key="`${item.kind}:${item.id}:${item.occurrenceDate ?? ''}`">
             <button class="home-overview-row" type="button" @click="openUpcoming(item)">
               <span class="home-overview-icon" aria-hidden="true">
@@ -215,7 +268,7 @@ function openActivityDate(date: string): void {
         <p v-else-if="diaryUnlocked && upcomingLoading" class="home-state" role="status">{{ t('home.upcoming_loading') }}</p>
         <div v-else-if="diaryUnlocked && upcomingFailed" class="home-state home-upcoming-error">
           <span role="alert">{{ t('home.upcoming_failed') }}</span>
-          <NButton text size="small" @click="loadUpcoming">{{ t('home.retry') }}</NButton>
+          <NButton text size="small" @click="loadUpcoming()">{{ t('home.retry') }}</NButton>
         </div>
         <p v-else-if="diaryUnlocked && upcomingReady" class="home-state">{{ t('home.upcoming_empty') }}</p>
       </section>
@@ -266,6 +319,7 @@ function openActivityDate(date: string): void {
   justify-content: space-between;
   gap: 12px;
 }
+.home-overview { --home-overview-row-size: 32px; }
 .home-overview-list { margin: 0; padding: 0; list-style: none; }
 .home-overview-row {
   display: flex;
@@ -273,7 +327,7 @@ function openActivityDate(date: string): void {
   gap: 10px;
   width: 100%;
   box-sizing: border-box;
-  min-height: 32px;
+  min-height: var(--home-overview-row-size);
   padding: 5px 4px;
   border: 0;
   border-radius: 5px;
@@ -290,6 +344,11 @@ function openActivityDate(date: string): void {
 .home-overview-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-overview-row time { flex: none; color: var(--text-muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
 .home-upcoming-when { display: inline-flex; flex: none; gap: 10px; align-items: baseline; color: var(--text-muted); font-size: .75rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Keep the existing five-row footprint. Only the list is scrollable. */
+.home-upcoming-scroll { max-block-size: calc(5 * var(--home-overview-row-size)); overflow: auto; scrollbar-width: none; }
+.home-upcoming-scroll::-webkit-scrollbar { display: none; }
+.home-upcoming-scroll:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.home-upcoming-more { inline-size: 28px; block-size: 28px; color: var(--text-muted); }
 .home-upcoming-error { display: flex; align-items: center; gap: 8px; }
 .home-state { margin: 0; padding: 6px 4px; color: var(--text-muted); font-size: .81rem; }
 </style>
