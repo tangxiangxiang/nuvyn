@@ -217,7 +217,8 @@ onBeforeUnmount(() => {
     </section>
   </div>
   <NModal :show="!!details" preset="card" :title="heading" :aria-label="heading"
-    :style="{ width: 'min(540px, calc(100vw - 24px))' }" @update:show="show => !show && (details = null)">
+    :style="{ width: 'min(540px, calc(100vw - 24px))', height: 'min(640px, calc(100dvh - 32px))' }"
+    :content-style="{ display: 'flex', flexDirection: 'column', minHeight: '0' }" @update:show="show => !show && (details = null)">
     <HomeBudgetExpenseDetails v-if="details && data" :key="data.snapshot + ':' + (details.category?.categoryId ?? '')"
       :cycle="data.budget.cycle" :snapshot="data.snapshot" :category-id="details.category?.categoryId" @stale="recoverDetails" @ready="detailRecoveryUsed = false" @retry="detailRecoveryUsed = false" />
   </NModal>

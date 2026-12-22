@@ -62,6 +62,10 @@ export type LedgerBudgetExpenseOverview = {
 export type LedgerBudgetExpensesPage = {
   budget: LedgerBudget
   rows: LedgerBudgetExpense[]
+  /** Net spend for the entire selected cycle/category, independent of the page. */
+  totalMinor: number
+  /** Complete same-filter daily net spend, including transactions on later pages. */
+  days: Array<{ date: string; amountMinor: number }>
   snapshot: string
   nextCursor: string | null
 }

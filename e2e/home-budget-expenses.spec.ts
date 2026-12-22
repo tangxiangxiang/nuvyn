@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Temporal } from '@js-temporal/polyfill'
+import { formatLedgerMoney } from '../src/features/ledger/money'
 import { expect, test as baseTest } from './fixtures/auth'
 import { createPeriodExpense, ensureLedgerDashboardFixtures, ensurePeriodNavigationFixtures, getAccounts } from './helpers/ledger-live'
 
@@ -18,11 +19,13 @@ const test = baseTest.extend<{
     const { cycle, currentDefaultMinor } = await response.json()
     const categories = await (await request.get('/api/ledger/categories?kind=expense')).json() as Array<{ id: string; name: string; archivedAt: number | null }>
     const dining = categories.find(row => row.name === '餐饮') ?? categories.find(row => row.id === categoryId)!
-    const instant = Temporal.PlainDate.from(cycle.start).toZonedDateTime({ timeZone: timezone, plainTime: '00:00' }).epochMilliseconds
+    const date = Temporal.PlainDate.from(cycle.start)
+    const instant = date.toZonedDateTime({ timeZone: timezone, plainTime: '00:00' }).epochMilliseconds
+    const secondDay = date.add({ days: 1 }).toZonedDateTime({ timeZone: timezone, plainTime: '00:00' }).epochMilliseconds
     const create = async (name: string, index: number, id = dining.id) => {
       await createPeriodExpense(request, {
         accountId: account.id, categoryId: id, amountMinor: 500 + (index % 17) * 100,
-        occurredAt: instant + index * 1000, payee: `构成验收 ${name}`, key: randomUUID(),
+        occurredAt: (index >= 35 && index < 60 ? secondDay : instant) + index * 1000, payee: `构成验收 ${name}`, key: randomUUID(),
       })
     }
     const save = async (amountMinor: number | null) => {
@@ -99,6 +102,15 @@ test('Home shows the composition before fetching any transactions, and opens the
   await expect(dialog.locator('time').nth(0)).toHaveAttribute('datetime', cycle.start)
   await expect(dialog.locator('time').nth(1)).toHaveAttribute('datetime', cycle.end)
   await expect(dialog.getByText('构成验收 其他 12', { exact: true })).toBeVisible()
+  const detail = await all[0].json()
+  await expect(dialog.getByTestId('budget-expense-detail-total')).toHaveText(formatLedgerMoney(detail.totalMinor, detail.budget.currency))
+  expect(detail.totalMinor).toBe(detail.budget.spentMinor)
+  await expect(dialog.locator('.expense-day')).toHaveCount(2)
+  for (const item of detail.days) {
+    await expect(dialog.locator(`[data-expense-date="${item.date}"] .expense-day-total`)).toHaveText(formatLedgerMoney(item.amountMinor, detail.budget.currency))
+  }
+  await expect(dialog.locator('.expense-row time')).toHaveCount(0)
+  await expect(dialog.locator('.expense-icon').first()).toHaveCSS('width', '32px')
   if (output) await page.screenshot({ path: `${output}/expense-details-all.png` })
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
@@ -125,10 +137,47 @@ test('Category details request the stable category ID and paginate without inclu
   const detailList = dialog.locator('.expenses-scroll')
   await expect(detailList.getByRole('listitem')).toHaveCount(25)
   await expect(dialog.getByText(/构成验收 其他/)).toHaveCount(0)
+  const detail = await filtered[0].json()
+  const total = dialog.getByTestId('budget-expense-detail-total')
+  const subtotal = dialog.locator('.expense-day-total')
+  await expect(total).toHaveText(formatLedgerMoney(detail.totalMinor, detail.budget.currency))
+  await expect(subtotal).toHaveText(formatLedgerMoney(detail.totalMinor, detail.budget.currency))
+  await page.mouse.move(0, 0)
+  await expect(subtotal).toHaveCSS('opacity', '0')
+  const subtotalBox = (await subtotal.boundingBox())!
+  await dialog.locator('.expense-day-heading').hover()
+  await expect(subtotal).toHaveCSS('opacity', '1')
+  expect(await subtotal.boundingBox()).toEqual(subtotalBox)
+  await page.mouse.move(0, 0)
+  await expect(subtotal).toHaveCSS('opacity', '0')
+  await detailList.getByRole('link').first().focus()
+  await expect(subtotal).toHaveCSS('opacity', '1')
+  await detailList.focus()
+  await expect(subtotal).toHaveCSS('opacity', '0')
+  expect(detail.rows.reduce((sum: number, row: { expenseMinor: number }) => sum + row.expenseMinor, 0)).toBeLessThan(detail.totalMinor)
+  await expect(detailList).toHaveCSS('mask-image', /linear-gradient/)
+  await expect(detailList).toHaveCSS('scrollbar-width', 'none')
+  const modalHeight = (await dialog.boundingBox())!.height
+  const summaryY = (await total.boundingBox())!.y
   if (output) await page.screenshot({ path: `${output}/expense-details-category.png` })
   await detailList.evaluate(el => { el.scrollTop = el.scrollHeight })
   await expect(detailList.getByRole('listitem')).toHaveCount(29)
+  await expect(dialog.locator('.expense-day')).toHaveCount(1)
+  await expect(subtotal).toHaveText(formatLedgerMoney(detail.totalMinor, detail.budget.currency))
   await expect(dialog.getByText('构成验收 餐饮 1', { exact: true })).toHaveCount(1)
+  expect((await dialog.boundingBox())!.height).toBeCloseTo(modalHeight)
+  expect((await total.boundingBox())!.y).toBeCloseTo(summaryY)
+  await detailList.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await expect(detailList).toHaveCSS('mask-image', 'none')
+  expect(await detailList.getByRole('listitem').last().evaluate(el => el.closest('.expenses-scroll')!.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(7)
+  await page.setViewportSize({ width: 1280, height: 600 })
+  expect((await dialog.boundingBox())!.y + (await dialog.boundingBox())!.height).toBeLessThanOrEqual(600)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
+  await categoryRow.click()
+  await expect(dialog.getByTestId('budget-expense-detail-total')).toHaveText(formatLedgerMoney(detail.totalMinor, detail.budget.currency))
+  if (output) await page.screenshot({ path: `${output}/expense-details-category-dark.png` })
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
 })

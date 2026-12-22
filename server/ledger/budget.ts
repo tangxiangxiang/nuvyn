@@ -175,10 +175,21 @@ export function createLedgerBudgetService(db: Database, now = globalThis.Date.no
       throw new LedgerError('ledger-budget-cycle-changed', 409, 'Budget expense records have changed.')
     }
     const next = offset + size
-    const rows = expenses.slice(offset, next).map(({ occurredAt, ...row }) => ({
-      ...row, date: ledgerLocalDateForInstant(occurredAt, timezone),
-    }))
-    return { budget, rows, snapshot: key, nextCursor: next < expenses.length ? `${cursorKey}:${next}` : null }
+    const days = new Map<string, number>()
+    const rows: LedgerBudgetExpense[] = []
+    let totalMinor = 0
+    // Aggregate the full filtered projection before slicing. It already folds
+    // signed fees/credits into their original transaction and retains order.
+    for (const [index, { occurredAt, ...row }] of expenses.entries()) {
+      const date = ledgerLocalDateForInstant(occurredAt, timezone)
+      totalMinor = checkedAddMinor(totalMinor, row.expenseMinor)
+      days.set(date, checkedAddMinor(days.get(date) ?? 0, row.expenseMinor))
+      if (index >= offset && index < next) rows.push({ ...row, date })
+    }
+    return {
+      budget, rows, totalMinor, days: [...days].map(([date, amountMinor]) => ({ date, amountMinor })),
+      snapshot: key, nextCursor: next < expenses.length ? `${cursorKey}:${next}` : null,
+    }
   }
 
   function plan(today: Date, startDay: number) {

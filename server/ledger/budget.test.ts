@@ -247,7 +247,7 @@ describe('budget cycles', () => {
     const expense = (index: number, occurredAt: number) => create({
       type: 'expense', accountId, categoryId, amountMinor: 100, occurredAt,
     }, `expense-${index}`)
-    const expenses = Array.from({ length: 27 }, (_, i) => expense(i, now - i * 1000))
+    const expenses = Array.from({ length: 27 }, (_, i) => expense(i, now - i * 1000 - (i === 26 ? 86400000 : 0)))
     expense(90, Date.parse('2026-12-31T15:59:59Z'))
     expense(91, Date.parse('2027-01-14T16:00:00Z'))
     ledger.excludeTransactionFromStatistics(expenses[0].id)
@@ -257,9 +257,15 @@ describe('budget cycles', () => {
       cycle: { start: '2027-01-01', end: '2027-01-14' }, budgetMinor: null, spentMinor: 2960,
     })
     expect(first.rows).toHaveLength(25)
+    expect(first.totalMinor).toBe(2960)
+    expect(first.days).toEqual([{ date: '2027-01-07', amountMinor: 2860 }, { date: '2027-01-06', amountMinor: 100 }])
+    // The first page ends mid-day; neither subtotal is a sum of visible rows.
+    expect(first.rows.every(row => row.date === '2027-01-07')).toBe(true)
     expect(first.nextCursor).not.toBeNull()
     const last = service.readCurrentExpenses(first.nextCursor!)!
     expect(last.nextCursor).toBeNull()
+    expect(last.totalMinor).toBe(first.totalMinor)
+    expect(last.days).toEqual(first.days)
     const all = [...first.rows, ...last.rows]
     expect(all).toHaveLength(29)
     expect(new Set(all.map(row => row.id)).size).toBe(29)
@@ -277,6 +283,8 @@ describe('budget cycles', () => {
     expect(overview.categories.map(({ categoryId, amountMinor }) => [categoryId, amountMinor]))
       .toEqual([[categoryId, 2600], [interestCategory.id, 300], [feeCategory.id, 60]])
     const selected = service.readCurrentExpenses(undefined, undefined, interestCategory.id, overview.snapshot)!
+    expect(selected.totalMinor).toBe(300)
+    expect(selected.days).toEqual([{ date: '2027-01-07', amountMinor: 300 }])
     expect(new Map(selected.rows.map(row => [row.id, row.expenseMinor])))
       .toEqual(new Map([[interest.id, 500], [rebate.id, -200]]))
     expect(service.readCurrentExpenses(undefined, undefined, feeCategory.id, overview.snapshot)?.rows.map(row => row.id))
@@ -285,6 +293,9 @@ describe('budget cycles', () => {
       .toThrow('Budget expense records have changed')
     const categoryPage = service.readCurrentExpenses(undefined, undefined, categoryId, overview.snapshot)!
     const categoryLast = service.readCurrentExpenses(categoryPage.nextCursor!, undefined, categoryId, overview.snapshot)!
+    expect(categoryPage.totalMinor).toBe(2600)
+    expect(categoryPage.days).toEqual([{ date: '2027-01-07', amountMinor: 2500 }, { date: '2027-01-06', amountMinor: 100 }])
+    expect(categoryLast.days).toEqual(categoryPage.days)
     expect(new Set([...categoryPage.rows, ...categoryLast.rows].map(row => row.id)).size).toBe(26)
 
     const period = ledgerBudgetExpenseRange(first.budget.cycle.start, first.budget.cycle.end, 'Asia/Shanghai')
@@ -313,6 +324,9 @@ describe('budget cycles', () => {
       .toThrow('Budget expense records have changed')
     expect(service.readCurrentExpenseOverview()!.categories.at(-1))
       .toMatchObject({ categoryId: interestCategory.id, amountMinor: -200 })
+    const negative = service.readCurrentExpenses(undefined, undefined, interestCategory.id)!
+    expect(negative.totalMinor).toBe(-200)
+    expect(negative.days).toEqual([{ date: '2027-01-07', amountMinor: -200 }])
     now = Date.parse('2027-01-14T16:00:00Z')
     expect(service.readCurrentExpenses()!.budget.cycle).toEqual({ start: '2027-01-15', end: '2027-02-14' })
     expect(service.readCurrentExpenses()!.rows).toHaveLength(1)
