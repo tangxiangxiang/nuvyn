@@ -46,6 +46,33 @@ afterEach(async () => {
 })
 
 describe('Minimal Projects', () => {
+  it('returns only the first three pinned projects and counts only live public targets', async () => {
+    db.prepare('UPDATE projects SET pinned=1, updated_at=10 WHERE id=?').run(id)
+    const insert = db.prepare('INSERT INTO projects VALUES (?,?,?,?,?,?)')
+    const extra = Array.from({ length: 4 }, () => randomUUID())
+    extra.forEach((key, index) => insert.run(key, 'Other ' + index, '', Number(index !== 0), 1, index))
+    const board = randomUUID()
+    const note = randomUUID()
+    db.prepare('INSERT INTO boards(id,title,created_at,updated_at) VALUES(?,?,1,1)').run(board, 'Public board')
+    await writeFile(path.join(vault, 'inbox/linked.md'), '# Note')
+    saveDocumentMetadata(db, { id: note, path: 'inbox/linked', title: 'Public note' })
+    for (let i = 0; i < 2; i++) {
+      expect((await call('PUT', ref('note', note))).status).toBe(204)
+      expect((await call('PUT', ref('board', board))).status).toBe(204)
+    }
+    const summary = async () => (await (await call('GET', '/api/projects/home')).json()).projects
+    expect(await summary()).toEqual([
+      { id, name: 'Trip', description: 'Planning notes', pinned: true, counts: { note: 1, board: 1 } },
+      { id: extra[3], name: 'Other 3', description: '', pinned: true, counts: { note: 0, board: 0 } },
+      { id: extra[2], name: 'Other 2', description: '', pinned: true, counts: { note: 0, board: 0 } },
+    ])
+    await rm(path.join(vault, 'inbox/linked.md'))
+    db.prepare('UPDATE boards SET deleted_at=2 WHERE id=?').run(board)
+    expect((await summary())[0].counts).toEqual({ note: 0, board: 0 })
+    expect(db.prepare('SELECT count(*) FROM projects WHERE pinned=1').pluck().get()).toBe(4)
+    expect(db.prepare('SELECT count(*) FROM project_references').pluck().get()).toBe(2)
+  })
+
   it('upgrades v78 in-place without modifying the historical fingerprint or data', () => {
     const old = new Database(':memory:')
     try {
@@ -136,6 +163,7 @@ describe('Minimal Projects', () => {
     for (const [kind, target] of [['event', event], ['todo', task], ['todo-series', series]]) {
       expect((await call('PUT', ref(kind!, target!), undefined, capability)).status).toBe(204)
     }
+    expect((await call('PATCH', project, { name: 'Trip', pinned: true })).status).toBe(200)
     expect((await call('POST', '/api/diary/life/tasks/' + task + '/complete', { expectedVersion: 1 }, capability)).status).toBe(200)
     expect((await call('POST', '/api/diary/life/task-series/' + series + '/occurrences/' + date + '/complete', { expectedVersion: 0 }, capability)).status).toBe(200)
     expect(await references()).toEqual([])
@@ -146,8 +174,14 @@ describe('Minimal Projects', () => {
       { kind: 'todo', id: task, title: 'Private todo', completed: true, date, updatedAt: expect.any(Number) },
       { kind: 'todo-series', id: series, title: 'Private series', updatedAt: expect.any(Number) },
     ]))
+    const homeDiary = '/api/projects/home/diary'
+    const homePublic = await (await call('GET', '/api/projects/home', undefined, capability)).json()
+    expect(homePublic.projects[0].counts).toEqual({ note: 0, board: 0 })
+    const homePrivate = await call('GET', homeDiary, undefined, capability)
+    expect(homePrivate.headers.get('cache-control')).toBe('no-store')
+    expect(await homePrivate.json()).toEqual({ counts: [{ projectId: id, count: 3 }] })
     for (const [method, endpoint] of [
-      ['GET', project + '/diary'], ['GET', '/api/projects/' + randomUUID() + '/diary'],
+      ['GET', project + '/diary'], ['GET', '/api/projects/' + randomUUID() + '/diary'], ['GET', homeDiary],
       ['PUT', ref('event', event)], ['PUT', ref('event', randomUUID())],
       ['DELETE', ref('event', event)], ['DELETE', ref('event', randomUUID())],
     ]) {
@@ -162,6 +196,7 @@ describe('Minimal Projects', () => {
     const stale = await call('GET', project + '/diary', undefined, capability)
     expect(stale.status).toBe(423)
     expect(await stale.json()).toEqual({ code: 'diary-locked' })
+    expect((await call('GET', homeDiary, undefined, capability)).status).toBe(423)
     expect(db.prepare('SELECT count(*) FROM project_references').pluck().get()).toBe(2)
     expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
   })

@@ -15,6 +15,9 @@ export function isPrivateProjectReference(kind: ProjectReferenceKind): boolean {
   return kind === 'todo' || kind === 'todo-series' || kind === 'event'
 }
 export type Project = { id: string; name: string; description: string; pinned: boolean }
+export const HOME_PROJECT_LIMIT = 3
+export type HomeProject = Project & { counts: { note: number; board: number } }
+export type HomeProjectScheduleCount = { projectId: string; count: number }
 export type ProjectReferenceKey = { kind: ProjectReferenceKind; id: string }
 export type ProjectReference = ProjectReferenceKey & {
   title: string

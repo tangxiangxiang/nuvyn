@@ -4,8 +4,9 @@ import type { Database } from 'better-sqlite3'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import {
-  PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX, isPrivateProjectReference, isProjectReferenceKind, isProjectResourceId,
-  type Project, type ProjectReference, type ProjectReferenceKey,
+  HOME_PROJECT_LIMIT, PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX,
+  isPrivateProjectReference, isProjectReferenceKind, isProjectResourceId,
+  type HomeProject, type HomeProjectScheduleCount, type Project, type ProjectReference, type ProjectReferenceKey,
 } from '../../shared/projects.js'
 import { SqliteBoardRepository } from '../board/repository.js'
 import { withDiaryBodyOperation } from '../diaryAccess/guard.js'
@@ -13,7 +14,7 @@ import { DiaryAccessServiceError, type DiaryBodyOperation } from '../diaryAccess
 import { diaryLifeStore } from '../diaryLife.js'
 import { diaryTaskStore } from '../diaryTasks.js'
 import { isIntegrityNotePath } from '../knowledgeIntegrity.js'
-import { isPendingNoteImportPath } from '../noteImportJournalRead.js'
+import { isPendingNoteImportPath, pendingNoteImportFence } from '../noteImportJournalRead.js'
 import { CONTENT_DIR, resolveSafeRelativePath } from '../paths.js'
 import { metadataDb } from './shared.js'
 
@@ -126,6 +127,60 @@ routes.get('/', c => {
   const rows = metadataDb().prepare('SELECT id, name, description, pinned FROM projects ORDER BY pinned DESC, updated_at DESC, id').all() as ProjectRow[]
   return c.json({ projects: rows.map(projectFromRow) })
 })
+
+const homeProjectIds = 'SELECT id FROM projects WHERE pinned = 1 ORDER BY updated_at DESC, id LIMIT ?'
+
+routes.get('/home', async c => {
+  const db = metadataDb()
+  const signal = c.req.raw.signal
+  const projects = db.prepare(`SELECT id, name, description, pinned FROM projects
+    WHERE pinned = 1 ORDER BY updated_at DESC, id LIMIT ?`).all(HOME_PROJECT_LIMIT) as ProjectRow[]
+  if (!projects.length) return c.json({ projects: [] as HomeProject[] })
+  const ids = projects.map(project => project.id)
+  const scope = ids.map(() => '?').join(',')
+  const notes = db.prepare(`SELECT r.project_id AS projectId, r.target_id AS targetId, d.path FROM project_references r
+    JOIN documents d ON d.id = r.target_id
+    WHERE r.kind = 'note' AND r.project_id IN (${scope})`)
+  const candidates = notes.all(...ids) as { projectId: string; targetId: string; path: string }[]
+  const originalPaths = new Map(candidates.map(row => [row.targetId, row.path]))
+  const pending = pendingNoteImportFence(db)
+  const paths = [...new Set(candidates.map(row => row.path))]
+    .filter(path => isIntegrityNotePath(path) && !pending(path))
+  const present = new Set<string>()
+  // Only filesystem metadata is needed for Notes; verify each distinct path once.
+  for (let i = 0; i < paths.length; i += 16) {
+    await Promise.all(paths.slice(i, i + 16).map(async path => {
+      signal.throwIfAborted()
+      if (await notePresent(path, signal)) present.add(path)
+    }))
+  }
+  signal.throwIfAborted()
+  const activeFence = pendingNoteImportFence(db)
+  const totals = new Map(ids.map(id => [id, { note: 0, board: 0 }]))
+  for (const row of notes.all(...ids) as typeof candidates) {
+    if (originalPaths.get(row.targetId) === row.path && present.has(row.path) && !activeFence(row.path)) {
+      totals.get(row.projectId)!.note++
+    }
+  }
+  const boards = db.prepare(`SELECT r.project_id AS projectId, COUNT(*) AS count FROM project_references r
+    JOIN boards b ON b.id = r.target_id AND b.deleted_at IS NULL
+    WHERE r.kind = 'board' AND r.project_id IN (${scope}) GROUP BY r.project_id`).all(...ids) as { projectId: string; count: number }[]
+  for (const row of boards) totals.get(row.projectId)!.board = row.count
+  const summary: HomeProject[] = projects.map(row => ({ ...projectFromRow(row), counts: totals.get(row.id)! }))
+  return c.json({ projects: summary })
+})
+
+routes.get('/home/diary', c => guardedPrivate(c, (db, owner, op) => {
+  op.assertCurrent()
+  const counts = db.prepare(`SELECT r.project_id AS projectId, COUNT(*) AS count FROM project_references r
+    WHERE r.project_id IN (${homeProjectIds}) AND (
+      (r.kind = 'event' AND EXISTS (SELECT 1 FROM diary_events WHERE owner_user_id = @owner AND id = r.target_id))
+      OR (r.kind = 'todo' AND EXISTS (SELECT 1 FROM diary_tasks WHERE owner_user_id = @owner AND id = r.target_id))
+      OR (r.kind = 'todo-series' AND EXISTS (SELECT 1 FROM diary_task_series WHERE owner_user_id = @owner AND id = r.target_id))
+    ) GROUP BY r.project_id`).all(HOME_PROJECT_LIMIT, { owner }) as HomeProjectScheduleCount[]
+  return c.json({ counts })
+}))
+
 routes.post('/', async c => {
   const input = fields(await c.req.json().catch(() => null))
   if (!input) return c.json({ code: 'invalid-project' }, 400)

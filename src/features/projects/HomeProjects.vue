@@ -1,23 +1,85 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { NButton, NIcon, NTooltip } from 'naive-ui'
-import { ArrowUpRight, Folder, Plus } from '@vicons/tabler'
+import { ArrowUpRight, Calendar, FileText, LayoutGrid, Plus } from '@vicons/tabler'
 import { RouterLink } from 'vue-router'
-import type { Project } from '../../../shared/projects'
+import type { HomeProject } from '../../../shared/projects'
+import { DiaryAccessContextKey } from '../../composables/diary/diaryAccessContext'
+import { subscribeDiaryTeardown } from '../../composables/diary/useDiaryAccessSession'
+import { useAuth } from '../../composables/useAuth'
 import { useI18n } from '../../composables/useI18n'
 import { projectsApi } from './api'
 
 const { t, locale } = useI18n()
-const projects = shallowRef<Project[]>([])
-const pinned = computed(() => projects.value.filter(project => project.pinned))
-const request = new AbortController()
-onMounted(async () => {
+const auth = useAuth()
+const diary = inject(DiaryAccessContextKey)
+const unlocked = computed(() => diary?.session.isUnlocked.value === true)
+const projectIcons = [
+  { kind: 'note', label: 'projects.note', icon: FileText },
+  { kind: 'schedule', label: 'projects.schedule', icon: Calendar },
+  { kind: 'board', label: 'projects.board', icon: LayoutGrid },
+] as const
+const pinned = shallowRef<HomeProject[]>([])
+const schedule = shallowRef(new Map<string, number>())
+const counter = computed(() => new Intl.NumberFormat(locale.value === 'zh' ? 'zh-CN' : 'en', { notation: 'compact' }))
+let publicRequest: AbortController | undefined
+let privateRequest: AbortController | undefined
+
+function clearSchedule() {
+  privateRequest?.abort()
+  privateRequest = undefined
+  schedule.value = new Map()
+}
+
+async function loadSchedule() {
+  clearSchedule()
+  if (!pinned.value.length || !unlocked.value || auth.state.value !== 'authenticated') return
+  const epoch = diary?.session.epoch.value
+  const request = new AbortController()
+  privateRequest = request
   try {
-    const result = await projectsApi.list(request.signal)
-    if (!request.signal.aborted) projects.value = result.projects
-  } catch { /* All Projects remains available for retry. */ }
+    const { counts } = await projectsApi.homeSchedule(request.signal)
+    if (!request.signal.aborted && unlocked.value && diary?.session.epoch.value === epoch
+      && auth.state.value === 'authenticated') {
+      schedule.value = new Map(counts.map(row => [row.projectId, row.count]))
+    }
+  } catch { /* A failed or locked request must not display schedule counts. */ }
+}
+
+async function loadProjects() {
+  publicRequest?.abort()
+  clearSchedule()
+  pinned.value = []
+  if (auth.state.value !== 'authenticated') return
+  const request = new AbortController()
+  publicRequest = request
+  try {
+    const result = await projectsApi.home(request.signal)
+    if (!request.signal.aborted) {
+      pinned.value = result.projects
+      void loadSchedule()
+    }
+  } catch { /* All Projects remains available. */ }
+}
+
+function resources(project: HomeProject) {
+  return projectIcons.flatMap(resource => {
+    const count = resource.kind === 'schedule'
+      ? (unlocked.value ? schedule.value.get(project.id) ?? 0 : 0)
+      : project.counts[resource.kind]
+    return count > 0 ? [{ ...resource, count }] : []
+  })
+}
+
+const stopDiaryTeardown = subscribeDiaryTeardown(clearSchedule)
+watch([unlocked, () => diary?.session.epoch.value], () => void loadSchedule())
+watch(() => auth.state.value, () => void loadProjects(), { flush: 'sync' })
+onMounted(loadProjects)
+onBeforeUnmount(() => {
+  publicRequest?.abort()
+  clearSchedule()
+  stopDiaryTeardown()
 })
-onBeforeUnmount(() => request.abort())
 </script>
 
 <template>
@@ -52,11 +114,14 @@ onBeforeUnmount(() => request.abort())
     <ul v-if="pinned.length" class="home-project-cards">
       <li v-for="project in pinned" :key="project.id">
         <RouterLink :to="{ name: 'project-detail', params: { projectId: project.id } }" :aria-label="project.name">
-          <NIcon :component="Folder" :size="19" aria-hidden="true" />
-          <span class="home-project-text">
-            <strong>{{ project.name }}</strong>
-            <small v-if="project.description">{{ project.description }}</small>
+          <strong class="home-project-name">{{ project.name }}</strong>
+          <span class="home-project-icons">
+            <span v-for="{ label, icon, count } in resources(project)" :key="label" class="home-project-icon" :title="`${t(label)}: ${count}`">
+              <NIcon :component="icon" :size="12" aria-hidden="true" />
+              <span>{{ count < 1000 ? count : counter.format(count) }}</span>
+            </span>
           </span>
+          <small v-if="project.description" class="home-project-description">{{ project.description }}</small>
         </RouterLink>
       </li>
     </ul>
@@ -65,34 +130,66 @@ onBeforeUnmount(() => request.abort())
 
 <style scoped>
 .home-projects:not(.home-panel) { padding-inline: 2px; }
+.home-projects { container-type: inline-size; }
 .home-projects:not(.home-panel) header { margin-bottom: 0; }
 .home-projects h2 { white-space: nowrap; }
+.home-projects .home-panel-heading h2 small {
+  display: block;
+  margin-inline-start: 0;
+  margin-block-start: 2px;
+  font-size: .75rem;
+  font-weight: 400;
+  letter-spacing: normal;
+}
 .home-project-actions { display: flex; gap: 8px; }
 .home-project-actions :deep(a) { min-width: 28px; min-height: 28px; justify-content: center; color: var(--text-muted); }
 .home-project-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .home-project-cards li { min-width: 0; }
+@container (width < 52.5rem) {
+  .home-project-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .home-project-cards li:nth-child(n + 3) { display: none; }
+}
+@container (width < 35rem) {
+  .home-project-cards { grid-template-columns: minmax(0, 1fr); }
+  .home-project-cards li:nth-child(n + 2) { display: none; }
+}
 .home-project-cards a {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto 1lh;
   align-items: center;
-  gap: 10px;
-  height: 46px;
-  padding: 5px 9px;
+  align-content: center;
+  gap: 4px 12px;
+  min-height: 74px;
+  padding: 10px 12px;
   box-sizing: border-box;
-  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
   color: var(--text-muted);
   text-decoration: none;
 }
 .home-project-cards a:hover { background: var(--home-hover); }
-.home-project-text { display: grid; min-width: 0; line-height: 1.45; }
-.home-project-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.home-project-text strong { color: var(--text-h); font-size: .87rem; font-weight: 650; }
-.home-project-text small { font-size: .75rem; }
+.home-project-name, .home-project-description {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-project-name { color: var(--text-h); font-size: 1rem; font-weight: 650; }
+.home-project-description { grid-column: 1 / -1; font-size: .8rem; }
+.home-project-icons { display: flex; gap: 8px; }
+.home-project-icon {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+}
 </style>
