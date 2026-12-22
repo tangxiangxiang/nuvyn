@@ -201,7 +201,7 @@ onBeforeUnmount(() => {
                   <span class="ledger-breakdown-name">{{ category.name }}</span>
                   <span v-if="category.percent !== null" class="ledger-breakdown-share">{{ category.percent }}%</span>
                 </span>
-                <strong class="ledger-breakdown-amount" :class="{ 'is-credit': category.amountMinor < 0 }">
+                <strong class="ledger-breakdown-amount">
                   {{ formatLedgerMoney(category.amountMinor, data.budget.currency, locale === 'zh' ? 'zh-CN' : 'en') }}
                 </strong>
                 <span class="ledger-breakdown-bar" aria-hidden="true">
@@ -243,8 +243,6 @@ onBeforeUnmount(() => {
 .composition-row { width: 100%; padding: 2px 4px; border: 0; border-radius: 5px; background: transparent; font-family: inherit; text-align: start; gap: 4px 12px; }
 .composition-row:hover { background: var(--home-hover); }
 .composition-row:focus-visible { outline-offset: -2px; }
-.composition-row .ledger-breakdown-amount { color: var(--ledger-expense); }
-.composition-row .ledger-breakdown-amount.is-credit { color: var(--ledger-income); }
 .expenses-error { align-self: start; display: flex; align-items: center; gap: 6px; }
 .state { align-self: start; margin: 0; padding: 6px 4px; color: var(--text-muted); font-size: .81rem; }
 </style>

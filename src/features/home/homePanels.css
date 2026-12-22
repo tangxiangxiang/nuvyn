@@ -8,8 +8,16 @@
   height: 0;
 }
 
+/* Let the navbar's actual box (including its border) take its share.
+   The shell grows with Home content when it no longer fits. */
+body.home-mode #app > .n-config-provider {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 100dvh;
+}
 main.container.full-width:has(> .home-page) {
-  min-height: calc(100dvh - var(--navbar-h));
+  flex: 1 0 auto;
+  inline-size: 100%;
   background: var(--bg-soft);
 }
 

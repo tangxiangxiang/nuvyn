@@ -1,0 +1,209 @@
+import { Temporal } from '@js-temporal/polyfill'
+import type { Page } from '@playwright/test'
+import type { HomeUpcomingItem } from '../shared/homeActivity'
+import type { LedgerBudgetExpenseOverview } from '../shared/ledgerBudget'
+import { expect, test as base } from './fixtures/auth'
+
+const resolutions = [[1280, 800], [1440, 900], [1920, 1080], [2560, 1440]] as const
+const zone = 'Asia/Shanghai'
+const test = base.extend<{ fixtures: { targetMonth: number } }>({
+  fixtures: [async ({ page, request, baseURL, locale }, use) => {
+    const access = await request.post('/api/diary/access/initialize', { headers: { Origin: baseURL! } })
+    expect(access.ok(), await access.text()).toBe(true)
+    await use(await dashboardFixtures(page, locale === 'zh-CN'))
+  }, { timeout: 60_000 }],
+})
+test.use({ timezoneId: zone, reducedMotion: 'reduce', viewport: { width: 1440, height: 900 } })
+
+async function dashboardFixtures(page: Page, chinese: boolean) {
+  const today = Temporal.Now.plainDateISO(zone)
+  const upcomingToday = today.with({ month: 12, day: 22 })
+  const date = (days: number) => upcomingToday.add({ days }).toString()
+  const title = (cn: string, en: string) => chinese ? cn : en
+  const schedule: HomeUpcomingItem[] = [
+    { kind: 'event', id: 'birthday', title: title('朋友生日', 'A friend’s birthday'), date: date(0), occurrenceDate: date(0), emoji: '🎂' },
+    { kind: 'task', id: 'notes', title: title('整理本周笔记和稍后要补充的参考资料', 'Organize this week’s notes and the reference material to review later'), date: date(1) },
+    { kind: 'event', id: 'walk', title: title('周末散步', 'Weekend walk'), date: date(10), occurrenceDate: date(10), emoji: '🎉' },
+    ...[100, 120, 145, 180, 205, 230].map((days, index): HomeUpcomingItem => ({
+      kind: 'task', id: `task-${index}`, title: title(`计划 ${index + 1}`, `Plan ${index + 1}`), date: date(days),
+    })),
+  ]
+  await page.route(/\/api\/diary\/life\/home-upcoming(?:\?|$)/, async route => {
+    const query = new URL(route.request().url()).searchParams
+    await route.fulfill({ json: {
+      today: date(0), refreshAfterMs: 60_000,
+      cursor: query.has('cursor') ? 'all' : 'first', hasMore: !query.has('cursor'),
+      items: query.has('check') ? [] : query.has('cursor') ? schedule.slice(5) : schedule.slice(0, 5),
+    } })
+  })
+  await page.route(/\/api\/diary\/life\/home-activity\/year\?/, route => route.fulfill({ json: {
+    today: today.toString(),
+    days: Array.from({ length: today.dayOfYear }, (_, index) => ({
+      date: today.with({ month: 1, day: 1 }).add({ days: index }).toString(),
+      diary: index % 5 === 0 ? 1 : 0, event: index % 11 === 0 ? 2 : 0,
+      task: index % 4 === 0 ? 3 : 0, income: index % 29 === 0 ? 1 : 0, expense: index % 7 === 0 ? 8 : index % 3 === 0 ? 2 : 0,
+    })),
+  } }))
+  await page.route('**/api/home/recent', route => route.fulfill({ json: { items: [
+    { kind: 'note', id: '10000000-0000-0000-0000-000000000001', title: title('首页设计笔记', 'Dashboard design notes'), openedAt: Date.now() - 60_000 },
+    { kind: 'board', id: '10000000-0000-0000-0000-000000000002', title: title('生活工作台草图', 'Personal workspace sketch'), openedAt: Date.now() - 86_400_000 },
+  ] } }))
+  await page.route('**/api/projects', route => route.fulfill({ json: { projects: [
+    { id: '10000000-0000-0000-0000-000000000003', name: 'Nuvyn', description: title('个人知识与生活工作台', 'Personal knowledge and life workspace'), pinned: true },
+  ] } }))
+  const categories = [
+    [title('人情往来', 'Gifts'), 54312], [title('餐饮', 'Dining'), 47786],
+    [title('日用', 'Household'), 13376], [title('服饰', 'Clothing'), 12125],
+    [title('交通', 'Transport'), 8275], [title('食品', 'Groceries'), 3813],
+    [title('退款抵扣', 'Refund credit'), -2264],
+  ].map(([name, amountMinor], index) => ({ categoryId: 'category-' + index, name: String(name), amountMinor: Number(amountMinor) }))
+  const spentMinor = categories.reduce((sum, row) => sum + row.amountMinor, 0)
+  const budgetMinor = 240000
+  const start = today.with({ day: 1 }).toString()
+  const overview: LedgerBudgetExpenseOverview = { snapshot: 'visual-fixture', categories, budget: {
+    cycle: { start, end: today.with({ day: today.daysInMonth }).toString() },
+    currentStart: start, previousStart: null, nextStart: null, startDay: 1, pending: null,
+    currency: 'CNY', source: 'default', budgetMinor, currentDefaultMinor: budgetMinor, spentMinor,
+    remainingMinor: budgetMinor - spentMinor, progress: spentMinor / budgetMinor,
+    usagePercent: (spentMinor / budgetMinor * 100).toFixed(2), daysRemaining: today.daysInMonth - today.day + 1,
+    dailyAllowanceMinor: 12000,
+  } }
+  await page.route('**/api/ledger/budgets/current/overview', route => route.fulfill({ json: overview }))
+  return { targetMonth: today.month }
+}
+
+function geometry(page: Page) {
+  return page.locator('.home-page').evaluate(home => {
+    const box = (selector: string) => home.querySelector(selector)!.getBoundingClientRect().toJSON() as { x: number; y: number; width: number; height: number }
+    const root = document.documentElement
+    const alignRight = (selector: string) => {
+      const edges = Array.from(home.querySelectorAll(selector), el => el.getBoundingClientRect().right)
+      return Math.max(...edges) - Math.min(...edges)
+    }
+    const scrollbars = ['#home-upcoming-list', '.composition-scroll'].map(selector =>
+      getComputedStyle(home.querySelector(selector)!).scrollbarWidth)
+    return {
+      upcoming: box('[aria-labelledby="home-upcoming-title"].home-panel'),
+      recent: box('[aria-labelledby="home-recent-title"].home-panel'),
+      budget: box('.budget-panel'), expenses: box('.expenses-panel'),
+      upcomingFirst: box('#home-upcoming-list li:first-child .home-overview-name'),
+      recentFirst: box('[aria-labelledby="home-recent-title"] li:first-child .home-overview-name'),
+      recentIcons: Array.from(home.querySelectorAll('[aria-labelledby="home-recent-title"] li svg'), el => el.getBoundingClientRect().width),
+      firstDateRight: home.querySelector('#home-upcoming-list time')!.getBoundingClientRect().right,
+      dateRightSpread: alignRight('#home-upcoming-list time'),
+      offsetRightSpread: alignRight('.home-upcoming-offset'),
+      rootScrollbar: getComputedStyle(root).scrollbarWidth,
+      pageOverflow: root.scrollHeight - root.clientHeight,
+      fullBleed: home.parentElement!.getBoundingClientRect().width === root.clientWidth,
+      contentHeight: home.getBoundingClientRect().height + document.querySelector('.navbar')!.getBoundingClientRect().height,
+      amountColor: getComputedStyle(home.querySelector('.composition-scroll .ledger-breakdown-amount')!).color,
+      expenseTitleColor: getComputedStyle(home.querySelector('#home-expenses-title')!).color,
+      expenseBarColor: getComputedStyle(home.querySelector('.composition-scroll .ledger-breakdown-bar-fill')!).backgroundColor,
+      scrollbars, overflow: root.scrollWidth > root.clientWidth,
+    }
+  })
+}
+
+for (const locale of ['zh-CN', 'en-US']) {
+  test.describe(locale, () => {
+    test.use({ locale, colorScheme: 'light' })
+    test('polished Home keeps dates, icons, amounts and scroll edges aligned', async ({ page, fixtures }) => {
+      const chinese = locale === 'zh-CN'
+      const { targetMonth } = fixtures
+      await page.goto('/')
+      const upcoming = page.locator('#home-upcoming-list')
+      const composition = page.locator('.composition-scroll')
+      await upcoming.waitFor()
+      await composition.waitFor()
+      await page.locator('[aria-labelledby="home-recent-title"] li:nth-child(2)').waitFor()
+      await expect(upcoming.getByRole('listitem')).toHaveCount(5)
+      const screenshots = process.env.NUVYN_HOME_POLISH_SCREENSHOTS
+
+      const month = page.locator(`[data-month="${String(targetMonth).padStart(2, '0')}"]`)
+      const first = page.locator(`.activity-cell[data-activity-date="${Temporal.Now.plainDateISO(zone).with({ day: 1 })}"]`)
+      expect(Math.abs((await month.boundingBox())!.x - (await first.boundingBox())!.x)).toBeLessThanOrEqual(1)
+      for (const [width, height] of resolutions) {
+        const theme = chinese === (width === 1440 || width === 2560) ? 'light' : 'dark'
+        await page.setViewportSize({ width, height })
+        const root = page.locator('html')
+        if (await root.getAttribute('data-theme') !== theme) await page.locator('.theme-toggle').click()
+        await expect(root).toHaveAttribute('data-theme', theme)
+        const g = await geometry(page)
+        for (const [left, right] of [[g.upcoming, g.recent], [g.budget, g.expenses]] as const) {
+          expect(left.width).toBeCloseTo(right.width)
+          expect(left.height).toBeCloseTo(right.height)
+          expect(left.y).toBeCloseTo(right.y)
+        }
+        expect(g.upcomingFirst.x - g.upcoming.x).toBeCloseTo(g.recentFirst.x - g.recent.x)
+        expect(g.upcomingFirst.y).toBeCloseTo(g.recentFirst.y)
+        expect(g.recentIcons).toEqual([16, 16])
+        expect(g.dateRightSpread).toBeLessThanOrEqual(1)
+        expect(g.offsetRightSpread).toBeLessThanOrEqual(1)
+        expect([g.rootScrollbar, ...g.scrollbars]).toEqual(['none', 'none', 'none'])
+        expect(g.overflow).toBe(false)
+        expect(g.fullBleed).toBe(true)
+        if (g.contentHeight <= height) expect(g.pageOverflow).toBe(0)
+        else expect(g.pageOverflow).toBeGreaterThan(0)
+        expect(g.amountColor).toBe(g.expenseTitleColor)
+        expect(g.amountColor).not.toBe(g.expenseBarColor)
+        if (screenshots && (chinese === (width <= 1440))) {
+          await page.screenshot({ path: `${screenshots}/home-after-${width}-${theme}-${locale}.png` })
+        }
+      }
+
+    })
+  })
+}
+
+test('Home keeps the date columns after paging and reveals the entire last expense', async ({ page, fixtures: _fixtures }) => {
+  await page.goto('/')
+  const upcoming = page.locator('#home-upcoming-list')
+  const composition = page.locator('.composition-scroll')
+  await upcoming.waitFor()
+  await composition.waitFor()
+  await page.locator('[aria-labelledby="home-recent-title"] li:nth-child(2)').waitFor()
+  const firstMetrics = await geometry(page)
+  await page.locator('.home-upcoming-more').click()
+  await expect(upcoming.getByRole('listitem')).toHaveCount(9)
+  const loaded = await geometry(page)
+  expect(loaded.upcoming.height).toBeCloseTo(firstMetrics.upcoming.height)
+  expect(loaded.firstDateRight).toBeCloseTo(firstMetrics.firstDateRight)
+  expect(loaded.dateRightSpread).toBeLessThanOrEqual(1)
+  expect(loaded.offsetRightSpread).toBeLessThanOrEqual(1)
+  await expect(upcoming.locator('time').nth(3)).toContainText(/\d{4}/)
+  await expect(upcoming.locator('.home-upcoming-offset').nth(3)).toContainText(/100/)
+
+  await expect(composition).toHaveCSS('mask-image', /linear-gradient/)
+  await composition.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await expect(composition).toHaveCSS('mask-image', 'none')
+  const last = composition.locator('li').last()
+  await expect(last.locator('.ledger-breakdown-amount')).toContainText(/[-−]/)
+  expect(await last.evaluate(el => el.closest('.composition-scroll')!.getBoundingClientRect().bottom
+    - el.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(7)
+})
+
+test('Home scrolls the document only below its real content height', async ({ page, fixtures: _fixtures }) => {
+  await page.goto('/')
+  await page.locator('#home-upcoming-list').waitFor()
+  await page.locator('.composition-scroll').waitFor()
+  const required = await page.locator('.home-page').evaluate(home => Math.ceil(
+    home.getBoundingClientRect().height + document.querySelector('.navbar')!.getBoundingClientRect().height,
+  ))
+  const actual = () => page.evaluate(() => {
+    const root = document.scrollingElement!
+    return { overflow: root.scrollHeight - root.clientHeight, position: root.scrollTop }
+  })
+
+  for (const height of [required, required + 2]) {
+    await page.setViewportSize({ width: 1440, height })
+    await page.mouse.move(12, 160)
+    await page.mouse.wheel(0, 120)
+    expect(await actual()).toEqual({ overflow: 0, position: 0 })
+  }
+  await page.setViewportSize({ width: 1440, height: required - 2 })
+  const { overflow } = await actual()
+  expect(overflow).toBeGreaterThan(0)
+  await page.keyboard.press('End')
+  await expect.poll(async () => (await actual()).position).toBe(overflow)
+  await expect(page.locator('html')).toHaveCSS('scrollbar-width', 'none')
+})

@@ -220,7 +220,7 @@ function openActivityDate(date: string): void {
 </script>
 
 <template>
-  <article class="home-page" aria-labelledby="home-title">
+  <article class="home-page" :lang="locale" aria-labelledby="home-title">
     <header class="home-page-heading">
       <h1 id="home-title" class="sr-only">HOME</h1>
       <HomeCat />
@@ -259,10 +259,8 @@ function openActivityDate(date: string): void {
                 <NIcon v-else :component="icons.event" :size="16" />
               </span>
               <span class="home-overview-name">{{ item.title }}</span>
-              <span class="home-upcoming-when">
-                <time :datetime="item.date">{{ upcomingDateLabel(item.date) }}</time>
-                <span>{{ upcomingOffsetLabel(item.date) }}</span>
-              </span>
+              <time :datetime="item.date">{{ upcomingDateLabel(item.date) }}</time>
+              <span class="home-upcoming-offset">{{ upcomingOffsetLabel(item.date) }}</span>
             </button>
           </li>
         </ul>
@@ -342,12 +340,35 @@ function openActivityDate(date: string): void {
   cursor: pointer;
 }
 .home-overview-row:hover { background: var(--home-hover); color: var(--text-h); }
-.home-overview-icon { display: inline-grid; place-items: center; flex: 0 0 20px; height: 20px; color: var(--text-muted); }
+.home-overview-icon { display: inline-grid; place-items: center; flex: none; inline-size: 20px; block-size: 20px; color: var(--text-muted); }
 .home-overview-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.home-overview-row time { flex: none; color: var(--text-muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
-.home-upcoming-when { display: inline-flex; flex: none; gap: 10px; align-items: baseline; color: var(--text-muted); font-size: .75rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
-/* Keep the existing five-row footprint. Only the list is scrollable. */
-.home-upcoming-scroll { max-block-size: calc(5 * var(--home-overview-row-size)); overflow: auto; scrollbar-width: none; }
+.home-overview-row time, .home-upcoming-offset {
+  flex: none;
+  color: var(--text-muted);
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+/* Share the date and offset columns without measuring text in JavaScript.
+   Reserve room for typical longer offsets so paging does not nudge dates. */
+.home-upcoming-scroll {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) max-content minmax(5rem, max-content);
+  column-gap: 10px;
+  padding-inline: 4px;
+  max-block-size: calc(5 * var(--home-overview-row-size));
+  overflow: auto;
+  scrollbar-width: none;
+}
+.home-upcoming-scroll:lang(zh) { grid-template-columns: 20px minmax(0, 1fr) max-content minmax(3.5rem, max-content); }
+.home-upcoming-scroll > li, .home-upcoming-scroll .home-overview-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  min-inline-size: 0;
+}
+.home-upcoming-scroll .home-overview-row { padding-inline: 0; }
 .home-upcoming-scroll::-webkit-scrollbar { display: none; }
 .home-upcoming-scroll:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .home-upcoming-more { inline-size: 28px; block-size: 28px; color: var(--text-muted); }
