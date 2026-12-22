@@ -24,7 +24,7 @@ let capability: string
 let tempRoot: string
 const base = '/api/diary/life'
 function request(method: string, path: string, body?: unknown, unlocked = true, timeZone?: string) {
-  const initial = jsonRequest(`${base}${path}`, { method, body, origin: auth.runtime.config.publicOrigin })
+  const initial = jsonRequest(path.startsWith('/api/') ? path : `${base}${path}`, { method, body, origin: auth.runtime.config.publicOrigin })
   const headers = new Headers(initial.headers)
   if (timeZone !== undefined) headers.set('X-Diary-Time-Zone', timeZone)
   const req = new Request(initial, { headers })
@@ -91,32 +91,40 @@ describe('Diary database API', () => {
         occurredAt: Date.parse(time), note: 'Private transaction', payee: 'Private payee',
       }), randomUUID())
     }
-    const annualPath = '/home-activity/year?year=2026'
+    const annualPath = '/api/home/activity/year?year=2026'
     expect((await request('GET', '/home-activity?start=2026-11-16&end=2026-11-22', undefined, true, zone)).status).toBe(404)
     const annual = await request('GET', annualPath, undefined, true, zone)
     expect(annual.status).toBe(200)
     expect(annual.headers.get('Cache-Control')).toBe('no-store')
     expect(await annual.json()).toEqual({ today: '2026-11-18', days: [
-      { date: '2026-02-28', diary: 0, event: 1, task: 0, income: 0, expense: 0 },
-      { date: '2026-11-16', diary: 1, event: 0, task: 0, income: 1, expense: 2 },
-      { date: '2026-11-17', diary: 0, event: 1, task: 0, income: 0, expense: 1 },
-      { date: '2026-11-18', diary: 0, event: 0, task: 2, income: 0, expense: 0 },
+      { date: '2026-02-28', diary: 0, event: 1, task: 0, note: 0, board: 0, ledger: 0 },
+      { date: '2026-11-16', diary: 1, event: 0, task: 0, note: 0, board: 0, ledger: 3 },
+      { date: '2026-11-17', diary: 0, event: 1, task: 0, note: 0, board: 0, ledger: 1 },
+      { date: '2026-11-18', diary: 0, event: 0, task: 2, note: 0, board: 0, ledger: 0 },
     ] })
-    const leap = await request('GET', '/home-activity/year?year=2024', undefined, true, zone)
-    expect((await leap.json()).days).toEqual([{ date: '2024-02-29', diary: 0, event: 1, task: 0, income: 0, expense: 0 }])
+    const detail = await request('GET', '/api/home/activity/day?date=2026-11-16', undefined, true, zone)
+    expect(detail.status).toBe(200)
+    const details = await detail.json()
+    expect(details.counts).toEqual({ note: 0, board: 0, diary: 1, event: 0, task: 0, ledger: 3 })
+    expect(details.items).toHaveLength(4)
+    expect(details.items.find((item: { kind: string }) => item.kind === 'diary').preview).toBe('Private body')
+    const hidden = await request('GET', '/api/home/activity/day?date=2026-11-16', undefined, false, zone)
+    expect((await hidden.json()).counts).toEqual({ note: 0, board: 0, diary: 0, event: 0, task: 0, ledger: 3 })
+    const leap = await request('GET', '/api/home/activity/year?year=2024', undefined, true, zone)
+    expect((await leap.json()).days).toEqual([{ date: '2024-02-29', diary: 0, event: 1, task: 0, note: 0, board: 0, ledger: 0 }])
     const lockedAnnual = await request('GET', annualPath, undefined, false, zone)
     expect(lockedAnnual.status).toBe(200)
     expect(lockedAnnual.headers.get('Cache-Control')).toBe('no-store')
     expect(await lockedAnnual.json()).toEqual({ today: '2026-11-18', days: [
-      { date: '2026-11-16', diary: 0, event: 0, task: 0, income: 1, expense: 2 },
-      { date: '2026-11-17', diary: 0, event: 0, task: 0, income: 0, expense: 1 },
+      { date: '2026-11-16', diary: 0, event: 0, task: 0, note: 0, board: 0, ledger: 3 },
+      { date: '2026-11-17', diary: 0, event: 0, task: 0, note: 0, board: 0, ledger: 1 },
     ] })
-    expect((await app.fetch(jsonRequest(`${base}${annualPath}`, { method: 'GET' }))).status).toBe(401)
-    expect((await request('GET', '/home-activity/year?year=2027', undefined, true, zone)).status).toBe(400)
+    expect((await app.fetch(jsonRequest(annualPath, { method: 'GET' }))).status).toBe(401)
+    expect((await request('GET', '/api/home/activity/year?year=2027', undefined, true, zone)).status).toBe(400)
     const restored = await save('POST', `/tasks/${taskId}/reopen`, { expectedVersion: 2 })
     expect(restored.status).toBe(200)
     const afterReopen = await request('GET', annualPath, undefined, true, zone)
-    expect((await afterReopen.json()).days.at(-1)).toEqual({ date: '2026-11-18', diary: 0, event: 0, task: 1, income: 0, expense: 0 })
+    expect((await afterReopen.json()).days.at(-1)).toEqual({ date: '2026-11-18', diary: 0, event: 0, task: 1, note: 0, board: 0, ledger: 0 })
     const lock = await app.fetch(withDiaryCapability(auth, jsonRequest('/api/diary/access/lock', {
       method: 'POST', origin: auth.runtime.config.publicOrigin,
     }), capability))
@@ -124,8 +132,8 @@ describe('Diary database API', () => {
     const stale = await request('GET', annualPath, undefined, true, zone)
     expect(stale.status).toBe(200)
     expect((await stale.json()).days).toEqual([
-      { date: '2026-11-16', diary: 0, event: 0, task: 0, income: 1, expense: 2 },
-      { date: '2026-11-17', diary: 0, event: 0, task: 0, income: 0, expense: 1 },
+      { date: '2026-11-16', diary: 0, event: 0, task: 0, note: 0, board: 0, ledger: 3 },
+      { date: '2026-11-17', diary: 0, event: 0, task: 0, note: 0, board: 0, ledger: 1 },
     ])
   })
 

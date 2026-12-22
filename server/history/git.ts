@@ -442,16 +442,19 @@ const LOG_FORMAT = [
  */
 export async function log(
   repoRoot: string,
-  opts: { path?: string; limit?: number } = {},
+  opts: { path?: string; limit?: number; activityRange?: { from: number; to: number }; signal?: AbortSignal } = {},
 ): Promise<CommitRecord[]> {
   const limit = opts.limit ?? 200
   const args = [
     'log',
-    `--pretty=format:${LOG_FORMAT}`,
+    `--pretty=format:${opts.activityRange ? LOG_FORMAT.replace('%aI', '%cI') : LOG_FORMAT}`,
     '--name-only',
     '-z',
     `-n${limit}`,
   ]
+  if (opts.activityRange) {
+    args.push('--since-as-filter=' + new Date(opts.activityRange.from).toISOString(), '--until=' + new Date(opts.activityRange.to).toISOString(), '--find-renames', '--diff-filter=AM')
+  }
   if (opts.path) {
     // No `--follow` for now: on a vanilla "create new file" commit,
     // `--follow` falsely attributes earlier commits of unrelated files
@@ -461,7 +464,7 @@ export async function log(
     // rev args from path args so a path that starts with `-` is safe.
     args.push('--', opts.path)
   }
-  const r = await run(repoRoot, args)
+  const r = await run(repoRoot, args, { signal: opts.signal })
   if (r.status !== 0) {
     // "your current branch 'main' does not have any commits yet" is
     // a normal, expected state for a freshly-initialized vault — the
@@ -1769,6 +1772,22 @@ async function syncDroppedIndexPaths(
   }
 }
 
+export function isCanonicalNuvynVersion(message: string, vaultId: string): boolean {
+  const lines = message.split(/\r?\n/).map((line) => line.trim())
+  const canonicalVersions = lines.filter((line) => line === NUVYN_VERSION_TRAILER)
+  const canonicalVaults = lines
+    .map((line) => /^Nuvyn-Vault:\s*(.+)$/i.exec(line)?.[1] ?? null)
+    .filter((value): value is string => value !== null)
+  const canonicalVaultVersions = lines
+    .map((line) => /^Nuvyn-Vault-Version:\s*(.+)$/i.exec(line)?.[1] ?? null)
+    .filter((value): value is string => value !== null)
+  return canonicalVersions.length === 1
+    && canonicalVaults.length === 1
+    && (canonicalVaultVersions.length === 0
+      || (canonicalVaultVersions.length === 1 && canonicalVaultVersions[0] === '1'))
+    && canonicalVaults[0] === vaultId
+}
+
 export async function dropHeadCommit(
   repoRoot: string,
   sha: string,
@@ -1802,20 +1821,7 @@ export async function dropHeadCommit(
       throw new Error(`cannot inspect withdrawal commit: ${messageResult.stderr.trim()}`)
     }
     const vaultId = await ensureNuvynVaultId(repoRoot)
-    const lines = messageResult.stdout.split(/\r?\n/).map((line) => line.trim())
-    const canonicalVersions = lines.filter((line) => line === NUVYN_VERSION_TRAILER)
-    const canonicalVaults = lines
-      .map((line) => /^Nuvyn-Vault:\s*(.+)$/i.exec(line)?.[1] ?? null)
-      .filter((value): value is string => value !== null)
-    const canonicalVaultVersions = lines
-      .map((line) => /^Nuvyn-Vault-Version:\s*(.+)$/i.exec(line)?.[1] ?? null)
-      .filter((value): value is string => value !== null)
-    const canonicalValid = canonicalVersions.length === 1
-      && canonicalVaults.length === 1
-      && (canonicalVaultVersions.length === 0
-        || (canonicalVaultVersions.length === 1 && canonicalVaultVersions[0] === '1'))
-      && canonicalVaults[0] === vaultId
-    if (!canonicalValid) {
+    if (!isCanonicalNuvynVersion(messageResult.stdout, vaultId)) {
       throw Object.assign(
         new Error('commit is not a Nuvyn version for this vault'),
         { code: 'HISTORY_NOT_NUVYN_VERSION' },

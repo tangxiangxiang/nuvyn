@@ -214,9 +214,6 @@ function openUpcoming(item: HomeUpcomingItem): void {
   })
 }
 
-function openActivityDate(date: string): void {
-  void router.push({ name: 'diary', query: { date } })
-}
 </script>
 
 <template>
@@ -227,7 +224,7 @@ function openActivityDate(date: string): void {
     </header>
 
     <HomeProjects />
-    <HomeActivityCalendar :today="today" @locate="openActivityDate" />
+    <HomeActivityCalendar :today="today" />
 
     <div class="home-overview">
       <section class="home-panel" aria-labelledby="home-upcoming-title">

@@ -37,7 +37,7 @@ import { NUVYN_NOTE_IMPORT_STAGE_PREFIX, NUVYN_VAULT_DIRECTORY } from '../techni
  * nested-in-another-repo detection can fire before we silently
  * `git init` a nested repo.
  */
-async function hasOwnGitDir(dir: string): Promise<boolean> {
+export async function hasOwnGitDir(dir: string): Promise<boolean> {
   try {
     const st = await fs.stat(path.join(dir, '.git'))
     return st.isDirectory() || st.isFile()

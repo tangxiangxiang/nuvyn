@@ -23,7 +23,7 @@ import {
   type SelectGroupOption,
   type SelectOption,
 } from 'naive-ui'
-import { ArrowDown, ArrowDownRight, ArrowRight, ArrowUp, ArrowsSort, ArrowsVertical, Calendar, Check, Search, Tag, Wallet } from '@vicons/tabler'
+import { ArrowsSort, ArrowsVertical, Calendar, Check, Search, Tag, Wallet } from '@vicons/tabler'
 import { Temporal } from '@js-temporal/polyfill'
 import { useRoute, useRouter } from 'vue-router'
 import type {
@@ -41,6 +41,7 @@ import { getLedgerTransaction } from '../features/ledger/api'
 import { ledgerErrorMessage, ledgerWorkspaceReadErrorMessage } from '../features/ledger/ledgerErrors'
 import { formatLedgerDateTime, formatLedgerTransactionDateTime, instantFromLedgerDate } from '../features/ledger/time'
 import { ledgerTransactionDisplayMinor, ledgerTransactionPresentationKind } from '../features/ledger/presentation'
+import { transactionTypeIcon } from '../features/ledger/transactionTypeIcon'
 import { ledgerTransactionQueryKey, useLedgerStore } from '../features/ledger/ledgerStore'
 import { useLedgerTransactionSheets } from '../features/ledger/useLedgerTransactionSheets'
 import { registerFinanceCalendarNavigationGuard } from '../features/ledger/registerFinanceCalendarNavigationGuard'
@@ -513,13 +514,6 @@ function transactionAccount(transaction: LedgerTransactionDto): string {
   if (transaction.type === 'income' || transaction.type === 'expense') return accountName(transaction.accountId)
   if (transaction.type === 'transfer') return '账户间转账'
   return accountName(transaction.accountId)
-}
-
-function transactionTypeIcon(type: string) {
-  if (type === 'income') return ArrowUp
-  if (type === 'expense') return ArrowDown
-  if (type === 'repayment') return ArrowDownRight
-  return ArrowRight
 }
 
 function tableAmount(transaction: LedgerTransactionDto): number {

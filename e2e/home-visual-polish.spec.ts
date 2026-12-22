@@ -36,12 +36,12 @@ async function dashboardFixtures(page: Page, chinese: boolean) {
       items: query.has('check') ? [] : query.has('cursor') ? schedule.slice(5) : schedule.slice(0, 5),
     } })
   })
-  await page.route(/\/api\/diary\/life\/home-activity\/year\?/, route => route.fulfill({ json: {
+  await page.route(/\/api\/home\/activity\/year\?/, route => route.fulfill({ json: {
     today: today.toString(),
     days: Array.from({ length: today.dayOfYear }, (_, index) => ({
       date: today.with({ month: 1, day: 1 }).add({ days: index }).toString(),
       diary: index % 5 === 0 ? 1 : 0, event: index % 11 === 0 ? 2 : 0,
-      task: index % 4 === 0 ? 3 : 0, income: index % 29 === 0 ? 1 : 0, expense: index % 7 === 0 ? 8 : index % 3 === 0 ? 2 : 0,
+      task: index % 4 === 0 ? 3 : 0, note: index % 29 === 0 ? 1 : 0, board: 0, ledger: index % 7 === 0 ? 8 : index % 3 === 0 ? 2 : 0,
     })),
   } }))
   await page.route('**/api/home/recent', route => route.fulfill({ json: { items: [

@@ -70,6 +70,8 @@ import {
 import { invalidateDocumentSearchState } from '../lib/searchResults'
 import { documentSearchSource } from '../lib/documentSearchSource'
 import { watchSearchRevealHandoff } from '../composables/vault/useSearchRevealHandoff'
+import { activityHistoryIntent } from '../composables/vault/useActivityHistoryNavigation'
+import { captureAuthSessionGeneration } from '../lib/auth-session'
 import { createVaultContext } from '../composables/vault/context/createVaultContext'
 import { provideVaultContext } from '../composables/vault/context/useVaultContext'
 import { createVaultFileChanges } from '../composables/vault/context/fileChanges'
@@ -2158,6 +2160,17 @@ const foregroundNoteId = computed(() => {
     && tab?.documentId === route.params.noteId && !tab.loading && !tab.loadError
     ? tab.documentId : null
 })
+watch([foregroundNoteId, activityHistoryIntent], ([id, intent]) => {
+  if (!intent) return
+  if (captureAuthSessionGeneration() !== intent.epoch || route.name !== 'note-editor' || route.params.noteId !== intent.noteId) {
+    activityHistoryIntent.value = null
+    return
+  }
+  if (id === intent.noteId) {
+    activityHistoryIntent.value = null
+    void openHistoryComparison(intent.selection)
+  }
+}, { flush: 'post', immediate: true })
 let recordedNote: string | null = null
 let visitRequest: AbortController | undefined
 function recordForegroundNote() {

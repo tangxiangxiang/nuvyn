@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { createLedgerTestDatabase } from '../__tests__/helpers/ledgerDb.js'
-import { createLedgerRepository, readLedgerActivityYear } from './repository.js'
+import { createLedgerRepository, readLedgerActivityYear, readLedgerHomeActivity } from './repository.js'
 import { createLedgerService } from './service.js'
 import { parseAccountCreateRequest, parseSettingsCreateRequest, parseTransactionCreateRequest } from './validation.js'
 
@@ -10,7 +10,7 @@ let fixture: ReturnType<typeof createLedgerTestDatabase>
 beforeEach(() => { fixture = createLedgerTestDatabase() })
 afterEach(() => fixture.cleanup())
 
-it('projects independent cashflow by business date without counting internal companions or values', () => {
+it('projects independent logical transactions by business date without counting internal companions or values', () => {
   const { db } = fixture
   const repo = createLedgerRepository(db)
   const service = createLedgerService(db, repo, { now: () => now })
@@ -55,16 +55,17 @@ it('projects independent cashflow by business date without counting internal com
 
   const oldDate = '2024-02-29'
   const movedDate = '2024-12-31'
-  expect(read()).toEqual([{ date: oldDate, income: 1, expense: 2 }])
-  expect(read('2025')).toEqual([{ date: '2025-01-01', income: 1, expense: 0 }])
+  expect(read()).toEqual([{ date: oldDate, ledger: 7 }])
+  expect([...readLedgerHomeActivity(db, oldDate, oldDate, now, true)].map(row => row.item)).toHaveLength(7)
+  expect(read('2025')).toEqual([{ date: '2025-01-01', ledger: 1 }])
   expect(read('2025', '2024-12-31')).toEqual([])
 
   const amountEdit = service.patchTransaction(expense.id, { expectedVersion: expense.version, amountMinor: 300 })
-  expect(read()).toEqual([{ date: oldDate, income: 1, expense: 2 }])
+  expect(read()).toEqual([{ date: oldDate, ledger: 7 }])
   const moved = service.patchTransaction(expense.id, {
     expectedVersion: amountEdit.version, occurredAt: Date.parse('2024-12-31T15:59:59.999Z'),
   })
-  const expected = [{ date: oldDate, income: 1, expense: 1 }, { date: movedDate, income: 0, expense: 1 }]
+  const expected = [{ date: oldDate, ledger: 6 }, { date: movedDate, ledger: 1 }]
   expect(read()).toEqual(expected)
   service.excludeTransactionFromStatistics(moved.id)
   expect(read()).toEqual(expected.slice(0, 1))

@@ -17,7 +17,20 @@ export type HomeUpcoming = {
 
 export type HomeRecentItem = { kind: 'note' | 'board'; id: string; title: string; openedAt: number }
 
-export type DiaryActivityDay = { date: string; diary: number; event: number; task: number }
-export type LedgerActivityDay = { date: string; income: number; expense: number }
-export type HomeActivityDay = DiaryActivityDay & LedgerActivityDay
+export const homeActivityKinds = ['note', 'board', 'diary', 'event', 'task', 'ledger'] as const
+export type HomeActivityKind = typeof homeActivityKinds[number]
+export type HomeActivityCounts = Record<HomeActivityKind, number>
+export type HomeActivityDay = HomeActivityCounts & { date: string }
 export type HomeActivityYear = { today: string; days: HomeActivityDay[] }
+export const emptyHomeActivityCounts = (): HomeActivityCounts => ({ note: 0, board: 0, diary: 0, event: 0, task: 0, ledger: 0 })
+export const homeActivityTotal = (counts: HomeActivityCounts) => homeActivityKinds.reduce((total, kind) => total + counts[kind], 0)
+
+export type HomeActivityItem =
+  | { kind: 'note'; id: string; at: number; summary: string; parentId: string | null; notes: { id: string; title: string; historicalPath: string }[] }
+  | { kind: 'board'; id: string; title: string; at: number }
+  | { kind: 'diary'; id: string; preview: string; at: number }
+  | { kind: 'event'; id: string; title: string; emoji: string; at: number; occurrenceDate: string }
+  | { kind: 'task'; id: string; title: string; at: number; occurrenceDate?: string; targetDate: string | null }
+  | { kind: 'ledger'; id: string; at: number; title: string; type: 'income' | 'expense' | 'transfer'; transferKind?: 'general' | 'repayment' | 'withdrawal'; account: string; amountMinor: number; currency: string }
+
+export type HomeActivityDetail = { today: string; date: string; counts: HomeActivityCounts; items: HomeActivityItem[]; cursor: string | null }

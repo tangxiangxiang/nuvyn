@@ -358,7 +358,7 @@ test('Sprite yarn poses use the embedded ball without painting a second copy', a
   await expect(scene).not.toHaveAttribute('data-embedded-yarn', 'true')
 })
 
-test('Activity opens an empty date in Diary without opening a record', async ({ page }) => {
+test('Activity opens an empty date in the recap and preserves Home', async ({ page }) => {
   const year = Temporal.Now.plainDateISO('Asia/Shanghai').year - 1
   const date = `${year}-01-07`
   const legacyRequests: string[] = []
@@ -372,15 +372,94 @@ test('Activity opens an empty date in Diary without opening a record', async ({ 
   const cell = activity.locator(`[data-activity-date="${date}"]`)
   await expect(cell).toHaveAttribute('data-level', '0')
   await expect(page.getByRole('region', { name: '时间轴', exact: true })).toHaveCount(0)
-  await Promise.all([
-    page.waitForURL(`/diary?date=${date}`),
-    cell.click(),
-  ])
-  await expect(page).toHaveURL(`/diary?date=${date}`)
-  const selected = page.locator(`.diary-life-calendar [data-date="${date}"] .life-date-action`)
-  await expect(selected).toHaveAttribute('aria-pressed', 'true')
-  await expect(page.locator('.diary-life-dialog')).toHaveCount(0)
+  await cell.click()
+  const dialog = page.getByRole('dialog', { name: /活动回顾/ })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByText('当天没有活动')).toBeVisible()
+  await expect(page).toHaveURL('/')
+  await dialog.getByRole('button', { name: '上一日', exact: true }).click()
+  await expect(dialog.locator('.recap-date strong')).toHaveText('6')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
   expect(legacyRequests).toEqual([])
+})
+
+
+test('Activity drops a pending authorized recap response immediately on Diary lock', async ({ page, request, baseURL }) => {
+  test.setTimeout(75_000)
+  const password = 'e2e-diary-access-password-strong-123'
+  const date = `${Temporal.Now.plainDateISO('Asia/Shanghai').year - 1}-07-13`
+  const originalMode = (await (await request.get('/api/diary/access/status')).json()).mode
+  const origin = { Origin: baseURL!, 'X-Diary-Time-Zone': 'Asia/Shanghai' }
+  const privateEntry = 'Activity late response private fixture'
+  let originalDay: { moodId: string | null; entries: string[]; version: number } | undefined
+  const modal = page.getByRole('dialog', { name: /活动回顾/ })
+  if (originalMode !== 'protected') {
+    const policy = await request.post('/api/diary/access/policy', { headers: origin, data: { mode: 'protected', password } })
+    expect(policy.ok(), await policy.text()).toBe(true)
+  }
+  expect((await request.post('/api/diary/access/lock', { headers: origin })).ok()).toBe(true)
+  try {
+    await page.goto('/')
+    const unlockResponse = page.waitForResponse(response => response.url().endsWith('/api/diary/access/unlock'))
+    await page.getByRole('button', { name: '解锁日程活动', exact: true }).click()
+    await page.locator('.diary-access-dialog #diary-access-password').fill(password)
+    await page.locator('.diary-access-dialog').getByRole('button', { name: '解锁', exact: true }).click()
+    const unlocked = await unlockResponse
+    expect(unlocked.ok()).toBe(true)
+    const { capability } = await unlocked.json()
+    const headers = { ...origin, [NUVYN_DIARY_ACCESS_CAPABILITY_HEADER]: capability }
+    originalDay = await (await request.get(`/api/diary/life/days/${date}`, { headers })).json()
+    const seeded = await request.put(`/api/diary/life/days/${date}`, { headers, data: { moodId: null, entries: [privateEntry], expectedVersion: originalDay!.version } })
+    expect(seeded.ok(), await seeded.text()).toBe(true)
+    const activity = page.getByRole('region', { name: '年度活动', exact: true })
+    await activity.getByRole('button', { name: '上一年', exact: true }).click()
+    const cell = activity.locator(`[data-activity-date="${date}"]`)
+    await expect(cell).toHaveAccessibleName(/1 次活动$/)
+    let release!: () => void
+    let capture!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const received = new Promise<void>(resolve => { capture = resolve })
+    await page.route('**/api/home/activity/day?**', async route => {
+      const response = await route.fetch()
+      if (response.ok() && (await response.json()).counts.diary > 0) {
+        capture()
+        await gate
+      }
+      await route.fulfill({ response }).catch(() => {})
+    })
+    try {
+      await cell.click()
+      await received
+      await expect(modal).toBeVisible()
+      expect((await request.post('/api/diary/access/lock', { headers: origin })).ok()).toBe(true)
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await expect(modal.locator('.recap-total')).toHaveText('0 次活动')
+      await expect(modal.getByText(privateEntry)).toHaveCount(0)
+    } finally {
+      release()
+      await page.unrouteAll({ behavior: 'wait' })
+    }
+    await expect(modal.locator('.recap-section')).toHaveCount(0)
+    await expect(cell).toHaveAccessibleName(/0 次活动$/)
+    await page.keyboard.press('Escape')
+  } finally {
+    if (originalDay) {
+      const reopened = await request.post('/api/diary/access/unlock', { headers: origin, data: { password, rememberDevice: false } })
+      if (reopened.ok()) {
+        const { capability } = await reopened.json()
+        const headers = { ...origin, [NUVYN_DIARY_ACCESS_CAPABILITY_HEADER]: capability }
+        const current = await (await request.get(`/api/diary/life/days/${date}`, { headers })).json()
+        await request.put(`/api/diary/life/days/${date}`, { headers, data: { moodId: originalDay.moodId, entries: originalDay.entries, expectedVersion: current.version } })
+      }
+    }
+    if (originalMode !== 'protected') {
+      const restore = await request.post('/api/diary/access/policy', { headers: origin, data: { mode: 'standard', password } })
+      expect(restore.ok(), await restore.text()).toBe(true)
+    } else {
+      await request.post('/api/diary/access/lock', { headers: origin })
+    }
+  }
 })
 
 test('Diary date links retain the highlighted day on reload without opening a record', async ({ page }) => {
@@ -399,7 +478,7 @@ test('Phone Home visits and live resizing use Diary without starting Home reques
   const key = ownerScopedStorageKey('nuvyn.workspace.default', user)
   const homeRequests: string[] = []
   page.on('request', outgoing => {
-    if (/\/api\/(projects(?:\b|\/)|home\/recent|diary\/life\/home-(?:upcoming|activity)|ledger\/budgets\/current\/overview)/.test(outgoing.url())) homeRequests.push(outgoing.url())
+    if (/\/api\/(projects(?:\b|\/)|home\/(?:recent|activity)|diary\/life\/home-upcoming|ledger\/budgets\/current\/overview)/.test(outgoing.url())) homeRequests.push(outgoing.url())
   })
   await page.setViewportSize({ width: 430, height: 850 })
   await page.goto('/diary')
@@ -603,25 +682,24 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     await expect(oldCell).toHaveAttribute('data-level', '1')
     await oldCell.hover()
     await expect(activity.getByRole('tooltip')).toContainText('1 次活动')
-    await expect(activity.getByRole('tooltip')).toContainText('日程：1')
+    await expect(activity.getByRole('tooltip')).not.toContainText('日程：1')
     await expect(activity.getByRole('tooltip')).not.toContainText('日记：')
     await expect(activity.getByRole('tooltip')).not.toContainText('支出：')
     await expect(activity.locator('button.activity-cell[tabindex="0"]')).toHaveCount(1)
     if (earlier.slice(0, 4) !== date.slice(0, 4)) await activity.getByRole('button', { name: '下一年' }).click()
     const mixed = activity.locator(`[data-activity-date="${date}"]`)
-    await expect(mixed).toHaveAccessibleName(/3 次活动 · 日记：1 · 日程：1 · 支出：1$/)
+    await expect(mixed).toHaveAccessibleName(/3 次活动$/)
     await mixed.hover()
-    await expect(activity.getByRole('tooltip')).toContainText('支出：1')
+    await expect(activity.getByRole('tooltip')).toContainText('3 次活动')
     await expect(activity.getByRole('tooltip')).not.toContainText('32.50')
     if (earlier.slice(0, 4) !== date.slice(0, 4)) await activity.getByRole('button', { name: '上一年' }).click()
-    const selectedDay = (day: string) => page.locator(`.diary-life-calendar [data-date="${day}"] .life-date-action`)
     await oldCell.click()
-    await expect(page).toHaveURL(`/diary?date=${earlier}`)
-    await expect(selectedDay(earlier)).toHaveAttribute('aria-pressed', 'true')
-    await expect(page.locator('.diary-life-dialog')).toHaveCount(0)
-    await page.reload()
-    await expect(selectedDay(earlier)).toHaveAttribute('aria-pressed', 'true')
-    await expect(page.locator('.diary-life-dialog')).toHaveCount(0)
+    const activityModal = page.getByRole('dialog', { name: /活动回顾/ })
+    await expect(activityModal).toBeVisible()
+    await expect(activityModal.locator('.recap-total')).toHaveText('1 次活动')
+    await expect(activityModal.locator('.recap-section')).toHaveCount(1)
+    await page.keyboard.press('Escape')
+    await expect(activityModal).toHaveCount(0)
     await showHome()
     await activity.getByRole('button', { name: '上一年' }).click()
     await expect(activity.locator(`[data-activity-date="${previousActivityDay}"]`)).toHaveAttribute('data-level', '1')
@@ -656,23 +734,28 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     await expect(unlock).toBeVisible()
     await expect(upcoming.getByText(futureTitle)).toHaveCount(0)
     await expect(activity.getByRole('button', { name: '解锁日程活动' })).toBeVisible()
-    await expect(activity.locator('.activity-cell:not([data-level="0"])')).toHaveCount(1)
+    await expect(activity.locator('.activity-cell:not([data-level="0"])')).toHaveCount(2)
     await expect(activity.locator('button[aria-label*="完成待办"]')).toHaveCount(0)
     const ledgerCell = activity.locator(`[data-activity-date="${date}"]`)
-    await expect(ledgerCell).toHaveAccessibleName(/1 次活动 · 支出：1$/)
+    await expect(ledgerCell).toHaveAccessibleName(/1 次活动$/)
     await expect(ledgerCell).not.toHaveAccessibleName(/日记：|日程：/)
     const upcomingLocked = await request.get('/api/diary/life/home-upcoming')
     expect(upcomingLocked.status()).toBe(423)
     expect(await upcomingLocked.json()).toEqual({ code: 'diary-locked' })
     await expect(budget).toBeVisible()
-    const annualLocked = await request.get(`/api/diary/life/home-activity/year?year=${today.year}`)
+    const annualLocked = await request.get(`/api/home/activity/year?year=${today.year}`)
     expect(annualLocked.status()).toBe(200)
-    expect((await annualLocked.json()).days).toEqual([{ date, diary: 0, event: 0, task: 0, income: 0, expense: 1 }])
+    expect((await annualLocked.json()).days).toEqual([{ date, diary: 0, event: 0, task: 0, note: 0, board: 0, ledger: 1 }, { date: today.toString(), diary: 0, event: 0, task: 0, note: 0, board: 1, ledger: 0 }])
     await activity.locator(`[data-activity-date="${date}"]`).click()
-    await expect(page).toHaveURL(`/diary?date=${date}`)
-    await expect(page.locator('.diary-access-dialog')).toBeVisible()
-    await expect(page.locator('.diary-life-calendar')).toHaveCount(0)
+    const lockedModal = page.getByRole('dialog', { name: /活动回顾/ })
+    await expect(lockedModal).toBeVisible()
+    await expect(lockedModal.locator('.recap-total')).toHaveText('1 次活动')
+    await expect(lockedModal.locator('.recap-section')).toHaveCount(1)
+    await expect(lockedModal.locator('.recap-section h3')).toHaveText('账本')
+    await expect(lockedModal.locator('.activity-modal-title')).toContainText('ACTIVITY')
+    await expect(lockedModal.locator('.recap-money')).toHaveText('−¥32.5')
     await page.keyboard.press('Escape')
+    await expect(lockedModal).toHaveCount(0)
     await showHome()
 
     // A stale authorized annual response cannot repopulate a locked heatmap.
@@ -680,7 +763,7 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     let captured!: () => void
     const gate = new Promise<void>(resolve => { release = resolve })
     const fetched = new Promise<void>(resolve => { captured = resolve })
-    await page.route('**/api/diary/life/home-activity/year?year=**', async route => {
+    await page.route('**/api/home/activity/year?year=**', async route => {
       const response = await route.fetch()
       if (response.ok() && (await response.json()).days.some((day: { diary: number }) => day.diary > 0)) {
         captured()
@@ -702,9 +785,11 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
       await page.unrouteAll({ behavior: 'wait' })
     }
     await expect(upcoming.getByText(futureTitle)).toHaveCount(0)
-    await expect(activity.locator('.activity-cell:not([data-level="0"])')).toHaveCount(1)
+    await expect(activity.locator('.activity-cell:not([data-level="0"])')).toHaveCount(2)
     await expect(activity.locator('button[aria-label*="完成待办"]')).toHaveCount(0)
-    await expect(ledgerCell).toHaveAccessibleName(/1 次活动 · 支出：1$/)
+    await expect(ledgerCell).toHaveAccessibleName(/1 次活动$/)
+
+
   } finally {
     await setBudget(null)
     for (const id of projectIds) await request.delete('/api/projects/' + id)

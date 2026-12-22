@@ -720,7 +720,7 @@ export function diaryTaskStore(db: Database, owner: number, operation: DiaryBody
         }
       }
     },
-    *homeCompletionTimes(startMs: number, endMs: number) {
+    *homeCompletions(startMs: number, endMs: number, detail = false) {
       operation.assertCurrent()
       // The completion timestamp is encrypted. updated_at is only a lower
       // bound for candidates; later edits must not change the completion day.
@@ -729,24 +729,27 @@ export function diaryTaskStore(db: Database, owner: number, operation: DiaryBody
         operation.assertCurrent()
         if (++inspected > 10_000) throw new DiaryTaskExpansionLimit()
       }
-      const rows = db.prepare('SELECT * FROM diary_tasks WHERE owner_user_id = ? AND updated_at >= ?')
+      const rows = db.prepare('SELECT * FROM diary_tasks WHERE owner_user_id = ? AND updated_at >= ? ORDER BY id')
         .iterate(owner, startMs) as Iterable<TaskRow>
       for (const row of rows) {
         inspect()
         const item = task(row)
         if (item.completedAt !== null && item.completedAt >= startMs && item.completedAt < endMs) {
-          yield item.completedAt
+          yield { id: item.id, at: item.completedAt, title: detail ? item.title : '', targetDate: item.dueDate }
         }
       }
+      // Load the series titles once for a detail read, not one query per completion.
+      const seriesTitles = detail ? new Map((db.prepare(`SELECT s.* FROM diary_task_series s WHERE s.owner_user_id = ? AND EXISTS (SELECT 1 FROM diary_task_occurrences o WHERE o.owner_user_id = s.owner_user_id AND o.series_id = s.id AND o.updated_at >= ?) LIMIT 10001`).all(owner, startMs) as TaskSeriesRow[]).map(row => [row.id, series(row).title])) : null
+      if (seriesTitles && seriesTitles.size > 10_000) throw new DiaryTaskExpansionLimit()
       const occurrences = db.prepare(`SELECT o.* FROM diary_task_occurrences o
         JOIN diary_task_series s ON s.owner_user_id = o.owner_user_id AND s.id = o.series_id
-        WHERE o.owner_user_id = ? AND o.updated_at >= ?`)
+        WHERE o.owner_user_id = ? AND o.updated_at >= ? ORDER BY o.series_id, o.occurrence_date`)
         .iterate(owner, startMs) as Iterable<TaskOccurrenceRow>
       for (const row of occurrences) {
         inspect()
         const { state } = occurrenceState(row, row.series_id, row.occurrence_date)
         if (state.status !== 'completed' || state.completedAt === null || state.completedAt < startMs || state.completedAt >= endMs) continue
-        yield state.completedAt
+        yield { id: row.series_id, at: state.completedAt, title: seriesTitles?.get(row.series_id) ?? '', targetDate: row.occurrence_date, occurrenceDate: row.occurrence_date }
       }
     },
     *analysisTasks() {

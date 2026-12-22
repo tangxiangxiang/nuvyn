@@ -38,6 +38,7 @@ import vaultRoutes from './routes/vault.js'
 import ledgerRoutes from './ledger/routes/index.js'
 import projectRoutes from './routes/projects.js'
 import homeRecentRoutes from './routes/homeRecent.js'
+import homeActivityRoutes from './routes/homeActivity.js'
 
 const app = new Hono()
 
@@ -85,5 +86,6 @@ app.route('/api/history', historyRoutes)
 app.route('/api/ledger', ledgerRoutes)
 app.route('/api/projects', projectRoutes)
 app.route('/api/home/recent', homeRecentRoutes)
+app.route('/api/home/activity', homeActivityRoutes)
 
 export default app

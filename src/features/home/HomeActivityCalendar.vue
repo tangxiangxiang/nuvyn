@@ -3,16 +3,16 @@ import { Temporal } from '@js-temporal/polyfill'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { NButton, NIcon } from 'naive-ui'
 import { ChevronLeft, ChevronRight } from '@vicons/tabler'
-import type { HomeActivityDay, HomeActivityYear } from '../../../shared/homeActivity'
+import { homeActivityTotal, emptyHomeActivityCounts, type HomeActivityCounts, type HomeActivityDay, type HomeActivityYear } from '../../../shared/homeActivity'
 import { DiaryAccessContextKey } from '../../composables/diary/diaryAccessContext'
 import { subscribeDiaryTeardown } from '../../composables/diary/useDiaryAccessSession'
 import { useAuth } from '../../composables/useAuth'
 import { useI18n } from '../../composables/useI18n'
-import { diaryLifeApi } from '../../lib/diary-life-api'
+import { homeActivityApi } from './activityApi'
+import HomeDailyActivityDialog from './HomeDailyActivityDialog.vue'
 import { activityCalendar, activityLevel } from './activityCalendar'
 
 const props = defineProps<{ today: string }>()
-const emit = defineEmits<{ locate: [date: string] }>()
 const diary = inject(DiaryAccessContextKey)
 const auth = useAuth()
 const { t, locale } = useI18n()
@@ -26,14 +26,11 @@ const today = computed(() => result.value?.today ?? props.today)
 const focusDate = ref(props.today)
 const result = shallowRef<HomeActivityYear | null>(null)
 const totals = computed(() => new Map(result.value?.days.map(day => [day.date, day])))
-const activityKinds = ['diary', 'event', 'task', 'income', 'expense'] as const
+const selectedDate = ref<string | null>(null)
 
-function ledgerOnly(data: HomeActivityYear): HomeActivityYear {
-  return {
-    today: data.today,
-    days: data.days.filter(day => day.income || day.expense)
-      .map(({ date, income, expense }) => ({ date, income, expense, diary: 0, event: 0, task: 0 })),
-  }
+function publicOnly(data: HomeActivityYear): HomeActivityYear {
+  return { today: data.today, days: data.days.filter(day => day.note || day.board || day.ledger)
+    .map(({ date, note, board, ledger }) => ({ ...emptyHomeActivityCounts(), date, note, board, ledger })) }
 }
 const calendar = computed(() => activityCalendar(year.value))
 const panel = ref<HTMLElement>()
@@ -46,7 +43,7 @@ let request: AbortController | undefined
 function clear(keepLedger = false) {
   request?.abort()
   request = undefined
-  result.value = keepLedger && result.value ? ledgerOnly(result.value) : null
+  result.value = keepLedger && result.value ? publicOnly(result.value) : null
   tooltip.value = undefined
   loading.value = false
   failed.value = false
@@ -63,8 +60,8 @@ async function load(keepLedger = false) {
   const current = () => request === active && !active.signal.aborted && access === unlocked.value
     && diary?.session.epoch.value === epoch && auth.state.value === 'authenticated'
   try {
-    const data = await diaryLifeApi.homeActivityYear(String(year.value).padStart(4, '0'), active.signal)
-    if (current()) result.value = access ? data : ledgerOnly(data)
+    const data = await homeActivityApi.year(String(year.value).padStart(4, '0'), active.signal)
+    if (current()) result.value = access ? data : publicOnly(data)
   } catch {
     if (current()) failed.value = true
   } finally {
@@ -97,22 +94,20 @@ const weekdays = computed(() => {
 })
 const dateLabel = (date: string) => dateLabels.value.get(date) ?? date
 
-function count(row: HomeActivityDay | undefined) {
-  return row ? activityKinds.reduce((sum, kind) => sum + row[kind], 0) : 0
-}
-
+function count(row: HomeActivityDay | undefined) { return row ? homeActivityTotal(row) : 0 }
 function detail(date: string): string[] {
   if (date > today.value) return [t('home.activity_future')]
   if (!result.value) return []
-  const row = totals.value.get(date)
-  const total = count(row)
-  return [
-    t(total === 1 ? 'home.activity_total_one' : 'home.activity_total', { count: total }),
-    ...(row ? activityKinds.filter(kind => row[kind] > 0)
-      .map(kind => t(`home.activity_count_${kind}`, { count: row[kind] })) : []),
-  ]
+  const total = count(totals.value.get(date))
+  return [t(total === 1 ? 'home.activity_total_one' : 'home.activity_total', { count: total })]
 }
-
+function updateCounts(date: string, counts: HomeActivityCounts) {
+  if (!result.value || !date.startsWith(String(year.value).padStart(4, '0'))) return
+  const row = { date, ...counts }
+  const days = result.value.days.filter(value => value.date !== date)
+  if (homeActivityTotal(row)) days.push(row)
+  result.value = { ...result.value, days }
+}
 const tooltipLines = computed(() => tooltip.value ? detail(tooltip.value.date) : [])
 
 function show(event: Event, date: string) {
@@ -150,7 +145,7 @@ async function keydown(event: KeyboardEvent, date: string) {
 }
 
 function activate(date: string) {
-  if (date <= today.value) emit('locate', date)
+  if (date <= today.value) { hide(); selectedDate.value = date }
 }
 </script>
 
@@ -201,6 +196,7 @@ function activate(date: string) {
     </div>
     <NButton v-if="locked" class="activity-status" text size="small" @click="diary?.requestAccess()">{{ t('home.activity_unlock') }}</NButton>
     <NButton v-if="failed" class="activity-status" text size="small" @click="load(true)">{{ t('home.retry') }}</NButton>
+    <HomeDailyActivityDialog :date="selectedDate" :today="today" @close="selectedDate = null" @date="selectedDate = $event" @counts="updateCounts" />
   </section>
 </template>
 
