@@ -4,6 +4,7 @@ import { h, nextTick } from 'vue'
 import { NCheckbox, NInputNumber, NSelect, NSwitch } from 'naive-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useI18n } from '../../../composables/useI18n'
+import { AppShellContextKey } from '../../../composables/appShellContext'
 import SettingsModal from '../SettingsModal.vue'
 import TagManagementPanel from '../TagManagementPanel.vue'
 import { useEditorPreferences } from '../../../composables/vault/useEditorPreferences'
@@ -178,9 +179,10 @@ const migration = {
 
 const wrappers: VueWrapper[] = []
 
-function mountSettings(options: { withTags?: boolean; startOnGeneral?: boolean } = {}) {
+function mountSettings(options: { withTags?: boolean; startOnGeneral?: boolean; openBudget?: () => void } = {}) {
   const wrapper = mount(SettingsModal, {
     props: { open: true },
+    global: options.openBudget ? { provide: { [AppShellContextKey as symbol]: { openLedgerBudgetSettings: options.openBudget } } } : undefined,
     slots: options.withTags ? {
       tags: () => h(TagManagementPanel, {
         selectedTag: null,
@@ -486,7 +488,7 @@ describe('SettingsModal', () => {
     for (const [category, pages] of [
       ['快捷键', []],
       ['日程', []],
-      ['账本', ['交易分类', '账户图标', '交易回收站']],
+      ['账本', ['预算', '交易分类', '账户图标', '交易回收站']],
       ['附件管理', []],
       ['数据与维护', ['文档元数据', '数据完整性', '实例迁移', '实例重置']],
       ['笔记', ['编辑器', '标签']],
@@ -515,6 +517,20 @@ describe('SettingsModal', () => {
     findButton('笔记').click()
     await flushPromises()
     expect(labels('.settings-subnav [aria-current]')).toEqual(['编辑器'])
+  })
+
+  it('routes the Ledger budget entry to the shared app dialog without embedding a second form', async () => {
+    const openBudget = vi.fn()
+    const wrapper = mountSettings({ startOnGeneral: true, openBudget })
+    await flushPromises()
+    findButton('账本').click()
+    await flushPromises()
+    expect(document.body.querySelector('.settings-subnav [aria-current]')?.textContent?.trim()).toBe('预算')
+    expect(document.body.querySelector('.budget-manager')).toBeNull()
+    findButton('预算').click()
+    await flushPromises()
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(openBudget).toHaveBeenCalledTimes(1)
   })
 
   it('guards category changes before the AI form unmounts and only confirms once', async () => {

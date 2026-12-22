@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { NButton, NIcon, NModal, NTooltip } from 'naive-ui'
 import { ListDetails, Settings } from '@vicons/tabler'
 import { ledgerPositiveCategoryTotalMinor, ledgerRoundedCategorySharePercent } from '../../../shared/ledgerAnalytics'
@@ -10,9 +10,10 @@ import { getCurrentLedgerBudgetExpenseOverview } from '../ledger/api'
 import { formatLedgerMoney } from '../ledger/money'
 import HomeBudgetExpenseDetails from './HomeBudgetExpenseDetails.vue'
 import HomeBudgetRing from './HomeBudgetRing.vue'
-import LedgerBudgetManagement from '../../components/ledger/LedgerBudgetManagement.vue'
+import { AppShellContextKey } from '../../composables/appShellContext'
 
 const auth = useAuth()
+const shell = inject(AppShellContextKey, null)
 const { t, locale } = useI18n()
 const data = shallowRef<LedgerBudgetExpenseOverview | null>(null)
 const budget = computed(() => data.value?.budget)
@@ -25,11 +26,6 @@ const loading = ref(true)
 const failed = ref(false)
 const scroller = ref<HTMLElement>()
 const hasClippedCategories = ref(false)
-const budgetSettingsOpen = ref(false)
-const budgetSettings = ref<InstanceType<typeof LedgerBudgetManagement> | null>(null)
-function closeBudgetSettings(): void {
-  if (!budgetSettings.value?.saving) budgetSettingsOpen.value = false
-}
 const details = shallowRef<{ category?: LedgerBudgetExpenseCategory } | null>(null)
 const heading = computed(() => {
   const selected = details.value?.category
@@ -126,6 +122,8 @@ watch(scroller, (viewport, _previous, onCleanup) => {
   onCleanup(() => observer.disconnect())
 }, { flush: 'post' })
 
+watch(() => shell?.ledgerBudgetRevision?.value, () => { void refresh(true) })
+
 function refreshVisible(): void {
   if (!document.hidden) void refresh()
 }
@@ -136,7 +134,6 @@ watch(() => auth.state.value, state => {
     job?.abort()
     job = undefined
     refreshQueued = false
-    budgetSettingsOpen.value = false
     details.value = data.value = null
     loading.value = true
     failed.value = false
@@ -170,7 +167,7 @@ onBeforeUnmount(() => {
           <span v-if="budget">{{ budget.cycle.start.replaceAll('-', '.') }} — {{ budget.cycle.end.replaceAll('-', '.') }}</span>
           <NTooltip>
             <template #trigger>
-              <NButton class="budget-settings-action" text size="small" :aria-label="t('ledger.budget.settings')" @click="budgetSettingsOpen = true">
+              <NButton class="budget-settings-action" text size="small" :aria-label="t('ledger.budget.settings')" @click="shell?.openLedgerBudgetSettings?.()">
                 <NIcon :component="Settings" :size="17" aria-hidden="true" />
               </NButton>
             </template>
@@ -225,13 +222,6 @@ onBeforeUnmount(() => {
       </div>
     </section>
   </div>
-  <NModal :show="budgetSettingsOpen" preset="card" class="home-budget-settings-dialog ledger-scroll-area"
-    :title="t('ledger.budget.settings')" :aria-label="t('ledger.budget.settings')"
-    :style="{ width: 'min(680px, calc(100vw - 24px))', maxHeight: 'calc(100dvh - 32px)', overflow: 'auto' }"
-    :closable="!budgetSettings?.saving" :mask-closable="!budgetSettings?.saving" :close-on-esc="!budgetSettings?.saving"
-    @update:show="show => !show && closeBudgetSettings()">
-    <LedgerBudgetManagement v-if="budgetSettingsOpen" ref="budgetSettings" @saved="refresh(true)" />
-  </NModal>
   <NModal :show="!!details" preset="card" :title="heading" :aria-label="heading"
     :style="{ width: 'min(540px, calc(100vw - 24px))', height: 'min(640px, calc(100dvh - 32px))' }"
     :content-style="{ display: 'flex', flexDirection: 'column', minHeight: '0' }" @update:show="show => !show && (details = null)">

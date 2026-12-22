@@ -22,7 +22,7 @@ Ledger 不是银行聚合器，也不是专业会计系统。四个 Workspace �
 
 - /ledger：财务概览。
 - /ledger/calendar：财务日历。
-- /ledger/budget：月度支出预算；也可从「设置 → 账本 → 预算」进入。
+- 月度支出预算：从首页预算齿轮或「设置 → 账本 → 预算」打开同一个设置弹框；旧 `/ledger/budget` 链接会打开账本中的预算弹框。
 - /ledger/transactions：交易记录。
 - /ledger/accounts：账户管理。
 - /ledger/accounts/:id：账户详情。

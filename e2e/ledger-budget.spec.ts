@@ -18,8 +18,10 @@ test('budget settings preview, schedule and cancel a future start day', async ({
   const startDay = initial.startDay === 15 ? 25 : 15
 
   try {
-    await page.goto('/ledger/budget', { waitUntil: 'domcontentloaded' })
-    const settings = page.getByRole('region', { name: '月度支出预算' })
+    await page.goto('/ledger/budget?source=bookmark#budget', { waitUntil: 'domcontentloaded' })
+    await expect(page).toHaveURL('/ledger?source=bookmark#budget')
+    const legacyModal = page.getByRole('dialog', { name: '预算设置', exact: true })
+    const settings = legacyModal.getByRole('region', { name: '月度支出预算' })
     const day = settings.locator('form').filter({ has: page.getByText('预算起始日', { exact: true }) })
     await expect(day.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
     await day.locator('.n-select').click()
@@ -37,6 +39,9 @@ test('budget settings preview, schedule and cancel a future start day', async ({
     await expect(day).not.toContainText('已安排')
     const latest = await request.get(`${budgetApi}/current`)
     expect(await latest.json()).toMatchObject({ cycle: initial.cycle, pending: null, budgetMinor: 300000 })
+    await page.keyboard.press('Escape')
+    await expect(legacyModal).toBeHidden()
+    await expect(page).toHaveURL('/ledger?source=bookmark#budget')
   } finally {
     await request.put(budgetApi, { data: { kind: 'start-day', startDay: initial.startDay, effectiveOn: initial.nextStart } })
     await request.put(budgetApi, { data: { kind: 'default', amountMinor: null } })
@@ -140,7 +145,8 @@ test('rapid budget navigation only applies the newest period response', async ({
   })
 
   await page.goto('/ledger/budget', { waitUntil: 'domcontentloaded' })
-  const nav = page.getByRole('navigation', { name: '预算周期' })
+  await expect(page).toHaveURL('/ledger')
+  const nav = page.getByRole('dialog', { name: '预算设置', exact: true }).getByRole('navigation', { name: '预算周期' })
   await expect(nav).toContainText(range(initial.cycle))
   await nav.getByRole('button', { name: '上一个预算周期' }).click()
   try {
@@ -152,18 +158,47 @@ test('rapid budget navigation only applies the newest period response', async ({
   await expect(nav).not.toContainText(displayed(initial.previousStart!))
 })
 
-test('start-day options remain clickable inside the Settings backdrop', async ({ page, request }) => {
+test('Ledger opens the same budget dialog from Settings and retains its workspace state', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
   const current = await (await request.get(budgetApi)).json() as LedgerBudget
   const candidate = [10, 15, 25].find(day => day !== current.startDay && day !== current.pending?.startDay)!
-  await page.goto('/ledger/budget', { waitUntil: 'domcontentloaded' })
-  await page.getByTestId('account-button').click()
-  await page.getByTestId('account-settings').click()
-  const modal = page.locator('.settings-modal')
-  await modal.getByRole('button', { name: '账本', exact: true }).click()
-  const day = modal.locator('form').filter({ has: page.getByText('预算起始日', { exact: true }) })
-  await day.locator('.n-select').click()
-  const option = page.locator('.settings-backdrop').getByText(`每月 ${candidate} 日`, { exact: true })
-  await option.click()
-  await expect(day.getByRole('button', { name: '保存', exact: true })).toBeEnabled()
+  await page.goto('/ledger', { waitUntil: 'domcontentloaded' })
+  await expect(page.getByTestId('ledger-dashboard')).toBeVisible()
+  const originalUrl = page.url()
+  const dashboard = page.getByTestId('ledger-dashboard')
+  await dashboard.evaluate(el => el.setAttribute('data-budget-mount-probe', 'original'))
+  const originalScroll = await page.evaluate(() => document.scrollingElement!.scrollTop)
+  const output = process.env.NUVYN_HOME_BUDGET_SETTINGS_SCREENSHOTS
+  try {
+    await page.getByTestId('account-button').click()
+    await page.getByTestId('account-settings').click()
+    const settings = page.locator('.settings-modal')
+    await settings.getByRole('button', { name: '账本', exact: true }).click()
+    await expect(settings.getByRole('button', { name: '预算', exact: true })).toHaveAttribute('aria-current', 'page')
+    await settings.getByRole('button', { name: '预算', exact: true }).click()
+    const modal = page.getByRole('dialog', { name: '预算设置', exact: true })
+    await expect(modal).toBeVisible()
+    await expect(settings).toHaveCount(0)
+    await expect(page).toHaveURL(originalUrl)
+    const day = modal.locator('form').filter({ has: page.getByText('预算起始日', { exact: true }) })
+    await day.locator('.n-select').click()
+    await page.getByText(`每月 ${candidate} 日`, { exact: true }).click()
+    await expect(day.getByRole('button', { name: '保存', exact: true })).toBeEnabled()
+    // The draft start day is intentionally not committed.
+    const amount = modal.getByRole('textbox', { name: '默认月度预算' })
+    await amount.fill('3650')
+    const saved = page.waitForResponse(r => r.url().endsWith(budgetApi) && r.request().method() === 'PUT' && r.ok())
+    await modal.locator('form').filter({ has: page.getByRole('textbox', { name: '默认月度预算' }) }).getByRole('button', { name: '保存', exact: true }).click()
+    expect((await (await saved).json()).currentDefaultMinor).toBe(365000)
+    await expect(modal).toContainText(/[¥￥]3,650/)
+    if (output) await page.screenshot({ path: `${output}/ledger-budget-settings.png` })
+    await page.keyboard.press('Escape')
+    await expect(modal).toBeHidden()
+    await expect(page).toHaveURL(originalUrl)
+    await expect(dashboard).toHaveAttribute('data-budget-mount-probe', 'original')
+    expect(await page.evaluate(() => document.scrollingElement!.scrollTop)).toBe(originalScroll)
+    expect(await (await request.get(budgetApi)).json()).toMatchObject({ currentDefaultMinor: 365000, pending: current.pending, startDay: current.startDay })
+  } finally {
+    await request.put(budgetApi, { data: { kind: 'default', amountMinor: current.currentDefaultMinor } })
+  }
 })

@@ -30,6 +30,9 @@ export interface LedgerBookkeepingEntry {
 
 export interface AppShellContext {
   readonly settingsRequestTick: Readonly<Ref<number>>
+  /** One app-owned budget settings dialog, accessible from any workspace. */
+  readonly openLedgerBudgetSettings?: () => void
+  readonly ledgerBudgetRevision?: Readonly<Ref<number>>
   /** Global AI panel visibility and toolbar actions. */
   readonly globalAiOpen?: Readonly<Ref<boolean>>
   readonly toggleGlobalAi?: () => void

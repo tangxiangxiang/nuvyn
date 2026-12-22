@@ -12,6 +12,7 @@ import ToastHost from './components/ToastHost.vue'
 import ConfirmHost from './components/ConfirmHost.vue'
 import PromptHost from './components/PromptHost.vue'
 import SettingsModal from './components/vault/SettingsModal.vue'
+import LedgerBudgetSettingsDialog from './components/ledger/LedgerBudgetSettingsDialog.vue'
 import { VaultViewModeKey, type VaultViewMode } from './composables/vault/viewMode'
 import { useAuth } from './composables/useAuth'
 import { shouldShowNormalChrome } from './lib/auth-chrome'
@@ -69,6 +70,32 @@ watch(activeScope, (scope) => {
   }
 }, { flush: 'post' })
 const settingsRequestTick = ref(0)
+const ledgerBudgetSettingsOpen = ref(false)
+const ledgerBudgetRevision = ref(0)
+
+function openLedgerBudgetSettings(): void {
+  if (auth.state.value === 'authenticated' && auth.transitionKind.value === null && route.meta.workspace) {
+    ledgerBudgetSettingsOpen.value = true
+  }
+}
+
+watch([() => route.fullPath, () => auth.state.value, () => auth.user.value?.id, () => auth.transitionKind.value], () => {
+  ledgerBudgetSettingsOpen.value = false
+}, { flush: 'sync' })
+
+// Consume the former standalone page's one-shot bookmark intent. Regular
+// Home/Settings actions never touch the router or the workspace scroll state.
+watch([initialRouteReady, () => route.fullPath, () => auth.state.value, () => auth.transitionKind.value], async ([ready]) => {
+  if (!ready || route.name !== 'ledger' || route.query.budgetSettings !== '1'
+    || auth.state.value !== 'authenticated' || auth.transitionKind.value !== null) return
+  const owner = auth.user.value?.id
+  const query = { ...route.query }
+  delete query.budgetSettings
+  const target = { name: 'ledger', query, hash: route.hash }
+  const expected = router.resolve(target).fullPath
+  const failure = await router.replace(target)
+  if (!failure && route.fullPath === expected && auth.user.value?.id === owner) openLedgerBudgetSettings()
+}, { immediate: true })
 const noteTabletImageCommand = ref<(() => void) | null>(null)
 const ledgerSettingsOpen = ref(false)
 const diarySettingsOpen = ref(false)
@@ -157,6 +184,8 @@ function onOpenSearch(): void {
 
 provide(AppShellContextKey, {
   settingsRequestTick,
+  openLedgerBudgetSettings,
+  ledgerBudgetRevision,
   globalAiOpen,
   toggleGlobalAi,
   closeGlobalAi,
@@ -221,6 +250,7 @@ const ledgerZenEligible = computed(() => (
   && auth.state.value === 'authenticated'
   && chromeStyle.value === 'workspace'
   && !ledgerSettingsOpen.value
+  && !ledgerBudgetSettingsOpen.value
   && !ledgerBookkeepingEntry.value?.isOpen()
 ))
 const ledgerZenActive = computed(() => ledgerZenEligible.value && zenModeActive.value)
@@ -667,6 +697,8 @@ provide(VaultViewModeKey, { mode: viewMode, set: setViewMode, toggle: toggleView
     @navigate-reference="navigateToAttachmentReference"
     @locate-integrity-reference="navigateToIntegrityReference"
   />
+  <LedgerBudgetSettingsDialog v-if="auth.state.value === 'authenticated'" :open="ledgerBudgetSettingsOpen"
+    @close="ledgerBudgetSettingsOpen = false" @saved="ledgerBudgetRevision += 1" />
   <section
     v-if="!showRoutedContent"
     :class="['auth-bootstrap-surface', { 'is-error': bootstrapFailure }]"

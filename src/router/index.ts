@@ -149,9 +149,8 @@ const router = createRouter({
     },
     {
       path: '/ledger/budget',
-      name: 'ledger-budget',
-      component: () => import('../views/LedgerBudgetView.vue'),
-      meta: { fullWidth: true, workspace: true, workspaceKind: 'ledger', chromeStyle: 'workspace', sidebar: false },
+      // A former page bookmark opens the shared dialog on the Ledger workspace.
+      redirect: to => ({ name: 'ledger', query: { ...to.query, budgetSettings: '1' }, hash: to.hash }),
     },
     {
       path: '/ledger/calendar',

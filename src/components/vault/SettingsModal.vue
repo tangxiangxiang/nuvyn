@@ -36,7 +36,7 @@ import SettingsInstanceResetSection from './SettingsInstanceResetSection.vue'
 import SettingsInstanceMigrationSection from './SettingsInstanceMigrationSection.vue'
 import SettingsMetadataSection from './SettingsMetadataSection.vue'
 import SettingsTagsSection from './SettingsTagsSection.vue'
-import LedgerBudgetManagement from '../ledger/LedgerBudgetManagement.vue'
+import { AppShellContextKey } from '../../composables/appShellContext'
 import SettingsLedgerAccountIconsSection from './SettingsLedgerAccountIconsSection.vue'
 import SettingsLedgerCategoriesSection from './SettingsLedgerCategoriesSection.vue'
 import SettingsLedgerTransactionRecycleBin from './SettingsLedgerTransactionRecycleBin.vue'
@@ -64,6 +64,7 @@ const trap = useFocusTrap()
 const { confirm } = useConfirm()
 const { t } = useI18n()
 const vaultContext = useOptionalVaultContext()
+const shell = inject(AppShellContextKey, null)
 const route = inject(routeLocationKey, null)
 const auth = useAuth()
 const { vaultId } = getVaultIdentityState()
@@ -294,7 +295,21 @@ async function leaveSection(action: () => void): Promise<void> {
 }
 
 const attachmentPath = ref('')
-async function navigate(category: CategoryId, section: SectionId, imagePath = ''): Promise<void> {
+async function navigate(category: CategoryId, section: SectionId, imagePath = '', selectingCategory = false): Promise<void> {
+  if (section === 'ledger-budget' && !selectingCategory) {
+    await leaveSection(() => {
+      if (!shell?.openLedgerBudgetSettings) return
+      const owner = auth.user.value?.id
+      const workspace = route?.fullPath
+      emit('close')
+      // Let the Settings focus trap release before the app-owned modal mounts.
+      void nextTick(async () => {
+        await nextTick()
+        if (auth.user.value?.id === owner && route?.fullPath === workspace) shell.openLedgerBudgetSettings?.()
+      })
+    })
+    return
+  }
   if (category === activeCategory.value && section === active.value) return
   await leaveSection(() => {
     attachmentPath.value = imagePath
@@ -312,7 +327,7 @@ async function navigate(category: CategoryId, section: SectionId, imagePath = ''
 }
 
 function selectCategory(category: CategoryId) {
-  return navigate(category, rememberedSections.value[category] ?? CATEGORIES[category].sections[0].id)
+  return navigate(category, rememberedSections.value[category] ?? CATEGORIES[category].sections[0].id, '', true)
 }
 
 function onCategoryChange(event: Event) {
@@ -443,7 +458,9 @@ onBeforeUnmount(() => {
                 @restore="restoreOriginalFrontmatter"
                 @remove="removeFrontmatter"
               />
-              <LedgerBudgetManagement v-else-if="active === 'ledger-budget'" dropdown-target=".settings-backdrop" />
+              <div v-else-if="active === 'ledger-budget'">
+                <NButton size="small" secondary @click="navigate('ledger', 'ledger-budget')">{{ t('ledger.budget.settings') }}</NButton>
+              </div>
               <SettingsLedgerAccountIconsSection v-else-if="active === 'ledger-account-icons'" />
               <SettingsLedgerCategoriesSection v-else-if="active === 'ledger-categories'" />
               <SettingsLedgerTransactionRecycleBin v-else-if="active === 'ledger-transaction-recycle-bin'" />
