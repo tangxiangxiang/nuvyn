@@ -49,6 +49,41 @@ export function taskRecurrenceOccursOn(rule: TaskRecurrenceRule, date: string, e
   }
 }
 
+/** First occurrence at or after a civil date, without expanding a calendar range. */
+export function nextTaskRecurrenceDate(
+  rule: TaskRecurrenceRule,
+  from: string,
+  effectiveFrom = rule.startDate,
+): string | null {
+  if (!civilDate(from) || !civilDate(effectiveFrom)) return null
+  const start = [rule.startDate, effectiveFrom, from].sort().at(-1)!
+  if (rule.untilDate !== null && start > rule.untilDate) return null
+  const lower = Temporal.PlainDate.from(start)
+  const anchor = Temporal.PlainDate.from(rule.startDate)
+  let next = lower
+  switch (rule.frequency) {
+    case 'daily': break
+    case 'weekly': {
+      const distance = lower.since(anchor, { largestUnit: 'days' }).days
+      next = lower.add({ days: (7 - distance % 7) % 7 })
+      break
+    }
+    case 'monthly': {
+      next = lower.with({ day: anchor.day }, { overflow: 'constrain' })
+      if (next.day < lower.day) {
+        next = lower.with({ day: 1 }).add({ months: 1 }).with({ day: anchor.day }, { overflow: 'constrain' })
+      }
+      break
+    }
+    case 'yearly':
+      next = anchor.with({ year: lower.year }, { overflow: 'constrain' })
+      if (Temporal.PlainDate.compare(next, lower) < 0) next = anchor.with({ year: lower.year + 1 }, { overflow: 'constrain' })
+      break
+  }
+  const date = next.toString()
+  return civilDate(date) && (rule.untilDate === null || date <= rule.untilDate) ? date : null
+}
+
 /** Enumerates only a finite date range. Callers must keep ranges bounded. */
 export function taskRecurrenceDates(
   rule: TaskRecurrenceRule,

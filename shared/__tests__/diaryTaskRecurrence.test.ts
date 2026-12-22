@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseTaskRecurrenceRule, taskRecurrenceDates, taskRecurrenceOccursOn, taskSearchOccurrenceDate } from '../diaryTaskRecurrence'
+import { nextTaskRecurrenceDate, parseTaskRecurrenceRule, taskRecurrenceDates, taskRecurrenceOccursOn, taskSearchOccurrenceDate } from '../diaryTaskRecurrence'
 
 describe('Diary task recurrence', () => {
   it('validates bounded Gregorian recurrence rules', () => {
@@ -82,5 +82,22 @@ describe('Diary task recurrence', () => {
       .toBe('2026-10-08')
     expect(taskSearchOccurrenceDate(ended, ended.startDate, '2026-11-16', new Set(['2026-10-01', '2026-10-08', '2026-10-15'])))
       .toBeNull()
+  })
+})
+
+describe('next task occurrence', () => {
+  it('jumps over long periods and matches the existing calendar rule on clamped dates', () => {
+    const monthEnd = { frequency: 'monthly', startDate: '2020-01-31', untilDate: null } as const
+    const leapDay = { frequency: 'yearly', startDate: '2024-02-29', untilDate: '2032-02-29' } as const
+    expect(nextTaskRecurrenceDate(monthEnd, '2028-02-01')).toBe('2028-02-29')
+    expect(nextTaskRecurrenceDate(monthEnd, '2028-01-01', '2028-03-01')).toBe('2028-03-31')
+    expect(nextTaskRecurrenceDate(leapDay, '2031-03-01')).toBe('2032-02-29')
+    expect(nextTaskRecurrenceDate(leapDay, '2032-03-01')).toBeNull()
+    const weekly = { frequency: 'weekly', startDate: '2020-01-06', untilDate: null } as const
+    const after = nextTaskRecurrenceDate(weekly, '2030-01-01')!
+    expect(taskRecurrenceOccursOn(weekly, after)).toBe(true)
+    expect(after).toBe('2030-01-07')
+    expect(nextTaskRecurrenceDate(monthEnd, '9999-12-31')).toBe('9999-12-31')
+    expect(nextTaskRecurrenceDate({ ...monthEnd, startDate: '2020-01-20' }, '9999-12-31')).toBeNull()
   })
 })

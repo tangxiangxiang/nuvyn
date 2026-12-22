@@ -186,6 +186,14 @@ export function diaryLifeStore(db: Database, owner: number, operation: DiaryBody
       const row = db.prepare('SELECT * FROM diary_events WHERE owner_user_id = ? AND id = ?').get(owner, id) as Row | undefined
       return row ? event(row) : null
     },
+    *upcomingEventCandidates(today: string) {
+      const rows = db.prepare(`SELECT * FROM diary_events WHERE owner_user_id = ?
+        AND (start_date >= ? OR end_date >= ? OR recurrence = 'yearly')`).iterate(owner, today, today) as Iterable<Row>
+      for (const row of rows) {
+        operation.assertCurrent()
+        yield event(row)
+      }
+    },
     events(start: string, end: string, offset = 0) {
       const rows = db.prepare(`SELECT * FROM diary_events WHERE owner_user_id = ?
         AND ((start_date <= ? AND end_date >= ?) OR recurrence = 'yearly' OR start_date BETWEEN ? AND ?)

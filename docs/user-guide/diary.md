@@ -15,6 +15,8 @@ SQLite, or preserve the configured `NUVYN_MASTER_KEY` / `NUVYN_MASTER_KEY_FILE`
 secret separately. If that key is missing, restore the original key; Nuvyn
 will not replace it automatically.
 
+Home's **Upcoming** panel shows the next five active events or unfinished tasks from today, with no fixed date window. Recurring items occupy one row each. The panel follows Diary's lock and does not reveal private counts, titles, or dates while locked.
+
 ## Calendar and daily entries
 
 The calendar shows each day's mood and indicates when it has text or

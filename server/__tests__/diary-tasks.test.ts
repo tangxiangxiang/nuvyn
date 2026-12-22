@@ -145,6 +145,43 @@ describe('Diary task API', () => {
     await fs.rm(tempRoot, { recursive: true, force: true })
   })
 
+  it('Home Upcoming skips completed and elapsed tasks, scans stored recurrence exceptions and keeps far deadlines', async () => {
+    const date = '2026-11-16'
+    const make = async (title: string, overrides: Record<string, unknown> = {}) => {
+      const id = randomUUID()
+      expect((await request('PUT', `/tasks/${id}`, { ...fields({ title, dueDate: date, dueTime: null, ...overrides }), expectedVersion: 0 })).status).toBe(200)
+      return id
+    }
+    await make('All day')
+    await make('Elapsed', { dueTime: '07:59' })
+    const done = await make('Done')
+    expect((await request('POST', `/tasks/${done}/complete`, { expectedVersion: 1 })).status).toBe(200)
+    await make('Late', { dueDate: '2026-11-15' })
+    await make('Far deadline', { dueDate: '2027-08-17' })
+    const daily = randomUUID()
+    const expired = randomUUID()
+    expect((await request('PUT', `/task-series/${daily}`, {
+      ...seriesFields({ title: 'Daily', dueTime: null, recurrence: { frequency: 'daily', startDate: date, untilDate: null } }),
+      expectedVersion: 0,
+    })).status).toBe(200)
+    expect((await request('PUT', `/task-series/${expired}`, {
+      ...seriesFields({ title: 'Ended series', recurrence: { frequency: 'daily', startDate: '2026-11-12', untilDate: '2026-11-15' } }),
+      expectedVersion: 0,
+    })).status).toBe(200)
+    expect((await request('POST', `/task-series/${daily}/occurrences/${date}/skip`, { expectedVersion: 0 })).status).toBe(200)
+    const access = await request('GET', '/home-upcoming')
+    expect(access.status).toBe(200)
+    const result = await access.json()
+    expect(result.items).toEqual([
+      { kind: 'task', id: expect.any(String), title: 'All day', date },
+      { kind: 'task', id: daily, title: 'Daily', date: '2026-11-17', occurrenceDate: '2026-11-17' },
+      { kind: 'task', id: expect.any(String), title: 'Far deadline', date: '2027-08-17' },
+    ])
+    const locked = await request('GET', '/home-upcoming', undefined, false)
+    expect(locked.status).toBe(423)
+    expect(await locked.json()).toEqual({ code: 'diary-locked' })
+  })
+
   it('validates task fields, defaults optional values, and rejects client completion timestamps', async () => {
     const id = randomUUID()
     const invalid = [

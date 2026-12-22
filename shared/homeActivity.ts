@@ -6,6 +6,8 @@ export type HomeUpcomingItem = {
   | { kind: 'task'; id: string; occurrenceDate?: string }
 )
 
+export type HomeUpcoming = { today: string; refreshAfterMs: number; items: HomeUpcomingItem[] }
+
 export type HomeRecentItem = { kind: 'note' | 'board'; id: string; title: string; openedAt: number }
 
 export type DiaryActivityDay = { date: string; diary: number; event: number; task: number }

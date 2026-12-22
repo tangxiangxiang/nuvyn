@@ -1,5 +1,5 @@
 import type { DiaryAnalysisExport, DiaryAnalysisRequest } from '../../shared/diaryAnalysis'
-import type { HomeActivityYear, HomeUpcomingItem } from '../../shared/homeActivity'
+import type { HomeActivityYear, HomeUpcoming } from '../../shared/homeActivity'
 import { diaryAuthFetch } from './auth-session'
 import type { DiaryDay, DiaryDaySummary, DiaryEvent, DiaryEventSearchPage, DiarySearchPage, DayFields, EventFields } from '../../shared/diaryLife'
 import type { DiaryAttachment } from '../../shared/diaryAttachments'
@@ -45,7 +45,7 @@ async function request<T>(path: string, method = 'GET', body?: unknown, signal?:
 }
 export const diaryLifeApi = {
   homeUpcoming: (signal: AbortSignal) =>
-    request<{ today: string; items: HomeUpcomingItem[] }>('/home-upcoming', 'GET', undefined, signal),
+    request<HomeUpcoming>('/home-upcoming', 'GET', undefined, signal),
   homeActivityYear: (year: string, signal: AbortSignal) =>
     request<HomeActivityYear>(`/home-activity/year?year=${encodeURIComponent(year)}`, 'GET', undefined, signal),
   analysisExport: (input: DiaryAnalysisRequest, signal: AbortSignal) => request<DiaryAnalysisExport>('/analysis-export', 'POST', input, signal),

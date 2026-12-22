@@ -4,6 +4,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef
 import { NButton, NIcon } from 'naive-ui'
 import { CalendarEvent, ListCheck, Notebook, LayoutBoard } from '@vicons/tabler'
 import { RouterLink, useRouter } from 'vue-router'
+import { dayDistance } from '../../shared/diaryLife'
 import type { HomeRecentItem, HomeUpcomingItem } from '../../shared/homeActivity'
 import { DiaryAccessContextKey } from '../composables/diary/diaryAccessContext'
 import { subscribeDiaryTeardown } from '../composables/diary/useDiaryAccessSession'
@@ -33,43 +34,63 @@ const upcomingToday = ref(today.value)
 const language = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
 const upcomingLoading = ref(false)
 const upcomingFailed = ref(false)
+const upcomingReady = ref(false)
 const recentLoading = ref(false)
 const recentFailed = ref(false)
 const diaryUnlocked = computed(() => diary?.session.isUnlocked.value === true)
 const locked = computed(() => diary?.session.statusResolved.value && diary.session.state.value === 'LOCKED')
 let upcomingRequest: AbortController | undefined
+let upcomingTimer: number | undefined
 let recentRequest: AbortController | undefined
 let mounted = false
 
 function clearDiary(): void {
+  window.clearTimeout(upcomingTimer)
+  upcomingTimer = undefined
   upcomingRequest?.abort()
   upcomingRequest = undefined
   upcoming.value = []
+  upcomingReady.value = false
   upcomingLoading.value = false
   upcomingFailed.value = false
 }
 
 async function loadUpcoming(): Promise<void> {
-  if (!mounted || !diaryUnlocked.value || auth.state.value !== 'authenticated') return
-  upcomingRequest?.abort()
+  if (!mounted || !diaryUnlocked.value || auth.state.value !== 'authenticated' || upcomingRequest) return
+  window.clearTimeout(upcomingTimer)
   const active = new AbortController()
   const epoch = diary?.session.epoch.value
   upcomingRequest = active
   upcomingLoading.value = true
   upcomingFailed.value = false
-  const current = () => upcomingRequest === active && !active.signal.aborted
-    && diaryUnlocked.value && diary?.session.epoch.value === epoch
+  const current = () => mounted && upcomingRequest === active && !active.signal.aborted
+    && auth.state.value === 'authenticated' && diaryUnlocked.value && diary?.session.epoch.value === epoch
   try {
     const result = await diaryLifeApi.homeUpcoming(active.signal)
     if (current()) {
       upcomingToday.value = result.today
       upcoming.value = result.items
+      upcomingReady.value = true
+      if (Number.isFinite(result.refreshAfterMs) && result.refreshAfterMs > 0) {
+        upcomingTimer = window.setTimeout(refreshUpcomingWhenVisible, result.refreshAfterMs)
+      }
     }
   } catch (error) {
-    if (current() && (!(error instanceof DiaryLifeApiError) || error.status !== 423)) upcomingFailed.value = true
+    if (current()) {
+      upcoming.value = []
+      upcomingReady.value = false
+      upcomingFailed.value = !(error instanceof DiaryLifeApiError) || error.status !== 423
+    }
   } finally {
-    if (current()) upcomingLoading.value = false
+    if (current()) {
+      upcomingRequest = undefined
+      upcomingLoading.value = false
+    }
   }
+}
+
+function refreshUpcomingWhenVisible(): void {
+  if (!document.hidden) void loadUpcoming()
 }
 
 async function loadRecent(): Promise<void> {
@@ -92,9 +113,9 @@ async function loadRecent(): Promise<void> {
 const stopDiaryTeardown = subscribeDiaryTeardown(clearDiary)
 
 watch([diaryUnlocked, () => diary?.session.epoch.value], ([unlocked]) => {
+  clearDiary()
   if (unlocked) void loadUpcoming()
-  else clearDiary()
-})
+}, { flush: 'sync' })
 watch(() => auth.state.value, (state) => {
   if (state === 'authenticated') { void loadUpcoming(); void loadRecent() }
   else {
@@ -103,16 +124,32 @@ watch(() => auth.state.value, (state) => {
     recent.value = []
   }
 }, { flush: 'sync' })
-onMounted(() => { mounted = true; void loadUpcoming(); void loadRecent() })
+onMounted(() => {
+  mounted = true
+  void loadUpcoming()
+  void loadRecent()
+  window.addEventListener('focus', refreshUpcomingWhenVisible)
+  document.addEventListener('visibilitychange', refreshUpcomingWhenVisible)
+})
 onBeforeUnmount(() => {
   mounted = false
   recentRequest?.abort()
   clearDiary()
+  window.removeEventListener('focus', refreshUpcomingWhenVisible)
+  document.removeEventListener('visibilitychange', refreshUpcomingWhenVisible)
   stopDiaryTeardown()
 })
 
 function shortDate(date: string): string {
   return Temporal.PlainDate.from(date).toLocaleString(language.value, { month: 'short', day: 'numeric' })
+}
+function upcomingDateLabel(date: string): string {
+  const year = date.slice(0, 4) === upcomingToday.value.slice(0, 4) ? undefined : 'numeric'
+  return Temporal.PlainDate.from(date).toLocaleString(language.value, { month: '2-digit', day: '2-digit', year })
+}
+function upcomingOffsetLabel(date: string): string {
+  const days = dayDistance(upcomingToday.value, date)
+  return days === 0 ? t('home.today') : days === 1 ? t('home.upcoming_tomorrow') : t('home.upcoming_in_days', { days })
 }
 function recentTime(value: number): string {
   const date = Temporal.Instant.fromEpochMilliseconds(value).toZonedDateTimeISO(Temporal.Now.timeZoneId()).toPlainDate().toString()
@@ -132,7 +169,7 @@ function openUpcoming(item: HomeUpcomingItem): void {
   void enterDiary(() => {
     if (item.kind === 'event') requestDiaryEventSearchOpen({ eventId: item.id, date: item.date, occurrenceDate: item.occurrenceDate })
     else if (item.occurrenceDate) requestDiaryTaskSearchOpen({ seriesId: item.id, date: item.date, occurrenceDate: item.occurrenceDate })
-    else requestDiaryTaskSearchOpen({ taskId: item.id, date: null })
+    else requestDiaryTaskSearchOpen({ taskId: item.id, date: item.date })
   })
 }
 
@@ -167,13 +204,20 @@ function openActivityDate(date: string): void {
                 <NIcon v-else :component="icons[item.kind]" :size="16" />
               </span>
               <span class="home-overview-name">{{ item.title }}</span>
-              <time :datetime="item.date">{{ item.date === upcomingToday ? t('home.today') : shortDate(item.date) }}</time>
+              <span class="home-upcoming-when">
+                <time :datetime="item.date">{{ upcomingDateLabel(item.date) }}</time>
+                <span>{{ upcomingOffsetLabel(item.date) }}</span>
+              </span>
             </button>
           </li>
         </ul>
-        <p v-else-if="!upcomingLoading && !upcomingFailed && !locked" class="home-state">{{ t('home.upcoming_empty') }}</p>
-        <NButton v-if="upcomingFailed" text size="small" @click="loadUpcoming">{{ t('home.retry') }}</NButton>
-        <NButton v-if="locked" text size="small" @click="diary?.requestAccess()">{{ t('home.unlock_diary') }}</NButton>
+        <NButton v-else-if="locked" text size="small" @click="diary?.requestAccess()">{{ t('home.unlock_diary') }}</NButton>
+        <p v-else-if="diaryUnlocked && upcomingLoading" class="home-state" role="status">{{ t('home.upcoming_loading') }}</p>
+        <div v-else-if="diaryUnlocked && upcomingFailed" class="home-state home-upcoming-error">
+          <span role="alert">{{ t('home.upcoming_failed') }}</span>
+          <NButton text size="small" @click="loadUpcoming">{{ t('home.retry') }}</NButton>
+        </div>
+        <p v-else-if="diaryUnlocked && upcomingReady" class="home-state">{{ t('home.upcoming_empty') }}</p>
       </section>
 
       <section class="home-panel" aria-labelledby="home-recent-title">
@@ -245,5 +289,7 @@ function openActivityDate(date: string): void {
 .home-overview-icon { display: inline-grid; place-items: center; flex: 0 0 20px; height: 20px; color: var(--text-muted); }
 .home-overview-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-overview-row time { flex: none; color: var(--text-muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
+.home-upcoming-when { display: inline-flex; flex: none; gap: 10px; align-items: baseline; color: var(--text-muted); font-size: .75rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.home-upcoming-error { display: flex; align-items: center; gap: 8px; }
 .home-state { margin: 0; padding: 6px 4px; color: var(--text-muted); font-size: .81rem; }
 </style>

@@ -2,9 +2,10 @@ import type { Database } from 'better-sqlite3'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { Temporal } from '@js-temporal/polyfill'
 import type { DiaryBodyOperation } from './diaryAccess/service.js'
-import { civilDate } from '../shared/diaryLife.js'
+import { addDays, civilDate } from '../shared/diaryLife.js'
 import { parseTaskFields, parseTaskOccurrenceState, parseTaskSeriesFields, parseWritableTaskFields, type DiaryRecurringTaskOccurrence, type DiaryTask, type DiaryTaskItemPage, type DiaryTaskListItem, type DiaryTaskPage, type DiaryTaskSearchItem, type DiaryTaskSearchPage, type DiaryTaskSeries, type OneOffTaskFields, type TaskOccurrenceState, type TaskSeriesFields } from '../shared/diaryTasks.js'
-import { taskRecurrenceDates, taskRecurrenceOccursOn, taskSearchOccurrenceDate } from '../shared/diaryTaskRecurrence.js'
+import { nextTaskRecurrenceDate, taskRecurrenceDates, taskRecurrenceOccursOn, taskSearchOccurrenceDate } from '../shared/diaryTaskRecurrence.js'
+import { isAfterTaskDeadline, taskDeadlineTimestamp } from '../shared/diaryTaskDeadline.js'
 import { DiaryConflict } from './diaryLife.js'
 import { diaryRecordSearchMatch, diarySearchSnippet, searchDiaryByPriority, type DiarySearchEntityKind } from './diarySearch.js'
 
@@ -669,6 +670,55 @@ export function diaryTaskStore(db: Database, owner: number, operation: DiaryBody
       operation.assertCurrent()
       const row = readSeriesRow(id)
       return row ? searchTargetForSeries(row, today) : null
+    },
+    *upcomingTasks(today: string, timeZone: string, now: number, limit: number): Iterable<DiaryTaskListItem> {
+      let scanned = 0
+      const inspect = () => {
+        operation.assertCurrent()
+        if (++scanned > 10_000) throw new DiaryTaskExpansionLimit()
+      }
+      const isPending = (item: DiaryTaskListItem) => {
+        if (item.completedAt !== null || (item.kind === 'recurring' && item.skipped)) return false
+        if (item.dueDate !== today) return true
+        const deadline = taskDeadlineTimestamp(item.dueDate, item.dueTime, timeZone)
+        return deadline !== null && !isAfterTaskDeadline(now, deadline, item.dueTime)
+      }
+
+      // The date is indexed; completion is protected and must be checked after decrypting.
+      const oneOff = db.prepare(`SELECT * FROM diary_tasks WHERE owner_user_id = ? AND due_date >= ?
+        ORDER BY due_date, id`).iterate(owner, today) as Iterable<TaskRow>
+      let selected = 0
+      for (const row of oneOff) {
+        inspect()
+        const item = task(row)
+        if (!isPending(item)) continue
+        yield item
+        if (++selected >= limit) break
+      }
+
+      const seriesRows = db.prepare(`SELECT * FROM diary_task_series WHERE owner_user_id = ?
+        AND (until_date IS NULL OR until_date >= ?) LIMIT 10001`).all(owner, today) as TaskSeriesRow[]
+      if (seriesRows.length > 10_000) throw new DiaryTaskExpansionLimit()
+      if (!seriesRows.length) return
+      const stateRows = db.prepare(`SELECT * FROM diary_task_occurrences WHERE owner_user_id = ?
+        AND occurrence_date >= ? LIMIT 10001`).all(owner, today) as TaskOccurrenceRow[]
+      if (stateRows.length > 10_000) throw new DiaryTaskExpansionLimit()
+      const states = new Map(stateRows.map(row => [`${row.series_id}:${row.occurrence_date}`, row]))
+      for (const row of seriesRows) {
+        inspect()
+        const current = series(row)
+        let date = nextTaskRecurrenceDate(current.recurrence, today, row.effective_from)
+        while (date !== null) {
+          inspect()
+          const item = recurringOccurrence(row, date, states.get(`${row.id}:${date}`), current)
+          if (isPending(item)) {
+            yield item
+            break
+          }
+          // Only advance past an explicit unavailable instance or today's elapsed deadline.
+          date = date === '9999-12-31' ? null : nextTaskRecurrenceDate(current.recurrence, addDays(date, 1), row.effective_from)
+        }
+      }
     },
     *homeCompletionTimes(startMs: number, endMs: number) {
       operation.assertCurrent()
