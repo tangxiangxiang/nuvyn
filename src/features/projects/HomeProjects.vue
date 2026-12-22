@@ -117,7 +117,7 @@ onBeforeUnmount(() => {
           <strong class="home-project-name">{{ project.name }}</strong>
           <span class="home-project-icons">
             <span v-for="{ label, icon, count } in resources(project)" :key="label" class="home-project-icon" :title="`${t(label)}: ${count}`">
-              <NIcon :component="icon" :size="12" aria-hidden="true" />
+              <NIcon :component="icon" :size="14" aria-hidden="true" />
               <span>{{ count < 1000 ? count : counter.format(count) }}</span>
             </span>
           </span>
@@ -133,14 +133,6 @@ onBeforeUnmount(() => {
 .home-projects { container-type: inline-size; }
 .home-projects:not(.home-panel) header { margin-bottom: 0; }
 .home-projects h2 { white-space: nowrap; }
-.home-projects .home-panel-heading h2 small {
-  display: block;
-  margin-inline-start: 0;
-  margin-block-start: 2px;
-  font-size: .75rem;
-  font-weight: 400;
-  letter-spacing: normal;
-}
 .home-project-actions { display: flex; gap: 8px; }
 .home-project-actions :deep(a) { min-width: 28px; min-height: 28px; justify-content: center; color: var(--text-muted); }
 .home-project-cards {
@@ -166,9 +158,9 @@ onBeforeUnmount(() => {
   grid-template-rows: auto 1lh;
   align-items: center;
   align-content: center;
-  gap: 4px 12px;
-  min-height: 74px;
-  padding: 10px 12px;
+  gap: 3px 12px;
+  min-height: 66px;
+  padding: 6px 12px;
   box-sizing: border-box;
   border: 1px solid var(--border);
   border-radius: 20px;

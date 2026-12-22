@@ -129,6 +129,17 @@ for (const locale of ['zh-CN', 'en-US']) {
         if (await root.getAttribute('data-theme') !== theme) await page.locator('.theme-toggle').click()
         await expect(root).toHaveAttribute('data-theme', theme)
         const g = await geometry(page)
+        const project = page.locator('.home-project-cards a').first()
+        await expect(project).toHaveCSS('min-height', '66px')
+        await expect(project).toHaveCSS('border-radius', '20px')
+        await expect(project.locator('.home-project-icon svg').first()).toHaveCSS('width', '14px')
+        if (chinese) {
+          const projectLabel = page.locator('#home-projects-title small')
+          const activityLabel = page.locator('#home-activity-title small')
+          await expect(projectLabel).toHaveCSS('display', 'inline')
+          expect(await projectLabel.evaluate(el => getComputedStyle(el).fontSize))
+            .toBe(await activityLabel.evaluate(el => getComputedStyle(el).fontSize))
+        }
         for (const [left, right] of [[g.upcoming, g.recent], [g.budget, g.expenses]] as const) {
           expect(left.width).toBeCloseTo(right.width)
           expect(left.height).toBeCloseTo(right.height)
