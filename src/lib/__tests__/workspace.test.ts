@@ -4,6 +4,7 @@ import {
   workspaceCompactNavigationQuery,
   workspaceDisplayNames,
   workspaceMobileNavigationQuery,
+  workspacePhoneRouteQuery,
   workspaceNavigationAvailability,
   workspaceKindForPath,
 } from '../workspace'
@@ -32,6 +33,7 @@ describe('workspace navigation availability', () => {
 
   it('keeps phone and compact navigation boundaries explicit', () => {
     expect(workspaceMobileNavigationQuery).toBe('(max-width: 600px)')
+    expect(workspacePhoneRouteQuery).toBe('(min-width: 2px) and (max-width: 600px)')
     expect(workspaceCompactNavigationQuery).toBe('(max-width: 1199px)')
     expect(isWorkspaceNavigationAvailable('note', 'compact')).toBe(true)
     expect(isWorkspaceNavigationAvailable('board', 'compact')).toBe(true)

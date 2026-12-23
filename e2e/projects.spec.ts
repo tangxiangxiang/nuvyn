@@ -848,6 +848,9 @@ test('Home project dialog preserves Home and scrolls independently', async ({pag
     expect(reads).toBe(1)
     expect(await page.locator('.home-page').getAttribute('data-modal-test')).toBe(homeIdentity)
     const scroller=projectDialog.locator('.project-scroll')
+    // Playwright's trial click waits for the dialog entrance transition to
+    // settle without closing it. Measure the fixed header only after that.
+    await projectDialog.getByRole('button',{name:'关闭项目',exact:true}).click({trial:true})
     const initialHeader=await projectDialog.locator('.project-header').boundingBox()
     await expect.poll(async()=>scroller.evaluate(el=>el.scrollHeight>el.clientHeight)).toBe(true)
     await scroller.evaluate(el=>el.scrollTop=el.scrollHeight)

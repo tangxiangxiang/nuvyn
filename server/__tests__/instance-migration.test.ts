@@ -886,79 +886,89 @@ describe('Instance Migration Phase 1A', () => {
       expect(await verifyPackage(f.output, f.workspace, password, signal)).toMatchObject({ version: 3, schemaVersion })
     })
 
-    it('stages the original SQLite and can then upgrade existing boards as active', async () => {
-      const staging = path.join(f.root, 'compatible-restore')
-      await mkdir(staging)
-      const restored = await stageRestorePackage(f.output, staging, password, signal, {})
-      const db = new Database(path.join(restored.directory, 'data', 'nuvyn.db'))
-      try {
-        expect(checkDatabase(db, schemaVersion)).toBe(schemaVersion)
-        applyMigrations(db)
-        expect(checkDatabase(db)).toBe(SCHEMA_VERSION)
-        if (schemaVersion === 89) {
-          expect(db.prepare('SELECT start_day FROM ledger_budget_cycle_config').pluck().all()).toEqual([20])
-          const budget = createLedgerBudgetService(db, () => Date.parse('2026-12-22T00:00Z'))
-          expect(budget.read('2024-01-20')).toMatchObject({ source: 'cycle', budgetMinor: 120000 })
-          expect(budget.readCurrent()).toMatchObject({ cycle: { start: '2026-12-20', end: '2027-01-19' }, budgetMinor: 300000 })
-        }
-        if (schemaVersion === 74) {
-          const icons = createLedgerService(db, createLedgerRepository(db)).getSettings().accountIcons!
-          expect(icons.availableIcons).toContain('custom_builtin_gold')
-          expect(icons.availableIcons).not.toContain('custom_builtin_paypal')
-          expect(db.prepare("SELECT icon FROM ledger_accounts WHERE id = 'legacy-wallet'").pluck().get()).toBe('custom_builtin_gold')
-        }
-        if (schemaVersion === 72) {
-          expect(enrollLegacySpeech(db, () => Buffer.alloc(32, 7))).toEqual({ status: 'ready' })
-          const encrypted = db.prepare('SELECT encrypted_api_key FROM speech_profiles').pluck().get()
-          expect(decryptApiKey(encrypted as string, Buffer.alloc(32, 7))).toBe('sk-cp-test-packaged-credential')
-        }
-        if (schemaVersion >= 73) {
-          expect(enrollLegacySpeech(db, () => Buffer.alloc(32, 7))).toEqual({ status: 'skipped' })
-          expect(db.prepare("SELECT value FROM settings WHERE key = 'ai.speech.profileId'").pluck().get()).toBe('missing-old-llm')
-          const encrypted = db.prepare("SELECT encrypted_api_key FROM speech_profiles WHERE id = 'speech-v73'").pluck().get()
-          expect(decryptApiKey(encrypted as string, Buffer.alloc(32, 7))).toBe('test-standalone-credential')
-          expect(db.prepare("SELECT value FROM settings WHERE key = 'speech.active.asrProfileId'").pluck().get())
-            .toBe(schemaVersion >= 74 ? 'openai-fixture' : 'speech-v73')
-          if (schemaVersion >= 74) {
-            const row = db.prepare("SELECT provider, encrypted_api_key FROM speech_profiles WHERE id = 'openai-fixture'").get() as { provider: string; encrypted_api_key: string }
-            expect(row.provider).toBe('openai')
-            expect(decryptApiKey(row.encrypted_api_key, Buffer.alloc(32, 7))).toBe('compatible-test-credential')
+    describe('staged historical package', () => {
+      let restored: Awaited<ReturnType<typeof stageRestorePackage>>
+      // Prepare the real authenticated restore independently of the SQLite
+      // upgrade. The existing fixture hook budget covers decryption and
+      // filesystem validation; the test still verifies the staged schema and
+      // every upgrade invariant against that exact extracted database.
+      beforeAll(async () => {
+        const staging = path.join(f.root, 'compatible-restore')
+        await mkdir(staging)
+        restored = await stageRestorePackage(f.output, staging, password, signal, {})
+      })
+
+      it('stages the original SQLite and can then upgrade existing boards as active', () => {
+        const db = new Database(path.join(restored.directory, 'data', 'nuvyn.db'))
+        try {
+          expect(checkDatabase(db, schemaVersion)).toBe(schemaVersion)
+          applyMigrations(db)
+          expect(checkDatabase(db)).toBe(SCHEMA_VERSION)
+          if (schemaVersion === 89) {
+            expect(db.prepare('SELECT start_day FROM ledger_budget_cycle_config').pluck().all()).toEqual([20])
+            const budget = createLedgerBudgetService(db, () => Date.parse('2026-12-22T00:00Z'))
+            expect(budget.read('2024-01-20')).toMatchObject({ source: 'cycle', budgetMinor: 120000 })
+            expect(budget.readCurrent()).toMatchObject({ cycle: { start: '2026-12-20', end: '2027-01-19' }, budgetMinor: 300000 })
           }
-          expect(() => assertStoredMasterKeyCompatibility(db, Buffer.alloc(32, 8))).toThrow()
-        }
-        expect(db.prepare("SELECT title, deleted_at FROM boards WHERE id = 'legacy-board'").get())
-          .toEqual({ title: 'Legacy board', deleted_at: null })
-        expect(db.prepare('PRAGMA table_info(boards)').all()).not.toContainEqual(expect.objectContaining({ name: 'creation_source' }))
-        if (schemaVersion >= 83) {
-          expect(db.prepare("SELECT id, created_at FROM boards WHERE id IN ('native-board', 'import-board') ORDER BY id").all())
-            .toEqual([{ id: 'import-board', created_at: 3 }, { id: 'native-board', created_at: 2 }])
-        }
-        if (schemaVersion >= 70) {
-          const deductions = db.prepare("SELECT income_deductions_json FROM ledger_transactions WHERE id='legacy-pay'").pluck().get()
-          expect(deductions).toBe(schemaVersion >= 85
-            ? JSON.stringify([{ id: 'tax', name: '个税', amountMinor: 100 }, { id: 'other', name: '社保', amountMinor: 320 }])
-            : null)
-          expect(db.prepare("SELECT category_id, amount_minor, location, note FROM ledger_transactions WHERE id='legacy-pay'").get())
-            .toEqual({ category_id: 'legacy-salary', amount_minor: 12345,
-              location: schemaVersion === 86 ? '' : '深圳',
-              note: schemaVersion === 86 ? '原备注\n交易地点：深圳' : '原备注' })
-          expect(db.prepare("SELECT icon FROM ledger_categories WHERE id='legacy-salary'").pluck().get()).toBe('custom_salary')
-          if (schemaVersion === 75) {
-            expect(db.prepare("SELECT name FROM ledger_categories WHERE icon IN (?, ?, ?) AND is_default = 1 ORDER BY name")
-              .pluck().all('custom_builtin_category_income_housing_fund_contribution',
-                'custom_builtin_category_expense_housing_fund', 'custom_builtin_category_expense_social_insurance'))
-              .toEqual(['公积金', '公积金缴存', '社保'])
+          if (schemaVersion === 74) {
+            const icons = createLedgerService(db, createLedgerRepository(db)).getSettings().accountIcons!
+            expect(icons.availableIcons).toContain('custom_builtin_gold')
+            expect(icons.availableIcons).not.toContain('custom_builtin_paypal')
+            expect(db.prepare("SELECT icon FROM ledger_accounts WHERE id = 'legacy-wallet'").pluck().get()).toBe('custom_builtin_gold')
           }
-          const interest = db.prepare("SELECT icon, system_key FROM ledger_categories WHERE kind='income' AND normalized_name='利息收入'").get()
-          if (schemaVersion === 70) expect(interest).toEqual({ icon: 'custom_builtin_category_income_interest', system_key: null })
-          else expect(interest).toBeUndefined()
-          expect(db.prepare("SELECT icon, system_key FROM ledger_categories WHERE kind='income' AND normalized_name='公积金提取'").get())
-            .toEqual({ icon: 'custom_builtin_category_income_housing_fund', system_key: null })
-          if (schemaVersion >= 72) {
-            expect(db.prepare("SELECT name FROM ledger_categories WHERE id='latest-housing-fund'").pluck().get()).toBe('公积金提取')
+          if (schemaVersion === 72) {
+            expect(enrollLegacySpeech(db, () => Buffer.alloc(32, 7))).toEqual({ status: 'ready' })
+            const encrypted = db.prepare('SELECT encrypted_api_key FROM speech_profiles').pluck().get()
+            expect(decryptApiKey(encrypted as string, Buffer.alloc(32, 7))).toBe('sk-cp-test-packaged-credential')
           }
-        }
-      } finally { db.close() }
+          if (schemaVersion >= 73) {
+            expect(enrollLegacySpeech(db, () => Buffer.alloc(32, 7))).toEqual({ status: 'skipped' })
+            expect(db.prepare("SELECT value FROM settings WHERE key = 'ai.speech.profileId'").pluck().get()).toBe('missing-old-llm')
+            const encrypted = db.prepare("SELECT encrypted_api_key FROM speech_profiles WHERE id = 'speech-v73'").pluck().get()
+            expect(decryptApiKey(encrypted as string, Buffer.alloc(32, 7))).toBe('test-standalone-credential')
+            expect(db.prepare("SELECT value FROM settings WHERE key = 'speech.active.asrProfileId'").pluck().get())
+              .toBe(schemaVersion >= 74 ? 'openai-fixture' : 'speech-v73')
+            if (schemaVersion >= 74) {
+              const row = db.prepare("SELECT provider, encrypted_api_key FROM speech_profiles WHERE id = 'openai-fixture'").get() as { provider: string; encrypted_api_key: string }
+              expect(row.provider).toBe('openai')
+              expect(decryptApiKey(row.encrypted_api_key, Buffer.alloc(32, 7))).toBe('compatible-test-credential')
+            }
+            expect(() => assertStoredMasterKeyCompatibility(db, Buffer.alloc(32, 8))).toThrow()
+          }
+          expect(db.prepare("SELECT title, deleted_at FROM boards WHERE id = 'legacy-board'").get())
+            .toEqual({ title: 'Legacy board', deleted_at: null })
+          expect(db.prepare('PRAGMA table_info(boards)').all()).not.toContainEqual(expect.objectContaining({ name: 'creation_source' }))
+          if (schemaVersion >= 83) {
+            expect(db.prepare("SELECT id, created_at FROM boards WHERE id IN ('native-board', 'import-board') ORDER BY id").all())
+              .toEqual([{ id: 'import-board', created_at: 3 }, { id: 'native-board', created_at: 2 }])
+          }
+          if (schemaVersion >= 70) {
+            const deductions = db.prepare("SELECT income_deductions_json FROM ledger_transactions WHERE id='legacy-pay'").pluck().get()
+            expect(deductions).toBe(schemaVersion >= 85
+              ? JSON.stringify([{ id: 'tax', name: '个税', amountMinor: 100 }, { id: 'other', name: '社保', amountMinor: 320 }])
+              : null)
+            expect(db.prepare("SELECT category_id, amount_minor, location, note FROM ledger_transactions WHERE id='legacy-pay'").get())
+              .toEqual({ category_id: 'legacy-salary', amount_minor: 12345,
+                location: schemaVersion === 86 ? '' : '深圳',
+                note: schemaVersion === 86 ? '原备注\n交易地点：深圳' : '原备注' })
+            expect(db.prepare("SELECT icon FROM ledger_categories WHERE id='legacy-salary'").pluck().get()).toBe('custom_salary')
+            if (schemaVersion === 75) {
+              expect(db.prepare("SELECT name FROM ledger_categories WHERE icon IN (?, ?, ?) AND is_default = 1 ORDER BY name")
+                .pluck().all('custom_builtin_category_income_housing_fund_contribution',
+                  'custom_builtin_category_expense_housing_fund', 'custom_builtin_category_expense_social_insurance'))
+                .toEqual(['公积金', '公积金缴存', '社保'])
+            }
+            const interest = db.prepare("SELECT icon, system_key FROM ledger_categories WHERE kind='income' AND normalized_name='利息收入'").get()
+            if (schemaVersion === 70) expect(interest).toEqual({ icon: 'custom_builtin_category_income_interest', system_key: null })
+            else expect(interest).toBeUndefined()
+            expect(db.prepare("SELECT icon, system_key FROM ledger_categories WHERE kind='income' AND normalized_name='公积金提取'").get())
+              .toEqual({ icon: 'custom_builtin_category_income_housing_fund', system_key: null })
+            if (schemaVersion >= 72) {
+              expect(db.prepare("SELECT name FROM ledger_categories WHERE id='latest-housing-fund'").pluck().get()).toBe('公积金提取')
+            }
+          }
+        } finally { db.close() }
+      })
     })
   })
 
@@ -971,8 +981,8 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  async function recycledBoardFixture(paired: boolean, version = SCHEMA_VERSION) {
-    const f = await fixture(temp, paired, version)
+  async function recycledBoardFixture(paired: boolean, version = SCHEMA_VERSION, roots = temp) {
+    const f = await fixture(roots, paired, version)
     const boardId = randomUUID()
     const sceneImage = randomUUID()
     const thumbnail = randomUUID()
@@ -1004,7 +1014,7 @@ describe('Instance Migration Phase 1A', () => {
     return { ...f, boardId, sceneImage, thumbnail, sceneBytes, deletedAt, scene, assets }
   }
 
-  it('allows pairing and v1 enrollment backup of a referenced recycled board without ignoring corruption', async () => {
+  it('allows pairing of a referenced recycled board without ignoring corruption', async () => {
     const f = await recycledBoardFixture(false)
     const { sceneImage, sceneBytes } = f
     const db = new Database(f.filename)
@@ -1027,28 +1037,52 @@ describe('Instance Migration Phase 1A', () => {
       expect(migrationEligibility(damaged).completeExportAvailable).toBe(false)
       expect(() => requirePairingEligibility(damaged, 'owner-enrollment')).toThrow('storage-pairing-integrity-blocked')
       await writeFile(scenePath, sceneBytes)
+      const repaired = await scanDataIntegrity({ db, ...f.source })
+      expect(migrationEligibility(repaired).completeExportAvailable).toBe(true)
     } finally { db.close() }
+  })
 
-    const ownership = await acquireInstanceWriterOwnership(f.source.vault, f.source.data)
-    const enrollmentDb = new Database(f.filename)
-    try {
-      const job = await mkdtemp(path.join(f.root, 'board-enrollment-'))
-      const capture = await captureLegacyCheckpointEvidence(f.source, enrollmentDb, job, signal)
-      const backup = path.join(job, 'board.nuvyn-enrollment-backup')
+  describe('with a referenced recycled Board enrollment backup', () => {
+    const roots: string[] = []
+    let f: Awaited<ReturnType<typeof recycledBoardFixture>>
+    let ownership: Awaited<ReturnType<typeof acquireInstanceWriterOwnership>> | undefined
+    let enrollmentDb: InstanceType<typeof Database> | undefined
+    let capture: Awaited<ReturnType<typeof captureLegacyCheckpointEvidence>>
+    let backup: string
+    let job: string
+    let expectedDb: string
+
+    // Create and authenticate the encrypted fixture first (writePreEnrollmentBackup
+    // already verifies its output using a second real scrypt derivation).
+    // The recovery test below exercises a third real authentication and then
+    // enrolls the unchanged original; neither KDF nor integrity check is mocked.
+    beforeAll(async () => {
+      f = await recycledBoardFixture(false, SCHEMA_VERSION, roots)
+      ownership = await acquireInstanceWriterOwnership(f.source.vault, f.source.data)
+      enrollmentDb = new Database(f.filename)
+      job = await mkdtemp(path.join(f.root, 'board-enrollment-'))
+      capture = await captureLegacyCheckpointEvidence(f.source, enrollmentDb, job, signal)
+      backup = path.join(job, 'board.nuvyn-enrollment-backup')
       await writePreEnrollmentBackup(capture, backup, job, password, signal)
-      const staging = await mkdtemp(path.join(f.root, 'board-enrollment-restore-'))
+      expectedDb = sha(enrollmentDb.serialize())
+    })
+    afterAll(async () => {
+      try {
+        enrollmentDb?.close()
+        await ownership?.release()
+      } finally { await removeFixtures(roots) }
+    })
+
+    it('restores the v1 enrollment backup and enrolls the unchanged original', async () => {
+      const staging = await mkdtemp(path.join(job, 'board-enrollment-restore-'))
       const staged = await stagePreEnrollmentBackup(backup, staging, password, signal)
       expect(staged.manifest).toMatchObject({ version: 1, schemaVersion: SCHEMA_VERSION })
-      expect(await readFile(path.join(staged.root, 'data', 'assets', sceneImage))).toEqual(sceneBytes)
-      const expectedDb = sha(enrollmentDb.serialize())
-      await enrollStoragePairing(enrollmentDb, f.source.vault, f.source.data, 'owner-enrolled', undefined, {
+      expect(await readFile(path.join(staged.root, 'data', 'assets', f.sceneImage))).toEqual(f.sceneBytes)
+      await enrollStoragePairing(enrollmentDb!, f.source.vault, f.source.data, 'owner-enrolled', undefined, {
         verifyFilesystem: capture.verifySourceUnchanged,
-        assertDatabaseUnchanged: () => expect(sha(enrollmentDb.serialize())).toBe(expectedDb),
+        assertDatabaseUnchanged: () => expect(sha(enrollmentDb!.serialize())).toBe(expectedDb),
       })
-    } finally {
-      enrollmentDb.close()
-      await ownership.release()
-    }
+    })
   })
 
   it.each([83, 84, SCHEMA_VERSION])('exports and restores a v%i referenced recycled board, scene revision and retained assets', async version => {

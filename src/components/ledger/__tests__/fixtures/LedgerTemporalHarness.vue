@@ -9,6 +9,7 @@ const query = new URLSearchParams(window.location.search)
 const ledgerTimezone = query.get('timezone') ?? 'America/New_York'
 const occurredAt = ref(query.get('value') ?? '2026-03-08T02:30')
 const dateOnly = ref(query.get('date') ?? occurredAt.value.slice(0, 10))
+const original = query.has('original') ? Number(query.get('original')) : undefined
 const instant = ref<number | null>(null)
 const roundTrip = ref('')
 const error = ref('')
@@ -18,7 +19,7 @@ function validate(): void {
   instant.value = null
   roundTrip.value = ''
   try {
-    instant.value = instantFromLocalDateTime(occurredAt.value, ledgerTimezone)
+    instant.value = instantFromLocalDateTime(occurredAt.value, ledgerTimezone, original)
     roundTrip.value = localDateTimeInputFromInstant(instant.value, ledgerTimezone)
   } catch {
     error.value = 'invalid'

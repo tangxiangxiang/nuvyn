@@ -31,6 +31,9 @@ export const workspaceNavigationAvailability = {
 
 /** Phone-specific width used by phone-only layout rules. */
 export const workspaceMobileNavigationQuery = '(max-width: 600px)'
+// Browser full-page capture can temporarily collapse the viewport to 1px.
+// Route eligibility must be measured atomically, not by two media listeners.
+export const workspacePhoneRouteQuery = '(min-width: 2px) and ' + workspaceMobileNavigationQuery
 /** Home is unavailable on phones; Diary is the fixed phone entry. */
 export const phoneHomeFallbackPath = '/diary'
 /** Use a single current-workspace menu on both phones and tablets. */
@@ -42,7 +45,7 @@ export const workspaceNoteCompactQuery = '(max-width: 1199px)'
 
 export function isPhoneWorkspaceViewport(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-    && window.matchMedia(workspaceMobileNavigationQuery).matches
+    && window.matchMedia(workspacePhoneRouteQuery).matches
 }
 
 export function isWorkspaceNavigationAvailable(

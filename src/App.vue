@@ -32,7 +32,7 @@ import { boardMetadataSource } from './features/board/boardMetadataSource'
 import { documentSearchSource } from './lib/documentSearchSource'
 import { clearSearchReveal, consumeSearchReveal, requestSearchReveal } from './composables/useSearchReveal'
 import { clearLinkNavigation } from './composables/useLinkNavigation'
-import { workspaceMobileNavigationQuery, phoneHomeFallbackPath, workspaceKindForPath, type ChromeStyle, type WorkspaceKind } from './lib/workspace'
+import { workspacePhoneRouteQuery, phoneHomeFallbackPath, workspaceKindForPath, type ChromeStyle, type WorkspaceKind } from './lib/workspace'
 import { createLedgerAnalysisExportCommand } from './features/ledger/ledgerAnalysisExport'
 import { preventNativePullRefresh } from './lib/preventNativePullRefresh'
 import { createIndexedDbBoardCheckpointStore } from './features/board/checkpointStore'
@@ -50,11 +50,8 @@ void router.isReady().then(
 )
 const auth = useAuth()
 watch(auth.user, owner => { if (owner) removeRetiredWorkspacePreference(owner) }, { immediate: true })
-const phoneWorkspace = useMediaQuery(workspaceMobileNavigationQuery)
-// Chromium can report a collapsed 1px viewport during a full-page capture.
-// Keep the phone gate reactive so a subsequent real phone size still redirects.
-const collapsedViewport = useMediaQuery('(max-width: 1px)')
-const homeBlocked = computed(() => route.meta.desktopHome === true && phoneWorkspace.value && !collapsedViewport.value)
+const phoneWorkspace = useMediaQuery(workspacePhoneRouteQuery)
+const homeBlocked = computed(() => route.meta.desktopHome === true && phoneWorkspace.value)
 watch(homeBlocked, (blocked) => {
   if (blocked && auth.state.value === 'authenticated') {
     void router.replace(phoneHomeFallbackPath)
