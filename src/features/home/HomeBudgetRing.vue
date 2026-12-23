@@ -64,8 +64,8 @@ const money = (value: number | null) => value === null ? '—' : formatLedgerMon
 .ring-fill { stroke: currentColor; stroke-linecap: round; }
 .ring-time { stroke: #648bc2; stroke: light-dark(#648bc2, #7ca3c2); stroke-linecap: round; }
 .ring-label { position: absolute; inset: 12%; display: grid; place-items: center; text-align: center; }
-.ring-label strong { font-size: clamp(1.025rem, 1.8vw, 1.25rem); font-weight: 600; overflow-wrap: anywhere; line-height: 1.08; }
-.ring-label strong.is-long { font-size: clamp(.875rem, 1.53vw, 1.0625rem); }
+.ring-label strong { font-size: clamp(.95rem, 1.62vw, 1.125rem); font-weight: 600; overflow-wrap: anywhere; line-height: 1.08; }
+.ring-label strong.is-long { font-size: clamp(.8125rem, 1.45vw, 1rem); }
 .ring-label strong.is-wide { font-size: .76rem; }
 .home-budget-details { font-size: .8rem; color: var(--text-muted); }
 .home-budget-details dl { margin: 0; }
