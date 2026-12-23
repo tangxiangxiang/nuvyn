@@ -46,7 +46,7 @@ const loading = ref(false)
 const {
   recentTransactions, nextTransactionCursor, loadingMoreTransactions, initialTransactionLimit,
   transactionBalanceMap, beginLoad, isCurrentLoad, invalidateLoads, resetPagination,
-  fetchTransactionHistory, acceptHistory, loadMoreTransactions,
+  fetchTransactionHistory, acceptHistory, loadMoreTransactions: appendHistory,
 } = useAccountTransactionHistory(accountId, () => account.value?.id, loading, store.getAccountTransactions)
 const initialTransactionGroup = ref<HTMLElement | null>(null)
 const { height: initialTransactionHeight } = useElementSize(initialTransactionGroup)
@@ -139,6 +139,14 @@ function publishBalanceTrend(request: BalanceTrendRequest, result: BalanceTrendR
 async function publishRangeWhenVisible(request: BalanceTrendRequest): Promise<void> {
   const result = await request.result
   if (!loading.value && account.value?.id === request.id) publishBalanceTrend(request, result)
+}
+
+async function loadMoreTransactions(): Promise<void> {
+  const history = await appendHistory()
+  if (!history || history.account.id !== accountId.value || loading.value) return
+  account.value = history.account
+  movement.value = history.movement
+  hasHistory.value = history.hasHistory
 }
 
 async function load(): Promise<void> {

@@ -1,3 +1,5 @@
+import { hasInvalidActiveTransferGroups } from './transferGroup.js'
+import { createLedgerBudgetService } from './budget.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   LedgerAccountDto,
@@ -1501,6 +1503,26 @@ describe('Ledger Transaction and Adjustment service lifecycle', () => {
     )
   })
 
+  it('advances pagination once for changes to deductions even if the net income stays fixed', () => {
+    const { service, repository } = freshService()
+    initialize(service)
+    const account = createAccount(service, 'composition')
+    const category = service.listCategories('income', false)[0]!
+    const income = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'income', accountId: account.id, categoryId: category.id, amountMinor: 80,
+    }), 'composition-income'))
+    const revision = repository.transactionRevision()
+    const tax = { id: 'tax', name: '个税', amountMinor: 20 }
+    service.patchTransaction(income.id, { expectedVersion: 1, grossAmountMinor: 100, deductions: [tax] })
+    expect(repository.transactionRevision()).toBe(revision + 1)
+    service.patchTransaction(income.id, { expectedVersion: 2, grossAmountMinor: 100,
+      deductions: [{ ...tax, name: '扣款' }], note: 'updated' })
+    expect(repository.transactionRevision()).toBe(revision + 2)
+    service.patchTransaction(income.id, { expectedVersion: 3, grossAmountMinor: 80, deductions: [] })
+    expect(repository.transactionRevision()).toBe(revision + 3)
+    expect(service.getAccount(account.id).currentBalanceMinor).toBe(80)
+  })
+
   it('replays a withdrawn v86 transaction receipt only for the exact original request with no location', () => {
     const { service, database: { db } } = freshService()
     initialize(service)
@@ -1967,6 +1989,41 @@ describe('Ledger financial write safety', () => {
       expectedVersion: repayment.version, feeMinor: 1,
     }), 'ledger-money-overflow')
     expect(snapshot()).toEqual(beforePatch)
+  })
+
+  it('rejects a historical peak on both backfill and time-only edit without changing the ledger', () => {
+    const { service, income, expense, snapshot } = setup()
+    const bank = createAccount(service, 'bank', { openingBalanceMinor: max, openingDate: '2025-12-01' })
+    service.createTransaction(transactionRequest({
+      type: 'expense', accountId: bank.id, amountMinor: 1, categoryId: expense.id, occurredAt: TEST_NOW - 1,
+    }), 'safe-debit')
+    const credit = { type: 'income', accountId: bank.id, categoryId: income.id, amountMinor: 1 }
+    const before = snapshot()
+    expectLedgerError(() => service.createTransaction(transactionRequest({ ...credit, occurredAt: TEST_NOW - 2 }),
+      'early-credit'), 'ledger-money-overflow')
+    expect(snapshot()).toEqual(before)
+    const saved = transactionFromResult(service.createTransaction(transactionRequest(credit), 'late-credit'))
+    const after = snapshot()
+    expectLedgerError(() => service.patchTransaction(saved.id, {
+      expectedVersion: saved.version, occurredAt: TEST_NOW - 2,
+    }), 'ledger-money-overflow')
+    expect(snapshot()).toEqual(after)
+  })
+
+  it('keeps a budget editable if a later rebate takes its remaining amount out of range', () => {
+    const { service, database } = setup()
+    const bank = createAccount(service, 'bank')
+    const loan = createAccount(service, 'loan', { name: 'Loan', type: 'loan', nature: 'liability' })
+    const budget = createLedgerBudgetService(database.db, () => TEST_NOW)
+    budget.change({ kind: 'default', amountMinor: max })
+    service.createTransaction(transactionRequest({
+      type: 'transfer', transferKind: 'repayment', fromAccountId: bank.id, toAccountId: loan.id,
+      amountMinor: 50, feeMinor: -1,
+    }), 'rebate')
+    expect(budget.readCurrent()).toMatchObject({ budgetMinor: max, spentMinor: -1, remainingMinor: null, dailyAllowanceMinor: null })
+    expect(budget.change({ kind: 'default', amountMinor: max - 1 }).remainingMinor).toBe(max)
+    expectLedgerError(() => budget.change({ kind: 'default', amountMinor: max }), 'ledger-money-overflow')
+    expect(budget.readCurrent()?.remainingMinor).toBe(max)
   })
 
   it('accepts a safe final balance despite an out-of-range partial sum in reverse transaction order', () => {
@@ -2574,6 +2631,35 @@ describe('Ledger transaction recycle bin', () => {
       'ledger-transaction-recovery-blocked').details).toEqual({ reason: 'adjustment-history' })
     expect(repository.hasAccountHistory(source.id)).toBe(true)
   })
+
+  it.each(['account', 'category', 'time', 'multiple parents', 'deleted fee', 'deleted parent'])(
+    'preserves malformed groups on edit and deletion (%s)', fault => {
+      const { service, repository, database: { db }, source, destination, category, liability } = setupRecovery()
+      const parent = transactionFromResult(service.createTransaction(transactionRequest({
+        type: 'transfer', transferKind: 'repayment', amountMinor: 10000, feeMinor: 350,
+        fromAccountId: source.id, toAccountId: liability.id,
+      }), 'unsafe-group'))
+      const members = () => repository.listTransactionsByGroupId(parent.groupId!, true)
+      const fee = members().find(row => row.type === 'expense')!
+      expect(hasInvalidActiveTransferGroups(db)).toBe(false)
+      if (fault === 'account') db.prepare('UPDATE ledger_transactions SET account_id = ? WHERE id = ?').run(destination.id, fee.id)
+      if (fault === 'category') db.prepare('UPDATE ledger_transactions SET category_id = ? WHERE id = ?').run(category.id, fee.id)
+      if (fault === 'time') db.prepare('UPDATE ledger_transactions SET occurred_at = occurred_at - 1 WHERE id = ?').run(fee.id)
+      if (fault === 'multiple parents') repository.insertTransaction({ ...repository.getTransaction(parent.id)!, id: 'duplicate' })
+      if (fault.startsWith('deleted')) db.prepare('UPDATE ledger_transactions SET deleted_at = ? WHERE id = ?')
+        .run(TEST_NOW, fault === 'deleted fee' ? fee.id : parent.id)
+      expect(hasInvalidActiveTransferGroups(db)).toBe(true)
+      const before = members()
+      const revision = repository.transactionRevision()
+      expectLedgerError(() => service.patchTransaction(parent.id, { expectedVersion: 1, note: 'memo' }),
+        fault === 'deleted parent' ? 'ledger-transaction-deleted' : 'ledger-validation-failed')
+      if (fault !== 'deleted parent') {
+        expectLedgerError(() => service.deleteTransaction(parent.id, { expectedVersion: 1 }), 'ledger-transaction-recovery-blocked')
+      }
+      expect(members()).toEqual(before)
+      expect(repository.transactionRevision()).toBe(revision)
+    },
+  )
 
   it('reports unsafe historical groups and leaves every active member alone', () => {
     const { service, repository, database, source, liability } = setupRecovery()

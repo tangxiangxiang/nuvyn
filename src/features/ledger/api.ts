@@ -413,7 +413,10 @@ async function request<T>(
 
   if (!response.ok) {
     const body = await parseErrorBody(response)
-    throw new LedgerApiError(body.message, response.status, body.code, body.details)
+    // A gateway can lose the response after the server has committed.
+    const replay = options.createMutation === true && body.code !== 'ledger-write-busy'
+      && (response.status === 408 || response.status >= 500)
+    throw new LedgerApiError(body.message, response.status, body.code, body.details, false, replay)
   }
 
   let body: unknown

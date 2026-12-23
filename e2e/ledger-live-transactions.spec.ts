@@ -530,61 +530,65 @@ test.describe(() => {
     await ensureLedgerDashboardFixtures(request)
   })
 
-  test('response loss recovers one real transaction with the original intent key', async ({ page, request }) => {
-    await page.goto('/ledger')
-    await expect(page.getByTestId('ledger-dashboard')).toBeVisible()
+  for (const failure of ['reset', '504']) {
+    test(`response loss recovers one real transaction with the original intent key (${failure})`, async ({ page, request }) => {
+      await page.goto('/ledger')
+      await expect(page.getByTestId('ledger-dashboard')).toBeVisible()
 
-    const before = await getTransactions(request)
-    const accountsBefore = await getAccounts(request)
-    const account = accountsBefore.find((candidate) => candidate.archivedAt === null)
-    expect(account).toBeTruthy()
+      const before = await getTransactions(request)
+      const accountsBefore = await getAccounts(request)
+      const account = accountsBefore.find((candidate) => candidate.archivedAt === null)
+      expect(account).toBeTruthy()
 
-    let shouldDropResponse = true
-    let droppedKey = ''
-    let droppedPayload = ''
-    await page.route('**/api/ledger/transactions', async (route) => {
-      const intercepted = route.request()
-      if (intercepted.method() !== 'POST' || !shouldDropResponse) {
-        await route.continue()
-        return
-      }
-      shouldDropResponse = false
-      droppedKey = intercepted.headers()['idempotency-key'] ?? ''
-      droppedPayload = intercepted.postData() ?? ''
-      const response = await route.fetch()
-      await response.body()
-      await route.abort('connectionreset')
+      let shouldDropResponse = true
+      let droppedKey = ''
+      let droppedPayload = ''
+      await page.route('**/api/ledger/transactions', async (route) => {
+        const intercepted = route.request()
+        if (intercepted.method() !== 'POST' || !shouldDropResponse) {
+          await route.continue()
+          return
+        }
+        shouldDropResponse = false
+        droppedKey = intercepted.headers()['idempotency-key'] ?? ''
+        droppedPayload = intercepted.postData() ?? ''
+        const response = await route.fetch()
+        await response.body()
+        expect(response.status()).toBe(201)
+        if (failure === '504') await route.fulfill({ status: 504, body: 'Gateway Timeout' })
+        else await route.abort('connectionreset')
+      })
+
+      await page.getByTestId('ledger-record-button').click()
+      await page.locator('#ledger-transaction-amount').fill('12')
+      await selectOptionContaining(page, '账户', account!.name)
+      await selectOptionContaining(page, '分类', '餐饮')
+      await page.getByRole('button', { name: '保存' }).click()
+
+      await expect(page.getByTestId('ledger-recovery')).toBeVisible()
+      expect(droppedKey).not.toBe('')
+      expect(droppedPayload).toContain('"amountMinor":1200')
+      const pendingBeforeReload = await page.evaluate(() => sessionStorage.getItem('nuvyn.ledger.pending-create'))
+      expect(pendingBeforeReload).toContain(droppedKey)
+
+      await page.reload()
+      await expect(page.getByTestId('ledger-recovery')).toBeVisible()
+      await expect(page.getByText('上一次交易保存结果未知')).toBeVisible()
+      await page.getByRole('button', { name: '用同一内容重试' }).click()
+
+      await expect(page.getByTestId('ledger-dashboard')).toBeVisible()
+      await expect(page.getByTestId('ledger-recovery')).toBeHidden()
+      await expect.poll(async () => (await getTransactions(request)).transactions.length).toBe(before.transactions.length + 1)
+
+      const after = await getTransactions(request)
+      const previousIds = new Set(before.transactions.map(row => row.id))
+      const created = after.transactions.filter(transaction => !previousIds.has(transaction.id))
+      expect(created).toHaveLength(1)
+      expect(created[0]).toMatchObject({ type: 'expense', amountMinor: 1200 })
+      expect(await page.evaluate(() => sessionStorage.getItem('nuvyn.ledger.pending-create'))).toBeNull()
+
     })
-
-    await page.getByTestId('ledger-record-button').click()
-    await page.locator('#ledger-transaction-amount').fill('12')
-    await selectOptionContaining(page, '账户', account!.name)
-    await selectOptionContaining(page, '分类', '餐饮')
-    await page.getByRole('button', { name: '保存' }).click()
-
-    await expect(page.getByTestId('ledger-recovery')).toBeVisible()
-    expect(droppedKey).not.toBe('')
-    expect(droppedPayload).toContain('"amountMinor":1200')
-    const pendingBeforeReload = await page.evaluate(() => sessionStorage.getItem('nuvyn.ledger.pending-create'))
-    expect(pendingBeforeReload).toContain(droppedKey)
-
-    await page.reload()
-    await expect(page.getByTestId('ledger-recovery')).toBeVisible()
-    await expect(page.getByText('上一次交易保存结果未知')).toBeVisible()
-    await page.getByRole('button', { name: '用同一内容重试' }).click()
-
-    await expect(page.getByTestId('ledger-dashboard')).toBeVisible()
-    await expect(page.getByTestId('ledger-recovery')).toBeHidden()
-    await expect.poll(async () => (await getTransactions(request)).transactions.length).toBe(before.transactions.length + 1)
-
-    const after = await getTransactions(request)
-    const previousIds = new Set(before.transactions.map(row => row.id))
-    const created = after.transactions.filter(transaction => !previousIds.has(transaction.id))
-    expect(created).toHaveLength(1)
-    expect(created[0]).toMatchObject({ type: 'expense', amountMinor: 1200 })
-    expect(await page.evaluate(() => sessionStorage.getItem('nuvyn.ledger.pending-create'))).toBeNull()
-
-  })
+  }
 
   test('an unreadable successful transaction response replays the same committed intent once', async ({ page, request }) => {
     await page.goto('/ledger')

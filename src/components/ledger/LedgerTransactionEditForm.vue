@@ -224,7 +224,7 @@ function validateFinancialFields(): {
   }
   let occurredAtMs: number
   try {
-    occurredAtMs = instantFromLocalDateTime(occurredAt.value, settings.timezone)
+    occurredAtMs = instantFromLocalDateTime(occurredAt.value, settings.timezone, transaction.value.occurredAt)
   } catch {
     error.value = '请选择有效的发生时间。'
     return null

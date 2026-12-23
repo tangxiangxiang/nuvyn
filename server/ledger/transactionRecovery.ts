@@ -1,3 +1,4 @@
+import { transferCompanion } from './transferGroup.js'
 import { randomUUID } from 'node:crypto'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import type {
@@ -124,12 +125,10 @@ function matchesCompanion(parent: TransferTransaction, companion: LedgerTransact
     && companion.occurredAt === parent.occurredAt
 }
 
-export function assertTransactionDeletionMembers(root: LedgerTransaction, members: readonly LedgerTransaction[]): void {
+export function assertTransactionDeletionMembers(root: LedgerTransaction, members: readonly LedgerTransaction[], repository: LedgerRepository): void {
   const valid = root.groupId === undefined
     ? members.length === 1 && members[0]?.id === root.id
-    : isGroupTransfer(root) && members.length === 2
-      && members.some((member) => member.id === root.id)
-      && members.some((member) => matchesCompanion(root, member))
+    : isGroupTransfer(root) && transferCompanion(root, members, repository)
   if (!valid) assertTransactionRecoveryAllowed('inconsistent-group')
 }
 
@@ -176,9 +175,7 @@ export function createLedgerTransactionRecovery(db: DatabaseT, repository: Ledge
     if (transaction.groupId === undefined) {
       if (members.length !== 1) return target
     } else {
-      const companion = members.find((member) => member.id !== transaction.id)
-      if (!isGroupTransfer(transaction) || members.length !== 2 || !companion
-        || !matchesCompanion(transaction, companion)) return target
+      if (!isGroupTransfer(transaction) || !transferCompanion(transaction, members, repository)) return target
       const group = repository.listTransactionsByGroupId(transaction.groupId, true)
       if (group.some((member) => member.deletedAt === null
         || (member.type === 'transfer' && member.id !== transaction.id))) return target

@@ -613,6 +613,7 @@ async function loadMoreTransactions(): Promise<void> {
   try {
     const page = await listLedgerTransactions({ ...state.transactionQuery, cursor })
     if (!isTransactionsCurrent(epoch)) return
+    if (current.page.revision !== page.page.revision) return refreshTransactions()
     state.transactions = {
       transactions: [...current.transactions, ...page.transactions],
       page: page.page,

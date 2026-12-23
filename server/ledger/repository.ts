@@ -284,7 +284,6 @@ const SELECT_ACTIVE_TRANSACTIONS_FOR_ACCOUNT = `
       OR from_account_id = @accountId
       OR to_account_id = @accountId
     )
-  ORDER BY occurred_at DESC, created_at DESC, id DESC
 `
 
 const SELECT_ACTIVE_TRANSACTIONS_FOR_ACCOUNT_IN_RANGE = `
@@ -366,12 +365,15 @@ const SELECT_ACCOUNT_TRANSACTION_EFFECTS_AT_POSITIONS = `
         )
         AND (
           occurred_at < positions.occurred_at
-          OR (occurred_at = positions.occurred_at AND created_at < positions.created_at)
-          OR (
-            occurred_at = positions.occurred_at
-            AND created_at = positions.created_at
-            AND id <= positions.transaction_id
-          )
+          OR (occurred_at = positions.occurred_at AND CASE
+            WHEN @logical AND group_id IS NOT NULL AND type IN ('expense', 'income') THEN (
+              SELECT (parent.created_at, parent.id) <= (positions.created_at, positions.transaction_id)
+              FROM ledger_transactions parent
+              WHERE parent.group_id = ledger_transactions.group_id
+                AND parent.type = 'transfer' AND parent.deleted_at IS NULL
+            )
+            ELSE (created_at, id) <= (positions.created_at, positions.transaction_id)
+          END)
         )
     ) AS effect_minor
   FROM positions
@@ -522,6 +524,7 @@ export type LedgerAccountBalanceQueryAccount = Pick<LedgerAccount, 'id' | 'natur
 
 export interface LedgerRepository {
   readSnapshot<T>(read: () => T): T
+  transactionRevision(): number
   iterateActiveTransactionsBefore(to: number): Iterable<LedgerTransaction>
 
   getSettings(): LedgerSettings | null
@@ -560,6 +563,7 @@ export interface LedgerRepository {
   getAccountBalancesAtPositions(
     account: LedgerAccountBalanceQueryAccount,
     positions: readonly { readonly occurredAt: number; readonly createdAt: number; readonly id: string }[],
+    logical?: boolean,
   ): ReadonlyMap<string, number>
   listActiveTransactionsForAccount(accountId: string): LedgerTransaction[]
   iterateActiveTransactionsForAccount(accountId: string): Iterable<LedgerTransaction>
@@ -633,6 +637,7 @@ interface AccountBalanceAtPositionParams extends AccountBalanceParams {
 }
 
 interface AccountBalancesAtPositionsParams extends AccountBalanceParams {
+  readonly logical: number
   readonly positionsJson: string
 }
 
@@ -1233,6 +1238,7 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
   let insertTransactionStatement: Statement<TransactionParams> | undefined
   let updateTransactionStatement: Statement<TransactionUpdateParams> | undefined
   const statements = {
+    revision: db.prepare<[], number>("SELECT seq FROM sqlite_sequence WHERE name = 'ledger_ai_changes'").pluck(),
     getSettings: db.prepare(SELECT_SETTINGS),
     insertSettings: db.prepare<SettingsParams>(INSERT_SETTINGS),
     updateSettings: db.prepare<SettingsUpdateParams>(UPDATE_SETTINGS),
@@ -1277,7 +1283,10 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
       SELECT_ACCOUNT_TRANSACTION_EFFECTS_AT_POSITIONS,
     ),
     listActiveTransactionsForAccount: db.prepare<{ readonly accountId: string }>(
-      SELECT_ACTIVE_TRANSACTIONS_FOR_ACCOUNT,
+      SELECT_ACTIVE_TRANSACTIONS_FOR_ACCOUNT + ' ORDER BY occurred_at DESC, created_at DESC, id DESC',
+    ),
+    accountHistory: db.prepare<{ readonly accountId: string }>(
+      SELECT_ACTIVE_TRANSACTIONS_FOR_ACCOUNT + ' ORDER BY occurred_at, created_at, id',
     ),
     listActiveTransactionsForAccountInRange: db.prepare<{
       readonly accountId: string
@@ -1308,6 +1317,10 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
         `${SELECT_ACTIVE_TRANSACTIONS_BEFORE} ORDER BY occurred_at, created_at, id`,
       )
       for (const row of statement.iterate({ to })) yield ledgerTransactionFromRow(row)
+    },
+
+    transactionRevision(): number {
+      return statements.revision.get() ?? 0
     },
 
     getSettings(): LedgerSettings | null {
@@ -1410,7 +1423,16 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
 
     updateTransaction(input: LedgerTransactionUpdateInput): number {
       updateTransactionStatement ??= db.prepare<TransactionUpdateParams>(UPDATE_TRANSACTION)
-      return updateTransactionStatement.run(transactionUpdateParams(input)).changes
+      // The original change trigger predates deductions. A composition-only
+      // edit can change search results even when the net amount stays fixed.
+      const row = input.transaction
+      const revision = row.type === 'income' && row.deductions !== undefined
+        ? statements.revision.get() ?? 0 : undefined
+      const changes = updateTransactionStatement.run(transactionUpdateParams(input)).changes
+      if (changes && revision !== undefined && revision === (statements.revision.get() ?? 0)) {
+        db.prepare("INSERT INTO ledger_ai_changes (entity, entity_id) VALUES ('transaction', ?)").run(row.id)
+      }
+      return changes
     },
 
     softDeleteTransaction(input: LedgerTransactionSoftDeleteInput): number {
@@ -1472,6 +1494,7 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
     getAccountBalancesAtPositions(
       account: LedgerAccountBalanceQueryAccount,
       positions: readonly { readonly occurredAt: number; readonly createdAt: number; readonly id: string }[],
+      logical = false,
     ): ReadonlyMap<string, number> {
       for (const position of positions) {
         if (!Number.isSafeInteger(position.occurredAt) || !Number.isSafeInteger(position.createdAt)) {
@@ -1480,7 +1503,8 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
       }
       const rows = statements.getAccountTransactionEffectsAtPositions.all({
         ...accountBalanceParams(account),
-        positionsJson: JSON.stringify(positions),
+        logical: logical ? 1 : 0,
+        positionsJson: JSON.stringify(positions.map(({ id, occurredAt, createdAt }) => ({ id, occurredAt, createdAt }))),
       })
       return new Map(rows.map((row) => [
         row.transaction_id,
@@ -1495,7 +1519,7 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
     },
 
     *iterateActiveTransactionsForAccount(accountId: string): Iterable<LedgerTransaction> {
-      for (const row of statements.listActiveTransactionsForAccount.iterate({ accountId })) {
+      for (const row of statements.accountHistory.iterate({ accountId })) {
         yield ledgerTransactionFromRow(row)
       }
     },

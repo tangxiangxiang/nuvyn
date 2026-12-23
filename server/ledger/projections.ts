@@ -6,6 +6,7 @@
  * natural-balance engine remains the only authority for account effects.
  */
 
+import { transferCompanion } from './transferGroup.js'
 import { Temporal } from '@js-temporal/polyfill'
 import { toLedgerAnalysisTransaction } from '../../shared/ledgerAnalysis.js'
 import type { LedgerAiAnalysisScope, LedgerAiAnalysisSnapshot } from '../../shared/ledgerAiAnalysis.js'
@@ -59,6 +60,7 @@ import type {
 import {
   checkedAddMinor,
   checkedSubMinor,
+  checkedResult,
   checkedSumMinor,
 } from './money.js'
 import {
@@ -479,7 +481,7 @@ function accountBalanceTrend(
       || left.createdAt - right.createdAt
       || left.id.localeCompare(right.id),
   )
-  let balance = prefixBalanceMinor
+  let balance = BigInt(prefixBalanceMinor)
   let cursor = 0
   const points: LedgerAccountBalanceTrendPoint[] = []
   const nowExclusive = exclusiveInstant(nowMs)
@@ -491,7 +493,7 @@ function accountBalanceTrend(
       ? nowExclusive
       : localDateRange(calendarPoint.date, timezone).endMs
     while (cursor < sorted.length && sorted[cursor]!.occurredAt < cutoff) {
-      balance = checkedAddMinor(balance, transactionEffectForAccount(sorted[cursor]!, account))
+      balance += BigInt(transactionEffectForAccount(sorted[cursor]!, account))
       cursor += 1
     }
     points.push({
@@ -500,7 +502,7 @@ function accountBalanceTrend(
       // half-open cutoff above makes this the end-of-day balance without
       // manufacturing a 23:59:59.999 instant (which is not DST-safe).
       timestamp: isToday ? nowMs : cutoff,
-      balanceMinor: calendarPoint.date < account.openingDate ? null : balance,
+      balanceMinor: calendarPoint.date < account.openingDate ? null : checkedResult(balance, 'daily balance'),
     })
   }
 
@@ -614,6 +616,7 @@ export function createLedgerProjections(
     return {
       rows: returnedRows,
       page: {
+        ...(hasNextPage || query.cursor || query.offset ? { revision: repository.transactionRevision() } : {}),
         nextCursor: supportsCursor && hasNextPage && last !== undefined
           ? encodeCursor(last)
           : null,
@@ -629,7 +632,11 @@ export function createLedgerProjections(
   ): LedgerTransactionDto {
     const dto = transactionDto(transaction, excludedIds.has(transaction.id))
     if (dto.type !== 'transfer' || transaction.type !== 'transfer' || transaction.groupId === undefined) return dto
-    const bundle = projectTransferBundle(transaction, repository.listTransactionsByGroupId(transaction.groupId))
+    const members = repository.listTransactionsByGroupId(transaction.groupId)
+    const charge = transferCompanion(transaction, members, repository)
+    if (!charge) return projectionInvariant('inconsistent transfer group')
+    const bundle = projectTransferBundle(transaction, members)
+    if (bundle && excludedIds.has(charge.id)) return { ...dto, bundle: { ...bundle, chargeExcludedFromStatistics: true } }
     return bundle === undefined ? dto : { ...dto, bundle }
   }
 
@@ -650,21 +657,21 @@ export function createLedgerProjections(
       if (from === undefined || to === undefined || from >= to || query.groupId !== undefined || query.includeDeleted) {
         throw ledgerValidationError('budget expenses require an active transaction date range')
       }
-      return repository.readSnapshot(() => {
-        const { expenses, excluded } = projectLedgerBudgetExpenseSources(repository, { from, to })
-        const budgetRows = JSON.stringify([...expenses.values()].map(row => [row.id, row.expenseMinor]))
-        const page = transactionPage(query, settings.baseCurrency, { budgetRows })
-        return {
-          transactions: page.rows.map(row => ({
-            ...transactionDto(row, excluded.has(row.id)), budgetExpenseMinor: expenses.get(row.id)!.expenseMinor,
-          })),
-          page: page.page,
-        }
-      })
+      const { expenses, excluded } = projectLedgerBudgetExpenseSources(repository, { from, to })
+      const budgetRows = JSON.stringify([...expenses.values()].map(row => [row.id, row.expenseMinor]))
+      const page = transactionPage(query, settings.baseCurrency, { budgetRows })
+      return {
+        transactions: page.rows.map(row => ({
+          ...transactionDto(row, excluded.has(row.id)), budgetExpenseMinor: expenses.get(row.id)!.expenseMinor,
+        })),
+        page: page.page,
+      }
     }
     const page = transactionPage(query, settings.baseCurrency)
     return {
-      transactions: page.rows.map((transaction) => transactionDtoWithBundle(transaction, page.excludedIds)),
+      transactions: page.rows.map(transaction => isLogicalTransactionQuery(query)
+        ? transactionDtoWithBundle(transaction, page.excludedIds)
+        : transactionDto(transaction, page.excludedIds.has(transaction.id))),
       page: page.page,
     }
   }
@@ -682,17 +689,7 @@ export function createLedgerProjections(
     const currentBalanceMinor = repository.getAccountBalanceBefore(account, exclusiveInstant(nowMs))
     const page = transactionPage({ ...query, accountId }, settings.baseCurrency, { includeSummary: false })
     const logical = isLogicalTransactionQuery(query)
-    const balancePositionByTransactionId = new Map<string, LedgerTransaction>()
-    for (const transaction of page.rows) {
-      const groupedPosition = logical && transaction.type === 'transfer' && transaction.groupId !== undefined
-        ? repository.listTransactionsByGroupId(transaction.groupId)[0]
-        : undefined
-      balancePositionByTransactionId.set(transaction.id, groupedPosition ?? transaction)
-    }
-    const balancesByPositionId = repository.getAccountBalancesAtPositions(
-      account,
-      [...balancePositionByTransactionId.values()],
-    )
+    const balancesByPositionId = repository.getAccountBalancesAtPositions(account, page.rows, logical)
     const movementRange = monthRange(nowMs, settings.timezone)
     const movementTransactions = repository.listActiveTransactionsForAccountInRange(
       account.id,
@@ -708,7 +705,7 @@ export function createLedgerProjections(
       ),
       transactionBalances: page.rows.map((transaction) => ({
         transactionId: transaction.id,
-        balanceMinor: balancesByPositionId.get(balancePositionByTransactionId.get(transaction.id)!.id)
+        balanceMinor: balancesByPositionId.get(transaction.id)
           ?? projectionInvariant(`missing balance for transaction ${transaction.id}`),
       })),
       transactions: page.rows.map((transaction) => logical
@@ -946,12 +943,12 @@ export function createLedgerProjections(
   }
 
   return {
-    listTransactions,
-    getAccountTransactions,
-    getAccountBalanceTrend,
-    getOverview,
-    getAnalysisSnapshot,
-    getTrend,
+    listTransactions: query => repository.readSnapshot(() => listTransactions(query)),
+    getAccountTransactions: (id, query) => repository.readSnapshot(() => getAccountTransactions(id, query)),
+    getAccountBalanceTrend: (id, range) => repository.readSnapshot(() => getAccountBalanceTrend(id, range)),
+    getOverview: input => repository.readSnapshot(() => getOverview(input)),
+    getAnalysisSnapshot: scope => repository.readSnapshot(() => getAnalysisSnapshot(scope)),
+    getTrend: (months, anchor) => repository.readSnapshot(() => getTrend(months, anchor)),
     getWealthTrend,
     getFinanceCalendar,
   }
@@ -980,7 +977,7 @@ export function projectLedgerWealthTrend(
   const end = anchor === today ? exclusiveInstant(nowMs) : localDateRange(anchor, timezone).endMs
   const accounts = new Map(Array.from(accountRows, (account) => [
     account.id,
-    { account, effectMinor: 0 },
+    { account, effectMinor: 0n },
   ]))
   const points: LedgerWealthTrendPoint[] = []
 
@@ -995,7 +992,7 @@ export function projectLedgerWealthTrend(
     for (const { account, effectMinor } of accounts.values()) {
       if (account.openingDate > date) continue
       hasData = true
-      const balance = checkedAddMinor(account.openingBalanceMinor, effectMinor)
+      const balance = checkedResult(BigInt(account.openingBalanceMinor) + effectMinor, 'monthly balance')
       if (account.nature === 'asset') assets = checkedAddMinor(assets, balance)
       else liabilities = checkedAddMinor(liabilities, balance)
     }
@@ -1018,7 +1015,7 @@ export function projectLedgerWealthTrend(
       for (const id of ids) {
         const state = accounts.get(id)
         if (state) {
-          state.effectMinor = checkedAddMinor(state.effectMinor, transactionEffectForAccount(row, state.account))
+          state.effectMinor += BigInt(transactionEffectForAccount(row, state.account))
         }
       }
     }

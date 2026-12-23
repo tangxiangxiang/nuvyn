@@ -164,10 +164,11 @@ export function ledgerErrorMessage(error: unknown, fallback = '账本操作暂�
     case 'ledger-money-unsafe':
     case 'ledger-money-non-positive':
     case 'ledger-money-negative':
-    case 'ledger-money-overflow':
     case 'ledger-invalid-decimal':
     case 'ledger-fractional-precision-exceeded':
       return '请检查输入内容后再保存。'
+    case 'ledger-money-overflow':
+      return '余额或汇总金额超出安全范围，请检查金额及发生时间。'
     case 'ledger-not-found':
       return '找不到这项账本数据，页面可能已经发生变化。'
     case 'ledger-archived-account':

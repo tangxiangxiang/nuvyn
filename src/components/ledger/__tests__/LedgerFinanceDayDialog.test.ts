@@ -22,6 +22,25 @@ vi.mock('../../../features/ledger/ledgerStore', async () => {
   }
 })
 
+it('discards a stale date page when an earlier record is inserted during pagination', async () => {
+  const row = (id: string) => ({
+    type: 'expense', id, accountId: 'bank', categoryId: 'food', payee: id,
+    amountMinor: 100, occurredAt: Date.UTC(2026, 11, 10), note: '',
+  })
+  listLedgerTransactions.mockResolvedValueOnce({ transactions: [row('a')], page: { total: 2, revision: 1 } })
+    .mockResolvedValueOnce({ transactions: [row('a'), row('b')], page: { total: 3, revision: 2 } })
+    .mockResolvedValueOnce({ transactions: [row('new'), row('a'), row('b')], page: { total: 3, revision: 2 } })
+  const wrapper = mount(LedgerFinanceDayDialog, {
+    props: { open: true, date: '2026-12-10', timezone: 'UTC', currency: 'CNY', summary: null },
+    global: { stubs: { teleport: true } },
+  })
+  try {
+    await flushPromises()
+    expect(wrapper.findAll('[data-transaction-id]').map(node => node.attributes('data-transaction-id')))
+      .toEqual(['new', 'a', 'b'])
+  } finally { wrapper.unmount() }
+})
+
 it('shows the owner’s example as five rows while retaining the server summary and original inspection target', async () => {
   const { locale, setLocale } = useI18n()
   const previousLocale = locale.value
@@ -83,12 +102,20 @@ it('shows the owner’s example as five rows while retaining the server summary 
     expect(wrapper.get('.ledger-finance-day-list-heading span').text()).toBe('4')
     const discountRows = wrapper.findAll('[data-transaction-id="discounted"]')
     expect(discountRows).toHaveLength(2)
-    expect(discountRows.every(row => row.classes('is-statistics-excluded'))).toBe(true)
+    expect(discountRows.map(row => row.classes('is-statistics-excluded'))).toEqual([true, false])
     expect(discountRows[0]!.get('strong').text()).toBe('还款')
     expect(discountRows[0]!.get('small').text()).toContain('Repayment principal')
     expect(discountRows[1]!.get('strong').text()).toBe('Repayment discount')
     expect(discountRows[1]!.get('.is-expense').text()).toBe('+¥0.01')
     expect(wrapper.findAll('[data-repayment-charge]')).toHaveLength(1)
+    for (const excludedFromStatistics of [false, true]) {
+      const item = { ...discounted, excludedFromStatistics, bundle: { ...discounted.bundle, chargeExcludedFromStatistics: true } }
+      listLedgerTransactions.mockResolvedValueOnce({ transactions: [item], page: { total: 1 } })
+      await wrapper.setProps({ date: excludedFromStatistics ? '2026-12-13' : '2026-12-12' })
+      await flushPromises()
+      expect(wrapper.findAll('.ledger-finance-day-transaction').map(row => row.classes('is-statistics-excluded')))
+        .toEqual([excludedFromStatistics, true])
+    }
   } finally {
     wrapper.unmount()
     setLocale(previousLocale)

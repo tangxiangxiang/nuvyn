@@ -1,3 +1,4 @@
+import { transferCompanion } from './transferGroup.js'
 import { randomUUID } from 'node:crypto'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import {
@@ -31,6 +32,7 @@ import type {
 import { ledgerTransactionContributesToStatistics } from '../../shared/ledgerAnalytics.js'
 import { LEDGER_DEFAULT_ACCOUNT_ICONS, isBuiltinLedgerAccountIcon, isRemovableLedgerAccountIcon, isRetiredLedgerAccountIcon } from '../../shared/ledgerProtocol.js'
 import {
+  assertBalanceHistory,
   deriveCurrentBalance,
 } from './balance.js'
 import {
@@ -554,11 +556,11 @@ export function createLedgerService(
     return transactionAccountIds(transaction).map(requireAccount)
   }
 
-  function assertCurrentBalances(accountIds: Iterable<string>): void {
+  function assertAccountHistories(accountIds: Iterable<string>): void {
     // Reuse the same effects and arithmetic as the current balance projection. Call
     // after writing the complete mutation, including any grouped companion.
     for (const id of new Set(accountIds)) {
-      deriveCurrentBalance(requireAccount(id), repository.iterateActiveTransactionsForAccount(id))
+      assertBalanceHistory(requireAccount(id), repository.iterateActiveTransactionsForAccount(id))
     }
   }
 
@@ -1016,11 +1018,7 @@ export function createLedgerService(
       const parent = group.find((item): item is TransferTransaction => item.type === 'transfer'
         && item.groupId === transaction.groupId
         && (item.transferKind === 'repayment' || item.transferKind === 'withdrawal'))
-      const validCompanion = parent !== undefined
-        && transaction.accountId === parent.fromAccountId
-        && (transaction.type === 'expense'
-          || (transaction.type === 'income' && parent.transferKind === 'repayment'))
-      if (!validCompanion) notFound('Ledger Transaction')
+      if (!parent || transferCompanion(parent, group, repository)?.id !== transaction.id) notFound('Ledger Transaction')
     }
 
     if (!ledgerTransactionContributesToStatistics(transaction)) {
@@ -1103,7 +1101,7 @@ export function createLedgerService(
               updatedAt: timestamp,
             }
             repository.insertTransaction(transaction)
-            assertCurrentBalances([account.id])
+            assertAccountHistories([account.id])
             return {
               resultStatus: 'committed',
               responseStatus: 201,
@@ -1135,7 +1133,7 @@ export function createLedgerService(
               updatedAt: timestamp,
             }
             repository.insertTransaction(transaction)
-            assertCurrentBalances([account.id])
+            assertAccountHistories([account.id])
             return {
               resultStatus: 'committed',
               responseStatus: 201,
@@ -1233,7 +1231,7 @@ export function createLedgerService(
                 : { ...companionBase, type: 'expense' }
               repository.insertTransaction(fee)
             }
-            assertCurrentBalances([fromAccount.id, toAccount.id])
+            assertAccountHistories([fromAccount.id, toAccount.id])
             return {
               resultStatus: 'committed',
               responseStatus: 201,
@@ -1301,8 +1299,8 @@ export function createLedgerService(
             transaction: updated,
             expectedVersion: transaction.version,
           }) !== 1) versionConflict()
-          if (updated.amountMinor !== transaction.amountMinor || updated.accountId !== transaction.accountId) {
-            assertCurrentBalances([transaction.accountId, updated.accountId])
+          if (updated.amountMinor !== transaction.amountMinor || updated.accountId !== transaction.accountId || occurredAt !== transaction.occurredAt) {
+            assertAccountHistories([transaction.accountId, updated.accountId])
           }
           return toTransactionDto(updated, repository.isTransactionExcludedFromStatistics(updated.id))
         }
@@ -1337,8 +1335,8 @@ export function createLedgerService(
             transaction: updated,
             expectedVersion: transaction.version,
           }) !== 1) versionConflict()
-          if (updated.amountMinor !== transaction.amountMinor || updated.accountId !== transaction.accountId) {
-            assertCurrentBalances([transaction.accountId, updated.accountId])
+          if (updated.amountMinor !== transaction.amountMinor || updated.accountId !== transaction.accountId || occurredAt !== transaction.occurredAt) {
+            assertAccountHistories([transaction.accountId, updated.accountId])
           }
           return toTransactionDto(updated, repository.isTransactionExcludedFromStatistics(updated.id))
         }
@@ -1363,23 +1361,10 @@ export function createLedgerService(
           const groupTransactions = transaction.groupId
             ? repository.listTransactionsByGroupId(transaction.groupId, true)
             : []
-          const activeGroupCompanions = groupTransactions.filter(
-            (item): item is ExpenseTransaction | IncomeTransaction =>
-              (item.type === 'expense' || item.type === 'income') && item.deletedAt === null,
-          )
-          const hasDeletedGroupCompanion = groupTransactions.some(
-            (item) => (item.type === 'expense' || item.type === 'income') && item.deletedAt !== null,
-          )
-          if (
-            transaction.groupId !== undefined
-            && (activeGroupCompanions.length !== 1 || hasDeletedGroupCompanion)
-          ) {
-            throw ledgerValidationError(
-              'Grouped transfer must have exactly one active companion adjustment',
-              { field: 'groupId' },
-            )
+          const existingCompanion = transferCompanion(transaction, groupTransactions, repository)
+          if (transaction.groupId !== undefined && !existingCompanion) {
+            throw ledgerValidationError('Inconsistent transfer group', { field: 'groupId' })
           }
-          const existingCompanion = activeGroupCompanions[0]
           const existingFeeMinor = existingCompanion
             ? existingCompanion.type === 'income' ? -existingCompanion.amountMinor : existingCompanion.amountMinor
             : 0
@@ -1532,8 +1517,8 @@ export function createLedgerService(
 
           if (updated.amountMinor !== transaction.amountMinor || feeMinor !== existingFeeMinor
             || fromAccount.id !== transaction.fromAccountId || toAccount.id !== transaction.toAccountId
-            || (existingCompanion && existingCompanion.accountId !== fromAccount.id)) {
-            assertCurrentBalances([
+            || occurredAt !== transaction.occurredAt) {
+            assertAccountHistories([
               ...transactionAccountIds(transaction),
               ...transactionAccountIds(updated),
               ...(existingCompanion ? [existingCompanion.accountId] : []),
@@ -1580,7 +1565,7 @@ export function createLedgerService(
       for (const item of members) assertTransactionAccountsNotArchived(item)
       const expectedVersion = parseExpectedVersionCommand(value)
       assertExpectedVersion(transaction.version, expectedVersion)
-      assertTransactionDeletionMembers(transaction, members)
+      assertTransactionDeletionMembers(transaction, members, repository)
       const timestamp = generatedTimestamp(now)
 
       const deletedMembers = members.map((item) => {
@@ -1601,7 +1586,7 @@ export function createLedgerService(
       })
       const deleted = deletedMembers.find((member) => member.id === transaction.id)!
       transactionRecovery.recordDeletion(deleted, deletedMembers)
-      assertCurrentBalances(members.flatMap(transactionAccountIds))
+      assertAccountHistories(members.flatMap(transactionAccountIds))
       return toTransactionDto(deleted, repository.isTransactionExcludedFromStatistics(deleted.id))
     })
   }
@@ -1667,9 +1652,7 @@ export function createLedgerService(
         }
         transactionRecovery.restoreMember(member, nextVersion(member.version), timestamp)
       }
-      for (const account of affectedAccounts.values()) {
-        deriveCurrentBalance(account, repository.listActiveTransactionsForAccount(account.id))
-      }
+      assertAccountHistories(affectedAccounts.keys())
       transactionRecovery.removeBatch(target.batchId)
       return getTransaction(id)
     })
@@ -1754,6 +1737,7 @@ export function createLedgerService(
           updatedAt: timestamp,
         }
         repository.insertTransaction(adjustment)
+        assertAccountHistories([account.id])
 
         const responseBody: LedgerAdjustmentAppliedDto = {
           adjustment: toAdjustmentDto(adjustment),
@@ -1963,8 +1947,8 @@ export function createLedgerService(
     getSettingsOrNull,
     createSettings,
     patchSettings,
-    listAccounts,
-    getAccount,
+    listAccounts: includeArchived => repository.readSnapshot(() => listAccounts(includeArchived)),
+    getAccount: id => repository.readSnapshot(() => getAccount(id)),
     createAccount,
     patchAccount,
     deleteAccount,
@@ -1976,7 +1960,7 @@ export function createLedgerService(
     deleteCategory,
     archiveCategory,
     restoreCategory,
-    getTransaction,
+    getTransaction: id => repository.readSnapshot(() => getTransaction(id)),
     excludeTransactionFromStatistics,
     restoreTransactionToStatistics,
     createTransaction,

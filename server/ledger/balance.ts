@@ -151,3 +151,45 @@ export function deriveCurrentBalance(
   const transactionTotal = checkedNetSumMinor(effects)
   return checkedAddMinor(account.openingBalanceMinor, transactionTotal)
 }
+
+/** Check each historical cutoff, in chronological order. Only equal-time
+ * rows need buffering because a late fee moves to its parent's position. */
+export function assertBalanceHistory(account: LedgerBalanceAccount, rows: Iterable<LedgerTransaction>): void {
+  let effect = 0
+  let instant: number | undefined
+  const positions: { row: LedgerTransaction; delta: number }[] = []
+  const charges = new Map<string, number>()
+
+  function checkLogicalOrder() {
+    for (const { row, delta } of positions) {
+      let charge = 0
+      // Only the outgoing account contains the companion's cash movement.
+      if (row.groupId && row.type === 'transfer' && row.fromAccountId === account.id) {
+        const paired = charges.get(row.groupId)
+        if (paired === undefined) throw ledgerValidationError('Missing transfer charge', { field: 'groupId' })
+        charge = paired
+        charges.delete(row.groupId)
+      }
+      effect = checkedAddMinor(effect, checkedAddMinor(delta, charge))
+      checkedAddMinor(account.openingBalanceMinor, effect)
+    }
+    if (charges.size) throw ledgerValidationError('Unpaired transfer charge', { field: 'groupId' })
+  }
+
+  for (const row of rows) {
+    if (instant !== row.occurredAt) {
+      checkLogicalOrder()
+      instant = row.occurredAt
+      positions.length = 0
+      charges.clear()
+    }
+    const delta = transactionEffectForAccount(row, account)
+    if (row.groupId && row.type !== 'transfer') {
+      if (charges.has(row.groupId)) throw ledgerValidationError('Duplicate transfer charge', { field: 'groupId' })
+      charges.set(row.groupId, delta)
+    } else {
+      positions.push({ row, delta })
+    }
+  }
+  checkLogicalOrder()
+}

@@ -173,6 +173,16 @@ afterEach(() => {
   }
 })
 
+it('upgrades v16 without generating or replacing bank card numbers', () => {
+  const db = freshDb()
+  applyMigrations(db, 16)
+  insertAccount(db, 'empty')
+  insertAccount(db, 'existing')
+  db.prepare("UPDATE ledger_accounts SET card_number = '6222123456789012' WHERE id = 'existing'").run()
+  applyMigrations(db)
+  expect(db.prepare('SELECT card_number FROM ledger_accounts ORDER BY id').pluck().all()).toEqual(['', '6222123456789012'])
+})
+
 describe('Ledger 0013 foundation migration', () => {
   it('creates the five schema-only Ledger tables and records the latest version', () => {
     const db = freshDb()

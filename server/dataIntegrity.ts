@@ -1,3 +1,4 @@
+import { hasInvalidActiveTransferGroups } from './ledger/transferGroup.js'
 import { hasInvalidProjectReferences } from './projectIntegrity.js'
 import { hasInvalidIncomeDeductions } from './ledger/domain.js'
 import { LEDGER_INCOME_DEDUCTIONS_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION } from './databaseSchema.js'
@@ -520,6 +521,10 @@ export async function scanDataIntegrity(options: {
   const versions = db.prepare('SELECT version FROM schema_version').pluck().all() as number[]
   if (versions.length !== 1 || versions[0] !== (options.expectedSchemaVersion ?? LATEST_SCHEMA_VERSION)) {
     add({ domain: 'system', code: 'schema-version-mismatch', status: 'mismatched', severity: 'critical', resource: 'sqlite/schema_version', occurrences: 1 })
+  }
+  if (versions.length === 1 && versions[0]! >= 28 && hasInvalidActiveTransferGroups(db)) {
+    add({ domain: 'ledger', code: 'transfer-group-invalid', status: 'mismatched',
+      severity: 'critical', resource: 'ledger_transactions', occurrences: 1 })
   }
   if (versions.length === 1 && versions[0]! >= LEDGER_INCOME_DEDUCTIONS_SCHEMA_VERSION && hasInvalidIncomeDeductions(db)) {
     add({ domain: 'ledger', code: 'income-deductions-invalid', status: 'mismatched',

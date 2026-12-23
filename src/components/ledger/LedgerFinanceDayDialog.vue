@@ -33,12 +33,13 @@ const transactions = ref<LedgerTransactionDto[]>([])
 const rows = computed(() => transactions.value.flatMap((transaction): {
   transaction: LedgerTransactionDto
   chargeMinor?: number
+  excluded?: boolean
 }[] => {
-  const chargeMinor = transaction.type === 'transfer' && transaction.transferKind === 'repayment'
-    ? transaction.bundle?.chargeMinor
+  const bundle = transaction.type === 'transfer' && transaction.transferKind === 'repayment'
+    ? transaction.bundle
     : undefined
-  return chargeMinor
-    ? [{ transaction }, { transaction, chargeMinor }]
+  return bundle?.chargeMinor
+    ? [{ transaction }, { transaction, chargeMinor: bundle.chargeMinor, excluded: !!bundle.chargeExcludedFromStatistics }]
     : [{ transaction }]
 }))
 const loading = ref(false)
@@ -76,11 +77,21 @@ async function loadTransactions(): Promise<void> {
     const to = instantFromLedgerDate(date, props.timezone, 'end')
     const rows: LedgerTransactionDto[] = []
     const limit = 200
+    let revision: number | undefined
+    let restarted = false
     let offset = 0
     let total = Number.POSITIVE_INFINITY
     while (rows.length < total) {
       const page = await listLedgerTransactions({ from, to, limit, offset, sortBy: 'occurredAt', sortDirection: 'asc' }, controller.signal)
       if (requestSerial !== serial || controller.signal.aborted) return
+      if (offset && page.page.revision !== revision) {
+        if (restarted) throw new Error('Ledger changed during pagination')
+        restarted = true
+        rows.length = 0
+        offset = 0
+        continue
+      }
+      revision = page.page.revision
       rows.push(...page.transactions)
       offset += page.transactions.length
       total = page.page.total ?? offset
@@ -179,11 +190,11 @@ function inspect(transaction: LedgerTransactionDto): void {
       <div v-else-if="loadError" class="ledger-finance-day-state is-error" role="alert">{{ loadError }}</div>
       <div v-else-if="rows.length" class="ledger-finance-day-transactions">
         <button
-          v-for="{ transaction, chargeMinor } in rows"
+          v-for="{ transaction, chargeMinor, excluded } in rows"
           :key="chargeMinor === undefined ? transaction.id : `${transaction.id}:repayment-charge`"
           type="button"
           class="ledger-finance-day-transaction"
-          :class="{ 'is-statistics-excluded': transaction.excludedFromStatistics }"
+          :class="{ 'is-statistics-excluded': excluded ?? transaction.excludedFromStatistics }"
           :data-transaction-id="transaction.id"
           :data-repayment-charge="chargeMinor === undefined ? undefined : 'true'"
           @click="inspect(transaction)"

@@ -101,7 +101,7 @@ test('selects the housing fund and social insurance presets independently on mob
   expect(selectedIds.size).toBe(4)
 })
 
-test('phone history shows the category label and source account for each transfer kind', async ({ page, request }) => {
+test('phone history shows the category label and both accounts for each transfer kind', async ({ page, request }) => {
   await ensureLedgerDashboardFixtures(request)
   const { currency } = await ensurePeriodNavigationFixtures(request)
   const id = crypto.randomUUID()
@@ -131,14 +131,14 @@ test('phone history shows the category label and source account for each transfe
       headers: { 'Idempotency-Key': `mobile-transfer-${transferKind}-${id}` },
     })
     expect(response.status(), await response.text()).toBe(201)
-    transfers.push({ id: (await response.json() as { id: string }).id, label, sourceName: from.name })
+    transfers.push({ id: (await response.json() as { id: string }).id, label, sourceName: from.name, destinationName: to.name })
   }
   await page.goto('/ledger/transactions')
   const list = page.getByTestId('ledger-compact-transaction-list')
   for (const transfer of transfers) {
     const row = list.getByTestId(`ledger-transaction-row-${transfer.id}`)
     await expect(row.locator('.ledger-phone-transaction-category')).toHaveText(transfer.label)
-    await expect(row.locator('.ledger-phone-transaction-account')).toHaveText(`· ${transfer.sourceName}`)
+    await expect(row.locator('.ledger-phone-transaction-account')).toHaveText(`· ${transfer.sourceName} → ${transfer.destinationName}`)
   }
 })
 

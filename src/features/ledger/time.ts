@@ -12,9 +12,10 @@ export function localDateTimeInputFromInstant(instantMs: number, timezone: strin
 }
 
 /** Convert a Ledger-local datetime-local value to the authoritative UTC instant. */
-export function instantFromLocalDateTime(value: string, timezone: string): number {
+export function instantFromLocalDateTime(value: string, timezone: string, original?: number): number {
+  if (original !== undefined && localDateTimeInputFromInstant(original, timezone) === value) return original
   const plain = Temporal.PlainDateTime.from(value)
-  return plain.toZonedDateTime(timezone).toInstant().epochMilliseconds
+  return plain.toZonedDateTime(timezone, { disambiguation: 'reject' }).toInstant().epochMilliseconds
 }
 
 export function openingDateInputFromInstant(instantMs: number, timezone: string): string {

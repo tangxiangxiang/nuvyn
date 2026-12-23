@@ -96,6 +96,20 @@ function categoryBody(overrides: Record<string, unknown> = {}): Record<string, u
   return { kind: 'expense', name: 'Custom category', ...overrides }
 }
 
+it.each(['9007199254740990.6', '1.00000000000000001', '100000000000000001e-17'])(
+  'rejects fractional minor units before JSON rounding (%s)', async token => {
+    await initialize()
+    const body = JSON.stringify(accountBody()).replace('"openingBalanceMinor":0', '"openingBalanceMinor":' + token)
+    const response = await app.fetch(new Request('http://localhost/api/ledger/accounts', {
+      method: 'POST', body, headers: { Cookie: auth.cookie, 'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(body)), 'Idempotency-Key': 'unsafe-literal' },
+    }))
+    expect(response.status).toBe(400)
+    expect(await json(response)).toMatchObject({ code: 'ledger-validation-failed', details: { field: 'openingBalanceMinor' } })
+    expect(db.prepare('SELECT COUNT(*) FROM ledger_accounts').pluck().get()).toBe(0)
+  },
+)
+
 describe('Ledger API owner boundary and Settings', () => {
   it('rejects anonymous Ledger reads before domain work', async () => {
     const response = await request('/api/ledger/settings')

@@ -18,7 +18,7 @@ const money = (value: number | null) => value === null ? t('ledger.budget.unset'
       <div><dt>{{ t('ledger.budget.amount') }}</dt><dd>{{ money(budget.budgetMinor) }}</dd></div>
       <div><dt>{{ t('ledger.budget.spent') }}</dt><dd>{{ money(budget.spentMinor) }}</dd></div>
       <div><dt>{{ t(over ? 'ledger.budget.over' : 'ledger.budget.remaining') }}</dt>
-        <dd>{{ money(budget.remainingMinor) }}</dd>
+        <dd>{{ budget.budgetMinor !== null && budget.remainingMinor === null ? t('ledger.budget.overflow') : money(budget.remainingMinor) }}</dd>
       </div>
     </dl>
     <template v-if="budget.budgetMinor !== null">

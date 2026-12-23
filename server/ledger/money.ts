@@ -58,7 +58,7 @@ export function assertNonNegativeSafeInteger(
   }
 }
 
-function checkedResult(value: number | bigint, operation: string): number {
+export function checkedResult(value: number | bigint, operation: string): number {
   if (typeof value === 'number' && Number.isSafeInteger(value)) return value
   if (typeof value === 'bigint' && value >= -MAX_SAFE_MINOR_BIGINT && value <= MAX_SAFE_MINOR_BIGINT) {
     return Number(value)

@@ -548,6 +548,23 @@ describe('Ledger feature-local state', () => {
     expect(sessionStorage.getItem('nuvyn.ledger.pending-create')).toBeNull()
   })
 
+  it('replays the original key after a gateway loses a committed response', async () => {
+    api.getLedgerSettings.mockResolvedValue(settings(true))
+    api.listLedgerAccounts.mockResolvedValue([account('account-1')])
+    const store = useLedgerStore()
+    await store.bootstrap()
+    const payload = { type: 'expense' as const, amountMinor: 300, accountId: 'account-1',
+      categoryId: 'food', occurredAt: 1_700_000_000_000, payee: '', note: '' }
+    api.createLedgerTransaction.mockRejectedValueOnce(new LedgerApiError('timeout', 504, 'ledger-http-504', null, false, true))
+    await expect(store.createTransaction(payload)).rejects.toMatchObject({ status: 504 })
+    const key = api.createLedgerTransaction.mock.calls[0]![1]
+    expect(store.pendingCreate.value?.idempotencyKey).toBe(key)
+    api.createLedgerTransaction.mockResolvedValueOnce({ id: 'tx-1', type: 'expense' })
+    await store.retryPendingCreate()
+    expect(api.createLedgerTransaction).toHaveBeenLastCalledWith(payload, key)
+    expect(store.pendingCreate.value).toBeNull()
+  })
+
   it('treats a definite 503 as a confirmed failure and clears recovery', async () => {
     api.getLedgerSettings.mockResolvedValue(settings(true))
     api.listLedgerAccounts.mockResolvedValue([account('account-1')])

@@ -357,6 +357,7 @@ interface LedgerTransactionDtoBase {
 }
 
 export interface LedgerTransferBundleSummary {
+  readonly chargeExcludedFromStatistics?: boolean
   /** Signed companion adjustment: positive for a charge, negative for a rebate. */
   readonly chargeMinor: number
   readonly totalMinor: number
@@ -513,6 +514,8 @@ export interface LedgerAdjustmentEndpointRequest {
 }
 
 export interface LedgerPageInfo {
+  /** Compare before appending pages from independent read snapshots. */
+  readonly revision?: number
   readonly nextCursor: string | null
   /** Total matching rows before pagination. Present on the global transaction list. */
   readonly total?: number

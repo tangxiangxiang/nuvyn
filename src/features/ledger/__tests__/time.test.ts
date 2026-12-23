@@ -134,9 +134,13 @@ describe('Ledger timezone presentation boundary', () => {
     expect(instantFromLedgerDate('2026-03-08', timezone, 'end')).toBe(endAt)
   })
 
-  it('retains Temporal disambiguation for nonexistent and ambiguous Ledger wall-clock times', () => {
-    expect(instantFromLocalDateTime('2026-03-08T02:30', 'America/New_York')).toBe(1772955000000)
-    expect(instantFromLocalDateTime('2026-11-01T01:30', 'America/New_York')).toBe(1793511000000)
+  it('preserves original precision and rejects newly entered ambiguous or skipped times', () => {
+    expect(() => instantFromLocalDateTime('2026-03-08T02:30', 'America/New_York')).toThrow(RangeError)
+    expect(() => instantFromLocalDateTime('2026-11-01T01:30', 'America/New_York')).toThrow(RangeError)
+    for (const original of [1793511045678, 1793514645678, 1772955045678]) {
+      const local = localDateTimeInputFromInstant(original, 'America/New_York')
+      expect(instantFromLocalDateTime(local, 'America/New_York', original)).toBe(original)
+    }
 
     expect(localDateTimeInputFromInstant(1772955000000, 'America/New_York')).toBe('2026-03-08T03:30')
     expect(localDateTimeInputFromInstant(1793511000000, 'America/New_York')).toBe('2026-11-01T01:30')

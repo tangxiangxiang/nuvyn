@@ -466,6 +466,7 @@ describe('Ledger transaction query projections', () => {
     fixture.service.excludeTransactionFromStatistics(interest.id)
     const excludedCompanion = fixture.projections.listTransactions(query({ search: '1800.00' }))
     expect(excludedCompanion.transactions.map((row) => row.id)).toEqual([repayment.id])
+    expect(excludedCompanion.transactions[0]).toMatchObject({ excludedFromStatistics: false, bundle: { chargeExcludedFromStatistics: true } })
     expect(excludedCompanion.page).toMatchObject({
       total: 1,
       expenseMinor: 0,
@@ -1394,6 +1395,80 @@ describe('Ledger Account Detail projections', () => {
 
     expect(detail.transactions).toEqual([])
     expect(detail.hasHistory).toBe(true)
+  })
+
+  it('positions a late fee or rebate with the original principal across equal-time pages', () => {
+    const fixture = freshFixture()
+    const bank = account(fixture, 'source')
+    const loan = account(fixture, 'loan', { name: 'Loan', type: 'loan', nature: 'liability' })
+    const parent = transaction(fixture, 'principal', {
+      type: 'transfer', transferKind: 'repayment', fromAccountId: bank.id, toAccountId: loan.id, amountMinor: 10000,
+    })
+    fixture.clock.value += 1000
+    const expense = transaction(fixture, 'next-expense', {
+      type: 'expense', accountId: bank.id, amountMinor: 500, categoryId: firstCategory(fixture, 'expense').id,
+    })
+    let version = 1
+    let revision = fixture.repository.transactionRevision()
+    for (const feeMinor of [100, -50, 0]) {
+      fixture.clock.value += 1000
+      fixture.service.patchTransaction(parent.id, { expectedVersion: version++, feeMinor })
+      const first = fixture.projections.getAccountTransactions(bank.id, query({ limit: '1' }))
+      const second = fixture.projections.getAccountTransactions(bank.id, query({ cursor: first.page.nextCursor }))
+      expect(first.page.revision).toBeGreaterThan(revision)
+      revision = first.page.revision!
+      expect(second.page.revision).toBe(revision)
+      expect(first.transactionBalances).toEqual([{ transactionId: expense.id, balanceMinor: -10500 - feeMinor }])
+      expect(second.transactionBalances).toEqual([{ transactionId: parent.id, balanceMinor: -10000 - feeMinor }])
+      expect(fixture.projections.getAccountTransactions(loan.id, query()).transactionBalances)
+        .toEqual([{ transactionId: parent.id, balanceMinor: -10000 }])
+      if (feeMinor) {
+        const atomic = fixture.projections.getAccountTransactions(bank.id, query({ includeDeleted: 'true' }))
+        expect(atomic.transactionBalances.map(entry => entry.balanceMinor)).toEqual([-10500 - feeMinor, -10500, -10000])
+      }
+    }
+  })
+
+  it('pins overview, page summary and account balances across independent WAL commits', () => {
+    const fixture = freshFixture()
+    const bank = account(fixture, 'source')
+    const other = account(fixture, 'other', { name: 'Other' })
+    const connection = fixture.database.openConnection()
+    const writer = createLedgerService(connection, createLedgerRepository(connection), { now: () => TEST_NOW })
+    const transfer = parseTransactionCreateRequest({
+      type: 'transfer', transferKind: 'general', fromAccountId: bank.id, toAccountId: other.id,
+      amountMinor: 2000, occurredAt: TEST_NOW,
+    })
+    const repo = fixture.repository
+    const read = repo.listActiveTransactionsForAccount.bind(repo)
+    vi.spyOn(repo, 'listActiveTransactionsForAccount').mockImplementationOnce(id => {
+      const rows = read(id)
+      writer.createTransaction(transfer, 'concurrent-overview')
+      return rows
+    })
+    expect(fixture.projections.getOverview({ scope: 'all' }).netWorthMinor).toBe(0)
+    const select = repo.queryTransactions.bind(repo)
+    const spy = vi.spyOn(repo, 'queryTransactions')
+    for (const key of ['page', 'account']) {
+      spy.mockImplementationOnce(options => {
+        const rows = select(options)
+        writer.createTransaction(transfer, 'concurrent-' + key)
+        return rows
+      })
+      if (key === 'page') {
+        const page = fixture.projections.listTransactions(query({ limit: '1' }))
+        expect(page.transactions).toHaveLength(1)
+        expect(page.page.total).toBe(1)
+        expect(page.page.nextCursor).toBeNull()
+      } else {
+        const page = fixture.projections.getAccountTransactions(bank.id, query({ limit: '1' }))
+        expect(page.account.currentBalanceMinor).toBe(-4000)
+        expect(page.transactionBalances[0]!.balanceMinor).toBe(-4000)
+        expect(page.movement.balanceDecreaseMinor).toBe(4000)
+        expect(page.page.revision).toBeLessThan(repo.transactionRevision())
+      }
+    }
+    expect(fixture.projections.getAccountTransactions(bank.id, query()).account.currentBalanceMinor).toBe(-6000)
   })
 
   it('uses grouped balances for logical account rows and individual balances for atomic queries', () => {

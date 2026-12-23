@@ -26,8 +26,20 @@ export function ledgerAnalysisExportForRequest(): ReturnType<typeof createLedger
 
 export async function readLedgerJson(c: any): Promise<unknown> {
   try {
-    return await c.req.json()
-  } catch {
+    // Node 22+ supplies the original token even if JSON decoding rounded a
+    // fraction to a safe integer. Check decimal scale including exponents.
+    return JSON.parse(await c.req.text(), (key, value, context?: { source: string }) => {
+      if (typeof value === 'number' && key.endsWith('Minor') && Number.isSafeInteger(value)) {
+        const [mantissa, exponent = '0'] = context!.source.split(/[eE]/)
+        const places = (mantissa!.split('.')[1]?.length ?? 0) - Number(exponent)
+        if (places > 0 && /[1-9]/.test(mantissa!.replace('.', '').slice(-places))) {
+          throw ledgerValidationError('Amount must use whole minor units', { field: key })
+        }
+      }
+      return value
+    })
+  } catch (error) {
+    if (isLedgerError(error)) throw error
     throw ledgerValidationError('request body must be valid JSON')
   }
 }

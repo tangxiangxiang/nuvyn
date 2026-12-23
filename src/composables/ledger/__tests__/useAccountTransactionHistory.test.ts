@@ -81,6 +81,21 @@ describe('useAccountTransactionHistory', () => {
     ])
   })
 
+  it('replaces the expanded range instead of mixing revised balances', async () => {
+    const { api, history, reload } = setup()
+    const first = page(['new', '4', '3', '2', '1'], 'cursor', [300])
+    const changed = page(['old'], null, [1000])
+    const fresh = page(['new', 'old'], null, [1200, 1000])
+    api.mockResolvedValueOnce({ ...first, page: { ...first.page, revision: 1 } })
+      .mockResolvedValueOnce({ ...changed, page: { ...changed.page, revision: 2 } })
+      .mockResolvedValueOnce({ ...fresh, page: { ...fresh.page, revision: 2 } })
+    await reload()
+    await history.loadMoreTransactions()
+    expect(api).toHaveBeenLastCalledWith('a', { limit: 15 })
+    expect([...history.transactionBalanceMap.value]).toEqual([['new', 1200], ['old', 1000]])
+    expect(history.nextTransactionCursor.value).toBeNull()
+  })
+
   it('invalidates an outstanding append when refreshing expanded history and on unload', async () => {
     const { api, history, loading, reload } = setup()
     api.mockResolvedValueOnce(page(['5', '4', '3', '2', '1'], 'page-2'))

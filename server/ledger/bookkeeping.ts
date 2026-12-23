@@ -221,7 +221,14 @@ function decimal(value: string | null, currency: string): number | null {
 function resolveIncomeReceipt(source: string, proposed: number | null, currency: string): number | null {
   const normalized = source.normalize('NFKC')
   const composition = /(?:应发|税前|代扣|扣(?:减|税|个税|除|了|缴|款|社保|公积金|\s*[\d一二三四五六七八九十百千万])|gross|before tax|withholding|deduction)/iu.test(normalized)
-  const candidates = [...normalized.matchAll(/(?:实际到账(?:金额)?|实际收到|实发(?:金额)?|实收(?:金额)?|税后(?:工资|收入|金额)?|到手(?:金额)?|净收入|净额|到账(?:金额)?|net\s+(?:pay|income|amount)|take[- ]home(?:\s+pay)?)(?:\s*(?:为|是|共|[:：¥￥$]|CNY|RMB))*\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?![\d,.]|\s*[万千百十亿kKmM%％+−~～至到-])/giu)]
+  const candidates = [...normalized.matchAll(/(?:实际到账(?:金额)?|实际收到|实发(?:金额)?|实收(?:金额)?|税后(?:工资|收入|金额)?|到手(?:金额)?|净收入|净额|到账(?:金额)?|net\s+(?:pay|income|amount)|take[- ]home(?:\s+pay)?)(?:\s*(?:为|是|共|[:：¥￥$]|CNY|RMB))*\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)/giu)]
+  for (const match of candidates) {
+    const before = normalized.slice(0, match.index)
+    const after = normalized.slice(match.index! + match[0].length)
+    if (/(?:未|没(?:有)?|不(?:是|曾)?|并非|非|尚待|待|not|no)\s*$/iu.test(before)
+      || /^[,.]\d/u.test(after)
+      || /^\s*(?:元|块钱?|人民币|CNY|RMB|USD)?\s*(?:[万千百十亿k%+−*/×÷~至到-]|m\b|加|减|乘|除)/iu.test(after)) return null
+  }
   if (!candidates.length && !composition) return proposed
   const amounts = candidates.map(match => decimal(match[1]!.replaceAll(',', ''), currency))
   return amounts.length && amounts[0] !== null && amounts[0]! > 0 && amounts.every(amount => amount === amounts[0]) ? amounts[0]! : null

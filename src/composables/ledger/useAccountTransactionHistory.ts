@@ -21,6 +21,7 @@ export function useAccountTransactionHistory(
   const accountTransactionPageLimit = 200
   let expandedTransactionLimit = initialTransactionLimit
   let loadSequence = 0
+  let revision: number | undefined
 
   const transactionBalanceMap = computed(() => new Map(
     recentTransactionBalances.value.map((entry) => [entry.transactionId, entry.balanceMinor]),
@@ -43,11 +44,18 @@ export function useAccountTransactionHistory(
 
   function resetPagination(): void {
     expandedTransactionLimit = initialTransactionLimit
+    revision = undefined
     nextTransactionCursor.value = null
   }
 
-  async function fetchTransactionHistory(id: string, sequence: number) {
-    const limit = expandedTransactionLimit
+  async function fetchTransactionHistory(id: string, sequence: number, limit = expandedTransactionLimit) {
+    // Restart once if the ledger changed while reading a multi-page expansion.
+    const result = await readRange(id, sequence, limit) ?? await readRange(id, sequence, limit)
+    if (!result) throw new Error('Ledger changed during pagination')
+    return result
+  }
+
+  async function readRange(id: string, sequence: number, limit: number) {
     const firstPage = await getAccountTransactions(id, { limit: Math.min(limit, accountTransactionPageLimit) })
     const transactions = [...firstPage.transactions]
     const transactionBalances = [...firstPage.transactionBalances]
@@ -57,6 +65,8 @@ export function useAccountTransactionHistory(
         limit: Math.min(limit - transactions.length, accountTransactionPageLimit),
         cursor: nextCursor,
       })
+      if (sequence !== loadSequence || id !== accountId.value) throw new Error('Superseded history request')
+      if (page.page.revision !== firstPage.page.revision) return null
       transactions.push(...page.transactions)
       transactionBalances.push(...page.transactionBalances)
       nextCursor = page.page.nextCursor
@@ -65,12 +75,13 @@ export function useAccountTransactionHistory(
   }
 
   function acceptHistory(history: Awaited<ReturnType<typeof fetchTransactionHistory>>): void {
+    revision = history.page.revision
     recentTransactions.value = history.transactions
     recentTransactionBalances.value = history.transactionBalances
     nextTransactionCursor.value = history.nextCursor
   }
 
-  async function loadMoreTransactions(): Promise<void> {
+  async function loadMoreTransactions() {
     const cursor = nextTransactionCursor.value
     const id = accountId.value
     if (!cursor || loading.value || loadingMoreTransactions.value || loadedAccountId() !== id) return
@@ -79,6 +90,14 @@ export function useAccountTransactionHistory(
     try {
       const page = await getAccountTransactions(id, { limit: moreTransactionLimit, cursor })
       if (sequence !== loadSequence || id !== accountId.value) return
+
+      if (page.page.revision !== revision) {
+        const history = await fetchTransactionHistory(id, sequence, expandedTransactionLimit + moreTransactionLimit)
+        if (sequence !== loadSequence || id !== accountId.value) return
+        acceptHistory(history)
+        expandedTransactionLimit = Math.max(initialTransactionLimit, history.transactions.length)
+        return history
+      }
 
       const knownIds = new Set(recentTransactions.value.map((transaction) => transaction.id))
       const newTransactions = page.transactions.filter((transaction) => !knownIds.has(transaction.id))

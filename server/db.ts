@@ -105,7 +105,9 @@ export function applyMigrations(db: DatabaseT, maxVersion = Number.POSITIVE_INFI
     if (version === LEDGER_TRANSACTION_LOCATION_REMOVAL_SCHEMA_VERSION) continue
     if (version <= current || version > maxVersion) continue
     db.transaction(() => {
-      apply()
+      // v17 only populated empty bank/card numbers with random demo data.
+      // Advance past this data-only step without touching any existing values.
+      if (file !== '0017_seed_demo_card_numbers.sql') apply()
       // schema_version holds a single row of the current version. We
       // upsert: delete any existing row, then insert. A real UPSERT
       // works too but `DELETE + INSERT` is unambiguous and the table

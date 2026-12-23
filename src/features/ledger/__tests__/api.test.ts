@@ -238,6 +238,13 @@ describe('Ledger frontend API boundary', () => {
     })
   })
 
+  it.each([408, 502, 503, 504])('preserves idempotent replay after an opaque HTTP %i', async status => {
+    mockedAuthFetch.mockResolvedValue(rawResponse('gateway error', status))
+    await expect(createLedgerTransaction(expensePayload, 'lost-response')).rejects.toMatchObject({
+      status, requiresIdempotentReplay: true,
+    })
+  })
+
   it('normalizes auth, 503, and malformed responses without treating 503 as uncertain', async () => {
     mockedAuthFetch.mockResolvedValue(response({ error: 'expired', code: 'auth-session-required' }, 401))
     await expect(getLedgerSettings()).rejects.toMatchObject({ code: 'auth-session-required', kind: 'auth' })

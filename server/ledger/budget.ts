@@ -57,9 +57,12 @@ function displayCycle(cycle: ReturnType<typeof cycleAt>): LedgerBudgetCycle {
   return { start: cycle.start.toString(), end: cycle.until.subtract({ days: 1 }).toString() }
 }
 
-export function projectBudgetAmounts(budgetMinor: number | null, spentMinor: number, daysRemaining: number | null) {
-  const remainingMinor = budgetMinor === null ? null : checkedSubMinor(budgetMinor, spentMinor)
-  if (budgetMinor === null || remainingMinor === null) {
+export function projectBudgetAmounts(budgetMinor: number | null, spentMinor: number, daysRemaining: number | null, reading = false) {
+  // A rebate may push an existing budget beyond the minor-unit range. Keep
+  // the actual spend and budget editable, never send an imprecise difference.
+  const overflow = reading && budgetMinor !== null && spentMinor < 0 && budgetMinor > Number.MAX_SAFE_INTEGER + spentMinor
+  const remainingMinor = budgetMinor === null || overflow ? null : checkedSubMinor(budgetMinor, spentMinor)
+  if (budgetMinor === null) {
     return { spentMinor, remainingMinor, usagePercent: null, progress: 0, daysRemaining, dailyAllowanceMinor: null }
   }
   const basis = budgetMinor === 0 ? null : BigInt(spentMinor) * 10000n / BigInt(budgetMinor)
@@ -68,7 +71,7 @@ export function projectBudgetAmounts(budgetMinor: number | null, spentMinor: num
   const progress = basis === null ? (spentMinor > 0 ? 100 : 0) : basis <= 0 ? 0 : basis >= 10000 ? 100 : Number(basis) / 100
   return {
     spentMinor, remainingMinor, usagePercent, progress, daysRemaining,
-    dailyAllowanceMinor: daysRemaining === null || daysRemaining <= 0 ? null : Number(BigInt(Math.max(0, remainingMinor)) / BigInt(daysRemaining)),
+    dailyAllowanceMinor: remainingMinor === null || daysRemaining === null || daysRemaining <= 0 ? null : Number(BigInt(Math.max(0, remainingMinor)) / BigInt(daysRemaining)),
   }
 }
 
@@ -87,6 +90,7 @@ export function createLedgerBudgetService(db: Database, now = globalThis.Date.no
 
   function snapshot(cycleValue: unknown, currentOnly: boolean, instant = now(),
     projectExpense = (cycle: LedgerBudgetCycle, timezone: string) => projectLedgerBudgetExpense(repository, cycle.start, cycle.end, timezone),
+    writing = false,
   ): LedgerBudget | null {
     return repository.readSnapshot(() => {
       const settings = repository.getSettings()
@@ -114,7 +118,7 @@ export function createLedgerBudgetService(db: Database, now = globalThis.Date.no
         nextStart: selected.until.year <= 9999 ? selected.until.toString() : null,
         startDay: rules.findLast(rule => rule.effectiveOn <= today.toString())?.startDay ?? 1,
         legacyPending: rules.find(rule => rule.effectiveOn > today.toString()) ?? null,
-        ...projectBudgetAmounts(budgetMinor, projectExpense(cycle, settings.timezone), daysRemaining),
+        ...projectBudgetAmounts(budgetMinor, projectExpense(cycle, settings.timezone), daysRemaining, !writing),
       }
     })
   }
@@ -265,7 +269,7 @@ export function createLedgerBudgetService(db: Database, now = globalThis.Date.no
         if (replacement) {
           db.prepare('INSERT INTO ledger_budget_cycle_rules (effective_on, start_day) VALUES (?, ?)').run(replacement.effectiveOn, replacement.startDay)
         }
-        return snapshot(undefined, false, instant)!
+        return snapshot(undefined, false, instant, undefined, true)!
       }
       const rules = readRules()
       const current = displayCycle(cycleAt(today, rules))
@@ -287,7 +291,7 @@ export function createLedgerBudgetService(db: Database, now = globalThis.Date.no
         db.prepare(`INSERT INTO ledger_budget_amounts (cycle_start, kind, amount_minor) VALUES (?, ?, ?)
           ON CONFLICT(kind, cycle_start) DO UPDATE SET amount_minor = excluded.amount_minor`).run(start, kind, amountMinor)
       }
-      return snapshot(kind === 'default' ? current.start : start, false, instant)!
+      return snapshot(kind === 'default' ? current.start : start, false, instant, undefined, true)!
     })
   }
   return { read: (cycleStart?: string) => snapshot(cycleStart, false), readCurrent: () => snapshot(undefined, true), readCurrentExpenses, readCurrentExpenseOverview, previewStartDay, change }
