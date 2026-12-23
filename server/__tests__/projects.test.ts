@@ -71,6 +71,9 @@ describe('Minimal Projects', () => {
       { id: extra[3], name: 'Other 3', description: '', pinned: true, counts: { note: 0, board: 0, ledger: 0, attachments: 0 } },
       { id: extra[2], name: 'Other 2', description: '', pinned: true, counts: { note: 0, board: 0, ledger: 0, attachments: 0 } },
     ])
+    const full = (await (await call('GET', '/api/projects/home?scope=all')).json()).projects
+    expect(full.map((row: { id: string }) => row.id)).toEqual([id, extra[3], extra[2], extra[1], extra[0]])
+    expect(full[0].counts).toEqual((await summary())[0].counts)
     await rm(path.join(vault, 'inbox/linked.md'))
     db.prepare('UPDATE boards SET deleted_at=2 WHERE id=?').run(board)
     expect((await summary())[0].counts).toEqual({ note: 0, board: 0, ledger: 0, attachments: 0 })
@@ -472,7 +475,15 @@ describe('Minimal Projects', () => {
     const homePrivate = await call('GET', homeDiary, undefined, capability)
     expect(homePrivate.headers.get('cache-control')).toBe('no-store')
     expect(await homePrivate.json()).toEqual({ counts: [{ projectId: id, count: 3 }] })
+    const unpinned = (await (await call('POST', '/api/projects', { name: 'Unpinned' })).json()).project.id
+    expect((await call('PUT', '/api/projects/' + unpinned + '/references/event/' + event, undefined, capability)).status).toBe(204)
+    expect((await (await call('GET', homeDiary + '?scope=all', undefined, capability)).json()).counts).toEqual(expect.arrayContaining([
+      { projectId: id, count: 3 }, { projectId: unpinned, count: 1 },
+    ]))
+    expect((await (await call('GET', '/api/projects/home?scope=all')).json()).projects.every((row: { counts: object }) => !('schedule' in row.counts))).toBe(true)
+    await call('DELETE', '/api/projects/' + unpinned)
     for (const [method, endpoint] of [
+      ['GET', homeDiary + '?scope=all'],
       ['GET', project + '/diary'], ['GET', '/api/projects/' + randomUUID() + '/diary'], ['GET', homeDiary],
       ['PUT', ref('event', event)], ['PUT', ref('event', randomUUID())],
       ['DELETE', ref('event', event)], ['DELETE', ref('event', randomUUID())],

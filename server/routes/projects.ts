@@ -149,8 +149,11 @@ const homeProjectIds = 'SELECT id FROM projects WHERE pinned = 1 ORDER BY update
 routes.get('/home', async c => {
   const db = metadataDb()
   const signal = c.req.raw.signal
-  const projects = db.prepare(`SELECT id, name, description, pinned FROM projects
-    WHERE pinned = 1 ORDER BY updated_at DESC, id LIMIT ?`).all(HOME_PROJECT_LIMIT) as ProjectRow[]
+  const allProjects = c.req.query('scope') === 'all'
+  const projects = (allProjects
+    ? db.prepare('SELECT id, name, description, pinned FROM projects ORDER BY pinned DESC, updated_at DESC, id').all()
+    : db.prepare(`SELECT id, name, description, pinned FROM projects
+      WHERE pinned = 1 ORDER BY updated_at DESC, id LIMIT ?`).all(HOME_PROJECT_LIMIT)) as ProjectRow[]
   if (!projects.length) return c.json({ projects: [] as HomeProject[] })
   const ids = projects.map(project => project.id)
   const scope = ids.map(() => '?').join(',')
@@ -203,11 +206,11 @@ routes.get('/home', async c => {
 routes.get('/home/diary', c => guardedPrivate(c, (db, owner, op) => {
   op.assertCurrent()
   const counts = db.prepare(`SELECT r.project_id AS projectId, COUNT(*) AS count FROM project_references r
-    WHERE r.project_id IN (${homeProjectIds}) AND (
+    WHERE ${c.req.query('scope') === 'all' ? '1=1' : `r.project_id IN (${homeProjectIds})`} AND (
       (r.kind = 'event' AND EXISTS (SELECT 1 FROM diary_events WHERE owner_user_id = @owner AND id = r.target_id))
       OR (r.kind = 'todo' AND EXISTS (SELECT 1 FROM diary_tasks WHERE owner_user_id = @owner AND id = r.target_id))
       OR (r.kind = 'todo-series' AND EXISTS (SELECT 1 FROM diary_task_series WHERE owner_user_id = @owner AND id = r.target_id))
-    ) GROUP BY r.project_id`).all(HOME_PROJECT_LIMIT, { owner }) as HomeProjectScheduleCount[]
+    ) GROUP BY r.project_id`).all(...(c.req.query('scope') === 'all' ? [] : [HOME_PROJECT_LIMIT]), { owner }) as HomeProjectScheduleCount[]
   return c.json({ counts })
 }))
 

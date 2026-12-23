@@ -26,9 +26,12 @@ import { createProjectSearch, type ProjectPickerKind } from '../features/project
 
 // The route page remains the deep-link entry point. Home supplies an explicit
 // identity to render this same workspace inside its modal without navigation.
-const props = defineProps<{ projectId?: string }>()
-const emit = defineEmits<{ close: []; changed: [] }>()
+// The list opens only this same editor for creation, without loading a route or detail.
+const props = defineProps<{ projectId?: string; createOnly?: boolean }>()
+const emit = defineEmits<{ close: []; changed: []; created: [project: Project] }>()
 const embedded = computed(() => props.projectId !== undefined)
+// Preset cards are rendered by NModal outside the scoped view. Pass the width directly.
+const projectDialogStyle = { width: 'min(480px, calc(100vw - 32px))' }
 const { t, locale } = useI18n()
 const { confirmCancellable } = useConfirm()
 const toast = useToast()
@@ -288,10 +291,11 @@ watch(id, () => {
   publicRows.value = []
   picker.value = false
   editOpen.value = false
-  void load()
+  if (props.createOnly) openEdit()
+  else void load()
 }, { immediate: true, flush: 'sync' })
 watch(() => [route.name, route.query.create], ([name, create]) => {
-  if (embedded.value || name !== 'projects' || create !== '1') return
+  if (embedded.value || props.createOnly || name !== 'projects' || create !== '1') return
   openEdit()
   void router.replace({ name: 'projects' })
 }, { immediate: true })
@@ -342,7 +346,8 @@ function save() {
       const result = await projectsApi.create(fields, signal)
       if (!signal.aborted) {
         editOpen.value = false
-        await router.push({ name: 'project-detail', params: { projectId: result.project.id } })
+        if (props.createOnly) emit('created', result.project)
+        else await router.push({ name: 'project-detail', params: { projectId: result.project.id } })
       }
     }
     if (!signal.aborted) editOpen.value = false
@@ -457,7 +462,8 @@ function sourceLocation(row: ProjectReference) {
 </script>
 
 <template>
-  <article class="project-page" :class="{ 'project-page--dialog': embedded }">
+  <article class="project-page" :class="{ 'project-page--dialog': embedded }" :style="props.createOnly ? { display: 'contents' } : undefined">
+    <template v-if="!props.createOnly">
     <nav v-if="!embedded" class="project-crumbs" :aria-label="t('projects.title')">
       <RouterLink class="project-back" :to="{ name: id ? 'projects' : 'home' }">
         <NIcon :component="ArrowLeft" :size="18" aria-hidden="true" />
@@ -655,9 +661,10 @@ function sourceLocation(row: ProjectReference) {
       </footer>
     </template>
 
-    <NModal :show="editOpen" preset="card" class="project-dialog" :title="t(editing ? 'projects.edit' : 'projects.create')" :aria-label="t(editing ? 'projects.edit' : 'projects.create')"
+    </template>
+    <NModal :show="editOpen" preset="card" :style="projectDialogStyle" :title="t(editing ? 'projects.edit' : 'projects.create')" :aria-label="t(editing ? 'projects.edit' : 'projects.create')"
       :mask-closable="!busy && !confirmationOpen" :close-on-esc="!busy && !confirmationOpen" :closable="!busy && !confirmationOpen"
-      @update:show="value => { if (!value) void requestEditClose() }">
+      @update:show="value => { if (!value) void requestEditClose() }" @after-leave="() => { if (props.createOnly) emit('close') }">
       <form class="project-form" @submit.prevent="save">
         <label>
           {{ t('projects.name') }}
@@ -675,10 +682,10 @@ function sourceLocation(row: ProjectReference) {
       </form>
     </NModal>
 
-    <NModal :show="!!preview" preset="card" class="project-dialog" :title="preview?.title" :aria-label="preview?.title" @update:show="value => { if (!value) closePreview() }">
+    <NModal :show="!!preview" preset="card" :style="projectDialogStyle" :title="preview?.title" :aria-label="preview?.title" @update:show="value => { if (!value) closePreview() }">
       <img v-if="preview" :src="preview.url" :alt="preview.title" class="project-preview-image" />
     </NModal>
-    <NModal v-model:show="picker" preset="card" class="project-dialog" :title="t('projects.add')" :aria-label="t('projects.add')">
+    <NModal v-model:show="picker" preset="card" :style="projectDialogStyle" :title="t('projects.add')" :aria-label="t('projects.add')">
       <div class="project-picker-kinds">
         <NButton v-for="choice in pickerKinds" :key="choice" size="small" :secondary="kind === choice" :quaternary="kind !== choice"
           :aria-pressed="kind === choice" @click="kind = choice; query = ''">{{ t(`projects.${choice}`) }}</NButton>
@@ -806,7 +813,6 @@ function sourceLocation(row: ProjectReference) {
   .project-panel { padding-inline: 10px; }
   .project-row-source { gap: 6px; }
 }
-.project-dialog { width: min(480px, calc(100vw - 32px)); }
 .project-form { display: grid; gap: 12px; }
 .project-form label { display: grid; gap: 4px; }
 .project-form-actions { display: flex; justify-content: end; gap: 8px; }
