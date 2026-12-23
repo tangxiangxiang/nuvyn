@@ -5,7 +5,7 @@ import {
   ArrowLeft, Artboard, Calendar, ChevronRight, Database, ExternalLink, FileText,
   Folder, LayoutGrid, Paperclip, Pin, PinnedOff, Plus, X,
 } from '@vicons/tabler'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { RouterLink, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import {
   PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX, isPrivateProjectReference, isProjectAttachmentKind,
   type Project, type ProjectReference,
@@ -14,7 +14,7 @@ import { DiaryAccessContextKey } from '../composables/diary/diaryAccessContext'
 import { subscribeDiaryTeardown } from '../composables/diary/useDiaryAccessSession'
 import { requestDiaryEventSearchOpen, requestDiaryTaskSearchOpen } from '../composables/diary/useDiarySearchNavigation'
 import { useToast } from '../composables/useToast'
-import { useConfirm } from '../composables/useConfirm'
+import { useConfirm, type CancellableConfirm } from '../composables/useConfirm'
 import { useI18n } from '../composables/useI18n'
 import { formatAttachmentBytes } from '../lib/attachmentFormat'
 import { authFetch } from '../lib/auth-session'
@@ -24,8 +24,13 @@ import { todoStatusEmojiSource } from '../features/diary/deadlineReminderAssets'
 import LedgerRecentTransactionRow from '../components/ledger/LedgerRecentTransactionRow.vue'
 import { createProjectSearch, type ProjectPickerKind } from '../features/projects/search'
 
+// The route page remains the deep-link entry point. Home supplies an explicit
+// identity to render this same workspace inside its modal without navigation.
+const props = defineProps<{ projectId?: string }>()
+const emit = defineEmits<{ close: []; changed: [] }>()
+const embedded = computed(() => props.projectId !== undefined)
 const { t, locale } = useI18n()
-const { confirm } = useConfirm()
+const { confirmCancellable } = useConfirm()
 const toast = useToast()
 const route = useRoute()
 const router = useRouter()
@@ -33,7 +38,7 @@ const diary = inject(DiaryAccessContextKey)
 const unlocked = computed(() => diary?.session.isUnlocked.value === true)
 const diaryLocked = computed(() => diary?.session.statusResolved.value && diary.session.state.value === 'LOCKED')
 const epoch = () => diary?.session.epoch.value
-const id = computed(() => typeof route.params.projectId === 'string' ? route.params.projectId : null)
+const id = computed(() => props.projectId ?? (typeof route.params.projectId === 'string' ? route.params.projectId : null))
 const project = shallowRef<Project | null>(null)
 const projects = shallowRef<Project[]>([])
 const publicRows = shallowRef<ProjectReference[]>([])
@@ -51,6 +56,10 @@ const editOpen = ref(false)
 const draftName = ref('')
 const draftDescription = ref('')
 const editing = ref(false)
+let originalDraft = { name: '', description: '' }
+const dirtyDraft = computed(() => editOpen.value && (draftName.value !== originalDraft.name || draftDescription.value !== originalDraft.description))
+const confirmationOpen = ref(false)
+let pendingConfirm: CancellableConfirm | undefined
 const busy = ref(false)
 const picker = ref(false)
 const kind = ref<ProjectPickerKind>('note')
@@ -158,8 +167,40 @@ function openEdit(existing?: Project) {
   editing.value = !!existing
   draftName.value = existing?.name ?? ''
   draftDescription.value = existing?.description ?? ''
+  originalDraft = { name: draftName.value, description: draftDescription.value }
   editOpen.value = true
 }
+
+async function askConfirmation(message: string): Promise<boolean> {
+  if (pendingConfirm || disposed) return false
+  const active = confirmCancellable(message)
+  pendingConfirm = active
+  confirmationOpen.value = true
+  try {
+    return await active.promise && !disposed
+  } finally {
+    if (pendingConfirm === active) {
+      pendingConfirm = undefined
+      confirmationOpen.value = false
+    }
+  }
+}
+async function allowEditLeave(): Promise<boolean> {
+  if (editOpen.value && (busy.value || confirmationOpen.value)) return false
+  return !dirtyDraft.value || await askConfirmation(t('projects.discard_edit'))
+}
+async function requestEditClose() {
+  if (await allowEditLeave()) editOpen.value = false
+}
+function canDismiss(): boolean {
+  return !busy.value && !editOpen.value && !picker.value && !preview.value && !confirmationOpen.value
+}
+function requestClose() {
+  if (canDismiss()) emit('close')
+}
+defineExpose({ canDismiss })
+onBeforeRouteLeave(to => to.name === 'login' || to.name === 'setup' ? true : allowEditLeave())
+onBeforeRouteUpdate((to, from) => to.params.projectId !== from.params.projectId ? allowEditLeave() : true)
 
 async function load() {
   read?.abort()
@@ -250,12 +291,13 @@ watch(id, () => {
   void load()
 }, { immediate: true, flush: 'sync' })
 watch(() => [route.name, route.query.create], ([name, create]) => {
-  if (name !== 'projects' || create !== '1') return
+  if (embedded.value || name !== 'projects' || create !== '1') return
   openEdit()
   void router.replace({ name: 'projects' })
 }, { immediate: true })
 onBeforeUnmount(() => {
   disposed = true
+  pendingConfirm?.cancel()
   closePreview()
   read?.abort()
   mutation?.abort()
@@ -291,10 +333,17 @@ function save() {
   void mutate(async signal => {
     if (editing.value && previous) {
       const result = await projectsApi.update(previous.id, fields, signal)
-      if (!signal.aborted) project.value = result.project
+      if (!signal.aborted) {
+        project.value = result.project
+        editOpen.value = false
+        emit('changed')
+      }
     } else {
       const result = await projectsApi.create(fields, signal)
-      if (!signal.aborted) await router.push({ name: 'project-detail', params: { projectId: result.project.id } })
+      if (!signal.aborted) {
+        editOpen.value = false
+        await router.push({ name: 'project-detail', params: { projectId: result.project.id } })
+      }
     }
     if (!signal.aborted) editOpen.value = false
   })
@@ -304,15 +353,24 @@ function togglePin() {
   if (!current) return
   void mutate(async signal => {
     const result = await projectsApi.update(current.id, { ...current, pinned: !current.pinned }, signal)
-    if (!signal.aborted) project.value = result.project
+    if (!signal.aborted) {
+      project.value = result.project
+      emit('changed')
+    }
   })
 }
 async function deleteProject() {
   const current = project.value
-  if (!current || !(await confirm(t('projects.confirm_delete'))) || project.value?.id !== current.id) return
+  if (!current || !(await askConfirmation(t('projects.confirm_delete'))) || project.value?.id !== current.id) return
   void mutate(async signal => {
     await projectsApi.delete(current.id, signal)
-    if (!signal.aborted) await router.push({ name: 'projects' })
+    if (!signal.aborted) {
+      emit('changed')
+      if (embedded.value) {
+        editOpen.value = false
+        emit('close')
+      } else await router.push({ name: 'projects' })
+    }
   })
 }
 function editReference(row: ProjectReference, add: boolean) {
@@ -323,6 +381,7 @@ function editReference(row: ProjectReference, add: boolean) {
     if (add && row.attachmentCandidate) await projectsApi.linkAttachment(projectId, row.attachmentCandidate, signal)
     else await projectsApi.reference(projectId, row, add, signal)
     if (!signal.aborted) {
+      emit('changed')
       if (privateAction) await loadPrivate()
       else await load()
       if (add && row.attachmentCandidate && picker.value) await search()
@@ -398,8 +457,8 @@ function sourceLocation(row: ProjectReference) {
 </script>
 
 <template>
-  <article class="project-page">
-    <nav class="project-crumbs" :aria-label="t('projects.title')">
+  <article class="project-page" :class="{ 'project-page--dialog': embedded }">
+    <nav v-if="!embedded" class="project-crumbs" :aria-label="t('projects.title')">
       <RouterLink class="project-back" :to="{ name: id ? 'projects' : 'home' }">
         <NIcon :component="ArrowLeft" :size="18" aria-hidden="true" />
         {{ t(id ? 'projects.title' : 'home.title') }}
@@ -415,6 +474,9 @@ function sourceLocation(row: ProjectReference) {
       <NButton size="small" secondary @click="openEdit()">{{ t('projects.create') }}</NButton>
     </header>
 
+    <div v-if="embedded && !project" class="project-loading-tools">
+      <NButton quaternary circle :aria-label="t('projects.close')" :disabled="!canDismiss()" @click="requestClose"><NIcon :component="X" :size="21" aria-hidden="true" /></NButton>
+    </div>
     <p v-if="missing" role="status">{{ t('projects.not_found') }}</p>
     <p v-else-if="failed" role="status">{{ t('projects.failed') }}</p>
     <p v-else-if="loading && !project" role="status">{{ t('projects.load') }}</p>
@@ -430,7 +492,7 @@ function sourceLocation(row: ProjectReference) {
 
     <template v-if="project">
       <header class="project-header">
-        <span class="project-emblem"><NIcon :component="Folder" :size="30" aria-hidden="true" /></span>
+        <span class="project-emblem"><NIcon :component="Folder" :size="embedded ? 24 : 30" aria-hidden="true" /></span>
         <div class="project-title">
           <h1>{{ project.name }}</h1>
           <p v-if="project.description" class="project-description">{{ project.description }}</p>
@@ -449,6 +511,10 @@ function sourceLocation(row: ProjectReference) {
             <template #icon><NIcon :component="Plus" aria-hidden="true" /></template>
             {{ t('projects.add') }}
           </NButton>
+          <NButton v-if="embedded" quaternary :disabled="busy" @click="openEdit(project)">{{ t('projects.edit_project') }}</NButton>
+          <NButton v-if="embedded" quaternary circle :aria-label="t('projects.close')" :disabled="!canDismiss()" @click="requestClose">
+            <NIcon :component="X" :size="21" aria-hidden="true" />
+          </NButton>
         </div>
       </header>
 
@@ -460,6 +526,7 @@ function sourceLocation(row: ProjectReference) {
         </button>
       </nav>
 
+      <div class="project-scroll" :tabindex="embedded ? 0 : undefined" :aria-label="embedded ? t('projects.detail') : undefined">
       <div class="project-grid" :class="{ 'project-grid--all': category === 'all' }">
         <div class="project-main">
           <section v-for="group in visibleGroups" :key="group.kind" class="project-panel" :data-project-group="group.kind"
@@ -564,13 +631,16 @@ function sourceLocation(row: ProjectReference) {
           </section>
         </aside>
       </div>
-      <footer class="project-footer">
+      </div>
+      <footer v-if="!embedded" class="project-footer">
         <NButton size="small" quaternary :disabled="busy" @click="openEdit(project)">{{ t('projects.edit') }}</NButton>
         <NButton size="small" type="error" quaternary :disabled="busy" @click="deleteProject">{{ t('projects.remove') }}</NButton>
       </footer>
     </template>
 
-    <NModal v-model:show="editOpen" preset="card" class="project-dialog" :title="t(editing ? 'projects.edit' : 'projects.create')">
+    <NModal :show="editOpen" preset="card" class="project-dialog" :title="t(editing ? 'projects.edit' : 'projects.create')" :aria-label="t(editing ? 'projects.edit' : 'projects.create')"
+      :mask-closable="!busy && !confirmationOpen" :close-on-esc="!busy && !confirmationOpen" :closable="!busy && !confirmationOpen"
+      @update:show="value => { if (!value) void requestEditClose() }">
       <form class="project-form" @submit.prevent="save">
         <label>
           {{ t('projects.name') }}
@@ -582,16 +652,18 @@ function sourceLocation(row: ProjectReference) {
         </label>
         <p v-if="failed" role="status">{{ t('projects.failed') }}</p>
         <div class="project-form-actions">
-          <NButton @click="editOpen = false">{{ t('projects.cancel') }}</NButton>
+          <NButton v-if="embedded && editing" class="project-edit-delete" type="error" quaternary
+            :disabled="busy || confirmationOpen" @click="deleteProject">{{ t('projects.remove') }}</NButton>
+          <NButton :disabled="busy || confirmationOpen" @click="requestEditClose">{{ t('projects.cancel') }}</NButton>
           <NButton type="primary" attr-type="submit" :disabled="!draftName.trim() || busy" :loading="busy">{{ t('projects.save') }}</NButton>
         </div>
       </form>
     </NModal>
 
-    <NModal :show="!!preview" preset="card" class="project-dialog" :title="preview?.title" @update:show="value => { if (!value) closePreview() }">
+    <NModal :show="!!preview" preset="card" class="project-dialog" :title="preview?.title" :aria-label="preview?.title" @update:show="value => { if (!value) closePreview() }">
       <img v-if="preview" :src="preview.url" :alt="preview.title" class="project-preview-image" />
     </NModal>
-    <NModal v-model:show="picker" preset="card" class="project-dialog" :title="t('projects.add')">
+    <NModal v-model:show="picker" preset="card" class="project-dialog" :title="t('projects.add')" :aria-label="t('projects.add')">
       <div class="project-picker-kinds">
         <NButton v-for="choice in pickerKinds" :key="choice" size="small" :secondary="kind === choice" :quaternary="kind !== choice"
           :aria-pressed="kind === choice" @click="kind = choice; query = ''">{{ t(`projects.${choice}`) }}</NButton>
@@ -617,6 +689,35 @@ function sourceLocation(row: ProjectReference) {
 
 <style scoped>
 .project-page { max-width: 1540px; margin-inline: auto; padding: 20px clamp(24px, 5.25vw, 84px) 30px; }
+.project-page--dialog {
+  box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 auto;
+  min-height: 0; min-width: 0; width: 100%; max-height: 85dvh; padding: 16px 20px;
+}
+.project-page--dialog .project-header { flex: none; margin: 0 0 10px; gap: 12px; }
+.project-page--dialog .project-title { flex: 1; }
+.project-page--dialog .project-title h1 { font-size: 1.4rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-page--dialog .project-emblem { width: 44px; height: 44px; }
+.project-page--dialog .project-description {
+  font-size: .86rem; margin-top: 3px; display: -webkit-box; -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2; overflow: hidden;
+}
+.project-page--dialog .project-actions { gap: 4px; }
+.project-page--dialog .project-tabs { flex: none; margin-bottom: 12px; }
+.project-page--dialog .project-tabs button { flex: 1 1 0; padding: 10px 5px; gap: 5px; }
+.project-page--dialog .project-scroll {
+  min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
+}
+.project-page--dialog .project-scroll::-webkit-scrollbar { display: none; }
+.project-page--dialog .project-grid { gap: 12px; }
+.project-page--dialog .project-panel { padding: 10px 14px 12px; }
+.project-page--dialog .project-panel-heading h2 { font-size: 1.03rem; }
+.project-page--dialog .project-main, .project-page--dialog .project-side { gap: 10px; }
+.project-loading-tools { display: flex; justify-content: flex-end; }
+@media (max-width: 850px) {
+  .project-page--dialog { padding-inline: 12px; }
+  .project-page--dialog .project-tabs { overflow-x: auto; scrollbar-width: none; }
+  .project-page--dialog .project-tabs button { flex: 0 0 auto; padding-inline: 10px; }
+}
 .project-crumbs, .project-back { display: flex; align-items: center; gap: 12px; }
 .project-crumbs { min-height: 26px; font-size: .92rem; }
 .project-crumbs strong { min-width: 0; overflow: hidden; color: var(--text-h); text-overflow: ellipsis; white-space: nowrap; }
@@ -694,6 +795,7 @@ function sourceLocation(row: ProjectReference) {
 .project-form { display: grid; gap: 12px; }
 .project-form label { display: grid; gap: 4px; }
 .project-form-actions { display: flex; justify-content: end; gap: 8px; }
+.project-edit-delete { margin-inline-end: auto; }
 .project-picker-results { padding: 8px 0; max-height: min(48vh, 360px); overflow-y: auto; scrollbar-width: none; }
 .project-picker-results li { padding: 5px 0; }
 .project-picker-results :deep(.n-button__content) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }

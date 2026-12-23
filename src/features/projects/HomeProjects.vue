@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
-import { NButton, NIcon, NTooltip } from 'naive-ui'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { NButton, NIcon, NModal, NTooltip } from 'naive-ui'
 import { Calendar, Database, FileText, LayoutGrid, Paperclip, Plus } from '@vicons/tabler'
 import { RouterLink } from 'vue-router'
 import type { HomeProject } from '../../../shared/projects'
@@ -22,6 +22,45 @@ const projectIcons = [
   { kind: 'attachments', label: 'projects.attachments', icon: Paperclip },
 ] as const
 const pinned = shallowRef<HomeProject[]>([])
+const ProjectDetail = defineAsyncComponent(() => import('../../views/ProjectView.vue'))
+const activeProject = shallowRef<HomeProject | null>(null)
+const section = ref<HTMLElement | null>(null)
+const detailOpen = ref(false)
+const detail = ref<{ canDismiss: () => boolean } | null>(null)
+let detailChanged = false
+let trigger: HTMLElement | null = null
+
+function openProject(event: MouseEvent, project: HomeProject) {
+  if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.defaultPrevented) return
+  event.preventDefault()
+  if (detailOpen.value) return
+  trigger = event.currentTarget as HTMLElement
+  detailChanged = false
+  activeProject.value = project
+  detailOpen.value = true
+}
+function closeProject() { detailOpen.value = false }
+function markDetailChanged() { detailChanged = true }
+function requestClose(value: boolean) {
+  if (!value && (!detail.value || detail.value.canDismiss())) closeProject()
+}
+async function finishClose() {
+  if (detailOpen.value) return
+  activeProject.value = null
+  const previous = trigger
+  if (previous?.isConnected) previous.focus({ preventScroll: true })
+  trigger = null
+  const changed = detailChanged
+  detailChanged = false
+  if (changed) {
+    await loadProjects(true)
+    await nextTick()
+  }
+  if (!detailOpen.value && auth.state.value === 'authenticated' && !previous?.isConnected
+    && document.activeElement === document.body) {
+    section.value?.querySelector<HTMLElement>('[data-all-projects]')?.focus({ preventScroll: true })
+  }
+}
 const schedule = shallowRef(new Map<string, number>())
 const counter = computed(() => new Intl.NumberFormat(locale.value === 'zh' ? 'zh-CN' : 'en', { notation: 'compact' }))
 let publicRequest: AbortController | undefined
@@ -48,10 +87,12 @@ async function loadSchedule() {
   } catch { /* A failed or locked request must not display schedule counts. */ }
 }
 
-async function loadProjects() {
+async function loadProjects(preserve = false) {
   publicRequest?.abort()
-  clearSchedule()
-  pinned.value = []
+  if (!preserve) {
+    clearSchedule()
+    pinned.value = []
+  }
   if (auth.state.value !== 'authenticated') return
   const request = new AbortController()
   publicRequest = request
@@ -75,7 +116,10 @@ function resources(project: HomeProject) {
 
 const stopDiaryTeardown = subscribeDiaryTeardown(clearSchedule)
 watch([unlocked, () => diary?.session.epoch.value], () => void loadSchedule())
-watch(() => auth.state.value, () => void loadProjects(), { flush: 'sync' })
+watch(() => auth.state.value, () => {
+  if (auth.state.value !== 'authenticated') { detailOpen.value = false; activeProject.value = null; detailChanged = false }
+  void loadProjects()
+}, { flush: 'sync' })
 onMounted(loadProjects)
 onBeforeUnmount(() => {
   publicRequest?.abort()
@@ -85,7 +129,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="home-projects" :class="{ 'home-panel': pinned.length > 0 }" aria-labelledby="home-projects-title">
+  <section ref="section" class="home-projects" :class="{ 'home-panel': pinned.length > 0 }" aria-labelledby="home-projects-title">
     <header class="home-panel-heading">
       <h2 id="home-projects-title">
         {{ t('projects.title') }}<small v-if="locale === 'zh'" aria-hidden="true">PROJECTS</small>
@@ -104,7 +148,7 @@ onBeforeUnmount(() => {
         <RouterLink :to="{ name: 'projects' }" custom v-slot="{ href, navigate }">
           <NTooltip>
             <template #trigger>
-              <NButton tag="a" :href="href" text size="small" :aria-label="t('projects.all')" @click="navigate">
+              <NButton tag="a" :href="href" text size="small" :aria-label="t('projects.all')" data-all-projects @click="navigate">
                 <NIcon :component="LayoutGrid" :size="17" aria-hidden="true" />
               </NButton>
             </template>
@@ -115,7 +159,8 @@ onBeforeUnmount(() => {
     </header>
     <ul v-if="pinned.length" class="home-project-cards">
       <li v-for="project in pinned" :key="project.id">
-        <RouterLink :to="{ name: 'project-detail', params: { projectId: project.id } }" :aria-label="project.name" :title="project.name">
+        <RouterLink :to="{ name: 'project-detail', params: { projectId: project.id } }" custom v-slot="{ href }">
+        <a :href="href" :aria-label="project.name" aria-haspopup="dialog" :title="project.name" @click="openProject($event, project)">
           <strong class="home-project-name">{{ project.name }}</strong>
           <span class="home-project-icons">
             <span v-for="{ label, icon, count } in resources(project)" :key="label" class="home-project-icon" :title="`${t(label)}: ${count}`">
@@ -124,10 +169,18 @@ onBeforeUnmount(() => {
             </span>
           </span>
           <small v-if="project.description" class="home-project-description" :title="project.description">{{ project.description }}</small>
+        </a>
         </RouterLink>
       </li>
     </ul>
   </section>
+  <NModal :show="detailOpen" preset="card" class="home-project-modal" :aria-label="t('projects.detail')"
+    :style="{ width: 'min(1100px, calc(100vw - 32px))', maxHeight: '85dvh' }"
+    :content-style="{ padding: '0', display: 'flex', flexDirection: 'column', minHeight: '0' }"
+    :bordered="false" :closable="false" @update:show="requestClose" @after-leave="finishClose">
+    <ProjectDetail v-if="activeProject" ref="detail" :key="activeProject.id" :project-id="activeProject.id"
+      @close="closeProject" @changed="markDetailChanged" />
+  </NModal>
 </template>
 
 <style scoped>

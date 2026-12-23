@@ -84,12 +84,17 @@ test('Home projects create, edit, pin, search references and delete without dele
     await expect(page.getByRole('link', { name })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('projects-home.png'), animations: 'disabled' })
     await page.getByRole('link', { name }).click()
+    await expect(page.getByRole('dialog', { name: '项目详情' })).toBeVisible()
+    await expect(page).toHaveURL('/')
     await page.getByRole('button', { name: '取消置顶' }).click()
-    await page.getByRole('button', { name: '编辑', exact: true }).click()
+    await page.getByRole('button', { name: '编辑项目', exact: true }).click()
     await page.getByRole('textbox', { name: '名称', exact: true }).fill('行程整理')
     await page.getByRole('button', { name: '保存', exact: true }).click()
     await expect(page.getByRole('heading', { name: '行程整理' })).toBeVisible()
-    await page.goto('/')
+    await page.getByRole('button', { name: '关闭项目', exact: true }).click()
+    await expect(page.getByRole('dialog', { name: '项目详情' })).toHaveCount(0)
+    await expect(page).toHaveURL('/')
+    await expect(page.getByRole('link', { name })).toHaveCount(0)
     await expect(page.getByRole('link', { name: '行程整理' })).toHaveCount(0)
     await page.getByRole('link', { name: '全部项目' }).click()
     await page.getByRole('link', { name: '行程整理' }).click()
@@ -384,6 +389,8 @@ test('Project attachments link and download the original PDF and preserve the so
     }
     await page.screenshot({path:testInfo.outputPath('project-shared-home.png')})
     await page.getByRole('link',{name:'旅行资料',exact:true}).click()
+    await expect(page.getByRole('dialog',{name:'项目详情'})).toBeVisible()
+    await expect(page).toHaveURL('/')
     await expect(page.getByRole('region',{name:'概览'}).getByText('附件',{exact:true})).toBeVisible()
     await expect(page.getByRole('region',{name:'附件',exact:true}).getByRole('button',{name,exact:true})).toBeVisible()
     await expect(page.getByRole('region',{name:'最近更新'}).getByRole('button',{name:new RegExp(name)})).toBeVisible()
@@ -395,7 +402,11 @@ test('Project attachments link and download the original PDF and preserve the so
     const result = await download
     expect(result.suggestedFilename()).toBe(name)
     expect(await readFile((await result.path())!)).toEqual(bytes)
+    await page.getByRole('button',{name:'关闭项目',exact:true}).click()
+    await expect(page.getByRole('dialog',{name:'项目详情'})).toHaveCount(0)
     if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
+    await page.getByRole('link',{name:'旅行资料',exact:true}).click()
+    await page.getByRole('navigation',{name:'项目分类'}).getByRole('button',{name:/附件/}).click()
     await page.screenshot({path:testInfo.outputPath('project-attachment-dark.png')})
     await page.getByRole('button',{name:'解除关联: '+name}).focus()
     await page.getByRole('button',{name:'解除关联: '+name}).click()
@@ -411,5 +422,192 @@ test('Project attachments link and download the original PDF and preserve the so
     if(id) await request.delete('/api/projects/'+id)
     if(shared) await request.delete('/api/projects/'+shared)
     await rm(file,{force:true})
+  }
+})
+
+
+test('Home project dialog preserves Home and scrolls independently', async ({page,request},testInfo) => {
+  test.setTimeout(90_000)
+  const slug = randomUUID().slice(0,8)
+  const name = '弹框项目 '+slug
+  const boards: string[] = []
+  let projectId = ''
+  let reads = 0
+  const projectDialog = page.getByRole('dialog',{name:'项目详情',exact:true})
+  const card = page.getByRole('link',{name,exact:true})
+  try {
+    const result = await request.post('/api/projects',{data:{name,description:'用于验收弹框滚动及关联操作',pinned:true}})
+    expect(result.status()).toBe(201)
+    projectId=(await result.json()).project.id
+    for (let index=0;index<10;index++) {
+      const boardResponse=await request.post('/api/board',{data:{title:'弹框白板 '+index+' '+slug,folderId:null}})
+      expect(boardResponse.status()).toBe(201)
+      const boardId=(await boardResponse.json()).metadata.id
+      boards.push(boardId)
+      expect((await request.put('/api/projects/'+projectId+'/references/board/'+boardId)).status()).toBe(204)
+    }
+    page.on('request',event=>{
+      if(event.method()==='GET' && new URL(event.url()).pathname==='/api/projects/'+projectId) reads++
+    })
+    await page.setViewportSize({width:1280,height:600})
+    await page.goto('/')
+    await expect(card).toBeVisible()
+    await page.evaluate(()=>window.scrollTo(0,24))
+    const before=await page.evaluate(()=>window.scrollY)
+    expect(before).toBeGreaterThan(0)
+    const homeIdentity=await page.locator('.home-page').evaluate(el=>{el.dataset.modalTest='same';return el.dataset.modalTest})
+    await card.click()
+    await expect(projectDialog.getByRole('heading',{name,exact:true})).toBeVisible()
+    await expect(page).toHaveURL('/')
+    expect(reads).toBe(1)
+    expect(await page.locator('.home-page').getAttribute('data-modal-test')).toBe(homeIdentity)
+    const scroller=projectDialog.locator('.project-scroll')
+    const initialHeader=await projectDialog.locator('.project-header').boundingBox()
+    await expect.poll(async()=>scroller.evaluate(el=>el.scrollHeight>el.clientHeight)).toBe(true)
+    await scroller.evaluate(el=>el.scrollTop=el.scrollHeight)
+    expect(await scroller.evaluate(el=>el.scrollTop)).toBeGreaterThan(0)
+    expect((await projectDialog.locator('.project-header').boundingBox())?.y).toBeCloseTo(initialHeader!.y,0)
+    await page.mouse.move(4,4)
+    await page.mouse.wheel(0,400)
+    await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))))
+    expect(await page.evaluate(()=>window.scrollY)).toBe(before)
+    await projectDialog.getByRole('button',{name:'关闭项目',exact:true}).click()
+    await expect(projectDialog).toHaveCount(0)
+    expect(await page.evaluate(()=>window.scrollY)).toBe(before)
+    await expect(card).toBeFocused()
+    expect(reads).toBe(1)
+    await card.click()
+    await expect(projectDialog.getByRole('heading',{name,exact:true})).toBeVisible()
+    expect(reads).toBe(2)
+    await page.keyboard.press('Escape')
+    await expect(projectDialog).toHaveCount(0)
+    await card.click()
+    await expect(projectDialog.getByRole('heading',{name,exact:true})).toBeVisible()
+    await page.mouse.click(4,4)
+    await expect(projectDialog).toHaveCount(0)
+    expect(reads).toBe(3)
+    await page.setViewportSize({width:1440,height:900})
+    await card.click()
+    await expect(projectDialog.getByRole('heading',{name,exact:true})).toBeVisible()
+    for (const [width,height] of [[1280,800],[1440,900],[1920,1080],[2560,1440]]) {
+      await page.setViewportSize({width:width!,height:height!})
+      const box=await projectDialog.boundingBox()
+      expect(box!.x).toBeGreaterThanOrEqual(0)
+      expect(box!.y).toBeGreaterThanOrEqual(0)
+      expect(box!.width).toBeLessThanOrEqual(1101)
+      expect(box!.height).toBeLessThanOrEqual(height!*0.85+1)
+      expect(box!.x+box!.width).toBeLessThanOrEqual(width!+1)
+      expect(box!.y+box!.height).toBeLessThanOrEqual(height!+1)
+      expect(await scroller.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true)
+      await scroller.evaluate(el=>el.scrollTop=0)
+      await page.screenshot({path:testInfo.outputPath('project-dialog-'+width+'x'+height+'.png'),animations:'disabled'})
+    }
+    await page.setViewportSize({width:1440,height:900})
+    await expect(projectDialog.locator('.project-footer')).toHaveCount(0)
+    await projectDialog.getByRole('button',{name:'关闭项目',exact:true}).click()
+    await expect(projectDialog).toHaveCount(0)
+    if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme','dark')
+    await card.click()
+    await expect(projectDialog.getByRole('heading',{name,exact:true})).toBeVisible()
+    await page.screenshot({path:testInfo.outputPath('project-dialog-dark.png'),animations:'disabled'})
+  } finally {
+    if(projectId) await request.delete('/api/projects/'+projectId)
+    for(const board of boards) await deleteBoardIfExists(request,board)
+  }
+})
+
+test('Home project dialog protects edits and navigates linked sources', async ({page,request}) => {
+  test.setTimeout(75_000)
+  const slug = randomUUID().slice(0,8)
+  const name = '弹框项目 '+slug
+  const edited = name+' 已编辑'
+  const created: string[] = []
+  let boardId = ''
+  let projectId = ''
+  const projectDialog = page.getByRole('dialog',{name:'项目详情',exact:true})
+  const noteTitle = 'modal-note-'+slug
+  const sourcePath = 'inbox/'+noteTitle
+  try {
+    const {documentId} = await createDoc(request,sourcePath,'# Modal reference',created)
+    const result = await request.post('/api/projects',{data:{name,description:'用于验收弹框关联操作',pinned:true}})
+    expect(result.status()).toBe(201)
+    projectId=(await result.json()).project.id
+    const boardResponse=await request.post('/api/board',{data:{title:'弹框白板 0 '+slug,folderId:null}})
+    expect(boardResponse.status()).toBe(201)
+    boardId=(await boardResponse.json()).metadata.id
+    expect((await request.put('/api/projects/'+projectId+'/references/board/'+boardId)).status()).toBe(204)
+    await page.goto('/')
+    await page.getByRole('link',{name,exact:true}).click()
+    await expect(projectDialog.getByRole('heading',{name,exact:true})).toBeVisible()
+    await expect(projectDialog.locator('.project-footer')).toHaveCount(0)
+    await projectDialog.getByRole('button',{name:'编辑项目',exact:true}).click()
+    const editor=page.getByRole('dialog',{name:'编辑',exact:true})
+    const input=editor.getByRole('textbox',{name:'名称',exact:true})
+    await input.fill(edited)
+    await page.keyboard.press('Escape')
+    await expect(page.getByText('放弃尚未保存的项目修改？',{exact:true})).toBeVisible()
+    await page.getByRole('button',{name:'取消',exact:true}).last().click()
+    await expect(input).toHaveValue(edited)
+    await expect(projectDialog).toBeVisible()
+    await editor.getByRole('button',{name:'保存',exact:true}).click()
+    await expect(projectDialog.getByRole('heading',{name:edited,exact:true})).toBeVisible()
+    await projectDialog.getByRole('button',{name:'关联内容',exact:true}).click()
+    const picker=page.getByRole('dialog',{name:'关联内容',exact:true})
+    await picker.getByRole('textbox',{name:'搜索记录'}).fill(noteTitle)
+    await picker.getByRole('button',{name:noteTitle,exact:true}).click()
+    await expect(picker.getByRole('button',{name:noteTitle,exact:true})).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(picker).toHaveCount(0)
+    await projectDialog.getByRole('navigation',{name:'项目分类'}).getByRole('button',{name:/白板/}).click()
+    await projectDialog.getByRole('button',{name:'解除关联: 弹框白板 0 '+slug}).focus()
+    await projectDialog.getByRole('button',{name:'解除关联: 弹框白板 0 '+slug}).click()
+    await expect(projectDialog.getByRole('navigation',{name:'项目分类'}).getByRole('button',{name:/白板\s*0/})).toBeVisible()
+    await projectDialog.getByRole('navigation',{name:'项目分类'}).getByRole('button',{name:/笔记/}).click()
+    await Promise.all([
+      page.waitForResponse(response=>new URL(response.url()).pathname==='/api/posts/'+sourcePath && response.ok()),
+      projectDialog.getByRole('link',{name:noteTitle,exact:true}).click(),
+    ])
+    await expect(page).toHaveURL('/note/'+documentId)
+    await page.goBack()
+    await expect(page).toHaveURL('/')
+    await expect(projectDialog).toHaveCount(0)
+    await page.getByRole('link',{name:edited,exact:true}).click()
+    await expect(projectDialog.getByRole('heading',{name:edited,exact:true})).toBeVisible()
+  } finally {
+    if(projectId) await request.delete('/api/projects/'+projectId)
+    if(boardId) await deleteBoardIfExists(request,boardId)
+    await cleanupCreatedPaths(request,created)
+  }
+})
+
+
+test('Home project dialog keeps deletion in the editor with confirmation', async ({page,request},testInfo) => {
+  test.setTimeout(75_000)
+  const name = '项目删除验收 '+randomUUID().slice(0,8)
+  const created = await request.post('/api/projects',{data:{name,pinned:true}})
+  expect(created.status()).toBe(201)
+  const id = (await created.json()).project.id
+  const projectDialog = page.getByRole('dialog',{name:'项目详情',exact:true})
+  const editor = page.getByRole('dialog',{name:'编辑',exact:true})
+  try {
+    await page.goto('/')
+    await page.getByRole('link',{name,exact:true}).click()
+    await expect(projectDialog.getByRole('heading',{name,exact:true})).toBeVisible()
+    await expect(projectDialog.locator('.project-footer')).toHaveCount(0)
+    await expect(projectDialog.getByRole('button',{name:'删除项目',exact:true})).toHaveCount(0)
+    await projectDialog.getByRole('button',{name:'编辑项目',exact:true}).click()
+    await expect(editor.getByRole('button',{name:'删除项目',exact:true})).toBeVisible()
+    await page.screenshot({path:testInfo.outputPath('project-edit-menu.png'),animations:'disabled'})
+    await editor.getByRole('button',{name:'删除项目',exact:true}).click()
+    await expect(page.getByText('删除此项目？原始记录不会被删除。',{exact:true})).toBeVisible()
+    await page.getByRole('button',{name:'确定',exact:true}).click()
+    await expect(editor).toHaveCount(0)
+    await expect(projectDialog).toHaveCount(0)
+    await expect(page).toHaveURL('/')
+    await expect(page.getByRole('link',{name,exact:true})).toHaveCount(0)
+    expect((await request.get('/api/projects/'+id)).status()).toBe(404)
+  } finally {
+    await request.delete('/api/projects/'+id)
   }
 })
