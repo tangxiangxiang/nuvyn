@@ -201,6 +201,7 @@ const STRINGS: Strings = {
   'home.upcoming_empty': { zh: '暂无后续安排', en: 'Nothing upcoming' },
   'home.upcoming_loading': { zh: '正在加载安排…', en: 'Loading upcoming items…' },
   'home.upcoming_failed': { zh: '无法加载安排', en: 'Could not load upcoming items' },
+  'home.upcoming_stale': { zh: '刷新失败，显示上次数据', en: 'Refresh failed; showing previous data' },
   'home.upcoming_more': { zh: '加载更多', en: 'Load more' },
   'home.upcoming_more_failed': { zh: '加载更多失败，点击重试', en: 'Could not load more. Click to retry.' },
   'home.upcoming_tomorrow': { zh: '明天', en: 'Tomorrow' },

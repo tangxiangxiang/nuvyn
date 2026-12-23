@@ -269,3 +269,29 @@ test('Upcoming reloads a stale prefix and discards an in-flight page after Diary
   await expect(more).toBeVisible()
   expect(await list.evaluate(el => el.scrollTop)).toBe(0)
 })
+
+test('Upcoming cancels a stale refresh retry on Diary lock', async ({ page, upcoming }) => {
+  const { panel, unlock } = upcoming
+  await page.clock.install()
+  const requests: string[] = []
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === path) requests.push(request.url())
+  })
+  await page.route('**/api/diary/life/home-upcoming**', route => route.fulfill({
+    status: 503, json: { code: 'diary-unavailable' },
+  }), { times: 1 })
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(panel.getByRole('alert')).toHaveText('刷新失败，显示上次数据')
+  await expect(panel.getByRole('listitem')).toHaveCount(5)
+  await page.getByTestId('account-button').click()
+  await page.getByTestId('account-lock-diary').click()
+  await expect(unlock).toBeVisible()
+  await expect(panel.getByRole('list')).toHaveCount(0)
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  const before = requests.length
+  await page.clock.fastForward(120_000)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  expect(requests).toHaveLength(before)
+  await expect(panel.getByRole('list')).toHaveCount(0)
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+})

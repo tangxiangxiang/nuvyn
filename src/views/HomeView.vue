@@ -75,12 +75,11 @@ async function loadUpcoming(mode: 'refresh' | 'more' = 'refresh'): Promise<void>
   }
   const cursor = upcomingCursor
   const more = mode === 'more'
-  if (more && (!upcomingHasMore.value || !cursor)) return
+  if (more && (upcomingFailed.value || !upcomingHasMore.value || !cursor)) return
   const active = upcomingRequest = new AbortController()
   const epoch = diary?.session.epoch.value
   upcomingPaging.value = more
   upcomingLoading.value = true
-  upcomingFailed.value = false
   if (more) upcomingMoreFailed.value = false
   const current = () => mounted && upcomingRequest === active && !active.signal.aborted
     && auth.state.value === 'authenticated' && diaryUnlocked.value && diary?.session.epoch.value === epoch
@@ -102,7 +101,7 @@ async function loadUpcoming(mode: 'refresh' | 'more' = 'refresh'): Promise<void>
     } else if (more) {
       upcoming.value = [...upcoming.value, ...result.items]
     }
-    upcomingMoreFailed.value = false
+    upcomingFailed.value = upcomingMoreFailed.value = false
     upcomingToday.value = result.today
     upcomingCursor = result.cursor
     upcomingHasMore.value = result.hasMore
@@ -113,11 +112,20 @@ async function loadUpcoming(mode: 'refresh' | 'more' = 'refresh'): Promise<void>
     if (!current()) return
     if (error instanceof DiaryLifeApiError && error.status === 423) clearDiary()
     else if (more && !reset) upcomingMoreFailed.value = true
-    else if (!upcoming.value.length || reset) {
-      upcoming.value = []
-      upcomingCursor = null
-      upcomingHasMore.value = upcomingReady.value = false
+    else {
+      // An invalidated prefix cannot be retained; an ordinary network failure
+      // may retain the last good list, but it must be visibly marked as stale.
+      if (!upcoming.value.length || reset) {
+        upcoming.value = []
+        upcomingCursor = null
+        upcomingHasMore.value = upcomingReady.value = false
+      }
       upcomingFailed.value = true
+      upcomingMoreFailed.value = false
+      // A failed timer refresh has consumed its normal schedule. Retry at a
+      // low frequency while visible, using the same access/lifecycle guards.
+      window.clearTimeout(upcomingTimer)
+      upcomingTimer = window.setTimeout(refreshUpcomingWhenVisible, 60_000)
     }
   } finally {
     if (current()) {
@@ -251,7 +259,11 @@ function openUpcoming(item: HomeUpcomingItem): void {
           <h2 id="home-upcoming-title">
             {{ t('home.upcoming') }}
           </h2>
-          <NTooltip v-if="diaryUnlocked && upcomingHasMore">
+          <div v-if="diaryUnlocked && upcomingFailed && upcoming.length" class="home-upcoming-error home-upcoming-stale">
+            <span role="alert">{{ t('home.upcoming_stale') }}</span>
+            <NButton text size="small" :loading="upcomingLoading" :disabled="upcomingLoading" @click="loadUpcoming()">{{ t('home.retry') }}</NButton>
+          </div>
+          <NTooltip v-else-if="diaryUnlocked && upcomingHasMore">
             <template #trigger>
               <NButton class="home-upcoming-more" text size="small" :loading="upcomingPaging"
                 :aria-disabled="upcomingLoading" :aria-label="t('home.upcoming_more')"
@@ -389,5 +401,6 @@ function openUpcoming(item: HomeUpcomingItem): void {
 .home-upcoming-scroll:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .home-upcoming-more { inline-size: 28px; block-size: 28px; color: var(--text-muted); }
 .home-upcoming-error { display: flex; align-items: center; gap: 8px; }
+.home-upcoming-stale { color: var(--text-muted); font-size: .75rem; }
 .home-state { margin: 0; padding: 6px 4px; color: var(--text-muted); font-size: .81rem; }
 </style>

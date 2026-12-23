@@ -40,12 +40,12 @@ const tooltip = ref<{ date: string; x: number; y: number; above: boolean }>()
 const loading = ref(false)
 const failed = ref(false)
 let request: AbortController | undefined
-let pendingDay: HomeActivityDay | undefined
+const pendingDays = new Map<string, HomeActivityDay>()
 
 function clear(keepPublic = false) {
   request?.abort()
   request = undefined
-  pendingDay = undefined
+  pendingDays.clear()
   result.value = keepPublic && result.value ? publicOnly(result.value) : null
   tooltip.value = undefined
   loading.value = false
@@ -69,14 +69,20 @@ async function load(keepPublic = false) {
     const data = await homeActivityApi.year(String(selectedYear).padStart(4, '0'), active.signal)
     if (!current()) return
     today.value = data.today
-    result.value = access ? data : publicOnly(data)
-    // A recap can finish before the annual request it invalidated.
-    if (pendingDay) updateCounts(pendingDay.date, pendingDay)
+    // Each recap may be newer than this annual snapshot. Preserve the latest
+    // update for every visited date, including a date whose count became zero.
+    const days = new Map(data.days.map(day => [day.date, day]))
+    for (const row of pendingDays.values()) {
+      if (homeActivityTotal(row)) days.set(row.date, row)
+      else days.delete(row.date)
+    }
+    const merged = { ...data, days: [...days.values()] }
+    result.value = access ? merged : publicOnly(merged)
   } catch {
     if (current()) failed.value = true
   } finally {
     if (current()) {
-      pendingDay = undefined
+      pendingDays.clear()
       loading.value = false
     }
   }
@@ -125,7 +131,7 @@ function detail(date: string): string[] {
 function updateCounts(date: string, counts: HomeActivityCounts) {
   if (!date.startsWith(String(year.value).padStart(4, '0'))) return
   const row = { date, ...counts }
-  if (loading.value) pendingDay = row
+  if (loading.value) pendingDays.set(date, row)
   const days = result.value?.days.filter(value => value.date !== date) ?? []
   if (homeActivityTotal(row)) days.push(row)
   result.value = { today: today.value, days }
