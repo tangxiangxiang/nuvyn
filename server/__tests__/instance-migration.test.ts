@@ -666,7 +666,7 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
+  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, 83, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
     const suiteRoots: string[] = []
     let f: Awaited<ReturnType<typeof fixture>>
     beforeAll(async () => {
@@ -714,10 +714,11 @@ describe('Instance Migration Phase 1A', () => {
         const { engineData, persistentAppState } = createCanonicalEmptyBoardScene()
         db.prepare('INSERT INTO board_scenes VALUES (?,?,?,?,?,?)').run('legacy-board','excalidraw',1,0,
           JSON.stringify(engineData), JSON.stringify(persistentAppState))
-        if (schemaVersion === SCHEMA_VERSION) {
+        if (schemaVersion >= 83) {
           const boards = new SqliteBoardRepository(db)
           boards.createBoard('native-board', 'Native board', 2, null)
           boards.createBoardWithScene('import-board', 'Imported board', 3, null, createCanonicalEmptyBoardScene())
+          if (schemaVersion === 83) db.exec("UPDATE boards SET creation_source = 'native' WHERE id = 'native-board'; UPDATE boards SET creation_source = 'imported-scene' WHERE id = 'import-board'")
         }
       } finally { db.close() }
       await writeFile(path.join(f.source.data, '.nuvyn-master-key'), Buffer.alloc(32, 7).toString('base64'))
@@ -765,11 +766,10 @@ describe('Instance Migration Phase 1A', () => {
         }
         expect(db.prepare("SELECT title, deleted_at FROM boards WHERE id = 'legacy-board'").get())
           .toEqual({ title: 'Legacy board', deleted_at: null })
-        expect(db.prepare("SELECT creation_source FROM boards WHERE id = 'legacy-board'").pluck().get()).toBeNull()
-        if (schemaVersion === SCHEMA_VERSION) {
-          expect(db.prepare("SELECT id, creation_source, created_at FROM boards WHERE id IN ('native-board', 'import-board') ORDER BY id").all())
-            .toEqual([{ id: 'import-board', creation_source: 'imported-scene', created_at: 3 },
-              { id: 'native-board', creation_source: 'native', created_at: 2 }])
+        expect(db.prepare('PRAGMA table_info(boards)').all()).not.toContainEqual(expect.objectContaining({ name: 'creation_source' }))
+        if (schemaVersion >= 83) {
+          expect(db.prepare("SELECT id, created_at FROM boards WHERE id IN ('native-board', 'import-board') ORDER BY id").all())
+            .toEqual([{ id: 'import-board', created_at: 3 }, { id: 'native-board', created_at: 2 }])
         }
         if (schemaVersion >= 70) {
           expect(db.prepare("SELECT category_id, amount_minor FROM ledger_transactions WHERE id='legacy-pay'").get())
@@ -803,8 +803,8 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  async function recycledBoardFixture(paired: boolean) {
-    const f = await fixture(temp, paired)
+  async function recycledBoardFixture(paired: boolean, version = SCHEMA_VERSION) {
+    const f = await fixture(temp, paired, version)
     const boardId = randomUUID()
     const sceneImage = randomUUID()
     const thumbnail = randomUUID()
@@ -828,6 +828,7 @@ describe('Instance Migration Phase 1A', () => {
       }
       const boards = new SqliteBoardRepository(db)
       boards.createBoardWithScene(boardId, 'Recycled board', 1, null, scene)
+      if (version === 83) db.prepare("UPDATE boards SET creation_source = 'imported-scene' WHERE id = ?").run(boardId)
       boards.replaceThumbnailReference(boardId, thumbnail, 1)
       db.prepare('UPDATE board_scenes SET revision = 5 WHERE board_id = ?').run(boardId)
       expect(boards.trashBoard(boardId, deletedAt)).toBe(true)
@@ -882,10 +883,11 @@ describe('Instance Migration Phase 1A', () => {
     }
   })
 
-  it('exports and restores a referenced recycled board, its scene revision and retained assets', async () => {
-    const f = await recycledBoardFixture(true)
+  it.each([83, SCHEMA_VERSION])('exports and restores a v%i referenced recycled board, scene revision and retained assets', async version => {
+    const f = await recycledBoardFixture(true, version)
     const { boardId, sceneImage, thumbnail, deletedAt, scene, assets } = f
     const retainedImage = randomUUID()
+    const projectId = randomUUID()
     const holder = randomUUID()
     const retainedBytes = Buffer.from('recycled Board image fixture')
     const sourceDb = new Database(f.filename)
@@ -895,14 +897,20 @@ describe('Instance Migration Phase 1A', () => {
         .run(retainedImage, 'image/png', retainedBytes.length, sha(retainedBytes), retainedImage)
       sourceDb.prepare('INSERT INTO asset_references (asset_id,owner_type,owner_id,purpose,created_at) VALUES (?,?,?,?,?)')
         .run(retainedImage, BOARD_TRASH_OWNER, holder, BOARD_TRASH_PURPOSE, deletedAt)
+      sourceDb.prepare("INSERT INTO projects VALUES (?, 'Board project', '', 0, 1, 1)").run(projectId)
+      sourceDb.prepare("INSERT INTO project_references VALUES (?, 'board', ?, 1)").run(projectId, boardId)
     } finally { sourceDb.close() }
     const manifest = await exportPackage({ ...f, password, signal })
-    expect(manifest.schemaVersion).toBe(SCHEMA_VERSION)
+    expect(manifest.schemaVersion).toBe(version)
     const restored = await stageRestorePackage(f.output, f.workspace, password, signal, {})
     const data = path.join(restored.directory, 'data')
     const stagedDb = new Database(path.join(data, 'nuvyn.db'))
     try {
-      expect(stagedDb.prepare('SELECT deleted_at FROM boards WHERE id = ?').pluck().get(boardId)).toBe(deletedAt)
+      expect(checkDatabase(stagedDb, version)).toBe(version)
+      applyMigrations(stagedDb)
+      expect(checkDatabase(stagedDb)).toBe(SCHEMA_VERSION)
+      expect(stagedDb.prepare('SELECT created_at, deleted_at FROM boards WHERE id = ?').get(boardId)).toEqual({ created_at: 1, deleted_at: deletedAt })
+      expect(stagedDb.prepare('SELECT target_id FROM project_references WHERE project_id = ?').pluck().get(projectId)).toBe(boardId)
       expect(stagedDb.prepare('SELECT purpose,asset_id FROM asset_references WHERE owner_id = ? ORDER BY purpose').all(boardId))
         .toEqual([{ purpose: 'scene', asset_id: sceneImage }, { purpose: 'thumbnail', asset_id: thumbnail }])
       for (const [id, bytes] of assets) expect(await readFile(path.join(data, 'assets', id))).toEqual(bytes)
@@ -914,7 +922,7 @@ describe('Instance Migration Phase 1A', () => {
       expect(boards.getBoard(boardId)).toBeNull()
       expect(boards.restoreTrashedBoard(boardId, deletedAt)).toMatchObject({ id: boardId, thumbnailAssetId: thumbnail })
       expect(stagedDb.prepare('SELECT deleted_at FROM boards WHERE id = ?').pluck().get(boardId)).toBeNull()
-      expect(boards.getBoard(boardId)).toMatchObject({ metadata: { id: boardId, thumbnailAssetId: thumbnail }, sceneRecord: { revision: 5, scene } })
+      expect(boards.getBoard(boardId)).toMatchObject({ metadata: { id: boardId, thumbnailAssetId: thumbnail, createdAt: 1 }, sceneRecord: { revision: 5, scene } })
     } finally { stagedDb.close() }
   })
 

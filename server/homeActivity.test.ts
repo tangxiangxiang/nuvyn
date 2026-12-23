@@ -3,12 +3,12 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
-import { applyMigrations } from './db.js'
+import { applyMigrations, LATEST_SCHEMA_VERSION } from './db.js'
 import { randomUUID } from 'node:crypto'
 import { BoardService } from './board/service.js'
 import { AssetStorage } from './assets/storage.js'
 import { checkDatabase } from './migration/database.js'
-import { createCanonicalEmptyBoardScene } from '../shared/boardProtocol.js'
+import { createCanonicalEmptyBoardScene, CURRENT_BOARD_SCENE_VERSION } from '../shared/boardProtocol.js'
 import { currentHead, ensureNuvynVaultId, run } from './history/git.js'
 import { finalizeHistoryMetadataCapture, historicalBodySha, markHistoryMetadataCaptureCommitted, prepareHistoryMetadataCapture } from './history/metadataRevisions.js'
 import { activityEnd, activityStart, dailyActivityPage, HomeActivityChanged, readBoardHomeActivity, readNoteHomeActivity } from './homeActivity.js'
@@ -119,24 +119,27 @@ describe('cross-workspace Activity projections', () => {
     } finally { db.close() }
   })
 
-  it('preserves legacy creation dates but never counts standalone scene import time as activity', async () => {
+  it.each([82, 83])('upgrades v%i and counts all Board creations once throughout their lifecycle', async version => {
     const db = new Database(':memory:')
     db.pragma('foreign_keys = ON')
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'nuvyn-activity-board-source-'))
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'nuvyn-activity-board-creation-'))
     const now = Date.parse('2026-12-22T12:00:00Z')
     const legacyAt = now - 86400000
     try {
-      applyMigrations(db, 82)
-      expect(checkDatabase(db, 82)).toBe(82)
-      db.prepare('INSERT INTO boards (id,title,created_at,updated_at) VALUES (?,?,?,?)')
-        .run('legacy', 'Legacy board', legacyAt, now)
-      // An old database has no source evidence. Preserve its stored times.
+      applyMigrations(db, version)
+      let currentTime = now
+      const service = new BoardService(db, { now: () => currentTime, storage: new AssetStorage(path.join(root, 'assets')), vault: root })
+      const legacyId = randomUUID()
+      service.repository.createBoard(legacyId, 'Legacy board', legacyAt, null)
+      // A v83 standalone import must become visible on its original Nuvyn creation date.
+      if (version === 83) db.prepare("UPDATE boards SET creation_source = 'imported-scene' WHERE id = ?").run(legacyId)
+      expect(checkDatabase(db, version)).toBe(version)
       applyMigrations(db)
       applyMigrations(db)
-      expect(checkDatabase(db)).toBe(83)
-      expect(db.prepare('SELECT creation_source,created_at,updated_at FROM boards WHERE id = ?').get('legacy'))
-        .toEqual({ creation_source: null, created_at: legacyAt, updated_at: now })
-      const service = new BoardService(db, { now: () => now, storage: new AssetStorage(path.join(root, 'assets')), vault: root })
+      expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
+      expect(db.prepare('PRAGMA table_info(boards)').all()).not.toContainEqual(expect.objectContaining({ name: 'creation_source' }))
+      expect(db.prepare('SELECT created_at,updated_at FROM boards WHERE id = ?').get(legacyId))
+        .toEqual({ created_at: legacyAt, updated_at: legacyAt })
       const native = service.createBoard('Native')
       const scene = createCanonicalEmptyBoardScene()
       const input = { boardId: randomUUID(), title: 'Imported', folderId: null, scene }
@@ -145,28 +148,36 @@ describe('cross-workspace Activity projections', () => {
       const boardId = native.metadata.id
       const importedId = imported.metadata.id
       const read = (database: Database.Database, detail: boolean, start = '2026-01-01', end = '2026-12-31') =>
-        [...readBoardHomeActivity(database, start, end, 'UTC', now + 10000, detail)]
+        [...readBoardHomeActivity(database, start, end, 'UTC', now + 86400000 * 2, detail)]
           .map(row => [row.date, row.item.id])
-      const expected = [['2026-12-21', 'legacy'], ['2026-12-22', boardId]]
+      const today = [boardId, importedId].sort().map(id => ['2026-12-22', id])
+      const expected = [['2026-12-21', legacyId], ...today]
       expect(read(db, false)).toEqual(expected)
-      expect(read(db, true, '2026-12-22', '2026-12-22')).toEqual([expected[1]])
-      expect(db.prepare('SELECT id, creation_source, created_at FROM boards WHERE id IN (?,?) ORDER BY creation_source').all(importedId, boardId))
-        .toEqual([{ id: importedId, creation_source: 'imported-scene', created_at: now },
-          { id: boardId, creation_source: 'native', created_at: now }])
-      // Subsequent edits and a recycle/restore are not new creation events.
-      service.repository.renameBoard(importedId, 'Renamed import', now + 1)
-      service.repository.trashBoard(importedId, now + 2)
-      expect(service.repository.restoreTrashedBoard(importedId, now + 2)).not.toBeNull()
+      expect(read(db, true, '2026-12-22', '2026-12-22')).toEqual(today)
+      currentTime = now + 86400000
+      await service.saveBoardScene({ boardId: importedId, expectedRevision: imported.sceneRecord.revision,
+        engine: 'excalidraw', sceneVersion: CURRENT_BOARD_SCENE_VERSION, scene })
+      service.renameBoard(importedId, 'Renamed import')
+      const folder = service.createBoardFolder('Moved')
+      service.moveBoardToFolder(importedId, folder.id)
       expect(read(db, false)).toEqual(expected)
-      service.repository.trashBoard(boardId, now + 3)
-      expect(read(db, false)).toEqual([expected[0]])
-      expect(service.repository.restoreTrashedBoard(boardId, now + 3)).not.toBeNull()
+      // A deletion on a later day and restoration never move the creation date.
+      const deletedAt = now + 86400000
+      service.repository.trashBoard(importedId, deletedAt)
+      expect(read(db, false)).toEqual(expected.filter(row => row[1] !== importedId))
+      expect(service.repository.restoreTrashedBoard(importedId, deletedAt)).not.toBeNull()
       expect(read(db, false)).toEqual(expected)
+      service.repository.trashBoard(boardId, deletedAt + 1)
+      currentTime = deletedAt + 2
+      await service.purgeBoard(boardId, deletedAt + 1)
+      const remaining = expected.filter(row => row[1] !== boardId)
+      expect(read(db, false)).toEqual(remaining)
+      expect(read(db, true, '2026-12-22', '2026-12-22')).toEqual([['2026-12-22', importedId]])
       const restored = new Database(db.serialize())
       try {
-        expect(checkDatabase(restored)).toBe(83)
-        expect(read(restored, false)).toEqual(expected)
-        expect(read(restored, true, '2026-12-22', '2026-12-22')).toEqual([expected[1]])
+        expect(checkDatabase(restored)).toBe(LATEST_SCHEMA_VERSION)
+        expect(read(restored, false)).toEqual(remaining)
+        expect(read(restored, true, '2026-12-22', '2026-12-22')).toEqual([['2026-12-22', importedId]])
       } finally { restored.close() }
     } finally { db.close(); await fs.rm(root, { recursive: true, force: true }) }
   })

@@ -60,7 +60,6 @@ ${objects.join(';\n')};`)
     DROP TABLE speech_profiles;
     DROP TABLE note_bundle_entries;
     DROP INDEX idx_boards_deleted_at;
-    ALTER TABLE boards DROP COLUMN creation_source;
     ALTER TABLE boards DROP COLUMN deleted_at;
     ALTER TABLE documents DROP COLUMN note_bundle_origin;
     DROP TABLE note_import_receipts;

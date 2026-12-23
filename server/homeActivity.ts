@@ -68,8 +68,7 @@ export async function readNoteHomeActivity(db: Database, root: string, start: st
 
 export function* readBoardHomeActivity(db: Database, start: string, end: string, zone: string, now: number, detail: boolean): Iterable<ActivityRow> {
   const rows = db.prepare(`SELECT id, created_at AS at, ${detail ? 'title' : "'' AS title"} FROM boards
-    WHERE deleted_at IS NULL AND (creation_source IS NULL OR creation_source = 'native')
-      AND created_at >= ? AND created_at < ? ORDER BY created_at, id`)
+    WHERE deleted_at IS NULL AND created_at >= ? AND created_at < ? ORDER BY created_at, id`)
     .iterate(activityStart(start, zone), Math.min(activityEnd(end, zone), now + 1)) as Iterable<{ id: string; at: number; title: string }>
   for (const row of rows) yield { date: diaryToday(zone, row.at), item: { kind: 'board', ...row } }
 }

@@ -251,7 +251,7 @@ describe('Board V1 HTTP authentication boundary', () => {
 })
 
 describe('Board HTTP API', () => {
-  it('excludes a newly imported scene from both authenticated Activity endpoints', async () => {
+  it('counts native and idempotently imported boards in both authenticated Activity endpoints', async () => {
     const date = new Date(now).toISOString().slice(0, 10)
     const headers = { 'X-Diary-Time-Zone': 'UTC' }
     const readCounts = async () => {
@@ -272,9 +272,13 @@ describe('Board HTTP API', () => {
     expect((await request('/api/board/import', { method: 'POST', body })).status).toBe(201)
     expect((await request('/api/board/import', { method: 'POST', body })).status).toBe(201)
     const result = await readCounts()
-    expect(result.counts.board).toBe(1)
-    expect(result.items.filter((item: { kind: string }) => item.kind === 'board'))
-      .toMatchObject([{ kind: 'board', id: native.metadata.id, title: 'Native' }])
+    expect(result.counts.board).toBe(2)
+    const boardItems = result.items.filter((item: { kind: string }) => item.kind === 'board')
+    expect(boardItems).toHaveLength(2)
+    expect(boardItems).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'board', id: native.metadata.id, title: 'Native' }),
+      expect.objectContaining({ kind: 'board', id: body.boardId, title: 'Imported history' }),
+    ]))
     expect(boards.listBoards()).toHaveLength(2)
   })
 
