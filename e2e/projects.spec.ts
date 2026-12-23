@@ -28,12 +28,21 @@ test('Home projects create, edit, pin, search references and delete without dele
     expect(boardResponse.status()).toBe(201)
     board = (await boardResponse.json()).metadata.id
     await page.goto('/')
-    await page.getByRole('link', { name: '新建项目' }).click()
-    await page.getByRole('textbox', { name: '名称', exact: true }).fill(name)
-    await page.getByRole('textbox', { name: '描述（可选）' }).fill('集中整理路线和出行资料。')
-    await page.getByRole('button', { name: '保存', exact: true }).click()
-    await expect(page).toHaveURL(/\/project\/[0-9a-f-]{36}$/)
-    project = new URL(page.url()).pathname.split('/').at(-1)!
+    await expect(page.getByRole('link', { name: '新建项目' })).toHaveCount(0)
+    await page.getByRole('link', { name: '全部项目' }).click()
+    const createList = page.getByRole('dialog', { name: '全部项目', exact: true })
+    await createList.getByRole('button', { name: '新建项目', exact: true }).click()
+    const editor = page.getByRole('dialog', { name: '新建项目', exact: true })
+    await editor.getByRole('textbox', { name: '名称', exact: true }).fill(name)
+    await editor.getByRole('textbox', { name: '描述（可选）' }).fill('集中整理路线和出行资料。')
+    const saved = page.waitForResponse(response => new URL(response.url()).pathname === '/api/projects' && response.request().method() === 'POST' && response.ok())
+    await editor.getByRole('button', { name: '保存', exact: true }).click()
+    project = (await (await saved).json()).project.id
+    await expect(editor).toHaveCount(0)
+    await expect(createList.getByRole('link', { name, exact: true })).toBeVisible()
+    await expect(page).toHaveURL('/')
+    // Keep coverage of the independent project route and its narrow layout.
+    await page.goto('/project/' + project)
     await expect(page.getByRole('heading', { name })).toBeVisible()
     await page.getByRole('button', { name: '置顶', exact: true }).click()
     await expect(page.getByRole('button', { name: '取消置顶' })).toBeVisible()

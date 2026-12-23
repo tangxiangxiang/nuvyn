@@ -11,12 +11,18 @@ import { selectWorkspace } from './helpers/workspace-navigation'
 
 test.use({ locale: 'zh-CN', timezoneId: 'Asia/Shanghai', viewport: { width: 1440, height: 900 } })
 
-test('Home keeps project actions visible when no project is pinned', async ({ page }) => {
+test('Home keeps the all-projects entry when no project is pinned', async ({ page }) => {
   await page.goto('/')
   const projects = page.getByRole('region', { name: '项目', exact: true })
   await expect(projects.getByRole('list')).toHaveCount(0)
-  await expect(projects.getByRole('link', { name: '新建项目' })).toBeVisible()
-  await expect(projects.getByRole('link', { name: '全部项目' })).toBeVisible()
+  await expect(projects.getByRole('link', { name: '新建项目' })).toHaveCount(0)
+  const all = projects.getByRole('link', { name: '全部项目' })
+  await expect(all).toBeVisible()
+  await all.click()
+  const list = page.getByRole('dialog', { name: '全部项目', exact: true })
+  await expect(list.getByRole('button', { name: '新建项目', exact: true })).toBeVisible()
+  await list.getByRole('button', { name: '新建项目', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: '新建项目', exact: true })).toBeVisible()
 })
 
 test('Home hides the document scrollbar without disabling scroll or affecting other routes', async ({ page }) => {

@@ -204,16 +204,6 @@ onBeforeUnmount(() => {
         {{ t('projects.title') }}
       </h2>
       <div class="home-project-actions">
-        <RouterLink :to="{ name: 'projects', query: { create: '1' } }" custom v-slot="{ href, navigate }">
-          <NTooltip>
-            <template #trigger>
-              <NButton tag="a" :href="href" text size="small" :aria-label="t('projects.create')" @click="navigate">
-                <NIcon :component="Plus" :size="18" aria-hidden="true" />
-              </NButton>
-            </template>
-            {{ t('projects.create') }}
-          </NTooltip>
-        </RouterLink>
         <RouterLink :to="{ name: 'projects' }" custom v-slot="{ href }">
           <NTooltip>
             <template #trigger>
@@ -287,7 +277,7 @@ onBeforeUnmount(() => {
 .home-projects { container-type: inline-size; }
 .home-projects:not(.home-panel) header { margin-bottom: 0; }
 .home-projects h2 { white-space: nowrap; }
-.home-project-actions { display: flex; gap: 8px; }
+.home-project-actions { display: flex; }
 .home-project-actions :deep(a) { min-width: 28px; min-height: 28px; justify-content: center; color: var(--text-muted); }
 .home-project-cards {
   display: grid;
