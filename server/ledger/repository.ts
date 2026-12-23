@@ -1,3 +1,4 @@
+import { ledgerTransactionName } from '../../shared/ledgerTransactionText.js'
 import type { Database as DatabaseT, Statement } from 'better-sqlite3'
 import type { HomeActivityItem } from '../../shared/homeActivity.js'
 import { ledgerLocalDateForInstant, localDateRange } from './time.js'
@@ -229,12 +230,12 @@ const SELECT_STATISTICS_EXCLUDED_TRANSACTION_IDS_IN_RANGE = `
 const INSERT_TRANSACTION = `
   INSERT INTO ledger_transactions (
     id, type, transfer_kind, group_id, transfer_fee_mode, amount_minor, income_deductions_json, account_id, from_account_id, to_account_id,
-    category_id, occurred_at, location, payee, note,
+    category_id, occurred_at, payee, note,
     adjustment_calculated_balance_minor, adjustment_target_balance_minor,
     deleted_at, version, created_at, updated_at
   ) VALUES (
     @id, @type, @transferKind, @groupId, @transferFeeMode, @amountMinor, @incomeDeductionsJson, @accountId, @fromAccountId, @toAccountId,
-    @categoryId, @occurredAt, @location, @payee, @note,
+    @categoryId, @occurredAt, @payee, @note,
     @adjustmentCalculatedBalanceMinor, @adjustmentTargetBalanceMinor,
     @deletedAt, @version, @createdAt, @updatedAt
   )
@@ -253,7 +254,6 @@ const UPDATE_TRANSACTION = `
       to_account_id = @toAccountId,
       category_id = @categoryId,
       occurred_at = @occurredAt,
-      location = @location,
       payee = @payee,
       note = @note,
       adjustment_calculated_balance_minor = @adjustmentCalculatedBalanceMinor,
@@ -675,7 +675,6 @@ interface TransactionParams {
   readonly toAccountId: string | null
   readonly categoryId: string | null
   readonly occurredAt: number
-  readonly location: string
   readonly payee: string
   readonly note: string
   readonly adjustmentCalculatedBalanceMinor: number | null
@@ -801,7 +800,6 @@ function transactionParams(transaction: LedgerTransaction): TransactionParams {
     toAccountId: null,
     categoryId: null,
     occurredAt: transaction.occurredAt,
-    location: transaction.location ?? '',
     payee: '',
     note: transaction.note,
     adjustmentCalculatedBalanceMinor: null,
@@ -972,7 +970,6 @@ function transactionSearchPredicate(
       ${amountSearch ? `OR ${alias}.amount_minor + (SELECT SUM(value ->> '$.amountMinor')
         FROM json_each(${alias}.income_deductions_json)) = @searchAmountMinor` : ''}
     ))
-    OR ${alias}.location LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
     OR ${alias}.payee LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
     OR ${alias}.note LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
     OR EXISTS (
@@ -993,8 +990,7 @@ function transactionSearchPredicate(
       WHERE companion.group_id = ${alias}.group_id
         AND companion.deleted_at IS NULL
         AND (
-          companion.location LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
-          OR companion.payee LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
+          companion.payee LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
           OR companion.note LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
           OR EXISTS (
             SELECT 1
@@ -1195,7 +1191,7 @@ export function* readLedgerHomeActivity(db: DatabaseT, start: string, through: s
   ), '未知账户')`
   const projection = detail ? `
     id, occurred_at AS at, type, transfer_kind AS transferKind,
-    COALESCE(NULLIF(payee, ''), (SELECT name FROM ledger_categories c WHERE c.id = category_id), '') AS title,
+    payee AS title,
     CASE WHEN type IN ('income', 'expense') THEN
       COALESCE((SELECT name FROM ledger_categories c WHERE c.id = category_id), '未知分类') ELSE '' END AS category,
     CASE WHEN type = 'transfer' THEN ${accountLabel('from_account_id')} || ' → ' || ${accountLabel('to_account_id')}
@@ -1216,6 +1212,7 @@ export function* readLedgerHomeActivity(db: DatabaseT, start: string, through: s
       end = localDateRange(date, zone).endMs
     }
     const { transferKind, ...fields } = row
+    if (detail) Object.assign(fields, { title: ledgerTransactionName(row.type, row.title, row.category, transferKind) })
     yield { date, item: { kind: 'ledger', currency: settings.currency, timezone: zone, ...fields, ...(transferKind ? { transferKind } : {}) } }
   }
 }

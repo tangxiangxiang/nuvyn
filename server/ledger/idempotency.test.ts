@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it } from 'vitest'
 import type {
   LedgerAccount,
@@ -774,6 +775,35 @@ describe('Ledger idempotency response serialization', () => {
     createdAt: 1_000,
     updatedAt: 1_000,
   }
+
+  it('replays a v85 receipt with migrated location, but refuses changed data', () => {
+    const database = freshDatabase()
+    const repository = createLedgerRepository(database.db)
+    const request = parseTransactionCreateRequest({
+      type: 'income', amountMinor: 100, accountId: 'serialization-account',
+      categoryId: 'serialization-category', occurredAt: 1_700_000_000_000,
+      payee: 'Employer', note: '原备注',
+    })
+    const original = { ...request, location: '深圳' }
+    const record: LedgerIdempotencyRecord = {
+      operationScope: LEDGER_IDEMPOTENCY_OPERATION_SCOPES.transactions,
+      idempotencyKey: 'v85-location', resultType: 'transaction', resultId: transactionResponse.id,
+      requestFingerprint: createHash('sha256').update(stableSerializeLedgerJson(original)).digest('hex'),
+      responseStatus: 201, resultStatus: 'committed', createdAt: 1000,
+      responseBodyJson: JSON.stringify({ ...transactionResponse, note: '原备注', location: '深圳' }),
+    }
+    repository.insertIdempotencyRecord(record)
+    const migrated = { ...request, note: '原备注\n交易地点：深圳' }
+    const replay = (input: typeof request) => executeIdempotentLedgerCreate(database.db, repository, {
+      operationScope: record.operationScope, idempotencyKey: record.idempotencyKey,
+      request: input, mutation: () => { throw new Error('must not create another transaction') },
+    })
+    const result = replay(migrated)
+    expect(result.replayed).toBe(true)
+    expect(JSON.parse(result.responseBodyJson)).toEqual({ ...transactionResponse, note: migrated.note })
+    expectLedgerError(() => replay({ ...migrated, note: 'changed' }), 'ledger-idempotency-conflict')
+    expect(repository.getIdempotencyRecord(record.operationScope, record.idempotencyKey)).toEqual(record)
+  })
 
   const adjustmentTransaction: Extract<LedgerTransactionDto, { type: 'adjustment' }> = {
     id: 'serialization-adjustment',

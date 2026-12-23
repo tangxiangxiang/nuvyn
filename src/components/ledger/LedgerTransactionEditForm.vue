@@ -39,7 +39,6 @@ const transferKind = ref<LedgerTransferKind>('general')
 const transferFeeAmount = ref('')
 const transferFeeMode = ref<LedgerTransferFeeMode | null>('deducted')
 const occurredAt = ref('')
-const location = ref('')
 const payee = ref('')
 const note = ref('')
 const error = ref('')
@@ -56,7 +55,6 @@ type FormSnapshot = {
   transferFeeAmount: string
   transferFeeMode: LedgerTransferFeeMode | null
   occurredAt: string
-  location: string
   payee: string
   note: string
 }
@@ -136,8 +134,7 @@ function reset(): void {
   occurredAt.value = store.settings.value?.timezone
     ? localDateTimeInputFromInstant(value.occurredAt, store.settings.value.timezone)
     : ''
-  location.value = value.location ?? ''
-  payee.value = value.type === 'income' || value.type === 'expense' ? value.payee : ''
+  payee.value = value.type !== 'adjustment' ? value.payee : ''
   note.value = value.note
   accountId.value = value.type === 'income' || value.type === 'expense' ? value.accountId : ''
   categoryId.value = value.type === 'income' || value.type === 'expense' ? value.categoryId : ''
@@ -153,7 +150,7 @@ function reset(): void {
 }
 
 watch(() => props.transaction, reset, { immediate: true })
-watch([amount, deductions, accountId, categoryId, fromAccountId, toAccountId, transferKind, transferFeeAmount, transferFeeMode, occurredAt, location, payee, note], () => {
+watch([amount, deductions, accountId, categoryId, fromAccountId, toAccountId, transferKind, transferFeeAmount, transferFeeMode, occurredAt, payee, note], () => {
   if (!initialSnapshot.value) return
   emit('dirty', JSON.stringify(snapshot()) !== JSON.stringify(initialSnapshot.value))
 })
@@ -187,7 +184,6 @@ function snapshot(): FormSnapshot {
     transferFeeAmount: transferFeeAmount.value,
     transferFeeMode: transferFeeMode.value,
     occurredAt: occurredAt.value,
-    location: location.value,
     payee: payee.value,
     note: note.value,
   }
@@ -342,9 +338,8 @@ async function submit(): Promise<void> {
             accountId: accountId.value,
             ...categoryPatchField(),
             occurredAt: financial.occurredAtMs,
-            location: location.value.trim(),
             payee: payee.value.trim(),
-            note: note.value.trim(),
+            note: note.value,
           }
         : transaction.value.type === 'expense'
           ? {
@@ -353,9 +348,8 @@ async function submit(): Promise<void> {
               accountId: accountId.value,
               ...categoryPatchField(),
               occurredAt: financial.occurredAtMs,
-              location: location.value.trim(),
               payee: payee.value.trim(),
-              note: note.value.trim(),
+              note: note.value,
             }
           : {
               expectedVersion: transaction.value.version,
@@ -368,12 +362,10 @@ async function submit(): Promise<void> {
               fromAccountId: fromAccountId.value,
               toAccountId: toAccountId.value,
               occurredAt: financial.occurredAtMs,
-              location: location.value.trim(),
-              note: note.value.trim(),
+              payee: payee.value.trim(),
+              note: note.value,
             }
-      : transaction.value.type === 'income' || transaction.value.type === 'expense'
-        ? { expectedVersion: transaction.value.version, location: location.value.trim(), payee: payee.value.trim(), note: note.value.trim() }
-        : { expectedVersion: transaction.value.version, location: location.value.trim(), note: note.value.trim() }
+      : { expectedVersion: transaction.value.version, payee: payee.value.trim(), note: note.value }
     const updated = await store.patchTransaction(transaction.value.id, body)
     emit('saved', updated)
   } catch (cause) {
@@ -386,7 +378,7 @@ async function submit(): Promise<void> {
 
 <template>
   <NForm class="ledger-transaction-edit-form" data-testid="ledger-transaction-edit-form" :aria-busy="saving ? 'true' : undefined" @submit.prevent="submit">
-    <p v-if="hasArchivedAccount" class="ledger-form-info">关联账户已归档；当前只能修改{{ transaction.type === 'income' || transaction.type === 'expense' ? '交易对象和备注' : '备注' }}。恢复账户后才能修改财务字段。</p>
+    <p v-if="hasArchivedAccount" class="ledger-form-info">关联账户已归档；当前只能修改{{ transaction.type !== 'adjustment' ? '交易对象和备注' : '备注' }}。恢复账户后才能修改财务字段。</p>
 
     <LedgerTransactionFormFields
       v-model:amount="amount"
@@ -397,7 +389,6 @@ async function submit(): Promise<void> {
       v-model:to-account-id="toAccountId"
       v-model:transfer-kind="transferKind"
       v-model:occurred-at="occurredAt"
-      v-model:location="location"
       v-model:payee="payee"
       v-model:note="note"
       mode="edit"
@@ -415,7 +406,7 @@ async function submit(): Promise<void> {
       :render-category-label="renderCategoryLabel"
       :readonly-amount="transaction.type === 'adjustment' ? '由余额调整维护' : ledgerDecimalFromMinor(transaction.amountMinor, store.settings.value?.baseCurrency ?? 'CNY')"
       :readonly-occurred-at="occurredAt || '—'"
-      :show-payee="transaction.type === 'income' || transaction.type === 'expense'"
+      :show-payee="transaction.type !== 'adjustment'"
     />
 
     <p v-if="error" class="ledger-form-error" role="alert">{{ error }}</p>

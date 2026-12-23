@@ -357,6 +357,7 @@ describe('Ledger live dashboard', () => {
   })
 
   it('shows repayment as a first-class dashboard metric and subtracts it only in the UI balance', async () => {
+    api.listLedgerAccounts.mockResolvedValue([account, archivedAccount])
     const repayment: LedgerTransactionDto = {
       ...transferActiveToArchived,
       id: 'tx-dashboard-repayment',
@@ -384,7 +385,7 @@ describe('Ledger live dashboard', () => {
     expect(repaymentRow.get('.ledger-recent-icon').classes()).toContain('is-repayment')
     expect(repaymentRow.get('.ledger-recent-icon').text()).toBe('↘')
     expect(repaymentRow.get('.ledger-recent-amount').classes()).toContain('is-repayment')
-    expect(repaymentRow.get('.ledger-recent-info small').text()).toBe('2026年9月5日 12:30 · 还款')
+    expect(repaymentRow.get('.ledger-recent-info small').text()).toBe('2026年9月5日 12:30 · 还款 · 招商银行 → 现金账户（已归档）')
   })
 
   it('hydrates local projections from the main overview without duplicate initial reads', async () => {

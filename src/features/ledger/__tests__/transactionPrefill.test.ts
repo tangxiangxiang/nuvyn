@@ -5,13 +5,13 @@ import { createLedgerTransactionPrefill } from '../transactionPrefill'
 const expense: LedgerExpenseTransactionDto = {
   type: 'expense', amountMinor: 3800, accountId: 'bank', categoryId: 'food',
   id: 'source', excludedFromStatistics: true, occurredAt: 1, createdAt: 2, updatedAt: 3,
-  deletedAt: null, version: 4, location: '上海', payee: '便利店', note: '日常',
+  deletedAt: null, version: 4, payee: '便利店', note: '日常\n交易地点：上海',
 }
 const transfer: LedgerTransferTransactionDto = {
   type: 'transfer', transferKind: 'general', amountMinor: 15_000,
   fromAccountId: 'bank', toAccountId: 'wallet',
   id: 'transfer', excludedFromStatistics: false, occurredAt: 1, createdAt: 2, updatedAt: 3,
-  deletedAt: null, version: 4, location: '上海', payee: '', note: '划转',
+  deletedAt: null, version: 4, payee: '', note: '划转\n交易地点：上海',
 }
 
 describe('transaction prefill', () => {
@@ -25,8 +25,8 @@ describe('transaction prefill', () => {
   it.each(['expense', 'income'] as const)('copies only the editable %s fields', (type) => {
     const source = Object.freeze({ ...expense, type })
     expect(createLedgerTransactionPrefill(source, [], 'CNY')).toEqual({
-      type, amount: '38.00', accountId: 'bank', categoryId: 'food', location: '上海',
-      payee: '便利店', note: '日常',
+      type, amount: '38.00', accountId: 'bank', categoryId: 'food',
+      payee: '便利店', note: '日常\n交易地点：上海',
     })
     expect(source).toEqual({ ...expense, type })
   })
@@ -38,7 +38,7 @@ describe('transaction prefill', () => {
   ] as const)('copies an ungrouped %s without a fee', (transferKind, mode) => {
     expect(createLedgerTransactionPrefill({ ...transfer, transferKind }, [], 'CNY')).toEqual({
       type: 'transfer', transferKind, amount: '150.00', fromAccountId: 'bank', toAccountId: 'wallet',
-      transferFeeAmount: '', transferFeeMode: mode, location: '上海', payee: '', note: '划转',
+      transferFeeAmount: '', transferFeeMode: mode, payee: '', note: '划转\n交易地点：上海',
     })
   })
 
@@ -61,7 +61,7 @@ describe('transaction prefill', () => {
     const source = { ...parent, amountMinor: 123, note: '旧备注', bundle: { chargeMinor: 456, totalMinor: 579 } }
     expect(createLedgerTransactionPrefill(source, group, 'CNY')).toEqual({
       type: 'transfer', transferKind: input.kind, amount: input.amount, fromAccountId: 'bank', toAccountId: 'wallet',
-      transferFeeAmount: input.charge, transferFeeMode: input.expectedMode, location: '上海', payee: '', note: '最新备注',
+      transferFeeAmount: input.charge, transferFeeMode: input.expectedMode, payee: '', note: '最新备注',
     })
     expect(group).toEqual([companion, parent])
   })

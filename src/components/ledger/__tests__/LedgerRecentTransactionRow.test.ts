@@ -26,18 +26,21 @@ describe('shared recent transaction presentation', () => {
   })
 
   it.each([
-    ['general', '账户之间转账', '→', 'transfer'],
+    ['general', '转账', '→', 'transfer'],
     ['withdrawal', '提现', '→', 'transfer'],
     ['repayment', '还款', '↘', 'repayment'],
   ] as const)('preserves %s display semantics', (transferKind, meta, icon, kind) => {
     const wrapper = mount(LedgerRecentTransactionRow, { props: { timeOnly: true,
-      transaction: { ...row, type: 'transfer', transferKind, title: 'irrelevant payee', category: '', account: '银行卡 → 钱包', amountMinor: 10300 } } })
-    expect(wrapper.get('.ledger-recent-info strong').text()).toBe('银行卡 → 钱包')
-    expect(wrapper.get('.ledger-recent-info small').text()).toBe(`00:05 · ${meta}`)
+      transaction: { ...row, type: 'transfer', transferKind, title: '用户填写的交易对象', category: '', account: '银行卡 → 钱包', amountMinor: 10300 } } })
+    expect(wrapper.get('.ledger-recent-info strong').text()).toBe('用户填写的交易对象')
+    expect(wrapper.get('.ledger-recent-info small').text()).toBe(`00:05 · ${meta} · 银行卡 → 钱包`)
     expect(wrapper.get('.ledger-recent-icon').text()).toBe(icon)
     expect(wrapper.get('.ledger-recent-icon').classes()).toContain('is-' + kind)
     expect(wrapper.get('.ledger-recent-amount').classes()).toContain('is-' + kind)
     expect(wrapper.get('.ledger-recent-amount').text()).toBe('¥103')
-    wrapper.unmount()
+    return wrapper.setProps({ transaction: { ...wrapper.props().transaction, title: '' } }).then(() => {
+      expect(wrapper.get('.ledger-recent-info strong').text()).toBe(meta)
+      wrapper.unmount()
+    })
   })
 })

@@ -39,6 +39,19 @@ describe('Ledger unresolved create recovery', () => {
     expect(readLedgerPendingCreate()).toEqual({ status: 'none' })
   })
 
+  it('converts an old pending transaction location without changing its idempotency key', () => {
+    const intent = createLedgerPendingIntent('transaction', {
+      type: 'expense', amountMinor: 100, accountId: 'bank', categoryId: 'food',
+      occurredAt: 123, payee: 'test', note: '原备注',
+    }, 'old-key', null)
+    sessionStorage.setItem(LEDGER_PENDING_CREATE_STORAGE_KEY, JSON.stringify({
+      ...intent, canonicalPayload: { ...intent.canonicalPayload, location: '深圳' },
+    }))
+    expect(readLedgerPendingCreate()).toEqual({ status: 'valid', intent: {
+      ...intent, canonicalPayload: { ...intent.canonicalPayload, note: '原备注\n交易地点：深圳' },
+    } })
+  })
+
   it('fails closed on malformed or unsupported records without clearing them', () => {
     sessionStorage.setItem(LEDGER_PENDING_CREATE_STORAGE_KEY, '{broken')
     expect(readLedgerPendingCreate()).toMatchObject({ status: 'invalid' })

@@ -3,7 +3,7 @@ import { computed, ref, watch, type VNodeChild } from 'vue'
 import { ChevronDown, ChevronRight, Plus, X } from '@vicons/tabler'
 import { deductionNameLimit } from '../../../shared/ledgerIncome'
 import { evaluateIncome, newDeductionId, type DeductionDraft } from '../../features/ledger/incomeDeductions'
-import { NButton, NFormItem, NIcon, NInput, NPopover, NRadioButton, NRadioGroup, type InputInst, type SelectGroupOption, type SelectOption } from 'naive-ui'
+import { NButton, NFormItem, NIcon, NInput, NPopover, type InputInst, type SelectGroupOption, type SelectOption } from 'naive-ui'
 import type { LedgerTransferFeeMode, LedgerTransferKind } from '../../../shared/ledgerProtocol'
 import { evaluateLedgerAmountExpression, formatLedgerMoney, parseLedgerMoney } from '../../features/ledger/money'
 import LedgerDateTimePicker from './LedgerDateTimePicker.vue'
@@ -57,7 +57,6 @@ const transferKind = defineModel<LedgerTransferKind>('transferKind', { default: 
 const transferFeeAmount = defineModel<string>('transferFeeAmount', { default: '' })
 const transferFeeMode = defineModel<LedgerTransferFeeMode | null>('transferFeeMode', { default: 'deducted' })
 const occurredAt = defineModel<string>('occurredAt', { required: true })
-const location = defineModel<string>('location', { required: true })
 const payee = defineModel<string>('payee', { required: true })
 const note = defineModel<string>('note', { required: true })
 
@@ -70,6 +69,14 @@ const fromAccountInput = ref<InstanceType<typeof LedgerTransactionSelect> | null
 const toAccountInput = ref<InstanceType<typeof LedgerTransactionSelect> | null>(null)
 const occurredAtInput = ref<InstanceType<typeof LedgerDateTimePicker> | null>(null)
 const feeModePopoverOpen = ref(false)
+const transferKindOptions = [
+  { label: '普通转账', value: 'general' },
+  { label: '还款', value: 'repayment' },
+  { label: '提现', value: 'withdrawal' },
+]
+function selectTransferKind(value: string) {
+  if (value === 'general' || value === 'repayment' || value === 'withdrawal') transferKind.value = value
+}
 const idPrefix = props.mode === 'create' ? 'ledger-transaction' : 'ledger-edit-transaction'
 
 const amountExpressionResult = computed(() => evaluateLedgerAmountExpression(amount.value, props.currency))
@@ -234,6 +241,11 @@ defineExpose({
                 :disabled="saving"
                 @keydown="onAmountKeydown"
               />
+              <NButton v-if="type === 'income'" text attr-type="button" class="ledger-deduction-toggle"
+                :aria-expanded="expanded" :disabled="saving" @click="expanded = !expanded">
+                <NIcon :size="15" aria-hidden="true"><ChevronDown v-if="expanded" /><ChevronRight v-else /></NIcon>
+                收入扣减
+              </NButton>
             </div>
           </div>
         </NFormItem>
@@ -301,19 +313,15 @@ defineExpose({
         </NFormItem>
       </div>
 
-      <section v-if="type === 'income'" class="income-deductions">
+      <section v-if="type === 'income' && (expanded || deductions.length)" class="income-deductions">
         <div class="deduction-heading">
-          <NButton text attr-type="button" :aria-expanded="expanded" :disabled="saving" @click="expanded = !expanded">
-            <NIcon :size="15" aria-hidden="true"><ChevronDown v-if="expanded" /><ChevronRight v-else /></NIcon>
-            收入扣减
-          </NButton>
+          <strong v-if="!expanded && income">实际到账 {{ netLabel }}</strong>
           <NButton
             v-if="expanded" size="small" quaternary attr-type="button" :disabled="saving" aria-label="添加扣减"
             @click="deductions = [...deductions, { id: newDeductionId(), name: '', amount: '' }]"
           >
             <NIcon :size="17" aria-hidden="true"><Plus /></NIcon>
           </NButton>
-          <strong v-else-if="income">实际到账 {{ netLabel }}</strong>
         </div>
         <template v-if="expanded">
           <div v-for="(row, index) in deductions" :key="row.id" class="deduction-row">
@@ -376,13 +384,6 @@ defineExpose({
       </div>
 
       <div v-else class="ledger-form-grid">
-        <NFormItem class="ledger-form-field ledger-transfer-kind-field" label="转账类型" :show-feedback="false">
-          <NRadioGroup v-model:value="transferKind" class="ledger-transfer-kinds" size="small" :disabled="saving" aria-label="转账类型">
-            <NRadioButton value="general">普通转账</NRadioButton>
-            <NRadioButton value="repayment">还款</NRadioButton>
-            <NRadioButton value="withdrawal">提现</NRadioButton>
-          </NRadioGroup>
-        </NFormItem>
         <NFormItem class="ledger-form-field" label="转出账户" :show-feedback="false" required>
           <LedgerTransactionSelect
             ref="fromAccountInput"
@@ -413,7 +414,7 @@ defineExpose({
         </NFormItem>
       </div>
 
-      <div class="ledger-form-grid">
+      <div :class="type === 'transfer' ? 'ledger-form-grid ledger-transfer-time-grid' : undefined">
         <NFormItem class="ledger-form-field" label="发生时间" :show-feedback="false" required>
           <LedgerDateTimePicker
             ref="occurredAtInput"
@@ -423,15 +424,17 @@ defineExpose({
             :disabled="saving"
           />
         </NFormItem>
-        <NFormItem v-if="type !== 'adjustment'" class="ledger-form-field" label="交易地点（可选）" :show-feedback="false">
-          <NInput
-            v-model:value="location"
-            class="ledger-form-control"
-            type="text"
-            size="medium"
-            maxlength="200"
-            :input-props="{ id: `${idPrefix}-location`, name: 'location', autocomplete: 'off' }"
+        <NFormItem v-if="type === 'transfer'" class="ledger-form-field" label="转账类型" :show-feedback="false" required>
+          <LedgerTransactionSelect
+            :model-value="transferKind"
+            label="转账类型"
+            :id="`${idPrefix}-transfer-kind`"
+            name="transferKind"
+            required
+            :options="transferKindOptions"
+            placeholder="请选择转账类型"
             :disabled="saving"
+            @update:model-value="selectTransferKind"
           />
         </NFormItem>
       </div>
@@ -442,9 +445,7 @@ defineExpose({
         <span>金额：{{ readonlyAmount }}</span>
         <span>发生时间：{{ readonlyOccurredAt }}</span>
       </div>
-      <NFormItem v-if="type !== 'adjustment'" class="ledger-form-field" label="交易地点（可选）" :show-feedback="false">
-        <NInput v-model:value="location" class="ledger-form-control" type="text" size="medium" maxlength="200" :disabled="saving" />
-      </NFormItem>
+
     </template>
 
     <NFormItem v-if="showPayee" class="ledger-form-field" label="交易对象（可选）" :show-feedback="false">
@@ -475,6 +476,8 @@ defineExpose({
 .ledger-transaction-form-fields { display: grid; gap: 12px; min-width: 0; }
 .income-deductions { display: grid; min-width: 0; gap: 7px; color: var(--text-muted); font-size: .78rem; }
 .deduction-heading, .deduction-summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.ledger-deduction-toggle { flex: none; font-size: .75rem; color: var(--text-muted); }
+.deduction-heading { justify-content: flex-end; }
 .deduction-heading .n-button { font-size: inherit; color: inherit; }
 .deduction-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; }
 .deduction-row :deep(.n-input:nth-child(2) input) { text-align: right; }
@@ -493,16 +496,6 @@ defineExpose({
 .ledger-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .ledger-transfer-amount-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
 .ledger-transfer-amount-grid .ledger-amount-field { margin-top: 0; }
-.ledger-transfer-kind-field { grid-column: 1 / -1; }
-.ledger-transfer-kinds { display: flex; width: 100%; height: 34px; box-sizing: border-box; gap: 2px; padding: 2px; border: 1px solid color-mix(in srgb, var(--border) 82%, transparent); border-radius: 9px; background: color-mix(in srgb, var(--bg) 54%, transparent); line-height: normal; white-space: normal; }
-.ledger-transfer-kinds :deep(.n-radio-group__splitor) { display: none; }
-.ledger-transfer-kinds :deep(.n-radio-button) { display: flex; height: 28px; min-width: 0; flex: 1 1 0; align-items: center; justify-content: center; box-sizing: border-box; padding: 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--text-muted); line-height: 28px; transition: background-color .18s ease, color .18s ease; }
-.ledger-transfer-kinds :deep(.n-radio-button__state-border) { display: none; }
-.ledger-transfer-kinds :deep(.n-radio__label) { width: 100%; text-align: center; }
-.ledger-transfer-kinds :deep(.n-radio-button--checked) { background: color-mix(in srgb, var(--accent) 11%, transparent); color: var(--accent); font-weight: 700; }
-.ledger-transfer-kinds :deep(.n-radio-button:not(.n-radio-button--checked):not(.n-radio-button--disabled):hover) { background: color-mix(in srgb, var(--accent) 6%, transparent); color: var(--text); }
-.ledger-transfer-kinds :deep(.n-radio-button--focus:not(.n-radio-button--disabled)) { outline: none; }
-.ledger-transfer-kinds :deep(.n-radio-button:has(.n-radio-input:focus-visible):not(.n-radio-button--disabled)) { outline: 2px solid var(--accent); outline-offset: 2px; z-index: 2; }
 .ledger-fee-label-row { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 8px; }
 .ledger-amount-label-row { display: flex; width: 100%; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; }
 .ledger-received-amount { color: var(--accent); font-size: .72rem; font-weight: 650; }
@@ -527,7 +520,7 @@ defineExpose({
 .ledger-transaction-form-fields :deep(.n-base-selection-input),
 .ledger-transaction-form-fields :deep(.n-base-selection-input__content) { display: flex; height: 100%; align-items: center; }
 @media (max-width: 600px) {
-  .ledger-form-grid,
   .ledger-transfer-amount-grid { grid-template-columns: 1fr; }
+  .ledger-transfer-time-grid { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
 }
 </style>

@@ -86,13 +86,12 @@ function commonTransaction(
   occurredAt: number,
   createdAt = occurredAt,
   deletedAt: number | null = null,
-): Pick<LedgerTransaction, 'id' | 'occurredAt' | 'createdAt' | 'updatedAt' | 'location' | 'note' | 'deletedAt' | 'version'> {
+): Pick<LedgerTransaction, 'id' | 'occurredAt' | 'createdAt' | 'updatedAt' | 'note' | 'deletedAt' | 'version'> {
   return {
     id,
     occurredAt,
     createdAt,
     updatedAt: createdAt,
-    location: '',
     note: '',
     deletedAt,
     version: 1,

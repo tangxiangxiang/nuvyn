@@ -18,7 +18,6 @@ type TransferFormAmounts = {
 
 type PrefillFields = {
   readonly amount: string
-  readonly location: string
   readonly payee: string
   readonly note: string
 }
@@ -68,7 +67,7 @@ export function ledgerTransferFormAmounts(
 }
 
 function textFields(transaction: IncomeExpense | LedgerTransferTransactionDto) {
-  return { location: transaction.location ?? '', payee: transaction.payee, note: transaction.note }
+  return { payee: transaction.payee, note: transaction.note }
 }
 
 export function createLedgerTransactionPrefill(

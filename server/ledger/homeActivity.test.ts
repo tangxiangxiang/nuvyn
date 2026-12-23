@@ -40,7 +40,7 @@ it('projects independent logical transactions by business date without counting 
   create('activity-large', { type: 'expense', accountId: bank, categoryId: categories.expense, amountMinor: 1000000 })
   create('activity-refund', { type: 'income', accountId: bank, categoryId: categories.income, amountMinor: 999 })
   create('activity-transfer', { type: 'transfer', fromAccountId: bank, toAccountId: cash, amountMinor: 100 })
-  const repayment = create('activity-repayment', { type: 'transfer', transferKind: 'repayment', fromAccountId: bank, toAccountId: loan, amountMinor: 200, feeMinor: 3 })
+  const repayment = create('activity-repayment', { type: 'transfer', transferKind: 'repayment', fromAccountId: bank, toAccountId: loan, amountMinor: 200, feeMinor: 3, payee: '12月房贷' })
   create('activity-rebate', { type: 'transfer', transferKind: 'repayment', fromAccountId: bank, toAccountId: loan, amountMinor: 200, feeMinor: -4 })
   const withdrawal = create('activity-withdrawal', { type: 'transfer', transferKind: 'withdrawal', fromAccountId: cash, toAccountId: bank, amountMinor: 101, feeMinor: 7 })
   expect(repo.listTransactionsByGroupId(repayment.groupId).map(row => row.type)).toContain('expense')
@@ -61,8 +61,8 @@ it('projects independent logical transactions by business date without counting 
   const byId = new Map(items.map(item => [item.id, item]))
   expect(byId.get(expense.id)).toMatchObject({ timezone: 'Asia/Shanghai', account: 'Bank',
     category: service.listCategories('expense', false).find(category => category.id === categories.expense)!.name })
-  expect(byId.get(repayment.id)).toMatchObject({ account: 'Bank → Loan', category: '', transferKind: 'repayment', amountMinor: 203 })
-  expect(byId.get(withdrawal.id)).toMatchObject({ account: 'Cash → Bank', category: '', transferKind: 'withdrawal', amountMinor: 108 })
+  expect(byId.get(repayment.id)).toMatchObject({ title: '12月房贷', account: 'Bank → Loan', category: '', transferKind: 'repayment', amountMinor: 203 })
+  expect(byId.get(withdrawal.id)).toMatchObject({ title: '提现', account: 'Cash → Bank', category: '', transferKind: 'withdrawal', amountMinor: 108 })
   expect(items.every(item => item.timezone === 'Asia/Shanghai')).toBe(true)
   expect(new Set(items.map(item => item.id)).size).toBe(7)
   expect(items.map(item => [item.transferKind ?? item.type, item.amountMinor])).toEqual(expect.arrayContaining([

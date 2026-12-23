@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ledgerTransactionName, ledgerTransferName, ledgerTransferAccountFlow } from '../../../shared/ledgerTransactionText'
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { NAlert, NButton, NPagination, NSpin } from 'naive-ui'
 import type {
@@ -95,16 +96,15 @@ onBeforeUnmount(() => {
 
 function title(entry: LedgerTransactionRecycleBinEntry): string {
   const transaction = entry.transaction
-  if (transaction.type === 'transfer') return entry.accountNames.join(' → ')
-  if (transaction.type === 'adjustment') return '余额调整'
-  return transaction.payee || entry.categoryName || '交易'
+  return ledgerTransactionName(transaction.type, transaction.type === 'adjustment' ? undefined : transaction.payee,
+    entry.categoryName ?? '', transaction.type === 'transfer' ? transaction.transferKind : undefined)
 }
 
 function description(entry: LedgerTransactionRecycleBinEntry): string {
   const transaction = entry.transaction
   if (entry.companionTombstone) return '历史费用记录'
   if (transaction.type === 'transfer') {
-    const kind = { general: '转账', repayment: '还款', withdrawal: '提现' }[transaction.transferKind]
+    const kind = [ledgerTransferName(transaction.transferKind), ledgerTransferAccountFlow(entry.accountNames[0] ?? '未知账户', entry.accountNames[1] ?? '未知账户')].join(' · ')
     if (transaction.bundle) return `${kind} · 含关联费用或优惠`
     if (transaction.groupId) return `${kind} · 仅显示${transaction.transferKind === 'repayment' ? '本金' : '原始金额'}`
     return kind

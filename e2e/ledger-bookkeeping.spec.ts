@@ -3,11 +3,11 @@ import { ensureLedgerDashboardFixtures, ensurePeriodNavigationFixtures, getAccou
 import type { LedgerBookkeepingDraft } from '../shared/ledgerBookkeeping'
 import type { LedgerTransactionDto, LedgerTransactionPageDto } from '../shared/ledgerProtocol'
 
-const description = '汽车充电预扣20元，退回5.28元'
+const description = '在科创路充电站汽车充电预扣20元，退回5.28元'
 const draft: LedgerBookkeepingDraft = {
   type: 'expense', amount: '14.72', accountId: null, categoryId: null, fromAccountId: null,
   toAccountId: null, fee: null, feeMode: null, date: null, time: null, needsDateTime: false,
-  payee: '汽车充电', location: '科创路充电站', note: '充电退款',
+  payee: '汽车充电', note: '科创路充电站 充电退款',
 }
 
 for (const width of [1280, 430]) {
@@ -43,9 +43,9 @@ for (const width of [1280, 430]) {
     const sheet = page.getByTestId('ledger-transaction-sheet')
     await expect(sheet.locator('#ledger-transaction-amount')).toHaveValue('14.72')
     await expect(sheet).toContainText(account.name)
-    await expect(sheet.locator('#ledger-transaction-location')).toHaveValue('科创路充电站')
+    await expect(sheet.locator('#ledger-transaction-location')).toHaveCount(0)
     await expect(sheet.locator('#ledger-transaction-payee')).toHaveValue('汽车充电')
-    await expect(sheet.locator('#ledger-transaction-note')).toHaveValue('充电退款')
+    await expect(sheet.locator('#ledger-transaction-note')).toHaveValue('科创路充电站 充电退款')
     await expect(sheet.locator('input:focus, textarea:focus')).toHaveCount(0)
     await expect(dialog).toHaveCount(0)
     await sheet.getByRole('button', { name: '关闭记账窗口' }).click()
@@ -103,7 +103,7 @@ test('AI repayment keeps the resolved principal and requires manual entry when a
     expect(current).toBeDefined()
     const repayment: LedgerBookkeepingDraft = {
       ...draft, type: 'repayment', amount: current!.principal, fee: '25.00',
-      fromAccountId: bank.id, toAccountId: credit.id, payee: '不应保存的模型交易对象', note: current!.note, location: '',
+      fromAccountId: bank.id, toAccountId: credit.id, payee: '不应保存的模型交易对象', note: current!.note,
     }
     await route.fulfill({ json: repayment })
   })
@@ -118,13 +118,13 @@ test('AI repayment keeps the resolved principal and requires manual entry when a
     await page.getByTestId('global-ai-trigger').click()
     await dialog.getByRole('textbox', { name: '交易描述' }).fill(current.text)
     await dialog.getByRole('button', { name: '识别' }).click()
-    await expect(sheet.getByRole('radio', { name: '还款', exact: true })).toBeChecked()
+    await expect(sheet.getByRole('combobox', { name: '转账类型' })).toContainText('还款')
     await expect(sheet.getByRole('combobox', { name: '转出账户' })).toContainText(bank.name)
     await expect(sheet.getByRole('combobox', { name: '转入账户' })).toContainText(credit.name)
     const amountInput = sheet.locator('input[name="amount"]')
     await expect(amountInput).toHaveValue(current.principal ?? '')
     await expect(sheet.locator('input[name="feeAmount"]')).toHaveValue('25.00')
-    await expect(sheet.locator('input[name="payee"]')).toHaveCount(0)
+    await expect(sheet.locator('input[name="payee"]')).toHaveValue('')
     await expect(sheet.locator('textarea[name="note"]')).toHaveValue(current.note)
     expect(writeCount).toBe(writesBefore)
     expect(await balances()).toEqual(before)
@@ -188,7 +188,7 @@ test('AI withdrawal keeps the manual fee default and requires a choice for a con
   await page.route('**/api/ledger/bookkeeping', route => {
     const withdrawal: LedgerBookkeepingDraft = {
       ...draft, type: 'withdrawal', amount: '1000.00', fee: '10.00', feeMode, fromAccountId: wallet, toAccountId: bank,
-      date: '2026-12-08', time: '10:31', payee: '', note: '', location: '',
+      date: '2026-12-08', time: '10:31', payee: '', note: '',
     }
     return route.fulfill({ json: withdrawal })
   })
@@ -200,7 +200,7 @@ test('AI withdrawal keeps the manual fee default and requires a choice for a con
     await page.getByTestId('global-ai-trigger').click()
     await dialog.getByRole('textbox', { name: '交易描述' }).fill(description)
     await dialog.getByRole('button', { name: '识别' }).click()
-    await expect(sheet.getByRole('radio', { name: '提现', exact: true })).toBeChecked()
+    await expect(sheet.getByRole('combobox', { name: '转账类型' })).toContainText('提现')
   }
   const save = sheet.getByRole('button', { name: '保存', exact: true })
   await recognize('微信提现1000到工商银行，手续费10，到账990元，但说另扣')
@@ -218,7 +218,7 @@ test('AI withdrawal keeps the manual fee default and requires a choice for a con
   await expect(sheet.locator('input[name="amount"]')).toHaveValue('1000.00')
   await expect(sheet.locator('input[name="feeAmount"]')).toHaveValue('10.00')
   await expect(sheet.getByTestId('ledger-transaction-occurred-at').locator('input')).toHaveValue('2026-12-08 10:31')
-  await expect(sheet.locator('input[name="payee"]')).toHaveCount(0)
+  await expect(sheet.locator('input[name="payee"]')).toHaveValue('')
   await expect(sheet.locator('textarea[name="note"]')).toHaveValue('')
   await expect(sheet.locator('.ledger-received-amount')).toContainText('990')
   expect(writes).toBe(0)

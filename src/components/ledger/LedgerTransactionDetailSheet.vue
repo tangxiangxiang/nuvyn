@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ledgerTransferName } from '../../../shared/ledgerTransactionText'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { NAlert, NButton, NCard, NIcon, NModal, NStatistic } from 'naive-ui'
 import { X } from '@vicons/tabler'
@@ -111,7 +112,7 @@ function categoryName(id: string): string {
 function typeLabel(value: LedgerTransactionDto): string {
   if (value.type === 'income') return '收入'
   if (value.type === 'expense') return '支出'
-  if (value.type === 'transfer') return value.transferKind === 'repayment' ? '还款' : value.transferKind === 'withdrawal' ? '提现' : '转账'
+  if (value.type === 'transfer') return ledgerTransferName(value.transferKind)
   return '余额调整'
 }
 
@@ -369,7 +370,6 @@ async function remove(): Promise<void> {
           </section>
 
           <div class="ledger-detail-list">
-            <div class="ledger-detail-row"><span>交易地点</span><strong>{{ transaction.location || '未填写' }}</strong></div>
             <template v-if="transaction.type === 'income' || transaction.type === 'expense'">
               <div class="ledger-detail-row"><span>账户</span><strong>{{ accountName(transaction.accountId) }}<em v-if="associatedAccounts.some((account) => account.archivedAt !== null)">（已归档）</em></strong></div>
               <div class="ledger-detail-row"><span>分类</span><strong>{{ categoryName(transaction.categoryId) }}</strong></div>
@@ -377,6 +377,7 @@ async function remove(): Promise<void> {
             </template>
             <template v-else-if="transaction.type === 'transfer'">
               <div class="ledger-detail-row"><span>转账类型</span><strong>{{ typeLabel(transaction) }}</strong></div>
+              <div class="ledger-detail-row"><span>交易对象</span><strong>{{ transaction.payee || ledgerTransferName(transaction.transferKind) }}</strong></div>
               <div v-if="groupedFee" class="ledger-detail-row"><span>{{ transaction.transferKind === 'repayment' ? '还款本金' : '到账金额' }}</span><strong>{{ formatLedgerMoney(transaction.amountMinor, store.settings.value?.baseCurrency ?? 'CNY') }}</strong></div>
               <div v-if="repaymentChargeMinor !== 0" class="ledger-detail-row"><span>{{ t(repaymentChargeMinor > 0 ? 'ledger.transaction_detail.repayment_interest' : 'ledger.transaction_detail.repayment_discount') }}</span><strong>{{ formatLedgerMoney(Math.abs(repaymentChargeMinor), store.settings.value?.baseCurrency ?? 'CNY') }}</strong></div>
               <div v-else-if="transaction.transferKind !== 'repayment' && groupedFee" class="ledger-detail-row"><span>手续费</span><strong>{{ formatLedgerMoney(groupedFee.type === 'income' ? -groupedFee.amountMinor : groupedFee.amountMinor, store.settings.value?.baseCurrency ?? 'CNY') }}</strong></div>
@@ -388,7 +389,7 @@ async function remove(): Promise<void> {
               <div class="ledger-detail-row"><span>账户</span><strong>{{ accountName(transaction.accountId) }}</strong></div>
               <div class="ledger-detail-row"><span>状态</span><strong>余额调整由账户调整流程维护</strong></div>
             </template>
-            <div class="ledger-detail-row"><span>备注</span><strong>{{ transaction.note || '未填写' }}</strong></div>
+            <div class="ledger-detail-row"><span>备注</span><strong class="ledger-detail-note">{{ transaction.note || '未填写' }}</strong></div>
           </div>
 
           <NAlert
@@ -468,4 +469,5 @@ async function remove(): Promise<void> {
 @media (max-width: 600px) {
   .ledger-form-actions > * { flex: 1 1 88px; }
 }
+.ledger-detail-note { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

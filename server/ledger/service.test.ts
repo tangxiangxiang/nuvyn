@@ -779,6 +779,12 @@ describe('Ledger Transaction and Adjustment service lifecycle', () => {
     expect(service.getTransaction(general.id)).toMatchObject({ type: 'transfer', payee: '朋友转账' })
     expect(service.getTransaction(repayment.id)).toMatchObject({ type: 'transfer', payee: '招商银行还款' })
     expect(service.getTransaction(withdrawal.id)).toMatchObject({ type: 'transfer', payee: '微信提现吗' })
+    for (const row of [general, repayment, withdrawal]) {
+      const updated = service.patchTransaction(row.id, { expectedVersion: row.version, payee: '名称 → 保留' })
+      expect(updated).toMatchObject({ payee: '名称 → 保留', amountMinor: row.amountMinor })
+      const cleared = service.patchTransaction(row.id, { expectedVersion: updated.version, payee: '' })
+      expect(cleared).toMatchObject({ payee: '', amountMinor: row.amountMinor })
+    }
   })
 
   it('keeps transfer charges as a grouped expense and edits or deletes the bundle atomically', () => {

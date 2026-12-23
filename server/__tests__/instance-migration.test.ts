@@ -743,7 +743,7 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, 83, 84, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
+  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, 83, 84, 85, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
     const suiteRoots: string[] = []
     let f: Awaited<ReturnType<typeof fixture>>
     beforeAll(async () => {
@@ -760,6 +760,7 @@ describe('Instance Migration Phase 1A', () => {
           INSERT INTO ledger_transactions(id,type,amount_minor,account_id,category_id,occurred_at,created_at,updated_at)
             VALUES('legacy-pay','income',12345,'legacy-wallet','legacy-salary',2,1,1);
         `)
+        if (schemaVersion === 85) db.exec("UPDATE ledger_transactions SET location = '深圳', note = '原备注' WHERE id = 'legacy-pay'")
         if (schemaVersion >= 85) {
           db.prepare("UPDATE ledger_transactions SET income_deductions_json = ? WHERE id = 'legacy-pay'")
             .run(JSON.stringify([{ id: 'tax', name: '个税', amountMinor: 100 }, { id: 'other', name: '社保', amountMinor: 320 }]))
@@ -853,6 +854,8 @@ describe('Instance Migration Phase 1A', () => {
             .toEqual([{ id: 'import-board', created_at: 3 }, { id: 'native-board', created_at: 2 }])
         }
         if (schemaVersion >= 70) {
+          expect(db.prepare("PRAGMA table_info(ledger_transactions)").all()).not.toContainEqual(expect.objectContaining({ name: "location" }))
+          if (schemaVersion === 85) expect(db.prepare("SELECT note FROM ledger_transactions WHERE id='legacy-pay'").pluck().get()).toBe("原备注\n交易地点：深圳")
           const deductions = db.prepare("SELECT income_deductions_json FROM ledger_transactions WHERE id='legacy-pay'").pluck().get()
           expect(deductions).toBe(schemaVersion >= 85
             ? JSON.stringify([{ id: 'tax', name: '个税', amountMinor: 100 }, { id: 'other', name: '社保', amountMinor: 320 }])

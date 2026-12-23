@@ -191,7 +191,7 @@ describe('Finance Agent execution', () => {
     const fixtures = [
       { id: 'payee-match', payee: keyword },
       { id: 'long-note-match', note: '前文'.repeat(170) + keyword + '餐费' },
-      { id: 'location-match', location: keyword + '会面点' },
+      { id: 'location-match', note: '交易地点：' + keyword + '会面点' },
       { id: 'multiple-fields', payee: keyword, note: keyword + '垫付' },
       { id: 'deleted-match', note: keyword, deletedAt: Date.UTC(2026, 1, 2) },
     ]
@@ -234,7 +234,7 @@ describe('Finance Agent execution', () => {
             id: 'long-note-match', matchedFields: ['note'],
             matchEvidence: [{ field: 'note', source: 'transaction', text: expect.stringContaining(keyword) }],
           }),
-          expect.objectContaining({ id: 'location-match', matchedFields: ['location'] }),
+          expect.objectContaining({ id: 'location-match', matchedFields: ['note'] }),
           expect.objectContaining({ id: 'multiple-fields', matchedFields: ['note', 'payee'] }),
           expect.objectContaining({
             id: transfer,

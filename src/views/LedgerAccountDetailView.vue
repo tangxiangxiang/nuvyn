@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ledgerTransactionName, ledgerTransferName, ledgerTransferAccountFlow } from '../../shared/ledgerTransactionText'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useElementSize } from '@vueuse/core'
 import { NAlert, NButton, NCard, NIcon, NModal, NResult, NSelect, NSpin, NTooltip } from 'naive-ui'
@@ -291,19 +292,23 @@ function recentTransactionRowProps(transaction: LedgerTransactionDto) {
 }
 
 function transactionTitle(transaction: LedgerTransactionDto): string {
-  if (transaction.type === 'income' || transaction.type === 'expense') return transaction.payee || store.categories.value.find((item) => item.id === transaction.categoryId)?.name || '未分类'
-  if (transaction.type === 'transfer') {
-    const from = store.accounts.value.find((item) => item.id === transaction.fromAccountId)?.name ?? '未知账户'
-    const to = store.accounts.value.find((item) => item.id === transaction.toAccountId)?.name ?? '未知账户'
-    return `${from} → ${to}`
-  }
-  return '余额调整'
+  return ledgerTransactionName(transaction.type, transaction.type === 'adjustment' ? undefined : transaction.payee,
+    transaction.type === 'income' || transaction.type === 'expense'
+      ? store.categories.value.find((item) => item.id === transaction.categoryId)?.name || '未分类' : '',
+    transaction.type === 'transfer' ? transaction.transferKind : undefined)
+}
+
+function accountFlow(transaction: LedgerTransactionDto): string {
+  if (transaction.type !== 'transfer') return ''
+  const from = store.accounts.value.find((item) => item.id === transaction.fromAccountId)?.name ?? '未知账户'
+  const to = store.accounts.value.find((item) => item.id === transaction.toAccountId)?.name ?? '未知账户'
+  return ledgerTransferAccountFlow(from, to)
 }
 
 function transactionTypeLabel(transaction: LedgerTransactionDto): string {
   if (transaction.type === 'income') return '收入'
   if (transaction.type === 'expense') return '支出'
-  if (transaction.type === 'transfer') return transaction.transferKind === 'repayment' ? '还款' : transaction.transferKind === 'withdrawal' ? '提现' : '转账'
+  if (transaction.type === 'transfer') return ledgerTransferName(transaction.transferKind)
   return '调整'
 }
 
@@ -336,7 +341,7 @@ function transactionCategory(transaction: LedgerTransactionDto): string {
   if (transaction.type === 'income' || transaction.type === 'expense') {
     return store.categories.value.find((category) => category.id === transaction.categoryId)?.name ?? '未分类'
   }
-  if (transaction.type === 'transfer') return transaction.transferKind === 'repayment' ? '还款' : transaction.transferKind === 'withdrawal' ? '提现' : '账户转账'
+  if (transaction.type === 'transfer') return ledgerTransferName(transaction.transferKind)
   return '余额调整'
 }
 
@@ -496,7 +501,7 @@ const netMovement = computed(() => {
                       <span class="ledger-transaction-badge" :class="`is-${presentationKind(transaction)}`">{{ transactionTypeLabel(transaction) }}</span>
                       <span class="ledger-transaction-category" :class="{ 'is-repeated': transactionCategory(transaction) === transactionTypeLabel(transaction) }">{{ transactionCategory(transaction) }}</span>
                     </span>
-                    <span class="ledger-transaction-summary">{{ transactionTitle(transaction) }}</span>
+                    <span class="ledger-transaction-summary" :title="[transactionTitle(transaction), accountFlow(transaction)].filter(Boolean).join(' · ')">{{ transactionTitle(transaction) }}<small v-if="accountFlow(transaction)" class="ledger-recent-flow"> · {{ accountFlow(transaction) }}</small></span>
                     <strong class="ledger-recent-amount" :class="`is-${presentationKind(transaction)}`">
                       <LedgerAnimatedMoney v-if="transactionAmountMinor(transaction) !== null" :minor="transactionAmountMinor(transaction)!" :currency="account.currency" signed :animate-on-mount="false" :animate-on-change="false" />
                       <span v-else>—</span>
@@ -951,4 +956,5 @@ const netMovement = computed(() => {
   .ledger-detail-account-icon { width: 68px; height: 68px; }
   .ledger-metric-item strong { font-size: .95rem; }
 }
+.ledger-recent-flow { color: var(--text-muted); font-weight: 400; }
 </style>

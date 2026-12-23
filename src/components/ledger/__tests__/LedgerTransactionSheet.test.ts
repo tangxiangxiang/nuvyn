@@ -99,8 +99,8 @@ const overview = (): LedgerOverviewDto => ({
 
 const savedTransaction = { id: 'tx-1', type: 'expense', accountId: 'bank-1', categoryId: 'food' } as const
 const historicalExpense: LedgerExpenseTransactionDto = {
-  ...savedTransaction, amountMinor: 3800, occurredAt: Date.UTC(2025, 2, 1), location: '上海',
-  payee: '便利店', note: '补给', deletedAt: null, createdAt: 1, updatedAt: 2, version: 3, excludedFromStatistics: true,
+  ...savedTransaction, amountMinor: 3800, occurredAt: Date.UTC(2025, 2, 1),
+  payee: '便利店', note: '补给\n交易地点：上海', deletedAt: null, createdAt: 1, updatedAt: 2, version: 3, excludedFromStatistics: true,
 }
 const historicalTransfer: LedgerTransferTransactionDto = {
   ...historicalExpense, id: 'withdrawal', type: 'transfer', transferKind: 'withdrawal',
@@ -224,9 +224,9 @@ describe('Ledger transaction creation sheet', () => {
     expect(naiveSelectValue(sheet, '账户')).toBe('bank-1')
     expect(naiveSelectValue(sheet, '分类')).toBe('food')
     expect((sheet.get('input[name="amount"]').element as HTMLInputElement).value).toBe('38.00')
-    expect((sheet.get('input[name="location"]').element as HTMLInputElement).value).toBe('上海')
+    expect(sheet.find('input[name="location"]').exists()).toBe(false)
     expect((sheet.get('input[name="payee"]').element as HTMLInputElement).value).toBe('便利店')
-    expect((sheet.get('textarea[name="note"]').element as HTMLTextAreaElement).value).toBe('补给')
+    expect((sheet.get('textarea[name="note"]').element as HTMLTextAreaElement).value).toBe('补给\n交易地点：上海')
     await sheet.get('.ledger-form-actions .ledger-secondary-button').trigger('click')
     expect(useConfirm().queue.value).toHaveLength(0)
     expect(api.createLedgerTransaction).not.toHaveBeenCalled()
@@ -369,7 +369,7 @@ describe('Ledger transaction creation sheet', () => {
     await setNaiveSelect(sheet, '账户', 'bank-1')
     await setNaiveSelect(sheet, '分类', 'food')
     await setLedgerDateTime(sheet, '2026-09-05T12:30')
-    await sheet.get('input[name="location"]').setValue('上海市静安区')
+    await sheet.get('input[name="payee"]').setValue('午餐')
     await sheet.get('textarea[name="note"]').setValue('午餐备注')
     api.createLedgerTransaction.mockResolvedValue(savedTransaction)
     await sheet.get('form').trigger('submit')
@@ -380,8 +380,7 @@ describe('Ledger transaction creation sheet', () => {
       amountMinor: 3800,
       accountId: 'bank-1',
       categoryId: 'food',
-      location: '上海市静安区',
-      payee: '',
+      payee: '午餐',
       note: '午餐备注',
       occurredAt: expect.any(Number),
     }), expect.any(String))
@@ -638,7 +637,9 @@ describe('Ledger transaction creation sheet', () => {
     expect(naiveSelectValue(transferSheet, '账户')).toBe('bank-1')
     await transferSheet.findAll('[role="tab"]').find((button) => button.text() === '转账')!.trigger('click')
     expect(transferSheet.find('[aria-label="分类"]').exists()).toBe(false)
-    expect(transferSheet.find('input[name="payee"]').exists()).toBe(false)
+    expect(transferSheet.find('input[name="payee"]').exists()).toBe(true)
+    expect(naiveSelectValue(transferSheet, '转账类型')).toBe('general')
+    await transferSheet.get('input[name="payee"]').setValue('生活费划转')
     expect(naiveSelectValue(transferSheet, '转出账户')).toBe('')
     expect(naiveSelectValue(transferSheet, '转入账户')).toBe('')
     await transferSheet.get('input[name="amount"]').setValue('5')
@@ -650,7 +651,7 @@ describe('Ledger transaction creation sheet', () => {
     await flushPromises()
 
     expect(api.createLedgerTransaction).toHaveBeenLastCalledWith(expect.objectContaining({
-      type: 'transfer', transferKind: 'general', amountMinor: 500, fromAccountId: 'bank-1', toAccountId: 'wallet-1', payee: '',
+      type: 'transfer', transferKind: 'general', amountMinor: 500, fromAccountId: 'bank-1', toAccountId: 'wallet-1', payee: '生活费划转',
     }), expect.any(String))
     expect(localStorage.getItem(recentAccountKey)).toBe('bank-1')
   })
@@ -671,9 +672,9 @@ describe('Ledger transaction creation sheet', () => {
     const initialFromDialog = new DOMWrapper(document.body).get('[role="dialog"][aria-label="选择转出账户"]')
     await initialFromDialog.get('[data-ledger-option="credit-1"]').trigger('click')
     await flushPromises()
-    await sheet.findAll('.n-radio-button').find((button) => button.text() === '还款')!.trigger('click')
+    await setNaiveSelect(sheet, '转账类型', 'repayment')
     await flushPromises()
-    expect(sheet.find('input[name="payee"]').exists()).toBe(false)
+    expect((sheet.get('input[name="payee"]').element as HTMLInputElement).value).toBe('')
     expect(naiveSelectValue(sheet, '转出账户')).toBe('')
 
     await sheet.get('[aria-label="转出账户"] .n-base-selection').trigger('click')
@@ -719,7 +720,7 @@ describe('Ledger transaction creation sheet', () => {
     setup([account('bank-1', '招商银行'), account('wallet-1', '现金钱包'), credit])
     const bookkeepingDraft: LedgerBookkeepingDraft = {
       type, amount: '25.00', accountId: null, categoryId: null, fromAccountId: 'bank-1', toAccountId, fee, feeMode,
-      date: null, time: null, needsDateTime: false, location: '', payee: '不该覆盖的交易对象', note: '用户补充的原因',
+      date: null, time: null, needsDateTime: false, payee: '不该覆盖的交易对象', note: '用户补充的原因',
     }
     api.recognizeLedgerBookkeeping.mockResolvedValue(bookkeepingDraft)
     api.createLedgerTransaction.mockResolvedValue({ ...historicalTransfer, id: 'ai-transfer-1', transferKind })
@@ -738,7 +739,7 @@ describe('Ledger transaction creation sheet', () => {
     await flushPromises()
 
     const sheet = getSheet()
-    expect(sheet.find('input[name="payee"]').exists()).toBe(false)
+    expect((sheet.get('input[name="payee"]').element as HTMLInputElement).value).toBe('')
     expect((sheet.get('textarea[name="note"]').element as HTMLTextAreaElement).value).toBe('用户补充的原因')
     expect(api.createLedgerTransaction).not.toHaveBeenCalled()
     await sheet.get('form').trigger('submit')
@@ -753,10 +754,10 @@ describe('Ledger transaction creation sheet', () => {
     await openSheet()
     const sheet = getSheet()
     await sheet.findAll('[role="tab"]').find((button) => button.text() === '转账')!.trigger('click')
-    await sheet.findAll('.n-radio-button').find((button) => button.text() === '还款')!.trigger('click')
+    await setNaiveSelect(sheet, '转账类型', 'repayment')
     expect(naiveSelectValue(sheet, '转出账户')).toBe('')
     expect(naiveSelectValue(sheet, '转入账户')).toBe('')
-    await sheet.findAll('.n-radio-button').find((button) => button.text() === '提现')!.trigger('click')
+    await setNaiveSelect(sheet, '转账类型', 'withdrawal')
     expect(naiveSelectValue(sheet, '转出账户')).toBe('')
     expect(naiveSelectValue(sheet, '转入账户')).toBe('')
 

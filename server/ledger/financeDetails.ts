@@ -16,7 +16,7 @@ const MAX_PAGE_ROWS_BYTES = 9_000
 const MAX_NOTE_BYTES = 7_000
 export const foldLedgerFinanceSearch = (value: string) => value.replace(/[A-Z]/g, (char) => char.toLowerCase())
 
-type TextField = 'payee' | 'note' | 'location' | 'accountName' | 'fromAccountName' | 'toAccountName' | 'categoryName'
+type TextField = 'payee' | 'note' | 'accountName' | 'fromAccountName' | 'toAccountName' | 'categoryName'
 type SearchEvidence = {
   field: TextField | 'type' | 'amount'
   source: 'transaction' | 'companion'
@@ -84,7 +84,7 @@ export function createFinanceDetails(context: LedgerAiContext, text: FinanceText
   }
 
   function searchableFields(row: LedgerTransaction): [TextField, string][] {
-    const fields: [TextField, string][] = [['note', row.note], ['location', row.location ?? '']]
+    const fields: [TextField, string][] = [['note', row.note]]
     if (row.type !== 'adjustment') fields.push(['payee', row.payee])
     if (row.type === 'transfer') {
       fields.push(['fromAccountName', accountName(row.fromAccountId)], ['toAccountName', accountName(row.toAccountId)])

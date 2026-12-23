@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ledgerTransactionName, ledgerTransferName } from '../../../shared/ledgerTransactionText'
 import { computed } from 'vue'
 import type { LedgerTransactionType, LedgerTransferKind } from '../../../shared/ledgerProtocol'
 import { formatLedgerMoney, formatLedgerSignedMoney } from '../../features/ledger/money'
@@ -25,14 +26,12 @@ const emit = defineEmits<{ activate: [] }>()
 const kind = computed(() => ledgerTransactionPresentationKind(props.transaction))
 const title = computed(() => {
   const tx = props.transaction
-  if (tx.type === 'income' || tx.type === 'expense') return tx.title || tx.category
-  if (tx.type === 'transfer') return tx.account
-  return '余额调整'
+  return ledgerTransactionName(tx.type, tx.title, tx.category, tx.transferKind)
 })
 const meta = computed(() => {
   const tx = props.transaction
   if (tx.type === 'income' || tx.type === 'expense') return `${tx.category} · ${tx.account}`
-  if (tx.type === 'transfer') return tx.transferKind === 'repayment' ? '还款' : tx.transferKind === 'withdrawal' ? '提现' : '账户之间转账'
+  if (tx.type === 'transfer') return `${ledgerTransferName(tx.transferKind)} · ${tx.account}`
   return tx.account
 })
 const timestamp = computed(() => props.timeOnly

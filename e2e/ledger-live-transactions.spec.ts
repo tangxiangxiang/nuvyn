@@ -1187,7 +1187,7 @@ test('quick entry copies a history expense across all three views and recovers o
   expect(accountResponse.status(), await accountResponse.text()).toBe(201)
   const account = await accountResponse.json() as { id: string }
   const sourceResponse = await request.post('/api/ledger/transactions', {
-    data: { type: 'expense', amountMinor: 3800, accountId: account.id, categoryId, occurredAt: Date.now(), payee: key, note: '原始备注', location: '上海' },
+    data: { type: 'expense', amountMinor: 3800, accountId: account.id, categoryId, occurredAt: Date.now(), payee: key, note: '原始备注\n交易地点：上海' },
     headers: { 'Idempotency-Key': `${key}-source` },
   })
   expect(sourceResponse.status(), await sourceResponse.text()).toBe(201)
@@ -1271,7 +1271,7 @@ test('quick entry copies a history expense across all three views and recovers o
   expect(attempts[0]!.key).not.toBe(`${key}-source`)
   expect(attempts[0]!.payload).toEqual({
     type: 'expense', amountMinor: 4200, accountId: account.id, categoryId,
-    occurredAt: expect.any(Number), payee: key, note: '原始备注', location: '上海',
+    occurredAt: expect.any(Number), payee: key, note: '原始备注\n交易地点：上海',
   })
 
   await recovery.getByRole('button', { name: '用同一内容重试' }).click()
@@ -1657,7 +1657,7 @@ test('transaction recycle bin confirms clear once and reports retained records',
     const commonTransaction = {
       amountMinor: 100, occurredAt, deletedAt: occurredAt, version: 2,
       createdAt: occurredAt, updatedAt: occurredAt, excludedFromStatistics: false,
-      accountId: 'recycle-bin-account-fixture', location: '', note: '',
+      accountId: 'recycle-bin-account-fixture', note: '',
     }
     const safe = {
       ...common,

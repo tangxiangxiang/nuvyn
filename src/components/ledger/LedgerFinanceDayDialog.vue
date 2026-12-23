@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ledgerTransactionName, ledgerTransferAccountFlow } from '../../../shared/ledgerTransactionText'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NButton, NIcon, NModal } from 'naive-ui'
 import { ArrowUpRight } from '@vicons/tabler'
@@ -112,15 +113,10 @@ function transactionTypeLabel(transaction: LedgerTransactionDto): string {
 }
 
 function transactionTitle(transaction: LedgerTransactionDto): string {
-  if (transaction.type === 'income' || transaction.type === 'expense') {
-    return transaction.payee || store.categories.value.find((category) => category.id === transaction.categoryId)?.name || transactionTypeLabel(transaction)
-  }
-  if (transaction.type === 'transfer') {
-    return transaction.transferKind === 'repayment'
-      ? t('ledger.finance_calendar.repayment_principal')
-      : transaction.payee || transactionTypeLabel(transaction)
-  }
-  return transactionTypeLabel(transaction)
+  return ledgerTransactionName(transaction.type, transaction.type === 'adjustment' ? undefined : transaction.payee,
+    transaction.type === 'income' || transaction.type === 'expense'
+      ? store.categories.value.find((category) => category.id === transaction.categoryId)?.name || transactionTypeLabel(transaction) : '',
+    transaction.type === 'transfer' ? transaction.transferKind : undefined, transactionTypeLabel(transaction))
 }
 
 function transactionDetail(transaction: LedgerTransactionDto, chargeOnly = false): string {
@@ -132,7 +128,7 @@ function transactionDetail(transaction: LedgerTransactionDto, chargeOnly = false
   if (transaction.type === 'transfer') {
     const from = store.accounts.value.find((item) => item.id === transaction.fromAccountId)?.name
     const to = store.accounts.value.find((item) => item.id === transaction.toAccountId)?.name
-    return [chargeOnly ? from : (from && to ? `${from} → ${to}` : null), formatLedgerDateTime(transaction.occurredAt, props.timezone)].filter(Boolean).join(' · ')
+    return [chargeOnly ? from : (from && to ? ledgerTransferAccountFlow(from, to) : null), formatLedgerDateTime(transaction.occurredAt, props.timezone)].filter(Boolean).join(' · ')
   }
   const account = store.accounts.value.find((item) => item.id === transaction.accountId)?.name
   return [account, formatLedgerDateTime(transaction.occurredAt, props.timezone)].filter(Boolean).join(' · ')
@@ -196,7 +192,7 @@ function inspect(transaction: LedgerTransactionDto): void {
             <strong>{{ chargeMinor === undefined
               ? transactionTitle(transaction)
               : t(chargeMinor > 0 ? 'ledger.finance_calendar.repayment_interest' : 'ledger.finance_calendar.repayment_discount') }}</strong>
-            <small>{{ transactionTypeLabel(transaction) }} · {{ transactionDetail(transaction, chargeMinor !== undefined) }}</small>
+            <small>{{ transaction.type === 'transfer' && transaction.transferKind === 'repayment' && chargeMinor === undefined ? t('ledger.finance_calendar.repayment_principal') : transactionTypeLabel(transaction) }} · {{ transactionDetail(transaction, chargeMinor !== undefined) }}</small>
           </span>
           <span class="ledger-finance-day-transaction-amount" :class="chargeMinor === undefined ? `is-${ledgerTransactionPresentationKind(transaction)}` : 'is-expense'">{{
             chargeMinor === undefined

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ledgerTransactionName, ledgerTransferName, ledgerTransferAccountFlow } from '../../shared/ledgerTransactionText'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import {
@@ -29,6 +30,7 @@ import { useRoute, useRouter } from 'vue-router'
 import type {
   LedgerCategoryDto,
   LedgerTransactionDto,
+  LedgerTransferKind,
   LedgerTransactionFilterType,
   LedgerTransactionQuery,
 } from '../../shared/ledgerProtocol'
@@ -491,28 +493,28 @@ function selectDatePreset(value: string | number | null): void {
   void applyFilters()
 }
 
-function typeLabel(type: string, transferKind?: string): string {
+function typeLabel(type: string, transferKind?: LedgerTransferKind): string {
   if (type === 'income') return '收入'
   if (type === 'expense') return '支出'
-  if (type === 'transfer') return transferKind === 'repayment' ? '还款' : transferKind === 'withdrawal' ? '提现' : '转账'
+  if (type === 'transfer') return ledgerTransferName(transferKind)
   return '余额调整'
 }
 
 function transactionTitle(transaction: LedgerTransactionDto): string {
-  if (transaction.type === 'income' || transaction.type === 'expense') return transaction.payee || categoryName(transaction.categoryId)
-  if (transaction.type === 'transfer') return `${accountName(transaction.fromAccountId)} → ${accountName(transaction.toAccountId)}`
-  return '余额调整'
+  return ledgerTransactionName(transaction.type, transaction.type === 'adjustment' ? undefined : transaction.payee,
+    transaction.type === 'income' || transaction.type === 'expense' ? categoryName(transaction.categoryId) : '',
+    transaction.type === 'transfer' ? transaction.transferKind : undefined)
 }
 
 function transactionCategory(transaction: LedgerTransactionDto): string {
   if (transaction.type === 'income' || transaction.type === 'expense') return categoryName(transaction.categoryId)
-  if (transaction.type === 'transfer') return '转账'
+  if (transaction.type === 'transfer') return ledgerTransferName(transaction.transferKind)
   return '余额调整'
 }
 
 function transactionAccount(transaction: LedgerTransactionDto): string {
   if (transaction.type === 'income' || transaction.type === 'expense') return accountName(transaction.accountId)
-  if (transaction.type === 'transfer') return '账户间转账'
+  if (transaction.type === 'transfer') return ledgerTransferAccountFlow(accountName(transaction.fromAccountId), accountName(transaction.toAccountId))
   return accountName(transaction.accountId)
 }
 
@@ -757,7 +759,7 @@ const transactionColumns = computed<DataTableColumns<LedgerTransactionDto>>(() =
     title: '备注',
     width: 200,
     render: (transaction) => {
-      const detail = [transaction.note, transaction.location].filter(Boolean).join(' · ')
+      const detail = transaction.note
       return h('span', { class: 'ledger-transaction-note', title: detail || undefined }, detail || '—')
     },
   },
@@ -1013,7 +1015,7 @@ const visibleTransactionColumns = computed(() => {
               </template>
               <template v-else-if="transaction.type === 'transfer'">
                 <span class="ledger-phone-transaction-category">{{ typeLabel(transaction.type, transaction.transferKind) }}</span>
-                <span class="ledger-phone-transaction-account"><span aria-hidden="true">· </span>{{ accountName(transaction.fromAccountId) }}</span>
+                <span class="ledger-phone-transaction-account" :title="transactionAccount(transaction)"><span aria-hidden="true">· </span>{{ transactionAccount(transaction) }}</span>
               </template>
               <template v-else>{{ typeLabel(transaction.type) }}</template>
             </span>
@@ -1658,7 +1660,6 @@ const visibleTransactionColumns = computed(() => {
 .ledger-transaction-category,
 .ledger-transaction-account,
 .ledger-transaction-note,
-.ledger-transaction-location { font-size: .75rem; }
 .ledger-transaction-category,
 .ledger-transaction-account { display: block; overflow: hidden; color: var(--text-muted); text-overflow: ellipsis; white-space: nowrap; }
 .ledger-transaction-type {
@@ -1677,7 +1678,6 @@ const visibleTransactionColumns = computed(() => {
 .ledger-transaction-type.is-expense { background: color-mix(in srgb, var(--ledger-expense) 12%, transparent); color: var(--ledger-expense); }
 .ledger-transaction-type.is-repayment { background: color-mix(in srgb, var(--ledger-repayment) 12%, transparent); color: var(--ledger-repayment); }
 .ledger-transaction-note { display: block; overflow: hidden; color: var(--text-muted); text-overflow: ellipsis; white-space: nowrap; }
-.ledger-transaction-location { display: block; overflow: hidden; margin-top: 2px; color: var(--text-muted); opacity: .75; text-overflow: ellipsis; white-space: nowrap; }
 .ledger-transaction-date { text-align: left; font-size: .73rem; }
 .ledger-transaction-amount { font-size: .82rem; font-variant-numeric: tabular-nums; }
 .ledger-transaction-amount.is-income { color: var(--ledger-income); }

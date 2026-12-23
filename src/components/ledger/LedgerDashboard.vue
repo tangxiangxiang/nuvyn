@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ledgerTransferAccountFlow } from '../../../shared/ledgerTransactionText'
 import { computed, defineAsyncComponent, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { NAlert, NButton, NCard, NEmpty, NFlex, NIcon, NList, NListItem, NNumberAnimation, NSelect, NSpin, NStatistic, type SelectOption } from 'naive-ui'
 import { CreditCard, Scale, Wallet } from '@vicons/tabler'
@@ -270,10 +271,10 @@ function recentTransactionPresentation(transaction: LedgerTransactionDto) {
   return {
     type: transaction.type,
     transferKind: transaction.type === 'transfer' ? transaction.transferKind : undefined,
-    title: transaction.type === 'income' || transaction.type === 'expense' ? transaction.payee : '',
+    title: transaction.type !== 'adjustment' ? transaction.payee : '',
     category: transaction.type === 'income' || transaction.type === 'expense' ? categoryLabel(transaction.categoryId) : '',
     account: transaction.type === 'transfer'
-      ? `${accountLabel(transaction.fromAccountId)} → ${accountLabel(transaction.toAccountId)}`
+      ? ledgerTransferAccountFlow(accountLabel(transaction.fromAccountId), accountLabel(transaction.toAccountId))
       : accountLabel(transaction.accountId),
     at: transaction.occurredAt,
     amountMinor: ledgerTransactionDisplayMinor(transaction),

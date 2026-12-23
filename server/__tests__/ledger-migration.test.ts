@@ -4,6 +4,7 @@ import { applyMigrations, LATEST_SCHEMA_VERSION } from '../db.js'
 import { LEDGER_BUILTIN_CATEGORY_ICONS_V3, LEDGER_BUILTIN_CATEGORY_ICONS_V72 } from '../../shared/ledgerProtocol.js'
 import { checkDatabase } from '../migration/database.js'
 import { createLedgerService } from '../ledger/service.js'
+import { createLedgerRepository } from '../ledger/repository.js'
 
 const DEFAULT_LEDGER_CATEGORIES_V2 = (['income', 'expense'] as const).flatMap(kind => LEDGER_BUILTIN_CATEGORY_ICONS_V3
   .filter(entry => entry.kind === kind && !('introducedIn' in entry))
@@ -192,11 +193,59 @@ describe('Ledger 0013 foundation migration', () => {
     ]))
     expect(db.prepare('SELECT COUNT(*) AS count FROM ledger_settings').get()).toEqual({ count: 0 })
     expect(db.prepare('SELECT COUNT(*) AS count FROM ledger_categories').get()).toEqual({ count: 0 })
-    expect((db.prepare("PRAGMA table_info('ledger_transactions')").all() as Array<{ name: string }>).map((column) => column.name)).toContain('location')
+    expect((db.prepare("PRAGMA table_info('ledger_transactions')").all() as Array<{ name: string }>).map((column) => column.name)).not.toContain('location')
     expect((db.prepare("PRAGMA table_info('ledger_transactions')").all() as Array<{ name: string }>).map((column) => column.name)).toContain('transfer_kind')
     expect((db.prepare("PRAGMA table_info('ledger_categories')").all() as Array<{ name: string }>).map((column) => column.name)).toContain('is_default')
     expect((db.prepare("PRAGMA table_info('ledger_categories')").all() as Array<{ name: string }>).map((column) => column.name)).toContain('sort_order')
     expect(tables.some((name) => /ledger_(monthly|balance|summary|cache)/.test(name))).toBe(false)
+  })
+
+  it('upgrades v85 to v86 without losing historic locations, payees, deductions or deleted rows', () => {
+    const db = freshDb()
+    applyMigrations(db, 85)
+    expect(checkDatabase(db, 85)).toBe(85)
+    insertAccount(db, 'from')
+    insertAccount(db, 'to')
+    insertCategory(db, 'salary', 'income')
+    insertTransfer(db, 'transfer', 'from', 'to', { payee: '自定义 → 名称' })
+    insertTransfer(db, 'deleted', 'from', 'to', { payee: '旧提现', transferKind: 'withdrawal' })
+    insertTransfer(db, 'already', 'from', 'to')
+    insertTransfer(db, 'mismatch', 'from', 'to')
+    insertIncome(db, 'income', 'from', 'salary', { amountMinor: 100, payee: '工资' })
+    const maxNote = '备'.repeat(2000)
+    db.prepare('UPDATE ledger_transactions SET location=?,note=? WHERE id=?').run('深'.repeat(200), maxNote, 'transfer')
+    const deletedAt = Date.UTC(2026, 1, 2)
+    db.prepare('UPDATE ledger_transactions SET location=?,occurred_at=?,deleted_at=? WHERE id=?').run('深圳', deletedAt - 1000, deletedAt, 'deleted')
+    db.prepare('INSERT INTO ledger_transaction_deletion_batches (id,root_transaction_id,deleted_at,member_count) VALUES (?,?,?,1)').run('deleted-batch','deleted',deletedAt)
+    db.prepare('INSERT INTO ledger_transaction_deletion_members (transaction_id,batch_id,deleted_version) VALUES (?,?,1)').run('deleted','deleted-batch')
+    db.prepare('UPDATE ledger_transactions SET location=?,occurred_at=?,deleted_at=? WHERE id=?').run('深圳', deletedAt - 1000, deletedAt, 'mismatch')
+    db.prepare('INSERT INTO ledger_transaction_deletion_batches (id,root_transaction_id,deleted_at,member_count) VALUES (?,?,?,1)').run('mismatch-batch','mismatch',deletedAt)
+    db.prepare('INSERT INTO ledger_transaction_deletion_members (transaction_id,batch_id,deleted_version) VALUES (?,?,2)').run('mismatch','mismatch-batch')
+    db.exec("INSERT INTO ledger_settings(singleton_id,base_currency,timezone,created_at,updated_at) VALUES(1,'CNY','UTC',1,1)")
+    db.prepare('UPDATE ledger_transactions SET location=?,note=? WHERE id=?').run('深圳', '原备注\n交易地点：深圳', 'already')
+    db.prepare('UPDATE ledger_transactions SET income_deductions_json=? WHERE id=?')
+      .run(JSON.stringify([{ id: 'tax', name: '个税', amountMinor: 20 }]), 'income')
+    const before = db.prepare('SELECT id,type,amount_minor,payee,from_account_id,to_account_id,income_deductions_json,deleted_at,occurred_at FROM ledger_transactions ORDER BY id').all()
+    applyMigrations(db)
+    expect(checkDatabase(db)).toBe(86)
+    expect(db.pragma('foreign_key_check')).toEqual([])
+    expect(db.prepare('SELECT id,type,amount_minor,payee,from_account_id,to_account_id,income_deductions_json,deleted_at,occurred_at FROM ledger_transactions ORDER BY id').all()).toEqual(before)
+    expect(db.prepare('SELECT id,note,version FROM ledger_transactions ORDER BY id').all()).toEqual([
+      { id: 'already', note: '原备注\n交易地点：深圳', version: 1 },
+      { id: 'deleted', note: '交易地点：深圳', version: 2 },
+      { id: 'income', note: '', version: 1 },
+      { id: 'mismatch', note: '交易地点：深圳', version: 2 },
+      { id: 'transfer', note: maxNote + '\n交易地点：' + '深'.repeat(200), version: 2 },
+    ])
+    expect(db.prepare("SELECT name FROM pragma_table_info('ledger_transactions') WHERE name='location'").get()).toBeUndefined()
+    applyMigrations(db)
+    expect(checkDatabase(db)).toBe(86)
+    expect(db.prepare("SELECT deleted_version FROM ledger_transaction_deletion_members WHERE transaction_id='deleted'").pluck().get()).toBe(2)
+    const service = createLedgerService(db, createLedgerRepository(db), { now: () => deletedAt + 1000 })
+    expect(db.prepare("SELECT deleted_version FROM ledger_transaction_deletion_members WHERE transaction_id='mismatch'").pluck().get()).toBe(3)
+    expect(() => service.restoreDeletedTransaction('mismatch', { expectedVersion: 2, batchId: 'mismatch-batch' })).toThrow()
+    expect(service.restoreDeletedTransaction('deleted', { expectedVersion: 2, batchId: 'deleted-batch' }))
+      .toMatchObject({ note: '交易地点：深圳', payee: '旧提现', deletedAt: null, version: 3 })
   })
 
   it('upgrades v51 repayment bundles to v52 without changing existing data and permits linked rebates', () => {
