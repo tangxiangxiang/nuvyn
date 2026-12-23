@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
-import type { LedgerExpenseTransactionDto, LedgerTransferTransactionDto } from '../../../../shared/ledgerProtocol'
+import type { LedgerExpenseTransactionDto, LedgerTransferTransactionDto, LedgerTransactionDto } from '../../../../shared/ledgerProtocol'
 import { useI18n } from '../../../composables/useI18n'
 import LedgerFinanceDayDialog from '../LedgerFinanceDayDialog.vue'
 import LedgerTransactionDetailSheet from '../LedgerTransactionDetailSheet.vue'
@@ -129,5 +129,38 @@ it.each([
     wrapper.unmount()
     getTransactionGroup.mockReset()
     setLocale(previousLocale)
+  }
+})
+
+
+it.each([
+  ['income', '', null],
+  ['income', undefined, null],
+  ['income', '深圳', '深圳'],
+  ['income', '  ', null],
+  ['expense', '', '未填写'],
+  ['expense', '广州', '广州'],
+  ['transfer', '', null],
+  ['transfer', '历史转账地点', '历史转账地点'],
+  ['adjustment', '历史调整地点', null],
+] as const)('shows the appropriate location for %s (%s)', async (type, location, expected) => {
+  const common = { id: 'location-detail', amountMinor: 100, location, occurredAt: Date.UTC(2026, 0, 1),
+    note: '原备注', excludedFromStatistics: false, deletedAt: null, version: 1, createdAt: 1, updatedAt: 1 }
+  const transaction: LedgerTransactionDto = type === 'transfer'
+    ? { ...common, type, transferKind: 'general', fromAccountId: 'bank', toAccountId: 'loan', payee: '原对象' }
+    : type === 'adjustment'
+      ? { ...common, type, accountId: 'bank', adjustmentCalculatedBalanceMinor: 0, adjustmentTargetBalanceMinor: 100 }
+      : { ...common, type, accountId: 'bank', categoryId: 'food', payee: '原对象' }
+  const wrapper = mount(LedgerTransactionDetailSheet, {
+    props: { open: true, transaction }, global: { stubs: { teleport: true } },
+  })
+  try {
+    await flushPromises()
+    const rows = wrapper.findAll('.ledger-detail-row')
+    const locationRows = rows.filter(row => row.get('span').text() === '交易地点')
+    expect(locationRows.map(row => row.get('strong').text())).toEqual(expected === null ? [] : [expected])
+    expect(rows.find(row => row.get('span').text() === '备注')?.get('strong').text()).toBe('原备注')
+  } finally {
+    wrapper.unmount()
   }
 })
