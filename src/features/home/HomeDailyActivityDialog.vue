@@ -56,6 +56,19 @@ function resetScroll() {
   scroller.value.scrollTop = 0
   for (const viewport of scroller.value.querySelectorAll<HTMLElement>('.recap-module-scroll')) viewport.scrollTop = 0
 }
+// Measure in the list's layout coordinates, independent of scrolling and
+// modal transforms. Positioned commit groups can introduce offset parents.
+function recordBottom(row: HTMLElement, list: HTMLElement): number | null {
+  let bottom = row.offsetHeight
+  let current = row
+  while (current !== list) {
+    const parent = current.offsetParent
+    if (!(parent instanceof HTMLElement) || !list.contains(parent)) return null
+    bottom += current.offsetTop + parent.clientTop
+    current = parent
+  }
+  return bottom
+}
 // The flex container supplies the available height, but CSS alone cannot
 // balance different row heights and keep every initial row fully visible.
 // Measure intrinsic lists and fixed card chrome, never on a scroll event.
@@ -75,8 +88,14 @@ function fitModules(root: HTMLElement): void {
     }
     available -= card.offsetHeight - viewport.offsetHeight
     cards.push(card)
-    const rows = Array.from(list.querySelectorAll<HTMLElement>('button, [role="button"]'),
-      row => row.offsetTop + row.offsetHeight)
+    const rows: number[] = []
+    for (const row of list.querySelectorAll<HTMLElement>('button, [role="button"]')) {
+      const bottom = recordBottom(row, list)
+      // If the list is not a valid ancestor in layout, show its natural
+      // height rather than clipping rows using unrelated coordinates.
+      if (bottom === null) { rows.length = 0; break }
+      rows.push(bottom)
+    }
     // The final record owns any trailing natural space, including group spacing.
     if (rows.length) rows[rows.length - 1] = list.offsetHeight
     else rows.push(list.offsetHeight)

@@ -651,3 +651,50 @@ test('Activity reallocates space after Diary lock removes protected cards', asyn
     }
   }
 })
+
+test('Activity measures multi-document commits in list coordinates, including positioned groups', async ({ page, request, baseURL }) => {
+  const init = await request.post('/api/diary/access/initialize', { headers: { Origin: baseURL! } })
+  expect(init.ok(), await init.text()).toBe(true)
+  const today = Temporal.Now.plainDateISO(zone).toString()
+  const fixture = records(today, 96)
+  const items = fixture.items.filter(item => item.kind === 'note')
+  const counts = { ...emptyHomeActivityCounts(), note: items.length }
+  await page.route('**/api/home/activity/year?**', route => route.fulfill({ json: { today, days: [{ date: today, ...counts }] } }))
+  await page.route('**/api/home/activity/day?**', route => route.fulfill({ json: { date: today, today, counts, items, cursor: null } }))
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/')
+  await page.locator(`[data-activity-date="${today}"]`).click()
+  const dialog = page.locator('.daily-activity-modal')
+  const viewport = dialog.locator('[data-recap-kind="note"] .recap-module-scroll')
+  const list = viewport.locator('.recap-module-list')
+  await expect(list.locator('.recap-note')).toHaveCount(16)
+  await checkLayout(dialog)
+  await expect.poll(() => viewport.evaluate(el => el.clientHeight)).toBeGreaterThan(400)
+  // Introduce a legitimate nested offset context, with a border/padding, to
+  // guard the contract whenever a group adds a local positioning context.
+  await list.locator('.recap-note').evaluateAll(groups => {
+    for (const group of groups) {
+      const node = group as HTMLElement
+      node.style.position = 'relative'
+      node.style.borderTop = '2px solid transparent'
+      node.style.paddingTop = '3px'
+    }
+  })
+  await expect.poll(() => list.locator('.recap-row').nth(2).evaluate(row => (
+    row.offsetParent?.classList.contains('recap-note')
+  ))).toBe(true)
+  await page.setViewportSize({ width: 1140, height: 540 })
+  await checkLayout(dialog)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await checkLayout(dialog)
+  await expect.poll(() => viewport.evaluate(el => el.clientHeight)).toBeGreaterThan(400)
+  const metrics = await viewport.evaluate(el => {
+    const view = el.getBoundingClientRect()
+    const root = el.closest('.recap-details')!.getBoundingClientRect()
+    const rows = Array.from(el.querySelectorAll('.recap-row'))
+    const complete = rows.filter(row => row.getBoundingClientRect().bottom <= view.bottom + 1).length
+    return { complete, unused: root.bottom - el.closest('.recap-section')!.getBoundingClientRect().bottom }
+  })
+  expect(metrics.complete).toBeGreaterThanOrEqual(10)
+  expect(metrics.unused).toBeLessThan(50)
+})

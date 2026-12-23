@@ -255,9 +255,9 @@ test('tablet and desktop align the first workspace equally beside the Nuvyn bran
           centerOffset: (wordmark.top + wordmark.height / 2) - (logo.top + logo.height / 2),
         }
       })
-      const desktopVault = route === '/note' && width >= 1200
-      expect(logoInset).toBeCloseTo(desktopVault ? 8.5 : 10, 1)
-      expect(brandGap).toBeCloseTo(desktopVault ? 7.5 : 6, 1)
+      const desktop = width >= 1200
+      expect(logoInset).toBeCloseTo(desktop ? 8.5 : 10, 1)
+      expect(brandGap).toBeCloseTo(desktop ? 7.5 : 6, 1)
       expect(centerOffset).toBeCloseTo(0, 1)
       const gap = await brandWorkspaceGap(page)
       expect(gap, `brand-to-workspace gap on ${route} at ${width}px`).toBeGreaterThanOrEqual(9)
