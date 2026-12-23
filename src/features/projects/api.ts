@@ -29,6 +29,8 @@ type ProjectFields = Omit<Project, 'id'>
 function location(id: string): string { return '/' + encodeURIComponent(id) }
 
 export const projectsApi = {
+  searchLedger: (query: string, cursor: string | null, signal: AbortSignal) =>
+    request<{ results: ProjectReference[]; cursor: string | null }>('/ledger-search?' + new URLSearchParams({ q: query, ...(cursor ? { cursor } : {}) }), 'GET', undefined, signal),
   home: (signal: AbortSignal) => request<{ projects: HomeProject[] }>('/home', 'GET', undefined, signal),
   homeSchedule: (signal: AbortSignal) => request<{ counts: HomeProjectScheduleCount[] }>('/home/diary', 'GET', undefined, signal, true),
   list: (signal?: AbortSignal) => request<{ projects: Project[] }>('', 'GET', undefined, signal),

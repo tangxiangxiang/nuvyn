@@ -604,6 +604,21 @@ export interface LedgerTransactionQuery {
   readonly sortDirection?: LedgerTransactionSortDirection
 }
 
+/** Compact read-only presentation of a logical transaction for linked records. */
+export interface LedgerTransactionSummary {
+  readonly id: string
+  readonly updatedAt: number
+  readonly type: LedgerTransactionType
+  readonly transferKind?: LedgerTransferKind
+  readonly title: string
+  readonly category: string
+  readonly account: string
+  readonly at: number
+  readonly amountMinor: number
+  readonly currency: string
+  readonly timezone: string
+}
+
 export interface LedgerTransactionPageDto {
   readonly transactions: readonly LedgerTransactionDto[]
   readonly page: LedgerPageInfo

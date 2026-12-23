@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { NButton, NIcon, NTooltip } from 'naive-ui'
-import { Calendar, FileText, LayoutGrid, Plus } from '@vicons/tabler'
+import { Calendar, Database, FileText, LayoutGrid, Plus } from '@vicons/tabler'
 import { RouterLink } from 'vue-router'
 import type { HomeProject } from '../../../shared/projects'
 import { DiaryAccessContextKey } from '../../composables/diary/diaryAccessContext'
@@ -17,6 +17,7 @@ const unlocked = computed(() => diary?.session.isUnlocked.value === true)
 const projectIcons = [
   { kind: 'note', label: 'projects.note', icon: FileText },
   { kind: 'schedule', label: 'projects.schedule', icon: Calendar },
+  { kind: 'ledger', label: 'projects.finance', icon: Database },
   { kind: 'board', label: 'projects.board', icon: LayoutGrid },
 ] as const
 const pinned = shallowRef<HomeProject[]>([])

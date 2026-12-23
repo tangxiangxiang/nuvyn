@@ -4,13 +4,15 @@ import { documentSearchSource } from '../../lib/documentSearchSource'
 import { searchBoardContent } from '../board/api'
 import { diaryLifeApi } from '../../lib/diary-life-api'
 import { diaryTasksApi } from '../../lib/diary-tasks-api'
+import { projectsApi } from './api'
 import { classifyDiaryPath } from '../../../shared/diaryProtocol'
 
-export type ProjectPickerKind = 'note' | 'board' | 'todo' | 'event'
+export type ProjectPickerKind = 'note' | 'board' | 'todo' | 'event' | 'ledger'
 export function createProjectSearch() {
   const notes = createDocumentSearchProvider(documentSearchSource)
   return async (kind: ProjectPickerKind, query: string, cursor: string | null, signal: AbortSignal):
     Promise<{ results: ProjectReference[]; cursor: string | null }> => {
+    if (kind === 'ledger') return projectsApi.searchLedger(query, cursor, signal)
     if (kind === 'note') {
       const section = await notes(query)
       signal.throwIfAborted()

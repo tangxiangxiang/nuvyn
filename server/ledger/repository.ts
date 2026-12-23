@@ -19,6 +19,7 @@ import {
   checkedAddMinor,
 } from './money.js'
 import type {
+  LedgerTransactionSummary,
   LedgerTransactionSortBy,
   LedgerTransactionSortDirection,
 } from '../../shared/ledgerProtocol.js'
@@ -1185,6 +1186,44 @@ export function ledgerActivityCalendar(db: DatabaseT, now: number) {
   return settings ? { ...settings, today: ledgerLocalDateForInstant(now, settings.timezone) } : null
 }
 
+function ledgerTransactionPresentationProjection(): string {
+  // Keep compact transaction rows aligned with the Ledger historical account labels.
+  const accountLabel = (column: 'account_id' | 'from_account_id' | 'to_account_id') => `COALESCE((
+    SELECT a.name || CASE WHEN a.archived_at IS NULL THEN '' ELSE '（已归档）' END
+    FROM ledger_accounts a WHERE a.id = ledger_transactions.${column}
+  ), '未知账户')`
+  return `
+    id, occurred_at AS at, type, transfer_kind AS transferKind,
+    payee AS title,
+    CASE WHEN type IN ('income', 'expense') THEN
+      COALESCE((SELECT name FROM ledger_categories c WHERE c.id = category_id), '未知分类') ELSE '' END AS category,
+    CASE WHEN type = 'transfer' THEN ${accountLabel('from_account_id')} || ' → ' || ${accountLabel('to_account_id')}
+      ELSE ${accountLabel('account_id')} END AS account,
+    ${transactionPresentationAmountSql()} AS amountMinor
+  `
+}
+
+// Projects reference only current, user-visible logical transactions. Soft
+// deleted records keep their identity in the reference table for restoration.
+export function readLedgerTransactionSummaries(db: DatabaseT, ids: readonly string[]): LedgerTransactionSummary[] {
+  if (!ids.length) return []
+  const settings = ledgerActivityCalendar(db, Date.now())
+  if (!settings) return []
+  const { clauses, params } = transactionQueryFilter({}, false, true)
+  const rows = db.prepare(`
+    SELECT ${ledgerTransactionPresentationProjection()}, updated_at AS updatedAt
+    FROM ledger_transactions
+    WHERE ${clauses.join(' AND ')} AND id IN (SELECT value FROM json_each(@ids))
+    ORDER BY occurred_at DESC, created_at DESC, id DESC
+  `).all({ ...params, ids: JSON.stringify(ids) }) as Array<
+    Omit<LedgerTransactionSummary, 'currency' | 'timezone' | 'transferKind'>
+    & { transferKind: LedgerTransactionSummary['transferKind'] | null }>
+  return rows.map(({ transferKind, ...row }) => ({
+    ...row, title: ledgerTransactionName(row.type, row.title, row.category, transferKind ?? undefined),
+    currency: settings.currency, timezone: settings.timezone, ...(transferKind ? { transferKind } : {}),
+  }))
+}
+
 // Shared logical-transaction selection for the annual count and daily detail.
 export function* readLedgerHomeActivity(db: DatabaseT, start: string, through: string, now: number, detail: boolean, settings = ledgerActivityCalendar(db, now)): Iterable<{ date: string; item: Extract<HomeActivityItem, { kind: 'ledger' }> }> {
   if (!settings) return
@@ -1194,20 +1233,8 @@ export function* readLedgerHomeActivity(db: DatabaseT, start: string, through: s
   const from = localDateRange(start, zone).startMs
   const to = Math.min(localDateRange(last, zone).endMs, now + 1)
   const { clauses, params } = transactionQueryFilter({ from, to }, false, true)
-  // Daily recap uses the same historical account names as the Ledger overview.
-  const accountLabel = (column: 'account_id' | 'from_account_id' | 'to_account_id') => `COALESCE((
-    SELECT a.name || CASE WHEN a.archived_at IS NULL THEN '' ELSE '（已归档）' END
-    FROM ledger_accounts a WHERE a.id = ledger_transactions.${column}
-  ), '未知账户')`
-  const projection = detail ? `
-    id, occurred_at AS at, type, transfer_kind AS transferKind,
-    payee AS title,
-    CASE WHEN type IN ('income', 'expense') THEN
-      COALESCE((SELECT name FROM ledger_categories c WHERE c.id = category_id), '未知分类') ELSE '' END AS category,
-    CASE WHEN type = 'transfer' THEN ${accountLabel('from_account_id')} || ' → ' || ${accountLabel('to_account_id')}
-      ELSE ${accountLabel('account_id')} END AS account,
-    ${transactionPresentationAmountSql()} AS amountMinor
-  ` : "id, occurred_at AS at, type, transfer_kind AS transferKind, '' AS title, '' AS account, '' AS category, 0 AS amountMinor"
+  const projection = detail ? ledgerTransactionPresentationProjection()
+    : "id, occurred_at AS at, type, transfer_kind AS transferKind, '' AS title, '' AS account, '' AS category, 0 AS amountMinor"
   const entries = db.prepare(`
     SELECT ${projection} FROM ledger_transactions
     WHERE ${clauses.join(' AND ')} AND type IN ('income', 'expense', 'transfer')

@@ -969,7 +969,7 @@ describe('Ledger location restoration after withdrawn v86', () => {
     const beforeChanges = db.prepare('SELECT * FROM ledger_ai_changes ORDER BY rowid').all()
     const exclusions = db.prepare('SELECT * FROM ledger_transaction_statistics_exclusions').all()
     applyMigrations(db)
-    expect(checkDatabase(db)).toBe(87)
+    expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
     expect(rowsWithoutLocation()).toEqual(before)
     expect(db.prepare('SELECT * FROM ledger_ai_changes ORDER BY rowid').all()).toEqual(beforeChanges)
     expect(db.prepare('SELECT * FROM ledger_transaction_statistics_exclusions').all()).toEqual(exclusions)
@@ -983,7 +983,7 @@ describe('Ledger location restoration after withdrawn v86', () => {
     expect(result.responseStatus).toBe(201)
     expect(JSON.parse(result.responseBodyJson)).toMatchObject({ amountMinor: 800, deductions: [{ id: 'tax', name: '个税', amountMinor: 200 }] })
     applyMigrations(db)
-    expect(checkDatabase(db)).toBe(87)
+    expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
     expect(db.pragma('foreign_key_check')).toEqual([])
   })
 

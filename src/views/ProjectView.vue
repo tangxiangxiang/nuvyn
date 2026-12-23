@@ -18,6 +18,7 @@ import { useI18n } from '../composables/useI18n'
 import { boardAssetUrl } from '../features/board/api'
 import { ProjectApiError, projectsApi } from '../features/projects/api'
 import { todoStatusEmojiSource } from '../features/diary/deadlineReminderAssets'
+import LedgerRecentTransactionRow from '../components/ledger/LedgerRecentTransactionRow.vue'
 import { createProjectSearch, type ProjectPickerKind } from '../features/projects/search'
 
 const { t, locale } = useI18n()
@@ -58,7 +59,7 @@ let searchRequest: AbortController | undefined
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 const runSearch = createProjectSearch()
 const key = (row: ProjectReference) => row.kind + ':' + row.id
-const groupOrder = ['todo', 'note', 'event', 'board'] as const
+const groupOrder = ['todo', 'note', 'event', 'ledger', 'board'] as const
 const modules = [
   { id: 'note', label: 'note', icon: FileText },
   { id: 'schedule', label: 'schedule', icon: Calendar },
@@ -74,21 +75,23 @@ const category = ref<Category>('all')
 const rows = computed(() => [...publicRows.value, ...(unlocked.value ? diaryRows.value : [])])
 const groups = computed(() => groupOrder.map(kind => ({
   kind,
-  label: kind === 'todo' ? 'todo_heading' : kind === 'event' ? 'schedule' : kind,
-  category: kind === 'todo' || kind === 'event' ? 'schedule' : kind,
+  label: kind === 'todo' ? 'todo_heading' : kind === 'event' ? 'schedule' : kind === 'ledger' ? 'linked_finance' : kind,
+  category: kind === 'todo' || kind === 'event' ? 'schedule' : kind === 'ledger' ? 'finance' : kind,
   rows: rows.value.filter(row => row.kind === kind || (kind === 'todo' && row.kind === 'todo-series'))
     .sort((a, b) => Number(a.completed === true) - Number(b.completed === true)),
 })))
 const visibleGroups = computed(() => groups.value.filter(group =>
-  (group.category !== 'schedule' || unlocked.value) && (category.value === 'all' || group.category === category.value),
+  (group.category !== 'schedule' || unlocked.value) && (category.value === 'all' ? group.category !== 'finance' : group.category === category.value),
 ))
 const counts = computed(() => ({
   note: publicRows.value.filter(row => row.kind === 'note').length,
   schedule: unlocked.value ? diaryRows.value.length : null,
-  finance: null,
+  finance: publicRows.value.filter(row => row.kind === 'ledger').length,
   board: publicRows.value.filter(row => row.kind === 'board').length,
   attachments: null,
 }))
+const financeRows = computed(() => publicRows.value.filter(row => row.kind === 'ledger' && row.transaction))
+const ledgerLocale = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
 const recent = computed(() => rows.value.filter(row => row.updatedAt !== undefined)
   .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || key(a).localeCompare(key(b))).slice(0, 5))
 const recentDateFormat = computed(() => new Intl.DateTimeFormat(locale.value === 'zh' ? 'zh-CN' : 'en', {
@@ -101,6 +104,7 @@ function markThumbnailFailed(assetId: string) {
 function rowIcon(row: ProjectReference) {
   if (row.kind === 'note') return FileText
   if (row.kind === 'board') return LayoutGrid
+  if (row.kind === 'ledger') return Database
   return Calendar
 }
 function todoEmoji(row: ProjectReference): string | undefined {
@@ -343,6 +347,7 @@ async function openDiary(row: ProjectReference) {
 }
 
 function sourceLocation(row: ProjectReference) {
+  if (row.kind === 'ledger') return { name: 'ledger-transactions', query: { transactionId: row.id } }
   return row.kind === 'note'
     ? { name: 'note-editor', params: { noteId: row.id } }
     : { name: 'board-editor', params: { boardId: row.id } }
@@ -419,14 +424,16 @@ function sourceLocation(row: ProjectReference) {
             <header class="project-panel-heading">
               <h2 :id="`project-group-${group.kind}`">{{ t(`projects.${group.label}`) }}</h2>
               <span v-if="group.rows.length" class="project-count">{{ group.rows.length }}</span>
-              <NButton text class="project-action-end" :aria-label="t('projects.add_to', { section: t(`projects.${group.label}`) })"
+              <NButton text class="project-action-end" :aria-label="t('projects.add_to', { section: t(group.kind === 'ledger' ? 'projects.finance' : `projects.${group.label}`) })"
                 @click="showPicker(group.kind)">
                 <NIcon :component="Plus" :size="21" aria-hidden="true" />
               </NButton>
             </header>
             <ul v-if="group.rows.length" class="project-rows" :class="{ 'project-boards': group.kind === 'board' }">
               <li v-for="row in group.rows" :key="key(row)" class="project-row">
-                <RouterLink v-if="row.kind === 'board'" class="project-board" :to="sourceLocation(row)">
+                <LedgerRecentTransactionRow v-if="row.transaction" class="project-ledger-row" :transaction="row.transaction"
+                  :locale="ledgerLocale" @activate="router.push(sourceLocation(row))" />
+                <RouterLink v-else-if="row.kind === 'board'" class="project-board" :to="sourceLocation(row)">
                   <span class="project-board-image" aria-hidden="true">
                     <img v-if="row.thumbnailAssetId && !failedThumbnails.has(row.thumbnailAssetId)" :src="boardAssetUrl(row.thumbnailAssetId)"
                       alt="" loading="lazy" @error="markThumbnailFailed(row.thumbnailAssetId)" />
@@ -461,10 +468,6 @@ function sourceLocation(row: ProjectReference) {
             <header class="project-panel-heading"><h2>{{ t('projects.schedule') }}</h2></header>
             <p class="project-muted project-empty">{{ t('projects.no_content') }}</p>
           </section>
-          <section v-if="category === 'finance'" class="project-panel">
-            <header class="project-panel-heading"><h2>{{ t('projects.linked_finance') }}</h2></header>
-            <p class="project-muted project-empty">{{ t('projects.finance_pending') }}</p>
-          </section>
           <section v-if="category === 'attachments'" class="project-panel" aria-labelledby="project-attachments">
             <header class="project-panel-heading">
               <h2 id="project-attachments">{{ t('projects.attachments') }}</h2>
@@ -490,8 +493,19 @@ function sourceLocation(row: ProjectReference) {
           <section class="project-panel" aria-labelledby="project-finances">
             <header class="project-panel-heading">
               <h2 id="project-finances">{{ t('projects.linked_finance') }}</h2>
+              <span v-if="financeRows.length" class="project-count">{{ financeRows.length }}</span>
+              <NButton text class="project-action-end" :aria-label="t('projects.add_to', { section: t('projects.finance') })" @click="showPicker('ledger')">
+                <NIcon :component="Plus" :size="21" aria-hidden="true" />
+              </NButton>
             </header>
-            <p class="project-muted project-empty">{{ t('projects.finance_pending') }}</p>
+            <ul v-if="financeRows.length" class="project-rows">
+              <li v-for="row in financeRows.slice(0, 5)" :key="key(row)" class="project-row">
+                <LedgerRecentTransactionRow v-if="row.transaction" class="project-ledger-row" :transaction="row.transaction"
+                  :locale="ledgerLocale" @activate="router.push(sourceLocation(row))" />
+              </li>
+            </ul>
+            <p v-else class="project-muted project-empty">{{ t('projects.no_content') }}</p>
+            <NButton v-if="financeRows.length > 5" text size="small" @click="category = 'finance'">{{ t('projects.more') }}</NButton>
           </section>
           <section class="project-panel" aria-labelledby="project-recent">
             <header class="project-panel-heading"><h2 id="project-recent">{{ t('projects.recent') }}</h2></header>
@@ -541,12 +555,14 @@ function sourceLocation(row: ProjectReference) {
           :aria-pressed="kind === choice" @click="kind = choice; query = ''">{{ t(`projects.${choice}`) }}</NButton>
         <NButton v-if="diaryLocked" size="small" text @click="unlockForPicker">{{ t('home.unlock_diary') }}</NButton>
       </div>
-      <NInput v-model:value="query" :maxlength="120" :placeholder="t('projects.search')" :input-props="{ 'aria-label': t('projects.search') }" />
+      <NInput v-model:value="query" :maxlength="120" :placeholder="t(kind === 'ledger' ? 'projects.ledger_search' : 'projects.search')" :input-props="{ 'aria-label': t('projects.search') }" />
       <p v-if="searchFailed || failed" role="status">{{ t('projects.failed') }}</p>
       <p v-else-if="query.trim() && !searching && !shownCandidates.length && !cursor" class="project-muted">{{ t('projects.no_results') }}</p>
       <ul v-if="shownCandidates.length" class="project-picker-results">
         <li v-for="row in shownCandidates" :key="key(row)">
-          <NButton text :disabled="busy" @click="editReference(row, true)">
+          <LedgerRecentTransactionRow v-if="row.transaction" :transaction="row.transaction" :locale="ledgerLocale"
+            :aria-disabled="busy" :aria-label="`${t('projects.add')}: ${row.title}`" @activate="editReference(row, true)" />
+          <NButton v-else text :disabled="busy" @click="editReference(row, true)">
             <template v-if="todoEmoji(row)" #icon><img :src="todoEmoji(row)" alt="" width="16" height="16"></template>
             {{ row.title }}
           </NButton>
@@ -600,6 +616,7 @@ function sourceLocation(row: ProjectReference) {
 .project-target { cursor: pointer; }
 .project-row-source { display: flex; flex: 1; width: 100%; min-width: 0; gap: 10px; align-items: center; min-height: 42px; padding: 5px 4px; }
 .project-row-source > .n-icon, .project-row-emoji { width: 20px; flex: none; text-align: center; }
+.project-ledger-row { flex: 1; min-width: 0; }
 .project-row-source:hover, .project-board:hover { color: var(--accent); }
 .project-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-row time { margin-inline-start: auto; flex: none; white-space: nowrap; font-size: .8rem; }

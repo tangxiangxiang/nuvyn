@@ -15,6 +15,8 @@ export function hasInvalidProjectReferences(db: Database): boolean {
       OR (ref.kind = 'todo' AND NOT EXISTS (SELECT 1 FROM diary_tasks WHERE id = ref.target_id))
       OR (ref.kind = 'todo-series' AND NOT EXISTS (SELECT 1 FROM diary_task_series WHERE id = ref.target_id))
       OR (ref.kind = 'event' AND NOT EXISTS (SELECT 1 FROM diary_events WHERE id = ref.target_id))
+      OR (ref.kind = 'ledger' AND NOT EXISTS (SELECT 1 FROM ledger_transactions
+        WHERE id = ref.target_id AND NOT (group_id IS NOT NULL AND type IN ('income','expense'))))
     LIMIT 1
   `).get()
 }

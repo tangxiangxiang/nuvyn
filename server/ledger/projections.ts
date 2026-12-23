@@ -112,7 +112,7 @@ export interface LedgerProjectionDependencies {
 }
 
 export interface LedgerProjections {
-  listTransactions(query: LedgerTransactionQuery): LedgerTransactionPageDto
+  listTransactions(query: LedgerTransactionQuery, options?: { includeSummary?: boolean }): LedgerTransactionPageDto
   getAccountTransactions(
     accountId: string,
     query: LedgerTransactionQuery,
@@ -650,7 +650,7 @@ export function createLedgerProjections(
     return Buffer.from(payload, 'utf8').toString('base64url')
   }
 
-  function listTransactions(query: LedgerTransactionQuery): LedgerTransactionPageDto {
+  function listTransactions(query: LedgerTransactionQuery, options: { includeSummary?: boolean } = {}): LedgerTransactionPageDto {
     const settings = requireSettings()
     if (query.type === 'budget-expense') {
       const { from, to } = query
@@ -667,7 +667,7 @@ export function createLedgerProjections(
         page: page.page,
       }
     }
-    const page = transactionPage(query, settings.baseCurrency)
+    const page = transactionPage(query, settings.baseCurrency, options)
     return {
       transactions: page.rows.map(transaction => isLogicalTransactionQuery(query)
         ? transactionDtoWithBundle(transaction, page.excludedIds)
@@ -943,7 +943,7 @@ export function createLedgerProjections(
   }
 
   return {
-    listTransactions: query => repository.readSnapshot(() => listTransactions(query)),
+    listTransactions: (query, options) => repository.readSnapshot(() => listTransactions(query, options)),
     getAccountTransactions: (id, query) => repository.readSnapshot(() => getAccountTransactions(id, query)),
     getAccountBalanceTrend: (id, range) => repository.readSnapshot(() => getAccountBalanceTrend(id, range)),
     getOverview: input => repository.readSnapshot(() => getOverview(input)),

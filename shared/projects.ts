@@ -1,4 +1,6 @@
-export const PROJECT_REFERENCE_KINDS = ['note', 'board', 'todo', 'todo-series', 'event'] as const
+import type { LedgerTransactionSummary } from './ledgerProtocol.js'
+
+export const PROJECT_REFERENCE_KINDS = ['note', 'board', 'todo', 'todo-series', 'event', 'ledger'] as const
 export type ProjectReferenceKind = typeof PROJECT_REFERENCE_KINDS[number]
 
 export const PROJECT_NAME_MAX = 100
@@ -16,9 +18,10 @@ export function isPrivateProjectReference(kind: ProjectReferenceKind): boolean {
 }
 export type Project = { id: string; name: string; description: string; pinned: boolean }
 export const HOME_PROJECT_LIMIT = 3
-export type HomeProject = Project & { counts: { note: number; board: number } }
+export type HomeProject = Project & { counts: { note: number; board: number; ledger: number } }
 export type HomeProjectScheduleCount = { projectId: string; count: number }
 export type ProjectReferenceKey = { kind: ProjectReferenceKind; id: string }
+export type ProjectLedgerTransaction = Omit<LedgerTransactionSummary, 'id' | 'updatedAt'>
 export type ProjectReference = ProjectReferenceKey & {
   title: string
   completed?: boolean
@@ -26,4 +29,5 @@ export type ProjectReference = ProjectReferenceKey & {
   emoji?: string
   updatedAt?: number
   thumbnailAssetId?: string | null
+  transaction?: ProjectLedgerTransaction
 }

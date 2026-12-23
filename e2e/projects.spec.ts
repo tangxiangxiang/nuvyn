@@ -3,6 +3,7 @@ import { Temporal } from '@js-temporal/polyfill'
 import { expect, test } from './fixtures/auth'
 import { cleanupCreatedPaths, createDoc } from './helpers/edit-program'
 import { deleteBoardIfExists, drawRectangle, goBackToBoardHome, waitForBoardSaved, waitForLocalRevision, waitForThumbnail } from './helpers/board'
+import { ensureLedgerDashboardFixtures, ensurePeriodNavigationFixtures, getAccounts } from './helpers/ledger-live'
 import { setDiaryAccessLock } from './helpers/diary-life'
 import { NUVYN_DIARY_ACCESS_CAPABILITY_HEADER } from '../shared/technicalNamespace'
 
@@ -112,7 +113,7 @@ test('Project bookmarks keep working while navigation uses Projects routes', asy
     await expect(page).toHaveURL('/project/' + id)
     const tabs = page.getByRole('navigation', { name: '项目分类' })
     await expect(tabs.getByRole('button'))
-      .toHaveText(['全部', /^\s*笔记\s*0\s*$/, /^\s*日程\s*0\s*$/, '财务', /^\s*白板\s*0\s*$/, '附件'])
+      .toHaveText(['全部', /^\s*笔记\s*0\s*$/, /^\s*日程\s*0\s*$/, /^\s*财务\s*0\s*$/, /^\s*白板\s*0\s*$/, '附件'])
     await tabs.getByRole('button', { name: '附件', exact: true }).click()
     await expect(tabs.getByRole('button', { name: '附件', exact: true })).toHaveAttribute('aria-pressed', 'true')
     const attachments = page.getByRole('region', { name: '附件', exact: true })
@@ -196,7 +197,7 @@ test('Project Diary references vanish on lock and stale reads cannot repopulate 
     }
     await page.keyboard.press('Escape')
     const tabs = page.getByRole('navigation', { name: '项目分类' })
-    await expect(tabs.getByRole('button')).toHaveText(['全部', /^\s*笔记\s*1\s*$/, /^\s*日程\s*2\s*$/, '财务', /^\s*白板\s*2\s*$/, '附件'])
+    await expect(tabs.getByRole('button')).toHaveText(['全部', /^\s*笔记\s*1\s*$/, /^\s*日程\s*2\s*$/, /^\s*财务\s*0\s*$/, /^\s*白板\s*2\s*$/, '附件'])
     const all = page.locator('.project-grid--all')
     const aligned = () => all.evaluate(el => {
       const [left, right] = Array.from(el.children, column => column.getBoundingClientRect())
@@ -282,5 +283,56 @@ test('Project Diary references vanish on lock and stale reads cannot repopulate 
       })
       expect(result.status(), await result.text()).toBe(200)
     }
+  }
+})
+
+
+test('Projects links existing Ledger transactions without modifying their source', async ({ page, request }, testInfo) => {
+  test.setTimeout(75_000)
+  await ensureLedgerDashboardFixtures(request)
+  const { categoryId } = await ensurePeriodNavigationFixtures(request)
+  const account = (await getAccounts(request)).find(row => row.archivedAt === null)!
+  const slug = randomUUID()
+  const title = '关联财务验收 ' + slug.slice(0, 8)
+  const created = await request.post('/api/ledger/transactions', {
+    data: { type: 'expense', accountId: account.id, categoryId, amountMinor: 12345, occurredAt: Date.now() - 1000, payee: title, note: '' },
+    headers: { 'Idempotency-Key': slug },
+  })
+  expect(created.status(), await created.text()).toBe(201)
+  const tx = await created.json()
+  const projectResponse = await request.post('/api/projects', { data: { name: '财务项目 ' + slug.slice(0, 8), pinned: true } })
+  expect(projectResponse.status()).toBe(201)
+  const project = (await projectResponse.json()).project
+  try {
+    await page.goto('/project/' + project.id, { waitUntil: 'domcontentloaded' })
+    await page.getByRole('button', { name: '关联财务', exact: true }).click()
+    const picker = page.getByRole('dialog')
+    await picker.getByRole('textbox', { name: '搜索记录' }).fill(title)
+    await picker.getByRole('button', { name: `关联内容: ${title}` }).click()
+    await expect(picker.getByRole('button', { name: `关联内容: ${title}` })).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    const recent = page.getByRole('region', { name: '关联财务', exact: true })
+    await expect(recent.getByText(title)).toBeVisible()
+    await expect(recent.locator('.ledger-recent-amount')).toContainText('123.45')
+    await page.screenshot({ path: testInfo.outputPath('projects-ledger-overview.png'), animations: 'disabled' })
+    await page.getByRole('button', { name: /^财务\s*1$/ }).click()
+    const finance = page.locator('[data-project-group="ledger"]')
+    await expect(finance.getByText(title)).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('projects-ledger-light.png'), animations: 'disabled' })
+    await Promise.all([
+      page.waitForURL(/\/ledger\/transactions/),
+      page.waitForResponse(response => new URL(response.url()).pathname === '/api/ledger/transactions/' + tx.id && response.ok()),
+      finance.getByRole('button', { name: `查看${title}交易详情` }).click(),
+    ])
+    await expect(page.getByTestId('ledger-transaction-detail-sheet').getByText(title, { exact: true }).first()).toBeVisible()
+    await page.goto('/project/' + project.id, { waitUntil: 'domcontentloaded' })
+    await page.getByRole('button', { name: /^财务\s*1$/ }).click()
+    await page.getByRole('button', { name: `解除关联: ${title}` }).click()
+    await expect(finance.getByText(title)).toHaveCount(0)
+    expect((await request.get('/api/ledger/transactions/' + tx.id)).ok()).toBe(true)
+  } finally {
+    await request.delete('/api/projects/' + project.id)
+    const original = await request.get('/api/ledger/transactions/' + tx.id)
+    if (original.ok()) await request.delete('/api/ledger/transactions/' + tx.id, { data: { expectedVersion: (await original.json()).version } })
   }
 })

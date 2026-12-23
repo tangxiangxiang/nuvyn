@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import app from '../index.js'
 import { applyMigrations } from '../db.js'
 import { LATEST_SCHEMA_VERSION } from '../databaseSchema.js'
+import { createLedgerService } from '../ledger/service.js'
+import { parseAccountCreateRequest, parseTransactionCreateRequest } from '../ledger/validation.js'
+import type { LedgerAccountDto, LedgerTransactionDto } from '../../shared/ledgerProtocol.js'
 import { checkDatabase } from '../migration/database.js'
 import { CONTENT_DIR, setContentDir } from '../paths.js'
 import { deleteDocumentMetadata, moveDocumentMetadataReplacingDestination, saveDocumentMetadata } from '../documentMetadata.js'
@@ -62,13 +65,13 @@ describe('Minimal Projects', () => {
     }
     const summary = async () => (await (await call('GET', '/api/projects/home')).json()).projects
     expect(await summary()).toEqual([
-      { id, name: 'Trip', description: 'Planning notes', pinned: true, counts: { note: 1, board: 1 } },
-      { id: extra[3], name: 'Other 3', description: '', pinned: true, counts: { note: 0, board: 0 } },
-      { id: extra[2], name: 'Other 2', description: '', pinned: true, counts: { note: 0, board: 0 } },
+      { id, name: 'Trip', description: 'Planning notes', pinned: true, counts: { note: 1, board: 1, ledger: 0 } },
+      { id: extra[3], name: 'Other 3', description: '', pinned: true, counts: { note: 0, board: 0, ledger: 0 } },
+      { id: extra[2], name: 'Other 2', description: '', pinned: true, counts: { note: 0, board: 0, ledger: 0 } },
     ])
     await rm(path.join(vault, 'inbox/linked.md'))
     db.prepare('UPDATE boards SET deleted_at=2 WHERE id=?').run(board)
-    expect((await summary())[0].counts).toEqual({ note: 0, board: 0 })
+    expect((await summary())[0].counts).toEqual({ note: 0, board: 0, ledger: 0 })
     expect(db.prepare('SELECT count(*) FROM projects WHERE pinned=1').pluck().get()).toBe(4)
     expect(db.prepare('SELECT count(*) FROM project_references').pluck().get()).toBe(2)
   })
@@ -85,6 +88,121 @@ describe('Minimal Projects', () => {
       expect(old.prepare('SELECT * FROM projects').all()).toEqual([])
       expect(old.prepare("SELECT value FROM settings WHERE key='project-test-unrelated'").pluck().get()).toBe('retained')
     } finally { old.close() }
+  })
+
+  it('upgrades v87 with existing project references intact and keeps the original purge triggers', () => {
+    const old = new Database(':memory:')
+    try {
+      old.pragma('foreign_keys = ON')
+      applyMigrations(old, 87)
+      const projectId = randomUUID()
+      const board = randomUUID()
+      old.prepare('INSERT INTO projects VALUES (?,?,?,?,?,?)').run(projectId, 'Old project', '', 1, 1, 2)
+      old.prepare('INSERT INTO boards(id,title,created_at,updated_at) VALUES(?,?,1,1)').run(board, 'Existing board')
+      old.prepare('INSERT INTO project_references VALUES (?,?,?,?)').run(projectId, 'board', board, 3)
+      const before = old.prepare('SELECT * FROM project_references').all()
+      expect(checkDatabase(old, 87)).toBe(87)
+      applyMigrations(old)
+      expect(checkDatabase(old)).toBe(LATEST_SCHEMA_VERSION)
+      expect(old.prepare('SELECT * FROM project_references').all()).toEqual(before)
+      old.prepare('DELETE FROM boards WHERE id=?').run(board)
+      expect(old.prepare('SELECT * FROM project_references').all()).toEqual([])
+    } finally { old.close() }
+  })
+
+  it('links logical Ledger records by identity, searches live transactions and preserves trash/restore semantics', async () => {
+    const now = Date.UTC(2026, 11, 23, 12)
+    const service = createLedgerService(db, undefined, { now: () => now })
+    expect(service.createSettings({ baseCurrency: 'CNY', timezone: 'Asia/Shanghai' }, 'project-ledger-settings').responseStatus).toBe(201)
+    function account(name: string, liability = false): LedgerAccountDto {
+      const result = service.createAccount(parseAccountCreateRequest({
+        name, type: liability ? 'loan' : 'bank', nature: liability ? 'liability' : 'asset',
+        openingBalanceMinor: liability ? 200_000 : 500_000, openingDate: '2026-01-01', currency: 'CNY', note: '',
+      }), name)
+      expect(result.responseStatus).toBe(201)
+      return JSON.parse(result.responseBodyJson)
+    }
+    const bank = account('Project payment')
+    const loan = account('Project debt', true)
+    const category = service.listCategories('expense', false).find(row => !row.systemKey)!
+    const expenseTime = Date.UTC(2026, 11, 22, 16, 15) // Dec 23 in the configured timezone
+    function expense(index: number): LedgerTransactionDto {
+      const result = service.createTransaction(parseTransactionCreateRequest({
+        type: 'expense', amountMinor: 1000, occurredAt: expenseTime, accountId: bank.id,
+        categoryId: category.id, payee: 'Project supplier ' + index, note: '', location: '',
+      }), 'project-expense-' + index)
+      expect(result.responseStatus).toBe(201)
+      return JSON.parse(result.responseBodyJson)
+    }
+    const expenseRows = Array.from({ length: 21 }, (_, index) => expense(index))
+    const original = expenseRows[0]!
+    const parent = JSON.parse(service.createTransaction(parseTransactionCreateRequest({
+      type: 'transfer', transferKind: 'repayment', amountMinor: 5000, feeMinor: 300,
+      fromAccountId: bank.id, toAccountId: loan.id, occurredAt: expenseTime, payee: 'Project repayment', note: '',
+    }), 'project-repayment').responseBodyJson) as LedgerTransactionDto
+    expect(parent.type).toBe('transfer')
+    const companion = db.prepare("SELECT id FROM ledger_transactions WHERE group_id=? AND type='expense'").pluck().get(parent.groupId) as string
+    expect(companion).toBeTruthy()
+    expect((await call('PUT', ref('ledger', companion))).status).toBe(404)
+    expect((await call('PUT', ref('ledger', randomUUID()))).status).toBe(404)
+    for (const tx of [original, original, parent]) expect((await call('PUT', ref('ledger', tx.id))).status).toBe(204)
+
+    const result = await references()
+    expect(result).toHaveLength(2)
+    expect(result).toContainEqual(expect.objectContaining({ kind: 'ledger', id: original.id, title: 'Project supplier 0',
+      transaction: expect.objectContaining({ amountMinor: -1000, type: 'expense', at: expenseTime, currency: 'CNY', timezone: 'Asia/Shanghai' }) }))
+    expect(result).toContainEqual(expect.objectContaining({ id: parent.id, transaction: expect.objectContaining({
+      type: 'transfer', transferKind: 'repayment', amountMinor: 5300, account: 'Project payment → Project debt',
+    }) }))
+    const search = async (q: string, cursor?: string) => {
+      const response = await call('GET', '/api/projects/ledger-search?' + new URLSearchParams({ q, ...(cursor ? { cursor } : {}) }))
+      expect(response.status, await response.clone().text()).toBe(200)
+      return response.json()
+    }
+    const first = await search('Project supplier')
+    const next = await search('Project supplier', first.cursor)
+    expect(first.results).toHaveLength(20)
+    expect(next.results).toHaveLength(1)
+    expect(new Set([...first.results, ...next.results].map(row => row.id)).size).toBe(21)
+    expect(next.cursor).toBeNull()
+    expect((await search(category.name)).results).toHaveLength(20)
+    expect((await search('2026-12-23')).results).toHaveLength(20)
+    expect((await search('2026-12-22')).results).toEqual([])
+    expect((await search('Project repayment')).results.map(row => row.id)).toEqual([parent.id])
+    expect((await app.fetch(jsonRequest('/api/projects/ledger-search?q=Project', { method: 'GET' }))).status).toBe(401)
+
+    await call('PATCH', project, { name: 'Trip', pinned: true })
+    const count = async () => (await (await call('GET', '/api/projects/home')).json()).projects[0].counts.ledger
+    expect(await count()).toBe(2)
+    const other = (await (await call('POST', '/api/projects', { name: 'Shared project' })).json()).project.id
+    expect((await call('PUT', '/api/projects/' + other + '/references/ledger/' + original.id)).status).toBe(204)
+    service.excludeTransactionFromStatistics(original.id)
+    expect(await count()).toBe(2)
+    const edited = service.patchTransaction(original.id, { expectedVersion: original.version, payee: 'Updated project supplier' })
+    expect(await references()).toContainEqual(expect.objectContaining({ id: original.id, title: 'Updated project supplier' }))
+    service.deleteTransaction(original.id, { expectedVersion: edited.version })
+    expect(await count()).toBe(1)
+    expect(await references()).toHaveLength(1)
+    expect((await search('Updated project supplier')).results).toEqual([])
+    expect((await call('PUT', ref('ledger', original.id))).status).toBe(404)
+    const command = () => {
+      const item = service.listTransactionRecycleBin({ legacy: false, limit: 20, offset: 0 }).entries.find(row => row.transaction.id === original.id)!
+      return { batchId: item.batchId, expectedVersion: item.transaction.version }
+    }
+    const restored = service.restoreDeletedTransaction(original.id, command())
+    expect(await count()).toBe(2)
+    expect(await references()).toHaveLength(2)
+    service.deleteTransaction(original.id, { expectedVersion: restored.version })
+    service.purgeDeletedTransaction(original.id, command())
+    expect(db.prepare("SELECT COUNT(*) FROM project_references WHERE kind='ledger' AND target_id=?").pluck().get(original.id)).toBe(0)
+    expect(await count()).toBe(1)
+    expect((await call('DELETE', ref('ledger', parent.id))).status).toBe(204)
+    expect(await count()).toBe(0)
+    expect(service.getTransaction(parent.id).id).toBe(parent.id)
+    expect((await call('PUT', ref('ledger', parent.id))).status).toBe(204)
+    expect((await call('DELETE', project)).status).toBe(204)
+    expect(service.getTransaction(parent.id).id).toBe(parent.id)
+    expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
   })
 
   it('requires the owner and edits, pins and deletes only the project', async () => {
@@ -176,7 +294,7 @@ describe('Minimal Projects', () => {
     ]))
     const homeDiary = '/api/projects/home/diary'
     const homePublic = await (await call('GET', '/api/projects/home', undefined, capability)).json()
-    expect(homePublic.projects[0].counts).toEqual({ note: 0, board: 0 })
+    expect(homePublic.projects[0].counts).toEqual({ note: 0, board: 0, ledger: 0 })
     const homePrivate = await call('GET', homeDiary, undefined, capability)
     expect(homePrivate.headers.get('cache-control')).toBe('no-store')
     expect(await homePrivate.json()).toEqual({ counts: [{ projectId: id, count: 3 }] })

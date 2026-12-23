@@ -17,6 +17,11 @@ import { isIntegrityNotePath } from '../knowledgeIntegrity.js'
 import { isPendingNoteImportPath, pendingNoteImportFence } from '../noteImportJournalRead.js'
 import { CONTENT_DIR, resolveSafeRelativePath } from '../paths.js'
 import { metadataDb } from './shared.js'
+import { createLedgerRepository, ledgerActivityCalendar, readLedgerTransactionSummaries } from '../ledger/repository.js'
+import { createLedgerProjections } from '../ledger/projections.js'
+import { parseTransactionQuery } from '../ledger/validation.js'
+import { localDateRange } from '../ledger/time.js'
+import { withLedgerErrors } from '../ledger/routes/shared.js'
 
 type Env = { Variables: { authUser: { id: number }; authSessionId: number } }
 type ProjectRow = Omit<Project, 'pinned'> & { pinned: number }
@@ -61,7 +66,14 @@ async function notePresent(path: string, signal: AbortSignal): Promise<boolean> 
   }
 }
 
+function ledgerReferences(db: Database, ids: readonly string[]): ProjectReference[] {
+  return readLedgerTransactionSummaries(db, ids).map(({ id, updatedAt, ...transaction }) => ({
+    kind: 'ledger', id, title: transaction.title, updatedAt, transaction,
+  }))
+}
+
 function readPublicTarget(db: Database, key: ProjectReferenceKey): PublicRead | null {
+  if (key.kind === 'ledger') return ledgerReferences(db, [key.id])[0] ?? null
   if (key.kind === 'board') {
     const row = new SqliteBoardRepository(db).getBoardMetadata(key.id)
     return row ? { ...key, title: row.title, updatedAt: row.updatedAt, thumbnailAssetId: row.thumbnailAssetId } : null
@@ -94,7 +106,7 @@ function linked(db: Database, project: string, privateOnly: boolean): ProjectRef
   // Separate subsets before mapping, not after fetching. No total, timestamps,
   // placeholder, or cursor derived from invisible rows leaves either endpoint.
   return db.prepare(`SELECT kind, target_id AS id FROM project_references
-    WHERE project_id = ? AND kind IN (${privateOnly ? "'todo','todo-series','event'" : "'note','board'"})
+    WHERE project_id = ? AND kind IN (${privateOnly ? "'todo','todo-series','event'" : "'note','board','ledger'"})
     ORDER BY created_at, kind, target_id`).all(project) as ProjectReferenceKey[]
 }
 
@@ -156,7 +168,7 @@ routes.get('/home', async c => {
   }
   signal.throwIfAborted()
   const activeFence = pendingNoteImportFence(db)
-  const totals = new Map(ids.map(id => [id, { note: 0, board: 0 }]))
+  const totals = new Map(ids.map(id => [id, { note: 0, board: 0, ledger: 0 }]))
   for (const row of notes.all(...ids) as typeof candidates) {
     if (originalPaths.get(row.targetId) === row.path && present.has(row.path) && !activeFence(row.path)) {
       totals.get(row.projectId)!.note++
@@ -166,6 +178,11 @@ routes.get('/home', async c => {
     JOIN boards b ON b.id = r.target_id AND b.deleted_at IS NULL
     WHERE r.kind = 'board' AND r.project_id IN (${scope}) GROUP BY r.project_id`).all(...ids) as { projectId: string; count: number }[]
   for (const row of boards) totals.get(row.projectId)!.board = row.count
+  const ledger = db.prepare(`SELECT r.project_id AS projectId, COUNT(*) AS count FROM project_references r
+    JOIN ledger_transactions t ON t.id = r.target_id AND t.deleted_at IS NULL
+    WHERE r.kind = 'ledger' AND NOT (t.group_id IS NOT NULL AND t.type IN ('income','expense'))
+      AND r.project_id IN (${scope}) GROUP BY r.project_id`).all(...ids) as { projectId: string; count: number }[]
+  for (const row of ledger) totals.get(row.projectId)!.ledger = row.count
   const summary: HomeProject[] = projects.map(row => ({ ...projectFromRow(row), counts: totals.get(row.id)! }))
   return c.json({ projects: summary })
 })
@@ -179,6 +196,24 @@ routes.get('/home/diary', c => guardedPrivate(c, (db, owner, op) => {
       OR (r.kind = 'todo-series' AND EXISTS (SELECT 1 FROM diary_task_series WHERE owner_user_id = @owner AND id = r.target_id))
     ) GROUP BY r.project_id`).all(HOME_PROJECT_LIMIT, { owner }) as HomeProjectScheduleCount[]
   return c.json({ counts })
+}))
+
+// Reuse the Ledger's validated, logical transaction search and stable cursor.
+routes.get('/ledger-search', c => withLedgerErrors(c, () => {
+  const db = metadataDb()
+  const raw = c.req.query('q')?.trim() ?? ''
+  const cursor = c.req.query('cursor')
+  if (raw.length > 120) return c.json({ code: 'invalid-project-search' }, 400)
+  const query = parseTransactionQuery({ search: raw, ...(cursor ? { cursor } : {}), limit: '20' })
+  const settings = ledgerActivityCalendar(db, Date.now())
+  if (!settings || !raw) return c.json({ results: [], cursor: null })
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? localDateRange(raw, settings.timezone) : null
+  const page = createLedgerProjections(createLedgerRepository(db)).listTransactions(date
+    ? { ...query, search: undefined, from: date.startMs, to: date.endMs }
+    : query, { includeSummary: false })
+  const ids = page.transactions.map(row => row.id)
+  const found = new Map(ledgerReferences(db, ids).map(row => [row.id, row]))
+  return c.json({ results: ids.flatMap(id => found.get(id) ?? []), cursor: page.page.nextCursor })
 }))
 
 routes.post('/', async c => {
@@ -213,6 +248,7 @@ routes.get('/:project', async c => {
   const references: ProjectReference[] = []
   for (const key of linked(db, id, false)) {
     c.req.raw.signal.throwIfAborted()
+    if (key.kind === 'ledger') continue
     const target = readPublicTarget(db, key)
     if (!target) continue
     const { notePath } = target
@@ -226,6 +262,7 @@ routes.get('/:project', async c => {
     references.push(reference)
   }
   const updated = readProject(db, id)
+  if (updated) references.push(...ledgerReferences(db, linked(db, id, false).filter(key => key.kind === 'ledger').map(key => key.id)))
   return updated ? c.json({ project: updated, references }) : notFound(c)
 })
 routes.get('/:project/diary', c => guardedPrivate(c, (db, owner, op) => {
