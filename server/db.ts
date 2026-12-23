@@ -25,6 +25,8 @@ import { migrateLedgerIncomeCategories } from './migrations/0072_ledger_income_c
 import { migrateLedgerAccountIconCatalog } from './migrations/0075_ledger_account_icon_catalog.js'
 import { migrateLedgerCategorySupplement } from './migrations/0076_ledger_category_supplement.js'
 import { protectLedgerSupplementCategories } from './migrations/0077_ledger_category_protection.js'
+import { restoreLedgerTransactionLocation } from './migrations/0087_restore_ledger_transaction_location.js'
+import { LEDGER_TRANSACTION_LOCATION_REMOVAL_SCHEMA_VERSION } from './databaseSchema.js'
 
 export { LATEST_SCHEMA_VERSION } from './databaseSchema.js'
 
@@ -92,10 +94,15 @@ export function applyMigrations(db: DatabaseT, maxVersion = Number.POSITIVE_INFI
     { file: '0075_ledger_account_icon_catalog.ts', version: 75, apply: () => migrateLedgerAccountIconCatalog(db) },
     { file: '0076_ledger_category_supplement.ts', version: 76, apply: () => migrateLedgerCategorySupplement(db) },
     { file: '0077_ledger_category_protection.ts', version: 77, apply: () => protectLedgerSupplementCategories(db) },
+    { file: '0087_restore_ledger_transaction_location.ts', version: 87, apply: () => restoreLedgerTransactionLocation(db) },
   )
   steps.sort((a, b) => a.version - b.version)
 
   for (const { file, version, apply } of steps) {
+    // The short-lived v86 removed location. Preserve the historical SQL for
+    // already-migrated instances, but never apply that destructive step again.
+    // v87 converges both v85 and actual v86 without rewriting any notes.
+    if (version === LEDGER_TRANSACTION_LOCATION_REMOVAL_SCHEMA_VERSION) continue
     if (version <= current || version > maxVersion) continue
     db.transaction(() => {
       apply()

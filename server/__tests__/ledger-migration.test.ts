@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import Database from 'better-sqlite3'
+import { readFileSync } from 'node:fs'
 import { applyMigrations, LATEST_SCHEMA_VERSION } from '../db.js'
 import { LEDGER_BUILTIN_CATEGORY_ICONS_V3, LEDGER_BUILTIN_CATEGORY_ICONS_V72 } from '../../shared/ledgerProtocol.js'
 import { checkDatabase } from '../migration/database.js'
@@ -927,5 +928,58 @@ describe('Ledger transaction recycle bin migration', () => {
     expect(service.getTransaction('legacy-active')).toMatchObject({ deletedAt: null, version: 1 })
     expect(db.prepare('SELECT COUNT(*) FROM ledger_transaction_statistics_exclusions').pluck().get()).toBe(0)
     expect(db.pragma('foreign_key_check')).toEqual([])
+  })
+})
+
+
+describe('Ledger location restoration after withdrawn v86', () => {
+  it.each([85, 86])('upgrades canonical v%i without changing historical rows or financial data', (version) => {
+    const db = freshDb()
+    applyMigrations(db, 85)
+    const occurredAt = Date.UTC(2026, 0, 1)
+    const service = createLedgerService(db, undefined, { now: () => occurredAt })
+    service.createSettings({ baseCurrency: 'CNY', timezone: 'UTC' }, 'location-settings')
+    insertAccount(db, 'location-account')
+    insertCategory(db, 'location-category', 'income')
+    insertIncome(db, 'location-active', 'location-account', 'location-category', { occurredAt, note: '原备注' })
+    insertIncome(db, 'location-deleted', 'location-account', 'location-category', { occurredAt, deletedAt: occurredAt, version: 7 })
+    const deductions = JSON.stringify([{ id: 'tax', name: '个税', amountMinor: 100 }])
+    db.prepare("UPDATE ledger_transactions SET location = ?, income_deductions_json = ? WHERE id = 'location-active'").run('深圳', deductions)
+    db.prepare("UPDATE ledger_transactions SET location = ? WHERE id = 'location-deleted'").run('历史地点')
+    db.prepare('INSERT INTO ledger_transaction_statistics_exclusions VALUES (?, ?)').run('location-deleted', occurredAt)
+    if (version === 86) db.transaction(() => {
+      db.exec(readFileSync(new URL('../migrations/0086_remove_ledger_transaction_location.sql', import.meta.url), 'utf8'))
+      db.exec('UPDATE schema_version SET version = 86')
+    })()
+    expect(checkDatabase(db, version)).toBe(version)
+    const before = db.prepare('SELECT id, amount_minor, note, version, deleted_at, income_deductions_json FROM ledger_transactions ORDER BY id').all()
+    const beforeChanges = db.prepare('SELECT * FROM ledger_ai_changes ORDER BY rowid').all()
+    const exclusions = db.prepare('SELECT * FROM ledger_transaction_statistics_exclusions').all()
+    applyMigrations(db)
+    expect(checkDatabase(db)).toBe(87)
+    expect(db.prepare('SELECT id, amount_minor, note, version, deleted_at, income_deductions_json FROM ledger_transactions ORDER BY id').all()).toEqual(before)
+    expect(db.prepare('SELECT * FROM ledger_ai_changes ORDER BY rowid').all()).toEqual(beforeChanges)
+    expect(db.prepare('SELECT * FROM ledger_transaction_statistics_exclusions').all()).toEqual(exclusions)
+    expect(db.prepare('SELECT location FROM ledger_transactions ORDER BY id').pluck().all()).toEqual(version === 85 ? ['深圳', '历史地点'] : ['', ''])
+    const migrated = createLedgerService(db, undefined, { now: () => occurredAt })
+    const result = migrated.createTransaction({
+      type: 'income', accountId: 'location-account', categoryId: 'location-category', occurredAt,
+      amountMinor: 800, grossAmountMinor: 1000, deductions: [{ id: 'tax', name: '个税', amountMinor: 200 }],
+      payee: 'Fixture', note: '', location: '',
+    }, 'location-income')
+    expect(result.responseStatus).toBe(201)
+    expect(JSON.parse(result.responseBodyJson)).toMatchObject({ amountMinor: 800, deductions: [{ id: 'tax', name: '个税', amountMinor: 200 }] })
+    applyMigrations(db)
+    expect(checkDatabase(db)).toBe(87)
+    expect(db.pragma('foreign_key_check')).toEqual([])
+  })
+
+  it('refuses unexpected predecessor schema drift without advancing the version', () => {
+    const db = freshDb()
+    applyMigrations(db, 85)
+    db.exec('CREATE VIEW unrecognized_location_schema AS SELECT id FROM ledger_transactions')
+    expect(() => applyMigrations(db)).toThrow('Unrecognized Ledger location migration predecessor')
+    expect(db.prepare('SELECT version FROM schema_version').pluck().get()).toBe(85)
+    expect(db.prepare('PRAGMA table_info(ledger_transactions)').all()).toContainEqual(expect.objectContaining({ name: 'location' }))
   })
 })

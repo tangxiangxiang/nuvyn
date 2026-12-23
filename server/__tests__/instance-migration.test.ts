@@ -743,11 +743,11 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, 83, 84, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
+  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, 83, 84, 85, 86, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
     const suiteRoots: string[] = []
     let f: Awaited<ReturnType<typeof fixture>>
     beforeAll(async () => {
-      f = await fixture(suiteRoots, true, schemaVersion)
+      f = await fixture(suiteRoots, true, schemaVersion === 86 ? 85 : schemaVersion)
       const db = new Database(f.filename)
       try {
         db.prepare('INSERT INTO boards (id,title,created_at,updated_at) VALUES (?,?,?,?)').run('legacy-board','Legacy board',1,1)
@@ -801,6 +801,10 @@ describe('Instance Migration Phase 1A', () => {
           boards.createBoardWithScene('import-board', 'Imported board', 3, null, createCanonicalEmptyBoardScene())
           if (schemaVersion === 83) db.exec("UPDATE boards SET creation_source = 'native' WHERE id = 'native-board'; UPDATE boards SET creation_source = 'imported-scene' WHERE id = 'import-board'")
         }
+        if (schemaVersion === 86) db.transaction(() => {
+          db.exec(readFileSync(new URL('../migrations/0086_remove_ledger_transaction_location.sql', import.meta.url), 'utf8'))
+          db.exec('UPDATE schema_version SET version = 86')
+        })()
       } finally { db.close() }
       await writeFile(path.join(f.source.data, '.nuvyn-master-key'), Buffer.alloc(32, 7).toString('base64'))
       await exportPackage({ ...f, password, signal })
@@ -858,7 +862,9 @@ describe('Instance Migration Phase 1A', () => {
             ? JSON.stringify([{ id: 'tax', name: '个税', amountMinor: 100 }, { id: 'other', name: '社保', amountMinor: 320 }])
             : null)
           expect(db.prepare("SELECT category_id, amount_minor, location, note FROM ledger_transactions WHERE id='legacy-pay'").get())
-            .toEqual({ category_id: 'legacy-salary', amount_minor: 12345, location: '深圳', note: '原备注' })
+            .toEqual({ category_id: 'legacy-salary', amount_minor: 12345,
+              location: schemaVersion === 86 ? '' : '深圳',
+              note: schemaVersion === 86 ? '原备注\n交易地点：深圳' : '原备注' })
           expect(db.prepare("SELECT icon FROM ledger_categories WHERE id='legacy-salary'").pluck().get()).toBe('custom_salary')
           if (schemaVersion === 75) {
             expect(db.prepare("SELECT name FROM ledger_categories WHERE icon IN (?, ?, ?) AND is_default = 1 ORDER BY name")
