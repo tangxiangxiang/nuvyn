@@ -1,6 +1,6 @@
 import {
   isPrivateProjectReference, type ProjectAttachmentCandidate, type HomeProject, type HomeProjectScheduleCount,
-  type Project, type ProjectReference, type ProjectReferenceKey,
+  type Project, type ProjectReference, type ProjectReferenceKey, type ProjectPickerKind, type ProjectPickerFilters, type ProjectPickerPage,
 } from '../../../shared/projects'
 import { authFetch, diaryAuthFetch } from '../../lib/auth-session'
 
@@ -29,13 +29,31 @@ type ProjectFields = Omit<Project, 'id'>
 function location(id: string): string { return '/' + encodeURIComponent(id) }
 
 export const projectsApi = {
-  searchAttachments: (query: string, cursor: string | null, signal: AbortSignal) =>
-    request<{ results: ProjectReference[]; cursor: string | null }>('/attachment-search?' + new URLSearchParams({ q: query, ...(cursor ? { cursor } : {}) }), 'GET', undefined, signal),
+  candidates(projectId: string, kind: ProjectPickerKind, query: string, filters: ProjectPickerFilters, cursor: string | null, signal: AbortSignal) {
+    const params = new URLSearchParams({ q: query, ...(cursor ? { cursor } : {}) })
+    if (kind === 'attachment-file') {
+      params.set('project', projectId)
+      if (filters.attachmentType) params.set('type', filters.attachmentType)
+      return request<ProjectPickerPage>('/attachment-search?' + params, 'GET', undefined, signal)
+    }
+    if (kind === 'ledger') {
+      params.set('project', projectId)
+      if (filters.transactionType) params.set('type', filters.transactionType)
+      if (filters.from) params.set('from', filters.from)
+      if (filters.to) params.set('to', filters.to)
+      return request<ProjectPickerPage>('/ledger-search?' + params, 'GET', undefined, signal)
+    }
+    params.set('kind', kind)
+    if (filters.directory) params.set('directory', filters.directory)
+    if (filters.status) params.set('status', filters.status)
+    if (filters.from) params.set('from', filters.from)
+    if (filters.to) params.set('to', filters.to)
+    const diary = isPrivateProjectReference(kind)
+    return request<ProjectPickerPage>(location(projectId) + (diary ? '/diary-candidates?' : '/candidates?') + params, 'GET', undefined, signal, diary)
+  },
   linkAttachment: (id: string, candidate: ProjectAttachmentCandidate, signal: AbortSignal) =>
     request<void>(location(id) + '/attachments', 'POST', candidate, signal),
   attachmentUrl: (id: string, key: ProjectReferenceKey, preview = false) => '/api/projects' + location(id) + '/attachments/' + key.kind + '/' + encodeURIComponent(key.id) + (preview ? '/preview' : '/download'),
-  searchLedger: (query: string, cursor: string | null, signal: AbortSignal) =>
-    request<{ results: ProjectReference[]; cursor: string | null }>('/ledger-search?' + new URLSearchParams({ q: query, ...(cursor ? { cursor } : {}) }), 'GET', undefined, signal),
   home: (signal: AbortSignal, all = false) => request<{ projects: HomeProject[] }>('/home' + (all ? '?scope=all' : ''), 'GET', undefined, signal),
   homeSchedule: (signal: AbortSignal, all = false) => request<{ counts: HomeProjectScheduleCount[] }>('/home/diary' + (all ? '?scope=all' : ''), 'GET', undefined, signal, true),
   list: (signal?: AbortSignal) => request<{ projects: Project[] }>('', 'GET', undefined, signal),

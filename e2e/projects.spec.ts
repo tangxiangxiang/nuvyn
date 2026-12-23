@@ -42,12 +42,13 @@ test('Home projects create, edit, pin, search references and delete without dele
     const query = dialog.getByRole('textbox', { name: '搜索记录' })
     await query.fill(noteTitle)
     await dialog.getByRole('button', { name: noteTitle, exact: true }).click()
-    await expect(dialog.getByRole('button', { name: noteTitle, exact: true })).toHaveCount(0)
+    await expect(dialog.getByRole('button', { name: noteTitle, exact: true })).toHaveAttribute('aria-pressed', 'true')
     await dialog.getByRole('button', { name: '白板', exact: true }).click()
     await query.fill(boardTitle)
     await dialog.getByRole('button', { name: boardTitle, exact: true }).click()
-    await expect(dialog.getByRole('button', { name: boardTitle, exact: true })).toHaveCount(0)
-    await page.keyboard.press('Escape')
+    await expect(dialog.getByRole('button', { name: boardTitle, exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await dialog.getByRole('button', { name: '确认关联', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
     await expect(page.getByRole('region', { name: '笔记', exact: true }).getByRole('link', { name: noteTitle, exact: true })).toHaveAttribute('href', '/note/' + documentId)
     await expect(page.getByRole('region', { name: '白板', exact: true }).getByRole('link', { name: boardTitle, exact: true })).toHaveAttribute('href', '/board/' + board)
     await page.screenshot({ path: testInfo.outputPath('projects-desktop-light.png'), animations: 'disabled' })
@@ -211,9 +212,10 @@ test('Project Diary references vanish on lock and stale reads cannot repopulate 
       await dialog.getByRole('button', { name: kind!, exact: true }).click()
       await dialog.getByRole('textbox', { name: '搜索记录' }).fill(title!)
       await dialog.getByRole('button', { name: title!, exact: true }).click()
-      await expect(dialog.getByRole('button', { name: title!, exact: true })).toHaveCount(0)
+      await expect(dialog.getByRole('button', { name: title!, exact: true })).toHaveAttribute('aria-pressed', 'true')
     }
-    await page.keyboard.press('Escape')
+    await dialog.getByRole('button', { name: '确认关联', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
     const tabs = page.getByRole('navigation', { name: '项目分类' })
     await expect(tabs.getByRole('button')).toHaveText(['全部', /^\s*笔记\s*1\s*$/, /^\s*日程\s*2\s*$/, /^\s*财务\s*0\s*$/, /^\s*白板\s*2\s*$/, /^\s*附件\s*0\s*$/])
     const all = page.locator('.project-grid--all')
@@ -294,6 +296,22 @@ test('Project Diary references vanish on lock and stale reads cannot repopulate 
     await page.keyboard.press('Escape')
     await expect(page.locator('.project-main').getByRole('button', { name: new RegExp('^' + first) })).toHaveCount(0)
     await expect(page.locator('.project-main').getByRole('button', { name: new RegExp('^' + second) })).toBeVisible()
+
+    // A private candidate selected but not confirmed is also sensitive.
+    await page.getByRole('button', { name: '关联内容' }).click()
+    await dialog.getByRole('button', { name: '待办', exact: true }).click()
+    await dialog.getByRole('button', { name: first, exact: true }).click()
+    await expect(dialog.getByText('已选择 1 项', { exact: true })).toBeVisible()
+    const lockWhilePicking = await page.request.post('/api/diary/access/lock', { headers: { Origin: baseURL! } })
+    expect(lockWhilePicking.ok()).toBe(true)
+    // The next protected request detects the server-side lock and tears down
+    // the candidate list and uncommitted selections.
+    await dialog.getByRole('textbox', { name: '搜索记录' }).fill(first)
+    await expect(dialog.getByRole('button', { name: /^(待办|事件)$/ })).toHaveCount(0)
+    await expect(dialog.getByText('已选择 0 项', { exact: true })).toBeVisible()
+    await expect(dialog.getByRole('button', { name: first, exact: true })).toHaveCount(0)
+    await expect(dialog.getByRole('button', { name: '确认关联', exact: true })).toBeDisabled()
+    await dialog.getByRole('button', { name: '取消', exact: true }).click()
   } finally {
     release?.()
     await request.delete(project)
@@ -330,9 +348,9 @@ test('Projects links existing Ledger transactions without modifying their source
     await page.getByRole('button', { name: '关联财务', exact: true }).click()
     const picker = page.getByRole('dialog')
     await picker.getByRole('textbox', { name: '搜索记录' }).fill(title)
-    await picker.getByRole('button', { name: `关联内容: ${title}` }).click()
-    await expect(picker.getByRole('button', { name: `关联内容: ${title}` })).toHaveCount(0)
-    await page.keyboard.press('Escape')
+    await picker.getByRole('button', { name: title, exact: true }).click()
+    await picker.getByRole('button', { name: '确认关联', exact: true }).click()
+    await expect(picker).toHaveCount(0)
     const recent = page.getByRole('region', { name: '关联财务', exact: true })
     await expect(recent.getByText(title)).toBeVisible()
     await expect(recent.locator('.ledger-recent-amount')).toContainText('123.45')
@@ -380,8 +398,8 @@ test('Project attachments link and download the original PDF and preserve the so
     const dialog = page.getByRole('dialog')
     await dialog.getByRole('textbox',{name:'搜索记录'}).fill(name)
     await dialog.getByRole('button',{name,exact:true}).click()
-    await expect(dialog.getByRole('button',{name,exact:true})).toHaveCount(0)
-    await page.keyboard.press('Escape')
+    await dialog.getByRole('button',{name:'确认关联',exact:true}).click()
+    await expect(dialog).toHaveCount(0)
     await expect(page.getByRole('navigation',{name:'项目分类'}).getByRole('button',{name:/附件\s*1/})).toBeVisible()
     const secondary = await request.post('/api/projects',{data:{name:'共享资料',pinned:true}})
     expect(secondary.status()).toBe(201)
@@ -431,6 +449,225 @@ test('Project attachments link and download the original PDF and preserve the so
   }
 })
 
+
+test('Resource picker browses six modules, stages cross-type choices and retries partial failure', async ({ page, request, baseURL }, testInfo) => {
+  test.setTimeout(120_000)
+  const slug = randomUUID().slice(0, 8)
+  const root = process.env.NUVYN_DRAFT_E2E_VAULT
+  test.skip(!root || !path.resolve(root).startsWith(path.resolve(os.tmpdir()) + path.sep), 'Requires isolated E2E Vault')
+  const name = '资源选择验收 ' + slug
+  const noteTitle = 'picker-note-' + slug
+  const boardTitle = '架构白板 ' + slug
+  const todoTitle = '整理资料 ' + slug
+  const eventTitle = '设计评审 ' + slug
+  const ledgerTitle = '购买办公用品 ' + slug
+  const fileName = '项目资料-' + slug + '.pdf'
+  const file = path.join(root!, 'inbox', fileName)
+  const task = randomUUID(), event = randomUUID()
+  const date = Temporal.Now.plainDateISO('Asia/Shanghai').toString()
+  const password = 'e2e-diary-access-password-strong-123'
+  const existingMode = (await (await request.get('/api/diary/access/status')).json()).mode
+  const created: string[] = []
+  let projectId = '', boardId = '', txId = '', capability = ''
+  const headers = () => ({ Origin: baseURL!, [NUVYN_DIARY_ACCESS_CAPABILITY_HEADER]: capability })
+  try {
+    await writeFile(file, Buffer.from('%PDF-1.4\n% picker fixture\n%%EOF\n'), { flag: 'wx' })
+    expect((await request.post('/api/attachments/refresh')).ok()).toBe(true)
+    const { documentId } = await createDoc(request, 'inbox/' + noteTitle, '# Picker metadata', created)
+    const board = await request.post('/api/board', { data: { title: boardTitle, folderId: null } })
+    expect(board.status()).toBe(201)
+    boardId = (await board.json()).metadata.id
+    await ensureLedgerDashboardFixtures(request)
+    const { categoryId } = await ensurePeriodNavigationFixtures(request)
+    const account = (await getAccounts(request)).find(row => row.archivedAt === null)!
+    const tx = await request.post('/api/ledger/transactions', {
+      data: { type: 'expense', accountId: account.id, categoryId, amountMinor: 3200, occurredAt: Date.now() - 1000, payee: ledgerTitle, note: '' },
+      headers: { 'Idempotency-Key': randomUUID() },
+    })
+    expect(tx.status(), await tx.text()).toBe(201)
+    txId = (await tx.json()).id
+    await page.goto('/diary')
+    await setDiaryAccessLock(page, true, password)
+    await page.goto('/')
+    const [unlockResponse] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith('/api/diary/access/unlock')),
+      (async () => {
+        await page.getByRole('button', { name: '解锁日程', exact: true }).click()
+        const modal = page.locator('.diary-access-dialog')
+        await modal.locator('#diary-access-password').fill(password)
+        await page.getByTestId('diary-remember-device').click()
+        await modal.getByRole('button', { name: '解锁', exact: true }).click()
+      })(),
+    ])
+    capability = (await unlockResponse.json()).capability
+    expect((await request.put('/api/diary/life/tasks/' + task, { headers: headers(), data: {
+      title: todoTitle, description: '', startDate: null, dueDate: date, dueTime: null, expectedVersion: 0,
+    } })).status()).toBe(200)
+    expect((await request.put('/api/diary/life/events/' + event, { headers: headers(), data: {
+      title: eventTitle, description: '', emoji: '🎯', type: 'milestone', startDate: date, endDate: date,
+      recurrence: 'none', allDay: true, startTime: null, endTime: null, isPrimary: false, showCountdown: false, expectedVersion: 0,
+    } })).status()).toBe(200)
+    const project = await request.post('/api/projects', { data: { name, pinned: true } })
+    expect(project.status()).toBe(201)
+    projectId = (await project.json()).project.id
+    await page.goto('/')
+    const card = page.getByRole('link', { name, exact: true })
+    await card.click()
+    const detail = page.getByRole('dialog', { name: '项目详情', exact: true })
+    const picker = page.getByRole('dialog', { name: '关联内容', exact: true })
+    await detail.getByRole('button', { name: '关联笔记', exact: true }).click()
+    await expect(picker).toHaveCSS('width', '640px')
+    await expect(picker).toHaveCSS('height', '560px')
+    await expect(picker.getByRole('button', { name: '笔记', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    const confirm = picker.getByRole('button', { name: '确认关联', exact: true })
+    await expect(confirm).toBeDisabled()
+    const option = (title: string) => picker.getByRole('button', { name: title, exact: true })
+    // Default browsing should expose a real note before any search is entered.
+    await expect(option(noteTitle)).toBeVisible()
+    await option(noteTitle).click()
+    await expect(picker.getByText('已选择 1 项', { exact: true })).toBeVisible()
+    await picker.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(picker).toHaveCount(0)
+    expect((await (await request.get('/api/projects/' + projectId)).json()).references).toEqual([])
+
+    await detail.getByRole('button', { name: '关联笔记', exact: true }).click()
+    const original = await picker.boundingBox()
+    for (const [type, title, file] of [
+      ['笔记', noteTitle, 'note'], ['白板', boardTitle, 'board'],
+      ['待办', todoTitle, 'todo'], ['事件', eventTitle, 'event'],
+      ['财务', ledgerTitle, 'ledger'], ['附件', fileName, 'attachment'],
+    ] as const) {
+      await picker.getByRole('button', { name: type, exact: true }).click()
+      await expect(option(title)).toBeVisible()
+      await expect(picker).toHaveCSS('height', '560px')
+      expect(await picker.boundingBox()).toEqual(original)
+      await option(title).click()
+      await expect(option(title)).toHaveAttribute('aria-pressed', 'true')
+      await page.screenshot({ path: testInfo.outputPath('picker-' + file + '.png'), animations: 'disabled' })
+    }
+    await expect(picker.getByText('已选择 6 项', { exact: true })).toBeVisible()
+    expect((await (await request.get('/api/projects/' + projectId)).json()).references).toEqual([])
+    expect((await (await request.get('/api/projects/' + projectId + '/diary', { headers: headers() })).json()).references).toEqual([])
+    await picker.getByRole('button', { name: '笔记', exact: true }).click()
+    await picker.getByRole('textbox', { name: '搜索记录' }).fill('不存在的资源')
+    await expect(picker.getByText('未找到可添加的记录')).toBeVisible()
+    await expect(picker.getByText('已选择 6 项', { exact: true })).toBeVisible()
+
+    // Simulate a single transient link failure, without changing the real API semantics.
+    let failOnce = true
+    await page.route('**/api/projects/' + projectId + '/references/board/' + boardId, async route => {
+      if (route.request().method() === 'PUT' && failOnce) {
+        failOnce = false
+        await route.fulfill({ status: 503, contentType: 'application/json', body: '{}' })
+      } else await route.continue()
+    })
+    await confirm.click()
+    await expect(picker.getByRole('alert')).toContainText('部分关联未完成')
+    await expect(picker.getByText('已选择 1 项', { exact: true })).toBeVisible()
+    await confirm.click()
+    await expect(picker).toHaveCount(0)
+    await expect(detail.getByRole('link', { name: noteTitle, exact: true }).first()).toBeVisible()
+    const refs = (await (await request.get('/api/projects/' + projectId)).json()).references
+    expect(refs.map(row => row.id)).toEqual(expect.arrayContaining([documentId, boardId, txId]))
+    expect(refs).toHaveLength(4)
+    expect((await (await request.get('/api/projects/' + projectId + '/diary', { headers: headers() })).json()).references).toHaveLength(2)
+    await detail.getByRole('button', { name: '关闭项目', exact: true }).click()
+    await expect(card.locator('[title="白板: 1"]')).toBeVisible()
+    if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
+    await card.click()
+    await detail.getByRole('button', { name: '关联白板', exact: true }).click()
+    await expect(picker.getByRole('button', { name: '白板', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(option(boardTitle)).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath('picker-dark.png'), animations: 'disabled' })
+    await page.setViewportSize({ width: 1024, height: 800 })
+    await expect(picker).toHaveCSS('width', '640px')
+    await expect(picker).toHaveCSS('height', '560px')
+    await picker.getByRole('button', { name: '取消', exact: true }).click()
+  } finally {
+    if (projectId) await request.delete('/api/projects/' + projectId)
+    if (boardId) await deleteBoardIfExists(request, boardId)
+    await cleanupCreatedPaths(request, created)
+    await rm(file, { force: true })
+    if (capability) {
+      await request.delete('/api/diary/life/tasks/' + task, { headers: headers(), data: { expectedVersion: 1 } })
+      await request.delete('/api/diary/life/events/' + event, { headers: headers(), data: { expectedVersion: 1 } })
+    }
+    if (existingMode === 'standard') {
+      const result = await request.post('/api/diary/access/policy', { headers: { Origin: baseURL! }, data: { mode: 'standard', password } })
+      expect(result.status(), await result.text()).toBe(200)
+    }
+  }
+})
+
+test('Resource picker keeps selection across pages, filters and cancelled requests', async ({ page, request }) => {
+  test.setTimeout(90_000)
+  const slug = randomUUID().slice(0, 8)
+  const title = '分页选择 ' + slug
+  const boards: string[] = []
+  let projectId = ''
+  let release: (() => void) | undefined
+  try {
+    const project = await request.post('/api/projects', { data: { name: title, pinned: true } })
+    expect(project.status()).toBe(201)
+    projectId = (await project.json()).project.id
+    for (let n = 0; n < 24; n++) {
+      const board = await request.post('/api/board', { data: { title: slug + ' 白板 ' + n, folderId: null } })
+      expect(board.status()).toBe(201)
+      boards.push((await board.json()).metadata.id)
+    }
+    await page.goto('/')
+    await page.getByRole('link', { name: title, exact: true }).click()
+    await page.getByRole('dialog', { name: '项目详情', exact: true }).getByRole('button', { name: '关联白板', exact: true }).click()
+    const picker = page.getByRole('dialog', { name: '关联内容', exact: true })
+    const list = picker.locator('.picker-list')
+    const search = picker.getByRole('textbox', { name: '搜索记录' })
+    await search.fill(slug)
+    await expect(list.locator('.picker-row')).toHaveCount(20)
+    const first = await list.locator('.picker-target').first().getAttribute('aria-label')
+    await list.getByRole('checkbox', { name: first!, exact: true }).click()
+    await expect(picker.getByText('已选择 1 项', { exact: true })).toBeVisible()
+    const footer = picker.locator('.picker-footer')
+    const before = await footer.boundingBox()
+    await list.getByRole('button', { name: '更多结果' }).click()
+    await expect(list.locator('.picker-row')).toHaveCount(24)
+    await list.locator('.picker-target').last().click()
+    await expect(picker.getByText('已选择 2 项', { exact: true })).toBeVisible()
+    expect(await footer.boundingBox()).toEqual(before)
+    expect(await list.evaluate(el => el.scrollHeight > el.clientHeight && el.scrollTop > 0)).toBe(true)
+    await search.fill(first!)
+    await expect(list.locator('.picker-row')).toHaveCount(1)
+    await expect(list.locator('.picker-target')).toHaveAttribute('aria-pressed', 'true')
+    await expect(picker.getByText('已选择 2 项', { exact: true })).toBeVisible()
+
+    // Hold an authorized result from the old type, switch types and ensure
+    // the late response cannot repaint the current list.
+    let captured = false
+    const gate = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/projects/' + projectId + '/candidates?*', async route => {
+      if (new URL(route.request().url()).searchParams.get('kind') !== 'board') {
+        await route.continue()
+        return
+      }
+      const response = await route.fetch()
+      captured = true
+      await gate
+      await route.fulfill({ response }).catch(() => {})
+    })
+    await search.fill(slug)
+    await expect.poll(() => captured).toBe(true)
+    await picker.getByRole('button', { name: '笔记', exact: true }).click()
+    release?.()
+    await expect(picker.getByRole('button', { name: '笔记', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(list.getByRole('button', { name: first!, exact: true })).toHaveCount(0)
+    await expect(picker.getByText('已选择 2 项', { exact: true })).toBeVisible()
+    await picker.getByRole('button', { name: '取消', exact: true }).click()
+    expect((await (await request.get('/api/projects/' + projectId)).json()).references).toEqual([])
+  } finally {
+    release?.()
+    if (projectId) await request.delete('/api/projects/' + projectId)
+    for (const id of boards) await deleteBoardIfExists(request, id)
+  }
+})
 
 test('Home project compact board overview defers thumbnails to Board tab', async ({ page, request }, testInfo) => {
   test.setTimeout(75_000)
@@ -485,19 +722,18 @@ test('Home project compact board overview defers thumbnails to Board tab', async
     const rows = group.locator('.project-row')
     await expect(group.getByText('暂无关联内容')).toBeVisible()
     await expect(boardTab).toHaveText(/^\s*白板\s*0\s*$/)
-    await group.getByRole('button', { name: '关联白板', exact: true }).click()
     const picker = page.getByRole('dialog', { name: '关联内容', exact: true })
-    const query = picker.getByRole('textbox', { name: '搜索记录' })
     for (const [index, title] of titles.entries()) {
-      await query.fill(title.slice(0, 18))
+      await group.getByRole('button', { name: '关联白板', exact: true }).click()
+      await picker.getByRole('textbox', { name: '搜索记录' }).fill(title.slice(0, 18))
       const option = picker.getByRole('button', { name: title, exact: true })
       await option.click()
-      await expect(option).toHaveCount(0)
+      await expect(option).toHaveAttribute('aria-pressed', 'true')
+      await picker.getByRole('button', { name: '确认关联', exact: true }).click()
+      await expect(picker).toHaveCount(0)
       await expect(rows).toHaveCount(index + 1)
       await expect(boardTab.locator('.project-count')).toHaveText(String(index + 1))
     }
-    await page.keyboard.press('Escape')
-    await expect(picker).toHaveCount(0)
     const compact = group.locator('.project-row-source')
     await expect(compact).toHaveCount(2)
     await expect(group.locator('.project-board-image, .project-boards')).toHaveCount(0)
@@ -698,8 +934,7 @@ test('Home project dialog protects edits and navigates linked sources', async ({
     const picker=page.getByRole('dialog',{name:'关联内容',exact:true})
     await picker.getByRole('textbox',{name:'搜索记录'}).fill(noteTitle)
     await picker.getByRole('button',{name:noteTitle,exact:true}).click()
-    await expect(picker.getByRole('button',{name:noteTitle,exact:true})).toHaveCount(0)
-    await page.keyboard.press('Escape')
+    await picker.getByRole('button',{name:'确认关联',exact:true}).click()
     await expect(picker).toHaveCount(0)
     await projectDialog.getByRole('navigation',{name:'项目分类'}).getByRole('button',{name:/白板/}).click()
     await projectDialog.getByRole('button',{name:'解除关联: 弹框白板 0 '+slug}).focus()
@@ -754,7 +989,8 @@ test('Home project dialog uses icon actions with deletion confirmation', async (
     await page.screenshot({path:testInfo.outputPath('project-header-actions.png'),animations:'disabled'})
     await projectDialog.getByRole('region',{name:'笔记',exact:true}).getByRole('button',{name:'关联笔记',exact:true}).click()
     const picker=page.getByRole('dialog',{name:'关联内容',exact:true})
-    await expect(picker).toHaveCSS('width','480px')
+    await expect(picker).toHaveCSS('width','640px')
+    await expect(picker).toHaveCSS('height','560px')
     await expect(picker.getByRole('button',{name:'笔记',exact:true})).toHaveAttribute('aria-pressed','true')
     await page.keyboard.press('Escape')
     await expect(picker).toHaveCount(0)

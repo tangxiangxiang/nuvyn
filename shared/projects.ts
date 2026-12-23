@@ -48,3 +48,15 @@ export type ProjectReference = ProjectReferenceKey & {
   attachment?: ProjectAttachment
   attachmentCandidate?: ProjectAttachmentCandidate
 }
+
+export type ProjectPickerKind = 'note' | 'board' | 'todo' | 'event' | 'ledger' | 'attachment-file'
+export type ProjectPickerFilters = {
+  directory?: string
+  status?: 'open' | 'completed' | 'all'
+  from?: string
+  to?: string
+  transactionType?: 'all' | 'income' | 'expense' | 'transfer' | 'repayment' | 'withdrawal' | 'adjustment'
+  attachmentType?: 'image' | 'file' | 'pdf' | 'presentation'
+}
+export type ProjectPickerReference = ProjectReference & { directory?: string }
+export type ProjectPickerPage = { results: ProjectPickerReference[]; cursor: string | null; directories?: string[] }

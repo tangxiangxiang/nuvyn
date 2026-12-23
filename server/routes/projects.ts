@@ -8,7 +8,7 @@ import { bodyLimit } from 'hono/body-limit'
 import {
   HOME_PROJECT_LIMIT, PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX,
   isPrivateProjectReference, isProjectReferenceKind, isProjectResourceId, isProjectAttachmentKind,
-  type HomeProject, type HomeProjectScheduleCount, type Project, type ProjectReference, type ProjectReferenceKey,
+  type HomeProject, type HomeProjectScheduleCount, type Project, type ProjectReference, type ProjectReferenceKey, type ProjectPickerReference,
 } from '../../shared/projects.js'
 import { SqliteBoardRepository } from '../board/repository.js'
 import { withDiaryBodyOperation } from '../diaryAccess/guard.js'
@@ -24,6 +24,8 @@ import { downloadProjectAttachment, linkProjectAttachment, readProjectAttachment
 import { createLedgerRepository, ledgerActivityCalendar, readLedgerTransactionSummaries } from '../ledger/repository.js'
 import { createLedgerProjections } from '../ledger/projections.js'
 import { parseTransactionQuery } from '../ledger/validation.js'
+import { civilDate } from '../../shared/diaryLife.js'
+import { diaryToday, resolveDiaryTimeZone, DIARY_TIME_ZONE_HEADER } from '../diaryDate.js'
 import { localDateRange } from '../ledger/time.js'
 import { withLedgerErrors } from '../ledger/routes/shared.js'
 
@@ -214,13 +216,100 @@ routes.get('/home/diary', c => guardedPrivate(c, (db, owner, op) => {
   return c.json({ counts })
 }))
 
+function pickerOffset(value: string | undefined): number | null {
+  if (value === undefined) return 0
+  const offset = /^\d+$/.test(value) ? Number(value) : -1
+  return Number.isSafeInteger(offset) && offset >= 0 && offset <= 100_000 ? offset : null
+}
+function pickerQuery(c: Context<Env>) {
+  const query = c.req.query('q')?.trim() ?? ''
+  const offset = pickerOffset(c.req.query('cursor'))
+  const from = c.req.query('from') || undefined
+  const to = c.req.query('to') || undefined
+  if (query.length > 120 || offset === null || (from && !civilDate(from)) || (to && !civilDate(to)) || (from && to && from > to)) return null
+  return { query: query.toLocaleLowerCase(), offset, from, to }
+}
+function excludedKeys(db: Database, projectId: string, diary: boolean): Set<string> {
+  return new Set(linked(db, projectId, diary).map(key => key.kind + ':' + key.id))
+}
+
+// Metadata-only browsing for Note and Board; do not invoke full-text/scene search.
+routes.get('/:project/candidates', async c => {
+  const db = metadataDb()
+  const id = c.req.param('project')
+  if (!readProject(db, id)) return notFound(c)
+  const input = pickerQuery(c)
+  const kind = c.req.query('kind')
+  const directory = c.req.query('directory') || ''
+  if (!input || (kind !== 'note' && kind !== 'board') || directory.length > 1024) return c.json({ code: 'invalid-project-search' }, 400)
+  const excluded = excludedKeys(db, id, false)
+  const fence = pendingNoteImportFence(db)
+  const source = kind === 'note'
+    ? db.prepare(`SELECT id, title, path, updated_at AS updatedAt FROM documents
+      WHERE NOT EXISTS (SELECT 1 FROM project_references r WHERE r.project_id = ? AND r.kind = 'note' AND r.target_id = documents.id)
+        AND (? = '' OR substr(path, 1, length(?) + 1) = ? || '/')
+        AND (? = '' OR instr(lower(title), ?) > 0 OR instr(lower(id), ?) > 0)
+      ORDER BY updated_at DESC, id LIMIT 101 OFFSET ?`).all(id, directory, directory, directory, input.query, input.query, input.query, input.offset) as (NoteRow & { id: string })[]
+    : db.prepare(`SELECT id, title, updated_at AS updatedAt FROM boards WHERE deleted_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM project_references r WHERE r.project_id = ? AND r.kind = 'board' AND r.target_id = boards.id)
+        AND (? = '' OR instr(lower(title), ?) > 0 OR instr(lower(id), ?) > 0)
+      ORDER BY updated_at DESC, id LIMIT 101 OFFSET ?`).all(id, input.query, input.query, input.query, input.offset) as (NoteRow & { id: string })[]
+  const results: ProjectPickerReference[] = []
+  let consumed = 0
+  for (const row of source.slice(0, 100)) {
+    c.req.raw.signal.throwIfAborted()
+    consumed++
+    if (!isProjectResourceId(row.id) || excluded.has(kind + ':' + row.id)) continue
+    if (kind === 'note' && (!isIntegrityNotePath(row.path) || fence(row.path) || !await notePresent(row.path, c.req.raw.signal))) continue
+    const folder = kind === 'note' ? row.path.split('/').slice(0, -1).join('/') : undefined
+    results.push({ kind, id: row.id, title: row.title, updatedAt: row.updatedAt, ...(folder ? { directory: folder } : {}) })
+    if (results.length === 20) break
+  }
+  // Directory options contain only legal public Note metadata, never body text.
+  const directories = kind === 'note' && input.offset === 0 ? new Set<string>() : null
+  if (directories) for (const row of db.prepare('SELECT path FROM documents').iterate() as Iterable<{ path: string }>) {
+    if (!isIntegrityNotePath(row.path) || fence(row.path)) continue
+    const parts = row.path.split('/').slice(0, -1)
+    for (let i = 1; i <= parts.length; i++) directories.add(parts.slice(0, i).join('/'))
+  }
+  return c.json({ results, cursor: consumed < source.length ? String(input.offset + consumed) : null,
+    ...(directories ? { directories: [...directories].sort() } : {}) })
+})
+
+routes.get('/:project/diary-candidates', c => guardedPrivate(c, (db, owner, op) => {
+  const id = c.req.param('project')
+  if (!readProject(db, id)) return notFound(c)
+  const input = pickerQuery(c)
+  const kind = c.req.query('kind')
+  const status = c.req.query('status') ?? 'open'
+  const zone = resolveDiaryTimeZone(c.req.header(DIARY_TIME_ZONE_HEADER))
+  if (!input || !zone || (kind !== 'todo' && kind !== 'event') || (status !== 'open' && status !== 'completed' && status !== 'all')) {
+    return c.json({ code: 'invalid-project-search' }, 400)
+  }
+  const options = { ...input, today: diaryToday(zone), excluded: excludedKeys(db, id, true) }
+  return c.json(kind === 'todo' ? diaryTaskStore(db, owner, op).projectTasks({ ...options, status })
+    : diaryLifeStore(db, owner, op).projectEvents(options))
+}))
+
 routes.get('/attachment-search', async c => {
   const query = c.req.query('q')?.trim() ?? ''
   const raw = c.req.query('cursor') ?? '0'
   const offset = /^\d+$/.test(raw) ? Number(raw) : -1
   if (query.length > 120 || !Number.isSafeInteger(offset) || offset < 0 || offset > 100_000) return c.json({ code: 'invalid-project-search' }, 400)
+  const db = metadataDb()
+  const projectId = c.req.query('project')
+  const type = c.req.query('type')
+  if (projectId && !readProject(db, projectId)) return notFound(c)
+  if (type !== undefined && !['image', 'file', 'pdf', 'presentation'].includes(type)) return c.json({ code: 'invalid-project-search' }, 400)
   try {
-    return c.json(await searchProjectAttachments(metadataDb(), CONTENT_DIR, query, offset, c.req.raw.signal))
+    const page = await searchProjectAttachments(db, CONTENT_DIR, query, offset, c.req.raw.signal, type === 'image' ? 'image' : type ? 'file' : undefined)
+    const excluded = projectId ? excludedKeys(db, projectId, false) : new Set<string>()
+    return c.json({ ...page, results: page.results.filter(row => {
+      if (excluded.has(row.kind + ':' + row.id)) return false
+      if (type === 'pdf') return row.attachment?.mimeType === 'application/pdf'
+      if (type === 'presentation') return /powerpoint|presentationml/.test(row.attachment?.mimeType ?? '')
+      return true
+    }) })
   } catch (error) { return apiErrorResponse(c, error, { code: 'project-attachment-search-failed', message: 'Could not search attachments.' }) }
 })
 
@@ -256,17 +345,32 @@ routes.get('/ledger-search', c => withLedgerErrors(c, () => {
   const db = metadataDb()
   const raw = c.req.query('q')?.trim() ?? ''
   const cursor = c.req.query('cursor')
-  if (raw.length > 120) return c.json({ code: 'invalid-project-search' }, 400)
-  const query = parseTransactionQuery({ search: raw, ...(cursor ? { cursor } : {}), limit: '20' })
+  const projectId = c.req.query('project')
+  if (projectId && !readProject(db, projectId)) return notFound(c)
+  const from = c.req.query('from') || undefined
+  const to = c.req.query('to') || undefined
+  if (raw.length > 120 || (from && !civilDate(from)) || (to && !civilDate(to)) || (from && to && from > to)) return c.json({ code: 'invalid-project-search' }, 400)
   const settings = ledgerActivityCalendar(db, Date.now())
-  if (!settings || !raw) return c.json({ results: [], cursor: null })
+  if (!settings) return c.json({ results: [], cursor: null })
   const date = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? localDateRange(raw, settings.timezone) : null
-  const page = createLedgerProjections(createLedgerRepository(db)).listTransactions(date
-    ? { ...query, search: undefined, from: date.startMs, to: date.endMs }
-    : query, { includeSummary: false })
+  const startMs = from ? localDateRange(from, settings.timezone).startMs : date?.startMs
+  const endMs = to ? localDateRange(to, settings.timezone).endMs : date?.endMs
+  const type = c.req.query('type')
+  if (type && !['all', 'income', 'expense', 'transfer', 'repayment', 'withdrawal', 'adjustment'].includes(type)) return c.json({ code: 'invalid-project-search' }, 400)
+  const baseType = type === 'repayment' || type === 'withdrawal' ? 'transfer' : type === 'adjustment' ? 'all' : type
+  const query = parseTransactionQuery({ ...(!date ? { search: raw } : {}), ...(cursor ? { cursor } : {}), ...(baseType ? { type: baseType } : {}),
+    ...(startMs !== undefined ? { from: String(startMs) } : {}), ...(endMs !== undefined ? { to: String(endMs) } : {}), limit: '20' })
+  const page = createLedgerProjections(createLedgerRepository(db)).listTransactions(query, { includeSummary: false })
   const ids = page.transactions.map(row => row.id)
+  const excluded = projectId ? excludedKeys(db, projectId, false) : new Set<string>()
   const found = new Map(ledgerReferences(db, ids).map(row => [row.id, row]))
-  return c.json({ results: ids.flatMap(id => found.get(id) ?? []), cursor: page.page.nextCursor })
+  return c.json({ results: ids.flatMap(id => {
+    const row = found.get(id)
+    if (!row || excluded.has('ledger:' + id)) return []
+    if (type === 'transfer' || type === 'repayment' || type === 'withdrawal') return row.transaction?.transferKind === (type === 'transfer' ? 'general' : type) ? [row] : []
+    if (type === 'adjustment') return row.transaction?.type === 'adjustment' ? [row] : []
+    return [row]
+  }), cursor: page.page.nextCursor })
 }))
 
 routes.post('/', async c => {

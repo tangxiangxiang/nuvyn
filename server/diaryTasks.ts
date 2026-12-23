@@ -6,6 +6,7 @@ import { addDays, civilDate } from '../shared/diaryLife.js'
 import { parseTaskFields, parseTaskOccurrenceState, parseTaskSeriesFields, parseWritableTaskFields, type DiaryRecurringTaskOccurrence, type DiaryTask, type DiaryTaskItemPage, type DiaryTaskListItem, type DiaryTaskPage, type DiaryTaskSearchItem, type DiaryTaskSearchPage, type DiaryTaskSeries, type OneOffTaskFields, type TaskOccurrenceState, type TaskSeriesFields } from '../shared/diaryTasks.js'
 import { nextTaskRecurrenceDate, taskRecurrenceDates, taskRecurrenceOccursOn, taskSearchOccurrenceDate } from '../shared/diaryTaskRecurrence.js'
 import { isAfterTaskDeadline, taskDeadlineTimestamp } from '../shared/diaryTaskDeadline.js'
+import type { ProjectPickerReference } from '../shared/projects.js'
 import { DiaryConflict } from './diaryLife.js'
 import { diaryRecordSearchMatch, diarySearchSnippet, searchDiaryByPriority, type DiarySearchEntityKind } from './diarySearch.js'
 
@@ -776,6 +777,41 @@ export function diaryTaskStore(db: Database, owner: number, operation: DiaryBody
         operation.assertCurrent()
         yield { series: series(row), states: readStates(row.id) }
       }
+    },
+    /** Page the existing one-off and series rows together, never expand recurring instances. */
+    projectTasks(input: { query: string; offset: number; today: string; status: 'open' | 'completed' | 'all'; excluded: ReadonlySet<string> }) {
+      operation.assertCurrent()
+      const batch = db.prepare(`SELECT * FROM (
+        SELECT id, due_date, NULL AS start_date, NULL AS effective_from, NULL AS until_date,
+          encrypted_fields, version, created_at, updated_at, 'todo' AS kind FROM diary_tasks WHERE owner_user_id = ?
+        UNION ALL
+        SELECT id, effective_from AS due_date, start_date, effective_from, until_date,
+          encrypted_fields, version, created_at, updated_at, 'todo-series' AS kind FROM diary_task_series WHERE owner_user_id = ?
+      ) ORDER BY due_date IS NULL, due_date, kind, id LIMIT 101 OFFSET ?`)
+        .all(owner, owner, input.offset) as (TaskRow & TaskSeriesRow & { kind: 'todo' | 'todo-series' })[]
+      const results: ProjectPickerReference[] = []
+      let consumed = 0
+      for (const row of batch.slice(0, 100)) {
+        operation.assertCurrent()
+        consumed++
+        if (input.excluded.has(row.kind + ':' + row.id)) continue
+        let reference: ProjectPickerReference
+        if (row.kind === 'todo') {
+          const value = task(row)
+          reference = { kind: row.kind, id: row.id, title: value.title, date: value.dueDate, completed: value.completedAt !== null, updatedAt: value.updatedAt }
+        } else {
+          const value = series(row)
+          const occurrence = searchTargetForSeries(row, input.today, value)
+          reference = { kind: row.kind, id: row.id, title: value.title, date: occurrence?.dueDate ?? null,
+            completed: occurrence?.completedAt != null, updatedAt: value.updatedAt }
+        }
+        if (input.status === 'open' && reference.completed || input.status === 'completed' && !reference.completed) continue
+        if (input.query && ![reference.title, row.id].some(text => text.toLocaleLowerCase().includes(input.query))) continue
+        results.push(reference)
+        if (results.length === 20) break
+      }
+      operation.assertCurrent()
+      return { results, cursor: consumed < batch.length ? String(input.offset + consumed) : null }
     },
     listTasks(cursor?: string, completed?: boolean): DiaryTaskPage {
       return listPage({ type: 'list', ...(completed === undefined ? {} : { completed }) }, cursor)

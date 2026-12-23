@@ -51,6 +51,38 @@ afterEach(async () => {
 })
 
 describe('Minimal Projects', () => {
+  it('browses project candidates without content, omits linked/deleted records and paginates', async () => {
+    const boards = Array.from({ length: 24 }, (_, i) => ({ id: randomUUID(), title: 'Board ' + i }))
+    const insert = db.prepare('INSERT INTO boards(id,title,created_at,updated_at) VALUES(?,?,1,?)')
+    boards.forEach((row, index) => insert.run(row.id, row.title, index + 1))
+    expect((await call('PUT', ref('board', boards[0]!.id))).status).toBe(204)
+    db.prepare('UPDATE boards SET deleted_at=1 WHERE id=?').run(boards[1]!.id)
+    const read = async (query: string, capability?: string) => {
+      const response = await call('GET', project + '/candidates?' + query, undefined, capability)
+      expect(response.status, await response.clone().text()).toBe(200)
+      return response.json()
+    }
+    const first = await read('kind=board')
+    expect(first.results).toHaveLength(20)
+    expect(first.results[0].id).toBe(boards.at(-1)!.id)
+    const next = await read('kind=board&cursor=' + first.cursor)
+    expect(new Set([...first.results, ...next.results].map(row => row.id)).size).toBe(22)
+    expect(next.cursor).toBeNull()
+    expect([...first.results, ...next.results].some(row => row.id === boards[0]!.id || row.id === boards[1]!.id)).toBe(false)
+    expect(first.results[0]).not.toHaveProperty('thumbnailAssetId')
+    const note = randomUUID()
+    const stale = randomUUID()
+    await mkdir(path.join(vault, 'inbox/design'))
+    await writeFile(path.join(vault, 'inbox/design/alpha.md'), '# Private body not for picker')
+    saveDocumentMetadata(db, { id: note, title: 'Architecture', path: 'inbox/design/alpha' })
+    saveDocumentMetadata(db, { id: stale, title: 'Missing file', path: 'inbox/design/stale' })
+    const result = await read('kind=note&directory=inbox%2Fdesign')
+    expect(result.results).toEqual([{ kind: 'note', id: note, title: 'Architecture', directory: 'inbox/design', updatedAt: expect.any(Number) }])
+    expect(result.directories).toContain('inbox/design')
+    expect(JSON.stringify(result)).not.toContain('Private body')
+    expect((await read('kind=note&q=arch')).results[0].id).toBe(note)
+  })
+
   it('returns only the first three pinned projects and counts only live public targets', async () => {
     db.prepare('UPDATE projects SET pinned=1, updated_at=10 WHERE id=?').run(id)
     const insert = db.prepare('INSERT INTO projects VALUES (?,?,?,?,?,?)')
@@ -336,6 +368,11 @@ describe('Minimal Projects', () => {
       expect(response.status, await response.clone().text()).toBe(200)
       return response.json()
     }
+    const browse = await call('GET', '/api/projects/ledger-search?' + new URLSearchParams({ project: id, from: '2026-12-23', to: '2026-12-23', type: 'expense' }))
+    expect(browse.status, await browse.clone().text()).toBe(200)
+    const firstBrowse = await browse.json()
+    expect(firstBrowse.results.length).toBeGreaterThan(0)
+    expect(firstBrowse.results.every(row => row.id !== original.id && row.transaction.type === 'expense')).toBe(true)
     const first = await search('Project supplier')
     const next = await search('Project supplier', first.cursor)
     expect(first.results).toHaveLength(20)
@@ -346,6 +383,8 @@ describe('Minimal Projects', () => {
     expect((await search('2026-12-23')).results).toHaveLength(20)
     expect((await search('2026-12-22')).results).toEqual([])
     expect((await search('Project repayment')).results.map(row => row.id)).toEqual([parent.id])
+    expect((await (await call('GET', '/api/projects/ledger-search?type=repayment')).json()).results.map(row => row.id)).toEqual([parent.id])
+    expect((await (await call('GET', '/api/projects/ledger-search?type=transfer')).json()).results).toEqual([])
     expect((await app.fetch(jsonRequest('/api/projects/ledger-search?q=Project', { method: 'GET' }))).status).toBe(401)
 
     await call('PATCH', project, { name: 'Trip', pinned: true })
@@ -455,9 +494,17 @@ describe('Minimal Projects', () => {
       title: 'Private series', description: '', dueTime: null,
       recurrence: { frequency: 'daily', interval: 1, startDate: date, untilDate: null }, expectedVersion: 0,
     }, capability)).status).toBe(200)
+    const candidateRoute = project + '/diary-candidates?kind='
+    const before = await call('GET', candidateRoute + 'todo', undefined, capability)
+    expect(before.status, await before.clone().text()).toBe(200)
+    expect((await before.json()).results.map(row => row.id)).toEqual(expect.arrayContaining([task, series]))
+    const events = await call('GET', candidateRoute + 'event&from=' + date + '&to=' + date, undefined, capability)
+    expect((await events.json()).results).toEqual([expect.objectContaining({ kind: 'event', id: event, date })])
+    expect((await call('GET', candidateRoute + 'todo')).status).toBe(423)
     for (const [kind, target] of [['event', event], ['todo', task], ['todo-series', series]]) {
       expect((await call('PUT', ref(kind!, target!), undefined, capability)).status).toBe(204)
     }
+    expect((await (await call('GET', candidateRoute + 'todo&status=all', undefined, capability)).json()).results).toEqual([])
     expect((await call('PATCH', project, { name: 'Trip', pinned: true })).status).toBe(200)
     expect((await call('POST', '/api/diary/life/tasks/' + task + '/complete', { expectedVersion: 1 }, capability)).status).toBe(200)
     expect((await call('POST', '/api/diary/life/task-series/' + series + '/occurrences/' + date + '/complete', { expectedVersion: 0 }, capability)).status).toBe(200)

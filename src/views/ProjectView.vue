@@ -8,7 +8,7 @@ import {
 import { RouterLink, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import {
   PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX, isPrivateProjectReference, isProjectAttachmentKind,
-  type Project, type ProjectReference,
+  type Project, type ProjectReference, type ProjectPickerKind,
 } from '../../shared/projects'
 import { DiaryAccessContextKey } from '../composables/diary/diaryAccessContext'
 import { subscribeDiaryTeardown } from '../composables/diary/useDiaryAccessSession'
@@ -22,7 +22,7 @@ import { boardAssetUrl } from '../features/board/api'
 import { ProjectApiError, projectsApi } from '../features/projects/api'
 import { todoStatusEmojiSource } from '../features/diary/deadlineReminderAssets'
 import LedgerRecentTransactionRow from '../components/ledger/LedgerRecentTransactionRow.vue'
-import { createProjectSearch, type ProjectPickerKind } from '../features/projects/search'
+import ProjectResourcePicker from '../features/projects/ProjectResourcePicker.vue'
 
 // The route page remains the deep-link entry point. Home supplies an explicit
 // identity to render this same workspace inside its modal without navigation.
@@ -39,7 +39,6 @@ const route = useRoute()
 const router = useRouter()
 const diary = inject(DiaryAccessContextKey)
 const unlocked = computed(() => diary?.session.isUnlocked.value === true)
-const diaryLocked = computed(() => diary?.session.statusResolved.value && diary.session.state.value === 'LOCKED')
 const epoch = () => diary?.session.epoch.value
 const id = computed(() => props.projectId ?? (typeof route.params.projectId === 'string' ? route.params.projectId : null))
 const project = shallowRef<Project | null>(null)
@@ -65,15 +64,7 @@ const confirmationOpen = ref(false)
 let pendingConfirm: CancellableConfirm | undefined
 const busy = ref(false)
 const picker = ref(false)
-const kind = ref<ProjectPickerKind>('note')
-const query = ref('')
-const candidates = shallowRef<ProjectReference[]>([])
-const cursor = ref<string | null>(null)
-const searching = ref(false)
-const searchFailed = ref(false)
-let searchRequest: AbortController | undefined
-let searchTimer: ReturnType<typeof setTimeout> | undefined
-const runSearch = createProjectSearch()
+const pickerKind = ref<ProjectPickerKind>('note')
 const key = (row: ProjectReference) => row.kind + ':' + row.id
 const groupOrder = ['todo', 'note', 'event', 'ledger', 'board', 'attachment-file'] as const
 const modules = [
@@ -162,9 +153,6 @@ function openRecent(row: ProjectReference) {
   else if (isPrivateProjectReference(row.kind)) void openDiary(row)
 }
 const linked = computed(() => new Set(rows.value.map(key)))
-const shownCandidates = computed(() => isPrivateProjectReference(kind.value) && !unlocked.value
-  ? [] : candidates.value.filter(row => !linked.value.has(key(row))))
-const pickerKinds = computed(() => groupOrder.filter(value => unlocked.value || !isPrivateProjectReference(value)))
 
 function openEdit(existing?: Project) {
   editing.value = !!existing
@@ -250,28 +238,12 @@ async function loadPrivate() {
   }
 }
 
-function resetSearch() {
-  if (searchTimer !== undefined) clearTimeout(searchTimer)
-  searchTimer = undefined
-  searchRequest?.abort()
-  searchRequest = undefined
-  candidates.value = []
-  cursor.value = null
-  searching.value = false
-  searchFailed.value = false
-}
 function clearPrivate() {
   privateRead?.abort()
   privateRead = undefined
   privateMutation?.abort()
   privateMutation = undefined
   diaryRows.value = []
-  if (isPrivateProjectReference(kind.value)) {
-    resetSearch()
-    query.value = ''
-    kind.value = 'note'
-    picker.value = false
-  }
 }
 const stopTeardown = subscribeDiaryTeardown(clearPrivate)
 watch([unlocked, epoch], ([allowed]) => {
@@ -306,7 +278,6 @@ onBeforeUnmount(() => {
   read?.abort()
   mutation?.abort()
   clearPrivate()
-  resetSearch()
   stopTeardown()
 })
 
@@ -378,67 +349,28 @@ async function deleteProject() {
     }
   })
 }
-function editReference(row: ProjectReference, add: boolean) {
+function unlinkReference(row: ProjectReference) {
   const projectId = id.value
   if (!projectId) return
   const privateAction = isPrivateProjectReference(row.kind)
   void mutate(async signal => {
-    if (add && row.attachmentCandidate) await projectsApi.linkAttachment(projectId, row.attachmentCandidate, signal)
-    else await projectsApi.reference(projectId, row, add, signal)
+    await projectsApi.reference(projectId, row, false, signal)
     if (!signal.aborted) {
       emit('changed')
       if (privateAction) await loadPrivate()
       else await load()
-      if (add && row.attachmentCandidate && picker.value) await search()
     }
   }, privateAction)
 }
 
-async function search(append = false) {
-  const input = query.value.trim()
-  const type = kind.value
-  if (!picker.value || (!input && type !== 'attachment-file') || (isPrivateProjectReference(type) && !unlocked.value)) return
-  const active = new AbortController()
-  const generation = epoch()
-  searchRequest?.abort()
-  searchRequest = active
-  searching.value = true
-  searchFailed.value = false
-  try {
-    const result = await runSearch(type, input, append ? cursor.value : null, active.signal)
-    if (active.signal.aborted || !picker.value || (isPrivateProjectReference(type) && (!unlocked.value || generation !== epoch()))) return
-    const next = new Map((append ? candidates.value : []).map(item => [key(item), item]))
-    for (const item of result.results) next.set(key(item), item)
-    candidates.value = [...next.values()]
-    cursor.value = result.cursor
-  } catch {
-    if (!active.signal.aborted) searchFailed.value = true
-  } finally {
-    if (searchRequest === active) searching.value = false
-  }
-}
-
-watch([picker, kind, query], () => {
-  resetSearch()
-  if (picker.value && (query.value.trim() || kind.value === 'attachment-file')) {
-    searchTimer = setTimeout(() => { void search() }, 200)
-  }
-}, { flush: 'sync' })
-
-async function unlockForPicker() {
-  const identity = id.value
-  // The shared Diary dialog owns focus. Do not leave the picker (and its
-  // modal focus trap) mounted above it while the owner enters a password.
-  picker.value = false
-  await nextTick()
-  if (await diary?.requestAccess()) {
-    if (!disposed && id.value === identity) showPicker()
-  }
+function pickerChanged(publicChanged: boolean, privateChanged: boolean) {
+  emit('changed')
+  if (publicChanged) void load()
+  else if (privateChanged) void loadPrivate()
 }
 
 function showPicker(choice: ProjectPickerKind = 'note') {
-  query.value = ''
-  kind.value = unlocked.value || !isPrivateProjectReference(choice) ? choice : 'note'
+  pickerKind.value = choice
   picker.value = true
 }
 
@@ -595,7 +527,7 @@ function sourceLocation(row: ProjectReference) {
                   <span class="project-row-title">{{ row.title }}</span>
                 </RouterLink>
                 <NButton size="tiny" quaternary class="project-unlink" :disabled="busy"
-                  :aria-label="`${t('projects.unlink')}: ${row.title}`" @click="editReference(row, false)">
+                  :aria-label="`${t('projects.unlink')}: ${row.title}`" @click="unlinkReference(row)">
                   <NIcon :component="X" :size="15" aria-hidden="true" />
                 </NButton>
               </li>
@@ -685,27 +617,8 @@ function sourceLocation(row: ProjectReference) {
     <NModal :show="!!preview" preset="card" :style="projectDialogStyle" :title="preview?.title" :aria-label="preview?.title" @update:show="value => { if (!value) closePreview() }">
       <img v-if="preview" :src="preview.url" :alt="preview.title" class="project-preview-image" />
     </NModal>
-    <NModal v-model:show="picker" preset="card" :style="projectDialogStyle" :title="t('projects.add')" :aria-label="t('projects.add')">
-      <div class="project-picker-kinds">
-        <NButton v-for="choice in pickerKinds" :key="choice" size="small" :secondary="kind === choice" :quaternary="kind !== choice"
-          :aria-pressed="kind === choice" @click="kind = choice; query = ''">{{ t(`projects.${choice}`) }}</NButton>
-        <NButton v-if="diaryLocked" size="small" text @click="unlockForPicker">{{ t('home.unlock_diary') }}</NButton>
-      </div>
-      <NInput v-model:value="query" :maxlength="120" :placeholder="t(kind === 'ledger' ? 'projects.ledger_search' : kind === 'attachment-file' ? 'projects.attachment_search' : 'projects.search')" :input-props="{ 'aria-label': t('projects.search') }" />
-      <p v-if="searchFailed || failed" role="status">{{ t('projects.failed') }}</p>
-      <p v-else-if="(query.trim() || kind === 'attachment-file') && !searching && !shownCandidates.length && !cursor" class="project-muted">{{ t('projects.no_results') }}</p>
-      <ul v-if="shownCandidates.length" class="project-picker-results">
-        <li v-for="row in shownCandidates" :key="key(row)">
-          <LedgerRecentTransactionRow v-if="row.transaction" :transaction="row.transaction" :locale="ledgerLocale"
-            :aria-disabled="busy" :aria-label="`${t('projects.add')}: ${row.title}`" @activate="editReference(row, true)" />
-          <NButton v-else text :disabled="busy" @click="editReference(row, true)">
-            <template v-if="todoEmoji(row)" #icon><img :src="todoEmoji(row)" alt="" width="16" height="16"></template>
-            {{ row.title }}
-          </NButton>
-        </li>
-      </ul>
-      <NButton v-if="cursor" text size="small" :loading="searching" @click="search(true)">{{ t('projects.more') }}</NButton>
-    </NModal>
+    <ProjectResourcePicker v-if="picker && id" :project-id="id" :initial-kind="pickerKind" :linked="linked"
+      @close="picker = false" @changed="pickerChanged" />
   </article>
 </template>
 
@@ -774,7 +687,7 @@ function sourceLocation(row: ProjectReference) {
 .project-count, .project-muted, .project-row time { color: var(--text-muted); }
 .project-action-end { margin-inline-start: auto; min-width: 26px; min-height: 26px; }
 .project-empty { font-size: .88rem; margin: 9px 0 2px; }
-.project-rows, .project-list, .project-picker-results { padding: 0; margin: 0; list-style: none; }
+.project-rows, .project-list { padding: 0; margin: 0; list-style: none; }
 .project-row { position: relative; min-width: 0; display: flex; align-items: stretch; border-bottom: 1px solid var(--border); }
 .project-row:last-child { border-bottom: 0; }
 .project-target, .project-list a, .project-board { color: var(--text); background: none; border: 0; font: inherit; text-decoration: none; text-align: start; }
@@ -807,7 +720,6 @@ function sourceLocation(row: ProjectReference) {
 .project-overview dd { grid-row: 2; max-width: 100%; overflow: hidden; text-overflow: ellipsis; margin: 0; color: var(--text-h); font-weight: 700; font-size: 1.1rem; }
 .project-footer { margin-top: 10px; display: flex; justify-content: end; gap: 5px; }
 .project-list li { border-top: 1px solid var(--border); padding: 10px 0; }
-.project-picker-kinds { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 @media (max-width: 850px) {
   .project-grid--all { grid-template-columns: minmax(0, 61fr) minmax(0, 39fr); gap: 10px; }
   .project-panel { padding-inline: 10px; }
@@ -816,7 +728,4 @@ function sourceLocation(row: ProjectReference) {
 .project-form { display: grid; gap: 12px; }
 .project-form label { display: grid; gap: 4px; }
 .project-form-actions { display: flex; justify-content: end; gap: 8px; }
-.project-picker-results { padding: 8px 0; max-height: min(48vh, 360px); overflow-y: auto; scrollbar-width: none; }
-.project-picker-results li { padding: 5px 0; }
-.project-picker-results :deep(.n-button__content) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
 </style>

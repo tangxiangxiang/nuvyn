@@ -4,6 +4,7 @@ import { civilDate, displayEventTitle, nextOccurrence, occursOn, parseDay, parse
 import { formatLunarRule } from '../shared/lunarCalendar.js'
 import { isDiaryAttachmentMimeType, MAX_DIARY_DAY_ATTACHMENTS } from '../shared/diaryAttachments.js'
 import { DiaryAttachmentError, listDiaryDayAttachments } from './diaryAttachments/service.js'
+import type { ProjectPickerReference } from '../shared/projects.js'
 import { diaryRecordSearchMatch, diarySearchSnippet, searchDiaryByPriority } from './diarySearch.js'
 
 export class DiaryConflict extends Error {}
@@ -200,6 +201,31 @@ export function diaryLifeStore(db: Database, owner: number, operation: DiaryBody
         ORDER BY id LIMIT 201 OFFSET ?`)
         .all(owner, end, start, start, end, offset) as Row[]
       return { items: rows.slice(0, 200).map(event), next: rows.length > 200 ? offset + 200 : null }
+    },
+    /** Candidate browsing stays inside the Diary access operation; return metadata only. */
+    projectEvents(input: { query: string; offset: number; today: string; from?: string; to?: string; excluded: ReadonlySet<string> }) {
+      operation.assertCurrent()
+      const pageSize = 20
+      const batch = db.prepare(`SELECT * FROM diary_events WHERE owner_user_id = ?
+        ORDER BY ABS(julianday(start_date) - julianday(?)), start_date DESC, id LIMIT 101 OFFSET ?`)
+        .all(owner, input.today, input.offset) as Row[]
+      const results: ProjectPickerReference[] = []
+      let consumed = 0
+      for (const row of batch.slice(0, 100)) {
+        operation.assertCurrent()
+        consumed++
+        if (input.excluded.has('event:' + row.id)) continue
+        const value = event(row)
+        const anchor = input.from ?? (input.to && input.to < input.today ? value.startDate : input.today)
+        const date = eventSearchTargetDate(value, anchor)
+        if ((input.from && (!date || date < input.from)) || (input.to && (!date || date > input.to))) continue
+        const title = displayEventTitle(value, date)
+        if (input.query && ![title, value.title, value.id].some(text => text.toLocaleLowerCase().includes(input.query))) continue
+        results.push({ kind: 'event', id: row.id, title, date, emoji: value.emoji, updatedAt: value.updatedAt })
+        if (results.length === pageSize) break
+      }
+      operation.assertCurrent()
+      return { results, cursor: consumed < batch.length ? String(input.offset + consumed) : null }
     },
     allEvents(offset = 0) {
       const rows = db.prepare(`SELECT * FROM diary_events WHERE owner_user_id = ?

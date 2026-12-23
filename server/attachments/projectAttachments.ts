@@ -80,8 +80,8 @@ async function candidate(db: Database, root: string, item: ManagedAttachment): P
   return { ...info(key, path.posix.basename(resource.path), mime, stat.byte_size, 'vault-file'), attachmentCandidate: { resource, generation } }
 }
 
-export async function searchProjectAttachments(db: Database, root: string, query: string, offset: number, signal: AbortSignal) {
-  const page = await listPublicAttachmentCatalog({ search: query, offset, limit: 20 })
+export async function searchProjectAttachments(db: Database, root: string, query: string, offset: number, signal: AbortSignal, type?: 'image' | 'file') {
+  const page = await listPublicAttachmentCatalog({ search: query, offset, limit: 20, sort: 'created', type })
   signal.throwIfAborted()
   const results = (await Promise.all(page.items.map(item => candidate(db, root, item)))).filter(row => row !== null)
   signal.throwIfAborted()
