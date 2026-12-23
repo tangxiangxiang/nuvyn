@@ -575,9 +575,9 @@ export function createLedgerService(
     if (!transactionAccounts(transaction).some((account) => account.archivedAt !== null)) return
     if (rawRecord === null) archivedAccount()
 
-    const allowed = transaction.type !== 'adjustment'
-      ? new Set(['expectedVersion', 'location', 'note', 'payee'])
-      : new Set(['expectedVersion', 'location', 'note'])
+    const allowed = new Set(['expectedVersion', 'note'])
+    if (transaction.type !== 'adjustment') allowed.add('payee')
+    if (transaction.type === 'expense' || transaction.type === 'adjustment') allowed.add('location')
     if (Object.keys(rawRecord).some((key) => !allowed.has(key))) archivedAccount()
   }
 

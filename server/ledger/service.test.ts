@@ -663,6 +663,86 @@ describe('Ledger Transaction and Adjustment service lifecycle', () => {
     expect(service.getAccount(account.id).currentBalanceMinor).toBe(expected)
   })
 
+  it('enforces the archived transaction field whitelist by type without changing financial history', () => {
+    const { service, database: { db } } = freshService()
+    initialize(service)
+    const account = createAccount(service, 'whitelist-income-expense')
+    const from = createAccount(service, 'whitelist-from', { name: 'From', openingBalanceMinor: 100 })
+    const to = createAccount(service, 'whitelist-to', { name: 'To', openingBalanceMinor: -100 })
+    const adjustmentAccount = createAccount(service, 'whitelist-adjustment', { name: 'Adjusted', openingBalanceMinor: 100 })
+    const incomeCategory = service.listCategories('income', false)[0]!
+    const expenseCategory = service.listCategories('expense', false)[0]!
+    const deductions = [{ id: 'tax', name: '个税', amountMinor: 20 }]
+    const income = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'income', accountId: account.id, categoryId: incomeCategory.id,
+      amountMinor: 100, grossAmountMinor: 120, deductions, location: '原收入地点',
+    }), 'whitelist-income'))
+    const expense = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'expense', accountId: account.id, categoryId: expenseCategory.id, amountMinor: 100, location: '原支出地点',
+    }), 'whitelist-expense'))
+    const transfer = transactionFromResult(service.createTransaction(transactionRequest({
+      type: 'transfer', fromAccountId: from.id, toAccountId: to.id, amountMinor: 100, location: '原转账地点',
+    }), 'whitelist-transfer'))
+    const adjustmentResult = service.adjustAccount(adjustmentAccount.id, {
+      targetBalanceMinor: 0, expectedCalculatedBalanceMinor: 100, occurredAt: TEST_NOW, note: '原调整备注',
+    }, 'whitelist-adjust')
+    const adjustment = JSON.parse(adjustmentResult.responseBodyJson).adjustment as { id: string; version: number }
+
+    // Existing active-account patch semantics are unchanged, including historical locations.
+    const activeIncome = service.patchTransaction(income.id, { expectedVersion: income.version, location: '历史收入地点' })
+    const activeTransfer = service.patchTransaction(transfer.id, { expectedVersion: transfer.version, location: '历史转账地点' })
+    expect(activeIncome).toMatchObject({ location: '历史收入地点', deductions })
+    expect(activeTransfer).toMatchObject({ location: '历史转账地点' })
+    for (const entry of [account, from, to, adjustmentAccount]) {
+      const current = service.getAccount(entry.id)
+      expect(current.currentBalanceMinor).toBe(0)
+      service.archiveAccount(entry.id, { expectedVersion: current.version })
+    }
+
+    const snapshot = () => ({
+      rows: db.prepare('SELECT * FROM ledger_transactions ORDER BY id').all(),
+      changes: db.prepare('SELECT * FROM ledger_ai_changes ORDER BY revision').all(),
+      balances: [account, from, to, adjustmentAccount].map(row => service.getAccount(row.id).currentBalanceMinor),
+    })
+    function reject(id: string, fields: Record<string, unknown>) {
+      const before = snapshot()
+      const beforeTransaction = service.getTransaction(id)
+      expectLedgerError(() => service.patchTransaction(id, { expectedVersion: beforeTransaction.version, ...fields }), 'ledger-archived-account')
+      expect(snapshot()).toEqual(before)
+      expect(service.getTransaction(id)).toEqual(beforeTransaction)
+    }
+    function edit(id: string, fields: Record<string, unknown>) {
+      const current = service.getTransaction(id)
+      const balances = snapshot().balances
+      const result = service.patchTransaction(id, { expectedVersion: current.version, ...fields })
+      expect(result).toMatchObject({ ...fields, version: current.version + 1 })
+      expect(snapshot().balances).toEqual(balances)
+      expect(result.amountMinor).toBe(current.amountMinor)
+      return result
+    }
+    edit(income.id, { payee: '收入对象' })
+    expect(edit(income.id, { note: '收入备注' })).toMatchObject({ location: '历史收入地点', deductions })
+    reject(income.id, { location: '禁止修改' })
+    reject(income.id, { amountMinor: 1 })
+    reject(income.id, { grossAmountMinor: 100, deductions: [] })
+    edit(expense.id, { location: '新支出地点' })
+    edit(expense.id, { payee: '支出对象' })
+    edit(expense.id, { note: '支出备注' })
+    reject(expense.id, { amountMinor: 1 })
+    edit(transfer.id, { payee: '转账对象' })
+    expect(edit(transfer.id, { note: '转账备注' })).toMatchObject({ location: '历史转账地点', fromAccountId: from.id, toAccountId: to.id })
+    reject(transfer.id, { location: '禁止修改' })
+    reject(transfer.id, { amountMinor: 1 })
+    reject(transfer.id, { toAccountId: account.id })
+    reject(transfer.id, { fromAccountId: account.id })
+    edit(adjustment.id, { note: '调整备注' })
+    edit(adjustment.id, { location: '调整地点' })
+    reject(adjustment.id, { adjustmentTargetBalanceMinor: 1 })
+    reject(adjustment.id, { amountMinor: 1 })
+    reject(adjustment.id, { payee: '禁止修改' })
+    expect(snapshot().balances).toEqual([0, 0, 0, 0])
+  })
+
   it.each([
     { fromNature: 'asset' as const, toNature: 'asset' as const },
     { fromNature: 'asset' as const, toNature: 'liability' as const },
