@@ -3,8 +3,8 @@ import { TextDecoder } from 'node:util'
 import { NOTE_IMAGE_UPLOAD_MAX_BYTES, NOTE_SVG_MAX_BYTES } from '../shared/noteImageProtocol.js'
 import { CONTENT_DIR, readSafeRelativeFile, SafePathResourceLimitError } from './paths.js'
 import { NoteSvgValidationError, sanitizeNoteSvg } from './noteSvg.js'
-import { AttachmentTrash } from './attachments/trash.js'
 import { managedNoteImage } from './attachments/managedNoteImage.js'
+import { AttachmentTrash } from './attachments/trash.js'
 import { getDb } from './db.js'
 
 import {
@@ -102,7 +102,8 @@ export async function readMarkdownResource(
   pathInput: unknown,
   signal?: AbortSignal,
   root = CONTENT_DIR,
-  readTrashedImage = (path: string) => new AttachmentTrash(getDb(), root).read(path),
+  readTrashedImage = (path: string) => root === CONTENT_DIR || managedNoteImage(path)
+    ? new AttachmentTrash(getDb(), root).read(path) : Promise.resolve(null),
   options?: { exactBytes: true },
 ): Promise<MarkdownResourceReadResult> {
   if (signal?.aborted) throw new MarkdownResourceError('resource-aborted', 499)
@@ -123,10 +124,10 @@ export async function readMarkdownResource(
     } catch (error) {
       // A removed active image directory must not break retained historical
       // bytes. Only absence permits fallback; unsafe/symlink paths still fail.
-      if (kind !== 'image' || !managedNoteImage(resourcePath) || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      if (kind !== 'image' || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       value = null
     }
-    if (kind === 'image' && managedNoteImage(resourcePath)) {
+    if (kind === 'image') {
       // A live trash record also detects an incumbent replacement; never serve
       // unrelated bytes at a recycled image's historical logical identity.
       const recovered = await readTrashedImage(resourcePath)

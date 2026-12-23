@@ -28,6 +28,7 @@ import {
   authenticatedRequest,
   closeAuthTestContext,
   createAuthenticatedTestContext,
+  withAuthCookie,
   type AuthenticatedTestContext,
 } from './helpers/auth.js'
 
@@ -77,6 +78,24 @@ describe('Attachment Manager API', () => {
     expect(response.status, await response.clone().text()).toBe(200)
     return response.json()
   }
+
+  it('invalidates a warm attachment catalog when a Board asset is uploaded or removed', async () => {
+    const data = vi.spyOn(database, 'getDataDir').mockReturnValue(path.join(root, 'data'))
+    try {
+      const id = randomUUID()
+      const catalog = () => app.fetch(authenticatedRequest(auth, '/api/attachments?search=' + id)).then(r => r.json())
+      expect(await catalog()).toMatchObject({ total: 0 })
+      const url = '/api/assets/' + id
+      const bytes = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'))
+      const uploaded = await app.fetch(withAuthCookie(auth, new Request(auth.runtime.config.publicOrigin + url,
+        { method: 'PUT', body: bytes, headers: { 'Content-Type': 'image/png', Origin: auth.runtime.config.publicOrigin } })))
+      expect(uploaded.status, await uploaded.clone().text()).toBe(200)
+      expect(await catalog()).toMatchObject({ total: 1, items: [{ key: { kind: 'asset', id } }] })
+      const removed = await app.fetch(authenticatedRequest(auth, url + '/unreferenced', { method: 'DELETE', origin: auth.runtime.config.publicOrigin }))
+      expect(removed.status).toBe(204)
+      expect(await catalog()).toMatchObject({ total: 0 })
+    } finally { data.mockRestore() }
+  })
 
   it('moves an orphaned Board image into the existing Trash without breaking its saved binary URL, then restores it', async () => {
     const data = vi.spyOn(database, 'getDataDir').mockReturnValue(path.join(root, 'data'))
@@ -710,6 +729,142 @@ describe('Attachment Manager API', () => {
       await expect(fs.access(path.join(root, own))).resolves.toBeUndefined()
       await expect(fs.access(path.join(root, 'inbox/to-delete.md'))).rejects.toMatchObject({ code: 'ENOENT' })
     } finally { spy.mockRestore() }
+  })
+
+  async function importedBundleSvg() {
+    const { buildFolderBundle } = await import('../../src/lib/markdownBundle')
+    const { planNoteBundle } = await import('../noteBundlePlan.js')
+    const { executeNoteBundle } = await import('../noteImportTransaction.js')
+    const signal = new AbortController().signal
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>')
+    const folder = 'inbox/project'
+    const resourcePath = folder + '/assets/old.svg'
+    const notePath = folder + '/guide.md'
+    const bundle = await buildFolderBundle({
+      sourceFolder: folder, directories: [folder, folder + '/assets'],
+      documents: [{ path: notePath, raw: '![Original](./assets/old.svg)' }],
+      resources: [{ path: resourcePath, kind: 'image' }], notePaths: [notePath.slice(0, -3)], excludedFiles: [],
+    }, { notePaths: [], read: async () => ({ content: svg, verify: async () => true }),
+      board: async () => { throw Error('Unexpected board') } }, signal)
+    const plan = await planNoteBundle(root, db, 'inbox', 'keep-both', bundle.zip, randomUUID(), [], signal)
+    await executeNoteBundle(root, db, plan, 'bundle-trash-test', 1, Date.now() + 45_000)
+    expect(db.prepare('SELECT kind,sha256 FROM note_bundle_entries WHERE path=?').get(resourcePath))
+      .toEqual({ kind: 'project-image', sha256: createHash('sha256').update(await fs.readFile(path.join(root, resourcePath))).digest('hex') })
+    const registration = db.prepare('SELECT * FROM note_bundle_entries WHERE path=?').get(resourcePath)
+    const bytes = await fs.readFile(path.join(root, resourcePath))
+    const check = () => jsonRequest('/api/attachments/cleanup-preview', { resource: { kind: 'vault-file', path: resourcePath } }).then(r => r.json())
+    const replace = async () => {
+      const newImage = await managedImage()
+      await fs.writeFile(path.join(root, notePath), `![Replacement](@/${newImage})`)
+    }
+    return { resourcePath, notePath, bytes, registration, check, replace }
+  }
+
+  it('recycles a registered folder Bundle SVG after the current Note replaces it', async () => {
+    const { resourcePath, notePath, bytes, registration, check, replace } = await importedBundleSvg()
+    const fullPath = path.join(root, resourcePath)
+    const registered = () => db.prepare('SELECT * FROM note_bundle_entries WHERE path=?').get(resourcePath)
+    const catalog = () => app.fetch(authenticatedRequest(auth, '/api/attachments?search=old.svg')).then(r => r.json())
+    await initRepo(root)
+    await gitFixture('add', notePath)
+    await commitFixture('Original SVG reference')
+    expect(await check()).toMatchObject({ quarantineAllowed: false, quarantineReason: 'in-use' })
+    expect(await catalog()).toMatchObject({ items: [{ key: { path: resourcePath }, bundleImage: true, referenceStatus: 'referenced' }] })
+    await replace()
+    await gitFixture('add', notePath)
+    await commitFixture('Replace SVG')
+    const other = path.join(root, 'inbox/other.md')
+    for (const raw of [`![Other](@/${resourcePath})`, `[Link](@/${resourcePath.toUpperCase()})`,
+      `<img src="/api/markdown-resources?kind=image&amp;path=${encodeURIComponent(resourcePath)}">`]) {
+      await fs.writeFile(other, raw)
+      expect(await check()).toMatchObject({ quarantineAllowed: false, quarantineReason: 'in-use' })
+    }
+    await fs.unlink(other)
+    const prepared = await check()
+    expect(prepared, JSON.stringify(prepared)).toMatchObject({ quarantineAllowed: true, currentFinding: 'no-current-reference', stale: false })
+    expect(await catalog()).toMatchObject({ items: [{ key: { path: resourcePath }, bundleImage: true, referenceStatus: 'unreferenced' }] })
+    const moved = await jsonRequest('/api/attachments/quarantine', { token: prepared.quarantineToken })
+    expect(moved.status, await moved.clone().text()).toBe(200)
+    const { id } = await moved.json()
+    expect(registered()).toBeUndefined()
+    expect(await catalog()).toMatchObject({ total: 0 })
+    await expect(fs.access(fullPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    const historical = await app.fetch(authenticatedRequest(auth, '/api/markdown-resources?kind=image&bundle=1&path=' + encodeURIComponent(resourcePath)))
+    expect(historical.status).toBe(200)
+    expect(Buffer.from(await historical.arrayBuffer())).toEqual(bytes)
+    // A newly added live reference still protects the recycled binary.
+    await fs.writeFile(other, `![Other](@/${resourcePath})`)
+    expect((await purge(id)).status).toBe(409)
+    await fs.unlink(other)
+    expect((await jsonRequest('/api/attachments/trash/restore', { id })).status).toBe(200)
+    expect(registered()).toEqual(registration)
+    expect(await fs.readFile(fullPath)).toEqual(bytes)
+    const again = await check()
+    const second = await jsonRequest('/api/attachments/quarantine', { token: again.quarantineToken })
+    expect(second.status, await second.clone().text()).toBe(200)
+    const secondId = (await second.json()).id
+    const purged = await purge(secondId)
+    expect(purged.status, await purged.clone().text()).toBe(200)
+    expect(registered()).toBeUndefined()
+    expect(await catalog()).toMatchObject({ total: 0 })
+    expect(new AttachmentTrash(db, root).list().total).toBe(0)
+    expect(await new AttachmentTrash(db, root).read(resourcePath)).toBeNull()
+    expect(await gitFixture('show', 'HEAD^:' + notePath)).toContain('old.svg')
+  })
+
+  it('recovers a partial Bundle reference index and refuses missing or changed ownership and bytes', async () => {
+    const { resourcePath, bytes, registration, check, replace } = await importedBundleSvg()
+    await replace()
+    const incomplete = path.join(root, 'inbox/incomplete.md')
+    await fs.writeFile(incomplete, '<!--@include: ./missing.md-->')
+    let now = 100
+    const index = new AttachmentReferenceIndex(db, { root: () => root, now: () => now })
+    __setAttachmentReferenceIndexForRoutesTesting(index)
+    await index.refresh()
+    expect(index.getStatus().state).toBe('partial')
+    expect(await check()).toMatchObject({ quarantineAllowed: false, quarantineReason: 'index-unverified' })
+    await fs.unlink(incomplete)
+    now += 5_001
+    expect(await check()).toMatchObject({ quarantineAllowed: true })
+    const refresh = vi.spyOn(index as unknown as { buildSnapshot: (signal: AbortSignal) => Promise<unknown> }, 'buildSnapshot')
+      .mockRejectedValueOnce(new Error('failed refresh'))
+    await expect(index.refresh()).rejects.toThrow('Attachment reference scan failed')
+    expect(index.getStatus().state).toBe('stale')
+    now += 5_001
+    const prepared = await check()
+    expect(prepared).toMatchObject({ quarantineAllowed: true, stale: false })
+    refresh.mockRestore()
+    const name = path.join(root, resourcePath)
+    await fs.writeFile(name, Buffer.concat([bytes, Buffer.from(' ')]))
+    expect((await jsonRequest('/api/attachments/quarantine', { token: prepared.quarantineToken })).status).toBe(409)
+    expect(await check()).toMatchObject({ quarantineAllowed: false, quarantineReason: 'identity-changed' })
+    await fs.writeFile(name, bytes)
+    const fresh = await check()
+    expect(fresh.quarantineAllowed).toBe(true)
+    db.prepare('UPDATE note_bundle_entries SET import_id=? WHERE path=?').run(randomUUID(), resourcePath)
+    expect((await jsonRequest('/api/attachments/quarantine', { token: fresh.quarantineToken })).status).toBe(409)
+    db.prepare('DELETE FROM note_bundle_entries WHERE path=?').run(resourcePath)
+    expect(await check()).toMatchObject({ quarantineAllowed: false, quarantineReason: 'unsupported' })
+    expect(await fs.readFile(name)).toEqual(bytes)
+    expect(registration).toBeTruthy()
+  })
+
+  it('still recycles an ordinary uploaded SVG after replacement', async () => {
+    const form = new FormData()
+    form.set('image', new Blob(['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'], { type: 'image/svg+xml' }), 'old.svg')
+    const uploaded = await app.fetch(withAuthCookie(auth, new Request(auth.runtime.config.publicOrigin + '/api/note/images',
+      { method: 'POST', body: form, headers: { Origin: auth.runtime.config.publicOrigin } })))
+    expect(uploaded.status, await uploaded.clone().text()).toBe(201)
+    const { path: imagePath } = await uploaded.json()
+    const file = path.join(root, 'inbox/replace.md')
+    await fs.writeFile(file, `![Old](@/${imagePath})`)
+    const check = () => jsonRequest('/api/attachments/cleanup-preview', { resource: { kind: 'vault-file', path: imagePath } }).then(r => r.json())
+    expect(await check()).toMatchObject({ quarantineAllowed: false, quarantineReason: 'in-use' })
+    await fs.writeFile(file, `![New](@/${await managedImage()})`)
+    const preview = await check()
+    expect(preview.quarantineAllowed).toBe(true)
+    const moved = await jsonRequest('/api/attachments/quarantine', { token: preview.quarantineToken })
+    expect(moved.status, await moved.clone().text()).toBe(200)
   })
 
   it('recycles and restores managed Note images via authenticated endpoints without breaking historical reads', async () => {

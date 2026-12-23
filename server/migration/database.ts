@@ -12,7 +12,7 @@ import {
 } from '../databaseSchema.js'
 import { hasInvalidIncomeDeductions } from '../ledger/domain.js'
 import { hasInvalidProjectReferences } from '../projectIntegrity.js'
-import { readBundleEntries } from '../noteBundleOwnership.js'
+import { isBundleImageTrashIdentity, readBundleEntries } from '../noteBundleOwnership.js'
 import { pendingHistoryMetadataOperations } from '../history/pendingMetadataOperations.js'
 import { isDiaryAttachmentEnvelope, isDiaryAttachmentUuid } from '../diaryAttachments/envelope.js'
 import { requireMigration } from './errors.js'
@@ -292,12 +292,13 @@ async function validateStorageDatabase(data: string, entries: Entry[], vaultKey:
     }
     const quarantined = new Map<string, Trash>()
     const trashFiles = new Set<string>()
-    function checkRegistration(row: Identity) {
+    function checkRegistration(row: Identity, allowBundle = false) {
       const managed = managedNoteImage(row.path)
-      requireMigration(managed?.id === row.resource_id && managed.mimeType === row.mime_type, 'attachment-record-mismatch')
+      requireMigration(managed?.id === row.resource_id && managed.mimeType === row.mime_type
+        || allowBundle && isBundleImageTrashIdentity(row), 'attachment-record-mismatch')
     }
-    function checkIdentity(row: Identity, file: string) {
-      checkRegistration(row)
+    function checkIdentity(row: Identity, file: string, allowBundle = false) {
+      checkRegistration(row, allowBundle)
       requireMigration(row.vault_key === vaultKey, 'attachment-vault-identity-mismatch')
       const f = fileEntry(index, 'vault/' + file, allowedMissing, usedMissing)
       if (!f) {
@@ -312,9 +313,10 @@ async function validateStorageDatabase(data: string, entries: Entry[], vaultKey:
       }
     }
     for (const row of db.prepare("SELECT * FROM attachment_trash WHERE state = 'trashed'").iterate() as Iterable<Trash>) {
-      requireMigration(/^[0-9a-f-]{36}$/i.test(row.id) && /^attachments\/images\/[^/]+$/.test(row.path), 'unsafe-path')
+      requireMigration(/^[0-9a-f-]{36}$/i.test(row.id) && (/^attachments\/images\/[^/]+$/.test(row.path) || isBundleImageTrashIdentity(row)), 'unsafe-path')
+      if (!managedNoteImage(row.path)) requireMigration(!index.has('vault/' + row.path), 'attachment-record-mismatch')
       const file = '.nuvyn/attachment-trash/' + row.id + path.posix.extname(row.path)
-      checkIdentity(row, file)
+      checkIdentity(row, file, true)
       quarantined.set(row.path, row)
       trashFiles.add('vault/' + file)
     }

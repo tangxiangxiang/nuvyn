@@ -64,6 +64,54 @@ describe('Note image recoverable trash', () => {
     await fs.rm(root, { recursive: true, force: true })
   })
 
+  async function bundleImage() {
+    const relative = 'inbox/project/assets/diagram.svg'
+    const importId = randomUUID()
+    await fs.mkdir(path.dirname(path.join(root, relative)), { recursive: true })
+    await fs.writeFile(path.join(root, relative), SVG)
+    db.prepare("INSERT INTO note_bundle_entries VALUES (?, ?, 'project-image', ?, ?)")
+      .run(relative, importId, SVG.length, createHash('sha256').update(SVG).digest('hex'))
+    return { relative, importId }
+  }
+
+  it.each(['before-link', 'link', 'unlink'])('recovers Bundle ownership after real SIGKILL at recycle %s', async (boundary) => {
+    const { relative, importId } = await bundleImage()
+    await crash(boundary, 'quarantine', relative)
+    await service.reconcile()
+    const item = service.list().items[0]!
+    expect(item).toMatchObject({ state: 'trashed', resourceId: importId })
+    expect(db.prepare('SELECT 1 FROM note_bundle_entries WHERE path=?').get(relative)).toBeUndefined()
+    expect(await service.read(relative)).toEqual(SVG)
+    await service.restore(item.id)
+    expect(db.prepare('SELECT import_id FROM note_bundle_entries WHERE path=?').pluck().get(relative)).toBe(importId)
+    expect(await fs.readFile(path.join(root, relative))).toEqual(SVG)
+  })
+
+  it.each(['before-link', 'link', 'unlink'])('recovers Bundle ownership after real SIGKILL at restore %s', async (boundary) => {
+    const { relative, importId } = await bundleImage()
+    const item = await recycle(relative)
+    await crash(boundary, 'restore', relative, item.id)
+    await service.reconcile()
+    expect(service.list().total).toBe(0)
+    expect(db.prepare('SELECT import_id FROM note_bundle_entries WHERE path=?').pluck().get(relative)).toBe(importId)
+    expect(await fs.readFile(path.join(root, relative))).toEqual(SVG)
+  })
+
+  it.each(['before-unlink', 'unlink'])('recovers Bundle trash after real SIGKILL at purge %s', async (boundary) => {
+    const { relative } = await bundleImage()
+    const item = await recycle(relative)
+    await crash(boundary, 'purge', relative, item.id)
+    await service.reconcile()
+    expect(db.prepare('SELECT 1 FROM note_bundle_entries WHERE path=?').get(relative)).toBeUndefined()
+    if (boundary === 'before-unlink') {
+      expect(service.list().items[0]?.state).toBe('trashed')
+      expect(await service.read(relative)).toEqual(SVG)
+    } else {
+      expect(service.list().total).toBe(0)
+      expect(await service.read(relative)).toBeNull()
+    }
+  })
+
   it('recovers the purge journal without deleting remaining bytes on startup', async () => {
     const resourcePath = await image()
     const item = await recycle(resourcePath)

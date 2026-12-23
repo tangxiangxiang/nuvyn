@@ -944,7 +944,8 @@ onBeforeUnmount(() => {
               {{ t('attachments.references.stale') }}
             </div>
             <div v-if="references && references.referenceCount === 0" class="attachment-reference-state">
-              {{ t(references.currentFinding === 'unknown' ? 'attachments.references.unknown' : 'attachments.references.empty') }}
+              {{ t(references.currentFinding === 'in-use' ? 'attachments.references.possible_use'
+                : references.currentFinding === 'unknown' ? 'attachments.references.unknown' : 'attachments.references.empty') }}
             </div>
             <div v-if="references && references.referenceCount > 0" class="attachment-reference-list">
               <div

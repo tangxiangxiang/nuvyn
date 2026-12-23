@@ -7,6 +7,7 @@ import { createAssetService, type AssetService } from './service.js'
 import { assertAssetId, matchesSvgContent } from './validation.js'
 import { isAssetId, isBoardAssetMimeType, type AssetMetadata } from '../../shared/assetProtocol.js'
 import { attachmentFailureCategory, isSafeVaultImageIdentity, recordAttachmentOperation, type AttachmentAuditInput } from '../attachments/audit.js'
+import { invalidateDefaultAttachmentCatalog } from '../attachments/routes.js'
 import { NoteSvgValidationError, sanitizeNoteSvg } from '../noteSvg.js'
 
 export const BOARD_ASSET_MAX_BYTES = 20 * 1024 * 1024
@@ -182,6 +183,7 @@ export function createAssetRoutes(getService: AssetServiceFactory = assetService
         data,
         maxBytes: BOARD_ASSET_MAX_BYTES,
       })
+      invalidateDefaultAttachmentCatalog()
       recordAssetAudit(audit)
       return c.json(assetResponse(metadata))
     } catch (error) {
@@ -203,6 +205,7 @@ export function createAssetRoutes(getService: AssetServiceFactory = assetService
       if (!result.claimed && service.getAssetMetadata(c.req.param('assetId'))) {
         throw new AssetError('ASSET_REFERENCED', 409, 'Asset is still referenced')
       }
+      if (result.claimed) invalidateDefaultAttachmentCatalog()
       return c.body(null, 204)
     } catch (error) {
       return apiErrorResponse(c, error, {

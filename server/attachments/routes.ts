@@ -27,6 +27,7 @@ import { MigrationError } from '../migration/errors.js'
 import { getAuthRuntime } from '../auth/runtime.js'
 import { findSessionById } from '../auth/session.js'
 import { managedNoteImage } from './managedNoteImage.js'
+import { isBundleImageTrashIdentity } from '../noteBundleOwnership.js'
 import { pendingNoteImportFence } from '../noteImportJournalRead.js'
 import { withOwnedVaultSubstep, withVaultMutation } from '../vaultMutation.js'
 import type { NoteDeleteResult } from '../../shared/noteApiProtocol.js'
@@ -52,7 +53,14 @@ function createDefaultCatalog(db: DatabaseT): AttachmentCatalog {
       const before = pendingNoteImportFence(db)
       const result = await scanVaultAttachments(CONTENT_DIR, signal, { isPending: before })
       const after = pendingNoteImportFence(db)
-      return { ...result, items: result.items.filter(item => item.key.kind !== 'vault-file' || !after(item.key.path)) }
+      const registrations = new Map((db.prepare("SELECT path, import_id AS resource_id, byte_size, sha256 FROM note_bundle_entries WHERE kind = 'project-image'").all() as Array<{
+        path: string; resource_id: string; byte_size: number; sha256: string
+      }>).map(row => [row.path, row]))
+      return { ...result, items: result.items.filter(item => item.key.kind !== 'vault-file' || !after(item.key.path)).map(item => {
+        const registration = item.key.kind === 'vault-file' ? registrations.get(item.key.path) : undefined
+        return registration && item.mimeType && isBundleImageTrashIdentity({ ...registration, mime_type: item.mimeType })
+          ? { ...item, bundleImage: true as const } : item
+      }) }
     }),
     boardMaterials: createDatabaseAdapter('board-material', async () => ({
       items: listBoardMaterialCatalog(db),
@@ -139,8 +147,8 @@ export function __setAttachmentCatalogForTesting(catalog: AttachmentCatalog | nu
   if (catalog === null) defaultCatalog = null
 }
 
-/** Discard only the cached default Vault scan so a newly uploaded image is
- * included in the next Attachment Manager read. Test overrides remain intact. */
+/** Discard the cached default catalog after a durable Note/Board resource
+ * mutation. Test overrides remain intact. */
 export function invalidateDefaultAttachmentCatalog(): void {
   defaultCatalog = null
 }
@@ -590,7 +598,6 @@ export function createAttachmentRoutes(
       const resource = parseResourceKey(body.resource)
       const index = resolveIndex()
       const catalog = resolveCatalog()
-      const managedImage = resource.kind === 'vault-file' && Boolean(managedNoteImage(resource.path))
       const sessionId = session(c)
       const notFound = () => new ApiRequestError('ATTACHMENT_RESOURCE_NOT_FOUND', 404, 'Attachment resource is unavailable')
       if (!await index.hasResource(resource)) throw notFound()
@@ -598,7 +605,7 @@ export function createAttachmentRoutes(
         if (resource.kind === 'asset') return previewBoardTrash(getDb(), index, resource.id, sessionId, CONTENT_DIR)
         const bin = trash()
         await bin.reconcile()
-        if (!managedImage) {
+        if (resource.kind !== 'vault-file' || !bin.supports(resource.path)) {
           if (!await catalog.hasResourceKey(attachmentResourceStableKey(resource))) throw notFound()
           return bin.preview(await index.preview(resource), sessionId, false)
         }

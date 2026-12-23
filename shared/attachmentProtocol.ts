@@ -139,7 +139,7 @@ export interface AttachmentCleanupPreview {
   deletionAllowed: false
   quarantineAllowed?: boolean
   quarantineToken?: string
-  /** Opaque identity retained across Board preflights in a batch. */
+  /** Opaque verified generation retained across attachment preflights in a batch. */
   quarantineGeneration?: string
   quarantineReason?: 'unsupported' | 'in-use' | 'identity-unverified' | 'index-unverified' | 'index-refresh-failed' | AttachmentStorageBlockReason
   snapshotId: string | null
@@ -168,6 +168,8 @@ export interface ManagedAttachment {
   /** Number of distinct Note and Board owners in the current snapshot. */
   ownerCount?: number
   archived?: boolean
+  /** Catalog hint from durable Bundle project-image registration; not deletion permission. */
+  bundleImage?: true
 }
 
 export interface AttachmentSourceStatus {

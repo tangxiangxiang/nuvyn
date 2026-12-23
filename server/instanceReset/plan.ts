@@ -12,7 +12,7 @@ import { safeName, separateRoots } from '../migration/inventory.js'
 import { inspectStoragePairing, PAIRING_VAULT_PATH } from '../migration/pairing.js'
 import { validateHistoryAtVault } from '../migration/snapshot.js'
 import { NUVYN_MASTER_KEY_FILE_NAME } from '../technicalNamespace.js'
-import { readBundleEntries } from '../noteBundleOwnership.js'
+import { isBundleImageTrashIdentity, readBundleEntries } from '../noteBundleOwnership.js'
 import { collectLegacyBundleReferences } from './legacyBundleOwnership.js'
 import { resetStorageBlockers, ResetStorageBlockers } from './blockers.js'
 import { captureOwnedResetTree } from './ownedTree.js'
@@ -112,15 +112,15 @@ export async function planInPlaceReset(source: ResetSource, signal: AbortSignal,
       for (const id of db.prepare("SELECT id FROM diary_day_attachments WHERE status='attached'").pluck().iterate() as Iterable<string>) {
         ownedData.set('diary-attachments/' + leaf(id), null)
       }
-      const addImage = (name: string, row: Image) => {
+      const addImage = (name: string, row: Image, allowBundle = false) => {
         const image = managedNoteImage(row.path)
-        requireMigration(image?.id === row.resource_id && image.mimeType === row.mime_type, 'reset-storage-unrecognized-entry')
+        requireMigration(image?.id === row.resource_id && image.mimeType === row.mime_type || allowBundle && isBundleImageTrashIdentity(row), 'reset-storage-unrecognized-entry')
         ownedVault.set(name, { size: row.byte_size, sha256: row.sha256, physical: [row.dev, row.ino, row.mtime] })
       }
       type Image = { path: string; resource_id: string; mime_type: string; byte_size: number; sha256: string; dev: string; ino: string; mtime: string }
       for (const row of db.prepare('SELECT * FROM note_image_identity WHERE vault_key=?').iterate(vaultKey) as Iterable<Image>) addImage(row.path, row)
       for (const row of db.prepare("SELECT * FROM attachment_trash WHERE state='trashed' AND vault_key=?").iterate(vaultKey) as Iterable<Image & { id: string }>) {
-        addImage('.nuvyn/attachment-trash/' + leaf(row.id) + path.posix.extname(row.path), row)
+        addImage('.nuvyn/attachment-trash/' + leaf(row.id) + path.posix.extname(row.path), row, true)
       }
 
       const cacheUsers = new Set((db.prepare('SELECT id FROM users WHERE id > 0').pluck().all() as number[])

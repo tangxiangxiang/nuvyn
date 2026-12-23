@@ -1,5 +1,6 @@
 import type { Database } from 'better-sqlite3'
-import { isAllowedResourcePath, resolveLogicalResourceReference } from '../shared/markdown/markdownResources.js'
+import { imageMimeTypeForPath, isAllowedResourcePath, resolveLogicalResourceReference } from '../shared/markdown/markdownResources.js'
+import { isAssetId } from '../shared/assetProtocol.js'
 import { NOTE_BUNDLE_LIMITS } from '../shared/noteBundleLimits.js'
 import { isNoteImportNamespace } from '../shared/noteImportProtocol.js'
 import { NOTE_BUNDLE_OWNERSHIP_SCHEMA_VERSION } from './databaseSchema.js'
@@ -15,6 +16,33 @@ export type BundleEntry = { name: string; importId: string } & (
 export function isBundleResourceLocation(name: string): boolean {
   return isNoteImportNamespace(name)
     && resolveLogicalResourceReference(undefined, '@/' + name) === name
+}
+
+/** Project-local images have durable Bundle provenance, not upload UUID paths.
+ * In the existing trash journal resource_id carries the original import ID;
+ * the exact path, digest and physical generation identify the individual file. */
+export function isBundleImageTrashIdentity(row: { path: string; resource_id: string; mime_type: string; byte_size: number; sha256: string }): boolean {
+  try { safeName(row.path) } catch { return false }
+  return isBundleResourceLocation(row.path) && isAssetId(row.resource_id)
+    && imageMimeTypeForPath(row.path) === row.mime_type
+    && Number.isSafeInteger(row.byte_size) && row.byte_size >= 0 && row.byte_size <= NOTE_BUNDLE_LIMITS.entryBytes
+    && /^[a-f0-9]{64}$/.test(row.sha256)
+}
+
+export function bundleImageRegistration(db: Database, resourcePath: string) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'note_bundle_entries'").get()) return undefined
+  const row = db.prepare("SELECT path, import_id AS resource_id, byte_size, sha256 FROM note_bundle_entries WHERE path = ? AND kind = 'project-image'")
+    .get(resourcePath) as { path: string; resource_id: string; byte_size: number; sha256: string } | undefined
+  const mime_type = imageMimeTypeForPath(resourcePath)
+  if (!row || !mime_type) return undefined
+  const identity = { ...row, mime_type }
+  return isBundleImageTrashIdentity(identity) ? identity : undefined
+}
+
+export function matchesBundleImageRegistration(db: Database, row: Parameters<typeof isBundleImageTrashIdentity>[0]): boolean {
+  const registered = bundleImageRegistration(db, row.path)
+  return !!registered && registered.resource_id === row.resource_id && registered.mime_type === row.mime_type
+    && registered.byte_size === row.byte_size && registered.sha256 === row.sha256
 }
 
 export function readBundleEntries(db: Database, version: number, folder?: string): BundleEntry[] {

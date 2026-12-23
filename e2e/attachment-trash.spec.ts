@@ -112,6 +112,65 @@ test('Note image trash preserves authenticated Markdown reads, preview, refresh 
   }
 })
 
+test('recycles and restores a replaced registered Bundle SVG through the Attachment Manager', async ({ page, request }) => {
+  const { buildFolderBundle } = await import('../src/lib/markdownBundle')
+  const folder = 'inbox/bundle-trash-' + randomUUID().slice(0, 8)
+  const old = folder + '/assets/old.svg'
+  const note = folder + '/guide'
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>')
+  const output = await buildFolderBundle({
+    sourceFolder: folder, directories: [folder, folder + '/assets'],
+    documents: [{ path: note + '.md', raw: '![Original](./assets/old.svg)' }],
+    resources: [{ path: old, kind: 'image' }], notePaths: [note], excludedFiles: [],
+  }, { notePaths: [], read: async () => ({ content: svg, verify: async () => true }),
+    board: async () => { throw Error('Unexpected Board') } }, new AbortController().signal)
+  const headers = { Origin: process.env.NUVYN_PUBLIC_ORIGIN! }
+  const body = (token?: string) => ({
+    manifest: JSON.stringify({ folder: 'inbox', strategy: 'keep-both', names: ['project.zip'], token }),
+    file: { name: 'project.zip', mimeType: 'application/zip', buffer: Buffer.from(output.zip) },
+  })
+  const preview = await request.post('/api/note-import/bundle-preview', { headers, multipart: body() })
+  expect(preview.ok(), await preview.text()).toBe(true)
+  const applied = await request.post('/api/note-import/bundle-apply', { headers, multipart: body((await preview.json()).token) })
+  expect(applied.ok(), await applied.text()).toBe(true)
+  let trashId: string | undefined
+  try {
+    const raw = (await (await request.get('/api/posts/' + note)).json()).raw
+    const replacement = await request.post('/api/note/images', { headers, multipart: { image: { name: 'replacement.png', mimeType: 'image/png', buffer: PNG } } })
+    expect(replacement.ok()).toBe(true)
+    expect((await request.put('/api/posts/' + note, { data: { baseRaw: raw, raw: '![Replacement](@/' + (await replacement.json()).path + ')' } })).ok()).toBe(true)
+    await gotoVaultReady(page)
+    await page.locator('[data-testid="account-button"]').click()
+    await page.locator('[data-testid="account-settings"]').click()
+    const settings = page.locator('.settings-modal')
+    await openAttachmentSettings(settings)
+    await settings.locator('.attachment-toolbar input').fill(old)
+    await expect(settings.locator('.attachment-resource-row')).toHaveCount(1)
+    await settings.locator('.attachment-resource-row').click()
+    const preflight = page.waitForResponse(response => response.url().endsWith('/api/attachments/cleanup-preview'))
+    await page.locator('.attachment-preview-dialog').getByRole('button', { name: /移入回收站|Move to trash/ }).click()
+    expect(await (await preflight).json()).toMatchObject({ quarantineAllowed: true, currentFinding: 'no-current-reference' })
+    await page.locator('.n-dialog[role="dialog"]').getByRole('button', { name: /移入回收站|Move to trash/ }).click()
+    await expect(settings.locator('.attachment-resource-row')).toHaveCount(0)
+    const trash = await (await request.get('/api/attachments/trash')).json() as AttachmentTrashPage
+    trashId = trash.items.find(item => item.path === old)!.id
+    await settings.getByRole('button', { name: /^(回收站|Trash)$/ }).click()
+    await settings.locator('.attachment-trash input').fill(old)
+    await expect(settings.locator('.trash-list button')).toHaveCount(1)
+    await settings.locator('.trash-list button').click()
+    await expect(page.locator('.trash-detail .attachment-image-preview img')).toBeVisible()
+    await page.locator('.trash-detail').getByRole('button', { name: /^(恢复|Restore)$/ }).click()
+    await expect(settings.locator('.trash-list button')).toHaveCount(0)
+    trashId = undefined
+    await settings.getByRole('button', { name: /^(活动附件|Active attachments)$/ }).click()
+    await settings.locator('.attachment-toolbar input').fill(old)
+    await expect(settings.locator('.attachment-resource-row')).toHaveCount(1)
+  } finally {
+    if (trashId) await request.post('/api/attachments/trash/restore', { data: { id: trashId } }).catch(() => {})
+    await request.delete('/api/folders/' + folder + '?recursive=true').catch(() => {})
+  }
+})
+
 test('Note deletion only recycles associated images after explicit opt-in', async ({ page, request }) => {
   const tag = randomUUID()
   const notePath = `inbox/note-delete-attachments-${tag}`

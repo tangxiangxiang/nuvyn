@@ -225,6 +225,64 @@ function allAuthoritativeRows(filename: string) {
 }
 
 describe('Instance Migration Phase 1A', () => {
+  it('round-trips recycled Bundle images through an encrypted instance package without losing ownership', async () => {
+    const f = await fixture(temp, true, SCHEMA_VERSION, false, async root => {
+      if (process.platform === 'win32') await verifyWindowsResetDirectory(root, true)
+    })
+    await ensureRepo(f.source.vault)
+    const folder = 'inbox/project'
+    const relative = folder + '/assets/old.svg'
+    const note = folder + '/guide.md'
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/></svg>')
+    const bundle = await buildFolderBundle({
+      sourceFolder: folder, directories: [folder, folder + '/assets'],
+      documents: [{ path: note, raw: '![Original](./assets/old.svg)' }],
+      resources: [{ path: relative, kind: 'image' }], notePaths: [note.slice(0, -3)], excludedFiles: [],
+    }, { notePaths: [], read: async () => ({ content: svg, verify: async () => true }),
+      board: async () => { throw Error('Unexpected board') } }, signal)
+    let trashId: string
+    let owned: unknown
+    let bytes: Buffer
+    const db = new Database(f.filename)
+    try {
+      db.exec(`INSERT INTO users(id,username,username_normalized,password_hash,created_at,updated_at) VALUES(1,'owner','owner','fixture',1,1);
+        INSERT INTO auth_instance VALUES(1,1,1,1)`)
+      db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run(INSTANCE_GENERATION_SETTING, randomUUID())
+      const plan = await planNoteBundle(f.source.vault, db, 'inbox', 'keep-both', bundle.zip, randomUUID(), [], signal)
+      await executeNoteBundle(f.source.vault, db, plan, 'bundle-trash-storage', 1, Date.now() + 45_000)
+      owned = db.prepare('SELECT * FROM note_bundle_entries WHERE path=?').get(relative)
+      bytes = await readFile(path.join(f.source.vault, relative))
+      await writeFile(path.join(f.source.vault, note), '# Replaced')
+      const { AttachmentReferenceIndex } = await import('../attachments/references.js')
+      const index = new AttachmentReferenceIndex(db, { root: () => f.source.vault })
+      await index.refresh()
+      const bin = new AttachmentTrash(db, f.source.vault)
+      vi.stubEnv('NODE_ENV', 'development')
+      try {
+        const preview = await bin.preview(await index.preview({ kind: 'vault-file', path: relative }), 1, true)
+        expect(preview.quarantineAllowed, JSON.stringify(preview)).toBe(true)
+        trashId = (await bin.quarantine(preview.quarantineToken!, 1, async () => {})).id
+      } finally { vi.unstubAllEnvs() }
+      expect(db.prepare('SELECT 1 FROM note_bundle_entries WHERE path=?').get(relative)).toBeUndefined()
+      expect(migrationEligibility(await scanDataIntegrity({ db, ...f.source, signal })).blockers).toEqual([])
+    } finally { db.close() }
+    await exportPackage({ ...f, password, signal })
+    const restored = await stageRestorePackage(f.output, f.workspace, password, signal, {})
+    expect(restored).toMatchObject({ result: 'restore-staged', recycledImages: 1 })
+    const vault = path.join(restored.directory, 'vault')
+    const data = path.join(restored.directory, 'data')
+    const restoredDb = new Database(path.join(data, 'nuvyn.db'))
+    try {
+      const bin = new AttachmentTrash(restoredDb, vault)
+      expect(await bin.read(relative)).toEqual(bytes!)
+      vi.stubEnv('NODE_ENV', 'development')
+      try { await bin.restore(trashId!) } finally { vi.unstubAllEnvs() }
+      expect(restoredDb.prepare('SELECT * FROM note_bundle_entries WHERE path=?').get(relative)).toEqual(owned)
+      expect(await readFile(path.join(vault, relative))).toEqual(bytes!)
+      expect(migrationEligibility(await scanDataIntegrity({ db: restoredDb, vault, data, signal })).blockers).toEqual([])
+    } finally { restoredDb.close() }
+  }, 30_000)
+
   it('round-trips a real folder import with 15 SVGs, verifies durable bytes and safely recovers legacy references', async () => {
     const f = await fixture(temp, true, SCHEMA_VERSION, false, async root => {
       // Windows only provisions a fresh empty root. Vault and Data inherit
@@ -282,6 +340,25 @@ describe('Instance Migration Phase 1A', () => {
     }
     const sealed = await planInPlaceReset(local, signal)
     expect(sealed.vault.entries.filter(entry => entry.name.endsWith('.svg'))).toHaveLength(15)
+    // The unused registered SVG can move into Trash without making a
+    // legitimate Reset inventory look corrupt or unowned.
+    const recycleDb = new Database(f.filename)
+    vi.stubEnv('NODE_ENV', 'development')
+    try {
+      const relative = project + '/assets/' + names[14]!
+      const { AttachmentReferenceIndex } = await import('../attachments/references.js')
+      const index = new AttachmentReferenceIndex(recycleDb, { root: () => local.vault })
+      await index.refresh()
+      const bin = new AttachmentTrash(recycleDb, local.vault)
+      const preview = await bin.preview(await index.preview({ kind: 'vault-file', path: relative }), 1, true)
+      expect(preview.quarantineAllowed).toBe(true)
+      const item = await bin.quarantine(preview.quarantineToken!, 1, async () => {})
+      const reset = await planInPlaceReset(local, signal)
+      expect(reset.vault.entries.some(entry => entry.name === relative)).toBe(false)
+      expect(reset.vault.entries.some(entry => entry.name === '.nuvyn/attachment-trash/' + item.id + '.svg')).toBe(true)
+      await bin.restore(item.id)
+      expect(readBundleEntries(recycleDb, SCHEMA_VERSION).filter(entry => entry.kind === 'project-image')).toHaveLength(15)
+    } finally { recycleDb.close(); vi.unstubAllEnvs() }
 
     const historical = new Database(f.filename)
     const entries = historical.prepare('SELECT * FROM note_bundle_entries').all() as Record<string, unknown>[]

@@ -1,3 +1,4 @@
+import { isBundleImageTrashIdentity } from '../noteBundleOwnership.js'
 import { RESET_CONTROL_DIR } from '../instanceReset/paths.js'
 import { INSTANCE_GENERATION_SETTING, readInstanceGeneration } from '../auth/instanceGeneration.js'
 import { verifyStoragePairing, type PairingIdentity } from './pairing.js'
@@ -98,12 +99,12 @@ export async function rebindRestoreRoots(
   const nodes = new Map(before.map(node => [node.name, node]))
   const files = new Map(manifest.entries.map(entry => [entry.name, entry]))
 
-  function generation(row: Image, relative: string) {
+  function generation(row: Image, relative: string, allowBundle = false) {
     const entry = files.get('vault/' + relative)
     const node = nodes.get(relative)
     const resource = managedNoteImage(row.path)
-    requireMigration(row.vault_key === manifest.sourceVaultKey && resource?.id === row.resource_id
-      && resource.mimeType === row.mime_type && entry?.kind === 'file'
+    requireMigration(row.vault_key === manifest.sourceVaultKey && (resource?.id === row.resource_id
+      && resource.mimeType === row.mime_type || allowBundle && isBundleImageTrashIdentity(row)) && entry?.kind === 'file'
       && entry.size === row.byte_size && entry.sha256 === row.sha256 && node?.kind === 'file'
       && node.stat.size === BigInt(row.byte_size) && node.stat.ino > 0n, 'restore-attachment-identity-invalid')
     return [String(node.stat.dev), String(node.stat.ino), String(node.stat.mtimeNs)] as const
@@ -156,7 +157,7 @@ export async function rebindRestoreRoots(
       const updateTrash = db.prepare("UPDATE attachment_trash SET vault_key=?,dev=?,ino=?,mtime=? WHERE id=? AND state='trashed'")
       for (const row of db.prepare("SELECT * FROM attachment_trash WHERE state = 'trashed'").all() as Trash[]) {
         requireMigration(isAssetId(row.id) && !nodes.has(row.path), 'restore-trash-identity-conflict')
-        const stat = generation(row, '.nuvyn/attachment-trash/' + row.id + path.posix.extname(row.path))
+        const stat = generation(row, '.nuvyn/attachment-trash/' + row.id + path.posix.extname(row.path), true)
         trashed.set(row.path, stat)
         requireMigration(updateTrash.run(key, ...stat, row.id).changes === 1, 'restore-attachment-identity-invalid')
         recycledImages++

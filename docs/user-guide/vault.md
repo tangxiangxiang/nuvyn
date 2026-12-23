@@ -105,7 +105,7 @@ candidate images in one deletion; additional images remain in the library.
 Open Settings → Attachments, select a Note image and run **Check
 reference risks**. **Move to trash** is enabled only when the server can prove
 the file identity and reliable current scans find no references.
-Confirm the risk notice before moving it. For older managed images without an upload record, the server checks that the file still matches the preview before moving it; arbitrary Vault files and Board/Diary resources
+Confirm the risk notice before moving it. Project-local images formally registered by a Folder Bundle import can also be recycled, provided their saved SHA-256 and current file generation match and current references are absent. Recycling retains their original import ownership in the same Trash journal; restoring returns the registration to its original path. For older managed images without an upload record, the server checks that the file still matches the preview before moving it; unregistered project-local images, arbitrary Vault files and Board/Diary resources
 are excluded from the **Note image** action. Unreferenced Board images can also
 be moved to Trash from Attachments. This keeps the original Asset ID and bytes
 readable for saved versions and browser-only recovery checkpoints; it does not

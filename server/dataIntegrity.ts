@@ -18,7 +18,7 @@ import { pendingHistoryMetadataOperations } from './history/pendingMetadataOpera
 import { LATEST_SCHEMA_VERSION } from './db.js'
 import { isDiaryAttachmentEnvelope, isDiaryAttachmentUuid } from './diaryAttachments/envelope.js'
 import { attachmentVaultKey } from './attachments/storageIdentity.js'
-import { readBundleEntries } from './noteBundleOwnership.js'
+import { isBundleImageTrashIdentity, readBundleEntries } from './noteBundleOwnership.js'
 import { isIntegrityNotePath, scanKnowledgeIntegrity } from './knowledgeIntegrity.js'
 import { BOARD_REFERENCE_OWNER_TYPE, BOARD_SCENE_REFERENCE_PURPOSE } from './board/types.js'
 import { parseStoredBoardScene } from './board/validation.js'
@@ -268,7 +268,7 @@ export async function scanDataIntegrity(options: {
     }
     trashedPaths.set(row.path, row)
     const image = managedNoteImage(row.path)
-    if (!image || image.id !== row.resource_id || image.mimeType !== row.mime_type) {
+    if (!(image?.id === row.resource_id && image.mimeType === row.mime_type) && !isBundleImageTrashIdentity(row)) {
       add({ domain: 'attachments', code: 'trash-registration-mismatch', status: 'mismatched', severity: 'critical', resource: `trash/${row.id}`, occurrences: 1 })
       continue
     }

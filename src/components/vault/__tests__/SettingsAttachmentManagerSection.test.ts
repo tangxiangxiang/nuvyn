@@ -531,6 +531,42 @@ describe('SettingsAttachmentManagerSection', () => {
     expect(wrapper.text()).not.toContain('Stale reference')
   })
 
+  it('does not describe conservatively protected links as unreferenced', async () => {
+    queryAttachmentReferences.mockResolvedValueOnce({ ...referencePage([]), currentFinding: 'in-use' })
+    const wrapper = mountManager()
+    await flushPromises()
+    await wrapper.findAll('.attachment-resource-row')[0]!.trigger('click')
+    await flushPromises()
+    await openReferences(wrapper)
+    expect(wrapper.text()).toContain('发现可能的当前引用')
+    expect(wrapper.text()).not.toContain('当前已检查范围内没有发现引用')
+  })
+
+  it('offers the same safe recycle action for registered Bundle images, never arbitrary Vault images', async () => {
+    const bundle = { ...vaultFile, displayName: 'registered.svg', bundleImage: true as const,
+      key: { kind: 'vault-file' as const, path: 'inbox/project/assets/registered.svg' } }
+    const unregistered = { ...vaultFile, displayName: 'unregistered.svg',
+      key: { kind: 'vault-file' as const, path: 'inbox/project/assets/unregistered.svg' } }
+    listAttachments.mockResolvedValue(page([bundle, unregistered]))
+    previewAttachmentCleanup.mockResolvedValueOnce({ ...riskPreview, resource: bundle.key, quarantineAllowed: true, quarantineToken: 'approved', quarantineGeneration: 'verified' })
+    const wrapper = mountManager()
+    await flushPromises()
+    await wrapper.findAll('.attachment-resource-row')[0]!.trigger('click')
+    await wrapper.get('.attachment-preview-recycle').trigger('click')
+    await flushPromises()
+    expect(previewAttachmentCleanup).toHaveBeenCalledWith(bundle.key, expect.any(AbortSignal))
+    expect(quarantineAttachment).not.toHaveBeenCalled()
+    const { queue, answer } = useConfirm()
+    answer(queue.value[0]!.id, true)
+    await flushPromises()
+    expect(quarantineAttachment).toHaveBeenCalledExactlyOnceWith('approved')
+    const rows = wrapper.findAll('.attachment-resource-row')
+    const arbitrary = rows.find(row => row.text().includes('unregistered.svg'))!
+    await arbitrary.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.attachment-preview-recycle').exists()).toBe(false)
+  })
+
   it('automatically checks cleanup, asks before moving, and never moves blocked candidates', async () => {
     const managed = { ...vaultFile, key: { kind: 'vault-file' as const, path: 'attachments/images/12345678-1234-4234-8234-123456789abc.png' } }
     const blocked = { ...managed, key: { kind: 'vault-file' as const, path: 'attachments/images/12345678-1234-4234-8234-123456789abd.png' } }

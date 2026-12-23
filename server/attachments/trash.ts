@@ -11,9 +11,10 @@ import { isPendingNoteImportPath } from '../noteImportJournalRead.js'
 import { withVaultMutation } from '../vaultMutation.js'
 import { captureDurableDirectoryIdentity, matchesDurableDirectoryIdentity } from '../durableDirectoryIdentity.js'
 import { isWindowsDirectorySyncUnsupported } from '../durableDirectorySync.js'
-import { recordAttachmentOperation, attachmentFailureCategory } from './audit.js'
+import { recordAttachmentOperation, attachmentFailureCategory, isSafeVaultImageIdentity } from './audit.js'
 import { managedNoteImage } from './managedNoteImage.js'
 import { BOARD_TRASH_ID_PREFIX, BOARD_TRASH_OWNER, BOARD_TRASH_PURPOSE } from './boardTrash.js'
+import { bundleImageRegistration, isBundleImageTrashIdentity, matchesBundleImageRegistration } from '../noteBundleOwnership.js'
 import { attachmentVaultKey } from './storageIdentity.js'
 
 export const ATTACHMENT_TRASH_DIRECTORY = '.nuvyn/attachment-trash'
@@ -140,7 +141,7 @@ async function syncDirectory(root: string, relativePath: string): Promise<void> 
   } finally { await handle.close() }
 }
 
-async function ensureTrash(root: string): Promise<void> {
+async function ensureTrash(root: string, sourcePath: string, requireSourceParent = true): Promise<void> {
   for (const relative of ['.nuvyn', ATTACHMENT_TRASH_DIRECTORY]) {
     // Check parents before mkdir so a replaced .nuvyn cannot redirect creation.
     if (relative.includes('/')) await syncDirectory(root, '.nuvyn')
@@ -153,14 +154,20 @@ async function ensureTrash(root: string): Promise<void> {
     })
     await syncDirectory(root, relative)
   }
-  const [source, target] = await Promise.all([fs.lstat(path.join(root, 'attachments/images')), fs.lstat(path.join(root, ATTACHMENT_TRASH_DIRECTORY))])
-  if (source.dev !== target.dev) throw new AttachmentStorageBlock('storage-cross-device')
-  await syncDirectory(root, 'attachments/images')
+  if (requireSourceParent) {
+    const parent = path.posix.dirname(sourcePath)
+    const source = await resolveSafeRelativePathDetailed(root, parent)
+    await verifySafePathResolution({ ...source, identities: source.identities.map(item => ({ ...item, isFinal: false })) })
+    const [sourceStat, target] = await Promise.all([fs.lstat(source.absolute), fs.lstat(path.join(root, ATTACHMENT_TRASH_DIRECTORY))])
+    if (!sourceStat.isDirectory() || sourceStat.isSymbolicLink()) unavailable()
+    if (sourceStat.dev !== target.dev) throw new AttachmentStorageBlock('storage-cross-device')
+    await syncDirectory(root, parent)
+  }
   await syncDirectory(root, '.nuvyn')
 }
 
 function trashPath(row: TrashRow): string {
-  if (!isAssetId(row.id) || !managedNoteImage(row.path)) unavailable()
+  if (!isAssetId(row.id) || (!managedNoteImage(row.path) && !isBundleImageTrashIdentity(row))) unavailable()
   return `${ATTACHMENT_TRASH_DIRECTORY}/${row.id}${path.posix.extname(row.path)}`
 }
 
@@ -213,30 +220,52 @@ export class AttachmentTrash {
   private audit(row: Identity, operation: 'attachment-quarantine' | 'attachment-restore' | 'attachment-purge', error?: unknown): void {
     try {
       recordAttachmentOperation(this.db, { operation, resourceType: 'vault-image', resourceId: row.resource_id,
-        sourceWorkspace: 'vault-image', sourceResourceId: row.path, targetWorkspace: 'note-library',
+        sourceWorkspace: 'vault-image', sourceResourceId: row.path.length <= 128 && isSafeVaultImageIdentity(row.path) ? row.path : null, targetWorkspace: 'note-library',
         result: error ? 'failure' : 'success', failureCategory: error ? attachmentFailureCategory(error) : null })
     } catch { /* Durable lifecycle records never depend on bounded audit availability. */ }
   }
 
+  supports(resourcePath: string): boolean {
+    return !!managedNoteImage(resourcePath) || !!bundleImageRegistration(this.db, resourcePath)
+  }
+
+  private bundleRegistrationExists(resourcePath: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM note_bundle_entries WHERE path = ?').get(resourcePath)
+  }
+
+  private async verifiedBundleImage(resourcePath: string): Promise<Identity> {
+    const registration = bundleImageRegistration(this.db, resourcePath)
+    if (!registration) throw new AttachmentStorageBlock('identity-changed')
+    const observed = await inspect(this.root, resourcePath)
+    if (!observed || observed.sha256 !== registration.sha256 || observed.bytes.length !== registration.byte_size) {
+      throw new AttachmentStorageBlock('identity-changed')
+    }
+    return { vault_key: attachmentVaultKey(this.root), ...registration, dev: observed.dev, ino: observed.ino, mtime: observed.mtime }
+  }
+
   async preview(preview: AttachmentCleanupPreview, sessionId: number, catalogComplete: boolean): Promise<AttachmentCleanupPreview> {
     const result = { ...preview, quarantineAllowed: false }
-    if (preview.resource.kind !== 'vault-file' || !managedNoteImage(preview.resource.path)) return { ...result, quarantineReason: 'unsupported' }
+    if (preview.resource.kind !== 'vault-file' || !this.supports(preview.resource.path)) return { ...result, quarantineReason: 'unsupported' }
     if (!preview.stale && preview.currentFinding === 'in-use') return { ...result, quarantineReason: 'in-use' }
     if (!catalogComplete || preview.stale || preview.currentFinding !== 'no-current-reference'
       || preview.coverage.currentNotes !== 'complete' || preview.coverage.boardReferences !== 'complete' || !preview.snapshotId) {
       return { ...result, quarantineReason: 'index-unverified' }
     }
     try {
+      const bundle = !managedNoteImage(preview.resource.path)
       const registered = this.identity(preview.resource.path)
+      if (bundle && registered) return { ...result, quarantineReason: 'identity-changed' }
       // Bind legacy images to the inspected generation without inventing upload provenance.
-      const row = registered ?? { vault_key: attachmentVaultKey(this.root), ...await verifyNoteImageForRegistration(this.root, preview.resource.path) }
+      const row = bundle ? await this.verifiedBundleImage(preview.resource.path)
+        : registered ?? { vault_key: attachmentVaultKey(this.root), ...await verifyNoteImageForRegistration(this.root, preview.resource.path) }
       if (registered && !await verify(this.root, row.path, row)) return { ...result, quarantineReason: 'identity-changed' }
-      await ensureTrash(this.root)
+      await ensureTrash(this.root, row.path)
       const existing = this.db.prepare("SELECT id FROM attachment_trash WHERE vault_key = ? AND path = ? AND state != 'restored'").get(attachmentVaultKey(this.root), row.path)
       if (existing) return { ...result, quarantineReason: 'trash-operation-pending' }
-      const payload = Buffer.from(JSON.stringify({ sessionId, snapshot: preview.snapshotId, legacy: !registered, row, expires: Date.now() + TOKEN_LIFETIME_MS })).toString('base64url')
+      const payload = Buffer.from(JSON.stringify({ sessionId, snapshot: preview.snapshotId, legacy: !bundle && !registered, row, expires: Date.now() + TOKEN_LIFETIME_MS })).toString('base64url')
       const signature = createHmac('sha256', tokenSecret).update(payload).digest('base64url')
-      return { ...result, quarantineAllowed: true, quarantineToken: `${payload}.${signature}` }
+      return { ...result, quarantineAllowed: true, quarantineToken: `${payload}.${signature}`,
+        quarantineGeneration: createHash('sha256').update(JSON.stringify(row)).digest('hex') }
     } catch (error) { return { ...result, quarantineReason: storageBlockReason(error) } }
   }
 
@@ -255,13 +284,15 @@ export class AttachmentTrash {
     return withVaultMutation(this.root, () => this.durable(async () => {
       this.assertImportDoesNotOwn(parsed.row.path)
       const registered = this.identity(parsed.row.path)
-      if (parsed.legacy ? registered !== undefined : JSON.stringify(registered) !== JSON.stringify(parsed.row)) unavailable()
+      if (managedNoteImage(parsed.row.path)) {
+        if (parsed.legacy ? registered !== undefined : JSON.stringify(registered) !== JSON.stringify(parsed.row)) unavailable()
+      } else if (registered || !isBundleImageTrashIdentity(parsed.row) || !matchesBundleImageRegistration(this.db, parsed.row)) unavailable()
       const identity = parsed.row
       try {
         await this.reconcile()
         await validate(parsed.snapshot, identity.path)
         if (!await verify(this.root, identity.path, identity)) unavailable()
-        await ensureTrash(this.root)
+        await ensureTrash(this.root, identity.path)
         const row: TrashRow = { ...identity, id: randomUUID(), recycled_at: Date.now(), restored_at: null, state: 'recycling' }
         this.db.prepare(`INSERT INTO attachment_trash (id, vault_key, path, resource_id, mime_type, byte_size, sha256, dev, ino, mtime, recycled_at, state)
           VALUES (@id, @vault_key, @path, @resource_id, @mime_type, @byte_size, @sha256, @dev, @ino, @mtime, @recycled_at, @state)`).run(row)
@@ -282,6 +313,8 @@ export class AttachmentTrash {
         const current = this.row(id)
         if (current.state === 'restored') return
         if (current.state !== 'trashed') unavailable()
+        if (!managedNoteImage(current.path) && (!isBundleImageTrashIdentity(current)
+          || this.identity(current.path) || this.bundleRegistrationExists(current.path))) unavailable()
         // Never adopt or overwrite an incumbent, even if its bytes match.
         if (await inspect(this.root, current.path)) unavailable()
         if (!await verify(this.root, trashPath(current), current)) unavailable()
@@ -306,7 +339,7 @@ export class AttachmentTrash {
         if (await inspect(this.root, row.path) || !await verify(this.root, relative, row)) unavailable()
         this.assertPurgeRegistration(row)
         await validate(row.path, row.resource_id)
-        await ensureTrash(this.root)
+        await ensureTrash(this.root, row.path, !!managedNoteImage(row.path))
         // Do not cross the irreversible boundary for a new file generation.
         const target = await resolveSafeRelativePathDetailed(this.root, relative)
         if (await inspect(this.root, row.path) || !await verify(this.root, relative, row)) unavailable()
@@ -334,6 +367,7 @@ export class AttachmentTrash {
 
   private assertPurgeRegistration(row: TrashRow): void {
     const registered = this.identity(row.path)
+    if (!managedNoteImage(row.path) && (registered || !isBundleImageTrashIdentity(row) || this.bundleRegistrationExists(row.path))) unavailable()
     if (registered && (registered.resource_id !== row.resource_id || registered.sha256 !== row.sha256
       || registered.dev !== row.dev || registered.ino !== row.ino || registered.mtime !== row.mtime
       || registered.byte_size !== row.byte_size)) unavailable()
@@ -375,8 +409,11 @@ export class AttachmentTrash {
 
   private async finish(row: TrashRow): Promise<void> {
     this.assertImportDoesNotOwn(row.path)
-    await ensureTrash(this.root)
     const recycling = row.state === 'recycling'
+    const bundle = !managedNoteImage(row.path)
+    if (bundle && (!isBundleImageTrashIdentity(row) || this.identity(row.path)
+      || (recycling ? !matchesBundleImageRegistration(this.db, row) : this.bundleRegistrationExists(row.path)))) unavailable()
+    await ensureTrash(this.root, row.path)
     const from = recycling ? row.path : trashPath(row)
     const to = recycling ? trashPath(row) : row.path
     const source = await verify(this.root, from, row)
@@ -410,8 +447,24 @@ export class AttachmentTrash {
       await fs.unlink(path.join(this.root, from))
       await syncDirectory(this.root, path.posix.dirname(from))
     }
-    this.db.prepare('UPDATE attachment_trash SET state = ?, restored_at = ? WHERE id = ?')
-      .run(recycling ? 'trashed' : 'restored', recycling ? null : Date.now(), row.id)
+    this.db.transaction(() => {
+      // The journal owns the image bytes while recycled. Transfer the existing
+      // Bundle registration atomically with the journal state; crash replay
+      // can therefore verify the original import evidence before finishing.
+      if (bundle) {
+        if (recycling) {
+          if (!matchesBundleImageRegistration(this.db, row)) unavailable()
+          if (this.db.prepare("DELETE FROM note_bundle_entries WHERE path = ? AND kind = 'project-image'").run(row.path).changes !== 1) unavailable()
+        } else {
+          if (this.bundleRegistrationExists(row.path)) unavailable()
+          this.db.prepare("INSERT INTO note_bundle_entries(path, import_id, kind, byte_size, sha256) VALUES (?, ?, 'project-image', ?, ?)")
+            .run(row.path, row.resource_id, row.byte_size, row.sha256)
+        }
+      }
+      const updated = this.db.prepare('UPDATE attachment_trash SET state = ?, restored_at = ? WHERE id = ? AND state = ?')
+        .run(recycling ? 'trashed' : 'restored', recycling ? null : Date.now(), row.id, row.state)
+      if (updated.changes !== 1) unavailable()
+    }).immediate()
   }
 
   /** Caller holds the Vault mutation lock, including startup recovery. */
@@ -488,9 +541,9 @@ export class AttachmentTrash {
   }
 
   async read(resourcePath: string): Promise<Buffer | null> {
-    if (!managedNoteImage(resourcePath)) return null
     const row = this.db.prepare("SELECT * FROM attachment_trash WHERE vault_key = ? AND path = ? AND state != 'restored'").get(attachmentVaultKey(this.root), resourcePath) as TrashRow | undefined
     if (!row) return null
+    if (!managedNoteImage(row.path) && !isBundleImageTrashIdentity(row)) unavailable()
     // During crash recovery both paths may exist, but only the recorded generation can be read.
     const source = await verify(this.root, row.path, row)
     return source ?? await verify(this.root, trashPath(row), row)

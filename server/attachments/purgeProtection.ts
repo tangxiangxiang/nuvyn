@@ -1,3 +1,4 @@
+import { managedNoteImage } from './managedNoteImage.js'
 import { isAssetId } from '../../shared/assetProtocol.js'
 import type { AttachmentResourceKey } from '../../shared/attachmentProtocol.js'
 import { ApiRequestError } from '../apiErrors.js'
@@ -30,7 +31,7 @@ export function createPurgeReferenceCheck(index: AttachmentReferenceIndex, signa
     })()
     const { snapshotId, notes, boards } = await prepare
     const protectedIds = resource.kind === 'asset' ? boards : notes
-    if (protectedIds.has(id.toLowerCase())) return inUse()
+    if ((resource.kind === 'asset' || managedNoteImage(resource.path)) && protectedIds.has(id.toLowerCase())) return inUse()
     const preview = await index.preview(resource).catch(() => referencesUnverified())
     if (!preview.stale && preview.currentFinding === 'in-use') return inUse()
     if (preview.stale || preview.currentFinding !== 'no-current-reference' || preview.snapshotId !== snapshotId) return referencesUnverified()

@@ -5,13 +5,14 @@ import { isFolderBundleExcludedPath } from '../../shared/folderBundleProtocol.js
 import { analyzeDirectMarkdownReferences } from '../../shared/markdown/markdownDependencies.js'
 import { imageMimeTypeForPath, isAllowedResourcePath } from '../../shared/markdown/markdownResources.js'
 import { NOTE_BUNDLE_LIMITS } from '../../shared/noteBundleLimits.js'
+import { attachmentVaultKey } from '../attachments/storageIdentity.js'
 import { NOTE_BUNDLE_OWNERSHIP_SCHEMA_VERSION } from '../databaseSchema.js'
 import { readMarkdownResource } from '../markdownResources.js'
 import { MigrationError, requireMigration } from '../migration/errors.js'
 import { safeName, sameStat } from '../migration/inventory.js'
 import { validateBundleRaster, validateBundleSvg } from '../noteBundleImages.js'
 import { noteBundleOriginRoot, parseNoteBundleOrigin } from '../noteBundleOrigin.js'
-import { isBundleResourceLocation, readBundleEntries, type BundleEntry } from '../noteBundleOwnership.js'
+import { isBundleImageTrashIdentity, isBundleResourceLocation, readBundleEntries, type BundleEntry } from '../noteBundleOwnership.js'
 import { noteBundleRasterBudget } from '../noteBundleRaster.js'
 import { isValidPathSyntax, readSafeRelativeFile, resolveSafeRelativePathDetailed } from '../paths.js'
 import { withVaultMutation } from '../vaultMutation.js'
@@ -73,6 +74,12 @@ export async function collectLegacyBundleReferences(db: Database, vault: string,
   vault = realpathSync.native(vault)
   const nativeGroups = new Set(known.filter(entry => entry.kind === 'directory').map(entry => entry.importId))
   const knownPaths = new Set(known.map(entry => entry.name))
+  // An explicitly recycled Bundle image is already owned by the durable
+  // trash journal. Never re-adopt it from a legacy Note's later reference
+  // (the active path is intentionally absent).
+  const recycled = db.prepare("SELECT path,resource_id,mime_type,byte_size,sha256 FROM attachment_trash WHERE vault_key=? AND state='trashed'")
+    .iterate(attachmentVaultKey(vault)) as Iterable<Parameters<typeof isBundleImageTrashIdentity>[0]>
+  for (const row of recycled) if (isBundleImageTrashIdentity(row)) knownPaths.add(row.path)
   const members = db.prepare("SELECT id, path, note_bundle_origin AS origin FROM documents WHERE note_bundle_origin LIKE 'm:%' ORDER BY path LIMIT 40001")
     .all() as Member[]
   requireMigration(members.length <= 40_000, 'reset-note-bundle-inspection-limit')

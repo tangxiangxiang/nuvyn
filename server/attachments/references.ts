@@ -30,6 +30,7 @@ import { parseBoardReference } from '../../shared/markdown/boardReferences.js'
 import {
   expandMarkdownResources,
   isAllowedResourcePath,
+  markdownResourceImageUrl,
   resolveLogicalResourceReference,
   type MarkdownResourceResolver,
 } from '../../shared/markdown/markdownResources.js'
@@ -42,6 +43,8 @@ import {
 } from '../paths.js'
 import { onAttachmentReferencesChanged } from '../attachmentReferenceEvents.js'
 import { ApiRequestError } from '../apiErrors.js'
+import { isBundleResourceLocation } from '../noteBundleOwnership.js'
+import { portableKey } from '../migration/inventory.js'
 import { managedNoteImage } from './managedNoteImage.js'
 
 export const MAX_REFERENCE_SCAN_NOTES = 20_000
@@ -67,6 +70,7 @@ interface NoteReferenceSnapshot {
   boardEmbedsByBoard: Map<string, AttachmentReference[]>
   potentialBoardAssetIds: Set<string>
   potentialManagedImageIds: Set<string>
+  potentialBundleImagePaths: Set<string>
   titles: Map<string, string>
   fingerprints: Map<string, NoteFingerprint>
   noteCount: number
@@ -579,7 +583,7 @@ export class AttachmentReferenceIndex {
   async preview(resource: AttachmentResourceKey): Promise<AttachmentCleanupPreview> {
     const page = await this.query(resource, 0, 100)
     const riskReasons: AttachmentCleanupPreview['riskReasons'] = []
-    if (page.referenceCount > 0) riskReasons.push('current-references-found')
+    if (page.currentFinding === 'in-use') riskReasons.push('current-references-found')
     if (page.coverage.currentNotes !== 'complete' || page.coverage.boardReferences !== 'complete') {
       riskReasons.push('current-scan-incomplete')
     }
@@ -738,7 +742,7 @@ export class AttachmentReferenceIndex {
       }
       if (Array.from(owners).some((owner) => owner.startsWith('note\0'))) noteLinkedResources.add(resourceKey)
       const isMaterial = resourceKey.startsWith('board-material:')
-      const boardReferencesRequired = resourceKey.startsWith('asset:')
+      const boardReferencesRequired = resourceKey.startsWith('asset:') || resourceKey.startsWith('vault-file:')
       const referenced = referenceCount > 0
       const status: ManagedAttachment['referenceStatus'] = referenced
         ? 'referenced'
@@ -757,10 +761,13 @@ export class AttachmentReferenceIndex {
       get: (resourceKey) => {
         const known = projection.get(resourceKey)
         if (known) return known
+        if (resourceKey.startsWith('vault-file:') && snapshot.potentialBundleImagePaths.has(portableKey(resourceKey.slice('vault-file:'.length)))) {
+          return { referenceStatus: 'referenced', referenceCount: 0, ownerCount: 0 }
+        }
         if (resourceKey.startsWith('board-material:')) {
           return { referenceStatus: 'unknown', referenceCount: 0, ownerCount: 0 }
         }
-        const boardReferencesRequired = resourceKey.startsWith('asset:')
+        const boardReferencesRequired = resourceKey.startsWith('asset:') || resourceKey.startsWith('vault-file:')
         const status: ManagedAttachment['referenceStatus'] = snapshot.coverage === 'complete' && (!boardReferencesRequired || boardComplete)
           ? 'unreferenced'
           : 'unknown'
@@ -775,7 +782,8 @@ export class AttachmentReferenceIndex {
     coverage: AttachmentReferenceCoverage,
   ): AttachmentReferencePage['currentFinding'] {
     if (this.isSnapshotStale()) return 'unknown'
-    if (references.length > 0) return 'in-use'
+    if (references.length > 0 || (resource.kind === 'vault-file'
+      && this.snapshot?.potentialBundleImagePaths.has(portableKey(resource.path)))) return 'in-use'
     if (resource.kind === 'board-material') return 'unknown'
     if (coverage.currentNotes !== 'complete' || coverage.boardReferences !== 'complete') return 'unknown'
     return 'no-current-reference'
@@ -901,6 +909,7 @@ export class AttachmentReferenceIndex {
     const boardEmbedsByBoard = new Map<string, AttachmentReference[]>()
     const potentialBoardAssetIds = new Set<string>()
     const potentialManagedImageIds = new Set<string>()
+    const potentialBundleImagePaths = new Set<string>()
     const protectPossibleImage = (source: string) => {
       // Links and raw HTML are not displayed as verified image edges. Keep
       // matching IDs conservatively even with ambiguous URL encoding or case.
@@ -914,6 +923,22 @@ export class AttachmentReferenceIndex {
     }
     const allowedOrigins = new Set((readCanonicalEnv(process.env, 'NUVYN_PUBLIC_ORIGIN') ?? '')
       .split(',').map(origin => origin.trim()).filter(Boolean))
+    const protectBundleImage = (source: string, sourcePath: string | undefined) => {
+      // Reuse the renderer's decoded canonical path, including encoded Unicode.
+      // Raw HTML may also use the authenticated image URL directly.
+      const rendered = markdownResourceImageUrl(sourcePath, source)
+      let target: string | null = null
+      try {
+        const url = new URL(rendered ?? source, 'http://nuvyn.local')
+        if ((rendered || source.startsWith('/api/markdown-resources?') || allowedOrigins.has(url.origin))
+          && url.pathname === '/api/markdown-resources' && url.searchParams.get('kind') === 'image') {
+          target = url.searchParams.get('path')
+        }
+      } catch { return }
+      if (!target || !isAllowedResourcePath('image', target) || !isBundleResourceLocation(target)) return
+      const key = portableKey(target)
+      if (!potentialBundleImagePaths.has(key) && reserveReference()) potentialBundleImagePaths.add(key)
+    }
     const titles = new Map<string, string>()
     const fingerprints = new Map<string, NoteFingerprint>()
     let boards = new Map<string, string>()
@@ -1114,6 +1139,10 @@ export class AttachmentReferenceIndex {
             : token.children?.filter(child => child.type === 'html_inline') ?? []
           for (const raw of html) {
             protectPossibleImage(raw.content)
+            const sources = new Set(expanded.sourcePathByLine.slice(token.map?.[0] ?? 0, token.map?.[1] ?? 1))
+            for (const match of mdParser.utils.unescapeAll(raw.content).matchAll(/\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/giu)) {
+              for (const sourcePath of sources) protectBundleImage(match[1] ?? match[2] ?? match[3] ?? '', sourcePath)
+            }
             for (const match of mdParser.utils.unescapeAll(raw.content).matchAll(/\/api\/assets\/([0-9a-f%-]+)/giu)) {
               const id = parseNoteBoardAssetImage(match[0], allowedOrigins)
               if (id && !potentialBoardAssetIds.has(id)) {
@@ -1128,6 +1157,9 @@ export class AttachmentReferenceIndex {
             if (child.type === 'link_open') {
               const href = child.attrGet('href') ?? ''
               protectPossibleImage(href)
+              const range = ownership.childSourceRanges[childIndex]
+              const line = sourceLineForImage(token.map, token.content, range?.start)
+              protectBundleImage(href, line === null ? `${notePath}.md` : expanded.sourcePathByLine[line])
               const assetId = parseNoteBoardAssetImage(href, allowedOrigins)
               if (assetId && !potentialBoardAssetIds.has(assetId) && reserveReference()) potentialBoardAssetIds.add(assetId)
             }
@@ -1185,12 +1217,17 @@ export class AttachmentReferenceIndex {
             }
 
             const assetId = parseNoteBoardAssetImage(source, allowedOrigins)
-            const resolved = assetId === null ? resolveLogicalResourceReference(actualSourcePath, source) : null
+            const renderedUrl = assetId === null ? markdownResourceImageUrl(actualSourcePath, source) : null
+            const resolved = renderedUrl ? new URL(renderedUrl, 'http://nuvyn.local').searchParams.get('path')
+              : assetId === null ? resolveLogicalResourceReference(actualSourcePath, source) : null
             let key: AttachmentResourceKey
             if (assetId !== null) {
               key = { kind: 'asset', id: assetId }
             } else {
-              if (!resolved || !isAllowedResourcePath('image', resolved) || isProtectedDiaryPath(resolved)) continue
+              if (!resolved || !isAllowedResourcePath('image', resolved) || isProtectedDiaryPath(resolved)) {
+                protectBundleImage(source, actualSourcePath)
+                continue
+              }
               key = { kind: 'vault-file', path: resolved }
               try {
                 // Preserve the logical edge in case the missing file is restored.
@@ -1216,6 +1253,11 @@ export class AttachmentReferenceIndex {
               navigable: true,
             }
             pushReference(stableResourceKey(key), imageReference)
+            // The verified edge already consumes the scan budget. Keep its
+            // portable spelling for conservative case/Unicode alias checks.
+            if (key.kind === 'vault-file' && isBundleResourceLocation(key.path)) {
+              potentialBundleImagePaths.add(portableKey(key.path))
+            }
           }
         }
       } catch {
@@ -1243,6 +1285,7 @@ export class AttachmentReferenceIndex {
       boardEmbedsByBoard,
       potentialBoardAssetIds,
       potentialManagedImageIds,
+      potentialBundleImagePaths,
       titles,
       fingerprints,
       noteCount: scannedNotes,

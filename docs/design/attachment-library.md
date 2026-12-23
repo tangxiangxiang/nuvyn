@@ -65,7 +65,7 @@ or any change to protected storage.
 
 ### Cleanup preflight recovery
 
-The preflight for a managed Note upload uses the existing per-vault mutation
+The preflight for a managed Note upload or a registered Folder Bundle image uses the existing per-vault mutation
 lock and attempts a fresh bounded reference scan even after a partial or
 failed result. Concurrent scans share in-flight work; an unsuccessful
 automatic attempt is retried at most once every five seconds. An incomplete
@@ -88,6 +88,21 @@ matching directory and file identities, same-filesystem hard links and the
 SQLite recovery journal. An application crash is recoverable; this
 compatibility path does not promise persistence after abrupt power loss.
 Production and other platforms still require successful directory sync.
+
+Folder Bundle project images retain their original paths and ownership records.
+The catalog marks only valid registered images as eligible for preflight; the
+server independently proves their imported digest and size and binds the
+current physical generation to the signed token. The existing recycle journal
+retains the original import ID, path, digest and generation while the active
+Bundle registration is absent; an atomic state change transfers ownership out
+of or back into the Bundle table. Purge removes only the verified journal
+generation after a fresh reference scan. No schema or path migration is
+needed. Arbitrary project files and snippets are not admitted. Recycled Bundle
+images participate in integrity, export, restore, and Reset ownership checks.
+Restore requires the unoccupied original path and a safe existing parent.
+Board scene images remain independent UUID assets, not references to a
+project-local file; their existing live and recycled Board protections remain
+unchanged.
 
 After a recycle or restore is durable, the mutation invalidates both index
 snapshots and responds without waiting for rebuilds. A failed follow-up read
