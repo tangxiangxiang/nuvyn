@@ -53,6 +53,16 @@ function resetScroll() {
   scroller.value.scrollTop = 0
   for (const viewport of scroller.value.querySelectorAll<HTMLElement>('.recap-module-scroll')) viewport.scrollTop = 0
 }
+function locateModule(kind: HomeActivityKind) {
+  const viewport = scroller.value
+  // Query the current cards so date changes and pagination never retain old targets.
+  const card = viewport?.querySelector<HTMLElement>(`[data-recap-kind="${kind}"]`)
+  if (!viewport || !card) return
+  const top = viewport.getBoundingClientRect().top + viewport.clientTop
+  const bounds = card.getBoundingClientRect()
+  if (bounds.top >= top - 1 && bounds.bottom <= top + viewport.clientHeight + 1) return
+  viewport.scrollTo({ top: viewport.scrollTop + bounds.top - top, behavior: 'instant' })
+}
 function abort() { request?.abort(); request = null; loading.value = false }
 function clear(privateOnly = false) {
   abort()
@@ -155,14 +165,15 @@ async function openItem(item: HomeActivityItem) {
         <div class="recap-weekday">{{ weekday }}</div>
         <div v-if="lunarDate" class="recap-lunar" lang="zh-CN">{{ lunarDate }}</div>
         <div v-if="result" class="recap-total">{{ t(total === 1 ? 'home.activity_total_one' : 'home.activity_total', { count: total }) }}</div>
-        <div v-for="kind in homeActivityKinds.filter(kind => counts[kind] > 0)" :key="kind" class="recap-category">
+        <button v-for="kind in homeActivityKinds.filter(kind => counts[kind] > 0)" :key="kind" type="button" class="recap-category"
+          :data-recap-target="kind" :disabled="!sections.some(section => section.kind === kind)" @click="locateModule(kind)">
           <NIcon :component="icons[kind]" :size="16" /><span>{{ t(`home.activity_${kind}`) }}</span><strong>{{ counts[kind] }}</strong>
-        </div>
+        </button>
       </aside>
       <div ref="scroller" class="recap-details" tabindex="0" role="group" :aria-label="t('home.activity_recap')">
         <div v-if="!result && loading" class="recap-state">{{ t('auth.loading') }}</div>
         <div v-else-if="result && !total && !loading" class="recap-state">{{ t('home.activity_empty') }}</div>
-        <HomeActivityModuleCard v-for="section in sections" :key="section.kind" :title="t(`home.activity_${section.kind}`)">
+        <HomeActivityModuleCard v-for="section in sections" :key="section.kind" :data-recap-kind="section.kind" :title="t(`home.activity_${section.kind}`)">
           <template v-if="section.kind === 'note'">
             <div v-for="commit in section.items.filter(item => item.kind === 'note')" :key="commit.id" class="recap-note">
               <button v-for="(note, index) in commit.notes" :key="note.id" type="button" class="recap-row" @click="openNote(note, commit)">
@@ -206,7 +217,10 @@ async function openItem(item: HomeActivityItem) {
 .recap-date { display: flex; align-items: center; margin: 3px 0; }
 .recap-date strong { font-size: 2.8rem; line-height: 1.12; letter-spacing: -.035em; color: var(--text-h); font-variant-numeric: tabular-nums; }
 .recap-total { font-size: .94rem; font-weight: 600; margin: 18px 0 12px; }
-.recap-category { display: grid; grid-template-columns: 16px minmax(0,1fr) auto; align-items: center; gap: 9px; min-height: 31px; font-size: .8rem; color: var(--text-muted); }
+.recap-category { box-sizing: border-box; width: 100%; border: 0; padding: 0; background: transparent; border-radius: 5px; text-align: left; font: inherit; display: grid; grid-template-columns: 16px minmax(0,1fr) auto; align-items: center; gap: 9px; min-height: 31px; font-size: .8rem; color: var(--text-muted); }
+.recap-category:not(:disabled) { cursor: pointer; }
+.recap-category:not(:disabled):hover { background: var(--bg-soft); }
+.recap-category:focus-visible { outline-offset: -2px; }
 .recap-category > span { white-space: nowrap; }
 .recap-category strong { font-variant-numeric: tabular-nums; font-weight: 550; color: var(--text-h); }
 .recap-details { min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; padding-right: 4px; display: flex; flex-direction: column; gap: 12px; }

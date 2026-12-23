@@ -286,6 +286,109 @@ for (const theme of ['light', 'dark']) test('Activity stays contained as days, p
   expect(await geometry()).toEqual(small)
 })
 
+for (const theme of ['light', 'dark']) test('Activity summary quickly locates module cards in ' + theme, async ({ page, request, baseURL }) => {
+  const access = await request.post('/api/diary/access/initialize', { headers: { Origin: baseURL! } })
+  expect(access.ok(), await access.text()).toBe(true)
+  const today = Temporal.Now.plainDateISO(zone)
+  const dates = [96, 1, 0].map((count, index) => {
+    const date = today.subtract({ days: index }).toString()
+    const { items, counts } = records(date, count)
+    // Ensure at least one module has counts but no card until the next page.
+    return { date, counts, items: items.sort((a, b) => a.kind.localeCompare(b.kind)) }
+  })
+  let dayRequests = 0
+  await page.route('**/api/home/activity/year?**', route => route.fulfill({ json: {
+    today: today.toString(), days: dates.map(({ date, counts }) => ({ date, ...counts })),
+  } }))
+  await page.route('**/api/home/activity/day?**', route => {
+    dayRequests++
+    const query = new URL(route.request().url()).searchParams
+    const { date, counts, items } = dates.find(day => day.date === query.get('date'))!
+    const offset = Number(query.get('cursor'))
+    return route.fulfill({ json: { date, counts, today: today.toString(), items: items.slice(offset, offset + 50),
+      cursor: offset + 50 < items.length ? String(offset + 50) : null } })
+  })
+  await page.addInitScript(value => localStorage.setItem('nuvyn.theme', value), theme)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+  await page.locator(`[data-activity-date="${today.toString()}"]`).click()
+  const dialog = page.locator('.daily-activity-modal')
+  const details = dialog.locator('.recap-details')
+  const target = (kind: string) => dialog.locator(`[data-recap-target="${kind}"]`)
+  await expect(dialog.locator('.recap-total')).toHaveText('96 次活动')
+  await expect(target('note')).toBeDisabled()
+  const before = dayRequests
+  await target('note').evaluate(el => (el as HTMLButtonElement).click())
+  expect(dayRequests).toBe(before)
+  await details.getByRole('button', { name: '加载更多' }).click()
+  await expect(details.locator('.recap-section')).toHaveCount(6)
+  await expect(target('note')).toBeEnabled()
+  await expect(details.getByRole('button', { name: '加载更多' })).toHaveCount(0)
+  const loaded = dayRequests
+  await target('note').hover()
+  await expect(target('note')).toHaveCSS('cursor', 'pointer')
+  const geometry = await dialog.boundingBox()
+  const inner = await details.locator('.recap-module-scroll').evaluateAll(els => els.map(el => {
+    el.scrollTop = 40
+    return el.scrollTop
+  }))
+  const position = () => details.evaluate(el => el.scrollTop)
+  const pagePosition = await page.evaluate(() => document.scrollingElement!.scrollTop)
+  // Exercise native click and keyboard activation. Batch already-visible and
+  // rapid click checks within one frame so browser-driver latency isn't measured.
+  await target('note').click()
+  expect(await position()).toBe(0)
+  await target('ledger').click()
+  const maximum = await details.evaluate(el => el.scrollHeight - el.clientHeight)
+  expect(await position()).toBeCloseTo(maximum, 0)
+  await target('note').focus()
+  await page.keyboard.press('Enter')
+  expect(await position()).toBe(0)
+  await target('ledger').focus()
+  await page.keyboard.press('Space')
+  expect(await position()).toBeCloseTo(maximum, 0)
+  const navigated = await dialog.evaluate(el => {
+    const viewport = el.querySelector<HTMLElement>('.recap-details')!
+    const click = (kind: string) => el.querySelector<HTMLButtonElement>(`[data-recap-target="${kind}"]`)!.click()
+    click('ledger')
+    const unchangedLast = viewport.scrollTop
+    click('note')
+    click('note')
+    const unchangedFirst = viewport.scrollTop
+    for (const kind of ['board', 'task', 'note', 'ledger', 'event']) click(kind)
+    const card = viewport.querySelector('[data-recap-kind="event"]')!
+    const top = viewport.getBoundingClientRect().top
+    const rect = card.getBoundingClientRect()
+    return {
+      unchangedLast, unchangedFirst, aligned: rect.top >= top - 1 && rect.bottom <= top + viewport.clientHeight + 1,
+      inner: [...viewport.querySelectorAll('.recap-module-scroll')].map(el => el.scrollTop),
+      page: document.scrollingElement!.scrollTop,
+    }
+  })
+  expect(navigated.unchangedLast).toBeCloseTo(maximum, 0)
+  expect(navigated.unchangedFirst).toBe(0)
+  expect(navigated.aligned).toBe(true)
+  expect(navigated.inner).toEqual(inner)
+  expect(navigated.page).toBe(pagePosition)
+  expect(await dialog.boundingBox()).toEqual(geometry)
+  expect(dayRequests).toBe(loaded)
+  // Compare actual painted pixels after a quick navigation, without another scroll.
+  await verifyStoppedPixels(page, details)
+  await dialog.getByRole('button', { name: '上一日' }).click()
+  await expect(dialog.locator('.recap-total')).toHaveText('1 次活动')
+  await expect(target('note')).toHaveCount(0)
+  await target('ledger').click()
+  expect(await position()).toBe(0)
+  await dialog.getByRole('button', { name: '上一日' }).click()
+  await expect(dialog.locator('.recap-total')).toHaveText('0 次活动')
+  await expect(dialog.locator('.recap-category')).toHaveCount(0)
+  await dialog.getByRole('button', { name: '下一日' }).click()
+  await expect(target('ledger')).toBeEnabled()
+  await target('ledger').click()
+  expect(await position()).toBe(0)
+})
+
 // Compare the actual painted pixels at the same stopped scroll position, not
 // just scrollTop. Clip to the card so unrelated content behind the modal
 // cannot make this regression check flaky.
@@ -301,6 +404,11 @@ async function verifyStableScrollPixels(page: Page, viewport: Locator) {
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
   }
   await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBeGreaterThan(before)
+  await verifyStoppedPixels(page, viewport, box)
+}
+
+async function verifyStoppedPixels(page: Page, viewport: Locator, previousBox?: { x: number; y: number; width: number; height: number }) {
+  const box = previousBox ?? (await viewport.boundingBox())!
   const stopped = await viewport.evaluate(el => el.scrollTop)
   const origin = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }))
   const clip = { x: Math.ceil(box.x + origin.x), y: Math.ceil(box.y + origin.y), width: Math.floor(box.width) - 2, height: Math.floor(box.height) - 2, scale: 1 }
