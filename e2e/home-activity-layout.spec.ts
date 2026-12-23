@@ -76,6 +76,14 @@ async function checkLayout(dialog: Locator, last = false) {
     for (const viewport of details.querySelectorAll<HTMLElement>('.recap-module-scroll')) {
       if (getComputedStyle(viewport).maxHeight !== '200px' || viewport.clientHeight > 200 || viewport.scrollWidth > viewport.clientWidth) errors.push('module viewport')
       if (getComputedStyle(viewport).overscrollBehaviorY !== 'auto') errors.push('module scroll chaining')
+      if (viewport.scrollTop === 0 && viewport.scrollHeight > viewport.clientHeight) {
+        const edge = viewport.getBoundingClientRect().bottom
+        const rows = [...viewport.querySelectorAll('.recap-row, .ledger-recent-row')]
+        if (rows.some(row => {
+          const rect = row.getBoundingClientRect()
+          return rect.top < edge - 1 && rect.bottom > edge + 1
+        })) errors.push('partial record at initial scroll edge')
+      }
     }
     if (last) {
       const end = details.querySelector('.recap-section:last-child :is(.recap-row, .ledger-recent-row):last-child')!.getBoundingClientRect()
