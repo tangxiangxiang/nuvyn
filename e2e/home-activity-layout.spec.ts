@@ -76,6 +76,7 @@ async function checkLayout(dialog: Locator, last = false) {
     for (const viewport of details.querySelectorAll<HTMLElement>('.recap-module-scroll')) {
       if (getComputedStyle(viewport).maxHeight !== '200px' || viewport.clientHeight > 200 || viewport.scrollWidth > viewport.clientWidth) errors.push('module viewport')
       if (getComputedStyle(viewport).overscrollBehaviorY !== 'auto') errors.push('module scroll chaining')
+      if (getComputedStyle(viewport).maskImage !== 'none') errors.push('scroll viewport must not use a compositor mask')
       if (viewport.scrollTop === 0 && viewport.scrollHeight > viewport.clientHeight) {
         const edge = viewport.getBoundingClientRect().bottom
         const rows = [...viewport.querySelectorAll('.recap-row, .ledger-recent-row')]
@@ -100,12 +101,13 @@ async function verifyCardScroll(page: Page, dialog: Locator, card: Locator, chec
   const details = dialog.locator('.recap-details')
   await viewport.scrollIntoViewIfNeeded()
   await viewport.evaluate(el => { el.scrollTop = 0 })
-  await expect(viewport).toHaveClass(/has-clipped-rows/)
+  expect(await viewport.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0)
+  await expect(viewport).toHaveCSS('mask-image', 'none')
   const beforeTitle = await title.boundingBox()
   await viewport.evaluate(el => el.focus({ preventScroll: true }))
   await page.keyboard.press('End')
   await expect.poll(() => viewport.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
-  await expect(viewport).not.toHaveClass(/has-clipped-rows/)
+  await expect(viewport).toHaveCSS('mask-image', 'none')
   expect(await title.boundingBox()).toEqual(beforeTitle)
   const lastRow = (await card.locator('.recap-row, .ledger-recent-row').last().boundingBox())!
   const innerBox = (await viewport.boundingBox())!
@@ -177,7 +179,7 @@ for (const theme of ['light', 'dark']) test('Activity stays contained as days, p
     const ledger = details.locator('.recap-section').last().locator('.recap-module-scroll')
     await ledger.evaluate(el => { el.scrollTop = el.scrollHeight })
     await details.evaluate(el => { el.scrollTop = el.scrollHeight })
-    await expect(ledger).not.toHaveClass(/has-clipped-rows/)
+    await expect(ledger).toHaveCSS('mask-image', 'none')
     await checkLayout(dialog, true)
     expect(await summary.boundingBox()).toEqual(left)
     if (screenshots) await page.screenshot({ path: screenshots + '/activity-' + width + '-' + theme + '.png' })
@@ -202,7 +204,7 @@ for (const theme of ['light', 'dark']) test('Activity stays contained as days, p
     await expect.poll(() => details.locator('.recap-module-scroll').evaluateAll(elements => elements.every(el => el.scrollTop === 0))).toBe(true)
     if (count <= 1) {
       await expect(details.locator('.recap-section')).toHaveCount(count)
-      await expect(details.locator('.recap-module-scroll.has-clipped-rows')).toHaveCount(0)
+      expect(await details.locator('.recap-module-scroll').evaluateAll(elements => elements.every(el => el.scrollHeight <= el.clientHeight + 1))).toBe(true)
     }
     expect(await geometry()).toEqual(fixed)
     if (count === 3 && screenshots) {
@@ -225,7 +227,7 @@ for (const theme of ['light', 'dark']) test('Activity stays contained as days, p
   await expect(ledgerRows.nth(3).locator('.ledger-recent-icon')).toHaveClass(/is-repayment/)
   await expect(ledgerRows.nth(3).locator('.ledger-recent-info small')).toHaveText('12:00 · 还款 · 储蓄卡 → 钱包')
   await expect(ledgerRows.nth(4).locator('.ledger-recent-info small')).toHaveText('12:00 · 提现 · 储蓄卡 → 钱包')
-  await expect(details.locator('.recap-module-scroll.has-clipped-rows')).toHaveCount(6)
+  expect(await details.locator('.recap-module-scroll').evaluateAll(elements => elements.filter(el => el.scrollHeight > el.clientHeight).length)).toBe(6)
   if (screenshots) await page.screenshot({ path: screenshots + '/activity-many-' + theme + '.png' })
   for (const [index, card] of (await details.locator('.recap-section').all()).entries()) {
     await verifyCardScroll(page, dialog, card, index === 0)
@@ -254,4 +256,77 @@ for (const theme of ['light', 'dark']) test('Activity stays contained as days, p
   await expect(dialog.locator('.recap-total')).toHaveText('10 次活动')
   await checkLayout(dialog)
   expect(await geometry()).toEqual(small)
+})
+
+// Compare the actual painted pixels at the same stopped scroll position, not
+// just scrollTop. Clip to the card so unrelated content behind the modal
+// cannot make this regression check flaky.
+async function verifyStableScrollPixels(page: Page, viewport: Locator) {
+  await viewport.scrollIntoViewIfNeeded()
+  await viewport.evaluate(el => { el.scrollTop = 200 })
+  await expect(viewport).toHaveCSS('mask-image', 'none')
+  const box = (await viewport.boundingBox())!
+  const before = await viewport.evaluate(el => el.scrollTop)
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  for (const delta of [120, -60, 120, -90, 60]) {
+    await page.mouse.wheel(0, delta)
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  }
+  await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBeGreaterThan(before)
+  const stopped = await viewport.evaluate(el => el.scrollTop)
+  const origin = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }))
+  const clip = { x: Math.ceil(box.x + origin.x), y: Math.ceil(box.y + origin.y), width: Math.floor(box.width) - 2, height: Math.floor(box.height) - 2, scale: 1 }
+  // Chromium's compositor capture samples the surface directly, without
+  // locator screenshot stability/animation processing before taking the frame.
+  const session = await page.context().newCDPSession(page)
+  try {
+    const capture = async () => Buffer.from((await session.send('Page.captureScreenshot', {
+      format: 'png', fromSurface: true, captureBeyondViewport: false, clip,
+    })).data, 'base64')
+    const immediate = await capture()
+    // Observe the reported residual-frame window in the test only.
+    await page.waitForTimeout(1200)
+    expect(await viewport.evaluate(el => el.scrollTop)).toBe(stopped)
+    expect(await viewport.boundingBox()).toEqual(box)
+    const settled = await capture()
+    expect(immediate.equals(settled), 'scrolling pixels changed after the viewport had stopped').toBe(true)
+  } finally {
+    await session.detach()
+  }
+}
+
+for (const [theme, count, reducedMotion] of [
+  ['light', 121, 'no-preference'],
+  ['dark', 96, 'reduce'],
+] as const) test('Activity scroll pixels remain stable in ' + theme, async ({ page, request, baseURL }) => {
+  const access = await request.post('/api/diary/access/initialize', { headers: { Origin: baseURL! } })
+  expect(access.ok(), await access.text()).toBe(true)
+  const today = Temporal.Now.plainDateISO(zone).toString()
+  const { counts, items } = records(today, count)
+  await page.emulateMedia({ reducedMotion })
+  await page.route('**/api/home/activity/year?**', route => route.fulfill({ json: { today, days: [{ date: today, ...counts }] } }))
+  await page.route('**/api/home/activity/day?**', route => {
+    const offset = Number(new URL(route.request().url()).searchParams.get('cursor'))
+    return route.fulfill({ json: { date: today, counts, today, items: items.slice(offset, offset + 50),
+      cursor: offset + 50 < items.length ? String(offset + 50) : null } })
+  })
+  await page.addInitScript(value => localStorage.setItem('nuvyn.theme', value), theme)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+  await page.locator('[data-activity-date="' + today + '"]').click()
+  const dialog = page.locator('.daily-activity-modal')
+  const details = dialog.locator('.recap-details')
+  await expect(dialog.locator('.recap-total')).toHaveText(count + ' 次活动')
+  for (let offset = 50; offset < count; offset += 50) {
+    await details.getByRole('button', { name: '加载更多' }).click()
+  }
+  await expect(details.getByRole('button', { name: '加载更多' })).toHaveCount(0)
+  await expect(details.locator('.ledger-recent-row')).toHaveCount(items.filter(item => item.kind === 'ledger').length)
+  await expect.poll(() => dialog.evaluate(el => el.getAnimations().length)).toBe(0)
+  await checkLayout(dialog)
+  const geometry = await dialog.boundingBox()
+  if (count === 96) await verifyStableScrollPixels(page, details.locator('.recap-module-scroll').first())
+  await verifyStableScrollPixels(page, details.locator('.recap-module-scroll').last())
+  expect(await dialog.boundingBox()).toEqual(geometry)
 })

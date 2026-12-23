@@ -5,7 +5,6 @@ import { useResizeObserver } from '@vueuse/core'
 defineProps<{ title: string }>()
 const viewport = ref<HTMLElement>()
 const list = ref<HTMLElement>()
-const hasClippedRows = ref(false)
 const fittedHeight = ref<number>()
 
 function fitCompleteRows() {
@@ -26,27 +25,19 @@ function fitCompleteRows() {
   fittedHeight.value = bottom > 0 ? bottom : undefined
 }
 
-function updateScrollEdge() {
-  // Match the Home Expenses clipping rule: fade only unseen content, not a gutter.
-  hasClippedRows.value = !!(viewport.value && list.value
-    && list.value.getBoundingClientRect().bottom - viewport.value.getBoundingClientRect().bottom > 1)
-}
-
-function updateLayout() {
-  fitCompleteRows()
-  updateScrollEdge()
-}
-
-watch([viewport, list], updateLayout, { flush: 'post' })
-useResizeObserver([viewport, list], updateLayout)
+// Only fit rows when layout changes. A scrolling CSS mask previously
+// switched compositing layers at the list boundary and measured the DOM on
+// every scroll event; normal overflow can clip records without either.
+watch([viewport, list], fitCompleteRows, { flush: 'post' })
+useResizeObserver([viewport, list], fitCompleteRows)
 </script>
 
 <template>
   <section class="recap-section">
     <h3>{{ title }}</h3>
-    <div ref="viewport" class="recap-module-scroll" :class="{ 'has-clipped-rows': hasClippedRows }"
+    <div ref="viewport" class="recap-module-scroll"
       :style="{ height: fittedHeight === undefined ? undefined : fittedHeight + 'px' }"
-      tabindex="0" role="group" :aria-label="title" @scroll.passive="updateScrollEdge">
+      tabindex="0" role="group" :aria-label="title">
       <div ref="list" class="recap-module-list"><slot /></div>
     </div>
   </section>
@@ -58,6 +49,5 @@ useResizeObserver([viewport, list], updateLayout)
 .recap-module-scroll { min-width: 0; max-height: var(--recap-module-max-height); overflow-y: auto; overflow-x: hidden; overscroll-behavior-y: auto; scrollbar-width: none; scroll-padding-block: 2px; }
 .recap-module-list { position: relative; }
 .recap-module-scroll::-webkit-scrollbar { display: none; }
-.recap-module-scroll.has-clipped-rows { mask-image: linear-gradient(to bottom, black calc(100% - 14px), transparent); }
 .recap-module-scroll:focus-visible { outline: 1px solid var(--border); outline-offset: 2px; }
 </style>
