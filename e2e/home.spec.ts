@@ -370,7 +370,7 @@ test('Activity opens each historical file of one commit after moving, renaming a
     const paths = original.map(path => path + '.md')
     const hashes = await request.post('/api/history/content-hashes', { data: { paths } })
     expect(hashes.ok(), await hashes.text()).toBe(true)
-    const commit = await request.post('/api/history/commits', { data: { paths, expected: (await hashes.json()).hashes, message: prefix } })
+    const commit = await request.post('/api/history/commits', { data: { paths, expected: (await hashes.json()).hashes, message: 'Hidden commit message ' + prefix } })
     expect(commit.ok(), await commit.text()).toBe(true)
     const { sha } = await commit.json()
     for (const [i, targetPath] of targets.entries()) {
@@ -391,7 +391,10 @@ test('Activity opens each historical file of one commit after moving, renaming a
       await page.locator('.activity-cell[aria-current="date"]').click()
       const group = page.locator('.recap-note').filter({ hasText: prefix })
       await expect(group).toHaveCount(1)
-      await expect(group.locator('.recap-note-heading')).toHaveCount(1)
+      await expect(group).not.toContainText('Hidden commit message')
+      await expect(group.locator('small')).toHaveCount(1)
+      await expect(group.getByRole('button').first().locator('small')).toBeVisible()
+      await expect(group.getByRole('button').last().locator('small')).toHaveCount(0)
       await expect(group.getByRole('button')).toHaveCount(2)
       const version = page.waitForResponse(response => {
         const url = new URL(response.url())

@@ -3,7 +3,7 @@ import { Temporal } from '@js-temporal/polyfill'
 import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { NButton, NIcon, NModal } from 'naive-ui'
-import { Notebook, LayoutBoard, Book, CalendarEvent, ListCheck, Wallet, GitCommit, ChevronLeft, ChevronRight } from '@vicons/tabler'
+import { Notebook, LayoutBoard, Book, CalendarEvent, ListCheck, Wallet, ChevronLeft, ChevronRight } from '@vicons/tabler'
 import { emptyHomeActivityCounts, homeActivityKinds, homeActivityTotal, type HomeActivityCounts, type HomeActivityDetail, type HomeActivityItem, type HomeActivityKind } from '../../../shared/homeActivity'
 import { useAuth } from '../../composables/useAuth'
 import { useI18n } from '../../composables/useI18n'
@@ -17,6 +17,7 @@ import { todoStatusEmojiSource } from '../diary/deadlineReminderAssets'
 import { formatLedgerMoney } from '../ledger/money'
 import { transactionTypeIcon } from '../ledger/transactionTypeIcon'
 import { homeActivityApi, HomeActivityChanged } from './activityApi'
+import HomeActivityModuleCard from './HomeActivityModuleCard.vue'
 
 const props = defineProps<{ date: string | null; today: string }>()
 const emit = defineEmits<{ close: []; date: [value: string]; counts: [date: string, counts: HomeActivityCounts]; changed: [] }>()
@@ -45,6 +46,11 @@ function publicOnly(data: HomeActivityDetail): HomeActivityDetail {
   const counts = emptyHomeActivityCounts()
   for (const kind of homeActivityKinds) if (publicKind(kind)) counts[kind] = data.counts[kind]
   return { ...data, counts, items: data.items.filter(item => publicKind(item.kind)), cursor: null }
+}
+function resetScroll() {
+  if (!scroller.value) return
+  scroller.value.scrollTop = 0
+  for (const viewport of scroller.value.querySelectorAll<HTMLElement>('.recap-module-scroll')) viewport.scrollTop = 0
 }
 function abort() { request?.abort(); request = null; loading.value = false }
 function clear(privateOnly = false) {
@@ -79,7 +85,7 @@ async function load(more = false): Promise<void> {
     // Only a continuation can restart. A failed first page goes to manual retry.
     if (cursor && error instanceof HomeActivityChanged) {
       result.value = null
-      if (scroller.value) scroller.value.scrollTop = 0
+      resetScroll()
       emit('changed')
       return load()
     }
@@ -94,7 +100,7 @@ const teardown = subscribeDiaryTeardown(({ reason }) => {
 watch([() => props.date, unlocked, accessResolved, () => diary?.session.epoch.value, () => auth.state.value], ([date], previous) => {
   const previousDate = previous?.[0]
   clear(date === previousDate && !!date && auth.state.value === 'authenticated' && !unlocked.value)
-  if (date !== previousDate) void nextTick(() => { if (scroller.value) scroller.value.scrollTop = 0 })
+  if (date !== previousDate) void nextTick(resetScroll)
   void load()
 }, { immediate: true })
 onBeforeUnmount(() => { teardown(); clear() })
@@ -139,7 +145,7 @@ async function openItem(item: HomeActivityItem) {
 </script>
 
 <template>
-  <NModal :show="!!date" preset="card" class="daily-activity-modal" :style="{ width: 'min(860px, calc(100vw - 32px))' }"
+  <NModal :show="!!date" preset="card" class="daily-activity-modal" :style="{ width: 'min(860px, calc(100vw - 32px))', height: '600px', maxHeight: 'calc(100dvh - 48px)' }"
     :aria-label="t('home.activity_recap')" :bordered="false" @update:show="value => { if (!value) emit('close') }">
     <template #header><span class="activity-modal-title">{{ t('home.activity_recap') }} <small v-if="locale === 'zh'">ACTIVITY</small></span></template>
     <template #header-extra>
@@ -158,15 +164,16 @@ async function openItem(item: HomeActivityItem) {
           <NIcon :component="icons[kind]" :size="16" /><span>{{ t(`home.activity_${kind}`) }}</span><strong>{{ counts[kind] }}</strong>
         </div>
       </aside>
-      <div ref="scroller" class="recap-details">
+      <div ref="scroller" class="recap-details" tabindex="0" role="group" :aria-label="t('home.activity_recap')">
         <div v-if="!result && loading" class="recap-state">{{ t('auth.loading') }}</div>
         <div v-else-if="result && !total && !loading" class="recap-state">{{ t('home.activity_empty') }}</div>
-        <section v-for="section in sections" :key="section.kind" class="recap-section">
-          <h3>{{ t(`home.activity_${section.kind}`) }}</h3>
+        <HomeActivityModuleCard v-for="section in sections" :key="section.kind" :title="t(`home.activity_${section.kind}`)">
           <template v-if="section.kind === 'note'">
             <div v-for="commit in section.items.filter(item => item.kind === 'note')" :key="commit.id" class="recap-note">
-              <div class="recap-row recap-note-heading"><NIcon :component="GitCommit" :size="15" /><span :title="commit.summary">{{ commit.summary || t('home.activity_version') }}</span><small>{{ time(commit.at) }}</small></div>
-              <button v-for="note in commit.notes" :key="note.id" type="button" class="recap-row recap-commit" @click="openNote(note, commit)"><NIcon :component="Notebook" :size="16" /><span :title="note.title">{{ note.title }}</span></button>
+              <button v-for="(note, index) in commit.notes" :key="note.id" type="button" class="recap-row" @click="openNote(note, commit)">
+                <NIcon :component="Notebook" :size="16" /><span :title="note.title">{{ note.title }}</span>
+                <small v-if="index === 0">{{ time(commit.at) }}</small>
+              </button>
             </div>
           </template>
           <template v-else>
@@ -181,45 +188,46 @@ async function openItem(item: HomeActivityItem) {
               <strong v-if="item.kind === 'ledger'" class="recap-money" :data-type="ledgerType(item)">{{ ledgerAmount(item) }}</strong>
             </button>
           </template>
-        </section>
-        <NButton v-if="failed" text size="small" @click="load()">{{ t('home.retry') }}</NButton>
-        <NButton v-else-if="result?.cursor" text size="small" :loading="loading" @click="load(true)">{{ t('home.activity_more') }}</NButton>
+        </HomeActivityModuleCard>
+        <NButton v-if="failed" class="recap-more" text size="small" @click="load()">{{ t('home.retry') }}</NButton>
+        <NButton v-else-if="result?.cursor" class="recap-more" text size="small" :loading="loading" @click="load(true)">{{ t('home.activity_more') }}</NButton>
       </div>
     </div>
   </NModal>
 </template>
 
 <style scoped>
-.daily-activity-modal.n-card { max-height: calc(100dvh - 32px); }
-.daily-activity-modal :deep(.n-card-header) { flex: none; }
-.daily-activity-modal :deep(.n-card-content) { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; }
+/* NModal renders its Card in a teleport without the caller’s scope attribute. */
+:global(.daily-activity-modal > .n-card-header) { flex: none; }
+:global(.daily-activity-modal > .n-card-content) { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .activity-modal-title { display: flex; align-items: baseline; gap: 9px; font-size: 1rem; }
 .activity-modal-title small { color: var(--text-muted); font-size: .66rem; letter-spacing: .09em; }
 .day-nav { display: flex; gap: 8px; }
-.activity-dialog-grid { display: grid; grid-template-columns: minmax(135px, 28%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 24px; max-height: min(68dvh, 600px); min-height: 0; }
-.activity-summary { min-width: 0; min-height: 0; padding-right: 18px; border-right: 1px solid var(--border); }
+.activity-dialog-grid { display: grid; flex: 1 1 auto; --recap-module-max-height: 200px; grid-template-columns: minmax(152px, 23%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 24px; min-height: 0; }
+.activity-summary { min-width: 0; min-height: 0; padding-right: 18px; border-right: 1px solid var(--border); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.activity-summary::-webkit-scrollbar { display: none; }
 .recap-month, .recap-weekday { font-size: .82rem; color: var(--text-muted); }
 .recap-date { display: flex; align-items: center; margin: 3px 0; }
 .recap-date strong { font-size: 2.8rem; line-height: 1.12; letter-spacing: -.035em; color: var(--text-h); font-variant-numeric: tabular-nums; }
 .recap-total { font-size: .94rem; font-weight: 600; margin: 18px 0 12px; }
 .recap-category { display: grid; grid-template-columns: 16px minmax(0,1fr) auto; align-items: center; gap: 9px; min-height: 31px; font-size: .8rem; color: var(--text-muted); }
+.recap-category > span { white-space: nowrap; }
 .recap-category strong { font-variant-numeric: tabular-nums; font-weight: 550; color: var(--text-h); }
-.recap-details { min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; padding-right: 4px; }
+.recap-details { min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; padding-right: 4px; display: flex; flex-direction: column; gap: 12px; }
+.recap-details > :deep(.recap-section) { flex: none; }
+.recap-more { flex: none; align-self: flex-start; }
 .recap-details::-webkit-scrollbar { display: none; }
-.recap-section + .recap-section { margin-top: 15px; }
-.recap-section h3 { margin: 0 0 5px; font-size: .71rem; letter-spacing: .04em; font-weight: 600; color: var(--text-muted); text-transform: uppercase; }
 .recap-row { box-sizing: border-box; width: 100%; border: 0; background: transparent; color: var(--text); display: flex; align-items: center; gap: 10px; text-align: left; padding: 6px 4px; min-height: 32px; border-radius: 5px; cursor: pointer; font: inherit; font-size: .86rem; }
 button.recap-row:hover { background: var(--bg-soft); }
-.recap-row > :is(img, .n-icon) { flex-shrink: 0; color: var(--text-muted); }
+.recap-row:focus-visible { outline-offset: -2px; }
+.recap-row > :is(img, .n-icon) { flex: 0 0 16px; width: 16px; height: 16px; color: var(--text-muted); }
 .recap-row > span:not(.n-icon) { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recap-row small { flex: 0 0 auto; color: var(--text-muted); font-size: .73rem; font-variant-numeric: tabular-nums; }
-.recap-note-heading { font-weight: 570; cursor: default; }
-.recap-note + .recap-note { margin-top: 5px; }
-.recap-commit { padding-left: 28px; }
+.recap-note + .recap-note { margin-top: 8px; }
 .recap-row > span.recap-preview { white-space: pre-wrap; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .ledger-record { display: grid; gap: 1px; }
 .ledger-record > :is(span,small) { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
-.recap-money { flex-shrink: 0; font-variant-numeric: tabular-nums; font-weight: 550; font-size: .85rem; color: var(--ledger-transfer); }
+.recap-money { flex-shrink: 0; font-variant-numeric: tabular-nums; font-weight: 550; font-size: .85rem; text-align: right; color: var(--ledger-transfer); }
 .recap-money[data-type='income'] { color: var(--ledger-income); }
 .recap-money[data-type='expense'] { color: var(--ledger-expense); }
 .recap-money[data-type='repayment'] { color: var(--ledger-repayment); }

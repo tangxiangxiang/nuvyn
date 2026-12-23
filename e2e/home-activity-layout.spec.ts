@@ -1,5 +1,5 @@
 import { Temporal } from '@js-temporal/polyfill'
-import type { Locator } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { emptyHomeActivityCounts, type HomeActivityItem } from '../shared/homeActivity'
 import { expect, test } from './fixtures/auth'
 
@@ -9,13 +9,30 @@ test.use({ locale: 'zh-CN', timezoneId: zone, reducedMotion: 'reduce' })
 
 function records(date: string, count: number) {
   const at = Temporal.PlainDate.from(date).toZonedDateTime({ timeZone: zone, plainTime: '12:00' }).epochMilliseconds
-  const items: HomeActivityItem[] = count === 121 ? [
-    { kind: 'note', id: 'version', at, summary: '整理行程', parentId: null, notes: [{ id: 'note', title: '旅行计划', historicalPath: 'travel' }] },
+  const items: HomeActivityItem[] = count === 121 || count === 10 ? [
+    { kind: 'note', id: 'version', at, summary: '整理行程', parentId: null, notes: [{ id: 'note', title: '旅行计划', historicalPath: 'travel' }, { id: 'note-2', title: '出行清单', historicalPath: 'packing' }] },
     { kind: 'board', id: 'board', at, title: '路线图' },
     { kind: 'diary', id: date, at, preview: '今天沿湖散步。' },
-    { kind: 'event', id: 'event', at, title: '看展', emoji: '🎨', occurrenceDate: date },
+    { kind: 'event', id: 'event', at, title: '看展', emoji: '🎯', occurrenceDate: date },
     { kind: 'task', id: 'task', at, title: '预订车票', targetDate: date },
   ] : []
+  if (count === 3) items.push(
+    { kind: 'note', id: 'version', at, summary: 'Hidden commit message', parentId: null, notes: [{ id: 'note', title: '旅行计划', historicalPath: 'travel' }] },
+    { kind: 'board', id: 'board', at, title: '路线图' },
+    { kind: 'event', id: 'event', at, title: '看展', emoji: '🎯', occurrenceDate: date },
+  )
+  if (count === 96) for (let i = 0; i < 16; i++) {
+    // The same Note has multiple distinct commits; each group has two records.
+    items.push(
+      { kind: 'note', id: 'version-' + i, at: at + i, summary: 'Hidden commit ' + i, parentId: null,
+        notes: [{ id: 'shared-note', title: '旅行计划', historicalPath: 'travel' }, { id: 'note-' + i, title: '笔记 ' + i, historicalPath: 'packing' }] },
+      { kind: 'board', id: 'board-' + i, at, title: '路线图 ' + i },
+      { kind: 'diary', id: 'day-' + i, at, preview: '日记记录 ' + i },
+      { kind: 'event', id: 'event-' + i, at, title: '看展 ' + i, emoji: '🎯', occurrenceDate: date },
+      { kind: 'task', id: 'task-' + i, at, title: '预订车票 ' + i, targetDate: date },
+      { kind: 'ledger', id: 'ledger-' + i, at, title: '交通 ' + i, type: 'expense', account: '储蓄卡', amountMinor: i * 105 + 100, currency: 'CNY' },
+    )
+  }
   while (items.length < count) {
     const n = items.length + 1
     items.push({ kind: 'ledger', id: String(n), at, title: (n % 4 ? '交通' : '报销') + ' · ' + n,
@@ -31,7 +48,7 @@ async function checkLayout(dialog: Locator, last = false) {
     const rect = card.getBoundingClientRect()
     const errors: string[] = []
     if (Math.abs(rect.left + rect.right - innerWidth) > 2 || Math.abs(rect.top + rect.bottom - innerHeight) > 2
-      || rect.x < 0 || rect.y < 0) errors.push('viewport')
+      || rect.x < 0 || rect.y < 0 || Math.abs(rect.height - Math.min(600, innerHeight - 48)) > 1) errors.push(['viewport', rect.x, rect.y, rect.width, rect.height, innerWidth, innerHeight, getComputedStyle(card).height, getComputedStyle(card).boxSizing].join(' '))
     const details = card.querySelector<HTMLElement>('.recap-details')!
     const grid = card.querySelector('.activity-dialog-grid')!.getBoundingClientRect()
     const header = card.querySelector('.n-card-header')!.getBoundingClientRect()
@@ -45,10 +62,17 @@ async function checkLayout(dialog: Locator, last = false) {
         || box.left < parent.left - 1 || box.right > parent.right + 1
         || (el.matches('.n-card-content, .activity-dialog-grid, .activity-summary') && el.scrollHeight > el.clientHeight + 1)) errors.push([selector, box.x, box.y, box.width, box.height, el.scrollHeight, el.clientHeight, rect.y, rect.height].join(' '))
     }
+    const summary = card.querySelector('.activity-summary')!.getBoundingClientRect()
+    if (Math.abs(summary.top - grid.top) > 1 || Math.abs(summary.bottom - grid.bottom) > 1
+      || Math.abs(details.getBoundingClientRect().bottom - grid.bottom) > 1) errors.push('grid does not fill body')
     const date = card.querySelector('.recap-date')!
     const number = date.querySelector('strong')!
     const month = card.querySelector('.recap-month')!
     if (date.children.length !== 1 || Math.abs(number.getBoundingClientRect().left - month.getBoundingClientRect().left) > 1) errors.push('date alignment')
+    for (const viewport of details.querySelectorAll<HTMLElement>('.recap-module-scroll')) {
+      if (getComputedStyle(viewport).maxHeight !== '200px' || viewport.clientHeight > 200 || viewport.scrollWidth > viewport.clientWidth) errors.push('module viewport')
+      if (getComputedStyle(viewport).overscrollBehaviorY !== 'auto') errors.push('module scroll chaining')
+    }
     if (last) {
       const end = details.querySelector('.recap-section:last-child .recap-row:last-child')!.getBoundingClientRect()
       const view = details.getBoundingClientRect()
@@ -58,11 +82,45 @@ async function checkLayout(dialog: Locator, last = false) {
   }, last)).toEqual([])
 }
 
+async function verifyCardScroll(page: Page, dialog: Locator, card: Locator, checkChain: boolean) {
+  const viewport = card.locator('.recap-module-scroll')
+  const title = card.locator('h3')
+  const details = dialog.locator('.recap-details')
+  await viewport.scrollIntoViewIfNeeded()
+  await viewport.evaluate(el => { el.scrollTop = 0 })
+  await expect(viewport).toHaveClass(/has-clipped-rows/)
+  const beforeTitle = await title.boundingBox()
+  await viewport.evaluate(el => el.focus({ preventScroll: true }))
+  await page.keyboard.press('End')
+  await expect.poll(() => viewport.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
+  await expect(viewport).not.toHaveClass(/has-clipped-rows/)
+  expect(await title.boundingBox()).toEqual(beforeTitle)
+  const lastRow = (await card.locator('.recap-row').last().boundingBox())!
+  const innerBox = (await viewport.boundingBox())!
+  expect(lastRow.y).toBeGreaterThanOrEqual(innerBox.y - 1)
+  expect(lastRow.y + lastRow.height).toBeLessThanOrEqual(innerBox.y + innerBox.height + 1)
+  if (!checkChain) return
+  // A real wheel at the inner bottom must scroll the outer list, not Home.
+  await details.evaluate(el => { el.scrollTop = 0 })
+  const before = await details.evaluate(el => el.scrollTop)
+  const homeBefore = await page.evaluate(() => document.scrollingElement!.scrollTop)
+  const box = (await viewport.boundingBox())!
+  const visible = (await details.boundingBox())!
+  const point = { x: box.x + box.width / 2, y: Math.max(box.y, visible.y) + 12 }
+  await page.mouse.move(point.x, point.y)
+  // The final fractional pixel may be consumed by the first wheel event.
+  // A continuous wheel gesture must then naturally chain to the outer viewport.
+  await page.mouse.wheel(0, 120)
+  await page.mouse.wheel(0, 120)
+  await expect.poll(() => details.evaluate(el => el.scrollTop)).toBeGreaterThan(before)
+  expect(await page.evaluate(() => document.scrollingElement!.scrollTop)).toBe(homeBefore)
+}
+
 for (const theme of ['light', 'dark']) test('Activity stays contained as days, pages and viewport change in ' + theme, async ({ page, request, baseURL }) => {
   const access = await request.post('/api/diary/access/initialize', { headers: { Origin: baseURL! } })
   expect(access.ok(), await access.text()).toBe(true)
   const today = Temporal.Now.plainDateISO(zone)
-  const dates = [121, 1, 0, 10, 50].map((count, i) => {
+  const dates = [121, 1, 0, 3, 10, 50, 96].map((count, i) => {
     const date = today.subtract({ days: i }).toString()
     return { date, ...records(date, count) }
   })
@@ -79,7 +137,7 @@ for (const theme of ['light', 'dark']) test('Activity stays contained as days, p
   await page.addInitScript(value => localStorage.setItem('nuvyn.theme', value), theme)
   await page.goto('/')
   await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
-  for (const [i, level] of [4, 1, 0, 4, 4].entries()) {
+  for (const [i, level] of [4, 1, 0, 2, 4, 4, 4].entries()) {
     await expect(page.locator(`[data-activity-date="${dates[i]!.date}"]`)).toHaveAttribute('data-level', String(level))
   }
   await page.locator('[data-activity-date="' + today.toString() + '"]').click()
@@ -90,6 +148,11 @@ for (const theme of ['light', 'dark']) test('Activity stays contained as days, p
   await expect(details.locator('.recap-section')).toHaveCount(6)
   await checkLayout(dialog)
   const initial = await dialog.boundingBox()
+  const note = details.locator('.recap-note')
+  await expect(note.getByRole('button')).toHaveCount(2)
+  await expect(note.locator('small')).toHaveCount(1)
+  await expect(note).not.toContainText('整理行程')
+  const screenshots = process.env.NUVYN_HOME_ACTIVITY_SCREENSHOTS
   for (const n of [100, 121]) {
     await details.getByRole('button', { name: '加载更多' }).click()
     await expect(details.locator('.recap-money')).toHaveCount(n - 5)
@@ -99,20 +162,74 @@ for (const theme of ['light', 'dark']) test('Activity stays contained as days, p
     await page.setViewportSize({ width, height })
     await checkLayout(dialog)
     const left = await summary.boundingBox()
+    const ledger = details.locator('.recap-section').last().locator('.recap-module-scroll')
+    await ledger.evaluate(el => { el.scrollTop = el.scrollHeight })
     await details.evaluate(el => { el.scrollTop = el.scrollHeight })
+    await expect(ledger).not.toHaveClass(/has-clipped-rows/)
     await checkLayout(dialog, true)
     expect(await summary.boundingBox()).toEqual(left)
-    const screenshots = process.env.NUVYN_HOME_ACTIVITY_SCREENSHOTS
     if (screenshots) await page.screenshot({ path: screenshots + '/activity-' + width + '-' + theme + '.png' })
+    await details.evaluate(el => { el.scrollTop = 0 })
+    await ledger.evaluate(el => { el.scrollTop = 0 })
   }
-  const dense = await dialog.boundingBox()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await checkLayout(dialog)
+  const geometry = () => dialog.evaluate(card => [card, ...card.querySelectorAll('.day-nav button, .n-card-header__close')].map(el => {
+    const { x, y, width, height } = el.getBoundingClientRect()
+    return { x, y, width, height }
+  }))
+  const fixed = await geometry()
   for (const [direction, count] of [['上一日', 1], ['下一日', 121], ['上一日', 1], ['上一日', 0],
-    ['上一日', 10], ['上一日', 50]] as const) {
+    ['上一日', 3], ['上一日', 10], ['上一日', 50], ['上一日', 96]] as const) {
     await dialog.getByRole('button', { name: direction }).click()
     await expect(dialog.locator('.recap-total')).toHaveText(count + ' 次活动')
-    await expect(details.locator('.recap-money')).toHaveCount(count === 121 ? 45 : count)
+    const record = dates.find(item => item.items.length === count)!
+    await expect(details.locator('.recap-money')).toHaveCount(record.items.slice(0, 50).filter(item => item.kind === 'ledger').length)
     await checkLayout(dialog)
     expect(await details.evaluate(el => el.scrollTop)).toBe(0)
-    if (count <= 1) expect((await dialog.boundingBox())!.height).toBeLessThan(dense!.height)
+    await expect.poll(() => details.locator('.recap-module-scroll').evaluateAll(elements => elements.every(el => el.scrollTop === 0))).toBe(true)
+    if (count <= 1) {
+      await expect(details.locator('.recap-section')).toHaveCount(count)
+      await expect(details.locator('.recap-module-scroll.has-clipped-rows')).toHaveCount(0)
+    }
+    expect(await geometry()).toEqual(fixed)
+    if (count === 3 && screenshots) {
+      await page.screenshot({ path: screenshots + '/activity-few-' + theme + '.png' })
+    }
   }
+  // All six modules are independently scrollable; the global cursor lives outside every card.
+  await details.getByRole('button', { name: '加载更多' }).click()
+  await expect(details.locator('.recap-section')).toHaveCount(6)
+  await expect(details.locator('.recap-note')).toHaveCount(16)
+  await expect(details.locator('.recap-note').getByRole('button', { name: /旅行计划/ })).toHaveCount(16)
+  await expect(details.locator('.recap-row')).toHaveCount(112)
+  await expect(details.getByRole('button', { name: '加载更多' })).toHaveCount(0)
+  await details.evaluate(el => { el.scrollTop = 0 })
+  await expect(details.locator('.recap-module-scroll.has-clipped-rows')).toHaveCount(6)
+  if (screenshots) await page.screenshot({ path: screenshots + '/activity-many-' + theme + '.png' })
+  for (const [index, card] of (await details.locator('.recap-section').all()).entries()) {
+    await verifyCardScroll(page, dialog, card, index === 0)
+  }
+  const lastViewport = details.locator('.recap-module-scroll').last()
+  await details.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await lastViewport.evaluate(el => { el.scrollTop = el.scrollHeight })
+  const edge = (await lastViewport.boundingBox())!
+  const pageScroll = await page.evaluate(() => document.scrollingElement!.scrollTop)
+  await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2)
+  await page.mouse.wheel(0, 150)
+  await page.mouse.wheel(0, 150)
+  await expect.poll(() => details.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
+  expect(await page.evaluate(() => document.scrollingElement!.scrollTop)).toBe(pageScroll)
+  await dialog.getByRole('button', { name: '下一日' }).click()
+  await expect(dialog.locator('.recap-total')).toHaveText('50 次活动')
+  await expect.poll(() => details.locator('.recap-module-scroll').evaluateAll(elements => elements.every(el => el.scrollTop === 0))).toBe(true)
+  await expect.poll(() => details.evaluate(el => el.scrollTop)).toBe(0)
+  expect(await geometry()).toEqual(fixed)
+  await page.setViewportSize({ width: 1140, height: 480 })
+  await checkLayout(dialog)
+  const small = await geometry()
+  await dialog.getByRole('button', { name: '下一日' }).click()
+  await expect(dialog.locator('.recap-total')).toHaveText('10 次活动')
+  await checkLayout(dialog)
+  expect(await geometry()).toEqual(small)
 })
