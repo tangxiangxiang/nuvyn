@@ -7,11 +7,12 @@ import { diaryTasksApi } from '../../lib/diary-tasks-api'
 import { projectsApi } from './api'
 import { classifyDiaryPath } from '../../../shared/diaryProtocol'
 
-export type ProjectPickerKind = 'note' | 'board' | 'todo' | 'event' | 'ledger'
+export type ProjectPickerKind = 'note' | 'board' | 'todo' | 'event' | 'ledger' | 'attachment-file'
 export function createProjectSearch() {
   const notes = createDocumentSearchProvider(documentSearchSource)
   return async (kind: ProjectPickerKind, query: string, cursor: string | null, signal: AbortSignal):
     Promise<{ results: ProjectReference[]; cursor: string | null }> => {
+    if (kind === 'attachment-file') return projectsApi.searchAttachments(query, cursor, signal)
     if (kind === 'ledger') return projectsApi.searchLedger(query, cursor, signal)
     if (kind === 'note') {
       const section = await notes(query)

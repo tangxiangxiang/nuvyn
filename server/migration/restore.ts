@@ -1,3 +1,5 @@
+import { PROJECT_ATTACHMENT_SCHEMA_VERSION } from '../databaseSchema.js'
+import { generationOf, type VaultAttachmentIdentity } from '../attachments/vaultAttachmentIdentity.js'
 import { isBundleImageTrashIdentity } from '../noteBundleOwnership.js'
 import { RESET_CONTROL_DIR } from '../instanceReset/paths.js'
 import { INSTANCE_GENERATION_SETTING, readInstanceGeneration } from '../auth/instanceGeneration.js'
@@ -169,6 +171,18 @@ export async function rebindRestoreRoots(
         const stat = trashed.get(row.path) ?? generation(row, row.path)
         requireMigration(updateImage.run(key, ...stat, manifest.sourceVaultKey, row.path).changes === 1, 'restore-attachment-identity-invalid')
         if (!trashed.has(row.path)) activeImages++
+      }
+      if (manifest.schemaVersion >= PROJECT_ATTACHMENT_SCHEMA_VERSION) {
+        const update = db.prepare('UPDATE vault_attachment_identities SET vault_key=?,dev=?,ino=?,mtime=? WHERE id=?')
+        for (const row of db.prepare('SELECT * FROM vault_attachment_identities WHERE available=1').all() as VaultAttachmentIdentity[]) {
+          const entry = files.get('vault/' + row.path)
+          const node = nodes.get(row.path)
+          requireMigration(row.vault_key === manifest.sourceVaultKey && entry?.kind === 'file'
+            && entry.size === row.byte_size && entry.sha256 === row.sha256 && node?.kind === 'file'
+            && node.stat.size === BigInt(row.byte_size) && node.stat.ino > 0n, 'restore-attachment-identity-invalid')
+          const stat = generationOf(node.stat)
+          update.run(key, stat.dev, stat.ino, stat.mtime, row.id)
+        }
       }
       const remove = db.prepare('DELETE FROM hidden_note_directories WHERE device=? AND inode=? AND birthtime_ns=?')
       const insert = db.prepare('INSERT INTO hidden_note_directories VALUES (?, ?, ?)')

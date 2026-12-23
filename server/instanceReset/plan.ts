@@ -1,3 +1,5 @@
+import { PROJECT_ATTACHMENT_SCHEMA_VERSION } from '../databaseSchema.js'
+import { publicVaultAttachmentMime, type VaultAttachmentIdentity } from '../attachments/vaultAttachmentIdentity.js'
 import { lstat, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import Database from 'better-sqlite3'
@@ -141,6 +143,12 @@ export async function planInPlaceReset(source: ResetSource, signal: AbortSignal,
           requireMigration(!ownedVault.has(entry.name), 'invalid-note-bundle-registration')
           bundleFiles.add(entry.name)
           ownedVault.set(entry.name, entry)
+        }
+      }
+      if (schemaVersion >= PROJECT_ATTACHMENT_SCHEMA_VERSION) {
+        for (const row of db.prepare('SELECT * FROM vault_attachment_identities WHERE available=1 AND vault_key=?').iterate(vaultKey) as Iterable<VaultAttachmentIdentity>) {
+          requireMigration(publicVaultAttachmentMime(row.path) === row.mime_type, 'reset-storage-unrecognized-entry')
+          if (!ownedVault.has(row.path)) ownedVault.set(row.path, {size:row.byte_size,sha256:row.sha256,physical:[row.dev,row.ino,row.mtime]})
         }
       }
       const legacy = await collectLegacyBundleReferences(db, vault, bundleEntries, signal)

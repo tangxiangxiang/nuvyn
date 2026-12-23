@@ -1,3 +1,6 @@
+import { writeFile, rm, readFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { Temporal } from '@js-temporal/polyfill'
 import { expect, test } from './fixtures/auth'
@@ -113,12 +116,12 @@ test('Project bookmarks keep working while navigation uses Projects routes', asy
     await expect(page).toHaveURL('/project/' + id)
     const tabs = page.getByRole('navigation', { name: '项目分类' })
     await expect(tabs.getByRole('button'))
-      .toHaveText(['全部', /^\s*笔记\s*0\s*$/, /^\s*日程\s*0\s*$/, /^\s*财务\s*0\s*$/, /^\s*白板\s*0\s*$/, '附件'])
-    await tabs.getByRole('button', { name: '附件', exact: true }).click()
-    await expect(tabs.getByRole('button', { name: '附件', exact: true })).toHaveAttribute('aria-pressed', 'true')
+      .toHaveText(['全部', /^\s*笔记\s*0\s*$/, /^\s*日程\s*0\s*$/, /^\s*财务\s*0\s*$/, /^\s*白板\s*0\s*$/, /^\s*附件\s*0\s*$/])
+    await tabs.getByRole('button', { name: /附件\s*0/ }).click()
+    await expect(tabs.getByRole('button', { name: /附件\s*0/ })).toHaveAttribute('aria-pressed', 'true')
     const attachments = page.getByRole('region', { name: '附件', exact: true })
-    await expect(attachments.getByText('暂不支持添加或关联附件。')).toBeVisible()
-    await expect(attachments.getByRole('button', { name: '添加附件' })).toBeDisabled()
+    await expect(attachments.getByText('暂无关联内容')).toBeVisible()
+    await expect(attachments.getByRole('button', { name: /关联.*附件|添加.*附件/ })).toBeEnabled()
     await tabs.getByRole('button', { name: '全部', exact: true }).click()
     await expect(attachments).toHaveCount(0)
     await page.getByRole('button', { name: '删除项目' }).click()
@@ -197,7 +200,7 @@ test('Project Diary references vanish on lock and stale reads cannot repopulate 
     }
     await page.keyboard.press('Escape')
     const tabs = page.getByRole('navigation', { name: '项目分类' })
-    await expect(tabs.getByRole('button')).toHaveText(['全部', /^\s*笔记\s*1\s*$/, /^\s*日程\s*2\s*$/, /^\s*财务\s*0\s*$/, /^\s*白板\s*2\s*$/, '附件'])
+    await expect(tabs.getByRole('button')).toHaveText(['全部', /^\s*笔记\s*1\s*$/, /^\s*日程\s*2\s*$/, /^\s*财务\s*0\s*$/, /^\s*白板\s*2\s*$/, /^\s*附件\s*0\s*$/])
     const all = page.locator('.project-grid--all')
     const aligned = () => all.evaluate(el => {
       const [left, right] = Array.from(el.children, column => column.getBoundingClientRect())
@@ -334,5 +337,47 @@ test('Projects links existing Ledger transactions without modifying their source
     await request.delete('/api/projects/' + project.id)
     const original = await request.get('/api/ledger/transactions/' + tx.id)
     if (original.ok()) await request.delete('/api/ledger/transactions/' + tx.id, { data: { expectedVersion: (await original.json()).version } })
+  }
+})
+
+
+test('Project attachments link and download the original PDF and preserve the source on unlink', async ({page, request}, testInfo) => {
+  test.setTimeout(75_000)
+  const root = process.env.NUVYN_DRAFT_E2E_VAULT
+  test.skip(!root || !path.resolve(root).startsWith(path.resolve(os.tmpdir()) + path.sep), 'Requires isolated E2E Vault')
+  const name = 'project-attachment-' + randomUUID().slice(0,8) + '.pdf'
+  const file = path.join(root!, 'inbox', name)
+  const bytes = Buffer.from('%PDF-1.4\n% test PDF\n%%EOF\n')
+  await writeFile(file,bytes,{flag:'wx'})
+  let id = ''
+  try {
+    expect((await request.post('/api/attachments/refresh')).ok()).toBe(true)
+    const created = await request.post('/api/projects',{data:{name:'旅行资料',pinned:true}})
+    expect(created.status()).toBe(201)
+    id = (await created.json()).project.id
+    await page.goto('/project/'+id)
+    await page.getByRole('navigation',{name:'项目分类'}).getByRole('button',{name:/附件/}).click()
+    await page.getByRole('button',{name:'关联附件'}).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('textbox',{name:'搜索记录'}).fill(name)
+    await dialog.getByRole('button',{name,exact:true}).click()
+    await expect(dialog.getByRole('button',{name,exact:true})).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('navigation',{name:'项目分类'}).getByRole('button',{name:/附件\s*1/})).toBeVisible()
+    await page.screenshot({path:testInfo.outputPath('project-attachment-light.png')})
+    const download = page.waitForEvent('download')
+    await page.getByRole('region',{name:'附件',exact:true}).getByRole('button',{name,exact:true}).click()
+    const result = await download
+    expect(result.suggestedFilename()).toBe(name)
+    expect(await readFile((await result.path())!)).toEqual(bytes)
+    if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
+    await page.screenshot({path:testInfo.outputPath('project-attachment-dark.png')})
+    await page.getByRole('button',{name:'解除关联: '+name}).focus()
+    await page.getByRole('button',{name:'解除关联: '+name}).click()
+    await expect(page.getByRole('region',{name:'附件',exact:true}).getByText('暂无关联内容')).toBeVisible()
+    expect(await readFile(file)).toEqual(bytes)
+  } finally {
+    if(id) await request.delete('/api/projects/'+id)
+    await rm(file,{force:true})
   }
 })

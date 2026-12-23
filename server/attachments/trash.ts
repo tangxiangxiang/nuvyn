@@ -15,6 +15,7 @@ import { recordAttachmentOperation, attachmentFailureCategory, isSafeVaultImageI
 import { managedNoteImage } from './managedNoteImage.js'
 import { BOARD_TRASH_ID_PREFIX, BOARD_TRASH_OWNER, BOARD_TRASH_PURPOSE } from './boardTrash.js'
 import { bundleImageRegistration, isBundleImageTrashIdentity, matchesBundleImageRegistration } from '../noteBundleOwnership.js'
+import { forgetPurgedVaultAttachment, hasProjectAttachmentReference } from './vaultAttachmentIdentity.js'
 import { attachmentVaultKey } from './storageIdentity.js'
 
 export const ATTACHMENT_TRASH_DIRECTORY = '.nuvyn/attachment-trash'
@@ -258,6 +259,7 @@ export class AttachmentTrash {
       // Bind legacy images to the inspected generation without inventing upload provenance.
       const row = bundle ? await this.verifiedBundleImage(preview.resource.path)
         : registered ?? { vault_key: attachmentVaultKey(this.root), ...await verifyNoteImageForRegistration(this.root, preview.resource.path) }
+      if (hasProjectAttachmentReference(this.db, row)) return { ...result, quarantineReason: 'in-use' }
       if (registered && !await verify(this.root, row.path, row)) return { ...result, quarantineReason: 'identity-changed' }
       await ensureTrash(this.root, row.path)
       const existing = this.db.prepare("SELECT id FROM attachment_trash WHERE vault_key = ? AND path = ? AND state != 'restored'").get(attachmentVaultKey(this.root), row.path)
@@ -291,6 +293,7 @@ export class AttachmentTrash {
       try {
         await this.reconcile()
         await validate(parsed.snapshot, identity.path)
+        if (hasProjectAttachmentReference(this.db, identity)) unavailable()
         if (!await verify(this.root, identity.path, identity)) unavailable()
         await ensureTrash(this.root, identity.path)
         const row: TrashRow = { ...identity, id: randomUUID(), recycled_at: Date.now(), restored_at: null, state: 'recycling' }
@@ -339,6 +342,7 @@ export class AttachmentTrash {
         if (await inspect(this.root, row.path) || !await verify(this.root, relative, row)) unavailable()
         this.assertPurgeRegistration(row)
         await validate(row.path, row.resource_id)
+        if (hasProjectAttachmentReference(this.db, row)) unavailable()
         await ensureTrash(this.root, row.path, !!managedNoteImage(row.path))
         // Do not cross the irreversible boundary for a new file generation.
         const target = await resolveSafeRelativePathDetailed(this.root, relative)
@@ -380,6 +384,7 @@ export class AttachmentTrash {
     await syncDirectory(this.root, ATTACHMENT_TRASH_DIRECTORY)
     this.db.transaction(() => {
       this.assertPurgeRegistration(row)
+      forgetPurgedVaultAttachment(this.db, row)
       this.db.prepare('DELETE FROM note_image_identity WHERE vault_key = ? AND path = ?').run(row.vault_key, row.path)
       const deleted = this.db.prepare("DELETE FROM attachment_trash WHERE id = ? AND state = 'purging'").run(row.id)
       if (deleted.changes !== 1) unavailable()

@@ -8,9 +8,12 @@ import { managedNoteImage } from '../../shared/managedNoteImage.js'
 import { DIARY_ROOT, isManagedDiaryPath } from '../../shared/diaryProtocol.js'
 import {
   databaseSchemaFingerprint, databaseSchemaObjects, migrationSchemaFingerprint, NOTE_BUNDLE_OWNERSHIP_SCHEMA_VERSION,
-  LATEST_SCHEMA_VERSION, LEDGER_INCOME_DEDUCTIONS_SCHEMA_VERSION, LEDGER_BUDGET_CYCLE_SCHEMA_VERSION, LEDGER_BUDGET_SCHEMA_VERSION, NOTE_RECENT_ACCESS_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, SPEECH_PROFILE_SCHEMA_VERSION, supportsMigrationSchemaVersion,
+  LATEST_SCHEMA_VERSION, LEDGER_INCOME_DEDUCTIONS_SCHEMA_VERSION, LEDGER_BUDGET_CYCLE_SCHEMA_VERSION, LEDGER_BUDGET_SCHEMA_VERSION, NOTE_RECENT_ACCESS_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, PROJECT_ATTACHMENT_SCHEMA_VERSION, SPEECH_PROFILE_SCHEMA_VERSION, supportsMigrationSchemaVersion,
 } from '../databaseSchema.js'
 import { hasInvalidIncomeDeductions } from '../ledger/domain.js'
+import { readSafeRelativeFile } from '../paths.js'
+import { createHash } from 'node:crypto'
+import { generationOf, sameFileGeneration, MAX_VAULT_ATTACHMENT_BYTES, type VaultAttachmentIdentity } from '../attachments/vaultAttachmentIdentity.js'
 import { hasInvalidProjectReferences } from '../projectIntegrity.js'
 import { isBundleImageTrashIdentity, readBundleEntries } from '../noteBundleOwnership.js'
 import { pendingHistoryMetadataOperations } from '../history/pendingMetadataOperations.js'
@@ -36,7 +39,7 @@ export const storageTables = {
     'ledger_accounts', 'ledger_ai_changes', 'ledger_budget_amounts', 'ledger_budget_cycle_rules', 'ledger_categories', 'ledger_idempotency', 'ledger_monthly_budgets', 'ledger_settings',
     'ledger_transaction_deletion_batches', 'ledger_transaction_deletion_members', 'ledger_transaction_statistics_exclusions',
     'ledger_transactions', 'messages', 'metadata_migrations', 'note_bundle_entries', 'note_image_identity', 'note_recent_access', 'project_references', 'projects', 'schema_version', 'sessions',
-    'settings', 'speech_profiles', 'tag_undo_association_deltas', 'tag_undo_records', 'tag_undo_state', 'tags', 'users',
+    'settings', 'speech_profiles', 'tag_undo_association_deltas', 'tag_undo_records', 'tag_undo_state', 'tags', 'users', 'vault_attachment_identities',
   ],
   derivedPreserved: ['document_embeddings'],
   mustBeEmpty: ['asset_cleanup_journal', 'note_batch_journal', 'note_import_journal'],
@@ -49,6 +52,7 @@ export function storageTablesAtVersion(version: number) {
     && ((table !== 'ledger_budget_amounts' && table !== 'ledger_budget_cycle_rules') || version >= LEDGER_BUDGET_CYCLE_SCHEMA_VERSION)
     && (table !== 'note_recent_access' || version >= NOTE_RECENT_ACCESS_SCHEMA_VERSION)
     && (table !== 'note_bundle_entries' || version >= NOTE_BUNDLE_OWNERSHIP_SCHEMA_VERSION)
+    && (table !== 'vault_attachment_identities' || version >= PROJECT_ATTACHMENT_SCHEMA_VERSION)
     && ((table !== 'projects' && table !== 'project_references') || version >= PROJECT_SCHEMA_VERSION))
 }
 
@@ -102,7 +106,7 @@ export async function backupLiveDatabase(source: Connection, output: string, sig
   await backupConnection(source, output, signal)
 }
 
-export async function finalizeSnapshotDatabase(output: string, preserveRows = false): Promise<number> {
+export async function finalizeSnapshotDatabase(output: string, preserveRows = false, attachmentSource?: SourceProof & { vault: string }): Promise<number> {
   await chmod(output, 0o600)
   const snapshot = new Database(output, { fileMustExist: true })
   try {
@@ -110,9 +114,26 @@ export async function finalizeSnapshotDatabase(output: string, preserveRows = fa
     snapshot.pragma('journal_mode = DELETE')
     const version = checkDatabase(snapshot, null)
     if (preserveRows) return version
+    const unavailable: string[] = []
+    if (version >= PROJECT_ATTACHMENT_SCHEMA_VERSION && attachmentSource) {
+      const nodes = new Map(attachmentSource.vaultNodes.map(node => [node.name, node]))
+      for (const row of snapshot.prepare('SELECT * FROM vault_attachment_identities WHERE available=1').all() as VaultAttachmentIdentity[]) {
+        const node = nodes.get(row.path)
+        if (row.vault_key !== attachmentSource.vaultKey || node?.kind !== 'file' || !sameFileGeneration(row, generationOf(node.stat))) {
+          unavailable.push(row.id)
+          continue
+        }
+        const bytes = await readSafeRelativeFile(attachmentSource.vault, row.path, undefined, { maxBytes: MAX_VAULT_ATTACHMENT_BYTES })
+        if (!Buffer.isBuffer(bytes) || createHash('sha256').update(bytes).digest('hex') !== row.sha256) unavailable.push(row.id)
+      }
+    }
     snapshot.transaction(() => {
       snapshot.prepare('UPDATE auth_sessions SET revoked_at = COALESCE(revoked_at, ?)').run(Date.now())
       snapshot.prepare('DELETE FROM note_import_receipts').run()
+      if (unavailable.length) {
+        const retire = snapshot.prepare('UPDATE vault_attachment_identities SET available=0 WHERE id=?')
+        for (const id of unavailable) retire.run(id)
+      }
     })()
     return version
   } finally {
@@ -191,7 +212,16 @@ async function validateStorageDatabase(data: string, entries: Entry[], vaultKey:
   const db = new Database(path.join(data, DB_NAME), { readonly: true, fileMustExist: true })
   try {
     db.pragma('trusted_schema = OFF')
-    checkDatabase(db, policy.schemaVersion)
+    const version = checkDatabase(db, policy.schemaVersion)
+    if (version >= PROJECT_ATTACHMENT_SCHEMA_VERSION && policy.kind === 'package') {
+      for (const row of db.prepare('SELECT * FROM vault_attachment_identities WHERE available=1').iterate() as Iterable<VaultAttachmentIdentity>) {
+        const entry = index.get('vault/' + row.path)
+        const node = sourceIndex?.get(row.path)
+        requireMigration(row.vault_key === vaultKey && entry?.kind === 'file' && entry.size === row.byte_size
+          && entry.sha256 === row.sha256 && (!sourceIndex || node?.kind === 'file'
+            && sameFileGeneration(row, generationOf(node.stat))), 'attachment-content-mismatch')
+      }
+    }
     const locations = new Map<string, string | null>()
     for (const row of expectedHidden ?? []) {
       requireMigration(Array.isArray(row) && row.length === 4 && row.slice(0, 3).every(value => typeof value === 'string' && /^\d+$/.test(value)), 'invalid-directory-binding')

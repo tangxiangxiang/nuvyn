@@ -16,6 +16,8 @@ const EXTRA_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
   '.csv': 'text/csv',
   '.log': 'text/plain',
   '.pdf': 'application/pdf',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 }
 
 const INTERNAL_DIRECTORY_NAMES = new Set([
@@ -46,7 +48,7 @@ function isHiddenOrTemporary(name: string): boolean {
     || /\.(?:tmp|temp|bak|swp|part|partial|download)$/i.test(name)
 }
 
-function isAllowedPath(relativePath: string): boolean {
+export function isAllowedVaultAttachmentPath(relativePath: string): boolean {
   if (relativePath.length > 1024 || relativePath.includes('\\') || relativePath.includes('\0')) return false
   const segments = relativePath.split('/')
   return segments.every((segment) => (
@@ -59,7 +61,7 @@ function isAllowedPath(relativePath: string): boolean {
   ))
 }
 
-function mimeTypeFor(relativePath: string): string | null {
+export function vaultAttachmentMimeType(relativePath: string): string | null {
   const extension = path.posix.extname(relativePath).toLowerCase()
   return MARKDOWN_RESOURCE_IMAGE_MIME_BY_EXTENSION[extension]
     ?? EXTRA_MIME_BY_EXTENSION[extension]
@@ -192,7 +194,7 @@ export async function scanVaultAttachments(
       const relativePath = current.relativeDirectory
         ? `${current.relativeDirectory}/${entry.name}`
         : entry.name
-      if (!isAllowedPath(relativePath) || isDiaryPath(relativePath)) continue
+      if (!isAllowedVaultAttachmentPath(relativePath) || isDiaryPath(relativePath)) continue
       if (INTERNAL_DIRECTORY_NAMES.has(entry.name.toLowerCase())) continue
 
       if (entry.isDirectory()) {
@@ -206,7 +208,7 @@ export async function scanVaultAttachments(
       }
       if (!entry.isFile() || limits.isPending?.(relativePath)) continue
 
-      const mimeType = mimeTypeFor(relativePath)
+      const mimeType = vaultAttachmentMimeType(relativePath)
       if (!mimeType || path.posix.extname(relativePath).toLowerCase() === '.md') continue
       try {
         const resolution = await resolveSafeRelativePathDetailed(root, relativePath)

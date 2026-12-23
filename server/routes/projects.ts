@@ -1,3 +1,5 @@
+import { projectAttachmentReferences } from '../attachments/vaultAttachmentIdentity.js'
+import { sanitizeNoteSvg } from '../noteSvg.js'
 import { randomUUID } from 'node:crypto'
 import { lstat } from 'node:fs/promises'
 import type { Database } from 'better-sqlite3'
@@ -5,7 +7,7 @@ import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import {
   HOME_PROJECT_LIMIT, PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX,
-  isPrivateProjectReference, isProjectReferenceKind, isProjectResourceId,
+  isPrivateProjectReference, isProjectReferenceKind, isProjectResourceId, isProjectAttachmentKind,
   type HomeProject, type HomeProjectScheduleCount, type Project, type ProjectReference, type ProjectReferenceKey,
 } from '../../shared/projects.js'
 import { SqliteBoardRepository } from '../board/repository.js'
@@ -17,6 +19,8 @@ import { isIntegrityNotePath } from '../knowledgeIntegrity.js'
 import { isPendingNoteImportPath, pendingNoteImportFence } from '../noteImportJournalRead.js'
 import { CONTENT_DIR, resolveSafeRelativePath } from '../paths.js'
 import { metadataDb } from './shared.js'
+import { apiErrorResponse } from '../apiErrors.js'
+import { downloadProjectAttachment, linkProjectAttachment, readProjectAttachment, searchProjectAttachments } from '../attachments/projectAttachments.js'
 import { createLedgerRepository, ledgerActivityCalendar, readLedgerTransactionSummaries } from '../ledger/repository.js'
 import { createLedgerProjections } from '../ledger/projections.js'
 import { parseTransactionQuery } from '../ledger/validation.js'
@@ -106,7 +110,7 @@ function linked(db: Database, project: string, privateOnly: boolean): ProjectRef
   // Separate subsets before mapping, not after fetching. No total, timestamps,
   // placeholder, or cursor derived from invisible rows leaves either endpoint.
   return db.prepare(`SELECT kind, target_id AS id FROM project_references
-    WHERE project_id = ? AND kind IN (${privateOnly ? "'todo','todo-series','event'" : "'note','board','ledger'"})
+    WHERE project_id = ? AND kind IN (${privateOnly ? "'todo','todo-series','event'" : "'note','board','ledger','attachment-asset','attachment-note-image','attachment-file'"})
     ORDER BY created_at, kind, target_id`).all(project) as ProjectReferenceKey[]
 }
 
@@ -168,7 +172,7 @@ routes.get('/home', async c => {
   }
   signal.throwIfAborted()
   const activeFence = pendingNoteImportFence(db)
-  const totals = new Map(ids.map(id => [id, { note: 0, board: 0, ledger: 0 }]))
+  const totals = new Map(ids.map(id => [id, { note: 0, board: 0, ledger: 0, attachments: 0 }]))
   for (const row of notes.all(...ids) as typeof candidates) {
     if (originalPaths.get(row.targetId) === row.path && present.has(row.path) && !activeFence(row.path)) {
       totals.get(row.projectId)!.note++
@@ -183,6 +187,13 @@ routes.get('/home', async c => {
     WHERE r.kind = 'ledger' AND NOT (t.group_id IS NOT NULL AND t.type IN ('income','expense'))
       AND r.project_id IN (${scope}) GROUP BY r.project_id`).all(...ids) as { projectId: string; count: number }[]
   for (const row of ledger) totals.get(row.projectId)!.ledger = row.count
+  // One bulk reference projection; no attachment byte reads or per-reference SQL.
+  for (const refs of projectAttachmentReferences(db, CONTENT_DIR, ids).values()) {
+    for (const reference of refs) {
+      const total = totals.get(reference.owner.id)
+      if (total) total.attachments++
+    }
+  }
   const summary: HomeProject[] = projects.map(row => ({ ...projectFromRow(row), counts: totals.get(row.id)! }))
   return c.json({ projects: summary })
 })
@@ -199,6 +210,43 @@ routes.get('/home/diary', c => guardedPrivate(c, (db, owner, op) => {
 }))
 
 // Reuse the Ledger's validated, logical transaction search and stable cursor.
+routes.get('/attachment-search', async c => {
+  const query = c.req.query('q')?.trim() ?? ''
+  const raw = c.req.query('cursor') ?? '0'
+  const offset = /^\d+$/.test(raw) ? Number(raw) : -1
+  if (query.length > 120 || !Number.isSafeInteger(offset) || offset < 0 || offset > 100_000) return c.json({ code: 'invalid-project-search' }, 400)
+  try {
+    return c.json(await searchProjectAttachments(metadataDb(), CONTENT_DIR, query, offset, c.req.raw.signal))
+  } catch (error) { return apiErrorResponse(c, error, { code: 'project-attachment-search-failed', message: 'Could not search attachments.' }) }
+})
+
+routes.post('/:project/attachments', async c => {
+  const db = metadataDb()
+  const id = c.req.param('project')
+  if (!readProject(db, id)) return notFound(c)
+  try {
+    await linkProjectAttachment(db, CONTENT_DIR, id, await c.req.json().catch(() => null), c.req.raw.signal)
+    return c.body(null, 204)
+  } catch (error) { return apiErrorResponse(c, error, { code: 'project-attachment-link-failed', message: 'Could not link attachment.' }) }
+})
+
+routes.get('/:project/attachments/:kind/:target/:action', async c => {
+  const key = refKey(c)
+  const action = c.req.param('action')
+  if (!key || !isProjectAttachmentKind(key.kind) || (action !== 'download' && action !== 'preview')) return targetUnavailable(c)
+  try {
+    const file = await downloadProjectAttachment(metadataDb(), CONTENT_DIR, c.req.param('project'), key, c.req.raw.signal)
+    if (action === 'preview') {
+      if (!file.mimeType.startsWith('image/')) return targetUnavailable(c)
+      const data = file.mimeType === 'image/svg+xml' ? sanitizeNoteSvg(file.bytes) : file.bytes
+      return c.body(new Uint8Array(data), 200, {'Content-Type':file.mimeType,'Content-Security-Policy':"default-src 'none'; sandbox",'X-Content-Type-Options':'nosniff','Cache-Control':'no-store'})
+    }
+    return c.body(new Uint8Array(file.bytes), 200, { 'Content-Type': 'application/octet-stream',
+      'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(file.name).replace(/['()*]/g, value => '%' + value.charCodeAt(0).toString(16)),
+      'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' })
+  } catch (error) { return apiErrorResponse(c, error, { code: 'project-attachment-download-failed', message: 'Could not download attachment.' }) }
+})
+
 routes.get('/ledger-search', c => withLedgerErrors(c, () => {
   const db = metadataDb()
   const raw = c.req.query('q')?.trim() ?? ''
@@ -249,6 +297,11 @@ routes.get('/:project', async c => {
   for (const key of linked(db, id, false)) {
     c.req.raw.signal.throwIfAborted()
     if (key.kind === 'ledger') continue
+    if (isProjectAttachmentKind(key.kind)) {
+      const attachment = await readProjectAttachment(db, CONTENT_DIR, key)
+      if (attachment && db.prepare('SELECT 1 FROM project_references WHERE project_id=? AND kind=? AND target_id=?').get(id, key.kind, key.id)) references.push(attachment)
+      continue
+    }
     const target = readPublicTarget(db, key)
     if (!target) continue
     const { notePath } = target
@@ -280,6 +333,7 @@ routes.on(['PUT', 'DELETE'], '/:project/references/:kind/:target', async c => {
   if (!key) return c.json({ code: 'invalid-project-reference' }, 400)
   const id = c.req.param('project')
   const add = c.req.method === 'PUT'
+  if (add && isProjectAttachmentKind(key.kind)) return c.json({ code: 'invalid-project-reference' }, 400)
   if (isPrivateProjectReference(key.kind)) {
     // Gate before looking for the project, target, or association. A locked
     // caller sees one response for existing, missing, and duplicate links.

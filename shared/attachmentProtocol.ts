@@ -21,6 +21,7 @@ export type AttachmentReferenceKind =
   | 'board-scene'
   | 'board-thumbnail'
   | 'board-embed'
+  | 'project-attachment'
 
 export type AttachmentReferenceRelation = 'direct' | 'indirect'
 
@@ -32,7 +33,7 @@ export interface AttachmentReferenceVia {
 
 export interface AttachmentReference {
   owner: {
-    kind: 'note' | 'board'
+    kind: 'note' | 'board' | 'project'
     id: string
     title: string | null
   }

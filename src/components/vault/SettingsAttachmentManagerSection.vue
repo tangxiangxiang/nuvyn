@@ -4,6 +4,7 @@ import { NButton, NEmpty, NIcon, NInput, NModal, NSelect, NSpin, NTooltip } from
 import { ChevronLeft, ChevronRight, File, Shape, Copy, Refresh, Upload, Link, Download, InfoCircle, ListDetails, Trash, X, Filter, LayoutGrid, List, SquareCheck } from '@vicons/tabler'
 import { useI18n } from '../../composables/useI18n'
 import { NUVYN_BROWSER_STORAGE_KEYS, readStorageKey, writeStorageKey } from '../../technicalNamespace'
+import { authFetch } from '../../lib/auth-session'
 import { useToast } from '../../composables/useToast'
 import AttachmentTrashView from './AttachmentTrashView.vue'
 import { copyTextToClipboard } from './workspaceTabActions'
@@ -244,14 +245,19 @@ async function copyReference(): Promise<void> {
   toast[copied ? 'success' : 'error'](t(copied ? 'attachments.copied' : 'attachments.copy_failed'))
 }
 
-async function downloadImage(): Promise<void> {
+async function downloadAttachment(): Promise<void> {
   const item = selected.value
   if (!item || downloadBusy.value) return
   const controller = new AbortController()
   downloadController = controller
   downloadBusy.value = true
   try {
-    const blob = await fetchAttachmentPreview(item, controller.signal)
+    const blob = item.key.kind === 'vault-file' && !isPreviewable(item)
+      ? await authFetch('/api/attachments/file-download?' + new URLSearchParams({path:item.key.path}), {signal:controller.signal}).then(response => {
+        if (!response.ok) throw new Error('Attachment unavailable')
+        return response.blob()
+      })
+      : await fetchAttachmentPreview(item, controller.signal)
     if (disposed || controller.signal.aborted) return
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
@@ -512,7 +518,7 @@ function referenceKindLabel(reference: AttachmentReference): string {
 }
 
 function referenceOwnerLabel(reference: AttachmentReference): string {
-  return t(reference.owner.kind === 'note' ? 'attachments.owner.note' : 'attachments.owner.board')
+  return t(reference.owner.kind === 'project' ? 'attachments.owner.project' : reference.owner.kind === 'note' ? 'attachments.owner.note' : 'attachments.owner.board')
 }
 
 function referenceViaLabel(reference: AttachmentReference): string {
@@ -866,9 +872,9 @@ onBeforeUnmount(() => {
                 </template>
                 {{ t('attachments.library.copy_reference') }}
               </NTooltip>
-              <NTooltip :z-index="tooltipLayer" v-if="isPreviewable(selected)">
+              <NTooltip :z-index="tooltipLayer" v-if="isPreviewable(selected) || selected.key.kind === 'vault-file'">
                 <template #trigger>
-                  <NButton attr-type="button" size="small" quaternary circle :aria-label="t('attachments.library.download')" :loading="downloadBusy" @click="downloadImage">
+                  <NButton attr-type="button" size="small" quaternary circle :aria-label="t('attachments.library.download')" :loading="downloadBusy" @click="downloadAttachment">
                     <template #icon><NIcon aria-hidden="true"><Download /></NIcon></template>
                   </NButton>
                 </template>

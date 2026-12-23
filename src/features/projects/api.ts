@@ -1,5 +1,5 @@
 import {
-  isPrivateProjectReference, type HomeProject, type HomeProjectScheduleCount,
+  isPrivateProjectReference, type ProjectAttachmentCandidate, type HomeProject, type HomeProjectScheduleCount,
   type Project, type ProjectReference, type ProjectReferenceKey,
 } from '../../../shared/projects'
 import { authFetch, diaryAuthFetch } from '../../lib/auth-session'
@@ -29,6 +29,11 @@ type ProjectFields = Omit<Project, 'id'>
 function location(id: string): string { return '/' + encodeURIComponent(id) }
 
 export const projectsApi = {
+  searchAttachments: (query: string, cursor: string | null, signal: AbortSignal) =>
+    request<{ results: ProjectReference[]; cursor: string | null }>('/attachment-search?' + new URLSearchParams({ q: query, ...(cursor ? { cursor } : {}) }), 'GET', undefined, signal),
+  linkAttachment: (id: string, candidate: ProjectAttachmentCandidate, signal: AbortSignal) =>
+    request<void>(location(id) + '/attachments', 'POST', candidate, signal),
+  attachmentUrl: (id: string, key: ProjectReferenceKey, preview = false) => '/api/projects' + location(id) + '/attachments/' + key.kind + '/' + encodeURIComponent(key.id) + (preview ? '/preview' : '/download'),
   searchLedger: (query: string, cursor: string | null, signal: AbortSignal) =>
     request<{ results: ProjectReference[]; cursor: string | null }>('/ledger-search?' + new URLSearchParams({ q: query, ...(cursor ? { cursor } : {}) }), 'GET', undefined, signal),
   home: (signal: AbortSignal) => request<{ projects: HomeProject[] }>('/home', 'GET', undefined, signal),

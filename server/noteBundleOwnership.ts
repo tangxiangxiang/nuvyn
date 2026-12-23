@@ -1,3 +1,4 @@
+import { moveVaultAttachmentIdentityPrefix } from './attachments/vaultAttachmentIdentity.js'
 import type { Database } from 'better-sqlite3'
 import { imageMimeTypeForPath, isAllowedResourcePath, resolveLogicalResourceReference } from '../shared/markdown/markdownResources.js'
 import { isAssetId } from '../shared/assetProtocol.js'
@@ -69,6 +70,7 @@ export function readBundleEntries(db: Database, version: number, folder?: string
  * transaction. Replay is a no-op after commit; never synthesize rows from a
  * filesystem journal or replace another project's registration. */
 export function moveBundleEntryPrefix(db: Database, from: string, to: string) {
+  moveVaultAttachmentIdentityPrefix(db, from, to)
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'note_bundle_entries'").get()) return
   db.prepare('UPDATE note_bundle_entries SET path = ? || substr(path, length(?) + 1) WHERE path = ? OR path LIKE ?')
     .run(to, from, from, from + '/%')

@@ -360,7 +360,7 @@ async function capture(source: SourceRoots, workspaceJob: string, signal: AbortS
   const { root, vaultKey, vaultNodes, snapshotAt } = await captureStorage(source, workspaceJob, signal, guard, liveDb)
   onCaptured?.()
   signal.throwIfAborted()
-  const schemaVersion = await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME))
+  const schemaVersion = await finalizeSnapshotDatabase(path.join(root, 'data', DB_NAME), false, { vaultKey, vaultNodes, vault: path.join(root, 'vault') })
   const pairing = await inspectSnapshotPairing(path.join(root, 'vault'), path.join(root, 'data'))
   const entries = await measureSnapshot(root, signal)
   const integrity = await inspectSnapshotIntegrity(path.join(root, 'vault'), path.join(root, 'data'), vaultKey, signal, schemaVersion)

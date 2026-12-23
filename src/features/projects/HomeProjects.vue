@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { NButton, NIcon, NTooltip } from 'naive-ui'
-import { Calendar, Database, FileText, LayoutGrid, Plus } from '@vicons/tabler'
+import { Calendar, Database, FileText, LayoutGrid, Paperclip, Plus } from '@vicons/tabler'
 import { RouterLink } from 'vue-router'
 import type { HomeProject } from '../../../shared/projects'
 import { DiaryAccessContextKey } from '../../composables/diary/diaryAccessContext'
@@ -19,6 +19,7 @@ const projectIcons = [
   { kind: 'schedule', label: 'projects.schedule', icon: Calendar },
   { kind: 'ledger', label: 'projects.finance', icon: Database },
   { kind: 'board', label: 'projects.board', icon: LayoutGrid },
+  { kind: 'attachments', label: 'projects.attachments', icon: Paperclip },
 ] as const
 const pinned = shallowRef<HomeProject[]>([])
 const schedule = shallowRef(new Map<string, number>())

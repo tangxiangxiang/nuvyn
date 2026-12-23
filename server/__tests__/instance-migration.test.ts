@@ -225,6 +225,43 @@ function allAuthoritativeRows(filename: string) {
 }
 
 describe('Instance Migration Phase 1A', () => {
+  it('round-trips linked attachment generations without adopting a same-path replacement', async () => {
+    const f = await fixture()
+    const {statPublicVaultAttachment, registerVaultAttachmentIdentity, readPublicVaultAttachment} = await import('../attachments/vaultAttachmentIdentity.js')
+    const projectId = randomUUID()
+    const file = 'inbox/travel.pdf'
+    const replacement = 'inbox/replaced.pdf'
+    const db = new Database(f.filename)
+    let savedId = '', staleId = ''
+    try {
+      await ensureRepo(f.source.vault)
+      db.prepare('INSERT INTO projects VALUES (?, ?, ?, 1, 1, 1)').run(projectId, 'Documents','')
+      for (const relative of [file, replacement]) {
+        const bytes = Buffer.from('%PDF-1.4\n% original ' + relative + '\n%%EOF\n')
+        await writeFile(path.join(f.source.vault, relative), bytes)
+        const stat = (await statPublicVaultAttachment(db, f.source.vault, relative))!
+        const stored = registerVaultAttachmentIdentity(db,f.source.vault,relative,stat,sha(bytes))
+        db.prepare("INSERT INTO project_references VALUES (?, 'attachment-file', ?, 1)").run(projectId, stored.id)
+        if (relative === file) savedId = stored.id
+        else staleId = stored.id
+      }
+      await writeFile(path.join(f.source.vault,replacement),'%PDF-1.4\n% different bytes\n%%EOF')
+    } finally { db.close() }
+    await exportPackage({...f,password,signal})
+    const restored = await stageRestorePackage(f.output,f.workspace,password,signal,{})
+    const vault = path.join(restored.directory,'vault')
+    const copy = new Database(path.join(restored.directory,'data','nuvyn.db'))
+    try {
+      const active = copy.prepare('SELECT * FROM vault_attachment_identities WHERE id=?').get(savedId) as import('../attachments/vaultAttachmentIdentity.js').VaultAttachmentIdentity
+      expect(active.available).toBe(1)
+      expect(active.vault_key).toBe(attachmentVaultKey(vault))
+      expect((await readPublicVaultAttachment(copy,vault,file,active))?.sha256).toBe(active.sha256)
+      expect(copy.prepare('SELECT available FROM vault_attachment_identities WHERE id=?').pluck().get(staleId)).toBe(0)
+      expect(copy.prepare('SELECT count(*) FROM project_references WHERE project_id=?').pluck().get(projectId)).toBe(2)
+      expect(checkDatabase(copy)).toBe(SCHEMA_VERSION)
+    } finally {copy.close()}
+  }, 30_000)
+
   it('round-trips recycled Bundle images through an encrypted instance package without losing ownership', async () => {
     const f = await fixture(temp, true, SCHEMA_VERSION, false, async root => {
       if (process.platform === 'win32') await verifyWindowsResetDirectory(root, true)

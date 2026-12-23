@@ -1,3 +1,4 @@
+import { hasLinkedVaultAttachmentInPrefix } from '../attachments/vaultAttachmentIdentity.js'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -1159,6 +1160,9 @@ folderRoutes.delete('/api/folders/*', async (c) => {
   return withVaultMutation(CONTENT_DIR, () => withVaultStructureLock(async () => {
   if (isPendingNoteImportPath(metadataDb(), folderP, true)) {
     return bad(c, 'Note import recovery is required', 409, 'NOTE_IMPORT_RECOVERY_REQUIRED')
+  }
+  if (await hasLinkedVaultAttachmentInPrefix(metadataDb(), CONTENT_DIR, folderP)) {
+    return bad(c, 'A file in this folder is linked to a project; unlink it first.', 409, 'ATTACHMENT_PROJECT_IN_USE')
   }
   const planned = await listSubtreePaths(CONTENT_DIR, folderP)
   if (planned.some((value) => classifyDiaryPath(value) === 'managed')) {

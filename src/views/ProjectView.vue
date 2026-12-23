@@ -7,14 +7,17 @@ import {
 } from '@vicons/tabler'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
-  PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX, isPrivateProjectReference,
+  PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX, isPrivateProjectReference, isProjectAttachmentKind,
   type Project, type ProjectReference,
 } from '../../shared/projects'
 import { DiaryAccessContextKey } from '../composables/diary/diaryAccessContext'
 import { subscribeDiaryTeardown } from '../composables/diary/useDiaryAccessSession'
 import { requestDiaryEventSearchOpen, requestDiaryTaskSearchOpen } from '../composables/diary/useDiarySearchNavigation'
+import { useToast } from '../composables/useToast'
 import { useConfirm } from '../composables/useConfirm'
 import { useI18n } from '../composables/useI18n'
+import { formatAttachmentBytes } from '../lib/attachmentFormat'
+import { authFetch } from '../lib/auth-session'
 import { boardAssetUrl } from '../features/board/api'
 import { ProjectApiError, projectsApi } from '../features/projects/api'
 import { todoStatusEmojiSource } from '../features/diary/deadlineReminderAssets'
@@ -23,6 +26,7 @@ import { createProjectSearch, type ProjectPickerKind } from '../features/project
 
 const { t, locale } = useI18n()
 const { confirm } = useConfirm()
+const toast = useToast()
 const route = useRoute()
 const router = useRouter()
 const diary = inject(DiaryAccessContextKey)
@@ -59,7 +63,7 @@ let searchRequest: AbortController | undefined
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 const runSearch = createProjectSearch()
 const key = (row: ProjectReference) => row.kind + ':' + row.id
-const groupOrder = ['todo', 'note', 'event', 'ledger', 'board'] as const
+const groupOrder = ['todo', 'note', 'event', 'ledger', 'board', 'attachment-file'] as const
 const modules = [
   { id: 'note', label: 'note', icon: FileText },
   { id: 'schedule', label: 'schedule', icon: Calendar },
@@ -75,20 +79,20 @@ const category = ref<Category>('all')
 const rows = computed(() => [...publicRows.value, ...(unlocked.value ? diaryRows.value : [])])
 const groups = computed(() => groupOrder.map(kind => ({
   kind,
-  label: kind === 'todo' ? 'todo_heading' : kind === 'event' ? 'schedule' : kind === 'ledger' ? 'linked_finance' : kind,
-  category: kind === 'todo' || kind === 'event' ? 'schedule' : kind === 'ledger' ? 'finance' : kind,
-  rows: rows.value.filter(row => row.kind === kind || (kind === 'todo' && row.kind === 'todo-series'))
+  label: kind === 'todo' ? 'todo_heading' : kind === 'event' ? 'schedule' : kind === 'ledger' ? 'linked_finance' : kind === 'attachment-file' ? 'attachments' : kind,
+  category: kind === 'todo' || kind === 'event' ? 'schedule' : kind === 'ledger' ? 'finance' : kind === 'attachment-file' ? 'attachments' : kind,
+  rows: rows.value.filter(row => (kind === 'attachment-file' ? isProjectAttachmentKind(row.kind) : row.kind === kind) || (kind === 'todo' && row.kind === 'todo-series'))
     .sort((a, b) => Number(a.completed === true) - Number(b.completed === true)),
 })))
 const visibleGroups = computed(() => groups.value.filter(group =>
-  (group.category !== 'schedule' || unlocked.value) && (category.value === 'all' ? group.category !== 'finance' : group.category === category.value),
+  (group.category !== 'schedule' || unlocked.value) && (category.value === 'all' ? group.category !== 'finance' && group.category !== 'attachments' : group.category === category.value),
 ))
 const counts = computed(() => ({
   note: publicRows.value.filter(row => row.kind === 'note').length,
   schedule: unlocked.value ? diaryRows.value.length : null,
   finance: publicRows.value.filter(row => row.kind === 'ledger').length,
   board: publicRows.value.filter(row => row.kind === 'board').length,
-  attachments: null,
+  attachments: publicRows.value.filter(row => row.attachment?.available).length,
 }))
 const financeRows = computed(() => publicRows.value.filter(row => row.kind === 'ledger' && row.transaction))
 const ledgerLocale = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
@@ -97,11 +101,43 @@ const recent = computed(() => rows.value.filter(row => row.updatedAt !== undefin
 const recentDateFormat = computed(() => new Intl.DateTimeFormat(locale.value === 'zh' ? 'zh-CN' : 'en', {
   month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
 }))
+const preview = ref<{ title: string; url: string } | null>(null)
+let previewRequest: AbortController | undefined
+function closePreview() {
+  previewRequest?.abort()
+  if (preview.value) URL.revokeObjectURL(preview.value.url)
+  preview.value = null
+}
+async function openAttachment(row: ProjectReference) {
+  if (!id.value || !row.attachment?.available) return
+  const image = row.attachment.mimeType.startsWith('image/')
+  const url = projectsApi.attachmentUrl(id.value, row, image)
+  closePreview()
+  const active = new AbortController()
+  previewRequest = active
+  try {
+    const response = await authFetch(url, { signal: active.signal, cache: 'no-store' })
+    if (!response.ok) throw new Error('Attachment unavailable')
+    const blob = await response.blob()
+    if (active.signal.aborted) return
+    if (image) {
+      preview.value = { title: row.title, url: URL.createObjectURL(new Blob([blob], { type: row.attachment.mimeType })) }
+    } else {
+      const downloadUrl = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = downloadUrl
+      link.download = row.title
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(downloadUrl), 1_000)
+    }
+  } catch { if (!active.signal.aborted) toast.error(t('projects.failed')) }
+}
 const failedThumbnails = shallowRef(new Set<string>())
 function markThumbnailFailed(assetId: string) {
   failedThumbnails.value = new Set([...failedThumbnails.value, assetId])
 }
 function rowIcon(row: ProjectReference) {
+  if (isProjectAttachmentKind(row.kind)) return Paperclip
   if (row.kind === 'note') return FileText
   if (row.kind === 'board') return LayoutGrid
   if (row.kind === 'ledger') return Database
@@ -197,6 +233,7 @@ watch([unlocked, epoch], ([allowed]) => {
 }, { flush: 'sync' })
 
 watch(id, () => {
+  closePreview()
   mutation?.abort()
   mutation = undefined
   busy.value = false
@@ -216,6 +253,7 @@ watch(() => [route.name, route.query.create], ([name, create]) => {
 }, { immediate: true })
 onBeforeUnmount(() => {
   disposed = true
+  closePreview()
   read?.abort()
   mutation?.abort()
   clearPrivate()
@@ -279,10 +317,12 @@ function editReference(row: ProjectReference, add: boolean) {
   if (!projectId) return
   const privateAction = isPrivateProjectReference(row.kind)
   void mutate(async signal => {
-    await projectsApi.reference(projectId, row, add, signal)
+    if (add && row.attachmentCandidate) await projectsApi.linkAttachment(projectId, row.attachmentCandidate, signal)
+    else await projectsApi.reference(projectId, row, add, signal)
     if (!signal.aborted) {
       if (privateAction) await loadPrivate()
       else await load()
+      if (add && row.attachmentCandidate && picker.value) await search()
     }
   }, privateAction)
 }
@@ -290,7 +330,7 @@ function editReference(row: ProjectReference, add: boolean) {
 async function search(append = false) {
   const input = query.value.trim()
   const type = kind.value
-  if (!picker.value || !input || (isPrivateProjectReference(type) && !unlocked.value)) return
+  if (!picker.value || (!input && type !== 'attachment-file') || (isPrivateProjectReference(type) && !unlocked.value)) return
   const active = new AbortController()
   const generation = epoch()
   searchRequest?.abort()
@@ -313,7 +353,7 @@ async function search(append = false) {
 
 watch([picker, kind, query], () => {
   resetSearch()
-  if (picker.value && query.value.trim()) {
+  if (picker.value && (query.value.trim() || kind.value === 'attachment-file')) {
     searchTimer = setTimeout(() => { void search() }, 200)
   }
 }, { flush: 'sync' })
@@ -423,7 +463,7 @@ function sourceLocation(row: ProjectReference) {
             :aria-labelledby="`project-group-${group.kind}`">
             <header class="project-panel-heading">
               <h2 :id="`project-group-${group.kind}`">{{ t(`projects.${group.label}`) }}</h2>
-              <span v-if="group.rows.length" class="project-count">{{ group.rows.length }}</span>
+              <span v-if="group.rows.length" class="project-count">{{ group.kind === 'attachment-file' ? counts.attachments : group.rows.length }}</span>
               <NButton text class="project-action-end" :aria-label="t('projects.add_to', { section: t(group.kind === 'ledger' ? 'projects.finance' : `projects.${group.label}`) })"
                 @click="showPicker(group.kind)">
                 <NIcon :component="Plus" :size="21" aria-hidden="true" />
@@ -431,7 +471,12 @@ function sourceLocation(row: ProjectReference) {
             </header>
             <ul v-if="group.rows.length" class="project-rows" :class="{ 'project-boards': group.kind === 'board' }">
               <li v-for="row in group.rows" :key="key(row)" class="project-row">
-                <LedgerRecentTransactionRow v-if="row.transaction" class="project-ledger-row" :transaction="row.transaction"
+                <button v-if="row.attachment" type="button" class="project-target project-row-source" :title="row.title" :aria-label="row.title" :disabled="!row.attachment.available" @click="openAttachment(row)">
+                  <NIcon :component="Paperclip" :size="20" aria-hidden="true" />
+                  <span class="project-row-title">{{ row.title }}</span>
+                  <span class="project-attachment-meta">{{ row.attachment.available ? formatAttachmentBytes(row.attachment.byteSize) : t('projects.attachment_unavailable') }}</span>
+                </button>
+                <LedgerRecentTransactionRow v-else-if="row.transaction" class="project-ledger-row" :transaction="row.transaction"
                   :locale="ledgerLocale" @activate="router.push(sourceLocation(row))" />
                 <RouterLink v-else-if="row.kind === 'board'" class="project-board" :to="sourceLocation(row)">
                   <span class="project-board-image" aria-hidden="true">
@@ -468,16 +513,7 @@ function sourceLocation(row: ProjectReference) {
             <header class="project-panel-heading"><h2>{{ t('projects.schedule') }}</h2></header>
             <p class="project-muted project-empty">{{ t('projects.no_content') }}</p>
           </section>
-          <section v-if="category === 'attachments'" class="project-panel" aria-labelledby="project-attachments">
-            <header class="project-panel-heading">
-              <h2 id="project-attachments">{{ t('projects.attachments') }}</h2>
-              <NButton text disabled class="project-action-end" :aria-label="t('projects.add_attachment')"
-                aria-describedby="project-attachments-status">
-                <NIcon :component="Plus" :size="21" aria-hidden="true" />
-              </NButton>
-            </header>
-            <p id="project-attachments-status" class="project-muted project-empty">{{ t('projects.attachments_pending') }}</p>
-          </section>
+
         </div>
 
         <aside v-if="category === 'all'" class="project-side">
@@ -549,15 +585,18 @@ function sourceLocation(row: ProjectReference) {
       </form>
     </NModal>
 
+    <NModal :show="!!preview" preset="card" class="project-dialog" :title="preview?.title" @update:show="value => { if (!value) closePreview() }">
+      <img v-if="preview" :src="preview.url" :alt="preview.title" class="project-preview-image" />
+    </NModal>
     <NModal v-model:show="picker" preset="card" class="project-dialog" :title="t('projects.add')">
       <div class="project-picker-kinds">
         <NButton v-for="choice in pickerKinds" :key="choice" size="small" :secondary="kind === choice" :quaternary="kind !== choice"
           :aria-pressed="kind === choice" @click="kind = choice; query = ''">{{ t(`projects.${choice}`) }}</NButton>
         <NButton v-if="diaryLocked" size="small" text @click="unlockForPicker">{{ t('home.unlock_diary') }}</NButton>
       </div>
-      <NInput v-model:value="query" :maxlength="120" :placeholder="t(kind === 'ledger' ? 'projects.ledger_search' : 'projects.search')" :input-props="{ 'aria-label': t('projects.search') }" />
+      <NInput v-model:value="query" :maxlength="120" :placeholder="t(kind === 'ledger' ? 'projects.ledger_search' : kind === 'attachment-file' ? 'projects.attachment_search' : 'projects.search')" :input-props="{ 'aria-label': t('projects.search') }" />
       <p v-if="searchFailed || failed" role="status">{{ t('projects.failed') }}</p>
-      <p v-else-if="query.trim() && !searching && !shownCandidates.length && !cursor" class="project-muted">{{ t('projects.no_results') }}</p>
+      <p v-else-if="(query.trim() || kind === 'attachment-file') && !searching && !shownCandidates.length && !cursor" class="project-muted">{{ t('projects.no_results') }}</p>
       <ul v-if="shownCandidates.length" class="project-picker-results">
         <li v-for="row in shownCandidates" :key="key(row)">
           <LedgerRecentTransactionRow v-if="row.transaction" :transaction="row.transaction" :locale="ledgerLocale"
@@ -620,6 +659,8 @@ function sourceLocation(row: ProjectReference) {
 .project-row-source:hover, .project-board:hover { color: var(--accent); }
 .project-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-row time { margin-inline-start: auto; flex: none; white-space: nowrap; font-size: .8rem; }
+.project-attachment-meta { margin-inline-start: auto; flex: none; color: var(--text-muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
+.project-preview-image { max-width: 100%; max-height: 65dvh; display: block; margin: auto; object-fit: contain; }
 .project-task-completed { text-decoration: line-through; color: var(--text-muted); }
 .project-unlink { width: 24px; align-self: center; color: var(--text-muted); opacity: 0; }
 .project-row:hover .project-unlink, .project-row:focus-within .project-unlink { opacity: 1; }

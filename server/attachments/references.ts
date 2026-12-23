@@ -1,3 +1,4 @@
+import { projectAttachmentReferences } from './vaultAttachmentIdentity.js'
 import type { AttachmentCatalogReferenceProjection } from './catalog.js'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
@@ -551,7 +552,7 @@ export class AttachmentReferenceIndex {
     const coverage = stale
       ? coverageFor('unknown', 'unknown')
       : coverageFor(snapshot.coverage, boardQuery.complete ? 'complete' : 'partial')
-    const references = this.referencesFor(snapshot, resource, boardQuery.references)
+    const references = [...this.referencesFor(snapshot, resource, boardQuery.references), ...(this.projectReferences().get(stableResourceKey(resource)) ?? [])]
       .sort((left, right) => (
         (left.owner.title ?? left.owner.id).localeCompare(right.owner.title ?? right.owner.id)
         || left.owner.kind.localeCompare(right.owner.kind)
@@ -655,12 +656,17 @@ export class AttachmentReferenceIndex {
     return ids
   }
 
+  private projectReferences() {
+    try { return projectAttachmentReferences(this.db, this.options.root()) } catch { return new Map<string, AttachmentReference[]>() }
+  }
+
   getCatalogProjection(): AttachmentCatalogReferenceProjection | null {
+    const projectRefs = this.projectReferences()
     const snapshot = this.snapshot
-    if (!snapshot && !this.activePromise && !this.lastRefreshFailed) return null
+    if (!snapshot && !this.activePromise && !this.lastRefreshFailed && !projectRefs.size) return null
     if (!snapshot || this.isSnapshotStale()) {
       return {
-        get: () => ({ referenceStatus: 'unknown', referenceCount: 0, ownerCount: 0 }),
+        get: (key) => { const refs = projectRefs.get(key) ?? []; return { referenceStatus: refs.length ? 'referenced' : 'unknown', referenceCount: refs.length, ownerCount: countOwners(refs) } },
       }
     }
     const directBoardCounts = new Map<string, { references: number; owners: Set<string> }>()
@@ -713,6 +719,7 @@ export class AttachmentReferenceIndex {
     const projection = new Map<string, AttachmentReferenceProjection>()
     const resourceKeys = new Set([
       ...snapshot.referencesByResource.keys(),
+      ...projectRefs.keys(),
     ])
     const noteLinkedResources = new Set<string>()
     const noteCounts = new Map<string, { references: number; owners: Set<string> }>()
@@ -740,6 +747,7 @@ export class AttachmentReferenceIndex {
           for (const reference of noteEmbeds) owners.add(`note\0${reference.owner.id}`)
         }
       }
+      for (const reference of projectRefs.get(resourceKey) ?? []) { referenceCount++; owners.add('project\0' + reference.owner.id) }
       if (Array.from(owners).some((owner) => owner.startsWith('note\0'))) noteLinkedResources.add(resourceKey)
       const isMaterial = resourceKey.startsWith('board-material:')
       const boardReferencesRequired = resourceKey.startsWith('asset:') || resourceKey.startsWith('vault-file:')

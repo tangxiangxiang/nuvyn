@@ -11,7 +11,8 @@ export const LEDGER_INCOME_DEDUCTIONS_SCHEMA_VERSION = 85
 export const LEDGER_TRANSACTION_LOCATION_REMOVAL_SCHEMA_VERSION = 86
 export const LEDGER_TRANSACTION_LOCATION_RESTORE_SCHEMA_VERSION = 87
 export const PROJECT_LEDGER_REFERENCE_SCHEMA_VERSION = 88
-export const LATEST_SCHEMA_VERSION = PROJECT_LEDGER_REFERENCE_SCHEMA_VERSION
+export const PROJECT_ATTACHMENT_SCHEMA_VERSION = 89
+export const LATEST_SCHEMA_VERSION = PROJECT_ATTACHMENT_SCHEMA_VERSION
 // The v68 migration imports this historical fingerprint; never redefine it for a later schema.
 export const CANONICAL_SCHEMA_FINGERPRINT = '6835ca5fe3c722b2887a4953d92bc875fbf395cf23b8413800fb167bf5c1ee09'
 
@@ -45,6 +46,7 @@ const supportedMigrationFingerprints = new Map([
   [86, '3476c525f0244e94773a0957ce98c3bf96bd13dc74efdc824f286dd374d8d5dd'],
   [87, '48bcc390323a63c879ddb3be0d9b9d1b1d8e72fa68861a78b717c9c7614a7e4e'],
   [88, 'ad1030a46a6a500c0459915737f488ab82153922aa1ecb9d321c655c457726e2'],
+  [89, '94ba992a911d7c0c783c717bb1a6cebb9a6ffd6eb43ade469ea213e46bb6c651'],
 ])
 
 export function supportsMigrationSchemaVersion(version: unknown): version is number {

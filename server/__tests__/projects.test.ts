@@ -1,3 +1,5 @@
+import { zipSync, strToU8 } from 'fflate'
+import { hasLinkedVaultAttachmentInPrefix, projectAttachmentReferences } from '../attachments/vaultAttachmentIdentity.js'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -65,15 +67,120 @@ describe('Minimal Projects', () => {
     }
     const summary = async () => (await (await call('GET', '/api/projects/home')).json()).projects
     expect(await summary()).toEqual([
-      { id, name: 'Trip', description: 'Planning notes', pinned: true, counts: { note: 1, board: 1, ledger: 0 } },
-      { id: extra[3], name: 'Other 3', description: '', pinned: true, counts: { note: 0, board: 0, ledger: 0 } },
-      { id: extra[2], name: 'Other 2', description: '', pinned: true, counts: { note: 0, board: 0, ledger: 0 } },
+      { id, name: 'Trip', description: 'Planning notes', pinned: true, counts: { note: 1, board: 1, ledger: 0, attachments: 0 } },
+      { id: extra[3], name: 'Other 3', description: '', pinned: true, counts: { note: 0, board: 0, ledger: 0, attachments: 0 } },
+      { id: extra[2], name: 'Other 2', description: '', pinned: true, counts: { note: 0, board: 0, ledger: 0, attachments: 0 } },
     ])
     await rm(path.join(vault, 'inbox/linked.md'))
     db.prepare('UPDATE boards SET deleted_at=2 WHERE id=?').run(board)
-    expect((await summary())[0].counts).toEqual({ note: 0, board: 0, ledger: 0 })
+    expect((await summary())[0].counts).toEqual({ note: 0, board: 0, ledger: 0, attachments: 0 })
     expect(db.prepare('SELECT count(*) FROM projects WHERE pinned=1').pluck().get()).toBe(4)
     expect(db.prepare('SELECT count(*) FROM project_references').pluck().get()).toBe(2)
+  })
+
+  it('links a PDF generation once across projects, protects the original and refuses replacement downloads', async () => {
+    await mkdir(path.join(vault,'inbox/trip'))
+    const relative = 'inbox/trip/itinerary.pdf'
+    const original = Buffer.from('%PDF-1.4\n% original document\n%%EOF\n')
+    await writeFile(path.join(vault, relative), original)
+    const search = await call('GET', '/api/projects/attachment-search?q=itinerary.pdf')
+    expect(search.status).toBe(200)
+    const candidates = (await search.json()).results
+    expect(candidates).toHaveLength(1)
+    const candidate = candidates[0].attachmentCandidate
+    expect((await call('POST', project + '/attachments', candidate)).status).toBe(204)
+    expect((await call('POST', project + '/attachments', candidate)).status).toBe(204)
+    const [row] = await references()
+    expect(row).toMatchObject({kind:'attachment-file', title:'itinerary.pdf', attachment:{available:true, mimeType:'application/pdf'}})
+    const second = (await (await call('POST', '/api/projects', {name:'Second',description:''})).json()).project.id
+    expect((await call('POST', '/api/projects/' + second + '/attachments', candidate)).status).toBe(204)
+    expect(db.prepare('SELECT count(*) FROM vault_attachment_identities').pluck().get()).toBe(1)
+    expect(await hasLinkedVaultAttachmentInPrefix(db,vault,'inbox/trip')).toBe(true)
+    expect(projectAttachmentReferences(db,vault).get('vault-file:'+relative)).toHaveLength(2)
+    db.prepare('UPDATE projects SET pinned=1 WHERE id=?').run(id)
+    const home = async () => (await (await call('GET','/api/projects/home')).json()).projects.find((p:any)=>p.id===id)
+    expect((await home()).counts.attachments).toBe(1)
+    expect((await call('DELETE','/api/folders/inbox/trip?recursive=true')).status).toBe(409)
+    expect(db.prepare("SELECT count(*) FROM project_references WHERE kind='attachment-file'").pluck().get()).toBe(2)
+    const download = project + '/attachments/' + row.kind + '/' + row.id + '/download'
+    const file = await call('GET', download)
+    expect(file.status).toBe(200)
+    expect(file.headers.get('Content-Type')).toBe('application/octet-stream')
+    expect(Buffer.from(await file.arrayBuffer())).toEqual(original)
+    await rename(path.join(vault,relative), path.join(vault,'inbox/old.pdf'))
+    await writeFile(path.join(vault,relative), Buffer.from('%PDF-1.4\n% replacement\n%%EOF\n'))
+    expect((await references())[0].attachment.available).toBe(false)
+    expect((await home()).counts.attachments).toBe(0)
+    expect((await call('GET', download)).status).toBe(409)
+    expect((await call('POST', project + '/attachments', candidate)).status).toBe(409)
+    const fresh = (await (await call('GET','/api/projects/attachment-search?q=itinerary.pdf')).json()).results[0].attachmentCandidate
+    expect((await call('POST', project + '/attachments', fresh)).status).toBe(204)
+    expect((await references()).map((r:any)=>r.attachment.available).sort()).toEqual([false,true])
+    expect((await call('DELETE', ref(row.kind,row.id))).status).toBe(204)
+    expect(db.prepare("SELECT count(*) FROM project_references WHERE target_id=?").pluck().get(row.id)).toBe(1)
+    expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
+  })
+
+  it('does not expose protected Diary paths and recognizes PowerPoint attachments', async () => {
+    await mkdir(path.join(vault, 'diary'), {recursive:true})
+    await writeFile(path.join(vault,'diary/private.pdf'), '%PDF-1.4')
+    const deck = zipSync({
+      '[Content_Types].xml':strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>'),
+      '_rels/.rels':strToU8('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>'),
+      'ppt/presentation.xml':strToU8('<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:sldSz cx="9144000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>'),
+    })
+    await writeFile(path.join(vault,'inbox/slides.pptx'), deck)
+    const result = await call('GET','/api/projects/attachment-search?q=slides.pptx')
+    expect(result.status).toBe(200)
+    const selected = (await result.json()).results[0]
+    expect(selected.attachment.mimeType).toBe('application/vnd.openxmlformats-officedocument.presentationml.presentation')
+    expect((await call('POST',project+'/attachments',selected.attachmentCandidate)).status).toBe(204)
+    const [linked] = await references()
+    const download = await call('GET',project+'/attachments/'+linked.kind+'/'+linked.id+'/download')
+    expect(Buffer.from(await download.arrayBuffer())).toEqual(Buffer.from(deck))
+    expect((await call('GET','/api/attachments/file-download?path=diary%2Fprivate.pdf')).status).toBe(404)
+    expect((await (await call('GET','/api/projects/attachment-search?q=private.pdf')).json()).results).toEqual([])
+    expect((await call('POST',project+'/attachments',{resource:{kind:'vault-file',path:'diary/private.pdf'},generation:'a'.repeat(64)})).status).toBe(409)
+  })
+
+  it('blocks recycling a linked Note image and releases only the link on project deletion', async () => {
+    const imageId = randomUUID()
+    const relative = 'attachments/images/' + imageId + '.svg'
+    await mkdir(path.dirname(path.join(vault,relative)),{recursive:true})
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="4"/></svg>'
+    await writeFile(path.join(vault,relative),svg)
+    const response = await call('GET','/api/projects/attachment-search?q='+imageId)
+    expect(response.status).toBe(200)
+    const candidate = (await response.json()).results[0]
+    expect((await call('POST',project+'/attachments',candidate.attachmentCandidate)).status).toBe(204)
+    expect((await references())[0]).toMatchObject({kind:'attachment-note-image',id:imageId})
+    const { AttachmentReferenceIndex } = await import('../attachments/references.js')
+    const { AttachmentTrash } = await import('../attachments/trash.js')
+    const index = new AttachmentReferenceIndex(db,{root:()=>vault})
+    await index.refresh()
+    const resource = {kind:'vault-file' as const,path:relative}
+    const bin = new AttachmentTrash(db,vault)
+    expect((await bin.preview(await index.preview(resource),1,true)).quarantineReason).toBe('in-use')
+    expect((await call('DELETE',project)).status).toBe(204)
+    expect(projectAttachmentReferences(db,vault).get('vault-file:'+relative)).toBeUndefined()
+    expect(db.prepare('SELECT 1 FROM note_image_identity WHERE resource_id=?').get(imageId)).toBeTruthy()
+  })
+
+  it('mirrors Board asset links into the existing reference ownership and clears only the removed project', () => {
+    db.pragma('foreign_keys = ON')
+    const assetId = randomUUID(), second = randomUUID()
+    db.prepare('INSERT INTO assets VALUES(?,?,?,?,?,?)').run(assetId,'image/png',4,'a'.repeat(64),assetId,1)
+    db.prepare('INSERT INTO projects VALUES(?,?,?,?,?,?)').run(second,'Other','','0',1,1)
+    db.prepare("INSERT INTO project_references VALUES(?, 'attachment-asset', ?, 1)").run(id,assetId)
+    db.prepare("INSERT INTO project_references VALUES(?, 'attachment-asset', ?, 1)").run(second,assetId)
+    expect(db.prepare('SELECT count(*) FROM asset_references WHERE asset_id=?').pluck().get(assetId)).toBe(2)
+    expect(()=>db.prepare('DELETE FROM assets WHERE id=?').run(assetId)).toThrow()
+    db.prepare('DELETE FROM projects WHERE id=?').run(id)
+    expect(db.prepare('SELECT count(*) FROM asset_references WHERE asset_id=?').pluck().get(assetId)).toBe(1)
+    expect(()=>db.prepare('DELETE FROM assets WHERE id=?').run(assetId)).toThrow()
+    db.prepare('DELETE FROM projects WHERE id=?').run(second)
+    expect(db.prepare('SELECT count(*) FROM asset_references WHERE asset_id=?').pluck().get(assetId)).toBe(0)
+    expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
   })
 
   it('upgrades v78 in-place without modifying the historical fingerprint or data', () => {
@@ -294,7 +401,7 @@ describe('Minimal Projects', () => {
     ]))
     const homeDiary = '/api/projects/home/diary'
     const homePublic = await (await call('GET', '/api/projects/home', undefined, capability)).json()
-    expect(homePublic.projects[0].counts).toEqual({ note: 0, board: 0, ledger: 0 })
+    expect(homePublic.projects[0].counts).toEqual({ note: 0, board: 0, ledger: 0, attachments: 0 })
     const homePrivate = await call('GET', homeDiary, undefined, capability)
     expect(homePrivate.headers.get('cache-control')).toBe('no-store')
     expect(await homePrivate.json()).toEqual({ counts: [{ projectId: id, count: 3 }] })

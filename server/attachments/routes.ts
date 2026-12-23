@@ -1,3 +1,5 @@
+import { readPublicVaultAttachment } from './vaultAttachmentIdentity.js'
+import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import { Hono } from 'hono'
@@ -16,7 +18,7 @@ import {
   attachmentResourceStableKey,
   type AttachmentReferenceIndex,
 } from './references.js'
-import { ATTACHMENT_TRASH_EMPTY_PATH, ATTACHMENT_TRASH_EMPTY_PREVIEW_PATH, ATTACHMENT_TRASH_PURGE_PATH, type AttachmentTrashEmptyBatch, type AttachmentTrashEmptyPreview, type AttachmentTrashEmptyResult, BOARD_ATTACHMENT_QUARANTINE_PATH, ATTACHMENT_SORTS, ATTACHMENT_WORKSPACES, type AttachmentResourceKey, type AttachmentSort, type AttachmentWorkspace } from '../../shared/attachmentProtocol.js'
+import { ATTACHMENT_TRASH_EMPTY_PATH, ATTACHMENT_TRASH_EMPTY_PREVIEW_PATH, ATTACHMENT_TRASH_PURGE_PATH, type AttachmentTrashEmptyBatch, type AttachmentTrashEmptyPreview, type AttachmentTrashEmptyResult, BOARD_ATTACHMENT_QUARANTINE_PATH, ATTACHMENT_SORTS, ATTACHMENT_WORKSPACES, type AttachmentResourceKey, type AttachmentListQuery, type AttachmentSort, type AttachmentWorkspace } from '../../shared/attachmentProtocol.js'
 import { listAttachmentOperations } from './audit.js'
 import { AttachmentTrash } from './trash.js'
 import { createPurgeReferenceCheck, type PurgeReferenceCheck } from './purgeProtection.js'
@@ -208,6 +210,12 @@ function parseListQuery(url: URL) {
 
 function getReferenceIndex(): AttachmentReferenceIndex {
   return referenceIndexOverride ?? getAttachmentReferenceIndex(getDb(), CONTENT_DIR)
+}
+
+export async function listPublicAttachmentCatalog(query: AttachmentListQuery) {
+  const index = getReferenceIndex()
+  try { await index.ensureLibraryReady(query.workspace === 'note') } catch { /* browsing remains available */ }
+  return getCatalog().list(query, index.getCatalogProjection() ?? undefined)
 }
 
 function parseResourceKey(value: unknown): AttachmentResourceKey {
@@ -503,6 +511,19 @@ export function createAttachmentRoutes(
         message: 'Attachment catalog could not be loaded.',
       })
     }
+  })
+
+  routes.get('/file-download', async c => {
+    const relative = c.req.query('path') ?? ''
+    try {
+      const result = await readPublicVaultAttachment(getDb(), CONTENT_DIR, relative, undefined, c.req.raw.signal)
+      if (!result) return c.json({code:'ATTACHMENT_UNAVAILABLE'}, 404)
+      return c.body(new Uint8Array(result.bytes), 200, {
+        'Content-Type':'application/octet-stream',
+        'Content-Disposition':"attachment; filename*=UTF-8''" + encodeURIComponent(path.posix.basename(relative)).replace(/['()*]/g, value => '%' + value.charCodeAt(0).toString(16)),
+        'X-Content-Type-Options':'nosniff','Cache-Control':'no-store',
+      })
+    } catch { return c.json({code:'ATTACHMENT_UNAVAILABLE'}, 404) }
   })
 
   routes.get('/summary', async (c) => {
