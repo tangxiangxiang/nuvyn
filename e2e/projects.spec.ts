@@ -223,8 +223,7 @@ test('Project Diary references vanish on lock and stale reads cannot repopulate 
         && Math.abs(left!.width / (left!.width + right!.width) - .64) < .02
     })
     const thumbnailImage = page.locator('.project-boards img')
-    await expect(thumbnailImage).toHaveAttribute('src', '/api/assets/' + thumbnail)
-    await expect.poll(() => thumbnailImage.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0)
+    await expect(thumbnailImage).toHaveCount(0)
     await expect.poll(aligned).toBe(true)
     const capture = (name: string) => page.screenshot({ path: testInfo.outputPath(name + '.png'), fullPage: true, animations: 'disabled' })
     await capture('projects-all-light-1440')
@@ -236,9 +235,14 @@ test('Project Diary references vanish on lock and stale reads cannot repopulate 
       await expect(tab).toHaveAttribute('aria-pressed', 'true')
       await expect(page.locator('.project-main').getByRole('heading', { name: section, exact: true })).toBeVisible()
       await expect(page.getByRole('heading', { name: '概览' })).toHaveCount(0)
+      if (file === 'board') {
+        await expect(thumbnailImage).toHaveAttribute('src', '/api/assets/' + thumbnail)
+        await expect.poll(() => thumbnailImage.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0)
+      }
       await capture('projects-' + file)
     }
     await tabs.getByRole('button', { name: '全部', exact: true }).click()
+    await expect(thumbnailImage).toHaveCount(0)
     await page.setViewportSize({ width: 1024, height: 850 })
     await expect.poll(aligned).toBe(true)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
@@ -427,6 +431,141 @@ test('Project attachments link and download the original PDF and preserve the so
   }
 })
 
+
+test('Home project compact board overview defers thumbnails to Board tab', async ({ page, request }, testInfo) => {
+  test.setTimeout(75_000)
+  const slug = randomUUID().slice(0, 8)
+  const name = '设计研究 ' + slug
+  const titles = ['架构草图 ' + slug, '系统设计 ' + slug + ' ' + '这是一段需要截断的白板名称'.repeat(10)]
+  const noteTitle = 'overview-note-' + slug
+  const created: string[] = []
+  const boards: string[] = []
+  let projectId = ''
+  try {
+    const [{ documentId }, projectResponse, ...boardResponses] = await Promise.all([
+      createDoc(request, 'inbox/' + noteTitle, '# 设计资料', created),
+      request.post('/api/projects', { data: { name, description: '设计资料与白板', pinned: true } }),
+      ...titles.map(title => request.post('/api/board', { data: { title, folderId: null } })),
+    ])
+    expect(projectResponse.status()).toBe(201)
+    projectId = (await projectResponse.json()).project.id
+    for (const response of boardResponses) {
+      expect(response.status()).toBe(201)
+      boards.push((await response.json()).metadata.id)
+    }
+    expect((await request.put('/api/projects/' + projectId + '/references/note/' + documentId)).status()).toBe(204)
+    await page.goto('/board/' + boards[0])
+    await drawRectangle(page)
+    await waitForLocalRevision(page, 1)
+    await waitForBoardSaved(page)
+    await goBackToBoardHome(page)
+    const thumbnail = (await waitForThumbnail(request, boards[0]!)).metadata.thumbnailAssetId!
+    expect(thumbnail).toBeTruthy()
+    let thumbnailRequests = 0
+    let sceneRequests = 0
+    // Disable browser cache for this assertion so a previously rendered Board
+    // thumbnail cannot conceal an accidental request from All.
+    await page.route('**/api/assets/' + thumbnail, route => {
+      thumbnailRequests++
+      return route.continue()
+    })
+    page.on('request', event => {
+      if (event.method() === 'GET' && boards.some(id => new URL(event.url()).pathname === '/api/board/' + id)) sceneRequests++
+    })
+
+    await page.goto('/')
+    const card = page.getByRole('link', { name, exact: true })
+    await card.click()
+    const dialog = page.getByRole('dialog', { name: '项目详情', exact: true })
+    const tabs = dialog.getByRole('navigation', { name: '项目分类' })
+    const all = tabs.getByRole('button', { name: '全部', exact: true })
+    const boardTab = tabs.getByRole('button', { name: /^白板/ })
+    const group = dialog.getByRole('region', { name: '白板', exact: true })
+    const note = dialog.getByRole('region', { name: '笔记', exact: true }).getByRole('link', { name: noteTitle, exact: true })
+    const rows = group.locator('.project-row')
+    await expect(group.getByText('暂无关联内容')).toBeVisible()
+    await expect(boardTab).toHaveText(/^\s*白板\s*0\s*$/)
+    await group.getByRole('button', { name: '关联白板', exact: true }).click()
+    const picker = page.getByRole('dialog', { name: '关联内容', exact: true })
+    const query = picker.getByRole('textbox', { name: '搜索记录' })
+    for (const [index, title] of titles.entries()) {
+      await query.fill(title.slice(0, 18))
+      const option = picker.getByRole('button', { name: title, exact: true })
+      await option.click()
+      await expect(option).toHaveCount(0)
+      await expect(rows).toHaveCount(index + 1)
+      await expect(boardTab.locator('.project-count')).toHaveText(String(index + 1))
+    }
+    await page.keyboard.press('Escape')
+    await expect(picker).toHaveCount(0)
+    const compact = group.locator('.project-row-source')
+    await expect(compact).toHaveCount(2)
+    await expect(group.locator('.project-board-image, .project-boards')).toHaveCount(0)
+    const compare = (row: typeof note) => row.evaluate(el => {
+      const css = getComputedStyle(el)
+      const icon = el.querySelector('.n-icon')!.getBoundingClientRect()
+      return { height: el.getBoundingClientRect().height, fontSize: css.fontSize, fontWeight: css.fontWeight,
+        gap: css.gap, padding: css.padding, iconWidth: icon.width, iconHeight: icon.height }
+    })
+    expect(await compare(compact.first())).toEqual(await compare(note))
+    const long = group.getByRole('link', { name: titles[1], exact: true })
+    await expect(long).toHaveAttribute('title', titles[1])
+    const label = long.locator('.project-row-title')
+    expect(await label.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).whiteSpace === 'nowrap')).toBe(true)
+    await expect(long.locator('svg')).toHaveCount(1)
+    await expect(long.locator('time')).toHaveCount(0)
+    await long.hover()
+    const unlink = group.getByRole('button', { name: '解除关联: ' + titles[1], exact: true })
+    await expect(unlink).toHaveCSS('opacity', '1')
+    await page.mouse.move(10, 10)
+    await expect(unlink).toHaveCSS('opacity', '0')
+    expect(thumbnailRequests).toBe(0)
+    expect(sceneRequests).toBe(0)
+    await page.screenshot({ path: testInfo.outputPath('project-overview-light.png'), animations: 'disabled' })
+
+    await boardTab.click()
+    const image = group.locator('.project-boards img')
+    await expect(image).toHaveAttribute('src', '/api/assets/' + thumbnail)
+    await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0)
+    expect(thumbnailRequests).toBe(1)
+    expect(sceneRequests).toBe(0)
+    await expect(group.locator('.project-board')).toHaveCount(2)
+    await page.screenshot({ path: testInfo.outputPath('project-board-tab-light.png'), animations: 'disabled' })
+    await all.click()
+    await expect(group.locator('.project-board-image')).toHaveCount(0)
+    await expect(compact).toHaveCount(2)
+    expect(thumbnailRequests).toBe(1)
+    await boardTab.click()
+    await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0)
+    expect(thumbnailRequests).toBeLessThanOrEqual(2)
+    await all.click()
+    await expect(compact).toHaveCount(2)
+    await expect(image).toHaveCount(0)
+    expect(sceneRequests).toBe(0)
+
+    await dialog.getByRole('button', { name: '关闭项目', exact: true }).click()
+    if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
+    await card.click()
+    await expect(compact).toHaveCount(2)
+    await page.screenshot({ path: testInfo.outputPath('project-overview-dark.png'), animations: 'disabled' })
+    await boardTab.click()
+    await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0)
+    await page.screenshot({ path: testInfo.outputPath('project-board-tab-dark.png'), animations: 'disabled' })
+    await all.click()
+    await unlink.focus()
+    await unlink.click()
+    await expect(boardTab).toHaveText(/^\s*白板\s*1\s*$/)
+    await expect(compact).toHaveCount(1)
+    await expect(group.locator('.project-board-image')).toHaveCount(0)
+    await group.getByRole('link', { name: titles[0], exact: true }).click()
+    await expect(page).toHaveURL('/board/' + boards[0])
+    await expect(dialog).toHaveCount(0)
+  } finally {
+    if (projectId) await request.delete('/api/projects/' + projectId)
+    for (const board of boards) await deleteBoardIfExists(request, board)
+    await cleanupCreatedPaths(request, created)
+  }
+})
 
 test('Home project dialog preserves Home and scrolls independently', async ({page,request},testInfo) => {
   test.setTimeout(90_000)

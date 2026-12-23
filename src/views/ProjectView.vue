@@ -562,7 +562,7 @@ function sourceLocation(row: ProjectReference) {
                 <NIcon :component="Plus" :size="21" aria-hidden="true" />
               </NButton>
             </header>
-            <ul v-if="group.rows.length" class="project-rows" :class="{ 'project-boards': group.kind === 'board' }">
+            <ul v-if="group.rows.length" class="project-rows" :class="{ 'project-boards': category === 'board' && group.kind === 'board' }">
               <li v-for="row in group.rows" :key="key(row)" class="project-row">
                 <button v-if="row.attachment" type="button" class="project-target project-row-source" :title="row.title" :aria-label="row.title" :disabled="!row.attachment.available" @click="openAttachment(row)">
                   <NIcon :component="Paperclip" :size="20" aria-hidden="true" />
@@ -571,7 +571,7 @@ function sourceLocation(row: ProjectReference) {
                 </button>
                 <LedgerRecentTransactionRow v-else-if="row.transaction" class="project-ledger-row" :transaction="row.transaction"
                   :locale="ledgerLocale" @activate="router.push(sourceLocation(row))" />
-                <RouterLink v-else-if="row.kind === 'board'" class="project-board" :to="sourceLocation(row)">
+                <RouterLink v-else-if="category === 'board' && row.kind === 'board'" class="project-board" :to="sourceLocation(row)">
                   <span class="project-board-image" aria-hidden="true">
                     <img v-if="row.thumbnailAssetId && !failedThumbnails.has(row.thumbnailAssetId)" :src="boardAssetUrl(row.thumbnailAssetId)"
                       alt="" loading="lazy" @error="markThumbnailFailed(row.thumbnailAssetId)" />
@@ -590,8 +590,8 @@ function sourceLocation(row: ProjectReference) {
                   <span class="project-row-title" :class="{ 'project-task-completed': row.completed }">{{ row.title }}</span>
                   <time v-if="row.date" :datetime="row.date">{{ row.date.slice(5).replace('-', '/') }}</time>
                 </button>
-                <RouterLink v-else class="project-target project-row-source" :to="sourceLocation(row)">
-                  <NIcon :component="FileText" :size="20" aria-hidden="true" />
+                <RouterLink v-else class="project-target project-row-source" :to="sourceLocation(row)" :title="row.kind === 'board' ? row.title : undefined">
+                  <NIcon :component="rowIcon(row)" :size="20" aria-hidden="true" />
                   <span class="project-row-title">{{ row.title }}</span>
                 </RouterLink>
                 <NButton size="tiny" quaternary class="project-unlink" :disabled="busy"
