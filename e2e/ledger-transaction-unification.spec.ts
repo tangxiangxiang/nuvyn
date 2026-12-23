@@ -29,8 +29,9 @@ for (const [width, theme] of [[1440, 'light'], [430, 'dark']] as const) {
     const screenshots = process.env.LEDGER_UNIFY_SCREENSHOTS
     for (const type of ['expense', 'income', 'transfer'] as const) {
       await sheet.locator(`[data-ledger-tab="${type}"]`).click()
-      await expect(sheet.locator('#ledger-transaction-location')).toHaveCount(type === 'transfer' ? 0 : 1)
-      if (type !== 'transfer') await sheet.locator('#ledger-transaction-location').fill('深圳')
+      await expect(sheet.locator('#ledger-transaction-location')).toHaveCount(type === 'expense' ? 1 : 0)
+      if (type === 'expense') await sheet.locator('#ledger-transaction-location').fill('深圳')
+      await expect(sheet.locator('.ledger-deduction-button')).toHaveCount(type === 'income' ? 1 : 0)
       await expect(sheet.locator('#ledger-transaction-payee')).toBeVisible()
       await expect(sheet.getByRole('combobox', { name: '转账类型' })).toHaveCount(type === 'transfer' ? 1 : 0)
       await sheet.locator('#ledger-transaction-amount').fill('1072')

@@ -2,7 +2,7 @@
 import { computed, ref, watch, type VNodeChild } from 'vue'
 import { evaluateIncome, type DeductionDraft } from '../../features/ledger/incomeDeductions'
 import { ChevronRight } from '@vicons/tabler'
-import { NButton, NFormItem, NIcon, NInput, NPopover, type InputInst, type SelectGroupOption, type SelectOption } from 'naive-ui'
+import { NButton, NFormItem, NIcon, NInput, NPopover, useThemeVars, type InputInst, type SelectGroupOption, type SelectOption } from 'naive-ui'
 import type { LedgerTransferFeeMode, LedgerTransferKind } from '../../../shared/ledgerProtocol'
 import { evaluateLedgerAmountExpression, formatLedgerMoney, parseLedgerMoney } from '../../features/ledger/money'
 import LedgerDateTimePicker from './LedgerDateTimePicker.vue'
@@ -44,6 +44,14 @@ const props = withDefaults(defineProps<{
 const amount = defineModel<string>('amount', { required: true })
 const deductions = defineModel<DeductionDraft[]>('deductions', { required: true })
 const deductionsOpen = ref(false)
+const themeVars = useThemeVars()
+const deductionButtonTheme = computed(() => ({
+  color: themeVars.value.inputColor,
+  colorHover: themeVars.value.inputColor,
+  colorFocus: themeVars.value.inputColor,
+  colorPressed: themeVars.value.inputColor,
+  colorDisabled: themeVars.value.inputColorDisabled,
+}))
 watch(() => [props.type, props.financialFieldsEditable, props.saving] as const, ([type, editable, saving]) => {
   if (type !== 'income' || !editable || saving) deductionsOpen.value = false
 })
@@ -235,10 +243,6 @@ defineExpose({
                 :disabled="saving"
                 @keydown="onAmountKeydown"
               />
-              <NButton v-if="type === 'income'" text attr-type="button" class="ledger-deduction-button"
-                :title="deductionButtonLabel" :disabled="saving" aria-haspopup="dialog" :aria-expanded="deductionsOpen" @click="deductionsOpen = true">
-                <NIcon :size="15" aria-hidden="true"><ChevronRight /></NIcon>{{ deductionButtonLabel }}
-              </NButton>
             </div>
           </div>
         </NFormItem>
@@ -380,9 +384,17 @@ defineExpose({
             :disabled="saving"
           />
         </NFormItem>
-        <NFormItem v-if="type === 'income' || type === 'expense'" class="ledger-form-field" label="交易地点（可选）" :show-feedback="false">
+        <NFormItem v-if="type === 'expense'" class="ledger-form-field" label="交易地点（可选）" :show-feedback="false">
           <NInput v-model:value="location" class="ledger-form-control" type="text" size="medium" maxlength="200"
             :input-props="{ id: `${idPrefix}-location`, name: 'location', autocomplete: 'off' }" :disabled="saving" />
+        </NFormItem>
+        <NFormItem v-if="type === 'income'" class="ledger-form-field" label="收入扣减（可选）" :show-feedback="false">
+          <NButton attr-type="button" size="medium" class="ledger-form-control ledger-deduction-button"
+            :theme-overrides="deductionButtonTheme"
+            :title="deductionButtonLabel" :disabled="saving" aria-haspopup="dialog" :aria-expanded="deductionsOpen" @click="deductionsOpen = true">
+            <span class="ledger-deduction-button-label">{{ deductionButtonLabel }}</span>
+            <NIcon :size="15" aria-hidden="true"><ChevronRight /></NIcon>
+          </NButton>
         </NFormItem>
         <NFormItem v-if="type === 'transfer'" class="ledger-form-field" label="转账类型" :show-feedback="false" required>
           <LedgerTransactionSelect
@@ -405,7 +417,7 @@ defineExpose({
         <span>金额：{{ readonlyAmount }}</span>
         <span>发生时间：{{ readonlyOccurredAt }}</span>
       </div>
-      <NFormItem v-if="type === 'income' || type === 'expense'" class="ledger-form-field" label="交易地点（可选）" :show-feedback="false">
+      <NFormItem v-if="type === 'expense'" class="ledger-form-field" label="交易地点（可选）" :show-feedback="false">
         <NInput v-model:value="location" class="ledger-form-control" type="text" size="medium" maxlength="200" :disabled="saving"
           :input-props="{ id: `${idPrefix}-location`, name: 'location', autocomplete: 'off' }" />
       </NFormItem>
@@ -440,8 +452,10 @@ defineExpose({
 
 <style scoped>
 .ledger-transaction-form-fields { display: grid; gap: 12px; min-width: 0; }
-.ledger-deduction-button { flex: 0 1 auto; max-width: 50%; min-width: 0; color: var(--text-muted); font-size: .75rem; }
-.ledger-deduction-button :deep(.n-button__content) { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ledger-deduction-button { min-width: 0; color: var(--text-muted); }
+.ledger-deduction-button :deep(.n-button__content) { display: flex; width: 100%; min-width: 0; justify-content: space-between; gap: 4px; }
+.ledger-deduction-button-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ledger-deduction-button :deep(.n-icon) { flex: none; }
 .ledger-form-field { display: grid; gap: 4px; min-width: 0; }
 .ledger-amount-field { margin-top: 12px; }
 .ledger-form-field :deep(.n-form-item-label) { color: var(--text-h); font-size: .8rem; font-weight: 700; letter-spacing: .01em; }
@@ -480,6 +494,7 @@ defineExpose({
 .ledger-transaction-form-fields :deep(.n-base-selection-input),
 .ledger-transaction-form-fields :deep(.n-base-selection-input__content) { display: flex; height: 100%; align-items: center; }
 @media (max-width: 600px) {
+  .ledger-deduction-button { padding-inline: 8px; font-size: .75rem; }
   .ledger-transfer-amount-grid { grid-template-columns: 1fr; }
   .ledger-transfer-time-grid { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
 }

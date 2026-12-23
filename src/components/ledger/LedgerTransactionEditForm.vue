@@ -342,7 +342,6 @@ async function submit(): Promise<void> {
             accountId: accountId.value,
             ...categoryPatchField(),
             occurredAt: financial.occurredAtMs,
-            location: location.value.trim(),
             payee: payee.value.trim(),
             note: note.value,
           }
@@ -371,7 +370,7 @@ async function submit(): Promise<void> {
               payee: payee.value.trim(),
               note: note.value,
             }
-      : { expectedVersion: transaction.value.version, ...(transaction.value.type === 'income' || transaction.value.type === 'expense' ? { location: location.value.trim() } : {}), payee: payee.value.trim(), note: note.value }
+      : { expectedVersion: transaction.value.version, ...(transaction.value.type === 'expense' ? { location: location.value.trim() } : {}), payee: payee.value.trim(), note: note.value }
     const updated = await store.patchTransaction(transaction.value.id, body)
     emit('saved', updated)
   } catch (cause) {

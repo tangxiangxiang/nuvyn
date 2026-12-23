@@ -19,8 +19,11 @@ for (const [width, height, theme] of [[1440, 900, 'light'], [430, 932, 'dark']] 
     const dialog = page.getByTestId('ledger-income-deductions-dialog')
     await expect(toggle).toHaveText('设置扣减')
     await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    const timeInput = sheet.getByTestId('ledger-transaction-occurred-at')
+    await expect(toggle).toHaveCSS('background-color', await timeInput.evaluate(el => getComputedStyle(el).backgroundColor))
     await sheet.locator('#ledger-transaction-amount').fill('9957.17')
-    await sheet.locator('#ledger-transaction-location').fill('深圳')
+    await expect(sheet.locator('#ledger-transaction-location')).toHaveCount(0)
+    await expect(sheet.locator('.ledger-transfer-time-grid').locator('.ledger-deduction-button')).toBeVisible()
     for (const [label, name] of [['账户', bank.name], ['分类', '工资']] as const) {
       if (width > 600) await selectOptionContaining(page, label, name)
       else {
@@ -47,6 +50,8 @@ for (const [width, height, theme] of [[1440, 900, 'light'], [430, 932, 'dark']] 
     await dialog.getByRole('button', { name: '确认', exact: true }).click()
     await expect(dialog).toBeHidden()
     await expect(toggle).toHaveText('扣减 4 项 · ¥1,729.57')
+    await expect(toggle).toHaveCSS('background-color', await timeInput.evaluate(el => getComputedStyle(el).backgroundColor))
+    await expect.poll(() => toggle.locator('.ledger-deduction-button-label').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
     await expect(sheet.locator('.deduction-row')).toHaveCount(0)
     expect(Math.abs((await sheet.boundingBox())!.height - originalBox.height)).toBeLessThanOrEqual(1)
     expect(Math.abs((await sheet.getByRole('button', { name: '保存', exact: true }).boundingBox())!.y - originalSaveY)).toBeLessThanOrEqual(1)
@@ -72,7 +77,12 @@ for (const [width, height, theme] of [[1440, 900, 'light'], [430, 932, 'dark']] 
     expect(response.status(), await response.text()).toBe(201)
     const income = await response.json()
     expect(income.amountMinor).toBe(822760)
-    expect(income.location).toBe('深圳')
+    expect(income.location).toBe('')
+    const historic = await request.patch('/api/ledger/transactions/' + income.id, {
+      data: { expectedVersion: income.version, location: '深圳' },
+    })
+    expect(historic.status(), await historic.text()).toBe(200)
+    await page.reload()
     expect(income.deductions).toHaveLength(4)
     await expect(sheet).toBeHidden()
     const row = page.getByTestId(`ledger-recent-transaction-row-${income.id}`)
@@ -88,6 +98,7 @@ for (const [width, height, theme] of [[1440, 900, 'light'], [430, 932, 'dark']] 
     await detail.getByRole('button', { name: '编辑交易' }).click()
     const editToggle = detail.locator('.ledger-deduction-button')
     await expect(editToggle).toHaveText('扣减 4 项 · ¥1,729.57')
+    await expect(detail.locator('#ledger-edit-transaction-location')).toHaveCount(0)
     await detail.locator('#ledger-edit-transaction-amount').fill('9958.17')
     await editToggle.click()
     await expect(dialog.locator('.deduction-row')).toHaveCount(4)
@@ -113,6 +124,7 @@ for (const [width, height, theme] of [[1440, 900, 'light'], [430, 932, 'dark']] 
     await expect(detail).not.toContainText('收入构成')
     const cleared = await (await request.get('/api/ledger/transactions/' + income.id)).json()
     expect(cleared.amountMinor).toBe(995817)
+    expect(cleared.location).toBe('深圳')
     expect(cleared).not.toHaveProperty('deductions')
     expect((await request.delete('/api/ledger/transactions/' + income.id, { data: { expectedVersion: cleared.version } })).ok()).toBe(true)
     // Reopen a fresh main form after navigating away while the draft is open.
