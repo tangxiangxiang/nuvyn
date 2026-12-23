@@ -183,6 +183,73 @@ describe('Minimal Projects', () => {
     expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
   })
 
+  it('keeps shared Note and Board counts aligned through deletion, recovery and project removal', async () => {
+    const second = (await (await call('POST','/api/projects',{name:'Shared',pinned:true})).json()).project.id
+    await call('PATCH',project,{name:'Trip',pinned:true})
+    const note = randomUUID(), board = randomUUID()
+    const source = 'inbox/shared-note'
+    await writeFile(path.join(vault,source+'.md'),'# Shared note')
+    saveDocumentMetadata(db,{id:note,path:source,title:'Shared note'})
+    db.prepare('INSERT INTO boards(id,title,created_at,updated_at) VALUES(?,?,1,1)').run(board,'Shared Board')
+    for (const projectId of [id,second]) {
+      for (const [kind,target] of [['note',note],['board',board]]) {
+        expect((await call('PUT','/api/projects/'+projectId+'/references/'+kind+'/'+target)).status).toBe(204)
+      }
+    }
+    async function assertViews(noteCount:number,boardCount:number,ids=[id,second]) {
+      const home = (await (await call('GET','/api/projects/home')).json()).projects
+      for (const projectId of ids) {
+        const item = home.find((row:any)=>row.id===projectId)
+        const detail = (await (await call('GET','/api/projects/'+projectId)).json()).references
+        expect(item.counts).toMatchObject({note:noteCount,board:boardCount})
+        expect(detail.filter((r:any)=>r.kind==='note')).toHaveLength(noteCount)
+        expect(detail.filter((r:any)=>r.kind==='board')).toHaveLength(boardCount)
+      }
+    }
+    await assertViews(1,1)
+    await rm(path.join(vault,source+'.md'))
+    deleteDocumentMetadata(db,source)
+    db.prepare('UPDATE boards SET deleted_at=2 WHERE id=?').run(board)
+    await assertViews(0,0)
+    await writeFile(path.join(vault,source+'.md'),'# Restored note')
+    saveDocumentMetadata(db,{id:note,path:source,title:'Restored note'})
+    db.prepare('UPDATE boards SET deleted_at=NULL WHERE id=?').run(board)
+    await assertViews(1,1)
+    expect((await call('DELETE',project)).status).toBe(204)
+    await assertViews(1,1,[second])
+    db.prepare('DELETE FROM boards WHERE id=?').run(board)
+    await assertViews(1,0,[second])
+    expect(db.prepare('SELECT count(*) FROM project_references WHERE target_id=?').pluck().get(board)).toBe(0)
+    expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
+  })
+
+  it('pages broad Board and PDF searches without dropping matching identities', async () => {
+    const targets = Array.from({length:45},()=>randomUUID())
+    for (let index=0;index<targets.length;index++) {
+      db.prepare('INSERT INTO boards(id,title,created_at,updated_at) VALUES(?,?,1,1)').run(targets[index], 'Closure board '+index)
+      await writeFile(path.join(vault,'inbox/closure-'+index+'.pdf'),'%PDF-1.4')
+    }
+    const boardIds = new Set<string>()
+    for (let offset=0;offset<45;offset+=20) {
+      const page=await call('POST','/api/board/search',{query:'Closure board',limit:20,offset})
+      expect(page.status).toBe(200)
+      const {items}=await page.json()
+      for (const row of items) { expect(boardIds.has(row.boardId)).toBe(false); boardIds.add(row.boardId) }
+    }
+    expect(boardIds).toEqual(new Set(targets))
+    expect((await call('POST','/api/board/search',{query:'Closure board',limit:20,offset:-1})).status).toBe(400)
+    const files=new Set<string>()
+    let cursor:string|null=null
+    do {
+      const page=await call('GET','/api/projects/attachment-search?'+new URLSearchParams({q:'closure-',...(cursor?{cursor}:{})}))
+      expect(page.status).toBe(200)
+      const result=await page.json()
+      for (const row of result.results) { expect(files.has(row.id)).toBe(false); files.add(row.id) }
+      cursor=result.cursor
+    } while(cursor)
+    expect(files.size).toBe(45)
+  })
+
   it('upgrades v78 in-place without modifying the historical fingerprint or data', () => {
     const old = new Database(':memory:')
     try {

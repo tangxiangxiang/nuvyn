@@ -8,7 +8,7 @@ import { ApiRequestError } from '../apiErrors.js'
 import { createAssetService } from '../assets/service.js'
 import { listPublicAttachmentCatalog } from './routes.js'
 import { isAttachmentResourceKey } from './references.js'
-import { BOARD_TRASH_OWNER, BOARD_TRASH_PURPOSE } from './boardTrash.js'
+import { ACTIVE_BOARD_ASSET_SQL } from './adapters/boardAssets.js'
 import { managedNoteImage } from './managedNoteImage.js'
 import { attachmentVaultKey } from './storageIdentity.js'
 import { verifyNoteImageForRegistration, registerVerifiedNoteImage } from './trash.js'
@@ -22,9 +22,8 @@ function missing(): never { throw new ApiRequestError('ATTACHMENT_PROJECT_UNAVAI
 function activeAsset(db: Database, id: string): AssetRow | undefined {
   if (!isAssetId(id)) return undefined
   return db.prepare(`SELECT id, mime_type, byte_size, sha256, created_at FROM assets
-    WHERE id=? AND NOT EXISTS (SELECT 1 FROM asset_cleanup_journal WHERE asset_id=assets.id)
-    AND NOT EXISTS (SELECT 1 FROM asset_references WHERE asset_id=assets.id AND owner_type=? AND purpose=?)`)
-    .get(id, BOARD_TRASH_OWNER, BOARD_TRASH_PURPOSE) as AssetRow | undefined
+    WHERE id=? AND ${ACTIVE_BOARD_ASSET_SQL}`)
+    .get(id) as AssetRow | undefined
 }
 function imageIdentity(db: Database, root: string, id: string): ImageIdentity | undefined {
   return db.prepare(`SELECT * FROM note_image_identity WHERE vault_key=? AND resource_id=?
@@ -36,10 +35,12 @@ function info(key: ProjectReferenceKey, title: string, mime: string, size: numbe
   return { ...key, title, attachment: { name: title, mimeType: mime, byteSize: size, source, available } }
 }
 function assetInfo(key: ProjectReferenceKey, row: AssetRow) {
-  return info(key, row.id + (Object.entries(MARKDOWN_RESOURCE_IMAGE_MIME_BY_EXTENSION).find(([, mime]) => mime === row.mime_type)?.[0] ?? ''), row.mime_type, row.byte_size, 'asset')
+  return { ...info(key, row.id + (Object.entries(MARKDOWN_RESOURCE_IMAGE_MIME_BY_EXTENSION).find(([, mime]) => mime === row.mime_type)?.[0] ?? ''), row.mime_type, row.byte_size, 'asset'), updatedAt: row.created_at }
 }
-function vaultInfo(key: ProjectReferenceKey, row: { path: string; mime_type: string; byte_size: number }, available = true) {
-  return info(key, path.posix.basename(row.path), row.mime_type, row.byte_size, 'vault-file', available)
+function vaultInfo(key: ProjectReferenceKey, row: { path: string; mime_type: string; byte_size: number; mtime: string }, available = true) {
+  const updatedAt = Number(row.mtime) / 1_000_000
+  return { ...info(key, path.posix.basename(row.path), row.mime_type, row.byte_size, 'vault-file', available),
+    ...(available && Number.isFinite(updatedAt) && Math.abs(updatedAt) <= 8.64e15 ? { updatedAt: Math.trunc(updatedAt) } : {}) }
 }
 
 export async function readProjectAttachment(db: Database, root: string, key: ProjectReferenceKey): Promise<ProjectReference | null> {

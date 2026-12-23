@@ -221,13 +221,14 @@ function snippet(body: string, q: string): string {
   return text.slice(start, end)
 }
 
-export function search(query: string, limit = 12): SearchHit[] {
+export function search(query: string, limit = 12, includePath: (path: string) => boolean = () => true): SearchHit[] {
   if (!mini || !query.trim()) return []
   const q = query.trim()
   const needle = q.toLowerCase()
   const exactIds: SearchHit[] = []
   const partialIds: SearchHit[] = []
   for (const { id, path, title } of indexedDocumentIds) {
+    if (!includePath(path)) continue
     if (id === needle) exactIds.push({ path, title, match: 'id', score: 2 })
     else if (id.includes(needle)) partialIds.push({ path, title, match: 'id', score: 1 })
   }
@@ -239,7 +240,7 @@ export function search(query: string, limit = 12): SearchHit[] {
   // indexed; never let fuzzy scoring turn that projection into a broad
   // private-metadata side channel.
   const titleHits = mini.search(q).filter((h) => {
-    if (seen.has(String(h.path ?? ''))) return false
+    if (!includePath(String(h.path ?? '')) || seen.has(String(h.path ?? ''))) return false
     if (!isManagedDiaryPath(String(h.path ?? ''))) return true
     const path = String(h.path ?? '').toLowerCase()
     const title = String(h.title ?? '').toLowerCase()
@@ -285,7 +286,7 @@ export function search(query: string, limit = 12): SearchHit[] {
   // 正文补充:在 title 没吃饱时去 body 找
   if (hits.length < limit) {
     for (const [path, cached] of bodyCache) {
-      if (isManagedDiaryPath(path)) continue
+      if (!includePath(path) || isManagedDiaryPath(path)) continue
       if (!indexedPaths.has(path) || indexedMtimes.get(path) !== cached.mtime) continue
       if (seen.has(path)) continue
       const body = cached.body

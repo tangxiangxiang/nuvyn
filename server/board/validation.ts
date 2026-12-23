@@ -81,6 +81,14 @@ export function normalizeBoardSearchLimit(value: unknown): number {
   return value as number
 }
 
+export function normalizeBoardSearchOffset(value: unknown): number {
+  if (value === undefined) return 0
+  if (!Number.isSafeInteger(value) || (value as number) < 0 || (value as number) > 100_000) {
+    validationError('Board search offset must be an integer from 0 to 100000')
+  }
+  return value as number
+}
+
 export function assertExpectedRevision(value: unknown): number {
   if (!Number.isSafeInteger(value) || (value as number) < 0) {
     validationError('Board scene revision must be a non-negative safe integer')

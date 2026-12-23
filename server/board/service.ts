@@ -30,6 +30,7 @@ import {
   normalizeNullableBoardFolderId,
   normalizeBoardTitle,
   normalizeBoardSearchLimit,
+  normalizeBoardSearchOffset,
   normalizeBoardSearchQuery,
 } from './validation.js'
 import { extractBoardSearchText } from './searchText.js'
@@ -139,9 +140,10 @@ export class BoardService {
     return this.repository.listBoards()
   }
 
-  search(query: unknown, limit?: unknown): BoardSearchItem[] {
+  search(query: unknown, limit?: unknown, offset?: unknown): BoardSearchItem[] {
     const normalizedQuery = normalizeBoardSearchQuery(query)
     const resultLimit = normalizeBoardSearchLimit(limit)
+    const resultOffset = normalizeBoardSearchOffset(offset)
     if (!normalizedQuery) return []
 
     const needle = foldBoardSearchText(normalizedQuery)
@@ -172,7 +174,7 @@ export class BoardService {
     candidates.sort((left, right) => left.priority - right.priority
       || right.item.updatedAt - left.item.updatedAt
       || right.item.boardId.localeCompare(left.item.boardId))
-    return candidates.slice(0, resultLimit).map(({ item }) => item)
+    return candidates.slice(resultOffset, resultOffset + resultLimit).map(({ item }) => item)
   }
 
   listBoardFolders(): BoardFolderSummary[] {

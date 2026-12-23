@@ -46,10 +46,10 @@ import { acquireInstanceWriterOwnership, acquireVaultWriterOwnership } from '../
 import { requirePairingEligibility } from '../migration/pairingEligibility.js'
 import { captureLegacyCheckpointEvidence, captureLegacyEnrollmentEvidence, captureSnapshot } from '../migration/snapshot.js'
 import * as snapshot from '../migration/snapshot.js'
-import { createLedgerRepository } from '../ledger/repository.js'
+import { createLedgerRepository, readLedgerTransactionSummaries } from '../ledger/repository.js'
 import { createLedgerService } from '../ledger/service.js'
 import { createLedgerBudgetService } from '../ledger/budget.js'
-import { parseAccountCreateRequest } from '../ledger/validation.js'
+import { parseAccountCreateRequest, parseTransactionCreateRequest } from '../ledger/validation.js'
 import { captureResetSourceProof } from '../migration/resetSourceProof.js'
 import { instanceMasterKeyFiles, resolveManagedStorage, servingMasterKeySource } from '../storageLayout.js'
 import { exportPackage, stagePreEnrollmentBackup, stageRestorePackage, verifyPackage, writePreEnrollmentBackup } from '../migration/package.js'
@@ -228,11 +228,12 @@ describe('Instance Migration Phase 1A', () => {
   it('round-trips linked attachment generations without adopting a same-path replacement', async () => {
     const f = await fixture()
     const {statPublicVaultAttachment, registerVaultAttachmentIdentity, readPublicVaultAttachment} = await import('../attachments/vaultAttachmentIdentity.js')
-    const projectId = randomUUID()
+    const projectId = randomUUID(), sharedProject = randomUUID()
     const file = 'inbox/travel.pdf'
     const replacement = 'inbox/replaced.pdf'
     const db = new Database(f.filename)
-    let savedId = '', staleId = ''
+    const now = Date.UTC(2026,11,23,12)
+    let savedId = '', staleId = '', activeLedger = '', recycledLedger = ''
     try {
       await ensureRepo(f.source.vault)
       db.prepare('INSERT INTO projects VALUES (?, ?, ?, 1, 1, 1)').run(projectId, 'Documents','')
@@ -246,6 +247,25 @@ describe('Instance Migration Phase 1A', () => {
         else staleId = stored.id
       }
       await writeFile(path.join(f.source.vault,replacement),'%PDF-1.4\n% different bytes\n%%EOF')
+      db.prepare('INSERT INTO projects VALUES (?, ?, ?, 1, 1, 1)').run(sharedProject,'Shared documents','')
+      db.prepare("INSERT INTO project_references VALUES (?, 'attachment-file', ?, 1)").run(sharedProject,savedId)
+      const ledger = createLedgerService(db,undefined,{now:()=>now})
+      ledger.createSettings({baseCurrency:'CNY',timezone:'Asia/Shanghai'},'closure-ledger-settings')
+      const account = (name:string,liability:boolean) => JSON.parse(ledger.createAccount(parseAccountCreateRequest({
+        name,type:liability?'loan':'bank',nature:liability?'liability':'asset',
+        openingBalanceMinor:liability?200000:500000,openingDate:'2026-01-01',currency:'CNY',note:'',
+      }),name).responseBodyJson)
+      const bank=account('Closure bank',false), loan=account('Closure loan',true)
+      const repayment=(key:string)=>JSON.parse(ledger.createTransaction(parseTransactionCreateRequest({
+        type:'transfer',transferKind:'repayment',amountMinor:5000,feeMinor:300,fromAccountId:bank.id,toAccountId:loan.id,
+        occurredAt:now-1000,payee:key,note:'',
+      }),key).responseBodyJson)
+      const active=repayment('closure-active'),recycled=repayment('closure-recycled')
+      activeLedger=active.id;recycledLedger=recycled.id
+      for(const project of [projectId,sharedProject]) for(const target of [activeLedger,recycledLedger]) {
+        db.prepare("INSERT INTO project_references VALUES (?, 'ledger', ?, 1)").run(project,target)
+      }
+      ledger.deleteTransaction(recycled.id,{expectedVersion:recycled.version})
     } finally { db.close() }
     await exportPackage({...f,password,signal})
     const restored = await stageRestorePackage(f.output,f.workspace,password,signal,{})
@@ -257,7 +277,14 @@ describe('Instance Migration Phase 1A', () => {
       expect(active.vault_key).toBe(attachmentVaultKey(vault))
       expect((await readPublicVaultAttachment(copy,vault,file,active))?.sha256).toBe(active.sha256)
       expect(copy.prepare('SELECT available FROM vault_attachment_identities WHERE id=?').pluck().get(staleId)).toBe(0)
-      expect(copy.prepare('SELECT count(*) FROM project_references WHERE project_id=?').pluck().get(projectId)).toBe(2)
+      expect(copy.prepare('SELECT count(*) FROM project_references WHERE project_id=?').pluck().get(projectId)).toBe(4)
+      expect(copy.prepare('SELECT count(*) FROM project_references WHERE project_id=?').pluck().get(sharedProject)).toBe(3)
+      expect(readLedgerTransactionSummaries(copy,[activeLedger,recycledLedger])).toMatchObject([{id:activeLedger,amountMinor:5300}])
+      const restoredLedger=createLedgerService(copy,undefined,{now:()=>now})
+      const recycled=restoredLedger.listTransactionRecycleBin({legacy:false,limit:20,offset:0}).entries.find(row=>row.transaction.id===recycledLedger)!
+      expect(recycled).toBeTruthy()
+      restoredLedger.restoreDeletedTransaction(recycledLedger,{batchId:recycled.batchId,expectedVersion:recycled.transaction.version})
+      expect(readLedgerTransactionSummaries(copy,[activeLedger,recycledLedger]).map(row=>row.id).sort()).toEqual([activeLedger,recycledLedger].sort())
       expect(checkDatabase(copy)).toBe(SCHEMA_VERSION)
     } finally {copy.close()}
   }, 30_000)

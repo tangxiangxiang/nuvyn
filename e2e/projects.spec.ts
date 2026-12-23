@@ -62,11 +62,19 @@ test('Home projects create, edit, pin, search references and delete without dele
     await page.screenshot({ path: testInfo.outputPath('projects-narrow-dark.png'), animations: 'disabled' })
     await page.setViewportSize({ width: 1440, height: 900 })
 
-    await page.getByRole('region', { name: '笔记', exact: true }).getByRole('link', { name: noteTitle }).click()
+    // The first lazy Note workspace import can still be compiling in Vite.
+    // Observe the actual source read, not an arbitrary delay or a relaxed URL assertion.
+    await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === '/api/posts/' + sourcePath && response.ok()),
+      page.getByRole('region', { name: '笔记', exact: true }).getByRole('link', { name: noteTitle }).click(),
+    ])
     await expect(page).toHaveURL('/note/' + documentId)
     await page.goBack()
     await expect(page.getByRole('region', { name: '白板', exact: true }).getByRole('link', { name: boardTitle })).toBeVisible()
-    await page.getByRole('region', { name: '白板', exact: true }).getByRole('link', { name: boardTitle }).click()
+    await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === '/api/board/' + board && response.ok()),
+      page.getByRole('region', { name: '白板', exact: true }).getByRole('link', { name: boardTitle }).click(),
+    ])
     await expect(page).toHaveURL('/board/' + board)
     await page.goBack()
     await page.getByRole('button', { name: '解除关联: ' + boardTitle }).click()
@@ -349,7 +357,7 @@ test('Project attachments link and download the original PDF and preserve the so
   const file = path.join(root!, 'inbox', name)
   const bytes = Buffer.from('%PDF-1.4\n% test PDF\n%%EOF\n')
   await writeFile(file,bytes,{flag:'wx'})
-  let id = ''
+  let id = '', shared = ''
   try {
     expect((await request.post('/api/attachments/refresh')).ok()).toBe(true)
     const created = await request.post('/api/projects',{data:{name:'旅行资料',pinned:true}})
@@ -364,6 +372,23 @@ test('Project attachments link and download the original PDF and preserve the so
     await expect(dialog.getByRole('button',{name,exact:true})).toHaveCount(0)
     await page.keyboard.press('Escape')
     await expect(page.getByRole('navigation',{name:'项目分类'}).getByRole('button',{name:/附件\s*1/})).toBeVisible()
+    const secondary = await request.post('/api/projects',{data:{name:'共享资料',pinned:true}})
+    expect(secondary.status()).toBe(201)
+    shared=(await secondary.json()).project.id
+    const candidate=(await (await request.get('/api/projects/attachment-search?'+new URLSearchParams({q:name}))).json()).results[0].attachmentCandidate
+    expect((await request.post('/api/projects/'+shared+'/attachments',{data:candidate})).status()).toBe(204)
+    await page.goto('/')
+    for (const title of ['旅行资料','共享资料']) {
+      const capsule=page.getByRole('link',{name:title,exact:true})
+      await expect(capsule.locator('[title="附件: 1"]')).toBeVisible()
+    }
+    await page.screenshot({path:testInfo.outputPath('project-shared-home.png')})
+    await page.getByRole('link',{name:'旅行资料',exact:true}).click()
+    await expect(page.getByRole('region',{name:'概览'}).getByText('附件',{exact:true})).toBeVisible()
+    await expect(page.getByRole('region',{name:'附件',exact:true}).getByRole('button',{name,exact:true})).toBeVisible()
+    await expect(page.getByRole('region',{name:'最近更新'}).getByRole('button',{name:new RegExp(name)})).toBeVisible()
+    await page.screenshot({path:testInfo.outputPath('project-overview-attachments.png')})
+    await page.getByRole('navigation',{name:'项目分类'}).getByRole('button',{name:/附件/}).click()
     await page.screenshot({path:testInfo.outputPath('project-attachment-light.png')})
     const download = page.waitForEvent('download')
     await page.getByRole('region',{name:'附件',exact:true}).getByRole('button',{name,exact:true}).click()
@@ -376,8 +401,15 @@ test('Project attachments link and download the original PDF and preserve the so
     await page.getByRole('button',{name:'解除关联: '+name}).click()
     await expect(page.getByRole('region',{name:'附件',exact:true}).getByText('暂无关联内容')).toBeVisible()
     expect(await readFile(file)).toEqual(bytes)
+    expect((await request.delete('/api/projects/'+id)).status()).toBe(204)
+    id=''
+    await page.goto('/project/'+shared)
+    await expect(page.getByRole('navigation',{name:'项目分类'}).getByRole('button',{name:/附件\s*1/})).toBeVisible()
+    await expect(page.getByRole('region',{name:'附件',exact:true}).getByRole('button',{name,exact:true})).toBeVisible()
+    expect(await readFile(file)).toEqual(bytes)
   } finally {
     if(id) await request.delete('/api/projects/'+id)
+    if(shared) await request.delete('/api/projects/'+shared)
     await rm(file,{force:true})
   }
 })

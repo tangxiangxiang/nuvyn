@@ -26,6 +26,20 @@ describe('Search Everywhere document provider', () => {
   beforeEach(() => dispose())
   afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); dispose() })
 
+  it('keeps the global 12-result limit while allowing complete project search pages', async () => {
+    const posts = Array.from({ length: 45 }, (_, i) => makePost('inbox/closure-' + i, 'Closure project ' + i))
+    posts.push(...Array.from({length:25},(_,i)=>makePost('archive/excluded-'+i,'Closure project')))
+    vi.stubGlobal('fetch', vi.fn(async () => ({ok:true,json:async()=>({content:''})})))
+    const provider = createDocumentSearchProvider(() => posts)
+    const first = await provider('Closure project')
+    const expanded = await provider('Closure project', 46, post => post.path.startsWith('inbox/'))
+    expect(first.results).toHaveLength(12)
+    expect(expanded.results).toHaveLength(45)
+    const scopedFirst = await provider('Closure project',12,post=>post.path.startsWith('inbox/'))
+    expect(expanded.results.slice(0,12)).toEqual(scopedFirst.results)
+    expect(new Set(expanded.results.map(row => row.id)).size).toBe(45)
+  })
+
   it('does not load document metadata or return recommendations for an empty query', async () => {
     const loadPosts = vi.fn(() => [makePost('inbox/redis', 'Redis')])
     const provider = createDocumentSearchProvider(loadPosts)

@@ -115,7 +115,7 @@ onBeforeUnmount(() => {
     </header>
     <ul v-if="pinned.length" class="home-project-cards">
       <li v-for="project in pinned" :key="project.id">
-        <RouterLink :to="{ name: 'project-detail', params: { projectId: project.id } }" :aria-label="project.name">
+        <RouterLink :to="{ name: 'project-detail', params: { projectId: project.id } }" :aria-label="project.name" :title="project.name">
           <strong class="home-project-name">{{ project.name }}</strong>
           <span class="home-project-icons">
             <span v-for="{ label, icon, count } in resources(project)" :key="label" class="home-project-icon" :title="`${t(label)}: ${count}`">
@@ -123,7 +123,7 @@ onBeforeUnmount(() => {
               <span>{{ count < 1000 ? count : counter.format(count) }}</span>
             </span>
           </span>
-          <small v-if="project.description" class="home-project-description">{{ project.description }}</small>
+          <small v-if="project.description" class="home-project-description" :title="project.description">{{ project.description }}</small>
         </RouterLink>
       </li>
     </ul>

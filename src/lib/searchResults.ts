@@ -28,14 +28,16 @@ async function resolvePosts(input: DocumentPostsInput): Promise<PostSummary[]> {
   return [...input.getSnapshot()]
 }
 
-export function createDocumentSearchProvider(input: DocumentPostsInput): SearchProvider {
+type DocumentSearchProvider = SearchProvider & ((query: string, limit?: number, include?: (post: PostSummary) => boolean) => Promise<SearchResultSection>)
+
+export function createDocumentSearchProvider(input: DocumentPostsInput): DocumentSearchProvider {
   let indexed = false
   let signature = ''
   let priming: Promise<boolean> | null = null
   let retryAfter = 0
   const listeners = new Set<() => void>()
 
-  const provider: SearchProvider = async (query) => {
+  const provider: DocumentSearchProvider = async (query: string, limit: number = 12, include?: (post: PostSummary) => boolean) => {
     if (!query.trim()) return { id: 'files', label: 'Files', results: [] }
 
     const requestEpoch = captureSearchEpoch()
@@ -72,9 +74,13 @@ export function createDocumentSearchProvider(input: DocumentPostsInput): SearchP
       void attempt.then(finish, () => finish(false))
     }
 
-    const results = search(query, 12).map<SearchResult<DocumentSearchPayload>>((hit) => {
+    const indexedPosts = new Map(posts.map(post => [post.path, post]))
+    const results = search(query, limit, include ? path => {
+      const post = indexedPosts.get(path)
+      return !!post && include(post)
+    } : undefined).map<SearchResult<DocumentSearchPayload>>((hit) => {
       const documentId = !isManagedDiaryPath(hit.path)
-        ? posts.find(post => post.path === hit.path)?.documentId
+        ? indexedPosts.get(hit.path)?.documentId
         : undefined
       return {
         id: `file:${hit.path}`, type: 'file', title: hit.title, subtitle: hit.path, score: hit.score,

@@ -11,6 +11,14 @@ interface BoardAssetCatalogRow {
   reference_count: number
 }
 
+// Same live-asset predicate for the library, Project detail and Home counts.
+export const ACTIVE_BOARD_ASSET_SQL = `NOT EXISTS (
+  SELECT 1 FROM asset_references AS retained
+  WHERE retained.asset_id = assets.id AND retained.owner_type = '${BOARD_TRASH_OWNER}' AND retained.purpose = '${BOARD_TRASH_PURPOSE}'
+) AND NOT EXISTS (
+  SELECT 1 FROM asset_cleanup_journal AS pending WHERE pending.asset_id = assets.id
+)`
+
 /** Reads only Board Asset metadata and the existing direct-reference index. */
 export function listBoardAssetCatalog(db: DatabaseT): ManagedAttachment[] {
   const rows = db.prepare(`
@@ -22,15 +30,10 @@ export function listBoardAssetCatalog(db: DatabaseT): ManagedAttachment[] {
       COUNT(asset_references.asset_id) AS reference_count
     FROM assets
     LEFT JOIN asset_references ON asset_references.asset_id = assets.id
-    WHERE NOT EXISTS (
-      SELECT 1 FROM asset_references AS retained
-      WHERE retained.asset_id = assets.id AND retained.owner_type = ? AND retained.purpose = ?
-    ) AND NOT EXISTS (
-      SELECT 1 FROM asset_cleanup_journal AS pending WHERE pending.asset_id = assets.id
-    )
+    WHERE ${ACTIVE_BOARD_ASSET_SQL}
     GROUP BY assets.id
     ORDER BY assets.created_at DESC, assets.id ASC
-  `).all(BOARD_TRASH_OWNER, BOARD_TRASH_PURPOSE) as BoardAssetCatalogRow[]
+  `).all() as BoardAssetCatalogRow[]
 
   return rows.map((row) => {
     const mimeType = isBoardAssetMimeType(row.mime_type) ? row.mime_type : null

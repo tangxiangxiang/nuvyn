@@ -186,7 +186,9 @@ routes.get('/home', async c => {
     JOIN ledger_transactions t ON t.id = r.target_id AND t.deleted_at IS NULL
     WHERE r.kind = 'ledger' AND NOT (t.group_id IS NOT NULL AND t.type IN ('income','expense'))
       AND r.project_id IN (${scope}) GROUP BY r.project_id`).all(...ids) as { projectId: string; count: number }[]
-  for (const row of ledger) totals.get(row.projectId)!.ledger = row.count
+  if (ledgerActivityCalendar(db, Date.now())) {
+    for (const row of ledger) totals.get(row.projectId)!.ledger = row.count
+  }
   // One bulk reference projection; no attachment byte reads or per-reference SQL.
   for (const refs of projectAttachmentReferences(db, CONTENT_DIR, ids).values()) {
     for (const reference of refs) {
@@ -209,7 +211,6 @@ routes.get('/home/diary', c => guardedPrivate(c, (db, owner, op) => {
   return c.json({ counts })
 }))
 
-// Reuse the Ledger's validated, logical transaction search and stable cursor.
 routes.get('/attachment-search', async c => {
   const query = c.req.query('q')?.trim() ?? ''
   const raw = c.req.query('cursor') ?? '0'
@@ -247,6 +248,7 @@ routes.get('/:project/attachments/:kind/:target/:action', async c => {
   } catch (error) { return apiErrorResponse(c, error, { code: 'project-attachment-download-failed', message: 'Could not download attachment.' }) }
 })
 
+// Reuse the Ledger's validated, logical transaction search and stable cursor.
 routes.get('/ledger-search', c => withLedgerErrors(c, () => {
   const db = metadataDb()
   const raw = c.req.query('q')?.trim() ?? ''

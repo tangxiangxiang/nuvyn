@@ -153,12 +153,13 @@ export async function searchBoardContent(
   query: string,
   limit = 20,
   signal?: AbortSignal,
+  offset = 0,
 ): Promise<BoardSearchResponse> {
   try {
     const response = await authFetch('/api/board/search', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ query, limit }),
+      body: JSON.stringify({ query, limit, ...(offset ? { offset } : {}) }),
       cache: 'no-store',
       signal,
     })

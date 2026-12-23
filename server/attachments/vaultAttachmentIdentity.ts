@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs, lstatSync } from 'node:fs'
 import path from 'node:path'
+import { BOARD_ASSET_MIME_TYPES } from '../../shared/assetProtocol.js'
+import { ACTIVE_BOARD_ASSET_SQL } from './adapters/boardAssets.js'
 import type { AttachmentReference } from '../../shared/attachmentProtocol.js'
 import type { Database } from 'better-sqlite3'
 import { isAllowedVaultAttachmentPath, vaultAttachmentMimeType } from './adapters/vaultFiles.js'
@@ -126,9 +128,9 @@ export function projectAttachmentReferences(db: Database, root: string, projectI
     SELECT r.kind,r.target_id,p.id,p.name,i.path,i.dev,i.ino,i.mtime,i.byte_size
     FROM project_references r JOIN projects p ON p.id=r.project_id
     LEFT JOIN vault_attachment_identities i ON r.kind='attachment-file' AND i.id=r.target_id AND i.available=1 AND i.vault_key=?
-    WHERE (r.kind='attachment-asset' AND EXISTS (SELECT 1 FROM assets a WHERE a.id=r.target_id
-       AND a.mime_type IN ('image/png','image/jpeg','image/webp','image/gif','image/avif','image/svg+xml')
-       AND NOT EXISTS (SELECT 1 FROM asset_cleanup_journal j WHERE j.asset_id=a.id)) OR i.id IS NOT NULL)${scope}
+    WHERE (r.kind='attachment-asset' AND EXISTS (SELECT 1 FROM assets WHERE assets.id=r.target_id
+       AND assets.mime_type IN (${BOARD_ASSET_MIME_TYPES.map(mime => "'" + mime + "'").join(',')})
+       AND ${ACTIVE_BOARD_ASSET_SQL}) OR i.id IS NOT NULL)${scope}
     UNION ALL SELECT r.kind,r.target_id,p.id,p.name,i.path,i.dev,i.ino,i.mtime,i.byte_size
     FROM project_references r JOIN projects p ON p.id=r.project_id JOIN note_image_identity i ON r.target_id=i.resource_id
     WHERE r.kind='attachment-note-image' AND i.vault_key=?
@@ -139,7 +141,8 @@ export function projectAttachmentReferences(db: Database, root: string, projectI
   for (const row of rows) {
     const isAsset = row.kind === 'attachment-asset'
     if (!isAsset) {
-      if (!row.path || !publicVaultAttachmentMime(row.path) || pending(row.path)) continue
+      if (!row.path || !publicVaultAttachmentMime(row.path) || pending(row.path)
+        || (row.kind === 'attachment-note-image' && managedNoteImage(row.path)?.id !== row.target_id)) continue
       if (!verified.has(row.path)) {
         let stat: FileGeneration | null = null
         try {
@@ -149,7 +152,7 @@ export function projectAttachmentReferences(db: Database, root: string, projectI
             full = path.join(full, segments[i]!)
             const part = lstatSync(full, {bigint:true})
             if (part.isSymbolicLink() || (i < segments.length-1 ? !part.isDirectory() : !part.isFile())) throw new Error('invalid path')
-            if (i === segments.length-1) stat = generationOf(part)
+            if (i === segments.length-1 && part.ino > 0n && part.size > 0n && part.size <= BigInt(MAX_VAULT_ATTACHMENT_BYTES)) stat = generationOf(part)
           }
         } catch { /* not a verified generation */ }
         verified.set(row.path, stat)

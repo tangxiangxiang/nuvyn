@@ -114,7 +114,7 @@ export function createBoardRoutes(getService: BoardServiceFactory = boardService
         'BOARD_SEARCH_REQUEST_TOO_LARGE',
         'Board search request exceeds the size limit',
       )
-      return c.json({ items: getService().search(body.query, body.limit) })
+      return c.json({ items: getService().search(body.query, body.limit, body.offset) })
     } catch (error) {
       return apiErrorResponse(c, error, {
         code: 'BOARD_INTERNAL_ERROR',

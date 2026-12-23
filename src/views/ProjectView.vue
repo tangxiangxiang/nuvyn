@@ -69,11 +69,9 @@ const modules = [
   { id: 'schedule', label: 'schedule', icon: Calendar },
   { id: 'finance', label: 'finance', icon: Database },
   { id: 'board', label: 'board', icon: LayoutGrid },
-] as const
-const tabs = [
-  { id: 'all', label: 'everything' }, ...modules,
   { id: 'attachments', label: 'attachments', icon: Paperclip },
 ] as const
+const tabs = [{ id: 'all', label: 'everything' }, ...modules] as const
 type Category = typeof tabs[number]['id']
 const category = ref<Category>('all')
 const rows = computed(() => [...publicRows.value, ...(unlocked.value ? diaryRows.value : [])])
@@ -85,7 +83,7 @@ const groups = computed(() => groupOrder.map(kind => ({
     .sort((a, b) => Number(a.completed === true) - Number(b.completed === true)),
 })))
 const visibleGroups = computed(() => groups.value.filter(group =>
-  (group.category !== 'schedule' || unlocked.value) && (category.value === 'all' ? group.category !== 'finance' && group.category !== 'attachments' : group.category === category.value),
+  (group.category !== 'schedule' || unlocked.value) && (category.value === 'all' ? group.category !== 'finance' && (group.category !== 'attachments' || group.rows.length > 0) : group.category === category.value),
 ))
 const counts = computed(() => ({
   note: publicRows.value.filter(row => row.kind === 'note').length,
@@ -96,7 +94,7 @@ const counts = computed(() => ({
 }))
 const financeRows = computed(() => publicRows.value.filter(row => row.kind === 'ledger' && row.transaction))
 const ledgerLocale = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
-const recent = computed(() => rows.value.filter(row => row.updatedAt !== undefined)
+const recent = computed(() => rows.value.filter(row => row.updatedAt !== undefined && (!row.attachment || row.attachment.available))
   .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || key(a).localeCompare(key(b))).slice(0, 5))
 const recentDateFormat = computed(() => new Intl.DateTimeFormat(locale.value === 'zh' ? 'zh-CN' : 'en', {
   month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
@@ -145,6 +143,11 @@ function rowIcon(row: ProjectReference) {
 }
 function todoEmoji(row: ProjectReference): string | undefined {
   return row.kind === 'todo' || row.kind === 'todo-series' ? todoStatusEmojiSource(row.completed === true) : undefined
+}
+function recentIsButton(row: ProjectReference) { return !!row.attachment || isPrivateProjectReference(row.kind) }
+function openRecent(row: ProjectReference) {
+  if (row.attachment) void openAttachment(row)
+  else if (isPrivateProjectReference(row.kind)) void openDiary(row)
 }
 const linked = computed(() => new Set(rows.value.map(key)))
 const shownCandidates = computed(() => isPrivateProjectReference(kind.value) && !unlocked.value
@@ -547,9 +550,9 @@ function sourceLocation(row: ProjectReference) {
             <header class="project-panel-heading"><h2 id="project-recent">{{ t('projects.recent') }}</h2></header>
             <ul v-if="recent.length" class="project-rows">
               <li v-for="row in recent" :key="key(row)" class="project-row">
-                <component :is="isPrivateProjectReference(row.kind) ? 'button' : RouterLink" class="project-target project-row-source"
-                  v-bind="isPrivateProjectReference(row.kind) ? { type: 'button' } : { to: sourceLocation(row) }"
-                  @click="isPrivateProjectReference(row.kind) && openDiary(row)">
+                <component :is="recentIsButton(row) ? 'button' : RouterLink" class="project-target project-row-source"
+                  v-bind="recentIsButton(row) ? { type: 'button' } : { to: sourceLocation(row) }"
+                  @click="openRecent(row)">
                   <img v-if="todoEmoji(row)" :src="todoEmoji(row)" alt="" width="20" height="20" class="project-row-emoji">
                   <NIcon v-else :component="rowIcon(row)" :size="19" aria-hidden="true" />
                   <span class="project-row-title">{{ row.title }}</span>
@@ -672,13 +675,13 @@ function sourceLocation(row: ProjectReference) {
 .project-board-caption { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border); min-height: 36px; padding-inline: 10px; }
 .project-board-caption .n-icon { flex: none; }
 .project-boards .project-unlink { position: absolute; top: 4px; right: 4px; background: var(--bg); }
-.project-overview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 12px 0 0; }
+.project-overview { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 12px 0 0; }
 .project-overview div { display: grid; grid-template-rows: 24px auto auto; justify-items: center; align-items: center; min-width: 0; row-gap: 3px; text-align: center; }
 .project-overview div + div { border-inline-start: 1px solid var(--border); }
 .project-overview dt { display: contents; color: var(--text-muted); font-size: .78rem; }
-.project-overview dt span { grid-row: 3; }
+.project-overview dt span { grid-row: 3; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-overview dt .n-icon { grid-row: 1; color: var(--text-h); }
-.project-overview dd { grid-row: 2; margin: 0; color: var(--text-h); font-weight: 700; font-size: 1.1rem; }
+.project-overview dd { grid-row: 2; max-width: 100%; overflow: hidden; text-overflow: ellipsis; margin: 0; color: var(--text-h); font-weight: 700; font-size: 1.1rem; }
 .project-footer { margin-top: 10px; display: flex; justify-content: end; gap: 5px; }
 .project-list li { border-top: 1px solid var(--border); padding: 10px 0; }
 .project-picker-kinds { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
