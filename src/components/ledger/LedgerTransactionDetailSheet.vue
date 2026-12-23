@@ -370,7 +370,7 @@ async function remove(): Promise<void> {
           </section>
 
           <div class="ledger-detail-list">
-            <div v-if="transaction.type !== 'adjustment' && (transaction.type === 'expense' || transaction.location?.trim())" class="ledger-detail-row"><span>交易地点</span><strong>{{ transaction.location || '未填写' }}</strong></div>
+            <div v-if="transaction.type === 'expense'" class="ledger-detail-row"><span>交易地点</span><strong>{{ transaction.location || '未填写' }}</strong></div>
             <template v-if="transaction.type === 'income' || transaction.type === 'expense'">
               <div class="ledger-detail-row"><span>账户</span><strong>{{ accountName(transaction.accountId) }}<em v-if="associatedAccounts.some((account) => account.archivedAt !== null)">（已归档）</em></strong></div>
               <div class="ledger-detail-row"><span>分类</span><strong>{{ categoryName(transaction.categoryId) }}</strong></div>

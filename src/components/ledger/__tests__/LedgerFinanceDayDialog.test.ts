@@ -136,12 +136,12 @@ it.each([
 it.each([
   ['income', '', null],
   ['income', undefined, null],
-  ['income', '深圳', '深圳'],
+  ['income', '深圳', null],
   ['income', '  ', null],
   ['expense', '', '未填写'],
   ['expense', '广州', '广州'],
   ['transfer', '', null],
-  ['transfer', '历史转账地点', '历史转账地点'],
+  ['transfer', '历史转账地点', null],
   ['adjustment', '历史调整地点', null],
 ] as const)('shows the appropriate location for %s (%s)', async (type, location, expected) => {
   const common = { id: 'location-detail', amountMinor: 100, location, occurredAt: Date.UTC(2026, 0, 1),
