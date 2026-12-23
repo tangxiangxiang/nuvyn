@@ -58,6 +58,12 @@ it('projects independent logical transactions by business date without counting 
   expect(read()).toEqual([{ date: oldDate, ledger: 7 }])
   const items = [...readLedgerHomeActivity(db, oldDate, oldDate, now, true)].map(row => row.item)
   expect(items).toHaveLength(7)
+  const byId = new Map(items.map(item => [item.id, item]))
+  expect(byId.get(expense.id)).toMatchObject({ timezone: 'Asia/Shanghai', account: 'Bank',
+    category: service.listCategories('expense', false).find(category => category.id === categories.expense)!.name })
+  expect(byId.get(repayment.id)).toMatchObject({ account: 'Bank → Loan', category: '', transferKind: 'repayment', amountMinor: 203 })
+  expect(byId.get(withdrawal.id)).toMatchObject({ account: 'Cash → Bank', category: '', transferKind: 'withdrawal', amountMinor: 108 })
+  expect(items.every(item => item.timezone === 'Asia/Shanghai')).toBe(true)
   expect(new Set(items.map(item => item.id)).size).toBe(7)
   expect(items.map(item => [item.transferKind ?? item.type, item.amountMinor])).toEqual(expect.arrayContaining([
     ['income', 999], ['expense', -1], ['expense', -1000000], ['general', 100],
@@ -85,4 +91,30 @@ it('projects independent logical transactions by business date without counting 
   // This is a live projection, not an event log; repeating the read cannot
   // create duplicates or modify the database.
   expect(read()).toEqual(expected)
+})
+
+it('retains archived account labels and category metadata in recap rows without altering yearly counts', () => {
+  const { db } = fixture
+  const store = createLedgerService(db, createLedgerRepository(db), { now: () => now })
+  store.createSettings(parseSettingsCreateRequest({ baseCurrency: 'CNY', timezone: 'Asia/Shanghai' }), 'archive-activity-settings')
+  const account = (name: string) => JSON.parse(store.createAccount(parseAccountCreateRequest({ name, type: 'bank', nature: 'asset',
+    openingBalanceMinor: 0, openingDate: '2023-01-01', currency: 'CNY' }), `archive-activity-${name}`).responseBodyJson).id as string
+  const from = account('Bank')
+  const to = account('Wallet')
+  const income = store.listCategories('income', false)[0]!
+  const expense = store.listCategories('expense', false)[0]!
+  const create = (key: string, fields: object) => JSON.parse(store.createTransaction(parseTransactionCreateRequest({
+    occurredAt: Date.parse('2024-02-29T08:00:00Z'), ...fields,
+  }), key).responseBodyJson)
+  create('archive-fund', { type: 'income', accountId: from, categoryId: income.id, amountMinor: 1000 })
+  const first = create('archive-transfer-in', { type: 'transfer', fromAccountId: from, toAccountId: to, amountMinor: 500 })
+  const second = create('archive-transfer-out', { type: 'transfer', fromAccountId: to, toAccountId: from, amountMinor: 400 })
+  const spend = create('archive-expense', { type: 'expense', accountId: to, categoryId: expense.id, amountMinor: 100 })
+  store.archiveAccount(to, { expectedVersion: store.getAccount(to).version })
+  const date = '2024-02-29'
+  const rows = new Map([...readLedgerHomeActivity(db, date, date, now, true)].map(({ item }) => [item.id, item]))
+  expect(rows.get(first.id)).toMatchObject({ account: 'Bank → Wallet（已归档）', category: '', amountMinor: 500 })
+  expect(rows.get(second.id)).toMatchObject({ account: 'Wallet（已归档） → Bank', category: '', amountMinor: 400 })
+  expect(rows.get(spend.id)).toMatchObject({ account: 'Wallet（已归档）', category: expense.name, amountMinor: -100 })
+  expect(readLedgerActivityYear(db, '2024', date, now)).toEqual([{ date, ledger: 4 }])
 })

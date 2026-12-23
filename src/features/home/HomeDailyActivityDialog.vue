@@ -14,8 +14,7 @@ import { requestActivityHistory } from '../../composables/vault/useActivityHisto
 import { captureAuthSessionGeneration } from '../../lib/auth-session'
 import { eventEmojiSource } from '../diary/eventEmoji'
 import { todoStatusEmojiSource } from '../diary/deadlineReminderAssets'
-import { formatLedgerMoney } from '../ledger/money'
-import { transactionTypeIcon } from '../ledger/transactionTypeIcon'
+import LedgerRecentTransactionRow from '../../components/ledger/LedgerRecentTransactionRow.vue'
 import { homeActivityApi, HomeActivityChanged } from './activityApi'
 import HomeActivityModuleCard from './HomeActivityModuleCard.vue'
 
@@ -111,13 +110,6 @@ function changeDay(delta: number) {
 function time(at: number) {
   return new Intl.DateTimeFormat(language.value, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at)
 }
-function ledgerType(item: Extract<HomeActivityItem, { kind: 'ledger' }>) {
-  return item.type === 'transfer' ? item.transferKind ?? 'general' : item.type
-}
-function ledgerAmount(item: Extract<HomeActivityItem, { kind: 'ledger' }>) {
-  const amount = formatLedgerMoney(item.type === 'transfer' ? item.amountMinor : Math.abs(item.amountMinor), item.currency, language.value)
-  return (item.type === 'income' ? '+' : item.type === 'expense' ? '−' : '') + amount
-}
 async function openNote(note: NoteItem['notes'][number], commit: NoteItem) {
   const authEpoch = captureAuthSessionGeneration()
   emit('close')
@@ -177,16 +169,17 @@ async function openItem(item: HomeActivityItem) {
             </div>
           </template>
           <template v-else>
-            <button v-for="item in section.items" :key="item.id + ':' + item.at + (item.kind === 'task' ? item.occurrenceDate ?? '' : '')" type="button" class="recap-row" @click="openItem(item)">
-              <img v-if="item.kind === 'event' && eventEmojiSource(item.emoji)" :src="eventEmojiSource(item.emoji)" alt="" width="16" height="16" />
-              <img v-else-if="item.kind === 'task'" :src="todoStatusEmojiSource(true)" alt="" width="16" height="16" />
-              <NIcon v-else :component="item.kind === 'ledger' ? transactionTypeIcon(ledgerType(item)) : icons[item.kind]" :size="16" />
-              <span v-if="item.kind === 'diary'" class="recap-preview">{{ item.preview || t('home.activity_diary') }}</span>
-              <span v-else-if="item.kind === 'ledger'" class="ledger-record"><span :title="item.title">{{ item.title || t(`home.activity_${ledgerType(item)}`) }}</span><small :title="item.account">{{ item.account }}</small></span>
-              <span v-else-if="item.kind !== 'note'" :title="item.title">{{ item.title }}</span>
-              <small v-if="item.kind === 'board'">{{ time(item.at) }}</small>
-              <strong v-if="item.kind === 'ledger'" class="recap-money" :data-type="ledgerType(item)">{{ ledgerAmount(item) }}</strong>
-            </button>
+            <template v-for="item in section.items" :key="item.id + ':' + item.at + (item.kind === 'task' ? item.occurrenceDate ?? '' : '')">
+              <LedgerRecentTransactionRow v-if="item.kind === 'ledger'" :transaction="item" :locale="language" time-only @activate="openItem(item)" />
+              <button v-else type="button" class="recap-row" @click="openItem(item)">
+                <img v-if="item.kind === 'event' && eventEmojiSource(item.emoji)" :src="eventEmojiSource(item.emoji)" alt="" width="16" height="16" />
+                <img v-else-if="item.kind === 'task'" :src="todoStatusEmojiSource(true)" alt="" width="16" height="16" />
+                <NIcon v-else :component="icons[item.kind]" :size="16" />
+                <span v-if="item.kind === 'diary'" class="recap-preview">{{ item.preview || t('home.activity_diary') }}</span>
+                <span v-else-if="item.kind !== 'note'" :title="item.title">{{ item.title }}</span>
+                <small v-if="item.kind === 'board'">{{ time(item.at) }}</small>
+              </button>
+            </template>
           </template>
         </HomeActivityModuleCard>
         <NButton v-if="failed" class="recap-more" text size="small" @click="load()">{{ t('home.retry') }}</NButton>
@@ -225,12 +218,6 @@ button.recap-row:hover { background: var(--bg-soft); }
 .recap-row small { flex: 0 0 auto; color: var(--text-muted); font-size: .73rem; font-variant-numeric: tabular-nums; }
 .recap-note + .recap-note { margin-top: 8px; }
 .recap-row > span.recap-preview { white-space: pre-wrap; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
-.ledger-record { display: grid; gap: 1px; }
-.ledger-record > :is(span,small) { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
-.recap-money { flex-shrink: 0; font-variant-numeric: tabular-nums; font-weight: 550; font-size: .85rem; text-align: right; color: var(--ledger-transfer); }
-.recap-money[data-type='income'] { color: var(--ledger-income); }
-.recap-money[data-type='expense'] { color: var(--ledger-expense); }
-.recap-money[data-type='repayment'] { color: var(--ledger-repayment); }
 .recap-state { color: var(--text-muted); font-size: .8rem; padding: 12px 4px; }
 @media (max-width: 750px) { .activity-dialog-grid { gap: 16px; } .activity-summary { padding-right: 12px; } }
 </style>

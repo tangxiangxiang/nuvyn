@@ -30,13 +30,17 @@ function records(date: string, count: number) {
       { kind: 'diary', id: 'day-' + i, at, preview: '日记记录 ' + i },
       { kind: 'event', id: 'event-' + i, at, title: '看展 ' + i, emoji: '🎯', occurrenceDate: date },
       { kind: 'task', id: 'task-' + i, at, title: '预订车票 ' + i, targetDate: date },
-      { kind: 'ledger', id: 'ledger-' + i, at, title: '交通 ' + i, type: 'expense', account: '储蓄卡', amountMinor: i * 105 + 100, currency: 'CNY' },
+      { kind: 'ledger', id: 'ledger-' + i, at, title: i % 5 >= 2 ? '' : '交通 ' + i,
+        type: i % 5 === 0 ? 'expense' : i % 5 === 1 ? 'income' : 'transfer',
+        ...(i % 5 >= 2 ? { transferKind: (['general', 'repayment', 'withdrawal'] as const)[i % 5 - 2] } : {}),
+        account: i % 5 >= 2 ? '储蓄卡 → 钱包' : '储蓄卡', category: i % 5 >= 2 ? '' : '交通', timezone: zone,
+        amountMinor: (i % 5 === 0 ? -1 : 1) * (i * 105 + 100), currency: 'CNY' },
     )
   }
   while (items.length < count) {
     const n = items.length + 1
     items.push({ kind: 'ledger', id: String(n), at, title: (n % 4 ? '交通' : '报销') + ' · ' + n,
-      type: n % 4 ? 'expense' : 'income', account: '储蓄卡', amountMinor: n * 105, currency: 'CNY' })
+      type: n % 4 ? 'expense' : 'income', account: '储蓄卡', category: n % 4 ? '交通' : '报销', timezone: zone, amountMinor: (n % 4 ? -1 : 1) * n * 105, currency: 'CNY' })
   }
   const counts = emptyHomeActivityCounts()
   for (const item of items) counts[item.kind]++
@@ -74,7 +78,7 @@ async function checkLayout(dialog: Locator, last = false) {
       if (getComputedStyle(viewport).overscrollBehaviorY !== 'auto') errors.push('module scroll chaining')
     }
     if (last) {
-      const end = details.querySelector('.recap-section:last-child .recap-row:last-child')!.getBoundingClientRect()
+      const end = details.querySelector('.recap-section:last-child :is(.recap-row, .ledger-recent-row):last-child')!.getBoundingClientRect()
       const view = details.getBoundingClientRect()
       if (end.top < view.top - 1 || end.bottom > view.bottom + 1 || details.scrollTop <= 0) errors.push('last row')
     }
@@ -95,7 +99,7 @@ async function verifyCardScroll(page: Page, dialog: Locator, card: Locator, chec
   await expect.poll(() => viewport.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
   await expect(viewport).not.toHaveClass(/has-clipped-rows/)
   expect(await title.boundingBox()).toEqual(beforeTitle)
-  const lastRow = (await card.locator('.recap-row').last().boundingBox())!
+  const lastRow = (await card.locator('.recap-row, .ledger-recent-row').last().boundingBox())!
   const innerBox = (await viewport.boundingBox())!
   expect(lastRow.y).toBeGreaterThanOrEqual(innerBox.y - 1)
   expect(lastRow.y + lastRow.height).toBeLessThanOrEqual(innerBox.y + innerBox.height + 1)
@@ -155,7 +159,7 @@ for (const theme of ['light', 'dark']) test('Activity stays contained as days, p
   const screenshots = process.env.NUVYN_HOME_ACTIVITY_SCREENSHOTS
   for (const n of [100, 121]) {
     await details.getByRole('button', { name: '加载更多' }).click()
-    await expect(details.locator('.recap-money')).toHaveCount(n - 5)
+    await expect(details.locator('.ledger-recent-amount')).toHaveCount(n - 5)
     await expect(dialog).toHaveJSProperty('clientHeight', Math.round(initial!.height))
   }
   for (const [width, height] of sizes) {
@@ -184,7 +188,7 @@ for (const theme of ['light', 'dark']) test('Activity stays contained as days, p
     await dialog.getByRole('button', { name: direction }).click()
     await expect(dialog.locator('.recap-total')).toHaveText(count + ' 次活动')
     const record = dates.find(item => item.items.length === count)!
-    await expect(details.locator('.recap-money')).toHaveCount(record.items.slice(0, 50).filter(item => item.kind === 'ledger').length)
+    await expect(details.locator('.ledger-recent-amount')).toHaveCount(record.items.slice(0, 50).filter(item => item.kind === 'ledger').length)
     await checkLayout(dialog)
     expect(await details.evaluate(el => el.scrollTop)).toBe(0)
     await expect.poll(() => details.locator('.recap-module-scroll').evaluateAll(elements => elements.every(el => el.scrollTop === 0))).toBe(true)
@@ -202,9 +206,17 @@ for (const theme of ['light', 'dark']) test('Activity stays contained as days, p
   await expect(details.locator('.recap-section')).toHaveCount(6)
   await expect(details.locator('.recap-note')).toHaveCount(16)
   await expect(details.locator('.recap-note').getByRole('button', { name: /旅行计划/ })).toHaveCount(16)
-  await expect(details.locator('.recap-row')).toHaveCount(112)
+  await expect(details.locator('.recap-row, .ledger-recent-row')).toHaveCount(112)
   await expect(details.getByRole('button', { name: '加载更多' })).toHaveCount(0)
   await details.evaluate(el => { el.scrollTop = 0 })
+  const ledgerRows = details.locator('.ledger-recent-row')
+  await expect(ledgerRows.nth(0).locator('.ledger-recent-info small')).toHaveText('12:00 · 交通 · 储蓄卡')
+  await expect(ledgerRows.nth(1).locator('.ledger-recent-amount')).toHaveClass(/is-income/)
+  await expect(ledgerRows.nth(2).locator('.ledger-recent-info strong')).toHaveText('储蓄卡 → 钱包')
+  await expect(ledgerRows.nth(2).locator('.ledger-recent-info small')).toHaveText('12:00 · 账户之间转账')
+  await expect(ledgerRows.nth(3).locator('.ledger-recent-icon')).toHaveClass(/is-repayment/)
+  await expect(ledgerRows.nth(3).locator('.ledger-recent-info small')).toHaveText('12:00 · 还款')
+  await expect(ledgerRows.nth(4).locator('.ledger-recent-info small')).toHaveText('12:00 · 提现')
   await expect(details.locator('.recap-module-scroll.has-clipped-rows')).toHaveCount(6)
   if (screenshots) await page.screenshot({ path: screenshots + '/activity-many-' + theme + '.png' })
   for (const [index, card] of (await details.locator('.recap-section').all()).entries()) {
@@ -212,6 +224,8 @@ for (const theme of ['light', 'dark']) test('Activity stays contained as days, p
   }
   const lastViewport = details.locator('.recap-module-scroll').last()
   await details.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await lastViewport.evaluate(el => { el.scrollTop = 0 })
+  if (screenshots) await page.screenshot({ path: screenshots + '/activity-ledger-' + theme + '.png' })
   await lastViewport.evaluate(el => { el.scrollTop = el.scrollHeight })
   const edge = (await lastViewport.boundingBox())!
   const pageScroll = await page.evaluate(() => document.scrollingElement!.scrollTop)

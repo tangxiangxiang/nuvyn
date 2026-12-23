@@ -12,9 +12,8 @@ import type {
 } from '../../../shared/ledgerProtocol'
 import { ledgerPositiveCategoryTotalMinor, ledgerRoundedCategorySharePercent } from '../../../shared/ledgerAnalytics'
 import { getLedgerOverview, getLedgerTrend, getLedgerWealthTrend } from '../../features/ledger/api'
-import { formatLedgerMoney, formatLedgerSignedMoney } from '../../features/ledger/money'
-import { ledgerPresentationBalanceMinor, ledgerTransactionPresentationKind } from '../../features/ledger/presentation'
-import { formatLedgerDate, formatLedgerDateTime, formatLedgerPeriodPickerLabel, ledgerDateFilterRangeFromPeriod } from '../../features/ledger/time'
+import { ledgerPresentationBalanceMinor, ledgerTransactionDisplayMinor } from '../../features/ledger/presentation'
+import { formatLedgerDate, formatLedgerPeriodPickerLabel, ledgerDateFilterRangeFromPeriod } from '../../features/ledger/time'
 import { ledgerSelectNodeProps } from '../../features/ledger/naiveControls'
 import { calendarDateFromNaivePickerTimestamp } from '../../features/ledger/naiveTemporal'
 import { useLedgerStore } from '../../features/ledger/ledgerStore'
@@ -23,6 +22,7 @@ import LedgerDatePicker from './LedgerDatePicker.vue'
 import LedgerAnimatedMoney from './LedgerAnimatedMoney.vue'
 import LedgerModuleEyebrow from './LedgerModuleEyebrow.vue'
 import LedgerAccountIcon from './LedgerAccountIcon.vue'
+import LedgerRecentTransactionRow from './LedgerRecentTransactionRow.vue'
 
 const LedgerWealthTrend = defineAsyncComponent(() => import('./LedgerWealthTrend.vue'))
 
@@ -266,43 +266,20 @@ function categoryShare(items: readonly { amountMinor: number }[], amountMinor: n
   return percent === null ? null : `${percent}%`
 }
 
-function transactionTitle(transaction: LedgerTransactionDto): string {
-  if (transaction.type === 'income' || transaction.type === 'expense') {
-    return transaction.payee || categoryLabel(transaction.categoryId)
+function recentTransactionPresentation(transaction: LedgerTransactionDto) {
+  return {
+    type: transaction.type,
+    transferKind: transaction.type === 'transfer' ? transaction.transferKind : undefined,
+    title: transaction.type === 'income' || transaction.type === 'expense' ? transaction.payee : '',
+    category: transaction.type === 'income' || transaction.type === 'expense' ? categoryLabel(transaction.categoryId) : '',
+    account: transaction.type === 'transfer'
+      ? `${accountLabel(transaction.fromAccountId)} → ${accountLabel(transaction.toAccountId)}`
+      : accountLabel(transaction.accountId),
+    at: transaction.occurredAt,
+    amountMinor: ledgerTransactionDisplayMinor(transaction),
+    currency: store.settings.value?.baseCurrency ?? 'CNY',
+    timezone: ledgerTimezone.value,
   }
-  if (transaction.type === 'transfer') return `${accountLabel(transaction.fromAccountId)} → ${accountLabel(transaction.toAccountId)}`
-  return '余额调整'
-}
-
-function transactionMeta(transaction: LedgerTransactionDto): string {
-  if (transaction.type === 'income' || transaction.type === 'expense') {
-    return `${categoryLabel(transaction.categoryId)} · ${accountLabel(transaction.accountId)}`
-  }
-  if (transaction.type === 'transfer') {
-    return transaction.transferKind === 'repayment'
-      ? '还款'
-      : transaction.transferKind === 'withdrawal' ? '提现' : '账户之间转账'
-  }
-  return accountLabel(transaction.accountId)
-}
-
-function transactionAmount(transaction: LedgerTransactionDto): string {
-  if (transaction.type === 'income') return formatLedgerSignedMoney(transaction.amountMinor, store.settings.value?.baseCurrency ?? 'CNY')
-  if (transaction.type === 'expense') return formatLedgerSignedMoney(-transaction.amountMinor, store.settings.value?.baseCurrency ?? 'CNY')
-  if (transaction.type === 'transfer') return formatLedgerMoney(transaction.bundle?.totalMinor ?? transaction.amountMinor, store.settings.value?.baseCurrency ?? 'CNY')
-  return formatLedgerMoney(transaction.amountMinor, store.settings.value?.baseCurrency ?? 'CNY')
-}
-
-function transactionMark(transaction: LedgerTransactionDto): string {
-  if (transaction.type === 'income') return '↑'
-  if (transaction.type === 'expense') return '↓'
-  if (transaction.type === 'transfer' && transaction.transferKind === 'repayment') return '↘'
-  if (transaction.type === 'transfer') return '→'
-  return '='
-}
-
-function presentationKind(transaction: LedgerTransactionDto): string {
-  return ledgerTransactionPresentationKind(transaction)
 }
 
 function inspectTransaction(transaction: LedgerTransactionDto): void {
@@ -336,23 +313,6 @@ function onCategoryRowKeydown(event: KeyboardEvent, categoryId: string): void {
   if (event.key !== 'Enter' && event.key !== ' ') return
   event.preventDefault()
   openCategoryTransactions(categoryId)
-}
-
-function recentTransactionRowProps(transaction: LedgerTransactionDto) {
-  return {
-    class: 'ledger-recent-row',
-    'data-testid': `ledger-recent-transaction-row-${transaction.id}`,
-    role: 'button',
-    tabindex: 0,
-    'aria-label': `查看${transactionTitle(transaction)}交易详情`,
-    onClick: () => inspectTransaction(transaction),
-    onKeydown: (event: KeyboardEvent) => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault()
-        inspectTransaction(transaction)
-      }
-    },
-  }
 }
 
 function periodSummary(period: LedgerPeriodName) {
@@ -861,14 +821,8 @@ onBeforeUnmount(() => {
           </NFlex>
           <NList v-if="overview.recentTransactions.length" class="ledger-recent-list" data-testid="ledger-recent-transactions" :show-divider="false">
             <NListItem v-for="transaction in overview.recentTransactions" :key="transaction.id">
-              <div v-bind="recentTransactionRowProps(transaction)">
-                <span :class="['ledger-recent-icon', `is-${presentationKind(transaction)}`]" aria-hidden="true">{{ transactionMark(transaction) }}</span>
-                <span class="ledger-recent-info">
-                  <strong>{{ transactionTitle(transaction) }}</strong>
-                  <small>{{ formatLedgerDateTime(transaction.occurredAt, ledgerTimezone) }} · {{ transactionMeta(transaction) }}</small>
-                </span>
-                <strong :class="['ledger-recent-amount', `is-${presentationKind(transaction)}`]">{{ transactionAmount(transaction) }}</strong>
-              </div>
+              <LedgerRecentTransactionRow :transaction="recentTransactionPresentation(transaction)"
+                :data-testid="`ledger-recent-transaction-row-${transaction.id}`" @activate="inspectTransaction(transaction)" />
             </NListItem>
           </NList>
           <NEmpty v-else class="ledger-inline-empty" data-testid="ledger-recent-empty" size="small" :show-icon="false" :description="historicalMode ? '截至该日期还没有交易记录。' : '还没有交易记录。'">
@@ -1621,87 +1575,6 @@ onBeforeUnmount(() => {
 .ledger-recent-list :deep(.n-list-item) { padding: 0; }
 .ledger-recent-list :deep(.n-list-item__main) { width: 100%; min-width: 0; }
 
-.ledger-recent-row {
-  display: grid;
-  grid-template-columns: 34px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  min-height: 58px;
-  border-bottom: 1px solid var(--ledger-divider);
-  border-radius: 7px;
-  cursor: pointer;
-  outline-offset: -1px;
-}
-
-.ledger-recent-row:last-child { border-bottom: 0; }
-.ledger-recent-row:hover { background: var(--ledger-row-hover); }
-.ledger-recent-row:focus-visible { outline: 1px solid color-mix(in srgb, var(--accent) 34%, transparent); }
-
-.ledger-recent-icon {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  place-items: center;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--accent) 11%, var(--bg));
-  color: var(--accent);
-  font-size: .94rem;
-  font-weight: 700;
-}
-
-.ledger-recent-icon.is-income {
-  background: color-mix(in srgb, var(--ledger-income) 11%, var(--bg));
-  color: var(--ledger-income);
-}
-
-.ledger-recent-icon.is-expense {
-  background: color-mix(in srgb, var(--ledger-expense) 11%, var(--bg));
-  color: var(--ledger-expense);
-}
-
-.ledger-recent-icon.is-transfer {
-  background: color-mix(in srgb, var(--ledger-transfer) 11%, var(--bg));
-  color: var(--ledger-transfer);
-}
-
-.ledger-recent-icon.is-repayment {
-  background: color-mix(in srgb, var(--ledger-repayment) 11%, var(--bg));
-  color: var(--ledger-repayment);
-}
-
-.ledger-recent-info {
-  display: grid;
-  min-width: 0;
-  gap: 3px;
-}
-
-.ledger-recent-info strong {
-  overflow: hidden;
-  color: var(--text-h);
-  font-size: .8rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ledger-recent-info small {
-  overflow: hidden;
-  color: var(--text-muted);
-  font-size: .67rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ledger-recent-amount {
-  flex: 0 0 auto;
-  color: var(--text-h);
-  font-size: .8rem;
-  font-variant-numeric: tabular-nums;
-}
-
-.ledger-recent-amount.is-income { color: var(--ledger-income); }
-.ledger-recent-amount.is-expense { color: var(--ledger-expense); }
-.ledger-recent-amount.is-repayment { color: var(--ledger-repayment); }
-.ledger-recent-amount.is-transfer { color: var(--ledger-transfer); }
 
 .ledger-period-grid {
   display: grid;
@@ -2069,15 +1942,7 @@ onBeforeUnmount(() => {
   }
   .ledger-period-card:first-child :deep(.n-card__content) { padding-top: 0; }
   .ledger-period-card:last-child :deep(.n-card__content) { padding-bottom: 0; }
-  .ledger-recent-row {
-    grid-template-columns: 30px minmax(0, 1fr) auto;
-    gap: 8px;
-  }
-  .ledger-recent-icon {
-    width: 29px;
-    height: 29px;
-  }
-  .ledger-recent-amount { font-size: .74rem; }
+
 }
 @media (min-width: 601px) and (max-width: 1199px) and (hover: none) {
   /* Preserve the historical disclosure styles on tablets. The transparent

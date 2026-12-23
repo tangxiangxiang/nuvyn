@@ -1,6 +1,8 @@
 import type {
   LedgerCashflowSummary,
   LedgerTransactionDto,
+  LedgerTransactionType,
+  LedgerTransferKind,
 } from '../../../shared/ledgerProtocol'
 
 export type LedgerTransactionPresentationKind =
@@ -11,7 +13,7 @@ export type LedgerTransactionPresentationKind =
   | 'adjustment'
 
 export function ledgerTransactionPresentationKind(
-  transaction: LedgerTransactionDto,
+  transaction: { type: LedgerTransactionType; transferKind?: LedgerTransferKind },
 ): LedgerTransactionPresentationKind {
   if (transaction.type === 'transfer' && transaction.transferKind === 'repayment') return 'repayment'
   return transaction.type

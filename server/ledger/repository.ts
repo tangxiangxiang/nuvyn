@@ -1201,21 +1201,26 @@ export function* readLedgerHomeActivity(db: DatabaseT, start: string, through: s
   const from = localDateRange(start, zone).startMs
   const to = Math.min(localDateRange(last, zone).endMs, now + 1)
   const { clauses, params } = transactionQueryFilter({ from, to }, false, true)
+  // Daily recap uses the same historical account names as the Ledger overview.
+  const accountLabel = (column: 'account_id' | 'from_account_id' | 'to_account_id') => `COALESCE((
+    SELECT a.name || CASE WHEN a.archived_at IS NULL THEN '' ELSE '（已归档）' END
+    FROM ledger_accounts a WHERE a.id = ledger_transactions.${column}
+  ), '未知账户')`
   const projection = detail ? `
     id, occurred_at AS at, type, transfer_kind AS transferKind,
     COALESCE(NULLIF(payee, ''), (SELECT name FROM ledger_categories c WHERE c.id = category_id), '') AS title,
-    CASE WHEN type = 'transfer' THEN
-      COALESCE((SELECT name FROM ledger_accounts a WHERE a.id = from_account_id), '') || ' → ' ||
-      COALESCE((SELECT name FROM ledger_accounts a WHERE a.id = to_account_id), '')
-      ELSE COALESCE((SELECT name FROM ledger_accounts a WHERE a.id = account_id), '') END AS account,
+    CASE WHEN type IN ('income', 'expense') THEN
+      COALESCE((SELECT name FROM ledger_categories c WHERE c.id = category_id), '未知分类') ELSE '' END AS category,
+    CASE WHEN type = 'transfer' THEN ${accountLabel('from_account_id')} || ' → ' || ${accountLabel('to_account_id')}
+      ELSE ${accountLabel('account_id')} END AS account,
     ${transactionPresentationAmountSql()} AS amountMinor
-  ` : "id, occurred_at AS at, type, transfer_kind AS transferKind, '' AS title, '' AS account, 0 AS amountMinor"
+  ` : "id, occurred_at AS at, type, transfer_kind AS transferKind, '' AS title, '' AS account, '' AS category, 0 AS amountMinor"
   const entries = db.prepare(`
     SELECT ${projection} FROM ledger_transactions
     WHERE ${clauses.join(' AND ')} AND type IN ('income', 'expense', 'transfer')
       AND NOT EXISTS (SELECT 1 FROM ledger_transaction_statistics_exclusions WHERE transaction_id = ledger_transactions.id)
     ORDER BY occurred_at, id
-  `).iterate(params) as Iterable<Omit<Extract<HomeActivityItem, { kind: 'ledger' }>, 'kind' | 'currency'>>
+  `).iterate(params) as Iterable<Omit<Extract<HomeActivityItem, { kind: 'ledger' }>, 'kind' | 'currency' | 'timezone'>>
   let date = start
   let end = localDateRange(date, zone).endMs
   for (const row of entries) {
@@ -1224,7 +1229,7 @@ export function* readLedgerHomeActivity(db: DatabaseT, start: string, through: s
       end = localDateRange(date, zone).endMs
     }
     const { transferKind, ...fields } = row
-    yield { date, item: { kind: 'ledger', currency: settings.currency, ...fields, ...(transferKind ? { transferKind } : {}) } }
+    yield { date, item: { kind: 'ledger', currency: settings.currency, timezone: zone, ...fields, ...(transferKind ? { transferKind } : {}) } }
   }
 }
 

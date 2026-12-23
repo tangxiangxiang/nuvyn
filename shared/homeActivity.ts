@@ -31,6 +31,6 @@ export type HomeActivityItem =
   | { kind: 'diary'; id: string; preview: string; at: number }
   | { kind: 'event'; id: string; title: string; emoji: string; at: number; occurrenceDate: string }
   | { kind: 'task'; id: string; title: string; at: number; occurrenceDate?: string; targetDate: string | null }
-  | { kind: 'ledger'; id: string; at: number; title: string; type: 'income' | 'expense' | 'transfer'; transferKind?: 'general' | 'repayment' | 'withdrawal'; account: string; amountMinor: number; currency: string }
+  | { kind: 'ledger'; id: string; at: number; title: string; type: 'income' | 'expense' | 'transfer'; transferKind?: 'general' | 'repayment' | 'withdrawal'; account: string; category: string; timezone: string; amountMinor: number; currency: string }
 
 export type HomeActivityDetail = { today: string; date: string; counts: HomeActivityCounts; items: HomeActivityItem[]; cursor: string | null }

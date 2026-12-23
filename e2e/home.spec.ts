@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { Locator } from '@playwright/test'
 import { Temporal } from '@js-temporal/polyfill'
 import { emptyHomeActivityCounts } from '../shared/homeActivity'
 import { ownerScopedStorageKey } from '../src/technicalNamespace'
@@ -865,9 +866,30 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     await expect(lockedModal.locator('.recap-section')).toHaveCount(1)
     await expect(lockedModal.locator('.recap-section h3')).toHaveText('账本')
     await expect(lockedModal.locator('.activity-modal-title')).toContainText('ACTIVITY')
-    await expect(lockedModal.locator('.recap-money')).toHaveText('−¥32.5')
+    const activityRow = lockedModal.locator('.ledger-recent-row')
+    await expect(activityRow.locator('.ledger-recent-amount')).toHaveText('-¥32.5')
+    await expect(activityRow.locator('.ledger-recent-info small')).toHaveText(/^12:00 · .+ · .+$/)
+    await expect(activityRow.locator('.ledger-recent-info small')).toContainText(account.name)
+    // Compare actual computed styling of the same original transaction in both contexts.
+    const recentStyle = (row: Locator) => row.evaluate(el => {
+      const style = (target: Element, keys: string[]) => keys.map(key => getComputedStyle(target).getPropertyValue(key))
+      return {
+        row: style(el, ['display', 'min-height', 'gap', 'padding', 'border-radius', 'cursor', 'background-color']),
+        icon: style(el.querySelector('.ledger-recent-icon')!, ['width', 'height', 'border-radius', 'font-size', 'font-weight', 'background-color', 'color']),
+        title: style(el.querySelector('.ledger-recent-info strong')!, ['font-size', 'font-weight', 'color']),
+        meta: style(el.querySelector('.ledger-recent-info small')!, ['font-size', 'font-weight', 'color']),
+        amount: style(el.querySelector('.ledger-recent-amount')!, ['font-size', 'font-weight', 'color', 'font-variant-numeric', 'text-align']),
+      }
+    })
+    await activityRow.hover()
+    const recapStyle = await recentStyle(activityRow)
     await page.keyboard.press('Escape')
     await expect(lockedModal).toHaveCount(0)
+    await selectWorkspace(page, 'ledger')
+    const originalRow = page.getByTestId('ledger-recent-transactions').locator('.ledger-recent-row').filter({ hasText: '午餐' })
+    await expect(originalRow).toBeVisible()
+    await originalRow.hover()
+    expect(await recentStyle(originalRow)).toEqual(recapStyle)
     await showHome()
 
     // A stale authorized annual response cannot repopulate a locked heatmap.
