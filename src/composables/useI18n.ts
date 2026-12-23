@@ -143,6 +143,7 @@ const STRINGS: Strings = {
   'home.expenses_failed': { zh: '无法加载周期支出', en: 'Could not load expenses' },
   'home.expenses_loading': { zh: '正在加载…', en: 'Loading…' },
   'home.expenses_more': { zh: '加载更多', en: 'Load more' },
+  'home.budget_remaining_percent': { zh: '剩余预算率 {percent}%', en: '{percent}% budget remaining' },
   'home.budget_time_progress': { zh: '周期时间进度 {percent}%', en: 'Cycle time progress {percent}%' },
   'home.upcoming': { zh: '即将发生', en: 'Upcoming' },
   'home.recent': { zh: '最近访问', en: 'Recent' },

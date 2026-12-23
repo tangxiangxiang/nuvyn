@@ -9,21 +9,23 @@ const props = defineProps<{ budget: LedgerBudget }>()
 const { t, locale } = useI18n()
 const language = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
 const over = computed(() => (props.budget.remainingMinor ?? 0) < 0)
-const percent = computed(() => props.budget.usagePercent?.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, ''))
 const ring = computed(() => projectHomeBudgetRing(props.budget))
-const center = computed(() => percent.value === undefined ? '—' : `${percent.value}%`)
+const center = computed(() => ring.value.remainingPercent === null ? '—' : `${ring.value.remainingPercent}%`)
+const remainingLabel = computed(() => ring.value.remainingPercent !== null
+  ? t('home.budget_remaining_percent', { percent: ring.value.remainingPercent })
+  : props.budget.budgetMinor !== null && props.budget.remainingMinor === null ? t('ledger.budget.overflow') : t('ledger.budget.zero'))
 const money = (value: number | null) => value === null ? '—' : formatLedgerMoney(value, props.budget.currency, language.value)
 </script>
 
 <template>
   <div class="home-budget-body" :class="{ 'is-over': over }">
     <div class="home-budget-ring" :class="`is-${ring.tone}`" role="img"
-      :aria-label="(percent === undefined ? t('ledger.budget.zero') : t('ledger.budget.percent', { percent }))
+      :aria-label="remainingLabel
         + ' · ' + t('home.budget_time_progress', { percent: Math.round(ring.timeProgress * 10) / 10 })">
       <svg viewBox="0 0 58 58" fill="none" aria-hidden="true" focusable="false">
         <circle class="ring-track" cx="29" cy="29" r="26.5" />
-        <circle v-if="budget.progress > 0" class="ring-fill" cx="29" cy="29" r="26.5" pathLength="100"
-          :stroke-dasharray="`${budget.progress} 100`" transform="rotate(-90 29 29)" />
+        <circle v-if="ring.remainingProgress > 0" class="ring-fill" cx="29" cy="29" r="26.5" pathLength="100"
+          :stroke-dasharray="`${ring.remainingProgress} 100`" transform="rotate(-90 29 29)" />
         <circle class="ring-track" cx="29" cy="29" r="23" />
         <circle v-if="ring.timeProgress > 0" class="ring-time" cx="29" cy="29" r="23" pathLength="100"
           :stroke-dasharray="`${ring.timeProgress} 100`" transform="rotate(-90 29 29)" />
@@ -55,13 +57,12 @@ const money = (value: number | null) => value === null ? '—' : formatLedgerMon
 <style scoped>
 .home-budget-body { display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr); gap: clamp(16px, 3vw, 32px); font-variant-numeric: tabular-nums; }
 .home-budget-ring { position: relative; width: clamp(82px, 9vw, 100px); aspect-ratio: 1; color: var(--ledger-income); color: light-dark(#258451, var(--ledger-income)); }
-.home-budget-ring.is-near { color: var(--nuvyn-warning); color: light-dark(#a26612, var(--nuvyn-warning)); }
-.home-budget-ring.is-over { color: var(--ledger-expense); color: light-dark(#c94a45, var(--ledger-expense)); }
+.home-budget-ring.is-depleted { color: var(--ledger-expense); color: light-dark(#c94a45, var(--ledger-expense)); }
 .home-budget-ring svg { display: block; width: 100%; }
 .home-budget-ring circle { stroke-width: 1.45; }
 .ring-track { stroke: color-mix(in srgb, var(--text-muted) 18%, transparent); }
 .ring-fill { stroke: currentColor; stroke-linecap: round; }
-.ring-time { stroke: #638aa8; stroke: light-dark(#638aa8, #7ca3c2); stroke-linecap: round; }
+.ring-time { stroke: #648bc2; stroke: light-dark(#648bc2, #7ca3c2); stroke-linecap: round; }
 .ring-label { position: absolute; inset: 12%; display: grid; place-items: center; text-align: center; }
 .ring-label strong { font-size: clamp(1.025rem, 1.8vw, 1.25rem); font-weight: 600; overflow-wrap: anywhere; line-height: 1.08; }
 .ring-label strong.is-long { font-size: clamp(.875rem, 1.53vw, 1.0625rem); }
