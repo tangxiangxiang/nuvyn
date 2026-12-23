@@ -25,6 +25,7 @@ import { migrateLedgerIncomeCategories } from './migrations/0072_ledger_income_c
 import { migrateLedgerAccountIconCatalog } from './migrations/0075_ledger_account_icon_catalog.js'
 import { migrateLedgerCategorySupplement } from './migrations/0076_ledger_category_supplement.js'
 import { protectLedgerSupplementCategories } from './migrations/0077_ledger_category_protection.js'
+import { migrateLedgerBudgetCycleConfig } from './migrations/0090_ledger_budget_cycle_config.js'
 import { restoreLedgerTransactionLocation } from './migrations/0087_restore_ledger_transaction_location.js'
 import { LEDGER_TRANSACTION_LOCATION_REMOVAL_SCHEMA_VERSION } from './databaseSchema.js'
 
@@ -95,6 +96,7 @@ export function applyMigrations(db: DatabaseT, maxVersion = Number.POSITIVE_INFI
     { file: '0076_ledger_category_supplement.ts', version: 76, apply: () => migrateLedgerCategorySupplement(db) },
     { file: '0077_ledger_category_protection.ts', version: 77, apply: () => protectLedgerSupplementCategories(db) },
     { file: '0087_restore_ledger_transaction_location.ts', version: 87, apply: () => restoreLedgerTransactionLocation(db) },
+    { file: '0090_ledger_budget_cycle_config.ts', version: 90, apply: () => migrateLedgerBudgetCycleConfig(db) },
   )
   steps.sort((a, b) => a.version - b.version)
 

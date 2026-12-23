@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import { NButton, NInput, NSelect } from 'naive-ui'
+import { useConfirm, type CancellableConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import { useI18n } from '../../composables/useI18n'
 import { getLedgerBudget, previewLedgerBudgetStartDay, saveLedgerBudget } from '../../features/ledger/api'
@@ -13,6 +14,9 @@ const emit = defineEmits<{ saved: [] }>()
 const id = useId()
 const { t } = useI18n()
 const toast = useToast()
+const { confirmCancellable } = useConfirm()
+let conflictConfirmation: CancellableConfirm | undefined
+let disposed = false
 const result = shallowRef<LedgerBudget | null>()
 const preview = shallowRef<LedgerBudgetCyclePreview>()
 const loading = ref(false)
@@ -31,7 +35,7 @@ let previewRequest: AbortController | undefined
 const dayOptions = computed(() => Array.from({ length: 31 }, (_, i) => ({
   value: i + 1, label: t('ledger.budget.day_option', { day: i + 1 }),
 })))
-const dayDirty = computed(() => result.value != null && (startDay.value !== result.value.startDay || result.value.legacyPending !== null))
+const dayDirty = computed(() => result.value != null && startDay.value !== result.value.startDay)
 const busy = computed(() => loading.value || saving.value)
 const range = ({ start, end }: LedgerBudgetCycle) => `${start.replaceAll('-', '.')} — ${end.replaceAll('-', '.')}`
 
@@ -40,7 +44,7 @@ function apply(value: LedgerBudget | null, preserveDay: boolean) {
   if (!value) return
   amount.value = decimal(value.budgetMinor)
   defaultAmount.value = decimal(value.currentDefaultMinor)
-  if (!preserveDay) startDay.value = value.legacyPending?.startDay ?? value.startDay
+  if (!preserveDay) startDay.value = value.startDay
 }
 
 function decimal(value: number | null) {
@@ -98,14 +102,21 @@ async function updatePreview() {
 
 watch([startDay, result], () => { void updatePreview() })
 
-async function save(kind: LedgerBudgetChange['kind'], clear = false) {
+async function save(kind: LedgerBudgetChange['kind'], clear = false, keep?: string) {
   const value = result.value
   if (!value || busy.value) return
   let change: LedgerBudgetChange
   if (kind === 'start-day') {
     const planned = preview.value
     if (!dayDirty.value || !planned || planned.conflicts.length) return
-    change = { kind, startDay: startDay.value, effectiveOn: planned.effectiveOn }
+    change = { kind, startDay: startDay.value, previewToken: planned.previewToken }
+  } else if (kind === 'resolve-conflict') {
+    if (!value.overrideConflict || !keep || conflictConfirmation) return
+    const confirmation = conflictConfirmation = confirmCancellable(t('ledger.budget.resolve_title'), t('ledger.budget.resolve_detail'), { destructive: true })
+    const confirmed = await confirmation.promise
+    if (conflictConfirmation === confirmation) conflictConfirmation = undefined
+    if (!confirmed || disposed || result.value !== value || busy.value) return
+    change = { kind, cycleStart: value.cycle.start, cycleEnd: value.cycle.end, keep, conflictToken: value.overrideConflict.token }
   } else if (kind === 'inherit') {
     change = { kind, cycleStart: value.cycle.start, cycleEnd: value.cycle.end }
   } else {
@@ -137,7 +148,7 @@ async function save(kind: LedgerBudgetChange['kind'], clear = false) {
 }
 
 onMounted(() => void load())
-onBeforeUnmount(() => { active?.abort(); previewRequest?.abort() })
+onBeforeUnmount(() => { disposed = true; active?.abort(); previewRequest?.abort(); conflictConfirmation?.cancel() })
 </script>
 
 <template>
@@ -159,14 +170,17 @@ onBeforeUnmount(() => { active?.abort(); previewRequest?.abort() })
     <p v-if="result === null">{{ t('ledger.budget.uninitialized') }}</p>
     <template v-if="result">
       <LedgerBudgetSummary :budget="result" />
+      <div v-if="result.unresolvedCycles.length" class="budget-error" role="alert">
+        {{ t('ledger.budget.unresolved') }}
+        <NButton v-for="cycle in result.unresolvedCycles" :key="cycle.start" text size="small" :disabled="busy" @click="load(cycle.start)">{{ range(cycle) }}</NButton>
+      </div>
       <div class="budget-settings">
         <form class="budget-row" @submit.prevent="save('start-day')">
           <div>
             <span class="budget-label">{{ t('ledger.budget.start_day') }}</span>
             <p class="budget-source">{{ t('ledger.budget.immediate') }}</p>
-            <p v-if="result.legacyPending" class="budget-source">
-              {{ t('ledger.budget.legacy_pending', { day: result.legacyPending.startDay }) }}
-            </p>
+            <p v-if="preview && dayDirty" class="budget-source">{{ t('ledger.budget.history_recalc') }}</p>
+            <p v-if="preview?.moved && dayDirty" class="budget-source">{{ t('ledger.budget.moved', { count: preview.moved }) }}</p>
             <p v-if="preview && dayDirty" class="budget-source">{{ t('ledger.budget.recalculated_period', { range: range(preview.current) }) }}</p>
             <p v-if="previewFailed" class="budget-error" role="alert">
               {{ t('ledger.budget.preview_failed') }}
@@ -202,7 +216,19 @@ onBeforeUnmount(() => { active?.abort(); previewRequest?.abort() })
             <NButton size="small" attr-type="submit" type="primary" :disabled="busy || !defaultDirty || parsedDefault === undefined">{{ t('projects.save') }}</NButton>
           </div>
         </form>
-        <form class="budget-row" @submit.prevent="save('cycle')">
+        <div v-if="result.overrideConflict" class="budget-row">
+          <div>
+            <span class="budget-label">{{ t('ledger.budget.resolve_title') }}</span>
+            <p class="budget-source">{{ t('ledger.budget.resolve_hint') }}</p>
+            <ul class="budget-conflicts">
+              <li v-for="entry in result.overrideConflict.entries" :key="entry.cycleStart">
+                {{ entry.cycleStart.replaceAll('-', '.') }} · {{ entry.amountMinor === null ? t('ledger.budget.unset') : decimal(entry.amountMinor) + ' ' + result.currency }}
+                <NButton text size="small" :disabled="busy" @click="save('resolve-conflict', false, entry.cycleStart)">{{ t('ledger.budget.keep') }}</NButton>
+              </li>
+            </ul>
+          </div>
+        </div>
+        <form v-else class="budget-row" @submit.prevent="save('cycle')">
           <div>
             <label :for="`${id}-cycle`">{{ t('ledger.budget.cycle_amount') }}</label>
             <p class="budget-source">

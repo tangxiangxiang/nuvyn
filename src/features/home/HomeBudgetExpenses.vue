@@ -34,7 +34,6 @@ const heading = computed(() => {
   return t('home.expenses_category_details', { name: category.name })
 })
 let job: AbortController | undefined
-let refreshQueued = false
 let detailRecoveryUsed = false
 let timer: number | undefined
 let mounted = false
@@ -56,8 +55,10 @@ function recoverDetails(): void {
 async function refresh(force = false): Promise<void> {
   if (!mounted || auth.state.value !== 'authenticated') return
   if (job) {
-    refreshQueued ||= force
-    return
+    if (!force) return
+    // A successful budget write invalidates outstanding old-cycle results.
+    // Supersede that request instead of letting it repaint before a queued refresh.
+    job.abort()
   }
   const active = job = new AbortController()
   if (!data.value) { loading.value = true; failed.value = false }
@@ -96,10 +97,6 @@ async function refresh(force = false): Promise<void> {
     if (current()) {
       job = undefined
       loading.value = false
-      if (refreshQueued) {
-        refreshQueued = false
-        void refresh()
-      }
     }
   }
 }
@@ -133,7 +130,6 @@ watch(() => auth.state.value, state => {
   else {
     job?.abort()
     job = undefined
-    refreshQueued = false
     details.value = data.value = null
     loading.value = true
     failed.value = false
@@ -151,7 +147,6 @@ onBeforeUnmount(() => {
   mounted = false
   job?.abort()
   job = undefined
-  refreshQueued = false
   window.clearInterval(timer)
   window.removeEventListener('focus', refreshVisible)
   document.removeEventListener('visibilitychange', refreshVisible)
@@ -178,7 +173,7 @@ onBeforeUnmount(() => {
       <div class="budget-body">
         <HomeBudgetRing v-if="budget && budget.budgetMinor !== null" :budget="budget" />
         <p v-else-if="loading" class="state" role="status">{{ t('home.expenses_loading') }}</p>
-        <p v-else class="state">{{ t(failed ? 'ledger.budget.failed' : budget ? 'home.budget_unset' : 'ledger.budget.uninitialized') }}</p>
+        <p v-else class="state">{{ t(failed ? 'ledger.budget.failed' : budget?.overrideConflict ? 'ledger.budget.conflict_home' : budget ? 'home.budget_unset' : 'ledger.budget.uninitialized') }}</p>
       </div>
     </section>
     <section class="home-panel expenses-panel" aria-labelledby="home-expenses-title">

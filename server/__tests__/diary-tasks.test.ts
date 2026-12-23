@@ -48,13 +48,16 @@ ${objects.join(';\n')};`)
     }
   } finally { legacy.close() }
   db.exec(`
-    DROP TABLE ledger_budget_cycle_rules;
+    DROP TABLE ledger_budget_cycle_config;
     DROP TABLE ledger_budget_amounts;
     DROP TABLE note_recent_access;
     DROP TRIGGER project_board_purged;
     DROP TRIGGER project_todo_deleted;
     DROP TRIGGER project_todo_series_deleted;
     DROP TRIGGER project_event_deleted;
+    DROP TRIGGER project_vault_attachment_purged;
+    DROP TRIGGER project_note_image_purged;
+    DROP TABLE vault_attachment_identities;
     DROP TABLE project_references;
     DROP TABLE projects;
     DROP TABLE speech_profiles;

@@ -629,7 +629,7 @@ export function createLedgerService(
   }
 
   function checkSettingsLock(settings: LedgerSettings, value: unknown): void {
-    if (!settings.hasCreatedAccount && !db.prepare('SELECT 1 FROM ledger_budget_amounts UNION ALL SELECT 1 FROM ledger_budget_cycle_rules LIMIT 1').get()) return
+    if (!settings.hasCreatedAccount && !db.prepare('SELECT 1 FROM ledger_budget_amounts UNION ALL SELECT 1 FROM ledger_budget_cycle_config LIMIT 1').get()) return
     const record = asMutationRecord(value)
     if (record === null) return
 

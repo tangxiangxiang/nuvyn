@@ -62,7 +62,7 @@ async function dashboardFixtures(page: Page, chinese: boolean) {
   const start = today.with({ day: 1 }).toString()
   const overview: LedgerBudgetExpenseOverview = { snapshot: 'visual-fixture', categories, budget: {
     cycle: { start, end: today.with({ day: today.daysInMonth }).toString() },
-    currentStart: start, previousStart: null, nextStart: null, startDay: 1, legacyPending: null,
+    currentStart: start, previousStart: null, nextStart: null, startDay: 1, overrideConflict: null, unresolvedCycles: [],
     currency: 'CNY', source: 'default', budgetMinor, currentDefaultMinor: budgetMinor, spentMinor,
     remainingMinor: budgetMinor - spentMinor, progress: spentMinor / budgetMinor,
     usagePercent: (spentMinor / budgetMinor * 100).toFixed(2), daysRemaining: today.daysInMonth - today.day + 1,

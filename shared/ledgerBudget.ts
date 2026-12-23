@@ -8,17 +8,19 @@ export type LedgerBudgetCycle = {
 }
 
 export type LedgerBudgetCyclePreview = {
-  effectiveOn: string
+  previewToken: string
   /** The complete current cycle after applying the new anchor. */
   current: LedgerBudgetCycle
   conflicts: LedgerBudgetCycle[]
+  moved: number
 }
 
 export type LedgerBudgetChange =
   | { kind: 'default'; amountMinor: number | null }
   | { kind: 'cycle'; cycleStart: string; cycleEnd: string; amountMinor: number | null }
   | { kind: 'inherit'; cycleStart: string; cycleEnd: string }
-  | { kind: 'start-day'; startDay: number; effectiveOn: string }
+  | { kind: 'start-day'; startDay: number; previewToken: string }
+  | { kind: 'resolve-conflict'; cycleStart: string; cycleEnd: string; keep: string; conflictToken: string }
 
 export type LedgerBudget = {
   cycle: LedgerBudgetCycle
@@ -26,8 +28,9 @@ export type LedgerBudget = {
   nextStart: string | null
   currentStart: string
   startDay: number
-  /** Only persisted schedules from previous versions; new writes are immediate. */
-  legacyPending: { startDay: number; effectiveOn: string } | null
+  /** Collision from a legacy upgrade; no independent amount is applied until resolved. */
+  unresolvedCycles: LedgerBudgetCycle[]
+  overrideConflict: { token: string; entries: Array<{ cycleStart: string; amountMinor: number | null }> } | null
   currency: string
   source: 'default' | 'cycle'
   budgetMinor: number | null

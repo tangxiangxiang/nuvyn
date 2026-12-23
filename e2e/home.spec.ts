@@ -969,7 +969,7 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     await budget.getByRole('button', { name: '预算设置' }).click()
     await expect(page).toHaveURL('/')
     const budgetModal = page.getByRole('dialog', { name: '预算设置', exact: true })
-    await expect(budgetModal.getByRole('heading', { name: '月度支出预算' })).toBeVisible()
+    await expect(budgetModal.getByRole('heading', { name: '周期预算' })).toBeVisible()
     const monthAmount = budgetModal.getByRole('textbox', { name: '所选周期预算', exact: true })
     await monthAmount.fill('1200')
     await budgetModal.locator('form').filter({ has: page.getByRole('textbox', { name: '所选周期预算', exact: true }) }).getByRole('button', { name: '保存', exact: true }).click()

@@ -645,7 +645,7 @@ describe('Instance Migration Phase 1A', () => {
           .createSettings({ baseCurrency: 'CNY', timezone: 'Asia/Shanghai' }, 'reset-budget-settings')
       }
       oldProjectDb.prepare("INSERT INTO ledger_budget_amounts (cycle_start, kind, amount_minor) VALUES ('2026-12-01', 'default', 300000)").run()
-      oldProjectDb.prepare("INSERT INTO ledger_budget_cycle_rules (effective_on, start_day) VALUES ('2027-01-01', 15)").run()
+      oldProjectDb.prepare("INSERT INTO ledger_budget_cycle_config (ledger_id, start_day) VALUES (1, 15)").run()
       expect(checkDatabase(oldProjectDb)).toBe(SCHEMA_VERSION)
     } finally { oldProjectDb.close() }
     const final = await planInPlaceReset(local, signal)
@@ -664,7 +664,7 @@ describe('Instance Migration Phase 1A', () => {
         expect(fresh.prepare('SELECT * FROM project_references').all()).toEqual([])
         expect(fresh.prepare('SELECT * FROM note_recent_access').all()).toEqual([])
         expect(fresh.prepare('SELECT * FROM ledger_budget_amounts').all()).toEqual([])
-        expect(fresh.prepare('SELECT * FROM ledger_budget_cycle_rules').all()).toEqual([])
+        expect(fresh.prepare('SELECT * FROM ledger_budget_cycle_config').all()).toEqual([])
       } finally { fresh.close() }
     } finally { await lease.release() }
   }, 90_000)
@@ -788,9 +788,11 @@ describe('Instance Migration Phase 1A', () => {
     try {
       applyMigrations(db)
       expect(LATEST_SCHEMA_VERSION).toBe(SCHEMA_VERSION)
-      expect(Object.values(storageTables).flat()).toHaveLength(68)
-      expect(storageTablesAtVersion(SCHEMA_VERSION)).toHaveLength(67)
+      expect(Object.values(storageTables).flat()).toHaveLength(70)
+      expect(storageTablesAtVersion(SCHEMA_VERSION)).toHaveLength(68)
       expect(storageTablesAtVersion(SCHEMA_VERSION)).not.toContain('ledger_monthly_budgets')
+      expect(storageTablesAtVersion(SCHEMA_VERSION)).not.toContain('ledger_budget_cycle_rules')
+      expect(storageTablesAtVersion(SCHEMA_VERSION)).toContain('ledger_budget_cycle_config')
       expect(() => checkDatabase(db)).not.toThrow()
       const assetId = randomUUID()
       db.prepare('INSERT INTO assets (id, mime_type, byte_size, sha256, storage_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -807,7 +809,7 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, 83, 84, 85, 86, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
+  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, 83, 84, 85, 86, 87, 88, 89, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
     const suiteRoots: string[] = []
     let f: Awaited<ReturnType<typeof fixture>>
     beforeAll(async () => {
@@ -865,6 +867,11 @@ describe('Instance Migration Phase 1A', () => {
           boards.createBoardWithScene('import-board', 'Imported board', 3, null, createCanonicalEmptyBoardScene())
           if (schemaVersion === 83) db.exec("UPDATE boards SET creation_source = 'native' WHERE id = 'native-board'; UPDATE boards SET creation_source = 'imported-scene' WHERE id = 'import-board'")
         }
+        if (schemaVersion === 89) db.exec(`
+          INSERT INTO ledger_budget_cycle_rules (effective_on,start_day) VALUES ('2024-03-20',20);
+          INSERT INTO ledger_budget_amounts (cycle_start,kind,amount_minor) VALUES
+            ('2024-02-01','default',300000), ('2024-02-01','cycle',120000);
+        `)
         if (schemaVersion === 86) db.transaction(() => {
           db.exec(readFileSync(new URL('../migrations/0086_remove_ledger_transaction_location.sql', import.meta.url), 'utf8'))
           db.exec('UPDATE schema_version SET version = 86')
@@ -888,6 +895,12 @@ describe('Instance Migration Phase 1A', () => {
         expect(checkDatabase(db, schemaVersion)).toBe(schemaVersion)
         applyMigrations(db)
         expect(checkDatabase(db)).toBe(SCHEMA_VERSION)
+        if (schemaVersion === 89) {
+          expect(db.prepare('SELECT start_day FROM ledger_budget_cycle_config').pluck().all()).toEqual([20])
+          const budget = createLedgerBudgetService(db, () => Date.parse('2026-12-22T00:00Z'))
+          expect(budget.read('2024-01-20')).toMatchObject({ source: 'cycle', budgetMinor: 120000 })
+          expect(budget.readCurrent()).toMatchObject({ cycle: { start: '2026-12-20', end: '2027-01-19' }, budgetMinor: 300000 })
+        }
         if (schemaVersion === 74) {
           const icons = createLedgerService(db, createLedgerRepository(db)).getSettings().accountIcons!
           expect(icons.availableIcons).toContain('custom_builtin_gold')
@@ -1722,11 +1735,11 @@ describe.runIf(process.platform === 'linux' && !!process.getuid?.())('Instance M
           .createSettings({ baseCurrency: 'CNY', timezone: 'Asia/Shanghai' }, 'restore-budget-settings')
       }
       projectsDb.prepare("INSERT INTO ledger_budget_amounts (cycle_start, kind, amount_minor) VALUES ('2026-12-01', 'default', 300000), ('2027-01-15', 'cycle', 0)").run()
-      projectsDb.prepare("INSERT INTO ledger_budget_cycle_rules (effective_on, start_day) VALUES ('2027-01-01', 15)").run()
+      projectsDb.prepare("INSERT INTO ledger_budget_cycle_config (ledger_id, start_day) VALUES (1, 15)").run()
       const budget = createLedgerBudgetService(projectsDb, () => Date.parse('2026-12-22T00:00Z'))
       const preview = budget.previewStartDay(15)
-      expect(budget.change({ kind: 'start-day', startDay: 15, effectiveOn: preview.effectiveOn }))
-        .toMatchObject({ cycle: { start: '2026-12-15', end: '2027-01-14' }, legacyPending: null, budgetMinor: 300000 })
+      expect(budget.change({ kind: 'start-day', startDay: 15, previewToken: preview.previewToken }))
+        .toMatchObject({ cycle: { start: '2026-12-15', end: '2027-01-14' }, overrideConflict: null, budgetMinor: 300000 })
       expect((await scanDataIntegrity({ db: projectsDb, ...source.source, signal })).issues
         .filter(issue => issue.code.startsWith('project-reference-'))).toEqual([])
     } finally { projectsDb.close() }
@@ -1783,10 +1796,10 @@ describe.runIf(process.platform === 'linux' && !!process.getuid?.())('Instance M
         expect(db.prepare('SELECT deleted_at FROM boards WHERE id=?').pluck().get(recycledBoard)).toBe(2)
         expect(db.prepare('SELECT cycle_start, kind, amount_minor FROM ledger_budget_amounts ORDER BY cycle_start').all())
           .toEqual([{ cycle_start: '2026-12-01', kind: 'default', amount_minor: 300000 }, { cycle_start: '2027-01-15', kind: 'cycle', amount_minor: 0 }])
-        expect(db.prepare('SELECT effective_on, start_day FROM ledger_budget_cycle_rules').all())
-          .toEqual([{ effective_on: '2026-12-15', start_day: 15 }])
+        expect(db.prepare('SELECT ledger_id, start_day FROM ledger_budget_cycle_config').all())
+          .toEqual([{ ledger_id: 1, start_day: 15 }])
         const restoredBudget = createLedgerBudgetService(db, () => Date.parse('2026-12-22T00:00Z'))
-        expect(restoredBudget.readCurrent()).toMatchObject({ cycle: { start: '2026-12-15', end: '2027-01-14' }, legacyPending: null, budgetMinor: 300000 })
+        expect(restoredBudget.readCurrent()).toMatchObject({ cycle: { start: '2026-12-15', end: '2027-01-14' }, overrideConflict: null, budgetMinor: 300000 })
         expect(restoredBudget.read('2027-01-15')).toMatchObject({ source: 'cycle', budgetMinor: 0 })
         expect(db.prepare('SELECT d.path, r.opened_at FROM note_recent_access r JOIN documents d ON d.id = r.document_id').all())
           .toEqual([{ path: 'inbox/sample', opened_at: 100 }])

@@ -21,21 +21,22 @@ const money = (value: number | null) => value === null ? t('ledger.budget.unset'
         <dd>{{ budget.budgetMinor !== null && budget.remainingMinor === null ? t('ledger.budget.overflow') : money(budget.remainingMinor) }}</dd>
       </div>
     </dl>
-    <template v-if="budget.budgetMinor !== null">
+    <div :class="{ 'budget-inapplicable': budget.budgetMinor === null }" :aria-hidden="budget.budgetMinor === null ? true : undefined">
       <progress :aria-label="t('ledger.budget.usage')" :value="budget.progress" max="100" />
       <div class="budget-meta">
         <span v-if="usage !== undefined">{{ t('ledger.budget.percent', { percent: usage }) }}</span>
         <span v-else>{{ t('ledger.budget.zero') }}</span>
         <span v-if="budget.daysRemaining !== null">{{ t('ledger.budget.days', { count: budget.daysRemaining }) }}</span>
       </div>
-      <p v-if="budget.dailyAllowanceMinor !== null" class="budget-daily">
+      <p class="budget-daily" :class="{ 'budget-inapplicable': budget.dailyAllowanceMinor === null }" :aria-hidden="budget.dailyAllowanceMinor === null ? true : undefined">
         <span>{{ t('ledger.budget.daily') }}</span><strong>{{ money(budget.dailyAllowanceMinor) }}</strong>
       </p>
-    </template>
+    </div>
   </div>
 </template>
 
 <style scoped>
+.budget-inapplicable { visibility: hidden; }
 .budget-summary { min-width: 0; font-variant-numeric: tabular-nums; }
 .budget-values { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0 0 9px; }
 .budget-values > div { min-width: 0; text-align: start; }
