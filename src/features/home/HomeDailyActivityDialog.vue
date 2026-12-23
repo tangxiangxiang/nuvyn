@@ -5,6 +5,7 @@ import { useRouter } from 'vue-router'
 import { NButton, NIcon, NModal } from 'naive-ui'
 import { Notebook, LayoutBoard, Book, CalendarEvent, ListCheck, Wallet, ChevronLeft, ChevronRight } from '@vicons/tabler'
 import { emptyHomeActivityCounts, homeActivityKinds, homeActivityTotal, type HomeActivityCounts, type HomeActivityDetail, type HomeActivityItem, type HomeActivityKind } from '../../../shared/homeActivity'
+import { formatSolarLunarDate } from '../../../shared/lunarCalendar'
 import { useAuth } from '../../composables/useAuth'
 import { useI18n } from '../../composables/useI18n'
 import { DiaryAccessContextKey } from '../../composables/diary/diaryAccessContext'
@@ -39,6 +40,7 @@ const dateObject = computed(() => props.date ? Temporal.PlainDate.from(props.dat
 const language = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
 const dateMonth = computed(() => dateObject.value?.toLocaleString(language.value, { year: 'numeric', month: 'long' }))
 const weekday = computed(() => dateObject.value?.toLocaleString(language.value, { weekday: 'long' }))
+const lunarDate = computed(() => props.date ? formatSolarLunarDate(props.date) : null)
 const sections = computed(() => homeActivityKinds.map(kind => ({ kind, items: result.value?.items.filter(item => item.kind === kind) ?? [] })).filter(section => section.items.length))
 type NoteItem = Extract<HomeActivityItem, { kind: 'note' }>
 function publicOnly(data: HomeActivityDetail): HomeActivityDetail {
@@ -151,6 +153,7 @@ async function openItem(item: HomeActivityItem) {
         <div class="recap-month">{{ dateMonth }}</div>
         <div class="recap-date"><strong>{{ dateObject?.day }}</strong></div>
         <div class="recap-weekday">{{ weekday }}</div>
+        <div v-if="lunarDate" class="recap-lunar" lang="zh-CN">{{ lunarDate }}</div>
         <div v-if="result" class="recap-total">{{ t(total === 1 ? 'home.activity_total_one' : 'home.activity_total', { count: total }) }}</div>
         <div v-for="kind in homeActivityKinds.filter(kind => counts[kind] > 0)" :key="kind" class="recap-category">
           <NIcon :component="icons[kind]" :size="16" /><span>{{ t(`home.activity_${kind}`) }}</span><strong>{{ counts[kind] }}</strong>
@@ -199,7 +202,7 @@ async function openItem(item: HomeActivityItem) {
 .activity-dialog-grid { display: grid; flex: 1 1 auto; --recap-module-max-height: 200px; grid-template-columns: minmax(152px, 23%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 24px; min-height: 0; }
 .activity-summary { min-width: 0; min-height: 0; padding-right: 18px; border-right: 1px solid var(--border); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
 .activity-summary::-webkit-scrollbar { display: none; }
-.recap-month, .recap-weekday { font-size: .82rem; color: var(--text-muted); }
+.recap-month, .recap-weekday, .recap-lunar { font-size: .82rem; color: var(--text-muted); }
 .recap-date { display: flex; align-items: center; margin: 3px 0; }
 .recap-date strong { font-size: 2.8rem; line-height: 1.12; letter-spacing: -.035em; color: var(--text-h); font-variant-numeric: tabular-nums; }
 .recap-total { font-size: .94rem; font-weight: 600; margin: 18px 0 12px; }

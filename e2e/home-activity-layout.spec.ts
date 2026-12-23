@@ -1,6 +1,7 @@
 import { Temporal } from '@js-temporal/polyfill'
 import type { Locator, Page } from '@playwright/test'
 import { emptyHomeActivityCounts, type HomeActivityItem } from '../shared/homeActivity'
+import { formatSolarLunarDate } from '../shared/lunarCalendar'
 import { expect, test } from './fixtures/auth'
 
 const zone = 'Asia/Shanghai'
@@ -130,6 +131,31 @@ async function verifyCardScroll(page: Page, dialog: Locator, card: Locator, chec
   expect(await page.evaluate(() => document.scrollingElement!.scrollTop)).toBe(homeBefore)
 }
 
+test('Activity lunar date follows empty days across a calendar year', async ({ page }) => {
+  const today = Temporal.Now.plainDateISO(zone)
+  const firstDay = today.with({ month: 1, day: 1 })
+  const selected = firstDay.toString()
+  await page.route('**/api/home/activity/year?**', route => route.fulfill({ json: { today: today.toString(), days: [] } }))
+  await page.route('**/api/home/activity/day?**', route => route.fulfill({ json: {
+    date: new URL(route.request().url()).searchParams.get('date'),
+    today: today.toString(), counts: emptyHomeActivityCounts(), items: [], cursor: null,
+  } }))
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await page.locator(`[data-activity-date="${selected}"]`).click()
+  const dialog = page.locator('.daily-activity-modal')
+  const lunar = dialog.locator('.recap-lunar')
+  await expect(lunar).toHaveText(formatSolarLunarDate(selected)!)
+  await expect(dialog.locator('.recap-total')).toHaveText('0 次活动')
+  await dialog.getByRole('button', { name: '上一日' }).click()
+  await expect(lunar).toHaveText(formatSolarLunarDate(firstDay.subtract({ days: 1 }).toString())!)
+  await dialog.getByRole('button', { name: '下一日' }).click()
+  await expect(lunar).toHaveText(formatSolarLunarDate(selected)!)
+  for (const [width, height] of sizes) {
+    await page.setViewportSize({ width, height })
+    await checkLayout(dialog)
+  }
+})
+
 for (const theme of ['light', 'dark']) test('Activity stays contained as days, pages and viewport change in ' + theme, async ({ page, request, baseURL }) => {
   const access = await request.post('/api/diary/access/initialize', { headers: { Origin: baseURL! } })
   expect(access.ok(), await access.text()).toBe(true)
@@ -158,6 +184,7 @@ for (const theme of ['light', 'dark']) test('Activity stays contained as days, p
   const dialog = page.locator('.daily-activity-modal')
   const details = dialog.locator('.recap-details')
   const summary = dialog.locator('.activity-summary')
+  await expect(summary.locator('.recap-lunar')).toHaveText(formatSolarLunarDate(today.toString())!)
   await expect(summary.locator('.recap-category')).toHaveCount(6)
   await expect(details.locator('.recap-section')).toHaveCount(6)
   await checkLayout(dialog)
@@ -198,6 +225,7 @@ for (const theme of ['light', 'dark']) test('Activity stays contained as days, p
     await dialog.getByRole('button', { name: direction }).click()
     await expect(dialog.locator('.recap-total')).toHaveText(count + ' 次活动')
     const record = dates.find(item => item.items.length === count)!
+    await expect(summary.locator('.recap-lunar')).toHaveText(formatSolarLunarDate(record.date)!)
     await expect(details.locator('.ledger-recent-amount')).toHaveCount(record.items.slice(0, 50).filter(item => item.kind === 'ledger').length)
     await checkLayout(dialog)
     expect(await details.evaluate(el => el.scrollTop)).toBe(0)

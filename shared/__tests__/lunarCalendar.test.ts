@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Temporal } from '@js-temporal/polyfill'
-import { lunarOccurrenceInYear, lunarToSolar, nextLunarOccurrence, solarToLunar, solarToLunarDetails, solarToLunarTimePillars, type ChineseEventDateRule } from '../lunarCalendar'
+import { formatSolarLunarDate, lunarOccurrenceInYear, lunarToSolar, nextLunarOccurrence, solarToLunar, solarToLunarDetails, solarToLunarTimePillars, type ChineseEventDateRule } from '../lunarCalendar'
 
 const mayNineteenth: ChineseEventDateRule = {
   calendar: 'chinese',
@@ -12,6 +12,29 @@ const mayNineteenth: ChineseEventDateRule = {
 }
 
 describe('shared Chinese lunar calendar conversion', () => {
+  it.each([
+    ['2026-07-03', '农历五月十九'],
+    ['2027-02-05', '农历腊月廿九 · 除夕'],
+    ['2027-02-06', '农历正月初一 · 春节'],
+    ['2026-03-03', '农历正月十五 · 元宵节'],
+    ['2026-06-19', '农历五月初五 · 端午节'],
+    ['2026-09-25', '农历八月十五 · 中秋节'],
+    ['2026-10-18', '农历九月初九 · 重阳节'],
+    ['2023-03-22', '农历闰二月初一'],
+    ['2023-04-19', '农历闰二月廿九'],
+    ['2026-12-31', '农历冬月廿三'],
+    ['2027-01-01', '农历冬月廿四'],
+    ['2026-11-08', '农历九月三十'],
+  ])('formats %s using the shared lunar calendar', (date, expected) => {
+    expect(formatSolarLunarDate(date)).toBe(expected)
+  })
+
+  it('omits unsupported lunar dates instead of guessing', () => {
+    expect(formatSolarLunarDate('1900-12-31')).toBeNull()
+    expect(formatSolarLunarDate('2101-01-01')).toBeNull()
+    expect(formatSolarLunarDate('2026-02-30')).toBeNull()
+  })
+
   it('matches Hong Kong Observatory 2026 and 2027 correspondence-table dates', () => {
     expect(solarToLunar('2026-07-03')).toEqual({ year: 2026, month: 5, day: 19, isLeapMonth: false })
     expect(lunarToSolar({ year: 2026, month: 5, day: 19, isLeapMonth: false })).toBe('2026-07-03')

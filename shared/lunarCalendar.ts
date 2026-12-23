@@ -71,6 +71,16 @@ export function solarToLunar(date: string): LunarDate | null {
   return convertSolarDate(date)?.lunarDate ?? null
 }
 
+// Reuse the existing calendar data, including its traditional lunar festivals.
+export function formatSolarLunarDate(date: string): string | null {
+  const converted = convertSolarDate(date)
+  if (!converted) return null
+  const { lunar, lunarDate } = converted
+  const month = `${lunarDate.isLeapMonth ? '闰' : ''}${lunarMonthLabel(lunarDate.month)}`
+  const label = `农历${month}${lunarDayLabel(lunarDate.day)}`
+  return [label, ...lunar.getFestivals()].join(' · ')
+}
+
 export function solarToLunarDetails(date: string): LunarCalendarDetails | null {
   const converted = convertSolarDate(date)
   if (!converted) return null
