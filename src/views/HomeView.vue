@@ -230,7 +230,7 @@ function openUpcoming(item: HomeUpcomingItem): void {
       <section class="home-panel" aria-labelledby="home-upcoming-title">
         <header class="home-panel-heading">
           <h2 id="home-upcoming-title">
-            {{ t('home.upcoming') }}<small v-if="locale === 'zh'" aria-hidden="true">UPCOMING</small>
+            {{ t('home.upcoming') }}
           </h2>
           <NTooltip v-if="diaryUnlocked && upcomingHasMore">
             <template #trigger>
@@ -273,7 +273,7 @@ function openUpcoming(item: HomeUpcomingItem): void {
       <section class="home-panel" aria-labelledby="home-recent-title">
         <header class="home-panel-heading">
           <h2 id="home-recent-title">
-            {{ t('home.recent') }}<small v-if="locale === 'zh'" aria-hidden="true">RECENT</small>
+            {{ t('home.recent') }}
           </h2>
         </header>
         <ul v-if="recent.length" class="home-overview-list">

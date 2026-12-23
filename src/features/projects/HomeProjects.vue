@@ -11,7 +11,7 @@ import { useI18n } from '../../composables/useI18n'
 import { projectsApi } from './api'
 import ProjectCapsule from './ProjectCapsule.vue'
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 const auth = useAuth()
 const diary = inject(DiaryAccessContextKey)
 const unlocked = computed(() => diary?.session.isUnlocked.value === true)
@@ -201,7 +201,7 @@ onBeforeUnmount(() => {
   <section ref="section" class="home-projects" :class="{ 'home-panel': pinned.length > 0 }" aria-labelledby="home-projects-title">
     <header class="home-panel-heading">
       <h2 id="home-projects-title">
-        {{ t('projects.title') }}<small v-if="locale === 'zh'" aria-hidden="true">PROJECTS</small>
+        {{ t('projects.title') }}
       </h2>
       <div class="home-project-actions">
         <RouterLink :to="{ name: 'projects', query: { create: '1' } }" custom v-slot="{ href, navigate }">
@@ -240,7 +240,7 @@ onBeforeUnmount(() => {
     @update:show="requestListClose" @after-leave="finishListClose" @after-enter="restoreListPosition">
     <div class="project-list-dialog">
       <header class="project-list-heading">
-        <h2>{{ t('projects.title') }}<small v-if="locale === 'zh'" aria-hidden="true">PROJECTS</small></h2>
+        <h2>{{ t('projects.title') }}</h2>
         <div class="project-list-actions">
           <NTooltip><template #trigger>
             <NButton quaternary circle :aria-label="t('projects.create')" @click="createOpen = true"><NIcon :component="Plus" :size="18" /></NButton>
@@ -308,8 +308,7 @@ onBeforeUnmount(() => {
 }
 .project-list-dialog { display: flex; flex-direction: column; gap: 12px; padding: 16px 20px; min-height: 0; }
 .project-list-heading { display: flex; align-items: center; justify-content: space-between; }
-.project-list-heading h2 { display: flex; align-items: baseline; gap: 8px; font-size: .95rem; font-weight: 680; letter-spacing: -.01em; margin: 0; color: var(--text-h); }
-.project-list-heading small { font-size: .67rem; color: var(--text-muted); font-weight: 600; letter-spacing: .09em; }
+.project-list-heading h2 { font-size: .95rem; font-weight: 680; letter-spacing: -.01em; margin: 0; color: var(--text-h); }
 .project-list-actions { display: flex; gap: 4px; color: var(--text-muted); }
 .project-list-scroll { min-height: 0; overflow-y: auto; overflow-x: clip; scrollbar-width: none; overscroll-behavior: contain; padding: 1px 1px 4px; }
 .project-list-scroll::-webkit-scrollbar { display: none; }

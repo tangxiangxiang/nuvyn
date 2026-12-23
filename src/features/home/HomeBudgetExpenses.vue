@@ -157,7 +157,7 @@ onBeforeUnmount(() => {
   <div class="home-overview">
     <section class="home-panel budget-panel" aria-labelledby="home-budget-title">
       <header class="home-panel-heading">
-        <h2 id="home-budget-title">{{ t('ledger.budget.title') }}<small v-if="locale === 'zh'" aria-hidden="true">BUDGET</small></h2>
+        <h2 id="home-budget-title">{{ t('ledger.budget.title') }}</h2>
         <div class="budget-actions">
           <span v-if="budget">{{ budget.cycle.start.replaceAll('-', '.') }} — {{ budget.cycle.end.replaceAll('-', '.') }}</span>
           <NTooltip>
@@ -178,7 +178,7 @@ onBeforeUnmount(() => {
     </section>
     <section class="home-panel expenses-panel" aria-labelledby="home-expenses-title">
       <header class="home-panel-heading">
-        <h2 id="home-expenses-title">{{ t('home.expenses') }}<small v-if="locale === 'zh'" aria-hidden="true">EXPENSES</small></h2>
+        <h2 id="home-expenses-title">{{ t('home.expenses') }}</h2>
         <NTooltip v-if="budget">
           <template #trigger>
             <NButton text size="small" :aria-label="t('home.expenses_details')" @click="openDetails()">

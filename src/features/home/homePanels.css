@@ -52,14 +52,6 @@ main.container.full-width:has(> .home-page) {
   letter-spacing: -.01em;
 }
 
-.home-page .home-panel-heading h2 small {
-  margin-inline-start: .65em;
-  color: var(--text-muted);
-  font-size: .67rem;
-  font-weight: 600;
-  letter-spacing: .09em;
-}
-
 .home-page .home-overview {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

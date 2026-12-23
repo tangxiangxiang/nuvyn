@@ -1012,7 +1012,7 @@ test('Home shows activity and recent visits, opens sources, and hides protected 
     await expect(lockedModal.locator('.recap-total')).toHaveText('1 次活动')
     await expect(lockedModal.locator('.recap-section')).toHaveCount(1)
     await expect(lockedModal.locator('.recap-section h3')).toHaveText('账本')
-    await expect(lockedModal.locator('.activity-modal-title')).toContainText('ACTIVITY')
+    await expect(lockedModal.locator('.activity-modal-title')).toHaveText('活动回顾')
     const activityRow = lockedModal.locator('.ledger-recent-row')
     await expect(activityRow.locator('.ledger-recent-amount')).toHaveText('-¥32.5')
     await expect(activityRow.locator('.ledger-recent-info small')).toHaveText(/^12:00 · .+ · .+$/)

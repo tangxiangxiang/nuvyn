@@ -1,4 +1,5 @@
 import { Temporal } from '@js-temporal/polyfill'
+import { writeFile } from 'node:fs/promises'
 import type { Page } from '@playwright/test'
 import type { HomeUpcomingItem } from '../shared/homeActivity'
 import type { LedgerBudgetExpenseOverview } from '../shared/ledgerBudget'
@@ -133,13 +134,11 @@ for (const locale of ['zh-CN', 'en-US']) {
         await expect(project).toHaveCSS('min-height', '66px')
         await expect(project).toHaveCSS('border-radius', '20px')
         await expect(project.locator('.home-project-icon svg').first()).toHaveCSS('width', '14px')
-        if (chinese) {
-          const projectLabel = page.locator('#home-projects-title small')
-          const activityLabel = page.locator('#home-activity-title small')
-          await expect(projectLabel).toHaveCSS('display', 'inline')
-          expect(await projectLabel.evaluate(el => getComputedStyle(el).fontSize))
-            .toBe(await activityLabel.evaluate(el => getComputedStyle(el).fontSize))
-        }
+        const headings = page.locator('.home-page .home-panel-heading h2')
+        await expect(headings).toHaveText(chinese
+          ? ['项目', '年度活动', '即将发生', '最近访问', '预算', '支出构成']
+          : ['Projects', 'Activity', 'Upcoming', 'Recent', 'Budget', 'Expenses'])
+        await expect(headings.locator('small')).toHaveCount(0)
         for (const [left, right] of [[g.upcoming, g.recent], [g.budget, g.expenses]] as const) {
           expect(left.width).toBeCloseTo(right.width)
           expect(left.height).toBeCloseTo(right.height)
@@ -218,3 +217,65 @@ test('Home scrolls the document only below its real content height', async ({ pa
   await expect.poll(async () => (await actual()).position).toBe(overflow)
   await expect(page.locator('html')).toHaveCSS('scrollbar-width', 'none')
 })
+
+for (const locale of ['zh-CN', 'en-US']) {
+  test.describe(locale + ' panel titles', () => {
+    test.use({ locale, colorScheme: 'light' })
+    test('Home uses single-language headings without moving panel actions', async ({ page, fixtures: _fixtures }, testInfo) => {
+      const chinese = locale === 'zh-CN'
+      await page.setViewportSize({ width: 1440, height: 1080 })
+      await page.goto('/')
+      await page.locator('#home-upcoming-list li').first().waitFor()
+      await page.locator('.composition-scroll li').first().waitFor()
+      await page.locator('.home-project-cards a').first().waitFor()
+      await page.locator('[aria-labelledby="home-recent-title"] li').first().waitFor()
+      const titles = page.locator('.home-page .home-panel-heading h2')
+      const expected = chinese ? ['项目', '年度活动', '即将发生', '最近访问', '预算', '支出构成'] : ['Projects', 'Activity', 'Upcoming', 'Recent', 'Budget', 'Expenses']
+      await expect(titles).toHaveText(expected)
+      await expect(titles.locator('small')).toHaveCount(0)
+      for (const theme of ['light', 'dark']) {
+        const root = page.locator('html')
+        if (await root.getAttribute('data-theme') !== theme) await page.locator('.theme-toggle').click()
+        await expect(root).toHaveAttribute('data-theme', theme)
+        const geometry = await page.locator('.home-page').evaluate(home => {
+          const rect = (el: Element) => {
+            const { x, y, width, height } = el.getBoundingClientRect()
+            return { x, y, width, height }
+          }
+          const headers = [...home.querySelectorAll('.home-panel-heading')]
+          return {
+            panels: headers.map(header => rect(header.parentElement!)),
+            headers: headers.map(rect),
+            actions: headers.map(header => [...header.querySelectorAll('button, a')].map(rect)),
+            titleStyles: headers.map(header => {
+              const title = header.querySelector('h2')!
+              const css = getComputedStyle(title)
+              const { x, y, height } = rect(title)
+              return { x, y, height, fontSize: css.fontSize, fontWeight: css.fontWeight, color: css.color }
+            }),
+            pageOverflow: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+            horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          }
+        })
+        await writeFile(testInfo.outputPath('title-geometry-' + theme + '.json'), JSON.stringify(geometry, null, 2))
+        await page.screenshot({ path: testInfo.outputPath('titles-' + locale + '-' + theme + '.png'), animations: 'disabled' })
+        expect(geometry.horizontalOverflow).toBe(0)
+        expect(geometry.pageOverflow).toBe(0)
+      }
+      await page.getByRole('link', { name: chinese ? '全部项目' : 'All projects', exact: true }).click()
+      const list = page.getByRole('dialog', { name: chinese ? '全部项目' : 'All projects', exact: true })
+      await expect(list).toBeVisible()
+      await expect(list.locator('.project-list-heading h2')).toHaveText(expected[0]!)
+      await expect(list.locator('.project-list-heading small')).toHaveCount(0)
+      await page.screenshot({ path: testInfo.outputPath('project-list-' + locale + '.png'), animations: 'disabled' })
+      await list.getByRole('button', { name: chinese ? '关闭全部项目' : 'Close all projects' }).click()
+      await expect(list).toBeHidden()
+      await page.locator('.activity-cell').first().click()
+      const recap = page.getByRole('dialog', { name: chinese ? '活动回顾' : 'Activity', exact: true })
+      await expect(recap).toBeVisible()
+      await expect(recap.locator('.activity-modal-title')).toHaveText(chinese ? '活动回顾' : 'Activity')
+      await expect(recap.locator('.activity-modal-title small')).toHaveCount(0)
+      await page.screenshot({ path: testInfo.outputPath('activity-recap-' + locale + '.png'), animations: 'disabled' })
+    })
+  })
+}

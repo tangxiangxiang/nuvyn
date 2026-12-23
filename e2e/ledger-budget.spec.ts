@@ -209,7 +209,7 @@ test('Home opens existing budget settings, saves and refreshes both panels witho
     expense = await created.json()
     await page.goto('/', { waitUntil: 'domcontentloaded' })
     const home = page.getByRole('region', { name: '预算', exact: true })
-    await expect(home.getByRole('heading', { name: '预算', exact: true })).toContainText('BUDGET')
+    await expect(home.getByRole('heading', { name: '预算', exact: true })).toHaveText('预算')
     await expect(home).toContainText(range(budget.cycle))
     await expect(home.locator('.home-budget-details dl > div').first()).toContainText(/[¥￥]3,000/)
     const projects = page.getByRole('region', { name: '项目', exact: true })

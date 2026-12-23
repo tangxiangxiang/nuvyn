@@ -171,7 +171,7 @@ function activate(date: string) {
 <template>
   <section ref="panel" class="home-panel activity-panel" aria-labelledby="home-activity-title" :aria-busy="loading">
     <header class="home-panel-heading">
-      <h2 id="home-activity-title">{{ t('home.activity') }}<small v-if="locale === 'zh'" aria-hidden="true">ACTIVITY</small></h2>
+      <h2 id="home-activity-title">{{ t('home.activity') }}</h2>
       <div class="activity-years">
         <NButton text size="small" :disabled="year <= 1" :aria-label="t('home.activity_previous_year')" @click="changeYear(year - 1)">
           <NIcon :component="ChevronLeft" :size="15" aria-hidden="true" />

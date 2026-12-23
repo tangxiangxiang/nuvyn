@@ -151,7 +151,7 @@ async function openItem(item: HomeActivityItem) {
 <template>
   <NModal :show="!!date" preset="card" class="daily-activity-modal" :style="{ width: 'min(860px, calc(100vw - 32px))', height: '600px', maxHeight: 'calc(100dvh - 48px)' }"
     :aria-label="t('home.activity_recap')" :bordered="false" @update:show="value => { if (!value) emit('close') }">
-    <template #header><span class="activity-modal-title">{{ t('home.activity_recap') }} <small v-if="locale === 'zh'">ACTIVITY</small></span></template>
+    <template #header><span class="activity-modal-title">{{ t('home.activity_recap') }}</span></template>
     <template #header-extra>
       <div class="day-nav">
         <NButton text size="small" :disabled="date === '0001-01-01'" :aria-label="t('home.activity_previous_day')" @click="changeDay(-1)"><NIcon :component="ChevronLeft" :size="17" /></NButton>
@@ -207,8 +207,7 @@ async function openItem(item: HomeActivityItem) {
 /* NModal renders its Card in a teleport without the caller’s scope attribute. */
 :global(.daily-activity-modal > .n-card-header) { flex: none; }
 :global(.daily-activity-modal > .n-card-content) { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
-.activity-modal-title { display: flex; align-items: baseline; gap: 9px; font-size: 1rem; }
-.activity-modal-title small { color: var(--text-muted); font-size: .66rem; letter-spacing: .09em; }
+.activity-modal-title { display: flex; font-size: 1rem; }
 .day-nav { display: flex; gap: 8px; }
 .activity-dialog-grid { display: grid; flex: 1 1 auto; --recap-module-max-height: 200px; grid-template-columns: minmax(152px, 23%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 24px; min-height: 0; }
 .activity-summary { min-width: 0; min-height: 0; padding-right: 18px; border-right: 1px solid var(--border); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
