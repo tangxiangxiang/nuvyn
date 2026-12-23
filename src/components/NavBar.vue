@@ -132,6 +132,7 @@ const isBoard = computed(() => effectiveWorkspaceKind.value === 'board')
 const isImmersive = computed(() => props.chromeStyle === 'immersive')
 const showSearchButton = computed(() => (
   isWorkspace.value
+  && !isHome.value
   && !isImmersive.value
   && !isLedger.value
 ))
@@ -1142,6 +1143,7 @@ onBeforeUnmount(() => {
         >
           <NIcon class="nav-search-icon" aria-hidden="true"><Search /></NIcon>
         </NButton>
+        <div v-if="route?.name === 'home' && !phoneWorkspace" id="home-cat-nav-controls" />
         <NButton
           v-if="isLedger"
           class="diary-view-toggle ledger-finance-calendar-toggle"

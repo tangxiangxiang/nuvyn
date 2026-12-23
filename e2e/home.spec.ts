@@ -74,16 +74,21 @@ test('Home hides the document scrollbar without disabling scroll or affecting ot
   await expect(root).toHaveCSS('scrollbar-width', otherRouteWidth)
 })
 
-test('Home cat disclosure aligns with panel actions in both themes', async ({ page }, testInfo) => {
+test('Home cat disclosure replaces navbar search and keeps chrome aligned', async ({ page }, testInfo) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/')
   const root = page.locator('html')
   const header = page.locator('.home-page-heading')
   const stage = header.locator('.home-cat')
-  const controls = header.getByRole('group', { name: '小黑猫互动' })
+  const navbar = page.locator('.navbar')
+  const controls = navbar.getByRole('group', { name: '小黑猫互动' })
+  const themeButton = navbar.locator('.theme-toggle')
+  const accountButton = navbar.locator('.ab-btn-account')
   const paw = controls.getByRole('button', { name: '互动选项' })
-  const actions = controls.locator('.cat-actions')
+  const actions = page.locator('.cat-actions')
 
+  await expect(navbar.locator('.nav-search')).toHaveCount(0)
+  await expect(header.locator('.cat-controls')).toHaveCount(0)
   await expect(paw).toHaveAttribute('aria-expanded', 'false')
   await expect(controls.getByRole('button')).toHaveCount(1)
   await expect(actions).toBeHidden()
@@ -93,14 +98,16 @@ test('Home cat disclosure aligns with panel actions in both themes', async ({ pa
     await expect(root).toHaveAttribute('data-theme', theme)
     for (const width of [1280, 1440, 1920, 2560]) {
       await page.setViewportSize({ width, height: 900 })
-      const original = await Promise.all([paw.boundingBox(), header.boundingBox(), stage.boundingBox()])
-      expect((await controls.boundingBox())!.width).toBe(136)
-      const panelHeading = (await page.locator('.expenses-panel .home-panel-heading').boundingBox())!
-      expect(original[0]!.x + original[0]!.width).toBeCloseTo(panelHeading.x + panelHeading.width, 1)
+      const boxes = () => Promise.all([paw.boundingBox(), themeButton.boundingBox(), accountButton.boundingBox(), header.boundingBox(), stage.boundingBox()])
+      const original = await boxes()
+      expect((await controls.boundingBox())!.width).toBe(28)
+      expect(original[1]!.x - original[0]!.x).toBe(34)
+      expect(original[0]!.y).toBe(original[1]!.y)
       await paw.click()
       await expect(paw).toHaveAttribute('aria-expanded', 'true')
-      await expect(controls.getByRole('button')).toHaveCount(4)
-      const metrics = await controls.getByRole('button').evaluateAll(buttons => buttons.map(button => {
+      await expect(controls.getByRole('button')).toHaveCount(1)
+      await expect(actions.getByRole('button')).toHaveCount(3)
+      const metrics = await actions.getByRole('button').evaluateAll(buttons => buttons.map(button => {
         const svg = button.querySelector('svg')!
         const shape = svg.querySelector('[stroke-width]')!
         const box = svg.getBoundingClientRect()
@@ -110,29 +117,33 @@ test('Home cat disclosure aligns with panel actions in both themes', async ({ pa
           renderedStroke: Number(getComputedStyle(shape).strokeWidth.replace('px', '')) * box.width / 24,
           fill: shape.getAttribute('fill'),
           x: button.getBoundingClientRect().x,
+          y: button.getBoundingClientRect().y,
           hitWidth: button.getBoundingClientRect().width,
         }
       }))
-      expect(metrics.map(metric => metric.label)).toEqual(['抚摸', '喂食', '逗猫棒', '互动选项'])
-      expect(metrics.map(metric => metric.x)).toEqual(metrics.map(metric => metric.x).sort((a, b) => a - b))
-      expect(metrics.slice(1).map((metric, index) => metric.x - metrics[index]!.x)).toEqual([36, 36, 36])
+      expect(metrics.map(metric => metric.label)).toEqual(['抚摸', '喂食', '逗猫棒'])
+      expect(new Set(metrics.map(metric => metric.x)).size).toBe(1)
+      expect(metrics.map(metric => metric.y)).toEqual(metrics.map(metric => metric.y).sort((a, b) => a - b))
+      expect(metrics[0]!.y).toBeGreaterThanOrEqual(original[0]!.y + original[0]!.height)
+      expect((await controls.boundingBox())!.width).toBe(28)
+      expect(new Set(metrics.map(metric => metric.hitWidth)).size).toBe(1)
       for (const metric of metrics) {
-        expect(metric).toMatchObject({ iconWidth: 18, iconHeight: 18, renderedStroke: 1.5, fill: 'none', hitWidth: 28 })
+        expect(metric).toMatchObject({ iconWidth: 18, iconHeight: 18, renderedStroke: 1.5, fill: 'none' })
       }
-      expect(await Promise.all([paw.boundingBox(), header.boundingBox(), stage.boundingBox()])).toEqual(original)
+      expect(await boxes()).toEqual(original)
       if (width === 1440) {
         await page.locator('#home-upcoming-title').hover()
-        await expect(page.locator('.n-tooltip').filter({ hasText: '互动选项' })).toBeHidden()
         await expect(paw).toHaveCSS('outline-style', 'none')
+        await expect(paw).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
         await page.screenshot({ path: testInfo.outputPath(`home-${theme}-cat-expanded.png`), fullPage: true })
       }
       await paw.click()
       await expect(actions).toBeHidden()
-      expect(await Promise.all([paw.boundingBox(), header.boundingBox(), stage.boundingBox()])).toEqual(original)
+      expect(await boxes()).toEqual(original)
       if (width === 1440) {
         await page.locator('#home-upcoming-title').hover()
-        await expect(page.locator('.n-tooltip').filter({ hasText: '互动选项' })).toBeHidden()
         await expect(paw).toHaveCSS('outline-style', 'none')
+        await expect(paw).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
         await page.screenshot({ path: testInfo.outputPath(`home-${theme}-cat-collapsed.png`), fullPage: true })
       }
     }
@@ -145,7 +156,7 @@ test('Home cat disclosure supports keyboard dismissal and resets on navigation',
   const stage = page.locator('.home-cat')
   const controls = page.getByRole('group', { name: '小黑猫互动' })
   const paw = controls.getByRole('button', { name: '互动选项' })
-  const actions = controls.locator('.cat-actions')
+  const actions = page.locator('.cat-actions')
   const pet = actions.getByRole('button', { name: '抚摸' })
   await expect(paw).toHaveAttribute('aria-expanded', 'false')
 
@@ -167,10 +178,37 @@ test('Home cat disclosure supports keyboard dismissal and resets on navigation',
   await paw.click()
   await selectWorkspace(page, 'ledger')
   await expect(stage).toHaveCount(0)
+  await expect(controls).toHaveCount(0)
   await page.getByRole('button', { name: 'Nuvyn 首页', exact: true }).click()
   await expect(stage).toBeVisible()
   await expect(paw).toHaveAttribute('aria-expanded', 'false')
   await expect(controls.getByRole('button')).toHaveCount(1)
+})
+
+test('Home search shortcut is unavailable while Board retains search', async ({ page }) => {
+  await page.goto('/')
+  const navbar = page.locator('.navbar')
+  const search = navbar.locator('.nav-search')
+  const palette = page.getByRole('dialog', { name: /全局搜索|Global search/ })
+  const request = () => page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'p', ctrlKey: true, bubbles: true, cancelable: true,
+  })))
+  await expect(navbar.locator('#home-cat-nav-controls .cat-controls')).toBeVisible()
+  await expect(search).toHaveCount(0)
+  expect(await request()).toBe(true)
+  await expect(palette).toBeHidden()
+  await page.goto('/projects')
+  await expect(search).toHaveCount(0)
+  await expect(navbar.locator('#home-cat-nav-controls')).toHaveCount(0)
+  expect(await request()).toBe(true)
+  await expect(palette).toBeHidden()
+  await page.goto('/board')
+  await expect(search).toBeVisible()
+  await search.focus()
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+p' : 'Control+p')
+  await expect(palette).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(palette).toBeHidden()
 })
 
 test('Home cat moves independently of yarn and stops safely on resize or reduced motion', async ({ page }) => {
@@ -209,8 +247,8 @@ test('Home cat moves independently of yarn and stops safely on resize or reduced
   await page.setViewportSize({ width: 760, height: 850 })
   const inBounds = () => stage.evaluate(el => {
     const track = el.getBoundingClientRect()
-    const date = el.nextElementSibling!.getBoundingClientRect()
-    return track.right <= date.left && [...el.children].every(child => {
+    const header = el.parentElement!.getBoundingClientRect()
+    return track.right <= header.right && [...el.children].every(child => {
       const b = child.getBoundingClientRect()
       return b.left >= track.left - .5 && b.right <= track.right + .5
     })
@@ -237,9 +275,10 @@ test('Cat interactions interrupt each other without queued actions or escaped pr
   await page.goto('/')
   const scene = page.locator('.home-cat')
   const controls = page.getByRole('group', { name: '小黑猫互动' })
-  const hand = controls.getByRole('button', { name: '抚摸' })
-  const fish = controls.getByRole('button', { name: '喂食' })
-  const wand = controls.getByRole('button', { name: '逗猫棒' })
+  const actions = page.locator('.cat-actions')
+  const hand = actions.getByRole('button', { name: '抚摸' })
+  const fish = actions.getByRole('button', { name: '喂食' })
+  const wand = actions.getByRole('button', { name: '逗猫棒' })
   const cat = scene.locator('.cat-track')
   const prop = scene.locator('.cat-prop-track')
   await expect(scene).toHaveAttribute('data-pose', 'idle')
@@ -301,13 +340,14 @@ test('Home cat keeps only the last interaction and cancels it on resize or hide'
   await page.goto('/')
   const scene = page.locator('.home-cat')
   const controls = page.locator('.cat-controls')
-  const active = controls.locator('button[data-active="true"]')
+  const actions = page.locator('.cat-actions')
+  const active = actions.locator('button[data-active="true"]')
   await expect(scene).toHaveAttribute('data-pose', 'idle')
 
   await controls.getByRole('button', { name: '互动选项' }).click()
   // Retire several actions in the same task, before any abort continuations can run.
-  await controls.evaluate(el => {
-    const buttons = el.querySelectorAll('.cat-actions button')
+  await actions.evaluate(el => {
+    const buttons = el.querySelectorAll('button')
     for (let i = 0; i < 8; i++) buttons.forEach(button => button.click())
   })
   await expect(active).toHaveAttribute('aria-label', '逗猫棒')
@@ -323,7 +363,7 @@ test('Home cat keeps only the last interaction and cancels it on resize or hide'
   await expect(active).toHaveCount(0)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(scene).toHaveAttribute('data-pose', 'static')
-  await controls.getByRole('button', { name: '喂食' }).click()
+  await actions.getByRole('button', { name: '喂食' }).click()
   await expect(scene).toHaveAttribute('data-prop', 'fish')
   expect(await scene.evaluate(el => {
     const lane = el.getBoundingClientRect()
@@ -430,7 +470,7 @@ for (const [kind, seed] of [['chase', .45], ['roll', .7], ['carry', .96]] as con
       const actor = el.querySelector('.cat-track')!.getBoundingClientRect()
       const [x, y] = getComputedStyle(el).getPropertyValue('--cat-pivot').split(' ').map(parseFloat)
       const expected = el.getAttribute('data-facing') === 'right' ? actor.left + x! : actor.right - x!
-      el.nextElementSibling!.querySelector<HTMLButtonElement>('.cat-actions button')!.click()
+      document.querySelector<HTMLButtonElement>('#home-cat-actions button')!.click()
       const ball = el.querySelector('.cat-ball')!.getBoundingClientRect()
       return {
         dx: Math.abs(ball.left + ball.width / 2 - expected),
@@ -703,6 +743,7 @@ test('Phone Home visits and live resizing use Diary without starting Home reques
   await expect(page).toHaveURL('/diary')
   await expect(page.getByRole('button', { name: 'Nuvyn 首页' })).toHaveCount(0)
   await expect(page.locator('.home-page')).toHaveCount(0)
+  await expect(page.locator('#home-cat-nav-controls')).toHaveCount(0)
   await page.goto('/projects?create=1')
   await expect(page).toHaveURL('/diary')
   await page.reload()
@@ -731,13 +772,16 @@ test('Phone Home visits and live resizing use Diary without starting Home reques
   await page.setViewportSize({ width: 760, height: 850 })
   await page.getByRole('button', { name: 'Nuvyn 首页' }).click()
   await expect(page.locator('.home-cat')).toBeVisible()
+  await expect(page.locator('#home-cat-nav-controls .cat-controls')).toBeVisible()
   await page.setViewportSize({ width: 430, height: 850 })
   await expect(page).toHaveURL('/diary')
   await expect(page.locator('.home-cat')).toHaveCount(0)
+  await expect(page.locator('#home-cat-nav-controls')).toHaveCount(0)
   await page.setViewportSize({ width: 1440, height: 900 })
   await expect(page).toHaveURL('/diary')
   await page.getByRole('button', { name: 'Nuvyn 首页' }).click()
   await expect(page.locator('.home-cat')).toBeVisible()
+  await expect(page.locator('#home-cat-nav-controls .cat-controls')).toBeVisible()
 })
 
 test('Home shows activity and recent visits, opens sources, and hides protected rows on lock', async ({ page, request, baseURL }) => {

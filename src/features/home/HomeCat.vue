@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { onClickOutside, onKeyStroke } from '@vueuse/core'
-import { NButton, NIcon, NTooltip } from 'naive-ui'
+import { onKeyStroke } from '@vueuse/core'
+import { NButton, NIcon, NPopover } from 'naive-ui'
 import { Fish, HandMove, Paw, Wand } from '@vicons/tabler'
 import { useI18n } from '../../composables/useI18n'
 import yarnUrl from './cat-assets/yarn.webp'
@@ -23,20 +23,27 @@ const expanded = ref(false)
 
 async function toggleControls(event: MouseEvent) {
   expanded.value = !expanded.value
-  // The disclosure sits at the right; keyboard opening starts at the first action.
   if (expanded.value && event.detail === 0) {
     await nextTick()
-    if (expanded.value) actionButtons.value?.querySelector('button')?.focus()
+    if (expanded.value) actionButtons.value?.querySelector('button')?.focus({ preventScroll: true })
   }
 }
 
-onClickOutside(controls, () => { expanded.value = false })
+function closeControls(restoreFocus = false) {
+  if (restoreFocus) controls.value?.querySelector<HTMLButtonElement>('button[aria-expanded]')?.focus({ preventScroll: true })
+  expanded.value = false
+}
+
+function onPopoverOutside(event: MouseEvent) {
+  // The manual popover reports its trigger as outside too; let the trigger
+  // toggle exactly once instead of closing and reopening on the same click.
+  if (event.target instanceof Node && controls.value?.contains(event.target)) return
+  closeControls()
+}
+
 onKeyStroke('Escape', () => {
   if (!expanded.value) return
-  if (controls.value?.contains(document.activeElement)) {
-    controls.value.querySelector<HTMLButtonElement>('button[aria-expanded]')?.focus()
-  }
-  expanded.value = false
+  closeControls(controls.value?.contains(document.activeElement) || actionButtons.value?.contains(document.activeElement))
 })
 
 let life: AbortController | undefined
@@ -154,61 +161,49 @@ onBeforeUnmount(() => {
         </svg>
       </div>
     </div>
+  </div>
+  <Teleport defer to="#home-cat-nav-controls">
     <div ref="controls" class="cat-controls" role="group" :aria-label="t('home.cat_controls')">
-      <div v-show="expanded" id="home-cat-actions" ref="actionButtons" class="cat-actions">
-        <template v-if="expanded">
-          <NTooltip v-for="(icon, action) in actions" :key="action" :keep-alive-on-hover="false">
-            <template #trigger>
-              <NButton text size="small" native-focus-behavior :aria-label="t(`home.cat_${action}`)"
-                :aria-pressed="action === 'tease' ? interaction === 'tease' : undefined"
-                :data-active="interaction === action" @click="runInteraction(action)">
-                <NIcon :component="icon" :size="18" aria-hidden="true" />
-              </NButton>
-            </template>
-            {{ t(`home.cat_${action}`) }}
-          </NTooltip>
-        </template>
-      </div>
-      <NTooltip :keep-alive-on-hover="false">
+      <NPopover
+        trigger="manual"
+        placement="bottom-end"
+        :show="expanded"
+        :animated="false"
+        :show-arrow="false"
+        :style="{ padding: '4px' }"
+        @clickoutside="onPopoverOutside"
+        @update:show="value => { if (!value) closeControls() }"
+      >
         <template #trigger>
-          <NButton text size="small" native-focus-behavior :aria-label="t('home.cat_toggle')"
+          <NButton class="nav-cat-action" text size="small" native-focus-behavior :aria-label="t('home.cat_toggle')"
+            :title="expanded ? undefined : t('home.cat_toggle')"
             :aria-expanded="expanded" aria-controls="home-cat-actions" @click="toggleControls">
             <NIcon :component="Paw" :size="18" aria-hidden="true" />
           </NButton>
         </template>
-        {{ t('home.cat_toggle') }}
-      </NTooltip>
+        <div id="home-cat-actions" ref="actionButtons" class="cat-actions" role="group" :aria-label="t('home.cat_toggle')">
+          <NButton v-for="(icon, action) in actions" :key="action"
+            size="small" quaternary :bordered="false" native-focus-behavior
+            :aria-label="t(`home.cat_${action}`)"
+            :aria-pressed="action === 'tease' ? interaction === 'tease' : undefined"
+            :data-active="interaction === action" @click="runInteraction(action)">
+            <template #icon><NIcon :component="icon" :size="18" aria-hidden="true" /></template>
+            {{ t(`home.cat_${action}`) }}
+          </NButton>
+        </div>
+      </NPopover>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>
-.cat-header { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; }
-/* Reserve the expanded controls from the start, rather than resizing the moving cat.
-   Match the Home panel action hit areas, spacing, and right inset. */
-.cat-controls {
-  flex: none;
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 8px;
-  inline-size: calc(4 * 28px + 3 * 8px);
-  margin-inline-end: 17px;
-  color: var(--text-muted);
-}
-.cat-actions { display: flex; align-items: center; gap: 8px; }
-.cat-controls button {
-  flex: 0 0 28px;
-  inline-size: 28px;
-  block-size: 28px;
-  color: inherit;
-  border-radius: 5px;
-}
-.cat-controls button:hover,
-.cat-controls button:focus-visible,
-.cat-controls button[data-active='true'] { color: var(--text-h); }
-.cat-controls button:hover { background: var(--home-hover); }
-.cat-controls button:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.cat-header { display: flex; align-items: center; width: 100%; min-width: 0; }
+/* Keep the action trigger in the navbar; the popover is independent of its layout. */
+.cat-controls { display: flex; align-items: center; }
+.cat-actions { display: grid; gap: 2px; min-width: 112px; }
+.cat-actions button { justify-content: flex-start; }
+.cat-actions button[data-active='true'] { color: var(--text-h); }
+.cat-controls button:focus-visible, .cat-actions button:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .cat-prop-track { position: absolute; bottom: 0; left: 0; width: min(26px, 100%); height: 38px; pointer-events: none; }
 .cat-prop-track svg { display: block; width: 100%; height: 100%; }
 .cat-prop-track g { display: none; }

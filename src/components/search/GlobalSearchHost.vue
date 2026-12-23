@@ -44,6 +44,7 @@ const providers = computed(() => {
 })
 const canOpen = computed(() => (
   route.meta.workspace === true
+  && route.meta.desktopHome !== true
   && (route.meta.chromeStyle !== 'immersive' || workspaceKind.value === 'board')
   && workspaceKind.value !== 'ledger'
 ))
