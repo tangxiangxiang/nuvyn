@@ -91,7 +91,10 @@ watch([year, unlocked, resolved, () => diary?.session.epoch.value, () => auth.st
 watch(() => props.today, (value, old) => {
   today.value = value
   if (year.value === Number(old.slice(0, 4)) && year.value !== currentYear.value) changeYear(currentYear.value)
-  else void load()
+  else {
+    if (focusDate.value === old) focusDate.value = value
+    void load()
+  }
 })
 watch(currentYear, value => { if (year.value > value) changeYear(value) })
 onMounted(() => void load())

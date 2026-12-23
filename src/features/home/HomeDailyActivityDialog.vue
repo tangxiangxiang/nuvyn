@@ -31,6 +31,7 @@ const icons = { note: Notebook, board: LayoutBoard, diary: Book, event: Calendar
 const publicKind = (kind: HomeActivityKind) => kind === 'note' || kind === 'board' || kind === 'ledger'
 const result = shallowRef<HomeActivityDetail | null>(null)
 const scroller = ref<HTMLElement>()
+const summary = ref<HTMLElement>()
 const loading = ref(false)
 const failed = ref(false)
 let request: AbortController | null = null
@@ -49,6 +50,7 @@ function publicOnly(data: HomeActivityDetail): HomeActivityDetail {
   return { ...data, counts, items: data.items.filter(item => publicKind(item.kind)), cursor: null }
 }
 function resetScroll() {
+  if (summary.value) summary.value.scrollTop = 0
   if (!scroller.value) return
   scroller.value.scrollTop = 0
   for (const viewport of scroller.value.querySelectorAll<HTMLElement>('.recap-module-scroll')) viewport.scrollTop = 0
@@ -159,7 +161,7 @@ async function openItem(item: HomeActivityItem) {
       </div>
     </template>
     <div v-if="date" class="activity-dialog-grid" :aria-busy="loading">
-      <aside class="activity-summary">
+      <aside ref="summary" class="activity-summary">
         <div class="recap-month">{{ dateMonth }}</div>
         <div class="recap-date"><strong>{{ dateObject?.day }}</strong></div>
         <div class="recap-weekday">{{ weekday }}</div>

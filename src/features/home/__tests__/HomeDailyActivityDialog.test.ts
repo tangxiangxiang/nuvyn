@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
-import { emptyHomeActivityCounts } from '../../../../shared/homeActivity'
+import { emptyHomeActivityCounts, type HomeActivityDetail } from '../../../../shared/homeActivity'
 import { useI18n } from '../../../composables/useI18n'
 import HomeDailyActivityDialog from '../HomeDailyActivityDialog.vue'
 import { homeActivityApi } from '../activityApi'
@@ -114,5 +114,51 @@ describe('Activity recap module shortcuts', () => {
     } finally {
       wrapper.unmount()
     }
+  })
+})
+
+describe('Activity recap request ownership', () => {
+  it('ignores a retired date response and aborts a pending read on unmount', async () => {
+    const day = vi.mocked(homeActivityApi.day)
+    const response = (date: string, count: number): HomeActivityDetail => ({
+      date, today: '2027-02-07', counts: { ...emptyHomeActivityCounts(), board: count },
+      items: Array.from({ length: count }, (_, index) => ({ kind: 'board', id: String(index), title: 'Board', at: index })),
+      cursor: null,
+    })
+    let oldSignal: AbortSignal | undefined
+    let finalSignal: AbortSignal | undefined
+    let finishOld!: (value: HomeActivityDetail) => void
+    let finishFinal!: (value: HomeActivityDetail) => void
+    day.mockImplementationOnce((_date, _cursor, signal) => {
+      oldSignal = signal
+      return new Promise(resolve => { finishOld = resolve })
+    }).mockResolvedValueOnce(response('2027-02-05', 1))
+      .mockImplementationOnce((_date, _cursor, signal) => {
+        finalSignal = signal
+        return new Promise(resolve => { finishFinal = resolve })
+      })
+    const onCounts = vi.fn()
+    const wrapper = mount(HomeDailyActivityDialog, {
+      props: { onCounts, date: '2027-02-06', today: '2027-02-07' },
+      global: { stubs: {
+        Modal: { template: '<div><slot name="header" /><slot name="header-extra" /><slot /></div>' },
+        Button: { template: '<button><slot /></button>' },
+        Icon: true, HomeActivityModuleCard: true, LedgerRecentTransactionRow: true,
+      } },
+    })
+    await wrapper.setProps({ date: '2027-02-05' })
+    await flushPromises()
+    expect(oldSignal?.aborted).toBe(true)
+    expect(wrapper.get('.recap-category strong').text()).toBe('1')
+    finishOld(response('2027-02-06', 5))
+    await flushPromises()
+    expect(wrapper.get('.recap-category strong').text()).toBe('1')
+    expect(onCounts).toHaveBeenCalledTimes(1)
+    await wrapper.setProps({ date: '2027-02-04' })
+    wrapper.unmount()
+    expect(finalSignal?.aborted).toBe(true)
+    finishFinal(response('2027-02-04', 3))
+    await flushPromises()
+    expect(onCounts).toHaveBeenCalledTimes(1)
   })
 })

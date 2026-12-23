@@ -50,6 +50,7 @@ let upcomingRequest: AbortController | undefined
 let upcomingTimer: number | undefined
 let recentRequest: AbortController | undefined
 let mounted = false
+let dateTimer: number | undefined
 
 function clearDiary(): void {
   window.clearTimeout(upcomingTimer)
@@ -134,6 +135,22 @@ function refreshUpcomingWhenVisible(): void {
   if (!document.hidden) void loadUpcoming()
 }
 
+// Wake at the next local midnight; a bounded, inexpensive clock check also
+// catches wall-clock/time-zone changes while the page remains in the foreground.
+function syncDate(): void {
+  window.clearTimeout(dateTimer)
+  if (!mounted || document.hidden) return
+  const now = Temporal.Now.zonedDateTimeISO()
+  today.value = now.toPlainDate().toString()
+  const midnight = now.add({ days: 1 }).startOfDay()
+  dateTimer = window.setTimeout(syncDate, Math.min(60_000, midnight.epochMilliseconds - now.epochMilliseconds))
+}
+
+function onResume(): void {
+  syncDate()
+  refreshUpcomingWhenVisible()
+}
+
 async function loadRecent(): Promise<void> {
   if (!mounted || auth.state.value !== 'authenticated') return
   recentRequest?.abort()
@@ -169,15 +186,17 @@ onMounted(() => {
   mounted = true
   void loadUpcoming()
   void loadRecent()
-  window.addEventListener('focus', refreshUpcomingWhenVisible)
-  document.addEventListener('visibilitychange', refreshUpcomingWhenVisible)
+  syncDate()
+  window.addEventListener('focus', onResume)
+  document.addEventListener('visibilitychange', onResume)
 })
 onBeforeUnmount(() => {
   mounted = false
   recentRequest?.abort()
   clearDiary()
-  window.removeEventListener('focus', refreshUpcomingWhenVisible)
-  document.removeEventListener('visibilitychange', refreshUpcomingWhenVisible)
+  window.clearTimeout(dateTimer)
+  window.removeEventListener('focus', onResume)
+  document.removeEventListener('visibilitychange', onResume)
   stopDiaryTeardown()
 })
 

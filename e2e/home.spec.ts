@@ -15,6 +15,7 @@ test('Home keeps the all-projects entry when no project is pinned', async ({ pag
   await page.goto('/')
   const projects = page.getByRole('region', { name: '项目', exact: true })
   await expect(projects.getByRole('list')).toHaveCount(0)
+  await expect(projects.getByText('暂无置顶项目')).toBeVisible()
   await expect(projects.getByRole('link', { name: '新建项目' })).toHaveCount(0)
   const all = projects.getByRole('link', { name: '全部项目' })
   await expect(all).toBeVisible()
@@ -28,10 +29,9 @@ test('Home keeps the all-projects entry when no project is pinned', async ({ pag
 test('Home hides the document scrollbar without disabling scroll or affecting other routes', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   const root = page.locator('html')
-  await page.goto('/projects')
-  const projects = page.getByRole('navigation', { name: '项目', exact: true })
-  const otherRouteWidth = await projects.evaluate(() => getComputedStyle(document.documentElement).scrollbarWidth)
-  await projects.getByRole('link', { name: '首页' }).click()
+  await page.goto('/ledger')
+  const otherRouteWidth = await root.evaluate(el => getComputedStyle(el).scrollbarWidth)
+  await page.locator('.navbar button:has(.brand-logo)').click()
   const home = page.getByRole('article', { name: 'HOME' })
   await home.waitFor()
   await expect(root).toHaveClass(/\bhome-mode\b/)
@@ -73,8 +73,8 @@ test('Home hides the document scrollbar without disabling scroll or affecting ot
     return root.scrollHeight - root.clientHeight - root.scrollTop
   })).toBeLessThanOrEqual(1)
 
-  await home.getByRole('link', { name: '全部项目' }).click()
-  await expect(page).toHaveURL(/\/projects$/)
+  await selectWorkspace(page, 'ledger')
+  await expect(page).toHaveURL(/\/ledger(?:\/|$)/)
   await expect(home).toHaveCount(0)
   await expect(root).not.toHaveClass(/\bhome-mode\b/)
   await expect(root).toHaveCSS('scrollbar-width', otherRouteWidth)

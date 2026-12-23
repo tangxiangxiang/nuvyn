@@ -65,7 +65,8 @@ async function checkLayout(dialog: Locator, last = false) {
       const parent = el === details || el.matches('.activity-summary') ? grid : rect
       if (!box.width || !box.height || box.top < parent.top - 1 || box.bottom > parent.bottom + 1
         || box.left < parent.left - 1 || box.right > parent.right + 1
-        || (el.matches('.n-card-content, .activity-dialog-grid, .activity-summary') && el.scrollHeight > el.clientHeight + 1)) errors.push([selector, box.x, box.y, box.width, box.height, el.scrollHeight, el.clientHeight, rect.y, rect.height].join(' '))
+        || ((el.matches('.n-card-content, .activity-dialog-grid') || (el.matches('.activity-summary') && innerHeight >= 800)) && el.scrollHeight > el.clientHeight + 1)
+        || (el.matches('.activity-summary') && (getComputedStyle(el).overflowY !== 'auto' || getComputedStyle(el).scrollbarWidth !== 'none'))) errors.push([selector, box.x, box.y, box.width, box.height, el.scrollHeight, el.clientHeight, rect.y, rect.height].join(' '))
     }
     const summary = card.querySelector('.activity-summary')!.getBoundingClientRect()
     if (Math.abs(summary.top - grid.top) > 1 || Math.abs(summary.bottom - grid.bottom) > 1
@@ -280,10 +281,21 @@ for (const theme of ['light', 'dark']) test('Activity stays contained as days, p
   await page.setViewportSize({ width: 1140, height: 480 })
   await checkLayout(dialog)
   const small = await geometry()
+  // At a short viewport the lunar date and six summary rows may legitimately
+  // require scrolling. Verify the last row is reachable without moving Home.
+  const summaryBox = (await summary.boundingBox())!
+  const homeScroll = await page.evaluate(() => document.scrollingElement!.scrollTop)
+  await page.mouse.move(summaryBox.x + summaryBox.width / 2, summaryBox.y + summaryBox.height / 2)
+  await page.mouse.wheel(0, 400)
+  await expect.poll(() => summary.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
+  const lastSummary = (await summary.locator('.recap-category').last().boundingBox())!
+  expect(lastSummary.y + lastSummary.height).toBeLessThanOrEqual(summaryBox.y + summaryBox.height + 1)
+  expect(await page.evaluate(() => document.scrollingElement!.scrollTop)).toBe(homeScroll)
   await dialog.getByRole('button', { name: '下一日' }).click()
   await expect(dialog.locator('.recap-total')).toHaveText('10 次活动')
   await checkLayout(dialog)
   expect(await geometry()).toEqual(small)
+  await expect.poll(() => summary.evaluate(el => el.scrollTop)).toBe(0)
 })
 
 for (const theme of ['light', 'dark']) test('Activity summary quickly locates module cards in ' + theme, async ({ page, request, baseURL }) => {
@@ -465,4 +477,36 @@ for (const [theme, count, reducedMotion] of [
   if (count === 96) await verifyStableScrollPixels(page, details.locator('.recap-module-scroll').first())
   await verifyStableScrollPixels(page, details.locator('.recap-module-scroll').last())
   expect(await dialog.boundingBox()).toEqual(geometry)
+})
+
+test('Activity resets the short-viewport summary even when the next date has all six modules', async ({ page, request, baseURL }) => {
+  const access = await request.post('/api/diary/access/initialize', { headers: { Origin: baseURL! } })
+  expect(access.ok()).toBe(true)
+  const today = Temporal.Now.plainDateISO(zone)
+  const dates = [today, today.subtract({ days: 1 })].map(day => {
+    const date = day.toString()
+    return { date, ...records(date, 121) }
+  })
+  await page.route('**/api/home/activity/year?**', route => route.fulfill({ json: {
+    today: today.toString(), days: dates.map(({ date, counts }) => ({ date, ...counts })),
+  } }))
+  await page.route('**/api/home/activity/day?**', route => {
+    const day = dates.find(day => day.date === new URL(route.request().url()).searchParams.get('date'))!
+    return route.fulfill({ json: { date: day.date, today: today.toString(), counts: day.counts,
+      items: day.items.slice(0, 50), cursor: 'next' } })
+  })
+  await page.setViewportSize({ width: 1140, height: 480 })
+  await page.goto('/')
+  await page.locator(`[data-activity-date="${today.toString()}"]`).click()
+  const dialog = page.locator('.daily-activity-modal')
+  const summary = dialog.locator('.activity-summary')
+  await expect(summary.locator('.recap-category')).toHaveCount(6)
+  await expect.poll(() => summary.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0)
+  await summary.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await expect.poll(() => summary.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+  await dialog.getByRole('button', { name: '上一日' }).click()
+  await expect(summary.locator('.recap-date strong')).toHaveText(String(today.subtract({ days: 1 }).day))
+  await expect(summary.locator('.recap-category')).toHaveCount(6)
+  await expect.poll(() => summary.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0)
+  await expect.poll(() => summary.evaluate(el => el.scrollTop)).toBe(0)
 })

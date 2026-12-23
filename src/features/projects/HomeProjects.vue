@@ -17,6 +17,9 @@ const diary = inject(DiaryAccessContextKey)
 const unlocked = computed(() => diary?.session.isUnlocked.value === true)
 const projects = shallowRef<HomeProject[]>([])
 const pinned = computed(() => projects.value.filter(project => project.pinned).slice(0, HOME_PROJECT_LIMIT))
+const homeLoading = ref(true)
+const homeFailed = ref(false)
+const homeReady = ref(false)
 const listOpen = ref(false)
 const listLoading = ref(false)
 const listFailed = ref(false)
@@ -115,13 +118,13 @@ async function finishClose() {
     fromList = false
     listOpen.value = true
     if (changed) {
-      await loadProjects(true, true)
+      await loadProjects(true, true, true)
       await nextTick()
       restoreListPosition()
     }
   } else {
     const previous = trigger
-    if (changed) await loadProjects(true, allLoaded)
+    if (changed) await loadProjects(true, allLoaded, true)
     await nextTick()
     if (!detailOpen.value && auth.state.value === 'authenticated') {
       if (previous?.isConnected) previous.focus({ preventScroll: true })
@@ -131,7 +134,7 @@ async function finishClose() {
   }
 }
 async function onCreated() {
-  await loadProjects(true, true)
+  await loadProjects(true, true, true)
 }
 const schedule = shallowRef(new Map<string, number>())
 let publicRequest: AbortController | undefined
@@ -158,29 +161,50 @@ async function loadSchedule() {
   } catch { /* A failed or locked request must not display schedule counts. */ }
 }
 
-async function loadProjects(preserve = false, all = false) {
+async function loadProjects(preserve = false, all = false, refreshHome = !all || !homeReady.value || homeLoading.value) {
   publicRequest?.abort()
+  publicRequest = undefined
   if (!preserve) {
     clearSchedule()
     projects.value = []
     allLoaded = false
+    homeReady.value = false
+    homeFailed.value = listFailed.value = false
+    homeLoading.value = true
+    listLoading.value = false
   }
   if (auth.state.value !== 'authenticated') return
   const request = new AbortController()
   publicRequest = request
-  if (all) { listLoading.value = true; listFailed.value = false }
+  if (refreshHome) homeLoading.value = true
+  if (all) listLoading.value = true
+  else listLoading.value = false
+  const current = () => publicRequest === request && !request.signal.aborted && auth.state.value === 'authenticated'
   try {
     const result = await projectsApi.home(request.signal, all)
-    if (!request.signal.aborted) {
+    if (current()) {
       projects.value = result.projects
       allLoaded = all
+      homeReady.value = true
+      homeFailed.value = false
+      if (all) listFailed.value = false
       void loadSchedule()
     }
   } catch {
-    if (!request.signal.aborted && all) listFailed.value = true
+    if (current()) {
+      if (all) listFailed.value = true
+      if (refreshHome) homeFailed.value = true
+    }
   } finally {
-    if (publicRequest === request) listLoading.value = false
+    if (current()) {
+      publicRequest = undefined
+      homeLoading.value = listLoading.value = false
+    }
   }
+}
+
+function retryHome() {
+  void loadProjects(true, allLoaded, true)
 }
 
 const stopDiaryTeardown = subscribeDiaryTeardown(clearSchedule)
@@ -204,6 +228,12 @@ onBeforeUnmount(() => {
         {{ t('projects.title') }}
       </h2>
       <div class="home-project-actions">
+        <span v-if="homeFailed" class="home-project-state" role="alert">
+          {{ t(homeReady ? 'projects.home_stale' : 'projects.failed') }}
+          <NButton text size="small" :loading="homeLoading" :disabled="homeLoading" @click="retryHome">{{ t('home.retry') }}</NButton>
+        </span>
+        <span v-else-if="homeLoading && !homeReady" class="home-project-state" role="status">{{ t('projects.load') }}</span>
+        <span v-else-if="homeReady && !pinned.length" class="home-project-state" role="status">{{ t('projects.no_pinned') }}</span>
         <RouterLink :to="{ name: 'projects' }" custom v-slot="{ href }">
           <NTooltip>
             <template #trigger>
@@ -244,10 +274,10 @@ onBeforeUnmount(() => {
         :input-props="{ 'aria-label': t('projects.search_projects') }" />
       <div ref="listScroll" class="project-list-scroll" tabindex="0" :aria-label="t('projects.all')">
         <p v-if="listLoading && !allLoaded" role="status">{{ t('projects.load') }}</p>
-        <div v-else-if="listFailed" role="status">{{ t('projects.failed') }}
-          <NButton text @click="loadProjects(true, true)">{{ t('home.retry') }}</NButton>
+        <div v-if="listFailed" role="alert">{{ t(allLoaded ? 'projects.home_stale' : 'projects.failed') }}
+          <NButton text :loading="listLoading" :disabled="listLoading" @click="loadProjects(true, true)">{{ t('home.retry') }}</NButton>
         </div>
-        <template v-else>
+        <template v-if="allLoaded">
           <section v-for="group in listGroups" :key="group.label" class="project-list-group">
             <h3>{{ t(group.label) }}</h3>
             <ul>
@@ -277,7 +307,8 @@ onBeforeUnmount(() => {
 .home-projects { container-type: inline-size; }
 .home-projects:not(.home-panel) header { margin-bottom: 0; }
 .home-projects h2 { white-space: nowrap; }
-.home-project-actions { display: flex; }
+.home-project-actions { display: flex; align-items: center; gap: 8px; }
+.home-project-state { font-size: .8rem; color: var(--text-muted); }
 .home-project-actions :deep(a) { min-width: 28px; min-height: 28px; justify-content: center; color: var(--text-muted); }
 .home-project-cards {
   display: grid;

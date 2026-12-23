@@ -52,12 +52,21 @@ function recoverDetails(): void {
   void refresh(true)
 }
 
+function invalidateBudget(): void {
+  job?.abort()
+  job = undefined
+  details.value = data.value = null
+  failed.value = false
+  loading.value = true
+  void refresh()
+}
+
 async function refresh(force = false): Promise<void> {
   if (!mounted || auth.state.value !== 'authenticated') return
   if (job) {
     if (!force) return
-    // A successful budget write invalidates outstanding old-cycle results.
-    // Supersede that request instead of letting it repaint before a queued refresh.
+    // Snapshot recovery may supersede a request without invalidating the
+    // last successful overview. Budget writes use invalidateBudget instead.
     job.abort()
   }
   const active = job = new AbortController()
@@ -119,7 +128,7 @@ watch(scroller, (viewport, _previous, onCleanup) => {
   onCleanup(() => observer.disconnect())
 }, { flush: 'post' })
 
-watch(() => shell?.ledgerBudgetRevision?.value, () => { void refresh(true) })
+watch(() => shell?.ledgerBudgetRevision?.value, invalidateBudget, { flush: 'sync' })
 
 function refreshVisible(): void {
   if (!document.hidden) void refresh()
@@ -173,7 +182,7 @@ onBeforeUnmount(() => {
       <div class="budget-body">
         <HomeBudgetRing v-if="budget && budget.budgetMinor !== null" :budget="budget" />
         <p v-else-if="loading" class="state" role="status">{{ t('home.expenses_loading') }}</p>
-        <p v-else class="state">{{ t(failed ? 'ledger.budget.failed' : budget?.overrideConflict ? 'ledger.budget.conflict_home' : budget ? 'home.budget_unset' : 'ledger.budget.uninitialized') }}</p>
+        <p v-else class="state">{{ t(failed ? 'home.budget_overview_failed' : budget?.overrideConflict ? 'ledger.budget.conflict_home' : budget ? 'home.budget_unset' : 'ledger.budget.uninitialized') }}</p>
       </div>
     </section>
     <section class="home-panel expenses-panel" aria-labelledby="home-expenses-title">
@@ -190,7 +199,7 @@ onBeforeUnmount(() => {
       </header>
       <div class="expenses-content">
         <div v-if="failed" class="expenses-error">
-          <p class="state" role="alert">{{ t('home.expenses_failed') }}</p>
+          <p class="state" role="alert">{{ t(data ? 'home.budget_overview_stale' : 'home.expenses_failed') }}</p>
           <NButton text size="small" @click="refresh()">{{ t('home.retry') }}</NButton>
         </div>
         <div v-if="data && categories.length" ref="scroller" class="composition-scroll ledger-scroll-area"
