@@ -3,7 +3,7 @@ import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } f
 import { NButton, NIcon, NInput, NModal, NTooltip } from 'naive-ui'
 import {
   ArrowLeft, Artboard, Calendar, ChevronRight, Database, ExternalLink, FileText,
-  Folder, LayoutGrid, Paperclip, Pin, PinnedOff, Plus, X,
+  Folder, LayoutGrid, Paperclip, Pencil, Pin, PinnedOff, Plus, Trash, X,
 } from '@vicons/tabler'
 import { RouterLink, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import {
@@ -500,18 +500,35 @@ function sourceLocation(row: ProjectReference) {
         <div class="project-actions">
           <NTooltip>
             <template #trigger>
-              <NButton quaternary :disabled="busy" :aria-label="t(project.pinned ? 'projects.unpin' : 'projects.pin')"
+              <NButton quaternary :circle="embedded" :disabled="busy" :aria-label="t(project.pinned ? 'projects.unpin' : 'projects.pin')"
                 :aria-pressed="project.pinned" @click="togglePin">
                 <NIcon :component="project.pinned ? PinnedOff : Pin" :size="22" aria-hidden="true" />
               </NButton>
             </template>
             {{ t(project.pinned ? 'projects.unpin' : 'projects.pin') }}
           </NTooltip>
-          <NButton type="primary" @click="showPicker()">
+          <NButton v-if="!embedded" type="primary" @click="showPicker()">
             <template #icon><NIcon :component="Plus" aria-hidden="true" /></template>
             {{ t('projects.add') }}
           </NButton>
-          <NButton v-if="embedded" quaternary :disabled="busy" @click="openEdit(project)">{{ t('projects.edit_project') }}</NButton>
+          <template v-if="embedded">
+            <NTooltip>
+              <template #trigger>
+                <NButton quaternary circle :aria-label="t('projects.edit_project')" :disabled="!canDismiss()" @click="openEdit(project)">
+                  <NIcon :component="Pencil" :size="21" aria-hidden="true" />
+                </NButton>
+              </template>
+              {{ t('projects.edit_project') }}
+            </NTooltip>
+            <NTooltip>
+              <template #trigger>
+                <NButton quaternary circle :aria-label="t('projects.remove')" :disabled="!canDismiss()" @click="deleteProject">
+                  <NIcon :component="Trash" :size="21" aria-hidden="true" />
+                </NButton>
+              </template>
+              {{ t('projects.remove') }}
+            </NTooltip>
+          </template>
           <NButton v-if="embedded" quaternary circle :aria-label="t('projects.close')" :disabled="!canDismiss()" @click="requestClose">
             <NIcon :component="X" :size="21" aria-hidden="true" />
           </NButton>
@@ -652,8 +669,6 @@ function sourceLocation(row: ProjectReference) {
         </label>
         <p v-if="failed" role="status">{{ t('projects.failed') }}</p>
         <div class="project-form-actions">
-          <NButton v-if="embedded && editing" class="project-edit-delete" type="error" quaternary
-            :disabled="busy || confirmationOpen" @click="deleteProject">{{ t('projects.remove') }}</NButton>
           <NButton :disabled="busy || confirmationOpen" @click="requestEditClose">{{ t('projects.cancel') }}</NButton>
           <NButton type="primary" attr-type="submit" :disabled="!draftName.trim() || busy" :loading="busy">{{ t('projects.save') }}</NButton>
         </div>
@@ -795,7 +810,6 @@ function sourceLocation(row: ProjectReference) {
 .project-form { display: grid; gap: 12px; }
 .project-form label { display: grid; gap: 4px; }
 .project-form-actions { display: flex; justify-content: end; gap: 8px; }
-.project-edit-delete { margin-inline-end: auto; }
 .project-picker-results { padding: 8px 0; max-height: min(48vh, 360px); overflow-y: auto; scrollbar-width: none; }
 .project-picker-results li { padding: 5px 0; }
 .project-picker-results :deep(.n-button__content) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
