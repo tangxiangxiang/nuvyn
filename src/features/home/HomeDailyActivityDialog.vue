@@ -18,6 +18,7 @@ import { todoStatusEmojiSource } from '../diary/deadlineReminderAssets'
 import LedgerRecentTransactionRow from '../../components/ledger/LedgerRecentTransactionRow.vue'
 import { homeActivityApi, HomeActivityChanged } from './activityApi'
 import HomeActivityModuleCard from './HomeActivityModuleCard.vue'
+import { allocateActivityModuleHeights } from './activityModuleLayout'
 
 const props = defineProps<{ date: string | null; today: string }>()
 const emit = defineEmits<{ close: []; date: [value: string]; counts: [date: string, counts: HomeActivityCounts]; changed: [] }>()
@@ -55,6 +56,55 @@ function resetScroll() {
   scroller.value.scrollTop = 0
   for (const viewport of scroller.value.querySelectorAll<HTMLElement>('.recap-module-scroll')) viewport.scrollTop = 0
 }
+// The flex container supplies the available height, but CSS alone cannot
+// balance different row heights and keep every initial row fully visible.
+// Measure intrinsic lists and fixed card chrome, never on a scroll event.
+function fitModules(root: HTMLElement): void {
+  if (!root.clientHeight) return
+  const children = Array.from(root.children) as HTMLElement[]
+  const gap = parseFloat(getComputedStyle(root).rowGap) || 0
+  let available = root.clientHeight - Math.max(0, children.length - 1) * gap
+  const cards: HTMLElement[] = []
+  const rowEnds: number[][] = []
+  for (const card of children) {
+    const viewport = card.querySelector<HTMLElement>('.recap-module-scroll')
+    const list = card.querySelector<HTMLElement>('.recap-module-list')
+    if (!viewport || !list) {
+      available -= card.offsetHeight
+      continue
+    }
+    available -= card.offsetHeight - viewport.offsetHeight
+    cards.push(card)
+    const rows = Array.from(list.querySelectorAll<HTMLElement>('button, [role="button"]'),
+      row => row.offsetTop + row.offsetHeight)
+    // The final record owns any trailing natural space, including group spacing.
+    if (rows.length) rows[rows.length - 1] = list.offsetHeight
+    else rows.push(list.offsetHeight)
+    rowEnds.push(rows)
+  }
+  const heights = allocateActivityModuleHeights(rowEnds, available)
+  cards.forEach((card, i) => {
+    const value = heights[i] + 'px'
+    if (card.style.getPropertyValue('--recap-content-height') !== value) {
+      card.style.setProperty('--recap-content-height', value)
+    }
+  })
+}
+watch([scroller, sections, loading, failed, () => result.value?.cursor], ([root], _previous, cleanup) => {
+  if (!root) return
+  fitModules(root)
+  if (typeof ResizeObserver === 'undefined') return
+  const observer = new ResizeObserver(() => fitModules(root))
+  observer.observe(root)
+  for (const child of root.children) {
+    const list = child.querySelector('.recap-module-list')
+    const title = child.querySelector('h3')
+    // Do not observe the assigned viewport/card height: it is the output.
+    observer.observe(list ?? child)
+    if (title) observer.observe(title)
+  }
+  cleanup(() => observer.disconnect())
+}, { flush: 'post' })
 function locateModule(kind: HomeActivityKind) {
   const viewport = scroller.value
   // Query the current cards so date changes and pagination never retain old targets.
@@ -211,7 +261,7 @@ async function openItem(item: HomeActivityItem) {
 :global(.daily-activity-modal > .n-card-content) { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .activity-modal-title { display: flex; font-size: 1rem; }
 .day-nav { display: flex; gap: 8px; }
-.activity-dialog-grid { display: grid; flex: 1 1 auto; --recap-module-max-height: 200px; grid-template-columns: minmax(152px, 23%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 24px; min-height: 0; }
+.activity-dialog-grid { display: grid; flex: 1 1 auto; grid-template-columns: minmax(152px, 23%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 24px; min-height: 0; }
 .activity-summary { min-width: 0; min-height: 0; padding-right: 18px; border-right: 1px solid var(--border); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
 .activity-summary::-webkit-scrollbar { display: none; }
 .recap-month, .recap-weekday, .recap-lunar { font-size: .82rem; color: var(--text-muted); }

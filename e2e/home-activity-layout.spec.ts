@@ -76,7 +76,10 @@ async function checkLayout(dialog: Locator, last = false) {
     const month = card.querySelector('.recap-month')!
     if (date.children.length !== 1 || Math.abs(number.getBoundingClientRect().left - month.getBoundingClientRect().left) > 1) errors.push('date alignment')
     for (const viewport of details.querySelectorAll<HTMLElement>('.recap-module-scroll')) {
-      if (getComputedStyle(viewport).maxHeight !== '200px' || viewport.clientHeight > 200 || viewport.scrollWidth > viewport.clientWidth) errors.push('module viewport')
+      const style = getComputedStyle(viewport)
+      if (!Number.isFinite(parseFloat(style.maxHeight)) || viewport.clientHeight > parseFloat(style.maxHeight) + 1
+        || viewport.scrollWidth > viewport.clientWidth || viewport.clientHeight > viewport.scrollHeight + 1
+        || viewport.clientHeight <= 0 || style.overflowY !== 'auto' || style.scrollbarWidth !== 'none') errors.push('module viewport')
       if (getComputedStyle(viewport).overscrollBehaviorY !== 'auto') errors.push('module scroll chaining')
       if (getComputedStyle(viewport).maskImage !== 'none') errors.push('scroll viewport must not use a compositor mask')
       if (viewport.scrollTop === 0 && viewport.scrollHeight > viewport.clientHeight) {
@@ -195,10 +198,17 @@ for (const theme of ['light', 'dark']) test('Activity stays contained as days, p
   await expect(note.locator('small')).toHaveCount(1)
   await expect(note).not.toContainText('整理行程')
   const screenshots = process.env.NUVYN_HOME_ACTIVITY_SCREENSHOTS
+  const pagedLedger = details.locator('[data-recap-kind="ledger"] .recap-module-scroll')
+  await expect.poll(() => pagedLedger.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0)
+  const beforePage = await pagedLedger.evaluate(el => {
+    el.scrollTop = 58
+    return { height: el.clientHeight, top: el.scrollTop }
+  })
   for (const n of [100, 121]) {
     await details.getByRole('button', { name: '加载更多' }).click()
     await expect(details.locator('.ledger-recent-amount')).toHaveCount(n - 5)
     await expect(dialog).toHaveJSProperty('clientHeight', Math.round(initial!.height))
+    if (n === 100) await expect.poll(() => pagedLedger.evaluate(el => ({ height: el.clientHeight, top: el.scrollTop }))).toEqual(beforePage)
   }
   for (const [width, height] of sizes) {
     await page.setViewportSize({ width, height })
@@ -410,13 +420,26 @@ async function verifyStableScrollPixels(page: Page, viewport: Locator) {
   await expect(viewport).toHaveCSS('mask-image', 'none')
   const box = (await viewport.boundingBox())!
   const before = await viewport.evaluate(el => el.scrollTop)
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-  for (const delta of [120, -60, 120, -90, 60]) {
-    await page.mouse.wheel(0, delta)
-    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  const layoutWrites = await viewport.evaluateHandle(el => {
+    let count = 0
+    const observer = new MutationObserver(records => { count += records.length })
+    for (const card of el.closest('.recap-details')!.querySelectorAll('.recap-section')) {
+      observer.observe(card, { attributes: true, attributeFilter: ['style'] })
+    }
+    return { stop: () => { observer.disconnect(); return count } }
+  })
+  try {
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    for (const delta of [120, -60, 120, -90, 60]) {
+      await page.mouse.wheel(0, delta)
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    }
+    await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBeGreaterThan(before)
+    await verifyStoppedPixels(page, viewport, box)
+    expect(await layoutWrites.evaluate(probe => probe.stop())).toBe(0)
+  } finally {
+    await layoutWrites.dispose()
   }
-  await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBeGreaterThan(before)
-  await verifyStoppedPixels(page, viewport, box)
 }
 
 async function verifyStoppedPixels(page: Page, viewport: Locator, previousBox?: { x: number; y: number; width: number; height: number }) {
@@ -509,4 +532,122 @@ test('Activity resets the short-viewport summary even when the next date has all
   await expect(summary.locator('.recap-category')).toHaveCount(6)
   await expect.poll(() => summary.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0)
   await expect.poll(() => summary.evaluate(el => el.scrollTop)).toBe(0)
+})
+
+for (const theme of ['light', 'dark']) test('Activity allocates remaining space to busy modules in ' + theme, async ({ page, request, baseURL }, testInfo) => {
+  const access = await request.post('/api/diary/access/initialize', { headers: { Origin: baseURL! } })
+  expect(access.ok(), await access.text()).toBe(true)
+  const today = Temporal.Now.plainDateISO(zone)
+  const datasets = ['empty', 'one', 'ledger', 'board-ledger', 'notes-ledger', 'six-small'].map((name, i) => {
+    const date = today.subtract({ days: i }).toString()
+    const many = records(date, 96).items
+    const note = many.find(item => item.kind === 'note')!
+    const board = many.filter(item => item.kind === 'board').slice(0, 1)
+    const items: HomeActivityItem[] = name === 'empty' ? [] : name === 'one' ? board
+      : name === 'ledger' ? records(date, 30).items
+      : name === 'board-ledger' ? [...board, ...records(date, 16).items]
+      : name === 'notes-ledger' ? [...Array.from({ length: 20 }, (_, index) => ({ ...note, id: 'note-' + index })),
+        ...records(date, 30).items]
+      : [...new Map(many.map(item => [item.kind, item])).values()]
+    const counts = emptyHomeActivityCounts()
+    for (const item of items) counts[item.kind]++
+    return { name, date, items, counts }
+  })
+  await page.route('**/api/home/activity/year?**', route => route.fulfill({ json: {
+    today: today.toString(), days: datasets.map(({ date, counts }) => ({ date, ...counts })),
+  } }))
+  await page.route('**/api/home/activity/day?**', route => {
+    const day = datasets.find(item => item.date === new URL(route.request().url()).searchParams.get('date'))!
+    return route.fulfill({ json: { date: day.date, today: today.toString(), counts: day.counts, items: day.items, cursor: null } })
+  })
+  await page.addInitScript(value => localStorage.setItem('nuvyn.theme', value), theme)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/')
+  await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+  await page.locator(`[data-activity-date="${today.toString()}"]`).click()
+  const dialog = page.locator('.daily-activity-modal')
+  const details = dialog.locator('.recap-details')
+  const measure = () => details.evaluate(root => {
+    const cards = Array.from(root.querySelectorAll<HTMLElement>('.recap-section'))
+    return { outerOverflow: root.scrollHeight - root.clientHeight,
+      unused: root.getBoundingClientRect().bottom - (cards.at(-1)?.getBoundingClientRect().bottom ?? root.getBoundingClientRect().top),
+      cards: cards.map(card => {
+        const view = card.querySelector<HTMLElement>('.recap-module-scroll')!
+        const list = card.querySelector<HTMLElement>('.recap-module-list')!
+        return { kind: card.dataset.recapKind, height: view.clientHeight, natural: list.offsetHeight,
+          scrollable: view.scrollHeight > view.clientHeight + 1, rows: list.querySelectorAll('button, [role="button"]').length }
+      }) }
+  })
+  await expect(dialog.locator('.recap-total')).toHaveText('0 次活动')
+  await checkLayout(dialog)
+  const original = await dialog.boundingBox()
+  for (const [index, day] of datasets.entries()) {
+    if (index) await dialog.getByRole('button', { name: '上一日' }).click()
+    await expect(dialog.locator('.recap-total')).toHaveText(day.items.length + ' 次活动')
+    await checkLayout(dialog)
+    expect(await dialog.boundingBox()).toEqual(original)
+    const metrics = await measure()
+    if (day.name !== 'six-small') expect(metrics.outerOverflow).toBeLessThanOrEqual(1)
+    if (day.name === 'empty' || day.name === 'one' || day.name === 'six-small') {
+      expect(metrics.cards.every(card => card.height === card.natural && !card.scrollable)).toBe(true)
+      if (day.name !== 'six-small') expect(metrics.unused).toBeGreaterThan(150)
+    } else {
+      expect(metrics.unused).toBeLessThan(59)
+      const ledger = metrics.cards.find(card => card.kind === 'ledger')!
+      expect(ledger.scrollable).toBe(true)
+      if (day.name === 'ledger' || day.name === 'board-ledger') expect(ledger.height).toBeGreaterThan(200)
+      if (day.name === 'board-ledger') {
+        const board = metrics.cards.find(card => card.kind === 'board')!
+        expect(board.height).toBe(board.natural)
+      }
+      if (day.name === 'notes-ledger') {
+        expect(metrics.cards.find(card => card.kind === 'note')!.scrollable).toBe(true)
+        expect(ledger.height).toBeGreaterThanOrEqual(174)
+      }
+      if (day.name !== 'ledger') await page.screenshot({ path: testInfo.outputPath(day.name + '-' + theme + '.png'), animations: 'disabled' })
+    }
+  }
+})
+
+test('Activity reallocates space after Diary lock removes protected cards', async ({ page, request, baseURL }) => {
+  const password = 'e2e-diary-access-password-strong-123'
+  const origin = { Origin: baseURL!, 'X-Diary-Time-Zone': zone }
+  const before = (await (await request.get('/api/diary/access/status')).json()).mode
+  if (before !== 'protected') {
+    const changed = await request.post('/api/diary/access/policy', { headers: origin, data: { mode: 'protected', password } })
+    expect(changed.ok(), await changed.text()).toBe(true)
+  }
+  expect((await request.post('/api/diary/access/lock', { headers: origin })).ok()).toBe(true)
+  const today = Temporal.Now.plainDateISO(zone).toString()
+  const items = records(today, 96).items.filter(item => item.kind === 'diary' || item.kind === 'ledger')
+  const counts = emptyHomeActivityCounts()
+  for (const item of items) counts[item.kind]++
+  await page.route('**/api/home/activity/year?**', route => route.fulfill({ json: { today, days: [{ date: today, ...counts }] } }))
+  await page.route('**/api/home/activity/day?**', route => route.fulfill({ json: { date: today, today, counts, items, cursor: null } }))
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/')
+    await page.getByRole('button', { name: '解锁日程活动', exact: true }).click()
+    await page.locator('.diary-access-dialog #diary-access-password').fill(password)
+    await page.locator('.diary-access-dialog').getByRole('button', { name: '解锁', exact: true }).click()
+    await page.locator(`[data-activity-date="${today}"]`).click()
+    const dialog = page.locator('.daily-activity-modal')
+    await expect(dialog.locator('[data-recap-kind="diary"]')).toBeVisible()
+    const ledger = dialog.locator('[data-recap-kind="ledger"] .recap-module-scroll')
+    await checkLayout(dialog)
+    const previous = await ledger.evaluate(el => el.clientHeight)
+    const geometry = await dialog.boundingBox()
+    expect((await request.post('/api/diary/access/lock', { headers: origin })).ok()).toBe(true)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(dialog.locator('[data-recap-kind="diary"]')).toHaveCount(0)
+    await expect.poll(() => ledger.evaluate(el => el.clientHeight)).toBeGreaterThan(previous)
+    await expect(dialog.locator('.recap-total')).toHaveText('16 次活动')
+    await checkLayout(dialog)
+    expect(await dialog.boundingBox()).toEqual(geometry)
+  } finally {
+    if (before !== 'protected') {
+      const restore = await request.post('/api/diary/access/policy', { headers: origin, data: { mode: 'standard', password } })
+      expect(restore.ok(), await restore.text()).toBe(true)
+    }
+  }
 })
