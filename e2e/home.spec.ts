@@ -74,6 +74,105 @@ test('Home hides the document scrollbar without disabling scroll or affecting ot
   await expect(root).toHaveCSS('scrollbar-width', otherRouteWidth)
 })
 
+test('Home cat disclosure aligns with panel actions in both themes', async ({ page }, testInfo) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/')
+  const root = page.locator('html')
+  const header = page.locator('.home-page-heading')
+  const stage = header.locator('.home-cat')
+  const controls = header.getByRole('group', { name: '小黑猫互动' })
+  const paw = controls.getByRole('button', { name: '互动选项' })
+  const actions = controls.locator('.cat-actions')
+
+  await expect(paw).toHaveAttribute('aria-expanded', 'false')
+  await expect(controls.getByRole('button')).toHaveCount(1)
+  await expect(actions).toBeHidden()
+
+  for (const theme of ['light', 'dark']) {
+    if (await root.getAttribute('data-theme') !== theme) await page.locator('.theme-toggle').click()
+    await expect(root).toHaveAttribute('data-theme', theme)
+    for (const width of [1280, 1440, 1920, 2560]) {
+      await page.setViewportSize({ width, height: 900 })
+      const original = await Promise.all([paw.boundingBox(), header.boundingBox(), stage.boundingBox()])
+      expect((await controls.boundingBox())!.width).toBe(136)
+      const panelHeading = (await page.locator('.expenses-panel .home-panel-heading').boundingBox())!
+      expect(original[0]!.x + original[0]!.width).toBeCloseTo(panelHeading.x + panelHeading.width, 1)
+      await paw.click()
+      await expect(paw).toHaveAttribute('aria-expanded', 'true')
+      await expect(controls.getByRole('button')).toHaveCount(4)
+      const metrics = await controls.getByRole('button').evaluateAll(buttons => buttons.map(button => {
+        const svg = button.querySelector('svg')!
+        const shape = svg.querySelector('[stroke-width]')!
+        const box = svg.getBoundingClientRect()
+        return {
+          label: button.getAttribute('aria-label'),
+          iconWidth: box.width, iconHeight: box.height,
+          renderedStroke: Number(getComputedStyle(shape).strokeWidth.replace('px', '')) * box.width / 24,
+          fill: shape.getAttribute('fill'),
+          x: button.getBoundingClientRect().x,
+          hitWidth: button.getBoundingClientRect().width,
+        }
+      }))
+      expect(metrics.map(metric => metric.label)).toEqual(['抚摸', '喂食', '逗猫棒', '互动选项'])
+      expect(metrics.map(metric => metric.x)).toEqual(metrics.map(metric => metric.x).sort((a, b) => a - b))
+      expect(metrics.slice(1).map((metric, index) => metric.x - metrics[index]!.x)).toEqual([36, 36, 36])
+      for (const metric of metrics) {
+        expect(metric).toMatchObject({ iconWidth: 18, iconHeight: 18, renderedStroke: 1.5, fill: 'none', hitWidth: 28 })
+      }
+      expect(await Promise.all([paw.boundingBox(), header.boundingBox(), stage.boundingBox()])).toEqual(original)
+      if (width === 1440) {
+        await page.locator('#home-upcoming-title').hover()
+        await expect(page.locator('.n-tooltip').filter({ hasText: '互动选项' })).toBeHidden()
+        await expect(paw).toHaveCSS('outline-style', 'none')
+        await page.screenshot({ path: testInfo.outputPath(`home-${theme}-cat-expanded.png`), fullPage: true })
+      }
+      await paw.click()
+      await expect(actions).toBeHidden()
+      expect(await Promise.all([paw.boundingBox(), header.boundingBox(), stage.boundingBox()])).toEqual(original)
+      if (width === 1440) {
+        await page.locator('#home-upcoming-title').hover()
+        await expect(page.locator('.n-tooltip').filter({ hasText: '互动选项' })).toBeHidden()
+        await expect(paw).toHaveCSS('outline-style', 'none')
+        await page.screenshot({ path: testInfo.outputPath(`home-${theme}-cat-collapsed.png`), fullPage: true })
+      }
+    }
+  }
+})
+
+test('Home cat disclosure supports keyboard dismissal and resets on navigation', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/')
+  const stage = page.locator('.home-cat')
+  const controls = page.getByRole('group', { name: '小黑猫互动' })
+  const paw = controls.getByRole('button', { name: '互动选项' })
+  const actions = controls.locator('.cat-actions')
+  const pet = actions.getByRole('button', { name: '抚摸' })
+  await expect(paw).toHaveAttribute('aria-expanded', 'false')
+
+  await paw.focus()
+  await page.keyboard.press('Enter')
+  await expect(pet).toBeFocused()
+  await expect(pet).toHaveCSS('outline-style', 'solid')
+  await page.keyboard.press('Space')
+  await expect(stage).toHaveAttribute('data-pose', 'petting')
+  await expect(paw).toHaveAttribute('aria-expanded', 'true')
+  await page.keyboard.press('Escape')
+  await expect(actions).toBeHidden()
+  await expect(paw).toBeFocused()
+  await paw.press('Space')
+  await expect(actions).toBeVisible()
+  await page.locator('#home-upcoming-title').click()
+  await expect(actions).toBeHidden()
+
+  await paw.click()
+  await selectWorkspace(page, 'ledger')
+  await expect(stage).toHaveCount(0)
+  await page.getByRole('button', { name: 'Nuvyn 首页', exact: true }).click()
+  await expect(stage).toBeVisible()
+  await expect(paw).toHaveAttribute('aria-expanded', 'false')
+  await expect(controls.getByRole('button')).toHaveCount(1)
+})
+
 test('Home cat moves independently of yarn and stops safely on resize or reduced motion', async ({ page }) => {
   await page.addInitScript(() => { Math.random = () => .55 }) // weighted Walk, including a destination to the right
   await page.emulateMedia({ reducedMotion: 'no-preference' })
@@ -145,6 +244,7 @@ test('Cat interactions interrupt each other without queued actions or escaped pr
   const prop = scene.locator('.cat-prop-track')
   await expect(scene).toHaveAttribute('data-pose', 'idle')
   await expect(page.locator('.home-page-heading time')).toHaveCount(0)
+  await controls.getByRole('button', { name: '互动选项' }).click()
 
   await hand.click()
   await expect(scene).toHaveAttribute('data-pose', 'petting')
@@ -189,7 +289,7 @@ test('Cat interactions interrupt each other without queued actions or escaped pr
   await expect(scene).toHaveAttribute('data-pose', 'static')
   await fish.click()
   const actor = await scene.elementHandle()
-  await page.getByRole('link', { name: '全部项目' }).click()
+  await selectWorkspace(page, 'ledger')
   await expect(scene).toHaveCount(0)
   expect(await actor!.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
 })
@@ -204,9 +304,10 @@ test('Home cat keeps only the last interaction and cancels it on resize or hide'
   const active = controls.locator('button[data-active="true"]')
   await expect(scene).toHaveAttribute('data-pose', 'idle')
 
+  await controls.getByRole('button', { name: '互动选项' }).click()
   // Retire several actions in the same task, before any abort continuations can run.
   await controls.evaluate(el => {
-    const buttons = el.querySelectorAll('button')
+    const buttons = el.querySelectorAll('.cat-actions button')
     for (let i = 0; i < 8; i++) buttons.forEach(button => button.click())
   })
   await expect(active).toHaveAttribute('aria-label', '逗猫棒')
@@ -260,6 +361,7 @@ test('Home cat resumes after a motion failure and releases the moving track on S
   const scene = page.locator('.home-cat')
   const track = scene.locator('.cat-track')
   await expect(scene).toHaveAttribute('data-pose', 'idle')
+  await page.getByRole('button', { name: '互动选项' }).click()
   await track.evaluate(el => {
     el.animate = () => {
       Reflect.deleteProperty(el, 'animate')
@@ -278,7 +380,7 @@ test('Home cat resumes after a motion failure and releases the moving track on S
     motion.pause()
     return motion
   }, undefined, { timeout: 8000 })
-  await page.getByRole('link', { name: '全部项目' }).click()
+  await selectWorkspace(page, 'ledger')
   await expect(scene).toHaveCount(0)
   expect(await walk.evaluate(animation => animation?.playState)).toBe('idle')
   await walk.dispose()
@@ -295,6 +397,7 @@ for (const [kind, seed] of [['chase', .45], ['roll', .7], ['carry', .96]] as con
     await page.goto('/')
     const stage = page.locator('.home-cat')
     await expect(stage).toHaveAttribute('data-pose', 'idle')
+    await page.getByRole('button', { name: '互动选项' }).click()
     const original = await stage.locator('.cat-ball-track').boundingBox()
     // The action and its variant are drawn in the same turn after initial idle.
     await page.evaluate(variant => {
@@ -327,7 +430,7 @@ for (const [kind, seed] of [['chase', .45], ['roll', .7], ['carry', .96]] as con
       const actor = el.querySelector('.cat-track')!.getBoundingClientRect()
       const [x, y] = getComputedStyle(el).getPropertyValue('--cat-pivot').split(' ').map(parseFloat)
       const expected = el.getAttribute('data-facing') === 'right' ? actor.left + x! : actor.right - x!
-      el.nextElementSibling!.querySelector('button')!.click()
+      el.nextElementSibling!.querySelector<HTMLButtonElement>('.cat-actions button')!.click()
       const ball = el.querySelector('.cat-ball')!.getBoundingClientRect()
       return {
         dx: Math.abs(ball.left + ball.width / 2 - expected),

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { onClickOutside, onKeyStroke } from '@vueuse/core'
 import { NButton, NIcon, NTooltip } from 'naive-ui'
-import { Fish, HandStop, Wand } from '@vicons/tabler'
+import { Fish, HandMove, Paw, Wand } from '@vicons/tabler'
 import { useI18n } from '../../composables/useI18n'
 import yarnUrl from './cat-assets/yarn.webp'
 import { interact, live } from './homeCatActions'
@@ -14,8 +15,29 @@ const yarn = ref<HTMLElement | null>(null)
 const yarnArt = ref<HTMLElement | null>(null)
 const prop = ref<HTMLElement | null>(null)
 const { t } = useI18n()
-const actions = { pet: HandStop, feed: Fish, tease: Wand } as const
+const actions = { pet: HandMove, feed: Fish, tease: Wand } as const
 const interaction = ref<CatInteraction | null>(null)
+const controls = ref<HTMLElement | null>(null)
+const actionButtons = ref<HTMLElement | null>(null)
+const expanded = ref(false)
+
+async function toggleControls(event: MouseEvent) {
+  expanded.value = !expanded.value
+  // The disclosure sits at the right; keyboard opening starts at the first action.
+  if (expanded.value && event.detail === 0) {
+    await nextTick()
+    if (expanded.value) actionButtons.value?.querySelector('button')?.focus()
+  }
+}
+
+onClickOutside(controls, () => { expanded.value = false })
+onKeyStroke('Escape', () => {
+  if (!expanded.value) return
+  if (controls.value?.contains(document.activeElement)) {
+    controls.value.querySelector<HTMLButtonElement>('button[aria-expanded]')?.focus()
+  }
+  expanded.value = false
+})
 
 let life: AbortController | undefined
 let resize: ResizeObserver | undefined
@@ -132,16 +154,29 @@ onBeforeUnmount(() => {
         </svg>
       </div>
     </div>
-    <div class="cat-controls" role="group" :aria-label="t('home.cat_controls')">
-      <NTooltip v-for="(icon, action) in actions" :key="action" :keep-alive-on-hover="false">
+    <div ref="controls" class="cat-controls" role="group" :aria-label="t('home.cat_controls')">
+      <div v-show="expanded" id="home-cat-actions" ref="actionButtons" class="cat-actions">
+        <template v-if="expanded">
+          <NTooltip v-for="(icon, action) in actions" :key="action" :keep-alive-on-hover="false">
+            <template #trigger>
+              <NButton text size="small" native-focus-behavior :aria-label="t(`home.cat_${action}`)"
+                :aria-pressed="action === 'tease' ? interaction === 'tease' : undefined"
+                :data-active="interaction === action" @click="runInteraction(action)">
+                <NIcon :component="icon" :size="18" aria-hidden="true" />
+              </NButton>
+            </template>
+            {{ t(`home.cat_${action}`) }}
+          </NTooltip>
+        </template>
+      </div>
+      <NTooltip :keep-alive-on-hover="false">
         <template #trigger>
-          <NButton text size="small" :aria-label="t(`home.cat_${action}`)"
-            :aria-pressed="action === 'tease' ? interaction === 'tease' : undefined"
-            :data-active="interaction === action" @click="runInteraction(action)">
-            <NIcon :component="icon" :size="17" aria-hidden="true" />
+          <NButton text size="small" native-focus-behavior :aria-label="t('home.cat_toggle')"
+            :aria-expanded="expanded" aria-controls="home-cat-actions" @click="toggleControls">
+            <NIcon :component="Paw" :size="18" aria-hidden="true" />
           </NButton>
         </template>
-        {{ t(`home.cat_${action}`) }}
+        {{ t('home.cat_toggle') }}
       </NTooltip>
     </div>
   </div>
@@ -149,9 +184,31 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .cat-header { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; }
-.cat-controls { flex: none; display: flex; align-items: center; gap: 7px; color: var(--text); }
-.cat-controls button { width: 27px; height: 30px; color: inherit; }
+/* Reserve the expanded controls from the start, rather than resizing the moving cat.
+   Match the Home panel action hit areas, spacing, and right inset. */
+.cat-controls {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  inline-size: calc(4 * 28px + 3 * 8px);
+  margin-inline-end: 17px;
+  color: var(--text-muted);
+}
+.cat-actions { display: flex; align-items: center; gap: 8px; }
+.cat-controls button {
+  flex: 0 0 28px;
+  inline-size: 28px;
+  block-size: 28px;
+  color: inherit;
+  border-radius: 5px;
+}
+.cat-controls button:hover,
+.cat-controls button:focus-visible,
 .cat-controls button[data-active='true'] { color: var(--text-h); }
+.cat-controls button:hover { background: var(--home-hover); }
+.cat-controls button:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .cat-prop-track { position: absolute; bottom: 0; left: 0; width: min(26px, 100%); height: 38px; pointer-events: none; }
 .cat-prop-track svg { display: block; width: 100%; height: 100%; }
 .cat-prop-track g { display: none; }

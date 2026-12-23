@@ -118,6 +118,7 @@ const STRINGS: Strings = {
   'ledger.budget.failed': { zh: '暂时无法加载或保存预算。', en: 'Could not load or save the budget.' },
   'ledger.budget.uninitialized': { zh: '请先初始化账本。', en: 'Set up Ledger first.' },
   'home.cat_controls': { zh: '小黑猫互动', en: 'Cat interactions' },
+  'home.cat_toggle': { zh: '互动选项', en: 'Interaction options' },
   'home.cat_pet': { zh: '抚摸', en: 'Pet' },
   'home.cat_feed': { zh: '喂食', en: 'Feed' },
   'home.cat_tease': { zh: '逗猫棒', en: 'Play with wand' },
