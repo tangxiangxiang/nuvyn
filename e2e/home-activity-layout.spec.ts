@@ -45,6 +45,10 @@ async function checkLayout(dialog: Locator, last = false) {
         || box.left < parent.left - 1 || box.right > parent.right + 1
         || (el.matches('.n-card-content, .activity-dialog-grid, .activity-summary') && el.scrollHeight > el.clientHeight + 1)) errors.push([selector, box.x, box.y, box.width, box.height, el.scrollHeight, el.clientHeight, rect.y, rect.height].join(' '))
     }
+    const date = card.querySelector('.recap-date')!
+    const number = date.querySelector('strong')!
+    const month = card.querySelector('.recap-month')!
+    if (date.children.length !== 1 || Math.abs(number.getBoundingClientRect().left - month.getBoundingClientRect().left) > 1) errors.push('date alignment')
     if (last) {
       const end = details.querySelector('.recap-section:last-child .recap-row:last-child')!.getBoundingClientRect()
       const view = details.getBoundingClientRect()
@@ -75,6 +79,9 @@ for (const theme of ['light', 'dark']) test('Activity stays contained as days, p
   await page.addInitScript(value => localStorage.setItem('nuvyn.theme', value), theme)
   await page.goto('/')
   await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+  for (const [i, level] of [4, 1, 0, 4, 4].entries()) {
+    await expect(page.locator(`[data-activity-date="${dates[i]!.date}"]`)).toHaveAttribute('data-level', String(level))
+  }
   await page.locator('[data-activity-date="' + today.toString() + '"]').click()
   const dialog = page.locator('.daily-activity-modal')
   const details = dialog.locator('.recap-details')

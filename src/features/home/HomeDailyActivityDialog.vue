@@ -17,7 +17,6 @@ import { todoStatusEmojiSource } from '../diary/deadlineReminderAssets'
 import { formatLedgerMoney } from '../ledger/money'
 import { transactionTypeIcon } from '../ledger/transactionTypeIcon'
 import { homeActivityApi, HomeActivityChanged } from './activityApi'
-import { activityLevel } from './activityCalendar'
 
 const props = defineProps<{ date: string | null; today: string }>()
 const emit = defineEmits<{ close: []; date: [value: string]; counts: [date: string, counts: HomeActivityCounts]; changed: [] }>()
@@ -152,7 +151,7 @@ async function openItem(item: HomeActivityItem) {
     <div v-if="date" class="activity-dialog-grid" :aria-busy="loading">
       <aside class="activity-summary">
         <div class="recap-month">{{ dateMonth }}</div>
-        <div class="recap-date"><strong>{{ dateObject?.day }}</strong><span class="recap-swatch" :data-level="activityLevel(total)" /></div>
+        <div class="recap-date"><strong>{{ dateObject?.day }}</strong></div>
         <div class="recap-weekday">{{ weekday }}</div>
         <div v-if="result" class="recap-total">{{ t(total === 1 ? 'home.activity_total_one' : 'home.activity_total', { count: total }) }}</div>
         <div v-for="kind in homeActivityKinds.filter(kind => counts[kind] > 0)" :key="kind" class="recap-category">
@@ -200,13 +199,8 @@ async function openItem(item: HomeActivityItem) {
 .activity-dialog-grid { display: grid; grid-template-columns: minmax(135px, 28%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 24px; max-height: min(68dvh, 600px); min-height: 0; }
 .activity-summary { min-width: 0; min-height: 0; padding-right: 18px; border-right: 1px solid var(--border); }
 .recap-month, .recap-weekday { font-size: .82rem; color: var(--text-muted); }
-.recap-date { display: flex; align-items: center; gap: 12px; margin: 3px 0; }
+.recap-date { display: flex; align-items: center; margin: 3px 0; }
 .recap-date strong { font-size: 2.8rem; line-height: 1.12; letter-spacing: -.035em; color: var(--text-h); font-variant-numeric: tabular-nums; }
-.recap-swatch { width: 12px; height: 12px; border-radius: 3px; background: color-mix(in srgb, var(--text) 16%, var(--bg)); }
-.recap-swatch[data-level='1'] { background: color-mix(in srgb, var(--ledger-income) 32%, var(--bg)); }
-.recap-swatch[data-level='2'] { background: color-mix(in srgb, var(--ledger-income) 53%, var(--bg)); }
-.recap-swatch[data-level='3'] { background: color-mix(in srgb, var(--ledger-income) 74%, var(--bg)); }
-.recap-swatch[data-level='4'] { background: color-mix(in srgb, var(--ledger-income) 94%, var(--bg)); }
 .recap-total { font-size: .94rem; font-weight: 600; margin: 18px 0 12px; }
 .recap-category { display: grid; grid-template-columns: 16px minmax(0,1fr) auto; align-items: center; gap: 9px; min-height: 31px; font-size: .8rem; color: var(--text-muted); }
 .recap-category strong { font-variant-numeric: tabular-nums; font-weight: 550; color: var(--text-h); }
