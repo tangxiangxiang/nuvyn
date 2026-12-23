@@ -48,6 +48,7 @@ ${objects.join(';\n')};`)
     }
   } finally { legacy.close() }
   db.exec(`
+    ALTER TABLE ledger_transactions DROP COLUMN income_deductions_json;
     DROP TABLE ledger_budget_cycle_rules;
     DROP TABLE ledger_budget_amounts;
     DROP TABLE note_recent_access;

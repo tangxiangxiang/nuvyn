@@ -8,8 +8,9 @@ import { managedNoteImage } from '../../shared/managedNoteImage.js'
 import { DIARY_ROOT, isManagedDiaryPath } from '../../shared/diaryProtocol.js'
 import {
   databaseSchemaFingerprint, databaseSchemaObjects, migrationSchemaFingerprint, NOTE_BUNDLE_OWNERSHIP_SCHEMA_VERSION,
-  LATEST_SCHEMA_VERSION, LEDGER_BUDGET_CYCLE_SCHEMA_VERSION, LEDGER_BUDGET_SCHEMA_VERSION, NOTE_RECENT_ACCESS_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, SPEECH_PROFILE_SCHEMA_VERSION, supportsMigrationSchemaVersion,
+  LATEST_SCHEMA_VERSION, LEDGER_INCOME_DEDUCTIONS_SCHEMA_VERSION, LEDGER_BUDGET_CYCLE_SCHEMA_VERSION, LEDGER_BUDGET_SCHEMA_VERSION, NOTE_RECENT_ACCESS_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, SPEECH_PROFILE_SCHEMA_VERSION, supportsMigrationSchemaVersion,
 } from '../databaseSchema.js'
+import { hasInvalidIncomeDeductions } from '../ledger/domain.js'
 import { hasInvalidProjectReferences } from '../projectIntegrity.js'
 import { readBundleEntries } from '../noteBundleOwnership.js'
 import { pendingHistoryMetadataOperations } from '../history/pendingMetadataOperations.js'
@@ -75,6 +76,7 @@ export function checkDatabase(db: Connection, expectedVersion: number | null = L
   const integrity = db.pragma('integrity_check') as Array<{integrity_check: string}>
   requireMigration(integrity.length === 1 && integrity[0]?.integrity_check === 'ok', 'database-integrity-failed')
   requireMigration(!(db.pragma('foreign_key_check') as unknown[]).length, 'database-foreign-key-failed')
+  requireMigration(version < LEDGER_INCOME_DEDUCTIONS_SCHEMA_VERSION || !hasInvalidIncomeDeductions(db), 'database-integrity-failed')
   requireMigration(version < PROJECT_SCHEMA_VERSION || !hasInvalidProjectReferences(db), 'database-foreign-key-failed')
   return version
 }

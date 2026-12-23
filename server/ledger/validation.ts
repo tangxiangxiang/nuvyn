@@ -1,3 +1,4 @@
+import { isIncomeDeductions } from '../../shared/ledgerIncome.js'
 import { sanitizeNoteSvg } from '../noteSvg.js'
 import { LEDGER_ACCOUNT_ICON_SVG_MAX_BYTES } from '../../shared/ledgerProtocol.js'
 import {
@@ -15,6 +16,7 @@ import type {
   LedgerCategoryKind,
   LedgerExpenseCreateRequest,
   LedgerIncomeCreateRequest,
+  LedgerIncomeDeduction,
   LedgerAdjustmentCreateRequest,
   LedgerAdjustmentEndpointRequest,
   LedgerSettingsCreateRequest,
@@ -316,6 +318,14 @@ function parseAdjustmentBalance(record: UnknownRecord, key: string): number {
   return parseSafeInteger(record, key)
 }
 
+function parseIncomeFields(record: UnknownRecord) {
+  if (!hasOwn(record, 'grossAmountMinor') && !hasOwn(record, 'deductions')) return {}
+  if (!isIncomeDeductions(record.deductions)) {
+    throw ledgerValidationError('Invalid income deductions', { field: 'deductions' })
+  }
+  return { grossAmountMinor: parsePositiveInteger(record, 'grossAmountMinor'), deductions: record.deductions }
+}
+
 function parseIncomeOrExpenseCreate(
   value: unknown,
   type: 'income' | 'expense',
@@ -323,12 +333,14 @@ function parseIncomeOrExpenseCreate(
   const record = asRecord(value)
   assertExactKeys(record, [
     'type', 'amountMinor', 'accountId', 'categoryId', 'occurredAt', 'location', 'payee', 'note',
+    ...(type === 'income' ? ['grossAmountMinor', 'deductions'] : []),
   ], ['type', 'amountMinor', 'accountId', 'categoryId', 'occurredAt'])
   if (parseTransactionType(record) !== type) {
     throw ledgerValidationError('transaction type discriminator does not match the parser', { field: 'type' })
   }
   const result = {
     type,
+    ...parseIncomeFields(record),
     amountMinor: parseAmountMinor(record),
     accountId: requireNonEmptyId(record, 'accountId'),
     categoryId: requireNonEmptyId(record, 'categoryId'),
@@ -534,6 +546,8 @@ export function parseCategoryPatchRequest(value: unknown): LedgerCategoryPatchRe
 }
 
 export interface LedgerTransactionPatchRequest {
+  readonly grossAmountMinor?: number
+  readonly deductions?: readonly LedgerIncomeDeduction[]
   readonly expectedVersion: number
   readonly type?: LedgerTransactionType
   readonly transferKind?: LedgerTransferKind
@@ -555,6 +569,7 @@ export interface LedgerTransactionPatchRequest {
 export function parseTransactionPatchRequest(value: unknown): LedgerTransactionPatchRequest {
   const record = asRecord(value)
   const mutableKeys = [
+    'grossAmountMinor', 'deductions',
     'type', 'transferKind', 'amountMinor', 'feeMinor', 'feeMode', 'accountId', 'fromAccountId', 'toAccountId', 'categoryId',
     'occurredAt', 'location', 'payee', 'note', 'adjustmentCalculatedBalanceMinor',
     'adjustmentTargetBalanceMinor',
@@ -565,6 +580,7 @@ export function parseTransactionPatchRequest(value: unknown): LedgerTransactionP
   }
   return {
     expectedVersion: parseExpectedVersion(record),
+    ...parseIncomeFields(record),
     ...(hasOwn(record, 'type') ? { type: parseTransactionType(record) } : {}),
     ...(hasOwn(record, 'transferKind') ? { transferKind: parseTransferKind(record) } : {}),
     ...(hasOwn(record, 'amountMinor') ? { amountMinor: parseAmountMinor(record) } : {}),

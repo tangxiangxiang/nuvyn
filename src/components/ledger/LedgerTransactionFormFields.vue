@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch, type VNodeChild } from 'vue'
-import { NButton, NFormItem, NInput, NPopover, NRadioButton, NRadioGroup, type InputInst, type SelectGroupOption, type SelectOption } from 'naive-ui'
+import { ChevronDown, ChevronRight, Plus, X } from '@vicons/tabler'
+import { deductionNameLimit } from '../../../shared/ledgerIncome'
+import { evaluateIncome, newDeductionId, type DeductionDraft } from '../../features/ledger/incomeDeductions'
+import { NButton, NFormItem, NIcon, NInput, NPopover, NRadioButton, NRadioGroup, type InputInst, type SelectGroupOption, type SelectOption } from 'naive-ui'
 import type { LedgerTransferFeeMode, LedgerTransferKind } from '../../../shared/ledgerProtocol'
 import { evaluateLedgerAmountExpression, formatLedgerMoney, parseLedgerMoney } from '../../features/ledger/money'
 import LedgerDateTimePicker from './LedgerDateTimePicker.vue'
@@ -39,6 +42,13 @@ const props = withDefaults(defineProps<{
 })
 
 const amount = defineModel<string>('amount', { required: true })
+const deductions = defineModel<DeductionDraft[]>('deductions', { required: true })
+const expanded = ref(Boolean(deductions.value?.length))
+watch(() => props.type, () => { expanded.value = Boolean(deductions.value.length) })
+
+function updateDeduction(id: string, patch: Partial<DeductionDraft>) {
+  deductions.value = deductions.value.map(row => row.id === id ? { ...row, ...patch } : row)
+}
 const accountId = defineModel<string>('accountId', { required: true })
 const categoryId = defineModel<string>('categoryId', { required: true })
 const fromAccountId = defineModel<string>('fromAccountId', { required: true })
@@ -63,6 +73,15 @@ const feeModePopoverOpen = ref(false)
 const idPrefix = props.mode === 'create' ? 'ledger-transaction' : 'ledger-edit-transaction'
 
 const amountExpressionResult = computed(() => evaluateLedgerAmountExpression(amount.value, props.currency))
+const income = computed(() => {
+  if (props.type !== 'income' || (!expanded.value && !deductions.value.length)) return null
+  const result = amountExpressionResult.value
+  return evaluateIncome(result.status === 'complete' ? result.amountMinor : 0, deductions.value, props.currency)
+})
+const netLabel = computed(() => {
+  const net = income.value?.payload?.amountMinor
+  return net && net > 0 ? formatLedgerMoney(net, props.currency) : '—'
+})
 const amountExpressionPreview = computed(() => {
   if (!/[+-]/.test(amount.value) || amountExpressionResult.value.status !== 'complete') return null
   return formatLedgerMoney(amountExpressionResult.value.amountMinor, props.currency)
@@ -143,6 +162,12 @@ function allowAmountExpressionInput(value: string): boolean {
   return evaluateLedgerAmountExpression(value, props.currency).status !== 'invalid'
 }
 
+function normalizeDeduction(row: DeductionDraft) {
+  if (!/[+-]/.test(row.amount)) return
+  const result = evaluateLedgerAmountExpression(row.amount, props.currency)
+  if (result.status === 'complete' && result.amountMinor > 0) updateDeduction(row.id, { amount: result.normalized })
+}
+
 function normalizeAmountExpression(): void {
   if (!/[+-]/.test(amount.value)) return
   const result = evaluateLedgerAmountExpression(amount.value, props.currency)
@@ -186,7 +211,7 @@ defineExpose({
         >
           <template #label>
             <div class="ledger-amount-label-row">
-              <span>{{ type === 'adjustment' ? '目标余额' : type === 'transfer' && transferKind === 'repayment' ? '还款本金' : type === 'transfer' && transferKind === 'withdrawal' ? '提现金额' : '金额' }}</span>
+              <span>{{ income ? '应发金额' : type === 'adjustment' ? '目标余额' : type === 'transfer' && transferKind === 'repayment' ? '还款本金' : type === 'transfer' && transferKind === 'withdrawal' ? '提现金额' : '金额' }}</span>
               <span v-if="type === 'adjustment' && adjustmentBalance" class="ledger-received-amount">当前余额 {{ adjustmentBalance }}</span>
               <span v-if="amountExpressionPreview" class="ledger-amount-expression-preview" data-testid="ledger-amount-expression-preview" aria-live="polite">计算结果：{{ amountExpressionPreview }}</span>
               <span v-if="repaymentTotalAmount" class="ledger-received-amount">实际扣款 {{ repaymentTotalAmount }}</span>
@@ -275,6 +300,47 @@ defineExpose({
           </div>
         </NFormItem>
       </div>
+
+      <section v-if="type === 'income'" class="income-deductions">
+        <div class="deduction-heading">
+          <NButton text attr-type="button" :aria-expanded="expanded" :disabled="saving" @click="expanded = !expanded">
+            <NIcon :size="15" aria-hidden="true"><ChevronDown v-if="expanded" /><ChevronRight v-else /></NIcon>
+            收入扣减
+          </NButton>
+          <NButton
+            v-if="expanded" size="small" quaternary attr-type="button" :disabled="saving" aria-label="添加扣减"
+            @click="deductions = [...deductions, { id: newDeductionId(), name: '', amount: '' }]"
+          >
+            <NIcon :size="17" aria-hidden="true"><Plus /></NIcon>
+          </NButton>
+          <strong v-else-if="income">实际到账 {{ netLabel }}</strong>
+        </div>
+        <template v-if="expanded">
+          <div v-for="(row, index) in deductions" :key="row.id" class="deduction-row">
+            <NInput
+              :value="row.name" size="small" placeholder="扣减名称" :maxlength="deductionNameLimit" :disabled="saving"
+              :input-props="{ 'aria-label': '扣减名称 ' + (index + 1) }"
+              @update:value="updateDeduction(row.id, { name: $event })"
+            />
+            <NInput
+              :value="row.amount" size="small" placeholder="0.00" :disabled="saving" :allow-input="allowAmountExpressionInput"
+              :input-props="{ 'aria-label': '扣减金额 ' + (index + 1), inputmode: 'decimal' }"
+              @update:value="updateDeduction(row.id, { amount: $event })"
+              @blur="normalizeDeduction(row)"
+            />
+            <NButton
+              size="small" quaternary attr-type="button" :disabled="saving" :aria-label="'删除扣减 ' + (index + 1)"
+              @click="deductions = deductions.filter(item => item.id !== row.id)"
+            >
+              <NIcon :size="15" aria-hidden="true"><X /></NIcon>
+            </NButton>
+          </div>
+          <div class="deduction-summary" aria-live="polite">
+            <span>扣减合计 {{ income?.total == null ? '—' : formatLedgerMoney(income.total, currency) }}</span>
+            <strong>实际到账 {{ netLabel }}</strong>
+          </div>
+        </template>
+      </section>
 
       <div v-if="type !== 'transfer'" class="ledger-form-grid">
         <NFormItem class="ledger-form-field" label="账户" :show-feedback="false" required>
@@ -407,6 +473,12 @@ defineExpose({
 
 <style scoped>
 .ledger-transaction-form-fields { display: grid; gap: 12px; min-width: 0; }
+.income-deductions { display: grid; min-width: 0; gap: 7px; color: var(--text-muted); font-size: .78rem; }
+.deduction-heading, .deduction-summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.deduction-heading .n-button { font-size: inherit; color: inherit; }
+.deduction-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; }
+.deduction-row :deep(.n-input:nth-child(2) input) { text-align: right; }
+.income-deductions strong { color: var(--ledger-income); font-variant-numeric: tabular-nums; }
 .ledger-form-field { display: grid; gap: 4px; min-width: 0; }
 .ledger-amount-field { margin-top: 12px; }
 .ledger-form-field :deep(.n-form-item-label) { color: var(--text-h); font-size: .8rem; font-weight: 700; letter-spacing: .01em; }

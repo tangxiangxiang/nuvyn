@@ -39,6 +39,12 @@ System key:      interest | fee
 
 Transfer 的 amountMinor 表示实际 transfer principal：`general` 和 `repayment` 直接表示转账 / 还款本金；withdrawal 在 `extra` 下表示提现请求金额，在 `deducted` 下表示扣除手续费后的到账金额。feeMinor 是独立的 companion Expense 金额；它在写入时由 transfer kind 决定系统分类。
 
+### 收入构成
+
+独立收入的 `amountMinor` 始终为实际到账。带扣减的表单同时发送 `grossAmountMinor` 和按显示顺序排列的 `deductions`（交易内唯一的稳定 ID、名称、正整数金额）。服务端计算净额并校验请求中的到账金额，拒绝零到账、负值和不安全整数。PATCH 省略构成时保留原明细，显式提交应发金额和空数组可清空。
+
+v85 将明细保存到同一交易行的可空 `income_deductions_json`，空明细存 NULL。应发金额由到账金额加明细合计还原。明细随父交易原子变更、删除和恢复，不关联支出分类，不生成伴随交易。分析 JSON 导出保留明细，实例迁移随 SQLite 快照恢复。旧数据不自动转换。
+
 ## 3. Natural Balance Model
 
 server/ledger/balance.ts 的 transactionEffectForAccount 是 TypeScript/domain 层的 natural-balance authority。repository 为账户位置余额查询维护等价的 SQL effect projection；两者必须保持相同的账务语义。不能用“转出账户减、转入账户加”概括所有账户：
@@ -225,7 +231,7 @@ Dashboard 在切换到资产趋势后才请求此投影，两种趋势共享年�
 
 ## 14. Schema Evolution
 
-当前全局 SQLite schema version 为 60（0060 不涉及 Ledger 账务结构）。Ledger 最新 migration 为 0059。Ledger migration 序列如下（0057–0058 是 Diary migrations）：
+收入扣减从 SQLite v85 起支持。早期 Ledger 相关迁移如下（0057–0058 属于 Diary）：
 
 ~~~text
 0013_ledger_foundation

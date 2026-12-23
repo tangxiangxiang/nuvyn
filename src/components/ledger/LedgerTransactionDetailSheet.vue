@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { NAlert, NButton, NCard, NIcon, NModal, NStatistic } from 'naive-ui'
 import { X } from '@vicons/tabler'
+import { deductionTotal } from '../../../shared/ledgerIncome'
 import { ledgerTransactionContributesToStatistics } from '../../../shared/ledgerAnalytics'
 import type { LedgerTransactionDto } from '../../../shared/ledgerProtocol'
 import { useConfirm, type CancellableConfirm } from '../../composables/useConfirm'
@@ -66,6 +67,16 @@ const repeatPrefill = computed(() => {
   const settings = store.settings.value
   if (!props.open || !current || !settings || !editReady.value || store.hasUnresolvedCreate.value) return null
   return createLedgerTransactionPrefill(current, groupTransactions.value, settings.baseCurrency)
+})
+const composition = computed(() => {
+  const item = transaction.value
+  if (item?.type !== 'income' || !item.deductions?.length) return null
+  const total = deductionTotal(item.deductions)
+  const money = (value: number) => formatLedgerMoney(value, store.settings.value?.baseCurrency ?? 'CNY')
+  return {
+    gross: money(item.amountMinor + total), total: money(total), net: money(item.amountMinor),
+    items: item.deductions.map(row => ({ id: row.id, name: row.name, amount: money(row.amountMinor) })),
+  }
 })
 const groupedFee = computed(() => groupTransactions.value.find((item) => item.type === 'expense' || item.type === 'income') ?? null)
 const repaymentChargeMinor = computed(() => {
@@ -347,6 +358,16 @@ async function remove(): Promise<void> {
             <small>{{ formatLedgerDateTime(transaction.occurredAt, store.settings.value?.timezone ?? 'UTC') }}</small>
           </NCard>
 
+          <section v-if="composition" class="ledger-detail-list income-composition">
+            <h3>收入构成</h3>
+            <div class="ledger-detail-row"><span>应发金额</span><strong>{{ composition.gross }}</strong></div>
+            <div v-for="item in composition.items" :key="item.id" class="ledger-detail-row">
+              <span>{{ item.name }}</span><strong>−{{ item.amount }}</strong>
+            </div>
+            <div class="ledger-detail-row"><span>扣减合计</span><strong>{{ composition.total }}</strong></div>
+            <div class="ledger-detail-row"><span>实际到账</span><strong>{{ composition.net }}</strong></div>
+          </section>
+
           <div class="ledger-detail-list">
             <div class="ledger-detail-row"><span>交易地点</span><strong>{{ transaction.location || '未填写' }}</strong></div>
             <template v-if="transaction.type === 'income' || transaction.type === 'expense'">
@@ -427,6 +448,9 @@ async function remove(): Promise<void> {
 .ledger-detail-row:not(:last-child) { border-bottom: 1px solid color-mix(in srgb, var(--border) 34%, transparent); }
 .ledger-detail-row > span { color: var(--text-muted); font-size: .76rem; }
 .ledger-detail-row > strong { min-width: 0; color: var(--text-h); font-size: .82rem; font-weight: 550; line-height: 1.45; overflow-wrap: anywhere; white-space: pre-wrap; }
+.income-composition h3 { margin: 6px 0; font-size: .83rem; color: var(--text-h); }
+.income-composition .ledger-detail-row { grid-template-columns: minmax(0, 1fr) auto; padding: 5px 0; border: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.income-composition .ledger-detail-row:last-child strong { color: var(--ledger-income); }
 .ledger-detail-list em { color: var(--text-muted); font-style: normal; }
 .ledger-statistics-exclusion-hint { margin: 0; color: var(--text-muted); font-size: .79rem; line-height: 1.45; }
 .ledger-archived-warning { border: 1px solid color-mix(in srgb, #b7791f 35%, var(--border)); border-radius: 11px; background: color-mix(in srgb, #f6ad55 8%, transparent); }

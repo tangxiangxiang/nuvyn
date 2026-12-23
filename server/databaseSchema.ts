@@ -7,7 +7,8 @@ export const PROJECT_SCHEMA_VERSION = 79
 export const NOTE_RECENT_ACCESS_SCHEMA_VERSION = 80
 export const LEDGER_BUDGET_SCHEMA_VERSION = 81
 export const LEDGER_BUDGET_CYCLE_SCHEMA_VERSION = 82
-export const LATEST_SCHEMA_VERSION = 84
+export const LEDGER_INCOME_DEDUCTIONS_SCHEMA_VERSION = 85
+export const LATEST_SCHEMA_VERSION = LEDGER_INCOME_DEDUCTIONS_SCHEMA_VERSION
 // The v68 migration imports this historical fingerprint; never redefine it for a later schema.
 export const CANONICAL_SCHEMA_FINGERPRINT = '6835ca5fe3c722b2887a4953d92bc875fbf395cf23b8413800fb167bf5c1ee09'
 
@@ -37,6 +38,7 @@ const supportedMigrationFingerprints = new Map([
   [83, '9a547daee8eea00af872abebbeecde842243af46223f6b081cc488d97b6d66ad'],
   // V84 removes the temporary v83 Board column, restoring the v82 DDL.
   [84, '0bea620351d851461606945c2bcb2efe60497908324928eceeb8f9aa13053ffd'],
+  [85, '3eb27f0f0a2972cda1c723a231a49c6a513b00c2db83672baab1846c5e7fd057'],
 ])
 
 export function supportsMigrationSchemaVersion(version: unknown): version is number {

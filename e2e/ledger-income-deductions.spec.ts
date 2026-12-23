@@ -1,0 +1,78 @@
+import { expect, test } from './fixtures/auth'
+import { ensureLedgerDashboardFixtures, getAccounts, selectOptionContaining } from './helpers/ledger-live'
+
+for (const [width, height, theme] of [[1440, 900, 'light'], [430, 932, 'dark']] as const) {
+  test(`income composition stays attached to one net transaction at ${width}px in ${theme} mode`, async ({ page, request }, info) => {
+    await ensureLedgerDashboardFixtures(request)
+    const bank = (await getAccounts(request)).find(row => !row.archivedAt)!
+    await page.setViewportSize({ width, height })
+    await page.addInitScript(() => localStorage.setItem('nuvyn.theme', 'system'))
+    await page.emulateMedia({ colorScheme: theme })
+    await page.goto('/ledger')
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    await page.getByTestId('ledger-record-button').click()
+    const sheet = page.getByTestId('ledger-transaction-sheet')
+    await sheet.getByRole('tab', { name: '收入', exact: true }).click()
+    const toggle = sheet.getByRole('button', { name: '收入扣减' })
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await sheet.locator('#ledger-transaction-amount').fill('9957.17')
+    for (const [label, name] of [['账户', bank.name], ['分类', '工资']] as const) {
+      if (width > 600) await selectOptionContaining(page, label, name)
+      else {
+        await sheet.getByRole('combobox', { name: label }).click()
+        await page.getByRole('dialog', { name: '选择' + label }).locator('.ledger-option-picker-option').filter({ hasText: name }).first().click()
+      }
+    }
+    await toggle.click()
+    for (const [name, amount] of [['个人所得税', '69.82'], ['社保', '1093.75'], ['公积金', '536'], ['宿舍', '10+20']] as const) {
+      await sheet.getByRole('button', { name: '添加扣减' }).click()
+      const inputs = sheet.locator('.deduction-row').last().locator('input')
+      await inputs.first().fill(name)
+      await inputs.last().fill(amount)
+    }
+    await expect(sheet).toContainText('扣减合计 ¥1,729.57')
+    await toggle.click()
+    await expect(sheet).toContainText('实际到账 ¥8,227.6')
+    await toggle.click()
+    await expect(sheet.locator('.deduction-row')).toHaveCount(4)
+    await expect.poll(() => sheet.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    await page.screenshot({ path: info.outputPath('form.png'), animations: 'disabled' })
+    const saved = page.waitForResponse(r => r.url().endsWith('/api/ledger/transactions') && r.request().method() === 'POST')
+    await sheet.getByRole('button', { name: '保存', exact: true }).click()
+    const response = await saved
+    expect(response.status(), await response.text()).toBe(201)
+    const income = await response.json()
+    expect(income.amountMinor).toBe(822760)
+    expect(income.deductions).toHaveLength(4)
+    await expect(sheet).toBeHidden()
+    const row = page.getByTestId(`ledger-recent-transaction-row-${income.id}`)
+    await expect(row).toContainText('8,227.6')
+    await row.click()
+    const detail = page.getByTestId('ledger-transaction-detail-sheet')
+    await expect(detail).toContainText('收入构成')
+    await expect(detail).toContainText('¥9,957.17')
+    await expect(detail).toContainText('¥1,729.57')
+    await expect(detail).toContainText('¥8,227.6')
+    await expect.poll(() => detail.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    await page.screenshot({ path: info.outputPath('detail.png'), animations: 'disabled' })
+    await detail.getByRole('button', { name: '编辑交易' }).click()
+    await expect(detail.locator('.deduction-row')).toHaveCount(4)
+    await detail.locator('#ledger-edit-transaction-amount').fill('9958.17')
+    await detail.getByLabel('扣减金额 4').fill('31')
+    await detail.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(detail).toContainText('¥9,958.17')
+    await expect(detail).toContainText('¥8,227.6')
+    const updated = await (await request.get('/api/ledger/transactions/' + income.id)).json()
+    expect(updated.deductions[3]).toEqual({ ...income.deductions[3], amountMinor: 3100 })
+    await detail.getByRole('button', { name: '编辑交易' }).click()
+    for (let i = 4; i > 0; i--) await detail.getByRole('button', { name: '删除扣减 ' + i }).click()
+    await expect(detail).toContainText('实际到账 ¥9,958.17')
+    await detail.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(detail.getByRole('button', { name: '编辑交易' })).toBeVisible()
+    await expect(detail).not.toContainText('收入构成')
+    const cleared = await (await request.get('/api/ledger/transactions/' + income.id)).json()
+    expect(cleared.amountMinor).toBe(995817)
+    expect(cleared).not.toHaveProperty('deductions')
+    expect((await request.delete('/api/ledger/transactions/' + income.id, { data: { expectedVersion: cleared.version } })).ok()).toBe(true)
+  })
+}

@@ -24,6 +24,7 @@ import { useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
 import { recentCategoryIds } from '../../features/ledger/categoryUsage'
 import { LedgerApiError, ledgerErrorMessage } from '../../features/ledger/ledgerErrors'
+import { evaluateIncome, type DeductionDraft } from '../../features/ledger/incomeDeductions'
 import { currencyExponentFor, evaluateLedgerAmountExpression, formatLedgerMoney, parseLedgerMoney } from '../../features/ledger/money'
 import { useLedgerStore } from '../../features/ledger/ledgerStore'
 import { readRecentTransactionAccount } from '../../features/ledger/recentTransactionAccount'
@@ -52,6 +53,7 @@ const entryTypeOptions = computed<ReadonlyArray<readonly [EntryType, string]>>((
 ])
 const type = ref<EntryType>('expense')
 const amount = ref('')
+const deductions = ref<DeductionDraft[]>([])
 const accountId = ref('')
 const categoryId = ref('')
 const fromAccountId = ref('')
@@ -156,6 +158,7 @@ function resetForm(prefill: LedgerTransactionPrefill | null = null): void {
   closing.value = false
   type.value = prefill?.type ?? 'expense'
   amount.value = prefill?.amount ?? ''
+  deductions.value = prefill?.type === 'income' ? prefill.deductions ?? [] : []
   accountId.value = prefill ? (prefill.type === 'transfer' ? '' : prefill.accountId) : defaultAccountId()
   categoryId.value = prefill && prefill.type !== 'transfer' ? prefill.categoryId : ''
   fromAccountId.value = prefill?.type === 'transfer' ? prefill.fromAccountId : ''
@@ -202,7 +205,7 @@ watch(() => props.open, (open) => {
   } else pendingDiscard?.cancel()
 }, { immediate: true })
 
-watch([amount, categoryId, fromAccountId, toAccountId, transferKind, transferFeeAmount, transferFeeMode, occurredAt, location, payee, note, type], () => {
+watch([amount, deductions, categoryId, fromAccountId, toAccountId, transferKind, transferFeeAmount, transferFeeMode, occurredAt, location, payee, note, type], () => {
   if (props.open && !resetting) dirty.value = true
 })
 
@@ -431,6 +434,12 @@ async function submit(): Promise<void> {
   if (!canSubmit.value) return
   const parsed = validate()
   if (!parsed) return
+  const income = type.value === 'income' && deductions.value.length
+    ? evaluateIncome(parsed.amountMinor, deductions.value, settings.value!.baseCurrency) : null
+  if (income?.error) {
+    validationFailure(income.error)
+    return
+  }
   saving.value = true
   try {
     if (type.value === 'adjustment') {
@@ -460,7 +469,7 @@ async function submit(): Promise<void> {
       : type.value === 'income'
         ? {
             type: 'income' as const,
-            amountMinor: parsed.amountMinor,
+            ...(income?.payload ?? { amountMinor: parsed.amountMinor }),
             accountId: accountId.value,
             categoryId: categoryId.value,
             occurredAt: parsed.occurredAtMs,
@@ -579,6 +588,7 @@ async function retryPending(): Promise<void> {
             <LedgerTransactionFormFields
               ref="transactionFields"
               v-model:amount="amount"
+              v-model:deductions="deductions"
               :account-id="accountId"
               @update:account-id="selectAccount"
               v-model:category-id="categoryId"

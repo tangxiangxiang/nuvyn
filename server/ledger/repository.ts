@@ -1,4 +1,4 @@
-import type { Database as DatabaseT } from 'better-sqlite3'
+import type { Database as DatabaseT, Statement } from 'better-sqlite3'
 import type { HomeActivityItem } from '../../shared/homeActivity.js'
 import { ledgerLocalDateForInstant, localDateRange } from './time.js'
 import {
@@ -191,10 +191,7 @@ const HAS_CATEGORY_HISTORY = `
 `
 
 const SELECT_TRANSACTION = `
-  SELECT id, type, transfer_kind, group_id, transfer_fee_mode, amount_minor, account_id, from_account_id, to_account_id,
-         category_id, occurred_at, location, payee, note,
-         adjustment_calculated_balance_minor, adjustment_target_balance_minor,
-         deleted_at, version, created_at, updated_at
+  SELECT ledger_transactions.*
   FROM ledger_transactions
   WHERE id = @id
 `
@@ -231,12 +228,12 @@ const SELECT_STATISTICS_EXCLUDED_TRANSACTION_IDS_IN_RANGE = `
 
 const INSERT_TRANSACTION = `
   INSERT INTO ledger_transactions (
-    id, type, transfer_kind, group_id, transfer_fee_mode, amount_minor, account_id, from_account_id, to_account_id,
+    id, type, transfer_kind, group_id, transfer_fee_mode, amount_minor, income_deductions_json, account_id, from_account_id, to_account_id,
     category_id, occurred_at, location, payee, note,
     adjustment_calculated_balance_minor, adjustment_target_balance_minor,
     deleted_at, version, created_at, updated_at
   ) VALUES (
-    @id, @type, @transferKind, @groupId, @transferFeeMode, @amountMinor, @accountId, @fromAccountId, @toAccountId,
+    @id, @type, @transferKind, @groupId, @transferFeeMode, @amountMinor, @incomeDeductionsJson, @accountId, @fromAccountId, @toAccountId,
     @categoryId, @occurredAt, @location, @payee, @note,
     @adjustmentCalculatedBalanceMinor, @adjustmentTargetBalanceMinor,
     @deletedAt, @version, @createdAt, @updatedAt
@@ -250,6 +247,7 @@ const UPDATE_TRANSACTION = `
       group_id = @groupId,
       transfer_fee_mode = @transferFeeMode,
       amount_minor = @amountMinor,
+      income_deductions_json = @incomeDeductionsJson,
       account_id = @accountId,
       from_account_id = @fromAccountId,
       to_account_id = @toAccountId,
@@ -277,10 +275,7 @@ const SOFT_DELETE_TRANSACTION = `
 `
 
 const SELECT_ACTIVE_TRANSACTIONS_FOR_ACCOUNT = `
-  SELECT id, type, transfer_kind, group_id, transfer_fee_mode, amount_minor, account_id, from_account_id, to_account_id,
-         category_id, occurred_at, location, payee, note,
-         adjustment_calculated_balance_minor, adjustment_target_balance_minor,
-         deleted_at, version, created_at, updated_at
+  SELECT ledger_transactions.*
   FROM ledger_transactions
   WHERE deleted_at IS NULL
     AND (
@@ -292,10 +287,7 @@ const SELECT_ACTIVE_TRANSACTIONS_FOR_ACCOUNT = `
 `
 
 const SELECT_ACTIVE_TRANSACTIONS_FOR_ACCOUNT_IN_RANGE = `
-  SELECT id, type, transfer_kind, group_id, transfer_fee_mode, amount_minor, account_id, from_account_id, to_account_id,
-         category_id, occurred_at, location, payee, note,
-         adjustment_calculated_balance_minor, adjustment_target_balance_minor,
-         deleted_at, version, created_at, updated_at
+  SELECT ledger_transactions.*
   FROM ledger_transactions
   WHERE deleted_at IS NULL
     AND (
@@ -385,20 +377,14 @@ const SELECT_ACCOUNT_TRANSACTION_EFFECTS_AT_POSITIONS = `
 `
 
 const SELECT_ALL_ACTIVE_TRANSACTIONS = `
-  SELECT id, type, transfer_kind, group_id, transfer_fee_mode, amount_minor, account_id, from_account_id, to_account_id,
-         category_id, occurred_at, location, payee, note,
-         adjustment_calculated_balance_minor, adjustment_target_balance_minor,
-         deleted_at, version, created_at, updated_at
+  SELECT ledger_transactions.*
   FROM ledger_transactions
   WHERE deleted_at IS NULL
   ORDER BY occurred_at DESC, created_at DESC, id DESC
 `
 
 const SELECT_ACTIVE_TRANSACTIONS_IN_RANGE = `
-  SELECT id, type, transfer_kind, group_id, transfer_fee_mode, amount_minor, account_id, from_account_id, to_account_id,
-         category_id, occurred_at, location, payee, note,
-         adjustment_calculated_balance_minor, adjustment_target_balance_minor,
-         deleted_at, version, created_at, updated_at
+  SELECT ledger_transactions.*
   FROM ledger_transactions
   WHERE deleted_at IS NULL
     AND occurred_at >= @from
@@ -408,20 +394,14 @@ const SELECT_ACTIVE_TRANSACTIONS_IN_RANGE = `
 `
 
 const SELECT_ACTIVE_TRANSACTIONS_BEFORE = `
-  SELECT id, type, transfer_kind, group_id, transfer_fee_mode, amount_minor, account_id, from_account_id, to_account_id,
-         category_id, occurred_at, location, payee, note,
-         adjustment_calculated_balance_minor, adjustment_target_balance_minor,
-         deleted_at, version, created_at, updated_at
+  SELECT ledger_transactions.*
   FROM ledger_transactions
   WHERE deleted_at IS NULL
     AND occurred_at < @to
 `
 
 const SELECT_RECENT_ACTIVE_TRANSACTIONS_BEFORE = `
-  SELECT id, type, transfer_kind, group_id, transfer_fee_mode, amount_minor, account_id, from_account_id, to_account_id,
-         category_id, occurred_at, location, payee, note,
-         adjustment_calculated_balance_minor, adjustment_target_balance_minor,
-         deleted_at, version, created_at, updated_at
+  SELECT ledger_transactions.*
   FROM ledger_transactions
   WHERE deleted_at IS NULL
     AND occurred_at < @to
@@ -440,10 +420,7 @@ const SELECT_IDEMPOTENCY_RECORD = `
 `
 
 const SELECT_TRANSACTIONS_BY_GROUP = `
-  SELECT id, type, transfer_kind, group_id, transfer_fee_mode, amount_minor, account_id, from_account_id, to_account_id,
-         category_id, occurred_at, location, payee, note,
-         adjustment_calculated_balance_minor, adjustment_target_balance_minor,
-         deleted_at, version, created_at, updated_at
+  SELECT ledger_transactions.*
   FROM ledger_transactions
   WHERE group_id = @groupId
     AND (@includeDeleted = 1 OR deleted_at IS NULL)
@@ -686,6 +663,7 @@ interface CategoryUpdateParams extends CategoryParams {
 }
 
 interface TransactionParams {
+  readonly incomeDeductionsJson: string | null
   readonly id: string
   readonly type: LedgerTransaction['type']
   readonly transferKind: string | null
@@ -816,6 +794,8 @@ function transactionParams(transaction: LedgerTransaction): TransactionParams {
     groupId: transaction.groupId ?? null,
     transferFeeMode: null,
     amountMinor: transaction.amountMinor,
+    incomeDeductionsJson: transaction.type === 'income' && transaction.deductions?.length
+      ? JSON.stringify(transaction.deductions) : null,
     accountId: null,
     fromAccountId: null,
     toAccountId: null,
@@ -985,6 +965,13 @@ function transactionSearchPredicate(
   return `(
     ((${alias}.group_id IS NULL OR ${alias}.type = 'transfer')
       AND ${alias}.id LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE)
+    OR (${alias}.income_deductions_json IS NOT NULL AND (
+      EXISTS (SELECT 1 FROM json_each(${alias}.income_deductions_json) AS deduction
+        WHERE deduction.value ->> '$.name' LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
+        ${amountSearch ? "OR deduction.value ->> '$.amountMinor' = @searchAmountMinor" : ''})
+      ${amountSearch ? `OR ${alias}.amount_minor + (SELECT SUM(value ->> '$.amountMinor')
+        FROM json_each(${alias}.income_deductions_json)) = @searchAmountMinor` : ''}
+    ))
     OR ${alias}.location LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
     OR ${alias}.payee LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
     OR ${alias}.note LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
@@ -1240,6 +1227,9 @@ export function readLedgerActivityYear(db: DatabaseT, year: string, through: str
 }
 
 export function createLedgerRepository(db: DatabaseT): LedgerRepository {
+  // Older schema upgrades use the repository before the new transaction columns exist.
+  let insertTransactionStatement: Statement<TransactionParams> | undefined
+  let updateTransactionStatement: Statement<TransactionUpdateParams> | undefined
   const statements = {
     getSettings: db.prepare(SELECT_SETTINGS),
     insertSettings: db.prepare<SettingsParams>(INSERT_SETTINGS),
@@ -1274,8 +1264,6 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
       SELECT_STATISTICS_EXCLUDED_TRANSACTION_IDS_IN_RANGE,
     ),
     listTransactionsByGroupId: db.prepare<{ readonly groupId: string; readonly includeDeleted: number }>(SELECT_TRANSACTIONS_BY_GROUP),
-    insertTransaction: db.prepare<TransactionParams>(INSERT_TRANSACTION),
-    updateTransaction: db.prepare<TransactionUpdateParams>(UPDATE_TRANSACTION),
     softDeleteTransaction: db.prepare<TransactionSoftDeleteParams>(SOFT_DELETE_TRANSACTION),
     getAccountTransactionEffectBefore: db.prepare<AccountBalanceBeforeParams, AccountBalanceEffectRow>(
       SELECT_ACCOUNT_TRANSACTION_EFFECT_BEFORE,
@@ -1414,11 +1402,13 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
     },
 
     insertTransaction(transaction: LedgerTransaction): void {
-      statements.insertTransaction.run(transactionParams(transaction))
+      insertTransactionStatement ??= db.prepare<TransactionParams>(INSERT_TRANSACTION)
+      insertTransactionStatement.run(transactionParams(transaction))
     },
 
     updateTransaction(input: LedgerTransactionUpdateInput): number {
-      return statements.updateTransaction.run(transactionUpdateParams(input)).changes
+      updateTransactionStatement ??= db.prepare<TransactionUpdateParams>(UPDATE_TRANSACTION)
+      return updateTransactionStatement.run(transactionUpdateParams(input)).changes
     },
 
     softDeleteTransaction(input: LedgerTransactionSoftDeleteInput): number {
@@ -1579,10 +1569,7 @@ export function createLedgerRepository(db: DatabaseT): LedgerRepository {
       params.offset = options.offset ?? 0
 
       const sql = `
-        SELECT id, type, transfer_kind, group_id, transfer_fee_mode, amount_minor, account_id, from_account_id, to_account_id,
-               category_id, occurred_at, location, payee, note,
-               adjustment_calculated_balance_minor, adjustment_target_balance_minor,
-               deleted_at, version, created_at, updated_at
+        SELECT ledger_transactions.*
         FROM ledger_transactions
         ${options.budgetRows === undefined ? '' : BUDGET_EXPENSE_JOIN}
         ${clauses.length === 0 ? '' : `WHERE ${clauses.join('\n          AND ')}`}

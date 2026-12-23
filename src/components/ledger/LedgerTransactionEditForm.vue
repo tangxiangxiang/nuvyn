@@ -6,6 +6,8 @@ import type {
   LedgerTransferFeeMode,
   LedgerTransferKind,
 } from '../../../shared/ledgerProtocol'
+import { deductionTotal } from '../../../shared/ledgerIncome'
+import { deductionDrafts, evaluateIncome, type DeductionDraft } from '../../features/ledger/incomeDeductions'
 import { ledgerErrorMessage } from '../../features/ledger/ledgerErrors'
 import { evaluateLedgerAmountExpression, ledgerDecimalFromMinor, parseLedgerMoney } from '../../features/ledger/money'
 import { useLedgerStore } from '../../features/ledger/ledgerStore'
@@ -28,6 +30,7 @@ const emit = defineEmits<{
 const store = useLedgerStore()
 
 const amount = ref('')
+const deductions = ref<DeductionDraft[]>([])
 const accountId = ref('')
 const categoryId = ref('')
 const fromAccountId = ref('')
@@ -43,6 +46,7 @@ const error = ref('')
 const saving = ref(false)
 let resetting = false
 type FormSnapshot = {
+  deductions: DeductionDraft[]
   amount: string
   accountId: string
   categoryId: string
@@ -126,7 +130,9 @@ function reset(): void {
   const value = transaction.value
   const currency = store.settings.value?.baseCurrency ?? 'CNY'
   const transferAmounts = value.type === 'transfer' ? ledgerTransferFormAmounts(value, groupedFee.value, currency) : null
-  amount.value = transferAmounts?.amount ?? (value.type === 'adjustment' ? '' : ledgerDecimalFromMinor(value.amountMinor, currency))
+  const items = value.type === 'income' ? value.deductions ?? [] : []
+  deductions.value = deductionDrafts(items, currency)
+  amount.value = transferAmounts?.amount ?? (value.type === 'adjustment' ? '' : ledgerDecimalFromMinor(value.amountMinor + deductionTotal(items), currency))
   occurredAt.value = store.settings.value?.timezone
     ? localDateTimeInputFromInstant(value.occurredAt, store.settings.value.timezone)
     : ''
@@ -147,7 +153,7 @@ function reset(): void {
 }
 
 watch(() => props.transaction, reset, { immediate: true })
-watch([amount, accountId, categoryId, fromAccountId, toAccountId, transferKind, transferFeeAmount, transferFeeMode, occurredAt, location, payee, note], () => {
+watch([amount, deductions, accountId, categoryId, fromAccountId, toAccountId, transferKind, transferFeeAmount, transferFeeMode, occurredAt, location, payee, note], () => {
   if (!initialSnapshot.value) return
   emit('dirty', JSON.stringify(snapshot()) !== JSON.stringify(initialSnapshot.value))
 })
@@ -172,6 +178,7 @@ watch(transferKind, () => {
 function snapshot(): FormSnapshot {
   return {
     amount: amount.value,
+    deductions: deductions.value,
     accountId: accountId.value,
     categoryId: categoryId.value,
     fromAccountId: fromAccountId.value,
@@ -321,11 +328,17 @@ async function submit(): Promise<void> {
 
     const financial = financialFieldsEditable.value ? validateFinancialFields() : null
     if (financialFieldsEditable.value && !financial) return
+    const income = financial && transaction.value.type === 'income' && (deductions.value.length || transaction.value.deductions)
+      ? evaluateIncome(financial.amountMinor, deductions.value, store.settings.value!.baseCurrency) : null
+    if (income?.error) {
+      error.value = income.error
+      return
+    }
     const body = financialFieldsEditable.value && financial
       ? transaction.value.type === 'income'
         ? {
             expectedVersion: transaction.value.version,
-            amountMinor: financial.amountMinor,
+            ...(income?.payload ?? { amountMinor: financial.amountMinor }),
             accountId: accountId.value,
             ...categoryPatchField(),
             occurredAt: financial.occurredAtMs,
@@ -377,6 +390,7 @@ async function submit(): Promise<void> {
 
     <LedgerTransactionFormFields
       v-model:amount="amount"
+      v-model:deductions="deductions"
       v-model:account-id="accountId"
       v-model:category-id="categoryId"
       v-model:from-account-id="fromAccountId"

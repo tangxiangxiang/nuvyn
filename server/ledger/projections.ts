@@ -171,6 +171,7 @@ export function transactionDto(
       return {
         ...base,
         type: 'income',
+        ...(transaction.deductions?.length ? { deductions: transaction.deductions } : {}),
         accountId: transaction.accountId,
         categoryId: transaction.categoryId,
         payee: transaction.payee,

@@ -1,3 +1,4 @@
+import { validStoredIncome } from '../../../shared/ledgerIncome'
 import type { LedgerBudget, LedgerBudgetChange, LedgerBudgetCyclePreview, LedgerBudgetExpenseOverview, LedgerBudgetExpensesPage } from '../../../shared/ledgerBudget'
 import { LEDGER_BOOKKEEPING_INPUT_LIMIT, type LedgerBookkeepingDraft } from '../../../shared/ledgerBookkeeping'
 import { ledgerVoiceFormats, type LedgerVoiceMime } from '../../../shared/ledgerVoice'
@@ -70,6 +71,8 @@ export type LedgerCategoryPatchInput = {
 }
 
 export type LedgerTransactionPatchInput = {
+  readonly deductions?: LedgerIncomeCreateRequest['deductions']
+  readonly grossAmountMinor?: number
   readonly expectedVersion: number
   readonly type?: 'income' | 'expense' | 'transfer' | 'adjustment'
   readonly transferKind?: LedgerTransferKind
@@ -162,6 +165,8 @@ function transactionResponse(value: unknown): LedgerTransactionDto {
   if (!isRecord(value)
     || typeof value.id !== 'string'
     || typeof value.type !== 'string'
+    || (value.deductions !== undefined && (value.type !== 'income' || value.groupId !== undefined
+      || !validStoredIncome(value.amountMinor, value.deductions)))
     || typeof value.excludedFromStatistics !== 'boolean') {
     throw malformed('Transaction response')
   }

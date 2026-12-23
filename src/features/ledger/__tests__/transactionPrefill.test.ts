@@ -15,6 +15,13 @@ const transfer: LedgerTransferTransactionDto = {
 }
 
 describe('transaction prefill', () => {
+  it('repeats gross income and deductions with fresh line identities', () => {
+    const source = { ...expense, type: 'income' as const, deductions: [{ id: 'old', name: 'Tax', amountMinor: 200 }] }
+    const draft = createLedgerTransactionPrefill(source, [], 'CNY')
+    expect(draft).toMatchObject({ type: 'income', amount: '40.00', deductions: [{ id: expect.any(String), name: 'Tax', amount: '2.00' }] })
+    expect(draft?.type === 'income' && draft.deductions?.[0]?.id).not.toBe('old')
+  })
+
   it.each(['expense', 'income'] as const)('copies only the editable %s fields', (type) => {
     const source = Object.freeze({ ...expense, type })
     expect(createLedgerTransactionPrefill(source, [], 'CNY')).toEqual({

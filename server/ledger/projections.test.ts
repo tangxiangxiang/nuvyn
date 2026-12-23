@@ -7,8 +7,10 @@ import type {
   LedgerTransactionQuery,
 } from '../../shared/ledgerProtocol.js'
 import type { LedgerTransaction } from './domain.js'
-import { createLedgerRepository, type LedgerRepository } from './repository.js'
-import { createLedgerProjections, type LedgerProjections } from './projections.js'
+import { checkDatabase } from '../migration/database.js'
+import { createLedgerAnalysisExportSnapshot } from './analysisExport.js'
+import { createLedgerRepository, readLedgerActivityYear, readLedgerHomeActivity, type LedgerRepository } from './repository.js'
+import { createLedgerProjections, projectLedgerBudgetExpense, type LedgerProjections } from './projections.js'
 import { createLedgerService, type LedgerService } from './service.js'
 import { LedgerError } from './errors.js'
 import {
@@ -2451,5 +2453,123 @@ describe('Ledger Finance Calendar projection', () => {
     expect(result.days[0]).toMatchObject({ date: '2025-12-29', incomeMinor: 100 })
     expect(result.days.at(-1)).toMatchObject({ date: '2026-02-08', expenseMinor: 300 })
     expect(result).toMatchObject({ incomeMinor: 200, expenseMinor: 0, repaymentMinor: 0 })
+  })
+})
+
+describe('income deductions', () => {
+  const deductions = [
+    { id: 'tax', name: '个人所得税', amountMinor: 6982 },
+    { id: 'insurance', name: '社保', amountMinor: 109375 },
+    { id: 'fund', name: '公积金', amountMinor: 53600 },
+    { id: 'room', name: '宿舍', amountMinor: 3000 },
+  ]
+
+  function salary(fixture: ProjectionFixture, openingBalanceMinor = 0) {
+    return {
+      type: 'income', accountId: account(fixture, 'salary-card', { openingBalanceMinor }).id,
+      categoryId: firstCategory(fixture, 'income').id, occurredAt: TEST_NOW,
+      amountMinor: 822760, grossAmountMinor: 995717, deductions,
+    }
+  }
+
+  it('books one net cashflow across account, budget, calendar, Activity, search and analysis export', () => {
+    const fixture = freshFixture()
+    const { database: { db }, service, repository, projections } = fixture
+    const input = salary(fixture)
+    const pay = transaction(fixture, 'pay', input)
+    expect(pay).toMatchObject({ type: 'income', amountMinor: 822760, deductions })
+    expect(transaction(fixture, 'pay', input)).toEqual(pay)
+    expect(service.getAccount(input.accountId).currentBalanceMinor).toBe(822760)
+    expect(projections.getAccountTransactions(input.accountId, query())).toMatchObject({
+      transactionBalances: [{ transactionId: pay.id, balanceMinor: 822760 }],
+      movement: { balanceIncreaseMinor: 822760, balanceDecreaseMinor: 0 },
+    })
+    const overview = projections.getOverview({ scope: 'all' })
+    expect(overview.cashflow).toEqual({ incomeMinor: 822760, expenseMinor: 0, repaymentMinor: 0, balanceMinor: 822760 })
+    expect(overview.categoryBreakdown.expense).toEqual([])
+    const analysis = projections.getAnalysisSnapshot({ kind: 'spending', from: '2026-09-01', to: '2026-09-30' })
+    expect(analysis.summary).toMatchObject(overview.cashflow)
+    expect(analysis.activeTransactionCount).toBe(1)
+    expect(analysis.largestExpenses).toEqual([])
+    expect(JSON.stringify(analysis)).not.toContain('个人所得税')
+    expect(overview.recentTransactions).toEqual([pay])
+    expect(projectLedgerBudgetExpense(repository, '2026-09-01', '2026-09-30', 'Asia/Shanghai')).toBe(0)
+    expect(projections.listTransactions(query({ type: 'budget-expense', from: String(TEST_NOW - 10), to: String(TEST_NOW + 10) })).transactions).toEqual([])
+    expect(projections.getFinanceCalendar('2026-09', '2026-08-31', '2026-10-11')).toMatchObject({ incomeMinor: 822760, expenseMinor: 0 })
+    const date = '2026-09-02'
+    expect(readLedgerActivityYear(db, '2026', date, TEST_NOW)).toEqual([{ date, ledger: 1 }])
+    expect([...readLedgerHomeActivity(db, date, date, TEST_NOW, true)]).toMatchObject([{ item: { id: pay.id, amountMinor: 822760 } }])
+    for (const search of ['社保', '1,093.75', '9957.17', '8227.60']) {
+      const result = projections.listTransactions(query({ search }))
+      expect(result.transactions).toEqual([pay])
+      expect(result.page).toMatchObject({ total: 1, incomeMinor: 822760, expenseMinor: 0 })
+    }
+    expect(createLedgerAnalysisExportSnapshot(db).transactions).toMatchObject([pay])
+    expect(checkDatabase(db)).toBeGreaterThanOrEqual(85)
+  })
+
+  it('retains ordered IDs across edits and recovery, clears all items explicitly, and purges with the parent', () => {
+    const fixture = freshFixture()
+    const { service, repository } = fixture
+    const input = salary(fixture)
+    const pay = transaction(fixture, 'ordinary', { type: 'income', amountMinor: 500, accountId: input.accountId, categoryId: input.categoryId })
+    expect(pay).not.toHaveProperty('deductions')
+    const first = service.patchTransaction(pay.id, { expectedVersion: pay.version, grossAmountMinor: 7000, deductions: [deductions[0]] })
+    expect(first).toMatchObject({ amountMinor: 18, deductions: [deductions[0]] })
+    const items = [deductions[2], { ...deductions[0], name: '税', amountMinor: 1 }]
+    const next = service.patchTransaction(pay.id, { expectedVersion: first.version, grossAmountMinor: 60000, deductions: items })
+    const noted = service.patchTransaction(pay.id, { expectedVersion: next.version, note: 'bonus' })
+    expect(noted).toMatchObject({ amountMinor: 6399, deductions: items })
+    expect(() => service.patchTransaction(pay.id, { expectedVersion: noted.version, type: 'expense' })).toThrow()
+    const remove = (version: number) => {
+      const deleted = service.deleteTransaction(pay.id, { expectedVersion: version })
+      expect(service.getAccount(input.accountId).currentBalanceMinor).toBe(0)
+      const entry = service.listTransactionRecycleBin({ legacy: false, offset: 0, limit: 5 }).entries[0]!
+      expect(entry.transaction).toMatchObject({ amountMinor: 6399, deductions: items })
+      return { expectedVersion: deleted.version, batchId: entry.batchId }
+    }
+    const restored = service.restoreDeletedTransaction(pay.id, remove(noted.version))
+    expect(restored).toMatchObject({ amountMinor: 6399, deductions: items })
+    expect(service.getAccount(input.accountId).currentBalanceMinor).toBe(6399)
+    const cleared = service.patchTransaction(pay.id, { expectedVersion: restored.version, grossAmountMinor: 60000, deductions: [] })
+    expect(service.getTransaction(pay.id)).not.toHaveProperty('deductions')
+    expect(service.getAccount(input.accountId).currentBalanceMinor).toBe(60000)
+    const final = service.patchTransaction(pay.id, { expectedVersion: cleared.version, grossAmountMinor: 60000, deductions: items })
+    service.purgeDeletedTransaction(pay.id, remove(final.version))
+    expect(repository.getTransaction(pay.id)).toBeNull()
+  })
+
+  it('rejects invalid or inconsistent composition, including zero net, without changing saved data', () => {
+    const fixture = freshFixture()
+    const input = salary(fixture)
+    const pay = transaction(fixture, 'pay', input)
+    for (const override of [
+      { grossAmountMinor: 172957 }, { grossAmountMinor: 172956 }, { amountMinor: 995717 },
+      { grossAmountMinor: Number.MAX_SAFE_INTEGER + 1 }, { deductions: [deductions[0], deductions[0]] },
+      ...[{ name: ' ' }, { id: '' }, { extra: true }, { amountMinor: 0 }, { amountMinor: -1 }, { amountMinor: 1.5 },
+        { amountMinor: Number.MAX_SAFE_INTEGER + 1 }].map(fields => ({ deductions: [{ ...deductions[0], ...fields }] })),
+    ]) {
+      expect(() => transaction(fixture, 'invalid', { ...input, ...override })).toThrow()
+      expect(() => fixture.service.patchTransaction(pay.id, { expectedVersion: pay.version, ...input, ...override })).toThrow()
+    }
+    expect(() => parseTransactionCreateRequest({ ...input, type: 'expense' })).toThrow()
+    expect(fixture.service.getTransaction(pay.id)).toEqual(pay)
+    expect(fixture.repository.listActiveTransactions()).toHaveLength(1)
+    fixture.database.db.prepare('UPDATE ledger_transactions SET income_deductions_json = ?').run('[{}]')
+    expect(() => checkDatabase(fixture.database.db)).toThrow()
+    expect(() => fixture.service.getTransaction(pay.id)).toThrow()
+  })
+
+  it('rolls back the whole create and edit when the resulting account balance overflows', () => {
+    const fixture = freshFixture()
+    const input = salary(fixture, Number.MAX_SAFE_INTEGER - 10)
+    expect(() => transaction(fixture, 'retry', input)).toThrow()
+    expect(fixture.repository.listActiveTransactions()).toEqual([])
+    const pay = transaction(fixture, 'retry', { ...input, grossAmountMinor: 172958, amountMinor: 1 })
+    expect(() => fixture.service.patchTransaction(pay.id, {
+      expectedVersion: pay.version, grossAmountMinor: 995717, deductions: [deductions[1]],
+    })).toThrow()
+    expect(fixture.service.getTransaction(pay.id)).toEqual(pay)
+    expect(fixture.service.getAccount(input.accountId).currentBalanceMinor).toBe(Number.MAX_SAFE_INTEGER - 9)
   })
 })

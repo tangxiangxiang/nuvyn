@@ -11,13 +11,16 @@ import {
   isSupportedLedgerCurrency,
   normalizeLedgerCurrencyCode,
 } from '../../shared/ledgerCurrency.js'
+import { validStoredIncome } from '../../shared/ledgerIncome.js'
 import { normalizeLedgerCategoryName } from '../../shared/ledgerNormalization.js'
+import type { Database } from 'better-sqlite3'
 import type {
   LedgerAccountNature,
   LedgerAccountIcon,
   LedgerAccountIconConfig,
   LedgerAccountType,
   LedgerCategoryKind,
+  LedgerIncomeDeduction,
   LedgerTransferFeeMode,
   LedgerTransferKind,
 } from '../../shared/ledgerProtocol.js'
@@ -176,6 +179,7 @@ export interface LedgerTransactionBase {
 }
 
 export interface IncomeTransaction extends LedgerTransactionBase {
+  readonly deductions?: readonly LedgerIncomeDeduction[]
   readonly type: 'income'
   readonly accountId: string
   readonly categoryId: string
@@ -545,6 +549,24 @@ export function ledgerCategoryFromRow(row: unknown): LedgerCategory {
   }
 }
 
+function readDeductions(json: unknown, net: number): readonly LedgerIncomeDeduction[] {
+  if (typeof json === 'string') {
+    try {
+      const items: unknown = JSON.parse(json)
+      if (validStoredIncome(net, items)) return items
+    } catch { /* report the invalid column without exposing its content */ }
+  }
+  return invalidRow('transaction', 'income_deductions_json', 'invalid income composition')
+}
+
+export function hasInvalidIncomeDeductions(db: Database): boolean {
+  const rows = db.prepare('SELECT * FROM ledger_transactions WHERE income_deductions_json IS NOT NULL')
+  for (const row of rows.iterate()) {
+    try { ledgerTransactionFromRow(row) } catch { return true }
+  }
+  return false
+}
+
 export function ledgerTransactionFromRow(row: unknown): LedgerTransaction {
   const record = asRow(row, 'transaction')
   const type = enumValue(record, 'transaction', 'type', LEDGER_TRANSACTION_TYPES)
@@ -553,6 +575,9 @@ export function ledgerTransactionFromRow(row: unknown): LedgerTransaction {
     ? nullableEnumValue(record, 'transaction', 'transfer_fee_mode', ['extra', 'deducted'] as const)
     : null
   const base = readTransactionBase(record)
+  if (record.income_deductions_json != null && (type !== 'income' || base.groupId !== undefined)) {
+    invalidRow('transaction', 'income_deductions_json', 'requires standalone income')
+  }
   const { payee, ...withoutPayee } = base
   const accountId = nullableId(record, 'transaction', 'account_id')
   const fromAccountId = nullableId(record, 'transaction', 'from_account_id')
@@ -581,6 +606,7 @@ export function ledgerTransactionFromRow(row: unknown): LedgerTransaction {
       return {
         ...withoutPayee,
         type: 'income',
+        ...(record.income_deductions_json == null ? {} : { deductions: readDeductions(record.income_deductions_json, base.amountMinor) }),
         accountId: requiredNullableId(accountId, 'transaction', 'account_id'),
         categoryId: requiredNullableId(categoryId, 'transaction', 'category_id'),
         payee,

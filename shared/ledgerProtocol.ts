@@ -362,7 +362,15 @@ export interface LedgerTransferBundleSummary {
   readonly totalMinor: number
 }
 
+export interface LedgerIncomeDeduction {
+  /** Stable within the parent transaction. Array position determines display order. */
+  readonly id: string
+  readonly name: string
+  readonly amountMinor: number
+}
+
 export interface LedgerIncomeTransactionDto extends LedgerTransactionDtoBase {
+  readonly deductions?: readonly LedgerIncomeDeduction[]
   readonly type: 'income'
   readonly accountId: string
   readonly categoryId: string
@@ -417,6 +425,9 @@ export type LedgerAdjustmentMutationDto =
   | LedgerAdjustmentNoOpDto
 
 export interface LedgerIncomeCreateRequest {
+  /** Supplied together for deducted income. amountMinor always means net. */
+  readonly grossAmountMinor?: number
+  readonly deductions?: readonly LedgerIncomeDeduction[]
   readonly type: 'income'
   readonly amountMinor: number
   readonly accountId: string

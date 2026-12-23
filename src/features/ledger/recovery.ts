@@ -1,4 +1,5 @@
 import { ledgerAccountAdjustmentOperationScope } from '../../../shared/ledgerProtocol'
+import { deductionTotal, validStoredIncome } from '../../../shared/ledgerIncome'
 import type {
   LedgerAccountCreateRequest,
   LedgerAdjustmentCreateRequest,
@@ -129,8 +130,13 @@ function isSafeTransactionPayload(value: unknown): value is LedgerTransactionCre
   }
 
   if (value.type === 'income' || value.type === 'expense') {
-    return (hasExactKeys(value, ['type', 'amountMinor', 'accountId', 'categoryId', 'occurredAt', 'location', 'payee', 'note'])
-      || hasExactKeys(value, ['type', 'amountMinor', 'accountId', 'categoryId', 'occurredAt', 'payee', 'note']))
+    const keys = ['type', 'amountMinor', 'accountId', 'categoryId', 'occurredAt', 'payee', 'note']
+    if ('location' in value) keys.push('location')
+    if (value.type === 'income' && validStoredIncome(value.amountMinor, value.deductions)
+      && value.grossAmountMinor === value.amountMinor + deductionTotal(value.deductions)) {
+      keys.push('grossAmountMinor', 'deductions')
+    }
+    return hasExactKeys(value, keys)
       && nonEmptyString(value.accountId)
       && nonEmptyString(value.categoryId)
       && (value.location === undefined || typeof value.location === 'string')

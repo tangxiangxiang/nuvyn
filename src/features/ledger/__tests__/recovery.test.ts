@@ -106,6 +106,20 @@ describe('Ledger unresolved create recovery', () => {
     }
   })
 
+  it('keeps the exact deducted income retry and rejects mismatched net amounts or nested fields', () => {
+    const deduction = { id: 'tax', name: 'Tax', amountMinor: 20 }
+    const body = {
+      type: 'income' as const, amountMinor: 80, grossAmountMinor: 100, deductions: [deduction],
+      accountId: 'bank', categoryId: 'salary', occurredAt: 123, note: '', payee: '',
+    }
+    const intent = createLedgerPendingIntent('transaction', body, 'key-income', null)
+    writeLedgerPendingCreate(intent)
+    expect(readLedgerPendingCreate()).toEqual({ status: 'valid', intent })
+    for (const change of [{ amountMinor: 81 }, { type: 'expense' }, { deductions: [{ ...deduction, extra: true }] }]) {
+      expect(isLedgerPendingCreateIntent({ ...intent, canonicalPayload: { ...body, ...change } })).toBe(false)
+    }
+  })
+
   it('accepts the current account create payload with an optional card number', () => {
     const intent = createLedgerPendingIntent(
       'account',

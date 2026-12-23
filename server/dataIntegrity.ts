@@ -1,5 +1,6 @@
 import { hasInvalidProjectReferences } from './projectIntegrity.js'
-import { PROJECT_SCHEMA_VERSION } from './databaseSchema.js'
+import { hasInvalidIncomeDeductions } from './ledger/domain.js'
+import { LEDGER_INCOME_DEDUCTIONS_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION } from './databaseSchema.js'
 import { createHash } from 'node:crypto'
 import { constants, promises as fs, type BigIntStats, type Dirent } from 'node:fs'
 import path from 'node:path'
@@ -519,6 +520,10 @@ export async function scanDataIntegrity(options: {
   const versions = db.prepare('SELECT version FROM schema_version').pluck().all() as number[]
   if (versions.length !== 1 || versions[0] !== (options.expectedSchemaVersion ?? LATEST_SCHEMA_VERSION)) {
     add({ domain: 'system', code: 'schema-version-mismatch', status: 'mismatched', severity: 'critical', resource: 'sqlite/schema_version', occurrences: 1 })
+  }
+  if (versions.length === 1 && versions[0]! >= LEDGER_INCOME_DEDUCTIONS_SCHEMA_VERSION && hasInvalidIncomeDeductions(db)) {
+    add({ domain: 'ledger', code: 'income-deductions-invalid', status: 'mismatched',
+      severity: 'critical', resource: 'ledger_transactions', occurrences: 1 })
   }
   if (versions.length === 1 && versions[0]! >= PROJECT_SCHEMA_VERSION && hasInvalidProjectReferences(db)) {
     // Do not include resource IDs, kinds or counts of inaccessible Diary links.

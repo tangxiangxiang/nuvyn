@@ -44,6 +44,7 @@ import {
   type LedgerTransaction,
   type TransferTransaction,
 } from './domain.js'
+import { deductionTotal, isIncomeDeductions } from '../../shared/ledgerIncome.js'
 import { LedgerError, ledgerValidationError } from './errors.js'
 import {
   executeIdempotentLedgerCreate,
@@ -310,6 +311,27 @@ function toCategoryDto(category: LedgerCategory): LedgerCategoryDto {
   }
 }
 
+function incomeAmounts(
+  input: Pick<LedgerTransactionPatchRequest, 'amountMinor' | 'grossAmountMinor' | 'deductions'>,
+  current?: IncomeTransaction,
+) {
+  const { deductions, grossAmountMinor, amountMinor } = input
+  if (deductions === undefined && grossAmountMinor === undefined) {
+    const net = amountMinor ?? current?.amountMinor
+    assertPositiveMinor(net)
+    if (current?.deductions) checkedAddMinor(net, deductionTotal(current.deductions))
+    return { amountMinor: net }
+  }
+  if (!isIncomeDeductions(deductions)) invalidTransactionPatchField('deductions')
+  assertPositiveMinor(grossAmountMinor, 'grossAmountMinor')
+  const net = checkedSubMinor(grossAmountMinor, deductionTotal(deductions))
+  assertPositiveMinor(net, 'net income')
+  if (amountMinor !== undefined && amountMinor !== net) {
+    throw ledgerValidationError('Net income does not match gross income minus deductions', { field: 'amountMinor' })
+  }
+  return { amountMinor: net, deductions }
+}
+
 function toTransactionDto(
   transaction: LedgerTransaction,
   excludedFromStatistics = false,
@@ -333,6 +355,7 @@ function toTransactionDto(
       return {
         ...base,
         type: 'income',
+        ...(transaction.deductions?.length ? { deductions: transaction.deductions } : {}),
         accountId: transaction.accountId,
         categoryId: transaction.categoryId,
         payee: transaction.payee,
@@ -577,6 +600,7 @@ export function createLedgerService(
     transaction: LedgerTransaction,
     patch: LedgerTransactionPatchRequest,
   ): void {
+    if (transaction.type !== 'income' && patch.deductions !== undefined) invalidTransactionPatchField('deductions')
     const inapplicable = transaction.type === 'income' || transaction.type === 'expense'
       ? ['transferKind', 'fromAccountId', 'toAccountId', 'feeMinor', 'feeMode', 'adjustmentCalculatedBalanceMinor', 'adjustmentTargetBalanceMinor']
       : transaction.type === 'transfer'
@@ -1066,7 +1090,7 @@ export function createLedgerService(
             const transaction: IncomeTransaction = {
               id: generatedId(createId),
               type: 'income',
-              amountMinor: request.amountMinor,
+              ...incomeAmounts(request),
               accountId: account.id,
               categoryId: category.id,
               occurredAt: request.occurredAt,
@@ -1263,7 +1287,7 @@ export function createLedgerService(
 
           const updated: IncomeTransaction = {
             ...transaction,
-            amountMinor: patch.amountMinor ?? transaction.amountMinor,
+            ...incomeAmounts(patch, transaction),
             accountId: account.id,
             categoryId: category.id,
             occurredAt,

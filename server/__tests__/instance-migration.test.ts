@@ -666,7 +666,7 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, 83, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
+  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, 83, 84, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
     const suiteRoots: string[] = []
     let f: Awaited<ReturnType<typeof fixture>>
     beforeAll(async () => {
@@ -683,6 +683,10 @@ describe('Instance Migration Phase 1A', () => {
           INSERT INTO ledger_transactions(id,type,amount_minor,account_id,category_id,occurred_at,created_at,updated_at)
             VALUES('legacy-pay','income',12345,'legacy-wallet','legacy-salary',2,1,1);
         `)
+        if (schemaVersion >= 85) {
+          db.prepare("UPDATE ledger_transactions SET income_deductions_json = ? WHERE id = 'legacy-pay'")
+            .run(JSON.stringify([{ id: 'tax', name: '个税', amountMinor: 100 }, { id: 'other', name: '社保', amountMinor: 320 }]))
+        }
         if (schemaVersion >= 72) db.exec(`
           INSERT INTO ledger_categories(id,kind,name,normalized_name,icon,is_default,sort_order,created_at,updated_at)
             VALUES('latest-housing-fund','income','公积金提取','公积金提取','custom_builtin_category_income_housing_fund',1,14,1,1);
@@ -772,6 +776,10 @@ describe('Instance Migration Phase 1A', () => {
             .toEqual([{ id: 'import-board', created_at: 3 }, { id: 'native-board', created_at: 2 }])
         }
         if (schemaVersion >= 70) {
+          const deductions = db.prepare("SELECT income_deductions_json FROM ledger_transactions WHERE id='legacy-pay'").pluck().get()
+          expect(deductions).toBe(schemaVersion >= 85
+            ? JSON.stringify([{ id: 'tax', name: '个税', amountMinor: 100 }, { id: 'other', name: '社保', amountMinor: 320 }])
+            : null)
           expect(db.prepare("SELECT category_id, amount_minor FROM ledger_transactions WHERE id='legacy-pay'").get())
             .toEqual({ category_id: 'legacy-salary', amount_minor: 12345 })
           expect(db.prepare("SELECT icon FROM ledger_categories WHERE id='legacy-salary'").pluck().get()).toBe('custom_salary')
@@ -883,7 +891,7 @@ describe('Instance Migration Phase 1A', () => {
     }
   })
 
-  it.each([83, SCHEMA_VERSION])('exports and restores a v%i referenced recycled board, scene revision and retained assets', async version => {
+  it.each([83, 84, SCHEMA_VERSION])('exports and restores a v%i referenced recycled board, scene revision and retained assets', async version => {
     const f = await recycledBoardFixture(true, version)
     const { boardId, sceneImage, thumbnail, deletedAt, scene, assets } = f
     const retainedImage = randomUUID()

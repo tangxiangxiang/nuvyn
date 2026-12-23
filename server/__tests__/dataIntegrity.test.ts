@@ -57,6 +57,22 @@ function addImageIdentity(vaultKey: string, id: string) {
 }
 
 describe('read-only data integrity inspection', () => {
+  it('flags invalid income composition without exposing deduction labels or editing the ledger', async () => {
+    db.exec(`
+      INSERT INTO ledger_accounts(id,name,type,nature,opening_balance_minor,opening_date,currency,created_at,updated_at)
+        VALUES('bank','Bank','bank','asset',0,'2026-01-01','CNY',1,1);
+      INSERT INTO ledger_categories(id,kind,name,normalized_name,icon,is_default,sort_order,created_at,updated_at)
+        VALUES('salary','income','Salary','salary','wallet',0,1,1,1);
+      INSERT INTO ledger_transactions(id,type,amount_minor,account_id,category_id,occurred_at,created_at,updated_at,income_deductions_json)
+        VALUES('pay','income',100,'bank','salary',2,1,1,'[{"id":"a","name":"private deduction","amountMinor":0}]');
+    `)
+    const before = db.prepare('SELECT total_changes()').pluck().get()
+    const report = await scanDataIntegrity({ db, vault, data })
+    expect(report.issues).toContainEqual(expect.objectContaining({ domain: 'ledger', code: 'income-deductions-invalid', severity: 'critical' }))
+    expect(JSON.stringify(report)).not.toContain('private deduction')
+    expect(db.prepare('SELECT total_changes()').pluck().get()).toBe(before)
+  })
+
   it('checks an authenticated request through the production write and auth boundaries', async () => {
     const origin = 'http://127.0.0.1:3000'
     const auth = createAuthenticatedTestContext({ db, origin })

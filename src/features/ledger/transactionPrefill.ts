@@ -4,6 +4,8 @@ import type {
   LedgerTransferKind,
   LedgerTransferTransactionDto,
 } from '../../../shared/ledgerProtocol'
+import { deductionTotal } from '../../../shared/ledgerIncome'
+import { deductionDrafts, newDeductionId, type DeductionDraft } from './incomeDeductions'
 import { ledgerDecimalFromMinor } from './money'
 
 type IncomeExpense = Extract<LedgerTransactionDto, { type: 'income' | 'expense' }>
@@ -22,7 +24,7 @@ type PrefillFields = {
 }
 
 export type LedgerTransactionPrefill = PrefillFields & (
-  | { readonly type: 'income' | 'expense'; readonly accountId: string; readonly categoryId: string }
+  | { readonly type: 'income' | 'expense'; readonly deductions?: DeductionDraft[]; readonly accountId: string; readonly categoryId: string }
   | TransferFormAmounts & {
     readonly type: 'transfer'
     readonly transferKind: LedgerTransferKind
@@ -77,10 +79,12 @@ export function createLedgerTransactionPrefill(
   if (source.deletedAt !== null || source.type === 'adjustment') return null
   if (source.type !== 'transfer') {
     if (source.groupId !== undefined) return null
+    const items = source.type === 'income' ? source.deductions : undefined
     return {
       ...textFields(source),
       type: source.type,
-      amount: ledgerDecimalFromMinor(source.amountMinor, currency),
+      amount: ledgerDecimalFromMinor(source.amountMinor + deductionTotal(items ?? []), currency),
+      ...(items ? { deductions: deductionDrafts(items, currency).map(row => ({ ...row, id: newDeductionId() })) } : {}),
       accountId: source.accountId,
       categoryId: source.categoryId,
     }

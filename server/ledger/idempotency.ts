@@ -1,3 +1,4 @@
+import { validStoredIncome } from '../../shared/ledgerIncome.js'
 import { createHash } from 'node:crypto'
 import type { Database as DatabaseT } from 'better-sqlite3'
 import type {
@@ -222,6 +223,7 @@ const LEDGER_TRANSACTION_BASE_REPLAY_KEYS = [
 ] as const
 
 const LEDGER_INCOME_REPLAY_KEYS = [
+  'deductions',
   ...LEDGER_TRANSACTION_BASE_REPLAY_KEYS,
   'accountId',
   'categoryId',
@@ -256,7 +258,7 @@ function transactionReplayKeys(
   keys: readonly string[],
 ): readonly string[] {
   return keys.filter((key) => {
-    if (key === 'location' || key === 'groupId' || key === 'feeMode') {
+    if (key === 'deductions' || key === 'location' || key === 'groupId' || key === 'feeMode') {
       return Object.prototype.hasOwnProperty.call(object, key)
     }
     return true
@@ -482,6 +484,9 @@ function assertLedgerTransactionReplayBody(value: unknown): asserts value is Led
       assertReplayString(object.accountId, 'income response.accountId')
       assertReplayString(object.categoryId, 'income response.categoryId')
       assertReplayString(object.payee, 'income response.payee')
+      if ('deductions' in object && ('groupId' in object || !validStoredIncome(object.amountMinor, object.deductions))) {
+        replayResponseError('Invalid income deductions')
+      }
       return
     case 'expense':
       replayExactObject(object, transactionReplayKeys(object, LEDGER_EXPENSE_REPLAY_KEYS), 'expense response')
