@@ -742,7 +742,7 @@ describe('Ledger Transaction and Adjustment service lifecycle', () => {
   })
 
   it('persists payees for general transfers, repayments, and withdrawals', () => {
-    const { service } = freshService()
+    const { database, repository, service } = freshService()
     initialize(service)
     const bank = createAccount(service, 'payee-bank')
     const wallet = createAccount(service, 'payee-wallet', { type: 'wallet' })
@@ -758,32 +758,45 @@ describe('Ledger Transaction and Adjustment service lifecycle', () => {
       fromAccountId: bank.id,
       toAccountId: wallet.id,
       payee: '朋友转账',
+      location: '历史地点',
     }), 'transfer-payee'))
     const repayment = transactionFromResult(service.createTransaction(transactionRequest({
       type: 'transfer',
       transferKind: 'repayment',
       amountMinor: 10,
+      feeMinor: 1,
       fromAccountId: bank.id,
       toAccountId: card.id,
       payee: '招商银行还款',
+      location: '历史地点',
     }), 'repayment-payee'))
     const withdrawal = transactionFromResult(service.createTransaction(transactionRequest({
       type: 'transfer',
       transferKind: 'withdrawal',
       amountMinor: 10,
+      feeMinor: 1,
       fromAccountId: bank.id,
       toAccountId: wallet.id,
       payee: '微信提现吗',
+      location: '历史地点',
     }), 'withdrawal-payee'))
 
     expect(service.getTransaction(general.id)).toMatchObject({ type: 'transfer', payee: '朋友转账' })
     expect(service.getTransaction(repayment.id)).toMatchObject({ type: 'transfer', payee: '招商银行还款' })
     expect(service.getTransaction(withdrawal.id)).toMatchObject({ type: 'transfer', payee: '微信提现吗' })
     for (const row of [general, repayment, withdrawal]) {
+      if (row.groupId) {
+        // A historic companion may have a distinct location. Hiding the
+        // transfer location must not overwrite either record.
+        database.db.prepare("UPDATE ledger_transactions SET location = ? WHERE group_id = ? AND type <> 'transfer'")
+          .run('历史附加费用地点', row.groupId)
+      }
       const updated = service.patchTransaction(row.id, { expectedVersion: row.version, payee: '名称 → 保留' })
-      expect(updated).toMatchObject({ payee: '名称 → 保留', amountMinor: row.amountMinor })
+      expect(updated).toMatchObject({ payee: '名称 → 保留', amountMinor: row.amountMinor, location: '历史地点' })
       const cleared = service.patchTransaction(row.id, { expectedVersion: updated.version, payee: '' })
-      expect(cleared).toMatchObject({ payee: '', amountMinor: row.amountMinor })
+      expect(cleared).toMatchObject({ payee: '', amountMinor: row.amountMinor, location: '历史地点' })
+      if (row.groupId) expect(repository.listTransactionsByGroupId(row.groupId).find(item => item.type !== 'transfer'))
+        .toMatchObject({ location: '历史附加费用地点' })
     }
   })
 

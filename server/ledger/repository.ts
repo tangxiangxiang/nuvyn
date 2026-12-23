@@ -230,12 +230,12 @@ const SELECT_STATISTICS_EXCLUDED_TRANSACTION_IDS_IN_RANGE = `
 const INSERT_TRANSACTION = `
   INSERT INTO ledger_transactions (
     id, type, transfer_kind, group_id, transfer_fee_mode, amount_minor, income_deductions_json, account_id, from_account_id, to_account_id,
-    category_id, occurred_at, payee, note,
+    category_id, occurred_at, location, payee, note,
     adjustment_calculated_balance_minor, adjustment_target_balance_minor,
     deleted_at, version, created_at, updated_at
   ) VALUES (
     @id, @type, @transferKind, @groupId, @transferFeeMode, @amountMinor, @incomeDeductionsJson, @accountId, @fromAccountId, @toAccountId,
-    @categoryId, @occurredAt, @payee, @note,
+    @categoryId, @occurredAt, @location, @payee, @note,
     @adjustmentCalculatedBalanceMinor, @adjustmentTargetBalanceMinor,
     @deletedAt, @version, @createdAt, @updatedAt
   )
@@ -254,6 +254,7 @@ const UPDATE_TRANSACTION = `
       to_account_id = @toAccountId,
       category_id = @categoryId,
       occurred_at = @occurredAt,
+      location = @location,
       payee = @payee,
       note = @note,
       adjustment_calculated_balance_minor = @adjustmentCalculatedBalanceMinor,
@@ -675,6 +676,7 @@ interface TransactionParams {
   readonly toAccountId: string | null
   readonly categoryId: string | null
   readonly occurredAt: number
+  readonly location: string
   readonly payee: string
   readonly note: string
   readonly adjustmentCalculatedBalanceMinor: number | null
@@ -800,6 +802,7 @@ function transactionParams(transaction: LedgerTransaction): TransactionParams {
     toAccountId: null,
     categoryId: null,
     occurredAt: transaction.occurredAt,
+    location: transaction.location ?? '',
     payee: '',
     note: transaction.note,
     adjustmentCalculatedBalanceMinor: null,
@@ -970,6 +973,7 @@ function transactionSearchPredicate(
       ${amountSearch ? `OR ${alias}.amount_minor + (SELECT SUM(value ->> '$.amountMinor')
         FROM json_each(${alias}.income_deductions_json)) = @searchAmountMinor` : ''}
     ))
+    OR ${alias}.location LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
     OR ${alias}.payee LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
     OR ${alias}.note LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
     OR EXISTS (
@@ -990,7 +994,8 @@ function transactionSearchPredicate(
       WHERE companion.group_id = ${alias}.group_id
         AND companion.deleted_at IS NULL
         AND (
-          companion.payee LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
+          companion.location LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
+          OR companion.payee LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
           OR companion.note LIKE @searchPattern ESCAPE '\\' COLLATE NOCASE
           OR EXISTS (
             SELECT 1

@@ -13,11 +13,3 @@ export function ledgerTransactionName(type: LedgerTransactionType, payee: string
 export function ledgerTransferAccountFlow(from: string, to: string): string {
   return `${from} → ${to}`
 }
-
-/** Same rule as v86 SQL, for immutable replay receipts and pending v1 browser intents. */
-export function appendLegacyLedgerLocation(note: string, location: string): string {
-  if (!location) return note
-  const line = '交易地点：' + location
-  if (('\n' + note + '\n').includes('\n' + line + '\n')) return note
-  return note + (note && !note.endsWith('\n') ? '\n' : '') + line
-}

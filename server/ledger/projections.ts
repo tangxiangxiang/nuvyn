@@ -158,6 +158,7 @@ export function transactionDto(
     excludedFromStatistics,
     amountMinor: transaction.amountMinor,
     occurredAt: transaction.occurredAt,
+    location: transaction.location,
     note: transaction.note,
     deletedAt: transaction.deletedAt,
     version: transaction.version,

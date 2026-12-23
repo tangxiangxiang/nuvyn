@@ -1,4 +1,3 @@
-import { appendLegacyLedgerLocation } from '../../shared/ledgerTransactionText.js'
 import { validStoredIncome } from '../../shared/ledgerIncome.js'
 import { createHash } from 'node:crypto'
 import type { Database as DatabaseT } from 'better-sqlite3'
@@ -699,44 +698,11 @@ function assertReplayStatus(status: number): asserts status is 200 | 201 {
   }
 }
 
-function legacyTransactionSnapshot(record: LedgerIdempotencyRecord): Record<string, unknown> | undefined {
-  if (!record.responseBodyJson.includes('"location"')) return undefined
-  try {
-    const body = JSON.parse(record.responseBodyJson)
-    const transaction = body?.adjustment ?? body
-    return transaction && typeof transaction === 'object' && typeof transaction.location === 'string'
-      && typeof transaction.note === 'string' ? transaction : undefined
-  } catch { return undefined }
-}
-
-/** Use the original immutable receipt only to reconstruct an exact old request
- * fingerprint; never infer a location from arbitrary new note text. */
-function matchesLegacyLocationRequest(record: LedgerIdempotencyRecord, request: LedgerCanonicalMutation): boolean {
-  if (record.operationScope !== LEDGER_IDEMPOTENCY_OPERATION_SCOPES.transactions
-    || !('type' in request) || !('amountMinor' in request) || !('note' in request)) return false
-  const snapshot = legacyTransactionSnapshot(record)
-  if (snapshot && typeof snapshot.note === 'string' && typeof snapshot.location === 'string') {
-    if (request.note !== appendLegacyLedgerLocation(snapshot.note, snapshot.location)) return false
-    return createHash('sha256').update(stableSerializeLedgerJson({ ...request, note: snapshot.note, location: snapshot.location })).digest('hex') === record.requestFingerprint
-  }
-  // Old redacted/purged receipts may not retain a location. Empty location is
-  // the only candidate we can prove without recovering private deleted data.
-  return createHash('sha256').update(stableSerializeLedgerJson({ ...request, location: '' })).digest('hex') === record.requestFingerprint
-}
-
 function replayResult(record: LedgerIdempotencyRecord): LedgerReplayResult {
   assertReplayStatus(record.responseStatus)
-  let responseBodyJson = record.responseBodyJson
-  if (legacyTransactionSnapshot(record)) {
-    const body = JSON.parse(responseBodyJson)
-    const transaction = body.adjustment ?? body
-    transaction.note = appendLegacyLedgerLocation(transaction.note, transaction.location)
-    delete transaction.location
-    responseBodyJson = stableSerializeLedgerJson(body)
-  }
   return {
     responseStatus: record.responseStatus,
-    responseBodyJson,
+    responseBodyJson: record.responseBodyJson,
     replayed: true,
   }
 }
@@ -755,7 +721,7 @@ export function executeIdempotentLedgerCreate(
   return runLedgerWrite(db, () => {
     const existing = repository.getIdempotencyRecord(input.operationScope, input.idempotencyKey)
     if (existing !== null) {
-      if (existing.requestFingerprint !== requestFingerprint && !matchesLegacyLocationRequest(existing, input.request)) {
+      if (existing.requestFingerprint !== requestFingerprint) {
         throw new LedgerError(
           'ledger-idempotency-conflict',
           409,

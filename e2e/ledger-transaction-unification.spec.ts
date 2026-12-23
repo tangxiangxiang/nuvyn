@@ -29,7 +29,8 @@ for (const [width, theme] of [[1440, 'light'], [430, 'dark']] as const) {
     const screenshots = process.env.LEDGER_UNIFY_SCREENSHOTS
     for (const type of ['expense', 'income', 'transfer'] as const) {
       await sheet.locator(`[data-ledger-tab="${type}"]`).click()
-      await expect(sheet.locator('#ledger-transaction-location')).toHaveCount(0)
+      await expect(sheet.locator('#ledger-transaction-location')).toHaveCount(type === 'transfer' ? 0 : 1)
+      if (type !== 'transfer') await sheet.locator('#ledger-transaction-location').fill('深圳')
       await expect(sheet.locator('#ledger-transaction-payee')).toBeVisible()
       await expect(sheet.getByRole('combobox', { name: '转账类型' })).toHaveCount(type === 'transfer' ? 1 : 0)
       await sheet.locator('#ledger-transaction-amount').fill('1072')
@@ -79,6 +80,11 @@ for (const [width, theme] of [[1440, 'light'], [430, 'dark']] as const) {
       if (screenshots) await page.screenshot({ path: screenshots + '/' + theme + '-' + kind + '.png', animations: 'disabled' })
     }
     await sheet.getByRole('button', { name: '取消', exact: true }).click()
+    const oldTransfer = await (await request.get('/api/ledger/transactions/' + made.id)).json()
+    const historic = await request.patch('/api/ledger/transactions/' + made.id, {
+      data: { expectedVersion: oldTransfer.version, location: '历史转账地点' },
+    })
+    expect(historic.status(), await historic.text()).toBe(200)
     await page.goto('/ledger/transactions')
     await expect(page.getByTestId(width > 600 ? 'ledger-transaction-list' : 'ledger-compact-transaction-list')).toBeVisible()
     await expect(page.getByText('公积金提取', { exact: true }).first()).toBeVisible()
@@ -89,16 +95,19 @@ for (const [width, theme] of [[1440, 'light'], [430, 'dark']] as const) {
     const detail = page.getByTestId('ledger-transaction-detail-sheet')
     await detail.getByRole('button', { name: '再记一笔' }).click()
     await expect(sheet.locator('#ledger-transaction-payee')).toHaveValue('公积金提取')
+    await expect(sheet.locator('#ledger-transaction-location')).toHaveCount(0)
     await sheet.getByRole('button', { name: '取消', exact: true }).click()
     await expect(sheet).toHaveCount(0)
     await row.click()
     await detail.getByRole('button', { name: '编辑交易' }).click()
     const edit = page.getByTestId('ledger-transaction-edit-form')
     await expect(edit.locator('#ledger-edit-transaction-payee')).toHaveValue('公积金提取')
+    await expect(edit.locator('#ledger-edit-transaction-location')).toHaveCount(0)
     await edit.locator('#ledger-edit-transaction-payee').fill('')
     await edit.getByRole('button', { name: '保存', exact: true }).click()
     await expect.poll(async () => (await search(from.name)).find(value => value.id === made.id)?.payee).toBe('')
     await expect(detail.locator('.ledger-detail-row').filter({ hasText: '交易对象' }).locator('strong')).toHaveText('转账')
+    expect((await (await request.get('/api/ledger/transactions/' + made.id)).json()).location).toBe('历史转账地点')
 
   })
 }

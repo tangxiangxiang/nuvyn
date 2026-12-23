@@ -9,7 +9,7 @@ const voiceText = '今天午餐吃了牛肉面，花了二十五块钱。'
 const mockDraft: LedgerBookkeepingDraft = {
   type: 'expense', amount: '25', accountId: null, categoryId: null, fromAccountId: null,
   toAccountId: null, fee: null, feeMode: null, date: null, time: null, needsDateTime: false,
-  payee: '午餐', note: '牛肉面',
+  payee: '午餐', location: '', note: '牛肉面',
 }
 
 async function mockMicrophone(page: Page, mode: 'record' | 'denied' | 'unsupported' | 'empty' | 'oversize' | 'pending' = 'record') {

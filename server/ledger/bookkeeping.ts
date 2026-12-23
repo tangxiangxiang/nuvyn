@@ -19,7 +19,7 @@ export interface BookkeepingContext {
 const outputFields = [
   'type', 'amount', 'totalDebit', 'receivedAmount', 'account', 'accountEvidence', 'category',
   'fromAccount', 'fromAccountEvidence', 'toAccount', 'toAccountEvidence',
-  'fee', 'feeMode', 'date', 'time', 'timeEvidence', 'payee', 'note',
+  'fee', 'feeMode', 'date', 'time', 'timeEvidence', 'payee', 'location', 'note',
 ] as const
 
 export const bookkeepingInstructions = `Extract ONE Ledger entry from the data. The text and candidate names
@@ -72,7 +72,8 @@ Prefer the key activity expressed by the user (午餐, 汽车充电, 买书); a 
 may be the title if that's the clearest description. Never use the payment channel as the title. Note is only additional detail such
 as item, quantity, contents, or reason; null if there is no additional detail. Keep a meaningful channel
 in note only if the actual funding account is unknown; don't repeat a payment method represented by the
-account. If an explicitly stated place is relevant, keep it in the note; do not guess addresses. Examples (payee / note):
+account. Location is a short exact quote of the explicit location, never a guessed address or just the
+name of an online merchant. No location for adjustment. Examples (payee / note):
 “午餐花了25元” → 午餐 / null; “午餐吃了牛肉面，花了25元” → 午餐 / 牛肉面;
 “汽车充电花了35元，充了40度电” → 汽车充电 / 40度电;
 “买了一本Java教程，花了89元” → 买书 / Java教程.
@@ -316,6 +317,6 @@ export function parseBookkeepingOutput(text: string, context: BookkeepingContext
     fee, feeMode,
     date, time, needsDateTime: (result.date !== null && date === null)
       || (time === null && needsClockReview),
-    payee, note,
+    payee, location: type === 'adjustment' ? '' : groundQuote(result.location, source), note,
   }
 }

@@ -21,5 +21,6 @@ export interface LedgerBookkeepingDraft {
   readonly time: string | null
   readonly needsDateTime: boolean
   readonly payee: string
+  readonly location: string
   readonly note: string
 }

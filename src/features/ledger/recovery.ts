@@ -1,4 +1,3 @@
-import { appendLegacyLedgerLocation } from '../../../shared/ledgerTransactionText'
 import { ledgerAccountAdjustmentOperationScope } from '../../../shared/ledgerProtocol'
 import { deductionTotal, validStoredIncome } from '../../../shared/ledgerIncome'
 import type {
@@ -216,15 +215,6 @@ export function readLedgerPendingCreate(): LedgerPendingCreateReadResult {
     const parsed: unknown = JSON.parse(raw)
     if (!isLedgerPendingCreateIntent(parsed)) {
       return { status: 'invalid', reason: 'The pending Ledger create record failed validation.' }
-    }
-    // Migrate a pending v1 transaction intent without changing its idempotency
-    // key. The server verifies a legacy receipt fingerprint if it committed
-    // before the upgrade. Uncommitted intents use the new note-only contract.
-    const payload = parsed.canonicalPayload
-    if (parsed.operation === 'transaction' && 'location' in payload && typeof payload.location === 'string' && 'note' in payload) {
-      const { location, ...current } = payload
-      const intent: LedgerPendingCreateIntent = { ...parsed, canonicalPayload: { ...current, note: appendLegacyLedgerLocation(current.note, location) } }
-      return { status: 'valid', intent }
     }
     return { status: 'valid', intent: parsed }
   } catch {

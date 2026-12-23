@@ -28,7 +28,7 @@ const context: BookkeepingContext = {
 const response = (fields: Record<string, unknown> = {}) => JSON.stringify({
   type: 'expense', amount: '8', totalDebit: null, receivedAmount: null, account: null, category: null, fromAccount: null, toAccount: null,
   accountEvidence: null, fromAccountEvidence: null, toAccountEvidence: null,
-  fee: null, feeMode: null, date: null, time: null, timeEvidence: null, payee: null, note: null, ...fields,
+  fee: null, feeMode: null, date: null, time: null, timeEvidence: null, payee: null, location: null, note: null, ...fields,
 })
 const repaymentText = '用工行还招行信用卡本金1200元，利息25元'
 const repaymentTotalText = '用工行还招行信用卡，利息25元，一共扣款1200元。'
@@ -176,7 +176,7 @@ describe('Ledger bookkeeping output', () => {
       ...withdrawalFields, date: prefix.startsWith('昨天') ? 'yesterday' : 'today', time, timeEvidence,
     }), context, `${prefix} 微信提现1000到工商银行，手续费10`)).toMatchObject({
       type: 'withdrawal', fromAccountId: 'wx', toAccountId: 'icbc', amount: '1000.00', fee: '10.00',
-      date: expectedDate, time, needsDateTime: false, feeMode: null, payee: '', note: '',
+      date: expectedDate, time, needsDateTime: false, feeMode: null, payee: '', note: '', location: '',
     })
   })
 
@@ -307,17 +307,13 @@ describe('Ledger bookkeeping output', () => {
     ['午餐吃了牛肉面，花了25元', { category: 'food', payee: '午餐', note: '牛肉面' }, { categoryId: 'food', payee: '午餐', note: '牛肉面' }],
     ['汽车充电花了35元，充了40度电', { category: 'charge', payee: '汽车充电', note: '40度电' }, { categoryId: 'charge', payee: '汽车充电', note: '40度电' }],
     ['买了一本Java教程，花了89元', { category: 'shopping', payee: '买书', note: 'Java教程' }, { categoryId: 'shopping', payee: '买书', note: 'Java教程' }],
-    ['在科创路充电站汽车充电35元', { note: '科创路充电站' }, { note: '科创路充电站' }],
-    ['汽车充电35元', { note: null }, { note: '' }],
-    ['在家把现金调到0元', { type: 'adjustment', amount: '0', note: '家' }, { note: '家' }],
+    ['在科创路充电站汽车充电35元', { location: '科创路充电站' }, { location: '科创路充电站' }],
+    ['汽车充电35元', { location: '某路充电站' }, { location: '' }],
+    ['在家把现金调到0元', { type: 'adjustment', amount: '0', location: '家' }, { location: '' }],
     ['用微信支付25元', { payee: '微信支付', note: '微信支付' }, { payee: '', note: '微信支付' }],
     ['用微信零钱付25元', { account: 'wx', accountEvidence: '微信零钱', note: '微信支付' }, { accountId: 'wx', note: '' }],
   ])('keeps draft fields distinct for %s', (source, fields, expected) => {
     expect(parseBookkeepingOutput(response(fields), context, source)).toMatchObject(expected)
-  })
-
-  it('rejects the removed standalone location field in model output', () => {
-    expect(parseBookkeepingOutput(response({ location: '科创路充电站' } as never), context, '在科创路充电站充电35元')).toBeNull()
   })
 
   it('keeps clock times only with explicit evidence and distinguishes unclear stated times', () => {
@@ -381,7 +377,7 @@ describe('Ledger bookkeeping route', () => {
     const draft = await result.json()
     expect(draft).toMatchObject({
       type: 'withdrawal', fromAccountId: 'wx', toAccountId: 'icbc', amount: '1000.00', fee: '10.00',
-      date: '2026-12-08', time: '10:31', needsDateTime: false, feeMode: null, payee: '', note: '',
+      date: '2026-12-08', time: '10:31', needsDateTime: false, feeMode: null, payee: '', note: '', location: '',
     })
     expect(draft).not.toHaveProperty('receivedAmount')
     expect(complete).toHaveBeenCalledTimes(1)

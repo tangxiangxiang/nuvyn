@@ -163,7 +163,7 @@ const scalarFields = [
 const arrayFields = ['trend', 'points', 'expenseCategories', 'categories', 'accounts', 'largestLiabilities',
   'largestExpenses', 'recurringExpenseExamples', 'transactions'] as const
 const transactionFields = ['id', 'type', 'amountMinor', 'occurredAt', 'categoryName', 'accountName',
-  'fromAccountName', 'toAccountName', 'payee', 'merchant', 'transferKind',
+  'fromAccountName', 'toAccountName', 'payee', 'merchant', 'location', 'transferKind',
   'excludedFromStatistics', 'actual', 'charges', 'noteOmitted', 'note'] as const
 const exampleFields = new Set<string>(['largestLiabilities', 'largestExpenses', 'recurringExpenseExamples'])
 

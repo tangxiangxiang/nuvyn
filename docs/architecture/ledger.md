@@ -121,7 +121,7 @@ The Finance Calendar reuses the presentation-only `SharedMonthCalendar.vue` with
 
 companion Expense 不作为独立业务对象编辑或删除。用户通过 parent Transfer 修改或删除 grouped operation 时，服务端在同一事务中维护整个 group；direct get、patch、delete companion 仍受保护。companion 的 category、历史 payee 等字段仍参与账务分类与 logical transaction 搜索。
 
-companion Expense 的 payee 是写入 `ledger_transactions.payee`、并在交易发生时固定下来的 snapshot：withdrawal fee 使用 `${fromAccount.name}提现手续费`，repayment interest 使用 `${toAccount.name}还款利息`。账户改名不会修改已有 snapshot。普通的 note、amount、feeMinor 或 feeMode 修改也保留现有 payee；只有 transferKind、fromAccountId 或 toAccountId 真正改变交易 identity 时，才根据新的交易事实重新生成 snapshot。
+companion Expense 的 payee 是写入 `ledger_transactions.payee`、并在交易发生时固定下来的 snapshot：withdrawal fee 使用 `${fromAccount.name}提现手续费`，repayment interest 使用 `${toAccount.name}还款利息`。账户改名不会修改已有 snapshot。普通的 note、location、amount、feeMinor 或 feeMode 修改也保留现有 payee；只有 transferKind、fromAccountId 或 toAccountId 真正改变交易 identity 时，才根据新的交易事实重新生成 snapshot。
 
 ## 6.1 Statistics Exclusion
 
@@ -139,7 +139,7 @@ transaction query 支持 type、accountId、categoryId、groupId、from、to、s
 
 金额排序由服务端按交易行的有符号展示金额排序，并在完整筛选结果上完成后再分页。普通支出按负数排序；有 companion 的 Transfer 按 principal 加 signed companion charge 排序，与 `bundle.totalMinor` 一致；其它交易保持原展示金额语义，并以发生时间、创建时间和 ID 做确定性次级排序。presentation amount 仅用于查询，不写入原始交易。
 
-search 在 repository / SQL 层完成，采用文本模糊、结构化类型展示语义和精确金额语义的 OR 关系：至少匹配持久化的 `payee`、`note`，并通过关联账户和分类匹配 `account.name`、`fromAccount.name`、`toAccount.name` 与分类名称；展示类型词汇映射为 `收入` → 未分组的 `income`、`支出` → `expense` 和表示负利息的 grouped companion `income`、`还款` → `transfer + repayment`、`提现` → `transfer + withdrawal`、`转账` → `transfer + general`、`余额调整` → `adjustment`。金额按当前 Ledger `baseCurrency` 通过 `parseDecimalToMinor()` 解析后，按 minor-unit magnitude 精确匹配，例如 CNY 的 `38`、`38.00`、`+38`、`-38` 都匹配 magnitude `3800`，包括 signed Adjustment；grouped Transfer 还匹配本金、companion charge 和 signed 展示总额。匹配逻辑定位完整 logical transaction，普通列表只返回 parent 一次；summary 则对该 group 中满足显式筛选与 exclusion 规则的原子贡献聚合一次。指定 `groupId` 或 `includeDeleted=true` 时，列表与汇总使用相同的原子行搜索条件，汇总不扩展到组内其他行。这不是 `CAST(amount_minor AS TEXT) LIKE` 或 substring search。因此搜索“微信”可以命中“微信零钱 → 招商银行储蓄卡” transfer，也可以通过 companion 的 persisted payee 命中该组合交易；搜索“招商”可以命中该 transfer。`queryTransactions()` 与 `summarizeTransactions()` 共用筛选语义，summary 来自完整结果而不受排序及分页影响。
+search 在 repository / SQL 层完成，采用文本模糊、结构化类型展示语义和精确金额语义的 OR 关系：至少匹配持久化的 `location`、`payee`、`note`，并通过关联账户和分类匹配 `account.name`、`fromAccount.name`、`toAccount.name` 与分类名称；展示类型词汇映射为 `收入` → 未分组的 `income`、`支出` → `expense` 和表示负利息的 grouped companion `income`、`还款` → `transfer + repayment`、`提现` → `transfer + withdrawal`、`转账` → `transfer + general`、`余额调整` → `adjustment`。金额按当前 Ledger `baseCurrency` 通过 `parseDecimalToMinor()` 解析后，按 minor-unit magnitude 精确匹配，例如 CNY 的 `38`、`38.00`、`+38`、`-38` 都匹配 magnitude `3800`，包括 signed Adjustment；grouped Transfer 还匹配本金、companion charge 和 signed 展示总额。匹配逻辑定位完整 logical transaction，普通列表只返回 parent 一次；summary 则对该 group 中满足显式筛选与 exclusion 规则的原子贡献聚合一次。指定 `groupId` 或 `includeDeleted=true` 时，列表与汇总使用相同的原子行搜索条件，汇总不扩展到组内其他行。这不是 `CAST(amount_minor AS TEXT) LIKE` 或 substring search。因此搜索“微信”可以命中“微信零钱 → 招商银行储蓄卡” transfer，也可以通过 companion 的 persisted payee 命中该组合交易；搜索“招商”可以命中该 transfer。`queryTransactions()` 与 `summarizeTransactions()` 共用筛选语义，summary 来自完整结果而不受排序及分页影响。
 
 ## 11. Lifecycle
 
@@ -311,7 +311,3 @@ Dashboard 在切换到资产趋势后才请求此投影，两种趋势共享年�
 识别结果带入现有交易表单，普通记账入口保留；只有用户保存才进入既有 Ledger 请求及幂等恢复流程。余额调整复用账户调整接口、账户当前余额冲突检查和同一标签页的提交恢复机制。Ledger 顶部原有 AI 图标是记账唯一入口。当前子页沿用自身交易表单和草稿交接，不跳转财务概览；无有效账户、交易或恢复流程占用时不可开启。旧 Finance Agent 处于 Frozen 状态，入口与后端边界见 [AI 架构](./ai.md#finance-agent-data-access)。语音输入通过同一弹窗录音、转写，将可编辑文字追加到原有输入框。只有用户点击识别才调用相同的草稿接口，再由用户确认是否保存；不修改交易类型规则或表单。
 
 语音使用浏览器安全上下文和 MediaRecorder，录制最长 30 秒，兼容容器优先直接上传，部分浏览器的 Opus 录音可在内存中解码为 16 kHz 单声道 PCM WAV，不改文件名伪装格式。`POST /api/ledger/bookkeeping/transcribe` 只接收音频，不访问账本业务数据；关闭弹窗、切换 Workspace 或退出页面时取消本轮并释放麦克风。详见 [Ledger voice input](./ai.md#ledger-voice-input)。
-
-### v86 交易表单收敛
-
-交易地点字段不再对新请求开放；正式迁移将历史非空地点以独立的“交易地点：…”行追加至原备注，保留已有内容与回收站数据，同时移除字段；被修改的回收记录与删除批次成员版本同步递增，既有身份不匹配仍然拒绝恢复。转账、还款、提现沿用可选 payee；未填写时仅在展示层按类型回退。账户流向根据实时账户名称生成，不写入交易对象。

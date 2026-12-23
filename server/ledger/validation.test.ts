@@ -62,6 +62,7 @@ describe('Ledger stateless request validation', () => {
       accountId: 'account-1',
       categoryId: 'category-1',
       occurredAt,
+      location: '',
       payee: '',
       note: '',
     })
@@ -87,16 +88,8 @@ describe('Ledger stateless request validation', () => {
       accountId: 'a',
       categoryId: 'c',
       occurredAt,
-      note: 'n'.repeat(2_207),
+      note: 'n'.repeat(2_001),
     })).toThrow()
-  })
-
-  it('rejects the removed location field in create and patch while accepting migrated note lengths', () => {
-    const original = { type: 'transfer', amountMinor: 100, fromAccountId: 'from', toAccountId: 'to', occurredAt }
-    expect(() => parseTransactionCreateRequest({ ...original, location: '深圳' })).toThrow(LedgerError)
-    expect(() => parseTransactionPatchRequest({ expectedVersion: 1, location: '深圳' })).toThrow(LedgerError)
-    const note = 'n'.repeat(2_000) + '\n交易地点：' + '地'.repeat(200)
-    expect(parseTransactionCreateRequest({ ...original, payee: '公积金提取', note })).toMatchObject({ payee: '公积金提取', note })
   })
 
   it('requires positive safe expected versions and opaque idempotency keys', () => {
@@ -116,7 +109,7 @@ describe('Ledger stateless request validation', () => {
     expect(income).toMatchObject({ type: 'income', payee: 'Employer', note: '' })
     expect(parseTransactionCreateRequest({
       type: 'transfer', amountMinor: 1, fromAccountId: 'a', toAccountId: 'b', occurredAt,
-    })).toEqual({ type: 'transfer', amountMinor: 1, fromAccountId: 'a', toAccountId: 'b', occurredAt, payee: '', note: '' })
+    })).toEqual({ type: 'transfer', amountMinor: 1, fromAccountId: 'a', toAccountId: 'b', occurredAt, location: '', payee: '', note: '' })
     expect(parseTransactionCreateRequest({
       type: 'transfer', transferKind: 'repayment', amountMinor: 1,
       fromAccountId: 'a', toAccountId: 'b', occurredAt,

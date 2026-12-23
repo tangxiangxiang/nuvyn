@@ -99,8 +99,8 @@ const overview = (): LedgerOverviewDto => ({
 
 const savedTransaction = { id: 'tx-1', type: 'expense', accountId: 'bank-1', categoryId: 'food' } as const
 const historicalExpense: LedgerExpenseTransactionDto = {
-  ...savedTransaction, amountMinor: 3800, occurredAt: Date.UTC(2025, 2, 1),
-  payee: '便利店', note: '补给\n交易地点：上海', deletedAt: null, createdAt: 1, updatedAt: 2, version: 3, excludedFromStatistics: true,
+  ...savedTransaction, amountMinor: 3800, occurredAt: Date.UTC(2025, 2, 1), location: '上海',
+  payee: '便利店', note: '补给', deletedAt: null, createdAt: 1, updatedAt: 2, version: 3, excludedFromStatistics: true,
 }
 const historicalTransfer: LedgerTransferTransactionDto = {
   ...historicalExpense, id: 'withdrawal', type: 'transfer', transferKind: 'withdrawal',
@@ -224,9 +224,9 @@ describe('Ledger transaction creation sheet', () => {
     expect(naiveSelectValue(sheet, '账户')).toBe('bank-1')
     expect(naiveSelectValue(sheet, '分类')).toBe('food')
     expect((sheet.get('input[name="amount"]').element as HTMLInputElement).value).toBe('38.00')
-    expect(sheet.find('input[name="location"]').exists()).toBe(false)
+    expect((sheet.get('input[name="location"]').element as HTMLInputElement).value).toBe('上海')
     expect((sheet.get('input[name="payee"]').element as HTMLInputElement).value).toBe('便利店')
-    expect((sheet.get('textarea[name="note"]').element as HTMLTextAreaElement).value).toBe('补给\n交易地点：上海')
+    expect((sheet.get('textarea[name="note"]').element as HTMLTextAreaElement).value).toBe('补给')
     await sheet.get('.ledger-form-actions .ledger-secondary-button').trigger('click')
     expect(useConfirm().queue.value).toHaveLength(0)
     expect(api.createLedgerTransaction).not.toHaveBeenCalled()
@@ -243,6 +243,7 @@ describe('Ledger transaction creation sheet', () => {
       transactions: query?.groupId ? [historicalTransfer, historicalFee] : [], page: { nextCursor: null },
     }))
     const sheet = await openPrefilledSheet(await inspectHistoricalTransaction(historicalTransfer))
+    expect(sheet.find('input[name="location"]').exists()).toBe(false)
     const payee = sheet.get('input[name="payee"]')
     expect((payee.element as HTMLInputElement).value).toBe(historicalTransfer.payee)
     await payee.setValue('旧交易对象已修改')
@@ -250,7 +251,7 @@ describe('Ledger transaction creation sheet', () => {
     await sheet.get('form').trigger('submit')
     await flushPromises()
     expect(api.createLedgerTransaction).toHaveBeenLastCalledWith(expect.objectContaining({
-      type: 'transfer', transferKind: 'withdrawal', payee: '旧交易对象已修改', note: historicalTransfer.note,
+      type: 'transfer', transferKind: 'withdrawal', payee: '旧交易对象已修改', location: '上海', note: historicalTransfer.note,
     }), expect.any(String))
   })
 
@@ -369,6 +370,7 @@ describe('Ledger transaction creation sheet', () => {
     await setNaiveSelect(sheet, '账户', 'bank-1')
     await setNaiveSelect(sheet, '分类', 'food')
     await setLedgerDateTime(sheet, '2026-09-05T12:30')
+    await sheet.get('input[name="location"]').setValue('东莞')
     await sheet.get('input[name="payee"]').setValue('午餐')
     await sheet.get('textarea[name="note"]').setValue('午餐备注')
     api.createLedgerTransaction.mockResolvedValue(savedTransaction)
@@ -381,6 +383,7 @@ describe('Ledger transaction creation sheet', () => {
       accountId: 'bank-1',
       categoryId: 'food',
       payee: '午餐',
+      location: '东莞',
       note: '午餐备注',
       occurredAt: expect.any(Number),
     }), expect.any(String))
@@ -720,7 +723,7 @@ describe('Ledger transaction creation sheet', () => {
     setup([account('bank-1', '招商银行'), account('wallet-1', '现金钱包'), credit])
     const bookkeepingDraft: LedgerBookkeepingDraft = {
       type, amount: '25.00', accountId: null, categoryId: null, fromAccountId: 'bank-1', toAccountId, fee, feeMode,
-      date: null, time: null, needsDateTime: false, payee: '不该覆盖的交易对象', note: '用户补充的原因',
+      date: null, time: null, needsDateTime: false, location: '', payee: '不该覆盖的交易对象', note: '用户补充的原因',
     }
     api.recognizeLedgerBookkeeping.mockResolvedValue(bookkeepingDraft)
     api.createLedgerTransaction.mockResolvedValue({ ...historicalTransfer, id: 'ai-transfer-1', transferKind })

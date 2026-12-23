@@ -907,6 +907,7 @@ describe('Ledger live transaction history workspace', () => {
       categoryId: 'food',
       occurredAt: expense.occurredAt,
       payee: '午餐',
+      location: '',
       note: '已核对',
     })
   })
@@ -1181,6 +1182,7 @@ describe('Ledger live transaction history workspace', () => {
 
     expect(api.patchLedgerTransaction).toHaveBeenCalledWith('tx-archived-account', {
       expectedVersion: 3,
+      location: '',
       payee: '归档前商户',
       note: '补充备注',
     })

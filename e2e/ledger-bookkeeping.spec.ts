@@ -3,11 +3,11 @@ import { ensureLedgerDashboardFixtures, ensurePeriodNavigationFixtures, getAccou
 import type { LedgerBookkeepingDraft } from '../shared/ledgerBookkeeping'
 import type { LedgerTransactionDto, LedgerTransactionPageDto } from '../shared/ledgerProtocol'
 
-const description = '在科创路充电站汽车充电预扣20元，退回5.28元'
+const description = '汽车充电预扣20元，退回5.28元'
 const draft: LedgerBookkeepingDraft = {
   type: 'expense', amount: '14.72', accountId: null, categoryId: null, fromAccountId: null,
   toAccountId: null, fee: null, feeMode: null, date: null, time: null, needsDateTime: false,
-  payee: '汽车充电', note: '科创路充电站 充电退款',
+  payee: '汽车充电', location: '科创路充电站', note: '充电退款',
 }
 
 for (const width of [1280, 430]) {
@@ -43,9 +43,9 @@ for (const width of [1280, 430]) {
     const sheet = page.getByTestId('ledger-transaction-sheet')
     await expect(sheet.locator('#ledger-transaction-amount')).toHaveValue('14.72')
     await expect(sheet).toContainText(account.name)
-    await expect(sheet.locator('#ledger-transaction-location')).toHaveCount(0)
+    await expect(sheet.locator('#ledger-transaction-location')).toHaveValue('科创路充电站')
     await expect(sheet.locator('#ledger-transaction-payee')).toHaveValue('汽车充电')
-    await expect(sheet.locator('#ledger-transaction-note')).toHaveValue('科创路充电站 充电退款')
+    await expect(sheet.locator('#ledger-transaction-note')).toHaveValue('充电退款')
     await expect(sheet.locator('input:focus, textarea:focus')).toHaveCount(0)
     await expect(dialog).toHaveCount(0)
     await sheet.getByRole('button', { name: '关闭记账窗口' }).click()
@@ -103,7 +103,7 @@ test('AI repayment keeps the resolved principal and requires manual entry when a
     expect(current).toBeDefined()
     const repayment: LedgerBookkeepingDraft = {
       ...draft, type: 'repayment', amount: current!.principal, fee: '25.00',
-      fromAccountId: bank.id, toAccountId: credit.id, payee: '不应保存的模型交易对象', note: current!.note,
+      fromAccountId: bank.id, toAccountId: credit.id, payee: '不应保存的模型交易对象', note: current!.note, location: '',
     }
     await route.fulfill({ json: repayment })
   })
@@ -188,7 +188,7 @@ test('AI withdrawal keeps the manual fee default and requires a choice for a con
   await page.route('**/api/ledger/bookkeeping', route => {
     const withdrawal: LedgerBookkeepingDraft = {
       ...draft, type: 'withdrawal', amount: '1000.00', fee: '10.00', feeMode, fromAccountId: wallet, toAccountId: bank,
-      date: '2026-12-08', time: '10:31', payee: '', note: '',
+      date: '2026-12-08', time: '10:31', payee: '', note: '', location: '',
     }
     return route.fulfill({ json: withdrawal })
   })

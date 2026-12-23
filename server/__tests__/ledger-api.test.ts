@@ -563,8 +563,9 @@ describe('Ledger Transaction and Adjustment API', () => {
       accountId: account.id,
       categoryId: expenseCategory.id,
       occurredAt: Date.now(),
+      location: '上海市静安区',
       payee: 'Market',
-      note: 'Initial purchase\n交易地点：上海市静安区',
+      note: 'Initial purchase',
     }
 
     const first = await authenticated('/api/ledger/transactions', {
@@ -585,18 +586,17 @@ describe('Ledger Transaction and Adjustment API', () => {
     expect(await replay.text()).toBe(firstText)
 
     const created = JSON.parse(firstText)
-    expect(created).not.toHaveProperty('location')
-    expect(created.note).toBe('Initial purchase\n交易地点：上海市静安区')
+    expect(created.location).toBe('上海市静安区')
     const point = await authenticated(`/api/ledger/transactions/${created.id}`)
     expect(point.status).toBe(200)
     expect(await json(point)).toEqual(created)
 
     const patched = await authenticated(`/api/ledger/transactions/${created.id}`, {
       method: 'PATCH',
-      body: { expectedVersion: 1, amountMinor: 300, note: 'Updated purchase\n交易地点：上海市徐汇区' },
+      body: { expectedVersion: 1, amountMinor: 300, location: '上海市徐汇区', note: 'Updated purchase' },
     })
     expect(patched.status).toBe(200)
-    expect(await json(patched)).toMatchObject({ amountMinor: 300, note: 'Updated purchase\n交易地点：上海市徐汇区', version: 2 })
+    expect(await json(patched)).toMatchObject({ amountMinor: 300, location: '上海市徐汇区', note: 'Updated purchase', version: 2 })
 
     const typeChange = await authenticated(`/api/ledger/transactions/${created.id}`, {
       method: 'PATCH',
