@@ -77,6 +77,9 @@ const associatedAccounts = computed(() => {
   return store.accounts.value.filter((account) => account.id === value.fromAccountId || account.id === value.toAccountId)
 })
 const hasArchivedAccount = computed(() => associatedAccounts.value.some((account) => account.archivedAt !== null))
+const archivedEditableFields = computed(() => transaction.value.type === 'expense'
+  ? '交易地点、交易对象和备注'
+  : transaction.value.type === 'adjustment' ? '备注' : '交易对象和备注')
 const financialFieldsEditable = computed(() => transaction.value.type !== 'adjustment' && !hasArchivedAccount.value && transaction.value.deletedAt === null)
 const categories = computed(() => {
   const value = transaction.value
@@ -321,7 +324,7 @@ async function submit(): Promise<void> {
       // let an avoidable generic 409 decide the UX.
       await refreshAssociatedAccounts()
       if (!financialFieldsEditable.value) {
-        error.value = '关联账户已归档，无法保存财务字段。请先恢复账户；当前只允许修改交易对象和备注。'
+        error.value = `关联账户已归档，无法保存财务字段。请先恢复账户；当前只允许修改${archivedEditableFields.value}。`
         return
       }
     }
@@ -383,7 +386,7 @@ async function submit(): Promise<void> {
 
 <template>
   <NForm class="ledger-transaction-edit-form" data-testid="ledger-transaction-edit-form" :aria-busy="saving ? 'true' : undefined" @submit.prevent="submit">
-    <p v-if="hasArchivedAccount" class="ledger-form-info">关联账户已归档；当前只能修改{{ transaction.type === 'income' || transaction.type === 'expense' ? '交易地点、交易对象和备注' : transaction.type === 'transfer' ? '交易对象和备注' : '备注' }}。恢复账户后才能修改财务字段。</p>
+    <p v-if="hasArchivedAccount" class="ledger-form-info">关联账户已归档；当前只能修改{{ archivedEditableFields }}。恢复账户后才能修改财务字段。</p>
 
     <LedgerTransactionFormFields
       v-model:amount="amount"
