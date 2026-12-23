@@ -90,6 +90,10 @@ null even when totalDebit is known. Fee is
 separately stated, negative only for a repayment rebate; if mentioned but unclear, use "unresolved".
 For withdrawals, leave amount null if only the net received amount is given. Put an explicitly
 stated net receipt (实际到账) into receivedAmount; otherwise use null, also for every other type.
+For income, amount is ONLY actual money received, never gross salary before tax or other deductions.
+If gross income or deductions are stated, keep those explicit details in note for manual review.
+Do not guess the actual receipt from gross income, or treat a deduction as a separate debit.
+In a gross or deduction context, if actual income is not explicitly stated, leave amount null for review.
 Do not calculate net receipts or alter the original requested amount. For feeMode, use "deducted"
 if explicitly taken out of the requested amount, "extra" if explicitly charged separately, null
 if not stated, or "unresolved" if competing or unclear descriptions of the mode were given.
@@ -211,6 +215,18 @@ function decimal(value: string | null, currency: string): number | null {
   try { return parseDecimalToMinor(value, currency) } catch { return null }
 }
 
+// Salary composition is not supported by the bookkeeping draft. In an
+// explicitly gross/withholding context only a clearly stated numeric net receipt
+// may prefill an ordinary income; otherwise require the user to enter it.
+function resolveIncomeReceipt(source: string, proposed: number | null, currency: string): number | null {
+  const normalized = source.normalize('NFKC')
+  const composition = /(?:应发|税前|代扣|扣(?:减|税|个税|除|了|缴|款|社保|公积金|\s*[\d一二三四五六七八九十百千万])|gross|before tax|withholding|deduction)/iu.test(normalized)
+  const candidates = [...normalized.matchAll(/(?:实际到账(?:金额)?|实际收到|实发(?:金额)?|实收(?:金额)?|税后(?:工资|收入|金额)?|到手(?:金额)?|净收入|净额|到账(?:金额)?|net\s+(?:pay|income|amount)|take[- ]home(?:\s+pay)?)(?:\s*(?:为|是|共|[:：¥￥$]|CNY|RMB))*\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?![\d,.]|\s*[万千百十亿kKmM%％+−~～至到-])/giu)]
+  if (!candidates.length && !composition) return proposed
+  const amounts = candidates.map(match => decimal(match[1]!.replaceAll(',', ''), currency))
+  return amounts.length && amounts[0] !== null && amounts[0]! > 0 && amounts.every(amount => amount === amounts[0]) ? amounts[0]! : null
+}
+
 function resolveRepaymentPrincipal(
   amount: string | null, totalDebit: string | null, interest: number | null, currency: string,
 ): number | null {
@@ -278,6 +294,7 @@ export function parseBookkeepingOutput(text: string, context: BookkeepingContext
       ? evaluateLedgerAmountExpression(result.amount.trim().replace(/\s*([+-])\s*/g, '$1'), context.currency) : null
     amountMinor = sum?.status === 'complete' && sum.amountMinor > 0 ? sum.amountMinor : null
   }
+  if (type === 'income') amountMinor = resolveIncomeReceipt(source, amountMinor, context.currency)
   const feeMode = type === 'withdrawal'
     ? resolveWithdrawalFeeMode(result.feeMode, amountMinor, result.receivedAmount, feeMinor, context.currency) : null
   // For zero fee there is no mode control. A conflicting receipt must leave the amount for review instead.

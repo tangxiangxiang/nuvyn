@@ -566,7 +566,7 @@ export interface LedgerTransactionPatchRequest {
   readonly adjustmentTargetBalanceMinor?: number
 }
 
-export function parseTransactionPatchRequest(value: unknown): LedgerTransactionPatchRequest {
+export function parseTransactionPatchRequest(value: unknown, existingNote?: string): LedgerTransactionPatchRequest {
   const record = asRecord(value)
   const mutableKeys = [
     'grossAmountMinor', 'deductions',
@@ -593,7 +593,10 @@ export function parseTransactionPatchRequest(value: unknown): LedgerTransactionP
     ...(hasOwn(record, 'occurredAt') ? { occurredAt: parseOccurredAt(record) } : {}),
     ...(hasOwn(record, 'location') ? { location: parseLocation(record) } : {}),
     ...(hasOwn(record, 'payee') ? { payee: parsePayee(record) } : {}),
-    ...(hasOwn(record, 'note') ? { note: parseNote(record) } : {}),
+    // v86 appended historical locations to notes. Permit existing over-limit
+    // notes to be retained or shortened, never to grow or relax new creates.
+    ...(hasOwn(record, 'note') ? { note: validateLength(requireString(record, 'note'), 'note', 0,
+      Math.max(LEDGER_NOTE_MAX_LENGTH, existingNote?.length ?? 0)) } : {}),
     ...(hasOwn(record, 'adjustmentCalculatedBalanceMinor')
       ? { adjustmentCalculatedBalanceMinor: parseAdjustmentBalance(record, 'adjustmentCalculatedBalanceMinor') }
       : {}),

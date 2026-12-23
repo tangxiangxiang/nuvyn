@@ -1017,17 +1017,24 @@ describe('Instance Migration Phase 1A', () => {
     } finally { stagedDb.close() }
   })
 
-  it('accepts native CRLF migration DDL without accepting other schema changes', () => {
+  it.each([85, 86])('accepts native CRLF v%i DDL and upgrades it without accepting other schema changes', (version) => {
     const db = new Database(':memory:')
     try {
+      db.pragma('foreign_keys = ON')
       db.exec('CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)')
       const directory = path.resolve('server/migrations')
+      // Build the historical SQL schema, including v86 only for the actual
+      // v86 predecessor. Later migrations must use the real runner, not a
+      // SQL-only replay that skips TypeScript migrations such as v87.
       for (const name of readdirSync(directory).filter(file => /^\d+_.+\.sql$/.test(file)).sort()) {
+        if (Number.parseInt(name, 10) > version) continue
         db.exec(readFileSync(path.join(directory, name), 'utf8').replace(/\r?\n/g, '\r\n'))
       }
-      db.prepare('INSERT INTO schema_version VALUES (?)').run(SCHEMA_VERSION)
+      db.prepare('INSERT INTO schema_version VALUES (?)').run(version)
       expect(db.prepare("SELECT instr(sql, char(13)) FROM sqlite_schema WHERE name='users'").pluck().get()).toBeGreaterThan(0)
-      expect(() => checkDatabase(db)).not.toThrow()
+      expect(checkDatabase(db, version)).toBe(version)
+      applyMigrations(db)
+      expect(checkDatabase(db)).toBe(SCHEMA_VERSION)
       db.exec('CREATE VIEW unsupported_layout AS SELECT id FROM users')
       expect(() => checkDatabase(db)).toThrow('database-structure-mismatch')
     } finally { db.close() }

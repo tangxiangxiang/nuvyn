@@ -56,6 +56,25 @@ function makeRoute(text = response()) {
 }
 
 describe('Ledger bookkeeping output', () => {
+  it.each([
+    ['工资应发10000元，扣个税2000元，实际到账8000元，入银行卡', '8000.00'],
+    ['工资10000元，税后8,000.50元，入银行卡', '8000.50'],
+    ['工资应发10000元，代扣个税2000元，入银行卡', null],
+    ['工资应发10000，实发8千，入银行卡', null],
+    ['工资应发10000，实发8000-200，入银行卡', null],
+    ['工资应发10000，实发80%，入银行卡', null],
+    ['工资应发10000，实发8000，到账9000，入银行卡', null],
+    ['工资10000元，扣2000元，入银行卡', null],
+    ['工资应发10000，实际到账0元，入银行卡', null],
+    ['工资10000元，入银行卡', '10000.00'],
+  ])('requires a grounded net income for %s', (source, amount) => {
+    const draft = parseBookkeepingOutput(response({
+      type: 'income', amount: '10000', account: 'bank', accountEvidence: '银行卡', category: 'salary',
+      payee: '工资', note: '原始扣减信息',
+    }), context, source)
+    expect(draft).toMatchObject({ type: 'income', amount, accountId: 'bank', categoryId: 'salary' })
+  })
+
   it('resolves a new income category from the catalog without treating account transfers as income', () => {
     const expanded = { ...context, categories: LEDGER_BUILTIN_CATEGORY_ICONS.map(({ id, name, kind }) => ({ id, name, kind })) }
     expect(parseBookkeepingOutput(response({ type: 'income', category: '股息 / 分红' }), expanded, '收到股票分红八元'))

@@ -698,6 +698,16 @@ function assertReplayStatus(status: number): asserts status is 200 | 201 {
   }
 }
 
+/** The withdrawn v86 parser omitted location from transaction creates. Only
+ * an exact legacy fingerprint and an empty current location can prove a retry
+ * of that intent. Never reinterpret an existing note or an entered location. */
+function matchesWithdrawnLocationReceipt(record: LedgerIdempotencyRecord, request: LedgerCanonicalMutation): boolean {
+  if (record.operationScope !== LEDGER_IDEMPOTENCY_OPERATION_SCOPES.transactions
+    || !('type' in request) || !('location' in request) || request.location !== '') return false
+  const { location: _location, ...withoutLocation } = request
+  return fingerprintLedgerMutation(withoutLocation) === record.requestFingerprint
+}
+
 function replayResult(record: LedgerIdempotencyRecord): LedgerReplayResult {
   assertReplayStatus(record.responseStatus)
   return {
@@ -721,7 +731,7 @@ export function executeIdempotentLedgerCreate(
   return runLedgerWrite(db, () => {
     const existing = repository.getIdempotencyRecord(input.operationScope, input.idempotencyKey)
     if (existing !== null) {
-      if (existing.requestFingerprint !== requestFingerprint) {
+      if (existing.requestFingerprint !== requestFingerprint && !matchesWithdrawnLocationReceipt(existing, input.request)) {
         throw new LedgerError(
           'ledger-idempotency-conflict',
           409,

@@ -1262,7 +1262,7 @@ export function createLedgerService(
         assertExpectedVersion(transaction.version, expectedVersion)
       }
 
-      const patch = parseTransactionPatchRequest(value)
+      const patch = parseTransactionPatchRequest(value, transaction.note)
       assertExpectedVersion(transaction.version, patch.expectedVersion)
       if (hasOwn(patch, 'type') && patch.type !== transaction.type) transactionTypeImmutable()
       if (transaction.type === 'adjustment' && hasOwn(patch, 'type')) adjustmentImmutable()

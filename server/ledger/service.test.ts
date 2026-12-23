@@ -13,7 +13,7 @@ import { DEFAULT_LEDGER_CATEGORIES } from './defaultCategories.js'
 import { LedgerError } from './errors.js'
 import { createLedgerProjections } from './projections.js'
 import { createLedgerAnalysisExportSnapshot } from './analysisExport.js'
-import { LEDGER_IDEMPOTENCY_OPERATION_SCOPES } from './idempotency.js'
+import { fingerprintLedgerMutation, LEDGER_IDEMPOTENCY_OPERATION_SCOPES, stableSerializeLedgerJson } from './idempotency.js'
 import { runLedgerWrite } from './writeTransaction.js'
 import { startLedgerRecycleBinMaintenance } from './recycleBinMaintenance.js'
 import { LEDGER_RECYCLE_BIN_DAY_MS, LEDGER_TRANSACTION_RETENTION_MS } from './transactionRecovery.js'
@@ -1499,6 +1499,48 @@ describe('Ledger Transaction and Adjustment service lifecycle', () => {
       }),
       'ledger-archived-account',
     )
+  })
+
+  it('replays a withdrawn v86 transaction receipt only for the exact original request with no location', () => {
+    const { service, database: { db } } = freshService()
+    initialize(service)
+    const account = createAccount(service, 'v86-replay-account')
+    const category = service.listCategories('income', false)[0]!
+    const input = parseTransactionCreateRequest({ type: 'income', accountId: account.id, categoryId: category.id, occurredAt: TEST_NOW,
+      amountMinor: 80, grossAmountMinor: 100, deductions: [{ id: 'tax', name: '个税', amountMinor: 20 }], payee: '工资', note: '原备注' })
+    const result = service.createTransaction(input, 'v86-replay')
+    const { location: _location, ...legacyRequest } = input as Extract<LedgerTransactionCreateRequest, { type: 'income' }>
+    const { location: _receiptLocation, ...legacyReceipt } = JSON.parse(result.responseBodyJson)
+    // The actual v86 parser and receipt serializer omitted location altogether.
+    db.prepare('UPDATE ledger_idempotency SET request_fingerprint = ?, response_body_json = ? WHERE idempotency_key = ?')
+      .run(fingerprintLedgerMutation(legacyRequest), stableSerializeLedgerJson(legacyReceipt), 'v86-replay')
+    const original = db.prepare('SELECT * FROM ledger_transactions').all()
+    expect(service.createTransaction(input, 'v86-replay')).toMatchObject({ replayed: true, responseBodyJson: stableSerializeLedgerJson(legacyReceipt) })
+    expectLedgerError(() => service.createTransaction(parseTransactionCreateRequest({ ...legacyRequest, location: 'different' }), 'v86-replay'), 'ledger-idempotency-conflict')
+    expectLedgerError(() => service.createTransaction(parseTransactionCreateRequest({ ...legacyRequest, note: 'different' }), 'v86-replay'), 'ledger-idempotency-conflict')
+    expect(db.prepare('SELECT * FROM ledger_transactions').all()).toEqual(original)
+    expect(service.getAccount(account.id).currentBalanceMinor).toBe(80)
+  })
+
+  it('retains and allows shortening a historical over-limit note without changing the new-note limit', () => {
+    const { service, database: { db } } = freshService()
+    initialize(service)
+    const account = createAccount(service, 'long-note-account')
+    const category = service.listCategories('expense', false)[0]!
+    const input = transactionRequest({ type: 'expense', accountId: account.id, categoryId: category.id,
+      amountMinor: 1, note: '原'.repeat(2000) })
+    const transaction = transactionFromResult(service.createTransaction(input, 'long-note'))
+    const historical = input.note + '\n交易地点：深圳'
+    db.prepare('UPDATE ledger_transactions SET note = ? WHERE id = ?').run(historical, transaction.id)
+    const saved = service.patchTransaction(transaction.id, { expectedVersion: transaction.version, payee: '新对象', note: historical })
+    expect(saved).toMatchObject({ note: historical, amountMinor: 1, payee: '新对象' })
+    expectLedgerError(() => service.patchTransaction(transaction.id, { expectedVersion: saved.version, note: historical + '长' }), 'ledger-validation-failed')
+    expect(service.getTransaction(transaction.id)).toEqual(saved)
+    const shortened = service.patchTransaction(transaction.id, { expectedVersion: saved.version, note: historical.slice(1) })
+    expect(shortened.note).toBe(historical.slice(1))
+    const canonical = service.patchTransaction(transaction.id, { expectedVersion: shortened.version, note: '已整理' })
+    expectLedgerError(() => service.patchTransaction(transaction.id, { expectedVersion: canonical.version, note: historical }), 'ledger-validation-failed')
+    expect(() => parseTransactionCreateRequest({ ...input, note: historical })).toThrow()
   })
 
   it('allows only text edits on transactions that reference an archived Account', () => {
