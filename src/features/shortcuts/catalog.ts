@@ -27,6 +27,8 @@ export const commonShortcutCombos = {
 } as const
 
 export const shortcutCatalog: readonly ShortcutEntry[] = [
+  { id: 'go-back', group: 'global', label: 'shortcuts.action.go-back',
+    bindings: [{ steps: ['G', 'B'] }], condition: 'shortcuts.condition.go-back', },
   { id: 'search', group: 'global', label: 'shortcuts.action.search',
     bindings: [{ steps: [commonShortcutCombos.search] }], condition: 'shortcuts.condition.search', },
   { id: 'search-navigate', group: 'global', label: 'shortcuts.action.search-navigate',
@@ -125,8 +127,6 @@ export const shortcutCatalog: readonly ShortcutEntry[] = [
     bindings: [{ steps: ['Enter'] }, { steps: ['Space'] }], condition: 'shortcuts.condition.ledger-row', },
   { id: 'ledger-menu', group: 'ledger', label: 'shortcuts.action.ledger-menu',
     bindings: [{ steps: ['shift+F10'] }, { steps: ['Menu'], platform: 'pc' }], condition: 'shortcuts.condition.ledger-menu', },
-  { id: 'board-home', group: 'board', label: 'shortcuts.action.board-home',
-    bindings: [{ steps: ['G', 'B'] }], condition: 'shortcuts.condition.board-home', },
   { id: 'board-input', group: 'board', label: 'shortcuts.action.board-input',
     bindings: [{ steps: ['Enter'] }], condition: 'shortcuts.condition.board-input', },
   { id: 'board-input-cancel', group: 'board', label: 'shortcuts.action.board-input-cancel',

@@ -21,6 +21,7 @@ import { useToast } from './composables/useToast'
 import { useScopeFilter } from './composables/vault/useScopeFilter'
 import { useZenMode } from './composables/vault/useZenMode'
 import { createZenModeChord } from './views/zenModeChord'
+import { createGoBackChord, goBackInWorkspace } from './features/shortcuts/goBack'
 import { useDiaryAccessSession } from './composables/diary/useDiaryAccessSession'
 import { DiaryAccessContextKey } from './composables/diary/diaryAccessContext'
 import { AppShellContextKey, type LedgerBookkeepingEntry, type NoteAiContextBridge } from './composables/appShellContext'
@@ -316,6 +317,23 @@ onMounted(() => window.addEventListener('keydown', ledgerZenChord.onKeydown))
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', ledgerZenChord.onKeydown)
   ledgerZenChord.dispose()
+})
+// Board's immersive editor uses the same command but owns its readiness
+// and canvas-specific leave guard. All other workspaces use this shell binding.
+const goBackChord = createGoBackChord({
+  canGoBack: () => initialRouteReady.value && auth.state.value === 'authenticated'
+    && auth.transitionKind.value === null && route.meta.workspace === true && !route.meta.immersive,
+  goBack: () => goBackInWorkspace(router, phoneWorkspace.value ? phoneHomeFallbackPath : '/', phoneWorkspace.value),
+})
+watch([() => route.fullPath, () => auth.state.value, () => auth.transitionKind.value], goBackChord.reset, { flush: 'sync' })
+onMounted(() => {
+  window.addEventListener('keydown', goBackChord.onKeydown, true)
+  window.addEventListener('blur', goBackChord.reset)
+})
+onBeforeUnmount(() => {
+  goBackChord.reset()
+  window.removeEventListener('keydown', goBackChord.onKeydown, true)
+  window.removeEventListener('blur', goBackChord.reset)
 })
 // Ledger's sibling routes have no shared view owner. Keep one module command
 // across them, and invalidate it when leaving Ledger or changing auth owner.

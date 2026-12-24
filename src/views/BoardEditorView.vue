@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { NButton, NSpin } from 'naive-ui'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
+import { createGoBackChord, goBackInWorkspace } from '../features/shortcuts/goBack'
 import ExcalidrawHost from '../components/board/ExcalidrawHost.vue'
 import BoardMaterialPanel from '../components/board/BoardMaterialPanel.vue'
 import AttachmentPickerDialog from '../components/vault/AttachmentPickerDialog.vue'
@@ -132,7 +133,6 @@ let hostChangePromise: Promise<void> = Promise.resolve()
 let saveFailureNoticeKey: string | null = null
 let librarySaveFailureNoticeShown = false
 const assetFailureNoticeKeys = new Set<string>()
-let goShortcutTimer: ReturnType<typeof setTimeout> | null = null
 
 const boardId = computed(() => {
   const value = route.params.boardId
@@ -1177,62 +1177,24 @@ async function deleteCurrentBoard(): Promise<void> {
   }
 }
 
-function backToBoards(): void {
+function boardParentLocation() {
   const folderId = aggregate.value?.metadata.folderId ?? null
-  void router.push(folderId
+  return folderId
     ? { name: 'board-folder', params: { folderId } }
-    : { name: 'board' })
+    : { name: 'board' }
 }
 
-function clearGoShortcut(): void {
-  if (goShortcutTimer !== null) clearTimeout(goShortcutTimer)
-  goShortcutTimer = null
+function backToBoards(): void {
+  void router.push(boardParentLocation())
 }
 
-function isTextEditingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false
-  return Boolean(target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""], .excalidraw-wysiwyg'))
-}
-
-function hasOpenEditorOverlay(): boolean {
-  return Boolean(document.querySelector([
-    '[role="dialog"]',
-    '[role="alertdialog"]',
-    '[role="menu"]',
-    '.dropdown-menu',
-    '.n-dropdown-menu',
-    '.n-modal',
-    '.n-drawer',
-    '.n-popover',
-    '.excalidraw .popover',
-    '.excalidraw .Popover',
-    '[data-radix-popper-content-wrapper]',
-    '[data-board-material-panel]',
-  ].join(', ')))
-}
-
-function handleGoShortcut(event: KeyboardEvent): void {
-  if (event.repeat || event.isComposing || event.metaKey || event.ctrlKey || event.altKey
-    || status.value !== 'ready' || renaming.value || isTextEditingTarget(event.target) || hasOpenEditorOverlay()) {
-    clearGoShortcut()
-    return
-  }
-
-  const key = event.key.toLocaleLowerCase()
-  if (goShortcutTimer !== null) {
-    clearGoShortcut()
-    if (key !== 'b') return
-    event.preventDefault()
-    event.stopPropagation()
-    backToBoards()
-    return
-  }
-
-  if (key !== 'g') return
-  event.preventDefault()
-  event.stopPropagation()
-  goShortcutTimer = setTimeout(() => { goShortcutTimer = null }, 700)
-}
+// The immersive editor owns its readiness and overlay guards. It shares the
+// same G B command as the app shell, which is inactive on this route.
+const goBackChord = createGoBackChord({
+  canGoBack: () => status.value === 'ready' && !renaming.value,
+  goBack: () => goBackInWorkspace(router, boardParentLocation()),
+})
+watch(boardId, goBackChord.reset, { flush: 'sync' })
 
 watch(() => boardId.value, () => { void loadBoard() }, { immediate: true })
 let previousDocumentTitle = 'Nuvyn'
@@ -1243,15 +1205,17 @@ onMounted(() => {
   previousDocumentTitle = document.title || 'Nuvyn'
   if (aggregate.value?.metadata.title) document.title = `${aggregate.value.metadata.title} · Nuvyn`
   window.addEventListener('beforeunload', handleBeforeUnload)
-  window.addEventListener('keydown', handleGoShortcut, true)
+  window.addEventListener('keydown', goBackChord.onKeydown, true)
+  window.addEventListener('blur', goBackChord.reset)
 })
 onBeforeUnmount(() => {
   loadGeneration.value += 1
   const pendingSearchReveal = boardSearchRevealRequest.value
   if (pendingSearchReveal?.boardId === boardId.value) consumeBoardSearchReveal(pendingSearchReveal.requestId)
-  clearGoShortcut()
+  goBackChord.reset()
   window.removeEventListener('beforeunload', handleBeforeUnload)
-  window.removeEventListener('keydown', handleGoShortcut, true)
+  window.removeEventListener('keydown', goBackChord.onKeydown, true)
+  window.removeEventListener('blur', goBackChord.reset)
   document.title = previousDocumentTitle
   void flushAndDisposePersistence()
 })
