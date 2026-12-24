@@ -733,7 +733,8 @@ function sourceLocation(row: ProjectReference) {
         </label>
         <div class="project-status-field">
           <span id="project-status-label">{{ t('projects.status') }}</span>
-          <NRadioGroup v-model:value="draftStatus" class="project-status-options" :disabled="busy" aria-labelledby="project-status-label">
+          <NRadioGroup v-model:value="draftStatus" class="project-status-options" :disabled="busy" aria-labelledby="project-status-label"
+            :theme-overrides="{ buttonColorActive: 'color-mix(in srgb, var(--nuvyn-accent) 12%, var(--nuvyn-surface-1))', buttonTextColorActive: 'var(--nuvyn-text-1)' }">
             <NRadioButton v-for="status in PROJECT_STATUSES" :key="status" :value="status">{{ t('projects.status.' + status) }}</NRadioButton>
           </NRadioGroup>
         </div>
