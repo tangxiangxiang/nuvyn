@@ -329,7 +329,12 @@ test('speech profile menu is clickable above the Settings backdrop and saves the
   })).toBe(true)
   await option.click()
   await expect(select).toContainText('Speech fixture')
+  // The write refreshes the options while the select is temporarily disabled.
+  // Finish the first selection, then verify the reopened menu before testing Escape.
+  await expect(page.locator('.n-base-select-menu:visible')).toHaveCount(0)
+  await expect(select.locator('.n-base-selection')).not.toHaveClass(/--disabled/)
   await select.click()
+  await expect(page.locator('.n-base-select-menu:visible')).toHaveCount(1)
   await page.keyboard.press('Escape')
   await expect(page.locator('.n-base-select-menu:visible')).toHaveCount(0)
   await expect(settings).toBeVisible()

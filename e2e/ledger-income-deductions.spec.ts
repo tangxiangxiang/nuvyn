@@ -31,6 +31,8 @@ for (const [width, height, theme] of [[1440, 900, 'light'], [430, 932, 'dark']] 
         await page.getByRole('dialog', { name: '选择' + label }).locator('.ledger-option-picker-option').filter({ hasText: name }).first().click()
       }
     }
+    const payee = '收入扣减-' + crypto.randomUUID()
+    await sheet.locator('#ledger-transaction-payee').fill(payee)
     const originalBox = (await sheet.boundingBox())!
     const originalSaveY = (await sheet.getByRole('button', { name: '保存', exact: true }).boundingBox())!.y
     await toggle.click()
@@ -85,7 +87,11 @@ for (const [width, height, theme] of [[1440, 900, 'light'], [430, 932, 'dark']] 
     await page.reload()
     expect(income.deductions).toHaveLength(4)
     await expect(sheet).toBeHidden()
-    const row = page.getByTestId(`ledger-recent-transaction-row-${income.id}`)
+    // The dashboard shows only the five most recent transactions. Earlier specs
+    // can legitimately leave newer records, so locate this saved ID via search.
+    await page.goto('/ledger/transactions')
+    await page.getByRole('textbox', { name: '搜索交易' }).fill(payee)
+    const row = page.getByTestId(`ledger-transaction-row-${income.id}`)
     await expect(row).toContainText('8,227.6')
     await row.click()
     const detail = page.getByTestId('ledger-transaction-detail-sheet')
@@ -129,6 +135,7 @@ for (const [width, height, theme] of [[1440, 900, 'light'], [430, 932, 'dark']] 
     expect((await request.delete('/api/ledger/transactions/' + income.id, { data: { expectedVersion: cleared.version } })).ok()).toBe(true)
     // Reopen a fresh main form after navigating away while the draft is open.
     await detail.getByRole('button', { name: '关闭交易详情' }).click()
+    await page.goto('/ledger')
     await page.getByTestId('ledger-record-button').click()
     await sheet.getByRole('tab', { name: '收入', exact: true }).click()
     await toggle.click()
