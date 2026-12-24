@@ -6,9 +6,11 @@ import { authFetch, diaryAuthFetch } from '../../lib/auth-session'
 
 export class ProjectApiError extends Error {
   readonly status: number
-  constructor(status: number) {
+  readonly code?: string
+  constructor(status: number, code?: string) {
     super('Project request failed')
     this.status = status
+    this.code = code
   }
 }
 
@@ -21,7 +23,10 @@ async function request<T>(suffix = '', method = 'GET', body?: unknown, signal?: 
       body: JSON.stringify(body),
     }),
   })
-  if (!response.ok) throw new ProjectApiError(response.status)
+  if (!response.ok) {
+    const failure = response.status === 409 ? await response.json().catch(() => null) : null
+    throw new ProjectApiError(response.status, typeof failure?.code === 'string' ? failure.code : undefined)
+  }
   return response.status === 204 ? undefined as T : response.json() as Promise<T>
 }
 

@@ -390,26 +390,40 @@ routes.get('/ledger-search', c => withLedgerErrors(c, () => {
   }), cursor: page.page.nextCursor })
 }))
 
+// Creation, pinning, and reopening share the same active-pin invariant.
+function pinCapacityAvailable(db: Database, input: { status: ProjectStatus; pinned: boolean }, id: string): boolean {
+  if (input.status !== 'active' || !input.pinned) return true
+  const count = db.prepare(`SELECT count(*) FROM projects WHERE ${homeProjectsWhere} AND id <> ?`).pluck().get(id) as number
+  return count < HOME_PROJECT_LIMIT
+}
+
 routes.post('/', async c => {
   const input = fields(await c.req.json().catch(() => null))
   if (!input) return c.json({ code: 'invalid-project' }, 400)
   const project = { id: randomUUID(), ...input }
-  const now = Date.now()
-  metadataDb().prepare('INSERT INTO projects (id,name,description,pinned,created_at,updated_at,status) VALUES (?,?,?,?,?,?,?)')
-    .run(project.id, project.name, project.description, Number(project.pinned), now, now, project.status)
-  return c.json({ project }, 201)
+  const db = metadataDb()
+  return db.transaction(() => {
+    if (!pinCapacityAvailable(db, project, project.id)) return c.json({ code: 'project-pin-limit' }, 409)
+    const now = Date.now()
+    db.prepare('INSERT INTO projects (id,name,description,pinned,created_at,updated_at,status) VALUES (?,?,?,?,?,?,?)')
+      .run(project.id, project.name, project.description, Number(project.pinned), now, now, project.status)
+    return c.json({ project }, 201)
+  }).immediate()
 })
 routes.patch('/:project', async c => {
   const body = await c.req.json().catch(() => null)
   const id = c.req.param('project')
   const db = metadataDb()
-  const current = readProject(db, id)
-  if (!current) return notFound(c)
-  const input = fields(body, current.status)
-  if (!input) return c.json({ code: 'invalid-project' }, 400)
-  const result = db.prepare('UPDATE projects SET name=?, description=?, pinned=?, status=?, updated_at=? WHERE id=?')
-    .run(input.name, input.description, Number(input.pinned), input.status, Date.now(), id)
-  return result.changes ? c.json({ project: { id, ...input } }) : notFound(c)
+  return db.transaction(() => {
+    const current = readProject(db, id)
+    if (!current) return notFound(c)
+    const input = fields(body, current.status)
+    if (!input) return c.json({ code: 'invalid-project' }, 400)
+    if (!pinCapacityAvailable(db, input, id)) return c.json({ code: 'project-pin-limit' }, 409)
+    const result = db.prepare('UPDATE projects SET name=?, description=?, pinned=?, status=?, updated_at=? WHERE id=?')
+      .run(input.name, input.description, Number(input.pinned), input.status, Date.now(), id)
+    return result.changes ? c.json({ project: { id, ...input } }) : notFound(c)
+  }).immediate()
 })
 routes.delete('/:project', c => {
   const id = c.req.param('project')

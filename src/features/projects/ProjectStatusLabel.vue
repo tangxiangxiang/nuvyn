@@ -2,12 +2,12 @@
 import type { ProjectStatus } from '../../../shared/projects'
 import { useI18n } from '../../composables/useI18n'
 
-defineProps<{ status: ProjectStatus }>()
+defineProps<{ status: ProjectStatus; showActive?: boolean }>()
 const { t } = useI18n()
 </script>
 
 <template>
-  <span v-if="status !== 'active'" class="project-status-label">{{ t('projects.status.' + status) }}</span>
+  <span v-if="showActive || status !== 'active'" class="project-status-label">{{ t('projects.status.' + status) }}</span>
 </template>
 
 <style scoped>

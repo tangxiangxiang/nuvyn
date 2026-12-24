@@ -7,7 +7,7 @@ import {
 } from '@vicons/tabler'
 import { RouterLink, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import {
-  PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX, PROJECT_STATUSES, isPrivateProjectReference, isProjectAttachmentKind,
+  HOME_PROJECT_LIMIT, PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX, PROJECT_STATUSES, isPrivateProjectReference, isProjectAttachmentKind,
   type Project, type ProjectStatus, type ProjectFinanceSummary, type ProjectReference, type ProjectPickerKind,
 } from '../../shared/projects'
 import { DiaryAccessContextKey } from '../composables/diary/diaryAccessContext'
@@ -55,7 +55,7 @@ const financeSummary = shallowRef<ProjectFinanceSummary | null>(null)
 const diaryRows = shallowRef<ProjectReference[]>([])
 const loading = ref(true)
 const missing = ref(false)
-const failed = ref(false)
+const failed = ref<'projects.failed' | 'projects.pin_limit' | null>(null)
 let read: AbortController | undefined
 let privateRead: AbortController | undefined
 let mutation: AbortController | undefined
@@ -224,6 +224,7 @@ function openOverviewRow(row: ProjectReference) {
 const linked = computed(() => new Set(rows.value.map(key)))
 
 function openEdit(existing?: Project) {
+  failed.value = null
   editing.value = !!existing
   draftName.value = existing?.name ?? ''
   draftDescription.value = existing?.description ?? ''
@@ -269,7 +270,7 @@ async function load() {
   read = active
   const identity = id.value
   loading.value = true
-  failed.value = false
+  failed.value = null
   missing.value = false
   try {
     if (identity) {
@@ -286,7 +287,7 @@ async function load() {
   } catch (error) {
     if (active.signal.aborted) return
     missing.value = error instanceof ProjectApiError && error.status === 404
-    failed.value = !missing.value
+    failed.value = missing.value ? null : 'projects.failed'
   } finally {
     if (!active.signal.aborted) loading.value = false
   }
@@ -359,11 +360,12 @@ async function mutate(action: (signal: AbortSignal) => Promise<void>, privateAct
   mutation = active
   if (privateAction) privateMutation = active
   busy.value = true
-  failed.value = false
+  failed.value = null
   try {
     await action(active.signal)
-  } catch {
-    if (!active.signal.aborted) failed.value = true
+  } catch (error) {
+    if (!active.signal.aborted) failed.value = error instanceof ProjectApiError && error.code === 'project-pin-limit'
+      ? 'projects.pin_limit' : 'projects.failed'
   } finally {
     if (mutation === active) {
       busy.value = false
@@ -499,7 +501,7 @@ function sourceLocation(row: ProjectReference) {
       <NButton quaternary circle :aria-label="t('projects.close')" :disabled="!canDismiss()" @click="requestClose"><NIcon :component="X" :size="21" aria-hidden="true" /></NButton>
     </div>
     <p v-if="missing" role="status">{{ t('projects.not_found') }}</p>
-    <p v-else-if="failed" role="status">{{ t('projects.failed') }}</p>
+    <p v-else-if="failed" role="status">{{ t(failed, { count: HOME_PROJECT_LIMIT }) }}</p>
     <p v-else-if="loading && !project" role="status">{{ t('projects.load') }}</p>
 
     <template v-if="!id && !loading">
@@ -735,7 +737,7 @@ function sourceLocation(row: ProjectReference) {
             <NRadioButton v-for="status in PROJECT_STATUSES" :key="status" :value="status">{{ t('projects.status.' + status) }}</NRadioButton>
           </NRadioGroup>
         </div>
-        <p v-if="failed" role="status">{{ t('projects.failed') }}</p>
+        <p v-if="failed" role="status">{{ t(failed, { count: HOME_PROJECT_LIMIT }) }}</p>
         <div class="project-form-actions">
           <NButton :disabled="busy || confirmationOpen" @click="requestEditClose">{{ t('projects.cancel') }}</NButton>
           <NButton type="primary" attr-type="submit" :disabled="!draftName.trim() || busy" :loading="busy">{{ t('projects.save') }}</NButton>

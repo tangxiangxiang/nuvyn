@@ -1154,7 +1154,7 @@ test('Home project dialog uses icon actions with deletion confirmation', async (
   }
 })
 
-test('Home all projects dialog shares capsules and restores search and scroll', async ({ page, request }, testInfo) => {
+test('Home all projects table keeps the pinned order and restores search and scroll', async ({ page, request }, testInfo) => {
   test.setTimeout(75_000)
   const slug = randomUUID().slice(0, 8)
   const ids: string[] = []
@@ -1166,7 +1166,7 @@ test('Home all projects dialog shares capsules and restores search and scroll', 
   try {
     const create = async (index: number) => {
       const response = await request.post('/api/projects', { data: {
-        name: prefix + ' ' + index, description: 'Travel ' + slug, pinned: index < 4,
+        name: prefix + ' ' + index, description: 'Travel ' + slug, pinned: index < 3,
       } })
       expect(response.status()).toBe(201)
       ids.push((await response.json()).project.id)
@@ -1181,8 +1181,10 @@ test('Home all projects dialog shares capsules and restores search and scroll', 
     await expect(list).toBeVisible()
     await expect(page).toHaveURL('/')
     await expect(list.getByRole('link', { name: prefix + ' 0', exact: true })).toBeVisible()
-    await expect(list).toHaveCSS('width', '640px')
-    expect(await list.locator('.project-capsule').first().evaluate(el => (el as HTMLElement).offsetHeight)).toBe(capsuleHeight)
+    await expect(list).toHaveCSS('width', '840px')
+    await expect(list.getByRole('columnheader')).toHaveText(['项目名称', '关联资源', '状态'])
+    expect(await list.locator('tbody tr').first().evaluate(el => (el as HTMLElement).offsetHeight)).toBeLessThan(capsuleHeight)
+    await expect(homeCard).toHaveCSS('min-height', '66px')
     await page.screenshot({ path: testInfo.outputPath('projects-list-single.png'), animations: 'disabled' })
     await page.keyboard.press('Escape')
     await expect(list).toHaveCount(0)
@@ -1193,22 +1195,26 @@ test('Home all projects dialog shares capsules and restores search and scroll', 
     await page.goto('/')
     await expect(page.locator('.home-project-cards .project-capsule')).toHaveCount(3)
     await grid.click()
-    await expect(list.locator('.project-capsule')).toHaveCount(16)
-    await expect(list.getByRole('heading', { name: '已置顶' })).toBeVisible()
-    await expect(list.getByRole('heading', { name: '其他项目' })).toBeVisible()
-    await expect(list.locator('.project-list-group').first().locator('.project-capsule')).toHaveCount(4)
+    await expect(list.locator('tbody tr')).toHaveCount(16)
+    await expect(list.locator('tbody tr[data-pinned="true"]')).toHaveCount(3)
+    expect(await list.locator('tbody tr').evaluateAll(rows => rows.map(row => row.getAttribute('data-pinned')))).toEqual([
+      ...Array(3).fill('true'), ...Array(13).fill('false'),
+    ])
     await page.screenshot({ path: testInfo.outputPath('projects-list-many.png'), animations: 'disabled' })
     await search.fill('TRAVEL ' + slug)
-    await expect(list.locator('.project-capsule')).toHaveCount(16)
+    await expect(list.locator('tbody tr')).toHaveCount(16)
     await search.fill('unknown')
     await expect(list.getByText('未找到项目', { exact: true })).toBeVisible()
     await search.fill(slug)
-    await expect(list.locator('.project-capsule')).toHaveCount(16)
+    await expect(list.locator('tbody tr')).toHaveCount(16)
     await page.screenshot({ path: testInfo.outputPath('projects-list-search.png'), animations: 'disabled' })
+    const header = list.getByRole('columnheader').first()
+    const headerBefore = (await header.boundingBox())!.y
     await scroller.evaluate(el => el.scrollTop = el.scrollHeight)
+    expect((await header.boundingBox())!.y).toBeCloseTo(headerBefore, 0)
     const before = await scroller.evaluate(el => el.scrollTop)
     expect(before).toBeGreaterThan(0)
-    const last = list.locator('.project-capsule').last()
+    const last = list.locator('tbody tr').last().getByRole('link')
     const name = await last.getAttribute('aria-label')
     await last.focus()
     await page.keyboard.press('Enter')
@@ -1238,10 +1244,13 @@ test('Home all projects dialog shares capsules and restores search and scroll', 
     await expect(page).toHaveURL('/')
     await list.getByRole('link', { name: prefix + ' new', exact: true }).click()
     await expect(detail).toBeVisible()
+    expect((await request.patch('/api/projects/' + ids[0], { data: {
+      name: prefix + ' 0', description: 'Travel ' + slug, pinned: false,
+    } })).ok()).toBe(true)
     await detail.getByRole('button', { name: '置顶', exact: true }).click()
     await expect(detail.getByRole('button', { name: '取消置顶' })).toBeVisible()
     await detail.getByRole('button', { name: '关闭项目' }).click()
-    await expect(list.locator('.project-list-group').first().locator('.project-capsule')).toHaveCount(5)
+    await expect(list.locator('tbody tr[data-pinned="true"]')).toHaveCount(3)
     await list.getByRole('link', { name: prefix + ' new', exact: true }).click()
     await detail.getByRole('button', { name: '删除项目' }).click()
     await page.getByRole('button', { name: '确定', exact: true }).click()
@@ -1252,11 +1261,11 @@ test('Home all projects dialog shares capsules and restores search and scroll', 
     await expect(list).toHaveCount(0)
     if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
     await grid.click()
-    await expect(list.locator('.project-capsule')).toHaveCount(16)
+    await expect(list.locator('tbody tr')).toHaveCount(16)
     for (const [width, height] of [[1280,800],[1440,900],[1920,1080],[2560,1440]]) {
       await page.setViewportSize({ width: width!, height: height! })
       const box = await list.boundingBox()
-      expect(box!.width).toBeLessThanOrEqual(640)
+      expect(box!.width).toBeLessThanOrEqual(840)
       expect(box!.height).toBeLessThanOrEqual(height! * .75 + 1)
       expect(box!.y).toBeGreaterThanOrEqual(0)
       expect(await scroller.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)

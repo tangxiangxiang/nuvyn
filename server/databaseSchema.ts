@@ -14,7 +14,8 @@ export const PROJECT_LEDGER_REFERENCE_SCHEMA_VERSION = 88
 export const PROJECT_ATTACHMENT_SCHEMA_VERSION = 89
 export const LEDGER_BUDGET_CONFIG_SCHEMA_VERSION = 90
 export const PROJECT_STATUS_SCHEMA_VERSION = 91
-export const LATEST_SCHEMA_VERSION = PROJECT_STATUS_SCHEMA_VERSION
+export const PROJECT_PIN_LIMIT_SCHEMA_VERSION = 92
+export const LATEST_SCHEMA_VERSION = PROJECT_PIN_LIMIT_SCHEMA_VERSION
 // The v68 migration imports this historical fingerprint; never redefine it for a later schema.
 export const CANONICAL_SCHEMA_FINGERPRINT = '6835ca5fe3c722b2887a4953d92bc875fbf395cf23b8413800fb167bf5c1ee09'
 
@@ -51,6 +52,8 @@ const supportedMigrationFingerprints = new Map([
   [89, '94ba992a911d7c0c783c717bb1a6cebb9a6ffd6eb43ade469ea213e46bb6c651'],
   [90, '61cea7c99947f0d27e86f12928ea62988c0921003d949efb1fd788a58d5a8792'],
   [91, 'edc9ea5181a1557e89f0e41fdd09ee3508c908797ec8f452629ff721ef3d2b5b'],
+  // V92 only normalizes existing excess active pins; DDL is unchanged.
+  [92, 'edc9ea5181a1557e89f0e41fdd09ee3508c908797ec8f452629ff721ef3d2b5b'],
 ])
 
 export function supportsMigrationSchemaVersion(version: unknown): version is number {

@@ -153,6 +153,68 @@ describe('Minimal Projects', () => {
     expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
   })
 
+  it('enforces a shared three-active-pin limit on create, patch and reopening without evicting projects', async () => {
+    const pin = async (key: string, name: string, status = 'active', pinned = true) =>
+      call('PATCH', '/api/projects/' + key, { name, status, pinned })
+    const create = async (name: string, pinned = true, status = 'active') =>
+      call('POST', '/api/projects', { name, pinned, status })
+    expect((await pin(id, 'Trip')).status).toBe(200)
+    const second = (await (await create('Second')).json()).project.id
+    // Two requests compete for the last slot. Exactly one may succeed.
+    const competing = await Promise.all([create('Third A'), create('Third B')])
+    expect(competing.map(response => response.status).sort()).toEqual([201, 409])
+    const third = (await competing.find(response => response.status === 201)!.json()).project.id
+    expect(await competing.find(response => response.status === 409)!.json()).toEqual({ code: 'project-pin-limit' })
+    const ordinary = (await (await create('Fourth', false)).json()).project.id
+    const ended = (await (await create('Paused', true, 'closed')).json()).project.id
+    const snapshot = () => db.prepare('SELECT * FROM projects ORDER BY id').all()
+    const before = snapshot()
+    for (const response of [
+      await create('Over limit'),
+      await pin(ordinary, 'Fourth'),
+      await pin(ended, 'Paused'),
+    ]) {
+      expect(response.status).toBe(409)
+      expect(await response.json()).toEqual({ code: 'project-pin-limit' })
+    }
+    expect(snapshot()).toEqual(before)
+    expect((await pin(id, 'Trip renamed')).status).toBe(200)
+    expect((await pin(second, 'Second', 'completed')).status).toBe(200)
+    expect((await pin(ended, 'Paused')).status).toBe(200)
+    const home = (await (await call('GET', '/api/projects/home')).json()).projects
+    expect(home.map((row: { id: string }) => row.id).sort()).toEqual([id, third, ended].sort())
+    expect((await (await call('GET', '/api/projects/' + second)).json()).project).toMatchObject({ pinned: true, status: 'completed' })
+    expect((await pin(second, 'Second', 'active', false)).status).toBe(200)
+    expect(db.prepare("SELECT count(*) FROM projects WHERE status='active' AND pinned=1").pluck().get()).toBe(3)
+    expect((await call('DELETE', '/api/projects/' + third)).status).toBe(204)
+    expect((await pin(ordinary, 'Fourth')).status).toBe(200)
+  })
+
+  it('normalizes v91 excess active pins without changing visible Home order or resource identity', () => {
+    const old = new Database(':memory:')
+    try {
+      old.pragma('foreign_keys = ON')
+      applyMigrations(old, 91)
+      expect(checkDatabase(old, 91)).toBe(91)
+      const ids = Array.from({ length: 7 }, () => randomUUID())
+      const insert = old.prepare('INSERT INTO projects (id,name,description,pinned,created_at,updated_at,status) VALUES (?,?,?,?,?,?,?)')
+      ids.forEach((key, index) => insert.run(key, 'Project ' + index, 'Original', index === 5 ? 0 : 1, 1, index, index === 6 ? 'closed' : 'active'))
+      const board = randomUUID()
+      old.prepare('INSERT INTO boards(id,title,created_at,updated_at) VALUES(?,?,1,1)').run(board, 'Board')
+      old.prepare('INSERT INTO project_references VALUES (?,?,?,?)').run(ids[0], 'board', board, 1)
+      const visible = old.prepare("SELECT id FROM projects WHERE status='active' AND pinned=1 ORDER BY updated_at DESC,id LIMIT 3").all()
+      const before = old.prepare('SELECT * FROM projects ORDER BY id').all() as Array<{ id: string; pinned: number }>
+      const refs = old.prepare('SELECT * FROM project_references').all()
+      applyMigrations(old)
+      applyMigrations(old)
+      expect(checkDatabase(old)).toBe(LATEST_SCHEMA_VERSION)
+      expect(old.prepare("SELECT id FROM projects WHERE status='active' AND pinned=1 ORDER BY updated_at DESC,id").all()).toEqual(visible)
+      expect(old.prepare('SELECT * FROM projects ORDER BY id').all()).toEqual(before.map(row =>
+        ids.slice(0, 2).includes(row.id) ? { ...row, pinned: 0 } : row))
+      expect(old.prepare('SELECT * FROM project_references').all()).toEqual(refs)
+    } finally { old.close() }
+  })
+
   it('upgrades v90 projects to active without deleting references or changing pinned and timestamp identity', () => {
     const old = new Database(':memory:')
     try {
