@@ -5,6 +5,7 @@ import { Calendar, Database, FileText, LayoutGrid, Paperclip, Pin } from '@vicon
 import { RouterLink } from 'vue-router'
 import type { HomeProject } from '../../../shared/projects'
 import { useI18n } from '../../composables/useI18n'
+import ProjectStatusLabel from './ProjectStatusLabel.vue'
 
 const props = defineProps<{ project: HomeProject; scheduleCount?: number; showPin?: boolean }>()
 const emit = defineEmits<{ activate: [event: MouseEvent] }>()
@@ -26,10 +27,11 @@ const resources = computed(() => projectIcons.flatMap(resource => {
 <template>
   <RouterLink :to="{ name: 'project-detail', params: { projectId: project.id } }" custom v-slot="{ href }">
     <a class="project-capsule" :href="href" :aria-label="project.name" aria-haspopup="dialog" :title="project.name"
-      :data-project-id="project.id" @click="emit('activate', $event)">
+      :data-project-id="project.id" :aria-describedby="project.status !== 'active' ? 'project-status-' + project.id : undefined" @click="emit('activate', $event)">
       <span class="project-capsule-title">
-        <NIcon v-if="showPin && project.pinned" :component="Pin" :size="14" :title="t('projects.pin')" aria-hidden="true" />
+        <NIcon v-if="showPin && project.status === 'active' && project.pinned" :component="Pin" :size="14" :title="t('projects.pin')" aria-hidden="true" />
         <strong class="home-project-name">{{ project.name }}</strong>
+        <ProjectStatusLabel :id="'project-status-' + project.id" :status="project.status" />
       </span>
       <span class="home-project-icons">
         <span v-for="{ label, icon, count } in resources" :key="label" class="home-project-icon" :title="`${t(label)}: ${count}`">

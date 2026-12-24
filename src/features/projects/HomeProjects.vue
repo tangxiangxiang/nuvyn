@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { NButton, NIcon, NInput, NModal, NTooltip } from 'naive-ui'
-import { LayoutGrid, Plus, X } from '@vicons/tabler'
+import { ChevronDown, ChevronRight, LayoutGrid, Plus, X } from '@vicons/tabler'
 import { RouterLink } from 'vue-router'
 import { HOME_PROJECT_LIMIT, type HomeProject } from '../../../shared/projects'
 import { DiaryAccessContextKey } from '../../composables/diary/diaryAccessContext'
@@ -16,7 +16,7 @@ const auth = useAuth()
 const diary = inject(DiaryAccessContextKey)
 const unlocked = computed(() => diary?.session.isUnlocked.value === true)
 const projects = shallowRef<HomeProject[]>([])
-const pinned = computed(() => projects.value.filter(project => project.pinned).slice(0, HOME_PROJECT_LIMIT))
+const pinned = computed(() => projects.value.filter(project => project.status === 'active' && project.pinned).slice(0, HOME_PROJECT_LIMIT))
 const homeLoading = ref(true)
 const homeFailed = ref(false)
 const homeReady = ref(false)
@@ -24,6 +24,8 @@ const listOpen = ref(false)
 const listLoading = ref(false)
 const listFailed = ref(false)
 const listQuery = ref('')
+const endedOpen = ref(false)
+const searchingList = computed(() => !!listQuery.value.trim())
 const listScroll = ref<HTMLElement | null>(null)
 const createOpen = ref(false)
 let fromList = false
@@ -35,8 +37,9 @@ const listGroups = computed(() => {
   const q = listQuery.value.trim().toLocaleLowerCase()
   const matches = projects.value.filter(project => !q || [project.name, project.description].some(text => text.toLocaleLowerCase().includes(q)))
   return [
-    { label: 'projects.pinned_group', projects: matches.filter(project => project.pinned) },
-    { label: 'projects.other_group', projects: matches.filter(project => !project.pinned) },
+    { label: 'projects.pinned_group', projects: matches.filter(project => project.status === 'active' && project.pinned) },
+    { label: 'projects.other_group', projects: matches.filter(project => project.status === 'active' && !project.pinned) },
+    { label: 'projects.ended_group', projects: matches.filter(project => project.status !== 'active') },
   ].filter(group => group.projects.length)
 })
 const ProjectDetail = defineAsyncComponent(() => import('../../views/ProjectView.vue'))
@@ -75,6 +78,7 @@ function openList(event: MouseEvent) {
   if (detailOpen.value || nextProject || listOpen.value) return
   trigger = event.currentTarget as HTMLElement
   listQuery.value = ''
+  endedOpen.value = false
   listOffset = 0
   listFocusId = null
   listOpen.value = true
@@ -85,6 +89,13 @@ function requestListClose(value: boolean) {
 }
 function restoreListPosition() {
   if (!listOpen.value || !listScroll.value) return
+  // A project may have moved from an active group to the collapsed ended
+  // group while editing. Keep the original return target accessible.
+  if (!endedOpen.value && !searchingList.value && projects.value.some(project => project.id === listFocusId && project.status !== 'active')) {
+    endedOpen.value = true
+    void nextTick(restoreListPosition)
+    return
+  }
   listScroll.value.scrollTop = listOffset
   if (listFocusId) {
     const target = listScroll.value.querySelector<HTMLElement>(`[data-project-id="${listFocusId}"]`)
@@ -279,8 +290,15 @@ onBeforeUnmount(() => {
         </div>
         <template v-if="allLoaded">
           <section v-for="group in listGroups" :key="group.label" class="project-list-group">
-            <h3>{{ t(group.label) }}</h3>
-            <ul>
+            <h3>
+              <button v-if="group.label === 'projects.ended_group' && !searchingList" type="button" class="project-ended-toggle"
+                :aria-expanded="endedOpen" @click="endedOpen = !endedOpen">
+                <NIcon :component="endedOpen ? ChevronDown : ChevronRight" :size="14" aria-hidden="true" />
+                {{ t(group.label) }} <span class="project-ended-count">{{ group.projects.length }}</span>
+              </button>
+              <template v-else>{{ t(group.label) }}</template>
+            </h3>
+            <ul v-if="group.label !== 'projects.ended_group' || endedOpen || searchingList">
               <li v-for="project in group.projects" :key="project.id">
                 <ProjectCapsule :project="project" show-pin :schedule-count="unlocked ? schedule.get(project.id) : undefined"
                   @activate="openProject($event, project, true)" />
@@ -336,6 +354,9 @@ onBeforeUnmount(() => {
 .project-list-scroll p, .project-list-scroll [role="status"] { color: var(--text-muted); margin: 8px 0; }
 .project-list-group + .project-list-group { margin-top: 16px; }
 .project-list-group h3 { font-size: .8rem; font-weight: 500; color: var(--text-muted); margin: 0 0 8px; }
+.project-ended-toggle { display: inline-flex; align-items: center; gap: 5px; background: none; border: 0; color: inherit; font: inherit; cursor: pointer; padding: 0; }
+.project-ended-toggle:hover { color: var(--text-h); }
+.project-ended-count { font-variant-numeric: tabular-nums; }
 .project-list-group ul { display: grid; gap: 8px; list-style: none; padding: 0; margin: 0; }
 .project-list-group li { min-width: 0; }
 </style>

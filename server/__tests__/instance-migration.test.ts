@@ -236,7 +236,7 @@ describe('Instance Migration Phase 1A', () => {
     let savedId = '', staleId = '', activeLedger = '', recycledLedger = ''
     try {
       await ensureRepo(f.source.vault)
-      db.prepare('INSERT INTO projects VALUES (?, ?, ?, 1, 1, 1)').run(projectId, 'Documents','')
+      db.prepare('INSERT INTO projects (id,name,description,pinned,created_at,updated_at) VALUES (?, ?, ?, 1, 1, 1)').run(projectId, 'Documents','')
       for (const relative of [file, replacement]) {
         const bytes = Buffer.from('%PDF-1.4\n% original ' + relative + '\n%%EOF\n')
         await writeFile(path.join(f.source.vault, relative), bytes)
@@ -247,7 +247,7 @@ describe('Instance Migration Phase 1A', () => {
         else staleId = stored.id
       }
       await writeFile(path.join(f.source.vault,replacement),'%PDF-1.4\n% different bytes\n%%EOF')
-      db.prepare('INSERT INTO projects VALUES (?, ?, ?, 1, 1, 1)').run(sharedProject,'Shared documents','')
+      db.prepare("INSERT INTO projects (id,name,description,pinned,created_at,updated_at,status) VALUES (?, ?, ?, 1, 1, 1, 'closed')").run(sharedProject,'Shared documents','')
       db.prepare("INSERT INTO project_references VALUES (?, 'attachment-file', ?, 1)").run(sharedProject,savedId)
       const ledger = createLedgerService(db,undefined,{now:()=>now})
       ledger.createSettings({baseCurrency:'CNY',timezone:'Asia/Shanghai'},'closure-ledger-settings')
@@ -279,6 +279,7 @@ describe('Instance Migration Phase 1A', () => {
       expect(copy.prepare('SELECT available FROM vault_attachment_identities WHERE id=?').pluck().get(staleId)).toBe(0)
       expect(copy.prepare('SELECT count(*) FROM project_references WHERE project_id=?').pluck().get(projectId)).toBe(4)
       expect(copy.prepare('SELECT count(*) FROM project_references WHERE project_id=?').pluck().get(sharedProject)).toBe(3)
+      expect(copy.prepare('SELECT status FROM projects WHERE id=?').pluck().get(sharedProject)).toBe('closed')
       expect(readLedgerTransactionSummaries(copy,[activeLedger,recycledLedger])).toMatchObject([{id:activeLedger,amountMinor:5300}])
       const restoredLedger=createLedgerService(copy,undefined,{now:()=>now})
       const recycled=restoredLedger.listTransactionRecycleBin({legacy:false,limit:20,offset:0}).entries.find(row=>row.transaction.id===recycledLedger)!
@@ -637,7 +638,7 @@ describe('Instance Migration Phase 1A', () => {
     try {
       const noteId = oldProjectDb.prepare('SELECT id FROM documents WHERE path=?').pluck().get(project + '/guide')
       expect(noteId).toMatch(/^[0-9a-f-]{36}$/)
-      oldProjectDb.prepare("INSERT INTO projects VALUES (?, 'Reset project', '', 1, 1, 1)").run(projectId)
+      oldProjectDb.prepare("INSERT INTO projects (id,name,description,pinned,created_at,updated_at) VALUES (?, 'Reset project', '', 1, 1, 1)").run(projectId)
       oldProjectDb.prepare("INSERT INTO project_references VALUES (?, 'note', ?, 1)").run(projectId, noteId)
       oldProjectDb.prepare('INSERT INTO note_recent_access VALUES (?, 100)').run(noteId)
       if (!createLedgerRepository(oldProjectDb).getSettings()) {
@@ -809,7 +810,7 @@ describe('Instance Migration Phase 1A', () => {
     } finally { db.close() }
   })
 
-  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, 83, 84, 85, 86, 87, 88, 89, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
+  describe.each([67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, 83, 84, 85, 86, 87, 88, 89, 90, SCHEMA_VERSION])('with a canonical v%i package', schemaVersion => {
     const suiteRoots: string[] = []
     let f: Awaited<ReturnType<typeof fixture>>
     beforeAll(async () => {
@@ -1099,7 +1100,7 @@ describe('Instance Migration Phase 1A', () => {
         .run(retainedImage, 'image/png', retainedBytes.length, sha(retainedBytes), retainedImage)
       sourceDb.prepare('INSERT INTO asset_references (asset_id,owner_type,owner_id,purpose,created_at) VALUES (?,?,?,?,?)')
         .run(retainedImage, BOARD_TRASH_OWNER, holder, BOARD_TRASH_PURPOSE, deletedAt)
-      sourceDb.prepare("INSERT INTO projects VALUES (?, 'Board project', '', 0, 1, 1)").run(projectId)
+      sourceDb.prepare("INSERT INTO projects (id,name,description,pinned,created_at,updated_at) VALUES (?, 'Board project', '', 0, 1, 1)").run(projectId)
       sourceDb.prepare("INSERT INTO project_references VALUES (?, 'board', ?, 1)").run(projectId, boardId)
     } finally { sourceDb.close() }
     const manifest = await exportPackage({ ...f, password, signal })
@@ -1762,7 +1763,7 @@ describe.runIf(process.platform === 'linux' && !!process.getuid?.())('Instance M
       projectsDb.prepare('UPDATE boards SET deleted_at=? WHERE id=?').run(2, recycledBoard)
       projectsDb.prepare("INSERT INTO note_recent_access SELECT id, 100 FROM documents WHERE path = 'inbox/sample'").run()
       expect(projectsDb.prepare('SELECT opened_at FROM note_recent_access').pluck().all()).toEqual([100])
-      projectsDb.prepare("INSERT INTO projects VALUES (?, 'Exported project', 'Only references', 1, 1, 1)").run(projectId)
+      projectsDb.prepare("INSERT INTO projects (id,name,description,pinned,created_at,updated_at) VALUES (?, 'Exported project', 'Only references', 1, 1, 1)").run(projectId)
       projectsDb.prepare("INSERT INTO project_references VALUES (?, 'board', ?, 1)").run(projectId, recycledBoard)
       if (!createLedgerRepository(projectsDb).getSettings()) {
         createLedgerService(projectsDb, createLedgerRepository(projectsDb))

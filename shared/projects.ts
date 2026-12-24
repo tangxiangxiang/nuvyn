@@ -17,7 +17,12 @@ export function isProjectReferenceKind(value: unknown): value is ProjectReferenc
 export function isPrivateProjectReference(kind: ProjectReferenceKind): boolean {
   return kind === 'todo' || kind === 'todo-series' || kind === 'event'
 }
-export type Project = { id: string; name: string; description: string; pinned: boolean }
+export const PROJECT_STATUSES = ['active', 'completed', 'failed', 'closed'] as const
+export type ProjectStatus = typeof PROJECT_STATUSES[number]
+export function isProjectStatus(value: unknown): value is ProjectStatus {
+  return PROJECT_STATUSES.some(status => status === value)
+}
+export type Project = { id: string; name: string; description: string; pinned: boolean; status: ProjectStatus }
 export const HOME_PROJECT_LIMIT = 3
 export type HomeProject = Project & { counts: { note: number; board: number; ledger: number; attachments: number } }
 export type HomeProjectScheduleCount = { projectId: string; count: number }

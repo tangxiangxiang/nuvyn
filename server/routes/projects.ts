@@ -7,8 +7,8 @@ import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import {
   HOME_PROJECT_LIMIT, PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX,
-  isPrivateProjectReference, isProjectReferenceKind, isProjectResourceId, isProjectAttachmentKind,
-  type HomeProject, type HomeProjectScheduleCount, type Project, type ProjectReference, type ProjectFinanceSummary, type ProjectReferenceKey, type ProjectPickerReference,
+  isPrivateProjectReference, isProjectReferenceKind, isProjectResourceId, isProjectAttachmentKind, isProjectStatus,
+  type HomeProject, type HomeProjectScheduleCount, type Project, type ProjectStatus, type ProjectReference, type ProjectFinanceSummary, type ProjectReferenceKey, type ProjectPickerReference,
 } from '../../shared/projects.js'
 import { SqliteBoardRepository } from '../board/repository.js'
 import { withDiaryBodyOperation } from '../diaryAccess/guard.js'
@@ -42,17 +42,17 @@ function projectFromRow(row: ProjectRow): Project {
 }
 function readProject(db: Database, id: string): Project | null {
   if (!isProjectResourceId(id)) return null
-  const row = db.prepare('SELECT id, name, description, pinned FROM projects WHERE id = ?').get(id) as ProjectRow | undefined
+  const row = db.prepare('SELECT id, name, description, pinned, status FROM projects WHERE id = ?').get(id) as ProjectRow | undefined
   return row ? projectFromRow(row) : null
 }
-function fields(value: unknown) {
+function fields(value: unknown, defaultStatus: ProjectStatus = 'active') {
   if (!value || typeof value !== 'object') return null
-  const { name, description = '', pinned = false } = value as Partial<Project>
-  if (typeof name !== 'string' || typeof description !== 'string' || typeof pinned !== 'boolean') return null
+  const { name, description = '', pinned = false, status = defaultStatus } = value as Partial<Project>
+  if (typeof name !== 'string' || typeof description !== 'string' || typeof pinned !== 'boolean' || !isProjectStatus(status)) return null
   const title = name.trim()
   const details = description.trim()
   return title && title.length <= PROJECT_NAME_MAX && details.length <= PROJECT_DESCRIPTION_MAX
-    ? { name: title, description: details, pinned } : null
+    ? { name: title, description: details, pinned, status } : null
 }
 function notFound(c: Context<Env>) { return c.json({ code: 'project-not-found' }, 404) }
 function targetUnavailable(c: Context<Env>) { return c.json({ code: 'project-reference-unavailable' }, 404) }
@@ -155,21 +155,24 @@ function setReference(db: Database, project: string, key: ProjectReferenceKey, a
   }
 }
 
+const projectListOrder = "CASE WHEN status = 'active' THEN 0 ELSE 1 END, CASE WHEN status = 'active' THEN pinned ELSE 0 END DESC, updated_at DESC, id"
+
 routes.get('/', c => {
-  const rows = metadataDb().prepare('SELECT id, name, description, pinned FROM projects ORDER BY pinned DESC, updated_at DESC, id').all() as ProjectRow[]
+  const rows = metadataDb().prepare(`SELECT id, name, description, pinned, status FROM projects ORDER BY ${projectListOrder}`).all() as ProjectRow[]
   return c.json({ projects: rows.map(projectFromRow) })
 })
 
-const homeProjectIds = 'SELECT id FROM projects WHERE pinned = 1 ORDER BY updated_at DESC, id LIMIT ?'
+const homeProjectsWhere = "status = 'active' AND pinned = 1"
+const homeProjectIds = `SELECT id FROM projects WHERE ${homeProjectsWhere} ORDER BY updated_at DESC, id LIMIT ?`
 
 routes.get('/home', async c => {
   const db = metadataDb()
   const signal = c.req.raw.signal
   const allProjects = c.req.query('scope') === 'all'
   const projects = (allProjects
-    ? db.prepare('SELECT id, name, description, pinned FROM projects ORDER BY pinned DESC, updated_at DESC, id').all()
-    : db.prepare(`SELECT id, name, description, pinned FROM projects
-      WHERE pinned = 1 ORDER BY updated_at DESC, id LIMIT ?`).all(HOME_PROJECT_LIMIT)) as ProjectRow[]
+    ? db.prepare(`SELECT id, name, description, pinned, status FROM projects ORDER BY ${projectListOrder}`).all()
+    : db.prepare(`SELECT id, name, description, pinned, status FROM projects
+      WHERE ${homeProjectsWhere} ORDER BY updated_at DESC, id LIMIT ?`).all(HOME_PROJECT_LIMIT)) as ProjectRow[]
   if (!projects.length) return c.json({ projects: [] as HomeProject[] })
   const ids = projects.map(project => project.id)
   const scope = ids.map(() => '?').join(',')
@@ -392,17 +395,20 @@ routes.post('/', async c => {
   if (!input) return c.json({ code: 'invalid-project' }, 400)
   const project = { id: randomUUID(), ...input }
   const now = Date.now()
-  metadataDb().prepare('INSERT INTO projects VALUES (?,?,?,?,?,?)')
-    .run(project.id, project.name, project.description, Number(project.pinned), now, now)
+  metadataDb().prepare('INSERT INTO projects (id,name,description,pinned,created_at,updated_at,status) VALUES (?,?,?,?,?,?,?)')
+    .run(project.id, project.name, project.description, Number(project.pinned), now, now, project.status)
   return c.json({ project }, 201)
 })
 routes.patch('/:project', async c => {
-  const input = fields(await c.req.json().catch(() => null))
-  if (!input) return c.json({ code: 'invalid-project' }, 400)
+  const body = await c.req.json().catch(() => null)
   const id = c.req.param('project')
-  if (!isProjectResourceId(id)) return notFound(c)
-  const result = metadataDb().prepare('UPDATE projects SET name=?, description=?, pinned=?, updated_at=? WHERE id=?')
-    .run(input.name, input.description, Number(input.pinned), Date.now(), id)
+  const db = metadataDb()
+  const current = readProject(db, id)
+  if (!current) return notFound(c)
+  const input = fields(body, current.status)
+  if (!input) return c.json({ code: 'invalid-project' }, 400)
+  const result = db.prepare('UPDATE projects SET name=?, description=?, pinned=?, status=?, updated_at=? WHERE id=?')
+    .run(input.name, input.description, Number(input.pinned), input.status, Date.now(), id)
   return result.changes ? c.json({ project: { id, ...input } }) : notFound(c)
 })
 routes.delete('/:project', c => {

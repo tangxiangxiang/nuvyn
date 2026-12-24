@@ -34,7 +34,7 @@ test('Project All six-panel lists stay aligned and preserve access to all refere
     if (kind === 'ledger') Object.assign(row, { transaction: { title, type: index === 2 ? 'income' : 'expense', at: now - index * 86_400_000, category: '办公', account: '银行卡', amountMinor: amounts[index], currency: 'CNY', timezone: 'Asia/Shanghai' } })
     return row
   }))
-  const project: Project = { id: randomUUID(), name: '示例 MES 项目', description: '工作项目', pinned: true }
+  const project: Project = { id: randomUUID(), name: '示例 MES 项目', description: '工作项目', pinned: true, status: 'active' }
   let selected: ProjectReference[] = []
   let detailName = project.name
   const groupRows = (kind: PanelKind) => selected.filter(row => kind === 'attachment-file' ? isProjectAttachmentKind(row.kind) : row.kind === kind || (kind === 'todo' && row.kind === 'todo-series'))

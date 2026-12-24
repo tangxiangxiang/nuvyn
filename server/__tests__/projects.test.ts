@@ -85,7 +85,7 @@ describe('Minimal Projects', () => {
 
   it('returns only the first three pinned projects and counts only live public targets', async () => {
     db.prepare('UPDATE projects SET pinned=1, updated_at=10 WHERE id=?').run(id)
-    const insert = db.prepare('INSERT INTO projects VALUES (?,?,?,?,?,?)')
+    const insert = db.prepare('INSERT INTO projects (id,name,description,pinned,created_at,updated_at) VALUES (?,?,?,?,?,?)')
     const extra = Array.from({ length: 4 }, () => randomUUID())
     extra.forEach((key, index) => insert.run(key, 'Other ' + index, '', Number(index !== 0), 1, index))
     const board = randomUUID()
@@ -99,9 +99,9 @@ describe('Minimal Projects', () => {
     }
     const summary = async () => (await (await call('GET', '/api/projects/home')).json()).projects
     expect(await summary()).toEqual([
-      { id, name: 'Trip', description: 'Planning notes', pinned: true, counts: { note: 1, board: 1, ledger: 0, attachments: 0 } },
-      { id: extra[3], name: 'Other 3', description: '', pinned: true, counts: { note: 0, board: 0, ledger: 0, attachments: 0 } },
-      { id: extra[2], name: 'Other 2', description: '', pinned: true, counts: { note: 0, board: 0, ledger: 0, attachments: 0 } },
+      { id, name: 'Trip', description: 'Planning notes', pinned: true, status: 'active', counts: { note: 1, board: 1, ledger: 0, attachments: 0 } },
+      { id: extra[3], name: 'Other 3', description: '', pinned: true, status: 'active', counts: { note: 0, board: 0, ledger: 0, attachments: 0 } },
+      { id: extra[2], name: 'Other 2', description: '', pinned: true, status: 'active', counts: { note: 0, board: 0, ledger: 0, attachments: 0 } },
     ])
     const full = (await (await call('GET', '/api/projects/home?scope=all')).json()).projects
     expect(full.map((row: { id: string }) => row.id)).toEqual([id, extra[3], extra[2], extra[1], extra[0]])
@@ -111,6 +111,69 @@ describe('Minimal Projects', () => {
     expect((await summary())[0].counts).toEqual({ note: 0, board: 0, ledger: 0, attachments: 0 })
     expect(db.prepare('SELECT count(*) FROM projects WHERE pinned=1').pluck().get()).toBe(4)
     expect(db.prepare('SELECT count(*) FROM project_references').pluck().get()).toBe(2)
+  })
+
+  it('validates the four project statuses and excludes ended projects before applying the Home limit', async () => {
+    const board = randomUUID()
+    db.prepare('INSERT INTO boards(id,title,created_at,updated_at) VALUES(?,?,1,1)').run(board, 'Board')
+    expect((await call('PUT', ref('board', board))).status).toBe(204)
+    const source = db.prepare('SELECT * FROM boards WHERE id=?').get(board)
+    const originalRefs = db.prepare('SELECT * FROM project_references WHERE project_id=?').all(id)
+    const active = await call('PATCH', project, { name: 'Trip', pinned: true })
+    expect((await active.json()).project.status).toBe('active')
+    const list = async () => (await (await call('GET', '/api/projects/home')).json()).projects
+    expect((await list()).map((row: { id: string }) => row.id)).toEqual([id])
+    for (const status of ['completed', 'failed', 'closed']) {
+      const changed = await call('PATCH', project, { name: 'Trip', pinned: true, status })
+      expect(changed.status).toBe(200)
+      expect((await changed.json()).project).toMatchObject({ id, status, pinned: true })
+      expect(await list()).toEqual([])
+      const all = (await (await call('GET', '/api/projects/home?scope=all')).json()).projects
+      expect(all[0]).toMatchObject({ id, status, counts: { board: 1 } })
+      expect((await (await call('GET', project)).json()).project.status).toBe(status)
+      // A legacy-style update without a status payload must not reopen a project.
+      expect((await (await call('PATCH', project, { name: 'Trip', pinned: true })).json()).project.status).toBe(status)
+      expect(db.prepare('SELECT * FROM project_references WHERE project_id=?').all(id)).toEqual(originalRefs)
+      expect(db.prepare('SELECT * FROM boards WHERE id=?').get(board)).toEqual(source)
+    }
+    for (const status of ['paused', '', null, 1]) {
+      expect((await call('POST', '/api/projects', { name: 'Invalid', status })).status).toBe(400)
+      expect((await call('PATCH', project, { name: 'Trip', pinned: true, status })).status).toBe(400)
+    }
+    expect((await (await call('GET', project)).json()).project.status).toBe('closed')
+    for (const status of ['completed', 'failed', 'closed']) {
+      expect((await call('POST', '/api/projects', { name: status, pinned: true, status })).status).toBe(201)
+    }
+    const reopened = await call('PATCH', project, { name: 'Trip', pinned: true, status: 'active' })
+    expect((await reopened.json()).project.status).toBe('active')
+    const second = await call('POST', '/api/projects', { name: 'Another active', pinned: true })
+    const secondId = (await second.json()).project.id
+    expect((await list()).map((row: { id: string }) => row.id).sort()).toEqual([id, secondId].sort())
+    expect(db.prepare('SELECT * FROM project_references WHERE project_id=?').all(id)).toEqual(originalRefs)
+    expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
+  })
+
+  it('upgrades v90 projects to active without deleting references or changing pinned and timestamp identity', () => {
+    const old = new Database(':memory:')
+    try {
+      old.pragma('foreign_keys = ON')
+      applyMigrations(old, 90)
+      expect(checkDatabase(old, 90)).toBe(90)
+      const projectId = randomUUID(), board = randomUUID()
+      old.prepare('INSERT INTO projects (id,name,description,pinned,created_at,updated_at) VALUES (?,?,?,?,?,?)')
+        .run(projectId, 'Existing project', 'Original description', 1, 42, 73)
+      old.prepare('INSERT INTO boards(id,title,created_at,updated_at) VALUES(?,?,1,1)').run(board, 'Existing board')
+      old.prepare('INSERT INTO project_references VALUES (?,?,?,?)').run(projectId, 'board', board, 81)
+      const before = old.prepare('SELECT * FROM projects').get() as object
+      const refs = old.prepare('SELECT * FROM project_references').all()
+      applyMigrations(old)
+      applyMigrations(old)
+      expect(checkDatabase(old)).toBe(LATEST_SCHEMA_VERSION)
+      expect(old.prepare('SELECT * FROM projects').get()).toEqual({ ...before, status: 'active' })
+      expect(old.prepare('SELECT * FROM project_references').all()).toEqual(refs)
+      expect(() => old.prepare("UPDATE projects SET status='unknown'").run()).toThrow()
+      expect(old.prepare('SELECT status FROM projects').pluck().get()).toBe('active')
+    } finally { old.close() }
   })
 
   it('links a PDF generation once across projects, protects the original and refuses replacement downloads', async () => {
@@ -205,7 +268,7 @@ describe('Minimal Projects', () => {
     db.pragma('foreign_keys = ON')
     const assetId = randomUUID(), second = randomUUID()
     db.prepare('INSERT INTO assets VALUES(?,?,?,?,?,?)').run(assetId,'image/png',4,'a'.repeat(64),assetId,1)
-    db.prepare('INSERT INTO projects VALUES(?,?,?,?,?,?)').run(second,'Other','','0',1,1)
+    db.prepare('INSERT INTO projects (id,name,description,pinned,created_at,updated_at) VALUES(?,?,?,?,?,?)').run(second,'Other','','0',1,1)
     db.prepare("INSERT INTO project_references VALUES(?, 'attachment-asset', ?, 1)").run(id,assetId)
     db.prepare("INSERT INTO project_references VALUES(?, 'attachment-asset', ?, 1)").run(second,assetId)
     expect(db.prepare('SELECT count(*) FROM asset_references WHERE asset_id=?').pluck().get(assetId)).toBe(2)
@@ -306,7 +369,7 @@ describe('Minimal Projects', () => {
       applyMigrations(old, 87)
       const projectId = randomUUID()
       const board = randomUUID()
-      old.prepare('INSERT INTO projects VALUES (?,?,?,?,?,?)').run(projectId, 'Old project', '', 1, 1, 2)
+      old.prepare('INSERT INTO projects (id,name,description,pinned,created_at,updated_at) VALUES (?,?,?,?,?,?)').run(projectId, 'Old project', '', 1, 1, 2)
       old.prepare('INSERT INTO boards(id,title,created_at,updated_at) VALUES(?,?,1,1)').run(board, 'Existing board')
       old.prepare('INSERT INTO project_references VALUES (?,?,?,?)').run(projectId, 'board', board, 3)
       const before = old.prepare('SELECT * FROM project_references').all()
@@ -476,7 +539,7 @@ describe('Minimal Projects', () => {
     expect((await call('PUT', ref('board', board))).status).toBe(204)
     expect((await call('PATCH', project, { name: 'Trip updated', description: 'Still planning', pinned: true })).status).toBe(200)
     expect((await (await call('GET', '/api/projects')).json()).projects).toEqual([
-      { id, name: 'Trip updated', description: 'Still planning', pinned: true },
+      { id, name: 'Trip updated', description: 'Still planning', pinned: true, status: 'active' },
     ])
     expect((await call('DELETE', project)).status).toBe(204)
     expect(db.prepare('SELECT id FROM boards').pluck().get()).toBe(board)
@@ -577,6 +640,12 @@ describe('Minimal Projects', () => {
     ]))
     expect((await (await call('GET', '/api/projects/home?scope=all')).json()).projects.every((row: { counts: object }) => !('schedule' in row.counts))).toBe(true)
     await call('DELETE', '/api/projects/' + unpinned)
+    expect((await call('PATCH', project, { name: 'Trip', pinned: true, status: 'completed' })).status).toBe(200)
+    expect((await (await call('GET', homeDiary, undefined, capability)).json()).counts).toEqual([])
+    expect((await (await call('GET', homeDiary + '?scope=all', undefined, capability)).json()).counts).toEqual([{ projectId: id, count: 3 }])
+    expect((await (await call('GET', project + '/diary', undefined, capability)).json()).references).toHaveLength(3)
+    expect((await call('PATCH', project, { name: 'Trip', pinned: true, status: 'active' })).status).toBe(200)
+    expect((await (await call('GET', homeDiary, undefined, capability)).json()).counts).toEqual([{ projectId: id, count: 3 }])
     for (const [method, endpoint] of [
       ['GET', homeDiary + '?scope=all'],
       ['GET', project + '/diary'], ['GET', '/api/projects/' + randomUUID() + '/diary'], ['GET', homeDiary],

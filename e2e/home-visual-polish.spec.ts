@@ -50,7 +50,7 @@ async function dashboardFixtures(page: Page, chinese: boolean) {
     { kind: 'board', id: '10000000-0000-0000-0000-000000000002', title: title('生活工作台草图', 'Personal workspace sketch'), openedAt: Date.now() - 86_400_000 },
   ] } }))
   await page.route('**/api/projects/home', route => route.fulfill({ json: { projects: [
-    { id: '10000000-0000-0000-0000-000000000003', name: 'Nuvyn', description: title('个人知识与生活工作台', 'Personal knowledge and life workspace'), pinned: true, counts: { note: 12, board: 0, ledger: 0 } },
+    { id: '10000000-0000-0000-0000-000000000003', name: 'Nuvyn', description: title('个人知识与生活工作台', 'Personal knowledge and life workspace'), pinned: true, status: 'active', counts: { note: 12, board: 0, ledger: 0 } },
   ] } }))
   const categories = [
     [title('人情往来', 'Gifts'), 54312], [title('餐饮', 'Dining'), 47786],

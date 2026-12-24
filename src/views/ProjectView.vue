@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { NButton, NIcon, NInput, NModal, NTooltip } from 'naive-ui'
+import { NButton, NIcon, NInput, NModal, NRadioButton, NRadioGroup, NTooltip } from 'naive-ui'
 import {
   ArrowLeft, Artboard, Calendar, ChevronRight, Database, FileText,
   Folder, LayoutGrid, Paperclip, Pencil, Pin, PinnedOff, Plus, Trash, X,
 } from '@vicons/tabler'
 import { RouterLink, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import {
-  PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX, isPrivateProjectReference, isProjectAttachmentKind,
-  type Project, type ProjectFinanceSummary, type ProjectReference, type ProjectPickerKind,
+  PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX, PROJECT_STATUSES, isPrivateProjectReference, isProjectAttachmentKind,
+  type Project, type ProjectStatus, type ProjectFinanceSummary, type ProjectReference, type ProjectPickerKind,
 } from '../../shared/projects'
 import { DiaryAccessContextKey } from '../composables/diary/diaryAccessContext'
 import { subscribeDiaryTeardown } from '../composables/diary/useDiaryAccessSession'
@@ -27,6 +27,7 @@ import { ledgerTransactionPresentationKind } from '../features/ledger/presentati
 import ProjectResourcePicker from '../features/projects/ProjectResourcePicker.vue'
 import ProjectNoteTree from '../features/projects/ProjectNoteTree.vue'
 import ProjectFinancePanel from '../features/projects/ProjectFinancePanel.vue'
+import ProjectStatusLabel from '../features/projects/ProjectStatusLabel.vue'
 import { projectScheduleGroups, scheduleDate } from '../features/projects/projectSchedule'
 import { localToday } from '../../shared/diaryLife'
 
@@ -64,9 +65,10 @@ let disposed = false
 const editOpen = ref(false)
 const draftName = ref('')
 const draftDescription = ref('')
+const draftStatus = ref<ProjectStatus>('active')
 const editing = ref(false)
-let originalDraft = { name: '', description: '' }
-const dirtyDraft = computed(() => editOpen.value && (draftName.value !== originalDraft.name || draftDescription.value !== originalDraft.description))
+let originalDraft = { name: '', description: '', status: 'active' as ProjectStatus }
+const dirtyDraft = computed(() => editOpen.value && (draftName.value !== originalDraft.name || draftDescription.value !== originalDraft.description || draftStatus.value !== originalDraft.status))
 const confirmationOpen = ref(false)
 let pendingConfirm: CancellableConfirm | undefined
 const busy = ref(false)
@@ -225,7 +227,8 @@ function openEdit(existing?: Project) {
   editing.value = !!existing
   draftName.value = existing?.name ?? ''
   draftDescription.value = existing?.description ?? ''
-  originalDraft = { name: draftName.value, description: draftDescription.value }
+  draftStatus.value = existing?.status ?? 'active'
+  originalDraft = { name: draftName.value, description: draftDescription.value, status: draftStatus.value }
   editOpen.value = true
 }
 
@@ -372,7 +375,7 @@ async function mutate(action: (signal: AbortSignal) => Promise<void>, privateAct
 
 function save() {
   const previous = project.value
-  const fields = { name: draftName.value.trim(), description: draftDescription.value.trim(), pinned: previous?.pinned ?? false }
+  const fields = { name: draftName.value.trim(), description: draftDescription.value.trim(), pinned: previous?.pinned ?? false, status: draftStatus.value }
   if (!fields.name) return
   void mutate(async signal => {
     if (editing.value && previous) {
@@ -503,6 +506,7 @@ function sourceLocation(row: ProjectReference) {
       <ul v-if="projects.length" class="project-list">
         <li v-for="item in projects" :key="item.id">
           <RouterLink :to="{ name: 'project-detail', params: { projectId: item.id } }">{{ item.name }}</RouterLink>
+          <ProjectStatusLabel :status="item.status" />
         </li>
       </ul>
       <p v-else-if="!failed" class="project-muted">{{ t('projects.empty') }}</p>
@@ -512,7 +516,10 @@ function sourceLocation(row: ProjectReference) {
       <header class="project-header">
         <span class="project-emblem"><NIcon :component="Folder" :size="embedded ? 24 : 30" aria-hidden="true" /></span>
         <div class="project-title">
-          <h1>{{ project.name }}</h1>
+          <div class="project-title-line">
+            <h1>{{ project.name }}</h1>
+            <ProjectStatusLabel :status="project.status" />
+          </div>
           <p v-if="project.description" class="project-description">{{ project.description }}</p>
         </div>
         <div class="project-actions">
@@ -722,6 +729,12 @@ function sourceLocation(row: ProjectReference) {
           {{ t('projects.description') }}
           <NInput v-model:value="draftDescription" type="textarea" :maxlength="PROJECT_DESCRIPTION_MAX" :input-props="{ 'aria-label': t('projects.description') }" />
         </label>
+        <div class="project-status-field">
+          <span id="project-status-label">{{ t('projects.status') }}</span>
+          <NRadioGroup v-model:value="draftStatus" class="project-status-options" :disabled="busy" aria-labelledby="project-status-label">
+            <NRadioButton v-for="status in PROJECT_STATUSES" :key="status" :value="status">{{ t('projects.status.' + status) }}</NRadioButton>
+          </NRadioGroup>
+        </div>
         <p v-if="failed" role="status">{{ t('projects.failed') }}</p>
         <div class="project-form-actions">
           <NButton :disabled="busy || confirmationOpen" @click="requestEditClose">{{ t('projects.cancel') }}</NButton>
@@ -778,6 +791,8 @@ function sourceLocation(row: ProjectReference) {
 .project-heading h1, .project-title h1 { margin: 0; color: var(--text-h); font-size: 2rem; line-height: 1.15; overflow-wrap: anywhere; }
 .project-header { display: flex; align-items: center; gap: 16px; margin-block: 22px 14px; }
 .project-title { min-width: 0; }
+.project-title-line { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.project-title-line h1 { min-width: 0; }
 .project-emblem { display: grid; place-items: center; width: 66px; height: 66px; flex: none; border: 1px solid var(--border); border-radius: 50%; color: var(--text-h); }
 .project-description { margin: 5px 0 0; color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .project-actions { display: flex; align-items: center; gap: 10px; margin-inline-start: auto; flex: none; }
@@ -937,12 +952,14 @@ function sourceLocation(row: ProjectReference) {
   .project-grid--all, .project-page--dialog .project-grid--all { height: auto; grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-rows: minmax(var(--project-preview-min), auto); }
 }
 .project-footer { margin-top: 10px; display: flex; justify-content: end; gap: 5px; }
-.project-list li { border-top: 1px solid var(--border); padding: 10px 0; }
+.project-list li { border-top: 1px solid var(--border); padding: 10px 0; display: flex; align-items: center; gap: 8px; }
 @media (max-width: 850px) {
   .project-panel { padding-inline: 10px; }
   .project-row-source { gap: 6px; }
 }
 .project-form { display: grid; gap: 12px; }
-.project-form label { display: grid; gap: 4px; }
+.project-form label, .project-status-field { display: grid; gap: 4px; }
+.project-status-options { display: flex; }
+.project-status-options :deep(.n-radio-button) { flex: 1; text-align: center; }
 .project-form-actions { display: flex; justify-content: end; gap: 8px; }
 </style>

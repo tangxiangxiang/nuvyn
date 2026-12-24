@@ -57,7 +57,7 @@ test('Home updates the local date at midnight, resumes after sleep, and keeps hi
 })
 
 test('Home Projects distinguishes first failure and list failure and retries without losing pinned data', async ({ page }, testInfo) => {
-  const project = { id: '00000000-0000-4000-8000-000000000001', name: '稳定性验收', description: '', pinned: true, counts: { note: 1, ledger: 0, board: 0, attachments: 0 } }
+  const project = { id: '00000000-0000-4000-8000-000000000001', name: '稳定性验收', description: '', pinned: true, status: 'active', counts: { note: 1, ledger: 0, board: 0, attachments: 0 } }
   let fail = true
   let failList = true
   await page.route(/\/api\/projects\/home(?:\?|$)/, route => {
