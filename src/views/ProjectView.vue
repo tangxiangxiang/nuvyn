@@ -25,6 +25,7 @@ import LedgerRecentTransactionRow from '../components/ledger/LedgerRecentTransac
 import { formatLedgerMoney, formatLedgerSignedMoney } from '../features/ledger/money'
 import { ledgerTransactionPresentationKind } from '../features/ledger/presentation'
 import ProjectResourcePicker from '../features/projects/ProjectResourcePicker.vue'
+import ProjectNoteTree from '../features/projects/ProjectNoteTree.vue'
 
 // The route page remains the deep-link entry point. Home supplies an explicit
 // identity to render this same workspace inside its modal without navigation.
@@ -506,11 +507,21 @@ function sourceLocation(row: ProjectReference) {
       </header>
 
       <nav class="project-tabs" :aria-label="t('projects.sections')">
-        <button v-for="tab in tabs" :key="tab.id" type="button" :aria-pressed="category === tab.id" @click="category = tab.id">
+        <button v-for="tab in tabs" :key="tab.id" class="project-tab" type="button" :aria-pressed="category === tab.id" @click="category = tab.id">
           <NIcon v-if="'icon' in tab" :component="tab.icon" :size="21" aria-hidden="true" />
           {{ t(`projects.${tab.label}`) }}
           <span v-if="tab.id !== 'all' && counts[tab.id] !== null" class="project-count">{{ counts[tab.id] }}</span>
         </button>
+        <div class="project-tab-action">
+          <NTooltip v-if="category === 'note'">
+            <template #trigger>
+              <NButton text :aria-label="t('projects.add_to', { section: t('projects.note') })" @click="showPicker('note')">
+                <NIcon :component="Plus" :size="21" aria-hidden="true" />
+              </NButton>
+            </template>
+            {{ t('projects.add_to', { section: t('projects.note') }) }}
+          </NTooltip>
+        </div>
       </nav>
 
       <div class="project-scroll" :tabindex="embedded ? 0 : undefined" :aria-label="embedded ? t('projects.detail') : undefined">
@@ -552,11 +563,11 @@ function sourceLocation(row: ProjectReference) {
           <p v-else class="project-muted project-empty">{{ t(group.kind === 'todo' ? 'projects.todo_empty' : 'projects.no_content') }}</p>
         </section>
       </div>
-      <div v-else class="project-grid">
+      <div v-else class="project-grid" :class="{ 'project-grid--notes': category === 'note' }">
         <div class="project-main">
-          <section v-for="group in visibleGroups" :key="group.kind" class="project-panel" :data-project-group="group.kind"
-            :aria-labelledby="`project-group-${group.kind}`">
-            <header class="project-panel-heading">
+          <section v-for="group in visibleGroups" :key="group.kind" class="project-panel" :class="{ 'project-note-panel': group.kind === 'note' }" :data-project-group="group.kind"
+            :aria-labelledby="group.kind === 'note' ? undefined : `project-group-${group.kind}`" :aria-label="group.kind === 'note' ? t('projects.note') : undefined">
+            <header v-if="group.kind !== 'note'" class="project-panel-heading">
               <h2 :id="`project-group-${group.kind}`">{{ t(`projects.${group.label}`) }}</h2>
               <span v-if="group.rows.length" class="project-count">{{ group.kind === 'attachment-file' ? counts.attachments : group.rows.length }}</span>
               <NButton text class="project-action-end" :aria-label="t('projects.add_to', { section: t(group.kind === 'ledger' ? 'projects.finance' : `projects.${group.label}`) })"
@@ -564,7 +575,8 @@ function sourceLocation(row: ProjectReference) {
                 <NIcon :component="Plus" :size="21" aria-hidden="true" />
               </NButton>
             </header>
-            <ul v-if="group.rows.length" class="project-rows" :class="{ 'project-boards': category === 'board' && group.kind === 'board' }">
+            <ProjectNoteTree v-if="group.kind === 'note' && group.rows.length" :references="group.rows" :busy="busy" @unlink="unlinkReference" />
+            <ul v-else-if="group.rows.length" class="project-rows" :class="{ 'project-boards': category === 'board' && group.kind === 'board' }">
               <li v-for="row in group.rows" :key="key(row)" class="project-row">
                 <button v-if="row.attachment" type="button" class="project-target project-row-source" :title="row.title" :aria-label="row.title" :disabled="!row.attachment.available" @click="openAttachment(row)">
                   <NIcon :component="Paperclip" :size="20" aria-hidden="true" />
@@ -664,7 +676,7 @@ function sourceLocation(row: ProjectReference) {
 }
 .project-page--dialog .project-actions { gap: 4px; }
 .project-page--dialog .project-tabs { flex: none; margin-bottom: 12px; }
-.project-page--dialog .project-tabs button { flex: 1 1 0; padding: 10px 5px; gap: 5px; }
+.project-page--dialog .project-tabs .project-tab { flex: 1 1 0; padding: 10px 5px; gap: 5px; }
 .project-page--dialog .project-scroll {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
 }
@@ -677,7 +689,7 @@ function sourceLocation(row: ProjectReference) {
 @media (max-width: 850px) {
   .project-page--dialog { padding-inline: 12px; }
   .project-page--dialog .project-tabs { overflow-x: auto; scrollbar-width: none; }
-  .project-page--dialog .project-tabs button { flex: 0 0 auto; padding-inline: 10px; }
+  .project-page--dialog .project-tabs .project-tab { flex: 0 0 auto; padding-inline: 10px; }
 }
 .project-crumbs, .project-back { display: flex; align-items: center; gap: 12px; }
 .project-crumbs { min-height: 26px; font-size: .92rem; }
@@ -692,14 +704,20 @@ function sourceLocation(row: ProjectReference) {
 .project-description { margin: 5px 0 0; color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .project-actions { display: flex; align-items: center; gap: 10px; margin-inline-start: auto; flex: none; }
 .project-tabs { display: flex; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
-.project-tabs button {
+.project-tabs .project-tab {
   display: flex; justify-content: center; align-items: center; gap: 9px; padding: 13px clamp(12px, 2.2vw, 34px); min-width: 0;
   color: var(--text-muted); background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px;
   font: inherit; white-space: nowrap; cursor: pointer;
 }
-.project-tabs button:hover { color: var(--text-h); }
-.project-tabs button[aria-pressed='true'] { color: var(--text-h); font-weight: 700; border-bottom-color: currentColor; }
+.project-tab-action { flex: 0 0 32px; display: grid; place-items: center; margin-inline-start: auto; }
+.project-tab-action .n-button { width: 28px; height: 28px; }
+.project-tabs .project-tab:hover { color: var(--text-h); }
+.project-tabs .project-tab[aria-pressed='true'] { color: var(--text-h); font-weight: 700; border-bottom-color: currentColor; }
 .project-grid { display: grid; gap: 16px; align-items: stretch; }
+.project-page--dialog .project-grid--notes { display: flex; flex-direction: column; max-height: 100%; min-height: 0; }
+.project-grid--notes .project-main { display: flex; flex-direction: column; min-height: 0; }
+.project-note-panel { display: flex; flex-direction: column; min-height: 0; }
+
 .project-main { display: grid; min-width: 0; gap: 14px; grid-auto-rows: max-content; }
 .project-panel { box-sizing: border-box; min-width: 0; border: 1px solid var(--border); background: var(--bg); border-radius: 12px; padding: 12px clamp(12px, 1.55vw, 22px) 14px; }
 .project-panel-heading { display: flex; align-items: center; gap: 11px; min-height: 29px; margin-bottom: 4px; }

@@ -32,7 +32,6 @@ import { withLedgerErrors } from '../ledger/routes/shared.js'
 type Env = { Variables: { authUser: { id: number }; authSessionId: number } }
 type ProjectRow = Omit<Project, 'pinned'> & { pinned: number }
 type NoteRow = { path: string; title: string; updatedAt: number }
-type PublicRead = ProjectReference & { notePath?: string }
 const routes = new Hono<Env>()
 routes.use('*', async (c, next) => { c.header('Cache-Control', 'no-store'); await next() })
 routes.use('*', bodyLimit({ maxSize: 4096 }))
@@ -78,7 +77,7 @@ function ledgerReferences(db: Database, ids: readonly string[]): ProjectReferenc
   }))
 }
 
-function readPublicTarget(db: Database, key: ProjectReferenceKey): PublicRead | null {
+function readPublicTarget(db: Database, key: ProjectReferenceKey): ProjectReference | null {
   if (key.kind === 'ledger') return ledgerReferences(db, [key.id])[0] ?? null
   if (key.kind === 'board') {
     const row = new SqliteBoardRepository(db).getBoardMetadata(key.id)
@@ -420,8 +419,7 @@ routes.get('/:project', async c => {
     if (current?.notePath !== notePath || !current
       || !db.prepare('SELECT 1 FROM project_references WHERE project_id=? AND kind=? AND target_id=?')
         .get(id, key.kind, key.id)) continue
-    const { notePath: _currentPath, ...reference } = current
-    references.push(reference)
+    references.push(current)
   }
   const updated = readProject(db, id)
   if (updated) references.push(...ledgerReferences(db, linked(db, id, false).filter(key => key.kind === 'ledger').map(key => key.id)))

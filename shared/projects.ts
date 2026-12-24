@@ -39,6 +39,8 @@ export function isProjectAttachmentKind(kind: ProjectReferenceKind): boolean {
 export type ProjectLedgerTransaction = Omit<LedgerTransactionSummary, 'id' | 'updatedAt'>
 export type ProjectReference = ProjectReferenceKey & {
   title: string
+  /** Current vault-relative path of a verified linked Note. Never an association key. */
+  notePath?: string
   completed?: boolean
   date?: string | null
   emoji?: string

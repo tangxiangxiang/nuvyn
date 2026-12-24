@@ -247,7 +247,13 @@ test('Project Diary references vanish on lock and stale reads cannot repopulate 
       const tab = tabs.getByRole('button', { name })
       await tab.click()
       await expect(tab).toHaveAttribute('aria-pressed', 'true')
-      await expect(page.locator('.project-main').getByRole('heading', { name: section, exact: true })).toBeVisible()
+      if (file === 'note') {
+        await expect(page.locator('.project-main').getByRole('region', { name: section, exact: true })).toBeVisible()
+        await expect(page.locator('.project-main').getByRole('heading')).toHaveCount(0)
+        await expect(tabs.getByRole('button', { name: '关联笔记', exact: true })).toBeVisible()
+      } else {
+        await expect(page.locator('.project-main').getByRole('heading', { name: section, exact: true })).toBeVisible()
+      }
       await expect(page.getByRole('heading', { name: '概览' })).toHaveCount(0)
       if (file === 'board') {
         await expect(thumbnailImage).toHaveAttribute('src', '/api/assets/' + thumbnail)
