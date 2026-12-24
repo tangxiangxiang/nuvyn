@@ -538,12 +538,14 @@ for (const theme of ['light', 'dark']) test('Activity allocates remaining space 
   const access = await request.post('/api/diary/access/initialize', { headers: { Origin: baseURL! } })
   expect(access.ok(), await access.text()).toBe(true)
   const today = Temporal.Now.plainDateISO(zone)
-  const datasets = ['empty', 'one', 'ledger', 'board-ledger', 'notes-ledger', 'six-small'].map((name, i) => {
+  const datasets = ['empty', 'one', 'ledger', 'board-ledger', 'notes-ledger', 'six-small', 'ledger-one', 'board-ledger-one'].map((name, i) => {
     const date = today.subtract({ days: i }).toString()
     const many = records(date, 96).items
     const note = many.find(item => item.kind === 'note')!
     const board = many.filter(item => item.kind === 'board').slice(0, 1)
     const items: HomeActivityItem[] = name === 'empty' ? [] : name === 'one' ? board
+      : name === 'ledger-one' ? records(date, 1).items
+      : name === 'board-ledger-one' ? [...board, ...records(date, 1).items]
       : name === 'ledger' ? records(date, 30).items
       : name === 'board-ledger' ? [...board, ...records(date, 16).items]
       : name === 'notes-ledger' ? [...Array.from({ length: 20 }, (_, index) => ({ ...note, id: 'note-' + index })),
@@ -588,9 +590,12 @@ for (const theme of ['light', 'dark']) test('Activity allocates remaining space 
     expect(await dialog.boundingBox()).toEqual(original)
     const metrics = await measure()
     if (day.name !== 'six-small') expect(metrics.outerOverflow).toBeLessThanOrEqual(1)
-    if (day.name === 'empty' || day.name === 'one' || day.name === 'six-small') {
+    if (metrics.cards.some(card => card.kind === 'ledger') && metrics.outerOverflow <= 1) {
+      expect(Math.abs(metrics.unused), `${day.name} Ledger card bottom alignment`).toBeLessThanOrEqual(1)
+    }
+    if (['empty', 'one', 'ledger-one', 'board-ledger-one', 'six-small'].includes(day.name)) {
       expect(metrics.cards.every(card => card.height === card.natural && !card.scrollable)).toBe(true)
-      if (day.name !== 'six-small') expect(metrics.unused).toBeGreaterThan(150)
+      if (day.name === 'empty' || day.name === 'one') expect(metrics.unused).toBeGreaterThan(150)
     } else {
       expect(metrics.unused).toBeLessThan(59)
       const ledger = metrics.cards.find(card => card.kind === 'ledger')!
@@ -605,8 +610,37 @@ for (const theme of ['light', 'dark']) test('Activity allocates remaining space 
         expect(ledger.height).toBeGreaterThanOrEqual(174)
       }
       if (day.name !== 'ledger') await page.screenshot({ path: testInfo.outputPath(day.name + '-' + theme + '.png'), animations: 'disabled' })
+      if (day.name === 'board-ledger') {
+        const board = details.locator('[data-recap-kind="board"]')
+        const ledgerCard = details.locator('[data-recap-kind="ledger"]')
+        const boardBounds = await board.boundingBox()
+        const summaryBounds = await dialog.locator('.activity-summary').boundingBox()
+        const viewport = ledgerCard.locator('.recap-module-scroll')
+        await viewport.hover()
+        await page.mouse.wheel(0, 240)
+        await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+        await verifyCardScroll(page, dialog, ledgerCard, false)
+        expect(await details.evaluate(el => el.scrollTop)).toBe(0)
+        expect(await board.boundingBox()).toEqual(boardBounds)
+        expect(await dialog.locator('.activity-summary').boundingBox()).toEqual(summaryBounds)
+        await page.setViewportSize({ width: 1140, height: 480 })
+        await checkLayout(dialog)
+        await expect.poll(async () => Math.abs((await measure()).unused)).toBeLessThanOrEqual(1)
+        await page.setViewportSize({ width: 1440, height: 900 })
+        await checkLayout(dialog)
+        expect(await dialog.boundingBox()).toEqual(original)
+      }
     }
   }
+  // Closing and reopening must restore the filled layout without old scroll state.
+  const mixed = datasets.find(day => day.name === 'board-ledger')!
+  await dialog.locator('.n-card-header__close').click()
+  await expect(dialog).toBeHidden()
+  await page.locator(`[data-activity-date="${mixed.date}"]`).click()
+  await expect(dialog.locator('.recap-total')).toHaveText('17 次活动')
+  await checkLayout(dialog)
+  await expect.poll(async () => Math.abs((await measure()).unused)).toBeLessThanOrEqual(1)
+  await expect.poll(() => details.locator('.recap-module-scroll').evaluateAll(elements => elements.every(el => el.scrollTop === 0))).toBe(true)
 })
 
 test('Activity reallocates space after Diary lock removes protected cards', async ({ page, request, baseURL }) => {

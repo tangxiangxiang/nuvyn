@@ -86,7 +86,15 @@ function fitModules(root: HTMLElement): void {
       available -= card.offsetHeight
       continue
     }
-    available -= card.offsetHeight - viewport.offsetHeight
+    // Ledger's card can grow beyond its complete-row viewport. Measure its
+    // fixed chrome in card coordinates, excluding the flexible blank space.
+    if (card.dataset.recapKind === 'ledger') {
+      const style = getComputedStyle(card)
+      available -= viewport.offsetTop + card.clientTop
+        + parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth)
+    } else {
+      available -= card.offsetHeight - viewport.offsetHeight
+    }
     cards.push(card)
     const rows: number[] = []
     for (const row of list.querySelectorAll<HTMLElement>('button, [role="button"]')) {
@@ -295,6 +303,9 @@ async function openItem(item: HomeActivityItem) {
 .recap-category strong { font-variant-numeric: tabular-nums; font-weight: 550; color: var(--text-h); }
 .recap-details { min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; padding-right: 4px; display: flex; flex-direction: column; gap: 12px; }
 .recap-details > :deep(.recap-section) { flex: none; }
+/* Fill leftover card space without clipping or stretching transaction rows.
+   Keep the allocated inner viewport and allow outer scrolling on short screens. */
+.recap-details > :deep(.recap-section[data-recap-kind="ledger"]) { position: relative; flex: 1 0 auto; min-height: 0; }
 .recap-more { flex: none; align-self: flex-start; }
 .recap-details::-webkit-scrollbar { display: none; }
 .recap-row { box-sizing: border-box; width: 100%; border: 0; background: transparent; color: var(--text); display: flex; align-items: center; gap: 10px; text-align: left; padding: 6px 4px; min-height: 32px; border-radius: 5px; cursor: pointer; font: inherit; font-size: .86rem; }
