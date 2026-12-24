@@ -30,7 +30,12 @@ test('Home hides the document scrollbar without disabling scroll or affecting ot
   await page.emulateMedia({ reducedMotion: 'reduce' })
   const root = page.locator('html')
   await page.goto('/ledger')
-  const otherRouteWidth = await root.evaluate(el => getComputedStyle(el).scrollbarWidth)
+  // The HTML load may finish before the lazy workspace route mounts.
+  // Assert Ledger's settled, independently hidden scrollbar instead of
+  // recording the transient default document style.
+  await expect(page.getByTestId('ledger-page')).toBeVisible()
+  await expect(root).toHaveClass(/\bledger-mode\b/)
+  await expect(root).toHaveCSS('scrollbar-width', 'none')
   await page.locator('.navbar button:has(.brand-logo)').click()
   const home = page.getByRole('article', { name: 'HOME' })
   await home.waitFor()
@@ -77,7 +82,15 @@ test('Home hides the document scrollbar without disabling scroll or affecting ot
   await expect(page).toHaveURL(/\/ledger(?:\/|$)/)
   await expect(home).toHaveCount(0)
   await expect(root).not.toHaveClass(/\bhome-mode\b/)
-  await expect(root).toHaveCSS('scrollbar-width', otherRouteWidth)
+  await expect(root).toHaveClass(/\bledger-mode\b/)
+  await expect(root).toHaveCSS('scrollbar-width', 'none')
+
+  // Note uses the default scrollbar style. Verify Home's rule does not
+  // leak into a workspace with a different document scrollbar policy.
+  await selectWorkspace(page, 'note')
+  await expect(root).not.toHaveClass(/\b(?:home|ledger)-mode\b/)
+  await expect(root).toHaveCSS('scrollbar-width', 'thin')
+  await expect(page.locator('body')).toHaveCSS('scrollbar-width', 'thin')
 })
 
 test('Home cat disclosure replaces navbar search and keeps chrome aligned', async ({ page }, testInfo) => {
