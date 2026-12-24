@@ -525,7 +525,8 @@ function sourceLocation(row: ProjectReference) {
               <NIcon :component="Plus" :size="21" aria-hidden="true" />
             </NButton>
           </header>
-          <ul v-if="!group.locked && group.items.length" class="project-rows project-overview-rows">
+          <ul v-if="!group.locked && group.items.length" class="project-rows project-overview-rows" tabindex="0"
+            :aria-labelledby="`project-group-${group.kind}`">
             <li v-for="row in group.items" :key="key(row)" class="project-row">
               <component :is="overviewIsButton(row) ? 'button' : RouterLink" class="project-target project-row-source"
                 v-bind="overviewIsButton(row) ? { type: 'button', disabled: row.attachment?.available === false } : { to: sourceLocation(row) }"

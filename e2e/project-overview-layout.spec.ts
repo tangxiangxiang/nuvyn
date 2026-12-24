@@ -10,7 +10,7 @@ const panelLabels = ['待办事项', '附件', '笔记', '白板', '日程', '�
 const addLabels = ['待办事项', '附件', '笔记', '白板', '日程', '财务']
 type PanelKind = typeof panelKinds[number]
 
-test('Project All six-panel preview stays aligned and preserves access to all references', async ({ page, request, baseURL }, testInfo) => {
+test('Project All six-panel lists stay aligned and preserve access to all references', async ({ page, request, baseURL }, testInfo) => {
   test.setTimeout(60_000)
   const access = await request.post('/api/diary/access/initialize', { headers: { Origin: baseURL! } })
   expect(access.ok(), await access.text()).toBe(true)
@@ -59,16 +59,53 @@ test('Project All six-panel preview stays aligned and preserves access to all re
       top: boxes.map(box => box.top), left: boxes.map(box => box.left),
       gap: boxes[1]!.left - boxes[0]!.right, rowGap: boxes[2]!.top - boxes[0]!.bottom,
       lastBottom: boxes[5]!.bottom, gridBottom: grid.bottom,
-      clipped: elements.some(panel => Array.from(panel.querySelectorAll('.project-row')).some(row => row.getBoundingClientRect().bottom > panel.getBoundingClientRect().bottom - 1)),
+      clippedList: elements.some(panel => {
+        const list = panel.querySelector('ul')
+        const heading = panel.querySelector('.project-panel-heading')!
+        if (!list) return false
+        const rect = list.getBoundingClientRect()
+        return rect.top < heading.getBoundingClientRect().bottom - 1 || rect.bottom > panel.getBoundingClientRect().bottom - 1
+          || list.scrollWidth > list.clientWidth + 1
+      }),
       cardScroll: elements.some(panel => panel.scrollHeight > panel.clientHeight + 1),
-      internalScroll: elements.some(panel => Array.from(panel.querySelectorAll('ul')).some(list => getComputedStyle(list).overflowY === 'auto' || getComputedStyle(list).overflowY === 'scroll')),
+      listOverflow: elements.map(panel => {
+        const list = panel.querySelector('ul')
+        return list ? list.scrollHeight - list.clientHeight : 0
+      }),
     }
   })
+  const verifyAllPanelScrolls = async () => {
+    for (const index of [0, 1, 2, 3, 4, 5]) {
+      const panel = panels.nth(index)
+      const list = panel.locator('.project-overview-rows')
+      const heading = panel.locator('.project-panel-heading')
+      const last = list.locator('.project-row').last()
+      await expect(list.locator('.project-row')).toHaveCount(5)
+      await expect.poll(() => list.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0)
+      await list.hover()
+      const headerBefore = await heading.boundingBox()
+      const outerBefore = await content.evaluate(el => el.scrollTop)
+      const neighborBefore = await panels.nth((index + 1) % 6).locator('.project-overview-rows').evaluate(el => el.scrollTop)
+      await page.mouse.wheel(0, 400)
+      await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+      await list.focus()
+      await page.keyboard.press('End')
+      await expect.poll(() => list.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
+      const listBox = (await list.boundingBox())!, lastBox = (await last.boundingBox())!
+      expect(lastBox.y >= listBox.y - 1 && lastBox.y + lastBox.height <= listBox.y + listBox.height + 1).toBe(true)
+      expect(await heading.boundingBox()).toEqual(headerBefore)
+      expect(await content.evaluate(el => el.scrollTop)).toBe(outerBefore)
+      expect(await panels.nth((index + 1) % 6).locator('.project-overview-rows').evaluate(el => el.scrollTop)).toBe(neighborBefore)
+      await page.keyboard.press('Home')
+      await expect.poll(() => list.evaluate(el => el.scrollTop)).toBe(0)
+      await list.evaluate(el => el.blur())
+    }
+  }
   for (const [name, rows] of [
     ['empty', []], ['sparse', fixture.map(group => group[0]!)], ['partial', [...fixture[0]!.slice(0, 2), fixture[4]![0]!]],
     ['rich', fixture.flat()],
   ] as const) {
-    selected = [...rows].reverse() // projection order is intentionally not preview order
+    selected = [...rows].reverse() // projection order is intentionally not display order
     detailName = project.name
     await trigger.click()
     await expect(dialog.getByRole('heading', { name: detailName, exact: true })).toBeVisible()
@@ -81,9 +118,9 @@ test('Project All six-panel preview stays aligned and preserves access to all re
     for (const [index, kind] of panelKinds.entries()) {
       const panel = panels.nth(index)
       await expect(panel.getByRole('button', { name: '关联' + addLabels[index], exact: true })).toBeEnabled()
-      const expected = fixture[index]!.filter(row => selected.includes(row)).slice(0, 3)
+      const expected = fixture[index]!.filter(row => selected.includes(row))
       await expect(panel.locator('.project-row-title')).toHaveText(expected.map(row => row.title))
-      await expect(panel.locator('.project-row')).toHaveCount(Math.min(3, groupRows(kind).length))
+      await expect(panel.locator('.project-row')).toHaveCount(groupRows(kind).length)
       if (!expected.length) await expect(panel.locator('.project-empty')).toHaveCount(1)
     }
     const m = await metrics()
@@ -100,14 +137,16 @@ test('Project All six-panel preview stays aligned and preserves access to all re
     expect(m.gap).toBeCloseTo(16, 0)
     expect(m.rowGap).toBeCloseTo(16, 0)
     expect(m.lastBottom).toBeCloseTo(m.gridBottom, 0)
-    expect(m.clipped || m.cardScroll || m.internalScroll).toBe(false)
+    expect(m.clippedList || m.cardScroll).toBe(false)
+    expect(m.listOverflow.every(delta => name === 'rich' ? delta > 0 : delta <= 1)).toBe(true)
     expect(await content.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1)
     await page.screenshot({ path: testInfo.outputPath(name+'-light.png'), animations: 'disabled' })
     if (name === 'rich') {
-      await expect(panels.nth(0).locator('.project-overview-icon img')).toHaveCount(3)
+      await verifyAllPanelScrolls()
+      await expect(panels.nth(0).locator('.project-overview-icon img')).toHaveCount(5)
       await expect(panels.nth(0).locator('.project-row-source svg')).toHaveCount(0)
       await expect(panels.nth(0).locator('.project-task-completed')).toHaveCount(1)
-      await expect(panels.nth(5).locator('.project-overview-amount.is-expense')).toHaveCount(2)
+      await expect(panels.nth(5).locator('.project-overview-amount.is-expense')).toHaveCount(4)
       await expect(panels.nth(5).locator('.project-overview-amount.is-income')).toHaveCount(1)
       await expect(panels.nth(5).locator('.project-overview-amount.is-income')).toContainText('1,234,567.89')
       await expect(panels.nth(5).locator('.project-overview-amount.is-expense').first()).toContainText('480')
@@ -123,7 +162,8 @@ test('Project All six-panel preview stays aligned and preserves access to all re
         expect(adjusted.y >= 0 && adjusted.y + adjusted.height <= height! + 1).toBe(true)
         expect(await content.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
         const layout = await metrics()
-        expect(layout.clipped || layout.cardScroll || layout.internalScroll).toBe(false)
+        expect(layout.clippedList || layout.cardScroll).toBe(false)
+        expect(layout.listOverflow.every(delta => delta > 0)).toBe(true)
         if (height! >= 800) expect(await content.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1)
         else {
           const header = await dialog.locator('.project-header').boundingBox()
@@ -131,7 +171,14 @@ test('Project All six-panel preview stays aligned and preserves access to all re
           await content.focus()
           await page.keyboard.press('End')
           await expect.poll(() => content.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
-          await expect(panels.last().locator('.project-row').last()).toBeInViewport()
+          await expect(panels.last().locator('.project-overview-rows')).toBeInViewport()
+          const inner = panels.last().locator('.project-overview-rows')
+          const outerBefore = await content.evaluate(el => el.scrollTop)
+          await inner.focus()
+          await page.keyboard.press('End')
+          await expect.poll(() => inner.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
+          await expect(inner.locator('.project-row').last()).toBeInViewport()
+          expect(await content.evaluate(el => el.scrollTop)).toBe(outerBefore)
           expect(await dialog.locator('.project-header').boundingBox()).toEqual(header)
           expect(await tabs.boundingBox()).toEqual(tabBox)
           await content.evaluate(el => { el.scrollTop = 0 })
@@ -149,9 +196,10 @@ test('Project All six-panel preview stays aligned and preserves access to all re
   await trigger.click()
   await expect(dialog.getByRole('heading', { name: project.name, exact: true })).toBeVisible()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
-  await expect(panels.nth(0).locator('.project-row')).toHaveCount(3)
-  await expect(panels.nth(1).locator('.project-row')).toHaveCount(3)
+  await expect(panels.nth(0).locator('.project-row')).toHaveCount(5)
+  await expect(panels.nth(1).locator('.project-row')).toHaveCount(5)
   for (const i of [0,1]) expect(await panels.nth(i).locator('.project-row-title').first().evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
   await dialog.getByRole('button', { name: '关闭项目', exact: true }).click({ trial: true })
+  await verifyAllPanelScrolls()
   await page.screenshot({path:testInfo.outputPath('rich-dark-long.png'),animations:'disabled'})
 })

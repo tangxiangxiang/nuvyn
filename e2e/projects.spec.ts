@@ -833,7 +833,7 @@ test('Home project All resource lists scroll independently without truncating re
   test.setTimeout(75_000)
   const slug = randomUUID().slice(0, 8)
   const name = '内部滚动项目 ' + slug
-  const titles = Array.from({ length: 8 }, (_, index) => '项目白板 ' + index + ' ' + slug)
+  const titles = Array.from({ length: 10 }, (_, index) => '项目白板 ' + index + ' ' + slug)
   const boards: string[] = []
   let projectId = ''
   try {
@@ -867,15 +867,46 @@ test('Home project All resource lists scroll independently without truncating re
     await expect(list).toHaveCSS('overflow-y', 'auto')
     await expect.poll(() => list.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
 
-    const headingBefore = await heading.boundingBox()
-    await list.hover()
-    await page.mouse.wheel(0, 500)
-    await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
-    expect((await heading.boundingBox())?.y).toBeCloseTo(headingBefore!.y, 0)
+    const outer = dialog.locator('.project-scroll')
+    const verifyScroll = async () => {
+      await expect(rows).toHaveCount(titles.length)
+      await expect.poll(() => list.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0)
+      await list.hover()
+      const headingBefore = await heading.boundingBox()
+      const outerBefore = await outer.evaluate(el => el.scrollTop)
+      await page.mouse.wheel(0, 160)
+      await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+      await list.focus()
+      await page.keyboard.press('End')
+      await expect.poll(() => list.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
+      const listBox = (await list.boundingBox())!, lastBox = (await rows.last().boundingBox())!
+      expect(lastBox.y >= listBox.y - 1 && lastBox.y + lastBox.height <= listBox.y + listBox.height + 1).toBe(true)
+      await page.mouse.wheel(0, 600)
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+      expect(await heading.boundingBox()).toEqual(headingBefore)
+      expect(await outer.evaluate(el => el.scrollTop)).toBe(outerBefore)
+      await page.keyboard.press('Home')
+      await expect.poll(() => list.evaluate(el => el.scrollTop)).toBe(0)
+      await list.evaluate(el => el.blur())
+    }
+    await dialog.getByRole('button', { name: '关闭项目', exact: true }).click({ trial: true })
+    await verifyScroll()
+    await dialog.getByRole('button', { name: '关闭项目', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    if (await page.locator('html').getAttribute('data-theme') !== 'dark') await page.locator('.theme-toggle').click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await card.click()
+    await dialog.getByRole('button', { name: '关闭项目', exact: true }).click({ trial: true })
+    await verifyScroll()
 
-    await list.evaluate(el => { el.scrollTop = el.scrollHeight })
-    await expect(rows.last()).toBeInViewport()
-    expect(await dialog.locator('.project-scroll').evaluate(el => el.scrollTop)).toBe(0)
+    // At limited height the outer content really can scroll. Wheel at the
+    // bottom of the Board list must not chain into that outer scroll region.
+    await page.setViewportSize({ width: 1140, height: 600 })
+    await expect.poll(() => outer.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0)
+    await panel.scrollIntoViewIfNeeded()
+    await list.hover()
+    expect(await outer.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeGreaterThan(0)
+    await verifyScroll()
   } finally {
     if (projectId) await request.delete('/api/projects/' + projectId)
     for (const boardId of boards) await deleteBoardIfExists(request, boardId)
