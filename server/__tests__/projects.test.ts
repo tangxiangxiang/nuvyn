@@ -512,7 +512,7 @@ describe('Minimal Projects', () => {
     const privateRead = await call('GET', project + '/diary', undefined, capability)
     expect(privateRead.headers.get('cache-control')).toBe('no-store')
     expect((await privateRead.json()).references).toEqual(expect.arrayContaining([
-      { kind: 'event', id: event, title: 'Private event', updatedAt: expect.any(Number), date, emoji: '🎯' },
+      { kind: 'event', id: event, title: 'Private event', updatedAt: expect.any(Number), date, emoji: '🎯', eventSchedule: { date, upcoming: date >= new Date().toISOString().slice(0, 10), time: null } },
       { kind: 'todo', id: task, title: 'Private todo', completed: true, date, updatedAt: expect.any(Number) },
       { kind: 'todo-series', id: series, title: 'Private series', updatedAt: expect.any(Number) },
     ]))

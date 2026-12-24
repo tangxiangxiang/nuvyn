@@ -44,6 +44,8 @@ export type ProjectReference = ProjectReferenceKey & {
   completed?: boolean
   date?: string | null
   emoji?: string
+  /** Current occurrence presentation, returned only with an authorized Diary reference. */
+  eventSchedule?: { date: string; upcoming: boolean; time: string | null; ongoing?: true }
   updatedAt?: number
   thumbnailAssetId?: string | null
   transaction?: ProjectLedgerTransaction

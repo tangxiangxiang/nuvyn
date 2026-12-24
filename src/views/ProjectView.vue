@@ -21,11 +21,14 @@ import { authFetch } from '../lib/auth-session'
 import { boardAssetUrl } from '../features/board/api'
 import { ProjectApiError, projectsApi } from '../features/projects/api'
 import { todoStatusEmojiSource } from '../features/diary/deadlineReminderAssets'
+import { eventEmojiSource } from '../features/diary/eventEmoji'
 import LedgerRecentTransactionRow from '../components/ledger/LedgerRecentTransactionRow.vue'
 import { formatLedgerMoney, formatLedgerSignedMoney } from '../features/ledger/money'
 import { ledgerTransactionPresentationKind } from '../features/ledger/presentation'
 import ProjectResourcePicker from '../features/projects/ProjectResourcePicker.vue'
 import ProjectNoteTree from '../features/projects/ProjectNoteTree.vue'
+import { projectScheduleGroups, scheduleDate } from '../features/projects/projectSchedule'
+import { localToday } from '../../shared/diaryLife'
 
 // The route page remains the deep-link entry point. Home supplies an explicit
 // identity to render this same workspace inside its modal without navigation.
@@ -89,8 +92,34 @@ const groups = computed(() => groupOrder.map(kind => ({
     .sort((a, b) => Number(a.completed === true) - Number(b.completed === true)),
 })))
 const visibleGroups = computed(() => groups.value.filter(group =>
-  (group.category !== 'schedule' || unlocked.value) && group.category === category.value,
+  group.category !== 'schedule' && group.category === category.value,
 ))
+const scheduleToday = computed(() => {
+  // Re-evaluate when entering the tab or replacing the authorized snapshot.
+  void category.value
+  void diaryRows.value
+  return localToday()
+})
+const scheduleGroups = computed(() => {
+  if (!unlocked.value || category.value !== 'schedule') return []
+  const today = scheduleToday.value
+  return (['todo', 'event'] as const).map(kind => {
+    const group = groups.value.find(group => group.kind === kind)!
+    return {
+      kind, count: group.rows.length, label: kind === 'todo' ? 'projects.todo_heading' : 'projects.event',
+      sections: projectScheduleGroups(kind, group.rows, today),
+    }
+  })
+})
+function scheduleDateLabel(row: ProjectReference) {
+  const date = scheduleDate(row)
+  if (!date) return ''
+  if (row.eventSchedule?.ongoing) return t('projects.event_ongoing')
+  const today = scheduleToday.value
+  const day = date === today ? t('home.today') : date.slice(0, 4) === today.slice(0, 4)
+    ? date.slice(5).replace('-', '/') : date.replaceAll('-', '/')
+  return row.eventSchedule?.time ? day + ' · ' + row.eventSchedule.time : day
+}
 const counts = computed(() => ({
   note: publicRows.value.filter(row => row.kind === 'note').length,
   schedule: unlocked.value ? diaryRows.value.length : null,
@@ -563,6 +592,44 @@ function sourceLocation(row: ProjectReference) {
           <p v-else class="project-muted project-empty">{{ t(group.kind === 'todo' ? 'projects.todo_empty' : 'projects.no_content') }}</p>
         </section>
       </div>
+      <div v-else-if="category === 'schedule'" class="project-grid project-grid--schedule">
+        <section v-for="group in scheduleGroups" :key="group.kind" class="project-panel project-schedule-panel" :data-project-group="group.kind"
+          :aria-labelledby="`project-group-${group.kind}`">
+          <header class="project-panel-heading">
+            <h2 :id="`project-group-${group.kind}`">{{ t(group.label) }}</h2>
+            <span class="project-count">{{ group.count }}</span>
+            <NButton text class="project-action-end" :aria-label="t('projects.add_to', { section: t(group.label) })" @click="showPicker(group.kind)">
+              <NIcon :component="Plus" :size="21" aria-hidden="true" />
+            </NButton>
+          </header>
+          <div v-if="group.sections.length" class="project-schedule-list" tabindex="0" :aria-labelledby="`project-group-${group.kind}`">
+            <section v-for="section in group.sections" :key="section.label" class="project-schedule-section">
+              <h3>{{ t(section.label) }}</h3>
+              <ul class="project-rows">
+                <li v-for="row in section.rows" :key="key(row)" class="project-row">
+                  <button type="button" class="project-target project-row-source" :title="row.title"
+                    :aria-label="row.completed ? row.title + ' · ' + t('projects.completed') : row.title" @click="openDiary(row)">
+                    <img v-if="todoEmoji(row)" :src="todoEmoji(row)" alt="" width="20" height="20" class="project-row-emoji">
+                    <img v-else-if="eventEmojiSource(row.emoji ?? '')" :src="eventEmojiSource(row.emoji ?? '')" alt="" width="20" height="20" class="project-row-emoji">
+                    <span v-else-if="row.emoji" class="project-row-emoji" aria-hidden="true">{{ row.emoji }}</span>
+                    <NIcon v-else :component="rowIcon(row)" :size="20" aria-hidden="true" />
+                    <span class="project-row-title" :class="{ 'project-task-completed': row.completed }">{{ row.title }}</span>
+                    <time v-if="scheduleDate(row)" :datetime="scheduleDate(row) ?? undefined">{{ scheduleDateLabel(row) }}</time>
+                  </button>
+                  <NButton size="tiny" quaternary class="project-unlink" :disabled="busy" :aria-label="t('projects.unlink') + ': ' + row.title" @click="unlinkReference(row)">
+                    <NIcon :component="X" :size="15" aria-hidden="true" />
+                  </NButton>
+                </li>
+              </ul>
+            </section>
+          </div>
+          <p v-else class="project-muted project-empty">{{ t(group.kind === 'todo' ? 'projects.todo_empty' : 'projects.no_content') }}</p>
+        </section>
+        <section v-if="!unlocked" class="project-panel project-schedule-locked">
+          <header class="project-panel-heading"><h2>{{ t('projects.schedule') }}</h2></header>
+          <p class="project-muted project-empty">{{ t('projects.no_content') }}</p>
+        </section>
+      </div>
       <div v-else class="project-grid" :class="{ 'project-grid--notes': category === 'note' }">
         <div class="project-main">
           <section v-for="group in visibleGroups" :key="group.kind" class="project-panel" :class="{ 'project-note-panel': group.kind === 'note' }" :data-project-group="group.kind"
@@ -596,14 +663,6 @@ function sourceLocation(row: ProjectReference) {
                     <NIcon :component="ExternalLink" :size="17" aria-hidden="true" />
                   </span>
                 </RouterLink>
-                <button v-else-if="isPrivateProjectReference(row.kind)" type="button" class="project-target project-row-source" @click="openDiary(row)">
-                  <img v-if="todoEmoji(row)" :src="todoEmoji(row)" alt="" width="20" height="20" class="project-row-emoji">
-                  <span v-else-if="row.emoji" class="project-row-emoji" aria-hidden="true">{{ row.emoji }}</span>
-                  <NIcon v-else :component="rowIcon(row)" :size="20" aria-hidden="true" />
-                  <span v-if="row.completed" class="sr-only">{{ t('projects.completed') }}</span>
-                  <span class="project-row-title" :class="{ 'project-task-completed': row.completed }">{{ row.title }}</span>
-                  <time v-if="row.date" :datetime="row.date">{{ row.date.slice(5).replace('-', '/') }}</time>
-                </button>
                 <RouterLink v-else class="project-target project-row-source" :to="sourceLocation(row)" :title="row.kind === 'board' ? row.title : undefined">
                   <NIcon :component="rowIcon(row)" :size="20" aria-hidden="true" />
                   <span class="project-row-title">{{ row.title }}</span>
@@ -615,10 +674,6 @@ function sourceLocation(row: ProjectReference) {
               </li>
             </ul>
             <p v-else class="project-muted project-empty">{{ t('projects.no_content') }}</p>
-          </section>
-          <section v-if="category === 'schedule' && !unlocked" class="project-panel">
-            <header class="project-panel-heading"><h2>{{ t('projects.schedule') }}</h2></header>
-            <p class="project-muted project-empty">{{ t('projects.no_content') }}</p>
           </section>
 
         </div>
@@ -717,6 +772,21 @@ function sourceLocation(row: ProjectReference) {
 .project-page--dialog .project-grid--notes { display: flex; flex-direction: column; max-height: 100%; min-height: 0; }
 .project-grid--notes .project-main { display: flex; flex-direction: column; min-height: 0; }
 .project-note-panel { display: flex; flex-direction: column; min-height: 0; }
+.project-grid--schedule { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; min-height: 0; }
+.project-page--dialog .project-grid--schedule { max-height: 100%; grid-template-rows: minmax(0, 1fr); gap: 16px; }
+.project-schedule-locked { grid-column: 1 / -1; }
+.project-schedule-panel { display: flex; flex-direction: column; min-height: 0; max-height: 100%; }
+.project-schedule-panel .project-panel-heading { flex: none; margin-bottom: 9px; }
+.project-schedule-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain; }
+.project-schedule-list::-webkit-scrollbar { display: none; }
+.project-schedule-section + .project-schedule-section { margin-top: 14px; }
+.project-schedule-section h3 { margin: 7px 3px 4px; color: var(--text-muted); font-size: .8rem; font-weight: 550; }
+.project-schedule-panel .project-row-source { box-sizing: border-box; gap: 10px; min-height: 42px; border-radius: 6px; }
+.project-schedule-panel .project-row-source:hover { background: var(--bg-soft); color: var(--text-h); }
+.project-schedule-panel .project-row-title { flex: 1; min-width: 0; }
+@media (max-width: 680px) {
+  .project-page--dialog .project-grid--schedule, .project-grid--schedule { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; max-height: none; }
+}
 
 .project-main { display: grid; min-width: 0; gap: 14px; grid-auto-rows: max-content; }
 .project-panel { box-sizing: border-box; min-width: 0; border: 1px solid var(--border); background: var(--bg); border-radius: 12px; padding: 12px clamp(12px, 1.55vw, 22px) 14px; }

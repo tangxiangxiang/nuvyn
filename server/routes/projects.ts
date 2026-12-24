@@ -24,7 +24,7 @@ import { downloadProjectAttachment, linkProjectAttachment, readProjectAttachment
 import { createLedgerRepository, ledgerActivityCalendar, readLedgerTransactionSummaries } from '../ledger/repository.js'
 import { createLedgerProjections } from '../ledger/projections.js'
 import { parseTransactionQuery } from '../ledger/validation.js'
-import { civilDate } from '../../shared/diaryLife.js'
+import { civilDate, eventOccurrenceStart, lifePeriodSummary, nextOccurrence, occursOn } from '../../shared/diaryLife.js'
 import { diaryToday, resolveDiaryTimeZone, DIARY_TIME_ZONE_HEADER } from '../diaryDate.js'
 import { localDateRange } from '../ledger/time.js'
 import { withLedgerErrors } from '../ledger/routes/shared.js'
@@ -89,11 +89,25 @@ function readPublicTarget(db: Database, key: ProjectReferenceKey): ProjectRefere
     ? { ...key, title: row.title, updatedAt: row.updatedAt, notePath: row.path } : null
 }
 
-function readPrivateTarget(db: Database, owner: number, op: DiaryBodyOperation, key: ProjectReferenceKey): ProjectReference | null {
+function readPrivateTarget(db: Database, owner: number, op: DiaryBodyOperation, key: ProjectReferenceKey, today?: string): ProjectReference | null {
   op.assertCurrent()
   if (key.kind === 'event') {
     const record = diaryLifeStore(db, owner, op).getEvent(key.id)
-    return record ? { ...key, title: record.title, updatedAt: record.updatedAt, date: record.startDate, emoji: record.emoji } : null
+    if (!record) return null
+    const reference: ProjectReference = { ...key, title: record.title, updatedAt: record.updatedAt, date: record.startDate, emoji: record.emoji }
+    if (today) {
+      // Keep the original reference date and identity; only the dedicated
+      // Schedule tab needs the current recurring occurrence and its status.
+      const occurrence = occursOn(record, today) ? today : nextOccurrence(record, today)
+      const ongoing = lifePeriodSummary(record, today)?.status === 'active'
+      const date = ongoing ? record.startDate : occurrence ?? record.startDate
+      reference.eventSchedule = {
+        date, upcoming: ongoing || occurrence !== null,
+        time: !record.allDay && (!occurrence || eventOccurrenceStart(record, date) === date) ? record.startTime : null,
+        ...(ongoing ? { ongoing: true } as const : {}),
+      }
+    }
+    return reference
   }
   const tasks = diaryTaskStore(db, owner, op)
   if (key.kind === 'todo-series') {
@@ -428,9 +442,10 @@ routes.get('/:project', async c => {
 routes.get('/:project/diary', c => guardedPrivate(c, (db, owner, op) => {
   const id = c.req.param('project')
   if (!readProject(db, id)) return notFound(c)
+  const today = diaryToday(resolveDiaryTimeZone(c.req.header(DIARY_TIME_ZONE_HEADER)) ?? undefined)
   const references = linked(db, id, true).flatMap(key => {
     c.req.raw.signal.throwIfAborted()
-    const target = readPrivateTarget(db, owner, op, key)
+    const target = readPrivateTarget(db, owner, op, key, today)
     return target ? [target] : []
   })
   return c.json({ references })

@@ -60,6 +60,8 @@ const STRINGS: Strings = {
   'projects.attachment_search': { zh: '搜索已有附件', en: 'Search existing attachments' },
   'projects.todo': { zh: '待办', en: 'Todos' },
   'projects.event': { zh: '事件', en: 'Events' },
+  'projects.event_history': { zh: '历史事件', en: 'Past events' },
+  'projects.event_ongoing': { zh: '进行中', en: 'Ongoing' },
   'projects.completed': { zh: '已完成', en: 'Completed' },
   'projects.search': { zh: '搜索记录', en: 'Search records' },
   'projects.picker_open': { zh: '未完成', en: 'Incomplete' },
