@@ -57,6 +57,7 @@ const STRINGS: Strings = {
   'projects.attachments': { zh: '附件', en: 'Attachments' },
   'projects.add_attachment': { zh: '添加附件', en: 'Add attachment' },
   'projects.attachment-file': { zh: '附件', en: 'Attachments' },
+  'projects.attachment_type': { zh: '类型', en: 'Type' },
   'projects.attachment_unavailable': { zh: '原文件不可用', en: 'Original file unavailable' },
   'projects.attachment_search': { zh: '搜索已有附件', en: 'Search existing attachments' },
   'projects.todo': { zh: '待办', en: 'Todos' },

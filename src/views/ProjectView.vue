@@ -16,7 +16,7 @@ import { requestDiaryEventSearchOpen, requestDiaryTaskSearchOpen } from '../comp
 import { useToast } from '../composables/useToast'
 import { useConfirm, type CancellableConfirm } from '../composables/useConfirm'
 import { useI18n } from '../composables/useI18n'
-import { formatAttachmentBytes } from '../lib/attachmentFormat'
+import { attachmentFormatLabel, formatAttachmentBytes } from '../lib/attachmentFormat'
 import { authFetch } from '../lib/auth-session'
 import { boardAssetUrl } from '../features/board/api'
 import { ProjectApiError, projectsApi } from '../features/projects/api'
@@ -89,6 +89,7 @@ const tabPicker = computed(() => {
     case 'note': return { kind: 'note', label: 'projects.note' } as const
     case 'finance': return { kind: 'ledger', label: 'projects.finance' } as const
     case 'board': return { kind: 'board', label: 'projects.board' } as const
+    case 'attachments': return { kind: 'attachment-file', label: 'projects.attachments' } as const
     default: return null
   }
 })
@@ -100,9 +101,8 @@ const groups = computed(() => groupOrder.map(kind => ({
   rows: rows.value.filter(row => (kind === 'attachment-file' ? isProjectAttachmentKind(row.kind) : row.kind === kind) || (kind === 'todo' && row.kind === 'todo-series'))
     .sort((a, b) => Number(a.completed === true) - Number(b.completed === true)),
 })))
-const visibleGroups = computed(() => groups.value.filter(group =>
-  group.category !== 'schedule' && group.category !== 'finance' && group.category !== 'board' && group.category === category.value,
-))
+const noteRows = computed(() => publicRows.value.filter(row => row.kind === 'note'))
+const attachmentRows = computed(() => publicRows.value.filter(row => isProjectAttachmentKind(row.kind) && row.attachment))
 const scheduleToday = computed(() => {
   // Re-evaluate when entering the tab or replacing the authorized snapshot.
   void category.value
@@ -676,41 +676,48 @@ function sourceLocation(row: ProjectReference) {
         </ul>
         <p v-else class="project-panel project-muted project-empty">{{ t('projects.no_content') }}</p>
       </section>
-      <div v-else class="project-grid" :class="{ 'project-grid--notes': category === 'note' }">
-        <div class="project-main">
-          <section v-for="group in visibleGroups" :key="group.kind" class="project-panel" :class="{ 'project-note-panel': group.kind === 'note' }" :data-project-group="group.kind"
-            :aria-labelledby="group.kind === 'note' ? undefined : `project-group-${group.kind}`" :aria-label="group.kind === 'note' ? t('projects.note') : undefined">
-            <header v-if="group.kind !== 'note'" class="project-panel-heading">
-              <h2 :id="`project-group-${group.kind}`">{{ t(`projects.${group.label}`) }}</h2>
-              <span v-if="group.rows.length" class="project-count">{{ group.kind === 'attachment-file' ? counts.attachments : group.rows.length }}</span>
-              <NButton text class="project-action-end" :aria-label="t('projects.add_to', { section: t(group.kind === 'ledger' ? 'projects.finance' : `projects.${group.label}`) })"
-                @click="showPicker(group.kind)">
-                <NIcon :component="Plus" :size="21" aria-hidden="true" />
-              </NButton>
-            </header>
-            <ProjectNoteTree v-if="group.kind === 'note' && group.rows.length" :references="group.rows" :busy="busy" @unlink="unlinkReference" />
-            <ul v-else-if="group.rows.length" class="project-rows">
-              <li v-for="row in group.rows" :key="key(row)" class="project-row">
-                <button v-if="row.attachment" type="button" class="project-target project-row-source" :title="row.title" :aria-label="row.title" :disabled="!row.attachment.available" @click="openAttachment(row)">
+      <section v-else-if="category === 'attachments'" class="project-attachment-region" data-project-group="attachment-file" :aria-label="t('projects.attachments')">
+        <div v-if="attachmentRows.length" class="project-attachment-table">
+          <div class="project-attachment-heading">
+            <div class="project-attachment-columns">
+              <span>{{ t('attachments.detail.name') }}</span>
+              <span>{{ t('projects.attachment_type') }}</span>
+              <span class="project-attachment-size">{{ t('attachments.detail.size') }}</span>
+            </div>
+            <span class="project-attachment-action-space" aria-hidden="true"></span>
+          </div>
+          <ul class="project-attachment-list project-rows" tabindex="0" :aria-label="t('attachments.list_label')">
+            <li v-for="row in attachmentRows" :key="key(row)" class="project-row project-attachment-row">
+              <button type="button" class="project-target project-attachment-columns project-attachment-source"
+                :title="row.title" :aria-label="row.title" :aria-describedby="'project-file-type-' + key(row) + ' project-file-size-' + key(row)"
+                :disabled="!row.attachment?.available" @click="openAttachment(row)">
+                <span class="project-attachment-name">
                   <NIcon :component="Paperclip" :size="20" aria-hidden="true" />
                   <span class="project-row-title">{{ row.title }}</span>
-                  <span class="project-attachment-meta">{{ row.attachment.available ? formatAttachmentBytes(row.attachment.byteSize) : t('projects.attachment_unavailable') }}</span>
-                </button>
-                <RouterLink v-else class="project-target project-row-source" :to="sourceLocation(row)">
-                  <NIcon :component="rowIcon(row)" :size="20" aria-hidden="true" />
-                  <span class="project-row-title">{{ row.title }}</span>
-                </RouterLink>
-                <NButton size="tiny" quaternary class="project-unlink" :disabled="busy"
-                  :aria-label="`${t('projects.unlink')}: ${row.title}`" @click="unlinkReference(row)">
-                  <NIcon :component="X" :size="15" aria-hidden="true" />
-                </NButton>
-              </li>
-            </ul>
+                </span>
+                <span :id="'project-file-type-' + key(row)" class="project-attachment-type">
+                  {{ attachmentFormatLabel({ displayName: row.attachment?.name, mimeType: row.attachment?.mimeType }) ?? t('attachments.type.file') }}
+                </span>
+                <span :id="'project-file-size-' + key(row)" class="project-attachment-size" :title="row.attachment?.available ? undefined : t('projects.attachment_unavailable')">
+                  {{ row.attachment?.available ? formatAttachmentBytes(row.attachment.byteSize) : t('projects.attachment_unavailable') }}
+                </span>
+              </button>
+              <NButton size="tiny" quaternary class="project-unlink" :disabled="busy"
+                :aria-label="t('projects.unlink') + ': ' + row.title" @click="unlinkReference(row)">
+                <NIcon :component="X" :size="15" aria-hidden="true" />
+              </NButton>
+            </li>
+          </ul>
+        </div>
+        <p v-else class="project-panel project-muted project-empty">{{ t('projects.no_content') }}</p>
+      </section>
+      <div v-else-if="category === 'note'" class="project-grid project-grid--notes">
+        <div class="project-main">
+          <section class="project-panel project-note-panel" data-project-group="note" :aria-label="t('projects.note')">
+            <ProjectNoteTree v-if="noteRows.length" :references="noteRows" :busy="busy" @unlink="unlinkReference" />
             <p v-else class="project-muted project-empty">{{ t('projects.no_content') }}</p>
           </section>
-
         </div>
-
       </div>
       </div>
       <footer v-if="!embedded" class="project-footer">
@@ -869,6 +876,38 @@ function sourceLocation(row: ProjectReference) {
 .project-board-card:hover .project-unlink, .project-board-card:focus-within .project-unlink { opacity: 1; }
 @media (max-width: 1050px) { .project-boards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 680px) { .project-boards { grid-template-columns: minmax(0, 1fr); } }
+
+.project-attachment-region { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.project-page--dialog .project-attachment-region { max-height: 100%; }
+.project-attachment-table {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--border);
+  border-radius: 12px; background: var(--bg); overflow: hidden;
+}
+.project-attachment-heading, .project-attachment-row { display: flex; align-items: stretch; padding: 0 13px; gap: 8px; }
+.project-attachment-heading {
+  flex: none; min-height: 34px; background: var(--bg-soft); border-bottom: 1px solid var(--border);
+  color: var(--text-muted); font-size: .82rem;
+}
+.project-attachment-columns {
+  display: grid; grid-template-columns: minmax(0, 1fr) clamp(56px, 10%, 105px) clamp(108px, 18%, 160px);
+  flex: 1; min-width: 0; align-items: center; gap: 12px;
+}
+.project-attachment-action-space { flex: 0 0 24px; }
+.project-attachment-list { flex: 1 1 auto; min-height: 0; padding-block-end: 2px; overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain; outline-offset: -1px; }
+.project-attachment-list::-webkit-scrollbar { display: none; }
+.project-attachment-source { min-height: 46px; padding: 5px 0; width: 100%; font-size: .95rem; outline-offset: -1px; }
+.project-attachment-name { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.project-attachment-name .n-icon { width: 20px; flex: none; color: var(--text-muted); }
+.project-attachment-type, .project-attachment-size { color: var(--text-muted); font-size: .82rem; font-variant-numeric: tabular-nums; }
+.project-attachment-size { text-align: end; overflow-wrap: anywhere; }
+.project-attachment-row .project-unlink { flex: 0 0 24px; }
+.project-attachment-row:hover, .project-attachment-row:focus-within { background: var(--bg-soft); }
+.project-attachment-source:disabled { cursor: default; color: var(--text-muted); }
+@media (max-width: 680px) {
+  .project-attachment-heading, .project-attachment-row { padding-inline: 8px; gap: 4px; }
+  .project-attachment-columns { grid-template-columns: minmax(0, 1fr) 44px minmax(76px, 20%); gap: 6px; }
+  .project-attachment-name { gap: 6px; }
+}
 /* The All grid reserves a stable three-row layout. Each panel keeps its heading fixed
    and scrolls its own resource list; the outer content region handles short viewports. */
 .project-grid--all {
