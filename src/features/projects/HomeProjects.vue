@@ -294,7 +294,7 @@ onBeforeUnmount(() => {
   </NModal>
   <ProjectDetail v-if="createOpen" create-only @created="onCreated" @close="createOpen = false" />
   <NModal :show="detailOpen" preset="card" class="home-project-modal" :aria-label="t('projects.detail')"
-    :style="{ width: 'min(1100px, calc(100vw - 32px))', maxHeight: '85dvh' }"
+    :style="{ width: 'min(1240px, calc(100vw - 48px))', height: 'min(760px, 85dvh)' }"
     :content-style="{ padding: '0', display: 'flex', flexDirection: 'column', minHeight: '0' }"
     :bordered="false" :closable="false" @update:show="requestClose" @after-leave="finishClose">
     <ProjectDetail v-if="activeProject" ref="detail" :key="activeProject.id" :project-id="activeProject.id"

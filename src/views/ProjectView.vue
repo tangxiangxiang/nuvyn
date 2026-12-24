@@ -22,6 +22,8 @@ import { boardAssetUrl } from '../features/board/api'
 import { ProjectApiError, projectsApi } from '../features/projects/api'
 import { todoStatusEmojiSource } from '../features/diary/deadlineReminderAssets'
 import LedgerRecentTransactionRow from '../components/ledger/LedgerRecentTransactionRow.vue'
+import { formatLedgerMoney, formatLedgerSignedMoney } from '../features/ledger/money'
+import { ledgerTransactionPresentationKind } from '../features/ledger/presentation'
 import ProjectResourcePicker from '../features/projects/ProjectResourcePicker.vue'
 
 // The route page remains the deep-link entry point. Home supplies an explicit
@@ -86,7 +88,7 @@ const groups = computed(() => groupOrder.map(kind => ({
     .sort((a, b) => Number(a.completed === true) - Number(b.completed === true)),
 })))
 const visibleGroups = computed(() => groups.value.filter(group =>
-  (group.category !== 'schedule' || unlocked.value) && (category.value === 'all' ? group.category !== 'finance' && (group.category !== 'attachments' || group.rows.length > 0) : group.category === category.value),
+  (group.category !== 'schedule' || unlocked.value) && group.category === category.value,
 ))
 const counts = computed(() => ({
   note: publicRows.value.filter(row => row.kind === 'note').length,
@@ -95,13 +97,35 @@ const counts = computed(() => ({
   board: publicRows.value.filter(row => row.kind === 'board').length,
   attachments: publicRows.value.filter(row => row.attachment?.available).length,
 }))
-const financeRows = computed(() => publicRows.value.filter(row => row.kind === 'ledger' && row.transaction))
-const ledgerLocale = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
-const recent = computed(() => rows.value.filter(row => row.updatedAt !== undefined && (!row.attachment || row.attachment.available))
-  .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || key(a).localeCompare(key(b))).slice(0, 5))
-const recentDateFormat = computed(() => new Intl.DateTimeFormat(locale.value === 'zh' ? 'zh-CN' : 'en', {
-  month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
+const overviewOrder = ['todo', 'attachment-file', 'note', 'board', 'event', 'ledger'] as const
+const overviewGroups = computed(() => overviewOrder.map(kind => {
+  const group = groups.value.find(group => group.kind === kind)!
+  const ordered = [...group.rows].sort((a, b) => {
+    const byUpdate = (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+    const tie = key(a).localeCompare(key(b))
+    if (kind === 'todo') return (a.date ?? '9999-99-99').localeCompare(b.date ?? '9999-99-99') || byUpdate || tie
+    if (kind === 'event') return (b.date ?? '').localeCompare(a.date ?? '') || byUpdate || tie
+    if (kind === 'ledger') return (b.transaction?.at ?? 0) - (a.transaction?.at ?? 0) || byUpdate || tie
+    if (kind === 'attachment-file') return Number(!!b.attachment?.available) - Number(!!a.attachment?.available) || byUpdate || tie
+    return byUpdate || tie
+  })
+  return { ...group, locked: group.category === 'schedule' && !unlocked.value,
+    count: kind === 'attachment-file' ? counts.value.attachments : group.rows.length, preview: ordered.slice(0, 3) }
 }))
+const ledgerLocale = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
+const projectDayFormat = computed(() => new Intl.DateTimeFormat(ledgerLocale.value, { month: '2-digit', day: '2-digit' }))
+const projectTimeFormat = computed(() => new Intl.DateTimeFormat(ledgerLocale.value, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }))
+function updateLabel(at: number) {
+  const date = new Date(at)
+  const now = new Date()
+  const label = date.toDateString() === now.toDateString() ? t('home.today') : projectDayFormat.value.format(date)
+  return label + ' ' + projectTimeFormat.value.format(date)
+}
+function ledgerRowAmount(transaction: NonNullable<ProjectReference['transaction']>) {
+  return transaction.type === 'income' || transaction.type === 'expense'
+    ? formatLedgerSignedMoney(transaction.amountMinor, transaction.currency, ledgerLocale.value)
+    : formatLedgerMoney(transaction.amountMinor, transaction.currency, ledgerLocale.value)
+}
 const preview = ref<{ title: string; url: string } | null>(null)
 let previewRequest: AbortController | undefined
 function closePreview() {
@@ -147,8 +171,8 @@ function rowIcon(row: ProjectReference) {
 function todoEmoji(row: ProjectReference): string | undefined {
   return row.kind === 'todo' || row.kind === 'todo-series' ? todoStatusEmojiSource(row.completed === true) : undefined
 }
-function recentIsButton(row: ProjectReference) { return !!row.attachment || isPrivateProjectReference(row.kind) }
-function openRecent(row: ProjectReference) {
+function overviewIsButton(row: ProjectReference) { return !!row.attachment || isPrivateProjectReference(row.kind) }
+function openOverviewRow(row: ProjectReference) {
   if (row.attachment) void openAttachment(row)
   else if (isPrivateProjectReference(row.kind)) void openDiary(row)
 }
@@ -373,6 +397,14 @@ function showPicker(choice: ProjectPickerKind = 'note') {
   pickerKind.value = choice
   picker.value = true
 }
+async function showOverviewPicker(choice: ProjectPickerKind) {
+  const identity = id.value
+  if (isPrivateProjectReference(choice) && !unlocked.value) {
+    if (!await diary?.requestAccess() || disposed || id.value !== identity || !unlocked.value) return
+  }
+  if (!disposed && id.value === identity) showPicker(choice)
+}
+
 
 async function openDiary(row: ProjectReference) {
   if (!unlocked.value) return
@@ -482,7 +514,44 @@ function sourceLocation(row: ProjectReference) {
       </nav>
 
       <div class="project-scroll" :tabindex="embedded ? 0 : undefined" :aria-label="embedded ? t('projects.detail') : undefined">
-      <div class="project-grid" :class="{ 'project-grid--all': category === 'all' }">
+      <div v-if="category === 'all'" class="project-grid project-grid--all">
+        <section v-for="group in overviewGroups" :key="group.kind" class="project-panel" :data-project-group="group.kind"
+          :aria-labelledby="`project-group-${group.kind}`">
+          <header class="project-panel-heading">
+            <h2 :id="`project-group-${group.kind}`">{{ t(`projects.${group.label}`) }}</h2>
+            <span v-if="!group.locked" class="project-count">{{ group.count }}</span>
+            <NButton text class="project-action-end" :aria-label="t('projects.add_to', { section: t(group.kind === 'ledger' ? 'projects.finance' : `projects.${group.label}`) })"
+              @click="showOverviewPicker(group.kind)">
+              <NIcon :component="Plus" :size="21" aria-hidden="true" />
+            </NButton>
+          </header>
+          <ul v-if="!group.locked && group.preview.length" class="project-rows project-overview-rows">
+            <li v-for="row in group.preview" :key="key(row)" class="project-row">
+              <component :is="overviewIsButton(row) ? 'button' : RouterLink" class="project-target project-row-source"
+                v-bind="overviewIsButton(row) ? { type: 'button', disabled: row.attachment?.available === false } : { to: sourceLocation(row) }"
+                :title="row.title" :aria-label="row.completed ? row.title + ' · ' + t('projects.completed') : row.title" @click="openOverviewRow(row)">
+                <span class="project-overview-icon" :data-module="group.kind">
+                  <img v-if="todoEmoji(row)" :src="todoEmoji(row)" alt="" width="20" height="20" class="project-row-emoji" />
+                  <span v-else-if="row.emoji" class="project-row-emoji" aria-hidden="true">{{ row.emoji }}</span>
+                  <NIcon v-else :component="rowIcon(row)" :size="20" aria-hidden="true" />
+                </span>
+                <span v-if="row.completed" class="sr-only">{{ t('projects.completed') }}</span>
+                <span class="project-row-title" :class="{ 'project-task-completed': row.completed }">{{ row.title }}</span>
+                <span v-if="row.transaction" class="project-overview-amount" :class="`is-${ledgerTransactionPresentationKind(row.transaction)}`">{{ ledgerRowAmount(row.transaction) }}</span>
+                <span v-else-if="row.attachment" class="project-attachment-meta">{{ row.attachment.available ? formatAttachmentBytes(row.attachment.byteSize) : t('projects.attachment_unavailable') }}</span>
+                <time v-else-if="row.date" :datetime="row.date">{{ row.date.slice(5).replace('-', '/') }}</time>
+                <time v-else-if="row.updatedAt !== undefined" :datetime="new Date(row.updatedAt).toISOString()">{{ updateLabel(row.updatedAt) }}</time>
+              </component>
+              <NButton size="tiny" quaternary class="project-unlink" :disabled="busy" :aria-label="t('projects.unlink') + ': ' + row.title" @click="unlinkReference(row)">
+                <NIcon :component="X" :size="15" aria-hidden="true" />
+              </NButton>
+            </li>
+          </ul>
+          <p v-else-if="group.locked" class="project-muted project-empty">{{ t('projects.diary_locked') }}</p>
+          <p v-else class="project-muted project-empty">{{ t(group.kind === 'todo' ? 'projects.todo_empty' : 'projects.no_content') }}</p>
+        </section>
+      </div>
+      <div v-else class="project-grid">
         <div class="project-main">
           <section v-for="group in visibleGroups" :key="group.kind" class="project-panel" :data-project-group="group.kind"
             :aria-labelledby="`project-group-${group.kind}`">
@@ -541,50 +610,6 @@ function sourceLocation(row: ProjectReference) {
 
         </div>
 
-        <aside v-if="category === 'all'" class="project-side">
-          <section class="project-panel" aria-labelledby="project-overview">
-            <header class="project-panel-heading"><h2 id="project-overview">{{ t('projects.overview') }}</h2></header>
-            <dl class="project-overview">
-              <div v-for="tab in modules" :key="tab.id">
-                <dt><NIcon :component="tab.icon" :size="21" aria-hidden="true" /><span>{{ t(`projects.${tab.label}`) }}</span></dt>
-                <dd>{{ counts[tab.id] ?? '—' }}</dd>
-              </div>
-            </dl>
-          </section>
-          <section class="project-panel" aria-labelledby="project-finances">
-            <header class="project-panel-heading">
-              <h2 id="project-finances">{{ t('projects.linked_finance') }}</h2>
-              <span v-if="financeRows.length" class="project-count">{{ financeRows.length }}</span>
-              <NButton text class="project-action-end" :aria-label="t('projects.add_to', { section: t('projects.finance') })" @click="showPicker('ledger')">
-                <NIcon :component="Plus" :size="21" aria-hidden="true" />
-              </NButton>
-            </header>
-            <ul v-if="financeRows.length" class="project-rows">
-              <li v-for="row in financeRows.slice(0, 5)" :key="key(row)" class="project-row">
-                <LedgerRecentTransactionRow v-if="row.transaction" class="project-ledger-row" :transaction="row.transaction"
-                  :locale="ledgerLocale" @activate="router.push(sourceLocation(row))" />
-              </li>
-            </ul>
-            <p v-else class="project-muted project-empty">{{ t('projects.no_content') }}</p>
-            <NButton v-if="financeRows.length > 5" text size="small" @click="category = 'finance'">{{ t('projects.more') }}</NButton>
-          </section>
-          <section class="project-panel" aria-labelledby="project-recent">
-            <header class="project-panel-heading"><h2 id="project-recent">{{ t('projects.recent') }}</h2></header>
-            <ul v-if="recent.length" class="project-rows">
-              <li v-for="row in recent" :key="key(row)" class="project-row">
-                <component :is="recentIsButton(row) ? 'button' : RouterLink" class="project-target project-row-source"
-                  v-bind="recentIsButton(row) ? { type: 'button' } : { to: sourceLocation(row) }"
-                  @click="openRecent(row)">
-                  <img v-if="todoEmoji(row)" :src="todoEmoji(row)" alt="" width="20" height="20" class="project-row-emoji">
-                  <NIcon v-else :component="rowIcon(row)" :size="19" aria-hidden="true" />
-                  <span class="project-row-title">{{ row.title }}</span>
-                  <time v-if="row.updatedAt !== undefined" :datetime="new Date(row.updatedAt).toISOString()">{{ recentDateFormat.format(row.updatedAt) }}</time>
-                </component>
-              </li>
-            </ul>
-            <p v-else class="project-muted project-empty">{{ t('projects.no_content') }}</p>
-          </section>
-        </aside>
       </div>
       </div>
       <footer v-if="!embedded" class="project-footer">
@@ -626,12 +651,12 @@ function sourceLocation(row: ProjectReference) {
 .project-page { max-width: 1540px; margin-inline: auto; padding: 20px clamp(24px, 5.25vw, 84px) 30px; }
 .project-page--dialog {
   box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 auto;
-  min-height: 0; min-width: 0; width: 100%; max-height: 85dvh; padding: 16px 20px;
+  min-height: 0; min-width: 0; width: 100%; max-height: min(47.5rem, 85dvh); padding: 20px 24px;
 }
-.project-page--dialog .project-header { flex: none; margin: 0 0 10px; gap: 12px; }
+.project-page--dialog .project-header { flex: none; margin: 0 0 12px; gap: 14px; }
 .project-page--dialog .project-title { flex: 1; }
-.project-page--dialog .project-title h1 { font-size: 1.4rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-page--dialog .project-emblem { width: 44px; height: 44px; }
+.project-page--dialog .project-title h1 { font-size: 1.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-page--dialog .project-emblem { width: 48px; height: 48px; }
 .project-page--dialog .project-description {
   font-size: .86rem; margin-top: 3px; display: -webkit-box; -webkit-box-orient: vertical;
   -webkit-line-clamp: 2; overflow: hidden;
@@ -640,13 +665,13 @@ function sourceLocation(row: ProjectReference) {
 .project-page--dialog .project-tabs { flex: none; margin-bottom: 12px; }
 .project-page--dialog .project-tabs button { flex: 1 1 0; padding: 10px 5px; gap: 5px; }
 .project-page--dialog .project-scroll {
-  min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
 }
 .project-page--dialog .project-scroll::-webkit-scrollbar { display: none; }
 .project-page--dialog .project-grid { gap: 12px; }
 .project-page--dialog .project-panel { padding: 10px 14px 12px; }
 .project-page--dialog .project-panel-heading h2 { font-size: 1.03rem; }
-.project-page--dialog .project-main, .project-page--dialog .project-side { gap: 10px; }
+.project-page--dialog .project-main { gap: 10px; }
 .project-loading-tools { display: flex; justify-content: flex-end; }
 @media (max-width: 850px) {
   .project-page--dialog { padding-inline: 12px; }
@@ -674,16 +699,11 @@ function sourceLocation(row: ProjectReference) {
 .project-tabs button:hover { color: var(--text-h); }
 .project-tabs button[aria-pressed='true'] { color: var(--text-h); font-weight: 700; border-bottom-color: currentColor; }
 .project-grid { display: grid; gap: 16px; align-items: stretch; }
-.project-grid--all { grid-template-columns: minmax(0, 64fr) minmax(0, 36fr); }
-.project-main, .project-side { display: grid; min-width: 0; gap: 14px; grid-auto-rows: max-content; }
-
-.project-grid--all .project-main { display: flex; flex-direction: column; }
-.project-grid--all .project-main > :last-child { flex: 1; }
-.project-side { grid-template-rows: auto auto 1fr; }
+.project-main { display: grid; min-width: 0; gap: 14px; grid-auto-rows: max-content; }
 .project-panel { box-sizing: border-box; min-width: 0; border: 1px solid var(--border); background: var(--bg); border-radius: 12px; padding: 12px clamp(12px, 1.55vw, 22px) 14px; }
 .project-panel-heading { display: flex; align-items: center; gap: 11px; min-height: 29px; margin-bottom: 4px; }
 .project-panel-heading h2 { color: var(--text-h); font-size: 1.17rem; margin: 0; line-height: 1.3; }
-.project-count, .project-row time, .project-overview dd { font-variant-numeric: tabular-nums; }
+.project-count, .project-row time { font-variant-numeric: tabular-nums; }
 .project-count, .project-muted, .project-row time { color: var(--text-muted); }
 .project-action-end { margin-inline-start: auto; min-width: 26px; min-height: 26px; }
 .project-empty { font-size: .88rem; margin: 9px 0 2px; }
@@ -711,17 +731,49 @@ function sourceLocation(row: ProjectReference) {
 .project-board-caption { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border); min-height: 36px; padding-inline: 10px; }
 .project-board-caption .n-icon { flex: none; }
 .project-boards .project-unlink { position: absolute; top: 4px; right: 4px; background: var(--bg); }
-.project-overview { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 12px 0 0; }
-.project-overview div { display: grid; grid-template-rows: 24px auto auto; justify-items: center; align-items: center; min-width: 0; row-gap: 3px; text-align: center; }
-.project-overview div + div { border-inline-start: 1px solid var(--border); }
-.project-overview dt { display: contents; color: var(--text-muted); font-size: .78rem; }
-.project-overview dt span { grid-row: 3; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-overview dt .n-icon { grid-row: 1; color: var(--text-h); }
-.project-overview dd { grid-row: 2; max-width: 100%; overflow: hidden; text-overflow: ellipsis; margin: 0; color: var(--text-h); font-weight: 700; font-size: 1.1rem; }
+/* The preview grid reserves enough space for three complete, consistent rows.
+   On short viewports the outer content region scrolls, never individual cards. */
+.project-grid--all {
+  --project-preview-row: clamp(34px, 4.3dvh, 40px);
+  --project-preview-min: calc(3 * var(--project-preview-row) + 54px);
+  --project-preview-gap: 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(3, minmax(var(--project-preview-min), 1fr));
+  gap: 16px;
+  min-width: 0;
+  min-height: 0;
+}
+.project-page--dialog .project-grid--all { height: 100%; min-height: calc(3 * var(--project-preview-min) + 2 * var(--project-preview-gap)); gap: var(--project-preview-gap); }
+.project-grid--all .project-panel { display: flex; flex-direction: column; min-height: 0; padding: 10px 16px; }
+.project-grid--all .project-panel-heading { flex: none; gap: 8px; margin: 0 0 5px; min-height: 26px; }
+.project-grid--all .project-panel-heading h2 { font-size: 1.05rem; font-weight: 650; }
+.project-grid--all .project-count { font-size: .9rem; }
+.project-overview-rows { min-width: 0; }
+.project-grid--all .project-row { box-sizing: border-box; min-height: var(--project-preview-row); border-color: color-mix(in srgb, var(--border) 65%, transparent); }
+.project-grid--all .project-row:last-child { border-bottom: 1px solid transparent; }
+.project-grid--all .project-row-source { box-sizing: border-box; min-height: calc(var(--project-preview-row) - 1px); padding: 2px 3px; gap: 10px; border-radius: 6px; font-size: .92rem; }
+.project-grid--all .project-row-source:hover { background: var(--bg-soft); color: var(--text-h); }
+.project-grid--all .project-row-title { flex: 1; min-width: 0; color: var(--text-h); font-weight: 500; }
+.project-grid--all .project-task-completed { color: var(--text-muted); }
+.project-grid--all .project-row time, .project-grid--all .project-attachment-meta, .project-overview-amount { margin-inline-start: auto; flex: none; font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; font-size: .84rem; }
+.project-overview-icon { flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; color: var(--resource-tone, var(--text-muted)); background: color-mix(in srgb, var(--resource-tone, var(--text-muted)) 9%, var(--bg)); }
+.project-overview-icon[data-module='note'] { --resource-tone: light-dark(#355b9c, #92b4eb); }
+.project-overview-icon[data-module='event'] { --resource-tone: light-dark(#b64358, #e297a4); }
+.project-overview-icon[data-module='ledger'] { --resource-tone: light-dark(#6856ab, #b4a6e8); }
+.project-overview-icon[data-module='board'] { --resource-tone: light-dark(#287f70, #83cabc); }
+.project-overview-icon[data-module='todo'] { --resource-tone: light-dark(#a76b32, #ddb185); }
+.project-overview-amount { color: var(--text-h); font-weight: 600; }
+.project-overview-amount.is-income { color: var(--ledger-income); }
+.project-overview-amount.is-expense { color: var(--ledger-expense); }
+.project-overview-amount.is-repayment { color: var(--ledger-repayment); }
+.project-grid--all .project-row-source:disabled { cursor: default; opacity: .7; }
+.project-grid--all .project-empty { margin: 4px 0 2px; font-size: .86rem; }
+@media (max-width: 680px) {
+  .project-grid--all, .project-page--dialog .project-grid--all { height: auto; grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-rows: minmax(var(--project-preview-min), auto); }
+}
 .project-footer { margin-top: 10px; display: flex; justify-content: end; gap: 5px; }
 .project-list li { border-top: 1px solid var(--border); padding: 10px 0; }
 @media (max-width: 850px) {
-  .project-grid--all { grid-template-columns: minmax(0, 61fr) minmax(0, 39fr); gap: 10px; }
   .project-panel { padding-inline: 10px; }
   .project-row-source { gap: 6px; }
 }
