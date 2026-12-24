@@ -829,6 +829,59 @@ test('Home project compact board overview defers thumbnails to Board tab', async
   }
 })
 
+test('Home project All resource lists scroll independently without truncating records', async ({ page, request }) => {
+  test.setTimeout(75_000)
+  const slug = randomUUID().slice(0, 8)
+  const name = '内部滚动项目 ' + slug
+  const titles = Array.from({ length: 8 }, (_, index) => '项目白板 ' + index + ' ' + slug)
+  const boards: string[] = []
+  let projectId = ''
+  try {
+    const projectResponse = await request.post('/api/projects', { data: { name, pinned: true } })
+    expect(projectResponse.status()).toBe(201)
+    projectId = (await projectResponse.json()).project.id
+
+    for (const title of titles) {
+      const boardResponse = await request.post('/api/board', { data: { title, folderId: null } })
+      expect(boardResponse.status()).toBe(201)
+      const boardId = (await boardResponse.json()).metadata.id
+      boards.push(boardId)
+      expect((await request.put('/api/projects/' + projectId + '/references/board/' + boardId)).status()).toBe(204)
+    }
+
+    await page.goto('/')
+    const card = page.getByRole('link', { name, exact: true })
+    await expect(card).toBeVisible()
+    await card.click()
+
+    const dialog = page.getByRole('dialog', { name: '项目详情', exact: true })
+    await expect(dialog.getByRole('heading', { name, exact: true })).toBeVisible()
+    const tabs = dialog.getByRole('navigation', { name: '项目分类' })
+    await expect(tabs.getByRole('button', { name: '全部', exact: true })).toHaveAttribute('aria-pressed', 'true')
+
+    const panel = dialog.getByRole('region', { name: '白板', exact: true })
+    const heading = panel.locator('.project-panel-heading')
+    const list = panel.locator('.project-overview-rows')
+    const rows = list.locator('.project-row')
+    await expect(rows).toHaveCount(titles.length)
+    await expect(list).toHaveCSS('overflow-y', 'auto')
+    await expect.poll(() => list.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
+
+    const headingBefore = await heading.boundingBox()
+    await list.hover()
+    await page.mouse.wheel(0, 500)
+    await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+    expect((await heading.boundingBox())?.y).toBeCloseTo(headingBefore!.y, 0)
+
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight })
+    await expect(rows.last()).toBeInViewport()
+    expect(await dialog.locator('.project-scroll').evaluate(el => el.scrollTop)).toBe(0)
+  } finally {
+    if (projectId) await request.delete('/api/projects/' + projectId)
+    for (const boardId of boards) await deleteBoardIfExists(request, boardId)
+  }
+})
+
 test('Home project dialog preserves Home and scrolls independently', async ({page,request},testInfo) => {
   test.setTimeout(90_000)
   const slug = randomUUID().slice(0,8)

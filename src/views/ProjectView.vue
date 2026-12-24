@@ -110,7 +110,7 @@ const overviewGroups = computed(() => overviewOrder.map(kind => {
     return byUpdate || tie
   })
   return { ...group, locked: group.category === 'schedule' && !unlocked.value,
-    count: kind === 'attachment-file' ? counts.value.attachments : group.rows.length, preview: ordered.slice(0, 3) }
+    count: kind === 'attachment-file' ? counts.value.attachments : group.rows.length, items: ordered }
 }))
 const ledgerLocale = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
 const projectDayFormat = computed(() => new Intl.DateTimeFormat(ledgerLocale.value, { month: '2-digit', day: '2-digit' }))
@@ -525,8 +525,8 @@ function sourceLocation(row: ProjectReference) {
               <NIcon :component="Plus" :size="21" aria-hidden="true" />
             </NButton>
           </header>
-          <ul v-if="!group.locked && group.preview.length" class="project-rows project-overview-rows">
-            <li v-for="row in group.preview" :key="key(row)" class="project-row">
+          <ul v-if="!group.locked && group.items.length" class="project-rows project-overview-rows">
+            <li v-for="row in group.items" :key="key(row)" class="project-row">
               <component :is="overviewIsButton(row) ? 'button' : RouterLink" class="project-target project-row-source"
                 v-bind="overviewIsButton(row) ? { type: 'button', disabled: row.attachment?.available === false } : { to: sourceLocation(row) }"
                 :title="row.title" :aria-label="row.completed ? row.title + ' · ' + t('projects.completed') : row.title" @click="openOverviewRow(row)">
@@ -731,8 +731,8 @@ function sourceLocation(row: ProjectReference) {
 .project-board-caption { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border); min-height: 36px; padding-inline: 10px; }
 .project-board-caption .n-icon { flex: none; }
 .project-boards .project-unlink { position: absolute; top: 4px; right: 4px; background: var(--bg); }
-/* The preview grid reserves enough space for three complete, consistent rows.
-   On short viewports the outer content region scrolls, never individual cards. */
+/* The All grid reserves a stable three-row layout. Each panel keeps its heading fixed
+   and scrolls its own resource list; the outer content region handles short viewports. */
 .project-grid--all {
   --project-preview-row: clamp(34px, 4.3dvh, 40px);
   --project-preview-min: calc(3 * var(--project-preview-row) + 54px);
@@ -748,7 +748,15 @@ function sourceLocation(row: ProjectReference) {
 .project-grid--all .project-panel-heading { flex: none; gap: 8px; margin: 0 0 5px; min-height: 26px; }
 .project-grid--all .project-panel-heading h2 { font-size: 1.05rem; font-weight: 650; }
 .project-grid--all .project-count { font-size: .9rem; }
-.project-overview-rows { min-width: 0; }
+.project-overview-rows {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.project-overview-rows::-webkit-scrollbar { display: none; }
 .project-grid--all .project-row { box-sizing: border-box; min-height: var(--project-preview-row); border-color: color-mix(in srgb, var(--border) 65%, transparent); }
 .project-grid--all .project-row:last-child { border-bottom: 1px solid transparent; }
 .project-grid--all .project-row-source { box-sizing: border-box; min-height: calc(var(--project-preview-row) - 1px); padding: 2px 3px; gap: 10px; border-radius: 6px; font-size: .92rem; }
