@@ -250,7 +250,7 @@ onBeforeUnmount(() => { disposed = true; active?.abort(); previewRequest?.abort(
 </template>
 
 <style scoped>
-.budget-manager { display: grid; gap: 14px; min-width: 0; }
+.budget-manager { --budget-section-gap: 14px; display: grid; gap: var(--budget-section-gap); min-width: 0; }
 .budget-manager h2, .budget-manager p { margin: 0; }
 .budget-manager h2 { color: var(--text-h); font-size: 1.05rem; }
 .budget-header { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }

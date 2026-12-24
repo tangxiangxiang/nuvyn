@@ -51,6 +51,6 @@ progress::-webkit-progress-bar { background: var(--border); }
 progress::-webkit-progress-value { background: currentColor; }
 progress::-moz-progress-bar { background: currentColor; }
 .budget-meta, .budget-daily { display: flex; justify-content: space-between; gap: 8px; margin: 7px 0 0; flex-wrap: wrap; }
-.budget-daily { padding-top: 7px; border-top: 1px solid var(--border); }
+.budget-daily { align-items: center; padding-block-start: var(--budget-section-gap, 14px); border-top: 1px solid var(--border); }
 .budget-daily strong { color: var(--text-h); overflow-wrap: anywhere; }
 </style>
