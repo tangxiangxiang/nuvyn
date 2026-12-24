@@ -2,7 +2,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { NButton, NIcon, NInput, NModal, NTooltip } from 'naive-ui'
 import {
-  ArrowLeft, Artboard, Calendar, ChevronRight, Database, ExternalLink, FileText,
+  ArrowLeft, Artboard, Calendar, ChevronRight, Database, FileText,
   Folder, LayoutGrid, Paperclip, Pencil, Pin, PinnedOff, Plus, Trash, X,
 } from '@vicons/tabler'
 import { RouterLink, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
@@ -84,6 +84,14 @@ const modules = [
 const tabs = [{ id: 'all', label: 'everything' }, ...modules] as const
 type Category = typeof tabs[number]['id']
 const category = ref<Category>('all')
+const tabPicker = computed(() => {
+  switch (category.value) {
+    case 'note': return { kind: 'note', label: 'projects.note' } as const
+    case 'finance': return { kind: 'ledger', label: 'projects.finance' } as const
+    case 'board': return { kind: 'board', label: 'projects.board' } as const
+    default: return null
+  }
+})
 const rows = computed(() => [...publicRows.value, ...(unlocked.value ? diaryRows.value : [])])
 const groups = computed(() => groupOrder.map(kind => ({
   kind,
@@ -93,7 +101,7 @@ const groups = computed(() => groupOrder.map(kind => ({
     .sort((a, b) => Number(a.completed === true) - Number(b.completed === true)),
 })))
 const visibleGroups = computed(() => groups.value.filter(group =>
-  group.category !== 'schedule' && group.category !== 'finance' && group.category === category.value,
+  group.category !== 'schedule' && group.category !== 'finance' && group.category !== 'board' && group.category === category.value,
 ))
 const scheduleToday = computed(() => {
   // Re-evaluate when entering the tab or replacing the authorized snapshot.
@@ -122,6 +130,8 @@ function scheduleDateLabel(row: ProjectReference) {
   return row.eventSchedule?.time ? day + ' · ' + row.eventSchedule.time : day
 }
 const financeRows = computed(() => publicRows.value.filter(row => row.kind === 'ledger' && row.transaction))
+const boardRows = computed(() => publicRows.value.filter(row => row.kind === 'board')
+  .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || key(a).localeCompare(key(b))))
 const counts = computed(() => ({
   note: publicRows.value.filter(row => row.kind === 'note').length,
   schedule: unlocked.value ? diaryRows.value.length : null,
@@ -147,6 +157,13 @@ const overviewGroups = computed(() => overviewOrder.map(kind => {
 const ledgerLocale = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
 const projectDayFormat = computed(() => new Intl.DateTimeFormat(ledgerLocale.value, { month: '2-digit', day: '2-digit' }))
 const projectTimeFormat = computed(() => new Intl.DateTimeFormat(ledgerLocale.value, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }))
+function boardUpdateLabel(at: number) {
+  const date = new Date(at)
+  const label = date.getFullYear() === new Date().getFullYear()
+    ? projectDayFormat.value.format(date)
+    : new Intl.DateTimeFormat(ledgerLocale.value, { year: 'numeric', month: '2-digit', day: '2-digit' }).format(date)
+  return t('projects.board_updated', { date: label })
+}
 function updateLabel(at: number) {
   const date = new Date(at)
   const now = new Date()
@@ -546,14 +563,14 @@ function sourceLocation(row: ProjectReference) {
           <span v-if="tab.id !== 'all' && counts[tab.id] !== null" class="project-count">{{ counts[tab.id] }}</span>
         </button>
         <div class="project-tab-action">
-          <NTooltip v-if="category === 'note' || category === 'finance'">
+          <NTooltip v-if="tabPicker">
             <template #trigger>
-              <NButton text :aria-label="t('projects.add_to', { section: t(category === 'note' ? 'projects.note' : 'projects.finance') })"
-                @click="showPicker(category === 'note' ? 'note' : 'ledger')">
+              <NButton text :aria-label="t('projects.add_to', { section: t(tabPicker.label) })"
+                @click="tabPicker && showPicker(tabPicker.kind)">
                 <NIcon :component="Plus" :size="21" aria-hidden="true" />
               </NButton>
             </template>
-            {{ t('projects.add_to', { section: t(category === 'note' ? 'projects.note' : 'projects.finance') }) }}
+            {{ t('projects.add_to', { section: t(tabPicker.label) }) }}
           </NTooltip>
         </div>
       </nav>
@@ -637,6 +654,28 @@ function sourceLocation(row: ProjectReference) {
       </div>
       <ProjectFinancePanel v-else-if="category === 'finance'" :rows="financeRows" :summary="financeSummary"
         :locale="ledgerLocale" :busy="busy" @activate="row => router.push(sourceLocation(row))" @unlink="unlinkReference" />
+      <section v-else-if="category === 'board'" class="project-board-region" data-project-group="board" :aria-label="t('projects.board')">
+        <ul v-if="boardRows.length" class="project-boards project-rows" tabindex="0" :aria-label="t('projects.board')">
+          <li v-for="row in boardRows" :key="key(row)" class="project-board-card">
+            <RouterLink class="project-board" :to="sourceLocation(row)" :title="row.title" :aria-label="row.title">
+              <span class="project-board-image" aria-hidden="true">
+                <img v-if="row.thumbnailAssetId && !failedThumbnails.has(row.thumbnailAssetId)" :src="boardAssetUrl(row.thumbnailAssetId)"
+                  alt="" loading="lazy" @error="markThumbnailFailed(row.thumbnailAssetId)" />
+                <NIcon v-else :component="Artboard" :size="28" />
+              </span>
+              <span class="project-board-caption">
+                <span class="project-row-title">{{ row.title }}</span>
+                <time v-if="row.updatedAt !== undefined" :datetime="new Date(row.updatedAt).toISOString()">{{ boardUpdateLabel(row.updatedAt) }}</time>
+              </span>
+            </RouterLink>
+            <NButton size="tiny" quaternary class="project-unlink" :disabled="busy"
+              :aria-label="t('projects.unlink') + ': ' + row.title" @click="unlinkReference(row)">
+              <NIcon :component="X" :size="15" aria-hidden="true" />
+            </NButton>
+          </li>
+        </ul>
+        <p v-else class="project-panel project-muted project-empty">{{ t('projects.no_content') }}</p>
+      </section>
       <div v-else class="project-grid" :class="{ 'project-grid--notes': category === 'note' }">
         <div class="project-main">
           <section v-for="group in visibleGroups" :key="group.kind" class="project-panel" :class="{ 'project-note-panel': group.kind === 'note' }" :data-project-group="group.kind"
@@ -650,25 +689,14 @@ function sourceLocation(row: ProjectReference) {
               </NButton>
             </header>
             <ProjectNoteTree v-if="group.kind === 'note' && group.rows.length" :references="group.rows" :busy="busy" @unlink="unlinkReference" />
-            <ul v-else-if="group.rows.length" class="project-rows" :class="{ 'project-boards': category === 'board' && group.kind === 'board' }">
+            <ul v-else-if="group.rows.length" class="project-rows">
               <li v-for="row in group.rows" :key="key(row)" class="project-row">
                 <button v-if="row.attachment" type="button" class="project-target project-row-source" :title="row.title" :aria-label="row.title" :disabled="!row.attachment.available" @click="openAttachment(row)">
                   <NIcon :component="Paperclip" :size="20" aria-hidden="true" />
                   <span class="project-row-title">{{ row.title }}</span>
                   <span class="project-attachment-meta">{{ row.attachment.available ? formatAttachmentBytes(row.attachment.byteSize) : t('projects.attachment_unavailable') }}</span>
                 </button>
-                <RouterLink v-else-if="category === 'board' && row.kind === 'board'" class="project-board" :to="sourceLocation(row)">
-                  <span class="project-board-image" aria-hidden="true">
-                    <img v-if="row.thumbnailAssetId && !failedThumbnails.has(row.thumbnailAssetId)" :src="boardAssetUrl(row.thumbnailAssetId)"
-                      alt="" loading="lazy" @error="markThumbnailFailed(row.thumbnailAssetId)" />
-                    <NIcon v-else :component="Artboard" :size="25" />
-                  </span>
-                  <span class="project-board-caption">
-                    <span class="project-row-title">{{ row.title }}</span>
-                    <NIcon :component="ExternalLink" :size="17" aria-hidden="true" />
-                  </span>
-                </RouterLink>
-                <RouterLink v-else class="project-target project-row-source" :to="sourceLocation(row)" :title="row.kind === 'board' ? row.title : undefined">
+                <RouterLink v-else class="project-target project-row-source" :to="sourceLocation(row)">
                   <NIcon :component="rowIcon(row)" :size="20" aria-hidden="true" />
                   <span class="project-row-title">{{ row.title }}</span>
                 </RouterLink>
@@ -816,14 +844,31 @@ function sourceLocation(row: ProjectReference) {
 .project-task-completed { text-decoration: line-through; color: var(--text-muted); }
 .project-unlink { width: 24px; align-self: center; color: var(--text-muted); opacity: 0; }
 .project-row:hover .project-unlink, .project-row:focus-within .project-unlink { opacity: 1; }
-.project-boards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding-top: 4px; }
-.project-boards .project-row { border: 1px solid var(--border); border-radius: 9px; }
-.project-board { display: block; flex: 1; min-width: 0; }
-.project-board-image { display: grid; place-items: center; background: var(--bg-soft); border-radius: 8px 8px 0 0; height: clamp(72px, 6.8vw, 104px); color: var(--text-muted); overflow: hidden; }
+.project-board-region { display: flex; flex-direction: column; min-height: 0; max-height: 100%; }
+.project-boards {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px;
+  align-content: start; flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  scrollbar-width: none; overscroll-behavior: contain; outline-offset: -1px;
+}
+.project-boards::-webkit-scrollbar { display: none; }
+.project-board-card { position: relative; min-width: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); }
+.project-board { display: flex; flex-direction: column; min-width: 0; border-radius: 11px; outline-offset: -1px; }
+.project-board-image {
+  display: grid; place-items: center; aspect-ratio: 16 / 9; min-width: 0; background: var(--bg-soft);
+  border-radius: 11px 11px 0 0; color: var(--text-muted); overflow: hidden;
+}
 .project-board-image img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
-.project-board-caption { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border); min-height: 36px; padding-inline: 10px; }
-.project-board-caption .n-icon { flex: none; }
-.project-boards .project-unlink { position: absolute; top: 4px; right: 4px; background: var(--bg); }
+.project-board-caption {
+  box-sizing: border-box; display: flex; flex-direction: column; justify-content: center; gap: 4px; min-height: 58px;
+  border-top: 1px solid var(--border); padding: 8px 13px; border-radius: 0 0 11px 11px;
+}
+.project-board-caption .project-row-title { font-size: .95rem; font-weight: 550; color: var(--text-h); }
+.project-board-caption time { color: var(--text-muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
+.project-board-card:hover .project-board-caption, .project-board-card:focus-within .project-board-caption { background: var(--bg-soft); }
+.project-board-card .project-unlink { position: absolute; top: 5px; right: 5px; background: var(--bg); }
+.project-board-card:hover .project-unlink, .project-board-card:focus-within .project-unlink { opacity: 1; }
+@media (max-width: 1050px) { .project-boards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 680px) { .project-boards { grid-template-columns: minmax(0, 1fr); } }
 /* The All grid reserves a stable three-row layout. Each panel keeps its heading fixed
    and scrolls its own resource list; the outer content region handles short viewports. */
 .project-grid--all {

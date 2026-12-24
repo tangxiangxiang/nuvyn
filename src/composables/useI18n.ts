@@ -53,6 +53,7 @@ const STRINGS: Strings = {
   'projects.unlink': { zh: '解除关联', en: 'Remove reference' },
   'projects.note': { zh: '笔记', en: 'Notes' },
   'projects.board': { zh: '白板', en: 'Boards' },
+  'projects.board_updated': { zh: '{date} 更新', en: 'Updated {date}' },
   'projects.attachments': { zh: '附件', en: 'Attachments' },
   'projects.add_attachment': { zh: '添加附件', en: 'Add attachment' },
   'projects.attachment-file': { zh: '附件', en: 'Attachments' },
