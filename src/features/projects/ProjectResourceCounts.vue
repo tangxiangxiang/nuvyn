@@ -33,16 +33,18 @@ const resources = computed(() => projectIcons.flatMap((resource, index) => {
 
 <style scoped>
 .home-project-icons { display: flex; gap: 8px; }
-.home-project-icons.is-aligned { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; align-items: center; }
+.home-project-icons.is-aligned { display: grid; width: min(100%, 208px); grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; align-items: center; }
 .home-project-icon {
   display: flex;
   align-items: center;
   gap: 3px;
   white-space: nowrap;
   font-size: .75rem;
+  line-height: 14px;
   font-variant-numeric: tabular-nums;
 }
 .is-aligned .home-project-icon { min-width: 0; }
-.is-aligned .home-project-icon :deep(.n-icon) { flex: none; }
+.home-project-icon :deep(.n-icon) { flex: none; display: grid; place-items: center; }
+.home-project-icon :deep(svg) { display: block; }
 .is-aligned .home-project-icon span { overflow: hidden; text-overflow: ellipsis; }
 </style>

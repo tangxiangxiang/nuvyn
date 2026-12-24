@@ -384,8 +384,8 @@ onBeforeUnmount(() => {
 .project-list-scroll p, .project-list-scroll [role="status"] { color: var(--text-muted); margin: 8px 0; }
 .project-list-filters { display: grid; grid-template-columns: minmax(0, 1fr) 148px; gap: 10px; }
 .project-list-table { table-layout: fixed; width: 100%; margin: 0; border-collapse: separate; border-spacing: 0; font-size: .875rem; text-align: left; }
-.project-name-col { width: 45%; }
-.project-resources-col { width: 41%; }
+.project-name-col { width: auto; }
+.project-resources-col { width: 228px; }
 .project-status-col { width: 14%; }
 .project-list-table th { position: sticky; top: 0; z-index: 1; background: var(--n-color, var(--bg)); color: var(--text-muted); font-size: .78rem; font-weight: 500; padding: 7px 10px; border: 0; border-bottom: 1px solid var(--border); }
 .project-list-table td { padding: 6px 10px; height: 48px; box-sizing: border-box; border: 0; border-bottom: 1px solid var(--border); vertical-align: middle; color: var(--text-muted); }
@@ -402,8 +402,7 @@ onBeforeUnmount(() => {
 .project-table-link:focus-visible { outline-offset: 2px; border-radius: 3px; }
 @media (max-width: 760px) {
   .project-list-dialog { padding-inline: 12px; }
-  .project-name-col { width: 39%; }
-  .project-resources-col { width: 45%; }
+  .project-resources-col { width: 220px; }
   .project-status-col { width: 16%; }
   .project-list-table th, .project-list-table td { padding-inline: 6px; }
 }
