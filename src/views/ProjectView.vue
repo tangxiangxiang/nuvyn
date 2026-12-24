@@ -84,15 +84,9 @@ const modules = [
 const tabs = [{ id: 'all', label: 'everything' }, ...modules] as const
 type Category = typeof tabs[number]['id']
 const category = ref<Category>('all')
-const tabPicker = computed(() => {
-  switch (category.value) {
-    case 'note': return { kind: 'note', label: 'projects.note' } as const
-    case 'finance': return { kind: 'ledger', label: 'projects.finance' } as const
-    case 'board': return { kind: 'board', label: 'projects.board' } as const
-    case 'attachments': return { kind: 'attachment-file', label: 'projects.attachments' } as const
-    default: return null
-  }
-})
+const pickerKindByCategory: Record<Category, ProjectPickerKind> = {
+  all: 'todo', note: 'note', schedule: 'todo', finance: 'ledger', board: 'board', attachments: 'attachment-file',
+}
 const rows = computed(() => [...publicRows.value, ...(unlocked.value ? diaryRows.value : [])])
 const groups = computed(() => groupOrder.map(kind => ({
   kind,
@@ -444,16 +438,19 @@ function pickerChanged(publicChanged: boolean, privateChanged: boolean) {
   else if (privateChanged) void loadPrivate()
 }
 
-function showPicker(choice: ProjectPickerKind = 'note') {
+async function showPicker() {
+  if (!canDismiss()) return
+  const identity = id.value
+  const section = category.value
+  const choice = pickerKindByCategory[section]
+  // All is a general resource entry. When Diary is locked, the picker uses
+  // its existing public fallback; only an explicit Schedule entry asks to unlock.
+  if (section === 'schedule' && !unlocked.value) {
+    if (!await diary?.requestAccess() || !unlocked.value) return
+  }
+  if (disposed || id.value !== identity || category.value !== section || !canDismiss()) return
   pickerKind.value = choice
   picker.value = true
-}
-async function showOverviewPicker(choice: ProjectPickerKind) {
-  const identity = id.value
-  if (isPrivateProjectReference(choice) && !unlocked.value) {
-    if (!await diary?.requestAccess() || disposed || id.value !== identity || !unlocked.value) return
-  }
-  if (!disposed && id.value === identity) showPicker(choice)
 }
 
 
@@ -521,6 +518,14 @@ function sourceLocation(row: ProjectReference) {
         <div class="project-actions">
           <NTooltip>
             <template #trigger>
+              <NButton quaternary :circle="embedded" :disabled="!canDismiss()" :aria-label="t('projects.add')" @click="showPicker">
+                <NIcon :component="Plus" :size="21" aria-hidden="true" />
+              </NButton>
+            </template>
+            {{ t('projects.add') }}
+          </NTooltip>
+          <NTooltip>
+            <template #trigger>
               <NButton quaternary :circle="embedded" :disabled="busy" :aria-label="t(project.pinned ? 'projects.unpin' : 'projects.pin')"
                 :aria-pressed="project.pinned" @click="togglePin">
                 <NIcon :component="project.pinned ? PinnedOff : Pin" :size="22" aria-hidden="true" />
@@ -528,10 +533,6 @@ function sourceLocation(row: ProjectReference) {
             </template>
             {{ t(project.pinned ? 'projects.unpin' : 'projects.pin') }}
           </NTooltip>
-          <NButton v-if="!embedded" type="primary" @click="showPicker()">
-            <template #icon><NIcon :component="Plus" aria-hidden="true" /></template>
-            {{ t('projects.add') }}
-          </NButton>
           <template v-if="embedded">
             <NTooltip>
               <template #trigger>
@@ -562,17 +563,6 @@ function sourceLocation(row: ProjectReference) {
           {{ t(`projects.${tab.label}`) }}
           <span v-if="tab.id !== 'all' && counts[tab.id] !== null" class="project-count">{{ counts[tab.id] }}</span>
         </button>
-        <div class="project-tab-action">
-          <NTooltip v-if="tabPicker">
-            <template #trigger>
-              <NButton text :aria-label="t('projects.add_to', { section: t(tabPicker.label) })"
-                @click="tabPicker && showPicker(tabPicker.kind)">
-                <NIcon :component="Plus" :size="21" aria-hidden="true" />
-              </NButton>
-            </template>
-            {{ t('projects.add_to', { section: t(tabPicker.label) }) }}
-          </NTooltip>
-        </div>
       </nav>
 
       <div class="project-scroll" :tabindex="embedded ? 0 : undefined" :aria-label="embedded ? t('projects.detail') : undefined">
@@ -582,10 +572,6 @@ function sourceLocation(row: ProjectReference) {
           <header class="project-panel-heading">
             <h2 :id="`project-group-${group.kind}`">{{ t(`projects.${group.label}`) }}</h2>
             <span v-if="!group.locked" class="project-count">{{ group.count }}</span>
-            <NButton text class="project-action-end" :aria-label="t('projects.add_to', { section: t(group.kind === 'ledger' ? 'projects.finance' : `projects.${group.label}`) })"
-              @click="showOverviewPicker(group.kind)">
-              <NIcon :component="Plus" :size="21" aria-hidden="true" />
-            </NButton>
           </header>
           <ul v-if="!group.locked && group.items.length" class="project-rows project-overview-rows" tabindex="0"
             :aria-labelledby="`project-group-${group.kind}`">
@@ -620,9 +606,6 @@ function sourceLocation(row: ProjectReference) {
           <header class="project-panel-heading">
             <h2 :id="`project-group-${group.kind}`">{{ t(group.label) }}</h2>
             <span class="project-count">{{ group.count }}</span>
-            <NButton text class="project-action-end" :aria-label="t('projects.add_to', { section: t(group.label) })" @click="showPicker(group.kind)">
-              <NIcon :component="Plus" :size="21" aria-hidden="true" />
-            </NButton>
           </header>
           <div v-if="group.sections.length" class="project-schedule-list" tabindex="0" :aria-labelledby="`project-group-${group.kind}`">
             <section v-for="section in group.sections" :key="section.label" class="project-schedule-section">
@@ -804,8 +787,6 @@ function sourceLocation(row: ProjectReference) {
   color: var(--text-muted); background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px;
   font: inherit; white-space: nowrap; cursor: pointer;
 }
-.project-tab-action { flex: 0 0 32px; display: grid; place-items: center; margin-inline-start: auto; }
-.project-tab-action .n-button { width: 28px; height: 28px; }
 .project-tabs .project-tab:hover { color: var(--text-h); }
 .project-tabs .project-tab[aria-pressed='true'] { color: var(--text-h); font-weight: 700; border-bottom-color: currentColor; }
 .project-grid { display: grid; gap: 16px; align-items: stretch; }
@@ -834,7 +815,6 @@ function sourceLocation(row: ProjectReference) {
 .project-panel-heading h2 { color: var(--text-h); font-size: 1.17rem; margin: 0; line-height: 1.3; }
 .project-count, .project-row time { font-variant-numeric: tabular-nums; }
 .project-count, .project-muted, .project-row time { color: var(--text-muted); }
-.project-action-end { margin-inline-start: auto; min-width: 26px; min-height: 26px; }
 .project-empty { font-size: .88rem; margin: 9px 0 2px; }
 .project-rows, .project-list { padding: 0; margin: 0; list-style: none; }
 .project-row { position: relative; min-width: 0; display: flex; align-items: stretch; border-bottom: 1px solid var(--border); }

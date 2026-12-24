@@ -56,7 +56,7 @@ test('Project Notes shows only linked original directory paths and preserves not
     expect((await folder('java').boundingBox())!.height).toBeCloseTo((await tree.getByRole('link').first().boundingBox())!.height, 0)
     await expect(tree.getByRole('link', { name: 'ch2', exact: true })).toHaveAttribute('href', '/note/'+noteIds.get('ch2'))
     await expect(panel.getByRole('heading')).toHaveCount(0)
-    const add = tabs.getByRole('button', { name: '关联笔记', exact: true })
+    const add = dialog.locator('.project-actions').getByRole('button', { name: '关联内容', exact: true })
     await expect(add).toBeEnabled()
     await expect(panel.getByRole('button', { name: '关联笔记', exact: true })).toHaveCount(0)
     await add.click()

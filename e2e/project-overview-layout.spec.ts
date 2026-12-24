@@ -7,7 +7,6 @@ test.use({ locale: 'zh-CN', timezoneId: 'Asia/Shanghai', viewport: { width: 1440
 
 const panelKinds = ['todo', 'attachment-file', 'note', 'board', 'event', 'ledger'] as const
 const panelLabels = ['待办事项', '附件', '笔记', '白板', '日程', '关联财务']
-const addLabels = ['待办事项', '附件', '笔记', '白板', '日程', '财务']
 type PanelKind = typeof panelKinds[number]
 
 test('Project All six-panel lists stay aligned and preserve access to all references', async ({ page, request, baseURL }, testInfo) => {
@@ -115,9 +114,11 @@ test('Project All six-panel lists stay aligned and preserve access to all refere
     await expect(panels.locator('h2')).toHaveText(panelLabels)
     await expect(panels.locator('.project-count')).toHaveText(panelKinds.map(kind => String(groupRows(kind).length)))
     await expect(dialog.getByRole('heading', { name: /概况|最近更新|快速添加/ })).toHaveCount(0)
+    await expect(dialog.locator('.project-actions').getByRole('button', { name: '关联内容', exact: true })).toBeEnabled()
+    await expect(dialog.getByRole('button', { name: '关联内容', exact: true })).toHaveCount(1)
     for (const [index, kind] of panelKinds.entries()) {
       const panel = panels.nth(index)
-      await expect(panel.getByRole('button', { name: '关联' + addLabels[index], exact: true })).toBeEnabled()
+      await expect(panel.locator('.project-panel-heading').getByRole('button')).toHaveCount(0)
       const expected = fixture[index]!.filter(row => selected.includes(row))
       await expect(panel.locator('.project-row-title')).toHaveText(expected.map(row => row.title))
       await expect(panel.locator('.project-row')).toHaveCount(groupRows(kind).length)

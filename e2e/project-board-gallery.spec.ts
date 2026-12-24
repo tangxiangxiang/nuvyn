@@ -95,7 +95,7 @@ test('Project Board gallery sizes thumbnails in three stable columns and defers 
     const galleryWidth = (await gallery.boundingBox())!.width
     expect(singleWidth).toBeLessThan(galleryWidth / 2)
     await expect(dialog.getByRole('region', { name: '白板', exact: true }).getByRole('heading')).toHaveCount(0)
-    await expect(tabs.getByRole('button', { name: '关联白板', exact: true })).toBeVisible()
+    await expect(dialog.locator('.project-actions').getByRole('button', { name: '关联内容', exact: true })).toBeVisible()
     await page.screenshot({path:testInfo.outputPath('project-board-single.png'),animations:'disabled'})
     await dialog.getByRole('button', { name: '关闭项目', exact: true }).click()
     await expect(dialog).toHaveCount(0)

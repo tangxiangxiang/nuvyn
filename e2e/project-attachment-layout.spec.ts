@@ -64,7 +64,7 @@ test('Project attachment list has a fixed header, accessible scroll and original
       await tabs.getByRole('button', {name: /^附件/}).click()
     }
     await open()
-    await expect(tabs.getByRole('button', {name: '关联附件', exact: true})).toBeVisible()
+    await expect(detail.locator('.project-actions').getByRole('button', {name: '关联内容', exact: true})).toBeVisible()
     await expect(region.getByRole('heading')).toHaveCount(0)
     await expect(header).toContainText('文件名')
     await expect(header).toContainText('类型')
@@ -94,7 +94,7 @@ test('Project attachment list has a fixed header, accessible scroll and original
       expect(result.suggestedFilename()).toBe(file.name)
       expect(await readFile((await result.path())!)).toEqual(file.bytes)
     }
-    const addButton = tabs.getByRole('button', {name: '关联附件', exact: true})
+    const addButton = detail.locator('.project-actions').getByRole('button', {name: '关联内容', exact: true})
     await addButton.click()
     const picker = page.getByRole('dialog', {name: '关联内容', exact: true})
     await expect(picker.getByRole('button', {name: '附件', exact: true})).toHaveAttribute('aria-pressed', 'true')

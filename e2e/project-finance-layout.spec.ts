@@ -75,7 +75,7 @@ test('Project Finance shows authoritative linked totals and date-grouped scrolli
     await expect(finance.locator('.ledger-recent-info small').first()).not.toContainText('年')
     await expect(finance.getByText('无关支出')).toHaveCount(0)
     await expect(finance.getByRole('heading', { name: '关联财务', exact: true })).toHaveCount(0)
-    const add = dialog.getByRole('navigation', { name: '项目分类' }).getByRole('button', { name: '关联财务', exact: true })
+    const add = dialog.locator('.project-actions').getByRole('button', { name: '关联内容', exact: true })
     await add.click()
     const picker = page.getByRole('dialog', { name: '关联内容', exact: true })
     await expect(picker.getByRole('button', { name: '财务', exact: true })).toHaveAttribute('aria-pressed', 'true')
