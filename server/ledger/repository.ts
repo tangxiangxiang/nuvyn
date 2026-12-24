@@ -491,6 +491,8 @@ export interface LedgerTransactionQueryOptions {
   readonly accountId?: string
   readonly categoryId?: string
   readonly groupId?: string
+  /** Internal scope for selected logical transaction identities, including their active companions. */
+  readonly logicalIds?: readonly string[]
   readonly from?: number
   readonly to?: number
   readonly search?: string
@@ -1085,6 +1087,22 @@ function transactionQueryFilter(
   if (options.groupId !== undefined) {
     clauses.push('group_id = @groupId')
     params.groupId = options.groupId
+  }
+
+  if (options.logicalIds !== undefined) {
+    params.logicalIds = JSON.stringify(options.logicalIds)
+    // A Project links the visible logical parent, never its internal fees or
+    // rebates. Include those companions before applying Ledger's usual
+    // statistics exclusions, without counting the transfer principal as income.
+    clauses.push(`(
+      id IN (SELECT value FROM json_each(@logicalIds))
+      OR group_id IN (
+        SELECT group_id FROM ledger_transactions AS linked_parent
+        WHERE linked_parent.id IN (SELECT value FROM json_each(@logicalIds))
+          AND linked_parent.deleted_at IS NULL AND linked_parent.type = 'transfer'
+          AND linked_parent.group_id IS NOT NULL
+      )
+    )`)
   }
 
   if (hideGroupedCompanions && isLogicalTransactionQuery(options)) {

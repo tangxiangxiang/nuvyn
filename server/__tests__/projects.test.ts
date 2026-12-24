@@ -356,8 +356,10 @@ describe('Minimal Projects', () => {
     expect((await call('PUT', ref('ledger', randomUUID()))).status).toBe(404)
     for (const tx of [original, original, parent]) expect((await call('PUT', ref('ledger', tx.id))).status).toBe(204)
 
+    const summary = async () => (await (await call('GET', project)).json()).financeSummary
     const result = await references()
     expect(result).toHaveLength(2)
+    expect(await summary()).toEqual({ currency: 'CNY', incomeMinor: 0, expenseMinor: 1300, balanceMinor: -1300 })
     expect(result).toContainEqual(expect.objectContaining({ kind: 'ledger', id: original.id, title: 'Project supplier 0',
       transaction: expect.objectContaining({ amountMinor: -1000, type: 'expense', at: expenseTime, currency: 'CNY', timezone: 'Asia/Shanghai' }) }))
     expect(result).toContainEqual(expect.objectContaining({ id: parent.id, transaction: expect.objectContaining({
@@ -394,11 +396,13 @@ describe('Minimal Projects', () => {
     expect((await call('PUT', '/api/projects/' + other + '/references/ledger/' + original.id)).status).toBe(204)
     service.excludeTransactionFromStatistics(original.id)
     expect(await count()).toBe(2)
+    expect(await summary()).toEqual({ currency: 'CNY', incomeMinor: 0, expenseMinor: 300, balanceMinor: -300 })
     const edited = service.patchTransaction(original.id, { expectedVersion: original.version, payee: 'Updated project supplier' })
     expect(await references()).toContainEqual(expect.objectContaining({ id: original.id, title: 'Updated project supplier' }))
     service.deleteTransaction(original.id, { expectedVersion: edited.version })
     expect(await count()).toBe(1)
     expect(await references()).toHaveLength(1)
+    expect(await summary()).toEqual({ currency: 'CNY', incomeMinor: 0, expenseMinor: 300, balanceMinor: -300 })
     expect((await search('Updated project supplier')).results).toEqual([])
     expect((await call('PUT', ref('ledger', original.id))).status).toBe(404)
     const command = () => {
@@ -414,11 +418,55 @@ describe('Minimal Projects', () => {
     expect(await count()).toBe(1)
     expect((await call('DELETE', ref('ledger', parent.id))).status).toBe(204)
     expect(await count()).toBe(0)
+    expect(await summary()).toEqual({ currency: 'CNY', incomeMinor: 0, expenseMinor: 0, balanceMinor: 0 })
     expect(service.getTransaction(parent.id).id).toBe(parent.id)
     expect((await call('PUT', ref('ledger', parent.id))).status).toBe(204)
     expect((await call('DELETE', project)).status).toBe(204)
     expect(service.getTransaction(parent.id).id).toBe(parent.id)
     expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
+  })
+
+  it('summarizes linked Ledger income, expenses and transfer contributions without double counting or including unrelated records', async () => {
+    const now = Date.UTC(2026, 11, 23, 12)
+    const service = createLedgerService(db, undefined, { now: () => now })
+    expect(service.createSettings({ baseCurrency: 'CNY', timezone: 'Asia/Shanghai' }, 'project-finance-settings').responseStatus).toBe(201)
+    const account = (name: string, liability = false): LedgerAccountDto => JSON.parse(service.createAccount(parseAccountCreateRequest({
+      name, type: liability ? 'loan' : 'bank', nature: liability ? 'liability' : 'asset',
+      openingBalanceMinor: liability ? 200_000 : 500_000, openingDate: '2026-01-01', currency: 'CNY', note: '',
+    }), name).responseBodyJson)
+    const bank = account('Finance payment')
+    const wallet = account('Finance wallet')
+    const loan = account('Finance debt', true)
+    const expenseCategory = service.listCategories('expense', false).find(row => !row.systemKey)!
+    const incomeCategory = service.listCategories('income', false)[0]!
+    const transaction = (name: string, fields: object): LedgerTransactionDto => {
+      const result = service.createTransaction(parseTransactionCreateRequest({
+        payee: name, note: '', occurredAt: now, ...fields,
+      }), name)
+      expect(result.responseStatus).toBe(201)
+      return JSON.parse(result.responseBodyJson)
+    }
+    const salary = transaction('Finance salary', { type: 'income', accountId: bank.id, categoryId: incomeCategory.id,
+      amountMinor: 31_000, grossAmountMinor: 32_000, deductions: [{ id: 'tax', name: 'Tax', amountMinor: 1000 }] })
+    const expense = transaction('Finance outlay', { type: 'expense', accountId: bank.id, categoryId: expenseCategory.id, amountMinor: 1990 })
+    const transfer = transaction('Finance transfer', { type: 'transfer', transferKind: 'general', fromAccountId: bank.id, toAccountId: wallet.id, amountMinor: 10_000 })
+    const repayment = transaction('Finance rebate', { type: 'transfer', transferKind: 'repayment', fromAccountId: bank.id, toAccountId: loan.id, amountMinor: 15_000, feeMinor: -200 })
+    const withdrawal = transaction('Finance withdrawal', { type: 'transfer', transferKind: 'withdrawal', fromAccountId: bank.id, toAccountId: wallet.id, amountMinor: 8000, feeMinor: 100, feeMode: 'extra' })
+    transaction('Unrelated outlay', { type: 'expense', accountId: bank.id, categoryId: expenseCategory.id, amountMinor: 5000 })
+    for (const row of [salary, expense, transfer, repayment, withdrawal, repayment]) {
+      expect((await call('PUT', ref('ledger', row.id))).status).toBe(204)
+    }
+    const detail = async () => (await (await call('GET', project)).json())
+    expect((await detail()).references).toHaveLength(5)
+    expect((await detail()).financeSummary).toEqual({ currency: 'CNY', incomeMinor: 31_000, expenseMinor: 1890, balanceMinor: 29_110 })
+    service.excludeTransactionFromStatistics(expense.id)
+    expect((await detail()).financeSummary).toEqual({ currency: 'CNY', incomeMinor: 31_000, expenseMinor: -100, balanceMinor: 31_100 })
+    const rebate = db.prepare("SELECT id FROM ledger_transactions WHERE group_id=? AND type='income'").pluck().get(repayment.groupId) as string
+    service.excludeTransactionFromStatistics(rebate)
+    expect((await detail()).financeSummary).toEqual({ currency: 'CNY', incomeMinor: 31_000, expenseMinor: 100, balanceMinor: 30_900 })
+    expect((await call('DELETE', ref('ledger', withdrawal.id))).status).toBe(204)
+    expect((await detail()).financeSummary).toEqual({ currency: 'CNY', incomeMinor: 31_000, expenseMinor: 0, balanceMinor: 31_000 })
+    expect(service.getTransaction(withdrawal.id).id).toBe(withdrawal.id)
   })
 
   it('requires the owner and edits, pins and deletes only the project', async () => {

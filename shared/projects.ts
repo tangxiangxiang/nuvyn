@@ -36,6 +36,12 @@ export type ProjectAttachmentCandidate = {
 export function isProjectAttachmentKind(kind: ProjectReferenceKind): boolean {
   return kind === 'attachment-asset' || kind === 'attachment-note-image' || kind === 'attachment-file'
 }
+export type ProjectFinanceSummary = {
+  currency: string
+  incomeMinor: number
+  expenseMinor: number
+  balanceMinor: number
+}
 export type ProjectLedgerTransaction = Omit<LedgerTransactionSummary, 'id' | 'updatedAt'>
 export type ProjectReference = ProjectReferenceKey & {
   title: string

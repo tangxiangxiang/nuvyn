@@ -8,7 +8,7 @@ import {
 import { RouterLink, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import {
   PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX, isPrivateProjectReference, isProjectAttachmentKind,
-  type Project, type ProjectReference, type ProjectPickerKind,
+  type Project, type ProjectFinanceSummary, type ProjectReference, type ProjectPickerKind,
 } from '../../shared/projects'
 import { DiaryAccessContextKey } from '../composables/diary/diaryAccessContext'
 import { subscribeDiaryTeardown } from '../composables/diary/useDiaryAccessSession'
@@ -22,11 +22,11 @@ import { boardAssetUrl } from '../features/board/api'
 import { ProjectApiError, projectsApi } from '../features/projects/api'
 import { todoStatusEmojiSource } from '../features/diary/deadlineReminderAssets'
 import { eventEmojiSource } from '../features/diary/eventEmoji'
-import LedgerRecentTransactionRow from '../components/ledger/LedgerRecentTransactionRow.vue'
 import { formatLedgerMoney, formatLedgerSignedMoney } from '../features/ledger/money'
 import { ledgerTransactionPresentationKind } from '../features/ledger/presentation'
 import ProjectResourcePicker from '../features/projects/ProjectResourcePicker.vue'
 import ProjectNoteTree from '../features/projects/ProjectNoteTree.vue'
+import ProjectFinancePanel from '../features/projects/ProjectFinancePanel.vue'
 import { projectScheduleGroups, scheduleDate } from '../features/projects/projectSchedule'
 import { localToday } from '../../shared/diaryLife'
 
@@ -50,6 +50,7 @@ const id = computed(() => props.projectId ?? (typeof route.params.projectId === 
 const project = shallowRef<Project | null>(null)
 const projects = shallowRef<Project[]>([])
 const publicRows = shallowRef<ProjectReference[]>([])
+const financeSummary = shallowRef<ProjectFinanceSummary | null>(null)
 const diaryRows = shallowRef<ProjectReference[]>([])
 const loading = ref(true)
 const missing = ref(false)
@@ -92,7 +93,7 @@ const groups = computed(() => groupOrder.map(kind => ({
     .sort((a, b) => Number(a.completed === true) - Number(b.completed === true)),
 })))
 const visibleGroups = computed(() => groups.value.filter(group =>
-  group.category !== 'schedule' && group.category === category.value,
+  group.category !== 'schedule' && group.category !== 'finance' && group.category === category.value,
 ))
 const scheduleToday = computed(() => {
   // Re-evaluate when entering the tab or replacing the authorized snapshot.
@@ -120,6 +121,7 @@ function scheduleDateLabel(row: ProjectReference) {
     ? date.slice(5).replace('-', '/') : date.replaceAll('-', '/')
   return row.eventSchedule?.time ? day + ' · ' + row.eventSchedule.time : day
 }
+const financeRows = computed(() => publicRows.value.filter(row => row.kind === 'ledger' && row.transaction))
 const counts = computed(() => ({
   note: publicRows.value.filter(row => row.kind === 'note').length,
   schedule: unlocked.value ? diaryRows.value.length : null,
@@ -261,6 +263,7 @@ async function load() {
       if (active.signal.aborted || id.value !== identity) return
       project.value = result.project
       publicRows.value = result.references
+      financeSummary.value = result.financeSummary ?? null
       void loadPrivate()
     } else {
       const result = await projectsApi.list(active.signal)
@@ -315,6 +318,7 @@ watch(id, () => {
   category.value = 'all'
   failedThumbnails.value = new Set()
   publicRows.value = []
+  financeSummary.value = null
   picker.value = false
   editOpen.value = false
   if (props.createOnly) openEdit()
@@ -542,13 +546,14 @@ function sourceLocation(row: ProjectReference) {
           <span v-if="tab.id !== 'all' && counts[tab.id] !== null" class="project-count">{{ counts[tab.id] }}</span>
         </button>
         <div class="project-tab-action">
-          <NTooltip v-if="category === 'note'">
+          <NTooltip v-if="category === 'note' || category === 'finance'">
             <template #trigger>
-              <NButton text :aria-label="t('projects.add_to', { section: t('projects.note') })" @click="showPicker('note')">
+              <NButton text :aria-label="t('projects.add_to', { section: t(category === 'note' ? 'projects.note' : 'projects.finance') })"
+                @click="showPicker(category === 'note' ? 'note' : 'ledger')">
                 <NIcon :component="Plus" :size="21" aria-hidden="true" />
               </NButton>
             </template>
-            {{ t('projects.add_to', { section: t('projects.note') }) }}
+            {{ t('projects.add_to', { section: t(category === 'note' ? 'projects.note' : 'projects.finance') }) }}
           </NTooltip>
         </div>
       </nav>
@@ -630,6 +635,8 @@ function sourceLocation(row: ProjectReference) {
           <p class="project-muted project-empty">{{ t('projects.no_content') }}</p>
         </section>
       </div>
+      <ProjectFinancePanel v-else-if="category === 'finance'" :rows="financeRows" :summary="financeSummary"
+        :locale="ledgerLocale" :busy="busy" @activate="row => router.push(sourceLocation(row))" @unlink="unlinkReference" />
       <div v-else class="project-grid" :class="{ 'project-grid--notes': category === 'note' }">
         <div class="project-main">
           <section v-for="group in visibleGroups" :key="group.kind" class="project-panel" :class="{ 'project-note-panel': group.kind === 'note' }" :data-project-group="group.kind"
@@ -650,8 +657,6 @@ function sourceLocation(row: ProjectReference) {
                   <span class="project-row-title">{{ row.title }}</span>
                   <span class="project-attachment-meta">{{ row.attachment.available ? formatAttachmentBytes(row.attachment.byteSize) : t('projects.attachment_unavailable') }}</span>
                 </button>
-                <LedgerRecentTransactionRow v-else-if="row.transaction" class="project-ledger-row" :transaction="row.transaction"
-                  :locale="ledgerLocale" @activate="router.push(sourceLocation(row))" />
                 <RouterLink v-else-if="category === 'board' && row.kind === 'board'" class="project-board" :to="sourceLocation(row)">
                   <span class="project-board-image" aria-hidden="true">
                     <img v-if="row.thumbnailAssetId && !failedThumbnails.has(row.thumbnailAssetId)" :src="boardAssetUrl(row.thumbnailAssetId)"
@@ -803,7 +808,6 @@ function sourceLocation(row: ProjectReference) {
 .project-target { cursor: pointer; }
 .project-row-source { display: flex; flex: 1; width: 100%; min-width: 0; gap: 10px; align-items: center; min-height: 42px; padding: 5px 4px; }
 .project-row-source > .n-icon, .project-row-emoji { width: 20px; flex: none; text-align: center; }
-.project-ledger-row { flex: 1; min-width: 0; }
 .project-row-source:hover, .project-board:hover { color: var(--accent); }
 .project-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-row time { margin-inline-start: auto; flex: none; white-space: nowrap; font-size: .8rem; }

@@ -1,6 +1,6 @@
 import {
   isPrivateProjectReference, type ProjectAttachmentCandidate, type HomeProject, type HomeProjectScheduleCount,
-  type Project, type ProjectReference, type ProjectReferenceKey, type ProjectPickerKind, type ProjectPickerFilters, type ProjectPickerPage,
+  type Project, type ProjectFinanceSummary, type ProjectReference, type ProjectReferenceKey, type ProjectPickerKind, type ProjectPickerFilters, type ProjectPickerPage,
 } from '../../../shared/projects'
 import { authFetch, diaryAuthFetch } from '../../lib/auth-session'
 
@@ -57,7 +57,7 @@ export const projectsApi = {
   home: (signal: AbortSignal, all = false) => request<{ projects: HomeProject[] }>('/home' + (all ? '?scope=all' : ''), 'GET', undefined, signal),
   homeSchedule: (signal: AbortSignal, all = false) => request<{ counts: HomeProjectScheduleCount[] }>('/home/diary' + (all ? '?scope=all' : ''), 'GET', undefined, signal, true),
   list: (signal?: AbortSignal) => request<{ projects: Project[] }>('', 'GET', undefined, signal),
-  detail: (id: string, signal?: AbortSignal) => request<{ project: Project; references: ProjectReference[] }>(location(id), 'GET', undefined, signal),
+  detail: (id: string, signal?: AbortSignal) => request<{ project: Project; references: ProjectReference[]; financeSummary: ProjectFinanceSummary | null }>(location(id), 'GET', undefined, signal),
   diary: (id: string, signal: AbortSignal) => request<{ references: ProjectReference[] }>(location(id) + '/diary', 'GET', undefined, signal, true),
   create: (fields: ProjectFields, signal?: AbortSignal) => request<{ project: Project }>('', 'POST', fields, signal),
   update: (id: string, fields: ProjectFields, signal?: AbortSignal) => request<{ project: Project }>(location(id), 'PATCH', fields, signal),

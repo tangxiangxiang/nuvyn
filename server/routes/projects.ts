@@ -8,7 +8,7 @@ import { bodyLimit } from 'hono/body-limit'
 import {
   HOME_PROJECT_LIMIT, PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX,
   isPrivateProjectReference, isProjectReferenceKind, isProjectResourceId, isProjectAttachmentKind,
-  type HomeProject, type HomeProjectScheduleCount, type Project, type ProjectReference, type ProjectReferenceKey, type ProjectPickerReference,
+  type HomeProject, type HomeProjectScheduleCount, type Project, type ProjectReference, type ProjectFinanceSummary, type ProjectReferenceKey, type ProjectPickerReference,
 } from '../../shared/projects.js'
 import { SqliteBoardRepository } from '../board/repository.js'
 import { withDiaryBodyOperation } from '../diaryAccess/guard.js'
@@ -27,6 +27,7 @@ import { parseTransactionQuery } from '../ledger/validation.js'
 import { civilDate, eventOccurrenceStart, lifePeriodSummary, nextOccurrence, occursOn } from '../../shared/diaryLife.js'
 import { diaryToday, resolveDiaryTimeZone, DIARY_TIME_ZONE_HEADER } from '../diaryDate.js'
 import { localDateRange } from '../ledger/time.js'
+import { checkedSubMinor } from '../ledger/money.js'
 import { withLedgerErrors } from '../ledger/routes/shared.js'
 
 type Env = { Variables: { authUser: { id: number }; authSessionId: number } }
@@ -435,9 +436,33 @@ routes.get('/:project', async c => {
         .get(id, key.kind, key.id)) continue
     references.push(current)
   }
-  const updated = readProject(db, id)
-  if (updated) references.push(...ledgerReferences(db, linked(db, id, false).filter(key => key.kind === 'ledger').map(key => key.id)))
-  return updated ? c.json({ project: updated, references }) : notFound(c)
+  // The linked logical rows and their totals must be read from one SQLite
+  // snapshot. Ledger enforces a single base currency for all accounts.
+  const result = db.transaction(() => {
+    const updated = readProject(db, id)
+    if (!updated) return null
+    const finance = ledgerReferences(db, linked(db, id, false).filter(key => key.kind === 'ledger').map(key => key.id))
+    references.push(...finance)
+    const settings = ledgerActivityCalendar(db, Date.now())
+    let financeSummary: ProjectFinanceSummary | null = null
+    if (settings) {
+      try {
+        const summary = finance.length
+          ? createLedgerRepository(db).summarizeTransactions({ logicalIds: finance.map(row => row.id), limit: 1 })
+          : { incomeMinor: 0, expenseMinor: 0 }
+        financeSummary = {
+          currency: settings.currency, incomeMinor: summary.incomeMinor, expenseMinor: summary.expenseMinor,
+          balanceMinor: checkedSubMinor(summary.incomeMinor, summary.expenseMinor),
+        }
+      } catch {
+        // A failed or overflowing aggregate must not be displayed as zero,
+        // nor prevent access to the project's other linked resources.
+        console.warn('Project finance summary unavailable')
+      }
+    }
+    return { project: updated, references, financeSummary }
+  })()
+  return result ? c.json(result) : notFound(c)
 })
 routes.get('/:project/diary', c => guardedPrivate(c, (db, owner, op) => {
   const id = c.req.param('project')
