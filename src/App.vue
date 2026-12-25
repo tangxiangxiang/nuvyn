@@ -33,7 +33,7 @@ import { boardMetadataSource } from './features/board/boardMetadataSource'
 import { documentSearchSource } from './lib/documentSearchSource'
 import { clearSearchReveal, consumeSearchReveal, requestSearchReveal } from './composables/useSearchReveal'
 import { clearLinkNavigation } from './composables/useLinkNavigation'
-import { workspacePhoneRouteQuery, phoneHomeFallbackPath, workspaceKindForPath, type ChromeStyle, type WorkspaceKind } from './lib/workspace'
+import { workspacePhoneRouteQuery, workspaceKindForPath, type ChromeStyle, type WorkspaceKind } from './lib/workspace'
 import { createLedgerAnalysisExportCommand } from './features/ledger/ledgerAnalysisExport'
 import { preventNativePullRefresh } from './lib/preventNativePullRefresh'
 import { createIndexedDbBoardCheckpointStore } from './features/board/checkpointStore'
@@ -52,10 +52,10 @@ void router.isReady().then(
 const auth = useAuth()
 watch(auth.user, owner => { if (owner) removeRetiredWorkspacePreference(owner) }, { immediate: true })
 const phoneWorkspace = useMediaQuery(workspacePhoneRouteQuery)
-const homeBlocked = computed(() => route.meta.desktopHome === true && phoneWorkspace.value)
-watch(homeBlocked, (blocked) => {
+const desktopRouteBlocked = computed(() => route.meta.desktopOnly === true && phoneWorkspace.value)
+watch(desktopRouteBlocked, (blocked) => {
   if (blocked && auth.state.value === 'authenticated') {
-    void router.replace(phoneHomeFallbackPath)
+    void router.replace({ name: 'home' })
   }
 }, { flush: 'post' })
 const vaultIdentity = getVaultIdentityState()
@@ -248,7 +248,7 @@ const isBoardHomeRoute = computed(() => route.name === 'board' || route.name ===
 watch(isBoardHomeRoute, (isBoardHome) => {
   if (!isBoardHome) boardSettingsOpen.value = false
 }, { flush: 'sync' })
-const isHomeRoute = computed(() => route.meta.desktopHome === true && !phoneWorkspace.value)
+const isHomeRoute = computed(() => route.meta.homeWorkspace === true && !desktopRouteBlocked.value)
 watch(isHomeRoute, (isHome) => {
   if (!isHome) homeSettingsOpen.value = false
 }, { flush: 'sync' })
@@ -323,7 +323,7 @@ onBeforeUnmount(() => {
 const goBackChord = createGoBackChord({
   canGoBack: () => initialRouteReady.value && auth.state.value === 'authenticated'
     && auth.transitionKind.value === null && route.meta.workspace === true && !route.meta.immersive,
-  goBack: () => goBackInWorkspace(router, phoneWorkspace.value ? phoneHomeFallbackPath : '/', phoneWorkspace.value),
+  goBack: () => goBackInWorkspace(router, '/', phoneWorkspace.value),
 })
 watch([() => route.fullPath, () => auth.state.value, () => auth.transitionKind.value], goBackChord.reset, { flush: 'sync' })
 onMounted(() => {
@@ -355,7 +355,7 @@ watch([isLedgerRoute, () => auth.state.value, () => auth.user.value?.username ??
 }, { immediate: true, flush: 'sync' })
 const isWorkspaceChrome = computed(() => (
   auth.state.value === 'authenticated'
-  && (workspaceKind.value !== null || route.meta.desktopHome === true)
+  && (workspaceKind.value !== null || route.meta.homeWorkspace === true)
   && chromeStyle.value === 'workspace'
 ))
 const isImmersive = computed(() => chromeStyle.value === 'immersive')
@@ -649,7 +649,7 @@ watch(
    two scrollbars fight and the page wobbles. Route-scoped classes keep
    workspace scrollbar treatments isolated. */
 watchEffect(() => {
-  const homeMode = route.name === 'home' && !homeBlocked.value && auth.state.value === 'authenticated'
+  const homeMode = route.name === 'home' && !desktopRouteBlocked.value && auth.state.value === 'authenticated'
   document.body.classList.toggle('home-mode', homeMode)
   document.documentElement.classList.toggle('home-mode', homeMode)
   document.body.classList.toggle('vault-mode', isVaultRoute.value)
@@ -757,7 +757,7 @@ provide(VaultViewModeKey, { mode: viewMode, set: setViewMode, toggle: toggleView
          itself is keyed by the router, and re-mounting on every
          navigation is what we explicitly want to avoid. -->
     <main
-      v-if="!homeBlocked"
+      v-if="!desktopRouteBlocked"
       :class="['container', {
         'full-width': r.meta.fullWidth,
         'auth-page-shell': r.meta.authPage === true,

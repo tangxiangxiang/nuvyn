@@ -76,4 +76,19 @@ const money = (value: number | null) => value === null ? '—' : formatLedgerMon
 .home-budget-details .budget-remaining { color: var(--ledger-income); }
 .is-over .budget-remaining, .budget-warning { color: var(--ledger-expense); }
 .budget-warning { margin-inline-start: .5em; font-size: .68rem; }
+@media (min-width: 2px) and (max-width: 600px) {
+  .home-budget-body { gap: 16px; }
+  .home-budget-ring { width: 104px; }
+  .home-budget-ring circle { stroke-width: 1.4; }
+  .ring-label strong { font-size: 1.0625rem; }
+  .ring-label strong.is-long { font-size: .9rem; }
+  .ring-label strong.is-wide { font-size: .76rem; }
+  .home-budget-details dl > div { padding: 6px 0; }
+}
+@media (min-width: 2px) and (max-width: 360px) {
+  .home-budget-body { gap: 12px; }
+  .home-budget-ring { width: 82px; }
+  .ring-label strong { font-size: .9rem; }
+  .ring-label strong.is-long { font-size: .78rem; }
+}
 </style>

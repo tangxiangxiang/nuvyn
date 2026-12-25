@@ -21,7 +21,9 @@ async function expectWorkspacePicker(page: Page, current: string): Promise<void>
   expect(modalBounds!.x).toBeGreaterThanOrEqual(16)
   expect(modalBounds!.x + modalBounds!.width).toBeLessThanOrEqual(await page.evaluate(() => window.innerWidth) - 16)
   const cards = dialog.locator('.workspace-switcher-card')
-  await expect(cards).toHaveCount(4)
+  const phone = await page.evaluate(() => matchMedia('(max-width: 600px)').matches)
+  await expect(cards).toHaveCount(phone ? 5 : 4)
+  await expect(dialog.getByTestId('workspace-switcher-home')).toHaveCount(phone ? 1 : 0)
   const columns = await dialog.locator('.workspace-switcher-grid').evaluate((grid) => (
     getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length
   ))
@@ -163,7 +165,7 @@ test('workspace picker follows both theme palettes without changing its grid', a
   await page.locator('.theme-toggle').click()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
   await selector.click()
-  await expect(dialog.locator('.workspace-switcher-card')).toHaveCount(4)
+  await expect(dialog.locator('.workspace-switcher-card')).toHaveCount(5)
   await expect(dialog.locator('.workspace-switcher-grid')).toHaveCSS('display', 'grid')
 })
 
@@ -278,7 +280,7 @@ test('the Note toolbar folder icon lines up with the brand logo', async ({ page 
   expect(logoBounds!.x + logoBounds!.width / 2).toBeCloseTo(folderBounds!.x + folderBounds!.width / 2, 1)
 })
 
-test('mobile nav shows all four workspaces at the 600px boundary and common phone widths', async ({ page }) => {
+test('mobile picker includes Home and all four workspaces at common phone widths', async ({ page }) => {
   await page.setViewportSize(DESKTOP_VIEWPORT)
   await page.goto('/note')
 

@@ -63,10 +63,10 @@ describe('Home entry after authentication', () => {
     expect(resolvePostAuthPath('/note/inbox/a?tag=x%26y#section')).toBe('/note/inbox/a?tag=x%26y#section')
     expect(resolvePostAuthPath('/ledger/transactions?period=month')).toBe('/ledger/transactions?period=month')
   })
-  it('uses Diary as the phone fallback without swallowing a Ledger deep link', () => {
+  it('uses Home as the phone entry without swallowing a Ledger deep link', () => {
     vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) })
-    expect(resolvePostAuthPath(undefined)).toBe('/diary')
-    expect(resolvePostAuthPath('/?from=phone')).toBe('/diary')
+    expect(resolvePostAuthPath(undefined)).toBe('/')
+    expect(resolvePostAuthPath('/?from=phone')).toBe('/?from=phone')
     expect(resolvePostAuthPath('/ledger/transactions?period=month')).toBe('/ledger/transactions?period=month')
   })
 })

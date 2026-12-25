@@ -358,6 +358,7 @@ describe('budget cycles', () => {
     expect(overview.budget).toEqual(first.budget)
     expect(overview.snapshot).toBe(first.snapshot)
     expect(overview).not.toHaveProperty('rows')
+    expect(overview.categories.find(row => row.categoryId === interestCategory.id)?.icon).toBe(interestCategory.icon)
     expect(overview.categories.map(({ categoryId, amountMinor }) => [categoryId, amountMinor]))
       .toEqual([[categoryId, 2700], [interestCategory.id, 300], [feeCategory.id, 60]])
     const selected = service.readCurrentExpenses(undefined, undefined, interestCategory.id, overview.snapshot)!

@@ -119,7 +119,7 @@ export function createLedgerBudgetService(db: Database, now = globalThis.Date.no
           if (!summary) return
           const existing = totals.get(category.id)
           if (existing) existing.amountMinor = checkedAddMinor(existing.amountMinor, row.expenseMinor)
-          else totals.set(category.id, { categoryId: category.id, name: category.name, amountMinor: row.expenseMinor })
+          else totals.set(category.id, { categoryId: category.id, name: category.name, amountMinor: row.expenseMinor, icon: category.icon })
         },
       })
       expenses = Array.from(projected.expenses.values(), ({ id, payee, categoryId, occurredAt, expenseMinor }) => {

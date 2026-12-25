@@ -14,26 +14,38 @@ import { CalendarEvent, ListCheck, MoodSmile } from '@vicons/tabler'
 
 function installWorkspaceCompactMediaQuery(initialMatches: boolean) {
   const originalDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
-  const listeners = new Set<(event: MediaQueryListEvent) => void>()
-  const query = {
-    matches: initialMatches,
-    media: '(max-width: 1199px)',
-    addEventListener: vi.fn((_type: string, listener: (event: MediaQueryListEvent) => void) => {
-      listeners.add(listener)
-    }),
-    removeEventListener: vi.fn((_type: string, listener: (event: MediaQueryListEvent) => void) => {
-      listeners.delete(listener)
-    }),
-  } as unknown as MediaQueryList
+  const queries = new Map<string, { matches: boolean; listeners: Set<(event: MediaQueryListEvent) => void>; query: MediaQueryList }>()
+  let compact = initialMatches
+  let phone = false
+  const matches = (media: string) => media === '(max-width: 600px)' ? phone : media === '(max-width: 1199px)' ? compact : false
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
-    value: vi.fn(() => query),
+    value: vi.fn((media: string) => {
+      const existing = queries.get(media)
+      if (existing) return existing.query
+      const listeners = new Set<(event: MediaQueryListEvent) => void>()
+      const query = {
+        matches: matches(media),
+        media,
+        addEventListener: vi.fn((_type: string, listener: (event: MediaQueryListEvent) => void) => listeners.add(listener)),
+        removeEventListener: vi.fn((_type: string, listener: (event: MediaQueryListEvent) => void) => listeners.delete(listener)),
+      } as unknown as MediaQueryList
+      queries.set(media, { matches: query.matches, listeners, query })
+      return query
+    }),
   })
 
   return {
-    resize(matches: boolean) {
-      Object.defineProperty(query, 'matches', { configurable: true, value: matches })
-      for (const listener of listeners) listener({ matches } as MediaQueryListEvent)
+    resize(compactMatches: boolean, phoneMatches = false) {
+      compact = compactMatches
+      phone = phoneMatches
+      for (const [media, state] of queries) {
+        const next = matches(media)
+        if (next === state.matches) continue
+        state.matches = next
+        Object.defineProperty(state.query, 'matches', { configurable: true, value: next })
+        for (const listener of state.listeners) listener({ matches: next } as MediaQueryListEvent)
+      }
     },
     restore() {
       if (originalDescriptor) Object.defineProperty(window, 'matchMedia', originalDescriptor)
@@ -1398,7 +1410,7 @@ describe('NavBar — workspace picker responsive availability', () => {
     useI18n().setLocale('zh')
   })
 
-  it('keeps one current-workspace entry and the same four choices across breakpoints', async () => {
+  it('keeps one current-workspace entry and adds Home only on phones', async () => {
     const media = installWorkspaceCompactMediaQuery(true)
     const { wrapper } = mountNavBar()
     const assertWorkspacePicker = () => {
@@ -1413,6 +1425,13 @@ describe('NavBar — workspace picker responsive availability', () => {
     await flushPromises()
     expect(document.body.querySelectorAll('.workspace-switcher-card')).toHaveLength(4)
     media.resize(true)
+    await nextTick()
+    expect(document.body.querySelectorAll('.workspace-switcher-card')).toHaveLength(4)
+    media.resize(true, true)
+    await nextTick()
+    expect(document.body.querySelectorAll('.workspace-switcher-card')).toHaveLength(5)
+    expect(document.body.querySelector('[data-testid="workspace-switcher-home"]')?.textContent?.trim()).toBe('Home')
+    media.resize(false)
     await nextTick()
     expect(document.body.querySelectorAll('.workspace-switcher-card')).toHaveLength(4)
 

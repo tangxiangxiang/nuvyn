@@ -80,15 +80,19 @@ describe('authentication router guard', () => {
     expect(router.currentRoute.value.path).toBe('/')
   })
 
-  it('redirects a phone Home visit to Diary even when a retired Ledger preference exists', async () => {
+  it('keeps phone Home regardless of a retired Ledger preference and blocks Projects routes', async () => {
     const owner = { id: 25, username: 'owner' }
     vi.mocked(getAuthStatus).mockResolvedValue({ authenticated: true, setupRequired: false, user: owner })
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })))
     writeStorageKey(ownerScopedStorageKey('nuvyn.workspace.default', owner), 'ledger')
     await router.push('/?from=phone')
-    expect(router.currentRoute.value.path).toBe('/diary')
+    expect(router.currentRoute.value.fullPath).toBe('/?from=phone')
     await router.push('/login')
-    expect(router.currentRoute.value.path).toBe('/diary')
+    expect(router.currentRoute.value.path).toBe('/')
+    await router.push('/projects?create=1')
+    expect(router.currentRoute.value.path).toBe('/')
+    await router.push('/project/' + id)
+    expect(router.currentRoute.value.path).toBe('/')
   })
 
   it('uses Home for an unknown desktop route', async () => {

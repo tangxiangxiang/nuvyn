@@ -2,6 +2,8 @@
 import { Temporal } from '@js-temporal/polyfill'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { NButton, NIcon, NTooltip } from 'naive-ui'
+import { useMediaQuery } from '@vueuse/core'
+import { workspacePhoneRouteQuery } from '../lib/workspace'
 import { CalendarEvent, Notebook, LayoutBoard, PlaylistAdd } from '@vicons/tabler'
 import { RouterLink, useRouter } from 'vue-router'
 import { dayDistance } from '../../shared/diaryLife'
@@ -25,6 +27,7 @@ import { DiaryLifeApiError, diaryLifeApi } from '../lib/diary-life-api'
 
 const diary = inject(DiaryAccessContextKey)
 const router = useRouter()
+const phoneHome = useMediaQuery(workspacePhoneRouteQuery)
 const { t, locale } = useI18n()
 const auth = useAuth()
 const upcoming = shallowRef<HomeUpcomingItem[]>([])
@@ -147,7 +150,7 @@ function refreshUpcomingWhenVisible(): void {
 // catches wall-clock/time-zone changes while the page remains in the foreground.
 function syncDate(): void {
   window.clearTimeout(dateTimer)
-  if (!mounted || document.hidden) return
+  if (!mounted || phoneHome.value || document.hidden) return
   const now = Temporal.Now.zonedDateTimeISO()
   today.value = now.toPlainDate().toString()
   const midnight = now.add({ days: 1 }).startOfDay()
@@ -160,7 +163,7 @@ function onResume(): void {
 }
 
 async function loadRecent(): Promise<void> {
-  if (!mounted || auth.state.value !== 'authenticated') return
+  if (!mounted || phoneHome.value || auth.state.value !== 'authenticated') return
   recentRequest?.abort()
   const active = new AbortController()
   recentRequest = active
@@ -177,6 +180,19 @@ async function loadRecent(): Promise<void> {
 }
 
 const stopDiaryTeardown = subscribeDiaryTeardown(clearDiary)
+
+watch(phoneHome, (phone) => {
+  if (phone) {
+    recentRequest?.abort()
+    recentRequest = undefined
+    recent.value = []
+    recentLoading.value = recentFailed.value = false
+    window.clearTimeout(dateTimer)
+  } else {
+    syncDate()
+    void loadRecent()
+  }
+}, { flush: 'sync' })
 
 watch([diaryUnlocked, () => diary?.session.epoch.value], ([unlocked]) => {
   clearDiary()
@@ -245,13 +261,13 @@ function openUpcoming(item: HomeUpcomingItem): void {
 
 <template>
   <article class="home-page" :lang="locale" aria-labelledby="home-title">
-    <header class="home-page-heading">
-      <h1 id="home-title" class="sr-only">HOME</h1>
+    <h1 id="home-title" class="sr-only">HOME</h1>
+    <header v-if="!phoneHome" class="home-page-heading">
       <HomeCat />
     </header>
 
-    <HomeProjects />
-    <HomeActivityCalendar :today="today" />
+    <HomeProjects v-if="!phoneHome" />
+    <HomeActivityCalendar v-if="!phoneHome" :today="today" />
 
     <div class="home-overview">
       <section class="home-panel" aria-labelledby="home-upcoming-title">
@@ -301,7 +317,7 @@ function openUpcoming(item: HomeUpcomingItem): void {
         <p v-else-if="diaryUnlocked && upcomingReady" class="home-state">{{ t('home.upcoming_empty') }}</p>
       </section>
 
-      <section class="home-panel" aria-labelledby="home-recent-title">
+      <section v-if="!phoneHome" class="home-panel" aria-labelledby="home-recent-title">
         <header class="home-panel-heading">
           <h2 id="home-recent-title">
             {{ t('home.recent') }}
@@ -403,4 +419,21 @@ function openUpcoming(item: HomeUpcomingItem): void {
 .home-upcoming-error { display: flex; align-items: center; gap: 8px; }
 .home-upcoming-stale { color: var(--text-muted); font-size: .75rem; }
 .home-state { margin: 0; padding: 6px 4px; color: var(--text-muted); font-size: .81rem; }
+@media (min-width: 2px) and (max-width: 600px) {
+  .home-page {
+    padding: 12px 14px 16px;
+    min-block-size: calc(100dvh - var(--navbar-h, 36px) - 1px);
+    grid-template-rows: minmax(auto, 1fr) auto minmax(auto, 1fr);
+  }
+  .home-overview { --home-overview-row-size: 36px; }
+  [aria-labelledby="home-upcoming-title"] { min-block-size: 250px; }
+  .home-upcoming-scroll {
+    max-block-size: calc(5 * var(--home-overview-row-size) + 4px);
+    overflow-y: auto;
+    padding-inline: 0;
+    column-gap: 8px;
+  }
+  .home-upcoming-scroll > li + li { border-top: 1px solid var(--border); }
+  .home-overview-row { font-size: .875rem; }
+}
 </style>

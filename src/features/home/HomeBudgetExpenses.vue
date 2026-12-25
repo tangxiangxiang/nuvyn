@@ -1,18 +1,22 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { NButton, NIcon, NModal, NTooltip } from 'naive-ui'
-import { ListDetails, Settings } from '@vicons/tabler'
+import { ListDetails, PlaylistAdd, Settings, Tag } from '@vicons/tabler'
+import { useMediaQuery } from '@vueuse/core'
+import { workspacePhoneRouteQuery } from '../../lib/workspace'
 import { ledgerPositiveCategoryTotalMinor, ledgerRoundedCategorySharePercent } from '../../../shared/ledgerAnalytics'
 import type { LedgerBudgetExpenseCategory, LedgerBudgetExpenseOverview } from '../../../shared/ledgerBudget'
 import { useAuth } from '../../composables/useAuth'
 import { useI18n } from '../../composables/useI18n'
 import { getCurrentLedgerBudgetExpenseOverview } from '../ledger/api'
-import { formatLedgerMoney } from '../ledger/money'
 import HomeBudgetExpenseDetails from './HomeBudgetExpenseDetails.vue'
 import HomeBudgetRing from './HomeBudgetRing.vue'
+import LedgerAccountIcon from '../../components/ledger/LedgerAccountIcon.vue'
+import { formatLedgerMoney } from '../ledger/money'
 import { AppShellContextKey } from '../../composables/appShellContext'
 
 const auth = useAuth()
+const phoneHome = useMediaQuery(workspacePhoneRouteQuery)
 const shell = inject(AppShellContextKey, null)
 const { t, locale } = useI18n()
 const data = shallowRef<LedgerBudgetExpenseOverview | null>(null)
@@ -22,6 +26,10 @@ const categories = computed(() => {
   const total = ledgerPositiveCategoryTotalMinor(rows)
   return rows.map(row => ({ ...row, percent: ledgerRoundedCategorySharePercent(row.amountMinor, total) }))
 })
+const mobilePreviewLimit = 5
+const showAllCategories = ref(false)
+const hasMoreCategories = computed(() => phoneHome.value && !showAllCategories.value && categories.value.length > mobilePreviewLimit)
+const previewCategories = computed(() => phoneHome.value && !showAllCategories.value ? categories.value.slice(0, mobilePreviewLimit) : categories.value)
 const loading = ref(true)
 const failed = ref(false)
 const scroller = ref<HTMLElement>()
@@ -44,6 +52,16 @@ function openDetails(category?: LedgerBudgetExpenseCategory): void {
   details.value = { category }
 }
 
+watch(phoneHome, () => { showAllCategories.value = false }, { flush: 'sync' })
+
+async function revealAllCategories(event: MouseEvent): Promise<void> {
+  showAllCategories.value = true
+  if (event.detail === 0) {
+    await nextTick()
+    scroller.value?.focus({ preventScroll: true })
+  }
+}
+
 function recoverDetails(): void {
   if (!details.value || detailRecoveryUsed) return
   // Continuous writes must not drive an unbounded overview/detail request
@@ -55,6 +73,7 @@ function recoverDetails(): void {
 function invalidateBudget(): void {
   job?.abort()
   job = undefined
+  showAllCategories.value = false
   details.value = data.value = null
   failed.value = false
   loading.value = true
@@ -89,7 +108,10 @@ async function refresh(force = false): Promise<void> {
     const anchor = scrollTop > 0 ? [...root!.querySelectorAll<HTMLElement>('[data-category-id]')]
       .find(row => row.getBoundingClientRect().bottom > top) : undefined
     const offset = anchor ? anchor.getBoundingClientRect().top - top : 0
-    if (!sameCycle) details.value = null
+    if (!sameCycle) {
+      showAllCategories.value = false
+      details.value = null
+    }
     data.value = result
     await nextTick()
     if (!current() || !scroller.value) return
@@ -111,6 +133,7 @@ async function refresh(force = false): Promise<void> {
 }
 
 function updateCompositionEdge(): void {
+  if (phoneHome.value) { hasClippedCategories.value = false; return }
   const viewport = scroller.value
   const list = viewport?.firstElementChild
   // Measure the list, not scrollHeight: the trailing gutter alone should not
@@ -139,6 +162,7 @@ watch(() => auth.state.value, state => {
   else {
     job?.abort()
     job = undefined
+    showAllCategories.value = false
     details.value = data.value = null
     loading.value = true
     failed.value = false
@@ -188,25 +212,40 @@ onBeforeUnmount(() => {
     <section class="home-panel expenses-panel" aria-labelledby="home-expenses-title">
       <header class="home-panel-heading">
         <h2 id="home-expenses-title">{{ t('home.expenses') }}</h2>
-        <NTooltip v-if="budget">
-          <template #trigger>
-            <NButton text size="small" :aria-label="t('home.expenses_details')" @click="openDetails()">
-              <NIcon :component="ListDetails" :size="17" aria-hidden="true" />
-            </NButton>
-          </template>
-          {{ t('home.expenses_details') }}
-        </NTooltip>
+        <div v-if="budget" class="expenses-actions">
+          <NTooltip v-if="hasMoreCategories">
+            <template #trigger>
+              <NButton class="composition-view-all" text size="small" :aria-label="t('home.expenses_view_all')"
+                aria-controls="home-expenses-list" @click="revealAllCategories">
+                <template #icon><NIcon :component="PlaylistAdd" aria-hidden="true" /></template>
+              </NButton>
+            </template>
+            {{ t('home.expenses_view_all') }}
+          </NTooltip>
+          <NTooltip>
+            <template #trigger>
+              <NButton text size="small" :aria-label="t('home.expenses_details')" @click="openDetails()">
+                <NIcon :component="ListDetails" :size="17" aria-hidden="true" />
+              </NButton>
+            </template>
+            {{ t('home.expenses_details') }}
+          </NTooltip>
+        </div>
       </header>
       <div class="expenses-content">
         <div v-if="failed" class="expenses-error">
           <p class="state" role="alert">{{ t(data ? 'home.budget_overview_stale' : 'home.expenses_failed') }}</p>
           <NButton text size="small" @click="refresh()">{{ t('home.retry') }}</NButton>
         </div>
-        <div v-if="data && categories.length" ref="scroller" class="composition-scroll ledger-scroll-area"
+        <div v-if="data && categories.length" id="home-expenses-list" ref="scroller" class="composition-scroll ledger-scroll-area"
           :class="{ 'has-clipped-categories': hasClippedCategories }" @scroll.passive="updateCompositionEdge" tabindex="0" role="group" :aria-label="t('home.expenses')">
           <ul>
-            <li v-for="category in categories" :key="category.categoryId" :data-category-id="category.categoryId">
+            <li v-for="category in previewCategories" :key="category.categoryId" :data-category-id="category.categoryId">
               <button type="button" class="ledger-breakdown-row composition-row" @click="openDetails(category)">
+                <span v-if="phoneHome" class="composition-mobile-icon" aria-hidden="true">
+                  <LedgerAccountIcon v-if="category.icon" :icon="category.icon" :size="18" />
+                  <NIcon v-else :component="Tag" :size="18" />
+                </span>
                 <span class="ledger-breakdown-label">
                   <span class="ledger-breakdown-name">{{ category.name }}</span>
                   <span v-if="category.percent !== null" class="ledger-breakdown-share">{{ category.percent }}%</span>
@@ -251,10 +290,39 @@ onBeforeUnmount(() => {
 .composition-scroll.has-clipped-categories {
   mask-image: linear-gradient(to bottom, black calc(100% - 14px), transparent);
 }
+.expenses-error { align-self: start; display: flex; align-items: center; gap: 6px; }
+.state { align-self: start; margin: 0; padding: 6px 4px; color: var(--text-muted); font-size: .81rem; }
 .composition-scroll ul { margin: 0; padding: 0; list-style: none; }
 .composition-row { width: 100%; padding: 2px 4px; border: 0; border-radius: 5px; background: transparent; font-family: inherit; text-align: start; gap: 4px 12px; }
 .composition-row:hover { background: var(--home-hover); }
 .composition-row:focus-visible { outline-offset: -2px; }
-.expenses-error { align-self: start; display: flex; align-items: center; gap: 6px; }
-.state { align-self: start; margin: 0; padding: 6px 4px; color: var(--text-muted); font-size: .81rem; }
+.expenses-actions { display: flex; align-items: center; gap: 4px; }
+.composition-view-all { inline-size: 28px; block-size: 28px; color: var(--text-muted); }
+@media (min-width: 2px) and (max-width: 600px) {
+  .budget-panel { grid-template-rows: auto auto; }
+  .budget-body { min-height: 130px; }
+  .budget-actions { gap: 6px; font-size: .72rem; }
+  .expenses-panel { min-block-size: 250px; --home-composition-row-size: clamp(40px, 5.2dvh, 48px); }
+  .composition-scroll { overflow-y: auto; padding: 0; overscroll-behavior-y: contain; }
+  .composition-scroll.has-clipped-categories { mask-image: none; }
+  .composition-row {
+    grid-template-columns: 30px minmax(0, 1fr) auto;
+    column-gap: 10px;
+    min-height: var(--home-composition-row-size);
+    padding: 5px 0;
+    font-size: .875rem;
+  }
+  .composition-mobile-icon {
+    grid-row: 1 / 3;
+    width: 30px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    background: var(--bg-soft);
+    color: var(--text-muted);
+  }
+  .composition-row .ledger-breakdown-bar { grid-column: 2 / -1; }
+  .composition-row .ledger-breakdown-amount { font-size: .8125rem; }
+}
 </style>

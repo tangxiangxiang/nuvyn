@@ -34,8 +34,6 @@ export const workspaceMobileNavigationQuery = '(max-width: 600px)'
 // Browser full-page capture can temporarily collapse the viewport to 1px.
 // Route eligibility must be measured atomically, not by two media listeners.
 export const workspacePhoneRouteQuery = '(min-width: 2px) and ' + workspaceMobileNavigationQuery
-/** Home is unavailable on phones; Diary is the fixed phone entry. */
-export const phoneHomeFallbackPath = '/diary'
 /** Use a single current-workspace menu on both phones and tablets. */
 export const workspaceCompactNavigationQuery = '(max-width: 1199px)'
 export const workspaceNoteTabletQuery = '(min-width: 601px) and (max-width: 1199px)'

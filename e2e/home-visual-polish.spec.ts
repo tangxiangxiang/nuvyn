@@ -52,12 +52,13 @@ async function dashboardFixtures(page: Page, chinese: boolean) {
   await page.route('**/api/projects/home', route => route.fulfill({ json: { projects: [
     { id: '10000000-0000-0000-0000-000000000003', name: 'Nuvyn', description: title('个人知识与生活工作台', 'Personal knowledge and life workspace'), pinned: true, status: 'active', counts: { note: 12, board: 0, ledger: 0 } },
   ] } }))
+  const categoryIcons = ['custom_builtin_category_expense_other', 'custom_builtin_category_expense_food', 'custom_builtin_category_expense_daily', 'custom_builtin_category_expense_clothing', 'custom_builtin_category_expense_transport', 'custom_builtin_category_expense_ingredients', 'custom_builtin_category_income_refund'] as const
   const categories = [
     [title('人情往来', 'Gifts'), 54312], [title('餐饮', 'Dining'), 47786],
     [title('日用', 'Household'), 13376], [title('服饰', 'Clothing'), 12125],
     [title('交通', 'Transport'), 8275], [title('食品', 'Groceries'), 3813],
     [title('退款抵扣', 'Refund credit'), -2264],
-  ].map(([name, amountMinor], index) => ({ categoryId: 'category-' + index, name: String(name), amountMinor: Number(amountMinor) }))
+  ].map(([name, amountMinor], index) => ({ categoryId: 'category-' + index, name: String(name), amountMinor: Number(amountMinor), icon: categoryIcons[index] }))
   const spentMinor = categories.reduce((sum, row) => sum + row.amountMinor, 0)
   const budgetMinor = 240000
   const start = today.with({ day: 1 }).toString()
@@ -279,3 +280,94 @@ for (const locale of ['zh-CN', 'en-US']) {
     })
   })
 }
+
+
+test.describe('mobile Home', () => {
+  test.use({ locale: 'zh-CN', colorScheme: 'light' })
+  test('Mobile Home uses the existing navbar and readable unclipped single-column panels', async ({ page, fixtures: _fixtures }) => {
+    await page.setViewportSize({ width: 430, height: 920 })
+    const loaded = page.waitForResponse(response => response.url().endsWith('/api/ledger/budgets/current/overview') && response.ok())
+    await page.goto('/')
+    const overview: LedgerBudgetExpenseOverview = await (await loaded).json()
+    const upcoming = page.locator('#home-upcoming-list')
+    const composition = page.locator('.composition-scroll')
+    await expect(upcoming.getByRole('listitem')).toHaveCount(5)
+    await expect(composition.locator('.composition-row')).toHaveCount(5)
+    await expect(composition.locator('.composition-row').last()).toBeInViewport({ ratio: 1 })
+    const sizes = () => home.locator('.home-panel').evaluateAll(panels => panels.map(panel => panel.getBoundingClientRect().height))
+    const home = page.locator('.home-page')
+    await expect(home.locator('.home-panel-heading h2')).toHaveText(['即将发生', '预算', '支出构成'])
+    await expect(page.locator('.navbar-inner')).toHaveCSS('height', '36px')
+    await expect(page.locator('.home-cat, #home-cat-nav-controls')).toHaveCount(0)
+    const screenshots = process.env.NUVYN_HOME_POLISH_SCREENSHOTS
+    const verifyOneScreen = async () => {
+      const [first, , last] = await sizes()
+      expect(first).toBeCloseTo(last!, 0)
+      expect(await home.evaluate(el => el.getBoundingClientRect().bottom)).toBeCloseTo(await page.evaluate(() => innerHeight), 0)
+      expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeLessThanOrEqual(1)
+    }
+    await verifyOneScreen()
+    const initialSizes = await sizes()
+    for (const theme of ['light', 'dark']) {
+      if (await page.locator('html').getAttribute('data-theme') !== theme) await page.locator('.theme-toggle').click()
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+      await page.mouse.move(8, 45)
+      await expect(page.getByRole('tooltip')).toHaveCount(0)
+      if (screenshots) await page.screenshot({ path: `${screenshots}/mobile-home-populated-${theme}.png` })
+    }
+    for (const width of [320, 430, 600]) {
+      await page.setViewportSize({ width, height: 760 })
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1)
+      await expect(upcoming).toHaveCSS('overflow-y', 'auto')
+      await expect(composition).toHaveCSS('mask-image', 'none')
+    }
+    await page.locator('.home-upcoming-more').click()
+    await expect(upcoming.getByRole('listitem')).toHaveCount(9)
+    await upcoming.getByRole('listitem').last().scrollIntoViewIfNeeded()
+    await expect(upcoming.getByRole('listitem').last()).toBeInViewport()
+    expect(await upcoming.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+    await page.setViewportSize({ width: 430, height: 920 })
+    await page.evaluate(() => scrollTo(0, 0))
+    await verifyOneScreen()
+    const more = home.getByRole('button', { name: '查看更多', exact: true })
+    // Both header controls use the same icon treatment; no full list dialog.
+    await expect(more).toHaveAttribute('aria-controls', 'home-expenses-list')
+    await expect(more.locator('svg')).toHaveCount(1)
+    await expect(more).toHaveCSS('width', '28px')
+    await more.click()
+    await expect(composition.locator('.composition-row')).toHaveCount(7)
+    await expect(more).toHaveCount(0)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await composition.locator('.composition-row').last().scrollIntoViewIfNeeded()
+    await expect(composition.locator('.composition-row').last()).toBeInViewport()
+    expect(await composition.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+    await verifyOneScreen()
+    await page.mouse.move(8, 45)
+    await expect(page.getByRole('tooltip')).toHaveCount(0)
+    if (screenshots) await page.screenshot({ path: `${screenshots}/mobile-home-expanded-expenses.png` })
+
+    // Fewer rows must not change panel geometry or leave the View all action.
+    // Keep the same cycle while returning a small, internally consistent fixture.
+    const fewer = overview.categories.slice(0, 2)
+    const spentMinor = fewer.reduce((sum, row) => sum + row.amountMinor, 0)
+    const remainingMinor = overview.budget.budgetMinor! - spentMinor
+    await page.route('**/api/ledger/budgets/current/overview', route => route.fulfill({ json: {
+      ...overview, snapshot: 'mobile-fewer', categories: fewer,
+      budget: { ...overview.budget, spentMinor, remainingMinor,
+          dailyAllowanceMinor: Math.floor(remainingMinor / overview.budget.daysRemaining!),
+          usagePercent: (spentMinor / overview.budget.budgetMinor! * 100).toFixed(2),
+          progress: spentMinor / overview.budget.budgetMinor! },
+    } }))
+    await page.route(/\/api\/diary\/life\/home-upcoming(?:\?|$)/, route => route.fulfill({ json: {
+      today: Temporal.Now.plainDateISO(zone).toString(), refreshAfterMs: 60000, items: [], cursor: null, hasMore: false,
+    } }))
+    await page.reload()
+    await expect(composition.locator('.composition-row')).toHaveCount(2)
+    await expect(upcoming).toHaveCount(0)
+    await expect(more).toHaveCount(0)
+    await verifyOneScreen()
+    const sparseSizes = await sizes()
+    sparseSizes.forEach((height, index) => expect(height).toBeCloseTo(initialSizes[index]!, 0))
+    if (screenshots) await page.screenshot({ path: `${screenshots}/mobile-home-few.png` })
+  })
+})

@@ -6,14 +6,15 @@ import { getDocumentMetadataById, getPost, getTree, type PostDetail, type TreeNo
 import { noteDocumentIdPattern, noteDocumentUrl } from '../lib/note-route'
 import { classifyDiaryPath } from '../../shared/diaryProtocol'
 import { ensureVaultIdentity } from '../lib/vault-identity'
-import { isPhoneWorkspaceViewport, phoneHomeFallbackPath, type ChromeStyle, type WorkspaceKind } from '../lib/workspace'
+import { isPhoneWorkspaceViewport, type ChromeStyle, type WorkspaceKind } from '../lib/workspace'
 
 declare module 'vue-router' {
   interface RouteMeta {
     authPage?: boolean
     publicDevPreview?: boolean
     workspace?: boolean
-    desktopHome?: boolean
+    homeWorkspace?: boolean
+    desktopOnly?: boolean
     workspaceKind?: WorkspaceKind
     chromeStyle?: ChromeStyle
     immersive?: boolean
@@ -61,21 +62,21 @@ const router = createRouter({
       path: '/',
       name: 'home',
       component: () => import('../views/HomeView.vue'),
-      meta: { desktopHome: true, fullWidth: true, workspace: true, requiresVaultIdentity: false },
+      meta: { homeWorkspace: true, fullWidth: true, workspace: true, requiresVaultIdentity: false },
     },
     {
       path: '/projects',
       alias: '/collections', // Keep existing bookmarks working without generating the old URL.
       name: 'projects',
       component: () => import('../views/ProjectView.vue'),
-      meta: { desktopHome: true, fullWidth: true, workspace: true, requiresVaultIdentity: false },
+      meta: { homeWorkspace: true, desktopOnly: true, fullWidth: true, workspace: true, requiresVaultIdentity: false },
     },
     {
       path: `/project/:projectId(${PROJECT_ID_PATTERN})`,
       alias: `/collection/:projectId(${PROJECT_ID_PATTERN})`,
       name: 'project-detail',
       component: () => import('../views/ProjectView.vue'),
-      meta: { desktopHome: true, fullWidth: true, workspace: true, requiresVaultIdentity: false },
+      meta: { homeWorkspace: true, desktopOnly: true, fullWidth: true, workspace: true, requiresVaultIdentity: false },
     },
     {
       path: '/login',
@@ -280,8 +281,8 @@ router.beforeEach(async (to) => {
       return { name: 'login', query: { redirect: intendedRedirect(to) } }
     }
     if (state === 'authenticated') {
-      if (to.meta.desktopHome && isPhoneWorkspaceViewport()) {
-        return { path: phoneHomeFallbackPath, replace: true }
+      if (to.meta.desktopOnly && isPhoneWorkspaceViewport()) {
+        return { name: 'home', replace: true }
       }
       if (to.meta.requiresVaultIdentity === false) return true
       try {

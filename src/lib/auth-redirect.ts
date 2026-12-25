@@ -1,5 +1,4 @@
 import { PROJECT_ID_PATTERN } from '../../shared/projects'
-import { isPhoneWorkspaceViewport, phoneHomeFallbackPath } from './workspace'
 
 const projectDetailPath = new RegExp(`^/(?:project|collection)/${PROJECT_ID_PATTERN}/?$`)
 const REDIRECT_FALLBACK = '/'
@@ -64,9 +63,7 @@ export function isSafeInternalRedirect(value: unknown): value is string {
   return typeof value === 'string' && safeInternalRedirect(value, '') === value
 }
 
-/** An explicit safe workspace deep link wins; Home is the desktop entry. */
+/** An explicit safe workspace deep link wins; Home is the default entry. */
 export function resolvePostAuthPath(redirect: unknown): string {
-  const target = safeInternalRedirect(redirect)
-  const isHomeTarget = target === '/' || target.startsWith('/?') || target.startsWith('/#')
-  return isHomeTarget && isPhoneWorkspaceViewport() ? phoneHomeFallbackPath : target
+  return safeInternalRedirect(redirect)
 }

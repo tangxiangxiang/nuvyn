@@ -5,6 +5,7 @@ import { NButton, NDropdown, NIcon, NModal, type DropdownOption } from 'naive-ui
 import {
   CalendarEvent,
   FileText,
+  Home,
   ListCheck,
   Edit,
   Eye,
@@ -154,18 +155,33 @@ const activeWorkspaceKey = computed<WorkspaceNavigationKey>(() => {
 const activeWorkspaceLabel = computed(() => isHome.value ? t('home.title') : workspaceDisplayNames[activeWorkspaceKey.value])
 const workspacePickerOpen = ref(false)
 const workspacePickerTrigger = ref<ComponentPublicInstance | null>(null)
-const workspaceCards = computed(() => ([
-  { key: 'note', label: workspaceDisplayNames.note, icon: FileText },
-  { key: 'diary', label: workspaceDisplayNames.diary, icon: CalendarEvent },
-  { key: 'ledger', label: workspaceDisplayNames.ledger, icon: Wallet },
-  { key: 'board', label: workspaceDisplayNames.board, icon: LayoutGrid },
-] as const).filter(({ key }) => (
-  isWorkspaceNavigationAvailable(key, workspaceNavigationViewport.value)
-)))
+const workspaceCards = computed(() => {
+  const cards = ([
+    { key: 'note', label: workspaceDisplayNames.note, icon: FileText },
+    { key: 'diary', label: workspaceDisplayNames.diary, icon: CalendarEvent },
+    { key: 'ledger', label: workspaceDisplayNames.ledger, icon: Wallet },
+    { key: 'board', label: workspaceDisplayNames.board, icon: LayoutGrid },
+  ] as const).filter(({ key }) => (
+    isWorkspaceNavigationAvailable(key, workspaceNavigationViewport.value)
+  ))
+  // Desktop already has the Home Logo action; mobile keeps its existing
+  // static/Zen Logo behavior and uses the shared picker to reach Home.
+  return phoneWorkspace.value
+    ? [{ key: 'home', label: t('home.title'), icon: Home } as const, ...cards]
+    : cards
+})
 
-function onWorkspaceSelect(key: WorkspaceNavigationKey): void {
+function isWorkspaceCardActive(key: WorkspaceNavigationKey | 'home'): boolean {
+  return isHome.value ? key === 'home' : key === activeWorkspaceKey.value
+}
+
+function onWorkspaceSelect(key: WorkspaceNavigationKey | 'home'): void {
   workspacePickerOpen.value = false
-  if (!isHome.value && key === activeWorkspaceKey.value) return
+  if (isWorkspaceCardActive(key)) return
+  if (key === 'home') {
+    void router.push({ name: 'home' })
+    return
+  }
   if (key === 'board') {
     void router.push({ name: 'board' })
     return
@@ -1087,8 +1103,8 @@ onBeforeUnmount(() => {
             :key="workspace.key"
             type="button"
             class="workspace-switcher-card"
-            :class="{ 'is-active': !isHome && workspace.key === activeWorkspaceKey }"
-            :aria-current="!isHome && workspace.key === activeWorkspaceKey ? 'page' : undefined"
+            :class="{ 'is-active': isWorkspaceCardActive(workspace.key) }"
+            :aria-current="isWorkspaceCardActive(workspace.key) ? 'page' : undefined"
             :data-workspace="workspace.key"
             :data-testid="`workspace-switcher-${workspace.key}`"
             @click="onWorkspaceSelect(workspace.key)"

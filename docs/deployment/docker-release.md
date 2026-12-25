@@ -110,7 +110,7 @@ Review the container logs and health status. Sign in and check that a Note
 opens, Diary opens according to its configured access mode (existing
 password-protected Diaries retain their password), historical Diary entries
 and attachments are accessible, and existing Ledger transactions and Board
-canvases and assets open. Verify the running version and Home entry, deep links and mobile Diary fallback. Reuse
+canvases and assets open. Verify the running version and Home entry, deep links and mobile Home entry. Reuse
 the same named data volume and Content bind mount.
 
 ## Rollback

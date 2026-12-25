@@ -12,7 +12,7 @@ export function goBackInWorkspace(router: Router, fallback: RouteLocationRaw, ph
   const back = router.options.history.state.back
   if (isSafeInternalRedirect(back)) {
     const target = router.resolve(back)
-    if (target.meta.workspace && !(phone && target.meta.desktopHome)) {
+    if (target.meta.workspace && !(phone && target.meta.desktopOnly)) {
       router.back()
       return
     }

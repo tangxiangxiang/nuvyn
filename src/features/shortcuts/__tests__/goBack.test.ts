@@ -3,11 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Router } from 'vue-router'
 import { createGoBackChord, goBackInWorkspace } from '../goBack'
 
-function routerAt(back: unknown, current = '/note/example', workspace = true, desktopHome = false) {
+function routerAt(back: unknown, current = '/note/example', workspace = true, desktopOnly = false) {
   const router = {
     options: { history: { state: { back } } },
     currentRoute: { value: { fullPath: current } },
-    resolve: (path: string) => ({ fullPath: path, meta: { workspace, desktopHome } }),
+    resolve: (path: string) => ({ fullPath: path, meta: { workspace, desktopOnly } }),
     back: vi.fn(),
     replace: vi.fn(),
   }
@@ -34,14 +34,18 @@ describe('Go Back workspace history', () => {
     },
   )
 
-  it('rejects unavailable routes and maps phone Home fallback safely', () => {
+  it('allows phone Home history but rejects desktop-only Projects history', () => {
     const unavailable = routerAt('/note/missing', '/ledger', false)
     goBackInWorkspace(unavailable.router, '/')
     expect(unavailable.replace).toHaveBeenCalledWith('/')
-    const phone = routerAt('/', '/ledger', true, true)
-    goBackInWorkspace(phone.router, '/diary', true)
-    expect(phone.back).not.toHaveBeenCalled()
-    expect(phone.replace).toHaveBeenCalledWith('/diary')
+    const phone = routerAt('/', '/ledger')
+    goBackInWorkspace(phone.router, '/', true)
+    expect(phone.back).toHaveBeenCalledOnce()
+    expect(phone.replace).not.toHaveBeenCalled()
+    const project = routerAt('/projects', '/ledger', true, true)
+    goBackInWorkspace(project.router, '/', true)
+    expect(project.back).not.toHaveBeenCalled()
+    expect(project.replace).toHaveBeenCalledWith('/')
     const home = routerAt(null, '/')
     goBackInWorkspace(home.router, '/')
     expect(home.replace).not.toHaveBeenCalled()

@@ -205,6 +205,7 @@ const STRINGS: Strings = {
   'projects.home_stale': { zh: '项目刷新失败，显示上次数据', en: 'Projects refresh failed; showing previous data' },
   'home.expenses_failed': { zh: '无法加载周期支出', en: 'Could not load expenses' },
   'home.expenses_loading': { zh: '正在加载…', en: 'Loading…' },
+  'home.expenses_view_all': { zh: '查看更多', en: 'View all' },
   'home.expenses_more': { zh: '加载更多', en: 'Load more' },
   'home.budget_remaining_percent': { zh: '剩余预算率 {percent}%', en: '{percent}% budget remaining' },
   'home.budget_time_progress': { zh: '周期时间进度 {percent}%', en: 'Cycle time progress {percent}%' },

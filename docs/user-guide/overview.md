@@ -15,6 +15,10 @@ Deleted Boards move to **Settings → Recycle bin** for 30 days. Restoring a Boa
 
 These are specialized entry points in one Personal OS, not four unrelated apps. Shared files, metadata, links, search, history, security, and owner context may be implemented at system level even when a Workspace uses its own UI and data model.
 
+## Home
+
+Home is the default entry on desktop and phones. The mobile Home focuses on upcoming Diary items, budget and expense composition, with the existing workspace picker. Projects, Activity, Recent and the cat remain desktop features.
+
 ## Projects
 
 On desktop Home, **Projects** shows pinned projects. Use **All projects** to open any project, including ones you haven't pinned. A project links to existing records; removing a project or a link does not delete the original record.

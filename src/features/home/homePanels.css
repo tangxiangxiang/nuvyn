@@ -58,3 +58,7 @@ main.container.full-width:has(> .home-page) {
   align-items: stretch;
   gap: var(--home-panel-gap);
 }
+
+@media (min-width: 2px) and (max-width: 600px) {
+  .home-page .home-overview { display: contents; }
+}

@@ -54,7 +54,7 @@ export type LedgerBudgetExpense = {
   expenseMinor: number
 }
 
-export type LedgerBudgetExpenseCategory = { categoryId: string; name: string; amountMinor: number }
+export type LedgerBudgetExpenseCategory = { categoryId: string; name: string; amountMinor: number; icon?: LedgerAccountIcon }
 
 export type LedgerBudgetExpenseOverview = {
   budget: LedgerBudget
