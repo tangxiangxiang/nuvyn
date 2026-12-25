@@ -1071,6 +1071,16 @@ test('grouped repayment amount search and sorting follow the displayed net amoun
   await expect(summary.locator('.is-expense')).toHaveText(formatCurrency(interestMinor))
   await expect(summary.locator('.is-repayment')).toHaveText(formatCurrency(interestPrincipalMinor))
 
+  // The destination account selects the visible repayment, including the
+  // interest booked to the source account, without treating principal as expense.
+  for (const accountId of [loan.id, bank.id]) {
+    await page.goto(`/ledger/transactions?accountId=${accountId}&search=${displayedAmountSearch}`)
+    await expect(page.getByTestId(`ledger-transaction-row-${higherDisplayed.id}`)).toBeVisible()
+    await expect(rows).toHaveCount(1)
+    await expect(summary.locator('.is-expense')).toHaveText(formatCurrency(interestMinor))
+    await expect(summary.locator('.is-repayment')).toHaveText(formatCurrency(interestPrincipalMinor))
+  }
+
   await page.goto('/ledger')
   await expect(page.getByTestId('ledger-dashboard')).toBeVisible()
   const interestRow = page.locator('.ledger-breakdown-row').filter({ hasText: '利息' })

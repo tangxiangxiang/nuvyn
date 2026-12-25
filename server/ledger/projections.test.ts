@@ -441,7 +441,9 @@ describe('Ledger transaction query projections', () => {
 
     const scoped = [
       { query: { accountId: bank.id }, expected: { total: 1, expenseMinor: 30_000, repaymentMinor: 150_000 } },
-      { query: { accountId: loan.id }, expected: { total: 1, expenseMinor: 0, repaymentMinor: 150_000 } },
+      { query: { accountId: loan.id }, expected: { total: 1, expenseMinor: 30_000, repaymentMinor: 150_000 } },
+      { query: { accountId: loan.id, categoryId: interestCategory.id }, expected: { total: 1, expenseMinor: 30_000, repaymentMinor: 0 } },
+      { query: { accountId: loan.id, type: 'transfer' }, expected: { total: 1, expenseMinor: 0, repaymentMinor: 150_000 } },
       { query: { categoryId: interestCategory.id }, expected: { total: 1, expenseMinor: 30_000, repaymentMinor: 0 } },
       { query: { type: 'transfer' }, expected: { total: 1, expenseMinor: 0, repaymentMinor: 150_000 } },
       { query: { type: 'expense' }, expected: { total: 1, expenseMinor: 30_000, repaymentMinor: 150_000 } },
@@ -489,6 +491,52 @@ describe('Ledger transaction query projections', () => {
     }
     const overviewAfterSearch = fixture.projections.getOverview({ scope: 'all', anchorDate: undefined })
     expect(overviewAfterSearch.accounts).toEqual(overviewBeforeSearch.accounts)
+  })
+
+  it('includes matched repayment charges once when filtering the destination account', () => {
+    const fixture = freshFixture()
+    const bank = account(fixture, 'account-summary-bank', { openingBalanceMinor: 500_000 })
+    const loan = account(fixture, 'account-summary-loan', { name: 'Target loan', type: 'loan', nature: 'liability' })
+    const otherLoan = account(fixture, 'account-summary-other-loan', { name: 'Other loan', type: 'loan', nature: 'liability' })
+    const makeRepayment = (key: string, toAccountId: string, amountMinor: number, feeMinor: number) =>
+      transaction(fixture, key, {
+        type: 'transfer', transferKind: 'repayment', amountMinor, feeMinor,
+        fromAccountId: bank.id, toAccountId, payee: key,
+      })
+
+    const interest = makeRepayment('Account repayment interest', loan.id, 150_000, 30_000)
+    const rebate = makeRepayment('Account repayment rebate', loan.id, 50_000, -2_000)
+    const principal = makeRepayment('Account repayment principal', loan.id, 20_000, 0)
+    makeRepayment('Unrelated repayment', otherLoan.id, 70_000, 10_000)
+    transaction(fixture, 'unrelated-ordinary-expense', {
+      type: 'expense', amountMinor: 500, accountId: bank.id, categoryId: firstCategory(fixture, 'expense').id,
+    })
+
+    const filter = { accountId: loan.id }
+    const expected = { total: 3, incomeMinor: 0, expenseMinor: 28_000, repaymentMinor: 220_000, statisticsExcludedCount: 0 }
+    const first = fixture.projections.listTransactions(query({ ...filter, limit: '1' }))
+    expect(first.transactions).toHaveLength(1)
+    expect(first.page).toMatchObject(expected)
+    const all = fixture.projections.listTransactions(query(filter))
+    expect(new Set(all.transactions.map(row => row.id))).toEqual(new Set([interest.id, rebate.id, principal.id]))
+    expect(all.page).toMatchObject(expected)
+    expect(fixture.projections.listTransactions(query({ ...filter, search: 'repayment' })).page).toMatchObject(expected)
+    expect(fixture.projections.listTransactions(query({ ...filter, search: 'rebate' })).page)
+      .toMatchObject({ total: 1, expenseMinor: -2_000, repaymentMinor: 50_000 })
+
+    // Internal accounting queries still filter atomic rows, not whole visible groups.
+    expect(fixture.projections.listTransactions(query({ ...filter, groupId: interest.groupId })).page)
+      .toMatchObject({ total: 1, expenseMinor: 0, repaymentMinor: 150_000 })
+    expect(fixture.projections.listTransactions(query({ ...filter, includeDeleted: 'true' })).page)
+      .toMatchObject({ total: 3, expenseMinor: 0, repaymentMinor: 220_000 })
+
+    const charge = fixture.repository.listTransactionsByGroupId(interest.groupId!).find(row => row.type === 'expense')!
+    fixture.service.excludeTransactionFromStatistics(charge.id)
+    expect(fixture.projections.listTransactions(query(filter)).page)
+      .toMatchObject({ total: 3, expenseMinor: -2_000, repaymentMinor: 220_000, statisticsExcludedCount: 0 })
+    fixture.service.excludeTransactionFromStatistics(rebate.id)
+    expect(fixture.projections.listTransactions(query(filter)).page)
+      .toMatchObject({ total: 3, expenseMinor: -2_000, repaymentMinor: 170_000, statisticsExcludedCount: 1 })
   })
 
   it('keeps grouped repayment rebates signed when any grouped amount matches', () => {
@@ -707,6 +755,12 @@ describe('Ledger transaction query projections', () => {
     expectSummary('100.00', [extra.id, deducted.id], 200)
     expectSummary('99.00', [deducted.id], 100)
     expectSummary('1.00', [extra.id, deducted.id], 200)
+
+    for (const accountId of [bank.id, wallet.id]) {
+      const result = fixture.projections.listTransactions(query({ accountId, search: '1.00' }))
+      expect(new Set(result.transactions.map(row => row.id))).toEqual(new Set([extra.id, deducted.id]))
+      expect(result.page).toMatchObject({ total: 2, incomeMinor: 0, expenseMinor: 200, repaymentMinor: 0 })
+    }
 
     const feeCategory = fixture.service.listCategories('expense', false)
       .find((item) => item.systemKey === 'fee')!

@@ -117,7 +117,7 @@ The Finance Calendar reuses the presentation-only `SharedMonthCalendar.vue` with
 
 按 `groupId` 的内部查询会显式返回 group 内的原子行，供组合投影、内部检查和需要原始账务事实的调用使用。`includeDeleted` 也是内部完整性读取选项，不改变普通页面的 grouped presentation。`/analysis-export` 保留原始 atomic rows、groupId 与 exclusion state，由消费方按账务规则重建结果，不导出 UI 的合并展示金额。
 
-搜索决定哪个 logical transaction 可见；它不直接决定每条原子行是否贡献汇总。列表 summary 通过同一组过滤条件识别搜索命中的 group，再逐原子行应用显式 type、account、category、date、group 与 statistics-exclusion 条件。这样搜索“实际扣款”“本金”或 companion 的利息 / 手续费，都可以找到同一 parent，但例如只筛选目标负债账户时，不会把源资产账户的利息支出无条件加入汇总。`total`、收入、支出、还款和 exclusion count 均是完整筛选集的结果，不受排序或分页影响；每个 atomic contribution 最多聚合一次。账户余额和账户 movement 始终按原子记录计算，不受搜索影响。
+搜索决定哪个 logical transaction 可见；它不直接决定每条原子行是否贡献汇总。普通交易列表的账户筛选按组合交易整体匹配：任一转账端账户命中 parent 时，相关利息 / 手续费（含负值优惠）也纳入该筛选的支出汇总，即使其原子记录登记在另一端账户。列表 summary 仍逐原子行应用显式 type、category、date、group 与 statistics-exclusion 条件；本金只计入还款，不计入支出。显式 groupId 或 includeDeleted=true 的原子查询仍按原子账户筛选。`total`、收入、支出、还款和 exclusion count 均是完整筛选集的结果，不受排序或分页影响；每个 atomic contribution 最多聚合一次。账户余额和账户 movement 始终按原子记录计算，不受搜索影响。
 
 companion Expense 不作为独立业务对象编辑或删除。用户通过 parent Transfer 修改或删除 grouped operation 时，服务端在同一事务中维护整个 group；direct get、patch、delete companion 仍受保护。companion 的 category、历史 payee 等字段仍参与账务分类与 logical transaction 搜索。
 

@@ -1062,10 +1062,24 @@ function transactionQueryFilter(
   }
 
   if (options.accountId !== undefined) {
+    // An account selects the visible transfer group in transaction history;
+    // its signed charge contributes once even if booked to the other account.
+    // Atomic queries and budget-expense projections keep their own scope.
     clauses.push(`(
       account_id = @accountId
       OR from_account_id = @accountId
       OR to_account_id = @accountId
+      ${!hideGroupedCompanions && isLogicalTransactionQuery(options) && options.budgetRows === undefined ? `OR (
+        ledger_transactions.type IN ('expense', 'income')
+        AND ledger_transactions.group_id IN (
+          SELECT parent.group_id
+          FROM ledger_transactions AS parent
+          WHERE parent.group_id IS NOT NULL
+            AND parent.type = 'transfer'
+            AND parent.deleted_at IS NULL
+            AND (parent.from_account_id = @accountId OR parent.to_account_id = @accountId)
+        )
+      )` : ''}
     )`)
     params.accountId = options.accountId
   }
