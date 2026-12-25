@@ -41,8 +41,20 @@ const loading = ref(false)
 const failed = ref(false)
 let request: AbortController | undefined
 const pendingDays = new Map<string, HomeActivityDay>()
+let ledgerDeadline: number | undefined
+let ledgerTimer: number | undefined
+
+function syncLedgerDay() {
+  window.clearTimeout(ledgerTimer)
+  if (ledgerDeadline === undefined || document.hidden) return
+  const remaining = ledgerDeadline - Date.now()
+  if (remaining > 0) ledgerTimer = window.setTimeout(syncLedgerDay, remaining)
+  else void load()
+}
 
 function clear(keepPublic = false) {
+  window.clearTimeout(ledgerTimer)
+  ledgerDeadline = undefined
   request?.abort()
   request = undefined
   pendingDays.clear()
@@ -60,6 +72,7 @@ async function load(keepPublic = false) {
   const epoch = diary?.session.epoch.value
   const authEpoch = captureAuthSessionGeneration()
   const selectedYear = year.value
+  const startedAt = Date.now()
   request = active
   loading.value = true
   const current = () => request === active && !active.signal.aborted && access === unlocked.value
@@ -68,7 +81,18 @@ async function load(keepPublic = false) {
   try {
     const data = await homeActivityApi.year(String(selectedYear).padStart(4, '0'), active.signal)
     if (!current()) return
+    const followingCurrentYear = selectedYear === currentYear.value
     today.value = data.today
+    if (followingCurrentYear && selectedYear !== currentYear.value) {
+      changeYear(currentYear.value)
+      return
+    }
+    // Refresh if midnight passed in flight, but never retry a deadline already past at request start.
+    if (data.ledgerDayEnd && data.ledgerDayEnd > startedAt) {
+      ledgerDeadline = data.ledgerDayEnd
+      syncLedgerDay()
+      if (!current()) return
+    }
     // Each recap may be newer than this annual snapshot. Preserve the latest
     // update for every visited date, including a date whose count became zero.
     const days = new Map(data.days.map(day => [day.date, day]))
@@ -95,16 +119,26 @@ const stopTeardown = subscribeDiaryTeardown(({ reason }) =>
 watch([year, unlocked, resolved, () => diary?.session.epoch.value, () => auth.state.value],
   ([selectedYear], [previousYear]) => void load(selectedYear === previousYear))
 watch(() => props.today, (value, old) => {
+  const followingCurrentYear = year.value === currentYear.value
   today.value = value
-  if (year.value === Number(old.slice(0, 4)) && year.value !== currentYear.value) changeYear(currentYear.value)
+  if (followingCurrentYear && year.value !== currentYear.value) changeYear(currentYear.value)
   else {
     if (focusDate.value === old) focusDate.value = value
     void load()
   }
 })
 watch(currentYear, value => { if (year.value > value) changeYear(value) })
-onMounted(() => void load())
-onBeforeUnmount(() => { stopTeardown(); clear() })
+onMounted(() => {
+  void load()
+  window.addEventListener('focus', syncLedgerDay)
+  document.addEventListener('visibilitychange', syncLedgerDay)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', syncLedgerDay)
+  document.removeEventListener('visibilitychange', syncLedgerDay)
+  stopTeardown()
+  clear()
+})
 
 function monthLabel(date: string) {
   return Temporal.PlainDate.from(date).toLocaleString(language.value, { month: 'short' })

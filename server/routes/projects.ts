@@ -35,7 +35,10 @@ type ProjectRow = Omit<Project, 'pinned'> & { pinned: number }
 type NoteRow = { path: string; title: string; updatedAt: number }
 const routes = new Hono<Env>()
 routes.use('*', async (c, next) => { c.header('Cache-Control', 'no-store'); await next() })
-routes.use('*', bodyLimit({ maxSize: 4096 }))
+// A profile edit includes both the original and proposed text, including JSON escapes.
+const projectBody = bodyLimit({ maxSize: 4096 })
+const profileEditBody = bodyLimit({ maxSize: 8192 })
+routes.use('*', (c, next) => (c.req.method === 'PATCH' ? profileEditBody : projectBody)(c, next))
 
 function projectFromRow(row: ProjectRow): Project {
   return { ...row, pinned: row.pinned === 1 }
@@ -45,9 +48,9 @@ function readProject(db: Database, id: string): Project | null {
   const row = db.prepare('SELECT id, name, description, pinned, status FROM projects WHERE id = ?').get(id) as ProjectRow | undefined
   return row ? projectFromRow(row) : null
 }
-function fields(value: unknown, defaultStatus: ProjectStatus = 'active') {
+function fields(value: unknown) {
   if (!value || typeof value !== 'object') return null
-  const { name, description = '', pinned = false, status = defaultStatus } = value as Partial<Project>
+  const { name, description = '', pinned = false, status = 'active' } = value as Partial<Project>
   if (typeof name !== 'string' || typeof description !== 'string' || typeof pinned !== 'boolean' || !isProjectStatus(status)) return null
   const title = name.trim()
   const details = description.trim()
@@ -417,12 +420,29 @@ routes.patch('/:project', async c => {
   return db.transaction(() => {
     const current = readProject(db, id)
     if (!current) return notFound(c)
-    const input = fields(body, current.status)
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+      || !['name', 'description', 'status', 'pinned'].some(key => Object.hasOwn(body, key))) {
+      return c.json({ code: 'invalid-project' }, 400)
+    }
+    const input = fields({ ...current, ...body })
     if (!input) return c.json({ code: 'invalid-project' }, 400)
+    // Compare the editable values under the same write lock, independently of pin changes.
+    const editing = input.name !== current.name || input.description !== current.description || input.status !== current.status
+    if (editing || body.expected !== undefined) {
+      const expected = body.expected
+      if (expected?.name !== current.name || expected?.description !== current.description
+        || expected?.status !== current.status || ('pinned' in body && expected.pinned !== current.pinned)) {
+        return c.json({ code: 'project-changed' }, 409)
+      }
+    }
     if (!pinCapacityAvailable(db, input, id)) return c.json({ code: 'project-pin-limit' }, 409)
-    const result = db.prepare('UPDATE projects SET name=?, description=?, pinned=?, status=?, updated_at=? WHERE id=?')
-      .run(input.name, input.description, Number(input.pinned), input.status, Date.now(), id)
-    return result.changes ? c.json({ project: { id, ...input } }) : notFound(c)
+    if (editing) {
+      db.prepare('UPDATE projects SET name=?, description=?, pinned=?, status=?, updated_at=? WHERE id=?')
+        .run(input.name, input.description, Number(input.pinned), input.status, Date.now(), id)
+    } else if (input.pinned !== current.pinned) {
+      db.prepare('UPDATE projects SET pinned=?, updated_at=? WHERE id=?').run(Number(input.pinned), Date.now(), id)
+    }
+    return c.json({ project: { id, ...input } })
   }).immediate()
 })
 routes.delete('/:project', c => {
@@ -436,13 +456,13 @@ routes.get('/:project', async c => {
   const id = c.req.param('project')
   const project = readProject(db, id)
   if (!project) return notFound(c)
-  const references: ProjectReference[] = []
+  const verified = new Map<string, ProjectReference>()
   for (const key of linked(db, id, false)) {
     c.req.raw.signal.throwIfAborted()
-    if (key.kind === 'ledger') continue
+    if (key.kind === 'ledger' || key.kind === 'board') continue
     if (isProjectAttachmentKind(key.kind)) {
       const attachment = await readProjectAttachment(db, CONTENT_DIR, key)
-      if (attachment && db.prepare('SELECT 1 FROM project_references WHERE project_id=? AND kind=? AND target_id=?').get(id, key.kind, key.id)) references.push(attachment)
+      if (attachment) verified.set(key.kind + ':' + key.id, attachment)
       continue
     }
     const target = readPublicTarget(db, key)
@@ -451,17 +471,28 @@ routes.get('/:project', async c => {
     if (notePath && !await notePresent(notePath, c.req.raw.signal)) continue
     // Rename, trash, or unlink during the file check must not publish a stale row.
     const current = readPublicTarget(db, key)
-    if (current?.notePath !== notePath || !current
-      || !db.prepare('SELECT 1 FROM project_references WHERE project_id=? AND kind=? AND target_id=?')
-        .get(id, key.kind, key.id)) continue
-    references.push(current)
+    if (current && current.notePath === notePath) verified.set(key.kind + ':' + key.id, current)
   }
   // The linked logical rows and their totals must be read from one SQLite
   // snapshot. Ledger enforces a single base currency for all accounts.
   const result = db.transaction(() => {
     const updated = readProject(db, id)
     if (!updated) return null
-    const finance = ledgerReferences(db, linked(db, id, false).filter(key => key.kind === 'ledger').map(key => key.id))
+    // Recheck membership after all file awaits. Read live boards in this snapshot, in link order.
+    const keys = linked(db, id, false)
+    const boardIds = keys.filter(key => key.kind === 'board').map(key => key.id)
+    if (boardIds.length) {
+      for (const row of new SqliteBoardRepository(db).listBoards(boardIds)) {
+        verified.set('board:' + row.id, { kind: 'board', id: row.id, title: row.title,
+          updatedAt: row.updatedAt, thumbnailAssetId: row.thumbnailAssetId })
+      }
+    }
+    const references: ProjectReference[] = []
+    for (const key of keys) {
+      const row = verified.get(key.kind + ':' + key.id)
+      if (row) references.push(row)
+    }
+    const finance = ledgerReferences(db, keys.filter(key => key.kind === 'ledger').map(key => key.id))
     references.push(...finance)
     const settings = ledgerActivityCalendar(db, Date.now())
     let financeSummary: ProjectFinanceSummary | null = null

@@ -83,7 +83,7 @@ export interface BoardRepository {
   createBoard(id: string, title: string, createdAt: number, folderId: string | null): void
   createBoardWithScene(id: string, title: string, createdAt: number, folderId: string | null, scene: BoardScene): boolean
   getBoardMetadata(boardId: string): BoardMetadata | null
-  listBoards(): BoardMetadata[]
+  listBoards(ids?: readonly string[]): BoardMetadata[]
   listBoardSearchRecords(): BoardSearchRecord[]
   listBoardFolders(): BoardFolderSummary[]
   getBoardFolder(folderId: string): BoardFolderSummary | null
@@ -278,15 +278,16 @@ export class SqliteBoardRepository implements BoardRepository {
     return row ? metadataFromRow(row) : null
   }
 
-  listBoards(): BoardMetadata[] {
+  listBoards(ids?: readonly string[]): BoardMetadata[] {
     const rows = this.db.prepare(`
       SELECT b.id, b.title, b.created_at, b.updated_at, b.last_opened_at,
              b.folder_id,
              ${THUMBNAIL_PROJECTION}
       FROM boards AS b
       WHERE b.deleted_at IS NULL
+      ${ids ? 'AND b.id IN (SELECT value FROM json_each(?))' : ''}
       ORDER BY b.updated_at DESC, b.id DESC
-    `).all() as BoardRow[]
+    `).all(...(ids ? [JSON.stringify(ids)] : [])) as BoardRow[]
     return rows.map(metadataFromRow)
   }
 

@@ -356,7 +356,7 @@ export function eventOccurrenceStart(event: EventOccurrenceFields, date: string)
     return null
   }
   if (event.recurrence === 'none') return date <= event.endDate ? event.startDate : null
-  return occurrenceInYear(event, Temporal.PlainDate.from(date).year) === date ? date : null
+  return occursOn(event, date) ? date : null
 }
 export function nextOccurrence(event: EventOccurrenceFields, today: string): string | null {
   if (event.type === 'period') return event.startDate >= today ? event.startDate : null

@@ -4,6 +4,7 @@ import path from 'node:path'
 import type { Database } from 'better-sqlite3'
 import { isLegacyDiaryRegistrationIssue, type DataIntegrityReport, type HistoricalCleanupPreview } from '../shared/dataIntegrity.js'
 import { DIARY_ROOT } from '../shared/diaryProtocol.js'
+import { projectNoteImageReferenceQuery } from './attachments/vaultAttachmentIdentity.js'
 import { attachmentVaultKey } from './attachments/storageIdentity.js'
 import { validateArchive, type Registration } from './dataCleanupArchive.js'
 import { readCleanupNote, type ArchivedNote } from './dataCleanupNotes.js'
@@ -73,11 +74,13 @@ export async function cleanupCandidates(db: Database, vault: string, report: Dat
     paths.set(name, (paths.get(name) ?? 0) + 1)
     identities.set(id, (identities.get(id) ?? 0) + 1)
   }
+  const projectImage = projectNoteImageReferenceQuery(db)
   const asset = db.prepare('SELECT 1 FROM assets WHERE id=? COLLATE NOCASE')
   for (const [i, item] of images.entries()) {
     signal.throwIfAborted()
     if (legacyOnly || item.protection !== 'review-required') continue
     const row = rows[i]!
+    if (projectImage.get(row.resource_id)) { item.protection = 'current-reference'; continue }
     if (physicalIds.has(row.resource_id.toLowerCase())) { item.protection = 'physical'; continue }
     if (paths.get(portableKey(row.path)) !== 1 || identities.get(row.resource_id.toLowerCase()) !== 1 || asset.get(row.resource_id)) {
       item.protection = 'conflict'

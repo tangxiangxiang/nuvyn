@@ -4,6 +4,7 @@ import path from 'node:path'
 import type { Database } from 'better-sqlite3'
 import { CLEANUP_MAX_ROWS, DATA_REPAIR_MAX_BACKUP_BYTES, type CleanupPlan } from '../shared/dataIntegrity.js'
 import { notifyAttachmentReferencesChanged } from './attachmentReferenceEvents.js'
+import { projectNoteImageReferenceQuery } from './attachments/vaultAttachmentIdentity.js'
 import { attachmentVaultKey } from './attachments/storageIdentity.js'
 import { validateArchive, type CleanupArchive, type Registration } from './dataCleanupArchive.js'
 import { digest, type CleanupCandidates } from './dataCleanupEligibility.js'
@@ -127,10 +128,13 @@ function removeSelected(db: Database, vault: string, archive: CleanupArchive) {
   const keep = inventory().filter(row => !selected.has(JSON.stringify([row.vault_key, row.path])))
   const trash = () => digest(JSON.stringify(db.prepare('SELECT * FROM attachment_trash ORDER BY id').all()))
   const originalTrash = trash()
+  const projectImage = projectNoteImageReferenceQuery(db)
   const remove = db.prepare(`DELETE FROM note_image_identity WHERE vault_key=@vault_key AND path=@path
     AND resource_id=@resource_id AND mime_type=@mime_type AND byte_size=@byte_size AND sha256=@sha256
     AND dev=@dev AND ino=@ino AND mtime=@mtime`)
   for (const row of archive.registrations) {
+    // The identity delete trigger would also remove links absent from the cleanup archive.
+    requireMigration(!projectImage.get(row.resource_id), stale)
     requireMigration(!lstatSync(path.join(vault, row.path), { throwIfNoEntry: false }) && remove.run(row).changes === 1, stale)
   }
   for (const note of archive.notes) {

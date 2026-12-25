@@ -164,3 +164,35 @@ test('Project pin limit rejects a fourth active pin and preserves all three exis
     for (const id of ids) await request.delete('/api/projects/' + id)
   }
 })
+
+test('a stale project can unpin safely and a conflicting profile edit keeps the draft', async ({ page, request }) => {
+  const name = '并发编辑 ' + randomUUID()
+  const created = await request.post('/api/projects', { data: { name, description: '', pinned: true } })
+  expect(created.status()).toBe(201)
+  const original = (await created.json()).project
+  const path = '/api/projects/' + original.id
+  try {
+    await page.goto('/')
+    await page.getByRole('link', { name, exact: true }).click()
+    const detail = page.getByRole('dialog', { name: '项目详情', exact: true })
+    const unpin = detail.getByRole('button', { name: '取消置顶', exact: true })
+    await expect(unpin).toBeVisible()
+    const edit = await request.patch(path, { data: { description: '其他窗口', expected: original } })
+    expect(edit.status()).toBe(200)
+    await unpin.click()
+    await expect(detail.getByRole('button', { name: '置顶', exact: true })).toBeVisible()
+    const updated = (await (await request.get(path)).json()).project
+    expect(updated).toMatchObject({ description: '其他窗口', pinned: false })
+    await detail.getByRole('button', { name: '编辑项目', exact: true }).click()
+    const editor = page.getByRole('dialog', { name: '编辑', exact: true })
+    const field = editor.getByRole('textbox', { name: '名称', exact: true })
+    await field.fill('保留这个草稿')
+    expect((await request.patch(path, { data: { status: 'completed', expected: updated } })).status()).toBe(200)
+    await editor.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(editor.getByText(/项目资料已变更/)).toBeVisible()
+    await expect(field).toHaveValue('保留这个草稿')
+    expect((await (await request.get(path)).json()).project).toMatchObject({ name, status: 'completed' })
+  } finally {
+    await request.delete(path)
+  }
+})

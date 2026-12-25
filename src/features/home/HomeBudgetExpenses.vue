@@ -17,6 +17,7 @@ import { AppShellContextKey } from '../../composables/appShellContext'
 
 const auth = useAuth()
 const phoneHome = useMediaQuery(workspacePhoneRouteQuery)
+const canHover = useMediaQuery('(hover: hover) and (pointer: fine)')
 const shell = inject(AppShellContextKey, null)
 const { t, locale } = useI18n()
 const data = shallowRef<LedgerBudgetExpenseOverview | null>(null)
@@ -193,7 +194,7 @@ onBeforeUnmount(() => {
         <h2 id="home-budget-title">{{ t('ledger.budget.title') }}</h2>
         <div class="budget-actions">
           <span v-if="budget">{{ budget.cycle.start.replaceAll('-', '.') }} — {{ budget.cycle.end.replaceAll('-', '.') }}</span>
-          <NTooltip>
+          <NTooltip :disabled="!canHover">
             <template #trigger>
               <NButton class="budget-settings-action" text size="small" :aria-label="t('ledger.budget.settings')" @click="shell?.openLedgerBudgetSettings?.()">
                 <NIcon :component="Settings" :size="17" aria-hidden="true" />
@@ -213,7 +214,7 @@ onBeforeUnmount(() => {
       <header class="home-panel-heading">
         <h2 id="home-expenses-title">{{ t('home.expenses') }}</h2>
         <div v-if="budget" class="expenses-actions">
-          <NTooltip v-if="hasMoreCategories">
+          <NTooltip v-if="hasMoreCategories" :disabled="!canHover">
             <template #trigger>
               <NButton class="composition-view-all" text size="small" :aria-label="t('home.expenses_view_all')"
                 aria-controls="home-expenses-list" @click="revealAllCategories">
@@ -222,7 +223,7 @@ onBeforeUnmount(() => {
             </template>
             {{ t('home.expenses_view_all') }}
           </NTooltip>
-          <NTooltip>
+          <NTooltip :disabled="!canHover || !!details">
             <template #trigger>
               <NButton text size="small" :aria-label="t('home.expenses_details')" @click="openDetails()">
                 <NIcon :component="ListDetails" :size="17" aria-hidden="true" />

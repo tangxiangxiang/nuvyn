@@ -21,7 +21,7 @@ export const homeActivityKinds = ['note', 'board', 'diary', 'event', 'task', 'le
 export type HomeActivityKind = typeof homeActivityKinds[number]
 export type HomeActivityCounts = Record<HomeActivityKind, number>
 export type HomeActivityDay = HomeActivityCounts & { date: string }
-export type HomeActivityYear = { today: string; days: HomeActivityDay[] }
+export type HomeActivityYear = { today: string; ledgerDayEnd?: number; days: HomeActivityDay[] }
 export const emptyHomeActivityCounts = (): HomeActivityCounts => ({ note: 0, board: 0, diary: 0, event: 0, task: 0, ledger: 0 })
 export const homeActivityTotal = (counts: HomeActivityCounts) => homeActivityKinds.reduce((total, kind) => total + counts[kind], 0)
 

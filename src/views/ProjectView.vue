@@ -29,7 +29,7 @@ import ProjectNoteTree from '../features/projects/ProjectNoteTree.vue'
 import ProjectFinancePanel from '../features/projects/ProjectFinancePanel.vue'
 import ProjectStatusLabel from '../features/projects/ProjectStatusLabel.vue'
 import { projectScheduleGroups, scheduleDate } from '../features/projects/projectSchedule'
-import { localToday } from '../../shared/diaryLife'
+import { useLocalToday } from '../composables/useLocalToday'
 
 // The route page remains the deep-link entry point. Home supplies an explicit
 // identity to render this same workspace inside its modal without navigation.
@@ -53,9 +53,10 @@ const projects = shallowRef<Project[]>([])
 const publicRows = shallowRef<ProjectReference[]>([])
 const financeSummary = shallowRef<ProjectFinanceSummary | null>(null)
 const diaryRows = shallowRef<ProjectReference[]>([])
+const scheduleState = ref<'loading' | 'ready' | 'failed'>('loading')
 const loading = ref(true)
 const missing = ref(false)
-const failed = ref<'projects.failed' | 'projects.pin_limit' | null>(null)
+const failed = ref<'projects.failed' | 'projects.pin_limit' | 'projects.changed' | null>(null)
 let read: AbortController | undefined
 let privateRead: AbortController | undefined
 let mutation: AbortController | undefined
@@ -99,12 +100,8 @@ const groups = computed(() => groupOrder.map(kind => ({
 })))
 const noteRows = computed(() => publicRows.value.filter(row => row.kind === 'note'))
 const attachmentRows = computed(() => publicRows.value.filter(row => isProjectAttachmentKind(row.kind) && row.attachment))
-const scheduleToday = computed(() => {
-  // Re-evaluate when entering the tab or replacing the authorized snapshot.
-  void category.value
-  void diaryRows.value
-  return localToday()
-})
+const scheduleToday = useLocalToday(() => unlocked.value && !!id.value)
+watch(scheduleToday, () => void loadPrivate())
 const scheduleGroups = computed(() => {
   if (!unlocked.value || category.value !== 'schedule') return []
   const today = scheduleToday.value
@@ -130,7 +127,7 @@ const boardRows = computed(() => publicRows.value.filter(row => row.kind === 'bo
   .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || key(a).localeCompare(key(b))))
 const counts = computed(() => ({
   note: publicRows.value.filter(row => row.kind === 'note').length,
-  schedule: unlocked.value ? diaryRows.value.length : null,
+  schedule: unlocked.value && scheduleState.value === 'ready' ? diaryRows.value.length : null,
   finance: publicRows.value.filter(row => row.kind === 'ledger').length,
   board: publicRows.value.filter(row => row.kind === 'board').length,
   attachments: publicRows.value.filter(row => row.attachment?.available).length,
@@ -300,13 +297,20 @@ async function loadPrivate() {
   const identity = id.value
   const generation = epoch()
   privateRead = active
+  scheduleState.value = 'loading'
+  const current = () => privateRead === active && !active.signal.aborted && id.value === identity
+    && unlocked.value && generation === epoch()
   try {
     const result = await projectsApi.diary(identity, active.signal)
-    if (!active.signal.aborted && id.value === identity && unlocked.value && generation === epoch()) {
-      diaryRows.value = result.references
-    }
+    if (!current()) return
+    diaryRows.value = result.references
+    scheduleState.value = 'ready'
   } catch {
-    if (!active.signal.aborted && privateRead === active) diaryRows.value = []
+    if (!current()) return
+    diaryRows.value = []
+    scheduleState.value = 'failed'
+  } finally {
+    if (privateRead === active) privateRead = undefined
   }
 }
 
@@ -315,6 +319,7 @@ function clearPrivate() {
   privateRead = undefined
   privateMutation?.abort()
   privateMutation = undefined
+  scheduleState.value = 'loading'
   diaryRows.value = []
 }
 const stopTeardown = subscribeDiaryTeardown(clearPrivate)
@@ -364,8 +369,10 @@ async function mutate(action: (signal: AbortSignal) => Promise<void>, privateAct
   try {
     await action(active.signal)
   } catch (error) {
-    if (!active.signal.aborted) failed.value = error instanceof ProjectApiError && error.code === 'project-pin-limit'
-      ? 'projects.pin_limit' : 'projects.failed'
+    if (active.signal.aborted) return
+    const code = error instanceof ProjectApiError ? error.code : undefined
+    failed.value = code === 'project-pin-limit' ? 'projects.pin_limit'
+      : code === 'project-changed' ? 'projects.changed' : 'projects.failed'
   } finally {
     if (mutation === active) {
       busy.value = false
@@ -377,18 +384,18 @@ async function mutate(action: (signal: AbortSignal) => Promise<void>, privateAct
 
 function save() {
   const previous = project.value
-  const fields = { name: draftName.value.trim(), description: draftDescription.value.trim(), pinned: previous?.pinned ?? false, status: draftStatus.value }
+  const fields = { name: draftName.value.trim(), description: draftDescription.value.trim(), status: draftStatus.value }
   if (!fields.name) return
   void mutate(async signal => {
     if (editing.value && previous) {
-      const result = await projectsApi.update(previous.id, fields, signal)
+      const result = await projectsApi.update(previous.id, { ...fields, expected: originalDraft }, signal)
       if (!signal.aborted) {
         project.value = result.project
         editOpen.value = false
         emit('changed')
       }
     } else {
-      const result = await projectsApi.create(fields, signal)
+      const result = await projectsApi.create({ ...fields, pinned: false }, signal)
       if (!signal.aborted) {
         editOpen.value = false
         if (props.createOnly) emit('created', result.project)
@@ -402,7 +409,7 @@ function togglePin() {
   const current = project.value
   if (!current) return
   void mutate(async signal => {
-    const result = await projectsApi.update(current.id, { ...current, pinned: !current.pinned }, signal)
+    const result = await projectsApi.update(current.id, { pinned: !current.pinned }, signal)
     if (!signal.aborted) {
       project.value = result.project
       emit('changed')
@@ -580,9 +587,13 @@ function sourceLocation(row: ProjectReference) {
           :aria-labelledby="`project-group-${group.kind}`">
           <header class="project-panel-heading">
             <h2 :id="`project-group-${group.kind}`">{{ t(`projects.${group.label}`) }}</h2>
-            <span v-if="!group.locked" class="project-count">{{ group.count }}</span>
+            <span v-if="!group.locked && (group.category !== 'schedule' || scheduleState === 'ready')" class="project-count">{{ group.count }}</span>
           </header>
-          <ul v-if="!group.locked && group.items.length" class="project-rows project-overview-rows" tabindex="0"
+          <p v-if="group.category === 'schedule' && !group.locked && scheduleState !== 'ready'" class="project-muted project-empty" role="status">
+            {{ t(scheduleState === 'failed' ? 'projects.schedule_failed' : 'projects.load') }}
+            <NButton v-if="scheduleState === 'failed'" text size="small" @click="loadPrivate">{{ t('home.retry') }}</NButton>
+          </p>
+          <ul v-else-if="!group.locked && group.items.length" class="project-rows project-overview-rows" tabindex="0"
             :aria-labelledby="`project-group-${group.kind}`">
             <li v-for="row in group.items" :key="key(row)" class="project-row">
               <component :is="overviewIsButton(row) ? 'button' : RouterLink" class="project-target project-row-source"
@@ -614,9 +625,13 @@ function sourceLocation(row: ProjectReference) {
           :aria-labelledby="`project-group-${group.kind}`">
           <header class="project-panel-heading">
             <h2 :id="`project-group-${group.kind}`">{{ t(group.label) }}</h2>
-            <span class="project-count">{{ group.count }}</span>
+            <span v-if="scheduleState === 'ready'" class="project-count">{{ group.count }}</span>
           </header>
-          <div v-if="group.sections.length" class="project-schedule-list" tabindex="0" :aria-labelledby="`project-group-${group.kind}`">
+          <p v-if="scheduleState !== 'ready'" class="project-muted project-empty" role="status">
+            {{ t(scheduleState === 'failed' ? 'projects.schedule_failed' : 'projects.load') }}
+            <NButton v-if="scheduleState === 'failed'" text size="small" @click="loadPrivate">{{ t('home.retry') }}</NButton>
+          </p>
+          <div v-else-if="group.sections.length" class="project-schedule-list" tabindex="0" :aria-labelledby="`project-group-${group.kind}`">
             <section v-for="section in group.sections" :key="section.label" class="project-schedule-section">
               <h3>{{ t(section.label) }}</h3>
               <ul class="project-rows">
@@ -928,7 +943,8 @@ function sourceLocation(row: ProjectReference) {
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  /* Keep edge bounce from moving the list after a keyboard jump. */
+  overscroll-behavior: none;
   scrollbar-width: none;
 }
 .project-overview-rows::-webkit-scrollbar { display: none; }

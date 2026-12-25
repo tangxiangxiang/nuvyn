@@ -15,9 +15,7 @@ type Candidate = { item: HomeUpcomingItem; expiresAt?: number }
 
 function eventItem(event: DiaryEvent, today: string, timeZone: string, now: number): Candidate | undefined {
   let date = today
-  // A lunar year-end occurrence can fall in the following Gregorian year.
-  const lunar = event.recurrence === 'yearly' && event.dateRule?.calendar === 'chinese'
-  let start = occursOn(event, today) ? (lunar ? today : eventOccurrenceStart(event, today)) : null
+  let start = eventOccurrenceStart(event, today)
   let expiresAt: number | undefined
   if (start && !event.allDay && event.endTime) {
     const dayEnds = event.recurrence === 'none' ? today === event.endDate
@@ -33,7 +31,7 @@ function eventItem(event: DiaryEvent, today: string, timeZone: string, now: numb
       : nextOccurrence(event, from)
     if (!next) return
     date = next
-    start = lunar ? date : eventOccurrenceStart(event, date)
+    start = eventOccurrenceStart(event, date)
     expiresAt = undefined
   }
   if (!start) return

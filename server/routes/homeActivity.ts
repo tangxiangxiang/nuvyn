@@ -3,6 +3,7 @@ import { civilDate } from '../../shared/diaryLife.js'
 import { emptyHomeActivityCounts, homeActivityKinds, type HomeActivityDay } from '../../shared/homeActivity.js'
 import { diaryToday, DIARY_TIME_ZONE_HEADER, resolveDiaryTimeZone } from '../diaryDate.js'
 import { readDiaryHomeActivity } from '../diaryHomeActivity.js'
+import { localDateRange } from '../ledger/time.js'
 import { ledgerActivityCalendar, readLedgerHomeActivity } from '../ledger/repository.js'
 import { dailyActivityPage, HomeActivityChanged, HomeActivityLimit, HOME_ACTIVITY_READ_LIMIT, readBoardHomeActivity, readNoteHomeActivity, type ActivityRow } from '../homeActivity.js'
 import { withDiaryBodyOperation } from '../diaryAccess/guard.js'
@@ -82,7 +83,9 @@ routes.get('/:mode', async c => {
       for (const kind of homeActivityKinds) current[kind] += row[kind]
       publicCounts.set(row.date, current)
     }
-    return c.json({ today, days: [...publicCounts.values()].sort((a, b) => a.date.localeCompare(b.date)) })
+    // The browser already tracks local midnight. Only a different business zone needs another wakeup.
+    const ledgerDayEnd = ledger && ledger.timezone !== zone ? localDateRange(ledger.today, ledger.timezone).endMs : undefined
+    return c.json({ today, ledgerDayEnd, days: [...publicCounts.values()].sort((a, b) => a.date.localeCompare(b.date)) })
   } catch (error) {
     if (error instanceof HomeActivityChanged) return c.json({ code: 'home-activity-changed' }, 409)
     if (error instanceof HomeActivityLimit || error instanceof DiaryTaskExpansionLimit) return c.json({ code: 'home-activity-range-too-large' }, 413)

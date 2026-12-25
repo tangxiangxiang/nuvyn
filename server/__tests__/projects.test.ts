@@ -20,6 +20,7 @@ import { createAuthenticatedTestContext, closeAuthTestContext, jsonRequest,
 
 const originalRoot = CONTENT_DIR
 let db: Database.Database
+let boardReads = 0
 let auth: AuthenticatedTestContext
 let vault: string
 let id: string
@@ -29,13 +30,19 @@ function call(method: string, route: string, body?: unknown, capability?: string
   return app.fetch(capability ? withDiaryCapability(auth, request, capability) : withAuthCookie(auth, request))
 }
 const ref = (kind: string, target: string) => project + '/references/' + kind + '/' + target
+async function editProject(url: string, changes: object) {
+  const expected = (await (await call('GET', url)).json()).project
+  return call('PATCH', url, { ...changes, expected })
+}
 const references = async () => (await (await call('GET', project)).json()).references
 
 beforeEach(async () => {
   vault = await mkdtemp(path.join(os.tmpdir(), 'nuvyn-project-tests-'))
   await mkdir(path.join(vault, 'inbox'))
   await mkdir(path.join(vault, 'archive'))
-  db = new Database(':memory:')
+  db = new Database(':memory:', { verbose: sql => {
+    if (typeof sql === 'string' && /^\s*SELECT\b[\s\S]*\bFROM\s+boards\b/i.test(sql)) boardReads++
+  } })
   auth = createAuthenticatedTestContext({ db })
   setContentDir(vault)
   const created = await call('POST', '/api/projects', { name: 'Trip', description: 'Planning notes' })
@@ -113,6 +120,22 @@ describe('Minimal Projects', () => {
     expect(db.prepare('SELECT count(*) FROM project_references').pluck().get()).toBe(2)
   })
 
+  it('keeps concurrent profile and pin changes independent and rejects stale edits', async () => {
+    const original = (await (await call('GET', project)).json()).project
+    const edited = { name: 'Trip 2', description: 'Updated', status: 'completed' }
+    expect((await call('PATCH', project, { ...edited, expected: original })).status).toBe(200)
+    const pin = await call('PATCH', project, { pinned: true })
+    expect((await pin.json()).project).toEqual({ id, ...edited, pinned: true })
+    for (const stale of [{ ...original, pinned: true }, { name: 'Lost update', expected: original }]) {
+      const response = await call('PATCH', project, stale)
+      expect(response.status).toBe(409)
+      expect(await response.json()).toEqual({ code: 'project-changed' })
+    }
+    const next = await call('PATCH', project, { name: 'New', expected: edited })
+    expect((await next.json()).project).toEqual({ ...edited, name: 'New', id, pinned: true })
+    expect((await call('PATCH', project, {})).status).toBe(400)
+  })
+
   it('validates the four project statuses and excludes ended projects before applying the Home limit', async () => {
     const board = randomUUID()
     db.prepare('INSERT INTO boards(id,title,created_at,updated_at) VALUES(?,?,1,1)').run(board, 'Board')
@@ -124,7 +147,7 @@ describe('Minimal Projects', () => {
     const list = async () => (await (await call('GET', '/api/projects/home')).json()).projects
     expect((await list()).map((row: { id: string }) => row.id)).toEqual([id])
     for (const status of ['completed', 'failed', 'closed']) {
-      const changed = await call('PATCH', project, { name: 'Trip', pinned: true, status })
+      const changed = await editProject(project, { name: 'Trip', pinned: true, status })
       expect(changed.status).toBe(200)
       expect((await changed.json()).project).toMatchObject({ id, status, pinned: true })
       expect(await list()).toEqual([])
@@ -144,7 +167,7 @@ describe('Minimal Projects', () => {
     for (const status of ['completed', 'failed', 'closed']) {
       expect((await call('POST', '/api/projects', { name: status, pinned: true, status })).status).toBe(201)
     }
-    const reopened = await call('PATCH', project, { name: 'Trip', pinned: true, status: 'active' })
+    const reopened = await editProject(project, { name: 'Trip', pinned: true, status: 'active' })
     expect((await reopened.json()).project.status).toBe('active')
     const second = await call('POST', '/api/projects', { name: 'Another active', pinned: true })
     const secondId = (await second.json()).project.id
@@ -155,7 +178,7 @@ describe('Minimal Projects', () => {
 
   it('enforces a shared three-active-pin limit on create, patch and reopening without evicting projects', async () => {
     const pin = async (key: string, name: string, status = 'active', pinned = true) =>
-      call('PATCH', '/api/projects/' + key, { name, status, pinned })
+      editProject('/api/projects/' + key, { name, status, pinned })
     const create = async (name: string, pinned = true, status = 'active') =>
       call('POST', '/api/projects', { name, pinned, status })
     expect((await pin(id, 'Trip')).status).toBe(200)
@@ -341,6 +364,21 @@ describe('Minimal Projects', () => {
     db.prepare('DELETE FROM projects WHERE id=?').run(second)
     expect(db.prepare('SELECT count(*) FROM asset_references WHERE asset_id=?').pluck().get(assetId)).toBe(0)
     expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
+  })
+
+  it('preserves link order across a batch of boards and omits trashed and unrelated boards', async () => {
+    const ids = Array.from({ length: 105 }, () => randomUUID())
+    const board = db.prepare('INSERT INTO boards(id,title,created_at,updated_at) VALUES(?,?,1,?)')
+    const link = db.prepare("INSERT INTO project_references VALUES(?,'board',?,?)")
+    ids.forEach((key, i) => {
+      board.run(key, String(i), i + 1)
+      link.run(id, key, i + 1)
+    })
+    board.run(randomUUID(), 'Unrelated', 300)
+    db.prepare('UPDATE boards SET deleted_at=200 WHERE id=?').run(ids[1])
+    boardReads = 0
+    expect((await references()).map((row: { id: string }) => row.id)).toEqual(ids.filter((_, i) => i !== 1))
+    expect(boardReads).toBe(1)
   })
 
   it('keeps shared Note and Board counts aligned through deletion, recovery and project removal', async () => {
@@ -599,7 +637,7 @@ describe('Minimal Projects', () => {
     const board = randomUUID()
     db.prepare('INSERT INTO boards(id,title,created_at,updated_at) VALUES(?,?,1,1)').run(board, 'Board')
     expect((await call('PUT', ref('board', board))).status).toBe(204)
-    expect((await call('PATCH', project, { name: 'Trip updated', description: 'Still planning', pinned: true })).status).toBe(200)
+    expect((await editProject(project, { name: 'Trip updated', description: 'Still planning', pinned: true })).status).toBe(200)
     expect((await (await call('GET', '/api/projects')).json()).projects).toEqual([
       { id, name: 'Trip updated', description: 'Still planning', pinned: true, status: 'active' },
     ])
@@ -702,11 +740,11 @@ describe('Minimal Projects', () => {
     ]))
     expect((await (await call('GET', '/api/projects/home?scope=all')).json()).projects.every((row: { counts: object }) => !('schedule' in row.counts))).toBe(true)
     await call('DELETE', '/api/projects/' + unpinned)
-    expect((await call('PATCH', project, { name: 'Trip', pinned: true, status: 'completed' })).status).toBe(200)
+    expect((await editProject(project, { name: 'Trip', pinned: true, status: 'completed' })).status).toBe(200)
     expect((await (await call('GET', homeDiary, undefined, capability)).json()).counts).toEqual([])
     expect((await (await call('GET', homeDiary + '?scope=all', undefined, capability)).json()).counts).toEqual([{ projectId: id, count: 3 }])
     expect((await (await call('GET', project + '/diary', undefined, capability)).json()).references).toHaveLength(3)
-    expect((await call('PATCH', project, { name: 'Trip', pinned: true, status: 'active' })).status).toBe(200)
+    expect((await editProject(project, { name: 'Trip', pinned: true, status: 'active' })).status).toBe(200)
     expect((await (await call('GET', homeDiary, undefined, capability)).json()).counts).toEqual([{ projectId: id, count: 3 }])
     for (const [method, endpoint] of [
       ['GET', homeDiary + '?scope=all'],

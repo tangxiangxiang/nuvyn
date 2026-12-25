@@ -1,7 +1,7 @@
 import { moveBundleEntryPrefix } from './noteBundleOwnership.js'
 import { randomUUID } from 'node:crypto'
 import type { Database as DatabaseT } from 'better-sqlite3'
-import matter from './noteFrontmatterParser.js'
+import matter, { parseLegacyMetadataDate } from './noteFrontmatterParser.js'
 import {
   normalizeAndDedupeTags,
   TagNormalizationError,
@@ -717,15 +717,6 @@ export function restoreDocumentMetadataMutationCASIdempotent(
     return { kind: 'restored-now' }
   })
   return tx.immediate()
-}
-
-export function parseLegacyMetadataDate(value: unknown): number | undefined {
-  if (value instanceof Date && Number.isFinite(value.getTime())) return value.getTime()
-  if (typeof value === 'string') {
-    const parsed = Date.parse(value)
-    if (Number.isFinite(parsed)) return parsed
-  }
-  return undefined
 }
 
 function dateMs(value: unknown, fallback: number): number {

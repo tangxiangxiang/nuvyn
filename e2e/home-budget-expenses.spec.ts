@@ -92,13 +92,18 @@ test('Home shows the composition before fetching any transactions, and opens the
   const before = await scroller.evaluate(el => el.scrollTop)
   expect(before).toBeGreaterThan(0)
   expect((await expenses.getByRole('heading').boundingBox())!.y).toBe(header)
+  const trigger = expenses.getByRole('button', { name: '周期支出明细', exact: true })
+  const tooltip = page.locator('.n-tooltip').filter({ hasText: '周期支出明细' })
+  await trigger.hover()
+  await expect(tooltip).toBeVisible()
   const all = await Promise.all([
     page.waitForResponse(r => isPath(r.url(), detailPath) && r.ok()),
-    expenses.getByRole('button', { name: '周期支出明细', exact: true }).click(),
+    trigger.click(),
   ])
   expect(new URL(all[0].url()).searchParams.has('categoryId')).toBe(false)
   const dialog = page.getByRole('dialog', { name: '周期支出明细', exact: true })
   await expect(dialog).toBeVisible()
+  await expect(tooltip).toBeHidden()
   await expect(dialog.locator('time').nth(0)).toHaveAttribute('datetime', cycle.start)
   await expect(dialog.locator('time').nth(1)).toHaveAttribute('datetime', cycle.end)
   await expect(dialog.getByText('构成验收 其他 12', { exact: true })).toBeVisible()
@@ -345,6 +350,25 @@ test('Expense composition fades only while categories are clipped, without growi
   await scroller.evaluate(el => { el.scrollTop = el.scrollHeight })
   await expect(scroller).toHaveCSS('mask-image', 'none')
   if (output) await page.screenshot({ path: `${output}/expense-end-dark.png` })
+})
+
+test.describe('Touch Home', () => {
+  test.use({ hasTouch: true, viewport: { width: 430, height: 932 } })
+
+  test('tapping expense and budget actions leaves no tooltip over the dialog', async ({ page, period }) => {
+    await page.clock.install()
+    await page.goto('/')
+    for (const name of ['周期支出明细', '预算设置']) {
+      await page.getByRole('button', { name, exact: true }).tap()
+      const dialog = page.getByRole('dialog', { name, exact: true })
+      await expect(dialog).toBeVisible()
+      // A tap can synthesize mouseenter without a matching mouseleave.
+      await page.clock.runFor(500)
+      await expect(page.locator('.n-tooltip').filter({ hasText: name })).toBeHidden()
+      await page.keyboard.press('Escape')
+      await expect(dialog).toBeHidden()
+    }
+  })
 })
 
 test('Phone Home keeps the overview in one page with real budget and accessible expense dialogs', async ({ page, request, period }) => {

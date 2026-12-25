@@ -7,7 +7,7 @@ import { MAX_DOCUMENT_TAGS, normalizeAndDedupeTags, validatePersistentTag } from
 import { toLocalSlug } from '../shared/slug.js'
 import { sha256Hex, sha256HexBuffer } from './atomicTextWrite.js'
 import { validateDocumentMutation } from './documentMutationPolicy.js'
-import { parseLegacyMetadataDate } from './documentMetadata.js'
+import { parseLegacyMetadataDate } from './noteFrontmatterParser.js'
 import { captureDurableDirectoryIdentity } from './durableDirectoryIdentity.js'
 import { isValidPathSyntax, resolveSafeRelativePathDetailed } from './paths.js'
 import { rewriteImportedReferences } from './noteImportReferences.js'

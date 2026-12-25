@@ -78,9 +78,35 @@ describe('Diary database API', () => {
       expect(detail.status).toBe(200)
       const day = await detail.json()
       expect(day.items).toMatchObject([{ kind: date === localDate ? 'board' : 'ledger', at: Date.now() }])
-      expect(await annual.json()).toEqual({ today: '2027-01-01', days: [{ date, ...day.counts }] })
+      const ledgerDayEnd = Temporal.PlainDate.from(ledgerDate).add({ days: 1 }).toZonedDateTime(ledgerZone).epochMilliseconds
+      expect(await annual.json()).toEqual({ today: '2027-01-01', ledgerDayEnd, days: [{ date, ...day.counts }] })
     }
     expect((await request('GET', '/api/home/activity/day?date=2027-01-02', undefined, false, zone)).status).toBe(400)
+  })
+
+  it('includes lunar year-end anniversaries and birthdays in both activity views and Upcoming', async () => {
+    const zone = 'Asia/Shanghai'
+    vi.setSystemTime(new Date('2027-01-27T04:00:00Z'))
+    const session = createSession(db, auth.userId)
+    auth = { ...auth, ...session, cookie: `${auth.runtime.config.cookie.name}=${session.rawToken}` }
+    capability = (await auth.runtime.diaryAccess.unlock(auth.session.id, 'diary-access-test-password')).capability
+    const dateRule = { calendar: 'chinese', lunarMonth: 12, lunarDay: 20, isLeapMonth: false,
+      leapMonthPolicy: 'regular-month', shortMonthPolicy: 'last-day' }
+    for (const type of ['anniversary', 'birthday']) {
+      const response = await request('PUT', '/events/' + randomUUID(), {
+        ...event, title: 'Alice', type, dateRule, startDate: '2024-01-30', endDate: '2024-01-30',
+        ...(type === 'birthday' ? { birthday: { birthLunarYear: 2023 } } : {}),
+      }, true, zone)
+      expect(response.status).toBe(200)
+    }
+    const read = async (path: string) => (await request('GET', path, undefined, true, zone)).json()
+    const annual = await read('/api/home/activity/year?year=2027')
+    expect(annual.days).toMatchObject([{ date: '2027-01-27', event: 2 }])
+    const day = await read('/api/home/activity/day?date=2027-01-27')
+    expect(day.counts.event).toBe(2)
+    for (const rows of [day.items, (await read('/home-upcoming')).items]) {
+      expect(rows).toMatchObject([{ occurrenceDate: '2027-01-27' }, { occurrenceDate: '2027-01-27' }])
+    }
   })
 
   it('counts annual Home activity without exposing records or adding a second access boundary', async () => {

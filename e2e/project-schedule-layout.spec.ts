@@ -59,6 +59,10 @@ test('Project Schedule shows two natural-height grouped panels and independent s
     const detail = await request.get(project + '/diary', { headers })
     const recurring = (await detail.json()).references.find((r: { title: string }) => r.title === '年度订阅续费')
     expect(recurring.eventSchedule).toEqual({ date: date(3), upcoming: true, time: null })
+    let unavailable = true
+    await page.route('**' + project + '/diary', route => unavailable
+      ? route.fulfill({ status: 503, json: { code: 'unavailable' } })
+      : route.continue())
     await page.goto('/')
     const dialog = page.getByRole('dialog', { name: '项目详情', exact: true })
     const card = page.getByRole('link', { name, exact: true })
@@ -70,6 +74,11 @@ test('Project Schedule shows two natural-height grouped panels and independent s
     const todoPanel = dialog.getByRole('region', { name: '待办事项', exact: true })
     const eventPanel = dialog.getByRole('region', { name: '事件', exact: true })
     const lists = dialog.locator('.project-schedule-list')
+    await expect(todoPanel.getByRole('status')).toContainText('日程加载失败')
+    await expect(todoPanel.locator('.project-count')).toHaveCount(0)
+    await expect(eventPanel.locator('.project-count')).toHaveCount(0)
+    unavailable = false
+    await todoPanel.getByRole('button', { name: '重试' }).click()
     await expect(todoPanel.locator('.project-count')).toHaveText('4')
     await expect(eventPanel.locator('.project-count')).toHaveText('4')
     await expect(todoPanel.locator('.project-schedule-section h3')).toHaveText(['未完成', '已完成'])
@@ -125,6 +134,13 @@ test('Project Schedule shows two natural-height grouped panels and independent s
     await page.keyboard.press('End')
     await expect.poll(() => list.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
     await expect(todoPanel.getByRole('button', { name: /^完成需求评审/ })).toBeInViewport()
+    const refresh = page.waitForResponse(res => res.url().endsWith(project + '/diary') && res.ok())
+    await page.clock.setFixedTime(new Date(date(1) + 'T00:01:00+08:00'))
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await refresh
+    const yesterday = todoPanel.getByRole('button', { name: 'OEE 报表开发', exact: true }).locator('time')
+    await expect(yesterday).toHaveAttribute('datetime', date(0))
+    await expect(yesterday).toHaveText((date(0).slice(0, 4) === date(1).slice(0, 4) ? date(0).slice(5) : date(0)).replaceAll('-', '/'))
   } finally {
     await request.delete(project)
     for (const [path, version] of entries) await request.delete(path, { headers, data: { expectedVersion: version } })

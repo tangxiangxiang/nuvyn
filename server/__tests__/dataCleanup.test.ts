@@ -114,6 +114,8 @@ async function fixture(protectedRows: boolean) {
         add.run('a'.repeat(64), 'attachments/images/' + id + '.png', id, 'e'.repeat(64))
       }
     })()
+    const project = randomUUID()
+    const link = db.prepare("INSERT INTO project_references(project_id,kind,target_id,created_at) VALUES(?,'attachment-note-image',?,1)")
     if (protectedRows) {
       await seedHistory(db)
       const trashId = randomUUID()
@@ -121,14 +123,18 @@ async function fixture(protectedRows: boolean) {
       const dir = path.join(vault, '.nuvyn/attachment-trash')
       await mkdir(dir, { recursive: true })
       await writeFile(path.join(dir, trashId + '.png'), trash)
-      const foreign = db.prepare('SELECT path,resource_id FROM note_image_identity WHERE resource_id<>? LIMIT 2')
+      const foreign = db.prepare('SELECT path,resource_id FROM note_image_identity WHERE resource_id<>? LIMIT 3')
         .all(current) as Array<{ path: string; resource_id: string }>
       db.prepare(`INSERT INTO attachment_trash(id,vault_key,path,resource_id,mime_type,byte_size,sha256,dev,ino,mtime,recycled_at,state)
         VALUES(?,?,?,?,'image/png',?,?,'1','2','3',1,'trashed')`).run(trashId, attachmentVaultKey(vault),
         foreign[0]!.path, foreign[0]!.resource_id, trash.length, createHash('sha256').update(trash).digest('hex'))
+      for (const key of [project, randomUUID()]) {
+        db.prepare("INSERT INTO projects(id,name,created_at,updated_at) VALUES(?,'Linked',1,1)").run(key)
+        link.run(key, foreign[2]!.resource_id)
+      }
       await writeFile(path.join(vault, 'inbox/doc7.md'), '![ref](@/' + foreign[1]!.path + ')')
     }
-    const state = (connection = db) => ['documents','metadata_migrations','document_tags','tags','hidden_note_documents','note_image_identity','attachment_trash']
+    const state = (connection = db) => ['documents','metadata_migrations','document_tags','tags','hidden_note_documents','note_image_identity','attachment_trash','project_references']
       .map(table => connection.prepare('SELECT * FROM ' + table + (table === 'hidden_note_documents' ? '' : ' ORDER BY 1,2')).all())
     const original = state()
     const eligibility = async () => migrationEligibility(await scanDataIntegrity({ db, vault, data, signal }))
@@ -144,9 +150,9 @@ async function fixture(protectedRows: boolean) {
     if (protectedRows) {
       expect(preview.missingNotes.items.find(item => item.recoverable)?.resource).toBe('inbox/doc4.md')
       expect(rows.filter(item => !item.selection).map(item => item.protection).sort())
-        .toEqual(['current-reference', 'current-registration', 'trash-registration'])
+        .toEqual(['current-reference', 'current-reference', 'current-registration', 'trash-registration'])
     }
-    expect(ids).toHaveLength(protectedRows ? 1698 : 1702)
+    expect(ids).toHaveLength(protectedRows ? 1697 : 1702)
     expect((await post(CLEANUP_PLAN, { reviewId, ids: [ids[0], ids[0]] })).status).toBe(409)
     const single = await json(CLEANUP_PLAN, { reviewId, ids: [ids[0]] })
     expect(single).toMatchObject({ images: 1, notes: 0 })
@@ -156,7 +162,7 @@ async function fixture(protectedRows: boolean) {
         externalWritersPaused: true, confirmed: true })).status).toBe(409)
     } finally { clock.mockRestore() }
     const plan = await json(CLEANUP_PLAN, { reviewId, ids })
-    expect(plan).toMatchObject({ notes: protectedRows ? 4 : 5, images: protectedRows ? 1694 : 1697 })
+    expect(plan).toMatchObject({ notes: protectedRows ? 4 : 5, images: protectedRows ? 1693 : 1697 })
     const confirm = { planId: plan.id, ownerPassword, externalWritersPaused: true, confirmed: true }
     const response = await post(CLEANUP_BACKUP, { ...confirm, backupPassword })
     expect(response.status, response.ok ? '' : await response.text()).toBe(200)
@@ -170,6 +176,14 @@ async function fixture(protectedRows: boolean) {
     expect((await post(CLEANUP_APPLY, { ...apply, ownerPassword: 'wrong' })).ok).toBe(false)
     expect(state()).toEqual(original)
     const selected = rows.find(row => row.selection)!
+    if (protectedRows) {
+      const target = db.prepare('SELECT resource_id FROM note_image_identity WHERE path=?').pluck().get(selected.resource)
+      link.run(project, target)
+      expect((await post(CLEANUP_APPLY, apply)).status).toBe(409)
+      expect(db.prepare('SELECT count(*) FROM project_references').pluck().get()).toBe(3)
+      db.prepare('DELETE FROM project_references WHERE project_id=? AND target_id=?').run(project, target)
+      expect(state()).toEqual(original)
+    }
     const alter = db.prepare('UPDATE note_image_identity SET mtime=? WHERE vault_key=? AND path=?')
     alter.run('5', selected.vaultKey, selected.resource)
     expect((await post(CLEANUP_APPLY, apply)).status).toBe(409)

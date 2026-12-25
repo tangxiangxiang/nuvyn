@@ -11,3 +11,12 @@ export default function parseNoteFrontmatter(raw: string) {
     engines: { js: ignoreExecutableMetadata, javascript: ignoreExecutableMetadata },
   })
 }
+
+export function parseLegacyMetadataDate(value: unknown): number | undefined {
+  if (value instanceof Date && Number.isFinite(value.getTime())) return value.getTime()
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return undefined
+}

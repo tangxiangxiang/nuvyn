@@ -31,6 +31,8 @@ async function request<T>(suffix = '', method = 'GET', body?: unknown, signal?: 
 }
 
 type ProjectFields = Omit<Project, 'id'>
+type Profile = Omit<ProjectFields, 'pinned'>
+type ProjectPatch = { pinned: boolean } | (Profile & { expected: Profile })
 function location(id: string): string { return '/' + encodeURIComponent(id) }
 
 export const projectsApi = {
@@ -65,7 +67,7 @@ export const projectsApi = {
   detail: (id: string, signal?: AbortSignal) => request<{ project: Project; references: ProjectReference[]; financeSummary: ProjectFinanceSummary | null }>(location(id), 'GET', undefined, signal),
   diary: (id: string, signal: AbortSignal) => request<{ references: ProjectReference[] }>(location(id) + '/diary', 'GET', undefined, signal, true),
   create: (fields: ProjectFields, signal?: AbortSignal) => request<{ project: Project }>('', 'POST', fields, signal),
-  update: (id: string, fields: ProjectFields, signal?: AbortSignal) => request<{ project: Project }>(location(id), 'PATCH', fields, signal),
+  update: (id: string, fields: ProjectPatch, signal?: AbortSignal) => request<{ project: Project }>(location(id), 'PATCH', fields, signal),
   delete: (id: string, signal?: AbortSignal) => request<void>(location(id), 'DELETE', undefined, signal),
   reference: (projectId: string, key: ProjectReferenceKey, add: boolean, signal: AbortSignal) =>
     request<void>(location(projectId) + '/references/' + key.kind + '/' + encodeURIComponent(key.id),

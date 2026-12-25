@@ -238,7 +238,8 @@ async function openItem(item: HomeActivityItem) {
       </div>
     </template>
     <div v-if="date" class="activity-dialog-grid" :aria-busy="loading">
-      <aside ref="summary" class="activity-summary">
+      <!-- A new date gets its own scroll container, independent of pending wheel events. -->
+      <aside :key="date" ref="summary" class="activity-summary">
         <div class="recap-month">{{ dateMonth }}</div>
         <div class="recap-date"><strong>{{ dateObject?.day }}</strong></div>
         <div class="recap-weekday">{{ weekday }}</div>

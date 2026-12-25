@@ -77,11 +77,16 @@ export function registerVaultAttachmentIdentity(db: Database, root: string, path
   return row
 }
 
+// A missing or relocated image is still owned by every project linked to its stable ID.
+export function projectNoteImageReferenceQuery(db: Database) {
+  return db.prepare("SELECT 1 FROM project_references WHERE kind='attachment-note-image' AND target_id=? LIMIT 1")
+}
+
 /** Called with the existing verified trash generation and under its write fence. */
 export function hasProjectAttachmentReference(db: Database, row: IdentityProof): boolean {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='vault_attachment_identities'").get()) return false
   const managed = managedNoteImage(row.path)
-  if (managed && db.prepare("SELECT 1 FROM project_references WHERE kind='attachment-note-image' AND target_id=?").get(managed.id)) return true
+  if (managed && projectNoteImageReferenceQuery(db).get(managed.id)) return true
   return !!db.prepare(`SELECT 1 FROM vault_attachment_identities i JOIN project_references r
     ON r.kind='attachment-file' AND r.target_id=i.id
     WHERE i.vault_key=@vault_key AND i.path=@path AND i.sha256=@sha256

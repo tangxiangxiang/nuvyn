@@ -3,9 +3,8 @@ import path from 'node:path'
 import type { ManagedAttachment } from '../../../shared/attachmentProtocol.js'
 import { CONTENT_DIR, resolveSafeRelativePathDetailed, verifySafePathResolution } from '../../paths.js'
 import {
-  MARKDOWN_RESOURCE_IMAGE_MIME_BY_EXTENSION,
-  MARKDOWN_RESOURCE_SNIPPET_EXTENSIONS,
-} from '../../markdownResources.js'
+  IMAGE_MIME_BY_EXTENSION, SNIPPET_EXTENSIONS,
+} from '../../../shared/markdown/markdownResources.js'
 
 export const MAX_VAULT_ATTACHMENT_SCAN_DEPTH = 24
 export const MAX_VAULT_ATTACHMENT_SCAN_DIRECTORIES = 5_000
@@ -63,9 +62,9 @@ export function isAllowedVaultAttachmentPath(relativePath: string): boolean {
 
 export function vaultAttachmentMimeType(relativePath: string): string | null {
   const extension = path.posix.extname(relativePath).toLowerCase()
-  return MARKDOWN_RESOURCE_IMAGE_MIME_BY_EXTENSION[extension]
+  return IMAGE_MIME_BY_EXTENSION[extension]
     ?? EXTRA_MIME_BY_EXTENSION[extension]
-    ?? (MARKDOWN_RESOURCE_SNIPPET_EXTENSIONS.has(extension) ? 'text/plain' : null)
+    ?? (SNIPPET_EXTENSIONS.has(extension) ? 'text/plain' : null)
 }
 
 function isDiaryPath(relativePath: string): boolean {

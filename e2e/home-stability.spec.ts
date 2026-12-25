@@ -233,3 +233,34 @@ test('Home Projects marks a failed mutation refresh and drops delayed private co
     }
   }
 })
+
+test.describe('Ledger reaches January before Diary', () => {
+  test.use({ timezoneId: 'UTC' })
+  test('the active calendar follows the Ledger day without a browser date change', async ({ page }) => {
+    const midnight = Date.parse('2026-12-31T16:00:00Z')
+    await page.clock.install({ time: new Date(midnight - 60_000) })
+    let after = false
+    await page.route('**/api/home/activity/year?**', route => route.fulfill({ json: {
+      today: after ? '2027-01-01' : '2026-12-31',
+      ledgerDayEnd: after ? midnight + 86_400_000 : midnight,
+      days: after ? [{ date: '2027-01-01', ledger: 1, note: 0, board: 0, diary: 0, event: 0, task: 0 }] : [],
+    } }))
+    await page.goto('/')
+    const calendar = page.getByRole('region', { name: '年度活动', exact: true })
+    await expect(calendar.locator('[aria-current="date"]')).toHaveAttribute('data-activity-date', '2026-12-31')
+    after = true
+    await page.clock.fastForward(120_000)
+    await expect(calendar.locator('.activity-years > span')).toHaveText('2027')
+    // The browser's local date is still December 31. January 1 is selectable for Ledger.
+    const first = calendar.locator('[data-activity-date="2027-01-01"]')
+    await expect(first).toHaveAttribute('data-level', '1')
+    await expect(first).toBeEnabled()
+    await expect(calendar.locator('[aria-current="date"]')).toHaveCount(0)
+    await expect(calendar.locator('[data-activity-date="2027-01-02"]')).toBeDisabled()
+    await calendar.getByRole('button', { name: '上一年' }).click()
+    await expect(calendar.locator('[aria-current="date"]')).toHaveAttribute('data-activity-date', '2026-12-31')
+    await page.clock.fastForward(8 * 60 * 60 * 1000)
+    await expect(calendar.locator('[aria-current="date"]')).toHaveCount(0)
+    await expect(calendar.locator('.activity-years > span')).toHaveText('2026')
+  })
+})
