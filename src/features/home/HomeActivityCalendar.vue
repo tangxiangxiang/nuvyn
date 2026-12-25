@@ -66,6 +66,8 @@ function clear(keepPublic = false) {
 
 async function load(keepPublic = false) {
   const access = unlocked.value
+  // On first load keep the browser year visible. Only a displayed calendar can roll forward.
+  const followingCurrentYear = result.value !== null && year.value === currentYear.value
   clear(keepPublic && auth.state.value === 'authenticated')
   if (auth.state.value !== 'authenticated' || !resolved.value) return
   const active = new AbortController()
@@ -81,7 +83,6 @@ async function load(keepPublic = false) {
   try {
     const data = await homeActivityApi.year(String(selectedYear).padStart(4, '0'), active.signal)
     if (!current()) return
-    const followingCurrentYear = selectedYear === currentYear.value
     today.value = data.today
     if (followingCurrentYear && selectedYear !== currentYear.value) {
       changeYear(currentYear.value)

@@ -1132,7 +1132,7 @@ describe('Ledger query and projection API', () => {
     ))
     expect(destinationAccount).toMatchObject({
       transactions: [expect.objectContaining({ id: repayment.id })],
-      page: { total: 1, expenseMinor: 0, repaymentMinor: 150_000 },
+      page: expectedSummary,
     })
 
     const category = await json(await authenticated(

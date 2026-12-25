@@ -160,11 +160,11 @@ export function createFinanceDetails(context: LedgerAiContext, text: FinanceText
       if (needle && evidence.length === 0) continue
       matched.push({ ...logical, evidence })
 
-      // A logical match makes all its members eligible. Explicit filters still
-      // restrict statistical contributions, as in the Transactions table.
+      // Either account selects the whole transfer. Its charges can be booked
+      // to the other account, while movement() still uses actual account effects.
       const members = [row, ...companions]
       const contributions = members.filter((member) =>
-        inRange(member) && inAccount(member) && matchesType(member, hasCharges) && inCategory(member))
+        inRange(member) && matchesType(member, hasCharges) && inCategory(member))
       statisticalRows.push(...contributions)
       if (contributions.includes(row) && excluded.has(row.id) && ledgerTransactionContributesToStatistics(row)) {
         statisticsExcludedCount++

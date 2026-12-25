@@ -386,8 +386,14 @@ describe('Finance Agent execution', () => {
       ]),
     })
     expect(analysis.read({ kind: 'details', transferKind: 'repayment', accountId: loan })).toMatchObject({
-      matchedCount: 2, summary: { repaymentMinor: 180_000, expenseMinor: 0 },
+      matchedCount: 2,
+      summary: { repaymentMinor: 180_000, expenseMinor: 29_999, repaymentInterestNetMinor: 29_999, statisticsExcludedCount: 1 },
       accountMovement: { inflowMinor: 330_000, outflowMinor: 0, naturalBalanceDeltaMinor: -330_000 },
+    })
+    expect(analysis.read({ kind: 'details', transferKind: 'withdrawal', accountId: wallet })).toMatchObject({
+      matchedCount: 2,
+      summary: { expenseMinor: 400, withdrawalFeeMinor: 400 },
+      accountMovement: { inflowMinor: 19_800, outflowMinor: 0, naturalBalanceDeltaMinor: 19_800 },
     })
     expect(analysis.read({ kind: 'details', search: 'b-2', ...fullNotes })).toMatchObject({
       matchedCount: 1,
@@ -401,6 +407,9 @@ describe('Finance Agent execution', () => {
       { search: '1799.99' }, { search: '-0.01' }, { search: '转账' }, { search: 'b-2' },
       { search: '共享测试', type: 'expense' as const }, { search: '共享测试', type: 'transfer' as const },
       { search: '共享测试', accountId: loan },
+      { search: '共享测试', accountId: loan, type: 'transfer' as const },
+      { search: '共享测试', accountId: loan, categoryId: rebateCharge.categoryId },
+      { search: '共享测试', accountId: wallet },
       { search: '共享测试', categoryId: rebateCharge.categoryId },
     ]) {
       const { page, transactions } = projection.listTransactions(filter)

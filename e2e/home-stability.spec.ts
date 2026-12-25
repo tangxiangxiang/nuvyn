@@ -243,11 +243,12 @@ test.describe('Ledger reaches January before Diary', () => {
     await page.route('**/api/home/activity/year?**', route => route.fulfill({ json: {
       today: after ? '2027-01-01' : '2026-12-31',
       ledgerDayEnd: after ? midnight + 86_400_000 : midnight,
-      days: after ? [{ date: '2027-01-01', ledger: 1, note: 0, board: 0, diary: 0, event: 0, task: 0 }] : [],
+      days: [{ date: after ? '2027-01-01' : '2026-12-31', ledger: 1, note: 0, board: 0, diary: 0, event: 0, task: 0 }],
     } }))
     await page.goto('/')
     const calendar = page.getByRole('region', { name: '年度活动', exact: true })
     await expect(calendar.locator('[aria-current="date"]')).toHaveAttribute('data-activity-date', '2026-12-31')
+    await expect(calendar.locator('[aria-current="date"]')).toHaveAttribute('data-level', '1')
     after = true
     await page.clock.fastForward(120_000)
     await expect(calendar.locator('.activity-years > span')).toHaveText('2027')
