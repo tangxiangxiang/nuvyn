@@ -11,7 +11,7 @@
   },
   "walk-alt": {
     "column": 0,
-    "row": 4,
+    "row": 3,
     "yarn": null
   },
   "run": {
@@ -21,7 +21,7 @@
   },
   "run-alt": {
     "column": 1,
-    "row": 4,
+    "row": 3,
     "yarn": null
   },
   "crouch": {
@@ -77,29 +77,6 @@
       40.07
     ]
   },
-  "peek": {
-    "column": 2,
-    "row": 2,
-    "yarn": null
-  },
-  "writing": {
-    "column": 3,
-    "row": 2,
-    "yarn": null
-  },
-  "planning": {
-    "column": 0,
-    "row": 3,
-    "yarn": null
-  },
-  "computing": {
-    "column": 1,
-    "row": 3,
-    "yarn": [
-      33.94,
-      39.96
-    ]
-  },
   "begging": {
     "column": 2,
     "row": 3,
@@ -108,6 +85,21 @@
   "stretch": {
     "column": 3,
     "row": 3,
+    "yarn": null
+  },
+  "yawn": {
+    "column": 3,
+    "row": 2,
+    "yarn": null
+  },
+  "groom": {
+    "column": 2,
+    "row": 2,
+    "yarn": null
+  },
+  "belly-up": {
+    "column": 0,
+    "row": 4,
     "yarn": null
   }
 }

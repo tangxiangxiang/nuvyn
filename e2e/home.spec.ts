@@ -140,7 +140,7 @@ test('Home cat disclosure replaces navbar search and keeps chrome aligned', asyn
           hitWidth: button.getBoundingClientRect().width,
         }
       }))
-      expect(metrics.map(metric => metric.label)).toEqual(['抚摸', '喂食', '逗猫棒'])
+      expect(metrics.map(metric => metric.label)).toEqual(['抚摸', '喂食', '逗猫'])
       expect(new Set(metrics.map(metric => metric.x)).size).toBe(1)
       expect(metrics.map(metric => metric.y)).toEqual(metrics.map(metric => metric.y).sort((a, b) => a - b))
       expect(metrics[0]!.y).toBeGreaterThanOrEqual(original[0]!.y + original[0]!.height)
@@ -230,6 +230,100 @@ test('Home search shortcut is unavailable while Board retains search', async ({ 
   await expect(palette).toBeHidden()
 })
 
+test('Home cat atlas preserves the aspect ratio of every sprite cell', async ({ page }) => {
+  await page.goto('/')
+  const sprite = page.locator('.home-cat .cat-sprite')
+  await expect(sprite).toBeVisible()
+  const geometry = await sprite.evaluate(async element => {
+    const style = getComputedStyle(element)
+    const image = new Image()
+    image.src = style.backgroundImage.slice(5, -2)
+    await image.decode()
+    const [width, height] = style.backgroundSize.split(' ')
+    const renderedWidth = parseFloat(width!)
+    const renderedHeight = !height || height === 'auto'
+      ? renderedWidth * image.naturalHeight / image.naturalWidth
+      : parseFloat(height)
+    return {
+      width: renderedWidth,
+      height: renderedHeight,
+      naturalWidth: image.naturalWidth,
+      naturalHeight: image.naturalHeight,
+    }
+  })
+  expect(geometry.width / 4).toBe(96)
+  expect(geometry.height / (geometry.naturalHeight / 96)).toBe(48)
+  expect(geometry.naturalWidth / 4).toBe(192)
+})
+
+test('Home cat runs with the complete frame strip and a stride-timed loop', async ({ page }) => {
+  await page.addInitScript(() => { Math.random = () => .9 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/')
+  const stage = page.locator('.home-cat')
+  await expect(stage).toHaveAttribute('data-pose', 'run', { timeout: 8000 })
+  const strip = stage.locator('.cat-run img')
+  await expect(strip).toBeVisible()
+  const playback = await strip.evaluate((image: HTMLImageElement) => {
+    const style = getComputedStyle(image)
+    return {
+      width: image.naturalWidth,
+      height: image.naturalHeight,
+      frameWidth: image.clientWidth / 16,
+      frameHeight: image.clientHeight,
+      timing: style.animationTimingFunction,
+      duration: parseFloat(style.animationDuration) * 1000,
+      stride: parseFloat(getComputedStyle(image).getPropertyValue('--cat-period')),
+    }
+  })
+  expect(playback.width).toBe(16 * 192)
+  expect(playback.height).toBe(96)
+  expect(playback.frameWidth).toBe(96)
+  expect(playback.frameHeight).toBe(48)
+  expect(playback.timing).toContain('steps(16')
+  expect(playback.duration).toBeCloseTo(playback.stride, 0)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  await expect(strip).toBeHidden()
+
+  // Transparent padding can hide a size change even when all the CSS boxes match.
+  const { idle, run } = await stage.evaluate(async element => {
+    const style = getComputedStyle(element.querySelector('.cat-sprite')!)
+    const atlas = new Image()
+    atlas.src = style.backgroundImage.slice(5, -2)
+    const strip = element.querySelector<HTMLImageElement>('.cat-run img')!
+    await Promise.all([atlas.decode(), strip.decode()])
+    const canvas = document.createElement('canvas')
+    canvas.width = 192
+    canvas.height = 96
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+    function measure(image: HTMLImageElement, x: number, y: number) {
+      ctx.clearRect(0, 0, 192, 96)
+      ctx.drawImage(image, -x, -y)
+      const { data } = ctx.getImageData(0, 0, 192, 96)
+      let area = 0
+      let bottom = 0
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i]! < 128) continue
+        area++
+        bottom = Math.floor(i / (4 * 192))
+      }
+      return { area, bottom }
+    }
+    return {
+      idle: measure(atlas, -2 * parseFloat(style.backgroundPositionX), -2 * parseFloat(style.backgroundPositionY)),
+      run: Array.from({ length: 16 }, (_, i) => measure(strip, i * 192, 0)),
+    }
+  })
+  for (const frame of run) {
+    expect(frame.area / idle.area).toBeGreaterThan(.9)
+    expect(frame.area / idle.area).toBeLessThan(1.1)
+  }
+  for (const contact of [run[0]!, run[15]!]) {
+    expect(Math.abs(contact.bottom - idle.bottom)).toBeLessThanOrEqual(2)
+  }
+})
+
 test('Home cat moves independently of yarn and stops safely on resize or reduced motion', async ({ page }) => {
   await page.addInitScript(() => { Math.random = () => .55 }) // weighted Walk, including a destination to the right
   await page.emulateMedia({ reducedMotion: 'no-preference' })
@@ -247,6 +341,23 @@ test('Home cat moves independently of yarn and stops safely on resize or reduced
   const initialHeader = await header.boundingBox()
 
   await expect(stage).toHaveAttribute('data-pose', 'walk', { timeout: 7000 })
+  const strip = cat.locator('.cat-walk img')
+  await expect(strip).toBeVisible()
+  await expect(cat.locator('.cat-sprite, .cat-detail').filter({ visible: true })).toHaveCount(0)
+  const frames = await strip.evaluate(el => {
+    const [start, loop] = el.getAnimations()
+    const period = parseFloat(getComputedStyle(el).getPropertyValue('--cat-period'))
+    const width = el.parentElement!.clientWidth
+    // Sample the center of each frame, including the first loop boundary.
+    return Array.from({ length: 25 }, (_, index) => {
+      for (const animation of [start!, loop!]) {
+        animation.pause()
+        animation.currentTime = (index + .5) * period / 4
+      }
+      return -new DOMMatrixReadOnly(getComputedStyle(el).transform).m41 / width
+    })
+  })
+  for (const [index, frame] of frames.entries()) expect(frame).toBeCloseTo(index === 24 ? 8 : index)
   await expect.poll(async () => (await cat.boundingBox())!.x - initialCat!.x).toBeGreaterThan(8)
   expect(await yarn.boundingBox()).toEqual(initialYarn)
   expect(await header.boundingBox()).toEqual(initialHeader)
@@ -289,7 +400,34 @@ test('Home cat moves independently of yarn and stops safely on resize or reduced
   await expect(stage).toHaveCount(0)
 })
 
-test('Cat interactions interrupt each other without queued actions or escaped props', async ({ page }) => {
+test('Home cat yawns without additional objects without moving the track or hiding the yarn', async ({ page }) => {
+  await page.addInitScript(() => { Math.random = () => .75 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/')
+  const stage = page.locator('.home-cat')
+  const cat = stage.locator('.cat-track')
+  const sprite = cat.locator('.cat-sprite')
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  const initialTrack = await cat.boundingBox()
+  await expect(stage).toHaveAttribute('data-pose', 'yawn', { timeout: 7000 })
+  const frameFitsAtlas = await sprite.evaluate(async el => {
+    const style = getComputedStyle(el)
+    const [x, y] = style.backgroundPosition.split(' ').map(parseFloat)
+    const [width, height] = style.backgroundSize.split(' ')
+    const image = new Image()
+    image.src = style.backgroundImage.slice(5, -2)
+    await image.decode()
+    const w = parseFloat(width!)
+    const h = !height || height === 'auto' ? w * image.naturalHeight / image.naturalWidth : parseFloat(height)
+    return image.naturalWidth === w * 2 && image.naturalHeight === h * 2 &&
+      -x! + el.clientWidth <= w && -y! + el.clientHeight <= h
+  })
+  expect(frameFitsAtlas).toBe(true)
+  expect(await cat.boundingBox()).toEqual(initialTrack)
+  await expect(stage.locator('.cat-ball')).toBeVisible()
+})
+
+test('Cat interactions interrupt each other without queued actions or extra objects', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto('/')
   const scene = page.locator('.home-cat')
@@ -297,9 +435,8 @@ test('Cat interactions interrupt each other without queued actions or escaped pr
   const actions = page.locator('.cat-actions')
   const hand = actions.getByRole('button', { name: '抚摸' })
   const fish = actions.getByRole('button', { name: '喂食' })
-  const wand = actions.getByRole('button', { name: '逗猫棒' })
+  const wand = actions.getByRole('button', { name: '逗猫' })
   const cat = scene.locator('.cat-track')
-  const prop = scene.locator('.cat-prop-track')
   await expect(scene).toHaveAttribute('data-pose', 'idle')
   await expect(page.locator('.home-page-heading time')).toHaveCount(0)
   await controls.getByRole('button', { name: '互动选项' }).click()
@@ -311,32 +448,53 @@ test('Cat interactions interrupt each other without queued actions or escaped pr
   await expect.poll(async () => (await cat.boundingBox())!.x).toBe(petX)
   await expect(scene).toHaveAttribute('data-pose', 'idle')
 
-  await fish.click()
-  await expect(scene).toHaveAttribute('data-prop', 'fish')
+  await fish.hover()
+  await page.mouse.down()
+  await expect(scene).toHaveAttribute('data-pose', 'begging')
+  await expect(scene.locator('.cat-drawing')).toHaveCSS('transform', 'matrix(-1, 0, 0, 1, 0, 0)')
+  await expect(scene.locator('.cat-bowl-track')).toBeHidden()
+  await page.mouse.up()
+  await expect(scene.locator('.cat-bowl-track')).toBeVisible()
+  const dish = await scene.locator('.cat-bowl-track').boundingBox()
   await expect(scene).toHaveAttribute('data-pose', 'eating')
+  await expect(scene.locator('.cat-feed')).toBeVisible()
+  await expect(scene.locator('.cat-bowl-track img:visible')).toHaveCount(1)
+  expect(await scene.locator('.cat-bowl-track').boundingBox()).toEqual(dish)
+  const meal = await scene.locator('.cat-feed img').evaluate((sprite: HTMLImageElement) => {
+    const width = sprite.parentElement!.clientWidth
+    const lap = sprite.getAnimations()[0]!
+    const duration = Number(lap.effect!.getTiming().duration)
+    const elapsed = lap.currentTime
+    // Sample each exposure, including the held final pose, without waiting on the wall clock.
+    const frames = Array.from({ length: 13 }, (_, i) => {
+      const progress = i < 9 ? (i + .5) * .59 / 9 : i < 12 ? .59 + (i - 8.5) * .34 / 3 : .96
+      lap.currentTime = duration * progress
+      return -new DOMMatrixReadOnly(getComputedStyle(sprite).transform).m41 / width
+    })
+    lap.currentTime = elapsed
+    return { frames, count: sprite.clientWidth / width }
+  })
+  expect(meal.count).toBe(13)
+  for (const [index, frame] of meal.frames.entries()) expect(frame).toBeCloseTo(index)
   await expect(scene).toHaveAttribute('data-pose', 'satisfied')
-  await expect(scene).not.toHaveAttribute('data-prop', 'fish')
+  await expect(scene.locator('.cat-bowl-track')).toBeHidden()
   await expect(scene).toHaveAttribute('data-pose', 'idle')
 
   await wand.click()
   await expect(wand).toHaveAttribute('aria-pressed', 'true')
-  await expect(scene).toHaveAttribute('data-pose', 'pounce')
-  await expect(scene).toHaveAttribute('data-prop', 'wand')
   const lane = (await scene.boundingBox())!
-  for (const item of [cat, prop, scene.locator('.cat-ball-track')]) {
+  for (const item of [cat, scene.locator('.cat-ball-track')]) {
     const box = (await item.boundingBox())!
     expect(box.x).toBeGreaterThanOrEqual(lane.x - .5)
     expect(box.x + box.width).toBeLessThanOrEqual(lane.x + lane.width + .5)
   }
   await wand.click()
   await expect(wand).toHaveAttribute('aria-pressed', 'false')
-  await expect(scene).not.toHaveAttribute('data-prop', 'wand')
   await expect(scene).toHaveAttribute('data-pose', 'idle')
 
   await fish.click()
   await hand.click()
   await expect(scene).toHaveAttribute('data-pose', 'petting')
-  await expect(scene).not.toHaveAttribute('data-prop', 'fish')
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(scene).toHaveAttribute('data-pose', 'static')
   const staticX = (await cat.boundingBox())!.x
@@ -369,21 +527,21 @@ test('Home cat keeps only the last interaction and cancels it on resize or hide'
     const buttons = el.querySelectorAll('button')
     for (let i = 0; i < 8; i++) buttons.forEach(button => button.click())
   })
-  await expect(active).toHaveAttribute('aria-label', '逗猫棒')
-  await expect(scene).toHaveAttribute('data-pose', 'pounce')
-  await expect(scene).toHaveAttribute('data-prop', 'wand')
+  await expect(active).toHaveAttribute('aria-label', '逗猫')
+  await expect(scene.locator('.cat-ball-track')).toHaveCount(1)
 
   // Read after ResizeObserver delivery, while an uncancelled tease would still be running.
   expect(await scene.evaluate(async el => {
     el.style.flex = '0 0 68px'
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-    return el.hasAttribute('data-prop')
+    return el.querySelectorAll('.cat-track, .cat-ball-track').length !== 2 ||
+      el.querySelector('.cat-prop-track') !== null
   })).toBe(false)
   await expect(active).toHaveCount(0)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(scene).toHaveAttribute('data-pose', 'static')
   await actions.getByRole('button', { name: '喂食' }).click()
-  await expect(scene).toHaveAttribute('data-prop', 'fish')
+  await expect(scene).toHaveAttribute('data-pose', 'eating')
   expect(await scene.evaluate(el => {
     const lane = el.getBoundingClientRect()
     return lane.width === 68 && el.getAnimations({ subtree: true }).length === 0 &&
@@ -397,7 +555,7 @@ test('Home cat keeps only the last interaction and cancels it on resize or hide'
   expect(await scene.evaluate(el => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: true })
     document.dispatchEvent(new Event('visibilitychange'))
-    return el.hasAttribute('data-prop')
+    return el.querySelector('.cat-prop-track') !== null
   })).toBe(false)
   await expect(active).toHaveCount(0)
   await scene.evaluate(el => el.style.removeProperty('flex'))
@@ -430,7 +588,7 @@ test('Home cat resumes after a motion failure and releases the moving track on S
   await page.getByRole('button', { name: '喂食' }).click()
   await expect.poll(() => track.evaluate(el => Object.hasOwn(el, 'animate'))).toBe(false)
   await expect(scene).toHaveAttribute('data-pose', 'idle')
-  await expect(scene).not.toHaveAttribute('data-prop')
+  await expect(scene.locator('.cat-prop-track')).toHaveCount(0)
 
   // Hold the next walk open so natural completion cannot mask missing cleanup.
   const walk = await page.waitForFunction(() => {

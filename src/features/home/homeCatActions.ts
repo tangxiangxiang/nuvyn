@@ -1,8 +1,10 @@
 import {
-  chooseCatAction, chooseCatTarget, chooseYarnAction, planCatProp, planStride, planYarnPose, randomBetween,
+  chooseCatAction, chooseCatTarget, chooseYarnAction, planChase, planStride, planYarnPose, randomBetween,
   yarnAnchor, type CatAction, type CatInteraction, type YarnAction, type YarnPose,
 } from './homeCatBehavior'
-import { pause, type CatMotion } from './homeCatMotion'
+import { pause, turnDuration, type CatMotion } from './homeCatMotion'
+
+export const mealDuration = 2400
 
 /** Leave the ball where it is. If a pose cannot reach it, don't pull it
  * across the floor to make the pose fit. */
@@ -10,15 +12,18 @@ async function approachYarn(scene: CatMotion, pose: YarnPose, signal: AbortSigna
   const { x, y } = yarnAnchor(pose)
   const plan = planYarnPose(scene.ball, scene.x, 96, scene.limit, x)
   if (Math.abs(plan.target + plan.anchor - scene.ball) > 1) return false
-  if ((pose === 'sleep' || pose === 'computing') && Math.abs(plan.target - scene.x) > 28) return false
+  if (pose === 'sleep' && Math.abs(plan.target - scene.x) > 28) return false
   // Start the toss with the ball at the forepaws. Roll onto the back under it.
   const approach = pose === 'yarn-roll' ? plan.target - plan.direction * (66 - x) : plan.target
   if (approach < 0 || approach > scene.limit) return false
-  await scene.travel(approach, Math.abs(approach - scene.x) > 125, signal)
+  const distance = Math.abs(approach - scene.x)
+  // A small adjustment at the paws shouldn't trigger a walk and two turns.
+  if (distance >= 12) await scene.travel(approach, distance > 125, signal)
   await scene.face(plan.direction, signal)
   signal.throwIfAborted()
   scene.pose('crouch')
-  await pause(290, signal)
+  if (distance < 12) await scene.moveCat(approach, 130, signal)
+  await pause(230, signal)
   signal.throwIfAborted()
   if (pose === 'yarn-roll' || pose === 'yarn-carry') {
     await Promise.all([scene.lift(y, signal), scene.moveCat(plan.target, 260, signal)])
@@ -29,11 +34,6 @@ async function approachYarn(scene: CatMotion, pose: YarnPose, signal: AbortSigna
 }
 
 async function playYarn(scene: CatMotion, kind: YarnAction, signal: AbortSignal) {
-  await scene.face(scene.ball < scene.x + 48 ? -1 : 1, signal)
-  signal.throwIfAborted()
-  scene.pose('crouch')
-  await pause(340, signal)
-  signal.throwIfAborted()
   const contactPose: YarnPose = kind === 'chase' ? 'yarn-tap' : `yarn-${kind}`
   if (!(await approachYarn(scene, contactPose, signal))) return
   signal.throwIfAborted()
@@ -42,27 +42,28 @@ async function playYarn(scene: CatMotion, kind: YarnAction, signal: AbortSignal)
   if (kind === 'carry' && available >= 8) {
     await scene.carry(distance, signal)
   } else {
-    await pause(kind === 'tangled' ? 2400 : kind === 'roll' ? 1440 : 540, signal)
+    await pause(kind === 'tangled' ? 2400 : kind === 'roll' ? 1440 : 240, signal)
   }
   signal.throwIfAborted()
   const dy = scene.revealYarn()
   scene.pose('crouch')
-  if ((kind === 'tap' || kind === 'chase') && available >= 8) {
-    const chase = kind === 'chase' && available >= 24
-    const duration = chase ? planStride(distance, true).duration + 145 : 660
+  const chase = kind === 'chase' && planChase(scene.x, scene.limit, scene.direction, scene.ball)
+  if (chase) {
+    const lead = 145
+    const duration = planStride(chase.distance, true).duration + lead + (chase.turn ? turnDuration : 0)
     const follow = async () => {
-      await pause(145, signal)
+      await pause(lead, signal)
       signal.throwIfAborted()
-      await scene.travel(scene.x + distance, true, signal)
+      await scene.travel(chase.target, true, signal)
     }
-    await Promise.all([scene.roll(distance, duration, signal), chase && follow()])
+    await Promise.all([scene.roll(chase.roll, duration, signal), follow()])
     signal.throwIfAborted()
-    if (chase) {
-      scene.embed('yarn-chase')
-      await pause(540, signal)
-      signal.throwIfAborted()
-      scene.revealYarn()
-    }
+    scene.embed('yarn-chase')
+    await pause(460, signal)
+    signal.throwIfAborted()
+    scene.revealYarn()
+  } else if ((kind === 'tap' || kind === 'chase') && available >= 8) {
+    await scene.roll(distance, 660, signal)
   } else if (Math.abs(dy) > 3) {
     await scene.drop(dy, signal)
   }
@@ -80,21 +81,23 @@ export async function live(scene: CatMotion, signal: AbortSignal) {
       await scene.travel(chooseCatTarget(scene.x, scene.limit), next === 'run', signal)
     } else if (next === 'play') {
       await playYarn(scene, chooseYarnAction(), signal)
-    } else if (next === 'sleep' || next === 'computing') {
-      if (await approachYarn(scene, next, signal)) {
-        await pause(next === 'sleep' ? randomBetween(20_000, 70_000) : randomBetween(3200, 6700), signal)
+    } else if (next === 'sleep') {
+      const sleeping = await approachYarn(scene, next, signal)
+      if (sleeping) {
+        await pause(randomBetween(20_000, 70_000), signal)
         signal.throwIfAborted()
         scene.revealYarn()
-        scene.pose(next === 'sleep' ? 'stretch' : 'idle')
-        await pause(1350, signal)
-      } else {
-        signal.throwIfAborted()
-        scene.pose(next === 'sleep' ? 'stretch' : 'writing')
-        await pause(2300, signal)
       }
+      signal.throwIfAborted()
+      scene.pose('stretch')
+      await pause(sleeping ? 1350 : 2300, signal)
     } else {
       scene.pose(next)
-      await pause(next === 'idle' ? randomBetween(3500, 12_000) : randomBetween(1600, 5500), signal)
+      const duration = next === 'idle' ? randomBetween(3500, 12_000)
+        : next === 'belly-up' ? randomBetween(9000, 18_000)
+        : next === 'yawn' ? randomBetween(900, 1450)
+        : randomBetween(1600, 5500)
+      await pause(duration, signal)
     }
     signal.throwIfAborted()
     scene.pose('idle')
@@ -102,58 +105,63 @@ export async function live(scene: CatMotion, signal: AbortSignal) {
   }
 }
 
-export async function interact(scene: CatMotion, action: CatInteraction, stationary: boolean, signal: AbortSignal) {
+export async function interact(scene: CatMotion, action: CatInteraction, stationary: boolean, signal: AbortSignal,
+  feedHold?: AbortSignal) {
   if (action === 'pet') {
     scene.pose('petting')
     await pause(stationary ? 650 : 1550, signal)
     return
   }
 
-  const kind = action === 'feed' ? 'fish' : 'wand'
-  const plan = (reach: number) => planCatProp(scene.x, Math.min(96, scene.width), Math.min(26, scene.width),
-    scene.limit, Math.max(0, scene.width - 26), stationary ? 0 : reach, Math.random, kind)
-  const initial = plan(action === 'feed' ? 98 : 22)
-  if (stationary) scene.orient(initial.direction)
-  else await scene.face(initial.direction, signal)
-  signal.throwIfAborted()
-  scene.showProp(kind, initial.prop)
   if (action === 'feed') {
-    if (!stationary) {
-      scene.pose('begging')
-      await pause(440, signal)
-      await scene.travel(initial.target, false, signal)
-      signal.throwIfAborted()
-      scene.pose('crouch')
-      await pause(180, signal)
+    // Look toward the user while the feed control is held.
+    scene.pose('begging')
+    await pause(stationary ? 200 : 440, signal)
+    if (feedHold && !feedHold.aborted && !signal.aborted) {
+      const end = AbortSignal.any([signal, feedHold])
+      await new Promise<void>(resolve => end.addEventListener('abort', () => resolve(), { once: true }))
     }
     signal.throwIfAborted()
-    scene.pose('eating')
-    await pause(stationary ? 500 : 1150, signal)
+    // Keep the bowl ahead of the cat's current facing direction. Turn only
+    // when the edge leaves too little room for the approach.
+    const forward = scene.direction === 1 ? scene.limit - scene.x : scene.x
+    const backward = scene.direction === 1 ? scene.x : scene.limit - scene.x
+    const direction = !stationary && forward < 20 && backward > forward
+      ? (scene.direction === 1 ? -1 : 1) : scene.direction
+    const available = direction === 1 ? scene.limit - scene.x : scene.x
+    const target = scene.x + direction * Math.min(stationary ? 0 : 80, available)
+    const scale = Math.min(1, scene.width / 96)
+    const bowlWidth = Math.min(22, scene.width * .25)
+    const mouth = direction === 1 ? 67 : 96 - 67
+    // Begging always faces the controls on the right, even after a leftward walk.
+    if (!stationary) {
+      scene.orient(1)
+      await scene.face(direction, signal)
+    }
     signal.throwIfAborted()
-    scene.showProp()
+    scene.showBowl(target + mouth * scale - bowlWidth / 2, Math.random() < .5 ? 'kibble' : 'fish')
+    if (!stationary) await scene.travel(target, false, signal)
+    signal.throwIfAborted()
+    scene.pose('eating')
+    await pause(stationary ? 650 : mealDuration, signal)
+    signal.throwIfAborted()
     scene.pose('satisfied')
-    await pause(stationary ? 320 : 830, signal)
+    await pause(stationary ? 320 : 620, signal)
+    signal.throwIfAborted()
+    scene.hideBowl()
     return
   }
 
-  scene.pose('teasing')
-  await pause(stationary ? 780 : 480, signal)
-  if (stationary) return
+  if (stationary) {
+    scene.pose('teasing')
+    await pause(780, signal)
+    return
+  }
   for (let round = 0; round < 3; round++) {
     signal.throwIfAborted()
-    const next = plan(68)
-    await scene.face(next.direction, signal)
+    await playYarn(scene, 'chase', signal)
     signal.throwIfAborted()
-    scene.pose('teasing')
-    const jump = async () => {
-      await pause(175, signal)
-      signal.throwIfAborted()
-      scene.pose('pounce')
-      await scene.moveCat(next.target, 440, signal)
-    }
-    await Promise.all([scene.moveProp(next.prop, 590, signal), jump()])
-    signal.throwIfAborted()
-    scene.pose('teasing')
+    scene.pose('crouch')
     await pause(360, signal)
   }
 }

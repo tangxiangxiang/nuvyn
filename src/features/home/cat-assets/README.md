@@ -3,21 +3,47 @@
 The owner supplied the Gemini-generated transparent PNG
 `Gemini_Generated_Image_539d5744b935b40e.png` (2048×2048,
 SHA-256 `63e637f3bea49806c4678905af5344cb509af7598dec1f3442f337efbeb12170`).
-The original is not served. `scripts/home-cat-sprites.py` extracts the sixteen
+The original is not served. `scripts/home-cat-sprites.py` extracts the thirteen
 poses into aligned 2× WebP frames and extracts the separate yarn ball from
 the tap pose. `frames.json` stores atlas coordinates and the center of any
 baked-in yarn so the independent ball can be handed off without duplication.
 
-Walk and run alternate their original poses with short, offline lower-leg
-recovery variants; the supplied sheet is not a continuous animation.
+The owner's transparent five-column sheet (2304×1728) supplies yawn, groom
+and belly-up poses. After building the base atlas, run
+`python scripts/home-cat-daily-sprites.py SHEET.png [OUTPUT_DIR]`
+to append those poses. The combined atlas is 768×480 pixels.
+
+Feeding uses the owner's two 4914×768 JPEG sequences. Run
+`node scripts/home-cat-feed-strip.mjs FOOD.jpg FISH.jpg [OUTPUT_DIR]`
+with the project's Playwright Chromium installed. The 13 slots in `feed.png`
+share the same ground and mouth anchors. The cat looks right while Feed is
+held. On release, one of the two dishes appears at x=67 in the 96px slot
+(mirrored for leftward travel). It stays still through the last head lift
+and fades out while the cat rests.
+
+Walking uses the owner's PixelForge export `小猫_pixel_frames.zip`
+(SHA-256 `e52042604106e4f213a3aa1278486dd652fbe4fcc378e0c26374b7c9fcbabbcd`).
+To rebuild `walk.png`, pack the 24 transparent 106×96 PNGs in `05_行走`
+in manifest order, left to right without padding or resizing (2544×96).
+Frames 1–8 start the walk with a blink. Frames 9–24 loop at four frames
+per stride period. The 2× strip is offset by 22px horizontally and 5px
+vertically in the existing slot so the eyes and paws align with idle.
+
+Running uses the owner's upright-tail 16-frame transparent strip (5632×704).
+Rebuild `run.png` with
+`python scripts/home-cat-run-strip.py SOURCE.png [OUTPUT.png]`. The script
+checks the source SHA-256, uses one scale and ground line for the entire
+stride, and starts and ends on contact frames to match the idle pose.
+The animation loops once per stride and travel uses the same cadence.
+The fallback walk and run alternate the original poses with short,
+offline lower-leg recovery variants while the strips load.
 The 96×48 CSS pixel slots include transparent margins. Local CSS layers reuse
 the same slot for the idle tail, alternating hind paws and closed-eye nuzzle.
-The fish and wand are independent line-art props anchored to the crouching
-muzzle and extended paw. The independent ball is 13px across including padding
-to match the 10–12px visible yarn in the baked poses. Sleep and computing
-include yarn in the original art and are used only when the ball is nearby.
+The independent ball is 13px across including padding
+to match the 10–12px visible yarn in the baked poses. The sleeping pose includes
+yarn in the original art and is used only when the ball is nearby.
 
-Rebuild with `python scripts/home-cat-sprites.py SOURCE.png OUTPUT_DIR` using
+Rebuild the WebP assets with `python scripts/home-cat-sprites.py SOURCE.png OUTPUT_DIR` using
 the exact original above and Pillow, NumPy and SciPy. A clipboard copy or
 re-encoded PNG may look identical but fail the source hash check. Keep that
 check intact. The atlas and manifest are sufficient for playback. No

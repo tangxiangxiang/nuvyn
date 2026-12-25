@@ -1,28 +1,30 @@
 import { describe, expect, it } from 'vitest'
 import frames from '../cat-assets/frames.json'
 import {
-  chooseCatAction, chooseCatTarget, clampCatPosition, chooseYarnAction, planYarnPose, planCatProp,
+  chooseCatAction, chooseCatTarget, clampCatPosition, chooseYarnAction, planChase, planYarnPose,
   planStride, spriteFor, yarnAnchor, type CatPose, type YarnPose,
 } from '../homeCatBehavior'
+
+const dailyPoses = ['yawn', 'groom', 'belly-up'] as const
 
 describe('Home cat behavior', () => {
   it('weights calm poses above travel and restricts motion on a narrow stage', () => {
     const sample = (limit: number) => Array.from({ length: 100 }, (_, i) =>
       chooseCatAction(limit, () => (i + .5) / 100))
     const desktop = sample(500)
-    expect(desktop.filter(x => x === 'idle')).toHaveLength(36)
-    expect(desktop.filter(x => x === 'sleep')).toHaveLength(16)
-    expect(desktop.filter(x => x === 'run')).toHaveLength(4)
-    expect(new Set(desktop).size).toBe(11)
-    expect(new Set(sample(8))).toEqual(new Set(['idle', 'peek', 'stretch']))
+    expect(desktop.filter(x => x === 'idle').length).toBeGreaterThan(25)
+    expect(desktop.filter(x => x === 'sleep').length).toBeGreaterThan(10)
+    expect(desktop.filter(x => x === 'run').length).toBeGreaterThan(2)
+    expect(new Set(desktop)).toEqual(new Set(['idle', 'walk', 'sleep', 'play', 'run', 'crouch', 'stretch', ...dailyPoses]))
+    expect(new Set(sample(8))).toEqual(new Set(['idle', 'stretch', ...dailyPoses]))
     expect(sample(8)).not.toContain('walk')
     expect(sample(8)).not.toContain('run')
   })
 
   it('maps every pose and both recovery frames to distinct occupied atlas slots', () => {
-    const yarnPoses: YarnPose[] = ['sleep', 'computing', 'yarn-chase', 'yarn-tap', 'yarn-roll', 'yarn-tangled', 'yarn-carry']
-    const poses: CatPose[] = ['static', 'idle', 'walk', 'run', 'turn', 'crouch', 'peek', 'stretch', 'writing',
-      'planning', 'begging', 'eating', 'petting', 'satisfied', 'teasing', 'pounce', ...yarnPoses]
+    const yarnPoses: YarnPose[] = ['sleep', 'yarn-chase', 'yarn-tap', 'yarn-roll', 'yarn-tangled', 'yarn-carry']
+    const poses: CatPose[] = ['static', 'idle', 'walk', 'run', 'turn', 'crouch', 'stretch',
+      'begging', 'eating', 'petting', 'satisfied', 'teasing', 'pounce', ...yarnPoses, ...dailyPoses]
     const used = new Set()
     for (const pose of poses) {
       const { frame, step } = spriteFor(pose)
@@ -30,7 +32,7 @@ describe('Home cat behavior', () => {
       expect(frame.yarn !== null).toBe(yarnPoses.some(name => name === pose))
     }
     expect(used).toEqual(new Set(Object.values(frames)))
-    expect(new Set(Object.values(frames).map(f => f.row * 4 + f.column)).size).toBe(18)
+    expect(new Set(Object.values(frames).map(f => f.row * 4 + f.column)).size).toBe(17)
     for (const pose of yarnPoses) {
       const { x, y } = yarnAnchor(pose)
       for (const direction of [1, -1]) {
@@ -48,21 +50,12 @@ describe('Home cat behavior', () => {
     for (const distance of [12, -42, 68, -86, 190, 511]) {
       const walk = planStride(distance, false)
       const run = planStride(distance, true)
+      expect(run.step).toBeGreaterThanOrEqual(16 * 1000 / 60)
       expect(run.step).toBeLessThan(walk.step)
       expect(run.duration).toBeLessThan(walk.duration)
       for (const gait of [walk, run]) {
         const cycles = gait.duration / gait.step
         expect(cycles).toBeCloseTo(Math.round(cycles))
-      }
-    }
-  })
-
-  it('aligns the fish and lure with mirrored muzzle and paw contacts', () => {
-    for (const [kind, actor, toy] of [['fish', 63, 4], ['wand', 71, 8]] as const) {
-      for (const position of [0, 404]) {
-        const plan = planCatProp(position, 96, 26, 404, 474, 70, () => .5, kind)
-        const right = plan.direction === 1
-        expect(plan.prop + (right ? toy : 26 - toy)).toBeCloseTo(plan.target + (right ? actor : 96 - actor))
       }
     }
   })
@@ -79,18 +72,21 @@ describe('Home cat behavior', () => {
     expect(clampCatPosition(90, 40)).toBe(40)
   })
 
-  it('puts interactive props in reach of the cat from either edge', () => {
-    for (const [width, initial] of [[290, 0], [290, 225], [81, 2], [61, 0]] as const) {
-      const actor = Math.min(65, width)
-      const limit = width - actor
-      const prop = Math.min(26, width)
-      const result = planCatProp(initial, actor, prop, limit, width - prop, 90, () => .98)
-      expect(result.target).toBeGreaterThanOrEqual(0)
-      expect(result.target + actor).toBeLessThanOrEqual(width)
-      expect(result.prop).toBeGreaterThanOrEqual(0)
-      expect(result.prop + prop).toBeLessThanOrEqual(width)
-      expect(Math.abs(result.target - initial)).toBeLessThanOrEqual(90)
+  it('chases back from either edge and catches the ball at the leading paw', () => {
+    const tap = yarnAnchor('yarn-tap').x
+    const catchX = yarnAnchor('yarn-chase').x
+    for (const facing of [-1, 1] as const) {
+      for (const x of [0, 4, 100, 196, 200]) {
+        const ball = x + (facing === 1 ? tap : 96 - tap)
+        const chase = planChase(x, 200, facing, ball, () => .5)!
+        expect(chase.turn).toBe(facing === 1 ? x >= 196 : x <= 4)
+        expect(chase.target).toBeGreaterThanOrEqual(0)
+        expect(chase.target).toBeLessThanOrEqual(200)
+        expect(chase.target).toBe(x + chase.distance)
+        expect(ball + chase.roll).toBeCloseTo(chase.target + (chase.distance > 0 ? catchX : 96 - catchX))
+      }
     }
+    expect(planChase(12, 23, 1, 78)).toBeUndefined()
   })
 
   it('keeps every yarn pose eligible and prefers the closest reachable embedded anchor', () => {

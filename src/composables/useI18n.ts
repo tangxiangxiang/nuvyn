@@ -169,7 +169,7 @@ const STRINGS: Strings = {
   'home.cat_toggle': { zh: '互动选项', en: 'Interaction options' },
   'home.cat_pet': { zh: '抚摸', en: 'Pet' },
   'home.cat_feed': { zh: '喂食', en: 'Feed' },
-  'home.cat_tease': { zh: '逗猫棒', en: 'Play with wand' },
+  'home.cat_tease': { zh: '逗猫', en: 'Play with cat' },
   'home.activity': { zh: '年度活动', en: 'Activity' },
   'home.activity_total_one': { zh: '{count} 次活动', en: '{count} activity' },
   'home.activity_total': { zh: '{count} 次活动', en: '{count} activities' },

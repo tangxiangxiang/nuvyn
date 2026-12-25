@@ -5,8 +5,11 @@ export interface CatElements {
   cat: HTMLElement
   yarn: HTMLElement
   yarnArt: HTMLElement
-  prop: HTMLElement
+  bowl: HTMLElement
 }
+
+export type CatFood = 'kibble' | 'fish'
+export const turnDuration = 230
 
 export function pause(ms: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted()
@@ -55,7 +58,7 @@ async function animate(element: HTMLElement, frames: Keyframe[], duration: numbe
   }
 }
 
-export function createCatMotion({ stage, cat, prop, yarn, yarnArt }: CatElements) {
+export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements) {
   let direction: CatDirection = 1
   let width = 0
   let embedded: YarnPose | undefined
@@ -70,7 +73,7 @@ export function createCatMotion({ stage, cat, prop, yarn, yarnArt }: CatElements
     // Leave enough room after a shrink for a paw to reach the ball again.
     const position = initial ? cat.offsetWidth * .79 : offset(yarn)
     place(yarn, limit(cat) < 20 ? 0 : Math.max(24, Math.min(position, limit(yarn) - 24)))
-    place(prop, offset(prop))
+    place(bowl, offset(bowl))
   }
 
   function pose(next: CatPose) {
@@ -98,10 +101,10 @@ export function createCatMotion({ stage, cat, prop, yarn, yarnArt }: CatElements
     signal.throwIfAborted()
     if (direction === next) return
     pose('turn')
-    await pause(115, signal)
+    await pause(turnDuration / 2, signal)
     signal.throwIfAborted()
     orient(next)
-    await pause(115, signal)
+    await pause(turnDuration / 2, signal)
   }
 
   async function move(el: HTMLElement, to: number, duration: number, signal: AbortSignal, easing = 'ease-in-out') {
@@ -133,14 +136,13 @@ export function createCatMotion({ stage, cat, prop, yarn, yarnArt }: CatElements
     signal.throwIfAborted()
     pose(run ? 'run' : 'walk')
     await move(cat, to, strideDuration(distance, run), signal,
-      run ? 'cubic-bezier(.2,.06,.67,.99)' : 'cubic-bezier(.2,.15,.8,.88)')
+      run ? 'linear' : 'cubic-bezier(.2,.15,.8,.88)')
     signal.throwIfAborted()
-    pose('idle')
   }
 
-  function liftYarn(from: number, to: number, duration: number, signal: AbortSignal) {
+  function liftYarn(heights: number[], duration: number, signal: AbortSignal, easing: string) {
     yarnArt.style.rotate = ''
-    return animate(yarnArt, [from, to].map(y => ({ transform: `translateY(${y}px)` })), duration, signal, 'ease-in-out',
+    return animate(yarnArt, heights.map(y => ({ transform: `translateY(${y}px)` })), duration, signal, easing,
       () => { altitude = offset(yarnArt, 'm42') })
   }
 
@@ -171,7 +173,8 @@ export function createCatMotion({ stage, cat, prop, yarn, yarnArt }: CatElements
   function reset() {
     const dy = revealYarn() || altitude
     altitude = 0
-    delete stage.dataset.prop
+    delete stage.dataset.bowl
+    delete stage.dataset.food
     pose('static')
     return dy
   }
@@ -184,18 +187,17 @@ export function createCatMotion({ stage, cat, prop, yarn, yarnArt }: CatElements
     get ball() { return offset(yarn) + yarnRadius },
     get direction() { return direction },
     resize, reset, pose, orient, face, travel, embed, revealYarn, roll,
+    showBowl: (position: number, food: CatFood) => {
+      place(bowl, position)
+      stage.dataset.food = food
+      stage.dataset.bowl = 'true'
+    },
+    hideBowl: () => { delete stage.dataset.bowl; delete stage.dataset.food },
     carry: (distance: number, signal: AbortSignal) =>
       move(cat, offset(cat) + distance, strideDuration(distance, false), signal, 'cubic-bezier(.2,.15,.8,.88)'),
     moveCat: (target: number, ms: number, signal: AbortSignal) => move(cat, target, ms, signal),
-    moveProp: (target: number, ms: number, signal: AbortSignal) => move(prop, target, ms, signal),
-    showProp(kind?: 'fish' | 'wand', x = 0) {
-      if (kind) {
-        stage.dataset.prop = kind
-        place(prop, x)
-      } else delete stage.dataset.prop
-    },
-    lift: (y: number, signal: AbortSignal) => liftYarn(0, y - (ground - yarnRadius), 260, signal),
-    drop: (dy: number, signal: AbortSignal) => liftYarn(dy, 0, 240, signal),
+    lift: (y: number, signal: AbortSignal) => liftYarn([0, y - (ground - yarnRadius)], 260, signal, 'ease-out'),
+    drop: (dy: number, signal: AbortSignal) => liftYarn([dy, dy * .75, 0, dy * .14, 0], 310, signal, 'linear'),
   }
 }
 

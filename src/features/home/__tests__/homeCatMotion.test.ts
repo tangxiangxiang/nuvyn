@@ -11,13 +11,82 @@ function setup() {
     el.style.transform = 'none'
     return el
   }
-  const scene = createCatMotion({ stage, cat: track(), prop: track(), yarn: track(), yarnArt: track() })
-  return { stage, scene }
+  const bowl = track()
+  const scene = createCatMotion({ stage, cat: track(), yarn: track(), yarnArt: track(), bowl })
+  return { stage, scene, bowl }
 }
 
 describe('Home cat motion ownership', () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }) })
   afterEach(() => { vi.useRealTimers() })
+
+  it('shows the bowl only while feeding and clears it on reset', async () => {
+    const { stage, scene } = setup()
+    const owner = new AbortController()
+    const feeding = interact(scene, 'feed', true, owner.signal)
+    expect(stage.dataset.pose).toBe('begging')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(stage.dataset.bowl).toBe('true')
+    expect(stage.dataset.pose).toBe('eating')
+    await vi.runAllTimersAsync()
+    await feeding
+    expect(stage.dataset.bowl).toBeUndefined()
+
+    const interrupted = interact(scene, 'feed', true, owner.signal)
+    owner.abort()
+    scene.reset()
+    await expect(interrupted).rejects.toBe(owner.signal.reason)
+    expect(stage.dataset.bowl).toBeUndefined()
+  })
+
+  it('keeps looking toward the user while feed is held, then eats one serving', async () => {
+    const { stage, scene } = setup()
+    const held = new AbortController()
+    const feeding = interact(scene, 'feed', true, new AbortController().signal, held.signal)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(stage.dataset.pose).toBe('begging')
+    expect(stage.dataset.bowl).toBeUndefined()
+    expect(vi.getTimerCount()).toBe(0)
+    held.abort()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stage.dataset.pose).toBe('eating')
+    expect(['kibble', 'fish']).toContain(stage.dataset.food)
+    await vi.advanceTimersByTimeAsync(650)
+    expect(stage.dataset.pose).toBe('satisfied')
+    expect(stage.dataset.bowl).toBe('true')
+    await vi.runAllTimersAsync()
+    await feeding
+    expect(stage.dataset.food).toBeUndefined()
+  })
+
+  it('cancels a long press without feeding after the next interaction starts', async () => {
+    const { stage, scene } = setup()
+    const held = new AbortController()
+    const owner = new AbortController()
+    const feeding = interact(scene, 'feed', false, owner.signal, held.signal)
+    await vi.advanceTimersByTimeAsync(1000)
+    owner.abort()
+    scene.reset()
+    const pet = interact(scene, 'pet', false, new AbortController().signal)
+    await expect(feeding).rejects.toBe(owner.signal.reason)
+    held.abort()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stage.dataset.pose).toBe('petting')
+    expect(stage.dataset.bowl).toBeUndefined()
+    await vi.runAllTimersAsync()
+    await pet
+  })
+
+  it.each([1, -1] as const)('places the bowl in front of the cat facing %s', async direction => {
+    const { stage, scene, bowl } = setup()
+    scene.orient(direction)
+    const feeding = interact(scene, 'feed', true, new AbortController().signal)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(stage.dataset.facing).toBe(direction === 1 ? 'right' : 'left')
+    expect(bowl.style.transform).toBe(`translateX(${direction === 1 ? 56 : 18}px)`)
+    await vi.runAllTimersAsync()
+    await feeding
+  })
 
   it('clears the autonomous pause immediately and leaves only the replacement interaction', async () => {
     const { stage, scene } = setup()

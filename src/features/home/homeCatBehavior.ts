@@ -1,11 +1,13 @@
 import frames from './cat-assets/frames.json'
 
-export type CatAction = 'idle' | 'walk' | 'run' | 'play' | 'sleep' | 'crouch' | 'peek' | 'stretch' | 'writing' | 'planning' | 'computing'
+const dailyPoses = ['yawn', 'groom', 'belly-up'] as const
+type DailyPose = typeof dailyPoses[number]
+export type CatAction = 'idle' | 'walk' | 'run' | 'play' | 'sleep' | 'crouch' | 'stretch' | DailyPose
 export type YarnAction = 'tap' | 'chase' | 'roll' | 'tangled' | 'carry'
 export type CatInteraction = 'pet' | 'feed' | 'tease'
 export type CatPose = Exclude<CatAction, 'play'> | 'turn' | 'static' | 'petting' | 'eating' | 'satisfied' | 'teasing' | 'pounce' | 'begging' | `yarn-${YarnAction}`
 export type CatDirection = 1 | -1
-export type YarnPose = 'sleep' | 'computing' | `yarn-${YarnAction}`
+export type YarnPose = 'sleep' | `yarn-${YarnAction}`
 
 const aliases = {
   static: 'idle', turn: 'idle', petting: 'stretch', eating: 'crouch',
@@ -37,12 +39,14 @@ export function clampCatPosition(position: number, limit: number): number {
   return Math.max(0, Math.min(limit, position))
 }
 
+const dailyWeights = dailyPoses.map(pose => [pose, 1] as const)
+const stationaryWeights = [['idle', 82], ['stretch', 9], ...dailyWeights] as const
+const roamingWeights = [['idle', 30], ['walk', 26], ['sleep', 14], ...dailyWeights, ['play', 10],
+  ['run', 4], ['crouch', 4], ['stretch', 3]] as const
+
 export function chooseCatAction(limit: number, random = Math.random): CatAction {
   // A short stage still allows blinking and quiet activities without travel.
-  const rolls: readonly [CatAction, number][] = limit < 20
-    ? [['idle', 7], ['peek', 2], ['stretch', 1]]
-    : [['idle', 36], ['walk', 25], ['sleep', 16], ['play', 10], ['run', 4],
-      ['crouch', 2], ['peek', 1], ['stretch', 2], ['writing', 2], ['planning', 1], ['computing', 1]]
+  const rolls = limit < 20 ? stationaryWeights : roamingWeights
   let roll = random() * rolls.reduce((sum, [, weight]) => sum + weight, 0)
   for (const [action, weight] of rolls) {
     roll -= weight
@@ -75,26 +79,24 @@ export function planYarnPose(ballCenter: number, actor: number, actorWidth: numb
   return right.score <= left.score ? right : left
 }
 
-/** Contact points in a right-facing 96 × 48 frame and the 26 × 38 prop. */
-const contacts = {
-  fish: { cat: 63, toy: 4 },
-  wand: { cat: 71, toy: 8 },
-}
-
-export function planCatProp(position: number, actorWidth: number, propWidth: number, catLimit: number, propLimit: number,
-  reach: number, random = Math.random, kind: keyof typeof contacts = 'fish') {
-  const direction: CatDirection = position < 24 ? 1 : catLimit - position < 24 ? -1 : random() < .5 ? -1 : 1
-  const target = clampCatPosition(position + direction * randomBetween(Math.min(28, reach), reach, random), catLimit)
-  const contact = contacts[kind]
-  const right = actorWidth * contact.cat / 96 - propWidth * contact.toy / 26
-  const prop = clampCatPosition(target + (direction === 1 ? right : actorWidth - propWidth - right), propLimit)
-  return { direction, prop, target }
+/** At the end of the lane, bat the ball back past the paws and turn after it.
+ * The ball then travels farther than the cat by the distance between paws. */
+export function planChase(x: number, limit: number, facing: CatDirection, ball: number, random = Math.random) {
+  const forward = facing === 1 ? limit - x : x
+  const direction = forward < 24 && limit - forward > forward ? -facing : facing
+  const room = direction === 1 ? limit - x : x
+  if (room < 24) return
+  const distance = direction * Math.min(room, randomBetween(56, 96, random))
+  const target = x + distance
+  const anchor = yarnAnchor('yarn-chase').x
+  return { target, distance, roll: target + (direction === 1 ? anchor : 96 - anchor) - ball, turn: direction !== facing }
 }
 
 export function planStride(distance: number, run: boolean) {
   // Complete the final step before planting the feet. Each cycle has two contacts.
-  const cycles = Math.max(1, Math.round(Math.abs(distance) / (run ? 34 : 21)))
+  const cycles = Math.max(1, Math.round(Math.abs(distance) / (run ? 40 : 21)))
   const period = Math.min(Math.abs(distance) / cycles / (run ? .145 : .048), run ? 290 : 510)
-  const step = Math.max(run ? 190 : 310, period)
+  // Allow at least one 60 Hz refresh for each of the 16 running frames.
+  const step = Math.max(run ? 270 : 310, period)
   return { step, duration: step * cycles }
 }
