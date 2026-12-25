@@ -65,8 +65,8 @@ function unique(values: readonly unknown[], field: string): void {
 
 export const LEDGER_IMPORT_LIMITS = {
   bytes: 2 * 1024 * 1024, depth: 16, changes: 1000, mappings: 100,
-  expandedChanges: 1000, transactions: 10000, databaseBytes: 64 * 1024 * 1024,
-  previewBytes: 8 * 1024 * 1024, pageSize: 100,
+  expandedChanges: 1000, transactions: 10000, databaseBytes: 128 * 1024 * 1024,
+  previewBytes: 8 * 1024 * 1024,
 } as const
 
 export function exchangeLimit(field: string): never {

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import { applyMigrations } from '../db.js'
 import { createLedgerTestDatabase, type LedgerTestDatabase } from '../__tests__/helpers/ledgerDb.js'
@@ -12,7 +12,7 @@ import {
   ledgerExchangeFingerprint, parseLedgerExchangeChangeSetJson, parseLedgerExchangeSnapshotJson, serializeLedgerExchange,
   verifyLedgerExchangeSnapshot,
 } from './exchange.js'
-import { parseExchangeChangeSet } from './exchangeValidation.js'
+import { LEDGER_IMPORT_LIMITS, parseExchangeChangeSet } from './exchangeValidation.js'
 import type { LedgerAccountDto, LedgerCategoryDto, LedgerTransactionDto } from '../../shared/ledgerProtocol.js'
 import { createLedgerImportPlan, previewLedgerImport, readLedgerImportChanges } from './importPlanner.js'
 import type { LedgerExchangeSnapshot, LedgerExchangeChangeSet } from '../../shared/ledgerExchange.js'
@@ -458,14 +458,14 @@ describe('Ledger import planner', () => {
     abort.abort()
     await rejected
     expect(raw(f).equals(before)).toBe(true)
-    expect((await previewLedgerImport(f.database.db, input, new AbortController().signal)).overview.canContinue).toBe(true)
+    expect((await previewLedgerImport(f.database.db, input, new AbortController().signal)).plan.overview.canContinue).toBe(true)
 
     f.database.db.exec("CREATE TRIGGER fixture_simulation_failure BEFORE UPDATE OF note ON ledger_transactions BEGIN SELECT RAISE(ABORT,'fixture failure'); END")
     const failing = raw(f)
     await expect(previewLedgerImport(f.database.db, input, new AbortController().signal)).rejects.toThrow(/fixture failure/)
     expect(raw(f).equals(failing)).toBe(true)
     f.database.db.exec('DROP TRIGGER fixture_simulation_failure')
-    expect((await previewLedgerImport(f.database.db, input, new AbortController().signal)).overview.canContinue).toBe(true)
+    expect((await previewLedgerImport(f.database.db, input, new AbortController().signal)).plan.overview.canContinue).toBe(true)
   })
 
   it('rejects expanded category maps beyond the executable record bound', () => {
@@ -521,13 +521,78 @@ describe('Ledger import planner', () => {
     })()
     const before = raw(f)
     const abort = new AbortController()
-    const pending = previewLedgerImport(f.database.db, proposal(f, pendingChanges), abort.signal)
-    const rejected = expect(pending).rejects.toThrow(/cancelled/)
-    await new Promise<void>(resolve => setImmediate(resolve))
-    await new Promise<void>(resolve => setImmediate(resolve))
-    abort.abort()
-    await rejected
+    let afterProjection = false
+    let checkpointsAfterProjection = 0
+    const pending = previewLedgerImport(f.database.db, proposal(f, pendingChanges), abort.signal, {
+      observe(stage) {
+        if (stage === 'reconcileBefore') afterProjection = true
+        // First observed step finishes the before-reconciliation checkpoint.
+        // The second actually executes 32 service calls inside the private transaction.
+        if (stage === 'syncStep' && afterProjection && ++checkpointsAfterProjection === 2) abort.abort()
+      },
+    })
+    await expect(pending).rejects.toThrow(/cancelled/)
+    expect(checkpointsAfterProjection).toBe(2)
     expect(f.database.db.inTransaction).toBe(false)
+    expect(raw(f).equals(before)).toBe(true)
+  })
+
+
+  it('checks the serialized page count before cloning and releases admission after capacity rejection', async () => {
+    const f = populated()
+    const db = f.database.db
+    const input = proposal(f, [edit(f.expense, { note: '整理' })])
+    const before = raw(f)
+    const actualPragma = db.pragma.bind(db)
+    const actualPageSize = Number(actualPragma('page_size', { simple: true }))
+    const pragma = vi.spyOn(db, 'pragma').mockImplementation((source, options) =>
+      source === 'page_count' ? Math.floor(LEDGER_IMPORT_LIMITS.databaseBytes / actualPageSize) + 1 : actualPragma(source, options))
+    const serialize = vi.spyOn(db, 'serialize')
+    try {
+      await expect(previewLedgerImport(db, input, new AbortController().signal)).rejects.toMatchObject({
+        code: 'ledger-exchange-limit', status: 413, details: { field: 'databaseBytes' },
+      })
+      expect(serialize).not.toHaveBeenCalled()
+    } finally {
+      serialize.mockRestore()
+      pragma.mockRestore()
+    }
+    const complete = await previewLedgerImport(db, input, new AbortController().signal)
+    expect(JSON.parse(complete.json)).toEqual(complete.plan)
+    expect(complete.plan.overview.canContinue).toBe(true)
+    expect(raw(f).equals(before)).toBe(true)
+  })
+
+  it.each([
+    { bytesBelowLimit: 16 * 1024, rejected: false },
+    { bytesBelowLimit: 1000, rejected: true },
+  ])('checks complete UTF-8 response bytes, including its envelope ($bytesBelowLimit bytes reserved)', async ({ bytesBelowLimit, rejected }) => {
+    const f = populated()
+    // A historical note may exceed today's editing limit; this is deliberately
+    // adversarial synthetic content. Chinese bytes are 3x its UTF-16 length.
+    const note = '旧'.repeat(Math.floor((LEDGER_IMPORT_LIMITS.previewBytes - bytesBelowLimit) / 3))
+    f.database.db.prepare('UPDATE ledger_transactions SET note=? WHERE id=?').run(note, f.expense.id)
+    const input = proposal(f, [edit(f.expense, { note: '整理' })])
+    const before = raw(f)
+    let serialized = false
+    const pending = previewLedgerImport(f.database.db, input, new AbortController().signal, {
+      now: () => NOW, observe(stage) { if (stage === 'planSerialize') serialized = true },
+    })
+    if (rejected) {
+      await expect(pending).rejects.toMatchObject({
+        code: 'ledger-exchange-limit', status: 413, details: { field: 'previewBytes' },
+      })
+    } else {
+      const result = await pending
+      expect(result.plan.differences).toHaveLength(1)
+      expect(result.plan.differences[0]?.fields.find(field => field.field === 'note')?.before).toBe(note)
+      expect(Buffer.byteLength(result.json)).toBeLessThanOrEqual(LEDGER_IMPORT_LIMITS.previewBytes)
+      expect(Buffer.byteLength(result.json)).toBeGreaterThan(LEDGER_IMPORT_LIMITS.previewBytes - 16 * 1024)
+      expect(result.json.length).toBeLessThan(Buffer.byteLength(result.json))
+    }
+    // Neither case is merely a per-row calculation; the complete JSON
+    // envelope was checked, then returned unchanged or rejected in full.
+    expect(serialized).toBe(true)
     expect(raw(f).equals(before)).toBe(true)
   })
 

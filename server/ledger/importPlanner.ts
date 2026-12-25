@@ -17,7 +17,7 @@ import { createLedgerService } from './service.js'
 import { parseAccountPatchRequest, parseCategoryPatchRequest, parseTransactionPatchRequest } from './validation.js'
 
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
-const equal = (a: unknown, b: unknown) => canonicalExchangeJson(a) === canonicalExchangeJson(b)
+const equal = (a: unknown, b: unknown) => a === b || canonicalExchangeJson(a) === canonicalExchangeJson(b)
 const fingerprint = (format: string, value: unknown) => createHash('sha256').update(format + ':1\n').update(canonicalExchangeJson(value)).digest('hex')
 type Row = Record<string, unknown>
 function fail(code: ConstructorParameters<typeof LedgerError>[0], message: string, details?: ConstructorParameters<typeof LedgerError>[3]): never {
@@ -211,21 +211,33 @@ function verifyRawChanges(before: ReturnType<typeof authority>, after: ReturnTyp
   }
 }
 
-type PlanOptions = { now?: () => number; signal?: AbortSignal; afterSnapshot?: () => void }
+type PlanOptions = {
+  now?: () => number; signal?: AbortSignal; afterSnapshot?: () => void
+  /** Optional isolated benchmark observer; never exposed to a request. */
+  observe?: (stage: string, elapsedMs: number) => void
+}
 
-function* planSteps(db: DatabaseT, changeSet: LedgerExchangeChangeSet, options: PlanOptions): Generator<void, LedgerImportPlan> {
+type CompletedPlan = { plan: LedgerImportPlan; json: string }
+
+function measured<T>(observe: PlanOptions['observe'], stage: string, operation: () => T): T {
+  if (!observe) return operation()
+  const start = performance.now()
+  try { return operation() } finally { observe(stage, performance.now() - start) }
+}
+
+function* planSteps(db: DatabaseT, changeSet: LedgerExchangeChangeSet, options: PlanOptions): Generator<void, CompletedPlan> {
   checkCancelled(options.signal)
   const now = (options.now ?? Date.now)()
   const input = normalizeChanges(parseExchangeChangeSet(changeSet))
   // Capture source identity, live fingerprint and clone in ONE SQLite read
   // transaction. SQLite serialize includes committed WAL pages.
-  const { before, bytes } = db.transaction(() => {
+  let { before, bytes }: { before: LedgerExchangeSnapshot; bytes: Buffer | undefined } = db.transaction(() => {
     if (Number(db.pragma('page_count', { simple: true })) * Number(db.pragma('page_size', { simple: true })) > LEDGER_IMPORT_LIMITS.databaseBytes) exchangeLimit('databaseBytes')
     if (Number(db.prepare('SELECT count(*) FROM ledger_transactions').pluck().get()) > LEDGER_IMPORT_LIMITS.transactions) exchangeLimit('transactions')
-    const before = createLedgerExchangeSnapshot(db, { now: () => now })
+    const before = measured(options.observe, 'snapshotRead', () => createLedgerExchangeSnapshot(db, { now: () => now }))
     if (before.state.sourceLedgerId !== input.baseline.sourceLedgerId) fail('ledger-exchange-source-mismatch', 'Ledger source identity differs')
     if (before.fingerprint !== input.baseline.fingerprint) fail('ledger-exchange-baseline-stale', 'Ledger changed; export again and generate a new change set')
-    const bytes = db.serialize()
+    const bytes = measured(options.observe, 'databaseSerialize', () => db.serialize())
     if (bytes.byteLength > LEDGER_IMPORT_LIMITS.databaseBytes) exchangeLimit('databaseBytes')
     return { before, bytes }
   }).deferred()
@@ -235,15 +247,19 @@ function* planSteps(db: DatabaseT, changeSet: LedgerExchangeChangeSet, options: 
   // SQLite deserialize cannot open a serialized WAL-mode DB as memory.
   // Change only the *private copy's* file-header read/write mode bytes to
   // rollback format per SQLite serialization rules. No source file touched.
+  invariant(bytes)
   bytes[18] = 1
   bytes[19] = 1
-  const simulation = new Database(bytes)
+  const simulation = measured(options.observe, 'cloneInitialize', () => new Database(bytes!))
+  // better-sqlite3 deserializes into its own sqlite3_malloc64 buffer.
+  // Do not retain the serialized source image through the remaining stages.
+  bytes = undefined
   try {
     simulation.pragma('foreign_keys = ON')
     simulation.pragma('temp_store = MEMORY')
-    invariant(createLedgerExchangeSnapshot(simulation, { now: () => now }).fingerprint === before.fingerprint)
-    const { operations, mappings } = prepareOperations(before, input)
-    const rawBefore = authority(simulation)
+    invariant(measured(options.observe, 'cloneSnapshotRead', () => createLedgerExchangeSnapshot(simulation, { now: () => now })).fingerprint === before.fingerprint)
+    const { operations, mappings } = measured(options.observe, 'prepareOperations', () => prepareOperations(before, input))
+    const rawBefore = measured(options.observe, 'rawBefore', () => authority(simulation))
     const repository = createLedgerRepository(simulation)
     const service = createLedgerService(simulation, repository, { now: () => now, createId: () => fail('ledger-exchange-invariant', 'Simulation attempted to create a new identity') })
     const noOps: LedgerImportNoOp[] = []
@@ -255,13 +271,16 @@ function* planSteps(db: DatabaseT, changeSet: LedgerExchangeChangeSet, options: 
     const periodIds = new Set(before.state.transactions.filter(row => row.deletedAt === null && (
       effective.has(keyFor('transaction', row.id)) || (row.groupId && groupParents.get(row.groupId))
       || ('categoryId' in row && affectedCategories.has(row.categoryId)))).map(row => row.id))
-    const periods = importPeriods(before, periodIds, now)
-    const oldProjection = reconcileImport(simulation, before, periods, now)
+    const periods = measured(options.observe, 'periodSelection', () => importPeriods(before, periodIds, now))
+    yield
+    checkCancelled(options.signal)
+    const oldProjection = measured(options.observe, 'reconcileBefore', () => reconcileImport(simulation, before, periods, now))
     yield
     checkCancelled(options.signal)
     const noop = Symbol('validated no-op')
     // Only the private database can stay in a transaction across checkpoints;
     // the live connection has no open transaction by this point.
+    const serviceStart = options.observe ? performance.now() : 0
     simulation.exec('BEGIN IMMEDIATE')
     try {
       let completed = 0
@@ -288,11 +307,13 @@ function* planSteps(db: DatabaseT, changeSet: LedgerExchangeChangeSet, options: 
       simulation.exec('COMMIT')
     } finally {
       if (simulation.inTransaction) simulation.exec('ROLLBACK')
+      options.observe?.('serviceSimulationWall', performance.now() - serviceStart)
     }
     yield
     checkCancelled(options.signal)
-    const after = createLedgerExchangeSnapshot(simulation, { now: () => now })
-    try { assertLedgerExchangeFinancialFactsUnchanged(before, after) } catch { fail('ledger-exchange-invariant', 'Ledger financial facts changed') }
+    const after = measured(options.observe, 'afterSnapshotRead', () => createLedgerExchangeSnapshot(simulation, { now: () => now }))
+    try { measured(options.observe, 'financialInvariant', () => assertLedgerExchangeFinancialFactsUnchanged(before, after)) } catch { fail('ledger-exchange-invariant', 'Ledger financial facts changed') }
+    const differenceStart = options.observe ? performance.now() : 0
     const differences: LedgerImportDifference[] = []
     let differenceBytes = 0
     const allowedRaw = new Map<string, Map<string, Set<string>>>()
@@ -339,10 +360,11 @@ function* planSteps(db: DatabaseT, changeSet: LedgerExchangeChangeSet, options: 
         allowedRaw.set(table, permission)
       }
     }
-    verifyRawChanges(rawBefore, authority(simulation), allowedRaw)
+    options.observe?.('differenceBuild', performance.now() - differenceStart)
+    measured(options.observe, 'rawVerify', () => verifyRawChanges(rawBefore, authority(simulation), allowedRaw))
     yield
     checkCancelled(options.signal)
-    const nextProjection = reconcileImport(simulation, after, periods, now)
+    const nextProjection = measured(options.observe, 'reconcileAfter', () => reconcileImport(simulation, after, periods, now))
     invariant(equal(oldProjection.reconciliation, nextProjection.reconciliation))
     const reconciliation = { before: oldProjection.reconciliation, after: nextProjection.reconciliation, equal: true as const }
     const categoryDifferences = [...oldProjection.categoryTotals.values()].flatMap(row => {
@@ -353,7 +375,8 @@ function* planSteps(db: DatabaseT, changeSet: LedgerExchangeChangeSet, options: 
     checkCancelled(options.signal)
     // Reject changes committed by another connection during planning. Phase 3
     // must repeat the strict check within its actual write transaction.
-    if (createLedgerExchangeSnapshot(db, { now: () => now }).fingerprint !== before.fingerprint) fail('ledger-exchange-baseline-stale', 'Ledger changed during preview; export again and regenerate the change set')
+    if (measured(options.observe, 'finalSnapshotRead', () => createLedgerExchangeSnapshot(db, { now: () => now })).fingerprint !== before.fingerprint) fail('ledger-exchange-baseline-stale', 'Ledger changed during preview; export again and regenerate the change set')
+    const planStart = options.observe ? performance.now() : 0
     differences.sort((a, b) => compare(a.kind, b.kind) || compare(a.id, b.id))
     noOps.sort((a, b) => compare(a.kind, b.kind) || compare(a.id, b.id))
     const changeSetFingerprint = fingerprint('nuvyn-ledger-changeset', input)
@@ -370,8 +393,10 @@ function* planSteps(db: DatabaseT, changeSet: LedgerExchangeChangeSet, options: 
       asOf: new Date(now).toISOString(), overview, differences, mappings, noOps, executionOrder, reconciliation, categoryDifferences, affectedMonths: periods.months,
       affectedBudgetCycles: periods.affectedCycles, warnings: differences.length ? [] : ['ledger-exchange-no-changes'],
     }
-    if (Buffer.byteLength(JSON.stringify(plan)) > LEDGER_IMPORT_LIMITS.previewBytes) exchangeLimit('previewBytes')
-    return plan
+    options.observe?.('planBuild', performance.now() - planStart)
+    const json = measured(options.observe, 'planSerialize', () => JSON.stringify(plan))
+    if (Buffer.byteLength(json) > LEDGER_IMPORT_LIMITS.previewBytes) exchangeLimit('previewBytes')
+    return { plan, json }
   } finally { simulation.close() }
 }
 
@@ -381,7 +406,7 @@ export function createLedgerImportPlan(db: DatabaseT, changeSet: LedgerExchangeC
   try {
     while (true) {
       const step = steps.next()
-      if (step.done) return step.value
+      if (step.done) return step.value.plan
     }
   } finally { steps.return(undefined as never) }
 }
@@ -389,15 +414,15 @@ export function createLedgerImportPlan(db: DatabaseT, changeSet: LedgerExchangeC
 // Admission only; no stored plan, cache, queue, or background task. Owner
 // requests may retry a busy preview. Avoid retaining several full DB clones.
 let previewActive = false
-export async function previewLedgerImport(db: DatabaseT, changeSet: LedgerExchangeChangeSet, signal: AbortSignal): Promise<LedgerImportPlan> {
+export async function previewLedgerImport(db: DatabaseT, changeSet: LedgerExchangeChangeSet, signal: AbortSignal, options: Pick<PlanOptions, 'now' | 'observe'> = {}): Promise<CompletedPlan> {
   checkCancelled(signal)
   if (previewActive) throw new LedgerError('ledger-write-busy', 503, 'Another Ledger preview is running; please retry')
   previewActive = true
-  const steps = planSteps(db, changeSet, { signal })
+  const steps = planSteps(db, changeSet, { ...options, signal })
   try {
     while (true) {
       checkCancelled(signal)
-      const step = steps.next()
+      const step = measured(options.observe, 'syncStep', () => steps.next())
       if (step.done) return step.value
       await yieldEventLoop()
     }

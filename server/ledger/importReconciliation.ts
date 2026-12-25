@@ -12,26 +12,46 @@ import { ledgerLocalDateForInstant } from './time.js'
 
 export function importPeriods(snapshot: LedgerExchangeSnapshot, ids: ReadonlySet<string>, now: number) {
   const { settings, budget, transactions } = snapshot.state
-  const active = transactions.filter(row => row.deletedAt === null)
-  const dates = active.filter(row => ids.has(row.id)).map(row => ledgerLocalDateForInstant(row.occurredAt, settings.timezone))
-  const months = [...new Set(dates.map(date => date.slice(0, 7)))].sort()
+  // The timezone and every occurredAt are immutable financial facts. Use a
+  // request-local memo of the authoritative conversion, keyed by actual
+  // instant; before/after projections still read their own repository rows.
+  const civilDates = new Map<number, string>()
+  const dateForInstant = (instant: number) => {
+    const cached = civilDates.get(instant)
+    if (cached !== undefined) return cached
+    const date = ledgerLocalDateForInstant(instant, settings.timezone)
+    civilDates.set(instant, date)
+    return date
+  }
+  const dates = new Set<string>()
+  const years = new Set<string>()
+  for (const row of transactions) {
+    if (row.deletedAt !== null) continue
+    const date = dateForInstant(row.occurredAt)
+    years.add(date.slice(0, 4))
+    if (ids.has(row.id)) dates.add(date)
+  }
+  const months = [...new Set([...dates].map(date => date.slice(0, 7)))].sort()
   const cycleFor = (date: string) => {
     const cycle = naturalBudgetCycle(Temporal.PlainDate.from(date), budget.startDay)
     return { start: cycle.start.toString(), end: cycle.until.subtract({ days: 1 }).toString() }
   }
-  const affectedCycles = [...new Set(dates.map(date => cycleFor(date).start))].sort()
-  const cycles = [...new Map([...dates, ledgerLocalDateForInstant(now, settings.timezone)].map(date => {
+  const byStart = new Map([...dates].map(date => {
     const cycle = cycleFor(date)
     return [cycle.start, cycle]
-  })).values()].sort((a, b) => a.start.localeCompare(b.start))
-  const years = [...new Set(active.map(row => ledgerLocalDateForInstant(row.occurredAt, settings.timezone).slice(0, 4)))].sort()
-  return { months, cycles, affectedCycles, years }
+  }))
+  const affectedCycles = [...byStart.keys()].sort()
+  const current = cycleFor(dateForInstant(now))
+  byStart.set(current.start, current)
+  const cycles = [...byStart.values()].sort((a, b) => a.start.localeCompare(b.start))
+  return { months, cycles, affectedCycles, years: [...years].sort(), timezone: settings.timezone, dateForInstant }
 }
 
 /** Aggregation only. All monetary contributions and business-date selection
  * use the authoritative Ledger projections/balance/time helpers. */
 export function reconcileImport(db: Database, snapshot: LedgerExchangeSnapshot, periods: ReturnType<typeof importPeriods>, now: number) {
   const { state } = snapshot
+  if (state.settings.timezone !== periods.timezone) throw new Error('Ledger import reconciliation timezone changed')
   const repository = createLedgerRepository(db)
   const rows = repository.listActiveTransactions()
   const excluded = new Set(repository.listStatisticsExcludedTransactionIds())
@@ -67,7 +87,7 @@ export function reconcileImport(db: Database, snapshot: LedgerExchangeSnapshot, 
       netMinor = checkedAddMinor(netMinor, row.amountMinor)
       grossMinor = checkedAddMinor(grossMinor, checkedAddMinor(row.amountMinor, total))
     }
-    const month = ledgerLocalDateForInstant(row.occurredAt, state.settings.timezone).slice(0, 7)
+    const month = periods.dateForInstant(row.occurredAt).slice(0, 7)
     if (monthSet.has(month)) {
       const items = monthRows.get(month) ?? []
       items.push(row)
@@ -91,7 +111,7 @@ export function reconcileImport(db: Database, snapshot: LedgerExchangeSnapshot, 
     months: periods.months.map(month => ({ month, ...totals(projectLedgerStatistics(monthRows.get(month) ?? [], excluded, categories).summary) })),
     accountMonths: [...movements.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, row]) => row),
     budgetCycles: periods.cycles.map(cycle => ({ ...cycle, spentMinor: projectLedgerBudgetExpense(repository, cycle.start, cycle.end, state.settings.timezone) })),
-    activity: periods.years.flatMap(year => readLedgerActivityYear(db, year, ledgerLocalDateForInstant(now, state.settings.timezone), now)),
+    activity: periods.years.flatMap(year => readLedgerActivityYear(db, year, periods.dateForInstant(now), now)),
     projectReferences: state.projectReferences.length,
     recoveryBatches: state.recovery.batches.length,
     archivedAccounts: state.accounts.filter(row => row.archivedAt !== null).length,

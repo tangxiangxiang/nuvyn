@@ -23,8 +23,8 @@ export function createProjectionRoutes(
 ): Hono {
   const routes = new Hono()
 
-  routes.post('/exchange-preview', (c) => withLedgerErrors(c, async () => c.json(
-    await ledgerImportPreviewForRequest(c.req.raw, c.req.query('offset')),
+  routes.post('/exchange-preview', (c) => withLedgerErrors(c, async () => c.body(
+    await ledgerImportPreviewForRequest(c.req.raw), 200, { 'Content-Type': 'application/json; charset=UTF-8' },
   )))
 
   routes.get('/exchange-export', (c) => withLedgerErrors(c, () => c.json(getExchangeExport())))

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import app from '../index.js'
 import { __setDbForTesting, applyMigrations } from '../db.js'
@@ -1228,7 +1228,7 @@ describe('Ledger query and projection API', () => {
     }
   })
 
-  it('previews owner-only exchange changes without mutation and paginates a complete plan', async () => {
+  it('previews owner-only exchange changes without mutation and returns a complete plan', async () => {
     await initialize()
     const path = '/api/ledger/exchange-preview'
     expect((await request(path, { method: 'POST', body: {} })).status).toBe(401)
@@ -1246,15 +1246,20 @@ describe('Ledger query and projection API', () => {
         baseline: { sourceLedgerId: snapshot.state.sourceLedgerId, fingerprint: snapshot.fingerprint },
         changes: [{ kind: 'transaction', id: transaction.id, expectedVersion: transaction.version, fields: { payee: '整理' } }],
         categoryMappings: [] }
+      const crossSite = await app.fetch(new Request('http://localhost' + path, {
+        method: 'POST', headers: { Cookie: auth.cookie, Origin: 'https://evil.example', 'Content-Type': 'application/json' },
+        body: JSON.stringify(proposal),
+      }))
+      expect(crossSite.status).toBe(403)
       const response = await authenticated(path, { method: 'POST', body: proposal })
       expect(response.status).toBe(200)
       expect(response.headers.get('cache-control')).toBe('no-store')
       const plan = await json(response)
-      expect(plan).toMatchObject({ overview: { canContinue: true, logicalTransactions: 1, atomicTransactions: 1 }, page: { offset: 0, total: 1, nextOffset: null },
+      expect(plan).toMatchObject({ overview: { canContinue: true, logicalTransactions: 1, atomicTransactions: 1 },
         differences: [expect.objectContaining({ id: transaction.id, expectedVersion: transaction.version })] })
       expect(plan.reconciliation.before).toEqual(plan.reconciliation.after)
-      expect(await json(await authenticated(path + '?offset=1', { method: 'POST', body: proposal }))).toMatchObject({ planFingerprint: plan.planFingerprint, page: { total: 1, offset: 1 }, differences: [] })
-      expect((await authenticated(path + '?offset=2', { method: 'POST', body: proposal })).status).toBe(400)
+      expect(plan).not.toHaveProperty('page')
+      expect(response.headers.get('content-type')).toContain('application/json')
       expect(await json(await authenticated(path, { method: 'POST', body: { ...proposal, baseline: { ...proposal.baseline, fingerprint: '0'.repeat(64) } } }))).toMatchObject({ code: 'ledger-exchange-baseline-stale' })
       const oversized = await app.fetch(new Request('http://localhost' + path, {
         method: 'POST', headers: { Cookie: auth.cookie, 'Content-Type': 'application/json', 'Content-Length': String(2 * 1024 * 1024 + 1) }, body: '{}',
@@ -1270,7 +1275,7 @@ describe('Ledger query and projection API', () => {
     }
   })
 
-  it('returns every preview difference across pages with the same full plan fingerprint', async () => {
+  it('returns all 101 preview differences in a single response without server pagination', async () => {
     await initialize()
     db.prepare("INSERT INTO settings(key,value) VALUES ('storage.pairing',?)").run(JSON.stringify({ id: '11111111-1111-4111-8111-111111111111', origin: 'new-instance' }))
     try {
@@ -1287,14 +1292,18 @@ describe('Ledger query and projection API', () => {
       const snapshot = await json(await authenticated('/api/ledger/exchange-export'))
       const proposal = { format: 'nuvyn-ledger-changeset', version: 1, baseline: { sourceLedgerId: snapshot.state.sourceLedgerId, fingerprint: snapshot.fingerprint },
         changes: snapshot.state.transactions.map((row: any) => ({ kind: 'transaction', id: row.id, expectedVersion: row.version, fields: { note: '整理' } })), categoryMappings: [] }
-      const first = await json(await authenticated('/api/ledger/exchange-preview', { method: 'POST', body: proposal }))
-      expect(first.page).toEqual({ offset: 0, total: 101, nextOffset: 100 })
-      expect(first.differences).toHaveLength(100)
-      const second = await json(await authenticated('/api/ledger/exchange-preview?offset=100', { method: 'POST', body: proposal }))
-      expect(second.page).toEqual({ offset: 100, total: 101, nextOffset: null })
-      expect(second.differences).toHaveLength(1)
-      expect(second.planFingerprint).toBe(first.planFingerprint)
-      expect([...first.differences, ...second.differences].map(row => row.id)).toEqual(snapshot.state.transactions.map((row: any) => row.id))
+      const serialize = vi.spyOn(db, 'serialize')
+      let complete: any
+      try {
+        complete = await json(await authenticated('/api/ledger/exchange-preview', { method: 'POST', body: proposal }))
+        expect(serialize).toHaveBeenCalledTimes(1)
+      } finally { serialize.mockRestore() }
+      expect(complete).not.toHaveProperty('page')
+      expect(complete.overview.logicalTransactions).toBe(101)
+      expect(complete.differences).toHaveLength(101)
+      expect(complete.differences.map((row: any) => row.id)).toEqual(snapshot.state.transactions.map((row: any) => row.id))
+      expect(complete.executionOrder.map((row: any) => row.id)).toEqual(snapshot.state.transactions.map((row: any) => row.id))
+      expect(complete.reconciliation.equal).toBe(true)
       expect((await json(await authenticated('/api/ledger/exchange-export'))).fingerprint).toBe(snapshot.fingerprint)
     } finally { db.prepare("DELETE FROM settings WHERE key='storage.pairing'").run() }
   })

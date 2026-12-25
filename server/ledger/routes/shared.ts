@@ -2,7 +2,6 @@ import { getDb } from '../../db.js'
 import { LedgerError, isLedgerError, ledgerValidationError } from '../errors.js'
 import { createLedgerAnalysisExportSnapshot } from '../analysisExport.js'
 import { previewLedgerImport, readLedgerImportChanges } from '../importPlanner.js'
-import { LEDGER_IMPORT_LIMITS } from '../exchangeValidation.js'
 import { createLedgerExchangeSnapshot } from '../exchange.js'
 import type { LedgerReplayResult } from '../idempotency.js'
 import { createLedgerRepository } from '../repository.js'
@@ -32,20 +31,13 @@ export function ledgerExchangeExportForRequest(): ReturnType<typeof createLedger
   return createLedgerExchangeSnapshot(getDb())
 }
 
-export async function ledgerImportPreviewForRequest(request: Request, offsetValue?: string) {
-  const offset = offsetValue === undefined ? 0 : /^\d+$/.test(offsetValue) ? Number(offsetValue) : NaN
-  if (!Number.isSafeInteger(offset) || offset < 0 || offset > LEDGER_IMPORT_LIMITS.expandedChanges * 2) {
-    throw ledgerValidationError('Invalid exchange preview offset')
-  }
+export async function ledgerImportPreviewForRequest(request: Request): Promise<string> {
   const changeSet = await readLedgerImportChanges(request)
   const db = getDb()
-  const plan = await previewLedgerImport(db, changeSet, request.signal)
+  const { json } = await previewLedgerImport(db, changeSet, request.signal)
   if (getDb() !== db) throw new LedgerError('ledger-exchange-baseline-stale', 409, 'Ledger instance changed; export again and regenerate the change set')
-  const total = plan.differences.length
-  if (offset > total) throw ledgerValidationError('Invalid exchange preview offset')
-  const end = Math.min(total, offset + LEDGER_IMPORT_LIMITS.pageSize)
-  return { ...plan, differences: plan.differences.slice(offset, end),
-    page: { offset, total, nextOffset: end < total ? end : null } }
+  // Return exactly the complete JSON already checked against previewBytes.
+  return json
 }
 
 export async function readLedgerJson(c: any): Promise<unknown> {
