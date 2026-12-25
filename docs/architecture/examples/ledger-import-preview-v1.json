@@ -1,0 +1,303 @@
+{
+  "format": "nuvyn-ledger-import-preview",
+  "version": 1,
+  "baseline": {
+    "sourceLedgerId": "977eb23766b02ea3655e2db1c71c9c20c35ccc0d83dcf648c218150f90dc71b4",
+    "fingerprint": "fcd05ba1e269b3fce9a9089b024ca532a1f818124a9ab8f2afb03384cacc7ab0"
+  },
+  "changeSetFingerprint": "8610224ae27393a4f5a500a7b54346261450f4464b91e0f7f2bd2e8e0a0678d9",
+  "planFingerprint": "81f173daa8f680b97010925eb0b42a00a5a29a9379b4870cbf56613152c7db2e",
+  "asOf": "2026-12-25T01:00:00.000Z",
+  "overview": {
+    "canContinue": true,
+    "accounts": 1,
+    "categories": 0,
+    "logicalTransactions": 2,
+    "atomicTransactions": 2,
+    "mappings": 0,
+    "noOps": 0,
+    "blockers": 0
+  },
+  "differences": [
+    {
+      "kind": "account",
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000055",
+      "source": "direct",
+      "expectedVersion": 1,
+      "nextVersion": 2,
+      "identity": "示例工资卡",
+      "fields": [
+        {
+          "field": "name",
+          "before": "示例工资卡",
+          "after": "工资账户",
+          "source": "direct"
+        },
+        {
+          "field": "version",
+          "before": 1,
+          "after": 2,
+          "source": "derived"
+        }
+      ]
+    },
+    {
+      "kind": "transaction",
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000060",
+      "source": "direct",
+      "expectedVersion": 1,
+      "nextVersion": 2,
+      "identity": "示例公司 & \"\\",
+      "transactionType": "income",
+      "occurredAt": 1798160400000,
+      "amountMinor": 80000,
+      "fields": [
+        {
+          "field": "deductions",
+          "before": [
+            {
+              "id": "tax",
+              "name": "税费",
+              "amountMinor": 20000
+            }
+          ],
+          "after": [
+            {
+              "id": "tax",
+              "name": "个人所得税",
+              "amountMinor": 20000
+            }
+          ],
+          "source": "direct"
+        },
+        {
+          "field": "payee",
+          "before": "示例公司 & \"\\",
+          "after": "工资来源",
+          "source": "direct"
+        },
+        {
+          "field": "version",
+          "before": 1,
+          "after": 2,
+          "source": "derived"
+        }
+      ]
+    },
+    {
+      "kind": "transaction",
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000061",
+      "source": "direct",
+      "expectedVersion": 1,
+      "nextVersion": 2,
+      "identity": "午餐",
+      "transactionType": "expense",
+      "occurredAt": 1798160400000,
+      "amountMinor": 1234,
+      "fields": [
+        {
+          "field": "note",
+          "before": "备注\n第二行",
+          "after": "午餐",
+          "source": "direct"
+        },
+        {
+          "field": "payee",
+          "before": "午餐",
+          "after": "工作餐",
+          "source": "direct"
+        },
+        {
+          "field": "version",
+          "before": 1,
+          "after": 2,
+          "source": "derived"
+        }
+      ]
+    }
+  ],
+  "mappings": [],
+  "noOps": [],
+  "executionOrder": [
+    {
+      "kind": "account",
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000055",
+      "expectedVersion": 1
+    },
+    {
+      "kind": "transaction",
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000060",
+      "expectedVersion": 1
+    },
+    {
+      "kind": "transaction",
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000061",
+      "expectedVersion": 1
+    }
+  ],
+  "reconciliation": {
+    "before": {
+      "accounts": [
+        {
+          "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000055",
+          "balanceMinor": 164015
+        },
+        {
+          "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000056",
+          "balanceMinor": 37000
+        },
+        {
+          "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000057",
+          "balanceMinor": 1492
+        }
+      ],
+      "totals": {
+        "incomeMinor": 80000,
+        "expenseMinor": 1543,
+        "repaymentMinor": 13000
+      },
+      "deductions": {
+        "count": 1,
+        "amountMinor": 20000,
+        "grossMinor": 100000,
+        "netMinor": 80000
+      },
+      "transactions": {
+        "atomic": 11,
+        "logical": 8,
+        "deleted": 1
+      },
+      "months": [
+        {
+          "month": "2026-12",
+          "incomeMinor": 80000,
+          "expenseMinor": 1543,
+          "repaymentMinor": 13000
+        }
+      ],
+      "accountMonths": [
+        {
+          "accountId": "aaaaaaaa-aaaa-4aaa-8aaa-000000000055",
+          "month": "2026-12",
+          "increaseMinor": 80120,
+          "decreaseMinor": 16105
+        },
+        {
+          "accountId": "aaaaaaaa-aaaa-4aaa-8aaa-000000000056",
+          "month": "2026-12",
+          "increaseMinor": 0,
+          "decreaseMinor": 13000
+        },
+        {
+          "accountId": "aaaaaaaa-aaaa-4aaa-8aaa-000000000057",
+          "month": "2026-12",
+          "increaseMinor": 1492,
+          "decreaseMinor": 0
+        }
+      ],
+      "budgetCycles": [
+        {
+          "start": "2026-12-20",
+          "end": "2027-01-19",
+          "spentMinor": 1543
+        }
+      ],
+      "activity": [
+        {
+          "date": "2026-12-25",
+          "ledger": 6
+        }
+      ],
+      "projectReferences": 1,
+      "recoveryBatches": 1,
+      "archivedAccounts": 1,
+      "archivedCategories": 0
+    },
+    "after": {
+      "accounts": [
+        {
+          "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000055",
+          "balanceMinor": 164015
+        },
+        {
+          "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000056",
+          "balanceMinor": 37000
+        },
+        {
+          "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000057",
+          "balanceMinor": 1492
+        }
+      ],
+      "totals": {
+        "incomeMinor": 80000,
+        "expenseMinor": 1543,
+        "repaymentMinor": 13000
+      },
+      "deductions": {
+        "count": 1,
+        "amountMinor": 20000,
+        "grossMinor": 100000,
+        "netMinor": 80000
+      },
+      "transactions": {
+        "atomic": 11,
+        "logical": 8,
+        "deleted": 1
+      },
+      "months": [
+        {
+          "month": "2026-12",
+          "incomeMinor": 80000,
+          "expenseMinor": 1543,
+          "repaymentMinor": 13000
+        }
+      ],
+      "accountMonths": [
+        {
+          "accountId": "aaaaaaaa-aaaa-4aaa-8aaa-000000000055",
+          "month": "2026-12",
+          "increaseMinor": 80120,
+          "decreaseMinor": 16105
+        },
+        {
+          "accountId": "aaaaaaaa-aaaa-4aaa-8aaa-000000000056",
+          "month": "2026-12",
+          "increaseMinor": 0,
+          "decreaseMinor": 13000
+        },
+        {
+          "accountId": "aaaaaaaa-aaaa-4aaa-8aaa-000000000057",
+          "month": "2026-12",
+          "increaseMinor": 1492,
+          "decreaseMinor": 0
+        }
+      ],
+      "budgetCycles": [
+        {
+          "start": "2026-12-20",
+          "end": "2027-01-19",
+          "spentMinor": 1543
+        }
+      ],
+      "activity": [
+        {
+          "date": "2026-12-25",
+          "ledger": 6
+        }
+      ],
+      "projectReferences": 1,
+      "recoveryBatches": 1,
+      "archivedAccounts": 1,
+      "archivedCategories": 0
+    },
+    "equal": true
+  },
+  "categoryDifferences": [],
+  "affectedMonths": [
+    "2026-12"
+  ],
+  "affectedBudgetCycles": [
+    "2026-12-20"
+  ],
+  "warnings": []
+}

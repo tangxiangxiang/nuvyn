@@ -48,6 +48,7 @@ import { captureLegacyCheckpointEvidence, captureLegacyEnrollmentEvidence, captu
 import * as snapshot from '../migration/snapshot.js'
 import { createLedgerRepository, readLedgerTransactionSummaries } from '../ledger/repository.js'
 import { createLedgerService } from '../ledger/service.js'
+import { createLedgerExchangeSnapshot } from '../ledger/exchange.js'
 import { createLedgerBudgetService } from '../ledger/budget.js'
 import { parseAccountCreateRequest, parseTransactionCreateRequest } from '../ledger/validation.js'
 import { captureResetSourceProof } from '../migration/resetSourceProof.js'
@@ -234,6 +235,7 @@ describe('Instance Migration Phase 1A', () => {
     const db = new Database(f.filename)
     const now = Date.UTC(2026,11,23,12)
     let savedId = '', staleId = '', activeLedger = '', recycledLedger = ''
+    let exchangeBefore: ReturnType<typeof createLedgerExchangeSnapshot> | undefined
     try {
       await ensureRepo(f.source.vault)
       db.prepare('INSERT INTO projects (id,name,description,pinned,created_at,updated_at) VALUES (?, ?, ?, 1, 1, 1)').run(projectId, 'Documents','')
@@ -266,6 +268,7 @@ describe('Instance Migration Phase 1A', () => {
         db.prepare("INSERT INTO project_references VALUES (?, 'ledger', ?, 1)").run(project,target)
       }
       ledger.deleteTransaction(recycled.id,{expectedVersion:recycled.version})
+      exchangeBefore = createLedgerExchangeSnapshot(db, { now: () => now })
     } finally { db.close() }
     await exportPackage({...f,password,signal})
     const restored = await stageRestorePackage(f.output,f.workspace,password,signal,{})
@@ -281,6 +284,8 @@ describe('Instance Migration Phase 1A', () => {
       expect(copy.prepare('SELECT count(*) FROM project_references WHERE project_id=?').pluck().get(sharedProject)).toBe(3)
       expect(copy.prepare('SELECT status FROM projects WHERE id=?').pluck().get(sharedProject)).toBe('closed')
       expect(readLedgerTransactionSummaries(copy,[activeLedger,recycledLedger])).toMatchObject([{id:activeLedger,amountMinor:5300}])
+      expect(exchangeBefore).toBeDefined()
+      expect(createLedgerExchangeSnapshot(copy, { now: () => now })).toEqual(exchangeBefore)
       const restoredLedger=createLedgerService(copy,undefined,{now:()=>now})
       const recycled=restoredLedger.listTransactionRecycleBin({legacy:false,limit:20,offset:0}).entries.find(row=>row.transaction.id===recycledLedger)!
       expect(recycled).toBeTruthy()

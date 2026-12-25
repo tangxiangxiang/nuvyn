@@ -219,6 +219,8 @@ POST settings、accounts、categories 和 transactions 通过 operation scope、
 
 API 以 /api/ledger 为前缀，包含 settings、accounts、categories、transactions、overview、trend 和 `GET /analysis-export`；账户还提供 /:id/transactions、/:id/balance-trend、/:id/adjust、archive 和 restore。交易还提供 `PUT/DELETE /transactions/:id/statistics-exclusion`，用于设置或恢复 analytics sidecar，不要求 Idempotency-Key 或 expectedVersion。`/analysis-export` 在单个 SQLite deferred read transaction 中读取 settings、全部账户、分类、有效交易和统计排除状态，并由这些原子交易重建与同一快照一致的账户余额。它返回现有 v1 JSON contract，保留归档账户、原始 group rows 和 exclusion 标记，不包含删除交易、bundle 展示总额或银行卡号，也不依赖 AI 配置、模型请求或缓存。账户详情的最近流水、服务端计算的逐笔余额、余额趋势和 `hasHistory` 由服务端 projection 提供。`hasHistory` 直接来自 `repository.hasAccountHistory(accountId)`，表示持久化交易表中是否曾经有任何交易引用该账户，包括 soft-deleted transaction；它不受最近流水分页、`includeDeleted` 默认值或当前页面是否为空影响。Ledger route 统一使用 no-store，并继承服务端 owner-auth 边界。
 
+Ledger Exchange Phase 1 provides a separate owner-only, read-only `GET /api/ledger/exchange-export` endpoint. See [Ledger Exchange v1](ledger-exchange.md) for the immutable snapshot, change-set protocol and baseline/invariant contract. The existing analysis export is unchanged; Phase 1 has no import write endpoint or UI.
+
 ### 历史资产趋势
 
 单账户余额趋势在每个采样点按 Ledger 本地日期判断账户是否已到期初日期。期初日期之前返回 `balanceMinor: null`，真实零余额返回 `0`。历史点取本地日末，今天取请求捕获时刻，包含当时已生效的交易。当前账户余额采用已有的全量有效交易口径，允许与趋势在处理未来期初或未来交易时不同。余额趋势 API 的路径、范围及采样数量保持原样，JSON v1 分析导出不受影响。

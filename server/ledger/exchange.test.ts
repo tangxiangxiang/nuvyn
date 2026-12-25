@@ -1,0 +1,534 @@
+import { readFileSync } from 'node:fs'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import Database from 'better-sqlite3'
+import { applyMigrations } from '../db.js'
+import { createLedgerTestDatabase, type LedgerTestDatabase } from '../__tests__/helpers/ledgerDb.js'
+import { createLedgerRepository, readLedgerActivityYear } from './repository.js'
+import { createLedgerProjections, projectLedgerBudgetExpense } from './projections.js'
+import { createLedgerService } from './service.js'
+import { parseAccountCreateRequest, parseCategoryCreateRequest, parseSettingsCreateRequest, parseTransactionCreateRequest } from './validation.js'
+import {
+  assertLedgerExchangeBaseline, assertLedgerExchangeFinancialFactsUnchanged, createLedgerExchangeSnapshot,
+  ledgerExchangeFingerprint, parseLedgerExchangeChangeSetJson, parseLedgerExchangeSnapshotJson, serializeLedgerExchange,
+  verifyLedgerExchangeSnapshot,
+} from './exchange.js'
+import { parseExchangeChangeSet } from './exchangeValidation.js'
+import type { LedgerAccountDto, LedgerCategoryDto, LedgerTransactionDto } from '../../shared/ledgerProtocol.js'
+import { createLedgerImportPlan, previewLedgerImport, readLedgerImportChanges } from './importPlanner.js'
+import type { LedgerExchangeSnapshot, LedgerExchangeChangeSet } from '../../shared/ledgerExchange.js'
+
+const NOW = Date.parse('2026-12-25T01:00:00.000Z')
+const PAIR = '11111111-1111-4111-8111-111111111111'
+const databases: LedgerTestDatabase[] = []
+let migratedTemplate: Buffer
+beforeAll(() => {
+  const db = new Database(':memory:')
+  try {
+    db.pragma('foreign_keys = ON')
+    applyMigrations(db)
+    migratedTemplate = db.serialize()
+  } finally { db.close() }
+})
+function fixture(pair = PAIR) {
+  const database = createLedgerTestDatabase(migratedTemplate)
+  databases.push(database)
+  database.db.prepare("INSERT INTO settings(key, value) VALUES ('storage.pairing', ?)").run(JSON.stringify({ id: pair, origin: 'new-instance' }))
+  const repository = createLedgerRepository(database.db)
+  let n = 0
+  const service = createLedgerService(database.db, repository, {
+    now: () => NOW,
+    createId: () => 'aaaaaaaa-aaaa-4aaa-8aaa-' + String(++n).padStart(12, '0'),
+  })
+  service.createSettings(parseSettingsCreateRequest({ baseCurrency: 'CNY', timezone: 'Asia/Shanghai' }), 'settings')
+  const account = (key: string, overrides: Record<string, unknown> = {}) =>
+    JSON.parse(service.createAccount(parseAccountCreateRequest({
+      name: key, type: 'bank', nature: 'asset', currency: 'CNY', openingDate: '2026-01-01',
+      openingBalanceMinor: 0, ...overrides,
+    }), key).responseBodyJson) as LedgerAccountDto
+  const category = (key: string, kind = 'expense') =>
+    JSON.parse(service.createCategory(parseCategoryCreateRequest({ name: key, kind }), key).responseBodyJson) as LedgerCategoryDto
+  const transaction = (key: string, fields: Record<string, unknown>) =>
+    JSON.parse(service.createTransaction(parseTransactionCreateRequest({ occurredAt: NOW, ...fields }), key).responseBodyJson) as LedgerTransactionDto
+  const read = (now = NOW) => createLedgerExchangeSnapshot(database.db, { now: () => now })
+  return { database, repository, service, account, category, transaction, read }
+}
+afterEach(() => { for (const database of databases.splice(0)) database.cleanup() })
+
+function populated() {
+  const f = fixture()
+  return f.database.db.transaction(() => {
+    const bank = f.account('示例工资卡', { openingBalanceMinor: 100000, cardNumber: 'synthetic-card-number' })
+    const loan = f.account('示例贷款', { type: 'loan', nature: 'liability', openingBalanceMinor: 50000 })
+    const cash = f.account('示例钱包', { type: 'wallet' })
+    const food = f.category('餐饮示例')
+    const salary = f.category('工资示例', 'income')
+    const income = f.transaction('salary', { type: 'income', accountId: bank.id, categoryId: salary.id,
+      amountMinor: 80000, grossAmountMinor: 100000, deductions: [{ id: 'tax', name: '税费', amountMinor: 20000 }],
+      payee: '示例公司 & "\\', note: '' })
+    const expense = f.transaction('expense', { type: 'expense', accountId: bank.id, categoryId: food.id,
+      amountMinor: 1234, payee: '午餐', location: '深圳', note: '备注\n第二行' })
+    const excluded = f.transaction('excluded', { type: 'expense', accountId: bank.id, categoryId: food.id, amountMinor: 50 })
+    f.service.excludeTransactionFromStatistics(excluded.id)
+    const transfer = f.transaction('transfer', { type: 'transfer', transferKind: 'general', fromAccountId: bank.id, toAccountId: cash.id, amountMinor: 500 })
+    const repayment = f.transaction('repayment', { type: 'transfer', transferKind: 'repayment', fromAccountId: bank.id, toAccountId: loan.id, amountMinor: 10000, feeMinor: 321 })
+    const rebate = f.transaction('rebate', { type: 'transfer', transferKind: 'repayment', fromAccountId: bank.id, toAccountId: loan.id, amountMinor: 3000, feeMinor: -20 })
+    const withdrawal = f.transaction('withdrawal', { type: 'transfer', transferKind: 'withdrawal', fromAccountId: bank.id, toAccountId: cash.id, amountMinor: 1000, feeMinor: 8, feeMode: 'deducted' })
+    const deleted = f.transaction('deleted', { type: 'expense', accountId: bank.id, categoryId: food.id, amountMinor: 900 })
+    f.service.deleteTransaction(deleted.id, { expectedVersion: deleted.version })
+    f.database.db.prepare('UPDATE ledger_accounts SET archived_at=? WHERE id=?').run(NOW, cash.id)
+    f.database.db.prepare('INSERT INTO ledger_budget_cycle_config(ledger_id,start_day) VALUES (1,20)').run()
+    f.database.db.prepare("INSERT INTO ledger_budget_amounts(cycle_start,kind,amount_minor) VALUES ('2026-12-20','default',300000)").run()
+    const projectId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    f.database.db.prepare('INSERT INTO projects(id,name,created_at,updated_at) VALUES (?,?,?,?)').run(projectId, '私有项目名（不导出）', NOW, NOW)
+    f.database.db.prepare("INSERT INTO project_references(project_id,kind,target_id,created_at) VALUES (?,'ledger',?,?)").run(projectId, expense.id, NOW)
+    const currentBalance = f.read().state.accounts.find(row => row.id === bank.id)!.currentBalanceMinor
+    f.service.adjustAccount(bank.id, { expectedCalculatedBalanceMinor: currentBalance, targetBalanceMinor: currentBalance + 100, occurredAt: NOW, note: '调整' }, 'adjust')
+    return { ...f, bank, loan, cash, food, salary, income, expense, excluded, transfer, repayment, rebate, withdrawal, deleted, projectId }
+  }).immediate()
+}
+function rehash(snapshot: LedgerExchangeSnapshot): LedgerExchangeSnapshot {
+  return { ...snapshot, fingerprint: ledgerExchangeFingerprint(snapshot.state) }
+}
+
+describe('Ledger exchange protocol v1', () => {
+  it('exports real atomic facts, checks, budget, deleted rows, protected categories and stable project IDs', () => {
+    const f = populated()
+    const result = f.read()
+    const state = result.state
+    const json = serializeLedgerExchange(result)
+    expect(parseLedgerExchangeSnapshotJson(json)).toEqual(result)
+    expect(json).not.toContain('synthetic-card-number')
+    expect(json).not.toContain('私有项目名')
+    expect(json).not.toContain(PAIR)
+    expect(state.transactions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: f.income.id, type: 'income', amountMinor: 80000, deductions: [{ id: 'tax', name: '税费', amountMinor: 20000 }] }),
+      expect.objectContaining({ id: f.expense.id, location: '深圳', note: '备注\n第二行' }),
+      expect.objectContaining({ id: f.rebate.id, type: 'transfer', amountMinor: 3000 }),
+      expect.objectContaining({ groupId: f.rebate.groupId, type: 'income', amountMinor: 20 }),
+      expect.objectContaining({ id: f.withdrawal.id, type: 'transfer', feeMode: 'deducted', amountMinor: 992 }),
+      expect.objectContaining({ id: f.deleted.id, deletedAt: NOW }),
+      expect.objectContaining({ id: f.excluded.id, excludedFromStatistics: true }),
+      expect.objectContaining({ type: 'adjustment', amountMinor: 100 }),
+    ]))
+    expect(state.accounts.find(row => row.id === f.cash.id)?.archivedAt).toBe(NOW)
+    expect(state.categories.find(row => row.id === f.food.id)).toMatchObject({ protected: false })
+    expect(state.categories.find(row => row.systemKey === 'interest')).toMatchObject({ protected: true })
+    expect(state.budget).toEqual({ startDay: 20, amounts: [{ cycleStart: '2026-12-20', kind: 'default', amountMinor: 300000 }] })
+    expect(state.recovery.batches).toEqual([expect.objectContaining({ rootTransactionId: f.deleted.id, memberCount: 1 })])
+    expect(state.projectReferences).toEqual([{ projectId: f.projectId, transactionId: f.expense.id, createdAt: NOW }])
+    expect(state.checks).toEqual({ incomeMinor: 80000, expenseMinor: 1543, repaymentMinor: 13000 })
+    expect(state.accounts.every(row => row.currentBalanceMinor === f.service.getAccount(row.id).currentBalanceMinor)).toBe(true)
+  })
+
+  it('fingerprints independently of export time and rejects changes, including those outside the AI journal', () => {
+    const f = populated()
+    const original = f.read()
+    expect(f.read(NOW + 1).fingerprint).toBe(original.fingerprint)
+    expect(ledgerExchangeFingerprint(JSON.parse(JSON.stringify(original.state)))).toBe(original.fingerprint)
+    const reference = { sourceLedgerId: original.state.sourceLedgerId, fingerprint: original.fingerprint }
+    assertLedgerExchangeBaseline(f.read(), reference)
+    f.service.patchTransaction(f.income.id, { expectedVersion: f.income.version,
+      grossAmountMinor: 100000, deductions: [{ id: 'tax', name: '新名称', amountMinor: 20000 }] })
+    expect(() => assertLedgerExchangeBaseline(f.read(), reference)).toThrow('baseline')
+    const renamed = f.read()
+    assertLedgerExchangeFinancialFactsUnchanged(original, renamed)
+    f.database.db.prepare("UPDATE ledger_budget_amounts SET amount_minor=300001").run()
+    expect(f.read().fingerprint).not.toBe(renamed.fingerprint)
+    f.database.db.prepare("DELETE FROM project_references WHERE kind='ledger'").run()
+    expect(() => assertLedgerExchangeFinancialFactsUnchanged(renamed, f.read())).toThrow('facts changed')
+    const other = fixture('22222222-2222-4222-8222-222222222222').read()
+    expect(other.state.sourceLedgerId).not.toBe(original.state.sourceLedgerId)
+    expect(() => assertLedgerExchangeBaseline(other, reference)).toThrow('baseline')
+  })
+
+  it('keeps facts stable across real organizational service patches, including grouped companion propagation', () => {
+    const f = populated()
+    const newCategory = f.category('整理后分类')
+    const before = f.read()
+    const projections = createLedgerProjections(f.repository, { now: () => NOW })
+    const readings = () => {
+      const month = projections.getOverview({ scope: 'month' })
+      return {
+        cashflow: month.cashflow,
+        accounts: month.accounts.map(({ id, currentBalanceMinor, balanceIncreaseMinor, balanceDecreaseMinor }) =>
+          ({ id, currentBalanceMinor, balanceIncreaseMinor, balanceDecreaseMinor })).sort((a, b) => a.id.localeCompare(b.id)),
+        budgetSpent: projectLedgerBudgetExpense(f.repository, '2026-12-20', '2027-01-19', 'Asia/Shanghai'),
+        activity: readLedgerActivityYear(f.database.db, '2026', '2026-12-25', NOW),
+      }
+    }
+    const originalReadings = readings()
+    f.service.patchAccount(f.bank.id, { expectedVersion: before.state.accounts.find(row => row.id === f.bank.id)!.version, name: '整理后账户' })
+    f.service.patchCategory(f.food.id, { expectedVersion: f.food.version, name: '新分类名称' })
+    f.service.patchTransaction(f.expense.id, { expectedVersion: f.expense.version, categoryId: newCategory.id, payee: '整理后对象' })
+    f.service.patchTransaction(f.repayment.id, { expectedVersion: f.repayment.version, note: '还款备注' })
+    const after = f.read()
+    expect(after.fingerprint).not.toBe(before.fingerprint)
+    assertLedgerExchangeFinancialFactsUnchanged(before, after)
+    expect(readings()).toEqual(originalReadings)
+    f.transaction('new-entry', { type: 'expense', accountId: f.bank.id, categoryId: newCategory.id, amountMinor: 1 })
+    expect(() => assertLedgerExchangeBaseline(f.read(), { sourceLedgerId: after.state.sourceLedgerId, fingerprint: after.fingerprint })).toThrow('baseline')
+    expect(() => assertLedgerExchangeFinancialFactsUnchanged(after, f.read())).toThrow('facts changed')
+  })
+
+  it('reads one SQLite snapshot even when a second connection changes category, transaction and budget', () => {
+    const f = populated()
+    const prior = f.read()
+    const writer = f.database.openConnection()
+    const read = createLedgerExchangeSnapshot(f.database.db, {
+      now: () => NOW + 500,
+      afterCategoriesRead: () => writer.transaction(() => {
+        writer.prepare('UPDATE ledger_categories SET name=?,normalized_name=?,version=version+1 WHERE id=?').run('新餐饮', '新餐饮', f.food.id)
+        writer.prepare('UPDATE ledger_transactions SET note=?,version=version+1 WHERE id=?').run('并发备注', f.expense.id)
+        writer.prepare('UPDATE ledger_budget_amounts SET amount_minor=400000').run()
+      }).immediate(),
+    })
+    expect(read.fingerprint).toBe(prior.fingerprint)
+    expect(read.state).toEqual(prior.state)
+    expect(f.read().fingerprint).not.toBe(prior.fingerprint)
+  })
+
+  it('refuses unenrolled or incomplete lineage and does not mutate the store', () => {
+    const f = fixture()
+    f.database.db.prepare("DELETE FROM settings WHERE key='storage.pairing'").run()
+    expect(() => f.read()).toThrow('enrolled storage identity')
+    expect(f.database.db.prepare("SELECT key FROM settings WHERE key LIKE 'storage.pairing%'").all()).toEqual([])
+    f.database.db.prepare("INSERT INTO settings VALUES ('storage.pairing.pending', '{}')").run()
+    expect(() => f.read()).toThrow('storage-pairing-unverified')
+  })
+
+  it('rejects unsupported schemas, unknown fields, unsafe numeric tokens, dangling references and forged checks', () => {
+    const f = populated()
+    const original = f.read()
+    expect(() => verifyLedgerExchangeSnapshot({ ...original, version: 2 })).toThrow()
+    expect(() => verifyLedgerExchangeSnapshot({ ...original, extra: true })).toThrow()
+    expect(() => verifyLedgerExchangeSnapshot({ ...original, fingerprint: '0'.repeat(64) })).toThrow('fingerprint')
+    const json = serializeLedgerExchange(original)
+    expect(() => parseLedgerExchangeSnapshotJson(json.replace('"amountMinor": 1234', '"amountMinor": 1234.00000000000000001'))).toThrow()
+    const tampered = structuredClone(original) as any
+    tampered.state.transactions.find((row: any) => row.id === f.expense.id).accountId = 'missing'
+    expect(() => verifyLedgerExchangeSnapshot(rehash(tampered))).toThrow()
+    const fakeBalance = structuredClone(original) as any
+    fakeBalance.state.accounts[0].currentBalanceMinor++
+    expect(() => verifyLedgerExchangeSnapshot(rehash(fakeBalance))).toThrow('accounting checks')
+    const changedFacts = structuredClone(original) as any
+    changedFacts.state.transactions.find((row: any) => row.id === f.expense.id).amountMinor++
+    expect(() => assertLedgerExchangeFinancialFactsUnchanged(original, changedFacts)).toThrow('facts changed')
+  })
+
+  it('uses exact safe integer minor values, and supports a zero-transaction initialized Ledger', () => {
+    const f = fixture()
+    expect(f.read().state.transactions).toEqual([])
+    const max = f.account('精度示例', { openingBalanceMinor: Number.MAX_SAFE_INTEGER })
+    const expenseCategory = f.category('精度支出')
+    f.transaction('one-minor', { type: 'expense', accountId: max.id, categoryId: expenseCategory.id, amountMinor: 1 })
+    const snapshot = parseLedgerExchangeSnapshotJson(serializeLedgerExchange(f.read()))
+    expect(snapshot.state.accounts[0]?.currentBalanceMinor).toBe(Number.MAX_SAFE_INTEGER - 1)
+  })
+
+  it('validates the shipped synthetic baseline and matching AI proposal examples', () => {
+    const example = (name: string) => readFileSync(new URL('../../docs/architecture/examples/' + name, import.meta.url), 'utf8')
+    const snapshot = parseLedgerExchangeSnapshotJson(example('ledger-exchange-v1.json'))
+    const proposal = parseLedgerExchangeChangeSetJson(example('ledger-changeset-v1.json'))
+    assertLedgerExchangeBaseline(snapshot, proposal.baseline)
+    expect(proposal.changes.every(change => {
+      const rows = change.kind === 'account' ? snapshot.state.accounts : change.kind === 'category' ? snapshot.state.categories : snapshot.state.transactions
+      return rows.some(row => row.id === change.id && row.version === change.expectedVersion)
+    })).toBe(true)
+  })
+
+  it('detects offsetting per-row amount changes even if global totals and balances are unchanged', () => {
+    const f = populated()
+    const other = f.transaction('second-expense', { type: 'expense', accountId: f.bank.id, categoryId: f.food.id, amountMinor: 500 })
+    const before = f.read()
+    const changed = structuredClone(before) as any
+    changed.state.transactions.find((row: any) => row.id === f.expense.id).amountMinor++
+    changed.state.transactions.find((row: any) => row.id === other.id).amountMinor--
+    const after = verifyLedgerExchangeSnapshot(rehash(changed))
+    expect(after.state.checks).toEqual(before.state.checks)
+    expect(after.state.accounts).toEqual(before.state.accounts)
+    expect(() => assertLedgerExchangeFinancialFactsUnchanged(before, after)).toThrow('facts changed')
+  })
+
+  it('accepts only organizational proposals, explicit unambiguous mappings and versions', () => {
+    const f = populated()
+    const snapshot = f.read()
+    const proposal = {
+      format: 'nuvyn-ledger-changeset', version: 1,
+      baseline: { sourceLedgerId: snapshot.state.sourceLedgerId, fingerprint: snapshot.fingerprint },
+      changes: [{ kind: 'transaction', id: f.income.id, expectedVersion: 1, fields: { payee: '工资来源', deductionNames: [{ id: 'tax', name: '个税' }] } }],
+      categoryMappings: [{ fromCategoryId: 'a', toCategoryId: 'b' }],
+    }
+    expect(parseLedgerExchangeChangeSetJson(JSON.stringify(proposal))).toEqual(proposal)
+    for (const field of ['amountMinor', 'occurredAt', 'accountId', 'deletedAt', 'excludedFromStatistics', 'groupId', 'deductions']) {
+      expect(() => parseExchangeChangeSet({ ...proposal, changes: [{ ...proposal.changes[0], fields: { [field]: 1 } }] })).toThrow()
+    }
+    expect(() => parseExchangeChangeSet({ ...proposal, changes: [...proposal.changes, ...proposal.changes] })).toThrow()
+    expect(() => parseExchangeChangeSet({ ...proposal, categoryMappings: [{ fromCategoryId: 'a', toCategoryId: 'b' }, { fromCategoryId: 'b', toCategoryId: 'c' }] })).toThrow()
+    expect(() => parseExchangeChangeSet({ ...proposal, version: 2 })).toThrow()
+  })
+})
+
+describe('Ledger import planner', () => {
+  const proposal = (f: ReturnType<typeof populated>, changes: LedgerExchangeChangeSet['changes'] = [], categoryMappings: LedgerExchangeChangeSet['categoryMappings'] = []): LedgerExchangeChangeSet => {
+    const snapshot = f.read()
+    return { format: 'nuvyn-ledger-changeset', version: 1,
+      baseline: { sourceLedgerId: snapshot.state.sourceLedgerId, fingerprint: snapshot.fingerprint }, changes, categoryMappings }
+  }
+  const raw = (f: ReturnType<typeof populated>) => f.database.db.serialize()
+  const plan = (f: ReturnType<typeof populated>, input: LedgerExchangeChangeSet) => createLedgerImportPlan(f.database.db, input, { now: () => NOW })
+  const edit = (row: LedgerTransactionDto, fields: Extract<LedgerExchangeChangeSet['changes'][number], { kind: 'transaction' }>['fields']) =>
+    ({ kind: 'transaction', id: row.id, expectedVersion: row.version, fields } as const)
+
+  it('previews the shipped examples through the real service without writing source data', () => {
+    const f = populated()
+    const file = (name: string) => readFileSync(new URL('../../docs/architecture/examples/' + name, import.meta.url), 'utf8')
+    const baseline = parseLedgerExchangeSnapshotJson(file('ledger-exchange-v1.json'))
+    // Service-generated deletion batch IDs are random; align the isolated
+    // fixture with the already published synthetic example, not production.
+    const fixedBatch = baseline.state.recovery.batches[0]!.id
+    f.database.db.transaction(() => {
+      f.database.db.pragma('defer_foreign_keys = ON')
+      f.database.db.prepare('UPDATE ledger_transaction_deletion_batches SET id=?').run(fixedBatch)
+      f.database.db.prepare('UPDATE ledger_transaction_deletion_members SET batch_id=?').run(fixedBatch)
+    })()
+    expect(f.read()).toEqual(baseline)
+    const input = parseLedgerExchangeChangeSetJson(file('ledger-changeset-v1.json'))
+    const before = raw(f)
+    const result = plan(f, input)
+    expect(result.overview).toMatchObject({ canContinue: true, accounts: 1, logicalTransactions: 2, atomicTransactions: 2, blockers: 0 })
+    expect(result.reconciliation.before).toEqual(result.reconciliation.after)
+    expect(result.differences.find(row => row.id === f.income.id)?.fields).toContainEqual(expect.objectContaining({ field: 'deductions' }))
+    expect(raw(f).equals(before)).toBe(true)
+    expect(plan(f, input)).toEqual(result)
+    expect(createLedgerImportPlan(f.database.db, input, { now: () => NOW + 86400000 }).planFingerprint).toBe(result.planFingerprint)
+    expect(JSON.parse(file('ledger-import-preview-v1.json'))).toEqual(result)
+  })
+
+  it('expands mappings, preserves excluded and deleted facts, and shows real companion propagation', () => {
+    const f = populated()
+    const target = f.category('新分类')
+    const other = f.category('旧分类')
+    const added = f.transaction('other-expense', { type: 'expense', accountId: f.bank.id, categoryId: other.id, amountMinor: 123, occurredAt: NOW - 35 * 86400000 })
+    const before = raw(f)
+    const input = proposal(f, [edit(f.repayment, { note: '还款备注' }), edit(f.rebate, { payee: '还款对象' }),
+      edit(f.withdrawal, { note: '提现备注' }), edit(f.expense, { note: '统一备注' }),
+      { kind: 'category', id: f.food.id, expectedVersion: f.food.version, name: '旧餐饮改名' }],
+      [{ fromCategoryId: f.food.id, toCategoryId: target.id }, { fromCategoryId: other.id, toCategoryId: target.id }])
+    const result = plan(f, input)
+    expect(result.mappings.flatMap(mapping => mapping.transactionIds)).toEqual(expect.arrayContaining([f.expense.id, f.excluded.id, added.id]))
+    expect(result.mappings.find(mapping => mapping.fromCategoryId === f.food.id)?.excludedDeleted).toBe(1)
+    expect(result.differences.filter(row => row.source === 'derived')).toHaveLength(3)
+    expect(result.differences.find(row => row.id === f.expense.id)?.fields).toContainEqual(expect.objectContaining({ field: 'categoryId', source: 'mapping', after: target.id }))
+    expect(result.categoryDifferences.find(row => row.id === target.id)?.after.amountMinor).toBe(1234 + 123)
+    expect(result.reconciliation.before).toEqual(result.reconciliation.after)
+    expect(result.affectedMonths).toEqual(['2026-11', '2026-12'])
+    expect(raw(f).equals(before)).toBe(true)
+    expect(plan(f, { ...input, changes: [...input.changes].reverse(), categoryMappings: [...input.categoryMappings].reverse() }).planFingerprint).toBe(result.planFingerprint)
+  })
+
+  it('does not advance versions on validated no-ops', () => {
+    const f = populated()
+    const before = raw(f)
+    const empty = plan(f, proposal(f, [edit(f.expense, { payee: '午餐' })]))
+    expect(empty.overview).toMatchObject({ canContinue: false, noOps: 1, atomicTransactions: 0 })
+    expect(raw(f).equals(before)).toBe(true)
+    // Archived wallet on the transfer side: payee/note are legal but not location.
+    expect(plan(f, proposal(f, [edit(f.transfer, { payee: '划转', note: '备注' })])).overview.logicalTransactions).toBe(1)
+    expect(raw(f).equals(before)).toBe(true)
+  })
+
+  it.each(['income-location', 'transfer-location', 'transfer-category', 'deleted', 'deduction', 'version', 'companion'] as const)('rejects %s atomically even with another valid operation', kind => {
+    const f = populated()
+    const cases = {
+      'income-location': edit(f.income, { location: '禁止' }),
+      'transfer-location': edit(f.transfer, { location: '禁止' }),
+      'transfer-category': edit(f.transfer, { categoryId: f.food.id }),
+      deleted: edit(f.deleted, { note: '禁止' }),
+      deduction: edit(f.income, { deductionNames: [{ id: 'missing', name: '不存在' }] }),
+      version: { kind: 'transaction', id: f.expense.id, expectedVersion: 999, fields: { note: '过期' } } as const,
+      companion: { kind: 'transaction', id: f.read().state.transactions.find(row => row.groupId === f.repayment.groupId && row.type !== 'transfer')!.id, expectedVersion: 1, fields: { note: '禁止' } } as const,
+    }
+    const before = raw(f)
+    expect(() => plan(f, proposal(f, [edit(f.rebate, { note: '合法' }), cases[kind]]))).toThrow()
+    expect(raw(f).equals(before)).toBe(true)
+  })
+
+  it('rejects stale source/ledger changes and changes committed by another WAL connection during preview', () => {
+    const f = populated()
+    const input = proposal(f, [edit(f.expense, { note: '整理' })])
+    expect(() => plan(f, { ...input, baseline: { ...input.baseline, sourceLedgerId: '0'.repeat(64) } })).toThrow(/source identity/)
+    const writer = f.database.openConnection()
+    expect(() => createLedgerImportPlan(f.database.db, input, { now: () => NOW, afterSnapshot: () => {
+      createLedgerService(writer, undefined, { now: () => NOW }).patchTransaction(f.expense.id, { expectedVersion: f.expense.version, note: '并发写入' })
+    } })).toThrow(/changed during preview/)
+    expect(f.service.getTransaction(f.expense.id).note).toBe('并发写入')
+    expect(() => plan(f, input)).toThrow(/export again/)
+  })
+
+  it('orders legal category rename chains; rejects swaps, duplicate names, mapping conflicts and protected sources', () => {
+    const f = populated()
+    const a = f.category('甲')
+    const b = f.category('乙')
+    const c = f.category('丙')
+    const rename = (row: LedgerCategoryDto, name: string) => ({ kind: 'category', id: row.id, expectedVersion: row.version, name } as const)
+    expect(plan(f, proposal(f, [rename(a, '乙'), rename(b, '丁')])).overview.categories).toBe(2)
+    expect(() => plan(f, proposal(f, [rename(a, '乙'), rename(b, '甲')]))).toThrow(/cycle/)
+    expect(() => plan(f, proposal(f, [rename(a, '丙')]))).toThrow(/conflict/)
+    expect(() => plan(f, proposal(f, [edit(f.expense, { categoryId: c.id })], [{ fromCategoryId: f.food.id, toCategoryId: c.id }]))).toThrow(/conflicts/)
+    const protectedCategory = f.read().state.categories.find(row => row.systemKey === 'interest')!
+    expect(plan(f, proposal(f, [], [{ fromCategoryId: protectedCategory.id, toCategoryId: c.id }])).mappings[0]).toMatchObject({ excludedCompanions: 2, transactionIds: [] })
+  })
+
+  it('rejects archived financial fields and invalid deduction changes, but permits text edits', () => {
+    const f = populated()
+    const income = f.transaction('archived-income', { type: 'income', accountId: f.bank.id, categoryId: f.salary.id, amountMinor: 100, grossAmountMinor: 101, deductions: [{ id: 'tax', name: '税', amountMinor: 1 }] })
+    const bankBalance = f.service.getAccount(f.bank.id).currentBalanceMinor
+    f.service.adjustAccount(f.bank.id, { expectedCalculatedBalanceMinor: bankBalance, targetBalanceMinor: 0, occurredAt: NOW, note: '归档准备' }, 'archive-adjust')
+    f.service.archiveAccount(f.bank.id, { expectedVersion: f.bank.version })
+    const target = f.category('可用类别')
+    expect(plan(f, proposal(f, [edit(income, { payee: '收入来源' }), edit(f.expense, { location: '惠州' })])).overview.logicalTransactions).toBe(2)
+    expect(() => plan(f, proposal(f, [edit(income, { deductionNames: [{ id: 'tax', name: '新名称' }] })]))).toThrow(/archived/i)
+    expect(() => plan(f, proposal(f, [], [{ fromCategoryId: f.food.id, toCategoryId: target.id }]))).toThrow(/archived/i)
+  })
+
+  it('rejects duplicate escaped keys, unsafe integers, dangerous keys, truncation, excessive depth and unsupported versions', () => {
+    const f = populated()
+    const json = JSON.stringify(proposal(f))
+    for (const source of [
+      json.replace('"version":1', '"version":1,"ver\\u0073ion":1'),
+      json.replace('"version":1', '"version":1.00000000000000001'),
+      json.replace('"version":1', '"version":9007199254740993'),
+      json.replace('"version":1', '"version":1,"__proto__":{}'),
+      json.replace('"version":1', '"version":1,"unknown":true'),
+      json.slice(0, -1), json + 'x', '['.repeat(17) + '0' + ']'.repeat(17),
+    ]) expect(() => parseLedgerExchangeChangeSetJson(source)).toThrow()
+    expect(() => parseLedgerExchangeChangeSetJson(json.replace('"version":1', '"version":2'))).toThrow(/Unsupported/)
+    expect(() => parseLedgerExchangeChangeSetJson(JSON.stringify({ ...proposal(f), changes: Array(1001).fill({}) }))).toThrow(/limit/)
+    expect(() => parseLedgerExchangeChangeSetJson(JSON.stringify({ ...proposal(f), categoryMappings: Array(101).fill({}) }))).toThrow(/limit/)
+  })
+
+  it('limits streamed bodies, rejects malformed UTF-8, and releases a cancelled request', async () => {
+    const f = populated()
+    const before = raw(f)
+    const valid = JSON.stringify(proposal(f))
+    expect(await readLedgerImportChanges(new Request('http://localhost', { method: 'POST', body: valid }))).toEqual(proposal(f))
+    await expect(readLedgerImportChanges(new Request('http://localhost', { method: 'POST', body: Uint8Array.from([0xc0, 0x80]) }))).rejects.toThrow(/UTF-8/)
+    let cancelled = false
+    const stream = new ReadableStream<Uint8Array>({ pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024)) }, cancel() { cancelled = true } })
+    await expect(readLedgerImportChanges(new Request('http://localhost', { method: 'POST', body: stream, duplex: 'half' } as RequestInit))).rejects.toThrow(/limit/)
+    expect(cancelled).toBe(true)
+    const abort = new AbortController()
+    abort.abort()
+    await expect(readLedgerImportChanges(new Request('http://localhost', { method: 'POST', body: valid, signal: abort.signal }))).rejects.toThrow(/cancelled/)
+    expect(raw(f).equals(before)).toBe(true)
+  })
+  it.each(['transaction-added', 'transaction-deleted', 'category', 'budget', 'project', 'deductions'] as const)('rejects stale global baseline after %s change', kind => {
+    const f = populated()
+    const input = proposal(f, [edit(f.expense, { note: '整理' })])
+    switch (kind) {
+      case 'transaction-added': f.transaction('new', { type: 'expense', accountId: f.bank.id, categoryId: f.food.id, amountMinor: 1 }); break
+      case 'transaction-deleted': f.service.deleteTransaction(f.expense.id, { expectedVersion: f.expense.version }); break
+      case 'category': f.service.patchCategory(f.food.id, { expectedVersion: f.food.version, name: '已改名' }); break
+      case 'budget': f.database.db.prepare('UPDATE ledger_budget_amounts SET amount_minor=1').run(); break
+      case 'project': f.database.db.prepare("DELETE FROM project_references WHERE kind='ledger'").run(); break
+      case 'deductions': f.service.patchTransaction(f.income.id, { expectedVersion: f.income.version, grossAmountMinor: 100000, deductions: [{ id: 'tax', name: '已变更', amountMinor: 20000 }] }); break
+    }
+    const before = raw(f)
+    expect(() => plan(f, input)).toThrow(/export again/)
+    expect(raw(f).equals(before)).toBe(true)
+  })
+
+  it('protects unexported fields even when a simulated SQL trigger changes them', () => {
+    const f = populated()
+    f.database.db.exec("CREATE TRIGGER fixture_hidden_change AFTER UPDATE OF name ON ledger_accounts BEGIN UPDATE ledger_accounts SET card_number='unexpected' WHERE id=NEW.id; END")
+    const before = raw(f)
+    expect(() => plan(f, proposal(f, [{ kind: 'account', id: f.bank.id, expectedVersion: f.bank.version, name: '重命名' }]))).toThrow(/unauthorized facts/)
+    expect(raw(f).equals(before)).toBe(true)
+  })
+
+  it('releases the private simulation and admission slot on cancellation or an internal failure', async () => {
+    const f = populated()
+    const input = proposal(f, [edit(f.expense, { note: '整理' })])
+    const before = raw(f)
+    const abort = new AbortController()
+    const pending = previewLedgerImport(f.database.db, input, abort.signal)
+    const rejected = expect(pending).rejects.toThrow(/cancelled/)
+    await expect(previewLedgerImport(f.database.db, input, new AbortController().signal)).rejects.toThrow(/Another Ledger preview/)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    abort.abort()
+    await rejected
+    expect(raw(f).equals(before)).toBe(true)
+    expect((await previewLedgerImport(f.database.db, input, new AbortController().signal)).overview.canContinue).toBe(true)
+
+    f.database.db.exec("CREATE TRIGGER fixture_simulation_failure BEFORE UPDATE OF note ON ledger_transactions BEGIN SELECT RAISE(ABORT,'fixture failure'); END")
+    const failing = raw(f)
+    await expect(previewLedgerImport(f.database.db, input, new AbortController().signal)).rejects.toThrow(/fixture failure/)
+    expect(raw(f).equals(failing)).toBe(true)
+    f.database.db.exec('DROP TRIGGER fixture_simulation_failure')
+    expect((await previewLedgerImport(f.database.db, input, new AbortController().signal)).overview.canContinue).toBe(true)
+  })
+
+  it('rejects expanded category maps beyond the executable record bound', () => {
+    const f = populated()
+    const source = f.repository.getTransaction(f.expense.id)!
+    if (source.type !== 'expense') throw new Error('expected expense')
+    const target = f.category('目标')
+    f.database.db.transaction(() => {
+      for (let i = 0; i < 1000; i++) f.repository.insertTransaction({ ...source, id: 'preview-limit-' + i })
+    })()
+    const before = raw(f)
+    expect(() => plan(f, proposal(f, [], [{ fromCategoryId: f.food.id, toCategoryId: target.id }]))).toThrow(/limit/)
+    expect(raw(f).equals(before)).toBe(true)
+  })
+
+  it('blocks a concurrent addition committed after the immutable snapshot', () => {
+    const f = populated()
+    const input = proposal(f, [edit(f.expense, { note: '整理' })])
+    const writer = f.database.openConnection()
+    expect(() => createLedgerImportPlan(f.database.db, input, { now: () => NOW, afterSnapshot: () => {
+      createLedgerService(writer, undefined, { now: () => NOW }).createTransaction(parseTransactionCreateRequest({
+        type: 'expense', accountId: f.bank.id, categoryId: f.food.id, occurredAt: NOW, amountMinor: 1,
+      }), 'concurrent-new')
+    } })).toThrow(/changed during preview/)
+    expect(f.service.getTransaction(f.expense.id).note).toBe('备注\n第二行')
+    expect(f.read().state.transactions.length).toBe(13)
+  })
+
+  it('preserves historical long notes, permits adjustment text, and rejects protected fields', () => {
+    const f = populated()
+    f.database.db.prepare('UPDATE ledger_transactions SET note=? WHERE id=?').run('甲'.repeat(2100), f.expense.id)
+    const adjustment = f.read().state.transactions.find(row => row.type === 'adjustment')!
+    const before = raw(f)
+    const legal = proposal(f, [edit(f.expense, { note: '乙'.repeat(2099) }),
+      { kind: 'transaction', id: adjustment.id, expectedVersion: adjustment.version, fields: { note: '调整原因', location: '惠州' } }])
+    expect(plan(f, legal).overview.logicalTransactions).toBe(2)
+    expect(() => plan(f, proposal(f, [edit(f.expense, { note: '丙'.repeat(2101) })]))).toThrow(/note/)
+    expect(() => parseLedgerExchangeChangeSetJson(JSON.stringify({ ...proposal(f), changes: [{ kind: 'transaction', id: f.expense.id, expectedVersion: 1, fields: { amountMinor: 1 } }] }))).toThrow(/unauthorized/)
+    expect(raw(f).equals(before)).toBe(true)
+  })
+
+  it('cancels during batched service simulation without writing or leaving a live transaction', async () => {
+    const f = populated()
+    const source = f.repository.getTransaction(f.expense.id)!
+    if (source.type !== 'expense') throw new Error('expected expense')
+    const pendingChanges: LedgerExchangeChangeSet['changes'][number][] = []
+    f.database.db.transaction(() => {
+      for (let i = 0; i < 40; i++) {
+        const id = 'preview-cancel-' + i
+        f.repository.insertTransaction({ ...source, id })
+        pendingChanges.push({ kind: 'transaction', id, expectedVersion: 1, fields: { note: '整理' } })
+      }
+    })()
+    const before = raw(f)
+    const abort = new AbortController()
+    const pending = previewLedgerImport(f.database.db, proposal(f, pendingChanges), abort.signal)
+    const rejected = expect(pending).rejects.toThrow(/cancelled/)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    await new Promise<void>(resolve => setImmediate(resolve))
+    abort.abort()
+    await rejected
+    expect(f.database.db.inTransaction).toBe(false)
+    expect(raw(f).equals(before)).toBe(true)
+  })
+
+})

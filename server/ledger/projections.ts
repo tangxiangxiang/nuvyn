@@ -354,7 +354,7 @@ export function projectLedgerBudgetExpense(repository: LedgerRepository, start: 
     ? 0 : ledgerExpenseContribution(row) ?? 0))
 }
 
-function categorySlicesForTransactions(
+export function categorySlicesForTransactions(
   transactions: readonly LedgerTransaction[],
   categories: ReadonlyMap<string, LedgerCategory>,
 ): { readonly income: readonly LedgerCategorySlice[]; readonly expense: readonly LedgerCategorySlice[] } {

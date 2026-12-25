@@ -58,6 +58,14 @@ function decode(raw: string): PairingIdentity {
   throw new MigrationError('storage-pairing-unverified')
 }
 
+/** Read only the persisted database lineage; callers needing filesystem
+ * pairing verification must still use inspectStoragePairing. */
+export function readDatabasePairingIdentity(db: DatabaseT): PairingIdentity | undefined {
+  requireMigration(setting(db, PENDING) === undefined, 'storage-pairing-unverified')
+  const raw = setting(db, KEY)
+  return raw === undefined ? undefined : decode(raw)
+}
+
 async function readMarker(vault: string): Promise<PairingIdentity | undefined> {
   const marker = path.join(vault, PAIRING_VAULT_PATH)
   const parent = path.dirname(marker)

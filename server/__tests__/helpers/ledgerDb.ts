@@ -1,5 +1,5 @@
 import Database, { type Database as DatabaseT } from 'better-sqlite3'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { applyMigrations, SQLITE_BUSY_TIMEOUT_MS } from '../../db.js'
@@ -28,9 +28,12 @@ function configureConnection(db: DatabaseT, timeout: number): void {
  * Create a migrated, file-backed Ledger database and track every connection
  * so cleanup closes handles before removing the directory on all platforms.
  */
-export function createLedgerTestDatabase(maxVersion?: number): LedgerTestDatabase {
+export function createLedgerTestDatabase(maxVersionOrSnapshot?: number | Buffer): LedgerTestDatabase {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'nuvyn-ledger-'))
   const databasePath = path.join(directory, 'ledger.sqlite')
+  // A serialized, already migrated test template avoids repeating durable DDL
+  // for every fixture. Each test still has a separate real file and WAL.
+  if (Buffer.isBuffer(maxVersionOrSnapshot)) writeFileSync(databasePath, maxVersionOrSnapshot, { flag: 'wx' })
   const handles = new Set<DatabaseT>()
 
   const openConnection = (options: LedgerTestConnectionOptions = {}): DatabaseT => {
@@ -43,7 +46,7 @@ export function createLedgerTestDatabase(maxVersion?: number): LedgerTestDatabas
   }
 
   const db = openConnection()
-  applyMigrations(db, maxVersion)
+  if (!Buffer.isBuffer(maxVersionOrSnapshot)) applyMigrations(db, maxVersionOrSnapshot)
 
   let cleaned = false
   const close = (): void => {

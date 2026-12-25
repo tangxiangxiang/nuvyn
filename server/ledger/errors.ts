@@ -45,6 +45,15 @@ export type LedgerErrorCode =
   | 'ledger-transaction-purged'
   | 'ledger-budget-cycle-changed'
   | 'ledger-budget-override-conflict'
+  | 'ledger-exchange-limit'
+  | 'ledger-exchange-unsupported-version'
+  | 'ledger-exchange-source-mismatch'
+  | 'ledger-exchange-baseline-stale'
+  | 'ledger-exchange-field-forbidden'
+  | 'ledger-exchange-mapping-conflict'
+  | 'ledger-exchange-deduction-invalid'
+  | 'ledger-exchange-invariant'
+  | 'ledger-exchange-cancelled'
 
 export type LedgerErrorDetail =
   | string

@@ -8,6 +8,7 @@ import {
   type AuthenticatedTestContext,
 } from './helpers/auth.js'
 import { calendarMonthRanges } from '../ledger/time.js'
+import { createLedgerRepository } from '../ledger/repository.js'
 import { DEFAULT_LEDGER_CATEGORIES } from '../ledger/defaultCategories.js'
 
 const db = new Database(':memory:')
@@ -1201,6 +1202,101 @@ describe('Ledger query and projection API', () => {
       }),
     ])
     expect(snapshot.transactions.find((row: any) => row.id === deletedTransaction.id)).toBeUndefined()
+  })
+
+  it('serves a separate owner-only read-only exchange snapshot with no-store', async () => {
+    await initialize()
+    expect((await request('/api/ledger/exchange-export')).status).toBe(401)
+    expect((await authenticated('/api/ledger/exchange-export')).status).toBe(409)
+    const pairing = { id: '11111111-1111-4111-8111-111111111111', origin: 'new-instance' }
+    db.prepare("INSERT INTO settings(key,value) VALUES ('storage.pairing',?)").run(JSON.stringify(pairing))
+    try {
+      const response = await authenticated('/api/ledger/exchange-export')
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      const snapshot = await json(response)
+      expect(snapshot).toMatchObject({
+        format: 'nuvyn-ledger-exchange', version: 1,
+        state: { settings: { baseCurrency: 'CNY', timezone: 'Asia/Shanghai' }, accounts: [], transactions: [] },
+      })
+      expect(snapshot.fingerprint).toMatch(/^[0-9a-f]{64}$/)
+      expect((await authenticated('/api/ledger/exchange-export', { method: 'POST', body: {} })).status).toBe(404)
+      expect((await json(await authenticated('/api/ledger/analysis-export'))).format).toBeUndefined()
+      expect((await json(await authenticated('/api/ledger/exchange-export'))).fingerprint).toBe(snapshot.fingerprint)
+    } finally {
+      db.prepare("DELETE FROM settings WHERE key='storage.pairing'").run()
+    }
+  })
+
+  it('previews owner-only exchange changes without mutation and paginates a complete plan', async () => {
+    await initialize()
+    const path = '/api/ledger/exchange-preview'
+    expect((await request(path, { method: 'POST', body: {} })).status).toBe(401)
+    db.prepare("INSERT INTO settings(key,value) VALUES ('storage.pairing',?)").run(JSON.stringify({ id: '11111111-1111-4111-8111-111111111111', origin: 'new-instance' }))
+    try {
+      const account = await json(await authenticated('/api/ledger/accounts', { method: 'POST', idempotencyKey: 'preview-account', body: accountBody() }))
+      const categories = await json(await authenticated('/api/ledger/categories'))
+      const category = categories.find((row: any) => row.kind === 'expense')
+      const transaction = await json(await authenticated('/api/ledger/transactions', { method: 'POST', idempotencyKey: 'preview-expense',
+        body: { type: 'expense', amountMinor: 123, accountId: account.id, categoryId: category.id, occurredAt: Date.now(), payee: '原始' } }))
+      const snapshot = await json(await authenticated('/api/ledger/exchange-export'))
+      const before = db.prepare('SELECT * FROM ledger_transactions').all()
+      const journal = db.prepare('SELECT * FROM ledger_ai_changes ORDER BY revision').all()
+      const proposal = { format: 'nuvyn-ledger-changeset', version: 1,
+        baseline: { sourceLedgerId: snapshot.state.sourceLedgerId, fingerprint: snapshot.fingerprint },
+        changes: [{ kind: 'transaction', id: transaction.id, expectedVersion: transaction.version, fields: { payee: '整理' } }],
+        categoryMappings: [] }
+      const response = await authenticated(path, { method: 'POST', body: proposal })
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      const plan = await json(response)
+      expect(plan).toMatchObject({ overview: { canContinue: true, logicalTransactions: 1, atomicTransactions: 1 }, page: { offset: 0, total: 1, nextOffset: null },
+        differences: [expect.objectContaining({ id: transaction.id, expectedVersion: transaction.version })] })
+      expect(plan.reconciliation.before).toEqual(plan.reconciliation.after)
+      expect(await json(await authenticated(path + '?offset=1', { method: 'POST', body: proposal }))).toMatchObject({ planFingerprint: plan.planFingerprint, page: { total: 1, offset: 1 }, differences: [] })
+      expect((await authenticated(path + '?offset=2', { method: 'POST', body: proposal })).status).toBe(400)
+      expect(await json(await authenticated(path, { method: 'POST', body: { ...proposal, baseline: { ...proposal.baseline, fingerprint: '0'.repeat(64) } } }))).toMatchObject({ code: 'ledger-exchange-baseline-stale' })
+      const oversized = await app.fetch(new Request('http://localhost' + path, {
+        method: 'POST', headers: { Cookie: auth.cookie, 'Content-Type': 'application/json', 'Content-Length': String(2 * 1024 * 1024 + 1) }, body: '{}',
+      }))
+      expect(oversized.status).toBe(413)
+      expect(await json(oversized)).toMatchObject({ code: 'ledger-exchange-limit' })
+      expect(db.prepare('SELECT * FROM ledger_transactions').all()).toEqual(before)
+      expect(db.prepare('SELECT * FROM ledger_ai_changes ORDER BY revision').all()).toEqual(journal)
+      expect((await json(await authenticated('/api/ledger/exchange-export'))).fingerprint).toBe(snapshot.fingerprint)
+      expect((await authenticated('/api/ledger/exchange-apply', { method: 'POST', body: proposal })).status).toBe(404)
+    } finally {
+      db.prepare("DELETE FROM settings WHERE key='storage.pairing'").run()
+    }
+  })
+
+  it('returns every preview difference across pages with the same full plan fingerprint', async () => {
+    await initialize()
+    db.prepare("INSERT INTO settings(key,value) VALUES ('storage.pairing',?)").run(JSON.stringify({ id: '11111111-1111-4111-8111-111111111111', origin: 'new-instance' }))
+    try {
+      const account = await json(await authenticated('/api/ledger/accounts', { method: 'POST', idempotencyKey: 'preview-pages-account', body: accountBody() }))
+      const categories = await json(await authenticated('/api/ledger/categories'))
+      const category = categories.find((row: any) => row.kind === 'expense')
+      const repository = createLedgerRepository(db)
+      const instant = Date.now()
+      db.transaction(() => {
+        for (let i = 0; i < 101; i++) repository.insertTransaction({ id: 'page-fixture-' + String(i).padStart(3, '0'), type: 'expense',
+          accountId: account.id, categoryId: category.id, amountMinor: 1, occurredAt: instant,
+          deletedAt: null, createdAt: instant, updatedAt: instant, version: 1, note: '', location: '', payee: '原始' })
+      })()
+      const snapshot = await json(await authenticated('/api/ledger/exchange-export'))
+      const proposal = { format: 'nuvyn-ledger-changeset', version: 1, baseline: { sourceLedgerId: snapshot.state.sourceLedgerId, fingerprint: snapshot.fingerprint },
+        changes: snapshot.state.transactions.map((row: any) => ({ kind: 'transaction', id: row.id, expectedVersion: row.version, fields: { note: '整理' } })), categoryMappings: [] }
+      const first = await json(await authenticated('/api/ledger/exchange-preview', { method: 'POST', body: proposal }))
+      expect(first.page).toEqual({ offset: 0, total: 101, nextOffset: 100 })
+      expect(first.differences).toHaveLength(100)
+      const second = await json(await authenticated('/api/ledger/exchange-preview?offset=100', { method: 'POST', body: proposal }))
+      expect(second.page).toEqual({ offset: 100, total: 101, nextOffset: null })
+      expect(second.differences).toHaveLength(1)
+      expect(second.planFingerprint).toBe(first.planFingerprint)
+      expect([...first.differences, ...second.differences].map(row => row.id)).toEqual(snapshot.state.transactions.map((row: any) => row.id))
+      expect((await json(await authenticated('/api/ledger/exchange-export'))).fingerprint).toBe(snapshot.fingerprint)
+    } finally { db.prepare("DELETE FROM settings WHERE key='storage.pairing'").run() }
   })
 
   it('serves live Overview and custom calendar-month trend projections', async () => {

@@ -8,6 +8,9 @@ import {
 import { parseLedgerLocalDate } from '../time.js'
 import {
   ledgerAnalysisExportForRequest,
+  ledgerExchangeExportForRequest,
+  ledgerImportPreviewForRequest,
+  type LedgerExchangeExportFactory,
   withLedgerErrors,
   type LedgerAnalysisExportFactory,
   type LedgerProjectionFactory,
@@ -16,8 +19,15 @@ import {
 export function createProjectionRoutes(
   getProjections: LedgerProjectionFactory,
   getAnalysisExport: LedgerAnalysisExportFactory = ledgerAnalysisExportForRequest,
+  getExchangeExport: LedgerExchangeExportFactory = ledgerExchangeExportForRequest,
 ): Hono {
   const routes = new Hono()
+
+  routes.post('/exchange-preview', (c) => withLedgerErrors(c, async () => c.json(
+    await ledgerImportPreviewForRequest(c.req.raw, c.req.query('offset')),
+  )))
+
+  routes.get('/exchange-export', (c) => withLedgerErrors(c, () => c.json(getExchangeExport())))
 
   routes.get('/analysis-export', (c) => withLedgerErrors(c, () => c.json(getAnalysisExport())))
 
