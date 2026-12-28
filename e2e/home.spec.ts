@@ -1214,6 +1214,7 @@ test('Home cat chases the ball when clicked in normal motion', async ({ page }) 
     const track = el.querySelector('.cat-track')!
     const observer = new MutationObserver(() => {
       const pose = el.getAttribute('data-pose')
+      if (pose === 'run') el.setAttribute('data-test-chase-run', 'true')
       if (pose === 'yarn-chase' && pose !== lastPose) {
         catches++
         el.setAttribute('data-test-catch-count', String(catches))
@@ -1235,8 +1236,8 @@ test('Home cat chases the ball when clicked in normal motion', async ({ page }) 
     observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
   })
   await page.getByRole('button', { name: /^毛线球：/ }).click()
-  await expect(scene).toHaveAttribute('data-pose', 'run')
   await expect(scene).toHaveAttribute('data-test-landing-ms')
+  await expect(scene).toHaveAttribute('data-test-chase-run', 'true')
   const held = Number(await scene.getAttribute('data-test-landing-ms'))
   expect(held).toBeGreaterThanOrEqual(90)
   expect(held).toBeLessThan(260)
@@ -1265,9 +1266,30 @@ for (const [kind, seed] of [['tap', .45], ['roll', .72], ['carry', .95]] as cons
     await stage.evaluate((el, seed) => {
       Math.random = () => seed
       const poses: string[] = []
+      let pivot: { x: number; y: number } | undefined
       const observer = new MutationObserver(() => {
         const pose = el.getAttribute('data-pose')!
+        if (poses.at(-1) === 'yarn-roll' && pose === 'crouch' && pivot) {
+          const ball = el.querySelector('.cat-ball')!.getBoundingClientRect()
+          const track = el.querySelector('.cat-ball-track')!
+          const horizontal = track.getAnimations()[0]?.effect as KeyframeEffect | undefined
+          const vertical = el.querySelector('.cat-ball-lift')!.getAnimations()
+            .map(animation => animation.effect as KeyframeEffect)
+            .find(effect => effect.getKeyframes()[0]?.transform)
+          el.setAttribute('data-test-toss-release', JSON.stringify({
+            dx: ball.x + ball.width / 2 - pivot.x,
+            dy: ball.y + ball.height / 2 - pivot.y,
+            pivotX: pivot.x,
+            horizontal: horizontal?.getKeyframes().map(frame => new DOMMatrixReadOnly(String(frame.transform)).m41),
+            vertical: vertical?.getKeyframes().map(frame => new DOMMatrixReadOnly(String(frame.transform)).m42),
+          }))
+        }
         if (poses.at(-1) !== pose) poses.push(pose)
+        if (pose === 'yarn-roll') {
+          const actor = el.querySelector('.cat-track')!.getBoundingClientRect()
+          const [x, y] = getComputedStyle(el).getPropertyValue('--cat-pivot').split(' ').map(parseFloat)
+          pivot = { x: el.getAttribute('data-facing') === 'right' ? actor.left + x! : actor.right - x!, y: actor.top + y! }
+        }
         if (pose.startsWith('yarn-')) {
           el.setAttribute('data-test-opening', JSON.stringify({
             pose, embedded: el.getAttribute('data-embedded-yarn'),
@@ -1292,9 +1314,80 @@ for (const [kind, seed] of [['tap', .45], ['roll', .72], ['carry', .95]] as cons
     expect(poses).not.toContain('sprint')
     await expect(stage).not.toHaveAttribute('data-embedded-yarn')
     await expect(stage.locator('.cat-ball')).toBeVisible()
-    expect((await yarn.boundingBox())!.y).toBeCloseTo(initialBall.y, 0)
+    const finalBall = (await yarn.boundingBox())!
+    expect(finalBall.y).toBeCloseTo(initialBall.y, 0)
+    if (kind === 'roll') {
+      const release = JSON.parse((await stage.getAttribute('data-test-toss-release'))!)
+      expect(Math.abs(release.dx)).toBeLessThan(1)
+      expect(Math.abs(release.dy)).toBeLessThan(1)
+      expect(release.horizontal).toHaveLength(2)
+      expect(Math.abs(release.horizontal[1] - release.horizontal[0])).toBeGreaterThan(20)
+      expect(Math.abs(finalBall.x + finalBall.width / 2 - release.pivotX)).toBeGreaterThan(30)
+      expect(release.vertical).toHaveLength(4)
+      expect(release.vertical[0]).toBeLessThan(-20)
+      expect(release.vertical[1]).toBe(0)
+      expect(release.vertical[3]).toBe(0)
+      const actor = (await stage.locator('.cat-track').boundingBox())!
+      const anchor = (await stage.getAttribute('data-facing')) === 'right' ? 80.31 : 96 - 80.31
+      expect(finalBall.x + finalBall.width / 2 - actor.x).toBeCloseTo(anchor, 0)
+    }
   })
 }
+
+test('Home cat returns a single outward-falling ball when petting interrupts a toss release', async ({ page }) => {
+  await page.addInitScript(() => { Math.random = () => .1 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/')
+  const stage = page.locator('.home-cat')
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  // Observe and interrupt the actual two-axis motion in the same frame.
+  await stage.evaluate(el => {
+    Math.random = () => .72
+    const observer = new MutationObserver(() => {
+      if (el.getAttribute('data-pose') !== 'crouch' || el.hasAttribute('data-embedded-yarn')) return
+      const track = el.querySelector('.cat-ball-track')!
+      const lift = el.querySelector('.cat-ball-lift')!
+      const horizontal = track.getAnimations()[0]
+      const vertical = lift.getAnimations().find(a => (a.effect as KeyframeEffect).getKeyframes()[0]?.transform)
+      if (!horizontal || !vertical) return
+      observer.disconnect()
+      // Seek the actual native animations to the same airborne instant.
+      // This tests the real interruption geometry without depending on how
+      // many frames a busy CI browser renders during the short fall.
+      for (const animation of [horizontal, ...lift.getAnimations()]) {
+        animation.pause()
+        animation.currentTime = 70
+      }
+      const center = (element: Element) => {
+        const bounds = element.getBoundingClientRect()
+        return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
+      }
+      // A rotated square's bounding-box edge moves even at a fixed center.
+      const before = center(lift)
+      const floor = center(track)
+      el.querySelector<HTMLButtonElement>('.cat-hit')!.click()
+      const after = center(lift)
+      el.setAttribute('data-test-toss-interrupt', JSON.stringify({
+        dx: Math.abs(before.x - after.x), dy: Math.abs(before.y - after.y),
+        airborne: before.y < floor.y - 1,
+        oldHorizontal: horizontal.playState, oldVertical: vertical.playState,
+      }))
+    })
+    observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
+  })
+  await stage.getByRole('button', { name: /^毛线球：/ }).click()
+  await expect(stage).toHaveAttribute('data-test-toss-interrupt', /airborne/)
+  const result = JSON.parse((await stage.getAttribute('data-test-toss-interrupt'))!)
+  expect(result.airborne).toBe(true)
+  expect(result.dx).toBeLessThan(1)
+  expect(result.dy).toBeLessThan(1)
+  expect(result.oldHorizontal).toBe('idle')
+  expect(result.oldVertical).toBe('idle')
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  await expect(stage).not.toHaveAttribute('data-embedded-yarn')
+  await expect(stage.locator('.cat-ball')).toBeVisible()
+  expect(await stage.locator('.cat-ball-track').evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
+})
 
 test('Home cat turns through five grounded frames without shifting its track', async ({ page }) => {
   await page.addInitScript(() => { Math.random = () => .1 })
@@ -1551,66 +1644,79 @@ test('Home cat resumes after a motion failure and releases the moving track on S
 
 for (const [kind, seed] of [['chase', .45], ['roll', .7], ['carry', .96]] as const) {
   test(`Home cat makes contact before ${kind} and releases a single ball on interruption`, async ({ page }) => {
-    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    // Start with the actual static preference so the autonomous timer cannot
+    // elapse while a slow browser mounts Home. Arm the observation and then
+    // enable motion to exercise the normal first autonomous action.
+    await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.goto('/')
     const stage = page.locator('.home-cat')
-    await expect(stage).toHaveAttribute('data-pose', 'idle')
+    await expect(stage).toHaveAttribute('data-pose', 'static')
     await page.getByRole('button', { name: '互动选项' }).click()
-    const original = await stage.locator('.cat-ball-track').boundingBox()
-    // The action and its variant are drawn in the same turn after initial idle.
-    await page.evaluate(variant => {
+    await stage.evaluate((el, { kind, seed }) => {
       let second = false
       Math.random = () => {
-        if (second) return variant
+        if (second) return seed
         second = true
         queueMicrotask(() => { second = false })
         return .8
       }
-    }, seed)
-
-    const first = kind === 'chase' ? 'yarn-tap' : `yarn-${kind}`
-    const contact = await page.waitForFunction(name => {
-      const el = document.querySelector('.home-cat')
-      if (el?.getAttribute('data-pose') !== name) return false
-      return { embedded: el.getAttribute('data-embedded-yarn'), visibility: getComputedStyle(el.querySelector('.cat-ball')!).visibility }
-    }, first, { timeout: 9500, polling: 'raf' })
-    expect(await contact.jsonValue()).toEqual({ embedded: 'true', visibility: 'hidden' })
-    await contact.dispose()
-    if (kind === 'chase') {
-      const together = await page.waitForFunction(() => {
-        const el = document.querySelector('.home-cat[data-pose="run"]')
-        const ball = el?.querySelector('.cat-ball-track')
-        if (ball?.getAnimations().length && el?.querySelector('.cat-track')?.getAnimations().length) {
-          return ball.getBoundingClientRect().x
+      const track = el.querySelector('.cat-ball-track')!
+      const initialX = track.getBoundingClientRect().x
+      const first = kind === 'chase' ? 'yarn-tap' : `yarn-${kind}`
+      let contact: { embedded: string | null; visibility: string } | undefined
+      let together = false
+      let interrupted = false
+      const observer = new MutationObserver(() => {
+        const pose = el.getAttribute('data-pose')
+        if (pose === first && !contact) {
+          contact = { embedded: el.getAttribute('data-embedded-yarn'), visibility: getComputedStyle(el.querySelector('.cat-ball')!).visibility }
         }
-      }, undefined, { timeout: 2500 })
-      expect(await together.jsonValue()).toBeGreaterThan(original!.x)
-    }
-
-    // Capture and interrupt while the embedded pose is actually on screen,
-    // including the brief chase catch, in the same browser evaluation.
-    const captured = await page.waitForFunction(kind => {
-      const el = document.querySelector(`.home-cat[data-pose="yarn-${kind}"][data-embedded-yarn="true"]`)
-      if (!el) return
-      const actor = el.querySelector('.cat-track')!.getBoundingClientRect()
-      const [x, y] = getComputedStyle(el).getPropertyValue('--cat-pivot').split(' ').map(parseFloat)
-      const expected = el.getAttribute('data-facing') === 'right' ? actor.left + x! : actor.right - x!
-      document.querySelector<HTMLButtonElement>('#home-cat-actions button')!.click()
-      const ball = el.querySelector('.cat-ball')!.getBoundingClientRect()
-      const floor = el.querySelector('.cat-ball-ground')!.getBoundingClientRect()
-      const track = el.querySelector('.cat-ball-track')!.getBoundingClientRect()
-      const landing = el.querySelector('.cat-ball-lift')!.getAnimations()[0]?.effect as KeyframeEffect | undefined
-      return {
-        dx: Math.abs(ball.left + ball.width / 2 - expected),
-        dy: Math.abs(ball.top + ball.height / 2 - actor.top - y!),
-        actorShift: el.querySelector('.cat-track')!.getBoundingClientRect().left - actor.left,
-        shadowAtFloor: Math.abs(floor.bottom - track.bottom) < .5,
-        landing: landing ? { duration: Number(landing.getTiming().duration), offsets: landing.getKeyframes().map(f => f.offset),
-          heights: landing.getKeyframes().map(f => new DOMMatrixReadOnly(String(f.transform)).m42) } : null,
-      }
-    }, kind)
-    const result = await captured.jsonValue()
-    await captured.dispose()
+        if (pose === 'run') {
+          const observeChase = () => {
+            if (el.getAttribute('data-pose') !== 'run') return
+            if (track.getAnimations().length && el.querySelector('.cat-track')!.getAnimations().length && track.getBoundingClientRect().x > initialX) {
+              together = true
+            } else {
+              requestAnimationFrame(observeChase)
+            }
+          }
+          observeChase()
+        }
+        if (interrupted) {
+          if (pose === 'idle') {
+            el.setAttribute('data-test-cancelled-play-idle', String(track.getAnimations({ subtree: true }).length))
+            observer.disconnect()
+          }
+          return
+        }
+        if (pose !== `yarn-${kind}` || !el.hasAttribute('data-embedded-yarn')) return
+        interrupted = true
+        const actor = el.querySelector('.cat-track')!.getBoundingClientRect()
+        const [x, y] = getComputedStyle(el).getPropertyValue('--cat-pivot').split(' ').map(parseFloat)
+        const expected = el.getAttribute('data-facing') === 'right' ? actor.left + x! : actor.right - x!
+        document.querySelector<HTMLButtonElement>('#home-cat-actions button')!.click()
+        const ball = el.querySelector('.cat-ball')!.getBoundingClientRect()
+        const floor = el.querySelector('.cat-ball-ground')!.getBoundingClientRect()
+        const bounds = track.getBoundingClientRect()
+        const landing = el.querySelector('.cat-ball-lift')!.getAnimations()[0]?.effect as KeyframeEffect | undefined
+        el.setAttribute('data-test-cancelled-play', JSON.stringify({
+          contact, together, replacement: el.getAttribute('data-pose'),
+          dx: Math.abs(ball.left + ball.width / 2 - expected),
+          dy: Math.abs(ball.top + ball.height / 2 - actor.top - y!),
+          actorShift: el.querySelector('.cat-track')!.getBoundingClientRect().left - actor.left,
+          shadowAtFloor: Math.abs(floor.bottom - bounds.bottom) < .5,
+          landing: landing ? { duration: Number(landing.getTiming().duration), offsets: landing.getKeyframes().map(f => f.offset),
+            heights: landing.getKeyframes().map(f => new DOMMatrixReadOnly(String(f.transform)).m42) } : null,
+        }))
+      })
+      observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
+    }, { kind, seed })
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await expect(stage).toHaveAttribute('data-test-cancelled-play', /replacement/, { timeout: 9500 })
+    const result = JSON.parse((await stage.getAttribute('data-test-cancelled-play'))!)
+    expect(result.contact).toEqual({ embedded: 'true', visibility: 'hidden' })
+    if (kind === 'chase') expect(result.together).toBe(true)
+    expect(result.replacement).toBe('petting')
     expect(result.dx).toBeLessThan(1)
     expect(result.dy).toBeLessThan(1)
     expect(result.actorShift).toBeCloseTo(0, 1)
@@ -1626,10 +1732,8 @@ for (const [kind, seed] of [['chase', .45], ['roll', .7], ['carry', .96]] as con
       expect(landing.heights[2]).toBeLessThan(0)
       expect(landing.heights[3]).toBe(0)
     }
+    await expect(stage).toHaveAttribute('data-test-cancelled-play-idle', '0')
     await expect(stage.locator('.cat-ball')).toBeVisible()
-    await expect(stage).toHaveAttribute('data-pose', 'petting')
-    await expect(stage).toHaveAttribute('data-pose', 'idle')
-    expect(await stage.locator('.cat-ball-track').evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
   })
 }
 

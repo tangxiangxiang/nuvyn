@@ -47,9 +47,18 @@ async function playYarn(scene: CatMotion, kind: YarnAction, signal: AbortSignal)
   signal.throwIfAborted()
   const dy = scene.revealYarn()
   scene.pose('crouch')
-  // Release at the exact baked ball anchor, then settle onto the floor
-  // before rolling or starting another move. Even a low paw release is brief.
-  if (dy < -.5) await scene.drop(dy, signal)
+  // Release at the exact baked ball anchor. A belly-up toss falls outward
+  // toward the forepaws instead of landing underneath the standing kitten.
+  // Its independent horizontal and vertical animations share the owner,
+  // so interrupting the toss preserves the current world position.
+  if (dy < -.5) {
+    if (kind === 'roll') {
+      const slide = scene.direction * (yarnAnchor('yarn-tap').x + 14 - yarnAnchor('yarn-roll').x)
+      await scene.releaseToss(dy, slide, signal)
+    } else {
+      await scene.drop(dy, signal)
+    }
+  }
   signal.throwIfAborted()
   const chase = kind === 'chase' && planChase(scene.x, scene.limit, scene.direction, scene.ball)
   if (chase) {

@@ -201,3 +201,10 @@ The toss approach uses the existing paw anchor before rolling onto the back
 and checks both contact and final pose against the lane. A quiet play action
 ends naturally; only a successful chase may receive the existing optional
 single follow-up. No new assets or effects are involved.
+
+A belly-up toss releases the single visible ball from the exact baked pivot.
+The existing bounce and bounded horizontal track movement run concurrently
+under the same owner signal, then the ball makes a short grounded roll.
+Rotation is intentionally deferred until landing so it cannot rotate the
+vertical transform's axis. Interruption freezes both axes at their actual
+in-flight positions; no changes to the sprite atlas are needed.

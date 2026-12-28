@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { interact, live, watch } from '../homeCatActions'
 import { createCatMotion, planYarnDrop, turnDuration } from '../homeCatMotion'
+import { yarnAnchor } from '../homeCatBehavior'
 
 function setup() {
   const stage = document.createElement('div')
@@ -229,6 +230,64 @@ describe('Home cat motion ownership', () => {
     await scene.roll(-500, 400, signal)
     expect(scene.ball).toBe(6.5)
     expect(parseFloat(art.el.style.rotate)).toBeCloseTo((previous - 187 / 6.5 * 180 / Math.PI) % 360)
+  })
+
+  it.each([1, -1] as const)('releases a belly-up toss outward from the original pivot facing %s', async direction => {
+    vi.spyOn(window, 'getComputedStyle').mockImplementation(el => (el as HTMLElement).style)
+    vi.stubGlobal('DOMMatrixReadOnly', class {
+      m41: number
+      m42: number
+      constructor(transform: string) {
+        this.m41 = transform.startsWith('translateX(') ? parseFloat(transform.slice(11)) : 0
+        this.m42 = transform.startsWith('translateY(') ? parseFloat(transform.slice(11)) : 0
+      }
+    })
+    const stage = document.createElement('div')
+    Object.defineProperties(stage, { clientWidth: { value: 440 }, clientHeight: { value: 48 } })
+    const track = (width: number, height: number) => {
+      const el = document.createElement('div')
+      el.style.transform = 'none'
+      Object.defineProperties(el, { offsetWidth: { value: width }, offsetHeight: { value: height } })
+      const animate = vi.fn(() => ({ finished: Promise.resolve(), cancel: vi.fn() }))
+      Object.defineProperty(el, 'animate', { value: animate })
+      return { el, animate }
+    }
+    const cat = track(96, 48)
+    const yarn = track(13, 13)
+    const art = track(13, 13)
+    const scene = createCatMotion({ stage, cat: cat.el, catArt: track(96, 48).el, yarn: yarn.el, yarnArt: art.el, bowl: track(22, 13).el })
+    scene.placeCat(direction === 1 ? 0 : 344, 0)
+    scene.placeBall(direction === 1 ? 82.34 : 440 - 82.34)
+    scene.orient(direction)
+    vi.spyOn(Math, 'random').mockReturnValue(.72)
+    const owner = new AbortController()
+    const task = interact(scene, 'tease', false, owner.signal)
+    await vi.runAllTimersAsync()
+    await task
+    expect(stage.dataset.embeddedYarn).toBeUndefined()
+    expect(scene.direction).toBe(direction)
+    const anchor = yarnAnchor('yarn-roll')
+    const landing = art.animate.mock.calls.find(call => (call as unknown as [Keyframe[]])[0][0]?.transform === `translateY(${anchor.y - 41.5}px)`)
+    expect(landing).toBeDefined()
+    expect(yarn.animate).toHaveBeenCalledTimes(2)
+    const [airborne, timing] = yarn.animate.mock.calls[0] as unknown as [Keyframe[], KeyframeAnimationOptions]
+    const [grounded] = yarn.animate.mock.calls[1] as unknown as [Keyframe[], KeyframeAnimationOptions]
+    const horizontal = (frame: Keyframe) => Number.parseFloat(String(frame.transform).slice(11))
+    const start = horizontal(airborne[0]!)
+    const middle = horizontal(airborne[1]!)
+    const end = horizontal(grounded[1]!)
+    const initialCenter = direction === 1 ? 82.34 : 440 - 82.34
+    expect(start + 6.5).toBeCloseTo(initialCenter)
+    expect(horizontal(grounded[0]!)).toBeCloseTo(middle)
+    expect(middle - start).toBeCloseTo((end - start) * .78)
+    expect(end - start).toBeCloseTo(direction * (yarnAnchor('yarn-tap').x + 14 - anchor.x))
+    expect(Number(timing.duration)).toBeCloseTo(planYarnDrop(anchor.y - 41.5).duration)
+    // Rotation must not share the falling sprite's vertical transform.
+    const rotation = art.animate.mock.calls.findIndex(call => (call as unknown as [Keyframe[]])[0][0]?.rotate !== undefined)
+    expect(rotation).toBeGreaterThan(0)
+    expect(art.animate.mock.invocationCallOrder[rotation]).toBeGreaterThan(yarn.animate.mock.invocationCallOrder[0]!)
+    expect(scene.ball).toBeCloseTo(end + 6.5)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('clamps a lifted ball inside the stage and hands its exact height to the landing', () => {

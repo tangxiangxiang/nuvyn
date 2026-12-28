@@ -223,6 +223,23 @@ export function createCatMotion({ stage, cat, catArt, yarn, yarnArt, bowl }: Cat
     yarnArt.style.rotate = end % 360 + 'deg'
   }
 
+  async function releaseToss(dy: number, distance: number, signal: AbortSignal) {
+    signal.throwIfAborted()
+    const from = offset(yarn)
+    const target = clampCatPosition(from + distance, limit(yarn))
+    const airborneTarget = from + (target - from) * .78
+    // CSS individual rotation is composed before transform translation.
+    // Rotating the lifted sprite while it drops would rotate its vertical
+    // axis too. Move its ground track during the fall, then roll only once
+    // the ball has settled back onto the floor.
+    await Promise.all([
+      dropYarn(dy, signal),
+      move(yarn, airborneTarget, planYarnDrop(dy).duration, signal, 'ease-out'),
+    ])
+    signal.throwIfAborted()
+    await roll(target - offset(yarn), 120, signal)
+  }
+
   function reset() {
     const dy = revealYarn() || altitude
     altitude = 0
@@ -338,7 +355,7 @@ export function createCatMotion({ stage, cat, catArt, yarn, yarnArt, bowl }: Cat
     get catLift() { return Math.max(0, -offset(catArt, 'm42')) },
     get ball() { return offset(yarn) + yarnRadius },
     get direction() { return direction },
-    resize, reset, pose, orient, face, travel, embed, revealYarn, roll, placeBall, setBallLift,
+    resize, reset, pose, orient, face, travel, embed, revealYarn, roll, releaseToss, placeBall, setBallLift,
     setCatLift, placeCat, landCat, showBowl, moveHeldBowl, bowlTarget, landBowl, hideBowl,
     carry: (distance: number, signal: AbortSignal) =>
       move(cat, offset(cat) + distance, strideTiming(distance, false).duration, signal, 'cubic-bezier(.2,.15,.8,.88)'),
