@@ -26,6 +26,66 @@ function fixture(version?: number, timezone = 'Asia/Shanghai', now?: () => numbe
 }
 
 describe('budget cycles', () => {
+  it('separates discretionary budget exclusions from actual spend through edits and recovery', () => {
+    const { db, ledger, repo } = fixture(92)
+    expect(checkDatabase(db, 92)).toBe(92)
+    applyMigrations(db)
+    expect(checkDatabase(db)).toBe(93)
+    const now = Date.parse('2025-02-25T12:34:56.123Z')
+    const budget = createLedgerBudgetService(db, () => now)
+    budget.change({ kind: 'default', amountMinor: 300000 })
+    ledger.createAccount(parseAccountCreateRequest({ name: 'Bank', type: 'bank', nature: 'asset',
+      openingBalanceMinor: 0, openingDate: '2024-01-01', currency: 'CNY' }), 'bank')
+    const accountId = ledger.listAccounts(false)[0]!.id
+    const categoryId = ledger.listCategories('expense', false)[0]!.id
+    const create = (amountMinor: number, key: string) => JSON.parse(ledger.createTransaction(parseTransactionCreateRequest({
+      type: 'expense', accountId, categoryId, amountMinor, occurredAt: now, payee: key,
+    }), key).responseBodyJson)
+    const daily = create(180000, 'daily')
+    const phone = create(400000, 'phone')
+    const accounts = ledger.listAccounts(false)
+    expect(budget.readCurrent()).toMatchObject({ spentMinor: 580000, remainingMinor: -280000 })
+    const toggle = (id: string, expectedVersion: number, excludedFromBudget: boolean) =>
+      ledger.patchTransaction(id, { expectedVersion, excludedFromBudget })
+    const updated = toggle(phone.id, 1, true)
+    expect(updated).toMatchObject({ version: 2, excludedFromBudget: true, amountMinor: 400000, occurredAt: now })
+    expect(toggle(phone.id, 2, true)).toEqual(updated)
+    expect(() => toggle(phone.id, 1, false)).toThrow()
+    expect(ledger.listAccounts(false)).toEqual(accounts)
+    const current = budget.readCurrent()
+    expect(current).toMatchObject({ spentMinor: 180000, excludedMinor: 400000, actualExpenseMinor: 580000,
+      remainingMinor: 120000, usagePercent: '60.00' })
+    const overview = budget.readCurrentExpenseOverview()!
+    expect(overview.budget).toEqual(current)
+    expect(overview.categories.map(row => row.amountMinor)).toEqual([580000])
+    expect(budget.readCurrentExpenses()?.totalMinor).toBe(580000)
+    const range = ledgerBudgetExpenseRange('2025-02-01', '2025-02-28', 'Asia/Shanghai')
+    for (const [type, id] of [['budget-excluded', phone.id], ['budget-expense', daily.id]]) {
+      const result = createLedgerProjections(repo).listTransactions(parseTransactionQuery({
+        type, from: String(range.from), to: String(range.to),
+      }))
+      expect(result.transactions.map(row => row.id)).toEqual([id])
+    }
+    toggle(daily.id, 1, true)
+    expect(budget.readCurrent()).toMatchObject({ spentMinor: 0, excludedMinor: 580000 })
+    ledger.excludeTransactionFromStatistics(daily.id)
+    expect(budget.readCurrent()).toMatchObject({ spentMinor: 0, excludedMinor: 400000, actualExpenseMinor: 400000 })
+    ledger.restoreTransactionToStatistics(daily.id)
+    toggle(daily.id, 2, false)
+    const preview = budget.previewStartDay(20)
+    budget.change({ kind: 'start-day', startDay: 20, previewToken: preview.previewToken })
+    budget.change({ kind: 'default', amountMinor: 320000 })
+    expect(budget.readCurrent()).toMatchObject({ excludedMinor: 400000, remainingMinor: 140000 })
+    const moved = ledger.patchTransaction(phone.id, { expectedVersion: 2, occurredAt: Date.parse('2025-02-18T10:00Z') })
+    expect(budget.readCurrent()?.excludedMinor).toBeUndefined()
+    expect(budget.read('2025-01-20')?.excludedMinor).toBe(400000)
+    ledger.deleteTransaction(phone.id, { expectedVersion: moved.version })
+    expect(budget.read('2025-01-20')?.excludedMinor).toBeUndefined()
+    const deleted = ledger.listTransactionRecycleBin({ legacy: false, limit: 20, offset: 0 }).entries[0]!
+    ledger.restoreDeletedTransaction(phone.id, { batchId: deleted.batchId, expectedVersion: deleted.transaction.version })
+    expect(budget.read('2025-01-20')?.excludedMinor).toBe(400000)
+  })
+
   it('upgrades v80 without altering settings or synthesizing budgets', () => {
     const { db, repo } = fixture(80)
     const settings = repo.getSettings()

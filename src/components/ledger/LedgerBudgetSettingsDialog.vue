@@ -20,6 +20,6 @@ function close(): void {
     :style="{ width: 'min(680px, calc(100vw - 24px))', maxHeight: 'calc(100dvh - 32px)', overflow: 'auto' }"
     :closable="!settings?.saving" :mask-closable="!settings?.saving" :close-on-esc="!settings?.saving"
     @update:show="show => !show && close()">
-    <LedgerBudgetManagement v-if="open" ref="settings" @saved="emit('saved')" />
+    <LedgerBudgetManagement v-if="open" ref="settings" @navigate="close" @saved="emit('saved')" />
   </NModal>
 </template>

@@ -36,6 +36,8 @@ export type LedgerBudget = {
   budgetMinor: number | null
   currentDefaultMinor: number | null
   spentMinor: number
+  excludedMinor?: number
+  actualExpenseMinor?: number
   remainingMinor: number | null
   /** Exact percentage truncated to two decimal places, or null when undefined. */
   usagePercent: string | null
@@ -52,6 +54,7 @@ export type LedgerBudgetExpense = {
   icon?: LedgerAccountIcon
   /** Positive = spend; negative = a discount/credit against spend. */
   expenseMinor: number
+  excludedFromBudget?: boolean
 }
 
 export type LedgerBudgetExpenseCategory = { categoryId: string; name: string; amountMinor: number; icon?: LedgerAccountIcon }

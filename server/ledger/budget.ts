@@ -7,7 +7,7 @@ import { LedgerError, ledgerValidationError } from './errors.js'
 import { assertNonNegativeSafeInteger, checkedAddMinor, checkedSubMinor } from './money.js'
 import { ledgerLocalDateForInstant } from './time.js'
 import { createLedgerRepository } from './repository.js'
-import { ledgerBudgetExpenseRange, projectLedgerBudgetExpense, projectLedgerBudgetExpenseSources } from './projections.js'
+import { ledgerBudgetExpenseRange, projectLedgerBudgetExpenseSources } from './projections.js'
 import { runLedgerWrite } from './writeTransaction.js'
 import { naturalBudgetCycle, groupBudgetOverrides, type BudgetOverrideRow } from './budgetCycle.js'
 
@@ -66,7 +66,8 @@ export function createLedgerBudgetService(db: Database, now = globalThis.Date.no
   const defaultAt = (end: string) => defaultRecordAt(end)?.amount_minor ?? null
 
   function snapshot(cycleValue: unknown, currentOnly: boolean, instant = now(),
-    projectExpense = (cycle: LedgerBudgetCycle, timezone: string) => projectLedgerBudgetExpense(repository, cycle.start, cycle.end, timezone),
+    projectExpense: (cycle: LedgerBudgetCycle, timezone: string) => { spentMinor: number; excludedMinor: number } =
+      (cycle, timezone) => projectLedgerBudgetExpenseSources(repository, ledgerBudgetExpenseRange(cycle.start, cycle.end, timezone), { omitRows: true }),
     writing = false,
   ): LedgerBudget | null {
     return repository.readSnapshot(() => {
@@ -88,6 +89,7 @@ export function createLedgerBudgetService(db: Database, now = globalThis.Date.no
       const budgetMinor = overrideConflict ? null : override ? override.amountMinor : defaultAt(cycle.end)
       if (currentOnly && budgetMinor === null && !overrideConflict) return null
       const daysRemaining = cycle.start === currentStart ? today.until(current.until).days : null
+      const { spentMinor, excludedMinor } = projectExpense(cycle, settings.timezone)
       const previous = selected.start.subtract({ days: 1 })
       return {
         cycle, currentStart, currency: settings.baseCurrency, source: override || overrideConflict ? 'cycle' : 'default', budgetMinor, currentDefaultMinor,
@@ -95,7 +97,8 @@ export function createLedgerBudgetService(db: Database, now = globalThis.Date.no
         nextStart: selected.until.year <= 9999 ? selected.until.toString() : null,
         startDay, overrideConflict,
         unresolvedCycles: [...groupBudgetOverrides(readOverrides(), startDay)].flatMap(([start, group]) => group.length > 1 ? [displayCycle(naturalBudgetCycle(parseDate(start), startDay))] : []),
-        ...projectBudgetAmounts(budgetMinor, projectExpense(cycle, settings.timezone), daysRemaining, !writing),
+        ...(excludedMinor ? { excludedMinor, actualExpenseMinor: checkedAddMinor(spentMinor, excludedMinor) } : {}),
+        ...projectBudgetAmounts(budgetMinor, spentMinor, daysRemaining, !writing),
       }
     })
   }
@@ -115,21 +118,21 @@ export function createLedgerBudgetService(db: Database, now = globalThis.Date.no
           if (!category) throw new Error('Budget expense references an unavailable category.')
           // Hash signed contributors before grouping or filtering. Overview
           // and every detail filter recognize the same authoritative snapshot.
-          hash.update(JSON.stringify([row.id, row.occurredAt, row.categoryId, row.payee, row.expenseMinor, category.name, category.icon]) + '\n')
+          hash.update(JSON.stringify([row.id, row.occurredAt, row.categoryId, row.payee, row.expenseMinor, row.excludedFromBudget, category.name, category.icon]) + '\n')
           if (!summary) return
           const existing = totals.get(category.id)
           if (existing) existing.amountMinor = checkedAddMinor(existing.amountMinor, row.expenseMinor)
           else totals.set(category.id, { categoryId: category.id, name: category.name, amountMinor: row.expenseMinor, icon: category.icon })
         },
       })
-      expenses = Array.from(projected.expenses.values(), ({ id, payee, categoryId, occurredAt, expenseMinor }) => {
+      expenses = Array.from(projected.expenses.values(), ({ id, payee, categoryId, occurredAt, expenseMinor, excludedFromBudget }) => {
         const category = categories.get(categoryId)!
-        return { id, title: payee || category.name, category: category.name, icon: category.icon, occurredAt, expenseMinor }
+        return { id, title: payee || category.name, category: category.name, icon: category.icon, occurredAt, expenseMinor, excludedFromBudget }
       })
-      return projected.spentMinor
+      return projected
     })
     if (!budget) return null
-    const key = hash.update(JSON.stringify([budget.cycle, budget.currency, timezone])).digest('hex')
+    const key = hash.update(JSON.stringify([budget.cycle, budget.currency, timezone, budget.excludedMinor])).digest('hex')
     return { budget, key, timezone, totals, expenses }
   }
 

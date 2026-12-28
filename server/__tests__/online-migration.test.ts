@@ -317,6 +317,8 @@ describe('online migration API', () => {
     const income = make('salary', { type: 'income', accountId: account.id, categoryId: salary.id, amountMinor: 8000, grossAmountMinor: 10000,
       deductions: [{ id: 'tax', name: 'Tax', amountMinor: 2000 }] })
     make('repayment', { type: 'transfer', transferKind: 'repayment', fromAccountId: account.id, toAccountId: loan.id, amountMinor: 5000, feeMinor: 123 })
+    const phone = make('phone', { type: 'expense', accountId: account.id, categoryId: expense.id, amountMinor: 400000, excludedFromBudget: true })
+    expect(phone.excludedFromBudget).toBe(true)
     const recycled = make('recycled', { type: 'expense', accountId: account.id, categoryId: expense.id, amountMinor: 100 })
     service.deleteTransaction(recycled.id, { expectedVersion: recycled.version })
     const project = randomUUID()
@@ -327,7 +329,8 @@ describe('online migration API', () => {
     const baseline = createLedgerExchangeSnapshot(f.db, { now: () => now })
     const changeSet: LedgerExchangeChangeSet = { format: 'nuvyn-ledger-changeset', version: 1,
       baseline: { fingerprint: baseline.fingerprint, sourceLedgerId: baseline.state.sourceLedgerId },
-      changes: [{ kind: 'account', id: account.id, expectedVersion: account.version, name: 'Renamed account' }], categoryMappings: [] }
+      changes: [{ kind: 'account', id: account.id, expectedVersion: account.version, name: 'Renamed account' },
+        { kind: 'transaction', id: phone.id, expectedVersion: phone.version, fields: { note: 'Device', payee: 'Shop', location: 'Store' } }], categoryMappings: [] }
     const plan = createLedgerImportPlan(f.db, changeSet, { now: () => now })
     const exported = await f.api('POST')
     expect(exported.status, exported.status === 200 ? '' : await exported.clone().text()).toBe(200)
@@ -370,6 +373,7 @@ describe('online migration API', () => {
     const originalResponse = await applied.text()
     const result = JSON.parse(originalResponse)
     expect(result).toMatchObject({ status: 'applied', reconciliationPassed: true, backupId: proof.backupId, changed: { accounts: 1 } })
+    expect(service.getTransaction(phone.id)).toMatchObject({ excludedFromBudget: true, note: 'Device' })
     const replayed = await apply(input, 'actual-apply')
     expect(replayed.status).toBe(201)
     expect(await replayed.text()).toBe(originalResponse)
@@ -379,7 +383,7 @@ describe('online migration API', () => {
     await mkdir(stage, { mode: 0o700 })
     const restored = await packages.stageRestorePackage(output, stage, Buffer.from(packagePassword), healthySignal, {})
     const candidate = new Database(path.join(restored.directory, 'data', 'nuvyn.db'), { readonly: true })
-    try { expect(createLedgerExchangeSnapshot(candidate, { now: () => now })).toEqual(baseline); expect(checkDatabase(candidate)).toBe(92) }
+    try { expect(createLedgerExchangeSnapshot(candidate, { now: () => now })).toEqual(baseline); expect(checkDatabase(candidate)).toBe(93) }
     finally { candidate.close() }
     await expect(lstat(path.join(f.work, 'nuvyn-online-export-v1', 'active-job'))).rejects.toMatchObject({ code: 'ENOENT' })
   }, 30_000)

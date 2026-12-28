@@ -366,6 +366,7 @@ function toTransactionDto(
       return {
         ...base,
         type: 'expense',
+        ...(transaction.excludedFromBudget ? { excludedFromBudget: true } : {}),
         accountId: transaction.accountId,
         categoryId: transaction.categoryId,
         payee: transaction.payee,
@@ -578,6 +579,7 @@ export function createLedgerService(
     if (rawRecord === null) archivedAccount()
 
     const allowed = new Set(['expectedVersion', 'note'])
+    if (transaction.type === 'expense') allowed.add('excludedFromBudget')
     if (transaction.type !== 'adjustment') allowed.add('payee')
     if (transaction.type === 'expense' || transaction.type === 'adjustment') allowed.add('location')
     if (Object.keys(rawRecord).some((key) => !allowed.has(key))) archivedAccount()
@@ -602,6 +604,7 @@ export function createLedgerService(
     transaction: LedgerTransaction,
     patch: LedgerTransactionPatchRequest,
   ): void {
+    if (transaction.type !== 'expense' && patch.excludedFromBudget !== undefined) invalidTransactionPatchField('excludedFromBudget')
     if (transaction.type !== 'income' && patch.deductions !== undefined) invalidTransactionPatchField('deductions')
     const inapplicable = transaction.type === 'income' || transaction.type === 'expense'
       ? ['transferKind', 'fromAccountId', 'toAccountId', 'feeMinor', 'feeMode', 'adjustmentCalculatedBalanceMinor', 'adjustmentTargetBalanceMinor']
@@ -1120,6 +1123,7 @@ export function createLedgerService(
             const transaction: ExpenseTransaction = {
               id: generatedId(createId),
               type: 'expense',
+              excludedFromBudget: request.excludedFromBudget,
               amountMinor: request.amountMinor,
               accountId: account.id,
               categoryId: category.id,
@@ -1319,8 +1323,16 @@ export function createLedgerService(
           const occurredAt = patch.occurredAt ?? transaction.occurredAt
           assertTransactionTime(settings, [account], occurredAt, timestamp)
 
+          if (patch.excludedFromBudget !== undefined && patch.excludedFromBudget === Boolean(transaction.excludedFromBudget)
+            && account.id === transaction.accountId && category.id === transaction.categoryId && occurredAt === transaction.occurredAt
+            && (patch.amountMinor ?? transaction.amountMinor) === transaction.amountMinor
+            && (patch.location ?? transaction.location) === transaction.location
+            && (patch.payee ?? transaction.payee) === transaction.payee && (patch.note ?? transaction.note) === transaction.note) {
+            return toTransactionDto(transaction, repository.isTransactionExcludedFromStatistics(id))
+          }
           const updated: ExpenseTransaction = {
             ...transaction,
+            excludedFromBudget: patch.excludedFromBudget ?? transaction.excludedFromBudget,
             amountMinor: patch.amountMinor ?? transaction.amountMinor,
             accountId: account.id,
             categoryId: category.id,

@@ -39,6 +39,7 @@ const transferKind = ref<LedgerTransferKind>('general')
 const transferFeeAmount = ref('')
 const transferFeeMode = ref<LedgerTransferFeeMode | null>('deducted')
 const occurredAt = ref('')
+const excludedFromBudget = ref(false)
 const location = ref('')
 const payee = ref('')
 const note = ref('')
@@ -56,6 +57,7 @@ type FormSnapshot = {
   transferFeeAmount: string
   transferFeeMode: LedgerTransferFeeMode | null
   occurredAt: string
+  excludedFromBudget: boolean
   location: string
   payee: string
   note: string
@@ -139,6 +141,7 @@ function reset(): void {
   occurredAt.value = store.settings.value?.timezone
     ? localDateTimeInputFromInstant(value.occurredAt, store.settings.value.timezone)
     : ''
+  excludedFromBudget.value = value.type === 'expense' && Boolean(value.excludedFromBudget)
   location.value = value.location ?? ''
   payee.value = value.type !== 'adjustment' ? value.payee : ''
   note.value = value.note
@@ -156,7 +159,7 @@ function reset(): void {
 }
 
 watch(() => props.transaction, reset, { immediate: true })
-watch([amount, deductions, accountId, categoryId, fromAccountId, toAccountId, transferKind, transferFeeAmount, transferFeeMode, occurredAt, location, payee, note], () => {
+watch([amount, deductions, accountId, categoryId, fromAccountId, toAccountId, transferKind, transferFeeAmount, transferFeeMode, occurredAt, excludedFromBudget, location, payee, note], () => {
   if (!initialSnapshot.value) return
   emit('dirty', JSON.stringify(snapshot()) !== JSON.stringify(initialSnapshot.value))
 })
@@ -190,6 +193,7 @@ function snapshot(): FormSnapshot {
     transferFeeAmount: transferFeeAmount.value,
     transferFeeMode: transferFeeMode.value,
     occurredAt: occurredAt.value,
+    excludedFromBudget: excludedFromBudget.value,
     location: location.value,
     payee: payee.value,
     note: note.value,
@@ -317,6 +321,17 @@ async function submit(): Promise<void> {
 
   saving.value = true
   try {
+    const initial = initialSnapshot.value
+    const budgetPatch = initial && initial.excludedFromBudget !== excludedFromBudget.value
+      ? { excludedFromBudget: excludedFromBudget.value } : {}
+    if (transaction.value.type === 'expense' && initial && 'excludedFromBudget' in budgetPatch
+      && JSON.stringify({ ...snapshot(), excludedFromBudget: initial.excludedFromBudget }) === JSON.stringify(initial)) {
+      const updated = await store.patchTransaction(transaction.value.id, {
+        expectedVersion: transaction.value.version, excludedFromBudget: excludedFromBudget.value,
+      })
+      emit('saved', updated)
+      return
+    }
     if (financialFieldsEditable.value) {
       // An Account can be archived in another session while this form is
       // open. Re-read the server-owned Account state immediately before
@@ -355,6 +370,7 @@ async function submit(): Promise<void> {
               accountId: accountId.value,
               ...categoryPatchField(),
               occurredAt: financial.occurredAtMs,
+              ...budgetPatch,
               location: location.value.trim(),
               payee: payee.value.trim(),
               note: note.value,
@@ -373,7 +389,7 @@ async function submit(): Promise<void> {
               payee: payee.value.trim(),
               note: note.value,
             }
-      : { expectedVersion: transaction.value.version, ...(transaction.value.type === 'expense' ? { location: location.value.trim() } : {}), payee: payee.value.trim(), note: note.value }
+      : { expectedVersion: transaction.value.version, ...(transaction.value.type === 'expense' ? { location: location.value.trim(), ...budgetPatch } : {}), payee: payee.value.trim(), note: note.value }
     const updated = await store.patchTransaction(transaction.value.id, body)
     emit('saved', updated)
   } catch (cause) {
@@ -397,6 +413,7 @@ async function submit(): Promise<void> {
       v-model:to-account-id="toAccountId"
       v-model:transfer-kind="transferKind"
       v-model:occurred-at="occurredAt"
+      v-model:excluded-from-budget="excludedFromBudget"
       v-model:location="location"
       v-model:payee="payee"
       v-model:note="note"

@@ -284,7 +284,7 @@ export type LedgerBuiltinCategoryIcon = typeof LEDGER_BUILTIN_CATEGORY_ICONS_V3[
   | typeof LEDGER_CATEGORY_SUPPLEMENT_V76[number]['id']
 
 export type LedgerTransactionType = 'income' | 'expense' | 'transfer' | 'adjustment'
-export type LedgerTransactionFilterType = 'income' | 'expense' | 'transfer' | 'budget-expense'
+export type LedgerTransactionFilterType = 'income' | 'expense' | 'transfer' | 'budget-expense' | 'budget-excluded'
 export type LedgerTransferKind = 'general' | 'repayment' | 'withdrawal'
 export type LedgerTransferFeeMode = 'extra' | 'deducted'
 export type LedgerTransactionSortBy = 'occurredAt' | 'amount'
@@ -340,7 +340,7 @@ export interface LedgerCategoryDto {
 
 interface LedgerTransactionDtoBase {
   readonly id: string
-  /** Signed net contribution, only on the budget-expense history view. Positive is spend. */
+  /** Signed net contribution, only on included or excluded budget history views. Positive is spend. */
   readonly budgetExpenseMinor?: number
   /** Links atomic rows that belong to one product-level operation. */
   readonly groupId?: string
@@ -379,6 +379,7 @@ export interface LedgerIncomeTransactionDto extends LedgerTransactionDtoBase {
 }
 
 export interface LedgerExpenseTransactionDto extends LedgerTransactionDtoBase {
+  readonly excludedFromBudget?: boolean
   readonly type: 'expense'
   readonly accountId: string
   readonly categoryId: string
@@ -440,6 +441,7 @@ export interface LedgerIncomeCreateRequest {
 }
 
 export interface LedgerExpenseCreateRequest {
+  readonly excludedFromBudget?: boolean
   readonly type: 'expense'
   readonly amountMinor: number
   readonly accountId: string

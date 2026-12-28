@@ -132,6 +132,7 @@ function isSafeTransactionPayload(value: unknown): value is LedgerTransactionCre
   if (value.type === 'income' || value.type === 'expense') {
     const keys = ['type', 'amountMinor', 'accountId', 'categoryId', 'occurredAt', 'payee', 'note']
     if ('location' in value) keys.push('location')
+    if (value.type === 'expense' && typeof value.excludedFromBudget === 'boolean') keys.push('excludedFromBudget')
     if (value.type === 'income' && validStoredIncome(value.amountMinor, value.deductions)
       && value.grossAmountMinor === value.amountMinor + deductionTotal(value.deductions)) {
       keys.push('grossAmountMinor', 'deductions')

@@ -182,6 +182,7 @@ export function transactionDto(
       return {
         ...base,
         type: 'expense',
+        ...(transaction.excludedFromBudget ? { excludedFromBudget: true } : {}),
         accountId: transaction.accountId,
         categoryId: transaction.categoryId,
         payee: transaction.payee,
@@ -307,17 +308,20 @@ type BudgetExpenseSource = {
   categoryId: string
   payee: string
   expenseMinor: number
+  excludedFromBudget?: boolean
 }
 
 /** A fee or rebate contributes its signed amount, but opens its original transaction. */
 export function projectLedgerBudgetExpenseSources(repository: LedgerRepository, range: { from: number; to: number }, options?: {
   omitRows?: boolean
+  scope?: 'budget-expense' | 'budget-excluded'
   categoryId?: string
   visitContribution?: (row: BudgetExpenseSource) => void
 }) {
   const expenses = new Map<string, BudgetExpenseSource>()
   let spentMinor = 0
-  if (range.from === range.to) return { expenses, spentMinor, excluded: new Set<string>() }
+  let excludedMinor = 0
+  if (range.from === range.to) return { expenses, spentMinor, excludedMinor, excluded: new Set<string>() }
   const rows = repository.listActiveTransactionsInRange(range)
   const excluded = new Set(repository.listStatisticsExcludedTransactionIds(range))
   const parents = new Map<string, TransferTransaction>()
@@ -332,9 +336,15 @@ export function projectLedgerBudgetExpenseSources(repository: LedgerRepository, 
     if (row.groupId && !parent) {
       throw new Error('Budget expense references an unavailable original transaction.')
     }
-    spentMinor = checkedAddMinor(spentMinor, contribution)
+    const outside = row.type === 'expense' && Boolean(row.excludedFromBudget)
+    if (outside) excludedMinor = checkedAddMinor(excludedMinor, contribution)
+    else spentMinor = checkedAddMinor(spentMinor, contribution)
+    if (options?.scope && (options.scope === 'budget-excluded') !== outside) continue
     const id = parent?.id ?? row.id
-    const source = { id, occurredAt: row.occurredAt, categoryId: row.categoryId, payee: parent?.payee || row.payee, expenseMinor: contribution }
+    const source = {
+      id, occurredAt: row.occurredAt, categoryId: row.categoryId, payee: parent?.payee || row.payee,
+      expenseMinor: contribution, ...(outside ? { excludedFromBudget: true } : {}),
+    }
     options?.visitContribution?.(source)
     // Filter the contribution before folding the internal rows into their
     // original transaction; the original's own category may be unrelated.
@@ -343,15 +353,12 @@ export function projectLedgerBudgetExpenseSources(repository: LedgerRepository, 
     if (existing) existing.expenseMinor = checkedAddMinor(existing.expenseMinor, contribution)
     else expenses.set(id, source)
   }
-  return { expenses, spentMinor, excluded }
+  return { expenses, spentMinor, excludedMinor, excluded }
 }
 
 export function projectLedgerBudgetExpense(repository: LedgerRepository, start: string, end: string, timezone: string): number {
   const range = ledgerBudgetExpenseRange(start, end, timezone)
-  if (range.from === range.to) return 0
-  const excluded = new Set(repository.listStatisticsExcludedTransactionIds(range))
-  return checkedSumMinor(repository.listActiveTransactionsInRange(range).map(row => excluded.has(row.id)
-    ? 0 : ledgerExpenseContribution(row) ?? 0))
+  return projectLedgerBudgetExpenseSources(repository, range, { omitRows: true }).spentMinor
 }
 
 export function categorySlicesForTransactions(
@@ -553,7 +560,7 @@ function normalizeTransactionQuery(
   }
 
   return {
-    type: query.type === 'budget-expense' ? 'all' : query.type ?? 'all',
+    type: (query.type === 'budget-expense' || query.type === 'budget-excluded') ? 'all' : query.type ?? 'all',
     accountId: query.accountId,
     categoryId: query.categoryId,
     groupId: query.groupId,
@@ -652,12 +659,12 @@ export function createLedgerProjections(
 
   function listTransactions(query: LedgerTransactionQuery, options: { includeSummary?: boolean } = {}): LedgerTransactionPageDto {
     const settings = requireSettings()
-    if (query.type === 'budget-expense') {
+    if (query.type === 'budget-expense' || query.type === 'budget-excluded') {
       const { from, to } = query
       if (from === undefined || to === undefined || from >= to || query.groupId !== undefined || query.includeDeleted) {
         throw ledgerValidationError('budget expenses require an active transaction date range')
       }
-      const { expenses, excluded } = projectLedgerBudgetExpenseSources(repository, { from, to })
+      const { expenses, excluded } = projectLedgerBudgetExpenseSources(repository, { from, to }, { scope: query.type })
       const budgetRows = JSON.stringify([...expenses.values()].map(row => [row.id, row.expenseMinor]))
       const page = transactionPage(query, settings.baseCurrency, { budgetRows })
       return {
@@ -681,7 +688,7 @@ export function createLedgerProjections(
     query: LedgerTransactionQuery,
   ): LedgerAccountTransactionsDto {
     const settings = requireSettings()
-    if (query.type === 'budget-expense') throw ledgerValidationError('budget expenses must use the transaction history')
+    if (query.type === 'budget-expense' || query.type === 'budget-excluded') throw ledgerValidationError('budget expenses must use the transaction history')
     const account = repository.getAccount(accountId)
     if (account === null) notFound('Ledger Account')
 
