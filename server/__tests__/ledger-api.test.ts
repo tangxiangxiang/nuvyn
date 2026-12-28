@@ -1251,8 +1251,13 @@ describe('Ledger query and projection API', () => {
         body: JSON.stringify(proposal),
       }))
       expect(crossSite.status).toBe(403)
+      // Force session maintenance to be due. A fresh session hides auth writes.
+      db.prepare('UPDATE auth_sessions SET last_seen_at=0 WHERE id=?').run(auth.session.id)
+      const changes = () => db.prepare('SELECT total_changes()').pluck().get()
+      const beforePreview = changes()
       const response = await authenticated(path, { method: 'POST', body: proposal })
       expect(response.status).toBe(200)
+      expect(changes()).toBe(beforePreview)
       expect(response.headers.get('cache-control')).toBe('no-store')
       const plan = await json(response)
       expect(plan).toMatchObject({ overview: { canContinue: true, logicalTransactions: 1, atomicTransactions: 1 },
@@ -1269,6 +1274,7 @@ describe('Ledger query and projection API', () => {
       expect(db.prepare('SELECT * FROM ledger_transactions').all()).toEqual(before)
       expect(db.prepare('SELECT * FROM ledger_ai_changes ORDER BY revision').all()).toEqual(journal)
       expect((await json(await authenticated('/api/ledger/exchange-export'))).fingerprint).toBe(snapshot.fingerprint)
+      expect(changes()).toBe(beforePreview)
       expect((await authenticated('/api/ledger/exchange-apply', { method: 'POST', body: proposal })).status).toBe(400)
     } finally {
       db.prepare("DELETE FROM settings WHERE key='storage.pairing'").run()

@@ -1,5 +1,5 @@
 import { LEDGER_EXCHANGE_FORMAT, LEDGER_EXCHANGE_VERSION, type LedgerExchangeSnapshot } from '../../../shared/ledgerExchange'
-import { LEDGER_IMPORT_BACKUP_PATH, type LedgerImportApplyRequest, type LedgerImportApplyResult, type LedgerImportBackupProof, type LedgerImportPlan } from '../../../shared/ledgerImport'
+import { LEDGER_IMPORT_BACKUP_PATH, matchesImportReceipt, type LedgerImportApplyRequest, type LedgerImportApplyResult, type LedgerImportBackupProof, type LedgerImportPlan } from '../../../shared/ledgerImport'
 import { validStoredIncome } from '../../../shared/ledgerIncome'
 import type { LedgerBudget, LedgerBudgetChange, LedgerBudgetCyclePreview, LedgerBudgetExpenseOverview, LedgerBudgetExpensesPage } from '../../../shared/ledgerBudget'
 import { LEDGER_BOOKKEEPING_INPUT_LIMIT, type LedgerBookkeepingDraft } from '../../../shared/ledgerBookkeeping'
@@ -97,6 +97,7 @@ type ResponseValidator<T> = (value: unknown) => T
 
 interface RequestOptions {
   readonly createMutation?: boolean
+  readonly expectedStatus?: number
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -435,6 +436,7 @@ async function request<T>(
     )
   }
   try {
+    if (options.expectedStatus !== undefined && response.status !== options.expectedStatus) throw malformed('status')
     return validate(body)
   } catch (error) {
     if (error instanceof LedgerApiError && error.code === 'ledger-malformed-response') {
@@ -811,14 +813,7 @@ export function verifyLedgerImportBackup(file: File, ownerPassword: string, pack
 
 export function applyLedgerChangeSet(input: LedgerImportApplyRequest, key: string, signal: AbortSignal): Promise<LedgerImportApplyResult> {
   return request('/api/ledger/exchange-apply', { ...jsonInit('POST', input, key), signal, cache: 'no-store' }, value => {
-    if (!isRecord(value) || value.status !== 'applied' || value.idempotencyKey !== key
-      || value.originalFingerprint !== input.changeSet.baseline.fingerprint
-      || value.planFingerprint !== input.confirmedPlanFingerprint || value.backupId !== input.backup.backupId
-      || !exchangeHash(value.resultFingerprint) || value.reconciliationPassed !== true
-      || typeof value.committedAt !== 'string' || !Number.isFinite(Date.parse(value.committedAt))
-      || !isRecord(value.changed) || !['accounts', 'categories', 'logicalTransactions', 'atomicTransactions', 'mappings', 'noOps']
-        .every(field => Number.isSafeInteger((value.changed as Record<string, unknown>)[field]) && Number((value.changed as Record<string, unknown>)[field]) >= 0))
-      throw malformed('import receipt')
-    return value as unknown as LedgerImportApplyResult
-  }, { createMutation: true })
+    if (!matchesImportReceipt(value, input, key)) throw malformed('import receipt')
+    return value
+  }, { createMutation: true, expectedStatus: 201 })
 }

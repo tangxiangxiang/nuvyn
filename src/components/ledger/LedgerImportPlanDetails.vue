@@ -25,22 +25,26 @@ const sourceOptions = [
 const currency = computed(() => props.snapshot.state.settings.baseCurrency)
 const timezone = computed(() => props.snapshot.state.settings.timezone)
 const categories = computed(() => new Map(props.snapshot.state.categories.map(row => [row.id, row.name])))
+const finalCategories = computed(() => new Map(props.plan.categoryDifferences.map(row => [row.id, row.after.name])))
 const accounts = computed(() => new Map(props.snapshot.state.accounts.map(row => [row.id, row.name])))
 const transactions = computed(() => new Map(props.snapshot.state.transactions.map(row => [row.id, row])))
 const labels: Record<string, string> = { name: '名称', payee: '交易对象', note: '备注', location: '地点', categoryId: '交易分类',
   deductions: '收入扣减', version: '版本', normalizedName: '规范名称', income: '收入', expense: '支出', transfer: '转账', adjustment: '余额调整' }
 const kindLabels: Record<string, string> = { account: '账户', category: '分类', transaction: '交易', direct: '直接', mapping: '映射', derived: '派生' }
 const money = (n: number) => formatLedgerMoney(n, currency.value)
-function display(field: string, value: LedgerImportFieldValue): string {
+function display(field: string, value: LedgerImportFieldValue, afterChange = false): string {
   if (value === null || value === '') return '—'
-  if (field === 'categoryId' && typeof value === 'string') return categories.value.get(value) ?? value
+  if (field === 'categoryId' && typeof value === 'string') {
+    const original = categories.value.get(value) ?? value
+    return afterChange ? finalCategories.value.get(value) ?? original : original
+  }
   if (Array.isArray(value)) return value.map(item => item.name + ' · ' + money(item.amountMinor)).join('；')
   return String(value)
 }
 function matches(row: LedgerImportDifference) {
   const needle = search.value.trim().toLocaleLowerCase()
   if (!needle) return true
-  return [row.identity, row.id, row.kind, ...row.fields.flatMap(f => [labels[f.field] ?? f.field, display(f.field, f.before), display(f.field, f.after)])]
+  return [row.identity, row.id, row.kind, ...row.fields.flatMap(f => [labels[f.field] ?? f.field, display(f.field, f.before), display(f.field, f.after, true)])]
     .some(s => s.toLocaleLowerCase().includes(needle))
 }
 const filtered = computed(() => props.plan.differences.filter(row =>
@@ -65,9 +69,9 @@ const totals = computed(() => [
   ['总收入', money(before.value.totals.incomeMinor), money(after.value.totals.incomeMinor)],
   ['净支出（含应计入的利息、费用、优惠）', money(before.value.totals.expenseMinor), money(after.value.totals.expenseMinor)],
   ['还款本金', money(before.value.totals.repaymentMinor), money(after.value.totals.repaymentMinor)],
-  ['收入总额（扣减前）', money(before.value.deductions.grossMinor), money(after.value.deductions.grossMinor)],
+  ['含扣减收入的应发额', money(before.value.deductions.grossMinor), money(after.value.deductions.grossMinor)],
   ['收入扣减', money(before.value.deductions.amountMinor), money(after.value.deductions.amountMinor)],
-  ['实际到账', money(before.value.deductions.netMinor), money(after.value.deductions.netMinor)],
+  ['含扣减收入的到账额', money(before.value.deductions.netMinor), money(after.value.deductions.netMinor)],
   ['扣减项目', before.value.deductions.count, after.value.deductions.count],
   ['逻辑交易', before.value.transactions.logical, after.value.transactions.logical],
   ['原子交易', before.value.transactions.atomic, after.value.transactions.atomic],
@@ -125,7 +129,7 @@ function transactionContext(row: LedgerImportDifference): string {
         <div v-for="field in row.fields" :key="field.field" class="field-row">
           <span>{{ labels[field.field] ?? field.field }}<small v-if="field.source === 'derived'"> · 派生</small></span>
           <span class="old-value">{{ display(field.field, field.before) }}</span>
-          <span class="new-value">{{ display(field.field, field.after) }}</span>
+          <span class="new-value">{{ display(field.field, field.after, true) }}</span>
         </div>
       </article>
     </div>
@@ -133,7 +137,7 @@ function transactionContext(row: LedgerImportDifference): string {
     <div class="pagination"><NButton size="small" :disabled="page <= 1" @click="page--">上一页</NButton><span>{{ page }} / {{ pageCount }}</span><NButton size="small" :disabled="page >= pageCount" @click="page++">下一页</NButton></div>
     <details v-if="plan.mappings.length"><summary>分类映射 · {{ plan.mappings.length }}</summary>
       <div v-for="mapping in plan.mappings" :key="mapping.fromCategoryId" class="metric-row">
-        <span>{{ categories.get(mapping.fromCategoryId) ?? mapping.fromCategoryId }} → {{ categories.get(mapping.toCategoryId) ?? mapping.toCategoryId }}</span>
+        <span>{{ display('categoryId', mapping.fromCategoryId) }} → {{ display('categoryId', mapping.toCategoryId, true) }}</span>
         <span>{{ mapping.transactionIds.length }} 笔 · 排除已删除 {{ mapping.excludedDeleted }} · 组合成员 {{ mapping.excludedCompanions }}</span>
       </div>
     </details>

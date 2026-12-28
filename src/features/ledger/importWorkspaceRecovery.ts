@@ -28,8 +28,9 @@ export function readImportRecovery(owner: number): ImportRecovery | null {
   const r = JSON.parse(raw) as ImportRecovery
   if (!r || r.version !== 1 || !uuid(r.key) || !hash(r.fileHash) || !hash(r.baselineFingerprint)
     || !hash(r.sourceLedgerId) || !hash(r.confirmedChangeSetFingerprint) || !hash(r.confirmedPlanFingerprint)
-    || typeof r.asOf !== 'string' || !Number.isFinite(Date.parse(r.asOf)) || !r.backup
-    || !uuid(r.backup.backupId) || !hash(r.backup.proof) || !Number.isSafeInteger(r.backup.expiresAt))
+    || typeof r.asOf !== 'string' || !Number.isFinite(Date.parse(r.asOf)) || new Date(r.asOf).toISOString() !== r.asOf
+    || !r.backup || !uuid(r.backup.backupId) || !hash(r.backup.proof)
+    || !Number.isSafeInteger(r.backup.expiresAt) || r.backup.expiresAt <= 0)
     throw new Error('invalid import recovery')
   return r
 }

@@ -113,7 +113,11 @@ export const authBoundary: MiddlewareHandler = async (c, next) => {
     return jsonError(c, 503, 'Authentication is temporarily unavailable.', 'auth-unavailable')
   }
   try {
-    if (!readOnlyAuth) runtime.service.maintainAuthenticatedSession(status.session.session)
+    // Preview also reads the matching Exchange snapshot. Neither request may
+    // touch last_seen_at or schedule pruning. Keep normal invalidation and CSRF.
+    const exchangeRead = method === 'POST' && c.req.path === '/api/ledger/exchange-preview'
+      || method === 'GET' && c.req.path === '/api/ledger/exchange-export'
+    if (!readOnlyAuth && !exchangeRead) runtime.service.maintainAuthenticatedSession(status.session.session)
   } catch {
     return jsonError(c, 503, 'Authentication is temporarily unavailable.', 'auth-unavailable')
   }

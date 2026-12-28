@@ -107,7 +107,7 @@ export function useLedgerImportWorkspace(ownerId: number, isOwnerCurrent: () => 
   async function selectFile(next: File | undefined) {
     if (busy.value || !current()) return
     file.value = next; selectedHash.value = ''; admittedProposal = undefined
-    if (!pending.value) { invalidate(); state.value = next ? 'ExchangeLoaded' : 'Empty' }
+    if (!pending.value) { invalidate(); receipt.value = undefined; state.value = next ? 'ExchangeLoaded' : 'Empty' }
     error.value = ''
     if (!next) return
     if (next.size === 0 || next.size > proposalMaxBytes) { error.value = '请选择不超过 2 MiB 的非空 Change Set JSON 文件。'; return }
@@ -120,8 +120,11 @@ export function useLedgerImportWorkspace(ownerId: number, isOwnerCurrent: () => 
       selectedHash.value = digest
       if (pending.value) {
         if (digest !== pending.value.fileHash) { error.value = '请选择发起原导入时完全相同的 Change Set 文件。'; return }
-        try { admittedProposal = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)) }
-        catch { error.value = '原提案无法读取。'; selectedHash.value = '' }
+        try {
+          const proposal = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes))
+          recoveryApplyRequest(pending.value, proposal)
+          admittedProposal = proposal
+        } catch { error.value = '原提案与恢复记录不一致，请核对原请求。'; selectedHash.value = '' }
       }
     })
   }
@@ -166,14 +169,18 @@ export function useLedgerImportWorkspace(ownerId: number, isOwnerCurrent: () => 
   }
   async function send(recovery: ImportRecovery, replaying = false) {
     if (!admittedProposal || selectedHash.value !== recovery.fileHash) return
-    const input = recoveryApplyRequest(recovery, admittedProposal)
+    const proposal = admittedProposal
+    let submitted = false
     state.value = 'Applying'
     await run(async signal => {
+      const input = recoveryApplyRequest(recovery, proposal)
       if (replaying) {
         const live = await getLedgerExchange(signal)
+        if (!current() || signal.aborted) throw new Error('workspace disposed')
         if (live.state.sourceLedgerId !== recovery.sourceLedgerId)
           throw new LedgerApiError('', 409, 'ledger-exchange-instance-changed')
       }
+      submitted = true
       return applyLedgerChangeSet(input, recovery.key, AbortSignal.any([signal, AbortSignal.timeout(120_000)]))
     }, result => {
       receipt.value = result
@@ -185,9 +192,11 @@ export function useLedgerImportWorkspace(ownerId: number, isOwnerCurrent: () => 
       pending.value = undefined
       proof.value = undefined; admittedProposal = undefined
     }, err => {
-      if (!(err instanceof LedgerApiError) || !definiteApplyFailure.has(err.code)) {
+      if (!submitted || !(err instanceof LedgerApiError) || err.status !== 409 || err.requiresIdempotentReplay
+        || err.transportOutcomeUnknown || !definiteApplyFailure.has(err.code)) {
         state.value = 'ApplyUncertain'
-        error.value = '无法确认导入结果。不要生成新请求；请使用原文件和原请求重放。 ' + error.value
+        error.value = '无法确认导入结果。不要生成新请求；请使用原文件和原请求重放。'
+          + (err instanceof LedgerApiError && !definiteApplyFailure.has(err.code) ? ' ' + error.value : '')
         return
       }
       history.value = [{ key: recovery.key, planFingerprint: recovery.confirmedPlanFingerprint,

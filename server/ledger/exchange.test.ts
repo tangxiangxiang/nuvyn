@@ -755,6 +755,19 @@ describe('Ledger transactional apply', () => {
     expect(f.database.db.serialize().equals(saved)).toBe(true)
   })
 
+  it('resolves a failure immediately after COMMIT from the durable receipt', async () => {
+    const { f, request, apply } = setup()
+    let interrupted = false
+    const receipt = await apply(request, 'lost', {
+      observe(stage) {
+        if (stage === 'writeCommit') { interrupted = true; throw new Error('post-commit interruption') }
+      },
+    })
+    expect(interrupted).toBe(true)
+    expect(receipt.resultFingerprint).toBe(f.read().fingerprint)
+    expect(await apply(request, 'lost')).toEqual(receipt)
+  })
+
   it('refuses a well-shaped receipt that does not describe the confirmed plan', async () => {
     const { f, apply } = setup()
     await apply()

@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { Database } from 'better-sqlite3'
-import type { LedgerImportApplyRequest, LedgerImportApplyResult, LedgerImportBackupProof, LedgerImportPlan } from '../../shared/ledgerImport.js'
+import { matchesImportReceipt, type LedgerImportApplyRequest, type LedgerImportApplyResult, type LedgerImportBackupProof, type LedgerImportPlan } from '../../shared/ledgerImport.js'
 import { canonicalExchangeJson } from './exchange.js'
 import { LEDGER_IMPORT_LIMITS, exchangeLimit, parseExchangeChangeSet, parseExchangeJson } from './exchangeValidation.js'
 import { ApiRequestError } from '../apiErrors.js'
@@ -110,21 +110,12 @@ function replay(db: Database, key: string, requestFingerprint: string, input: Le
   if (!saved) return
   if (saved.requestFingerprint !== requestFingerprint) fail('ledger-idempotency-conflict', 'Idempotency-Key was already used for a different request')
   if (Buffer.byteLength(saved.responseBodyJson) > 4096) fail('ledger-exchange-invariant', 'Invalid stored Ledger apply receipt')
-  let result: LedgerImportApplyResult
+  let result: unknown
   try {
-    const decoded = object(parseExchangeJson(saved.responseBodyJson), ['status', 'idempotencyKey', 'originalFingerprint', 'resultFingerprint',
-      'planFingerprint', 'changed', 'reconciliationPassed', 'backupId', 'committedAt'])
-    const counts = object(decoded.changed, ['accounts', 'categories', 'logicalTransactions', 'atomicTransactions', 'mappings', 'noOps'])
-    if (Object.values(counts).some(value => !Number.isSafeInteger(value) || Number(value) < 0)
-      || typeof decoded.committedAt !== 'string' || !Number.isFinite(Date.parse(decoded.committedAt))
-      || new Date(decoded.committedAt).toISOString() !== decoded.committedAt || !uuid(decoded.backupId))
-      throw new Error('invalid receipt')
-    result = decoded as unknown as LedgerImportApplyResult
+    result = parseExchangeJson(saved.responseBodyJson)
   } catch { fail('ledger-exchange-invariant', 'Invalid stored Ledger apply receipt') }
-  if (saved.resultStatus !== 'committed' || saved.responseStatus !== 201 || result.status !== 'applied' || result.idempotencyKey !== key
-    || saved.resultType !== 'ledger-exchange-apply' || saved.resultId !== result.backupId || !hash(result.originalFingerprint)
-    || !hash(result.resultFingerprint) || result.planFingerprint !== input.confirmedPlanFingerprint || result.reconciliationPassed !== true
-    || result.originalFingerprint !== input.changeSet.baseline.fingerprint || result.backupId !== input.backup.backupId
+  if (saved.resultStatus !== 'committed' || saved.responseStatus !== 201 || !matchesImportReceipt(result, input, key)
+    || saved.resultType !== 'ledger-exchange-apply' || saved.resultId !== result.backupId
     || Date.parse(result.committedAt) !== saved.createdAt)
     fail('ledger-exchange-invariant', 'Invalid stored Ledger apply receipt')
   return result
@@ -209,6 +200,11 @@ export async function applyLedgerImport(db: Database, value: LedgerImportApplyRe
       if (commitStart) observe?.('writeCommit', performance.now() - commitStart)
       return committed
     } catch (error) {
+      // An exception at the commit boundary alone cannot prove rollback.
+      // Never inspect an uncommitted receipt or turn a failed lookup into a definite rejection.
+      if (db.inTransaction) throw error
+      const committed = replay(db, key, requestFingerprint, input)
+      if (committed) return committed
       if (isLedgerError(error)) throw error
       fail('ledger-exchange-apply-failed', 'Ledger import failed; no changes were committed')
     } finally { options.observe?.('writeTransactionWall', performance.now() - start) }

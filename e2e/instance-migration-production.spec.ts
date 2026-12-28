@@ -402,6 +402,7 @@ for (const width of [1440, 430]) {
     await mutation('/api/ledger/settings', { baseCurrency: 'CNY', timezone: 'Asia/Shanghai' })
     const account = await mutation('/api/ledger/accounts', { name: 'Import test account', type: 'bank', nature: 'asset', currency: 'CNY', openingDate: '2020-01-01', openingBalanceMinor: 100000, note: '' })
     const categories = await (await api.get(target.origin + '/api/ledger/categories?kind=expense')).json()
+    const destination = width === 430 ? await mutation('/api/ledger/categories', { kind: 'expense', name: 'Initial category' }) : null
     const rows = []
     for (let i = 0; i < (width === 1440 ? 26 : 1); i++) rows.push(await mutation('/api/ledger/transactions', {
       type: 'expense', amountMinor: 100 + i, accountId: account.id, categoryId: categories[0].id, occurredAt: Date.now() - 1000, payee: 'Before ' + i, note: '', location: '',
@@ -420,8 +421,9 @@ for (const width of [1440, 430]) {
     expect(baseline.format).toBe('nuvyn-ledger-exchange')
     const proposal = { format: 'nuvyn-ledger-changeset', version: 1,
       baseline: { sourceLedgerId: baseline.state.sourceLedgerId, fingerprint: baseline.fingerprint },
-      changes: rows.map((row, i) => ({ kind: 'transaction', id: row.id, expectedVersion: row.version, fields: { payee: 'Organized ' + i } })),
-      categoryMappings: [] }
+      changes: [...rows.map((row, i) => ({ kind: 'transaction', id: row.id, expectedVersion: row.version, fields: { payee: 'Organized ' + i } })),
+        ...(destination ? [{ kind: 'category', id: destination.id, expectedVersion: destination.version, name: 'Final category' }] : [])],
+      categoryMappings: destination ? [{ fromCategoryId: categories[0].id, toCategoryId: destination.id }] : [] }
     const proposalFile = { name: 'changes.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(proposal)) }
     await workspace.getByTestId('ledger-import-file').setInputFiles(proposalFile)
     await workspace.getByTestId('ledger-import-preview').click()
@@ -440,6 +442,12 @@ for (const width of [1440, 430]) {
       await expect(workspace.getByTestId('ledger-import-difference')).toHaveCount(1)
       await workspace.getByRole('textbox', { name: '搜索差异' }).fill('Organized 25')
       await expect(workspace.getByTestId('ledger-import-difference')).toHaveCount(1)
+      await workspace.getByRole('textbox', { name: '搜索差异' }).clear()
+    } else {
+      const mapped = workspace.getByTestId('ledger-import-difference').filter({ hasText: 'Before 0' })
+      await expect(mapped.locator('.new-value').filter({ hasText: 'Final category' })).toBeVisible()
+      await workspace.getByRole('textbox', { name: '搜索差异' }).fill('Final category')
+      await expect(mapped).toBeVisible()
       await workspace.getByRole('textbox', { name: '搜索差异' }).clear()
     }
     // Corrupt package must be rejected by the real server and cannot unlock Apply.
@@ -525,16 +533,21 @@ for (const width of [1440, 430]) {
     await expect(workspace.getByTestId('ledger-import-receipt')).toContainText('导入已成功提交', { timeout: 45_000 })
     expect(await readTransaction(rows[0].id)).toMatchObject({ payee: 'Organized 0', amountMinor: 100, version: rows[0].version + 1 })
     const latest = await (await api.get(target.origin + '/api/ledger/exchange-export')).json()
+    if (destination) {
+      expect(await readTransaction(rows[0].id)).toMatchObject({ categoryId: destination.id })
+      expect(latest.state.categories).toContainEqual(expect.objectContaining({ id: destination.id, name: 'Final category' }))
+    }
     expect(latest.state.checks).toEqual(baseline.state.checks)
     expect(latest.state.accounts.map((a: { currentBalanceMinor: number }) => a.currentBalanceMinor)).toEqual(baseline.state.accounts.map((a: { currentBalanceMinor: number }) => a.currentBalanceMinor))
     // Neither original files, financial values nor passwords are persisted.
     expect(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.includes('nuvyn.ledger.import-pending')))).toBe(false)
     if (width === 430) {
-      const nextProposal = { ...proposal, baseline: { fingerprint: latest.fingerprint, sourceLedgerId: latest.state.sourceLedgerId },
+      const nextProposal = { ...proposal, categoryMappings: [], baseline: { fingerprint: latest.fingerprint, sourceLedgerId: latest.state.sourceLedgerId },
         changes: [{ kind: 'transaction', id: rows[0].id, expectedVersion: rows[0].version + 1, fields: { payee: 'Never write' } }] }
       const nextFile = { ...proposalFile, buffer: Buffer.from(JSON.stringify(nextProposal)) }
       await workspace.getByText('Exchange', { exact: true }).click()
       await workspace.getByTestId('ledger-import-file').setInputFiles(nextFile)
+      await expect(workspace.getByTestId('ledger-import-receipt')).toHaveCount(0)
       await workspace.getByTestId('ledger-import-preview').click()
       await expect(workspace.getByTestId('ledger-import-plan')).toBeVisible({ timeout: 45_000 })
       await workspace.getByText('Exchange', { exact: true }).click()

@@ -103,4 +103,26 @@ export interface LedgerImportApplyResult {
   readonly backupId: string
   readonly committedAt: string
 }
+
+/** A committed Apply always has an effective change. Validate the same v1
+ * receipt against the original request on replay and in the browser. */
+export function matchesImportReceipt(value: unknown, input: LedgerImportApplyRequest, key: string): value is LedgerImportApplyResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 9) return false
+  const r = value as LedgerImportApplyResult
+  const changed = r.changed
+  if (r.status !== 'applied' || r.reconciliationPassed !== true || r.idempotencyKey !== key
+    || r.originalFingerprint !== input.changeSet.baseline.fingerprint || r.planFingerprint !== input.confirmedPlanFingerprint
+    || r.backupId !== input.backup.backupId || typeof r.resultFingerprint !== 'string'
+    || !/^[0-9a-f]{64}$/.test(r.resultFingerprint) || r.resultFingerprint === r.originalFingerprint
+    || typeof r.committedAt !== 'string' || !Number.isFinite(Date.parse(r.committedAt))
+    || new Date(r.committedAt).toISOString() !== r.committedAt || Date.parse(r.committedAt) < Date.parse(input.asOf)
+    || Date.parse(r.committedAt) >= input.backup.expiresAt
+    || !changed || typeof changed !== 'object' || Array.isArray(changed) || Object.keys(changed).length !== 6) return false
+  const { accounts, categories, logicalTransactions, atomicTransactions, mappings, noOps } = changed
+  return [accounts, categories, logicalTransactions, atomicTransactions, mappings, noOps]
+    .every(n => Number.isSafeInteger(n) && n >= 0)
+    && (accounts > 0 || categories > 0 || logicalTransactions > 0)
+    && atomicTransactions >= logicalTransactions && atomicTransactions <= 2 * logicalTransactions
+    && mappings === input.changeSet.categoryMappings.length
+}
 export const LEDGER_IMPORT_BACKUP_PATH = '/api/ledger/exchange-backup-verify'
