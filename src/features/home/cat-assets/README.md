@@ -162,3 +162,12 @@ Release falls under gravity, plants the paws in a short crouch, then resumes
 idle. Escape, pointer cancellation, resize, visibility change, and replacement
 interactions release ownership. Reduced motion settles immediately. Short
 clicks still pet, and keyboard left/right moves the kitten; up lifts and lands.
+
+Locomotion playback is bounded by the exact full-stride count from
+`planStride`, rather than an infinite CSS loop. The optional walking opening
+and steady loop may use fractional strip iterations corresponding to whole
+physical strides. At the planned end the image returns to its first grounded
+frame; a delayed JavaScript pose handoff can no longer cause a stationary
+actor to keep running. The actual gait speeds, source art, and authored frame
+count have not changed. The fallback gait and carried-yarn paw motion use the
+same bound.

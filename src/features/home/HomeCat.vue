@@ -580,8 +580,10 @@ onBeforeUnmount(() => {
   height: 48px;
   /* Eight frames per stride, including the motion-interpolated midpoints.
      Keep the original duration and play the opening blink just once. */
-  animation: cat-walk-start calc(2 * var(--cat-period)) steps(16),
-    cat-walk-loop calc(4 * var(--cat-period)) steps(32) calc(2 * var(--cat-period)) infinite;
+  animation: cat-walk-start calc(2 * var(--cat-period)) steps(16) var(--cat-walk-intro-count, 1),
+    cat-walk-loop calc(4 * var(--cat-period)) steps(32) var(--cat-walk-loop-delay, 0ms) var(--cat-walk-loop-count, 0);
+  /* Without forwards fill the finished strip returns to its planted first
+     frame, even if the JS pose handoff is delayed. */
 }
 @keyframes cat-walk-start { from { transform: translateX(0); } to { transform: translateX(calc(-100% / 3)); } }
 @keyframes cat-walk-loop { from { transform: translateX(calc(-100% / 3)); } to { transform: translateX(-100%); } }
@@ -596,7 +598,7 @@ onBeforeUnmount(() => {
   width: auto;
   max-width: none;
   height: 48px;
-  animation: cat-run-loop var(--cat-period) steps(32) infinite;
+  animation: cat-run-loop var(--cat-period) steps(32) var(--cat-strides, 1);
 }
 @keyframes cat-run-loop { from { transform: translateX(0); } to { transform: translateX(-100%); } }
 
@@ -681,17 +683,17 @@ onBeforeUnmount(() => {
 .home-cat:is([data-pose='run'], [data-pose='sprint']) { --cat-rise: -2.2px; --cat-push: 9deg; }
 .home-cat:is([data-pose='walk'], [data-pose='run'], [data-pose='sprint'], [data-pose='yarn-carry']) .cat-sprite {
   clip-path: polygon(0 0, 100% 0, 100% 100%, 44px 100%, 44px 34px, 0 34px);
-  animation: cat-step var(--cat-period) steps(1) infinite, cat-stride var(--cat-period) ease-in-out infinite;
+  animation: cat-step var(--cat-period) steps(1) var(--cat-strides, 1), cat-stride var(--cat-period) ease-in-out var(--cat-strides, 1);
 }
 .home-cat:is([data-pose='walk'], [data-pose='run'], [data-pose='sprint'], [data-pose='yarn-carry']) .cat-detail {
   display: block;
   clip-path: polygon(0 34px, 47px 32px, 47px 48px, 0 48px);
   transform-origin: 39px 34px;
-  animation: cat-step var(--cat-period) steps(1) infinite reverse, cat-push var(--cat-period) ease-in-out infinite;
+  animation: cat-step var(--cat-period) steps(1) var(--cat-strides, 1) reverse, cat-push var(--cat-period) ease-in-out var(--cat-strides, 1);
 }
 /* Only the hind legs move while the mouth and the carried ball stay aligned. */
 .home-cat[data-pose='yarn-carry'] .cat-sprite { animation: none; }
-.home-cat[data-pose='yarn-carry'] .cat-detail { animation: cat-push var(--cat-period, .45s) ease-in-out infinite; }
+.home-cat[data-pose='yarn-carry'] .cat-detail { animation: cat-push var(--cat-period, .45s) ease-in-out var(--cat-strides, 1); }
 .home-cat[data-pose='turn'] .cat-sprite { transform-origin: center bottom; animation: cat-turn var(--cat-turn) ease-in-out; }
 .home-cat[data-pose='turn'] .cat-eyes { display: block; animation: cat-turn-blink var(--cat-turn) steps(1); }
 .home-cat[data-pose='yarn-roll'] .cat-sprite { transform-origin: var(--cat-pivot); animation: cat-rock .72s ease-in-out 2; }

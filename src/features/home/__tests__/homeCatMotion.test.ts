@@ -24,6 +24,38 @@ describe('Home cat motion ownership', () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }) })
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
+  it('bounds native movement and sprite playback to the same complete strides, even for a one-stride walk', async () => {
+    vi.spyOn(window, 'getComputedStyle').mockImplementation(el => (el as HTMLElement).style)
+    vi.stubGlobal('DOMMatrixReadOnly', class {
+      m41: number
+      constructor(transform: string) { this.m41 = parseFloat(transform.slice('translateX('.length)) }
+    })
+    const { stage, scene, cat } = setup()
+    const animate = vi.fn(() => ({ finished: Promise.resolve(), cancel: vi.fn() }))
+    Object.defineProperty(cat, 'animate', { value: animate })
+    for (const [distance, run] of [[17, false], [42, false], [130, false], [80, true], [130, true], [420, true]] as const) {
+      cat.style.transform = 'translateX(0px)'
+      await scene.travel(distance, run, new AbortController().signal)
+      const period = parseFloat(stage.style.getPropertyValue('--cat-period'))
+      const cycles = Number(stage.style.getPropertyValue('--cat-strides'))
+      const options = (animate.mock.lastCall as unknown as [unknown, KeyframeAnimationOptions])[1]
+      expect(cycles).toBeGreaterThanOrEqual(1)
+      expect(Number.isInteger(cycles)).toBe(true)
+      expect(cycles * period).toBeCloseTo(Number(options.duration), 6)
+      if (!run) {
+        const opening = Number(stage.style.getPropertyValue('--cat-walk-intro-count'))
+        const loop = Number(stage.style.getPropertyValue('--cat-walk-loop-count'))
+        const delay = parseFloat(stage.style.getPropertyValue('--cat-walk-loop-delay'))
+        expect(opening * 2 + loop * 4).toBeCloseTo(cycles)
+        expect(delay + loop * 4 * period).toBeCloseTo(Number(options.duration), 6)
+        if (distance === 17) {
+          expect(opening).toBe(.5)
+          expect(loop).toBe(0)
+        }
+      }
+    }
+  })
+
   it('keeps a held kitten within the lane while its ground track and yarn stay independent', () => {
     const { stage, scene, cat, catArt, yarn } = setup()
     Object.defineProperty(cat, 'offsetWidth', { value: 96 })

@@ -145,7 +145,19 @@ export function createCatMotion({ stage, cat, catArt, yarn, yarnArt, bowl }: Cat
 
   function strideTiming(distance: number, run: boolean) {
     const stride = planStride(distance, run)
+    const cycles = Math.round(stride.duration / stride.step)
+    // Sprite playback must end with the native travel, even if the JS handoff
+    // is delayed. Leaving an infinite loop active makes a stopped cat run in place.
     stage.style.setProperty('--cat-period', stride.step + 'ms')
+    stage.style.setProperty('--cat-strides', String(cycles))
+    if (stride.gait === 'walk') {
+      // The opening blink is a two-stride strip; short walks may use only
+      // part of it. The steady four-stride strip can end on any full stride.
+      const intro = Math.min(2, cycles)
+      stage.style.setProperty('--cat-walk-intro-count', String(intro / 2))
+      stage.style.setProperty('--cat-walk-loop-count', String((cycles - intro) / 4))
+      stage.style.setProperty('--cat-walk-loop-delay', intro * stride.step + 'ms')
+    }
     return stride
   }
 

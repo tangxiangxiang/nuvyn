@@ -268,15 +268,14 @@ test('Home cat rests with grounded full-body frames, gentle blinking and seated 
   const stage = page.locator('.home-cat')
   const cat = stage.locator('.cat-track')
   const strip = stage.locator('.cat-rest img')
-  await expect(stage).toHaveAttribute('data-pose', 'idle')
-  await expect(strip).toBeVisible()
-  const original = await cat.boundingBox()
-  const ball = stage.locator('.cat-ball-track')
-  const ballPosition = await ball.boundingBox()
-  const playback = await strip.evaluate(async (image: HTMLImageElement) => {
-    await image.decode()
+  // Sample the idle loop and actor geometry in one browser frame. A
+  // separately awaited idle assertion can go stale when the cat sits down.
+  const observed = await page.waitForFunction(() => {
+    const element = document.querySelector('.home-cat[data-pose="idle"]')
+    const image = element?.querySelector<HTMLImageElement>('.cat-rest img')
+    const animation = image?.getAnimations()[0]
+    if (!image?.complete || !image.clientWidth || !image.naturalWidth || !animation) return false
     const styles = getComputedStyle(image)
-    const animation = image.getAnimations()[0]!
     const elapsed = animation.currentTime
     const duration = Number(animation.effect!.getTiming().duration)
     const frames = [0, 12, 30, 47].map(i => {
@@ -284,8 +283,21 @@ test('Home cat rests with grounded full-body frames, gentle blinking and seated 
       return Math.abs(new DOMMatrixReadOnly(getComputedStyle(image).transform).m41 / 96)
     })
     animation.currentTime = elapsed
-    return { width: image.naturalWidth, height: image.naturalHeight, frames, duration, timing: styles.animationTimingFunction }
-  })
+    const box = (el: Element) => {
+      const { x, y, width, height } = el.getBoundingClientRect()
+      return { x, y, width, height }
+    }
+    return {
+      width: image.naturalWidth, height: image.naturalHeight, frames, duration,
+      timing: styles.animationTimingFunction,
+      original: box(element!.querySelector('.cat-track')!),
+      ballPosition: box(element!.querySelector('.cat-ball-track')!),
+    }
+  }, undefined, { polling: 'raf' })
+  const playback = await observed.jsonValue()
+  if (!playback) throw new Error('Idle rest animation was not observed')
+  const ball = stage.locator('.cat-ball-track')
+  const { original, ballPosition } = playback
   expect(playback.width).toBe(192 * 48)
   expect(playback.height).toBe(96 * 4)
   expect(playback.frames).toEqual([0, 12, 30, 47])
@@ -347,10 +359,12 @@ test('Home cat runs with the complete frame strip and a stride-timed loop', asyn
   const stage = page.locator('.home-cat')
   // A short lane exercises normal running. The full-width lane can sprint.
   await stage.evaluate(el => { el.style.flex = '0 0 214px' })
-  await expect(stage).toHaveAttribute('data-pose', 'run', { timeout: 8000 })
   const strip = stage.locator('.cat-run img')
-  await expect(strip).toBeVisible()
-  const playback = await strip.evaluate((image: HTMLImageElement) => {
+  // Capture the active sprite and native travel atomically in the same frame.
+  const observed = await page.waitForFunction(() => {
+    const image = document.querySelector<HTMLImageElement>('.home-cat[data-pose="run"] .cat-run img')
+    const travel = image?.closest('.cat-track')?.getAnimations()[0]?.effect
+    if (!image?.clientWidth || !image.naturalWidth || !travel) return false
     const style = getComputedStyle(image)
     return {
       width: image.naturalWidth,
@@ -359,9 +373,14 @@ test('Home cat runs with the complete frame strip and a stride-timed loop', asyn
       frameHeight: image.clientHeight,
       timing: style.animationTimingFunction,
       duration: parseFloat(style.animationDuration) * 1000,
-      stride: parseFloat(getComputedStyle(image).getPropertyValue('--cat-period')),
+      stride: parseFloat(style.getPropertyValue('--cat-period')),
+      iterations: Number(style.animationIterationCount),
+      travelDuration: Number(travel.getTiming().duration),
     }
-  })
+  }, undefined, { polling: 'raf', timeout: 8000 })
+  const playback = await observed.jsonValue()
+  if (!playback) throw new Error('Run animation was not observed')
+  expect(playback.iterations * playback.stride).toBeCloseTo(playback.travelDuration, 0)
   expect(playback.width).toBe(32 * 192)
   expect(playback.height).toBe(96)
   expect(playback.frameWidth).toBe(96)
@@ -431,6 +450,7 @@ test('Home cat sprints at the same head and body scale without shrinking or clip
       slotHeight: image.clientHeight, steps: style.animationTimingFunction,
       duration: Number(travel.getTiming().duration), distance: Math.abs(positions.at(-1)! - positions[0]!),
       period: parseFloat(style.animationDuration) * 1000,
+      iterations: Number(style.animationIterationCount),
       visibleAccents,
     }
   }, undefined, { polling: 'raf', timeout: 8000 })).jsonValue()
@@ -442,6 +462,7 @@ test('Home cat sprints at the same head and body scale without shrinking or clip
   expect(playback.distance / playback.duration).toBeLessThanOrEqual(.35 + 1e-10)
   expect(playback.period).toBeGreaterThanOrEqual(270)
   expect(playback.duration / playback.period).toBeCloseTo(Math.round(playback.duration / playback.period))
+  expect(playback.iterations * playback.period).toBeCloseTo(playback.duration, 0)
   await expect(stage).toHaveAttribute('data-pose', 'idle')
   expect(playback.visibleAccents).toBe(0)
   await expect(stage.locator('.cat-dust, .cat-speed-lines')).toHaveCount(0)
@@ -559,7 +580,16 @@ test('Home cat sprints near 130px at the intended speed and lands without runnin
 })
 
 test('Home cat moves independently of yarn and stops safely on resize or reduced motion', async ({ page }) => {
-  await page.addInitScript(() => { Math.random = () => .55 }) // weighted Walk, including a destination to the right
+  await page.addInitScript(() => {
+    // Select Walk, then a sufficiently long target to exercise the opening
+    // and the entire four-stride steady loop without cheating its end time.
+    let draws = 0
+    Math.random = () => {
+      const index = draws++
+      if (index === 0) queueMicrotask(() => { draws = 0 })
+      return index === 1 ? .95 : .55
+    }
+  })
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto('/')
   const header = page.locator('.home-page-heading')
@@ -584,16 +614,27 @@ test('Home cat moves independently of yarn and stops safely on resize or reduced
     const [start, loop] = el.getAnimations()
     const period = parseFloat(getComputedStyle(el).getPropertyValue('--cat-period'))
     const width = el.parentElement!.clientWidth
+    const animations = [start!, loop!]
+    const elapsed = animations.map(animation => animation.currentTime)
+    const travel = el.closest('.cat-track')!.getAnimations()[0]?.effect
+    const planned = Number(travel?.getTiming().duration)
+    const scheduled = animations.reduce((sum, animation) => {
+      const timing = animation.effect!.getTiming()
+      return sum + timing.iterations * Number(timing.duration)
+    }, 0)
     // Sample the center of each frame, including the first loop boundary.
-    return Array.from({ length: 49 }, (_, index) => {
-      for (const animation of [start!, loop!]) {
+    const frames = Array.from({ length: 49 }, (_, index) => {
+      for (const animation of animations) {
         animation.pause()
         animation.currentTime = (index + .5) * period / 8
       }
-      return -new DOMMatrixReadOnly(getComputedStyle(el).transform).m41 / width
+      return Math.abs(new DOMMatrixReadOnly(getComputedStyle(el).transform).m41 / width)
     })
+    animations.forEach((animation, i) => { animation.currentTime = elapsed[i]!; animation.play() })
+    return { frames, planned, scheduled }
   })
-  for (const [index, frame] of frames.entries()) expect(frame).toBeCloseTo(index === 48 ? 16 : index)
+  expect(frames.scheduled).toBeCloseTo(frames.planned, 0)
+  for (const [index, frame] of frames.frames.entries()) expect(frame).toBeCloseTo(index === 48 ? 16 : index)
   expect(await strip.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight])).toEqual([48 * 106, 96])
   await expect.poll(async () => (await cat.boundingBox())!.x - initialCat!.x).toBeGreaterThan(8)
   expect(await yarn.boundingBox()).toEqual(initialYarn)
@@ -664,7 +705,8 @@ test('Home cat yawns without additional objects without moving the track or hidi
   await expect(stage.locator('.cat-ball')).toBeVisible()
 })
 
-test('Cat interactions interrupt each other without queued actions or extra objects', async ({ page }, testInfo) => {
+test('Home cat pets and feeds with a suspended bowl and bounded meal', async ({ page }, testInfo) => {
+  await page.addInitScript(() => { Math.random = () => .1 })
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto('/')
   await page.getByRole('article', { name: 'HOME' }).waitFor()
@@ -673,7 +715,6 @@ test('Cat interactions interrupt each other without queued actions or extra obje
   const actions = page.locator('.cat-actions')
   const hand = actions.getByRole('button', { name: '抚摸' })
   const fish = actions.getByRole('button', { name: '喂食' })
-  const wand = actions.getByRole('button', { name: '逗猫' })
   const cat = scene.locator('.cat-track')
   await expect(scene).toHaveAttribute('data-pose', 'idle')
   await expect(page.locator('.home-page-heading time')).toHaveCount(0)
@@ -739,7 +780,22 @@ test('Cat interactions interrupt each other without queued actions or extra obje
   await expect(scene).toHaveAttribute('data-pose', 'satisfied')
   await expect(scene.locator('.cat-bowl-track')).toBeHidden()
   await expect(scene).toHaveAttribute('data-pose', 'idle')
+})
 
+test('Cat interactions interrupt each other without queued actions or extra objects', async ({ page }) => {
+  await page.addInitScript(() => { Math.random = () => .1 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/')
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
+  const scene = page.locator('.home-cat')
+  const controls = page.getByRole('group', { name: '小黑猫互动' })
+  const actions = page.locator('.cat-actions')
+  const hand = actions.getByRole('button', { name: '抚摸' })
+  const fish = actions.getByRole('button', { name: '喂食' })
+  const wand = actions.getByRole('button', { name: '逗猫' })
+  const cat = scene.locator('.cat-track')
+  await expect(scene).toHaveAttribute('data-pose', 'idle')
+  await controls.getByRole('button', { name: '互动选项' }).click()
   await wand.click()
   await expect(wand).toHaveAttribute('aria-pressed', 'true')
   const lane = (await scene.boundingBox())!
@@ -753,8 +809,19 @@ test('Cat interactions interrupt each other without queued actions or extra obje
   await expect(scene).toHaveAttribute('data-pose', 'idle')
 
   await fish.click()
+  // Capture the replacement at the click itself: a short petting pose can
+  // finish between locator round trips on a slow browser.
+  await hand.evaluate(button => {
+    button.addEventListener('click', () => {
+      const scene = document.querySelector('.home-cat')!
+      scene.setAttribute('data-test-pet-replacement', scene.getAttribute('data-pose') ?? '')
+      scene.setAttribute('data-test-replacement-cleared',
+        String(!scene.hasAttribute('data-food') && getComputedStyle(scene.querySelector('.cat-bowl-track')!).visibility === 'hidden'))
+    }, { once: true })
+  })
   await hand.click()
-  await expect(scene).toHaveAttribute('data-pose', 'petting')
+  await expect(scene).toHaveAttribute('data-test-pet-replacement', 'petting')
+  await expect(scene).toHaveAttribute('data-test-replacement-cleared', 'true')
   await expect(scene.locator('.cat-bowl-track')).toBeHidden()
   await expect(scene).not.toHaveAttribute('data-food')
   await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -1157,54 +1224,66 @@ test('Home cat turns through five grounded frames without shifting its track', a
   await expect(scene).not.toHaveAttribute('data-turn-from')
 })
 
-test('Home cat cancels held feeding without leaving a bowl or a queued serving', async ({ page }) => {
-  // A stationary actor makes cancellation observable without waiting for the
-  // next idle cycle; these are real pointer presses on the mounted control.
-  await page.emulateMedia({ reducedMotion: 'reduce' })
-  await page.goto('/')
-  await page.getByRole('article', { name: 'HOME' }).waitFor()
-  const scene = page.locator('.home-cat')
-  const toggle = page.getByRole('button', { name: '互动选项' })
-  const fish = page.getByRole('button', { name: '喂食' })
-  const bowl = scene.locator('.cat-bowl-track')
-  for (const cancellation of ['pointercancel', 'lostpointercapture', 'escape', 'blur'] as const) {
+for (const cancellations of [['pointercancel', 'lostpointercapture'], ['escape', 'blur']] as const) {
+  test(`Home cat cancels held feeding without leaving a bowl or a queued serving (${cancellations.join(', ')})`, async ({ page }) => {
+    // A stationary actor makes cancellation observable without waiting for the
+    // next idle cycle; these are real pointer presses on the mounted control.
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto('/')
+    await page.getByRole('article', { name: 'HOME' }).waitFor()
+    const scene = page.locator('.home-cat')
+    const toggle = page.getByRole('button', { name: '互动选项' })
+    const fish = page.getByRole('button', { name: '喂食' })
+    const bowl = scene.locator('.cat-bowl-track')
+    for (const cancellation of cancellations) {
+      if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click()
+      await fish.evaluate(button => {
+        button.addEventListener('pointerdown', event => {
+          (button as HTMLElement).dataset.testPointerId = String((event as PointerEvent).pointerId)
+        }, { once: true })
+      })
+      await fish.hover()
+      await page.mouse.down()
+      await expect(scene).toHaveAttribute('data-pose', 'begging')
+      await expect(bowl).toBeVisible()
+      await expect(bowl).toHaveCSS('translate', '0px -22px')
+      const pointerId = Number(await fish.getAttribute('data-test-pointer-id'))
+      expect(pointerId).toBeGreaterThan(0)
+      if (cancellation === 'escape') await page.keyboard.press('Escape')
+      else if (cancellation === 'blur') await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+      else await fish.dispatchEvent(cancellation, { pointerId })
+      // The abort must be immediate, not a meal that finishes before a retrying assertion.
+      expect(await scene.getAttribute('data-pose')).toBe('static')
+      expect(await scene.getAttribute('data-bowl')).toBeNull()
+      expect(await scene.getAttribute('data-food')).toBeNull()
+      await page.mouse.up()
+      expect(await scene.getAttribute('data-pose')).toBe('static')
+      await expect(bowl).toBeHidden()
+    }
+    // A subsequent real click still works, and resizing while the dish is
+    // visible clears both its DOM state and the outstanding feeding action.
     if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click()
-    await fish.evaluate(button => {
-      button.addEventListener('pointerdown', event => {
-        (button as HTMLElement).dataset.testPointerId = String((event as PointerEvent).pointerId)
-      }, { once: true })
+    await scene.evaluate(el => {
+      const observer = new MutationObserver(() => {
+        if (el.dataset.pose !== 'eating') return
+        observer.disconnect()
+        const visible = getComputedStyle(el.querySelector('.cat-bowl-track')!).visibility === 'visible'
+        el.setAttribute('data-test-resize-while-eating', String(visible))
+        // Resize at the actual eating transition, not after the short meal
+        // might have finished while the browser was busy.
+        el.style.flex = '0 0 68px'
+      })
+      observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
     })
-    await fish.hover()
-    await page.mouse.down()
-    await expect(scene).toHaveAttribute('data-pose', 'begging')
-    await expect(bowl).toBeVisible()
-    await expect(bowl).toHaveCSS('translate', '0px -22px')
-    const pointerId = Number(await fish.getAttribute('data-test-pointer-id'))
-    expect(pointerId).toBeGreaterThan(0)
-    if (cancellation === 'escape') await page.keyboard.press('Escape')
-    else if (cancellation === 'blur') await page.evaluate(() => window.dispatchEvent(new Event('blur')))
-    else await fish.dispatchEvent(cancellation, { pointerId })
-    // The abort must be immediate, not a meal that finishes before a retrying assertion.
-    expect(await scene.getAttribute('data-pose')).toBe('static')
-    expect(await scene.getAttribute('data-bowl')).toBeNull()
-    expect(await scene.getAttribute('data-food')).toBeNull()
-    await page.mouse.up()
-    expect(await scene.getAttribute('data-pose')).toBe('static')
+    await fish.click()
+    await expect(scene).toHaveAttribute('data-test-resize-while-eating', 'true')
+    await expect(scene).toHaveAttribute('data-pose', 'static')
     await expect(bowl).toBeHidden()
-  }
-  // A subsequent real click still works, and resizing while the dish is
-  // visible clears both its DOM state and the outstanding feeding action.
-  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click()
-  await fish.click()
-  await expect(scene).toHaveAttribute('data-pose', 'eating')
-  await expect(bowl).toBeVisible()
-  await scene.evaluate(el => { el.style.flex = '0 0 68px' })
-  await expect(scene).toHaveAttribute('data-pose', 'static')
-  await expect(bowl).toBeHidden()
-  await expect(scene).not.toHaveAttribute('data-bowl')
-  await expect(scene).not.toHaveAttribute('data-food')
-  await expect(fish).not.toHaveAttribute('data-active', 'true')
-})
+    await expect(scene).not.toHaveAttribute('data-bowl')
+    await expect(scene).not.toHaveAttribute('data-food')
+    await expect(fish).not.toHaveAttribute('data-active', 'true')
+  })
+}
 
 test('Home cat keeps only the last interaction and cancels it on resize or hide', async ({ page }) => {
   const errors: string[] = []
