@@ -29,8 +29,11 @@ STRIPS = {
 def pack_compact_sprint(source, output):
     # The generated sheet has four rows/columns with unequal horizontal
     # padding. Register each tile by its measured eye center, not its tail:
-    # the head remains steady when the trunk extends and gathers.
+    # the head remains steady when the trunk extends and gathers. Register
+    # to the ordinary run eye center (117px in the 2× slot), near idle
+    # (115px), so the head does not jump forward/back at gait boundaries.
     scale = .52
+    eye_anchor = 117
     eye_centers = (374, 335, 295, 254, 382, 340, 296, 253,
                    380.5, 338, 295, 253, 381, 338, 295, 253)
     grounds = (162, 165, 167, 166)
@@ -44,7 +47,7 @@ def pack_compact_sprint(source, output):
             tile.putalpha(tile.getchannel("A").point(lambda value: value if value >= 24 else 0))
             tile = tile.resize((round(512 * scale), round(192 * scale)), Image.Resampling.LANCZOS)
             cell = Image.new("RGBA", (SLOT_WIDTH, SLOT_HEIGHT))
-            cell.paste(tile, (127 - round(eye_center * scale), 94 - round(grounds[row] * scale)))
+            cell.paste(tile, (eye_anchor - round(eye_center * scale), 94 - round(grounds[row] * scale)))
             strip.paste(cell, (index * SLOT_WIDTH, 0))
         strip.save(output, lossless=True, method=6)
 

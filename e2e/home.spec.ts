@@ -402,7 +402,7 @@ test('Home cat sprints at the same head and body scale without shrinking or clip
           eyeRight = Math.max(eyeRight, px)
         }
       }
-      return { area, left, right, top, bottom, height: bottom - top + 1, eyeHeight: eyeBottom - eyeTop + 1, eyeWidth: eyeRight - eyeLeft + 1 }
+      return { area, left, right, top, bottom, height: bottom - top + 1, eyeHeight: eyeBottom - eyeTop + 1, eyeWidth: eyeRight - eyeLeft + 1, eyeCenterX: (eyeLeft + eyeRight) / 2 }
     }
     return { idle: measure(atlas, 0), sprint: Array.from({ length: 16 }, (_, i) => measure(strip, i * 192)) }
   })
@@ -420,6 +420,9 @@ test('Home cat sprints at the same head and body scale without shrinking or clip
     expect(frame.eyeHeight / idle.eyeHeight).toBeLessThanOrEqual(1.15)
     expect(frame.eyeWidth / idle.eyeWidth).toBeGreaterThanOrEqual(.8)
     expect(frame.eyeWidth / idle.eyeWidth).toBeLessThanOrEqual(1.15)
+    // A sprint may lower the head, but its X anchor should not visibly jump
+    // when the actor changes from idle to the sprint and plants its paws.
+    expect(Math.abs(frame.eyeCenterX - idle.eyeCenterX)).toBeLessThanOrEqual(5)
     expect(frame.left).toBeGreaterThan(0)
     expect(frame.right).toBeLessThan(191)
   }

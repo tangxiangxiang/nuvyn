@@ -54,6 +54,9 @@ sheet, referencing the existing idle and normal-run character. The generated
 `276bf76fb445f4ce22a47dbc37e07c4699ea1d2148c122765ad3b044f9540b1a`.
 The same run-strip script packs it into `sprint.webp` at a uniform .52× scale,
 using measured eye-center anchors and a common ground line per source row.
+Its eye center is registered at 117 physical pixels (the normal run anchor,
+near idle at 115), reducing head displacement at the start and end of a sprint
+without changing its source art, scale, stride period, or foot heights.
 The shorter torso and compact leg reach match the idle kitten more closely;
 the head and eyes stay comparable in size across the extended/gathered phases.
 The original 2048×256 sprint sheet remains reproducible by its existing hash.
