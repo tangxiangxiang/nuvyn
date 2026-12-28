@@ -46,6 +46,8 @@ B selected. An unchanged baseline is never an instruction to write. Exported dat
 
 All money is integer minor units, not decimal currency. Safe integers only. Numeric JSON tokens must be canonical whole integers (no fraction, exponent, or rounded tokens) on the server text parser. Negative values permitted where the model permits them: adjustment, balance, net expense. Net income + deduction sum gives gross by the existing deduction rules; do not persist a second gross field. Amounts beyond the existing checked aggregate range fail closed, never round. No new dependency.
 
+Standalone expenses can carry the read-only snapshot attribute `excludedFromBudget: true` (absent means false). It participates in the baseline fingerprint and budget reconciliation. Exchange v1 proposals cannot set or clear it. Existing snapshots without exclusions retain their original representation.
+
 ## Baseline and concurrent changes
 
 - Snapshot begins with the existing settings read inside one **deferred SQLite read transaction**. Categories, account versions, revision, all transaction rows, exclusions, budget, recovery and project references are read under the same SQLite snapshot; current balances and totals are computed from those exact rows. WAL can admit concurrent writes but they cannot mix new data into an earlier snapshot. No cache or network I/O inside read.

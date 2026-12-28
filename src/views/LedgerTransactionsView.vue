@@ -147,11 +147,14 @@ const standardTypeOptions: SelectOption[] = [
   { value: 'expense', label: '支出' },
   { value: 'transfer', label: '转账' },
 ]
-const typeOptions = computed(() => filterFrom.value && filterTo.value && route.query.type === 'budget-expense'
-  ? [...standardTypeOptions, { value: 'budget-expense', label: '计入预算' }]
+function isBudgetType(type: unknown): type is 'budget-expense' | 'budget-excluded' {
+  return type === 'budget-expense' || type === 'budget-excluded'
+}
+const typeOptions = computed(() => filterFrom.value && filterTo.value && isBudgetType(route.query.type)
+  ? [...standardTypeOptions, { value: 'budget-expense', label: '计入预算' }, { value: 'budget-excluded', label: '排除支出' }]
   : standardTypeOptions)
 watch([filterFrom, filterTo], ([from, to]) => {
-  if (filterType.value === 'budget-expense' && (!from || !to)) filterType.value = 'expense'
+  if (isBudgetType(filterType.value) && (!from || !to)) filterType.value = 'expense'
 })
 const datePresetOptions: SelectOption[] = [
   { value: 'all', label: '全部日期' },
@@ -379,7 +382,7 @@ function initializeFiltersFromRoute(): void {
   filterAccountId.value = queryValue(route.query.accountId)
   filterCategoryId.value = queryValue(route.query.categoryId)
   const type = queryValue(route.query.type)
-  if (type === 'income' || type === 'expense' || type === 'transfer' || type === 'all' || (type === 'budget-expense' && route.query.from && route.query.to)) {
+  if (type === 'income' || type === 'expense' || type === 'transfer' || type === 'all' || (isBudgetType(type) && route.query.from && route.query.to)) {
     filterType.value = type
   }
   filterFrom.value = queryValue(route.query.from)
@@ -405,6 +408,12 @@ onMounted(async () => {
   document.documentElement.classList.add('ledger-transactions-mode')
   initializeFiltersFromRoute()
   await bootstrapHistory()
+})
+
+watch([() => route.query.type, () => route.query.from, () => route.query.to], ([type]) => {
+  if (!isBudgetType(type) || !historyAvailable.value) return
+  initializeFiltersFromRoute()
+  void loadTransactions()
 })
 
 watch([() => route.query.transactionId, historyAvailable], async ([value, ready], _, onCleanup) => {
@@ -533,6 +542,7 @@ function presentationKind(transaction: LedgerTransactionDto): string {
 }
 
 function filterTypeLabel(value: string): string {
+  if (value === 'budget-excluded') return '排除支出'
   return value === 'all' ? '全部' : value === 'budget-expense' ? '计入预算' : typeLabel(value)
 }
 
@@ -599,7 +609,7 @@ function buildQuery(pageNumber = tablePage.value): LedgerTransactionQuery {
   const timezone = store.settings.value?.timezone ?? 'UTC'
   const offset = (pageNumber - 1) * tablePageSize.value
   return {
-    type: filterType.value === 'budget-expense' && (!filterFrom.value || !filterTo.value) ? 'expense' : filterType.value,
+    type: isBudgetType(filterType.value) && (!filterFrom.value || !filterTo.value) ? 'expense' : filterType.value,
     limit: tablePageSize.value,
     ...(offset > 0 ? { offset } : {}),
     ...(filterAccountId.value ? { accountId: filterAccountId.value } : {}),

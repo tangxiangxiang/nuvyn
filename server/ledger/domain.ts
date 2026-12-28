@@ -187,6 +187,7 @@ export interface IncomeTransaction extends LedgerTransactionBase {
 }
 
 export interface ExpenseTransaction extends LedgerTransactionBase {
+  readonly excludedFromBudget?: boolean
   readonly type: 'expense'
   readonly accountId: string
   readonly categoryId: string
@@ -623,6 +624,7 @@ export function ledgerTransactionFromRow(row: unknown): LedgerTransaction {
       return {
         ...withoutPayee,
         type: 'expense',
+        ...(record.excluded_from_budget === 1 ? { excludedFromBudget: true } : {}),
         accountId: requiredNullableId(accountId, 'transaction', 'account_id'),
         categoryId: requiredNullableId(categoryId, 'transaction', 'category_id'),
         payee,

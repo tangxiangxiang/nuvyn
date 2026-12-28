@@ -10,7 +10,7 @@ import { ledgerDecimalFromMinor, parseLedgerMoney } from '../../features/ledger/
 import type { LedgerBudget, LedgerBudgetChange, LedgerBudgetCycle, LedgerBudgetCyclePreview } from '../../../shared/ledgerBudget'
 import LedgerBudgetSummary from './LedgerBudgetSummary.vue'
 
-const emit = defineEmits<{ saved: [] }>()
+const emit = defineEmits<{ saved: []; navigate: [] }>()
 const id = useId()
 const { t } = useI18n()
 const toast = useToast()
@@ -169,7 +169,7 @@ onBeforeUnmount(() => { disposed = true; active?.abort(); previewRequest?.abort(
     </p>
     <p v-if="result === null">{{ t('ledger.budget.uninitialized') }}</p>
     <template v-if="result">
-      <LedgerBudgetSummary :budget="result" />
+      <LedgerBudgetSummary :budget="result" @navigate="emit('navigate')" />
       <div v-if="result.unresolvedCycles.length" class="budget-error" role="alert">
         {{ t('ledger.budget.unresolved') }}
         <NButton v-for="cycle in result.unresolvedCycles" :key="cycle.start" text size="small" :disabled="busy" @click="load(cycle.start)">{{ range(cycle) }}</NButton>

@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feature/ledger-import
+      - feature/ledger-budget-exclusion
   pull_request:
 
 permissions:

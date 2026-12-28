@@ -390,6 +390,9 @@ async function remove(): Promise<void> {
               <div class="ledger-detail-row"><span>账户</span><strong>{{ accountName(transaction.accountId) }}</strong></div>
               <div class="ledger-detail-row"><span>状态</span><strong>余额调整由账户调整流程维护</strong></div>
             </template>
+            <div v-if="transaction.type === 'expense' && transaction.excludedFromBudget" class="ledger-detail-row">
+              <span>预算</span><strong>已排除预算</strong>
+            </div>
             <div class="ledger-detail-row"><span>备注</span><strong class="ledger-detail-note">{{ transaction.note || '未填写' }}</strong></div>
           </div>
 

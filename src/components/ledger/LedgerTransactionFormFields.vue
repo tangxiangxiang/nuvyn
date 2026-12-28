@@ -2,7 +2,7 @@
 import { computed, ref, watch, type VNodeChild } from 'vue'
 import { evaluateIncome, type DeductionDraft } from '../../features/ledger/incomeDeductions'
 import { ChevronRight } from '@vicons/tabler'
-import { NButton, NFormItem, NIcon, NInput, NPopover, useThemeVars, type InputInst, type SelectGroupOption, type SelectOption } from 'naive-ui'
+import { NButton, NCheckbox, NFormItem, NIcon, NInput, NPopover, useThemeVars, type InputInst, type SelectGroupOption, type SelectOption } from 'naive-ui'
 import type { LedgerTransferFeeMode, LedgerTransferKind } from '../../../shared/ledgerProtocol'
 import { evaluateLedgerAmountExpression, formatLedgerMoney, parseLedgerMoney } from '../../features/ledger/money'
 import LedgerDateTimePicker from './LedgerDateTimePicker.vue'
@@ -63,6 +63,7 @@ const transferKind = defineModel<LedgerTransferKind>('transferKind', { default: 
 const transferFeeAmount = defineModel<string>('transferFeeAmount', { default: '' })
 const transferFeeMode = defineModel<LedgerTransferFeeMode | null>('transferFeeMode', { default: 'deducted' })
 const occurredAt = defineModel<string>('occurredAt', { required: true })
+const excludedFromBudget = defineModel<boolean>('excludedFromBudget', { required: true })
 const location = defineModel<string>('location', { required: true })
 const payee = defineModel<string>('payee', { required: true })
 const note = defineModel<string>('note', { required: true })
@@ -437,7 +438,14 @@ defineExpose({
       />
     </NFormItem>
 
-    <NFormItem class="ledger-form-field" label="备注（可选）" :show-feedback="false">
+    <NFormItem class="ledger-form-field note-field" :show-feedback="false">
+      <template #label>
+        <span>备注（可选）</span>
+        <span v-if="type === 'expense'" class="budget-option">
+          <NCheckbox v-model:checked="excludedFromBudget" size="small" :disabled="saving">排除预算</NCheckbox>
+          <small>不计入预算，仍计入实际支出。</small>
+        </span>
+      </template>
       <NInput
         v-model:value="note"
         class="ledger-form-control"
@@ -451,6 +459,10 @@ defineExpose({
 </template>
 
 <style scoped>
+.note-field :deep(.n-form-item-label__text) { display: flex; align-items: center; justify-content: space-between; width: 100%; flex-wrap: wrap; }
+.budget-option { display: inline-flex; align-items: center; gap: 6px; }
+.budget-option :deep(.n-checkbox.n-checkbox--show-label) { line-height: 1.25; }
+.budget-option small { color: var(--text-muted); font-size: 11px; }
 .ledger-transaction-form-fields { display: grid; gap: 12px; min-width: 0; }
 .ledger-deduction-button { min-width: 0; color: var(--text-muted); }
 .ledger-deduction-button :deep(.n-button__content) { display: flex; width: 100%; min-width: 0; justify-content: space-between; gap: 4px; }

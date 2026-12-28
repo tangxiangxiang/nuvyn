@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { RouterLink } from 'vue-router'
 import { computed } from 'vue'
 import { useI18n } from '../../composables/useI18n'
 import { formatLedgerMoney } from '../../features/ledger/money'
 import type { LedgerBudget } from '../../../shared/ledgerBudget'
 
+const emit = defineEmits<{ navigate: [] }>()
 const props = defineProps<{ budget: LedgerBudget }>()
 const { t, locale } = useI18n()
 const language = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en')
@@ -16,11 +18,16 @@ const money = (value: number | null) => value === null ? t('ledger.budget.unset'
   <div class="budget-summary" :class="{ 'is-over': over, 'is-unset': budget.budgetMinor === null }">
     <dl class="budget-values">
       <div><dt>{{ t('ledger.budget.amount') }}</dt><dd>{{ money(budget.budgetMinor) }}</dd></div>
-      <div><dt>{{ t('ledger.budget.spent') }}</dt><dd>{{ money(budget.spentMinor) }}</dd></div>
+      <div><dt>{{ t(budget.excludedMinor ? 'ledger.budget.included' : 'ledger.budget.spent') }}</dt><dd>{{ money(budget.spentMinor) }}</dd></div>
       <div><dt>{{ t(over ? 'ledger.budget.over' : 'ledger.budget.remaining') }}</dt>
         <dd>{{ budget.budgetMinor !== null && budget.remainingMinor === null ? t('ledger.budget.overflow') : money(budget.remainingMinor) }}</dd>
       </div>
     </dl>
+    <div v-if="budget.excludedMinor" class="budget-breakdown">
+      <RouterLink :to="{ name: 'ledger-transactions', query: { type: 'budget-excluded', from: budget.cycle.start, to: budget.cycle.end } }"
+        @click="emit('navigate')">{{ t('ledger.budget.excluded') }} {{ money(budget.excludedMinor) }} ›</RouterLink>
+      <span>{{ t('ledger.budget.actual') }} {{ money(budget.actualExpenseMinor!) }}</span>
+    </div>
     <div :class="{ 'budget-inapplicable': budget.budgetMinor === null }" :aria-hidden="budget.budgetMinor === null ? true : undefined">
       <progress :aria-label="t('ledger.budget.usage')" :value="budget.progress" max="100" />
       <div class="budget-meta">
@@ -36,6 +43,8 @@ const money = (value: number | null) => value === null ? t('ledger.budget.unset'
 </template>
 
 <style scoped>
+.budget-breakdown { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin-bottom: 10px; font-size: .82rem; color: var(--text-muted); }
+.budget-breakdown a { color: var(--text-h); text-underline-offset: 3px; }
 .budget-inapplicable { visibility: hidden; }
 .budget-summary { min-width: 0; font-variant-numeric: tabular-nums; }
 .budget-values { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0 0 9px; }

@@ -63,6 +63,7 @@ const transferFeeAmount = ref('')
 const defaultWithdrawalFeeMode = 'deducted'
 const transferFeeMode = ref<LedgerTransferFeeMode | null>(defaultWithdrawalFeeMode)
 const occurredAt = ref('')
+const excludedFromBudget = ref(false)
 const location = ref('')
 const payee = ref('')
 const note = ref('')
@@ -165,6 +166,7 @@ function resetForm(prefill: LedgerTransactionPrefill | null = null): void {
   transferFeeAmount.value = prefill?.type === 'transfer' ? prefill.transferFeeAmount : ''
   transferFeeMode.value = prefill?.type === 'transfer' ? prefill.transferFeeMode : null
   occurredAt.value = defaultOccurredAt()
+  excludedFromBudget.value = false
   location.value = prefill?.location ?? ''
   payee.value = prefill?.payee ?? ''
   note.value = prefill?.note ?? ''
@@ -203,7 +205,7 @@ watch(() => props.open, (open) => {
   } else pendingDiscard?.cancel()
 }, { immediate: true })
 
-watch([amount, deductions, categoryId, fromAccountId, toAccountId, transferKind, transferFeeAmount, transferFeeMode, occurredAt, location, payee, note, type], () => {
+watch([amount, deductions, categoryId, fromAccountId, toAccountId, transferKind, transferFeeAmount, transferFeeMode, occurredAt, excludedFromBudget, location, payee, note, type], () => {
   if (props.open && !resetting) dirty.value = true
 })
 
@@ -216,6 +218,7 @@ watch(type, (nextType, previousType) => {
     accountId.value = copiedDraft ? '' : defaultAccountId()
   }
   categoryId.value = ''
+  excludedFromBudget.value = false
   location.value = ''
   payee.value = ''
   fromAccountId.value = ''
@@ -457,6 +460,7 @@ async function submit(): Promise<void> {
     const payload = type.value === 'expense'
       ? {
           type: 'expense' as const,
+          ...(excludedFromBudget.value ? { excludedFromBudget: true } : {}),
           amountMinor: parsed.amountMinor,
           accountId: accountId.value,
           categoryId: categoryId.value,
@@ -597,6 +601,7 @@ async function retryPending(): Promise<void> {
               v-model:transfer-fee-amount="transferFeeAmount"
               v-model:transfer-fee-mode="transferFeeMode"
               v-model:occurred-at="occurredAt"
+              v-model:excluded-from-budget="excludedFromBudget"
               v-model:location="location"
               v-model:payee="payee"
               v-model:note="note"

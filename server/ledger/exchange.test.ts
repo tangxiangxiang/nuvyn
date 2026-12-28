@@ -639,6 +639,44 @@ describe('Ledger transactional apply', () => {
     return { f, snapshot, request, plan, apply, options, saved }
   }
 
+  it('binds a budget-only edit to the plan and backup while preserving all other projections', async () => {
+    const { f, snapshot, request, apply, saved } = setup()
+    const activity = () => readLedgerActivityYear(f.database.db, '2026', '2026-12-25', NOW)
+    const originalActivity = activity()
+    const change = { excludedFromBudget: true, expectedVersion: f.expense.version }
+    for (const row of [f.income, f.transfer, f.repayment, f.withdrawal]) {
+      expect(() => f.service.patchTransaction(row.id, { ...change, expectedVersion: row.version })).toThrow()
+    }
+    f.service.patchTransaction(f.expense.id, change)
+    const after = parseLedgerExchangeSnapshotJson(serializeLedgerExchange(f.read()))
+    expect(after.fingerprint).not.toBe(snapshot.fingerprint)
+    expect(after.state.transactions.find(row => row.id === f.expense.id)).toMatchObject({ excludedFromBudget: true })
+    expect(after.state.accounts).toEqual(snapshot.state.accounts)
+    expect(after.state.projectReferences).toEqual(snapshot.state.projectReferences)
+    expect(after.state.checks).toEqual(snapshot.state.checks)
+    expect(activity()).toEqual(originalActivity)
+    expect(() => assertLedgerExchangeFinancialFactsUnchanged(snapshot, after)).toThrow()
+    expect(() => verifyCopy(f.database.db, saved, NOW)).toThrow()
+    await expect(apply()).rejects.toMatchObject({ code: 'ledger-exchange-baseline-stale' })
+    expect(() => parseExchangeChangeSet({ ...request.changeSet, changes: [
+      { kind: 'transaction', id: f.expense.id, expectedVersion: 2, fields: { excludedFromBudget: false } },
+    ] })).toThrow()
+  })
+
+  it('keeps budget exclusion through a category mapping and repeated Apply', async () => {
+    const { f, apply, plan, request } = setup(f => {
+      f.service.patchTransaction(f.expense.id, { expectedVersion: f.expense.version, excludedFromBudget: true })
+      return { changes: [], categoryMappings: [{ fromCategoryId: f.food.id, toCategoryId: f.category('新支出分类').id }] }
+    })
+    expect(plan.reconciliation.before.budgetCycles[0]?.spentMinor).toBe(321 - 20 + 8)
+    expect(plan.reconciliation.after.budgetCycles).toEqual(plan.reconciliation.before.budgetCycles)
+    const result = await apply()
+    expect(await apply()).toEqual(result)
+    expect(f.service.getTransaction(f.expense.id)).toMatchObject({
+      excludedFromBudget: true, categoryId: request.changeSet.categoryMappings[0]!.toCategoryId,
+    })
+  })
+
   it('regenerates the shipped synthetic apply response', async () => {
     const f = populated()
     const file = (name: string) => readFileSync(new URL('../../docs/architecture/examples/' + name, import.meta.url), 'utf8')

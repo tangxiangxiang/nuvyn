@@ -231,12 +231,12 @@ const SELECT_STATISTICS_EXCLUDED_TRANSACTION_IDS_IN_RANGE = `
 const INSERT_TRANSACTION = `
   INSERT INTO ledger_transactions (
     id, type, transfer_kind, group_id, transfer_fee_mode, amount_minor, income_deductions_json, account_id, from_account_id, to_account_id,
-    category_id, occurred_at, location, payee, note,
+    category_id, occurred_at, excluded_from_budget, location, payee, note,
     adjustment_calculated_balance_minor, adjustment_target_balance_minor,
     deleted_at, version, created_at, updated_at
   ) VALUES (
     @id, @type, @transferKind, @groupId, @transferFeeMode, @amountMinor, @incomeDeductionsJson, @accountId, @fromAccountId, @toAccountId,
-    @categoryId, @occurredAt, @location, @payee, @note,
+    @categoryId, @occurredAt, @excludedFromBudget, @location, @payee, @note,
     @adjustmentCalculatedBalanceMinor, @adjustmentTargetBalanceMinor,
     @deletedAt, @version, @createdAt, @updatedAt
   )
@@ -255,6 +255,7 @@ const UPDATE_TRANSACTION = `
       to_account_id = @toAccountId,
       category_id = @categoryId,
       occurred_at = @occurredAt,
+      excluded_from_budget = @excludedFromBudget,
       location = @location,
       payee = @payee,
       note = @note,
@@ -672,6 +673,7 @@ interface CategoryUpdateParams extends CategoryParams {
 }
 
 interface TransactionParams {
+  readonly excludedFromBudget: number
   readonly incomeDeductionsJson: string | null
   readonly id: string
   readonly type: LedgerTransaction['type']
@@ -803,6 +805,7 @@ function transactionParams(transaction: LedgerTransaction): TransactionParams {
     groupId: transaction.groupId ?? null,
     transferFeeMode: null,
     amountMinor: transaction.amountMinor,
+    excludedFromBudget: transaction.type === 'expense' && transaction.excludedFromBudget ? 1 : 0,
     incomeDeductionsJson: transaction.type === 'income' && transaction.deductions?.length
       ? JSON.stringify(transaction.deductions) : null,
     accountId: null,

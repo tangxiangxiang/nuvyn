@@ -970,7 +970,7 @@ describe('Ledger location restoration after withdrawn v86', () => {
     const exclusions = db.prepare('SELECT * FROM ledger_transaction_statistics_exclusions').all()
     applyMigrations(db)
     expect(checkDatabase(db)).toBe(LATEST_SCHEMA_VERSION)
-    expect(rowsWithoutLocation()).toEqual(before)
+    expect(rowsWithoutLocation()).toEqual(before.map(row => ({ ...row, excluded_from_budget: 0 })))
     expect(db.prepare('SELECT * FROM ledger_ai_changes ORDER BY rowid').all()).toEqual(beforeChanges)
     expect(db.prepare('SELECT * FROM ledger_transaction_statistics_exclusions').all()).toEqual(exclusions)
     expect(db.prepare('SELECT location FROM ledger_transactions ORDER BY id').pluck().all()).toEqual(version === 85 ? ['深圳', '历史地点'] : ['', ''])

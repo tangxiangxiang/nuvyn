@@ -326,6 +326,12 @@ function parseIncomeFields(record: UnknownRecord) {
   return { grossAmountMinor: parsePositiveInteger(record, 'grossAmountMinor'), deductions: record.deductions }
 }
 
+function budgetExclusion(record: UnknownRecord) {
+  if (!hasOwn(record, 'excludedFromBudget')) return {}
+  if (typeof record.excludedFromBudget !== 'boolean') throw ledgerValidationError('Invalid budget exclusion')
+  return { excludedFromBudget: record.excludedFromBudget }
+}
+
 function parseIncomeOrExpenseCreate(
   value: unknown,
   type: 'income' | 'expense',
@@ -333,13 +339,14 @@ function parseIncomeOrExpenseCreate(
   const record = asRecord(value)
   assertExactKeys(record, [
     'type', 'amountMinor', 'accountId', 'categoryId', 'occurredAt', 'location', 'payee', 'note',
-    ...(type === 'income' ? ['grossAmountMinor', 'deductions'] : []),
+    ...(type === 'income' ? ['grossAmountMinor', 'deductions'] : ['excludedFromBudget']),
   ], ['type', 'amountMinor', 'accountId', 'categoryId', 'occurredAt'])
   if (parseTransactionType(record) !== type) {
     throw ledgerValidationError('transaction type discriminator does not match the parser', { field: 'type' })
   }
   const result = {
     type,
+    ...budgetExclusion(record),
     ...parseIncomeFields(record),
     amountMinor: parseAmountMinor(record),
     accountId: requireNonEmptyId(record, 'accountId'),
@@ -560,6 +567,7 @@ export interface LedgerTransactionPatchRequest {
   readonly categoryId?: string
   readonly occurredAt?: number
   readonly location?: string
+  readonly excludedFromBudget?: boolean
   readonly payee?: string
   readonly note?: string
   readonly adjustmentCalculatedBalanceMinor?: number
@@ -569,7 +577,7 @@ export interface LedgerTransactionPatchRequest {
 export function parseTransactionPatchRequest(value: unknown, existingNote?: string): LedgerTransactionPatchRequest {
   const record = asRecord(value)
   const mutableKeys = [
-    'grossAmountMinor', 'deductions',
+    'excludedFromBudget', 'grossAmountMinor', 'deductions',
     'type', 'transferKind', 'amountMinor', 'feeMinor', 'feeMode', 'accountId', 'fromAccountId', 'toAccountId', 'categoryId',
     'occurredAt', 'location', 'payee', 'note', 'adjustmentCalculatedBalanceMinor',
     'adjustmentTargetBalanceMinor',
@@ -580,6 +588,7 @@ export function parseTransactionPatchRequest(value: unknown, existingNote?: stri
   }
   return {
     expectedVersion: parseExpectedVersion(record),
+    ...budgetExclusion(record),
     ...parseIncomeFields(record),
     ...(hasOwn(record, 'type') ? { type: parseTransactionType(record) } : {}),
     ...(hasOwn(record, 'transferKind') ? { transferKind: parseTransferKind(record) } : {}),
@@ -710,7 +719,7 @@ export function parseTransactionTypeFilter(value: unknown): LedgerTransactionFil
   if (value === undefined || value === 'all') return 'all'
   if (
     typeof value !== 'string'
-    || (value !== 'income' && value !== 'expense' && value !== 'transfer' && value !== 'budget-expense')
+    || (value !== 'income' && value !== 'expense' && value !== 'transfer' && value !== 'budget-expense' && value !== 'budget-excluded')
   ) {
     throw ledgerValidationError('type has an unsupported transaction filter', { field: 'type' })
   }

@@ -3,6 +3,10 @@
 > [!IMPORTANT]
 > 本文是 Ledger 当前运行时架构的技术 authority，依据 shared contracts、server implementation、SQLite migrations 和 tests 编写。历史 PRD 记录设计来源，但不能覆盖当前 runtime facts。
 
+## 预算排除
+
+v93 在普通支出上保存 `excluded_from_budget`，默认 0。预算投影先应用统计排除，再按交易属性分摊带符号的支出贡献。Ledger 预算、首页预算和导入对账共享 `projectLedgerBudgetExpenseSources`。首页分类和周期明细保留全部实际贡献，交易历史通过 `budget-expense` 和 `budget-excluded` 分别查看计入和排除的记录。组合交易按原交易归集，附属项不可单独编辑。
+
 ## Ledger as a Personal OS Workspace
 
 Ledger 是 Nuvyn Personal OS 中负责个人财务事件的一级 Workspace：

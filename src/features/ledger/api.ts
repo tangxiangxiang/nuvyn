@@ -87,6 +87,7 @@ export type LedgerTransactionPatchInput = {
   readonly categoryId?: string
   readonly occurredAt?: number
   readonly location?: string
+  readonly excludedFromBudget?: boolean
   readonly payee?: string
   readonly note?: string
   readonly adjustmentCalculatedBalanceMinor?: number
@@ -168,6 +169,8 @@ function transactionResponse(value: unknown): LedgerTransactionDto {
   if (!isRecord(value)
     || typeof value.id !== 'string'
     || typeof value.type !== 'string'
+    || (value.excludedFromBudget !== undefined && (value.type !== 'expense' || value.groupId !== undefined
+      || typeof value.excludedFromBudget !== 'boolean'))
     || (value.deductions !== undefined && (value.type !== 'income' || value.groupId !== undefined
       || !validStoredIncome(value.amountMinor, value.deductions)))
     || typeof value.excludedFromStatistics !== 'boolean') {

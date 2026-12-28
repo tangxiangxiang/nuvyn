@@ -26,7 +26,7 @@ const groups = computed(() => {
   }
   return [...grouped].map(([date, rows]) => ({ date, rows, amountMinor: totals.get(date)! }))
 })
-const criteria = computed(() => ({ from: props.cycle.start, to: props.cycle.end, type: 'budget-expense' }))
+const criteria = computed(() => ({ from: props.cycle.start, to: props.cycle.end }))
 const loading = ref(true)
 const failed = ref(false)
 const loadingMore = ref(false)
@@ -146,7 +146,7 @@ function amount(minor: number, currency: string): string {
           </h3>
           <ul>
             <li v-for="row in group.rows" :key="row.id" :data-expense-id="row.id">
-              <RouterLink class="expense-row" :to="{ name: 'ledger-transactions', query: { ...criteria, transactionId: row.id } }">
+              <RouterLink class="expense-row" :to="{ name: 'ledger-transactions', query: { ...criteria, type: row.excludedFromBudget ? 'budget-excluded' : 'budget-expense', transactionId: row.id } }">
                 <span class="expense-icon" aria-hidden="true">
                   <LedgerAccountIcon v-if="row.icon" :icon="row.icon" :size="20" />
                   <NIcon v-else :component="Tag" :size="20" />

@@ -231,6 +231,7 @@ const LEDGER_INCOME_REPLAY_KEYS = [
 ] as const
 
 const LEDGER_EXPENSE_REPLAY_KEYS = [
+  'excludedFromBudget',
   ...LEDGER_TRANSACTION_BASE_REPLAY_KEYS,
   'accountId',
   'categoryId',
@@ -258,7 +259,7 @@ function transactionReplayKeys(
   keys: readonly string[],
 ): readonly string[] {
   return keys.filter((key) => {
-    if (key === 'deductions' || key === 'location' || key === 'groupId' || key === 'feeMode') {
+    if (key === 'excludedFromBudget' || key === 'deductions' || key === 'location' || key === 'groupId' || key === 'feeMode') {
       return Object.prototype.hasOwnProperty.call(object, key)
     }
     return true
@@ -490,6 +491,7 @@ function assertLedgerTransactionReplayBody(value: unknown): asserts value is Led
       return
     case 'expense':
       replayExactObject(object, transactionReplayKeys(object, LEDGER_EXPENSE_REPLAY_KEYS), 'expense response')
+      if ('excludedFromBudget' in object) assertReplayBoolean(object.excludedFromBudget, 'expense response.excludedFromBudget')
       assertReplayEnum(object.type, ['expense'], 'expense response.type')
       assertLedgerTransactionBaseReplayBody(object, 'expense response')
       assertReplayString(object.accountId, 'expense response.accountId')
