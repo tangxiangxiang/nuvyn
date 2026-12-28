@@ -16,7 +16,7 @@ from scipy.ndimage import gaussian_filter, map_coordinates, median_filter, label
 
 WALK_SHA = '30c25f6d83400932742a36754a80b969f6494091967e1076b8173052c5714628'
 TURN_SHA = '1bb6a4d2982cc315116cca6e78d2959df2b2ae674b85d007fa7d27d8b74d1abf'
-REACTION_SHA = 'c988d4d5860e1f8fe2c56782b6c9a30cbfadc22eb69786e68c8e6f974e3bb362'
+REACTION_SHA = 'f66cb5e8ca775abcc8c705786dab5c9b5e737177261f1c64c849b974cdd35bd9'
 
 
 def load_rgba(image):
@@ -120,30 +120,40 @@ def turn_sprites(source_path, output):
 
 def reaction_sprites(source_path, output):
     if hashlib.sha256(source_path.read_bytes()).hexdigest() != REACTION_SHA:
-        raise ValueError('Expected the eight-frame reaction source sheet')
+        raise ValueError('Expected the natural four-foot hop source sheet')
     with Image.open(source_path) as source, Image.open(output / 'poses.webp') as atlas:
-        if source.mode != 'RGBA' or source.size != (2172, 724):
+        if source.mode != 'RGBA' or source.size != (1774, 887):
             raise ValueError('Unexpected reaction sheet dimensions')
         idle = atlas.crop((0, 0, 192, 96)).convert('RGBA')
         strip = Image.new('RGBA', (8 * 192, 96))
         strip.paste(idle, (0, 0))
         strip.paste(idle, (7 * 192, 0))
-        # Uniformly size the generated poses. The two airborne frames rise
-        # by different amounts; all planted poses share the idle ground line.
-        bottoms = (94, 94, 88, 78, 94, 94)
+        # The generated middle poses retain one scale throughout. Preserve
+        # the idle eye-center X while the spine and paws animate around it.
+        # Anticipation and touchdown share the idle ground; the arc rises
+        # through the two horizontal airborne poses and lands forepaws first.
+        bottoms = (94, 92, 76, 68, 84, 94)
         for index, bottom in enumerate(bottoms, 1):
             row, col = divmod(index, 4)
-            tile = source.crop((col * 543, row * 362, (col + 1) * 543, (row + 1) * 362))
+            tile = source.crop((round(col * source.width / 4), round(row * source.height / 2),
+                                round((col + 1) * source.width / 4), round((row + 1) * source.height / 2)))
             tile.putalpha(tile.getchannel('A').point(lambda value: value if value >= 24 else 0))
             bounds = tile.getchannel('A').getbbox()
             if bounds is None:
                 raise ValueError('Empty reaction frame')
             sprite = tile.crop(bounds)
-            sprite = sprite.resize((round(sprite.width * .30), round(sprite.height * .30)), Image.Resampling.LANCZOS)
-            if sprite.height > bottom or sprite.width >= 192:
+            pixels = np.asarray(sprite)
+            eye_y, eye_x = np.where((pixels[:, :, 3] >= 128) & (pixels[:, :, :3].mean(axis=2) > 150))
+            if eye_x.size == 0:
+                raise ValueError('Missing reaction eye anchor')
+            scale = .29
+            sprite = sprite.resize((round(sprite.width * scale), round(sprite.height * scale)), Image.Resampling.LANCZOS)
+            x = round(114.17 - eye_x.mean() * scale)
+            y = bottom - sprite.height
+            if x < 0 or x + sprite.width > 192 or y < 0:
                 raise ValueError('Reaction frame exceeds the display slot')
             frame = Image.new('RGBA', (192, 96))
-            frame.paste(sprite, ((192 - sprite.width) // 2, bottom - sprite.height))
+            frame.paste(sprite, (x, y))
             strip.paste(frame, (index * 192, 0))
         strip.save(output / 'reaction.webp', lossless=True, method=6)
 

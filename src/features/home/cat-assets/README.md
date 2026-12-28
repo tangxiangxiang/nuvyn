@@ -74,16 +74,29 @@ The independent ball is 13px across including padding
 to match the 10–12px visible yarn in the baked poses. The sleeping pose includes
 yarn in the original art and is used only when the ball is nearby.
 
-Click the cat or use Pet to play a short retro hand-drawn reaction:
-anticipation, squash, a two-pose airborne spring, soft landing and nuzzle.
-The transparent 2172×724 eight-key-pose source `retro-reaction-source.png`
-has SHA-256 `c988d4d5860e1f8fe2c56782b6c9a30cbfadc22eb69786e68c8e6f974e3bb362`.
+Click the cat or use Pet to play a short retro reaction:
+crouched anticipation, hind-paw push-off, horizontal four-foot hop, forepaw
+descent and soft landing. The six intermediate poses were redrawn from the
+approved idle and run art, retaining the original neutral face, black coat,
+head proportions and four-foot anatomy, with the same small pupil catchlights
+as idle. The 1774×887 source
+`natural-jump-glossy-source.png` has SHA-256
+`f66cb5e8ca775abcc8c705786dab5c9b5e737177261f1c64c849b974cdd35bd9`.
 Rebuild `reaction.webp` (1536×96) with
 `python scripts/home-cat-motion-sprites.py --reaction SHEET.png [ASSET_DIR]`.
-The start and end are exact idle atlas pixels. Six intermediate poses share
-one scale; planted feet align at the idle ground and the two lifted poses
-rise separately. The one-shot 630ms strip stays inside the existing 96×48
-slot. Until it loads, or under reduced motion, use the original nuzzle.
+The poses share one .29 scale and the original idle eye-center X. Planted paws
+share the idle ground line; the arc rises up to 13 CSS px at the apex and
+descends through a distinct forepaw-reaching pose. The one-shot 630ms strip
+starts and ends on exact idle atlas pixels and stays inside the 96×48 slot.
+Until it loads, or under reduced motion, use the original nuzzle.
+The retro effects are small transparent drawings separate from the cat atlas:
+`sprint-dust.svg` and `sprint-speed.svg` appear only while sprinting,
+`catch-stars.svg` only during the brief yarn catch, and
+`reaction-surprise.svg` only during the initial perk of the reaction.
+A subtle CSS contact shadow stays at the shared ground line (narrowing during
+the airborne reaction); none of these layers change the actor's bounds,
+movement, or collision anchors. Reduced motion retains only the static shadow.
+
 Click the independent yarn ball to start yarn play. Holding the ball for 350 ms enables horizontal dragging
 inside the lane, bounded so the cat can still reach it. Release leaves the ball
 in place; Escape, pointer cancellation, resize and unmount release the gesture.

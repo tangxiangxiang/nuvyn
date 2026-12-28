@@ -10,6 +10,10 @@ import sprintUrl from './cat-assets/sprint.webp'
 import feedUrl from './cat-assets/feed.png'
 import turnUrl from './cat-assets/turn.webp'
 import reactionUrl from './cat-assets/reaction.webp'
+import sprintDustUrl from './cat-assets/sprint-dust.svg'
+import sprintSpeedUrl from './cat-assets/sprint-speed.svg'
+import catchStarsUrl from './cat-assets/catch-stars.svg'
+import reactionSurpriseUrl from './cat-assets/reaction-surprise.svg'
 import yarnUrl from './cat-assets/yarn.webp'
 import bowlUrl from './cat-assets/bowl.webp'
 import fishBowlUrl from './cat-assets/bowl-fish.webp'
@@ -273,7 +277,10 @@ onBeforeUnmount(() => {
       :style="{ '--cat-meal': mealDuration + 'ms', '--cat-turn': turnDuration + 'ms', '--cat-reaction': petReactionDuration + 'ms' }"
       data-pose="static" data-facing="right">
       <div ref="cat" class="cat-track">
+        <div class="cat-ground" :class="{ 'is-reaction-ready': reactionReady }" aria-hidden="true" />
         <div class="cat-drawing" :class="{ 'walk-ready': walkReady, 'run-ready': runReady, 'sprint-ready': sprintReady, 'turn-ready': turnReady, 'reaction-ready': reactionReady }" aria-hidden="true">
+          <img class="cat-effect cat-dust" :src="sprintDustUrl" alt="" draggable="false" />
+          <img class="cat-effect cat-speed-lines" :src="sprintSpeedUrl" alt="" draggable="false" />
           <div class="cat-sprite"><i class="cat-eyes" /></div>
           <div class="cat-detail" />
           <div class="cat-walk">
@@ -294,6 +301,8 @@ onBeforeUnmount(() => {
           <div class="cat-feed">
             <img :src="feedUrl" alt="" draggable="false" @load="feedReady = true" />
           </div>
+          <img class="cat-effect cat-catch-stars" :src="catchStarsUrl" alt="" draggable="false" />
+          <img class="cat-effect cat-surprise" :src="reactionSurpriseUrl" alt="" draggable="false" />
         </div>
         <button type="button" class="cat-hit" :aria-label="t('home.cat_pet_direct')" @click="runInteraction('pet')" />
       </div>
@@ -366,6 +375,73 @@ onBeforeUnmount(() => {
 .cat-hit:focus-visible, .cat-ball-hit:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .cat-drawing { position: absolute; bottom: 0; left: 50%; translate: -50%; width: 96px; height: 48px; transform-origin: bottom center; scale: var(--cat-scale, 1); }
 .home-cat[data-facing='left'] .cat-drawing { transform: scaleX(-1); }
+
+/* Retro accents remain inside the same 96×48 drawing. They are decorative,
+   inherit the cat's facing, and exist visually only in their owning pose. */
+.cat-ground {
+  position: absolute;
+  bottom: calc(.1px * var(--cat-scale, 1));
+  left: 50%;
+  translate: -50%;
+  width: 37.5%;
+  height: calc(2.6px * var(--cat-scale, 1));
+  border-radius: 50%;
+  background: #292623;
+  opacity: .16;
+  pointer-events: none;
+}
+:global([data-theme='dark'] .cat-ground) { background: #080808; opacity: .55; }
+.cat-effect { display: none; position: absolute; pointer-events: none; }
+.cat-dust { left: 1px; bottom: .6px; width: 19px; height: auto; }
+.cat-speed-lines { left: 1px; top: 25px; width: 18px; height: auto; }
+.cat-catch-stars { right: 4px; top: 3px; width: 20px; height: auto; }
+.cat-surprise { right: 14px; top: 4px; width: 13px; height: auto; }
+@media (prefers-reduced-motion: no-preference) {
+  .home-cat[data-pose='sprint'] .cat-dust {
+    display: block;
+    animation: cat-dust var(--cat-period) ease-out infinite;
+  }
+  .home-cat[data-pose='sprint'] .cat-speed-lines {
+    display: block;
+    animation: cat-speed-lines .18s linear infinite;
+  }
+  .home-cat[data-pose='yarn-chase'] .cat-catch-stars {
+    display: block;
+    animation: cat-stars .12s ease-out both;
+  }
+  .home-cat[data-pose='petting'] .reaction-ready .cat-surprise {
+    display: block;
+    animation: cat-surprise .18s ease-out both;
+  }
+  .home-cat[data-pose='petting'] .cat-ground.is-reaction-ready {
+    animation: cat-ground-reaction var(--cat-reaction) ease-in-out both;
+  }
+}
+@keyframes cat-dust {
+  0% { opacity: 0; transform: translateX(2px) scale(.75); }
+  22% { opacity: .9; transform: none; }
+  100% { opacity: 0; transform: translateX(-1px) scale(1.08); }
+}
+@keyframes cat-speed-lines {
+  0% { opacity: 0; transform: translateX(2px); }
+  38% { opacity: .9; transform: none; }
+  100% { opacity: 0; transform: translateX(-2px); }
+}
+@keyframes cat-stars {
+  from { opacity: 0; transform: scale(.7); }
+  35%, 85% { opacity: 1; transform: none; }
+  to { opacity: .75; transform: scale(1.06); }
+}
+@keyframes cat-surprise {
+  from { opacity: 0; transform: scale(.7); }
+  22%, 68% { opacity: 1; transform: none; }
+  to { opacity: 0; transform: scale(1.05); }
+}
+@keyframes cat-ground-reaction {
+  0%, 40%, 78%, 100% { transform: none; }
+  48%, 64% { transform: scaleX(.65); }
+}
+
 /* The begging artwork looks left in the atlas. Keep it looking right,
    independently of the direction used for travel. */
 .home-cat[data-pose='begging'] .cat-drawing { transform: scaleX(-1); }
@@ -529,7 +605,7 @@ onBeforeUnmount(() => {
   animation: cat-tail 1.55s ease-in-out;
 }
 
-/* A short hand-drawn squash, spring and settle. The original nuzzle is
+/* The four-foot hop starts and ends on the original idle art. The original nuzzle is
    retained until the strip loads and in reduced-motion mode. */
 .cat-reaction { display: none; position: absolute; inset: 0; overflow: hidden; }
 .cat-reaction img { display: block; width: auto; max-width: none; height: 48px; }
