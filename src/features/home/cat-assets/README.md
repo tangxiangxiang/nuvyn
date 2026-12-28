@@ -149,3 +149,16 @@ rest lasts 8–20 seconds. When yarn is too far away to sleep beside, the cat
 naps in place instead; the existing 20–70-second rest and cancellable
 choreography apply to both variants. Reduced motion continues to show
 the static original standing pose, and visibility changes cancel active rest.
+
+A 350ms hold on the kitten takes direct pointer ownership of its own lane.
+The new horizontal four-legged `held` pose has relaxed dangling paws and
+retains the standing kitten's eye scale. Its 72px visible height leaves
+12 CSS pixels above the ears; the lift is limited to 10px in the normal
+48px lane. Regenerate the held atlas cell with
+`python scripts/home-cat-rest-sprites.py [ASSET_DIR] --held-source HELD.png`
+(the exact source hash is checked). The horizontal cat track retains the
+floor shadow; a separate vertical layer carries the drawing and hit target.
+Release falls under gravity, plants the paws in a short crouch, then resumes
+idle. Escape, pointer cancellation, resize, visibility change, and replacement
+interactions release ownership. Reduced motion settles immediately. Short
+clicks still pet, and keyboard left/right moves the kitten; up lifts and lands.

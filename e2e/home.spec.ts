@@ -953,6 +953,74 @@ test('Home cat and yarn respond directly and long-press dragging stays inside th
   await expect(scene).toHaveAttribute('data-pose', 'teasing')
 })
 
+test('Home cat can be held, dragged and released without moving the ground shadow or yarn', async ({ page }, testInfo) => {
+  await page.addInitScript(() => { Math.random = () => .1 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/')
+  await page.getByRole('article', { name: 'HOME' }).waitFor()
+  const stage = page.locator('.home-cat')
+  const hit = stage.getByRole('button', { name: '抚摸小猫', exact: true })
+  const track = stage.locator('.cat-track')
+  const art = stage.locator('.cat-lift')
+  const ground = stage.locator('.cat-ground')
+  const yarn = stage.locator('.cat-ball-track')
+  const lane = (await stage.boundingBox())!
+  const original = (await track.boundingBox())!
+  const ball = (await yarn.boundingBox())!
+  await hit.hover()
+  await page.mouse.down()
+  await expect(hit).toHaveClass(/is-dragging/)
+  await expect(stage).toHaveAttribute('data-pose', 'held')
+  await page.mouse.move(lane.x + 220, lane.y - 50)
+  const moved = (await track.boundingBox())!
+  const raised = (await art.boundingBox())!
+  expect(moved.x).toBeGreaterThan(original.x)
+  expect(moved.x + moved.width).toBeLessThanOrEqual(lane.x + lane.width)
+  expect(raised.y).toBeCloseTo(moved.y - 10, 0)
+  const shadow = (await ground.boundingBox())!
+  expect(shadow.y + shadow.height).toBeCloseTo(moved.y + moved.height, 0)
+  expect(await yarn.boundingBox()).toEqual(ball)
+  await stage.screenshot({ path: testInfo.outputPath('kitten-held.png') })
+  await page.mouse.up()
+  await expect(hit).not.toHaveClass(/is-dragging/)
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  expect((await track.boundingBox())!.x).toBeCloseTo(moved.x, 0)
+  expect((await art.boundingBox())!.y).toBeCloseTo(moved.y, 0)
+  expect(await stage.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
+
+  await hit.hover()
+  await page.mouse.down()
+  await expect(stage).toHaveAttribute('data-pose', 'held')
+  await page.keyboard.press('Escape')
+  await expect(hit).not.toHaveClass(/is-dragging/)
+  await page.mouse.up()
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+  await hit.press('Enter')
+  await expect(stage).toHaveAttribute('data-pose', 'petting')
+  await expect(stage).toHaveAttribute('data-pose', 'static')
+
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  await hit.hover()
+  await page.mouse.down()
+  await expect(stage).toHaveAttribute('data-pose', 'held')
+  await hit.evaluate(button => {
+    button.addEventListener('pointerup', () => {
+      const stage = button.closest('.home-cat')!
+      const landing = stage.querySelector('.cat-lift')!.getAnimations()[0]?.effect as KeyframeEffect | undefined
+      stage.setAttribute('data-test-cat-drop', JSON.stringify(landing?.getKeyframes().map(f =>
+        new DOMMatrixReadOnly(String(f.transform)).m42) ?? []))
+    }, { once: true })
+  })
+  await page.mouse.up()
+  await expect(stage).toHaveAttribute('data-test-cat-drop', /-7/)
+  const heights = JSON.parse((await stage.getAttribute('data-test-cat-drop'))!) as number[]
+  expect(heights).toEqual([-7, 0])
+  await expect(stage).toHaveAttribute('data-pose', 'idle')
+  expect(await art.evaluate(el => getComputedStyle(el).transform)).toBe('none')
+  expect(await yarn.boundingBox()).toEqual(ball)
+})
+
 test('Home yarn can be lifted and thrown within its lane with a fixed floor shadow', async ({ page }) => {
   await page.addInitScript(() => { Math.random = () => .1 })
   await page.emulateMedia({ reducedMotion: 'no-preference' })

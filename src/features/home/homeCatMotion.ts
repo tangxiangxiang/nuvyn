@@ -3,6 +3,7 @@ import { clampCatPosition, planStride, spriteFor, yarnAnchor, type CatDirection,
 export interface CatElements {
   stage: HTMLElement
   cat: HTMLElement
+  catArt: HTMLElement
   yarn: HTMLElement
   yarnArt: HTMLElement
   bowl: HTMLElement
@@ -78,7 +79,7 @@ async function animate(element: HTMLElement, frames: Keyframe[], duration: numbe
   }
 }
 
-export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements) {
+export function createCatMotion({ stage, cat, catArt, yarn, yarnArt, bowl }: CatElements) {
   let direction: CatDirection = 1
   let width = 0
   let embedded: YarnPose | undefined
@@ -214,6 +215,7 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
     altitude = 0
     yarnArt.style.transform = ''
     hideBowl()
+    catArt.style.transform = ''
     pose('static')
     return dy
   }
@@ -231,6 +233,37 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
     const edge = limit(cat) >= 20 ? Math.min(tap, 96 - tap) : yarn.offsetWidth / 2
     place(yarn, Math.max(edge, Math.min(center, width - edge)) - yarnRadius)
     setBallLift(lift)
+  }
+
+  function setCatLift(lift: number) {
+    // The held sprite has 12 CSS pixels of transparent top padding.
+    // Leave a further 2px margin so the ears never collide with the navbar.
+    const scale = Math.min(1, width / 96)
+    const height = clampCatPosition(lift, Math.max(0, Math.min(10, stage.clientHeight - 38 * scale)))
+    catArt.style.transform = height ? `translateY(${-height}px)` : ''
+    return height
+  }
+
+  function placeCat(x: number, lift: number) {
+    place(cat, x)
+    setCatLift(lift)
+  }
+
+  async function landCat(height: number, signal: AbortSignal) {
+    signal.throwIfAborted()
+    pose('held')
+    catArt.style.transform = ''
+    if (height > .5) {
+      const duration = Math.max(70, Math.sqrt(2 * height / 1800) * 1000)
+      await animate(catArt, [{ transform: `translateY(${-height}px)` }, { transform: 'translateY(0px)' }],
+        duration, signal, 'ease-in')
+    }
+    signal.throwIfAborted()
+    // Plant all four paws with a short crouch before returning to idle.
+    pose('crouch')
+    await pause(140, signal)
+    signal.throwIfAborted()
+    pose('idle')
   }
 
   function showBowl(position: number, food: CatFood) {
@@ -265,10 +298,11 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
     get limit() { return limit(cat) },
     get width() { return width },
     get x() { return offset(cat) },
+    get catLift() { return Math.max(0, -offset(catArt, 'm42')) },
     get ball() { return offset(yarn) + yarnRadius },
     get direction() { return direction },
     resize, reset, pose, orient, face, travel, embed, revealYarn, roll, placeBall, setBallLift,
-    showBowl, landBowl, hideBowl,
+    setCatLift, placeCat, landCat, showBowl, landBowl, hideBowl,
     carry: (distance: number, signal: AbortSignal) =>
       move(cat, offset(cat) + distance, strideTiming(distance, false).duration, signal, 'cubic-bezier(.2,.15,.8,.88)'),
     moveCat: (target: number, ms: number, signal: AbortSignal) => move(cat, target, ms, signal),

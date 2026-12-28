@@ -14,13 +14,74 @@ function setup() {
   const bowl = track()
   Object.defineProperty(bowl, 'offsetHeight', { value: 14 })
   const cat = track()
-  const scene = createCatMotion({ stage, cat, yarn: track(), yarnArt: track(), bowl })
-  return { stage, scene, bowl, cat }
+  const catArt = track()
+  const yarn = track()
+  const scene = createCatMotion({ stage, cat, catArt, yarn, yarnArt: track(), bowl })
+  return { stage, scene, bowl, cat, catArt, yarn }
 }
 
 describe('Home cat motion ownership', () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }) })
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  it('keeps a held kitten within the lane while its ground track and yarn stay independent', () => {
+    const { stage, scene, cat, catArt, yarn } = setup()
+    Object.defineProperty(cat, 'offsetWidth', { value: 96 })
+    const initialBall = yarn.style.transform
+    scene.pose('held')
+    scene.placeCat(1000, 100)
+    expect(cat.style.transform).toBe('translateX(404px)')
+    expect(catArt.style.transform).toBe('translateY(-10px)')
+    expect(stage.dataset.pose).toBe('held')
+    expect(yarn.style.transform).toBe(initialBall)
+    scene.placeCat(-100, -20)
+    expect(cat.style.transform).toBe('translateX(0px)')
+    expect(catArt.style.transform).toBe('')
+    scene.setCatLift(7)
+    scene.reset()
+    expect(catArt.style.transform).toBe('')
+    expect(stage.dataset.pose).toBe('static')
+  })
+
+  it('lands from the held height without moving the horizontal track, then plants the paws', async () => {
+    const { stage, scene, cat, catArt } = setup()
+    const animate = vi.fn(() => ({ finished: Promise.resolve(), cancel: vi.fn() }))
+    Object.defineProperty(catArt, 'animate', { value: animate })
+    scene.placeCat(120, 8)
+    const owner = new AbortController()
+    const landing = scene.landCat(8, owner.signal)
+    expect(stage.dataset.pose).toBe('held')
+    expect(animate).toHaveBeenCalledWith(
+      [{ transform: 'translateY(-8px)' }, { transform: 'translateY(0px)' }],
+      expect.objectContaining({ duration: expect.any(Number), easing: 'ease-in' }),
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stage.dataset.pose).toBe('crouch')
+    await vi.advanceTimersByTimeAsync(140)
+    await landing
+    expect(stage.dataset.pose).toBe('idle')
+    expect(cat.style.transform).toBe('translateX(120px)')
+    expect(catArt.style.transform).toBe('')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('cancels a paw landing before a replacement interaction takes ownership', async () => {
+    const { stage, scene, catArt } = setup()
+    let rejectAnimation!: (error: unknown) => void
+    const finished = new Promise<void>((_, reject) => { rejectAnimation = reject })
+    const animation = { finished, cancel: vi.fn(() => rejectAnimation(new Error('cancelled'))) }
+    Object.defineProperty(catArt, 'animate', { value: vi.fn(() => animation) })
+    const owner = new AbortController()
+    const landing = scene.landCat(8, owner.signal)
+    owner.abort()
+    scene.reset()
+    scene.pose('petting')
+    await expect(landing).rejects.toThrow('cancelled')
+    expect(stage.dataset.pose).toBe('petting')
+    expect(catArt.style.transform).toBe('')
+    expect(animation.cancel).toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
 
   it('places a dragged yarn ball within reach of the paws at either edge', () => {
     const stage = document.createElement('div')
@@ -32,7 +93,7 @@ describe('Home cat motion ownership', () => {
       return el
     }
     const yarn = track(13)
-    const scene = createCatMotion({ stage, cat: track(96), yarn, yarnArt: track(13), bowl: track(22) })
+    const scene = createCatMotion({ stage, cat: track(96), catArt: track(96), yarn, yarnArt: track(13), bowl: track(22) })
     const left = () => parseFloat(yarn.style.transform.slice('translateX('.length))
     scene.placeBall(250)
     expect(left()).toBeCloseTo(243.5)
@@ -82,7 +143,7 @@ describe('Home cat motion ownership', () => {
     }
     const yarn = track(13)
     const art = track(13)
-    const scene = createCatMotion({ stage, cat: track(96).el, yarn: yarn.el, yarnArt: art.el, bowl: track(22).el })
+    const scene = createCatMotion({ stage, cat: track(96).el, catArt: track(96).el, yarn: yarn.el, yarnArt: art.el, bowl: track(22).el })
     const signal = new AbortController().signal
     scene.placeBall(160)
     const from = scene.ball - 6.5
@@ -109,7 +170,7 @@ describe('Home cat motion ownership', () => {
     }
     const yarn = track(13, 13)
     const art = track(13, 13)
-    const scene = createCatMotion({ stage, cat: track(96, 48), yarn, yarnArt: art, bowl: track(22, 13) })
+    const scene = createCatMotion({ stage, cat: track(96, 48), catArt: track(96, 48), yarn, yarnArt: art, bowl: track(22, 13) })
     scene.placeBall(250, 100)
     expect(yarn.style.transform).toBe('translateX(243.5px)')
     expect(art.style.transform).toBe('translateY(-35px)')

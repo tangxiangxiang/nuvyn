@@ -21,6 +21,7 @@ import type { CatInteraction } from './homeCatBehavior'
 
 const stage = ref<HTMLElement | null>(null)
 const cat = ref<HTMLElement | null>(null)
+const catArt = ref<HTMLElement | null>(null)
 const restReady = ref(false)
 const walkReady = ref(false)
 const runReady = ref(false)
@@ -38,6 +39,7 @@ const controls = ref<HTMLElement | null>(null)
 const actionButtons = ref<HTMLElement | null>(null)
 const expanded = ref(false)
 const ballDragging = ref(false)
+const catDragging = ref(false)
 const ballHoldMs = 350
 const ballMoveTolerance = 8
 
@@ -67,6 +69,7 @@ function onPopoverOutside(event: MouseEvent) {
 }
 
 onKeyStroke('Escape', () => {
+  cancelCat()
   cancelBall()
   if (!expanded.value) return
   closeControls(controls.value?.contains(document.activeElement) || actionButtons.value?.contains(document.activeElement))
@@ -79,6 +82,7 @@ let reduced: MediaQueryList | undefined
 let visible = false
 let scene: CatMotion | undefined
 let feedHold: { pointerId: number; controller: AbortController } | undefined
+let catGesture: { pointerId: number; element: HTMLElement; x: number; y: number; origin: number; lift: number; timer: number } | undefined
 let ballGesture: { pointerId: number; element: HTMLElement; x: number; y: number; center: number; lift: number; timer: number } | undefined
 
 function releaseFeed() {
@@ -191,7 +195,94 @@ function nudgeBallHeight(direction: -1 | 1) {
   settleBall()
 }
 
+function clearCatGesture() {
+  const gesture = catGesture
+  catGesture = undefined
+  catDragging.value = false
+  if (!gesture) return
+  window.clearTimeout(gesture.timer)
+  if (gesture.element.hasPointerCapture(gesture.pointerId)) gesture.element.releasePointerCapture(gesture.pointerId)
+}
+
+function settleCat(action: CatInteraction | null = null) {
+  const height = scene?.catLift ?? 0
+  const drop = suspend()
+  if (active() && scene) {
+    if (action || (height > .5 && !reduced?.matches && scene.width >= 96)) start(scene, action, drop, height)
+    else syncActivity()
+  }
+}
+
+function cancelCat() {
+  if (catGesture) settleCat()
+}
+
+function pressCat(event: PointerEvent) {
+  if (!event.isPrimary || event.button !== 0 || !active() || !scene || catGesture || !(event.currentTarget instanceof HTMLElement)) return
+  const element = event.currentTarget
+  const previousLift = scene.catLift
+  suspend()
+  element.setPointerCapture(event.pointerId)
+  // A re-grab during landing holds the current altitude without snapping.
+  if (previousLift > .5) {
+    scene.pose('held')
+    scene.setCatLift(previousLift)
+  }
+  const gesture = { pointerId: event.pointerId, element, x: event.clientX, y: event.clientY, origin: scene.x, lift: previousLift, timer: 0 }
+  catGesture = gesture
+  gesture.timer = window.setTimeout(() => {
+    if (catGesture !== gesture || !active() || !scene) return
+    catDragging.value = true
+    scene.pose('held')
+    gesture.lift = scene.setCatLift(Math.max(7, previousLift))
+  }, ballHoldMs)
+}
+
+function moveCat(event: PointerEvent) {
+  const gesture = catGesture
+  if (!gesture || gesture.pointerId !== event.pointerId || !scene) return
+  const dx = event.clientX - gesture.x
+  const dy = event.clientY - gesture.y
+  if (catDragging.value) scene.placeCat(gesture.origin + dx, Math.max(3, gesture.lift - dy))
+  else if (Math.hypot(dx, dy) > ballMoveTolerance) cancelCat()
+}
+
+function endCat(event: PointerEvent) {
+  const gesture = catGesture
+  if (!gesture || gesture.pointerId !== event.pointerId) return
+  const dragged = catDragging.value
+  const tap = !dragged && Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) <= ballMoveTolerance
+  if (dragged) moveCat(event)
+  clearCatGesture()
+  settleCat(tap ? 'pet' : null)
+}
+
+function cancelCatPointer(event: PointerEvent) {
+  if (catGesture?.pointerId === event.pointerId) cancelCat()
+}
+
+function clickCat(event: MouseEvent) {
+  // Pointer release chooses pet or drag; keyboard activation still pets.
+  if (event.detail === 0) runInteraction('pet')
+}
+
+function nudgeCat(direction: -1 | 1) {
+  if (!scene || !active()) return
+  suspend()
+  scene.placeCat(scene.x + direction * 24, 0)
+  syncActivity()
+}
+
+function liftCatWithKeyboard() {
+  if (!scene || !active()) return
+  suspend()
+  scene.pose('held')
+  scene.setCatLift(7)
+  settleCat()
+}
+
 function cancelPointerInteractions() {
+  cancelCat()
   cancelFeed()
   cancelBall()
 }
@@ -207,6 +298,7 @@ function suspend() {
   interaction.value = null
   releaseFeed()
   clearBallGesture()
+  clearCatGesture()
   return scene?.reset() ?? 0
 }
 
@@ -216,10 +308,10 @@ function active() {
 
 function syncActivity() {
   if (!active()) suspend()
-  else if (!life && !ballGesture && !reduced?.matches && scene && scene.width >= 96) start(scene, null)
+  else if (!life && !ballGesture && !catGesture && !reduced?.matches && scene && scene.width >= 96) start(scene, null)
 }
 
-function start(motion: CatMotion, action: CatInteraction | null, drop = 0) {
+function start(motion: CatMotion, action: CatInteraction | null, drop = 0, catDrop = 0) {
   const owner = new AbortController()
   life = owner
   interaction.value = action
@@ -228,7 +320,9 @@ function start(motion: CatMotion, action: CatInteraction | null, drop = 0) {
   const landing = !stationary && drop < -.5 ? motion.drop(drop, owner.signal) : undefined
   // A new ball interaction must wait for the old toss to land. Petting and
   // feeding can respond immediately because they do not animate the ball.
-  const task = landing && action === 'tease' ? landing.then(perform) : perform()
+  const catLanding = !stationary && catDrop > .5 ? motion.landCat(catDrop, owner.signal) : undefined
+  const before = [catLanding, action === 'tease' ? landing : undefined].filter(Boolean)
+  const task = before.length ? Promise.all(before).then(perform) : perform()
   void Promise.all([task, landing]).catch(error => {
     if (!owner.signal.aborted) console.warn('Home cat animation interrupted', error)
   }).finally(() => {
@@ -257,9 +351,9 @@ function onMotionPreferenceChange() {
 }
 
 onMounted(() => {
-  if (!stage.value || !cat.value || !yarn.value || !yarnArt.value || !bowl.value) return
+  if (!stage.value || !cat.value || !catArt.value || !yarn.value || !yarnArt.value || !bowl.value) return
   const element = stage.value
-  scene = createCatMotion({ stage: element, cat: cat.value, yarn: yarn.value, yarnArt: yarnArt.value, bowl: bowl.value })
+  scene = createCatMotion({ stage: element, cat: cat.value, catArt: catArt.value, yarn: yarn.value, yarnArt: yarnArt.value, bowl: bowl.value })
   reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
   resize = new ResizeObserver(() => {
     if (!scene || scene.width === element.clientWidth) return
@@ -296,33 +390,39 @@ onBeforeUnmount(() => {
       data-pose="static" data-facing="right">
       <div ref="cat" class="cat-track">
         <div class="cat-ground" :class="{ 'is-reaction-ready': reactionReady }" aria-hidden="true" />
-        <div class="cat-drawing" :class="{ 'rest-ready': restReady, 'walk-ready': walkReady, 'run-ready': runReady, 'sprint-ready': sprintReady, 'turn-ready': turnReady, 'reaction-ready': reactionReady }" aria-hidden="true">
-          <div class="cat-sprite"><i class="cat-eyes" /></div>
-          <div class="cat-detail" />
-          <div class="cat-rest">
-            <img :src="restUrl" alt="" draggable="false" @load="restReady = true" />
+        <div ref="catArt" class="cat-lift">
+          <div class="cat-drawing" :class="{ 'rest-ready': restReady, 'walk-ready': walkReady, 'run-ready': runReady, 'sprint-ready': sprintReady, 'turn-ready': turnReady, 'reaction-ready': reactionReady }" aria-hidden="true">
+            <div class="cat-sprite"><i class="cat-eyes" /></div>
+            <div class="cat-detail" />
+            <div class="cat-rest">
+              <img :src="restUrl" alt="" draggable="false" @load="restReady = true" />
+            </div>
+            <div class="cat-walk">
+              <img :src="walkUrl" alt="" draggable="false" @load="walkReady = true" />
+            </div>
+            <div class="cat-run">
+              <img :src="runUrl" alt="" draggable="false" @load="runReady = true" />
+            </div>
+            <div class="cat-sprint">
+              <img :src="sprintUrl" alt="" draggable="false" @load="sprintReady = true" />
+            </div>
+            <div class="cat-turn-frames">
+              <img :src="turnUrl" alt="" draggable="false" @load="turnReady = true" />
+            </div>
+            <div class="cat-reaction">
+              <img :src="reactionUrl" alt="" draggable="false" @load="reactionReady = true" />
+            </div>
+            <div class="cat-feed">
+              <img :src="feedUrl" alt="" draggable="false" @load="feedReady = true" />
+            </div>
+            <img class="cat-effect cat-surprise" :src="reactionSurpriseUrl" alt="" draggable="false" />
           </div>
-          <div class="cat-walk">
-            <img :src="walkUrl" alt="" draggable="false" @load="walkReady = true" />
-          </div>
-          <div class="cat-run">
-            <img :src="runUrl" alt="" draggable="false" @load="runReady = true" />
-          </div>
-          <div class="cat-sprint">
-            <img :src="sprintUrl" alt="" draggable="false" @load="sprintReady = true" />
-          </div>
-          <div class="cat-turn-frames">
-            <img :src="turnUrl" alt="" draggable="false" @load="turnReady = true" />
-          </div>
-          <div class="cat-reaction">
-            <img :src="reactionUrl" alt="" draggable="false" @load="reactionReady = true" />
-          </div>
-          <div class="cat-feed">
-            <img :src="feedUrl" alt="" draggable="false" @load="feedReady = true" />
-          </div>
-          <img class="cat-effect cat-surprise" :src="reactionSurpriseUrl" alt="" draggable="false" />
+          <button type="button" class="cat-hit" :class="{ 'is-dragging': catDragging }" :aria-label="t('home.cat_pet_direct')"
+            :aria-description="t('home.cat_drag_hint')" :title="t('home.cat_drag_hint')"
+            @pointerdown="pressCat" @pointermove="moveCat" @pointerup="endCat" @pointercancel="cancelCatPointer"
+            @lostpointercapture="cancelCatPointer" @click="clickCat" @contextmenu.prevent
+            @keydown.left.prevent="nudgeCat(-1)" @keydown.right.prevent="nudgeCat(1)" @keydown.up.prevent="liftCatWithKeyboard" />
         </div>
-        <button type="button" class="cat-hit" :aria-label="t('home.cat_pet_direct')" @click="runInteraction('pet')" />
       </div>
       <div ref="yarn" class="cat-ball-track">
         <div class="cat-ball-ground" aria-hidden="true" />
@@ -388,8 +488,13 @@ onBeforeUnmount(() => {
 .home-cat { position: relative; flex: 1 1 0; min-width: 0; height: 48px; pointer-events: none; }
 .cat-track, .cat-ball-track { position: absolute; inset: auto auto 0 0; }
 .cat-track { width: min(96px, 100%); height: 48px; }
+.cat-lift { position: absolute; inset: 0; pointer-events: none; }
 .cat-hit, .cat-ball-hit { position: absolute; border: 0; background: transparent; padding: 0; pointer-events: auto; border-radius: 4px; }
-.cat-hit { inset: 3px 16% 0; cursor: pointer; }
+.cat-hit { inset: 3px 16% 0; cursor: grab; touch-action: none; user-select: none; }
+.cat-hit.is-dragging { cursor: grabbing; }
+.home-cat[data-pose='held'] .cat-track { z-index: 2; }
+.home-cat[data-pose='held'] .cat-hit { top: 12px; }
+.home-cat[data-pose='held'] .cat-ground { width: 32%; opacity: .12; }
 .cat-ball-hit { inset: -4px; cursor: grab; touch-action: none; user-select: none; }
 .cat-ball-hit.is-dragging { cursor: grabbing; }
 .cat-hit:focus-visible, .cat-ball-hit:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }

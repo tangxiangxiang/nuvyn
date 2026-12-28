@@ -4,6 +4,7 @@
 Usage:
   python scripts/home-cat-rest-sprites.py [ASSET_DIR]
   python scripts/home-cat-rest-sprites.py [ASSET_DIR] --source REST_SHEET.png
+  python scripts/home-cat-rest-sprites.py [ASSET_DIR] --held-source HELD.png
 
 The optional source packs two new key poses. All other atlas cells stay intact.
 Pillow, NumPy and SciPy are offline tools only.
@@ -18,6 +19,7 @@ from PIL import Image
 from scipy.ndimage import find_objects, label, map_coordinates
 
 WIDTH, HEIGHT, COUNT = 192, 96, 48
+HELD_SHA = '894e7dc0ba200d3548c44c04ce7055a1a409eb158aaa139798ad129e1cb3b09a'
 SOURCE_SHA = '4832f3d23d1f377af2bf8a981077a8dd12c91bac5bee89615db6c4ca1f6475be'
 
 
@@ -46,6 +48,29 @@ def pack_poses(output, source):
         row, col = divmod(slot, 4)
         atlas.paste(frame, (col * WIDTH, row * HEIGHT))
         manifest[name] = {'column': col, 'row': row, 'yarn': None}
+    atlas.save(atlas_path, lossless=True, method=6)
+    manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+
+
+def pack_held(output, source):
+    if hashlib.sha256(source.read_bytes()).hexdigest() != HELD_SHA:
+        raise ValueError('Expected the original held kitten artwork')
+    atlas_path = output / 'poses.webp'
+    manifest_path = output / 'frames.json'
+    manifest = json.loads(manifest_path.read_text())
+    atlas = Image.open(atlas_path).convert('RGBA')
+    tile = Image.open(source).convert('RGBA')
+    tile.putalpha(tile.getchannel('A').point(lambda alpha: alpha if alpha >= 24 else 0))
+    tile = tile.crop(tile.getbbox())
+    # Keep the original eye separation and head size. The 72px silhouette
+    # leaves 12 CSS pixels above the ears for lifting within the 48px lane.
+    tile = tile.resize((round(tile.width * .158), round(tile.height * .158)), Image.Resampling.LANCZOS)
+    if tile.height > 72 or tile.width > WIDTH - 17:
+        raise ValueError('Held pose does not fit the reserved lift margin')
+    frame = Image.new('RGBA', (WIDTH, HEIGHT))
+    frame.paste(tile, (17, HEIGHT - tile.height))
+    atlas.paste(frame, (3 * WIDTH, 4 * HEIGHT))
+    manifest['held'] = {'column': 3, 'row': 4, 'yarn': None}
     atlas.save(atlas_path, lossless=True, method=6)
     manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
 
@@ -135,7 +160,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path, nargs='?', default=Path('src/features/home/cat-assets'))
     parser.add_argument('--source', type=Path)
+    parser.add_argument('--held-source', type=Path)
     args = parser.parse_args()
     if args.source:
         pack_poses(args.output, args.source)
-    build(args.output)
+    if args.held_source:
+        pack_held(args.output, args.held_source)
+    if args.source or not args.held_source:
+        build(args.output)

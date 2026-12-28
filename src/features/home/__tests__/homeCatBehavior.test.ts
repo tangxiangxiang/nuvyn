@@ -24,7 +24,7 @@ describe('Home cat behavior', () => {
   it('maps every pose and both recovery frames to distinct occupied atlas slots', () => {
     const yarnPoses: YarnPose[] = ['sleep', 'yarn-chase', 'yarn-tap', 'yarn-roll', 'yarn-tangled', 'yarn-carry']
     const poses: CatPose[] = ['static', 'idle', 'walk', 'run', 'sprint', 'turn', 'crouch', 'stretch',
-      'begging', 'eating', 'petting', 'satisfied', 'teasing', 'pounce', 'sit', 'nap', ...yarnPoses, ...dailyPoses]
+      'begging', 'eating', 'petting', 'satisfied', 'teasing', 'pounce', 'sit', 'nap', 'held', ...yarnPoses, ...dailyPoses]
     const used = new Set()
     for (const pose of poses) {
       const { frame, step } = spriteFor(pose)
@@ -32,7 +32,7 @@ describe('Home cat behavior', () => {
       expect(frame.yarn !== null).toBe(yarnPoses.some(name => name === pose))
     }
     expect(used).toEqual(new Set(Object.values(frames)))
-    expect(new Set(Object.values(frames).map(f => f.row * 4 + f.column)).size).toBe(19)
+    expect(new Set(Object.values(frames).map(f => f.row * 4 + f.column)).size).toBe(20)
     for (const pose of yarnPoses) {
       const { x, y } = yarnAnchor(pose)
       for (const direction of [1, -1]) {

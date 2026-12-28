@@ -111,5 +111,10 @@
     "column": 2,
     "row": 4,
     "yarn": null
+  },
+  "held": {
+    "column": 3,
+    "row": 4,
+    "yarn": null
   }
 }
