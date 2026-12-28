@@ -104,6 +104,12 @@ Click the independent yarn ball to start yarn play. Holding the ball for 350 ms 
 inside the lane, bounded so the cat can still reach it. Release leaves the ball
 in place; Escape, pointer cancellation, resize and unmount release the gesture.
 Keyboard users can activate both controls and move the ball with arrow keys.
+The independent yarn has a small ground shadow that stays on the floor when
+lifted. Releases settle using the height at the baked contact anchor, with a
+short fall and a small rebound only for raised poses. Rotation follows actual
+clamped roll distance. A replacement ball action waits for an interrupted toss
+to land; petting and feeding remain immediate. All motion uses the existing
+abortable animation ownership.
 
 Rebuild the WebP assets with `python scripts/home-cat-sprites.py SOURCE.png OUTPUT_DIR` using
 the exact original above and Pillow, NumPy and SciPy. A clipboard copy or

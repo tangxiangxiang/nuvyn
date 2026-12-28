@@ -1102,9 +1102,13 @@ for (const [kind, seed] of [['chase', .45], ['roll', .7], ['carry', .96]] as con
     }, seed)
 
     const first = kind === 'chase' ? 'yarn-tap' : `yarn-${kind}`
-    await page.waitForFunction(name => document.querySelector('.home-cat')?.getAttribute('data-pose') === name,
-      first, { timeout: 9500 })
-    await expect(stage.locator('.cat-ball')).toBeHidden()
+    const contact = await page.waitForFunction(name => {
+      const el = document.querySelector('.home-cat')
+      if (el?.getAttribute('data-pose') !== name) return false
+      return { embedded: el.getAttribute('data-embedded-yarn'), visibility: getComputedStyle(el.querySelector('.cat-ball')!).visibility }
+    }, first, { timeout: 9500, polling: 'raf' })
+    expect(await contact.jsonValue()).toEqual({ embedded: 'true', visibility: 'hidden' })
+    await contact.dispose()
     if (kind === 'chase') {
       const together = await page.waitForFunction(() => {
         const el = document.querySelector('.home-cat[data-pose="run"]')
@@ -1126,10 +1130,16 @@ for (const [kind, seed] of [['chase', .45], ['roll', .7], ['carry', .96]] as con
       const expected = el.getAttribute('data-facing') === 'right' ? actor.left + x! : actor.right - x!
       document.querySelector<HTMLButtonElement>('#home-cat-actions button')!.click()
       const ball = el.querySelector('.cat-ball')!.getBoundingClientRect()
+      const floor = el.querySelector('.cat-ball-ground')!.getBoundingClientRect()
+      const track = el.querySelector('.cat-ball-track')!.getBoundingClientRect()
+      const landing = el.querySelector('.cat-ball-lift')!.getAnimations()[0]?.effect as KeyframeEffect | undefined
       return {
         dx: Math.abs(ball.left + ball.width / 2 - expected),
         dy: Math.abs(ball.top + ball.height / 2 - actor.top - y!),
         actorShift: el.querySelector('.cat-track')!.getBoundingClientRect().left - actor.left,
+        shadowAtFloor: Math.abs(floor.bottom - track.bottom) < .5,
+        landing: landing ? { duration: Number(landing.getTiming().duration), offsets: landing.getKeyframes().map(f => f.offset),
+          heights: landing.getKeyframes().map(f => new DOMMatrixReadOnly(String(f.transform)).m42) } : null,
       }
     }, kind)
     const result = await captured.jsonValue()
@@ -1137,6 +1147,18 @@ for (const [kind, seed] of [['chase', .45], ['roll', .7], ['carry', .96]] as con
     expect(result.dx).toBeLessThan(1)
     expect(result.dy).toBeLessThan(1)
     expect(result.actorShift).toBeCloseTo(0, 1)
+    expect(result.shadowAtFloor).toBe(true)
+    if (kind !== 'chase') {
+      const landing = result.landing!
+      expect(landing).not.toBeNull()
+      expect(landing.duration).toBeLessThan(310)
+      expect(landing.offsets).toHaveLength(4)
+      expect(landing.heights[0]).toBeLessThan(-3)
+      expect(landing.heights[1]).toBe(0)
+      expect(landing.heights[2]).toBeGreaterThan(landing.heights[0]!)
+      expect(landing.heights[2]).toBeLessThan(0)
+      expect(landing.heights[3]).toBe(0)
+    }
     await expect(stage.locator('.cat-ball')).toBeVisible()
     await expect(stage).toHaveAttribute('data-pose', 'petting')
     await expect(stage).toHaveAttribute('data-pose', 'idle')
@@ -1151,9 +1173,15 @@ test('Sprite yarn poses use the embedded ball without painting a second copy', a
   const scene = page.locator('.home-cat')
   const yarn = scene.locator('.cat-ball-track')
   await expect(yarn).toBeVisible()
-  await expect(scene).toHaveAttribute('data-pose', 'yarn-tangled', { timeout: 12_000 })
-  await expect(scene).toHaveAttribute('data-embedded-yarn', 'true')
-  await expect(yarn).toBeHidden()
+  // Capture visibility while the embedded pose is on screen, not several
+  // locator round trips later when the ball may legitimately be released.
+  const contact = await page.waitForFunction(() => {
+    const el = document.querySelector('.home-cat[data-pose="yarn-tangled"]')
+    if (!el) return false
+    return { embedded: el.getAttribute('data-embedded-yarn'), visibility: getComputedStyle(el.querySelector('.cat-ball-track')!).visibility }
+  }, undefined, { timeout: 12_000, polling: 'raf' })
+  expect(await contact.jsonValue()).toEqual({ embedded: 'true', visibility: 'hidden' })
+  await contact.dispose()
   await expect(scene).toHaveAttribute('data-pose', 'idle')
   await expect(yarn).toBeVisible()
   await expect(scene).not.toHaveAttribute('data-embedded-yarn', 'true')

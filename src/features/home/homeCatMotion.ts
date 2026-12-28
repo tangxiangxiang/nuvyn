@@ -39,6 +39,26 @@ const translate = (x: number) => `translateX(${x}px)`
 const ground = 48
 const yarnRadius = 6.5
 
+/** A released ball falls, makes a small rebound, and settles. Scale the
+ * duration with its actual height so a paw-level release never hangs in air. */
+export function planYarnDrop(dy: number) {
+  const height = Math.max(0, -dy)
+  const fallTime = (h: number) => Math.sqrt(2 * h / 1800) * 1000
+  const fall = Math.max(60, fallTime(height))
+  const rebound = height >= 3 ? height * .14 : 0
+  const bounce = fallTime(rebound)
+  const duration = fall + 2 * bounce
+  const frames: Keyframe[] = [
+    { transform: `translateY(${-height}px)`, offset: 0, easing: 'ease-in' },
+    { transform: 'translateY(0px)', offset: fall / duration, easing: 'ease-out' },
+  ]
+  if (rebound) frames.push(
+    { transform: `translateY(${-rebound}px)`, offset: (fall + bounce) / duration, easing: 'ease-in' },
+    { transform: 'translateY(0px)', offset: 1 },
+  )
+  return { frames, duration }
+}
+
 /** All native motion is owned by the same signal as its choreography.
  * Snapshot the in-flight position synchronously, before the next owner starts. */
 async function animate(element: HTMLElement, frames: Keyframe[], duration: number, signal: AbortSignal,
@@ -143,10 +163,15 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
     signal.throwIfAborted()
   }
 
-  function liftYarn(heights: number[], duration: number, signal: AbortSignal, easing: string) {
+  function animateYarnHeight(frames: Keyframe[], duration: number, signal: AbortSignal, easing: string) {
     yarnArt.style.rotate = ''
-    return animate(yarnArt, heights.map(y => ({ transform: `translateY(${y}px)` })), duration, signal, easing,
+    return animate(yarnArt, frames, duration, signal, easing,
       () => { altitude = offset(yarnArt, 'm42') })
+  }
+
+  function dropYarn(dy: number, signal: AbortSignal) {
+    const { frames, duration } = planYarnDrop(dy)
+    return animateYarnHeight(frames, duration, signal, 'linear')
   }
 
   // Baked poses rotate/breathe around this exact pivot. The actor's track may
@@ -161,11 +186,17 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
   }
 
   async function roll(distance: number, duration: number, signal: AbortSignal) {
+    signal.throwIfAborted()
+    const from = offset(yarn)
+    const target = clampCatPosition(from + distance, limit(yarn))
+    // Use actual travel after clamping, not the requested distance: the ball
+    // must not keep spinning in place after it reaches the edge of the lane.
+    if (Math.abs(target - from) <= .25) { place(yarn, target); return }
     const easing = 'cubic-bezier(.18,.54,.45,1)'
     const turn = parseFloat(yarnArt.style.rotate) || 0
-    const end = turn + distance / yarnRadius * 180 / Math.PI
+    const end = turn + (target - from) / yarnRadius * 180 / Math.PI
     await Promise.all([
-      move(yarn, offset(yarn) + distance, duration, signal, easing),
+      move(yarn, target, duration, signal, easing),
       animate(yarnArt, [{ rotate: turn + 'deg' }, { rotate: end + 'deg' }], duration, signal, easing,
         () => { yarnArt.style.rotate = getComputedStyle(yarnArt).rotate }),
     ])
@@ -206,8 +237,10 @@ export function createCatMotion({ stage, cat, yarn, yarnArt, bowl }: CatElements
     carry: (distance: number, signal: AbortSignal) =>
       move(cat, offset(cat) + distance, strideTiming(distance, false).duration, signal, 'cubic-bezier(.2,.15,.8,.88)'),
     moveCat: (target: number, ms: number, signal: AbortSignal) => move(cat, target, ms, signal),
-    lift: (y: number, signal: AbortSignal) => liftYarn([0, y - (ground - yarnRadius)], 260, signal, 'ease-out'),
-    drop: (dy: number, signal: AbortSignal) => liftYarn([dy, dy * .75, 0, dy * .14, 0], 310, signal, 'linear'),
+    lift: (y: number, signal: AbortSignal) => animateYarnHeight([
+      { transform: 'translateY(0px)' }, { transform: `translateY(${y - (ground - yarnRadius)}px)` },
+    ], 260, signal, 'ease-out'),
+    drop: dropYarn,
   }
 }
 

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { interact, live } from '../homeCatActions'
-import { createCatMotion, turnDuration } from '../homeCatMotion'
+import { createCatMotion, planYarnDrop, turnDuration } from '../homeCatMotion'
 
 function setup() {
   const stage = document.createElement('div')
@@ -18,7 +18,7 @@ function setup() {
 
 describe('Home cat motion ownership', () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }) })
-  afterEach(() => { vi.useRealTimers() })
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
   it('places a dragged yarn ball within reach of the paws at either edge', () => {
     const stage = document.createElement('div')
@@ -39,6 +39,61 @@ describe('Home cat motion ownership', () => {
     scene.placeBall(1000)
     expect(left()).toBeCloseTo(500 - (96 - 66.31) - 6.5)
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('lands a low paw release quickly and gives a higher toss one small rebound', () => {
+    const paw = planYarnDrop(-1.1)
+    const carry = planYarnDrop(-10.15)
+    const toss = planYarnDrop(-23.34)
+    expect(paw.duration).toBe(60)
+    expect(paw.frames).toHaveLength(2)
+    expect(carry.duration).toBeGreaterThan(paw.duration)
+    expect(toss.duration).toBeGreaterThan(carry.duration)
+    expect(toss.duration).toBeLessThan(310)
+    for (const [height, landing] of [[10.15, carry], [23.34, toss]] as const) {
+      expect(landing.frames[0]).toMatchObject({ transform: `translateY(-${height}px)`, offset: 0 })
+      expect(landing.frames[1]?.transform).toBe('translateY(0px)')
+      expect(landing.frames[1]?.offset).toBeGreaterThan(0)
+      expect(landing.frames[1]?.offset).toBeLessThan(landing.frames[2]?.offset as number)
+      expect(landing.frames[2]?.transform).toBe(`translateY(${-height * .14}px)`)
+      expect(landing.frames[3]).toMatchObject({ transform: 'translateY(0px)', offset: 1 })
+    }
+  })
+
+  it('rotates only for the actual rolling distance and stops spinning at the lane boundary', async () => {
+    // Simulate settled native transforms; jsdom does not implement WAAPI or
+    // recompute transforms reliably on disconnected animation fixtures.
+    vi.spyOn(window, 'getComputedStyle').mockImplementation(el => (el as HTMLElement).style)
+    vi.stubGlobal('DOMMatrixReadOnly', class {
+      m41: number
+      constructor(transform: string) { this.m41 = parseFloat(transform.slice('translateX('.length)) }
+    })
+    const stage = document.createElement('div')
+    Object.defineProperty(stage, 'clientWidth', { value: 200 })
+    const track = (width: number) => {
+      const el = document.createElement('div')
+      el.style.transform = 'none'
+      Object.defineProperty(el, 'offsetWidth', { value: width })
+      const animate = vi.fn(() => ({ finished: Promise.resolve(), cancel: vi.fn() }))
+      Object.defineProperty(el, 'animate', { value: animate })
+      return { el, animate }
+    }
+    const yarn = track(13)
+    const art = track(13)
+    const scene = createCatMotion({ stage, cat: track(96).el, yarn: yarn.el, yarnArt: art.el, bowl: track(22).el })
+    const signal = new AbortController().signal
+    scene.placeBall(160)
+    const from = scene.ball - 6.5
+    await scene.roll(100, 400, signal)
+    expect(scene.ball).toBe(193.5)
+    expect(parseFloat(art.el.style.rotate)).toBeCloseTo((187 - from) / 6.5 * 180 / Math.PI)
+    await scene.roll(100, 400, signal)
+    expect(art.animate).toHaveBeenCalledTimes(1)
+    expect(yarn.animate).toHaveBeenCalledTimes(1)
+    const previous = parseFloat(art.el.style.rotate)
+    await scene.roll(-500, 400, signal)
+    expect(scene.ball).toBe(6.5)
+    expect(parseFloat(art.el.style.rotate)).toBeCloseTo((previous - 187 / 6.5 * 180 / Math.PI) % 360)
   })
 
   it('shows the bowl only while feeding and clears it on reset', async () => {

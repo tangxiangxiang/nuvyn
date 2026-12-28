@@ -49,6 +49,10 @@ async function playYarn(scene: CatMotion, kind: YarnAction, signal: AbortSignal)
   signal.throwIfAborted()
   const dy = scene.revealYarn()
   scene.pose('crouch')
+  // Release at the exact baked ball anchor, then settle onto the floor
+  // before rolling or starting another move. Even a low paw release is brief.
+  if (dy < -.5) await scene.drop(dy, signal)
+  signal.throwIfAborted()
   const chase = kind === 'chase' && planChase(scene.x, scene.limit, scene.direction, scene.ball)
   if (chase) {
     const lead = 145
@@ -73,8 +77,6 @@ async function playYarn(scene: CatMotion, kind: YarnAction, signal: AbortSignal)
     scene.pose('crouch')
   } else if ((kind === 'tap' || kind === 'chase') && available >= 8) {
     await scene.roll(distance, 660, signal)
-  } else if (Math.abs(dy) > 3) {
-    await scene.drop(dy, signal)
   }
 }
 

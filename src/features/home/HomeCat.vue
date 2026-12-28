@@ -209,8 +209,11 @@ function start(motion: CatMotion, action: CatInteraction | null, drop = 0) {
   life = owner
   interaction.value = action
   const stationary = reduced?.matches === true || motion.limit < 20
-  const task = action ? interact(motion, action, stationary, owner.signal, feedHold?.controller.signal) : live(motion, owner.signal)
-  const landing = !stationary && drop < -3 && motion.drop(drop, owner.signal)
+  const perform = () => action ? interact(motion, action, stationary, owner.signal, feedHold?.controller.signal) : live(motion, owner.signal)
+  const landing = !stationary && drop < -.5 ? motion.drop(drop, owner.signal) : undefined
+  // A new ball interaction must wait for the old toss to land. Petting and
+  // feeding can respond immediately because they do not animate the ball.
+  const task = landing && action === 'tease' ? landing.then(perform) : perform()
   void Promise.all([task, landing]).catch(error => {
     if (!owner.signal.aborted) console.warn('Home cat animation interrupted', error)
   }).finally(() => {
@@ -307,6 +310,7 @@ onBeforeUnmount(() => {
         <button type="button" class="cat-hit" :aria-label="t('home.cat_pet_direct')" @click="runInteraction('pet')" />
       </div>
       <div ref="yarn" class="cat-ball-track">
+        <div class="cat-ball-ground" aria-hidden="true" />
         <div ref="yarnArt" class="cat-ball-lift" aria-hidden="true">
           <img class="cat-ball" :src="yarnUrl" width="13" height="13" alt="" draggable="false" />
         </div>
@@ -456,6 +460,10 @@ onBeforeUnmount(() => {
 .home-cat[data-pose='static'] .cat-sprite,
 .home-cat:not([data-pose='static']) .cat-drawing { filter: var(--cat-outline, none); }
 .cat-ball-track { width: min(13px, 100%); }
+/* The shadow belongs to the floor track, not to the lifted ball. */
+.cat-ball-ground { position: absolute; left: 15%; right: 15%; bottom: 0; height: 1.6px; border-radius: 50%; background: #292623; opacity: .16; pointer-events: none; }
+:global([data-theme='dark'] .cat-ball-ground) { background: #080808; opacity: .55; }
+.cat-ball-lift { position: relative; }
 .cat-ball { display: block; width: 100%; height: auto; }
 .cat-bowl-track { position: absolute; bottom: 0; left: 0; width: min(22px, 25%); visibility: hidden; }
 .cat-bowl-track img { display: block; width: 100%; height: auto; }
