@@ -1,4 +1,4 @@
-import type { LedgerExchangeBaselineReference } from './ledgerExchange.js'
+import type { LedgerExchangeBaselineReference, LedgerExchangeChangeSet } from './ledgerExchange.js'
 
 export type LedgerImportRecordKind = 'account' | 'category' | 'transaction'
 export type LedgerImportChangeSource = 'direct' | 'mapping' | 'derived'
@@ -76,3 +76,31 @@ export interface LedgerImportPlan {
   readonly affectedBudgetCycles: readonly string[]
   readonly warnings: readonly string[]
 }
+
+/** The user retains the complete authenticated instance backup independently.
+ * This short-lived signed proof is not an instance restore credential. */
+export interface LedgerImportBackupProof {
+  readonly backupId: string
+  readonly expiresAt: number
+  readonly proof: string
+}
+export interface LedgerImportApplyRequest {
+  readonly changeSet: LedgerExchangeChangeSet
+  readonly confirmed: true
+  readonly confirmedChangeSetFingerprint: string
+  readonly confirmedPlanFingerprint: string
+  readonly asOf: string
+  readonly backup: LedgerImportBackupProof
+}
+export interface LedgerImportApplyResult {
+  readonly status: 'applied'
+  readonly idempotencyKey: string
+  readonly originalFingerprint: string
+  readonly resultFingerprint: string
+  readonly planFingerprint: string
+  readonly changed: Omit<LedgerImportPlan['overview'], 'canContinue' | 'blockers'>
+  readonly reconciliationPassed: true
+  readonly backupId: string
+  readonly committedAt: string
+}
+export const LEDGER_IMPORT_BACKUP_PATH = '/api/ledger/exchange-backup-verify'

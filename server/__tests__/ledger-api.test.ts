@@ -1269,7 +1269,7 @@ describe('Ledger query and projection API', () => {
       expect(db.prepare('SELECT * FROM ledger_transactions').all()).toEqual(before)
       expect(db.prepare('SELECT * FROM ledger_ai_changes ORDER BY revision').all()).toEqual(journal)
       expect((await json(await authenticated('/api/ledger/exchange-export'))).fingerprint).toBe(snapshot.fingerprint)
-      expect((await authenticated('/api/ledger/exchange-apply', { method: 'POST', body: proposal })).status).toBe(404)
+      expect((await authenticated('/api/ledger/exchange-apply', { method: 'POST', body: proposal })).status).toBe(400)
     } finally {
       db.prepare("DELETE FROM settings WHERE key='storage.pairing'").run()
     }

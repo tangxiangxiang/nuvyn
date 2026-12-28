@@ -25,6 +25,15 @@ import * as envelope from '../migration/envelope.js'
 import * as snapshot from '../migration/snapshot.js'
 import * as workspace from '../migration/onlineWorkspace.js'
 import { withVerifiedCandidate } from '../migration/package.js'
+import { createLedgerImportRoutes } from '../ledger/routes/import.js'
+import { createLedgerService } from '../ledger/service.js'
+import { parseAccountCreateRequest, parseCategoryCreateRequest, parseTransactionCreateRequest } from '../ledger/validation.js'
+import { checkDatabase } from '../migration/database.js'
+import * as inventory from '../migration/inventory.js'
+import { MigrationError } from '../migration/errors.js'
+import { createLedgerExchangeSnapshot } from '../ledger/exchange.js'
+import { createLedgerImportPlan } from '../ledger/importPlanner.js'
+import type { LedgerExchangeChangeSet } from '../../shared/ledgerExchange.js'
 import { createOnlineExportRoutes } from '../migration/routes.js'
 
 function deferred() {
@@ -288,6 +297,86 @@ describe('online migration API', () => {
       emptyDatabaseBytes = template.serialize()
     } finally { template.close() }
   })
+
+  it('verifies a separately saved encrypted instance backup then atomically applies and restores the original Ledger', async () => {
+    const f = await fixture()
+    f.app.route('/api/ledger', createLedgerImportRoutes({
+      db: () => f.db, vault: () => f.vault, data: () => f.data,
+      workspace: () => ({ directory: f.work, automatic: false }),
+    }))
+    const now = Date.now()
+    const service = createLedgerService(f.db, undefined, { now: () => now })
+    service.createSettings({ baseCurrency: 'CNY', timezone: 'Asia/Shanghai' }, 'apply-settings')
+    const account = JSON.parse(service.createAccount({ name: 'Original account', type: 'bank', nature: 'asset',
+      currency: 'CNY', openingDate: '2020-01-01', openingBalanceMinor: 100000, note: '' }, 'apply-account').responseBodyJson)
+    const loan = JSON.parse(service.createAccount(parseAccountCreateRequest({ name: 'Synthetic loan', type: 'loan', nature: 'liability',
+      currency: 'CNY', openingDate: '2020-01-01', openingBalanceMinor: 20000 }), 'apply-loan').responseBodyJson)
+    const salary = JSON.parse(service.createCategory(parseCategoryCreateRequest({ kind: 'income', name: 'Synthetic salary' }), 'apply-salary').responseBodyJson)
+    const expense = JSON.parse(service.createCategory(parseCategoryCreateRequest({ kind: 'expense', name: 'Synthetic expense' }), 'apply-expense').responseBodyJson)
+    const make = (key: string, fields: Record<string, unknown>) => JSON.parse(service.createTransaction(parseTransactionCreateRequest({ occurredAt: now - 1000, ...fields }), key).responseBodyJson)
+    const income = make('salary', { type: 'income', accountId: account.id, categoryId: salary.id, amountMinor: 8000, grossAmountMinor: 10000,
+      deductions: [{ id: 'tax', name: 'Tax', amountMinor: 2000 }] })
+    make('repayment', { type: 'transfer', transferKind: 'repayment', fromAccountId: account.id, toAccountId: loan.id, amountMinor: 5000, feeMinor: 123 })
+    const recycled = make('recycled', { type: 'expense', accountId: account.id, categoryId: expense.id, amountMinor: 100 })
+    service.deleteTransaction(recycled.id, { expectedVersion: recycled.version })
+    const project = randomUUID()
+    f.db.prepare('INSERT INTO projects(id,name,created_at,updated_at) VALUES (?,?,?,?)').run(project,'Synthetic linked project', now, now)
+    f.db.prepare("INSERT INTO project_references(project_id,kind,target_id,created_at) VALUES (?,'ledger',?,?)").run(project, income.id, now)
+    f.db.prepare("INSERT INTO ledger_budget_cycle_config(ledger_id,start_day) VALUES (1,20)").run()
+    f.db.prepare("INSERT INTO ledger_budget_amounts(cycle_start,kind,amount_minor) VALUES ('2026-12-20','default',300000)").run()
+    const baseline = createLedgerExchangeSnapshot(f.db, { now: () => now })
+    const changeSet: LedgerExchangeChangeSet = { format: 'nuvyn-ledger-changeset', version: 1,
+      baseline: { fingerprint: baseline.fingerprint, sourceLedgerId: baseline.state.sourceLedgerId },
+      changes: [{ kind: 'account', id: account.id, expectedVersion: account.version, name: 'Renamed account' }], categoryMappings: [] }
+    const plan = createLedgerImportPlan(f.db, changeSet, { now: () => now })
+    const exported = await f.api('POST')
+    expect(exported.status, exported.status === 200 ? '' : await exported.clone().text()).toBe(200)
+    const saved = Buffer.from(await exported.arrayBuffer())
+    const output = path.join(path.dirname(f.work), 'owner-saved.nuvyn')
+    await writeFile(output, saved, { mode: 0o600 })
+    const verify = (body: Buffer, overrides: Record<string, string> = {}) => f.app.request(origin + '/api/ledger/exchange-backup-verify', {
+      method: 'POST', body: new Uint8Array(body), headers: { Origin: origin, Cookie: f.cookie(f.write),
+        'Content-Type': 'application/octet-stream', 'Content-Length': String(body.length), 'x-nuvyn-backup-saved': 'true',
+        'x-nuvyn-owner-password': encodeURIComponent(ownerPassword), 'x-nuvyn-package-password': encodeURIComponent(packagePassword), ...overrides },
+    })
+    const apply = (body: unknown, key: string, cookie = f.cookie(f.write)) => {
+      const text = JSON.stringify(body)
+      return f.app.request(origin + '/api/ledger/exchange-apply', { method: 'POST', body: text,
+        headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(text)), 'Idempotency-Key': key } })
+    }
+    expect((await verify(saved, { Cookie: '' })).status).toBe(401)
+    expect((await verify(saved, { Origin: 'https://other.invalid' })).status).toBe(403)
+    expect((await verify(saved, { 'x-nuvyn-backup-saved': 'false' })).status).toBe(400)
+    const corrupted = Buffer.from(saved); corrupted[corrupted.length - 1]! ^= 1
+    expect((await verify(corrupted)).status).not.toBe(200)
+    const capacity = vi.spyOn(inventory, 'requireCapacity').mockRejectedValueOnce(new MigrationError('insufficient-space'))
+    try { expect((await verify(saved)).status).toBe(503) } finally { capacity.mockRestore() }
+    expect(createLedgerExchangeSnapshot(f.db).fingerprint).toBe(baseline.fingerprint)
+    const verified = await verify(saved)
+    expect(verified.status, await verified.clone().text()).toBe(200)
+    const proof = await verified.json()
+    const input = { changeSet, confirmed: true, confirmedChangeSetFingerprint: plan.changeSetFingerprint,
+      confirmedPlanFingerprint: plan.planFingerprint, asOf: plan.asOf, backup: proof }
+    expect((await apply(input, 'foreign-session', f.cookie(f.other))).status).toBe(409)
+    expect(createLedgerExchangeSnapshot(f.db).fingerprint).toBe(baseline.fingerprint)
+    const applied = await apply(input, 'actual-apply')
+    expect(applied.status, await applied.clone().text()).toBe(201)
+    const originalResponse = await applied.text()
+    const result = JSON.parse(originalResponse)
+    expect(result).toMatchObject({ status: 'applied', reconciliationPassed: true, backupId: proof.backupId, changed: { accounts: 1 } })
+    const replayed = await apply(input, 'actual-apply')
+    expect(replayed.status).toBe(201)
+    expect(await replayed.text()).toBe(originalResponse)
+    expect((await apply(input, 'new-key')).status).toBe(409)
+    expect(createLedgerExchangeSnapshot(f.db).fingerprint).toBe(result.resultFingerprint)
+    const stage = path.join(path.dirname(f.work), 'independent-restore')
+    await mkdir(stage, { mode: 0o700 })
+    const restored = await packages.stageRestorePackage(output, stage, Buffer.from(packagePassword), healthySignal, {})
+    const candidate = new Database(path.join(restored.directory, 'data', 'nuvyn.db'), { readonly: true })
+    try { expect(createLedgerExchangeSnapshot(candidate, { now: () => now })).toEqual(baseline); expect(checkDatabase(candidate)).toBe(92) }
+    finally { candidate.close() }
+    await expect(lstat(path.join(f.work, 'nuvyn-online-export-v1', 'active-job'))).rejects.toMatchObject({ code: 'ENOENT' })
+  }, 30_000)
 
   it('requires the current owner session, exact Origin, independent secret and re-authentication', async () => {
     const f = await fixture()

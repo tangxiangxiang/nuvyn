@@ -5,6 +5,7 @@ import { createBookkeepingRoutes } from './bookkeeping.js'
 import { createCategoryRoutes } from './categories.js'
 import { createSettingsRoutes } from './settings.js'
 import { createTransactionRoutes } from './transactions.js'
+import { createLedgerImportRoutes } from './import.js'
 import { createProjectionRoutes } from './projections.js'
 import {
   ledgerProjectionsForRequest,
@@ -28,6 +29,7 @@ export function createLedgerRoutes(
   routes.route('/transactions', createTransactionRoutes(getService, getProjections))
   routes.route('/budgets', createBudgetRoutes())
   routes.route('/bookkeeping', createBookkeepingRoutes())
+  routes.route('/', createLedgerImportRoutes())
   routes.route('/', createProjectionRoutes(getProjections))
   return routes
 }
