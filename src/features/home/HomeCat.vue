@@ -557,7 +557,7 @@ onBeforeUnmount(() => {
           </NButton>
         </template>
         <div id="home-cat-actions" ref="actionButtons" class="cat-actions" role="group" :aria-label="t('home.cat_toggle')">
-          <NButton v-for="(icon, action) in actions" :key="action"
+          <NButton v-for="(icon, action) in actions" :key="action" :class="{ 'cat-feed-action': action === 'feed' }"
             size="small" quaternary :bordered="false" native-focus-behavior
             :aria-label="t(`home.cat_${action}`)"
             :aria-pressed="action === 'tease' ? interaction === 'tease' : undefined"
@@ -580,6 +580,9 @@ onBeforeUnmount(() => {
 .cat-controls { display: flex; align-items: center; }
 .cat-actions { display: grid; gap: 2px; min-width: 112px; }
 .cat-actions button { justify-content: flex-start; }
+/* Feeding is a captured drag, like the cat and yarn. Let ordinary touch
+   scrolling remain available outside that gesture target. */
+.cat-actions .cat-feed-action { touch-action: none; }
 .cat-actions button[data-active='true'] { color: var(--text-h); }
 .cat-controls button:focus-visible, .cat-actions button:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .home-cat { position: relative; flex: 1 1 0; min-width: 0; height: 48px; pointer-events: none; }

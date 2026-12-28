@@ -1717,6 +1717,90 @@ test('Home cat turns through five grounded frames without shifting its track', a
   await expect(scene).toHaveAttribute('data-test-ground-turn-done', 'true')
 })
 
+test.describe('Home cat touch feeding', () => {
+  test.use({ hasTouch: true, viewport: { width: 1024, height: 400 } })
+
+  test('Home cat keeps a dragged bowl under the touch instead of scrolling Home', async ({ page, context }, testInfo) => {
+    await page.addInitScript(() => { Math.random = () => .1 })
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
+    await page.getByRole('article', { name: 'HOME' }).waitFor()
+    const stage = page.locator('.home-cat')
+    const bowl = stage.locator('.cat-bowl-track')
+    await expect(stage).toHaveAttribute('data-pose', 'idle')
+    expect(await page.evaluate(() => document.documentElement.scrollHeight > innerHeight)).toBe(true)
+    await page.getByRole('button', { name: '互动选项' }).tap()
+    const feed = page.getByRole('button', { name: '喂食', exact: true })
+    await expect(feed).toBeVisible()
+    const base = (await stage.boundingBox())!
+    const cat = (await stage.locator('.cat-track').boundingBox())!
+    const button = (await feed.boundingBox())!
+    const finger = { x: button.x + button.width / 2, y: button.y + button.height / 2 }
+    const scroll = await page.evaluate(() => scrollY)
+    await feed.evaluate(el => {
+      // The popover may unmount after the touch release; preserve the
+      // native event observation on the still-mounted scene.
+      const scene = document.querySelector('.home-cat')!
+      el.addEventListener('pointercancel', () => scene.setAttribute('data-test-touch-cancel', 'true'))
+      el.addEventListener('pointerup', event => scene.setAttribute('data-test-touch-release', event.pointerType))
+    })
+    await stage.evaluate(el => {
+      const observer = new MutationObserver(() => {
+        if (el.dataset.pose !== 'eating') return
+        const bowl = el.querySelector('.cat-bowl-track')!.getBoundingClientRect()
+        const stage = el.getBoundingClientRect()
+        el.setAttribute('data-test-touch-landing', JSON.stringify({ center: bowl.x + bowl.width / 2, bottomError: Math.abs(bowl.bottom - stage.bottom) }))
+        observer.disconnect()
+      })
+      observer.observe(el, { attributes: true, attributeFilter: ['data-pose'] })
+    })
+
+    const touch = await context.newCDPSession(page)
+    try {
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [finger] })
+      await expect(stage).toHaveAttribute('data-pose', 'begging')
+      // Real upward pan on a scrollable Home, not synthetic PointerEvents.
+      for (let step = 1; step <= 5; step++) {
+        await touch.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x: finger.x - step * 12, y: Math.max(10, finger.y - step * 16) }],
+        })
+      }
+      await expect(stage).toHaveAttribute('data-pose', 'begging')
+      await expect(bowl).toBeVisible()
+      expect(await page.evaluate(() => scrollY)).toBe(scroll)
+      await expect(stage).not.toHaveAttribute('data-test-touch-cancel')
+      // Serve just beyond the current forepaws. This case verifies the
+      // touch gesture, not the separate long-distance travel scenario.
+      const target = { x: Math.min(base.x + base.width - 20, cat.x + cat.width + 28), y: base.y + 20 }
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [target] })
+      const held = (await bowl.boundingBox())!
+      expect(held.x + held.width / 2).toBeCloseTo(target.x, 0)
+      expect(held.y + held.height).toBeLessThan(base.y + base.height - 10)
+      await page.screenshot({ path: testInfo.outputPath('touch-bowl-held.png') })
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await expect(stage).toHaveAttribute('data-test-touch-release', 'touch')
+      await expect(stage).not.toHaveAttribute('data-test-touch-cancel')
+      await expect(stage).toHaveAttribute('data-test-touch-landing', /bottomError/)
+      const landing = JSON.parse((await stage.getAttribute('data-test-touch-landing'))!)
+      expect(landing.center).toBeCloseTo(target.x, 0)
+      expect(landing.bottomError).toBeLessThan(1)
+      expect(await page.evaluate(() => scrollY)).toBe(scroll)
+
+      // The gesture target alone owns touch. A new pan on Home still scrolls.
+      const content = { x: 4, y: 320 }
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [content] })
+      for (let step = 1; step <= 5; step++) {
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: content.x, y: content.y - step * 20 }] })
+      }
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(scroll)
+    } finally {
+      await touch.detach()
+    }
+  })
+})
+
 test('Home cat tracks a dragged suspended food bowl and lands at the final serving position', async ({ page }, testInfo) => {
   await page.addInitScript(() => { Math.random = () => .1 })
   await page.emulateMedia({ reducedMotion: 'no-preference' })
